@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"syscall"
 	"time"
 
@@ -146,13 +147,23 @@ func (f *FS) promisedLocked(except string) int64 {
 	var sum int64
 	for id, r := range f.reservations {
 		if id != except && r.live() {
-			sum += r.bytes
+			sum = addSat(sum, r.bytes)
 		}
 	}
 	for h := range f.holds {
-		sum += h.covered + h.held
+		sum = addSat(sum, addSat(h.covered, h.held))
 	}
 	return sum
+}
+
+// addSat adds two non-negative sizes, stopping at the int64 bound rather
+// than wrapping: every size here is bounded by a disk probe, and a sum that
+// wrapped negative would read as room.
+func addSat(a, b int64) int64 {
+	if a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	return a + b
 }
 
 // ledgerLocked is what one account holds against everyone else: its live
@@ -164,12 +175,12 @@ func (f *FS) ledgerLocked(owner, except string) int64 {
 	var sum int64
 	for id, r := range f.reservations {
 		if id != except && r.owner == owner && r.live() {
-			sum += r.bytes
+			sum = addSat(sum, r.bytes)
 		}
 	}
 	for h := range f.holds {
 		if !h.anon && h.owner == owner {
-			sum += h.covered + h.held
+			sum = addSat(sum, addSat(h.covered, h.held))
 		}
 	}
 	return sum
@@ -180,7 +191,7 @@ func (f *FS) anonHeldLocked() int64 {
 	var sum int64
 	for h := range f.holds {
 		if h.anon {
-			sum += h.held
+			sum = addSat(sum, h.held)
 		}
 	}
 	return sum
@@ -193,8 +204,8 @@ func (f *FS) anonHeldLocked() int64 {
 // minus the system reserve) across all its reservations and writes, so the
 // clamp never refuses, and a reservation clamped to nothing records none.
 // Re-reserving replaces the share's existing reservation. A failing probe
-// never blocks and records the whole reservation; the write itself fails if
-// the disk is truly full.
+// never blocks and records nothing: every write is then admitted on its
+// own, and the write itself fails if the disk is truly full.
 //
 // The sum of other holds and the recording of this one happen under ONE
 // resMu hold: as separate steps, two creations racing into the last usable
@@ -204,30 +215,27 @@ func (f *FS) Reserve(shareID, owner string, bytes int64) error {
 	if bytes <= 0 {
 		return nil
 	}
-	haveProbe := false
-	var free, total int64
-	if f.DiskSpace != nil {
-		if fr, tot, err := f.DiskSpace(f.dataDir); err == nil {
-			free, total, haveProbe = fr, tot, true
-		}
+	if f.DiskSpace == nil {
+		return nil
+	}
+	free, total, err := f.DiskSpace(f.dataDir)
+	if err != nil {
+		return nil
 	}
 	f.resMu.Lock()
 	defer f.resMu.Unlock()
-	keep := bytes
-	if haveProbe {
-		usableDisk := free - f.systemReserve(total)
-		promised := f.promisedLocked(shareID)
-		usable := usableDisk - promised
-		if bytes > usable {
-			if promised > 0 {
-				return fmt.Errorf("%w: it has %s usable right now (%s already promised to other uploads in progress) and this upload needs %s",
-					ErrNoSpace, fmtBytes(max(usable, 0)), fmtBytes(promised), fmtBytes(bytes))
-			}
-			return fmt.Errorf("%w: it has %s usable and this upload needs %s. Free up space, or move to a bigger server",
-				ErrNoSpace, fmtBytes(max(usable, 0)), fmtBytes(bytes))
+	usableDisk := free - f.systemReserve(total)
+	promised := f.promisedLocked(shareID)
+	usable := usableDisk - promised
+	if bytes > usable {
+		if promised > 0 {
+			return fmt.Errorf("%w: it has %s usable right now (%s already promised to other uploads in progress) and this upload needs %s",
+				ErrNoSpace, fmtBytes(max(usable, 0)), fmtBytes(promised), fmtBytes(bytes))
 		}
-		keep = min(bytes, max(half(usableDisk)-f.ledgerLocked(owner, shareID), 0))
+		return fmt.Errorf("%w: it has %s usable and this upload needs %s. Free up space, or move to a bigger server",
+			ErrNoSpace, fmtBytes(max(usable, 0)), fmtBytes(bytes))
 	}
+	keep := min(bytes, max(half(usableDisk)-f.ledgerLocked(owner, shareID), 0))
 	if keep <= 0 {
 		delete(f.reservations, shareID)
 		return nil
@@ -292,6 +300,12 @@ func (f *FS) admitWrite(shareID, owner string, bytes int64, anon bool) (*WriteHo
 	if err != nil {
 		return nil, nil
 	}
+	var note string
+	defer func() {
+		if note != "" {
+			log.Print(note)
+		}
+	}()
 	f.resMu.Lock()
 	defer f.resMu.Unlock()
 	usable := free - f.systemReserve(total)
@@ -307,9 +321,16 @@ func (f *FS) admitWrite(shareID, owner string, bytes int64, anon bool) (*WriteHo
 			h.covered = min(bytes, r.bytes)
 		}
 	}
+	// A write that draws on its reservation starts on that budget alone
+	// when its pool has no room for a window yet: the budget is already
+	// the account's, and the window is asked for again, against the pool,
+	// once the drawn bytes have landed and left the ledger.
 	window, err := h.windowLocked(usable)
+	if err != nil && h.covered > 0 {
+		window, err = 0, nil
+	}
 	if err != nil {
-		f.logRefusal(h, usable)
+		note = f.refusalNote(h, usable)
 		return nil, err
 	}
 	if haveRes {
@@ -350,14 +371,15 @@ func (h *WriteHold) windowLocked(usable int64) (int64, error) {
 	return min(want, room), nil
 }
 
-// logRefusal records the figures behind a refused window, which the
-// refusal itself never names. The caller holds resMu.
-func (f *FS) logRefusal(h *WriteHold, usable int64) {
+// refusalNote is the log line with the figures behind a refused window,
+// which the refusal itself never names. The caller holds resMu and logs
+// the line once it has let go of it.
+func (f *FS) refusalNote(h *WriteHold, usable int64) string {
 	pool, held := "account", f.ledgerLocked(h.owner, "")
 	if h.anon {
 		pool, held = "anonymous", f.anonHeldLocked()
 	}
-	log.Printf("disk: refused a write window in share %s: %d bytes left to land, %d usable, %d promised, %d held by the %s pool",
+	return fmt.Sprintf("disk: refused a write window in share %s: %d bytes left to land, %d usable, %d promised, %d held by the %s pool",
 		h.shareID, h.left, usable, f.promisedLocked(""), held, pool)
 }
 
@@ -373,8 +395,9 @@ func (h *WriteHold) Reader(r io.Reader) io.Reader {
 }
 
 // Release ends the hold, whether the write landed or failed. What it drew
-// from the reservation and did not land goes back to the reservation while
-// that is live, so a failed write leaves the budget for its retry.
+// from the reservation and Reader did not read goes back to the
+// reservation while that is live, so a failed write leaves the budget for
+// its retry.
 func (h *WriteHold) Release() {
 	if h == nil {
 		return
@@ -402,9 +425,9 @@ func (h *WriteHold) Release() {
 func (h *WriteHold) nextWindow() error {
 	free, total, err := h.f.DiskSpace(h.f.dataDir)
 	h.f.resMu.Lock()
-	defer h.f.resMu.Unlock()
 	if err != nil {
 		h.held = min(h.left, h.f.writeWindow())
+		h.f.resMu.Unlock()
 		return nil
 	}
 	usable := free - h.f.systemReserve(total)
@@ -413,10 +436,13 @@ func (h *WriteHold) nextWindow() error {
 		werr = errHeld
 	}
 	if werr != nil {
-		h.f.logRefusal(h, usable)
+		note := h.f.refusalNote(h, usable)
+		h.f.resMu.Unlock()
+		log.Print(note)
 		return werr
 	}
 	h.held = window
+	h.f.resMu.Unlock()
 	return nil
 }
 
@@ -456,6 +482,24 @@ func (t holdReader) Read(p []byte) (int, error) {
 	}
 	return n, err
 }
+
+// landingReader credits each read's bytes to the share's reservation as
+// they arrive, so a body into a fresh part that takes longer than
+// reservationIdle keeps the reservation while it lands at the rate.
+type landingReader struct {
+	r  io.Reader
+	f  *FS
+	id string
+}
+
+func (l landingReader) Read(p []byte) (int, error) {
+	n, err := l.r.Read(p)
+	l.f.landed(l.id, int64(n))
+	return n, err
+}
+
+// landing wraps a body bound for a fresh part, every byte of which is new.
+func (f *FS) landing(id string, r io.Reader) io.Reader { return landingReader{r: r, f: f, id: id} }
 
 // landed records new bytes of the share's uploads: bytes into a fresh part,
 // or the bytes of a range the part's ranges did not hold yet. Rewritten

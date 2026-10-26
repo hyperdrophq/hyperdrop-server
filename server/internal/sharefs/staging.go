@@ -107,13 +107,12 @@ func (f *FS) Write(id, rel string, r io.Reader) (int64, error) {
 	}
 	defer root.Close()
 	h := sha256.New()
-	n, err := f.copyToFile(dst, io.TeeReader(r, h))
+	n, err := f.copyToFile(dst, io.TeeReader(f.landing(id, r), h))
 	if err != nil {
 		removePart(root, rel)
 		return 0, err
 	}
 	savePartDigest(root, rel, h, n)
-	f.landed(id, n)
 	return n, nil
 }
 

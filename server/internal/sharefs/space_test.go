@@ -103,8 +103,9 @@ func TestReserveAdmitsAgainstFreeMinusOtherHoldsAndTheReserve(t *testing.T) {
 		t.Fatalf("released: %d", got)
 	}
 	f.DiskSpace = func(string) (int64, int64, error) { return 0, 0, errors.New("probe failed") }
-	if err := f.Reserve("abcdefghjk", "alice", 1<<40); err != nil || reserved(f, "abcdefghjk") != 1<<40 {
-		t.Fatalf("a failing probe never blocks: %v", err)
+	f.ReleaseReservation("abcdefghjk")
+	if err := f.Reserve("abcdefghjk", "alice", 1<<40); err != nil || reserved(f, "abcdefghjk") != 0 {
+		t.Fatalf("a failing probe never blocks and records nothing: %v, %d", err, reserved(f, "abcdefghjk"))
 	}
 }
 

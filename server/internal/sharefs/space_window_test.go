@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -533,5 +534,130 @@ func TestAStrangersWindowShrinksToTheAnonymousRoom(t *testing.T) {
 	if h3, err := f.AdmitAnonymousWrite("abcdefghjn", 101*mib); !errors.Is(err, ErrDiskFull) {
 		h3.Release()
 		t.Fatalf("a file larger than the disk: %v", err)
+	}
+}
+
+// A write larger than its share's clamped reservation starts on the drawn
+// budget while the account has no room for a window, and asks for the
+// window once that budget has landed: the reservation is already the
+// account's, so the write is never refused for holding it.
+func TestAWriteLargerThanItsClampedReservationIsAdmitted(t *testing.T) {
+	f := openTest(t)
+	f.DiskSpace = fixedDisk(1100, 10000) // 100 usable above the reserve of 1000, 50 per account
+	f.ReservePercent = 10
+	if err := f.Reserve("abcdefghjk", "alice", 70); err != nil || reserved(f, "abcdefghjk") != 50 {
+		t.Fatalf("clamped to %d: %v", reserved(f, "abcdefghjk"), err)
+	}
+	h, err := f.AdmitWrite("abcdefghjk", "alice", 70)
+	if err != nil {
+		t.Fatalf("the whole size beside its clamped reservation: %v", err)
+	}
+	defer h.Release()
+	if c, w, _ := held(h); c != 50 || w != 0 {
+		t.Fatalf("drew %d and holds %d", c, w)
+	}
+	if got := ledger(f, "alice"); got != 50 {
+		t.Fatalf("alice holds %d, want her half once", got)
+	}
+	r := h.Reader(strings.NewReader(strings.Repeat("x", 70)))
+	if n, err := io.Copy(io.Discard, r); err != nil || n != 70 {
+		t.Fatalf("the write lands %d: %v", n, err)
+	}
+}
+
+// Two shares of one account: the second's reservation is clamped below its
+// file, and the file still lands, its window waiting for its budget.
+func TestASecondShareLargerThanItsClampLands(t *testing.T) {
+	f := openTest(t)
+	f.DiskSpace = fixedDisk(1100, 10000) // 100 usable, 50 per account
+	f.ReservePercent = 10
+	if err := f.Reserve("abcdefghjk", "alice", 30); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Reserve("abcdefghjm", "alice", 40); err != nil || reserved(f, "abcdefghjm") != 20 {
+		t.Fatalf("the second share clamped to %d: %v", reserved(f, "abcdefghjm"), err)
+	}
+	h, err := f.AdmitWrite("abcdefghjm", "alice", 40)
+	if err != nil {
+		t.Fatalf("the second share's file: %v", err)
+	}
+	defer h.Release()
+	if n, err := io.Copy(io.Discard, h.Reader(strings.NewReader(strings.Repeat("x", 40)))); err != nil || n != 40 {
+		t.Fatalf("the second file lands %d: %v", n, err)
+	}
+	// A write with no budget of its own still meets the account's half.
+	if h2, err := f.AdmitWrite("abcdefghjn", "alice", 21); !errors.Is(err, ErrNoSpace) {
+		h2.Release()
+		t.Fatalf("a window past the account's half: %v", err)
+	}
+}
+
+// A body into a fresh part earns its reservation while it lands, not only
+// once it ends, so a long one keeps the reservation alive mid-body.
+func TestALongBodyRenewsItsReservationMidBody(t *testing.T) {
+	restore := reservationProgress
+	t.Cleanup(func() { reservationProgress = restore })
+	reservationProgress = 2
+	f := openTest(t)
+	if err := f.Reserve(testID, "alice", 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	age(f, testID, 14*time.Minute)
+	body := &midBodyCheck{chunks: []string{"ab", "cd", "ef"}, check: func() time.Duration {
+		return time.Since(lastActivity(f, testID))
+	}}
+	if _, err := f.Write(testID, "w", body); err != nil {
+		t.Fatal(err)
+	}
+	if body.seen > time.Minute {
+		t.Fatalf("mid-body the reservation was last renewed %v ago", body.seen)
+	}
+}
+
+// midBodyCheck yields its chunks and, on its last one, records check(): the
+// state while the body is still landing.
+type midBodyCheck struct {
+	chunks []string
+	check  func() time.Duration
+	seen   time.Duration
+}
+
+func (m *midBodyCheck) Read(p []byte) (int, error) {
+	if len(m.chunks) == 0 {
+		return 0, io.EOF
+	}
+	if len(m.chunks) == 1 {
+		m.seen = m.check()
+	}
+	n := copy(p, m.chunks[0])
+	m.chunks = m.chunks[1:]
+	return n, nil
+}
+
+// A failing probe records no reservation, whatever size a client asks for,
+// so no sum of reservations can pass the int64 bound; the sums stop at it
+// in any case.
+func TestReservationsCannotOverflowThePromise(t *testing.T) {
+	f := openTest(t)
+	f.ReservePercent = 10
+	f.DiskSpace = func(string) (int64, int64, error) { return 0, 0, errors.New("probe failed") }
+	for _, id := range []string{"abcdefghjk", "abcdefghjm"} {
+		if err := f.Reserve(id, "alice", math.MaxInt64); err != nil || reserved(f, id) != 0 {
+			t.Fatalf("%s: %v, %d", id, err, reserved(f, id))
+		}
+	}
+	if p := promised(f); p != 0 {
+		t.Fatalf("promised %d", p)
+	}
+	f.resMu.Lock()
+	for _, id := range []string{"abcdefghjk", "abcdefghjm"} {
+		f.reservations[id] = reservation{owner: "alice", bytes: math.MaxInt64/2 + 1, lastActivity: time.Now()}
+	}
+	f.resMu.Unlock()
+	if p := promised(f); p != math.MaxInt64 {
+		t.Fatalf("the sum wrapped to %d", p)
+	}
+	if l := ledger(f, "alice"); l != math.MaxInt64 {
+		t.Fatalf("the ledger wrapped to %d", l)
 	}
 }

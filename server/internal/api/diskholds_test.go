@@ -327,8 +327,8 @@ func TestAOneByteReservationHidesNoStream(t *testing.T) {
 }
 
 // An honest upload that reserves less than half draws its files from the
-// reservation and goes through as before, its reservation counting
-// against everyone else until it is drawn.
+// reservation and goes through, its reservation counting against everyone
+// else until it is drawn.
 func TestAnHonestReservedUploadIsUnaffected(t *testing.T) {
 	b := testBackend(t)
 	b.FS.ReservePercent = 10
@@ -350,5 +350,35 @@ func TestAnHonestReservedUploadIsUnaffected(t *testing.T) {
 		if f, err := b.DB.File(share, name); err != nil || f.Pending || f.Size != 10 {
 			t.Fatalf("%s = %+v %v", name, f, err)
 		}
+	}
+}
+
+// A zip share reserves its whole archive and sends it as one range of the
+// whole total: an archive larger than the account's half is admitted on its
+// clamped reservation and lands.
+func TestAZipLargerThanHalfLandsInOneRange(t *testing.T) {
+	b := testBackend(t)
+	b.FS.ReservePercent = 10
+	b.FS.DiskSpace = func(string) (int64, int64, error) { return 1100, 10000, nil } // 100 usable, 50 per account
+	h := New(b, "test", testDomain(t), nil)
+	bob := seedUser(t, b.DB, "bob")
+	share := createShareAs(t, h, bob, `{"name":"archive","reserveBytes":70}`)
+	if rec := doReq(t, h, "PUT", "/api/shares/"+share+"/files/archive.zip", bob, strings.Repeat("z", 70)); rec.Code != 201 {
+		t.Fatalf("the whole archive in one range = %d %s", rec.Code, rec.Body)
+	}
+
+	// The same shape at size: 7 GiB reserved on 9 GiB usable, one range of
+	// 7 GiB, is admitted and holds no more than bob's half.
+	big := testBackend(t)
+	diskOf(big, 10*gib)
+	hb := New(big, "test", testDomain(t), nil)
+	bob = seedUser(t, big.DB, "bob")
+	share = createShareAs(t, hb, bob, fmt.Sprintf(`{"name":"archive","reserveBytes":%d}`, 7*gib))
+	if _, dripping, rec := rangedDrip(t, hb, bob, share, "archive.zip", 7*gib); !dripping {
+		t.Fatalf("a 7 GiB archive on its clamped reservation = %d %s", rec.Code, rec.Body)
+	}
+	carol := seedUser(t, big.DB, "carol")
+	if rec := doReq(t, hb, "POST", "/api/shares", carol, fmt.Sprintf(`{"name":"r","reserveBytes":%d}`, 9*gib/2)); rec.Code != 201 {
+		t.Fatalf("another account's half beside it = %d %s", rec.Code, rec.Body)
 	}
 }
