@@ -80,7 +80,10 @@ Anonymous uploads are bounded: one path segment per name, with no control or bid
 formatting character; a `Content-Length` before the first byte; the inbox's own byte and file caps
 (at most 10,000 files); 16 uploads in flight per inbox, 8 per address and 64 per server; the
 owner's quota and the disk reserve, all decided again inside the commit transaction. A colliding
-name is renamed, never overwritten. The page's grouping cookie carries no authority.
+name is renamed, never overwritten. Bytes are stored by name, so on a data volume that matches names
+case-insensitively (probed once at startup) a name that differs only in case collides too:
+`Report.pdf` beside `report.pdf` becomes `Report 2.pdf`, and every other write folds the same way, so
+two rows never name one file. The page's grouping cookie carries no authority.
 
 ## Linked shares and the server's disk
 

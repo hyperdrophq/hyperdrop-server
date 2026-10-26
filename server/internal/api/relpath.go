@@ -25,6 +25,19 @@ import (
 // server's own filesystem byte for byte.
 func relPath(s string) string { return norm.NFC.String(s) }
 
+// spelled is rel as the share spells it (metadb.Spelling): on a data volume
+// that folds case, an upload, a batch entry, an upload's status and a move's
+// destination name the file or folder they fold onto, so the staged part,
+// the path lock, the stored file and the row all use one spelling. moving is
+// a move's source, left out of what the destination can fold onto. A read
+// that fails answers rel, and the store spells it again inside its write.
+func (h *handler) spelled(id, rel, moving string) string {
+	if p, err := h.db.Spelling(id, rel, moving); err == nil {
+		return p
+	}
+	return rel
+}
+
 // relPathParam is the {path...} wildcard through relPath.
 func relPathParam(r *http.Request) string { return relPath(r.PathValue("path")) }
 

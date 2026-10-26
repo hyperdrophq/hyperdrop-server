@@ -37,6 +37,9 @@ func (h *handler) moveFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "from and to must be clean relative paths")
 		return
 	}
+	// The rows and the bytes move to one spelling: on a volume that folds
+	// case, the one what stays already gives to.
+	to = h.spelled(v.ID, to, from)
 	if err := v.contentEditRefusal(editMove); err != nil {
 		writeRefusal(w, err)
 		return

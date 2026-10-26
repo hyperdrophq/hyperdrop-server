@@ -275,6 +275,13 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 	if upd != nil {
 		upd.ServerID = b.FS.ServerID
 	}
+	// Bytes are stored by name, so on a data volume that folds case every
+	// name decision folds with it: the database's spelling of a path and the
+	// inbox's claims in flight, as the file layer's path locks do.
+	if b.FS != nil && b.FS.FoldsCase() {
+		b.DB.SetFoldCase(true)
+		h.claims.fold = true
+	}
 	h.updates = selfupdate.New(selfupdate.Config{
 		Base: dep.Releases, Version: version, Arch: runtime.GOARCH, Channel: dep.Channel,
 		Official: dep.Official,
@@ -1527,8 +1534,14 @@ func (h *handler) commitUpload(in metadb.CommitInput, size int64) (metadb.File, 
 		// Every commit writes its row under the path's lock, which check runs
 		// under, so a committed row it does not see cannot land before this
 		// commit's own; refusing here leaves the owner's bytes untouched.
+		// On a volume that folds case the row it must not replace is the
+		// one its name folds onto (metadb.Spelling).
 		check = func() error {
-			if f, err := h.db.File(in.ShareID, in.Path); err == nil && !f.Pending {
+			p, err := h.db.Spelling(in.ShareID, in.Path, "")
+			if err != nil {
+				return err
+			}
+			if f, err := h.db.File(in.ShareID, p); err == nil && !f.Pending {
 				return metadb.PathTaken(in.Path)
 			} else if err != nil && !errors.Is(err, metadb.ErrNotFound) {
 				return err
@@ -1612,6 +1625,7 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	rel = h.spelled(id, rel, "")
 	// The one refusal a linked source imposes on an upload's name.
 	if err := h.sourceNameRefusal(v, rel); err != nil {
 		writeRefusal(w, err)
@@ -1748,6 +1762,7 @@ func (h *handler) uploadStatus(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	rel = h.spelled(id, rel, "")
 	session := r.URL.Query().Get("session")
 	if !validUploadSession(session) {
 		writeError(w, http.StatusBadRequest, "invalid session")

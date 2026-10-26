@@ -26,7 +26,18 @@ type inboxClaims struct {
 	byShare map[string]*inboxShareClaims
 	// now is the clock the byte ticks are paced by; a test sets it.
 	now func() time.Time
+	// fold keys the claims by shareid.FoldPath: on a data volume that folds
+	// case two names differing only in case are one file.
+	fold bool
 	progress
+}
+
+// key is the claims map's key for a name.
+func (c *inboxClaims) key(name string) string {
+	if c.fold {
+		return shareid.FoldPath(name)
+	}
+	return name
 }
 
 // inboxShareClaims is one inbox's uploads in flight, under the account that
@@ -44,6 +55,8 @@ type inboxShareClaims struct {
 // whether the upload has ended. An ended claim still holds its name until
 // it is released, and is not listed as incoming.
 type inboxClaim struct {
+	// Name is the name claimed, as it lands; the map key may be its fold.
+	Name  string
 	Total int64
 	By    string
 	bytes atomic.Int64
@@ -64,7 +77,8 @@ const inboxNameWalk = 1000
 // collision scheme every client numbers with too, its stem shortened where
 // the number would push a name past shareid.MaxNameBytes), against the
 // claims in flight and held, which answers which of the candidates the
-// share holds a row at. held is asked under the claims' lock, so the
+// share holds a row at, both compared under shareid.FoldPath on a volume
+// that folds case (fold). held is asked under the claims' lock, so the
 // decision cannot cross an upload committing that name: a claim is taken
 // before its upload declares a row and released only after the row is
 // committed or withdrawn, so a name is always visible as a claim, a row, or
@@ -81,7 +95,7 @@ func (c *inboxClaims) claim(shareID, owner, name string, held func(candidates []
 		if live == nil {
 			return true
 		}
-		_, claimed := live.claims[candidate]
+		_, claimed := live.claims[c.key(candidate)]
 		return !claimed
 	}
 	chosen := ""
@@ -111,8 +125,8 @@ func (c *inboxClaims) claim(shareID, owner, name string, held func(candidates []
 		live = &inboxShareClaims{owner: owner, claims: map[string]*inboxClaim{}}
 		c.byShare[shareID] = live
 	}
-	cl := &inboxClaim{Total: total, By: by}
-	live.claims[chosen] = cl
+	cl := &inboxClaim{Name: chosen, Total: total, By: by}
+	live.claims[c.key(chosen)] = cl
 	live.ticked = c.now()
 	c.bumpLocked(live.owner)
 	return &inboxUpload{c: c, shareID: shareID, Name: chosen, cl: cl}, true
@@ -159,10 +173,11 @@ func (u *inboxUpload) Release() {
 	defer u.c.mu.Unlock()
 	u.finishLocked()
 	sc := u.c.byShare[u.shareID]
-	if sc == nil || sc.claims[u.Name] != u.cl {
+	k := u.c.key(u.Name)
+	if sc == nil || sc.claims[k] != u.cl {
 		return
 	}
-	delete(sc.claims, u.Name)
+	delete(sc.claims, k)
 	if len(sc.claims) == 0 {
 		delete(u.c.byShare, u.shareID)
 	}
@@ -214,26 +229,6 @@ func numberedName(name string, n int) string {
 	return c
 }
 
-// commonPrefix is the longest prefix every one of names begins with, cut
-// back to a character boundary.
-func commonPrefix(names []string) string {
-	if len(names) == 0 {
-		return ""
-	}
-	p := names[0]
-	for _, n := range names[1:] {
-		i := 0
-		for i < len(p) && i < len(n) && p[i] == n[i] {
-			i++
-		}
-		p = p[:i]
-	}
-	for len(p) > 0 && !utf8.ValidString(p) {
-		p = p[:len(p)-1]
-	}
-	return p
-}
-
 // incoming lists the uploads in flight into a share, in name order: every
 // claim not yet ended, with the bytes it has received.
 func (c *inboxClaims) incoming(shareID string) []incomingOut {
@@ -247,11 +242,11 @@ func (c *inboxClaims) incomingLocked(sc *inboxShareClaims) []incomingOut {
 		return []incomingOut{}
 	}
 	out := make([]incomingOut, 0, len(sc.claims))
-	for name, cl := range sc.claims {
+	for _, cl := range sc.claims {
 		if cl.done {
 			continue
 		}
-		out = append(out, incomingOut{Name: name, Bytes: cl.bytes.Load(), Total: cl.Total, By: cl.By})
+		out = append(out, incomingOut{Name: cl.Name, Bytes: cl.bytes.Load(), Total: cl.Total, By: cl.By})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
