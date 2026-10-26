@@ -74,7 +74,7 @@ func (f *FS) Thumb(id, slug string) ([]byte, error) {
 		return nil, err
 	}
 	defer root.Close()
-	data, err := root.ReadFile(thumbRel(slug))
+	data, err := readSidecar(root, thumbRel(slug))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, ErrNoThumb
 	}

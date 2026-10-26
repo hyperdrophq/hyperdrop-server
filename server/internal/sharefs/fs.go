@@ -87,6 +87,11 @@ type FS struct {
 	// only these, so an idle volume costs it no disk access.
 	stagedMu sync.Mutex
 	staged   map[string]bool
+
+	// foldsCase is whether the volume under shares/ matches names
+	// case-insensitively (probeFoldsCase), read once at Open; simulated is
+	// a test's SetFoldsCase, which compares names by key (SameName).
+	foldsCase, simulated bool
 }
 
 // Open prepares the data directory: shares/ exists, the secret exists, the
@@ -99,7 +104,16 @@ func Open(dataDir string) (*FS, error) {
 	if err != nil {
 		return nil, err
 	}
-	f := &FS{dataDir: dataDir, secret: secret, DiskSpace: statfsSpace,
+	shares := filepath.Join(dataDir, sharesDirName)
+	removeStaleProbes(shares)
+	folds, err := probeFoldsCase(shares)
+	if err != nil {
+		return nil, err
+	}
+	if folds {
+		shareid.PrepareFold()
+	}
+	f := &FS{dataDir: dataDir, secret: secret, DiskSpace: statfsSpace, foldsCase: folds,
 		reservations: map[string]reservation{}, holds: map[*WriteHold]struct{}{}, staged: map[string]bool{}}
 	return f, nil
 }
@@ -217,8 +231,13 @@ type pathLock struct {
 	meta sync.Mutex
 }
 
-// pathLockFor is the {share, relpath} lock. done gives the reference back.
+// pathLockFor is the {share, relpath} lock, the relpath folded on a volume
+// that folds case, where two spellings are one file. done gives the
+// reference back.
 func (f *FS) pathLockFor(id, rel string) (l *pathLock, done func()) {
+	if f.foldsCase {
+		rel = shareid.FoldPath(rel)
+	}
 	return f.pathLocks.acquire(id + "\x00" + rel)
 }
 

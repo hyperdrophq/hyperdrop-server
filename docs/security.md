@@ -91,7 +91,17 @@ uploads only its next 64 MiB at most, admitted again as its bytes land, and anon
 together hold at most half the usable space, so a stranger dripping a huge body holds one window
 rather than the disk. A refusal names nothing of what the disk holds or what other uploads are
 promised; only the configured system reserve is stated. A colliding name is renamed, never
-overwritten. The page's grouping cookie carries no authority.
+overwritten. Bytes are stored by name, so on a data volume that matches names case-insensitively
+(probed once at startup) a name the volume takes for a stored one collides too: `Report.pdf` beside
+`report.pdf` becomes `Report 2.pdf`, and an owner's write names the stored spelling, so a share's
+rows record one row per file the volume holds. The rule covers what is written while it applies,
+not rows a server without it wrote. The lookup reads an indexed key every row carries, the
+case-folded form of its path, so its cost does not depend on what else the share holds or on names
+built to resemble a stored one; the server recomputes any missing or stale key each time it starts,
+which covers rows an earlier release wrote after a rollback. A lookup that cannot answer (a row
+with no key, or more than 32 stored spellings of one name the volume keeps apart) fails closed: an
+anonymous upload is numbered or refused, and an owner's write is refused with 409, never written
+over a stored file. The page's grouping cookie carries no authority.
 
 A signed-in account is bounded the same way. Its reservations and its writes in progress, across
 all its shares, hold at most half the usable space: a reservation past that is clamped, a window
@@ -114,7 +124,12 @@ Every linked byte is opened through an `os.Root` rooted at the root that holds t
 so a symlink planted inside the folder cannot serve anything outside it: the kernel-level lookup
 refuses to leave the root. The walk never enters a symlinked directory, lists a symlinked file only
 when its target is a regular file inside the same source, and skips every name starting with `.`,
-`@` or `#`. A linked share never deletes, moves or writes anything in the folder; deleting the share
+`@` or `#`. An open reaches an entry the same way: down real directories only, each opened from its
+parent's handle and checked to be the directory that was examined, so a folder swapped for a link
+to a hidden folder after it was listed serves nothing. Every open of a share's served bytes (stored
+and linked files, a video card's header read, gallery tiles, the poster) is non-blocking and reads
+only an opened handle that is a regular file (for a stored or linked file, the one it examined), so
+a FIFO swapped in cannot hold a request open. A linked share never deletes, moves or writes anything in the folder; deleting the share
 leaves the folder untouched.
 
 ## Ids and paths

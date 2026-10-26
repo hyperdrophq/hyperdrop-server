@@ -224,8 +224,10 @@ func pathErr(err error) error {
 	return err
 }
 
-// Open opens a stored file for serving. The type is settled before the
-// open, not after: opening a FIFO blocks until somebody writes to it.
+// Open opens a stored file for serving. A Stat settles the type, the open is
+// non-blocking, and the opened handle must be a regular file and the file
+// that was stat'ed, so a FIFO swapped in between opens at once and is
+// refused rather than holding the request until somebody writes to it.
 // Anything that is not a regular file, and any path that leaves the share,
 // answers ErrNotFound.
 func (f *FS) Open(id, rel string) (*os.File, os.FileInfo, error) {
@@ -242,11 +244,39 @@ func (f *FS) Open(id, rel string) (*os.File, os.FileInfo, error) {
 	if err != nil || !fi.Mode().IsRegular() {
 		return nil, nil, ErrNotFound
 	}
-	fh, err := root.Open(final)
+	if afterTypeCheck != nil {
+		afterTypeCheck()
+	}
+	fh, err := root.OpenFile(final, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, nil, ErrNotFound
 	}
+	if ofi, err := fh.Stat(); err != nil || !ofi.Mode().IsRegular() || !os.SameFile(fi, ofi) {
+		fh.Close()
+		return nil, nil, ErrNotFound
+	}
 	return fh, fi, nil
+}
+
+// afterTypeCheck, when set, runs between Open's type check and its open: the
+// window a test swaps a file in.
+var afterTypeCheck func()
+
+// readSidecar reads a served sidecar (a gallery tile, the poster and the
+// slug it was taken from) the way Open reads a stored file: non-blocking,
+// and only when the opened handle is a regular file, so a FIFO where one
+// was answers fs.ErrNotExist at once. At most SidecarMaxBytes are read, the
+// most any sidecar holds.
+func readSidecar(root *os.Root, name string) ([]byte, error) {
+	fh, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer fh.Close()
+	if fi, err := fh.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return nil, fs.ErrNotExist
+	}
+	return io.ReadAll(io.LimitReader(fh, SidecarMaxBytes))
 }
 
 // Stat answers a stored file's info without opening it: a regular file

@@ -133,31 +133,35 @@ func (db *DB) PathsWithPrefix(shareID, prefix string) (paths map[string]bool, er
 	if !shareid.ValidID(shareID) {
 		return nil, ErrNotFound
 	}
-	err = db.read(func(tx *sql.Tx) error {
-		rows, err := tx.Query(`SELECT path FROM files WHERE share_id = ? AND path >= ? ORDER BY path`, shareID, prefix)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		paths = map[string]bool{}
-		for rows.Next() {
-			var p string
-			if err := rows.Scan(&p); err != nil {
-				return err
-			}
-			if !strings.HasPrefix(p, prefix) {
-				break
-			}
-			paths[p] = true
-		}
-		return rows.Err()
-	})
+	err = db.read(func(tx *sql.Tx) error { paths, err = pathsWithPrefix(tx, shareID, prefix); return err })
 	return
+}
+
+// pathsWithPrefix is PathsWithPrefix inside a transaction.
+func pathsWithPrefix(tx *sql.Tx, shareID, prefix string) (map[string]bool, error) {
+	rows, err := tx.Query(`SELECT path FROM files WHERE share_id = ? AND path >= ? ORDER BY path`, shareID, prefix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	paths := map[string]bool{}
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, err
+		}
+		if !strings.HasPrefix(p, prefix) {
+			break
+		}
+		paths[p] = true
+	}
+	return paths, rows.Err()
 }
 
 // DeclareFile adds a pending entry (an early link) to an existing share. A
 // path that already exists keeps its slug and its bytes; only a missing path
-// gets a row.
+// gets a row. On a volume that folds case the path takes the share's own
+// spelling first (Spelling), so a path folding onto a file is that file.
 func (db *DB) DeclareFile(shareID, path string, size int64) (f File, err error) {
 	if !shareid.ValidRelPath(path) || size < 0 {
 		return File{}, fmt.Errorf("%w: declare %q", ErrBadRequest, path)
@@ -165,6 +169,9 @@ func (db *DB) DeclareFile(shareID, path string, size int64) (f File, err error) 
 	err = db.commit(func(tx *sql.Tx) error {
 		h, err := readHead(tx, shareID)
 		if err != nil {
+			return err
+		}
+		if path, err = db.spell(tx, shareID, path, ""); err != nil {
 			return err
 		}
 		if f, err = scanFile(tx, shareID, path); err == nil {
@@ -188,8 +195,8 @@ func (db *DB) DeclareFile(shareID, path string, size int64) (f File, err error) 
 // insertPending adds a pending row, with a fresh slug, for a path declared
 // at now and not yet uploaded.
 func insertPending(tx *sql.Tx, shareID, path string, size int64, now time.Time) error {
-	_, err := tx.Exec(`INSERT INTO files(share_id, path, slug, size, pending, declared_at) VALUES(?, ?, ?, ?, 1, ?)`,
-		shareID, path, newSlug(), size, toNS(now))
+	_, err := tx.Exec(`INSERT INTO files(share_id, path, slug, size, pending, declared_at, fold_key) VALUES(?, ?, ?, ?, 1, ?, ?)`,
+		shareID, path, newSlug(), size, toNS(now), foldKey(path))
 	return err
 }
 
@@ -230,7 +237,9 @@ func checkLimits(tx *sql.Tx, h shareHead, in CommitInput, oldSize int64, becomin
 
 // CommitFile records that the bytes for one path are in place. An existing
 // row (pending or committed) keeps its slug and addedAt; a new path gets
-// both. The caller has already renamed the staged part into files/.
+// both. On a volume that folds case the path takes the share's own spelling
+// first (Spelling): the bytes landed in the file it folds onto. The caller
+// has already renamed the staged part into files/.
 func (db *DB) CommitFile(in CommitInput) (f File, err error) {
 	if !shareid.ValidRelPath(in.Path) || in.Size < 0 {
 		return File{}, fmt.Errorf("%w: commit %q", ErrBadRequest, in.Path)
@@ -238,6 +247,9 @@ func (db *DB) CommitFile(in CommitInput) (f File, err error) {
 	err = db.commit(func(tx *sql.Tx) error {
 		h, err := readHead(tx, in.ShareID)
 		if err != nil {
+			return err
+		}
+		if in.Path, err = db.spell(tx, in.ShareID, in.Path, ""); err != nil {
 			return err
 		}
 		old, err := scanFile(tx, in.ShareID, in.Path)
@@ -287,8 +299,8 @@ func (db *DB) CommitFile(in CommitInput) (f File, err error) {
 		// index treats as absent.
 		sha := nullIfEmpty(in.SHA256)
 		if newPath {
-			_, err = tx.Exec(`INSERT INTO files(share_id, path, slug, size, sha256, mime, pending, committed_at, added_at, upload_session)
-				VALUES(?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`, in.ShareID, in.Path, newSlug(), in.Size, sha, in.Mime, ns, ns, in.UploadSession)
+			_, err = tx.Exec(`INSERT INTO files(share_id, path, slug, size, sha256, mime, pending, committed_at, added_at, upload_session, fold_key)
+				VALUES(?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`, in.ShareID, in.Path, newSlug(), in.Size, sha, in.Mime, ns, ns, in.UploadSession, foldKey(in.Path))
 		} else {
 			added := toNSPtr(old.AddedAt)
 			if added == nil {
@@ -491,6 +503,22 @@ func (db *DB) MoveEntries(shareID, from, to string) (d Share, err error) {
 		if err != nil {
 			return err
 		}
+		// On a volume that folds case, to takes the spelling of what stays
+		// (Spelling), so a destination the volume takes for a staying entry
+		// meets it exactly below; and a destination the volume puts beneath
+		// from is beneath it on disk. A rename that changes only case names
+		// from itself and is a rename.
+		if db.folds() {
+			if to, err = db.spell(tx, shareID, to, from); err != nil {
+				return err
+			}
+			if db.underFolded(shareID, to, from) {
+				return ErrIntoItself
+			}
+		}
+		if under(to, from) {
+			return ErrIntoItself
+		}
 		cur, err := scanShare(tx, shareID, 0)
 		if err != nil {
 			return err
@@ -534,12 +562,12 @@ func (db *DB) MoveEntries(shareID, from, to string) (d Share, err error) {
 		}
 		rename := func(p string) string { return to + strings.TrimPrefix(p, from) }
 		for _, m := range moving {
-			if _, err := tx.Exec(`UPDATE files SET path = ? WHERE share_id = ? AND path = ?`, rename(m.Path), shareID, m.Path); err != nil {
+			if _, err := tx.Exec(`UPDATE files SET path = ?1, fold_key = ?2 WHERE share_id = ?3 AND path = ?4`, rename(m.Path), foldKey(rename(m.Path)), shareID, m.Path); err != nil {
 				return err
 			}
 		}
 		for _, p := range movingFolders {
-			if _, err := tx.Exec(`UPDATE folders SET path = ? WHERE share_id = ? AND path = ?`, rename(p), shareID, p); err != nil {
+			if _, err := tx.Exec(`UPDATE folders SET path = ?1, fold_key = ?2 WHERE share_id = ?3 AND path = ?4`, rename(p), foldKey(rename(p)), shareID, p); err != nil {
 				return err
 			}
 		}

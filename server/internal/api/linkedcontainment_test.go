@@ -127,6 +127,35 @@ func TestLinkedGrantAndSelectedSourceContainSymlinks(t *testing.T) {
 	}
 }
 
+// A pick's preview reaches a file the way the walk does: a folder link on
+// the way is never followed, so a link to a hidden folder previews nothing.
+func TestASourcePreviewNeverPassesAFolderLink(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	if err := os.MkdirAll(filepath.Join(dir, "allowed", ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "allowed", ".git", "config"), []byte("SECRET"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(".git", filepath.Join(dir, "allowed", "docs")); err != nil {
+		t.Fatal(err)
+	}
+	roots, err := linked.NewRoots([]string{dir}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := testBackendWithRoots(t, roots)
+	h := New(b, "test", testDomain(t), nil)
+	bob := seedUser(t, b.DB, "bob")
+	grants := []string{"data/allowed"}
+	if _, err := b.DB.UpdateUser("bob", metadb.Settings{SourceRoots: &grants}); err != nil {
+		t.Fatal(err)
+	}
+	if rec := doReq(t, h, "GET", "/api/sources/file?path=data/allowed/docs/config", bob, ""); rec.Code != 404 {
+		t.Errorf("preview through a folder link: %d %s", rec.Code, rec.Body)
+	}
+}
+
 func TestExactFileGrantCannotBecomeASiblingAlias(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "data")
 	if err := os.Mkdir(dir, 0700); err != nil {

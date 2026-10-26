@@ -516,40 +516,45 @@ func TestVideoCardFieldsGates(t *testing.T) {
 	if err := os.WriteFile(path, []byte(mp4Fixture(9, 800, 600, 256)), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	open := func() (*os.File, error) { return os.Open(path) }
+	// A file that cannot be opened is a playable card without its header facts.
+	missing := func() (*os.File, error) { return os.Open(path + ".missing") }
+	if _, info, got := videoCardFields(fileView{File: metadb.File{Path: "clip.mp4", Mime: "video/mp4", Size: 1 << 20}}, missing); !got || info != (mp4Info{}) {
+		t.Errorf("unopenable mp4: ok=%v info=%+v", got, info)
+	}
 	ok := fileView{File: metadb.File{Path: "clip.mp4", Mime: "video/mp4", Size: 1 << 20}}
-	if _, info, got := videoCardFields(ok, path); !got || info.Width != 800 || info.Duration != 9 {
+	if _, info, got := videoCardFields(ok, open); !got || info.Width != 800 || info.Duration != 9 {
 		t.Errorf("committed small mp4: ok=%v info=%+v", got, info)
 	}
 	// A pending (early-link) file's /view serves a waiting page; a preview cache
 	// would freeze "broken" forever.
 	pending := ok
 	pending.Pending = true
-	if _, _, got := videoCardFields(pending, path); got {
+	if _, _, got := videoCardFields(pending, open); got {
 		t.Error("pending file must not be advertised as playable")
 	}
 	// Past the cap the chat app gives up anyway, and fetching it would cost a
 	// full transfer of the file for nothing.
 	big := ok
 	big.Size = ogVideoMaxBytes + 1
-	if _, _, got := videoCardFields(big, path); got {
+	if _, _, got := videoCardFields(big, open); got {
 		t.Error("oversized video must not be advertised as playable")
 	}
 	// Parameterised mime ("video/mp4; codecs=…") still counts.
 	param := ok
 	param.Mime = "video/mp4; codecs=avc1.640028"
-	if _, _, got := videoCardFields(param, path); !got {
+	if _, _, got := videoCardFields(param, open); !got {
 		t.Error("mime with parameters must still count as mp4")
 	}
 	// A media type is case-insensitive.
 	upper := ok
 	upper.Mime = "Video/MP4"
-	if _, _, got := videoCardFields(upper, path); !got {
+	if _, _, got := videoCardFields(upper, open); !got {
 		t.Error("an upper-case video/mp4 must still count as mp4")
 	}
 }
 
 func TestReadMP4InfoSurvivesGarbage(t *testing.T) {
-	dir := t.TempDir()
 	cases := map[string]string{
 		"empty.mp4":     "",
 		"short.mp4":     "abc",
@@ -557,17 +562,10 @@ func TestReadMP4InfoSurvivesGarbage(t *testing.T) {
 		"notavideo.mp4": strings.Repeat("garbage", 100),
 	}
 	for name, content := range cases {
-		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
 		// Must not panic, must not hang, must report nothing.
-		if info := readMP4Info(p); info != (mp4Info{}) {
+		if info := readMP4Info(strings.NewReader(content)); info != (mp4Info{}) {
 			t.Errorf("%s: info = %+v, want zero", name, info)
 		}
-	}
-	if info := readMP4Info(filepath.Join(dir, "missing.mp4")); info != (mp4Info{}) {
-		t.Errorf("missing file: info = %+v", info)
 	}
 }
 
