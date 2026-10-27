@@ -299,3 +299,16 @@ func TestCheckChosenPasswordBoundsTheLength(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckChosenPasswordRefusesACommonOne(t *testing.T) {
+	for pw, want := range map[string]error{
+		"password1":             ErrPasswordCommon,
+		"PassWord1":             ErrPasswordCommon,
+		"1234567":               ErrPasswordTooShort,
+		strings.Repeat("x", 73): ErrPasswordTooLong,
+	} {
+		if got := CheckChosenPassword(pw); got != want {
+			t.Errorf("CheckChosenPassword(%q) = %v, want %v", pw, got, want)
+		}
+	}
+}

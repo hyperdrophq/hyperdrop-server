@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
+	"hyperdrop/server/internal/commonpw"
 	"hyperdrop/server/internal/shareid"
 )
 
@@ -96,9 +97,10 @@ func ValidRole(role string) bool     { return role == RoleAdmin || role == RoleU
 
 // MinPasswordBytes and MaxPasswordBytes bound a password a person chooses
 // (a new account's, an admin setting one, a password change, the DSM page's
-// admin rescue). bcrypt reads at most 72 bytes and refuses more. A password
-// already set is never measured: an account whose password predates the
-// rule signs in as before.
+// admin rescue). bcrypt reads at most 72 bytes and refuses more. A chosen
+// password is also refused when commonpw lists it. A password already set is
+// never measured or looked up in that list: an account whose password
+// predates the rules signs in as before.
 const (
 	MinPasswordBytes = 8
 	MaxPasswordBytes = 72
@@ -107,15 +109,19 @@ const (
 var (
 	ErrPasswordTooShort = fmt.Errorf("a password needs at least %d characters", MinPasswordBytes)
 	ErrPasswordTooLong  = fmt.Errorf("a password can be at most %d bytes long", MaxPasswordBytes)
+	ErrPasswordCommon   = errors.New("this password is too common, choose another")
 )
 
-// CheckChosenPassword refuses a chosen password outside the bounds.
+// CheckChosenPassword refuses a chosen password outside the bounds, or one
+// of the most common passwords.
 func CheckChosenPassword(pw string) error {
 	switch {
 	case len(pw) < MinPasswordBytes:
 		return ErrPasswordTooShort
 	case len(pw) > MaxPasswordBytes:
 		return ErrPasswordTooLong
+	case commonpw.Common(pw):
+		return ErrPasswordCommon
 	}
 	return nil
 }

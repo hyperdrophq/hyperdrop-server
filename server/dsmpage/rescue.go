@@ -59,6 +59,7 @@ const (
 var (
 	tooShortText = fmt.Sprintf("A password needs at least %d characters.", metadb.MinPasswordBytes)
 	tooLongText  = fmt.Sprintf("A password can be at most %d bytes long.", metadb.MaxPasswordBytes)
+	commonText   = "This password is too common. Choose another."
 )
 
 // Admin is one administrator as GET /api/rescue lists it: its name and
@@ -151,6 +152,8 @@ func (p *page) rescueRefusal(req RescueRequest, dir string) (string, int) {
 	switch err := metadb.CheckChosenPassword(req.Password); {
 	case errors.Is(err, metadb.ErrPasswordTooShort):
 		return tooShortText, http.StatusBadRequest
+	case errors.Is(err, metadb.ErrPasswordCommon):
+		return commonText, http.StatusBadRequest
 	case err != nil:
 		return tooLongText, http.StatusBadRequest
 	}

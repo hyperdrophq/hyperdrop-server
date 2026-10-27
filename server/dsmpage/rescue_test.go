@@ -579,3 +579,14 @@ func TestServerOutputIsBounded(t *testing.T) {
 		t.Fatalf("kept %d bytes", len(w.String()))
 	}
 }
+
+func TestRescueRefusesACommonPassword(t *testing.T) {
+	r := newRescueRig(t)
+	w := r.postRescue(`{"account":"alice","password":"password1","clear2fa":false}`)
+	if w.Code != http.StatusBadRequest || errorText(t, w) != "This password is too common. Choose another." {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if len(r.workers) != 0 || len(r.svc.calls) != 0 {
+		t.Fatal("a refused rescue started something")
+	}
+}

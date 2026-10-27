@@ -67,13 +67,16 @@ var errBadRole = refuse(http.StatusBadRequest, "bad-role", `role must be "admin"
 // maxPasswordBytes is the most of a password bcrypt reads.
 const maxPasswordBytes = metadb.MaxPasswordBytes
 
-// checkChosenPassword refuses a chosen password outside metadb's bounds.
+// checkChosenPassword refuses a chosen password outside metadb's bounds or
+// one of the most common passwords.
 func checkChosenPassword(pw string) error {
 	switch err := metadb.CheckChosenPassword(pw); {
 	case errors.Is(err, metadb.ErrPasswordTooShort):
 		return refuse(http.StatusBadRequest, "password-too-short", err.Error())
 	case errors.Is(err, metadb.ErrPasswordTooLong):
 		return refuse(http.StatusBadRequest, "password-too-long", err.Error())
+	case errors.Is(err, metadb.ErrPasswordCommon):
+		return refuse(http.StatusBadRequest, "", metadb.ErrPasswordCommon.Error())
 	}
 	return nil
 }
