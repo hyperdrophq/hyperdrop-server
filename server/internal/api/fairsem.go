@@ -87,3 +87,57 @@ func (s *fairSem) release(owner string) {
 	<-s.global
 	<-s.ownerSlots(owner)
 }
+
+// keyedLock is one slot per key, for a key taken from request input (a
+// client address): a key's entry lives only while a caller holds or waits
+// for it, so the map holds no more entries than there are callers.
+type keyedLock struct {
+	mu   sync.Mutex
+	keys map[string]*keyedSlot
+}
+
+type keyedSlot struct {
+	slot  chan struct{}
+	users int // holders and waiters
+}
+
+func newKeyedLock() *keyedLock {
+	return &keyedLock{keys: make(map[string]*keyedSlot)}
+}
+
+// acquire waits for key's slot. It returns false when ctx is done first, in
+// which case nothing is held.
+func (k *keyedLock) acquire(ctx context.Context, key string) bool {
+	k.mu.Lock()
+	e := k.keys[key]
+	if e == nil {
+		e = &keyedSlot{slot: make(chan struct{}, 1)}
+		k.keys[key] = e
+	}
+	e.users++
+	k.mu.Unlock()
+	select {
+	case e.slot <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		k.leave(key, e)
+		return false
+	}
+}
+
+func (k *keyedLock) release(key string) {
+	k.mu.Lock()
+	e := k.keys[key]
+	k.mu.Unlock()
+	<-e.slot
+	k.leave(key, e)
+}
+
+// leave forgets one holder or waiter of key, and the entry with its last.
+func (k *keyedLock) leave(key string, e *keyedSlot) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if e.users--; e.users == 0 {
+		delete(k.keys, key)
+	}
+}

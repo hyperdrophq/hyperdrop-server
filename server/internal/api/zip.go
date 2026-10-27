@@ -2,6 +2,7 @@ package api
 
 import (
 	"archive/zip"
+	"errors"
 	"io"
 	"log"
 	"net/http"
@@ -23,6 +24,13 @@ import (
 // can still stream at once.
 var zipSem = newFairSem(2, 1)
 
+// zipAddrs runs one zip stream per client address (addrKey: an IPv4
+// address, or an IPv6 address's /64) at a time, taken before zipSem: a
+// second stream from one address waits behind its own first and holds
+// nothing another address needs, so one address cannot take both of
+// zipSem's slots.
+var zipAddrs = newKeyedLock()
+
 // zipStallTimeout is how long one chunk of a zip stream may wait on its
 // client. A stream holds one of zipSem's slots for as long as it runs, so a
 // client that stops reading (a zero TCP window, a byte a second) would
@@ -35,28 +43,72 @@ var zipStallTimeout = 60 * time.Second
 // a stream keeps is zipStallChunk per zipStallTimeout: about 4 KiB/s.
 const zipStallChunk = 256 << 10
 
-// stallWriter is a zip stream's writer: every chunk of at most zipStallChunk
+// zipMinRate is the slowest a zip stream may be read on average, in bytes a
+// second over each zipRateWindow. A client reading just fast enough to beat
+// each chunk's deadline would otherwise hold a slot of zipSem for hours, so
+// a stream that averages less over a window ends there.
+const (
+	zipMinRate    = 16 << 10
+	zipRateWindow = 30 * time.Second
+)
+
+// errZipTooSlow ends a stream its client read below its minimum rate.
+var errZipTooSlow = errors.New("the client read the stream below its minimum rate")
+
+// stallWriter is a stream's writer: every chunk of at most zipStallChunk
 // gets a fresh write deadline, so a stream that keeps moving keeps going and
 // one that stops is cut off. Where the connection cannot take a deadline
-// (a test recorder) the writes go through unbounded.
+// (a test recorder) the writes go through unbounded. With a minRate, a
+// window of zipRateWindow or more that averaged less than minRate bytes a
+// second ends the stream with errZipTooSlow, judged before each chunk.
 type stallWriter struct {
-	w  io.Writer
-	rc *http.ResponseController
+	w       io.Writer
+	rc      *http.ResponseController
+	minRate float64          // bytes a second; 0 judges no rate
+	now     func() time.Time // the rate's clock
+	since   time.Time        // when the window began
+	sent    int64            // bytes written in the window
 }
 
-func (s stallWriter) Write(p []byte) (int, error) {
+func newStallWriter(w io.Writer, rc *http.ResponseController, minRate int) *stallWriter {
+	return &stallWriter{w: w, rc: rc, minRate: float64(minRate), now: time.Now, since: time.Now()}
+}
+
+func (s *stallWriter) Write(p []byte) (int, error) {
 	n := 0
 	for len(p) > 0 {
+		if err := s.judgeRate(); err != nil {
+			return n, err
+		}
 		chunk := p[:min(len(p), zipStallChunk)]
 		_ = s.rc.SetWriteDeadline(time.Now().Add(zipStallTimeout))
 		m, err := s.w.Write(chunk)
 		n += m
+		s.sent += int64(m)
 		if err != nil {
 			return n, err
 		}
 		p = p[m:]
 	}
 	return n, nil
+}
+
+// judgeRate closes a window once zipRateWindow has passed: errZipTooSlow
+// when it averaged below minRate, otherwise a new window starts.
+func (s *stallWriter) judgeRate() error {
+	if s.minRate == 0 {
+		return nil
+	}
+	now := s.now()
+	elapsed := now.Sub(s.since)
+	if elapsed < zipRateWindow {
+		return nil
+	}
+	if float64(s.sent) < s.minRate*elapsed.Seconds() {
+		return errZipTooSlow
+	}
+	s.since, s.sent = now, 0
+	return nil
 }
 
 // zipNoZip64 is the boundary above which the zip needs zip64 records (whose
@@ -193,6 +245,11 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 	if !owned {
 		h.recordVisit(v, h.visitorToken(r))
 	}
+	addr := addrKey(clientIP(r))
+	if !zipAddrs.acquire(r.Context(), addr) {
+		return // client gave up behind its own address's stream
+	}
+	defer zipAddrs.release(addr)
 	if !zipSem.acquire(r.Context(), v.Owner) {
 		return // client gave up while waiting for a stream slot
 	}
@@ -226,7 +283,7 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 	// The connection outlives this response (keep-alive), so the deadline
 	// the stream set must not outlive it too.
 	defer func() { _ = rc.SetWriteDeadline(time.Time{}) }()
-	zw := zip.NewWriter(stallWriter{w: w, rc: rc})
+	zw := zip.NewWriter(newStallWriter(w, rc, zipMinRate))
 	open := h.entryOpener(v)
 	defer open.Close()
 	for _, f := range entries {
@@ -255,8 +312,21 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			// Headers are already sent; all we can do is abort the stream.
 			log.Printf("zip %s: %v", id, err)
+			abortSlowStream(err)
 			return
 		}
 	}
-	zw.Close()
+	if err := zw.Close(); err != nil {
+		log.Printf("zip %s: %v", id, err)
+		abortSlowStream(err)
+	}
+}
+
+// abortSlowStream drops the connection of a stream ended by errZipTooSlow.
+// The connection itself still works, so returning would end a stream with
+// no declared length as if it were complete.
+func abortSlowStream(err error) {
+	if errors.Is(err, errZipTooSlow) {
+		panic(http.ErrAbortHandler)
+	}
 }

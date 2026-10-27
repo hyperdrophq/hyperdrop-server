@@ -3,17 +3,162 @@ package api
 import (
 	"bufio"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"hyperdrop/server/internal/metadb"
 )
+
+// pacedWriter takes bytes at a set rate on a clock of its own, so a test
+// reads a stream at any speed without waiting for it.
+type pacedWriter struct {
+	clock time.Time
+	rate  float64 // bytes a second
+	took  int64
+}
+
+func (p *pacedWriter) now() time.Time { return p.clock }
+
+func (p *pacedWriter) Write(b []byte) (int, error) {
+	p.clock = p.clock.Add(time.Duration(float64(len(b)) / p.rate * float64(time.Second)))
+	p.took += int64(len(b))
+	return len(b), nil
+}
+
+// A zip stream read below zipMinRate over a zipRateWindow ends, however
+// fast it was read before: a client that trickles cannot hold one of
+// zipSem's slots for as long as it likes.
+func TestZipEndsAStreamReadBelowTheMinimumRate(t *testing.T) {
+	stream := func(p *pacedWriter, then func(), total int) error {
+		sw := newStallWriter(p, http.NewResponseController(httptest.NewRecorder()), zipMinRate)
+		sw.now = p.now
+		sw.since = p.now()
+		buf := make([]byte, 64<<10)
+		for sent := 0; sent < total; sent += len(buf) {
+			if sent == 1<<20 && then != nil {
+				then()
+			}
+			if _, err := sw.Write(buf); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	start := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
+
+	slow := &pacedWriter{clock: start, rate: zipMinRate * 0.6}
+	if err := stream(slow, nil, 8<<20); !errors.Is(err, errZipTooSlow) {
+		t.Fatalf("a stream read at 60%% of the floor: %v, want errZipTooSlow", err)
+	}
+	if limit := int64(float64(zipMinRate) * 2 * zipRateWindow.Seconds()); slow.took > limit {
+		t.Fatalf("the slow stream sent %d bytes before it ended, want at most %d", slow.took, limit)
+	}
+
+	fast := &pacedWriter{clock: start, rate: zipMinRate * 1.5}
+	if err := stream(fast, nil, 4<<20); err != nil {
+		t.Fatalf("a stream read above the floor: %v", err)
+	}
+
+	burst := &pacedWriter{clock: start, rate: 1 << 20}
+	err := stream(burst, func() { burst.rate = zipMinRate / 2 }, 64<<20)
+	if !errors.Is(err, errZipTooSlow) {
+		t.Fatalf("a fast start then a trickle: %v, want errZipTooSlow", err)
+	}
+}
+
+// gatedRecorder holds a response's first write until gate closes, so a
+// stream stays in flight for as long as a test needs it to.
+type gatedRecorder struct {
+	*httptest.ResponseRecorder
+	started chan struct{}
+	gate    chan struct{}
+	once    sync.Once
+}
+
+func (g *gatedRecorder) Write(p []byte) (int, error) {
+	g.once.Do(func() { close(g.started) })
+	<-g.gate
+	return g.ResponseRecorder.Write(p)
+}
+
+// One zip runs per client address (an IPv6 address by its /64) at a time:
+// a second from the same address waits behind its own first, while another
+// address's stream goes ahead.
+func TestZipOneStreamPerAddress(t *testing.T) {
+	saved := zipSem
+	zipSem = newFairSem(2, 2)
+	t.Cleanup(func() { zipSem = saved })
+	h := newTestAPI(t)
+	id, _ := shareWithFiles(t, h, "pair", map[string]string{"a.txt": "alpha"})
+	get := func(addr string) *http.Request {
+		r := httptest.NewRequest(http.MethodGet, "/zip/"+id, nil)
+		r.RemoteAddr = addr
+		return r
+	}
+	for _, c := range []struct{ first, same, other string }{
+		{"203.0.113.5:1000", "203.0.113.5:2000", "198.51.100.7:1000"},
+		{"[2001:db8:1:2::5]:1000", "[2001:db8:1:2::9]:1000", "[2001:db8:1:3::5]:1000"},
+	} {
+		first := &gatedRecorder{ResponseRecorder: httptest.NewRecorder(),
+			started: make(chan struct{}), gate: make(chan struct{})}
+		var once sync.Once
+		open := func() { once.Do(func() { close(first.gate) }) }
+		t.Cleanup(open)
+		firstDone := make(chan struct{})
+		go func() { h.ServeHTTP(first, get(c.first)); close(firstDone) }()
+		select {
+		case <-first.started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the first stream never started")
+		}
+
+		same := httptest.NewRecorder()
+		sameDone := make(chan struct{})
+		go func() { h.ServeHTTP(same, get(c.same)); close(sameDone) }()
+		select {
+		case <-sameDone:
+			t.Fatalf("%s: a second zip from the same address ran beside the first", c.same)
+		case <-time.After(200 * time.Millisecond):
+		}
+
+		other := httptest.NewRecorder()
+		otherDone := make(chan struct{})
+		go func() { h.ServeHTTP(other, get(c.other)); close(otherDone) }()
+		select {
+		case <-otherDone:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: another address's zip waited behind the first", c.other)
+		}
+		if other.Code != http.StatusOK {
+			t.Fatalf("another address's zip = %d", other.Code)
+		}
+
+		open()
+		for _, done := range []chan struct{}{firstDone, sameDone} {
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("a stream never finished once the first was let go")
+			}
+		}
+		if same.Code != http.StatusOK {
+			t.Fatalf("the same address's second zip = %d", same.Code)
+		}
+	}
+	zipAddrs.mu.Lock()
+	defer zipAddrs.mu.Unlock()
+	if n := len(zipAddrs.keys); n != 0 {
+		t.Fatalf("%d addresses still held after every stream ended", n)
+	}
+}
 
 // A client that stops reading a zip must not keep the stream's slot: zipSem
 // has two for the whole server and one per owner, so a stalled reader would
