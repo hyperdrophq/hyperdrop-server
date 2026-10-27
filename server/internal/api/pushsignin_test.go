@@ -185,6 +185,32 @@ func TestASignInSendCancelledByShutdownIsSentByTheNextPusher(t *testing.T) {
 	}
 }
 
+// A computer signed out before its owed alarm went out is no alarm: the
+// next pusher sends nothing for it and forgets it.
+func TestOwedSignInForARevokedTokenIsDroppedUnsent(t *testing.T) {
+	r := newPushRig(t)
+	u, _, s := r.signedInComputer("Office PC")
+	r.hd.push.stop()
+	if sent := r.announce(u, s); len(sent) != 0 {
+		t.Fatalf("a stopped pusher sent %d", len(sent))
+	}
+	if m, _ := r.hd.push.loadSignIns("alice"); len(m.Owed) != 1 {
+		t.Fatalf("owed %+v, want the sign-in", m.Owed)
+	}
+	if err := r.hd.db.RevokeToken("alice", s.TokenID); err != nil {
+		t.Fatal(err)
+	}
+	next := r.restart()
+	next.resumeSignIns()
+	next.settle()
+	if sent := r.relay.take(); len(sent) != 0 {
+		t.Fatalf("sent %d about a computer already signed out", len(sent))
+	}
+	if m, _ := next.loadSignIns("alice"); len(m.Owed) != 0 {
+		t.Fatalf("still owed after resume: %+v", m.Owed)
+	}
+}
+
 // A relay that refuses the message for the device (a 4xx) has answered
 // about it: the sign-in counts as announced and is never sent again.
 func TestASignInTheRelayRefusedIsNotSentAgain(t *testing.T) {

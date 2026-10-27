@@ -170,6 +170,9 @@ func (p *pusher) settleSignIn(owner, tokenID string, answered []string, finished
 // due, to every registration of the owner but the computer's own and those
 // the relay already answered about, and records how it ended
 // (settleSignIn). A sign-in already being sent is not sent again meanwhile.
+// A computer whose token is no longer live (signed out, or its account
+// suspended, expired or deleted) is dropped from Owed unsent; a token that
+// cannot be looked up stays owed for the sweep.
 func (p *pusher) sendSignIn(owner, tokenID string) {
 	p.signInMu.Lock()
 	m, ok := p.loadSignIns(owner)
@@ -180,6 +183,16 @@ func (p *pusher) sendSignIn(owner, tokenID string) {
 		}
 	}
 	if o.TokenID == "" || o.Next.After(p.now()) || p.signInSending[tokenID] {
+		p.signInMu.Unlock()
+		return
+	}
+	if _, live, err := p.db.TokenLive(owner, o.TokenID, p.now()); err != nil || !live {
+		if err != nil {
+			log.Printf("push: sign-in of %s: %v", owner, err)
+		} else {
+			m.Owed = slices.DeleteFunc(m.Owed, func(o owedSignIn) bool { return o.TokenID == tokenID })
+			p.saveState(owner, pushStateSignIn, m)
+		}
 		p.signInMu.Unlock()
 		return
 	}
