@@ -133,7 +133,7 @@ func (db *DB) MintWebSessionApprovedBy(name, approverID, label string, now time.
 // session with label and keep is minted for the browser, in one
 // transaction, so the change never leaves the browser signed out. The new
 // session keeps signedIn, the calling session's sign-in time, as a device's
-// replacement token keeps its own (MintTokenCreatedAt), since the device
+// replacement token keeps its own (SetPasswordMintingToken), since the device
 // list's age rule reads it.
 func (db *DB) SetPasswordMintingWebSession(name, password, label string, keep bool, signedIn, now time.Time) (raw string, err error) {
 	err = db.write(func(tx *sql.Tx) error {

@@ -433,11 +433,9 @@ func (h *handler) changeOwnPassword(w http.ResponseWriter, r *http.Request) {
 	if signedIn.IsZero() {
 		signedIn = time.Now()
 	}
-	if err := h.db.SetPassword(u.Username, req.Password); err != nil {
-		writeRefusal(w, err)
-		return
-	}
-	token, err := h.db.MintTokenCreatedAt(u.Username, caller.Label, signedIn)
+	// One transaction: a mint that fails leaves the old password and this
+	// device's token in place.
+	token, err := h.db.SetPasswordMintingToken(u.Username, req.Password, caller.Label, signedIn)
 	if err != nil {
 		writeRefusal(w, err)
 		return

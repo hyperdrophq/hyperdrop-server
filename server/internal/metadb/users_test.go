@@ -1,6 +1,7 @@
 package metadb
 
 import (
+	"database/sql"
 	"errors"
 	"strings"
 	"testing"
@@ -128,6 +129,48 @@ func TestEnsureAdminCreatesOnceAndResetAdminFollowsTheRules(t *testing.T) {
 	}
 	if _, err = db.ResetAdmin("", "x"); err == nil {
 		t.Fatal("two admins and no name must be refused")
+	}
+}
+
+// A device's password change and the token that keeps it signed in are one
+// write: when the mint fails, the old password and every old token stand,
+// rather than the device being signed out under a password it changed.
+func TestAPasswordChangeAndItsNewTokenAreOneWrite(t *testing.T) {
+	db := openTest(t)
+	if _, err := db.CreateUser("alice", "old-password", RoleUser, Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	old, err := db.MintToken("alice", "mac")
+	if err != nil {
+		t.Fatal(err)
+	}
+	signedIn := time.Now().Add(-48 * time.Hour).Truncate(time.Second)
+	raw, err := db.SetPasswordMintingToken("alice", "new-password", "mac", signedIn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := db.UserByToken(raw, ClientInfo{})
+	if err != nil || len(u.Tokens) != 1 || u.Tokens[0].Label != "mac" || !u.Tokens[0].CreatedAt.Equal(signedIn) {
+		t.Fatalf("the new token: %+v, %v", u.Tokens, err)
+	}
+	if _, err := db.UserByToken(old, ClientInfo{}); !errors.Is(err, ErrBadCredentials) {
+		t.Fatalf("the old token survived the change: %v", err)
+	}
+
+	if err := db.write(func(tx *sql.Tx) error {
+		_, err := tx.Exec(`CREATE TRIGGER no_mint BEFORE INSERT ON tokens BEGIN SELECT RAISE(ABORT, 'forced'); END`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SetPasswordMintingToken("alice", "newer-password", "mac", signedIn); err == nil {
+		t.Fatal("the change succeeded with its mint refused")
+	}
+	if _, err := db.Authenticate("alice", "new-password"); err != nil {
+		t.Fatalf("the password changed without its token: %v", err)
+	}
+	if _, err := db.UserByToken(raw, ClientInfo{}); err != nil {
+		t.Fatalf("the device was signed out by a change that did not happen: %v", err)
 	}
 }
 

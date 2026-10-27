@@ -599,6 +599,22 @@ func (db *DB) SetPassword(name, password string) error {
 	return db.write(func(tx *sql.Tx) error { return setPassword(tx, name, password, true) })
 }
 
+// SetPasswordMintingToken is SetPassword for a change made from a device:
+// every token and session of the account is revoked and a replacement
+// device token with label, signed in at signedIn, is minted, in one
+// transaction, so a failed mint leaves the old password and every token as
+// they were rather than the device signed out under a changed password.
+func (db *DB) SetPasswordMintingToken(name, password, label string, signedIn time.Time) (raw string, err error) {
+	err = db.write(func(tx *sql.Tx) error {
+		if err := setPassword(tx, name, password, true); err != nil {
+			return err
+		}
+		raw, err = insertTokenCreatedAt(tx, name, label, signedIn)
+		return err
+	})
+	return
+}
+
 func (db *DB) SetPasswordKeepingTokens(name, password string) error {
 	return db.write(func(tx *sql.Tx) error { return setPassword(tx, name, password, false) })
 }
@@ -698,9 +714,8 @@ func (db *DB) MintToken(name, label string) (raw string, err error) {
 	return db.MintTokenCreatedAt(name, label, secs(time.Now()))
 }
 
-// MintTokenCreatedAt is MintToken for a token that continues a device's
-// session, such as the replacement a password change hands the calling
-// device: it records createdAt, the device's own sign-in time.
+// MintTokenCreatedAt is MintToken recording createdAt as the token's
+// sign-in time.
 func (db *DB) MintTokenCreatedAt(name, label string, createdAt time.Time) (raw string, err error) {
 	err = db.write(func(tx *sql.Tx) error {
 		if _, err := scanUser(tx, name); err != nil {
