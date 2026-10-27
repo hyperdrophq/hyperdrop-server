@@ -90,6 +90,12 @@ func TestWordsKeepTheLabelInsideItsQuotes(t *testing.T) {
 	}
 }
 
+func TestSafeLabelFoldsEveryDoubleQuote(t *testing.T) {
+	if got := SafeLabel("«a» ″b″ 〝c〞 〟d ‶e"); got != "'a' 'b' 'c' 'd 'e" {
+		t.Fatalf("SafeLabel = %q", got)
+	}
+}
+
 func TestDueSkipsSelfAndAnnounced(t *testing.T) {
 	now := at("2026-10-27T12:00:00Z")
 	all := []SignIn{

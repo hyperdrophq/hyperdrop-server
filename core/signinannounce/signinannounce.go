@@ -59,13 +59,15 @@ func PlatformName(platform string) string {
 	return p
 }
 
-// quoteMarks turns every double quotation mark into an apostrophe.
-var quoteMarks = strings.NewReplacer(`"`, "'", "“", "'", "”", "'", "„", "'", "‟", "'", "＂", "'")
+// quoteMarks turns every double quotation mark into an apostrophe: the
+// straight " and fullwidth ＂, the typographic “ ” „ ‟, the guillemets « »,
+// the double primes ″ ‶ and the CJK double primes 〝 〞 〟.
+var quoteMarks = strings.NewReplacer(`"`, "'", "“", "'", "”", "'", "„", "'", "‟", "'", "＂", "'",
+	"«", "'", "»", "'", "″", "'", "‶", "'", "〝", "'", "〞", "'", "〟", "'")
 
-// SafeLabel is label with every double quotation mark (straight,
-// typographic or fullwidth) turned into an apostrophe, so a label shown
-// between double quotes cannot close them and continue in the
-// notification's own voice.
+// SafeLabel is label with every double quotation mark quoteMarks names
+// turned into an apostrophe, so a label shown between double quotes cannot
+// close them and continue in the notification's own voice.
 func SafeLabel(label string) string { return quoteMarks.Replace(label) }
 
 // Words is the notification for s. It states what happened and who
