@@ -296,7 +296,7 @@ func TestThePreviousReleaseServesAVolumeThisTreeWrote(t *testing.T) {
 	if _, _, err := db.MintDesktopSignIn("alice", v.phone, "iMac", "macos", "mark-4", now); err != nil {
 		t.Fatalf("the phone's third sign-in of the day: %v", err)
 	}
-	if _, _, err := db.MintDesktopSignIn("alice", v.phone, "Mac", "macos", "mark-5", now); !errors.Is(err, ErrSignInLimit) {
+	if _, _, err := db.MintDesktopSignIn("alice", v.phone, "Studio desk", "macos", "mark-5", now); !errors.Is(err, ErrSignInLimit) {
 		t.Fatalf("the phone's fourth sign-in of the day: %v, want ErrSignInLimit", err)
 	}
 	if _, err := db.User("bob"); !errors.Is(err, ErrUserNotFound) {
