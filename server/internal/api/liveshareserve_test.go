@@ -739,3 +739,55 @@ func TestASuffixRangeOfAnEmptyLiveFileIsTheWholeFile(t *testing.T) {
 		t.Fatalf("bytes=-5 of ten bytes = %d-%d partial=%v ok=%v", s, e, partial, ok)
 	}
 }
+
+// A live share holds at most liveshare.MaxJobsPerShare visitor transfers at
+// once: one more is answered 503 with Retry-After and never offered to the
+// sharer, and a visitor leaving frees its place.
+func TestLiveShareRefusesJobsBeyondThePerShareCap(t *testing.T) {
+	h := newTestLiveShareHandler(t)
+	mux := h.routes()
+	sh := createLiveShare(t, mux, testToken, `{"name":"demo","files":[`+
+		`{"path":"f.txt","size":10,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}]}`)
+	path := "/download/" + sh.ID + "/" + sh.Files[0].Slug
+	var cancels []context.CancelFunc
+	t.Cleanup(func() {
+		for _, c := range cancels {
+			c()
+		}
+	})
+	park := func() {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancels = append(cancels, cancel)
+		go mux.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", path, nil).WithContext(ctx))
+	}
+	offered := func(want int) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			offers, err := h.liveShareReg.Poll(context.Background(), sh.ID, metadb.DefaultAdminName, 50*time.Millisecond)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(offers) == want {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("offers = %d, want %d", len(offers), want)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	for range liveshare.MaxJobsPerShare {
+		park()
+	}
+	offered(liveshare.MaxJobsPerShare)
+	rec := doLiveShareGet(t, mux, path, nil)
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "5" {
+		t.Fatalf("one over the cap = %d Retry-After %q, want 503 and 5", rec.Code, rec.Header().Get("Retry-After"))
+	}
+	offered(liveshare.MaxJobsPerShare)
+	cancels[0]()
+	offered(liveshare.MaxJobsPerShare - 1)
+	park()
+	offered(liveshare.MaxJobsPerShare)
+}

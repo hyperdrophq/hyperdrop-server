@@ -12,6 +12,8 @@ import (
 var (
 	ErrNoShare   = errors.New("no such live share")
 	ErrJobFailed = errors.New("live share transfer failed")
+	// ErrBusy is NewJob on a share already holding MaxJobsPerShare jobs.
+	ErrBusy = errors.New("live share has too many transfers in flight")
 )
 
 // FailedError is what Job.Body returns when the SHARER reported a failure
@@ -54,6 +56,7 @@ type Job struct {
 	ready    chan struct{} // closed on Claim or Fail
 	dropped  bool
 	set      *jobSet
+	released sync.Once // gives the job's place in set.active back
 }
 
 // jobSet is one share's jobs. The lock order is Registry.mu, then jobSet.mu,
@@ -61,9 +64,10 @@ type Job struct {
 // mu and lock each job in turn, so nothing holding a Job.mu may take its
 // set's.
 type jobSet struct {
-	mu   sync.Mutex
-	jobs map[string]*Job
-	wake chan struct{} // buffered 1; NewJob signals, Poll drains
+	mu     sync.Mutex
+	jobs   map[string]*Job // offered jobs: unclaimed, not failed
+	active int             // jobs holding a place, claimed ones included
+	wake   chan struct{}   // buffered 1; NewJob signals, Poll drains
 }
 
 func newJobSet() *jobSet {
@@ -113,10 +117,42 @@ func (g *Registry) NewJob(shareID, kind, path string, start, end int64) (*Job, e
 		ready: make(chan struct{}), set: s.jobs,
 	}
 	s.jobs.mu.Lock()
+	if s.jobs.active >= MaxJobsPerShare {
+		s.jobs.mu.Unlock()
+		return nil, ErrBusy
+	}
+	s.jobs.active++
 	s.jobs.jobs[j.offer.Job] = j
 	s.jobs.mu.Unlock()
 	s.jobs.signal()
 	return j, nil
+}
+
+// release gives the job's place back, once. It takes the set's lock, so
+// it never runs under j.mu.
+func (j *Job) release() {
+	j.released.Do(func() {
+		j.set.mu.Lock()
+		j.set.active--
+		j.set.mu.Unlock()
+	})
+}
+
+// jobBody is a claimed job's body as its visitor reads it: the end of the
+// stream or its close gives the job's place back.
+type jobBody struct{ j *Job }
+
+func (b jobBody) Read(p []byte) (int, error) {
+	n, err := b.j.pr.Read(p)
+	if err != nil {
+		b.j.release()
+	}
+	return n, err
+}
+
+func (b jobBody) Close() error {
+	b.j.release()
+	return b.j.pr.Close()
 }
 
 func (j *Job) Body(ctx context.Context, claimWait time.Duration) (io.ReadCloser, error) {
@@ -135,9 +171,10 @@ func (j *Job) Body(ctx context.Context, claimWait time.Duration) (io.ReadCloser,
 	code := j.failCode
 	j.mu.Unlock()
 	if code != "" {
+		j.release()
 		return nil, &FailedError{Code: code}
 	}
-	return j.pr, nil
+	return jobBody{j}, nil
 }
 
 func (j *Job) Cancel() {
@@ -150,13 +187,15 @@ func (j *Job) Cancel() {
 	// Break both ends: a sharer mid-Claim gets a write error, a parked Body
 	// returns; both are "the visitor went away", which is not a failure.
 	j.pr.CloseWithError(io.ErrClosedPipe)
+	j.release()
 }
 
-// MaxOffersPerPoll bounds one poll's answer. A publicly posted link can park
-// any number of visitor jobs at once; the sharer's client polls again the
-// moment it has taken an answer, and a poll with offers waiting returns at
-// once, so the rest go out on the next one.
-const MaxOffersPerPoll = 256
+// MaxJobsPerShare bounds the visitor transfers one share holds at once,
+// waiting for the sharer or streaming from it, so a publicly posted link
+// cannot queue unbounded work on the sharer's computer; it also bounds a
+// poll's answer. A job holds its place from NewJob until its visitor's
+// Body fails, its body ends or is closed, or Cancel.
+const MaxJobsPerShare = 8
 
 func (g *Registry) Poll(ctx context.Context, shareID, owner string, park time.Duration) ([]Offer, error) {
 	g.mu.Lock()
@@ -185,9 +224,6 @@ func (g *Registry) Poll(ctx context.Context, shareID, owner string, park time.Du
 		js.mu.Lock()
 		var offers []Offer
 		for _, j := range js.jobs {
-			if len(offers) >= MaxOffersPerPoll {
-				break
-			}
 			j.mu.Lock()
 			if !j.claimed && j.failCode == "" {
 				offers = append(offers, j.offer)

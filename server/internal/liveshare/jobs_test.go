@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -242,6 +243,10 @@ func TestConcurrentPollAndClaimDoNotDeadlock(t *testing.T) {
 		var wg sync.WaitGroup
 		for i := 0; i < rounds; i++ {
 			job, err := g.NewJob(rec.ID, "file", "a.txt", 0, -1)
+			for errors.Is(err, ErrBusy) {
+				runtime.Gosched()
+				job, err = g.NewJob(rec.ID, "file", "a.txt", 0, -1)
+			}
 			if err != nil {
 				t.Errorf("NewJob: %v", err)
 				return
@@ -313,9 +318,10 @@ func TestDrainReleasesAParkedPoll(t *testing.T) {
 	}
 }
 
-// One poll answers at most MaxOffersPerPoll offers, and the rest go out on
-// the next poll, which returns at once while offers are waiting.
-func TestAPollAnswersAtMostTheCapAndTheNextTheRest(t *testing.T) {
+// A share holds at most MaxJobsPerShare jobs: one more is ErrBusy and is
+// never offered, and every way a job ends (its visitor leaving, its body
+// read to the end, the sharer failing it) gives its place back.
+func TestNewJobRefusesBeyondTheCapUntilAJobEnds(t *testing.T) {
 	n := 0
 	g := NewRegistry(Config{
 		NewID:   func() string { return "aaaaaaaaaa" },
@@ -325,22 +331,48 @@ func TestAPollAnswersAtMostTheCapAndTheNextTheRest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for range MaxOffersPerPoll + 10 {
-		if _, err := g.NewJob(rec.ID, "file", "a.txt", 0, -1); err != nil {
+	jobs := make([]*Job, MaxJobsPerShare)
+	for i := range jobs {
+		if jobs[i], err = g.NewJob(rec.ID, "file", "a.txt", 0, -1); err != nil {
 			t.Fatal(err)
 		}
 	}
-	first, err := g.Poll(context.Background(), rec.ID, "alice", time.Second)
-	if err != nil || len(first) != MaxOffersPerPoll {
-		t.Fatalf("first poll = %d offers, %v; want %d", len(first), err, MaxOffersPerPoll)
-	}
-	for _, o := range first {
-		if _, ok := g.Claim("alice", o.Job); !ok {
-			t.Fatalf("claim %s refused", o.Job)
+	full := func(want bool) {
+		t.Helper()
+		j, err := g.NewJob(rec.ID, "file", "a.txt", 0, -1)
+		if got := errors.Is(err, ErrBusy); got != want {
+			t.Fatalf("NewJob busy = %v (%v), want %v", got, err, want)
+		}
+		if j != nil {
+			jobs = append(jobs, j)
 		}
 	}
-	rest, err := g.Poll(context.Background(), rec.ID, "alice", time.Second)
-	if err != nil || len(rest) != 10 {
-		t.Fatalf("second poll = %d offers, %v; want the 10 left", len(rest), err)
+	full(true)
+	if offers, _ := g.Poll(context.Background(), rec.ID, "alice", time.Second); len(offers) != MaxJobsPerShare {
+		t.Fatalf("offers = %d, want %d", len(offers), MaxJobsPerShare)
 	}
+
+	jobs[0].Cancel()
+	full(false)
+	full(true)
+
+	c, ok := g.Claim("alice", jobs[1].offer.Job)
+	if !ok {
+		t.Fatal("claim refused")
+	}
+	go func() { io.WriteString(c, "hi"); c.Close() }()
+	body, err := jobs[1].Body(context.Background(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.ReadAll(body)
+	full(false)
+	full(true)
+
+	g.Fail("alice", jobs[2].offer.Job, "source-gone")
+	if _, err := jobs[2].Body(context.Background(), time.Second); err == nil {
+		t.Fatal("a failed job answered a body")
+	}
+	full(false)
+	full(true)
 }

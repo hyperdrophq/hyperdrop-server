@@ -94,6 +94,21 @@ func liveShareOffline(w http.ResponseWriter) {
 	http.Error(w, "the person sharing this is offline right now, try again in a moment", http.StatusServiceUnavailable)
 }
 
+// liveShareBusyRetry is the Retry-After of a visitor turned away because the
+// share already holds liveshare.MaxJobsPerShare transfers.
+const liveShareBusyRetry = "5"
+
+// writeNewJobError answers a NewJob refusal: a share at its job cap is busy
+// (503, nothing reaches the sharer), any other refusal a share gone.
+func writeNewJobError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, liveshare.ErrBusy) {
+		w.Header().Set("Retry-After", liveShareBusyRetry)
+		http.Error(w, "the server is busy, try again in a moment", http.StatusServiceUnavailable)
+		return
+	}
+	http.NotFound(w, r)
+}
+
 // writeLiveShareJobError answers a job.Body failure that happened BEFORE any
 // bytes were sent, so nothing has been written to w yet and the status code
 // is still ours to choose. A *liveshare.FailedError names why the SHARER's own
@@ -177,7 +192,7 @@ func (h *handler) serveLiveShareFile(w http.ResponseWriter, r *http.Request, v s
 	}
 	job, err := h.liveShareReg.NewJob(v.ID, "file", f.Path, start, jEnd)
 	if err != nil {
-		http.NotFound(w, r)
+		writeNewJobError(w, r, err)
 		return
 	}
 	body, err := job.Body(r.Context(), liveShareClaimWait)
@@ -236,7 +251,7 @@ func (h *handler) serveLiveShareZip(w http.ResponseWriter, r *http.Request, v sh
 	}
 	job, err := h.liveShareReg.NewJob(v.ID, "zip", dir, 0, -1)
 	if err != nil {
-		http.NotFound(w, r)
+		writeNewJobError(w, r, err)
 		return
 	}
 	body, err := job.Body(r.Context(), liveShareClaimWait)
