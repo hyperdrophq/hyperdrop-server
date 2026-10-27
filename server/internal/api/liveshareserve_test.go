@@ -818,11 +818,12 @@ func doLiveShareGetFrom(t *testing.T, h http.Handler, path, addr string) *httpte
 }
 
 // One visitor address holds at most liveshare.MaxJobsPerAddress of a live
-// share's transfers (an IPv6 address by its /64): one more from it is 503
-// with Retry-After and never offered to the sharer, while another address
-// still gets in.
-func TestLiveShareRefusesAThirdJobFromOneAddress(t *testing.T) {
-	h := newTestLiveShareHandler(t)
+// share's transfers (an IPv6 address by its /64). One more from it waits,
+// offering the sharer nothing, while another address gets in at once; it
+// goes ahead when one of its address's transfers ends, and a wait past
+// Config.AddressWait is 503 with Retry-After.
+func TestLiveShareQueuesAThirdJobFromOneAddress(t *testing.T) {
+	h := newTestHandlerLiveShare(t, liveshare.Config{AddressWait: 2 * time.Second})
 	mux := h.routes()
 	sh := createLiveShare(t, mux, testToken, `{"name":"demo","files":[`+
 		`{"path":"f.txt","size":10,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}]}`)
@@ -833,12 +834,14 @@ func TestLiveShareRefusesAThirdJobFromOneAddress(t *testing.T) {
 			c()
 		}
 	})
-	park := func(addr string) {
+	park := func(addr string) chan struct{} {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancels = append(cancels, cancel)
 		r := httptest.NewRequest("GET", path, nil).WithContext(ctx)
 		r.RemoteAddr = addr
-		go mux.ServeHTTP(httptest.NewRecorder(), r)
+		done := make(chan struct{})
+		go func() { mux.ServeHTTP(httptest.NewRecorder(), r); close(done) }()
+		return done
 	}
 	offered := func(want int) {
 		t.Helper()
@@ -857,14 +860,50 @@ func TestLiveShareRefusesAThirdJobFromOneAddress(t *testing.T) {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
-	park("[2001:db8:1:2::5]:1000")
+	firstDone := park("[2001:db8:1:2::5]:1000")
 	park("[2001:db8:1:2::6]:1000")
 	offered(liveshare.MaxJobsPerAddress)
-	rec := doLiveShareGetFrom(t, mux, path, "[2001:db8:1:2::7]:1000")
-	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "5" {
-		t.Fatalf("a third from one /64 = %d Retry-After %q, want 503 and 5", rec.Code, rec.Header().Get("Retry-After"))
-	}
-	offered(liveshare.MaxJobsPerAddress)
+	third := park("[2001:db8:1:2::7]:1000")
 	park("198.51.100.9:1000")
 	offered(liveshare.MaxJobsPerAddress + 1)
+	select {
+	case <-third:
+		t.Fatal("a third transfer from one /64 did not wait")
+	case <-time.After(200 * time.Millisecond):
+	}
+	cancels[0]()
+	<-firstDone
+	offered(liveshare.MaxJobsPerAddress + 1)
+	select {
+	case <-third:
+		t.Fatal("the waiting transfer ended instead of taking the freed place")
+	default:
+	}
+
+	quick := newTestHandlerLiveShare(t, liveshare.Config{AddressWait: 100 * time.Millisecond})
+	qmux := quick.routes()
+	qsh := createLiveShare(t, qmux, testToken, `{"name":"demo","files":[`+
+		`{"path":"f.txt","size":10,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}]}`)
+	qpath := "/download/" + qsh.ID + "/" + qsh.Files[0].Slug
+	for range liveshare.MaxJobsPerAddress {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancels = append(cancels, cancel)
+		r := httptest.NewRequest("GET", qpath, nil).WithContext(ctx)
+		r.RemoteAddr = "203.0.113.5:1000"
+		go qmux.ServeHTTP(httptest.NewRecorder(), r)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		offers, _ := quick.liveShareReg.Poll(context.Background(), qsh.ID, metadb.DefaultAdminName, 50*time.Millisecond)
+		if len(offers) == liveshare.MaxJobsPerAddress {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("offers = %d, want %d", len(offers), liveshare.MaxJobsPerAddress)
+		}
+	}
+	rec := doLiveShareGetFrom(t, qmux, qpath, "203.0.113.5:2000")
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "5" {
+		t.Fatalf("a wait past its bound = %d Retry-After %q, want 503 and 5", rec.Code, rec.Header().Get("Retry-After"))
+	}
 }

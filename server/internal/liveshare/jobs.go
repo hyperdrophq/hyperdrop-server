@@ -13,7 +13,7 @@ var (
 	ErrNoShare   = errors.New("no such live share")
 	ErrJobFailed = errors.New("live share transfer failed")
 	// ErrBusy is NewJob on a share already holding MaxJobsPerShare jobs, or
-	// MaxJobsPerAddress from the job's address.
+	// one that waited Config.AddressWait for a place of its address.
 	ErrBusy = errors.New("live share has too many transfers in flight")
 )
 
@@ -70,11 +70,15 @@ type jobSet struct {
 	jobs   map[string]*Job // offered jobs: unclaimed, not failed
 	active int             // jobs holding a place, claimed ones included
 	byAddr map[string]int  // active by visitor address; an address with none has no entry
-	wake   chan struct{}   // buffered 1; NewJob signals, Poll drains
+	// freed holds, for an address NewJob is waiting on, the channel the
+	// address's next release closes (and deletes), waking every waiter.
+	freed map[string]chan struct{}
+	wake  chan struct{} // buffered 1; NewJob signals, Poll drains
 }
 
 func newJobSet() *jobSet {
-	return &jobSet{jobs: map[string]*Job{}, byAddr: map[string]int{}, wake: make(chan struct{}, 1)}
+	return &jobSet{jobs: map[string]*Job{}, byAddr: map[string]int{},
+		freed: map[string]chan struct{}{}, wake: make(chan struct{}, 1)}
 }
 
 func (js *jobSet) signal() {
@@ -107,31 +111,63 @@ func (j *Job) fail(code string) {
 }
 
 // NewJob offers the sharer a transfer for a visitor whose address key is
-// addr, or answers ErrBusy, offering nothing, when the share or that
-// address already holds its cap.
-func (g *Registry) NewJob(shareID, addr, kind, path string, start, end int64) (*Job, error) {
+// addr. While the address holds MaxJobsPerAddress of the share's jobs it
+// waits for one of them to end, holding no place and offering nothing, and
+// gives up with ctx's error when ctx ends or with ErrBusy after
+// Config.AddressWait. With a place of its address, a share already holding
+// MaxJobsPerShare jobs is ErrBusy at once.
+func (g *Registry) NewJob(ctx context.Context, shareID, addr, kind, path string, start, end int64) (*Job, error) {
 	g.mu.Lock()
 	s, ok := g.shares[shareID]
 	g.mu.Unlock()
 	if !ok {
 		return nil, ErrNoShare
 	}
+	js := s.jobs
+	var bound *time.Timer
+	js.mu.Lock()
+	for js.byAddr[addr] >= MaxJobsPerAddress {
+		freed := js.freed[addr]
+		if freed == nil {
+			freed = make(chan struct{})
+			js.freed[addr] = freed
+		}
+		js.mu.Unlock()
+		if bound == nil {
+			bound = time.NewTimer(g.cfg.AddressWait)
+			defer bound.Stop()
+		}
+		select {
+		case <-freed:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-bound.C:
+			return nil, ErrBusy
+		}
+		// The share may have ended while the request waited.
+		g.mu.Lock()
+		cur := g.shares[shareID]
+		g.mu.Unlock()
+		if cur != s {
+			return nil, ErrNoShare
+		}
+		js.mu.Lock()
+	}
+	if js.active >= MaxJobsPerShare {
+		js.mu.Unlock()
+		return nil, ErrBusy
+	}
 	pr, pw := io.Pipe()
 	j := &Job{
 		offer: Offer{Job: "j_" + g.cfg.NewSlug(), Kind: kind, Path: path, Start: start, End: end},
 		owner: s.rec.Owner, pr: pr, pw: pw,
-		ready: make(chan struct{}), set: s.jobs, addr: addr,
+		ready: make(chan struct{}), set: js, addr: addr,
 	}
-	s.jobs.mu.Lock()
-	if s.jobs.active >= MaxJobsPerShare || s.jobs.byAddr[addr] >= MaxJobsPerAddress {
-		s.jobs.mu.Unlock()
-		return nil, ErrBusy
-	}
-	s.jobs.active++
-	s.jobs.byAddr[addr]++
-	s.jobs.jobs[j.offer.Job] = j
-	s.jobs.mu.Unlock()
-	s.jobs.signal()
+	js.active++
+	js.byAddr[addr]++
+	js.jobs[j.offer.Job] = j
+	js.mu.Unlock()
+	js.signal()
 	return j, nil
 }
 
@@ -143,6 +179,10 @@ func (j *Job) release() {
 		j.set.active--
 		if j.set.byAddr[j.addr]--; j.set.byAddr[j.addr] == 0 {
 			delete(j.set.byAddr, j.addr)
+		}
+		if freed, ok := j.set.freed[j.addr]; ok {
+			close(freed)
+			delete(j.set.freed, j.addr)
 		}
 		j.set.mu.Unlock()
 	})
@@ -208,7 +248,9 @@ func (j *Job) Cancel() {
 const MaxJobsPerShare = 8
 
 // MaxJobsPerAddress bounds the jobs one visitor address holds of a share at
-// once, within MaxJobsPerShare.
+// once, within MaxJobsPerShare. One more from that address waits for one of
+// the address's own places (NewJob), so a browser fetching a page's assets
+// at once gets every one of them while one address never fills the share.
 const MaxJobsPerAddress = 2
 
 func (g *Registry) Poll(ctx context.Context, shareID, owner string, park time.Duration) ([]Offer, error) {

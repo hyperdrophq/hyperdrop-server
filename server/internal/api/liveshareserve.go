@@ -95,14 +95,19 @@ func liveShareOffline(w http.ResponseWriter) {
 }
 
 // liveShareBusyRetry is the Retry-After of a visitor turned away because the
-// share already holds liveshare.MaxJobsPerShare transfers, or its address
-// (addrKey: an IPv4 address, an IPv6 address's /64) liveshare.MaxJobsPerAddress.
+// share already holds liveshare.MaxJobsPerShare transfers, or because its
+// address (addrKey: an IPv4 address, an IPv6 address's /64) held
+// liveshare.MaxJobsPerAddress for as long as NewJob waits.
 const liveShareBusyRetry = "5"
 
-// writeNewJobError answers a NewJob refusal: a share or address at its job
-// cap is busy (503, nothing reaches the sharer), any other refusal a share
-// gone.
+// writeNewJobError answers a NewJob refusal: a share at its job cap, or a
+// visitor that waited out its address's places, is busy (503, nothing
+// reaches the sharer); a visitor that left while it waited is answered
+// nothing; any other refusal is a share gone.
 func writeNewJobError(w http.ResponseWriter, r *http.Request, err error) {
+	if r.Context().Err() != nil {
+		return
+	}
 	if errors.Is(err, liveshare.ErrBusy) {
 		w.Header().Set("Retry-After", liveShareBusyRetry)
 		http.Error(w, "the server is busy, try again in a moment", http.StatusServiceUnavailable)
@@ -192,7 +197,7 @@ func (h *handler) serveLiveShareFile(w http.ResponseWriter, r *http.Request, v s
 	if end == f.Size-1 {
 		jEnd = -1 // "to EOF" keeps the wire shape the same for a whole file
 	}
-	job, err := h.liveShareReg.NewJob(v.ID, addrKey(clientIP(r)), "file", f.Path, start, jEnd)
+	job, err := h.liveShareReg.NewJob(r.Context(), v.ID, addrKey(clientIP(r)), "file", f.Path, start, jEnd)
 	if err != nil {
 		writeNewJobError(w, r, err)
 		return
@@ -251,7 +256,7 @@ func (h *handler) serveLiveShareZip(w http.ResponseWriter, r *http.Request, v sh
 		writeHeaders()
 		return
 	}
-	job, err := h.liveShareReg.NewJob(v.ID, addrKey(clientIP(r)), "zip", dir, 0, -1)
+	job, err := h.liveShareReg.NewJob(r.Context(), v.ID, addrKey(clientIP(r)), "zip", dir, 0, -1)
 	if err != nil {
 		writeNewJobError(w, r, err)
 		return

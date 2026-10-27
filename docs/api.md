@@ -1108,9 +1108,10 @@ suspended owner, no-embed), falling back to the live registry when no stored sha
   `/zip` answer `503` with `Retry-After: 30` and a plain-text sentence. The listing still renders,
   with an offline note.
 - **A visitor waits up to 30 seconds** for the sharer's client to take the job; past that, `503`.
-- **A share holds at most 8 visitor transfers at once**, waiting or streaming, and at most 2 from
-  one visitor address (an IPv6 address by its /64); one more answers `503` with
-  `Retry-After: 5` and never reaches the sharer.
+- **A share holds at most 8 visitor transfers at once**, waiting or streaming; one more answers
+  `503` with `Retry-After: 5` and never reaches the sharer. One visitor address (an IPv6 address
+  by its /64) holds at most 2: its further requests wait up to 30 seconds for one of its own to
+  end, and then get the same `503`.
 - **The ETag** is `"<size>-<mtime in Unix nanoseconds>"`, from the manifest. It is strong because
   the sharer's client re-checks size and mtime before every transfer and refuses to serve a file
   that changed.

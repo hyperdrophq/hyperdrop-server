@@ -15,6 +15,7 @@ const (
 	defaultOfflineAfter = 10 * time.Second
 	defaultMaxPerOwner  = 3
 	defaultMaxFiles     = 100000
+	defaultAddressWait  = 30 * time.Second
 )
 
 var (
@@ -69,6 +70,7 @@ type Config struct {
 	MaxPerOwner  int              // 0 = 3
 	MaxVisitors  int              // 0 = 100000; tokens past it are not kept
 	MaxFiles     int              // 0 = 100000; a Patch past it is refused
+	AddressWait  time.Duration    // 0 = 30 s; how long NewJob waits for a place of the visitor's address
 	NewID        func() string    // shareid.NewID
 	NewSlug      func() string    // shareid.NewSlug
 	Now          func() time.Time // tests inject a fake clock
@@ -113,6 +115,9 @@ func NewRegistry(cfg Config) *Registry {
 	}
 	if cfg.MaxFiles <= 0 {
 		cfg.MaxFiles = defaultMaxFiles
+	}
+	if cfg.AddressWait <= 0 {
+		cfg.AddressWait = defaultAddressWait
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
