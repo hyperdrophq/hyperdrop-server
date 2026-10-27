@@ -656,7 +656,10 @@ func insertTokenRow(tx *sql.Tx, name, label string, createdAt time.Time) (raw, i
 }
 
 // trimTokens signs out the account's least recently used tokens past
-// MaxTokensPerAccount, never one keep names.
+// MaxTokensPerAccount, never one keep names and never one that signed in a
+// computer by phone or a web session still listed (via_token): deleting it
+// would detach those from the cascade that revokes them with it
+// (RevokeTokenCascade), so the next least recently used token goes instead.
 func trimTokens(tx *sql.Tx, name string, keep []string) error {
 	var n int
 	if err := tx.QueryRow(`SELECT count(*) FROM tokens WHERE username = ?`, name).Scan(&n); err != nil {
@@ -665,7 +668,10 @@ func trimTokens(tx *sql.Tx, name string, keep []string) error {
 	if n <= MaxTokensPerAccount {
 		return nil
 	}
-	rows, err := tx.Query(`SELECT id FROM tokens WHERE username = ? ORDER BY coalesce(last_used_at, created_at), id`, name)
+	rows, err := tx.Query(`SELECT id FROM tokens AS t WHERE username = ?
+		AND NOT EXISTS (SELECT 1 FROM tokens AS d WHERE d.username = t.username AND d.via_token = t.id
+			AND (d.sign_in_method = ? OR d.kind = ?))
+		ORDER BY coalesce(last_used_at, created_at), id`, name, SignInMethodPhone, TokenKindWeb)
 	if err != nil {
 		return err
 	}

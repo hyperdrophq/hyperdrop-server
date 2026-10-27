@@ -2,6 +2,7 @@ package metadb
 
 import (
 	"database/sql"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -71,6 +72,80 @@ func TestAMintPastTheCapSignsOutTheLeastRecentlyUsed(t *testing.T) {
 	if _, err := db.UserByToken(raws[1], ClientInfo{}); err == nil {
 		t.Fatal("the least recently used token survived the trim")
 	}
+}
+
+// The trim never signs out a token that signed in a computer by phone or a
+// web session (via_token): deleting it would detach them from the cascade
+// that revokes them with it. It signs out the next least recently used
+// token instead. A token that only linked a phone is trimmed as any other.
+func TestTheTrimKeepsATokenWithPhoneOrWebDependents(t *testing.T) {
+	for _, dep := range []struct {
+		name, set string
+	}{
+		{"phone", `sign_in_method = 'phone'`},
+		{"web", `kind = 'web'`},
+	} {
+		t.Run(dep.name, func(t *testing.T) {
+			db := openTest(t)
+			old := MaxTokensPerAccount
+			MaxTokensPerAccount = 4
+			t.Cleanup(func() { MaxTokensPerAccount = old })
+			if _, err := db.CreateUser("guest", "guest-password", RoleUser, Settings{}); err != nil {
+				t.Fatal(err)
+			}
+			var ids []string
+			for i := range 4 {
+				raw, err := db.MintTokenCreatedAt("guest", "d", at.Add(time.Duration(i)*time.Minute))
+				if err != nil {
+					t.Fatal(err)
+				}
+				ids = append(ids, tokenOf(t, db, "guest", TokenHash(raw)).ID)
+			}
+			// The least recently used token approved the newest one.
+			if err := db.write(func(tx *sql.Tx) error {
+				_, err := tx.Exec(`UPDATE tokens SET via_token = ?, `+dep.set+` WHERE id = ?`, ids[0], ids[3])
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.MintToken("guest", "new"); err != nil {
+				t.Fatal(err)
+			}
+			left := tokenIDs(t, db, "guest")
+			if len(left) != MaxTokensPerAccount || !slices.Contains(left, ids[0]) || !slices.Contains(left, ids[3]) || slices.Contains(left, ids[1]) {
+				t.Fatalf("left %v of %v: want the approver and its dependent kept and the next oldest signed out", left, ids)
+			}
+		})
+	}
+	t.Run("linked phone", func(t *testing.T) {
+		db := openTest(t)
+		old := MaxTokensPerAccount
+		MaxTokensPerAccount = 4
+		t.Cleanup(func() { MaxTokensPerAccount = old })
+		if _, err := db.CreateUser("guest", "guest-password", RoleUser, Settings{}); err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for i := range 4 {
+			raw, err := db.MintTokenCreatedAt("guest", "d", at.Add(time.Duration(i)*time.Minute))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids = append(ids, tokenOf(t, db, "guest", TokenHash(raw)).ID)
+		}
+		if err := db.write(func(tx *sql.Tx) error {
+			_, err := tx.Exec(`UPDATE tokens SET via_token = ? WHERE id = ?`, ids[0], ids[3])
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.MintToken("guest", "new"); err != nil {
+			t.Fatal(err)
+		}
+		if left := tokenIDs(t, db, "guest"); slices.Contains(left, ids[0]) {
+			t.Fatalf("left %v: the token that only linked a phone was kept", left)
+		}
+	})
 }
 
 // Every authenticated request reads the account's tokens in order, which
