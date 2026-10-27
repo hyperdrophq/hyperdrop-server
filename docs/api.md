@@ -342,7 +342,7 @@ account, or the same share). The counters live in memory and a restart clears th
 | A password at sign-in; an invite; a device-link secret or poll | the address |
 | A phone sign-in request or its poll | nothing is counted (both secrets are 32 random bytes), but a locked-out address is refused, an address holds at most 3 live requests and an IPv6 /48 at most 32 |
 | A second-factor code at sign-in | the address and the account |
-| A step-up password or code; an enrolment's confirm code; a device-link approval's code | the address and the account |
+| A step-up password or code; an enrolment's confirm code; a device-link approval's code | the address and the calling token |
 | A share's password (`POST /unlock/{id}`, `?pw=`) | the address, on a separate counter |
 | A password or code at the web sign-in | the address and the code's account key as at sign-in, plus the account from every address: 20 wrong within an hour make that account's web sign-in wait an hour (a name no account has waits alike); a wait on the account's keys, this one or the codes, says "for this account", one on the address "from your address"; the apps' sign-in never reads it |
 

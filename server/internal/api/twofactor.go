@@ -96,15 +96,17 @@ func (h *handler) webElevated(r *http.Request) bool {
 // lockout: a wrong password or a wrong code counts exactly as it does at
 // login, a missing code does not, and a locked-out caller is refused before
 // anything is checked. It counts under two keys, the caller's address and
-// the account (stepUpAccountKey), because a step-up runs under a bearer
+// the calling token (stepUpKey), because a step-up runs under a bearer
 // token and a stolen one could otherwise spread its guesses over as many
-// addresses as it has. Only a step-up that proved everything the account
+// addresses as it has. The token, not the account: a stolen token's
+// guesses must not lock the owner's other devices out of their own
+// step-ups. Only a step-up that proved everything the account
 // has clears the guesses aimed at it, so a caller holding the right
 // password cannot reset the count between guesses of the code.
 func (h *handler) stepUp(w http.ResponseWriter, r *http.Request, password, code string, withCode bool) bool {
 	u := reqUser(r)
 	now := time.Now()
-	att, until, ok := h.limits.login.admit(now, addrKey(clientIP(r)), stepUpAccountKey(u.Username))
+	att, until, ok := h.limits.login.admit(now, addrKey(clientIP(r)), h.stepUpKey(r))
 	if !ok {
 		writeStepUpLockedOut(w, until, now)
 		return false
@@ -150,7 +152,7 @@ func (h *handler) stepUpCode(w http.ResponseWriter, r *http.Request, code string
 	}
 	u := reqUser(r)
 	now := time.Now()
-	att, until, ok := h.limits.login.admit(now, addrKey(clientIP(r)), stepUpAccountKey(u.Username))
+	att, until, ok := h.limits.login.admit(now, addrKey(clientIP(r)), h.stepUpKey(r))
 	if !ok {
 		writeStepUpLockedOut(w, until, now)
 		return false
@@ -166,11 +168,20 @@ func (h *handler) stepUpCode(w http.ResponseWriter, r *http.Request, code string
 	return true
 }
 
-// stepUpAccountKey is the login lockout's key for an account's step-ups,
+// stepUpKey is the login lockout's key for the calling token's step-ups,
 // beside the per-address keys. Login never reads it, so guesses made with
-// a stolen token cannot lock the owner out of signing in.
-func stepUpAccountKey(name string) string {
-	return "account:" + name
+// a stolen token cannot lock the owner out of signing in. A bearer naming
+// no token row counts under its account.
+func (h *handler) stepUpKey(r *http.Request) string {
+	if id := h.callerToken(r).ID; id != "" {
+		return stepUpTokenKey(id)
+	}
+	return "account:" + reqUser(r).Username
+}
+
+// stepUpTokenKey is stepUpKey for the token whose id is id.
+func stepUpTokenKey(id string) string {
+	return "token:" + id
 }
 
 // writeStepUpLockedOut answers a step-up the login lockout has blocked.
@@ -233,7 +244,7 @@ func (h *handler) totpConfirm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now()
-	att, until, ok := h.limits.login.admit(now, addrKey(clientIP(r)), stepUpAccountKey(u.Username))
+	att, until, ok := h.limits.login.admit(now, addrKey(clientIP(r)), h.stepUpKey(r))
 	if !ok {
 		writeStepUpLockedOut(w, until, now)
 		return

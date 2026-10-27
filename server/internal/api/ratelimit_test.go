@@ -296,7 +296,7 @@ func TestAnAccountKeyIsNeverRefusedForCapacity(t *testing.T) {
 		t.Fatal("the sign-in's account key refused by a full map")
 	}
 	att.succeeded("admin")
-	if blocked(l, later, "198.51.100.4", stepUpAccountKey("admin")) {
+	if blocked(l, later, "198.51.100.4", stepUpTokenKey("0123456789abcdef")) {
 		t.Fatal("a step-up's account key refused by a full map")
 	}
 }

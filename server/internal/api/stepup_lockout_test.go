@@ -46,9 +46,29 @@ func TestAWrongStepUpPasswordCountsOnTheLoginLockout(t *testing.T) {
 	}
 }
 
-// Guesses spread over many addresses still meet the account's own count,
+// A stolen token's wrong step-ups block that token alone: the owner's other
+// device still changes the password, turns the factor off or links a device.
+func TestStepUpFailuresFromOneTokenDoNotBlockAnother(t *testing.T) {
+	h, _, _ := newMultiUserAPI(t)
+	other, code := login(t, h, "admin", testAdminPassword)
+	if code != http.StatusOK {
+		t.Fatalf("login = %d", code)
+	}
+	for i := range pwFailLimit {
+		addr := fmt.Sprintf("198.51.100.%d:1000", i+1)
+		doReqFrom(t, h, "PATCH", "/api/me/password", testToken, changePasswordBody("wrong"), addr)
+	}
+	if rec := doReqFrom(t, h, "PATCH", "/api/me/password", testToken, changePasswordBody(testAdminPassword), "192.0.2.78:1000"); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("the guessing token's step-up = %d, want 429", rec.Code)
+	}
+	if rec := doReqFrom(t, h, "PATCH", "/api/me/password", other, changePasswordBody(testAdminPassword), "192.0.2.77:1000"); rec.Code != http.StatusOK {
+		t.Fatalf("the other token's step-up = %d %s, want 200", rec.Code, rec.Body)
+	}
+}
+
+// Guesses spread over many addresses still meet the token's own count,
 // and that count never stops the owner signing in.
-func TestStepUpGuessesFromManyAddressesLockTheAccountsStepUps(t *testing.T) {
+func TestStepUpGuessesFromManyAddressesLockTheTokensStepUps(t *testing.T) {
 	h, _, _ := newMultiUserAPI(t)
 	for i := range pwFailLimit {
 		addr := fmt.Sprintf("198.51.100.%d:1000", i+1)

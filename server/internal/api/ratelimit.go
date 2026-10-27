@@ -52,10 +52,11 @@ func keyLimit(key string) (limit int, block time.Duration) {
 // instead, and the map holds no more entries than the bound. pwPruneEvery is
 // how often stale entries are swept, whatever the map's size.
 //
-// An account's keys (totp:, account:, web:) are not counted against the
-// bound and are never evicted: they are made only for an account the caller
-// proved the password of, holds a token for, or that exists (webSignInKey),
-// so there are at most as many as there are accounts.
+// An account's keys (totp:, token:, account:, web:) are not counted against
+// the bound and are never evicted: they are made only for an account the
+// caller proved the password of, a token the caller holds, or an account
+// that exists (webSignInKey), so there are at most as many as there are
+// accounts and their tokens (MaxTokensPerAccount each).
 const (
 	pwMaxKeys    = 1 << 16
 	pwEvictProbe = 8
@@ -89,7 +90,7 @@ type pwAttempts struct {
 type pwLimiter struct {
 	mu        sync.Mutex
 	byKey     map[string]*pwAttempts // address keys, bounded by pwMaxKeys
-	accounts  map[string]*pwAttempts // account keys, one per account at most
+	accounts  map[string]*pwAttempts // account and token keys, bounded by the rows they name
 	lastPrune time.Time
 }
 
@@ -97,10 +98,11 @@ func newPWLimiter() *pwLimiter {
 	return &pwLimiter{byKey: make(map[string]*pwAttempts), accounts: make(map[string]*pwAttempts)}
 }
 
-// isAccountKey reports whether key names an account (totpLoginKey,
-// stepUpAccountKey, webSignInKey) rather than an address.
+// isAccountKey reports whether key names an account or one of its tokens
+// (totpLoginKey, stepUpKey, webSignInKey) rather than an address.
 func isAccountKey(key string) bool {
-	return strings.HasPrefix(key, "totp:") || strings.HasPrefix(key, "account:") || strings.HasPrefix(key, webAccountPrefix)
+	return strings.HasPrefix(key, "totp:") || strings.HasPrefix(key, "token:") ||
+		strings.HasPrefix(key, "account:") || strings.HasPrefix(key, webAccountPrefix)
 }
 
 // entries is the map key lives in. Runs under l.mu.
