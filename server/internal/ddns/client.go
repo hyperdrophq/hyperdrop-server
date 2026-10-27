@@ -80,12 +80,17 @@ func (c *Client) base() string {
 	return c.BaseURL
 }
 
-// httpClient is HTTP, else a client with a 20-second timeout.
+// httpClient is HTTP, else a client with a 20-second timeout, and in both
+// cases one that follows no redirect: a 307 would re-send a claim's body,
+// the machine's token in it, to the host the answer names. A 3xx reaches
+// the caller as its own status, which every call refuses.
 func (c *Client) httpClient() *http.Client {
-	if c.HTTP == nil {
-		return &http.Client{Timeout: 20 * time.Second}
+	hc := http.Client{Timeout: 20 * time.Second}
+	if c.HTTP != nil {
+		hc = *c.HTTP
 	}
-	return c.HTTP
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &hc
 }
 
 // cgnat is the carrier-grade NAT range, 100.64.0.0/10.

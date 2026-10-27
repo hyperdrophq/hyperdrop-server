@@ -11,6 +11,33 @@ import (
 	"unicode/utf8"
 )
 
+// The names client follows no redirect: a 307 would re-send a claim's
+// body, the machine's token in it, to whatever host the answer names, so a
+// 3xx is an error and the other host hears nothing.
+func TestNamesClientDoesNotFollowRedirects(t *testing.T) {
+	var reached bool
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reached = true
+	}))
+	defer other.Close()
+	names := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	defer names.Close()
+
+	for _, c := range []*Client{{BaseURL: names.URL}, {BaseURL: names.URL, HTTP: &http.Client{}}} {
+		if _, err := c.Claim(context.Background(), "alpha", "server-id", "the-secret-token"); err == nil {
+			t.Fatal("a claim answered 307 succeeded")
+		}
+		if _, err := c.Update(context.Background(), "the-secret-token"); err == nil {
+			t.Fatal("an update answered 307 succeeded")
+		}
+		if reached {
+			t.Fatal("the redirect was followed to another host")
+		}
+	}
+}
+
 func TestUpdateSendsTheTokenAsABearerAndReadsTheAnswer(t *testing.T) {
 	var gotAuth, gotPath string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
