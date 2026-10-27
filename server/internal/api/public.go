@@ -346,6 +346,8 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 			h.recordVisit(v, h.visitorToken(r))
 		}
 	}
+	w, clearDeadline := withStallDeadlines(w)
+	defer clearDeadline()
 	if v.LiveShare {
 		h.serveLiveShareFile(w, r, v, f, inline)
 		return

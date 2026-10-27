@@ -38,7 +38,7 @@ func (p *pacedWriter) Write(b []byte) (int, error) {
 // zipSem's slots for as long as it likes.
 func TestZipEndsAStreamReadBelowTheMinimumRate(t *testing.T) {
 	stream := func(p *pacedWriter, then func(), total int) error {
-		sw := newStallWriter(p, http.NewResponseController(httptest.NewRecorder()), zipMinRate)
+		sw := newStallWriter(p, http.NewResponseController(httptest.NewRecorder()), zipStallTimeout, zipMinRate)
 		sw.now = p.now
 		sw.since = p.now()
 		buf := make([]byte, 64<<10)

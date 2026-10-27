@@ -64,14 +64,15 @@ var errZipTooSlow = errors.New("the client read the stream below its minimum rat
 type stallWriter struct {
 	w       io.Writer
 	rc      *http.ResponseController
+	stall   time.Duration    // how long one chunk may wait on the client
 	minRate float64          // bytes a second; 0 judges no rate
 	now     func() time.Time // the rate's clock
 	since   time.Time        // when the window began
 	sent    int64            // bytes written in the window
 }
 
-func newStallWriter(w io.Writer, rc *http.ResponseController, minRate int) *stallWriter {
-	return &stallWriter{w: w, rc: rc, minRate: float64(minRate), now: time.Now, since: time.Now()}
+func newStallWriter(w io.Writer, rc *http.ResponseController, stall time.Duration, minRate int) *stallWriter {
+	return &stallWriter{w: w, rc: rc, stall: stall, minRate: float64(minRate), now: time.Now, since: time.Now()}
 }
 
 func (s *stallWriter) Write(p []byte) (int, error) {
@@ -81,7 +82,7 @@ func (s *stallWriter) Write(p []byte) (int, error) {
 			return n, err
 		}
 		chunk := p[:min(len(p), zipStallChunk)]
-		_ = s.rc.SetWriteDeadline(time.Now().Add(zipStallTimeout))
+		_ = s.rc.SetWriteDeadline(time.Now().Add(s.stall))
 		m, err := s.w.Write(chunk)
 		n += m
 		s.sent += int64(m)
@@ -283,7 +284,7 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 	// The connection outlives this response (keep-alive), so the deadline
 	// the stream set must not outlive it too.
 	defer func() { _ = rc.SetWriteDeadline(time.Time{}) }()
-	zw := zip.NewWriter(newStallWriter(w, rc, zipMinRate))
+	zw := zip.NewWriter(newStallWriter(w, rc, zipStallTimeout, zipMinRate))
 	open := h.entryOpener(v)
 	defer open.Close()
 	for _, f := range entries {
