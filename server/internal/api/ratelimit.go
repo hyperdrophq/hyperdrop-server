@@ -149,15 +149,26 @@ func (e *laneState) refusal(now time.Time) (time.Time, bool) {
 
 // reserve holds one guess of a lane that does not refuse it at now: a lane
 // past its quiet hour starts free, and a guess past the free ones holds the
-// next for laneSpacing.
-func (e *laneState) reserve(now time.Time) {
+// next for laneSpacing. For such a guess it answers the spacing it set and
+// the one it replaced, so an abandoned attempt can give its slot back
+// (pwAttempt.abandon).
+func (e *laneState) reserve(now time.Time) (prev, set time.Time, spaced bool) {
 	if e.quiet(now) {
 		e.fails, e.nextAt = 0, time.Time{}
 	}
 	if e.fails+e.inFlight >= laneFree {
-		e.nextAt = now.Add(laneSpacing)
+		prev, set, spaced = e.nextAt, now.Add(laneSpacing), true
+		e.nextAt = set
 	}
 	e.inFlight++
+	return prev, set, spaced
+}
+
+// laneSpaced is the spacing an attempt's guess set on the lane key, set,
+// and the spacing it replaced, prev.
+type laneSpaced struct {
+	key       string
+	prev, set time.Time
 }
 
 // stale reports whether the lane carries no information at now.
@@ -235,12 +246,14 @@ func (a *pwAttempts) stale(now time.Time) bool {
 // abandon settles it; until then it holds one of each tracked key's
 // guesses, so a burst sent at once can never have more guesses checked than
 // the key has left. keys holds the tracked keys only: an address or a lane
-// admitted untracked counts nothing.
+// admitted untracked counts nothing. spaced holds the spacing each lane's
+// guess past the free ones set, for abandon to give back.
 type pwAttempt struct {
-	l    *pwLimiter
-	keys []string
-	now  time.Time
-	done bool
+	l      *pwLimiter
+	keys   []string
+	spaced []laneSpaced
+	now    time.Time
+	done   bool
 }
 
 // admit reserves one guess under every key, or none: a key that is blocked,
@@ -290,7 +303,7 @@ func (l *pwLimiter) admit(now time.Time, keys ...string) (*pwAttempt, time.Time,
 			return nil, now.Add(pwBusyRetry), false
 		}
 	}
-	tracked := make([]string, 0, len(keys))
+	att := &pwAttempt{l: l, keys: make([]string, 0, len(keys)), now: now}
 	for _, k := range keys {
 		if isLaneKey(k) {
 			e := l.lanes[k]
@@ -301,8 +314,10 @@ func (l *pwLimiter) admit(now time.Time, keys ...string) (*pwAttempt, time.Time,
 				e = &laneState{}
 				l.lanes[k] = e
 			}
-			e.reserve(now)
-			tracked = append(tracked, k)
+			if prev, set, spaced := e.reserve(now); spaced {
+				att.spaced = append(att.spaced, laneSpaced{key: k, prev: prev, set: set})
+			}
+			att.keys = append(att.keys, k)
 			continue
 		}
 		m := l.entries(k)
@@ -315,9 +330,9 @@ func (l *pwLimiter) admit(now time.Time, keys ...string) (*pwAttempt, time.Time,
 			m[k] = a
 		}
 		a.inFlight++
-		tracked = append(tracked, k)
+		att.keys = append(att.keys, k)
 	}
-	return &pwAttempt{l: l, keys: tracked, now: now}, time.Time{}, true
+	return att, time.Time{}, true
 }
 
 // evictOne drops one sampled address entry, never one with an attempt in
@@ -459,6 +474,7 @@ func (a *pwAttempt) extend(key string) (time.Time, bool) {
 	}
 	more.done = true
 	a.keys = append(a.keys, more.keys...)
+	a.spaced = append(a.spaced, more.spaced...)
 	return time.Time{}, true
 }
 
@@ -545,8 +561,12 @@ func (a *pwAttempt) succeeded(target string) {
 }
 
 // abandon settles the attempt without an outcome: nothing was guessed (a
-// missing code, a pending poll), the check could not run (a database fault),
-// or the client left before it ran.
+// missing code, a pending poll), the check could not run (a database fault,
+// a full compare queue), or the client left before it ran. No wrong guess
+// was checked, so a lane's guess past the free ones gives its slot back: a
+// lane whose spacing is still the one this attempt set returns to the
+// spacing it had before. A spacing that has moved since (freed by a quiet
+// hour or a password set) is left as it is.
 func (a *pwAttempt) abandon() {
 	l := a.l
 	l.mu.Lock()
@@ -555,6 +575,11 @@ func (a *pwAttempt) abandon() {
 		return
 	}
 	a.done = true
+	for _, s := range a.spaced {
+		if e := l.lanes[s.key]; e != nil && e.nextAt.Equal(s.set) {
+			e.nextAt = s.prev
+		}
+	}
 	for _, k := range a.keys {
 		l.release(k)
 	}

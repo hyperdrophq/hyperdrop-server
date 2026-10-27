@@ -210,6 +210,35 @@ func TestAPasswordChangeFreesTheLane(t *testing.T) {
 	}
 }
 
+// An account with a second factor, past its lane's free guesses, signs in
+// with one spaced slot: the password-only leg answers totp-required and gives
+// the slot back, so the leg with the code is admitted at once.
+func TestASecondFactorSignInPastTheFreeGuessesTakesOneSlot(t *testing.T) {
+	for _, web := range []bool{false, true} {
+		t.Run(fmt.Sprintf("web=%v", web), func(t *testing.T) {
+			f := newWebFixture(t, true)
+			secret, _ := enableTOTP(t, f.h, f.aliceDevice, "alice-pw")
+			next := laneAddrs(0)
+			for range laneFree {
+				wrongLogin(t, f, "alice", next())
+			}
+			addr := next()
+			send := func(code string) *httptest.ResponseRecorder {
+				if web {
+					return f.req(t, "POST", "/api/web/session", "", loginBody("alice", "alice-pw", code), from(addr))
+				}
+				return doReqFrom(t, f.h, "POST", "/api/auth/login", "", loginBody("alice", "alice-pw", code), addr)
+			}
+			if rec := send(""); rec.Code != 401 || errCode(t, rec.Body.String()) != "totp-required" {
+				t.Fatalf("the password-only leg: %d %s, want 401 totp-required", rec.Code, rec.Body)
+			}
+			if rec := send(nextCode(t, secret)); rec.Code != 200 {
+				t.Fatalf("the leg with the code: %d %s, want 200", rec.Code, rec.Body)
+			}
+		})
+	}
+}
+
 func TestTheStepUpNeverReadsTheSignInLane(t *testing.T) {
 	f := newWebFixture(t, true)
 	next := laneAddrs(0)

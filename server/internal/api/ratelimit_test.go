@@ -443,10 +443,96 @@ func TestALaneResetsAfterAQuietHour(t *testing.T) {
 		t.Fatal("the lane is not throttled")
 	}
 	quiet := t0.Add(laneQuiet)
+	// The sweep would drop the quiet lane before the admission reads it, so
+	// it is held off: the admission itself frees the lane.
+	l.mu.Lock()
+	l.lastPrune = quiet
+	l.mu.Unlock()
 	for i := range laneFree {
-		if _, _, ok := l.admit(quiet, lane); !ok {
-			t.Fatalf("admit %d after a quiet hour refused", i+1)
+		att, _, ok := l.admit(quiet, lane)
+		if !ok {
+			t.Fatalf("guess %d after a quiet hour refused", i+1)
 		}
+		att.failed("alice")
+	}
+	if e, ok := laneOf(l, lane); !ok || e.fails != laneFree || !e.nextAt.IsZero() {
+		t.Fatalf("the lane after a quiet hour and %d wrong guesses = %+v (kept %v), want %d failures and no spacing", laneFree, e, ok, laneFree)
+	}
+}
+
+// An abandoned guess past the free ones gives its slot back: the lane's
+// spacing returns to what it was before the guess, directly and through
+// extend.
+func TestAnAbandonedSpacedGuessGivesBackItsSlot(t *testing.T) {
+	l := newPWLimiter()
+	t0 := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
+	const lane, ip = "signin:alice", "203.0.113.9"
+	for range laneFree + 1 {
+		guess(t, l, t0, "alice", lane)
+	}
+	t1 := t0.Add(laneSpacing)
+	att, _, ok := l.admit(t1, lane)
+	if !ok {
+		t.Fatal("the spaced guess refused")
+	}
+	if e, _ := laneOf(l, lane); !e.nextAt.Equal(t1.Add(laneSpacing)) {
+		t.Fatalf("the spaced guess holds the next until %v, want %v", e.nextAt, t1.Add(laneSpacing))
+	}
+	att.abandon()
+	if e, _ := laneOf(l, lane); !e.nextAt.Equal(t0.Add(laneSpacing)) || e.fails != laneFree+1 || e.inFlight != 0 {
+		t.Fatalf("after the abandon the lane = %+v, want the spacing until %v back", e, t0.Add(laneSpacing))
+	}
+	guess(t, l, t1, "alice", lane)
+
+	t2 := t1.Add(laneSpacing)
+	att, _, ok = l.admit(t2, ip)
+	if !ok {
+		t.Fatal("the address refused")
+	}
+	if _, ok := att.extend(lane); !ok {
+		t.Fatal("the spaced guess, extended, refused")
+	}
+	att.abandon()
+	if e, _ := laneOf(l, lane); !e.nextAt.Equal(t1.Add(laneSpacing)) || e.inFlight != 0 {
+		t.Fatalf("after the extended attempt's abandon the lane = %+v, want the spacing until %v back", e, t1.Add(laneSpacing))
+	}
+}
+
+// An abandoned guess gives back only the spacing it set: once the lane's
+// spacing has moved since (another guess freed it after a quiet hour, or a
+// password set forgot it), the abandon leaves it as it is.
+func TestAnAbandonedGuessLeavesASpacingThatMoved(t *testing.T) {
+	t0 := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
+	const alice, bob = "signin:alice", "signin:bob"
+	l := newPWLimiter()
+	for range laneFree + 1 {
+		guess(t, l, t0, "alice", alice)
+	}
+	held, _, ok := l.admit(t0.Add(laneQuiet-time.Minute), alice)
+	if !ok {
+		t.Fatal("alice's spaced guess refused")
+	}
+	guess(t, l, t0.Add(laneQuiet), "alice", alice)
+	held.abandon()
+	if e, _ := laneOf(l, alice); !e.nextAt.IsZero() || e.fails != 1 || e.inFlight != 0 {
+		t.Fatalf("alice's lane freed by a later guess, after the abandon = %+v, want 1 failure and no spacing", e)
+	}
+
+	l = newPWLimiter()
+	for range laneFree + 1 {
+		guess(t, l, t0, "bob", bob)
+	}
+	held, _, ok = l.admit(t0.Add(laneSpacing), bob)
+	if !ok {
+		t.Fatal("bob's spaced guess refused")
+	}
+	if e, _ := laneOf(l, bob); !e.nextAt.Equal(t0.Add(2 * laneSpacing)) {
+		t.Fatalf("bob's spaced guess holds the next until %v, want %v", e.nextAt, t0.Add(2*laneSpacing))
+	}
+	l.forgetLane(bob)
+	held.abandon()
+	if e, ok := laneOf(l, bob); ok {
+		t.Fatalf("bob's forgotten lane after the abandon = %+v, want it dropped", e)
 	}
 }
 

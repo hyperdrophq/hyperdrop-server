@@ -150,15 +150,22 @@ func TestLoginCodeGuessesFromManyAddressesLockTheAccountsCodes(t *testing.T) {
 	if rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("a code from a fresh address after %d wrong ones = %d %s, want 429", pwFailLimit, rec.Code, rec.Body)
 	}
-	// A stranger without the password cannot reach the account key: the
-	// wrong codes spent the account's free guesses on its stranger lane, so
-	// the stranger meets the lane's short wait, never the codes' block.
+	// A stranger without the password cannot reach the account key. The
+	// wrong codes spent the account's free guesses on its stranger lane, and
+	// the refused code above gave back the spaced slot it took (an abandoned
+	// attempt checks no wrong guess), so the stranger's wrong password is
+	// checked on that slot and the next one meets the lane's short wait,
+	// never the codes' block.
 	rec = doReqFrom(t, h, "POST", "/api/auth/login", "", loginBody("admin", "wrong", ""), "192.0.2.51:1000")
-	if rec.Code != http.StatusTooManyRequests {
-		t.Fatalf("a wrong password from a fresh address = %d %s, want the lane's 429", rec.Code, rec.Body)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("a wrong password from a fresh address = %d %s, want the lane's spaced slot and 401", rec.Code, rec.Body)
+	}
+	rec = doReqFrom(t, h, "POST", "/api/auth/login", "", loginBody("admin", "wrong", ""), "192.0.2.52:1000")
+	if rec.Code != http.StatusTooManyRequests || errCode(t, rec.Body.String()) != "locked-out" {
+		t.Fatalf("the next wrong password from a fresh address = %d %s, want the lane's 429", rec.Code, rec.Body)
 	}
 	if secs, err := strconv.Atoi(rec.Header().Get("Retry-After")); err != nil || secs > int(laneSpacing/time.Second) {
-		t.Fatalf("a wrong password from a fresh address waits %q, want the lane's %v at most", rec.Header().Get("Retry-After"), laneSpacing)
+		t.Fatalf("the next wrong password from a fresh address waits %q, want the lane's %v at most", rec.Header().Get("Retry-After"), laneSpacing)
 	}
 }
 
