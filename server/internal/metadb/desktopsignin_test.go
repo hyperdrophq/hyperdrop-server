@@ -162,7 +162,7 @@ func TestMintDesktopSignInAnswersTheAccountWithItsNewToken(t *testing.T) {
 // An off-shape platform is never written onto the row.
 func TestMintDesktopSignInDropsAnOffShapePlatform(t *testing.T) {
 	db, approver := desktopTestDB(t)
-	_, raw, err := db.MintDesktopSignIn("alice", approver, "Mac", "Mac OS‮", "m", at)
+	_, raw, err := db.MintDesktopSignIn("alice", approver, "Mac", "Mac OS\u202e", "m", at)
 	if err != nil {
 		t.Fatal(err)
 	}
