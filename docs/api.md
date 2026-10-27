@@ -38,8 +38,12 @@ machine-readable error code in [§ Error codes](#error-codes).
 **Hosts.** A server serves one domain. Its pages, the password form and the API answer on
 `<domain>`; uploaded bytes answer only on `files.<domain>`, a separate browser origin (see
 [§ Two origins](#two-origins)). The `/api/` surface answers on any host the server is reached by,
-including its bare IP address, because it reads no cookie: a call carries its bearer token, so a
-page on another origin has no more power over it than any other HTTP client.
+including its bare IP address. A call carries its bearer token, so a page on another origin has
+no more power over it than any other HTTP client. The one cookie `/api/` reads is the web
+client's session, `__Host-hd_web`, and only on the app host, from the web client's own page
+(`X-HyperDrop-Client` naming the web platform, a same-origin fetch), on the JSON routes
+`server/internal/api/cookieroutes.go` lists; every other route refuses it, and no other cookie is
+read.
 
 **JSON.** Request and response bodies are JSON (`Content-Type: application/json`) unless a route
 says otherwise. Times are RFC 3339 in UTC. A field marked *omitted when empty* is absent rather

@@ -30,9 +30,12 @@ certificate. A second origin is the only fix; no response header is.
   the files origin, and a page route on the files origin to the page origin. Every route is
   classified, and a test walks the router so a new route cannot go unclassified
   (`origincoverage_test.go`).
-- The `/api/` surface answers on any host on purpose: it reads no cookie, only a bearer token, so a
-  page on another origin has no more power over it than any HTTP client, and pinning it would
-  break a client that reaches the server by IP before DNS resolves.
+- The `/api/` surface answers on any host on purpose: a call carries a bearer token, so a page on
+  another origin has no more power over it than any HTTP client, and pinning it would break a
+  client that reaches the server by IP before DNS resolves. The one cookie it reads is the web
+  client's session, `__Host-hd_web`, on the app host alone, from a same-origin fetch of the web
+  client, and only on the JSON routes `cookieroutes.go` lists (a test walking the router fails on
+  an unlisted one); every other route refuses it, and no other cookie is read.
 - The access cookie names no `Domain`: it is host-only on each origin, so no other host under the
   domain receives it, which matters when the domain is an apex whose `www`, blog or CNAMEd hosts
   belong to someone else. A correct password on the page origin sets that origin's copy and passes
