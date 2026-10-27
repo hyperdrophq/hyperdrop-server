@@ -14,8 +14,8 @@ import (
 // These tests pin the serving open's additive step (additive.go): a stamp-1
 // volume an earlier build made without some additive column or object gains
 // it when served, ends in the shape a fresh volume has, and a volume this
-// tree made reopens unchanged. No frozen previous release is checked in
-// until a public release has a successor (prevrelease/freeze.sh).
+// tree made reopens unchanged. That the previous release serves such a
+// volume is rollback_test.go's.
 
 // rawDB opens dir's database file directly, beside whatever else has it open.
 func rawDB(t *testing.T, dir string) *sql.DB {
