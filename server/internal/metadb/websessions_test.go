@@ -1,7 +1,9 @@
 package metadb
 
 import (
+	"database/sql"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -435,6 +437,29 @@ func TestMintWebSessionApprovedBy(t *testing.T) {
 	}
 	if _, _, err := db.MintWebSessionApprovedBy("alice", devID, "x", at); !errors.Is(err, ErrNoSuchToken) {
 		t.Fatalf("a signed-out device: %v, want ErrNoSuchToken", err)
+	}
+}
+
+// A computer a phone signed in never approves a browser: the mint refuses
+// it as it refuses a token that is gone, as the desktop mint does.
+func TestMintWebSessionApprovedByRefusesAPhoneSignedInComputer(t *testing.T) {
+	db, _ := webTestDB(t)
+	raw, err := db.MintToken("alice", "computer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := tokenOf(t, db, "alice", TokenHash(raw)).ID
+	if err := db.write(func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE tokens SET sign_in_method = ? WHERE id = ?`, SignInMethodPhone, id)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := db.MintWebSessionApprovedBy("alice", id, "x", at); !errors.Is(err, ErrNoSuchToken) {
+		t.Fatalf("approved by a computer a phone signed in: %v, want ErrNoSuchToken", err)
+	}
+	if u, err := db.User("alice"); err != nil || slices.ContainsFunc(u.Tokens, func(t Token) bool { return t.Kind == TokenKindWeb }) {
+		t.Fatalf("a web session was minted: %v", err)
 	}
 }
 

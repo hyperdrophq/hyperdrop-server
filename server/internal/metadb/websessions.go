@@ -95,15 +95,16 @@ func (db *DB) MintWebSessionIfPasswordIs(name, label, passwordHash, code string,
 // MintWebSessionApprovedBy mints the public web session a phone approved
 // for account name, answering the account and the session's raw value. The
 // approving device token approverID must still be one of the account's
-// device tokens (ErrNoSuchToken otherwise: it was signed out, or the
-// password changed, since the approval) and the account active
-// (ErrInactive), both read in the transaction that mints, which records the
-// approver as the session's via_token.
+// device tokens and not one a phone signed in (ErrNoSuchToken otherwise:
+// it was signed out, or the password changed, since the approval, or it
+// may approve nothing, as MintDesktopSignIn refuses it) and the account
+// active (ErrInactive), all read in the transaction that mints, which
+// records the approver as the session's via_token.
 func (db *DB) MintWebSessionApprovedBy(name, approverID, label string, now time.Time) (u User, raw string, err error) {
 	err = db.write(func(tx *sql.Tx) error {
 		var n int
-		if err := tx.QueryRow(`SELECT count(*) FROM tokens WHERE id = ? AND username = ? AND kind IS NOT ?`,
-			approverID, name, TokenKindWeb).Scan(&n); err != nil {
+		if err := tx.QueryRow(`SELECT count(*) FROM tokens WHERE id = ? AND username = ? AND kind IS NOT ?
+			AND sign_in_method IS NOT ?`, approverID, name, TokenKindWeb, SignInMethodPhone).Scan(&n); err != nil {
 			return err
 		}
 		if n == 0 {
