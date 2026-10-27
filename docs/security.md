@@ -323,14 +323,16 @@ administrators of; the signature decides whether it is installed.
 **The database or a backup of it** (`hyperdrop.db`, `backups/*.db`) exposes: account names, roles
 and settings; bcrypt hashes of account passwords and share passwords, open to offline guessing
 (cost 10); the SHA-256 of every device token, invite and device-link secret (256-bit values, not
-recoverable); SHA-256 hashes of recovery codes (about 50 bits each: reissue them after a leak);
+recoverable); recovery codes keyed with the volume secret (HMAC-SHA256 of each code's SHA-256,
+so the database alone gives none away);
 share names, file names, paths, sizes, hashes and dates; push handles, device public keys and
 tags; and the visitor and address HMACs (not reversible without the volume secret). It does
 **not** expose the sealed share passwords or TOTP secrets, which need the volume secret.
 
 **The volume secret** (`<data>/secret`) additionally lets its holder forge access cookies and site
 grants for any share (passing every share password), open the sealed share passwords and TOTP
-secrets, and link visitor rows back to cookies and addresses it already knows.
+secrets, search the keyed recovery codes (about 50 bits each: reissue them after a leak of both),
+and link visitor rows back to cookies and addresses it already knows.
 
 **The files** are plain files under `shares/`; the server does not encrypt them at rest. Whoever
 reads the data directory reads every stored file, protected or not, and the sealed share passwords

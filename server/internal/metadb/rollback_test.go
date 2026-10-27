@@ -21,13 +21,15 @@ type rollbackVolume struct {
 	linkID, linkSecret                string // a device link the studio minted
 	shareID, slugA, slugC             string
 	tokenCount                        int
+	recovery                          []string // the owner's recovery codes
 }
 
 // writeReleaseVolume fills dataDir with this tree's metadb: an administrator;
 // alice with a phone, a computer signed in by password, two computers the
 // phone signed in (their sign_in_events rows beside them), a web session and
 // one the phone approved, and a device link; bob with a computer his phone
-// signed in; and a share of alice's with two committed files.
+// signed in; a share of alice's with two committed files; and the
+// administrator's second factor with its recovery codes.
 func writeReleaseVolume(t *testing.T, dataDir string, now time.Time) rollbackVolume {
 	t.Helper()
 	db, err := Open(dataDir)
@@ -95,6 +97,14 @@ func writeReleaseVolume(t *testing.T, dataDir string, now time.Time) rollbackVol
 		t.Fatalf("alice's sign-in events before the rollback = %d, want 2", n)
 	}
 	v.tokenCount = len(tokenIDs(t, db, "alice"))
+
+	totpSecret, err := db.StartTOTP("owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.recovery, err = db.ConfirmTOTP("owner", codeAt(t, totpSecret, now), now); err != nil {
+		t.Fatal(err)
+	}
 	return v
 }
 
@@ -221,6 +231,14 @@ func TestThePreviousReleaseServesAVolumeThisTreeWrote(t *testing.T) {
 	if _, err := prev.PruneWebSessions(time.Now()); err != nil {
 		t.Fatalf("server %s prunes web sessions: %v", prevrelease.Version, err)
 	}
+	// A recovery code is stored keyed with the volume secret, which the
+	// previous release does not know: it refuses the code, and spends none.
+	if err := prev.VerifySecondFactor("owner", v.recovery[0], now.Add(time.Minute)); !errors.Is(err, prevrelease.ErrTOTPInvalid) {
+		t.Fatalf("server %s checks a keyed recovery code: %v, want ErrTOTPInvalid", prevrelease.Version, err)
+	}
+	if owner, err := prev.User("owner"); err != nil || owner.RecoveryCodesLeft != len(v.recovery) {
+		t.Fatalf("server %s reads the owner's codes left as %d: %v", prevrelease.Version, owner.RecoveryCodesLeft, err)
+	}
 	if err := prev.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -323,5 +341,8 @@ func TestThePreviousReleaseServesAVolumeThisTreeWrote(t *testing.T) {
 	}
 	if f, err := db.File(notes.ID, "notes.txt"); err != nil || !f.Pending {
 		t.Fatalf("the pending file server %s declared reads back as %+v: %v", prevrelease.Version, f, err)
+	}
+	if err := db.VerifySecondFactor("owner", v.recovery[0], now.Add(time.Minute)); err != nil {
+		t.Fatalf("the recovery code server %s refused, back on this tree: %v", prevrelease.Version, err)
 	}
 }

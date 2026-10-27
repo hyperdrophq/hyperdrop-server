@@ -28,9 +28,11 @@ type DB struct {
 	w *sql.DB // one connection; every write transaction starts BEGIN IMMEDIATE
 	r *sql.DB // read pool
 
-	// totpKey seals and opens second-factor secrets (totpseal.go); nil on a
-	// database opened as is.
-	totpKey *volsecret.Key
+	// totpKey seals and opens second-factor secrets (totpseal.go), and
+	// recoveryKey keys recovery codes (twofactor.go); both nil on a database
+	// opened as is.
+	totpKey     *volsecret.Key
+	recoveryKey []byte
 
 	// writes counts the write transactions opened, so a test can prove a
 	// read path takes the write lock only when it has something to write.
@@ -77,12 +79,12 @@ func open(dataDir string, serving bool) (*DB, error) {
 		return nil, err
 	}
 	var totpKey *volsecret.Key
+	var recoveryKey []byte
 	if serving {
-		k, err := newTOTPKey(dataDir)
-		if err != nil {
+		var err error
+		if totpKey, recoveryKey, err = volumeKeys(dataDir); err != nil {
 			return nil, err
 		}
-		totpKey = k
 	}
 	path := filepath.Join(dataDir, FileName)
 	// The serving process checks the file before it opens it, and a file
@@ -120,14 +122,19 @@ func open(dataDir string, serving bool) (*DB, error) {
 	// again.
 	r.SetMaxOpenConns(8)
 	r.SetMaxIdleConns(8)
-	db := &DB{w: w, r: r, totpKey: totpKey, subs: map[chan struct{}]struct{}{}}
-	sealed, err := db.ensureSchema(serving)
+	db := &DB{w: w, r: r, totpKey: totpKey, recoveryKey: recoveryKey, subs: map[chan struct{}]struct{}{}}
+	sealed, keyed, err := db.ensureSchema(serving)
 	if err != nil {
 		_ = db.Close() // the schema's error is the one the caller needs
 		return nil, err
 	}
 	if sealed > 0 {
 		log.Printf("database: sealed %d second-factor secrets", sealed)
+	}
+	if keyed > 0 {
+		log.Printf("database: keyed %d recovery codes", keyed)
+	}
+	if sealed > 0 || keyed > 0 {
 		db.scrubFreedPages()
 	}
 	if recovered {
@@ -159,13 +166,14 @@ func createOwnerOnly(path string) error {
 // database at SchemaVersion and, when serving, adds the additive columns a
 // volume made by an earlier release of this stamp lacks (additive.go) and
 // re-keys the share names an earlier release keyed (rekeyNames) and the
-// file and folder rows whose fold_key is missing or stale (rekeyFolds), and
-// seals the second-factor secrets a row holds in plaintext (sealPlainTOTP),
-// answering how many it sealed. Any other stamp is refused: a higher one was
+// file and folder rows whose fold_key is missing or stale (rekeyFolds),
+// seals the second-factor secrets a row holds in plaintext (sealPlainTOTP)
+// and keys the recovery codes a row holds as plain hashes
+// (rekeyRecoveryCodes), answering how many it sealed and keyed. Any other stamp is refused: a higher one was
 // written by a newer server, and a stamp-0 file that already holds tables is
 // not ours. Serving, it builds FoldPath's table first, which every write
 // that sets a path reads.
-func (db *DB) ensureSchema(serving bool) (sealed int, err error) {
+func (db *DB) ensureSchema(serving bool) (sealed, keyed int, err error) {
 	if serving {
 		shareid.PrepareFold()
 	}
@@ -188,7 +196,10 @@ func (db *DB) ensureSchema(serving bool) (sealed int, err error) {
 			if err := rekeyFolds(tx); err != nil {
 				return err
 			}
-			sealed, err = sealPlainTOTP(tx, db.totpKey)
+			if sealed, err = sealPlainTOTP(tx, db.totpKey); err != nil {
+				return err
+			}
+			keyed, err = rekeyRecoveryCodes(tx, db.recoveryKey)
 			return err
 		case v > SchemaVersion:
 			return fmt.Errorf("%w (stamp %d)", ErrSchemaTooNew, v)
@@ -207,7 +218,7 @@ func (db *DB) ensureSchema(serving bool) (sealed int, err error) {
 		}
 		return stamp(tx, SchemaVersion)
 	})
-	return sealed, err
+	return sealed, keyed, err
 }
 
 func stamp(tx *sql.Tx, v int) error {

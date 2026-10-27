@@ -251,9 +251,10 @@ func TestTheServingOpenSealsPlaintextSecrets(t *testing.T) {
 	}
 }
 
-// The key is <data>/secret, never a row: a backup holds neither it nor a
-// plaintext secret, and served beside another volume's secret its sealed
-// secrets open for no code while the factor still gates the account.
+// The key is <data>/secret, never a row: a backup holds neither it, nor a
+// plaintext secret, nor a recovery code's plain hash, and served beside
+// another volume's secret its sealed secrets and keyed recovery codes
+// accept no code while the factor still gates the account.
 func TestABackupAloneOpensNoSecret(t *testing.T) {
 	dir := t.TempDir()
 	db, err := Open(dir)
@@ -287,6 +288,11 @@ func TestABackupAloneOpensNoSecret(t *testing.T) {
 	if bytes.Contains(b, key) || bytes.Contains(b, []byte(secret)) {
 		t.Fatal("the backup holds the volume secret or the plaintext TOTP secret")
 	}
+	for _, c := range recovery {
+		if bytes.Contains(b, []byte(plainRecoveryHash(c))) {
+			t.Fatalf("the backup holds the plain hash of the recovery code %s", c)
+		}
+	}
 
 	elsewhere := t.TempDir()
 	if err := copyFile(backup, filepath.Join(elsewhere, FileName)); err != nil {
@@ -308,7 +314,10 @@ func TestABackupAloneOpensNoSecret(t *testing.T) {
 	if _, err := other.MintTokenIfPasswordIs("alice", "l", u.PasswordHash, "", later); !errors.Is(err, ErrTOTPRequired) {
 		t.Fatalf("no code under another volume's secret: %v", err)
 	}
-	if _, err := other.MintTokenIfPasswordIs("alice", "l", u.PasswordHash, recovery[0], later); err != nil {
-		t.Fatalf("a recovery code under another volume's secret: %v", err)
+	if _, err := other.MintTokenIfPasswordIs("alice", "l", u.PasswordHash, recovery[0], later); !errors.Is(err, ErrTOTPInvalid) {
+		t.Fatalf("a recovery code under another volume's secret: %v, want ErrTOTPInvalid", err)
+	}
+	if u, err := other.User("alice"); err != nil || u.RecoveryCodesLeft != len(recovery) {
+		t.Fatalf("codes left under another volume's secret = %d, %v; want all %d", u.RecoveryCodesLeft, err, len(recovery))
 	}
 }

@@ -6,8 +6,8 @@
 // it: a copy of the database alone opens no sealed value.
 //
 // A Key is AES-256-GCM under a key derived from the secret with HKDF-SHA256
-// and a label naming its one use, so a value sealed for one use never opens
-// as another. Every sealed value is format || nonce || ciphertext, and its
+// and a label naming its one use (Subkey), so a value sealed for one use
+// never opens as another. Every sealed value is format || nonce || ciphertext, and its
 // associated data binds it to the row it belongs to.
 package volsecret
 
@@ -103,9 +103,16 @@ var ErrUnreadable = errors.New("volsecret: the sealed value does not open")
 // Key seals and opens values for one use of the volume secret.
 type Key struct{ g cipher.AEAD }
 
+// Subkey derives the 32-byte key for the use info names from secret, with
+// HKDF-SHA256 and info as its label: the derivation NewKey seals under, for
+// a use that needs the key itself (an HMAC).
+func Subkey(secret []byte, info string) ([]byte, error) {
+	return hkdf.Key(sha256.New, secret, nil, info, 32)
+}
+
 // NewKey derives the key for the use info names from secret.
 func NewKey(secret []byte, info string) (Key, error) {
-	key, err := hkdf.Key(sha256.New, secret, nil, info, 32)
+	key, err := Subkey(secret, info)
 	if err != nil {
 		return Key{}, err
 	}

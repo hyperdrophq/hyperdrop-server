@@ -55,7 +55,7 @@ CREATE TABLE tokens (                            -- device tokens; the raw token
 CREATE INDEX tokens_push ON tokens(username) WHERE push_handle IS NOT NULL;  -- ADDITIVE at stamp 1 (additive.go)
 CREATE INDEX tokens_user ON tokens(username, created_at, id);  -- an account's tokens in order, read on every authenticated request; ADDITIVE at stamp 1 (additive.go)
 
-CREATE TABLE recovery_codes (                    -- SHA-256 of each unused code
+CREATE TABLE recovery_codes (                    -- each unused code keyed with the volume secret (twofactor.go)
   username TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
   sha256   TEXT NOT NULL,
   PRIMARY KEY (username, sha256)

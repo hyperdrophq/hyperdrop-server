@@ -1,11 +1,13 @@
 package metadb
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -16,6 +18,18 @@ const (
 	recoveryCodeCount = 10
 	recoveryCodeLen   = 10
 	recoveryAlphabet  = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+)
+
+// A recovery code is stored as recoveryKeyedPrefix and the hex of
+// HMAC-SHA256(k, SHA-256(code)), k the volume secret's subkey for
+// recoveryCodeInfo, so the database alone (a backup, a stolen copy) cannot
+// be searched for the codes it accepts. A row holding a plain hex SHA-256
+// is keyed in place by the serving open (rekeyRecoveryCodes). A server
+// without the key matches neither form: it refuses the code and spends
+// nothing.
+const (
+	recoveryKeyedPrefix = "h1:"
+	recoveryCodeInfo    = "recovery-code"
 )
 
 // GenerateRecoveryCode returns a code like "AB2CD-EF3GH".
@@ -40,21 +54,70 @@ func NormalizeRecoveryCode(code string) string {
 	return strings.ToUpper(totp.Normalize(code))
 }
 
-func recoveryHash(code string) string {
+// recoveryHash is the stored form of code under key.
+func recoveryHash(key []byte, code string) string {
 	sum := sha256.Sum256([]byte(NormalizeRecoveryCode(code)))
-	return hex.EncodeToString(sum[:])
+	return keyedRecoveryHash(key, sum[:])
 }
 
-// replaceRecoveryCodes mints a fresh set and stores their hashes. The raw
+// keyedRecoveryHash keys a code's SHA-256 digest.
+func keyedRecoveryHash(key, digest []byte) string {
+	mac := hmac.New(sha256.New, key)
+	mac.Write(digest)
+	return recoveryKeyedPrefix + hex.EncodeToString(mac.Sum(nil))
+}
+
+// rekeyRecoveryCodes keys, inside the caller's transaction, every recovery
+// code a row holds as a plain hex SHA-256, and answers how many it keyed. A
+// keyed row is left alone, so it is a no-op on every later open; a row that
+// is neither form matches no code either way and is left as it is.
+func rekeyRecoveryCodes(tx *sql.Tx, key []byte) (int, error) {
+	rows, err := tx.Query(`SELECT username, sha256 FROM recovery_codes WHERE substr(sha256, 1, ?) <> ?`,
+		len(recoveryKeyedPrefix), recoveryKeyedPrefix)
+	if err != nil {
+		return 0, err
+	}
+	type plain struct{ name, hash string }
+	var found []plain
+	err = eachRow(rows, func() error {
+		var p plain
+		if err := rows.Scan(&p.name, &p.hash); err != nil {
+			return err
+		}
+		found = append(found, p)
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	keyed := 0
+	for _, p := range found {
+		digest, err := hex.DecodeString(p.hash)
+		if err != nil || len(digest) != sha256.Size {
+			continue
+		}
+		if _, err := tx.Exec(`UPDATE recovery_codes SET sha256 = ? WHERE username = ? AND sha256 = ?`,
+			keyedRecoveryHash(key, digest), p.name, p.hash); err != nil {
+			return 0, fmt.Errorf("key the recovery codes of %s: %w", p.name, err)
+		}
+		keyed++
+	}
+	return keyed, nil
+}
+
+// replaceRecoveryCodes mints a fresh set and stores them keyed. The raw
 // codes exist once, in the return value.
-func replaceRecoveryCodes(tx *sql.Tx, name string) ([]string, error) {
+func (db *DB) replaceRecoveryCodes(tx *sql.Tx, name string) ([]string, error) {
+	if db.recoveryKey == nil {
+		return nil, ErrNoVolumeKey
+	}
 	if _, err := tx.Exec(`DELETE FROM recovery_codes WHERE username = ?`, name); err != nil {
 		return nil, err
 	}
 	raw := make([]string, recoveryCodeCount)
 	for i := range raw {
 		raw[i] = GenerateRecoveryCode()
-		if _, err := tx.Exec(`INSERT INTO recovery_codes(username, sha256) VALUES(?, ?)`, name, recoveryHash(raw[i])); err != nil {
+		if _, err := tx.Exec(`INSERT INTO recovery_codes(username, sha256) VALUES(?, ?)`, name, recoveryHash(db.recoveryKey, raw[i])); err != nil {
 			return nil, err
 		}
 	}
@@ -117,7 +180,7 @@ func (db *DB) ConfirmTOTP(name, code string, now time.Time) (codes []string, err
 		if err := clearInvite(tx, name); err != nil {
 			return err
 		}
-		codes, err = replaceRecoveryCodes(tx, name)
+		codes, err = db.replaceRecoveryCodes(tx, name)
 		return err
 	})
 	return
@@ -164,7 +227,7 @@ func (db *DB) ResetRecoveryCodes(name string) (codes []string, err error) {
 		if !u.TwoFactorEnabled() {
 			return ErrTOTPOff
 		}
-		codes, err = replaceRecoveryCodes(tx, name)
+		codes, err = db.replaceRecoveryCodes(tx, name)
 		return err
 	})
 	return
@@ -192,7 +255,10 @@ func (db *DB) checkSecondFactor(tx *sql.Tx, u *User, code string, now time.Time)
 			return err
 		}
 	}
-	res, err := tx.Exec(`DELETE FROM recovery_codes WHERE username = ? AND sha256 = ?`, u.Username, recoveryHash(code))
+	if db.recoveryKey == nil {
+		return ErrTOTPInvalid
+	}
+	res, err := tx.Exec(`DELETE FROM recovery_codes WHERE username = ? AND sha256 = ?`, u.Username, recoveryHash(db.recoveryKey, code))
 	if err != nil {
 		return err
 	}
