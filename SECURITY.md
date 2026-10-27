@@ -29,6 +29,19 @@ signature against the public keys in `server/internal/updatesig`, and it refuses
 than its own. The root-owned installer copies the staged file out of the service account's reach
 before that check runs, so staging a file never equals running it.
 
+The web client a server serves at `/app` is a signed bundle as well, verified against the keys in
+`core/webbundle` before it is installed. What each release key controls, how a key is rotated, and
+what to do if one is stolen: [`docs/security.md` § The release keys](docs/security.md#the-release-keys).
+
+The keys behind HyperDrop's other downloads are listed here as well, so that they can be checked
+against a source other than gethyperdrop.com:
+
+- the package signing key for the apt and dnf repository and every `.rpm`:
+  `9D09 3499 BE6A DB30 C38F 3DAE 80AC 6826 B880 0F72`;
+- the Android app's signing certificate, SHA-256:
+  `5D:52:ED:33:33:73:13:67:09:37:AE:47:20:F7:EB:DD:17:B5:F8:BB:EC:44:2B:98:6B:E7:BE:BF:FA:B4:9C:C7`;
+- the macOS apps' Developer ID team: `MG4RZ3LTJ2`.
+
 ## What the server defends
 
 The full model, including what a leaked database or backup does and does not expose, is in
