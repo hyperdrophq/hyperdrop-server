@@ -100,6 +100,9 @@ func (h *handler) patchServerSettings(w http.ResponseWriter, r *http.Request) {
 			writeRefusal(w, err)
 			return
 		}
+		if *in.AutoUpdate {
+			h.nudgeWebFetch()
+		}
 	}
 	if in.WebApp != nil {
 		if err := h.setWebSwitch(*in.WebApp); err != nil {

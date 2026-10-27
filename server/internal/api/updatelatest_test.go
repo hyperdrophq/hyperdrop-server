@@ -24,6 +24,14 @@ import (
 // running version 9.9.9.
 func latestAPI(t *testing.T, newest string, official bool) (http.Handler, string) {
 	t.Helper()
+	h := latestHandler(t, newest, Deployment{Official: official})
+	return h.routes(), h.dep.UpdateDir
+}
+
+// latestHandler is latestAPI's handler, built over dep with Releases set to
+// the local site.
+func latestHandler(t *testing.T, newest string, dep Deployment) *handler {
+	t.Helper()
 	raw := append([]byte{0x7f, 'E', 'L', 'F'}, []byte("server "+newest)...)
 	var gz bytes.Buffer
 	zw := gzip.NewWriter(&gz)
@@ -54,9 +62,10 @@ func latestAPI(t *testing.T, newest string, official bool) (http.Handler, string
 	updatesig.TrustedKeys = []string{base64.StdEncoding.EncodeToString(testReleaseKey.Public().(ed25519.PublicKey))}
 	t.Cleanup(func() { updatesig.TrustedKeys = trusted })
 	dir := t.TempDir()
-	h := newHandler(testBackend(t), "9.9.9", testDomain(t), nil, Deployment{Releases: site.URL + "/", Official: official})
+	dep.Releases = site.URL + "/"
+	h := newHandler(testBackend(t), "9.9.9", testDomain(t), nil, dep)
 	h.dep.UpdateDir = dir
-	return h.routes(), dir
+	return h
 }
 
 func postLatest(t *testing.T, h http.Handler, body string) *httptest.ResponseRecorder {

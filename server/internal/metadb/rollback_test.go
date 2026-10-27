@@ -42,6 +42,11 @@ func writeReleaseVolume(t *testing.T, dataDir string, now time.Time) rollbackVol
 			t.Fatal(err)
 		}
 	}
+	// The web fetch's record of the server version it last fetched for is
+	// a settings row the previous release never names.
+	if err := db.SetSetting("webapp.fetchedFor", "1.3.2"); err != nil {
+		t.Fatal(err)
+	}
 	var v rollbackVolume
 	if v.rawPhone, err = db.MintToken("alice", "iPhone"); err != nil {
 		t.Fatal(err)

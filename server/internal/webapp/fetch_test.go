@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -284,5 +286,124 @@ func TestFetcherMovesToAnOlderBundleThatServes(t *testing.T) {
 	}
 	if inst, _ := st.Current(); inst.Version != "1.0.1" || inst.Build != 2 || inst.Contract != testContract {
 		t.Fatalf("installed %+v, want 1.0.1 build 2", inst)
+	}
+}
+
+// recordingPolicy refuses the triggers in refuse and records every ask.
+type recordingPolicy struct {
+	mu      sync.Mutex
+	refuse  map[Trigger]bool
+	seen    []Trigger
+	fetched int
+}
+
+func (p *recordingPolicy) Allow(t Trigger) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.seen = append(p.seen, t)
+	return !p.refuse[t]
+}
+
+func (p *recordingPolicy) Fetched() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.fetched++
+}
+
+func (p *recordingPolicy) triggers() []Trigger {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.seen)
+}
+
+func TestStartAsksThePolicyForEachTrigger(t *testing.T) {
+	s := newSigner(t)
+	site := newReleaseSite(t, nil, map[string][]byte{})
+	var manifestHits atomic.Int32
+	counted := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		manifestHits.Add(1)
+		site.srv.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer counted.Close()
+	f := NewFetcher(openStore(t, t.TempDir(), s), counted.URL+"/downloads/web/", nil)
+	f.firstDelay, f.every, f.spread = 10*time.Millisecond, 40*time.Millisecond, 0
+	p := &recordingPolicy{refuse: map[Trigger]bool{TriggerBoot: true, TriggerDaily: true}}
+	f.SetPolicy(p)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.Start(ctx)
+	// The boot run is due at 10 ms; the nudge lands after it.
+	time.Sleep(30 * time.Millisecond)
+	f.Nudge()
+	time.Sleep(130 * time.Millisecond)
+
+	seen := p.triggers()
+	if len(seen) == 0 || seen[0] != TriggerBoot {
+		t.Fatalf("triggers %v: the first is not TriggerBoot", seen)
+	}
+	count := func(want Trigger) int {
+		n := 0
+		for _, got := range seen {
+			if got == want {
+				n++
+			}
+		}
+		return n
+	}
+	if count(TriggerAsked) != 1 || count(TriggerDaily) < 2 {
+		t.Fatalf("triggers %v: want one TriggerAsked and at least two TriggerDaily", seen)
+	}
+	if got := manifestHits.Load(); got != 1 {
+		t.Fatalf("the manifest server saw %d requests, want the asked run's one", got)
+	}
+}
+
+func TestFetchedFollowsOnlyASuccessfulRun(t *testing.T) {
+	s := newSigner(t)
+	site := newReleaseSite(t, nil, map[string][]byte{})
+	var fail atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if fail.Load() {
+			http.Error(w, "down", http.StatusInternalServerError)
+			return
+		}
+		site.srv.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	f := NewFetcher(openStore(t, t.TempDir(), s), srv.URL+"/downloads/web/", nil)
+	f.firstDelay, f.every, f.spread = time.Hour, time.Hour, 0
+	p := &recordingPolicy{}
+	f.SetPolicy(p)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.Start(ctx)
+
+	fail.Store(true)
+	f.Nudge()
+	waitFor(t, func() bool { return f.Status().Failed != "" })
+	p.mu.Lock()
+	got := p.fetched
+	p.mu.Unlock()
+	if got != 0 {
+		t.Fatalf("a failed run called Fetched %d times", got)
+	}
+
+	fail.Store(false)
+	f.Nudge()
+	waitFor(t, func() bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.fetched == 1
+	})
+}
+
+func waitFor(t *testing.T, ok func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !ok() {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out")
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }

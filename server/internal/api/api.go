@@ -151,9 +151,15 @@ func (s *Server) Drain() {
 	s.h.updates.Stop()
 }
 
-// RereadSelfUpdate checks for a release now when automatic updates are on:
-// the operator's auto-update command turned the switch in the database.
-func (s *Server) RereadSelfUpdate() { s.h.updates.Reread() }
+// RereadSelfUpdate checks for a release and for the web client now when
+// automatic updates are on: the operator's auto-update command turned the
+// switch in the database.
+func (s *Server) RereadSelfUpdate() {
+	s.h.updates.Reread()
+	if auto, err := selfupdate.AutoIn(s.h.db); err == nil && auto {
+		s.h.nudgeWebFetch()
+	}
+}
 
 // Deployment is where this server is INSTALLED, as distinct from what it
 // serves: the paths and names that come from the box rather than from a
@@ -225,8 +231,8 @@ type Deployment struct {
 	// GET /api/server/settings reports as webApp.failed.
 	WebFailed string
 	// WebFetcher fetches the web client's bundle into Web from the web
-	// release manifest; nil when nothing fetches. Turning the web client on
-	// nudges it.
+	// release manifest; nil when nothing fetches. The handler sets its
+	// policy (webFetchPolicy), and an administrator's act nudges it.
 	WebFetcher *webapp.Fetcher
 }
 
@@ -307,6 +313,9 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 		Stage:    h.stageRelease,
 		Keys:     updatesig.TrustedKeys,
 	})
+	if dep.WebFetcher != nil {
+		dep.WebFetcher.SetPolicy(webFetchPolicy{h})
+	}
 	if dep.PushRelay != "" {
 		h.push = newPusher(b.DB, pushrelay.New(dep.PushRelay, "hyperdrop-server/"+version), dep.PushRelay)
 		h.push.incoming = func(id string) []inboxannounce.Claim {

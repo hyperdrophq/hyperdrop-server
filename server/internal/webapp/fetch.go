@@ -75,6 +75,7 @@ type Fetcher struct {
 	run    sync.Mutex // one run at a time
 	mu     sync.Mutex
 	status FetchStatus
+	policy Policy
 	nudge  chan struct{}
 
 	// The schedule: the first run firstDelay after Start, then every `every`
@@ -97,14 +98,49 @@ func NewFetcher(st *Store, base string, client *http.Client) *Fetcher {
 	}
 }
 
+// Trigger is why the Start loop is about to fetch.
+type Trigger int
+
+const (
+	// TriggerBoot is the first run after Start.
+	TriggerBoot Trigger = iota + 1
+	// TriggerDaily is each later scheduled run.
+	TriggerDaily
+	// TriggerAsked is a Nudge: an administrator's act asked for a fetch.
+	TriggerAsked
+)
+
+// Policy decides whether the Start loop fetches for a trigger.
+type Policy interface {
+	// Allow reports whether a run for t goes ahead.
+	Allow(t Trigger) bool
+	// Fetched is called after a run that returned no error.
+	Fetched()
+}
+
+// SetPolicy sets the policy the Start loop consults before each run; nil
+// fetches on every trigger. Run itself is unconditional.
+func (f *Fetcher) SetPolicy(p Policy) {
+	f.mu.Lock()
+	f.policy = p
+	f.mu.Unlock()
+}
+
+func (f *Fetcher) currentPolicy() Policy {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.policy
+}
+
 // Start runs the fetch on its schedule until ctx ends, and whenever Nudge
-// asks. A Fetcher with no base never starts.
+// asks, each run subject to the policy. A Fetcher with no base never starts.
 func (f *Fetcher) Start(ctx context.Context) {
 	if f.base == "" {
 		return
 	}
 	go func() {
 		wait := f.firstDelay
+		trigger := TriggerBoot
 		for {
 			t := time.NewTimer(wait)
 			select {
@@ -113,11 +149,20 @@ func (f *Fetcher) Start(ctx context.Context) {
 				return
 			case <-f.nudge:
 				t.Stop()
+				trigger = TriggerAsked
 			case <-t.C:
 			}
-			if err := f.Run(ctx); err != nil && ctx.Err() == nil {
-				log.Printf("web client: %v", err)
+			p := f.currentPolicy()
+			if p == nil || p.Allow(trigger) {
+				if err := f.Run(ctx); err != nil {
+					if ctx.Err() == nil {
+						log.Printf("web client: %v", err)
+					}
+				} else if p != nil {
+					p.Fetched()
+				}
 			}
+			trigger = TriggerDaily
 			wait = f.every
 			if f.spread > 0 {
 				wait += time.Duration(rand.Int64N(int64(f.spread))) // #nosec G404 -- a schedule spread, not a secret
@@ -126,7 +171,7 @@ func (f *Fetcher) Start(ctx context.Context) {
 	}()
 }
 
-// Nudge runs a fetch now (the switch was turned on, or the server updated).
+// Nudge runs a fetch now, as TriggerAsked.
 func (f *Fetcher) Nudge() {
 	select {
 	case f.nudge <- struct{}{}:

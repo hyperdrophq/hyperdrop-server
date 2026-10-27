@@ -51,6 +51,7 @@ func (h *handler) updateLatest(w http.ResponseWriter, r *http.Request) {
 		log.Printf("server update: %v", err)
 		writeErrorCode(w, http.StatusBadGateway, "update-failed", "the newest release could not be fetched or verified; the server log has the cause")
 	case version == "":
+		h.nudgeWebFetch()
 		writeJSON(w, http.StatusOK, map[string]any{"updated": false, "reason": "already current"})
 	default:
 		writeJSON(w, http.StatusAccepted, map[string]any{"version": version})

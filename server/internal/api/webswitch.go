@@ -114,9 +114,7 @@ func (h *handler) setWebSwitch(on bool) error {
 	if err := h.db.DeleteSetting(webSwitchKey); err != nil {
 		return err
 	}
-	if h.dep.WebFetcher != nil {
-		h.dep.WebFetcher.Nudge()
-	}
+	h.nudgeWebFetch()
 	return nil
 }
 
