@@ -9,6 +9,10 @@ const (
 	pushKindAccessRevoked = "accessRevoked"
 	pushKindDomain        = "domain"
 	pushKindServerUpdate  = "serverUpdate"
+	// pushKindDeviceSignedIn is a computer a phone signed in
+	// (pushsignin.go): sent to every other registered device of the
+	// account whatever any computer's activity, and never muted.
+	pushKindDeviceSignedIn = "deviceSignedIn"
 )
 
 // desktopIdleLimit is how recently a computer of the account must have seen

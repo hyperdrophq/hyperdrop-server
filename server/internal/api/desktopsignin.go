@@ -9,6 +9,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"hyperdrop/core/signinannounce"
 	"hyperdrop/server/internal/metadb"
 )
 
@@ -253,6 +254,8 @@ func (h *handler) createDesktopSignIn(w http.ResponseWriter, r *http.Request) {
 // approved, the device token and the account, answered as a login answers
 // them. The poll spends the request before the mint, and the mint asks
 // again of the approving token and the account everything the claim asked.
+// A minted sign-in is announced to the account's other devices
+// (announceDeviceSignedIn), which never holds up or fails the answer.
 func (h *handler) pollDesktopSignIn(w http.ResponseWriter, r *http.Request) {
 	now := h.desktopSignIns.now()
 	att, _, refused := h.desktopSignInRequestRefused(w, r, now)
@@ -298,6 +301,9 @@ func (h *handler) pollDesktopSignIn(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	tok := tokenNamed(u, metadb.TokenHash(raw))
+	h.announceDeviceSignedIn(u, tok.ID, signinannounce.SignIn{Label: p.label, Platform: tok.ClientPlatform,
+		ApprovedBy: tok.ApprovedByLabel, At: tok.CreatedAt})
 	writeJSON(w, http.StatusOK, map[string]any{"token": raw, "user": h.toUserOut(u)})
 }
 

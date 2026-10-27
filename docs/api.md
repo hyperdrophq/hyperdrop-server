@@ -1282,10 +1282,14 @@ deleting the account all remove it.
 | `accessRevoked` | An administrator took away a server folder one of the account's linked shares served. | That account |
 | `domain` | The server's free name broke (unauthorized, silent or failing) or recovered. | Every administrator |
 | `serverUpdate` | A server update reminder came due (a new release, or a failed install). Each reminder once. | Every administrator |
+| `deviceSignedIn` | A signed-in phone signed a computer in to the account, at the moment the computer collects its token. Each computer once. | Every registered device of the account except the new computer |
 
 Nothing is pushed for an account while one of its computers is in use: a token whose
 `X-HyperDrop-Client` platform is `macos`, `windows` or `linux` marked activity within the last 5
-minutes. That computer announces instead, and what was skipped is not pushed later. A suspended or
+minutes. That computer announces instead, and what was skipped is not pushed later. The one
+exception is `deviceSignedIn`, which is sent whatever any computer's activity, so a computer
+signed in by someone else cannot silence the notice about itself, and which no device can mute
+(`muted` refuses it). A suspended or
 expired account is not pushed to. A device's muted kinds are never sent to it. The first
 evaluation for an account only records what exists, so a newly registered phone is not told about
 last month; a server back from a long absence (about seven minutes without its heartbeat, as when a
@@ -1302,9 +1306,14 @@ The plaintext is JSON:
  "thread":"inbox-4Gt8sQx2Lm","tag":"…","unseen":5,"ref":"4Gt8sQx2Lm"}
 ```
 
-`thread` groups notifications (`inbox-<id>`, `revoked`, `domain`, `server-update`); `unseen` is the
-account's unseen inbox files now (on an inbox delivery; `0` otherwise); `ref` is the inbox or share
-a tap opens. The plaintext is at most 2,800 bytes (the body is cut first, then the title). It is
+`thread` groups notifications (`inbox-<id>`, `revoked`, `domain`, `server-update`,
+`device-signed-in`); `unseen` is the account's unseen inbox files now (on an inbox delivery; `0`
+otherwise); `ref` is the inbox or share a tap opens. A `deviceSignedIn` message also carries the
+computer's `tokenId` (the token its Sign Out action revokes), `label`, `platform`, `approvedBy`,
+`username` and `at` (RFC 3339); no other kind carries those keys. Its title is "A computer
+signed in" and its body `"<label>" (<system>) signed in to <username>, approved by <approving
+device>. If this wasn't you, sign it out.` The plaintext is at most 2,800 bytes (the body is cut
+first, then the title). It is
 sealed with HPKE in base mode (DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, ChaCha20-Poly1305, info
 `HyperDrop push v1`; `core/pushseal`) to the registration's public key.
 
@@ -1312,7 +1321,8 @@ The server sends `POST <relay>/v1/push/send` with
 `{"handle","ciphertext","collapseId"}`: `ciphertext` is standard base64 of `enc || ciphertext`,
 and `collapseId` lets the phone's push service replace an older notification of the same thing
 (`in-<24 hex>`, a SHA-256 of the inbox id, the sender and the first file, so the inbox's id, its
-anonymous upload link, never travels in the clear; `rv-<time>`; `dm-<state>`; `su-<key>`). A send
+anonymous upload link, never travels in the clear; `rv-<time>`; `dm-<state>`; `su-<key>`;
+`si-<24 hex>`, a SHA-256 of the computer's token id). A send
 has 10 seconds and follows no redirect. A `410` from the relay removes that handle from its token
 row; any other failure keeps the registration and loses that one notification, logged with the
 kind, the account and the relay's status, never the handle or the ciphertext.

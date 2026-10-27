@@ -1,0 +1,85 @@
+// Package signinannounce decides which computers signed in by a phone a
+// client tells its user about, and in what words. It is pure: no I/O, no
+// clock, no platform. The server's deviceSignedIn push and every client's
+// banner word one sign-in from this package, so a phone and a computer of
+// the account say the same thing about it.
+package signinannounce
+
+import (
+	"sort"
+	"strings"
+	"time"
+)
+
+// Window bounds how far back a device announces: a sign-in older than this
+// is never announced, so a device set up later does not replay old ones.
+const Window = 7 * 24 * time.Hour
+
+// Title and Action are the notification's title and its one action, which
+// signs the computer out.
+const (
+	Title  = "A computer signed in"
+	Action = "Sign Out"
+)
+
+// SignIn is one computer a phone signed in. TokenID is the computer's token,
+// which Sign Out revokes; Label is the name the computer gave itself (the
+// sanitised label, without the server's "Phone sign-in: " prefix);
+// Platform is its client platform (macos, windows, linux); ApprovedBy is
+// the approving device's label; Username is the account.
+type SignIn struct {
+	TokenID, Label, Platform, ApprovedBy, Username string
+	At                                             time.Time
+}
+
+// systems are the words for the client platforms a sign-in names.
+var systems = map[string]string{"macos": "macOS", "windows": "Windows", "linux": "Linux", "ios": "iOS", "android": "Android"}
+
+// Words is the notification for s. It states what happened and who
+// approved it, and never reassures: nothing in it reads as a sign that the
+// sign-in is safe.
+func Words(s SignIn) (title, body string) {
+	who := `"` + s.Label + `"`
+	if p := strings.TrimSpace(s.Platform); p != "" {
+		if w, ok := systems[p]; ok {
+			p = w
+		}
+		who += " (" + p + ")"
+	}
+	approver := strings.TrimSpace(s.ApprovedBy)
+	if approver == "" {
+		approver = "another device"
+	}
+	return Title, who + " signed in to " + s.Username + ", approved by " + approver + ". If this wasn't you, sign it out."
+}
+
+// Due answers the sign-ins to announce now, oldest first (ties by token
+// id): those at most Window old, other than self (the device asking, which
+// is never told about its own sign-in), not already in announced, and each
+// token once. A sign-in without a token id names nothing to sign out and is
+// never due.
+func Due(all []SignIn, self string, announced []string, now time.Time) []SignIn {
+	skip := make(map[string]bool, len(announced)+1)
+	for _, id := range announced {
+		skip[id] = true
+	}
+	if self != "" {
+		skip[self] = true
+	}
+	oldest := now.Add(-Window)
+	var out []SignIn
+	for _, s := range all {
+		if s.TokenID == "" || skip[s.TokenID] || s.At.Before(oldest) {
+			continue
+		}
+		skip[s.TokenID] = true
+		out = append(out, s)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if !out[i].At.Equal(out[j].At) {
+			return out[i].At.Before(out[j].At)
+		}
+		return out[i].TokenID < out[j].TokenID
+	})
+	return out
+}

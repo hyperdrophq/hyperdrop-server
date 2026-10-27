@@ -41,6 +41,7 @@ const (
 	pushStateRevoke = "revoke"       // an owner's revokeannounce.State
 	pushStateDomain = "domain"       // the server's domainconn.Memory
 	pushStateUpdate = "serverUpdate" // the server-update reminder keys pushed
+	pushStateSignIn = "signIn"       // an owner's announced phone sign-ins (pushsignin.go)
 )
 
 // pushLogEvery is how often one recurring failure is logged: a pass runs
@@ -89,15 +90,29 @@ type pusher struct {
 	// logged is when each recurring failure was last logged (logEvery).
 	logged map[string]time.Time
 
+	// signInMu serialises recording phone sign-ins: a read and a write of
+	// one owner's push_state row (pushsignin.go).
+	signInMu sync.Mutex
+
+	// sends are the deliveries running on their own goroutine (sendSoon),
+	// under sendsCtx; stop cancels it and waits for them, after which
+	// sendSoon starts none.
+	sendsMu      sync.Mutex
+	sends        sync.WaitGroup
+	sendsCtx     context.Context
+	sendsCancel  context.CancelFunc
+	sendsStopped bool
+
 	cancel context.CancelFunc
 	done   chan struct{}
 }
 
 func newPusher(db *metadb.DB, relay pushrelay.Sender, relayURL string) *pusher {
+	ctx, cancel := context.WithCancel(context.Background())
 	return &pusher{db: db, relay: relay, relayURL: relayURL, now: time.Now,
 		incoming: func(string) []inboxannounce.Claim { return nil },
 		setState: db.SetPushState, unseenOf: db.UnseenInboxFiles, adminNames: db.AdminNames,
-		revoked: db.RevokedSources}
+		revoked: db.RevokedSources, sendsCtx: ctx, sendsCancel: cancel}
 }
 
 func (p *pusher) waiting() bool {
@@ -137,14 +152,36 @@ func (p *pusher) start() {
 	}()
 }
 
-// stop ends the loop and waits for a send in flight to finish. Calling it
-// again, or on a pusher never started, is fine.
+// stop ends the loop and the deliveries sendSoon started, and waits for a
+// send in flight to finish. Calling it again, or on a pusher never
+// started, is fine.
 func (p *pusher) stop() {
+	p.sendsMu.Lock()
+	p.sendsStopped = true
+	p.sendsCancel()
+	p.sendsMu.Unlock()
+	p.sends.Wait()
 	if p.cancel == nil {
 		return
 	}
 	p.cancel()
 	<-p.done
+}
+
+// sendSoon runs send on its own goroutine, so a request that announces
+// something answers without waiting on the relay. A stopped pusher starts
+// nothing.
+func (p *pusher) sendSoon(send func(ctx context.Context)) {
+	p.sendsMu.Lock()
+	defer p.sendsMu.Unlock()
+	if p.sendsStopped {
+		return
+	}
+	p.sends.Add(1)
+	go func() {
+		defer p.sends.Done()
+		send(p.sendsCtx)
+	}()
 }
 
 // resume decides whether this process may trust what the pusher remembered:
@@ -258,7 +295,9 @@ func gone(before, after []string) bool {
 }
 
 // quiet reports whether a computer of the account saw its owner recently:
-// that computer announces, so the phone is not told twice.
+// that computer announces, so the phone is not told twice. A phone sign-in
+// (pushsignin.go) never asks it: a computer's activity must not silence
+// the alarm about a computer.
 func (p *pusher) quiet(username string) bool {
 	active, err := p.db.DesktopActiveSince(username, p.now().Add(-desktopIdleLimit))
 	return err == nil && active
@@ -302,6 +341,12 @@ func (p *pusher) saveState(owner, kind string, v any) bool {
 // and drops this one notification. No log line names a handle or carries
 // a ciphertext.
 func (p *pusher) deliver(ctx context.Context, username, kind, collapse string, m pushseal.Message) {
+	p.deliverExcept(ctx, username, "", kind, collapse, m)
+}
+
+// deliverExcept is deliver to every such device but the one whose token id
+// is except ("" excepts none).
+func (p *pusher) deliverExcept(ctx context.Context, username, except, kind, collapse string, m pushseal.Message) {
 	targets, err := p.db.PushTargets(username)
 	if err != nil {
 		log.Printf("push: devices of %s: %v", username, err)
@@ -311,7 +356,7 @@ func (p *pusher) deliver(ctx context.Context, username, kind, collapse string, m
 		if ctx.Err() != nil {
 			return // stopping: the rest of this notification is dropped quietly
 		}
-		if t.Relay != p.relayURL || t.Mutes(kind) {
+		if t.Relay != p.relayURL || t.Mutes(kind) || (except != "" && t.TokenID == except) {
 			continue
 		}
 		msg := m

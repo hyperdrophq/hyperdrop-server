@@ -62,6 +62,37 @@ func TestAnOversizedMessageIsCutToFit(t *testing.T) {
 	}
 }
 
+// A deviceSignedIn message carries the computer's facts beside its words,
+// so the phone offers Sign Out on the right token; a cut never touches them,
+// and a message of any other kind carries none of their keys.
+func TestASignInMessageCarriesItsFactsWhole(t *testing.T) {
+	k := newKey(t)
+	m := Message{V: 1, Kind: "deviceSignedIn", Title: "A computer signed in", Body: strings.Repeat("ファイル", 2000),
+		Thread: "device-signed-in", Tag: "e1", TokenID: "tok-1", Label: "Studio iMac", Platform: "macos",
+		ApprovedBy: "Pixel 9", Username: "alice", At: "2026-10-27T10:00:00Z"}
+	ct, err := Seal(k.PublicKey().Bytes(), m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Open(k, ct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.TokenID != m.TokenID || got.Label != m.Label || got.Platform != m.Platform || got.ApprovedBy != m.ApprovedBy ||
+		got.Username != m.Username || got.At != m.At || !strings.HasSuffix(got.Body, "…") {
+		t.Fatalf("opened %+v", got)
+	}
+	plain, err := fit(Message{V: 1, Kind: "inboxReceived", Title: "t", Body: "b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"tokenId", "label", "platform", "approvedBy", "username", `"at"`} {
+		if strings.Contains(string(plain), key) {
+			t.Errorf("an inbox message carries %s: %s", key, plain)
+		}
+	}
+}
+
 func TestOnlyAUsableX25519KeyIsAccepted(t *testing.T) {
 	if err := ParsePublicKey(newKey(t).PublicKey().Bytes()); err != nil {
 		t.Fatal(err)

@@ -222,7 +222,8 @@ func TestTheRelaySettingIsAnHTTPSOrigin(t *testing.T) {
 }
 
 // The kinds a registration may mute are metadb.PushKinds, the names the
-// pusher sends under.
+// pusher's passes send under; deviceSignedIn is sent outside them and is
+// never muted (TestDeviceSignedInCannotBeMuted).
 func TestThePushKindsAreThePushersKinds(t *testing.T) {
 	if want := []string{pushKindInboxReceived, pushKindAccessRevoked, pushKindDomain, pushKindServerUpdate}; !slices.Equal(metadb.PushKinds, want) {
 		t.Fatalf("metadb.PushKinds = %v, the pusher sends %v", metadb.PushKinds, want)

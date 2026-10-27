@@ -17,6 +17,7 @@ import (
 var pureCore = map[string]bool{
 	"hyperdrop/core/inboxannounce":   true,
 	"hyperdrop/core/revokeannounce":  true,
+	"hyperdrop/core/signinannounce":  true,
 	"hyperdrop/core/domainconn":      true,
 	"hyperdrop/core/releasemanifest": true,
 	"hyperdrop/core/updatenotice":    true,

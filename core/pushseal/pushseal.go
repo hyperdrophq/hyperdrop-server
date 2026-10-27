@@ -32,13 +32,24 @@ const (
 // Extension shows it.
 type Message struct {
 	V      int    `json:"v"`
-	Kind   string `json:"kind"` // inboxReceived | accessRevoked | domain | serverUpdate
+	Kind   string `json:"kind"` // inboxReceived | accessRevoked | domain | serverUpdate | deviceSignedIn
 	Title  string `json:"title"`
 	Body   string `json:"body"`
 	Thread string `json:"thread"`        // groups the notifications of one inbox
 	Tag    string `json:"tag"`           // the registration's tag: which account on the phone
 	Unseen int    `json:"unseen"`        // the account's unseen inbox files now
 	Ref    string `json:"ref,omitempty"` // the inbox or share a tap opens
+
+	// A deviceSignedIn message carries the computer's facts
+	// (signinannounce.SignIn), so the phone can word it again and its
+	// Sign Out revokes TokenID; every other kind leaves them empty and
+	// carries none of their keys. At is RFC 3339, UTC.
+	TokenID    string `json:"tokenId,omitempty"`
+	Label      string `json:"label,omitempty"`
+	Platform   string `json:"platform,omitempty"`
+	ApprovedBy string `json:"approvedBy,omitempty"`
+	Username   string `json:"username,omitempty"`
+	At         string `json:"at,omitempty"`
 }
 
 var suite = struct {
@@ -106,8 +117,8 @@ func Open(priv *ecdh.PrivateKey, ciphertext string) (Message, error) {
 }
 
 // fit marshals m, cutting the body and then the title until it fits. The
-// routing fields (kind, thread, tag, ref) are never cut: they are short and
-// the phone needs them whole.
+// routing fields (kind, thread, tag, ref) and a sign-in's facts are never
+// cut: they are short and the phone needs them whole.
 func fit(m Message) ([]byte, error) {
 	for {
 		b, err := json.Marshal(m)
