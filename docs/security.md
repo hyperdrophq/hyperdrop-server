@@ -214,7 +214,8 @@ Two values are kept so their owner can read them back, sealed rather than in pla
 - a second factor's TOTP secret, which the server needs to check codes.
 
 Each is AES-256-GCM under a key derived with HKDF-SHA256 from the **volume secret**
-(`<data>/secret`, 32 random bytes, mode 0600) and a label naming its one use. Associated data binds
+(`<data>/secret`, 32 random bytes, mode 0600; a secret found readable by other accounts is made
+0600 at boot, or refuses the boot when the server cannot change it) and a label naming its one use. Associated data binds
 each value to its row: a share password to its share id and its current bcrypt hash (so a copy
 opens only while it is still the share's password), a TOTP secret to its username. The volume
 secret is a file beside the database, never a row in it, so neither the database nor its backups

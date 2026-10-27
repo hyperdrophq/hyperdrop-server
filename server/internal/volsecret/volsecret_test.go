@@ -3,8 +3,11 @@ package volsecret
 import (
 	"bytes"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -77,5 +80,43 @@ func TestLoadOrCreateMintsOnceAndKeepsIt(t *testing.T) {
 	b, err := LoadOrCreate(dir)
 	if err != nil || !bytes.Equal(a, b) {
 		t.Fatalf("a second run minted another secret: %v", err)
+	}
+}
+
+// An existing secret other accounts can read is made private when this
+// process may change its mode, and the boot is refused when it may not,
+// naming the file and its mode: a secret others can read opens every sealed
+// value and signs every access cookie.
+func TestLoadOrCreateRefusesOrTightensAReadableSecret(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows keeps no Unix mode bits")
+	}
+	dir := t.TempDir()
+	minted, err := LoadOrCreate(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, FileName)
+
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadOrCreate(dir)
+	if err != nil || !bytes.Equal(got, minted) {
+		t.Fatalf("an owned 0644 secret: %v", err)
+	}
+	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("the owned secret was left %v, %v; want 0600", fi.Mode().Perm(), err)
+	}
+
+	if err := os.Chmod(path, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	saved := chmod
+	chmod = func(string, fs.FileMode) error { return fs.ErrPermission }
+	t.Cleanup(func() { chmod = saved })
+	_, err = LoadOrCreate(dir)
+	if err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "0640") {
+		t.Fatalf("a 0640 secret this process cannot change: %v, want a refusal naming %s and 0640", err, path)
 	}
 }

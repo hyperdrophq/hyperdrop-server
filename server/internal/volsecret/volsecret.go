@@ -22,6 +22,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"hyperdrop/server/internal/fsatomic"
 )
@@ -32,18 +33,27 @@ const FileName = "secret"
 // Len is the size LoadOrCreate mints and the least it accepts.
 const Len = 32
 
+// chmod is os.Chmod; a test stands in a refusal for a file another account
+// owns.
+var chmod = os.Chmod
+
 // LoadOrCreate reads <dataDir>/secret, creating a 32-byte random one on
 // first run. Only a missing file is a first run: the secret is the server's
 // identity (sharefs ServerID), every access cookie's key and every sealed
 // value's, so a file that is there but unreadable (a restore with the wrong
 // owner, a disk error) or too short refuses the boot rather than being
 // replaced, which would make every client refuse the server as a different
-// one and leave every sealed value unopenable.
+// one and leave every sealed value unopenable. A secret other accounts may
+// read (privateFile) is made 0600, or refuses the boot when this process
+// cannot change its mode.
 func LoadOrCreate(dataDir string) ([]byte, error) {
 	path := filepath.Join(dataDir, FileName)
 	b, err := os.ReadFile(path)
 	switch {
 	case err == nil && len(b) >= Len:
+		if err := privateFile(path); err != nil {
+			return nil, err
+		}
 		return b, nil
 	case err == nil:
 		return nil, fmt.Errorf("%s holds %d bytes, not a %d-byte secret: restore it from a backup of this volume, or remove it to mint a new one, which every client will refuse as a different server", path, len(b), Len)
@@ -58,6 +68,29 @@ func LoadOrCreate(dataDir string) ([]byte, error) {
 		return nil, err
 	}
 	return b, nil
+}
+
+// privateFile makes the file at path readable by its owner alone when any
+// group or other bit is set, and refuses when this process may not change
+// its mode (another account owns it): a secret others can read opens every
+// sealed value and signs every access cookie. Windows keeps no Unix mode
+// bits, so there is nothing to judge.
+func privateFile(path string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("reading the volume secret: %w", err)
+	}
+	perm := fi.Mode().Perm()
+	if perm&0o077 == 0 {
+		return nil
+	}
+	if err := chmod(path, 0o600); err != nil {
+		return fmt.Errorf("%s is readable by other accounts (mode %#o) and this process cannot make it private (%v): run chmod 600 on it as its owner, or chown it to the account the server runs as", path, perm, err)
+	}
+	return nil
 }
 
 // format leads every sealed value, so a later scheme can be told apart.
