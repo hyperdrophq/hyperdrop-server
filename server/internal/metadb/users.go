@@ -724,7 +724,9 @@ func (db *DB) MintTokenIfPasswordIs(name, label, passwordHash, code string, now 
 
 // mintIfPasswordIs runs mint inside the transaction that checks the
 // account's password hash is still passwordHash and its second factor (if
-// enrolled) accepts code, the guarded mint every sign-in shares.
+// enrolled) accepts code, the guarded mint every sign-in shares. The same
+// transaction clears the account's unspent invite: whoever signs in with
+// the password has no use for the one-time link any more.
 func (db *DB) mintIfPasswordIs(name, passwordHash, code string, now time.Time, mint func(tx *sql.Tx) (string, error)) (raw string, err error) {
 	err = db.write(func(tx *sql.Tx) error {
 		u, err := scanUser(tx, name)
@@ -735,6 +737,9 @@ func (db *DB) mintIfPasswordIs(name, passwordHash, code string, now time.Time, m
 			return ErrBadCredentials
 		}
 		if err := db.checkSecondFactor(tx, &u, code, now); err != nil {
+			return err
+		}
+		if err := clearInvite(tx, name); err != nil {
 			return err
 		}
 		raw, err = mint(tx)

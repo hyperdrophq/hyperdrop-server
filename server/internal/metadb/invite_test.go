@@ -65,6 +65,73 @@ func TestAPasswordChangeClearsTheInvite(t *testing.T) {
 	}
 }
 
+// storedInvite is the invite hash alice's row holds, "" when none.
+func storedInvite(t *testing.T, db *DB) string {
+	t.Helper()
+	var hash sql.NullString
+	if err := db.read(func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT invite_hash FROM users WHERE username = 'alice'`).Scan(&hash)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return hash.String
+}
+
+// Turning a second factor on clears the unspent invite in the same write: a
+// link sent before the factor must not outlive it, even after an admin
+// clears the factor again.
+func TestConfirmingTOTPClearsTheInvite(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	raw, _ := db.MintInvite("alice")
+	secret, err := db.StartTOTP("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if storedInvite(t, db) == "" {
+		t.Fatal("starting an enrolment cleared the invite; the case under test is the confirm")
+	}
+	now := time.Now()
+	if _, err := db.ConfirmTOTP("alice", codeAt(t, secret, now), now); err != nil {
+		t.Fatal(err)
+	}
+	if got := storedInvite(t, db); got != "" {
+		t.Fatalf("the invite outlived the confirm: %q", got)
+	}
+	if err := db.DisableTOTP("alice"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := db.SpendInvite(raw, "", time.Now()); !errors.Is(err, ErrInviteInvalid) {
+		t.Fatalf("the invite spends after the factor was cleared: %v", err)
+	}
+}
+
+// The first sign-in with the password clears the unspent invite in the
+// transaction that mints its credential, whether a device token or a web
+// session: the person has the password, and the link has done its job.
+func TestASignInClearsTheInvite(t *testing.T) {
+	for _, mint := range []func(db *DB, hash string) error{
+		func(db *DB, hash string) error {
+			_, err := db.MintTokenIfPasswordIs("alice", "laptop", hash, "", time.Now())
+			return err
+		},
+		func(db *DB, hash string) error {
+			_, err := db.MintWebSessionIfPasswordIs("alice", "browser", hash, "", false, time.Now())
+			return err
+		},
+	} {
+		db := openTest(t)
+		u := mustUser(t, db, "alice")
+		raw, _ := db.MintInvite("alice")
+		if err := mint(db, u.PasswordHash); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := db.SpendInvite(raw, "", time.Now()); !errors.Is(err, ErrInviteInvalid) {
+			t.Fatalf("the invite spends after a sign-in: %v", err)
+		}
+	}
+}
+
 func TestAnInviteNeverBypassesASecondFactor(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")

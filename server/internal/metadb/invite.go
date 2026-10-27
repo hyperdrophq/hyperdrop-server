@@ -12,7 +12,8 @@ import (
 // the way a login does. The raw invite is answered once and never stored;
 // the row keeps its hash and its expiry, one invite per account, the newer
 // replacing the older. A password change of any kind clears it, so an
-// invite never outlives the password it was sent with.
+// invite never outlives the password it was sent with, and so do the first
+// sign-in with the password and the confirmation of a second factor.
 
 // InviteTTL is how long an unspent invite stays valid.
 const InviteTTL = 7 * 24 * time.Hour

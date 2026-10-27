@@ -112,6 +112,11 @@ func (db *DB) ConfirmTOTP(name, code string, now time.Time) (codes []string, err
 		if _, err := tx.Exec(`UPDATE users SET totp_confirmed_at = ?, totp_last_step = ? WHERE username = ?`, toNS(secs(now)), step, name); err != nil {
 			return err
 		}
+		// An invite sent before the factor must not outlive it, even once an
+		// admin clears the factor again.
+		if err := clearInvite(tx, name); err != nil {
+			return err
+		}
 		codes, err = replaceRecoveryCodes(tx, name)
 		return err
 	})
