@@ -121,8 +121,8 @@ type handler struct {
 	// (desktopSignInOn).
 	desktopSwitchUnread atomic.Bool
 	// knownKey is the known-browser cookie's MAC key (knownbrowser.go), the
-	// volume secret's subkey for knownKeyInfo; empty when there is no
-	// volume secret, which mints no cookie and holds none.
+	// volume secret's subkey for knownKeyInfo; empty only when the handler
+	// has no file store, which mints no cookie and holds none.
 	knownKey []byte
 }
 
