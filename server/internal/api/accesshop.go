@@ -71,7 +71,7 @@ func (h *handler) accessHop(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if full.v.SourceMissing {
-			h.renderUnavailable(w, full.v)
+			h.renderUnavailable(w, r, full.v)
 			return
 		}
 	}

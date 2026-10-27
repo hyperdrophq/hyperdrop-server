@@ -273,7 +273,7 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 			writeErrorCode(w, http.StatusNotFound, "source-missing", "the folder behind this share is not available")
 			return
 		}
-		h.renderUnavailable(w, v)
+		h.renderUnavailable(w, r, v)
 		return
 	}
 	res := rt.resolve(r, files)

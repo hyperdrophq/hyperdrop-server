@@ -256,7 +256,7 @@ func (h *handler) loadPublicShareVia(w http.ResponseWriter, r *http.Request,
 		return shareView{}, false
 	}
 	if v.SourceMissing {
-		h.renderUnavailable(w, v)
+		h.renderUnavailable(w, r, v)
 		return shareView{}, false
 	}
 	privateIfProtected(w, v)
