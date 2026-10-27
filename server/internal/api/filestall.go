@@ -35,11 +35,12 @@ func withStallDeadlines(w http.ResponseWriter) (http.ResponseWriter, func()) {
 func (s *stallResponse) Write(p []byte) (int, error) { return s.sw.Write(p) }
 
 // ReadFrom sends a file in chunks the writer below sends with sendfile,
-// each under its own deadline: a read from disk takes no time a client
-// could be blamed for. Any other source (a live share's relay from the
-// sharer, a rewritten page) is copied through Write instead, so a deadline
-// is armed only once a chunk is in hand and times the client alone: a
-// sharer whose uplink trickles never costs a visitor who keeps reading.
+// each under its own deadline, cleared once the chunk is sent: a read from
+// disk takes no time a client could be blamed for. Any other source (a live
+// share's relay from the sharer, a rewritten page) is copied through Write
+// instead, so a deadline is armed only while a chunk in hand is written and
+// times the client alone: a sharer whose uplink trickles, or falls silent,
+// never costs a visitor who keeps reading.
 func (s *stallResponse) ReadFrom(src io.Reader) (int64, error) {
 	// http.ServeContent hands over the file under an io.LimitedReader; the
 	// chunks are cut from that same file so sendfile still recognizes it.
@@ -55,6 +56,7 @@ func (s *stallResponse) ReadFrom(src io.Reader) (int64, error) {
 		want := min(lr.N, zipStallChunk)
 		_ = s.sw.rc.SetWriteDeadline(time.Now().Add(s.sw.stall))
 		n, err := readFrom(s.ResponseWriter, &io.LimitedReader{R: lr.R, N: want})
+		_ = s.sw.rc.SetWriteDeadline(time.Time{})
 		lr.N -= n
 		total += n
 		if err != nil || n < want {

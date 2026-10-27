@@ -57,10 +57,14 @@ var errZipTooSlow = errors.New("the client read the stream below its minimum rat
 
 // stallWriter is a stream's writer: every chunk of at most zipStallChunk
 // gets a fresh write deadline, so a stream that keeps moving keeps going and
-// one that stops is cut off. Where the connection cannot take a deadline
-// (a test recorder) the writes go through unbounded. With a minRate, a
-// window of zipRateWindow or more that averaged less than minRate bytes a
-// second ends the stream with errZipTooSlow, judged before each chunk.
+// one that stops is cut off. The deadline is armed only while a chunk is
+// being written and cleared once it is, because over HTTP/2 a deadline
+// that fires resets the stream even with no write pending, which would cut
+// off a visitor while the source (a live share's sharer) is silent. Where
+// the connection cannot take a deadline (a test recorder) the writes go
+// through unbounded. With a minRate, a window of zipRateWindow or more that
+// averaged less than minRate bytes a second ends the stream with
+// errZipTooSlow, judged before each chunk.
 type stallWriter struct {
 	w       io.Writer
 	rc      *http.ResponseController
@@ -84,6 +88,7 @@ func (s *stallWriter) Write(p []byte) (int, error) {
 		chunk := p[:min(len(p), zipStallChunk)]
 		_ = s.rc.SetWriteDeadline(time.Now().Add(s.stall))
 		m, err := s.w.Write(chunk)
+		_ = s.rc.SetWriteDeadline(time.Time{})
 		n += m
 		s.sent += int64(m)
 		if err != nil {
