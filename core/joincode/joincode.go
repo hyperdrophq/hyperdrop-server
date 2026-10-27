@@ -306,6 +306,7 @@ func Decode(raw string) (Credentials, error) {
 	if len(s) > 2*MaxLen || s == "" {
 		return Credentials{}, ErrInvalid
 	}
+	wrapped := false
 	switch {
 	case strings.HasPrefix(s, "hyperdrop://"):
 		u, err := url.Parse(s)
@@ -313,12 +314,19 @@ func Decode(raw string) (Credentials, error) {
 			return Credentials{}, ErrInvalid
 		}
 		s = strings.TrimSpace(u.Query().Get("code"))
+		wrapped = true
 	case strings.HasPrefix(s, "http://"), strings.HasPrefix(s, "https://"):
 		u, err := url.Parse(s)
 		if err != nil || u.Path != "/join" {
 			return Credentials{}, ErrInvalid
 		}
 		s = u.Fragment
+		wrapped = true
+	}
+	// A computer's code is only ever shown bare, so a link cannot carry one
+	// to a phone's camera app.
+	if wrapped && strings.HasPrefix(s, DesktopSignInPrefix) {
+		return Credentials{}, fmt.Errorf("%w: a computer's sign-in code is only ever shown bare, never as a link", ErrInvalid)
 	}
 	if len(s) > MaxLen {
 		return Credentials{}, ErrInvalid

@@ -372,10 +372,19 @@ func TestDesktopSignInRoundTrips(t *testing.T) {
 	if err != nil || !strings.HasPrefix(code, DesktopSignInPrefix) {
 		t.Fatalf("Encode = %q, %v", code, err)
 	}
-	for _, form := range []string{code, Link(code), PageLink(in.Server, code), " " + code + "\n"} {
+	for _, form := range []string{code, " " + code + "\n"} {
 		got, err := Decode(form)
 		if err != nil || got != in {
 			t.Fatalf("Decode(%q) = %+v, %v; want %+v", form, got, err, in)
+		}
+	}
+	// A computer's code is only ever shown bare: neither link form carries one.
+	for _, form := range []string{Link(code), PageLink(in.Server, code)} {
+		if _, err := Decode(form); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("Decode(%q) err = %v; want ErrInvalid", form, err)
+		}
+		if _, err := DecodePrefill(form); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("DecodePrefill(%q) err = %v; want ErrInvalid", form, err)
 		}
 	}
 	p, err := DecodePrefill(code)
