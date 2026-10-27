@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"slices"
@@ -208,6 +209,34 @@ func TestOwedSignInForARevokedTokenIsDroppedUnsent(t *testing.T) {
 	}
 	if m, _ := next.loadSignIns("alice"); len(m.Owed) != 0 {
 		t.Fatalf("still owed after resume: %+v", m.Owed)
+	}
+}
+
+// A sign-in whose computer cannot be looked up (a database error) is
+// neither sent nor dropped: it stays owed, and goes out once the lookup
+// answers that the computer is still signed in.
+func TestOwedSignInStaysOwedWhenItsTokenCannotBeLookedUp(t *testing.T) {
+	r := newPushRig(t)
+	u, _, s := r.signedInComputer("Office PC")
+	r.hd.push.stop()
+	r.announce(u, s)
+	next := r.restart()
+	next.tokenLive = func(string, string, time.Time) (string, bool, error) {
+		return "", false, errors.New("database is locked")
+	}
+	next.resumeSignIns()
+	next.settle()
+	if sent := r.relay.take(); len(sent) != 0 {
+		t.Fatalf("sent %d about a computer that could not be looked up", len(sent))
+	}
+	if m, _ := next.loadSignIns("alice"); len(m.Owed) != 1 || m.Owed[0].TokenID != s.TokenID {
+		t.Fatalf("owed after a failed lookup: %+v, want the sign-in", m.Owed)
+	}
+	next.tokenLive = r.hd.db.TokenLive
+	next.resumeSignIns()
+	next.settle()
+	if sent := r.relay.take(); len(sent) != 1 {
+		t.Fatalf("sent %d once the lookup answered, want 1", len(sent))
 	}
 }
 

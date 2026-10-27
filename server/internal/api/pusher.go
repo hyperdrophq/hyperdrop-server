@@ -71,11 +71,12 @@ type pusher struct {
 	updates  func() []updatenotice.Notice      // nil = nothing to watch
 	revoked  func(owner string) ([]metadb.RevokedSource, error)
 	now      func() time.Time
-	// setState, unseenOf and adminNames are the database calls whose
-	// failure changes what is sent; tests replace them to fail.
+	// setState, unseenOf, adminNames and tokenLive are the database calls
+	// whose failure changes what is sent; tests replace them to fail.
 	setState   func(owner, kind, value string) error
 	unseenOf   func(owner string) (int, error)
 	adminNames func() ([]string, error)
+	tokenLive  func(owner, tokenID string, now time.Time) (kind string, live bool, err error)
 
 	mu      sync.Mutex
 	pending bool
@@ -115,7 +116,7 @@ func newPusher(db *metadb.DB, relay pushrelay.Sender, relayURL string) *pusher {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &pusher{db: db, relay: relay, relayURL: relayURL, now: time.Now,
 		incoming: func(string) []inboxannounce.Claim { return nil },
-		setState: db.SetPushState, unseenOf: db.UnseenInboxFiles, adminNames: db.AdminNames,
+		setState: db.SetPushState, unseenOf: db.UnseenInboxFiles, adminNames: db.AdminNames, tokenLive: db.TokenLive,
 		revoked: db.RevokedSources, sendsCtx: ctx, sendsCancel: cancel}
 }
 

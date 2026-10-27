@@ -186,7 +186,7 @@ func (p *pusher) sendSignIn(owner, tokenID string) {
 		p.signInMu.Unlock()
 		return
 	}
-	if _, live, err := p.db.TokenLive(owner, o.TokenID, p.now()); err != nil || !live {
+	if _, live, err := p.tokenLive(owner, o.TokenID, p.now()); err != nil || !live {
 		if err != nil {
 			log.Printf("push: sign-in of %s: %v", owner, err)
 		} else {
