@@ -327,7 +327,8 @@ administrators of; the signature decides whether it is installed.
 and settings; bcrypt hashes of account passwords and share passwords, open to offline guessing
 (cost 10); the SHA-256 of every device token, invite and device-link secret (256-bit values, not
 recoverable); recovery codes keyed with the volume secret (HMAC-SHA256 of each code's SHA-256,
-so the database alone gives none away);
+so the database alone gives none away; a backup taken before 1.3.1 still holds their plain SHA-256
+until it rotates out);
 share names, file names, paths, sizes, hashes and dates; push handles, device public keys and
 tags; and the visitor and address HMACs (not reversible without the volume secret). It does
 **not** expose the sealed share passwords or TOTP secrets, which need the volume secret.
