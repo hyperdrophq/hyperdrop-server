@@ -126,16 +126,20 @@ func withoutPassword(u *url.URL) string {
 }
 
 // unlockShare checks one guess at v's password on the share-password
-// lockout and, when it is right, sets the access cookie. done reports that
-// the response is written (the caller's address is locked out) or that the
+// limiter, under the caller's address and the share's lane together, and,
+// when it is right, sets the access cookie. A refusal by either is answered
+// before any compare. done reports that the response is written (the
+// address is locked out, or the lane is spacing its guesses) or that the
 // client left while queueing for a compare slot, which counts nothing. A
-// right password forgets only the guesses made at this share: knowing one
-// share's password says nothing about another's.
+// right password forgets only the guesses the address made at this share,
+// since knowing one share's password says nothing about another's, and
+// leaves the share's lane as it is: its failures are strangers' guesses.
 func (h *handler) unlockShare(w http.ResponseWriter, r *http.Request, v shareView, password string) (unlocked, done bool) {
 	now := time.Now()
-	att, until, ok := h.limits.pw.admit(now, addrKey(clientIP(r)))
+	addr := addrKey(clientIP(r))
+	att, until, ok := h.limits.pw.admit(now, addr, shareLaneKey(v.ID))
 	if !ok {
-		h.renderLockedOut(w, until, now)
+		h.renderLockedOut(w, until, now, !h.limits.pw.blocked(addr, now))
 		return false, true
 	}
 	defer att.abandon()
@@ -145,7 +149,7 @@ func (h *handler) unlockShare(w http.ResponseWriter, r *http.Request, v shareVie
 	}
 	if !matched {
 		if until, blocked := att.failed(v.ID); blocked {
-			h.renderLockedOut(w, until, now)
+			h.renderLockedOut(w, until, now, !h.limits.pw.blocked(addr, now))
 			return false, true
 		}
 		return false, false
@@ -285,9 +289,9 @@ func (h *handler) enforceAccess(w http.ResponseWriter, r *http.Request, v shareV
 	if h.validAccess(r, v.ID, v.PasswordGen) {
 		return v, true
 	}
-	// ?pw= burns the same per-address guess budget as the form; otherwise
-	// the lockout is trivially sidestepped by brute-forcing the query
-	// parameter.
+	// ?pw= burns the same per-address guess budget and the same share lane
+	// as the form; otherwise the lockout is trivially sidestepped by
+	// brute-forcing the query parameter.
 	if pw := r.URL.Query().Get("pw"); pw != "" {
 		unlocked, done := h.unlockShare(w, r, v, pw)
 		if done {

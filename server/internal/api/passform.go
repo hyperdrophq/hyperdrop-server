@@ -273,9 +273,11 @@ func (h *handler) renderPasswordForm(w http.ResponseWriter, r *http.Request, sh 
 
 var lockedOutTmpl = page("locked", "lockedout.html")
 
-// renderLockedOut is the 429 page a blocked IP gets on every password
-// attempt, right or wrong.
-func (h *handler) renderLockedOut(w http.ResponseWriter, until, now time.Time) {
+// renderLockedOut is the 429 page of a password attempt, right or wrong,
+// that the share-password limiter refuses; until is when it admits again.
+// forShare words it as the share's wait (its lane is spacing the guesses of
+// every address) rather than the caller's address's.
+func (h *handler) renderLockedOut(w http.ResponseWriter, until, now time.Time, forShare bool) {
 	wait := "12 hours"
 	if left := until.Sub(now).Round(time.Hour); left > 0 {
 		if hrs := int(left / time.Hour); hrs <= 1 {
@@ -286,5 +288,10 @@ func (h *handler) renderLockedOut(w http.ResponseWriter, until, now time.Time) {
 	} else {
 		wait = "a minute"
 	}
-	h.renderPage(w, framable, http.StatusTooManyRequests, false, lockedOutTmpl, map[string]string{"Wait": wait})
+	paused := "Password entry from your address is paused."
+	if forShare {
+		paused = "Password entry for this share is paused."
+	}
+	h.renderPage(w, framable, http.StatusTooManyRequests, false, lockedOutTmpl,
+		map[string]string{"Wait": wait, "Paused": paused})
 }
