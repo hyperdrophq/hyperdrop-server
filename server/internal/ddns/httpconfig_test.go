@@ -151,13 +151,18 @@ func TestRecipeValidationRejectsUnsafeAndUnboundedConfiguration(t *testing.T) {
 			t.Errorf("accepted %s", url)
 		}
 	}
-	for _, ip := range []string{"127.0.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "::1", "::ffff:127.0.0.1"} {
+	for _, ip := range []string{"127.0.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "::1", "::ffff:127.0.0.1",
+		// NAT64 (well-known and local-use) and 6to4 carry an IPv4 address a
+		// gateway reaches on the server's behalf: 127.0.0.1 and 192.168.1.1.
+		"64:ff9b::7f00:1", "64:ff9b:1::c0a8:101", "2002:7f00:1::1", "2002:c0a8:101::1"} {
 		if publicAddress(netip.MustParseAddr(ip)) {
 			t.Errorf("accepted private destination %s", ip)
 		}
 	}
-	if !publicAddress(netip.MustParseAddr("1.1.1.1")) {
-		t.Fatal("public IP refused")
+	for _, ip := range []string{"1.1.1.1", "2606:4700:4700::1111"} {
+		if !publicAddress(netip.MustParseAddr(ip)) {
+			t.Fatalf("public IP %s refused", ip)
+		}
 	}
 	hc := recipeClient(false)
 	defer hc.CloseIdleConnections()

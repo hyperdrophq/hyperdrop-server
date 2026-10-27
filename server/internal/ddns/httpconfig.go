@@ -64,9 +64,12 @@ func (e *RequestFailure) Error() string {
 // reservedDestinations are the ranges a recipe never dials beyond what
 // IsGlobalUnicast and the private, loopback and link-local checks refuse:
 // this-network, CGNAT, the IETF protocol block, the documentation and
-// benchmarking ranges, and class E. Stricter than IsPublicIPv4, which takes
-// the documentation ranges as a test server's HYPERDROP_IP: nothing real
-// answers there, so no recipe has a reason to dial one.
+// benchmarking ranges, class E, and the IPv6 translation prefixes (NAT64,
+// well-known and local-use, and 6to4), each of which carries an IPv4
+// address a gateway would reach on the server's behalf, a private one
+// included. Stricter than IsPublicIPv4, which takes the documentation
+// ranges as a test server's HYPERDROP_IP: nothing real answers there, so no
+// recipe has a reason to dial one.
 var reservedDestinations = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"),
 	cgnat,
@@ -77,6 +80,9 @@ var reservedDestinations = []netip.Prefix{
 	netip.MustParsePrefix("203.0.113.0/24"),
 	netip.MustParsePrefix("240.0.0.0/4"),
 	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("2002::/16"),
 }
 
 func publicAddress(ip netip.Addr) bool {
