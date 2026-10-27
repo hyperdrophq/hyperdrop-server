@@ -33,6 +33,7 @@ import (
 	"hyperdrop/server/internal/sharefs"
 	"hyperdrop/server/internal/shareid"
 	"hyperdrop/server/internal/updatesig"
+	"hyperdrop/server/internal/volsecret"
 	"hyperdrop/server/internal/webapp"
 )
 
@@ -119,6 +120,10 @@ type handler struct {
 	// desktopSwitchUnread is the same for the desktop sign-in's switch
 	// (desktopSignInOn).
 	desktopSwitchUnread atomic.Bool
+	// knownKey is the known-browser cookie's MAC key (knownbrowser.go), the
+	// volume secret's subkey for knownKeyInfo; empty when there is no
+	// volume secret, which mints no cookie and holds none.
+	knownKey []byte
 }
 
 // Server is the api surface plus Drain, the shutdown hook: main calls it on
@@ -280,6 +285,11 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 	}
 	if upd != nil {
 		upd.ServerID = b.FS.ServerID
+	}
+	if b.FS != nil {
+		if key, err := volsecret.Subkey(b.FS.Secret(), knownKeyInfo); err == nil {
+			h.knownKey = key
+		}
 	}
 	// Bytes are stored by name, so on a data volume that folds case every
 	// name decision folds with it: the database's spelling of a path, which

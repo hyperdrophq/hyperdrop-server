@@ -9,6 +9,11 @@ package api
 // matched mux pattern, before it looks the session up: only cookieJSON
 // takes the session, and the other two answer 401 web-session-refused.
 //
+// POST /api/web/session also reads the known-browser cookie
+// (__Host-hd_known, knownbrowser.go), which grants nothing but a lane: it
+// picks the sign-in lane the attempt counts on, and no route takes it as a
+// credential.
+//
 // cookieroutes_test.go walks api.go and fails on an /api route with no
 // entry and on an entry naming no route. A route with no entry reads as
 // cookieNever, the zero class, so a missing entry refuses rather than

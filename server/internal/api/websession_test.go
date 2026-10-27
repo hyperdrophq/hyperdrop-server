@@ -263,7 +263,7 @@ func TestWebSignInSetsHostOnlyCookie(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatalf("kept sign-in: %d %s", rec.Code, rec.Body)
 	}
-	if _, attrs := cookieAttributes(t, rec); !slices.Equal(attrs, []string{"HttpOnly", "Max-Age=2592000", "Path=/", "SameSite=Strict", "Secure"}) {
+	if _, attrs := namedCookieAttributes(t, rec, webCookie); !slices.Equal(attrs, []string{"HttpOnly", "Max-Age=2592000", "Path=/", "SameSite=Strict", "Secure"}) {
 		t.Fatalf("kept cookie attributes %q", attrs)
 	}
 	unmarshal(t, rec, &body)

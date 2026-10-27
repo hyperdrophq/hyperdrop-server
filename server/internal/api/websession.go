@@ -93,9 +93,12 @@ func (h *handler) webAuth(next http.HandlerFunc) http.Handler {
 // webSignIn signs a browser in: the login's own path (signIn), so its
 // address lockout, the account name's stranger lane it shares with the app
 // login (signInLaneKey), bcrypt cap and second-factor counting are the
-// login's. The answer sets the session cookie and never carries the
-// session's value or any token. The route refuses while the web client is
-// not served (webServed, around it in routes).
+// login's. A browser whose known-browser cookie holds for the account
+// (knownBrowser) counts on the cookie's lane in place of the stranger lane.
+// The answer sets the session cookie, and on a kept sign-in a fresh
+// known-browser cookie (mintKnownCookie); it never carries the session's
+// value or any token. The route refuses while the web client is not served
+// (webServed, around it in routes).
 func (h *handler) webSignIn(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	client := metadb.ParseClientHeader(r.Header.Get("X-HyperDrop-Client"))
@@ -137,8 +140,15 @@ func (h *handler) webSignIn(w http.ResponseWriter, r *http.Request) {
 		}
 		writeLoginLockedOut(w, until, now)
 	}
+	// A browser holding a known-browser cookie that holds for this account
+	// counts on its own lane; every other sign-in, a stranger's, on the
+	// account name's.
+	lane := signInLaneKey(req.Username)
+	if id, ok := h.knownBrowser(r, req.Username, now); ok {
+		lane = knownLaneKey(id)
+	}
 	label := webSignInLabelPrefix + uaSummary(r.UserAgent())
-	u, raw, ok := h.signIn(w, r, att, req.Username, req.Password, signInLaneKey(req.Username), lockedOut, func(u metadb.User) (string, error) {
+	u, raw, ok := h.signIn(w, r, att, req.Username, req.Password, lane, lockedOut, func(u metadb.User) (string, error) {
 		return h.db.MintWebSessionIfPasswordIs(u.Username, label, u.PasswordHash, req.TOTP, req.Keep, now)
 	})
 	if !ok {
@@ -146,6 +156,9 @@ func (h *handler) webSignIn(w http.ResponseWriter, r *http.Request) {
 	}
 	idle, absolute := metadb.WebSessionLimits(req.Keep)
 	setWebCookie(w, raw, req.Keep)
+	if req.Keep {
+		h.mintKnownCookie(w, u, now)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"user": h.toUserOut(u), "session": map[string]any{
 		"keep": req.Keep, "expiresAt": now.Add(absolute), "idleSeconds": int(idle / time.Second),
 	}})
