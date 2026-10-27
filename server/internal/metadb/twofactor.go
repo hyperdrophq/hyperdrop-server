@@ -24,9 +24,9 @@ const (
 // HMAC-SHA256(k, SHA-256(code)), k the volume secret's subkey for
 // recoveryCodeInfo, so the database alone (a backup, a stolen copy) cannot
 // be searched for the codes it accepts. A row holding a plain hex SHA-256
-// is keyed in place by the serving open (rekeyRecoveryCodes). A server
-// without the key matches neither form: it refuses the code and spends
-// nothing.
+// is keyed in place by the serving open (rekeyRecoveryCodes). A server that
+// compares plain hashes (the previous release) matches no keyed row: it
+// refuses the code and spends nothing.
 const (
 	recoveryKeyedPrefix = "h1:"
 	recoveryCodeInfo    = "recovery-code"
