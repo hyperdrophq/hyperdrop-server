@@ -11,12 +11,10 @@
 # when the new one does not come healthy, so from the second public release
 # on, a volume each release writes must be one the release before it serves.
 #
-# No release is frozen here until a public release has a successor: run this
-# on the first public release's commit before the second public release is
-# made, add the rollback test that opens, serves and edits a volume this tree
-# wrote with the frozen package, and re-run it at every server release after
-# that, on the commit of the release the tree rolls back to. Never edit the
-# output by hand.
+# The rollback test (server/internal/metadb/rollback_test.go) opens, serves
+# and edits a volume this tree wrote with the frozen package. Re-run this at
+# every server release, on the commit of the release the tree rolls back to.
+# Never edit the output by hand.
 set -euo pipefail
 
 if [ $# -ne 1 ]; then
@@ -64,6 +62,29 @@ for path in $files; do
 	} >"$here/$name"
 	if ! grep -q '^package prevrelease$' "$here/$name"; then
 		echo "freeze.sh: $path has no package metadb clause" >&2
+		exit 1
+	fi
+done
+
+# SQLite functions are registered process-wide by name, and the rollback
+# test's binary links the live metadb too, which registers the same names
+# at init, so each function this package registers is renamed
+# prevrelease_<name>, in its registration and in every statement and comment
+# naming it. Only statements name a function, never a stored schema object,
+# so the volume reads the same; a frozen schema that names one is refused.
+fns="$(sed -n 's/.*sqlite\.MustRegister[A-Za-z]*Function("\([A-Za-z0-9_]*\)".*/\1/p' "$here"/*.go | sort -u)"
+for fn in $fns; do
+	if grep -q "$fn" "$here/schema.go" "$here/additive.go"; then
+		echo "freeze.sh: the frozen schema names the SQL function $fn" >&2
+		exit 1
+	fi
+	mid="s/\([^A-Za-z0-9_]\)$fn\([^A-Za-z0-9_]\)/\1prevrelease_$fn\2/g"
+	for f in "$here"/*.go; do
+		sed -e "$mid" -e "$mid" -e "s/\([^A-Za-z0-9_]\)$fn\$/\1prevrelease_$fn/" "$f" >"$f.tmp"
+		mv "$f.tmp" "$f"
+	done
+	if grep -qE "(^|[^A-Za-z0-9_])$fn([^A-Za-z0-9_]|\$)" "$here"/*.go; then
+		echo "freeze.sh: $fn is still named after the rename" >&2
 		exit 1
 	fi
 done
