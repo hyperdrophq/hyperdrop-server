@@ -12,12 +12,15 @@ import (
 	"time"
 )
 
+// testAddr is the visitor address key a test's single jobs come from.
+const testAddr = "203.0.113.1"
+
 func TestJobRoundTrip(t *testing.T) {
 	now := time.Now()
 	g := testRegistry(&now)
 	rec, _ := g.Create(Record{Owner: "amy", Files: []File{{Path: "a.txt", Size: 5}}})
 
-	job, err := g.NewJob(rec.ID, "file", "a.txt", 0, -1)
+	job, err := g.NewJob(rec.ID, testAddr, "file", "a.txt", 0, -1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +57,7 @@ func TestClaimIsExactlyOnceAndOwnerChecked(t *testing.T) {
 	now := time.Now()
 	g := testRegistry(&now)
 	rec, _ := g.Create(Record{Owner: "amy"})
-	job, _ := g.NewJob(rec.ID, "zip", "", 0, -1)
+	job, _ := g.NewJob(rec.ID, testAddr, "zip", "", 0, -1)
 	defer job.Cancel()
 	offers, _ := g.Poll(context.Background(), rec.ID, "amy", 10*time.Millisecond)
 	if len(offers) != 1 {
@@ -75,7 +78,7 @@ func TestFailSurfacesToTheVisitor(t *testing.T) {
 	now := time.Now()
 	g := testRegistry(&now)
 	rec, _ := g.Create(Record{Owner: "amy"})
-	job, _ := g.NewJob(rec.ID, "file", "a.txt", 0, -1)
+	job, _ := g.NewJob(rec.ID, testAddr, "file", "a.txt", 0, -1)
 	offers, _ := g.Poll(context.Background(), rec.ID, "amy", 10*time.Millisecond)
 	if !g.Fail("amy", offers[0].Job, "source-changed") {
 		t.Fatal("fail refused")
@@ -95,7 +98,7 @@ func TestFailSurfacesAsATypedError(t *testing.T) {
 	now := time.Now()
 	g := testRegistry(&now)
 	rec, _ := g.Create(Record{Owner: "amy"})
-	job, _ := g.NewJob(rec.ID, "file", "a.txt", 0, -1)
+	job, _ := g.NewJob(rec.ID, testAddr, "file", "a.txt", 0, -1)
 	offers, _ := g.Poll(context.Background(), rec.ID, "amy", 10*time.Millisecond)
 	if !g.Fail("amy", offers[0].Job, "source-gone") {
 		t.Fatal("fail refused")
@@ -118,7 +121,7 @@ func TestClaimWaitTimeoutIsNotAFailedError(t *testing.T) {
 	now := time.Now()
 	g := testRegistry(&now)
 	rec, _ := g.Create(Record{Owner: "amy"})
-	job, _ := g.NewJob(rec.ID, "file", "a.txt", 0, -1)
+	job, _ := g.NewJob(rec.ID, testAddr, "file", "a.txt", 0, -1)
 	_, err := job.Body(context.Background(), 10*time.Millisecond)
 	var fe *FailedError
 	if errors.As(err, &fe) {
@@ -136,7 +139,7 @@ func TestPollParksUntilAJobArrives(t *testing.T) {
 	started := time.Now()
 	go func() {
 		time.Sleep(50 * time.Millisecond)
-		j, _ := g.NewJob(rec.ID, "file", "a.txt", 0, -1)
+		j, _ := g.NewJob(rec.ID, testAddr, "file", "a.txt", 0, -1)
 		_ = j
 	}()
 	offers, err := g.Poll(context.Background(), rec.ID, "amy", 5*time.Second)
@@ -191,7 +194,7 @@ func TestUnclaimedJobsAreReofferedOnTheNextPoll(t *testing.T) {
 	now := time.Now()
 	g := testRegistry(&now)
 	rec, _ := g.Create(Record{Owner: "amy"})
-	job, _ := g.NewJob(rec.ID, "file", "a.txt", 0, -1)
+	job, _ := g.NewJob(rec.ID, testAddr, "file", "a.txt", 0, -1)
 	defer job.Cancel()
 	first, _ := g.Poll(context.Background(), rec.ID, "amy", 10*time.Millisecond)
 	second, _ := g.Poll(context.Background(), rec.ID, "amy", 10*time.Millisecond)
@@ -212,7 +215,7 @@ func TestVisitorCancelDropsTheJob(t *testing.T) {
 	now := time.Now()
 	g := testRegistry(&now)
 	rec, _ := g.Create(Record{Owner: "amy"})
-	job, _ := g.NewJob(rec.ID, "file", "a.txt", 0, -1)
+	job, _ := g.NewJob(rec.ID, testAddr, "file", "a.txt", 0, -1)
 	job.Cancel()
 	offers, _ := g.Poll(context.Background(), rec.ID, "amy", 10*time.Millisecond)
 	if len(offers) != 0 {
@@ -242,10 +245,11 @@ func TestConcurrentPollAndClaimDoNotDeadlock(t *testing.T) {
 		defer close(done)
 		var wg sync.WaitGroup
 		for i := 0; i < rounds; i++ {
-			job, err := g.NewJob(rec.ID, "file", "a.txt", 0, -1)
+			addr := strconv.Itoa(i)
+			job, err := g.NewJob(rec.ID, addr, "file", "a.txt", 0, -1)
 			for errors.Is(err, ErrBusy) {
 				runtime.Gosched()
-				job, err = g.NewJob(rec.ID, "file", "a.txt", 0, -1)
+				job, err = g.NewJob(rec.ID, addr, "file", "a.txt", 0, -1)
 			}
 			if err != nil {
 				t.Errorf("NewJob: %v", err)
@@ -331,15 +335,18 @@ func TestNewJobRefusesBeyondTheCapUntilAJobEnds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Every job from an address of its own, so only the share's cap counts.
+	addrs := 0
+	next := func() string { addrs++; return strconv.Itoa(addrs) }
 	jobs := make([]*Job, MaxJobsPerShare)
 	for i := range jobs {
-		if jobs[i], err = g.NewJob(rec.ID, "file", "a.txt", 0, -1); err != nil {
+		if jobs[i], err = g.NewJob(rec.ID, next(), "file", "a.txt", 0, -1); err != nil {
 			t.Fatal(err)
 		}
 	}
 	full := func(want bool) {
 		t.Helper()
-		j, err := g.NewJob(rec.ID, "file", "a.txt", 0, -1)
+		j, err := g.NewJob(rec.ID, next(), "file", "a.txt", 0, -1)
 		if got := errors.Is(err, ErrBusy); got != want {
 			t.Fatalf("NewJob busy = %v (%v), want %v", got, err, want)
 		}
@@ -375,4 +382,39 @@ func TestNewJobRefusesBeyondTheCapUntilAJobEnds(t *testing.T) {
 	}
 	full(false)
 	full(true)
+}
+
+// One address holds at most MaxJobsPerAddress of a share's jobs: one more
+// is ErrBusy while another address still gets in, and a job of its ending
+// gives the address its place back.
+func TestNewJobRefusesAnAddressBeyondItsCap(t *testing.T) {
+	now := time.Now()
+	g := testRegistry(&now)
+	rec, _ := g.Create(Record{Owner: "amy"})
+	var held []*Job
+	for range MaxJobsPerAddress {
+		j, err := g.NewJob(rec.ID, "198.51.100.7", "file", "a.txt", 0, -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held = append(held, j)
+	}
+	if _, err := g.NewJob(rec.ID, "198.51.100.7", "file", "a.txt", 0, -1); !errors.Is(err, ErrBusy) {
+		t.Fatalf("one more from the same address: %v, want ErrBusy", err)
+	}
+	other, err := g.NewJob(rec.ID, "203.0.113.9", "file", "a.txt", 0, -1)
+	if err != nil {
+		t.Fatalf("another address: %v", err)
+	}
+	other.Cancel()
+	if offers, _ := g.Poll(context.Background(), rec.ID, "amy", 10*time.Millisecond); len(offers) != MaxJobsPerAddress {
+		t.Fatalf("offers = %d, want the address's %d", len(offers), MaxJobsPerAddress)
+	}
+	held[0].Cancel()
+	j, err := g.NewJob(rec.ID, "198.51.100.7", "file", "a.txt", 0, -1)
+	if err != nil {
+		t.Fatalf("the address after one of its jobs ended: %v", err)
+	}
+	j.Cancel()
+	held[1].Cancel()
 }

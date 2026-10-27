@@ -176,7 +176,7 @@ func TestAJobBodyNeverCrossesAccounts(t *testing.T) {
 
 	sh := createLiveShare(t, mux, testToken, liveShareCreateBodyOne)
 
-	job, err := h.liveShareReg.NewJob(sh.ID, "download", "a.txt", 0, 5)
+	job, err := h.liveShareReg.NewJob(sh.ID, "203.0.113.1", "download", "a.txt", 0, 5)
 	if err != nil {
 		t.Fatalf("NewJob: %v", err)
 	}
@@ -520,7 +520,7 @@ func TestLiveShareFailJobSurfacesAsVisitorError(t *testing.T) {
 	mux := h.routes()
 	sh := createLiveShare(t, mux, testToken, liveShareCreateBodyOne)
 
-	job, err := h.liveShareReg.NewJob(sh.ID, "download", "a.txt", 0, 5)
+	job, err := h.liveShareReg.NewJob(sh.ID, "203.0.113.1", "download", "a.txt", 0, 5)
 	if err != nil {
 		t.Fatalf("NewJob: %v", err)
 	}

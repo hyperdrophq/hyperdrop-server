@@ -12,7 +12,8 @@ import (
 var (
 	ErrNoShare   = errors.New("no such live share")
 	ErrJobFailed = errors.New("live share transfer failed")
-	// ErrBusy is NewJob on a share already holding MaxJobsPerShare jobs.
+	// ErrBusy is NewJob on a share already holding MaxJobsPerShare jobs, or
+	// MaxJobsPerAddress from the job's address.
 	ErrBusy = errors.New("live share has too many transfers in flight")
 )
 
@@ -56,7 +57,8 @@ type Job struct {
 	ready    chan struct{} // closed on Claim or Fail
 	dropped  bool
 	set      *jobSet
-	released sync.Once // gives the job's place in set.active back
+	addr     string    // the visitor's address key, counted in set.byAddr
+	released sync.Once // gives the job's places in set.active and set.byAddr back
 }
 
 // jobSet is one share's jobs. The lock order is Registry.mu, then jobSet.mu,
@@ -67,11 +69,12 @@ type jobSet struct {
 	mu     sync.Mutex
 	jobs   map[string]*Job // offered jobs: unclaimed, not failed
 	active int             // jobs holding a place, claimed ones included
+	byAddr map[string]int  // active by visitor address; an address with none has no entry
 	wake   chan struct{}   // buffered 1; NewJob signals, Poll drains
 }
 
 func newJobSet() *jobSet {
-	return &jobSet{jobs: map[string]*Job{}, wake: make(chan struct{}, 1)}
+	return &jobSet{jobs: map[string]*Job{}, byAddr: map[string]int{}, wake: make(chan struct{}, 1)}
 }
 
 func (js *jobSet) signal() {
@@ -103,7 +106,10 @@ func (j *Job) fail(code string) {
 	j.pw.CloseWithError(fmt.Errorf("%w: %s", ErrJobFailed, code))
 }
 
-func (g *Registry) NewJob(shareID, kind, path string, start, end int64) (*Job, error) {
+// NewJob offers the sharer a transfer for a visitor whose address key is
+// addr, or answers ErrBusy, offering nothing, when the share or that
+// address already holds its cap.
+func (g *Registry) NewJob(shareID, addr, kind, path string, start, end int64) (*Job, error) {
 	g.mu.Lock()
 	s, ok := g.shares[shareID]
 	g.mu.Unlock()
@@ -114,14 +120,15 @@ func (g *Registry) NewJob(shareID, kind, path string, start, end int64) (*Job, e
 	j := &Job{
 		offer: Offer{Job: "j_" + g.cfg.NewSlug(), Kind: kind, Path: path, Start: start, End: end},
 		owner: s.rec.Owner, pr: pr, pw: pw,
-		ready: make(chan struct{}), set: s.jobs,
+		ready: make(chan struct{}), set: s.jobs, addr: addr,
 	}
 	s.jobs.mu.Lock()
-	if s.jobs.active >= MaxJobsPerShare {
+	if s.jobs.active >= MaxJobsPerShare || s.jobs.byAddr[addr] >= MaxJobsPerAddress {
 		s.jobs.mu.Unlock()
 		return nil, ErrBusy
 	}
 	s.jobs.active++
+	s.jobs.byAddr[addr]++
 	s.jobs.jobs[j.offer.Job] = j
 	s.jobs.mu.Unlock()
 	s.jobs.signal()
@@ -134,6 +141,9 @@ func (j *Job) release() {
 	j.released.Do(func() {
 		j.set.mu.Lock()
 		j.set.active--
+		if j.set.byAddr[j.addr]--; j.set.byAddr[j.addr] == 0 {
+			delete(j.set.byAddr, j.addr)
+		}
 		j.set.mu.Unlock()
 	})
 }
@@ -196,6 +206,10 @@ func (j *Job) Cancel() {
 // poll's answer. A job holds its place from NewJob until its visitor's
 // Body fails, its body ends or is closed, or Cancel.
 const MaxJobsPerShare = 8
+
+// MaxJobsPerAddress bounds the jobs one visitor address holds of a share at
+// once, within MaxJobsPerShare.
+const MaxJobsPerAddress = 2
 
 func (g *Registry) Poll(ctx context.Context, shareID, owner string, park time.Duration) ([]Offer, error) {
 	g.mu.Lock()

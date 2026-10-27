@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log"
@@ -755,10 +756,15 @@ func TestLiveShareRefusesJobsBeyondThePerShareCap(t *testing.T) {
 			c()
 		}
 	})
+	// Each visitor from an address of its own, so only the share's cap counts.
+	visitors := 0
 	park := func() {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancels = append(cancels, cancel)
-		go mux.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", path, nil).WithContext(ctx))
+		visitors++
+		r := httptest.NewRequest("GET", path, nil).WithContext(ctx)
+		r.RemoteAddr = fmt.Sprintf("198.51.100.%d:1000", visitors)
+		go mux.ServeHTTP(httptest.NewRecorder(), r)
 	}
 	offered := func(want int) {
 		t.Helper()
@@ -781,7 +787,7 @@ func TestLiveShareRefusesJobsBeyondThePerShareCap(t *testing.T) {
 		park()
 	}
 	offered(liveshare.MaxJobsPerShare)
-	rec := doLiveShareGet(t, mux, path, nil)
+	rec := doLiveShareGetFrom(t, mux, path, "203.0.113.50:1000")
 	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "5" {
 		t.Fatalf("one over the cap = %d Retry-After %q, want 503 and 5", rec.Code, rec.Header().Get("Retry-After"))
 	}
@@ -790,4 +796,75 @@ func TestLiveShareRefusesJobsBeyondThePerShareCap(t *testing.T) {
 	offered(liveshare.MaxJobsPerShare - 1)
 	park()
 	offered(liveshare.MaxJobsPerShare)
+}
+
+// doLiveShareGetFrom is doLiveShareGet from the client address addr.
+func doLiveShareGetFrom(t *testing.T, h http.Handler, path, addr string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	req.RemoteAddr = addr
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		h.ServeHTTP(rec, req)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for a live response")
+	}
+	return rec
+}
+
+// One visitor address holds at most liveshare.MaxJobsPerAddress of a live
+// share's transfers (an IPv6 address by its /64): one more from it is 503
+// with Retry-After and never offered to the sharer, while another address
+// still gets in.
+func TestLiveShareRefusesAThirdJobFromOneAddress(t *testing.T) {
+	h := newTestLiveShareHandler(t)
+	mux := h.routes()
+	sh := createLiveShare(t, mux, testToken, `{"name":"demo","files":[`+
+		`{"path":"f.txt","size":10,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}]}`)
+	path := "/download/" + sh.ID + "/" + sh.Files[0].Slug
+	var cancels []context.CancelFunc
+	t.Cleanup(func() {
+		for _, c := range cancels {
+			c()
+		}
+	})
+	park := func(addr string) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancels = append(cancels, cancel)
+		r := httptest.NewRequest("GET", path, nil).WithContext(ctx)
+		r.RemoteAddr = addr
+		go mux.ServeHTTP(httptest.NewRecorder(), r)
+	}
+	offered := func(want int) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			offers, err := h.liveShareReg.Poll(context.Background(), sh.ID, metadb.DefaultAdminName, 50*time.Millisecond)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(offers) == want {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("offers = %d, want %d", len(offers), want)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	park("[2001:db8:1:2::5]:1000")
+	park("[2001:db8:1:2::6]:1000")
+	offered(liveshare.MaxJobsPerAddress)
+	rec := doLiveShareGetFrom(t, mux, path, "[2001:db8:1:2::7]:1000")
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "5" {
+		t.Fatalf("a third from one /64 = %d Retry-After %q, want 503 and 5", rec.Code, rec.Header().Get("Retry-After"))
+	}
+	offered(liveshare.MaxJobsPerAddress)
+	park("198.51.100.9:1000")
+	offered(liveshare.MaxJobsPerAddress + 1)
 }
