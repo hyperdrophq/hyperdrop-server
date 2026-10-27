@@ -106,10 +106,9 @@ func TestConfirmingTOTPClearsTheInvite(t *testing.T) {
 	}
 }
 
-// The first sign-in with the password clears the unspent invite in the
-// transaction that mints its credential, whether a device token or a web
-// session: the person has the password, and the link has done its job.
-func TestASignInClearsTheInvite(t *testing.T) {
+// A sign-in with the password leaves the unspent invite working, whether it
+// mints a device token or a web session.
+func TestASignInKeepsTheInvite(t *testing.T) {
 	for _, mint := range []func(db *DB, hash string) error{
 		func(db *DB, hash string) error {
 			_, err := db.MintTokenIfPasswordIs("alice", "laptop", hash, "", time.Now())
@@ -126,8 +125,8 @@ func TestASignInClearsTheInvite(t *testing.T) {
 		if err := mint(db, u.PasswordHash); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := db.SpendInvite(raw, "", time.Now()); !errors.Is(err, ErrInviteInvalid) {
-			t.Fatalf("the invite spends after a sign-in: %v", err)
+		if _, _, err := db.SpendInvite(raw, "", time.Now()); err != nil {
+			t.Fatalf("the invite is refused after a sign-in: %v", err)
 		}
 	}
 }
