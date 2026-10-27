@@ -332,16 +332,12 @@ func TestStartAsksThePolicyForEachTrigger(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	f.Start(ctx)
-	// The boot run is due at 10 ms; the nudge lands after it.
-	time.Sleep(30 * time.Millisecond)
+	// The nudge is sent once the policy has been asked for the boot run, so
+	// it lands after it.
+	waitFor(t, func() bool { return len(p.triggers()) > 0 })
 	f.Nudge()
-	time.Sleep(130 * time.Millisecond)
 
-	seen := p.triggers()
-	if len(seen) == 0 || seen[0] != TriggerBoot {
-		t.Fatalf("triggers %v: the first is not TriggerBoot", seen)
-	}
-	count := func(want Trigger) int {
+	count := func(seen []Trigger, want Trigger) int {
 		n := 0
 		for _, got := range seen {
 			if got == want {
@@ -350,8 +346,22 @@ func TestStartAsksThePolicyForEachTrigger(t *testing.T) {
 		}
 		return n
 	}
-	if count(TriggerAsked) != 1 || count(TriggerDaily) < 2 {
-		t.Fatalf("triggers %v: want one TriggerAsked and at least two TriggerDaily", seen)
+	var seen []Trigger
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		seen = p.triggers()
+		if count(seen, TriggerAsked) >= 1 && count(seen, TriggerDaily) >= 2 && manifestHits.Load() >= 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("triggers %v and %d manifest requests after 5 s: want one TriggerAsked, at least two TriggerDaily and the asked run's request",
+				seen, manifestHits.Load())
+		}
+	}
+	if seen[0] != TriggerBoot {
+		t.Fatalf("triggers %v: the first is not TriggerBoot", seen)
+	}
+	if count(seen, TriggerAsked) != 1 {
+		t.Fatalf("triggers %v: want one TriggerAsked", seen)
 	}
 	if got := manifestHits.Load(); got != 1 {
 		t.Fatalf("the manifest server saw %d requests, want the asked run's one", got)
