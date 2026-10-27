@@ -231,7 +231,8 @@ the device-link address HMACs, and the server's public `serverID` is a one-way H
 |---|---|---|
 | Sign-in passwords, invites, device-link claims and polls | client address (IPv6 by /64) | 10 wrong in an hour → blocked 12 hours (`429 locked-out`) |
 | Second-factor codes at sign-in | address and account | same |
-| Step-up passwords and codes, enrolment confirms | address and account (the address counter is shared with sign-in) | same |
+| Step-up passwords and codes, enrolment confirms | address (shared with sign-in) and the calling token | same |
+| Step-up passwords and codes, enrolment confirms, all of an account's tokens together | account | 20 wrong in an hour → every step-up of the account waits 1 hour |
 | Share passwords (`/unlock`, `?pw=`) | client address, a separate counter | same |
 | Password checks in progress | server-wide | 2 at once, 32 waiting, then `503`; share-password checks 2 at once, 1 per owner |
 | Share creation (non-admin) | account | 30 at once, refilling at 300 an hour (`429 rate-limited`) |
