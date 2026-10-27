@@ -106,11 +106,28 @@ func desktopCodeSecret(t *testing.T, code string) (server, serverID, secret stri
 	return w.S, w.I, w.W
 }
 
+// approverReq is a POST as the approving phone's core sends it: the bearer
+// token and the client header naming its system. edit changes it before it
+// is served.
+func approverReq(t *testing.T, f webFixture, path, token, body string, edit ...func(*http.Request)) *httptest.ResponseRecorder {
+	t.Helper()
+	r := httptest.NewRequest("POST", path, strings.NewReader(body))
+	r.Header.Set("Authorization", "Bearer "+token)
+	r.Header.Set("X-HyperDrop-Client", "2.0.0 ios")
+	r.Header.Set("Content-Type", "application/json")
+	for _, e := range edit {
+		e(r)
+	}
+	rec := httptest.NewRecorder()
+	f.h.ServeHTTP(rec, r)
+	return rec
+}
+
 // claimDesktopReq is the phone, signed in with token, claiming the code.
 func claimDesktopReq(t *testing.T, f webFixture, token, code string) *httptest.ResponseRecorder {
 	t.Helper()
 	_, _, secret := desktopCodeSecret(t, code)
-	return doReq(t, f.h, "POST", "/api/me/desktop-sign-ins/claim", token, `{"secret":"`+secret+`"}`)
+	return approverReq(t, f, "/api/me/desktop-sign-ins/claim", token, `{"secret":"`+secret+`"}`)
 }
 
 func claimDesktop(t *testing.T, f webFixture, token, code string) desktopClaimOut {
@@ -130,7 +147,7 @@ func approveDesktop(t *testing.T, f webFixture, token, id string, number int, to
 	if totp != "" {
 		body = `{"number":` + strconv.Itoa(number) + `,"totp":"` + totp + `"}`
 	}
-	return doReq(t, f.h, "POST", "/api/me/desktop-sign-ins/"+id+"/approve", token, body)
+	return approverReq(t, f, "/api/me/desktop-sign-ins/"+id+"/approve", token, body)
 }
 
 func wantDesktopExpired(t *testing.T, what string, rec *httptest.ResponseRecorder) {
@@ -183,8 +200,15 @@ func phoneSignedIn(t *testing.T, f webFixture) string {
 	return raw
 }
 
-func TestDesktopCreateNeedsTheClientHeader(t *testing.T) {
+// All five routes answer a request without a well-formed client header
+// 400 client-required, before anything else is judged, so every one of them
+// is under the version window.
+func TestDesktopRoutesNeedTheClientHeader(t *testing.T) {
 	f := newWebFixture(t, true)
+	s := newDesktopSignIn(t, f, "alice", "Mac")
+	claim := claimDesktop(t, f, f.aliceDevice, s.Code)
+	_, out := pollDesktop(t, f, s)
+	_, _, secret := desktopCodeSecret(t, s.Code)
 	for name, value := range map[string]string{"no header": "", "an off-shape header": "HyperDrop"} {
 		for _, path := range []string{"/api/auth/desktop-sign-in", "/api/auth/desktop-sign-in/poll"} {
 			rec := deskReq(t, f, path, `{}`, header("X-HyperDrop-Client", value))
@@ -193,6 +217,18 @@ func TestDesktopCreateNeedsTheClientHeader(t *testing.T) {
 				t.Fatalf("%s on %s: Cache-Control %q", name, path, rec.Header().Get("Cache-Control"))
 			}
 		}
+		for path, body := range map[string]string{
+			"/api/me/desktop-sign-ins/claim":                    `{"secret":"` + secret + `"}`,
+			"/api/me/desktop-sign-ins/" + claim.ID + "/approve": `{"number":` + strconv.Itoa(out.Number) + `}`,
+			"/api/me/desktop-sign-ins/" + claim.ID + "/deny":    `{}`,
+		} {
+			rec := approverReq(t, f, path, f.aliceDevice, body, header("X-HyperDrop-Client", value))
+			wantRefusal(t, name+" on "+path, rec, 400, "client-required")
+		}
+	}
+	// The refused calls left the claim as it was.
+	if rec, again := pollDesktop(t, f, s); rec.Code != 202 || again.State != "claimed" || again.Number != out.Number {
+		t.Fatalf("after the refusals: %d %s, want still claimed", rec.Code, rec.Body)
 	}
 }
 
@@ -304,7 +340,7 @@ func TestDesktopFullFlowMintsAStampedToken(t *testing.T) {
 		switch row["label"] {
 		case "Phone sign-in: Work Mac":
 			found = true
-			if row["method"] != "phone" || row["approvedBy"] != "test" || row["clientPlatform"] != nil && row["clientPlatform"] != "macos" {
+			if row["method"] != "phone" || row["approvedBy"] != "test" {
 				t.Fatalf("the computer's row %v", row)
 			}
 		default:
@@ -318,6 +354,14 @@ func TestDesktopFullFlowMintsAStampedToken(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("no computer row in %v", tokens.Tokens)
+	}
+	// The stored row carries the system the computer's request named.
+	u, err := f.db.User("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tok := tokenNamed(u, metadb.TokenHash(out.Token)); tok.ClientPlatform != "macos" || tok.SignInMethod != metadb.SignInMethodPhone {
+		t.Fatalf("the computer's token row %+v, want platform macos signed in by phone", tok)
 	}
 }
 
@@ -525,8 +569,8 @@ func TestDesktopDeny(t *testing.T) {
 	bob := seedUser(t, f.db, "bob")
 	s := newDesktopSignIn(t, f, "alice", "Mac")
 	claim := claimDesktop(t, f, f.aliceDevice, s.Code)
-	wantDesktopExpired(t, "bob's deny", doReq(t, f.h, "POST", "/api/me/desktop-sign-ins/"+claim.ID+"/deny", bob, `{}`))
-	if rec := doReq(t, f.h, "POST", "/api/me/desktop-sign-ins/"+claim.ID+"/deny", f.aliceDevice, `{}`); rec.Code != 204 {
+	wantDesktopExpired(t, "bob's deny", approverReq(t, f, "/api/me/desktop-sign-ins/"+claim.ID+"/deny", bob, `{}`))
+	if rec := approverReq(t, f, "/api/me/desktop-sign-ins/"+claim.ID+"/deny", f.aliceDevice, `{}`); rec.Code != 204 {
 		t.Fatalf("deny: %d %s", rec.Code, rec.Body)
 	}
 	rec, _ := pollDesktop(t, f, s)
@@ -602,7 +646,7 @@ func TestWebAndDesktopBooksNeverCross(t *testing.T) {
 	_, _, deskSecret := desktopCodeSecret(t, desk.Code)
 
 	wantDesktopExpired(t, "a browser's secret on the desktop claim",
-		doReq(t, f.h, "POST", "/api/me/desktop-sign-ins/claim", f.aliceDevice, `{"secret":"`+webSecret+`"}`))
+		approverReq(t, f, "/api/me/desktop-sign-ins/claim", f.aliceDevice, `{"secret":"`+webSecret+`"}`))
 	rec := doReq(t, f.h, "POST", "/api/me/web-sign-ins/claim", f.aliceDevice, `{"secret":"`+deskSecret+`"}`)
 	wantExpired(t, "a computer's secret on the browser claim", rec.Code, rec.Body.String())
 
@@ -659,8 +703,7 @@ func TestPhoneSignedInTokenCannotApproveABrowserOrAPhone(t *testing.T) {
 	rec = doReq(t, f.h, "POST", "/api/me/device-links", computer, `{}`)
 	wantRefusal(t, "the computer's device-link mint", rec, 403, "desktop-sign-in-refused")
 
-	// A link the computer holds (minted before the rule existed, or by hand)
-	// cannot be approved by it either.
+	// A link this token holds cannot be approved by it either.
 	u, err := f.db.User("alice")
 	if err != nil {
 		t.Fatal(err)

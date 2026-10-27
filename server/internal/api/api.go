@@ -116,6 +116,9 @@ type handler struct {
 	// webSwitchUnread is true while the web client's switch cannot be read
 	// (webOn), so the log says so once.
 	webSwitchUnread atomic.Bool
+	// desktopSwitchUnread is the same for the desktop sign-in's switch
+	// (desktopSignInOn).
+	desktopSwitchUnread atomic.Bool
 }
 
 // Server is the api surface plus Drain, the shutdown hook: main calls it on

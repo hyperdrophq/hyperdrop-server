@@ -24,11 +24,12 @@ import (
 // It is the browser's flow (phonesignin.go) on a second book of its own,
 // h.desktopSignIns, so neither kind of request is ever claimed, polled,
 // approved or capped as the other. Requests live in memory only; a restart
-// forgets every one. The computer's two routes are unauthenticated and
-// answer only an installed app: they need the X-HyperDrop-Client header,
-// which also puts them under the version window, and refuse anything a
-// browser sends (an Origin, a Sec-Fetch-Site, the web client's header).
-// The phone's three are a device token's alone (cookieNever).
+// forgets every one. All five routes need the X-HyperDrop-Client header
+// (requireClientHeader), which also puts them under the version window.
+// The computer's two are unauthenticated and answer only an installed app:
+// they refuse anything a browser sends (an Origin, a Sec-Fetch-Site, the
+// web client's header). The phone's three are a device token's alone
+// (cookieNever).
 //
 // A device token gives lasting access, so the claim asks more of the phone
 // than the browser's does: the account must be the one the computer typed,
@@ -54,14 +55,35 @@ const signInLabelDefault = "Computer"
 
 // desktopSignInOn reports whether the administrator's switch is on. A
 // setting that cannot be read is off: a device token is never minted on a
-// guess.
+// guess. The log says when reading it starts failing and when it works
+// again, not on every read (the unauthenticated routes read it before the
+// lockout admits them).
 func (h *handler) desktopSignInOn() bool {
 	v, ok, err := h.db.Setting(desktopSwitchKey)
 	if err != nil {
-		log.Printf("desktop sign-in: reading the switch: %v; signing computers in by phone is off until it can be read", err)
+		if !h.desktopSwitchUnread.Swap(true) {
+			log.Printf("desktop sign-in: reading the switch: %v; signing computers in by phone is off until it can be read", err)
+		}
 		return false
 	}
+	if h.desktopSwitchUnread.Swap(false) {
+		log.Printf("desktop sign-in: the switch can be read again")
+	}
 	return !ok || v != "0"
+}
+
+// requireClientHeader answers 400 client-required when the request names
+// no client in a well-formed X-HyperDrop-Client header, and reports whether
+// it did; otherwise it answers that client. Every desktop sign-in route
+// asks for it, since refuseClientOutsideWindow passes a request without
+// one, so the header is what puts these routes under the version window.
+func requireClientHeader(w http.ResponseWriter, r *http.Request) (metadb.ClientInfo, bool) {
+	client := metadb.ParseClientHeader(r.Header.Get("X-HyperDrop-Client"))
+	if client.Version == "" {
+		writeErrorCode(w, http.StatusBadRequest, "client-required", "this request needs the X-HyperDrop-Client header the HyperDrop apps send")
+		return client, false
+	}
+	return client, true
 }
 
 // setDesktopSwitch turns signing computers in by phone on or off. Off is
@@ -169,9 +191,8 @@ func writeDesktopSignInLimit(w http.ResponseWriter) {
 // attempt, which the caller settles.
 func (h *handler) desktopSignInRequestRefused(w http.ResponseWriter, r *http.Request, now time.Time) (*pwAttempt, metadb.ClientInfo, bool) {
 	w.Header().Set("Cache-Control", "no-store")
-	client := metadb.ParseClientHeader(r.Header.Get("X-HyperDrop-Client"))
-	if client.Version == "" {
-		writeErrorCode(w, http.StatusBadRequest, "client-required", "this request needs the X-HyperDrop-Client header the HyperDrop apps send")
+	client, ok := requireClientHeader(w, r)
+	if !ok {
 		return nil, client, true
 	}
 	if len(r.Header.Values("Origin")) > 0 || len(r.Header.Values("Sec-Fetch-Site")) > 0 || client.Platform == "web" {
@@ -290,6 +311,9 @@ func (h *handler) pollDesktopSignIn(w http.ResponseWriter, r *http.Request) {
 // where it is: its label, its system, its address and whether the phone is
 // on its network.
 func (h *handler) claimDesktopSignIn(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireClientHeader(w, r); !ok {
+		return
+	}
 	tok := h.callerToken(r)
 	if tok.ID == "" {
 		writeNoCallerToken(w)
@@ -344,11 +368,17 @@ func (h *handler) claimDesktopSignIn(w http.ResponseWriter, r *http.Request) {
 // approveDesktopSignIn approves the calling token's claimed computer
 // request (approveSignIn).
 func (h *handler) approveDesktopSignIn(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireClientHeader(w, r); !ok {
+		return
+	}
 	h.approveSignIn(w, r, &h.desktopSignIns, writeDesktopSignInExpired, "computer")
 }
 
 // denyDesktopSignIn burns the calling token's claimed computer request.
 func (h *handler) denyDesktopSignIn(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireClientHeader(w, r); !ok {
+		return
+	}
 	var req struct{}
 	if !decodeOptionalJSONBody(w, r, 4<<10, &req) {
 		return

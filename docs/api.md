@@ -249,7 +249,7 @@ signed in to before it sends the secret anywhere.
 
 | Call | Behaviour |
 |---|---|
-| `POST /api/web/phone-sign-in` `{}` | No auth; the request must meet the cookie's conditions ([§ Web sessions](#web-sessions); `403 web-session-refused` otherwise) and the address must not be locked out. → `201 {"id","pollSecret","code","expiresAt"}`, `Cache-Control: no-store`: `code` the hdweb1 code above, `expiresAt` 2 minutes from now, when an unclaimed request lapses and the browser asks for a new one. An address key (an IPv6 address by its /64) holds at most 3 live requests, and an IPv6 /48 at most 32 across its /64s: past either → `429 locked-out`, `Retry-After` naming when the oldest of those lapses. A server holding 4,096 → `503` (no code) with `Retry-After`. The web client turned off → `403 web-off`; not served → `503 web-unavailable`. |
+| `POST /api/web/phone-sign-in` `{}` | No auth; the request must meet the cookie's conditions ([§ Web sessions](#web-sessions); `403 web-session-refused` otherwise) and the address must not be locked out. → `201 {"id","pollSecret","code","expiresAt"}`, `Cache-Control: no-store`: `code` the hdweb1 code above, `expiresAt` 2 minutes from now, when an unclaimed request lapses and the browser asks for a new one. An address key (an IPv6 address by its /64) holds at most 3 live requests, an IPv6 /48 at most 32 across its /64s, and an IPv6 /32 at most 128 across its /48s: past any → `429 locked-out`, `Retry-After` naming when the oldest of those lapses. A server holding 4,096 → `503` (no code) with `Retry-After`. The web client turned off → `403 web-off`; not served → `503 web-unavailable`. |
 | `POST /api/web/phone-sign-in/poll` `{"id","pollSecret"}` | No auth; the same conditions and refusals as the request. → `202 {"state":"waiting"}` until a phone claims it, `202 {"state":"claimed","number","username"}` (the number to show, 10-99, and the account whose phone claimed it, which only the holder of `pollSecret` reads) until it is approved, then `200 {"user","session":{"keep","expiresAt","idleSeconds"}}` and the cookie, exactly as `POST /api/web/session` answers a public session: never kept, never a token. The session is labelled `Web browser · <browser> on <system>` from the `User-Agent` the request was made with, and records the approving device as `viaToken`. The poll that collects it spends the request, so a request yields at most one session. Unknown, lapsed, burned, denied or spent, a wrong `pollSecret`, or an approving device signed out since → `410 web-sign-in-expired`. The account suspended or expired since the approval → `403 account-disabled`, and the request is spent; an account deleted since takes the approving device with it, so → `410`. A poll is never counted on the lockout. |
 | `POST /api/me/web-sign-ins/claim` `{"secret"}` | A device token (a web session is refused `401 web-session-refused`) signed in for 24 hours (`403 device-too-new` otherwise). The first claim of a waiting request draws its number and gives it 5 minutes from the claim to be approved and collected → `200 {"id","browser","address","sameNetwork"}`: `browser` the summary of the browser's `User-Agent` (`Chrome on Windows`), `address` the address it asked from, `sameNetwork` `true` when the phone claims from the browser's address key. A claim of a request already claimed **burns** it, and a claim burns every other request the account claimed, so an account approves one at a time. Unknown, lapsed or burned → `410 web-sign-in-expired`. |
 | `POST /api/me/web-sign-ins/{id}/approve` `{"number","totp"}` | The token that claimed it. A `number` outside 10-99 → `400` (no code), the request unchanged. A different number → `409 device-link-wrong-number`, and the request is **burned**. Then an account with a second factor gives its code in `totp`: missing → `401 totp-required`, wrong → `401 totp-invalid`, the request left claimed; wrong codes count as step-up guesses. → `204`. Not claimed by this token, or past its 5 minutes → `410 web-sign-in-expired`. |
@@ -268,10 +268,11 @@ collects an ordinary device token. Requests live in memory only, in a book of th
 browser's request is never claimed, polled or approved here, nor the reverse. A restart forgets
 every one, and so does turning the switch off.
 
-The code is `hddesk1.` followed by the same payload as `hdweb1.`. The two unauthenticated routes
-answer installed apps only: without an `X-HyperDrop-Client` header naming a version and a system
-→ `400 client-required`; with an `Origin` or `Sec-Fetch-Site` header, or the `web` system →
-`403 desktop-sign-in-refused`. Then the [version window](#versions-and-the-client-header), the
+The code is `hddesk1.` followed by the same payload as `hdweb1.`. All five routes need an
+`X-HyperDrop-Client` header naming a version and a system, judged before anything else
+(`400 client-required` without one), so every one of them is under the version window. The two
+unauthenticated routes answer installed apps only: with an `Origin` or `Sec-Fetch-Site` header,
+or the `web` system → `403 desktop-sign-in-refused`. Then the [version window](#versions-and-the-client-header), the
 switch (`desktopSignIn` in [server settings](#updating-the-server), on unless turned off;
 `403 desktop-sign-in-off` while off) and the sign-in lockout apply, in that order. Bodies are
 decoded strictly. A device token that a phone signed in this way never approves any sign-in: not
@@ -1518,7 +1519,7 @@ same store condition answers with the same status and code on every route that m
 | `body-incomplete` | 408 | An upload body that stopped arriving: it stalled past the server's limits, or its connection ended before it was whole. |
 | `body-too-large` | 413 | The request body passes the route's cap. |
 | `client-outdated` | 409 | The client named in `X-HyperDrop-Client` is too old for this server. |
-| `client-required` | 400 | A computer's sign-in by phone without an `X-HyperDrop-Client` header naming a version and a system. |
+| `client-required` | 400 | A request of the computer sign-in by phone (any of its five routes) without an `X-HyperDrop-Client` header naming a version and a system. |
 | `closed` | 403 | Upload into a Receive Inbox that is closed. |
 | `conflict` | 409 | A write lost a race with another (the inbox closed while the upload ran, say). |
 | `ddns-unavailable` | 503 | The server runs no address updater, so the connectivity routes do not exist on it. |
