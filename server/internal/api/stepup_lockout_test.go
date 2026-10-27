@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // doReqFrom is doReq from a chosen client address: the step-up lockout
@@ -157,5 +158,79 @@ func TestAWrongAdminGrantStepUpCountsOnTheLoginLockout(t *testing.T) {
 	}
 	if rec := doReq(t, h, "POST", "/api/users", testToken, body(testAdminPassword)); rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("admin grant after %d wrong passwords = %d %s, want 429", pwFailLimit, rec.Code, rec.Body)
+	}
+}
+
+// A token mints more tokens by approving browser sign-ins, which on an
+// account without a second factor takes no step-up; every session it mints
+// counts its wrong step-ups on the account's counter as well as its own,
+// so the account's guesses stay bounded however many sessions there are.
+func TestSessionsMintedByApprovalShareTheAccountsStepUpCount(t *testing.T) {
+	f := newWebFixture(t, true)
+	session := func(i int) string {
+		t.Helper()
+		s := newWebSignIn(t, f, fmt.Sprintf("203.0.113.%d:4000", 60+i))
+		claim := claimWebSignIn(t, f, f.aliceDevice, s.Code)
+		_, out, _ := pollWebSignIn(t, f, s)
+		if rec := approveWebSignIn(t, f, f.aliceDevice, claim.ID, out.Number, ""); rec.Code != http.StatusNoContent {
+			t.Fatalf("approve %d: %d %s", i, rec.Code, rec.Body)
+		}
+		code, _, cookie := pollWebSignIn(t, f, s)
+		if code != http.StatusOK || cookie == "" {
+			t.Fatalf("poll %d: %d, cookie %q", i, code, cookie)
+		}
+		return cookie
+	}
+	elevate := func(cookie, password, addr string) int {
+		return f.req(t, "POST", "/api/web/session/elevate", cookie, `{"currentPassword":"`+password+`"}`, from(addr)).Code
+	}
+	guesses := 0
+	for i := 0; guesses < stepUpAccountFailLimit; i++ {
+		cookie := session(i)
+		for range min(pwFailLimit, stepUpAccountFailLimit-guesses) {
+			guesses++
+			// The guess that fills a count answers 429 instead of 401.
+			if code := elevate(cookie, "wrong", fmt.Sprintf("198.51.100.%d:1000", guesses)); code != http.StatusUnauthorized && code != http.StatusTooManyRequests {
+				t.Fatalf("wrong guess %d = %d, want 401 or 429", guesses, code)
+			}
+		}
+	}
+	if code := elevate(session(9), "alice-pw", "192.0.2.77:1000"); code != http.StatusTooManyRequests {
+		t.Fatalf("a fresh session's step-up past the account's count = %d, want 429", code)
+	}
+	if code := doReqFrom(t, f.h, "POST", "/api/auth/login", "", loginBody("alice", "alice-pw", ""), "192.0.2.78:1000").Code; code != http.StatusOK {
+		t.Fatalf("login after the step-ups were blocked = %d, want 200", code)
+	}
+}
+
+// The account's counter waits stepUpAccountWait: one token's full count
+// blocks that token for pwBlockFor but the owner's other tokens only until
+// the account's wait is over.
+func TestOneTokensGuessesBlockOtherTokensOnlyForTheAccountsWait(t *testing.T) {
+	l := newPWLimiter()
+	t0 := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
+	thief, owner, account := stepUpTokenKey("thief"), stepUpTokenKey("owner"), stepUpAccountKey("alice")
+	for i := range pwFailLimit {
+		guess(t, l, t0, "alice", fmt.Sprintf("198.51.100.%d", i+1), thief, account)
+	}
+	if !blocked(l, t0, "192.0.2.1", thief, account) {
+		t.Fatal("the guessing token's step-up was admitted")
+	}
+	if blocked(l, t0, "192.0.2.2", owner, account) {
+		t.Fatal("another token's step-up was blocked by one token's guesses")
+	}
+	for i := range stepUpAccountFailLimit - pwFailLimit {
+		minted := stepUpTokenKey(fmt.Sprintf("minted%d", i))
+		guess(t, l, t0, "alice", fmt.Sprintf("198.51.100.%d", 100+i), minted, account)
+	}
+	if !blocked(l, t0, "192.0.2.2", owner, account) {
+		t.Fatal("another token's step-up was admitted past the account's count")
+	}
+	later := t0.Add(stepUpAccountWait + time.Second)
+	if blocked(l, later, "192.0.2.2", owner, account) {
+		t.Fatal("another token is still blocked after the account's wait")
+	}
+	if !blocked(l, later, "192.0.2.1", thief, account) {
+		t.Fatal("the guessing token's own block ended with the account's wait")
 	}
 }
