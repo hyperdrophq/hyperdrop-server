@@ -80,11 +80,11 @@ func knownKeyOf(t *testing.T, secret []byte) []byte {
 
 // knownValueFor builds a known-browser cookie value from the specification
 // alone: k1.<id>.<issued>.<mac>, the MAC an HMAC-SHA256 under key of
-// "k1|<username>|<created Unix seconds>|<id>|<issued>".
+// "k1|<username>|<created Unix seconds>|<password hash>|<id>|<issued>".
 func knownValueFor(key []byte, u metadb.User, id string, issued int64) string {
 	is := strconv.FormatInt(issued, 10)
 	m := hmac.New(sha256.New, key)
-	m.Write([]byte("k1|" + u.Username + "|" + strconv.FormatInt(u.CreatedAt.Unix(), 10) + "|" + id + "|" + is))
+	m.Write([]byte("k1|" + u.Username + "|" + strconv.FormatInt(u.CreatedAt.Unix(), 10) + "|" + u.PasswordHash + "|" + id + "|" + is))
 	return "k1." + id + "." + is + "." + base64.RawURLEncoding.EncodeToString(m.Sum(nil))
 }
 
@@ -297,7 +297,72 @@ func TestAKnownBrowserCookieDiesWithItsAccount(t *testing.T) {
 	}
 }
 
-func TestSignOutAndAPasswordChangeKeepTheKnownBrowserCookie(t *testing.T) {
+// wantKnownLane makes one wrong web sign-in at alice carrying the
+// known-browser cookie known and checks which lane counted it: the cookie's
+// own when known holds, the stranger lane otherwise.
+func wantKnownLane(t *testing.T, f webFixture, known, addr string, holds bool, what string) {
+	t.Helper()
+	strangerBefore, knownBefore := laneFails(f, signInLaneKey("alice")), knownLanes(f)
+	if rec := f.req(t, "POST", "/api/web/session", "", `{"username":"alice","password":"wrong"}`, from(addr), withKnown(known)); rec.Code != 401 {
+		t.Fatalf("%s: wrong sign-in with the cookie: %d %s, want 401", what, rec.Code, rec.Body)
+	}
+	stranger := laneFails(f, signInLaneKey("alice")) - strangerBefore
+	if holds && (stranger != 0 || knownLanes(f) == 0) {
+		t.Fatalf("%s: the stranger lane counted %d, %d known lanes; want the cookie's own lane", what, stranger, knownLanes(f))
+	}
+	if !holds && (stranger != 1 || knownLanes(f) != knownBefore) {
+		t.Fatalf("%s: the stranger lane counted %d, known lanes %d to %d; want the stranger lane", what, stranger, knownBefore, knownLanes(f))
+	}
+}
+
+func TestASignOutLeavesTheKnownBrowserCookieHolding(t *testing.T) {
+	f := newWebFixture(t, true)
+	next := laneAddrs(0)
+	session, known := keptSignIn(t, f, next())
+	rec := f.req(t, "DELETE", "/api/web/session", session, "", withKnown(known))
+	wantSignedOut(t, f, rec, "sign out")
+	wantKnownLane(t, f, known, next(), true, "after a sign-out")
+}
+
+func TestAPasswordChangeVoidsTheKnownBrowserCookie(t *testing.T) {
+	f := newWebFixture(t, true)
+	next := laneAddrs(0)
+	session, known := keptSignIn(t, f, next())
+	wantKnownLane(t, f, known, next(), true, "before the change")
+	body := `{"password":"` + strongPassword + `","currentPassword":"alice-pw"}`
+	if rec := f.req(t, "PATCH", "/api/me/password", session, body, from(next())); rec.Code != 200 {
+		t.Fatalf("password change: %d %s", rec.Code, rec.Body)
+	}
+	wantKnownLane(t, f, known, next(), false, "after alice changed her password")
+}
+
+func TestAnAdminPasswordResetVoidsTheKnownBrowserCookie(t *testing.T) {
+	f := newWebFixture(t, true)
+	next := laneAddrs(0)
+	_, known := keptSignIn(t, f, next())
+	wantKnownLane(t, f, known, next(), true, "before the reset")
+	if rec := doReqFrom(t, f.h, "PATCH", "/api/users/alice", testToken, `{"password":"`+strongPassword+`"}`, next()); rec.Code != 200 {
+		t.Fatalf("the admin setting alice's password: %d %s", rec.Code, rec.Body)
+	}
+	wantKnownLane(t, f, known, next(), false, "after the admin set alice's password")
+}
+
+// A kept sign-in under the new password mints a cookie that holds.
+func TestAKeptSignInAfterAPasswordResetMintsACookieThatHolds(t *testing.T) {
+	f := newWebFixture(t, true)
+	next := laneAddrs(0)
+	if rec := doReqFrom(t, f.h, "PATCH", "/api/users/alice", testToken, `{"password":"`+strongPassword+`"}`, next()); rec.Code != 200 {
+		t.Fatalf("the admin setting alice's password: %d %s", rec.Code, rec.Body)
+	}
+	rec := f.req(t, "POST", "/api/web/session", "", `{"username":"alice","password":"`+strongPassword+`","keep":true}`, from(next()))
+	if rec.Code != 200 {
+		t.Fatalf("kept sign-in under the new password: %d %s", rec.Code, rec.Body)
+	}
+	known, _ := namedCookieAttributes(t, rec, knownCookie)
+	wantKnownLane(t, f, known, next(), true, "the cookie minted under the new password")
+}
+
+func TestSignOutAndAPasswordChangeSetNoKnownBrowserCookie(t *testing.T) {
 	f := newWebFixture(t, true)
 	session, known := keptSignIn(t, f, laneAddrs(0)())
 	body := `{"password":"` + strongPassword + `","currentPassword":"alice-pw"}`

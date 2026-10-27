@@ -19,16 +19,23 @@ import (
 // (knownLaneKey) in place of the account name's stranger lane, so strangers
 // guessing at the account do not slow its owner's own browser. Only a
 // successful kept web sign-in sets it, only the web sign-in reads it, and
-// nothing clears it: a sign-out, a password change and the web switch leave
-// it, and the browser holds one at a time, each kept sign-in replacing it.
+// the server never clears it: the browser holds one at a time, each kept
+// sign-in replacing it. A sign-out and the web switch leave it holding; a
+// password change or an administrator's reset of the password makes every
+// cookie of the account stop holding, and the next kept sign-in mints one
+// that holds.
 //
 // Its value is k1.<id>.<issued>.<mac>: id is 16 random bytes and mac an
 // HMAC-SHA256 under h.knownKey, both base64url without padding, and issued
 // the decimal Unix seconds of the sign-in. The MAC covers
-// "k1|<username>|<the account's CreatedAt, Unix seconds>|<id>|<issued>", so
-// a cookie holds only for the account it was minted for as that account
-// exists now: an account deleted and created again under the same name in a
-// later second holds none of the old one's cookies.
+// "k1|<username>|<the account's CreatedAt, Unix seconds>|<the stored
+// password hash>|<id>|<issued>" (a bcrypt hash holds no "|", so the fields
+// stay apart), so a cookie holds only for the account it was minted for, as
+// that account exists now and while it keeps that password: an account deleted
+// and created again under the same name in a later second holds none of the
+// old one's cookies, and each password set (a change, a reset) writes a new
+// hash, which voids the cookies minted under the one before. Whoever once
+// knew a password therefore gains no lane under the next one.
 
 // knownCookie names the known-browser cookie. The __Host- prefix makes the
 // browser refuse it unless it is Secure, Path=/ and carries no Domain, so it
@@ -55,11 +62,11 @@ const (
 	knownValueMax = len(knownVersion) + 1 + knownIDLen + 1 + knownIssuedMax + 1 + knownMACLen
 )
 
-// knownMAC is the MAC of a known-browser cookie of account u carrying id
-// and issued, under key.
+// knownMAC is the MAC of a known-browser cookie of account u, under its
+// stored password hash, carrying id and issued, under key.
 func knownMAC(key []byte, u metadb.User, id, issued string) []byte {
 	m := hmac.New(sha256.New, key)
-	m.Write([]byte(knownVersion + "|" + u.Username + "|" + strconv.FormatInt(u.CreatedAt.Unix(), 10) + "|" + id + "|" + issued))
+	m.Write([]byte(knownVersion + "|" + u.Username + "|" + strconv.FormatInt(u.CreatedAt.Unix(), 10) + "|" + u.PasswordHash + "|" + id + "|" + issued))
 	return m.Sum(nil)
 }
 
@@ -85,7 +92,7 @@ func (h *handler) mintKnownCookie(w http.ResponseWriter, u metadb.User, now time
 // knownBrowser answers the id of the known-browser cookie r carries when it
 // holds for the account username at now: well formed, issued no later than
 // now and less than knownFor before it, and its MAC that of the account as
-// it exists now. Any other cookie, or none, answers ("", false), and the
+// it exists now, its stored password hash included. Any other cookie, or none, answers ("", false), and the
 // sign-in counts as a stranger's. The value is parsed in full before the
 // account is read, and a value longer than knownValueMax is never split or
 // decoded. The caller has already checked the request with
