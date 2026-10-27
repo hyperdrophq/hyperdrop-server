@@ -35,6 +35,17 @@ func TestWordsNameEverySystemAndKeepAnUnknownOne(t *testing.T) {
 	}
 }
 
+// PlatformName is the one word for a system, the notification's and the
+// phone's question's alike.
+func TestPlatformNameIsTheWordsSystem(t *testing.T) {
+	for in, want := range map[string]string{"macos": "macOS", " windows ": "Windows", "linux": "Linux",
+		"ios": "iOS", "android": "Android", "freebsd": "freebsd", "": "", "  ": ""} {
+		if got := PlatformName(in); got != want {
+			t.Errorf("PlatformName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestWordsNameABlankApproverAsAnotherDevice(t *testing.T) {
 	_, body := Words(SignIn{Label: "Box", Platform: "linux", ApprovedBy: "  ", Username: "bob"})
 	if !strings.Contains(body, "approved by another device.") {

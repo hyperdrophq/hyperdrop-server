@@ -39,6 +39,18 @@ type SignIn struct {
 // systems are the words for the client platforms a sign-in names.
 var systems = map[string]string{"macos": "macOS", "windows": "Windows", "linux": "Linux", "ios": "iOS", "android": "Android"}
 
+// PlatformName is the word for a client platform as every sentence about a
+// computer's sign-in shows it: the notification here and the approving
+// phone's question in core/judge. A platform with no word is shown as sent,
+// trimmed; a blank one is "".
+func PlatformName(platform string) string {
+	p := strings.TrimSpace(platform)
+	if w, ok := systems[p]; ok {
+		return w
+	}
+	return p
+}
+
 // quoteMarks turns every double quotation mark into an apostrophe.
 var quoteMarks = strings.NewReplacer(`"`, "'", "“", "'", "”", "'", "„", "'", "‟", "'", "＂", "'")
 
@@ -53,10 +65,7 @@ func SafeLabel(label string) string { return quoteMarks.Replace(label) }
 // sign-in is safe. The label is quoted through SafeLabel.
 func Words(s SignIn) (title, body string) {
 	who := `"` + SafeLabel(s.Label) + `"`
-	if p := strings.TrimSpace(s.Platform); p != "" {
-		if w, ok := systems[p]; ok {
-			p = w
-		}
+	if p := PlatformName(s.Platform); p != "" {
 		who += " (" + p + ")"
 	}
 	approver := strings.TrimSpace(s.ApprovedBy)
