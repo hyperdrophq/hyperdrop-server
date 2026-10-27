@@ -313,47 +313,15 @@ func TestWebSignInSharesTheLoginLockout(t *testing.T) {
 		t.Fatalf("app login from the locked address: %d %s, want 429", rec.Code, rec.Body)
 	}
 
+	// The second address guesses at a name no account has, so the wait it
+	// meets is its own and not alice's lane.
 	const b = "198.51.100.2:4000"
 	for range pwFailLimit {
-		doReqFrom(t, f.h, "POST", "/api/auth/login", "", loginBody("alice", "wrong", ""), b)
+		doReqFrom(t, f.h, "POST", "/api/auth/login", "", loginBody("nobody", "wrong", ""), b)
 	}
-	if rec := f.req(t, "POST", "/api/web/session", "", `{"username":"alice","password":"alice-pw"}`, from(b)); rec.Code != 429 {
-		t.Fatalf("web sign-in from an address app logins locked: %d %s, want 429", rec.Code, rec.Body)
-	}
-}
-
-func TestWebSignInPerAccountCounter(t *testing.T) {
-	f := newWebFixture(t, true)
-	addr := func(i int) func(*http.Request) { return from("203.0.113." + strconv.Itoa(i) + ":4000") }
-	for i := 1; i < webAccountFailLimit; i++ {
-		if rec := f.req(t, "POST", "/api/web/session", "", `{"username":"alice","password":"wrong"}`, addr(i)); rec.Code != 401 {
-			t.Fatalf("wrong web sign-in %d: %d %s, want 401", i, rec.Code, rec.Body)
-		}
-	}
-	const accountWait = "too many failed sign-ins for this account, try again later"
-	for _, i := range []int{webAccountFailLimit, webAccountFailLimit + 1} {
-		rec := f.req(t, "POST", "/api/web/session", "", `{"username":"alice","password":"wrong"}`, addr(i))
-		if rec.Code != 429 || errCode(t, rec.Body.String()) != "locked-out" || !strings.Contains(rec.Body.String(), accountWait) {
-			t.Fatalf("wrong web sign-in %d: %d %s, want 429 with the account's wait", i, rec.Code, rec.Body)
-		}
-	}
-	rec := f.req(t, "POST", "/api/web/session", "", `{"username":"alice","password":"wrong"}`, addr(webAccountFailLimit+1))
-	if after, _ := strconv.Atoi(rec.Header().Get("Retry-After")); after < 3500 || after > 3600 {
-		t.Fatalf("Retry-After = %q, want about an hour", rec.Header().Get("Retry-After"))
-	}
-	if rec := f.req(t, "POST", "/api/web/session", "", `{"username":"alice","password":"alice-pw"}`, addr(webAccountFailLimit+2)); rec.Code != 429 {
-		t.Fatalf("the right password on the web while the account waits: %d %s, want 429", rec.Code, rec.Body)
-	}
-	// Another account's web sign-in is not held up.
-	if rec := f.req(t, "POST", "/api/web/session", "", `{"username":"admin","password":"`+testAdminPassword+`"}`, addr(webAccountFailLimit+3)); rec.Code != 200 {
-		t.Fatalf("another account's web sign-in: %d %s", rec.Code, rec.Body)
-	}
-	// The installed apps keep today's rules.
-	if rec := doReqFrom(t, f.h, "POST", "/api/auth/login", "", loginBody("alice", "wrong", ""), "192.0.2.50:1"); rec.Code != 401 {
-		t.Fatalf("app login with a wrong password: %d %s, want 401", rec.Code, rec.Body)
-	}
-	if rec := doReqFrom(t, f.h, "POST", "/api/auth/login", "", loginBody("alice", "alice-pw", ""), "192.0.2.51:1"); rec.Code != 200 {
-		t.Fatalf("app login: %d %s, want 200", rec.Code, rec.Body)
+	rec := f.req(t, "POST", "/api/web/session", "", `{"username":"alice","password":"alice-pw"}`, from(b))
+	if rec.Code != 429 || !strings.Contains(rec.Body.String(), "from your address") {
+		t.Fatalf("web sign-in from an address app logins locked: %d %s, want 429 with the address's wait", rec.Code, rec.Body)
 	}
 }
 
@@ -361,11 +329,17 @@ func TestWebSignInPerAccountCounter(t *testing.T) {
 // tell which names exist.
 func TestWebSignInCounterDoesNotTellNamesApart(t *testing.T) {
 	f := newWebFixture(t, true)
-	for i := 1; i <= webAccountFailLimit; i++ {
-		f.req(t, "POST", "/api/web/session", "", `{"username":"nobody","password":"wrong"}`, from("203.0.113."+strconv.Itoa(i)+":4000"))
+	for i := 1; i <= laneFree+1; i++ {
+		if rec := f.req(t, "POST", "/api/web/session", "", `{"username":"nobody","password":"wrong"}`, from("203.0.113."+strconv.Itoa(i)+":4000")); rec.Code != 401 {
+			t.Fatalf("wrong web sign-in %d at a name no account has: %d %s, want 401", i, rec.Code, rec.Body)
+		}
 	}
-	if rec := f.req(t, "POST", "/api/web/session", "", `{"username":"nobody","password":"wrong"}`, from("203.0.113.99:4000")); rec.Code != 429 {
-		t.Fatalf("a name no account has: %d %s, want 429", rec.Code, rec.Body)
+	rec := f.req(t, "POST", "/api/web/session", "", `{"username":"nobody","password":"wrong"}`, from("203.0.113.99:4000"))
+	if rec.Code != 429 || !strings.Contains(rec.Body.String(), accountWait) {
+		t.Fatalf("a name no account has: %d %s, want 429 with the account's wait", rec.Code, rec.Body)
+	}
+	if after, _ := strconv.Atoi(rec.Header().Get("Retry-After")); after < 1 || after > int(laneSpacing/time.Second) {
+		t.Fatalf("Retry-After = %q, want 30 s at most", rec.Header().Get("Retry-After"))
 	}
 }
 
@@ -393,7 +367,6 @@ func TestWebSignInTOTP(t *testing.T) {
 func TestWebSignInCodeLockoutIsTheAccounts(t *testing.T) {
 	f := newWebFixture(t, true)
 	secret, _ := enableTOTP(t, f.h, f.aliceDevice, "alice-pw")
-	const accountWait = "too many failed sign-ins for this account, try again later"
 	addr := func(i int) func(*http.Request) { return from("203.0.113." + strconv.Itoa(i) + ":4000") }
 	wrong := `{"username":"alice","password":"alice-pw","totp":"000000"}`
 	for i := 1; i < pwFailLimit; i++ {

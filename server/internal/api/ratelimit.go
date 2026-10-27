@@ -21,17 +21,6 @@ const (
 	pwBlockFor   = 12 * time.Hour
 )
 
-// webAccountFailLimit is the wrong web sign-ins an account takes from every
-// address together within pwFailWindow before its web sign-in waits for
-// webAccountWait (webSignInKey). It is higher than an address's limit, and
-// its wait shorter than an address's block, because whoever spreads guesses
-// over addresses can make the owner wait as well; the installed apps' login
-// never reads it.
-const (
-	webAccountFailLimit = 20
-	webAccountWait      = pwFailWindow
-)
-
 // stepUpAccountFailLimit is the wrong step-ups an account takes from all
 // of its tokens together within pwFailWindow before every step-up of the
 // account waits for stepUpAccountWait (stepUpAccountKey). Each token keeps
@@ -45,13 +34,10 @@ const (
 	stepUpAccountWait      = pwFailWindow
 )
 
-// keyLimit is key's limit and block: the web sign-in's account counter's,
-// the step-up's account counter's, or every other key's.
+// keyLimit is key's limit and block: the step-up's account counter's, or
+// every other key's.
 func keyLimit(key string) (limit int, block time.Duration) {
-	switch {
-	case isWebSignInKey(key):
-		return webAccountFailLimit, webAccountWait
-	case strings.HasPrefix(key, stepUpAccountPrefix):
+	if strings.HasPrefix(key, stepUpAccountPrefix) {
 		return stepUpAccountFailLimit, stepUpAccountWait
 	}
 	return pwFailLimit, pwBlockFor
@@ -68,14 +54,13 @@ func keyLimit(key string) (limit int, block time.Duration) {
 // instead, and the map holds no more entries than the bound. pwPruneEvery is
 // how often stale entries are swept, whatever the map's size.
 //
-// An account's keys (totp:, token:, account:, stepup:, web:) are not
-// counted against the bound and are never evicted: each is made only for an
-// account the caller proved the password of, a token the caller holds and
-// its account, or an account that exists (webSignInKey). A key outlives its
-// token or account until it goes stale, when the sweep drops it: no attempt
-// in flight, no failure inside pwFailWindow and no block (pwBlockFor at
-// most). So the map holds the keys guessed at within the last pwFailWindow
-// and those still blocked.
+// An account's keys (totp:, token:, account:, stepup:) are not counted
+// against the bound and are never evicted: each is made only for an account
+// the caller proved the password of, or a token the caller holds and its
+// account. A key outlives its token or account until it goes stale, when the
+// sweep drops it: no attempt in flight, no failure inside pwFailWindow and
+// no block (pwBlockFor at most). So the map holds the keys guessed at within
+// the last pwFailWindow and those still blocked.
 const (
 	pwMaxKeys    = 1 << 16
 	pwEvictProbe = 8
@@ -216,11 +201,10 @@ func newPWLimiter() *pwLimiter {
 }
 
 // isAccountKey reports whether key names an account or one of its tokens
-// (totpLoginKey, admitStepUp, webSignInKey) rather than an address.
+// (totpLoginKey, admitStepUp) rather than an address.
 func isAccountKey(key string) bool {
 	return strings.HasPrefix(key, "totp:") || strings.HasPrefix(key, "token:") ||
-		strings.HasPrefix(key, "account:") || strings.HasPrefix(key, stepUpAccountPrefix) ||
-		strings.HasPrefix(key, webAccountPrefix)
+		strings.HasPrefix(key, "account:") || strings.HasPrefix(key, stepUpAccountPrefix)
 }
 
 // entries is the map key lives in. Runs under l.mu.

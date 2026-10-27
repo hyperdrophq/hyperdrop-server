@@ -150,9 +150,15 @@ func TestLoginCodeGuessesFromManyAddressesLockTheAccountsCodes(t *testing.T) {
 	if rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("a code from a fresh address after %d wrong ones = %d %s, want 429", pwFailLimit, rec.Code, rec.Body)
 	}
-	// A stranger without the password cannot reach the account key.
-	if rec := doReqFrom(t, h, "POST", "/api/auth/login", "", loginBody("admin", "wrong", ""), "192.0.2.51:1000"); rec.Code != http.StatusUnauthorized {
-		t.Fatalf("a wrong password from a fresh address = %d %s, want 401", rec.Code, rec.Body)
+	// A stranger without the password cannot reach the account key: the
+	// wrong codes spent the account's free guesses on its stranger lane, so
+	// the stranger meets the lane's short wait, never the codes' block.
+	rec = doReqFrom(t, h, "POST", "/api/auth/login", "", loginBody("admin", "wrong", ""), "192.0.2.51:1000")
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("a wrong password from a fresh address = %d %s, want the lane's 429", rec.Code, rec.Body)
+	}
+	if secs, err := strconv.Atoi(rec.Header().Get("Retry-After")); err != nil || secs > int(laneSpacing/time.Second) {
+		t.Fatalf("a wrong password from a fresh address waits %q, want the lane's %v at most", rec.Header().Get("Retry-After"), laneSpacing)
 	}
 }
 

@@ -62,9 +62,12 @@ func (h *handler) toUserOut(u metadb.User) userOut {
 }
 
 // login exchanges username+password for a long-lived device token, the only
-// time the raw token exists in a response. Per-address lockout like the
-// share password form (10 wrong guesses / 1 h → 12 h block), and a wrong
-// second-factor code also counts under the account (totpLoginKey).
+// time the raw token exists in a response. Three keys hold it back: the
+// caller's address (10 wrong guesses / 1 h → 12 h block, like the share
+// password form); the account name's stranger lane, which the web sign-in
+// reads too (signInLaneKey: 10 free wrong guesses from every address
+// together, then one per 30 s, never a block); and the account's codes,
+// counted once the password was right (totpLoginKey).
 func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	att, ok := h.admitLogin(w, r, now)
@@ -84,7 +87,7 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, 64<<10, &req) {
 		return
 	}
-	u, token, ok := h.signIn(w, r, att, req.Username, req.Password, writeLoginLockedOut, func(u metadb.User) (string, error) {
+	u, token, ok := h.signIn(w, r, att, req.Username, req.Password, signInLaneKey(req.Username), writeLoginLockedOut, func(u metadb.User) (string, error) {
 		return h.db.MintTokenIfPasswordIs(u.Username, req.Label, u.PasswordHash, req.TOTP, now)
 	})
 	if !ok {
@@ -94,16 +97,22 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 }
 
 // signIn is every sign-in's check of a username and password, on the
-// attempt att the caller admitted on the login lockout: the bcrypt cap, the
-// password counted under the attempt's keys, the account's code key, and
-// mint, the guarded mint that checks the second factor in its own critical
-// section and answers the credential. A guess that locks the caller out is
-// answered by lockedOut. It answers the account and that credential, or
-// writes the refusal itself and reports false.
-func (h *handler) signIn(w http.ResponseWriter, r *http.Request, att *pwAttempt, username, password string,
+// attempt att the caller admitted on the login lockout: the lane the guess
+// is admitted on, the bcrypt cap, the password counted under the attempt's
+// keys, the account's code key, and mint, the guarded mint that checks the
+// second factor in its own critical section and answers the credential. A
+// lane that spaces its guesses is answered as the account's wait
+// (writeAccountLockedOut) before any password is compared; a guess that
+// locks the caller out is answered by lockedOut. It answers the account and
+// that credential, or writes the refusal itself and reports false.
+func (h *handler) signIn(w http.ResponseWriter, r *http.Request, att *pwAttempt, username, password, lane string,
 	lockedOut func(http.ResponseWriter, time.Time, time.Time), mint func(u metadb.User) (string, error)) (metadb.User, string, bool) {
 	if username == "" || password == "" {
 		writeError(w, http.StatusBadRequest, "username and password are required")
+		return metadb.User{}, "", false
+	}
+	if until, ok := att.extend(lane); !ok {
+		writeAccountLockedOut(w, until, att.now)
 		return metadb.User{}, "", false
 	}
 	u, err := h.authenticate(r.Context(), username, password)
@@ -158,6 +167,22 @@ func loginTarget(username string) string {
 	return unnamedTarget
 }
 
+// signInLaneKey is the stranger lane of the account name username, read by
+// the app login and the web sign-in alike. It is a function of the typed
+// name alone, lower-cased, with no lookup, so a name no account has gets a
+// lane exactly as one an account has, and every name no account can have
+// shares signin:?.
+func signInLaneKey(username string) string {
+	return signInLanePrefix + loginTarget(strings.ToLower(username))
+}
+
+// forgetSignInLane frees the stranger lane of the account name after its
+// password is set: the guesses counted there were aimed at a password the
+// account no longer has.
+func (h *handler) forgetSignInLane(name string) {
+	h.limits.login.forgetLane(signInLaneKey(name))
+}
+
 // unnamedTarget is the target of a wrong sign-in at a name no account can
 // have. No sign-in proves it, so its guesses expire with the window.
 const unnamedTarget = "?"
@@ -195,6 +220,12 @@ func lockedOutBy(w http.ResponseWriter, att *pwAttempt, target string, write fun
 // account, that the login lockout refuses.
 func writeLoginLockedOut(w http.ResponseWriter, until, now time.Time) {
 	writeLockedOut(w, until, now, "too many failed logins from your address, try again later")
+}
+
+// writeAccountLockedOut answers a sign-in that one of the account's keys
+// holds back: its lane, or the codes guessed with its right password.
+func writeAccountLockedOut(w http.ResponseWriter, until, now time.Time) {
+	writeLockedOut(w, until, now, "too many failed sign-ins for this account, try again later")
 }
 
 // writeLockedOut is the lockout's 429: coded locked-out, with Retry-After
@@ -406,6 +437,7 @@ func (h *handler) changeOwnPassword(w http.ResponseWriter, r *http.Request) {
 			writeRefusal(w, err)
 			return
 		}
+		h.forgetSignInLane(u.Username)
 		writeJSON(w, http.StatusOK, map[string]any{"signedOutOthers": false})
 		return
 	}
@@ -419,6 +451,7 @@ func (h *handler) changeOwnPassword(w http.ResponseWriter, r *http.Request) {
 			writeRefusal(w, err)
 			return
 		}
+		h.forgetSignInLane(u.Username)
 		setWebCookie(w, raw, caller.Keep)
 		writeJSON(w, http.StatusOK, map[string]any{"signedOutOthers": true})
 		return
@@ -440,5 +473,6 @@ func (h *handler) changeOwnPassword(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	h.forgetSignInLane(u.Username)
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "signedOutOthers": true})
 }

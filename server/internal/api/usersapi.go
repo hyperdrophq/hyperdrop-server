@@ -302,6 +302,9 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	if password != "" {
+		h.forgetSignInLane(name)
+	}
 	// The edit is committed from here on, and the answer reports it: a
 	// generated password exists nowhere else, so nothing after this point
 	// may turn the answer into an error. The second revoke pass and the

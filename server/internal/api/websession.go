@@ -1,7 +1,6 @@
 package api
 
 import (
-	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -92,11 +91,11 @@ func (h *handler) webAuth(next http.HandlerFunc) http.Handler {
 }
 
 // webSignIn signs a browser in: the login's own path (signIn), so its
-// address lockout, bcrypt cap and second-factor counting are the login's,
-// plus a counter per account across every address (webSignInKey) that only
-// this route reads. The answer sets the session cookie and never carries
-// the session's value or any token. The route refuses while the web client
-// is not served (webServed, around it in routes).
+// address lockout, the account name's stranger lane it shares with the app
+// login (signInLaneKey), bcrypt cap and second-factor counting are the
+// login's. The answer sets the session cookie and never carries the
+// session's value or any token. The route refuses while the web client is
+// not served (webServed, around it in routes).
 func (h *handler) webSignIn(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	client := metadb.ParseClientHeader(r.Header.Get("X-HyperDrop-Client"))
@@ -125,30 +124,21 @@ func (h *handler) webSignIn(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, 64<<10, &req) {
 		return
 	}
-	key, err := h.webSignInKey(req.Username)
-	if err != nil {
-		writeRefusal(w, err)
-		return
-	}
-	if until, ok := att.extend(key); !ok {
-		writeWebAccountLockedOut(w, until, now)
-		return
-	}
-	// A guess that blocks one of the account's keys, its web sign-in counter
-	// or the codes guessed with its right password (totpLoginKey), and not
-	// the caller's address, is answered as the account's wait.
+	// A guess that blocks the codes guessed with the account's right password
+	// (totpLoginKey), and not the caller's address, is answered as the
+	// account's wait.
 	addr := addrKey(clientIP(r))
 	codes := totpLoginKey(loginTarget(req.Username))
 	lockedOut := func(w http.ResponseWriter, until, now time.Time) {
 		l := h.limits.login
-		if !l.blocked(addr, now) && (l.blocked(key, now) || l.blocked(codes, now)) {
-			writeWebAccountLockedOut(w, until, now)
+		if !l.blocked(addr, now) && l.blocked(codes, now) {
+			writeAccountLockedOut(w, until, now)
 			return
 		}
 		writeLoginLockedOut(w, until, now)
 	}
 	label := webSignInLabelPrefix + uaSummary(r.UserAgent())
-	u, raw, ok := h.signIn(w, r, att, req.Username, req.Password, lockedOut, func(u metadb.User) (string, error) {
+	u, raw, ok := h.signIn(w, r, att, req.Username, req.Password, signInLaneKey(req.Username), lockedOut, func(u metadb.User) (string, error) {
 		return h.db.MintWebSessionIfPasswordIs(u.Username, label, u.PasswordHash, req.TOTP, req.Keep, now)
 	})
 	if !ok {
@@ -159,40 +149,6 @@ func (h *handler) webSignIn(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"user": h.toUserOut(u), "session": map[string]any{
 		"keep": req.Keep, "expiresAt": now.Add(absolute), "idleSeconds": int(idle / time.Second),
 	}})
-}
-
-// writeWebAccountLockedOut answers a web sign-in the account's counter
-// (webSignInKey) holds back.
-func writeWebAccountLockedOut(w http.ResponseWriter, until, now time.Time) {
-	writeLockedOut(w, until, now, "too many failed sign-ins for this account, try again later")
-}
-
-// webAccountPrefix and webNamePrefix start the web sign-in's counter keys.
-const (
-	webAccountPrefix = "web:"
-	webNamePrefix    = "web?:"
-)
-
-// isWebSignInKey reports whether key is one of webSignInKey's.
-func isWebSignInKey(key string) bool {
-	return strings.HasPrefix(key, webAccountPrefix) || strings.HasPrefix(key, webNamePrefix)
-}
-
-// webSignInKey is the web sign-in's counter key for username, counted from
-// every address. A name an account has is an account key, kept until its
-// guesses expire; any other name's key sits among the address keys, which
-// the limiter bounds, so guessing names cannot grow the account keys. The
-// two count and wait alike, so the wait does not tell which names exist.
-func (h *handler) webSignInKey(username string) (string, error) {
-	name := loginTarget(username)
-	switch _, err := h.db.User(name); {
-	case err == nil:
-		return webAccountPrefix + name, nil
-	case errors.Is(err, metadb.ErrUserNotFound):
-		return webNamePrefix + name, nil
-	default:
-		return "", err
-	}
 }
 
 // webSessionInfo answers who is signed in and the calling session's limits.
