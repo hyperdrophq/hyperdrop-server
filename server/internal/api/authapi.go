@@ -248,11 +248,13 @@ func writeAuthenticateError(w http.ResponseWriter, r *http.Request, err error) {
 	writeRefusal(w, err)
 }
 
-// logout revokes the calling device token. A token already gone is
+// logout revokes the calling device token, a self sign-out: the computers
+// it signed in by phone and the web sessions it approved go with it, the
+// phones it linked stay (RevokeTokenCascade). A token already gone is
 // already signed out.
 func (h *handler) logout(w http.ResponseWriter, r *http.Request) {
 	if id := h.callerToken(r).ID; id != "" {
-		if err := h.db.RevokeToken(reqUser(r).Username, id); err != nil && !errors.Is(err, metadb.ErrNotFound) {
+		if _, err := h.db.RevokeTokenCascade(reqUser(r).Username, id, nil); err != nil && !errors.Is(err, metadb.ErrNotFound) {
 			writeRefusal(w, err)
 			return
 		}
@@ -324,7 +326,7 @@ func (h *handler) revokeMyToken(w http.ResponseWriter, r *http.Request) {
 	// when alsoLinked names them, which a self sign-out never does.
 	var alsoLinked []string
 	if id != caller.ID {
-		alsoLinked = splitIDList(r.URL.Query().Get("alsoLinked"))
+		alsoLinked = splitIDList(r.URL.Query().Get("alsoLinked"), metadb.MaxTokensPerAccount)
 	}
 	revoked, err := h.db.RevokeTokenCascade(u.Username, id, alsoLinked)
 	if err != nil {
@@ -339,10 +341,13 @@ func (h *handler) revokeMyToken(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// splitIDList is a comma-separated query value's items, empty ones dropped.
-func splitIDList(v string) []string {
+// splitIDList is a comma-separated query value's first max non-empty items.
+func splitIDList(v string, max int) []string {
 	var out []string
-	for _, id := range strings.Split(v, ",") {
+	for id := range strings.SplitSeq(v, ",") {
+		if len(out) == max {
+			break
+		}
 		if id != "" {
 			out = append(out, id)
 		}

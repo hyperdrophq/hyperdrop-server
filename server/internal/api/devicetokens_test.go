@@ -354,6 +354,17 @@ func TestSelfSignOutCascadesPhoneSignInsOnly(t *testing.T) {
 	wantSignedIn(t, c.signedIn(t), "linked", "laptop")
 }
 
+// Logging out is a self sign-out too: the computers the device signed in by
+// phone and the web sessions it approved go with it, the phones it linked
+// stay.
+func TestLogoutCascadesPhoneSignInsOnly(t *testing.T) {
+	c := newCascadeFixture(t)
+	if rec := doReq(t, c.f.h, "DELETE", "/api/auth/token", c.f.aliceDevice, ""); rec.Code != 204 {
+		t.Fatalf("logout: %d %s", rec.Code, rec.Body)
+	}
+	wantSignedIn(t, c.signedIn(t), "linked", "laptop")
+}
+
 // A client that sends no alsoLinked, as every client of contract 1.2 does,
 // revokes a device and what it signed in by phone, and leaves the phones it
 // linked signed in.
@@ -374,6 +385,20 @@ func TestRevokeSignsOutTheListedLinkedPhones(t *testing.T) {
 		t.Fatalf("revoke: %d %s", rec.Code, rec.Body)
 	}
 	wantSignedIn(t, c.signedIn(t), "laptop")
+}
+
+// alsoLinked is read up to an account's device limit of items: an id past
+// it is not signed out.
+func TestAlsoLinkedIsCappedAtTheDeviceLimit(t *testing.T) {
+	c := newCascadeFixture(t)
+	old := metadb.MaxTokensPerAccount
+	metadb.MaxTokensPerAccount = 3
+	t.Cleanup(func() { metadb.MaxTokensPerAccount = old })
+	path := "/api/me/tokens/" + c.phoneID + "?alsoLinked=a,,b,c," + c.linkedID
+	if rec := doReq(t, c.f.h, "DELETE", path, c.laptop, ""); rec.Code != 204 {
+		t.Fatalf("revoke: %d %s", rec.Code, rec.Body)
+	}
+	wantSignedIn(t, c.signedIn(t), "linked", "laptop")
 }
 
 // A web session the revoked device approved is signed out with it, so when
