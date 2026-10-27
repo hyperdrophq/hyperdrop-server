@@ -2,7 +2,11 @@ package api
 
 import (
 	"context"
+	"fmt"
+	"net"
 	"slices"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -181,23 +185,152 @@ func TestASignInSendCancelledByShutdownIsSentByTheNextPusher(t *testing.T) {
 	}
 }
 
-// A relay that answers with a failure has answered: the sign-in counts as
-// announced, as every kind loses one notification to a failed send rather
-// than repeating it.
+// A relay that refuses the message for the device (a 4xx) has answered
+// about it: the sign-in counts as announced and is never sent again.
 func TestASignInTheRelayRefusedIsNotSentAgain(t *testing.T) {
 	r := newPushRig(t)
-	r.relay.answer = func(pushrelay.Message) error { return &pushrelay.Error{Status: 502, Code: "apns-unavailable"} }
+	r.relay.answer = func(pushrelay.Message) error { return &pushrelay.Error{Status: 400, Code: "bad-handle"} }
 	u, _, s := r.signedInComputer("Office PC")
 	if sent := r.announce(u, s); len(sent) != 1 {
 		t.Fatalf("sent %d", len(sent))
 	}
 	r.relay.answer = nil
+	r.ahead += signInRetryMost
+	if sent := r.sweep(); len(sent) != 0 {
+		t.Fatalf("the sweep sent a refused sign-in again: %d", len(sent))
+	}
 	next := r.restart()
 	next.start()
 	next.settle()
 	next.stop()
 	if sent := r.relay.take(); len(sent) != 0 {
 		t.Fatalf("a refused sign-in was sent again: %d", len(sent))
+	}
+}
+
+// sweep runs the pusher's slow pass and answers what it sent.
+func (r *pushRig) sweep() []pushrelay.Message {
+	r.hd.push.sweep(context.Background())
+	r.hd.push.settle()
+	return r.relay.take()
+}
+
+// A send the relay did not answer about the device (a 5xx, a transport
+// error) leaves the sign-in owed: the sweep sends it again once the wait
+// after the failure has passed, and once the relay answers, never again.
+func TestASignInTheRelayDidNotAnswerIsSentAgainOnTheSweep(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"503", &pushrelay.Error{Status: 503, Code: "relay-unavailable"}},
+		{"dial failure", fmt.Errorf("pushrelay: %w", &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED})},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newPushRig(t)
+			r.relay.answer = func(pushrelay.Message) error { return tc.err }
+			u, _, s := r.signedInComputer("Office PC")
+			if sent := r.announce(u, s); len(sent) != 1 {
+				t.Fatalf("sent %d", len(sent))
+			}
+			r.relay.answer = nil
+			if sent := r.sweep(); len(sent) != 0 {
+				t.Fatalf("the sweep sent %d before the wait passed", len(sent))
+			}
+			r.ahead += signInRetryFirst
+			sent := r.sweep()
+			if len(sent) != 1 || r.open(sent[0]).TokenID != s.TokenID {
+				t.Fatalf("the sweep after the wait sent %d, want the owed sign-in once", len(sent))
+			}
+			r.ahead += signInRetryMost
+			if sent := r.sweep(); len(sent) != 0 {
+				t.Fatalf("a sign-in the relay took was sent again: %d", len(sent))
+			}
+		})
+	}
+}
+
+// Each send that leaves a device unanswered waits longer before the next,
+// up to signInRetryMost, and the sign-in is never sent past
+// signinannounce.Window.
+func TestOwedSignInsBackOffWithinTheWindow(t *testing.T) {
+	if got := []time.Duration{signInRetryAfter(1), signInRetryAfter(2), signInRetryAfter(3), signInRetryAfter(30)}; !slices.Equal(got,
+		[]time.Duration{signInRetryFirst, 2 * signInRetryFirst, 4 * signInRetryFirst, signInRetryMost}) {
+		t.Fatalf("waits %v", got)
+	}
+	r := newPushRig(t)
+	r.relay.answer = func(pushrelay.Message) error { return &pushrelay.Error{Status: 503} }
+	u, _, s := r.signedInComputer("Office PC")
+	r.announce(u, s)
+	r.ahead += signInRetryFirst
+	if sent := r.sweep(); len(sent) != 1 {
+		t.Fatalf("second try sent %d", len(sent))
+	}
+	r.ahead += signInRetryFirst
+	if sent := r.sweep(); len(sent) != 0 {
+		t.Fatalf("the third try came %v after the second, before its doubled wait", signInRetryFirst)
+	}
+	r.ahead += signInRetryFirst
+	if sent := r.sweep(); len(sent) != 1 {
+		t.Fatalf("third try sent %d", len(sent))
+	}
+	r.ahead += signinannounce.Window
+	if sent := r.sweep(); len(sent) != 0 {
+		t.Fatalf("a sign-in past the window was sent: %d", len(sent))
+	}
+	m, _ := r.hd.push.loadSignIns("alice")
+	if len(m.Owed) != 0 {
+		t.Fatalf("a sign-in past the window is still owed: %+v", m.Owed)
+	}
+}
+
+// A retry goes only to the devices the relay did not answer about.
+func TestASignInRetryGoesOnlyToTheUnansweredDevices(t *testing.T) {
+	r := newPushRig(t)
+	tablet, err := r.hd.db.MintToken("alice", "tablet")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.register(tablet, "entry-2")
+	r.relay.answer = func(m pushrelay.Message) error {
+		if m.Handle == strings.Repeat("2", 32) {
+			return &pushrelay.Error{Status: 503}
+		}
+		return nil
+	}
+	u, _, s := r.signedInComputer("Office PC")
+	if sent := r.announce(u, s); len(sent) != 2 {
+		t.Fatalf("first send reached %d devices, want 2", len(sent))
+	}
+	r.relay.answer = nil
+	r.ahead += signInRetryFirst
+	sent := r.sweep()
+	if len(sent) != 1 || r.open(sent[0]).Tag != "entry-2" {
+		t.Fatalf("the retry sent %d, want the tablet alone", len(sent))
+	}
+}
+
+// A device the relay calls gone has been answered about: the sign-in is
+// announced, the handle dropped, and nothing is sent again.
+func TestASignInToAGoneDeviceIsFinished(t *testing.T) {
+	r := newPushRig(t)
+	r.relay.answer = func(pushrelay.Message) error { return pushrelay.ErrGone }
+	u, _, s := r.signedInComputer("Office PC")
+	if sent := r.announce(u, s); len(sent) != 1 {
+		t.Fatalf("sent %d", len(sent))
+	}
+	m, _ := r.hd.push.loadSignIns("alice")
+	if len(m.Owed) != 0 || !slices.Contains(m.Announced, s.TokenID) {
+		t.Fatalf("memory %+v, want the sign-in announced", m)
+	}
+	if targets, _ := r.hd.db.PushTargets("alice"); len(targets) != 0 {
+		t.Fatalf("the gone device is still registered: %d", len(targets))
+	}
+	r.relay.answer = nil
+	r.register(r.tok, "entry-1")
+	r.ahead += signInRetryMost
+	if sent := r.sweep(); len(sent) != 0 {
+		t.Fatalf("a sign-in to a gone device was sent again: %d", len(sent))
 	}
 }
 

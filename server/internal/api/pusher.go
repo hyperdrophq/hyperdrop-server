@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -91,8 +93,10 @@ type pusher struct {
 	logged map[string]time.Time
 
 	// signInMu serialises recording phone sign-ins: a read and a write of
-	// one owner's push_state row (pushsignin.go).
-	signInMu sync.Mutex
+	// one owner's push_state row (pushsignin.go), and signInSending, the
+	// token ids of the sign-ins being sent now.
+	signInMu      sync.Mutex
+	signInSending map[string]bool
 
 	// sends are the deliveries running on their own goroutine (sendSoon),
 	// under sendsCtx; stop cancels it and waits for them, after which
@@ -171,19 +175,20 @@ func (p *pusher) stop() {
 }
 
 // sendSoon runs send on its own goroutine, so a request that announces
-// something answers without waiting on the relay. A stopped pusher starts
-// nothing.
-func (p *pusher) sendSoon(send func(ctx context.Context)) {
+// something answers without waiting on the relay, and reports whether it
+// started it. A stopped pusher starts nothing.
+func (p *pusher) sendSoon(send func(ctx context.Context)) bool {
 	p.sendsMu.Lock()
 	defer p.sendsMu.Unlock()
 	if p.sendsStopped {
-		return
+		return false
 	}
 	p.sends.Add(1)
 	go func() {
 		defer p.sends.Done()
 		send(p.sendsCtx)
 	}()
+	return true
 }
 
 // resume decides whether this process may trust what the pusher remembered:
@@ -200,7 +205,8 @@ func (p *pusher) resume() {
 }
 
 // sweep is the slow pass: it forgets accounts with no registered device,
-// evaluates every account, and writes the heartbeat. While some owner is
+// evaluates every account, sends the phone sign-ins whose next try is due
+// (pushsignin.go), and writes the heartbeat. While some owner is
 // still unrecorded after an absence the heartbeat is not written, so a
 // restart in that time distrusts the memory again instead of trusting an
 // owner's state from before the absence.
@@ -209,7 +215,11 @@ func (p *pusher) sweep(ctx context.Context) {
 		log.Printf("push: prune: %v", err)
 	}
 	p.pass(ctx)
-	if ctx.Err() != nil || p.amnesia {
+	if ctx.Err() != nil {
+		return
+	}
+	p.sendOwedSignIns()
+	if p.amnesia {
 		return
 	}
 	if err := p.db.SetPushState(pushStateServer, pushStateAlive, strconv.FormatInt(p.now().Unix(), 10)); err != nil {
@@ -343,24 +353,26 @@ func (p *pusher) saveState(owner, kind string, v any) bool {
 // and drops this one notification. No log line names a handle or carries
 // a ciphertext.
 func (p *pusher) deliver(ctx context.Context, username, kind, collapse string, m pushseal.Message) {
-	p.deliverExcept(ctx, username, "", kind, collapse, m)
+	p.deliverTo(ctx, username, nil, kind, collapse, m)
 }
 
-// deliverExcept is deliver to every such device but the one whose token id
-// is except ("" excepts none). It reports whether it finished: the devices
-// were read and the relay answered for each one sent to. Stopping (ctx
-// ending) or a failed read of the devices is unfinished.
-func (p *pusher) deliverExcept(ctx context.Context, username, except, kind, collapse string, m pushseal.Message) (finished bool) {
+// deliverTo is deliver to every such device but those whose token id skip
+// names. It answers the devices (their token ids) the relay answered about,
+// and whether it finished: the devices were read, ctx did not end, and the
+// relay answered about every device sent to. A device whose message cannot
+// be sealed counts as answered, since no later send could seal it either.
+func (p *pusher) deliverTo(ctx context.Context, username string, skip []string, kind, collapse string, m pushseal.Message) (answered []string, finished bool) {
 	targets, err := p.db.PushTargets(username)
 	if err != nil {
 		log.Printf("push: devices of %s: %v", username, err)
-		return false
+		return nil, false
 	}
+	finished = true
 	for _, t := range targets {
 		if ctx.Err() != nil {
-			return false // stopping: the rest of this notification is dropped quietly
+			return answered, false // stopping: the rest of this notification is dropped quietly
 		}
-		if t.Relay != p.relayURL || t.Mutes(kind) || (except != "" && t.TokenID == except) {
+		if t.Relay != p.relayURL || t.Mutes(kind) || slices.Contains(skip, t.TokenID) {
 			continue
 		}
 		msg := m
@@ -368,19 +380,42 @@ func (p *pusher) deliverExcept(ctx context.Context, username, except, kind, coll
 		ct, err := pushseal.Seal(t.PublicKey, msg)
 		if err != nil {
 			log.Printf("push: seal for a device of %s: %v", username, err)
+			answered = append(answered, t.TokenID)
 			continue
 		}
 		err = p.relay.Send(ctx, pushrelay.Message{Handle: t.Handle, Ciphertext: ct, CollapseID: collapse})
-		switch {
-		case ctx.Err() != nil:
-			return false
-		case errors.Is(err, pushrelay.ErrGone):
+		if ctx.Err() != nil {
+			return answered, false
+		}
+		if errors.Is(err, pushrelay.ErrGone) {
 			if err := p.db.DropPushHandle(t.Handle); err != nil {
 				log.Printf("push: drop a gone device of %s: %v", username, err)
 			}
-		case err != nil:
+		} else if err != nil {
 			log.Printf("push: %s to a device of %s: %v", kind, username, err)
 		}
+		if relayAnswered(err) {
+			answered = append(answered, t.TokenID)
+		} else {
+			finished = false
+		}
 	}
-	return ctx.Err() == nil
+	return answered, finished
+}
+
+// relayAnswered reports whether a send's outcome is the relay's answer
+// about the device: a success, or a refusal of this message for it (a 4xx,
+// Gone among them). A transport error, a redirect, a 5xx and a 429 say
+// nothing about the device; the relay or the way to it failed, and a later
+// send can succeed.
+func relayAnswered(err error) bool {
+	var re *pushrelay.Error
+	switch {
+	case err == nil, errors.Is(err, pushrelay.ErrGone):
+		return true
+	case errors.As(err, &re):
+		return re.Status >= 400 && re.Status < 500 && re.Status != http.StatusTooManyRequests
+	default:
+		return false
+	}
 }

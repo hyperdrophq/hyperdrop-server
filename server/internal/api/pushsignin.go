@@ -24,9 +24,11 @@ import (
 //
 // The owner's push_state row (kind signIn, signInMemory) records each
 // sign-in as owed before anything is sent, and as announced once the relay
-// answered for every device. A send that never finished (the pusher was
-// stopped before or during it) stays owed, and the next pusher sends it
-// when it starts (resumeSignIns), within signinannounce.Window.
+// answered about every device (relayAnswered). A device the relay did not
+// answer about (a transport error, a 5xx) leaves the sign-in owed, and the
+// sweep sends it again to those devices alone, after signInRetryAfter. A
+// send the pusher's stop interrupted is sent by the next pusher when it
+// starts (resumeSignIns). Every send stays within signinannounce.Window.
 
 // signInMemory is what the pusher remembers of an owner's phone sign-ins.
 type signInMemory struct {
@@ -34,17 +36,55 @@ type signInMemory struct {
 	// most metadb.SignInEventsKept.
 	Announced []string `json:"announced"`
 	// Owed are the sign-ins recorded whose send has not finished.
-	Owed []signinannounce.SignIn `json:"owed,omitempty"`
+	Owed []owedSignIn `json:"owed,omitempty"`
+}
+
+// owedSignIn is a sign-in recorded and not yet answered about every device.
+type owedSignIn struct {
+	signinannounce.SignIn
+	// Answered are the devices (their token ids) the relay answered about;
+	// a later send skips them.
+	Answered []string `json:"answered,omitempty"`
+	// Tries counts the sends that ended with a device unanswered, and Next
+	// is when the sweep sends again; a sign-in no send has ended for yet
+	// has neither.
+	Tries int       `json:"tries,omitempty"`
+	Next  time.Time `json:"next,omitzero"`
+}
+
+// The wait before an owed sign-in is sent again: signInRetryFirst after the
+// first send that left a device unanswered, doubling with each further one
+// up to signInRetryMost, so a relay that is down is not hammered.
+const (
+	signInRetryFirst = pushSweep
+	signInRetryMost  = time.Hour
+)
+
+// signInRetryAfter is the wait after the tries-th send that left a device
+// unanswered.
+func signInRetryAfter(tries int) time.Duration {
+	d := signInRetryFirst
+	for i := 1; i < tries && d < signInRetryMost; i++ {
+		d *= 2
+	}
+	return min(d, signInRetryMost)
 }
 
 // known is every token id the memory holds, announced or owed: a sign-in
 // among them is never recorded again.
 func (m signInMemory) known() []string {
 	out := slices.Clone(m.Announced)
-	for _, s := range m.Owed {
-		out = append(out, s.TokenID)
+	for _, o := range m.Owed {
+		out = append(out, o.TokenID)
 	}
 	return out
+}
+
+// stillDue is owed less what has left signinannounce.Window by now.
+func stillDue(owed []owedSignIn, now time.Time) []owedSignIn {
+	return slices.DeleteFunc(slices.Clone(owed), func(o owedSignIn) bool {
+		return len(signinannounce.Due([]signinannounce.SignIn{o.SignIn}, "", nil, now)) == 0
+	})
 }
 
 // announceDeviceSignedIn announces s, the sign-in that minted newTokenID
@@ -58,7 +98,7 @@ func (h *handler) announceDeviceSignedIn(u metadb.User, newTokenID string, s sig
 	}
 	s.TokenID, s.Username = newTokenID, u.Username
 	if h.push.oweSignIn(u.Username, s) {
-		h.push.sendSignIn(u.Username, s)
+		h.push.sendSignIn(u.Username, s.TokenID)
 	}
 }
 
@@ -88,44 +128,85 @@ func (p *pusher) oweSignIn(owner string, s signinannounce.SignIn) bool {
 	if !ok || len(signinannounce.Due([]signinannounce.SignIn{s}, "", m.known(), p.now())) == 0 {
 		return false
 	}
-	m.Owed = append(signinannounce.Due(m.Owed, "", nil, p.now()), s)
+	m.Owed = append(stillDue(m.Owed, p.now()), owedSignIn{SignIn: s})
 	return p.saveState(owner, pushStateSignIn, m)
 }
 
-// announcedSignIn moves tokenID from owed to announced.
-func (p *pusher) announcedSignIn(owner, tokenID string) {
+// settleSignIn records how one send of tokenID ended: the devices the relay
+// answered about join Answered; a finished send moves the sign-in to
+// announced; an unfinished one schedules the next try, unless the pusher's
+// stop interrupted it, which leaves it for the next pusher at once. A
+// sign-in past signinannounce.Window is dropped.
+func (p *pusher) settleSignIn(owner, tokenID string, answered []string, finished, interrupted bool) {
 	p.signInMu.Lock()
 	defer p.signInMu.Unlock()
 	m, ok := p.loadSignIns(owner)
 	if !ok {
 		return
 	}
-	m.Owed = slices.DeleteFunc(m.Owed, func(s signinannounce.SignIn) bool { return s.TokenID == tokenID })
-	m.Announced = append(m.Announced, tokenID)
-	if over := len(m.Announced) - metadb.SignInEventsKept; over > 0 {
-		m.Announced = m.Announced[over:]
+	now := p.now()
+	m.Owed = stillDue(m.Owed, now)
+	i := slices.IndexFunc(m.Owed, func(o owedSignIn) bool { return o.TokenID == tokenID })
+	switch {
+	case i < 0:
+	case finished:
+		m.Owed = slices.Delete(m.Owed, i, i+1)
+		m.Announced = append(m.Announced, tokenID)
+		if over := len(m.Announced) - metadb.SignInEventsKept; over > 0 {
+			m.Announced = m.Announced[over:]
+		}
+	default:
+		o := &m.Owed[i]
+		o.Answered = append(o.Answered, answered...)
+		if !interrupted {
+			o.Tries++
+			o.Next = now.Add(signInRetryAfter(o.Tries))
+		}
 	}
 	p.saveState(owner, pushStateSignIn, m)
 }
 
-// sendSignIn sends s to every registration of the owner but the computer's
-// own, and records it announced once the relay answered for each (a
-// failure answer included). A send the pusher's stop cut short stays owed.
-func (p *pusher) sendSignIn(owner string, s signinannounce.SignIn) {
-	m, collapse := signInMessage(s), signInCollapse(s.TokenID)
-	p.sendSoon(func(ctx context.Context) {
-		if p.deliverExcept(ctx, owner, s.TokenID, pushKindDeviceSignedIn, collapse, m) {
-			p.announcedSignIn(owner, s.TokenID)
+// sendSignIn sends the owner's owed sign-in tokenID, when its next try is
+// due, to every registration of the owner but the computer's own and those
+// the relay already answered about, and records how it ended
+// (settleSignIn). A sign-in already being sent is not sent again meanwhile.
+func (p *pusher) sendSignIn(owner, tokenID string) {
+	p.signInMu.Lock()
+	m, ok := p.loadSignIns(owner)
+	var o owedSignIn
+	if ok {
+		if i := slices.IndexFunc(m.Owed, func(o owedSignIn) bool { return o.TokenID == tokenID }); i >= 0 {
+			o = m.Owed[i]
 		}
-	})
+	}
+	if o.TokenID == "" || o.Next.After(p.now()) || p.signInSending[tokenID] {
+		p.signInMu.Unlock()
+		return
+	}
+	if p.signInSending == nil {
+		p.signInSending = map[string]bool{}
+	}
+	p.signInSending[tokenID] = true
+	p.signInMu.Unlock()
+	done := func() {
+		p.signInMu.Lock()
+		delete(p.signInSending, o.TokenID)
+		p.signInMu.Unlock()
+	}
+	msg, collapse := signInMessage(o.SignIn), signInCollapse(o.TokenID)
+	skip := append([]string{o.TokenID}, o.Answered...)
+	if !p.sendSoon(func(ctx context.Context) {
+		defer done()
+		answered, finished := p.deliverTo(ctx, owner, skip, pushKindDeviceSignedIn, collapse, msg)
+		p.settleSignIn(owner, o.TokenID, answered, finished, ctx.Err() != nil)
+	}) {
+		done()
+	}
 }
 
-// resumeSignIns sends every sign-in a previous process recorded as owed
-// and is still due, whatever the heartbeat says (resume): an owed sign-in
-// is an alarm interrupted, never a replay. It runs when the pusher starts,
-// before the server takes a request (NewServer), so nothing it sends is
-// also in flight.
-func (p *pusher) resumeSignIns() {
+// sendOwedSignIns sends every owner's owed sign-ins whose next try is due,
+// and drops those past signinannounce.Window.
+func (p *pusher) sendOwedSignIns() {
 	owners, err := p.db.PushUsers()
 	if err != nil {
 		log.Printf("push: owed sign-ins: %v", err)
@@ -134,15 +215,26 @@ func (p *pusher) resumeSignIns() {
 	for _, owner := range owners {
 		p.signInMu.Lock()
 		m, ok := p.loadSignIns(owner)
-		p.signInMu.Unlock()
-		if !ok {
-			continue
+		var due []owedSignIn
+		if ok {
+			due = stillDue(m.Owed, p.now())
+			if len(due) != len(m.Owed) {
+				m.Owed = due
+				p.saveState(owner, pushStateSignIn, m)
+			}
 		}
-		for _, s := range signinannounce.Due(m.Owed, "", m.Announced, p.now()) {
-			p.sendSignIn(owner, s)
+		p.signInMu.Unlock()
+		for _, o := range due {
+			p.sendSignIn(owner, o.TokenID)
 		}
 	}
 }
+
+// resumeSignIns sends every sign-in a previous process left owed whose
+// next try is due, whatever the heartbeat says (resume): an owed sign-in is
+// an alarm interrupted, never a replay. It runs when the pusher starts,
+// before the server takes a request (NewServer).
+func (p *pusher) resumeSignIns() { p.sendOwedSignIns() }
 
 // signInMessage is s worded by signinannounce, with the facts the phone
 // needs to word it again and to offer Sign Out on the computer's token.
