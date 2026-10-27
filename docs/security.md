@@ -35,7 +35,8 @@ certificate. A second origin is the only fix; no response header is.
   client that reaches the server by IP before DNS resolves. The one cookie it reads is the web
   client's session, `__Host-hd_web`, on the app host alone, from a same-origin fetch of the web
   client, and only on the JSON routes `cookieroutes.go` lists (a test walking the router fails on
-  an unlisted one); every other route refuses it, and no other cookie is read.
+  an unlisted one); every other route refuses it. `/api` reads `__Host-hd_known` on
+  `POST /api/web/session` alone, for a lane and nothing else.
 - The access cookie names no `Domain`: it is host-only on each origin, so no other host under the
   domain receives it, which matters when the domain is an apex whose `www`, blog or CNAMEd hosts
   belong to someone else. A correct password on the page origin sets that origin's copy and passes
@@ -169,7 +170,7 @@ at worst a stray file, never a row pointing at nothing:
 
 ## Passwords, tokens and secrets
 
-- **Account passwords** are bcrypt hashes (cost 10). A chosen password is 8 to 72 bytes. At sign-in
+- **Account passwords** are bcrypt hashes (cost 10). A chosen password is 8 to 72 bytes and is not one of the 10,000 most common ones. At sign-in
   an unknown username costs a bcrypt compare like a known one, and both answer the same
   `bad-credentials`, so usernames cannot be probed by timing or by answer.
 - **Device tokens** are 256 random bits (`hd_u_` and 64 hex), shown once and stored as their
@@ -230,16 +231,37 @@ the device-link address HMACs, and the server's public `serverID` is a one-way H
 | Limit | Key | Rule |
 |---|---|---|
 | Sign-in passwords, invites, device-link claims and polls | client address (IPv6 by /64) | 10 wrong in an hour → blocked 12 hours (`429 locked-out`) |
-| Second-factor codes at sign-in | address and account | same |
+| Sign-in and web sign-in passwords and codes, from any addresses | account lane (a kept browser's own lane for a web sign-in from a browser holding `__Host-hd_known`) | 10 failed sign-ins → one attempt per 30 seconds, `429 locked-out` with `Retry-After` of 30 at most; an hour without a failure resets it; never a block |
+| Second-factor codes at sign-in | address and account | same as the address row |
 | Step-up passwords and codes, enrolment confirms | address (shared with sign-in) and the calling token | same |
 | Step-up passwords and codes, enrolment confirms, all of an account's tokens together | account | 20 wrong in an hour → every step-up of the account waits 1 hour |
-| Share passwords (`/unlock`, `?pw=`) | client address, a separate counter | same |
+| Share passwords (`/unlock`, `?pw=`) | client address, a separate counter | same as the address row |
+| Share passwords, from any addresses | share lane | 10 failed → one guess per 30 seconds, an HTML `429` page; an hour without a failure resets it |
 | Password checks in progress | server-wide | 2 at once, 32 waiting, then `503`; share-password checks 2 at once, 1 per owner |
 | Share creation (non-admin) | account | 30 at once, refilling at 300 an hour (`429 rate-limited`) |
 | Anonymous inbox uploads | inbox, address, server | 16, 8 and 64 in flight |
 | Live shares | account | 3 at once |
 | Watch long-polls | account, server | 4 and 256 parked |
 | Zip streams | owner, server | 1 and 2 at once |
+
+**The known-browser cookie.** A web sign-in with "This is my computer" sets `__Host-hd_known`
+(`Path=/`, `HttpOnly`, `Secure`, `SameSite=Strict`, 180 days, no `Domain`), a random id signed with
+an HMAC under a key derived from the volume secret and bound to the account as it exists now. `/api`
+reads it on `POST /api/web/session` alone, for a lane and nothing else: a valid one gives that
+browser a sign-in lane of its own, so an owner's computer keeps its pace while strangers guess at
+the account. A forged, expired or other-account cookie reads as absent, and the cookie is not a
+credential. Lanes free when an administrator resets the account's password or the account changes
+it. Lanes are in memory and a restart clears them.
+
+**Common passwords.** A chosen password is compared, after Unicode normalization and case folding,
+against the 10,000 most common passwords of 8 to 72 bytes and refused when it is on the list
+(`400`, no `code`). The list (`server/internal/commonpw`) is taken from the SecLists project's
+`Passwords/Common-Credentials/10-million-password-list-top-100000.txt` (MIT licence, Daniel
+Miessler and contributors; its data is Mark Burnett's public-domain 2015 release), pinned by
+commit and SHA-256 and carried with its licence in `server/THIRD-PARTY-NOTICES.txt`. It is checked
+only where a person chooses a password, never for a generated one, a sign-in or a share password,
+so every existing password keeps working. The first administrator's password typed into an
+installer is not checked.
 
 A correct answer forgets only the guesses aimed at the same target. The counters are in memory: a
 restart clears them, and existing cookies and tokens are unaffected by a block. Behind a TCP proxy,
@@ -323,11 +345,11 @@ the same scheme and host. The manifest decides only which version to fetch and w
 administrators of; the signature decides whether it is installed.
 
 **The web client** a server serves at `/app` is a signed bundle too, and it is installed the same
-way: the server reads the web release manifest about once a day while the web client is switched
-on (the setting reads as on until an administrator turns it off), and installs a bundle only when
+way: the server reads the web release manifest about once a day where automatic updates are on, and on a
+server with them off once per server version and when an administrator asks (turning the web client
+on, turning automatic updates on, or Update Server answering "already current"), and installs a bundle only when
 its Ed25519 signature verifies against the keys in `core/webbundle` for that version, build,
-contract and archive. Automatic server updates do not gate it: a bundle is data the server serves,
-not a program it runs.
+contract and archive. A bundle is data the server serves, not a program it runs.
 
 ## The release keys
 
@@ -337,7 +359,7 @@ into the binary it runs:
 | Key | Signs | Trusted from | Installed without an administrator |
 |---|---|---|---|
 | Server release key | server binaries | `server/internal/updatesig` | only on a server whose automatic updates are on |
-| Web release key | web client bundles | `core/webbundle` | on every server whose web client is switched on |
+| Web release key | web client bundles | `core/webbundle` | where automatic updates are on, and on a server with them off once per server version and when an administrator asks |
 
 The private halves are kept on HyperDrop's release machine and its backup, never in this
 repository, a CI system or the website's host, which receives only the signatures. A rotation adds
@@ -351,8 +373,7 @@ newer than the one a server runs; a stolen web key could sign a web client that 
 origin for everyone who opens `/app`. To reach a server, the thief also needs a way to deliver it:
 control of the site a server reads its release manifests and files from (`HYPERDROP_SERVER_RELEASES`,
 `HYPERDROP_WEB_RELEASES`, by default gethyperdrop.com), which would put the forgery on every server
-that reads it within about a day (the server binary only where automatic updates are on, the web client wherever it is
-switched on), or an administrator persuaded to upload it. Because the server
+that reads it within about a day (the server binary only where automatic updates are on, the web client only where automatic updates are on, and on a server with them off once per server version), or an administrator persuaded to upload it. Because the server
 refuses a version older than its own, a server that installed a forged high version also refuses
 every genuine release after it. HyperDrop would announce a compromise through a GitHub security
 advisory and on gethyperdrop.com, and publish a release that no longer trusts the stolen key.

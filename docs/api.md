@@ -151,7 +151,7 @@ An authenticated route answers:
 - `409 client-outdated` / `server-outdated` as described above, before any of these.
 
 **Usernames** are 3 to 32 characters of `a-z 0-9 . _ -` (`400 bad-name` otherwise). **A chosen
-password** is 8 to 72 bytes (`400 password-too-short` / `password-too-long`); a password already
+password** is 8 to 72 bytes (`400 password-too-short` / `password-too-long`). One of the 10,000 most common passwords is refused with `400 {"error":"this password is too common, choose another"}` (no `code`). The check applies only where a person chooses a password (creating an account, an administrator setting one, `PATCH /api/me/password`, the Synology rescue page), never to a generated password, a sign-in, a share password or the first administrator's password at install. A password already
 set is never measured. Passwords are stored as bcrypt hashes (cost 10). A generated password is 16
 base58 characters.
 
@@ -159,7 +159,7 @@ base58 characters.
 
 | Call | Behaviour |
 |---|---|
-| `POST /api/auth/login` `{"username","password","label","totp"}` | No auth. → `200 {"token","user":<account>}`. `username` and `password` are required (`400` otherwise, no code). A wrong username and a wrong password answer the same `401 bad-credentials`, and an unknown username costs a bcrypt compare like a known one. A suspended or expired account → `403 account-disabled`, answered only after a correct password. An account with a confirmed second factor and no `totp` → `401 totp-required`; a wrong, replayed or unknown code → `401 totp-invalid`. `totp` takes an authenticator code or a recovery code. Lockouts and the busy answer: [§ Lockouts and rate limits](#lockouts-and-rate-limits). |
+| `POST /api/auth/login` `{"username","password","label","totp"}` | No auth. → `200 {"token","user":<account>}`. `username` and `password` are required (`400` otherwise, no code). A wrong username and a wrong password answer the same `401 bad-credentials`, and an unknown username costs a bcrypt compare like a known one. A suspended or expired account → `403 account-disabled`, answered only after a correct password. An account with a confirmed second factor and no `totp` → `401 totp-required`; a wrong, replayed or unknown code → `401 totp-invalid`. `totp` takes an authenticator code or a recovery code. Lockouts, an account's lane and the busy answer: [§ Lockouts and rate limits](#lockouts-and-rate-limits). |
 | `POST /api/auth/invite` `{"token","label"}` | No auth. Spends a one-time **invite** for a device token, answered exactly as login. An invite (`hd_i_` and 64 hex, stored as its SHA-256) is minted with every account an administrator creates and with every password an administrator sets, lives 7 days, and is cleared by any password change, by a sign-in with the password and by turning a second factor on; an account holds one at a time. Unknown, spent or expired → `404 invite-invalid` (one answer for all three); an account with a confirmed second factor → `403 invite-needs-code`, and the invite is not spent; a suspended account → `403 account-disabled`. `token` missing → `400` (no code). |
 | `DELETE /api/auth/token` | Signs the calling token out → `204` (also when it is already gone). Its push registration goes with it. So do, transitively, every computer it [signed in by phone](#signing-a-computer-in-with-a-phone) and every web session it approved, as at [`DELETE /api/me/tokens/{id}`](#your-account) for the caller itself; the phones it signed in through a device link stay signed in. |
 
@@ -211,7 +211,7 @@ own password changes through `PATCH /api/me/password`. A bearer caller is not re
 
 | Call | Behaviour |
 |---|---|
-| `POST /api/web/session` `{"username","password","totp","keep"}` | No auth; the request must meet the cookie's conditions above (`403 web-session-refused` otherwise). → `200 {"user":<account>,"session":{"keep","expiresAt","idleSeconds"}}` and the cookie, `Cache-Control: no-store`; never a token. Answers and lockouts are login's, plus a per-account counter only this route reads: [§ Lockouts and rate limits](#lockouts-and-rate-limits). The web client turned off → `403 web-off`; not served ([§ The web client](#the-web-client)) → `503 web-unavailable`. |
+| `POST /api/web/session` `{"username","password","totp","keep"}` | No auth; the request must meet the cookie's conditions above (`403 web-session-refused` otherwise). → `200 {"user":<account>,"session":{"keep","expiresAt","idleSeconds"}}` and the cookie, `Cache-Control: no-store`; never a token. Answers and lockouts are login's, including the account's lane, shared with login; a browser holding a valid `__Host-hd_known` cookie (set by a sign-in with `keep:true`, read by this route alone) is counted on a lane of its own instead: [§ Lockouts and rate limits](#lockouts-and-rate-limits). The web client turned off → `403 web-off`; not served ([§ The web client](#the-web-client)) → `503 web-unavailable`. |
 | `GET /api/web/session` | Web session only (`400 web-session-only` for a bearer). → `200 {"user","session":{"keep","expiresAt","idleUntil","elevatedUntil"}}`, `elevatedUntil` only while elevated. No bundle served → `503 web-unavailable`. |
 | `DELETE /api/web/session` | Web session only (`400 web-session-only` for a bearer); the request must meet the cookie's conditions above (`401` otherwise). Deletes the session the cookie names, if any, clears the cookie and clears every share access cookie (`hd_<share id>`) the request carries, with the attributes its unlock set (the page origin's copies). With a domain it answers `200` `{"accessClear":"https://files.<domain>/access/clear?t=<token>"}`, composed from the server's own origins, and sets the one-minute `hd_clear` cookie (`Domain=<domain>`, `Path=/access/clear`) holding the token's nonce; the web client loads exactly that address as a picture, which clears the files origin's copies. Without a domain, `204` and no `accessClear`. Either answer comes whatever the cookie names (a session signed out, expired or revoked, none at all) and whether or not the web client is served. Never judged against the version window. |
 | `POST /api/web/session/elevate` `{"currentPassword","totp"}` | Web session only. A [step-up](#step-up) (`totp` on an account with a second factor) → `200 {"elevatedUntil"}`, 10 minutes from now. No bundle served → `503 web-unavailable`. |
@@ -345,10 +345,26 @@ account, or the same share). The counters live in memory and a restart clears th
 |---|---|
 | A password at sign-in; an invite; a device-link secret or poll | the address |
 | A phone sign-in request or its poll | nothing is counted (both secrets are 32 random bytes), but a locked-out address is refused, an address holds at most 3 live requests and an IPv6 /48 at most 32 |
+| A password or a second-factor code at sign-in or at the web sign-in | the account's **lane**, read by `POST /api/auth/login` and `POST /api/web/session` alike; a web sign-in from a browser holding a valid `__Host-hd_known` cookie counts on that browser's lane instead |
 | A second-factor code at sign-in | the address and the account |
 | A step-up password or code; an enrolment's confirm code; a device-link approval's code | the address and the calling token |
-| A share's password (`POST /unlock/{id}`, `?pw=`) | the address, on a separate counter |
-| A password or code at the web sign-in | the address and the code's account key as at sign-in, plus the account from every address: 20 wrong within an hour make that account's web sign-in wait an hour (a name no account has waits alike); a wait on the account's keys, this one or the codes, says "for this account", one on the address "from your address"; the apps' sign-in never reads it |
+| A share's password (`POST /unlock/{id}`, `?pw=`) | the address, on a separate counter, and the share's lane |
+| A password or code at the web sign-in | the address and the code's account key as at sign-in, and the account's lane (or the kept browser's); a wait on the account's keys or lane says "for this account", one on the address "from your address" |
+
+**Lanes slow guessing from many addresses and never block.** A lane counts every failed sign-in on
+it, a wrong password or a wrong second-factor code after the right password. After ten, it admits
+one attempt per 30 seconds and answers every other attempt `429 locked-out` with `Retry-After` of
+30 at most, before any password is compared; an hour without a failure resets it. There is a lane
+per account name (case-folded, shared by the apps' sign-in and the web sign-in, and a name no account
+has is counted alike), a lane per kept browser, and a lane per share. A success on an account's or
+a share's lane keeps its count, because its failures are other people's guesses; a success on a
+kept browser's lane resets it. An administrator's password reset and the account's own password
+change free the account's lane. Lanes live in a map of their own bounded at 65,536 entries, where
+a new key replaces an entry with no attempt in flight and the fewest failures, so a flood of made-up
+names cannot evict a throttled account. A kept browser is one where a web sign-in chose "This is my
+computer": it holds the `__Host-hd_known` cookie (see
+[`security.md`](security.md#guessing-and-rate-limits)). Phone sign-in for the web and for computers
+reads no lane, so an owner can always sign in with a phone already signed in.
 
 Sign-in and step-up share the address counter, so ten wrong step-ups from one address also lock
 that address out of sign-in.
@@ -1432,7 +1448,11 @@ Every public read of a share passes the same gate:
 **Share-password guessing** is counted per client address (an IPv6 address by its /64) across both
 `POST /unlock/{id}` and `?pw=`, over every share: 10 wrong guesses within an hour block that address
 from password checks for 12 hours, every attempt meanwhile answered with a `429` page. A correct
-password forgets the address's guesses at that share only. The counter is in memory; existing
+password forgets the address's guesses at that share only. Each share also has a lane: after ten
+wrong guesses at it from any addresses, it admits one guess per 30 seconds, and the rest get the
+`429` page ("Password entry for this share is paused."; an address block reads "Password entry from
+your address is paused."), an HTML page with no `code` and no `Retry-After` header. An hour without a
+failure resets the lane, and a correct password keeps its count. The counter is in memory; existing
 access cookies keep working during a block.
 
 **The access cookie** is `hd_<id>`, valued `<expiry Unix seconds>.<hex HMAC-SHA256>` over
@@ -1559,7 +1579,7 @@ same store condition answers with the same status and code on every route that m
 | `linked-filter-too-big` | 413 | A linked share's filters would hold more than 20,000 paths. |
 | `live-share-ended` | 404 | Resuming a live share that ended or is not the caller's. |
 | `live-share-resume-mismatch` | 409 | Resuming a live share with a manifest that differs. |
-| `locked-out` | 429 | Too many wrong passwords or codes from this address or for this account; `Retry-After` says when to try again. |
+| `locked-out` | 429 | Too many wrong passwords or codes from this address, or a wait on an account's lane; `Retry-After` says when to try again. |
 | `manifest-too-big` | 413 | A creation manifest over 10,000 files (100,000 for a live share). |
 | `name-permanent` | 409 | `PUT /api/ddns`: another free name is connected; disconnect it first or send `replace`. |
 | `no-pictures` | 400 | `media:true` on a share with nothing a gallery shows. |
