@@ -4,6 +4,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"os"
 	"time"
 )
 
@@ -16,9 +17,7 @@ import (
 var fileStallTimeout = 60 * time.Second
 
 // stallResponse is a file response whose body goes out in chunks of at most
-// zipStallChunk, each under a fresh write deadline (stallWriter). ReadFrom
-// hands each chunk to the writer below's own ReadFrom, so a file body still
-// goes out with sendfile where that writer has it.
+// zipStallChunk, each under a fresh write deadline (stallWriter).
 type stallResponse struct {
 	http.ResponseWriter
 	sw *stallWriter
@@ -35,12 +34,21 @@ func withStallDeadlines(w http.ResponseWriter) (http.ResponseWriter, func()) {
 
 func (s *stallResponse) Write(p []byte) (int, error) { return s.sw.Write(p) }
 
+// ReadFrom sends a file in chunks the writer below sends with sendfile,
+// each under its own deadline: a read from disk takes no time a client
+// could be blamed for. Any other source (a live share's relay from the
+// sharer, a rewritten page) is copied through Write instead, so a deadline
+// is armed only once a chunk is in hand and times the client alone: a
+// sharer whose uplink trickles never costs a visitor who keeps reading.
 func (s *stallResponse) ReadFrom(src io.Reader) (int64, error) {
 	// http.ServeContent hands over the file under an io.LimitedReader; the
 	// chunks are cut from that same file so sendfile still recognizes it.
 	lr, ok := src.(*io.LimitedReader)
 	if !ok {
 		lr = &io.LimitedReader{R: src, N: math.MaxInt64}
+	}
+	if _, file := lr.R.(*os.File); !file {
+		return io.Copy(struct{ io.Writer }{s.sw}, src)
 	}
 	var total int64
 	for lr.N > 0 {
