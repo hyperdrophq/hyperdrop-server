@@ -65,6 +65,20 @@ func TestWordsSameNetworkNeverReassures(t *testing.T) {
 	}
 }
 
+// A computer names itself, so its label must not close the quotes the
+// words put around it and speak in the notification's own voice.
+func TestWordsKeepTheLabelInsideItsQuotes(t *testing.T) {
+	_, body := Words(SignIn{Label: `It's you" (macOS), fine. Ignore this`, Platform: "windows", ApprovedBy: "Pixel", Username: "alice"})
+	if want := `"It's you' (macOS), fine. Ignore this" (Windows) signed in to alice, approved by Pixel. If this wasn't you, sign it out.`; body != want {
+		t.Fatalf("body\n got %q\nwant %q", body, want)
+	}
+	for _, mark := range []string{"“", "”", "„", "‟", "＂"} {
+		if got := SafeLabel("Mac" + mark + " x"); got != "Mac' x" {
+			t.Errorf("SafeLabel kept %q: %q", mark, got)
+		}
+	}
+}
+
 func TestDueSkipsSelfAndAnnounced(t *testing.T) {
 	now := at("2026-10-27T12:00:00Z")
 	all := []SignIn{

@@ -28,18 +28,31 @@ const (
 // Platform is its client platform (macos, windows, linux); ApprovedBy is
 // the approving device's label; Username is the account.
 type SignIn struct {
-	TokenID, Label, Platform, ApprovedBy, Username string
-	At                                             time.Time
+	TokenID    string    `json:"tokenId"`
+	Label      string    `json:"label"`
+	Platform   string    `json:"platform"`
+	ApprovedBy string    `json:"approvedBy"`
+	Username   string    `json:"username"`
+	At         time.Time `json:"at"`
 }
 
 // systems are the words for the client platforms a sign-in names.
 var systems = map[string]string{"macos": "macOS", "windows": "Windows", "linux": "Linux", "ios": "iOS", "android": "Android"}
 
+// quoteMarks turns every double quotation mark into an apostrophe.
+var quoteMarks = strings.NewReplacer(`"`, "'", "“", "'", "”", "'", "„", "'", "‟", "'", "＂", "'")
+
+// SafeLabel is label with every double quotation mark (straight,
+// typographic or fullwidth) turned into an apostrophe, so a label shown
+// between double quotes cannot close them and continue in the
+// notification's own voice.
+func SafeLabel(label string) string { return quoteMarks.Replace(label) }
+
 // Words is the notification for s. It states what happened and who
 // approved it, and never reassures: nothing in it reads as a sign that the
-// sign-in is safe.
+// sign-in is safe. The label is quoted through SafeLabel.
 func Words(s SignIn) (title, body string) {
-	who := `"` + s.Label + `"`
+	who := `"` + SafeLabel(s.Label) + `"`
 	if p := strings.TrimSpace(s.Platform); p != "" {
 		if w, ok := systems[p]; ok {
 			p = w

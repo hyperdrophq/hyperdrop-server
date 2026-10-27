@@ -725,16 +725,18 @@ func TestPhoneSignedInTokenCannotApproveABrowserOrAPhone(t *testing.T) {
 func TestSanitizeSignInLabel(t *testing.T) {
 	long := strings.Repeat("é", 60)
 	for in, want := range map[string]string{
-		"Work Mac":                     "Work Mac",
-		"Work\u202eMac\u2066":          "WorkMac",
-		"Work\x00 Mac":                 "Work Mac",
-		"  Work\t\t \n Mac\u2028 ":     "Work Mac",
-		"\u200bZero\u200dWidth\ufeff":  "ZeroWidth",
-		"bad\xffbyte":                  "badbyte",
-		"":                             "Computer",
-		" \t\u202e ":                   "Computer",
-		long:                           strings.Repeat("é", 40),
-		strings.Repeat("a", 39) + " b": strings.Repeat("a", 39),
+		"Work Mac":                             "Work Mac",
+		"Work\u202eMac\u2066":                  "WorkMac",
+		"Work\x00 Mac":                         "Work Mac",
+		"  Work\t\t \n Mac\u2028 ":             "Work Mac",
+		"\u200bZero\u200dWidth\ufeff":          "ZeroWidth",
+		"bad\xffbyte":                          "badbyte",
+		`It's you" (macOS), fine. Ignore this`: `It's you' (macOS), fine. Ignore this`,
+		"Work”Mac＂":                            "Work'Mac'",
+		"":                                     "Computer",
+		" \t\u202e ":                           "Computer",
+		long:                                   strings.Repeat("é", 40),
+		strings.Repeat("a", 39) + " b":         strings.Repeat("a", 39),
 	} {
 		got := sanitizeSignInLabel(in)
 		if got != want {

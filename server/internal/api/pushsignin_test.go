@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"slices"
 	"testing"
 	"time"
@@ -121,6 +122,82 @@ func TestDeviceSignedInIsRecordedBeforeItIsSent(t *testing.T) {
 	}
 	if sent := r.announce(u2, s2); len(sent) != 0 {
 		t.Fatal("one sign-in pushed twice")
+	}
+}
+
+// A poll answered while the server drains finds the pusher stopped: the
+// sign-in is recorded as owed, not as announced, and the next pusher sends
+// it once.
+func TestASignInDuringShutdownIsSentByTheNextPusher(t *testing.T) {
+	r := newPushRig(t)
+	u, _, s := r.signedInComputer("Office PC")
+	r.hd.push.stop()
+	if sent := r.announce(u, s); len(sent) != 0 {
+		t.Fatalf("a stopped pusher sent %d", len(sent))
+	}
+	next := r.restart()
+	next.start()
+	next.settle()
+	next.stop()
+	sent := r.relay.take()
+	if len(sent) != 1 || r.open(sent[0]).TokenID != s.TokenID {
+		t.Fatalf("the next pusher sent %d, want the owed sign-in once", len(sent))
+	}
+	again := r.restart()
+	again.start()
+	again.settle()
+	again.stop()
+	if sent := r.relay.take(); len(sent) != 0 {
+		t.Fatalf("a sign-in the relay took was sent again by a later pusher: %d", len(sent))
+	}
+}
+
+// stalledRelay holds every send until its context ends, as a relay that
+// has not answered yet when the server drains.
+type stalledRelay struct{ entered chan struct{} }
+
+func (s stalledRelay) Send(ctx context.Context, _ pushrelay.Message) error {
+	s.entered <- struct{}{}
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// A send the drain cancels before the relay answered leaves the sign-in
+// owed, and the next pusher sends it.
+func TestASignInSendCancelledByShutdownIsSentByTheNextPusher(t *testing.T) {
+	r := newPushRig(t)
+	u, _, s := r.signedInComputer("Office PC")
+	stalled := stalledRelay{entered: make(chan struct{}, 1)}
+	r.hd.push.relay = stalled
+	r.hd.announceDeviceSignedIn(u, s.TokenID, s)
+	<-stalled.entered
+	r.hd.push.stop()
+	next := r.restart()
+	next.start()
+	next.settle()
+	next.stop()
+	if sent := r.relay.take(); len(sent) != 1 || r.open(sent[0]).TokenID != s.TokenID {
+		t.Fatalf("the next pusher sent %d, want the cancelled sign-in once", len(sent))
+	}
+}
+
+// A relay that answers with a failure has answered: the sign-in counts as
+// announced, as every kind loses one notification to a failed send rather
+// than repeating it.
+func TestASignInTheRelayRefusedIsNotSentAgain(t *testing.T) {
+	r := newPushRig(t)
+	r.relay.answer = func(pushrelay.Message) error { return &pushrelay.Error{Status: 502, Code: "apns-unavailable"} }
+	u, _, s := r.signedInComputer("Office PC")
+	if sent := r.announce(u, s); len(sent) != 1 {
+		t.Fatalf("sent %d", len(sent))
+	}
+	r.relay.answer = nil
+	next := r.restart()
+	next.start()
+	next.settle()
+	next.stop()
+	if sent := r.relay.take(); len(sent) != 0 {
+		t.Fatalf("a refused sign-in was sent again: %d", len(sent))
 	}
 }
 

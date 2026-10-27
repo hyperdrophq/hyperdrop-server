@@ -102,10 +102,12 @@ func (h *handler) setDesktopSwitch(on bool) error {
 
 // sanitizeSignInLabel is what a computer's label keeps: control and format
 // characters (bidi overrides and zero-width characters among them) and
-// invalid UTF-8 removed, every run of whitespace one space, no space at
-// either end, and at most signInLabelMax runes; signInLabelDefault when
-// nothing is left.
+// invalid UTF-8 removed, every double quotation mark an apostrophe
+// (signinannounce.SafeLabel: the label is shown between double quotes),
+// every run of whitespace one space, no space at either end, and at most
+// signInLabelMax runes; signInLabelDefault when nothing is left.
 func sanitizeSignInLabel(s string) string {
+	s = signinannounce.SafeLabel(s)
 	var b strings.Builder
 	space, n := false, 0
 	for i, r := range s {

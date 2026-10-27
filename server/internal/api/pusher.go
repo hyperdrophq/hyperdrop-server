@@ -122,9 +122,11 @@ func (p *pusher) waiting() bool {
 }
 
 // start runs the pusher until stop: a pass on every share commit, on the
-// tick while a delivery waits out its quiet window, and on the sweep.
+// tick while a delivery waits out its quiet window, and on the sweep. It
+// first sends the phone sign-ins a previous process left owed.
 func (p *pusher) start() {
 	p.resume()
+	p.resumeSignIns()
 	ctx, cancel := context.WithCancel(context.Background())
 	p.cancel, p.done = cancel, make(chan struct{})
 	wake, unsubscribe := p.db.Subscribe()
@@ -345,16 +347,18 @@ func (p *pusher) deliver(ctx context.Context, username, kind, collapse string, m
 }
 
 // deliverExcept is deliver to every such device but the one whose token id
-// is except ("" excepts none).
-func (p *pusher) deliverExcept(ctx context.Context, username, except, kind, collapse string, m pushseal.Message) {
+// is except ("" excepts none). It reports whether it finished: the devices
+// were read and the relay answered for each one sent to. Stopping (ctx
+// ending) or a failed read of the devices is unfinished.
+func (p *pusher) deliverExcept(ctx context.Context, username, except, kind, collapse string, m pushseal.Message) (finished bool) {
 	targets, err := p.db.PushTargets(username)
 	if err != nil {
 		log.Printf("push: devices of %s: %v", username, err)
-		return
+		return false
 	}
 	for _, t := range targets {
 		if ctx.Err() != nil {
-			return // stopping: the rest of this notification is dropped quietly
+			return false // stopping: the rest of this notification is dropped quietly
 		}
 		if t.Relay != p.relayURL || t.Mutes(kind) || (except != "" && t.TokenID == except) {
 			continue
@@ -369,7 +373,7 @@ func (p *pusher) deliverExcept(ctx context.Context, username, except, kind, coll
 		err = p.relay.Send(ctx, pushrelay.Message{Handle: t.Handle, Ciphertext: ct, CollapseID: collapse})
 		switch {
 		case ctx.Err() != nil:
-			return
+			return false
 		case errors.Is(err, pushrelay.ErrGone):
 			if err := p.db.DropPushHandle(t.Handle); err != nil {
 				log.Printf("push: drop a gone device of %s: %v", username, err)
@@ -378,4 +382,5 @@ func (p *pusher) deliverExcept(ctx context.Context, username, except, kind, coll
 			log.Printf("push: %s to a device of %s: %v", kind, username, err)
 		}
 	}
+	return ctx.Err() == nil
 }
