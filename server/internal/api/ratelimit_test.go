@@ -403,3 +403,369 @@ func TestAWrongSignInAtAMalformedNameKeepsNoneOfIt(t *testing.T) {
 		t.Fatalf("kept targets %.40q, want %q", got, want)
 	}
 }
+
+// laneOf is a copy of the lane entry under key, and whether it exists.
+func laneOf(l *pwLimiter, key string) (laneState, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	e := l.lanes[key]
+	if e == nil {
+		return laneState{}, false
+	}
+	return *e, true
+}
+
+func TestALaneAdmitsTenFreeThenOnePerThirtySeconds(t *testing.T) {
+	l := newPWLimiter()
+	t0 := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
+	const lane = "signin:alice"
+	for range laneFree {
+		guess(t, l, t0, "alice", lane)
+	}
+	guess(t, l, t0, "alice", lane)
+	if _, until, ok := l.admit(t0, lane); ok || !until.Equal(t0.Add(laneSpacing)) {
+		t.Fatalf("12th at t0: admitted %v until %v, want refused until %v", ok, until, t0.Add(laneSpacing))
+	}
+	if _, until, ok := l.admit(t0.Add(laneSpacing-time.Second), lane); ok || !until.Equal(t0.Add(laneSpacing)) {
+		t.Fatalf("12th just before the spacing: admitted %v until %v", ok, until)
+	}
+	guess(t, l, t0.Add(laneSpacing), "alice", lane)
+}
+
+func TestALaneResetsAfterAQuietHour(t *testing.T) {
+	l := newPWLimiter()
+	t0 := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
+	const lane = "signin:alice"
+	for range laneFree + 1 {
+		guess(t, l, t0, "alice", lane)
+	}
+	if !blocked(l, t0, lane) {
+		t.Fatal("the lane is not throttled")
+	}
+	quiet := t0.Add(laneQuiet)
+	for i := range laneFree {
+		if _, _, ok := l.admit(quiet, lane); !ok {
+			t.Fatalf("admit %d after a quiet hour refused", i+1)
+		}
+	}
+}
+
+func TestALaneNeverReportsABlock(t *testing.T) {
+	l := newPWLimiter()
+	t0 := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
+	const lane = "signin:alice"
+	for i := range 3 * laneFree {
+		now := t0.Add(time.Duration(i) * laneSpacing)
+		att, _, ok := l.admit(now, lane)
+		if !ok {
+			t.Fatalf("guess %d refused", i+1)
+		}
+		if until, isBlocked := att.failed("alice"); isBlocked || !until.IsZero() {
+			t.Fatalf("guess %d: failed reported a block until %v", i+1, until)
+		}
+	}
+	if l.blocked(lane, t0) {
+		t.Fatal("blocked reports a lane")
+	}
+}
+
+// The owner's success leaves a stranger lane's and a share lane's count as
+// it is, so it hands the strangers no fresh free guesses; a kept browser's
+// own lane starts over.
+func TestAStrangerLaneKeepsItsCountOnSuccessAndAKnownLaneResets(t *testing.T) {
+	t0 := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
+	for _, lane := range []string{"signin:alice", shareLaneKey("abc123")} {
+		l := newPWLimiter()
+		for range laneFree {
+			guess(t, l, t0, "alice", lane)
+		}
+		att, _, ok := l.admit(t0, lane)
+		if !ok {
+			t.Fatalf("%s: the owner's attempt refused", lane)
+		}
+		att.succeeded("alice")
+		if e, _ := laneOf(l, lane); e.fails != laneFree {
+			t.Fatalf("%s: %d failures after a success, want %d", lane, e.fails, laneFree)
+		}
+		if !blocked(l, t0.Add(time.Second), lane) {
+			t.Fatalf("%s: a success handed out fresh guesses", lane)
+		}
+	}
+
+	l := newPWLimiter()
+	lane := knownLaneKey("k")
+	for range laneFree {
+		guess(t, l, t0, "alice", lane)
+	}
+	att, _, ok := l.admit(t0, lane)
+	if !ok {
+		t.Fatal("known lane: the owner's attempt refused")
+	}
+	att.succeeded("alice")
+	if _, ok := laneOf(l, lane); ok {
+		t.Fatal("known lane: kept after a success")
+	}
+	for i := range laneFree {
+		if _, _, ok := l.admit(t0.Add(time.Second), lane); !ok {
+			t.Fatalf("known lane: admit %d after a success refused", i+1)
+		}
+	}
+}
+
+func TestTheFreeGuessesCountThoseInFlight(t *testing.T) {
+	l := newPWLimiter()
+	t0 := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
+	const lane = "signin:alice"
+	for i := range laneFree {
+		if _, _, ok := l.admit(t0, lane); !ok {
+			t.Fatalf("admit %d refused", i+1)
+		}
+	}
+	if _, until, ok := l.admit(t0, lane); ok || !until.Equal(t0.Add(pwBusyRetry)) {
+		t.Fatalf("11th with ten in flight: admitted %v until %v, want refused until %v", ok, until, t0.Add(pwBusyRetry))
+	}
+	if e, _ := laneOf(l, lane); !e.nextAt.IsZero() {
+		t.Fatalf("a refusal set nextAt %v", e.nextAt)
+	}
+}
+
+func TestARefusalByAnotherKeyLeavesTheLaneUntouched(t *testing.T) {
+	l := newPWLimiter()
+	t0 := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
+	const lane, ip = "signin:alice", "203.0.113.9"
+	for range pwFailLimit {
+		guess(t, l, t0, "alice", ip)
+	}
+	for range laneFree {
+		guess(t, l, t0, "alice", lane)
+	}
+	before, _ := laneOf(l, lane)
+	if _, _, ok := l.admit(t0.Add(time.Minute), lane, ip); ok {
+		t.Fatal("a blocked address admitted the attempt")
+	}
+	after, _ := laneOf(l, lane)
+	if after != before || !after.nextAt.IsZero() {
+		t.Fatalf("the refusal changed the lane from %+v to %+v", before, after)
+	}
+
+	// A lane past its quiet hour, held by an attempt in flight so the sweep
+	// keeps it, is not freed by an admission another key refuses.
+	held, _, ok := l.admit(t0, lane)
+	if !ok {
+		t.Fatal("the held attempt refused")
+	}
+	before, _ = laneOf(l, lane)
+	quiet := t0.Add(laneQuiet + time.Minute)
+	if _, _, ok := l.admit(quiet, lane, ip); ok {
+		t.Fatal("a blocked address admitted the attempt after a quiet hour")
+	}
+	if after, _ := laneOf(l, lane); after != before {
+		t.Fatalf("after a quiet hour the refusal changed the lane from %+v to %+v", before, after)
+	}
+	held.abandon()
+}
+
+// One account guessed at from a thousand addresses, one guess a second for
+// an hour, gets its ten free guesses and then one every laneSpacing, and no
+// address is ever blocked; the owner's kept browser, on a lane of its own,
+// is admitted every time.
+func TestDistributedGuessesStayUnderTheLaneRate(t *testing.T) {
+	l := newPWLimiter()
+	t0 := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
+	const lane, owner = "signin:alice", "192.0.2.77"
+	addrs := make([]string, 1000)
+	for i := range addrs {
+		addrs[i] = fmt.Sprintf("2001:db8:%x:%x::/64", i>>8, i&0xff)
+	}
+	admitted := 0
+	for s := range 3600 {
+		now := t0.Add(time.Duration(s) * time.Second)
+		if s%60 == 0 {
+			att, until, ok := l.admit(now, owner, knownLaneKey("k"))
+			if !ok {
+				t.Fatalf("s=%d: the kept browser refused until %v", s, until)
+			}
+			att.succeeded("alice")
+		}
+		att, until, ok := l.admit(now, addrs[s%len(addrs)], lane)
+		if !ok {
+			if wait := until.Sub(now); wait <= 0 || wait > laneSpacing {
+				t.Fatalf("s=%d: refused for %v, want (0, %v]", s, wait, laneSpacing)
+			}
+			continue
+		}
+		admitted++
+		if until, isBlocked := att.failed("alice"); isBlocked {
+			t.Fatalf("s=%d: a guess blocked a key until %v", s, until)
+		}
+	}
+	if admitted > 130 {
+		t.Fatalf("admitted %d guesses in an hour, want at most 130", admitted)
+	}
+	if admitted < 120 {
+		t.Fatalf("admitted %d guesses in an hour, want the lane's 130 less rounding", admitted)
+	}
+	end := t0.Add(3600 * time.Second)
+	for _, a := range addrs {
+		if l.blocked(a, end) {
+			t.Fatalf("address %s blocked", a)
+		}
+	}
+}
+
+// A flood of throwaway names fills the lanes and evicts throwaway names,
+// never the throttled account's lane, and the map stays bounded.
+func TestAFloodOfNamesDoesNotEvictAThrottledLane(t *testing.T) {
+	l := newPWLimiter()
+	t0 := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
+	const lane = "signin:alice"
+	for range laneFree + 1 {
+		guess(t, l, t0, "alice", lane)
+	}
+	for i := 0; len(l.lanes) < laneMaxKeys; i++ {
+		guess(t, l, t0, "x", fmt.Sprintf("signin:fill%d", i))
+	}
+	for i := range 5000 {
+		guess(t, l, t0, "x", fmt.Sprintf("signin:flood%d", i))
+	}
+	if _, ok := laneOf(l, lane); !ok {
+		t.Fatal("the flood evicted the throttled lane")
+	}
+	if _, until, ok := l.admit(t0.Add(time.Second), lane); ok || !until.Equal(t0.Add(laneSpacing)) {
+		t.Fatalf("the throttled lane admitted %v until %v, want refused until %v", ok, until, t0.Add(laneSpacing))
+	}
+	if n := len(l.lanes); n > laneMaxKeys {
+		t.Fatalf("the lanes hold %d keys, bound %d", n, laneMaxKeys)
+	}
+}
+
+func TestEvictLaneTakesNoEntryInFlight(t *testing.T) {
+	l := newPWLimiter()
+	t0 := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
+	for i := range pwEvictProbe {
+		if _, _, ok := l.admit(t0, fmt.Sprintf("signin:n%d", i)); !ok {
+			t.Fatal("admit refused")
+		}
+	}
+	l.mu.Lock()
+	ok := l.evictLane(t0)
+	n := len(l.lanes)
+	l.mu.Unlock()
+	if ok || n != pwEvictProbe {
+		t.Fatalf("evicted %v, %d left; want nothing evicted", ok, n)
+	}
+}
+
+// With every sampled lane throttled, the one evicted is the one whose quiet
+// hour ends soonest.
+func TestEvictLaneTakesTheQuietHourEndingSoonest(t *testing.T) {
+	l := newPWLimiter()
+	t0 := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
+	for i := range pwEvictProbe {
+		for range laneFree {
+			guess(t, l, t0.Add(time.Duration(i)*time.Minute), "x", fmt.Sprintf("signin:n%d", i))
+		}
+	}
+	l.mu.Lock()
+	ok := l.evictLane(t0.Add(10 * time.Minute))
+	_, kept := l.lanes["signin:n0"]
+	n := len(l.lanes)
+	l.mu.Unlock()
+	if !ok || kept || n != pwEvictProbe-1 {
+		t.Fatalf("evicted %v, n0 kept %v, %d left; want n0 evicted", ok, kept, n)
+	}
+}
+
+// With every lane in flight a new lane is admitted untracked.
+func TestAFullSetOfLanesInFlightAdmitsUntracked(t *testing.T) {
+	l := newPWLimiter()
+	t0 := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
+	for i := range laneMaxKeys {
+		if _, _, ok := l.admit(t0, fmt.Sprintf("share:s%d", i)); !ok {
+			t.Fatal("fill refused")
+		}
+	}
+	for range laneFree + 2 {
+		guess(t, l, t0, "x", "signin:alice")
+	}
+	if _, ok := laneOf(l, "signin:alice"); ok {
+		t.Fatal("a lane was tracked past the bound")
+	}
+	if n := len(l.lanes); n > laneMaxKeys {
+		t.Fatalf("the lanes hold %d keys, bound %d", n, laneMaxKeys)
+	}
+}
+
+func TestForgetLaneFreesTheLane(t *testing.T) {
+	l := newPWLimiter()
+	t0 := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
+	const lane = "signin:alice"
+	for range laneFree + 1 {
+		guess(t, l, t0, "alice", lane)
+	}
+	l.forgetLane(lane)
+	if _, ok := laneOf(l, lane); ok {
+		t.Fatal("a forgotten lane with nothing in flight was kept")
+	}
+	held, _, ok := l.admit(t0, lane)
+	if !ok {
+		t.Fatal("a forgotten lane refused")
+	}
+	for range laneFree - 1 {
+		guess(t, l, t0, "alice", lane)
+	}
+	if _, until, ok := l.admit(t0, lane); ok || !until.Equal(t0.Add(pwBusyRetry)) {
+		t.Fatalf("the lane's last free guess, held, admitted %v until %v", ok, until)
+	}
+	l.forgetLane(lane)
+	e, ok := laneOf(l, lane)
+	if !ok || e.inFlight != 1 || e.fails != 0 || !e.nextAt.IsZero() {
+		t.Fatalf("forgotten lane with one in flight = %+v (kept %v)", e, ok)
+	}
+	for i := range laneFree - 1 {
+		if _, _, ok := l.admit(t0, lane); !ok {
+			t.Fatalf("admit %d after forgetLane refused", i+1)
+		}
+	}
+	held.failed("alice")
+	if e, _ := laneOf(l, lane); e.fails != 1 {
+		t.Fatalf("the held attempt's failure counted %d", e.fails)
+	}
+}
+
+func TestStaleLanesArePruned(t *testing.T) {
+	l := newPWLimiter()
+	t0 := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
+	for range laneFree + 1 {
+		guess(t, l, t0, "alice", "signin:alice")
+	}
+	guess(t, l, t0, "x", shareLaneKey("abc123"))
+	att, _, _ := l.admit(t0.Add(laneQuiet+pwPruneEvery), "203.0.113.9")
+	att.abandon()
+	if n := len(l.lanes); n != 0 {
+		t.Fatalf("%d lanes left after a quiet hour", n)
+	}
+}
+
+func TestLaneKeys(t *testing.T) {
+	for key, want := range map[string]bool{
+		"signin:alice":         true,
+		knownLaneKey("abc"):    true,
+		shareLaneKey("abc123"): true,
+		"203.0.113.9":          false,
+		"totp:alice":           false,
+		"account:alice":        false,
+		"web:alice":            false,
+		"stepup:alice":         false,
+	} {
+		if got := isLaneKey(key); got != want {
+			t.Errorf("isLaneKey(%q) = %v, want %v", key, got, want)
+		}
+		if isLaneKey(key) && isAccountKey(key) {
+			t.Errorf("%q is a lane and an account key", key)
+		}
+	}
+	if knownLaneKey("abc") != "known:abc" || shareLaneKey("abc123") != "share:abc123" {
+		t.Fatalf("lane keys %q %q", knownLaneKey("abc"), shareLaneKey("abc123"))
+	}
+}

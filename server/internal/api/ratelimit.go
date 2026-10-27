@@ -87,6 +87,99 @@ const (
 // compare's time.
 const pwBusyRetry = 5 * time.Second
 
+// A lane slows the guesses at one account or share from every address
+// together, and never blocks: it admits laneFree wrong guesses, then one
+// every laneSpacing, until laneQuiet passes with no failure, which frees it
+// again. Whoever spreads guesses over many addresses therefore gets at most
+// laneFree plus one per laneSpacing, and the owner caught behind the same
+// lane waits laneSpacing at most. The lanes live in a map of their own,
+// bounded by laneMaxKeys (evictLane), apart from the address and account
+// keys:
+//   - signin:<name>, the stranger lane of an account name;
+//   - known:<id>, the lane of one kept browser (knownLaneKey);
+//   - share:<id>, the lane of a share's password (shareLaneKey).
+const (
+	laneFree    = 10
+	laneSpacing = 30 * time.Second
+	laneQuiet   = pwFailWindow
+	laneMaxKeys = 1 << 16
+)
+
+const (
+	signInLanePrefix = "signin:"
+	knownLanePrefix  = "known:"
+	shareLanePrefix  = "share:"
+)
+
+// isLaneKey reports whether key names a lane rather than an address or an
+// account.
+func isLaneKey(key string) bool {
+	return strings.HasPrefix(key, signInLanePrefix) || strings.HasPrefix(key, knownLanePrefix) ||
+		strings.HasPrefix(key, shareLanePrefix)
+}
+
+// knownLaneKey is the lane of the kept browser whose known-browser cookie
+// carries id.
+func knownLaneKey(id string) string { return knownLanePrefix + id }
+
+// shareLaneKey is the lane of the password of the share id.
+func shareLaneKey(id string) string { return shareLanePrefix + id }
+
+// laneState is one lane: the failures since it was last free, the attempts
+// admitted and not yet settled, the latest failure, and the earliest a
+// guess past the free ones is admitted again.
+type laneState struct {
+	fails, inFlight  int
+	lastFail, nextAt time.Time
+}
+
+// quiet reports whether the lane's failures are all older than laneQuiet,
+// which frees it at now.
+func (e *laneState) quiet(now time.Time) bool {
+	return e.fails > 0 && now.Sub(e.lastFail) >= laneQuiet
+}
+
+// failsAt is the lane's failures that still count at now.
+func (e *laneState) failsAt(now time.Time) int {
+	if e.quiet(now) {
+		return 0
+	}
+	return e.fails
+}
+
+// refusal reports whether the lane refuses a guess at now, and until when,
+// changing nothing.
+func (e *laneState) refusal(now time.Time) (time.Time, bool) {
+	if e.failsAt(now)+e.inFlight < laneFree {
+		return time.Time{}, false
+	}
+	if !e.quiet(now) && now.Before(e.nextAt) {
+		return e.nextAt, true
+	}
+	if e.inFlight > 0 {
+		return now.Add(pwBusyRetry), true
+	}
+	return time.Time{}, false
+}
+
+// reserve holds one guess of a lane that does not refuse it at now: a lane
+// past its quiet hour starts free, and a guess past the free ones holds the
+// next for laneSpacing.
+func (e *laneState) reserve(now time.Time) {
+	if e.quiet(now) {
+		e.fails, e.nextAt = 0, time.Time{}
+	}
+	if e.fails+e.inFlight >= laneFree {
+		e.nextAt = now.Add(laneSpacing)
+	}
+	e.inFlight++
+}
+
+// stale reports whether the lane carries no information at now.
+func (e *laneState) stale(now time.Time) bool {
+	return e.inFlight == 0 && !now.Before(e.nextAt) && e.failsAt(now) == 0
+}
+
 // pwTargetMax bounds the target a failure records: the longest account
 // name and share id fit with room to spare.
 const pwTargetMax = 64
@@ -110,11 +203,16 @@ type pwLimiter struct {
 	mu        sync.Mutex
 	byKey     map[string]*pwAttempts // address keys, bounded by pwMaxKeys
 	accounts  map[string]*pwAttempts // account and token keys, swept once stale
+	lanes     map[string]*laneState  // lane keys, bounded by laneMaxKeys
 	lastPrune time.Time
 }
 
 func newPWLimiter() *pwLimiter {
-	return &pwLimiter{byKey: make(map[string]*pwAttempts), accounts: make(map[string]*pwAttempts)}
+	return &pwLimiter{
+		byKey:    make(map[string]*pwAttempts),
+		accounts: make(map[string]*pwAttempts),
+		lanes:    make(map[string]*laneState),
+	}
 }
 
 // isAccountKey reports whether key names an account or one of its tokens
@@ -152,8 +250,8 @@ func (a *pwAttempts) stale(now time.Time) bool {
 // pwAttempt is one admitted guess. Exactly one of failed, succeeded or
 // abandon settles it; until then it holds one of each tracked key's
 // guesses, so a burst sent at once can never have more guesses checked than
-// the key has left. keys holds the tracked keys only: an address admitted
-// untracked counts nothing.
+// the key has left. keys holds the tracked keys only: an address or a lane
+// admitted untracked counts nothing.
 type pwAttempt struct {
 	l    *pwLimiter
 	keys []string
@@ -162,8 +260,11 @@ type pwAttempt struct {
 }
 
 // admit reserves one guess under every key, or none: a key that is blocked,
-// or whose remaining guesses are all held by attempts in flight, refuses the
-// attempt and reports when to retry. Capacity never refuses (pwMaxKeys).
+// or whose remaining guesses are all held by attempts in flight, or a lane
+// spacing its guesses (laneState.refusal), refuses the attempt and reports
+// when to retry. The check pass changes no lane, so a lane is left as it
+// was when another key refuses. Capacity never refuses (pwMaxKeys,
+// laneMaxKeys).
 func (l *pwLimiter) admit(now time.Time, keys ...string) (*pwAttempt, time.Time, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -175,9 +276,22 @@ func (l *pwLimiter) admit(now time.Time, keys ...string) (*pwAttempt, time.Time,
 				}
 			}
 		}
+		for k, e := range l.lanes {
+			if e.stale(now) {
+				delete(l.lanes, k)
+			}
+		}
 		l.lastPrune = now
 	}
 	for _, k := range keys {
+		if isLaneKey(k) {
+			if e := l.lanes[k]; e != nil {
+				if until, refused := e.refusal(now); refused {
+					return nil, until, false
+				}
+			}
+			continue
+		}
 		a, ok := l.entries(k)[k]
 		if !ok {
 			continue
@@ -194,6 +308,19 @@ func (l *pwLimiter) admit(now time.Time, keys ...string) (*pwAttempt, time.Time,
 	}
 	tracked := make([]string, 0, len(keys))
 	for _, k := range keys {
+		if isLaneKey(k) {
+			e := l.lanes[k]
+			if e == nil {
+				if len(l.lanes) >= laneMaxKeys && !l.evictLane(now) {
+					continue
+				}
+				e = &laneState{}
+				l.lanes[k] = e
+			}
+			e.reserve(now)
+			tracked = append(tracked, k)
+			continue
+		}
 		m := l.entries(k)
 		a := m[k]
 		if a == nil {
@@ -245,8 +372,65 @@ func (l *pwLimiter) evictOne(now time.Time) bool {
 	return true
 }
 
-// blocked reports whether key is blocked at now.
+// evictLane drops one sampled lane, never one with an attempt in flight:
+// the one with the fewest failures among those still free, or, when every
+// candidate is spacing its guesses, the one whose quiet hour ends soonest.
+// A flood of new names therefore takes the place of other new names, never
+// of a lane it is being throttled on. It reports false when every sampled
+// lane has an attempt in flight. Runs under l.mu.
+func (l *pwLimiter) evictLane(now time.Time) bool {
+	open, least := "", laneFree
+	throttled, soonest := "", time.Time{}
+	seen := 0
+	for k, e := range l.lanes {
+		if seen++; seen > pwEvictProbe {
+			break
+		}
+		if e.inFlight > 0 {
+			continue
+		}
+		if n := e.failsAt(now); n < laneFree {
+			if n < least {
+				open, least = k, n
+			}
+			continue
+		}
+		if ends := e.lastFail.Add(laneQuiet); throttled == "" || ends.Before(soonest) {
+			throttled, soonest = k, ends
+		}
+	}
+	victim := open
+	if victim == "" {
+		victim = throttled
+	}
+	if victim == "" {
+		return false
+	}
+	delete(l.lanes, victim)
+	return true
+}
+
+// forgetLane frees the lane key: its failures and its spacing are
+// forgotten, and an entry with no attempt in flight is dropped.
+func (l *pwLimiter) forgetLane(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	e := l.lanes[key]
+	if e == nil {
+		return
+	}
+	if e.inFlight == 0 {
+		delete(l.lanes, key)
+		return
+	}
+	e.fails, e.nextAt = 0, time.Time{}
+}
+
+// blocked reports whether key is blocked at now. A lane is never blocked.
 func (l *pwLimiter) blocked(key string, now time.Time) bool {
+	if isLaneKey(key) {
+		return false
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	a := l.entries(key)[key]
@@ -256,6 +440,19 @@ func (l *pwLimiter) blocked(key string, now time.Time) bool {
 // release returns one in-flight guess of key, dropping an entry left with
 // nothing to say. Runs under l.mu.
 func (l *pwLimiter) release(key string) {
+	if isLaneKey(key) {
+		e := l.lanes[key]
+		if e == nil {
+			return
+		}
+		if e.inFlight > 0 {
+			e.inFlight--
+		}
+		if e.inFlight == 0 && e.fails == 0 && e.nextAt.IsZero() {
+			delete(l.lanes, key)
+		}
+		return
+	}
 	m := l.entries(key)
 	a := m[key]
 	if a == nil {
@@ -282,7 +479,8 @@ func (a *pwAttempt) extend(key string) (time.Time, bool) {
 }
 
 // failed settles the attempt as a wrong guess at target, counted under every
-// key, and reports whether any key is now locked out and until when.
+// key, and reports whether any key is now locked out and until when. A lane
+// counts the failure and is never locked out, so it is never reported.
 func (a *pwAttempt) failed(target string) (time.Time, bool) {
 	l := a.l
 	l.mu.Lock()
@@ -294,6 +492,18 @@ func (a *pwAttempt) failed(target string) (time.Time, bool) {
 	target = strings.Clone(target[:min(len(target), pwTargetMax)])
 	var until time.Time
 	for _, k := range a.keys {
+		if isLaneKey(k) {
+			if e := l.lanes[k]; e != nil {
+				if e.inFlight > 0 {
+					e.inFlight--
+				}
+				e.fails++
+				if a.now.After(e.lastFail) {
+					e.lastFail = a.now
+				}
+			}
+			continue
+		}
 		e := l.entries(k)[k]
 		if e == nil {
 			continue
@@ -320,7 +530,10 @@ func (a *pwAttempt) failed(target string) (time.Time, bool) {
 // guesses aimed at that target under every key, and nothing else: whoever
 // signs in to their own account, or opens a share whose password they hold,
 // learns nothing about another account or share, so the guesses made at
-// those still count. A block stands until it is served.
+// those still count. A block stands until it is served. A kept browser's
+// lane (known:) is freed; a stranger lane (signin:) and a share's lane
+// (share:) keep their failures and spacing, since those are strangers'
+// guesses, and the owner's success must not hand them fresh free ones.
 func (a *pwAttempt) succeeded(target string) {
 	l := a.l
 	l.mu.Lock()
@@ -330,7 +543,11 @@ func (a *pwAttempt) succeeded(target string) {
 	}
 	a.done = true
 	for _, k := range a.keys {
-		if e := l.entries(k)[k]; e != nil {
+		if isLaneKey(k) {
+			if e := l.lanes[k]; e != nil && strings.HasPrefix(k, knownLanePrefix) {
+				e.fails, e.nextAt = 0, time.Time{}
+			}
+		} else if e := l.entries(k)[k]; e != nil {
 			kept := e.failures[:0]
 			for _, f := range e.failures {
 				if f.target != target {
