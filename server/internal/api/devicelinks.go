@@ -151,14 +151,18 @@ type deviceLinkOut struct {
 	WindowEndsAt time.Time `json:"windowEndsAt"`
 }
 
-// mintDeviceLink starts a link from the calling token. The age check runs
-// first, so a fresh token is refused without a password guess being checked
-// or counted. A body without a password mints at once; one with a password
-// is a step-up, checked with the code as every step-up is.
+// mintDeviceLink starts a link from the calling token, which must not be a
+// computer a phone signed in (refuseApproverByPhone). The token checks run
+// first, so a refused token is turned away without a password guess being
+// checked or counted. A body without a password mints at once; one with a
+// password is a step-up, checked with the code as every step-up is.
 func (h *handler) mintDeviceLink(w http.ResponseWriter, r *http.Request) {
 	tok := h.callerToken(r)
 	if tok.ID == "" {
 		writeNoCallerToken(w)
+		return
+	}
+	if h.refuseApproverByPhone(w, tok) {
 		return
 	}
 	if tooNew(tok) {
@@ -224,7 +228,8 @@ func (h *handler) deviceLinkStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 // approveDeviceLink approves the calling token's claimed link with the
-// number the phone shows; another two-digit number burns it. A missing
+// number the phone shows; another two-digit number burns it. A computer a
+// phone signed in approves no link (refuseApproverByPhone). A missing
 // number, or one that is not two digits, is a 400 that leaves the link as
 // it was, since no phone ever shows one. The number is judged first; then
 // an account with a second factor gives its code for a link minted without
@@ -242,7 +247,11 @@ func (h *handler) approveDeviceLink(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "the number is two digits, 10 to 99")
 		return
 	}
-	name, tokenID, id := reqUser(r).Username, h.callerToken(r).ID, r.PathValue("id")
+	caller := h.callerToken(r)
+	if h.refuseApproverByPhone(w, caller) {
+		return
+	}
+	name, tokenID, id := reqUser(r).Username, caller.ID, r.PathValue("id")
 	steppedUp, err := h.db.MatchDeviceLinkNumber(name, tokenID, id, *req.Number, time.Now())
 	if err != nil {
 		writeRefusal(w, err)

@@ -255,6 +255,36 @@ signed in to before it sends the secret anywhere.
 | `POST /api/me/web-sign-ins/{id}/approve` `{"number","totp"}` | The token that claimed it. A `number` outside 10-99 → `400` (no code), the request unchanged. A different number → `409 device-link-wrong-number`, and the request is **burned**. Then an account with a second factor gives its code in `totp`: missing → `401 totp-required`, wrong → `401 totp-invalid`, the request left claimed; wrong codes count as step-up guesses. → `204`. Not claimed by this token, or past its 5 minutes → `410 web-sign-in-expired`. |
 | `POST /api/me/web-sign-ins/{id}/deny` | The token that claimed it: burns the request → `204`; otherwise `410 web-sign-in-expired`. |
 
+A device token a phone signed in ([below](#signing-a-computer-in-with-a-phone)) approves no
+browser: its claim → `403 desktop-sign-in-refused`.
+
+### Signing a computer in with a phone
+
+A desktop app signs in to an account with a phone already signed in to it, the browser's flow
+above with a device token at the end. The computer asks for a request **bound to the username
+typed there** and shows its code as a QR code; a phone of that account claims it, the computer
+shows a two-digit number, the phone's owner types it on the phone, and the computer's next poll
+collects an ordinary device token. Requests live in memory only, in a book of their own: a
+browser's request is never claimed, polled or approved here, nor the reverse. A restart forgets
+every one, and so does turning the switch off.
+
+The code is `hddesk1.` followed by the same payload as `hdweb1.`. The two unauthenticated routes
+answer installed apps only: without an `X-HyperDrop-Client` header naming a version and a system
+→ `400 client-required`; with an `Origin` or `Sec-Fetch-Site` header, or the `web` system →
+`403 desktop-sign-in-refused`. Then the [version window](#versions-and-the-client-header), the
+switch (`desktopSignIn` in [server settings](#updating-the-server), on unless turned off;
+`403 desktop-sign-in-off` while off) and the sign-in lockout apply, in that order. Bodies are
+decoded strictly. A device token that a phone signed in this way never approves any sign-in: not
+a computer, a browser, or a phone through a device link (`403 desktop-sign-in-refused`).
+
+| Call | Behaviour |
+|---|---|
+| `POST /api/auth/desktop-sign-in` `{"label","username"}` | No auth; the conditions above. → `201 {"id","pollSecret","code","expiresAt"}`, `Cache-Control: no-store`, `expiresAt` 2 minutes from now. `username` is the account's name as typed to sign in, matched with ASCII letters lowered; a name no account can have → `400 invalid`. Any other name gets the same answer whether or not an account has it, is suspended or is an administrator's. `label` is what the computer calls itself: control and format characters are removed, whitespace collapsed, and it is cut to 40 characters (`Computer` when nothing is left). An address key holds at most 3 live requests, an IPv6 /48 at most 32 and an IPv6 /32 at most 128: past any → `429 locked-out` with `Retry-After`. A server holding 4,096 → `503` (no code) with `Retry-After`. |
+| `POST /api/auth/desktop-sign-in/poll` `{"id","pollSecret"}` | No auth; the same conditions. → `202 {"state":"waiting"}`, then `202 {"state":"claimed","number"}` (the number to show, 10-99), then once approved `200 {"token","user"}`, exactly as login answers. The token is labelled `Phone sign-in: <label>`, carries the request's system as its `clientPlatform`, and lists with `method:"phone"` and `approvedBy` in `GET /api/me/tokens`. The poll that collects it spends the request first, and the mint checks again: the approving device still signed in, not a web session and not itself signed in by phone, and the account active, else `410 desktop-sign-in-expired`; an administrator's account → `403 desktop-sign-in-admin`; the approving device past its daily limit → `429 desktop-sign-in-limit`; the account at its device limit → `409 too-many-devices` (no device is signed out to make room). Unknown, lapsed, burned, denied, spent or a wrong `pollSecret` → `410 desktop-sign-in-expired`. A poll is never counted on the lockout. |
+| `POST /api/me/desktop-sign-ins/claim` `{"secret"}` | A device token (a web session is refused `401 web-session-refused`), not itself signed in by phone (`403 desktop-sign-in-refused`), signed in for 24 hours (`403 device-too-new`), with the switch on (`403 desktop-sign-in-off`), of an account that is not an administrator's (`403 desktop-sign-in-admin`), which signed in fewer than 3 computers in the last 24 hours (`429 desktop-sign-in-limit`). The first claim of a waiting request draws its number and gives it 5 minutes → `200 {"id","label","platform","address","sameNetwork"}`: what the computer calls itself and its system (its own claims), the address it asked from, and whether the phone claims from the computer's address key. Another account's claim → `410 desktop-sign-in-expired` and leaves the request untouched. A second claim by the right account burns it, and a claim burns every other computer request the account claimed. Unknown, lapsed or burned → `410 desktop-sign-in-expired`. |
+| `POST /api/me/desktop-sign-ins/{id}/approve` `{"number","totp"}` | As the browser's approve: a different number → `409 device-link-wrong-number` and the request is burned; an account with a second factor gives its code (`401 totp-required`, `401 totp-invalid`, the request left claimed). → `204`. Otherwise `410 desktop-sign-in-expired`. |
+| `POST /api/me/desktop-sign-ins/{id}/deny` `{}` | The token that claimed it: burns the request → `204`; otherwise `410 desktop-sign-in-expired`. |
+
 ### Two-factor authentication
 
 An account may add a TOTP second factor (RFC 6238: SHA-1, 6 digits, 30-second steps, a 20-byte
@@ -329,7 +359,7 @@ bucket. Uploads are not rate-limited: an account's quota bounds the bytes.
 | Call | Behaviour |
 |---|---|
 | `GET /api/me` | *Compressed.* The calling account (below). Never judged against the version window. |
-| `GET /api/me/tokens` | *Compressed.* `{"tokens":[{"id","label","createdAt","lastUsedAt","current","clientVersion","clientPlatform","viaToken"}]}`, oldest first. Ids and labels only, never a token. `current` marks the calling token; `lastUsedAt` moves at most hourly; `clientVersion`/`clientPlatform` are what that token's `X-HyperDrop-Client` last named; `viaToken` is the id of the token that approved this one through a device link. Each is omitted when empty. |
+| `GET /api/me/tokens` | *Compressed.* `{"tokens":[{"id","label","createdAt","lastUsedAt","current","clientVersion","clientPlatform","viaToken","method","approvedBy"}]}`, oldest first. Ids and labels only, never a token. `current` marks the calling token; `lastUsedAt` moves at most hourly; `clientVersion`/`clientPlatform` are what that token's `X-HyperDrop-Client` last named; `viaToken` is the id of the token that approved this one through a device link; `method` is `phone` for a computer a phone [signed in](#signing-a-computer-in-with-a-phone), and `approvedBy` the approving device's label at the approval, kept after that device goes. Each is omitted when empty. |
 | `DELETE /api/me/tokens/{id}` | Signs one device of the account out → `204`. Revoking the calling token is a sign-out. Another account's id → `404 not-found`. Revoking **another** token from a token younger than 24 hours → `403 device-too-new`, so a token stolen minutes ago cannot sign the owner's other devices out. |
 | `PATCH /api/me/password` `{"password","currentPassword","totp","signOutOthers"}` | Changes the caller's password. Step-up required. The new password's length is checked before the step-up, so a refused one spends no code. `signOutOthers` absent or `true`: every token of the account is revoked, the calling one included, and the answer is `{"token","signedOutOthers":true}`, a fresh token for the calling device to store in place of its old one; it keeps the old token's label and age. From a [web session](#web-sessions) the answer is `{"signedOutOthers":true}` with no token, and the browser gets a new session of the same kind, label and sign-in time in a new cookie. `false`: every token survives and the answer is `{"signedOutOthers":false}`, with no token. Any password change clears a pending invite. |
 | `GET /api/local-addresses` | `{"addresses":["192.168.1.20:443",…]}`: the server's private, non-loopback IPv4 interface addresses joined with its HTTPS port, so a client on the same network can upload over the LAN. A client should treat each as a hint and use it only after a TLS handshake for the server's public name succeeds against it. Any signed-in account; `null` on a server with no domain or no such address. Not on the unauthenticated health route, so the LAN layout is not disclosed to strangers. |
@@ -1136,8 +1166,8 @@ shares.
 
 | Call | Behaviour |
 |---|---|
-| `GET /api/server/settings` | Admin. `{"autoUpdate","selfUpdate","updateAvailable"}`, plus when known `latest` (the newest released version), `checkedAt`, `failed:{"version","reason","at"}`, `lastAutoUpdate:{"from","to","at"}` (for 14 days) and `notices:[{"key","title","body"}]`, the update reminders due now. `selfUpdate` is what the server will do: `on` (it installs releases itself), `off` (an administrator turned that off), `failed` (the newest release failed to install), `manual` (it cannot install on its own: no root updater, the release check is off, or the build is not official) or `nas` (Package Center updates it). `webApp` is the [web client](#the-web-client): `{"enabled","installed"}`, plus when known `version` and `build` (the installed bundle), `latest` (the version the last read of the web manifest picked, or the current install's when that is newer and still served), `checkedAt` and `failed` (why the last fetch failed). |
-| `PATCH /api/server/settings` `{"autoUpdate":bool,"webApp":bool}` | Admin, the bearer alone: the box only ever installs a release its own binary verifies, whatever this says. Either field may be left out, not both. → the `GET` document. Turning `autoUpdate` on clears a recorded failure and checks at once. Turning `webApp` off signs every web session out; turning it on fetches the web manifest at once. A body that names neither or is otherwise malformed → `400 invalid`; `autoUpdate` on a Synology package, a server that cannot install on its own, or a build that is not official → `409 self-update-unavailable`, and then neither switch moves. `webApp` switches on every server. |
+| `GET /api/server/settings` | Admin. `{"autoUpdate","selfUpdate","updateAvailable","desktopSignIn"}`, plus when known `latest` (the newest released version), `checkedAt`, `failed:{"version","reason","at"}`, `lastAutoUpdate:{"from","to","at"}` (for 14 days) and `notices:[{"key","title","body"}]`, the update reminders due now. `selfUpdate` is what the server will do: `on` (it installs releases itself), `off` (an administrator turned that off), `failed` (the newest release failed to install), `manual` (it cannot install on its own: no root updater, the release check is off, or the build is not official) or `nas` (Package Center updates it). `webApp` is the [web client](#the-web-client): `{"enabled","installed"}`, plus when known `version` and `build` (the installed bundle), `latest` (the version the last read of the web manifest picked, or the current install's when that is newer and still served), `checkedAt` and `failed` (why the last fetch failed). `desktopSignIn` is whether a computer may [sign in with a phone](#signing-a-computer-in-with-a-phone): `true` unless an administrator turned it off. |
+| `PATCH /api/server/settings` `{"autoUpdate":bool,"webApp":bool,"desktopSignIn":bool}` | Admin, the bearer alone: the box only ever installs a release its own binary verifies, whatever this says. Any field may be left out, not all three. → the `GET` document. Turning `autoUpdate` on clears a recorded failure and checks at once. Turning `webApp` off signs every web session out; turning it on fetches the web manifest at once. Turning `desktopSignIn` off drops every computer's sign-in request waiting. A body that names none or is otherwise malformed → `400 invalid`; `autoUpdate` on a Synology package, a server that cannot install on its own, or a build that is not official → `409 self-update-unavailable`, and then no switch moves. `webApp` and `desktopSignIn` switch on every server. |
 | `POST /api/server/update` | Admin, never judged against the version window (it is how a server that is too old is fixed). The body is the new server binary, uncompressed, at most 256 MiB. Headers: `X-HyperDrop-Password` and `X-HyperDrop-TOTP` (the step-up, carried in headers because the body is the binary), `X-HyperDrop-Signature` (the release signature file, standard base64), and optionally `X-HyperDrop-Arch`. → `202 {"staged":true,"bytes","startedAt"}`; the swap, the restart and the health check happen after the response, so watch `GET /api/health` for the new `version`. |
 
 `POST /api/server/update` refuses, in this order: no update directory here →
@@ -1488,9 +1518,15 @@ same store condition answers with the same status and code on every route that m
 | `body-incomplete` | 408 | An upload body that stopped arriving: it stalled past the server's limits, or its connection ended before it was whole. |
 | `body-too-large` | 413 | The request body passes the route's cap. |
 | `client-outdated` | 409 | The client named in `X-HyperDrop-Client` is too old for this server. |
+| `client-required` | 400 | A computer's sign-in by phone without an `X-HyperDrop-Client` header naming a version and a system. |
 | `closed` | 403 | Upload into a Receive Inbox that is closed. |
 | `conflict` | 409 | A write lost a race with another (the inbox closed while the upload ran, say). |
 | `ddns-unavailable` | 503 | The server runs no address updater, so the connectivity routes do not exist on it. |
+| `desktop-sign-in-admin` | 403 | A computer's sign-in by phone for an administrator's account, refused at the claim and at the mint. |
+| `desktop-sign-in-expired` | 410 | A computer's sign-in request that is unknown, lapsed, burned, denied, spent or another account's: the computer asks for a new code. |
+| `desktop-sign-in-limit` | 429 | The approving device already signed in 3 computers in the last 24 hours. |
+| `desktop-sign-in-off` | 403 | An administrator turned signing computers in by phone off on this server. |
+| `desktop-sign-in-refused` | 403 | A computer's sign-in request from a browser or the web client, or an approval (of a computer, a browser or a device link) by a device a phone signed in. |
 | `device-link-invalid` | 404 | A device link that is unknown, expired, burned, spent, another device's, or in the wrong state. |
 | `device-link-wrong-number` | 409 | The approving number does not match the phone's; the link is burned. |
 | `device-too-new` | 403 | A token younger than 24 hours tried to sign another device out or mint a device link. |
@@ -1541,6 +1577,7 @@ same store condition answers with the same status and code on every route that m
 | `text-not-utf8` | 409 | `GET /api/shares/{id}/text`: the text share's file is not UTF-8. |
 | `text-too-large` | 413 | `GET /api/shares/{id}/text`: the text share's file is over 256 KiB. |
 | `thumb-too-large` | 413 | A gallery tile over 512 KiB. |
+| `too-many-devices` | 409 | A computer's sign-in by phone for an account signed in on as many devices as it may be; no device is signed out to make room. |
 | `too-many-folders` | 400 | A share already holds 1,000 folder records. |
 | `too-many-live-shares` | 429 | The account already runs 3 live shares. |
 | `too-many-tickets` | 429 | `POST /api/shares/{id}/download-ticket`: the account holds 64 live download tickets, or the server 4,096; `Retry-After: 5`. |
@@ -1597,6 +1634,11 @@ administrator.
 | `POST /api/me/web-sign-ins/claim` | token | [Signing a browser in with a phone](#signing-a-browser-in-with-a-phone) |
 | `POST /api/me/web-sign-ins/{id}/approve` | token | [Signing a browser in with a phone](#signing-a-browser-in-with-a-phone) |
 | `POST /api/me/web-sign-ins/{id}/deny` | token | [Signing a browser in with a phone](#signing-a-browser-in-with-a-phone) |
+| `POST /api/auth/desktop-sign-in` | none | [Signing a computer in with a phone](#signing-a-computer-in-with-a-phone) |
+| `POST /api/auth/desktop-sign-in/poll` | none | [Signing a computer in with a phone](#signing-a-computer-in-with-a-phone) |
+| `POST /api/me/desktop-sign-ins/claim` | token | [Signing a computer in with a phone](#signing-a-computer-in-with-a-phone) |
+| `POST /api/me/desktop-sign-ins/{id}/approve` | token | [Signing a computer in with a phone](#signing-a-computer-in-with-a-phone) |
+| `POST /api/me/desktop-sign-ins/{id}/deny` | token | [Signing a computer in with a phone](#signing-a-computer-in-with-a-phone) |
 | `GET /api/me` | token | [Your account](#your-account) |
 | `GET /api/local-addresses` | token | [Your account](#your-account) |
 | `GET /api/me/tokens` | token | [Your account](#your-account) |

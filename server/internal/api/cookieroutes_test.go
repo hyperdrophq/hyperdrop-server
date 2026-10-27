@@ -82,10 +82,12 @@ func TestCookieSessionRefusedOnByteRoutes(t *testing.T) {
 // before it is looked up. The unauthenticated ones read no cookie at all.
 func TestCookieSessionRefusedOnNeverRoutes(t *testing.T) {
 	unauthenticated := map[string]bool{
-		"POST /api/auth/login":             true,
-		"POST /api/auth/invite":            true,
-		"POST /api/auth/device-link/claim": true,
-		"POST /api/auth/device-link/poll":  true,
+		"POST /api/auth/login":                true,
+		"POST /api/auth/invite":               true,
+		"POST /api/auth/device-link/claim":    true,
+		"POST /api/auth/device-link/poll":     true,
+		"POST /api/auth/desktop-sign-in":      true,
+		"POST /api/auth/desktop-sign-in/poll": true,
 	}
 	for _, key := range []string{
 		"POST /api/me/device-links",

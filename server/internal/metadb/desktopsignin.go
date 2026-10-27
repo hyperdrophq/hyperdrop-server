@@ -50,7 +50,8 @@ const (
 // client platform, and records the approver as via_token and its label as
 // approved_by_label. The audit row records addrMark, the computer's address
 // as the caller marked it, and the account's rows beyond the newest
-// SignInEventsKept are deleted.
+// SignInEventsKept are deleted. The account is answered as the transaction
+// leaves it, holding the new token.
 func (db *DB) MintDesktopSignIn(name, approverID, label, platform, addrMark string, now time.Time) (u User, raw string, err error) {
 	err = db.write(func(tx *sql.Tx) error {
 		var approverLabel string
@@ -97,8 +98,11 @@ func (db *DB) MintDesktopSignIn(name, approverID, label, platform, addrMark stri
 			VALUES(?, ?, ?, ?, ?, ?, ?)`, name, toNS(now), id, clampLabel(label), approverID, approverLabel, addrMark); err != nil {
 			return err
 		}
-		_, err = tx.Exec(`DELETE FROM sign_in_events WHERE username = ?1 AND id NOT IN
-			(SELECT id FROM sign_in_events WHERE username = ?1 ORDER BY at DESC, id DESC LIMIT ?2)`, name, SignInEventsKept)
+		if _, err := tx.Exec(`DELETE FROM sign_in_events WHERE username = ?1 AND id NOT IN
+			(SELECT id FROM sign_in_events WHERE username = ?1 ORDER BY at DESC, id DESC LIMIT ?2)`, name, SignInEventsKept); err != nil {
+			return err
+		}
+		u, err = scanUser(tx, name)
 		return err
 	})
 	if err != nil {

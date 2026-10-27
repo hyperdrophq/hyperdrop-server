@@ -45,6 +45,9 @@ type handler struct {
 	tickets ticketBook
 	// signIns holds the browsers' phone sign-in requests, in memory only.
 	signIns webSignIns
+	// desktopSignIns holds the computers' phone sign-in requests
+	// (desktopsignin.go), a book of their own, in memory only.
+	desktopSignIns webSignIns
 	// db holds the rows, fs the bytes, roots the server folders a linked
 	// share may point at (nil disables linked shares).
 	db      *metadb.DB
@@ -337,6 +340,14 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("POST /api/me/web-sign-ins/claim", h.auth(h.claimWebSignIn))
 	mux.Handle("POST /api/me/web-sign-ins/{id}/approve", h.auth(h.approveWebSignIn))
 	mux.Handle("POST /api/me/web-sign-ins/{id}/deny", h.auth(h.denyWebSignIn))
+	// Signing a computer in with a phone (desktopsignin.go): the computer's
+	// two routes are unauthenticated and answer installed apps alone; the
+	// phone claims, approves and denies with its device token.
+	mux.HandleFunc("POST /api/auth/desktop-sign-in", h.createDesktopSignIn)
+	mux.HandleFunc("POST /api/auth/desktop-sign-in/poll", h.pollDesktopSignIn)
+	mux.Handle("POST /api/me/desktop-sign-ins/claim", h.auth(h.claimDesktopSignIn))
+	mux.Handle("POST /api/me/desktop-sign-ins/{id}/approve", h.auth(h.approveDesktopSignIn))
+	mux.Handle("POST /api/me/desktop-sign-ins/{id}/deny", h.auth(h.denyDesktopSignIn))
 	mux.Handle("GET /api/me", h.read(h.me))
 	// Device-token management, self-scope only: tokens never expire, so
 	// "sign out the lost laptop" must exist without nuking every device the

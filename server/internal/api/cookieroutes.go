@@ -50,6 +50,12 @@ var cookieRoutes = map[string]cookieClass{
 	"POST /api/me/web-sign-ins/{id}/approve": cookieNever,
 	"POST /api/me/web-sign-ins/{id}/deny":    cookieNever,
 
+	"POST /api/auth/desktop-sign-in":             cookieNever,
+	"POST /api/auth/desktop-sign-in/poll":        cookieNever,
+	"POST /api/me/desktop-sign-ins/claim":        cookieNever,
+	"POST /api/me/desktop-sign-ins/{id}/approve": cookieNever,
+	"POST /api/me/desktop-sign-ins/{id}/deny":    cookieNever,
+
 	"GET /api/me":                cookieJSON,
 	"GET /api/local-addresses":   cookieNever,
 	"GET /api/me/tokens":         cookieJSON,

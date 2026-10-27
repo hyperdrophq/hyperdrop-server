@@ -285,6 +285,14 @@ func (h *handler) listMyTokens(w http.ResponseWriter, r *http.Request) {
 		if tok.ViaToken != "" {
 			row["viaToken"] = tok.ViaToken
 		}
+		// A computer a phone signed in says so, and names the device that
+		// approved it as it was labelled then, kept after that device goes.
+		if tok.SignInMethod != "" {
+			row["method"] = tok.SignInMethod
+		}
+		if tok.ApprovedByLabel != "" {
+			row["approvedBy"] = tok.ApprovedByLabel
+		}
 		rows = append(rows, row)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"tokens": rows})

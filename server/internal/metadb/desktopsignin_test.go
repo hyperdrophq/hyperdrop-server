@@ -147,6 +147,18 @@ func TestMintDesktopSignInStampsTheToken(t *testing.T) {
 	}
 }
 
+// The account the mint answers already holds the token it minted.
+func TestMintDesktopSignInAnswersTheAccountWithItsNewToken(t *testing.T) {
+	db, approver := desktopTestDB(t)
+	u, raw, err := db.MintDesktopSignIn("alice", approver, "Phone sign-in: Mac", "macos", "m", at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(u.Tokens, func(tok Token) bool { return tok.SHA256 == TokenHash(raw) }) {
+		t.Fatalf("the answered account's tokens %+v lack the minted one", u.Tokens)
+	}
+}
+
 // An off-shape platform is never written onto the row.
 func TestMintDesktopSignInDropsAnOffShapePlatform(t *testing.T) {
 	db, approver := desktopTestDB(t)

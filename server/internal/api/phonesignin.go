@@ -58,6 +58,9 @@ const (
 	// webSignInPerNetwork bounds the live requests one IPv6 /48, a single
 	// site's allocation, holds across its /64s.
 	webSignInPerNetwork = 32
+	// webSignInPerWideNetwork bounds the live requests one IPv6 /32, a
+	// provider's allocation, holds across its /48s.
+	webSignInPerWideNetwork = 128
 	// webSignInMax bounds the live requests the server holds.
 	webSignInMax = 4096
 )
@@ -92,18 +95,24 @@ const (
 	webSignInApproved
 )
 
-// webSignIn is one request. The secrets are kept as their hashes; addr is
-// the browser's address, shown to the approving phone and dropped with the
-// request.
+// webSignIn is one request, a browser's or a computer's. The secrets are
+// kept as their hashes; addr is the requester's address, shown to the
+// approving phone and dropped with the request.
 type webSignIn struct {
 	secretHash, pollHash string
-	// addrKey is the browser's lockout address key, netKey its IPv6 /48
-	// ("" for an IPv4 address, whose key is the address itself).
-	addrKey, netKey, addr string
-	addrMark              string
-	browser               string
-	state                 webSignInState
-	until                 time.Time
+	// addrKey is the requester's lockout address key, netKey its IPv6 /48 and
+	// wideKey its IPv6 /32 ("" for an IPv4 address, whose key is the address
+	// itself).
+	addrKey, netKey, wideKey, addr string
+	addrMark                       string
+	browser                        string
+	// wantUser is the account a computer's request is for, the username
+	// typed there (signInUsername): only that account's claim matches it.
+	// It is "" on a browser's request, which any account may claim. label
+	// and platform are what the computer calls itself.
+	wantUser, label, platform string
+	state                     webSignInState
+	until                     time.Time
 	// The claim: the account and the device token that claimed it, and the
 	// number the browser shows.
 	user, tokenID string
@@ -149,9 +158,9 @@ func webSecret() string {
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
-// webSignInNetKey is the IPv6 /48 an address belongs to, "" for an IPv4
-// address or one that does not parse.
-func webSignInNetKey(ip string) string {
+// webSignInNetKey is the IPv6 prefix of bits an address belongs to, "" for
+// an IPv4 address or one that does not parse.
+func webSignInNetKey(ip string, bits int) string {
 	a, err := netip.ParseAddr(ip)
 	if err != nil {
 		return ""
@@ -160,32 +169,44 @@ func webSignInNetKey(ip string) string {
 	if a.Is4() {
 		return ""
 	}
-	return netip.PrefixFrom(a, 48).Masked().String()
+	return netip.PrefixFrom(a, bits).Masked().String()
 }
 
-// create starts a request for a browser at addr (its lockout address key
-// addrKey, its IPv6 /48 netKey and keyed mark addrMark). Past
-// webSignInPerAddress live requests for addrKey, or webSignInPerNetwork
-// for netKey, it answers ok false and when the oldest of those runs out.
-func (b *webSignIns) create(addrKey, netKey, addr, addrMark, browser string, now time.Time) (id, secret, pollSecret string, until time.Time, ok bool, err error) {
+// webSignInFrom is a new request's address: the requester at ip, its
+// address keys and its keyed mark addrMark.
+func webSignInFrom(ip, addrMark string) webSignIn {
+	return webSignIn{addrKey: addrKey(ip), netKey: webSignInNetKey(ip, 48), wideKey: webSignInNetKey(ip, 32),
+		addr: ip, addrMark: addrMark}
+}
+
+// create starts request req, whose address fields webSignInFrom filled and
+// whose secrets, state and lifetime create sets. Past webSignInPerAddress
+// live requests for its addrKey, webSignInPerNetwork for its netKey or
+// webSignInPerWideNetwork for its wideKey, it answers ok false and when the
+// oldest of those runs out.
+func (b *webSignIns) create(req webSignIn, now time.Time) (id, secret, pollSecret string, until time.Time, ok bool, err error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.sweep(now)
-	held, inNet := 0, 0
-	var free, netFree time.Time
+	held, inNet, inWide := 0, 0, 0
+	var free, netFree, wideFree time.Time
 	earliest := func(t *time.Time, u time.Time) {
 		if t.IsZero() || u.Before(*t) {
 			*t = u
 		}
 	}
 	for _, s := range b.m {
-		if s.addrKey == addrKey {
+		if s.addrKey == req.addrKey {
 			held++
 			earliest(&free, s.until)
 		}
-		if netKey != "" && s.netKey == netKey {
+		if req.netKey != "" && s.netKey == req.netKey {
 			inNet++
 			earliest(&netFree, s.until)
+		}
+		if req.wideKey != "" && s.wideKey == req.wideKey {
+			inWide++
+			earliest(&wideFree, s.until)
 		}
 	}
 	switch {
@@ -193,6 +214,8 @@ func (b *webSignIns) create(addrKey, netKey, addr, addrMark, browser string, now
 		return "", "", "", free, false, nil
 	case inNet >= webSignInPerNetwork:
 		return "", "", "", netFree, false, nil
+	case inWide >= webSignInPerWideNetwork:
+		return "", "", "", wideFree, false, nil
 	}
 	if len(b.m) >= webSignInMax {
 		return "", "", "", time.Time{}, false, errWebSignInsFull
@@ -202,19 +225,23 @@ func (b *webSignIns) create(addrKey, netKey, addr, addrMark, browser string, now
 	}
 	id, secret, pollSecret = webSecret(), webSecret(), webSecret()
 	until = now.Add(webSignInUnclaimedFor)
-	b.m[id] = &webSignIn{secretHash: metadb.TokenHash(secret), pollHash: metadb.TokenHash(pollSecret),
-		addrKey: addrKey, netKey: netKey, addr: addr, addrMark: addrMark, browser: browser, until: until}
+	s := req
+	s.secretHash, s.pollHash = metadb.TokenHash(secret), metadb.TokenHash(pollSecret)
+	s.state, s.until, s.user, s.tokenID, s.number = webSignInWaiting, until, "", "", 0
+	b.m[id] = &s
 	return id, secret, pollSecret, until, true, nil
 }
 
-// webSignInPoll is what a browser's poll finds: the request's state, its
-// number once claimed, and once approved the account and device token
-// that approved it, the request spent by that poll.
+// webSignInPoll is what a poll finds: the request's state, its number once
+// claimed, and once approved the account and device token that approved
+// it, the request spent by that poll, with what the requester said of
+// itself and its address mark.
 type webSignInPoll struct {
-	state         webSignInState
-	number        int
-	user, tokenID string
-	browser       string
+	state                    webSignInState
+	number                   int
+	user, tokenID            string
+	browser, label, platform string
+	addrMark                 string
 }
 
 // poll reads request id with its poll secret. An approved request is
@@ -231,14 +258,17 @@ func (b *webSignIns) poll(id, pollSecret string, now time.Time) (webSignInPoll, 
 	if s.state == webSignInApproved {
 		delete(b.m, id)
 	}
-	return webSignInPoll{s.state, s.number, s.user, s.tokenID, s.browser}, true
+	return webSignInPoll{state: s.state, number: s.number, user: s.user, tokenID: s.tokenID,
+		browser: s.browser, label: s.label, platform: s.platform, addrMark: s.addrMark}, true
 }
 
-// claim is account user's device token tokenID presenting secret. The
-// first claim of a waiting request draws its number and gives it
-// webSignInClaimedFor; a claim of a request already claimed burns it. A
-// claim also burns every other live request the account claimed, so one
-// account approves one request at a time.
+// claim is account user's device token tokenID presenting secret. A request
+// bound to another account (wantUser) is answered as an unknown one and
+// left exactly as it was, so no other account can burn it. The first claim
+// of a waiting request draws its number and gives it webSignInClaimedFor; a
+// claim of a request already claimed burns it. A claim also burns every
+// other live request the account claimed in this book, so one account
+// approves one request at a time.
 func (b *webSignIns) claim(secret, user, tokenID string, now time.Time) (id string, s webSignIn, ok bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -251,7 +281,7 @@ func (b *webSignIns) claim(secret, user, tokenID string, now time.Time) (id stri
 		}
 	}
 	r, found := b.m[id]
-	if !found {
+	if !found || (r.wantUser != "" && r.wantUser != user) {
 		return "", webSignIn{}, false
 	}
 	if r.state != webSignInWaiting {
@@ -384,16 +414,10 @@ func (h *handler) createWebSignIn(w http.ResponseWriter, r *http.Request) {
 	if !decodeOptionalJSONBody(w, r, 4<<10, &req) {
 		return
 	}
-	ip := clientIP(r)
-	id, secret, pollSecret, until, ok, err := h.signIns.create(addrKey(ip), webSignInNetKey(ip), ip, h.linkAddrMark(r),
-		uaSummary(r.UserAgent()), now)
-	switch {
-	case errors.Is(err, errWebSignInsFull):
-		w.Header().Set("Retry-After", "10")
-		writeError(w, http.StatusServiceUnavailable, "the server is holding too many sign-in requests, try again shortly")
-		return
-	case !ok:
-		writeLockedOut(w, until, now, "too many sign-in requests from your address, try again later")
+	s := webSignInFrom(clientIP(r), h.linkAddrMark(r))
+	s.browser = uaSummary(r.UserAgent())
+	id, secret, pollSecret, until, ok, err := h.signIns.create(s, now)
+	if refuseSignInCreate(w, ok, err, until, now) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, struct {
@@ -402,6 +426,21 @@ func (h *handler) createWebSignIn(w http.ResponseWriter, r *http.Request) {
 		Code       string    `json:"code"`
 		ExpiresAt  time.Time `json:"expiresAt"`
 	}{id, pollSecret, webSignInCode(h.canonicalBase(r), h.fs.ServerID(), secret), until})
+}
+
+// refuseSignInCreate answers a create the book refused, with err and until
+// as create answered them, and reports whether it did.
+func refuseSignInCreate(w http.ResponseWriter, ok bool, err error, until, now time.Time) bool {
+	switch {
+	case errors.Is(err, errWebSignInsFull):
+		w.Header().Set("Retry-After", "10")
+		writeError(w, http.StatusServiceUnavailable, "the server is holding too many sign-in requests, try again shortly")
+		return true
+	case !ok:
+		writeLockedOut(w, until, now, "too many sign-in requests from your address, try again later")
+		return true
+	}
+	return false
 }
 
 // pollWebSignIn is the browser waiting for its request: 202 with the state
@@ -455,13 +494,17 @@ func (h *handler) pollWebSignIn(w http.ResponseWriter, r *http.Request) {
 }
 
 // claimWebSignIn is a signed-in phone presenting the secret it scanned.
-// The calling device token must have been signed in for freshDeviceAge.
+// The calling device token must have been signed in for freshDeviceAge and
+// must not itself be a computer a phone signed in (refuseApproverByPhone).
 // The answer names what is asking: the browser, its address and whether
 // the phone is on the browser's network.
 func (h *handler) claimWebSignIn(w http.ResponseWriter, r *http.Request) {
 	tok := h.callerToken(r)
 	if tok.ID == "" {
 		writeNoCallerToken(w)
+		return
+	}
+	if h.refuseApproverByPhone(w, tok) {
 		return
 	}
 	if tooNew(tok) {
@@ -487,12 +530,20 @@ func (h *handler) claimWebSignIn(w http.ResponseWriter, r *http.Request) {
 	}{id, s.browser, s.addr, s.addrMark == h.linkAddrMark(r)})
 }
 
-// approveWebSignIn approves the calling token's claimed request with the
-// number the browser shows; another two-digit number burns it, and a
-// number outside 10 to 99 is a 400 that leaves it claimed. The number is
-// judged first; then an account with a second factor gives its code, and a
-// missing or wrong one leaves the request claimed for another try.
+// approveWebSignIn approves the calling token's claimed browser request
+// (approveSignIn).
 func (h *handler) approveWebSignIn(w http.ResponseWriter, r *http.Request) {
+	h.approveSignIn(w, r, &h.signIns, writeWebSignInExpired, "browser")
+}
+
+// approveSignIn approves the calling token's claimed request in book with
+// the number the requester (named by who) shows; another two-digit number
+// burns it, and a number outside 10 to 99 is a 400 that leaves it claimed.
+// The number is judged first; then an account with a second factor gives
+// its code, and a missing or wrong one leaves the request claimed for
+// another try. expired answers a request book does not hold as claimed by
+// the caller.
+func (h *handler) approveSignIn(w http.ResponseWriter, r *http.Request, book *webSignIns, expired func(http.ResponseWriter), who string) {
 	var req struct {
 		Number *int   `json:"number"`
 		TOTP   string `json:"totp"`
@@ -505,28 +556,34 @@ func (h *handler) approveWebSignIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u, tokenID, id := reqUser(r), h.callerToken(r).ID, r.PathValue("id")
-	switch ok, wrong := h.signIns.match(id, u.Username, tokenID, *req.Number, h.signIns.now()); {
+	switch ok, wrong := book.match(id, u.Username, tokenID, *req.Number, book.now()); {
 	case !ok:
-		writeWebSignInExpired(w)
+		expired(w)
 		return
 	case wrong:
-		writeErrorCode(w, http.StatusConflict, "device-link-wrong-number", "that is not the number the browser shows")
+		writeErrorCode(w, http.StatusConflict, "device-link-wrong-number", "that is not the number the "+who+" shows")
 		return
 	}
 	if u.TwoFactorEnabled() && !h.stepUpCode(w, r, req.TOTP) {
 		return
 	}
-	if !h.signIns.approve(id, u.Username, tokenID, *req.Number, h.signIns.now()) {
-		writeWebSignInExpired(w)
+	if !book.approve(id, u.Username, tokenID, *req.Number, book.now()) {
+		expired(w)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// denyWebSignIn burns the calling token's claimed request.
+// denyWebSignIn burns the calling token's claimed browser request.
 func (h *handler) denyWebSignIn(w http.ResponseWriter, r *http.Request) {
-	if !h.signIns.deny(r.PathValue("id"), reqUser(r).Username, h.callerToken(r).ID, h.signIns.now()) {
-		writeWebSignInExpired(w)
+	h.denySignIn(w, r, &h.signIns, writeWebSignInExpired)
+}
+
+// denySignIn burns the calling token's claimed request in book, answering
+// expired when book holds no such claim.
+func (h *handler) denySignIn(w http.ResponseWriter, r *http.Request, book *webSignIns, expired func(http.ResponseWriter)) {
+	if !book.deny(r.PathValue("id"), reqUser(r).Username, h.callerToken(r).ID, book.now()) {
+		expired(w)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

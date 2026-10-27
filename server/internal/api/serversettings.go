@@ -22,6 +22,9 @@ type serverSettingsOut struct {
 	Notices         []updatenotice.Notice `json:"notices,omitempty"`
 	// WebApp is the web client's switch and bundle (webswitch.go).
 	WebApp webAppOut `json:"webApp"`
+	// DesktopSignIn is whether a computer may sign in with a phone
+	// (desktopsignin.go).
+	DesktopSignIn bool `json:"desktopSignIn"`
 }
 
 func wireTime(t time.Time) *time.Time {
@@ -53,6 +56,7 @@ func settingsOut(f selfupdate.Facts) serverSettingsOut {
 func (h *handler) settings() serverSettingsOut {
 	out := settingsOut(h.updates.Facts())
 	out.WebApp = h.webAppSettings()
+	out.DesktopSignIn = h.desktopSignInOn()
 	return out
 }
 
@@ -60,23 +64,25 @@ func (h *handler) serverSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, h.settings())
 }
 
-// patchServerSettings turns automatic updates, the web client, or both, on
-// or off; at least one is named. The admin's bearer is enough: the box can
-// only ever install a release its own binary verifies, and every admin
-// surface shows each switch's state. Automatic updates are refused where
-// the box cannot install on its own (Unsupported), before either switch
-// moves; the web client switches on every box.
+// patchServerSettings turns automatic updates, the web client and signing
+// computers in by phone on or off; at least one is named. The admin's
+// bearer is enough: the box can only ever install a release its own binary
+// verifies, and every admin surface shows each switch's state. Automatic
+// updates are refused where the box cannot install on its own
+// (Unsupported), before any switch moves; the other two switch on every
+// box.
 func (h *handler) patchServerSettings(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		AutoUpdate *bool `json:"autoUpdate"`
-		WebApp     *bool `json:"webApp"`
+		AutoUpdate    *bool `json:"autoUpdate"`
+		WebApp        *bool `json:"webApp"`
+		DesktopSignIn *bool `json:"desktopSignIn"`
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<10))
 	if err == nil {
 		err = decodeRequest(body, &in)
 	}
-	if err != nil || (in.AutoUpdate == nil && in.WebApp == nil) {
-		msg := `expected {"autoUpdate": true or false, "webApp": true or false}, at least one of them`
+	if err != nil || (in.AutoUpdate == nil && in.WebApp == nil && in.DesktopSignIn == nil) {
+		msg := `expected {"autoUpdate": true or false, "webApp": true or false, "desktopSignIn": true or false}, at least one of them`
 		if err != nil {
 			if named := badJSONMessage(err); named != "invalid JSON" {
 				msg = named
@@ -97,6 +103,12 @@ func (h *handler) patchServerSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.WebApp != nil {
 		if err := h.setWebSwitch(*in.WebApp); err != nil {
+			writeRefusal(w, err)
+			return
+		}
+	}
+	if in.DesktopSignIn != nil {
+		if err := h.setDesktopSwitch(*in.DesktopSignIn); err != nil {
 			writeRefusal(w, err)
 			return
 		}
