@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -281,4 +282,108 @@ func loginWithPassword(t *testing.T, h http.Handler, label, password string) str
 	}
 	unmarshal(t, rec, &resp)
 	return resp.Token
+}
+
+// cascadeFixture is alice's device (the phone) with a computer it signed in,
+// a web session it approved, a phone linked from it through Sign In a Phone
+// and an unrelated laptop: each one's raw credential, and the ids a revoke
+// names.
+type cascadeFixture struct {
+	f                             webFixture
+	computer, web, linked, laptop string
+	phoneID, linkedID, laptopID   string
+}
+
+func newCascadeFixture(t *testing.T) cascadeFixture {
+	t.Helper()
+	f := newWebFixture(t, true)
+	c := cascadeFixture{f: f, computer: phoneSignedIn(t, f)}
+	u, err := f.db.User("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.phoneID = tokenNamed(u, metadb.TokenHash(f.aliceDevice)).ID
+	if _, c.web, err = f.db.MintWebSessionApprovedBy("alice", c.phoneID, "Web browser", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if c.linked, err = f.db.MintToken("alice", "iPad"); err != nil {
+		t.Fatal(err)
+	}
+	if c.laptop, err = f.db.MintToken("alice", "laptop"); err != nil {
+		t.Fatal(err)
+	}
+	if u, err = f.db.User("alice"); err != nil {
+		t.Fatal(err)
+	}
+	c.linkedID = tokenNamed(u, metadb.TokenHash(c.linked)).ID
+	c.laptopID = tokenNamed(u, metadb.TokenHash(c.laptop)).ID
+	execRaw(t, f.dir, `UPDATE tokens SET via_token = ? WHERE id = ?`, c.phoneID, c.linkedID)
+	return c
+}
+
+// signedIn reports which of the fixture's devices still answer /api/me.
+func (c cascadeFixture) signedIn(t *testing.T) map[string]bool {
+	t.Helper()
+	out := map[string]bool{}
+	for name, tok := range map[string]string{"phone": c.f.aliceDevice, "computer": c.computer,
+		"linked": c.linked, "laptop": c.laptop} {
+		out[name] = doReq(t, c.f.h, "GET", "/api/me", tok, "").Code == 200
+	}
+	out["web"] = c.f.req(t, "GET", "/api/me", c.web, "").Code == 200
+	return out
+}
+
+func wantSignedIn(t *testing.T, got map[string]bool, want ...string) {
+	t.Helper()
+	for name, in := range got {
+		if in != slices.Contains(want, name) {
+			t.Errorf("%s signed in = %v, want %v", name, in, !in)
+		}
+	}
+}
+
+// A device signing ITSELF out takes the computers it signed in and the web
+// sessions it approved with it, and leaves the phones it linked, whatever
+// alsoLinked says.
+func TestSelfSignOutCascadesPhoneSignInsOnly(t *testing.T) {
+	c := newCascadeFixture(t)
+	rec := doReq(t, c.f.h, "DELETE", "/api/me/tokens/"+c.phoneID+"?alsoLinked="+c.linkedID, c.f.aliceDevice, "")
+	if rec.Code != 204 {
+		t.Fatalf("self sign-out: %d %s", rec.Code, rec.Body)
+	}
+	wantSignedIn(t, c.signedIn(t), "linked", "laptop")
+}
+
+// A client that sends no alsoLinked, as every client of contract 1.2 does,
+// revokes a device and what it signed in by phone, and leaves the phones it
+// linked signed in.
+func TestA12ClientRevokeKeepsItsMeaning(t *testing.T) {
+	c := newCascadeFixture(t)
+	if rec := doReq(t, c.f.h, "DELETE", "/api/me/tokens/"+c.phoneID, c.laptop, ""); rec.Code != 204 {
+		t.Fatalf("revoke: %d %s", rec.Code, rec.Body)
+	}
+	wantSignedIn(t, c.signedIn(t), "linked", "laptop")
+}
+
+// alsoLinked is a comma-separated list whose empty items are ignored; it
+// signs out the linked phones it names, and nothing outside the cascade.
+func TestRevokeSignsOutTheListedLinkedPhones(t *testing.T) {
+	c := newCascadeFixture(t)
+	path := "/api/me/tokens/" + c.phoneID + "?alsoLinked=," + c.linkedID + ",," + c.laptopID
+	if rec := doReq(t, c.f.h, "DELETE", path, c.laptop, ""); rec.Code != 204 {
+		t.Fatalf("revoke: %d %s", rec.Code, rec.Body)
+	}
+	wantSignedIn(t, c.signedIn(t), "laptop")
+}
+
+// A web session the revoked device approved is signed out with it, so when
+// that session is the caller the answer clears its cookie.
+func TestRevokeCascadeClearsTheCallersOwnCookie(t *testing.T) {
+	c := newCascadeFixture(t)
+	rec := c.f.req(t, "DELETE", "/api/me/tokens/"+c.phoneID, c.web, "")
+	if rec.Code != 204 {
+		t.Fatalf("revoke: %d %s", rec.Code, rec.Body)
+	}
+	wantCookieCleared(t, rec)
+	wantSignedIn(t, c.signedIn(t), "linked", "laptop")
 }

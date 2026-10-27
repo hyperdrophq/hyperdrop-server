@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -316,16 +318,36 @@ func (h *handler) revokeMyToken(w http.ResponseWriter, r *http.Request) {
 		writeDeviceTooNew(w)
 		return
 	}
-	if err := h.db.RevokeToken(u.Username, id); err != nil {
+	// The revoke takes the computers the device signed in by phone and the
+	// web sessions it approved with it, transitively, even when the device
+	// signs itself out. The phones it linked through Sign In a Phone go only
+	// when alsoLinked names them, which a self sign-out never does.
+	var alsoLinked []string
+	if id != caller.ID {
+		alsoLinked = splitIDList(r.URL.Query().Get("alsoLinked"))
+	}
+	revoked, err := h.db.RevokeTokenCascade(u.Username, id, alsoLinked)
+	if err != nil {
 		writeRefusal(w, err)
 		return
 	}
-	// A web session revoking its own row is signed out, so its cookie goes
-	// with it, as at DELETE /api/web/session.
-	if id == caller.ID && caller.Kind == metadb.TokenKindWeb {
+	// A web session among the revoked rows is signed out, so when it is the
+	// caller its cookie goes with it, as at DELETE /api/web/session.
+	if caller.Kind == metadb.TokenKindWeb && slices.Contains(revoked, caller.ID) {
 		clearWebCookie(w)
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// splitIDList is a comma-separated query value's items, empty ones dropped.
+func splitIDList(v string) []string {
+	var out []string
+	for _, id := range strings.Split(v, ",") {
+		if id != "" {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // changeOwnPassword sets a new password, which revokes every token the user

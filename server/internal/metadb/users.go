@@ -862,6 +862,73 @@ func (db *DB) RevokeToken(name, tokenID string) error {
 	})
 }
 
+// RevokeTokenCascade deletes one of the account's tokens together with the
+// tokens it approved (via_token), followed transitively, in one transaction,
+// and answers every id it deleted, tokenID first. A dependent signed in by
+// phone (sign_in_method 'phone') or a web session always goes, and the walk
+// continues through it. Any other dependent, a phone linked through Sign In
+// a Phone, goes only when its id is in alsoLinked, and the walk continues
+// through it only then; an id in alsoLinked that the walk does not reach is
+// ignored. Every id is collected before any row is deleted, because a delete
+// clears via_token on the rows it approved. The walk reads only the
+// account's own tokens and visits each at most once, so a via_token cycle
+// ends it. ErrNoSuchToken when tokenID names none of the account's tokens,
+// another account's included.
+func (db *DB) RevokeTokenCascade(name, tokenID string, alsoLinked []string) (revoked []string, err error) {
+	err = db.write(func(tx *sql.Tx) error {
+		if _, err := scanUser(tx, name); err != nil {
+			return err
+		}
+		var n int
+		if err := tx.QueryRow(`SELECT count(*) FROM tokens WHERE username = ? AND id = ?`, name, tokenID).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrNoSuchToken
+		}
+		listed := make(map[string]bool, len(alsoLinked))
+		for _, id := range alsoLinked {
+			listed[id] = true
+		}
+		seen := map[string]bool{tokenID: true}
+		ids := []string{tokenID}
+		for i := 0; i < len(ids); i++ {
+			rows, err := tx.Query(`SELECT id, coalesce(kind, ''), coalesce(sign_in_method, '') FROM tokens
+				WHERE username = ? AND via_token = ?`, name, ids[i])
+			if err != nil {
+				return err
+			}
+			var id, kind, method string
+			if err := eachRow(rows, func() error {
+				if err := rows.Scan(&id, &kind, &method); err != nil {
+					return err
+				}
+				if seen[id] {
+					return nil
+				}
+				seen[id] = true
+				if method == SignInMethodPhone || kind == TokenKindWeb || listed[id] {
+					ids = append(ids, id)
+				}
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
+		for _, id := range ids {
+			if _, err := tx.Exec(`DELETE FROM tokens WHERE username = ? AND id = ?`, name, id); err != nil {
+				return err
+			}
+		}
+		revoked = ids
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return revoked, nil
+}
+
 // TokenLive reports whether tokenID is still one of account name's tokens
 // at now, and its kind: a device token while its row exists, a web session
 // while it is also inside its idle and absolute limits, and either only

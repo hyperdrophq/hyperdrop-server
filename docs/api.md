@@ -199,8 +199,8 @@ admin change from the web needs one code. An admin route aimed at the caller's o
 (`PATCH /api/users/{name}` with the caller's own name) and every other route's step-up (changing
 your own password, turning your second factor off, new recovery codes) ask for the code from every
 caller, elevated or not. The elevation itself always asks for the code. An admin read needs no
-elevation, and a device token never does. Revoking the calling web session through `DELETE
-/api/me/tokens/{id}` also clears its cookie. A password change made from a web session answers no
+elevation, and a device token never does. A `DELETE /api/me/tokens/{id}` that signs the calling
+web session out, its own row or the device that approved it, also clears its cookie. A password change made from a web session answers no
 token: see `PATCH /api/me/password`. A web session's `PATCH /api/users/{name}` naming its own
 account with `password` or `resetPassword` → `403 use-change-password`, and nothing changes: the
 own password changes through `PATCH /api/me/password`. A bearer caller is not refused.
@@ -276,7 +276,9 @@ or the `web` system → `403 desktop-sign-in-refused`. Then the [version window]
 switch (`desktopSignIn` in [server settings](#updating-the-server), on unless turned off;
 `403 desktop-sign-in-off` while off) and the sign-in lockout apply, in that order. Bodies are
 decoded strictly. A device token that a phone signed in this way never approves any sign-in: not
-a computer, a browser, or a phone through a device link (`403 desktop-sign-in-refused`).
+a computer, a browser, or a phone through a device link (`403 desktop-sign-in-refused`). Signing
+the approving device out, by anyone including itself, signs out every computer it signed in this
+way (`DELETE /api/me/tokens/{id}`, [Your account](#your-account)).
 
 | Call | Behaviour |
 |---|---|
@@ -361,7 +363,7 @@ bucket. Uploads are not rate-limited: an account's quota bounds the bytes.
 |---|---|
 | `GET /api/me` | *Compressed.* The calling account (below). Never judged against the version window. |
 | `GET /api/me/tokens` | *Compressed.* `{"tokens":[{"id","label","createdAt","lastUsedAt","current","clientVersion","clientPlatform","viaToken","method","approvedBy"}]}`, oldest first. Ids and labels only, never a token. `current` marks the calling token; `lastUsedAt` moves at most hourly; `clientVersion`/`clientPlatform` are what that token's `X-HyperDrop-Client` last named; `viaToken` is the id of the token that approved this one through a device link; `method` is `phone` for a computer a phone [signed in](#signing-a-computer-in-with-a-phone), and `approvedBy` the approving device's label at the approval, kept after that device goes. Each is omitted when empty. |
-| `DELETE /api/me/tokens/{id}` | Signs one device of the account out → `204`. Revoking the calling token is a sign-out. Another account's id → `404 not-found`. Revoking **another** token from a token younger than 24 hours → `403 device-too-new`, so a token stolen minutes ago cannot sign the owner's other devices out. |
+| `DELETE /api/me/tokens/{id}` `?alsoLinked=<id>,<id>` | Signs one device of the account out → `204`, together with what it signed in, in one transaction. Following `viaToken` from the revoked token, transitively, every computer [signed in by phone](#signing-a-computer-in-with-a-phone) (`method:"phone"`) and every web session goes with it, even when a device signs itself out. A phone it [signed in](#signing-in-a-phone-from-a-signed-in-device) through a device link goes only when its id is listed in the optional `alsoLinked` (comma-separated ids, empty items ignored), and what that phone signed in is followed only then; a listed id the cascade does not reach is ignored, and `alsoLinked` is ignored when the caller revokes itself. Revoking the calling token is a sign-out. Another account's id → `404 not-found`. Revoking **another** token from a token younger than 24 hours → `403 device-too-new`, so a token stolen minutes ago cannot sign the owner's other devices out. |
 | `PATCH /api/me/password` `{"password","currentPassword","totp","signOutOthers"}` | Changes the caller's password. Step-up required. The new password's length is checked before the step-up, so a refused one spends no code. `signOutOthers` absent or `true`: every token of the account is revoked, the calling one included, and the answer is `{"token","signedOutOthers":true}`, a fresh token for the calling device to store in place of its old one; it keeps the old token's label and age. From a [web session](#web-sessions) the answer is `{"signedOutOthers":true}` with no token, and the browser gets a new session of the same kind, label and sign-in time in a new cookie. `false`: every token survives and the answer is `{"signedOutOthers":false}`, with no token. Any password change clears a pending invite. |
 | `GET /api/local-addresses` | `{"addresses":["192.168.1.20:443",…]}`: the server's private, non-loopback IPv4 interface addresses joined with its HTTPS port, so a client on the same network can upload over the LAN. A client should treat each as a hint and use it only after a TLS handshake for the server's public name succeeds against it. Any signed-in account; `null` on a server with no domain or no such address. Not on the unauthenticated health route, so the LAN layout is not disclosed to strangers. |
 
