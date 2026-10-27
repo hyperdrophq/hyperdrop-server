@@ -512,8 +512,9 @@ func (h *handler) routes() http.Handler {
 	mux.HandleFunc("GET /", compressText(h.notFoundPage))
 	// Payload bytes answer only on files.<domain>; pages and the API only on
 	// <domain>. See origins.go for why that boundary is the fix and no
-	// response header is.
-	return hsts(h.origins, originRouter(h.origins, noSniff(logResponses(recoverPanics(mux)))))
+	// response header is. noSniff is outermost so every response carries
+	// it, the origin router's own redirect and refusal included.
+	return noSniff(hsts(h.origins, originRouter(h.origins, logResponses(recoverPanics(mux)))))
 }
 
 // origins is the hostname pair for the CURRENTLY configured domain.

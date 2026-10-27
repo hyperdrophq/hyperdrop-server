@@ -78,8 +78,8 @@ connection ended before it was whole). Time the server spends elsewhere (writing
 not counted, so a body that keeps arriving at any usable rate never fails, and a cut upload resumes
 like any dropped connection.
 
-**Every response a route writes** carries `X-Content-Type-Options: nosniff` (the redirects between
-the two origins, which carry no content, do not).
+**Every response** carries `X-Content-Type-Options: nosniff`, the redirects between the two
+origins and their refusals included.
 
 **Ids and paths.** A share id is 10 base58 characters. A file's public **slug** is a UUIDv4,
 minted when the server first learns the file and kept for the life of the entry. A relative path

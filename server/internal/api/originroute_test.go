@@ -244,3 +244,27 @@ func TestProtectedStatusPollOnTheFileOriginHonoursTheCookie(t *testing.T) {
 		t.Errorf("cross-site poll = %d, want 401: a sandboxed page's fetch must stay refused", got)
 	}
 }
+
+// nosniff is on every response, the origin router's own included: its 308
+// and its 404 are answered before the mux, and a body a browser sniffs is a
+// body it may run.
+func TestEveryResponseCarriesNosniff(t *testing.T) {
+	h := withDomain(t, "share.example.com")
+	id := createShare(t, h, "mine")
+	for _, c := range []struct {
+		method, host, path string
+		code               int
+	}{
+		{"GET", "share.example.com", "/view/" + id + "/whatever", http.StatusPermanentRedirect},
+		{"POST", "share.example.com", "/view/" + id + "/whatever", http.StatusNotFound},
+		{"GET", "share.example.com", "/join", http.StatusOK},
+	} {
+		rec := req(t, h, c.method, c.host, c.path)
+		if rec.Code != c.code {
+			t.Fatalf("%s %s = %d, want %d", c.method, c.path, rec.Code, c.code)
+		}
+		if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+			t.Errorf("%s %s (%d): X-Content-Type-Options %q, want nosniff", c.method, c.path, rec.Code, got)
+		}
+	}
+}
