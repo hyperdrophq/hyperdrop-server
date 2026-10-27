@@ -41,6 +41,11 @@ import (
 // two spellings cannot drift apart.
 const webSignInPrefix = "hdweb1."
 
+// desktopSignInPrefix starts a desktop app's sign-in request code,
+// core/joincode's DesktopSignInPrefix. TestDesktopSignInCodeFixture here and
+// core/joincode's TestServerDesktopSignInCodeDecodes hold one fixture.
+const desktopSignInPrefix = "hddesk1."
+
 const (
 	// webSignInUnclaimedFor is how long a request waits for a phone.
 	webSignInUnclaimedFor = 2 * time.Minute
@@ -61,12 +66,22 @@ const (
 // its identity and the request's one-time secret, as core/joincode encodes
 // a WebSignIn code.
 func webSignInCode(server, serverID, secret string) string {
+	return signInCode(webSignInPrefix, server, serverID, secret)
+}
+
+// desktopSignInCode is the hddesk1 code for a desktop app's request: the
+// payload of a web code under the desktop prefix.
+func desktopSignInCode(server, serverID, secret string) string {
+	return signInCode(desktopSignInPrefix, server, serverID, secret)
+}
+
+func signInCode(prefix, server, serverID, secret string) string {
 	b, _ := json.Marshal(struct {
 		S string `json:"s"`
 		I string `json:"i"`
 		W string `json:"w"`
 	}{server, serverID, secret})
-	return webSignInPrefix + base64.RawURLEncoding.EncodeToString(b)
+	return prefix + base64.RawURLEncoding.EncodeToString(b)
 }
 
 type webSignInState int

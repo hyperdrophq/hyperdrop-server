@@ -365,3 +365,90 @@ func TestInvitePageLinkIsTheInviteOnTheJoinPageOrEmpty(t *testing.T) {
 		t.Fatal("no invite makes no link")
 	}
 }
+
+func TestDesktopSignInRoundTrips(t *testing.T) {
+	in := Credentials{Server: "https://share.example.com", ServerID: "srv-1", DesktopSignIn: "c2VjcmV0"}
+	code, err := Encode(in)
+	if err != nil || !strings.HasPrefix(code, DesktopSignInPrefix) {
+		t.Fatalf("Encode = %q, %v", code, err)
+	}
+	for _, form := range []string{code, Link(code), PageLink(in.Server, code), " " + code + "\n"} {
+		got, err := Decode(form)
+		if err != nil || got != in {
+			t.Fatalf("Decode(%q) = %+v, %v; want %+v", form, got, err, in)
+		}
+	}
+	p, err := DecodePrefill(code)
+	if err != nil || p != (Prefill{Server: in.Server, ServerID: "srv-1", DesktopSignIn: "c2VjcmV0"}) {
+		t.Fatalf("DecodePrefill = %+v, %v", p, err)
+	}
+	for _, c := range []Credentials{
+		{Server: in.Server, DesktopSignIn: "x"},                                     // no serverID
+		{Server: in.Server, ServerID: "srv-1", DesktopSignIn: "x", User: "u"},       // an account
+		{Server: in.Server, ServerID: "srv-1", DesktopSignIn: "x", Password: "p"},   // a password
+		{Server: in.Server, ServerID: "srv-1", DesktopSignIn: "x", Token: "hd_i_x"}, // an invite
+		{Server: in.Server, ServerID: "srv-1", DesktopSignIn: "x", DeviceLink: "y"}, // a device link
+		{Server: in.Server, ServerID: "srv-1", DesktopSignIn: "x", WebSignIn: "y"},  // both kinds
+		{Server: "ftp://share.example.com", ServerID: "srv-1", DesktopSignIn: "x"},  // not http
+	} {
+		if _, err := Encode(c); !errors.Is(err, ErrInvalid) {
+			t.Errorf("Encode(%+v) = %v, want ErrInvalid", c, err)
+		}
+	}
+	for name, body := range map[string]string{
+		"no secret":   `{"s":"https://s.example","i":"srv"}`,
+		"no serverID": `{"s":"https://s.example","w":"x"}`,
+		"an account":  `{"s":"https://s.example","i":"srv","w":"x","u":"d"}`,
+	} {
+		raw := DesktopSignInPrefix + base64.RawURLEncoding.EncodeToString([]byte(body))
+		if _, err := Decode(raw); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: Decode = %v, want ErrInvalid", name, err)
+		}
+	}
+}
+
+// The same payload under the two prefixes decodes into the two different
+// fields, so neither code can be read as the other's.
+func TestDesktopCodeIsNotAWebCode(t *testing.T) {
+	desk, err := Encode(Credentials{Server: "https://s.example", ServerID: "srv", DesktopSignIn: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	web, err := Encode(Credentials{Server: "https://s.example", ServerID: "srv", WebSignIn: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if desk == web {
+		t.Fatal("the two kinds encode to one code")
+	}
+	d, err := Decode(desk)
+	if err != nil || d.WebSignIn != "" || d.DesktopSignIn != "x" {
+		t.Fatalf("Decode(hddesk1) = %+v, %v", d, err)
+	}
+	w, err := Decode(web)
+	if err != nil || w.DesktopSignIn != "" || w.WebSignIn != "x" {
+		t.Fatalf("Decode(hdweb1) = %+v, %v", w, err)
+	}
+}
+
+// The server builds its hddesk1 codes without linking this package. This
+// fixture is the server's own output, pinned in
+// server/internal/api/phonesignin_test.go (TestDesktopSignInCodeFixture).
+func TestServerDesktopSignInCodeDecodes(t *testing.T) {
+	const fixture = "hddesk1.eyJzIjoiaHR0cHM6Ly9zaGFyZS5leGFtcGxlLmNvbSIsImkiOiJzcnYtMSIsInciOiJjMlZqY21WMCJ9"
+	got, err := Decode(fixture)
+	want := Credentials{Server: "https://share.example.com", ServerID: "srv-1", DesktopSignIn: "c2VjcmV0"}
+	if err != nil || got != want {
+		t.Fatalf("Decode(server fixture) = %+v, %v; want %+v", got, err, want)
+	}
+	if code, err := Encode(want); err != nil || code != fixture {
+		t.Fatalf("Encode = %q, %v; want the server's %q", code, err, fixture)
+	}
+	src, err := os.ReadFile(filepath.Join("..", "..", "server", "internal", "api", "phonesignin_test.go"))
+	if err != nil {
+		t.Skip("server source not beside core:", err)
+	}
+	if !strings.Contains(string(src), `"`+fixture+`"`) {
+		t.Fatal("server/internal/api/phonesignin_test.go no longer pins this fixture")
+	}
+}

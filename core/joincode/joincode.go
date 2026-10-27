@@ -11,9 +11,12 @@
 // "hdweb1." followed by {"s":server,"i":serverID,"w":secret}, the sign-in
 // request a browser shows for a phone already signed in to that install to
 // approve (`hyperdrop web approve`): it names no account and lives 2
-// minutes. The prefix is the format. Every client decodes all four here, so
-// the app, the CLI and a phone client agree byte for byte; the server
-// builds hdweb1 codes itself, pinned to this package by a shared fixture.
+// minutes, or "hddesk1." followed by the same payload, the sign-in request a
+// desktop app shows for a signed-in phone to approve. The prefix is the
+// format: an hdweb1 code only ever signs a browser in and an hddesk1 code
+// only a computer. Every client decodes all five here, so the app, the CLI
+// and a phone client agree byte for byte; the server builds hdweb1 and
+// hddesk1 codes itself, pinned to this package by a shared fixture each.
 //
 // A code travels three ways: bare, as the app's own hyperdrop://join link
 // (Link), and as the server's /join page with the code in the URL FRAGMENT
@@ -49,6 +52,10 @@ const DeviceLinkPrefix = "hdjoin3."
 // request.
 const WebSignInPrefix = "hdweb1."
 
+// DesktopSignInPrefix is the format of a code carrying a desktop app's
+// sign-in request.
+const DesktopSignInPrefix = "hddesk1."
+
 // MaxLen bounds what Decode reads: a code is a URL, a name and a password.
 const MaxLen = 4096
 
@@ -64,7 +71,8 @@ var ErrInvalid = errors.New("not a HyperDrop join code")
 // the install in ServerID beside the link's secret, and carries no password
 // or token. A WebSignIn (a hdweb1 code) is a browser's sign-in request
 // secret beside the install in ServerID, and carries nothing else: it signs
-// no device in, a signed-in phone approves it.
+// no device in, a signed-in phone approves it. A DesktopSignIn (a hddesk1
+// code) has the same shape for a desktop app's request.
 type Credentials struct {
 	Server     string
 	User       string
@@ -73,6 +81,8 @@ type Credentials struct {
 	ServerID   string
 	DeviceLink string
 	WebSignIn  string
+	// DesktopSignIn is a desktop app's sign-in request secret.
+	DesktopSignIn string
 }
 
 type wire struct {
@@ -96,6 +106,18 @@ func validServer(server string) error {
 func (c Credentials) validate() error {
 	if err := validServer(c.Server); err != nil {
 		return err
+	}
+	if c.WebSignIn != "" && c.DesktopSignIn != "" {
+		return fmt.Errorf("%w: a code is a browser's or a computer's sign-in request, not both", ErrInvalid)
+	}
+	if c.DesktopSignIn != "" {
+		if c.ServerID == "" {
+			return fmt.Errorf("%w: the sign-in request names no server identity", ErrInvalid)
+		}
+		if c.User != "" || c.Password != "" || c.Token != "" || c.DeviceLink != "" {
+			return fmt.Errorf("%w: a sign-in request carries no account, password, invite or device link", ErrInvalid)
+		}
+		return nil
 	}
 	if c.WebSignIn != "" {
 		if c.ServerID == "" {
@@ -127,8 +149,9 @@ func (c Credentials) validate() error {
 	return nil
 }
 
-// Encode composes a code, refusing credentials Decode would refuse: a web
-// sign-in code when a WebSignIn is set, a device link code when a
+// Encode composes a code, refusing credentials Decode would refuse: a
+// desktop sign-in code when a DesktopSignIn is set, a web sign-in code when
+// a WebSignIn is set, a device link code when a
 // DeviceLink is set, an invite code when a Token is set, a credentials code
 // otherwise.
 func Encode(c Credentials) (string, error) {
@@ -136,6 +159,10 @@ func Encode(c Credentials) (string, error) {
 		return "", err
 	}
 	server := strings.TrimSpace(c.Server)
+	if c.DesktopSignIn != "" {
+		b, _ := json.Marshal(wire{S: server, I: c.ServerID, W: c.DesktopSignIn})
+		return DesktopSignInPrefix + base64.RawURLEncoding.EncodeToString(b), nil
+	}
 	if c.WebSignIn != "" {
 		b, _ := json.Marshal(wire{S: server, I: c.ServerID, W: c.WebSignIn})
 		return WebSignInPrefix + base64.RawURLEncoding.EncodeToString(b), nil
@@ -212,7 +239,8 @@ func ServerLink(server string) string {
 // invite code; the account, the install's identity and the link's secret when
 // it carried a device link code; the install's identity and the request's
 // secret when it carried a web sign-in code, which a Join step does not
-// sign in with: a phone hands it to `web approve`.
+// sign in with: a phone hands it to `web approve`. A desktop sign-in code
+// fills DesktopSignIn the same way.
 type Prefill struct {
 	Server     string
 	User       string
@@ -221,6 +249,8 @@ type Prefill struct {
 	ServerID   string
 	DeviceLink string
 	WebSignIn  string
+	// DesktopSignIn is the secret of a desktop sign-in code.
+	DesktopSignIn string
 }
 
 // DecodePrefill reads any join link into what the Join step fills: a bare
@@ -263,7 +293,7 @@ func DecodePrefill(raw string) (Prefill, error) {
 		return Prefill{}, err
 	}
 	return Prefill{Server: c.Server, User: c.User, Password: c.Password, Token: c.Token, ServerID: c.ServerID,
-		DeviceLink: c.DeviceLink, WebSignIn: c.WebSignIn}, nil
+		DeviceLink: c.DeviceLink, WebSignIn: c.WebSignIn, DesktopSignIn: c.DesktopSignIn}, nil
 }
 
 // Decode reads a bare code, its hyperdrop:// link or its /join page link,
@@ -293,12 +323,15 @@ func Decode(raw string) (Credentials, error) {
 	if len(s) > MaxLen {
 		return Credentials{}, ErrInvalid
 	}
-	body, web := strings.CutPrefix(s, WebSignInPrefix)
-	link, invite := false, false
-	if !web {
+	body, desk := strings.CutPrefix(s, DesktopSignInPrefix)
+	web, link, invite := false, false, false
+	if !desk {
+		body, web = strings.CutPrefix(s, WebSignInPrefix)
+	}
+	if !desk && !web {
 		body, link = strings.CutPrefix(s, DeviceLinkPrefix)
 	}
-	if !web && !link {
+	if !desk && !web && !link {
 		if body, invite = strings.CutPrefix(s, InvitePrefix); !invite {
 			var ok bool
 			if body, ok = strings.CutPrefix(s, Prefix); !ok {
@@ -316,6 +349,13 @@ func Decode(raw string) (Credentials, error) {
 	}
 	var c Credentials
 	switch {
+	case desk:
+		if w.W == "" {
+			return Credentials{}, fmt.Errorf("%w: the sign-in request has no secret", ErrInvalid)
+		}
+		// Every field is kept, so validate refuses a code that carries more
+		// than a sign-in request does.
+		c = Credentials{Server: w.S, User: w.U, Password: w.P, Token: w.T, ServerID: w.I, DeviceLink: w.L, DesktopSignIn: w.W}
 	case web:
 		if w.W == "" {
 			return Credentials{}, fmt.Errorf("%w: the sign-in request has no secret", ErrInvalid)

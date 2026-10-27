@@ -565,3 +565,12 @@ func TestWebSignInCodeFixture(t *testing.T) {
 		t.Fatalf("webSignInCode = %q, want %q", got, fixture)
 	}
 }
+
+// The desktop code is the web payload under its own prefix: this fixture is
+// copied verbatim into TestServerDesktopSignInCodeDecodes in core/joincode.
+func TestDesktopSignInCodeFixture(t *testing.T) {
+	const fixture = "hddesk1.eyJzIjoiaHR0cHM6Ly9zaGFyZS5leGFtcGxlLmNvbSIsImkiOiJzcnYtMSIsInciOiJjMlZqY21WMCJ9"
+	if got := desktopSignInCode("https://share.example.com", "srv-1", "c2VjcmV0"); got != fixture {
+		t.Fatalf("desktopSignInCode = %q, want %q", got, fixture)
+	}
+}
