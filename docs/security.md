@@ -246,12 +246,19 @@ the device-link address HMACs, and the server's public `serverID` is a one-way H
 
 **The known-browser cookie.** A web sign-in with "This is my computer" sets `__Host-hd_known`
 (`Path=/`, `HttpOnly`, `Secure`, `SameSite=Strict`, 180 days, no `Domain`), a random id signed with
-an HMAC under a key derived from the volume secret and bound to the account as it exists now. `/api`
+an HMAC under a key derived from the volume secret and bound to the account as it exists now and
+to its stored password hash. `/api`
 reads it on `POST /api/web/session` alone, for a lane and nothing else: a valid one gives that
 browser a sign-in lane of its own, so an owner's computer keeps its pace while strangers guess at
 the account. A forged, expired or other-account cookie reads as absent, and the cookie is not a
-credential. Lanes free when an administrator resets the account's password or the account changes
-it. Lanes are in memory and a restart clears them.
+credential. A sign-out and turning the web client off leave it valid; a password change or an
+administrator's reset of the password makes every cookie of the account stop verifying, so whoever
+once knew a password gains no lane under the next one, and the next kept sign-in sets a fresh
+cookie. Each refusal's `Retry-After` is 30 seconds at most, but while someone keeps guessing, a new
+browser or app signing in with a password alone may wait as long as that lasts; a kept browser,
+phone sign-in, a linked device and an administrator's password reset are not affected. Lanes free
+when an administrator resets the account's password or the account changes it. Lanes are in
+memory and a restart clears them.
 
 **Common passwords.** A chosen password is compared, after Unicode normalization and case folding,
 against the 10,000 most common passwords of 8 to 72 bytes and refused when it is on the list

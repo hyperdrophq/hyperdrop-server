@@ -358,11 +358,20 @@ one attempt per 30 seconds and answers every other attempt `429 locked-out` with
 per account name (case-folded, shared by the apps' sign-in and the web sign-in, and a name no account
 has is counted alike), a lane per kept browser, and a lane per share. A success on an account's or
 a share's lane keeps its count, because its failures are other people's guesses; a success on a
-kept browser's lane resets it. An administrator's password reset and the account's own password
+kept browser's lane resets it. A sign-in that checks no wrong password (one answered
+`totp-required` because the code is missing, or one that never reached the compare) gives back the
+slot it took, so an account with a second factor signs in with one slot, not two. An
+administrator's password reset and the account's own password
 change free the account's lane. Lanes live in a map of their own bounded at 65,536 entries, where
-a new key replaces an entry with no attempt in flight and the fewest failures, so a flood of made-up
-names cannot evict a throttled account. A kept browser is one where a web sign-in chose "This is my
-computer": it holds the `__Host-hd_known` cookie (see
+a new key replaces an entry with no attempt in flight, preferring the unthrottled one with the
+fewest failures, so a flood of made-up names evicts unthrottled names first: only when every
+sampled entry is throttled does one go, the one whose quiet hour ends soonest, and an entry with
+an attempt in flight never goes. Each refusal's `Retry-After` is 30 seconds at most, but while
+someone keeps guessing, a new browser or app signing in with a password alone may wait as long as
+that lasts; a kept browser, phone sign-in, a linked device and an administrator's password reset
+are not affected. A kept browser is one where a web sign-in chose "This is my
+computer": it holds the `__Host-hd_known` cookie, which a sign-out leaves valid and a password
+change or an administrator's reset of the password voids (see
 [`security.md`](security.md#guessing-and-rate-limits)). Phone sign-in for the web and for computers
 reads no lane, so an owner can always sign in with a phone already signed in.
 

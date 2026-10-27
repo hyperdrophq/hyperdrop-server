@@ -76,10 +76,16 @@ const pwBusyRetry = 5 * time.Second
 // together, and never blocks: it admits laneFree wrong guesses, then one
 // every laneSpacing, until laneQuiet passes with no failure, which frees it
 // again. Whoever spreads guesses over many addresses therefore gets at most
-// laneFree plus one per laneSpacing, and the owner caught behind the same
-// lane waits laneSpacing at most. The lanes live in a map of their own,
-// bounded by laneMaxKeys (evictLane), apart from the address and account
-// keys:
+// laneFree plus one per laneSpacing. Each refusal's Retry-After is
+// laneSpacing at most, but while someone keeps guessing, the owner signing
+// in on the same lane with a password alone (a new browser, an app) may wait
+// as long as that lasts. A kept browser, phone sign-in and a linked device
+// read no stranger lane, and an administrator's password reset frees it, so
+// none of those waits. An attempt that checks no wrong guess gives its slot
+// back (pwAttempt.abandon), so a password-only leg that a second factor
+// answers with totp-required costs the account's sign-in no second slot.
+// The lanes live in a map of their own, bounded by laneMaxKeys (evictLane),
+// apart from the address and account keys:
 //   - signin:<name>, the stranger lane of an account name;
 //   - known:<id>, the lane of one kept browser (knownLaneKey);
 //   - share:<id>, the lane of a share's password (shareLaneKey).
