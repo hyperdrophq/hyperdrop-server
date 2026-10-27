@@ -289,6 +289,11 @@ func (h *handler) listMyTokens(w http.ResponseWriter, r *http.Request) {
 		if tok.ViaToken != "" {
 			row["viaToken"] = tok.ViaToken
 		}
+		// A web session says so: a revoke of the device that approved it
+		// always takes it along, and a client names it before confirming.
+		if tok.Kind != "" {
+			row["kind"] = tok.Kind
+		}
 		// A computer a phone signed in says so, and names the device that
 		// approved it as it was labelled then, kept after that device goes.
 		if tok.SignInMethod != "" {

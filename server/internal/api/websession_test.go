@@ -737,6 +737,31 @@ func TestCallerTokenIsTheWebSession(t *testing.T) {
 	}
 }
 
+// A web session lists with kind "web" and a device token with no kind, so a
+// client can name the sessions a revoke takes with it.
+func TestTheTokenListMarksAWebSession(t *testing.T) {
+	f := newWebFixture(t, true)
+	f.signIn(t, false)
+	rec := doReq(t, f.h, "GET", "/api/me/tokens", f.aliceDevice, "")
+	if rec.Code != 200 {
+		t.Fatalf("tokens: %d %s", rec.Code, rec.Body)
+	}
+	var out struct {
+		Tokens []map[string]any `json:"tokens"`
+	}
+	unmarshal(t, rec, &out)
+	kinds := map[string]any{}
+	for _, row := range out.Tokens {
+		kinds[row["label"].(string)] = row["kind"]
+	}
+	if kinds["Web browser · Chrome on Windows"] != "web" {
+		t.Fatalf("the web session's kind is %v in %s", kinds["Web browser · Chrome on Windows"], rec.Body)
+	}
+	if k, ok := kinds["test"]; !ok || k != nil {
+		t.Fatalf("the device token carries kind %v in %s", k, rec.Body)
+	}
+}
+
 func TestWindowCheckOnWebHeader(t *testing.T) {
 	f := newWebFixture(t, true)
 	raw := f.signIn(t, false)
