@@ -36,6 +36,14 @@ type SignIn struct {
 	At         time.Time `json:"at"`
 }
 
+// LabelPrefix is what the server writes before a computer's own label on the
+// token a phone signed in.
+const LabelPrefix = "Phone sign-in: "
+
+// LabelOf is the label a computer gave itself, from the label the server
+// stored on its token: LabelPrefix removed once, a label without it as is.
+func LabelOf(stored string) string { return strings.TrimPrefix(stored, LabelPrefix) }
+
 // systems are the words for the client platforms a sign-in names.
 var systems = map[string]string{"macos": "macOS", "windows": "Windows", "linux": "Linux", "ios": "iOS", "android": "Android"}
 
