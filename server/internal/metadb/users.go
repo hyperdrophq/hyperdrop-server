@@ -38,6 +38,12 @@ type Token struct {
 	ExpiresAt     time.Time // the session ends at this instant whatever its use
 	ElevatedUntil time.Time // admin changes are allowed until this instant; zero = never
 	Keep          bool      // kept on the signer's own computer: 30 days, sliding
+	// SignInMethod is SignInMethodPhone for a computer a signed-in phone
+	// approved (desktopsignin.go) and "" for any other sign-in.
+	// ApprovedByLabel is the approving device's label at the approval; it
+	// stays after that device goes, unlike ViaToken.
+	SignInMethod    string
+	ApprovedByLabel string
 	// Slid is set on the Token UserByWebSession answers when that lookup
 	// moved a kept session's limits, so the caller re-sets the cookie's
 	// lifetime with them; it is never stored.
@@ -139,11 +145,12 @@ const tokensOf = ` FROM tokens WHERE username = ? ORDER BY created_at, id` // #n
 
 // tokenCols are the token columns scanUser reads, in scanToken's order.
 var tokenCols = []string{"id", "sha256", "label", "created_at", "last_used_at", "client_version", "client_platform",
-	"via_token", "kind", "idle_until", "expires_at", "elevated_until", "keep"}
+	"via_token", "kind", "idle_until", "expires_at", "elevated_until", "keep", "sign_in_method", "approved_by_label"}
 
 // asIsTokenCols is tokenCols for a volume opened as is, which may predate the
 // additive columns only the serving open adds: each one the volume lacks
-// reads as NULL, so its tokens read as device tokens with no approver.
+// reads as NULL, so its tokens read as device tokens with no approver and no
+// sign-in method.
 func asIsTokenCols(tx *sql.Tx) (string, error) {
 	rows, err := tx.Query(`SELECT name FROM pragma_table_info('tokens')`)
 	if err != nil {
@@ -168,12 +175,13 @@ func scanToken(rows *sql.Rows) (Token, error) {
 	var tok Token
 	var c int64
 	var lu, idle, expires, elevated, keep sql.NullInt64
-	var via, kind sql.NullString
+	var via, kind, method, approvedBy sql.NullString
 	if err := rows.Scan(&tok.ID, &tok.SHA256, &tok.Label, &c, &lu, &tok.ClientVersion, &tok.ClientPlatform, &via,
-		&kind, &idle, &expires, &elevated, &keep); err != nil {
+		&kind, &idle, &expires, &elevated, &keep, &method, &approvedBy); err != nil {
 		return Token{}, err
 	}
 	tok.ViaToken, tok.Kind = via.String, kind.String
+	tok.SignInMethod, tok.ApprovedByLabel = method.String, approvedBy.String
 	tok.CreatedAt = fromNS(c)
 	for _, f := range []struct {
 		v  sql.NullInt64
@@ -628,12 +636,23 @@ func insertToken(tx *sql.Tx, name, label string, now time.Time, keep ...string) 
 
 // insertTokenCreatedAt is insertToken recording createdAt verbatim.
 func insertTokenCreatedAt(tx *sql.Tx, name, label string, createdAt time.Time, keep ...string) (string, error) {
-	raw, id := "hd_u_"+randomHex(32), randomHex(8)
-	if _, err := tx.Exec(`INSERT INTO tokens(id, username, sha256, label, created_at) VALUES(?, ?, ?, ?, ?)`,
-		id, name, TokenHash(raw), clampLabel(label), toNS(createdAt)); err != nil {
+	raw, id, err := insertTokenRow(tx, name, label, createdAt)
+	if err != nil {
 		return "", err
 	}
 	return raw, trimTokens(tx, name, append(keep, id))
+}
+
+// insertTokenRow stores a new device token created at createdAt and answers
+// its raw credential and its id. It never trims the account: a caller that
+// must not sign another device out (MintDesktopSignIn) uses it directly.
+func insertTokenRow(tx *sql.Tx, name, label string, createdAt time.Time) (raw, id string, err error) {
+	raw, id = "hd_u_"+randomHex(32), randomHex(8)
+	if _, err := tx.Exec(`INSERT INTO tokens(id, username, sha256, label, created_at) VALUES(?, ?, ?, ?, ?)`,
+		id, name, TokenHash(raw), clampLabel(label), toNS(createdAt)); err != nil {
+		return "", "", err
+	}
+	return raw, id, nil
 }
 
 // trimTokens signs out the account's least recently used tokens past

@@ -35,6 +35,8 @@ var additiveColumns = []struct{ table, column, decl string }{
 	{"tokens", "expires_at", "INTEGER"},
 	{"tokens", "elevated_until", "INTEGER"},
 	{"tokens", "keep", "INTEGER"},
+	{"tokens", "sign_in_method", "TEXT"},
+	{"tokens", "approved_by_label", "TEXT"},
 	{"device_links", "stepped_up", "INTEGER"},
 	{"files", "fold_key", "TEXT"},
 	{"folders", "fold_key", "TEXT"},
@@ -69,6 +71,18 @@ var additiveObjects = []string{
 	`CREATE INDEX IF NOT EXISTS device_links_user ON device_links(username)`,
 	`CREATE INDEX IF NOT EXISTS files_fold ON files(share_id, fold_key)`,
 	`CREATE INDEX IF NOT EXISTS folders_fold ON folders(share_id, fold_key)`,
+	`CREATE TABLE IF NOT EXISTS sign_in_events (
+  id                INTEGER PRIMARY KEY,
+  username          TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
+  at                INTEGER NOT NULL,
+  token_id          TEXT,
+  label             TEXT NOT NULL,
+  approver_token_id TEXT,
+  approver_label    TEXT NOT NULL,
+  addr_mark         TEXT NOT NULL
+) STRICT`,
+	`CREATE INDEX IF NOT EXISTS sign_in_events_approver ON sign_in_events(approver_token_id, at)`,
+	`CREATE INDEX IF NOT EXISTS sign_in_events_user ON sign_in_events(username, at)`,
 }
 
 // ensureAdditive adds every additive column and object the volume lacks,

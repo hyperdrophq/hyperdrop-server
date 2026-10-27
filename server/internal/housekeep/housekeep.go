@@ -84,9 +84,13 @@ type Result struct {
 	// absolute limit.
 	WebSessions    int
 	WebSessionsErr error
-	OptimizeErr    error
-	BackedUp       bool
-	BackupErr      error
+	// SignInEvents counts the audit rows of computers signed in by phone
+	// swept metadb.SignInEventsFor after they were written.
+	SignInEvents    int
+	SignInEventsErr error
+	OptimizeErr     error
+	BackedUp        bool
+	BackupErr       error
 	// MissingChecked is whether this pass counted stored files missing from
 	// disk (once a day, and on a process's first pass); MissingFiles is the
 	// count.
@@ -117,6 +121,7 @@ func (r Result) Lines() []string {
 	add(r.Changes, r.ChangesErr, "pruned journal rows:", "change journal")
 	add(r.DeviceLinks, r.DeviceLinksErr, "removed old links:", "device links")
 	add(r.WebSessions, r.WebSessionsErr, "removed expired sessions:", "web sessions")
+	add(r.SignInEvents, r.SignInEventsErr, "removed old records:", "sign-in records")
 	if r.MissingFiles > 0 {
 		out = append(out, fmt.Sprintf("integrity: %d stored file(s) missing from disk", r.MissingFiles))
 	}
@@ -159,6 +164,7 @@ func (p *Pass) Run() Result {
 	r.Changes, r.ChangesErr = p.DB.PruneChanges(now.Add(-metadb.ChangesRetention))
 	r.DeviceLinks, r.DeviceLinksErr = p.DB.PruneDeviceLinks(now.Add(-DeviceLinkMaxAge))
 	r.WebSessions, r.WebSessionsErr = p.DB.PruneWebSessions(now)
+	r.SignInEvents, r.SignInEventsErr = p.DB.PruneSignInEvents(now.Add(-metadb.SignInEventsFor))
 	r.OptimizeErr = p.DB.Optimize()
 	if p.DataDir != "" {
 		r.BackedUp, r.BackupErr = p.backup(now)

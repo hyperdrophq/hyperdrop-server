@@ -476,6 +476,30 @@ func TestThePassPrunesOldDeviceLinks(t *testing.T) {
 	}
 }
 
+func TestThePassPrunesOldSignInEvents(t *testing.T) {
+	x := setup(t)
+	if _, err := x.db.MintToken("alice", "phone"); err != nil {
+		t.Fatal(err)
+	}
+	alice, err := x.db.User("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := x.db.MintDesktopSignIn("alice", alice.Tokens[0].ID, "Mac", "macos", "m", x.now); err != nil {
+		t.Fatal(err)
+	}
+	if res := x.pass(x.now.Add(metadb.SignInEventsFor - time.Hour)); res.SignInEvents != 0 || res.SignInEventsErr != nil {
+		t.Fatalf("within the 90 days: %+v", res)
+	}
+	res := x.pass(x.now.Add(metadb.SignInEventsFor + time.Minute))
+	if res.SignInEvents != 1 || res.SignInEventsErr != nil {
+		t.Fatalf("past the 90 days: %+v", res)
+	}
+	if !slices.ContainsFunc(res.Lines(), func(l string) bool { return strings.Contains(l, "sign-in records") && strings.Contains(l, "1") }) {
+		t.Fatalf("lines %q name no sign-in record", res.Lines())
+	}
+}
+
 func TestPassCountsStoredFilesMissingFromDisk(t *testing.T) {
 	x := setup(t)
 	d := x.share(t, metadb.CreateOptions{})

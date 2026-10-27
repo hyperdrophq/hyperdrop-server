@@ -45,6 +45,18 @@ var (
 	ErrDeviceLinkWrongNumber = errors.New("that is not the number the phone shows")
 )
 
+// The refusals of a computer's sign-in by phone (MintDesktopSignIn).
+// ErrAdminRefused is an administrator's account, which never signs in that
+// way; ErrSignInLimit is an approving device that already approved
+// DesktopSignInsPerDay sign-ins in the last DesktopSignInWindow;
+// ErrTooManyDevices is an account already holding MaxTokensPerAccount
+// tokens, since that mint never signs another device out to make room.
+var (
+	ErrAdminRefused   = errors.New("an administrator's account cannot be signed in by phone")
+	ErrSignInLimit    = errors.New("this device has signed in as many computers as it may today")
+	ErrTooManyDevices = errors.New("this account is signed in on as many devices as it may be")
+)
+
 // notFound is ErrNotFound naming what is missing, so the message a route
 // relays says which: "file a/b.txt not found".
 func notFound(what string) error { return &namedError{msg: what + " not found", is: ErrNotFound} }
