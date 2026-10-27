@@ -53,10 +53,12 @@ func keyLimit(key string) (limit int, block time.Duration) {
 // how often stale entries are swept, whatever the map's size.
 //
 // An account's keys (totp:, token:, account:, web:) are not counted against
-// the bound and are never evicted: they are made only for an account the
+// the bound and are never evicted: each is made only for an account the
 // caller proved the password of, a token the caller holds, or an account
-// that exists (webSignInKey), so there are at most as many as there are
-// accounts and their tokens (MaxTokensPerAccount each).
+// that exists (webSignInKey). A key outlives its token or account until it
+// goes stale, when the sweep drops it: no attempt in flight, no failure
+// inside pwFailWindow and no block (pwBlockFor at most). So the map holds
+// the keys guessed at within the last pwFailWindow and those still blocked.
 const (
 	pwMaxKeys    = 1 << 16
 	pwEvictProbe = 8
@@ -90,7 +92,7 @@ type pwAttempts struct {
 type pwLimiter struct {
 	mu        sync.Mutex
 	byKey     map[string]*pwAttempts // address keys, bounded by pwMaxKeys
-	accounts  map[string]*pwAttempts // account and token keys, bounded by the rows they name
+	accounts  map[string]*pwAttempts // account and token keys, swept once stale
 	lastPrune time.Time
 }
 
