@@ -860,7 +860,7 @@ Refusals:
 | `507` | `quota` | The commit's net bytes (new, less the bytes of the files it replaces and deletes) would pass the owner's quota, or a staged upload would, counted with everything the owner's open publishes hold. |
 | `409` | `conflict` | The commit's rows are written but moving its files into place failed; the server finishes it within minutes (its housekeeping pass), or when it restarts. No staged upload into that publish, commit or abort of it runs meanwhile, and a `POST …/move` whose `from` or `to` is at, above or beneath a path the commit names is refused the same way. |
 | `413` | | More than 20,000 paths in `files` or in `delete`. |
-| `400` | | No path at all, a path that is not a clean relative path, or a path named twice. |
+| `400` | | No path at all, a path that is not a clean relative path, a path named twice, or a `base` naming more paths than `files` and `delete` together. |
 
 ### Early links
 

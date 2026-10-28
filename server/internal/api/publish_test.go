@@ -614,7 +614,8 @@ func TestPublishCommitBodiesAreBounded(t *testing.T) {
 	if rec := commitPublish(t, h, id, pid, string(body)); rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("commit of %d files: %d %s", len(paths), rec.Code, rec.Body)
 	}
-	for _, body := range []string{`{}`, `{"files":["../x"]}`, `{"files":["a.txt","a.txt"]}`, `{"files":["a.txt"],"delete":["a.txt"]}`} {
+	for _, body := range []string{`{}`, `{"files":["../x"]}`, `{"files":["a.txt","a.txt"]}`, `{"files":["a.txt"],"delete":["a.txt"]}`,
+		`{"files":["a.txt"],"base":{"a.txt":"","b.txt":""}}`} {
 		if rec := commitPublish(t, h, id, pid, body); rec.Code != http.StatusBadRequest {
 			t.Fatalf("commit %s: %d %s", body, rec.Code, rec.Body)
 		}
