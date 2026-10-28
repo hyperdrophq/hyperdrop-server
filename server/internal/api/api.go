@@ -283,7 +283,7 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 		inboxSlots: newInboxSlots(),
 		liveShareReg: liveshare.NewRegistry(liveshare.Config{
 			Grace: grace, NewID: newLiveShareID(shareid.NewID, liveShareIDExists),
-			NewSlug: shareid.NewSlug, MaxVisitors: metadb.MaxVisitorsPerShare,
+			NewSlug: shareid.NewSlug, NewFileKey: shareid.NewFileKey, MaxVisitors: metadb.MaxVisitorsPerShare,
 			MaxFiles: liveShareManifestMaxFiles,
 		}),
 		visits: newVisitTracker(b.DB),
@@ -915,6 +915,11 @@ type fileOut struct {
 	// back. Filled by resolvedRow on a MEDIA share's owner view only; public
 	// pages read the tiles themselves.
 	HasThumb bool `json:"hasThumb,omitempty"`
+	// FileKey is the file's direct-link key. Only the owner's answers carry
+	// it (a live share's create, add-files and resume answers fill it from
+	// the registry record); toFileOut never sets it and public pages never
+	// read it.
+	FileKey string `json:"fileKey,omitempty"`
 }
 
 func toFileOut(f fileView) fileOut {

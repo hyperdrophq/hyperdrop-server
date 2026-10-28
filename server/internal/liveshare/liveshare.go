@@ -8,6 +8,8 @@ import (
 	"errors"
 	"sync"
 	"time"
+
+	"hyperdrop/server/internal/shareid"
 )
 
 const (
@@ -29,6 +31,9 @@ type File struct {
 	Mime  string
 	MTime time.Time
 	Slug  string // minted by Create
+	// Key is the file's direct-link key, minted beside Slug and kept for the
+	// file's life in the share.
+	Key string
 }
 
 type Record struct {
@@ -73,6 +78,7 @@ type Config struct {
 	AddressWait  time.Duration    // 0 = 30 s; how long NewJob waits for a place of the visitor's address
 	NewID        func() string    // shareid.NewID
 	NewSlug      func() string    // shareid.NewSlug
+	NewFileKey   func() string    // shareid.NewFileKey
 	Now          func() time.Time // tests inject a fake clock
 }
 
@@ -81,10 +87,15 @@ type Registry struct {
 
 	mu     sync.Mutex
 	shares map[string]*liveShare
+	// keys maps each live file's key to its share and slug; every path that
+	// adds, drops or ends a share's files keeps it in step under mu.
+	keys map[string]fileRef
 	// drained is closed by Drain and never replaced: a closed channel wins
 	// every later select, so parked polls release and new ones never park.
 	drained chan struct{}
 }
+
+type fileRef struct{ id, slug string }
 
 // liveShare is the mutable server-side state around an immutable Record.
 type liveShare struct {
@@ -122,7 +133,10 @@ func NewRegistry(cfg Config) *Registry {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	return &Registry{cfg: cfg, shares: map[string]*liveShare{}, drained: make(chan struct{})}
+	if cfg.NewFileKey == nil {
+		cfg.NewFileKey = shareid.NewFileKey
+	}
+	return &Registry{cfg: cfg, shares: map[string]*liveShare{}, keys: map[string]fileRef{}, drained: make(chan struct{})}
 }
 
 // sweepLocked removes every share whose grace has expired. Called at the top of
@@ -135,9 +149,53 @@ func (g *Registry) sweepLocked() {
 		expired := s.rec.ExpiresAt != nil && now.After(*s.rec.ExpiresAt)
 		if expired || (s.parked == 0 && now.Sub(s.lastSeen) > g.cfg.Grace) {
 			s.jobs.failAll("live-share-ended")
-			delete(g.shares, id)
+			g.forgetLocked(id)
 		}
 	}
+}
+
+// indexLocked records the keys of rec's files, and unindexLocked forgets
+// them; forgetLocked drops a whole share with its keys.
+func (g *Registry) indexLocked(rec Record) {
+	for _, f := range rec.Files {
+		if f.Key != "" {
+			g.keys[f.Key] = fileRef{id: rec.ID, slug: f.Slug}
+		}
+	}
+}
+
+func (g *Registry) unindexLocked(rec Record) {
+	for _, f := range rec.Files {
+		delete(g.keys, f.Key)
+	}
+}
+
+func (g *Registry) forgetLocked(id string) {
+	if s, ok := g.shares[id]; ok {
+		g.unindexLocked(s.rec)
+		delete(g.shares, id)
+	}
+}
+
+// ByFileKey resolves a direct-link key to its live share and the file's
+// slug. A key of the wrong shape, an unknown key and a key whose share has
+// ended all answer false.
+func (g *Registry) ByFileKey(key string) (Record, string, bool) {
+	if !shareid.ValidFileKey(key) {
+		return Record{}, "", false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.sweepLocked()
+	ref, ok := g.keys[key]
+	if !ok {
+		return Record{}, "", false
+	}
+	s, ok := g.shares[ref.id]
+	if !ok {
+		return Record{}, "", false
+	}
+	return s.rec, ref.slug, true
 }
 
 func (g *Registry) Create(rec Record) (Record, error) {
@@ -158,8 +216,10 @@ func (g *Registry) Create(rec Record) (Record, error) {
 	rec.PasswordGen = 1
 	for i := range rec.Files {
 		rec.Files[i].Slug = g.cfg.NewSlug()
+		rec.Files[i].Key = g.cfg.NewFileKey()
 	}
 	g.shares[rec.ID] = &liveShare{rec: rec, lastSeen: rec.CreatedAt, jobs: newJobSet()}
+	g.indexLocked(rec)
 	return rec, nil
 }
 
@@ -268,7 +328,7 @@ func (g *Registry) DeleteOwner(owner string) {
 	for id, s := range g.shares {
 		if s.rec.Owner == owner {
 			s.jobs.failAll("live-share-ended")
-			delete(g.shares, id)
+			g.forgetLocked(id)
 		}
 	}
 }
@@ -281,6 +341,6 @@ func (g *Registry) Delete(id, owner string) bool {
 		return false
 	}
 	s.jobs.failAll("live-share-ended")
-	delete(g.shares, id)
+	g.forgetLocked(id)
 	return true
 }

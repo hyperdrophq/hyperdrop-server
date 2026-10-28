@@ -70,6 +70,19 @@ func liveShareView(rec liveshare.Record) shareView {
 	return v
 }
 
+// liveShareAnswer is the owner's answer for a live record: the share as
+// every route shapes it, with each file's direct-link key. The files of the
+// view follow the record's order, one for one.
+func liveShareAnswer(rec liveshare.Record) shareOut {
+	so := toShareOut(liveShareView(rec))
+	for i := range so.Files {
+		if i < len(rec.Files) {
+			so.Files[i].FileKey = rec.Files[i].Key
+		}
+	}
+	return so
+}
+
 // createLiveShare mints a relay-only share: nothing is written to disk, and
 // the registry mints the ID and every file's public slug the same way a
 // stored share's manifest does.
@@ -135,7 +148,7 @@ func (h *handler) createLiveShare(w http.ResponseWriter, r *http.Request) {
 		resumed, err := h.liveShareReg.Resume(req.Resume, rec)
 		switch err {
 		case nil:
-			writeJSON(w, http.StatusOK, toShareOut(liveShareView(resumed)))
+			writeJSON(w, http.StatusOK, liveShareAnswer(resumed))
 		case liveshare.ErrResumeMismatch:
 			writeErrorCode(w, http.StatusConflict, "live-share-resume-mismatch",
 				"the local files changed since this live share stopped")
@@ -166,7 +179,7 @@ func (h *handler) createLiveShare(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, toShareOut(liveShareView(rec)))
+	writeJSON(w, http.StatusCreated, liveShareAnswer(rec))
 }
 
 // liveSharePark is overridable in tests, like watchTimeout.
@@ -402,7 +415,7 @@ func (h *handler) patchLiveShare(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		writeRefusal(w, err)
 	default:
-		writeJSON(w, http.StatusOK, toShareOut(liveShareView(rec)))
+		writeJSON(w, http.StatusOK, liveShareAnswer(rec))
 	}
 }
 
