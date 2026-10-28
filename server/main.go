@@ -858,7 +858,7 @@ func main() {
 	// A publish whose commit journal remains is a commit a crash or a failed
 	// rename stopped: settled here, before the listener starts, so no
 	// visitor reads rows naming bytes still in stage/.
-	finished, reopened, err := housekeep.FinishPublishes(db, store)
+	finished, reopened, err := bootPublishes(db, store)
 	if err != nil {
 		log.Printf("boot pass: publishes left for the next boot: %v", err)
 	}
@@ -1592,4 +1592,16 @@ func diskReservePercent(v string) (int, error) {
 		return 0, fmt.Errorf("invalid value %q (want 0-90)", v)
 	}
 	return pct, nil
+}
+
+// bootPublishes settles the commit journals the boot pass found. The
+// database spells paths as the volume does before the first journal is
+// judged: a commit's rows and a later upload's are spelled that way, so on
+// a volume that folds case only a spelled lookup finds them. api.NewServer
+// sets the same answer (b.FS.SamePath) when it builds the handler.
+func bootPublishes(db *metadb.DB, store *sharefs.FS) (finished, reopened int, err error) {
+	if store.FoldsCase() {
+		db.SetFoldCase(store.SamePath)
+	}
+	return housekeep.FinishPublishes(db, store)
 }
