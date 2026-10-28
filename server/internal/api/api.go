@@ -510,6 +510,13 @@ func (h *handler) routes() http.Handler {
 	// Its clear: the web sign-out's file-origin half. The literal segment
 	// takes precedence over {id}, and "clear" is never a share id.
 	mux.HandleFunc("GET /access/clear", h.accessClear)
+	// A file link: one file of one share, addressed by a key that names
+	// neither (filelink.go). Its status poll answers JSON, so its 404 stays
+	// JSON.
+	mux.HandleFunc("GET /f/{fileKey}", h.brandedNotFound(h.fileLinkView))
+	mux.HandleFunc("GET /f/{fileKey}/download", h.brandedNotFound(h.fileLinkDownload))
+	mux.HandleFunc("GET /f/{fileKey}/status", h.fileLinkStatus)
+	mux.HandleFunc("POST /f/{fileKey}/unlock", h.brandedNotFound(h.fileLinkUnlock))
 	// The inbox surface: the upload page and the one ANONYMOUS
 	// write path the server has. Its auth is the request id plus the
 	// password cookie when the request is protected, checked inside the

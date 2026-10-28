@@ -174,6 +174,13 @@ func (h *handler) withImage(c ogCard, r *http.Request, v shareView) ogCard {
 	return c
 }
 
+// fileLinkCard is the card a file link unfurls as: the file's base name, its
+// kind and size, at the link's own address, on the generic tile. It reads
+// nothing of the share, so it names neither the share nor another file.
+func (h *handler) fileLinkCard(r *http.Request, key string, v shareView, f fileView) ogCard {
+	return h.newCard(r, path.Base(f.Path), typeLabel(f.Mime, f.Path)+" · "+humanSize(f.Size)+" · "+cardFooter, "/f/"+key)
+}
+
 // renderCard writes the standalone card page in place of a file or zip.
 func (h *handler) renderCard(w http.ResponseWriter, c ogCard) {
 	h.renderPage(w, framable, 0, false, cardTmpl, map[string]any{

@@ -1,7 +1,9 @@
 package api
 
 import (
+	"html/template"
 	"net/http"
+	"path"
 )
 
 // The "it's coming" page: served on /view, /download and /zip while the
@@ -56,4 +58,26 @@ func (h *handler) renderWaiting(w http.ResponseWriter, v shareView, f *fileView,
 		}
 	}
 	h.renderPage(w, framable, 0, true, waitingTmpl, d)
+}
+
+// fileLinkWaitingTmpl is a file link's waiting page: the file's base name and
+// the one-file sentence, reloading itself until the reload serves the file.
+var fileLinkWaitingTmpl = template.Must(template.New("file-link-waiting").Parse(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="5"><meta name="robots" content="noindex">
+<title>{{.Title}}</title></head>
+<body><h1>{{.Title}}</h1><p>{{.Waiting}}</p></body></html>
+`))
+
+// renderFileLinkWaiting is the still-uploading page of a file link. It is
+// built from the file alone, so it names neither the share nor another file.
+// willView says the finished reload renders the file in the browser rather
+// than downloading it.
+func (h *handler) renderFileLinkWaiting(w http.ResponseWriter, f fileView, willView bool) {
+	d := waitingData{Title: path.Base(f.Path),
+		Waiting: "Still uploading: your download will start automatically the moment it's ready."}
+	if willView {
+		d.Waiting = "Still uploading: the file will appear right here the moment it's ready."
+	}
+	h.renderPage(w, framable, 0, true, fileLinkWaitingTmpl, d)
 }

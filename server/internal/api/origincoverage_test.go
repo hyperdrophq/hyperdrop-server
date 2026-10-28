@@ -75,6 +75,10 @@ var routeOrigins = map[string]originClass{
 	"/site/{id}/{path...}":         onFile,
 	"/download/{id}/{path...}":     onFile,
 	"/zip/{id}":                    onFile,
+	"/f/{fileKey}":                 onFile,
+	"/f/{fileKey}/download":        onFile,
+	"/f/{fileKey}/status":          onFile,
+	"/f/{fileKey}/unlock":          onFile,
 	"/receive/{id}":                onApp,
 	"/receive/{id}/files/{name}":   onApp,
 }
@@ -132,6 +136,7 @@ func samplePath(pattern string) string {
 	r := strings.NewReplacer(
 		"{$}", "",
 		"{id}", "Qx7mK2pR9v",
+		"{fileKey}", "3mJr7AoUXx2Wqd4p8bPZtK",
 		"{path...}", "dir/file.txt",
 		"{slug}", "0192b3c4-5678-4abc-8def-0123456789ab",
 		"{name}", "alice",

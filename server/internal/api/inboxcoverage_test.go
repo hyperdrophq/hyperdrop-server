@@ -4,8 +4,10 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"hyperdrop/server/internal/linked"
+	"hyperdrop/server/internal/shareid"
 )
 
 // What an INBOX owes each public route. An inbox collects files
@@ -88,6 +90,12 @@ var routeExposure = map[string]inboxExposure{
 	"GET /access/{id}": hidden,
 	// Clears the access cookies the request carries and reads no share.
 	"GET /access/clear": notShareScoped,
+	// A file link resolves its key to a share through the inbox-refusing
+	// gate, so a key planted for an inbox's file opens nothing.
+	"GET /f/{fileKey}":          hidden,
+	"GET /f/{fileKey}/download": hidden,
+	"GET /f/{fileKey}/status":   hidden,
+	"POST /f/{fileKey}/unlock":  hidden,
 }
 
 // Every registered public route is classified, and every classification is a
@@ -131,10 +139,20 @@ func TestAnInboxIsHiddenOnEveryPublicReadRoute(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := New(testBackendWithRoots(t, roots), "2.0.0", testDomain(t), nil)
+	dir := t.TempDir()
+	b := testBackendAt(t, dir)
+	b.Roots = roots
+	h := New(b, "2.0.0", testDomain(t), nil)
 	ordinary, ordinarySlug := publicProbeShare(t, h, false)
+	ordinaryKey := mintFileKey(t, h, testToken, ordinary, ordinarySlug)
 	link, linkSlug := publicProbeShare(t, h, true)
+	// The owner's route and metadb both refuse to mint an inbox's key, so the
+	// row is planted, as a hand edit or a bug elsewhere would plant it.
+	linkKey := shareid.NewFileKey()
+	execRaw(t, dir, `INSERT INTO file_links(file_key, share_id, slug, created_at) VALUES(?, ?, ?, ?)`,
+		linkKey, link, linkSlug, time.Now().UnixNano())
 	linkedID, linkedSlug := publicProbeLinkedShare(t, h)
+	linkedKey := mintFileKey(t, h, testToken, linkedID, linkedSlug)
 
 	// A well-formed id that names nothing, for the routes that answer before
 	// they look anything up.
@@ -146,21 +164,21 @@ func TestAnInboxIsHiddenOnEveryPublicReadRoute(t *testing.T) {
 		switch exposure {
 		case hidden:
 			// The ordinary share proves the route can answer at all.
-			served := doReq(t, h, method, inboxPath(pattern, ordinary, ordinarySlug), "", "")
+			served := doReq(t, h, method, inboxPath(pattern, ordinary, ordinarySlug, ordinaryKey), "", "")
 			if served.Code == 404 {
 				t.Errorf("%s %s = 404 for an ORDINARY share: this probe cannot tell a "+
 					"refused inbox from a route with nothing to serve", method, pattern)
 				continue
 			}
-			path := inboxPath(pattern, link, linkSlug)
+			path := inboxPath(pattern, link, linkSlug, linkKey)
 			if rec := doReq(t, h, method, path, "", ""); rec.Code != 404 {
 				t.Errorf("%s %s = %d, want 404: this route serves an inbox's content "+
 					"to anyone holding the link", method, path, rec.Code)
 			}
 			tested++
 		case beforeLookup:
-			mine := doReq(t, h, method, inboxPath(pattern, link, linkSlug), "", "")
-			none := doReq(t, h, method, inboxPath(pattern, stranger, linkSlug), "", "")
+			mine := doReq(t, h, method, inboxPath(pattern, link, linkSlug, linkKey), "", "")
+			none := doReq(t, h, method, inboxPath(pattern, stranger, linkSlug, linkKey), "", "")
 			wantLocation := strings.Replace(none.Header().Get("Location"), stranger, link, 1)
 			if mine.Code != none.Code || mine.Header().Get("Location") != wantLocation {
 				t.Errorf("%s %s answers %d for an inbox and %d for an id that never "+
@@ -183,7 +201,7 @@ func TestAnInboxIsHiddenOnEveryPublicReadRoute(t *testing.T) {
 			continue
 		}
 		method, pattern, _ := strings.Cut(key, " ")
-		path := inboxPath(pattern, linkedID, linkedSlug)
+		path := inboxPath(pattern, linkedID, linkedSlug, linkedKey)
 		if rec := doReq(t, h, method, path, "", ""); rec.Code == 404 {
 			t.Errorf("%s %s = 404 for a LINKED share: this route should serve its content "+
 				"like an ordinary share", method, path)
@@ -196,26 +214,26 @@ func TestAnInboxIsHiddenOnEveryPublicReadRoute(t *testing.T) {
 	// status route alone) its own JSON unavailable body. The probe holds a
 	// tile and a poster, and every route serves it before the revoke, so a
 	// sidecar route cannot pass here for having nothing to serve.
-	editedID, editedSlug := publicProbeRevokedShare(t, h, func(id, slug string) {
+	editedID, editedSlug, editedKey := publicProbeRevokedShare(t, h, func(id, slug, fileKey string) {
 		for key, exposure := range routeExposure {
 			if exposure != hidden {
 				continue
 			}
 			method, pattern, _ := strings.Cut(key, " ")
-			path := inboxPath(pattern, id, slug)
+			path := inboxPath(pattern, id, slug, fileKey)
 			if rec := doReq(t, h, method, path, "", ""); rec.Code == 404 {
 				t.Errorf("%s %s = 404 BEFORE the revoke: this probe cannot tell a "+
 					"refused revoked source from a route with nothing to serve", method, path)
 			}
 		}
 	})
-	for _, probe := range []struct{ id, slug string }{{editedID, editedSlug}} {
+	for _, probe := range []struct{ id, slug, key string }{{editedID, editedSlug, editedKey}} {
 		for key, exposure := range routeExposure {
 			if exposure != hidden {
 				continue
 			}
 			method, pattern, _ := strings.Cut(key, " ")
-			path := inboxPath(pattern, probe.id, probe.slug)
+			path := inboxPath(pattern, probe.id, probe.slug, probe.key)
 			rec := doReq(t, h, method, path, "", "")
 			if strings.Contains(rec.Body.String(), "<h1>hi</h1>") {
 				t.Errorf("%s %s served a revoked source's bytes", method, path)
@@ -231,18 +249,19 @@ func TestAnInboxIsHiddenOnEveryPublicReadRoute(t *testing.T) {
 	}
 
 	// A HIDDEN entry is the fifth: the share stays published and the hidden
-	// entry's link and tile are dead, so every route addressing it by slug
-	// or relpath must refuse it.
-	hiddenID, hiddenSlug := publicProbeHiddenEntry(t, h)
+	// entry's link and tile are dead, so every route addressing it by slug,
+	// relpath or file key must refuse it.
+	hiddenID, hiddenSlug, hiddenKey := publicProbeHiddenEntry(t, h)
 	for key, exposure := range routeExposure {
 		if exposure != hidden {
 			continue
 		}
 		method, pattern, _ := strings.Cut(key, " ")
-		if !strings.Contains(pattern, "{slug}") && !strings.Contains(pattern, "{path...}") {
+		if !strings.Contains(pattern, "{slug}") && !strings.Contains(pattern, "{path...}") &&
+			!strings.Contains(pattern, "{fileKey}") {
 			continue // a share-wide route: the share itself is still published
 		}
-		path := inboxPath(pattern, hiddenID, hiddenSlug)
+		path := inboxPath(pattern, hiddenID, hiddenSlug, hiddenKey)
 		rec := doReq(t, h, method, path, "", "")
 		if strings.Contains(rec.Body.String(), "<h1>hi</h1>") || rec.Header().Get("Content-Type") == "image/jpeg" {
 			t.Errorf("%s %s served a hidden entry", method, path)
@@ -336,11 +355,11 @@ func publicProbeLinkedShare(t *testing.T, h http.Handler) (string, string) {
 }
 
 // publicProbeRevokedShare builds a linked share owned by a granted user,
-// gives it a poster and its one entry a tile, hands both to live (which
-// asserts the share serves on every route while granted), then takes the
-// grant away with the confirmed users PATCH. Answers the share id and the
-// slug its one entry had while it was live.
-func publicProbeRevokedShare(t *testing.T, h http.Handler, live func(id, slug string)) (string, string) {
+// gives it a poster, its one entry a tile and a file key, hands them to live
+// (which asserts the share serves on every route while granted), then takes
+// the grant away with the confirmed users PATCH. Answers the share id, the
+// slug its one entry had while it was live, and that entry's key.
+func publicProbeRevokedShare(t *testing.T, h http.Handler, live func(id, slug, key string)) (string, string, string) {
 	t.Helper()
 	token := grantedUser(t, h, "revokee", "public-share")
 	rec := doReq(t, h, "POST", "/api/shares", token, `{"source":"public-share"}`)
@@ -358,21 +377,23 @@ func publicProbeRevokedShare(t *testing.T, h http.Handler, live func(id, slug st
 		string(aJPEG(t, 8, 6))); rec.Code != 204 {
 		t.Fatalf("revoked probe thumbnail = %d %s", rec.Code, rec.Body)
 	}
-	live(made.ID, slug)
+	key := mintFileKey(t, h, token, made.ID, slug)
+	live(made.ID, slug, key)
 	if rec := doReq(t, h, "PATCH", "/api/users/revokee", testToken, `{"sourceRoots":[],"confirmRevoke":true}`); rec.Code != 200 {
 		t.Fatalf("revoke = %d %s", rec.Code, rec.Body)
 	}
-	return made.ID, slug
+	return made.ID, slug, key
 }
 
 // publicProbeHiddenEntry builds a linked share of the fixture's
-// public-share folder, gives index.html a tile, proves the tile and the
-// entry serve, then hides the entry with the owner's PATCH. Answers the
-// share id and the hidden entry's slug.
-func publicProbeHiddenEntry(t *testing.T, h http.Handler) (string, string) {
+// public-share folder, gives index.html a tile and a file key, proves the
+// tile, the entry and the key serve, then hides the entry with the owner's
+// PATCH. Answers the share id, the hidden entry's slug and its key.
+func publicProbeHiddenEntry(t *testing.T, h http.Handler) (string, string, string) {
 	t.Helper()
 	id, slug := publicProbeLinkedShare(t, h)
-	for _, path := range []string{"/thumb/" + id + "/" + slug, "/download/" + id + "/" + slug} {
+	key := mintFileKey(t, h, testToken, id, slug)
+	for _, path := range []string{"/thumb/" + id + "/" + slug, "/download/" + id + "/" + slug, "/f/" + key} {
 		if rec := doReq(t, h, "GET", path, "", ""); rec.Code != 200 {
 			t.Fatalf("%s = %d before the hide, want 200", path, rec.Code)
 		}
@@ -381,10 +402,11 @@ func publicProbeHiddenEntry(t *testing.T, h http.Handler) (string, string) {
 		`{"linked":{"public-share":{"hide":["`+probeFileName+`"]}}}`); rec.Code != 200 {
 		t.Fatalf("hide = %d %s", rec.Code, rec.Body)
 	}
-	return id, slug
+	return id, slug, key
 }
 
-// inboxPath fills a mux pattern with this share's own id, slug and relpath.
+// inboxPath fills a mux pattern with this share's own id, slug, relpath and
+// file key.
 //
 // Distinct from samplePath, which uses fixed stand-ins: containment can only
 // be tested against content that really exists, since a made-up id answers 404
@@ -394,13 +416,14 @@ func publicProbeHiddenEntry(t *testing.T, h http.Handler) (string, string) {
 // while /site takes the file's RELPATH, because a site's pages reference each
 // other by name. Feeding one to the other 404s for a reason that has nothing
 // to do with the gate.
-func inboxPath(pattern, id, slug string) string {
+func inboxPath(pattern, id, slug, fileKey string) string {
 	wildcard := slug
 	if strings.HasPrefix(pattern, "/site/") {
 		wildcard = probeFileName
 	}
 	return strings.NewReplacer(
 		"{id}", id,
+		"{fileKey}", fileKey,
 		"{slug}", slug,
 		"{path...}", wildcard,
 		"{name}", probeFileName,

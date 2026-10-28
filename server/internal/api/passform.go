@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"html/template"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -56,7 +57,7 @@ func (h *handler) accessHopValid(value, id string, gen int) bool {
 }
 
 // signScoped signs scope+"id|exp|gen" and returns "<expUnix>.<hexMAC>".
-// "|" is a safe delimiter here because share IDs are 10-char base58
+// "|" is a safe delimiter here because share IDs and file keys are base58
 // (crypto/rand) and never contain it.
 func (h *handler) signScoped(scope, id string, gen int, exp time.Time) string {
 	msg := scope + id + "|" + strconv.FormatInt(exp.Unix(), 10) + "|" + strconv.Itoa(gen)
@@ -151,13 +152,14 @@ func (h *handler) cookieHonoured(r *http.Request) bool {
 		if r.Header.Get("Sec-Fetch-Mode") == "navigate" {
 			return true
 		}
-		// The one scripted fetch the FILE origin honours: its own waiting
-		// page polling /share/{id}/status. That page is OURS (a pending payload
-		// link renders it right there), the response is progress metadata,
-		// never payload bytes, and an uploaded page cannot forge the shape:
-		// the sandbox (serve.go) puts it in an opaque origin, whose fetches
-		// arrive Sec-Fetch-Site: cross-site, not same-origin.
-		return isStatusPath(r.URL.Path) &&
+		// The scripted fetches the FILE origin honours: its own waiting
+		// page polling /share/{id}/status, or /f/{fileKey}/status for a file
+		// link. That page is OURS (a pending payload link renders it right
+		// there), the response is progress metadata, never payload bytes,
+		// and an uploaded page cannot forge the shape: the sandbox (serve.go)
+		// puts it in an opaque origin, whose fetches arrive Sec-Fetch-Site:
+		// cross-site, not same-origin.
+		return (isStatusPath(r.URL.Path) || isFileLinkStatusPath(r.URL.Path)) &&
 			r.Header.Get("Sec-Fetch-Site") == "same-origin"
 	}
 	if openDests[dest] {
@@ -177,6 +179,51 @@ func (h *handler) setAccessCookie(w http.ResponseWriter, r *http.Request, id str
 	c := h.accessCookie(r, id, h.signAccess(id, gen, exp))
 	c.Expires = exp
 	http.SetCookie(w, c)
+}
+
+// fileLinkScope prefixes the message a file link's cookie (hdf_<fileKey>) is
+// signed over, so it never verifies as an access cookie, a site grant or a
+// hop token, and none of those verifies as it.
+const fileLinkScope = "file-link|"
+
+// fileCookieName is a file link's own cookie. It is named after the link's
+// key, never the share: the share's hd_<id> opens no file link, and a file
+// link never sets it.
+func fileCookieName(key string) string { return "hdf_" + key }
+
+// signFileAccess returns a file link's cookie value, "<expUnix>.<hexMAC>" over
+// "file-link|<fileKey>|<exp>|<passwordGen>". The share's password generation
+// binds it, so changing or removing the share's password signs every
+// file-link visitor out too.
+func (h *handler) signFileAccess(key string, gen int, exp time.Time) string {
+	return h.signScoped(fileLinkScope, key, gen, exp)
+}
+
+// validFileAccess reports whether the request carries an unexpired cookie for
+// this file link at the share's current password generation. Every cookie of
+// the name is tried, for the reason validAccess tries every hd_<id>.
+func (h *handler) validFileAccess(r *http.Request, key string, gen int) bool {
+	if !h.cookieHonoured(r) {
+		return false
+	}
+	for _, c := range r.CookiesNamed(fileCookieName(key)) {
+		if h.scopedValueValid(fileLinkScope, c.Value, key, gen) {
+			return true
+		}
+	}
+	return false
+}
+
+// setFileAccessCookie sets hdf_<fileKey>: host-only on the origin that
+// answered (the file origin), and scoped to the link's own path, so it
+// reaches /f/<fileKey> and its sub-routes and nothing else.
+func (h *handler) setFileAccessCookie(w http.ResponseWriter, r *http.Request, key string, gen int) {
+	exp := time.Now().Add(accessTTL)
+	http.SetCookie(w, &http.Cookie{
+		Name: fileCookieName(key), Value: h.signFileAccess(key, gen, exp),
+		Path: "/f/" + key, Expires: exp, HttpOnly: true, SameSite: http.SameSiteLaxMode,
+		Secure: h.cookieSecure(r),
+	})
 }
 
 // accessCookie is the hd_<id> cookie with the attributes every Set-Cookie
@@ -268,6 +315,18 @@ func (h *handler) renderPasswordForm(w http.ResponseWriter, r *http.Request, sh 
 	h.renderPage(w, unframed, code, false, passwordFormTmpl, map[string]any{
 		"ID": sh.ID, "Next": next, "Error": errMsg, "OG": h.protectedCard(r, sh).tags(),
 		"Action": h.passwordFormAction(r, sh.ID),
+	})
+}
+
+// renderFileLinkPassword is a file link's password form. It is built from the
+// key alone, so it names neither the share nor its file. It renders on the
+// file origin and posts there, to /f/{fileKey}/unlock, so its action is
+// relative. It carries no link card: an unfurler sees the bare form.
+func (h *handler) renderFileLinkPassword(w http.ResponseWriter, r *http.Request, key, next, errMsg string, code int) {
+	h.mintVisitor(w, r)
+	h.renderPage(w, unframed, code, false, passwordFormTmpl, map[string]any{
+		"Next": next, "Error": errMsg, "OG": template.HTML(""),
+		"Action": "/f/" + key + "/unlock",
 	})
 }
 

@@ -135,6 +135,17 @@ func withoutPassword(u *url.URL) string {
 // since knowing one share's password says nothing about another's, and
 // leaves the share's lane as it is: its failures are strangers' guesses.
 func (h *handler) unlockShare(w http.ResponseWriter, r *http.Request, v shareView, password string) (unlocked, done bool) {
+	unlocked, done = h.guessSharePassword(w, r, v, password)
+	if unlocked {
+		h.setAccessCookie(w, r, v.ID, v.PasswordGen)
+	}
+	return unlocked, done
+}
+
+// guessSharePassword is unlockShare without the cookie: the one guess, its
+// limiter and its answers. The caller sets whichever cookie a right password
+// earns (a file link's is its own, never the share's).
+func (h *handler) guessSharePassword(w http.ResponseWriter, r *http.Request, v shareView, password string) (unlocked, done bool) {
 	now := time.Now()
 	addr := addrKey(clientIP(r))
 	att, until, ok := h.limits.pw.admit(now, addr, shareLaneKey(v.ID))
@@ -155,7 +166,6 @@ func (h *handler) unlockShare(w http.ResponseWriter, r *http.Request, v shareVie
 		return false, false
 	}
 	att.succeeded(v.ID)
-	h.setAccessCookie(w, r, v.ID, v.PasswordGen)
 	return true, false
 }
 
@@ -191,8 +201,17 @@ type rateLimits struct {
 //
 // read is the caller's choice of read (h.publicView, or a windowed one for a
 // route that needs no file list).
+//
+// It reads the id from the request path; visibleShareID is the same gate for
+// a route whose path names no share (a file link resolves its key first).
 func (h *handler) visibleShareVia(r *http.Request, read func(string) (shareView, error)) (shareView, bool) {
-	v, ok := h.visibleShareAnyVia(r, read)
+	return h.visibleShareID(r.PathValue("id"), read)
+}
+
+// visibleShareID is visibleShareVia for a share id the caller already holds.
+// Every public read reaches the inbox rule here.
+func (h *handler) visibleShareID(id string, read func(string) (shareView, error)) (shareView, bool) {
+	v, ok := h.visibleShareAnyID(id, read)
 	if !ok || v.Inbox {
 		return shareView{}, false
 	}
@@ -202,13 +221,19 @@ func (h *handler) visibleShareVia(r *http.Request, read func(string) (shareView,
 // visibleShareAny is visibleShareVia without the kind rule: exists, not expired,
 // owner active. The /receive handlers and /unlock build on it.
 func (h *handler) visibleShareAny(r *http.Request) (shareView, bool) {
-	return h.visibleShareAnyVia(r, h.publicView)
+	return h.visibleShareAnyID(r.PathValue("id"), h.publicView)
 }
 
 func (h *handler) visibleShareAnyVia(r *http.Request, read func(string) (shareView, error)) (shareView, bool) {
-	v, err := read(r.PathValue("id"))
+	return h.visibleShareAnyID(r.PathValue("id"), read)
+}
+
+// visibleShareAnyID is visibleShareAny over a caller-chosen read, for a share
+// id the caller already holds.
+func (h *handler) visibleShareAnyID(id string, read func(string) (shareView, error)) (shareView, bool) {
+	v, err := read(id)
 	if err != nil {
-		rec, ok := h.liveShareReg.Get(r.PathValue("id"))
+		rec, ok := h.liveShareReg.Get(id)
 		if !ok {
 			return shareView{}, false
 		}
