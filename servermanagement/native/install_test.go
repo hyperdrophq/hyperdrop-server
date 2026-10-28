@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -43,6 +44,9 @@ type world struct {
 	ddnsFn  func(name string) (int, string)
 	// health is the version /api/health reports; empty is the contract.
 	health string
+	// twoFactor is what /api/me reports; ddnsBodies records each claim body.
+	twoFactor  bool
+	ddnsBodies []map[string]any
 }
 
 // lastBase is the address the most recent API client was made for.
@@ -112,6 +116,11 @@ func newWorld(t *testing.T, version string) (*world, ed25519.PrivateKey) {
 				v = api.ExpectedServerVersion
 			}
 			rw.Write([]byte(`{"status":"ok","version":"` + v + `","serverID":"sid"}`))
+		case r.Method == "GET" && r.URL.Path == "/api/me":
+			w.mu.Lock()
+			tf := w.twoFactor
+			w.mu.Unlock()
+			fmt.Fprintf(rw, `{"username":"admin","role":"admin","twoFactorEnabled":%v}`, tf)
 		case r.Method == "DELETE" && r.URL.Path == "/api/auth/token":
 			w.mu.Lock()
 			w.logouts = append(w.logouts, r.Header.Get("Authorization"))
@@ -121,7 +130,13 @@ func newWorld(t *testing.T, version string) (*world, ed25519.PrivateKey) {
 			var body struct {
 				Name string `json:"name"`
 			}
-			json.NewDecoder(r.Body).Decode(&body)
+			raw, _ := io.ReadAll(r.Body)
+			json.Unmarshal(raw, &body)
+			var all map[string]any
+			json.Unmarshal(raw, &all)
+			w.mu.Lock()
+			w.ddnsBodies = append(w.ddnsBodies, all)
+			w.mu.Unlock()
 			code, out := w.ddnsFn(body.Name)
 			rw.WriteHeader(code)
 			rw.Write([]byte(out))
@@ -1080,4 +1095,48 @@ func samePatchRelease() string {
 	var major, minor int
 	fmt.Sscanf(api.ExpectedServerVersion, "%d.%d", &major, &minor)
 	return fmt.Sprintf("%d.%d.7", major, minor)
+}
+
+func claimBodies(t *testing.T, w *world, k ed25519.PrivateKey, version string, twoFactor bool) map[string]any {
+	t.Helper()
+	w.mu.Lock()
+	w.health, w.twoFactor = version, twoFactor
+	w.mu.Unlock()
+	w.ddnsFn = func(name string) (int, string) {
+		return 200, `{"configured":true,"fqdn":"` + name + `.hyperdrop.link"}`
+	}
+	a := w.actions(t, &dialer{}, k)
+	in := flow.Installed{BaseURL: "https://203.0.113.9", Token: "tok", Password: "minted-pw"}
+	if _, err := a.ClaimName(context.Background(), "myname", in); err != nil {
+		t.Fatal(err)
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.ddnsBodies) != 1 {
+		t.Fatalf("claims = %v", w.ddnsBodies)
+	}
+	return w.ddnsBodies[0]
+}
+
+func TestClaimNameSendsTheMintedPassword(t *testing.T) {
+	w, k := newWorld(t, api.ExpectedServerVersion)
+	if b := claimBodies(t, w, k, "1.4.0", false); b["currentPassword"] != "minted-pw" {
+		t.Fatalf("body = %v", b)
+	}
+}
+
+func TestClaimNameSendsNoPartialStepUpForASecondFactorAccount(t *testing.T) {
+	w, k := newWorld(t, api.ExpectedServerVersion)
+	b := claimBodies(t, w, k, "1.4.0", true)
+	if _, ok := b["currentPassword"]; ok {
+		t.Fatalf("body = %v", b)
+	}
+}
+
+func TestNoStepUpGoesToA13Server(t *testing.T) {
+	w, k := newWorld(t, api.ExpectedServerVersion)
+	b := claimBodies(t, w, k, "1.3.0", false)
+	if _, ok := b["currentPassword"]; ok {
+		t.Fatalf("body = %v", b)
+	}
 }

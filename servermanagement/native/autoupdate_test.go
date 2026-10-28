@@ -5,8 +5,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -22,15 +24,25 @@ import (
 // selfUpdate with the switch auto, a PATCH of the switch (409
 // self-update-unavailable when refuse is set) and sign-outs, recording each.
 type settingsServer struct {
-	mu       sync.Mutex
-	role     string
-	selfUp   string
-	auto     bool
-	refuse   bool
-	logins   []map[string]string
-	patches  []bool
-	logouts  int
-	totpNeed bool
+	mu          sync.Mutex
+	role        string
+	selfUp      string
+	auto        bool
+	refuse      bool
+	logins      []map[string]string
+	patches     []bool
+	logouts     int
+	totpNeed    bool
+	version     string
+	twoFactor   bool
+	patchBodies []map[string]any
+}
+
+func (s *settingsServer) healthVersion() string {
+	if s.version != "" {
+		return s.version
+	}
+	return api.ExpectedServerVersion
 }
 
 func (s *settingsServer) start(t *testing.T, a *Actions) {
@@ -39,7 +51,7 @@ func (s *settingsServer) start(t *testing.T, a *Actions) {
 		defer s.mu.Unlock()
 		switch {
 		case r.Method == "GET" && r.URL.Path == "/api/health":
-			rw.Write([]byte(`{"status":"ok","version":"` + api.ExpectedServerVersion + `","serverID":"sid"}`))
+			rw.Write([]byte(`{"status":"ok","version":"` + s.healthVersion() + `","serverID":"sid"}`))
 		case r.Method == "POST" && r.URL.Path == "/api/auth/login":
 			var body map[string]string
 			json.NewDecoder(r.Body).Decode(&body)
@@ -50,6 +62,8 @@ func (s *settingsServer) start(t *testing.T, a *Actions) {
 				return
 			}
 			rw.Write([]byte(`{"token":"tok","user":{"username":"` + body["username"] + `","role":"` + s.role + `"}}`))
+		case r.Method == "GET" && r.URL.Path == "/api/me":
+			rw.Write([]byte(`{"username":"admin","role":"admin","twoFactorEnabled":` + strconv.FormatBool(s.twoFactor) + `}`))
 		case r.Method == "DELETE" && r.URL.Path == "/api/auth/token":
 			s.logouts++
 			rw.WriteHeader(204)
@@ -64,7 +78,11 @@ func (s *settingsServer) start(t *testing.T, a *Actions) {
 			var body struct {
 				AutoUpdate bool `json:"autoUpdate"`
 			}
-			json.NewDecoder(r.Body).Decode(&body)
+			raw, _ := io.ReadAll(r.Body)
+			json.Unmarshal(raw, &body)
+			var all map[string]any
+			json.Unmarshal(raw, &all)
+			s.patchBodies = append(s.patchBodies, all)
 			s.patches = append(s.patches, body.AutoUpdate)
 			s.auto = body.AutoUpdate
 			json.NewEncoder(rw).Encode(map[string]any{"autoUpdate": s.auto, "selfUpdate": "on"})
@@ -252,6 +270,35 @@ func TestAdminSignInSendsThePasswordOnlyOverTLS(t *testing.T) {
 	} {
 		if got := overTLS(server); got != want {
 			t.Errorf("overTLS(%q) = %v, want %v", server, got, want)
+		}
+	}
+}
+
+func TestAutoUpdateSendsNoPartialStepUpForASecondFactorAccount(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		version   string
+		twoFactor bool
+		want      bool
+	}{
+		{"fresh 1.4 admin", "1.4.0", false, true},
+		{"second factor", "1.4.0", true, false},
+		{"1.3 server", "1.3.0", false, false},
+	} {
+		a := New(t.TempDir(), t.TempDir(), 9)
+		s := &settingsServer{role: "admin", selfUp: "on", version: c.version, twoFactor: c.twoFactor}
+		s.start(t, a)
+		in := flow.Installed{BaseURL: "https://x", Token: "tok", Password: "pw"}
+		on := true
+		if _, err := a.AutoUpdateAsAdmin(context.Background(), in, &on); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if len(s.patchBodies) != 1 {
+			t.Fatalf("%s: patches %v", c.name, s.patchBodies)
+		}
+		got, has := s.patchBodies[0]["currentPassword"]
+		if has != c.want || (has && got != "pw") {
+			t.Fatalf("%s: body %v", c.name, s.patchBodies[0])
 		}
 	}
 }
