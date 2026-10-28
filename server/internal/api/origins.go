@@ -118,7 +118,8 @@ func isStatusPath(path string) bool {
 }
 
 // isPagePath reports whether a path serves one of OUR OWN HTML pages: the
-// listing and the password form. These are what an uploaded page would want
+// listing and the password form (which /unlock and the re-access route
+// render). These are what an uploaded page would want
 // to impersonate or read, so they are pinned to the app origin. The status
 // poll is carved out: it is progress JSON, not a page, and the file-origin
 // waiting page needs it (see isStatusPath).
@@ -136,7 +137,8 @@ func isPagePath(path string) bool {
 	// where an uploaded page could be served as the same origin. /app is
 	// the web client, whose session cookie is host-only on the app origin.
 	return strings.HasPrefix(path, "/share/") || path == "/share" ||
-		strings.HasPrefix(path, "/unlock/") || strings.HasPrefix(path, "/receive/") ||
+		strings.HasPrefix(path, "/unlock/") || strings.HasPrefix(path, reaccessPrefix) ||
+		strings.HasPrefix(path, "/receive/") ||
 		path == "/" || path == "/join" || path == "/app" || strings.HasPrefix(path, "/app/")
 }
 

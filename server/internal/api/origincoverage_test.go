@@ -68,6 +68,7 @@ var routeOrigins = map[string]originClass{
 	"/share/{id}/status":           anyHost,
 	"/unlock/{id}":                 onApp,
 	"/access/{id}":                 onFile,
+	"/reaccess/{id}":               onApp,
 	"/access/clear":                onFile,
 	"/thumb/{id}/{slug}":           onFile,
 	"/view/{id}/{path...}":         onFile,

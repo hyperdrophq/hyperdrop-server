@@ -107,21 +107,34 @@ func hopTarget(t *testing.T, rec *httptest.ResponseRecorder, id string) (path st
 }
 
 // The whole flow a recipient of a protected single-file share takes: the
-// link opens on the file origin without a cookie and gets the password form
-// there; the form posts to the app origin, which sets its own host-only
-// cookie and sends the browser through the file origin's access route; that
-// route sets the file origin's host-only cookie and forwards to the file.
+// link opens on the file origin without a cookie and is sent through the app
+// origin's re-access route, which holds no cookie either and shows the
+// password form; the form posts to the app origin, which sets its own
+// host-only cookie and sends the browser through the file origin's access
+// route; that route sets the file origin's host-only cookie and forwards to
+// the file. A file-origin form (an address already marked by the re-access
+// route) posts to the app origin too.
 func TestUnlockHopsThroughTheFileOriginAndServesTheFile(t *testing.T) {
 	_, h := splitHandler(t)
 	id, slug := hopShare(t, h, "s3cret")
 	view := "/view/" + id + "/" + slug
 
-	form := browse(t, h, "GET", hopFile, view, "")
-	if !strings.Contains(form.Body.String(), "Password required") {
-		t.Fatalf("file origin without a cookie = %d %.200s, want the password form", form.Code, form.Body)
+	bounce := browse(t, h, "GET", hopFile, view, "")
+	rehop, err := url.Parse(bounce.Header().Get("Location"))
+	if bounce.Code != http.StatusSeeOther || err != nil || rehop.Host != hopApp {
+		t.Fatalf("file origin without a cookie = %d %q, want 303 to the app origin", bounce.Code, bounce.Header().Get("Location"))
 	}
-	if got := formAction(form.Body.String()); got != `action="https://`+hopApp+`/unlock/`+id+`"` {
-		t.Fatalf("form action = %s", got)
+	form := browse(t, h, "GET", hopApp, rehop.RequestURI(), "")
+	if !strings.Contains(form.Body.String(), "Password required") ||
+		!strings.Contains(form.Body.String(), `value="`+view+`?`+reaccessMark+`=1"`) {
+		t.Fatalf("re-access without a cookie = %d %.300s, want the password form carrying the marked address", form.Code, form.Body)
+	}
+	if got := formAction(form.Body.String()); got != `action="/unlock/`+id+`"` {
+		t.Fatalf("app-origin form action = %s", got)
+	}
+	marked := browse(t, h, "GET", hopFile, view+"?"+reaccessMark+"=1", "")
+	if got := formAction(marked.Body.String()); got != `action="https://`+hopApp+`/unlock/`+id+`"` {
+		t.Fatalf("file-origin form action = %s", got)
 	}
 
 	unlock := browse(t, h, "POST", hopApp, "/unlock/"+id, "password=s3cret&next="+url.QueryEscape(view))

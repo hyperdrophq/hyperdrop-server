@@ -346,8 +346,8 @@ func (h *handler) enforceAccess(w http.ResponseWriter, r *http.Request, v shareV
 			return v, true
 		}
 	}
-	// Browser: show the password form, pre-filling the current path as `next`.
-	h.renderPasswordForm(w, r, v, r.URL.RequestURI(), "", http.StatusOK)
+	// Browser: ask for the password (askPassword), with the current path as `next`.
+	h.askPassword(w, r, v)
 	return shareView{}, false
 }
 

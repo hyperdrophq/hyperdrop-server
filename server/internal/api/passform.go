@@ -154,15 +154,69 @@ func (h *handler) accessProofOf(r *http.Request, id string, gen int) (accessProo
 	return accessProof{}, false
 }
 
-// admitAccess is validAccess for a request the cookie admits: when the
-// cookie is due (renewDue), it is re-issued on the origin answering, of the
-// same kind with a fresh expiry.
+// admitAccess is validAccess for a request the cookie admits. The answer is
+// made private (admitted), and when the cookie is due it is re-issued on the
+// origin answering, of the same kind with a fresh expiry.
 func (h *handler) admitAccess(w http.ResponseWriter, r *http.Request, id string, gen int) bool {
+	_, ok := h.admitAccessProof(w, r, id, gen)
+	return ok
+}
+
+// admitAccessProof is admitAccess answering the proof that admitted the
+// request, for a caller that needs its kind.
+func (h *handler) admitAccessProof(w http.ResponseWriter, r *http.Request, id string, gen int) (accessProof, bool) {
 	p, ok := h.accessProofOf(r, id, gen)
-	if ok && p.renewDue(time.Now()) {
+	if ok && h.admitted(w, r, h.cookieName(id), p) {
 		h.setAccessCookie(w, r, id, gen, p.keep)
 	}
-	return ok
+	return p, ok
+}
+
+// admitted is what every admission by a cookie does to the answer, and
+// reports whether the cookie is to be re-issued on it.
+//
+// The answer is marked private unless a Cache-Control is already set, so a
+// renewal never rides an answer a shared cache keeps, whatever the route
+// goes on to answer (a redirect, a 404).
+//
+// The cookie is re-issued when it is due (renewDue), the request may renew
+// it (renewingRequest), and the answer carries no Set-Cookie of that name yet:
+// a request that passes two gates (a /site page under a live grant passes
+// siteGate and serveFile) renews once.
+func (h *handler) admitted(w http.ResponseWriter, r *http.Request, name string, p accessProof) bool {
+	if w.Header().Get("Cache-Control") == "" {
+		w.Header().Set("Cache-Control", "private")
+	}
+	return p.renewDue(time.Now()) && h.renewingRequest(r) && !setsCookie(w, name)
+}
+
+// renewingRequest reports whether the request may keep an unlock alive. An
+// embed from another site never does: a cross-site one (which applyNoEmbed
+// refuses for an owner with the no-embed setting), and a same-site one that
+// is not this server's own page (another server under the same registrable
+// domain). Navigations, this server's own pages' loads and clients that send
+// no Fetch Metadata do.
+func (h *handler) renewingRequest(r *http.Request) bool {
+	if !embedDests[r.Header.Get("Sec-Fetch-Dest")] {
+		return true
+	}
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "cross-site":
+		return false
+	case "same-site":
+		return h.embeddedByOwnPage(r)
+	}
+	return true
+}
+
+// setsCookie reports whether the answer already carries a Set-Cookie for name.
+func setsCookie(w http.ResponseWriter, name string) bool {
+	for _, line := range w.Header().Values("Set-Cookie") {
+		if strings.HasPrefix(line, name+"=") {
+			return true
+		}
+	}
+	return false
 }
 
 // accessValue reports whether one cookie value is a signature this server
@@ -334,12 +388,12 @@ func (h *handler) fileAccessProofOf(r *http.Request, key string, gen int) (acces
 	return accessProof{}, false
 }
 
-// admitFileAccess is validFileAccess for a request the cookie admits: when
-// the cookie is due (renewDue), it is re-issued, of the same kind with a
-// fresh expiry.
+// admitFileAccess is validFileAccess for a request the cookie admits, under
+// admitAccess's rules (admitted): the answer is private, and a due cookie is
+// re-issued, of the same kind with a fresh expiry.
 func (h *handler) admitFileAccess(w http.ResponseWriter, r *http.Request, key string, gen int) bool {
 	p, ok := h.fileAccessProofOf(r, key, gen)
-	if ok && p.renewDue(time.Now()) {
+	if ok && h.admitted(w, r, fileCookieName(key), p) {
 		h.setFileAccessCookie(w, r, key, gen, p.keep)
 	}
 	return ok

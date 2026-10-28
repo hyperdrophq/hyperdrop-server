@@ -88,6 +88,9 @@ var routeExposure = map[string]inboxExposure{
 	// Sets the file origin's access cookie and forwards; an inbox has no
 	// file-origin surface, so it answers 404 for one.
 	"GET /access/{id}": hidden,
+	// Sends an app-origin cookie's holder through the hop, or shows the
+	// password form; an inbox has no file-origin surface to send anyone to.
+	"GET /reaccess/{id}": hidden,
 	// Clears the access cookies the request carries and reads no share.
 	"GET /access/clear": notShareScoped,
 	// A file link resolves its key to a share through the inbox-refusing

@@ -246,7 +246,9 @@ func TestAPlainSiteLinkOnAProtectedShareAsksForThePassword(t *testing.T) {
 
 // A granted address copied from the address bar is not a shareable key.
 // Another person opening it as a top-level navigation must enter the
-// password, the same as the public View link.
+// password, the same as the public View link: the file origin sends them
+// through the app origin's re-access route, which holds no cookie of theirs
+// and asks for it.
 func TestACopiedSitePageURLAsksForThePassword(t *testing.T) {
 	h := withDomain(t, "share.example.com")
 	id := protectedSite(t, h, "hunter2")
@@ -259,6 +261,13 @@ func TestACopiedSitePageURLAsksForThePassword(t *testing.T) {
 	}, nil)
 	if rec.Code == 200 && rec.Body.String() == "body of docs/index.html" {
 		t.Fatal("copied granted URL served the page without the password")
+	}
+	if rec.Code == http.StatusSeeOther {
+		r := httptest.NewRequest("GET", rec.Header().Get("Location"), nil)
+		r.Header.Set("Sec-Fetch-Dest", "document")
+		r.Header.Set("Sec-Fetch-Mode", "navigate")
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
 	}
 	if !strings.Contains(rec.Body.String(), "password-protected") {
 		t.Fatalf("copied URL = %d, want the password form; body %.200s", rec.Code, rec.Body)

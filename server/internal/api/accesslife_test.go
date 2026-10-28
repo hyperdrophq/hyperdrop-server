@@ -213,6 +213,11 @@ func TestAPasswordChangeRefusesBothKinds(t *testing.T) {
 	for name, c := range cookies {
 		for host, path := range map[string]string{hopApp: "/share/" + id, hopFile: "/view/" + id + "/" + slug} {
 			rec := browse(t, h, "GET", host, path, "", c)
+			if u, err := url.Parse(rec.Header().Get("Location")); rec.Code == http.StatusSeeOther && err == nil && u.Host == hopApp {
+				// The file origin's re-access bounce, where the same
+				// cookie meets the form on the app origin.
+				rec = browse(t, h, "GET", hopApp, u.RequestURI(), "", c)
+			}
 			if !strings.Contains(rec.Body.String(), "Password required") || accessCookieOf(rec, id) != nil {
 				t.Errorf("%s cookie on %s after the change = %d, want the password form and no cookie", name, host, rec.Code)
 			}
@@ -300,7 +305,7 @@ func TestAFileLinkCookieFollowsTheSameRules(t *testing.T) {
 
 // A site grant lives 12 hours whichever kind of cookie the page was opened
 // with: an address leaks more easily than a cookie.
-func TestASiteGrantStillExpiresAfter12Hours(t *testing.T) {
+func TestASiteGrantExpiresAfter12Hours(t *testing.T) {
 	hh, h := splitHandler(t)
 	id, _ := hopShare(t, h, "s3cret")
 	v, err := hh.viewMeta(id)
@@ -329,7 +334,7 @@ func TestEveryPasswordFormOffersThisIsMyComputer(t *testing.T) {
 	key := mintFileKey(t, h, testToken, id, slug)
 	for what, req := range map[string][2]string{
 		"share, app origin":  {hopApp, "/share/" + id},
-		"share, file origin": {hopFile, "/view/" + id + "/" + slug},
+		"share, file origin": {hopFile, "/view/" + id + "/" + slug + "?" + reaccessMark + "=1"},
 		"file link":          {hopFile, "/f/" + key},
 		"inbox":              {hopApp, "/receive/" + inbox},
 	} {
@@ -349,5 +354,243 @@ func TestEveryPasswordFormOffersThisIsMyComputer(t *testing.T) {
 		if strings.Contains(body, "checked") {
 			t.Errorf("%s: the checkbox is ticked by default", what)
 		}
+	}
+}
+
+// navigate is the header set of a person opening an address in a tab.
+var navigate = map[string]string{"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}
+
+// hdSetCookies is every Set-Cookie line an answer carries for name.
+func hdSetCookies(rec *httptest.ResponseRecorder, name string) []string {
+	var out []string
+	for _, line := range rec.Header().Values("Set-Cookie") {
+		if strings.HasPrefix(line, name+"=") {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+// A visitor whose files-origin copy has lapsed while the app origin's stays
+// live reaches the file with no password form: the file origin sends the
+// navigation through the app origin's re-access route, which hops back with
+// a fresh copy of the app cookie's own kind.
+func TestALapsedFileOriginCopyIsRestoredFromTheAppOrigin(t *testing.T) {
+	hh, h := splitHandler(t)
+	id, slug := hopShare(t, h, "s3cret")
+	gen := passwordGen(t, hh, id)
+	view := "/view/" + id + "/" + slug
+	app := &http.Cookie{Name: "hd_" + id, Value: hh.signAccess(id, gen, time.Now().Add(300*24*time.Hour), true)}
+	stale := &http.Cookie{Name: "hd_" + id, Value: hh.signAccess(id, gen, time.Now().Add(-time.Minute), false)}
+
+	for name, fileCookies := range map[string][]*http.Cookie{"absent": nil, "expired": {stale}} {
+		bounce := browse(t, h, "GET", hopFile, view, "", fileCookies...)
+		if bounce.Code != http.StatusSeeOther || strings.Contains(bounce.Body.String(), "Password required") {
+			t.Fatalf("%s copy: file origin = %d %.120s, want 303 to the app origin", name, bounce.Code, bounce.Body)
+		}
+		u, err := url.Parse(bounce.Header().Get("Location"))
+		if err != nil || u.Scheme != "https" || u.Host != hopApp || u.Path != reaccessPrefix+id {
+			t.Fatalf("%s copy: bounce Location = %q", name, bounce.Header().Get("Location"))
+		}
+		rehop := browse(t, h, "GET", hopApp, u.RequestURI(), "", app)
+		hop, _ := hopTarget(t, rehop, id)
+		landed := browse(t, h, "GET", hopFile, hop, "")
+		fileCopy := accessCookieOf(landed, id)
+		wantLifetime(t, name+" copy: the restored file-origin copy", fileCopy, accessKeepTTL)
+		next, err := url.Parse(landed.Header().Get("Location"))
+		if err != nil || next.Path != view {
+			t.Fatalf("%s copy: hop Location = %q, want %s", name, landed.Header().Get("Location"), view)
+		}
+		got := browse(t, h, "GET", hopFile, next.RequestURI(), "", fileCopy)
+		if got.Code != 200 || got.Body.String() != "protected bytes" {
+			t.Fatalf("%s copy: the file = %d %.120s", name, got.Code, got.Body)
+		}
+	}
+}
+
+// The re-access marker stops a second bounce: a navigation that already came
+// back through the app origin and still holds no copy gets the password form.
+// A subresource load is never bounced.
+func TestTheReaccessBounceHappensOnce(t *testing.T) {
+	_, h := splitHandler(t)
+	id, slug := hopShare(t, h, "s3cret")
+	view := "/view/" + id + "/" + slug
+	first := browse(t, h, "GET", hopFile, view, "")
+	u, err := url.Parse(first.Header().Get("Location"))
+	if err != nil || first.Code != http.StatusSeeOther {
+		t.Fatalf("first visit = %d %q", first.Code, first.Header().Get("Location"))
+	}
+	if u.Query().Get("next") != view {
+		t.Fatalf("bounce next %q, want %s", u.Query().Get("next"), view)
+	}
+	again := browse(t, h, "GET", hopFile, view+"?"+reaccessMark+"=1", "")
+	if again.Code != 200 || !strings.Contains(again.Body.String(), "Password required") {
+		t.Fatalf("marked visit = %d %q, want the password form", again.Code, again.Header().Get("Location"))
+	}
+	img := fileLinkReq(t, h, "GET", "https://"+hopFile+view, map[string]string{"Sec-Fetch-Dest": "image", "Sec-Fetch-Mode": "no-cors"})
+	if img.Code == http.StatusSeeOther {
+		t.Fatal("an image load was bounced")
+	}
+	// The app origin without its own cookie shows the form there, carrying
+	// the marked address on.
+	form := browse(t, h, "GET", hopApp, u.RequestURI(), "")
+	if !strings.Contains(form.Body.String(), "Password required") || !strings.Contains(form.Body.String(), reaccessMark) {
+		t.Fatalf("re-access without a cookie = %d %.200s", form.Code, form.Body)
+	}
+}
+
+// The re-access route forwards only to this share's own file-origin
+// addresses; anything else lands on the share's page.
+func TestTheReaccessRouteIsNoOpenRedirect(t *testing.T) {
+	hh, h := splitHandler(t)
+	id, slug := hopShare(t, h, "s3cret")
+	other, otherSlug := hopShare(t, h, "s3cret")
+	app := &http.Cookie{Name: "hd_" + id, Value: hh.signAccess(id, passwordGen(t, hh, id), time.Now().Add(20*time.Hour), false)}
+	for _, next := range []string{"https://evil.example/x", "//evil.example/view/" + id + "/" + slug,
+		"/view/" + other + "/" + otherSlug, "/share/" + id + "/status", "/unlock/" + id, ""} {
+		rec := browse(t, h, "GET", hopApp, reaccessPrefix+id+"?next="+url.QueryEscape(next), "", app)
+		_, q := hopTarget(t, rec, id)
+		if q.Get("next") != "/share/"+id {
+			t.Errorf("next %q forwards to %q, want /share/%s", next, q.Get("next"), id)
+		}
+	}
+	rec := browse(t, h, "GET", hopApp, reaccessPrefix+id+"?next="+url.QueryEscape("/download/"+id+"/"+slug), "", app)
+	if _, q := hopTarget(t, rec, id); q.Get("next") != "/download/"+id+"/"+slug+"?"+reaccessMark+"=1" {
+		t.Errorf("an own download address forwards to %q", q.Get("next"))
+	}
+}
+
+// Every other kind of signed value is refused as hd_<id>, and an hd_ value
+// is refused as hdf_<fileKey>.
+func TestNoOtherSignedValueOpensAShareOrAFileLink(t *testing.T) {
+	h, hh := newTestAPIParts(t)
+	id, slug, key := protectedFileLink(t, h)
+	other := createProtectedShare(t, h, "hunter2")
+	gen := passwordGen(t, hh, id)
+	exp := time.Now().Add(20 * time.Hour)
+	for name, value := range map[string]string{
+		"an unticked hop token":    hh.signAccessHop(id, gen, exp, false),
+		"a kept hop token":         hh.signAccessHop(id, gen, exp, true),
+		"an unticked hdf_ value":   hh.signFileAccess(id, gen, exp, false),
+		"a kept hdf_ value":        hh.signFileAccess(id, gen, exp, true),
+		"another share's kept hd_": hh.signAccess(other, passwordGen(t, hh, other), exp, true),
+		"a site grant":             hh.signGrant(id, gen, exp),
+		"the file key's kept hd_":  hh.signAccess(key, gen, exp, true),
+	} {
+		rec := fileLinkReq(t, h, "GET", "/view/"+id+"/"+slug, nil, &http.Cookie{Name: "hd_" + id, Value: value})
+		if rec.Body.String() == "data" || accessCookieOf(rec, id) != nil {
+			t.Errorf("%s opened the share as hd_<id>", name)
+		}
+	}
+	for name, value := range map[string]string{
+		"a kept hd_ value":          hh.signAccess(id, gen, exp, true),
+		"an unticked hd_ value":     hh.signAccess(id, gen, exp, false),
+		"a kept hd_ over the key":   hh.signAccess(key, gen, exp, true),
+		"a kept hop token over key": hh.signAccessHop(key, gen, exp, true),
+	} {
+		rec := fileLinkReq(t, h, "GET", "/f/"+key, nil, &http.Cookie{Name: "hdf_" + key, Value: value})
+		if rec.Body.String() == "data" || cookieNamed(rec, "hdf_"+key) != nil {
+			t.Errorf("%s opened the file link as hdf_<key>", name)
+		}
+	}
+}
+
+// The routes that only read the cookie set none, even when it is due.
+func TestTheReadOnlyRoutesRenewNothing(t *testing.T) {
+	h, hh := newTestAPIParts(t)
+	id, _, key := protectedFileLink(t, h)
+	gen := passwordGen(t, hh, id)
+	due := time.Now().Add(2 * time.Hour)
+	hd := &http.Cookie{Name: "hd_" + id, Value: hh.signAccess(id, gen, due, false)}
+	hdf := &http.Cookie{Name: "hdf_" + key, Value: hh.signFileAccess(key, gen, due, false)}
+	if rec := fileLinkReq(t, h, "GET", "/share/"+id+"/status", nil, hd); rec.Code != 200 || len(rec.Header().Values("Set-Cookie")) != 0 {
+		t.Errorf("share status = %d, Set-Cookie %q", rec.Code, rec.Header().Values("Set-Cookie"))
+	}
+	if rec := fileLinkReq(t, h, "GET", "/f/"+key+"/status", nil, hdf); rec.Code != 200 || len(rec.Header().Values("Set-Cookie")) != 0 {
+		t.Errorf("file link status = %d, Set-Cookie %q", rec.Code, rec.Header().Values("Set-Cookie"))
+	}
+	inbox := createInbox(t, h, `{"name":"drop","receive":true,"password":"s3cret"}`)
+	ic := &http.Cookie{Name: "hd_" + inbox, Value: hh.signAccess(inbox, passwordGen(t, hh, inbox), due, false)}
+	req := httptest.NewRequest("PUT", "/receive/"+inbox+"/files/note.txt", strings.NewReader("hello"))
+	req.AddCookie(ic)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 201 || len(hdSetCookies(rec, "hd_"+inbox)) != 0 {
+		t.Errorf("inbox upload = %d, Set-Cookie %q", rec.Code, rec.Header().Values("Set-Cookie"))
+	}
+}
+
+// An admitted answer is private whatever it turns out to be, so a renewal
+// never rides an answer a shared cache keeps: a missing file's 404 too.
+func TestAnAdmittedAnswerIsPrivate(t *testing.T) {
+	h, hh := newTestAPIParts(t)
+	id, _, key := protectedFileLink(t, h)
+	gen := passwordGen(t, hh, id)
+	due := time.Now().Add(2 * time.Hour)
+	rec := fileLinkReq(t, h, "GET", "/view/"+id+"/nosuchslug", nil, &http.Cookie{Name: "hd_" + id, Value: hh.signAccess(id, gen, due, false)})
+	if rec.Code != 404 || len(hdSetCookies(rec, "hd_"+id)) != 1 || !sharedCacheRefuses(rec) {
+		t.Errorf("admitted 404 = %d, Cache-Control %q, Set-Cookie %q", rec.Code, rec.Header().Get("Cache-Control"), rec.Header().Values("Set-Cookie"))
+	}
+	rec = fileLinkReq(t, h, "GET", "/f/"+key, nil, &http.Cookie{Name: "hdf_" + key, Value: hh.signFileAccess(key, gen, due, false)})
+	if len(hdSetCookies(rec, "hdf_"+key)) != 1 || !sharedCacheRefuses(rec) {
+		t.Errorf("admitted file link: Cache-Control %q, Set-Cookie %q", rec.Header().Get("Cache-Control"), rec.Header().Values("Set-Cookie"))
+	}
+
+	// A site folder's address without its slash is a 301, which a shared
+	// cache keeps unless it is told otherwise.
+	sh, sp := splitHandler(t)
+	site := protectedSite(t, sp, "s3cret")
+	grant, _ := liveGrant(t, sp, site, "s3cret")
+	cookie := &http.Cookie{Name: "hd_" + site, Value: sh.signAccess(site, passwordGen(t, sh, site), due, false)}
+	rec = fileGetWith(t, sp, "/site/"+site+"/"+grant+"/docs", navigate, []*http.Cookie{cookie})
+	if rec.Code != http.StatusMovedPermanently || len(hdSetCookies(rec, "hd_"+site)) != 1 || !sharedCacheRefuses(rec) {
+		t.Errorf("admitted 301 = %d, Cache-Control %q, Set-Cookie %q", rec.Code, rec.Header().Get("Cache-Control"), rec.Header().Values("Set-Cookie"))
+	}
+}
+
+// sharedCacheRefuses reports whether an answer's Cache-Control keeps it out
+// of every shared cache.
+func sharedCacheRefuses(rec *httptest.ResponseRecorder) bool {
+	cc := rec.Header().Get("Cache-Control")
+	return strings.Contains(cc, "private") || strings.Contains(cc, "no-store")
+}
+
+// An embed from another site never keeps the unlock alive: a cross-site one,
+// and a same-site one that is not this server's own page. This server's own
+// page loading the file does.
+func TestAnEmbedFromAnotherSiteRenewsNothing(t *testing.T) {
+	hh, h := splitHandler(t)
+	id, slug := hopShare(t, h, "s3cret")
+	due := &http.Cookie{Name: "hd_" + id, Value: hh.signAccess(id, passwordGen(t, hh, id), time.Now().Add(2*time.Hour), false)}
+	view := "https://" + hopFile + "/view/" + id + "/" + slug
+	for name, tc := range map[string]struct {
+		headers map[string]string
+		renews  bool
+	}{
+		"cross-site image":           {map[string]string{"Sec-Fetch-Dest": "image", "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "no-cors"}, false},
+		"a sibling site's image":     {map[string]string{"Sec-Fetch-Dest": "image", "Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "no-cors", "Referer": "https://other.example.com/"}, false},
+		"this server's page's image": {map[string]string{"Sec-Fetch-Dest": "image", "Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "no-cors", "Referer": "https://" + hopApp + "/share/" + id}, true},
+		"a navigation":               {navigate, true},
+	} {
+		rec := fileLinkReq(t, h, "GET", view, tc.headers, due)
+		if got := len(hdSetCookies(rec, "hd_"+id)) == 1; got != tc.renews {
+			t.Errorf("%s: renewed=%v, want %v (%d %q)", name, got, tc.renews, rec.Code, rec.Header().Values("Set-Cookie"))
+		}
+	}
+}
+
+// A request renews its cookie once, however many gates admit it: a /site
+// page under a live grant passes siteGate and serveFile.
+func TestARequestRenewsOnce(t *testing.T) {
+	hh, h := splitHandler(t)
+	id := protectedSite(t, h, "s3cret")
+	grant, _ := liveGrant(t, h, id, "s3cret")
+	due := &http.Cookie{Name: "hd_" + id, Value: hh.signAccess(id, passwordGen(t, hh, id), time.Now().Add(2*time.Hour), false)}
+	rec := fileGetWith(t, h, "/site/"+id+"/"+grant+"/index.html", navigate, []*http.Cookie{due})
+	if rec.Code != 200 {
+		t.Fatalf("page under a live grant = %d %.120s", rec.Code, rec.Body)
+	}
+	if lines := hdSetCookies(rec, "hd_"+id); len(lines) != 1 {
+		t.Fatalf("renewal lines %q, want exactly one", lines)
 	}
 }

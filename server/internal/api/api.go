@@ -522,6 +522,9 @@ func (h *handler) routes() http.Handler {
 	// The access hop: an app-origin unlock passes through it so the file
 	// origin sets its own host-only access cookie (accesshop.go).
 	mux.HandleFunc("GET /access/{id}", h.brandedNotFound(h.accessHop))
+	// The re-access route: a file-origin navigation without a valid copy of
+	// the access cookie passes through it on the app origin (accesshop.go).
+	mux.HandleFunc("GET /reaccess/{id}", h.brandedNotFound(h.reaccess))
 	// Its clear: the web sign-out's file-origin half. The literal segment
 	// takes precedence over {id}, and "clear" is never a share id.
 	mux.HandleFunc("GET /access/clear", h.accessClear)

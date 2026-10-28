@@ -90,6 +90,112 @@ func (h *handler) accessHop(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, h.onward(r, next), http.StatusSeeOther)
 }
 
+// Each origin renews its own copy of the access cookie on the visits it
+// admits, so a visitor who keeps opening the listing keeps the app origin's
+// copy alive while the file origin's lapses. A person's navigation on the
+// file origin that finds no valid copy is therefore sent to the app origin's
+// re-access route (GET /reaccess/{id}) before it is asked for the password:
+// when the app origin's copy admits there, the route answers the same 303 a
+// correct password does (unlockedRedirect, with that copy's kind), and the
+// hop gives the file origin a fresh copy; otherwise the app origin asks for
+// the password and the unlock carries the visitor on.
+//
+// The route marks the address it forwards to with reaccessMark, and the file
+// origin never sends a marked address through again, so a browser that keeps
+// no cookie on the file origin meets the password form there rather than a
+// loop. The route forwards only to the share's own file-origin addresses
+// (reaccessNext).
+
+// reaccessPrefix is the re-access route's path prefix, pinned to the app
+// origin (isPagePath).
+const reaccessPrefix = "/reaccess/"
+
+// reaccessMark is the query flag on an address that has been through the
+// re-access route once.
+const reaccessMark = "hd_reaccess"
+
+// askPassword answers a request for a protected share that no cookie and no
+// ?pw= admitted: the re-access bounce when it applies (reaccessBounce), the
+// password form otherwise.
+func (h *handler) askPassword(w http.ResponseWriter, r *http.Request, v shareView) {
+	if h.reaccessBounce(w, r, v) {
+		return
+	}
+	h.renderPasswordForm(w, r, v, r.URL.RequestURI(), "", http.StatusOK)
+}
+
+// reaccessBounce sends a person's navigation on the file origin of a split
+// server to the app origin's re-access route, and reports whether it did. A
+// request is sent only once (reaccessMark), never with a ?pw= (a wrong one is
+// answered by the form) and never when it is a subresource load or not a GET.
+func (h *handler) reaccessBounce(w http.ResponseWriter, r *http.Request, v shareView) bool {
+	o := h.origins()
+	q := r.URL.Query()
+	if !o.Split() || hostOnly(r.Host) != o.File || v.Inbox || r.Method != http.MethodGet ||
+		r.Header.Get("Sec-Fetch-Mode") != "navigate" || r.Header.Get("Sec-Fetch-Dest") != "document" ||
+		q.Has(reaccessMark) || q.Get("pw") != "" {
+		return false
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	next := url.Values{"next": {r.URL.RequestURI()}}
+	http.Redirect(w, r, "https://"+o.App+reaccessPrefix+url.PathEscape(v.ID)+"?"+next.Encode(), http.StatusSeeOther)
+	return true
+}
+
+// reaccessNext is where the re-access route sends the visitor: next, marked
+// with reaccessMark, when it names one of the share's own routes on the file
+// origin (unlockNext, then isPayloadPath); the share's page otherwise.
+func reaccessNext(raw, id string) string {
+	fallback := "/share/" + id
+	next := unlockNext(raw, id, fallback)
+	u, err := url.Parse(next)
+	if next == fallback || err != nil || !isPayloadPath(u.Path) {
+		return fallback
+	}
+	q := u.Query()
+	q.Set(reaccessMark, "1")
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+// reaccess is GET /reaccess/{id} on the app origin. It resolves its share as
+// the access hop does (an inbox answers 404, a revoked linked share the
+// unavailable page). An open share is sent on to next. A protected one that
+// the app origin's cookie admits is sent through the hop with that cookie's
+// kind; any other request gets the password form here, whose unlock carries
+// the visitor on to next.
+func (h *handler) reaccess(w http.ResponseWriter, r *http.Request) {
+	v, ok := h.visibleShareVia(r, h.viewMeta)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	if v.Linked() {
+		full, err := h.lookupFor(v)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		if full.v.SourceMissing {
+			h.renderUnavailable(w, r, full.v)
+			return
+		}
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	next := reaccessNext(r.URL.Query().Get("next"), v.ID)
+	if v.PasswordHash == "" {
+		http.Redirect(w, r, h.onward(r, next), http.StatusSeeOther)
+		return
+	}
+	if p, ok := h.admitAccessProof(w, r, v.ID, v.PasswordGen); ok {
+		h.unlockedRedirect(w, r, v, next, p.keep)
+		return
+	}
+	h.renderPasswordForm(w, r, v, next, "", http.StatusOK)
+}
+
 // onward is next on the origin that serves it: relative when that is the
 // origin the request arrived on, absolute on the configured app origin
 // otherwise. next is already one of the share's own public routes.
