@@ -66,16 +66,19 @@ func (h *handler) serverSettings(w http.ResponseWriter, r *http.Request) {
 
 // patchServerSettings turns automatic updates, the web client and signing
 // computers in by phone on or off; at least one is named. The admin's
-// bearer is enough: the box can only ever install a release its own binary
-// verifies, and every admin surface shows each switch's state. Automatic
-// updates are refused where the box cannot install on its own
-// (Unsupported), before any switch moves; the other two switch on every
-// box.
+// bearer is enough for a request that carries no step-up: the box can only
+// ever install a release its own binary verifies, and every admin surface
+// shows each switch's state. A currentPassword or totp the request carries
+// must verify as the caller's own. Automatic updates are refused where the
+// box cannot install on its own (Unsupported), before the step-up is
+// checked and before any switch moves; the other two switch on every box.
 func (h *handler) patchServerSettings(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		AutoUpdate    *bool `json:"autoUpdate"`
-		WebApp        *bool `json:"webApp"`
-		DesktopSignIn *bool `json:"desktopSignIn"`
+		AutoUpdate      *bool  `json:"autoUpdate"`
+		WebApp          *bool  `json:"webApp"`
+		DesktopSignIn   *bool  `json:"desktopSignIn"`
+		CurrentPassword string `json:"currentPassword"`
+		TOTP            string `json:"totp"`
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<10))
 	if err == nil {
@@ -96,6 +99,11 @@ func (h *handler) patchServerSettings(w http.ResponseWriter, r *http.Request) {
 			writeErrorCode(w, http.StatusConflict, "self-update-unavailable", why)
 			return
 		}
+	}
+	if !h.stepUpIfSent(w, r, in.CurrentPassword, in.TOTP) {
+		return
+	}
+	if in.AutoUpdate != nil {
 		if err := h.updates.SetAuto(*in.AutoUpdate); err != nil {
 			writeRefusal(w, err)
 			return
