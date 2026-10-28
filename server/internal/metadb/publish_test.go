@@ -237,24 +237,34 @@ func TestPublishFilesAcceptsACommitOverADeletedShape(t *testing.T) {
 	}
 }
 
+// The prefix checks stay linear in the commit's size: committing four
+// times the files into a share holding four times the rows takes about
+// four times as long, where a check scanning every row per path would take
+// about sixteen. The ratio, not a wall-clock bound, is what is pinned, so
+// a slow machine or the race detector cannot fail it.
 func TestPublishFilesPrefixChecksStayLinear(t *testing.T) {
-	db := openTest(t)
-	mustUser(t, db, "alice")
-	sh := mustShare(t, db, CreateOptions{Name: "s", Owner: "alice"})
-	const n = 5000
-	var held, fresh []PublishCommit
-	for i := 0; i < n; i++ {
-		held = append(held, pc(fmt.Sprintf("old/d%d/f%d.txt", i%50, i), 1, "o"))
-		fresh = append(fresh, pc(fmt.Sprintf("new/d%d/f%d.txt", i%50, i), 1, "n"))
+	timed := func(n int) time.Duration {
+		db := openTest(t)
+		mustUser(t, db, "alice")
+		sh := mustShare(t, db, CreateOptions{Name: "s", Owner: "alice"})
+		var held, fresh []PublishCommit
+		for i := 0; i < n; i++ {
+			held = append(held, pc(fmt.Sprintf("old/d%d/f%d.txt", i%50, i), 1, "o"))
+			fresh = append(fresh, pc(fmt.Sprintf("new/d%d/f%d.txt", i%50, i), 1, "n"))
+		}
+		if _, err := db.PublishFiles(sh.ID, held, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		if _, err := db.PublishFiles(sh.ID, fresh, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		return time.Since(start)
 	}
-	if _, err := db.PublishFiles(sh.ID, held, nil, nil); err != nil {
-		t.Fatal(err)
-	}
-	start := time.Now()
-	if _, err := db.PublishFiles(sh.ID, fresh, nil, nil); err != nil {
-		t.Fatal(err)
-	}
-	if d := time.Since(start); d > 5*time.Second {
-		t.Fatalf("%d commits into %d rows took %v", n, n, d)
+	const small, large = 500, 2000
+	timed(small) // warms the statement cache and the allocator
+	a, b := timed(small), timed(large)
+	if ratio := float64(b) / float64(a); ratio > 8 {
+		t.Fatalf("%d commits took %v and %d took %v: %.1fx for 4x the files", small, a, large, b, ratio)
 	}
 }
