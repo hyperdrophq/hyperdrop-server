@@ -1,27 +1,33 @@
 package api
 
 import (
-	"html/template"
 	"net/http"
 	"path"
 )
 
-// The "it's coming" page: served on /view, /download and /zip while the
-// requested content is still uploading. Self-contained like the listing page,
-// plus a small poller against /share/{id}/status that live-updates the
-// progress bar and reloads the page the moment the content is ready (the
-// reload then serves the real view/download/zip).
+// The "it's coming" page: served on /view, /download and /zip, and on a file
+// link, while the requested content is still uploading. Self-contained like
+// the listing page, plus a small poller that live-updates the progress bar
+// and reloads the page the moment the content is ready (the reload then
+// serves the real view/download/zip). A share's page polls
+// /share/{id}/status; a file link's polls the address it is given.
 var waitingTmpl = page("waiting", "waiting.html")
 
 type waitingData struct {
 	ID    string
-	Slug  string // "" = whole-share mode (/zip)
+	Slug  string // "" = whole-share mode (/zip), and on a file link
 	Title string
+	// StatusURL is the poll a file link's page reads (/f/{fileKey}/status);
+	// "" means the share's own /share/{id}/status.
+	StatusURL string
+	// OneFile says the page waits on one file rather than the whole share.
+	OneFile bool
 	// Waiting tells the visitor what happens when the upload finishes:
 	// the file appearing right here (view) vs a download starting.
 	Waiting string
-	// Gone is shown when the share 404s mid-wait: it existed when this page
-	// was served, so it was canceled/removed on the sender's side.
+	// Gone is shown when the poll answers 404 mid-wait: the share or the
+	// file link existed when this page was served, so it was canceled or
+	// removed on the sender's side.
 	Gone string
 }
 
@@ -35,21 +41,22 @@ func (h *handler) renderWaiting(w http.ResponseWriter, v shareView, f *fileView,
 	d := waitingData{ID: v.ID}
 	switch {
 	case f != nil && willView:
-		d.Waiting = "Still uploading: the file will appear right here the moment it's ready."
+		d.Waiting = waitingFileView
 	case f != nil:
-		d.Waiting = "Still uploading: your download will start automatically the moment it's ready."
+		d.Waiting = waitingFileDownload
 	case willView:
 		d.Waiting = "Still uploading: the share will open right here the moment all files are ready."
 	default:
 		d.Waiting = "Still uploading: your download will start automatically when all files are ready."
 	}
 	if f != nil {
-		d.Gone = "The upload was canceled or the share was removed on the sender's side, so the file isn't coming. Ask the sender to share it again."
+		d.Gone = waitingFileGone
 	} else {
 		d.Gone = "The upload was canceled or the share was removed on the sender's side, so the files aren't coming. Ask the sender to share them again."
 	}
 	if f != nil {
 		d.Slug = f.Slug
+		d.OneFile = true
 		d.Title = f.Path
 	} else {
 		d.Title = v.Name
@@ -60,24 +67,25 @@ func (h *handler) renderWaiting(w http.ResponseWriter, v shareView, f *fileView,
 	h.renderPage(w, framable, 0, true, waitingTmpl, d)
 }
 
-// fileLinkWaitingTmpl is a file link's waiting page: the file's base name and
-// the one-file sentence, reloading itself until the reload serves the file.
-var fileLinkWaitingTmpl = template.Must(template.New("file-link-waiting").Parse(`<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="refresh" content="5"><meta name="robots" content="noindex">
-<title>{{.Title}}</title></head>
-<body><h1>{{.Title}}</h1><p>{{.Waiting}}</p></body></html>
-`))
+// The waiting page's one-file sentences, on a share's /view and /download and
+// on a file link.
+const (
+	waitingFileView     = "Still uploading: the file will appear right here the moment it's ready."
+	waitingFileDownload = "Still uploading: your download will start automatically the moment it's ready."
+	waitingFileGone     = "The upload was canceled or the share was removed on the sender's side, so the file isn't coming. Ask the sender to share it again."
+)
 
-// renderFileLinkWaiting is the still-uploading page of a file link. It is
-// built from the file alone, so it names neither the share nor another file.
+// renderFileLinkWaiting is the still-uploading page of a file link: the
+// share's waiting page in its one-file mode, titled by the file's base name
+// and polling /f/{fileKey}/status. It is built from the key and the file
+// alone, so it carries no share id, no slug, no folder and no other file.
 // willView says the finished reload renders the file in the browser rather
 // than downloading it.
-func (h *handler) renderFileLinkWaiting(w http.ResponseWriter, f fileView, willView bool) {
-	d := waitingData{Title: path.Base(f.Path),
-		Waiting: "Still uploading: your download will start automatically the moment it's ready."}
+func (h *handler) renderFileLinkWaiting(w http.ResponseWriter, key string, f fileView, willView bool) {
+	d := waitingData{Title: path.Base(f.Path), Waiting: waitingFileDownload, Gone: waitingFileGone,
+		StatusURL: "/f/" + key + "/status", OneFile: true}
 	if willView {
-		d.Waiting = "Still uploading: the file will appear right here the moment it's ready."
+		d.Waiting = waitingFileView
 	}
-	h.renderPage(w, framable, 0, true, fileLinkWaitingTmpl, d)
+	h.renderPage(w, framable, 0, true, waitingTmpl, d)
 }

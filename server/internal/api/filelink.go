@@ -102,8 +102,9 @@ func fileLinkNext(raw, key string) string {
 // share's hd_<id>. ?pw= spends the same guess budget as the form, and a
 // top-level navigation that brought a right one is sent on to the same link
 // without it, on the cookie just set. Anything else gets the link's password
-// form, whose next is one of the link's two addresses.
-func (h *handler) enforceFileAccess(w http.ResponseWriter, r *http.Request, v shareView, key string) (shareView, bool) {
+// form, whose next is one of the link's two addresses and whose card is f's
+// (the zero fileView when the share no longer holds the file).
+func (h *handler) enforceFileAccess(w http.ResponseWriter, r *http.Request, v shareView, f fileView, key string) (shareView, bool) {
 	if v.PasswordHash == "" {
 		return v, true
 	}
@@ -126,7 +127,7 @@ func (h *handler) enforceFileAccess(w http.ResponseWriter, r *http.Request, v sh
 			return v, true
 		}
 	}
-	h.renderFileLinkPassword(w, r, key, next, "", http.StatusOK)
+	h.renderFileLinkPassword(w, r, key, v, f, next, "", http.StatusOK)
 	return shareView{}, false
 }
 
@@ -144,6 +145,12 @@ func (h *handler) fileLinkDownload(w http.ResponseWriter, r *http.Request) {
 	h.serveFileLink(w, r, true)
 }
 
+// serveFileLink answers a file link's View (download false) and Download:
+// the gates of the comment at the top of this file, then the file's bytes
+// through the same serving code as /view and /download. Every page it can
+// answer instead (the unavailable page, the password form, the card, the
+// waiting page) is the file link's own variant, built from the key and the
+// file alone.
 func (h *handler) serveFileLink(w http.ResponseWriter, r *http.Request, download bool) {
 	fileLinkHeaders(w)
 	key := r.PathValue("fileKey")
@@ -157,11 +164,14 @@ func (h *handler) serveFileLink(w http.ResponseWriter, r *http.Request, download
 		h.renderFileLinkUnavailable(w, r)
 		return
 	}
-	if _, ok := h.enforceFileAccess(w, r, v, key); !ok {
+	// The file is looked up before the password so the form's card can show
+	// its tile; a slug the share no longer holds is still refused only after
+	// the password.
+	f, held := files.bySlug(slug)
+	if _, ok := h.enforceFileAccess(w, r, v, f, key); !ok {
 		return
 	}
-	f, ok := files.bySlug(slug)
-	if !ok {
+	if !held {
 		http.NotFound(w, r)
 		return
 	}
@@ -174,7 +184,7 @@ func (h *handler) serveFileLink(w http.ResponseWriter, r *http.Request, download
 	}
 	inline := !download
 	if f.Pending {
-		h.renderFileLinkWaiting(w, f, inline && mimetype.Viewable(f.MimeOrGuess()))
+		h.renderFileLinkWaiting(w, key, f, inline && mimetype.Viewable(f.MimeOrGuess()))
 		return
 	}
 	if v.ownerNoEmbed && !h.applyFileLinkNoEmbed(w, r) {
@@ -245,8 +255,9 @@ func (h *handler) fileLinkUnlock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	next := fileLinkNext(r.PostFormValue("next"), key)
+	f, held := files.bySlug(slug)
 	if v.PasswordHash == "" {
-		if _, held := files.bySlug(slug); !held {
+		if !held {
 			http.NotFound(w, r)
 			return
 		}
@@ -258,7 +269,7 @@ func (h *handler) fileLinkUnlock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !unlocked {
-		h.renderFileLinkPassword(w, r, key, next, "Incorrect password. Try again.", http.StatusUnauthorized)
+		h.renderFileLinkPassword(w, r, key, v, f, next, "Incorrect password. Try again.", http.StatusUnauthorized)
 		return
 	}
 	h.setFileAccessCookie(w, r, key, v.PasswordGen)
@@ -306,6 +317,9 @@ type fileLinkFileStatus struct {
 	Preparing *prepOut `json:"preparing,omitempty"`
 }
 
+// fileLinkStatusOut is a file link's status answer: whether its one file is
+// complete, and that file's progress. It holds no path, no slug and none of
+// the share's counts.
 type fileLinkStatusOut struct {
 	Complete bool               `json:"complete"`
 	File     fileLinkFileStatus `json:"file"`

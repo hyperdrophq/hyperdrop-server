@@ -174,11 +174,34 @@ func (h *handler) withImage(c ogCard, r *http.Request, v shareView) ogCard {
 	return c
 }
 
-// fileLinkCard is the card a file link unfurls as: the file's base name, its
-// kind and size, at the link's own address, on the generic tile. It reads
-// nothing of the share, so it names neither the share nor another file.
+// fileLinkCard is the card a file link unfurls as: fileCard's words for the
+// file (its base name, its kind, a video's duration, its size) at the link's
+// own address /f/{fileKey}, with og:video at that address for a playable MP4
+// as fileCard offers it. Its picture is fileLinkImage's. It reads nothing of
+// the share but the file and the share's kind, so it names neither the share
+// nor another file.
 func (h *handler) fileLinkCard(r *http.Request, key string, v shareView, f fileView) ogCard {
-	return h.newCard(r, path.Base(f.Path), typeLabel(f.Mime, f.Path)+" · "+humanSize(f.Size)+" · "+cardFooter, "/f/"+key)
+	card := h.newCard(r, path.Base(f.Path), typeLabel(f.Mime, f.Path)+" · "+humanSize(f.Size)+" · "+cardFooter, "/f/"+key)
+	card.Image = h.fileLinkImage(r, v, f)
+	return h.withVideo(card, v, f)
+}
+
+// protectedFileLinkCard is what a file link of a password-protected share
+// reveals, on its password form and to an unfurler: protectedCard's bare
+// "Password-protected" at the link's own address, on fileLinkImage's picture.
+// f is the zero fileView when the share no longer holds the file.
+func (h *handler) protectedFileLinkCard(r *http.Request, key string, v shareView, f fileView) ogCard {
+	card := h.newCard(r, "Password-protected", cardFooter, "/f/"+key)
+	card.Image = h.fileLinkImage(r, v, f)
+	return card
+}
+
+// fileLinkImage is a file link's card picture: pickCardImage's choice with no
+// poster, which is the play tile for a video and the brand mark otherwise.
+// The poster is the share's, and its address names the share, so the choice
+// is composed with no share id at all.
+func (h *handler) fileLinkImage(r *http.Request, v shareView, f fileView) string {
+	return h.canonicalBase(r) + pickCardImage(v, isVideoMime(f.Mime) || isVideoExt(f.Path), false).path("")
 }
 
 // renderCard writes the standalone card page in place of a file or zip.
@@ -197,6 +220,13 @@ func (h *handler) fileCard(r *http.Request, v shareView, f fileView) ogCard {
 	card := h.withImage(
 		h.newCard(r, name, typeLabel(f.Mime, f.Path)+" · "+humanSize(f.Size)+" · "+cardFooter, view),
 		r, v)
+	return h.withVideo(card, v, f)
+}
+
+// withVideo adds an MP4's facts to its card: the duration in the description
+// and, when the file qualifies (videoCardFields), og:video at the card's own
+// URL with ogMediaParam, which the unfurler branch answers with the bytes.
+func (h *handler) withVideo(card ogCard, v shareView, f fileView) ogCard {
 	// A live share has no local file to read a frame or duration from, and a
 	// linked entry's bytes live under its source folder rather than in the
 	// share, which is where entryPath can name a file. Reading a live share's

@@ -4,7 +4,6 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
-	"html/template"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -319,13 +318,15 @@ func (h *handler) renderPasswordForm(w http.ResponseWriter, r *http.Request, sh 
 }
 
 // renderFileLinkPassword is a file link's password form. It is built from the
-// key alone, so it names neither the share nor its file. It renders on the
-// file origin and posts there, to /f/{fileKey}/unlock, so its action is
-// relative. It carries no link card: an unfurler sees the bare form.
-func (h *handler) renderFileLinkPassword(w http.ResponseWriter, r *http.Request, key, next, errMsg string, code int) {
+// key, so it names neither the share nor its file. It renders on the file
+// origin and posts there, to /f/{fileKey}/unlock, so its action is relative.
+// It is also what a link unfurler sees for the link, so it carries
+// protectedFileLinkCard's tags. f is the zero fileView when the share no
+// longer holds the file.
+func (h *handler) renderFileLinkPassword(w http.ResponseWriter, r *http.Request, key string, v shareView, f fileView, next, errMsg string, code int) {
 	h.mintVisitor(w, r)
 	h.renderPage(w, unframed, code, false, passwordFormTmpl, map[string]any{
-		"Next": next, "Error": errMsg, "OG": template.HTML(""),
+		"Next": next, "Error": errMsg, "OG": h.protectedFileLinkCard(r, key, v, f).tags(),
 		"Action": "/f/" + key + "/unlock",
 	})
 }
