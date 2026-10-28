@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"log"
 	"net/http"
 	"sort"
@@ -400,20 +401,42 @@ func (h *handler) walkSource(source string) ([]string, error) {
 // removeFiles removes rows first, then the bytes and tiles they named. A
 // crash between leaves files nothing serves, which the boot pass does not
 // walk for; that is the documented worst case, and the alternative order
-// would serve rows whose bytes are gone.
+// would serve rows whose bytes are gone. The bytes go only where no row
+// names the path once its lock is held (removeUnnamed).
 func (h *handler) removeFiles(id string, paths []string) (metadb.Share, error) {
 	d, slugs, err := h.db.RemoveFiles(id, paths)
 	if err != nil {
 		return metadb.Share{}, err
 	}
+	if h.rowsRemoved != nil {
+		h.rowsRemoved(id, paths)
+	}
 	for i, p := range paths {
-		_ = h.fs.RemoveFile(id, p)
+		h.removeUnnamed(id, p)
 		h.prep.forgetFile(id, p)
 		if s := slugs[i]; s != "" {
 			h.fs.RemoveThumb(id, s)
 		}
 	}
 	return d, nil
+}
+
+// removeUnnamed removes the bytes at rel whose row a removal took, under
+// rel's path lock, and only when no row (committed or pending, looked up
+// under the share's spelling, as the volume compares names) names rel by
+// then: a publish commit or an upload of rel between the row's removal and
+// the lock wrote a row naming bytes there, which stay. A lookup that fails
+// keeps the bytes; bytes no row names are the worst case, never a row
+// naming no bytes.
+func (h *handler) removeUnnamed(id, rel string) {
+	_, _ = h.fs.RemoveFileIf(id, rel, func() bool {
+		spelled, err := h.db.Spelling(id, rel, "")
+		if err != nil {
+			return false
+		}
+		_, err = h.db.File(id, spelled)
+		return errors.Is(err, metadb.ErrNotFound)
+	})
 }
 
 // removeShare deletes a share: the rows first, then the directory. Once the

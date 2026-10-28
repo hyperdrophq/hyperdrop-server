@@ -163,3 +163,34 @@ func TestHousekeepingFinishesAFailedRename(t *testing.T) {
 		t.Fatalf("a move of the finished path: %d %s", code, body)
 	}
 }
+
+// A delete removes its rows, then its bytes under the path's lock; a
+// publish committing the same path in between keeps the bytes its row
+// names: the delete leaves bytes a row names where they are.
+func TestADeleteKeepsBytesAPublishCommittedMeanwhile(t *testing.T) {
+	h, hd, b := publishAPIParts(t)
+	id := createShare(t, h, "site")
+	uploadGetSlug(t, h, id, "a.txt", "old a")
+	uploadGetSlug(t, h, id, "keep.txt", "kept")
+	pid := openPublish(t, h, testToken, id)
+	stageFile(t, h, id, pid, "a.txt", "published a")
+	hd.rowsRemoved = func(string, []string) {
+		hd.rowsRemoved = nil
+		if rec := commitPublish(t, h, id, pid, `{"files":["a.txt"]}`); rec.Code != 200 {
+			t.Errorf("the commit between the delete's rows and bytes: %d %s", rec.Code, rec.Body)
+		}
+	}
+	if rec := doReq(t, h, "DELETE", "/api/shares/"+id+"/files/a.txt", testToken, ""); rec.Code != 200 {
+		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
+	}
+	listed := readListed(t, h, id)
+	if len(listed.Files) != 2 {
+		t.Fatalf("the share lists %d files, want 2", len(listed.Files))
+	}
+	for _, f := range listed.Files {
+		got, ok := publishedBytes(t, b, id, f.Path)
+		if !ok || sha(got) != f.SHA256 {
+			t.Fatalf("row %s (sha256 %s) names %q (present %v)", f.Path, f.SHA256, got, ok)
+		}
+	}
+}

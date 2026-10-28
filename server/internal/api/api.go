@@ -120,6 +120,9 @@ type handler struct {
 	// publishPrepared, when set, runs once a commit's journal is written,
 	// before the commit takes the share's swap lock: the tests' seam.
 	publishPrepared func(id, pid string)
+	// rowsRemoved, when set, runs after a removal's rows are gone and
+	// before its bytes go: the tests' seam.
+	rowsRemoved func(id string, paths []string)
 	// prep holds the senders' preparing reports on pending files (preparing.go).
 	prep *prepTracker
 	// webSwitchUnread is true while the web client's switch cannot be read
@@ -1790,7 +1793,7 @@ func (h *handler) applyReplaces(id, rel, replaces string, replaceAll bool, entry
 		if f.Path == rel || (!replaceAll && f.Path != replaces) {
 			continue
 		}
-		_ = h.fs.RemoveFile(id, f.Path)
+		h.removeUnnamed(id, f.Path)
 		h.fs.RemoveThumb(id, f.Slug)
 	}
 	for _, f := range d.Files {
