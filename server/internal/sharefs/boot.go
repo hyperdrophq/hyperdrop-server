@@ -187,10 +187,12 @@ type JournalDecision struct {
 }
 
 // Journals answers the commit journal of every open publish holding one,
-// sorted by share and publish. It runs at boot, after Orphans has found
-// the open publishes and before the listener starts, so it takes no lock.
-// A journal that cannot be read is left where it is, its publish left
-// out, and named in the error.
+// sorted by share and publish. It takes no lock: at boot it runs after
+// Orphans has found the open publishes and before the listener starts, and
+// on a running server what it reads is a snapshot the caller judges again
+// under the commit's locks (housekeep.RetryPublishes). A journal that
+// cannot be read is left where it is, its publish left out, and named in
+// the error.
 func (f *FS) Journals() ([]StageJournal, error) {
 	var out []StageJournal
 	var errs []error

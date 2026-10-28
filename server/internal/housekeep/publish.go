@@ -17,7 +17,9 @@ import (
 // (markedVerdict); an unmarked one, a crash before the transaction or
 // inside it, rolls forward when the rows already name the publish
 // (publishVerdict) and is otherwise dropped, leaving the publish open to
-// be committed again. A journal it cannot judge stays for the next boot.
+// be committed again. A journal it cannot judge stays: a marked one for
+// the housekeeping pass (RetryPublishes), an unmarked one for the next
+// boot.
 // It answers how many commits it finished and how many publishes it
 // reopened.
 func FinishPublishes(db *metadb.DB, fs *sharefs.FS) (finished, reopened int, err error) {
@@ -43,6 +45,53 @@ func FinishPublishes(db *metadb.DB, fs *sharefs.FS) (finished, reopened int, err
 		}
 	}
 	return finished, reopened, errors.Join(errs...)
+}
+
+// errJournalSettled answers RetryPublishes' verdict for a journal that is
+// gone or unmarked once its locks are held: nothing for the pass to do.
+var errJournalSettled = errors.New("the journal is settled")
+
+// RetryPublishes finishes, on a running server, every commit whose rows are
+// written and whose renames failed: each open publish whose journal
+// carries the rows mark is settled as the boot pass settles it
+// (sharefs.FinishPublish, under the commit's own locks, markedVerdict
+// path by path). A journal without the mark is a commit still running, or
+// one only the boot pass can judge, and is left alone; the mark is read
+// again under the locks, so a commit finished meanwhile is not counted. A
+// rename that fails again leaves the journal for the next pass. It answers
+// how many commits it finished.
+func RetryPublishes(db *metadb.DB, fs *sharefs.FS) (int, error) {
+	journals, err := fs.Journals()
+	var errs []error
+	if err != nil {
+		errs = append(errs, err)
+	}
+	finished := 0
+	for _, s := range journals {
+		if s.Journal.Rows == nil {
+			continue
+		}
+		forward, err := fs.FinishPublish(s.ShareID, s.PID, s.Journal, func(sharefs.Journal) (sharefs.JournalDecision, error) {
+			j, held, err := fs.ReadJournal(s.ShareID, s.PID)
+			switch {
+			case errors.Is(err, sharefs.ErrNotFound):
+				return sharefs.JournalDecision{}, errJournalSettled
+			case err != nil:
+				return sharefs.JournalDecision{}, err
+			case !held || j.Rows == nil:
+				return sharefs.JournalDecision{}, errJournalSettled
+			}
+			return markedVerdict(db, fs, s.ShareID, s.PID, *j.Rows)
+		})
+		switch {
+		case errors.Is(err, errJournalSettled):
+		case err != nil:
+			errs = append(errs, fmt.Errorf("%s/%s: %w", s.ShareID, s.PID, err))
+		case forward:
+			finished++
+		}
+	}
+	return finished, errors.Join(errs...)
 }
 
 // publishVerdict decides whether the rows already name publish pid's
@@ -102,7 +151,8 @@ func publishVerdict(db *metadb.DB, fs *sharefs.FS, id, pid string, j sharefs.Jou
 // markedVerdict finishes a commit whose transaction wrote its rows, as
 // the journal's rows mark records them, path by path: writes may have
 // landed on those paths since (a rename failed on a running server, and
-// the paths were open to uploads and other commits until the restart).
+// the paths were open to uploads and other commits until the housekeeping
+// pass or a restart finished it).
 // A staged part is renamed to its row's relpath only where that row still
 // carries the part's size and sha256; elsewhere a later write superseded
 // it, and it goes with the stage. A part already renamed needs nothing. A

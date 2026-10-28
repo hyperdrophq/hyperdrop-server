@@ -53,7 +53,7 @@ var (
 	errPublishText = refuse(http.StatusConflict, "text-share",
 		"a text share holds one file: replace it rather than publishing into it")
 	errPublishCommitted = refuse(http.StatusConflict, "conflict",
-		"this publish's rows are committed and its files are still being moved into place; the server finishes it when it restarts")
+		"this publish's rows are committed and its files are still being moved into place; the server finishes it within minutes")
 )
 
 // publishIncomplete refuses a commit naming paths with no finished staged
@@ -101,8 +101,9 @@ func (h *handler) stagingRefusal(v shareView, u metadb.User, pid, rel string) er
 
 // stageableRefusal is what any staged upload into publish pid is refused:
 // the publish itself, one whose commit journal remains (its rows may
-// already name what is staged, so 409 conflict until the boot pass
-// finishes it, as its commit and abort answer), and a text share. The
+// already name what is staged, so 409 conflict until the housekeeping or
+// boot pass finishes it, as its commit and abort answer), and a text
+// share. The
 // file layer re-checks the journal under each part's lock
 // (sharefs.ErrStageCommitting).
 func (h *handler) stageableRefusal(v shareView, u metadb.User, pid string) error {
@@ -225,7 +226,7 @@ func (h *handler) publishOpen(w http.ResponseWriter, r *http.Request) {
 // publishAbort answers DELETE /api/shares/{id}/publishes/{pid}: 204 once
 // everything staged in the publish is removed. A publish whose commit
 // journal remains (its rows committed, its renames stopped by an error) is
-// not removed: the boot pass finishes it.
+// not removed: the housekeeping or boot pass finishes it.
 func (h *handler) publishAbort(w http.ResponseWriter, r *http.Request) {
 	v, u, ok := h.ownedShareVia(w, r, h.viewMeta)
 	if !ok {
