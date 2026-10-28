@@ -11,11 +11,17 @@ import (
 // fakeServer is a server binary for the updater's runs: it answers version,
 // verify-update and, when healthy, the health document the curl stub serves.
 func fakeServer(version string, healthy bool) string {
+	return fakeServerSigned(version, version, healthy)
+}
+
+// fakeServerSigned is a fakeServer whose release signature is for signed:
+// the "#signed" line is what an installed copy's verify-update reports for it.
+func fakeServerSigned(version, signed string, healthy bool) string {
 	health := "exit 1"
 	if healthy {
 		health = `printf '{"status":"ok","version":"` + version + `"}'`
 	}
-	return "#!/bin/sh\ncase \"$1\" in\nversion) echo " + version + " ;;\nverify-update) exit 0 ;;\nhealth) " + health + " ;;\nesac\n"
+	return "#!/bin/sh\n#signed " + signed + "\ncase \"$1\" in\nversion) echo " + version + " ;;\nverify-update) echo verified \"$(sed -n 's/^#signed //p' \"$2\")\" amd64 ;;\nhealth) " + health + " ;;\nesac\n"
 }
 
 // updaterBox is a box for a whole run of the root updater: dir/bin holds the
@@ -384,5 +390,29 @@ func TestTheServiceNeverRunsAsRoot(t *testing.T) {
 	}
 	if strings.Contains(Script, "svc_user=root") {
 		t.Error("provision.sh still chooses root for the service")
+	}
+}
+
+func TestTheUpdaterRefusesABinaryWhoseVersionIsNotTheSignedOne(t *testing.T) {
+	installed := fakeServer("1.4.0", true)
+	b := newUpdaterBox(t, installed)
+	out := b.run(fakeServerSigned("1.4.2", "1.4.1", true))
+	if !strings.Contains(out, "staged binary refused: it says it is 1.4.2 but its signature is for 1.4.1") {
+		t.Errorf("the updater did not refuse it:\n%s", out)
+	}
+	if b.read("bin/hyperdrop-server") != installed {
+		t.Errorf("the installed binary changed:\n%s", out)
+	}
+	if left, _ := os.ReadDir(filepath.Join(b.dir, "bin")); len(left) != 1 {
+		t.Errorf("bin holds %v", left)
+	}
+}
+
+func TestTheUpdaterInstallsABinaryWhoseVersionIsTheSignedOne(t *testing.T) {
+	b := newUpdaterBox(t, fakeServer("1.4.0", true))
+	next := fakeServer("1.4.1", true)
+	out := b.run(next)
+	if b.read("bin/hyperdrop-server") != next || strings.Contains(out, "staged binary refused") {
+		t.Errorf("the update was not installed:\n%s", out)
 	}
 }

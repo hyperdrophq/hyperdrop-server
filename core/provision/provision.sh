@@ -393,12 +393,15 @@ esac
 
 # The release signature decides, checked by the binary already installed and
 # BEFORE anything staged executes.
-if ! "$BIN" verify-update "$TMP" "$TMPSIG"; then
+if ! VERIFIED=$("$BIN" verify-update "$TMP" "$TMPSIG"); then
     log "staged binary refused: no valid HyperDrop release signature for this host"
     rm -f "$TMP" "$TMPSIG"
     exit 0
 fi
 rm -f "$TMPSIG"
+# verify-update prints "verified <version> <arch>": the version the signature
+# is for.
+SIGNED_VERSION=$(printf '%s\n' "$VERIFIED" | awk '$1 == "verified" { print $2; exit }')
 
 if ! head -c 4 "$TMP" | od -An -tx1 | tr -d ' \n' | grep -qi '^7f454c46'; then
     log "staged file is not an ELF binary, ignoring"
@@ -416,7 +419,14 @@ if ! "$TMP" version >/dev/null 2>&1; then
     exit 0
 fi
 
+# The file's own version must be the one its signature names; the binary runs
+# only here, after the signature was accepted.
 NEW_VERSION=$("$TMP" version 2>/dev/null || true)
+if [ -z "$SIGNED_VERSION" ] || [ "$NEW_VERSION" != "$SIGNED_VERSION" ]; then
+    log "staged binary refused: it says it is $NEW_VERSION but its signature is for $SIGNED_VERSION"
+    rm -f "$TMP"
+    exit 0
+fi
 
 # The outgoing binary is kept as a hard link: the very file that was serving,
 # so no copy can come out truncated on a full disk. An updater that cannot
