@@ -343,12 +343,12 @@ func TestThePreviousReleaseServesAVolumeThisTreeWrote(t *testing.T) {
 	if _, err := prev.PruneWebSessions(time.Now()); err != nil {
 		t.Fatalf("server %s prunes web sessions: %v", prevrelease.Version, err)
 	}
-	// A recovery code is stored keyed with the volume secret, which the
-	// previous release does not know: it refuses the code, and spends none.
-	if err := prev.VerifySecondFactor("owner", v.recovery[0], now.Add(time.Minute)); !errors.Is(err, prevrelease.ErrTOTPInvalid) {
-		t.Fatalf("server %s checks a keyed recovery code: %v, want ErrTOTPInvalid", prevrelease.Version, err)
+	// The previous release checks a recovery code against the keyed hash and
+	// spends it.
+	if err := prev.VerifySecondFactor("owner", v.recovery[0], now.Add(time.Minute)); err != nil {
+		t.Fatalf("server %s checks a keyed recovery code: %v", prevrelease.Version, err)
 	}
-	if owner, err := prev.User("owner"); err != nil || owner.RecoveryCodesLeft != len(v.recovery) {
+	if owner, err := prev.User("owner"); err != nil || owner.RecoveryCodesLeft != len(v.recovery)-1 {
 		t.Fatalf("server %s reads the owner's codes left as %d: %v", prevrelease.Version, owner.RecoveryCodesLeft, err)
 	}
 	if err := prev.Close(); err != nil {
@@ -483,7 +483,10 @@ func TestThePreviousReleaseServesAVolumeThisTreeWrote(t *testing.T) {
 	if f, err := db.File(notes.ID, "notes.txt"); err != nil || !f.Pending {
 		t.Fatalf("the pending file server %s declared reads back as %+v: %v", prevrelease.Version, f, err)
 	}
-	if err := db.VerifySecondFactor("owner", v.recovery[0], now.Add(time.Minute)); err != nil {
-		t.Fatalf("the recovery code server %s refused, back on this tree: %v", prevrelease.Version, err)
+	if err := db.VerifySecondFactor("owner", v.recovery[0], now.Add(time.Minute)); !errors.Is(err, ErrTOTPInvalid) {
+		t.Fatalf("the recovery code server %s spent is accepted again on this tree: %v", prevrelease.Version, err)
+	}
+	if err := db.VerifySecondFactor("owner", v.recovery[1], now.Add(time.Minute)); err != nil {
+		t.Fatalf("the recovery code server %s left unspent is refused, back on this tree: %v", prevrelease.Version, err)
 	}
 }
