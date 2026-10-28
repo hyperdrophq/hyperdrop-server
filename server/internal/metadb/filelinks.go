@@ -18,13 +18,16 @@ import (
 // that has none. A slug held by neither files (a pending row counts) nor
 // linked_slugs is left out of the answer, and so is a malformed one. An
 // inbox share refuses with ErrInbox and writes nothing. All of it is one
-// transaction.
+// transaction. A mint that inserts a key records a journal row in it, so a
+// client following the change feed re-reads the share and learns the
+// fileKey; the share's modifiedAt stays put. A mint answering only existing
+// keys writes nothing.
 func (db *DB) MintFileKeys(shareID string, slugs []string, now time.Time) (map[string]string, error) {
 	if !shareid.ValidID(shareID) {
 		return nil, ErrNotFound
 	}
 	keys := make(map[string]string, len(slugs))
-	err := db.write(func(tx *sql.Tx) error {
+	err := db.commit(func(tx *sql.Tx) error {
 		h, err := readHead(tx, shareID)
 		if err != nil {
 			return err
@@ -32,6 +35,7 @@ func (db *DB) MintFileKeys(shareID string, slugs []string, now time.Time) (map[s
 		if h.inbox {
 			return ErrInbox
 		}
+		minted := false
 		for _, slug := range slugs {
 			if !shareid.ValidSlug(slug) {
 				continue
@@ -60,8 +64,12 @@ func (db *DB) MintFileKeys(shareID string, slugs []string, now time.Time) (map[s
 				return err
 			}
 			keys[slug] = key
+			minted = true
 		}
-		return nil
+		if !minted {
+			return nil
+		}
+		return recordChange(tx, h.owner, shareID, false, now)
 	})
 	if err != nil {
 		return nil, err
@@ -69,14 +77,27 @@ func (db *DB) MintFileKeys(shareID string, slugs []string, now time.Time) (map[s
 	return keys, nil
 }
 
-// StopFileKey deletes the key of one file; a file with none is not an error.
-func (db *DB) StopFileKey(shareID, slug string) error {
+// StopFileKey deletes the key of one file; a file with none is not an error
+// and writes nothing. A delete records a journal row in the same
+// transaction, without moving the share's modifiedAt, so a client following
+// the change feed re-reads the share and drops the fileKey.
+func (db *DB) StopFileKey(shareID, slug string, now time.Time) error {
 	if !shareid.ValidID(shareID) {
 		return ErrNotFound
 	}
-	return db.write(func(tx *sql.Tx) error {
-		_, err := tx.Exec(`DELETE FROM file_links WHERE share_id = ? AND slug = ?`, shareID, slug)
-		return err
+	return db.commit(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`DELETE FROM file_links WHERE share_id = ? AND slug = ?`, shareID, slug)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			return err
+		}
+		var owner string
+		if err := tx.QueryRow(`SELECT owner FROM shares WHERE id = ?`, shareID).Scan(&owner); err != nil {
+			return err
+		}
+		return recordChange(tx, owner, shareID, false, now)
 	})
 }
 

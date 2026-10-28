@@ -121,10 +121,10 @@ func TestStopFileKeyThenMintMakesANewKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.StopFileKey(sh.ID, slug); err != nil {
+	if err := db.StopFileKey(sh.ID, slug, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.StopFileKey(sh.ID, slug); err != nil {
+	if err := db.StopFileKey(sh.ID, slug, time.Now()); err != nil {
 		t.Fatalf("stopping a file with no key: %v", err)
 	}
 	if _, _, err := db.ResolveFileKey(first[slug]); !errors.Is(err, ErrNotFound) {
@@ -133,6 +133,77 @@ func TestStopFileKeyThenMintMakesANewKey(t *testing.T) {
 	second, err := db.MintFileKeys(sh.ID, []string{slug}, time.Now())
 	if err != nil || second[slug] == "" || second[slug] == first[slug] {
 		t.Fatalf("new key %v, old %v, %v", second, first, err)
+	}
+}
+
+// newestChange answers the newest journal row's seq and share.
+func newestChange(t *testing.T, db *DB) (seq int64, shareID string) {
+	t.Helper()
+	err := db.read(func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT seq, share_id FROM changes ORDER BY seq DESC LIMIT 1`).Scan(&seq, &shareID)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return seq, shareID
+}
+
+func shareModifiedAt(t *testing.T, db *DB, id string) time.Time {
+	t.Helper()
+	d, err := db.Share(id)
+	if err != nil || d.ModifiedAt == nil {
+		t.Fatalf("share %s: %v, %v", id, d.ModifiedAt, err)
+	}
+	return *d.ModifiedAt
+}
+
+// A mint that inserts and a stop that deletes each write one journal row
+// (a write to the same share coalesces into the newest row under a new
+// seq); a repeat mint and a stop of a file with no key write none.
+func TestMintAndStopRecordAJournalRowWithoutMovingModifiedAt(t *testing.T) {
+	db := openTest(t)
+	sh := fileLinkShare(t, db)
+	slug := fileSlug(t, db, sh.ID, "a.txt")
+	modified := shareModifiedAt(t, db, sh.ID)
+	base, _ := newestChange(t, db)
+	later := modified.Add(time.Hour)
+
+	if _, err := db.MintFileKeys(sh.ID, []string{slug}, later); err != nil {
+		t.Fatal(err)
+	}
+	minted, id := newestChange(t, db)
+	if minted <= base || id != sh.ID {
+		t.Fatalf("after a mint the newest row is %d for %s, want past %d for %s", minted, id, base, sh.ID)
+	}
+	if _, deleted := changeRows(t, db); deleted {
+		t.Fatal("a mint recorded a deletion")
+	}
+	if _, err := db.MintFileKeys(sh.ID, []string{slug}, later); err != nil {
+		t.Fatal(err)
+	}
+	if seq, _ := newestChange(t, db); seq != minted {
+		t.Fatalf("a repeat mint moved the journal to %d from %d", seq, minted)
+	}
+
+	if err := db.StopFileKey(sh.ID, slug, later); err != nil {
+		t.Fatal(err)
+	}
+	stopped, id := newestChange(t, db)
+	if stopped <= minted || id != sh.ID {
+		t.Fatalf("after a stop the newest row is %d for %s, want past %d for %s", stopped, id, minted, sh.ID)
+	}
+	if _, deleted := changeRows(t, db); deleted {
+		t.Fatal("a stop recorded a deletion")
+	}
+	if err := db.StopFileKey(sh.ID, slug, later); err != nil {
+		t.Fatal(err)
+	}
+	if seq, _ := newestChange(t, db); seq != stopped {
+		t.Fatalf("stopping a file with no key moved the journal to %d from %d", seq, stopped)
+	}
+
+	if got := shareModifiedAt(t, db, sh.ID); !got.Equal(modified) {
+		t.Fatalf("modifiedAt moved to %v from %v", got, modified)
 	}
 }
 

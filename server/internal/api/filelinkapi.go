@@ -81,7 +81,7 @@ func (h *handler) stopFileLink(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "not a file slug")
 		return
 	}
-	if err := h.db.StopFileKey(v.ID, slug); err != nil {
+	if err := h.db.StopFileKey(v.ID, slug, time.Now()); err != nil {
 		writeRefusal(w, err)
 		return
 	}
