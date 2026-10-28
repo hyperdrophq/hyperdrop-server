@@ -74,6 +74,8 @@ func TestEveryRouteNamesAnUnknownField(t *testing.T) {
 		{"PUT", "/api/me/push", testToken},
 		{"PUT", "/api/me/activity", testToken},
 		{"PATCH", "/api/server/settings", testToken},
+		{"PUT", "/api/ddns", testToken},
+		{"DELETE", "/api/ddns", testToken},
 	} {
 		rec := doReq(t, h, tc.method, tc.path, tc.token, `{"bogusField":1}`)
 		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `does not know the field \"bogusField\"`) {

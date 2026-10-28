@@ -46,6 +46,7 @@ func (h *handler) putDDNS(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name    string `json:"name"`
 		Replace bool   `json:"replace,omitempty"`
+		stepUpCreds
 	}
 	if !decodeJSONBody(w, r, 1<<16, &req) {
 		return
@@ -57,6 +58,9 @@ func (h *handler) putDDNS(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.ddns == nil {
 		writeError(w, http.StatusServiceUnavailable, "this server has no ddns updater")
+		return
+	}
+	if !h.stepUpIfSent(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
 	// Detached from the request context for the same reason PUT /api/domain
@@ -121,6 +125,13 @@ func claimErrorStatus(err error) int {
 // deleteDDNS disconnects DNS before forgetting its machine credential. It does not change the server's current domain; the product-level
 // domain switch has already installed a replacement before calling this.
 func (h *handler) deleteDDNS(w http.ResponseWriter, r *http.Request) {
+	var req stepUpCreds
+	if !decodeOptionalJSONBody(w, r, 4<<10, &req) {
+		return
+	}
+	if !h.stepUpIfSent(w, r, req.CurrentPassword, req.TOTP) {
+		return
+	}
 	if h.ddns != nil {
 		release := func() error { return h.ddns.Release(context.WithoutCancel(r.Context())) }
 		if name := r.URL.Query().Get("pendingName"); name != "" {
