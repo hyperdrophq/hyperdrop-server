@@ -132,7 +132,7 @@ func (h *handler) revokeUngranted(shareID, owner string, added []string) error {
 	if len(flips) == 0 {
 		return nil
 	}
-	_, err = h.db.UpdateUserAccess(owner, metadb.Settings{}, flips)
+	_, err = h.db.UpdateUserAccess(owner, metadb.Settings{}, flips, false)
 	return err
 }
 
@@ -164,7 +164,7 @@ func (h *handler) revokeLateSources(username string, s metadb.Settings) error {
 		if !f.Revoke {
 			continue
 		}
-		_, err := h.db.UpdateUserAccess(u.Username, metadb.Settings{}, []metadb.SourceAccess{f})
+		_, err := h.db.UpdateUserAccess(u.Username, metadb.Settings{}, []metadb.SourceAccess{f}, false)
 		if err != nil && !errors.Is(err, metadb.ErrNotFound) && !errors.Is(err, metadb.ErrNotASource) {
 			return err
 		}

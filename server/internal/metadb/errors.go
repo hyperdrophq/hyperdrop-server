@@ -36,6 +36,7 @@ var (
 	ErrLinkedFilterTooBig = errors.New("the linked filter would hold too many paths")
 	ErrTextShare          = errors.New("a text share is one text file: it opens as that file and holds nothing else")
 	ErrInbox              = errors.New("a Receive Inbox holds no direct file links")
+	ErrStepUpRequired     = errors.New("the account is an administrator: the edit needs the caller's own password and code")
 )
 
 // ErrDeviceLinkInvalid is a device link that is unknown, expired, burned,

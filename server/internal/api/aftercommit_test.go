@@ -29,11 +29,11 @@ func TestTheLateRevokePassReadsTheStoredAllowlist(t *testing.T) {
 	// commits before A's second pass runs.
 	none := []string{}
 	narrow := metadb.Settings{SourceRoots: &none}
-	if _, err := b.DB.UpdateUserAccess("bob", narrow, nil); err != nil {
+	if _, err := b.DB.UpdateUserAccess("bob", narrow, nil, false); err != nil {
 		t.Fatal(err)
 	}
 	again := []string{"photo/2024"}
-	if _, err := b.DB.UpdateUserAccess("bob", metadb.Settings{SourceRoots: &again}, nil); err != nil {
+	if _, err := b.DB.UpdateUserAccess("bob", metadb.Settings{SourceRoots: &again}, nil, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := hd.revokeLateSources("bob", narrow); err != nil {

@@ -22,7 +22,7 @@ func TestUpdateUserAccessRevokesAndRestoresASource(t *testing.T) {
 	two := 2
 	roots := []string{}
 	if _, err := db.UpdateUserAccess("alice", Settings{SourceRoots: &roots},
-		[]SourceAccess{{ShareID: d.ID, Source: "photo/2024", Revoke: true, Files: &two}}); err != nil {
+		[]SourceAccess{{ShareID: d.ID, Source: "photo/2024", Revoke: true, Files: &two}}, false); err != nil {
 		t.Fatal(err)
 	}
 	after, err := db.Share(d.ID)
@@ -42,7 +42,7 @@ func TestUpdateUserAccessRevokesAndRestoresASource(t *testing.T) {
 	}
 	roots = []string{"photo"}
 	if _, err := db.UpdateUserAccess("alice", Settings{SourceRoots: &roots},
-		[]SourceAccess{{ShareID: d.ID, Source: "photo/2024"}}); err != nil {
+		[]SourceAccess{{ShareID: d.ID, Source: "photo/2024"}}, false); err != nil {
 		t.Fatal(err)
 	}
 	restored, _ := db.Share(d.ID)
@@ -58,10 +58,10 @@ func TestRestoringASourceKeepsItsFilter(t *testing.T) {
 	if _, err := db.EditFilter(d.ID, []FilterEdit{{Source: "photo/2024", Hide: []string{"a.jpg"}}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.UpdateUserAccess("alice", Settings{}, []SourceAccess{{ShareID: d.ID, Source: "photo/2024", Revoke: true}}); err != nil {
+	if _, err := db.UpdateUserAccess("alice", Settings{}, []SourceAccess{{ShareID: d.ID, Source: "photo/2024", Revoke: true}}, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.UpdateUserAccess("alice", Settings{}, []SourceAccess{{ShareID: d.ID, Source: "photo/2024"}}); err != nil {
+	if _, err := db.UpdateUserAccess("alice", Settings{}, []SourceAccess{{ShareID: d.ID, Source: "photo/2024"}}, false); err != nil {
 		t.Fatal(err)
 	}
 	f, err := db.Filters(d.ID)
@@ -97,7 +97,7 @@ func TestUpdateUserAccessRefusesAnotherOwnersShare(t *testing.T) {
 	seedUser(t, db, "bob")
 	bobsShare := linkedShareFor(t, db, "bob", "photo/2024")
 	if _, err := db.UpdateUserAccess("alice", Settings{},
-		[]SourceAccess{{ShareID: bobsShare.ID, Source: "photo/2024", Revoke: true}}); !errors.Is(err, ErrNotFound) {
+		[]SourceAccess{{ShareID: bobsShare.ID, Source: "photo/2024", Revoke: true}}, false); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("err = %v, want ErrNotFound", err)
 	}
 	after, err := db.Share(bobsShare.ID)
@@ -114,7 +114,7 @@ func TestUpdateUserAccessRefusesAnUnknownSource(t *testing.T) {
 	seedUser(t, db, "alice")
 	d := linkedShareFor(t, db, "alice", "photo/2024")
 	if _, err := db.UpdateUserAccess("alice", Settings{},
-		[]SourceAccess{{ShareID: d.ID, Source: "nope", Revoke: true}}); !errors.Is(err, ErrNotASource) {
+		[]SourceAccess{{ShareID: d.ID, Source: "nope", Revoke: true}}, false); !errors.Is(err, ErrNotASource) {
 		t.Fatalf("err = %v, want ErrNotASource", err)
 	}
 	after, err := db.Share(d.ID)
@@ -123,5 +123,44 @@ func TestUpdateUserAccessRefusesAnUnknownSource(t *testing.T) {
 	}
 	if after.Sources[0].Revoked() {
 		t.Fatalf("the real source was touched by a call naming an unknown one: %+v", after.Sources[0])
+	}
+}
+
+func TestAPasswordSetRacingAPromotionIsRefused(t *testing.T) {
+	db := openTest(t)
+	seedUser(t, db, "alice")
+	seedUser(t, db, "root")
+	if _, err := db.UpdateUser("root", Settings{Role: ptr(RoleAdmin)}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := db.User("root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pw := "a-new-password-1"
+	_, err = db.UpdateUserAccess("root", Settings{Password: &pw}, nil, true)
+	if !errors.Is(err, ErrStepUpRequired) {
+		t.Fatalf("a password set on an admin without a step-up = %v, want ErrStepUpRequired", err)
+	}
+	after, err := db.User("root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.PasswordHash != before.PasswordHash {
+		t.Fatal("the refused edit changed the password")
+	}
+}
+
+func TestAPasswordSetOnAUserNeedsNoStepUp(t *testing.T) {
+	db := openTest(t)
+	seedUser(t, db, "alice")
+	before, _ := db.User("alice")
+	pw := "a-new-password-1"
+	if _, err := db.UpdateUserAccess("alice", Settings{Password: &pw}, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := db.User("alice")
+	if after.PasswordHash == before.PasswordHash {
+		t.Fatal("the password was not set")
 	}
 }

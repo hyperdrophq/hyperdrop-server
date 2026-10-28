@@ -297,7 +297,13 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 	if password != "" {
 		s.Password = &password
 	}
-	u, err := h.db.UpdateUserAccess(name, s, flips)
+	// A password set that needed no step-up was decided on a role read before
+	// this write; the write refuses it when the row is an admin by then.
+	u, err := h.db.UpdateUserAccess(name, s, flips, password != "" && !stepUp)
+	if errors.Is(err, metadb.ErrStepUpRequired) {
+		writeStepUpRequired(w)
+		return
+	}
 	if err != nil {
 		writeRefusal(w, err)
 		return

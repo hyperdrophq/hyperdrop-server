@@ -431,7 +431,7 @@ func (db *DB) Users() (out []User, err error) {
 }
 
 func (db *DB) UpdateUser(name string, s Settings) (User, error) {
-	return db.UpdateUserAccess(name, s, nil)
+	return db.UpdateUserAccess(name, s, nil, false)
 }
 
 // DeleteUser removes an account and its tokens, roots and recovery codes.

@@ -24,13 +24,17 @@ type SourceAccess struct {
 // the wrong owner or mutate a share name does not own. Every flipped share is
 // touched and journaled so the owner's clients wake, and subscribers are
 // woken only when something flipped.
-func (db *DB) UpdateUserAccess(name string, s Settings, access []SourceAccess) (u User, err error) {
+func (db *DB) UpdateUserAccess(name string, s Settings, access []SourceAccess, notAdmin bool) (u User, err error) {
 	fn := func(tx *sql.Tx) error {
-		if _, err := scanUser(tx, name); err != nil {
+		cur, err := scanUser(tx, name)
+		if err != nil {
 			return err
 		}
 		if err := applySettings(tx, name, s); err != nil {
 			return err
+		}
+		if notAdmin && cur.IsAdmin() {
+			return ErrStepUpRequired
 		}
 		now := time.Now()
 		for _, a := range access {

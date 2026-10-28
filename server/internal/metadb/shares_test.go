@@ -427,7 +427,7 @@ func TestScanShareMatchesAPerTableRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	n := 4
-	if _, err := db.UpdateUserAccess("alice", Settings{}, []SourceAccess{{ShareID: full.ID, Source: "photos/b", Revoke: true, Files: &n}}); err != nil {
+	if _, err := db.UpdateUserAccess("alice", Settings{}, []SourceAccess{{ShareID: full.ID, Source: "photos/b", Revoke: true, Files: &n}}, false); err != nil {
 		t.Fatal(err)
 	}
 	neighbour := mustShare(t, db, CreateOptions{Name: "neighbour", Owner: "alice", Files: []PendingFile{{Path: "a.txt", Size: 1}}})

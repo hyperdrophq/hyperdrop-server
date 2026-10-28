@@ -443,7 +443,7 @@ func TestASourceAddedAcrossANarrowingEndsRevoked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.DB.UpdateUserAccess("bob", narrow, nil); err != nil {
+	if _, err := b.DB.UpdateUserAccess("bob", narrow, nil, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := b.DB.SetSources(first.ID, []string{"photo/2024"}, nil, nil); err != nil {

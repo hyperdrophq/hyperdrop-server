@@ -142,7 +142,7 @@ func TestRevokedSourcesNameEachFolderTakenAway(t *testing.T) {
 	if _, err := db.UpdateUserAccess("alice", Settings{SourceRoots: &roots}, []SourceAccess{
 		{ShareID: d.ID, Source: "photo/2025", Revoke: true},
 		{ShareID: d.ID, Source: "photo/2024", Revoke: true, Files: &two},
-	}); err != nil {
+	}, false); err != nil {
 		t.Fatal(err)
 	}
 	got, err := db.RevokedSources("alice")
@@ -163,7 +163,7 @@ func TestRevokedSourcesNameEachFolderTakenAway(t *testing.T) {
 	}
 	if _, err := db.UpdateUserAccess("alice", Settings{}, []SourceAccess{
 		{ShareID: d.ID, Source: "photo/2024"}, {ShareID: d.ID, Source: "photo/2025"},
-	}); err != nil {
+	}, false); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := db.RevokedSources("alice"); len(got) != 0 {
