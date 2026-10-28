@@ -214,3 +214,48 @@ func TestAFileAlreadyDeeperThanTheCapStaysReachable(t *testing.T) {
 		t.Fatalf("delete = %d %s", rec.Code, rec.Body)
 	}
 }
+
+func TestAFolderMoveIsHeldToTheCapByItsDeepestEntry(t *testing.T) {
+	h, b := newTestAPIBackend(t)
+	id := createShare(t, h, "tree")
+	leaf := "t/" + strings.Repeat("d/", 98) + "f.txt" // 100 segments
+	if rec := doReqResume(t, h, "/api/shares/"+id+"/files/"+leaf, "x", "0", "1"); rec.Code != 201 {
+		t.Fatalf("seed = %d %s", rec.Code, rec.Body)
+	}
+	move := func(from, to string) int {
+		return doReq(t, h, "POST", "/api/shares/"+id+"/move", testToken, `{"from":"`+from+`","to":"`+to+`"}`).Code
+	}
+	prefix := func(n int) string { return strings.Repeat("m/", n-1) + "x" }
+
+	if code := move("t", prefix(30)); code != 400 {
+		t.Fatalf("move landing 129 deep = %d, want 400", code)
+	}
+	if _, err := b.DB.File(id, leaf); err != nil {
+		t.Fatalf("a refused move changed the share: %v", err)
+	}
+	if code := move("t", prefix(29)); code != 200 {
+		t.Fatalf("move landing 128 deep = %d, want 200", code)
+	}
+	if code := doReq(t, h, "POST", "/api/shares/"+id+"/folders", testToken, `{"path":"`+deepPath(shareid.MaxRelPathDepth+1, "x")+`"}`).Code; code != 400 {
+		t.Fatalf("folder too deep = %d", code)
+	}
+}
+
+func TestADeepFileMovesOutToAShallowFolder(t *testing.T) {
+	h, b := newTestAPIBackend(t)
+	id := createShare(t, h, "out")
+	rel := deepPath(shareid.MaxRelPathDepth+2, "old.txt")
+	dir := filepath.Join(b.FS.DataDir(), "shares", id, "files", filepath.FromSlash(path.Dir(rel)))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Skipf("the filesystem cannot hold the path: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "old.txt"), []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.DB.CommitFile(metadb.CommitInput{ShareID: id, Path: rel, Size: 3, Mime: "text/plain"}); err != nil {
+		t.Fatal(err)
+	}
+	if rec := doReq(t, h, "POST", "/api/shares/"+id+"/move", testToken, `{"from":"`+rel+`","to":"a/b/old.txt"}`); rec.Code != 200 {
+		t.Fatalf("move out = %d %s", rec.Code, rec.Body)
+	}
+}

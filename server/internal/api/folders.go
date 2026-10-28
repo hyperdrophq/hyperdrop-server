@@ -22,8 +22,12 @@ func (h *handler) createFolder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rel := relPath(body.Path)
-	if !shareid.ValidNewRelPath(rel) {
+	if !shareid.ValidRelPath(rel) {
 		writeError(w, http.StatusBadRequest, "path must be a clean relative path")
+		return
+	}
+	if tooDeep(rel) {
+		writeRefusal(w, errPathTooDeep)
 		return
 	}
 	if err := v.contentEditRefusal(editAddFolder); err != nil {

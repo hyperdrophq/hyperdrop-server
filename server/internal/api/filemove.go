@@ -5,6 +5,7 @@ import (
 	"log"
 	"net/http"
 	"path"
+	"strings"
 
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
@@ -34,8 +35,12 @@ func (h *handler) moveFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	from, to := relPath(body.From), relPath(body.To)
-	if !shareid.ValidRelPath(from) || !shareid.ValidNewRelPath(to) {
+	if !shareid.ValidRelPath(from) || !shareid.ValidRelPath(to) {
 		writeError(w, http.StatusBadRequest, "from and to must be clean relative paths")
+		return
+	}
+	if movedTooDeep(v, from, to) {
+		writeRefusal(w, errPathTooDeep)
 		return
 	}
 	// The rows and the bytes move to one spelling: on a volume that folds
@@ -97,6 +102,26 @@ func (h *handler) moveFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, h.resolvedRow(h.viewFrom(out)))
+}
+
+// movedTooDeep reports whether a move would leave any moved entry (a file or
+// a folder record at or beneath from) deeper than the creation cap. The
+// entries keep their suffix, so the deepest one decides; a move that only
+// shortens paths is never refused.
+func movedTooDeep(v shareView, from, to string) bool {
+	deepest := strings.Count(to, "/") + 1
+	note := func(p string) {
+		if linked.Under(p, from) {
+			deepest = max(deepest, strings.Count(to+p[len(from):], "/")+1)
+		}
+	}
+	for _, f := range v.Files {
+		note(f.Path)
+	}
+	for _, d := range v.Folders {
+		note(d)
+	}
+	return deepest > shareid.MaxRelPathDepth
 }
 
 // linkedMoveRefusal refuses a move that touches what the share's sources
