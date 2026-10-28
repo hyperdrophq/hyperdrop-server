@@ -803,8 +803,8 @@ resumable: use it for small files and the ranged PUT for large ones.
 
 A publish pushes a new version of a share all at once: the files are uploaded into it first,
 invisibly, and one commit then makes every one of them live and deletes the files it names in the
-same step. A visitor reads the share entirely before the commit or entirely after it: the listing,
-`fileCount`, the site, the waiting page and the change feed never see a staged file, and a share
+same step. Each file a visitor is served comes entirely from before the commit or entirely from
+after it. The listing, `fileCount`, the site, the waiting page and the change feed never see a staged file, and a share
 that opens as a page keeps serving it while the new files upload. Owner only, by bearer token; a
 web session is refused.
 

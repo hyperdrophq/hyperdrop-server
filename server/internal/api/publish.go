@@ -21,8 +21,8 @@ import (
 // one commit then makes every named file live and deletes the named files
 // in one step, and an abort drops what was staged. The share's readers
 // resolve a row and open its bytes under the swap lock the commit holds
-// across its transaction and renames, so a visitor sees the share entirely
-// before or entirely after a commit.
+// across its transaction and renames, so each file response comes
+// entirely from before or entirely from after a commit.
 //
 // The routes:
 //
