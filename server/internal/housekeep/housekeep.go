@@ -78,10 +78,10 @@ type Result struct {
 	// rows and that this pass finished (RetryPublishes).
 	PublishesFinished int
 	PublishesErr      error
-	Empty        int
-	EmptyErr     error
-	Changes      int
-	ChangesErr   error
+	Empty             int
+	EmptyErr          error
+	Changes           int
+	ChangesErr        error
 	// DeviceLinks counts the sign-in links swept a day after their mint.
 	DeviceLinks    int
 	DeviceLinksErr error

@@ -103,8 +103,7 @@ func (h *handler) stagingRefusal(v shareView, u metadb.User, pid, rel string) er
 // the publish itself, one whose commit journal remains (its rows may
 // already name what is staged, so 409 conflict until the housekeeping or
 // boot pass finishes it, as its commit and abort answer), and a text
-// share. The
-// file layer re-checks the journal under each part's lock
+// share. The file layer re-checks the journal under each part's lock
 // (sharefs.ErrStageCommitting).
 func (h *handler) stageableRefusal(v shareView, u metadb.User, pid string) error {
 	if err := h.publishOf(v, u, pid); err != nil {
@@ -463,10 +462,10 @@ func (h *handler) publishCommit(w http.ResponseWriter, r *http.Request) {
 // whole empty file. Admission is a plain upload's, with every byte the
 // owner's open publishes hold charged beside the committed ones: the quota
 // as an advisory check per chunk (stagedRoom), the disk per chunk. A new
-// path past the publish's file cap is refused 409 publish-limit. The chunk that fills the
-// last gap records the file's digest and type (FinishStaged) and answers
-// 201 with its path, size and sha256 and "staged":true; nothing commits and
-// no row is declared.
+// path past the publish's file cap is refused 409 publish-limit. The chunk
+// that fills the last gap records the file's digest and type
+// (FinishStaged) and answers 201 with its path, size and sha256 and
+// "staged":true; nothing commits and no row is declared.
 func (h *handler) uploadStaged(w http.ResponseWriter, r *http.Request, p uploadPut, pid string) {
 	total, rg, err := parseUploadHeaders(r)
 	if err != nil {
