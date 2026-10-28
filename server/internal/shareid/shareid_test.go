@@ -85,3 +85,38 @@ func TestNewSlugIsAUUIDv4(t *testing.T) {
 		}
 	}
 }
+
+func TestNewPublishIDIsValid(t *testing.T) {
+	seen := map[string]bool{}
+	for i := 0; i < 1000; i++ {
+		id := NewPublishID()
+		if len(id) != PublishIDLen || !ValidPublishID(id) {
+			t.Fatalf("NewPublishID() = %q, not a valid publish id", id)
+		}
+		if seen[id] {
+			t.Fatalf("duplicate publish id %q", id)
+		}
+		seen[id] = true
+	}
+}
+
+func TestValidPublishIDRefuses(t *testing.T) {
+	for _, s := range []string{
+		"",
+		NewID(),
+		NewSlug(),
+		RandomBase58(PublishIDLen - 1),
+		RandomBase58(PublishIDLen + 1),
+		"/",
+		".",
+		"..",
+		"%2F",
+		RandomBase58(PublishIDLen-1) + "/",
+		RandomBase58(PublishIDLen-2) + "..",
+		"0" + RandomBase58(PublishIDLen-1),
+	} {
+		if ValidPublishID(s) {
+			t.Errorf("ValidPublishID(%q) = true", s)
+		}
+	}
+}

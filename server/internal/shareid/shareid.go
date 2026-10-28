@@ -47,6 +47,28 @@ func ValidID(id string) bool {
 	return true
 }
 
+// PublishIDLen is the length of every publish id.
+const PublishIDLen = 22
+
+// NewPublishID mints a random publish id: the name of one publish's staging
+// directory under its share.
+func NewPublishID() string { return RandomBase58(PublishIDLen) }
+
+// ValidPublishID accepts only what NewPublishID mints. A caller-supplied
+// publish id becomes a directory name, so anything looser is a path
+// traversal waiting to happen.
+func ValidPublishID(id string) bool {
+	if len(id) != PublishIDLen {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		if !strings.ContainsRune(alphabet, rune(id[i])) {
+			return false
+		}
+	}
+	return true
+}
+
 // NewSlug mints a UUIDv4, the public token of one file.
 func NewSlug() string {
 	var b [16]byte
