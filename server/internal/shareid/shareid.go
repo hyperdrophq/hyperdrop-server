@@ -47,6 +47,27 @@ func ValidID(id string) bool {
 	return true
 }
 
+// FileKeyLen is the length of every file key: about 129 bits, and a length no
+// share id (IDLen) or slug (36) shares.
+const FileKeyLen = 22
+
+// NewFileKey mints the random key of one file's direct link.
+func NewFileKey() string { return RandomBase58(FileKeyLen) }
+
+// ValidFileKey accepts only what NewFileKey mints. A key arrives from a URL
+// path, so it is checked before any query that takes one.
+func ValidFileKey(k string) bool {
+	if len(k) != FileKeyLen {
+		return false
+	}
+	for i := 0; i < len(k); i++ {
+		if !strings.ContainsRune(alphabet, rune(k[i])) {
+			return false
+		}
+	}
+	return true
+}
+
 // NewSlug mints a UUIDv4, the public token of one file.
 func NewSlug() string {
 	var b [16]byte
