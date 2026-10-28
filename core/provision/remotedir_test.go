@@ -2,7 +2,10 @@ package provision
 
 import (
 	"errors"
+	"os"
+	"os/exec"
 	"path"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -134,5 +137,52 @@ func TestScriptCleanupKeepsTheFilesTheClientPolls(t *testing.T) {
 	// It MUST still remove the wrapper carrying the admin password.
 	if !strings.Contains(Script, "hyperdrop-run.env") {
 		t.Error("provision.sh no longer removes the env file holding the admin password")
+	}
+}
+
+// runPrepare runs PrepareRemoteDirCommand against dir instead of RemoteDir.
+func runPrepare(t *testing.T, dir string) string {
+	t.Helper()
+	cmd := strings.Replace(PrepareRemoteDirCommand(), RemoteDir, dir, 1)
+	out, _ := exec.Command("sh", "-c", cmd).CombinedOutput()
+	return strings.TrimSpace(string(out))
+}
+
+// The check follows the creation: only the owner of an existing directory can
+// make it ours, so a directory that passes the check after mkdir cannot be
+// swapped for someone else's.
+func TestPrepareRemoteDirCommandChecksOwnershipAfterCreating(t *testing.T) {
+	cmd := PrepareRemoteDirCommand()
+	if mk, own := strings.Index(cmd, "mkdir -p"), strings.Index(cmd, "-O"); mk < 0 || own < 0 || mk > own {
+		t.Fatalf("mkdir -p must precede the -O check:\n%s", cmd)
+	}
+	base := t.TempDir()
+
+	fresh := filepath.Join(base, "fresh")
+	if got := runPrepare(t, fresh); got != "READY" {
+		t.Errorf("absent directory: %q, want READY", got)
+	}
+	if fi, err := os.Stat(fresh); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Errorf("absent directory: %v %v, want a 0700 directory", fi, err)
+	}
+
+	target := filepath.Join(base, "target")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if got := runPrepare(t, link); !strings.Contains(got, "UNSAFE") {
+		t.Errorf("symlink: %q, want UNSAFE", got)
+	}
+
+	file := filepath.Join(base, "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := runPrepare(t, file); !strings.Contains(got, "UNSAFE") {
+		t.Errorf("plain file: %q, want UNSAFE", got)
 	}
 }

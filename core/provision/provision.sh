@@ -786,6 +786,19 @@ WantedBy=multi-user.target
 EOF
 }
 
+# A line break in a setting would add or override a line of server.env, so a
+# setting that holds one is refused before anything is written.
+nl='
+'
+cr=$(printf '\r')
+for setting in "${HYPERDROP_ADMIN_USER:-}" "${HYPERDROP_AUTO_UPDATE:-}" "${HYPERDROP_IP:-}" \
+    "${HYPERDROP_DOMAIN:-}" "${HYPERDROP_DDNS_NAME:-}" "${HYPERDROP_BEHIND_NAT:-}" \
+    "${HYPERDROP_ALLOW_PRIVATE:-}" "${HYPERDROP_ACME_EMAIL:-}" "${HYPERDROP_ACME_CA:-}"; do
+    case "$setting" in
+    *"$nl"* | *"$cr"*) fail "bad-setting" ;;
+    esac
+done
+
 # The refresh's render mode: the four files into $HYPERDROP_SYSTEM_FILES, and
 # nothing else on the box. cp writes them: under SELinux the updater's domain
 # may not write a file through the shell's own redirection.

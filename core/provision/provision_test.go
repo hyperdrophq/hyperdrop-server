@@ -1604,3 +1604,28 @@ restore_unit
 		}
 	})
 }
+
+// A line break in a setting would add or override a line of server.env, so the
+// provisioner refuses before it changes anything.
+func TestProvisionRefusesALineBreakInASetting(t *testing.T) {
+	for _, name := range []string{"HYPERDROP_ADMIN_USER", "HYPERDROP_AUTO_UPDATE", "HYPERDROP_IP",
+		"HYPERDROP_DOMAIN", "HYPERDROP_DDNS_NAME", "HYPERDROP_BEHIND_NAT", "HYPERDROP_ALLOW_PRIVATE",
+		"HYPERDROP_ACME_EMAIL", "HYPERDROP_ACME_CA"} {
+		for _, br := range []string{"\n", "\r"} {
+			script := filepath.Join(t.TempDir(), "provision.sh")
+			if err := os.WriteFile(script, []byte(Script), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("sh", script)
+			cmd.Env = append(os.Environ(), "HYPERDROP_ADMIN_PASSWORD=x",
+				name+"=a.example"+br+"HYPERDROP_WEB_DEV_KEYS=x")
+			out, err := cmd.CombinedOutput()
+			if err == nil || !strings.Contains(string(out), "HYPERDROP-FAIL:bad-setting") {
+				t.Errorf("%s with %q: err %v, output %q, want HYPERDROP-FAIL:bad-setting", name, br, err, out)
+			}
+			if strings.Contains(string(out), "HYPERDROP-STEP") {
+				t.Errorf("%s with %q: a step started before the refusal: %q", name, br, out)
+			}
+		}
+	}
+}

@@ -58,15 +58,16 @@ const (
 //
 // It deliberately does NOT adopt an existing path it does not own: adopting is
 // precisely how a squatter keeps ownership of a file the launcher later
-// executes as root. A symlink there is refused rather than followed, for the
-// same reason. Once the directory is 0700 and ours, no other unprivileged user
-// can create, read or replace anything inside it.
+// executes as root. The directory is created first and checked afterwards, so
+// the check is made on the directory that will be used: only its owner or root
+// can change an existing directory's ownership, and a symlink there is refused
+// rather than followed. Once the directory is 0700 and ours, no other
+// unprivileged user can create, read or replace anything inside it.
 func PrepareRemoteDirCommand() string {
 	return fmt.Sprintf(
 		`sh -c 'D=%s; `+
-			`if [ -L "$D" ]; then echo UNSAFE; exit 1; fi; `+
-			`if [ -e "$D" ] && { [ ! -d "$D" ] || [ ! -O "$D" ]; }; then echo UNSAFE; exit 1; fi; `+
-			`mkdir -p "$D" && chmod 700 "$D" && echo READY'`, RemoteDir)
+			`if mkdir -p "$D" && [ ! -L "$D" ] && [ -d "$D" ] && [ -O "$D" ] && chmod 700 "$D"; `+
+			`then echo READY; else echo UNSAFE; exit 1; fi'`, RemoteDir)
 }
 
 // ErrRemoteDirUnsafe: the staging directory on the target exists and is not
