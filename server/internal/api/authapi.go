@@ -63,11 +63,11 @@ func (h *handler) toUserOut(u metadb.User) userOut {
 
 // login exchanges username+password for a long-lived device token, the only
 // time the raw token exists in a response. Three keys hold it back: the
-// caller's address (10 wrong guesses / 1 h → 12 h block, like the share
-// password form); the account name's stranger lane, which the web sign-in
-// reads too (signInLaneKey: 10 free wrong guesses from every address
-// together, then one per 30 s, never a block); and the account's codes,
-// counted once the password was right (totpLoginKey).
+// caller's address (10 wrong guesses / 1 h → 12 h block); the account
+// name's stranger lane, which the web sign-in reads too (signInLaneKey: 10
+// free wrong guesses from every address together, then one per 30 s, never
+// a block); and the account's codes, counted once the password was right
+// (totpLoginKey).
 func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	att, ok := h.admitLogin(w, r, now)

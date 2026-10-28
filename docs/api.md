@@ -335,7 +335,9 @@ second-factor routes). The answers are the same everywhere:
 
 Guessing is limited per **key**. An address key is the client's IP address, an IPv6 address
 counting by its /64 (behind a listed proxy, the address the PROXY header names; see
-`HYPERDROP_TRUSTED_PROXIES`). **10 wrong guesses within an hour block the key for 12 hours**;
+`HYPERDROP_TRUSTED_PROXIES`). **10 wrong guesses within an hour block the key for 12 hours**
+(a share password's address key blocks for 1 hour, doubling while it repeats, see
+[Public routes](#the-routes));
 every attempt while blocked, right or wrong, answers `429 locked-out` with `Retry-After` in
 seconds. A key whose remaining guesses are all in flight answers the same `429` with
 `Retry-After: 5`. A correct answer forgets only the guesses aimed at the same target (the same
@@ -348,7 +350,7 @@ account, or the same share). The counters live in memory and a restart clears th
 | A password or a second-factor code at sign-in or at the web sign-in | the account's **lane**, read by `POST /api/auth/login` and `POST /api/web/session` alike; a web sign-in from a browser holding a valid `__Host-hd_known` cookie counts on that browser's lane instead |
 | A second-factor code at sign-in | the address and the account |
 | A step-up password or code; an enrolment's confirm code; a device-link approval's code | the address and the calling token |
-| A share's password (`POST /unlock/{id}`, `?pw=`) | the address, on a separate counter, and the share's lane |
+| A share's password (`POST /unlock/{id}`, `?pw=`) | the address at that share, on a separate counter, for a first-party guess only (see [Public routes](#the-routes)), and the share's lane |
 | A password or code at the web sign-in | the address and the code's account key as at sign-in, and the account's lane (or the kept browser's); a wait on the account's keys or lane says "for this account", one on the address "from your address" |
 
 **Lanes slow guessing from many addresses and never block.** A lane counts every failed sign-in on
@@ -1540,10 +1542,19 @@ Every public read of a share passes the same gate:
 - Every response a protected share admits carries `Cache-Control: private` (or something
   stricter), so no shared cache answers the next visitor.
 
-**Share-password guessing** is counted per client address (an IPv6 address by its /64) across both
-`POST /unlock/{id}` and `?pw=`, over every share: 10 wrong guesses within an hour block that address
-from password checks for 12 hours, every attempt meanwhile answered with a `429` page. A correct
-password forgets the address's guesses at that share only. Each share also has a lane: after ten
+**Share-password guessing** is counted per client address (an IPv6 address by its /64) and share,
+across both `POST /unlock/{id}` and `?pw=` (a Receive Inbox's page included): 10 wrong guesses at
+one share within an hour block that address from that share's password check for 1 hour, every
+attempt meanwhile answered with a `429` page; a block that starts while the previous one is
+remembered (for as long after its end as it lasted) lasts twice that one, up to 12 hours. The
+address's other shares are unaffected, and a correct password forgets the address's guesses at that
+share. Only a first-party guess counts on the address: no Fetch Metadata (the apps, curl, and
+every browser on plain HTTP, which sends it only to HTTPS and localhost), or a top-level document
+(`Sec-Fetch-Dest` absent or `document`) whose `Sec-Fetch-Site` is `none` (it stays `none` across
+the redirect between the two origins), `same-origin`, or `same-site` with an `Origin` naming one of
+the server's two hosts (a same-site request with no `Origin` does not count). A guess another
+website makes the browser send (an `<img>`, a frame, a sandboxed `/site` page's fetch, a cross-site
+navigation or form) is checked all the same and counts on the share's lane alone. Each share also has a lane: after ten
 wrong guesses at it from any addresses, it admits one guess per 30 seconds, and the rest get the
 `429` page ("Password entry for this share is paused."; an address block reads "Password entry from
 your address is paused."), an HTML page with no `code` and no `Retry-After` header. An hour without a

@@ -855,3 +855,114 @@ func TestLaneKeys(t *testing.T) {
 		t.Fatalf("lane keys %q %q", knownLaneKey("abc"), shareLaneKey("abc123"))
 	}
 }
+
+// blockKey makes pwFailLimit wrong guesses under key at now and answers the
+// block they start.
+func blockKey(t *testing.T, l *pwLimiter, now time.Time, key string) time.Time {
+	t.Helper()
+	var until time.Time
+	var isBlocked bool
+	for range pwFailLimit {
+		att, _, ok := l.admit(now, key)
+		if !ok {
+			t.Fatalf("a guess at %v refused", now)
+		}
+		until, isBlocked = att.failed("abc123")
+	}
+	if !isBlocked {
+		t.Fatalf("not blocked after %d failures at %v", pwFailLimit, now)
+	}
+	return until
+}
+
+// An address's block at one share starts at an hour and doubles each time
+// it repeats, up to twelve hours.
+func TestAShareAddressBlockStartsAtAnHourAndDoublesWhileItRepeats(t *testing.T) {
+	l := newPWLimiter()
+	key := shareAddrKey("203.0.113.9", "abc123")
+	now := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
+	for i, want := range []time.Duration{
+		time.Hour, 2 * time.Hour, 4 * time.Hour, 8 * time.Hour, 12 * time.Hour, 12 * time.Hour,
+	} {
+		until := blockKey(t, l, now, key)
+		if got := until.Sub(now); got != want {
+			t.Fatalf("block %d lasts %v, want %v", i+1, got, want)
+		}
+		if !blocked(l, until.Add(-time.Second), key) {
+			t.Fatalf("block %d lifted early", i+1)
+		}
+		now = until
+	}
+	if pwShareBlockFor != time.Hour || pwShareBlockMax != 12*time.Hour {
+		t.Fatalf("share block %v up to %v, want an hour up to 12h", pwShareBlockFor, pwShareBlockMax)
+	}
+}
+
+// A block's length is remembered for as long as the block lasted after it
+// ends, through the sweep of stale entries, and forgotten after that.
+func TestAShareAddressBlockForgetsItsLengthAfterAsLongAQuiet(t *testing.T) {
+	l := newPWLimiter()
+	key := shareAddrKey("203.0.113.9", "abc123")
+	t0 := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
+	end := blockKey(t, l, t0, key)
+
+	// Another address's guess sweeps the map while the length is remembered.
+	guess(t, l, end.Add(30*time.Minute), "abc123", shareAddrKey("198.51.100.1", "abc123"))
+	at := end.Add(59 * time.Minute)
+	until := blockKey(t, l, at, key)
+	if got := until.Sub(at); got != 2*time.Hour {
+		t.Fatalf("a block inside the remembered hour lasts %v, want 2h", got)
+	}
+
+	// Two quiet hours after a two-hour block, swept again, the next block is
+	// an hour again.
+	later := until.Add(2 * time.Hour)
+	guess(t, l, later.Add(-time.Second), "abc123", shareAddrKey("198.51.100.2", "abc123"))
+	if got := blockKey(t, l, later, key).Sub(later); got != time.Hour {
+		t.Fatalf("a block after a quiet as long as the last lasts %v, want 1h", got)
+	}
+}
+
+// An attempt that settles with no outcome right after a block (a client
+// gone while queueing for a compare) leaves the block's length remembered.
+func TestAnAbandonedGuessAfterABlockKeepsItsLength(t *testing.T) {
+	l := newPWLimiter()
+	key := shareAddrKey("203.0.113.9", "abc123")
+	t0 := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
+	end := blockKey(t, l, t0, key)
+
+	att, _, ok := l.admit(end, key)
+	if !ok {
+		t.Fatal("the first guess after the block refused")
+	}
+	att.abandon()
+	at := end.Add(time.Minute)
+	if got := blockKey(t, l, at, key).Sub(at); got != 2*time.Hour {
+		t.Fatalf("the block after an abandoned guess lasts %v, want 2h", got)
+	}
+}
+
+// The sign-in limiter's address keeps its fixed twelve hours, however often
+// it repeats.
+func TestASignInAddressBlockDoesNotEscalate(t *testing.T) {
+	l := newPWLimiter()
+	const ip = "203.0.113.9"
+	now := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
+	for i := range 3 {
+		until := blockKey(t, l, now, ip)
+		if got := until.Sub(now); got != pwBlockFor {
+			t.Fatalf("sign-in block %d lasts %v, want %v", i+1, got, pwBlockFor)
+		}
+		now = until
+	}
+}
+
+func TestShareAddrKeys(t *testing.T) {
+	key := shareAddrKey("203.0.113.9", "abc123")
+	if isLaneKey(key) || isAccountKey(key) {
+		t.Fatalf("%q is a lane or an account key", key)
+	}
+	if key == shareAddrKey("203.0.113.9", "abc124") || key == shareAddrKey("203.0.113.8", "abc123") {
+		t.Fatal("two addresses or two shares share a key")
+	}
+}
