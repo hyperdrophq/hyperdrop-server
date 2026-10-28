@@ -38,8 +38,6 @@ var (
 	metaAppForm = fetchMeta{site: "same-origin", dest: "document", mode: "navigate", origin: "https://" + fpApp}
 	// The password form rendered on the file origin posting to the app's /unlock.
 	metaFileForm = fetchMeta{site: "same-site", dest: "document", mode: "navigate", origin: "https://" + fpFile}
-	// A link on one of the server's own pages, after the 308 to the file origin.
-	metaHop = fetchMeta{site: "same-site", dest: "document", mode: "navigate"}
 	// <img src="https://box/share/<id>?pw=x"> on another website.
 	metaCrossImage = fetchMeta{site: "cross-site", dest: "image", mode: "no-cors"}
 	// Another website navigating the tab, or a popup it opened, to a ?pw= link.
@@ -52,6 +50,12 @@ var (
 	metaFrameForm = fetchMeta{site: "same-origin", dest: "iframe", mode: "navigate", origin: "https://" + fpApp}
 	// A page on another host of the same registrable domain (another server's name).
 	metaSiblingForm = fetchMeta{site: "same-site", dest: "document", mode: "navigate", origin: "https://other.example.com"}
+	// Such a page navigating a popup it opened to a ?pw= link: a navigation
+	// names no Origin.
+	metaSiblingNav = fetchMeta{site: "same-site", dest: "document", mode: "navigate"}
+	// A same-site form whose Origin is opaque or unreadable.
+	metaNullOriginForm = fetchMeta{site: "same-site", dest: "document", mode: "navigate", origin: "null"}
+	metaBadOriginForm  = fetchMeta{site: "same-site", dest: "document", mode: "navigate", origin: "://%zz"}
 )
 
 // sharePWFixture is a split server holding a protected share with a file and
@@ -152,6 +156,10 @@ func TestACrossSiteGuessNeverBlocksTheAddress(t *testing.T) {
 		{"a cross-site form", formGuess(metaCrossForm), false},
 		{"a form posting into a frame", formGuess(metaFrameForm), false},
 		{"a form on a sibling host", formGuess(metaSiblingForm), false},
+		{"a sibling host's navigation's ?pw=", queryGuess(metaSiblingNav), false},
+		{"a sibling host's navigation's ?pw= on the file origin", fileQueryGuess(metaSiblingNav), false},
+		{"a same-site form with an opaque Origin", formGuess(metaNullOriginForm), false},
+		{"a same-site form with an unreadable Origin", formGuess(metaBadOriginForm), false},
 		{"a same-origin image's ?pw=", queryGuess(fetchMeta{site: "same-origin", dest: "image", mode: "no-cors"}), false},
 		{"an image tag's ?pw= at an inbox", queryGuess(metaCrossImage), true},
 		{"a cross-site form at an inbox", formGuess(metaCrossForm), true},
@@ -189,7 +197,6 @@ func TestAFirstPartyGuessBlocksTheAddress(t *testing.T) {
 		{"a form from a client without Fetch Metadata", formGuess(fetchMeta{}), false},
 		{"a typed ?pw=", queryGuess(metaTyped), false},
 		{"a typed ?pw= on the file origin", fileQueryGuess(metaTyped), false},
-		{"the file origin's hop", fileQueryGuess(metaHop), false},
 		{"a ?pw= without Fetch Metadata", queryGuess(fetchMeta{}), false},
 		{"a typed ?pw= at an inbox", queryGuess(metaTyped), true},
 		{"the inbox's form", formGuess(metaAppForm), true},
@@ -211,7 +218,8 @@ func TestAFirstPartyGuessBlocksTheAddress(t *testing.T) {
 }
 
 // A ?pw= link on the app origin is sent to the file origin by the 308, and
-// what arrives there is the same visitor's guess: the hop counts on the
+// what arrives there is the same visitor's guess: a typed link keeps
+// Sec-Fetch-Site none across the redirect, so the hop counts on the
 // address like the link itself.
 func TestTheFileOriginHopCountsAsFirstParty(t *testing.T) {
 	f := newSharePWFixture(t)
@@ -223,8 +231,7 @@ func TestTheFileOriginHopCountsAsFirstParty(t *testing.T) {
 		if first.Code != http.StatusPermanentRedirect || !strings.HasPrefix(loc, "https://"+fpFile+"/view/") {
 			t.Fatalf("the app origin's /view: %d to %q, want 308 to the file origin", first.Code, loc)
 		}
-		// A link on the server's own page arrives same-site after the hop.
-		return serveAs(f.h, httptest.NewRequest("GET", loc, nil), addr, metaHop)
+		return serveAs(f.h, httptest.NewRequest("GET", loc, nil), addr, metaTyped)
 	}
 	for i := range pwFailLimit - 1 {
 		wantWrongAnswer(t, hop("nope"), fmt.Sprintf("hop %d", i+1))
@@ -258,5 +265,41 @@ func TestACrossSiteRightPasswordOpens(t *testing.T) {
 	rec := fileQueryGuess(metaCrossImage)(t, f, f.share, "hunter2", "203.0.113.63:5000")
 	if rec.Code != http.StatusOK || rec.Body.String() != "data" {
 		t.Fatalf("a cross-site picture with the right ?pw=: %d %.300s, want the bytes", rec.Code, rec.Body)
+	}
+}
+
+// On a server with one origin (no domain), a same-site form counts on the
+// address when its Origin names the host the request reached, and not when
+// it names another host.
+func TestWithoutADomainASameSiteFormCountsOnlyFromItsOwnHost(t *testing.T) {
+	const host = "box.example.com"
+	for _, tc := range []struct {
+		origin  string
+		counted bool
+	}{
+		{"https://" + host, true},
+		{"https://" + host + ":8443", true},
+		{"https://other.example.com", false},
+		{"null", false},
+	} {
+		t.Run(tc.origin, func(t *testing.T) {
+			h := newTestAPI(t)
+			id := protectedShare(t, h)
+			const addr = "203.0.113.64:5000"
+			meta := fetchMeta{site: "same-site", dest: "document", mode: "navigate", origin: tc.origin}
+			guess := func() *httptest.ResponseRecorder {
+				req := httptest.NewRequest("POST", "http://"+host+"/unlock/"+id, strings.NewReader("password=nope"))
+				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				return serveAs(h, req, addr, meta)
+			}
+			for i := range pwFailLimit - 1 {
+				wantWrongAnswer(t, guess(), fmt.Sprintf("same-site wrong guess %d", i+1))
+			}
+			if tc.counted {
+				wantAddressWait(t, guess(), "the tenth same-site wrong guess from the host itself")
+			} else {
+				wantWrongAnswer(t, guess(), "the tenth same-site wrong guess from another host")
+			}
+		})
 	}
 }

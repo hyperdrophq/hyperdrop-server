@@ -174,17 +174,21 @@ func (h *handler) unlockShare(w http.ResponseWriter, r *http.Request, v shareVie
 
 // guessFirstParty reports whether a share-password guess comes from a
 // context the visitor chose, judged by the Fetch Metadata a browser sends:
-//   - none at all: an app, curl, or a browser that sends none;
+//   - none at all: an app, curl, or a browser that sends none (every
+//     browser on plain HTTP);
 //   - a top-level document (Sec-Fetch-Dest absent or document) reached by
-//     the visitor (Sec-Fetch-Site none: typed, pasted, a bookmark) or from
-//     this server's own pages (same-origin, or same-site: the app origin and
-//     files.<domain> are one site, so the 308 between them and the form the
-//     file origin renders arrive same-site).
+//     the visitor (Sec-Fetch-Site none: typed, pasted, a bookmark, which
+//     stays none across the 308 between the two origins) or from this
+//     server's own pages (same-origin, or same-site with an Origin naming
+//     one of this server's hosts: the password form the file origin renders
+//     posts same-site to the app origin).
 //
-// A same-site request that names its Origin (a POST does) must name one of
-// this server's own hosts, since another host under the same registrable
-// domain (another server's name under a shared parent) is same-site too. A
-// top-level navigation names no Origin, and passes on Sec-Fetch-Site alone.
+// A same-site request must name its Origin, and the Origin must be this
+// server's own, since another host under the same registrable domain
+// (another server's name under a shared parent) is same-site too. A
+// navigation names no Origin, so a same-site one could be that other
+// server navigating a window it opened; none of this server's pages links
+// to a ?pw= address, so a same-site navigation is never the visitor's own.
 //
 // Everything else is another website's doing: an image, a frame, a fetch
 // from a sandboxed page (an opaque origin, so cross-site), or a cross-site
@@ -201,11 +205,7 @@ func (h *handler) guessFirstParty(r *http.Request) bool {
 	case "none", "same-origin":
 		return true
 	case "same-site":
-		origin := r.Header.Get("Origin")
-		if origin == "" {
-			return true
-		}
-		u, err := url.Parse(origin)
+		u, err := url.Parse(r.Header.Get("Origin"))
 		if err != nil || u.Host == "" {
 			return false
 		}
