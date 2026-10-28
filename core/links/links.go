@@ -33,3 +33,12 @@ func For(base, shareID string, slugs []string) Links {
 	links.Download = base + "zip/" + id
 	return links
 }
+
+// ForFile builds the links to ONE file by its file key: View is
+// <base>/f/<key> and Download is <base>/f/<key>/download. Neither names the
+// share or the file path, and neither depends on what the share opens as.
+// base is the server base URL, with or without its trailing slash.
+func ForFile(base, fileKey string) Links {
+	base = strings.TrimRight(base, "/") + "/f/" + url.PathEscape(fileKey)
+	return Links{View: base, Download: base + "/download"}
+}
