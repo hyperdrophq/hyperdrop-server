@@ -194,3 +194,25 @@ func TestADeleteKeepsBytesAPublishCommittedMeanwhile(t *testing.T) {
 		}
 	}
 }
+
+// A row is never served over bytes of another size: a file whose bytes on
+// disk are not the row's length (a rename that failed, leaving the file it
+// was to replace) answers 404 on every read route rather than old bytes
+// under the new row's hash and length.
+func TestAFileWhoseBytesAreNotItsRowsSizeIsNotServed(t *testing.T) {
+	h, b := publishAPI(t)
+	id := createShare(t, h, "site")
+	slug := uploadGetSlug(t, h, id, "page.txt", "the row's bytes")
+	p, err := b.FS.FilePath(id, "page.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("other bytes, of another length"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/view/" + id + "/" + slug, "/download/" + id + "/" + slug, "/site/" + id + "/page.txt"} {
+		if rec := req(t, h, "GET", "files.share.example.com", path); rec.Code != http.StatusNotFound {
+			t.Fatalf("%s = %d %q, want 404", path, rec.Code, rec.Body)
+		}
+	}
+}

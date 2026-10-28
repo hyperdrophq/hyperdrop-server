@@ -160,7 +160,9 @@ func (h *handler) openEntry(v shareView, f fileView) (io.ReadSeekCloser, os.File
 // or wholly after the pair: the type, hash and size answered always name the
 // bytes opened. The lock covers the read and the open only; the descriptor
 // keeps the bytes it opened through a later rename, so the transfer runs
-// unlocked. A row that is gone or still pending opens nothing.
+// unlocked. A row that is gone or still pending opens nothing, and neither
+// do bytes whose size is not the row's: a row is never served over bytes
+// it does not name (a rename that failed left the file it was to replace).
 func (h *handler) openStored(id, rel string) (*os.File, os.FileInfo, fileView, error) {
 	var (
 		file *os.File
@@ -176,6 +178,10 @@ func (h *handler) openStored(id, rel string) (*os.File, os.FileInfo, fileView, e
 			return sharefs.ErrNotFound
 		}
 		file, fi, err = h.fs.Open(id, row.Path)
+		if err == nil && fi.Size() != row.Size {
+			file.Close()
+			return sharefs.ErrNotFound
+		}
 		return err
 	})
 	if err != nil {
