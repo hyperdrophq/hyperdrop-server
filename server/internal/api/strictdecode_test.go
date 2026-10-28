@@ -80,6 +80,19 @@ func TestEveryRouteNamesAnUnknownField(t *testing.T) {
 			t.Errorf("%s %s = %d %s, want 400 naming bogusField", tc.method, tc.path, rec.Code, rec.Body)
 		}
 	}
+	// The routes under a share read their body once the share is the
+	// caller's, and a publish's once the publish is open.
+	id := createShare(t, h, "strict")
+	pid := openPublish(t, h, testToken, id)
+	for _, tc := range []struct{ method, path string }{
+		{"POST", "/api/shares/" + id + "/publishes"},
+		{"POST", "/api/shares/" + id + "/publishes/" + pid + "/commit"},
+	} {
+		rec := doReq(t, h, tc.method, tc.path, testToken, `{"bogusField":1}`)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `does not know the field \"bogusField\"`) {
+			t.Errorf("%s %s = %d %s, want 400 naming bogusField", tc.method, tc.path, rec.Code, rec.Body)
+		}
+	}
 }
 
 func TestDecodeRequestRefusesUnknownFieldsAndTrailingData(t *testing.T) {

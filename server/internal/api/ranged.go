@@ -68,6 +68,20 @@ func committedBy(f metadb.File, session string, total int64) bool {
 	return !f.Pending && f.UploadSession == session && f.Size == total
 }
 
+// parseUploadHeaders reads a ranged upload's Upload-Total and its
+// Upload-Range against it.
+func parseUploadHeaders(r *http.Request) (int64, sharefs.Range, error) {
+	total, err := strconv.ParseInt(r.Header.Get("Upload-Total"), 10, 64)
+	if err != nil || total < 0 {
+		return 0, sharefs.Range{}, errors.New("invalid Upload-Total")
+	}
+	rg, err := parseUploadRange(r.Header.Get("Upload-Range"), total)
+	if err != nil {
+		return 0, sharefs.Range{}, err
+	}
+	return total, rg, nil
+}
+
 // parseUploadRange reads "<start>-<end>", end exclusive, against total. The
 // one zero-length range is 0-0, an empty file's.
 func parseUploadRange(s string, total int64) (sharefs.Range, error) {
@@ -101,12 +115,7 @@ func allDigits(s string) bool {
 // stalled sweep: other chunks of the same upload may be landing beside it. A ranged part is committed only through
 // CommitRanged, which checks that no range is missing.
 func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p uploadPut) {
-	total, err := strconv.ParseInt(r.Header.Get("Upload-Total"), 10, 64)
-	if err != nil || total < 0 {
-		writeError(w, http.StatusBadRequest, "invalid Upload-Total")
-		return
-	}
-	rg, err := parseUploadRange(r.Header.Get("Upload-Range"), total)
+	total, rg, err := parseUploadHeaders(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

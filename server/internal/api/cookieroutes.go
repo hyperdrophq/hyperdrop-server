@@ -123,6 +123,12 @@ var cookieRoutes = map[string]cookieClass{
 	"POST /api/shares/{id}/download-ticket":     cookieJSON,
 	"DELETE /api/shares/{id}":                   cookieJSON,
 
+	// An atomic publish is how a client pushes a build: the owner's bearer
+	// only, since the web client has no publish surface.
+	"POST /api/shares/{id}/publishes":              cookieNever,
+	"POST /api/shares/{id}/publishes/{pid}/commit": cookieNever,
+	"DELETE /api/shares/{id}/publishes/{pid}":      cookieNever,
+
 	"POST /api/live-share":                  cookieNever,
 	"GET /api/live-share/{id}/jobs":         cookieNever,
 	"POST /api/live-share/jobs/{job}":       cookieNever,

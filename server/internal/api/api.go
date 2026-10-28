@@ -112,6 +112,11 @@ type handler struct {
 	// committing holds the ranged commits between their rename and their
 	// row (ranged.go).
 	committing rangedCommits
+	// publishes serializes a commit and an abort of one publish, and
+	// publishOpenMu the opens, so two cannot both pass the per-owner cap
+	// (publish.go).
+	publishes     publishLocks
+	publishOpenMu sync.Mutex
 	// prep holds the senders' preparing reports on pending files (preparing.go).
 	prep *prepTracker
 	// webSwitchUnread is true while the web client's switch cannot be read
@@ -453,6 +458,10 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("GET /api/shares/{id}/thumbs/{slug}", h.auth(h.thumbForOwner))
 	mux.Handle("GET /api/shares/{id}/text", h.read(h.shareText))
 	mux.Handle("GET /api/shares/{id}/uploads/{path...}", h.auth(h.uploadStatus))
+	// An atomic publish (publish.go): open one, commit it, or abort it.
+	mux.Handle("POST /api/shares/{id}/publishes", h.auth(h.publishOpen))
+	mux.Handle("POST /api/shares/{id}/publishes/{pid}/commit", h.auth(h.publishCommit))
+	mux.Handle("DELETE /api/shares/{id}/publishes/{pid}", h.auth(h.publishAbort))
 	mux.Handle("PUT /api/shares/{id}/preparing/{path...}", h.auth(h.reportPreparing))
 	mux.Handle("PATCH /api/shares/{id}", h.auth(h.updateShare))
 	mux.Handle("POST /api/shares/{id}/download-ticket", h.auth(h.downloadTicket))
@@ -1665,25 +1674,42 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	rel = h.spelled(id, rel, "")
-	// The one refusal a linked source imposes on an upload's name.
-	if err := h.sourceNameRefusal(v, rel); err != nil {
-		writeRefusal(w, err)
-		return
-	}
-	// ?replaces=<oldpath>: once this upload commits, the new file inherits
-	// oldpath's public slug and oldpath is removed, so links keep working.
-	// ?replaceAll=1: on commit the new file becomes the share's ONLY file
-	// (slug inheritance per metadb.ReplaceAll): whole-share replacement.
-	replaces := relPath(r.URL.Query().Get("replaces"))
-	replaceAll := r.URL.Query().Get("replaceAll") == "1"
-	if replaces != "" && replaceAll {
-		writeError(w, http.StatusBadRequest, "replaces and replaceAll are mutually exclusive")
-		return
-	}
-	if err := textShareRefusal(v, rel, textShareReplacing(v, replaces, replaceAll)); err != nil {
-		writeRefusal(w, err)
-		return
+	// ?publish=<pid> stages the upload into an open publish (publish.go):
+	// under the relpath as sent, which the commit spells, and with no
+	// replace, since the commit's own list decides what goes.
+	pid, staged := publishParam(r)
+	var replaces string
+	var replaceAll bool
+	if staged {
+		if err := h.stagingRefusal(v, u, pid, rel); err != nil {
+			writeRefusal(w, err)
+			return
+		}
+		if q := r.URL.Query(); q.Has("replaces") || q.Has("replaceAll") {
+			writeError(w, http.StatusBadRequest, "a staged upload takes no replaces or replaceAll: the commit names what it deletes")
+			return
+		}
+	} else {
+		rel = h.spelled(id, rel, "")
+		// The one refusal a linked source imposes on an upload's name.
+		if err := h.sourceNameRefusal(v, rel); err != nil {
+			writeRefusal(w, err)
+			return
+		}
+		// ?replaces=<oldpath>: once this upload commits, the new file inherits
+		// oldpath's public slug and oldpath is removed, so links keep working.
+		// ?replaceAll=1: on commit the new file becomes the share's ONLY file
+		// (slug inheritance per metadb.ReplaceAll): whole-share replacement.
+		replaces = relPath(r.URL.Query().Get("replaces"))
+		replaceAll = r.URL.Query().Get("replaceAll") == "1"
+		if replaces != "" && replaceAll {
+			writeError(w, http.StatusBadRequest, "replaces and replaceAll are mutually exclusive")
+			return
+		}
+		if err := textShareRefusal(v, rel, textShareReplacing(v, replaces, replaceAll)); err != nil {
+			writeRefusal(w, err)
+			return
+		}
 	}
 
 	// Optional transport compression: the body is decompressed while being
@@ -1705,8 +1731,13 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Upload-Range and Upload-Total are required")
 		return
 	}
-	h.uploadRanged(w, r, uploadPut{id: id, rel: rel, session: session, replaces: replaces,
-		replaceAll: replaceAll, u: u, body: body})
+	p := uploadPut{id: id, rel: rel, session: session, replaces: replaces,
+		replaceAll: replaceAll, u: u, body: body}
+	if staged {
+		h.uploadStaged(w, r, p, pid)
+		return
+	}
+	h.uploadRanged(w, r, p)
 }
 
 // applyReplaces runs the ?replaces= slug transfer (or the ?replaceAll=1
@@ -1798,14 +1829,27 @@ func (h *handler) writeUploadDone(w http.ResponseWriter, f metadb.File) {
 func (h *handler) uploadStatus(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	rel := relPathParam(r)
-	v, _, ok := h.ownedShareMeta(w, r)
+	v, u, ok := h.ownedShareMeta(w, r)
 	if !ok {
 		return
 	}
-	rel = h.spelled(id, rel, "")
+	// ?publish=<pid> asks inside an open publish (stagedStatus).
+	pid, staged := publishParam(r)
+	if staged {
+		if err := h.publishOf(v, u, pid); err != nil {
+			writeRefusal(w, err)
+			return
+		}
+	} else {
+		rel = h.spelled(id, rel, "")
+	}
 	session := r.URL.Query().Get("session")
 	if !validUploadSession(session) {
 		writeError(w, http.StatusBadRequest, "invalid session")
+		return
+	}
+	if staged {
+		h.stagedStatus(w, id, pid, rel, session)
 		return
 	}
 	if st, ok := h.fs.PartRanges(id, rel, session); ok {

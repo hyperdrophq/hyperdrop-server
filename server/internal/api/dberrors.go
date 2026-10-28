@@ -55,6 +55,8 @@ func refusalOf(err error) *refusal {
 		status, code = http.StatusNotFound, "not-found"
 	case errors.Is(err, sharefs.ErrNotFound):
 		status, code, msg = http.StatusNotFound, "not-found", "share not found"
+	case errors.Is(err, sharefs.ErrNoStage):
+		status, code, msg = http.StatusNotFound, "no-such-publish", errNoSuchPublish.Error()
 	case errors.Is(err, metadb.ErrQuota):
 		status, code = http.StatusInsufficientStorage, "quota"
 	case errors.Is(err, metadb.ErrInboxFull):

@@ -26,6 +26,7 @@ func TestRefusalOfMapsEverySentinelItOwns(t *testing.T) {
 	}{
 		{metadb.ErrNotFound, http.StatusNotFound, "not-found"},
 		{sharefs.ErrNotFound, http.StatusNotFound, "not-found"},
+		{sharefs.ErrNoStage, http.StatusNotFound, "no-such-publish"},
 		{metadb.ErrQuota, http.StatusInsufficientStorage, "quota"},
 		{metadb.ErrPathTaken, http.StatusBadRequest, "path-taken"},
 		{metadb.ErrTextShare, http.StatusConflict, "text-share"},

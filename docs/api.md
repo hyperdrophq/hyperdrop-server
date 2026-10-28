@@ -687,7 +687,8 @@ uploading `409 file-pending`; a file over 256 KiB, the apps' in-place edit limit
 
 A file reaches a share through one of two routes: the **ranged PUT**, which is resumable and
 takes a large file in parallel chunks, and the **batch**, one tar stream that commits many small
-files in one request. Both are owner-only: another account's share answers `404 not-found`. A file
+files in one request. Either can instead stage into an **atomic publish** (`?publish=<pid>`,
+[below](#atomic-publishes)), which commits many files and deletions in one step. Both are owner-only: another account's share answers `404 not-found`. A file
 committed at a path the share already holds replaces it and keeps its slug, so links already sent
 keep working; a path the share has never held simply joins it.
 
@@ -740,7 +741,6 @@ Refusals, in the order the server checks them:
 | `404` | `not-found` | Unknown share, or another account's. |
 | `400` | `path-taken` | The path would list on top of an entry a linked source serves ([§ Linked shares](#linked-shares)). |
 | `409` | `text-share` | A second path in a text share. |
-| `409` | `publish-conflict` | An atomic publish whose `base` hash no longer matches, or whose delete path is gone; the answer lists the paths under `conflicts` and nothing changed. |
 | `415` | | A `Content-Encoding` other than `zstd` or `identity`. |
 | `400` | | A missing or malformed `Upload-Session`, `Upload-Total` or `Upload-Range`; a relpath that is not valid; a body longer than its range; a chunk that would leave the upload holding more than 4,096 separate ranges; a body for an empty file. |
 | `400` | `bad-body` | A `zstd` body that arrived whole and does not decode ([§ Compressed uploads](#compressed-uploads)). |
@@ -798,6 +798,64 @@ where one applies (the ranged PUT's codes), and its status is that refusal's (`4
 `413`, `507`); a stream that ends early is `408 body-incomplete` when the body stopped arriving and
 `400 bad-body` when it arrived whole. The committed prefix is always reported, so a retry sends only the rest. A batch is not
 resumable: use it for small files and the ranged PUT for large ones.
+
+### Atomic publishes
+
+A publish pushes a new version of a share all at once: the files are uploaded into it first,
+invisibly, and one commit then makes every one of them live and deletes the files it names in the
+same step. A visitor reads the share entirely before the commit or entirely after it: the listing,
+`fileCount`, the site, the waiting page and the change feed never see a staged file, and a share
+that opens as a page keeps serving it while the new files upload. Owner only, by bearer token; a
+web session is refused.
+
+| Route | Body | Answer |
+|---|---|---|
+| `POST /api/shares/{id}/publishes` | `{}` or none | `201 {"publish":"<pid>"}` |
+| `PUT /api/shares/{id}/files/{path...}?publish=<pid>` | the ranged PUT, same headers | `202 {"missing":…}` until the last range lands, then `201 {"path","size","sha256","staged":true}` |
+| `POST /api/shares/{id}/batch?publish=<pid>` | the batch's tar stream | the batch answer, each file `{"path","size","sha256","staged":true}` |
+| `GET /api/shares/{id}/uploads/{path...}?session=<token>&publish=<pid>` | none | where the upload stands inside the publish (below) |
+| `POST /api/shares/{id}/publishes/{pid}/commit` | `{"files":[relpath…],"delete":[relpath…],"base":{relpath:sha256…}}` | `200` with the share as `GET /api/shares/{id}` answers it, plus `"published":{"files":N,"deleted":N}` |
+| `DELETE /api/shares/{id}/publishes/{pid}` | none | `204`; everything staged is removed |
+
+- The publish id is 22 base58 characters, minted by the server. An owner holds at most 8 open
+  publishes across their shares. A Receive Inbox and a text share take none.
+- A staged upload is the ranged PUT or a batch entry under the relpath the client sends; it
+  declares no entry, mints no slug and commits nothing. Admission is an upload's: the quota is
+  checked per chunk as advice and again, against the commit's net change, in the commit. A
+  `?replaces=` or `?replaceAll=1` on a staged upload → `400`. A name a linked source already
+  lists → `400 path-taken` at staging, before any byte is sent.
+- The status route inside a publish answers a finished staged upload as
+  `{"offset":<size>,"complete":true,"size","sha256","staged":true}` whichever session sent it
+  (compare `sha256` with your own), this session's upload still arriving as
+  `{"offset","complete":false,"total","missing"}`, and anything else `{"offset":0,"complete":false}`.
+- `files` names every staged path the commit makes live, at most 20,000; a staged path it does
+  not name is dropped with the publish. `delete` names stored files to remove in the same step, at
+  most 20,000. `base` is optional per path: the `sha256` the client saw for a path it replaces or
+  deletes. A replaced file keeps its slug and its links; a new file gets a slug at the commit; a
+  deleted file's links answer `404` from the commit on. The share changes once and its watchers
+  wake once.
+- A refused commit changes nothing and leaves the publish open, so the client can fix what was
+  refused and commit again, or abort.
+- Two requests can still straddle a commit (a page fetched before it, a picture after), and a zip
+  streamed across one carries the files it opened before it from the old version. One response is
+  never mixed.
+
+Refusals:
+
+| Status | Code | When |
+|---|---|---|
+| `404` | `not-found` | Unknown share, or another account's. |
+| `404` | `no-such-publish` | The publish is not open on this share: committed, aborted, removed after 3 hours with nothing written to it, never opened, or the share is an inbox. Every route that names a publish. |
+| `409` | `publish-inbox` | `POST …/publishes` on a Receive Inbox: what it holds is what strangers sent. |
+| `409` | `text-share` | A publish on a text share. |
+| `409` | `publish-limit` | `POST …/publishes` while the owner already has 8 open. |
+| `409` | `publish-incomplete` | A path in `files` has no finished staged upload; the answer lists them under `missing`. |
+| `409` | `publish-conflict` | A `base` hash no longer matches the stored file, or a path in `delete` is not a stored file of the share (gone, still uploading, or a linked entry); the answer lists the paths under `conflicts`. |
+| `400` | `path-taken` | A path to publish collides with a linked entry, a folder record, another stored file's folder, or another path of the same commit on a volume that folds case. |
+| `507` | `quota` | The commit's net bytes (new, less the bytes of the files it replaces and deletes) would pass the owner's quota. |
+| `409` | `conflict` | The commit's rows are written but moving its files into place failed; the server finishes it when it restarts. Neither a commit nor an abort of that publish runs meanwhile. |
+| `413` | | More than 20,000 paths in `files` or in `delete`. |
+| `400` | | No path at all, a path that is not a clean relative path, or a path named twice. |
 
 ### Early links
 
@@ -1593,6 +1651,7 @@ same store condition answers with the same status and code on every route that m
 | `manifest-too-big` | 413 | A creation manifest over 10,000 files (100,000 for a live share). |
 | `name-permanent` | 409 | `PUT /api/ddns`: another free name is connected; disconnect it first or send `replace`. |
 | `no-pictures` | 400 | `media:true` on a share with nothing a gallery shows. |
+| `no-such-publish` | 404 | The publish a route names is not open on that share: committed, aborted, swept, never opened, or the share is an inbox. |
 | `no-space` | 507 | The write would dip into the server's free-disk reserve, or the disk is full. |
 | `not-a-server-binary` | 400 | `POST /api/server/update`: the body is not a Linux executable. |
 | `not-a-source` | 400 | A `linked` edit names a source the share does not have. |
@@ -1603,6 +1662,10 @@ same store condition answers with the same status and code on every route that m
 | `password-too-long` | 400 | A chosen password or a share password over 72 bytes. |
 | `password-too-short` | 400 | A chosen password under 8 bytes. |
 | `path-taken` | 400 | A file or folder already stands at the destination, or a linked source lists that name. |
+| `publish-conflict` | 409 | An atomic publish's commit whose `base` hash no longer matches, or whose `delete` path is not a stored file; the answer lists the paths under `conflicts` and nothing changed. |
+| `publish-inbox` | 409 | `POST /api/shares/{id}/publishes` on a Receive Inbox. |
+| `publish-incomplete` | 409 | An atomic publish's commit naming a path with no finished staged upload; the answer lists them under `missing` and nothing changed. |
+| `publish-limit` | 409 | `POST /api/shares/{id}/publishes` while the owner already holds 8 open publishes. |
 | `push-off` | 409 | Push notifications are off on this server. |
 | `quota` | 507 | The write would pass the owner's storage quota. |
 | `quota-required` | 400 | Creating a `user` account without `quotaBytes`. |
@@ -1741,6 +1804,9 @@ administrator.
 | `GET /api/shares/{id}/thumbs/{slug}` | token | [Previews and gallery records](#previews-and-gallery-records) |
 | `GET /api/shares/{id}/text` | token | [Text shares](#text-shares) |
 | `GET /api/shares/{id}/uploads/{path...}` | token | [Uploads](#uploads) |
+| `POST /api/shares/{id}/publishes` | token | [Atomic publishes](#atomic-publishes) |
+| `POST /api/shares/{id}/publishes/{pid}/commit` | token | [Atomic publishes](#atomic-publishes) |
+| `DELETE /api/shares/{id}/publishes/{pid}` | token | [Atomic publishes](#atomic-publishes) |
 | `PUT /api/shares/{id}/preparing/{path...}` | token | [Uploads](#uploads) |
 | `PATCH /api/shares/{id}` | token | [Editing a share](#editing-a-share) |
 | `DELETE /api/shares/{id}` | token | [Editing a share](#editing-a-share) |

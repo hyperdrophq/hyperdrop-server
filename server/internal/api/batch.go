@@ -39,11 +39,23 @@ const (
 
 // uploadBatch unpacks a tar stream into the share, committing each entry
 // exactly as a single-file PUT would (same staging and commit path → same
-// hashing, dedup, slug minting, quota re-check).
+// hashing, dedup, slug minting, quota re-check). With ?publish=<pid> each
+// entry is staged into that open publish instead (uploadBatchStaged).
 func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 	v, u, ok := h.ownedShareMeta(w, r)
 	if !ok {
 		return
+	}
+	pid, staged := publishParam(r)
+	if staged {
+		if err := h.publishOf(v, u, pid); err != nil {
+			writeRefusal(w, err)
+			return
+		}
+		if v.Text {
+			writeRefusal(w, errPublishText)
+			return
+		}
 	}
 	body, cleanup, _, err := decodeBody(w, r)
 	if err != nil {
@@ -52,6 +64,10 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 	defer cleanup()
 
 	tr := tar.NewReader(body)
+	if staged {
+		h.uploadBatchStaged(w, tr, v, u, pid)
+		return
+	}
 	committed := make([]fileOut, 0, 16)
 	var total int64
 	for entries := 1; ; entries++ {
@@ -158,6 +174,74 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 	writeBatchResult(w, committed, nil)
 }
 
+// uploadBatchStaged stages each regular entry of tr into publish pid as the
+// staged single-file PUT does, under the batch's caps and with a plain
+// batch's admission and name refusals; no row is declared and nothing
+// commits. The answer lists every staged entry with "staged":true.
+func (h *handler) uploadBatchStaged(w http.ResponseWriter, tr *tar.Reader, v shareView, u metadb.User, pid string) {
+	stagedFiles := make([]stagedOut, 0, 16)
+	var total int64
+	for entries := 1; ; entries++ {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			writeBatchResult(w, stagedFiles, tarRefusal(err))
+			return
+		}
+		if entries > batchMaxEntries {
+			writeBatchResult(w, stagedFiles, refuse(http.StatusRequestEntityTooLarge, "",
+				"batch holds more than the limit of entries"))
+			return
+		}
+		if hdr.Typeflag == tar.TypeDir {
+			continue
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			writeBatchResult(w, stagedFiles, refuse(http.StatusBadRequest, "",
+				"batch may only contain regular files (got type "+string(rune(hdr.Typeflag))+" for "+hdr.Name+")"))
+			return
+		}
+		name := relPath(hdr.Name)
+		if len(stagedFiles) >= batchMaxFiles {
+			writeBatchResult(w, stagedFiles, refuse(http.StatusRequestEntityTooLarge, "",
+				"batch holds more than the limit of files"))
+			return
+		}
+		if total+hdr.Size > batchMaxBytes {
+			writeBatchResult(w, stagedFiles, refuse(http.StatusRequestEntityTooLarge, "",
+				"batch exceeds the per-request byte limit"))
+			return
+		}
+		if err := h.sourceNameRefusal(v, name); err != nil {
+			writeBatchResult(w, stagedFiles, entryRefusal(name, err))
+			return
+		}
+		hold, err := h.admitBytes(u, v.ID, name, hdr.Size)
+		if err != nil {
+			writeBatchResult(w, stagedFiles, entryRefusal(name, err))
+			return
+		}
+		s, err := h.fs.WriteStaged(v.ID, pid, name, hold.Reader(io.LimitReader(tarBody{tr}, hdr.Size)))
+		hold.Release()
+		if err == nil && s.Size != hdr.Size {
+			h.fs.DiscardStaged(v.ID, pid, name)
+			writeBatchResult(w, stagedFiles, refuse(http.StatusBadRequest, "",
+				name+": batch entry shorter than its header"))
+			return
+		}
+		if err != nil {
+			writeBatchResult(w, stagedFiles, entryRefusal(name, h.stagedRefusal(v.ID, pid, err)))
+			return
+		}
+		total += s.Size
+		stagedFiles = append(stagedFiles, toStagedOut(s))
+	}
+	log.Printf("batch: share %s staged %d files, %d bytes", v.ID, len(stagedFiles), total)
+	writeBatchResult(w, stagedFiles, nil)
+}
+
 // tarRefusal is a broken batch stream's refusal: the request body's own
 // failure as it is (408 body-incomplete or 400 bad-body), and a tar stream
 // that breaks inside a body that arrived whole as 400 bad-body.
@@ -181,12 +265,12 @@ func (t tarBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// writeBatchResult always reports the files that DID commit, because a
-// partial batch must not look like nothing happened, or a retry would
-// re-send everything. A nil err is the 200 of a batch that committed whole;
-// otherwise err's status, and its code when it has one, the same code the
-// single-file route sends.
-func writeBatchResult(w http.ResponseWriter, files []fileOut, err error) {
+// writeBatchResult always reports the files that DID commit (or, into a
+// publish, that were staged), because a partial batch must not look like
+// nothing happened, or a retry would re-send everything. A nil err is the
+// 200 of a batch that landed whole; otherwise err's status, and its code
+// when it has one, the same code the single-file route sends.
+func writeBatchResult[F fileOut | stagedOut](w http.ResponseWriter, files []F, err error) {
 	out := map[string]any{"files": files, "committed": len(files)}
 	status := http.StatusOK
 	if err != nil {
