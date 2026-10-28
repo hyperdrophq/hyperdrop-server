@@ -80,6 +80,9 @@ type Result struct {
 	// DeviceLinks counts the sign-in links swept a day after their mint.
 	DeviceLinks    int
 	DeviceLinksErr error
+	// FileLinks counts the direct-link keys swept once their file was gone.
+	FileLinks    int
+	FileLinksErr error
 	// WebSessions counts the web sessions swept past their idle or
 	// absolute limit.
 	WebSessions    int
@@ -120,6 +123,7 @@ func (r Result) Lines() []string {
 	add(r.Empty, r.EmptyErr, "removed abandoned shares:", "empty sweep")
 	add(r.Changes, r.ChangesErr, "pruned journal rows:", "change journal")
 	add(r.DeviceLinks, r.DeviceLinksErr, "removed old links:", "device links")
+	add(r.FileLinks, r.FileLinksErr, "removed keys of deleted files:", "file links")
 	add(r.WebSessions, r.WebSessionsErr, "removed expired sessions:", "web sessions")
 	add(r.SignInEvents, r.SignInEventsErr, "removed old records:", "sign-in records")
 	if r.MissingFiles > 0 {
@@ -163,6 +167,7 @@ func (p *Pass) Run() Result {
 	r.Empty, r.EmptyErr = p.sweepEmpty(now)
 	r.Changes, r.ChangesErr = p.DB.PruneChanges(now.Add(-metadb.ChangesRetention))
 	r.DeviceLinks, r.DeviceLinksErr = p.DB.PruneDeviceLinks(now.Add(-DeviceLinkMaxAge))
+	r.FileLinks, r.FileLinksErr = p.DB.PruneOrphanFileLinks()
 	r.WebSessions, r.WebSessionsErr = p.DB.PruneWebSessions(now)
 	r.SignInEvents, r.SignInEventsErr = p.DB.PruneSignInEvents(now.Add(-metadb.SignInEventsFor))
 	r.OptimizeErr = p.DB.Optimize()
