@@ -207,13 +207,15 @@ func TestTheAccessHopRefusesABadToken(t *testing.T) {
 	}
 	soon := time.Now().Add(time.Minute)
 	for name, token := range map[string]string{
-		"another share's token": hh.signAccessHop(other, gen(other), soon),
-		"an expired token":      hh.signAccessHop(id, gen(id), time.Now().Add(-time.Second)),
-		"an old generation":     hh.signAccessHop(id, gen(id)+1, soon),
-		"a tampered token":      tamper(hh.signAccessHop(id, gen(id), soon)),
-		"the cookie's value":    hh.signAccess(id, gen(id), soon),
-		"a site grant":          hh.signGrant(id, gen(id), soon),
-		"no token":              "",
+		"another share's token":       hh.signAccessHop(other, gen(other), soon, false),
+		"an expired token":            hh.signAccessHop(id, gen(id), time.Now().Add(-time.Second), false),
+		"an old generation":           hh.signAccessHop(id, gen(id)+1, soon, false),
+		"a tampered token":            tamper(hh.signAccessHop(id, gen(id), soon, false)),
+		"the cookie's value":          hh.signAccess(id, gen(id), soon, false),
+		"a kept cookie's value":       hh.signAccess(id, gen(id), soon, true),
+		"a kept token, another share": hh.signAccessHop(other, gen(other), soon, true),
+		"a site grant":                hh.signGrant(id, gen(id), soon),
+		"no token":                    "",
 	} {
 		rec := browse(t, h, "GET", hopFile, "/access/"+id+"?token="+url.QueryEscape(token)+"&next=/share/"+id, "")
 		if c := accessCookieOf(rec, id); c != nil {
@@ -223,7 +225,7 @@ func TestTheAccessHopRefusesABadToken(t *testing.T) {
 			t.Errorf("%s: hop = %d, want 303 onward to the password form", name, rec.Code)
 		}
 	}
-	good := hh.signAccessHop(id, gen(id), soon)
+	good := hh.signAccessHop(id, gen(id), soon, false)
 	if rec := browse(t, h, "GET", hopFile, "/access/"+id+"?token="+url.QueryEscape(good), ""); accessCookieOf(rec, id) == nil {
 		t.Fatalf("a good token set no cookie: %d", rec.Code)
 	}
@@ -247,7 +249,7 @@ func TestTheAccessHopIsNoOpenRedirect(t *testing.T) {
 	id, _ := hopShare(t, h, "s3cret")
 	other, slug := hopShare(t, h, "s3cret")
 	v, _ := hh.viewMeta(id)
-	token := url.QueryEscape(hh.signAccessHop(id, v.PasswordGen, time.Now().Add(time.Minute)))
+	token := url.QueryEscape(hh.signAccessHop(id, v.PasswordGen, time.Now().Add(time.Minute), false))
 	fallback := "https://" + hopApp + "/share/" + id
 	for _, next := range []string{
 		"https://evil.example/", "//evil.example/", "/\\evil.example", "/\t/evil.example",
@@ -278,7 +280,7 @@ func TestAnInboxUnlockTakesNoHop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	token := url.QueryEscape(hh.signAccessHop(id, v.PasswordGen, time.Now().Add(time.Minute)))
+	token := url.QueryEscape(hh.signAccessHop(id, v.PasswordGen, time.Now().Add(time.Minute), false))
 	if rec := browse(t, h, "GET", hopFile, "/access/"+id+"?token="+token, ""); rec.Code != 404 || accessCookieOf(rec, id) != nil {
 		t.Fatalf("hop for an inbox = %d, want 404 and no cookie", rec.Code)
 	}
@@ -482,8 +484,8 @@ func TestTheAccessClearClearsNothingWithoutTheSignOutsPair(t *testing.T) {
 		"another sign-out's cookie":  {good, otherCookie},
 		"an expired token":           {f.hd.signAccessClear(clearCookie.Value, time.Now().Add(-time.Second)), clearCookie},
 		"a tampered token":           {tamper(good), clearCookie},
-		"a hop token":                {f.hd.signAccessHop(id, gen, soon), clearCookie},
-		"the access cookie's value":  {f.hd.signAccess(id, gen, soon), clearCookie},
+		"a hop token":                {f.hd.signAccessHop(id, gen, soon, false), clearCookie},
+		"the access cookie's value":  {f.hd.signAccess(id, gen, soon, false), clearCookie},
 		"a site grant":               {f.hd.signGrant(id, gen, soon), clearCookie},
 		"a token over another scope": {f.hd.signScoped(accessHopScope, clearCookie.Value, 0, soon), clearCookie},
 	} {

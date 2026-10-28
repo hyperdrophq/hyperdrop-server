@@ -13,17 +13,64 @@ import (
 	"hyperdrop/server/internal/shareid"
 )
 
-const accessTTL = 12 * time.Hour
+// A visitor who enters a share's password holds one of two kinds of access
+// cookie: an unticked one lives accessTTL, and one the visitor asked to keep
+// ("This is my computer") lives accessKeepTTL, the longest a browser keeps a
+// cookie. The kind is not stored anywhere: each is signed under its own scope
+// (accessScope), so a cookie verifies as the kind it was issued as and no
+// other. Every visit the cookie admits re-issues it with a fresh expiry of its
+// own kind, at most once per accessRenewEvery (renewDue).
+const (
+	accessTTL     = 24 * time.Hour
+	accessKeepTTL = 400 * 24 * time.Hour
+	// accessRenewEvery is how much of a cookie's lifetime a visit lets pass
+	// before it re-issues the cookie, so most answers carry no Set-Cookie.
+	accessRenewEvery = time.Hour
+)
+
+// accessLifetime is how long a cookie of the kind lives from its issue.
+func accessLifetime(keep bool) time.Duration {
+	if keep {
+		return accessKeepTTL
+	}
+	return accessTTL
+}
+
+// accessProof is what a verified access cookie says: its kind and expiry.
+type accessProof struct {
+	keep bool
+	exp  time.Time
+}
+
+// renewDue reports whether a visit at now re-issues the cookie: once more
+// than accessRenewEvery of its lifetime has passed.
+func (p accessProof) renewDue(now time.Time) bool {
+	return p.exp.Sub(now) < accessLifetime(p.keep)-accessRenewEvery
+}
 
 func (h *handler) cookieName(id string) string { return "hd_" + id }
 
-// signAccess returns "<expUnix>.<hexMAC>" binding the share id to an expiry
-// and the share's password generation: changing or removing the password
-// bumps the generation, so cookies issued under the old password stop
-// verifying. It is the hd_<id> cookie's value and nothing else's: a site
-// grant is signed over its own message (signGrant).
-func (h *handler) signAccess(id string, gen int, exp time.Time) string {
-	return h.signScoped("", id, gen, exp)
+// accessKeepScope prefixes the message a kept hd_<id> cookie is signed over.
+// An unticked cookie is signed with no prefix, so its message starts with the
+// share id, which is base58 and never contains "-" or "|": neither kind's
+// message coincides with the other's or with any other scope's.
+const accessKeepScope = "access-keep|"
+
+// accessScope is the scope an hd_<id> cookie of the kind is signed under.
+func accessScope(keep bool) string {
+	if keep {
+		return accessKeepScope
+	}
+	return ""
+}
+
+// signAccess returns "<expUnix>.<hexMAC>" binding the share id to an expiry,
+// the cookie's kind and the share's password generation: changing or removing
+// the password bumps the generation, so cookies of both kinds issued under the
+// old password stop verifying. It is the hd_<id> cookie's value and nothing
+// else's: a site grant is signed over its own message (signGrant).
+func (h *handler) signAccess(id string, gen int, exp time.Time, keep bool) string {
+	return h.signScoped(accessScope(keep), id, gen, exp)
 }
 
 // grantScope prefixes the message a /site grant (site.go) is signed over.
@@ -38,21 +85,33 @@ func (h *handler) signGrant(id string, gen int, exp time.Time) string {
 	return h.signScoped(grantScope, id, gen, exp)
 }
 
-// accessHopScope prefixes the message an access hop token (accesshop.go) is
-// signed over, so it never verifies as an access cookie or a site grant, and
-// neither of those verifies as a hop token.
-const accessHopScope = "access-hop|"
+// accessHopScope and accessHopKeepScope prefix the message an access hop
+// token (accesshop.go) is signed over, one per cookie kind, so the file
+// origin's copy is of the kind the app origin's unlock was. Neither verifies
+// as an access cookie or a site grant, and neither of those verifies as a
+// hop token.
+const (
+	accessHopScope     = "access-hop|"
+	accessHopKeepScope = "access-hop-keep|"
+)
 
 // signAccessHop returns an access hop token: the cookie's shape, share id,
-// password generation and expiry, signed over the hop's own message.
-func (h *handler) signAccessHop(id string, gen int, exp time.Time) string {
-	return h.signScoped(accessHopScope, id, gen, exp)
+// password generation and expiry, signed over the hop's own message for the
+// kind of cookie the hop sets.
+func (h *handler) signAccessHop(id string, gen int, exp time.Time, keep bool) string {
+	scope := accessHopScope
+	if keep {
+		scope = accessHopKeepScope
+	}
+	return h.signScoped(scope, id, gen, exp)
 }
 
 // accessHopValid reports whether value is a hop token this server issued for
-// this share at this password generation, and is unexpired.
-func (h *handler) accessHopValid(value, id string, gen int) bool {
-	return h.scopedValueValid(accessHopScope, value, id, gen)
+// this share at this password generation, and is unexpired, and the kind of
+// cookie it sets.
+func (h *handler) accessHopValid(value, id string, gen int) (keep, ok bool) {
+	p, ok := h.kindValue(accessHopScope, accessHopKeepScope, value, id, gen)
+	return p.keep, ok
 }
 
 // signScoped signs scope+"id|exp|gen" and returns "<expUnix>.<hexMAC>".
@@ -66,10 +125,19 @@ func (h *handler) signScoped(scope, id string, gen int, exp time.Time) string {
 }
 
 // validAccess reports whether the request carries a valid, unexpired access
-// cookie for the share at its current password generation.
+// cookie of either kind for the share at its current password generation.
+// It renews nothing: a route that admits the visitor on it calls
+// admitAccess instead.
 func (h *handler) validAccess(r *http.Request, id string, gen int) bool {
+	_, ok := h.accessProofOf(r, id, gen)
+	return ok
+}
+
+// accessProofOf answers the first access cookie of the request that verifies
+// for the share at its current password generation.
+func (h *handler) accessProofOf(r *http.Request, id string, gen int) (accessProof, bool) {
 	if !h.cookieHonoured(r) {
-		return false
+		return accessProof{}, false
 	}
 	// EVERY cookie of this name is tried, not the first. A share's own name
 	// sits beside other people's servers under one parent, and a browser
@@ -79,17 +147,30 @@ func (h *handler) validAccess(r *http.Request, id string, gen int) bool {
 	// reading only the first match would let it hide the real one and put a
 	// visitor back at the password form.
 	for _, c := range r.CookiesNamed(h.cookieName(id)) {
-		if h.accessValueValid(c.Value, id, gen) {
-			return true
+		if keep, exp, ok := h.accessValue(c.Value, id, gen); ok {
+			return accessProof{keep: keep, exp: exp}, true
 		}
 	}
-	return false
+	return accessProof{}, false
 }
 
-// accessValueValid reports whether one cookie value is a signature this
-// server issued for this share at this password generation, and is unexpired.
-func (h *handler) accessValueValid(value, id string, gen int) bool {
-	return h.scopedValueValid("", value, id, gen)
+// admitAccess is validAccess for a request the cookie admits: when the
+// cookie is due (renewDue), it is re-issued on the origin answering, of the
+// same kind with a fresh expiry.
+func (h *handler) admitAccess(w http.ResponseWriter, r *http.Request, id string, gen int) bool {
+	p, ok := h.accessProofOf(r, id, gen)
+	if ok && p.renewDue(time.Now()) {
+		h.setAccessCookie(w, r, id, gen, p.keep)
+	}
+	return ok
+}
+
+// accessValue reports whether one cookie value is a signature this server
+// issued for this share at this password generation, unexpired, and answers
+// its kind and expiry.
+func (h *handler) accessValue(value, id string, gen int) (keep bool, exp time.Time, ok bool) {
+	p, ok := h.kindValue("", accessKeepScope, value, id, gen)
+	return p.keep, p.exp, ok
 }
 
 // grantValid reports whether a /site grant segment is a grant this server
@@ -98,17 +179,40 @@ func (h *handler) grantValid(value, id string, gen int) bool {
 	return h.scopedValueValid(grantScope, value, id, gen)
 }
 
+// kindValue verifies value under the unticked scope, then the kept one, and
+// answers the kind it verified as and its expiry.
+func (h *handler) kindValue(unticked, kept, value, id string, gen int) (accessProof, bool) {
+	if exp, ok := h.scopedValueExp(unticked, value, id, gen); ok {
+		return accessProof{exp: exp}, true
+	}
+	if exp, ok := h.scopedValueExp(kept, value, id, gen); ok {
+		return accessProof{keep: true, exp: exp}, true
+	}
+	return accessProof{}, false
+}
+
 func (h *handler) scopedValueValid(scope, value, id string, gen int) bool {
+	_, ok := h.scopedValueExp(scope, value, id, gen)
+	return ok
+}
+
+// scopedValueExp reports whether value is unexpired and signed under scope
+// for id and gen, and answers its expiry.
+func (h *handler) scopedValueExp(scope, value, id string, gen int) (time.Time, bool) {
 	dot := strings.IndexByte(value, '.')
 	if dot < 0 {
-		return false
+		return time.Time{}, false
 	}
 	expUnix, err := strconv.ParseInt(value[:dot], 10, 64)
 	if err != nil || time.Now().Unix() > expUnix {
-		return false
+		return time.Time{}, false
 	}
-	want := h.signScoped(scope, id, gen, time.Unix(expUnix, 0))
-	return hmac.Equal([]byte(value), []byte(want))
+	exp := time.Unix(expUnix, 0)
+	want := h.signScoped(scope, id, gen, exp)
+	if !hmac.Equal([]byte(value), []byte(want)) {
+		return time.Time{}, false
+	}
+	return exp, true
 }
 
 // openDests are the Sec-Fetch-Dest values a browser sends when a PERSON is
@@ -173,17 +277,22 @@ func (h *handler) cookieHonoured(r *http.Request) bool {
 	return false
 }
 
-func (h *handler) setAccessCookie(w http.ResponseWriter, r *http.Request, id string, gen int) {
-	exp := time.Now().Add(accessTTL)
-	c := h.accessCookie(r, id, h.signAccess(id, gen, exp))
+// setAccessCookie sets hd_<id> of the kind, living that kind's lifetime.
+func (h *handler) setAccessCookie(w http.ResponseWriter, r *http.Request, id string, gen int, keep bool) {
+	exp := time.Now().Add(accessLifetime(keep))
+	c := h.accessCookie(r, id, h.signAccess(id, gen, exp, keep))
 	c.Expires = exp
 	http.SetCookie(w, c)
 }
 
-// fileLinkScope prefixes the message a file link's cookie (hdf_<fileKey>) is
-// signed over, so it never verifies as an access cookie, a site grant or a
-// hop token, and none of those verifies as it.
-const fileLinkScope = "file-link|"
+// fileLinkScope and fileLinkKeepScope prefix the message a file link's
+// cookie (hdf_<fileKey>) is signed over, unticked and kept, so it never
+// verifies as an access cookie, a site grant or a hop token, none of those
+// verifies as it, and neither kind verifies as the other.
+const (
+	fileLinkScope     = "file-link|"
+	fileLinkKeepScope = "file-link-keep|"
+)
 
 // fileCookieName is a file link's own cookie. It is named after the link's
 // key, never the share: the share's hd_<id> opens no file link, and a file
@@ -191,38 +300,67 @@ const fileLinkScope = "file-link|"
 func fileCookieName(key string) string { return "hdf_" + key }
 
 // signFileAccess returns a file link's cookie value, "<expUnix>.<hexMAC>" over
-// "file-link|<fileKey>|<exp>|<passwordGen>". The share's password generation
-// binds it, so changing or removing the share's password signs every
-// file-link visitor out too.
-func (h *handler) signFileAccess(key string, gen int, exp time.Time) string {
-	return h.signScoped(fileLinkScope, key, gen, exp)
+// "file-link|<fileKey>|<exp>|<passwordGen>" (the kept kind under
+// fileLinkKeepScope). The share's password generation binds it, so changing
+// or removing the share's password signs every file-link visitor out too.
+func (h *handler) signFileAccess(key string, gen int, exp time.Time, keep bool) string {
+	scope := fileLinkScope
+	if keep {
+		scope = fileLinkKeepScope
+	}
+	return h.signScoped(scope, key, gen, exp)
 }
 
-// validFileAccess reports whether the request carries an unexpired cookie for
-// this file link at the share's current password generation. Every cookie of
-// the name is tried, for the reason validAccess tries every hd_<id>.
+// validFileAccess reports whether the request carries an unexpired cookie of
+// either kind for this file link at the share's current password generation.
+// Every cookie of the name is tried, for the reason validAccess tries every
+// hd_<id>. It renews nothing; admitFileAccess does.
 func (h *handler) validFileAccess(r *http.Request, key string, gen int) bool {
+	_, ok := h.fileAccessProofOf(r, key, gen)
+	return ok
+}
+
+// fileAccessProofOf answers the first hdf_<fileKey> cookie of the request
+// that verifies for the link at the share's current password generation.
+func (h *handler) fileAccessProofOf(r *http.Request, key string, gen int) (accessProof, bool) {
 	if !h.cookieHonoured(r) {
-		return false
+		return accessProof{}, false
 	}
 	for _, c := range r.CookiesNamed(fileCookieName(key)) {
-		if h.scopedValueValid(fileLinkScope, c.Value, key, gen) {
-			return true
+		if p, ok := h.kindValue(fileLinkScope, fileLinkKeepScope, c.Value, key, gen); ok {
+			return p, true
 		}
 	}
-	return false
+	return accessProof{}, false
 }
 
-// setFileAccessCookie sets hdf_<fileKey>: host-only on the origin that
-// answered (the file origin), and scoped to the link's own path, so it
+// admitFileAccess is validFileAccess for a request the cookie admits: when
+// the cookie is due (renewDue), it is re-issued, of the same kind with a
+// fresh expiry.
+func (h *handler) admitFileAccess(w http.ResponseWriter, r *http.Request, key string, gen int) bool {
+	p, ok := h.fileAccessProofOf(r, key, gen)
+	if ok && p.renewDue(time.Now()) {
+		h.setFileAccessCookie(w, r, key, gen, p.keep)
+	}
+	return ok
+}
+
+// setFileAccessCookie sets hdf_<fileKey> of the kind: host-only on the origin
+// that answered (the file origin), and scoped to the link's own path, so it
 // reaches /f/<fileKey> and its sub-routes and nothing else.
-func (h *handler) setFileAccessCookie(w http.ResponseWriter, r *http.Request, key string, gen int) {
-	exp := time.Now().Add(accessTTL)
+func (h *handler) setFileAccessCookie(w http.ResponseWriter, r *http.Request, key string, gen int, keep bool) {
+	exp := time.Now().Add(accessLifetime(keep))
 	http.SetCookie(w, &http.Cookie{
-		Name: fileCookieName(key), Value: h.signFileAccess(key, gen, exp),
+		Name: fileCookieName(key), Value: h.signFileAccess(key, gen, exp, keep),
 		Path: "/f/" + key, Expires: exp, HttpOnly: true, SameSite: http.SameSiteLaxMode,
 		Secure: h.cookieSecure(r),
 	})
+}
+
+// keepRequested reports whether a password form's POST body ticked "This is
+// my computer". Only the body is read: a query string never asks to keep.
+func keepRequested(r *http.Request) bool {
+	return r.PostFormValue("keep") == "1"
 }
 
 // accessCookie is the hd_<id> cookie with the attributes every Set-Cookie
@@ -275,8 +413,8 @@ func (h *handler) clearAccessCookies(w http.ResponseWriter, r *http.Request) {
 // password form's action, every copied link), so its browsers always speak
 // HTTPS, even when TLS ends at a proxy in front of a plain-HTTP listener and
 // r.TLS is nil here. Without Secure, one plaintext request to the domain
-// would hand a network attacker the hd_<id> cookie, a 12-hour key to a
-// protected share.
+// would hand a network attacker the hd_<id> cookie, a key to a protected
+// share that lives up to 400 days.
 func (h *handler) cookieSecure(r *http.Request) bool {
 	return r.TLS != nil || h.origins().Split()
 }

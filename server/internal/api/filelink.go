@@ -99,16 +99,17 @@ func fileLinkNext(raw, key string) string {
 
 // enforceFileAccess is enforceAccess for a file link. The share's password is
 // proven by the link's own cookie (hdf_<fileKey>) or by ?pw=, never by the
-// share's hd_<id>. ?pw= spends the same guess budget as the form, and a
-// top-level navigation that brought a right one is sent on to the same link
-// without it, on the cookie just set. Anything else gets the link's password
-// form, whose next is one of the link's two addresses and whose card is f's
-// (the zero fileView when the share no longer holds the file).
+// share's hd_<id>, and a visit the cookie admits renews it (admitFileAccess).
+// ?pw= spends the same guess budget as the form and always unlocks unticked,
+// and a top-level navigation that brought a right one is sent on to the same
+// link without it, on the cookie just set. Anything else gets the link's
+// password form, whose next is one of the link's two addresses and whose card
+// is f's (the zero fileView when the share no longer holds the file).
 func (h *handler) enforceFileAccess(w http.ResponseWriter, r *http.Request, v shareView, f fileView, key string) (shareView, bool) {
 	if v.PasswordHash == "" {
 		return v, true
 	}
-	if h.validFileAccess(r, key, v.PasswordGen) {
+	if h.admitFileAccess(w, r, key, v.PasswordGen) {
 		return v, true
 	}
 	next := fileLinkNext(r.URL.Path, key)
@@ -118,7 +119,7 @@ func (h *handler) enforceFileAccess(w http.ResponseWriter, r *http.Request, v sh
 			return shareView{}, false
 		}
 		if unlocked {
-			h.setFileAccessCookie(w, r, key, v.PasswordGen)
+			h.setFileAccessCookie(w, r, key, v.PasswordGen, false)
 			if r.Method == http.MethodGet && r.Header.Get("Sec-Fetch-Mode") == "navigate" &&
 				r.Header.Get("Sec-Fetch-Dest") == "document" {
 				http.Redirect(w, r, next, http.StatusSeeOther)
@@ -236,7 +237,8 @@ func (h *handler) applyFileLinkNoEmbed(w http.ResponseWriter, r *http.Request) b
 
 // fileLinkUnlock answers POST /f/{fileKey}/unlock, the file link's password
 // form. One guess runs on the share-password limiter, as /unlock/{id}'s does;
-// a right one sets hdf_<fileKey> and answers 303 to next, and a wrong one
+// a right one sets hdf_<fileKey>, of the kind the form asked for
+// (keepRequested), and answers 303 to next, and a wrong one
 // re-renders the form with 401. A share with no password has nothing to
 // unlock: the visitor is sent on to next while the file is there.
 func (h *handler) fileLinkUnlock(w http.ResponseWriter, r *http.Request) {
@@ -276,7 +278,7 @@ func (h *handler) fileLinkUnlock(w http.ResponseWriter, r *http.Request) {
 		h.renderFileLinkPassword(w, r, key, v, f, next, "Incorrect password. Try again.", http.StatusUnauthorized)
 		return
 	}
-	h.setFileAccessCookie(w, r, key, v.PasswordGen)
+	h.setFileAccessCookie(w, r, key, v.PasswordGen, keepRequested(r))
 	http.Redirect(w, r, next, http.StatusSeeOther)
 }
 

@@ -73,7 +73,7 @@ func TestProtectedLinkedShareUnavailablePageHidesTheName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cookie := &http.Cookie{Name: hh.cookieName(protected), Value: hh.signAccess(protected, v.PasswordGen, time.Now().Add(time.Hour))}
+	cookie := &http.Cookie{Name: hh.cookieName(protected), Value: hh.signAccess(protected, v.PasswordGen, time.Now().Add(time.Hour), false)}
 	if body := page(protected, cookie); !strings.Contains(body, "<title>"+name+"</title>") {
 		t.Errorf("a visitor holding the share's access does not see its name: %.400s", body)
 	}

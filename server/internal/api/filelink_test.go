@@ -280,9 +280,7 @@ func TestFileLinkPassword(t *testing.T) {
 	if c == nil || c.Path != "/f/"+key || !c.HttpOnly || c.SameSite != http.SameSiteLaxMode || c.Domain != "" {
 		t.Fatalf("cookie: %+v", c)
 	}
-	if left := time.Until(c.Expires); left < 11*time.Hour || left > 13*time.Hour {
-		t.Errorf("cookie lifetime %v, want 12 h", left)
-	}
+	wantLifetime(t, "cookie", c, accessTTL)
 	namesNothing(t, "unlock", rec, id)
 	if got := fileLinkReq(t, h, "GET", "/f/"+key, nil, c); got.Code != 200 || got.Body.String() != "data" {
 		t.Fatalf("with the cookie = %d %q", got.Code, got.Body)

@@ -261,13 +261,18 @@ func isGrantShaped(seg string) bool {
 	return true
 }
 
+// grantTTL is how long a site grant verifies. It is shorter than either
+// access cookie's lifetime because an address leaks more easily than a
+// cookie, and a page mints fresh grants each time it loads.
+const grantTTL = 12 * time.Hour
+
 // grantFor mints a fresh grant for a protected share, or "" for an open
 // one, whose site addresses carry none.
 func (h *handler) grantFor(v shareView) string {
 	if v.PasswordHash == "" {
 		return ""
 	}
-	return h.signGrant(v.ID, v.PasswordGen, time.Now().Add(accessTTL))
+	return h.signGrant(v.ID, v.PasswordGen, time.Now().Add(grantTTL))
 }
 
 // grantServes reports whether a file may be served on a grant alone: any

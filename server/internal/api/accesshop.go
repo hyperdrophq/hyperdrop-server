@@ -12,15 +12,18 @@ import (
 // The hd_<id> access cookie is host-only: each origin that reads it holds its
 // own copy, and no other host under the domain ever receives one. An admin's
 // domain can be a bare apex whose www, blog or CNAMEd SaaS hosts belong to
-// somebody else, so a cookie scoped to the domain would hand them a 12-hour
-// key to every share the visitor unlocked.
+// somebody else, so a cookie scoped to the domain would hand them a key to
+// every share the visitor unlocked, for as long as each cookie lives.
 //
 // A password is always checked on the APP origin (/unlock, or ?pw= on a page),
 // and the file origin cannot read a cookie set there. So an app-origin unlock
 // sends the browser through GET /access/{id} on files.<domain> with a hop
 // token: a short-lived HMAC over the share id and its password generation,
-// signed under its own scope (accessHopScope). That route sets the file
-// origin's own host-only cookie and forwards to where the visitor was going.
+// signed under the hop's own scope for the kind of cookie the unlock set
+// (accessHopScope, or accessHopKeepScope for a kept one). That route sets the
+// file origin's own host-only cookie of that kind and forwards to where the
+// visitor was going. From then on each origin renews its own copy on the
+// visits it admits (admitAccess).
 //
 // The hop is browser-only (no client calls it), resolves its share through
 // visibleShareVia, so an inbox answers 404 there, and forwards only to one of
@@ -36,25 +39,27 @@ const accessHopPrefix = "/access/"
 // unlockedRedirect answers a correct password with a 303 to next. On the app
 // origin of a split server, for a share whose files the file origin serves,
 // the 303 goes through that origin's access hop first, so the visitor holds
-// a cookie on both. An inbox's page and upload live on the app origin alone,
-// so it takes no hop; neither does a server with one origin.
-func (h *handler) unlockedRedirect(w http.ResponseWriter, r *http.Request, v shareView, next string) {
+// a cookie on both, of the kind keep names. An inbox's page and upload live on
+// the app origin alone, so it takes no hop; neither does a server with one
+// origin.
+func (h *handler) unlockedRedirect(w http.ResponseWriter, r *http.Request, v shareView, next string, keep bool) {
 	o := h.origins()
 	if !o.Split() || v.Inbox || hostOnly(r.Host) != o.App {
 		http.Redirect(w, r, next, http.StatusSeeOther)
 		return
 	}
 	q := url.Values{
-		"token": {h.signAccessHop(v.ID, v.PasswordGen, time.Now().Add(accessHopTTL))},
+		"token": {h.signAccessHop(v.ID, v.PasswordGen, time.Now().Add(accessHopTTL), keep)},
 		"next":  {next},
 	}
 	http.Redirect(w, r, "https://"+o.File+accessHopPrefix+url.PathEscape(v.ID)+"?"+q.Encode(), http.StatusSeeOther)
 }
 
 // accessHop is GET /access/{id} on the file origin. A token that verifies for
-// this share sets the access cookie here; any other token sets nothing. Either
-// way the answer is a 303 onward, so a stale or refused hop lands on the
-// password form of the address the visitor asked for.
+// this share sets the access cookie here, of the kind the token was signed
+// for; any other token sets nothing. Either way the answer is a 303 onward,
+// so a stale or refused hop lands on the password form of the address the
+// visitor asked for.
 func (h *handler) accessHop(w http.ResponseWriter, r *http.Request) {
 	v, ok := h.visibleShareVia(r, h.viewMeta)
 	if !ok {
@@ -78,8 +83,8 @@ func (h *handler) accessHop(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	q := r.URL.Query()
-	if v.PasswordHash != "" && h.accessHopValid(q.Get("token"), v.ID, v.PasswordGen) {
-		h.setAccessCookie(w, r, v.ID, v.PasswordGen)
+	if keep, ok := h.accessHopValid(q.Get("token"), v.ID, v.PasswordGen); ok && v.PasswordHash != "" {
+		h.setAccessCookie(w, r, v.ID, v.PasswordGen, keep)
 	}
 	next := unlockNext(q.Get("next"), v.ID, "/share/"+v.ID)
 	http.Redirect(w, r, h.onward(r, next), http.StatusSeeOther)

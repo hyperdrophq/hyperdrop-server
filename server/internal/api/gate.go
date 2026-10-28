@@ -36,9 +36,10 @@ func passwordMatchesForOwner(ctx context.Context, owner, hash, password string) 
 	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) == nil, false
 }
 
-// passwordSubmit verifies a submitted password, sets the access cookie, and
-// redirects to `next` (default the listing). Wrong password re-renders the
-// form with a 401 and an error message.
+// passwordSubmit verifies a submitted password, sets the access cookie of the
+// kind the form asked for (keepRequested), and redirects to `next` (default
+// the listing). Wrong password re-renders the form with a 401 and an error
+// message.
 func (h *handler) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	// Any kind: this is how a password-protected INBOX's form
@@ -60,7 +61,8 @@ func (h *handler) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 		fallback = "/receive/" + id
 	}
 	next := unlockNext(r.FormValue("next"), id, fallback)
-	unlocked, done := h.unlockShare(w, r, sh, r.FormValue("password"))
+	keep := keepRequested(r)
+	unlocked, done := h.unlockShare(w, r, sh, r.FormValue("password"), keep)
 	if done {
 		return
 	}
@@ -68,7 +70,7 @@ func (h *handler) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 		h.renderPasswordForm(w, r, sh, next, "Incorrect password. Try again.", http.StatusUnauthorized)
 		return
 	}
-	h.unlockedRedirect(w, r, sh, next)
+	h.unlockedRedirect(w, r, sh, next, keep)
 }
 
 // unlockNext is where a correct password sends the visitor: `next` when it
@@ -127,17 +129,17 @@ func withoutPassword(u *url.URL) string {
 
 // unlockShare checks one guess at v's password on the share-password
 // limiter, under the caller's address and the share's lane together, and,
-// when it is right, sets the access cookie. A refusal by either is answered
-// before any compare. done reports that the response is written (the
-// address is locked out, or the lane is spacing its guesses) or that the
-// client left while queueing for a compare slot, which counts nothing. A
-// right password forgets only the guesses the address made at this share,
-// since knowing one share's password says nothing about another's, and
+// when it is right, sets the access cookie of the kind keep names. A refusal
+// by either is answered before any compare. done reports that the response
+// is written (the address is locked out, or the lane is spacing its guesses)
+// or that the client left while queueing for a compare slot, which counts
+// nothing. A right password forgets only the guesses the address made at this
+// share, since knowing one share's password says nothing about another's, and
 // leaves the share's lane as it is: its failures are strangers' guesses.
-func (h *handler) unlockShare(w http.ResponseWriter, r *http.Request, v shareView, password string) (unlocked, done bool) {
+func (h *handler) unlockShare(w http.ResponseWriter, r *http.Request, v shareView, password string, keep bool) (unlocked, done bool) {
 	unlocked, done = h.guessSharePassword(w, r, v, password)
 	if unlocked {
-		h.setAccessCookie(w, r, v.ID, v.PasswordGen)
+		h.setAccessCookie(w, r, v.ID, v.PasswordGen, keep)
 	}
 	return unlocked, done
 }
@@ -265,8 +267,9 @@ func (h *handler) visibleInbox(r *http.Request) (shareView, bool) {
 
 // loadPublicShare fetches the share for a public route and enforces access:
 // 404 if missing or expired; for a password-protected share, access requires
-// a valid access cookie or a correct ?pw= query. Otherwise it renders the
-// HTML password form (browser path) so the file bytes are never served.
+// a valid access cookie (which the visit renews, admitAccess) or a correct
+// ?pw= query. Otherwise it renders the HTML password form (browser path) so
+// the file bytes are never served.
 func (h *handler) loadPublicShare(w http.ResponseWriter, r *http.Request) (shareView, bool) {
 	return h.loadPublicShareVia(w, r, h.publicView)
 }
@@ -306,19 +309,22 @@ func privateIfProtected(w http.ResponseWriter, v shareView) {
 
 // enforceAccess is loadPublicShare's second half, split out for callers
 // that already hold the share: serveFile loads it to check the owner-bearer
-// bypass before it knows whether the password gate applies.
+// bypass before it knows whether the password gate applies. It is where a
+// visitor is admitted by the access cookie on either origin, so it is where
+// the cookie is renewed (admitAccess).
 func (h *handler) enforceAccess(w http.ResponseWriter, r *http.Request, v shareView) (shareView, bool) {
 	if v.PasswordHash == "" {
 		return v, true
 	}
-	if h.validAccess(r, v.ID, v.PasswordGen) {
+	if h.admitAccess(w, r, v.ID, v.PasswordGen) {
 		return v, true
 	}
 	// ?pw= burns the same per-address guess budget and the same share lane
 	// as the form; otherwise the lockout is trivially sidestepped by
-	// brute-forcing the query parameter.
+	// brute-forcing the query parameter. It always unlocks unticked: a
+	// password in an address is no visitor's choice to keep it.
 	if pw := r.URL.Query().Get("pw"); pw != "" {
-		unlocked, done := h.unlockShare(w, r, v, pw)
+		unlocked, done := h.unlockShare(w, r, v, pw, false)
 		if done {
 			return shareView{}, false
 		}
@@ -334,7 +340,7 @@ func (h *handler) enforceAccess(w http.ResponseWriter, r *http.Request, v shareV
 			// place.
 			if r.Method == http.MethodGet && r.Header.Get("Sec-Fetch-Mode") == "navigate" &&
 				r.Header.Get("Sec-Fetch-Dest") == "document" {
-				h.unlockedRedirect(w, r, v, withoutPassword(r.URL))
+				h.unlockedRedirect(w, r, v, withoutPassword(r.URL), false)
 				return shareView{}, false
 			}
 			return v, true
