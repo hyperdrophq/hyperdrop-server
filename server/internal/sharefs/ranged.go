@@ -135,7 +135,7 @@ func (f *FS) openRangedPart(l *pathLock, id string, p partAt, total int64, sessi
 	defer l.meta.Unlock()
 	release := f.rlockShare(id)
 	defer release()
-	root, err := f.partRoot(id, p)
+	root, err := f.writablePartRoot(id, p)
 	if err != nil {
 		return nil, nil, nil, err
 	}

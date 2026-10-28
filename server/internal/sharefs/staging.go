@@ -50,11 +50,12 @@ func removePart(r *os.Root, part string) {
 // with the lock already released: the copy that follows holds nothing, so a
 // RemoveShare never waits behind a multi-GB body. Anything staged for the
 // path goes first, the fresh body replacing it. A publish's part needs its
-// stage open (ErrNoStage otherwise).
+// stage open (ErrNoStage otherwise) and holding no commit journal
+// (ErrStageCommitting).
 func (f *FS) stagePart(id string, p partAt) (*os.Root, *os.File, error) {
 	release := f.rlockShare(id)
 	defer release()
-	root, err := f.partRoot(id, p)
+	root, err := f.writablePartRoot(id, p)
 	if err != nil {
 		return nil, nil, err
 	}

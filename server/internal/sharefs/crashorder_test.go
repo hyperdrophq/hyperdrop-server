@@ -1,9 +1,11 @@
 package sharefs
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -102,5 +104,51 @@ func TestNothingButStoredFilesLivesUnderFiles(t *testing.T) {
 	})
 	if len(names) != 2 || strings.Contains(strings.Join(names, ","), ".") {
 		t.Fatalf("files/ holds %v", names)
+	}
+}
+
+// publishVolume is a share holding a.txt and b.txt, with a publish staging
+// a new a.txt and d/c.txt: the commit under test replaces a.txt, adds
+// d/c.txt and deletes b.txt.
+func publishVolume(t *testing.T, f *FS) (pid string, j Journal) {
+	t.Helper()
+	store(t, f, "a.txt", "old a")
+	store(t, f, "b.txt", "old b")
+	pid = openStage(t, f)
+	stageWhole(t, f, pid, "a.txt", []byte("new a, longer"))
+	stageWhole(t, f, pid, "d/c.txt", []byte("new c"))
+	return pid, Journal{Files: []string{"a.txt", "d/c.txt"}, Delete: []string{"b.txt"}}
+}
+
+// While a commit's journal remains, its rows may already name the staged
+// bytes, so nothing changes what is staged: no chunk, no whole upload, no
+// finish and no discard, each refused with ErrStageCommitting.
+func TestAJournaledPublishTakesNoStagedWrite(t *testing.T) {
+	f := openTest(t)
+	pid, j := publishVolume(t, f)
+	writeStaged(t, f, pid, "half.bin", payload(20), Range{0, 10}, "s")
+	if err := f.WriteJournal(testID, pid, j); err != nil {
+		t.Fatal(err)
+	}
+	before, err := f.StagedFiles(testID, pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteRangeStaged(testID, pid, "a.txt", strings.NewReader("xx"), Range{0, 2}, 2, "other"); !errors.Is(err, ErrStageCommitting) {
+		t.Fatalf("a chunk = %v", err)
+	}
+	if _, err := f.WriteStaged(testID, pid, "a.txt", strings.NewReader("xx")); !errors.Is(err, ErrStageCommitting) {
+		t.Fatalf("a whole upload = %v", err)
+	}
+	if _, err := f.WriteRangeStaged(testID, pid, "half.bin", bytes.NewReader(payload(20)[10:]), Range{10, 20}, 20, "s"); !errors.Is(err, ErrStageCommitting) {
+		t.Fatalf("a chunk of an unfinished part = %v", err)
+	}
+	if _, err := f.FinishStaged(testID, pid, "half.bin", "s", 20); !errors.Is(err, ErrStageCommitting) {
+		t.Fatalf("a finish = %v", err)
+	}
+	f.DiscardStaged(testID, pid, "a.txt")
+	after, err := f.StagedFiles(testID, pid)
+	if err != nil || !reflect.DeepEqual(before, after) {
+		t.Fatalf("staged files changed under a journal: %+v, want %+v (%v)", after, before, err)
 	}
 }

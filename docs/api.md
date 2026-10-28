@@ -853,7 +853,7 @@ Refusals:
 | `409` | `publish-conflict` | A `base` hash no longer matches the stored file, or a path in `delete` is not a stored file of the share (gone, still uploading, or a linked entry); the answer lists the paths under `conflicts`. |
 | `400` | `path-taken` | A path to publish collides with a linked entry, a folder record, another stored file's folder, or another path of the same commit on a volume that folds case. |
 | `507` | `quota` | The commit's net bytes (new, less the bytes of the files it replaces and deletes) would pass the owner's quota. |
-| `409` | `conflict` | The commit's rows are written but moving its files into place failed; the server finishes it when it restarts. Neither a commit nor an abort of that publish runs meanwhile. |
+| `409` | `conflict` | The commit's rows are written but moving its files into place failed; the server finishes it when it restarts. No staged upload into that publish, commit or abort of it runs meanwhile. |
 | `413` | | More than 20,000 paths in `files` or in `delete`. |
 | `400` | | No path at all, a path that is not a clean relative path, or a path named twice. |
 

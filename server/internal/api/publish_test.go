@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"hyperdrop/server/internal/domain"
+	"hyperdrop/server/internal/sharefs"
 	"hyperdrop/server/internal/shareid"
 )
 
@@ -662,5 +663,39 @@ func TestACommitAndAnAbortOfOnePublishNeverInterleave(t *testing.T) {
 		if len(paths) != 0 && len(paths) != len(names) {
 			t.Fatalf("round %d: half a publish is listed: %v", round, paths)
 		}
+	}
+}
+
+// A publish whose commit journal remains has rows that may already name
+// its staged bytes: staging into it, whole, by chunk or in a batch, is
+// refused 409 conflict as its commit and abort are, and what is staged
+// stays as the journal found it.
+func TestStagingIntoACommittingPublishIsRefused(t *testing.T) {
+	h, b := publishAPI(t)
+	id := createShare(t, h, "s")
+	pid := openPublish(t, h, testToken, id)
+	want := stageFile(t, h, id, pid, "a.txt", "staged")
+	if err := b.FS.WriteJournal(id, pid, sharefs.Journal{Files: []string{"a.txt"}}); err != nil {
+		t.Fatal(err)
+	}
+	batch := tarOf(t, map[string]string{"a.txt": "other"}, []string{"a.txt"})
+	for name, rec := range map[string]*httptest.ResponseRecorder{
+		"whole":   doReq(t, h, "PUT", "/api/shares/"+id+"/files/a.txt?publish="+pid, testToken, "other"),
+		"chunk":   stageChunk(t, h, id, pid, "a.txt", []byte("other"), 0, 2, "s2"),
+		"another": doReq(t, h, "PUT", "/api/shares/"+id+"/files/b.txt?publish="+pid, testToken, "b"),
+		"batch":   doReq(t, h, "POST", "/api/shares/"+id+"/batch?publish="+pid, testToken, string(batch)),
+		"commit":  commitPublish(t, h, id, pid, `{"files":["a.txt"]}`),
+		"abort":   doReq(t, h, "DELETE", "/api/shares/"+id+"/publishes/"+pid, testToken, ""),
+	} {
+		if rec.Code != http.StatusConflict || errCode(t, rec.Body.String()) != "conflict" {
+			t.Fatalf("%s into a committing publish: %d %s", name, rec.Code, rec.Body)
+		}
+	}
+	got, ok := b.FS.StagedFile(id, pid, "a.txt")
+	if !ok || got.SHA256 != want.SHA256 {
+		t.Fatalf("the staged a.txt changed under a journal: %+v %v", got, ok)
+	}
+	if _, ok := b.FS.StagedFile(id, pid, "b.txt"); ok {
+		t.Fatal("b.txt was staged under a journal")
 	}
 }

@@ -89,16 +89,33 @@ func (h *handler) publishOf(v shareView, u metadb.User, pid string) error {
 }
 
 // stagingRefusal is what a staged upload of rel into publish pid is refused
-// before its first byte: the publish itself, a text share, and a name a
-// linked source of the share already lists.
+// before its first byte: the publish itself, one whose commit journal
+// remains, a text share, and a name a linked source of the share already
+// lists.
 func (h *handler) stagingRefusal(v shareView, u metadb.User, pid, rel string) error {
+	if err := h.stageableRefusal(v, u, pid); err != nil {
+		return err
+	}
+	return h.sourceNameRefusal(v, rel)
+}
+
+// stageableRefusal is what any staged upload into publish pid is refused:
+// the publish itself, one whose commit journal remains (its rows may
+// already name what is staged, so 409 conflict until the boot pass
+// finishes it, as its commit and abort answer), and a text share. The
+// file layer re-checks the journal under each part's lock
+// (sharefs.ErrStageCommitting).
+func (h *handler) stageableRefusal(v shareView, u metadb.User, pid string) error {
 	if err := h.publishOf(v, u, pid); err != nil {
 		return err
+	}
+	if _, held, err := h.fs.ReadJournal(v.ID, pid); held || err != nil {
+		return errPublishCommitted
 	}
 	if v.Text {
 		return errPublishText
 	}
-	return h.sourceNameRefusal(v, rel)
+	return nil
 }
 
 // stagedRefusal is err from a staged write as the route answers it: the

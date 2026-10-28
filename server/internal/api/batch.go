@@ -48,12 +48,8 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 	}
 	pid, staged := publishParam(r)
 	if staged {
-		if err := h.publishOf(v, u, pid); err != nil {
+		if err := h.stageableRefusal(v, u, pid); err != nil {
 			writeRefusal(w, err)
-			return
-		}
-		if v.Text {
-			writeRefusal(w, errPublishText)
 			return
 		}
 	}

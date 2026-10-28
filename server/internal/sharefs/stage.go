@@ -45,6 +45,11 @@ type Rename struct{ From, To string }
 // is not open on the share: never opened, removed, or not a publish id.
 var ErrNoStage = errors.New("no such publish")
 
+// ErrStageCommitting answers a staged write, finish or discard in a
+// publish whose commit journal remains: its rows may already name what is
+// staged, so nothing staged changes until the boot pass finishes it.
+var ErrStageCommitting = errors.New("the publish is committing")
+
 // stageRel is a publish's directory inside the share root.
 func stageRel(pid string) string { return filepath.Join(stageDirName, pid) }
 
@@ -89,6 +94,30 @@ func (f *FS) partRoot(id string, p partAt) (*os.Root, error) {
 		return nil, ErrNoStage
 	}
 	return root, nil
+}
+
+// writablePartRoot is partRoot for a write that changes a part: a
+// publish's part also needs its stage free of a commit journal
+// (ErrStageCommitting). It runs under the part's path lock, which a
+// commit holds exclusively while it writes the journal, so no write a
+// commit names lands after the journal.
+func (f *FS) writablePartRoot(id string, p partAt) (*os.Root, error) {
+	root, err := f.partRoot(id, p)
+	if err != nil || p.stage == "" {
+		return root, err
+	}
+	if journalHeld(root, p.stage) {
+		root.Close()
+		return nil, ErrStageCommitting
+	}
+	return root, nil
+}
+
+// journalHeld reports whether publish pid's commit journal is present,
+// readable or not.
+func journalHeld(root *os.Root, pid string) bool {
+	_, err := root.Lstat(filepath.Join(stageRel(pid), journalName))
+	return !errors.Is(err, fs.ErrNotExist)
 }
 
 // OpenStage opens publish pid on the share: stage/<pid>/ and its owner
@@ -353,7 +382,7 @@ func (f *FS) FinishStaged(id, pid, rel string, session string, total int64) (Sta
 	release := f.rlockShare(id)
 	defer release()
 	p := stagedPart(pid, rel)
-	root, err := f.partRoot(id, p)
+	root, err := f.writablePartRoot(id, p)
 	if err != nil {
 		return Staged{}, err
 	}
@@ -460,14 +489,15 @@ func (f *FS) StagedFile(id, pid, rel string) (Staged, bool) {
 }
 
 // DiscardStaged removes rel's staged upload from publish pid, part and
-// sidecars, under the path's lock. The publish stays open.
+// sidecars, under the path's lock. The publish stays open. A publish
+// holding a commit journal keeps what is staged.
 func (f *FS) DiscardStaged(id, pid, rel string) {
 	if !shareid.ValidRelPath(rel) || !shareid.ValidPublishID(pid) {
 		return
 	}
 	unlock := f.lockPath(id, rel)
 	defer unlock()
-	root, err := f.root(id)
+	root, err := f.writablePartRoot(id, stagedPart(pid, rel))
 	if err != nil {
 		return
 	}
