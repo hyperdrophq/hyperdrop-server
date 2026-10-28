@@ -1505,12 +1505,12 @@ page, every payload response, the tiles and the poster carry `X-Robots-Tag: noin
 | `GET /site/{id}` | `301` to `/site/{id}/`. |
 | `GET /thumb/{id}/{slug}` | One gallery tile (`image/jpeg`). Gated like `/view`: a protected share asks for its password, and the tile is then `Cache-Control: private`. No tile → `404`. |
 | `GET /share/{id}/status` | Upload progress for the waiting page: see [§ Early links](#early-links). |
-| `POST /unlock/{id}` | The password form's target. Form fields `password` and `next` (where to go afterwards: an address of this share's own public routes, with no scheme, host, backslash, dot segment or control character, else `/share/{id}`, or `/receive/{id}` for an inbox). A correct password sets the access cookie and `303`s to `next` (through `GET /access/{id}` when the server has a domain, below); a wrong one renders the form again with `401`. A share with no password → `404`; a body over 64 KiB or not a form → `400`. |
-| `GET /access/{id}?token=<t>&next=<address>` | The access hop, on `files.<domain>`, for browsers only. A correct password on the page origin (`POST /unlock/{id}`, or `?pw=` on a top-level navigation there) sets that origin's access cookie and `303`s here with a one-minute `token`; this route sets the files origin's own access cookie and `303`s onward to `next`, relative for a files-origin address and `https://<domain>…` for a page. A token for another share, expired, tampered, issued under an older password, or an access cookie or site grant value sets nothing, and the `303` then reaches the password form. `next` passes the same filter as `/unlock`'s, else `/share/{id}`. `Cache-Control: no-store`, `Referrer-Policy: no-referrer`. A Receive Inbox → `404`; a linked share with a revoked source → the unavailable page. Without a domain there is no hop. |
+| `POST /unlock/{id}` | The password form's target. Form fields `password`, `keep` (`1` when **This is my computer** is ticked, read from the body only) and `next` (where to go afterwards: an address of this share's own public routes, with no scheme, host, backslash, dot segment or control character, else `/share/{id}`, or `/receive/{id}` for an inbox). A correct password sets the access cookie and `303`s to `next` (through `GET /access/{id}` when the server has a domain, below); a wrong one renders the form again with `401`. A share with no password → `404`; a body over 64 KiB or not a form → `400`. |
+| `GET /access/{id}?token=<t>&next=<address>` | The access hop, on `files.<domain>`, for browsers only. A correct password on the page origin (`POST /unlock/{id}`, or `?pw=` on a top-level navigation there) sets that origin's access cookie and `303`s here with a one-minute `token` signed for the cookie's kind; this route sets the files origin's own access cookie, of that kind, and `303`s onward to `next`, relative for a files-origin address and `https://<domain>…` for a page. A token for another share, expired, tampered, issued under an older password, or an access cookie or site grant value sets nothing, and the `303` then reaches the password form. `next` passes the same filter as `/unlock`'s, else `/share/{id}`. `Cache-Control: no-store`, `Referrer-Policy: no-referrer`. A Receive Inbox → `404`; a linked share with a revoked source → the unavailable page. Without a domain there is no hop. |
 | `GET /access/clear` | On `files.<domain>`: the files-origin half of a web sign-out, at the `accessClear` address `DELETE /api/web/session` answered. It clears only for that sign-out's pair: `t`, `<expiry>.<hex HMAC-SHA256>` over `access-clear|<nonce>|<expiry>|0`, valid one minute, and the `hd_clear` cookie holding that nonce (16 random bytes per sign-out). With the pair it clears every access cookie (`hd_<share id>`) the request carries there, with the attributes the hop set, and `hd_clear`; without it (no token, an expired, tampered or other-scope token, no cookie, another sign-out's token or cookie) it clears nothing. Either way a 1×1 `image/gif`, `Cache-Control: no-store`; it reads no share. A cross-site page cannot trigger the clear: anyone can get a token by signing out, but not put the nonce cookie in the visitor's browser. A host under the same registrable domain that can set cookies there can force it: another `*.hyperdrop.link` server (that zone is not a public suffix) can mint a pair through this server's sign-out, set `hd_clear` with `Domain=hyperdrop.link` and load the clear. The cost is only that the visitor unlocks the share again; the clear opens nothing. |
 | `GET /f/{fileKey}`, `GET /f/{fileKey}/download` | A file link (contract 1.4), on `files.<domain>`: one file of one share, by the key [`POST /api/shares/{id}/file-links`](#direct-links-to-one-file) mints. View is served as `/view` serves (inline when a browser renders the type, the sandbox for documents), Download as `/download` does (an attachment, byte for byte, ranges), each named by the file's base name alone. No answer names the share, its other files or the file's folders, and every one carries `Referrer-Policy: no-referrer`. The share's expiry, owner, password and the owner's no-embed setting apply (an explicitly cross-site embed → `403` with no body); what the share opens as does not. No bearer bypass and no download ticket. Every refusal before the password (a bad key, a stopped key, an expired share, a suspended owner, a Receive Inbox) is the same not-found page, and so is a file the share no longer holds. |
 | `GET /f/{fileKey}/status` | A file link's waiting-page poll: `{"complete":bool,"file":{"size","bytes","complete"[,"preparing"]}}`, `Cache-Control: no-store`, or `{"unavailable":true}` for a linked share whose source cannot be read. It takes the file link's cookie only, never `?pw=`: without it, `401`. Every refusal → a JSON `404`. |
-| `POST /f/{fileKey}/unlock` | A file link's password form's target, on `files.<domain>`. Form fields `password` and `next` (exactly `/f/{fileKey}` or `/f/{fileKey}/download`, else `/f/{fileKey}`). A correct password sets the link's own cookie `hdf_<fileKey>` (host-only, `Path=/f/<fileKey>`, `HttpOnly`, `SameSite=Lax`, 12 hours, `<expiry>.<hex HMAC-SHA256>` over `file-link|<fileKey>|<expiry>|<password generation>`) and `303`s to `next`; a wrong one renders the form again with `401`; the share-password lockout counts it. The share's `hd_<id>` never opens a file link and is never set by one, and `hdf_<fileKey>` opens nothing else. A share with no password `303`s to `next` while it holds the file. |
+| `POST /f/{fileKey}/unlock` | A file link's password form's target, on `files.<domain>`. Form fields `password`, `keep` (`1` for **This is my computer**, body only) and `next` (exactly `/f/{fileKey}` or `/f/{fileKey}/download`, else `/f/{fileKey}`). A correct password sets the link's own cookie `hdf_<fileKey>` (host-only, `Path=/f/<fileKey>`, `HttpOnly`, `SameSite=Lax`, 24 hours, or 400 days with `keep=1`, `<expiry>.<hex HMAC-SHA256>` over `file-link|<fileKey>|<expiry>|<password generation>`, or `file-link-keep|…` when kept; it renews as the access cookie does, below) and `303`s to `next`; a wrong one renders the form again with `401`; the share-password lockout counts it. The share's `hd_<id>` never opens a file link and is never set by one, and `hdf_<fileKey>` opens nothing else. A share with no password `303`s to `next` while it holds the file. |
 | `GET /receive/{id}`, `PUT /receive/{id}/files/{name}` | A Receive Inbox's upload page and its anonymous upload: [§ Receive Inboxes](#receive-inboxes). |
 | `GET /card.png`, `GET /card-video.png` | The static preview images (1200×630): the brand card and a play tile. |
 | `GET /card/{id}/poster.jpg` | The share's poster frame for link previews. Never for a password-protected share, a share whose poster's entry was deleted or hidden, or one with a revoked source (`404`). |
@@ -1529,11 +1529,13 @@ Every public read of a share passes the same gate:
 - **No password**: served.
 - **Password**: the request needs one of
   - a valid **access cookie** `hd_<id>` (below);
-  - `?pw=<password>`, for clients without cookies: a match also sets the cookie, and a browser's
+  - `?pw=<password>`, for clients without cookies: a match also sets the cookie (always the
+    24-hour kind), and a browser's
     top-level navigation is answered `303` to the same address without `pw`, so the password leaves
     the address bar and history;
   - otherwise the server answers the share's own address with a self-contained **password form**
-    (`200`; nothing of the file, listing or zip is sent) that posts to `POST /unlock/{id}`.
+    (`200`; nothing of the file, listing or zip is sent) that posts to `POST /unlock/{id}`, with
+    a **This is my computer** checkbox, unticked by default.
 - Every response a protected share admits carries `Cache-Control: private` (or something
   stricter), so no shared cache answers the next visitor.
 
@@ -1549,13 +1551,25 @@ access cookies keep working during a block.
 
 **The access cookie** is `hd_<id>`, valued `<expiry Unix seconds>.<hex HMAC-SHA256>` over
 `<id>|<expiry>|<password generation>`, keyed by the volume secret. `HttpOnly`, `SameSite=Lax`,
-`Secure` under TLS or whenever a domain is set, `Path=/`, about 12 hours, and no `Domain`: it is
+`Secure` under TLS or whenever a domain is set, `Path=/`, and no `Domain`: it is
 host-only on the origin that set it, so no other host under the domain (a `www`, a blog, a CNAME to
 another service on an apex domain) ever receives it. The page origin sets its copy on a correct
 password and hands the files origin its own through `GET /access/{id}`; `?pw=` answered on the files
 origin sets that origin's copy alone. It opens only the share it was issued for. The hop's token is
-`<expiry>.<hex HMAC-SHA256>` over `access-hop|<id>|<expiry>|<password generation>`, valid one minute. The password generation moves on
-every password change or removal, so cookies issued under an old password stop working at once.
+`<expiry>.<hex HMAC-SHA256>` over `access-hop|<id>|<expiry>|<password generation>` (`access-hop-keep|…`
+for a kept unlock), valid one minute. The password generation moves on every password change or
+removal, so cookies of both kinds issued under an old password stop working at once.
+
+**How long it lives.** An unticked form unlock, and every `?pw=` unlock, sets a cookie that lives
+24 hours; ticking **This is my computer** sets one that lives 400 days, the longest a browser keeps
+a cookie. The kind is signed rather than stored: a kept cookie's HMAC is over
+`access-keep|<id>|<expiry>|<password generation>`, so a cookie verifies only as the kind it was
+issued as and an unticked one cannot be made kept. Every request the cookie admits re-issues it on
+the origin that answered, with a fresh expiry of its own kind and the same attributes, once more
+than an hour of its lifetime has passed; the status poll and the inbox upload only read it. An
+unscoped cookie with a 12-hour expiry, which a 1.3 server issues, verifies as an unticked one until
+its own expiry. The share's
+expiry, a password change or removal (scheduled or not) and deleting the share end both kinds.
 
 **Which requests the cookie is honoured for.** Every upload is served from the one file origin,
 so script in an uploaded page is same-origin with every other share's bytes, and the visitor's

@@ -42,7 +42,10 @@ certificate. A second origin is the only fix; no response header is.
   belong to someone else. A correct password on the page origin sets that origin's copy and passes
   the browser through `GET /access/{id}` on the files origin with a one-minute token signed for that
   share and password generation, which sets the files origin's own copy and forwards only to the
-  share's own routes. On the files origin the cookie is honoured
+  share's own routes. A copy lives 24 hours, or 400 days when the visitor ticks "This is my
+  computer" on the password form; each kind is signed under its own scope, so an unticked cookie
+  cannot be made a kept one, every visit it admits renews it, and a password change ends both. On
+  the files origin the cookie is honoured
   only for the request shapes a person produces (a navigation, an image or media load, "save link
   as"; never a frame, script, style or `fetch()`), so an uploaded page cannot use the visitor's
   cookies to read another protected share's bytes
