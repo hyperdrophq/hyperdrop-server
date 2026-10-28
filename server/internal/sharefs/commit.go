@@ -380,6 +380,20 @@ func (f *FS) Rename(id, from, to string) error {
 	}
 	release := f.rlockShare(id)
 	defer release()
+	return f.rename(id, from, to)
+}
+
+// RenameLocked is Rename for WithSwap's fn, which already holds the share
+// lock shared: it takes no lock.
+func (f *FS) RenameLocked(id, from, to string) error {
+	if !shareid.ValidRelPath(from) || !shareid.ValidRelPath(to) {
+		return ErrBadPath
+	}
+	return f.rename(id, from, to)
+}
+
+// rename is Rename's work, under the share lock the caller holds.
+func (f *FS) rename(id, from, to string) error {
 	root, err := f.root(id)
 	if err != nil {
 		return err

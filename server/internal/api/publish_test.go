@@ -785,3 +785,67 @@ func TestARenameThatFailsIsFinishedAtTheNextBootPathByPath(t *testing.T) {
 	fs.SweepStages()
 	everyRowHoldsItsBytes()
 }
+
+// While a commit's journal remains, a move overlapping a path it names (the
+// path, a folder above it, or one beneath it, as from or as to) is refused
+// 409 conflict: moving the rows would leave the boot pass a row it cannot
+// find and a part it then drops. A move clear of the journal goes through,
+// and once the boot pass has finished the publish the refused moves do.
+func TestAMoveOverlappingAJournalWaitsForTheBootPass(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes into any directory")
+	}
+	h, b := publishAPI(t)
+	id := createShare(t, h, "site")
+	for rel, body := range map[string]string{"d/old.txt": "d", "other.txt": "o", "keep.txt": "k"} {
+		uploadGetSlug(t, h, id, rel, body)
+	}
+	pid := openPublish(t, h, testToken, id)
+	stageFile(t, h, id, pid, "d/c.txt", "staged c")
+	dir, err := b.FS.ShareDir(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	locked := filepath.Join(dir, "files", "d")
+	if err := os.Chmod(locked, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0o700) })
+	if rec := commitPublish(t, h, id, pid, `{"files":["d/c.txt"]}`); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("a commit whose rename fails: %d %s", rec.Code, rec.Body)
+	}
+	for _, mv := range [][2]string{{"d", "e"}, {"d/c.txt", "c.txt"}, {"other.txt", "d/c.txt"}, {"other.txt", "d"}, {"keep.txt", "d/c.txt/deeper"}} {
+		code, body := moveReq(t, h, id, testToken, mv[0], mv[1])
+		if code != http.StatusConflict || errCode(t, body) != "conflict" {
+			t.Fatalf("move %s to %s with the journal present: %d %s", mv[0], mv[1], code, body)
+		}
+	}
+	if code, body := moveReq(t, h, id, testToken, "other.txt", "z/other.txt"); code != http.StatusOK {
+		t.Fatalf("a move clear of the journal: %d %s", code, body)
+	}
+
+	os.Chmod(locked, 0o700)
+	fs, err := sharefs.Open(b.FS.DataDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fs.Orphans(func(string) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if finished, _, err := housekeep.FinishPublishes(b.DB, fs); err != nil || finished != 1 {
+		t.Fatalf("FinishPublishes = %d finished, %v", finished, err)
+	}
+	if code, body := moveReq(t, h, id, testToken, "d", "e"); code != http.StatusOK {
+		t.Fatalf("the folder move after the boot pass: %d %s", code, body)
+	}
+	listed := readListed(t, h, id)
+	for _, f := range listed.Files {
+		got, ok := publishedBytes(t, b, id, f.Path)
+		if !ok || sha(got) != f.SHA256 {
+			t.Fatalf("row %s (sha256 %s) names %q (present %v)", f.Path, f.SHA256, got, ok)
+		}
+	}
+	if got, _ := publishedBytes(t, b, id, "e/c.txt"); got != "staged c" {
+		t.Fatalf("e/c.txt = %q", got)
+	}
+}

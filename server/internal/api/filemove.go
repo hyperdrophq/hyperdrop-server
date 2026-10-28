@@ -7,6 +7,7 @@ import (
 	"path"
 
 	"hyperdrop/server/internal/linked"
+	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/sharefs"
 	"hyperdrop/server/internal/shareid"
 )
@@ -50,29 +51,47 @@ func (h *handler) moveFile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	out, err := h.db.MoveEntries(v.ID, from, to)
+	// The move runs under the share's swap lock, held exclusively as a
+	// publish's commit holds it from its journal through its renames, so
+	// no journal is written between the check and the move. A commit's
+	// journal that remains (its renames failed, finished at the next boot)
+	// names paths whose rows the boot pass looks up where the commit wrote
+	// them: a move at, above or beneath one of them is refused, 409
+	// conflict, as staging into that publish is.
+	var out metadb.Share
+	err := h.fs.WithSwap(v.ID, nil, func() error {
+		if h.fs.JournalOverlaps(v.ID, from, to) {
+			return errPublishCommitted
+		}
+		moved, err := h.db.MoveEntries(v.ID, from, to)
+		if err != nil {
+			return err
+		}
+		// Rows first, bytes after: for that instant the rows name the new
+		// path while the bytes are still at the old one, and serving one
+		// path from the other's bytes would be worse than an error the
+		// caller can retry. When the bytes refuse to move the rows follow
+		// them back, so a failed move leaves the share exactly as it stood
+		// rather than listing a name nothing can serve.
+		//
+		// Nothing on disk at `from` is not a failure: a folder RECORD has
+		// no directory of its own, so a move of empty folders moves rows
+		// alone.
+		if err := h.fs.RenameLocked(v.ID, from, to); err != nil && !errors.Is(err, sharefs.ErrNotFound) {
+			log.Printf("move %s %s to %s: %v", v.ID, from, to, err)
+			if _, back := h.db.MoveEntries(v.ID, to, from); back != nil {
+				log.Printf("move %s: returning the rows from %s to %s: %v", v.ID, to, from, back)
+			}
+			// The request was valid and the rows took it; the bytes
+			// refusing is the server's failure, whatever sharefs called it,
+			// answered by reference like every other 500.
+			return internalError(err)
+		}
+		out = moved
+		return nil
+	})
 	if err != nil {
 		writeRefusal(w, err)
-		return
-	}
-	// Rows first, bytes after: for that instant the rows name the new path
-	// while the bytes are still at the old one, and serving one path from
-	// the other's bytes would be worse than an error the caller can retry.
-	// When the bytes refuse to move the rows follow them back, so a failed
-	// move leaves the share exactly as it stood rather than listing a name
-	// nothing can serve.
-	//
-	// Nothing on disk at `from` is not a failure: a folder RECORD has no
-	// directory of its own, so a move of empty folders moves rows alone.
-	if err := h.fs.Rename(v.ID, from, to); err != nil && !errors.Is(err, sharefs.ErrNotFound) {
-		log.Printf("move %s %s to %s: %v", v.ID, from, to, err)
-		if _, back := h.db.MoveEntries(v.ID, to, from); back != nil {
-			log.Printf("move %s: returning the rows from %s to %s: %v", v.ID, to, from, back)
-		}
-		// The request was valid and the rows took it; the bytes refusing
-		// is the server's failure, whatever sharefs called it, answered by
-		// reference like every other 500.
-		writeRefusal(w, internalError(err))
 		return
 	}
 	writeJSON(w, http.StatusOK, h.resolvedRow(h.viewFrom(out)))

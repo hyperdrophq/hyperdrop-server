@@ -791,3 +791,53 @@ func (f *FS) StagedGone(id, pid, rel string) bool {
 	_, err = root.Lstat(stagedPartRel(pid, rel))
 	return errors.Is(err, fs.ErrNotExist)
 }
+
+// JournalOverlaps reports whether a commit journal remaining in an open
+// publish of the share names a path that one of paths is, sits beneath or
+// sits above (compared as the volume compares names): the paths it makes
+// live, as sent and as its rows spell them, and the paths it deletes. A
+// journal that cannot be read overlaps everything. It takes no lock: a
+// caller that must not race a commit's journal runs it inside WithSwap.
+func (f *FS) JournalOverlaps(id string, paths ...string) bool {
+	f.stagesMu.Lock()
+	pids := make([]string, 0, len(f.stages[id]))
+	for pid := range f.stages[id] {
+		pids = append(pids, pid)
+	}
+	f.stagesMu.Unlock()
+	keys := make([]string, len(paths))
+	for i, p := range paths {
+		keys[i] = f.pathKey(p)
+	}
+	overlaps := func(named string) bool {
+		k := f.pathKey(named)
+		for _, p := range keys {
+			if k == p || strings.HasPrefix(k, p+"/") || strings.HasPrefix(p, k+"/") {
+				return true
+			}
+		}
+		return false
+	}
+	for _, pid := range pids {
+		j, held, err := f.ReadJournal(id, pid)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return true
+		}
+		if !held {
+			continue
+		}
+		named := append(append([]string{}, j.Files...), j.Delete...)
+		if j.Rows != nil {
+			for _, rn := range j.Rows.Renames {
+				named = append(named, rn.To)
+			}
+			named = append(named, j.Rows.Deleted...)
+		}
+		for _, n := range named {
+			if overlaps(n) {
+				return true
+			}
+		}
+	}
+	return false
+}
