@@ -47,14 +47,38 @@ func setupPublish(t *testing.T) *publishFixture {
 }
 
 // commitRows is the commit's transaction for journal j.
-func (x *publishFixture) commitRows(t *testing.T, j sharefs.Journal) {
+func (x *publishFixture) commitRows(t *testing.T, j sharefs.Journal) metadb.PublishResult {
 	t.Helper()
 	var commits []metadb.PublishCommit
 	for _, p := range j.Files {
 		s := x.staged[p]
 		commits = append(commits, metadb.PublishCommit{Path: p, Size: s.Size, SHA256: s.SHA256, Mime: s.Mime})
 	}
-	if _, err := x.db.PublishFiles(x.id, commits, j.Delete, nil); err != nil {
+	res, err := x.db.PublishFiles(x.id, commits, j.Delete, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+// commitMarked is the commit up to its renames: the journal, the rows, and
+// the journal marked with what the rows hold, as the commit handler writes
+// them.
+func (x *publishFixture) commitMarked(t *testing.T) {
+	t.Helper()
+	if err := x.fs.WriteJournal(x.id, x.pid, x.journal); err != nil {
+		t.Fatal(err)
+	}
+	res := x.commitRows(t, x.journal)
+	marked := x.journal
+	marked.Rows = &sharefs.JournalRows{}
+	for i, p := range x.journal.Files {
+		marked.Rows.Renames = append(marked.Rows.Renames, sharefs.Rename{From: p, To: res.Files[i].Path})
+	}
+	for _, f := range res.Deleted {
+		marked.Rows.Deleted = append(marked.Rows.Deleted, f.Path)
+	}
+	if err := x.fs.WriteJournal(x.id, x.pid, marked); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -277,4 +301,77 @@ func backdateStage(t *testing.T, x *fixture, id, pid string, to time.Time) {
 	if err := os.Chtimes(dir, to, to); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A journal marked after its rows rolls forward whole when nothing
+// superseded it, whatever the renames had done: none, or some.
+func TestAMarkedJournalRollsForwardCompletely(t *testing.T) {
+	for _, midway := range []bool{false, true} {
+		x := setupPublish(t)
+		x.commitMarked(t)
+		if midway {
+			if err := x.fs.SwapIn(x.id, x.pid, []sharefs.Rename{{From: "d/c.txt", To: "d/c.txt"}}, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if finished, reopened := x.restart(t); finished != 1 || reopened != 0 {
+			t.Fatalf("midway %v: finished %d, reopened %d; want 1 and 0", midway, finished, reopened)
+		}
+		x.everyRowHoldsItsBytes(t)
+		for rel, want := range map[string]string{"a.txt": "new a, longer", "d/c.txt": "new c"} {
+			if got, _ := x.stored(rel); got != want {
+				t.Fatalf("midway %v: %s = %q, want %q", midway, rel, got, want)
+			}
+		}
+		if _, ok := x.stored("b.txt"); ok {
+			t.Fatalf("midway %v: the deleted file is still there", midway)
+		}
+		if x.fs.StageExists(x.id, x.pid) || x.fs.OpenPublishes("alice") != 0 {
+			t.Fatalf("midway %v: the publish survived its commit", midway)
+		}
+	}
+}
+
+// The rows were written and the renames failed; before the restart an
+// ordinary upload replaced a.txt. The marked journal still rolls forward:
+// d/c.txt's part goes into place, a.txt's part, superseded, is dropped,
+// and the sweep that follows loses nothing.
+func TestAMarkedJournalDropsASupersededPart(t *testing.T) {
+	x := setupPublish(t)
+	x.commitMarked(t)
+	x.upload(t, x.id, "a.txt", "newest a")
+	if finished, reopened := x.restart(t); finished != 1 || reopened != 0 {
+		t.Fatalf("finished %d, reopened %d; want 1 and 0", finished, reopened)
+	}
+	x.everyRowHoldsItsBytes(t)
+	for rel, want := range map[string]string{"a.txt": "newest a", "d/c.txt": "new c"} {
+		if got, _ := x.stored(rel); got != want {
+			t.Fatalf("%s = %q, want %q", rel, got, want)
+		}
+	}
+	if x.fs.StageExists(x.id, x.pid) {
+		t.Fatal("the publish survived its commit")
+	}
+	x.fs.AbandonedWindow = time.Nanosecond
+	x.pass(x.now.Add(24 * time.Hour))
+	x.everyRowHoldsItsBytes(t)
+	if got, _ := x.stored("d/c.txt"); got != "new c" {
+		t.Fatalf("d/c.txt after the sweep = %q", got)
+	}
+}
+
+// A path the commit deleted and an upload created again before the
+// restart keeps the new upload's bytes: a marked journal removes a
+// deleted path only where no row stands now.
+func TestAMarkedJournalKeepsAReuploadedDeletedPath(t *testing.T) {
+	x := setupPublish(t)
+	x.commitMarked(t)
+	x.upload(t, x.id, "b.txt", "b again")
+	if finished, _ := x.restart(t); finished != 1 {
+		t.Fatalf("finished %d, want 1", finished)
+	}
+	if got, ok := x.stored("b.txt"); !ok || got != "b again" {
+		t.Fatalf("b.txt = %q %v, want the new upload", got, ok)
+	}
+	x.everyRowHoldsItsBytes(t)
 }

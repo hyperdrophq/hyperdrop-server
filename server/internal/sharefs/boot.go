@@ -176,9 +176,10 @@ type StageJournal struct {
 }
 
 // JournalDecision is the database's verdict on a commit journal: Forward
-// when the rows already name the publish, with the renames (each staged
+// when the commit is to be finished, with the renames (each staged
 // relpath to the relpath its row names) and the removals (each deleted
-// path as the share spells it) that finish the commit.
+// path as the share spells it) that finish it. A staged part no rename
+// names goes with the stage.
 type JournalDecision struct {
 	Forward bool
 	Renames []Rename
@@ -227,19 +228,25 @@ func (f *FS) openStages() []StageJournal {
 }
 
 // FinishPublish settles publish pid's commit journal j at boot, under the
-// locks a commit takes (WithSwap over every path j names): decide reads
-// the rows there, and a Forward verdict renames every part still staged
-// and removes the deleted paths' bytes (SwapIn, which skips what is
-// already done), then removes the stage; any other verdict removes the
-// journal and leaves the publish open. It answers whether the commit was
-// finished. An error from decide or SwapIn leaves the journal and the
-// stage for the next boot: a SwapIn that fails on a running server is
-// finished only then.
+// locks a commit takes (WithSwap over every path j names, its Rows'
+// included): decide reads the rows there, and a Forward verdict performs
+// its renames and removals (SwapIn, which skips what is already done) and
+// then removes the stage, with any part the verdict left out; any other
+// verdict removes the journal and leaves the publish open. It answers
+// whether the commit was finished. An error from decide or SwapIn leaves
+// the journal and the stage for the next boot: a SwapIn that fails on a
+// running server is finished only then.
 func (f *FS) FinishPublish(id, pid string, j Journal, decide func(Journal) (JournalDecision, error)) (bool, error) {
 	if !shareid.ValidPublishID(pid) {
 		return false, ErrNoStage
 	}
 	paths := append(append([]string{}, j.Files...), j.Delete...)
+	if j.Rows != nil {
+		for _, rn := range j.Rows.Renames {
+			paths = append(paths, rn.From, rn.To)
+		}
+		paths = append(paths, j.Rows.Deleted...)
+	}
 	forward := false
 	err := f.WithSwap(id, paths, func() error {
 		d, err := decide(j)

@@ -380,6 +380,15 @@ func (h *handler) publishCommit(w http.ResponseWriter, r *http.Request) {
 		for i, f := range res.Deleted {
 			removes[i] = f.Path
 		}
+		// The journal is marked before the first rename, so a rename that
+		// fails is finished at the next boot path by path, whatever writes
+		// land on those paths meanwhile. Unmarked, the boot pass judges the
+		// journal by the rows alone, which is right after a crash in this
+		// fn but cannot tell a later write from a commit never written.
+		marked := sharefs.Journal{Files: files, Delete: deletes, Rows: &sharefs.JournalRows{Renames: renames, Deleted: removes}}
+		if err := h.fs.WriteJournal(v.ID, pid, marked); err != nil {
+			log.Printf("publish %s/%s: marking the journal after its rows: %v", v.ID, pid, err)
+		}
 		if err := h.fs.SwapIn(v.ID, pid, renames, removes); err != nil {
 			log.Printf("publish %s/%s: rows committed, moving files failed; the boot pass finishes it: %v", v.ID, pid, err)
 			return err

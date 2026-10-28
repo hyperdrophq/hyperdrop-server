@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"hyperdrop/server/internal/domain"
+	"hyperdrop/server/internal/housekeep"
 	"hyperdrop/server/internal/sharefs"
 	"hyperdrop/server/internal/shareid"
 )
@@ -698,4 +699,89 @@ func TestStagingIntoACommittingPublishIsRefused(t *testing.T) {
 	if _, ok := b.FS.StagedFile(id, pid, "b.txt"); ok {
 		t.Fatal("b.txt was staged under a journal")
 	}
+}
+
+// A rename that fails on a running server leaves rows naming staged bytes.
+// The commit marks its journal once the rows are written, with the paths
+// as the rows spell them, so the next boot finishes it path by path even
+// after a later write superseded one of them: here an ordinary upload
+// replaces x/a.txt before the restart. Afterwards every row's bytes are in
+// files/ with its hash, and the sweep loses nothing.
+func TestARenameThatFailsIsFinishedAtTheNextBootPathByPath(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes into any directory")
+	}
+	h, b := publishAPI(t)
+	id := createShare(t, h, "site")
+	for rel, body := range map[string]string{"x/old.txt": "x", "d/old.txt": "d", "gone.txt": "bye"} {
+		uploadGetSlug(t, h, id, rel, body)
+	}
+	pid := openPublish(t, h, testToken, id)
+	stageFile(t, h, id, pid, "x/a.txt", "staged a")
+	stageFile(t, h, id, pid, "d/c.txt", "staged c")
+	files, err := b.FS.ShareDir(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	locked := []string{filepath.Join(files, "files", "x"), filepath.Join(files, "files", "d")}
+	for _, dir := range locked {
+		if err := os.Chmod(dir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(dir, 0o700) })
+	}
+	if rec := commitPublish(t, h, id, pid, `{"files":["x/a.txt","d/c.txt"],"delete":["gone.txt"]}`); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("a commit whose renames fail: %d %s", rec.Code, rec.Body)
+	}
+	j, held, err := b.FS.ReadJournal(id, pid)
+	if err != nil || !held || j.Rows == nil {
+		t.Fatalf("the journal after the rows: %+v %v %v", j, held, err)
+	}
+	wantRenames := []sharefs.Rename{{From: "x/a.txt", To: "x/a.txt"}, {From: "d/c.txt", To: "d/c.txt"}}
+	if !reflect.DeepEqual(j.Rows.Renames, wantRenames) || !reflect.DeepEqual(j.Rows.Deleted, []string{"gone.txt"}) {
+		t.Fatalf("the journal's rows mark = %+v", j.Rows)
+	}
+
+	os.Chmod(locked[0], 0o700)
+	uploadGetSlug(t, h, id, "x/a.txt", "newest a")
+	os.Chmod(locked[1], 0o700)
+
+	fs, err := sharefs.Open(b.FS.DataDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fs.Orphans(func(string) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if finished, reopened, err := housekeep.FinishPublishes(b.DB, fs); err != nil || finished != 1 || reopened != 0 {
+		t.Fatalf("FinishPublishes = %d finished, %d reopened, %v", finished, reopened, err)
+	}
+	everyRowHoldsItsBytes := func() {
+		t.Helper()
+		listed := readListed(t, h, id)
+		for _, f := range listed.Files {
+			got, ok := publishedBytes(t, b, id, f.Path)
+			if !ok || sha(got) != f.SHA256 {
+				t.Fatalf("row %s (sha256 %s) names %q (present %v)", f.Path, f.SHA256, got, ok)
+			}
+		}
+		if len(listed.Files) != 4 {
+			t.Fatalf("the share lists %d files, want 4", len(listed.Files))
+		}
+	}
+	everyRowHoldsItsBytes()
+	for rel, want := range map[string]string{"x/a.txt": "newest a", "d/c.txt": "staged c"} {
+		if got, _ := publishedBytes(t, b, id, rel); got != want {
+			t.Fatalf("%s = %q, want %q", rel, got, want)
+		}
+	}
+	if _, ok := publishedBytes(t, b, id, "gone.txt"); ok {
+		t.Fatal("the deleted file is still on disk")
+	}
+	if fs.StageExists(id, pid) {
+		t.Fatal("the publish survived the boot pass")
+	}
+	fs.AbandonedWindow = 1
+	fs.SweepStages()
+	everyRowHoldsItsBytes()
 }

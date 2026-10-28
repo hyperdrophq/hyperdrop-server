@@ -39,7 +39,10 @@ type Staged struct {
 // Rename is one staged upload a commit makes live: From is the relpath it
 // was staged under, To the relpath its row names (the database's spelling,
 // which keeps a stored file's on a volume that folds case).
-type Rename struct{ From, To string }
+type Rename struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+}
 
 // ErrNoStage answers a staged write, finish or listing for a publish that
 // is not open on the share: never opened, removed, or not a publish id.
@@ -508,13 +511,25 @@ func (f *FS) DiscardStaged(id, pid, rel string) {
 // Journal is a commit's record in stage/<pid>/commit.json: the relpaths it
 // makes live, as the commit named them (each staged part is found by its
 // relpath's hash, its digest in its .hash sidecar), and the relpaths it
-// deletes. It is written and synced before the commit's transaction and
+// deletes. It is written and synced before the commit's transaction,
+// rewritten with Rows once the transaction has written the rows, and
 // removed with the stage after the renames, so one found at boot is a
-// commit a crash stopped: finished from it when the rows already hold each
-// part's digest, and otherwise dropped, leaving the publish open.
+// commit a crash or a failed rename stopped. A journal with Rows is
+// finished path by path; one without is finished only when the rows
+// already hold each part's digest, and otherwise dropped, leaving the
+// publish open.
 type Journal struct {
-	Files  []string `json:"files"`
-	Delete []string `json:"delete"`
+	Files  []string     `json:"files"`
+	Delete []string     `json:"delete"`
+	Rows   *JournalRows `json:"rows,omitempty"`
+}
+
+// JournalRows marks a journal whose transaction has written its rows: each
+// staged relpath with the relpath its row names, and each deleted row's
+// relpath, as the transaction spelled them.
+type JournalRows struct {
+	Renames []Rename `json:"renames"`
+	Deleted []string `json:"deleted"`
 }
 
 // WriteJournal writes publish pid's commit journal durably, the file and

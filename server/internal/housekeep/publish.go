@@ -12,11 +12,14 @@ import (
 // open publish (sharefs.Journals), a commit a crash or a failed rename
 // stopped. It runs in main's boot sequence after Orphans and before the
 // listener starts, so no request sees a half-moved publish. Each journal
-// is judged under the commit's own locks (sharefs.FinishPublish) by
-// publishVerdict: rolled forward when the rows already name the publish,
-// and otherwise dropped, leaving the publish open to be committed again.
-// A journal it cannot judge stays for the next boot. It answers how many
-// commits it finished and how many publishes it reopened.
+// is judged under the commit's own locks (sharefs.FinishPublish): one
+// marked with its rows always rolls forward, path by path
+// (markedVerdict); an unmarked one, a crash before the transaction or
+// inside it, rolls forward when the rows already name the publish
+// (publishVerdict) and is otherwise dropped, leaving the publish open to
+// be committed again. A journal it cannot judge stays for the next boot.
+// It answers how many commits it finished and how many publishes it
+// reopened.
 func FinishPublishes(db *metadb.DB, fs *sharefs.FS) (finished, reopened int, err error) {
 	journals, err := fs.Journals()
 	var errs []error
@@ -25,6 +28,9 @@ func FinishPublishes(db *metadb.DB, fs *sharefs.FS) (finished, reopened int, err
 	}
 	for _, s := range journals {
 		forward, err := fs.FinishPublish(s.ShareID, s.PID, s.Journal, func(j sharefs.Journal) (sharefs.JournalDecision, error) {
+			if j.Rows != nil {
+				return markedVerdict(db, fs, s.ShareID, s.PID, *j.Rows)
+			}
 			return publishVerdict(db, fs, s.ShareID, s.PID, j)
 		})
 		switch {
@@ -90,5 +96,53 @@ func publishVerdict(db *metadb.DB, fs *sharefs.FS, id, pid string, j sharefs.Jou
 		d.Removes = append(d.Removes, spelled)
 	}
 	d.Forward = true
+	return d, nil
+}
+
+// markedVerdict finishes a commit whose transaction wrote its rows, as
+// the journal's rows mark records them, path by path: writes may have
+// landed on those paths since (a rename failed on a running server, and
+// the paths were open to uploads and other commits until the restart).
+// A staged part is renamed to its row's relpath only where that row still
+// carries the part's size and sha256; elsewhere a later write superseded
+// it, and it goes with the stage. A part already renamed needs nothing. A
+// deleted path's bytes are removed only where no row stands at that path
+// now (looked up under the share's spelling, so a later upload under
+// another case keeps its bytes on a volume that folds case) and a stored
+// file is still there (a later upload may have made the path a folder). A
+// read of the database that fails is an error, so the journal stays.
+func markedVerdict(db *metadb.DB, fs *sharefs.FS, id, pid string, rows sharefs.JournalRows) (sharefs.JournalDecision, error) {
+	d := sharefs.JournalDecision{Forward: true}
+	for _, rn := range rows.Renames {
+		s, staged := fs.StagedFile(id, pid, rn.From)
+		if !staged {
+			continue
+		}
+		row, err := db.File(id, rn.To)
+		if errors.Is(err, metadb.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return sharefs.JournalDecision{}, err
+		}
+		if !row.Pending && row.SHA256 == s.SHA256 && row.Size == s.Size {
+			d.Renames = append(d.Renames, rn)
+		}
+	}
+	for _, p := range rows.Deleted {
+		spelled, err := db.Spelling(id, p, "")
+		if err != nil {
+			return sharefs.JournalDecision{}, err
+		}
+		if _, err := db.File(id, spelled); err == nil {
+			continue
+		} else if !errors.Is(err, metadb.ErrNotFound) {
+			return sharefs.JournalDecision{}, err
+		}
+		if _, err := fs.Stat(id, p); err != nil {
+			continue
+		}
+		d.Removes = append(d.Removes, p)
+	}
 	return d, nil
 }
