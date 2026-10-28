@@ -59,9 +59,10 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 	}
 	defer cleanup()
 
-	tr := tar.NewReader(body)
+	meter := newTarMeter(body)
+	tr := tar.NewReader(meter)
 	if staged {
-		h.uploadBatchStaged(w, tr, v, u, pid)
+		h.uploadBatchStaged(w, tr, meter, v, u, pid)
 		return
 	}
 	committed := make([]fileOut, 0, 16)
@@ -74,7 +75,12 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			// A truncated stream (client died mid-batch): report what landed
 			// so the caller knows what not to resend.
-			writeBatchResult(w, committed, tarRefusal(err))
+			writeBatchResult(w, committed, meter.nextRefusal(err))
+			return
+		}
+		meter.entry(hdr)
+		if err := meter.metaRefusal(); err != nil {
+			writeBatchResult(w, committed, err)
 			return
 		}
 		if entries > batchMaxEntries {
@@ -178,7 +184,7 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 // staged single-file PUT does, under the batch's caps and with a plain
 // batch's admission and name refusals; no row is declared and nothing
 // commits. The answer lists every staged entry with "staged":true.
-func (h *handler) uploadBatchStaged(w http.ResponseWriter, tr *tar.Reader, v shareView, u metadb.User, pid string) {
+func (h *handler) uploadBatchStaged(w http.ResponseWriter, tr *tar.Reader, meter *tarMeter, v shareView, u metadb.User, pid string) {
 	stagedFiles := make([]stagedOut, 0, 16)
 	var total int64
 	for entries := 1; ; entries++ {
@@ -187,7 +193,12 @@ func (h *handler) uploadBatchStaged(w http.ResponseWriter, tr *tar.Reader, v sha
 			break
 		}
 		if err != nil {
-			writeBatchResult(w, stagedFiles, tarRefusal(err))
+			writeBatchResult(w, stagedFiles, meter.nextRefusal(err))
+			return
+		}
+		meter.entry(hdr)
+		if err := meter.metaRefusal(); err != nil {
+			writeBatchResult(w, stagedFiles, err)
 			return
 		}
 		if entries > batchMaxEntries {

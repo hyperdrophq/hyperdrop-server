@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path"
@@ -314,5 +315,118 @@ func TestABatchEntryThatNeverLandsLeavesNoRow(t *testing.T) {
 	}
 	if len(d.Files) != 1 || d.Files[0].Path != "one.txt" {
 		t.Fatalf("files = %+v, want one.txt alone", d.Files)
+	}
+}
+
+// paxRun is n consecutive PAX extended-header blocks of about size bytes of
+// records each, hand-encoded because tar.Writer refuses to emit them, which
+// Go's tar reader merges inside one Next().
+func paxRun(t *testing.T, w io.Writer, n, size int) {
+	t.Helper()
+	val := strings.Repeat("v", 1000)
+	var recs strings.Builder
+	for i := 0; recs.Len() < size; i++ {
+		body := fmt.Sprintf("comment%06d=%s\n", i, val)
+		l := len(body) + 2
+		for len(fmt.Sprint(l))+1+len(body) != l {
+			l = len(fmt.Sprint(l)) + 1 + len(body)
+		}
+		fmt.Fprintf(&recs, "%d %s", l, body)
+	}
+	data := []byte(recs.String())
+	blk := make([]byte, 512)
+	copy(blk, "pax")
+	copy(blk[100:], "0000644\x00")
+	copy(blk[108:], "0000000\x00")
+	copy(blk[116:], "0000000\x00")
+	copy(blk[124:], fmt.Sprintf("%011o\x00", len(data)))
+	copy(blk[136:], "00000000000\x00")
+	copy(blk[148:], "        ")
+	blk[156] = 'x'
+	copy(blk[257:], "ustar\x0000")
+	sum := 0
+	for _, b := range blk {
+		sum += int(b)
+	}
+	copy(blk[148:], fmt.Sprintf("%06o\x00 ", sum))
+	pad := make([]byte, (512-len(data)%512)%512)
+	for i := 0; i < n; i++ {
+		for _, part := range [][]byte{blk, data, pad} {
+			if _, err := w.Write(part); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+func newBatchShare(t *testing.T, h http.Handler) string {
+	t.Helper()
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"bundle","folder":true}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create → %d", rec.Code)
+	}
+	var created struct{ ID string }
+	unmarshal(t, rec, &created)
+	return created.ID
+}
+
+func TestARunOfPAXHeadersIsRefused(t *testing.T) {
+	h, _, _ := newMultiUserAPI(t)
+	id := newBatchShare(t, h)
+	var buf bytes.Buffer
+	paxRun(t, &buf, 40, 512<<10) // about 20 MiB
+	tw := tar.NewWriter(&buf)
+	if err := tw.WriteHeader(&tar.Header{Name: "f.txt", Mode: 0o644, Size: 2, Typeflag: tar.TypeReg}); err != nil {
+		t.Fatal(err)
+	}
+	tw.Write([]byte("ok"))
+	tw.Close()
+	rec := postBatch(t, h, id, testToken, buf.Bytes(), "")
+	if rec.Code != http.StatusRequestEntityTooLarge || !strings.Contains(rec.Body.String(), "headers exceed") {
+		t.Fatalf("PAX run → %d: %s", rec.Code, rec.Body)
+	}
+	sh := doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
+	if strings.Contains(sh.Body.String(), "f.txt") {
+		t.Fatalf("nothing should be committed: %s", sh.Body)
+	}
+}
+
+func TestAZstdBatchExpandingPastTheBoundIsRefused(t *testing.T) {
+	h, _, _ := newMultiUserAPI(t)
+	id := newBatchShare(t, h)
+	var chunk bytes.Buffer
+	paxRun(t, &chunk, 1, 512<<10)
+	var zbuf bytes.Buffer
+	zw, err := zstd.NewWriter(&zbuf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for written := 0; written < batchMaxBytes+batchMaxMetaBytes+batchMaxEntries*1024+(8<<20); written += chunk.Len() {
+		if _, err := zw.Write(chunk.Bytes()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	zw.Close()
+	rec := postBatch(t, h, id, testToken, zbuf.Bytes(), "zstd")
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expanding batch → %d: %s", rec.Code, rec.Body)
+	}
+}
+
+// A real client's batch carries a PAX record per long or non-ASCII name;
+// 2,000 of them stay far under the meta bound.
+func TestTheCoreClientsLongNamesStayWellUnderTheMetaBound(t *testing.T) {
+	h, _, _ := newMultiUserAPI(t)
+	id := newBatchShare(t, h)
+	files := map[string]string{}
+	var order []string
+	for i := 0; i < batchMaxFiles; i++ {
+		name := fmt.Sprintf("%04d-", i) + strings.Repeat("é", 98)
+		files[name] = "x"
+		order = append(order, name)
+	}
+	rec := postBatch(t, h, id, testToken, tarOf(t, files, order), "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("long-name batch → %d: %.300s", rec.Code, rec.Body)
 	}
 }
