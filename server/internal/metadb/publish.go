@@ -47,8 +47,9 @@ func (e *ErrPublishConflict) Error() string {
 // replaced rows keeping slug and addedAt, and deletes the deleted rows with
 // their gallery rows. The share is touched once and one change is recorded.
 // base maps a replaced or deleted path to the hash the client last saw, and
-// a path the client expects to be new to "": a row at that path is a
-// conflict. The caller moves the bytes only after this returns without
+// a path the client expects to be new to "": a row at that exact path, as
+// sent, is a conflict, while a row the path reaches only by folding its
+// case is replaced. The caller moves the bytes only after this returns without
 // error.
 func (db *DB) PublishFiles(shareID string, commits []PublishCommit, deletes []string, base map[string]string) (res PublishResult, err error) {
 	if len(commits) == 0 && len(deletes) == 0 {
@@ -127,9 +128,17 @@ func (db *DB) PublishFiles(shareID string, commits []PublishCommit, deletes []st
 				return err
 			}
 			old[spelled[i]] = f
-			if want, ok := baseOf(c.Path, spelled[i]); ok && (want == "" || f.Pending || f.SHA256 != want) {
-				conflicts = append(conflicts, spelled[i])
-				continue
+			if want, ok := baseOf(c.Path, spelled[i]); ok {
+				// "" speaks of the path exactly as sent: a row reached only
+				// by folding its case is replaced with no base check.
+				if want == "" && spelled[i] == c.Path {
+					conflicts = append(conflicts, spelled[i])
+					continue
+				}
+				if want != "" && (f.Pending || f.SHA256 != want) {
+					conflicts = append(conflicts, spelled[i])
+					continue
+				}
 			}
 			if !f.Pending {
 				replacedBytes += f.Size

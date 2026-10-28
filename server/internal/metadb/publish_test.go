@@ -291,3 +291,27 @@ func TestPublishFilesTakesAnEmptyBaseAsNew(t *testing.T) {
 		t.Fatalf("a held path with an empty base: %v", err)
 	}
 }
+
+// On a volume that folds case, a base of "" speaks of the path exactly as
+// sent: A.txt expected new over a stored a.txt is a replace of a.txt (its
+// slug kept, the new bytes taken), while a.txt expected new over a.txt is
+// a conflict.
+func TestPublishFilesTakesAnEmptyBaseAsTheExactPathOnAFoldingVolume(t *testing.T) {
+	db := openTest(t)
+	db.SetFoldCase(bySegment(fullFold))
+	mustUser(t, db, "alice")
+	sh := mustShare(t, db, CreateOptions{Name: "s", Owner: "alice"})
+	old := commitSHA(t, db, sh.ID, "a.txt", 1, "a1")
+	res, err := db.PublishFiles(sh.ID, []PublishCommit{pc("A.txt", 2, "a2")}, nil, map[string]string{"A.txt": ""})
+	if err != nil {
+		t.Fatalf("A.txt expected new over a.txt: %v", err)
+	}
+	if len(res.Files) != 1 || res.Files[0].Path != "a.txt" || res.Files[0].Slug != old.Slug || res.Files[0].SHA256 != "a2" || res.Files[0].Size != 2 {
+		t.Fatalf("result: %+v", res.Files)
+	}
+	_, err = db.PublishFiles(sh.ID, []PublishCommit{pc("a.txt", 3, "a3")}, nil, map[string]string{"a.txt": ""})
+	var c *ErrPublishConflict
+	if !errors.As(err, &c) || !reflect.DeepEqual(c.Conflicts, []string{"a.txt"}) {
+		t.Fatalf("a.txt expected new over a.txt: %v", err)
+	}
+}

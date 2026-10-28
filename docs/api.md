@@ -836,8 +836,9 @@ web session is refused.
 - `files` names every staged path the commit makes live, at most 20,000; a staged path it does
   not name is dropped with the publish. `delete` names stored files to remove in the same step, at
   most 20,000. `base` is optional per path: the `sha256` the client saw for a path it replaces or
-  deletes, or `""` for a path it expects to be new, so a file another device put there meanwhile
-  is a `publish-conflict` rather than overwritten. A replaced file keeps its slug and its links; a new file gets a slug at the commit; a
+  deletes, or `""` for a path it expects to be new, so a file another device put at the exact path
+  meanwhile is a `publish-conflict` rather than overwritten (on a server that folds case, a file
+  the path reaches only by its case is replaced). A replaced file keeps its slug and its links; a new file gets a slug at the commit; a
   deleted file's links answer `404` from the commit on. The share changes once and its watchers
   wake once.
 - A refused commit changes nothing and leaves the publish open, so the client can fix what was
