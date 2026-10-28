@@ -58,8 +58,8 @@ func (h *handler) unlockedRedirect(w http.ResponseWriter, r *http.Request, v sha
 // accessHop is GET /access/{id} on the file origin. A token that verifies for
 // this share sets the access cookie here, of the kind the token was signed
 // for; any other token sets nothing. Either way the answer is a 303 onward,
-// so a stale or refused hop lands on the password form of the address the
-// visitor asked for.
+// so a stale or refused hop meets the gate of the address the visitor asked
+// for (askPassword on the file origin).
 func (h *handler) accessHop(w http.ResponseWriter, r *http.Request) {
 	v, ok := h.visibleShareVia(r, h.viewMeta)
 	if !ok {

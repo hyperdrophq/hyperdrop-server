@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"hyperdrop/server/internal/metadb"
 )
 
 // wantLifetime fails unless c expires about want from now.
@@ -592,5 +594,46 @@ func TestARequestRenewsOnce(t *testing.T) {
 	}
 	if lines := hdSetCookies(rec, "hd_"+id); len(lines) != 1 {
 		t.Fatalf("renewal lines %q, want exactly one", lines)
+	}
+}
+
+// The re-access route hands the file origin a copy of the app cookie's own
+// kind: an unticked app cookie never yields a kept copy. An open share is sent
+// straight on with no cookie, and an expired share answers 404.
+func TestTheReaccessRouteKeepsTheKindAndTheShareRules(t *testing.T) {
+	hh, h := splitHandler(t)
+	id, slug := hopShare(t, h, "s3cret")
+	view := "/view/" + id + "/" + slug
+	unticked := &http.Cookie{Name: "hd_" + id, Value: hh.signAccess(id, passwordGen(t, hh, id), time.Now().Add(20*time.Hour), false)}
+	rehop := browse(t, h, "GET", hopApp, reaccessPrefix+id+"?next="+url.QueryEscape(view), "", unticked)
+	hop, q := hopTarget(t, rehop, id)
+	if keep, ok := hh.accessHopValid(q.Get("token"), id, passwordGen(t, hh, id)); !ok || keep {
+		t.Fatalf("the hop token from an unticked app cookie reads keep=%v ok=%v", keep, ok)
+	}
+	landed := browse(t, h, "GET", hopFile, hop, "")
+	fileCopy := accessCookieOf(landed, id)
+	wantLifetime(t, "files-origin copy from an unticked app cookie", fileCopy, accessTTL)
+	if keep, _, ok := hh.accessValue(fileCopy.Value, id, passwordGen(t, hh, id)); !ok || keep {
+		t.Fatalf("the files-origin copy reads keep=%v ok=%v", keep, ok)
+	}
+
+	open := createShareBody(t, h, `{"name":"open"}`)
+	openSlug := uploadGetSlug(t, h, open, "a.txt", "open bytes")
+	openView := "/view/" + open + "/" + openSlug
+	rec := browse(t, h, "GET", hopApp, reaccessPrefix+open+"?next="+url.QueryEscape(openView), "")
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "https://"+hopFile+openView+"?"+reaccessMark+"=1" {
+		t.Fatalf("open share re-access = %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	if accessCookieOf(rec, open) != nil {
+		t.Fatalf("open share re-access set %q", rec.Header().Values("Set-Cookie"))
+	}
+
+	past := time.Now().Add(-time.Hour).UTC()
+	expired, err := hh.db.CreateShare(metadb.CreateOptions{Name: "gone", Owner: metadb.DefaultAdminName, ExpiresAt: &past})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := browse(t, h, "GET", hopApp, reaccessPrefix+expired.ID+"?next=/share/"+expired.ID, ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("expired share re-access = %d, want 404", rec.Code)
 	}
 }
