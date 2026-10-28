@@ -320,3 +320,24 @@ func TestAnIssuedCertificateReprobesTheNetwork(t *testing.T) {
 		t.Fatal("an issued certificate did not re-run the port check")
 	}
 }
+
+func TestCheckPointsHereNormalizesAsSetDoes(t *testing.T) {
+	m, _ := newTestManager(t, "203.0.113.7")
+	var asked string
+	m.Lookup = func(_ context.Context, host string) ([]net.IP, error) {
+		asked = host
+		return []net.IP{net.ParseIP("203.0.113.7")}, nil
+	}
+	if err := m.CheckPointsHere(context.Background(), "Share.Example.com."); err != nil {
+		t.Fatalf("CheckPointsHere = %v", err)
+	}
+	if asked != "share.example.com" {
+		t.Fatalf("looked up %q, want share.example.com", asked)
+	}
+	if err := m.CheckPointsHere(context.Background(), "not a domain"); !errors.Is(err, ErrBadDomain) {
+		t.Fatalf("invalid name = %v, want ErrBadDomain", err)
+	}
+	if m.Current() != "" {
+		t.Fatalf("CheckPointsHere applied %q", m.Current())
+	}
+}

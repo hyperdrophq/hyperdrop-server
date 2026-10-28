@@ -219,6 +219,19 @@ func (m *Manager) Set(ctx context.Context, d string) error {
 	return m.commitLocked(d)
 }
 
+// CheckPointsHere runs Set's validation and points-here check on d, as Set
+// normalizes it, without applying anything.
+func (m *Manager) CheckPointsHere(ctx context.Context, d string) error {
+	d = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(d)), ".")
+	if !Valid(d) {
+		return fmt.Errorf("%w: %q", ErrBadDomain, d)
+	}
+	if m.IP == "" {
+		return ErrNoTLS
+	}
+	return m.checkPointsHere(ctx, d)
+}
+
 // Adopt configures the domain WITHOUT the points-here pre-check, for a domain
 // the operator has already vouched for: the boot domain from the environment
 // and a free name whose registration the names service just confirmed.

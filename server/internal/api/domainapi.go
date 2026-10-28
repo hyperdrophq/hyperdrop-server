@@ -54,7 +54,8 @@ func (h *handler) putDomain(w http.ResponseWriter, r *http.Request) {
 		// two things that are correctly different. ACME then proves it: the
 		// certificate issues, or it does not.
 		Adopt bool `json:"adopt,omitempty"`
-		// The caller's step-up, read only with Adopt (stepUpCreds).
+		// The caller's step-up (stepUpCreds): required with Adopt, verified
+		// when present otherwise.
 		stepUpCreds
 	}
 	if !decodeJSONBody(w, r, 1<<16, &req) {
@@ -66,7 +67,6 @@ func (h *handler) putDomain(w http.ResponseWriter, r *http.Request) {
 	if req.Adopt {
 		set = func(_ context.Context, d string) error { return h.dom.Adopt(d) }
 	}
-	var np *domain.ErrNotPointing
 	apply := func() error { return set(context.WithoutCancel(r.Context()), req.Domain) }
 	var applyErr error
 	if h.ddns != nil && strings.HasSuffix(strings.ToLower(strings.TrimSuffix(req.Domain, ".")), "."+ddns.Zone) {
@@ -81,6 +81,18 @@ func (h *handler) putDomain(w http.ResponseWriter, r *http.Request) {
 	if req.Adopt && !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
+	// A step-up sent without Adopt is verified too, but only after the
+	// domain is known to be valid and to point here, so a code is not spent
+	// on a request that would be refused anyway.
+	if !req.Adopt && (req.CurrentPassword != "" || req.TOTP != "") {
+		if err := h.dom.CheckPointsHere(r.Context(), req.Domain); err != nil {
+			writeDomainError(w, err)
+			return
+		}
+		if !h.stepUpIfSent(w, r, req.CurrentPassword, req.TOTP) {
+			return
+		}
+	}
 	h.addressChange(func() bool {
 		if h.ddns != nil {
 			applyErr = h.ddns.ChangeDomain(context.WithoutCancel(r.Context()), apply)
@@ -89,16 +101,24 @@ func (h *handler) putDomain(w http.ResponseWriter, r *http.Request) {
 		}
 		return applyErr == nil
 	})
-	switch err := applyErr; {
+	if applyErr != nil {
+		writeDomainError(w, applyErr)
+		return
+	}
+	writeJSON(w, http.StatusOK, h.domainOut())
+}
+
+// writeDomainError maps a domain.Manager refusal to its response.
+func writeDomainError(w http.ResponseWriter, err error) {
+	var np *domain.ErrNotPointing
+	switch {
 	case errors.Is(err, domain.ErrBadDomain):
 		writeError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, domain.ErrNoTLS):
 		writeError(w, http.StatusConflict, err.Error())
 	case errors.As(err, &np):
 		writeError(w, http.StatusConflict, err.Error())
-	case err != nil:
-		writeRefusal(w, err)
 	default:
-		writeJSON(w, http.StatusOK, h.domainOut())
+		writeRefusal(w, err)
 	}
 }
