@@ -761,3 +761,18 @@ func cleanStages(r *os.Root) map[string]string {
 	}
 	return kept
 }
+
+// StagedGone reports whether publish pid holds no part for rel: one a
+// commit has renamed into place, or one never staged.
+func (f *FS) StagedGone(id, pid, rel string) bool {
+	if !shareid.ValidRelPath(rel) || !shareid.ValidPublishID(pid) {
+		return false
+	}
+	root, err := f.root(id)
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+	_, err = root.Lstat(stagedPartRel(pid, rel))
+	return errors.Is(err, fs.ErrNotExist)
+}

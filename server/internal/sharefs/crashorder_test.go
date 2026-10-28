@@ -107,6 +107,20 @@ func TestNothingButStoredFilesLivesUnderFiles(t *testing.T) {
 	}
 }
 
+// reopen is the file layer of a fresh process over f's data directory,
+// after its boot pass: what a server sees when it starts after a crash.
+func reopen(t *testing.T, f *FS) *FS {
+	t.Helper()
+	g, err := Open(f.DataDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.Orphans(func(string) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	return g
+}
+
 // publishVolume is a share holding a.txt and b.txt, with a publish staging
 // a new a.txt and d/c.txt: the commit under test replaces a.txt, adds
 // d/c.txt and deletes b.txt.
@@ -118,6 +132,132 @@ func publishVolume(t *testing.T, f *FS) (pid string, j Journal) {
 	stageWhole(t, f, pid, "a.txt", []byte("new a, longer"))
 	stageWhole(t, f, pid, "d/c.txt", []byte("new c"))
 	return pid, Journal{Files: []string{"a.txt", "d/c.txt"}, Delete: []string{"b.txt"}}
+}
+
+// forward is the database's verdict on publishVolume's journal once its
+// rows are written: every path renamed to itself, b.txt removed.
+func forward(Journal) (JournalDecision, error) {
+	return JournalDecision{Forward: true,
+		Renames: []Rename{{From: "a.txt", To: "a.txt"}, {From: "d/c.txt", To: "d/c.txt"}},
+		Removes: []string{"b.txt"}}, nil
+}
+
+// Publish, before the journal: the commit wrote nothing, so the boot pass
+// finds an open publish with no journal and leaves it as it was.
+func TestACrashBeforeThePublishJournalLeavesThePublishOpen(t *testing.T) {
+	f := openTest(t)
+	pid, _ := publishVolume(t, f)
+	g := reopen(t, f)
+	if js, err := g.Journals(); err != nil || len(js) != 0 {
+		t.Fatalf("Journals = %+v, %v; want none", js, err)
+	}
+	if files, err := g.StagedFiles(testID, pid); err != nil || len(files) != 2 {
+		t.Fatalf("the open publish after the boot pass: %v, %v", files, err)
+	}
+	if got := storedBytes(t, g, "a.txt"); string(got) != "old a" {
+		t.Fatalf("a.txt = %q", got)
+	}
+	if n := g.OpenPublishes("alice"); n != 1 {
+		t.Fatalf("open publishes = %d, want 1", n)
+	}
+}
+
+// Publish, after the journal and before the rows: the database's verdict
+// is that the rows do not name the publish, so the boot pass removes the
+// journal and the publish stays open, committable again, with nothing moved.
+func TestTheBootPassReopensAJournalTheRowsDoNotName(t *testing.T) {
+	f := openTest(t)
+	pid, j := publishVolume(t, f)
+	if err := f.WriteJournal(testID, pid, j); err != nil {
+		t.Fatal(err)
+	}
+	g := reopen(t, f)
+	js, err := g.Journals()
+	if err != nil || len(js) != 1 || js[0].ShareID != testID || js[0].PID != pid {
+		t.Fatalf("Journals = %+v, %v", js, err)
+	}
+	fwd, err := g.FinishPublish(testID, pid, js[0].Journal, func(got Journal) (JournalDecision, error) {
+		if len(got.Files) != 2 || len(got.Delete) != 1 {
+			t.Errorf("decide was handed %+v", got)
+		}
+		return JournalDecision{}, nil
+	})
+	if err != nil || fwd {
+		t.Fatalf("FinishPublish = %v, %v; want reopened", fwd, err)
+	}
+	if _, ok, _ := g.ReadJournal(testID, pid); ok {
+		t.Fatal("the journal survived a reopen")
+	}
+	if files, err := g.StagedFiles(testID, pid); err != nil || len(files) != 2 {
+		t.Fatalf("the reopened publish: %v, %v", files, err)
+	}
+	if got := storedBytes(t, g, "a.txt"); string(got) != "old a" {
+		t.Fatalf("a.txt = %q", got)
+	}
+	if got := storedBytes(t, g, "b.txt"); string(got) != "old b" {
+		t.Fatalf("b.txt = %q", got)
+	}
+	if n := g.OpenPublishes("alice"); n != 1 {
+		t.Fatalf("open publishes = %d, want 1", n)
+	}
+}
+
+// Publish, after the rows: before any rename, and midway through them. The
+// boot pass renames every part still staged, removes the deleted path's
+// bytes and then the stage, so every file the rows name holds its bytes.
+func TestTheBootPassFinishesARenameTheJournalNames(t *testing.T) {
+	for _, midway := range []bool{false, true} {
+		f := openTest(t)
+		pid, j := publishVolume(t, f)
+		if err := f.WriteJournal(testID, pid, j); err != nil {
+			t.Fatal(err)
+		}
+		if midway {
+			if err := f.SwapIn(testID, pid, []Rename{{From: "a.txt", To: "a.txt"}}, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		g := reopen(t, f)
+		fwd, err := g.FinishPublish(testID, pid, j, forward)
+		if err != nil || !fwd {
+			t.Fatalf("midway %v: FinishPublish = %v, %v; want forward", midway, fwd, err)
+		}
+		for rel, want := range map[string]string{"a.txt": "new a, longer", "d/c.txt": "new c"} {
+			if got := storedBytes(t, g, rel); sha256Hex(string(got)) != sha256Hex(want) {
+				t.Fatalf("midway %v: %s = %q", midway, rel, got)
+			}
+		}
+		if exists(filepath.Join(shareDir(g, testID), fileRel("b.txt"))) {
+			t.Fatalf("midway %v: the deleted file is still there", midway)
+		}
+		if exists(filepath.Join(shareDir(g, testID), stageRel(pid))) || g.StageExists(testID, pid) {
+			t.Fatalf("midway %v: the stage survived its commit", midway)
+		}
+		if n := g.OpenPublishes("alice"); n != 0 {
+			t.Fatalf("midway %v: open publishes = %d, want 0", midway, n)
+		}
+	}
+}
+
+// A verdict the database cannot give leaves the journal and the stage as
+// they are, for the next boot: neither finished nor reopened.
+func TestAJournalTheDatabaseCannotJudgeIsLeftAlone(t *testing.T) {
+	f := openTest(t)
+	pid, j := publishVolume(t, f)
+	if err := f.WriteJournal(testID, pid, j); err != nil {
+		t.Fatal(err)
+	}
+	g := reopen(t, f)
+	boom := errors.New("database unreadable")
+	if fwd, err := g.FinishPublish(testID, pid, j, func(Journal) (JournalDecision, error) { return JournalDecision{}, boom }); !errors.Is(err, boom) || fwd {
+		t.Fatalf("FinishPublish = %v, %v", fwd, err)
+	}
+	if _, ok, _ := g.ReadJournal(testID, pid); !ok {
+		t.Fatal("the journal went with an unanswered verdict")
+	}
+	if files, _ := g.StagedFiles(testID, pid); len(files) != 2 {
+		t.Fatalf("the stage lost files: %v", files)
+	}
 }
 
 // While a commit's journal remains, its rows may already name the staged
@@ -150,5 +290,46 @@ func TestAJournaledPublishTakesNoStagedWrite(t *testing.T) {
 	after, err := f.StagedFiles(testID, pid)
 	if err != nil || !reflect.DeepEqual(before, after) {
 		t.Fatalf("staged files changed under a journal: %+v, want %+v (%v)", after, before, err)
+	}
+}
+
+// Rollback: the previous release's file layer composes only files/,
+// parts/, thumbs/ and the poster. A committed publish leaves ordinary
+// stored files under files/ and nothing in stage/; an open one keeps its
+// bytes in stage/<pid>/ alone, where no read of that release looks, and
+// goes with the share.
+func TestAPublishLeavesOnlyWhatThePreviousReleaseReads(t *testing.T) {
+	f := openTest(t)
+	committed, j := publishVolume(t, f)
+	open := openStage(t, f)
+	stageWhole(t, f, open, "open.txt", []byte("not yet"))
+	if err := f.WithSwap(testID, append(append([]string{}, j.Files...), j.Delete...), func() error {
+		if err := f.SwapIn(testID, committed, []Rename{{From: "a.txt", To: "a.txt"}, {From: "d/c.txt", To: "d/c.txt"}}, j.Delete); err != nil {
+			return err
+		}
+		return f.RemoveStageLocked(testID, committed)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var stored []string
+	filepath.WalkDir(filepath.Join(shareDir(f, testID), filesDirName), func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			rel, _ := filepath.Rel(filepath.Join(shareDir(f, testID), filesDirName), p)
+			stored = append(stored, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	if !reflect.DeepEqual(stored, []string{"a.txt", "d/c.txt"}) {
+		t.Fatalf("files/ holds %v", stored)
+	}
+	if exists(filepath.Join(shareDir(f, testID), partsDirName, partName("open.txt"))) {
+		t.Fatal("an open publish's bytes are in parts/")
+	}
+	entries, _ := os.ReadDir(filepath.Join(shareDir(f, testID), stageDirName))
+	if len(entries) != 1 || entries[0].Name() != open {
+		t.Fatalf("stage/ holds %v, want only the open publish", entries)
+	}
+	if err := f.RemoveShare(testID); err != nil || exists(shareDir(f, testID)) {
+		t.Fatalf("the share with an open publish was not removed: %v", err)
 	}
 }

@@ -855,6 +855,19 @@ func main() {
 	} else if removed > 0 {
 		log.Printf("boot pass: orphan share directories removed: %d", removed)
 	}
+	// A publish whose commit journal remains is a commit a crash or a failed
+	// rename stopped: settled here, before the listener starts, so no
+	// visitor reads rows naming bytes still in stage/.
+	finished, reopened, err := housekeep.FinishPublishes(db, store)
+	if err != nil {
+		log.Printf("boot pass: publishes left for the next boot: %v", err)
+	}
+	if finished > 0 {
+		log.Printf("boot pass: interrupted publish commits finished: %d", finished)
+	}
+	if reopened > 0 {
+		log.Printf("boot pass: publishes reopened, their commits never written: %d", reopened)
+	}
 	// The startup pass runs in the background rather than ahead of the
 	// listener: every step is advisory cleanup that takes the same locks as a
 	// scheduled pass, and blocking the listener on it costs a minute of

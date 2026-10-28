@@ -1,6 +1,8 @@
 package sharefs
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -165,4 +167,93 @@ func (f *FS) Orphans(hasRow func(id string) bool) (removed int, err error) {
 		release()
 	}
 	return removed, nil
+}
+
+// StageJournal is a commit journal found in an open publish.
+type StageJournal struct {
+	ShareID, PID string
+	Journal      Journal
+}
+
+// JournalDecision is the database's verdict on a commit journal: Forward
+// when the rows already name the publish, with the renames (each staged
+// relpath to the relpath its row names) and the removals (each deleted
+// path as the share spells it) that finish the commit.
+type JournalDecision struct {
+	Forward bool
+	Renames []Rename
+	Removes []string
+}
+
+// Journals answers the commit journal of every open publish holding one,
+// sorted by share and publish. It runs at boot, after Orphans has found
+// the open publishes and before the listener starts, so it takes no lock.
+// A journal that cannot be read is left where it is, its publish left
+// out, and named in the error.
+func (f *FS) Journals() ([]StageJournal, error) {
+	var out []StageJournal
+	var errs []error
+	for _, s := range f.openStages() {
+		j, ok, err := f.ReadJournal(s.ShareID, s.PID)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s/%s: %w", s.ShareID, s.PID, err))
+			continue
+		}
+		if ok {
+			s.Journal = j
+			out = append(out, s)
+		}
+	}
+	return out, errors.Join(errs...)
+}
+
+// openStages answers every open publish, sorted by share and publish.
+func (f *FS) openStages() []StageJournal {
+	f.stagesMu.Lock()
+	var out []StageJournal
+	for id, pids := range f.stages {
+		for pid := range pids {
+			out = append(out, StageJournal{ShareID: id, PID: pid})
+		}
+	}
+	f.stagesMu.Unlock()
+	sort.Slice(out, func(i, k int) bool {
+		if out[i].ShareID != out[k].ShareID {
+			return out[i].ShareID < out[k].ShareID
+		}
+		return out[i].PID < out[k].PID
+	})
+	return out
+}
+
+// FinishPublish settles publish pid's commit journal j at boot, under the
+// locks a commit takes (WithSwap over every path j names): decide reads
+// the rows there, and a Forward verdict renames every part still staged
+// and removes the deleted paths' bytes (SwapIn, which skips what is
+// already done), then removes the stage; any other verdict removes the
+// journal and leaves the publish open. It answers whether the commit was
+// finished. An error from decide or SwapIn leaves the journal and the
+// stage for the next boot: a SwapIn that fails on a running server is
+// finished only then.
+func (f *FS) FinishPublish(id, pid string, j Journal, decide func(Journal) (JournalDecision, error)) (bool, error) {
+	if !shareid.ValidPublishID(pid) {
+		return false, ErrNoStage
+	}
+	paths := append(append([]string{}, j.Files...), j.Delete...)
+	forward := false
+	err := f.WithSwap(id, paths, func() error {
+		d, err := decide(j)
+		if err != nil {
+			return err
+		}
+		if !d.Forward {
+			return f.RemoveJournal(id, pid)
+		}
+		if err := f.SwapIn(id, pid, d.Renames, d.Removes); err != nil {
+			return err
+		}
+		forward = true
+		return f.removeStage(id, pid)
+	})
+	return forward, err
 }
