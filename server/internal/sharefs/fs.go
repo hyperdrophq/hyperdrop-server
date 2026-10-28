@@ -26,6 +26,7 @@ const (
 	partPathExt    = ".path"
 	stageDirName   = "stage"
 	stageOwnerName = "owner"
+	journalName    = "commit.json"
 	secretFileName = volsecret.FileName
 
 	// SidecarMaxBytes bounds one thumbnail or poster on the way in.
@@ -96,6 +97,13 @@ type FS struct {
 	stagedMu sync.Mutex
 	staged   map[string]bool
 
+	// stagesMu guards stages: every open publish, by share and then
+	// publish id, with its owner's username. OpenStage adds one, every
+	// removal of a stage or a share forgets it, and the boot pass records
+	// the ones it keeps; OpenPublishes counts an owner's from it.
+	stagesMu sync.Mutex
+	stages   map[string]map[string]string
+
 	// foldsCase is whether the volume under shares/ matches names
 	// case-insensitively (probeFoldsCase), read once at Open; simulated is
 	// a test's SetFoldsCase, which compares names by key (SameName).
@@ -122,7 +130,8 @@ func Open(dataDir string) (*FS, error) {
 		shareid.PrepareFold()
 	}
 	f := &FS{dataDir: dataDir, secret: secret, DiskSpace: statfsSpace, foldsCase: folds,
-		reservations: map[string]reservation{}, holds: map[*WriteHold]struct{}{}, staged: map[string]bool{}}
+		reservations: map[string]reservation{}, holds: map[*WriteHold]struct{}{}, staged: map[string]bool{},
+		stages: map[string]map[string]string{}}
 	return f, nil
 }
 

@@ -147,7 +147,9 @@ func (f *FS) Orphans(hasRow func(id string) bool) (removed int, err error) {
 				if _, left := cleanParts(r, window, true); left {
 					f.noteStaged(id)
 				}
-				cleanStages(r)
+				for pid, owner := range cleanStages(r) {
+					f.noteStage(id, pid, owner)
+				}
 				r.Close()
 			}
 			continue

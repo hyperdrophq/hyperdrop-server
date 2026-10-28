@@ -398,10 +398,10 @@ func (f *FS) Rename(id, from, to string) error {
 	return nil
 }
 
-// RemoveShare removes the share's directory, everything staged in it and its
-// reservation. It holds the share exclusively, so no commit can recreate the
+// RemoveShare removes the share's directory, everything staged in it, its
+// open publishes included, and its reservation. It holds the share exclusively, so no commit can recreate the
 // directory underneath it. The caller has already removed the rows, so the
-// hold goes whether or not the directory did: nothing is left to upload
+// hold and the publishes go whether or not the directory did: nothing is left to upload
 // into it, and a hold nobody can consume would pin disk from other shares
 // until the idle sweep took it.
 func (f *FS) RemoveShare(id string) error {
@@ -413,5 +413,6 @@ func (f *FS) RemoveShare(id string) error {
 	defer release()
 	err = os.RemoveAll(dir)
 	f.ReleaseReservation(id)
+	f.forgetShareStages(id)
 	return err
 }

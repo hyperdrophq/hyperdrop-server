@@ -124,7 +124,90 @@ func (f *FS) OpenStage(id, pid, owner string) error {
 		return f.mapDiskErr(err)
 	}
 	syncDir(root, stageDirName)
+	f.noteStage(id, pid, owner)
 	return nil
+}
+
+// StageOwner answers the username that opened publish pid on the share,
+// read from its owner file. ErrNoStage when the publish is not open there.
+func (f *FS) StageOwner(id, pid string) (string, error) {
+	if !shareid.ValidPublishID(pid) {
+		return "", ErrNoStage
+	}
+	root, err := f.root(id)
+	if err != nil {
+		return "", ErrNoStage
+	}
+	defer root.Close()
+	owner, ok := readStageOwner(root, pid)
+	if !ok {
+		return "", ErrNoStage
+	}
+	return owner, nil
+}
+
+// readStageOwner reads publish pid's owner file: false unless it is a
+// regular file naming an owner.
+func readStageOwner(root *os.Root, pid string) (string, bool) {
+	if !stageOpen(root, pid) {
+		return "", false
+	}
+	data, err := root.ReadFile(filepath.Join(stageRel(pid), stageOwnerName))
+	if err != nil {
+		return "", false
+	}
+	var o stageOwner
+	if json.Unmarshal(data, &o) != nil || o.Owner == "" {
+		return "", false
+	}
+	return o.Owner, true
+}
+
+// OpenPublishes counts the publishes owner has open across every share.
+func (f *FS) OpenPublishes(owner string) int {
+	f.stagesMu.Lock()
+	defer f.stagesMu.Unlock()
+	n := 0
+	for _, pids := range f.stages {
+		for _, o := range pids {
+			if o == owner {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// noteStage records publish pid of owner open on share id.
+func (f *FS) noteStage(id, pid, owner string) {
+	f.stagesMu.Lock()
+	defer f.stagesMu.Unlock()
+	if f.stages == nil {
+		f.stages = map[string]map[string]string{}
+	}
+	if f.stages[id] == nil {
+		f.stages[id] = map[string]string{}
+	}
+	f.stages[id][pid] = owner
+}
+
+// forgetStage drops publish pid of share id from the open publishes. Every
+// removal of a stage directory calls it once the directory is gone.
+func (f *FS) forgetStage(id, pid string) {
+	f.stagesMu.Lock()
+	defer f.stagesMu.Unlock()
+	delete(f.stages[id], pid)
+	if len(f.stages[id]) == 0 {
+		delete(f.stages, id)
+	}
+}
+
+// forgetShareStages drops every open publish of share id, whose directory
+// is gone.
+func (f *FS) forgetShareStages(id string) {
+	f.stagesMu.Lock()
+	defer f.stagesMu.Unlock()
+	delete(f.stages, id)
 }
 
 // StageExists reports whether pid is an open publish on the share.
@@ -169,6 +252,7 @@ func (f *FS) RemoveStageLocked(id, pid string) error {
 func (f *FS) removeStage(id, pid string) error {
 	root, err := f.root(id)
 	if errors.Is(err, ErrNotFound) {
+		f.forgetStage(id, pid)
 		return nil
 	}
 	if err != nil {
@@ -181,11 +265,13 @@ func (f *FS) removeStage(id, pid string) error {
 	}
 	if err := root.Rename(stageRel(pid), doomed); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
+			f.forgetStage(id, pid)
 			return nil
 		}
 		return err
 	}
 	syncDir(root, stageDirName)
+	f.forgetStage(id, pid)
 	return root.RemoveAll(doomed)
 }
 
@@ -358,6 +444,114 @@ func stagedDone(root *os.Root, p partAt) bool {
 	return ok
 }
 
+// StagedFile answers the finished upload of rel in publish pid, and false
+// when there is none: nothing staged, a part still uploading, or a record
+// that does not match its bytes.
+func (f *FS) StagedFile(id, pid, rel string) (Staged, bool) {
+	if !shareid.ValidRelPath(rel) || !shareid.ValidPublishID(pid) {
+		return Staged{}, false
+	}
+	root, err := f.partRoot(id, partAt{stage: pid})
+	if err != nil {
+		return Staged{}, false
+	}
+	defer root.Close()
+	return readStagedRecord(root, pid, stagedPartRel(pid, rel))
+}
+
+// DiscardStaged removes rel's staged upload from publish pid, part and
+// sidecars, under the path's lock. The publish stays open.
+func (f *FS) DiscardStaged(id, pid, rel string) {
+	if !shareid.ValidRelPath(rel) || !shareid.ValidPublishID(pid) {
+		return
+	}
+	unlock := f.lockPath(id, rel)
+	defer unlock()
+	root, err := f.root(id)
+	if err != nil {
+		return
+	}
+	defer root.Close()
+	removePart(root, stagedPartRel(pid, rel))
+}
+
+// Journal is a commit's record in stage/<pid>/commit.json: the relpaths it
+// makes live, as the commit named them (each staged part is found by its
+// relpath's hash, its digest in its .hash sidecar), and the relpaths it
+// deletes. It is written and synced before the commit's transaction and
+// removed with the stage after the renames, so one found at boot is a
+// commit a crash stopped: finished from it when the rows already hold each
+// part's digest, and otherwise dropped, leaving the publish open.
+type Journal struct {
+	Files  []string `json:"files"`
+	Delete []string `json:"delete"`
+}
+
+// WriteJournal writes publish pid's commit journal durably, the file and
+// its directory synced. It takes no lock: it runs inside WithSwap's fn.
+// ErrNoStage when the publish is not open.
+func (f *FS) WriteJournal(id, pid string, j Journal) error {
+	if !shareid.ValidPublishID(pid) {
+		return ErrNoStage
+	}
+	data, err := json.Marshal(j)
+	if err != nil {
+		return err
+	}
+	root, err := f.partRoot(id, partAt{stage: pid})
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if err := replaceFile(root, filepath.Join(stageRel(pid), journalName), data, true); err != nil {
+		return f.mapDiskErr(err)
+	}
+	return nil
+}
+
+// ReadJournal reads publish pid's commit journal, false when it has none.
+// A journal that does not decode is an error, never an empty commit.
+func (f *FS) ReadJournal(id, pid string) (Journal, bool, error) {
+	if !shareid.ValidPublishID(pid) {
+		return Journal{}, false, ErrNoStage
+	}
+	root, err := f.root(id)
+	if err != nil {
+		return Journal{}, false, err
+	}
+	defer root.Close()
+	data, err := root.ReadFile(filepath.Join(stageRel(pid), journalName))
+	if errors.Is(err, fs.ErrNotExist) {
+		return Journal{}, false, nil
+	}
+	if err != nil {
+		return Journal{}, false, err
+	}
+	var j Journal
+	if err := json.Unmarshal(data, &j); err != nil {
+		return Journal{}, false, fmt.Errorf("publish %s: commit journal: %w", pid, err)
+	}
+	return j, true, nil
+}
+
+// RemoveJournal removes publish pid's commit journal, durably; an absent
+// one is no error. It takes no lock: it runs inside WithSwap's fn.
+func (f *FS) RemoveJournal(id, pid string) error {
+	if !shareid.ValidPublishID(pid) {
+		return ErrNoStage
+	}
+	root, err := f.root(id)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if err := root.Remove(filepath.Join(stageRel(pid), journalName)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	syncDir(root, stageRel(pid))
+	return nil
+}
+
 // StagedFiles answers every finished upload in publish pid, by relpath,
 // read from the parts' .path and .hash sidecars. A part still uploading,
 // or one whose record does not match its bytes, is not listed.
@@ -513,21 +707,27 @@ func (f *FS) SwapIn(id, pid string, renames []Rename, removes []string) error {
 // directory named like a publish id that holds its owner file. A publish
 // directory without one is an OpenStage a crash interrupted; any other
 // name (a stage RemoveStage was removing, a stray file) is nobody's. It
-// runs at boot, when nothing writes.
-func cleanStages(r *os.Root) {
+// answers the publishes it keeps, by id, with their owners. It runs at
+// boot, when nothing writes.
+func cleanStages(r *os.Root) map[string]string {
 	d, err := r.Open(stageDirName)
 	if err != nil {
-		return
+		return nil
 	}
 	entries, err := d.ReadDir(-1)
 	d.Close()
 	if err != nil {
-		return
+		return nil
 	}
+	kept := map[string]string{}
 	for _, e := range entries {
-		if e.IsDir() && shareid.ValidPublishID(e.Name()) && stageOpen(r, e.Name()) {
-			continue
+		if e.IsDir() && shareid.ValidPublishID(e.Name()) {
+			if owner, ok := readStageOwner(r, e.Name()); ok {
+				kept[e.Name()] = owner
+				continue
+			}
 		}
 		r.RemoveAll(filepath.Join(stageDirName, e.Name()))
 	}
+	return kept
 }
