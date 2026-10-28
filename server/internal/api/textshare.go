@@ -94,7 +94,7 @@ func (h *handler) shareText(w http.ResponseWriter, r *http.Request) {
 		tooLarge()
 		return
 	}
-	file, _, err := h.openEntry(v, f)
+	file, _, f, err := h.openEntry(v, f)
 	if err != nil {
 		writeErrorCode(w, http.StatusNotFound, "not-found", "the text share's file is missing")
 		return

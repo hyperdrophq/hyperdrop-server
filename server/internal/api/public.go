@@ -10,6 +10,7 @@ import (
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/mimetype"
+	"hyperdrop/server/internal/sharefs"
 )
 
 // fileLookup finds one file of a share that passed a public gate, at the cost
@@ -144,11 +145,43 @@ func slugResolve(r *http.Request, files fileLookup) resolution {
 }
 
 // openEntry opens one file's bytes: a stored file through the share's root,
-// a linked entry through its source's root.
-func (h *handler) openEntry(v shareView, f fileView) (io.ReadSeekCloser, os.FileInfo, error) {
+// a linked entry through its source's root. It answers the entry the bytes
+// belong to, which for a stored file is its row read again beside the open
+// (openStored): serve that, never the f a lookup resolved earlier.
+func (h *handler) openEntry(v shareView, f fileView) (io.ReadSeekCloser, os.FileInfo, fileView, error) {
 	o := h.entryOpener(v)
 	defer o.Close()
 	return o.open(f)
+}
+
+// openStored reads a stored file's row and opens its bytes under the share's
+// swap lock held shared, so a publish's commit, which writes its rows and
+// renames its bytes under that lock held exclusively, lands wholly before
+// or wholly after the pair: the type, hash and size answered always name the
+// bytes opened. The lock covers the read and the open only; the descriptor
+// keeps the bytes it opened through a later rename, so the transfer runs
+// unlocked. A row that is gone or still pending opens nothing.
+func (h *handler) openStored(id, rel string) (*os.File, os.FileInfo, fileView, error) {
+	var (
+		file *os.File
+		fi   os.FileInfo
+		row  metadb.File
+	)
+	err := h.fs.ReadSwapped(id, func() error {
+		var err error
+		if row, err = h.db.File(id, rel); err != nil {
+			return err
+		}
+		if row.Pending {
+			return sharefs.ErrNotFound
+		}
+		file, fi, err = h.fs.Open(id, row.Path)
+		return err
+	})
+	if err != nil {
+		return nil, nil, fileView{}, err
+	}
+	return file, fi, fileView{File: row}, nil
 }
 
 // entryOpener opens many files of one share, for a route that reads more
@@ -165,26 +198,28 @@ func (h *handler) entryOpener(v shareView) *entryOpener {
 	return &entryOpener{h: h, v: v}
 }
 
-func (o *entryOpener) open(f fileView) (io.ReadSeekCloser, os.FileInfo, error) {
+// open opens f's bytes and answers the entry they belong to: a stored
+// file's row as openStored read it, a linked entry as f names it.
+func (o *entryOpener) open(f fileView) (io.ReadSeekCloser, os.FileInfo, fileView, error) {
 	if !f.Linked {
-		file, fi, err := o.h.fs.Open(o.v.ID, f.Path)
+		file, fi, row, err := o.h.openStored(o.v.ID, f.Path)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, fileView{}, err
 		}
-		return file, fi, nil
+		return file, fi, row, nil
 	}
 	if o.linked == nil {
 		specs, err := o.h.dbSpecs(o.v.Share)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, fileView{}, err
 		}
 		o.linked = linked.NewOpener(o.h.roots, specs, o.v.Prefixed())
 	}
 	file, fi, err := o.linked.Open(f.Path)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fileView{}, err
 	}
-	return file, fi, nil
+	return file, fi, f, nil
 }
 
 // Close closes the source roots the opener opened. A file it handed out
@@ -362,7 +397,17 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 			return rt.iconAddr(v, ic) + "?v=" + iconVersion(ic)
 		}
 	}
-	h.serveStoredFile(w, r, v, f, inline, icon)
+	var admit func(fileView) bool
+	if proven && grantServes(f.MimeOrGuess()) {
+		admit = func(opened fileView) bool {
+			if grantServes(opened.MimeOrGuess()) {
+				return true
+			}
+			_, ok := h.enforceAccess(w, r, v)
+			return ok
+		}
+	}
+	h.serveStoredFile(w, r, v, f, inline, icon, admit)
 }
 
 // embedDests are the Sec-Fetch-Dest values of subresource loads: the ways a

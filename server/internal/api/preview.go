@@ -27,6 +27,7 @@ import (
 	"sync"
 
 	"hyperdrop/server/internal/mimetype"
+	"hyperdrop/server/internal/sharefs"
 )
 
 // unfurlerUAs are substrings identifying link-preview crawlers, matched
@@ -206,7 +207,14 @@ func (h *handler) fileCard(r *http.Request, v shareView, f fileView) ogCard {
 	// or not the video qualifies for inline play: it is header metadata, the
 	// same class of fact as the size.
 	mime, info, ok := videoCardFields(f, func() (*os.File, error) {
-		file, _, err := h.fs.Open(v.ID, f.Path)
+		// The header facts describe the bytes of the row the card reads: a
+		// file a publish committed meanwhile opens as another version, and
+		// the card goes without them.
+		file, _, opened, err := h.openStored(v.ID, f.Path)
+		if err == nil && opened.SHA256 != f.SHA256 {
+			file.Close()
+			return nil, sharefs.ErrNotFound
+		}
 		return file, err
 	})
 	if info.Duration > 0 {

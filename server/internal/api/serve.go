@@ -14,11 +14,19 @@ import (
 )
 
 // serveStoredFile streams from disk with correct MIME + disposition and full
-// Range support. The caller has already resolved the entry against the share,
-// and the entry carries its commit-time mime, the same one the viewable
-// verdict came from; sniffing is only the fallback for an entry with none.
+// Range support. The caller has already resolved the entry against the share;
+// what is served is the entry openEntry answers with the bytes it opened (a
+// stored file's row read again under the share's swap lock), so the type,
+// hash and length always describe the same version even when a publish
+// commits between the resolve and the open. The entry carries its
+// commit-time mime; sniffing is only the fallback for an entry with none.
 // The content hash becomes a strong ETag so a Range-resumed download
 // can't splice old and new bytes across a content replacement (If-Range).
+//
+// admit, when set, is asked about the opened entry before anything is
+// written, and answers false when it wrote the response itself: a /site
+// grant proves access for the type the request was resolved as, and an
+// entry that became a page meanwhile goes through the cookie gate.
 //
 // A linked entry opens through its source's root rather than the share's
 // (openEntry), which is the only difference between serving a folder the
@@ -32,13 +40,16 @@ import (
 // representation: its own length, an entity tag naming the link, no
 // Last-Modified (the page's date cannot see the icon change), and Range
 // answered from the rewritten bytes.
-func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, v shareView, f fileView, inline bool, icon func() string) {
-	rs, fi, err := h.openEntry(v, f)
+func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, v shareView, f fileView, inline bool, icon func() string, admit func(fileView) bool) {
+	rs, fi, f, err := h.openEntry(v, f)
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
 	defer rs.Close()
+	if admit != nil && !admit(f) {
+		return
+	}
 	name := path.Base(f.Path)
 	mimeType, sha256 := f.Mime, f.SHA256
 	switch {
@@ -49,8 +60,10 @@ func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, v shar
 		// the bytes are open here, so an XML or JSON name over binary
 		// content is caught before it is served inline as one.
 		mimeType = mimetype.Confirm(rs, mimeType)
-		inline = inline && mimetype.Viewable(mimeType)
 	}
+	// The viewable verdict the caller made is the resolved entry's; the
+	// opened one's type decides too.
+	inline = inline && mimetype.Viewable(mimeType)
 	sandboxDocument(w, mimeType)
 	// An `hev1` HEVC movie is rewritten to `hvc1` on the way out of the
 	// INLINE route, which is the one a browser plays: the same bitstream

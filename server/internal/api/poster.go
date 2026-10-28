@@ -252,6 +252,10 @@ func (h *handler) posterImage(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	// The poster is read without the share's swap lock, for the reason a
+	// gallery tile is (thumbImage): a sidecar the app writes whole
+	// (SetPoster), which no publish's commit renames, served with nothing
+	// from a file's row.
 	data, err := h.fs.Poster(v.ID)
 	if err != nil {
 		http.NotFound(w, r)

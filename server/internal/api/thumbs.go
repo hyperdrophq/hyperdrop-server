@@ -207,6 +207,10 @@ func (h *handler) thumbImage(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	// The tile is read without the share's swap lock: it is a sidecar the
+	// app writes whole (SetThumb), keyed by slug, which no publish's commit
+	// renames, and its response carries nothing from a file's row (no type,
+	// hash or length) that its bytes could disagree with.
 	data, err := h.fs.Thumb(v.ID, r.PathValue("slug"))
 	if err != nil {
 		http.NotFound(w, r)

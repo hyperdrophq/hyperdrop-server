@@ -40,7 +40,7 @@ func TestAFailedFilterReadServesNothingHidden(t *testing.T) {
 	}
 	o := hd.entryOpener(shareView{Share: d})
 	defer o.Close()
-	if f, _, err := o.open(fileView{Linked: true, File: metadb.File{Path: "a.jpg"}}); err == nil {
+	if f, _, _, err := o.open(fileView{Linked: true, File: metadb.File{Path: "a.jpg"}}); err == nil {
 		f.Close()
 		t.Fatal("the hidden entry opened")
 	}

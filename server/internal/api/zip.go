@@ -3,6 +3,7 @@ package api
 import (
 	"archive/zip"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -297,13 +298,21 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 		// has rebased; the bytes are always opened at the share-relative path.
 		entry := f
 		entry.Path = path.Join(dir, f.Path)
-		src, _, err := open.open(entry)
+		// Each entry opens under the share's swap lock (openStored), so it
+		// is one version of that file; entries opened on either side of a
+		// publish's commit carry their own side's bytes.
+		src, _, opened, err := open.open(entry)
+		if err == nil && declared && opened.Size != f.Size {
+			src.Close()
+			err = fmt.Errorf("%s changed size while the stream ran", entry.Path)
+		}
 		if err != nil {
-			// A file deleted while the stream runs. Without a declared length
-			// the archive simply goes on without it; with one, skipping would
-			// end the body short of its Content-Length, so the stream is
-			// abandoned instead and the client sees a failed download rather
-			// than an archive missing a file.
+			// A file deleted, or committed at another size, while the stream
+			// runs. Without a declared length the archive simply goes on
+			// without a deleted file and carries a resized one; with one,
+			// either would end the body off its Content-Length, so the stream
+			// is abandoned instead and the client sees a failed download
+			// rather than a damaged archive.
 			if declared {
 				log.Printf("zip %s: %v", id, err)
 				return
