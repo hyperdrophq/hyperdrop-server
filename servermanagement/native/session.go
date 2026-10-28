@@ -99,7 +99,7 @@ func (a *Actions) ClaimName(ctx context.Context, name string, in flow.Installed)
 	if err != nil {
 		return flow.Claim{}, err
 	}
-	info, err := c.ChooseDDNS(ctx, name)
+	info, err := c.ChooseDDNS(ctx, name, api.StepUp{})
 	if err != nil {
 		if nameTaken(err) {
 			return flow.Claim{Taken: true}, nil

@@ -86,7 +86,7 @@ func (a *Actions) AutoUpdateAsAdmin(ctx context.Context, in flow.Installed, set 
 	}
 	var s api.ServerSettings
 	if set != nil {
-		s, err = c.SetAutoUpdate(ctx, *set)
+		s, err = c.SetAutoUpdate(ctx, *set, api.StepUp{})
 	} else {
 		s, err = c.ServerSettings(ctx)
 	}
