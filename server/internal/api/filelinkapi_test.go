@@ -232,16 +232,53 @@ func TestOwnerShareCarriesFileKey(t *testing.T) {
 func TestPublicPagesNeverCarryFileKeys(t *testing.T) {
 	h := newTestAPI(t)
 	id := createShare(t, h, "s")
-	uploadFile(t, h, testToken, id, "a.txt", "A")
-	slug := getFileLinkShare(t, h, testToken, id).Files[0].Slug
-	rec := doReq(t, h, "POST", "/api/shares/"+id+"/file-links", testToken, `{"slugs":["`+slug+`"]}`)
-	var out mintAnswer
-	unmarshal(t, rec, &out)
-	key := out.Links[0].FileKey
-	for _, p := range []string{"/share/" + id, "/gallery/" + id, "/site/" + id + "/"} {
+	slug := uploadGetSlug(t, h, id, "a.txt", "A")
+	uploadFile(t, h, testToken, id, "b.txt", "B")
+	key := mintFileKey(t, h, testToken, id, slug)
+	for _, p := range []string{"/share/" + id, "/gallery/" + id, "/site/" + id + "/",
+		"/share/" + id + "?files=1", "/share/" + id + "/status"} {
 		rec := doReq(t, h, "GET", p, "", "")
-		if strings.Contains(rec.Body.String(), key) {
+		if strings.Contains(rec.Body.String(), key) || strings.Contains(rec.Body.String(), "fileKey") {
 			t.Errorf("%s carries the key", p)
 		}
+	}
+	// The probes reach the file: the listing names it and the status poll
+	// answers it, so a key left out of them is left out of a page that
+	// describes the file.
+	if rec := doReq(t, h, "GET", "/share/"+id+"?files=1", "", ""); rec.Code != 200 || !strings.Contains(rec.Body.String(), "a.txt") {
+		t.Fatalf("?files=1 = %d, does not list the file", rec.Code)
+	}
+	if rec := doReq(t, h, "GET", "/share/"+id+"/status", "", ""); rec.Code != 200 || !strings.HasPrefix(rec.Header().Get("Content-Type"), "application/json") {
+		t.Fatalf("status = %d %q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+}
+
+func TestALiveSharesPublicPagesNeverCarryFileKeys(t *testing.T) {
+	h := newTestLiveShareHandler(t)
+	mux := h.routes()
+	rec := doReq(t, mux, "POST", "/api/live-share", testToken, liveShareKeysBody)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body)
+	}
+	var created liveShareKeyedOut
+	unmarshal(t, rec, &created)
+	for _, p := range []string{"/share/" + created.ID, "/share/" + created.ID + "?files=1",
+		"/share/" + created.ID + "/status", "/gallery/" + created.ID} {
+		rec := doReq(t, mux, "GET", p, "", "")
+		body := rec.Body.String()
+		for _, f := range created.Files {
+			if !shareid.ValidFileKey(f.FileKey) {
+				t.Fatalf("%s has no key", f.Path)
+			}
+			if strings.Contains(body, f.FileKey) {
+				t.Errorf("%s carries the key of %s", p, f.Path)
+			}
+		}
+		if strings.Contains(body, "fileKey") {
+			t.Errorf("%s names a fileKey field", p)
+		}
+	}
+	if rec := doReq(t, mux, "GET", "/share/"+created.ID, "", ""); rec.Code != 200 || !strings.Contains(rec.Body.String(), "b.txt") {
+		t.Fatalf("the live listing = %d, does not list its files", rec.Code)
 	}
 }

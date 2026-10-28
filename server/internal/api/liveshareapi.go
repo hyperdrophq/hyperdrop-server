@@ -71,14 +71,16 @@ func liveShareView(rec liveshare.Record) shareView {
 }
 
 // liveShareAnswer is the owner's answer for a live record: the share as
-// every route shapes it, with each file's direct-link key. The files of the
-// view follow the record's order, one for one.
+// every route shapes it, with each file's direct-link key, paired with its
+// file by slug, so the answer's order never decides which key a file gets.
 func liveShareAnswer(rec liveshare.Record) shareOut {
 	so := toShareOut(liveShareView(rec))
+	keys := make(map[string]string, len(rec.Files))
+	for _, f := range rec.Files {
+		keys[f.Slug] = f.Key
+	}
 	for i := range so.Files {
-		if i < len(rec.Files) {
-			so.Files[i].FileKey = rec.Files[i].Key
-		}
+		so.Files[i].FileKey = keys[so.Files[i].Slug]
 	}
 	return so
 }
