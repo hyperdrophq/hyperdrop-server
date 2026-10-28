@@ -213,7 +213,7 @@ func (h *handler) serveFileLink(w http.ResponseWriter, r *http.Request, download
 		return
 	}
 	// No page icon: its address would need a second key.
-	h.serveStoredFile(w, r, v, f, inline, nil)
+	h.serveStoredFile(w, r, v, f, inline, nil, nil)
 }
 
 // applyFileLinkNoEmbed is applyNoEmbed for a file link: the same

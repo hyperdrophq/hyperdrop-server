@@ -291,7 +291,15 @@ func TestThePreviousReleaseServesAVolumeThisTreeWrote(t *testing.T) {
 	if err != nil {
 		t.Fatalf("server %s lists the administrator's shares: %v", prevrelease.Version, err)
 	}
-	if len(sites.Shares) != 1 || sites.Shares[0].ID != v.siteID || len(sites.Shares[0].Files) != 2 || sites.TotalBytes != 14 {
+	// The volume holds other shares of this owner; the published site is
+	// found by its id.
+	var published *prevrelease.Share
+	for i := range sites.Shares {
+		if sites.Shares[i].ID == v.siteID {
+			published = &sites.Shares[i]
+		}
+	}
+	if published == nil || len(published.Files) != 2 || published.Bytes != 14 {
 		t.Fatalf("server %s lists the published site as %+v", prevrelease.Version, sites)
 	}
 	if f, err := prev.ResolveSlug(v.siteID, v.slugIndex); err != nil || f.Path != "index.html" || f.Size != 9 || f.SHA256 != strings.Repeat("a", 64) {
