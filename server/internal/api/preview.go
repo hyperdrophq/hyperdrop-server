@@ -247,7 +247,7 @@ func (h *handler) withVideo(card ogCard, v shareView, f fileView) ogCard {
 		// The header facts describe the bytes of the row the card reads: a
 		// file a publish committed meanwhile opens as another version, and
 		// the card goes without them.
-		file, _, opened, err := h.openStored(v.ID, f.Path)
+		file, _, opened, err := h.openStored(v.ID, f.Path, f.Slug)
 		if err == nil && opened.SHA256 != f.SHA256 {
 			file.Close()
 			return nil, sharefs.ErrNotFound

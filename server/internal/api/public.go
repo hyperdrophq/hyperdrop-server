@@ -163,7 +163,10 @@ func (h *handler) openEntry(v shareView, f fileView) (io.ReadSeekCloser, os.File
 // unlocked. A row that is gone or still pending opens nothing, and neither
 // do bytes whose size is not the row's: a row is never served over bytes
 // it does not name (a rename that failed left the file it was to replace).
-func (h *handler) openStored(id, rel string) (*os.File, os.FileInfo, fileView, error) {
+// slug is the one the caller resolved: a row at rel under another slug is
+// another file that has taken the path since, and opens nothing either. A
+// replace, a publish's included, keeps the slug and opens.
+func (h *handler) openStored(id, rel, slug string) (*os.File, os.FileInfo, fileView, error) {
 	var (
 		file *os.File
 		fi   os.FileInfo
@@ -174,7 +177,7 @@ func (h *handler) openStored(id, rel string) (*os.File, os.FileInfo, fileView, e
 		if row, err = h.db.File(id, rel); err != nil {
 			return err
 		}
-		if row.Pending {
+		if row.Pending || row.Slug != slug {
 			return sharefs.ErrNotFound
 		}
 		file, fi, err = h.fs.Open(id, row.Path)
@@ -208,7 +211,7 @@ func (h *handler) entryOpener(v shareView) *entryOpener {
 // file's row as openStored read it, a linked entry as f names it.
 func (o *entryOpener) open(f fileView) (io.ReadSeekCloser, os.FileInfo, fileView, error) {
 	if !f.Linked {
-		file, fi, row, err := o.h.openStored(o.v.ID, f.Path)
+		file, fi, row, err := o.h.openStored(o.v.ID, f.Path, f.Slug)
 		if err != nil {
 			return nil, nil, fileView{}, err
 		}
