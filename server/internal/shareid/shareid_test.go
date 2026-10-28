@@ -164,3 +164,19 @@ func TestValidFileKeyRefuses(t *testing.T) {
 		}
 	}
 }
+
+func TestValidNewRelPathCapsTheDepth(t *testing.T) {
+	deep := func(n int) string { return strings.TrimSuffix(strings.Repeat("d/", n), "/") }
+	if !ValidNewRelPath(deep(MaxRelPathDepth)) {
+		t.Errorf("%d segments refused, want accepted", MaxRelPathDepth)
+	}
+	if ValidNewRelPath(deep(MaxRelPathDepth + 1)) {
+		t.Errorf("%d segments accepted, want refused", MaxRelPathDepth+1)
+	}
+	if !ValidRelPath(deep(MaxRelPathDepth + 1)) {
+		t.Errorf("ValidRelPath of %d segments refused: reads and deletes must still reach it", MaxRelPathDepth+1)
+	}
+	if ValidNewRelPath("../x") || ValidNewRelPath("") {
+		t.Error("ValidNewRelPath accepted an unclean path")
+	}
+}

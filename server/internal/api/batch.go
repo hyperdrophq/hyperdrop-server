@@ -91,6 +91,10 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		hdr.Name = h.spelled(v.ID, relPath(hdr.Name), "")
+		if tooDeep(hdr.Name) {
+			writeBatchResult(w, committed, entryRefusal(hdr.Name, errPathTooDeep))
+			return
+		}
 		if len(committed) >= batchMaxFiles {
 			writeBatchResult(w, committed, refuse(http.StatusRequestEntityTooLarge, "",
 				"batch holds more than the limit of files"))
@@ -200,6 +204,10 @@ func (h *handler) uploadBatchStaged(w http.ResponseWriter, tr *tar.Reader, v sha
 			return
 		}
 		name := relPath(hdr.Name)
+		if tooDeep(name) {
+			writeBatchResult(w, stagedFiles, entryRefusal(name, errPathTooDeep))
+			return
+		}
 		if len(stagedFiles) >= batchMaxFiles {
 			writeBatchResult(w, stagedFiles, refuse(http.StatusRequestEntityTooLarge, "",
 				"batch holds more than the limit of files"))

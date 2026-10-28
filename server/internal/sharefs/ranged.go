@@ -53,7 +53,7 @@ var beforeRecord func() error
 // early records what landed; a body longer than its range records nothing
 // and is refused. Complete in the answer tells the caller to commit.
 func (f *FS) WriteRange(id, rel string, r io.Reader, rg Range, total int64, session string, onCreate func() error) (RangeState, error) {
-	if !shareid.ValidRelPath(rel) {
+	if !shareid.ValidNewRelPath(rel) {
 		return RangeState{}, ErrBadPath
 	}
 	return f.writeRange(id, plainPart(rel), r, rg, total, session, onCreate)

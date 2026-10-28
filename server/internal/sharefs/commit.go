@@ -77,7 +77,7 @@ func (f *FS) Commit(id, rel string, expect int64, record Record) (Committed, err
 // not depend on the bytes (a path an anonymous upload must not replace) is
 // decided there rather than by record, after the rename.
 func (f *FS) CommitChecked(id, rel string, expect int64, check func() error, record Record) (Committed, error) {
-	if !shareid.ValidRelPath(rel) {
+	if !shareid.ValidNewRelPath(rel) {
 		return Committed{}, ErrBadPath
 	}
 	unlock := f.lockPath(id, rel)

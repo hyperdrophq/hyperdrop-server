@@ -308,6 +308,12 @@ func (h *handler) publishCommit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "base names more paths than the commit publishes and deletes")
 		return
 	}
+	for _, p := range files {
+		if tooDeep(p) {
+			writeRefusal(w, errPathTooDeep)
+			return
+		}
+	}
 	named := make(map[string]bool, len(files)+len(deletes))
 	for _, p := range append(append([]string{}, files...), deletes...) {
 		if !shareid.ValidRelPath(p) {

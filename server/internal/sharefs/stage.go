@@ -434,7 +434,7 @@ func (f *FS) retireStage(id, pid string) error {
 // session or total starts the path's part again, as WriteRange does.
 // ErrNoStage when the publish is not open.
 func (f *FS) WriteRangeStaged(id, pid, rel string, r io.Reader, rg Range, total int64, session string) (RangeState, error) {
-	if !shareid.ValidRelPath(rel) {
+	if !shareid.ValidNewRelPath(rel) {
 		return RangeState{}, ErrBadPath
 	}
 	if !shareid.ValidPublishID(pid) {
@@ -476,7 +476,7 @@ func (f *FS) PartRangesStaged(id, pid, rel, session string) (RangeState, bool) {
 // discards the part. ErrNoStage when the publish is not open, ErrStageFull
 // when rel is a new path past the publish's cap.
 func (f *FS) WriteStaged(id, pid, rel string, r io.Reader) (Staged, error) {
-	if !shareid.ValidRelPath(rel) {
+	if !shareid.ValidNewRelPath(rel) {
 		return Staged{}, ErrBadPath
 	}
 	if !shareid.ValidPublishID(pid) {

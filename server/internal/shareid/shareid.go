@@ -151,3 +151,16 @@ func ValidRelPath(p string) bool {
 	}
 	return true
 }
+
+// MaxRelPathDepth bounds the segments of a path a request CREATES: far
+// deeper than any real tree, shallow enough that a share cannot be made of a
+// directory chain whose every walk costs a syscall per level.
+const MaxRelPathDepth = 128
+
+// ValidNewRelPath is ValidRelPath for a path about to be created (an upload,
+// a folder, a move's destination): it also holds at most MaxRelPathDepth
+// segments. Reads, listings, deletes and a move's source keep ValidRelPath,
+// so a file stored deeper stays reachable.
+func ValidNewRelPath(p string) bool {
+	return ValidRelPath(p) && strings.Count(p, "/") < MaxRelPathDepth
+}

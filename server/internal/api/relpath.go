@@ -2,8 +2,11 @@ package api
 
 import (
 	"net/http"
+	"strconv"
 
 	"golang.org/x/text/unicode/norm"
+
+	"hyperdrop/server/internal/shareid"
 )
 
 // relPath is the one spelling rule for a relpath a request names as a
@@ -40,6 +43,17 @@ func (h *handler) spelled(id, rel, moving string) string {
 
 // relPathParam is the {path...} wildcard through relPath.
 func relPathParam(r *http.Request) string { return relPath(r.PathValue("path")) }
+
+// errPathTooDeep refuses a path a request would create deeper than
+// shareid.MaxRelPathDepth segments: a 400 like any other unusable path.
+var errPathTooDeep = refuse(http.StatusBadRequest, "path-too-deep",
+	"a path holds at most "+strconv.Itoa(shareid.MaxRelPathDepth)+" folders and a name")
+
+// tooDeep reports whether rel is a clean path past the creation depth cap.
+// A path that is not clean at all is refused by the route's own check.
+func tooDeep(rel string) bool {
+	return shareid.ValidRelPath(rel) && !shareid.ValidNewRelPath(rel)
+}
 
 // relPaths is relPath over a list, nil for nil.
 func relPaths(in []string) []string {

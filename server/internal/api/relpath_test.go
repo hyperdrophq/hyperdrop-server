@@ -4,11 +4,14 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"hyperdrop/server/internal/linked"
+	"hyperdrop/server/internal/metadb"
+	"hyperdrop/server/internal/shareid"
 )
 
 // café spelled both ways: composed (NFC) and decomposed (NFD), the spelling
@@ -139,5 +142,75 @@ func TestALinkedEntryIsMatchedInNFC(t *testing.T) {
 		if paths := sharePaths(t, h, testToken, id); len(paths) != 2 {
 			t.Fatalf("after showing %q the share lists %v, want both", spelled, paths)
 		}
+	}
+}
+
+func deepPath(n int, leaf string) string {
+	return strings.Repeat("d/", n-1) + leaf
+}
+
+func TestAnUploadDeeperThanTheCapIsRefused(t *testing.T) {
+	h, b := newTestAPIBackend(t)
+	id := createShare(t, h, "deep")
+	ok, deep := deepPath(shareid.MaxRelPathDepth, "f.txt"), deepPath(shareid.MaxRelPathDepth+1, "f.txt")
+
+	if rec := doReqResume(t, h, "/api/shares/"+id+"/files/"+deep, "x", "0", "1"); rec.Code != 400 {
+		t.Fatalf("single PUT too deep = %d %s, want 400", rec.Code, rec.Body)
+	}
+	rec := postBatch(t, h, id, testToken, tarOf(t, map[string]string{deep: "x"}, nil), "")
+	if rec.Code != 400 {
+		t.Fatalf("batch too deep = %d %s, want 400", rec.Code, rec.Body)
+	}
+	if rec := doReq(t, h, "POST", "/api/shares/"+id+"/folders", testToken, `{"path":"`+deepPath(shareid.MaxRelPathDepth+1, "x")+`"}`); rec.Code != 400 {
+		t.Fatalf("folder too deep = %d %s, want 400", rec.Code, rec.Body)
+	}
+	if rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"m","files":[{"path":"`+deep+`","size":1}]}`); rec.Code != 400 {
+		t.Fatalf("manifest too deep = %d %s, want 400", rec.Code, rec.Body)
+	}
+
+	if rec := doReqResume(t, h, "/api/shares/"+id+"/files/"+ok, "x", "0", "1"); rec.Code != 201 {
+		t.Fatalf("PUT at the cap = %d %s, want 201", rec.Code, rec.Body)
+	}
+	rec = doReq(t, h, "POST", "/api/shares/"+id+"/move", testToken, `{"from":"`+ok+`","to":"`+deep+`"}`)
+	if rec.Code != 400 {
+		t.Fatalf("move destination too deep = %d %s, want 400", rec.Code, rec.Body)
+	}
+	if _, err := b.DB.File(id, ok); err != nil {
+		t.Fatalf("the move source vanished: %v", err)
+	}
+	if _, err := b.DB.File(id, deep); err == nil {
+		t.Fatal("a row was written for a refused path")
+	}
+	if _, err := os.Stat(filepath.Join(b.FS.DataDir(), "shares", id, "files", filepath.FromSlash(deep))); err == nil {
+		t.Fatal("bytes were stored for a refused path")
+	}
+	if parts, _ := os.ReadDir(filepath.Join(b.FS.DataDir(), "shares", id, "parts")); len(parts) != 0 {
+		t.Fatalf("%d parts staged for refused paths", len(parts))
+	}
+}
+
+func TestAFileAlreadyDeeperThanTheCapStaysReachable(t *testing.T) {
+	h, b := newTestAPIBackend(t)
+	id := createShare(t, h, "old")
+	rel := deepPath(shareid.MaxRelPathDepth+2, "old.txt")
+	dir := filepath.Join(b.FS.DataDir(), "shares", id, "files", filepath.FromSlash(path.Dir(rel)))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Skipf("the filesystem cannot hold the path: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "old.txt"), []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := b.DB.CommitFile(metadb.CommitInput{ShareID: id, Path: rel, Size: 3, Mime: "text/plain"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if paths := sharePaths(t, h, testToken, id); len(paths) != 1 || paths[0] != rel {
+		t.Fatalf("listing = %v, want the deep file", paths)
+	}
+	if rec := doReq(t, h, "GET", "/download/"+id+"/"+f.Slug, testToken, ""); rec.Code != 200 || rec.Body.String() != "old" {
+		t.Fatalf("download = %d %q", rec.Code, rec.Body)
+	}
+	if rec := doReq(t, h, "DELETE", "/api/shares/"+id+"/files/"+rel, testToken, ""); rec.Code != 200 {
+		t.Fatalf("delete = %d %s", rec.Code, rec.Body)
 	}
 }

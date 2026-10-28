@@ -34,7 +34,7 @@ func (h *handler) moveFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	from, to := relPath(body.From), relPath(body.To)
-	if !shareid.ValidRelPath(from) || !shareid.ValidRelPath(to) {
+	if !shareid.ValidRelPath(from) || !shareid.ValidNewRelPath(to) {
 		writeError(w, http.StatusBadRequest, "from and to must be clean relative paths")
 		return
 	}

@@ -1347,6 +1347,12 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 				len(req.Files), maxManifestFiles))
 		return
 	}
+	for _, f := range req.Files {
+		if tooDeep(f.Path) {
+			writeRefusal(w, errPathTooDeep)
+			return
+		}
+	}
 	if req.Entry != "" && !shareid.ValidRelPath(req.Entry) {
 		writeError(w, http.StatusBadRequest, "entry must be a relative path inside the share")
 		return
@@ -1707,6 +1713,10 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 	rel := relPathParam(r)
 	v, u, ok := h.ownedShareMeta(w, r)
 	if !ok {
+		return
+	}
+	if tooDeep(rel) {
+		writeRefusal(w, errPathTooDeep)
 		return
 	}
 	// ?publish=<pid> stages the upload into an open publish (publish.go):

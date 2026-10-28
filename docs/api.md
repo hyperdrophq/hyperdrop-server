@@ -742,6 +742,7 @@ Refusals, in the order the server checks them:
 |---|---|---|
 | `404` | `not-found` | Unknown share, or another account's. |
 | `400` | `path-taken` | The path would list on top of an entry a linked source serves ([§ Linked shares](#linked-shares)). |
+| `400` | `path-too-deep` | A path an upload, batch entry, folder, move destination, manifest entry or publish file would create holds more than 128 segments. Files already stored deeper stay readable and deletable. |
 | `409` | `text-share` | A second path in a text share. |
 | `415` | | A `Content-Encoding` other than `zstd` or `identity`. |
 | `400` | | A missing or malformed `Upload-Session`, `Upload-Total` or `Upload-Range`; a relpath that is not valid; a body longer than its range; a chunk that would leave the upload holding more than 4,096 separate ranges; a body for an empty file. |

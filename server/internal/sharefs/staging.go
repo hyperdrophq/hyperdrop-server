@@ -104,7 +104,7 @@ func (f *FS) diskFullErr() error {
 // inode, the digest sidecar's write fails harmlessly and the Commit that
 // follows answers ErrNotFound through root.
 func (f *FS) Write(id, rel string, r io.Reader) (int64, error) {
-	if !shareid.ValidRelPath(rel) {
+	if !shareid.ValidNewRelPath(rel) {
 		return 0, ErrBadPath
 	}
 	unlock := f.lockPath(id, rel)
