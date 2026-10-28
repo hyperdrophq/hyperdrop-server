@@ -9,6 +9,9 @@ const (
 	pushKindAccessRevoked = "accessRevoked"
 	pushKindDomain        = "domain"
 	pushKindServerUpdate  = "serverUpdate"
+	// pushKindDomainChanged is the server's address changing, told to every
+	// admin (pushdomainchange.go): never muted and never left to a computer.
+	pushKindDomainChanged = "domainChanged"
 	// pushKindDeviceSignedIn is a computer a phone signed in
 	// (pushsignin.go): sent to every other registered device of the
 	// account whatever any computer's activity, and never muted.

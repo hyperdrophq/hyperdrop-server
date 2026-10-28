@@ -37,13 +37,14 @@ const (
 // The server's own rows in push_state live under the empty owner, which no
 // account can have and PrunePushState never removes.
 const (
-	pushStateServer = ""
-	pushStateAlive  = "alive"        // the heartbeat: unix seconds of the last sweep
-	pushStateInbox  = "inbox"        // an owner's inboxannounce.State
-	pushStateRevoke = "revoke"       // an owner's revokeannounce.State
-	pushStateDomain = "domain"       // the server's domainconn.Memory
-	pushStateUpdate = "serverUpdate" // the server-update reminder keys pushed
-	pushStateSignIn = "signIn"       // an owner's announced phone sign-ins (pushsignin.go)
+	pushStateServer       = ""
+	pushStateAlive        = "alive"        // the heartbeat: unix seconds of the last sweep
+	pushStateInbox        = "inbox"        // an owner's inboxannounce.State
+	pushStateRevoke       = "revoke"       // an owner's revokeannounce.State
+	pushStateDomain       = "domain"       // the server's domainconn.Memory
+	pushStateUpdate       = "serverUpdate" // the server-update reminder keys pushed
+	pushStateDomainChange = "domainChange" // the address-change keys pushed (pushdomainchange.go)
+	pushStateSignIn       = "signIn"       // an owner's announced phone sign-ins (pushsignin.go)
 )
 
 // pushLogEvery is how often one recurring failure is logged: a pass runs
@@ -69,8 +70,10 @@ type pusher struct {
 	incoming func(shareID string) []inboxannounce.Claim
 	domain   func() (domainconn.Facts, string) // nil = no free name to watch
 	updates  func() []updatenotice.Notice      // nil = nothing to watch
-	revoked  func(owner string) ([]metadb.RevokedSource, error)
-	now      func() time.Time
+	// domainChanges lists the address changes to tell admins of; nil = none.
+	domainChanges func() []domainconn.ChangeNotice
+	revoked       func(owner string) ([]metadb.RevokedSource, error)
+	now           func() time.Time
 	// setState, unseenOf, adminNames and tokenLive are the database calls
 	// whose failure changes what is sent; tests replace them to fail.
 	setState   func(owner, kind, value string) error
@@ -258,7 +261,8 @@ func (p *pusher) pass(ctx context.Context) {
 	}
 	d := p.domainPass(ctx)
 	u := p.updatePass(ctx)
-	p.settled(pushStateServer, d && u, &complete)
+	c := p.domainChangePass(ctx)
+	p.settled(pushStateServer, d && u && c, &complete)
 	if complete {
 		p.amnesia, p.recorded = false, nil
 	}

@@ -340,6 +340,17 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 			h.push.domain = func() (domainconn.Facts, string) { return ddnsFacts(upd) }
 		}
 		h.push.updates = func() []updatenotice.Notice { return h.updates.Facts().Notices }
+		h.push.domainChanges = func() []domainconn.ChangeNotice {
+			list, err := h.db.DomainChanges(time.Now())
+			if err != nil {
+				return nil
+			}
+			out := make([]domainconn.ChangeNotice, 0, len(list))
+			for _, c := range list {
+				out = append(out, domainconn.NoticeOf(c))
+			}
+			return out
+		}
 	}
 	return h
 }

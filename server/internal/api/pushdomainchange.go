@@ -1,0 +1,85 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+
+	"hyperdrop/core/domainconn"
+	"hyperdrop/core/pushseal"
+)
+
+// sentDomainChangeKeys bounds the memory of address changes pushed: the
+// server lists no more than domainconn.ChangesKept at a time.
+const sentDomainChangeKeys = 16
+
+// domainChangeMemory is the address-change keys already pushed, oldest
+// first.
+type domainChangeMemory struct {
+	Sent []string `json:"sent"`
+}
+
+// domainChangePass pushes each address change not yet told to every admin's
+// devices, once (admins read each pass, so a demoted admin is not told;
+// deliver reaches no suspended or expired account). The keys are recorded
+// BEFORE sending, and a pass that meets the changes for the first time (a
+// new server, or one back from an absence) only records them. Unlike the
+// reminders it never asks p.quiet: a computer in use must not silence the
+// one warning an administrator who did not move the server needs. It answers
+// whether the changes were recorded completely.
+func (p *pusher) domainChangePass(ctx context.Context) (complete bool) {
+	if p.domainChanges == nil {
+		return true
+	}
+	raw, stored, err := p.db.PushState(pushStateServer, pushStateDomainChange)
+	if err != nil {
+		p.logEvery("domain-change-state", "push: domain-change memory: %v", err)
+		return false
+	}
+	var mem domainChangeMemory
+	parsed := stored && json.Unmarshal([]byte(raw), &mem) == nil
+	if !parsed {
+		mem = domainChangeMemory{}
+	}
+	known := parsed && !(p.amnesia && !p.recorded[pushStateServer])
+	var fresh []domainconn.ChangeNotice
+	for _, n := range p.domainChanges() {
+		if i := slices.Index(mem.Sent, n.Key); i >= 0 {
+			mem.Sent = slices.Delete(mem.Sent, i, i+1)
+		} else {
+			fresh = append(fresh, n)
+		}
+		mem.Sent = append(mem.Sent, n.Key)
+	}
+	if len(mem.Sent) > sentDomainChangeKeys {
+		mem.Sent = mem.Sent[len(mem.Sent)-sentDomainChangeKeys:]
+	}
+	if mem.Sent == nil {
+		mem.Sent = []string{}
+	}
+	var admins []string
+	if known && len(fresh) > 0 {
+		// Who to tell is read before the keys are recorded: without it,
+		// record nothing, so the next pass sends the same changes.
+		var err error
+		if admins, err = p.adminNames(); err != nil {
+			p.logEvery("admins", "push: admins: %v", err)
+			return false
+		}
+	}
+	if !p.saveState(pushStateServer, pushStateDomainChange, mem) {
+		return false
+	}
+	if !known || len(fresh) == 0 {
+		return true
+	}
+	for _, a := range admins {
+		if ctx.Err() != nil {
+			return true
+		}
+		for _, n := range fresh {
+			p.deliver(ctx, a, pushKindDomainChanged, "dc-"+n.Key, pushseal.Message{Title: n.Title, Body: n.Body, Thread: "domain-changed"})
+		}
+	}
+	return true
+}
