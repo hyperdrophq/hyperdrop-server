@@ -52,7 +52,9 @@ func (h *handler) setThumb(w http.ResponseWriter, r *http.Request) {
 	// body is a check the other two skip, and asks whether the slug names a
 	// file of the share under the lock a delete's tile removal takes.
 	slug := r.PathValue("slug")
-	switch err := h.fs.SetThumb(v.ID, slug, data, func() bool { return h.shareHoldsSlug(v, slug) }); {
+	switch err := h.fs.SetThumb(v.ID, v.Owner, slug, data, func() (int64, bool) { return h.shareFileSize(v, slug) }); {
+	case errors.Is(err, sharefs.ErrTooLarge):
+		writeErrorCode(w, http.StatusRequestEntityTooLarge, "thumb-too-large", err.Error())
 	case errors.Is(err, sharefs.ErrNotFound):
 		writeErrorCode(w, http.StatusNotFound, "not-found", "no such file in this share")
 	case errors.Is(err, sharefs.ErrBadRequest):
@@ -64,16 +66,19 @@ func (h *handler) setThumb(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// shareHoldsSlug reports whether a slug names one of this share's files. The
-// file rows answer first and answer for a share of any size, the view's own
-// list second: a LINKED entry's slug is minted beside the walk rather than
-// stored as a file row, so the walk is the only place that names it.
-func (h *handler) shareHoldsSlug(v shareView, slug string) bool {
-	if _, err := h.db.ResolveSlug(v.ID, slug); err == nil {
-		return true
+// shareFileSize answers the size of the file a slug names and whether this
+// share holds it. The file rows answer first and answer for a share of any
+// size, the view's own list second: a LINKED entry's slug is minted beside the
+// walk rather than stored as a file row, so the walk is the only place that
+// names it.
+func (h *handler) shareFileSize(v shareView, slug string) (int64, bool) {
+	if f, err := h.db.ResolveSlug(v.ID, slug); err == nil {
+		return f.Size, true
 	}
-	_, ok := v.FileBySlug(slug)
-	return ok
+	if f, ok := v.FileBySlug(slug); ok {
+		return f.Size, true
+	}
+	return 0, false
 }
 
 // galleryMetaIn is one item as a client sends it. Field names are spelled out
@@ -287,13 +292,15 @@ type sidecarBatchResult struct {
 // An entry whose name yields no slug is skipped, so a caller that sends a
 // name this route does not understand loses that entry and nothing else.
 //
-// `holds` decides whether a slug names one of this share's files, which is
-// what bounds the number of tiles a share can accumulate: without it a client
-// could mint slugs forever and fill the directory with bytes no quota counts.
+// `holds` answers whether a slug names one of this share's files and how big
+// that file is, which bounds both the number of tiles a share can accumulate
+// and the size of each: without it a client could mint slugs forever and fill
+// the directory with bytes no quota counts. `owner` is the account whose room
+// above the disk reserve each tile is admitted against.
 // A free function taking the file layer rather than a handler method: the
 // file layer is all it needs.
-func readSidecarTar(fs *sharefs.FS, w http.ResponseWriter, r *http.Request, shareID string,
-	holds func(slug string) bool, slug func(hdr *tar.Header) string) {
+func readSidecarTar(fs *sharefs.FS, w http.ResponseWriter, r *http.Request, shareID, owner string,
+	holds func(slug string) (int64, bool), slug func(hdr *tar.Header) string) {
 	body, cleanup, _, err := decodeBody(w, r)
 	if err != nil {
 		return // decodeBody has already answered
@@ -367,7 +374,7 @@ func readSidecarTar(fs *sharefs.FS, w http.ResponseWriter, r *http.Request, shar
 		}
 		name := slug(hdr)
 		if name == "" || int64(entry.Len()) > thumbMaxBytes ||
-			fs.SetThumb(shareID, name, entry.Bytes(), func() bool { return holds(name) }) != nil {
+			fs.SetThumb(shareID, owner, name, entry.Bytes(), func() (int64, bool) { return holds(name) }) != nil {
 			res.Skipped = append(res.Skipped, hdr.Name)
 			continue
 		}
@@ -382,6 +389,6 @@ func (h *handler) setThumbBatch(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	readSidecarTar(h.fs, w, r, v.ID, func(slug string) bool { return h.shareHoldsSlug(v, slug) },
+	readSidecarTar(h.fs, w, r, v.ID, v.Owner, func(slug string) (int64, bool) { return h.shareFileSize(v, slug) },
 		func(hdr *tar.Header) string { return strings.TrimSuffix(path.Base(hdr.Name), ".jpg") })
 }

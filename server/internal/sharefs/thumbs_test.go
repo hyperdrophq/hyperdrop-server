@@ -41,7 +41,7 @@ func TestValidSlugAcceptsOnlyTheUUIDShape(t *testing.T) {
 func TestThumbsRoundTripAndAreValidated(t *testing.T) {
 	f := openTest(t)
 	pic := jpegBytes(t)
-	if err := f.SetThumb(testID, slugA, pic, nil); err != nil {
+	if err := f.SetThumb(testID, "alice", slugA, pic, nil); err != nil {
 		t.Fatal(err)
 	}
 	if entries, err := os.ReadDir(filepath.Join(shareDir(f, testID), thumbsDirName)); err != nil {
@@ -63,19 +63,19 @@ func TestThumbsRoundTripAndAreValidated(t *testing.T) {
 	if _, err := f.Thumb("abcdefghjm", slugA); !errors.Is(err, ErrNoThumb) {
 		t.Fatalf("missing share: %v", err)
 	}
-	if err := f.SetThumb(testID, "not-a-slug", pic, nil); !errors.Is(err, ErrNotFound) {
+	if err := f.SetThumb(testID, "alice", "not-a-slug", pic, nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("bad slug: %v", err)
 	}
-	if err := f.SetThumb(testID, slugB, []byte("not a jpeg"), nil); !errors.Is(err, ErrBadRequest) {
+	if err := f.SetThumb(testID, "alice", slugB, []byte("not a jpeg"), nil); !errors.Is(err, ErrBadRequest) {
 		t.Fatalf("not a JPEG: %v", err)
 	}
-	if err := f.SetThumb(testID, slugB, nil, nil); !errors.Is(err, ErrBadRequest) {
+	if err := f.SetThumb(testID, "alice", slugB, nil, nil); !errors.Is(err, ErrBadRequest) {
 		t.Fatalf("empty: %v", err)
 	}
-	if err := f.SetThumb(testID, slugB, make([]byte, SidecarMaxBytes+1), nil); !errors.Is(err, ErrBadRequest) {
+	if err := f.SetThumb(testID, "alice", slugB, make([]byte, SidecarMaxBytes+1), nil); !errors.Is(err, ErrBadRequest) {
 		t.Fatalf("oversize: %v", err)
 	}
-	if err := f.SetThumb(testID, slugB, pic, nil); err != nil {
+	if err := f.SetThumb(testID, "alice", slugB, pic, nil); err != nil {
 		t.Fatal(err)
 	}
 	slugs, err := f.ThumbSlugs(testID)
@@ -118,7 +118,7 @@ func TestConcurrentSidecarWritesNeverInterleave(t *testing.T) {
 		read  func() ([]byte, error)
 	}{
 		{"thumb",
-			func(data []byte) error { return f.SetThumb(testID, slugA, data, nil) },
+			func(data []byte) error { return f.SetThumb(testID, "alice", slugA, data, nil) },
 			func() ([]byte, error) { return f.Thumb(testID, slugA) }},
 		{"poster",
 			func(data []byte) error { return f.SetPoster(testID, "", data) },
@@ -151,21 +151,54 @@ func TestConcurrentSidecarWritesNeverInterleave(t *testing.T) {
 func TestSetThumbAsksItsCheckUnderTheTileLock(t *testing.T) {
 	f := openTest(t)
 	pic := jpegBytes(t)
-	if err := f.SetThumb(testID, slugA, pic, func() bool { return false }); !errors.Is(err, ErrNotFound) {
+	if err := f.SetThumb(testID, "alice", slugA, pic, func() (int64, bool) { return 0, false }); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("a tile for a slug the share does not hold = %v", err)
 	}
 	if _, err := f.Thumb(testID, slugA); !errors.Is(err, ErrNoThumb) {
 		t.Fatalf("the refused tile was stored: %v", err)
 	}
-	if err := f.SetThumb(testID, slugA, pic, func() bool {
+	if err := f.SetThumb(testID, "alice", slugA, pic, func() (int64, bool) {
 		l, done := f.pathLockFor(testID, thumbRel(slugA))
 		defer done()
 		if l.mu.TryLock() {
 			l.mu.Unlock()
 			t.Error("the check ran outside the tile lock")
 		}
-		return true
+		return 0, true
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSetThumbIsCappedByItsFilesSize(t *testing.T) {
+	f := openTest(t)
+	pic := jpegBytes(t)
+	padded := func(n int) []byte { return append(append([]byte{}, pic...), make([]byte, n-len(pic))...) }
+	holds := func(size int64) func() (int64, bool) { return func() (int64, bool) { return size, true } }
+	if err := f.SetThumb(testID, "alice", slugA, padded(MinThumbCap+1), holds(1)); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("a tile over the floor for a 1-byte file = %v, want ErrTooLarge", err)
+	}
+	if _, err := f.Thumb(testID, slugA); !errors.Is(err, ErrNoThumb) {
+		t.Fatalf("the refused tile was stored: %v", err)
+	}
+	if err := f.SetThumb(testID, "alice", slugA, padded(MinThumbCap), holds(1)); err != nil {
+		t.Fatalf("a tile at the floor = %v", err)
+	}
+	big := padded(MinThumbCap * 3)
+	if err := f.SetThumb(testID, "alice", slugB, big, holds(int64(len(big)))); err != nil {
+		t.Fatalf("a tile as large as its file = %v", err)
+	}
+}
+
+func TestSetThumbRespectsTheDiskReserve(t *testing.T) {
+	f := openTest(t)
+	f.ReservePercent = 10
+	f.DiskSpace = fixedDisk(100, 1000) // at the reserve: nothing usable
+	err := f.SetThumb(testID, "alice", slugA, jpegBytes(t), func() (int64, bool) { return 1 << 20, true })
+	if !errors.Is(err, ErrNoSpace) && !errors.Is(err, ErrDiskFull) {
+		t.Fatalf("SetThumb on a full disk = %v", err)
+	}
+	if _, err := f.Thumb(testID, slugA); !errors.Is(err, ErrNoThumb) {
+		t.Fatalf("a tile landed on a full disk: %v", err)
 	}
 }

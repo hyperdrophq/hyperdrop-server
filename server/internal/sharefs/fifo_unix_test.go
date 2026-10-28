@@ -15,7 +15,7 @@ import (
 // one was answers as no tile or no poster, at once.
 func TestTilesAndPostersNeverWaitOnAFIFO(t *testing.T) {
 	f := openTest(t)
-	if err := f.SetThumb(testID, slugA, jpegBytes(t), nil); err != nil {
+	if err := f.SetThumb(testID, "alice", slugA, jpegBytes(t), nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.SetPoster(testID, slugA, jpegBytes(t)); err != nil {

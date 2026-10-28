@@ -473,3 +473,69 @@ func TestAMissingTileIsNotFound(t *testing.T) {
 		t.Fatalf("no tile = %d %s", rec.Code, rec.Body)
 	}
 }
+
+// paddedJPEG is a decodable JPEG followed by filler up to n bytes; the decoder
+// reads only the image's header.
+func paddedJPEG(t *testing.T, n int) []byte {
+	t.Helper()
+	pic := aJPEG(t, 8, 8)
+	return append(pic, make([]byte, n-len(pic))...)
+}
+
+func TestAThumbnailLargerThanItsSmallFileIsRefused(t *testing.T) {
+	h := newTestAPI(t)
+	id, slug := mediaShareWithFile(t, h, "a.jpg", "x")
+	rec := doReq(t, h, "PUT", "/api/shares/"+id+"/thumbs/"+slug, testToken, string(paddedJPEG(t, 100<<10)))
+	if rec.Code != 413 || errCode(t, rec.Body.String()) != "thumb-too-large" {
+		t.Fatalf("100 KiB tile for a 1-byte file = %d %s", rec.Code, rec.Body)
+	}
+	if rec := doReq(t, h, "PUT", "/api/shares/"+id+"/thumbs/"+slug, testToken, string(paddedJPEG(t, 60<<10))); rec.Code != 204 {
+		t.Fatalf("60 KiB tile = %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestAThumbnailUpToItsFilesSizeIsAccepted(t *testing.T) {
+	h := newTestAPI(t)
+	id, slug := mediaShareWithFile(t, h, "a.jpg", strings.Repeat("x", 300<<10))
+	rec := doReq(t, h, "PUT", "/api/shares/"+id+"/thumbs/"+slug, testToken, string(paddedJPEG(t, 300<<10)))
+	if rec.Code != 204 {
+		t.Fatalf("300 KiB tile for a 300 KiB file = %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestAThumbnailBatchSkipsAnOversizedTile(t *testing.T) {
+	h := newTestAPI(t)
+	id, _ := mediaShareWithFile(t, h, "a.jpg", "x")
+	small := uploadGetSlug(t, h, id, "b.jpg", "y")
+	big := uploadGetSlug(t, h, id, "c.jpg", "z")
+	body := thumbTar(t, [][2]any{
+		{small + ".jpg", paddedJPEG(t, 10<<10)},
+		{big + ".jpg", paddedJPEG(t, 100<<10)},
+	})
+	rec := doReq(t, h, "POST", "/api/shares/"+id+"/thumbs", testToken, body)
+	var res struct {
+		Stored  int      `json:"stored"`
+		Skipped []string `json:"skipped"`
+	}
+	unmarshal(t, rec, &res)
+	if rec.Code != 200 || res.Stored != 1 || len(res.Skipped) != 1 || res.Skipped[0] != big+".jpg" {
+		t.Fatalf("batch = %d %+v", rec.Code, res)
+	}
+	if got := doReq(t, h, "GET", "/thumb/"+id+"/"+big, "", ""); got.Code != 404 {
+		t.Fatalf("the oversized tile was stored: %d", got.Code)
+	}
+}
+
+func TestAThumbnailIsRefusedOnAFullDisk(t *testing.T) {
+	b := testBackend(t)
+	h := New(b, "test", testDomain(t), nil)
+	id, slug := mediaShareWithFile(t, h, "a.jpg", "x")
+	diskOf(b, gib/2) // below the flat 1 GiB reserve
+	rec := doReq(t, h, "PUT", "/api/shares/"+id+"/thumbs/"+slug, testToken, string(aJPEG(t, 8, 8)))
+	if rec.Code != 507 {
+		t.Fatalf("tile on a full disk = %d %s", rec.Code, rec.Body)
+	}
+	if got := doReq(t, h, "GET", "/thumb/"+id+"/"+slug, "", ""); got.Code != 404 {
+		t.Fatalf("a tile landed on a full disk: %d", got.Code)
+	}
+}

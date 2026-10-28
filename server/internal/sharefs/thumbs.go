@@ -17,20 +17,29 @@ import (
 // check is the same kind of boundary shareid.ValidID is.
 func ValidSlug(slug string) bool { return shareid.ValidSlug(slug) }
 
+// MinThumbCap is the smallest cap on one tile: a tiny file (an icon, a
+// one-pixel image) still gets a tile of a sensible size.
+const MinThumbCap = 64 << 10
+
 // thumbRel is a tile's location inside the share root.
 func thumbRel(slug string) string { return filepath.Join(thumbsDirName, slug+".jpg") }
 
 // SetThumb stores or replaces one file's gallery tile. Only a decodable
 // JPEG of at most SidecarMaxBytes lands, because what lands here is served
 // to strangers as image/jpeg. Whether the slug names one of the share's files
-// is the caller's check, holds, which answers ErrNotFound when false; nil
-// skips it.
+// is the caller's check, holds, which answers the file's size and whether the
+// share holds it; a share that does not hold it is ErrNotFound. A tile is no
+// larger than max(its file's size, MinThumbCap), or ErrTooLarge. A tile is
+// decoration and charged to no quota, but it is a write to the disk, so it is
+// admitted against owner's room above the disk reserve like any other (a full
+// disk answers ErrDiskFull or ErrNoSpace). A nil holds skips the ownership
+// and size checks.
 //
 // The tile is written without replaceFile's durable syncs: the rename keeps
 // a reader mid-replace on a whole file, and every sidecar is derived from a
 // file the share still holds, so durability across a power loss buys
 // nothing worth an fsync per tile of a 1,500-photo gallery.
-func (f *FS) SetThumb(id, slug string, data []byte, holds func() bool) error {
+func (f *FS) SetThumb(id, owner, slug string, data []byte, holds func() (int64, bool)) error {
 	if !ValidSlug(slug) {
 		return ErrNotFound
 	}
@@ -45,9 +54,20 @@ func (f *FS) SetThumb(id, slug string, data []byte, holds func() bool) error {
 	// the lock RemoveThumb takes, so a file deleted meanwhile either takes
 	// the tile with it or refuses it.
 	defer f.lockPath(id, thumbRel(slug))()
-	if holds != nil && !holds() {
-		return ErrNotFound
+	if holds != nil {
+		size, ok := holds()
+		if !ok {
+			return ErrNotFound
+		}
+		if int64(len(data)) > max(size, MinThumbCap) {
+			return ErrTooLarge
+		}
 	}
+	hold, err := f.AdmitWrite(id, owner, int64(len(data)))
+	if err != nil {
+		return err
+	}
+	defer hold.Release()
 	release := f.rlockShare(id)
 	defer release()
 	root, err := f.ensureRoot(id)

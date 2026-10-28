@@ -142,7 +142,7 @@ func TestTheSharesTreeIsCreatedOwnerOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	stage(t, f, testID, "pending.txt", "not yet")
-	if err := f.SetThumb(testID, slugA, jpegBytes(t), nil); err != nil {
+	if err := f.SetThumb(testID, "alice", slugA, jpegBytes(t), nil); err != nil {
 		t.Fatal(err)
 	}
 	seen := 0
