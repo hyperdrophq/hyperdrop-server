@@ -42,8 +42,8 @@ func publishVersion(t *testing.T, h http.Handler, id string, names []string, v i
 }
 
 // A visitor's response is always one version: the entity tag (the row's
-// hash) and the length name the very bytes in the body, on /view, /download
-// and /site alike, while a fixed number of commits swap twenty files
+// hash) and the length name the very bytes in the body, on /view, /download,
+// /site and a file link's View and Download alike, while a fixed number of commits swap twenty files
 // between two versions underneath eight readers. The count, not a clock,
 // bounds the run, so a slow machine runs it longer rather than thinner.
 func TestAReaderNeverPairsARowWithOtherBytes(t *testing.T) {
@@ -57,7 +57,9 @@ func TestAReaderNeverPairsARowWithOtherBytes(t *testing.T) {
 	slugs := readListed(t, h, id).slugs()
 	var paths []string
 	for _, rel := range names {
-		paths = append(paths, "/view/"+id+"/"+slugs[rel], "/download/"+id+"/"+slugs[rel], "/site/"+id+"/"+rel)
+		key := mintFileKey(t, h, testToken, id, slugs[rel])
+		paths = append(paths, "/view/"+id+"/"+slugs[rel], "/download/"+id+"/"+slugs[rel], "/site/"+id+"/"+rel,
+			"/f/"+key, "/f/"+key+"/download")
 	}
 
 	const commits = 6
