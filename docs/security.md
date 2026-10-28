@@ -44,8 +44,10 @@ certificate. A second origin is the only fix; no response header is.
   share and password generation, which sets the files origin's own copy and forwards only to the
   share's own routes. A copy lives 24 hours, or 400 days when the visitor ticks "This is my
   computer" on the password form; each kind is signed under its own scope, so an unticked cookie
-  cannot be made a kept one, every visit it admits renews it, and a password change ends both. On
-  the files origin the cookie is honoured
+  cannot be made a kept one, every visit it admits renews it, and a password change ends both. A
+  file link's cookie, `hdf_<fileKey>`, is host-only on the files origin with `Path=/f/<fileKey>`,
+  lives 24 hours or 400 days the same way, renews the same way and ends with a password change; a
+  web sign-out does not clear it. On the files origin the cookie is honoured
   only for the request shapes a person produces (a navigation, an image or media load, "save link
   as"; never a frame, script, style or `fetch()`), so an uploaded page cannot use the visitor's
   cookies to read another protected share's bytes
