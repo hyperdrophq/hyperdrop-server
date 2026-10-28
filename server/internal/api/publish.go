@@ -425,6 +425,11 @@ func (h *handler) publishCommit(w http.ResponseWriter, r *http.Request) {
 			log.Printf("publish %s/%s: removing the committed stage: %v", v.ID, pid, perr)
 		}
 	}
+	// res holds rows only once the transaction wrote them: a committed or
+	// deleted file has nothing left to prepare.
+	for _, f := range append(append([]metadb.File{}, res.Files...), res.Deleted...) {
+		h.prep.forgetFile(v.ID, f.Path)
+	}
 	if err != nil {
 		writeRefusal(w, err)
 		return
@@ -433,7 +438,6 @@ func (h *handler) publishCommit(w http.ResponseWriter, r *http.Request) {
 	// deleted file's slug no longer resolves, so its tile serves nothing.
 	for _, f := range res.Deleted {
 		h.fs.RemoveThumb(v.ID, f.Slug)
-		h.prep.forgetFile(v.ID, f.Path)
 	}
 	full, err := h.view(v.ID)
 	if err != nil {

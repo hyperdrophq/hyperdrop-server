@@ -216,3 +216,22 @@ func TestAFileWhoseBytesAreNotItsRowsSizeIsNotServed(t *testing.T) {
 		}
 	}
 }
+
+// A publish committing a file still being prepared (declared pending, its
+// sender reporting an encode) drops the report, as a plain commit does:
+// the file it names is committed.
+func TestAPublishCommitDropsThePreparingReport(t *testing.T) {
+	h, hd, _ := publishAPIParts(t)
+	id, _ := declaredShare(t, h, 5)
+	if code := report(t, h, testToken, id, "a.mp4", `{"fraction":0.5,"stage":"encoding"}`); code != 204 {
+		t.Fatalf("report: %d", code)
+	}
+	pid := openPublish(t, h, testToken, id)
+	stageFile(t, h, id, pid, "a.mp4", "hello")
+	if rec := commitPublish(t, h, id, pid, `{"files":["a.mp4"]}`); rec.Code != 200 {
+		t.Fatalf("commit: %d %s", rec.Code, rec.Body)
+	}
+	if _, ok := hd.prep.get(id, "a.mp4"); ok {
+		t.Fatal("a committed file kept its preparing report")
+	}
+}
