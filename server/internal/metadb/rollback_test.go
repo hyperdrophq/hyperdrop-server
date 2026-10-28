@@ -24,6 +24,12 @@ type rollbackVolume struct {
 	siteID, slugIndex, slugPicture    string // the administrator's site, which a publish committed
 	tokenCount                        int
 	recovery                          []string // the owner's recovery codes
+
+	// The owner's direct links: a share the previous release deletes, and a
+	// share whose first file it deletes and whose second it replaces.
+	doomedID, keysID                   string
+	doomedKey, deletedKey, replacedKey string
+	deletedSlug, replacedSlug          string
 }
 
 // writeReleaseVolume fills dataDir with this tree's metadb: an administrator;
@@ -130,6 +136,40 @@ func writeReleaseVolume(t *testing.T, dataDir string, now time.Time) rollbackVol
 		t.Fatalf("alice's sign-in events before the rollback = %d, want 2", n)
 	}
 	v.tokenCount = len(tokenIDs(t, db, "alice"))
+
+	commit := func(shareID string, paths ...string) {
+		t.Helper()
+		for _, p := range paths {
+			if _, err := db.CommitFile(CommitInput{ShareID: shareID, Path: p, Size: 1, Mime: "text/plain"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	mintKey := func(shareID, path string) (slug, key string) {
+		t.Helper()
+		slug = fileSlug(t, db, shareID, path)
+		keys, err := db.MintFileKeys(shareID, []string{slug}, now)
+		if err != nil || keys[slug] == "" {
+			t.Fatalf("mint a key for %s: %v, %v", path, keys, err)
+		}
+		return slug, keys[slug]
+	}
+	doomed, err := db.CreateShare(CreateOptions{Name: "Doomed", Owner: "owner", Files: []PendingFile{{Path: "d.txt", Size: 1}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit(doomed.ID, "d.txt")
+	v.doomedID = doomed.ID
+	_, v.doomedKey = mintKey(doomed.ID, "d.txt")
+	keyed, err := db.CreateShare(CreateOptions{Name: "Keyed", Owner: "owner", Folder: true,
+		Files: []PendingFile{{Path: "k1.txt", Size: 1}, {Path: "k2.txt", Size: 1}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit(keyed.ID, "k1.txt", "k2.txt")
+	v.keysID = keyed.ID
+	v.deletedSlug, v.deletedKey = mintKey(keyed.ID, "k1.txt")
+	v.replacedSlug, v.replacedKey = mintKey(keyed.ID, "k2.txt")
 
 	totpSecret, err := db.StartTOTP("owner")
 	if err != nil {
@@ -274,6 +314,21 @@ func TestThePreviousReleaseServesAVolumeThisTreeWrote(t *testing.T) {
 	if err != nil {
 		t.Fatalf("server %s creates a share: %v", prevrelease.Version, err)
 	}
+	// The file keys the previous release never reads: it deletes a share
+	// (the keys cascade), deletes a file (its key stays) and replaces one
+	// (its key follows the donated slug).
+	if err := prev.DeleteShare(v.doomedID); err != nil {
+		t.Fatalf("server %s deletes a share holding file keys: %v", prevrelease.Version, err)
+	}
+	if _, _, err := prev.RemoveFiles(v.keysID, []string{"k1.txt"}); err != nil {
+		t.Fatalf("server %s deletes a file holding a key: %v", prevrelease.Version, err)
+	}
+	if _, err := prev.CommitFile(prevrelease.CommitInput{ShareID: v.keysID, Path: "k3.txt", Size: 1, Mime: "text/plain"}); err != nil {
+		t.Fatalf("server %s commits the replacement: %v", prevrelease.Version, err)
+	}
+	if _, err := prev.ReplaceEntry(v.keysID, "k3.txt", "k2.txt"); err != nil {
+		t.Fatalf("server %s replaces a file holding a key: %v", prevrelease.Version, err)
+	}
 	if err := prev.DeleteUser("bob"); err != nil {
 		t.Fatalf("server %s deletes an account a phone signed a computer in for: %v", prevrelease.Version, err)
 	}
@@ -317,6 +372,28 @@ func TestThePreviousReleaseServesAVolumeThisTreeWrote(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	if _, _, err := db.ResolveFileKey(v.doomedKey); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("the key of the share server %s deleted resolves: %v", prevrelease.Version, err)
+	}
+	if _, slug, err := db.ResolveFileKey(v.deletedKey); err != nil || slug != v.deletedSlug {
+		t.Fatalf("the key of the file server %s deleted reads back as %s, %v", prevrelease.Version, slug, err)
+	}
+	if _, err := db.ResolveSlug(v.keysID, v.deletedSlug); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("the deleted file's slug resolves: %v", err)
+	}
+	if n, err := db.PruneOrphanFileLinks(); err != nil || n != 1 {
+		t.Fatalf("the sweep removed %d keys, %v, want the deleted file's", n, err)
+	}
+	if _, _, err := db.ResolveFileKey(v.deletedKey); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("the swept key resolves: %v", err)
+	}
+	if shareID, slug, err := db.ResolveFileKey(v.replacedKey); err != nil || shareID != v.keysID || slug != v.replacedSlug {
+		t.Fatalf("the replaced file's key reads back as %s, %s, %v", shareID, slug, err)
+	}
+	if f, err := db.ResolveSlug(v.keysID, v.replacedSlug); err != nil || f.Path != "k3.txt" {
+		t.Fatalf("the replaced file's slug names %+v, %v", f, err)
 	}
 
 	desktop := tokenOf(t, db, "alice", TokenHash(v.rawDesktop))

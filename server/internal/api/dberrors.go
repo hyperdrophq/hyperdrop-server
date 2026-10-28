@@ -81,6 +81,8 @@ func refusalOf(err error) *refusal {
 		status, code = http.StatusBadRequest, "not-a-source"
 	case errors.Is(err, metadb.ErrLinkedFilterTooBig):
 		status, code = http.StatusRequestEntityTooLarge, "linked-filter-too-big"
+	case errors.Is(err, metadb.ErrInbox):
+		status, code, msg = http.StatusConflict, "file-link-inbox", "a Receive Inbox has no direct links"
 	case errors.Is(err, metadb.ErrTextShare):
 		status, code = http.StatusConflict, "text-share"
 	case errors.Is(err, metadb.ErrUserNotFound):

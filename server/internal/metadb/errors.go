@@ -35,6 +35,7 @@ var (
 	ErrNotASource         = errors.New("not one of this share's sources")
 	ErrLinkedFilterTooBig = errors.New("the linked filter would hold too many paths")
 	ErrTextShare          = errors.New("a text share is one text file: it opens as that file and holds nothing else")
+	ErrInbox              = errors.New("a Receive Inbox holds no direct file links")
 )
 
 // ErrDeviceLinkInvalid is a device link that is unknown, expired, burned,

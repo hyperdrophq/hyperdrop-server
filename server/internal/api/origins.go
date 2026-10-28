@@ -40,7 +40,7 @@ func ShareHost(domain string) string {
 type Origins struct {
 	// App serves listings, the password form and the API.
 	App string
-	// File serves uploaded bytes: /view, /download, /zip, /site, /thumb.
+	// File serves uploaded bytes: /view, /download, /zip, /site, /thumb, /f.
 	File string
 }
 
@@ -77,13 +77,28 @@ func (o Origins) VisitorCookieDomain() string {
 // added there and forgotten here still serves: from the APP origin, which is
 // the one place uploaded HTML must never run. origincoverage_test.go is what
 // forces the two to agree.
+//
+// /f/ is a file link's whole surface: its bytes, its status poll and its
+// password form's unlock all answer on the file origin, so the form posts to
+// its own origin and the cookie it earns is host-only there.
 func isPayloadPath(path string) bool {
-	for _, p := range []string{"/view/", "/download/", "/zip/", "/site/", "/thumb/"} {
+	for _, p := range []string{"/view/", "/download/", "/zip/", "/site/", "/thumb/", "/f/"} {
 		if strings.HasPrefix(path, p) {
 			return true
 		}
 	}
 	return false
+}
+
+// isFileLinkStatusPath matches exactly /f/{fileKey}/status, a file link's
+// waiting page poll.
+func isFileLinkStatusPath(path string) bool {
+	rest, ok := strings.CutPrefix(path, "/f/")
+	if !ok {
+		return false
+	}
+	key, tail, found := strings.Cut(rest, "/")
+	return found && key != "" && tail == "status"
 }
 
 // isStatusPath matches exactly GET /share/{id}/status, the one /share

@@ -476,6 +476,45 @@ func TestThePassPrunesOldDeviceLinks(t *testing.T) {
 	}
 }
 
+func TestThePassPrunesTheKeysOfDeletedFiles(t *testing.T) {
+	x := setup(t)
+	files := []metadb.PendingFile{{Path: "a.txt", Size: 1}, {Path: "b.txt", Size: 1}}
+	sh := x.share(t, metadb.CreateOptions{Folder: true, Files: files})
+	for _, f := range files {
+		if _, err := x.db.CommitFile(metadb.CommitInput{ShareID: sh.ID, Path: f.Path, Size: 1, Mime: "text/plain"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d, err := x.db.Share(sh.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var slugs []string
+	for _, f := range d.Files {
+		slugs = append(slugs, f.Slug)
+	}
+	keys, err := x.db.MintFileKeys(sh.ID, slugs, x.now)
+	if err != nil || len(keys) != 2 {
+		t.Fatalf("mint: %v, %v", keys, err)
+	}
+	if res := x.pass(x.now); res.FileLinks != 0 || res.FileLinksErr != nil {
+		t.Fatalf("both files present: %+v", res)
+	}
+	if _, _, err := x.db.RemoveFiles(sh.ID, []string{"a.txt"}); err != nil {
+		t.Fatal(err)
+	}
+	res := x.pass(x.now)
+	if res.FileLinks != 1 || res.FileLinksErr != nil {
+		t.Fatalf("after a delete: %+v", res)
+	}
+	if !slices.ContainsFunc(res.Lines(), func(l string) bool { return strings.Contains(l, "file links") && strings.Contains(l, "1") }) {
+		t.Fatalf("Lines = %v, want the file-link sweep named with its count", res.Lines())
+	}
+	if left, err := x.db.FileKeys(sh.ID); err != nil || len(left) != 1 {
+		t.Fatalf("keys left: %v, %v", left, err)
+	}
+}
+
 func TestThePassPrunesOldSignInEvents(t *testing.T) {
 	x := setup(t)
 	if _, err := x.db.MintToken("alice", "phone"); err != nil {

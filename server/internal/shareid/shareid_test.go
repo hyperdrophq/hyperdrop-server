@@ -120,3 +120,47 @@ func TestValidPublishIDRefuses(t *testing.T) {
 		}
 	}
 }
+
+func TestNewFileKeyIsValid(t *testing.T) {
+	seen := map[string]bool{}
+	for i := 0; i < 1000; i++ {
+		k := NewFileKey()
+		if len(k) != 22 || FileKeyLen != 22 {
+			t.Fatalf("key %q has length %d", k, len(k))
+		}
+		if !ValidFileKey(k) {
+			t.Fatalf("NewFileKey minted %q, which ValidFileKey refuses", k)
+		}
+		if seen[k] {
+			t.Fatalf("duplicate key %q", k)
+		}
+		seen[k] = true
+	}
+}
+
+func TestValidFileKeyRefuses(t *testing.T) {
+	a21 := strings.Repeat("A", 21)
+	if !ValidFileKey(a21 + "A") {
+		t.Fatal("a 22-character base58 key is refused")
+	}
+	for name, k := range map[string]string{
+		"empty":      "",
+		"a share id": NewID(),
+		"a slug":     NewSlug(),
+		"21 chars":   a21,
+		"23 chars":   a21 + "AA",
+		"zero":       a21 + "0",
+		"capital O":  a21 + "O",
+		"capital I":  a21 + "I",
+		"lower l":    a21 + "l",
+		"slash":      a21 + "/",
+		"dot":        a21 + ".",
+		"percent":    strings.Repeat("A", 19) + "%2F",
+		"multibyte":  strings.Repeat("A", 20) + "é",
+		"NUL":        a21 + "\x00",
+	} {
+		if ValidFileKey(k) {
+			t.Errorf("%s: %q accepted", name, k)
+		}
+	}
+}

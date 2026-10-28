@@ -274,6 +274,14 @@ CREATE TABLE device_links (                      -- a desktop signing a phone in
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX device_links_user ON device_links(username);
 
+CREATE TABLE file_links (                        -- a file's direct link, minted by its owner; ADDITIVE at stamp 1 (additive.go)
+  file_key   TEXT PRIMARY KEY,                   -- shareid.NewFileKey; ValidFileKey-checked before any query
+  share_id   TEXT NOT NULL REFERENCES shares ON DELETE CASCADE,
+  slug       TEXT NOT NULL,                      -- the file's slug in files or linked_slugs
+  created_at INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+CREATE UNIQUE INDEX file_links_file ON file_links(share_id, slug);
+
 CREATE TABLE sign_in_events (                    -- one audit row per computer a phone signed in (desktopsignin.go); ADDITIVE at stamp 1 (additive.go)
   id                INTEGER PRIMARY KEY,
   username          TEXT NOT NULL REFERENCES users ON DELETE CASCADE,

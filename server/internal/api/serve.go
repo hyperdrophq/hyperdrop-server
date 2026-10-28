@@ -139,9 +139,14 @@ func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, v shar
 }
 
 // revalidate makes a response cacheable only on revalidation, keeping a
-// "private" a protected share's response already carries.
+// "private" a protected share's response already carries. A response
+// already marked no-cache is left as it is.
 func revalidate(w http.ResponseWriter) {
-	if cc := w.Header().Get("Cache-Control"); cc != "" {
+	cc := w.Header().Get("Cache-Control")
+	if strings.Contains(cc, "no-cache") {
+		return
+	}
+	if cc != "" {
 		w.Header().Set("Cache-Control", cc+", no-cache")
 		return
 	}

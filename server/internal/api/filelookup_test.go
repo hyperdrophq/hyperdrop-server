@@ -200,7 +200,7 @@ func TestSingleFileRoutesResolveThroughTheLookup(t *testing.T) {
 		t.Errorf("the owner's bearer download of an inbox = %d %q", rec.Code, rec.Body)
 	}
 
-	rid, rslug := publicProbeRevokedShare(t, h, func(string, string) {})
+	rid, rslug, _ := publicProbeRevokedShare(t, h, func(string, string, string) {})
 	for _, p := range []string{"/view/" + rid + "/" + rslug, "/download/" + rid + "/" + rslug, "/site/" + rid + "/index.html"} {
 		rec := doReq(t, h, "GET", p, "", "")
 		if strings.Contains(rec.Body.String(), "<h1>hi</h1>") || !strings.Contains(rec.Body.String(), "not available on this server") {

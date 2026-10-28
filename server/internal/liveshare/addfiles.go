@@ -15,10 +15,10 @@ var ErrTooManyFiles = errors.New("a live share describes too many files")
 // when positive and either list is given, replaces the archive length the
 // share declares; Meta changes the share-level fields.
 //
-// A path the relay ALREADY serves keeps its slug under either list, the
+// A path the relay ALREADY serves keeps its slug and key under either list, the
 // same rule `add` follows for a stored share: the point of both is that a
 // link already sent keeps resolving, to the new bytes. Every other path gets
-// a slug of its own, so it has a link like the first ones.
+// a slug and a key of its own, so it has a link like the first ones.
 //
 // The relay's own client is what serves the bytes, so a file list only
 // widens what the server will hand out jobs for; a client that has not
@@ -83,7 +83,9 @@ func (g *Registry) Patch(id, owner string, e Edit, check func(current, next Reco
 			return Record{}, err
 		}
 	}
+	g.unindexLocked(s.rec)
 	s.rec = next
+	g.indexLocked(next)
 	return next, nil
 }
 
@@ -105,14 +107,14 @@ func (g *Registry) mergeFiles(current, files []File, replace bool) []File {
 		i, known := index[f.Path]
 		switch {
 		case replace && known:
-			f.Slug = current[i].Slug
+			f.Slug, f.Key = current[i].Slug, current[i].Key
 		case known:
 			// Adding: the index points into out, which began as current.
-			f.Slug = out[i].Slug
+			f.Slug, f.Key = out[i].Slug, out[i].Key
 			out[i] = f
 			continue
 		default:
-			f.Slug = g.cfg.NewSlug()
+			f.Slug, f.Key = g.cfg.NewSlug(), g.cfg.NewFileKey()
 		}
 		if !replace {
 			index[f.Path] = len(out)
