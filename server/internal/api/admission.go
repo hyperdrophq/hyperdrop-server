@@ -31,6 +31,37 @@ func (h *handler) ownerRoom(u metadb.User, shareID, rel string, bytes int64) err
 	return nil
 }
 
+// stagedRoom is ownerRoom for bytes staged into publish pid: the account's
+// committed bytes plus every byte its open publishes hold (as each staged
+// path declared it, sharefs.StagedBytes), less what rel already declared in
+// this publish, plus bytes, must fit the quota. A staged file is charged
+// whole, the file it replaces included, since both are on the disk until
+// the commit; the commit's transaction charges the net change.
+func (h *handler) stagedRoom(u metadb.User, shareID, pid, rel string, bytes int64) error {
+	if u.QuotaBytes <= 0 {
+		return nil
+	}
+	usage, err := h.db.Usage(u.Username)
+	if err != nil {
+		return nil
+	}
+	staged := h.fs.StagedBytes(u.Username) - h.fs.StagedDeclared(shareID, pid, rel)
+	if usage.Bytes+staged+bytes > u.QuotaBytes {
+		return fmt.Errorf("%w: this account holds %d of %d bytes and its open publishes %d more",
+			metadb.ErrQuota, usage.Bytes, u.QuotaBytes, staged)
+	}
+	return nil
+}
+
+// admitStaged is admitBytes for a batch entry staged into publish pid: the
+// quota is stagedRoom's.
+func (h *handler) admitStaged(u metadb.User, shareID, pid, rel string, bytes int64) (*sharefs.WriteHold, error) {
+	if err := h.stagedRoom(u, shareID, pid, rel, bytes); err != nil {
+		return nil, err
+	}
+	return h.fs.AdmitWrite(shareID, u.Username, bytes)
+}
+
 // admitBytes is what a batch entry runs before it stages: the owner's room
 // for rel, then the disk's (sharefs.AdmitWrite, which draws on the share's
 // reservation and holds a rolling window of the rest, charged to the

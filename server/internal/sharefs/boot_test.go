@@ -1,6 +1,8 @@
 package sharefs
 
 import (
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -244,5 +246,114 @@ func TestAnOpenPublishIsRecentStaging(t *testing.T) {
 	backdateStage(t, f, pid, 2*window)
 	if f.HasRecentPart(testID, window) {
 		t.Fatal("a quiet publish counts as recent staging")
+	}
+}
+
+// A publish is swept a day after it was opened however recently it was
+// written, unless it holds a commit journal; the day is counted from the
+// time its owner file records, so it survives a restart.
+func TestTheSweepRemovesAPublishPastItsLifetime(t *testing.T) {
+	f := openTest(t)
+	old, journaled, fresh := openStage(t, f), openStage(t, f), openStage(t, f)
+	for _, pid := range []string{old, journaled} {
+		data, err := json.Marshal(stageOwner{Owner: "alice", Created: time.Now().Add(-DefaultStageLifetime - time.Hour)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(shareDir(f, testID), stageDirName, pid, stageOwnerName), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		stageWhole(t, f, pid, "a.bin", payload(20))
+	}
+	stageWhole(t, f, fresh, "a.bin", payload(20))
+	if err := f.WriteJournal(testID, journaled, Journal{Files: []string{"a.bin"}}); err != nil {
+		t.Fatal(err)
+	}
+	g, err := Open(f.DataDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.Orphans(func(string) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if n := g.SweepStages(); n != 1 {
+		t.Fatalf("SweepStages = %d, want 1", n)
+	}
+	if g.StageExists(testID, old) || !g.StageExists(testID, journaled) || !g.StageExists(testID, fresh) {
+		t.Fatalf("after the sweep: old %v, journaled %v, fresh %v", g.StageExists(testID, old), g.StageExists(testID, journaled), g.StageExists(testID, fresh))
+	}
+	g.StageLifetime = time.Nanosecond
+	if n := g.SweepStages(); n != 1 || g.StageExists(testID, fresh) {
+		t.Fatalf("under a nanosecond lifetime SweepStages = %d, fresh exists %v", n, g.StageExists(testID, fresh))
+	}
+}
+
+// The bytes an owner's open publishes hold are counted from what each
+// upload declared, a finished part's size or a ranged part's total, and
+// counted again at boot from the stages themselves; a removed stage, a
+// discarded part and a removed share give them back.
+func TestStagedBytesAreCountedPerOwner(t *testing.T) {
+	f := openTest(t)
+	a, b := openStage(t, f), openStage(t, f)
+	stageWhole(t, f, a, "whole.bin", payload(20))
+	writeStaged(t, f, a, "part.bin", payload(100), Range{0, 10}, "s")
+	if _, err := f.WriteStaged(testID, b, "w.txt", strings.NewReader("seven b")); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.StagedBytes("alice"); n != 127 {
+		t.Fatalf("StagedBytes = %d, want 127", n)
+	}
+	if n := f.StagedDeclared(testID, a, "part.bin"); n != 100 {
+		t.Fatalf("StagedDeclared(part.bin) = %d, want 100", n)
+	}
+	g, err := Open(f.DataDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.Orphans(func(string) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if n := g.StagedBytes("alice"); n != 127 {
+		t.Fatalf("StagedBytes after a restart = %d, want 127", n)
+	}
+	g.DiscardStaged(testID, a, "part.bin")
+	if n := g.StagedBytes("alice"); n != 27 {
+		t.Fatalf("StagedBytes after a discard = %d, want 27", n)
+	}
+	if err := g.RemoveStage(testID, b); err != nil {
+		t.Fatal(err)
+	}
+	if n := g.StagedBytes("alice"); n != 20 {
+		t.Fatalf("StagedBytes after a removal = %d, want 20", n)
+	}
+	if err := g.RemoveShare(testID); err != nil {
+		t.Fatal(err)
+	}
+	if n := g.StagedBytes("alice"); n != 0 {
+		t.Fatalf("StagedBytes after the share went = %d, want 0", n)
+	}
+}
+
+// A publish takes at most StageMaxFiles distinct paths: the next new one
+// is refused before any byte, a path already staged is taken again.
+func TestAStageRefusesAPathPastItsCap(t *testing.T) {
+	f := openTest(t)
+	f.StageMaxFiles = 2
+	pid := openStage(t, f)
+	stageWhole(t, f, pid, "a.bin", payload(4))
+	if _, err := f.WriteStaged(testID, pid, "b.txt", strings.NewReader("b")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteRangeStaged(testID, pid, "c.bin", strings.NewReader("cc"), Range{0, 2}, 2, "s"); !errors.Is(err, ErrStageFull) {
+		t.Fatalf("a third ranged path = %v, want ErrStageFull", err)
+	}
+	if _, err := f.WriteStaged(testID, pid, "d.txt", strings.NewReader("d")); !errors.Is(err, ErrStageFull) {
+		t.Fatalf("a third whole path = %v, want ErrStageFull", err)
+	}
+	if exists(filepath.Join(shareDir(f, testID), stagedPartRel(pid, "c.bin"))) {
+		t.Fatal("a refused path left a part")
+	}
+	if _, err := f.WriteStaged(testID, pid, "b.txt", strings.NewReader("b again")); err != nil {
+		t.Fatalf("a path already staged: %v", err)
 	}
 }

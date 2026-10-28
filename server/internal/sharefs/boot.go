@@ -149,8 +149,8 @@ func (f *FS) Orphans(hasRow func(id string) bool) (removed int, err error) {
 				if _, left := cleanParts(r, window, true); left {
 					f.noteStaged(id)
 				}
-				for pid, owner := range cleanStages(r) {
-					f.noteStage(id, pid, owner)
+				for pid, st := range cleanStages(r) {
+					f.noteStage(id, pid, st)
 				}
 				r.Close()
 			}
@@ -275,11 +275,13 @@ func (f *FS) FinishPublish(id, pid string, j Journal, decide func(Journal) (Jour
 }
 
 // SweepStages removes every open publish nothing has written to for the
-// abandoned-upload window (stageQuiet), each share held exclusively for
-// its pass and skipped, as SweepStaleParts skips it, when some writer
-// holds it. A publish holding a commit journal is never removed: its rows
-// may already name its staged bytes. The publishes come from memory, so a
-// volume with none open costs no disk access. It answers how many went.
+// abandoned-upload window (stageQuiet), and every one opened longer ago
+// than the stage lifetime (DefaultStageLifetime, FS.StageLifetime) however
+// recently it was written, each share held exclusively for its pass and
+// skipped, as SweepStaleParts skips it, when some writer holds it. A
+// publish holding a commit journal is never removed: its rows may already
+// name its staged bytes. The publishes come from memory, so a volume with
+// none open costs no disk access. It answers how many went.
 func (f *FS) SweepStages() int {
 	window := f.AbandonedUploadWindow()
 	removed := 0
@@ -289,9 +291,9 @@ func (f *FS) SweepStages() int {
 			continue
 		}
 		if root, err := f.root(s.ShareID); err == nil {
-			quiet := stageQuiet(root, s.PID, window)
+			sweep := stageQuiet(root, s.PID, window) || (f.stageExpired(s.ShareID, s.PID) && !journalHeld(root, s.PID))
 			root.Close()
-			if quiet && f.removeStage(s.ShareID, s.PID) == nil {
+			if sweep && f.removeStage(s.ShareID, s.PID) == nil {
 				removed++
 			}
 		} else if errors.Is(err, ErrNotFound) {

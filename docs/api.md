@@ -820,8 +820,13 @@ web session is refused.
 - The publish id is 22 base58 characters, minted by the server. An owner holds at most 8 open
   publishes across their shares. A Receive Inbox and a text share take none.
 - A staged upload is the ranged PUT or a batch entry under the relpath the client sends; it
-  declares no entry, mints no slug and commits nothing. Admission is an upload's: the quota is
-  checked per chunk as advice and again, against the commit's net change, in the commit. A
+  declares no entry, mints no slug and commits nothing. Admission is an upload's, with what the
+  owner's open publishes hold counted against the quota beside the committed files (each staged
+  file whole, at the size its upload declared, until its publish is committed, aborted or
+  removed); the quota is checked per chunk as advice and again, against the commit's net change,
+  in the commit. A publish stages at most 20,000 different paths. A publish is removed after 3
+  hours with nothing written to it, or 24 hours after it opened, unless its commit is still
+  being finished. A
   `?replaces=` or `?replaceAll=1` on a staged upload → `400`. A name a linked source already
   lists → `400 path-taken` at staging, before any byte is sent.
 - The status route inside a publish answers a finished staged upload as
@@ -845,14 +850,14 @@ Refusals:
 | Status | Code | When |
 |---|---|---|
 | `404` | `not-found` | Unknown share, or another account's. |
-| `404` | `no-such-publish` | The publish is not open on this share: committed, aborted, removed after 3 hours with nothing written to it, never opened, or the share is an inbox. Every route that names a publish. |
+| `404` | `no-such-publish` | The publish is not open on this share: committed, aborted, removed after 3 hours with nothing written to it or 24 hours after it opened, never opened, or the share is an inbox. Every route that names a publish. |
 | `409` | `publish-inbox` | `POST …/publishes` on a Receive Inbox: what it holds is what strangers sent. |
 | `409` | `text-share` | A publish on a text share. |
-| `409` | `publish-limit` | `POST …/publishes` while the owner already has 8 open. |
+| `409` | `publish-limit` | `POST …/publishes` while the owner already has 8 open, or a staged upload of a new path into a publish already holding 20,000. |
 | `409` | `publish-incomplete` | A path in `files` has no finished staged upload; the answer lists them under `missing`. |
 | `409` | `publish-conflict` | A `base` hash no longer matches the stored file, or a path in `delete` is not a stored file of the share (gone, still uploading, or a linked entry); the answer lists the paths under `conflicts`. |
 | `400` | `path-taken` | A path to publish collides with a linked entry, a folder record, another stored file's folder, or another path of the same commit on a volume that folds case. |
-| `507` | `quota` | The commit's net bytes (new, less the bytes of the files it replaces and deletes) would pass the owner's quota. |
+| `507` | `quota` | The commit's net bytes (new, less the bytes of the files it replaces and deletes) would pass the owner's quota, or a staged upload would, counted with everything the owner's open publishes hold. |
 | `409` | `conflict` | The commit's rows are written but moving its files into place failed; the server finishes it within minutes (its housekeeping pass), or when it restarts. No staged upload into that publish, commit or abort of it runs meanwhile, and a `POST …/move` whose `from` or `to` is at, above or beneath a path the commit names is refused the same way. |
 | `413` | | More than 20,000 paths in `files` or in `delete`. |
 | `400` | | No path at all, a path that is not a clean relative path, or a path named twice. |
@@ -1665,7 +1670,7 @@ same store condition answers with the same status and code on every route that m
 | `publish-conflict` | 409 | An atomic publish's commit whose `base` hash no longer matches, or whose `delete` path is not a stored file; the answer lists the paths under `conflicts` and nothing changed. |
 | `publish-inbox` | 409 | `POST /api/shares/{id}/publishes` on a Receive Inbox. |
 | `publish-incomplete` | 409 | An atomic publish's commit naming a path with no finished staged upload; the answer lists them under `missing` and nothing changed. |
-| `publish-limit` | 409 | `POST /api/shares/{id}/publishes` while the owner already holds 8 open publishes. |
+| `publish-limit` | 409 | `POST /api/shares/{id}/publishes` while the owner already holds 8 open publishes, or a staged upload of a new path into a publish already holding 20,000. |
 | `push-off` | 409 | Push notifications are off on this server. |
 | `quota` | 507 | The write would pass the owner's storage quota. |
 | `quota-required` | 400 | Creating a `user` account without `quotaBytes`. |

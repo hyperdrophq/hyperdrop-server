@@ -451,8 +451,10 @@ func (h *handler) publishCommit(w http.ResponseWriter, r *http.Request) {
 }
 
 // uploadStaged stages one chunk of a ranged upload into publish pid, or a
-// whole empty file. Admission is a plain upload's: the owner's quota as an
-// advisory check per chunk, the disk per chunk. The chunk that fills the
+// whole empty file. Admission is a plain upload's, with every byte the
+// owner's open publishes hold charged beside the committed ones: the quota
+// as an advisory check per chunk (stagedRoom), the disk per chunk. A new
+// path past the publish's file cap is refused 409 publish-limit. The chunk that fills the
 // last gap records the file's digest and type (FinishStaged) and answers
 // 201 with its path, size and sha256 and "staged":true; nothing commits and
 // no row is declared.
@@ -476,7 +478,7 @@ func (h *handler) uploadStaged(w http.ResponseWriter, r *http.Request, p uploadP
 		writeJSON(w, http.StatusCreated, toStagedOut(s))
 		return
 	}
-	if err := h.ownerRoom(p.u, p.id, p.rel, total); err != nil {
+	if err := h.stagedRoom(p.u, p.id, pid, p.rel, total); err != nil {
 		writeRefusal(w, err)
 		return
 	}

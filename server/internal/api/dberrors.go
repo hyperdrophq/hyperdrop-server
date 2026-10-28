@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"strconv"
 
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/sharefs"
@@ -57,6 +58,9 @@ func refusalOf(err error) *refusal {
 		status, code, msg = http.StatusNotFound, "not-found", "share not found"
 	case errors.Is(err, sharefs.ErrNoStage):
 		status, code, msg = http.StatusNotFound, "no-such-publish", errNoSuchPublish.Error()
+	case errors.Is(err, sharefs.ErrStageFull):
+		status, code, msg = http.StatusConflict, "publish-limit",
+			"a publish holds at most "+strconv.Itoa(publishMaxFiles)+" files: commit this one and open another"
 	case errors.Is(err, sharefs.ErrStageCommitting):
 		status, code, msg = http.StatusConflict, "conflict", errPublishCommitted.Error()
 	case errors.Is(err, metadb.ErrQuota):

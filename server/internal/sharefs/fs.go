@@ -38,7 +38,32 @@ const (
 	// laptop or a dropped connection still resumes mid-file, short enough
 	// that a transfer nobody will finish stops holding disk.
 	DefaultAbandonedUpload = 3 * time.Hour
+
+	// DefaultStageMaxFiles bounds the distinct paths one publish stages: a
+	// commit makes at most as many live.
+	DefaultStageMaxFiles = 20000
+	// DefaultStageLifetime is how long after it opened a publish is swept
+	// however recently it was written, unless it holds a commit journal:
+	// a stage kept alive by one small write now and then would hold disk
+	// for good.
+	DefaultStageLifetime = 24 * time.Hour
 )
+
+// stageMaxFiles is the FS's StageMaxFiles, or DefaultStageMaxFiles.
+func (f *FS) stageMaxFiles() int {
+	if f.StageMaxFiles > 0 {
+		return f.StageMaxFiles
+	}
+	return DefaultStageMaxFiles
+}
+
+// stageLifetime is the FS's StageLifetime, or DefaultStageLifetime.
+func (f *FS) stageLifetime() time.Duration {
+	if f.StageLifetime > 0 {
+		return f.StageLifetime
+	}
+	return DefaultStageLifetime
+}
 
 // AbandonedUploadWindow is that window: the FS's AbandonedWindow, or
 // DefaultAbandonedUpload when it is not set.
@@ -60,6 +85,11 @@ type FS struct {
 	// WriteWindow overrides defaultWriteWindow, the most of an admitted
 	// write that is promised to other uploads at once; 0 keeps the default.
 	WriteWindow int64
+
+	// StageMaxFiles overrides DefaultStageMaxFiles; 0 keeps the default.
+	StageMaxFiles int
+	// StageLifetime overrides DefaultStageLifetime; 0 keeps the default.
+	StageLifetime time.Duration
 
 	// ReservePercent is the share of the disk kept free for the system,
 	// FlatReserve for a flat 1 GiB, 0 for none;
@@ -98,11 +128,12 @@ type FS struct {
 	staged   map[string]bool
 
 	// stagesMu guards stages: every open publish, by share and then
-	// publish id, with its owner's username. OpenStage adds one, every
-	// removal of a stage or a share forgets it, and the boot pass records
-	// the ones it keeps; OpenPublishes counts an owner's from it.
+	// publish id, with its owner, its opening time and the bytes each of
+	// its staged paths declared. OpenStage adds one, every removal of a
+	// stage or a share forgets it, and the boot pass records the ones it
+	// keeps; OpenPublishes and StagedBytes count an owner's from it.
 	stagesMu sync.Mutex
-	stages   map[string]map[string]string
+	stages   map[string]map[string]*stageState
 
 	// foldsCase is whether the volume under shares/ matches names
 	// case-insensitively (probeFoldsCase), read once at Open; simulated is
@@ -131,7 +162,7 @@ func Open(dataDir string) (*FS, error) {
 	}
 	f := &FS{dataDir: dataDir, secret: secret, DiskSpace: statfsSpace, foldsCase: folds,
 		reservations: map[string]reservation{}, holds: map[*WriteHold]struct{}{}, staged: map[string]bool{},
-		stages: map[string]map[string]string{}}
+		stages: map[string]map[string]*stageState{}}
 	return f, nil
 }
 

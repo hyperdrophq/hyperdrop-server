@@ -49,6 +49,10 @@ type Rename struct {
 // is not open on the share: never opened, removed, or not a publish id.
 var ErrNoStage = errors.New("no such publish")
 
+// ErrStageFull answers a staged write of a new path into a publish that
+// already stages its most paths (DefaultStageMaxFiles, FS.StageMaxFiles).
+var ErrStageFull = errors.New("the publish holds as many files as it can")
+
 // ErrStageCommitting answers a staged write, finish or discard in a
 // publish whose commit journal remains: its rows may already name what is
 // staged, so nothing staged changes until the boot pass finishes it.
@@ -64,6 +68,16 @@ func stagedPartRel(pid, rel string) string { return filepath.Join(stageDirName, 
 type stageOwner struct {
 	Owner   string    `json:"owner"`
 	Created time.Time `json:"created"`
+}
+
+// stageState is an open publish as the FS keeps it in memory: its owner,
+// when it opened, and the bytes each staged path declared, by part name
+// (a whole write's size, a ranged upload's total), which the quota counts
+// until the stage goes.
+type stageState struct {
+	owner    string
+	created  time.Time
+	declared map[string]int64
 }
 
 // stagedRecord is the content of a finished part's .path sidecar.
@@ -157,7 +171,7 @@ func (f *FS) OpenStage(id, pid, owner string) error {
 		return f.mapDiskErr(err)
 	}
 	syncDir(root, stageDirName)
-	f.noteStage(id, pid, owner)
+	f.noteStage(id, pid, &stageState{owner: owner, created: time.Now(), declared: map[string]int64{}})
 	return nil
 }
 
@@ -172,28 +186,28 @@ func (f *FS) StageOwner(id, pid string) (string, error) {
 		return "", ErrNoStage
 	}
 	defer root.Close()
-	owner, ok := readStageOwner(root, pid)
+	o, ok := readStageOwner(root, pid)
 	if !ok {
 		return "", ErrNoStage
 	}
-	return owner, nil
+	return o.Owner, nil
 }
 
 // readStageOwner reads publish pid's owner file: false unless it is a
 // regular file naming an owner.
-func readStageOwner(root *os.Root, pid string) (string, bool) {
+func readStageOwner(root *os.Root, pid string) (stageOwner, bool) {
 	if !stageOpen(root, pid) {
-		return "", false
+		return stageOwner{}, false
 	}
 	data, err := root.ReadFile(filepath.Join(stageRel(pid), stageOwnerName))
 	if err != nil {
-		return "", false
+		return stageOwner{}, false
 	}
 	var o stageOwner
 	if json.Unmarshal(data, &o) != nil || o.Owner == "" {
-		return "", false
+		return stageOwner{}, false
 	}
-	return o.Owner, true
+	return o, true
 }
 
 // OpenPublishes counts the publishes owner has open across every share.
@@ -202,8 +216,8 @@ func (f *FS) OpenPublishes(owner string) int {
 	defer f.stagesMu.Unlock()
 	n := 0
 	for _, pids := range f.stages {
-		for _, o := range pids {
-			if o == owner {
+		for _, st := range pids {
+			if st.owner == owner {
 				n++
 			}
 		}
@@ -211,17 +225,88 @@ func (f *FS) OpenPublishes(owner string) int {
 	return n
 }
 
-// noteStage records publish pid of owner open on share id.
-func (f *FS) noteStage(id, pid, owner string) {
+// StagedBytes answers the bytes owner's open publishes hold across every
+// share, as each staged path declared them: what the quota charges beside
+// the committed bytes until a stage is committed, aborted or swept.
+func (f *FS) StagedBytes(owner string) int64 {
+	f.stagesMu.Lock()
+	defer f.stagesMu.Unlock()
+	var n int64
+	for _, pids := range f.stages {
+		for _, st := range pids {
+			if st.owner == owner {
+				for _, b := range st.declared {
+					n += b
+				}
+			}
+		}
+	}
+	return n
+}
+
+// StagedDeclared answers the bytes rel declared in publish pid, 0 when it
+// declared none.
+func (f *FS) StagedDeclared(id, pid, rel string) int64 {
+	f.stagesMu.Lock()
+	defer f.stagesMu.Unlock()
+	if st := f.stages[id][pid]; st != nil {
+		return st.declared[partName(rel)]
+	}
+	return 0
+}
+
+// declareStaged records bytes for rel in publish pid, before its bytes
+// arrive: ErrStageFull when rel is a new path and the publish already
+// stages its most, ErrNoStage when the publish is not open. undo forgets a
+// path this call added, for a write that then fails.
+func (f *FS) declareStaged(id, pid, rel string, bytes int64) (undo func(), err error) {
+	f.stagesMu.Lock()
+	defer f.stagesMu.Unlock()
+	st := f.stages[id][pid]
+	if st == nil {
+		return nil, ErrNoStage
+	}
+	name := partName(rel)
+	if _, held := st.declared[name]; held {
+		st.declared[name] = bytes
+		return func() {}, nil
+	}
+	if len(st.declared) >= f.stageMaxFiles() {
+		return nil, ErrStageFull
+	}
+	st.declared[name] = bytes
+	return func() { f.undeclareStaged(id, pid, rel) }, nil
+}
+
+// undeclareStaged forgets rel's declared bytes in publish pid.
+func (f *FS) undeclareStaged(id, pid, rel string) {
+	f.stagesMu.Lock()
+	defer f.stagesMu.Unlock()
+	if st := f.stages[id][pid]; st != nil {
+		delete(st.declared, partName(rel))
+	}
+}
+
+// stageExpired reports whether publish pid of share id opened longer ago
+// than the stage lifetime.
+func (f *FS) stageExpired(id, pid string) bool {
+	f.stagesMu.Lock()
+	defer f.stagesMu.Unlock()
+	st := f.stages[id][pid]
+	return st != nil && time.Since(st.created) > f.stageLifetime()
+}
+
+// noteStage records publish pid open on share id.
+func (f *FS) noteStage(id, pid string, st *stageState) {
 	f.stagesMu.Lock()
 	defer f.stagesMu.Unlock()
 	if f.stages == nil {
-		f.stages = map[string]map[string]string{}
+		f.stages = map[string]map[string]*stageState{}
 	}
 	if f.stages[id] == nil {
-		f.stages[id] = map[string]string{}
+		f.stages[id] = map[string]*stageState{}
 	}
-	f.stages[id][pid] = owner
+	f.stages[id][pid] = st
 }
 
 // forgetStage drops publish pid of share id from the open publishes. Every
@@ -355,7 +440,26 @@ func (f *FS) WriteRangeStaged(id, pid, rel string, r io.Reader, rg Range, total 
 	if !shareid.ValidPublishID(pid) {
 		return RangeState{}, ErrNoStage
 	}
-	return f.writeRange(id, stagedPart(pid, rel), r, rg, total, session, nil)
+	undo, err := f.declareStaged(id, pid, rel, total)
+	if err != nil {
+		return RangeState{}, err
+	}
+	st, err := f.writeRange(id, stagedPart(pid, rel), r, rg, total, session, nil)
+	if err != nil && !f.partPresent(id, pid, rel) {
+		undo()
+	}
+	return st, err
+}
+
+// partPresent reports whether publish pid holds a part for rel.
+func (f *FS) partPresent(id, pid, rel string) bool {
+	root, err := f.root(id)
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+	_, err = root.Lstat(stagedPartRel(pid, rel))
+	return err == nil
 }
 
 // PartRangesStaged is PartRanges inside publish pid.
@@ -368,8 +472,9 @@ func (f *FS) PartRangesStaged(id, pid, rel, session string) (RangeState, bool) {
 
 // WriteStaged is Write into publish pid, finished as it lands: the body
 // replaces anything staged for rel there and is recorded as FinishStaged
-// records a ranged part. A failed copy discards the part. ErrNoStage when
-// the publish is not open.
+// records a ranged part, its size declared once it is in. A failed copy
+// discards the part. ErrNoStage when the publish is not open, ErrStageFull
+// when rel is a new path past the publish's cap.
 func (f *FS) WriteStaged(id, pid, rel string, r io.Reader) (Staged, error) {
 	if !shareid.ValidRelPath(rel) {
 		return Staged{}, ErrBadPath
@@ -379,9 +484,13 @@ func (f *FS) WriteStaged(id, pid, rel string, r io.Reader) (Staged, error) {
 	}
 	unlock := f.lockPath(id, rel)
 	defer unlock()
+	if _, err := f.declareStaged(id, pid, rel, 0); err != nil {
+		return Staged{}, err
+	}
 	p := stagedPart(pid, rel)
 	root, dst, err := f.stagePart(id, p)
 	if err != nil {
+		f.undeclareStaged(id, pid, rel)
 		return Staged{}, err
 	}
 	defer root.Close()
@@ -390,10 +499,12 @@ func (f *FS) WriteStaged(id, pid, rel string, r io.Reader) (Staged, error) {
 	if err == nil {
 		var s Staged
 		if s, err = f.recordStaged(root, p, h, n); err == nil {
+			f.declareStaged(id, pid, rel, n)
 			return s, nil
 		}
 	}
 	removePart(root, p.path)
+	f.undeclareStaged(id, pid, rel)
 	if !stageOpen(root, pid) {
 		return Staged{}, ErrNoStage
 	}
@@ -541,6 +652,7 @@ func (f *FS) DiscardStaged(id, pid, rel string) {
 	}
 	defer root.Close()
 	removePart(root, stagedPartRel(pid, rel))
+	f.undeclareStaged(id, pid, rel)
 }
 
 // Journal is a commit's record in stage/<pid>/commit.json: the relpaths it
@@ -829,10 +941,11 @@ func clearWay(root *os.Root, rel string) error {
 // cleanStages removes from stage/ everything but open publishes: a
 // directory named like a publish id that holds its owner file. A publish
 // directory without one is an OpenStage a crash interrupted; any other
-// name (a stage RemoveStage was removing, a stray file) is nobody's. It
-// answers the publishes it keeps, by id, with their owners. It runs at
-// boot, when nothing writes.
-func cleanStages(r *os.Root) map[string]string {
+// name (a retired stage, a stray file) is nobody's. It answers the
+// publishes it keeps, by id, with their owners, opening times and the
+// bytes each part declared (its size, or its ranged total when larger).
+// It runs at boot, when nothing writes.
+func cleanStages(r *os.Root) map[string]*stageState {
 	d, err := r.Open(stageDirName)
 	if err != nil {
 		return nil
@@ -842,17 +955,47 @@ func cleanStages(r *os.Root) map[string]string {
 	if err != nil {
 		return nil
 	}
-	kept := map[string]string{}
+	kept := map[string]*stageState{}
 	for _, e := range entries {
 		if e.IsDir() && shareid.ValidPublishID(e.Name()) {
-			if owner, ok := readStageOwner(r, e.Name()); ok {
-				kept[e.Name()] = owner
+			if o, ok := readStageOwner(r, e.Name()); ok {
+				kept[e.Name()] = &stageState{owner: o.Owner, created: o.Created, declared: stagedDeclarations(r, e.Name())}
 				continue
 			}
 		}
 		r.RemoveAll(filepath.Join(stageDirName, e.Name()))
 	}
 	return kept
+}
+
+// stagedDeclarations reads the bytes each part of publish pid declares,
+// by part name: its size, or the total its ranges record when larger.
+func stagedDeclarations(r *os.Root, pid string) map[string]int64 {
+	out := map[string]int64{}
+	d, err := r.Open(stageRel(pid))
+	if err != nil {
+		return out
+	}
+	entries, err := d.ReadDir(-1)
+	d.Close()
+	if err != nil {
+		return out
+	}
+	for _, e := range entries {
+		if !e.Type().IsRegular() || !strings.HasSuffix(e.Name(), ".part") {
+			continue
+		}
+		fi, err := e.Info()
+		if err != nil {
+			continue
+		}
+		n := fi.Size()
+		if st, ok := readRanges(r, filepath.Join(stageRel(pid), e.Name())); ok && st.Total > n {
+			n = st.Total
+		}
+		out[e.Name()] = n
+	}
+	return out
 }
 
 // StagedGone reports whether publish pid holds no part for rel: one a

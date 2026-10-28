@@ -214,7 +214,7 @@ func (h *handler) uploadBatchStaged(w http.ResponseWriter, tr *tar.Reader, v sha
 			writeBatchResult(w, stagedFiles, entryRefusal(name, err))
 			return
 		}
-		hold, err := h.admitBytes(u, v.ID, name, hdr.Size)
+		hold, err := h.admitStaged(u, v.ID, pid, name, hdr.Size)
 		if err != nil {
 			writeBatchResult(w, stagedFiles, entryRefusal(name, err))
 			return
