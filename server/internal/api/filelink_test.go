@@ -548,3 +548,72 @@ func TestFileLinkOnALiveShare(t *testing.T) {
 func liveshareConfigAt(now *time.Time) liveshare.Config {
 	return liveshare.Config{OfflineAfter: 10 * time.Second, Now: func() time.Time { return *now }}
 }
+
+// Every /f/ answer past the password is revalidated, and private on a
+// protected share, the unfurler's card included: a stopped link or a
+// password added later must reach a cache that holds the answer.
+func TestFileLinkAnswersAreRevalidated(t *testing.T) {
+	h := newTestAPI(t)
+	id := createShare(t, h, "open")
+	key := mintFileKey(t, h, testToken, id, uploadGetSlug(t, h, id, "a.txt", "data"))
+	pageKey := mintFileKey(t, h, testToken, id, uploadGetSlug(t, h, id, "p.html", "<p>hi</p>"))
+	unfurler := map[string]string{"User-Agent": "Slackbot-LinkExpanding 1.0"}
+	check := func(what string, rec *httptest.ResponseRecorder, want string) {
+		t.Helper()
+		if rec.Code != 200 {
+			t.Fatalf("%s = %d %s", what, rec.Code, rec.Body)
+		}
+		if got := rec.Header().Get("Cache-Control"); got != want {
+			t.Errorf("%s Cache-Control = %q, want %q", what, got, want)
+		}
+	}
+	for _, p := range []string{"/f/" + key, "/f/" + key + "/download", "/f/" + pageKey} {
+		check("GET "+p, fileLinkReq(t, h, "GET", p, nil), "no-cache")
+		check("HEAD "+p, fileLinkReq(t, h, "HEAD", p, nil), "no-cache")
+	}
+	check("open card", fileLinkReq(t, h, "GET", "/f/"+key, unfurler), "no-cache")
+
+	_, _, locked := protectedFileLink(t, h)
+	c := cookieNamed(fileLinkUnlock(t, h, locked, "hunter2", ""), "hdf_"+locked)
+	if c == nil {
+		t.Fatal("no cookie")
+	}
+	check("protected view", fileLinkReq(t, h, "GET", "/f/"+locked, nil, c), "private, no-cache")
+	check("protected download", fileLinkReq(t, h, "GET", "/f/"+locked+"/download", nil, c), "private, no-cache")
+	check("protected card", fileLinkReq(t, h, "GET", "/f/"+locked, unfurler, c), "private, no-cache")
+	check("protected ?pw=", fileLinkReq(t, h, "GET", "/f/"+locked+"?pw=hunter2", nil), "private, no-cache")
+
+	lh := newTestLiveShareHandler(t)
+	mux := lh.routes()
+	rec := doReq(t, mux, "POST", "/api/live-share", testToken, liveShareKeysBody)
+	var created liveShareKeyedOut
+	unmarshal(t, rec, &created)
+	serveLiveShareBody(t, lh, created.ID, metadb.DefaultAdminName, "hello")
+	check("live download", doLiveShareGet(t, mux, "/f/"+created.Files[0].FileKey+"/download", nil), "no-cache")
+	check("live view", doLiveShareGet(t, mux, "/f/"+created.Files[0].FileKey, nil), "no-cache")
+}
+
+// A file link's cookie is bound to its own key: A's valid value carried under
+// B's name does not open B, though both files sit behind the same password.
+func TestFileLinkCookieOpensOnlyItsOwnKey(t *testing.T) {
+	h := newTestAPI(t)
+	id, _, keyA := protectedFileLink(t, h)
+	keyB := mintFileKey(t, h, testToken, id, uploadGetSlug(t, h, id, "b.txt", "bees"))
+	a := cookieNamed(fileLinkUnlock(t, h, keyA, "hunter2", ""), "hdf_"+keyA)
+	if a == nil {
+		t.Fatal("no cookie for A")
+	}
+	if got := fileLinkReq(t, h, "GET", "/f/"+keyA, nil, a); got.Body.String() != "data" {
+		t.Fatalf("A's cookie does not open A: %d", got.Code)
+	}
+	forged := &http.Cookie{Name: "hdf_" + keyB, Value: a.Value}
+	for _, p := range []string{"/f/" + keyB, "/f/" + keyB + "/download"} {
+		got := fileLinkReq(t, h, "GET", p, nil, forged)
+		if got.Body.String() == "bees" || !strings.Contains(got.Body.String(), "/f/"+keyB+"/unlock") {
+			t.Fatalf("A's value under B's name opened %s: %d %q", p, got.Code, got.Body)
+		}
+	}
+	if got := fileLinkReq(t, h, "GET", "/f/"+keyB+"/status", nil, forged); got.Code != 401 {
+		t.Fatalf("A's value under B's name read B's status: %d", got.Code)
+	}
+}

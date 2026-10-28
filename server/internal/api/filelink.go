@@ -171,6 +171,11 @@ func (h *handler) serveFileLink(w http.ResponseWriter, r *http.Request, download
 	if _, ok := h.enforceFileAccess(w, r, v, f, key); !ok {
 		return
 	}
+	// Every answer past the password, card and bytes alike, is private on a
+	// protected share and revalidated on every share, so a Stop Direct Link
+	// or a password added later reaches a cache that holds this answer.
+	privateIfProtected(w, v)
+	revalidate(w)
 	if !held {
 		http.NotFound(w, r)
 		return
@@ -193,7 +198,6 @@ func (h *handler) serveFileLink(w http.ResponseWriter, r *http.Request, download
 	if inline && !mimetype.Viewable(f.Mime) {
 		inline = false
 	}
-	privateIfProtected(w, v)
 	// Counted as serveFile counts a read of the share: while the bytes move,
 	// and never the owner's own fetch.
 	if !h.bearerOwns(r, v) {
