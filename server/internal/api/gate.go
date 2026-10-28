@@ -136,9 +136,9 @@ func withoutPassword(u *url.URL) string {
 // and leaves the share's lane as it is: its failures are strangers'
 // guesses.
 //
-// A guess from another website's context is still checked, so a link or a
-// picture carrying ?pw= keeps opening wherever it is clicked or embedded,
-// and it counts on the share's lane alone: a page the visitor opens must
+// A guess from another website's context is checked too, so a link or a
+// picture carrying ?pw= opens wherever it is clicked or embedded, and it
+// counts on the share's lane alone: a page the visitor opens must
 // not be able to block the visitor's address, and everyone behind it, by
 // making their browser guess wrong.
 func (h *handler) unlockShare(w http.ResponseWriter, r *http.Request, v shareView, password string) (unlocked, done bool) {

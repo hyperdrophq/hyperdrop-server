@@ -176,9 +176,9 @@ func TestACrossSiteGuessNeverBlocksTheAddress(t *testing.T) {
 }
 
 // A guess from the server's own pages, a typed link, the file origin's hop
-// or a client sending no Fetch Metadata still counts on the address: the
-// tenth wrong one blocks it, with the address's wording.
-func TestAFirstPartyGuessStillBlocksTheAddress(t *testing.T) {
+// or a client sending no Fetch Metadata counts on the address: the tenth
+// wrong one blocks it, with the address's wording.
+func TestAFirstPartyGuessBlocksTheAddress(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		via   guessVia
@@ -232,8 +232,8 @@ func TestTheFileOriginHopCountsAsFirstParty(t *testing.T) {
 	wantAddressWait(t, hop("nope"), "the tenth hop")
 }
 
-// An address blocked at one share still guesses at another: the address's
-// count is kept per share.
+// An address blocked at one share guesses at another: the address's count
+// is kept per share.
 func TestOneSharesAddressBlockLeavesAnotherOpen(t *testing.T) {
 	f := newSharePWFixture(t)
 	other, _ := protectedShareWithFile(t, f.h)
@@ -248,12 +248,12 @@ func TestOneSharesAddressBlockLeavesAnotherOpen(t *testing.T) {
 	if rec := form(t, f, other, "hunter2", addr); rec.Code != http.StatusSeeOther {
 		t.Fatalf("the right password at the other share: %d %.300s, want 303", rec.Code, rec.Body)
 	}
-	wantAddressWait(t, form(t, f, f.share, "hunter2", addr), "the first share still")
+	wantAddressWait(t, form(t, f, f.share, "hunter2", addr), "the right password at the blocked share")
 }
 
-// A cross-site guess is still checked, so a picture another page embeds with
-// its password in the address keeps loading.
-func TestACrossSiteRightPasswordStillOpens(t *testing.T) {
+// A cross-site guess is checked, so a picture another page embeds with its
+// password in the address loads.
+func TestACrossSiteRightPasswordOpens(t *testing.T) {
 	f := newSharePWFixture(t)
 	rec := fileQueryGuess(metaCrossImage)(t, f, f.share, "hunter2", "203.0.113.63:5000")
 	if rec.Code != http.StatusOK || rec.Body.String() != "data" {
