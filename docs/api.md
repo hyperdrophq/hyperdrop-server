@@ -853,7 +853,7 @@ Refusals:
 | `409` | `publish-conflict` | A `base` hash no longer matches the stored file, or a path in `delete` is not a stored file of the share (gone, still uploading, or a linked entry); the answer lists the paths under `conflicts`. |
 | `400` | `path-taken` | A path to publish collides with a linked entry, a folder record, another stored file's folder, or another path of the same commit on a volume that folds case. |
 | `507` | `quota` | The commit's net bytes (new, less the bytes of the files it replaces and deletes) would pass the owner's quota. |
-| `409` | `conflict` | The commit's rows are written but moving its files into place failed; the server finishes it when it restarts. No staged upload into that publish, commit or abort of it runs meanwhile. |
+| `409` | `conflict` | The commit's rows are written but moving its files into place failed; the server finishes it when it restarts. No staged upload into that publish, commit or abort of it runs meanwhile, and a `POST …/move` whose `from` or `to` is at, above or beneath a path the commit names is refused the same way. |
 | `413` | | More than 20,000 paths in `files` or in `delete`. |
 | `400` | | No path at all, a path that is not a clean relative path, or a path named twice. |
 
@@ -916,7 +916,7 @@ another account's). Paths are validated like an upload's (`400` otherwise).
 | Call | Behaviour |
 |---|---|
 | `DELETE /api/shares/{id}/files/{path...}` | Removes one file: its row, its bytes and its gallery tile. Its slug dies with it (its links answer `404`); the share and its other links keep working. When it was the share's `entry`, the link falls back to the listing. A pending entry's staged bytes go with it. Unknown path → `404 not-found`, naming the file; a text share → `409 text-share`; a linked entry → `409 share-linked`. |
-| `POST /api/shares/{id}/move` `{"from","to"}` | Moves one stored file, or every stored entry under a folder, replacing `from` with `to`. Every moved entry keeps its slug, hash, dates and type, so links already sent keep working; `/site` addresses follow the path. The `entry` page and folder records under `from` move with it. `to` equal to `from` or under it → `400 into-itself`; nothing stored at or under `from` → `404 not-found`; a linked entry under `from` → `409 share-linked`; a moved file still uploading → `409 share-incomplete`; a destination that exists (stored, a folder record, or listed by a source) or sits under a file → `400 path-taken` (folders are never merged); an inbox → `409 receive`; a text share → `409 text-share`. |
+| `POST /api/shares/{id}/move` `{"from","to"}` | Moves one stored file, or every stored entry under a folder, replacing `from` with `to`. Every moved entry keeps its slug, hash, dates and type, so links already sent keep working; `/site` addresses follow the path. The `entry` page and folder records under `from` move with it. `to` equal to `from` or under it → `400 into-itself`; nothing stored at or under `from` → `404 not-found`; a linked entry under `from` → `409 share-linked`; a moved file still uploading → `409 share-incomplete`; a destination that exists (stored, a folder record, or listed by a source) or sits under a file → `400 path-taken` (folders are never merged); an inbox → `409 receive`; a text share → `409 text-share`; a path at, above or beneath one that a publish's remaining commit journal names → `409 conflict`. |
 | `POST /api/shares/{id}/folders` `{"path"}` | Records one explicit folder, which lists (and stays) even when empty. Parents are not recorded; a folder a file's path passes through is never a record. A file at the path, a path under a file, or a folder that already exists → `400 path-taken`; a name a linked source lists → `400 path-taken`; 1,000 records already → `400 too-many-folders`; an inbox → `409 receive`; a text share → `409 text-share`. |
 | `DELETE /api/shares/{id}/folders/{path...}` | Removes the folder records at the path and under it. A stored file at or under it → `409 not-empty` (delete the files first); no record → `404 not-found`; an inbox → `409 receive`; a text share → `409 text-share`. |
 
@@ -1629,7 +1629,7 @@ same store condition answers with the same status and code on every route that m
 | `client-outdated` | 409 | The client named in `X-HyperDrop-Client` is too old for this server. |
 | `client-required` | 400 | A request of the computer sign-in by phone (any of its five routes) without an `X-HyperDrop-Client` header naming a version and a system. |
 | `closed` | 403 | Upload into a Receive Inbox that is closed. |
-| `conflict` | 409 | A write lost a race with another (the inbox closed while the upload ran, say). |
+| `conflict` | 409 | A write lost a race with another (the inbox closed while the upload ran, say), or a publish's commit is still landing: staging into it, committing or aborting it, or moving a path it names. |
 | `ddns-unavailable` | 503 | The server runs no address updater, so the connectivity routes do not exist on it. |
 | `desktop-sign-in-admin` | 403 | A computer's sign-in by phone for an administrator's account, refused at the claim and at the mint. |
 | `desktop-sign-in-expired` | 410 | A computer's sign-in request that is unknown, lapsed, burned, denied, spent or another account's: the computer asks for a new code. |
