@@ -146,6 +146,12 @@ func TestPublishFilesRefusalChangesNothing(t *testing.T) {
 				var c *ErrPublishConflict
 				return errors.As(e, &c) && reflect.DeepEqual(c.Conflicts, []string{"a.txt"})
 			}},
+		{"a path expected new is held", sh.ID, []PublishCommit{pc("new", 1, "n"), pc("a.txt", 1, "x")}, nil,
+			map[string]string{"new": "", "a.txt": ""},
+			func(e error) bool {
+				var c *ErrPublishConflict
+				return errors.As(e, &c) && reflect.DeepEqual(c.Conflicts, []string{"a.txt"})
+			}},
 		{"deleted path already gone", sh.ID, []PublishCommit{pc("new", 1, "n")}, []string{"b.txt", "ghost.txt"}, nil,
 			func(e error) bool {
 				var c *ErrPublishConflict
@@ -266,5 +272,22 @@ func TestPublishFilesPrefixChecksStayLinear(t *testing.T) {
 	a, b := timed(small), timed(large)
 	if ratio := float64(b) / float64(a); ratio > 8 {
 		t.Fatalf("%d commits took %v and %d took %v: %.1fx for 4x the files", small, a, large, b, ratio)
+	}
+}
+
+// A base of "" says the client expects no file at the path: a path no row
+// holds commits as new, and a path the share holds is a conflict.
+func TestPublishFilesTakesAnEmptyBaseAsNew(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	sh := mustShare(t, db, CreateOptions{Name: "s", Owner: "alice"})
+	commitSHA(t, db, sh.ID, "held.txt", 1, "h")
+	if _, err := db.PublishFiles(sh.ID, []PublishCommit{pc("fresh.txt", 1, "f")}, nil, map[string]string{"fresh.txt": ""}); err != nil {
+		t.Fatalf("a new path with an empty base: %v", err)
+	}
+	_, err := db.PublishFiles(sh.ID, []PublishCommit{pc("held.txt", 1, "x")}, nil, map[string]string{"held.txt": ""})
+	var c *ErrPublishConflict
+	if !errors.As(err, &c) || !reflect.DeepEqual(c.Conflicts, []string{"held.txt"}) {
+		t.Fatalf("a held path with an empty base: %v", err)
 	}
 }
