@@ -76,9 +76,13 @@ func (db *DB) PublishFiles(shareID string, commits []PublishCommit, deletes []st
 		// spelling, and two paths naming one file are one path.
 		spelled := make([]string, len(commits))
 		inCommit := map[string]bool{}
+		canon := map[string][]string{}
 		for i, c := range commits {
 			if spelled[i], err = db.spell(tx, shareID, c.Path, ""); err != nil {
 				return err
+			}
+			if db.folds() {
+				spelled[i] = db.agreeWithBatch(shareID, spelled[i], canon)
 			}
 			if inCommit[spelled[i]] {
 				return pathTaken(spelled[i])
@@ -151,9 +155,10 @@ func (db *DB) PublishFiles(shareID string, commits []PublishCommit, deletes []st
 		}
 
 		for _, p := range spelled {
-			for q := range inCommit {
-				if strings.HasPrefix(q, p+"/") {
-					return pathTaken(p)
+			// A commit beneath another commit: some ancestor of p is committed.
+			for i := 0; i < len(p); i++ {
+				if p[i] == '/' && inCommit[p[:i]] {
+					return pathTaken(p[:i])
 				}
 			}
 			if err := checkPublishPath(tx, shareID, p, seenDel); err != nil {
@@ -232,15 +237,16 @@ func (db *DB) PublishFiles(shareID string, commits []PublishCommit, deletes []st
 
 // checkPublishPath refuses (ErrPathTaken) a commit path that a folder record,
 // a linked entry of the share or a stored file's directory structure already
-// holds: the path itself a folder, a linked entry or the directory of stored
-// files, or one of its ancestors a stored file or a linked entry. A stored
+// holds: the path itself or a folder record or linked entry at or beneath it,
+// stored files beneath it, or one of its ancestors a stored file or a linked entry. A stored
 // file at the path itself is a replace, not a collision. A stored file the
 // same publish deletes (deleted) is not in the way.
 func checkPublishPath(tx *sql.Tx, shareID, p string, deleted map[string]bool) error {
+	lo, hi := beneath(p)
 	var taken bool
-	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM folders WHERE share_id = ? AND path = ?)
-		OR EXISTS(SELECT 1 FROM linked_slugs WHERE share_id = ? AND (rel = ? OR substr(rel, 1, ?) = ?))`,
-		shareID, p, shareID, p, len(p)+1, p+"/").Scan(&taken); err != nil {
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM folders WHERE share_id = ?1 AND (path = ?2 OR (path >= ?3 AND path < ?4)))
+		OR EXISTS(SELECT 1 FROM linked_slugs WHERE share_id = ?1 AND (rel = ?2 OR (rel >= ?3 AND rel < ?4)))`,
+		shareID, p, lo, hi).Scan(&taken); err != nil {
 		return err
 	}
 	if taken {
@@ -265,7 +271,7 @@ func checkPublishPath(tx *sql.Tx, shareID, p string, deleted map[string]bool) er
 			return err
 		}
 	}
-	rows, err := tx.Query(`SELECT path FROM files WHERE share_id = ? AND substr(path, 1, ?) = ?`, shareID, len(p)+1, p+"/")
+	rows, err := tx.Query(`SELECT path FROM files WHERE share_id = ? AND path >= ? AND path < ?`, shareID, lo, hi)
 	if err != nil {
 		return err
 	}
@@ -280,4 +286,30 @@ func checkPublishPath(tx *sql.Tx, shareID, p string, deleted map[string]bool) er
 		}
 	}
 	return rows.Err()
+}
+
+// agreeWithBatch spells p the way earlier commits of the same batch spelled
+// the names it folds onto: canon maps a prefix's fold key to the spellings
+// already chosen for it. On a volume that folds case, Dir/x and dir/y land in
+// one folder, and A.txt and a.txt are one path.
+func (db *DB) agreeWithBatch(shareID, p string, canon map[string][]string) string {
+	out := ""
+	segs := strings.Split(p, "/")
+	for _, seg := range segs {
+		cur := joinPath(out, seg)
+		key := foldKey(cur)
+		chosen := ""
+		for _, c := range canon[key] {
+			if db.same(shareID, c, cur) {
+				chosen = c
+				break
+			}
+		}
+		if chosen == "" {
+			canon[key] = append(canon[key], cur)
+			chosen = cur
+		}
+		out = chosen
+	}
+	return out
 }

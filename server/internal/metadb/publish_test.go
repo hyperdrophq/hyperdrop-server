@@ -3,8 +3,10 @@ package metadb
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"reflect"
 	"testing"
+	"time"
 )
 
 func pc(path string, size int64, sha string) PublishCommit {
@@ -189,5 +191,70 @@ func TestPublishFilesSpellsOnAFoldingVolume(t *testing.T) {
 	}
 	if got := paths(t, db, sh.ID); got != "photo.jpg" {
 		t.Fatalf("paths = %s", got)
+	}
+}
+
+func TestPublishFilesRefusesTwoSpellingsOfOneNewNameOnAFoldingVolume(t *testing.T) {
+	db := openTest(t)
+	db.SetFoldCase(bySegment(fullFold))
+	mustUser(t, db, "alice")
+	sh := mustShare(t, db, CreateOptions{Name: "s", Owner: "alice"})
+	if _, err := db.PublishFiles(sh.ID, []PublishCommit{pc("A.txt", 1, "a"), pc("a.txt", 1, "b")}, nil, nil); !errors.Is(err, ErrPathTaken) {
+		t.Fatalf("two spellings of one file: %v", err)
+	}
+	if got := paths(t, db, sh.ID); got != "" {
+		t.Fatalf("a refusal left %q", got)
+	}
+	res, err := db.PublishFiles(sh.ID, []PublishCommit{pc("Dir/x", 1, "a"), pc("dir/y", 1, "b")}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Files[0].Path != "Dir/x" || res.Files[1].Path != "Dir/y" {
+		t.Fatalf("spelled %q and %q, want one folder", res.Files[0].Path, res.Files[1].Path)
+	}
+}
+
+func TestPublishFilesRefusesAFolderRecordBeneathACommit(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	sh := mustShare(t, db, CreateOptions{Name: "s", Owner: "alice"})
+	if _, err := db.AddFolder(sh.ID, "x/sub"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.PublishFiles(sh.ID, []PublishCommit{pc("x", 1, "a")}, nil, nil); !errors.Is(err, ErrPathTaken) {
+		t.Fatalf("file over a folder record's parent: %v", err)
+	}
+}
+
+func TestPublishFilesAcceptsACommitOverADeletedShape(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	sh := mustShare(t, db, CreateOptions{Name: "s", Owner: "alice"})
+	commitSHA(t, db, sh.ID, "x/y", 1, "a")
+	commitSHA(t, db, sh.ID, "p", 1, "b")
+	if _, err := db.PublishFiles(sh.ID, []PublishCommit{pc("x", 1, "c"), pc("p/q", 1, "d")}, []string{"x/y", "p"}, nil); err != nil {
+		t.Fatalf("shapes the publish deletes: %v", err)
+	}
+}
+
+func TestPublishFilesPrefixChecksStayLinear(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	sh := mustShare(t, db, CreateOptions{Name: "s", Owner: "alice"})
+	const n = 5000
+	var held, fresh []PublishCommit
+	for i := 0; i < n; i++ {
+		held = append(held, pc(fmt.Sprintf("old/d%d/f%d.txt", i%50, i), 1, "o"))
+		fresh = append(fresh, pc(fmt.Sprintf("new/d%d/f%d.txt", i%50, i), 1, "n"))
+	}
+	if _, err := db.PublishFiles(sh.ID, held, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if _, err := db.PublishFiles(sh.ID, fresh, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("%d commits into %d rows took %v", n, n, d)
 	}
 }
