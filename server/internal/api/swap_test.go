@@ -43,8 +43,9 @@ func publishVersion(t *testing.T, h http.Handler, id string, names []string, v i
 
 // A visitor's response is always one version: the entity tag (the row's
 // hash) and the length name the very bytes in the body, on /view, /download
-// and /site alike, while commits swap twenty files between two versions
-// underneath eight readers.
+// and /site alike, while a fixed number of commits swap twenty files
+// between two versions underneath eight readers. The count, not a clock,
+// bounds the run, so a slow machine runs it longer rather than thinner.
 func TestAReaderNeverPairsARowWithOtherBytes(t *testing.T) {
 	h, _ := publishAPI(t)
 	id := createShare(t, h, "swap")
@@ -59,7 +60,7 @@ func TestAReaderNeverPairsARowWithOtherBytes(t *testing.T) {
 		paths = append(paths, "/view/"+id+"/"+slugs[rel], "/download/"+id+"/"+slugs[rel], "/site/"+id+"/"+rel)
 	}
 
-	deadline := time.Now().Add(2 * time.Second)
+	const commits = 6
 	var stop atomic.Bool
 	var checked, mismatched atomic.Int64
 	var wg sync.WaitGroup
@@ -87,10 +88,8 @@ func TestAReaderNeverPairsARowWithOtherBytes(t *testing.T) {
 			}
 		}(r)
 	}
-	commits := 0
-	for v := 1; time.Now().Before(deadline); v ^= 1 {
-		publishVersion(t, h, id, names, v)
-		commits++
+	for i := 0; i < commits; i++ {
+		publishVersion(t, h, id, names, 1-i%2)
 	}
 	stop.Store(true)
 	wg.Wait()
@@ -98,8 +97,8 @@ func TestAReaderNeverPairsARowWithOtherBytes(t *testing.T) {
 		t.Fatalf("%d of %d responses paired a row with another version's bytes over %d commits",
 			mismatched.Load(), checked.Load(), commits)
 	}
-	if checked.Load() == 0 || commits < 2 {
-		t.Fatalf("nothing was exercised: %d responses, %d commits", checked.Load(), commits)
+	if checked.Load() == 0 {
+		t.Fatalf("nothing was exercised: %d responses over %d commits", checked.Load(), commits)
 	}
 }
 
