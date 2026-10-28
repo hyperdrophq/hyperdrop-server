@@ -17,42 +17,49 @@ import (
 	"hyperdrop/server/internal/shareid"
 )
 
-// openPart opens rel's staged part with flag, creating parts/ as needed,
-// and notes the share for SweepStaleParts. Every caller holds the share's
-// lock shared, which is what keeps the note and the sweep's forgetting of
-// a share from crossing.
-func (f *FS) openPart(r *os.Root, id, rel string, flag int) (*os.File, error) {
-	if err := r.MkdirAll(partsDirName, 0o700); err != nil {
-		return nil, err
+// openPart opens a staged part with flag. A plain upload's parts/ is
+// created as needed and the share noted for SweepStaleParts; every caller
+// holds the share's lock shared, which is what keeps the note and the
+// sweep's forgetting of a share from crossing. A publish's stage directory
+// is never created here, only by OpenStage, so a write racing RemoveStage
+// fails rather than bringing the stage back.
+func (f *FS) openPart(r *os.Root, id string, p partAt, flag int) (*os.File, error) {
+	if p.stage == "" {
+		if err := r.MkdirAll(partsDirName, 0o700); err != nil {
+			return nil, err
+		}
+		f.noteStaged(id)
 	}
-	f.noteStaged(id)
-	return r.OpenFile(partRel(rel), flag, 0o600)
+	return r.OpenFile(p.path, flag, 0o600)
 }
 
-// removePart discards a staged part and its sidecars, best effort.
-func removePart(r *os.Root, rel string) {
-	p := partRel(rel)
-	r.Remove(p)
-	r.Remove(p + partHashExt)
-	r.Remove(p + partSessionExt)
-	r.Remove(p + partRangesExt)
-	r.Remove(p + partPrevExt)
+// removePart discards a staged part and its sidecars, best effort. A
+// publish's record (.path) goes first, so it never outlives the bytes it
+// describes.
+func removePart(r *os.Root, part string) {
+	r.Remove(part + partPathExt)
+	r.Remove(part)
+	r.Remove(part + partHashExt)
+	r.Remove(part + partSessionExt)
+	r.Remove(part + partRangesExt)
+	r.Remove(part + partPrevExt)
 }
 
 // stagePart holds the share lock in shared mode for exactly the steps that can recreate
 // its directory tree, the root and the part's open, and hands both back
 // with the lock already released: the copy that follows holds nothing, so a
-// RemoveShare never waits behind a multi-GB body. Anything staged for rel
-// goes first, the fresh body replacing it.
-func (f *FS) stagePart(id, rel string) (*os.Root, *os.File, error) {
+// RemoveShare never waits behind a multi-GB body. Anything staged for the
+// path goes first, the fresh body replacing it. A publish's part needs its
+// stage open (ErrNoStage otherwise).
+func (f *FS) stagePart(id string, p partAt) (*os.Root, *os.File, error) {
 	release := f.rlockShare(id)
 	defer release()
-	root, err := f.ensureRoot(id)
+	root, err := f.partRoot(id, p)
 	if err != nil {
 		return nil, nil, err
 	}
-	removePart(root, rel)
-	dst, err := f.openPart(root, id, rel, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
+	removePart(root, p.path)
+	dst, err := f.openPart(root, id, p, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
 	if err != nil {
 		root.Close()
 		return nil, nil, f.mapDiskErr(err)
@@ -101,7 +108,8 @@ func (f *FS) Write(id, rel string, r io.Reader) (int64, error) {
 	}
 	unlock := f.lockPath(id, rel)
 	defer unlock()
-	root, dst, err := f.stagePart(id, rel)
+	p := plainPart(rel)
+	root, dst, err := f.stagePart(id, p)
 	if err != nil {
 		return 0, err
 	}
@@ -109,10 +117,10 @@ func (f *FS) Write(id, rel string, r io.Reader) (int64, error) {
 	h := sha256.New()
 	n, err := f.copyToFile(dst, io.TeeReader(f.landing(id, r), h))
 	if err != nil {
-		removePart(root, rel)
+		removePart(root, p.path)
 		return 0, err
 	}
-	savePartDigest(root, rel, h, n)
+	savePartDigest(root, p.path, h, n)
 	return n, nil
 }
 
@@ -141,7 +149,7 @@ func (f *FS) PartSize(id, rel string) (int64, error) {
 	// how many arrived. Its recorded ranges plus the chunks still arriving
 	// are what has arrived, never more than the file's size (a chunk sent
 	// again over recorded bytes counts them twice while it arrives).
-	if st, ok := readRanges(root, rel); ok {
+	if st, ok := readRanges(root, partRel(rel)); ok {
 		n := receivedBytes(st.Have) + f.inflight.get(inflightKey(id, rel))
 		if st.Total > 0 && n > st.Total {
 			n = st.Total
@@ -181,7 +189,7 @@ func (f *FS) Discard(id, rel string) {
 		return
 	}
 	defer root.Close()
-	removePart(root, rel)
+	removePart(root, partRel(rel))
 }
 
 // HasRecentPart reports whether any staged part of the share was written
@@ -219,8 +227,8 @@ func (f *FS) HasRecentPart(id string, window time.Duration) bool {
 // unreadable sidecar reads as the empty session, which matches no session
 // a client may send.
 
-func readPartSession(r *os.Root, rel string) string {
-	data, err := r.ReadFile(partRel(rel) + partSessionExt)
+func readPartSession(r *os.Root, part string) string {
+	data, err := r.ReadFile(part + partSessionExt)
 	if err != nil {
 		return ""
 	}
@@ -235,33 +243,48 @@ func readPartSession(r *os.Root, rel string) string {
 
 // loadPartDigest restores the digest covering exactly count bytes, or nil
 // (dropping the sidecar) when there is no matching state.
-func loadPartDigest(r *os.Root, rel string, count int64) hash.Hash {
-	h := sha256.New()
-	side := partRel(rel) + partHashExt
+func loadPartDigest(r *os.Root, part string, count int64) hash.Hash {
+	side := part + partHashExt
 	data, err := r.ReadFile(side)
 	if err != nil {
 		return nil
 	}
+	h := digestState(data, count)
+	if h == nil {
+		r.Remove(side)
+	}
+	return h
+}
+
+// digestState decodes a digest sidecar's content, nil unless it covers
+// exactly count bytes.
+func digestState(data []byte, count int64) hash.Hash {
+	h := sha256.New()
 	if len(data) < 8 || int64(binary.BigEndian.Uint64(data)) != count ||
 		h.(encoding.BinaryUnmarshaler).UnmarshalBinary(data[8:]) != nil {
-		r.Remove(side)
 		return nil
 	}
 	return h
 }
 
-// savePartDigest persists the digest state as covering count bytes. Best
-// effort: on any failure the sidecar is removed, never half-written.
-func savePartDigest(r *os.Root, rel string, h hash.Hash, count int64) {
-	side := partRel(rel) + partHashExt
+// encodeDigest is a digest sidecar's content: the digest state covering
+// count bytes.
+func encodeDigest(h hash.Hash, count int64) ([]byte, error) {
 	state, err := h.(encoding.BinaryMarshaler).MarshalBinary()
 	if err != nil {
-		r.Remove(side)
-		return
+		return nil, err
 	}
 	buf := make([]byte, 8, 8+len(state))
 	binary.BigEndian.PutUint64(buf, uint64(count))
-	if r.WriteFile(side, append(buf, state...), 0o600) != nil {
+	return append(buf, state...), nil
+}
+
+// savePartDigest persists the digest state as covering count bytes. Best
+// effort: on any failure the sidecar is removed, never half-written.
+func savePartDigest(r *os.Root, part string, h hash.Hash, count int64) {
+	side := part + partHashExt
+	data, err := encodeDigest(h, count)
+	if err != nil || r.WriteFile(side, data, 0o600) != nil {
 		r.Remove(side)
 	}
 }

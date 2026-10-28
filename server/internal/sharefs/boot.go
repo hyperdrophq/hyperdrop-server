@@ -122,7 +122,8 @@ func (f *FS) noteStaged(id string) {
 
 // Orphans is the one pass over shares/, run at boot: a directory named like
 // a share id that hasRow denies, untouched for the abandoned-upload window,
-// is removed; every other share directory has its stale staging cleaned.
+// is removed; every other share directory has its stale staging cleaned,
+// stage/ keeping only open publishes (cleanStages).
 // Names that are not share ids are an operator's business and are left
 // alone. The age guard is what makes the pass safe: a share directory is
 // born by the first upload after its row exists, so a rowless directory is
@@ -146,6 +147,7 @@ func (f *FS) Orphans(hasRow func(id string) bool) (removed int, err error) {
 				if _, left := cleanParts(r, window, true); left {
 					f.noteStaged(id)
 				}
+				cleanStages(r)
 				r.Close()
 			}
 			continue

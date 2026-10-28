@@ -105,16 +105,16 @@ type rangesState struct {
 	Have  []Range `json:"have"`
 }
 
-// hasRangesSidecar reports whether rel's part is a ranged one: a ranges
+// hasRangesSidecar reports whether the part is a ranged one: a ranges
 // sidecar exists, readable or not, so a damaged one never lets Commit take
 // the sparse part for one Write staged.
-func hasRangesSidecar(r *os.Root, rel string) bool {
-	_, err := r.Stat(partRel(rel) + partRangesExt)
+func hasRangesSidecar(r *os.Root, part string) bool {
+	_, err := r.Stat(part + partRangesExt)
 	return err == nil
 }
 
-func readRanges(r *os.Root, rel string) (rangesState, bool) {
-	data, err := r.ReadFile(partRel(rel) + partRangesExt)
+func readRanges(r *os.Root, part string) (rangesState, bool) {
+	data, err := r.ReadFile(part + partRangesExt)
 	if err != nil {
 		return rangesState{}, false
 	}
@@ -125,12 +125,12 @@ func readRanges(r *os.Root, rel string) (rangesState, bool) {
 	return st, true
 }
 
-func writeRanges(r *os.Root, rel string, st rangesState) error {
+func writeRanges(r *os.Root, part string, st rangesState) error {
 	data, err := json.Marshal(st)
 	if err != nil {
 		return err
 	}
-	return replaceFile(r, partRel(rel)+partRangesExt, data, true)
+	return replaceFile(r, part+partRangesExt, data, true)
 }
 
 // replaceFile replaces rel with data through a temporary file renamed over

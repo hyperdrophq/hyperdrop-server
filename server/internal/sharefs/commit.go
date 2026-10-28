@@ -32,8 +32,8 @@ type Record func(Committed) error
 
 // hashPart reads the staged part once and returns its SHA-256, for a part
 // whose digest sidecar is missing or stale.
-func hashPart(r *os.Root, rel string) (string, error) {
-	src, err := r.Open(partRel(rel))
+func hashPart(r *os.Root, part string) (string, error) {
+	src, err := r.Open(part)
 	if err != nil {
 		return "", err
 	}
@@ -91,7 +91,7 @@ func (f *FS) CommitChecked(id, rel string, expect int64, check func() error, rec
 	defer root.Close()
 	// A ranged part is committed only by CommitRanged, which checks its
 	// ranges: its sparse length can equal expect while it still has holes.
-	if hasRangesSidecar(root, rel) {
+	if hasRangesSidecar(root, partRel(rel)) {
 		return Committed{}, ErrNotFound
 	}
 	return f.commitPart(root, rel, expect, check, record)
@@ -116,9 +116,9 @@ func (f *FS) commitPart(root *os.Root, rel string, expect int64, check func() er
 	if expect >= 0 && c.Size != expect {
 		return Committed{}, fmt.Errorf("%w: staged %d bytes, expected %d", ErrBadRequest, c.Size, expect)
 	}
-	if h := loadPartDigest(root, rel, c.Size); h != nil {
+	if h := loadPartDigest(root, part, c.Size); h != nil {
 		c.SHA256 = hex.EncodeToString(h.Sum(nil))
-	} else if c.SHA256, err = hashPart(root, rel); err != nil {
+	} else if c.SHA256, err = hashPart(root, part); err != nil {
 		return Committed{}, err
 	}
 	src, err := root.Open(part)
@@ -366,7 +366,7 @@ func (f *FS) RemoveFileIf(id, rel string, cond func() bool) (bool, error) {
 	if err := root.Remove(fileRel(rel)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return false, err
 	}
-	removePart(root, rel)
+	removePart(root, partRel(rel))
 	pruneEmptyParents(root, rel)
 	return true, nil
 }

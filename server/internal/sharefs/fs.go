@@ -23,6 +23,9 @@ const (
 	partSessionExt = ".session"
 	partRangesExt  = ".ranges"
 	partPrevExt    = ".prev"
+	partPathExt    = ".path"
+	stageDirName   = "stage"
+	stageOwnerName = "owner"
 	secretFileName = volsecret.FileName
 
 	// SidecarMaxBytes bounds one thumbnail or poster on the way in.
@@ -74,8 +77,13 @@ type FS struct {
 	// hold it shared; RemoveShare holds it exclusively, so a commit can
 	// never recreate a directory the delete is removing.
 	shareLocks keyedLocks[sync.RWMutex]
-	// pathLocks holds one lock per {share, relpath} upload.
+	// pathLocks holds one lock per {share, relpath} upload, plain or staged
+	// in any publish.
 	pathLocks keyedLocks[pathLock]
+	// swapLocks holds one RWMutex per share, apart from shareLocks: a
+	// publish's commit holds it exclusively across its renames, a visitor's
+	// row read and open hold it shared (WithSwap, ReadSwapped).
+	swapLocks keyedLocks[sync.RWMutex]
 
 	resMu        sync.Mutex
 	reservations map[string]reservation
@@ -149,9 +157,32 @@ func fileRel(rel string) string { return filepath.Join(filesDirName, filepath.Fr
 // partRel is where a relpath's bytes stage while they upload: a flat
 // directory of hashed names, so a file can never collide with a directory
 // ("a" against "a/b") and nothing a client sends is a path component here.
-func partRel(rel string) string {
+func partRel(rel string) string { return filepath.Join(partsDirName, partName(rel)) }
+
+// partName is a relpath's staged file name: the hex SHA-256 of the relpath.
+func partName(rel string) string {
 	sum := sha256.Sum256([]byte(rel))
-	return filepath.Join(partsDirName, hex.EncodeToString(sum[:])+".part")
+	return hex.EncodeToString(sum[:]) + ".part"
+}
+
+// partAt locates one upload's staged bytes: under parts/ for a plain upload,
+// under stage/<pid>/ for a publish's (stage is the publish id). path is the
+// part's location inside the share root.
+type partAt struct{ stage, rel, path string }
+
+func plainPart(rel string) partAt { return partAt{rel: rel, path: partRel(rel)} }
+
+func stagedPart(pid, rel string) partAt {
+	return partAt{stage: pid, rel: rel, path: stagedPartRel(pid, rel)}
+}
+
+// inflightKey keys the part's arriving bytes, so a staged upload's never
+// count toward the plain upload of the same path.
+func (p partAt) inflightKey(id string) string {
+	if p.stage == "" {
+		return inflightKey(id, p.rel)
+	}
+	return inflightKey(id, p.rel) + "\x00" + p.stage
 }
 
 // root opens the share's directory as an os.Root. Every byte of a share is

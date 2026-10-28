@@ -56,12 +56,21 @@ func (f *FS) WriteRange(id, rel string, r io.Reader, rg Range, total int64, sess
 	if !shareid.ValidRelPath(rel) {
 		return RangeState{}, ErrBadPath
 	}
+	return f.writeRange(id, plainPart(rel), r, rg, total, session, onCreate)
+}
+
+// writeRange is WriteRange for a plain or a staged part, its relpath
+// validated by the caller.
+func (f *FS) writeRange(id string, p partAt, r io.Reader, rg Range, total int64, session string, onCreate func() error) (RangeState, error) {
 	if total <= 0 || rg.Start < 0 || rg.End > total || rg.Start >= rg.End {
 		return RangeState{}, fmt.Errorf("%w: range %d-%d of %d", ErrBadRequest, rg.Start, rg.End, total)
 	}
-	l, unlock := f.rlockPath(id, rel)
+	l, unlock := f.rlockPath(id, p.rel)
 	defer unlock()
-	root, dst, ident, err := f.openRangedPart(l, id, rel, total, session, onCreate)
+	root, dst, ident, err := f.openRangedPart(l, id, p, total, session, onCreate)
+	if errors.Is(err, errStagedDone) {
+		return RangeState{Total: total, Received: total, Prefix: total, Missing: []Range{}, Complete: true}, nil
+	}
 	if err != nil {
 		return RangeState{}, err
 	}
@@ -73,7 +82,7 @@ func (f *FS) WriteRange(id, rel string, r io.Reader, rg Range, total int64, sess
 	// The waiting page counts the chunk's bytes while they arrive; they
 	// leave that count just before the range is recorded, so the two never
 	// count the same bytes.
-	counted := &countingWriter{w: io.NewOffsetWriter(dst, rg.Start), b: &f.inflight, key: inflightKey(id, rel)}
+	counted := &countingWriter{w: io.NewOffsetWriter(dst, rg.Start), b: &f.inflight, key: p.inflightKey(id)}
 	defer counted.release()
 	n, copyErr := CopyBuffer(counted, io.LimitReader(r, rg.Len()))
 	if syncErr := dst.Sync(); syncErr != nil {
@@ -91,7 +100,7 @@ func (f *FS) WriteRange(id, rel string, r io.Reader, rg Range, total int64, sess
 		}
 	}
 	counted.release()
-	st, fresh, err := f.recordRange(l, root, rel, ident, session, Range{rg.Start, rg.Start + n})
+	st, fresh, err := f.recordRange(l, root, p.path, ident, session, Range{rg.Start, rg.Start + n})
 	if err != nil {
 		return RangeState{}, err
 	}
@@ -112,16 +121,21 @@ func (f *FS) mapDiskErr(err error) error {
 	return err
 }
 
+// errStagedDone is openRangedPart's answer for a chunk of a staged upload
+// FinishStaged has already recorded: the chunk writes nothing, so the
+// recorded hash always describes the part.
+var errStagedDone = errors.New("the staged upload is already finished")
+
 // openRangedPart keeps a part this session staged for this total, and
 // otherwise discards what is staged and starts a fresh one: onCreate, then
 // the session and an empty ranges sidecar, then the part. It answers the
 // part open for writing and its identity, which recordRange checks.
-func (f *FS) openRangedPart(l *pathLock, id, rel string, total int64, session string, onCreate func() error) (*os.Root, *os.File, os.FileInfo, error) {
+func (f *FS) openRangedPart(l *pathLock, id string, p partAt, total int64, session string, onCreate func() error) (*os.Root, *os.File, os.FileInfo, error) {
 	l.meta.Lock()
 	defer l.meta.Unlock()
 	release := f.rlockShare(id)
 	defer release()
-	root, err := f.ensureRoot(id)
+	root, err := f.partRoot(id, p)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -129,26 +143,31 @@ func (f *FS) openRangedPart(l *pathLock, id, rel string, total int64, session st
 		root.Close()
 		return nil, nil, nil, f.mapDiskErr(err)
 	}
-	st, ranged := readRanges(root, rel)
-	_, statErr := root.Stat(partRel(rel))
-	if statErr != nil || !ranged || st.Total != total || readPartSession(root, rel) != session {
-		removePart(root, rel)
+	st, ranged := readRanges(root, p.path)
+	_, statErr := root.Stat(p.path)
+	if statErr != nil || !ranged || st.Total != total || readPartSession(root, p.path) != session {
+		removePart(root, p.path)
 		if onCreate != nil {
 			if err := onCreate(); err != nil {
 				return fail(err)
 			}
 		}
-		if err := root.MkdirAll(partsDirName, 0o700); err != nil {
+		if p.stage == "" {
+			if err := root.MkdirAll(partsDirName, 0o700); err != nil {
+				return fail(err)
+			}
+		}
+		if err := root.WriteFile(p.path+partSessionExt, []byte(session), 0o600); err != nil {
 			return fail(err)
 		}
-		if err := root.WriteFile(partRel(rel)+partSessionExt, []byte(session), 0o600); err != nil {
+		if err := writeRanges(root, p.path, rangesState{Total: total, Have: []Range{}}); err != nil {
 			return fail(err)
 		}
-		if err := writeRanges(root, rel, rangesState{Total: total, Have: []Range{}}); err != nil {
-			return fail(err)
-		}
+	} else if p.stage != "" && stagedDone(root, p) {
+		root.Close()
+		return nil, nil, nil, errStagedDone
 	}
-	dst, err := f.openPart(root, id, rel, os.O_CREATE|os.O_WRONLY)
+	dst, err := f.openPart(root, id, p, os.O_CREATE|os.O_WRONLY)
 	if err != nil {
 		return fail(err)
 	}
@@ -163,14 +182,14 @@ func (f *FS) openRangedPart(l *pathLock, id, rel string, total int64, session st
 // recordRange adds got to the ranges sidecar when the part is still the one
 // the chunk wrote into, and answers how many of got's bytes the sidecar did
 // not hold yet: the chunk's new progress, which a re-sent range has none of.
-func (f *FS) recordRange(l *pathLock, root *os.Root, rel string, ident os.FileInfo, session string, got Range) (RangeState, int64, error) {
+func (f *FS) recordRange(l *pathLock, root *os.Root, part string, ident os.FileInfo, session string, got Range) (RangeState, int64, error) {
 	l.meta.Lock()
 	defer l.meta.Unlock()
-	fi, err := root.Stat(partRel(rel))
-	if err != nil || !os.SameFile(fi, ident) || readPartSession(root, rel) != session {
+	fi, err := root.Stat(part)
+	if err != nil || !os.SameFile(fi, ident) || readPartSession(root, part) != session {
 		return RangeState{}, 0, ErrPartChanged
 	}
-	st, ok := readRanges(root, rel)
+	st, ok := readRanges(root, part)
 	if !ok {
 		return RangeState{}, 0, ErrPartChanged
 	}
@@ -181,7 +200,7 @@ func (f *FS) recordRange(l *pathLock, root *os.Root, rel string, ident os.FileIn
 		if len(st.Have) > MaxRanges {
 			return RangeState{}, 0, fmt.Errorf("%w: the upload holds more than %d separate ranges; send the gaps between them", ErrBadRequest, MaxRanges)
 		}
-		if err := writeRanges(root, rel, st); err != nil {
+		if err := writeRanges(root, part, st); err != nil {
 			return RangeState{}, 0, f.mapDiskErr(err)
 		}
 		fresh = receivedBytes(st.Have) - before
@@ -195,16 +214,20 @@ func (f *FS) PartRanges(id, rel, session string) (RangeState, bool) {
 	if !shareid.ValidRelPath(rel) {
 		return RangeState{}, false
 	}
+	return f.partRanges(id, plainPart(rel), session)
+}
+
+func (f *FS) partRanges(id string, p partAt, session string) (RangeState, bool) {
 	root, err := f.root(id)
 	if err != nil {
 		return RangeState{}, false
 	}
 	defer root.Close()
-	if _, err := root.Stat(partRel(rel)); err != nil {
+	if _, err := root.Stat(p.path); err != nil {
 		return RangeState{}, false
 	}
-	st, ok := readRanges(root, rel)
-	if !ok || readPartSession(root, rel) != session {
+	st, ok := readRanges(root, p.path)
+	if !ok || readPartSession(root, p.path) != session {
 		return RangeState{}, false
 	}
 	return stateOf(st), true
@@ -228,8 +251,9 @@ func (f *FS) CommitRanged(id, rel string, total int64, session string, record Re
 		return Committed{}, err
 	}
 	defer root.Close()
-	st, ok := readRanges(root, rel)
-	if _, serr := root.Stat(partRel(rel)); serr != nil || !ok || st.Total != total || readPartSession(root, rel) != session {
+	part := partRel(rel)
+	st, ok := readRanges(root, part)
+	if _, serr := root.Stat(part); serr != nil || !ok || st.Total != total || readPartSession(root, part) != session {
 		return Committed{}, ErrNotFound
 	}
 	if m := missingRanges(st.Have, total); len(m) > 0 {

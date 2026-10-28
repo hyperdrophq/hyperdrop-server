@@ -1,0 +1,493 @@
+package sharefs
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"hash"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"hyperdrop/server/internal/mimetype"
+	"hyperdrop/server/internal/shareid"
+)
+
+// A publish stages its uploads in the share's stage/<pid>/ directory: the
+// same hashed part name and sidecars a plain upload keeps in parts/, never
+// a row. stage/<pid>/owner marks the publish open; a finished part carries
+// .hash (the digest of every byte) and .path (its relpath and type), which
+// the commit reads through StagedFiles. The commit renames the parts into
+// files/ with SwapIn, under WithSwap, and RemoveStage removes the rest.
+
+// Staged is a finished staged upload: what a publish's commit makes live.
+type Staged struct {
+	Path   string
+	Size   int64
+	SHA256 string
+	Mime   string
+}
+
+// Rename is one staged upload a commit makes live: From is the relpath it
+// was staged under, To the relpath its row names (the database's spelling,
+// which keeps a stored file's on a volume that folds case).
+type Rename struct{ From, To string }
+
+// ErrNoStage answers a staged write, finish or listing for a publish that
+// is not open on the share: never opened, removed, or not a publish id.
+var ErrNoStage = errors.New("no such publish")
+
+// stageRel is a publish's directory inside the share root.
+func stageRel(pid string) string { return filepath.Join(stageDirName, pid) }
+
+// stagedPartRel is where a relpath's bytes stage inside a publish.
+func stagedPartRel(pid, rel string) string { return filepath.Join(stageDirName, pid, partName(rel)) }
+
+// stageOwner is the content of stage/<pid>/owner.
+type stageOwner struct {
+	Owner   string    `json:"owner"`
+	Created time.Time `json:"created"`
+}
+
+// stagedRecord is the content of a finished part's .path sidecar.
+type stagedRecord struct {
+	Path string `json:"path"`
+	Mime string `json:"mime"`
+}
+
+// stageOpen reports whether pid is an open publish in the share: its
+// directory holds its owner file.
+func stageOpen(root *os.Root, pid string) bool {
+	fi, err := root.Lstat(filepath.Join(stageRel(pid), stageOwnerName))
+	return err == nil && fi.Mode().IsRegular()
+}
+
+// partRoot opens the share root a part is written in: created on a plain
+// upload's first write, while a publish's part needs the share and its
+// stage open already (ErrNoStage).
+func (f *FS) partRoot(id string, p partAt) (*os.Root, error) {
+	if p.stage == "" {
+		return f.ensureRoot(id)
+	}
+	root, err := f.root(id)
+	if errors.Is(err, ErrNotFound) {
+		return nil, ErrNoStage
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !stageOpen(root, p.stage) {
+		root.Close()
+		return nil, ErrNoStage
+	}
+	return root, nil
+}
+
+// OpenStage opens publish pid on the share: stage/<pid>/ and its owner
+// file, holding owner and the time, written durably last, so a directory
+// without one is an interrupted open the boot pass removes.
+func (f *FS) OpenStage(id, pid, owner string) error {
+	if !shareid.ValidPublishID(pid) {
+		return ErrBadPath
+	}
+	if owner == "" {
+		return fmt.Errorf("%w: a publish needs an owner", ErrBadRequest)
+	}
+	release := f.rlockShare(id)
+	defer release()
+	root, err := f.ensureRoot(id)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if err := root.MkdirAll(stageDirName, 0o700); err != nil {
+		return f.mapDiskErr(err)
+	}
+	dir := stageRel(pid)
+	if err := root.Mkdir(dir, 0o700); err != nil {
+		return f.mapDiskErr(err)
+	}
+	data, err := json.Marshal(stageOwner{Owner: owner, Created: time.Now().UTC()})
+	if err == nil {
+		err = replaceFile(root, filepath.Join(dir, stageOwnerName), data, true)
+	}
+	if err != nil {
+		root.RemoveAll(dir)
+		return f.mapDiskErr(err)
+	}
+	syncDir(root, stageDirName)
+	return nil
+}
+
+// StageExists reports whether pid is an open publish on the share.
+func (f *FS) StageExists(id, pid string) bool {
+	if !shareid.ValidPublishID(pid) {
+		return false
+	}
+	root, err := f.root(id)
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+	return stageOpen(root, pid)
+}
+
+// RemoveStage removes publish pid and everything staged in it. The
+// directory is first renamed to a name no publish id can have, so a staged
+// write racing the removal finds no stage and fails instead of creating a
+// file in it; the boot pass removes that name if a crash stops the removal.
+// A publish that is not there is no error.
+func (f *FS) RemoveStage(id, pid string) error {
+	if !shareid.ValidPublishID(pid) {
+		return ErrBadPath
+	}
+	release := f.rlockShare(id)
+	defer release()
+	root, err := f.root(id)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	doomed := filepath.Join(stageDirName, "."+pid)
+	if err := root.RemoveAll(doomed); err != nil {
+		return err
+	}
+	if err := root.Rename(stageRel(pid), doomed); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	syncDir(root, stageDirName)
+	return root.RemoveAll(doomed)
+}
+
+// WriteRangeStaged is WriteRange into publish pid: the part and its
+// sidecars in stage/<pid>/, and no row declared, so nothing outside the
+// publish sees the upload. A chunk of a part FinishStaged has recorded
+// writes nothing and answers the upload complete; a chunk under another
+// session or total starts the path's part again, as WriteRange does.
+// ErrNoStage when the publish is not open.
+func (f *FS) WriteRangeStaged(id, pid, rel string, r io.Reader, rg Range, total int64, session string) (RangeState, error) {
+	if !shareid.ValidRelPath(rel) {
+		return RangeState{}, ErrBadPath
+	}
+	if !shareid.ValidPublishID(pid) {
+		return RangeState{}, ErrNoStage
+	}
+	return f.writeRange(id, stagedPart(pid, rel), r, rg, total, session, nil)
+}
+
+// PartRangesStaged is PartRanges inside publish pid.
+func (f *FS) PartRangesStaged(id, pid, rel, session string) (RangeState, bool) {
+	if !shareid.ValidRelPath(rel) || !shareid.ValidPublishID(pid) {
+		return RangeState{}, false
+	}
+	return f.partRanges(id, stagedPart(pid, rel), session)
+}
+
+// WriteStaged is Write into publish pid, finished as it lands: the body
+// replaces anything staged for rel there and is recorded as FinishStaged
+// records a ranged part. A failed copy discards the part. ErrNoStage when
+// the publish is not open.
+func (f *FS) WriteStaged(id, pid, rel string, r io.Reader) (Staged, error) {
+	if !shareid.ValidRelPath(rel) {
+		return Staged{}, ErrBadPath
+	}
+	if !shareid.ValidPublishID(pid) {
+		return Staged{}, ErrNoStage
+	}
+	unlock := f.lockPath(id, rel)
+	defer unlock()
+	p := stagedPart(pid, rel)
+	root, dst, err := f.stagePart(id, p)
+	if err != nil {
+		return Staged{}, err
+	}
+	defer root.Close()
+	h := sha256.New()
+	n, err := f.copyToFile(dst, io.TeeReader(f.landing(id, r), h))
+	if err == nil {
+		var s Staged
+		if s, err = f.recordStaged(root, p, h, n); err == nil {
+			return s, nil
+		}
+	}
+	removePart(root, p.path)
+	if !stageOpen(root, pid) {
+		return Staged{}, ErrNoStage
+	}
+	return Staged{}, err
+}
+
+// FinishStaged records session's ranged upload of rel in publish pid once
+// every byte of total is in: one read of the part for its digest, its type
+// sniffed as a commit sniffs it, then .hash and .path, each synced. It
+// never renames. It runs under the path's lock, so no chunk of the part is
+// in flight, and a recorded part takes no further chunk. A part already
+// recorded answers its record. ErrNotFound when no ranged part of that
+// session and total is staged there; ErrBadRequest while ranges are
+// missing.
+func (f *FS) FinishStaged(id, pid, rel string, session string, total int64) (Staged, error) {
+	if !shareid.ValidRelPath(rel) {
+		return Staged{}, ErrBadPath
+	}
+	if !shareid.ValidPublishID(pid) {
+		return Staged{}, ErrNoStage
+	}
+	unlock := f.lockPath(id, rel)
+	defer unlock()
+	release := f.rlockShare(id)
+	defer release()
+	p := stagedPart(pid, rel)
+	root, err := f.partRoot(id, p)
+	if err != nil {
+		return Staged{}, err
+	}
+	defer root.Close()
+	st, ok := readRanges(root, p.path)
+	fi, serr := root.Lstat(p.path)
+	if serr != nil || !fi.Mode().IsRegular() || !ok || st.Total != total || readPartSession(root, p.path) != session {
+		return Staged{}, ErrNotFound
+	}
+	if m := missingRanges(st.Have, total); len(m) > 0 {
+		return Staged{}, fmt.Errorf("%w: %d byte ranges still missing", ErrBadRequest, len(m))
+	}
+	if s, ok := readStagedRecord(root, pid, p.path); ok {
+		return s, nil
+	}
+	if fi.Size() != total {
+		return Staged{}, fmt.Errorf("%w: staged %d bytes, expected %d", ErrBadRequest, fi.Size(), total)
+	}
+	src, err := root.Open(p.path)
+	if err != nil {
+		return Staged{}, err
+	}
+	defer src.Close()
+	h := sha256.New()
+	if _, err := CopyBuffer(h, src); err != nil {
+		return Staged{}, err
+	}
+	return f.recordStaged(root, p, h, total)
+}
+
+// recordStaged sniffs a staged part's type and writes its .hash and then
+// its .path, each synced: .path is what makes the part finished, so it
+// never names a part whose digest is not on disk.
+func (f *FS) recordStaged(root *os.Root, p partAt, h hash.Hash, size int64) (Staged, error) {
+	src, err := root.Open(p.path)
+	if err != nil {
+		return Staged{}, err
+	}
+	mime := mimetype.Detect(src, path.Base(p.rel))
+	src.Close()
+	digest, err := encodeDigest(h, size)
+	if err != nil {
+		return Staged{}, err
+	}
+	if err := replaceFile(root, p.path+partHashExt, digest, true); err != nil {
+		return Staged{}, f.mapDiskErr(err)
+	}
+	rec, err := json.Marshal(stagedRecord{Path: p.rel, Mime: mime})
+	if err != nil {
+		return Staged{}, err
+	}
+	if err := replaceFile(root, p.path+partPathExt, rec, true); err != nil {
+		return Staged{}, f.mapDiskErr(err)
+	}
+	return Staged{Path: p.rel, Size: size, SHA256: hex.EncodeToString(h.Sum(nil)), Mime: mime}, nil
+}
+
+// readStagedRecord reads the record of the part at part in publish pid, and
+// false unless it is whole: .path names a valid relpath whose part this
+// is, the part is a regular file, and .hash covers exactly its bytes.
+func readStagedRecord(root *os.Root, pid, part string) (Staged, bool) {
+	data, err := root.ReadFile(part + partPathExt)
+	if err != nil {
+		return Staged{}, false
+	}
+	var rec stagedRecord
+	if json.Unmarshal(data, &rec) != nil || !shareid.ValidRelPath(rec.Path) || stagedPartRel(pid, rec.Path) != part {
+		return Staged{}, false
+	}
+	fi, err := root.Lstat(part)
+	if err != nil || !fi.Mode().IsRegular() {
+		return Staged{}, false
+	}
+	digest, err := root.ReadFile(part + partHashExt)
+	if err != nil {
+		return Staged{}, false
+	}
+	h := digestState(digest, fi.Size())
+	if h == nil {
+		return Staged{}, false
+	}
+	return Staged{Path: rec.Path, Size: fi.Size(), SHA256: hex.EncodeToString(h.Sum(nil)), Mime: rec.Mime}, true
+}
+
+// stagedDone reports whether a staged part is recorded as finished.
+func stagedDone(root *os.Root, p partAt) bool {
+	_, ok := readStagedRecord(root, p.stage, p.path)
+	return ok
+}
+
+// StagedFiles answers every finished upload in publish pid, by relpath,
+// read from the parts' .path and .hash sidecars. A part still uploading,
+// or one whose record does not match its bytes, is not listed.
+// ErrNoStage when the publish is not open.
+func (f *FS) StagedFiles(id, pid string) (map[string]Staged, error) {
+	if !shareid.ValidPublishID(pid) {
+		return nil, ErrNoStage
+	}
+	root, err := f.partRoot(id, partAt{stage: pid})
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	d, err := root.Open(stageRel(pid))
+	if err != nil {
+		return nil, err
+	}
+	entries, err := d.ReadDir(-1)
+	d.Close()
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]Staged{}
+	for _, e := range entries {
+		if !e.Type().IsRegular() || !strings.HasSuffix(e.Name(), ".part") {
+			continue
+		}
+		if s, ok := readStagedRecord(root, pid, filepath.Join(stageRel(pid), e.Name())); ok {
+			out[s.Path] = s
+		}
+	}
+	return out, nil
+}
+
+// WithSwap runs fn holding the share's swap lock exclusively: a publish's
+// commit, whose renames no visitor's read may straddle. The swap lock is
+// apart from the share lock, so a commit waiting for it never queues behind
+// an unrelated upload's long hashing, and readers never queue behind that.
+func (f *FS) WithSwap(id string, fn func() error) error {
+	if !shareid.ValidID(id) {
+		return ErrNotFound
+	}
+	l, done := f.swapLocks.acquire(id)
+	l.Lock()
+	defer func() { l.Unlock(); done() }()
+	return fn()
+}
+
+// ReadSwapped runs fn holding the share's swap lock shared: a visitor's
+// read of a file's row and the open of its bytes, so the two come from the
+// same side of a commit. fn must not transfer the bytes (an open
+// descriptor keeps the version it opened) and must not take the swap lock
+// again.
+func (f *FS) ReadSwapped(id string, fn func() error) error {
+	if !shareid.ValidID(id) {
+		return ErrNotFound
+	}
+	l, done := f.swapLocks.acquire(id)
+	l.RLock()
+	defer func() { l.RUnlock(); done() }()
+	return fn()
+}
+
+// SwapIn moves a committed publish's bytes into place: each removed
+// path's stored file goes (its emptied folders pruned), then each staged
+// part is renamed over its row's files/<relpath>, parents created. Removals
+// go first so a path can turn from a file into a folder or back in one
+// publish. The rows are already written, so a failure does not stop the
+// rest; every failure is returned. It takes no lock: the caller holds the
+// paths' locks, the share lock shared and the swap lock exclusively (or is
+// the boot pass, with nothing else running). Running it again is safe: a
+// part already renamed into place and a file already removed are done.
+// Gallery tiles are the caller's (RemoveThumb).
+func (f *FS) SwapIn(id, pid string, renames []Rename, removes []string) error {
+	if !shareid.ValidPublishID(pid) {
+		return ErrNoStage
+	}
+	for _, rn := range renames {
+		if !shareid.ValidRelPath(rn.From) || !shareid.ValidRelPath(rn.To) {
+			return ErrBadPath
+		}
+	}
+	for _, rel := range removes {
+		if !shareid.ValidRelPath(rel) {
+			return ErrBadPath
+		}
+	}
+	root, err := f.root(id)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	var errs []error
+	dirs := map[string]bool{}
+	for _, rel := range removes {
+		if err := root.Remove(fileRel(rel)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, fmt.Errorf("removing %s: %w", rel, err))
+			continue
+		}
+		dirs[filepath.Dir(fileRel(rel))] = true
+		dirs[filesDirName] = true
+		pruneEmptyParents(root, rel)
+	}
+	for _, rn := range renames {
+		part, final := stagedPartRel(pid, rn.From), fileRel(rn.To)
+		if _, err := root.Lstat(part); errors.Is(err, fs.ErrNotExist) {
+			if fi, err := root.Lstat(final); err == nil && fi.Mode().IsRegular() {
+				continue
+			}
+			errs = append(errs, fmt.Errorf("%w: %s is neither staged nor stored", ErrNotFound, rn.From))
+			continue
+		}
+		if err := root.MkdirAll(filepath.Dir(final), 0o700); err != nil {
+			errs = append(errs, f.mapDiskErr(pathErr(err)))
+			continue
+		}
+		if err := root.Rename(part, final); err != nil {
+			errs = append(errs, f.mapDiskErr(pathErr(err)))
+			continue
+		}
+		dirs[filepath.Dir(final)] = true
+	}
+	for d := range dirs {
+		syncDir(root, d)
+	}
+	syncDir(root, stageRel(pid))
+	return errors.Join(errs...)
+}
+
+// cleanStages removes from stage/ everything but open publishes: a
+// directory named like a publish id that holds its owner file. A publish
+// directory without one is an OpenStage a crash interrupted; any other
+// name (a stage RemoveStage was removing, a stray file) is nobody's. It
+// runs at boot, when nothing writes.
+func cleanStages(r *os.Root) {
+	d, err := r.Open(stageDirName)
+	if err != nil {
+		return
+	}
+	entries, err := d.ReadDir(-1)
+	d.Close()
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir() && shareid.ValidPublishID(e.Name()) && stageOpen(r, e.Name()) {
+			continue
+		}
+		r.RemoveAll(filepath.Join(stageDirName, e.Name()))
+	}
+}
