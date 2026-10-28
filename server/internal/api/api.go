@@ -117,6 +117,9 @@ type handler struct {
 	// (publish.go).
 	publishes     publishLocks
 	publishOpenMu sync.Mutex
+	// publishPrepared, when set, runs once a commit's journal is written,
+	// before the commit takes the share's swap lock: the tests' seam.
+	publishPrepared func(id, pid string)
 	// prep holds the senders' preparing reports on pending files (preparing.go).
 	prep *prepTracker
 	// webSwitchUnread is true while the web client's switch cannot be read

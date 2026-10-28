@@ -303,12 +303,15 @@ func TestAPublishLeavesOnlyWhatThePreviousReleaseReads(t *testing.T) {
 	committed, j := publishVolume(t, f)
 	open := openStage(t, f)
 	stageWhole(t, f, open, "open.txt", []byte("not yet"))
-	if err := f.WithSwap(testID, append(append([]string{}, j.Files...), j.Delete...), func() error {
+	if err := f.WithSwap(testID, append(append([]string{}, j.Files...), j.Delete...), nil, func() error {
 		if err := f.SwapIn(testID, committed, []Rename{{From: "a.txt", To: "a.txt"}, {From: "d/c.txt", To: "d/c.txt"}}, j.Delete); err != nil {
 			return err
 		}
-		return f.RemoveStageLocked(testID, committed)
+		return f.RetireStageLocked(testID, committed)
 	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.PurgeStage(testID, committed); err != nil {
 		t.Fatal(err)
 	}
 	var stored []string

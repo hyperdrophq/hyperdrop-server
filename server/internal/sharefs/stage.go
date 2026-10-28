@@ -25,8 +25,9 @@ import (
 // a row. stage/<pid>/owner marks the publish open; a finished part carries
 // .hash (the digest of every byte) and .path (its relpath and type), which
 // the commit reads through StagedFiles. The commit renames the parts into
-// files/ with SwapIn inside WithSwap, and RemoveStageLocked (there) or
-// RemoveStage removes the rest.
+// files/ with SwapIn in WithSwap's swap step, which then retires the stage
+// (RetireStageLocked) for PurgeStage to remove once every lock is
+// released; RemoveStage does both at once.
 
 // Staged is a finished staged upload: what a publish's commit makes live.
 type Staged struct {
@@ -255,12 +256,10 @@ func (f *FS) StageExists(id, pid string) bool {
 	return stageOpen(root, pid)
 }
 
-// RemoveStage removes publish pid and everything staged in it. The
-// directory is first renamed to a name no publish id can have, so a staged
-// write racing the removal finds no stage and fails instead of creating a
-// file in it; the boot pass removes that name if a crash stops the removal.
-// A publish that is not there is no error. It takes the share lock shared,
-// so it must not run inside WithSwap's fn: RemoveStageLocked does.
+// RemoveStage removes publish pid and everything staged in it: the stage
+// is retired, then purged. A publish that is not there is no error. It
+// takes the share lock shared, so it must not run inside WithSwap: there
+// RetireStageLocked retires the stage, and PurgeStage removes it after.
 func (f *FS) RemoveStage(id, pid string) error {
 	if !shareid.ValidPublishID(pid) {
 		return ErrBadPath
@@ -270,18 +269,52 @@ func (f *FS) RemoveStage(id, pid string) error {
 	return f.removeStage(id, pid)
 }
 
-// RemoveStageLocked is RemoveStage for WithSwap's fn, which already holds
-// the share lock shared: it takes no lock. Taking that lock a second time
-// would deadlock behind a RemoveShare waiting for it.
-func (f *FS) RemoveStageLocked(id, pid string) error {
+// RetireStageLocked closes publish pid in WithSwap's swap step, which
+// already holds the share lock shared: it takes no lock (taking that lock a
+// second time would deadlock behind a RemoveShare waiting for it). Its
+// directory, journal included, is renamed to stage/.<pid>, a name no
+// publish id can have, so a staged write racing it finds no stage and
+// fails instead of creating a file in it. One rename and one directory
+// sync: removing what was staged is PurgeStage's, after every lock is
+// released. A publish that is not there is no error.
+func (f *FS) RetireStageLocked(id, pid string) error {
 	if !shareid.ValidPublishID(pid) {
 		return ErrBadPath
 	}
-	return f.removeStage(id, pid)
+	return f.retireStage(id, pid)
 }
+
+// PurgeStage removes stage/.<pid>, what retiring publish pid left. It
+// takes no lock: no write reaches a retired stage, and the boot pass
+// removes one a crash leaves (cleanStages).
+func (f *FS) PurgeStage(id, pid string) error {
+	if !shareid.ValidPublishID(pid) {
+		return ErrBadPath
+	}
+	root, err := f.root(id)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return root.RemoveAll(retiredStageRel(pid))
+}
+
+// retiredStageRel is where a retired publish waits for its purge.
+func retiredStageRel(pid string) string { return filepath.Join(stageDirName, "."+pid) }
 
 // removeStage is RemoveStage's work, under the share lock the caller holds.
 func (f *FS) removeStage(id, pid string) error {
+	if err := f.retireStage(id, pid); err != nil {
+		return err
+	}
+	return f.PurgeStage(id, pid)
+}
+
+// retireStage is RetireStageLocked's work.
+func (f *FS) retireStage(id, pid string) error {
 	root, err := f.root(id)
 	if errors.Is(err, ErrNotFound) {
 		f.forgetStage(id, pid)
@@ -291,9 +324,11 @@ func (f *FS) removeStage(id, pid string) error {
 		return err
 	}
 	defer root.Close()
-	doomed := filepath.Join(stageDirName, "."+pid)
-	if err := root.RemoveAll(doomed); err != nil {
-		return err
+	doomed := retiredStageRel(pid)
+	if _, err := root.Lstat(doomed); err == nil {
+		if err := root.RemoveAll(doomed); err != nil {
+			return err
+		}
 	}
 	if err := root.Rename(stageRel(pid), doomed); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -304,7 +339,7 @@ func (f *FS) removeStage(id, pid string) error {
 	}
 	syncDir(root, stageDirName)
 	f.forgetStage(id, pid)
-	return root.RemoveAll(doomed)
+	return nil
 }
 
 // WriteRangeStaged is WriteRange into publish pid: the part and its
@@ -533,7 +568,7 @@ type JournalRows struct {
 }
 
 // WriteJournal writes publish pid's commit journal durably, the file and
-// its directory synced. It takes no lock: it runs inside WithSwap's fn.
+// its directory synced. It takes no lock: it runs inside WithSwap.
 // ErrNoStage when the publish is not open.
 func (f *FS) WriteJournal(id, pid string, j Journal) error {
 	if !shareid.ValidPublishID(pid) {
@@ -580,7 +615,7 @@ func (f *FS) ReadJournal(id, pid string) (Journal, bool, error) {
 }
 
 // RemoveJournal removes publish pid's commit journal, durably; an absent
-// one is no error. It takes no lock: it runs inside WithSwap's fn.
+// one is no error. It takes no lock: it runs inside WithSwap.
 func (f *FS) RemoveJournal(id, pid string) error {
 	if !shareid.ValidPublishID(pid) {
 		return ErrNoStage
@@ -631,17 +666,21 @@ func (f *FS) StagedFiles(id, pid string) (map[string]Staged, error) {
 	return out, nil
 }
 
-// WithSwap runs fn as a publish's commit: holding the locks of paths
-// exclusively (each folded on a volume that folds case, taken once per
-// key, in sorted order, so two commits never deadlock), then the share
-// lock shared, then the share's swap lock exclusively, released in reverse
-// after fn. Under the path locks no upload, chunk, finish or removal of
-// those paths runs; under the share lock RemoveShare waits; under the swap
-// lock no visitor's read straddles fn's renames. The swap lock is apart
-// from the share lock, so readers never queue behind an unrelated upload's
-// long hashing. Inside fn, use SwapIn, StagedFiles and RemoveStageLocked,
-// never a call that takes one of these locks again.
-func (f *FS) WithSwap(id string, paths []string, fn func() error) error {
+// WithSwap runs a publish's commit in two steps: holding the locks of
+// paths exclusively (each folded on a volume that folds case, taken once
+// per key, in sorted order, so two commits never deadlock), then the share
+// lock shared, it runs prepare; then, prepare having answered nil, it takes
+// the share's swap lock exclusively and runs swap. The locks are released
+// in reverse after swap, or after prepare when it fails. Under the path
+// locks no upload, chunk, finish or removal of those paths runs; under the
+// share lock RemoveShare waits; under the swap lock no visitor's read
+// straddles swap's renames. prepare holds the reads and syncs that take
+// time (StagedFiles, the journal), so visitors wait only for swap: the
+// transaction, the renames (SwapIn) and RetireStageLocked. The swap lock
+// is apart from the share lock, so readers never queue behind an
+// unrelated upload's long hashing. A nil prepare is no step. Neither step
+// may call anything that takes one of these locks again.
+func (f *FS) WithSwap(id string, paths []string, prepare, swap func() error) error {
 	if !shareid.ValidID(id) {
 		return ErrNotFound
 	}
@@ -661,10 +700,15 @@ func (f *FS) WithSwap(id string, paths []string, fn func() error) error {
 	}
 	release := f.rlockShare(id)
 	defer release()
+	if prepare != nil {
+		if err := prepare(); err != nil {
+			return err
+		}
+	}
 	l, done := f.swapLocks.acquire(id)
 	l.Lock()
 	defer func() { l.Unlock(); done() }()
-	return fn()
+	return swap()
 }
 
 // ReadSwapped runs fn holding the share's swap lock shared: a visitor's
@@ -687,9 +731,8 @@ func (f *FS) ReadSwapped(id string, fn func() error) error {
 // part is renamed over its row's files/<relpath>, parents created. Removals
 // go first so a path can turn from a file into a folder or back in one
 // publish. The rows are already written, so a failure does not stop the
-// rest; every failure is returned. It takes no lock: it runs inside
-// WithSwap's fn, whose paths name every From, To and removed path (or in
-// the boot pass, with nothing else running). Running it again is safe: a
+// rest; every failure is returned. It takes no lock: it runs in
+// WithSwap's swap step, whose paths name every From, To and removed path. Running it again is safe: a
 // part already renamed into place and a file already removed are done.
 // Gallery tiles are the caller's (RemoveThumb).
 func (f *FS) SwapIn(id, pid string, renames []Rename, removes []string) error {
@@ -797,7 +840,8 @@ func (f *FS) StagedGone(id, pid, rel string) bool {
 // sits above (compared as the volume compares names): the paths it makes
 // live, as sent and as its rows spell them, and the paths it deletes. A
 // journal that cannot be read overlaps everything. It takes no lock: a
-// caller that must not race a commit's journal runs it inside WithSwap.
+// caller that must not race a commit's rows runs it in WithSwap's swap
+// step.
 func (f *FS) JournalOverlaps(id string, paths ...string) bool {
 	f.stagesMu.Lock()
 	pids := make([]string, 0, len(f.stages[id]))

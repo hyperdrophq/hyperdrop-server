@@ -60,7 +60,7 @@ func TestABrokenJournalIsAnError(t *testing.T) {
 }
 
 // The open publishes are counted per owner across every share: opened,
-// removed with RemoveStage, RemoveStageLocked or the share, and found again
+// removed with RemoveStage, RetireStageLocked or the share, and found again
 // by the boot pass.
 func TestOpenPublishesAreCountedPerOwner(t *testing.T) {
 	dir := t.TempDir()
@@ -103,11 +103,11 @@ func TestOpenPublishesAreCountedPerOwner(t *testing.T) {
 	if n := f.OpenPublishes("alice"); n != 1 {
 		t.Fatalf("after RemoveStage alice has %d, want 1", n)
 	}
-	if err := f.WithSwap(testID, nil, func() error { return f.RemoveStageLocked(testID, a1) }); err != nil {
+	if err := f.WithSwap(testID, nil, nil, func() error { return f.RetireStageLocked(testID, a1) }); err != nil {
 		t.Fatal(err)
 	}
 	if n := f.OpenPublishes("alice"); n != 0 {
-		t.Fatalf("after RemoveStageLocked alice has %d, want 0", n)
+		t.Fatalf("after RetireStageLocked alice has %d, want 0", n)
 	}
 	if err := f.RemoveShare(testID); err != nil {
 		t.Fatal(err)

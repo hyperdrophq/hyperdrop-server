@@ -268,15 +268,17 @@ type publishCommitIn struct {
 // it plus "published":{"files":N,"deleted":N}.
 //
 // Under the publish's own mutex (no abort of it runs meanwhile), WithSwap
-// holds the path locks of every named path, the share lock shared and the
-// swap lock; inside it the staged records are read, the journal written
-// and synced, the rows decided in one transaction (metadb.PublishFiles,
-// which also wakes the share's watchers once), the parts renamed into
-// place and the deleted bytes removed, then the stage goes. A refusal
-// before the rows (publish-incomplete, publish-conflict, path-taken,
-// text-share, quota) drops the journal, moves nothing and leaves the
-// publish open to be committed again. A rename that fails after the rows
-// keeps the journal and the stage for the boot pass to finish.
+// holds the path locks of every named path and the share lock shared. Its
+// prepare step reads the staged records and writes and syncs the journal;
+// its swap step, under the swap lock, decides the rows in one transaction
+// (metadb.PublishFiles, which also wakes the share's watchers once), marks
+// the journal, renames the parts into place, removes the deleted bytes and
+// retires the stage, which is purged once every lock is released. A
+// refusal before the rows (publish-incomplete, publish-conflict,
+// path-taken, text-share, quota) drops the journal, moves nothing and
+// leaves the publish open to be committed again. A rename that fails after
+// the rows keeps the journal and the stage for the housekeeping pass (or
+// the boot pass) to finish.
 func (h *handler) publishCommit(w http.ResponseWriter, r *http.Request) {
 	v, u, ok := h.ownedShareVia(w, r, h.viewMeta)
 	if !ok {
@@ -340,8 +342,10 @@ func (h *handler) publishCommit(w http.ResponseWriter, r *http.Request) {
 	unlock := h.publishes.lock(v.ID, pid)
 	defer unlock()
 	var res metadb.PublishResult
+	var commits []metadb.PublishCommit
+	retired := false
 	locked := append(append([]string{}, files...), deletes...)
-	err := h.fs.WithSwap(v.ID, locked, func() error {
+	prepare := func() error {
 		staged, err := h.fs.StagedFiles(v.ID, pid)
 		if err != nil {
 			return err
@@ -349,7 +353,7 @@ func (h *handler) publishCommit(w http.ResponseWriter, r *http.Request) {
 		if _, held, err := h.fs.ReadJournal(v.ID, pid); held || err != nil {
 			return errPublishCommitted
 		}
-		commits := make([]metadb.PublishCommit, 0, len(files))
+		commits = make([]metadb.PublishCommit, 0, len(files))
 		var missing []string
 		for _, p := range files {
 			s, ok := staged[p]
@@ -365,6 +369,13 @@ func (h *handler) publishCommit(w http.ResponseWriter, r *http.Request) {
 		if err := h.fs.WriteJournal(v.ID, pid, sharefs.Journal{Files: files, Delete: deletes}); err != nil {
 			return err
 		}
+		if h.publishPrepared != nil {
+			h.publishPrepared(v.ID, pid)
+		}
+		return nil
+	}
+	swap := func() error {
+		var err error
 		res, err = h.db.PublishFiles(v.ID, commits, deletes, base)
 		if err != nil {
 			if rerr := h.fs.RemoveJournal(v.ID, pid); rerr != nil {
@@ -381,23 +392,33 @@ func (h *handler) publishCommit(w http.ResponseWriter, r *http.Request) {
 			removes[i] = f.Path
 		}
 		// The journal is marked before the first rename, so a rename that
-		// fails is finished at the next boot path by path, whatever writes
-		// land on those paths meanwhile. Unmarked, the boot pass judges the
-		// journal by the rows alone, which is right after a crash in this
-		// fn but cannot tell a later write from a commit never written.
+		// fails is finished path by path (by the housekeeping pass, or at
+		// the next boot), whatever writes land on those paths meanwhile.
+		// Unmarked, a journal is judged by the rows alone, which is right
+		// after a crash in this step but cannot tell a later write from a
+		// commit never written.
 		marked := sharefs.Journal{Files: files, Delete: deletes, Rows: &sharefs.JournalRows{Renames: renames, Deleted: removes}}
 		if err := h.fs.WriteJournal(v.ID, pid, marked); err != nil {
 			log.Printf("publish %s/%s: marking the journal after its rows: %v", v.ID, pid, err)
 		}
 		if err := h.fs.SwapIn(v.ID, pid, renames, removes); err != nil {
-			log.Printf("publish %s/%s: rows committed, moving files failed; the boot pass finishes it: %v", v.ID, pid, err)
+			log.Printf("publish %s/%s: rows committed, moving files failed; housekeeping finishes it: %v", v.ID, pid, err)
 			return err
 		}
-		if err := h.fs.RemoveStageLocked(v.ID, pid); err != nil {
-			log.Printf("publish %s/%s: removing the committed stage: %v", v.ID, pid, err)
+		if err := h.fs.RetireStageLocked(v.ID, pid); err != nil {
+			log.Printf("publish %s/%s: retiring the committed stage: %v", v.ID, pid, err)
+			return nil
 		}
+		retired = true
 		return nil
-	})
+	}
+	err := h.fs.WithSwap(v.ID, locked, prepare, swap)
+	if retired {
+		// What was staged and not committed goes with no lock held.
+		if perr := h.fs.PurgeStage(v.ID, pid); perr != nil {
+			log.Printf("publish %s/%s: removing the committed stage: %v", v.ID, pid, perr)
+		}
+	}
 	if err != nil {
 		writeRefusal(w, err)
 		return

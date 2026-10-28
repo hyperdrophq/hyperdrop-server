@@ -52,14 +52,16 @@ func (h *handler) moveFile(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// The move runs under the share's swap lock, held exclusively as a
-	// publish's commit holds it from its journal through its renames, so
-	// no journal is written between the check and the move. A commit's
-	// journal that remains (its renames failed, finished at the next boot)
-	// names paths whose rows the boot pass looks up where the commit wrote
-	// them: a move at, above or beneath one of them is refused, 409
-	// conflict, as staging into that publish is.
+	// publish's commit holds it from its transaction through its renames,
+	// so no commit's rows land between the check and the move. A commit
+	// that wrote its journal and not yet its rows decides those rows after
+	// the move, against the share as the move left it. A commit's journal
+	// that remains (its renames failed, finished by the housekeeping or
+	// boot pass) names paths whose rows that pass looks up where the
+	// commit wrote them: a move at, above or beneath one of them is
+	// refused, 409 conflict, as staging into that publish is.
 	var out metadb.Share
-	err := h.fs.WithSwap(v.ID, nil, func() error {
+	err := h.fs.WithSwap(v.ID, nil, nil, func() error {
 		if h.fs.JournalOverlaps(v.ID, from, to) {
 			return errPublishCommitted
 		}

@@ -262,7 +262,7 @@ func TestThePosterReadWaitsForACommit(t *testing.T) {
 		t.Fatalf("PUT poster = %d", code)
 	}
 	answered := make(chan int, 1)
-	err := b.FS.WithSwap(id, nil, func() error {
+	err := b.FS.WithSwap(id, nil, nil, func() error {
 		go func() { answered <- doReq(t, h, "GET", "/card/"+id+"/poster.jpg", "", "").Code }()
 		select {
 		case code := <-answered:

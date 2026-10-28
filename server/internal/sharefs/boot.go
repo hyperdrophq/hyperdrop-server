@@ -227,15 +227,16 @@ func (f *FS) openStages() []StageJournal {
 	return out
 }
 
-// FinishPublish settles publish pid's commit journal j at boot, under the
-// locks a commit takes (WithSwap over every path j names, its Rows'
-// included): decide reads the rows there, and a Forward verdict performs
-// its renames and removals (SwapIn, which skips what is already done) and
-// then removes the stage, with any part the verdict left out; any other
+// FinishPublish settles publish pid's commit journal j under the locks a
+// commit takes (WithSwap over every path j names, its Rows' included):
+// decide reads the rows in the prepare step, and in the swap step a
+// Forward verdict performs its renames and removals (SwapIn, which skips
+// what is already done) and then retires the stage, with any part the
+// verdict left out, which is purged once every lock is released; any other
 // verdict removes the journal and leaves the publish open. It answers
 // whether the commit was finished. An error from decide or SwapIn leaves
-// the journal and the stage for the next boot: a SwapIn that fails on a
-// running server is finished only then.
+// the journal and the stage for the next attempt: the boot pass, or on a
+// running server the housekeeping pass (housekeep.RetryPublishes).
 func (f *FS) FinishPublish(id, pid string, j Journal, decide func(Journal) (JournalDecision, error)) (bool, error) {
 	if !shareid.ValidPublishID(pid) {
 		return false, ErrNoStage
@@ -247,12 +248,13 @@ func (f *FS) FinishPublish(id, pid string, j Journal, decide func(Journal) (Jour
 		}
 		paths = append(paths, j.Rows.Deleted...)
 	}
+	var d JournalDecision
 	forward := false
 	err := f.WithSwap(id, paths, func() error {
-		d, err := decide(j)
-		if err != nil {
-			return err
-		}
+		var err error
+		d, err = decide(j)
+		return err
+	}, func() error {
 		if !d.Forward {
 			return f.RemoveJournal(id, pid)
 		}
@@ -260,8 +262,13 @@ func (f *FS) FinishPublish(id, pid string, j Journal, decide func(Journal) (Jour
 			return err
 		}
 		forward = true
-		return f.removeStage(id, pid)
+		return f.retireStage(id, pid)
 	})
+	if forward {
+		if perr := f.PurgeStage(id, pid); perr != nil && err == nil {
+			err = perr
+		}
+	}
 	return forward, err
 }
 

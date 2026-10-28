@@ -267,7 +267,7 @@ func TestSwapInReplacesAddsAndRemoves(t *testing.T) {
 	renames := []Rename{{From: "a.txt", To: "a.txt"}, {From: "dir/b.txt", To: "dir/b.txt"}}
 	swap := func() error {
 		paths := []string{"a.txt", "dir/b.txt", "gone/c.txt"}
-		return f.WithSwap(testID, paths, func() error { return f.SwapIn(testID, pid, renames, []string{"gone/c.txt"}) })
+		return f.WithSwap(testID, paths, nil, func() error { return f.SwapIn(testID, pid, renames, []string{"gone/c.txt"}) })
 	}
 	if err := swap(); err != nil {
 		t.Fatal(err)
@@ -396,7 +396,7 @@ func TestWithSwapExcludesReaders(t *testing.T) {
 	f := openTest(t)
 	var inside atomic.Bool
 	entered, leave := make(chan struct{}), make(chan struct{})
-	go f.WithSwap(testID, nil, func() error {
+	go f.WithSwap(testID, nil, nil, func() error {
 		inside.Store(true)
 		close(entered)
 		<-leave
@@ -431,7 +431,7 @@ func TestWithSwapExcludesReaders(t *testing.T) {
 	}
 	close(free)
 	want := errors.New("refused")
-	if err := f.WithSwap(testID, nil, func() error { return want }); err != want {
+	if err := f.WithSwap(testID, nil, nil, func() error { return want }); err != want {
 		t.Fatalf("WithSwap = %v, want fn's error", err)
 	}
 	if f.swapLocks.len() != 0 {
@@ -462,7 +462,7 @@ func TestWithSwapHoldsThePathLocks(t *testing.T) {
 	entered, leave, committed := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	swapped := make(chan error, 1)
 	go func() {
-		swapped <- f.WithSwap(testID, []string{"c.txt", "b.txt", "a.txt"}, func() error {
+		swapped <- f.WithSwap(testID, []string{"c.txt", "b.txt", "a.txt"}, nil, func() error {
 			close(entered)
 			<-leave
 			return nil
@@ -490,7 +490,7 @@ func TestWithSwapFoldsSpellingsIntoOneLock(t *testing.T) {
 	entered, leave := make(chan struct{}), make(chan struct{})
 	swapped := make(chan error, 1)
 	go func() {
-		swapped <- f.WithSwap(testID, []string{"Photo.jpg", "photo.JPG", "photo.jpg"}, func() error {
+		swapped <- f.WithSwap(testID, []string{"Photo.jpg", "photo.JPG", "photo.jpg"}, nil, func() error {
 			close(entered)
 			<-leave
 			return nil
@@ -512,26 +512,26 @@ func TestWithSwapFoldsSpellingsIntoOneLock(t *testing.T) {
 func TestWithSwapRefusesABadPath(t *testing.T) {
 	f := openTest(t)
 	ran := false
-	if err := f.WithSwap(testID, []string{"a", "../b"}, func() error { ran = true; return nil }); !errors.Is(err, ErrBadPath) || ran {
+	if err := f.WithSwap(testID, []string{"a", "../b"}, func() error { ran = true; return nil }, func() error { ran = true; return nil }); !errors.Is(err, ErrBadPath) || ran {
 		t.Fatalf("WithSwap with ../b = %v, ran %v", err, ran)
 	}
 }
 
-func TestRemoveStageLockedRunsWithARemoveShareWaiting(t *testing.T) {
+func TestRetireStageLockedRunsWithARemoveShareWaiting(t *testing.T) {
 	f := openTest(t)
 	pid := openStage(t, f)
 	stageWhole(t, f, pid, "a.bin", payload(10))
 	removed := make(chan error, 1)
-	err := f.WithSwap(testID, []string{"a.bin"}, func() error {
+	err := f.WithSwap(testID, []string{"a.bin"}, nil, func() error {
 		go func() { removed <- f.RemoveShare(testID) }()
 		time.Sleep(50 * time.Millisecond) // RemoveShare is queued for the share lock
 		done := make(chan error, 1)
-		go func() { done <- f.RemoveStageLocked(testID, pid) }()
+		go func() { done <- f.RetireStageLocked(testID, pid) }()
 		select {
 		case err := <-done:
 			return err
 		case <-time.After(5 * time.Second):
-			t.Fatal("RemoveStageLocked deadlocked behind the waiting RemoveShare")
+			t.Fatal("RetireStageLocked deadlocked behind the waiting RemoveShare")
 			return nil
 		}
 	})
@@ -543,5 +543,94 @@ func TestRemoveStageLockedRunsWithARemoveShareWaiting(t *testing.T) {
 	}
 	if exists(shareDir(f, testID)) {
 		t.Fatal("RemoveShare did not run after the swap")
+	}
+}
+
+// WithSwap's prepare step runs under the path locks and the share lock but
+// not the swap lock: a reader goes ahead while it runs, an upload of a
+// named path waits, and the swap step then excludes readers.
+func TestWithSwapPreparesBeforeTheSwapLock(t *testing.T) {
+	f := openTest(t)
+	stage(t, f, testID, "a.txt", "plain")
+	entered, leave := make(chan struct{}), make(chan struct{})
+	swapped := make(chan error, 1)
+	go func() {
+		swapped <- f.WithSwap(testID, []string{"a.txt"}, func() error {
+			close(entered)
+			<-leave
+			return nil
+		}, func() error { return nil })
+	}()
+	<-entered
+	read := make(chan struct{})
+	go func() { f.ReadSwapped(testID, func() error { return nil }); close(read) }()
+	select {
+	case <-read:
+	case <-time.After(2 * time.Second):
+		close(leave)
+		t.Fatal("a reader waited for the prepare step")
+	}
+	committed := make(chan struct{})
+	go func() {
+		if _, err := f.Commit(testID, "a.txt", 5, nil); err != nil {
+			t.Error(err)
+		}
+		close(committed)
+	}()
+	waitsUntil(t, committed, func() { close(leave) })
+	if err := <-swapped; err != nil {
+		t.Fatal(err)
+	}
+	want := errors.New("refused")
+	ran := false
+	if err := f.WithSwap(testID, nil, func() error { return want }, func() error { ran = true; return nil }); err != want || ran {
+		t.Fatalf("WithSwap after a failed prepare = %v, swap ran %v", err, ran)
+	}
+	if f.pathLocks.len() != 0 || f.shareLocks.len() != 0 || f.swapLocks.len() != 0 {
+		t.Fatal("a lock leaked")
+	}
+}
+
+// Retiring a stage moves it, journal and parts, out of every publish's
+// reach in one rename; PurgeStage then removes it, and a retired stage a
+// crash left goes at the next boot.
+func TestARetiredStageIsPurgedApart(t *testing.T) {
+	f := openTest(t)
+	pid := openStage(t, f)
+	stageWhole(t, f, pid, "a.bin", payload(10))
+	if err := f.WriteJournal(testID, pid, Journal{Files: []string{"a.bin"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.RetireStageLocked(testID, pid); err != nil {
+		t.Fatal(err)
+	}
+	retired := filepath.Join(shareDir(f, testID), retiredStageRel(pid))
+	if f.StageExists(testID, pid) || f.OpenPublishes("alice") != 0 || !exists(retired) {
+		t.Fatalf("after retiring: open %v, retired directory %v", f.StageExists(testID, pid), exists(retired))
+	}
+	if _, held, _ := f.ReadJournal(testID, pid); held {
+		t.Fatal("a retired stage's journal is still read")
+	}
+	if err := f.PurgeStage(testID, pid); err != nil {
+		t.Fatal(err)
+	}
+	if exists(retired) {
+		t.Fatal("PurgeStage left the retired stage")
+	}
+
+	again := openStage(t, f)
+	stageWhole(t, f, again, "b.bin", payload(10))
+	if err := f.RetireStageLocked(testID, again); err != nil {
+		t.Fatal(err)
+	}
+	g, err := Open(f.DataDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.Orphans(func(string) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if exists(filepath.Join(shareDir(f, testID), retiredStageRel(again))) {
+		t.Fatal("the boot pass left a retired stage")
 	}
 }
