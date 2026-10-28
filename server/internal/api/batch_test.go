@@ -430,3 +430,24 @@ func TestTheCoreClientsLongNamesStayWellUnderTheMetaBound(t *testing.T) {
 		t.Fatalf("long-name batch → %d: %.300s", rec.Code, rec.Body)
 	}
 }
+
+// A directory entry's Size is not carried by the stream, so it cannot buy
+// room for a following run of meta headers.
+func TestADirectoryWithAHugeSizeDoesNotHideAPAXRun(t *testing.T) {
+	h, _, _ := newMultiUserAPI(t)
+	id := newBatchShare(t, h)
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	if err := tw.WriteHeader(&tar.Header{Name: "d/", Mode: 0o755, Size: 500 << 20, Typeflag: tar.TypeDir}); err != nil {
+		t.Fatal(err)
+	}
+	paxRun(t, &buf, 40, 512<<10)
+	tw = tar.NewWriter(&buf)
+	tw.WriteHeader(&tar.Header{Name: "f.txt", Mode: 0o644, Size: 2, Typeflag: tar.TypeReg})
+	tw.Write([]byte("ok"))
+	tw.Close()
+	rec := postBatch(t, h, id, testToken, buf.Bytes(), "")
+	if rec.Code != http.StatusRequestEntityTooLarge || !strings.Contains(rec.Body.String(), "headers exceed") {
+		t.Fatalf("→ %d: %s", rec.Code, rec.Body)
+	}
+}
