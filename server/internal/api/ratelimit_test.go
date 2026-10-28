@@ -923,6 +923,25 @@ func TestAShareAddressBlockForgetsItsLengthAfterAsLongAQuiet(t *testing.T) {
 	}
 }
 
+// An attempt that settles with no outcome right after a block (a client
+// gone while queueing for a compare) leaves the block's length remembered.
+func TestAnAbandonedGuessAfterABlockKeepsItsLength(t *testing.T) {
+	l := newPWLimiter()
+	key := shareAddrKey("203.0.113.9", "abc123")
+	t0 := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
+	end := blockKey(t, l, t0, key)
+
+	att, _, ok := l.admit(end, key)
+	if !ok {
+		t.Fatal("the first guess after the block refused")
+	}
+	att.abandon()
+	at := end.Add(time.Minute)
+	if got := blockKey(t, l, at, key).Sub(at); got != 2*time.Hour {
+		t.Fatalf("the block after an abandoned guess lasts %v, want 2h", got)
+	}
+}
+
 // The sign-in limiter's address keeps its fixed twelve hours, however often
 // it repeats.
 func TestASignInAddressBlockDoesNotEscalate(t *testing.T) {

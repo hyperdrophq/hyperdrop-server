@@ -494,7 +494,9 @@ func (l *pwLimiter) blocked(key string, now time.Time) bool {
 }
 
 // release returns one in-flight guess of key, dropping an entry left with
-// nothing to say. Runs under l.mu.
+// nothing to say. An entry that remembers a block's length is left for the
+// sweep, which drops it once the memory lapses (pwAttempts.stale). Runs
+// under l.mu.
 func (l *pwLimiter) release(key string) {
 	if isLaneKey(key) {
 		e := l.lanes[key]
@@ -517,7 +519,7 @@ func (l *pwLimiter) release(key string) {
 	if a.inFlight > 0 {
 		a.inFlight--
 	}
-	if a.inFlight == 0 && a.blockedUntil.IsZero() && len(a.failures) == 0 {
+	if a.inFlight == 0 && a.blockedUntil.IsZero() && len(a.failures) == 0 && a.lastBlock == 0 {
 		delete(m, key)
 	}
 }
