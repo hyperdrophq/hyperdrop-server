@@ -48,6 +48,7 @@ import (
 
 	"github.com/caddyserver/certmagic"
 
+	"hyperdrop/core/domainconn"
 	"hyperdrop/server/dsmpage"
 	"hyperdrop/server/internal/api"
 	"hyperdrop/server/internal/certpair"
@@ -917,6 +918,12 @@ func main() {
 	// changes it.
 	conf := &confAddress{path: os.Getenv("HYPERDROP_CONF")}
 	dom.Changed = conf.Sync
+	dom.Moved = func(from, to string) {
+		now := time.Now()
+		if err := db.RecordDomainChange(domainconn.Change{From: from, To: to, At: now}, now); err != nil {
+			log.Printf("domain change %s → %s not recorded: %v", from, to, err)
+		}
+	}
 	// Installation environment is a seed. Runtime domain changes must
 	// survive a restart, including switching a managed name to custom DDNS.
 	if persisted := dom.Current(); persisted != "" {

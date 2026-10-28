@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"hyperdrop/core/domainconn"
 	"hyperdrop/server/internal/metadb/prevrelease"
 )
 
@@ -488,5 +489,48 @@ func TestThePreviousReleaseServesAVolumeThisTreeWrote(t *testing.T) {
 	}
 	if err := db.VerifySecondFactor("owner", v.recovery[1], now.Add(time.Minute)); err != nil {
 		t.Fatalf("the recovery code server %s left unspent is refused, back on this tree: %v", prevrelease.Version, err)
+	}
+}
+
+// The domain changes a server remembers are one settings row. The previous
+// release opens, serves and edits other settings of a volume holding it, and
+// this tree reads the row back untouched.
+func TestTheSettingRollsBackUnread(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.CreateUser("owner", "pw-owner", RoleAdmin, Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	c := domainconn.Change{From: "old.example.com", To: "new.example.com", At: now}
+	if err := db.RecordDomainChange(c, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	prev, err := prevrelease.Open(dir)
+	if err != nil {
+		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+	}
+	if err := prev.SetSetting("webapp.fetchedFor", "1.3.2"); err != nil {
+		t.Fatalf("server %s edits a setting: %v", prevrelease.Version, err)
+	}
+	if err := prev.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatalf("this tree reopens the volume: %v", err)
+	}
+	defer db.Close()
+	got, err := db.DomainChanges(now)
+	if err != nil || len(got) != 1 || got[0].To != c.To || got[0].From != c.From {
+		t.Fatalf("the change reads back as %+v, %v", got, err)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -339,5 +340,47 @@ func TestCheckPointsHereNormalizesAsSetDoes(t *testing.T) {
 	}
 	if m.Current() != "" {
 		t.Fatalf("CheckPointsHere applied %q", m.Current())
+	}
+}
+
+type moveRecorder struct{ moves [][2]string }
+
+func (r *moveRecorder) moved(from, to string) { r.moves = append(r.moves, [2]string{from, to}) }
+
+func TestEveryCommittedDomainChangeIsRecorded(t *testing.T) {
+	m, _ := newTestManager(t, "203.0.113.7")
+	var r moveRecorder
+	m.Moved = r.moved
+	if err := m.Set(context.Background(), "a.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Set(context.Background(), "b.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Adopt("c.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Adopt("c.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	want := [][2]string{{"", "a.example.com"}, {"a.example.com", "b.example.com"}, {"b.example.com", "c.example.com"}}
+	if !reflect.DeepEqual(r.moves, want) {
+		t.Fatalf("Moved saw %v, want %v", r.moves, want)
+	}
+}
+
+func TestLoadingTheStoredDomainRecordsNothing(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "domain")
+	if err := os.WriteFile(path, []byte("share.example.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := Load(path, "203.0.113.7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r moveRecorder
+	m.Moved = r.moved
+	if m.Current() != "share.example.com" || len(r.moves) != 0 {
+		t.Fatalf("current %q, moves %v", m.Current(), r.moves)
 	}
 }

@@ -60,6 +60,11 @@ type Manager struct {
 	// the manager's lock is held, so it sees commits in order and must not
 	// call back into the Manager.
 	Changed func(domain string)
+	// Moved, when set, is told every commit whose domain differs from the
+	// current one, with the domain it leaves ("" when there was none), under
+	// the same lock and after Changed. It must not call back into the
+	// Manager. Loading the stored domain is not a commit.
+	Moved func(from, to string)
 
 	mu      sync.Mutex
 	current string
@@ -274,9 +279,13 @@ func (m *Manager) commitLocked(d string) error {
 	if err := os.WriteFile(m.Path, []byte(d+"\n"), 0o600); err != nil {
 		return err
 	}
+	from := m.current
 	m.current = d
 	if m.Changed != nil {
 		m.Changed(d)
+	}
+	if m.Moved != nil && from != d {
+		m.Moved(from, d)
 	}
 	return nil
 }

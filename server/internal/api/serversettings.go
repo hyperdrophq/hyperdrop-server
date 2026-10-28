@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	"hyperdrop/core/domainconn"
 	"hyperdrop/core/updatenotice"
 	"hyperdrop/server/internal/selfupdate"
 )
@@ -25,6 +26,9 @@ type serverSettingsOut struct {
 	// DesktopSignIn is whether a computer may sign in with a phone
 	// (desktopsignin.go).
 	DesktopSignIn bool `json:"desktopSignIn"`
+	// DomainChanges is the last week's moves of this server's address,
+	// oldest first, worded for an administrator.
+	DomainChanges []domainconn.ChangeNotice `json:"domainChanges,omitempty"`
 }
 
 func wireTime(t time.Time) *time.Time {
@@ -57,6 +61,11 @@ func (h *handler) settings() serverSettingsOut {
 	out := settingsOut(h.updates.Facts())
 	out.WebApp = h.webAppSettings()
 	out.DesktopSignIn = h.desktopSignInOn()
+	if changes, err := h.db.DomainChanges(time.Now()); err == nil {
+		for _, c := range changes {
+			out.DomainChanges = append(out.DomainChanges, domainconn.NoticeOf(c))
+		}
+	}
 	return out
 }
 

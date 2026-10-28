@@ -2,13 +2,18 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"hyperdrop/core/domainconn"
 )
 
 type settingsDoc struct {
@@ -139,5 +144,48 @@ func TestConcurrentStagingsDoNotInterleave(t *testing.T) {
 	}
 	if err := verifyStaged(filepath.Join(dir, stagedName), sig, "9.9.9"); err != nil {
 		t.Fatalf("the staged pair does not verify: %v", err)
+	}
+}
+
+func TestTheSettingsDocumentListsRecentDomainChanges(t *testing.T) {
+	dom := testDomain(t)
+	dom.Lookup = func(context.Context, string) ([]net.IP, error) { return []net.IP{net.ParseIP("203.0.113.7")}, nil }
+	b := testBackend(t)
+	dom.Moved = func(from, to string) {
+		now := time.Now()
+		if err := b.DB.RecordDomainChange(domainconn.Change{From: from, To: to, At: now}, now); err != nil {
+			t.Error(err)
+		}
+	}
+	h := newHandler(b, "2.0.0", dom, nil, Deployment{}).routes()
+	get := func() map[string]any {
+		rec := doReq(t, h, "GET", "/api/server/settings", testToken, "")
+		if rec.Code != 200 {
+			t.Fatalf("%d %s", rec.Code, rec.Body)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	if _, ok := get()["domainChanges"]; ok {
+		t.Fatal("a server that never moved lists changes")
+	}
+	if rec := doReq(t, h, "PUT", "/api/domain", testToken, `{"domain":"share.example.com"}`); rec.Code != 200 {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	list, _ := get()["domainChanges"].([]any)
+	if len(list) != 1 {
+		t.Fatalf("domainChanges = %v", list)
+	}
+	got := list[0].(map[string]any)
+	changes, err := b.DB.DomainChanges(time.Now())
+	if err != nil || len(changes) != 1 {
+		t.Fatalf("%v, %v", changes, err)
+	}
+	want := domainconn.NoticeOf(changes[0])
+	if got["key"] != want.Key || got["title"] != want.Title || got["body"] != want.Body {
+		t.Fatalf("notice %v, want %+v", got, want)
 	}
 }
