@@ -1,12 +1,57 @@
 package api
 
 import (
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"hyperdrop/server/internal/metadb"
+	"hyperdrop/server/internal/shareid"
 )
+
+// A publish is the owner's bearer only: the upload, batch and upload-status
+// routes take a web session for a plain upload, and refuse it 401
+// web-session-refused, before the session is looked up, when the request
+// names a publish (?publish=, even empty).
+func TestCookieSessionRefusedOnAPublishsUploads(t *testing.T) {
+	for key := range publishQueryRoutes {
+		if cookieRoutes[key] != cookieJSON {
+			t.Errorf("publishQueryRoutes names %q, which is not a cookieJSON route", key)
+		}
+	}
+	f := newWebFixture(t, true)
+	raw := f.signIn(t, false)
+	var made struct{ ID string }
+	rec := f.req(t, "POST", "/api/shares", raw, `{"name":"web"}`)
+	if rec.Code != 201 && rec.Code != 200 {
+		t.Fatalf("create from the web: %d %s", rec.Code, rec.Body)
+	}
+	unmarshal(t, rec, &made)
+	pid := shareid.NewPublishID()
+	for _, c := range []struct{ method, path, body string }{
+		{"PUT", "/api/shares/" + made.ID + "/files/a.txt?publish=" + pid, "staged"},
+		{"PUT", "/api/shares/" + made.ID + "/files/a.txt?publish=", "staged"},
+		{"POST", "/api/shares/" + made.ID + "/batch?publish=" + pid, "x"},
+		{"GET", "/api/shares/" + made.ID + "/uploads/a.txt?session=s&publish=" + pid, ""},
+	} {
+		rec := f.req(t, c.method, c.path, raw, c.body)
+		if rec.Code != 401 || errCode(t, rec.Body.String()) != "web-session-refused" {
+			t.Errorf("%s %s with a web session: %d %s, want 401 web-session-refused", c.method, c.path, rec.Code, rec.Body)
+		}
+	}
+	session := func(r *http.Request) {
+		r.Header.Set("Upload-Session", "web-session-1")
+		r.Header.Set("Upload-Range", "0-5")
+		r.Header.Set("Upload-Total", "5")
+	}
+	if rec := f.req(t, "PUT", "/api/shares/"+made.ID+"/files/a.txt", raw, "plain", session); rec.Code != 201 {
+		t.Fatalf("a plain upload from the web: %d %s", rec.Code, rec.Body)
+	}
+	if rec := f.req(t, "GET", "/api/me", raw, ""); rec.Code != 200 {
+		t.Fatalf("the session after the refusals: %d %s", rec.Code, rec.Body)
+	}
+}
 
 // Every /api route registered in api.go has a cookie class, and every class
 // names a route that exists. A route left out is refused to a web session

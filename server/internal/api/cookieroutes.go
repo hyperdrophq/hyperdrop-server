@@ -1,5 +1,7 @@
 package api
 
+import "net/http"
+
 // What a web session cookie may call. The cookie is the web client's
 // credential on the app origin, so an /api route that answers uploaded
 // bytes there would serve them first-party to whatever page holds the
@@ -130,6 +132,8 @@ var cookieRoutes = map[string]cookieClass{
 	"POST /api/shares/{id}/publishes":              cookieNever,
 	"POST /api/shares/{id}/publishes/{pid}/commit": cookieNever,
 	"DELETE /api/shares/{id}/publishes/{pid}":      cookieNever,
+	// The upload routes stage into a publish when the request names one
+	// (?publish=): publishQueryRoutes.
 
 	"POST /api/live-share":                  cookieNever,
 	"GET /api/live-share/{id}/jobs":         cookieNever,
@@ -156,4 +160,23 @@ var cookieRoutes = map[string]cookieClass{
 	"GET /api/ddns/available":      cookieJSON,
 	"PUT /api/ddns":                cookieJSON,
 	"DELETE /api/ddns":             cookieJSON,
+}
+
+// publishQueryRoutes are the cookieJSON routes that stage into an atomic
+// publish, or read a staged upload, when the request names one
+// (?publish=<pid>). A publish is the owner's bearer only, so a cookie caller
+// naming one, even with an empty value, is judged cookieNever.
+var publishQueryRoutes = map[string]bool{
+	"PUT /api/shares/{id}/files/{path...}":   true,
+	"POST /api/shares/{id}/batch":            true,
+	"GET /api/shares/{id}/uploads/{path...}": true,
+}
+
+// cookieClassOf is a request's cookie class: its route's, and cookieNever
+// for a publishQueryRoutes route whose query names a publish.
+func cookieClassOf(r *http.Request) cookieClass {
+	if publishQueryRoutes[r.Pattern] && r.URL.Query().Has("publish") {
+		return cookieNever
+	}
+	return cookieRoutes[r.Pattern]
 }

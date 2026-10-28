@@ -600,7 +600,7 @@ func reqUser(r *http.Request) metadb.User {
 // is judged by its bearer token alone; one without is judged by its web
 // session cookie, when webCookieAccepted accepts the request, and is
 // otherwise unknown. A cookie caller is refused 401 web-session-refused,
-// before its session is looked up, on a route cookieRoutes does not class
+// before its session is looked up, on a request cookieClassOf does not class
 // cookieJSON, and every answer to it carries Cache-Control: no-store. While
 // the web client's switch is off every cookie caller is unknown. A
 // request the user made moves the session's idle limit; one marked
@@ -625,7 +625,7 @@ func (h *handler) auth(next http.HandlerFunc) http.Handler {
 			}
 		case cookieErr == nil && h.webCookieAccepted(r):
 			w.Header().Set("Cache-Control", "no-store")
-			if cookieRoutes[r.Pattern] != cookieJSON {
+			if cookieClassOf(r) != cookieJSON {
 				writeErrorCode(w, http.StatusUnauthorized, "web-session-refused", "this route does not take the web client's session")
 				return
 			}
