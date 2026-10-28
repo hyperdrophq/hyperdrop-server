@@ -438,6 +438,8 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("PUT /api/shares/{id}/files/{path...}", h.auth(h.uploadFile))
 	mux.Handle("DELETE /api/shares/{id}/files/{path...}", h.auth(h.deleteFile))
 	mux.Handle("POST /api/shares/{id}/move", h.auth(h.moveFile))
+	mux.Handle("POST /api/shares/{id}/file-links", h.auth(h.mintFileLinks))
+	mux.Handle("DELETE /api/shares/{id}/file-links/{slug}", h.auth(h.stopFileLink))
 	mux.Handle("POST /api/shares/{id}/folders", h.auth(h.createFolder))
 	mux.Handle("DELETE /api/shares/{id}/folders/{path...}", h.auth(h.deleteFolder))
 	mux.Handle("POST /api/shares/{id}/batch", h.auth(h.uploadBatch))
@@ -939,6 +941,7 @@ func (h *handler) resolvedRow(v shareView) shareOut {
 	so := toShareOut(v)
 	so.HasPoster = h.fs.HasPoster(v.ID)
 	so.Incoming = h.incomingFor(v)
+	h.fillFileKeys(&so)
 	if v.Media {
 		// One directory read per share view, never per file, the way the
 		// gallery page reads its tiles.

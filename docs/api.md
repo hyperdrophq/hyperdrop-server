@@ -863,6 +863,20 @@ another account's). Paths are validated like an upload's (`400` otherwise).
 
 A zip holds files only, so an empty folder is not in it.
 
+### Direct links to one file
+
+A file's direct link is a server-minted key that names one file of one share. These two routes
+(contract 1.4) answer `404 not-found` for an unknown share, another account's or a Live Share's.
+
+| Call | Behaviour |
+|---|---|
+| `POST /api/shares/{id}/file-links` `{"slugs":["…"]}` | Answers `200 {"links":[{"slug","fileKey"}]}` in the request's order: the file's existing key, or a new one, for each slug the share holds (stored, still uploading, or a linked entry the share lists). A slug the share does not hold is left out. One to 1,000 slugs, each a file slug; otherwise `400`. An unknown body field → `400`. A Receive Inbox → `409` `file-link-inbox`. |
+| `DELETE /api/shares/{id}/file-links/{slug}` | Deletes the file's key and answers `204`, whether or not it had one. The share and the file are untouched. |
+
+The key follows the slug, so a replace, a move and a rename keep the link working. The owner's
+file entries (`GET /api/shares/{id}` and the rows of `GET /api/shares`) carry `fileKey` on each
+file that has a key, and never on a Receive Inbox's entries. Public pages never carry one.
+
 ## Previews and gallery records
 
 The server never decodes a picture or a video frame to make a preview. What a gallery or a link
