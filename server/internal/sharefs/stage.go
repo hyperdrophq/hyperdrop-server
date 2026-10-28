@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,7 +25,8 @@ import (
 // a row. stage/<pid>/owner marks the publish open; a finished part carries
 // .hash (the digest of every byte) and .path (its relpath and type), which
 // the commit reads through StagedFiles. The commit renames the parts into
-// files/ with SwapIn, under WithSwap, and RemoveStage removes the rest.
+// files/ with SwapIn inside WithSwap, and RemoveStageLocked (there) or
+// RemoveStage removes the rest.
 
 // Staged is a finished staged upload: what a publish's commit makes live.
 type Staged struct {
@@ -142,13 +144,29 @@ func (f *FS) StageExists(id, pid string) bool {
 // directory is first renamed to a name no publish id can have, so a staged
 // write racing the removal finds no stage and fails instead of creating a
 // file in it; the boot pass removes that name if a crash stops the removal.
-// A publish that is not there is no error.
+// A publish that is not there is no error. It takes the share lock shared,
+// so it must not run inside WithSwap's fn: RemoveStageLocked does.
 func (f *FS) RemoveStage(id, pid string) error {
 	if !shareid.ValidPublishID(pid) {
 		return ErrBadPath
 	}
 	release := f.rlockShare(id)
 	defer release()
+	return f.removeStage(id, pid)
+}
+
+// RemoveStageLocked is RemoveStage for WithSwap's fn, which already holds
+// the share lock shared: it takes no lock. Taking that lock a second time
+// would deadlock behind a RemoveShare waiting for it.
+func (f *FS) RemoveStageLocked(id, pid string) error {
+	if !shareid.ValidPublishID(pid) {
+		return ErrBadPath
+	}
+	return f.removeStage(id, pid)
+}
+
+// removeStage is RemoveStage's work, under the share lock the caller holds.
+func (f *FS) removeStage(id, pid string) error {
 	root, err := f.root(id)
 	if errors.Is(err, ErrNotFound) {
 		return nil
@@ -374,14 +392,36 @@ func (f *FS) StagedFiles(id, pid string) (map[string]Staged, error) {
 	return out, nil
 }
 
-// WithSwap runs fn holding the share's swap lock exclusively: a publish's
-// commit, whose renames no visitor's read may straddle. The swap lock is
-// apart from the share lock, so a commit waiting for it never queues behind
-// an unrelated upload's long hashing, and readers never queue behind that.
-func (f *FS) WithSwap(id string, fn func() error) error {
+// WithSwap runs fn as a publish's commit: holding the locks of paths
+// exclusively (each folded on a volume that folds case, taken once per
+// key, in sorted order, so two commits never deadlock), then the share
+// lock shared, then the share's swap lock exclusively, released in reverse
+// after fn. Under the path locks no upload, chunk, finish or removal of
+// those paths runs; under the share lock RemoveShare waits; under the swap
+// lock no visitor's read straddles fn's renames. The swap lock is apart
+// from the share lock, so readers never queue behind an unrelated upload's
+// long hashing. Inside fn, use SwapIn, StagedFiles and RemoveStageLocked,
+// never a call that takes one of these locks again.
+func (f *FS) WithSwap(id string, paths []string, fn func() error) error {
 	if !shareid.ValidID(id) {
 		return ErrNotFound
 	}
+	keys := make([]string, 0, len(paths))
+	for _, rel := range paths {
+		if !shareid.ValidRelPath(rel) {
+			return ErrBadPath
+		}
+		keys = append(keys, f.pathKey(rel))
+	}
+	slices.Sort(keys)
+	keys = slices.Compact(keys)
+	for _, k := range keys {
+		l, done := f.pathLocks.acquire(id + "\x00" + k)
+		l.mu.Lock()
+		defer func() { l.mu.Unlock(); done() }()
+	}
+	release := f.rlockShare(id)
+	defer release()
 	l, done := f.swapLocks.acquire(id)
 	l.Lock()
 	defer func() { l.Unlock(); done() }()
@@ -408,8 +448,8 @@ func (f *FS) ReadSwapped(id string, fn func() error) error {
 // part is renamed over its row's files/<relpath>, parents created. Removals
 // go first so a path can turn from a file into a folder or back in one
 // publish. The rows are already written, so a failure does not stop the
-// rest; every failure is returned. It takes no lock: the caller holds the
-// paths' locks, the share lock shared and the swap lock exclusively (or is
+// rest; every failure is returned. It takes no lock: it runs inside
+// WithSwap's fn, whose paths name every From, To and removed path (or in
 // the boot pass, with nothing else running). Running it again is safe: a
 // part already renamed into place and a file already removed are done.
 // Gallery tiles are the caller's (RemoveThumb).

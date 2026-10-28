@@ -266,10 +266,16 @@ type pathLock struct {
 // that folds case, where two spellings are one file. done gives the
 // reference back.
 func (f *FS) pathLockFor(id, rel string) (l *pathLock, done func()) {
+	return f.pathLocks.acquire(id + "\x00" + f.pathKey(rel))
+}
+
+// pathKey is the name a relpath's lock goes by: folded on a volume that
+// folds case.
+func (f *FS) pathKey(rel string) string {
 	if f.foldsCase {
-		rel = shareid.FoldPath(rel)
+		return shareid.FoldPath(rel)
 	}
-	return f.pathLocks.acquire(id + "\x00" + rel)
+	return rel
 }
 
 // lockPath takes the {share, relpath} lock exclusively, from part open

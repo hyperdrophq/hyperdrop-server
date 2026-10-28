@@ -266,7 +266,8 @@ func TestSwapInReplacesAddsAndRemoves(t *testing.T) {
 	stageWhole(t, f, pid, "dir/b.txt", []byte("new b!"))
 	renames := []Rename{{From: "a.txt", To: "a.txt"}, {From: "dir/b.txt", To: "dir/b.txt"}}
 	swap := func() error {
-		return f.WithSwap(testID, func() error { return f.SwapIn(testID, pid, renames, []string{"gone/c.txt"}) })
+		paths := []string{"a.txt", "dir/b.txt", "gone/c.txt"}
+		return f.WithSwap(testID, paths, func() error { return f.SwapIn(testID, pid, renames, []string{"gone/c.txt"}) })
 	}
 	if err := swap(); err != nil {
 		t.Fatal(err)
@@ -395,7 +396,7 @@ func TestWithSwapExcludesReaders(t *testing.T) {
 	f := openTest(t)
 	var inside atomic.Bool
 	entered, leave := make(chan struct{}), make(chan struct{})
-	go f.WithSwap(testID, func() error {
+	go f.WithSwap(testID, nil, func() error {
 		inside.Store(true)
 		close(entered)
 		<-leave
@@ -430,10 +431,117 @@ func TestWithSwapExcludesReaders(t *testing.T) {
 	}
 	close(free)
 	want := errors.New("refused")
-	if err := f.WithSwap(testID, func() error { return want }); err != want {
+	if err := f.WithSwap(testID, nil, func() error { return want }); err != want {
 		t.Fatalf("WithSwap = %v, want fn's error", err)
 	}
 	if f.swapLocks.len() != 0 {
 		t.Fatal("a swap lock leaked")
+	}
+}
+
+// waitsUntil reports whether done stays open for a moment and then closes
+// once release has run.
+func waitsUntil(t *testing.T, done <-chan struct{}, release func()) {
+	t.Helper()
+	select {
+	case <-done:
+		t.Fatal("did not wait")
+	case <-time.After(50 * time.Millisecond):
+	}
+	release()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("still waiting after the release")
+	}
+}
+
+func TestWithSwapHoldsThePathLocks(t *testing.T) {
+	f := openTest(t)
+	stage(t, f, testID, "b.txt", "plain")
+	entered, leave, committed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	swapped := make(chan error, 1)
+	go func() {
+		swapped <- f.WithSwap(testID, []string{"c.txt", "b.txt", "a.txt"}, func() error {
+			close(entered)
+			<-leave
+			return nil
+		})
+	}()
+	<-entered
+	go func() {
+		if _, err := f.Commit(testID, "b.txt", 5, nil); err != nil {
+			t.Error(err)
+		}
+		close(committed)
+	}()
+	waitsUntil(t, committed, func() { close(leave) })
+	if err := <-swapped; err != nil {
+		t.Fatal(err)
+	}
+	if f.pathLocks.len() != 0 || f.shareLocks.len() != 0 || f.swapLocks.len() != 0 {
+		t.Fatal("a lock leaked")
+	}
+}
+
+func TestWithSwapFoldsSpellingsIntoOneLock(t *testing.T) {
+	f := openTest(t)
+	f.SetFoldsCase(true)
+	entered, leave := make(chan struct{}), make(chan struct{})
+	swapped := make(chan error, 1)
+	go func() {
+		swapped <- f.WithSwap(testID, []string{"Photo.jpg", "photo.JPG", "photo.jpg"}, func() error {
+			close(entered)
+			<-leave
+			return nil
+		})
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("two spellings of one path deadlocked WithSwap")
+	}
+	locked := make(chan struct{})
+	go func() { f.lockPath(testID, "PHOTO.JPG")(); close(locked) }()
+	waitsUntil(t, locked, func() { close(leave) })
+	if err := <-swapped; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWithSwapRefusesABadPath(t *testing.T) {
+	f := openTest(t)
+	ran := false
+	if err := f.WithSwap(testID, []string{"a", "../b"}, func() error { ran = true; return nil }); !errors.Is(err, ErrBadPath) || ran {
+		t.Fatalf("WithSwap with ../b = %v, ran %v", err, ran)
+	}
+}
+
+func TestRemoveStageLockedRunsWithARemoveShareWaiting(t *testing.T) {
+	f := openTest(t)
+	pid := openStage(t, f)
+	stageWhole(t, f, pid, "a.bin", payload(10))
+	removed := make(chan error, 1)
+	err := f.WithSwap(testID, []string{"a.bin"}, func() error {
+		go func() { removed <- f.RemoveShare(testID) }()
+		time.Sleep(50 * time.Millisecond) // RemoveShare is queued for the share lock
+		done := make(chan error, 1)
+		go func() { done <- f.RemoveStageLocked(testID, pid) }()
+		select {
+		case err := <-done:
+			return err
+		case <-time.After(5 * time.Second):
+			t.Fatal("RemoveStageLocked deadlocked behind the waiting RemoveShare")
+			return nil
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-removed; err != nil {
+		t.Fatal(err)
+	}
+	if exists(shareDir(f, testID)) {
+		t.Fatal("RemoveShare did not run after the swap")
 	}
 }
