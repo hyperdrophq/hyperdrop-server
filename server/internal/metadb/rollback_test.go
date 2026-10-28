@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ type rollbackVolume struct {
 	bobPhone                          string
 	linkID, linkSecret                string // a device link the studio minted
 	shareID, slugA, slugC             string
+	siteID, slugIndex, slugPicture    string // the administrator's site, which a publish committed
 	tokenCount                        int
 	recovery                          []string // the owner's recovery codes
 }
@@ -28,8 +30,12 @@ type rollbackVolume struct {
 // alice with a phone, a computer signed in by password, two computers the
 // phone signed in (their sign_in_events rows beside them), a web session and
 // one the phone approved, and a device link; bob with a computer his phone
-// signed in; a share of alice's with two committed files; and the
-// administrator's second factor with its recovery codes.
+// signed in; a share of alice's with two committed files; the
+// administrator's site, which a publish committed (a page replaced, a
+// picture added and a stylesheet deleted in one transaction); and the
+// administrator's second factor with its recovery codes. A publish still
+// open writes no row: it lives in the share's stage/ directory alone
+// (sharefs TestAPublishLeavesOnlyWhatThePreviousReleaseReads).
 func writeReleaseVolume(t *testing.T, dataDir string, now time.Time) rollbackVolume {
 	t.Helper()
 	db, err := Open(dataDir)
@@ -93,6 +99,28 @@ func writeReleaseVolume(t *testing.T, dataDir string, now time.Time) rollbackVol
 	}
 	v.shareID = d.ID
 	v.slugA, v.slugC = fileSlug(t, db, d.ID, "a.txt"), fileSlug(t, db, d.ID, "b/c.txt")
+
+	site, err := db.CreateShare(CreateOptions{Name: "Site", Owner: "owner", Folder: true,
+		Files: []PendingFile{{Path: "index.html", Size: 4}, {Path: "old.css", Size: 6}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []PendingFile{{Path: "index.html", Size: 4}, {Path: "old.css", Size: 6}} {
+		if _, err := db.CommitFile(CommitInput{ShareID: site.ID, Path: f.Path, Size: f.Size, Mime: "text/plain"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v.siteID, v.slugIndex = site.ID, fileSlug(t, db, site.ID, "index.html")
+	if _, err := db.PublishFiles(site.ID, []PublishCommit{
+		{Path: "index.html", Size: 9, SHA256: strings.Repeat("a", 64), Mime: "text/html"},
+		{Path: "img/new.png", Size: 5, SHA256: strings.Repeat("b", 64), Mime: "image/png"},
+	}, []string{"old.css"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if fileSlug(t, db, site.ID, "index.html") != v.slugIndex {
+		t.Fatal("the publish moved the replaced page's slug")
+	}
+	v.slugPicture = fileSlug(t, db, site.ID, "img/new.png")
 
 	desktop := tokenOf(t, db, "alice", TokenHash(v.rawDesktop))
 	if desktop.SignInMethod != SignInMethodPhone || desktop.ApprovedByLabel != "iPhone" || desktop.ViaToken != v.phone {
@@ -219,6 +247,22 @@ func TestThePreviousReleaseServesAVolumeThisTreeWrote(t *testing.T) {
 	if f, err := prev.ResolveSlug(v.shareID, v.slugC); err != nil || f.Path != "b/c.txt" {
 		t.Fatalf("server %s resolves a slug to %+v: %v", prevrelease.Version, f, err)
 	}
+	sites, err := prev.List(prevrelease.ListQuery{Owner: "owner"})
+	if err != nil {
+		t.Fatalf("server %s lists the administrator's shares: %v", prevrelease.Version, err)
+	}
+	if len(sites.Shares) != 1 || sites.Shares[0].ID != v.siteID || len(sites.Shares[0].Files) != 2 || sites.TotalBytes != 14 {
+		t.Fatalf("server %s lists the published site as %+v", prevrelease.Version, sites)
+	}
+	if f, err := prev.ResolveSlug(v.siteID, v.slugIndex); err != nil || f.Path != "index.html" || f.Size != 9 || f.SHA256 != strings.Repeat("a", 64) {
+		t.Fatalf("server %s resolves the replaced page to %+v: %v", prevrelease.Version, f, err)
+	}
+	if f, err := prev.ResolveSlug(v.siteID, v.slugPicture); err != nil || f.Path != "img/new.png" || f.Pending {
+		t.Fatalf("server %s resolves the published picture to %+v: %v", prevrelease.Version, f, err)
+	}
+	if _, err := prev.CommitFile(prevrelease.CommitInput{ShareID: v.siteID, Path: "img/more.png", Size: 3, Mime: "image/png"}); err != nil {
+		t.Fatalf("server %s commits into the published site: %v", prevrelease.Version, err)
+	}
 	if _, err := prev.UpdateShare(v.shareID, prevrelease.UpdateOptions{SetName: true, Name: "Holiday 2026"}); err != nil {
 		t.Fatalf("server %s renames the share: %v", prevrelease.Version, err)
 	}
@@ -343,6 +387,13 @@ func TestThePreviousReleaseServesAVolumeThisTreeWrote(t *testing.T) {
 	if d.Name != "Holiday 2026" || len(d.Files) != 3 || fileSlug(t, db, v.shareID, "a.txt") != v.slugA ||
 		fileSlug(t, db, v.shareID, "b/c.txt") != v.slugC {
 		t.Fatalf("the share reads back as %+v", d)
+	}
+	site, err := db.Share(v.siteID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(site.Files) != 3 || fileSlug(t, db, v.siteID, "index.html") != v.slugIndex || fileSlug(t, db, v.siteID, "img/new.png") != v.slugPicture {
+		t.Fatalf("the published site reads back as %+v", site)
 	}
 	if f, err := db.File(notes.ID, "notes.txt"); err != nil || !f.Pending {
 		t.Fatalf("the pending file server %s declared reads back as %+v: %v", prevrelease.Version, f, err)
