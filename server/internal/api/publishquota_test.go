@@ -71,6 +71,44 @@ func TestStagedBytesCountAgainstTheQuota(t *testing.T) {
 	}
 }
 
+// A plain upload's room counts the owner's staged bytes too, a ranged PUT
+// and a batch alike: what an open publish holds is on the disk until it
+// commits or goes.
+func TestAPlainUploadCountsStagedBytes(t *testing.T) {
+	h, b := publishAPI(t)
+	token := seedUser(t, b.DB, "bob")
+	quota := int64(100)
+	if _, err := b.DB.UpdateUser("bob", metadb.Settings{QuotaBytes: &quota}); err != nil {
+		t.Fatal(err)
+	}
+	var made struct{ ID string }
+	unmarshal(t, doReq(t, h, "POST", "/api/shares", token, `{"name":"one"}`), &made)
+	one := made.ID
+	unmarshal(t, doReq(t, h, "POST", "/api/shares", token, `{"name":"two"}`), &made)
+	two := made.ID
+	pid := openPublish(t, h, token, one)
+	if r := stageAs(t, h, token, one, pid, "staged.bin", strings.Repeat("s", 70)); r.code != http.StatusCreated {
+		t.Fatalf("70 staged bytes: %d %s", r.code, r.body)
+	}
+
+	if rec := doReq(t, h, "PUT", "/api/shares/"+two+"/files/plain.txt", token, strings.Repeat("p", 40)); rec.Code != http.StatusInsufficientStorage || !strings.Contains(rec.Body.String(), `"quota"`) {
+		t.Fatalf("a plain 40 bytes beside 70 staged: %d %s", rec.Code, rec.Body)
+	}
+	body := tarOf(t, map[string]string{"t.txt": strings.Repeat("t", 40)}, []string{"t.txt"})
+	if rec := doReq(t, h, "POST", "/api/shares/"+two+"/batch", token, string(body)); !strings.Contains(rec.Body.String(), `"quota"`) {
+		t.Fatalf("a plain batch of 40 bytes beside 70 staged: %d %s", rec.Code, rec.Body)
+	}
+	if rec := doReq(t, h, "PUT", "/api/shares/"+two+"/files/fits.txt", token, strings.Repeat("p", 30)); rec.Code != http.StatusCreated {
+		t.Fatalf("a plain 30 bytes that fit beside 70 staged: %d %s", rec.Code, rec.Body)
+	}
+	if rec := doReq(t, h, "DELETE", "/api/shares/"+one+"/publishes/"+pid, token, ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("abort: %d %s", rec.Code, rec.Body)
+	}
+	if rec := doReq(t, h, "PUT", "/api/shares/"+two+"/files/plain.txt", token, strings.Repeat("p", 40)); rec.Code != http.StatusCreated {
+		t.Fatalf("a plain 40 bytes once the publish is aborted: %d %s", rec.Code, rec.Body)
+	}
+}
+
 // stageChunkAs is stageChunk with another account's token.
 func stageChunkAs(t *testing.T, h http.Handler, token, id, pid, rel string, data []byte, start, end int, session string) *httptest.ResponseRecorder {
 	t.Helper()

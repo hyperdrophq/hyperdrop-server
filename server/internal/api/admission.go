@@ -10,10 +10,12 @@ import (
 // ownerRoom is the advisory quota check before bytes are staged: the
 // account's quota against the usage, less what the path this upload writes
 // already holds, since an overwrite costs the difference rather than the
-// whole file. rel is "" for a check that names no path (a share's
-// reservation). CommitFile enforces the quota inside the writing
-// transaction; this only spares a client an upload that would be refused
-// at the end.
+// whole file. Every byte the account's open publishes hold counts too
+// (sharefs.StagedBytes), as stagedRoom counts it: those bytes are on the disk
+// until their publish commits or goes. rel is "" for a check that names no
+// path (a share's reservation). CommitFile enforces the quota on committed
+// bytes inside the writing transaction; this only spares a client an upload
+// that would be refused at the end.
 func (h *handler) ownerRoom(u metadb.User, shareID, rel string, bytes int64) error {
 	if u.QuotaBytes <= 0 {
 		return nil
@@ -25,8 +27,13 @@ func (h *handler) ownerRoom(u metadb.User, shareID, rel string, bytes int64) err
 		}
 	}
 	usage, err := h.db.Usage(u.Username)
-	if err == nil && usage.Bytes-old+bytes > u.QuotaBytes {
-		return fmt.Errorf("%w: this account holds %d of %d bytes", metadb.ErrQuota, usage.Bytes, u.QuotaBytes)
+	if err != nil {
+		return nil
+	}
+	staged := h.fs.StagedBytes(u.Username)
+	if usage.Bytes+staged-old+bytes > u.QuotaBytes {
+		return fmt.Errorf("%w: this account holds %d of %d bytes and its open publishes %d more",
+			metadb.ErrQuota, usage.Bytes, u.QuotaBytes, staged)
 	}
 	return nil
 }
