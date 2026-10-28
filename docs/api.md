@@ -740,6 +740,7 @@ Refusals, in the order the server checks them:
 | `404` | `not-found` | Unknown share, or another account's. |
 | `400` | `path-taken` | The path would list on top of an entry a linked source serves ([§ Linked shares](#linked-shares)). |
 | `409` | `text-share` | A second path in a text share. |
+| `409` | `publish-conflict` | An atomic publish whose `base` hash no longer matches, or whose delete path is gone; the answer lists the paths under `conflicts` and nothing changed. |
 | `415` | | A `Content-Encoding` other than `zstd` or `identity`. |
 | `400` | | A missing or malformed `Upload-Session`, `Upload-Total` or `Upload-Range`; a relpath that is not valid; a body longer than its range; a chunk that would leave the upload holding more than 4,096 separate ranges; a body for an empty file. |
 | `400` | `bad-body` | A `zstd` body that arrived whole and does not decode ([§ Compressed uploads](#compressed-uploads)). |

@@ -19,6 +19,8 @@ type refusal struct {
 	status int
 	code   string
 	msg    string
+	// extra holds fields the answer carries beside "error" and "code".
+	extra map[string]any
 }
 
 func (r *refusal) Error() string { return r.msg }
@@ -39,8 +41,13 @@ func refusalOf(err error) *refusal {
 		return r
 	}
 	var status int
+	var extra map[string]any
 	code, msg := "", err.Error()
+	var conflict *metadb.ErrPublishConflict
 	switch {
+	case errors.As(err, &conflict):
+		status, code = http.StatusConflict, "publish-conflict"
+		extra = map[string]any{"conflicts": conflict.Conflicts}
 	// metadb names what is missing ("file a/b.txt not found"), so its
 	// message is relayed; sharefs names nothing, and the share is what the
 	// caller asked about.
@@ -107,7 +114,7 @@ func refusalOf(err error) *refusal {
 	default:
 		return internalError(err)
 	}
-	return &refusal{status: status, code: code, msg: msg}
+	return &refusal{status: status, code: code, msg: msg, extra: extra}
 }
 
 // internalError is the 500 for an error no row above names. Its text can
@@ -127,6 +134,14 @@ func internalError(err error) *refusal {
 // refusal a route gives, coded or not.
 func writeRefusal(w http.ResponseWriter, err error) {
 	r := refusalOf(err)
+	if len(r.extra) > 0 {
+		body := map[string]any{"error": r.msg, "code": r.code}
+		for k, v := range r.extra {
+			body[k] = v
+		}
+		writeJSON(w, r.status, body)
+		return
+	}
 	if r.code != "" {
 		writeErrorCode(w, r.status, r.code, r.msg)
 		return
