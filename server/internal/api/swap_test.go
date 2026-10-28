@@ -227,3 +227,55 @@ func TestASlowDownloadFinishesOnItsVersion(t *testing.T) {
 		t.Fatalf("the download in flight carried ETag %s", got)
 	}
 }
+
+// A publish that deletes the file a share's poster was taken from takes the
+// poster off the public card: the check that the poster's entry still
+// resolves runs on every read.
+func TestAPublishDeletingThePostersFileWithholdsThePoster(t *testing.T) {
+	h, _ := publishAPI(t)
+	id := createShare(t, h, "clip")
+	uploadGetSlug(t, h, id, "clip.mp4", "video bytes")
+	if code := putPoster(t, h, id, posterJPEG(t, "frame")); code != http.StatusNoContent {
+		t.Fatalf("PUT poster = %d", code)
+	}
+	if rec := doReq(t, h, "GET", "/card/"+id+"/poster.jpg", "", ""); rec.Code != http.StatusOK {
+		t.Fatalf("poster with its file present = %d, want 200", rec.Code)
+	}
+	pid := openPublish(t, h, testToken, id)
+	stageFile(t, h, id, pid, "note.txt", "the clip is gone")
+	if rec := commitPublish(t, h, id, pid, `{"files":["note.txt"],"delete":["clip.mp4"]}`); rec.Code != 200 {
+		t.Fatalf("commit: %d %s", rec.Code, rec.Body)
+	}
+	if rec := doReq(t, h, "GET", "/card/"+id+"/poster.jpg", "", ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("poster after a publish deleted its file = %d, want 404", rec.Code)
+	}
+}
+
+// The poster's check and its read run under the share's swap lock: a read
+// arriving while a commit holds the lock waits for it, then answers as the
+// commit left the share, here with the poster's file deleted.
+func TestThePosterReadWaitsForACommit(t *testing.T) {
+	h, b := publishAPI(t)
+	id := createShare(t, h, "clip")
+	uploadGetSlug(t, h, id, "clip.mp4", "video bytes")
+	if code := putPoster(t, h, id, posterJPEG(t, "frame")); code != http.StatusNoContent {
+		t.Fatalf("PUT poster = %d", code)
+	}
+	answered := make(chan int, 1)
+	err := b.FS.WithSwap(id, nil, func() error {
+		go func() { answered <- doReq(t, h, "GET", "/card/"+id+"/poster.jpg", "", "").Code }()
+		select {
+		case code := <-answered:
+			return fmt.Errorf("the poster answered %d while a commit held the swap lock", code)
+		case <-time.After(100 * time.Millisecond):
+		}
+		_, _, err := b.DB.RemoveFiles(id, []string{"clip.mp4"})
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := <-answered; code != http.StatusNotFound {
+		t.Fatalf("the poster read after the commit deleted its file = %d, want 404", code)
+	}
+}

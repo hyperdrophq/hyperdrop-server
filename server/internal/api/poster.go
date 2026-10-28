@@ -208,6 +208,33 @@ func (h *handler) posterShown(v shareView) bool {
 	return err == nil
 }
 
+// shownPoster reads a share's stored poster when posterShown lets it go on
+// the public card, and ErrNoPoster when it does not. For a share with no
+// linked source the check (the entry the poster names still resolving to a
+// row) and the read of the image run together under the share's swap lock
+// held shared, so a publish's commit that deletes that entry lands wholly
+// before or wholly after them: a frame of a file the commit removed is never
+// served. A linked share's check, which asks its source folder about the
+// entry (linkedTileShown), runs outside the lock.
+func (h *handler) shownPoster(v shareView) ([]byte, error) {
+	if v.Linked() {
+		if !h.posterShown(v) {
+			return nil, sharefs.ErrNoPoster
+		}
+		return h.fs.Poster(v.ID)
+	}
+	var data []byte
+	err := h.fs.ReadSwapped(v.ID, func() error {
+		if !h.posterShown(v) {
+			return sharefs.ErrNoPoster
+		}
+		var err error
+		data, err = h.fs.Poster(v.ID)
+		return err
+	})
+	return data, err
+}
+
 // posterForOwner serves the share's stored preview to its authenticated
 // owner: GET /api/shares/{id}/poster. Unlike the public card route below, a
 // password on the share does not withhold the image here: the caller has
@@ -248,15 +275,11 @@ func (h *handler) posterImage(w http.ResponseWriter, r *http.Request) {
 	// needed to answer. visibleShareVia rather than loadPublicShare, because a
 	// protected share is REFUSED here rather than shown the password form.
 	v, ok := h.visibleShareVia(r, h.viewMeta)
-	if !ok || v.PasswordHash != "" || !h.posterShown(v) {
+	if !ok || v.PasswordHash != "" {
 		http.NotFound(w, r)
 		return
 	}
-	// The poster is read without the share's swap lock, for the reason a
-	// gallery tile is (thumbImage): a sidecar the app writes whole
-	// (SetPoster), which no publish's commit renames, served with nothing
-	// from a file's row.
-	data, err := h.fs.Poster(v.ID)
+	data, err := h.shownPoster(v)
 	if err != nil {
 		http.NotFound(w, r)
 		return
