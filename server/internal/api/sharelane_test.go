@@ -104,18 +104,17 @@ func TestTheQueryPasswordUsesTheSameLane(t *testing.T) {
 func TestAnAddressBlockStillNamesTheAddress(t *testing.T) {
 	h := newTestAPI(t)
 	const addr = "203.0.113.9:4321"
-	ids := make([]string, pwFailLimit+1)
-	for i := range ids {
-		ids[i] = protectedShare(t, h)
+	id := protectedShare(t, h)
+	for range pwFailLimit - 1 {
+		wrongUnlock(t, h, id, addr)
 	}
-	for i := range pwFailLimit - 1 {
-		wrongUnlock(t, h, ids[i], addr)
-	}
-	rec := doReqFormFrom(t, h, "/unlock/"+ids[pwFailLimit-1], wrongSharePW, addr)
+	// The tenth wrong guess fills the share's lane's free guesses too; the
+	// address's block is what answers.
+	rec := doReqFormFrom(t, h, "/unlock/"+id, wrongSharePW, addr)
 	if rec.Code != http.StatusTooManyRequests || !strings.Contains(rec.Body.String(), shareAddrWait) {
 		t.Fatalf("the tenth wrong unlock from one address: %d %s, want 429 with the address's wait", rec.Code, rec.Body)
 	}
-	rec = doReqFormFrom(t, h, "/unlock/"+ids[pwFailLimit], rightSharePW, addr)
+	rec = doReqFormFrom(t, h, "/unlock/"+id, rightSharePW, addr)
 	body := rec.Body.String()
 	if rec.Code != http.StatusTooManyRequests || !strings.Contains(body, shareAddrWait) || strings.Contains(body, shareLaneWait) {
 		t.Fatalf("the next unlock from a blocked address: %d %s, want 429 with the address's wait", rec.Code, body)

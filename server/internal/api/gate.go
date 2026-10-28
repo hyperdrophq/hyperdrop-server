@@ -126,20 +126,33 @@ func withoutPassword(u *url.URL) string {
 }
 
 // unlockShare checks one guess at v's password on the share-password
-// limiter, under the caller's address and the share's lane together, and,
-// when it is right, sets the access cookie. A refusal by either is answered
+// limiter, under the share's lane and, for a guess from a first-party
+// context (guessFirstParty), the caller's address at this share, and, when
+// it is right, sets the access cookie. A refusal by either is answered
 // before any compare. done reports that the response is written (the
-// address is locked out, or the lane is spacing its guesses) or that the
-// client left while queueing for a compare slot, which counts nothing. A
-// right password forgets only the guesses the address made at this share,
-// since knowing one share's password says nothing about another's, and
-// leaves the share's lane as it is: its failures are strangers' guesses.
+// address is locked out at this share, or the lane is spacing its guesses)
+// or that the client left while queueing for a compare slot, which counts
+// nothing. A right password forgets the address's guesses at this share
+// and leaves the share's lane as it is: its failures are strangers'
+// guesses.
+//
+// A guess from another website's context is still checked, so a link or a
+// picture carrying ?pw= keeps opening wherever it is clicked or embedded,
+// and it counts on the share's lane alone: a page the visitor opens must
+// not be able to block the visitor's address, and everyone behind it, by
+// making their browser guess wrong.
 func (h *handler) unlockShare(w http.ResponseWriter, r *http.Request, v shareView, password string) (unlocked, done bool) {
 	now := time.Now()
-	addr := addrKey(clientIP(r))
-	att, until, ok := h.limits.pw.admit(now, addr, shareLaneKey(v.ID))
+	addr := ""
+	keys := []string{shareLaneKey(v.ID)}
+	if h.guessFirstParty(r) {
+		addr = shareAddrKey(addrKey(clientIP(r)), v.ID)
+		keys = []string{addr, shareLaneKey(v.ID)}
+	}
+	forShare := func() bool { return addr == "" || !h.limits.pw.blocked(addr, now) }
+	att, until, ok := h.limits.pw.admit(now, keys...)
 	if !ok {
-		h.renderLockedOut(w, until, now, !h.limits.pw.blocked(addr, now))
+		h.renderLockedOut(w, until, now, forShare())
 		return false, true
 	}
 	defer att.abandon()
@@ -149,7 +162,7 @@ func (h *handler) unlockShare(w http.ResponseWriter, r *http.Request, v shareVie
 	}
 	if !matched {
 		if until, blocked := att.failed(v.ID); blocked {
-			h.renderLockedOut(w, until, now, !h.limits.pw.blocked(addr, now))
+			h.renderLockedOut(w, until, now, forShare())
 			return false, true
 		}
 		return false, false
@@ -157,6 +170,52 @@ func (h *handler) unlockShare(w http.ResponseWriter, r *http.Request, v shareVie
 	att.succeeded(v.ID)
 	h.setAccessCookie(w, r, v.ID, v.PasswordGen)
 	return true, false
+}
+
+// guessFirstParty reports whether a share-password guess comes from a
+// context the visitor chose, judged by the Fetch Metadata a browser sends:
+//   - none at all: an app, curl, or a browser that sends none;
+//   - a top-level document (Sec-Fetch-Dest absent or document) reached by
+//     the visitor (Sec-Fetch-Site none: typed, pasted, a bookmark) or from
+//     this server's own pages (same-origin, or same-site: the app origin and
+//     files.<domain> are one site, so the 308 between them and the form the
+//     file origin renders arrive same-site).
+//
+// A same-site request that names its Origin (a POST does) must name one of
+// this server's own hosts, since another host under the same registrable
+// domain (another server's name under a shared parent) is same-site too. A
+// top-level navigation names no Origin, and passes on Sec-Fetch-Site alone.
+//
+// Everything else is another website's doing: an image, a frame, a fetch
+// from a sandboxed page (an opaque origin, so cross-site), or a cross-site
+// navigation or form.
+func (h *handler) guessFirstParty(r *http.Request) bool {
+	site := r.Header.Get("Sec-Fetch-Site")
+	if site == "" {
+		return true
+	}
+	if dest := r.Header.Get("Sec-Fetch-Dest"); dest != "" && dest != "document" {
+		return false
+	}
+	switch site {
+	case "none", "same-origin":
+		return true
+	case "same-site":
+		origin := r.Header.Get("Origin")
+		if origin == "" {
+			return true
+		}
+		u, err := url.Parse(origin)
+		if err != nil || u.Host == "" {
+			return false
+		}
+		host := hostOnly(u.Host)
+		if o := h.origins(); o.Split() {
+			return host == o.App || host == o.File
+		}
+		return host == hostOnly(r.Host)
+	}
+	return false
 }
 
 // rateLimits are the server's throttles, in one place.
@@ -289,9 +348,9 @@ func (h *handler) enforceAccess(w http.ResponseWriter, r *http.Request, v shareV
 	if h.validAccess(r, v.ID, v.PasswordGen) {
 		return v, true
 	}
-	// ?pw= burns the same per-address guess budget and the same share lane
-	// as the form; otherwise the lockout is trivially sidestepped by
-	// brute-forcing the query parameter.
+	// ?pw= burns the same guess budget as the form (the share's lane, and
+	// the address's at this share for a first-party guess); otherwise the
+	// lockout is trivially sidestepped by brute-forcing the query parameter.
 	if pw := r.URL.Query().Get("pw"); pw != "" {
 		unlocked, done := h.unlockShare(w, r, v, pw)
 		if done {
