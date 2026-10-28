@@ -257,3 +257,86 @@ func (f *FS) FinishPublish(id, pid string, j Journal, decide func(Journal) (Jour
 	})
 	return forward, err
 }
+
+// SweepStages removes every open publish nothing has written to for the
+// abandoned-upload window (stageQuiet), each share held exclusively for
+// its pass and skipped, as SweepStaleParts skips it, when some writer
+// holds it. A publish holding a commit journal is never removed: its rows
+// may already name its staged bytes. The publishes come from memory, so a
+// volume with none open costs no disk access. It answers how many went.
+func (f *FS) SweepStages() int {
+	window := f.AbandonedUploadWindow()
+	removed := 0
+	for _, s := range f.openStages() {
+		release, ok := f.tryLockShare(s.ShareID)
+		if !ok {
+			continue
+		}
+		if root, err := f.root(s.ShareID); err == nil {
+			quiet := stageQuiet(root, s.PID, window)
+			root.Close()
+			if quiet && f.removeStage(s.ShareID, s.PID) == nil {
+				removed++
+			}
+		} else if errors.Is(err, ErrNotFound) {
+			f.forgetStage(s.ShareID, s.PID)
+		}
+		release()
+	}
+	return removed
+}
+
+// stageQuiet reports whether publish pid may be swept: it holds no commit
+// journal and neither its directory nor any file in it has been written
+// within window.
+func stageQuiet(root *os.Root, pid string, window time.Duration) bool {
+	if journalHeld(root, pid) {
+		return false
+	}
+	newest, ok := stageWritten(root, pid)
+	return ok && time.Since(newest) > window
+}
+
+// stageWritten answers the newest modification time of publish pid's
+// directory and of every file in it, false when the directory cannot be
+// read.
+func stageWritten(root *os.Root, pid string) (time.Time, bool) {
+	dir := stageRel(pid)
+	fi, err := root.Lstat(dir)
+	if err != nil {
+		return time.Time{}, false
+	}
+	newest := fi.ModTime()
+	d, err := root.Open(dir)
+	if err != nil {
+		return time.Time{}, false
+	}
+	entries, err := d.ReadDir(-1)
+	d.Close()
+	if err != nil {
+		return time.Time{}, false
+	}
+	for _, e := range entries {
+		if fi, err := e.Info(); err == nil && fi.ModTime().After(newest) {
+			newest = fi.ModTime()
+		}
+	}
+	return newest, true
+}
+
+// recentStage reports whether an open publish of the share was written
+// within window.
+func (f *FS) recentStage(root *os.Root, id string, window time.Duration) bool {
+	f.stagesMu.Lock()
+	pids := make([]string, 0, len(f.stages[id]))
+	for pid := range f.stages[id] {
+		pids = append(pids, pid)
+	}
+	f.stagesMu.Unlock()
+	for _, pid := range pids {
+		if newest, ok := stageWritten(root, pid); ok && time.Since(newest) < window {
+			return true
+		}
+	}
+	return false
+}

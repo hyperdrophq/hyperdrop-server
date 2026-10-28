@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/sharefs"
@@ -209,5 +210,71 @@ func TestARowThatAlreadyMatchesIsNotTakenForTheCommit(t *testing.T) {
 	}
 	if got, _ := x.stored("b.txt"); got != "old b" {
 		t.Fatalf("b.txt = %q", got)
+	}
+}
+
+// The pass sweeps a publish nothing has written to for the window, and says
+// so; a fresh one stays.
+func TestThePassSweepsAQuietPublish(t *testing.T) {
+	x := setupPublish(t)
+	if res := x.pass(x.now); res.Publishes != 0 {
+		t.Fatalf("a fresh publish was swept: %+v", res)
+	}
+	backdateStage(t, x.fixture, x.id, x.pid, time.Now().Add(-2*sharefs.DefaultAbandonedUpload))
+	res := x.pass(x.now)
+	if res.Publishes != 1 || x.fs.StageExists(x.id, x.pid) {
+		t.Fatalf("the quiet publish: %+v, exists %v", res, x.fs.StageExists(x.id, x.pid))
+	}
+	if lines := strings.Join(res.Lines(), "\n"); !strings.Contains(lines, "publish sweep") {
+		t.Fatalf("the pass logged %q", lines)
+	}
+	if n := x.fs.OpenPublishes("alice"); n != 0 {
+		t.Fatalf("open publishes = %d, want 0", n)
+	}
+}
+
+// A share whose only activity is an open publish is being built: the
+// empty sweep spares it while the publish is written within the window,
+// and takes it once the publish has gone quiet and been swept.
+func TestTheEmptySweepSparesAShareBuiltByAPublish(t *testing.T) {
+	x := setup(t)
+	d := x.share(t, metadb.CreateOptions{})
+	pid := shareid.NewPublishID()
+	if err := x.fs.OpenStage(d.ID, pid, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := x.fs.WriteStaged(d.ID, pid, "index.html", strings.NewReader("<p>")); err != nil {
+		t.Fatal(err)
+	}
+	later := x.now.Add(2 * EmptyGrace)
+	if res := x.pass(later); res.Empty != 0 {
+		t.Fatalf("the empty sweep took a share a publish is building: %+v", res)
+	}
+	if _, err := x.db.Share(d.ID); err != nil {
+		t.Fatal("the share is gone")
+	}
+	backdateStage(t, x, d.ID, pid, time.Now().Add(-2*sharefs.DefaultAbandonedUpload))
+	if res := x.pass(later); res.Publishes != 1 || res.Empty != 1 {
+		t.Fatalf("a quiet publish and its empty share: %+v", res)
+	}
+	gone(t, x, d.ID)
+}
+
+// backdateStage sets every file of publish pid on share id, and its
+// directory, to the time to.
+func backdateStage(t *testing.T, x *fixture, id, pid string, to time.Time) {
+	t.Helper()
+	dir := filepath.Join(x.shareDir(id), "stage", pid)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if err := os.Chtimes(filepath.Join(dir, e.Name()), to, to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chtimes(dir, to, to); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -73,6 +73,7 @@ type Result struct {
 	StalledParts int
 	StalledRows  int
 	StalledErr   error
+	Publishes    int // open publishes swept after the abandoned-upload window of quiet
 	Empty        int
 	EmptyErr     error
 	Changes      int
@@ -117,6 +118,7 @@ func (r Result) Lines() []string {
 	} else if r.StalledParts > 0 || r.StalledRows > 0 {
 		out = append(out, fmt.Sprintf("stalled uploads: dropped %d partial(s) and %d pending file(s)", r.StalledParts, r.StalledRows))
 	}
+	add(r.Publishes, nil, "removed abandoned publishes:", "publish sweep")
 	add(r.Empty, r.EmptyErr, "removed abandoned shares:", "empty sweep")
 	add(r.Changes, r.ChangesErr, "pruned journal rows:", "change journal")
 	add(r.DeviceLinks, r.DeviceLinksErr, "removed old links:", "device links")
@@ -148,10 +150,11 @@ func (p *Pass) now() time.Time {
 // named, so a volume with nothing due costs no syscalls under shares/ and a
 // NAS disk can stay spun down between requests. Stalled uploads are swept
 // with their rows first, and then the parts no pending row leads to, which
-// the boot pass would otherwise be the only one to remove. They go before
-// empty shares, deliberately: removing a dead pending row is what leaves a
-// stalled upload's share with nothing, and the empty sweep then removes it
-// in the same pass rather than an hour later.
+// the boot pass would otherwise be the only one to remove, and then the
+// open publishes nothing has written to for the same window. They go
+// before empty shares, deliberately: removing a dead pending row or a
+// quiet publish is what leaves a share with nothing, and the empty sweep
+// then removes it in the same pass rather than an hour later.
 func (p *Pass) Run() Result {
 	var r Result
 	now := p.now()
@@ -160,6 +163,7 @@ func (p *Pass) Run() Result {
 	r.Expired, r.ExpiredErr = p.sweepExpired(now)
 	r.StalledParts, r.StalledRows, r.StalledErr = p.sweepStalled(now)
 	r.StalledParts += p.FS.SweepStaleParts()
+	r.Publishes = p.FS.SweepStages()
 	r.Empty, r.EmptyErr = p.sweepEmpty(now)
 	r.Changes, r.ChangesErr = p.DB.PruneChanges(now.Add(-metadb.ChangesRetention))
 	r.DeviceLinks, r.DeviceLinksErr = p.DB.PruneDeviceLinks(now.Add(-DeviceLinkMaxAge))
@@ -345,8 +349,9 @@ func (p *Pass) sweepStalled(now time.Time) (parts, rows int, err error) {
 // sweepEmpty removes shares that never received a file, past the grace: an
 // inbox waits empty by design, a linked share holds no uploads by
 // construction, a share with folder records is being built, and a share with
-// fresh staging is a transfer that may still resume. The database re-tests
-// the first three inside the delete; the file layer answers the last.
+// fresh staging (a part, or an open publish written within the window) is a
+// transfer that may still resume. The database re-tests the first three
+// inside the delete; the file layer answers the last.
 func (p *Pass) sweepEmpty(now time.Time) (int, error) {
 	cutoff := now.Add(-EmptyGrace)
 	ids, err := p.DB.EmptyShares(cutoff)

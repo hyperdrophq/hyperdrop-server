@@ -193,15 +193,19 @@ func (f *FS) Discard(id, rel string) {
 	removePart(root, partRel(rel))
 }
 
-// HasRecentPart reports whether any staged part of the share was written
-// within window: the resume state of a live upload, which keeps an
-// otherwise empty share from the empty sweep.
+// HasRecentPart reports whether anything staged in the share was written
+// within window: a part in parts/, the resume state of a live upload, or
+// an open publish (its directory or a file in it), a site being built.
+// Either keeps an otherwise empty share from the empty sweep.
 func (f *FS) HasRecentPart(id string, window time.Duration) bool {
 	root, err := f.root(id)
 	if err != nil {
 		return false
 	}
 	defer root.Close()
+	if f.recentStage(root, id, window) {
+		return true
+	}
 	d, err := root.Open(partsDirName)
 	if err != nil {
 		return false
