@@ -21,6 +21,29 @@ const (
 	pwBlockFor   = 12 * time.Hour
 )
 
+// An address's guesses at a share's password count per address AND share
+// (shareAddrKey), so guessing at one share never blocks the address at
+// another. Its block lasts pwShareBlockFor, and a block that starts while
+// the previous one is remembered lasts twice that one, up to
+// pwShareBlockMax. A block is remembered after it ends for as long as it
+// lasted (pwAttempts.remembers). The share's lane bounds the guesses at it
+// from every address together, so the address block can stay short: it
+// mostly falls on the people behind one address with the guesser.
+const (
+	pwShareBlockFor = time.Hour
+	pwShareBlockMax = 12 * time.Hour
+)
+
+// shareAddrPrefix starts the key of an address's guesses at one share.
+const shareAddrPrefix = "pwaddr:"
+
+// shareAddrKey is the key of the guesses addr (an addrKey) makes at the
+// password of the share id. A share id never contains "|".
+func shareAddrKey(addr, id string) string { return shareAddrPrefix + addr + "|" + id }
+
+// escalates reports whether key's block grows while it repeats.
+func escalates(key string) bool { return strings.HasPrefix(key, shareAddrPrefix) }
+
 // stepUpAccountFailLimit is the wrong step-ups an account takes from all
 // of its tokens together within pwFailWindow before every step-up of the
 // account waits for stepUpAccountWait (stepUpAccountKey). Each token keeps
@@ -34,11 +57,14 @@ const (
 	stepUpAccountWait      = pwFailWindow
 )
 
-// keyLimit is key's limit and block: the step-up's account counter's, or
-// every other key's.
+// keyLimit is key's limit and first block: the step-up's account
+// counter's, an address's at one share, or every other key's.
 func keyLimit(key string) (limit int, block time.Duration) {
-	if strings.HasPrefix(key, stepUpAccountPrefix) {
+	switch {
+	case strings.HasPrefix(key, stepUpAccountPrefix):
 		return stepUpAccountFailLimit, stepUpAccountWait
+	case escalates(key):
+		return pwFailLimit, pwShareBlockFor
 	}
 	return pwFailLimit, pwBlockFor
 }
@@ -52,7 +78,10 @@ func keyLimit(key string) (limit int, block time.Duration) {
 // malformed device-link secret does at no cost, must not lock every other
 // address out; each new address takes the place of the block ending soonest
 // instead, and the map holds no more entries than the bound. pwPruneEvery is
-// how often stale entries are swept, whatever the map's size.
+// how often stale entries are swept, whatever the map's size. An address's
+// key at one share (shareAddrKey) is an address key, and one that only
+// remembers its last block's length carries no live failure, so it is among
+// the first to go.
 //
 // An account's keys (totp:, token:, account:, stepup:) are not counted
 // against the bound and are never evicted: each is made only for an account
@@ -199,6 +228,27 @@ type pwAttempts struct {
 	failures     []pwFailure // wrong guesses inside the sliding window
 	inFlight     int         // admitted attempts not yet settled
 	blockedUntil time.Time   // zero when not blocked
+	// The latest block of a key that escalates, and when it ends or ended;
+	// zero for any other key.
+	lastBlock time.Duration
+	lastEnd   time.Time
+}
+
+// remembers reports whether the entry's latest block still sets the length
+// of the next one at now: until as long after its end as it lasted.
+func (a *pwAttempts) remembers(now time.Time) bool {
+	return a.lastBlock > 0 && now.Before(a.lastEnd.Add(a.lastBlock))
+}
+
+// blockFor is how long a block of key starting at now lasts: twice the
+// remembered one, up to pwShareBlockMax, for a key that escalates, and
+// keyLimit's block otherwise.
+func (a *pwAttempts) blockFor(key string, now time.Time) time.Duration {
+	_, block := keyLimit(key)
+	if escalates(key) && a.remembers(now) {
+		block = min(2*a.lastBlock, pwShareBlockMax)
+	}
+	return block
 }
 
 type pwLimiter struct {
@@ -245,7 +295,7 @@ func (a *pwAttempts) live(now time.Time) int {
 
 // stale reports whether the entry carries no information at `now`.
 func (a *pwAttempts) stale(now time.Time) bool {
-	return a.inFlight == 0 && !now.Before(a.blockedUntil) && a.live(now) == 0
+	return a.inFlight == 0 && !now.Before(a.blockedUntil) && a.live(now) == 0 && !a.remembers(now)
 }
 
 // pwAttempt is one admitted guess. Exactly one of failed, succeeded or
@@ -303,7 +353,8 @@ func (l *pwLimiter) admit(now time.Time, keys ...string) (*pwAttempt, time.Time,
 			return nil, a.blockedUntil, false
 		}
 		if !a.blockedUntil.IsZero() {
-			*a = pwAttempts{inFlight: a.inFlight} // the served block is over; start fresh
+			// The served block is over: start fresh, remembering its length.
+			*a = pwAttempts{inFlight: a.inFlight, lastBlock: a.lastBlock, lastEnd: a.lastEnd}
 		}
 		if limit, _ := keyLimit(k); a.live(now)+a.inFlight >= limit {
 			return nil, now.Add(pwBusyRetry), false
@@ -522,8 +573,12 @@ func (a *pwAttempt) failed(target string) (time.Time, bool) {
 			}
 		}
 		e.failures = append(kept, pwFailure{at: a.now, target: target})
-		if limit, block := keyLimit(k); len(e.failures) >= limit && e.blockedUntil.IsZero() {
+		if limit, _ := keyLimit(k); len(e.failures) >= limit && e.blockedUntil.IsZero() {
+			block := e.blockFor(k, a.now)
 			e.blockedUntil = a.now.Add(block)
+			if escalates(k) {
+				e.lastBlock, e.lastEnd = block, e.blockedUntil
+			}
 		}
 		if a.now.Before(e.blockedUntil) && e.blockedUntil.After(until) {
 			until = e.blockedUntil
