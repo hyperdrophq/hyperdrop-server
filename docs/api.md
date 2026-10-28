@@ -1462,12 +1462,13 @@ one share within an hour block that address from that share's password check for
 attempt meanwhile answered with a `429` page; a block that starts while the previous one is
 remembered (for as long after its end as it lasted) lasts twice that one, up to 12 hours. The
 address's other shares are unaffected, and a correct password forgets the address's guesses at that
-share. Only a first-party guess counts on the address: no Fetch Metadata (the apps, curl), or a
-top-level document (`Sec-Fetch-Dest` absent or `document`) whose `Sec-Fetch-Site` is `none`,
-`same-origin` or `same-site` (a same-site request naming an `Origin` must name one of the server's
-two hosts). A guess another website makes the browser send (an `<img>`, a frame, a sandboxed
-`/site` page's fetch, a cross-site navigation or form) is still checked and counts on the share's
-lane alone. Each share also has a lane: after ten
+share. Only a first-party guess counts on the address: no Fetch Metadata (the apps, curl, and
+every browser on plain HTTP, which sends it only to HTTPS and localhost), or a top-level document
+(`Sec-Fetch-Dest` absent or `document`) whose `Sec-Fetch-Site` is `none` (it stays `none` across
+the redirect between the two origins), `same-origin`, or `same-site` with an `Origin` naming one of
+the server's two hosts (a same-site request with no `Origin` does not count). A guess another
+website makes the browser send (an `<img>`, a frame, a sandboxed `/site` page's fetch, a cross-site
+navigation or form) is checked all the same and counts on the share's lane alone. Each share also has a lane: after ten
 wrong guesses at it from any addresses, it admits one guess per 30 seconds, and the rest get the
 `429` page ("Password entry for this share is paused."; an address block reads "Password entry from
 your address is paused."), an HTML page with no `code` and no `Retry-After` header. An hour without a

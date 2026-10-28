@@ -245,14 +245,17 @@ the device-link address HMACs, and the server's public `serverID` is a one-way H
 | Zip streams | owner, server | 1 and 2 at once |
 
 **A share-password guess counts on the address only from a first-party context.** That is a request
-with no Fetch Metadata (the apps, curl, an older browser), or a top-level document
-(`Sec-Fetch-Dest` absent or `document`) whose `Sec-Fetch-Site` is `none` (typed, pasted, a
-bookmark), `same-origin` or `same-site`. The app origin and `files.<domain>` are one site, so the
-redirect between them counts; a same-site request naming an `Origin` must name one of the
-server's own two hosts. A guess any other page makes the visitor's browser send (an `<img>` with
-`?pw=`, a frame, a hosted `/site` page's fetch, a cross-site navigation or form) is still checked,
-so a link or picture carrying its password keeps working, and counts on the share's lane alone: no
-website can lock its visitors, or everyone behind their address, out of a share. A client that
+with no Fetch Metadata (the apps, curl, an older browser, and every browser on plain HTTP, which
+sends Fetch Metadata only to HTTPS and localhost, so on a plain-HTTP server every browser guess
+counts on the address), or a top-level document (`Sec-Fetch-Dest` absent or `document`) whose
+`Sec-Fetch-Site` is `none` (typed, pasted, a bookmark; it stays `none` across the redirect between
+the app origin and `files.<domain>`), `same-origin`, or `same-site` with an `Origin` naming one of
+the server's own two hosts. A same-site request with no `Origin` or another one does not count:
+another server's name under a shared parent is same-site too. A guess any other page makes the
+visitor's browser send (an `<img>` with `?pw=`, a frame, a hosted `/site` page's fetch, a
+cross-site navigation or form) is checked all the same, so a link or picture carrying its password
+works, and counts on the share's lane alone: no website can lock its visitors, or everyone behind
+their address, out of a share. A client that
 writes `Sec-Fetch-Site: cross-site` itself is held by the share's lane alone, the same bound a
 guesser spread over many addresses meets.
 
