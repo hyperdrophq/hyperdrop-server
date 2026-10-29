@@ -2,7 +2,9 @@ package api
 
 import (
 	"net/http"
+	"strings"
 
+	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/metadb"
 )
 
@@ -47,20 +49,26 @@ var twoFactorSetupRoutes = map[string]setupRule{
 	"GET /api/local-addresses":      always,
 	"GET /api/ddns":                 always,
 	"GET /api/ddns/available":       always,
-	"PUT /api/ddns":                 noFreeNameHeld,
+	"PUT /api/ddns":                 firstFreeNameSetup,
 	"DELETE /api/ddns":              cancelsAPendingName,
 }
 
-// noFreeNameHeld admits the free-name choice, and its retry after the
-// owner approves it, while the server holds no free name: none chosen, or
-// one whose enrolment is still pending. Changing a held name needs an
-// account with a second factor.
-func noFreeNameHeld(h *handler, _ *http.Request) bool {
+// firstFreeNameSetup admits the free-name choice, and its retry after the
+// owner approves it, only during first setup: the server holds no free name
+// (one whose enrolment is still pending counts as none) and serves no
+// domain but, at most, the free name its install asked for
+// (HYPERDROP_DDNS_NAME adopts that name at boot whether or not the claim
+// went through). Changing a held name, or moving a server that serves a
+// domain of its own onto a free name, needs an account with a second factor.
+func firstFreeNameSetup(h *handler, _ *http.Request) bool {
 	if h.ddns == nil {
 		return false
 	}
-	st := h.ddns.Store().Snapshot()
-	return st.Name == "" || st.Pending
+	if st := h.ddns.Store().Snapshot(); st.Name != "" && !st.Pending {
+		return false
+	}
+	d := h.dom.Current()
+	return d == "" || strings.HasSuffix(d, "."+ddns.Zone)
 }
 
 // cancelsAPendingName admits the cancel of a pending free name, which

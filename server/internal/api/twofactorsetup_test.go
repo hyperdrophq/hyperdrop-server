@@ -5,11 +5,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/metadb"
 )
 
@@ -288,5 +290,101 @@ func TestAuthenticatedRoutesSeeEveryGate(t *testing.T) {
 		if !seen[key] {
 			t.Errorf("authenticatedRoutes misses %q", key)
 		}
+	}
+}
+
+// A free-name claim moves the server's address, so on a server that serves
+// a domain of its own it is no setup step.
+func TestAFreeNameClaimOnACustomDomainServerNeedsTheSecondFactor(t *testing.T) {
+	upd, _ := testDDNS(t)
+	b := testBackend(t)
+	clearSeededAdminTOTP(t, b.DB)
+	dom := testDomain(t)
+	if err := dom.Adopt("share.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	h := New(b, "2.0.0", dom, upd)
+	body := fmt.Sprintf(`{"name":"mynas","currentPassword":%q}`, testAdminPassword)
+	rec := doReq(t, h, "PUT", "/api/ddns", testToken, body)
+	wantSetupRequired(t, "PUT /api/ddns on a server serving share.example.com", rec)
+}
+
+// An install that asked for a free name (HYPERDROP_DDNS_NAME) serves it from
+// boot whether or not the claim went through, and that is still first
+// setup: the choice and its retry stay open until the name is held.
+func TestAFreeNameTheInstallAskedForStillTakesTheChoice(t *testing.T) {
+	upd, _ := testDDNS(t)
+	b := testBackend(t)
+	clearSeededAdminTOTP(t, b.DB)
+	dom := testDomain(t)
+	if err := dom.Adopt(ddns.FQDN("mynas")); err != nil {
+		t.Fatal(err)
+	}
+	if err := upd.Store().BeginClaim("mynas", "token", "server"); err != nil {
+		t.Fatal(err)
+	}
+	h := New(b, "2.0.0", dom, upd)
+	body := fmt.Sprintf(`{"name":"mynas","currentPassword":%q}`, testAdminPassword)
+	if rec := doReq(t, h, "PUT", "/api/ddns", testToken, body); setupRequired(rec) {
+		t.Fatalf("PUT /api/ddns on a server serving its pending free name = %d %s, want it open", rec.Code, rec.Body)
+	}
+}
+
+// Every request an always-rule route admits stays open to a restricted
+// account, whatever its method; any other refusal is the route's own.
+func TestEveryAlwaysRouteStaysOpen(t *testing.T) {
+	h, _ := restrictedAdminAPI(t)
+	always := reflect.ValueOf(always).Pointer()
+	n := 0
+	for key, rule := range twoFactorSetupRoutes {
+		if reflect.ValueOf(rule).Pointer() != always {
+			continue
+		}
+		n++
+		method, pattern, _ := strings.Cut(key, " ")
+		body := ""
+		if method != "GET" && method != "DELETE" {
+			body = "{}"
+		}
+		if rec := doReq(t, h, method, samplePath(pattern), testToken, body); setupRequired(rec) {
+			t.Errorf("%s = %d %s, want it open to an admin owing a second factor", key, rec.Code, rec.Body)
+		}
+	}
+	if n < 18 {
+		t.Fatalf("found %d always routes, want the 18 the setup list names", n)
+	}
+}
+
+// A restricted owner's bearer is no owner on the public routes either: its
+// inbox stays invisible and its protected share asks for the password.
+func TestARestrictedOwnersBearerFetchesNothingPublicRoutesHide(t *testing.T) {
+	b := testBackend(t)
+	h := New(b, "2.0.0", testDomain(t), nil)
+	inbox := createInbox(t, h, `{"name":"inbox","receive":true}`)
+	if rec := doReq(t, h, "PUT", "/receive/"+inbox+"/files/secret.txt", "", "private"); rec.Code != 201 {
+		t.Fatalf("upload = %d %s", rec.Code, rec.Body)
+	}
+	var sh struct {
+		Files []struct {
+			Slug string `json:"slug"`
+		} `json:"files"`
+	}
+	unmarshal(t, doReq(t, h, "GET", "/api/shares/"+inbox, testToken, ""), &sh)
+	inboxSlug := sh.Files[0].Slug
+	protected, slug := protectedShareWithFile(t, h)
+	if rec := doReq(t, h, "GET", "/download/"+inbox+"/"+inboxSlug, testToken, ""); rec.Code != 200 {
+		t.Fatalf("enrolled owner's inbox fetch = %d, want 200", rec.Code)
+	}
+
+	clearSeededAdminTOTP(t, b.DB)
+	if rec := doReq(t, h, "GET", "/download/"+inbox+"/"+inboxSlug, testToken, ""); rec.Code != http.StatusNotFound {
+		t.Errorf("restricted owner's inbox fetch = %d %q, want 404", rec.Code, rec.Body.String())
+	}
+	rec := doReq(t, h, "GET", "/download/"+protected+"/"+slug, testToken, "")
+	if rec.Code == http.StatusOK && rec.Body.String() == "data" {
+		t.Errorf("restricted owner's bearer passed the password gate")
+	}
+	if anon := doReq(t, h, "GET", "/download/"+protected+"/"+slug, "", ""); rec.Code != anon.Code {
+		t.Errorf("restricted owner's protected fetch = %d, want the anonymous answer %d", rec.Code, anon.Code)
 	}
 }

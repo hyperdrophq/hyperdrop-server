@@ -477,14 +477,19 @@ func (h *handler) embeddedByOwnPage(r *http.Request) bool {
 // account's protected share, so it reaches only what any visitor reaches.
 // A web session is never an owner here: its value is no bearer token
 // (UserByToken never matches it), and these routes read no session cookie,
-// since the web client reads no bytes with one.
+// since the web client reads no bytes with one. A bearer that owes a second
+// factor (twoFactorRestricted) is no owner either, so it reaches only what
+// any visitor reaches, as on every route h.auth refuses it.
 func (h *handler) bearerOwns(r *http.Request, v shareView) bool {
 	tok := bearerToken(r)
 	if tok == "" {
 		return false
 	}
 	u, err := h.db.UserByToken(tok, metadb.ClientInfo{})
-	return err == nil && u.Username == v.Owner
+	if err != nil || u.Username != v.Owner {
+		return false
+	}
+	return !h.twoFactorRestricted(u, tokenNamed(u, metadb.TokenHash(tok)))
 }
 
 // bearerOwnsOnce is bearerOwns resolved lazily and at most once, for a
