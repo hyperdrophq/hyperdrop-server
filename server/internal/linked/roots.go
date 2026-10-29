@@ -57,6 +57,9 @@ type Roots struct {
 	mu     sync.Mutex
 	cached []Root
 	at     time.Time
+	// refused holds each root directory whose refusal by admitOpened has
+	// been logged.
+	refused sync.Map
 }
 
 // ValidRel accepts a clean, slash-separated, root-relative path: the first
@@ -296,7 +299,7 @@ func (r *Roots) Open(rel string) (*os.Root, string, error) {
 
 // maxAncestry bounds the ".." walk handleAncestry takes from an opened root
 // up to the filesystem root.
-const maxAncestry = 4096
+var maxAncestry = 4096
 
 // admitOpened answers ErrNoRoot when the directory the handle or holds is an
 // excluded folder, holds one or lies inside one. It compares filesystem
@@ -310,9 +313,10 @@ func (r *Roots) admitOpened(or *os.Root) error {
 	}
 	self, err := or.Stat(".")
 	if err != nil {
+		r.refuseOnce(or.Name(), err)
 		return ErrNoRoot
 	}
-	var ancestry []os.FileInfo
+	var ancestry []dirID
 	for _, x := range r.exclude {
 		x = realPath(x)
 		// The handle is the excluded folder or one of its ancestors.
@@ -324,23 +328,33 @@ func (r *Roots) admitOpened(or *os.Root) error {
 				break
 			}
 		}
-		xi, err := os.Stat(x)
+		// The excluded folder is one of the handle's ancestors.
+		xid, err := statID(x)
 		if err != nil {
 			continue
 		}
-		// The excluded folder is one of the handle's ancestors.
 		if ancestry == nil {
 			if ancestry, err = handleAncestry(or, maxAncestry); err != nil {
+				r.refuseOnce(or.Name(), err)
 				return ErrNoRoot
 			}
 		}
 		for _, a := range ancestry {
-			if os.SameFile(a, xi) {
+			if sameDir(a, xid) {
 				return ErrNoRoot
 			}
 		}
 	}
 	return nil
+}
+
+// refuseOnce tells the operator, once per root directory, that the root is
+// refused because it cannot be checked against the data folder. Open runs
+// on every request, so a root that keeps failing logs only its first cause.
+func (r *Roots) refuseOnce(dir string, cause error) {
+	if _, told := r.refused.LoadOrStore(dir, true); !told {
+		log.Printf("linked roots: %s cannot be checked against the server's data folder and is refused: %v", dir, cause)
+	}
 }
 
 // openDirectory descends through real directories, keeping each parent handle

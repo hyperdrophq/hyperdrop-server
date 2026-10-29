@@ -409,3 +409,30 @@ func TestASwappedRootThatStaysOutsideTheDataFolderStillOpens(t *testing.T) {
 		t.Fatalf("Walk = %+v %v, want [b.txt]", ents, err)
 	}
 }
+
+// A root whose ancestry cannot be read is refused, and the operator is told
+// why once, not on every open.
+func TestARootWhoseAncestryCannotBeReadIsRefusedAndLoggedOnce(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	saved := maxAncestry
+	maxAncestry = 1
+	t.Cleanup(func() { maxAncestry = saved })
+	team := filepath.Join(t.TempDir(), "team")
+	os.Mkdir(team, 0o755)
+	data := filepath.Join(t.TempDir(), "HyperDrop")
+	os.Mkdir(data, 0o755)
+	r, err := NewRoots([]string{team}, nil, []string{data})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, _, err := r.Open("team"); !errors.Is(err, ErrNoRoot) {
+			t.Fatalf("Open = %v, want ErrNoRoot", err)
+		}
+	}
+	if got := strings.Count(buf.String(), team); got != 1 || !strings.Contains(buf.String(), "data folder") {
+		t.Fatalf("log = %q, want one line naming %s", buf.String(), team)
+	}
+}
