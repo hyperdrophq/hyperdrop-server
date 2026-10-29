@@ -16,7 +16,8 @@ var errAncestryTooDeep = errors.New("linked roots: directory ancestry deeper tha
 // openat and fstat, up to the filesystem root (the step where the identity
 // stops changing). It reads no path, so a rename or a symlink swapped in
 // after the open does not change what it answers. More than max hops is an
-// error.
+// error. Each ".." opens with ancestryOpenFlags, and its descriptor is used
+// only as the next openat's directory, for fstat and for close.
 func handleAncestry(or *os.Root, max int) ([]os.FileInfo, error) {
 	cur, err := or.Open(".")
 	if err != nil {
@@ -31,7 +32,7 @@ func handleAncestry(or *os.Root, max int) ([]os.FileInfo, error) {
 	for range max {
 		var fd int
 		for {
-			fd, err = unix.Openat(int(cur.Fd()), "..", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+			fd, err = unix.Openat(int(cur.Fd()), "..", ancestryOpenFlags, 0)
 			if !errors.Is(err, unix.EINTR) {
 				break
 			}
