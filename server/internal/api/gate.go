@@ -128,8 +128,9 @@ func withoutPassword(u *url.URL) string {
 }
 
 // unlockShare checks one guess at v's password on the share-password
-// limiter, under the share's lane and, for a guess from a first-party
-// context (guessFirstParty), the caller's address at this share, and, when
+// limiter, under the share's lane and the caller's address at this share for
+// a guess from a first-party context (guessFirstParty), under the share's
+// cross-site lane alone for any other, and, when
 // it is right, sets the access cookie of the kind keep names. A refusal by
 // either is answered before any compare. done reports that the response is
 // written (the address is locked out at this share, or the lane is spacing
@@ -141,8 +142,9 @@ func withoutPassword(u *url.URL) string {
 //
 // A guess from another website's context is checked too, so a link or a
 // picture carrying ?pw= opens wherever it is clicked or embedded, and it
-// counts on the share's lane alone: a page the visitor opens must
-// not be able to block the visitor's address, and everyone behind it, by
+// counts on the share's cross-site lane alone (shareCrossLaneKey): a page
+// the visitor opens must not be able to block the visitor's address, and
+// everyone behind it, nor pause the share page for first-party visitors, by
 // making their browser guess wrong.
 func (h *handler) unlockShare(w http.ResponseWriter, r *http.Request, v shareView, password string, keep bool) (unlocked, done bool) {
 	unlocked, done = h.guessSharePassword(w, r, v, password)
@@ -158,7 +160,7 @@ func (h *handler) unlockShare(w http.ResponseWriter, r *http.Request, v shareVie
 func (h *handler) guessSharePassword(w http.ResponseWriter, r *http.Request, v shareView, password string) (unlocked, done bool) {
 	now := time.Now()
 	addr := ""
-	keys := []string{shareLaneKey(v.ID)}
+	keys := []string{shareCrossLaneKey(v.ID)}
 	if h.guessFirstParty(r) {
 		addr = shareAddrKey(addrKey(clientIP(r)), v.ID)
 		keys = []string{addr, shareLaneKey(v.ID)}

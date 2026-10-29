@@ -149,3 +149,51 @@ func TestTheOwnerAndAnUnlockedVisitorAreNeverSlowed(t *testing.T) {
 		t.Fatalf("an unlocked visitor's download while the lane waits: %d %q", got.Code, got.Body)
 	}
 }
+
+// crossSiteGuess is one ?pw= guess at share id that another website's
+// picture makes a browser send from addr.
+func crossSiteGuess(h http.Handler, id, pw, addr string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest("GET", "/share/"+id+"?pw="+pw, nil)
+	req.RemoteAddr = addr
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	req.Header.Set("Sec-Fetch-Dest", "image")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestCrossSiteGuessesNeverPauseTheSharePage(t *testing.T) {
+	h := newTestAPI(t)
+	id := protectedShare(t, h)
+	next := laneAddrs(0)
+	for range laneFree + 1 {
+		crossSiteGuess(h, id, "nope", next())
+	}
+	wantShareLaneWait(t, crossSiteGuess(h, id, "nope", next()), "a cross-site guess past its lane")
+
+	wrongUnlock(t, h, id, next())
+	if rec := doReqFormFrom(t, h, "/unlock/"+id, rightSharePW, next()); rec.Code != http.StatusSeeOther {
+		t.Fatalf("the right password from the share page: %d %s, want 303", rec.Code, rec.Body)
+	}
+}
+
+func TestCrossSiteGuessesAreStillSpaced(t *testing.T) {
+	h := newTestAPI(t)
+	id := protectedShare(t, h)
+	next := laneAddrs(0)
+	for range laneFree + 1 {
+		crossSiteGuess(h, id, "nope", next())
+	}
+	wantShareLaneWait(t, crossSiteGuess(h, id, "hunter2", next()), "the right cross-site guess inside the spacing")
+}
+
+func TestFirstPartyGuessesKeepTheShareLane(t *testing.T) {
+	h := newTestAPI(t)
+	id := protectedShare(t, h)
+	next := laneAddrs(0)
+	throttleShare(t, h, id, next)
+	wantShareLaneWait(t, doReqFormFrom(t, h, "/unlock/"+id, rightSharePW, next()), "the right password inside the spacing")
+	if rec := crossSiteGuess(h, id, "nope", next()); rec.Code == http.StatusTooManyRequests {
+		t.Fatalf("a cross-site guess while only the share's lane waits: %d, want admitted", rec.Code)
+	}
+}

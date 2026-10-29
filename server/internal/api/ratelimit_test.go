@@ -835,14 +835,15 @@ func TestStaleLanesArePruned(t *testing.T) {
 
 func TestLaneKeys(t *testing.T) {
 	for key, want := range map[string]bool{
-		"signin:alice":         true,
-		knownLaneKey("abc"):    true,
-		shareLaneKey("abc123"): true,
-		"203.0.113.9":          false,
-		"totp:alice":           false,
-		"account:alice":        false,
-		"web:alice":            false,
-		"stepup:alice":         false,
+		"signin:alice":              true,
+		knownLaneKey("abc"):         true,
+		shareLaneKey("abc123"):      true,
+		shareCrossLaneKey("abc123"): true,
+		"203.0.113.9":               false,
+		"totp:alice":                false,
+		"account:alice":             false,
+		"web:alice":                 false,
+		"stepup:alice":              false,
 	} {
 		if got := isLaneKey(key); got != want {
 			t.Errorf("isLaneKey(%q) = %v, want %v", key, got, want)

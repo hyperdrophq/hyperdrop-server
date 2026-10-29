@@ -140,9 +140,10 @@ func wantAddressWait(t *testing.T, rec *httptest.ResponseRecorder, what string) 
 }
 
 // A wrong guess from another website's context is checked and counted on
-// the share's lane, never on the visitor's address: ten of them, which
-// would block an address, leave the address free to guess at the form, and
-// the share's lane spaces the guesses after them.
+// the share's cross-site lane, never on the visitor's address: ten of them,
+// which would block an address, leave the address free to guess at the form,
+// the cross-site lane spaces the guesses after them, and the share's own lane
+// stays free.
 func TestACrossSiteGuessNeverBlocksTheAddress(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -175,10 +176,14 @@ func TestACrossSiteGuessNeverBlocksTheAddress(t *testing.T) {
 				wantWrongAnswer(t, tc.via(t, f, id, "nope", victim), fmt.Sprintf("cross-site wrong guess %d", i+1))
 			}
 			// The victim's own guess at the form is checked: the address
-			// holds none of the ten. It is the lane's first spaced guess.
+			// holds none of the ten.
 			wantWrongAnswer(t, formGuess(metaAppForm)(t, f, id, "nope", victim), "the victim's own wrong guess")
-			// The lane counted all eleven, so the next guess waits on it.
-			wantShareLaneWait(t, formGuess(metaAppForm)(t, f, id, "nope", "198.51.100.77:1"), "a guess past the lane")
+			// The cross-site lane counted the ten, so the next cross-site
+			// guess is its first spaced one and the one after waits on it.
+			wantWrongAnswer(t, tc.via(t, f, id, "nope", "198.51.100.77:1"), "the cross-site lane's first spaced guess")
+			wantShareLaneWait(t, tc.via(t, f, id, "nope", "198.51.100.78:1"), "a cross-site guess past the lane")
+			// The share's lane holds only the victim's guess.
+			wantWrongAnswer(t, formGuess(metaAppForm)(t, f, id, "nope", "198.51.100.79:1"), "a first-party guess")
 		})
 	}
 }

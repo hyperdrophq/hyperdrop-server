@@ -249,7 +249,8 @@ the device-link address HMACs, and the server's public `serverID` is a one-way H
 | Step-up passwords and codes, enrolment confirms | address (shared with sign-in) and the calling token | same |
 | Step-up passwords and codes, enrolment confirms, all of an account's tokens together | account | 20 wrong in an hour → every step-up of the account waits 1 hour |
 | Share passwords (`/unlock`, `?pw=`, a Receive Inbox's page), first-party guesses only | client address (IPv6 by /64) and share, a separate counter | 10 wrong in an hour → blocked from that share 1 hour, twice the previous block while it repeats, up to 12 hours (an HTML `429` page) |
-| Share passwords, from any addresses and any context | share lane | 10 failed → one guess per 30 seconds, an HTML `429` page; an hour without a failure resets it |
+| Share passwords, first-party guesses from any addresses | share lane | 10 failed → one guess per 30 seconds, an HTML `429` page; an hour without a failure resets it |
+| Share passwords, cross-site guesses from any addresses | the share's cross-site lane | the same rules, on a lane of its own |
 | Password checks in progress | server-wide | 2 at once, 32 waiting, then `503`; share-password checks 2 at once, 1 per owner |
 | Share creation (non-admin) | account | 30 at once, refilling at 300 an hour (`429 rate-limited`) |
 | Anonymous inbox uploads | inbox, address, server | 16, 8 and 64 in flight |
@@ -267,9 +268,9 @@ the server's own two hosts. A same-site request with no `Origin` or another one 
 another server's name under a shared parent is same-site too. A guess any other page makes the
 visitor's browser send (an `<img>` with `?pw=`, a frame, a hosted `/site` page's fetch, a
 cross-site navigation or form) is checked all the same, so a link or picture carrying its password
-works, and counts on the share's lane alone: no website can lock its visitors, or everyone behind
-their address, out of a share. A client that
-writes `Sec-Fetch-Site: cross-site` itself is held by the share's lane alone, the same bound a
+works, and counts on a cross-site lane of the share's own: no website can lock its visitors, or
+everyone behind their address, out of a share, or pause the share page. A client that
+writes `Sec-Fetch-Site: cross-site` itself is held by that lane alone, the same bound a
 guesser spread over many addresses meets.
 
 **The known-browser cookie.** A web sign-in with "This is my computer" sets `__Host-hd_known`

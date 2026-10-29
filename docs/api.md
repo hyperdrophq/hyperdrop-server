@@ -350,7 +350,7 @@ account, or the same share). The counters live in memory and a restart clears th
 | A password or a second-factor code at sign-in or at the web sign-in | the account's **lane**, read by `POST /api/auth/login` and `POST /api/web/session` alike; a web sign-in from a browser holding a valid `__Host-hd_known` cookie counts on that browser's lane instead |
 | A second-factor code at sign-in | the address and the account |
 | A step-up password or code; an enrolment's confirm code; a device-link approval's code | the address and the calling token |
-| A share's password (`POST /unlock/{id}`, `?pw=`) | the address at that share, on a separate counter, for a first-party guess only (see [Public routes](#the-routes)), and the share's lane |
+| A share's password (`POST /unlock/{id}`, `?pw=`) | the address at that share, on a separate counter, for a first-party guess only (see [Public routes](#the-routes)), and the share's lane; a cross-site guess counts on the share's cross-site lane alone |
 | A password or code at the web sign-in | the address and the code's account key as at sign-in, and the account's lane (or the kept browser's); a wait on the account's keys or lane says "for this account", one on the address "from your address" |
 
 **Lanes slow guessing from many addresses and never block.** A lane counts every failed sign-in on
@@ -1556,8 +1556,8 @@ every browser on plain HTTP, which sends it only to HTTPS and localhost), or a t
 the redirect between the two origins), `same-origin`, or `same-site` with an `Origin` naming one of
 the server's two hosts (a same-site request with no `Origin` does not count). A guess another
 website makes the browser send (an `<img>`, a frame, a sandboxed `/site` page's fetch, a cross-site
-navigation or form) is checked all the same and counts on the share's lane alone. Each share also has a lane: after ten
-wrong guesses at it from any addresses, it admits one guess per 30 seconds, and the rest get the
+navigation or form) is checked all the same and counts on a cross-site lane of the share's own, so it cannot pause the
+share page. Each share also has a lane: after ten wrong first-party guesses at it from any addresses, it admits one guess per 30 seconds, and the rest get the
 `429` page ("Password entry for this share is paused."; an address block reads "Password entry from
 your address is paused."), an HTML page with no `code` and no `Retry-After` header. An hour without a
 failure resets the lane, and a correct password keeps its count. The counter is in memory; existing

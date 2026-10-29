@@ -117,7 +117,9 @@ const pwBusyRetry = 5 * time.Second
 // apart from the address and account keys:
 //   - signin:<name>, the stranger lane of an account name;
 //   - known:<id>, the lane of one kept browser (knownLaneKey);
-//   - share:<id>, the lane of a share's password (shareLaneKey).
+//   - share:<id>, the lane of a share's password (shareLaneKey);
+//   - sharex:<id>, the lane of the password guesses another website
+//     makes a browser send at a share (shareCrossLaneKey).
 const (
 	laneFree    = 10
 	laneSpacing = 30 * time.Second
@@ -129,13 +131,14 @@ const (
 	signInLanePrefix = "signin:"
 	knownLanePrefix  = "known:"
 	shareLanePrefix  = "share:"
+	shareCrossPrefix = "sharex:"
 )
 
 // isLaneKey reports whether key names a lane rather than an address or an
 // account.
 func isLaneKey(key string) bool {
 	return strings.HasPrefix(key, signInLanePrefix) || strings.HasPrefix(key, knownLanePrefix) ||
-		strings.HasPrefix(key, shareLanePrefix)
+		strings.HasPrefix(key, shareLanePrefix) || strings.HasPrefix(key, shareCrossPrefix)
 }
 
 // knownLaneKey is the lane of the kept browser whose known-browser cookie
@@ -144,6 +147,10 @@ func knownLaneKey(id string) string { return knownLanePrefix + id }
 
 // shareLaneKey is the lane of the password of the share id.
 func shareLaneKey(id string) string { return shareLanePrefix + id }
+
+// shareCrossLaneKey is the lane of the cross-site guesses at the share id,
+// apart from shareLaneKey so another website cannot pause the share page.
+func shareCrossLaneKey(id string) string { return shareCrossPrefix + id }
 
 // laneState is one lane: the failures since it was last free, the attempts
 // admitted and not yet settled, the latest failure, and the earliest a
