@@ -176,20 +176,32 @@ func (h *handler) installWebBundle(w http.ResponseWriter, r *http.Request) {
 		writeErrorCode(w, http.StatusBadRequest, "web-bundle-invalid", "build must be a number")
 		return
 	}
+	sig := []byte(r.Header.Get("X-HyperDrop-Signature"))
+	// The bundle's signature and window are checked before the step-up, so
+	// a bundle that would be refused anyway spends no code.
+	if err := h.dep.Web.Check(archive, sig, version, build, contract); err != nil {
+		writeWebBundleRefusal(w, err)
+		return
+	}
 	if !h.stepUpIfSent(w, r, r.Header.Get("X-HyperDrop-Password"), r.Header.Get("X-HyperDrop-TOTP")) {
 		return
 	}
-	err = h.dep.Web.Install(archive, []byte(r.Header.Get("X-HyperDrop-Signature")), version, build, contract)
-	switch {
-	case errors.Is(err, webbundle.ErrMalformed), errors.Is(err, webbundle.ErrUntrusted), errors.Is(err, webapp.ErrBadArchive):
-		writeErrorCode(w, http.StatusBadRequest, "web-bundle-invalid", err.Error())
-		return
-	case errors.Is(err, webapp.ErrOutsideWindow):
-		writeErrorCode(w, http.StatusConflict, "web-bundle-outside-window", err.Error())
-		return
-	case err != nil:
-		writeRefusal(w, err)
+	if err := h.dep.Web.Install(archive, sig, version, build, contract); err != nil {
+		writeWebBundleRefusal(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"version": version, "build": build})
+}
+
+// writeWebBundleRefusal answers a Check or Install error of a bundle an admin
+// sent.
+func writeWebBundleRefusal(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, webbundle.ErrMalformed), errors.Is(err, webbundle.ErrUntrusted), errors.Is(err, webapp.ErrBadArchive):
+		writeErrorCode(w, http.StatusBadRequest, "web-bundle-invalid", err.Error())
+	case errors.Is(err, webapp.ErrOutsideWindow):
+		writeErrorCode(w, http.StatusConflict, "web-bundle-outside-window", err.Error())
+	default:
+		writeRefusal(w, err)
+	}
 }

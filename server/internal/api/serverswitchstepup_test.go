@@ -93,3 +93,44 @@ func TestASettingsBodyNamingNoSwitchIsInvalidEvenWithAStepUp(t *testing.T) {
 		t.Fatalf("no switch = %d %s, want 400 invalid", rec.Code, rec.Body)
 	}
 }
+
+func TestABadWebBundleSpendsNoCode(t *testing.T) {
+	dir := t.TempDir()
+	st, err := webapp.Open(dir, []string{webTestPub()}, "2.0.0")
+	webNoErr(t, err)
+	b := testBackendAt(t, dir)
+	h := newHandler(b, "2.0.0", testDomain(t), nil, Deployment{Web: st}).routes()
+	secret, _ := enableTOTP(t, h, testToken, testAdminPassword)
+	code := nextCode(t, secret)
+	archive := webArchive(t, map[string]string{"index.html": "bundle", "assets/app.js": "1"})
+	put := func(query string, sig []byte) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("PUT", "/api/server/web?"+query, strings.NewReader(string(archive)))
+		r.Header.Set("Authorization", "Bearer "+testToken)
+		r.Header.Set("X-HyperDrop-Signature", strings.TrimSpace(string(sig)))
+		r.Header.Set("X-HyperDrop-Password", testAdminPassword)
+		r.Header.Set("X-HyperDrop-TOTP", code)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		return rec
+	}
+	otherBuild, err := webbundle.Sign(webTestKey, "1.0.0", 5, "2.0.0", archive)
+	webNoErr(t, err)
+	rec := put("version=1.0.0&build=4&contract=2.0.0", otherBuild)
+	if rec.Code != http.StatusBadRequest || errCode(t, rec.Body.String()) != "web-bundle-invalid" {
+		t.Fatalf("bad signature = %d %s, want 400 web-bundle-invalid", rec.Code, rec.Body)
+	}
+	outside, err := webbundle.Sign(webTestKey, "1.0.0", 4, "9.0.0", archive)
+	webNoErr(t, err)
+	rec = put("version=1.0.0&build=4&contract=9.0.0", outside)
+	if rec.Code != http.StatusConflict || errCode(t, rec.Body.String()) != "web-bundle-outside-window" {
+		t.Fatalf("outside the window = %d %s, want 409 web-bundle-outside-window", rec.Code, rec.Body)
+	}
+	good, err := webbundle.Sign(webTestKey, "1.0.0", 4, "2.0.0", archive)
+	webNoErr(t, err)
+	if rec := put("version=1.0.0&build=4&contract=2.0.0", good); rec.Code != http.StatusOK {
+		t.Fatalf("the same code on a good bundle = %d %s, want 200", rec.Code, rec.Body)
+	}
+	if _, ok := st.Current(); !ok {
+		t.Fatal("no bundle installed")
+	}
+}

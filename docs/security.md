@@ -250,7 +250,7 @@ the device-link address HMACs, and the server's public `serverID` is a one-way H
 | Step-up passwords and codes, enrolment confirms, all of an account's tokens together | account | 20 wrong in an hour → every step-up of the account waits 1 hour |
 | Share passwords (`/unlock`, `?pw=`, a Receive Inbox's page), first-party guesses only | client address (IPv6 by /64) and share, a separate counter | 10 wrong in an hour → blocked from that share 1 hour, twice the previous block while it repeats, up to 12 hours (an HTML `429` page) |
 | Share passwords, first-party guesses from any addresses | share lane | 10 failed → one guess per 30 seconds, an HTML `429` page; an hour without a failure resets it |
-| Share passwords, cross-site guesses from any addresses | the share's cross-site lane | the same rules, on a lane of its own |
+| Share passwords, cross-site guesses from any addresses | the share's cross-site lane | the same rules, on a lane of its own (with the share lane, two spaced guesses per 30 seconds) |
 | Password checks in progress | server-wide | 2 at once, 32 waiting, then `503`; share-password checks 2 at once, 1 per owner |
 | Share creation (non-admin) | account | 30 at once, refilling at 300 an hour (`429 rate-limited`) |
 | Anonymous inbox uploads | inbox, address, server | 16, 8 and 64 in flight |
@@ -270,8 +270,9 @@ visitor's browser send (an `<img>` with `?pw=`, a frame, a hosted `/site` page's
 cross-site navigation or form) is checked all the same, so a link or picture carrying its password
 works, and counts on a cross-site lane of the share's own: no website can lock its visitors, or
 everyone behind their address, out of a share, or pause the share page. A client that
-writes `Sec-Fetch-Site: cross-site` itself is held by that lane alone, the same bound a
-guesser spread over many addresses meets.
+writes `Sec-Fetch-Site: cross-site` itself is held by that lane alone, so the two lanes together
+admit twice the spaced guesses at a share that one does: after each lane's free ten, two guesses
+per 30 seconds, one on each.
 
 **The known-browser cookie.** A web sign-in with "This is my computer" sets `__Host-hd_known`
 (`Path=/`, `HttpOnly`, `Secure`, `SameSite=Strict`, 180 days, no `Domain`), a random id signed with

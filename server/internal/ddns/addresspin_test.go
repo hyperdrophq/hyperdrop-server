@@ -383,3 +383,73 @@ func TestTheNewStateFieldsStayOutOfConnectivity(t *testing.T) {
 		t.Fatalf("the ddns file lacks the strict state: %s", file)
 	}
 }
+
+// sickAddr is this server, behind its own certificate, answering
+// /api/health with a 503.
+const sickAddr = "203.0.113.50"
+
+func (r *pinRig) sickServer() *httptest.Server {
+	r.t.Helper()
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "starting", http.StatusServiceUnavailable)
+	}))
+	srv.TLS = &tls.Config{Certificates: r.thisTLS.TLS.Certificates}
+	srv.StartTLS()
+	r.t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestOnlyAnotherCertificateIsAForeignLeaf(t *testing.T) {
+	r := newPinRig(t)
+	r.route(sickAddr, r.sickServer().Listener.Addr().String())
+	ctx := context.Background()
+	if status, _, foreign := probeHTTPS(ctx, pinDomain, sickAddr, pinServerID, r.leaf); foreign || status == "valid" {
+		t.Fatalf("this server answering 503: %q foreign %v, want not valid and not foreign", status, foreign)
+	}
+	if status, _, foreign := probeHTTPS(ctx, pinDomain, otherAddr, pinServerID, r.leaf); !foreign || status != "server-identity-mismatch" {
+		t.Fatalf("another certificate: %q foreign %v, want server-identity-mismatch and foreign", status, foreign)
+	}
+	if _, _, foreign := probeHTTPS(ctx, pinDomain, closedAddr, pinServerID, r.leaf); foreign {
+		t.Fatal("an address where nothing answers is foreign")
+	}
+}
+
+func TestThisServerNotYetHealthyAtTheReportedAddressIsNotRefused(t *testing.T) {
+	r := newPinRig(t)
+	r.verified()
+	r.route(sickAddr, r.sickServer().Listener.Addr().String())
+	r.tick(sickAddr)
+	calls := r.calls()
+	if len(calls) != 2 || calls[1].IPv4 != sickAddr {
+		t.Fatalf("this server's own address was refused: %v", calls)
+	}
+	st := r.store.Snapshot()
+	c := r.u.Connectivity()
+	if st.AddressRefusedAt != 0 || hasEvent(c, "address-refused") {
+		t.Fatalf("this server's own certificate started the strict state: refusedAt %d, events %+v", st.AddressRefusedAt, c.Events)
+	}
+}
+
+func TestThisServerNotYetHealthyAfterPublishingIsNotRolledBack(t *testing.T) {
+	r := newPinRig(t)
+	r.verified()
+	sick := r.sickServer().Listener.Addr().String()
+	r.onSend = func(call recipeCall) {
+		if call.IPv4 == closedAddr {
+			r.route(closedAddr, sick)
+		}
+	}
+	r.tick(closedAddr)
+	calls := r.calls()
+	if len(calls) != 2 || calls[1].IPv4 != closedAddr {
+		t.Fatalf("the records moved back from this server's own address: %v", calls)
+	}
+	st := r.store.Snapshot()
+	c := r.u.Connectivity()
+	if st.AddressRefusedAt != 0 || hasEvent(c, "address-rolled-back") || c.Alert {
+		t.Fatalf("a rollback for this server's own certificate: refusedAt %d, alert %v, events %+v", st.AddressRefusedAt, c.Alert, c.Events)
+	}
+	if st.LastProbe != closedAddr || c.LastError == "" {
+		t.Fatalf("LastProbe %q, error %q, want the address kept and a retry owed", st.LastProbe, c.LastError)
+	}
+}

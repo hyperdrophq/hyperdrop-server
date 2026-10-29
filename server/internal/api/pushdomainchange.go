@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"slices"
 
@@ -78,8 +80,16 @@ func (p *pusher) domainChangePass(ctx context.Context) (complete bool) {
 			return true
 		}
 		for _, n := range fresh {
-			p.deliver(ctx, a, pushKindDomainChanged, "dc-"+n.Key, pushseal.Message{Title: n.Title, Body: n.Body, Thread: "domain-changed"})
+			p.deliver(ctx, a, pushKindDomainChanged, domainChangeCollapse(n.Key), pushseal.Message{Title: n.Title, Body: n.Body, Thread: "domain-changed"})
 		}
 	}
 	return true
+}
+
+// domainChangeCollapse is the push's collapse id, dc-<24 hex>: a SHA-256 of
+// the change's key, stable per change and of a fixed length whatever the
+// domain's, well inside the relay's 64 characters.
+func domainChangeCollapse(key string) string {
+	sum := sha256.Sum256([]byte("domainChanged\x00" + key))
+	return "dc-" + hex.EncodeToString(sum[:12])
 }

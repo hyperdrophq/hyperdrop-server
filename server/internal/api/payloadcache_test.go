@@ -158,11 +158,10 @@ func TestTheThumbnailOfAProtectedShareIsNotKeptAfterTheCookie(t *testing.T) {
 
 func TestTheUnfurlerPosterKeepsItsHour(t *testing.T) {
 	h := newTestAPI(t)
-	id, slug := mediaShareWithFile(t, h, "a.jpg", "pretend-photo")
-	_ = slug
+	id, _ := mediaShareWithFile(t, h, "a.jpg", "pretend-photo")
 	rec := doReq(t, h, "PUT", "/api/shares/"+id+"/poster", testToken, string(aJPEG(t, 8, 8)))
 	if rec.Code/100 != 2 {
-		t.Skipf("poster upload = %d", rec.Code)
+		t.Fatalf("poster upload = %d %s", rec.Code, rec.Body)
 	}
 	got := doReq(t, h, "GET", "/card/"+id+"/poster.jpg", "", "")
 	if got.Code != 200 || got.Header().Get("Cache-Control") != "public, max-age=3600" {

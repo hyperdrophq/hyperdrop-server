@@ -184,17 +184,27 @@ func (s *Store) installed() (Installed, bool) {
 	return *s.cur, true
 }
 
+// Check runs the refusals Install makes before it touches the disk: archive
+// must verify against sig for this version, build and contract, and the
+// contract must be one this server serves. It changes nothing.
+func (s *Store) Check(archive, sig []byte, version string, build int, contract string) error {
+	if err := webbundle.Verify(s.keys, sig, version, build, contract, archive); err != nil {
+		return err
+	}
+	if !webbundle.Serves(contract, s.contract) {
+		return fmt.Errorf("%w: it speaks %s, this server is %s", ErrOutsideWindow, contract, s.contract)
+	}
+	return nil
+}
+
 // Install verifies archive against sig for this version, build and contract,
 // refuses a contract this server does not serve, extracts it and makes it
 // current, keeping the install it replaces. Any error leaves the current
 // install as it was. Installing the current version and build again does
 // nothing.
 func (s *Store) Install(archive, sig []byte, version string, build int, contract string) error {
-	if err := webbundle.Verify(s.keys, sig, version, build, contract, archive); err != nil {
+	if err := s.Check(archive, sig, version, build, contract); err != nil {
 		return err
-	}
-	if !webbundle.Serves(contract, s.contract) {
-		return fmt.Errorf("%w: it speaks %s, this server is %s", ErrOutsideWindow, contract, s.contract)
 	}
 	s.install.Lock()
 	defer s.install.Unlock()
