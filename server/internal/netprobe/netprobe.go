@@ -9,8 +9,11 @@ package netprobe
 import (
 	"context"
 	"errors"
+	"net/http"
 	"net/netip"
+	"sync"
 
+	"github.com/huin/goupnp"
 	"github.com/huin/goupnp/dcps/internetgateway1"
 	"github.com/huin/goupnp/dcps/internetgateway2"
 )
@@ -43,27 +46,61 @@ func Verdict(routerWAN, publicIP string) string {
 
 var errNoGateway = errors.New("no UPnP gateway answered")
 
-// RouterExternalIP asks the LAN's UPnP gateway for its WAN address, trying
-// the three service types consumer routers actually expose.
+// probeMu serialises probes: goupnp fetches device descriptions through its
+// package-level HTTP client, which a probe points at the guarded client.
+var probeMu sync.Mutex
+
+// RouterExternalIP asks the default gateway for its WAN address over UPnP,
+// trying the three service types consumer routers actually expose. Only the
+// default gateway is dialled: SSDP answers naming another host are refused,
+// redirects are not followed and no answer is read past 64 KiB.
 func RouterExternalIP(ctx context.Context) (string, error) {
-	if c, _, err := internetgateway1.NewWANIPConnection1ClientsCtx(ctx); err == nil && len(c) > 0 {
-		if ip, err := c[0].GetExternalIPAddress(); err == nil && ip != "" {
-			return ip, nil
+	gw, err := DefaultGateway()
+	if err != nil {
+		return "", err
+	}
+	hc := gatewayClient(gw)
+	probeMu.Lock()
+	defer probeMu.Unlock()
+	prev := goupnp.HTTPClientDefault
+	goupnp.HTTPClientDefault = hc
+	defer func() { goupnp.HTTPClientDefault = prev }()
+
+	if c, _, err := internetgateway1.NewWANIPConnection1ClientsCtx(ctx); err == nil {
+		for _, cl := range c {
+			if ip, ok := askGateway(&cl.ServiceClient, hc, gw, cl.GetExternalIPAddress); ok {
+				return ip, nil
+			}
 		}
 	}
-	if c, _, err := internetgateway1.NewWANPPPConnection1ClientsCtx(ctx); err == nil && len(c) > 0 {
-		if ip, err := c[0].GetExternalIPAddress(); err == nil && ip != "" {
-			return ip, nil
+	if c, _, err := internetgateway1.NewWANPPPConnection1ClientsCtx(ctx); err == nil {
+		for _, cl := range c {
+			if ip, ok := askGateway(&cl.ServiceClient, hc, gw, cl.GetExternalIPAddress); ok {
+				return ip, nil
+			}
 		}
 	}
 	c, _, err := internetgateway2.NewWANIPConnection1ClientsCtx(ctx)
 	if err != nil {
 		return "", err
 	}
-	if len(c) == 0 {
-		return "", errNoGateway
+	for _, cl := range c {
+		if ip, ok := askGateway(&cl.ServiceClient, hc, gw, cl.GetExternalIPAddress); ok {
+			return ip, nil
+		}
 	}
-	return c[0].GetExternalIPAddress()
+	return "", errNoGateway
+}
+
+// askGateway calls get on a client whose device location is the gateway,
+// with the client's SOAP transport replaced by the guarded one.
+func askGateway(sc *goupnp.ServiceClient, hc *http.Client, gw netip.Addr, get func() (string, error)) (string, bool) {
+	if sc.Location == nil || !checkLocation(sc.Location.Hostname(), gw) {
+		return "", false
+	}
+	sc.SOAPClient.HTTPClient = *hc
+	ip, err := get()
+	return ip, err == nil && ip != ""
 }
 
 // PortVerdict classifies one public port from the names service's dial back:
