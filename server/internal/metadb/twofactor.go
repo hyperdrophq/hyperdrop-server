@@ -175,8 +175,8 @@ func (db *DB) ConfirmTOTP(name, code string, now time.Time) (codes []string, err
 		if _, err := tx.Exec(`UPDATE users SET totp_confirmed_at = ?, totp_last_step = ? WHERE username = ?`, toNS(secs(now)), step, name); err != nil {
 			return err
 		}
-		// An invite sent before the factor must not outlive it, even once an
-		// admin clears the factor again.
+		// An invite never spans a confirmed second factor: it dies when the
+		// factor is confirmed and again when a confirmed factor is cleared.
 		if err := clearInvite(tx, name); err != nil {
 			return err
 		}
@@ -211,11 +211,17 @@ func disableTOTP(tx *sql.Tx, name string, refuseAdmin bool) error {
 	if refuseAdmin && u.IsAdmin() {
 		return ErrIsAdmin
 	}
+	confirmed := u.TwoFactorEnabled()
 	if _, err := tx.Exec(`UPDATE users SET totp_secret = NULL, totp_confirmed_at = NULL, totp_last_step = 0 WHERE username = ?`, name); err != nil {
 		return err
 	}
-	_, err = tx.Exec(`DELETE FROM recovery_codes WHERE username = ?`, name)
-	return err
+	if _, err := tx.Exec(`DELETE FROM recovery_codes WHERE username = ?`, name); err != nil {
+		return err
+	}
+	if confirmed {
+		return clearInvite(tx, name)
+	}
+	return nil
 }
 
 func (db *DB) ResetRecoveryCodes(name string) (codes []string, err error) {

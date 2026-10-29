@@ -106,3 +106,61 @@ func TestSpendingAnInviteNeedsAToken(t *testing.T) {
 		t.Fatalf("empty: %d", rec.Code)
 	}
 }
+
+// bobWithAFactorAndAResetInvite creates bob, turns his second factor on and
+// has the admin reset his password, answering bob's new password, his secret, his recovery codes
+// and the reset's invite.
+func bobWithAFactorAndAResetInvite(t *testing.T, h http.Handler) (password, secret string, recovery []string, invite string) {
+	t.Helper()
+	rec := doReq(t, h, "POST", "/api/users", testToken, `{"username":"bob","quotaBytes":1024}`)
+	var created createdWithInvite
+	unmarshal(t, rec, &created)
+	rec = tryLogin(t, h, "bob", created.Password, "")
+	if rec.Code != 200 {
+		t.Fatalf("login: %d %s", rec.Code, rec.Body)
+	}
+	var login struct{ Token string }
+	unmarshal(t, rec, &login)
+	secret, recovery = enableTOTP(t, h, login.Token, created.Password)
+	rec = doReq(t, h, "PATCH", "/api/users/bob", testToken, `{"resetPassword":true}`)
+	if rec.Code != 200 {
+		t.Fatalf("reset: %d %s", rec.Code, rec.Body)
+	}
+	var reset createdWithInvite
+	unmarshal(t, rec, &reset)
+	if reset.InviteToken == "" {
+		t.Fatal("the reset minted no invite")
+	}
+	return reset.Password, secret, recovery, reset.InviteToken
+}
+
+func TestAPasswordResetInviteDiesWhenTheFactorIsCleared(t *testing.T) {
+	h, _, _ := newMultiUserAPI(t)
+	_, _, _, invite := bobWithAFactorAndAResetInvite(t, h)
+	if rec := doReq(t, h, "DELETE", "/api/users/bob/totp", testToken, ""); rec.Code != 200 {
+		t.Fatalf("clear: %d %s", rec.Code, rec.Body)
+	}
+	if _, code, body := spendInvite(t, h, invite); code != 404 || !strings.Contains(body, "invite-invalid") {
+		t.Fatalf("the invite after the factor was cleared: %d %s", code, body)
+	}
+}
+
+func TestSelfDisablingTheFactorClearsTheInvite(t *testing.T) {
+	h, _, _ := newMultiUserAPI(t)
+	password, secret, recovery, invite := bobWithAFactorAndAResetInvite(t, h)
+	// The reset ended bob's old sessions; a sign-in leaves the invite.
+	rec := tryLogin(t, h, "bob", password, recovery[0])
+	if rec.Code != 200 {
+		t.Fatalf("login: %d %s", rec.Code, rec.Body)
+	}
+	var login struct{ Token string }
+	unmarshal(t, rec, &login)
+	token := login.Token
+	rec = doReq(t, h, "DELETE", "/api/me/totp", token, `{"currentPassword":"`+password+`","code":"`+nextCode(t, secret)+`"}`)
+	if rec.Code != 200 {
+		t.Fatalf("disable: %d %s", rec.Code, rec.Body)
+	}
+	if _, code, body := spendInvite(t, h, invite); code != 404 || !strings.Contains(body, "invite-invalid") {
+		t.Fatalf("the invite after the factor was cleared: %d %s", code, body)
+	}
+}

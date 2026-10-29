@@ -164,3 +164,70 @@ func TestADisabledAccountsInviteIsRefused(t *testing.T) {
 		t.Fatalf("err = %v, want ErrInactive", err)
 	}
 }
+
+// confirmedFactor enrols and confirms a second factor for alice.
+func confirmedFactor(t *testing.T, db *DB) {
+	t.Helper()
+	secret, err := db.StartTOTP("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if _, err := db.ConfirmTOTP("alice", codeAt(t, secret, now), now); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestClearingAConfirmedFactorClearsTheInvite(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	confirmedFactor(t, db)
+	raw, _ := db.MintInvite("alice")
+	if err := db.DisableTOTP("alice"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := db.SpendInvite(raw, "", time.Now()); !errors.Is(err, ErrInviteInvalid) {
+		t.Fatalf("the invite spends after the confirmed factor was cleared: %v", err)
+	}
+}
+
+func TestAnAdminClearingAFactorClearsTheInvite(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	confirmedFactor(t, db)
+	raw, _ := db.MintInvite("alice")
+	if err := db.DisableNonAdminTOTP("alice"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := db.SpendInvite(raw, "", time.Now()); !errors.Is(err, ErrInviteInvalid) {
+		t.Fatalf("the invite spends after the confirmed factor was cleared: %v", err)
+	}
+}
+
+func TestClearingAPendingEnrollmentKeepsTheInvite(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	if _, err := db.StartTOTP("alice"); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := db.MintInvite("alice")
+	if err := db.DisableTOTP("alice"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := db.SpendInvite(raw, "", time.Now()); err != nil {
+		t.Fatalf("clearing an unconfirmed enrolment killed the invite: %v", err)
+	}
+}
+
+func TestAnInviteMintedAfterTheFactorIsClearedSpends(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	confirmedFactor(t, db)
+	if err := db.DisableTOTP("alice"); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := db.MintInvite("alice")
+	if _, _, err := db.SpendInvite(raw, "", time.Now()); err != nil {
+		t.Fatalf("an invite minted after the factor was cleared is refused: %v", err)
+	}
+}
