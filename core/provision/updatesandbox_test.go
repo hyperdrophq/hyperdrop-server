@@ -432,3 +432,26 @@ func TestAPassingProbeClearsTheSandboxRecord(t *testing.T) {
 		t.Errorf("recorded: %q", refused)
 	}
 }
+
+// The provisioner runs under set -e, which holds inside the probe's command
+// substitution even where the probe is an if condition: a stop that fails or
+// times out must still be followed by the reset, or the box stays degraded.
+func TestTheSandboxProbeResetsItsUnitWhenTheStopFails(t *testing.T) {
+	b := newUpdaterBox(t, fakeServer("1.0.0", true))
+	b.write("tools/systemd-run", refusingRunStub, 0o755)
+	if err := os.Rename(filepath.Join(b.tools, "systemctl"), filepath.Join(b.tools, "systemctl.real")); err != nil {
+		t.Fatal(err)
+	}
+	b.write("tools/systemctl", "#!/bin/sh\n"+shellQuote(filepath.Join(b.tools, "systemctl.real"))+" \"$@\"\n"+
+		"[ \"$1\" != stop ] || exit 1\n", 0o755)
+	cmd := exec.Command("sh", "-c", probeProgram(t, b.dir))
+	cmd.Env = append(os.Environ(), "PATH="+b.tools+":"+os.Getenv("PATH"))
+	out, err := cmd.CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "failed: systemd-run" {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if calls := b.read("calls"); !strings.Contains(calls, "\nreset-failed hyperdrop-sandbox-probe-") &&
+		!strings.HasPrefix(calls, "reset-failed hyperdrop-sandbox-probe-") {
+		t.Errorf("the unit was not reset after a failed stop:\n%s", calls)
+	}
+}

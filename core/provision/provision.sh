@@ -835,7 +835,8 @@ echo ok'
 # unit's output is a pipe that ends only when the unit lets go of it, so the
 # unit is then stopped (at most 12 s) inside the same command substitution,
 # and its failure cleared once systemd has recorded it: a failed unit marks
-# the whole box degraded.
+# the whole box degraded. set -e holds inside the substitution even where the
+# caller is an if condition, so neither step may end it early.
 update_sandbox_works() {
     sandbox_failed=systemd-run
     command -v systemd-run >/dev/null 2>&1 || return 1
@@ -853,8 +854,8 @@ EOF
         timeout -k 5 25 systemd-run --wait --pipe --quiet --unit="$sandbox_unit" "$@" \
             "$sandbox_timeout" -k 2 20 /bin/sh -c "$SANDBOX_PROBE" sh "$BIN" $UPDATE_RW </dev/null 2>/dev/null ||
             echo failed
-        timeout -k 2 10 systemctl stop "$sandbox_unit" >/dev/null 2>&1
-        systemctl reset-failed "$sandbox_unit" >/dev/null 2>&1
+        timeout -k 2 10 systemctl stop "$sandbox_unit" >/dev/null 2>&1 || true
+        systemctl reset-failed "$sandbox_unit" >/dev/null 2>&1 || true
     )
     [ "$sandbox_said" = ok ] && sandbox_failed="" && return 0
     sandbox_failed=$(printf '%s\n' "$sandbox_said" | head -n 1 | cut -c 1-200)
