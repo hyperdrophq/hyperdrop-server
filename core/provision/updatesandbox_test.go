@@ -174,8 +174,11 @@ func TestTheSandboxProbeRunsUnderTheUnitsProperties(t *testing.T) {
 	if got := strings.Join(props, "\n"); got != want {
 		t.Errorf("the probe ran under\n%s\nthe unit carries\n%s", got, want)
 	}
-	if got := strings.Join(args[:3], " "); got != "--wait --pipe --quiet" {
-		t.Errorf("systemd-run %s", got)
+	if got := strings.Join(args[:3], " "); got != "--wait --pipe --quiet" || !strings.HasPrefix(args[3], "--unit=hyperdrop-sandbox-probe-") {
+		t.Errorf("systemd-run %s", strings.Join(args[:4], " "))
+	}
+	if !strings.Contains(b.read("calls"), "reset-failed "+strings.TrimPrefix(args[3], "--unit=")+"\n") {
+		t.Errorf("the probe's unit was not reset:\n%s", b.read("calls"))
 	}
 	for _, d := range []string{"bin", "lib", "systemd", "."} {
 		if left, _ := filepath.Glob(filepath.Join(b.dir, d, ".hyperdrop-sandbox-probe.*")); len(left) != 0 {
@@ -232,6 +235,10 @@ func TestTheRefreshKeepsTheOldUpdateUnitWhenTheProbeFails(t *testing.T) {
 		},
 		"systemd-run runs nothing": {
 			setup:  func(b *updaterBox) { b.write("tools/systemd-run", "#!/bin/sh\nexit 0\n", 0o755) },
+			failed: "systemd-run",
+		},
+		"the probe says ok but its unit fails": {
+			setup:  func(b *updaterBox) { b.write("tools/systemd-run", "#!/bin/sh\necho ok\nexit 1\n", 0o755) },
 			failed: "systemd-run",
 		},
 		"a path it must write is read-only": {

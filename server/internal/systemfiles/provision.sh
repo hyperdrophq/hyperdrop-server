@@ -814,12 +814,17 @@ update_sandbox_works() {
     command -v systemd-run >/dev/null 2>&1 || return 1
     sandbox_failed=timeout
     command -v timeout >/dev/null 2>&1 || return 1
+    # A probe that fails leaves its unit failed, which marks the whole box
+    # degraded, so the unit is named and its failure cleared after the run.
+    sandbox_unit=hyperdrop-sandbox-probe-$$
     # shellcheck disable=SC2086 # each writable path is its own argument
-    sandbox_said=$(timeout -k 5 30 systemd-run --wait --pipe --quiet \
+    sandbox_said=$(timeout -k 5 30 systemd-run --wait --pipe --quiet --unit="$sandbox_unit" \
         -p NoNewPrivileges=yes -p ProtectHome=yes -p PrivateTmp=yes -p ProtectSystem=strict \
         -p "ReadWritePaths=$UPDATE_RW" \
-        /bin/sh -c "$SANDBOX_PROBE" sh "$BIN" $UPDATE_RW </dev/null 2>/dev/null) &&
-        [ "$sandbox_said" = ok ] && sandbox_failed="" && return 0
+        /bin/sh -c "$SANDBOX_PROBE" sh "$BIN" $UPDATE_RW </dev/null 2>/dev/null) || sandbox_said="$sandbox_said
+failed"
+    systemctl reset-failed "$sandbox_unit" >/dev/null 2>&1 || true
+    [ "$sandbox_said" = ok ] && sandbox_failed="" && return 0
     sandbox_failed=$(printf '%s\n' "$sandbox_said" | head -n 1 | cut -c 1-200)
     case "$sandbox_failed" in '' | ok) sandbox_failed=systemd-run ;; esac
     return 1
