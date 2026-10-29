@@ -1,20 +1,39 @@
 package api
 
 import (
-	"iter"
+	"fmt"
 	"reflect"
-	"slices"
 	"testing"
+
+	"hyperdrop/server/internal/metadb"
 )
 
-func folderFixture() iter.Seq[folderEntry] {
-	return slices.Values([]folderEntry{
-		{Path: "z.txt", Size: 1, View: "v1", Down: "d1"},
-		{Path: "b/inner/deep.txt", Size: 10, View: "v2", Down: "d2"},
-		{Path: "b/a.txt", Size: 100, View: "v3", Down: "d3"},
-		{Path: "A.txt", Size: 1000, View: "v4", Down: "d4"},
-		{Path: "b.txt", Size: 5, View: "v5", Down: "d5"},
-	})
+// folderFixture is a share whose entries live in memory, as a live share's
+// do, so the folder logic runs with no file row: the stored half is the
+// same merge, read through metadb.FolderChildren (listingpage_test.go).
+func folderFixture(t *testing.T, folders ...string) (*handler, *publicShare) {
+	t.Helper()
+	_, h := newTestAPIParts(t)
+	mem := []fileView{
+		{File: metadb.File{Path: "z.txt", Size: 1, Slug: "s1"}},
+		{File: metadb.File{Path: "b/inner/deep.txt", Size: 10, Slug: "s2"}},
+		{File: metadb.File{Path: "b/a.txt", Size: 100, Slug: "s3"}},
+		{File: metadb.File{Path: "A.txt", Size: 1000, Slug: "s4"}},
+		{File: metadb.File{Path: "b.txt", Size: 5, Slug: "s5"}},
+	}
+	sortFilesByPath(mem)
+	return h, &publicShare{h: h, mem: mem,
+		v: shareView{Share: metadb.Share{ID: "abcdefghjk", Folders: folders}}}
+}
+
+// folderOf is one folder's first page of the fixture.
+func folderOf(t *testing.T, h *handler, p *publicShare, dir string) (folderPage, bool) {
+	t.Helper()
+	page, _, ok, err := h.folderPageOf(p, dir, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return page, ok
 }
 
 // The root page holds the files directly in the root and ONE row per
@@ -22,7 +41,8 @@ func folderFixture() iter.Seq[folderEntry] {
 // case-insensitively. A file named like a folder with a suffix (b.txt beside
 // folder b) is a file, not the folder.
 func TestFolderViewRoot(t *testing.T) {
-	page, ok := folderView(folderFixture(), nil, "")
+	h, p := folderFixture(t)
+	page, ok := folderOf(t, h, p, "")
 	if !ok {
 		t.Fatal("the root always exists")
 	}
@@ -32,7 +52,7 @@ func TestFolderViewRoot(t *testing.T) {
 	if len(page.Dirs) != 1 || page.Dirs[0].Name != "b" || page.Dirs[0].Path != "b" {
 		t.Fatalf("root dirs = %+v, want one row b", page.Dirs)
 	}
-	if page.Dirs[0].Count != 2 || page.Dirs[0].Size != humanSize(110) {
+	if page.Dirs[0].Count != 2 || page.Dirs[0].Size != humanSize(110) || page.Dirs[0].Uncounted {
 		t.Errorf("b = %+v, want 2 files anywhere beneath, %s", page.Dirs[0], humanSize(110))
 	}
 	got := []string{}
@@ -42,7 +62,7 @@ func TestFolderViewRoot(t *testing.T) {
 	if want := []string{"A.txt", "b.txt", "z.txt"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("root files = %v, want %v", got, want)
 	}
-	if page.Files[0].View != "v4" || page.Files[0].Down != "d4" || page.Files[0].Size != humanSize(1000) {
+	if page.Files[0].View != "/view/abcdefghjk/s4" || page.Files[0].Down != "/download/abcdefghjk/s4" || page.Files[0].Size != humanSize(1000) {
 		t.Errorf("A.txt row = %+v, want its own links and size", page.Files[0])
 	}
 }
@@ -51,7 +71,8 @@ func TestFolderViewRoot(t *testing.T) {
 // deeper file shows as its subfolder, and nothing from outside the folder
 // leaks in.
 func TestFolderViewSubfolder(t *testing.T) {
-	page, ok := folderView(folderFixture(), nil, "b")
+	h, p := folderFixture(t)
+	page, ok := folderOf(t, h, p, "b")
 	if !ok {
 		t.Fatal("b exists: files sit beneath it")
 	}
@@ -61,7 +82,7 @@ func TestFolderViewSubfolder(t *testing.T) {
 	if len(page.Files) != 1 || page.Files[0].Name != "a.txt" {
 		t.Errorf("b files = %+v, want a.txt only", page.Files)
 	}
-	deep, ok := folderView(folderFixture(), nil, "b/inner")
+	deep, ok := folderOf(t, h, p, "b/inner")
 	if !ok || len(deep.Dirs) != 0 || len(deep.Files) != 1 || deep.Files[0].Name != "deep.txt" {
 		t.Errorf("b/inner = %+v %v, want deep.txt alone", deep, ok)
 	}
@@ -69,8 +90,9 @@ func TestFolderViewSubfolder(t *testing.T) {
 
 // A folder nothing sits beneath does not exist, and a file is not a folder.
 func TestFolderViewUnknownFolder(t *testing.T) {
+	h, p := folderFixture(t)
 	for _, dir := range []string{"nope", "b/missing", "z.txt", "b/a.txt", "inner"} {
-		if _, ok := folderView(folderFixture(), nil, dir); ok {
+		if _, ok := folderOf(t, h, p, dir); ok {
 			t.Errorf("dir %q reported as existing", dir)
 		}
 	}
@@ -79,8 +101,8 @@ func TestFolderViewUnknownFolder(t *testing.T) {
 // Explicit folder records add the subfolders no file implies, an empty one
 // counts zero, and the record itself is a folder a visitor can open.
 func TestFolderViewExplicitFolders(t *testing.T) {
-	folders := []string{"drafts", "b/notes/2024"}
-	root, _ := folderView(folderFixture(), folders, "")
+	h, p := folderFixture(t, "drafts", "b/notes/2024")
+	root, _ := folderOf(t, h, p, "")
 	names := []string{}
 	for _, d := range root.Dirs {
 		names = append(names, d.Name+":"+d.Size)
@@ -88,22 +110,45 @@ func TestFolderViewExplicitFolders(t *testing.T) {
 	if want := []string{"b:" + humanSize(110), "drafts:" + humanSize(0)}; !reflect.DeepEqual(names, want) {
 		t.Errorf("root dirs = %v, want %v", names, want)
 	}
-	if root.Dirs[1].Count != 0 {
-		t.Errorf("drafts count = %d, want 0", root.Dirs[1].Count)
+	if root.Dirs[1].Count != 0 || root.Dirs[1].Zip != "" {
+		t.Errorf("drafts = %+v, want count 0 and nothing to archive", root.Dirs[1])
 	}
-	empty, ok := folderView(folderFixture(), folders, "drafts")
+	empty, ok := folderOf(t, h, p, "drafts")
 	if !ok || len(empty.Dirs) != 0 || len(empty.Files) != 0 {
 		t.Errorf("drafts = %+v %v, want an existing empty page", empty, ok)
 	}
-	b, _ := folderView(folderFixture(), folders, "b")
+	b, _ := folderOf(t, h, p, "b")
 	if len(b.Dirs) != 2 || b.Dirs[0].Name != "inner" || b.Dirs[1].Name != "notes" {
 		t.Errorf("b dirs = %+v, want inner and notes", b.Dirs)
 	}
-	if _, ok := folderView(folderFixture(), folders, "b/notes"); !ok {
+	if _, ok := folderOf(t, h, p, "b/notes"); !ok {
 		t.Error("b/notes is implied by the record b/notes/2024")
 	}
-	if _, ok := folderView(slices.Values([]folderEntry(nil)), folders, "b/notes/2024"); !ok {
+	bare := &publicShare{h: h, v: shareView{Share: metadb.Share{ID: "abcdefghjk", Folders: []string{"b/notes/2024"}}}}
+	if _, ok := folderOf(t, h, bare, "b/notes/2024"); !ok {
 		t.Error("an explicit record with no files is still a folder")
+	}
+}
+
+// A folder of more children than a page pages them in key order, rows
+// uncounted, and the More link carries the last key.
+func TestFolderViewPagesABigFolder(t *testing.T) {
+	_, h := newTestAPIParts(t)
+	var mem []fileView
+	for i := range publicPageSize + 1 {
+		mem = append(mem, fileView{File: metadb.File{Path: fmt.Sprintf("d%03d/x", i), Slug: "s"}})
+	}
+	p := &publicShare{h: h, mem: mem, v: shareView{Share: metadb.Share{ID: "abcdefghjk"}}}
+	page, more, ok, err := h.folderPageOf(p, "", "", false)
+	if err != nil || !ok || len(page.Dirs) != publicPageSize || more != "/share/abcdefghjk?after=d499%2F" {
+		t.Fatalf("page of %d, more %q, %v %v", len(page.Dirs), more, ok, err)
+	}
+	if !page.Dirs[0].Uncounted || page.Dirs[0].Size != "" || page.Dirs[0].Zip == "" {
+		t.Errorf("a paged row = %+v, want uncounted and downloadable", page.Dirs[0])
+	}
+	page, more, _, _ = h.folderPageOf(p, "", "d499/", false)
+	if len(page.Dirs) != 1 || page.Dirs[0].Name != "d500" || more != "" || !page.Dirs[0].Uncounted {
+		t.Errorf("last page %+v, more %q", page.Dirs, more)
 	}
 }
 

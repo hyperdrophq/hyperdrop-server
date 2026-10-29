@@ -29,6 +29,15 @@ type shareView struct {
 	// ownerNoEmbed is the owner's no-embed setting as the public gate read
 	// it (visibleShareAnyVia); false on a view the gate did not produce.
 	ownerNoEmbed bool
+	// whole is the whole share's count and bytes on a view whose Files is
+	// one page of it (publicShare); nil on every other view.
+	whole *shareTotals
+}
+
+// shareTotals is how many files a share holds and their bytes.
+type shareTotals struct {
+	count int
+	bytes int64
 }
 
 // viewOf lifts a row into a view. A linked share's walk is the handler's
@@ -48,7 +57,7 @@ func viewOf(d metadb.Share) shareView {
 }
 
 // Totals describes the whole share: the files the view holds and the bytes
-// they declare. A view whose file list is a WINDOW cannot count itself, so
+// they declare. A public page's view answers the totals it was given. A view whose file list is a WINDOW cannot count itself, so
 // it answers the row's counters instead, which cover committed bytes alone.
 // A live share has no counters and always answers its walk.
 //
@@ -59,6 +68,9 @@ func viewOf(d metadb.Share) shareView {
 // truncated linked share is one whose SOURCE held more than linked.MaxWalk,
 // and there is nothing better to report for it than what the walk returned.
 func (v shareView) Totals() (count int, bytes int64) {
+	if v.whole != nil {
+		return v.whole.count, v.whole.bytes
+	}
 	if v.LiveShare || !v.Truncated {
 		return len(v.Files), v.TotalBytes
 	}
@@ -196,8 +208,60 @@ func (h *handler) dbSpecs(d metadb.Share) ([]linked.SourceSpec, error) {
 // cached takes the walk and the slugs from h.walks (linkedwalk.go), which a
 // public read wants and an owner's read does not.
 func (h *handler) linkedView(d metadb.Share, v *shareView, cached bool) {
-	if !d.Linked() {
+	walk, ok := h.linkedWalkOf(d, v, cached)
+	if !ok {
 		return
+	}
+	stored := make(map[string]bool, len(v.Files))
+	for _, f := range v.Files {
+		stored[f.Path] = true
+	}
+	// A new slice rather than a filter in place: a cached walk's entries are
+	// shared by every reader of it.
+	rels := make([]string, 0, len(walk.entries))
+	entries := make([]linked.Entry, 0, len(walk.entries))
+	for _, e := range walk.entries {
+		if !stored[e.Rel] {
+			entries = append(entries, e)
+			rels = append(rels, e.Rel)
+		}
+	}
+	slugMap, err := walk.slugs(rels)
+	if err != nil {
+		v.SourceMissing = true
+		return
+	}
+	for _, e := range entries {
+		v.Files = append(v.Files, linkedFile(e, slugMap[e.Rel]))
+		v.TotalBytes += e.Size
+	}
+}
+
+// linkedFile is one linked entry as a view holds it.
+func linkedFile(e linked.Entry, slug string) fileView {
+	at := e.ModTime.UTC().Truncate(time.Second)
+	return fileView{Linked: true, File: metadb.File{
+		Path: e.Rel, Size: e.Size, Slug: slug,
+		Mime: mimetype.ByName(path.Base(e.Rel)), CommittedAt: &at}}
+}
+
+// composedWalk is a linked share's walk as one read holds it: the entries,
+// and the slug minting their links need.
+type composedWalk struct {
+	entries []linked.Entry
+	slugs   func(rels []string) (map[string]string, error)
+}
+
+// linkedWalkOf composes a linked share's walk and records what it learnt on
+// v: each source's state, SourceMissing when no source could be read, and
+// Truncated when the walk stopped at linked.MaxWalk. ok is false when there
+// is no walk to add: the share has no source, or none could be read.
+//
+// A cached walk's entries are in relpath byte order (linkedwalk.go), which
+// is what lets a public page take one range of them.
+func (h *handler) linkedWalkOf(d metadb.Share, v *shareView, cached bool) (composedWalk, bool) {
+	if !d.Linked() {
+		return composedWalk{}, false
 	}
 	for _, s := range d.Sources {
 		if !s.Revoked() {
@@ -215,14 +279,18 @@ func (h *handler) linkedView(d metadb.Share, v *shareView, cached bool) {
 		}
 		return linked.Compose(h.roots, specs, linked.MaxWalk)
 	}
-	slugs := func(rels []string) (map[string]string, error) { return h.linkedSlugs(d.ID, rels) }
+	walk := composedWalk{slugs: func(rels []string) (map[string]string, error) { return h.linkedSlugs(d.ID, rels) }}
 	var l linked.Listing
 	var readable bool
 	if cached {
-		walk := h.walks.get(d.ID, walkKey(d)+h.sourcesOpen(d), compose)
-		l, readable = walk.listing, walk.readable
-		slugs = func(rels []string) (map[string]string, error) {
-			return walk.slugs(rels, func(missing []string) (map[string]string, error) {
+		w := h.walks.get(d.ID, walkKey(d)+h.sourcesOpen(d), func() (linked.Listing, bool) {
+			l, ok := compose()
+			sortEntriesByPath(l.Entries)
+			return l, ok
+		})
+		l, readable = w.listing, w.readable
+		walk.slugs = func(rels []string) (map[string]string, error) {
+			return w.slugs(rels, func(missing []string) (map[string]string, error) {
 				return h.linkedSlugs(d.ID, missing)
 			})
 		}
@@ -231,7 +299,7 @@ func (h *handler) linkedView(d metadb.Share, v *shareView, cached bool) {
 	}
 	if !readable {
 		v.SourceMissing = true
-		return
+		return composedWalk{}, false
 	}
 	for path, st := range l.State {
 		if v.LinkedState == nil {
@@ -240,33 +308,9 @@ func (h *handler) linkedView(d metadb.Share, v *shareView, cached bool) {
 		st.Revoked = v.LinkedState[path].Revoked
 		v.LinkedState[path] = st
 	}
-	stored := make(map[string]bool, len(v.Files))
-	for _, f := range v.Files {
-		stored[f.Path] = true
-	}
-	// A new slice rather than a filter in place: a cached walk's entries are
-	// shared by every reader of it.
-	rels := make([]string, 0, len(l.Entries))
-	entries := make([]linked.Entry, 0, len(l.Entries))
-	for _, e := range l.Entries {
-		if !stored[e.Rel] {
-			entries = append(entries, e)
-			rels = append(rels, e.Rel)
-		}
-	}
-	slugMap, err := slugs(rels)
-	if err != nil {
-		v.SourceMissing = true
-		return
-	}
-	for _, e := range entries {
-		at := e.ModTime.UTC().Truncate(time.Second)
-		v.Files = append(v.Files, fileView{Linked: true, File: metadb.File{
-			Path: e.Rel, Size: e.Size, Slug: slugMap[e.Rel],
-			Mime: mimetype.ByName(path.Base(e.Rel)), CommittedAt: &at}})
-		v.TotalBytes += e.Size
-	}
 	v.Truncated = v.Truncated || l.Truncated
+	walk.entries = l.Entries
+	return walk, true
 }
 
 // linkedSlugs answers a slug for every listed linked entry, minting and

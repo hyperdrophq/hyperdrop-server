@@ -177,3 +177,29 @@ func (f *FS) ThumbSlugs(id string) (map[string]bool, error) {
 	}
 	return out, nil
 }
+
+// ThumbsAmong is ThumbSlugs for the named slugs alone: one stat per slug, so
+// a page of tiles never lists a folder that holds the whole share's.
+func (f *FS) ThumbsAmong(id string, slugs []string) (map[string]bool, error) {
+	out := map[string]bool{}
+	root, err := f.root(id)
+	if errors.Is(err, ErrNotFound) {
+		if _, derr := f.ShareDir(id); derr != nil {
+			return nil, derr
+		}
+		return out, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	for _, slug := range slugs {
+		if !ValidSlug(slug) {
+			continue
+		}
+		if info, err := root.Lstat(thumbRel(slug)); err == nil && info.Mode().IsRegular() {
+			out[slug] = true
+		}
+	}
+	return out, nil
+}

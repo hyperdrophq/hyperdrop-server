@@ -90,6 +90,7 @@ select:focus{outline:2px solid var(--sky);outline-offset:1px}
 @media (prefers-color-scheme: dark){.row .lk a{color:var(--sky)}}
 .row .lk a:hover{text-decoration:underline}
 .empty{color:var(--muted);padding:40px 0;text-align:center}
+.more{margin:24px 0 0;text-align:center}
 footer{margin-top:36px;padding:14px 0;border-top:1px solid var(--hairline);
        display:flex;align-items:center;gap:10px;flex-wrap:wrap;
        color:var(--muted);font-size:12.5px}
@@ -235,6 +236,7 @@ html.lbopen,html.lbopen body{overflow:hidden}
     <div class="rows" id="filelist"></div>
   </section>
   <p id="empty" class="empty hide">Nothing here matches.</p>
+  {{if .More}}<p class="more"><a class="more btn" href="{{.More}}">More</a></p>{{end}}
 </main>
 
 <footer>

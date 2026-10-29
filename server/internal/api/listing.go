@@ -12,9 +12,9 @@ import (
 
 // The share listing page: branded, fully self-contained (inline CSS + SVG,
 // no JavaScript except the pending-upload poller on the waiting page). It
-// shows ONE folder at a time with breadcrumbs, so a visitor never downloads
-// the whole file list and the server never builds a whole-share tree per
-// request (folderview.go).
+// shows ONE folder at a time with breadcrumbs, at most publicPageSize of its
+// direct children per page, so a visitor never downloads the whole file list
+// and the server never reads it (publicpage.go).
 var listingTmpl = page("listing", "listing.html")
 
 // listingFile is one file row. Name is display-only (basename within the
@@ -80,22 +80,29 @@ type listingData struct {
 	// owner reconnects, so the page says so instead of leaving that to be
 	// discovered one dead link at a time.
 	Offline bool
-	OG      template.HTML
+	// More is the address of the folder's next page, "" on its last.
+	More string
+	OG   template.HTML
 }
 
 func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
-	v, ok := h.loadPublicShare(w, r)
+	p, ok := h.loadPublicPage(w, r)
 	if !ok {
 		return
 	}
+	v := p.v
+	query := r.URL.Query()
+	after := query.Get("after")
 	// Every unfurler is answered here, before the single-file redirect:
 	// unfurlers that don't follow redirects would otherwise see nothing at
 	// all.
 	if isUnfurler(r.UserAgent()) {
-		if len(v.Files) == 1 {
-			h.renderCard(w, h.fileCard(r, v, v.Files[0]))
+		if f, one, err := p.onlyFile(); err == nil && one {
+			cv := v
+			cv.Files = []fileView{f}
+			h.renderCard(w, h.fileCard(r, cv, f))
 		} else {
-			h.renderCard(w, h.shareCard(r, v))
+			h.renderCard(w, h.shareCard(r, p.cardView()))
 		}
 		return
 	}
@@ -105,7 +112,7 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 	// the gallery, the site, the file or the listing the moment the last
 	// file lands. Ahead of every other branch, and of ?files=1, so no page
 	// ever renders a half-uploaded share.
-	if v.AnyPending() {
+	if p.pending() {
 		h.renderWaiting(w, v, nil, true)
 		return
 	}
@@ -122,8 +129,8 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 	// Ahead of the single-file redirect, so a gallery of one photo still opens
 	// as a gallery: the owner chose the kind deliberately, and handing over
 	// the raw image instead would answer a different question.
-	if v.Media && r.URL.Query().Get("files") != "1" {
-		h.galleryPage(w, r, v)
+	if v.Media && query.Get("files") != "1" {
+		h.galleryPage(w, r, p, after)
 		return
 	}
 	// A share with an entry point IS a site: the link opens the page rather
@@ -134,8 +141,16 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 	// Ahead of the single-file redirect so a one-page share with an entry
 	// still lands on its /site URL, where a relative reference could resolve,
 	// rather than on the /view slug URL, where none can.
-	site := h.payloadURLOr(siteEntryURL(v, ""))
-	if site != "" && r.URL.Query().Get("files") != "1" {
+	entry, err := p.siteEntry()
+	if err != nil {
+		h.pageError(w, err)
+		return
+	}
+	site := ""
+	if entry != "" {
+		site = h.payloadURL(entry)
+	}
+	if site != "" && query.Get("files") != "1" {
 		http.Redirect(w, r, site, http.StatusFound)
 		return
 	}
@@ -143,71 +158,117 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 	// single document should do. Listing opts out: the owner asked for the
 	// page, and for a file no browser renders it is the only View link there
 	// is. After the gallery and site branches, which answer the same question
-	// and already won.
-	if len(v.Files) == 1 && !v.Listing {
-		http.Redirect(w, r, h.payloadURL("/view/"+id+"/"+v.Files[0].Slug), http.StatusFound)
-		return
+	// and already won. A later page of a listing is never this answer.
+	if after == "" && !v.Listing {
+		f, one, err := p.onlyFile()
+		if err != nil {
+			h.pageError(w, err)
+			return
+		}
+		if one {
+			http.Redirect(w, r, h.payloadURL("/view/"+id+"/"+f.Slug), http.StatusFound)
+			return
+		}
 	}
 
 	title := shareTitle(v)
 	// The folder shown: the root, or the dir query parameter, which must be
 	// a clean relpath naming a folder of the share. Anything else is the
 	// same 404 an unknown slug gets.
-	dir := r.URL.Query().Get("dir")
+	dir := query.Get("dir")
 	if dir != "" && !shareid.ValidRelPath(dir) {
 		h.notFoundPage(w, r)
 		return
 	}
-	var total int64
-	// Iterate the manifest without copying it. Only direct children need
-	// file links; deeper entries contribute their count and bytes alone.
-	prefix := ""
-	if dir != "" {
-		prefix = dir + "/"
+	filesFlag := query.Get("files") == "1"
+	page, more, ok, err := h.folderPageOf(p, dir, after, filesFlag)
+	if err != nil {
+		h.pageError(w, err)
+		return
 	}
-	entries := func(yield func(folderEntry) bool) {
-		for _, f := range v.Files {
-			total += f.Size
-			e := folderEntry{Path: f.Path, Size: f.Size}
-			if rest, ok := strings.CutPrefix(f.Path, prefix); ok && !strings.Contains(rest, "/") {
-				e.View = h.payloadURL(viewURL(v, f, ""))
-				e.Down = h.payloadURL(downloadURL(v, f))
-			}
-			if !yield(e) {
-				return
-			}
-		}
-	}
-	page, ok := folderView(entries, v.Folders, dir)
 	if !ok {
 		h.notFoundPage(w, r)
 		return
 	}
-	filesFlag := r.URL.Query().Get("files") == "1"
-	// A folder holds files somewhere beneath it, which is what makes it
-	// downloadable: an empty folder record is listed but has nothing to
-	// archive.
-	beneath := len(page.Files)
-	for i := range page.Dirs {
-		page.Dirs[i].Href = folderHref(id, page.Dirs[i].Path, filesFlag)
-		if page.Dirs[i].Count > 0 {
-			page.Dirs[i].Zip = h.payloadURL(zipHref(id, page.Dirs[i].Path))
-		}
-		beneath += page.Dirs[i].Count
-	}
 	page.Crumbs = crumbsFor(id, title, dir, filesFlag)
 	folderZip := ""
-	if dir != "" && beneath > 0 {
+	if dir != "" && page.beneath > 0 {
 		folderZip = h.payloadURL(zipHref(id, dir))
 	}
-	data := listingData{ID: id, Title: title, Folder: v.Folder, Count: len(v.Files),
+	count, total := v.Totals()
+	data := listingData{ID: id, Title: title, Folder: v.Folder, Count: count,
 		TotalSize: humanSize(total), Page: page, FolderZip: folderZip,
 		ZipAll:  h.payloadURL("/zip/" + id),
 		Site:    site,
 		Gallery: galleryBackURL(v),
+		More:    more,
 		Offline: v.LiveShare && !h.liveShareReg.Online(v.ID),
-		OG:      h.shareCard(r, v).tags()}
+		OG:      h.shareCard(r, p.cardView()).tags()}
 	h.renderPage(w, framable, 0, false, listingTmpl, data)
+}
+
+// folderPageOf is one page of folder dir: up to publicPageSize of its direct
+// children after after, subfolders first, each kind in name order. more is
+// the next page's address, "" on the last. A folder that fits one page shows
+// each subfolder's count and size, one range aggregate apiece; a paged
+// folder shows neither, since its subfolders could hold the whole share.
+// ok is false when dir names no folder of the share.
+func (h *handler) folderPageOf(p *publicShare, dir, after string, filesFlag bool) (page folderPage, more string, ok bool, err error) {
+	id := p.v.ID
+	children, hasMore, err := p.children(dir, after, publicPageSize)
+	if err != nil {
+		return folderPage{}, "", false, err
+	}
+	if dir != "" && (after != "" || len(children) == 0) {
+		if ok, err := p.hasFolder(dir); err != nil || !ok {
+			return folderPage{}, "", false, err
+		}
+	}
+	paged := hasMore || after != ""
+	prefix := folderPrefix(dir)
+	page.Dir = dir
+	var dirs []string
+	for _, c := range children {
+		if !c.dir {
+			f := c.file
+			page.Files = append(page.Files, listingFile{Name: c.name,
+				View: h.payloadURL(viewURL(p.v, f, "")), Down: h.payloadURL(downloadURL(p.v, f)),
+				Size: humanSize(f.Size)})
+			continue
+		}
+		row := folderRow{Name: c.name, Path: prefix + c.name, Uncounted: paged}
+		row.Href = folderHref(id, row.Path, filesFlag)
+		if c.files {
+			row.Zip = h.payloadURL(zipHref(id, row.Path))
+		}
+		page.Dirs = append(page.Dirs, row)
+		dirs = append(dirs, row.Path)
+	}
+	page.beneath = len(page.Files)
+	if !paged && len(dirs) > 0 {
+		totals, err := p.folderTotals(dirs)
+		if err != nil {
+			return folderPage{}, "", false, err
+		}
+		for i := range page.Dirs {
+			t := totals[page.Dirs[i].Path]
+			page.Dirs[i].Count, page.Dirs[i].Size = t.Files, humanSize(t.Bytes)
+			if t.Files == 0 {
+				page.Dirs[i].Zip = ""
+			}
+		}
+	}
+	for _, row := range page.Dirs {
+		if row.Zip != "" {
+			page.beneath += max(row.Count, 1)
+		}
+	}
+	sortByLowerName(page.Dirs, func(r folderRow) string { return r.Name })
+	sortByLowerName(page.Files, func(f listingFile) string { return f.Name })
+	if hasMore {
+		more = moreHref(id, dir, children[len(children)-1].key(), filesFlag)
+	}
+	return page, more, true, nil
 }
 
 // humanSize renders a file's size on the public listing page. Binary, unlike

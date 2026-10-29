@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"html/template"
 	"net/http"
+	"net/url"
 	"path"
 	"time"
 
@@ -46,14 +47,6 @@ func (h *handler) payloadURL(p string) string {
 	return h.payloadBase() + p
 }
 
-// payloadURLOr is payloadURL for a path that may be empty: "" stays "".
-func (h *handler) payloadURLOr(p string) string {
-	if p == "" {
-		return ""
-	}
-	return h.payloadURL(p)
-}
-
 // payloadBase is what payloadURL puts in front of a root-relative path:
 // "https://files.<domain>", or "" when there is no origin split.
 func (h *handler) payloadBase() string {
@@ -64,15 +57,20 @@ func (h *handler) payloadBase() string {
 	return "https://" + o.File
 }
 
-// galleryItems joins the share's files with the two sidecars. Both sidecar
-// reads are best effort: a share whose metadata or thumbnails are missing
-// renders without them rather than not at all.
+// galleryItems joins the view's files with the two sidecars, read for those
+// files' slugs alone. Both sidecar reads are best effort: a share whose
+// metadata or thumbnails are missing renders without them rather than not at
+// all.
 func (h *handler) galleryItems(v shareView) []galleryItem {
-	meta, err := h.db.Gallery(v.ID)
+	slugs := make([]string, 0, len(v.Files))
+	for _, f := range v.Files {
+		slugs = append(slugs, f.Slug)
+	}
+	meta, err := h.db.GalleryOf(v.ID, slugs)
 	if err != nil {
 		meta = map[string]metadb.GalleryItem{}
 	}
-	thumbs, err := h.fs.ThumbSlugs(v.ID)
+	thumbs, err := h.fs.ThumbsAmong(v.ID, slugs)
 	if err != nil {
 		thumbs = map[string]bool{}
 	}
@@ -145,17 +143,39 @@ type galleryData struct {
 	Items    template.JS
 	ZipURL   string
 	FilesURL string
-	OG       template.HTML
+	// More is the address of the gallery's next page, "" on its last.
+	More string
+	OG   template.HTML
 }
 
-// galleryPage renders a media share's pictures. The caller has already put
-// the share through loadPublicShare, so expiry, a suspended owner, an inbox
-// link and the password gate are all settled before anything here runs.
-func (h *handler) galleryPage(w http.ResponseWriter, r *http.Request, v shareView) {
+// galleryPage renders one page of a media share's pictures: up to
+// publicPageSize files after after in relpath order, and a More link past
+// the last. The caller has already put the share through loadPublicPage, so
+// expiry, a suspended owner, an inbox link and the password gate are all
+// settled before anything here runs.
+func (h *handler) galleryPage(w http.ResponseWriter, r *http.Request, p *publicShare, after string) {
+	files, more, err := p.filesAfter(after, publicPageSize)
+	if err == nil {
+		files, err = p.named(files)
+	}
+	if err != nil {
+		h.pageError(w, err)
+		return
+	}
+	v := p.v
+	v.Files = files
 	items := h.galleryItems(v)
 	data, err := json.Marshal(items)
 	if err != nil {
 		data = []byte("[]")
+	}
+	card := v
+	if after != "" {
+		card = p.cardView()
+	}
+	next := ""
+	if more {
+		next = "/share/" + v.ID + "?" + url.Values{"after": {files[len(files)-1].Path}}.Encode()
 	}
 	count, total := v.Totals()
 	h.renderPage(w, framable, 0, false, galleryTmpl, galleryData{
@@ -163,7 +183,8 @@ func (h *handler) galleryPage(w http.ResponseWriter, r *http.Request, v shareVie
 		Items:    template.JS(data), // #nosec G203 -- json.Marshal escapes <, > and &, see Items
 		ZipURL:   h.payloadURL("/zip/" + v.ID),
 		FilesURL: "/share/" + v.ID + "?files=1",
-		OG:       h.shareCard(r, v).tags(),
+		More:     next,
+		OG:       h.shareCard(r, card).tags(),
 	})
 }
 

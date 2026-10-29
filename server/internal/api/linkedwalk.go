@@ -2,6 +2,7 @@ package api
 
 import (
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -249,4 +250,12 @@ func (w *linkedWalk) slugs(rels []string, fill func([]string) (map[string]string
 	w.known = merged
 	w.mu.Unlock()
 	return merged, nil
+}
+
+// sortEntriesByPath orders a walk's entries by relpath in byte order, the
+// order the files table keeps, so a public page merges the two halves and
+// takes one range of the walk by binary search. A cached walk is sorted once,
+// before any reader sees it.
+func sortEntriesByPath(entries []linked.Entry) {
+	slices.SortFunc(entries, func(a, b linked.Entry) int { return strings.Compare(a.Rel, b.Rel) })
 }

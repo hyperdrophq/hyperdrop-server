@@ -348,28 +348,29 @@ func siteGrantDest(dest string) bool {
 	return siteAssetDest(dest) || openDests[dest]
 }
 
-// siteEntryURL is the /site URL /share/{id} opens instead of its listing, or
+// siteEntry is the /site path /share/{id} opens instead of its listing, or
 // "" when this share has no site to open. Two conditions, each for its own
 // reason:
 //
 //   - Entry is set. Empty is every share that never asked for anything else.
-//   - It names a file the share actually holds. The value is stored without
+//   - It names a file the share actually holds, looked up by its path
+//     (publicShare.hasFile) wherever it sorts. The value is stored without
 //     being checked against the file list (it is set at creation, when a
 //     manifest's files are all still pending), so this is where it is
 //     resolved. Pending counts, but the site stays on the whole-share waiting
 //     page until every asset is committed.
 //
 // A password is not a condition: it decides who may open the link, never
-// what it opens. grant is empty for copyable page addresses; a leftover
-// granted bookmark is accepted only as a subresource.
-func siteEntryURL(v shareView, grant string) string {
-	if v.Entry == "" {
-		return ""
+// what it opens. The path carries no grant, so it is a copyable address.
+func (p *publicShare) siteEntry() (string, error) {
+	if p.v.Entry == "" {
+		return "", nil
 	}
-	if _, ok := fileByPath(v, v.Entry); !ok {
-		return ""
+	has, err := p.hasFile(p.v.Entry)
+	if err != nil || !has {
+		return "", err
 	}
-	return siteAddr(siteBase(v.ID, grant), v.Entry)
+	return siteAddr(siteBase(p.v.ID, ""), p.v.Entry), nil
 }
 
 // viewURL is a file's View link on the listing page. HTML is addressed by

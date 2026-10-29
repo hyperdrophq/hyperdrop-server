@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -374,5 +375,145 @@ func TestListWindowCostDoesNotScaleWithASharesFileCount(t *testing.T) {
 	t.Logf("a page over a 50,000-file share: median %v; the whole share: %v", page.Round(time.Microsecond), whole.Round(time.Microsecond))
 	if page*4 > whole {
 		t.Errorf("a page costs %v, more than a quarter of reading the whole share (%v)", page, whole)
+	}
+}
+
+// pathsOf is the relpaths of files, in order.
+func pathsOf(files []File) []string {
+	out := make([]string, 0, len(files))
+	for _, f := range files {
+		out = append(out, f.Path)
+	}
+	return out
+}
+
+// The gallery's keyset: files after a relpath in byte order, so "B" sorts
+// before "a", and a page's last relpath picks up exactly where it stopped.
+func TestShareFilesAfterIsAKeyset(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	d := mustShare(t, db, CreateOptions{Name: "x", Owner: "alice"})
+	for _, p := range []string{"a", "B", "c/d", "c/e", "Z", "b", "c.txt"} {
+		commit(t, db, d.ID, p, 1)
+	}
+	first, more, err := db.ShareFilesAfter(d.ID, "", 3)
+	if err != nil || !more || !slices.Equal(pathsOf(first), []string{"B", "Z", "a"}) {
+		t.Fatalf("first page %v more=%v err=%v", pathsOf(first), more, err)
+	}
+	rest, more, err := db.ShareFilesAfter(d.ID, first[2].Path, 3)
+	if err != nil || !more || !slices.Equal(pathsOf(rest), []string{"b", "c.txt", "c/d"}) {
+		t.Fatalf("second page %v more=%v err=%v", pathsOf(rest), more, err)
+	}
+	last, more, err := db.ShareFilesAfter(d.ID, "c/d", 3)
+	if err != nil || more || !slices.Equal(pathsOf(last), []string{"c/e"}) {
+		t.Fatalf("last page %v more=%v err=%v", pathsOf(last), more, err)
+	}
+	if none, more, err := db.ShareFilesAfter(d.ID, "c/e", 3); err != nil || more || len(none) != 0 {
+		t.Fatalf("past the end %v more=%v err=%v", pathsOf(none), more, err)
+	}
+	if _, _, err := db.ShareFilesAfter("../x", "", 3); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("bad id: %v", err)
+	}
+}
+
+// childKeys renders children as their keys, a folder's with its slash.
+func childKeys(children []FolderChild) []string {
+	out := make([]string, 0, len(children))
+	for _, c := range children {
+		out = append(out, c.Key())
+	}
+	return out
+}
+
+// A folder's page is its direct children, each subfolder once however much
+// it holds, in the order their paths sort: "a-x" and "a.txt" sort before
+// the folder "a/", whose own files are never read past the first.
+func TestFolderChildrenListsOneFolderInPathOrder(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	d := mustShare(t, db, CreateOptions{Name: "x", Owner: "alice"})
+	for _, p := range []string{"a/1", "a/2", "a/deep/3", "a-x", "a.txt", "b", "c/1", "d/e/f", "d/g", "d0"} {
+		commit(t, db, d.ID, p, 1)
+	}
+	all, more, err := db.FolderChildren(d.ID, "", "", 100)
+	if err != nil || more || !slices.Equal(childKeys(all), []string{"a-x", "a.txt", "a/", "b", "c/", "d/", "d0"}) {
+		t.Fatalf("root %v more=%v err=%v", childKeys(all), more, err)
+	}
+	if all[0].Dir || all[0].File.Path != "a-x" || !all[2].Dir || all[2].Name != "a" {
+		t.Fatalf("children %+v", all)
+	}
+	page, more, err := db.FolderChildren(d.ID, "", "", 3)
+	if err != nil || !more || !slices.Equal(childKeys(page), []string{"a-x", "a.txt", "a/"}) {
+		t.Fatalf("first page %v more=%v err=%v", childKeys(page), more, err)
+	}
+	page, more, err = db.FolderChildren(d.ID, "", page[2].Key(), 3)
+	if err != nil || !more || !slices.Equal(childKeys(page), []string{"b", "c/", "d/"}) {
+		t.Fatalf("second page %v more=%v err=%v", childKeys(page), more, err)
+	}
+	page, more, err = db.FolderChildren(d.ID, "", page[2].Key(), 3)
+	if err != nil || more || !slices.Equal(childKeys(page), []string{"d0"}) {
+		t.Fatalf("last page %v more=%v err=%v", childKeys(page), more, err)
+	}
+	sub, more, err := db.FolderChildren(d.ID, "d", "", 100)
+	if err != nil || more || !slices.Equal(childKeys(sub), []string{"e/", "g"}) {
+		t.Fatalf("d %v more=%v err=%v", childKeys(sub), more, err)
+	}
+	for _, junk := range []string{"zz-missing", "../x", "a/", strings.Repeat("a", 10<<10), "\x00"} {
+		got, _, err := db.FolderChildren(d.ID, "", junk, 100)
+		if err != nil {
+			t.Fatalf("after %.20q: %v", junk, err)
+		}
+		for _, c := range got {
+			if c.Key() <= junk {
+				t.Fatalf("after %.20q answered %q", junk, c.Key())
+			}
+		}
+	}
+	if none, _, err := db.FolderChildren(d.ID, "nope", "", 100); err != nil || len(none) != 0 {
+		t.Fatalf("missing folder %v %v", childKeys(none), err)
+	}
+}
+
+// A folder's totals are everything beneath it, and only that: "a-x" and
+// "a.txt" sort beside "a/" without being in it.
+func TestFolderTotalsCountEverythingBeneath(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	d := mustShare(t, db, CreateOptions{Name: "x", Owner: "alice"})
+	for p, n := range map[string]int64{"a/1": 1, "a/deep/2": 2, "a-x": 4, "a.txt": 8, "b/c": 16} {
+		commit(t, db, d.ID, p, n)
+	}
+	got, err := db.FolderTotals(d.ID, []string{"a", "b", "a/deep", "none"})
+	want := map[string]FolderTotal{"a": {Files: 2, Bytes: 3}, "b": {Files: 1, Bytes: 16}, "a/deep": {Files: 1, Bytes: 2}, "none": {}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("totals %+v, %v", got, err)
+	}
+}
+
+// StoredPaths answers which of the named relpaths are file rows.
+func TestStoredPathsAnswersTheRowsAmongThePaths(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	d := mustShare(t, db, CreateOptions{Name: "x", Owner: "alice"})
+	commit(t, db, d.ID, "a.jpg", 1)
+	commit(t, db, d.ID, "b/c.jpg", 1)
+	got, err := db.StoredPaths(d.ID, []string{"a.jpg", "b/c.jpg", "z.jpg", "'; DROP TABLE files; --"})
+	if err != nil || !reflect.DeepEqual(got, map[string]bool{"a.jpg": true, "b/c.jpg": true}) {
+		t.Fatalf("stored %v, %v", got, err)
+	}
+}
+
+// The share without its files: every other part of the row, and no file read.
+func TestShareWithoutFilesReadsNoFile(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	d := mustShare(t, db, CreateOptions{Name: "x", Owner: "alice", Folder: true})
+	if _, err := db.AddFolder(d.ID, "empty"); err != nil {
+		t.Fatal(err)
+	}
+	commit(t, db, d.ID, "a", 3)
+	got, err := db.ShareWithoutFiles(d.ID)
+	if err != nil || len(got.Files) != 0 || got.FileCount != 1 || got.Bytes != 3 || !slices.Equal(got.Folders, []string{"empty"}) {
+		t.Fatalf("head %+v, %v", got, err)
 	}
 }
