@@ -43,11 +43,24 @@ func installLines(t *testing.T, script string) string {
 }
 
 // installSystemFiles writes the system files under dir as an install of
-// script does on a box whose CapBnd is mask and MemTotal memKB.
+// script does on a box whose CapBnd is mask and MemTotal memKB, where the
+// update service's sandbox works.
 func installSystemFiles(t *testing.T, script, dir, mask, memKB string) {
 	t.Helper()
-	for _, d := range []string{"systemd", "lib"} {
+	installSystemFilesWith(t, script, dir, mask, memKB, sandboxRunStub)
+}
+
+// installSystemFilesWith is installSystemFiles on a box whose systemd-run is
+// systemdRun, answering what the install printed.
+func installSystemFilesWith(t *testing.T, script, dir, mask, memKB, systemdRun string) string {
+	t.Helper()
+	for _, d := range []string{"systemd", "lib", "bin"} {
 		if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "bin", "hyperdrop-server")); os.IsNotExist(err) {
+		if err := os.WriteFile(filepath.Join(dir, "bin", "hyperdrop-server"), []byte(fakeServer("1.0.0", true)), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -61,9 +74,13 @@ func installSystemFiles(t *testing.T, script, dir, mask, memKB string) {
 	program := prelude(t, script) + "box_service_values >/dev/null\n" + installLines(t, script)
 	program = strings.ReplaceAll(boxPaths(program, dir), "/proc/self/status", status)
 	program = strings.ReplaceAll(program, "/proc/meminfo", meminfo)
-	if out, err := exec.Command("sh", "-c", program).CombinedOutput(); err != nil {
+	cmd := exec.Command("sh", "-c", program)
+	cmd.Env = append(os.Environ(), "PATH="+probeTools(t, dir, systemdRun)+":"+os.Getenv("PATH"))
+	out, err := cmd.CombinedOutput()
+	if err != nil {
 		t.Fatalf("the install's render failed: %v\n%s", err, out)
 	}
+	return string(out)
 }
 
 // renderRefresh runs script's render mode against the box under dir, as the
@@ -75,7 +92,8 @@ func renderRefresh(t *testing.T, script, dir string) string {
 		t.Fatal(err)
 	}
 	cmd := exec.Command("sh", "-c", boxPaths(script, dir))
-	cmd.Env = append(os.Environ(), "HYPERDROP_SYSTEM_FILES="+out)
+	cmd.Env = append(os.Environ(), "HYPERDROP_SYSTEM_FILES="+out,
+		"PATH="+probeTools(t, dir, sandboxRunStub)+":"+os.Getenv("PATH"))
 	if b, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("the render mode failed: %v\n%s", err, b)
 	}
