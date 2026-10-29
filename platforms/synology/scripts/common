@@ -259,12 +259,25 @@ refuse_answers() {
 
 # conf_value_of FILE KEY prints the value KEY has in the conf FILE, without
 # its quotes, and nothing when the file or the key is absent. Only a plain
-# file (plain_file) is read, and dd opens it with O_NOFOLLOW, so a name swapped
-# for a link after the check reads nothing; a dd without iflag=nofollow reads
-# nothing either.
+# file (plain_file) is read. Where stat prints device and inode numbers and
+# /proc exposes a descriptor's file, the file is opened once onto descriptor 9
+# and read only from that descriptor, and read at all only when the opened
+# file is the one the path names (a name swapped for a link after the check
+# opens a different file and reads nothing). Opening read-write does not
+# truncate and does not block on a pipe swapped in for the file; a file that
+# refuses a write open is opened read-only. Without stat or /proc the plain
+# file is read through its path.
 conf_value_of() {
     plain_file "$1" || return 0
-    dd if="$1" iflag=nofollow bs=65536 count=1 2>/dev/null | sed -n "s/^$2=//p" | sed -n '1{s/^"\(.*\)"$/\1/;p;}'
+    (
+        exec 9<>"$1" 2>/dev/null || exec 9<"$1" 2>/dev/null || exit 0
+        named=$(stat -c %d:%i "$1" 2>/dev/null)
+        opened=$(stat -L -c %d:%i /proc/self/fd/9 2>/dev/null)
+        if [ -n "$named" ] && [ -n "$opened" ]; then
+            [ "$named" = "$opened" ] || exit 0
+        fi
+        sed -n "s/^$2=//p" <&9 | sed -n '1{s/^"\(.*\)"$/\1/;p;}'
+    )
 }
 
 # free_name_of FILE prints the free name a conf holds, and nothing without one.
