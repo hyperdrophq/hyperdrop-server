@@ -281,6 +281,13 @@ func (u *Updater) customTick(ctx context.Context) error {
 				}); err != nil {
 					return err
 				}
+				// The refusal ends the tick before check, so the records
+				// published last are probed here: when they point at an
+				// unverified address where another certificate answers,
+				// they move back to the verified one.
+				if lastProbe != "" && lastProbe != s.VerifiedIP && u.addressAnswersElsewhere(ctx, lastProbe) {
+					return u.rollBack(ctx, c, lastProbe, s.VerifiedIP, now)
+				}
 				return u.failure(ctx, refusal, now+3600, true)
 			}
 		}

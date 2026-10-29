@@ -25,7 +25,8 @@ type domainChangeMemory struct {
 // devices, once (admins read each pass, so a demoted admin is not told;
 // deliver reaches no suspended or expired account). The keys are recorded
 // BEFORE sending, and a pass that meets the changes for the first time (a
-// new server, or one back from an absence) only records them. Unlike the
+// new server, or one back from an absence) only records those older than
+// pushAbsence and sends the newer ones. Unlike the
 // reminders it never asks p.quiet: a computer in use must not silence the
 // one warning an administrator who did not move the server needs. It answers
 // whether the changes were recorded completely.
@@ -44,11 +45,17 @@ func (p *pusher) domainChangePass(ctx context.Context) (complete bool) {
 		mem = domainChangeMemory{}
 	}
 	known := parsed && !(p.amnesia && !p.recorded[pushStateServer])
+	// Without trusted memory a change older than pushAbsence is backlog and
+	// is only recorded; a newer one is news (a domain changed at boot, or
+	// between boot and the first pass) and is sent. Memory stored but
+	// unreadable sends nothing.
+	unreadable := stored && !parsed
+	now := p.now()
 	var fresh []domainconn.ChangeNotice
 	for _, n := range p.domainChanges() {
 		if i := slices.Index(mem.Sent, n.Key); i >= 0 {
 			mem.Sent = slices.Delete(mem.Sent, i, i+1)
-		} else {
+		} else if known || !unreadable && now.Sub(n.At) <= pushAbsence {
 			fresh = append(fresh, n)
 		}
 		mem.Sent = append(mem.Sent, n.Key)
@@ -60,7 +67,7 @@ func (p *pusher) domainChangePass(ctx context.Context) (complete bool) {
 		mem.Sent = []string{}
 	}
 	var admins []string
-	if known && len(fresh) > 0 {
+	if len(fresh) > 0 {
 		// Who to tell is read before the keys are recorded: without it,
 		// record nothing, so the next pass sends the same changes.
 		var err error
@@ -72,7 +79,7 @@ func (p *pusher) domainChangePass(ctx context.Context) (complete bool) {
 	if !p.saveState(pushStateServer, pushStateDomainChange, mem) {
 		return false
 	}
-	if !known || len(fresh) == 0 {
+	if len(fresh) == 0 {
 		return true
 	}
 	for _, a := range admins {

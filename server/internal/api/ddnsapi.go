@@ -60,6 +60,13 @@ func (h *handler) putDDNS(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "this server has no ddns updater")
 		return
 	}
+	// A different name while one is held is refused before the step-up, so
+	// the request spends no authenticator code; Choose refuses it again for
+	// a name taken between this read and the claim.
+	if st := h.ddns.Store().Snapshot(); !req.Replace && st.Name != "" && st.Name != req.Name {
+		writeErrorCode(w, http.StatusConflict, "name-permanent", ddns.ErrNamePermanent.Error())
+		return
+	}
 	if !h.stepUpIfSent(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}

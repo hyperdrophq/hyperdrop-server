@@ -97,3 +97,24 @@ func TestCancellingAPendingNameTakesNoStepUp(t *testing.T) {
 		t.Fatalf("cancel = %d %s, want 200", rec.Code, rec.Body)
 	}
 }
+
+func TestADifferentFreeNameWhileOneIsHeldSpendsNoCode(t *testing.T) {
+	h, claims := claimCountingAPI(t)
+	if rec := doReq(t, h, "PUT", "/api/ddns", testToken, `{"name":"mynas"}`); rec.Code != http.StatusOK {
+		t.Fatalf("claiming mynas = %d %s", rec.Code, rec.Body)
+	}
+	secret, _ := enableTOTP(t, h, testToken, testAdminPassword)
+	code := nextCode(t, secret)
+	other := fmt.Sprintf(`{"name":"othername","currentPassword":%q,"totp":%q}`, testAdminPassword, code)
+	rec := doReq(t, h, "PUT", "/api/ddns", testToken, other)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"code":"name-permanent"`) {
+		t.Fatalf("another name while mynas is held = %d %s, want 409 name-permanent", rec.Code, rec.Body)
+	}
+	same := fmt.Sprintf(`{"name":"mynas","currentPassword":%q,"totp":%q}`, testAdminPassword, code)
+	if rec := doReq(t, h, "PUT", "/api/ddns", testToken, same); rec.Code != http.StatusOK {
+		t.Fatalf("same code on the held name = %d %s, want 200", rec.Code, rec.Body)
+	}
+	if n := claims.Load(); n != 1 {
+		t.Fatalf("claims = %d, want 1", n)
+	}
+}

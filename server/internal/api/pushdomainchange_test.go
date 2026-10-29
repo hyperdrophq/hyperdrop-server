@@ -2,6 +2,7 @@ package api
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -89,9 +90,13 @@ func TestADomainChangeIsPushedWhileTheAdminsComputerIsActive(t *testing.T) {
 	}
 }
 
+func changeAt(to string, at time.Time) domainconn.ChangeNotice {
+	return domainconn.NoticeOf(domainconn.Change{From: "old.example", To: to, At: at})
+}
+
 func TestDomainChangesListedBeforeThePushersFirstPassAreNotPushed(t *testing.T) {
 	r := domainChangeRig(t)
-	n := aChange("new.example")
+	n := changeAt("new.example", time.Now().Add(-3*24*time.Hour))
 	r.hd.push.domainChanges = func() []domainconn.ChangeNotice { return []domainconn.ChangeNotice{n} }
 	if sent := r.pass(); len(sent) != 0 {
 		t.Fatalf("the first pass pushed %d changes it only had to record", len(sent))
@@ -102,6 +107,47 @@ func TestDomainChangesListedBeforeThePushersFirstPassAreNotPushed(t *testing.T) 
 	}
 	if sent := r.pass(); len(sent) != 0 {
 		t.Fatal("a recorded change was pushed later")
+	}
+}
+
+func TestARecentDomainChangeIsPushedOnTheFirstPassAfterAnAbsence(t *testing.T) {
+	r := domainChangeRig(t)
+	r.hd.push.domainChanges = func() []domainconn.ChangeNotice { return nil }
+	r.pass()
+	stale := strconv.FormatInt(time.Now().Add(-3*24*time.Hour).Unix(), 10)
+	if err := r.hd.db.SetPushState(pushStateServer, pushStateAlive, stale); err != nil {
+		t.Fatal(err)
+	}
+	p := r.restart()
+	if !p.amnesia {
+		t.Fatal("a pusher back from three days off trusts its memory")
+	}
+	recent := changeAt("recent.example", time.Now().Add(-time.Minute))
+	old := changeAt("old.example", time.Now().Add(-3*24*time.Hour))
+	p.domainChanges = func() []domainconn.ChangeNotice { return []domainconn.ChangeNotice{old, recent} }
+	sent := r.passOf(p)
+	if len(sent) != 2 {
+		t.Fatalf("sent %d, want the recent change once per admin device", len(sent))
+	}
+	for _, m := range sent {
+		if got := r.open(m); got.Body != recent.Body {
+			t.Fatalf("pushed %q, want only the recent change", got.Body)
+		}
+	}
+	if again := r.passOf(p); len(again) != 0 {
+		t.Fatalf("a recorded change was pushed again: %d", len(again))
+	}
+}
+
+func TestUnreadableDomainChangeMemorySendsNothing(t *testing.T) {
+	r := domainChangeRig(t)
+	if err := r.hd.db.SetPushState(pushStateServer, pushStateDomainChange, "not json"); err != nil {
+		t.Fatal(err)
+	}
+	recent := changeAt("recent.example", time.Now().Add(-time.Minute))
+	r.hd.push.domainChanges = func() []domainconn.ChangeNotice { return []domainconn.ChangeNotice{recent} }
+	if sent := r.pass(); len(sent) != 0 {
+		t.Fatalf("unreadable memory pushed %d", len(sent))
 	}
 }
 

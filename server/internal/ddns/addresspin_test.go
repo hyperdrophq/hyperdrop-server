@@ -453,3 +453,40 @@ func TestThisServerNotYetHealthyAfterPublishingIsNotRolledBack(t *testing.T) {
 		t.Fatalf("LastProbe %q, error %q, want the address kept and a retry owed", st.LastProbe, c.LastError)
 	}
 }
+
+func TestARefusedReportStillRollsBackAPublishedAddressTakenByAnotherServer(t *testing.T) {
+	r := newPinRig(t)
+	r.verified()
+	r.tick(closedAddr)
+	if calls := r.calls(); len(calls) != 2 || calls[1].IPv4 != closedAddr {
+		t.Fatalf("an address where nothing answers yet was not published: %v", calls)
+	}
+	// Another server takes the published address, and the next report is
+	// one the server refuses before it checks anything.
+	r.route(closedAddr, r.other.Listener.Addr().String())
+	r.tick(otherAddr)
+	calls := r.calls()
+	if len(calls) != 3 || calls[2] != (recipeCall{IPv4: verifiedAddr, Previous: closedAddr}) {
+		t.Fatalf("the records stayed on another server's address: %v", calls)
+	}
+	st := r.store.Snapshot()
+	c := r.u.Connectivity()
+	if st.LastProbe != verifiedAddr || st.AddressRefusedAt == 0 || !hasEvent(c, "address-refused") ||
+		!hasEvent(c, "address-rolled-back") || !c.Alert {
+		t.Fatalf("rollback state: LastProbe %q, refusedAt %d, alert %v, events %+v", st.LastProbe, st.AddressRefusedAt, c.Alert, c.Events)
+	}
+}
+
+func TestARefusedReportKeepsAPublishedAddressWhereNothingAnswers(t *testing.T) {
+	r := newPinRig(t)
+	r.verified()
+	r.tick(closedAddr)
+	r.tick(otherAddr)
+	if calls := r.calls(); len(calls) != 2 {
+		t.Fatalf("the records moved for an address that proves nothing: %v", calls)
+	}
+	st := r.store.Snapshot()
+	if st.LastProbe != closedAddr || hasEvent(r.u.Connectivity(), "address-rolled-back") {
+		t.Fatalf("LastProbe %q, events %+v", st.LastProbe, r.u.Connectivity().Events)
+	}
+}
