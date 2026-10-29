@@ -127,7 +127,7 @@ func goldenUpdater(t *testing.T, stub *cloudflareStub, now time.Time) *Updater {
 	u.Domain = func() string { return "share.example.com" }
 	u.Now = func() time.Time { return now }
 	u.RecipeHTTP = stub.client()
-	u.ProbeHost = func(_ context.Context, host, ip string) HostStatus {
+	u.ProbeHost = func(_ context.Context, host, ip string, _ []byte) HostStatus {
 		return HostStatus{Host: host, DNS: "current", HTTPS: "valid", CheckedAt: now.Unix()}
 	}
 	return u

@@ -202,7 +202,7 @@ func TestProbeHostFallsBackAndNeverBlamesAnUnansweredLookup(t *testing.T) {
 		"nothing answers":             {[]func(context.Context, string) ([]netip.Addr, error){blocked, blocked, blocked}, "unknown"},
 	} {
 		hostLookups = tc.lookups
-		got := probeHost(context.Background(), "share.example.com", "127.0.0.1", "", 0)
+		got := probeHost(context.Background(), "share.example.com", "127.0.0.1", "", nil, 0)
 		if got.DNS != tc.want {
 			t.Errorf("%s: DNS = %q, want %q", name, got.DNS, tc.want)
 		}
@@ -213,7 +213,7 @@ func TestProbeHostFallsBackAndNeverBlamesAnUnansweredLookup(t *testing.T) {
 		t.Fatal(err)
 	}
 	u := NewUpdater(s, &Client{}, nil)
-	u.ProbeHost = func(_ context.Context, host, _ string) HostStatus {
+	u.ProbeHost = func(_ context.Context, host, _ string, _ []byte) HostStatus {
 		return HostStatus{Host: host, DNS: "unknown", HTTPS: "valid"}
 	}
 	if err := u.verify(context.Background(), "203.0.113.7"); err != nil {

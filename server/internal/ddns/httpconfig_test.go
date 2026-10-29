@@ -73,7 +73,7 @@ func TestCustomUpdateSurvivesRestartHonorsRetryAndVerifiesBothHosts(t *testing.T
 		u.Domain = func() string { return "share.example.com" }
 		u.Now = func() time.Time { return now }
 		u.RecipeHTTP = srv.Client()
-		u.ProbeHost = func(_ context.Context, host, ip string) HostStatus {
+		u.ProbeHost = func(_ context.Context, host, ip string, _ []byte) HostStatus {
 			return HostStatus{Host: host, DNS: "current", HTTPS: "valid", ExpiresAt: now.Add(72 * time.Hour).Unix(), CheckedAt: now.Unix()}
 		}
 		return u

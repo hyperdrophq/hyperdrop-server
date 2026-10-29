@@ -1,8 +1,10 @@
 package ddns
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -128,6 +130,7 @@ func (u *Updater) ConfigureHTTP(config HTTPConfig) error {
 	_ = json.Unmarshal(b, &clone)
 	err := u.store.change(func(s *State) {
 		s.Custom = &clone
+		s.AddressRefusedAt = 0
 		s.Connectivity = Connectivity{Mode: config.Mode, Domain: config.Domain,
 			Provider: config.Provider, ProviderZone: config.ProviderZone, RecipeVersion: config.RecipeVersion,
 			Events: s.Connectivity.Events}
@@ -255,7 +258,8 @@ func (u *Updater) customTick(ctx context.Context) error {
 	if c != nil && u.Domain != nil && c.Domain != u.Domain() {
 		return u.failure(ctx, "DDNS configuration belongs to a different domain; reconfigure it", now+3600, true)
 	}
-	if c != nil && c.Mode == "custom" {
+	custom := c != nil && c.Mode == "custom"
+	if custom {
 		if c.CredentialExpiresAt > 0 && now >= c.CredentialExpiresAt {
 			return u.failure(ctx, "DDNS credentials have expired", now+3600, true)
 		}
@@ -264,7 +268,19 @@ func (u *Updater) customTick(ctx context.Context) error {
 		if s.Pending {
 			lastProbe = s.CustomLastProbe
 		}
-		due := s.Connectivity.LastSuccess == 0 || ip != lastProbe || now-s.Connectivity.LastSuccess >= int64(Heartbeat/time.Second)
+		changed := s.Connectivity.LastSuccess != 0 && ip != lastProbe
+		if changed && s.VerifiedIP != "" && ip != s.VerifiedIP {
+			if refusal := u.refuseAddress(ctx, s, ip); refusal != "" {
+				if err := u.store.change(func(s *State) {
+					s.AddressRefusedAt = now
+					addEvent(&s.Connectivity, now, "address-refused", refusal)
+				}); err != nil {
+					return err
+				}
+				return u.failure(ctx, refusal, now+3600, true)
+			}
+		}
+		due := s.Connectivity.LastSuccess == 0 || changed || now-s.Connectivity.LastSuccess >= int64(Heartbeat/time.Second)
 		if due {
 			if err := u.store.change(func(s *State) {
 				s.Connectivity.LastAttempt = now
@@ -272,40 +288,11 @@ func (u *Updater) customTick(ctx context.Context) error {
 			}); err != nil {
 				return err
 			}
-			hc := recipeClient(c.AllowPrivate && u.PrivateRecipes)
-			if u.RecipeHTTP != nil {
-				hc = u.RecipeHTTP
-			}
-			defer hc.CloseIdleConnections()
-			vars := recipeVars(c, ip, s.Connectivity.PreviousIP)
-			for i, step := range c.Requests {
-				err := executeRequest(ctx, hc, step, vars, i+1)
-				if err != nil {
-					wait := u.Now().Add(backoffFor(s.Connectivity.Failures + 1)).Unix()
-					var failure *RequestFailure
-					terminal := false
-					reason := err.Error()
-					if errors.As(err, &failure) {
-						if failure.RetryAt > wait {
-							wait = failure.RetryAt
-						}
-						terminal = failure.Code == "credentials-rejected" || failure.Code == "invalid-template"
-						if failure.Code == "private-destination" && c.AllowPrivate && !u.PrivateRecipes {
-							// A recipe stored with allowPrivate on a server
-							// whose operator has not allowed it: the reason
-							// names the switch, which only the operator holds.
-							reason = fmt.Sprintf("DDNS request %d: %v", failure.Step, ErrPrivateRecipe)
-							terminal = true
-						}
-					}
-					_ = u.failure(ctx, reason, wait, terminal)
-					return err
-				}
-				if err := u.store.change(func(s *State) {
-					addEvent(&s.Connectivity, now, "request-succeeded", stepAccepted(step.Name, i))
-				}); err != nil {
-					return err
-				}
+			if f, err := u.runRecipe(ctx, c, ip, s.Connectivity.PreviousIP, s.Connectivity.Failures, now); f != nil {
+				_ = u.failure(ctx, f.reason, f.wait, f.terminal)
+				return f.err
+			} else if err != nil {
+				return err
 			}
 			if err := u.store.change(func(s *State) {
 				if s.Pending {
@@ -321,26 +308,238 @@ func (u *Updater) customTick(ctx context.Context) error {
 			}
 		}
 	}
-	return u.verify(ctx, ip)
+	hosts, foreign, err := u.check(ctx, ip)
+	if err != nil {
+		return err
+	}
+	if custom && foreign {
+		st := u.store.Snapshot()
+		published := st.LastProbe
+		if st.Pending {
+			published = st.CustomLastProbe
+		}
+		if st.VerifiedIP != "" && ip != st.VerifiedIP && published == ip {
+			return u.rollBack(ctx, c, ip, st.VerifiedIP, now)
+		}
+	}
+	return u.judge(ctx, hosts)
+}
+
+// refuseAddress answers why the reported address ip must not be published,
+// or "" when it may be. The names service's observation is trusted only as
+// far as this server can prove it answers there: an address where another
+// certificate answers is refused, and after a refusal or a rollback
+// (AddressRefusedAt) so is any address that does not answer with this
+// server's own certificate. Outside that state an address that does not
+// answer at all publishes, because a router without hairpin NAT cannot
+// reach its own public address.
+func (u *Updater) refuseAddress(ctx context.Context, s State, ip string) string {
+	if s.AddressRefusedAt != 0 {
+		if u.addressProvesItself(ctx, ip) {
+			return ""
+		}
+		return "The names service reported " + ip + ", where this server could not prove it answers; DNS stays on " + s.VerifiedIP
+	}
+	if u.addressAnswersElsewhere(ctx, ip) {
+		return "The names service reported " + ip + ", where another server answers with its own certificate; DNS stays on " + s.VerifiedIP
+	}
+	return ""
+}
+
+// rollBack puts the records back on verified, the last address where both
+// hosts answered with this server's certificate, after a check found
+// another certificate at reported, where they point now. The tick ends in a
+// terminal failure either way: if the provider refuses, the records still
+// point at reported and the next due tick finds the mismatch again.
+func (u *Updater) rollBack(ctx context.Context, c *HTTPConfig, reported, verified string, now int64) error {
+	s := u.store.Snapshot()
+	if f, err := u.runRecipe(ctx, c, verified, reported, s.Connectivity.Failures, now); f != nil || err != nil {
+		reason := "Another server answers at " + reported + " with its own certificate, and moving DNS back to " + verified + " failed"
+		if err := u.store.change(func(s *State) {
+			s.AddressRefusedAt = now
+			addEvent(&s.Connectivity, now, "address-rolled-back", reason)
+		}); err != nil {
+			return err
+		}
+		wait := now + 300
+		if f != nil {
+			wait = f.wait
+			err = f.err
+		}
+		_ = u.failure(ctx, reason, wait, true)
+		return err
+	}
+	reason := "Another server answers at " + reported + " with its own certificate; DNS moved back to " + verified
+	if err := u.store.change(func(s *State) {
+		if s.Pending {
+			s.CustomLastProbe = verified
+		} else {
+			s.LastProbe = verified
+		}
+		s.AddressRefusedAt = now
+		addEvent(&s.Connectivity, now, "address-rolled-back", reason)
+	}); err != nil {
+		return err
+	}
+	return u.failure(ctx, reason, now+3600, true)
+}
+
+// recipeFailure is a request of the recipe the provider refused: the reason
+// to record, when to try again, and whether only a person can fix it.
+type recipeFailure struct {
+	reason   string
+	wait     int64
+	terminal bool
+	err      error
+}
+
+// runRecipe sends every request of c's recipe with ipv4 = ip and
+// previous_ipv4 = previous, logging each accepted one. It answers the first
+// refusal, or an error writing the activity log.
+func (u *Updater) runRecipe(ctx context.Context, c *HTTPConfig, ip, previous string, failures int, now int64) (*recipeFailure, error) {
+	hc := recipeClient(c.AllowPrivate && u.PrivateRecipes)
+	if u.RecipeHTTP != nil {
+		hc = u.RecipeHTTP
+	}
+	defer hc.CloseIdleConnections()
+	vars := recipeVars(c, ip, previous)
+	for i, step := range c.Requests {
+		err := executeRequest(ctx, hc, step, vars, i+1)
+		if err != nil {
+			f := &recipeFailure{reason: err.Error(), wait: u.Now().Add(backoffFor(failures + 1)).Unix(), err: err}
+			var failure *RequestFailure
+			if errors.As(err, &failure) {
+				if failure.RetryAt > f.wait {
+					f.wait = failure.RetryAt
+				}
+				f.terminal = failure.Code == "credentials-rejected" || failure.Code == "invalid-template"
+				if failure.Code == "private-destination" && c.AllowPrivate && !u.PrivateRecipes {
+					// A recipe stored with allowPrivate on a server
+					// whose operator has not allowed it: the reason
+					// names the switch, which only the operator holds.
+					f.reason = fmt.Sprintf("DDNS request %d: %v", failure.Step, ErrPrivateRecipe)
+					f.terminal = true
+				}
+			}
+			return f, nil
+		}
+		if err := u.store.change(func(s *State) {
+			addEvent(&s.Connectivity, now, "request-succeeded", stepAccepted(step.Name, i))
+		}); err != nil {
+			return nil, err
+		}
+	}
+	return nil, nil
 }
 
 func (u *Updater) verify(ctx context.Context, ip string) error {
+	hosts, _, err := u.check(ctx, ip)
+	if err != nil {
+		return err
+	}
+	return u.judge(ctx, hosts)
+}
+
+func (u *Updater) hostNames() []string {
 	if u.Domain == nil || u.Domain() == "" {
 		return nil
 	}
 	domain := u.Domain()
+	return []string{domain, "files." + domain}
+}
+
+// pinFor is the leaf certificate this process serves for host, DER-encoded,
+// or nil when it holds none for it yet (a first boot whose certificate
+// waits for the records): a nil pin probes as any trusted certificate.
+func (u *Updater) pinFor(host string) []byte {
+	if u.LocalLeaf == nil {
+		return nil
+	}
+	return u.LocalLeaf(host)
+}
+
+func (u *Updater) serverID() string {
+	if u.ServerID == nil {
+		return ""
+	}
+	return u.ServerID()
+}
+
+// probe checks host at ip, pinned to the leaf this process serves for it,
+// and reports whether a pin applied. withDNS selects the full probeHost;
+// without it only HTTPS at the address is checked, which is what a check
+// before the records move can ask. A certificate renewed while the probe
+// ran is read again once, so this server's fresh leaf is never taken for
+// another server's.
+func (u *Updater) probe(ctx context.Context, host, ip string, withDNS bool, now int64) (HostStatus, bool) {
+	run := func(pin []byte) HostStatus {
+		switch {
+		case u.ProbeHost != nil:
+			return u.ProbeHost(ctx, host, ip, pin)
+		case withDNS:
+			return probeHost(ctx, host, ip, u.serverID(), pin, now)
+		}
+		out := HostStatus{Host: host, DNS: "unknown", CheckedAt: now}
+		out.HTTPS, out.ExpiresAt = probeHTTPS(ctx, host, ip, u.serverID(), pin)
+		return out
+	}
+	pin := u.pinFor(host)
+	h := run(pin)
+	if pin != nil && h.HTTPS == "server-identity-mismatch" {
+		if fresh := u.pinFor(host); fresh != nil && !bytes.Equal(fresh, pin) {
+			pin = fresh
+			h = run(pin)
+		}
+	}
+	return h, pin != nil
+}
+
+// addressAnswersElsewhere reports whether a pinned probe of either host at
+// ip reaches a server presenting a certificate other than this server's.
+// An address where nothing answers, or where no pin applies, is not one.
+func (u *Updater) addressAnswersElsewhere(ctx context.Context, ip string) bool {
 	now := u.Now().Unix()
-	hosts := []HostStatus{}
-	for _, host := range []string{domain, "files." + domain} {
-		if u.ProbeHost != nil {
-			hosts = append(hosts, u.ProbeHost(ctx, host, ip))
-			continue
+	for _, host := range u.hostNames() {
+		if h, pinned := u.probe(ctx, host, ip, false, now); pinned && h.HTTPS == "server-identity-mismatch" {
+			return true
 		}
-		identity := ""
-		if u.ServerID != nil {
-			identity = u.ServerID()
+	}
+	return false
+}
+
+// addressProvesItself reports whether both hosts answer at ip with this
+// server's own certificate.
+func (u *Updater) addressProvesItself(ctx context.Context, ip string) bool {
+	now := u.Now().Unix()
+	hosts := u.hostNames()
+	for _, host := range hosts {
+		if h, pinned := u.probe(ctx, host, ip, false, now); !pinned || h.HTTPS != "valid" {
+			return false
 		}
-		hosts = append(hosts, probeHost(ctx, host, ip, identity, now))
+	}
+	return len(hosts) > 0
+}
+
+// check probes both hosts at ip and records what it found. foreign reports
+// a pinned probe that reached another server. Both hosts valid under a pin
+// record ip as the last verified address and end the strict state that a
+// refusal or a rollback began.
+func (u *Updater) check(ctx context.Context, ip string) (hosts []HostStatus, foreign bool, err error) {
+	names := u.hostNames()
+	if names == nil {
+		return nil, false, nil
+	}
+	now := u.Now().Unix()
+	proven := true
+	for _, host := range names {
+		h, pinned := u.probe(ctx, host, ip, true, now)
+		hosts = append(hosts, h)
+		if pinned && h.HTTPS == "server-identity-mismatch" {
+			foreign = true
+		}
+		if !pinned || h.HTTPS != "valid" {
+			proven = false
+		}
 	}
 	before := u.store.Snapshot().Connectivity.Hosts
 	if err := u.store.change(func(s *State) {
@@ -350,9 +549,22 @@ func (u *Updater) verify(ctx context.Context, ip string) error {
 				addEvent(&s.Connectivity, now, "verification", h.Host+": DNS "+h.DNS+", HTTPS "+h.HTTPS)
 			}
 		}
+		if proven && s.Custom != nil {
+			s.VerifiedIP = ip
+			s.AddressRefusedAt = 0
+		}
 	}); err != nil {
-		return err
+		return nil, false, err
 	}
+	return hosts, foreign, nil
+}
+
+// judge turns a check's hosts into the tick's outcome.
+func (u *Updater) judge(ctx context.Context, hosts []HostStatus) error {
+	if hosts == nil {
+		return nil
+	}
+	now := u.Now().Unix()
 	for _, h := range hosts {
 		if h.IPv6Present {
 			return u.failure(ctx, "AAAA records are present; IPv6 reachability is not verified", now+300, false)
@@ -394,9 +606,19 @@ func publicLookup(resolverIP string) func(context.Context, string) ([]netip.Addr
 	}
 }
 
+// probeRoots and probeAddress are the probe's seams for tests: a nil pool
+// is the system's roots, and the address dialled for ip is its port 443.
+var (
+	probeRoots   *x509.CertPool
+	probeAddress = func(ip string) string { return net.JoinHostPort(ip, "443") }
+)
+
 // This is explicitly a check FROM THE SERVER. It does not claim to prove
-// inbound internet reachability through a home router's NAT.
-func probeHost(ctx context.Context, host, ip, serverID string, now int64) HostStatus {
+// inbound internet reachability through a home router's NAT. A non-nil pin
+// is the leaf certificate this server serves for host: HTTPS is "valid"
+// only when the address presents that very leaf, and
+// "server-identity-mismatch" when it presents another, however trusted.
+func probeHost(ctx context.Context, host, ip, serverID string, pin []byte, now int64) HostStatus {
 	out := HostStatus{Host: host, DNS: "unknown", HTTPS: "unchecked", CheckedAt: now}
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
@@ -434,32 +656,38 @@ func probeHost(ctx context.Context, host, ip, serverID string, now int64) HostSt
 		}
 		out.DNS = "current"
 	}
-	tr := &http.Transport{TLSClientConfig: &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}, DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-		return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, net.JoinHostPort(ip, "443"))
+	out.HTTPS, out.ExpiresAt = probeHTTPS(ctx, host, ip, serverID, pin)
+	return out
+}
+
+// probeHTTPS is probeHost's HTTPS half: it dials ip itself, whatever DNS
+// says, and answers the HTTPS verdict and the presented leaf's expiry.
+func probeHTTPS(ctx context.Context, host, ip, serverID string, pin []byte) (string, int64) {
+	tr := &http.Transport{TLSClientConfig: &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12, RootCAs: probeRoots}, DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+		return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, probeAddress(ip))
 	}}
 	defer tr.CloseIdleConnections()
 	hc := &http.Client{Transport: tr, Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	req, _ := http.NewRequestWithContext(ctx, "GET", "https://"+host+"/api/health", nil)
 	res, err := hc.Do(req)
 	if err != nil {
-		out.HTTPS = "unreachable-or-untrusted"
-		return out
+		return "unreachable-or-untrusted", 0
 	}
 	defer res.Body.Close()
 	if res.TLS == nil || len(res.TLS.PeerCertificates) == 0 {
-		out.HTTPS = "untrusted"
-		return out
+		return "untrusted", 0
 	}
-	out.ExpiresAt = res.TLS.PeerCertificates[0].NotAfter.Unix()
+	leaf := res.TLS.PeerCertificates[0]
+	if pin != nil && !bytes.Equal(leaf.Raw, pin) {
+		return "server-identity-mismatch", 0
+	}
 	var health struct {
 		ServerID string `json:"serverID"`
 	}
 	if res.StatusCode != 200 || json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&health) != nil || serverID != "" && health.ServerID != serverID {
-		out.HTTPS = "server-identity-mismatch"
-		return out
+		return "server-identity-mismatch", leaf.NotAfter.Unix()
 	}
-	out.HTTPS = "valid"
-	return out
+	return "valid", leaf.NotAfter.Unix()
 }
 
 func (u *Updater) CertificateEvent(event string, data map[string]any) {

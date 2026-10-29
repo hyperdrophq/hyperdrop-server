@@ -350,6 +350,38 @@ func storedCertificate(ctx context.Context, storage certmagic.Storage, name stri
 	return nil, nil, false
 }
 
+// localLeaf answers the DER leaf certificate get selects for a TLS client
+// naming host, or nil when this server holds none for it (a first boot whose
+// certificate waits for its records). The ClientHello is the one a Go client
+// offers, so the selection matches what the custom DDNS probe is served, and
+// it carries a placeholder connection because CertMagic logs the remote
+// address when no certificate matches.
+func localLeaf(get func(context.Context, *tls.ClientHelloInfo) (*tls.Certificate, error), host string) []byte {
+	clientConn, serverConn := net.Pipe()
+	defer clientConn.Close()
+	defer serverConn.Close()
+	cert, err := get(context.Background(), &tls.ClientHelloInfo{
+		Conn:       serverConn,
+		ServerName: host,
+		CipherSuites: []uint16{
+			tls.TLS_AES_128_GCM_SHA256, tls.TLS_AES_256_GCM_SHA384, tls.TLS_CHACHA20_POLY1305_SHA256,
+			tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+			tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384, tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+		},
+		SignatureSchemes: []tls.SignatureScheme{
+			tls.ECDSAWithP256AndSHA256, tls.ECDSAWithP384AndSHA384, tls.Ed25519,
+			tls.PSSWithSHA256, tls.PSSWithSHA384, tls.PKCS1WithSHA256, tls.PKCS1WithSHA384,
+		},
+		SupportedCurves:   []tls.CurveID{tls.X25519, tls.CurveP256, tls.CurveP384},
+		SupportedPoints:   []uint8{0},
+		SupportedVersions: []uint16{tls.VersionTLS13, tls.VersionTLS12},
+	})
+	if err != nil || cert == nil || len(cert.Certificate) == 0 {
+		return nil
+	}
+	return cert.Certificate[0]
+}
+
 // carriedOverCertificateUsable reports whether a certificate storage holds for
 // fileOrigin is worth serving until the paired certificate arrives: it has to
 // parse, it has to carry fileOrigin, and it has to be valid at now. Anything
@@ -1200,6 +1232,10 @@ func main() {
 	})
 	magic := certmagic.New(certCache, certmagic.Default)
 	bootstrapTLS := &bootstrapCertificateSelector{getCertificate: magic.GetCertificate}
+	// Custom DDNS pins its HTTPS checks to the leaf this process serves.
+	// Set before the update loop starts and before the API serves the
+	// connectivity check, the two callers that read it concurrently.
+	updater.LocalLeaf = func(host string) []byte { return localLeaf(magic.GetCertificateWithContext, host) }
 	bootstrapTLS.observe(publicIP)
 	domainACME := certmagic.NewACMEIssuer(magic, certmagic.DefaultACME)
 	ipTemplate := certmagic.DefaultACME

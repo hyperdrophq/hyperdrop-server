@@ -138,7 +138,7 @@ func newAddressRig(t *testing.T, current string) *addressRig {
 	up.Domain = dom.Current
 	up.ServerID = func() string { return "server-1" }
 	up.Connected = dom.Adopt
-	up.ProbeHost = func(_ context.Context, host, _ string) ddns.HostStatus {
+	up.ProbeHost = func(_ context.Context, host, _ string, _ []byte) ddns.HostStatus {
 		return ddns.HostStatus{Host: host, DNS: "current", HTTPS: "valid"}
 	}
 	r.up, r.store = up, store

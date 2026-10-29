@@ -211,7 +211,7 @@ func TestReviewPendingApprovalKeepsCustomDNSUpdating(t *testing.T) {
 	u.Now = func() time.Time { return now }
 	u.Domain = func() string { return "share.example.com" }
 	u.RecipeHTTP = provider.Client()
-	u.ProbeHost = func(_ context.Context, host, ip string) HostStatus {
+	u.ProbeHost = func(_ context.Context, host, ip string, _ []byte) HostStatus {
 		return HostStatus{Host: host, DNS: "current", HTTPS: "valid"}
 	}
 	if err := st.change(func(s *State) {
@@ -285,7 +285,7 @@ func TestCustomUpdatesDoNotStarveApprovedPublicationRetry(t *testing.T) {
 	now := time.Unix(2000000000, 0)
 	u.Now = func() time.Time { return now }
 	u.Domain = func() string { return "old.example.com" }
-	u.ProbeHost = func(_ context.Context, host, ip string) HostStatus {
+	u.ProbeHost = func(_ context.Context, host, ip string, _ []byte) HostStatus {
 		return HostStatus{Host: host, DNS: "current", HTTPS: "valid"}
 	}
 	_ = st.change(func(s *State) { s.Custom = &HTTPConfig{Mode: "external", Domain: "old.example.com"} })
@@ -460,7 +460,7 @@ func TestCustomObservationCannotHideManagedIPChangeDuringAdoptionRetry(t *testin
 	u, st := emptyUpdaterFor(t, registry)
 	u.Domain = func() string { return "old.example.com" }
 	u.RecipeHTTP = provider.Client()
-	u.ProbeHost = func(_ context.Context, host, ip string) HostStatus {
+	u.ProbeHost = func(_ context.Context, host, ip string, _ []byte) HostStatus {
 		return HostStatus{Host: host, DNS: "current", HTTPS: "valid"}
 	}
 	_ = st.change(func(s *State) {

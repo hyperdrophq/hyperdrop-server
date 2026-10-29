@@ -53,6 +53,16 @@ type State struct {
 	CustomLastProbe string       `json:"customLastProbe,omitempty"`
 	LastProbe       string       `json:"lastProbe,omitempty"`
 	LastError       string       `json:"lastError,omitempty"`
+	// VerifiedIP is the last address where both hosts answered custom
+	// DDNS's check with this server's own certificate, and the address a
+	// rollback restores.
+	VerifiedIP string `json:"verifiedIP,omitempty"`
+	// AddressRefusedAt is when custom DDNS last refused or rolled back a
+	// reported address. While it is set, a changed address publishes only
+	// when it answers with this server's certificate; a pinned check that
+	// passes, or a replaced recipe, clears it. Neither field is ever part of
+	// Connectivity, the status document.
+	AddressRefusedAt int64 `json:"addressRefusedAt,omitempty"`
 }
 
 // tokenRefused reports whether the registry has refused the token on file.
@@ -117,7 +127,8 @@ func (s *Store) BeginClaim(name, token, serverID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := State{Name: strings.ToLower(strings.TrimSpace(name)), Token: strings.TrimSpace(token),
-		CustomLastProbe: s.st.LastProbe, Pending: true, ServerID: strings.TrimSpace(serverID), Custom: s.st.Custom, Connectivity: s.st.Connectivity}
+		CustomLastProbe: s.st.LastProbe, Pending: true, ServerID: strings.TrimSpace(serverID), Custom: s.st.Custom, Connectivity: s.st.Connectivity,
+		VerifiedIP: s.st.VerifiedIP, AddressRefusedAt: s.st.AddressRefusedAt}
 	return s.commit(next)
 }
 
@@ -131,6 +142,8 @@ func (s *Store) ConfirmClaim() error {
 	next.Pending = false
 	next.Approved = false
 	next.Custom = nil
+	next.VerifiedIP = ""
+	next.AddressRefusedAt = 0
 	next.Connectivity = Connectivity{}
 	next.Enrollment = nil
 	next.ServerID = ""
@@ -157,6 +170,8 @@ func (s *Store) clear(disconnected bool) error {
 	if s.st.Pending {
 		next.Custom = s.st.Custom
 		next.LastProbe = s.st.CustomLastProbe
+		next.VerifiedIP = s.st.VerifiedIP
+		next.AddressRefusedAt = s.st.AddressRefusedAt
 	}
 	return s.commit(next)
 }

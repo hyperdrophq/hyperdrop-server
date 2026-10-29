@@ -450,7 +450,11 @@ add nothing to what they can already read.
 
 **`<data>/ddns`** holds the free name's bearer token and a custom DDNS recipe with its DNS
 provider credentials, in plaintext (mode 0600): whoever reads it can update that name's or that
-zone's records.
+zone's records. It also holds `verifiedIP`, the last address where both hosts answered custom
+DDNS's HTTPS check with this server's own certificate, and `addressRefusedAt`, when custom DDNS
+last refused a reported address or moved the records back from one. Custom DDNS publishes an
+address the names service reports only where no other certificate answers, and after a refusal
+only where this server's own certificate does. Neither field is part of the connectivity status.
 
 **`<data>/certmagic`** holds the TLS private keys.
 

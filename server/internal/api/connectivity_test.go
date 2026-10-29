@@ -22,7 +22,7 @@ func TestConnectivityIsAdminOnlyAndConfigurationRequiresPassword(t *testing.T) {
 	}
 	u := ddns.NewUpdater(s, &ddns.Client{}, func(context.Context) (string, bool) { return "8.8.8.8", true })
 	u.Domain = func() string { return "share.example.com" }
-	u.ProbeHost = func(_ context.Context, host, ip string) ddns.HostStatus {
+	u.ProbeHost = func(_ context.Context, host, ip string, _ []byte) ddns.HostStatus {
 		return ddns.HostStatus{Host: host, DNS: "current", HTTPS: "valid"}
 	}
 	t.Cleanup(u.Stop)

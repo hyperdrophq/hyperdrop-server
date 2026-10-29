@@ -31,7 +31,12 @@ type Updater struct {
 	Connected  func(string) error // adopt and manage certificates after approved publication
 	Domain     func() string
 	ServerID   func() string
-	ProbeHost  func(context.Context, string, string) HostStatus
+	ProbeHost  func(ctx context.Context, host, ip string, pin []byte) HostStatus // test hook for probeHost
+	// LocalLeaf answers the DER leaf certificate this process serves for
+	// host, or nil while it holds none. Custom DDNS pins its HTTPS checks to
+	// it, so an address answering with another certificate is never taken
+	// for this server's.
+	LocalLeaf func(host string) []byte
 	// PrivateRecipes is the operator's HYPERDROP_DDNS_ALLOW_PRIVATE=1: only
 	// then may a recipe's allowPrivate reach private or reserved addresses.
 	// The admin role writes recipes and is not the network's operator, so
