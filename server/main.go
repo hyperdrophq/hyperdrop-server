@@ -67,7 +67,7 @@ import (
 	"hyperdrop/server/internal/webapp"
 )
 
-const version = "1.4.0"
+const version = "1.5.0"
 
 // official is "true" in the binaries HyperDrop's own build scripts make
 // (-ldflags "-X main.official=true"). A build without it, such as a fork or
@@ -988,9 +988,10 @@ func main() {
 			log.Printf("ddns: taking %s: %v", ddns.FQDN(bc.DDNSName), err)
 		}
 	}
-	// HYPERDROP_DOMAIN is the boot-time source of truth. Adopt rather than
-	// Set: Set verifies the domain already resolves HERE, which cannot be
-	// true yet on a server that has not started serving.
+	// A stored domain wins over HYPERDROP_DOMAIN; the variable seeds a server
+	// that has none. Adopt rather than Set: Set verifies the domain already
+	// resolves HERE, which cannot be true yet on a server that has not
+	// started serving.
 	if domainName != "" && dom.Current() != domainName {
 		if err := dom.Adopt(domainName); err != nil {
 			// A free name that could not be claimed must not stop the

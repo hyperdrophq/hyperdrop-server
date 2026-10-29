@@ -57,7 +57,7 @@ func writeReleaseVolume(t *testing.T, dataDir string, now time.Time) rollbackVol
 	}
 	// The web fetch's record of the server version it last fetched for is
 	// a settings row the previous release never names.
-	if err := db.SetSetting("webapp.fetchedFor", "1.3.2"); err != nil {
+	if err := db.SetSetting("webapp.fetchedFor", "1.4.0"); err != nil {
 		t.Fatal(err)
 	}
 	var v rollbackVolume
@@ -517,7 +517,7 @@ func TestTheSettingRollsBackUnread(t *testing.T) {
 	if err != nil {
 		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
 	}
-	if err := prev.SetSetting("webapp.fetchedFor", "1.3.2"); err != nil {
+	if err := prev.SetSetting("webapp.fetchedFor", "1.4.0"); err != nil {
 		t.Fatalf("server %s edits a setting: %v", prevrelease.Version, err)
 	}
 	if err := prev.Close(); err != nil {
