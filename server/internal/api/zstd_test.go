@@ -220,14 +220,12 @@ func zstdTinyUpload(t *testing.T, h http.Handler, id, name string) *httptest.Res
 func TestANinthDecoderWaitsForASlot(t *testing.T) {
 	h := newTestAPI(t)
 	id := createShare(t, h, "z")
-	holdSlots(cap(zstdSlots))
+	defer holdSlots(cap(zstdSlots) - 1)()
+	zstdSlots <- struct{}{}
 	time.AfterFunc(50*time.Millisecond, func() { <-zstdSlots })
 	rec := zstdTinyUpload(t, h, id, "ninth")
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("a ninth upload = %d %s, want 201", rec.Code, rec.Body)
-	}
-	for len(zstdSlots) > 0 {
-		<-zstdSlots
 	}
 }
 
