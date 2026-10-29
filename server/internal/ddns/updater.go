@@ -289,14 +289,68 @@ func (u *Updater) LastClaimError() string {
 	return u.lastClaimError
 }
 
-// Tick decides whether to post, and posts. It is exported so POST
-// /api/connectivity/check can force one rather than wait for the next
-// scheduled tick; a forced tick respects a provider or registry retry
-// deadline like a scheduled one.
+// Tick decides whether to post, and posts: the update loop's step. A server
+// holding neither a free name nor a DDNS recipe is not watched, and its tick
+// sends nothing anywhere: no observation of its public IPv4 through the names
+// service and no lookup at a public resolver.
 func (u *Updater) Tick(ctx context.Context) error {
 	u.tickMu.Lock()
 	defer u.tickMu.Unlock()
 	return u.postLocked(ctx)
+}
+
+// CheckNow is POST /api/connectivity/check, a tick an administrator asked
+// for. On a watched server it is Tick, and respects a provider or registry
+// retry deadline like a scheduled one. On a server that is not watched it
+// runs the one address and hostname check that server ever makes: the names
+// service's observation of its public IPv4, then both hostnames through the
+// public resolvers and over HTTPS. Its result schedules no retry and raises
+// no alert, because nothing follows it up.
+func (u *Updater) CheckNow(ctx context.Context) error {
+	u.tickMu.Lock()
+	defer u.tickMu.Unlock()
+	if !watched(u.store.Snapshot()) {
+		return u.checkUnwatchedLocked(ctx)
+	}
+	return u.postLocked(ctx)
+}
+
+// watched reports whether the update loop keeps an address current for st:
+// a free name (held, or being connected) or a DDNS recipe, custom or
+// external. Only a watched server observes its address on a schedule.
+func watched(st State) bool { return st.Name != "" || st.Custom != nil }
+
+// checkUnwatchedLocked is CheckNow on a server that is not watched.
+func (u *Updater) checkUnwatchedLocked(ctx context.Context) error {
+	if u.hostNames() == nil {
+		return nil
+	}
+	now := u.Now().Unix()
+	ip, known := u.addr(ctx)
+	if !known {
+		_ = u.observe("", now)
+		return u.failure(ctx, "Public IPv4 observation failed", 0, false)
+	}
+	if err := u.observe(ip, now); err != nil {
+		return err
+	}
+	return u.verify(ctx, ip)
+}
+
+// settleUnwatchedLocked is a scheduled tick on a server that is not watched.
+// It observes and resolves nothing. A retry time, an incident or an alert in
+// the status would describe monitoring this server does not do, so any the
+// status holds is cleared; the readings of the last check stay.
+func (u *Updater) settleUnwatchedLocked() error {
+	c := u.store.Snapshot().Connectivity
+	if c.NextAttempt == 0 && c.IncidentAt == 0 && !c.Alert {
+		return nil
+	}
+	return u.store.change(func(s *State) {
+		s.Connectivity.NextAttempt = 0
+		s.Connectivity.IncidentAt = 0
+		s.Connectivity.Alert = false
+	})
 }
 
 // postLocked is Tick's body, called with tickMu already held. Take needs
@@ -322,6 +376,9 @@ func (u *Updater) postLocked(ctx context.Context) error {
 func (u *Updater) managedPostLocked(ctx context.Context) error {
 	st := u.store.Snapshot()
 	if st.Name == "" || st.Token == "" {
+		if st.Custom == nil {
+			return u.settleUnwatchedLocked()
+		}
 		if u.Domain != nil && u.Domain() != "" {
 			return u.customTick(ctx)
 		}

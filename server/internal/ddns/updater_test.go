@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -614,6 +616,172 @@ func TestAnUnconfiguredServerNeverPosts(t *testing.T) {
 	}
 	if posts.Load() != 0 {
 		t.Fatalf("posted %d times with no name", posts.Load())
+	}
+}
+
+// countLookups replaces the public resolvers probeHost asks with one that
+// counts its calls and answers that the name does not exist, so a check ends
+// at DNS without dialling anything.
+func countLookups(t *testing.T) *atomic.Int64 {
+	t.Helper()
+	saved := hostLookups
+	t.Cleanup(func() { hostLookups = saved })
+	var n atomic.Int64
+	hostLookups = []func(context.Context, string) ([]netip.Addr, error){
+		func(_ context.Context, host string) ([]netip.Addr, error) {
+			n.Add(1)
+			return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+		},
+	}
+	return &n
+}
+
+// tickSeveral runs n scheduled ticks, a tick interval apart.
+func tickSeveral(t *testing.T, u *Updater, now *time.Time, n int) {
+	t.Helper()
+	for range n {
+		_ = u.Tick(context.Background())
+		*now = now.Add(TickInterval + time.Minute)
+	}
+}
+
+// A server with a domain of its own, no free name and no DDNS recipe is not
+// watched: its scheduled ticks never ask the names service for its address
+// and never ask a public resolver for its hostnames.
+func TestAnOwnDomainServerSendsNothingOnItsSchedule(t *testing.T) {
+	lookups := countLookups(t)
+	var observed atomic.Int64
+	s, _ := tempStore(t)
+	// What an earlier check left in the status: a retry time and an alert.
+	if err := s.change(func(s *State) {
+		s.Connectivity.NextAttempt, s.Connectivity.IncidentAt, s.Connectivity.Alert = 1, 1, true
+		s.Connectivity.LastError = "share.example.com: HTTPS unreachable-or-untrusted"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	u := NewUpdater(s, &Client{BaseURL: "http://127.0.0.1:1"}, func(context.Context) (string, bool) {
+		observed.Add(1)
+		return "203.0.113.7", true
+	})
+	u.Domain = func() string { return "share.example.com" }
+	now := time.Unix(1_800_000_000, 0)
+	u.Now = func() time.Time { return now }
+
+	tickSeveral(t, u, &now, 5)
+	if observed.Load() != 0 || lookups.Load() != 0 {
+		t.Fatalf("scheduled ticks observed the address %d times and asked a resolver %d times, want neither",
+			observed.Load(), lookups.Load())
+	}
+	c := u.Connectivity()
+	if c.Mode != "external" || c.NextAttempt != 0 || c.IncidentAt != 0 || c.Alert {
+		t.Fatalf("an unwatched server reports scheduled monitoring: %+v", c)
+	}
+	if c.LastError == "" {
+		t.Fatal("the last check's reading was dropped")
+	}
+}
+
+// An administrator's check of an unwatched server checks the address and
+// both hostnames once, on that request, and schedules nothing after it.
+func TestCheckNowOnAnOwnDomainServerChecksOnce(t *testing.T) {
+	lookups := countLookups(t)
+	var observed atomic.Int64
+	s, _ := tempStore(t)
+	u := NewUpdater(s, &Client{BaseURL: "http://127.0.0.1:1"}, func(context.Context) (string, bool) {
+		observed.Add(1)
+		return "203.0.113.7", true
+	})
+	u.Domain = func() string { return "share.example.com" }
+	now := time.Unix(1_800_000_000, 0)
+	u.Now = func() time.Time { return now }
+
+	if err := u.CheckNow(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if observed.Load() != 1 || lookups.Load() != 2 {
+		t.Fatalf("the check observed %d times and looked up %d names, want 1 and 2", observed.Load(), lookups.Load())
+	}
+	c := u.Connectivity()
+	if c.PublicIP != "203.0.113.7" || len(c.Hosts) != 2 || c.LastError == "" {
+		t.Fatalf("the check's readings are missing: %+v", c)
+	}
+	if c.NextAttempt != 0 || c.IncidentAt != 0 || c.Alert {
+		t.Fatalf("a check nothing follows up scheduled a retry or opened an incident: %+v", c)
+	}
+	// Two more checks fifteen minutes apart still raise no alert.
+	for range 2 {
+		now = now.Add(16 * time.Minute)
+		_ = u.CheckNow(context.Background())
+	}
+	if c := u.Connectivity(); c.Alert || c.NextAttempt != 0 {
+		t.Fatalf("repeated checks alerted: %+v", c)
+	}
+	tickSeveral(t, u, &now, 3)
+	if observed.Load() != 3 || lookups.Load() != 6 {
+		t.Fatalf("scheduled ticks after the checks observed or resolved: %d, %d", observed.Load(), lookups.Load())
+	}
+}
+
+// A server holding a free name keeps observing its address and checking
+// its hostnames on every tick.
+func TestAFreeNameServerStillObservesOnItsSchedule(t *testing.T) {
+	lookups := countLookups(t)
+	var posts, observed atomic.Int64
+	ip := "203.0.113.7"
+	srv := fakeService(t, &posts, &ip)
+	defer srv.Close()
+	u, _ := updaterFor(t, srv, func(context.Context) (string, bool) {
+		observed.Add(1)
+		return ip, true
+	})
+	u.Domain = func() string { return "alice.hyperdrop.link" }
+	now := time.Unix(1_800_000_000, 0)
+	u.Now = func() time.Time { return now }
+
+	tickSeveral(t, u, &now, 3)
+	if observed.Load() != 3 || lookups.Load() != 6 || posts.Load() != 1 {
+		t.Fatalf("free name: observed %d, lookups %d, posts %d; want 3, 6, 1", observed.Load(), lookups.Load(), posts.Load())
+	}
+}
+
+// A server with a DDNS recipe, custom or external, keeps observing its
+// address and checking its hostnames on every tick.
+func TestARecipeServerStillObservesOnItsSchedule(t *testing.T) {
+	for _, mode := range []string{"external", "custom"} {
+		t.Run(mode, func(t *testing.T) {
+			lookups := countLookups(t)
+			var observed, requests atomic.Int64
+			provider := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				requests.Add(1)
+				_, _ = w.Write([]byte(`{"success":true}`))
+			}))
+			defer provider.Close()
+			s, _ := tempStore(t)
+			u := NewUpdater(s, &Client{BaseURL: "http://127.0.0.1:1"}, func(context.Context) (string, bool) {
+				observed.Add(1)
+				return "203.0.113.7", true
+			})
+			u.Domain = func() string { return "share.example.com" }
+			u.RecipeHTTP = provider.Client()
+			now := time.Unix(1_800_000_000, 0)
+			u.Now = func() time.Time { return now }
+			cfg := HTTPConfig{Mode: mode, Domain: "share.example.com"}
+			if mode == "custom" {
+				cfg.Requests = []HTTPRequest{{Method: "PUT", URL: provider.URL + "/a", SuccessJSON: map[string]any{"success": true}}}
+			}
+			if err := u.ConfigureHTTP(cfg); err != nil {
+				t.Fatal(err)
+			}
+			// The hostnames never resolve here, so each check fails and
+			// waits out its five-minute retry; the ticks are spaced past it.
+			tickSeveral(t, u, &now, 3)
+			if observed.Load() != 3 || lookups.Load() != 6 {
+				t.Fatalf("%s recipe: observed %d, lookups %d; want 3, 6", mode, observed.Load(), lookups.Load())
+			}
+			if mode == "custom" && requests.Load() == 0 {
+				t.Fatal("the custom recipe never ran")
+			}
+		})
 	}
 }
 

@@ -167,12 +167,19 @@ func (u *Updater) failure(ctx context.Context, code string, next int64, terminal
 		c := &s.Connectivity
 		c.Failures++
 		c.LastError = code
+		addEvent(c, now, "failure", code)
+		if !watched(*s) {
+			// An administrator's check of a server that is not watched:
+			// no retry follows it, so it schedules none and opens no
+			// incident.
+			c.NextAttempt, c.IncidentAt, c.Alert = 0, 0, false
+			return
+		}
 		c.NextAttempt = next
 		if c.IncidentAt == 0 {
 			c.IncidentAt = now
 		}
 		c.Alert = terminal || now-c.IncidentAt >= 15*60
-		addEvent(c, now, "failure", code)
 	})
 	if err == nil && !wasAlert && u.store.Snapshot().Connectivity.Alert {
 		u.notify(ctx, "failure", code)
@@ -188,6 +195,9 @@ func (u *Updater) healthy(ctx context.Context) error {
 		c.Failures = 0
 		c.LastError = ""
 		c.NextAttempt = now + int64(TickInterval/time.Second)
+		if !watched(*s) {
+			c.NextAttempt = 0
+		}
 		c.IncidentAt = 0
 		c.Alert = false
 		if old.LastError != "" {

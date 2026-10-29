@@ -107,9 +107,12 @@ listed in [`docs/configuration.md`](docs/configuration.md#environment-variables)
   talks to HyperDrop's name registry to claim it and keep its address current.
 - **Custom DDNS**: only when an admin sets up a DDNS recipe, the server sends that recipe's
   requests to the provider it names.
-- **Address checks**: while a free name or a DDNS recipe is configured, the server checks its own
-  records by asking the public resolvers `1.1.1.1` and `8.8.8.8` (then the system resolver) and by
-  fetching its own `/api/health` over HTTPS at its public address.
+- **Address checks**: while a free name or a DDNS recipe is configured, the server learns its
+  public IPv4 from HyperDrop's name registry (`GET /v1/ip`) about every five minutes and checks
+  its own records by asking the public resolvers `1.1.1.1` and `8.8.8.8` (then the system
+  resolver) and by fetching its own `/api/health` over HTTPS at its public address. A server with
+  its own domain and neither makes these checks only when an admin runs one
+  (`POST /api/connectivity/check`); its schedule sends nothing.
 - **Reachability check**: a server installed behind NAT (`HYPERDROP_BEHIND_NAT=1`) asks the
   same registry which public address it leaves from and whether its ports 443 and 80 answer from
   outside, so the apps can say what the router still needs. It also asks the router itself over

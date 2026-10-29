@@ -465,6 +465,7 @@ sensitive part of it.
 
 **What the server sends elsewhere.** Push notifications leave sealed to the device; the relay sees
 a handle, a collapse id and ciphertext ([`docs/api.md` § Push notifications](api.md#push-notifications)).
-The names service sees the free name, this server's id and public address. The release check sees
+The names service sees the free name, this server's id and public address; a server with neither
+a free name nor a DDNS recipe reaches it only when an administrator runs a connectivity check. The release check sees
 the server's address. The server logs every refused request by its route pattern, status and code
 (never the path, a token or a password), and never logs a push handle or ciphertext.

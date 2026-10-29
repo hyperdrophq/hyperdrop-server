@@ -961,8 +961,10 @@ func main() {
 	if persisted := dom.Current(); persisted != "" {
 		domainName = persisted
 	}
-	// The free-name address. Absent on every server that never took one,
-	// which is the ordinary case; the updater then ticks and does nothing.
+	// The free-name address and a DDNS recipe. Both are absent on a server
+	// with a domain of its own, the ordinary case: its updater's ticks then
+	// send nothing anywhere, and the address and hostnames are checked only
+	// when an administrator asks (POST /api/connectivity/check).
 	dstore, err := ddns.Load(filepath.Join(dataDir, "ddns"))
 	if err != nil {
 		log.Fatalf("reading ddns state: %v", err)
@@ -1308,9 +1310,10 @@ func main() {
 		})
 	}
 
-	// A server that already holds a name resumes its heartbeat on boot,
-	// the same way it resumes after any PUT /api/ddns: a restart must not
-	// leave the address unpublished until the next config change.
+	// A server that already holds a name or a DDNS recipe resumes its
+	// heartbeat on boot, the same way it resumes after any PUT /api/ddns: a
+	// restart must not leave the address unpublished until the next config
+	// change. On a server holding neither, the loop's ticks send nothing.
 	if domainName != "" {
 		updater.Start(context.Background())
 	}

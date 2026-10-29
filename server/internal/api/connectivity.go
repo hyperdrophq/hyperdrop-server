@@ -40,13 +40,15 @@ func (h *handler) checkConnectivity(w http.ResponseWriter, r *http.Request) {
 	// Outcomes, including failed requests, are carried by the status and
 	// activity response. Never turn a provider body into an API error. A
 	// manual check respects a provider or registry retry deadline, like a
-	// scheduled tick.
+	// scheduled tick. On a server with neither a free name nor a DDNS
+	// recipe it is the only check of the address and both hostnames the
+	// server makes (ddns.Updater.CheckNow).
 	// A manual check is what a user presses after fixing the router, so the
 	// NAT and port verdicts are re-probed first, synchronously.
 	if h.dom != nil && h.dom.ReprobeNAT != nil {
 		h.dom.ReprobeNAT()
 	}
-	_ = h.ddns.Tick(ctx)
+	_ = h.ddns.CheckNow(ctx)
 	h.getConnectivity(w, r)
 }
 

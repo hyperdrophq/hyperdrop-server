@@ -199,6 +199,10 @@ func TestDisconnectAllowsAnotherAccountApprovalAfterRestart(t *testing.T) {
 
 func TestActivityRetentionAndAlertRecovery(t *testing.T) {
 	s, _ := tempStore(t)
+	// Incidents are a watched server's: one with a recipe.
+	if err := s.change(func(s *State) { s.Custom = &HTTPConfig{Mode: "external", Domain: "example.com"} }); err != nil {
+		t.Fatal(err)
+	}
 	now := time.Now()
 	u := NewUpdater(s, &Client{}, nil)
 	u.Now = func() time.Time { return now }
