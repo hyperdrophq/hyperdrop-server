@@ -57,12 +57,11 @@ data_path() {
 }
 
 # kept_confs prints the conf of every install whose data outlived it, when it
-# is a plain file (plain_file). When
-# DSM names the install volume (DSM 6, every script) only that volume counts,
-# because the package reads its data from the volume it is installed on and
-# a conf kept on another one would admit an install that cannot start; when
-# it names none (DSM 7's preinst) every volume does. DSM 7's link to the data
-# counts while it still exists.
+# is a plain file (plain_file). When DSM names the install volume (DSM 6,
+# every script) only that volume counts, because the package reads its data
+# from the volume it is installed on and a conf kept on another one would
+# admit an install that cannot start; when it names none (DSM 7's preinst)
+# every volume does. DSM 7's link to the data counts while it still exists.
 kept_confs() {
     if [ -n "${SYNOPKG_PKGDEST_VOL:-}" ]; then
         set -- "$SYNOPKG_PKGDEST_VOL/@appdata/$PKG"
@@ -259,25 +258,34 @@ refuse_answers() {
 
 # conf_value_of FILE KEY prints the value KEY has in the conf FILE, without
 # its quotes, and nothing when the file or the key is absent. Only a plain
-# file (plain_file) is read. Where stat prints device and inode numbers and
-# /proc exposes a descriptor's file, the file is opened once onto descriptor 9
-# and read only from that descriptor, and read at all only when the opened
-# file is the one the path names (a name swapped for a link after the check
-# opens a different file and reads nothing). Opening read-write does not
-# truncate and does not block on a pipe swapped in for the file; a file that
-# refuses a write open is opened read-only. Without stat or /proc the plain
-# file is read through its path.
+# file (plain_file) is read. Where stat prints device, inode and link count
+# and /proc exposes a descriptor's file, the file is opened once onto
+# descriptor 9 and read only from that descriptor, and read at all only when
+# the opened file is the one the path names and has no other name (a name
+# swapped for a link after the check opens a different file or a linked one,
+# and reads nothing). A writable file is opened read-write, which neither
+# truncates nor blocks on a pipe swapped in for it; any other is opened
+# read-only; an open the system refuses ends the subshell with nothing read,
+# as a shell does for a failed redirection of exec. Without stat or /proc the
+# plain file is read through its path.
 conf_value_of() {
     plain_file "$1" || return 0
     (
-        exec 9<>"$1" 2>/dev/null || exec 9<"$1" 2>/dev/null || exit 0
+        if [ -w "$1" ]; then
+            exec 2>/dev/null 9<>"$1"
+        else
+            exec 2>/dev/null 9<"$1"
+        fi
         named=$(stat -c %d:%i "$1" 2>/dev/null)
         opened=$(stat -L -c %d:%i /proc/self/fd/9 2>/dev/null)
         if [ -n "$named" ] && [ -n "$opened" ]; then
             [ "$named" = "$opened" ] || exit 0
+            links=$(stat -L -c %h /proc/self/fd/9 2>/dev/null)
+            [ -z "$links" ] || [ "$links" = 1 ] || exit 0
         fi
         sed -n "s/^$2=//p" <&9 | sed -n '1{s/^"\(.*\)"$/\1/;p;}'
     )
+    return 0
 }
 
 # free_name_of FILE prints the free name a conf holds, and nothing without one.
