@@ -1,6 +1,8 @@
 package linked
 
 import (
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -276,5 +278,119 @@ func TestAnOpenerRefusesWhatTheFilterTakesOut(t *testing.T) {
 	only := []string{"a.jpg"}
 	if _, _, err := openOne(t, r, []SourceSpec{{Path: "photo/2024", Fixed: &only}}, false, "b.jpg"); err == nil {
 		t.Fatal("an entry outside the fixed list opened")
+	}
+}
+
+// linkFolder builds a roots over a volume holding the folder "share/f" with
+// the given files, then the given symlinks (name -> target), and answers the
+// roots and the folder's path on disk.
+func linkFolder(t *testing.T, files map[string]string, links map[string]string) (*Roots, string) {
+	t.Helper()
+	vol := t.TempDir()
+	dir := filepath.Join(vol, "share", "f")
+	for p, body := range files {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, p)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, p), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, target := range links {
+		if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, err := NewRoots(nil, []string{vol}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r, dir
+}
+
+func readAll(t *testing.T, f *os.File) string {
+	t.Helper()
+	defer f.Close()
+	b, err := io.ReadAll(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestALinkInAFixedSourceServesOnlyATargetTheListShows(t *testing.T) {
+	roots, _ := linkFolder(t, map[string]string{"private.txt": "secret"}, map[string]string{"public.txt": "private.txt"})
+	fixed := []string{"public.txt"}
+	specs := []SourceSpec{{Path: "share/f", Fixed: &fixed}}
+	l, _ := Compose(roots, specs, 100)
+	if got := rels(l.Entries); got != "" {
+		t.Fatalf("listed %q, want nothing: the list does not show private.txt", got)
+	}
+	if _, _, err := openOne(t, roots, specs, false, "public.txt"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("open: %v, want ErrNotExist", err)
+	}
+}
+
+func TestALinkToAHiddenEntryIsNeitherListedNorServed(t *testing.T) {
+	roots, _ := linkFolder(t, map[string]string{"private/key.txt": "secret"}, map[string]string{"pub.txt": "private/key.txt"})
+	specs := []SourceSpec{{Path: "share/f", Hidden: []string{"private"}}}
+	l, _ := Compose(roots, specs, 100)
+	if got := rels(l.Entries); got != "" {
+		t.Fatalf("listed %q, want nothing", got)
+	}
+	if _, _, err := openOne(t, roots, specs, false, "pub.txt"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("open: %v, want ErrNotExist", err)
+	}
+}
+
+func TestALinkWhoseTargetTheFilterShowsIsServed(t *testing.T) {
+	roots, _ := linkFolder(t, map[string]string{"b.txt": "bee"}, map[string]string{"a.txt": "b.txt"})
+	fixed := []string{"a.txt", "b.txt"}
+	specs := []SourceSpec{{Path: "share/f", Fixed: &fixed}}
+	l, _ := Compose(roots, specs, 100)
+	if got := rels(l.Entries); got != "a.txt,b.txt" {
+		t.Fatalf("listed %q", got)
+	}
+	f, _, err := openOne(t, roots, specs, false, "a.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readAll(t, f); got != "bee" {
+		t.Fatalf("served %q", got)
+	}
+}
+
+func TestALinkInAnUnfilteredSourceStillServesItsTarget(t *testing.T) {
+	roots, _ := linkFolder(t, map[string]string{"sub/b.txt": "bee"}, map[string]string{"a.txt": "sub/b.txt"})
+	specs := []SourceSpec{{Path: "share/f"}}
+	l, _ := Compose(roots, specs, 100)
+	if got := rels(l.Entries); got != "a.txt,sub/b.txt" {
+		t.Fatalf("listed %q", got)
+	}
+	f, _, err := openOne(t, roots, specs, false, "a.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readAll(t, f); got != "bee" {
+		t.Fatalf("served %q", got)
+	}
+}
+
+func TestALinkRetargetedAfterTheListingIsCheckedAtOpen(t *testing.T) {
+	roots, dir := linkFolder(t, map[string]string{"other.txt": "o", "private.txt": "secret"}, map[string]string{"public.txt": "other.txt"})
+	fixed := []string{"public.txt", "other.txt"}
+	specs := []SourceSpec{{Path: "share/f", Fixed: &fixed}}
+	l, _ := Compose(roots, specs, 100)
+	if got := rels(l.Entries); got != "other.txt,public.txt" {
+		t.Fatalf("listed %q", got)
+	}
+	if err := os.Remove(filepath.Join(dir, "public.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("private.txt", filepath.Join(dir, "public.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := openOne(t, roots, specs, false, "public.txt"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("open: %v, want ErrNotExist", err)
 	}
 }

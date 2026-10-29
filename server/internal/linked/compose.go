@@ -342,9 +342,16 @@ func (o *Opener) open(rel string) (*os.File, os.FileInfo, *openSource, error) {
 	} else if inner == "" {
 		return nil, nil, nil, os.ErrNotExist
 	} else {
-		f, fi, err := OpenEntry(src.root, target)
+		f, fi, resolved, err := openEntryResolved(src.root, target)
 		if err != nil {
 			return nil, nil, nil, err
+		}
+		// In a filtered source the path a link resolves to must be shown
+		// too; the source is the folder itself, so resolved is already
+		// source-relative.
+		if resolved != target && spec.filtered() && !spec.shows(resolved) {
+			f.Close()
+			return nil, nil, nil, os.ErrNotExist
 		}
 		return f, fi, src, nil
 	}
@@ -366,19 +373,26 @@ func (o *Opener) open(rel string) (*os.File, os.FileInfo, *openSource, error) {
 // then opened down real directories the same way. Anything else answers
 // os.ErrNotExist.
 func OpenEntry(root *os.Root, rel string) (*os.File, os.FileInfo, error) {
+	f, fi, _, err := openEntryResolved(root, rel)
+	return f, fi, err
+}
+
+// openEntryResolved is OpenEntry plus the path it opened: rel itself for a
+// regular file, the link's resolved target for a file link.
+func openEntryResolved(root *os.Root, rel string) (f *os.File, fi os.FileInfo, resolved string, err error) {
 	f, fi, link, err := openPlain(root, rel)
 	if !link {
-		return f, fi, err
+		return f, fi, rel, err
 	}
 	resolved, ok := resolveLinks(root, rel)
 	if !ok {
-		return nil, nil, os.ErrNotExist
+		return nil, nil, "", os.ErrNotExist
 	}
 	f, fi, link, err = openPlain(root, resolved)
 	if link || err != nil {
-		return nil, nil, os.ErrNotExist
+		return nil, nil, "", os.ErrNotExist
 	}
-	return f, fi, nil
+	return f, fi, resolved, nil
 }
 
 // openPlain opens rel down real directories and answers its regular file,
@@ -488,6 +502,15 @@ func Filtered(spec SourceSpec, entries []Entry) []Entry {
 		}
 		if skipped(hidden, rel) {
 			continue
+		}
+		// A file link is shown only when the filter also shows what it
+		// points at, so a shown name never serves the bytes of a name the
+		// filter keeps out.
+		if e.Target != "" {
+			target := nfc(e.Target)
+			if (fixed != nil && !fixed[target]) || skipped(hidden, target) {
+				continue
+			}
 		}
 		out = append(out, e)
 	}

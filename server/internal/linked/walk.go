@@ -16,6 +16,10 @@ type Entry struct {
 	Rel     string
 	Size    int64
 	ModTime time.Time
+	// Target is the source-relative path a file link resolves to, "" for a
+	// regular file. It is never sent to a client: it is what a source's
+	// filter is asked about beside Rel (Filtered).
+	Target string
 }
 
 const MaxWalk = 10000
@@ -154,12 +158,16 @@ func Walk(root *os.Root, max int) ([]Entry, bool, error) {
 				// left to Open, where os.Root decides whether it stays inside,
 				// and is listed only when no hop of the way to it passes a
 				// name Hidden refuses.
-				target := path.Join(rel, name)
-				info, err := root.Stat(target)
-				if err != nil || !info.Mode().IsRegular() || throughHidden(root, target) {
+				link := path.Join(rel, name)
+				info, err := root.Stat(link)
+				if err != nil || !info.Mode().IsRegular() {
 					continue
 				}
-				out = append(out, Entry{Rel: target, Size: info.Size(), ModTime: info.ModTime()})
+				resolved, ok := resolveLinks(root, link)
+				if !ok {
+					continue
+				}
+				out = append(out, Entry{Rel: link, Size: info.Size(), ModTime: info.ModTime(), Target: resolved})
 				continue
 			}
 			if e.IsDir() {
@@ -195,18 +203,9 @@ func Walk(root *os.Root, max int) ([]Entry, bool, error) {
 	return out, truncated, nil
 }
 
-// maxLinks bounds how many symlinks throughHidden follows, the kernel's own
+// maxLinks bounds how many symlinks resolveLinks follows, the kernel's own
 // order of magnitude, so a cycle of links ends.
 const maxLinks = 40
-
-// throughHidden reports whether resolving name inside root passes through a
-// segment Hidden refuses, at any hop (resolveLinks). A file link with an
-// ordinary name pointing into .secret or #recycle would otherwise publish
-// what Hidden keeps out of every share.
-func throughHidden(root *os.Root, name string) bool {
-	_, ok := resolveLinks(root, name)
-	return !ok
-}
 
 // resolveLinks answers the path name resolves to inside root, every link on
 // the way replaced by its target, and ok false when the way passes through a

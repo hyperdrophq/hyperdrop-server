@@ -443,3 +443,53 @@ func TestAListedNameWithABackslashCanBeHidden(t *testing.T) {
 		}
 	}
 }
+
+// A fixed linked source shows the names it was fixed to and the bytes of
+// those names. A listed file swapped for a link to an unlisted one serves
+// nothing under either name, on every route that reads the bytes.
+func TestAFilteredLinkedShareNeverServesAHiddenEntryThroughALink(t *testing.T) {
+	h, _, vol := linkedTestAPI(t)
+	dir := filepath.Join(vol, "photo/2024")
+	os.WriteFile(filepath.Join(dir, "private.txt"), []byte("TOPSECRET"), 0o644)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"source":"photo/2024","name":"trip"}`)
+	var made linkedView
+	unmarshal(t, rec, &made)
+	if rec := doReq(t, h, "PATCH", "/api/shares/"+made.ID, testToken,
+		`{"linked":{"photo/2024":{"fixed":true,"hide":["private.txt"]}}}`); rec.Code != 200 {
+		t.Fatalf("patch: %d %s", rec.Code, rec.Body)
+	}
+	slug := linkedEntry(t, h, made.ID, "a.jpg").Slug
+	if err := os.Remove(filepath.Join(dir, "a.jpg")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("private.txt", filepath.Join(dir, "a.jpg")); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, p := range []string{
+		"/view/" + made.ID + "/" + slug,
+		"/download/" + made.ID + "/" + slug,
+		"/zip/" + made.ID,
+		"/site/" + made.ID + "/a.jpg",
+	} {
+		rec := doReq(t, h, "GET", p, "", "")
+		if strings.Contains(rec.Body.String(), "TOPSECRET") {
+			t.Errorf("%s answered the unlisted bytes", p)
+		}
+		if p != "/zip/"+made.ID && rec.Code == 200 {
+			t.Errorf("%s: %d, want a refusal", p, rec.Code)
+		}
+	}
+
+	rec = doReq(t, h, "GET", "/api/shares/"+made.ID, testToken, "")
+	var raw map[string]any
+	unmarshal(t, rec, &raw)
+	for _, f := range raw["files"].([]any) {
+		if _, ok := f.(map[string]any)["target"]; ok {
+			t.Errorf("a listed file carries a target key: %v", f)
+		}
+	}
+	if strings.Contains(strings.ToLower(rec.Body.String()), `"target"`) {
+		t.Errorf("the listing JSON has a target key: %s", rec.Body)
+	}
+}
