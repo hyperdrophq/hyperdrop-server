@@ -3,6 +3,8 @@ package api
 import (
 	"archive/tar"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"net/http"
@@ -224,14 +226,17 @@ func (h *handler) thumbImage(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "image/jpeg")
 	noIndex(w)
-	// A protected share's picture must never sit in a shared cache, where the
-	// next request for the same URL would be answered without the cookie.
+	// A tile is revalidated like every payload answer, so a password added
+	// later meets the gate; a protected share's is also private, so no
+	// shared cache answers the next request without the cookie.
 	if v.PasswordHash != "" {
-		w.Header().Set("Cache-Control", "private, max-age=3600")
+		w.Header().Set("Cache-Control", "private, no-cache")
 	} else {
-		w.Header().Set("Cache-Control", "public, max-age=3600")
+		w.Header().Set("Cache-Control", "no-cache")
 	}
-	w.Write(data)
+	sum := sha256.Sum256(data)
+	w.Header().Set("ETag", `"`+hex.EncodeToString(sum[:16])+`"`)
+	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))
 }
 
 // linkedTileShown reports whether a linked share's listing names the entry a

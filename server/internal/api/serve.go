@@ -32,9 +32,12 @@ import (
 // (openEntry), which is the only difference between serving a folder the
 // server already held and serving uploaded bytes.
 //
-// An HTML page served inline is always revalidated (Cache-Control:
-// no-cache), since what it is sent as depends on the share's icon as well
-// as its own bytes. icon, when set, answers the address of the share's icon
+// Every answer is revalidated (Cache-Control: no-cache): a browser may keep
+// the bytes but asks again before reusing them, so a password added or an
+// expiry reached after the first fetch meets the gate, and a conditional
+// request still costs a 304 without a body. A protected share's answer is
+// also private. An HTML page is revalidated for one more reason: what it is
+// sent as depends on the share's icon as well as its own bytes. icon, when set, answers the address of the share's icon
 // for that page, or "" for none; a page that declares no icon of its own is
 // sent with a link to it (pageicon.go). Such a rewritten page is its own
 // representation: its own length, an entity tag naming the link, no
@@ -79,8 +82,8 @@ func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, v shar
 	}
 	modTime := fi.ModTime()
 	iconLink := ""
+	revalidate(w)
 	if inline && isHTML(mimeType) {
-		revalidate(w)
 		if icon != nil && rewritablePage(mimeType) {
 			if href := icon(); href != "" {
 				if page, link, ok := withPageIcon(rs, fi.Size(), href); ok {

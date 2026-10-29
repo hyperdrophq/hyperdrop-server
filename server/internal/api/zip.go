@@ -229,6 +229,7 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 		h.renderCard(w, h.shareCard(r, v))
 		return
 	}
+	revalidate(w)
 	// The whole share is about to stream: count it for the same reason
 	// serveFile does, and skip the owner's own pull for the same reason
 	// (see downloads).

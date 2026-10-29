@@ -163,8 +163,8 @@ func TestThumbOnAProtectedShareNeedsTheCookie(t *testing.T) {
 	if rec.Code != 200 || rec.Header().Get("Content-Type") != "image/jpeg" {
 		t.Fatalf("unlocked thumb = %d %q", rec.Code, rec.Header().Get("Content-Type"))
 	}
-	if cc := rec.Header().Get("Cache-Control"); !strings.Contains(cc, "private") {
-		t.Fatalf("protected thumb Cache-Control = %q, want private", cc)
+	if cc := rec.Header().Get("Cache-Control"); cc != "private, no-cache" {
+		t.Fatalf("protected thumb Cache-Control = %q, want private, no-cache", cc)
 	}
 }
 

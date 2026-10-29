@@ -176,6 +176,7 @@ func (h *handler) serveLiveShareFile(w http.ResponseWriter, r *http.Request, v s
 	// so the two can never answer with different headers for the same
 	// request.
 	writeHeaders := func() {
+		revalidate(w)
 		sandboxDocument(w, mt)
 		w.Header().Set("Content-Type", mt)
 		w.Header().Set("Content-Disposition", dispositionHeader(inline, path.Base(f.Path)))
@@ -246,6 +247,7 @@ func (h *handler) serveLiveShareZip(w http.ResponseWriter, r *http.Request, v sh
 		name = zipFolderName(dir)
 	}
 	writeHeaders := func() {
+		revalidate(w)
 		w.Header().Set("Content-Type", "application/zip")
 		w.Header().Set("Content-Disposition", dispositionHeader(false, name+".zip"))
 		if rec.ZipSize > 0 && dir == "" {

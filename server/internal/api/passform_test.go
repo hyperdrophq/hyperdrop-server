@@ -200,8 +200,9 @@ func TestUnlockKeepsTheQueryAndDropsThePassword(t *testing.T) {
 }
 
 // What a password protects must not sit in a shared cache, where the next
-// request for the same URL would be answered without the cookie. An open
-// share's responses keep their ordinary caching.
+// request for the same URL would be answered without the cookie, and every
+// payload answer is revalidated so a browser's kept copy is asked about again.
+// The share page is private only: it is not a payload.
 func TestProtectedContentIsPrivateToTheBrowser(t *testing.T) {
 	h := newTestAPI(t)
 	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"secret","password":"hunter2"}`)
@@ -212,32 +213,32 @@ func TestProtectedContentIsPrivateToTheBrowser(t *testing.T) {
 	open := createShare(t, h, "open")
 	openSlug := uploadGetSlug(t, h, open, "a.txt", "data")
 
-	for _, p := range []string{
-		"/view/" + cr.ID + "/" + slug, "/download/" + cr.ID + "/" + slug,
-		"/zip/" + cr.ID, "/share/" + cr.ID,
+	for p, want := range map[string]string{
+		"/view/" + cr.ID + "/" + slug: "private, no-cache", "/download/" + cr.ID + "/" + slug: "private, no-cache",
+		"/zip/" + cr.ID: "private, no-cache", "/share/" + cr.ID: "private",
 	} {
 		got := doReq(t, h, "GET", p+"?pw=hunter2", "", "")
 		if got.Code != 200 {
 			t.Fatalf("%s: %d", p, got.Code)
 		}
-		if cc := got.Header().Get("Cache-Control"); cc != "private" {
-			t.Errorf("%s: Cache-Control = %q, want private", p, cc)
+		if cc := got.Header().Get("Cache-Control"); cc != want {
+			t.Errorf("%s: Cache-Control = %q, want %q", p, cc, want)
 		}
 	}
 	// /site puts a protected share's file under a grant, which a page's
 	// asset request then proves access with.
 	site := doReq(t, h, "GET", "/site/"+cr.ID+"/a.txt?pw=hunter2", "", "")
 	granted := doReqWithHeader(t, h, "GET", site.Header().Get("Location"), "Sec-Fetch-Dest", "image")
-	if cc := granted.Header().Get("Cache-Control"); granted.Body.String() != "data" || cc != "private" {
-		t.Errorf("granted /site asset: %d, Cache-Control = %q, want private", granted.Code, cc)
+	if cc := granted.Header().Get("Cache-Control"); granted.Body.String() != "data" || cc != "private, no-cache" {
+		t.Errorf("granted /site asset: %d, Cache-Control = %q, want private, no-cache", granted.Code, cc)
 	}
 	owner := doReq(t, h, "GET", "/download/"+cr.ID+"/"+slug, testToken, "")
-	if cc := owner.Header().Get("Cache-Control"); owner.Code != 200 || cc != "private" {
-		t.Errorf("owner's fetch: %d, Cache-Control = %q, want private", owner.Code, cc)
+	if cc := owner.Header().Get("Cache-Control"); owner.Code != 200 || cc != "private, no-cache" {
+		t.Errorf("owner's fetch: %d, Cache-Control = %q, want private, no-cache", owner.Code, cc)
 	}
 	for _, p := range []string{"/view/" + open + "/" + openSlug, "/zip/" + open} {
-		if cc := doReq(t, h, "GET", p, "", "").Header().Get("Cache-Control"); cc != "" {
-			t.Errorf("open share %s: Cache-Control = %q, want none", p, cc)
+		if cc := doReq(t, h, "GET", p, "", "").Header().Get("Cache-Control"); cc != "no-cache" {
+			t.Errorf("open share %s: Cache-Control = %q, want no-cache", p, cc)
 		}
 	}
 }
