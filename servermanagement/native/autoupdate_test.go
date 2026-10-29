@@ -283,7 +283,6 @@ func TestAutoUpdateSendsNoPartialStepUpForASecondFactorAccount(t *testing.T) {
 	}{
 		{"fresh 1.4 admin", "1.4.0", false, true},
 		{"second factor", "1.4.0", true, false},
-		{"1.3 server", "1.3.0", false, false},
 	} {
 		a := New(t.TempDir(), t.TempDir(), 9)
 		s := &settingsServer{role: "admin", selfUp: "on", version: c.version, twoFactor: c.twoFactor}

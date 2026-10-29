@@ -117,14 +117,10 @@ func (a *Actions) ClaimName(ctx context.Context, name string, in flow.Installed)
 }
 
 // heldStepUp is the step-up proof for a gated call: the admin password this
-// run holds, sent only when the server speaks 1.4 and the account has no
-// second factor. Otherwise it is empty, which a 1.4 server accepts for the
-// run's own fresh sign-in and an older server never sees.
+// run holds, sent only when the account has no second factor. Otherwise it is
+// empty, which the server accepts for the run's own fresh sign-in.
 func heldStepUp(ctx context.Context, c *api.Client, in flow.Installed) api.StepUp {
 	if in.Password == "" {
-		return api.StepUp{}
-	}
-	if has, err := c.ServerHas(ctx, "1.4"); err != nil || !has {
 		return api.StepUp{}
 	}
 	if me, err := c.Me(ctx); err != nil || me.TwoFactorEnabled {

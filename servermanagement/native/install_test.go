@@ -1133,10 +1133,3 @@ func TestClaimNameSendsNoPartialStepUpForASecondFactorAccount(t *testing.T) {
 	}
 }
 
-func TestNoStepUpGoesToA13Server(t *testing.T) {
-	w, k := newWorld(t, api.ExpectedServerVersion)
-	b := claimBodies(t, w, k, "1.3.0", false)
-	if _, ok := b["currentPassword"]; ok {
-		t.Fatalf("body = %v", b)
-	}
-}
