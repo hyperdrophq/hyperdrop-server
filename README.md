@@ -112,17 +112,21 @@ listed in [`docs/configuration.md`](docs/configuration.md#environment-variables)
   its own records by asking the public resolvers `1.1.1.1` and `8.8.8.8` (then the system
   resolver) and by fetching its own `/api/health` over HTTPS at its public address. A server with
   its own domain and neither makes these checks only when an admin runs one
-  (`POST /api/connectivity/check`); its schedule sends nothing.
+  (`POST /api/connectivity/check`); its schedule sends nothing besides the reachability check
+  below (behind NAT only).
 - **Reachability check**: a server installed behind NAT (`HYPERDROP_BEHIND_NAT=1`) asks the
   same registry which public address it leaves from and whether its ports 443 and 80 answer from
-  outside, so the apps can say what the router still needs. It also asks the router itself over
+  outside, at boot, on a domain change and every 30 minutes, so the apps can say what the router
+  still needs. It also asks the router itself over
   UPnP for its external address (it never opens a port).
 
 ## Install on a server
 
 The supported installs are the HyperDrop apps' Server Management, the one-line Linux installer
 at <https://gethyperdrop.com/downloads/server/>, and the Synology package from the same page.
-They install official signed builds.
+They install HyperDrop's official release builds: the one-line installer checks each download
+against the SHA-256 it carries (below), and every later update over the API installs only once the
+binary already installed verifies the new one's release signature.
 
 The one-line installer (`curl -fsSL https://gethyperdrop.com/install.sh | sudo sh`) is generated
 from files this repository carries: `platforms/linux/install.sh.in` with `core/provision/provision.sh` embedded
