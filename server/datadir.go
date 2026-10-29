@@ -14,14 +14,14 @@ type dataNotWritableError struct {
 }
 
 func (e dataNotWritableError) Error() string {
-	return fmt.Sprintf("the data directory %s is not writable by this server (uid %d); give it to that user: chown -R %d:%d %s (on Docker: docker run --rm -v <volume>:/data alpine chown -R 10001:10001 /data)",
-		e.dir, e.uid, e.uid, e.uid, e.dir)
+	return fmt.Sprintf("the data directory %s is not writable by this server (uid %d); give it to that user: chown -R %d %s (on Docker: docker run --rm -v <volume>:/data alpine chown -R 10001:10001 /data)",
+		e.dir, e.uid, e.uid, e.dir)
 }
 
 // checkDataWritable proves the server can create files in dir by creating and
-// removing dir/.write-check. A missing dir is created first.
+// removing dir/.write-check. A missing dir is created first, mode 0700.
 func checkDataWritable(dir string) error {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return dataNotWritableError{dir: dir, uid: os.Geteuid()}
 	}
 	probe := filepath.Join(dir, ".write-check")

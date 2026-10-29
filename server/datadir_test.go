@@ -35,3 +35,17 @@ func TestCheckDataWritableNamesTheChown(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckDataWritableCreatesAMissingDirPrivate(t *testing.T) {
+	dir := t.TempDir() + "/data"
+	if err := checkDataWritable(dir); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm() != 0o700 {
+		t.Fatalf("mode %v, want 0700", st.Mode().Perm())
+	}
+}
