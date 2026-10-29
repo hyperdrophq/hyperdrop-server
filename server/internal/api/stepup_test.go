@@ -170,7 +170,9 @@ func TestEveryRouteRefusesAMissingPasswordAsStepUpRequired(t *testing.T) {
 		{"PATCH", "/api/me/password", `{"password":"brand-new-pass"}`},
 		{"PUT", "/api/connectivity", `{"config":{"mode":"external","domain":"share.example.com"}}`},
 		{"POST", "/api/users", `{"username":"carol","role":"admin"}`},
+		{"PUT", "/api/ddns", `{"name":"mynas"}`},
+		{"PATCH", "/api/server/settings", `{"desktopSignIn":false}`},
 	} {
-		wantStepUpRequired(t, c.method+" "+c.path, doReq(t, h, c.method, c.path, testToken, c.body))
+		wantStepUpRequired(t, c.method+" "+c.path, doReqBare(t, h, c.method, c.path, testToken, c.body))
 	}
 }

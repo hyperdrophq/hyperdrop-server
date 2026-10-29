@@ -408,6 +408,10 @@ func manualInstall(t *testing.T, h http.Handler, token, query string, archive, s
 	r := httptest.NewRequest("PUT", "/api/server/web?"+query, bytes.NewReader(archive))
 	r.Header.Set("Authorization", "Bearer "+token)
 	r.Header.Set("Content-Type", "application/gzip")
+	r.Header.Set("X-HyperDrop-Password", testAdminPassword)
+	if code := seededAdminCode(t); code != "" {
+		r.Header.Set("X-HyperDrop-TOTP", code)
+	}
 	if sig != nil {
 		r.Header.Set("X-HyperDrop-Signature", strings.TrimSpace(string(sig)))
 	}

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"hyperdrop/core/webbundle"
+	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/webapp"
 )
 
@@ -39,11 +40,28 @@ func TestAWebBundleInstallVerifiesTheStepUpHeaders(t *testing.T) {
 	if _, ok := st.Current(); ok {
 		t.Fatal("a bundle was installed after a refused step-up")
 	}
-	if rec := put(""); rec.Code != http.StatusOK {
-		t.Fatalf("no step-up = %d %s, want 200", rec.Code, rec.Body)
+	if _, ok := st.Current(); ok {
+		t.Fatal("a bundle was installed after a refused step-up")
 	}
-	if _, ok := st.Current(); !ok {
-		t.Fatal("no bundle installed")
+}
+
+func TestAWebBundleInstallWithoutHeadersIsStepUpRequired(t *testing.T) {
+	dir := t.TempDir()
+	st, err := webapp.Open(dir, []string{webTestPub()}, "2.0.0")
+	webNoErr(t, err)
+	b := testBackendAt(t, dir)
+	h := newHandler(b, "2.0.0", testDomain(t), nil, Deployment{Web: st}).routes()
+	archive := webArchive(t, map[string]string{"index.html": "bundle", "assets/app.js": "1"})
+	sig, err := webbundle.Sign(webTestKey, "1.0.0", 4, "2.0.0", archive)
+	webNoErr(t, err)
+	r := httptest.NewRequest("PUT", "/api/server/web?version=1.0.0&build=4&contract=2.0.0", strings.NewReader(string(archive)))
+	r.Header.Set("Authorization", "Bearer "+testToken)
+	r.Header.Set("X-HyperDrop-Signature", strings.TrimSpace(string(sig)))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+	wantStepUpRequired(t, "bare web bundle install", rec)
+	if _, ok := st.Current(); ok {
+		t.Fatal("a bundle was installed without a step-up")
 	}
 }
 
@@ -63,10 +81,25 @@ func TestAServerSwitchVerifiesTheStepUpItCarries(t *testing.T) {
 	}
 }
 
-func TestAServerSwitchWithoutAStepUpStillWorks(t *testing.T) {
+func TestAServerSwitchWithoutAStepUpIsStepUpRequired(t *testing.T) {
 	hd, _ := settingsHandler(t, Deployment{}, false)
-	if rec := doReq(t, hd.routes(), "PATCH", "/api/server/settings", testToken, `{"desktopSignIn":false}`); rec.Code != http.StatusOK {
-		t.Fatalf("bare switch = %d %s, want 200", rec.Code, rec.Body)
+	wantStepUpRequired(t, "bare switch", doReqBare(t, hd.routes(), "PATCH", "/api/server/settings", testToken, `{"desktopSignIn":false}`))
+}
+
+func TestAnElevatedWebSessionSwitchesWithThePasswordAlone(t *testing.T) {
+	f := newWebFixture(t, true)
+	raw := f.signInAs(t, metadb.DefaultAdminName, testAdminPassword)
+	secret, _ := enableTOTP(t, f.h, testToken, testAdminPassword)
+	body := `{"desktopSignIn":false,"currentPassword":"` + testAdminPassword + `"}`
+	if rec := f.req(t, "PATCH", "/api/server/settings", raw, body); rec.Code != 403 || errCode(t, rec.Body.String()) != "web-elevation-required" {
+		t.Fatalf("an unelevated session: %d %s, want 403 web-elevation-required", rec.Code, rec.Body)
+	}
+	elevate := `{"currentPassword":"` + testAdminPassword + `","totp":"` + nextCode(t, secret) + `"}`
+	if rec := f.req(t, "POST", "/api/web/session/elevate", raw, elevate); rec.Code != 200 {
+		t.Fatalf("elevate: %d %s", rec.Code, rec.Body)
+	}
+	if rec := f.req(t, "PATCH", "/api/server/settings", raw, body); rec.Code != 200 {
+		t.Fatalf("an elevated session with the password alone: %d %s, want 200", rec.Code, rec.Body)
 	}
 }
 

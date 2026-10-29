@@ -115,7 +115,7 @@ func (h *handler) patchServerSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !h.stepUpIfSent(w, r, in.CurrentPassword, in.TOTP) {
+	if !h.requireCurrentPasswordAndCode(w, r, in.CurrentPassword, in.TOTP) {
 		return
 	}
 	if in.AutoUpdate != nil {

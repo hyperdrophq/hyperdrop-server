@@ -81,15 +81,15 @@ func (h *handler) putDomain(w http.ResponseWriter, r *http.Request) {
 	if req.Adopt && !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
-	// A step-up sent without Adopt is verified too, but only after the
-	// domain is known to be valid and to point here, so a code is not spent
-	// on a request that would be refused anyway.
-	if !req.Adopt && (req.CurrentPassword != "" || req.TOTP != "") {
+	// Without Adopt the step-up is checked only after the domain is known to
+	// be valid and to point here, so a code is not spent on a request that
+	// would be refused anyway.
+	if !req.Adopt {
 		if err := h.dom.CheckPointsHere(r.Context(), req.Domain); err != nil {
 			writeDomainError(w, err)
 			return
 		}
-		if !h.stepUpIfSent(w, r, req.CurrentPassword, req.TOTP) {
+		if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
 			return
 		}
 	}

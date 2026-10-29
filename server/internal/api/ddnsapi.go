@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 
 	"hyperdrop/server/internal/ddns"
 )
@@ -67,7 +68,7 @@ func (h *handler) putDDNS(w http.ResponseWriter, r *http.Request) {
 		writeErrorCode(w, http.StatusConflict, "name-permanent", ddns.ErrNamePermanent.Error())
 		return
 	}
-	if !h.stepUpIfSent(w, r, req.CurrentPassword, req.TOTP) {
+	if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
 	// Detached from the request context for the same reason PUT /api/domain
@@ -129,6 +130,16 @@ func claimErrorStatus(err error) int {
 	}
 }
 
+// servesFreeName reports whether the domain the server serves is its held
+// free name.
+func (h *handler) servesFreeName() bool {
+	if h.ddns == nil {
+		return false
+	}
+	name := h.ddns.Store().Snapshot().Name
+	return name != "" && strings.EqualFold(h.dom.Current(), ddns.FQDN(name))
+}
+
 // deleteDDNS disconnects DNS before forgetting its machine credential. It does not change the server's current domain; the product-level
 // domain switch has already installed a replacement before calling this.
 func (h *handler) deleteDDNS(w http.ResponseWriter, r *http.Request) {
@@ -136,7 +147,11 @@ func (h *handler) deleteDDNS(w http.ResponseWriter, r *http.Request) {
 	if !decodeOptionalJSONBody(w, r, 4<<10, &req) {
 		return
 	}
-	if !h.stepUpIfSent(w, r, req.CurrentPassword, req.TOTP) {
+	// Cancelling a pending candidate takes no step-up, and neither does
+	// clearing a free name the server no longer serves; clearing the name it
+	// serves does.
+	if r.URL.Query().Get("pendingName") == "" && h.servesFreeName() &&
+		!h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
 	if h.ddns != nil {

@@ -32,13 +32,11 @@ func domainPutBody(extra string) string {
 	return `{"domain":"share.example.com"` + extra + `}`
 }
 
-func TestABareDomainPutStillWorks(t *testing.T) {
+func TestABareDomainPutIsStepUpRequired(t *testing.T) {
 	h, hd, _ := domainPutAPI(t)
-	if rec := doReq(t, h, "PUT", "/api/domain", testToken, domainPutBody("")); rec.Code != http.StatusOK {
-		t.Fatalf("bare PUT = %d %s, want 200", rec.Code, rec.Body)
-	}
-	if got := hd.dom.Current(); got != "share.example.com" {
-		t.Fatalf("Current = %q", got)
+	wantStepUpRequired(t, "bare PUT", doReqBare(t, h, "PUT", "/api/domain", testToken, domainPutBody("")))
+	if got := hd.dom.Current(); got != "" {
+		t.Fatalf("Current = %q, want unchanged", got)
 	}
 }
 
@@ -81,7 +79,7 @@ func TestAWrongDomainStepUpCountsOnTheLoginLockout(t *testing.T) {
 
 func TestACodeWithoutAPasswordIsStepUpRequired(t *testing.T) {
 	h, hd, _ := domainPutAPI(t)
-	rec := doReq(t, h, "PUT", "/api/domain", testToken, domainPutBody(`,"totp":"123456"`))
+	rec := doReqBare(t, h, "PUT", "/api/domain", testToken, domainPutBody(`,"totp":"123456"`))
 	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"code":"step-up-required"`) {
 		t.Fatalf("code only = %d %s, want 403 step-up-required", rec.Code, rec.Body)
 	}

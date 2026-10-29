@@ -154,7 +154,7 @@ func TestAdoptingADomainNeedsTheCallersStepUp(t *testing.T) {
 	}
 	dom.Manage = func(string) error { return nil }
 	adopt := `{"domain":"share.example.com","adopt":true`
-	wantStepUpRequired(t, "adopt with no password", doReq(t, h, "PUT", "/api/domain", testToken, adopt+`}`))
+	wantStepUpRequired(t, "adopt with no password", doReqBare(t, h, "PUT", "/api/domain", testToken, adopt+`}`))
 	if rec := doReq(t, h, "PUT", "/api/domain", testToken, adopt+`,"currentPassword":"wrong"}`); rec.Code != 401 ||
 		errCode(t, rec.Body.String()) != "wrong-password" {
 		t.Fatalf("wrong password: %d %s, want 401 wrong-password", rec.Code, rec.Body)

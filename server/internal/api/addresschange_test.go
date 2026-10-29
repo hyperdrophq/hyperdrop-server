@@ -53,7 +53,7 @@ func TestTheAppsAddressChangesRunThroughTheHook(t *testing.T) {
 
 	pointing = false
 	got = nil
-	if rec := doReq(t, h, "PUT", "/api/domain", testToken, `{"domain":"other.example.com"}`); rec.Code != 409 || !slices.Equal(got, []bool{false}) {
+	if rec := doReq(t, h, "PUT", "/api/domain", testToken, `{"domain":"other.example.com"}`); rec.Code != 409 || len(got) != 0 {
 		t.Fatalf("a refused domain: %d, hook %v", rec.Code, got)
 	}
 }

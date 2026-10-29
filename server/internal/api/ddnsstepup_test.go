@@ -1,8 +1,11 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -35,6 +38,31 @@ func claimCountingAPIOn(t *testing.T, b Backend) (http.Handler, *atomic.Int32) {
 	return h, &claims
 }
 
+// ddnsAPIParts is claimCountingAPIOn with the handler it serves from.
+func ddnsAPIParts(t *testing.T, b Backend) (http.Handler, *handler) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/v1/claim") {
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"name":"mynas","fqdn":"` + ddns.FQDN("mynas") +
+				`","token":"claimed-tok","expiresAt":9000}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ip":"203.0.113.7","changed":true,"state":"active","expiresAt":0}`))
+	}))
+	t.Cleanup(srv.Close)
+	s, err := ddns.Load(filepath.Join(t.TempDir(), "ddns"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := func(context.Context) (string, bool) { return "203.0.113.7", true }
+	upd := ddns.NewUpdater(s, &ddns.Client{BaseURL: srv.URL}, addr)
+	t.Cleanup(upd.Stop)
+	hd := newHandler(b, "2.0.0", testDomain(t), upd, Deployment{})
+	return hd.routes(), hd
+}
+
 func TestAFreeNameChoiceVerifiesTheStepUpItCarries(t *testing.T) {
 	h, claims := claimCountingAPI(t)
 	rec := doReq(t, h, "PUT", "/api/ddns", testToken, `{"name":"mynas","currentPassword":"wrong"}`)
@@ -53,13 +81,11 @@ func TestAFreeNameChoiceVerifiesTheStepUpItCarries(t *testing.T) {
 	}
 }
 
-func TestAFreeNameChoiceWithoutAStepUpStillWorks(t *testing.T) {
+func TestAFreeNameChoiceWithoutAStepUpIsStepUpRequired(t *testing.T) {
 	h, claims := claimCountingAPI(t)
-	if rec := doReq(t, h, "PUT", "/api/ddns", testToken, `{"name":"mynas"}`); rec.Code != http.StatusOK {
-		t.Fatalf("bare PUT = %d %s, want 200", rec.Code, rec.Body)
-	}
-	if n := claims.Load(); n != 1 {
-		t.Fatalf("claims = %d, want 1", n)
+	wantStepUpRequired(t, "bare PUT", doReqBare(t, h, "PUT", "/api/ddns", testToken, `{"name":"mynas"}`))
+	if n := claims.Load(); n != 0 {
+		t.Fatalf("claims = %d, want 0", n)
 	}
 }
 
@@ -77,11 +103,23 @@ func TestAnInvalidFreeNameSpendsNoCode(t *testing.T) {
 	}
 }
 
-func TestClearingTheFreeNameVerifiesTheStepUpItCarries(t *testing.T) {
-	h, _ := claimCountingAPI(t)
-	if rec := doReq(t, h, "PUT", "/api/ddns", testToken, `{"name":"mynas"}`); rec.Code != http.StatusOK {
+// claimedMynas claims "mynas" with the seeded admin's step-up.
+func claimedMynas(t *testing.T, h http.Handler) {
+	t.Helper()
+	body := fmt.Sprintf(`{"name":"mynas","currentPassword":%q,"totp":%q}`, testAdminPassword, seededAdminCode(t))
+	if rec := doReq(t, h, "PUT", "/api/ddns", testToken, body); rec.Code != http.StatusOK {
 		t.Fatalf("PUT = %d %s", rec.Code, rec.Body)
 	}
+}
+
+func TestClearingTheServedFreeNameNeedsTheStepUp(t *testing.T) {
+	b := testBackend(t)
+	h, hd := ddnsAPIParts(t, b)
+	claimedMynas(t, h)
+	if got := hd.dom.Current(); got != ddns.FQDN("mynas") {
+		t.Fatalf("the server serves %q, want the claimed name", got)
+	}
+	wantStepUpRequired(t, "bare clear", doReqBare(t, h, "DELETE", "/api/ddns", testToken, ""))
 	rec := doReq(t, h, "DELETE", "/api/ddns", testToken, `{"currentPassword":"wrong"}`)
 	if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), `"code":"wrong-password"`) {
 		t.Fatalf("wrong password = %d %s, want 401 wrong-password", rec.Code, rec.Body)
@@ -89,11 +127,35 @@ func TestClearingTheFreeNameVerifiesTheStepUpItCarries(t *testing.T) {
 	if !strings.Contains(doReq(t, h, "GET", "/api/ddns", testToken, "").Body.String(), `"configured":true`) {
 		t.Fatal("a refused clear released the name")
 	}
-	if rec := doReq(t, h, "DELETE", "/api/ddns", testToken, ""); rec.Code != http.StatusOK {
-		t.Fatalf("empty body = %d %s, want 200", rec.Code, rec.Body)
+	body := fmt.Sprintf(`{"currentPassword":%q,"totp":%q}`, testAdminPassword, seededAdminCode(t))
+	if rec := doReq(t, h, "DELETE", "/api/ddns", testToken, body); rec.Code != http.StatusOK {
+		t.Fatalf("right step-up = %d %s, want 200", rec.Code, rec.Body)
+	}
+}
+
+func TestClearingAFreeNameNoLongerServedTakesNoStepUp(t *testing.T) {
+	h, hd := ddnsAPIParts(t, testBackend(t))
+	claimedMynas(t, h)
+	if err := hd.dom.Adopt("share.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if rec := doReqBare(t, h, "DELETE", "/api/ddns", testToken, ""); rec.Code != http.StatusOK {
+		t.Fatalf("bare clear of an unserved name = %d %s, want 200", rec.Code, rec.Body)
 	}
 	if strings.Contains(doReq(t, h, "GET", "/api/ddns", testToken, "").Body.String(), `"configured":true`) {
 		t.Fatal("the name is still held after an accepted clear")
+	}
+}
+
+func TestClearingTheFreeNameVerifiesTheStepUpItCarries(t *testing.T) {
+	h, _ := claimCountingAPI(t)
+	claimedMynas(t, h)
+	rec := doReq(t, h, "DELETE", "/api/ddns", testToken, `{"currentPassword":"wrong"}`)
+	if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), `"code":"wrong-password"`) {
+		t.Fatalf("wrong password = %d %s, want 401 wrong-password", rec.Code, rec.Body)
+	}
+	if !strings.Contains(doReq(t, h, "GET", "/api/ddns", testToken, "").Body.String(), `"configured":true`) {
+		t.Fatal("a refused clear released the name")
 	}
 }
 

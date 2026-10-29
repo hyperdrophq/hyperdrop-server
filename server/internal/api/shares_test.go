@@ -26,7 +26,49 @@ func newTestAPIBackend(t *testing.T) (http.Handler, Backend) {
 	return New(b, "2.0.0", testDomain(t), nil), b
 }
 
+// doReq sends a request as the seeded admin would. A call to an address or
+// switch route that names no step-up carries the seeded admin's password and
+// second factor, which those routes require; doReqBare sends the body as
+// given.
 func doReq(t *testing.T, h http.Handler, method, path, token, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	return doReqBare(t, h, method, path, token, withStepUp(t, method, path, token, body))
+}
+
+// stepUpRoutes are the routes that require the caller's own step-up.
+var stepUpRoutes = map[string]bool{
+	"PUT /api/domain":            true,
+	"PUT /api/ddns":              true,
+	"DELETE /api/ddns":           true,
+	"PATCH /api/server/settings": true,
+}
+
+// withStepUp adds the seeded admin's password and code to a JSON object body
+// (or an empty one) for a step-up route that names none.
+func withStepUp(t *testing.T, method, path, token, body string) string {
+	t.Helper()
+	if token != testToken || !stepUpRoutes[method+" "+path] || strings.Contains(body, "currentPassword") {
+		return body
+	}
+	fields := map[string]any{}
+	if strings.TrimSpace(body) != "" {
+		if err := json.Unmarshal([]byte(body), &fields); err != nil {
+			return body
+		}
+	}
+	fields["currentPassword"] = testAdminPassword
+	if code := seededAdminCode(t); code != "" {
+		fields["totp"] = code
+	}
+	out, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
+}
+
+// doReqBare is doReq without the step-up.
+func doReqBare(t *testing.T, h http.Handler, method, path, token, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	if token != "" {
