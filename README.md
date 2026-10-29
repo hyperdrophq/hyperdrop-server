@@ -128,7 +128,8 @@ The one-line installer (`curl -fsSL https://gethyperdrop.com/install.sh | sudo s
 from files this repository carries: `platforms/linux/install.sh.in` with `core/provision/provision.sh` embedded
 verbatim, the same provisioner Server Management uploads over SSH, and the SHA-256 of each
 architecture's download taken from the newest entry of the server manifest. The installer
-downloads that release and refuses a binary whose checksum does not match. To generate one from
+downloads that release and refuses a binary whose checksum does not match; it does not check the
+release signature, which the installed binary checks on every later update. To generate one from
 this tree:
 
 ```sh

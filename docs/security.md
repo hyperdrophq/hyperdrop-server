@@ -14,7 +14,11 @@ replace its binary. The design keeps each behind its own boundary:
 - a link's **recipient** reaches one share's files, and only through the public routes;
 - an **account** reaches its own shares, and an administrator additionally manages accounts and
   the server, never another account's shares;
-- **root on the box** is reached only through a binary signed by a HyperDrop release key.
+- **root on the box** runs the binary its install put there and, after that, only a binary signed
+  by a HyperDrop release key. The one-line installer (`install.sh`) checks each download against the
+  SHA-256 the installer itself carries, and both come from gethyperdrop.com over TLS; it does not
+  check the release signature. Every later update over the API is installed only once the binary
+  already installed verifies its Ed25519 release signature (`hyperdrop-server verify-update`).
 
 ## Two origins
 
@@ -312,6 +316,14 @@ cannot hold a connection open indefinitely.
 
 ## Updates
 
+**The first install.** The one-line installer is the trust root of a box it installs. It is
+fetched from gethyperdrop.com over TLS and carries the SHA-256 of each architecture's binary,
+taken from the server manifest when the installer is generated; it downloads the binary from the
+same site, refuses to run without a SHA-256 tool, and refuses a download whose hash does not
+match. It does not check the binary's Ed25519 release signature, so what it installs is exactly
+what the site served it, whoever controls the site. Every update after that is judged by the
+installed binary's signature check below.
+
 **Signatures.** Every official server binary has a release signature: a five-line text file
 
 ```
@@ -427,7 +439,9 @@ advisory and on gethyperdrop.com, and publish a release that no longer trusts th
 - After an announced compromise, or for a binary that does not rebuild from a public tag,
   reinstall the server from a shell on the box: the one-line installer with
   `HYPERDROP_RESET_ADMIN=1` replaces the binary, keeps every share and sets a new administrator
-  password. The binary installed that way is the one whose keys judge the next update.
+  password. The installer checks the binary against the SHA-256 it carries, not against a release
+  signature, so check that binary with `platforms/linux/verify-release.sh --installed` as above.
+  The binary installed that way is the one whose keys judge the next update.
 
 ## What leaks when
 
