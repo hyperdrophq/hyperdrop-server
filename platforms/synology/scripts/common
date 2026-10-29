@@ -56,7 +56,8 @@ data_path() {
     readlink -f "${HYPERDROP_TEST_SHARES:-/var/packages/$PKG/shares}/$HYPERDROP_SHARED_FOLDER" 2>/dev/null
 }
 
-# kept_confs prints the conf of every install whose data outlived it. When
+# kept_confs prints the conf of every install whose data outlived it, when it
+# is a plain file (plain_file). When
 # DSM names the install volume (DSM 6, every script) only that volume counts,
 # because the package reads its data from the volume it is installed on and
 # a conf kept on another one would admit an install that cannot start; when
@@ -69,7 +70,7 @@ kept_confs() {
         set -- /volume[0-9]*/@appdata/"$PKG"
     fi
     for d in "$@" "/var/packages/$PKG/var"; do
-        [ -f "$d/hyperdrop.conf" ] && printf '%s\n' "$d/hyperdrop.conf"
+        plain_file "$d/hyperdrop.conf" && printf '%s\n' "$d/hyperdrop.conf"
     done
     return 0
 }
@@ -257,10 +258,13 @@ refuse_answers() {
 }
 
 # conf_value_of FILE KEY prints the value KEY has in the conf FILE, without
-# its quotes, and nothing when the file or the key is absent.
+# its quotes, and nothing when the file or the key is absent. Only a plain
+# file (plain_file) is read, and dd opens it with O_NOFOLLOW, so a name swapped
+# for a link after the check reads nothing; a dd without iflag=nofollow reads
+# nothing either.
 conf_value_of() {
-    [ -f "$1" ] || return 0
-    sed -n "s/^$2=//p" "$1" | sed -n '1{s/^"\(.*\)"$/\1/;p;}'
+    plain_file "$1" || return 0
+    dd if="$1" iflag=nofollow bs=65536 count=1 2>/dev/null | sed -n "s/^$2=//p" | sed -n '1{s/^"\(.*\)"$/\1/;p;}'
 }
 
 # free_name_of FILE prints the free name a conf holds, and nothing without one.
