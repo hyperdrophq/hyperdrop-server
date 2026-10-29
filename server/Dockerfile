@@ -15,10 +15,19 @@ COPY server /src/server
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/hyperdrop-server .
 
-FROM alpine:3.21
-RUN apk add --no-cache ca-certificates
+FROM alpine:3.21@sha256:ee16d92f96db08d9d2d07da48555a27f3a69d8f0759021dbc601195ed0d2b5bd
+# The server runs as the fixed uid 10001 and holds only the capability to bind
+# ports 80 and 443. /data is created owned by that user, so a new named volume
+# is seeded with the same owner.
+RUN apk add --no-cache ca-certificates libcap \
+ && addgroup -S -g 10001 hyperdrop \
+ && adduser -S -u 10001 -G hyperdrop hyperdrop \
+ && mkdir /data && chown hyperdrop:hyperdrop /data
 COPY --from=build /out/hyperdrop-server /usr/local/bin/hyperdrop-server
+RUN setcap cap_net_bind_service=+ep /usr/local/bin/hyperdrop-server \
+ && apk del libcap
 COPY server/THIRD-PARTY-NOTICES.txt /usr/share/doc/hyperdrop-server/THIRD-PARTY-NOTICES.txt
 VOLUME /data
 EXPOSE 80 443
+USER 10001:10001
 ENTRYPOINT ["hyperdrop-server"]

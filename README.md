@@ -77,6 +77,9 @@ docker run -e HYPERDROP_ADMIN_PASSWORD=change-me -e HYPERDROP_ALLOW_PRIVATE=1 \
   -p 127.0.0.1:8081:80 -v hyperdrop-data:/data hyperdrop-server:dev
 ```
 
+The image runs as uid 10001. A volume an older (root) image created needs
+`docker run --rm -v hyperdrop-data:/data alpine chown -R 10001:10001 /data` once.
+
 `HYPERDROP_ALLOW_PRIVATE=1` with no `HYPERDROP_DOMAIN` is the development mode: plain HTTP on one
 origin, no certificate. It does not exercise the separate files origin, so anything that depends on it (an uploaded `.html`
 rendered by `/view`, the sandbox CSP) needs a real domain to test. The two empty variables turn

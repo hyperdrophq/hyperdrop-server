@@ -784,6 +784,10 @@ func main() {
 		}
 	}
 
+	if err := checkDataWritable(dataDir); err != nil {
+		log.Fatal(err)
+	}
+
 	// Everything the serving process logs, CertMagic included, lands in its
 	// own rotating file beside the data, and on stderr too except on a NAS
 	// (logSink). Opened after the operator subcommands above, which run while

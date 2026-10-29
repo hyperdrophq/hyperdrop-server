@@ -212,5 +212,7 @@ package; the server's update route refuses on it.
 
 `server/Dockerfile` builds an image from the repository root
 (`docker build -f server/Dockerfile -t hyperdrop-server .`) with `/data` as a volume and ports 80
-and 443 exposed. Pass the variables with `-e`. A container has no root updater, so leave
+and 443 exposed. It runs as the fixed user 10001 with only the capability to bind those ports, and a
+server that finds `/data` not writable exits naming the fix; a volume an older (root) image created
+needs `docker run --rm -v <volume>:/data alpine chown -R 10001:10001 /data` once. Pass the variables with `-e`. A container has no root updater, so leave
 `HYPERDROP_UPDATE_DIR` unset and update by replacing the image.
