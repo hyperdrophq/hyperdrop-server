@@ -96,6 +96,14 @@ UPDATE_PATH=/etc/systemd/system/hyperdrop-update.path
 # owns the data directory, so it could put a link at update/, which systemd
 # follows when it builds the namespace, or remove it, which fails the start.
 UPDATE_RW="/usr/local/bin /usr/local/lib/hyperdrop /etc/systemd/system $DATA_DIR"
+# The update service's sandbox, one property a line: render_update_service
+# writes these lines into the unit and update_sandbox_works passes each to
+# systemd-run as it is, so the probe proves exactly what the unit carries.
+UPDATE_SANDBOX="NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=$UPDATE_RW"
 SVC_USER=hyperdrop
 # The admin password's seed file: written by the service account and read and
 # removed by the server's first boot or by resetadmin.
@@ -568,8 +576,9 @@ restore_kept() {
 
 # REFUSED lists the rendered system files that failed on this box, one
 # "name version sha256" per line: the binary that rendered it and the text.
-# An "update-sandbox: <what failed>" line records that the update service
-# runs here without its sandbox.
+# An "update-sandbox: <what failed>" line records that the latest probe
+# failed and the update service runs here without its sandbox; a probe that
+# passes removes it.
 # Staging that binary again leaves the installed file alone, while a later
 # binary tries even an identical text once more, so one slow start never
 # refuses a fix for good. Root-owned, beside this script.
@@ -646,13 +655,24 @@ refresh_system_files() {
         return 0
     fi
     # The render names what failed under the update service's sandbox and
-    # rendered that unit without it; the record holds each such failure once.
+    # rendered that unit without it. The record's update-sandbox line is this
+    # render's failure alone: replaced when the probe fails otherwise, removed
+    # when it passes.
+    sandbox_failed=""
     if [ -f "$REFRESH/out/update-sandbox" ]; then
         sandbox_failed=$(head -n 1 "$REFRESH/out/update-sandbox" | cut -c 1-200)
-        log "system files: hyperdrop-update.service runs without its sandbox: under it, ${sandbox_failed:-systemd-run} failed"
-        if ! grep -qxF "update-sandbox: $sandbox_failed" "$REFUSED" 2>/dev/null; then
-            { cat "$REFUSED" 2>/dev/null; echo "update-sandbox: $sandbox_failed"; } |
-                cp /dev/stdin "$REFUSED.new" && mv -f "$REFUSED.new" "$REFUSED" || true
+        sandbox_failed=${sandbox_failed:-systemd-run}
+        log "system files: hyperdrop-update.service runs without its sandbox: under it, $sandbox_failed failed"
+    fi
+    if [ -f "$REFUSED" ] || [ -n "$sandbox_failed" ]; then
+        record=$(grep -v '^update-sandbox: ' "$REFUSED" 2>/dev/null || true
+            [ -z "$sandbox_failed" ] || echo "update-sandbox: $sandbox_failed")
+        if [ "$record" != "$(cat "$REFUSED" 2>/dev/null)" ]; then
+            if [ -n "$record" ]; then
+                printf '%s\n' "$record" | cp /dev/stdin "$REFUSED.new"
+            else
+                cp /dev/null "$REFUSED.new"
+            fi && mv -f "$REFUSED.new" "$REFUSED" || true
         fi
     fi
     changed=""
@@ -805,28 +825,40 @@ echo ok'
 # update service's sandbox does what the updater must: the probe above. It
 # answers 1 otherwise, with sandbox_failed naming what failed, and every
 # doubt fails it: no systemd-run or timeout on the box, a systemd that
-# refuses a property or cannot build the namespace, a probe that does not
-# answer within 30 s, an answer that is not "ok". The probe asks
-# `show -p Version` rather than is-system-running, which also fails on a
-# healthy box with one failed unit.
+# refuses a property or cannot build the namespace, a unit that does not
+# succeed, an answer that is not "ok". The probe asks `show -p Version`
+# rather than is-system-running, which also fails on a healthy box with one
+# failed unit.
+#
+# Every step is bounded, about 42 s in all. The probe inside the unit is
+# ended after 20 s (and killed 2 s later), systemd-run after 25 s (5 s). The
+# unit's output is a pipe that ends only when the unit lets go of it, so the
+# unit is then stopped (at most 12 s) inside the same command substitution,
+# and its failure cleared once systemd has recorded it: a failed unit marks
+# the whole box degraded.
 update_sandbox_works() {
     sandbox_failed=systemd-run
     command -v systemd-run >/dev/null 2>&1 || return 1
     sandbox_failed=timeout
-    command -v timeout >/dev/null 2>&1 || return 1
-    # A probe that fails leaves its unit failed, which marks the whole box
-    # degraded, so the unit is named and its failure cleared after the run.
+    sandbox_timeout=$(command -v timeout 2>/dev/null) || return 1
     sandbox_unit=hyperdrop-sandbox-probe-$$
+    set --
+    while IFS= read -r prop; do
+        set -- "$@" -p "$prop"
+    done <<EOF
+$UPDATE_SANDBOX
+EOF
     # shellcheck disable=SC2086 # each writable path is its own argument
-    sandbox_said=$(timeout -k 5 30 systemd-run --wait --pipe --quiet --unit="$sandbox_unit" \
-        -p NoNewPrivileges=yes -p ProtectHome=yes -p PrivateTmp=yes -p ProtectSystem=strict \
-        -p "ReadWritePaths=$UPDATE_RW" \
-        /bin/sh -c "$SANDBOX_PROBE" sh "$BIN" $UPDATE_RW </dev/null 2>/dev/null) || sandbox_said="$sandbox_said
-failed"
-    systemctl reset-failed "$sandbox_unit" >/dev/null 2>&1 || true
+    sandbox_said=$(
+        timeout -k 5 25 systemd-run --wait --pipe --quiet --unit="$sandbox_unit" "$@" \
+            "$sandbox_timeout" -k 2 20 /bin/sh -c "$SANDBOX_PROBE" sh "$BIN" $UPDATE_RW </dev/null 2>/dev/null ||
+            echo failed
+        timeout -k 2 10 systemctl stop "$sandbox_unit" >/dev/null 2>&1
+        systemctl reset-failed "$sandbox_unit" >/dev/null 2>&1
+    )
     [ "$sandbox_said" = ok ] && sandbox_failed="" && return 0
     sandbox_failed=$(printf '%s\n' "$sandbox_said" | head -n 1 | cut -c 1-200)
-    case "$sandbox_failed" in '' | ok) sandbox_failed=systemd-run ;; esac
+    case "$sandbox_failed" in '' | ok | failed) sandbox_failed=systemd-run ;; esac
     return 1
 }
 
@@ -858,13 +890,7 @@ Type=oneshot
 ExecStart=$UPDATER
 TimeoutStartSec=30min
 EOF
-    [ "${update_sandbox:-}" != yes ] || cat <<EOF
-NoNewPrivileges=yes
-ProtectHome=yes
-PrivateTmp=yes
-ProtectSystem=strict
-ReadWritePaths=$UPDATE_RW
-EOF
+    [ "${update_sandbox:-}" != yes ] || printf '%s\n' "$UPDATE_SANDBOX"
 }
 
 # PathExists rather than PathChanged: the file is created by an atomic rename,
@@ -894,13 +920,16 @@ for setting in "${HYPERDROP_ADMIN_USER:-}" "${HYPERDROP_AUTO_UPDATE:-}" "${HYPER
     esac
 done
 
-# The refresh's render mode: the four files into $HYPERDROP_SYSTEM_FILES, and
-# nothing else on the box but the sandbox probe's transient unit. Where the
-# probe fails, the update service is rendered without its sandbox, and
-# update-sandbox beside the four names what failed. The probe runs here, in
-# the new binary's provisioner, so it guards the refresh whichever updater
-# runs it. cp writes them: under SELinux the updater's domain may not write a
-# file through the shell's own redirection.
+# The refresh's render mode: the four files into $HYPERDROP_SYSTEM_FILES. The
+# only other marks it leaves on the box are the sandbox probe's: a transient
+# unit, stopped and reset when it ends, a file it creates and removes in each
+# path of $UPDATE_RW (the data directory among them), and, where the probe
+# fails, one line in the journal. Then the update service is rendered without
+# its sandbox, and update-sandbox beside the four names what failed. The
+# probe runs here, in the new binary's provisioner, so it guards the refresh
+# whichever updater runs it, and the journal line tells even an updater that
+# reads no update-sandbox why. cp writes them: under SELinux the updater's
+# domain may not write a file through the shell's own redirection.
 # shellcheck disable=SC2216 # cp reads /dev/stdin
 if [ -n "${HYPERDROP_SYSTEM_FILES:-}" ]; then
     out=$HYPERDROP_SYSTEM_FILES
@@ -910,6 +939,9 @@ if [ -n "${HYPERDROP_SYSTEM_FILES:-}" ]; then
         update_sandbox=yes
     else
         printf '%s\n' "$sandbox_failed" | cp /dev/stdin "$out/update-sandbox"
+        if command -v logger >/dev/null 2>&1; then
+            logger -t hyperdrop-update "hyperdrop-update.service runs without its sandbox: under it, $sandbox_failed failed" 2>/dev/null || true
+        fi
     fi
     render_update_service | cp /dev/stdin "$out/hyperdrop-update.service"
     render_update_path | cp /dev/stdin "$out/hyperdrop-update.path"

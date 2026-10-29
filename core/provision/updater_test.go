@@ -29,7 +29,8 @@ func fakeServerSigned(version, signed string, healthy bool) string {
 // tools directory stubs what the run would otherwise do to the machine.
 // systemctl is systemctlStub, sleep returns at once, date ticks a second per
 // read, od reads every file as an ELF (the fake binaries are scripts),
-// systemd-run runs the sandbox probe here (sandboxRunStub), and
+// systemd-run runs the sandbox probe here (sandboxRunStub), logger records
+// its journal lines in DIR/logger, and
 // curl records the URL it was asked and answers what the installed binary's
 // health answers, failing while the service unit in dir/systemd carries
 // BROKEN-UNIT.
@@ -90,6 +91,7 @@ func newUpdaterBox(t *testing.T, installed string) *updaterBox {
 		"od": "#!/bin/sh\ncat > /dev/null\necho ' 7f 45 4c 46'\n",
 		// The update service's sandbox works here unless a test says not.
 		"systemd-run": strings.ReplaceAll(sandboxRunStub, "LOG", filepath.Join(dir, "systemd-run")),
+		"logger":      "#!/bin/sh\necho \"$@\" >> " + shellQuote(filepath.Join(dir, "logger")) + "\n",
 		"curl": "#!/bin/sh\nfor a; do url=$a; done\necho \"$url\" >> " + shellQuote(filepath.Join(dir, "urls")) +
 			"\n! grep -q BROKEN-UNIT " + shellQuote(filepath.Join(dir, "systemd", "hyperdrop.service")) + " 2>/dev/null || exit 22" +
 			"\nexec " + shellQuote(bin) + " health\n",

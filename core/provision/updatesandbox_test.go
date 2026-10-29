@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // sandboxRunStub is systemd-run on a box where the update service's sandbox
@@ -27,8 +28,8 @@ exec "$@"
 const refusingRunStub = "#!/bin/sh\necho 'Unknown assignment' >&2\nexit 1\n"
 
 // probeTools is a directory for the PATH of an install or a render under dir:
-// systemd-run is systemdRun and systemctl answers every query, so neither
-// reaches this machine's systemd.
+// systemd-run is systemdRun, systemctl answers every query and logger
+// records, so none reaches this machine's systemd or log.
 func probeTools(t *testing.T, dir, systemdRun string) string {
 	t.Helper()
 	tools := filepath.Join(dir, "probe-tools")
@@ -38,6 +39,7 @@ func probeTools(t *testing.T, dir, systemdRun string) string {
 	for name, body := range map[string]string{
 		"systemd-run": strings.ReplaceAll(systemdRun, "LOG", filepath.Join(tools, "systemd-run.log")),
 		"systemctl":   "#!/bin/sh\nexit 0\n",
+		"logger":      "#!/bin/sh\necho \"$@\" >> " + shellQuote(filepath.Join(tools, "logger.log")) + "\n",
 	} {
 		if err := os.WriteFile(filepath.Join(tools, name), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
@@ -97,6 +99,20 @@ func section(unit, name string) []string {
 	return lines
 }
 
+// sandboxOf answers the [Service] lines of an update service beyond the
+// three that run the updater: its sandbox.
+func sandboxOf(unit string) []string {
+	var lines []string
+	for _, line := range section(unit, "Service") {
+		switch {
+		case line == "Type=oneshot", strings.HasPrefix(line, "ExecStart="), line == "TimeoutStartSec=30min":
+		default:
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
 func contains(lines []string, want string) bool {
 	for _, line := range lines {
 		if line == want {
@@ -109,11 +125,8 @@ func contains(lines []string, want string) bool {
 // The update service writes only what the updater writes, and where the
 // sandbox does not work it carries neither the sandbox nor the start limit.
 func TestTheUpdateServiceIsSandboxed(t *testing.T) {
-	service := section(renderUpdateService(t, true), "Service")
-	for _, want := range sandboxedLines {
-		if !contains(service, want) {
-			t.Errorf("the update service has no %q under [Service]:\n%s", want, strings.Join(service, "\n"))
-		}
+	if got, want := strings.Join(sandboxOf(renderUpdateService(t, true)), "\n"), strings.Join(sandboxedLines, "\n"); got != want {
+		t.Errorf("the update service's sandbox is\n%s\nwant\n%s", got, want)
 	}
 	if got := renderUpdateService(t, false); got != unsandboxedUpdateService {
 		t.Errorf("the unsandboxed update service is\n%s", got)
@@ -170,15 +183,22 @@ func TestTheSandboxProbeRunsUnderTheUnitsProperties(t *testing.T) {
 			props = append(props, args[i+1])
 		}
 	}
-	want := boxPaths(strings.Join(sandboxedLines, "\n"), b.dir)
+	// Whatever the unit carries beyond what runs the updater, the probe runs
+	// under, and nothing else.
+	want := strings.Join(sandboxOf(boxPaths(renderUpdateService(t, true), b.dir)), "\n")
 	if got := strings.Join(props, "\n"); got != want {
 		t.Errorf("the probe ran under\n%s\nthe unit carries\n%s", got, want)
+	}
+	command := strings.Join(args[4+2*len(props):4+2*len(props)+6], " ")
+	if !strings.HasSuffix(command, "timeout -k 2 20 /bin/sh -c") {
+		t.Errorf("the probe in the unit is not bounded: %s", command)
 	}
 	if got := strings.Join(args[:3], " "); got != "--wait --pipe --quiet" || !strings.HasPrefix(args[3], "--unit=hyperdrop-sandbox-probe-") {
 		t.Errorf("systemd-run %s", strings.Join(args[:4], " "))
 	}
-	if !strings.Contains(b.read("calls"), "reset-failed "+strings.TrimPrefix(args[3], "--unit=")+"\n") {
-		t.Errorf("the probe's unit was not reset:\n%s", b.read("calls"))
+	unit := strings.TrimPrefix(args[3], "--unit=")
+	if !strings.Contains(b.read("calls"), "stop "+unit+"\nreset-failed "+unit+"\n") {
+		t.Errorf("the probe's unit was not stopped and then reset:\n%s", b.read("calls"))
 	}
 	for _, d := range []string{"bin", "lib", "systemd", "."} {
 		if left, _ := filepath.Glob(filepath.Join(b.dir, d, ".hyperdrop-sandbox-probe.*")); len(left) != 0 {
@@ -343,5 +363,72 @@ func TestAnUpdaterThatPredatesTheSandboxKeepsTheOldUpdateUnit(t *testing.T) {
 	if got := b.read("systemd/hyperdrop-update.service"); got != before {
 		t.Errorf("the update service changed:\n%s", got)
 	}
+	if logged := b.read("logger"); logged != "-t hyperdrop-update hyperdrop-update.service runs without its sandbox: under it, systemd-run failed\n" {
+		t.Errorf("the journal was told %q", logged)
+	}
 	b.noLeftovers()
+}
+
+// A probe that hangs inside its unit is ended by its own bound, the unit is
+// stopped and then reset, and the caller goes on: an install has no other
+// bound, and a render that outlives the updater's minute refreshes nothing.
+func TestAHangingSandboxProbeEndsWithinItsBound(t *testing.T) {
+	real := ""
+	for _, name := range []string{"timeout", "gtimeout"} {
+		if p, err := exec.LookPath(name); err == nil {
+			if out, _ := exec.Command(p, "--version").Output(); strings.Contains(string(out), "coreutils") {
+				real = p
+				break
+			}
+		}
+	}
+	if real == "" {
+		t.Skip("no GNU timeout on this system")
+	}
+	b := newUpdaterBox(t, fakeServer("1.0.0", true))
+	// The probe's bound becomes a second and systemd-run's three; the stop
+	// keeps its own.
+	b.write("tools/timeout", "#!/bin/sh\ncase \"$*\" in\n'-k 2 20 '*) shift 3; exec "+shellQuote(real)+" -k 1 1 \"$@\" ;;\n"+
+		"'-k 5 25 '*) shift 3; exec "+shellQuote(real)+" -k 1 3 \"$@\" ;;\nesac\nexec "+shellQuote(real)+" \"$@\"\n", 0o755)
+	if err := os.Rename(filepath.Join(b.tools, "systemctl"), filepath.Join(b.tools, "systemctl.real")); err != nil {
+		t.Fatal(err)
+	}
+	b.write("tools/systemctl", "#!/bin/sh\n[ \"$*\" != 'show -p Version' ] || exec /bin/sleep 60\nexec "+
+		shellQuote(filepath.Join(b.tools, "systemctl.real"))+" \"$@\"\n", 0o755)
+	cmd := exec.Command("sh", "-c", probeProgram(t, b.dir))
+	cmd.Env = append(os.Environ(), "PATH="+b.tools+":"+os.Getenv("PATH"))
+	start := time.Now()
+	out, err := cmd.CombinedOutput()
+	if took := time.Since(start); took > 15*time.Second {
+		t.Errorf("the hanging probe held its caller for %v", took)
+	}
+	if err != nil || strings.TrimSpace(string(out)) != "failed: systemd-run" {
+		t.Fatalf("%v: %s", err, out)
+	}
+	calls := b.read("calls")
+	stop := strings.Index(calls, "stop hyperdrop-sandbox-probe-")
+	reset := strings.Index(calls, "reset-failed hyperdrop-sandbox-probe-")
+	if stop < 0 || reset < stop {
+		t.Errorf("the probe's unit was not stopped and then reset:\n%s", calls)
+	}
+}
+
+// The record names the latest probe's failure alone: a probe that passes
+// later removes it, and every other refusal stays.
+func TestAPassingProbeClearsTheSandboxRecord(t *testing.T) {
+	b := sandboxBox(t)
+	b.write("lib/refused", "hyperdrop.service 0.9.0 0123abcd\n", 0o644)
+	b.write("tools/systemd-run", refusingRunStub, 0o755)
+	b.run(b.releaseWith("1.0.1", Script))
+	if refused := b.read("lib/refused"); refused != "hyperdrop.service 0.9.0 0123abcd\nupdate-sandbox: systemd-run\n" {
+		t.Fatalf("recorded: %q", refused)
+	}
+	b.write("tools/systemd-run", strings.ReplaceAll(sandboxRunStub, "LOG", filepath.Join(b.dir, "systemd-run")), 0o755)
+	out := b.runUpdater(b.read("lib/update.sh"), b.releaseWith("1.0.2", Script))
+	if !strings.Contains(out, "system files refreshed: hyperdrop-update.service") || strings.Contains(out, "without its sandbox") {
+		t.Fatalf("output:\n%s", out)
+	}
+	if refused := b.read("lib/refused"); refused != "hyperdrop.service 0.9.0 0123abcd\n" {
+		t.Errorf("recorded: %q", refused)
+	}
 }
