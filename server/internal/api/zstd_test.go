@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 )
@@ -164,9 +165,15 @@ func TestZstdWindowIsBounded(t *testing.T) {
 		return buf.Bytes()
 	}
 	headers := map[string]string{"Content-Encoding": "zstd", "Upload-Range": "0-4", "Upload-Total": "4"}
-	// A frame header declaring a 512 MiB window (exponent 19 over the 1 KiB
+	// A frame header declaring a 32 MiB window (exponent 15 over the 1 KiB
 	// base), then one 4-byte raw block.
 	block := []byte{byte(1 | 4<<3), 0, 0, 'a', 'b', 'c', 'd'}
+	mid := append([]byte{0x28, 0xB5, 0x2F, 0xFD, 0x00, 15 << 3}, block...)
+	rec0 := putRaw(t, h, "/api/shares/"+id+"/files/mid-window", mid, headers)
+	if rec0.Code != http.StatusBadRequest {
+		t.Fatalf("a 32 MiB window = %d %s, want 400", rec0.Code, rec0.Body)
+	}
+	// A frame header declaring a 512 MiB window (exponent 19).
 	windowed := append([]byte{0x28, 0xB5, 0x2F, 0xFD, 0x00, 19 << 3}, block...)
 	rec := putRaw(t, h, "/api/shares/"+id+"/files/big-window", windowed, headers)
 	if rec.Code != http.StatusBadRequest {
@@ -185,5 +192,72 @@ func TestZstdWindowIsBounded(t *testing.T) {
 		if rec.Code != http.StatusCreated {
 			t.Fatalf("level %s = %d %s", level, rec.Code, rec.Body)
 		}
+	}
+}
+
+// holdSlots takes n decoder slots and returns a function that frees them.
+func holdSlots(n int) func() {
+	for i := 0; i < n; i++ {
+		zstdSlots <- struct{}{}
+	}
+	return func() {
+		for i := 0; i < n; i++ {
+			<-zstdSlots
+		}
+	}
+}
+
+func zstdTinyUpload(t *testing.T, h http.Handler, id, name string) *httptest.ResponseRecorder {
+	t.Helper()
+	var buf bytes.Buffer
+	zw, _ := zstd.NewWriter(&buf, zstd.WithEncoderConcurrency(1))
+	zw.Write([]byte("tiny"))
+	zw.Close()
+	return putRaw(t, h, "/api/shares/"+id+"/files/"+name, buf.Bytes(),
+		map[string]string{"Content-Encoding": "zstd", "Upload-Range": "0-4", "Upload-Total": "4"})
+}
+
+func TestANinthDecoderWaitsForASlot(t *testing.T) {
+	h := newTestAPI(t)
+	id := createShare(t, h, "z")
+	holdSlots(cap(zstdSlots))
+	time.AfterFunc(50*time.Millisecond, func() { <-zstdSlots })
+	rec := zstdTinyUpload(t, h, id, "ninth")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("a ninth upload = %d %s, want 201", rec.Code, rec.Body)
+	}
+	for len(zstdSlots) > 0 {
+		<-zstdSlots
+	}
+}
+
+func TestANinthDecoderAnswers503AfterTheWait(t *testing.T) {
+	h := newTestAPI(t)
+	id := createShare(t, h, "z")
+	old := zstdSlotWait
+	zstdSlotWait = 100 * time.Millisecond
+	defer func() { zstdSlotWait = old }()
+	release := holdSlots(cap(zstdSlots))
+	defer release()
+	rec := zstdTinyUpload(t, h, id, "ninth")
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d %s, want 503", rec.Code, rec.Body)
+	}
+	if rec.Header().Get("Retry-After") != "2" {
+		t.Fatalf("Retry-After = %q", rec.Header().Get("Retry-After"))
+	}
+	if !strings.Contains(rec.Body.String(), `"busy"`) {
+		t.Fatalf("body %s lacks code busy", rec.Body)
+	}
+}
+
+// A refused stream frees the slot it took.
+func TestAZstdRefusalFreesItsSlot(t *testing.T) {
+	h := newTestAPI(t)
+	id := createShare(t, h, "z")
+	putRaw(t, h, "/api/shares/"+id+"/files/g", []byte("not zstd at all"),
+		map[string]string{"Content-Encoding": "zstd", "Upload-Range": "0-4", "Upload-Total": "4"})
+	if n := len(zstdSlots); n != 0 {
+		t.Fatalf("%d slots still held", n)
 	}
 }

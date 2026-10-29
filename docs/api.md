@@ -782,7 +782,7 @@ pending entry; if that leaves the share with nothing it is deleted, and the next
 The ranged PUT, the batch and `POST /api/shares/{id}/thumbs` accept `Content-Encoding: zstd`. The
 server decompresses while it receives, and every number in the protocol stays in original bytes:
 `Upload-Range`, `Upload-Total`, `missing`, `offset`, the committed `size` and `sha256`. Each request
-body is its own complete zstd stream. A frame may declare a window of at most 64 MiB. A stream that
+body is its own complete zstd stream. A frame may declare a window of at most 16 MiB, and the server decodes at most eight streams at once: a ninth waits up to 20 seconds for a slot, then is `503 busy` with `Retry-After: 2`. A stream that
 is not zstd, fails its checksum, declares too large a window or ends inside a frame although the
 request body arrived whole → `400 bad-body`; any other encoding → `415`. Compression is a transport choice only: stored bytes, hashes and links never see it. A
 client should skip it for content that is already compressed.
@@ -1683,6 +1683,7 @@ same store condition answers with the same status and code on every route that m
 | `bad-source` | 400 | A linked-share path that is malformed or hidden, two sources with one name, `source` and `sources` together, or a folder where a file is wanted. |
 | `body-incomplete` | 408 | An upload body that stopped arriving: it stalled past the server's limits, or its connection ended before it was whole. |
 | `body-too-large` | 413 | The request body passes the route's cap. |
+| `busy` | 503 | A `zstd` upload that waited 20 seconds for one of the server's eight decoder slots; `Retry-After: 2`, resend it. |
 | `client-outdated` | 409 | The client named in `X-HyperDrop-Client` is too old for this server. |
 | `client-required` | 400 | A request of the computer sign-in by phone (any of its five routes) without an `X-HyperDrop-Client` header naming a version and a system. |
 | `closed` | 403 | Upload into a Receive Inbox that is closed. |

@@ -52,15 +52,12 @@ func zstdEncode(b *testing.B, data []byte) []byte {
 //	text/64KiB            ~3.5 GB/s   (per-request overhead, not throughput)
 //	Parallel (18 procs)  ~116 GB/s aggregate, and it scales linearly with cores
 //
-// Conclusion, which is why there is NO decoderSem next to bcryptSem/zipSem:
-// a 1 Gbit/s NIC delivers ~0.125 GB/s, so even after allowing an order of
-// magnitude for the 1 to 2 vCPU boxes this actually ships to, decode still
-// runs 10 to 100 times faster than bytes can arrive. Concurrent uploads contend for
-// bandwidth and disk long before CPU, and the parallel case shows no
-// contention to cap anyway (the sync.Pool already bounds allocation, and each
-// decoder is WithDecoderConcurrency(1), so N uploads cost N cores at worst).
-// Re-run this before adding a cap: the reason to add one would be numbers
-// that stopped looking like these, not a hunch.
+// Conclusion: decode is never the CPU bottleneck. A 1 Gbit/s NIC delivers
+// ~0.125 GB/s, so even after allowing an order of magnitude for the 1 to 2
+// vCPU boxes this ships to, decode runs 10 to 100 times faster than bytes can
+// arrive. What a stream can exhaust is memory, so decodeBody admits at most
+// zstdSlots (8) decoders at once, each bounded to a 16 MiB window; the
+// Parallel case below therefore measures the capped fan-out.
 func BenchmarkUploadDecode(b *testing.B) {
 	cases := []struct {
 		name         string

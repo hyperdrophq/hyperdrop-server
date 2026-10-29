@@ -1994,25 +1994,32 @@ func (h *handler) deleteShare(w http.ResponseWriter, r *http.Request) {
 // per request is expensive; klauspost's documented reuse is Reset per stream.
 // Pooled decoders are never Closed.
 //
-// Deliberately UNCAPPED in number, unlike bcryptSem and zipSem: decode
-// measures 12 to 15 GB/s per core and scales linearly across them, i.e. ~100×
-// what a 1 Gbit/s link can deliver, so it cannot be the CPU that runs out.
-// See BenchmarkUploadDecode for the numbers and the reasoning. Memory is
-// what a stream could exhaust: a decoder buffers twice the window a frame
-// declares, so a 42-byte body declaring zstd's 512 MiB maximum would cost a
-// gigabyte. zstdMaxWindow bounds it, for a frame's declared window and, as
-// the decoder's memory bound, for a single-segment frame's content size,
-// which stands in for its window.
+// Decoders are bounded in memory, not in CPU: decode measures 12 to 15 GB/s
+// per core, ~100x what a 1 Gbit/s link delivers (BenchmarkUploadDecode). A
+// decoder buffers twice the window a frame declares, so zstdMaxWindow bounds
+// a frame's declared window and, as the decoder's memory bound, a
+// single-segment frame's content size, which stands in for its window; and
+// zstdSlots admits at most eight decoders at once, so decoder memory is
+// capped at 8 x 16 MiB = 128 MiB however many uploads arrive.
 var zstdDecoders = sync.Pool{New: func() any {
 	zr, _ := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1),
 		zstd.WithDecoderMaxWindow(zstdMaxWindow), zstd.WithDecoderMaxMemory(zstdMaxWindow))
 	return zr
 }}
 
-// zstdMaxWindow is the largest window a compressed upload may declare: eight
-// times the 8 MiB the reference client's encoder uses at every level
+// zstdSlots holds one token per decoder in use. decodeBody takes one before
+// it draws a decoder and returns it from its cleanup (or at once, on a
+// refusal); a request that finds all eight taken waits up to zstdSlotWait,
+// then answers 503 busy.
+var zstdSlots = make(chan struct{}, 8)
+
+// zstdSlotWait is how long a compressed upload waits for a decoder slot.
+var zstdSlotWait = 20 * time.Second
+
+// zstdMaxWindow is the largest window a compressed upload may declare: twice
+// the 8 MiB the reference client's encoder uses at every level
 // (core/api compress.go), so a stream past it is refused as a bad request.
-const zstdMaxWindow = 64 << 20
+const zstdMaxWindow = 16 << 20
 
 // Pending or disconnected managed domains must not pull a direct-IP client
 // back onto an unapproved name or a released name still cached in DNS.

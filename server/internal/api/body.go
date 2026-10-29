@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 )
@@ -15,7 +16,7 @@ import (
 // decodeBody returns the request body, transparently zstd-decoded, and reports
 // whether it was decoded: a decoded stream's Content-Length describes the WIRE
 // bytes, so callers that care about the original length must discard it. The
-// returned cleanup MUST be called; it returns the pooled decoder. On an error
+// returned cleanup MUST be called; it returns the pooled decoder and its slot. On an error
 // it has already written the response.
 //
 // Every route that accepts an encoded body goes through this, so the pool
@@ -29,9 +30,17 @@ func decodeBody(w http.ResponseWriter, r *http.Request) (body io.Reader, cleanup
 	case "", "identity":
 		return requestBody{r: src, src: src}, func() {}, false, nil
 	case "zstd":
+		if !takeZstdSlot(r) {
+			w.Header().Set("Retry-After", "2")
+			err := refuse(http.StatusServiceUnavailable, "busy",
+				"The server is busy unpacking uploads, try again shortly.")
+			writeRefusal(w, err)
+			return nil, nil, false, err
+		}
 		zr := zstdDecoders.Get().(*zstd.Decoder)
 		if err := zr.Reset(src); err != nil {
 			zstdDecoders.Put(zr)
+			<-zstdSlots
 			err = requestBody{src: src, zstd: true}.refusal(err)
 			writeRefusal(w, err)
 			return nil, nil, false, err
@@ -39,11 +48,31 @@ func decodeBody(w http.ResponseWriter, r *http.Request) (body io.Reader, cleanup
 		return requestBody{r: zr, src: src, zstd: true}, func() {
 			zr.Reset(nil) // drop the request-body reference before pooling
 			zstdDecoders.Put(zr)
+			<-zstdSlots
 		}, true, nil
 	default:
 		writeError(w, http.StatusUnsupportedMediaType, "unsupported Content-Encoding "+enc)
 		return nil, nil, false, errors.New("unsupported encoding")
 	}
+}
+
+// takeZstdSlot takes a decoder slot, waiting up to zstdSlotWait for one; it
+// reports false when the wait runs out or the client has gone.
+func takeZstdSlot(r *http.Request) bool {
+	select {
+	case zstdSlots <- struct{}{}:
+		return true
+	default:
+	}
+	t := time.NewTimer(zstdSlotWait)
+	defer t.Stop()
+	select {
+	case zstdSlots <- struct{}{}:
+		return true
+	case <-t.C:
+	case <-r.Context().Done():
+	}
+	return false
 }
 
 // ErrBodyStalled is what a request body's Read answers once the client has
