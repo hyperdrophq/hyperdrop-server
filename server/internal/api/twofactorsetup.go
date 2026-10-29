@@ -79,9 +79,21 @@ func cancelsAPendingName(_ *handler, r *http.Request) bool {
 }
 
 // twoFactorRestricted reports whether u, calling with tok, owes a second
-// factor before it may use the server: an admin with no confirmed one.
+// factor before it may use the server: an account with no confirmed one
+// that is an admin, or whose tok was signed in at or after the second
+// "require two-factor for every account" was turned on
+// (requireTwoFactorSince). tok.CreatedAt is the sign-in time, which a
+// password change's replacement token keeps, so a device signed in before
+// the switch stays unrestricted.
 func (h *handler) twoFactorRestricted(u metadb.User, tok metadb.Token) bool {
-	return !u.TwoFactorEnabled() && u.Role == metadb.RoleAdmin
+	if u.TwoFactorEnabled() {
+		return false
+	}
+	if u.Role == metadb.RoleAdmin {
+		return true
+	}
+	since, on := h.requireTwoFactorSince()
+	return on && !tok.CreatedAt.Before(since)
 }
 
 // twoFactorSetupAllows reports whether a restricted account may make r.

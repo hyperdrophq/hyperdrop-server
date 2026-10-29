@@ -26,6 +26,9 @@ type serverSettingsOut struct {
 	// DesktopSignIn is whether a computer may sign in with a phone
 	// (desktopsignin.go).
 	DesktopSignIn bool `json:"desktopSignIn"`
+	// RequireTwoFactor is whether every account signing in owes a second
+	// factor (requiretwofactor.go); absent while it is off.
+	RequireTwoFactor bool `json:"requireTwoFactor,omitempty"`
 	// DomainChanges is the last week's moves of this server's address,
 	// oldest first, worded for an administrator.
 	DomainChanges []domainconn.ChangeNotice `json:"domainChanges,omitempty"`
@@ -61,6 +64,7 @@ func (h *handler) settings() serverSettingsOut {
 	out := settingsOut(h.updates.Facts())
 	out.WebApp = h.webAppSettings()
 	out.DesktopSignIn = h.desktopSignInOn()
+	_, out.RequireTwoFactor = h.requireTwoFactorSince()
 	if changes, err := h.db.DomainChanges(time.Now()); err == nil {
 		for _, c := range changes {
 			out.DomainChanges = append(out.DomainChanges, domainconn.NoticeOf(c))
@@ -73,28 +77,30 @@ func (h *handler) serverSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, h.settings())
 }
 
-// patchServerSettings turns automatic updates, the web client and signing
-// computers in by phone on or off; at least one is named. The admin's
-// bearer is enough for a request that carries no step-up: the box can only
-// ever install a release its own binary verifies, and every admin surface
-// shows each switch's state. A currentPassword or totp the request carries
-// must verify as the caller's own. Automatic updates are refused where the
-// box cannot install on its own (Unsupported), before the step-up is
-// checked and before any switch moves; the other two switch on every box.
+// patchServerSettings turns automatic updates, the web client, signing
+// computers in by phone and requiring a second factor of every account on
+// or off; at least one is named. The admin's bearer is enough for a request
+// that carries no step-up: the box can only ever install a release its own
+// binary verifies, and every admin surface shows each switch's state. A
+// currentPassword or totp the request carries must verify as the caller's
+// own. Automatic updates are refused where the box cannot install on its
+// own (Unsupported), before the step-up is checked and before any switch
+// moves; the other switches move on every box.
 func (h *handler) patchServerSettings(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		AutoUpdate      *bool  `json:"autoUpdate"`
-		WebApp          *bool  `json:"webApp"`
-		DesktopSignIn   *bool  `json:"desktopSignIn"`
-		CurrentPassword string `json:"currentPassword"`
-		TOTP            string `json:"totp"`
+		AutoUpdate       *bool  `json:"autoUpdate"`
+		WebApp           *bool  `json:"webApp"`
+		DesktopSignIn    *bool  `json:"desktopSignIn"`
+		RequireTwoFactor *bool  `json:"requireTwoFactor"`
+		CurrentPassword  string `json:"currentPassword"`
+		TOTP             string `json:"totp"`
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<10))
 	if err == nil {
 		err = decodeRequest(body, &in)
 	}
-	if err != nil || (in.AutoUpdate == nil && in.WebApp == nil && in.DesktopSignIn == nil) {
-		msg := `expected {"autoUpdate": true or false, "webApp": true or false, "desktopSignIn": true or false}, at least one of them`
+	if err != nil || (in.AutoUpdate == nil && in.WebApp == nil && in.DesktopSignIn == nil && in.RequireTwoFactor == nil) {
+		msg := `expected {"autoUpdate": true or false, "webApp": true or false, "desktopSignIn": true or false, "requireTwoFactor": true or false}, at least one of them`
 		if err != nil {
 			if named := badJSONMessage(err); named != "invalid JSON" {
 				msg = named
@@ -129,6 +135,12 @@ func (h *handler) patchServerSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.DesktopSignIn != nil {
 		if err := h.setDesktopSwitch(*in.DesktopSignIn); err != nil {
+			writeRefusal(w, err)
+			return
+		}
+	}
+	if in.RequireTwoFactor != nil {
+		if err := h.setRequireTwoFactor(*in.RequireTwoFactor, time.Now()); err != nil {
 			writeRefusal(w, err)
 			return
 		}

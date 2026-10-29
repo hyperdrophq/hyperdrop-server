@@ -131,6 +131,9 @@ type handler struct {
 	// desktopSwitchUnread is the same for the desktop sign-in's switch
 	// (desktopSignInOn).
 	desktopSwitchUnread atomic.Bool
+	// requireTwoFactorUnread is the same for the require-two-factor switch
+	// (requireTwoFactorSince).
+	requireTwoFactorUnread atomic.Bool
 	// knownKey is the known-browser cookie's MAC key (knownbrowser.go), the
 	// volume secret's subkey for knownKeyInfo; empty only when the handler
 	// has no file store, which mints no cookie and holds none.
