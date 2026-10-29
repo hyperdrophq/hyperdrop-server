@@ -205,13 +205,21 @@ at worst a stray file, never a row pointing at nothing:
 - **Recovery codes** are stored as SHA-256 and work once.
 - **Second factors** are TOTP (SHA-1, 6 digits, 30 s) with one step of skew either side, and a code
   is never accepted twice: the newest accepted step is stored, and verification and its spend
-  happen in the same transaction as what they authorize.
+  happen in the same transaction as the token they mint at sign-in; a step-up spends the code before the action it authorizes, atomically, so a code is never accepted twice, and an action that then fails has used its code.
 - **Step-up.** Changing a password, managing the second factor, granting an administrator
   identity, adopting a domain without proof, configuring DDNS and updating the server ask for the
-  caller's password (and code) again, so a bearer token alone cannot take over an account or the
-  box. Updating the server's binary additionally requires the caller to have a second factor.
+  caller's password (and code) again, and the address and switch routes (moving the server to a
+  new address, connecting or disconnecting a free name, automatic updates, the web client, signing
+  in with a phone) verify the step-up a 1.4 client sends, and serve a request without one for
+  older clients. A request that sends none still moves the address, which is why the alarm below tells every
+  administrator.
+  Updating the server's binary additionally requires the caller to have a second factor.
   Minting a device link is not on this list: it takes the password only when the caller sends it,
   and otherwise its approval takes the code on an account with a second factor (above).
+- **Domain change alarm.** Every committed change of the server's address is recorded (the last 8 of
+  the last 7 days, listed to administrators in `GET /api/server/settings`) and pushed once to every
+  administrator's phones as `domainChanged`: never muted, and sent even while a computer of the
+  account is in use, so a move nobody made does not go unnoticed.
 - **Administrators cannot lock themselves out**, and the server always keeps an active,
   never-expiring administrator.
 
