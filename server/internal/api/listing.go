@@ -209,10 +209,11 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 
 // folderPageOf is one page of folder dir: up to publicPageSize of its direct
 // children after after, subfolders first, each kind in name order. more is
-// the next page's address, "" on the last. A folder that fits one page shows
-// each subfolder's count and size, one range aggregate apiece; a paged
-// folder shows neither, since its subfolders could hold the whole share.
-// ok is false when dir names no folder of the share.
+// the next page's address, "" on the last. A folder that fits one page, of a
+// share of at most publicFolderTotalsMax entries, shows each subfolder's
+// count and size, one range aggregate apiece; any other page shows neither,
+// since its subfolders could hold the whole share and the aggregate reads
+// every row beneath them. ok is false when dir names no folder of the share.
 func (h *handler) folderPageOf(p *publicShare, dir, after string, filesFlag bool) (page folderPage, more string, ok bool, err error) {
 	id := p.v.ID
 	children, hasMore, err := p.children(dir, after, publicPageSize)
@@ -224,7 +225,7 @@ func (h *handler) folderPageOf(p *publicShare, dir, after string, filesFlag bool
 			return folderPage{}, "", false, err
 		}
 	}
-	paged := hasMore || after != ""
+	uncounted := hasMore || after != "" || p.v.whole.count > publicFolderTotalsMax
 	prefix := folderPrefix(dir)
 	page.Dir = dir
 	var dirs []string
@@ -236,7 +237,7 @@ func (h *handler) folderPageOf(p *publicShare, dir, after string, filesFlag bool
 				Size: humanSize(f.Size)})
 			continue
 		}
-		row := folderRow{Name: c.name, Path: prefix + c.name, Uncounted: paged}
+		row := folderRow{Name: c.name, Path: prefix + c.name, Uncounted: uncounted}
 		row.Href = folderHref(id, row.Path, filesFlag)
 		if c.files {
 			row.Zip = h.payloadURL(zipHref(id, row.Path))
@@ -245,7 +246,7 @@ func (h *handler) folderPageOf(p *publicShare, dir, after string, filesFlag bool
 		dirs = append(dirs, row.Path)
 	}
 	page.beneath = len(page.Files)
-	if !paged && len(dirs) > 0 {
+	if !uncounted && len(dirs) > 0 {
 		totals, err := p.folderTotals(dirs)
 		if err != nil {
 			return folderPage{}, "", false, err

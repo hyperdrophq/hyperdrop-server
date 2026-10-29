@@ -78,23 +78,23 @@ func TestThumbsRoundTripAndAreValidated(t *testing.T) {
 	if err := f.SetThumb(testID, "alice", slugB, pic, nil); err != nil {
 		t.Fatal(err)
 	}
-	slugs, err := f.ThumbSlugs(testID)
+	slugs, err := f.ThumbsAmong(testID, []string{slugA, slugB})
 	if err != nil || len(slugs) != 2 || !slugs[slugA] || !slugs[slugB] {
-		t.Fatalf("ThumbSlugs = %v, %v", slugs, err)
+		t.Fatalf("ThumbsAmong = %v, %v", slugs, err)
 	}
 	times, err := f.ThumbTimes(testID)
 	if err != nil || len(times) != 2 || time.Since(times[slugA]) > time.Minute {
 		t.Fatalf("ThumbTimes = %v, %v", times, err)
 	}
 	f.RemoveThumb(testID, slugA)
-	if slugs, _ := f.ThumbSlugs(testID); len(slugs) != 1 || slugs[slugA] {
+	if slugs, _ := f.ThumbsAmong(testID, []string{slugA, slugB}); len(slugs) != 1 || slugs[slugA] {
 		t.Fatalf("after remove: %v", slugs)
 	}
 	f.RemoveThumb(testID, slugA) // absent is fine
-	if slugs, err := f.ThumbSlugs("abcdefghjm"); err != nil || len(slugs) != 0 {
+	if slugs, err := f.ThumbsAmong("abcdefghjm", []string{slugA, slugB}); err != nil || len(slugs) != 0 {
 		t.Fatalf("a share with no directory has no tiles: %v, %v", slugs, err)
 	}
-	if _, err := f.ThumbSlugs("bad"); !errors.Is(err, ErrNotFound) {
+	if _, err := f.ThumbsAmong("bad", []string{slugA, slugB}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("bad id: %v", err)
 	}
 }

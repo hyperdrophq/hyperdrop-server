@@ -82,30 +82,3 @@ func (db *DB) GalleryOf(shareID string, slugs []string) (items map[string]Galler
 	}
 	return items, nil
 }
-
-// Gallery answers the share's gallery metadata, keyed by slug.
-func (db *DB) Gallery(shareID string) (items map[string]GalleryItem, err error) {
-	if !shareid.ValidID(shareID) {
-		return nil, ErrNotFound
-	}
-	items = map[string]GalleryItem{}
-	err = db.read(func(tx *sql.Tx) error {
-		rows, err := tx.Query(`SELECT slug, width, height, duration_ms, taken_at FROM gallery WHERE share_id = ? ORDER BY slug`, shareID)
-		if err != nil {
-			return err
-		}
-		return eachRow(rows, func() error {
-			var slug string
-			var w, h, ms, taken sql.NullInt64
-			if err := rows.Scan(&slug, &w, &h, &ms, &taken); err != nil {
-				return err
-			}
-			items[slug] = GalleryItem{Width: int(w.Int64), Height: int(h.Int64), DurationMS: int(ms.Int64), TakenAt: fromNSPtr(taken)}
-			return nil
-		})
-	})
-	if err != nil {
-		return nil, err
-	}
-	return items, nil
-}

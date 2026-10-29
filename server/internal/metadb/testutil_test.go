@@ -1,8 +1,11 @@
 package metadb
 
 import (
+	"database/sql"
 	"testing"
 	"time"
+
+	"hyperdrop/server/internal/shareid"
 )
 
 // openTest opens a fresh database in a temporary directory and closes it
@@ -37,4 +40,33 @@ func fileSlug(t *testing.T, db *DB, id, path string) string {
 	}
 	t.Fatalf("share %s holds no %q", id, path)
 	return ""
+}
+
+// allGalleryRows is every gallery row of a share, keyed by slug: what a
+// test counts to prove a prune left nothing behind. The public page reads
+// rows by slug (GalleryOf).
+func (db *DB) allGalleryRows(shareID string) (items map[string]GalleryItem, err error) {
+	if !shareid.ValidID(shareID) {
+		return nil, ErrNotFound
+	}
+	items = map[string]GalleryItem{}
+	err = db.read(func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT slug, width, height, duration_ms, taken_at FROM gallery WHERE share_id = ? ORDER BY slug`, shareID)
+		if err != nil {
+			return err
+		}
+		return eachRow(rows, func() error {
+			var slug string
+			var w, h, ms, taken sql.NullInt64
+			if err := rows.Scan(&slug, &w, &h, &ms, &taken); err != nil {
+				return err
+			}
+			items[slug] = GalleryItem{Width: int(w.Int64), Height: int(h.Int64), DurationMS: int(ms.Int64), TakenAt: fromNSPtr(taken)}
+			return nil
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return items, nil
 }

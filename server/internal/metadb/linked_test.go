@@ -122,7 +122,7 @@ func TestARemovedSourcesGalleryRowsLeaveWithIt(t *testing.T) {
 	if len(removed) != 1 || removed[0] != slugs["b/y.jpg"] {
 		t.Fatalf("removed = %v, want only %s", removed, slugs["b/y.jpg"])
 	}
-	items, err := db.Gallery(d.ID)
+	items, err := db.allGalleryRows(d.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,7 +252,7 @@ func TestARekeyThatDropsASlugNamesIt(t *testing.T) {
 	if len(removed) != 1 || removed[0] != dropped {
 		t.Fatalf("removed = %v, want the dropped slug %s", removed, dropped)
 	}
-	items, err := db.Gallery(d.ID)
+	items, err := db.allGalleryRows(d.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

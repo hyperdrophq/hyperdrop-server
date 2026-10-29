@@ -339,3 +339,32 @@ func TestAOneFileShareStillRedirects(t *testing.T) {
 		t.Fatalf("→ %d %q", rec.Code, rec.Header().Get("Location"))
 	}
 }
+
+// Subfolder totals read every row beneath each subfolder, so only a share of
+// at most publicFolderTotalsMax entries counts them: at 10,000 the root's one
+// folder row is counted and sized, at 10,001 it is uncounted, and the root
+// still renders.
+func TestABigShareListsItsFoldersUncounted(t *testing.T) {
+	h, _, b := newMultiUserAPI(t)
+	id := committedShare(t, b, metadb.CreateOptions{Folder: true}, "text/plain",
+		numbered("a/%05d.txt", publicFolderTotalsMax)...)
+	body := doReq(t, h, "GET", "/share/"+id, "", "").Body.String()
+	if !strings.Contains(body, fmt.Sprintf(`<span class="count">%d files</span>`, publicFolderTotalsMax)) {
+		t.Fatalf("a share of %d entries counts its folders", publicFolderTotalsMax)
+	}
+	if _, err := b.DB.CommitFile(metadb.CommitInput{ShareID: id, Path: "a/more.txt", Size: 1, Mime: "text/plain"}); err != nil {
+		t.Fatal(err)
+	}
+	rec := doReq(t, h, "GET", "/share/"+id, "", "")
+	body = rec.Body.String()
+	dirs, _ := listed(body)
+	if rec.Code != http.StatusOK || !slices.Equal(dirs, []string{"a"}) || moreLink(t, body) != "" {
+		t.Fatalf("root → %d, folders %v, more %q", rec.Code, dirs, moreLink(t, body))
+	}
+	if strings.Contains(body, " files</span>") || strings.Contains(body, `<span class="size">`+humanSize(publicFolderTotalsMax+1)+`</span>`) {
+		t.Error("a share past publicFolderTotalsMax shows its folders uncounted")
+	}
+	if !strings.Contains(body, fmt.Sprintf("%d files", publicFolderTotalsMax+1)) {
+		t.Error("the header still counts the whole share")
+	}
+}

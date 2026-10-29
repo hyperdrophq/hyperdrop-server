@@ -83,7 +83,7 @@ func TestPublishFilesCommitsEveryRowInOneTransaction(t *testing.T) {
 	if after.ModifiedAt == nil || (before.ModifiedAt != nil && !after.ModifiedAt.After(*before.ModifiedAt)) {
 		t.Fatalf("modified_at: %v -> %v", before.ModifiedAt, after.ModifiedAt)
 	}
-	g, err := db.Gallery(sh.ID)
+	g, err := db.allGalleryRows(sh.ID)
 	if err != nil || len(g) != 0 {
 		t.Fatalf("gallery rows of the deleted file: %v, %v", g, err)
 	}

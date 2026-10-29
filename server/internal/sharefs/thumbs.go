@@ -162,24 +162,8 @@ func (f *FS) ThumbTimes(id string) (map[string]time.Time, error) {
 	return out, nil
 }
 
-// ThumbSlugs reports which of a share's files have a tile.
-func (f *FS) ThumbSlugs(id string) (map[string]bool, error) {
-	entries, err := f.thumbEntries(id)
-	if err != nil {
-		return nil, err
-	}
-	out := make(map[string]bool, len(entries))
-	for _, e := range entries {
-		slug, ok := strings.CutSuffix(e.Name(), ".jpg")
-		if !e.IsDir() && ok && ValidSlug(slug) {
-			out[slug] = true
-		}
-	}
-	return out, nil
-}
-
-// ThumbsAmong is ThumbSlugs for the named slugs alone: one stat per slug, so
-// a page of tiles never lists a folder that holds the whole share's.
+// ThumbsAmong reports which of the named slugs have a tile: one stat per
+// slug, so a page of tiles never lists a folder that holds the whole share's.
 func (f *FS) ThumbsAmong(id string, slugs []string) (map[string]bool, error) {
 	out := map[string]bool{}
 	root, err := f.root(id)

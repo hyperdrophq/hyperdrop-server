@@ -20,6 +20,13 @@ import (
 // whole share. The owner's reads and the zip are not pages and read whole.
 const publicPageSize = 500
 
+// publicFolderTotalsMax is the largest share whose listing counts and sizes
+// its subfolders. Those totals are range aggregates over every row beneath
+// each subfolder, so above this a page that fits shows its subfolders
+// uncounted too, as a paged one does. It matches linked.MaxWalk, the most a
+// linked share's walk holds.
+const publicFolderTotalsMax = 10000
+
 // publicShare is one share as a public page reads it: the row without its
 // file list, and the entries no files row holds, in relpath byte order: a
 // linked walk's (less any an upload shadows), slugless until a page shows

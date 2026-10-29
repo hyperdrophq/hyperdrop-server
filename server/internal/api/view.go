@@ -57,9 +57,10 @@ func viewOf(d metadb.Share) shareView {
 }
 
 // Totals describes the whole share: the files the view holds and the bytes
-// they declare. A public page's view answers the totals it was given. A view whose file list is a WINDOW cannot count itself, so
-// it answers the row's counters instead, which cover committed bytes alone.
-// A live share has no counters and always answers its walk.
+// they declare. A public page's view answers the totals it was given. A view
+// whose file list is a WINDOW cannot count itself, so it answers the row's
+// counters instead, which cover committed bytes alone. A live share has no
+// counters and always answers its walk.
 //
 // A linked share is counted from both halves, because neither knows the
 // other: the counters are the STORED files, exactly as they are for an

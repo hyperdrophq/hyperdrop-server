@@ -232,14 +232,14 @@ func TestARemovedSourceTakesItsTiles(t *testing.T) {
 		`{"sources":["photo/2024"]}`); rec.Code != 200 {
 		t.Fatalf("sources: %d %s", rec.Code, rec.Body)
 	}
-	tiles, err := b.FS.ThumbSlugs(made.ID)
+	tiles, err := b.FS.ThumbsAmong(made.ID, []string{stay, gone})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if tiles[gone] || !tiles[stay] {
 		t.Fatalf("tiles = %v, want %s alone", tiles, stay)
 	}
-	items, err := b.DB.Gallery(made.ID)
+	items, err := b.DB.GalleryOf(made.ID, []string{stay, gone})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -15,14 +15,14 @@ func TestGalleryMergesBySlugAndFollowsTheFile(t *testing.T) {
 	if err := db.SetGallery(d.ID, map[string]GalleryItem{b.Slug: {DurationMS: 3000}}); err != nil {
 		t.Fatal(err)
 	}
-	g, err := db.Gallery(d.ID)
+	g, err := db.allGalleryRows(d.ID)
 	if err != nil || len(g) != 2 || g[a.Slug].Width != 10 || !g[a.Slug].TakenAt.Equal(at) || g[b.Slug].DurationMS != 3000 {
 		t.Fatalf("gallery: %+v, %v", g, err)
 	}
 	if _, _, err := db.RemoveFiles(d.ID, []string{"a.jpg"}); err != nil {
 		t.Fatal(err)
 	}
-	if g, _ = db.Gallery(d.ID); len(g) != 1 {
+	if g, _ = db.allGalleryRows(d.ID); len(g) != 1 {
 		t.Fatalf("gallery row must go with its file: %+v", g)
 	}
 }
@@ -43,7 +43,7 @@ func TestGalleryRowGoesWithADonatedSlug(t *testing.T) {
 	if err != nil || len(got.Files) != 1 || got.Files[0].Path != "b.jpg" || got.Files[0].Slug != a.Slug {
 		t.Fatalf("replace: %+v, %v", got, err)
 	}
-	g, err := db.Gallery(d.ID)
+	g, err := db.allGalleryRows(d.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func TestGalleryRowGoesWithADonatedSlug(t *testing.T) {
 	if err != nil || len(got.Files) != 1 || got.Files[0].Path != "d.mp4" || got.Files[0].Slug != c.Slug {
 		t.Fatalf("replace all: %+v, %v", got, err)
 	}
-	g, err = db.Gallery(d2.ID)
+	g, err = db.allGalleryRows(d2.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +95,7 @@ func TestGalleryHoldsALinkedEntrysRow(t *testing.T) {
 		linked: {Width: 2688, Height: 1512, DurationMS: 15880, TakenAt: &taken}}); err != nil {
 		t.Fatal(err)
 	}
-	g, err := db.Gallery(d.ID)
+	g, err := db.allGalleryRows(d.ID)
 	if err != nil || g[linked].Width != 2688 || g[linked].Height != 1512 ||
 		g[linked].DurationMS != 15880 || !g[linked].TakenAt.Equal(at) {
 		t.Fatalf("a linked entry's gallery row: %+v, %v", g, err)
@@ -107,7 +107,7 @@ func TestGalleryHoldsALinkedEntrysRow(t *testing.T) {
 	if _, _, err := db.RemoveFiles(d.ID, []string{"note.jpg"}); err != nil {
 		t.Fatal(err)
 	}
-	if g, _ = db.Gallery(d.ID); len(g) != 1 || g[linked].Width != 2688 {
+	if g, _ = db.allGalleryRows(d.ID); len(g) != 1 || g[linked].Width != 2688 {
 		t.Fatalf("an upload leaving must not take the linked rows with it: %+v", g)
 	}
 }

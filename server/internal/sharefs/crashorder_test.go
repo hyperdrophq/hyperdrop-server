@@ -21,8 +21,8 @@ func TestAShareWithRowsAndNoDirectoryReadsAsEmpty(t *testing.T) {
 	if size, err := f.PartSize(testID, "a"); err != nil || size != 0 {
 		t.Fatalf("PartSize: %d, %v", size, err)
 	}
-	if slugs, err := f.ThumbSlugs(testID); err != nil || len(slugs) != 0 {
-		t.Fatalf("ThumbSlugs: %v, %v", slugs, err)
+	if slugs, err := f.ThumbsAmong(testID, []string{slugA, slugB}); err != nil || len(slugs) != 0 {
+		t.Fatalf("ThumbsAmong: %v, %v", slugs, err)
 	}
 	if f.HasPoster(testID) || f.HasRecentPart(testID, 1<<62) {
 		t.Fatal("nothing is there")

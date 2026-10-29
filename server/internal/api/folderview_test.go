@@ -23,7 +23,7 @@ func folderFixture(t *testing.T, folders ...string) (*handler, *publicShare) {
 	}
 	sortFilesByPath(mem)
 	return h, &publicShare{h: h, mem: mem,
-		v: shareView{Share: metadb.Share{ID: "abcdefghjk", Folders: folders}}}
+		v: shareView{Share: metadb.Share{ID: "abcdefghjk", Folders: folders}, whole: &shareTotals{count: len(mem)}}}
 }
 
 // folderOf is one folder's first page of the fixture.
@@ -124,7 +124,7 @@ func TestFolderViewExplicitFolders(t *testing.T) {
 	if _, ok := folderOf(t, h, p, "b/notes"); !ok {
 		t.Error("b/notes is implied by the record b/notes/2024")
 	}
-	bare := &publicShare{h: h, v: shareView{Share: metadb.Share{ID: "abcdefghjk", Folders: []string{"b/notes/2024"}}}}
+	bare := &publicShare{h: h, v: shareView{Share: metadb.Share{ID: "abcdefghjk", Folders: []string{"b/notes/2024"}}, whole: &shareTotals{}}}
 	if _, ok := folderOf(t, h, bare, "b/notes/2024"); !ok {
 		t.Error("an explicit record with no files is still a folder")
 	}
@@ -138,7 +138,7 @@ func TestFolderViewPagesABigFolder(t *testing.T) {
 	for i := range publicPageSize + 1 {
 		mem = append(mem, fileView{File: metadb.File{Path: fmt.Sprintf("d%03d/x", i), Slug: "s"}})
 	}
-	p := &publicShare{h: h, mem: mem, v: shareView{Share: metadb.Share{ID: "abcdefghjk"}}}
+	p := &publicShare{h: h, mem: mem, v: shareView{Share: metadb.Share{ID: "abcdefghjk"}, whole: &shareTotals{count: len(mem)}}}
 	page, more, ok, err := h.folderPageOf(p, "", "", false)
 	if err != nil || !ok || len(page.Dirs) != publicPageSize || more != "/share/abcdefghjk?after=d499%2F" {
 		t.Fatalf("page of %d, more %q, %v %v", len(page.Dirs), more, ok, err)
