@@ -62,6 +62,7 @@ func testBackendAt(t *testing.T, dir string) Backend {
 	}
 	execRaw(t, dir, `INSERT INTO tokens(id, username, sha256, label, created_at) VALUES('seeded', ?, ?, '', ?)`,
 		metadb.DefaultAdminName, metadb.TokenHash(testToken), time.Now().UnixNano())
+	fs.DiskSpace = func(string) (int64, int64, error) { return 1 << 40, 2 << 40, nil }
 	return Backend{DB: db, FS: fs}
 }
 

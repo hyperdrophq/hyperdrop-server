@@ -146,8 +146,8 @@ func TestAdmitWriteAndIdleSweep(t *testing.T) {
 		t.Fatalf("unknown size skips the check: %v", err)
 	}
 	f.ReservePercent = 0
-	if err := admit(f, "abcdefghjk", 1<<40); err != nil {
-		t.Fatalf("no reserve, no check: %v", err)
+	if err := admit(f, "abcdefghjk", 1<<40); !errors.Is(err, ErrDiskFull) {
+		t.Fatalf("no reserve still checks the free space: %v", err)
 	}
 	age(f, "abcdefghjm", 2*reservationIdle)
 	f.landed("nothere", reservationProgress)
@@ -269,5 +269,17 @@ func TestAdmittedWritesHoldTheirBytesUntilReleased(t *testing.T) {
 	nilHold.Release()
 	if nilHold.Reader(strings.NewReader("x")) == nil {
 		t.Fatal("a nil hold passes the reader through")
+	}
+}
+
+func TestAZeroReserveStillRefusesAWriteLargerThanTheFreeSpace(t *testing.T) {
+	f := openTest(t)
+	f.DiskSpace = fixedDisk(100, 1000)
+	f.ReservePercent = 0
+	if err := admit(f, "abcdefghjk", 200); !errors.Is(err, ErrDiskFull) {
+		t.Fatalf("a write past the free space: %v", err)
+	}
+	if err := admit(f, "abcdefghjk", 50); err != nil {
+		t.Fatalf("a write within it: %v", err)
 	}
 }

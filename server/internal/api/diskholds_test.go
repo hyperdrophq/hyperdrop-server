@@ -382,3 +382,19 @@ func TestAZipLargerThanHalfLandsInOneRange(t *testing.T) {
 		t.Fatalf("another account's half beside it = %d %s", rec.Code, rec.Body)
 	}
 }
+
+// A server run with no reserve still admits against the free space: an inbox
+// upload past half of it is refused.
+func TestAnInboxUploadOnAZeroReserveServerStopsAtHalfTheDisk(t *testing.T) {
+	b := testBackend(t)
+	b.FS.ReservePercent = 0
+	b.FS.DiskSpace = func(string) (int64, int64, error) { return 100, 10000, nil }
+	h := New(b, "test", testDomain(t), nil)
+	id := createInbox(t, h, `{"name":"inbox","receive":true}`)
+	if rec := doReq(t, h, "PUT", "/receive/"+id+"/files/big", "", strings.Repeat("x", 60)); rec.Code != 507 || errCode(t, rec.Body.String()) != "no-space" {
+		t.Fatalf("past half the disk = %d %s, want 507 no-space", rec.Code, rec.Body)
+	}
+	if rec := doReq(t, h, "PUT", "/receive/"+id+"/files/small", "", strings.Repeat("x", 40)); rec.Code != 201 {
+		t.Fatalf("within half the disk = %d %s", rec.Code, rec.Body)
+	}
+}

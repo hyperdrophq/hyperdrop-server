@@ -1589,7 +1589,7 @@ func readSignature(path string) ([]byte, error) {
 
 // diskReservePercent reads HYPERDROP_DISK_RESERVE: unset, the flat 1 GiB
 // reserve (sharefs.FlatReserve); otherwise a percentage of the disk from 0
-// (no reserve) to 90.
+// (no reserve, uploads still admitted against the free space) to 90.
 func diskReservePercent(v string) (int, error) {
 	if v == "" {
 		return sharefs.FlatReserve, nil

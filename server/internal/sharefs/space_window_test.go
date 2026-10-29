@@ -693,3 +693,43 @@ func TestAWriteOnItsBudgetAloneIsRefusedAtItsFirstWindow(t *testing.T) {
 		t.Fatalf("the first window past the account's half: %v", err)
 	}
 }
+
+// With no reserve the strangers' windows still hold at most half the free space.
+func TestAZeroReserveKeepsTheAnonymousHalf(t *testing.T) {
+	f := openTest(t)
+	f.WriteWindow = 10
+	f.DiskSpace = fixedDisk(100, 1000)
+	f.ReservePercent = 0
+	for i := 0; i < 5; i++ {
+		h, err := f.AdmitAnonymousWrite("abcdefghjk", 10)
+		if err != nil {
+			t.Fatalf("anonymous write %d: %v", i, err)
+		}
+		defer h.Release()
+	}
+	h, err := f.AdmitAnonymousWrite("abcdefghjm", 10)
+	if !errors.Is(err, errAnonHeld) {
+		h.Release()
+		t.Fatalf("a window past the anonymous half: %v", err)
+	}
+}
+
+// With no reserve one account's windows still hold at most half the free space.
+func TestAZeroReserveKeepsTheAccountHalf(t *testing.T) {
+	f := openTest(t)
+	f.WriteWindow = 10
+	f.DiskSpace = fixedDisk(100, 1000)
+	f.ReservePercent = 0
+	for i := 0; i < 5; i++ {
+		h, err := f.AdmitWrite("abcdefghjk", "alice", 10)
+		if err != nil {
+			t.Fatalf("write %d: %v", i, err)
+		}
+		defer h.Release()
+	}
+	h, err := f.AdmitWrite("abcdefghjm", "alice", 10)
+	if !errors.Is(err, errAccountHeld) {
+		h.Release()
+		t.Fatalf("a window past the account's half: %v", err)
+	}
+}

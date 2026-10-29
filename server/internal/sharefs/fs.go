@@ -93,7 +93,8 @@ type FS struct {
 
 	// ReservePercent is the share of the disk kept free for the system,
 	// FlatReserve for a flat 1 GiB, 0 for none;
-	// uploads that would dip into it fail with ErrDiskFull. 0 disables it.
+	// uploads that would dip into it fail with ErrDiskFull. 0 keeps no
+	// reserve and still admits uploads against the free space.
 	ReservePercent int
 	// DiskSpace probes free and total bytes of the filesystem holding dir.
 	// Open sets the real Statfs probe; tests replace it.

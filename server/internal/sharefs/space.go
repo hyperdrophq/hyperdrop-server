@@ -296,7 +296,7 @@ func (f *FS) AdmitAnonymousWrite(shareID string, bytes int64) (*WriteHold, error
 }
 
 func (f *FS) admitWrite(shareID, owner string, bytes int64, anon bool) (*WriteHold, error) {
-	if f.ReservePercent == 0 || bytes < 0 || f.DiskSpace == nil {
+	if bytes < 0 || f.DiskSpace == nil {
 		return nil, nil
 	}
 	free, total, err := f.DiskSpace(f.dataDir)
