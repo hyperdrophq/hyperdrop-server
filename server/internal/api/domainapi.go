@@ -54,8 +54,7 @@ func (h *handler) putDomain(w http.ResponseWriter, r *http.Request) {
 		// two things that are correctly different. ACME then proves it: the
 		// certificate issues, or it does not.
 		Adopt bool `json:"adopt,omitempty"`
-		// The caller's step-up (stepUpCreds): required with Adopt, verified
-		// when present otherwise.
+		// The caller's step-up (stepUpCreds), which every PUT requires.
 		stepUpCreds
 	}
 	if !decodeJSONBody(w, r, 1<<16, &req) {

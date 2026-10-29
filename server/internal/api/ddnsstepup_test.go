@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"hyperdrop/server/internal/ddns"
 )
@@ -159,10 +160,42 @@ func TestClearingTheFreeNameVerifiesTheStepUpItCarries(t *testing.T) {
 	}
 }
 
+// A pending candidate whose name is the one the server serves is cancelled
+// without a step-up, while a bare clear of the same name asks for one.
 func TestCancellingAPendingNameTakesNoStepUp(t *testing.T) {
-	h, _ := claimCountingAPI(t)
-	if rec := doReq(t, h, "DELETE", "/api/ddns?pendingName=mynas", testToken, ""); rec.Code != http.StatusOK {
+	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/v1/claim") {
+			w.Header().Set("content-type", "application/json")
+			_, _ = w.Write([]byte(`{}`))
+			return
+		}
+		w.WriteHeader(http.StatusPreconditionRequired)
+		_, _ = fmt.Fprintf(w, `{"code":"account-required","error":"Sign in to approve this free domain","approvalURL":"https://gethyperdrop.com/account/#code=approval","challenge":"bootstrap-nonce","expiresAt":%d}`, time.Now().Add(10*time.Minute).Unix())
+	}))
+	defer registry.Close()
+	ds, err := ddns.Load(filepath.Join(t.TempDir(), "ddns"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	upd := ddns.NewUpdater(ds, &ddns.Client{BaseURL: registry.URL}, func(context.Context) (string, bool) { return "203.0.113.7", true })
+	defer upd.Stop()
+	dom := testDomain(t)
+	h := New(testBackend(t), "2.0.0", dom, upd)
+	if rec := doReq(t, h, "PUT", "/api/ddns", testToken, `{"name":"mynas"}`); rec.Code != http.StatusAccepted {
+		t.Fatalf("pending claim = %d %s, want 202", rec.Code, rec.Body)
+	}
+	if err := dom.Adopt(ddns.FQDN("mynas")); err != nil {
+		t.Fatal(err)
+	}
+	wantStepUpRequired(t, "bare clear of the served name", doReqBare(t, h, "DELETE", "/api/ddns", testToken, ""))
+	if ds.Snapshot().Name != "mynas" {
+		t.Fatal("a refused clear released the candidate")
+	}
+	if rec := doReqBare(t, h, "DELETE", "/api/ddns?pendingName=mynas", testToken, ""); rec.Code != http.StatusOK {
 		t.Fatalf("cancel = %d %s, want 200", rec.Code, rec.Body)
+	}
+	if ds.Snapshot().Name != "" {
+		t.Fatalf("the candidate is still held: %+v", ds.Snapshot())
 	}
 }
 
