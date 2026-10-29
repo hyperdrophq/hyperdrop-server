@@ -57,12 +57,28 @@ const (
 	stepUpAccountWait      = pwFailWindow
 )
 
+// An IPv6 sign-in failure also counts under its /56 and its /48 (addrKeys),
+// so a guesser holding a larger delegation cannot spread its guesses over
+// the /64s inside it. The limits are per pwFailWindow and block for
+// pwBlockFor.
+const (
+	v6Slash56Prefix    = "v6/56:"
+	v6Slash48Prefix    = "v6/48:"
+	v6Slash56FailLimit = 50
+	v6Slash48FailLimit = 200
+)
+
 // keyLimit is key's limit and first block: the step-up's account
-// counter's, an address's at one share, or every other key's.
+// counter's, an IPv6 prefix's, an address's at one share, or every other
+// key's.
 func keyLimit(key string) (limit int, block time.Duration) {
 	switch {
 	case strings.HasPrefix(key, stepUpAccountPrefix):
 		return stepUpAccountFailLimit, stepUpAccountWait
+	case strings.HasPrefix(key, v6Slash56Prefix):
+		return v6Slash56FailLimit, pwBlockFor
+	case strings.HasPrefix(key, v6Slash48Prefix):
+		return v6Slash48FailLimit, pwBlockFor
 	case escalates(key):
 		return pwFailLimit, pwShareBlockFor
 	}
@@ -682,4 +698,35 @@ func addrKey(ip string) string {
 		return a.String()
 	}
 	return netip.PrefixFrom(a, 64).Masked().String()
+}
+
+// addrKeys is every lockout key a sign-in from ip counts under: addrKey(ip)
+// and, for an IPv6 address, its /56 and /48 prefixes.
+func addrKeys(ip string) []string {
+	keys := []string{addrKey(ip)}
+	a, err := netip.ParseAddr(ip)
+	if err != nil {
+		return keys
+	}
+	a = a.Unmap().WithZone("")
+	if a.Is4() {
+		return keys
+	}
+	return append(keys,
+		v6Slash56Prefix+netip.PrefixFrom(a, 56).Masked().String(),
+		v6Slash48Prefix+netip.PrefixFrom(a, 48).Masked().String())
+}
+
+// slash48Key is the /48 an IPv6 address sits in, or "" for IPv4 and for text
+// that is no address.
+func slash48Key(ip string) string {
+	a, err := netip.ParseAddr(ip)
+	if err != nil {
+		return ""
+	}
+	a = a.Unmap().WithZone("")
+	if a.Is4() {
+		return ""
+	}
+	return netip.PrefixFrom(a, 48).Masked().String()
 }

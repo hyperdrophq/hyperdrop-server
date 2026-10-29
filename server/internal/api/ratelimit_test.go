@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -965,5 +966,16 @@ func TestShareAddrKeys(t *testing.T) {
 	}
 	if key == shareAddrKey("203.0.113.9", "abc124") || key == shareAddrKey("203.0.113.8", "abc123") {
 		t.Fatal("two addresses or two shares share a key")
+	}
+}
+
+func TestAddrKeysAddsTheIPv6Prefixes(t *testing.T) {
+	got := addrKeys("2001:db8:1:2:3:4:5:6")
+	want := []string{"2001:db8:1:2::/64", "v6/56:2001:db8:1::/56", "v6/48:2001:db8:1::/48"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("addrKeys = %v, want %v", got, want)
+	}
+	if got := addrKeys("::ffff:203.0.113.9"); !slices.Equal(got, []string{"203.0.113.9"}) {
+		t.Fatalf("addrKeys(mapped IPv4) = %v", got)
 	}
 }

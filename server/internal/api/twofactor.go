@@ -108,7 +108,7 @@ func (h *handler) stepUp(w http.ResponseWriter, r *http.Request, password, code 
 		return false
 	}
 	defer att.abandon()
-	switch _, err := h.authenticate(r.Context(), u.Username, password); {
+	switch _, err := h.authenticate(r.Context(), clientIP(r), u.Username, password); {
 	case errors.Is(err, metadb.ErrBadCredentials):
 		if !lockedOutBy(w, att, u.Username, writeStepUpLockedOut) {
 			writeErrorCode(w, http.StatusUnauthorized, "wrong-password", "the current password is wrong")
@@ -183,7 +183,7 @@ func (h *handler) admitStepUp(r *http.Request, now time.Time) (*pwAttempt, time.
 	if id := h.callerToken(r).ID; id != "" {
 		own = stepUpTokenKey(id)
 	}
-	return h.limits.login.admit(now, addrKey(clientIP(r)), own, stepUpAccountKey(username))
+	return h.limits.login.admit(now, append(addrKeys(clientIP(r)), own, stepUpAccountKey(username))...)
 }
 
 // stepUpTokenKey is the step-up's key for the token whose id is id.

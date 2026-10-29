@@ -220,3 +220,122 @@ func TestWrongEnrollmentCodesCountOnTheLockout(t *testing.T) {
 		t.Fatalf("the right code after %d wrong ones = %d %s, want 429", pwFailLimit, rec.Code, rec.Body)
 	}
 }
+
+// failFrom sends one wrong sign-in for a name of its own (no lane is shared)
+// from remote and returns the status.
+func failFrom(t *testing.T, h http.Handler, i int, remote string) int {
+	t.Helper()
+	return doReqFrom(t, h, "POST", "/api/auth/login", "", loginBody(fmt.Sprintf("nobody%d", i), "wrong", ""), remote).Code
+}
+
+// Guesses from the /64s of one /56 count together.
+func TestFiftyFailuresAcrossOneSlash56Block(t *testing.T) {
+	h, _, _ := newMultiUserAPI(t)
+	for i := range 50 {
+		want := http.StatusUnauthorized
+		if i == 49 {
+			want = http.StatusTooManyRequests // the failure that reaches the limit is answered with the block
+		}
+		if c := failFrom(t, h, i, fmt.Sprintf("[2001:db8:5:%x::1]:1000", 0x100+i)); c != want {
+			t.Fatalf("failure %d = %d, want %d", i+1, c, want)
+		}
+	}
+	if c := failFrom(t, h, 99, "[2001:db8:5:1ff::1]:1000"); c != http.StatusTooManyRequests {
+		t.Fatalf("a fresh /64 in the blocked /56 = %d, want 429", c)
+	}
+	if c := failFrom(t, h, 98, "[2001:db8:5:200::1]:1000"); c != http.StatusUnauthorized {
+		t.Fatalf("another /56 in the same /48 = %d, want 401", c)
+	}
+}
+
+// Guesses from the /56s of one /48 count together.
+func TestTwoHundredFailuresAcrossOneSlash48Block(t *testing.T) {
+	h, _, _ := newMultiUserAPI(t)
+	for i := range 200 {
+		want := http.StatusUnauthorized
+		if i == 199 {
+			want = http.StatusTooManyRequests // the failure that reaches the limit is answered with the block
+		}
+		if c := failFrom(t, h, i, fmt.Sprintf("[2001:db8:7:%x::1]:1000", i*256)); c != want {
+			t.Fatalf("failure %d = %d, want %d", i+1, c, want)
+		}
+	}
+	if c := failFrom(t, h, 999, "[2001:db8:7:ff00::1]:1000"); c != http.StatusTooManyRequests {
+		t.Fatalf("a fresh /56 in the blocked /48 = %d, want 429", c)
+	}
+	if c := failFrom(t, h, 998, "[2001:db8:8::1]:1000"); c != http.StatusUnauthorized {
+		t.Fatalf("another /48 = %d, want 401", c)
+	}
+}
+
+// fillBcrypt holds every compare slot until the returned release runs.
+func fillBcrypt(t *testing.T) func() {
+	t.Helper()
+	for range cap(bcryptSem) {
+		bcryptSem <- struct{}{}
+	}
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			for range cap(bcryptSem) {
+				<-bcryptSem
+			}
+		})
+	}
+	t.Cleanup(release)
+	return release
+}
+
+func waitBcryptQueued(t *testing.T, want int32) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); bcryptQueued.Load() != want; {
+		if time.Now().After(deadline) {
+			t.Fatalf("queue holds %d, want %d", bcryptQueued.Load(), want)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestASlash48HoldsAtMostFourQueuePlaces(t *testing.T) {
+	h, _, _ := newMultiUserAPI(t)
+	release := fillBcrypt(t)
+	var wg sync.WaitGroup
+	for i := range 4 {
+		wg.Go(func() { failFrom(t, h, i, fmt.Sprintf("[2001:db8:9:%x::1]:1000", i+1)) })
+	}
+	waitBcryptQueued(t, 4)
+	fifth := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		fifth <- doReqFrom(t, h, "POST", "/api/auth/login", "", loginBody("nobody50", "wrong", ""), "[2001:db8:9:ff::1]:1000")
+	}()
+	var rec *httptest.ResponseRecorder
+	select {
+	case rec = <-fifth:
+	case <-time.After(3 * time.Second):
+		release()
+		t.Fatal("the fifth place from one /48 queued instead of being refused")
+	}
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "2" {
+		t.Fatalf("fifth place from the /48 = %d Retry-After %q, want 503 and 2", rec.Code, rec.Header().Get("Retry-After"))
+	}
+	other := make(chan int, 1)
+	go func() { other <- failFrom(t, h, 51, "[2001:db8:a::1]:1000") }()
+	waitBcryptQueued(t, 5)
+	release()
+	wg.Wait()
+	if c := <-other; c != http.StatusUnauthorized {
+		t.Fatalf("another /48 = %d, want to queue and answer 401", c)
+	}
+}
+
+func TestIPv4HasNoPrefixCap(t *testing.T) {
+	h, _, _ := newMultiUserAPI(t)
+	release := fillBcrypt(t)
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Go(func() { failFrom(t, h, i, fmt.Sprintf("198.51.100.%d:1000", i+1)) })
+	}
+	waitBcryptQueued(t, 8)
+	release()
+	wg.Wait()
+}

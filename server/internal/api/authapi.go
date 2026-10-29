@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -119,7 +120,7 @@ func (h *handler) signIn(w http.ResponseWriter, r *http.Request, att *pwAttempt,
 		writeAccountLockedOut(w, until, att.now)
 		return metadb.User{}, "", false
 	}
-	u, err := h.authenticate(r.Context(), username, password)
+	u, err := h.authenticate(r.Context(), clientIP(r), username, password)
 	switch {
 	case errors.Is(err, metadb.ErrBadCredentials):
 		if !lockedOutBy(w, att, loginTarget(username), lockedOut) {
@@ -202,7 +203,7 @@ func totpLoginKey(name string) string {
 // lockout, answering 429 itself when the address is refused. The attempt
 // must be settled; a deferred abandon settles whatever path returns first.
 func (h *handler) admitLogin(w http.ResponseWriter, r *http.Request, now time.Time) (*pwAttempt, bool) {
-	att, until, ok := h.limits.login.admit(now, addrKey(clientIP(r)))
+	att, until, ok := h.limits.login.admit(now, addrKeys(clientIP(r))...)
 	if !ok {
 		writeLoginLockedOut(w, until, now)
 	}
@@ -246,24 +247,69 @@ func writeLockedOut(w http.ResponseWriter, until, now time.Time, msg string) {
 // have to outlast.
 const bcryptQueueMax = 32
 
+// bcryptQueuePer48 is how many of the bcryptQueueMax places one IPv6 /48
+// holds at once, so a delegation's guesses cannot fill the queue.
+const bcryptQueuePer48 = 4
+
 var bcryptQueued atomic.Int32
+
+var (
+	bcryptQueuedMu   sync.Mutex
+	bcryptQueuedBy48 = map[string]int{}
+)
 
 // errBcryptBusy is the answer to a sign-in that found the queue full.
 var errBcryptBusy = refuse(http.StatusServiceUnavailable, "", "the server is busy checking passwords, try again shortly")
 
-// authenticate checks an account's password under the bcrypt cap. It waits
-// for a slot only while the client does, and refuses with errBcryptBusy when
-// bcryptQueueMax requests are already waiting.
-func (h *handler) authenticate(ctx context.Context, name, password string) (metadb.User, error) {
+// takeBcryptPlace reserves a place in the queue for a caller at ip and
+// returns the function that gives it back, or false when the queue or the
+// caller's /48 is full.
+func takeBcryptPlace(ip string) (func(), bool) {
+	net48 := slash48Key(ip)
+	if net48 != "" {
+		bcryptQueuedMu.Lock()
+		if bcryptQueuedBy48[net48] >= bcryptQueuePer48 {
+			bcryptQueuedMu.Unlock()
+			return nil, false
+		}
+		bcryptQueuedBy48[net48]++
+		bcryptQueuedMu.Unlock()
+	}
+	release48 := func() {
+		if net48 == "" {
+			return
+		}
+		bcryptQueuedMu.Lock()
+		if bcryptQueuedBy48[net48]--; bcryptQueuedBy48[net48] <= 0 {
+			delete(bcryptQueuedBy48, net48)
+		}
+		bcryptQueuedMu.Unlock()
+	}
 	if bcryptQueued.Add(1) > bcryptQueueMax {
 		bcryptQueued.Add(-1)
+		release48()
+		return nil, false
+	}
+	return func() {
+		bcryptQueued.Add(-1)
+		release48()
+	}, true
+}
+
+// authenticate checks an account's password under the bcrypt cap, for a
+// caller at ip. It waits for a slot only while the client does, and refuses
+// with errBcryptBusy when bcryptQueueMax requests are already waiting or the
+// caller's IPv6 /48 already holds bcryptQueuePer48 of them.
+func (h *handler) authenticate(ctx context.Context, ip, name, password string) (metadb.User, error) {
+	leave, ok := takeBcryptPlace(ip)
+	if !ok {
 		return metadb.User{}, errBcryptBusy
 	}
 	select {
 	case bcryptSem <- struct{}{}:
-		bcryptQueued.Add(-1)
+		leave()
 	case <-ctx.Done():
-		bcryptQueued.Add(-1)
+		leave()
 		return metadb.User{}, ctx.Err()
 	}
 	defer func() { <-bcryptSem }()
