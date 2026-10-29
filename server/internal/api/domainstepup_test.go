@@ -44,9 +44,9 @@ func TestABareDomainPutStillWorks(t *testing.T) {
 
 func TestADomainPutVerifiesTheStepUpItCarries(t *testing.T) {
 	h, hd, _ := domainPutAPI(t)
-	body := domainPutBody(fmt.Sprintf(`,"currentPassword":%q`, testAdminPassword))
+	body := domainPutBody(fmt.Sprintf(`,"currentPassword":%q`, testAdminPassword) + seededAdminTOTP(t))
 	if rec := doReq(t, h, "PUT", "/api/domain", testToken, body); rec.Code != http.StatusOK {
-		t.Fatalf("PUT with the right password = %d %s, want 200", rec.Code, rec.Body)
+		t.Fatalf("PUT with the right password and code = %d %s, want 200", rec.Code, rec.Body)
 	}
 	if got := hd.dom.Current(); got != "share.example.com" {
 		t.Fatalf("Current = %q", got)

@@ -22,8 +22,14 @@ import (
 // installer unit would watch.
 func updateAPI(t *testing.T) (http.Handler, string) {
 	t.Helper()
+	return updateAPIOn(t, testBackend(t))
+}
+
+// updateAPIOn is updateAPI over b.
+func updateAPIOn(t *testing.T, b Backend) (http.Handler, string) {
+	t.Helper()
 	dir := t.TempDir()
-	h := newHandler(testBackend(t), "9.9.9", testDomain(t), nil, Deployment{})
+	h := newHandler(b, "9.9.9", testDomain(t), nil, Deployment{})
 	h.dep.UpdateDir = dir
 	trusted := updatesig.TrustedKeys
 	updatesig.TrustedKeys = []string{base64.StdEncoding.EncodeToString(testReleaseKey.Public().(ed25519.PublicKey))}
@@ -75,12 +81,15 @@ func elfBody(size int) []byte {
 }
 
 // This route grants ROOT on the box, so it must not rest on a single factor.
-// An admin who never set one up is refused with a code that says what to do.
+// An admin who never set one up is refused before the route runs, with a
+// code that says what to do.
 func TestUpdateRefusesAnAdminWithNoSecondFactor(t *testing.T) {
-	h, dir := updateAPI(t)
+	b := testBackend(t)
+	clearSeededAdminTOTP(t, b.DB)
+	h, dir := updateAPIOn(t, b)
 	rec := postUpdate(t, h, testToken, testAdminPassword, "", elfBody(64))
-	if rec.Code != 403 || !strings.Contains(rec.Body.String(), "totp-setup-required") {
-		t.Fatalf("no second factor = %d %s, want 403 totp-setup-required", rec.Code, rec.Body)
+	if rec.Code != 403 || errCode(t, rec.Body.String()) != "two-factor-setup-required" {
+		t.Fatalf("no second factor = %d %s, want 403 two-factor-setup-required", rec.Code, rec.Body)
 	}
 	assertNothingStaged(t, dir)
 }

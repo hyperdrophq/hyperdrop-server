@@ -20,8 +20,8 @@ func TestABodyPastItsCapIsRefusedNotTruncated(t *testing.T) {
 	h := newTestAPI(t)
 	pad := strings.Repeat(" ", 70<<10)
 	for _, tc := range []struct{ method, path, token, body string }{
-		{"POST", "/api/auth/login", "", loginBody("admin", testAdminPassword, "")},
-		{"POST", "/api/me/totp", testToken, `{"currentPassword":"` + testAdminPassword + `"}`},
+		{"POST", "/api/auth/login", "", loginBody("admin", testAdminPassword, seededAdminCode(t))},
+		{"POST", "/api/me/totp/recovery", testToken, `{"currentPassword":"` + testAdminPassword + `","code":"` + seededAdminCode(t) + `"}`},
 		{"PATCH", "/api/users/admin", testToken, `{"noEmbed":true}`},
 	} {
 		if rec := doReq(t, h, tc.method, tc.path, tc.token, tc.body); rec.Code >= 400 {

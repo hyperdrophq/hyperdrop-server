@@ -62,7 +62,8 @@ func TestStepUpFailuresFromOneTokenDoNotBlockAnother(t *testing.T) {
 	if rec := doReqFrom(t, h, "PATCH", "/api/me/password", testToken, changePasswordBody(testAdminPassword), "192.0.2.78:1000"); rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("the guessing token's step-up = %d, want 429", rec.Code)
 	}
-	if rec := doReqFrom(t, h, "PATCH", "/api/me/password", other, changePasswordBody(testAdminPassword), "192.0.2.77:1000"); rec.Code != http.StatusOK {
+	body := fmt.Sprintf(`{"password":"a-new-password","currentPassword":%q,"totp":%q}`, testAdminPassword, seededAdminCode(t))
+	if rec := doReqFrom(t, h, "PATCH", "/api/me/password", other, body, "192.0.2.77:1000"); rec.Code != http.StatusOK {
 		t.Fatalf("the other token's step-up = %d %s, want 200", rec.Code, rec.Body)
 	}
 }
@@ -78,7 +79,7 @@ func TestStepUpGuessesFromManyAddressesLockTheTokensStepUps(t *testing.T) {
 	if rec := doReqFrom(t, h, "PATCH", "/api/me/password", testToken, changePasswordBody(testAdminPassword), "192.0.2.77:1000"); rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("step-up from a fresh address = %d, want 429", rec.Code)
 	}
-	if rec := doReqFrom(t, h, "POST", "/api/auth/login", "", loginBody("admin", testAdminPassword, ""), "192.0.2.77:1000"); rec.Code != http.StatusOK {
+	if rec := doReqFrom(t, h, "POST", "/api/auth/login", "", loginBody("admin", testAdminPassword, seededAdminCode(t)), "192.0.2.77:1000"); rec.Code != http.StatusOK {
 		t.Fatalf("login from a fresh address = %d %s, want 200", rec.Code, rec.Body)
 	}
 }
@@ -135,7 +136,8 @@ func TestAFullStepUpClearsTheCount(t *testing.T) {
 // On an account with no second factor the password is everything, so its
 // success clears the count.
 func TestThePasswordClearsTheCountWithoutASecondFactor(t *testing.T) {
-	h, _, _ := newMultiUserAPI(t)
+	h, db, _ := newMultiUserAPI(t)
+	clearSeededAdminTOTP(t, db)
 	for range pwFailLimit - 1 {
 		doReq(t, h, "POST", "/api/me/totp", testToken, `{"currentPassword":"wrong"}`)
 	}

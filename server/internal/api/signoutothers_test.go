@@ -15,7 +15,7 @@ func TestAnUnstatedPasswordChangeStillSignsOtherDevicesOut(t *testing.T) {
 	other := loginWithLabel(t, h, "other-mac")
 
 	rec := doReq(t, h, "PATCH", "/api/me/password", testToken,
-		`{"currentPassword":"`+testAdminPassword+`","password":"brand-new"}`)
+		`{"currentPassword":"`+testAdminPassword+`"`+seededAdminTOTP(t)+`,"password":"brand-new"}`)
 	if rec.Code != 200 {
 		t.Fatalf("password change = %d %s", rec.Code, rec.Body)
 	}
@@ -34,7 +34,7 @@ func TestKeepingDevicesLeavesEveryTokenWorking(t *testing.T) {
 	other := loginWithLabel(t, h, "other-mac")
 
 	rec := doReq(t, h, "PATCH", "/api/me/password", testToken,
-		`{"currentPassword":"`+testAdminPassword+`","password":"brand-new","signOutOthers":false}`)
+		`{"currentPassword":"`+testAdminPassword+`"`+seededAdminTOTP(t)+`,"password":"brand-new","signOutOthers":false}`)
 	if rec.Code != 200 {
 		t.Fatalf("password change = %d %s", rec.Code, rec.Body)
 	}
@@ -65,7 +65,7 @@ func TestAnExplicitSignOutOthersRevokes(t *testing.T) {
 	h := newTestAPI(t)
 	other := loginWithLabel(t, h, "other-mac")
 	rec := doReq(t, h, "PATCH", "/api/me/password", testToken,
-		`{"currentPassword":"`+testAdminPassword+`","password":"brand-new","signOutOthers":true}`)
+		`{"currentPassword":"`+testAdminPassword+`"`+seededAdminTOTP(t)+`,"password":"brand-new","signOutOthers":true}`)
 	if rec.Code != 200 {
 		t.Fatalf("password change = %d %s", rec.Code, rec.Body)
 	}

@@ -133,10 +133,10 @@ func TestAnotherAccountIsNotSlowedByALane(t *testing.T) {
 	f := newWebFixture(t, true)
 	next := laneAddrs(0)
 	throttleAlice(t, f, next)
-	if rec := doReqFrom(t, f.h, "POST", "/api/auth/login", "", loginBody("admin", testAdminPassword, ""), next()); rec.Code != 200 {
+	if rec := doReqFrom(t, f.h, "POST", "/api/auth/login", "", loginBody("admin", testAdminPassword, seededAdminCode(t)), next()); rec.Code != 200 {
 		t.Fatalf("the admin's login while alice's lane waits: %d %s, want 200", rec.Code, rec.Body)
 	}
-	if rec := f.req(t, "POST", "/api/web/session", "", `{"username":"admin","password":"`+testAdminPassword+`"}`, from(next())); rec.Code != 200 {
+	if rec := f.req(t, "POST", "/api/web/session", "", `{"username":"admin","password":"`+testAdminPassword+`"`+seededAdminTOTP(t)+`}`, from(next())); rec.Code != 200 {
 		t.Fatalf("the admin's web sign-in while alice's lane waits: %d %s, want 200", rec.Code, rec.Body)
 	}
 }

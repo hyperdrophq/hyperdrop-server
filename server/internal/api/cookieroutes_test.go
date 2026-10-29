@@ -82,7 +82,11 @@ func TestEveryAPIRouteIsClassifiedForCookies(t *testing.T) {
 // signInAs signs name in on the web and answers the session cookie's value.
 func (f webFixture) signInAs(t *testing.T, name, password string) string {
 	t.Helper()
-	rec := f.req(t, "POST", "/api/web/session", "", `{"username":"`+name+`","password":"`+password+`"}`)
+	totp := ""
+	if name == metadb.DefaultAdminName {
+		totp = seededAdminTOTP(t)
+	}
+	rec := f.req(t, "POST", "/api/web/session", "", `{"username":"`+name+`","password":"`+password+`"`+totp+`}`)
 	if rec.Code != 200 {
 		t.Fatalf("web sign-in as %s: %d %s", name, rec.Code, rec.Body)
 	}
@@ -181,7 +185,7 @@ func TestAdminWriteNeedsElevation(t *testing.T) {
 	if rec.Code != 403 || errCode(t, rec.Body.String()) != "web-elevation-required" {
 		t.Fatalf("an admin write from an unelevated session: %d %s, want 403 web-elevation-required", rec.Code, rec.Body)
 	}
-	if rec := f.req(t, "POST", "/api/web/session/elevate", raw, `{"currentPassword":"`+testAdminPassword+`"}`); rec.Code != 200 {
+	if rec := f.req(t, "POST", "/api/web/session/elevate", raw, `{"currentPassword":"`+testAdminPassword+`"`+seededAdminTOTP(t)+`}`); rec.Code != 200 {
 		t.Fatalf("elevate: %d %s", rec.Code, rec.Body)
 	}
 	if rec := f.req(t, "PATCH", "/api/users/alice", raw, `{}`); rec.Code != 200 {
@@ -443,7 +447,7 @@ func TestCookieAnswersAreNoStore(t *testing.T) {
 func TestSelfPasswordFromWebUsersRouteRefused(t *testing.T) {
 	f := newWebFixture(t, true)
 	raw := f.signInAs(t, metadb.DefaultAdminName, testAdminPassword)
-	if rec := f.req(t, "POST", "/api/web/session/elevate", raw, `{"currentPassword":"`+testAdminPassword+`"}`); rec.Code != 200 {
+	if rec := f.req(t, "POST", "/api/web/session/elevate", raw, `{"currentPassword":"`+testAdminPassword+`"`+seededAdminTOTP(t)+`}`); rec.Code != 200 {
 		t.Fatalf("elevate: %d %s", rec.Code, rec.Body)
 	}
 	self := "/api/users/" + metadb.DefaultAdminName
@@ -471,7 +475,7 @@ func TestSelfPasswordFromWebUsersRouteRefused(t *testing.T) {
 		t.Fatalf("another account's password: %d %s", rec.Code, rec.Body)
 	}
 	// A bearer sets its own password on this route.
-	rec := doReq(t, f.h, "PATCH", self, testToken, `{"password":"admin-new-password-2","currentPassword":"`+testAdminPassword+`"}`)
+	rec := doReq(t, f.h, "PATCH", self, testToken, `{"password":"admin-new-password-2","currentPassword":"`+testAdminPassword+`"`+seededAdminTOTP(t)+`}`)
 	if rec.Code != 200 {
 		t.Fatalf("a bearer's own password: %d %s", rec.Code, rec.Body)
 	}

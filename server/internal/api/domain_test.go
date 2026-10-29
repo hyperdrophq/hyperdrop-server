@@ -135,7 +135,7 @@ func TestPutDomainAdoptSkipsThePointsHereCheck(t *testing.T) {
 			"there is nothing for adopt to fix")
 	}
 	rec := doReq(t, h, "PUT", "/api/domain", testToken,
-		`{"domain":"share.example.com","adopt":true,"currentPassword":"`+testAdminPassword+`"}`)
+		`{"domain":"share.example.com","adopt":true,"currentPassword":"`+testAdminPassword+`"`+seededAdminTOTP(t)+`}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("adopt = %d, want 200 (%s)", rec.Code, rec.Body)
 	}

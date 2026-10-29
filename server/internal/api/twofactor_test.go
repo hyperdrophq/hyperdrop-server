@@ -39,9 +39,15 @@ func codeAt(t *testing.T, secret string, offset int64) string {
 
 // enableTOTP walks the caller through the REAL enrollment routes rather than
 // writing a user file, so every test below exercises the same path a client
-// takes.
+// takes. For the seeded admin's bearer, whose factor testBackend already
+// confirmed, it answers that factor and hands the test the recovery codes
+// seededAdminCode has not spent, which seededAdminCode then no longer uses.
 func enableTOTP(t *testing.T, h http.Handler, token, password string) (secret string, recovery []string) {
 	t.Helper()
+	if f, ok := seededFactors[t]; ok && token == testToken {
+		seededFactors[t] = seededFactor{secret: f.secret}
+		return f.secret, f.recovery
+	}
 	rec := doReq(t, h, "POST", "/api/me/totp", token, `{"currentPassword":"`+password+`"}`)
 	if rec.Code != 200 {
 		t.Fatalf("start enrollment: %d %s", rec.Code, rec.Body)
@@ -80,7 +86,8 @@ func tryLogin(t *testing.T, h http.Handler, user, pw, code string) *httptest.Res
 
 // An enrollment the user walked away from must not half-lock the account.
 func TestAnUnconfirmedEnrollmentReadsAsOff(t *testing.T) {
-	h, _, _ := newMultiUserAPI(t)
+	h, db, _ := newMultiUserAPI(t)
+	clearSeededAdminTOTP(t, db)
 	rec := doReq(t, h, "POST", "/api/me/totp", testToken, `{"currentPassword":"`+testAdminPassword+`"}`)
 	if rec.Code != 200 {
 		t.Fatalf("start: %d %s", rec.Code, rec.Body)

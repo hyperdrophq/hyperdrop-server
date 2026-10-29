@@ -127,7 +127,7 @@ func TestLoginGuessesFromOneIPv6Slash64CountTogether(t *testing.T) {
 	if rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("login from the same /64 = %d %s, want 429", rec.Code, rec.Body)
 	}
-	if rec := doReqFrom(t, h, "POST", "/api/auth/login", "", loginBody("admin", testAdminPassword, ""), "[2001:db8:5:7::1]:1000"); rec.Code != http.StatusOK {
+	if rec := doReqFrom(t, h, "POST", "/api/auth/login", "", loginBody("admin", testAdminPassword, seededAdminCode(t)), "[2001:db8:5:7::1]:1000"); rec.Code != http.StatusOK {
 		t.Fatalf("login from another /64 = %d %s, want 200", rec.Code, rec.Body)
 	}
 }
@@ -197,7 +197,8 @@ func TestALockoutNamesItselfAndWhenToRetry(t *testing.T) {
 // the step-up's keys: a stolen token cannot guess the code of an enrollment
 // its owner left pending.
 func TestWrongEnrollmentCodesCountOnTheLockout(t *testing.T) {
-	h, _, _ := newMultiUserAPI(t)
+	h, db, _ := newMultiUserAPI(t)
+	clearSeededAdminTOTP(t, db)
 	rec := doReq(t, h, "POST", "/api/me/totp", testToken, `{"currentPassword":"`+testAdminPassword+`"}`)
 	var start struct {
 		Secret string `json:"secret"`

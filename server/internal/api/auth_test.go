@@ -21,6 +21,11 @@ func login(t *testing.T, h http.Handler, user, pw string) (string, int) {
 	t.Helper()
 	rec := doReq(t, h, "POST", "/api/auth/login", "",
 		fmt.Sprintf(`{"username":%q,"password":%q}`, user, pw))
+	// The seeded admin answers the code question the way an app does.
+	if user == metadb.DefaultAdminName && rec.Code == 401 && errCode(t, rec.Body.String()) == "totp-required" {
+		rec = doReq(t, h, "POST", "/api/auth/login", "",
+			fmt.Sprintf(`{"username":%q,"password":%q%s}`, user, pw, seededAdminTOTP(t)))
+	}
 	if rec.Code != 200 {
 		return "", rec.Code
 	}

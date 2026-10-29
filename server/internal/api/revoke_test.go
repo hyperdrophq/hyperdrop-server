@@ -133,12 +133,16 @@ func TestARevokedSourceLeavesTheOtherSourcesLinksAlone(t *testing.T) {
 }
 
 func TestDemotionRevokesAndPromotionRestores(t *testing.T) {
-	h, _, _ := linkedTestAPI(t)
+	h, b, _ := linkedTestAPI(t)
 	if rec := doReq(t, h, "POST", "/api/users", testToken,
-		`{"username":"carol","password":"pw-carol-secret","role":"admin","currentPassword":"`+testAdminPassword+`"}`); rec.Code != 201 {
+		`{"username":"carol","password":"pw-carol-secret","role":"admin","currentPassword":"`+testAdminPassword+`"`+seededAdminTOTP(t)+`}`); rec.Code != 201 {
 		t.Fatalf("create: %d %s", rec.Code, rec.Body)
 	}
-	carol, _ := login(t, h, "carol", "pw-carol-secret")
+	confirmTOTPInStore(t, b.DB, "carol")
+	carol, err := b.DB.MintToken("carol", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
 	var made revokedView
 	unmarshal(t, doReq(t, h, "POST", "/api/shares", carol, `{"source":"photo/2024"}`), &made)
 	if rec := doReq(t, h, "PATCH", "/api/users/carol", testToken, `{"role":"user"}`); rec.Code != 409 {
@@ -152,7 +156,7 @@ func TestDemotionRevokesAndPromotionRestores(t *testing.T) {
 	if revoked.Linked["photo/2024"].Revoked == nil {
 		t.Fatalf("demoted admin's share = %+v", revoked)
 	}
-	if rec := doReq(t, h, "PATCH", "/api/users/carol", testToken, `{"role":"admin","currentPassword":"`+testAdminPassword+`"}`); rec.Code != 200 {
+	if rec := doReq(t, h, "PATCH", "/api/users/carol", testToken, `{"role":"admin","currentPassword":"`+testAdminPassword+`"`+seededAdminTOTP(t)+`}`); rec.Code != 200 {
 		t.Fatalf("promotion: %d %s", rec.Code, rec.Body)
 	}
 	var restored revokedView

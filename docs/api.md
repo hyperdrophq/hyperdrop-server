@@ -1760,6 +1760,7 @@ same store condition answers with the same status and code on every route that m
 | `totp-required` | 401 | The password was right and the account has a second factor: ask for a code and call again. |
 | `totp-self-reset` | 403 | An administrator aimed the second-factor reset at their own account. |
 | `totp-setup-required` | 403 | `POST /api/server/update` needs the caller to have a second factor. |
+| `two-factor-setup-required` | 403 | An administrator with no confirmed second factor called a route outside sign-in, enrolment, its own sign-ins and devices, the reads an app draws itself from, and the first free-name claim: enrol first. `GET /api/me` answers `"twoFactorRequired":true` for such an account. |
 | `unsigned-binary` | 400 | `POST /api/server/update` without a signature. |
 | `update-failed` | 502 | `POST /api/server/update/latest`: the release manifest or the newest release could not be fetched or did not verify; the server log has the cause. |
 | `update-in-progress` | 409 | `POST /api/server/update/latest`: a release is already staged and waiting for the installer. |

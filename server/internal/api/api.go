@@ -620,7 +620,9 @@ func reqUser(r *http.Request) metadb.User {
 // request the user made moves the session's idle limit; one marked
 // X-HyperDrop-Background: 1 (the change-feed watch, a poll) does not. When
 // that move slides a kept session (at most once a minute), the answer sets
-// the cookie again with a fresh 30-day Max-Age.
+// the cookie again with a fresh 30-day Max-Age. A caller that owes a second
+// factor (twoFactorRestricted) is refused 403 two-factor-setup-required on
+// every route but the setup routes (twoFactorSetupRoutes).
 func (h *handler) auth(next http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		client := metadb.ParseClientHeader(r.Header.Get("X-HyperDrop-Client"))
@@ -663,6 +665,10 @@ func (h *handler) auth(next http.HandlerFunc) http.Handler {
 			return
 		case err != nil:
 			writeRefusal(w, err)
+			return
+		}
+		if h.twoFactorRestricted(u, tok) && !h.twoFactorSetupAllows(r) {
+			writeTwoFactorSetupRequired(w)
 			return
 		}
 		ctx := context.WithValue(context.WithValue(r.Context(), userKey, u), tokenKey, tok)

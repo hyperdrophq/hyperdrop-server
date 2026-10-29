@@ -42,6 +42,7 @@ func TestConnectivityIsAdminOnlyAndConfigurationRequiresPassword(t *testing.T) {
 		t.Fatal("failed authentication mutated config")
 	}
 	request["currentPassword"] = testAdminPassword
+	request["totp"] = seededAdminCode(t)
 	data, _ = json.Marshal(request)
 	rec := doReq(t, h, "PUT", "/api/connectivity", testToken, string(data))
 	if rec.Code != http.StatusOK {

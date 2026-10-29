@@ -57,9 +57,9 @@ func TestAServerSwitchVerifiesTheStepUpItCarries(t *testing.T) {
 	if d := readSettings(t, doReq(t, h, "GET", "/api/server/settings", testToken, "").Body.Bytes()); !d.AutoUpdate {
 		t.Fatalf("a refused step-up moved the switch: %+v", d)
 	}
-	body := fmt.Sprintf(`{"autoUpdate":false,"currentPassword":%q}`, testAdminPassword)
+	body := fmt.Sprintf(`{"autoUpdate":false,"currentPassword":%q,"totp":%q}`, testAdminPassword, seededAdminCode(t))
 	if rec := doReq(t, h, "PATCH", "/api/server/settings", testToken, body); rec.Code != http.StatusOK {
-		t.Fatalf("right password = %d %s, want 200", rec.Code, rec.Body)
+		t.Fatalf("right password and code = %d %s, want 200", rec.Code, rec.Body)
 	}
 }
 

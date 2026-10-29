@@ -113,8 +113,8 @@ func TestUserListingReportsTwoFactorEnabled(t *testing.T) {
 	if m := twoFactorOf(); !m["alice"] {
 		t.Fatalf("alice's confirmed 2FA not reported: %+v", m)
 	}
-	if m := twoFactorOf(); m["admin"] {
-		t.Fatalf("admin reports 2FA without enrolling: %+v", m)
+	if m := twoFactorOf(); !m["admin"] {
+		t.Fatalf("the seeded admin's 2FA, confirmed through the store, not reported: %+v", m)
 	}
 }
 
@@ -253,7 +253,7 @@ func TestUsersRoutesAdminOnly(t *testing.T) {
 func TestCreateUserWithRole(t *testing.T) {
 	h, _, _ := newMultiUserAPI(t)
 	// An admin needs no quota decision: absent means no limit.
-	rec := doReq(t, h, "POST", "/api/users", testToken, `{"username":"carol","role":"admin","currentPassword":"`+testAdminPassword+`"}`)
+	rec := doReq(t, h, "POST", "/api/users", testToken, `{"username":"carol","role":"admin","currentPassword":"`+testAdminPassword+`"`+seededAdminTOTP(t)+`}`)
 	if rec.Code != 201 {
 		t.Fatalf("create admin: %d %s", rec.Code, rec.Body)
 	}
@@ -268,11 +268,16 @@ func TestCreateUserWithRole(t *testing.T) {
 	if out.User.Role != "admin" || out.User.QuotaBytes != 0 {
 		t.Fatalf("admin: %+v", out.User)
 	}
-	// The new admin reaches an admin-only route.
+	// The new admin reaches an admin-only route once it has a second
+	// factor.
 	tok, code := login(t, h, "carol", out.Password)
 	if code != 200 {
 		t.Fatalf("login: %d", code)
 	}
+	if rec := doReq(t, h, "GET", "/api/users", tok, ""); rec.Code != 403 || errCode(t, rec.Body.String()) != "two-factor-setup-required" {
+		t.Fatalf("new admin with no second factor on /api/users: %d %s, want 403 two-factor-setup-required", rec.Code, rec.Body)
+	}
+	enableTOTP(t, h, tok, out.Password)
 	if rec := doReq(t, h, "GET", "/api/users", tok, ""); rec.Code != 200 {
 		t.Fatalf("new admin on /api/users: %d %s", rec.Code, rec.Body)
 	}
@@ -294,10 +299,11 @@ func TestPatchChangesTheRole(t *testing.T) {
 	if rec := doReq(t, h, "GET", "/api/users", alice, ""); rec.Code != 403 {
 		t.Fatalf("user on the admin route before promotion: %d", rec.Code)
 	}
-	rec := doReq(t, h, "PATCH", "/api/users/alice", testToken, `{"role":"admin","currentPassword":"`+testAdminPassword+`"}`)
+	rec := doReq(t, h, "PATCH", "/api/users/alice", testToken, `{"role":"admin","currentPassword":"`+testAdminPassword+`"`+seededAdminTOTP(t)+`}`)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"role":"admin"`) {
 		t.Fatalf("promote: %d %s", rec.Code, rec.Body)
 	}
+	confirmTOTPInStore(t, um, "alice")
 	if rec := doReq(t, h, "GET", "/api/users", alice, ""); rec.Code != 200 {
 		t.Fatalf("promoted alice on the admin route: %d %s", rec.Code, rec.Body)
 	}

@@ -28,9 +28,13 @@ type userOut struct {
 	SourceRoots []string `json:"sourceRoots,omitempty"`
 	// TwoFactorEnabled reports a CONFIRMED second factor; an enrollment the
 	// user never finished reads as off, like everywhere else.
-	TwoFactorEnabled bool  `json:"twoFactorEnabled,omitempty"`
-	UsedBytes        int64 `json:"usedBytes"`
-	ShareCount       int   `json:"shareCount"`
+	TwoFactorEnabled bool `json:"twoFactorEnabled,omitempty"`
+	// TwoFactorRequired reports that the caller owes a second factor and
+	// reaches only the setup routes (twoFactorRestricted). Only GET /api/me
+	// sets it, the caller's own account.
+	TwoFactorRequired bool  `json:"twoFactorRequired,omitempty"`
+	UsedBytes         int64 `json:"usedBytes"`
+	ShareCount        int   `json:"shareCount"`
 	// LatestClient is the newest app version any of this account's tokens
 	// reported itself as; nil when none has reported one yet.
 	LatestClient *clientOut `json:"latestClient,omitempty"`
@@ -294,7 +298,10 @@ func (h *handler) logout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) me(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, h.toUserOut(reqUser(r)))
+	u := reqUser(r)
+	out := h.toUserOut(u)
+	out.TwoFactorRequired = h.twoFactorRestricted(u, h.callerToken(r))
+	writeJSON(w, http.StatusOK, out)
 }
 
 // listMyTokens shows the calling USER's device tokens - id, label, dates,

@@ -16,6 +16,7 @@ func TestTwoAdminsCannotLeaveTheServerWithoutOne(t *testing.T) {
 	if _, err := db.CreateUser("boris", "boris-password", metadb.RoleAdmin, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
+	confirmTOTPInStore(t, db, "boris")
 	boris, err := db.MintToken("boris", "test")
 	if err != nil {
 		t.Fatal(err)

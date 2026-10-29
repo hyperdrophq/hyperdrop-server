@@ -74,12 +74,14 @@ func postLatest(t *testing.T, h http.Handler, body string) *httptest.ResponseRec
 }
 
 func TestUpdateLatestNeedsTwoFactorAndPassword(t *testing.T) {
-	h, dir := latestAPI(t, "9.9.10", true)
+	hd := latestHandler(t, "9.9.10", Deployment{Official: true})
+	h, dir := hd.routes(), hd.dep.UpdateDir
+	clearSeededAdminTOTP(t, hd.db)
 	body := func(pw, code string) string {
 		return `{"currentPassword":"` + pw + `","totp":"` + code + `"}`
 	}
 	rec := postLatest(t, h, body(testAdminPassword, ""))
-	if rec.Code != 403 || !strings.Contains(rec.Body.String(), "totp-setup-required") {
+	if rec.Code != 403 || errCode(t, rec.Body.String()) != "two-factor-setup-required" {
 		t.Fatalf("no second factor = %d %s", rec.Code, rec.Body)
 	}
 	secret, _ := enableTOTP(t, h, testToken, testAdminPassword)

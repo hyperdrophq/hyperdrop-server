@@ -19,7 +19,7 @@ import (
 func loginWithLabel(t *testing.T, h http.Handler, label string) string {
 	t.Helper()
 	rec := doReq(t, h, "POST", "/api/auth/login", "",
-		`{"username":"admin","password":"`+testAdminPassword+`","label":"`+label+`"}`)
+		`{"username":"admin","password":"`+testAdminPassword+`","label":"`+label+`"`+seededAdminTOTP(t)+`}`)
 	if rec.Code != 200 {
 		t.Fatalf("login status = %d body %s", rec.Code, rec.Body)
 	}
@@ -117,7 +117,7 @@ func TestPasswordChangeKeepsTheDeviceLabel(t *testing.T) {
 	// replacement should keep naming the device, not become an anonymous row.
 	h := newTestAPI(t)
 	tok := loginWithLabel(t, h, "mac-a")
-	rec := doReq(t, h, "PATCH", "/api/me/password", tok, `{"currentPassword":"`+testAdminPassword+`","password":"brand-new-pass"}`)
+	rec := doReq(t, h, "PATCH", "/api/me/password", tok, `{"currentPassword":"`+testAdminPassword+`","password":"brand-new-pass"`+seededAdminTOTP(t)+`}`)
 	if rec.Code != 200 {
 		t.Fatalf("passwd status = %d body %s", rec.Code, rec.Body)
 	}
@@ -219,7 +219,7 @@ func backdateTokens(t *testing.T, dir string, age time.Duration) {
 // and answers the replacement token.
 func changePassword(t *testing.T, h http.Handler, token, from, to string) string {
 	t.Helper()
-	rec := doReq(t, h, "PATCH", "/api/me/password", token, `{"currentPassword":"`+from+`","password":"`+to+`"}`)
+	rec := doReq(t, h, "PATCH", "/api/me/password", token, `{"currentPassword":"`+from+`","password":"`+to+`"`+seededAdminTOTP(t)+`}`)
 	if rec.Code != 200 {
 		t.Fatalf("passwd: %d %s", rec.Code, rec.Body)
 	}
@@ -273,7 +273,7 @@ func TestAPasswordChangeLeavesAFreshDeviceFresh(t *testing.T) {
 func loginWithPassword(t *testing.T, h http.Handler, label, password string) string {
 	t.Helper()
 	rec := doReq(t, h, "POST", "/api/auth/login", "",
-		`{"username":"admin","password":"`+password+`","label":"`+label+`"}`)
+		`{"username":"admin","password":"`+password+`","label":"`+label+`"`+seededAdminTOTP(t)+`}`)
 	if rec.Code != 200 {
 		t.Fatalf("login status = %d body %s", rec.Code, rec.Body)
 	}

@@ -40,7 +40,7 @@ type linkStatus struct {
 
 func mintDeviceLink(t *testing.T, h http.Handler, token, password string) mintedLink {
 	t.Helper()
-	rec := doReq(t, h, "POST", "/api/me/device-links", token, `{"currentPassword":"`+password+`"}`)
+	rec := doReq(t, h, "POST", "/api/me/device-links", token, `{"currentPassword":"`+password+`"`+seededAdminTOTP(t)+`}`)
 	if rec.Code != 201 {
 		t.Fatalf("mint: %d %s", rec.Code, rec.Body)
 	}
@@ -501,7 +501,7 @@ func TestABearerNamingNoTokenIsRefusedOnRevokeAndMint(t *testing.T) {
 func TestAPasswordChangeByABearerNamingNoTokenSignsInNow(t *testing.T) {
 	_, hd := newTestAPIParts(t)
 	req := unmatchedBearerReq(t, hd, "PATCH", "/api/me/password",
-		`{"currentPassword":"`+testAdminPassword+`","password":"brand-new-pass"}`)
+		`{"currentPassword":"`+testAdminPassword+`","password":"brand-new-pass"`+seededAdminTOTP(t)+`}`)
 	rec := httptest.NewRecorder()
 	hd.changeOwnPassword(rec, req)
 	if rec.Code != 200 {
@@ -554,7 +554,7 @@ func TestALinkKeepsAKeyedMarkOfTheAddress(t *testing.T) {
 	b := testBackendAt(t, dir)
 	hd := newHandler(b, "2.0.0", testDomain(t), nil, Deployment{})
 	h := hd.routes()
-	req := httptest.NewRequest("POST", "/api/me/device-links", strings.NewReader(`{"currentPassword":"`+testAdminPassword+`"}`))
+	req := httptest.NewRequest("POST", "/api/me/device-links", strings.NewReader(`{"currentPassword":"`+testAdminPassword+`"`+seededAdminTOTP(t)+`}`))
 	req.Header.Set("Authorization", "Bearer "+testToken)
 	req.RemoteAddr = "[2001:db8:9:9::10]:1000"
 	rec := httptest.NewRecorder()
@@ -689,10 +689,11 @@ func TestASteppedUpLinkApprovesWithTheNumberAlone(t *testing.T) {
 }
 
 func TestAnAccountWithoutAFactorIgnoresTheCode(t *testing.T) {
-	h := newTestAPI(t)
-	link := mintBare(t, h, testToken)
+	h, hd := newTestAPIParts(t)
+	alice := seedUser(t, hd.db, "alice")
+	link := mintBare(t, h, alice)
 	claim := claimLink(t, h, link.Secret, "Pixel 9", "198.51.100.20:5000")
-	if rec := approve(t, h, testToken, link.ID, numberBody(claim.Number, "123456")); rec.Code != 204 {
+	if rec := approve(t, h, alice, link.ID, numberBody(claim.Number, "123456")); rec.Code != 204 {
 		t.Fatalf("number and a code on an account without a factor: %d %s, want 204", rec.Code, rec.Body)
 	}
 }
@@ -735,7 +736,7 @@ func TestStatusAnswersTheClaimingAddress(t *testing.T) {
 	if st := readDeviceLink(t, h, testToken, link.ID); st.Address != "" || st.State != "claimed" {
 		t.Fatalf("after a restart: %+v, want claimed with no address", st)
 	}
-	if rec := approve(t, h, testToken, link.ID, numberBody(claim.Number, "")); rec.Code != 204 {
+	if rec := approve(t, h, testToken, link.ID, numberBody(claim.Number, seededAdminCode(t))); rec.Code != 204 {
 		t.Fatalf("approve: %d %s", rec.Code, rec.Body)
 	}
 }
@@ -753,7 +754,7 @@ func TestTheAddressIsForgottenWhenTheLinkEnds(t *testing.T) {
 
 	spent := mintBare(t, h, testToken)
 	claim := claimLink(t, h, spent.Secret, "Pixel 9", "203.0.113.8:5000")
-	if rec := approve(t, h, testToken, spent.ID, numberBody(claim.Number, "")); rec.Code != 204 {
+	if rec := approve(t, h, testToken, spent.ID, numberBody(claim.Number, seededAdminCode(t))); rec.Code != 204 {
 		t.Fatalf("approve: %d %s", rec.Code, rec.Body)
 	}
 	if rec := phoneReq(t, h, "/api/auth/device-link/poll", pollBody(claim), "203.0.113.8:5000"); rec.Code != 200 {

@@ -90,11 +90,11 @@ func TestPromotingAndRecredentialingAnAdminNeedTheStepUp(t *testing.T) {
 		}
 	}
 	// With the caller's password, the promotion and the reset go through.
-	stepUp := `"currentPassword":"` + testAdminPassword + `"`
-	if rec := doReq(t, h, "PATCH", "/api/users/alice", testToken, `{"role":"admin",`+stepUp+`}`); rec.Code != 200 {
+	stepUp := func() string { return `"currentPassword":"` + testAdminPassword + `"` + seededAdminTOTP(t) }
+	if rec := doReq(t, h, "PATCH", "/api/users/alice", testToken, `{"role":"admin",`+stepUp()+`}`); rec.Code != 200 {
 		t.Fatalf("promotion with step-up: %d %s", rec.Code, rec.Body)
 	}
-	if rec := doReq(t, h, "PATCH", "/api/users/bob", testToken, `{"password":"bob-new-pw",`+stepUp+`}`); rec.Code != 200 {
+	if rec := doReq(t, h, "PATCH", "/api/users/bob", testToken, `{"password":"bob-new-pw",`+stepUp()+`}`); rec.Code != 200 {
 		t.Fatalf("admin password with step-up: %d %s", rec.Code, rec.Body)
 	}
 }
@@ -115,7 +115,7 @@ func TestClearingAnAdminsFactorNeedsTheStepUp(t *testing.T) {
 		t.Fatal("a refused reset still cleared the factor")
 	}
 	if rec := doReq(t, h, "DELETE", "/api/users/bob/totp", testToken,
-		`{"currentPassword":"`+testAdminPassword+`"}`); rec.Code != 200 {
+		`{"currentPassword":"`+testAdminPassword+`"`+seededAdminTOTP(t)+`}`); rec.Code != 200 {
 		t.Fatalf("reset with step-up: %d %s", rec.Code, rec.Body)
 	}
 	// A user's factor is still the lost-phone answer, bearer token alone.

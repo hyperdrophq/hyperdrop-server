@@ -27,7 +27,7 @@ func TestEveryChosenPasswordRouteRefusesACommonOne(t *testing.T) {
 	if rec := tryLogin(t, h, "alice", "alice-pw", ""); rec.Code != http.StatusOK {
 		t.Fatalf("alice's old password after a refused edit = %d %s", rec.Code, rec.Body)
 	}
-	if rec := tryLogin(t, h, "admin", testAdminPassword, ""); rec.Code != http.StatusOK {
+	if rec := tryLogin(t, h, "admin", testAdminPassword, seededAdminCode(t)); rec.Code != http.StatusOK {
 		t.Fatalf("the admin's old password after a refused change = %d %s", rec.Code, rec.Body)
 	}
 }

@@ -19,6 +19,7 @@ import (
 	"hyperdrop/server/internal/domain"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/sharefs"
+	"hyperdrop/server/internal/totp"
 )
 
 // relayIdle stands in for serverBodyDeadline's minute of silence, so a test
@@ -47,6 +48,18 @@ func newLiveRelay(t *testing.T) *liveRelay {
 		t.Fatal(err)
 	}
 	if _, err := db.CreateUser(metadb.DefaultAdminName, "relay-test-password", metadb.RoleAdmin, metadb.Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	// An admin reaches the share routes only with a confirmed second factor.
+	secret, err := db.StartTOTP(metadb.DefaultAdminName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, err := totp.Code(secret, totp.StepAt(time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ConfirmTOTP(metadb.DefaultAdminName, code, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	token, err := db.MintToken(metadb.DefaultAdminName, "test")

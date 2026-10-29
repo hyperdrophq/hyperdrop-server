@@ -14,8 +14,14 @@ import (
 // counts the claims that reach it.
 func claimCountingAPI(t *testing.T) (http.Handler, *atomic.Int32) {
 	t.Helper()
+	return claimCountingAPIOn(t, testBackend(t))
+}
+
+// claimCountingAPIOn is claimCountingAPI over b.
+func claimCountingAPIOn(t *testing.T, b Backend) (http.Handler, *atomic.Int32) {
+	t.Helper()
 	var claims atomic.Int32
-	h := newTestAPIWithService(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	h := newTestAPIWithServiceOn(t, b, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("content-type", "application/json")
 		if strings.HasSuffix(r.URL.Path, "/v1/claim") {
 			claims.Add(1)
@@ -38,9 +44,9 @@ func TestAFreeNameChoiceVerifiesTheStepUpItCarries(t *testing.T) {
 	if n := claims.Load(); n != 0 {
 		t.Fatalf("%d claims reached the names service after a refused step-up", n)
 	}
-	body := fmt.Sprintf(`{"name":"mynas","currentPassword":%q}`, testAdminPassword)
+	body := fmt.Sprintf(`{"name":"mynas","currentPassword":%q,"totp":%q}`, testAdminPassword, seededAdminCode(t))
 	if rec := doReq(t, h, "PUT", "/api/ddns", testToken, body); rec.Code != http.StatusOK {
-		t.Fatalf("right password = %d %s, want 200", rec.Code, rec.Body)
+		t.Fatalf("right password and code = %d %s, want 200", rec.Code, rec.Body)
 	}
 	if n := claims.Load(); n != 1 {
 		t.Fatalf("claims = %d, want 1", n)

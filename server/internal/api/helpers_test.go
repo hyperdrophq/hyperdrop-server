@@ -30,7 +30,8 @@ func init() {
 const testAdminPassword = "admin-test-pw"
 
 // testBackend opens a fresh database and file layer in one temp dir and
-// seeds the admin holding the constant bearer every test passes.
+// seeds the admin holding the constant bearer every test passes, with a
+// confirmed second factor (confirmSeededAdminTOTP).
 func testBackend(t *testing.T) Backend {
 	t.Helper()
 	return testBackendAt(t, t.TempDir())
@@ -62,6 +63,7 @@ func testBackendAt(t *testing.T, dir string) Backend {
 	}
 	execRaw(t, dir, `INSERT INTO tokens(id, username, sha256, label, created_at) VALUES('seeded', ?, ?, '', ?)`,
 		metadb.DefaultAdminName, metadb.TokenHash(testToken), time.Now().UnixNano())
+	confirmSeededAdminTOTP(t, db)
 	fs.DiskSpace = func(string) (int64, int64, error) { return 1 << 40, 2 << 40, nil }
 	return Backend{DB: db, FS: fs}
 }
@@ -188,6 +190,12 @@ func testDDNS(t *testing.T) (*ddns.Updater, *atomic.Int32) {
 // store, ddns state file and updater.
 func newTestAPIWithService(t *testing.T, service http.Handler) http.Handler {
 	t.Helper()
+	return newTestAPIWithServiceOn(t, testBackend(t), service)
+}
+
+// newTestAPIWithServiceOn is newTestAPIWithService over b.
+func newTestAPIWithServiceOn(t *testing.T, b Backend, service http.Handler) http.Handler {
+	t.Helper()
 	srv := httptest.NewServer(service)
 	t.Cleanup(srv.Close)
 	s, err := ddns.Load(filepath.Join(t.TempDir(), "ddns"))
@@ -197,7 +205,7 @@ func newTestAPIWithService(t *testing.T, service http.Handler) http.Handler {
 	addr := func(context.Context) (string, bool) { return "203.0.113.7", true }
 	upd := ddns.NewUpdater(s, &ddns.Client{BaseURL: srv.URL}, addr)
 	t.Cleanup(upd.Stop)
-	return New(testBackend(t), "2.0.0", testDomain(t), upd)
+	return New(b, "2.0.0", testDomain(t), upd)
 }
 
 // newTestAPIRefusingClaims builds a handler whose names service refuses
@@ -272,4 +280,83 @@ func uploadFile(t *testing.T, h http.Handler, token, id, relpath, content string
 	if rec.Code != 201 {
 		t.Fatalf("upload %s: status %d body %s", relpath, rec.Code, rec.Body)
 	}
+}
+
+// seededFactor is the second factor confirmSeededAdminTOTP confirmed for the
+// seeded admin of the backend a test built.
+type seededFactor struct {
+	secret   string
+	recovery []string
+}
+
+// seededFactors holds each test's seeded admin factor, which enableTOTP
+// answers for testToken in place of enrolling again. Tests in this package
+// do not run in parallel.
+var seededFactors = map[*testing.T]seededFactor{}
+
+// confirmSeededAdminTOTP enrols the seeded admin through the store, the way
+// every admin that uses the server has a second factor, and returns its
+// secret. The confirmation spends the previous step, so codeNow and
+// nextCode both still answer a step-up afterwards.
+func confirmSeededAdminTOTP(t *testing.T, db *metadb.DB) (secret string) {
+	t.Helper()
+	secret, recovery := confirmTOTPInStore(t, db, metadb.DefaultAdminName)
+	seededFactors[t] = seededFactor{secret: secret, recovery: recovery}
+	t.Cleanup(func() { delete(seededFactors, t) })
+	return secret
+}
+
+// confirmTOTPInStore enrols name's second factor through the store,
+// spending the previous step, and returns its secret and recovery codes.
+func confirmTOTPInStore(t *testing.T, db *metadb.DB, name string) (secret string, recovery []string) {
+	t.Helper()
+	secret, err := db.StartTOTP(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recovery, err = db.ConfirmTOTP(name, codeAt(t, secret, -1), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return secret, recovery
+}
+
+// seededAdminCode is a second factor for the seeded admin: one of its
+// recovery codes, spent on use, so a sign-in or step-up a test makes on the
+// way to what it is about never meets the replay guard that the test's own
+// codeNow and nextCode answers rely on. Empty when the test's seeded admin
+// has no second factor.
+func seededAdminCode(t *testing.T) string {
+	t.Helper()
+	f, ok := seededFactors[t]
+	if !ok {
+		return ""
+	}
+	if len(f.recovery) == 0 {
+		t.Fatal("the seeded admin's recovery codes are spent or were handed to the test by enableTOTP")
+	}
+	code := f.recovery[0]
+	f.recovery = f.recovery[1:]
+	seededFactors[t] = f
+	return code
+}
+
+// seededAdminTOTP is seededAdminCode as a "totp" body field to append after
+// a JSON object's last member, empty when there is no code.
+func seededAdminTOTP(t *testing.T) string {
+	t.Helper()
+	if code := seededAdminCode(t); code != "" {
+		return `,"totp":"` + code + `"`
+	}
+	return ""
+}
+
+// clearSeededAdminTOTP turns the seeded admin's second factor off, for a
+// test about an admin that has none.
+func clearSeededAdminTOTP(t *testing.T, db *metadb.DB) {
+	t.Helper()
+	if err := db.DisableTOTP(metadb.DefaultAdminName); err != nil {
+		t.Fatal(err)
+	}
+	delete(seededFactors, t)
 }
