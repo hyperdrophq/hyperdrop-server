@@ -9,6 +9,7 @@ import (
 
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
+	"hyperdrop/server/internal/shareid"
 )
 
 // seedLinkedVolume writes the fixture volume every linked-share test reads:
@@ -202,5 +203,64 @@ func TestALinkedSharesTileIsServedWithoutWalkingTheSource(t *testing.T) {
 	}
 	if rec.Body.String() != string(tile) {
 		t.Fatalf("tile body is %d bytes, want the %d stored", rec.Body.Len(), len(tile))
+	}
+}
+
+// A linked root swapped for a link to the server's own data folder after
+// the roots were listed serves nothing from it: every public route answers
+// the unavailable page or 404, and no answer carries the volume secret.
+func TestASwappedLinkedRootServesNothingFromTheDataFolder(t *testing.T) {
+	data := t.TempDir()
+	team := filepath.Join(t.TempDir(), "team")
+	os.Mkdir(team, 0o755)
+	os.WriteFile(filepath.Join(team, "report.txt"), []byte("report"), 0o644)
+	roots, err := linked.NewRoots([]string{team}, nil, []string{data})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := testBackendAt(t, data)
+	b.Roots = roots
+	secretPath := filepath.Join(data, "secret")
+	secret, err := os.ReadFile(secretPath)
+	if err != nil {
+		secret = []byte("volume-secret-0f3c9a1e7b2d4c6f")
+		if err := os.WriteFile(secretPath, secret, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := New(b, "2.0.0", testDomain(t), nil)
+	id := linkedShare(t, b, "team")
+	linkedEntry(t, h, id, "report.txt")
+
+	if err := os.Rename(team, team+".bak"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(data, team); err != nil {
+		t.Skip(err)
+	}
+
+	slug := shareid.NewSlug()
+	var d struct {
+		Files []struct {
+			Path string `json:"path"`
+			Slug string `json:"slug"`
+		} `json:"files"`
+	}
+	unmarshal(t, doReq(t, h, "GET", "/api/shares/"+id, testToken, ""), &d)
+	for _, f := range d.Files {
+		if f.Path == metadb.FileName {
+			slug = f.Slug
+			t.Errorf("the owner's listing holds %s from the data folder", f.Path)
+		}
+	}
+	for _, p := range []string{"/share/" + id, "/zip/" + id, "/download/" + id + "/" + slug} {
+		rec := doReq(t, h, "GET", p, "", "")
+		body := rec.Body.String()
+		if rec.Code != 404 && !strings.Contains(body, "not available on this server") {
+			t.Errorf("%s: %d %.200q, want the unavailable page or 404", p, rec.Code, body)
+		}
+		if strings.Contains(body, string(secret)) || strings.Contains(body, metadb.FileName) {
+			t.Errorf("%s served the data folder", p)
+		}
 	}
 }

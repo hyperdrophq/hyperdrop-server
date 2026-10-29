@@ -7,6 +7,12 @@
 // was granted). The second, which account may share from which root, is the
 // per-user allowlist in allow.go. Bytes always open through os.Root, so a
 // symlink planted inside a root cannot reach outside it.
+//
+// The server's own data folder is never a root. List leaves out a directory
+// that is, holds or lies inside it, judged by path, and Open judges every
+// root it opens again by the filesystem identity of the directory it opened,
+// so a root whose path is swapped for a link after the listing still never
+// reaches the data folder.
 package linked
 
 import (
@@ -242,6 +248,10 @@ func (r *Roots) Resolve(rel string) (Root, string, error) {
 // parent of a regular file. No component below the configured root may be a
 // symlink. File symlinks INSIDE a directory source remain supported by os.Root.
 // The returned sub-path is "." for a directory or the file's base name.
+//
+// The configured root's own path may be a symlink, so the directory it
+// opened is judged on that handle (admitOpened) before anything else reads
+// it: one that is, holds or lies inside the data folder answers ErrNoRoot.
 func (r *Roots) Open(rel string) (*os.Root, string, error) {
 	root, sub, err := r.Resolve(rel)
 	if err != nil {
@@ -249,6 +259,10 @@ func (r *Roots) Open(rel string) (*os.Root, string, error) {
 	}
 	or, err := os.OpenRoot(root.Dir)
 	if err != nil {
+		return nil, "", err
+	}
+	if err := r.admitOpened(or); err != nil {
+		or.Close()
 		return nil, "", err
 	}
 	if sub == "." {
@@ -278,6 +292,55 @@ func (r *Roots) Open(rel string) (*os.Root, string, error) {
 		return nil, "", os.ErrNotExist
 	}
 	return parent, name, nil
+}
+
+// maxAncestry bounds the ".." walk handleAncestry takes from an opened root
+// up to the filesystem root.
+const maxAncestry = 4096
+
+// admitOpened answers ErrNoRoot when the directory the handle or holds is an
+// excluded folder, holds one or lies inside one. It compares filesystem
+// identities read from the handle itself and from each excluded folder's
+// resolved path, so no path the handle was opened by is trusted between the
+// open and the check. An excluded folder that cannot be stat'ed has nothing
+// to reach, and a handle whose ancestry cannot be read is refused.
+func (r *Roots) admitOpened(or *os.Root) error {
+	if len(r.exclude) == 0 {
+		return nil
+	}
+	self, err := or.Stat(".")
+	if err != nil {
+		return ErrNoRoot
+	}
+	var ancestry []os.FileInfo
+	for _, x := range r.exclude {
+		x = realPath(x)
+		// The handle is the excluded folder or one of its ancestors.
+		for p := x; ; p = filepath.Dir(p) {
+			if info, err := os.Stat(p); err == nil && os.SameFile(self, info) {
+				return ErrNoRoot
+			}
+			if filepath.Dir(p) == p {
+				break
+			}
+		}
+		xi, err := os.Stat(x)
+		if err != nil {
+			continue
+		}
+		// The excluded folder is one of the handle's ancestors.
+		if ancestry == nil {
+			if ancestry, err = handleAncestry(or, maxAncestry); err != nil {
+				return ErrNoRoot
+			}
+		}
+		for _, a := range ancestry {
+			if os.SameFile(a, xi) {
+				return ErrNoRoot
+			}
+		}
+	}
+	return nil
 }
 
 // openDirectory descends through real directories, keeping each parent handle

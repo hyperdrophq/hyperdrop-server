@@ -282,3 +282,130 @@ func TestRootsNeverListTheDataFolder(t *testing.T) {
 		}
 	})
 }
+
+// swappedRootFixture is a fixed root "team" holding report.txt and a data
+// folder holding hyperdrop.db and shares/, built and listed once so the
+// cache holds the real team folder.
+func swappedRootFixture(t *testing.T, scanned bool) (r *Roots, team, data string) {
+	t.Helper()
+	vol := t.TempDir()
+	team = filepath.Join(vol, "team")
+	data = filepath.Join(t.TempDir(), "HyperDrop")
+	for _, d := range []string{team, filepath.Join(data, "shares")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	os.WriteFile(filepath.Join(team, "report.txt"), []byte("r"), 0o644)
+	os.WriteFile(filepath.Join(data, "hyperdrop.db"), []byte("db"), 0o600)
+	var err error
+	if scanned {
+		r, err = NewRoots(nil, []string{vol}, []string{data})
+	} else {
+		r, err = NewRoots([]string{team}, nil, []string{data})
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l := r.List(); len(l) != 1 || l[0].Name != "team" {
+		t.Fatalf("List = %+v, want [team]", l)
+	}
+	return r, team, data
+}
+
+// swapForLink moves dir aside and puts a symlink to target in its place.
+func swapForLink(t *testing.T, dir, target string) {
+	t.Helper()
+	if err := os.Rename(dir, dir+".bak"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, dir); err != nil {
+		t.Skip(err)
+	}
+}
+
+// assertSwappedRootRefused checks that the cached root no longer opens and
+// that a share of it composes as unreadable.
+func assertSwappedRootRefused(t *testing.T, r *Roots) {
+	t.Helper()
+	if or, _, err := r.Open("team"); !errors.Is(err, ErrNoRoot) {
+		if err == nil {
+			ents, _, _ := Walk(or, MaxWalk)
+			or.Close()
+			t.Fatalf("Open of the swapped root = nil error, lists %+v; want ErrNoRoot", ents)
+		}
+		t.Fatalf("Open of the swapped root = %v, want ErrNoRoot", err)
+	}
+	if l, readable := Compose(r, []SourceSpec{{Path: "team"}}, MaxWalk); readable || len(l.Entries) != 0 {
+		t.Fatalf("Compose = %+v readable %v, want nothing readable", l.Entries, readable)
+	}
+}
+
+func TestOpenRefusesARootSwappedForALinkToTheDataFolder(t *testing.T) {
+	r, team, data := swappedRootFixture(t, false)
+	swapForLink(t, team, data)
+	assertSwappedRootRefused(t, r)
+}
+
+func TestOpenRefusesARootSwappedForALinkToAFolderHoldingTheDataFolder(t *testing.T) {
+	r, team, data := swappedRootFixture(t, false)
+	swapForLink(t, team, filepath.Dir(data))
+	assertSwappedRootRefused(t, r)
+}
+
+func TestOpenRefusesARootSwappedForALinkIntoTheDataFolder(t *testing.T) {
+	r, team, data := swappedRootFixture(t, false)
+	swapForLink(t, team, filepath.Join(data, "shares"))
+	assertSwappedRootRefused(t, r)
+}
+
+func TestOpenRefusesAScannedRootSwappedAfterTheScan(t *testing.T) {
+	r, team, data := swappedRootFixture(t, true)
+	swapForLink(t, team, data)
+	assertSwappedRootRefused(t, r)
+}
+
+// A fixed root the operator configured as a symlink to an ordinary folder
+// opens and lists that folder: the root's own path is the operator's.
+func TestAnOperatorSymlinkedRootStillOpens(t *testing.T) {
+	real := filepath.Join(t.TempDir(), "media")
+	os.Mkdir(real, 0o755)
+	os.WriteFile(filepath.Join(real, "a.txt"), []byte("a"), 0o644)
+	link := filepath.Join(t.TempDir(), "media")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skip(err)
+	}
+	data := filepath.Join(t.TempDir(), "HyperDrop")
+	os.Mkdir(data, 0o755)
+	r, err := NewRoots([]string{link}, nil, []string{data})
+	if err != nil {
+		t.Fatal(err)
+	}
+	or, sub, err := r.Open("media")
+	if err != nil || sub != "." {
+		t.Fatalf("Open = %q %v", sub, err)
+	}
+	defer or.Close()
+	ents, _, err := Walk(or, MaxWalk)
+	if err != nil || len(ents) != 1 || ents[0].Rel != "a.txt" {
+		t.Fatalf("Walk = %+v %v, want [a.txt]", ents, err)
+	}
+}
+
+// A root swapped for a link to another ordinary folder opens that folder:
+// only the data folder is out of the root's reach.
+func TestASwappedRootThatStaysOutsideTheDataFolderStillOpens(t *testing.T) {
+	r, team, _ := swappedRootFixture(t, false)
+	other := t.TempDir()
+	os.WriteFile(filepath.Join(other, "b.txt"), []byte("b"), 0o644)
+	swapForLink(t, team, other)
+	or, _, err := r.Open("team")
+	if err != nil {
+		t.Fatalf("Open = %v", err)
+	}
+	defer or.Close()
+	ents, _, err := Walk(or, MaxWalk)
+	if err != nil || len(ents) != 1 || ents[0].Rel != "b.txt" {
+		t.Fatalf("Walk = %+v %v, want [b.txt]", ents, err)
+	}
+}
