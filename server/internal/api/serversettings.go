@@ -79,13 +79,13 @@ func (h *handler) serverSettings(w http.ResponseWriter, r *http.Request) {
 
 // patchServerSettings turns automatic updates, the web client, signing
 // computers in by phone and requiring a second factor of every account on
-// or off; at least one is named. The admin's bearer is enough for a request
-// that carries no step-up: the box can only ever install a release its own
-// binary verifies, and every admin surface shows each switch's state. A
-// currentPassword or totp the request carries must verify as the caller's
-// own. Automatic updates are refused where the box cannot install on its
-// own (Unsupported), before the step-up is checked and before any switch
-// moves; the other switches move on every box.
+// or off; at least one is named. Every request takes the caller's step-up
+// (currentPassword, and totp when the account has a second factor), which
+// must verify as the caller's own before any switch moves: without it the
+// answer is 403 step-up-required. Automatic updates are refused where the
+// box cannot install on its own (Unsupported), before the step-up is
+// checked, so the refusal spends no code; the other switches move on every
+// box.
 func (h *handler) patchServerSettings(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		AutoUpdate       *bool  `json:"autoUpdate"`
