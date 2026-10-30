@@ -162,3 +162,62 @@ func TestAChangedRowOffersNoAutomaticUpdates(t *testing.T) {
 		t.Fatalf("moved to %q", s.Screen)
 	}
 }
+
+// An account with a second factor spent its sign-in code at sign-in, so the
+// save asks for a new one before the switch is turned.
+func TestTheSwitchAsksForAFreshCodeOnASecondFactorAccount(t *testing.T) {
+	fk := &fake{adminIn: Installed{BaseURL: "https://share.example.com", Username: "admin", Token: "tok", Password: "pw", TwoFactor: true},
+		auto: AutoUpdateState{On: false}}
+	rec := &recorder{}
+	f := toUpdates(t, fk, rec)
+	f.Act(context.Background(), Input{Action: "continue", Values: map[string]string{"how": "admin"}})
+	f.Act(context.Background(), Input{Action: "sign-in", Values: map[string]string{"server": "share.example.com", "user": "admin", "password": "pw", "code": "111111"}})
+	f.Act(context.Background(), Input{Action: "save", Values: map[string]string{"autoUpdate": "on"}})
+	s := rec.last()
+	if s.Screen != "updates-code" || field(s, "code").Label != "Authenticator code, a new one" || len(fk.autoSets) != 0 {
+		t.Fatalf("%q %+v sets %v", s.Screen, s.Fields, fk.autoSets)
+	}
+	f.Act(context.Background(), Input{Action: "confirm", Values: map[string]string{}})
+	if s := rec.last(); s.Screen != "updates-code" || field(s, "code").Error == "" || len(fk.autoSets) != 0 {
+		t.Fatalf("an empty code went on: %q %+v", s.Screen, s.Fields)
+	}
+	f.Act(context.Background(), Input{Action: "back"})
+	if s := rec.last(); s.Screen != "updates-set" {
+		t.Fatalf("back went to %q", s.Screen)
+	}
+	f.Act(context.Background(), Input{Action: "save", Values: map[string]string{"autoUpdate": "on"}})
+	f.Act(context.Background(), Input{Action: "confirm", Values: map[string]string{"code": " 222222 "}})
+	s = rec.last()
+	if s.Screen != "updates-done" || !slices.Equal(fk.autoSets, []bool{true}) || fk.autoCodes[len(fk.autoCodes)-1] != "222222" {
+		t.Fatalf("%q sets %v codes %q", s.Screen, fk.autoSets, fk.autoCodes)
+	}
+}
+
+// An account without a second factor saves at once, with no code asked.
+func TestTheSwitchAsksNoCodeWithoutASecondFactor(t *testing.T) {
+	fk := &fake{adminIn: Installed{BaseURL: "https://share.example.com", Username: "admin", Token: "tok", Password: "pw"},
+		auto: AutoUpdateState{On: false}}
+	rec := &recorder{}
+	f := toUpdates(t, fk, rec)
+	f.Act(context.Background(), Input{Action: "continue", Values: map[string]string{"how": "admin"}})
+	f.Act(context.Background(), Input{Action: "sign-in", Values: map[string]string{"server": "share.example.com", "user": "admin", "password": "pw"}})
+	f.Act(context.Background(), Input{Action: "save", Values: map[string]string{"autoUpdate": "on"}})
+	if s := rec.last(); s.Screen != "updates-done" || fk.autoCodes[len(fk.autoCodes)-1] != "" {
+		t.Fatalf("%q codes %q", s.Screen, fk.autoCodes)
+	}
+}
+
+// A wrong fresh code stays on the code screen, on the field.
+func TestAWrongFreshCodeStaysOnTheCodeField(t *testing.T) {
+	fk := &fake{adminIn: Installed{BaseURL: "https://share.example.com", Username: "admin", Token: "tok", Password: "pw", TwoFactor: true}}
+	rec := &recorder{}
+	f := toUpdates(t, fk, rec)
+	f.Act(context.Background(), Input{Action: "continue", Values: map[string]string{"how": "admin"}})
+	f.Act(context.Background(), Input{Action: "sign-in", Values: map[string]string{"server": "share.example.com", "user": "admin", "password": "pw", "code": "111111"}})
+	f.Act(context.Background(), Input{Action: "save", Values: map[string]string{"autoUpdate": "on"}})
+	fk.autoErr = &CodedError{Code: "totp-invalid", Message: "That code is not right."}
+	f.Act(context.Background(), Input{Action: "confirm", Values: map[string]string{"code": "000000"}})
+	if s := rec.last(); s.Screen != "updates-code" || field(s, "code").Error != "That code is not right." {
+		t.Fatalf("%q %+v", s.Screen, s.Fields)
+	}
+}

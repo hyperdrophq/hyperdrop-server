@@ -525,7 +525,7 @@ func (f *Flow) Act(ctx context.Context, in Input) {
 		if in.Action == "finish" {
 			f.finishRun(ctx)
 		}
-	case "updates-how", "updates-signin", "updates-connect", "updates-set", "updates-done":
+	case "updates-how", "updates-signin", "updates-connect", "updates-set", "updates-code", "updates-done":
 		f.updatesAct(ctx, step, in)
 	case "done":
 		f.doneAct(ctx, in)
@@ -943,6 +943,9 @@ func (f *Flow) railFor(step string) []RailItem {
 	if step == "updates-signin" || step == "updates-connect" {
 		at = "updates-access"
 	}
+	if step == "updates-code" {
+		at = "updates-set"
+	}
 	back := map[string]string{}
 	if f.installed == nil && !f.installing {
 		switch step {
@@ -1084,7 +1087,7 @@ func (f *Flow) render() Screen {
 		f.renderSynology(&s)
 	case "remove-connect", "remove-confirm", "remove-running", "remove-done":
 		f.renderRemove(&s)
-	case "updates-how", "updates-signin", "updates-connect", "updates-set", "updates-done":
+	case "updates-how", "updates-signin", "updates-connect", "updates-set", "updates-code", "updates-done":
 		f.renderUpdates(&s)
 	case "connect":
 		s.Title = "Connect over SSH"

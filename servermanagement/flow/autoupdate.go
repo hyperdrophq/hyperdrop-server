@@ -72,6 +72,18 @@ func (f *Flow) updatesAct(ctx context.Context, step string, in Input) {
 		case "save":
 			f.updatesSave(ctx, in.Values)
 		}
+	case "updates-code":
+		switch in.Action {
+		case "back":
+			f.mu.Lock()
+			f.errs = map[string]string{}
+			f.step = "updates-set"
+			f.say("", "")
+			f.mu.Unlock()
+			f.show()
+		case "confirm":
+			f.updatesConfirm(ctx, in.Values)
+		}
 	case "updates-done":
 		if in.Action == "finish" {
 			f.leaveUpdates(ctx)
@@ -132,7 +144,7 @@ func (f *Flow) updatesSignIn(ctx context.Context, v map[string]string) {
 	f.mu.Lock()
 	f.installed = &in
 	f.mu.Unlock()
-	st, err := f.a.AutoUpdateAsAdmin(ctx, in, nil)
+	st, err := f.a.AutoUpdateAsAdmin(ctx, in, nil, "")
 	f.mu.Lock()
 	f.busyText = ""
 	if err != nil {
@@ -201,8 +213,9 @@ func (f *Flow) updatesRead(st AutoUpdateState) {
 	f.step = "updates-set"
 }
 
-// updatesSave turns the switch the way the choice says, the same way it was
-// read, then signs the administrator out or drops the SSH secret.
+// updatesSave takes the choice. An administrator whose account has a second
+// factor is asked for a fresh authenticator code first (updates-code): the
+// sign-in's was spent. Every other save goes through at once.
 func (f *Flow) updatesSave(ctx context.Context, v map[string]string) {
 	f.mu.Lock()
 	if f.updState == nil || f.updState.Unavailable != "" {
@@ -214,7 +227,37 @@ func (f *Flow) updatesSave(ctx context.Context, v map[string]string) {
 		choice = f.updChoice
 	}
 	f.updChoice = choice
-	on := choice == "on"
+	if f.updHow != "ssh" && f.installed != nil && f.installed.TwoFactor {
+		f.errs = map[string]string{}
+		f.step = "updates-code"
+		f.say("", "")
+		f.mu.Unlock()
+		f.show()
+		return
+	}
+	f.mu.Unlock()
+	f.updatesApply(ctx, "")
+}
+
+// updatesConfirm turns the switch with the fresh code typed on updates-code.
+func (f *Flow) updatesConfirm(ctx context.Context, v map[string]string) {
+	code := strings.TrimSpace(v["code"])
+	if code == "" {
+		f.mu.Lock()
+		f.errs = map[string]string{"code": "Enter a new code from the authenticator app."}
+		f.mu.Unlock()
+		f.show()
+		return
+	}
+	f.updatesApply(ctx, code)
+}
+
+// updatesApply turns the switch the way the choice says, the same way it was
+// read, then signs the administrator out or drops the SSH secret. A refused
+// code returns to updates-code.
+func (f *Flow) updatesApply(ctx context.Context, code string) {
+	f.mu.Lock()
+	on := f.updChoice == "on"
 	how, c := f.updHow, f.connect
 	var in Installed
 	if f.installed != nil {
@@ -230,13 +273,19 @@ func (f *Flow) updatesSave(ctx context.Context, v map[string]string) {
 	if how == "ssh" {
 		st, err = f.a.AutoUpdateOverSSH(ctx, c, &on, f.stepRows(AutoUpdateStepLabel))
 	} else {
-		st, err = f.a.AutoUpdateAsAdmin(ctx, in, &on)
+		st, err = f.a.AutoUpdateAsAdmin(ctx, in, &on, code)
 	}
 	if err != nil {
 		f.mu.Lock()
 		f.busyText = ""
 		f.finishRunning("failed")
-		f.say(err.Error(), ToneError)
+		var ce *CodedError
+		if errors.As(err, &ce) && (ce.Code == "totp-required" || ce.Code == "totp-invalid") {
+			f.errs = map[string]string{"code": ce.Message}
+			f.step = "updates-code"
+		} else {
+			f.say(err.Error(), ToneError)
+		}
 		f.mu.Unlock()
 		f.show()
 		return
@@ -247,6 +296,7 @@ func (f *Flow) updatesSave(ctx context.Context, v map[string]string) {
 	f.finishRunning("done")
 	f.signOutFailed(outErr)
 	f.connect.Password, f.connect.KeyPassphrase = "", ""
+	f.dropHeldPassword()
 	f.updState = &st
 	f.step = "updates-done"
 	f.mu.Unlock()
@@ -258,8 +308,17 @@ func (f *Flow) leaveUpdates(ctx context.Context) {
 	outErr := f.signOut(ctx)
 	f.mu.Lock()
 	f.signOutFailed(outErr)
+	f.dropHeldPassword()
 	f.mu.Unlock()
 	f.finishRun(ctx)
+}
+
+// dropHeldPassword forgets the administrator's password the sign-in kept for
+// the step-up. Called with f.mu held.
+func (f *Flow) dropHeldPassword() {
+	if f.installed != nil {
+		f.installed.Password = ""
+	}
 }
 
 // renderUpdates draws the automatic-update flow's steps.
@@ -290,6 +349,13 @@ func (f *Flow) renderUpdates(s *Screen) {
 				Help: "Only for an account with two-factor turned on."},
 		}
 		s.Actions = []Action{{ID: "back", Label: "Back"}, {ID: "sign-in", Label: "Sign in", Primary: true, Enter: true}}
+	case "updates-code":
+		s.Title = "Confirm with a new code"
+		s.Fields = []Field{
+			{ID: "code", Kind: KindText, Label: "Authenticator code, a new one", Error: f.errs["code"],
+				Help: "The server asks for a fresh code to change this setting: wait for the authenticator app to show the next one."},
+		}
+		s.Actions = []Action{{ID: "back", Label: "Back"}, {ID: "confirm", Label: "Confirm", Primary: true, Enter: true}}
 	case "updates-connect":
 		s.Title = "Connect over SSH"
 		s.Fields = f.connectFields()

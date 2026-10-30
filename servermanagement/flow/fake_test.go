@@ -72,6 +72,7 @@ type fake struct {
 	adminIn    Installed
 	adminErr   error
 	adminCodes []string
+	autoCodes  []string
 	auto       AutoUpdateState
 	autoErr    error
 	autoSteps  []Event
@@ -244,8 +245,11 @@ func (f *fake) setAuto(set *bool) (AutoUpdateState, error) {
 	return f.auto, nil
 }
 
-func (f *fake) AutoUpdateAsAdmin(_ context.Context, in Installed, set *bool) (AutoUpdateState, error) {
+func (f *fake) AutoUpdateAsAdmin(_ context.Context, in Installed, set *bool, code string) (AutoUpdateState, error) {
 	f.note("autoupdate-admin @" + in.Token)
+	f.mu.Lock()
+	f.autoCodes = append(f.autoCodes, code)
+	f.mu.Unlock()
 	return f.setAuto(set)
 }
 

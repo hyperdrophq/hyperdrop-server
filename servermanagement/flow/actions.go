@@ -86,9 +86,12 @@ type Installed struct {
 	// APIBase is the address the run's sign-in talks to: an install signs in
 	// at the server's IP, which answers before the domain resolves. Empty
 	// means BaseURL.
-	APIBase    string
-	Username   string
-	Password   string // the admin password, in memory until the done screen
+	APIBase  string
+	Username string
+	Password string // the admin password, in memory until the done screen
+	// TwoFactor is true when the account has a second factor, so a gated
+	// change asks for a fresh authenticator code.
+	TwoFactor  bool
 	Token      string // the run's sign-in, in memory until SignOut
 	DNSPending bool
 	// KeptDomain is true when the install kept the domain the box already
@@ -198,8 +201,11 @@ type Actions interface {
 	// missing or wrong code is refused totp-required or totp-invalid.
 	AdminSignIn(ctx context.Context, server, expectServerID, user, password, code string) (Installed, error)
 	// AutoUpdateAsAdmin reads the server's automatic-update switch over in's
-	// sign-in, or turns it on or off when set is not nil.
-	AutoUpdateAsAdmin(ctx context.Context, in Installed, set *bool) (AutoUpdateState, error)
+	// sign-in, or turns it on or off when set is not nil. The change confirms
+	// with the password in in and, for an account with a second factor, code,
+	// a fresh authenticator code (the sign-in's was spent); a missing or
+	// wrong code is refused totp-required or totp-invalid.
+	AutoUpdateAsAdmin(ctx context.Context, in Installed, set *bool, code string) (AutoUpdateState, error)
 	// AutoUpdateOverSSH reads the box's automatic-update switch over SSH, or
 	// turns it on or off when set is not nil. Each step arrives on onEvent.
 	AutoUpdateOverSSH(ctx context.Context, f ConnectForm, set *bool, onEvent func(Event)) (AutoUpdateState, error)

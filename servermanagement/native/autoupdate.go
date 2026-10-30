@@ -49,7 +49,8 @@ func (a *Actions) AdminSignIn(ctx context.Context, server, expectServerID, user,
 	case err != nil:
 		return flow.Installed{}, &flow.CodedError{Message: err.Error()}
 	}
-	in := flow.Installed{BaseURL: server, APIBase: server, Username: me.Username, Token: token}
+	in := flow.Installed{BaseURL: server, APIBase: server, Username: me.Username, Password: password, Token: token,
+		TwoFactor: me.TwoFactorEnabled || code != ""}
 	if me.Role != "admin" {
 		_ = a.SignOut(ctx, in)
 		return flow.Installed{}, &flow.CodedError{Code: "not-admin",
@@ -78,15 +79,16 @@ func overTLS(server string) bool {
 }
 
 // AutoUpdateAsAdmin reads GET /api/server/settings, or turns the switch
-// with PATCH when set is not nil.
-func (a *Actions) AutoUpdateAsAdmin(ctx context.Context, in flow.Installed, set *bool) (flow.AutoUpdateState, error) {
+// with PATCH when set is not nil. The PATCH carries the held password and
+// code (stepUpFor).
+func (a *Actions) AutoUpdateAsAdmin(ctx context.Context, in flow.Installed, set *bool, code string) (flow.AutoUpdateState, error) {
 	c, err := a.client(apiBase(in), in.Token)
 	if err != nil {
 		return flow.AutoUpdateState{}, err
 	}
 	var s api.ServerSettings
 	if set != nil {
-		s, err = c.SetAutoUpdate(ctx, *set, heldStepUp(ctx, c, in))
+		s, err = c.SetAutoUpdate(ctx, *set, stepUpFor(in, code))
 	} else {
 		s, err = c.ServerSettings(ctx)
 	}
@@ -94,6 +96,15 @@ func (a *Actions) AutoUpdateAsAdmin(ctx context.Context, in flow.Installed, set 
 		var he *api.HTTPError
 		if errors.As(err, &he) && he.Code == "self-update-unavailable" {
 			return flow.AutoUpdateState{Unavailable: unavailableText(he.Message)}, nil
+		}
+		if errors.As(err, &he) && he.Code == "two-factor-setup-required" {
+			return flow.AutoUpdateState{}, &flow.CodedError{Code: he.Code, Message: he.Message}
+		}
+		switch {
+		case errors.Is(err, api.ErrTOTPRequired):
+			return flow.AutoUpdateState{}, &flow.CodedError{Code: "totp-required", Message: "Enter a new code from the authenticator app."}
+		case errors.Is(err, api.ErrTOTPInvalid):
+			return flow.AutoUpdateState{}, &flow.CodedError{Code: "totp-invalid", Message: err.Error()}
 		}
 		return flow.AutoUpdateState{}, &flow.CodedError{Message: err.Error()}
 	}
@@ -105,6 +116,14 @@ func (a *Actions) AutoUpdateAsAdmin(ctx context.Context, in flow.Installed, set 
 		st.Unavailable = unavailableText("this server cannot install updates on its own")
 	}
 	return st, nil
+}
+
+// stepUpFor is the step-up proof for a gated change signed in as an
+// administrator: the password the run holds and code, the fresh authenticator
+// code of an account with a second factor (empty without one). The server
+// verifies what it is sent.
+func stepUpFor(in flow.Installed, code string) api.StepUp {
+	return api.StepUp{CurrentPassword: in.Password, TOTP: code}
 }
 
 // unavailableText is the server's reason as a sentence.

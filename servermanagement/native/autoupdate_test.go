@@ -36,6 +36,7 @@ type settingsServer struct {
 	version     string
 	twoFactor   bool
 	patchBodies []map[string]any
+	restricted  bool
 }
 
 func (s *settingsServer) healthVersion() string {
@@ -70,6 +71,11 @@ func (s *settingsServer) start(t *testing.T, a *Actions) {
 		case r.URL.Path == "/api/server/settings" && r.Method == "GET":
 			json.NewEncoder(rw).Encode(map[string]any{"autoUpdate": s.auto, "selfUpdate": s.selfUp})
 		case r.URL.Path == "/api/server/settings" && r.Method == "PATCH":
+			if s.restricted {
+				rw.WriteHeader(403)
+				rw.Write([]byte(`{"error":"Set up two-factor for this account first.","code":"two-factor-setup-required"}`))
+				return
+			}
 			if s.refuse {
 				rw.WriteHeader(409)
 				rw.Write([]byte(`{"error":"this server is not an official HyperDrop build, so it does not install updates on its own","code":"self-update-unavailable"}`))
@@ -114,7 +120,7 @@ func TestAdminSignInKeepsOnlyAnAdministrator(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 	in, err := a.AdminSignIn(context.Background(), "https://share.example.com", "sid", "admin", "pw", "123456")
-	if err != nil || in.Token != "tok" || in.Password != "" || in.Username != "admin" {
+	if err != nil || in.Token != "tok" || in.Password != "pw" || in.Username != "admin" {
 		t.Fatalf("in %+v, %v", in, err)
 	}
 	if got := s.logins[len(s.logins)-1]; got["totp"] != "123456" || got["password"] != "pw" {
@@ -142,22 +148,22 @@ func TestAutoUpdateAsAdminReadsAndTurnsTheSwitch(t *testing.T) {
 	s := &settingsServer{role: "admin", selfUp: "off"}
 	s.start(t, a)
 	in := flow.Installed{BaseURL: "https://share.example.com", Token: "tok"}
-	st, err := a.AutoUpdateAsAdmin(context.Background(), in, nil)
+	st, err := a.AutoUpdateAsAdmin(context.Background(), in, nil, "")
 	if err != nil || st.On || st.Unavailable != "" || len(s.patches) != 0 {
 		t.Fatalf("read %+v, %v, patches %v", st, err, s.patches)
 	}
 	on := true
-	st, err = a.AutoUpdateAsAdmin(context.Background(), in, &on)
+	st, err = a.AutoUpdateAsAdmin(context.Background(), in, &on, "")
 	if err != nil || !st.On || len(s.patches) != 1 || !s.patches[0] {
 		t.Fatalf("set %+v, %v, patches %v", st, err, s.patches)
 	}
 
 	s.selfUp = "nas"
-	if st, err := a.AutoUpdateAsAdmin(context.Background(), in, nil); err != nil || st.Unavailable != "This server is updated in Package Center." {
+	if st, err := a.AutoUpdateAsAdmin(context.Background(), in, nil, ""); err != nil || st.Unavailable != "This server is updated in Package Center." {
 		t.Fatalf("nas %+v, %v", st, err)
 	}
 	s.refuse = true
-	st, err = a.AutoUpdateAsAdmin(context.Background(), in, &on)
+	st, err = a.AutoUpdateAsAdmin(context.Background(), in, &on, "")
 	if err != nil || !strings.HasPrefix(st.Unavailable, "This server is not an official HyperDrop build") {
 		t.Fatalf("refused %+v, %v", st, err)
 	}
@@ -274,30 +280,53 @@ func TestAdminSignInSendsThePasswordOnlyOverTLS(t *testing.T) {
 	}
 }
 
-func TestAutoUpdateSendsNoPartialStepUpForASecondFactorAccount(t *testing.T) {
+func TestAdminSignInHoldsThePasswordForTheStepUp(t *testing.T) {
 	for _, c := range []struct {
-		name      string
-		version   string
-		twoFactor bool
-		want      bool
-	}{
-		{"fresh 1.4 admin", "1.4.0", false, true},
-		{"second factor", "1.4.0", true, false},
-	} {
+		code string
+		want bool
+	}{{"", false}, {"123456", true}} {
 		a := New(t.TempDir(), t.TempDir(), 9)
-		s := &settingsServer{role: "admin", selfUp: "on", version: c.version, twoFactor: c.twoFactor}
+		s := &settingsServer{role: "admin"}
 		s.start(t, a)
-		in := flow.Installed{BaseURL: "https://x", Token: "tok", Password: "pw"}
+		in, err := a.AdminSignIn(context.Background(), "https://share.example.com", "sid", "admin", "pw", c.code)
+		if err != nil || in.Password != "pw" || in.TwoFactor != c.want {
+			t.Fatalf("code %q: %+v, %v", c.code, in, err)
+		}
+	}
+}
+
+func TestTheSwitchSendsThePasswordAndAFreshCode(t *testing.T) {
+	for _, c := range []struct {
+		name, code string
+		wantTOTP   bool
+	}{{"no second factor", "", false}, {"second factor", "654321", true}} {
+		a := New(t.TempDir(), t.TempDir(), 9)
+		s := &settingsServer{role: "admin", selfUp: "on", twoFactor: c.wantTOTP}
+		s.start(t, a)
+		in := flow.Installed{BaseURL: "https://x", Token: "tok", Password: "pw", TwoFactor: c.wantTOTP}
 		on := true
-		if _, err := a.AutoUpdateAsAdmin(context.Background(), in, &on); err != nil {
+		if _, err := a.AutoUpdateAsAdmin(context.Background(), in, &on, c.code); err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
 		if len(s.patchBodies) != 1 {
 			t.Fatalf("%s: patches %v", c.name, s.patchBodies)
 		}
-		got, has := s.patchBodies[0]["currentPassword"]
-		if has != c.want || (has && got != "pw") {
-			t.Fatalf("%s: body %v", c.name, s.patchBodies[0])
+		b := s.patchBodies[0]
+		totp, has := b["totp"]
+		if b["currentPassword"] != "pw" || has != c.wantTOTP || (has && totp != "654321") {
+			t.Fatalf("%s: body %v", c.name, b)
 		}
+	}
+}
+
+func TestARestrictedAdminSeesTheServersSentence(t *testing.T) {
+	a := New(t.TempDir(), t.TempDir(), 9)
+	s := &settingsServer{role: "admin", selfUp: "on", restricted: true}
+	s.start(t, a)
+	in := flow.Installed{BaseURL: "https://x", Token: "tok", Password: "pw"}
+	on := true
+	_, err := a.AutoUpdateAsAdmin(context.Background(), in, &on, "")
+	if err == nil || err.Error() != "Set up two-factor for this account first." {
+		t.Fatalf("error %v", err)
 	}
 }
