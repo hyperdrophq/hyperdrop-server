@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -318,6 +319,41 @@ func TestAFreeNameInstallWaitsForApproval(t *testing.T) {
 	}
 	if j := h.jobs.joins[0]; j[0] != "https://my-box.hyperdrop.link" {
 		t.Fatalf("join code server = %q", j[0])
+	}
+}
+
+// An account whose claim needs a fresh authenticator code is asked for it on
+// the terminal; a poll of the claim the server waits on asks for none.
+func TestAFreeNameClaimAsksForTheAuthenticatorCodeOnATerminal(t *testing.T) {
+	h := installHarness(t, "654321\n")
+	h.jobs.installed = installedOn("https://203.0.113.5")
+	h.onTerminal("")
+	fakeClock(t, h)
+	const url = "https://names.example/approve/abc"
+	polls := 0
+	h.jobs.claimFn = func(code string) (flow.Claim, error) {
+		switch {
+		case code == "654321":
+			return pending(url, time.Time{}), nil
+		case code != "":
+			return flow.Claim{}, &flow.CodedError{Code: "totp-invalid", Message: "wrong"}
+		case polls == 0:
+			polls++
+			return flow.Claim{}, &flow.CodedError{Code: "totp-required", Message: "Enter a new code from the authenticator app."}
+		case polls == 1:
+			polls++
+			return pending(url, time.Time{}), nil
+		}
+		return flow.Claim{Configured: true, FQDN: "my-box.hyperdrop.link"}, nil
+	}
+	if code := h.run("install", "--host", "203.0.113.5", "--ssh-agent", "--free-name", "my-box"); code != 0 {
+		t.Fatalf("exit = %d, stdout %q, stderr %q", code, h.stdout, h.stderr)
+	}
+	if !slices.Equal(h.jobs.claimCodes, []string{"", "654321", "", ""}) {
+		t.Fatalf("claim codes = %q", h.jobs.claimCodes)
+	}
+	if !strings.Contains(h.stderr.String(), "Claiming the free name needs a fresh authenticator code") {
+		t.Fatalf("stderr = %q", h.stderr)
 	}
 }
 

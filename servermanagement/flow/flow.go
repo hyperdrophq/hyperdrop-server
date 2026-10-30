@@ -146,6 +146,9 @@ type run struct {
 	answers    chan Answer
 	installed  *Installed
 	claim      *Claim
+	// claimCode is a claim whose account needs a fresh authenticator code
+	// for each claim the approve screen sends: the screen asks for it.
+	claimCode bool
 	// signInFailed is an install that succeeded without a sign-in: its
 	// Installed holds the password and no token.
 	signInFailed bool
@@ -748,7 +751,7 @@ func (f *Flow) domainAct(ctx context.Context, in Input) {
 		// so there is nothing to confirm.
 		if f.installed != nil && form.FreeName && f.form.FreeName {
 			f.mu.Unlock()
-			if f.claimName(ctx) {
+			if f.claimName(ctx, "") {
 				f.finishInstall(ctx)
 			}
 			return
@@ -1150,7 +1153,20 @@ func (f *Flow) render() Screen {
 			s.Reveal = []RevealItem{{Key: "password", Label: "Admin password", Value: f.installed.Password}}
 			s.Sub = savePassword
 		}
-		s.Actions = []Action{{ID: "change-name", Label: "Choose another name"}, {ID: "retry-claim", Label: "I approved it", Primary: true}}
+		retry := "I approved it"
+		if f.claimCode {
+			if f.claim.ApprovalURL == "" {
+				s.Title = "Confirm with a new code"
+				retry = "Continue"
+			}
+			account := "the admin account"
+			if f.installed != nil && f.installed.Username != "" {
+				account = f.installed.Username
+			}
+			s.Fields = append(s.Fields, Field{ID: "code", Kind: KindText, Label: "Authenticator code, a new one", Error: f.errs["code"],
+				Help: "Claiming the address needs a fresh code from " + account + "'s authenticator app, which goes straight to your server: wait for the app to show the next one."})
+		}
+		s.Actions = []Action{{ID: "change-name", Label: "Choose another name"}, {ID: "retry-claim", Label: retry, Primary: true, Enter: f.claimCode}}
 	case "done":
 		s.Title = "Your server is ready"
 		if f.signInFailed {
@@ -1251,7 +1267,7 @@ func (f *Flow) startInstall(ctx context.Context, form InstallForm) {
 	f.rows, f.records, f.log = nil, nil, nil
 	f.signOutFailed(outErr)
 	f.question = nil
-	f.installed, f.claim = nil, nil
+	f.installed, f.claim, f.claimCode = nil, nil, false
 	f.form = form
 	f.mu.Unlock()
 	f.show()
@@ -1474,26 +1490,41 @@ func (f *Flow) afterInstall(ctx context.Context) {
 	free := f.form.FreeName && !f.signInFailed && !f.installed.KeptDomain
 	f.mu.Unlock()
 	if free {
-		if !f.claimName(ctx) {
+		if !f.claimName(ctx, "") {
 			return
 		}
 	}
 	f.finishInstall(ctx)
 }
 
-// claimName claims the free name for the installed server. It answers true
-// when the name is connected; otherwise it has shown the approval screen or
-// returned the person to the domain screen.
-func (f *Flow) claimName(ctx context.Context) bool {
+// claimName claims the free name for the installed server, with code, the
+// fresh authenticator code typed on the approve screen ("" when none was).
+// It answers true when the name is connected; otherwise it has shown the
+// approval screen, asked there for a code when the account's claim needs
+// one, or returned the person to the domain screen.
+func (f *Flow) claimName(ctx context.Context, code string) bool {
 	f.mu.Lock()
 	name := NormalizeName(f.nameTyped)
 	f.mu.Unlock()
 	f.busy("Claiming your address…")
-	c, err := f.a.ClaimName(ctx, name, f.heldInstall())
+	c, err := f.a.ClaimName(ctx, name, f.heldInstall(), code)
 	f.mu.Lock()
 	f.busyText = ""
 	defer func() { f.mu.Unlock(); f.show() }()
+	f.errs = map[string]string{}
+	var ce *CodedError
 	switch {
+	case errors.As(err, &ce) && (ce.Code == "totp-required" || ce.Code == "totp-invalid"):
+		f.step = "approve"
+		f.claimCode = true
+		f.say("", "")
+		if code != "" {
+			f.errs["code"] = ce.Message
+		}
+		if f.claim == nil {
+			f.claim = &Claim{FQDN: FQDN(name)}
+		}
+		return false
 	case err != nil:
 		f.step = "approve"
 		f.say(err.Error(), ToneError)
@@ -1525,7 +1556,16 @@ func (f *Flow) claimName(ctx context.Context) bool {
 func (f *Flow) approveAct(ctx context.Context, in Input) {
 	switch in.Action {
 	case "retry-claim":
-		if f.claimName(ctx) {
+		code := strings.TrimSpace(in.Values["code"])
+		f.mu.Lock()
+		if f.claimCode && code == "" {
+			f.errs = map[string]string{"code": "Enter a new code from the authenticator app."}
+			f.mu.Unlock()
+			f.show()
+			return
+		}
+		f.mu.Unlock()
+		if f.claimName(ctx, code) {
 			f.finishInstall(ctx)
 		}
 	case "change-name":
@@ -1799,7 +1839,7 @@ func (f *Flow) signIn(ctx context.Context, v map[string]string) {
 		f.installed = &installed
 		free := f.form.FreeName
 		f.mu.Unlock()
-		if free && !f.claimName(ctx) {
+		if free && !f.claimName(ctx, "") {
 			return
 		}
 		f.finishInstall(ctx)

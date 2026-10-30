@@ -284,9 +284,17 @@ func (j *Job) renderQuestion(s *flow.Screen, q flow.Question) {
 		}
 		account := strings.TrimSpace(q.Account)
 		s.Title = "Enter your authenticator code"
-		if account == "" {
+		switch {
+		case q.Purpose == flow.PurposeClaim:
+			who := "the admin account"
+			if account != "" {
+				who = account
+			}
+			s.Title = "Confirm with a new code"
+			s.Sub = "Claiming the free name needs a fresh code from " + who + "'s authenticator app: wait for the app to show the next one."
+		case account == "":
 			s.Sub = "The admin account has two-factor on. Server Management signs in as that account to finish the install."
-		} else {
+		default:
 			s.Sub = account + " has two-factor on. Server Management signs in as " + account + " to finish the install."
 		}
 		s.Fields = append(s.Fields,

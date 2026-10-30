@@ -93,19 +93,44 @@ func (a *Actions) NameAvailable(ctx context.Context, name string) (flow.Availabi
 	return flow.Availability{Available: got.Available}, nil
 }
 
-// ClaimName chooses the free name for the server the run signed in to.
-func (a *Actions) ClaimName(ctx context.Context, name string, in flow.Installed) (flow.Claim, error) {
+// ClaimName chooses the free name for the server the run signed in to,
+// sending the step-up heldStepUp makes. A server of contract 1.5 or newer
+// requires it, so for an account with a second factor there it takes code,
+// a fresh authenticator code the person typed in Server Management's own
+// window. With no code it reads the server's free name first: a claim the
+// server already holds or waits on for name answers from that read, since
+// the server confirms an approved claim on its own, and any other answers
+// totp-required for the caller to ask for one. A refused code answers
+// totp-invalid.
+func (a *Actions) ClaimName(ctx context.Context, name string, in flow.Installed, code string) (flow.Claim, error) {
 	c, err := a.client(apiBase(in), in.Token)
 	if err != nil {
 		return flow.Claim{}, err
 	}
-	info, err := c.ChooseDDNS(ctx, name, heldStepUp(ctx, c, in))
+	stepUp, needsCode := heldStepUp(ctx, c, in, code)
+	if needsCode {
+		if cl, ok := claimInProgress(ctx, c, name); ok {
+			return cl, nil
+		}
+		return flow.Claim{}, &flow.CodedError{Code: "totp-required", Message: "Enter a new code from the authenticator app."}
+	}
+	info, err := c.ChooseDDNS(ctx, name, stepUp)
 	if err != nil {
-		if nameTaken(err) {
+		switch {
+		case errors.Is(err, api.ErrTOTPRequired):
+			return flow.Claim{}, &flow.CodedError{Code: "totp-required", Message: "Enter a new code from the authenticator app."}
+		case errors.Is(err, api.ErrTOTPInvalid):
+			return flow.Claim{}, &flow.CodedError{Code: "totp-invalid", Message: err.Error()}
+		case nameTaken(err):
 			return flow.Claim{Taken: true}, nil
 		}
 		return flow.Claim{}, err
 	}
+	return claimOf(info), nil
+}
+
+// claimOf is a free-name answer as the flow's claim.
+func claimOf(info api.DDNSInfo) flow.Claim {
 	cl := flow.Claim{Configured: info.Configured, FQDN: info.FQDN}
 	if info.Enrollment != nil {
 		cl.ApprovalURL = info.Enrollment.ApprovalURL
@@ -113,20 +138,40 @@ func (a *Actions) ClaimName(ctx context.Context, name string, in flow.Installed)
 			cl.ApprovalExpires = time.Unix(info.Enrollment.ExpiresAt, 0)
 		}
 	}
-	return cl, nil
+	return cl
+}
+
+// claimInProgress reads the server's free name and answers it as the claim
+// of name when the server holds name or waits on its approval.
+func claimInProgress(ctx context.Context, c *api.Client, name string) (flow.Claim, bool) {
+	info, err := c.GetDDNS(ctx)
+	if err != nil || info.Name != name || (!info.Configured && info.Enrollment == nil) {
+		return flow.Claim{}, false
+	}
+	return claimOf(info), true
 }
 
 // heldStepUp is the step-up proof for a gated call: the admin password this
-// run holds, sent only when the account has no second factor. Otherwise it is
-// empty, which the server accepts for the run's own fresh sign-in.
-func heldStepUp(ctx context.Context, c *api.Client, in flow.Installed) api.StepUp {
+// run holds, and code for an account with a second factor on a server of
+// contract 1.5 or newer, which requires both; needsCode reports such an
+// account with no code. A server older than 1.5 checks only a step-up it is
+// sent and refuses a password without the code of an account with a second
+// factor, so such an account sends none there.
+func heldStepUp(ctx context.Context, c *api.Client, in flow.Installed, code string) (stepUp api.StepUp, needsCode bool) {
 	if in.Password == "" {
-		return api.StepUp{}
+		return api.StepUp{}, false
 	}
-	if me, err := c.Me(ctx); err != nil || me.TwoFactorEnabled {
-		return api.StepUp{}
+	me, err := c.Me(ctx)
+	if err != nil || !me.TwoFactorEnabled {
+		return api.StepUp{CurrentPassword: in.Password}, false
 	}
-	return api.StepUp{CurrentPassword: in.Password}
+	if has, err := c.ServerHas(ctx, "1.5"); err != nil || !has {
+		return api.StepUp{}, false
+	}
+	if code == "" {
+		return api.StepUp{}, true
+	}
+	return api.StepUp{CurrentPassword: in.Password, TOTP: code}, false
 }
 
 // nameTaken reports a claim refused because somebody else holds the name:

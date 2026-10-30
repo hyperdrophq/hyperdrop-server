@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -46,10 +47,13 @@ type fakeRunner struct {
 	provisionErr error
 	provisions   []flow.InstallForm
 
-	// claims are ClaimName's answers in order, the last one repeating.
+	// claims are ClaimName's answers in order, the last one repeating;
+	// claimFn, when set, answers instead from the code a claim carries.
 	claims     []flow.Claim
 	claimErr   error
 	claimNames []string
+	claimFn    func(code string) (flow.Claim, error)
+	claimCodes []string
 
 	joinErr error
 	joins   [][3]string
@@ -109,11 +113,15 @@ func (f *fakeRunner) Provision(ctx context.Context, form flow.InstallForm, onEve
 	return in, err
 }
 
-func (f *fakeRunner) ClaimName(_ context.Context, name string, _ flow.Installed) (flow.Claim, error) {
+func (f *fakeRunner) ClaimName(_ context.Context, name string, _ flow.Installed, code string) (flow.Claim, error) {
 	f.call("ClaimName")
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.claimNames = append(f.claimNames, name)
+	f.claimCodes = append(f.claimCodes, code)
+	if f.claimFn != nil {
+		return f.claimFn(code)
+	}
 	if f.claimErr != nil {
 		return flow.Claim{}, f.claimErr
 	}
@@ -571,6 +579,46 @@ func TestAFreeNameAwaitingApprovalIsClaimedOnceApproved(t *testing.T) {
 			ended(t, j)
 		})
 	}
+}
+
+// An account whose claim needs a fresh authenticator code types it on the
+// page, for the first claim and again for the claim once the owner
+// approved; the agent can only cancel the question.
+func TestAClaimsAuthenticatorCodeComesFromThePage(t *testing.T) {
+	w := newRunWorld(t)
+	w.fake.installed = freeInstalled()
+	w.fake.claimFn = func(code string) (flow.Claim, error) {
+		switch code {
+		case "":
+			return flow.Claim{}, &flow.CodedError{Code: "totp-required", Message: "Enter a new code from the authenticator app."}
+		case "111111":
+			return flow.Claim{ApprovalURL: "https://gethyperdrop.com/approve/abc"}, nil
+		}
+		return flow.Claim{Configured: true, FQDN: "mybox.hyperdrop.link"}, nil
+	}
+	j := w.start(t, KindInstall, flow.ConnectForm{Host: box.Host, Auth: "agent"}, Params{FreeName: "mybox"})
+	waitFor(t, j, "the claim's code", waiting(WaitQuestion))
+	if s := j.Screen(); s.Title != "Confirm with a new code" || !strings.Contains(s.Sub, "Claiming the free name") {
+		t.Fatalf("screen %+v", s)
+	}
+	refused(t, j.Answer("111111"), "answer-refused")
+	j.Act(flow.Input{Action: ActAnswerCode, Values: map[string]string{"code": "111111"}})
+	waitFor(t, j, "the approval wait", waiting(WaitApproval))
+	j.Act(flow.Input{Action: ActApproved})
+	waitFor(t, j, "the retry's code", waiting(WaitQuestion))
+	j.Act(flow.Input{Action: ActAnswerCode, Values: map[string]string{"code": "222222"}})
+	s := waitFor(t, j, "the credentials wait", waiting(WaitCredentials))
+	if fn, _ := s.Result["freeName"].(map[string]any); fn["claimed"] != true {
+		t.Fatalf("result %+v", s.Result)
+	}
+	w.fake.mu.Lock()
+	codes := append([]string(nil), w.fake.claimCodes...)
+	w.fake.mu.Unlock()
+	if !slices.Equal(codes, []string{"", "111111", "222222"}) {
+		t.Fatalf("claim codes %q", codes)
+	}
+	save(t, j)
+	ended(t, j)
 }
 
 // An approval nobody gives stops at the first link's expiry; the name is

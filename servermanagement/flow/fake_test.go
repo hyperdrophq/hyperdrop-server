@@ -9,18 +9,20 @@ import (
 
 // fake scripts every Actions answer and records every call, in order.
 type fake struct {
-	mu         sync.Mutex
-	calls      []string
-	keys       []string
-	check      CheckResult
-	checkErr   error
-	events     []Event
-	questions  []Question
-	install    Installed
-	instErr    error
-	avail      map[string]bool
-	claims     []Claim // consumed in order; the last one repeats
-	claimErr   error
+	mu        sync.Mutex
+	calls     []string
+	keys      []string
+	check     CheckResult
+	checkErr  error
+	events    []Event
+	questions []Question
+	install   Installed
+	instErr   error
+	avail     map[string]bool
+	claims    []Claim // consumed in order; the last one repeats
+	claimErr  error
+	// claimFn, when set, answers every claim from the code it carries.
+	claimFn    func(code string) (Claim, error)
 	joinCode   string
 	joinLink   string
 	joinErr    error
@@ -140,9 +142,19 @@ func (f *fake) NameAvailable(_ context.Context, name string) (Availability, erro
 	f.look("available")
 	return Availability{Available: f.avail[name]}, nil
 }
-func (f *fake) ClaimName(_ context.Context, name string, in Installed) (Claim, error) {
-	f.note("claim " + name + " @" + in.Token)
+func (f *fake) ClaimName(_ context.Context, name string, in Installed, code string) (Claim, error) {
+	if code != "" {
+		f.note("claim " + name + " @" + in.Token + " code " + code)
+	} else {
+		f.note("claim " + name + " @" + in.Token)
+	}
 	f.look("claim")
+	f.mu.Lock()
+	if fn := f.claimFn; fn != nil {
+		f.mu.Unlock()
+		return fn(code)
+	}
+	f.mu.Unlock()
 	if f.claimErr != nil {
 		return Claim{}, f.claimErr
 	}

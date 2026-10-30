@@ -167,7 +167,7 @@ func runInstall(ctx context.Context, jobs Jobs, _ servers.Store, env Env, args [
 		h.freeName = &freeNameJSON{FQDN: form.Domain}
 		h.kept = in.KeptDomain
 		if !signInFailed && !in.KeptDomain {
-			claimFreeName(ctx, jobs, env, onEvent, name, &h)
+			claimFreeName(ctx, jobs, env, onEvent, q.ask, name, &h)
 		}
 	}
 	return h.deliver(ctx, jobs, env, jsonMode)
@@ -240,6 +240,9 @@ func (a *asker) totp(q flow.Question) flow.Answer {
 	if q.Retry {
 		fmt.Fprintln(a.env.Stderr, "That code was wrong or already used.")
 	}
+	if q.Purpose == flow.PurposeClaim {
+		fmt.Fprintln(a.env.Stderr, "Claiming the free name needs a fresh authenticator code: wait for the app to show the next one.")
+	}
 	if q.Account != "" {
 		fmt.Fprintf(a.env.Stderr, "Authenticator code for %s: ", q.Account)
 	} else {
@@ -270,13 +273,18 @@ func (a *asker) adminExistsRefusal() string {
 // passes. The deadline is fixed by the first answer awaiting approval (its
 // link's expiry, else claimWait from then) and never moves, since the names
 // service mints a fresh link whenever the last one expires. Each distinct
-// approval link is printed through onEvent. A cancelled ctx ends the wait
+// approval link is printed through onEvent. An account whose claim needs a
+// fresh authenticator code is asked for it through ask; a poll of a claim
+// the server already waits on asks for none. A cancelled ctx ends the wait
 // as an interruption, and a claim that fails is the run's failure.
-func claimFreeName(ctx context.Context, jobs Jobs, env Env, onEvent func(flow.Event), name string, h *handBack) {
+func claimFreeName(ctx context.Context, jobs Jobs, env Env, onEvent func(flow.Event), ask func(flow.Question) flow.Answer, name string, h *handBack) {
 	fqdn := h.freeName.FQDN
 	var deadline time.Time
 	for {
-		c, err := jobs.ClaimName(ctx, name, h.in)
+		coded := false
+		c, err := flow.ClaimAsking(func(code string) (flow.Claim, error) {
+			return jobs.ClaimName(ctx, name, h.in, code)
+		}, ask, h.user, &coded)
 		switch {
 		case err != nil && ctx.Err() != nil:
 			h.interrupted()

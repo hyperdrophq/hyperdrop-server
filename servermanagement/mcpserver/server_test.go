@@ -143,7 +143,7 @@ func (f *fakeRunner) Check(context.Context, flow.ConnectForm) (flow.CheckResult,
 	return flow.CheckResult{Uname: "Linux", Sudo: "root"}, nil
 }
 
-func (f *fakeRunner) ClaimName(_ context.Context, name string, _ flow.Installed) (flow.Claim, error) {
+func (f *fakeRunner) ClaimName(_ context.Context, name string, _ flow.Installed, _ string) (flow.Claim, error) {
 	f.calls.Add(1)
 	return flow.Claim{Configured: true, FQDN: flow.FQDN(name)}, nil
 }

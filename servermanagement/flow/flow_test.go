@@ -520,6 +520,61 @@ func TestAClaimAwaitingApprovalShowsTheLinkAndRetries(t *testing.T) {
 	}
 }
 
+// An account with a second factor claims with a fresh code typed on the
+// approve screen, for the first claim and for the retry once the owner
+// approved; a refused code stays on the screen with the server's words.
+func TestASecondFactorClaimAsksForAFreshCodeOnTheApproveScreen(t *testing.T) {
+	approval := Claim{ApprovalURL: "https://gethyperdrop.com/approve/abc"}
+	fk := &fake{install: Installed{BaseURL: "https://203.0.113.9", Username: "root", Password: "pw", Token: "tok"}}
+	fk.claimFn = func(code string) (Claim, error) {
+		switch code {
+		case "":
+			return Claim{}, &CodedError{Code: "totp-required", Message: "Enter a new code from the authenticator app."}
+		case "111111":
+			return approval, nil
+		case "222222":
+			return Claim{}, &CodedError{Code: "totp-invalid", Message: "That code was wrong or already used."}
+		}
+		return Claim{Configured: true, FQDN: "mynas.hyperdrop.link"}, nil
+	}
+	rec := &recorder{}
+	f := toDomain(t, fk, rec)
+	startRun(f, map[string]string{"kind": "free", "name": "mynas"})
+	f.Wait()
+	s := rec.last()
+	if s.Screen != "approve" || s.Title != "Confirm with a new code" || field(s, "code").Kind != KindText ||
+		!strings.Contains(field(s, "code").Help, "root's authenticator app") || field(s, "code").Error != "" {
+		t.Fatalf("the claim asks for no code: %+v", s)
+	}
+	f.Act(context.Background(), Input{Action: "retry-claim", Values: map[string]string{"code": " "}})
+	if s := rec.last(); field(s, "code").Error == "" {
+		t.Fatalf("an empty code is sent: %+v", s)
+	}
+	f.Act(context.Background(), Input{Action: "retry-claim", Values: map[string]string{"code": "111111"}})
+	s = rec.last()
+	if s.Screen != "approve" || field(s, "approval").Help != approval.ApprovalURL || field(s, "code").Kind != KindText {
+		t.Fatalf("after the first code: %+v", s)
+	}
+	f.Act(context.Background(), Input{Action: "retry-claim", Values: map[string]string{"code": "222222"}})
+	if s := rec.last(); s.Screen != "approve" || field(s, "code").Error != "That code was wrong or already used." {
+		t.Fatalf("a refused code: %+v", s)
+	}
+	f.Act(context.Background(), Input{Action: "retry-claim", Values: map[string]string{"code": "333333"}})
+	if rec.last().Screen != "done" {
+		t.Fatalf("after approval: %q", rec.last().Screen)
+	}
+	want := []string{"claim mynas @tok", "claim mynas @tok code 111111", "claim mynas @tok code 222222", "claim mynas @tok code 333333"}
+	var got []string
+	for _, c := range fk.calls {
+		if strings.HasPrefix(c, "claim ") {
+			got = append(got, c)
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("claims %q, want %q", got, want)
+	}
+}
+
 // A taken name leaves the install alone and reopens the name field.
 func TestATakenNameReturnsToTheDomainScreen(t *testing.T) {
 	fk := &fake{install: Installed{BaseURL: "https://203.0.113.9", Password: "pw", Token: "tok"},

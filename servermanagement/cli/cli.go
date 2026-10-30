@@ -39,7 +39,7 @@ import (
 type Jobs interface {
 	Check(ctx context.Context, f flow.ConnectForm) (flow.CheckResult, error)
 	Provision(ctx context.Context, f flow.InstallForm, onEvent func(flow.Event), ask func(flow.Question) flow.Answer) (flow.Installed, error)
-	ClaimName(ctx context.Context, name string, in flow.Installed) (flow.Claim, error)
+	ClaimName(ctx context.Context, name string, in flow.Installed, code string) (flow.Claim, error)
 	SignOut(ctx context.Context, in flow.Installed) error
 	JoinCode(ctx context.Context, server, user, password string) (string, string, error)
 	ResetSecondFactor(ctx context.Context, f flow.ConnectForm, account string, onEvent func(flow.Event)) (flow.ResetResult, error)

@@ -96,7 +96,7 @@ func (d Deps) install(ctx context.Context, j *Job) error {
 		h.failure = err
 	}
 	if h.free && !signInFailed && !in.KeptDomain {
-		d.claim(ctx, j, name, h)
+		d.claim(ctx, j, name, h, ask)
 	}
 	return d.handBack(ctx, j, h)
 }
@@ -104,14 +104,19 @@ func (d Deps) install(ctx context.Context, j *Job) error {
 // claim claims the free name for the installed server, waiting on the page
 // or the agent for the owner's approval while the names service asks for
 // it. The approval wait ends at the first link's expiry (else 15 minutes),
-// and the name is asked for once more then. A cancel during the claim is
-// an interruption, and a claim that fails is the install's failure.
-func (d Deps) claim(ctx context.Context, j *Job, name string, h *handover) {
+// and the name is asked for once more then. An account whose claim needs a
+// fresh authenticator code is asked for it on the page through ask, before
+// each claim once the first needed one; the agent can only cancel it. A
+// cancel during the claim is an interruption, and a claim that fails is the
+// install's failure.
+func (d Deps) claim(ctx context.Context, j *Job, name string, h *handover, ask func(flow.Question) flow.Answer) {
 	label := "Claiming " + h.fqdn
 	j.SetStep("claim", label, "running")
-	expired := false
+	expired, coded := false, false
 	for {
-		c, err := d.Actions.ClaimName(ctx, name, h.in)
+		c, err := flow.ClaimAsking(func(code string) (flow.Claim, error) {
+			return d.Actions.ClaimName(ctx, name, h.in, code)
+		}, ask, h.user, &coded)
 		switch {
 		case err != nil && ctx.Err() != nil:
 			h.interrupted(j)

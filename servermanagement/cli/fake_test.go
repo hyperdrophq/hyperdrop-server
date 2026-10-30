@@ -49,6 +49,9 @@ type fakeJobs struct {
 	claims     []flow.Claim
 	claimErr   error
 	claimNames []string
+	// claimFn, when set, answers every claim from the code it carries.
+	claimFn    func(code string) (flow.Claim, error)
+	claimCodes []string
 
 	joins    [][3]string
 	joinCode string
@@ -95,11 +98,15 @@ func (f *fakeJobs) Provision(_ context.Context, form flow.InstallForm, onEvent f
 	return f.installed, f.provisionErr
 }
 
-func (f *fakeJobs) ClaimName(_ context.Context, name string, _ flow.Installed) (flow.Claim, error) {
+func (f *fakeJobs) ClaimName(_ context.Context, name string, _ flow.Installed, code string) (flow.Claim, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, "claim")
 	f.claimNames = append(f.claimNames, name)
+	f.claimCodes = append(f.claimCodes, code)
+	if f.claimFn != nil {
+		return f.claimFn(code)
+	}
 	if f.claimErr != nil {
 		return flow.Claim{}, f.claimErr
 	}

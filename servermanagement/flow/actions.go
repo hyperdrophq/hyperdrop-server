@@ -65,7 +65,9 @@ type Event struct {
 }
 
 // Question is a question the run asks mid-flight: kind "admin-exists" or
-// "totp". Account is the account a "totp" question asks the code for.
+// "totp". Account is the account a "totp" question asks the code for, and
+// Purpose what the code is for: "" signs in, PurposeClaim confirms a free
+// name's claim.
 type Question struct {
 	Kind           string   `json:"kind"`
 	Admins         []string `json:"admins,omitempty"`
@@ -73,7 +75,12 @@ type Question struct {
 	DomainChanging bool     `json:"domainChanging,omitempty"`
 	Retry          bool     `json:"retry,omitempty"`
 	Account        string   `json:"account,omitempty"`
+	Purpose        string   `json:"purpose,omitempty"`
 }
+
+// PurposeClaim is a "totp" question's Purpose when the code confirms a free
+// name's claim.
+const PurposeClaim = "claim"
 
 // Answer is one of the flow's answers to a mid-install question: "reset",
 // "reset-keep-domain", "cancel", or "code:<digits>".
@@ -176,7 +183,10 @@ type Actions interface {
 	Provision(ctx context.Context, f InstallForm, onEvent func(Event), ask func(Question) Answer) (Installed, error)
 	NameAvailable(ctx context.Context, name string) (Availability, error)
 	// ClaimName claims the free name for the server in is signed in to.
-	ClaimName(ctx context.Context, name string, in Installed) (Claim, error)
+	// code is a fresh authenticator code the person typed, "" when none
+	// was: a claim that needs one answers a CodedError totp-required, and
+	// one whose code was refused totp-invalid (ClaimAsking asks for it).
+	ClaimName(ctx context.Context, name string, in Installed, code string) (Claim, error)
 	// SignIn signs in to a server installed elsewhere, holding the token in memory.
 	SignIn(ctx context.Context, server, user, password string) (Installed, error)
 	// SignOut revokes in's token.

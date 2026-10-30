@@ -47,6 +47,9 @@ type world struct {
 	// twoFactor is what /api/me reports; ddnsBodies records each claim body.
 	twoFactor  bool
 	ddnsBodies []map[string]any
+	// ddnsState is what GET /api/ddns answers; empty is a server holding no
+	// free name.
+	ddnsState string
 }
 
 // lastBase is the address the most recent API client was made for.
@@ -126,6 +129,14 @@ func newWorld(t *testing.T, version string) (*world, ed25519.PrivateKey) {
 			w.logouts = append(w.logouts, r.Header.Get("Authorization"))
 			w.mu.Unlock()
 			rw.WriteHeader(204)
+		case r.Method == "GET" && r.URL.Path == "/api/ddns":
+			w.mu.Lock()
+			st := w.ddnsState
+			w.mu.Unlock()
+			if st == "" {
+				st = `{"configured":false,"name":"","fqdn":""}`
+			}
+			rw.Write([]byte(st))
 		case r.Method == "PUT" && r.URL.Path == "/api/ddns":
 			var body struct {
 				Name string `json:"name"`
@@ -464,7 +475,7 @@ func TestClaimNameReportsATakenNameAndAPendingApproval(t *testing.T) {
 	a := w.actions(t, &dialer{}, k)
 	in := flow.Installed{BaseURL: "https://203.0.113.9", Token: "tok"}
 	w.ddnsFn = func(string) (int, string) { return 409, `{"error":"ddns: that name is taken: held"}` }
-	if c, err := a.ClaimName(context.Background(), "myname", in); err != nil || !c.Taken {
+	if c, err := a.ClaimName(context.Background(), "myname", in, ""); err != nil || !c.Taken {
 		t.Fatalf("taken claim = %+v, %v", c, err)
 	}
 	if got := w.lastBase(); got != "https://203.0.113.9" {
@@ -473,7 +484,7 @@ func TestClaimNameReportsATakenNameAndAPendingApproval(t *testing.T) {
 	w.ddnsFn = func(name string) (int, string) {
 		return 202, `{"configured":false,"fqdn":"` + name + `.hyperdrop.link","enrollment":{"approvalURL":"https://approve/x","expiresAt":1900000000}}`
 	}
-	c, err := a.ClaimName(context.Background(), "myname", in)
+	c, err := a.ClaimName(context.Background(), "myname", in, "")
 	if err != nil || c.Taken || c.FQDN != "myname.hyperdrop.link" || c.ApprovalURL != "https://approve/x" || c.ApprovalExpires.Unix() != 1900000000 {
 		t.Fatalf("pending claim = %+v, %v", c, err)
 	}
@@ -507,7 +518,7 @@ func TestClaimNameTalksToTheSignInAddress(t *testing.T) {
 		return 200, `{"configured":true,"fqdn":"` + name + `.hyperdrop.link"}`
 	}
 	in := flow.Installed{BaseURL: "https://myname.hyperdrop.link", APIBase: "https://203.0.113.9", Token: "tok"}
-	c, err := a.ClaimName(context.Background(), "myname", in)
+	c, err := a.ClaimName(context.Background(), "myname", in, "")
 	if err != nil || !c.Configured {
 		t.Fatalf("claim = %+v, %v", c, err)
 	}
@@ -829,7 +840,7 @@ func TestAClaimIsTakenOnlyByItsCode(t *testing.T) {
 		{502, `{"error":"the names service has taken too long"}`, false},
 	} {
 		w.ddnsFn = func(string) (int, string) { return c.status, c.body }
-		got, err := a.ClaimName(context.Background(), "myname", in)
+		got, err := a.ClaimName(context.Background(), "myname", in, "")
 		if got.Taken != c.taken || (!c.taken && err == nil) {
 			t.Errorf("%d %s: claim %+v, %v", c.status, c.body, got, err)
 		}
@@ -1107,7 +1118,7 @@ func claimBodies(t *testing.T, w *world, k ed25519.PrivateKey, version string, t
 	}
 	a := w.actions(t, &dialer{}, k)
 	in := flow.Installed{BaseURL: "https://203.0.113.9", Token: "tok", Password: "minted-pw"}
-	if _, err := a.ClaimName(context.Background(), "myname", in); err != nil {
+	if _, err := a.ClaimName(context.Background(), "myname", in, ""); err != nil {
 		t.Fatal(err)
 	}
 	w.mu.Lock()
@@ -1133,3 +1144,75 @@ func TestClaimNameSendsNoPartialStepUpForASecondFactorAccount(t *testing.T) {
 	}
 }
 
+// secondFactorClaim is a world whose server speaks the contract and whose
+// account has a second factor, and the run's install signed in to it.
+func secondFactorClaim(t *testing.T) (*world, *Actions, flow.Installed) {
+	t.Helper()
+	w, k := newWorld(t, api.ExpectedServerVersion)
+	w.twoFactor = true
+	w.ddnsFn = func(name string) (int, string) {
+		return 200, `{"configured":true,"name":"` + name + `","fqdn":"` + name + `.hyperdrop.link"}`
+	}
+	return w, w.actions(t, &dialer{}, k), flow.Installed{BaseURL: "https://203.0.113.9", Token: "tok", Password: "minted-pw"}
+}
+
+// A server of contract 1.5 requires the step-up on a free-name claim, so an
+// account with a second factor claims only with a fresh code the person
+// typed: without one nothing is sent and the caller is told to ask.
+func TestASecondFactorClaimAsksForAFreshCode(t *testing.T) {
+	w, a, in := secondFactorClaim(t)
+	_, err := a.ClaimName(context.Background(), "myname", in, "")
+	var ce *flow.CodedError
+	if !errorsAs(err, &ce) || ce.Code != "totp-required" {
+		t.Fatalf("claim without a code = %v, want totp-required", err)
+	}
+	if len(w.ddnsBodies) != 0 {
+		t.Fatalf("claims sent without a code: %v", w.ddnsBodies)
+	}
+	c, err := a.ClaimName(context.Background(), "myname", in, "123456")
+	if err != nil || !c.Configured {
+		t.Fatalf("claim with a code = %+v, %v", c, err)
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.ddnsBodies) != 1 || w.ddnsBodies[0]["currentPassword"] != "minted-pw" || w.ddnsBodies[0]["totp"] != "123456" {
+		t.Fatalf("claim bodies = %v, want the password and the code", w.ddnsBodies)
+	}
+}
+
+// A claim the server already holds or waits on for this name answers from
+// the server's own state, so a poll asks for no code.
+func TestASecondFactorClaimReadsAHeldOrPendingName(t *testing.T) {
+	w, a, in := secondFactorClaim(t)
+	w.ddnsState = `{"configured":false,"name":"myname","fqdn":"","enrollment":{"approvalURL":"https://approve/x","expiresAt":1900000000}}`
+	c, err := a.ClaimName(context.Background(), "myname", in, "")
+	if err != nil || c.Configured || c.ApprovalURL != "https://approve/x" || c.ApprovalExpires.Unix() != 1900000000 {
+		t.Fatalf("pending claim = %+v, %v", c, err)
+	}
+	w.ddnsState = `{"configured":true,"name":"myname","fqdn":"myname.hyperdrop.link"}`
+	if c, err := a.ClaimName(context.Background(), "myname", in, ""); err != nil || !c.Configured || c.FQDN != "myname.hyperdrop.link" {
+		t.Fatalf("held claim = %+v, %v", c, err)
+	}
+	w.ddnsState = `{"configured":true,"name":"othername","fqdn":"othername.hyperdrop.link"}`
+	_, err = a.ClaimName(context.Background(), "myname", in, "")
+	var ce *flow.CodedError
+	if !errorsAs(err, &ce) || ce.Code != "totp-required" {
+		t.Fatalf("claim while another name is held = %v, want totp-required", err)
+	}
+	if len(w.ddnsBodies) != 0 {
+		t.Fatalf("claims sent: %v", w.ddnsBodies)
+	}
+}
+
+// A refused or missing code comes back coded, so the caller asks again.
+func TestASecondFactorClaimRelaysARefusedCode(t *testing.T) {
+	w, a, in := secondFactorClaim(t)
+	for code, want := range map[string]string{"totp-invalid": "totp-invalid", "totp-required": "totp-required"} {
+		w.ddnsFn = func(string) (int, string) { return 401, `{"error":"no","code":"` + code + `"}` }
+		_, err := a.ClaimName(context.Background(), "myname", in, "123456")
+		var ce *flow.CodedError
+		if !errorsAs(err, &ce) || ce.Code != want {
+			t.Errorf("server %s: claim = %v, want %s", code, err, want)
+		}
+	}
+}
