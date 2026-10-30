@@ -45,7 +45,9 @@ type world struct {
 	// health is the version /api/health reports; empty is the contract.
 	health string
 	// twoFactor is what /api/me reports; ddnsBodies records each claim body.
-	twoFactor  bool
+	twoFactor bool
+	// meFails makes GET /api/me answer 500.
+	meFails    bool
 	ddnsBodies []map[string]any
 	// ddnsState is what GET /api/ddns answers; empty is a server holding no
 	// free name.
@@ -121,8 +123,13 @@ func newWorld(t *testing.T, version string) (*world, ed25519.PrivateKey) {
 			rw.Write([]byte(`{"status":"ok","version":"` + v + `","serverID":"sid"}`))
 		case r.Method == "GET" && r.URL.Path == "/api/me":
 			w.mu.Lock()
-			tf := w.twoFactor
+			tf, fails := w.twoFactor, w.meFails
 			w.mu.Unlock()
+			if fails {
+				rw.WriteHeader(500)
+				rw.Write([]byte(`{"error":"down"}`))
+				return
+			}
 			fmt.Fprintf(rw, `{"username":"admin","role":"admin","twoFactorEnabled":%v}`, tf)
 		case r.Method == "DELETE" && r.URL.Path == "/api/auth/token":
 			w.mu.Lock()
@@ -1214,5 +1221,38 @@ func TestASecondFactorClaimRelaysARefusedCode(t *testing.T) {
 		if !errorsAs(err, &ce) || ce.Code != want {
 			t.Errorf("server %s: claim = %v, want %s", code, err, want)
 		}
+	}
+}
+
+// When the account's second-factor state cannot be read, a typed code is
+// sent with the password rather than dropped: the server checks it for an
+// account with a second factor and ignores it for one without, so the
+// person is never asked again for a code that was never sent.
+func TestASecondFactorClaimSendsTheTypedCodeWhenTheAccountCannotBeRead(t *testing.T) {
+	w, a, in := secondFactorClaim(t)
+	w.meFails = true
+	c, err := a.ClaimName(context.Background(), "myname", in, "123456")
+	if err != nil || !c.Configured {
+		t.Fatalf("claim with a code = %+v, %v", c, err)
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.ddnsBodies) != 1 || w.ddnsBodies[0]["currentPassword"] != "minted-pw" || w.ddnsBodies[0]["totp"] != "123456" {
+		t.Fatalf("claim bodies = %v, want the password and the typed code", w.ddnsBodies)
+	}
+}
+
+// A claim the owner approved whose first publication is backing off is
+// pending with no approval link; a poll reads it as in progress and asks
+// for no code.
+func TestASecondFactorClaimReadsAnApprovedPendingName(t *testing.T) {
+	w, a, in := secondFactorClaim(t)
+	w.ddnsState = `{"configured":false,"name":"myname","fqdn":"","lastClaimError":"publication is held back"}`
+	c, err := a.ClaimName(context.Background(), "myname", in, "")
+	if err != nil || c.Configured || c.Taken || c.ApprovalURL != "" {
+		t.Fatalf("approved pending claim = %+v, %v, want in progress", c, err)
+	}
+	if len(w.ddnsBodies) != 0 {
+		t.Fatalf("claims sent: %v", w.ddnsBodies)
 	}
 }

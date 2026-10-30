@@ -142,10 +142,13 @@ func claimOf(info api.DDNSInfo) flow.Claim {
 }
 
 // claimInProgress reads the server's free name and answers it as the claim
-// of name when the server holds name or waits on its approval.
+// of name when the server holds name or has a claim of it pending: waiting
+// on the owner's approval (an approval link), or approved with its first
+// publication backing off (no link). The server finishes a pending claim on
+// its own, so either is a wait, not a claim to send.
 func claimInProgress(ctx context.Context, c *api.Client, name string) (flow.Claim, bool) {
 	info, err := c.GetDDNS(ctx)
-	if err != nil || info.Name != name || (!info.Configured && info.Enrollment == nil) {
+	if err != nil || info.Name == "" || info.Name != name {
 		return flow.Claim{}, false
 	}
 	return claimOf(info), true
@@ -156,13 +159,20 @@ func claimInProgress(ctx context.Context, c *api.Client, name string) (flow.Clai
 // contract 1.5 or newer, which requires both; needsCode reports such an
 // account with no code. A server older than 1.5 checks only a step-up it is
 // sent and refuses a password without the code of an account with a second
-// factor, so such an account sends none there.
+// factor, so such an account sends none there. When the account cannot be
+// read (GET /api/me fails), the password goes with whatever code the person
+// typed: the server checks the code of an account with a second factor and
+// accepts any for one without, so a typed code is never dropped and asked
+// for again.
 func heldStepUp(ctx context.Context, c *api.Client, in flow.Installed, code string) (stepUp api.StepUp, needsCode bool) {
 	if in.Password == "" {
 		return api.StepUp{}, false
 	}
 	me, err := c.Me(ctx)
-	if err != nil || !me.TwoFactorEnabled {
+	if err != nil {
+		return api.StepUp{CurrentPassword: in.Password, TOTP: code}, false
+	}
+	if !me.TwoFactorEnabled {
 		return api.StepUp{CurrentPassword: in.Password}, false
 	}
 	if has, err := c.ServerHas(ctx, "1.5"); err != nil || !has {

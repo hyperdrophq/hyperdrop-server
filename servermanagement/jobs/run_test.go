@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -583,7 +584,8 @@ func TestAFreeNameAwaitingApprovalIsClaimedOnceApproved(t *testing.T) {
 
 // An account whose claim needs a fresh authenticator code types it on the
 // page, for the first claim and again for the claim once the owner
-// approved; the agent can only cancel the question.
+// approved, which first reads the server's state without a code; the agent
+// can only cancel the question.
 func TestAClaimsAuthenticatorCodeComesFromThePage(t *testing.T) {
 	w := newRunWorld(t)
 	w.fake.installed = freeInstalled()
@@ -614,7 +616,42 @@ func TestAClaimsAuthenticatorCodeComesFromThePage(t *testing.T) {
 	w.fake.mu.Lock()
 	codes := append([]string(nil), w.fake.claimCodes...)
 	w.fake.mu.Unlock()
-	if !slices.Equal(codes, []string{"", "111111", "222222"}) {
+	if !slices.Equal(codes, []string{"", "111111", "", "222222"}) {
+		t.Fatalf("claim codes %q", codes)
+	}
+	save(t, j)
+	ended(t, j)
+}
+
+// A name the server's own updater confirmed once the owner approved is
+// finished by the retry's read, with no code asked.
+func TestAClaimTheServerConfirmedAsksNoCodeAfterApproval(t *testing.T) {
+	w := newRunWorld(t)
+	w.fake.installed = freeInstalled()
+	var approved atomic.Bool
+	w.fake.claimFn = func(code string) (flow.Claim, error) {
+		switch {
+		case approved.Load():
+			return flow.Claim{Configured: true, FQDN: "mybox.hyperdrop.link"}, nil
+		case code == "":
+			return flow.Claim{}, &flow.CodedError{Code: "totp-required", Message: "Enter a new code from the authenticator app."}
+		}
+		return flow.Claim{ApprovalURL: "https://gethyperdrop.com/approve/abc"}, nil
+	}
+	j := w.start(t, KindInstall, flow.ConnectForm{Host: box.Host, Auth: "agent"}, Params{FreeName: "mybox"})
+	waitFor(t, j, "the claim's code", waiting(WaitQuestion))
+	j.Act(flow.Input{Action: ActAnswerCode, Values: map[string]string{"code": "111111"}})
+	waitFor(t, j, "the approval wait", waiting(WaitApproval))
+	approved.Store(true)
+	j.Act(flow.Input{Action: ActApproved})
+	s := waitFor(t, j, "the credentials wait", waiting(WaitCredentials))
+	if fn, _ := s.Result["freeName"].(map[string]any); fn["claimed"] != true {
+		t.Fatalf("result %+v", s.Result)
+	}
+	w.fake.mu.Lock()
+	codes := append([]string(nil), w.fake.claimCodes...)
+	w.fake.mu.Unlock()
+	if !slices.Equal(codes, []string{"", "111111", ""}) {
 		t.Fatalf("claim codes %q", codes)
 	}
 	save(t, j)

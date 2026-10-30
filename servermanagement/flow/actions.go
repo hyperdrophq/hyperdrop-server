@@ -184,8 +184,10 @@ type Actions interface {
 	NameAvailable(ctx context.Context, name string) (Availability, error)
 	// ClaimName claims the free name for the server in is signed in to.
 	// code is a fresh authenticator code the person typed, "" when none
-	// was: a claim that needs one answers a CodedError totp-required, and
-	// one whose code was refused totp-invalid (ClaimAsking asks for it).
+	// was: a claim that needs one sends nothing, answers from the server's
+	// free name when the server holds name or has a claim of it pending,
+	// and otherwise answers a CodedError totp-required; one whose code was
+	// refused answers totp-invalid (ClaimAsking asks for it).
 	ClaimName(ctx context.Context, name string, in Installed, code string) (Claim, error)
 	// SignIn signs in to a server installed elsewhere, holding the token in memory.
 	SignIn(ctx context.Context, server, user, password string) (Installed, error)
