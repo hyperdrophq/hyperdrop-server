@@ -475,6 +475,19 @@ func (db *DB) DeleteKeepsAnAdmin(name string) error {
 	})
 }
 
+// ActiveAdminHasSecondFactor reports whether an admin able to sign in (not
+// suspended, access not expired: User.Active) has a confirmed second factor
+// (User.TwoFactorEnabled).
+func (db *DB) ActiveAdminHasSecondFactor() (found bool, err error) {
+	err = db.read(func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM users
+			WHERE role = ? AND disabled = 0 AND (account_expires_at IS NULL OR account_expires_at > ?)
+			AND totp_secret IS NOT NULL AND totp_secret <> '' AND totp_confirmed_at IS NOT NULL)`,
+			RoleAdmin, toNS(time.Now())).Scan(&found)
+	})
+	return
+}
+
 func adminNames(tx *sql.Tx) ([]string, error) {
 	rows, err := tx.Query(`SELECT username FROM users WHERE role = ? ORDER BY username`, RoleAdmin)
 	if err != nil {

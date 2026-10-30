@@ -11,8 +11,8 @@ import (
 // An account that owes a second factor (twoFactorRestricted) reaches only
 // the routes in twoFactorSetupRoutes: signing in still mints, and the
 // account may enrol, look after its own sign-ins, devices and this device's
-// push registration, draw the apps' screens and gate, and claim the
-// server's first free name. h.auth
+// push registration, draw the apps' screens and gate, and, during first
+// setup, claim the server's first free name. h.auth
 // refuses every other authenticated route with 403
 // two-factor-setup-required, after the caller resolves and before the
 // route runs, so the rule covers every gate built on it (h.read, h.admin,
@@ -52,38 +52,69 @@ var twoFactorSetupRoutes = map[string]setupRule{
 	"GET /api/local-addresses":      always,
 	"GET /api/ddns":                 always,
 	"GET /api/ddns/available":       always,
-	"PUT /api/ddns":                 firstFreeNameSetup,
+	"PUT /api/ddns":                 choosesAFreeName,
 	"DELETE /api/ddns":              cancelsAPendingName,
 }
 
-// firstFreeNameSetup admits the free-name choice, its retry after the
-// owner approves it, and that retry once the background updater has
-// confirmed the claim, only during first setup: the server serves no domain
-// but, at most, a free name (HYPERDROP_DDNS_NAME adopts the name its install
-// asked for at boot whether or not the claim went through). While a name is
-// held, putDDNS answers a restricted account's request for that same name
-// without replace as a confirmation (heldNameConfirmation) and refuses any
-// other with two-factor-setup-required, so changing a held name, like
-// moving a server that serves a domain of its own onto a free name, needs
-// an account with a second factor.
-func firstFreeNameSetup(h *handler, _ *http.Request) bool {
+// choosesAFreeName admits a restricted account's free-name choice while
+// the server holds a confirmed free name, which putDDNS answers through
+// heldNameConfirmation (the held name's retry is a confirmation that
+// changes nothing, any other request is refused), and otherwise only during
+// first setup (firstFreeNameSetup).
+func choosesAFreeName(h *handler, _ *http.Request) bool {
+	if h.ddns == nil {
+		return false
+	}
+	if st := h.ddns.Store().Snapshot(); st.Name != "" && !st.Pending {
+		return true
+	}
+	return h.firstFreeNameSetup()
+}
+
+// firstFreeNameSetup reports whether the server is in first setup, where an
+// admin owing a second factor may choose the server's first free name, its
+// retry after the owner approves it, and that retry once the background
+// updater has confirmed the claim, with the password alone. First setup is
+// a server on which no admin able to sign in has a confirmed second factor
+// (metadb.ActiveAdminHasSecondFactor) and which serves no domain but, at
+// most, a free name (HYPERDROP_DDNS_NAME adopts the name its install asked
+// for at boot whether or not the claim went through). Once an admin has a
+// second factor, choosing a free name needs an account with one, also when
+// the served free name was released and the store holds none; so does
+// moving a server that serves a domain of its own onto a free name. A store
+// that cannot be read ends nothing open: it answers false.
+func (h *handler) firstFreeNameSetup() bool {
 	if h.ddns == nil {
 		return false
 	}
 	d := h.dom.Current()
-	return d == "" || strings.HasSuffix(d, "."+ddns.Zone)
+	if d != "" && !strings.HasSuffix(d, "."+ddns.Zone) {
+		return false
+	}
+	enrolled, err := h.db.ActiveAdminHasSecondFactor()
+	return err == nil && !enrolled
 }
 
-// heldNameConfirmation answers a restricted account's PUT /api/ddns while
-// the server holds a confirmed free name, and reports whether it did. The
-// held name itself without replace is answered 200 with the name's state,
-// as GET /api/ddns would answer it, and changes nothing; any other request
-// is refused two-factor-setup-required. A server holding no name, or one
-// whose claim is still pending, is not answered here.
+// heldNameConfirmation answers a restricted account's PUT /api/ddns outside
+// first setup, and while the server holds a confirmed free name, and
+// reports whether it did. With a confirmed name held, the held name itself
+// without replace is answered 200 with the name's state, as GET /api/ddns
+// would answer it, and changes nothing; any other request is refused
+// two-factor-setup-required, as is every request outside first setup while
+// no confirmed name is held. During first setup with no confirmed name held
+// (none, or a claim still pending), and for an unrestricted account,
+// nothing is answered here.
 func (h *handler) heldNameConfirmation(w http.ResponseWriter, r *http.Request, name string, replace bool) bool {
-	st := h.ddns.Store().Snapshot()
-	if st.Name == "" || st.Pending || !h.twoFactorRestricted(reqUser(r), h.callerToken(r)) {
+	if !h.twoFactorRestricted(reqUser(r), h.callerToken(r)) {
 		return false
+	}
+	st := h.ddns.Store().Snapshot()
+	if st.Name == "" || st.Pending {
+		if h.firstFreeNameSetup() {
+			return false
+		}
+		writeTwoFactorSetupRequired(w)
+		return true
 	}
 	if name != st.Name || replace {
 		writeTwoFactorSetupRequired(w)
