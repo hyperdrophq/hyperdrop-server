@@ -120,6 +120,23 @@ func TestFirstSetupCancelsAPendingNameAndChoosesAnother(t *testing.T) {
 	}
 }
 
+// Outside first setup a pending name belongs to an admin with a second
+// factor, so an admin owing one cannot cancel it.
+func TestAPendingNameIsCancelledOnlyDuringFirstSetup(t *testing.T) {
+	upd, _ := claimCountingDDNS(t)
+	b := testBackend(t)
+	h := New(b, "2.0.0", testDomain(t), upd)
+	if err := upd.Store().BeginClaim("mynas", "token", "server"); err != nil {
+		t.Fatal(err)
+	}
+	bob := restrictedSecondAdmin(t, b.DB)
+	rec := doReq(t, h, "DELETE", "/api/ddns?pendingName=mynas", bob, "")
+	wantSetupRequired(t, "a restricted admin's cancel after first setup", rec)
+	if st := upd.Store().Snapshot(); st.Name != "mynas" || !st.Pending {
+		t.Fatalf("the refused cancel left %+v, want mynas still pending", st)
+	}
+}
+
 // The retry of the held confirmed name changes nothing, so it stays a 200
 // confirmation for an admin owing a second factor after first setup.
 func TestTheHeldNameRetryIsAConfirmationAfterFirstSetup(t *testing.T) {

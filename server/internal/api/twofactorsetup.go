@@ -1,6 +1,7 @@
 package api
 
 import (
+	"log"
 	"net/http"
 	"strings"
 
@@ -92,7 +93,11 @@ func (h *handler) firstFreeNameSetup() bool {
 		return false
 	}
 	enrolled, err := h.db.ActiveAdminHasSecondFactor()
-	return err == nil && !enrolled
+	if err != nil {
+		log.Printf("two-factor: reading whether an admin has a second factor: %v; the first free-name choice stays closed until it can be read", err)
+		return false
+	}
+	return !enrolled
 }
 
 // heldNameConfirmation answers a restricted account's PUT /api/ddns outside
@@ -125,10 +130,12 @@ func (h *handler) heldNameConfirmation(w http.ResponseWriter, r *http.Request, n
 }
 
 // cancelsAPendingName admits the cancel of a pending free name, which
-// serves nothing; releasing a held name needs an account with a second
-// factor.
-func cancelsAPendingName(_ *handler, r *http.Request) bool {
-	return r.URL.Query().Get("pendingName") != ""
+// serves nothing, during first setup, where the person changing the name
+// cancels the one they chose first; outside first setup a pending name
+// belongs to an account with a second factor, and cancelling it, like
+// releasing a held name, needs one.
+func cancelsAPendingName(h *handler, r *http.Request) bool {
+	return r.URL.Query().Get("pendingName") != "" && h.firstFreeNameSetup()
 }
 
 // twoFactorRestricted reports whether u, calling with tok, owes a second
