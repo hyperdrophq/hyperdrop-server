@@ -346,8 +346,9 @@ func (h *handler) totpRecovery(w http.ResponseWriter, r *http.Request) {
 // It REFUSES to target the caller. An admin clearing their own 2FA with
 // nothing but a bearer token would mean a stolen admin token defeats 2FA
 // outright, and would make recovery codes decorative for the one account that
-// has no second admin to unlock it. The admin disables their own through
-// DELETE /api/me/totp, or by spending a recovery code.
+// has no second admin to unlock it. An admin's own factor is cleared by
+// another admin's reset or by Server Management's SSH reset (reset2fa); a
+// recovery code signs in but clears nothing.
 //
 // Clearing ANOTHER admin's factor needs the caller's step-up
 // ({"currentPassword","totp"} in the body), for the same reason: with the
