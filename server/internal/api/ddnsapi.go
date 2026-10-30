@@ -61,6 +61,9 @@ func (h *handler) putDDNS(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "this server has no ddns updater")
 		return
 	}
+	if h.heldNameConfirmation(w, r, req.Name, req.Replace) {
+		return
+	}
 	// A different name while one is held is refused before the step-up, so
 	// the request spends no authenticator code; Choose refuses it again for
 	// a name taken between this read and the claim.

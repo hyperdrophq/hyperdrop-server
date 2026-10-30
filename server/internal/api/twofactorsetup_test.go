@@ -138,18 +138,58 @@ func TestOnceANameIsHeldChangingItNeedsTheSecondFactor(t *testing.T) {
 	if !strings.Contains(doReq(t, h, "GET", "/api/ddns", testToken, "").Body.String(), `"configured":true`) {
 		t.Fatal("the claimed name is not held")
 	}
-	for _, name := range []string{"mynas", "othername"} {
-		body := fmt.Sprintf(`{"name":%q,"currentPassword":%q}`, name, testAdminPassword)
-		rec := doReq(t, h, "PUT", "/api/ddns", testToken, body)
-		wantSetupRequired(t, "PUT /api/ddns "+name+" while a name is held", rec)
+	rec := doReq(t, h, "PUT", "/api/ddns", testToken, body)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"name":"mynas"`) {
+		t.Fatalf("PUT /api/ddns retrying the held name = %d %s, want 200 with the held name", rec.Code, rec.Body)
+	}
+	for _, c := range []struct{ what, body string }{
+		{"othername", fmt.Sprintf(`{"name":"othername","currentPassword":%q}`, testAdminPassword)},
+		{"othername replace", fmt.Sprintf(`{"name":"othername","replace":true,"currentPassword":%q}`, testAdminPassword)},
+		{"mynas replace", fmt.Sprintf(`{"name":"mynas","replace":true,"currentPassword":%q}`, testAdminPassword)},
+	} {
+		rec := doReq(t, h, "PUT", "/api/ddns", testToken, c.body)
+		wantSetupRequired(t, "PUT /api/ddns "+c.what+" while a name is held", rec)
 	}
 	if n := claims.Load(); n != 1 {
 		t.Fatalf("claims = %d, want 1", n)
 	}
 }
 
-// A pending enrolment counts as no name held: the choice's retry after the
-// owner approves it stays open until the claim is confirmed.
+// The background updater confirms a pending claim once the owner approves
+// it, so the client's "I approved it" retry of the same name meets a held
+// name: it is answered as a confirmation, with no call to the names
+// service, while any other name is still refused.
+func TestARetryAfterTheBackgroundConfirmIsAConfirmation(t *testing.T) {
+	upd, hits := testDDNS(t)
+	b := testBackend(t)
+	clearSeededAdminTOTP(t, b.DB)
+	dom := testDomain(t)
+	if err := dom.Adopt(ddns.FQDN("mynas")); err != nil {
+		t.Fatal(err)
+	}
+	h := New(b, "2.0.0", dom, upd)
+	if err := upd.Store().BeginClaim("mynas", "token", "server"); err != nil {
+		t.Fatal(err)
+	}
+	if err := upd.Store().ConfirmClaim(); err != nil {
+		t.Fatal(err)
+	}
+	before := hits.Load()
+	body := fmt.Sprintf(`{"name":"mynas","currentPassword":%q}`, testAdminPassword)
+	rec := doReq(t, h, "PUT", "/api/ddns", testToken, body)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"name":"mynas"`) {
+		t.Fatalf("retry of the confirmed name = %d %s, want 200 with the held name", rec.Code, rec.Body)
+	}
+	if n := hits.Load() - before; n != 0 {
+		t.Fatalf("the retry reached the names service %d times, want none", n)
+	}
+	other := fmt.Sprintf(`{"name":"othername","currentPassword":%q}`, testAdminPassword)
+	wantSetupRequired(t, "PUT /api/ddns othername after the confirm", doReq(t, h, "PUT", "/api/ddns", testToken, other))
+}
+
+// A pending enrolment counts as no name held, so the choice's retry after
+// the owner approves it stays open; once the claim is confirmed the same
+// name is answered as a confirmation and any other is refused.
 func TestAPendingNameStillTakesTheChoice(t *testing.T) {
 	upd, _ := testDDNS(t)
 	b := testBackend(t)
@@ -165,8 +205,11 @@ func TestAPendingNameStillTakesTheChoice(t *testing.T) {
 	if err := upd.Store().ConfirmClaim(); err != nil {
 		t.Fatal(err)
 	}
-	rec := doReq(t, h, "PUT", "/api/ddns", testToken, body)
-	wantSetupRequired(t, "PUT /api/ddns once the claim is confirmed", rec)
+	if rec := doReq(t, h, "PUT", "/api/ddns", testToken, body); rec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/ddns retrying the confirmed name = %d %s, want 200", rec.Code, rec.Body)
+	}
+	other := fmt.Sprintf(`{"name":"othername","currentPassword":%q}`, testAdminPassword)
+	wantSetupRequired(t, "PUT /api/ddns othername once the claim is confirmed", doReq(t, h, "PUT", "/api/ddns", testToken, other))
 }
 
 func TestCancellingAPendingNameStaysOpen(t *testing.T) {
@@ -330,6 +373,17 @@ func TestAFreeNameTheInstallAskedForStillTakesTheChoice(t *testing.T) {
 	}
 }
 
+// A device's own push registration is housekeeping: push register reads it
+// before it writes, and signing out removes it.
+func TestARestrictedAccountLooksAfterItsPushRegistration(t *testing.T) {
+	h, _ := restrictedAdminAPI(t)
+	for _, c := range []struct{ method, body string }{{"GET", ""}, {"PUT", "{}"}, {"DELETE", ""}} {
+		if rec := doReq(t, h, c.method, "/api/me/push", testToken, c.body); setupRequired(rec) {
+			t.Errorf("%s /api/me/push = %d %s, want it open to an admin owing a second factor", c.method, rec.Code, rec.Body)
+		}
+	}
+}
+
 // Every request an always-rule route admits stays open to a restricted
 // account, whatever its method; any other refusal is the route's own.
 func TestEveryAlwaysRouteStaysOpen(t *testing.T) {
@@ -350,8 +404,8 @@ func TestEveryAlwaysRouteStaysOpen(t *testing.T) {
 			t.Errorf("%s = %d %s, want it open to an admin owing a second factor", key, rec.Code, rec.Body)
 		}
 	}
-	if n < 18 {
-		t.Fatalf("found %d always routes, want the 18 the setup list names", n)
+	if n < 20 {
+		t.Fatalf("found %d always routes, want the 20 the setup list names", n)
 	}
 }
 

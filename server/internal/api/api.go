@@ -134,6 +134,9 @@ type handler struct {
 	// requireTwoFactorUnread is the same for the require-two-factor switch
 	// (requireTwoFactorSince).
 	requireTwoFactorUnread atomic.Bool
+	// requireTwoFactorUnparsed is true while the require-two-factor switch
+	// holds a value that is no time, so the log says so once.
+	requireTwoFactorUnparsed atomic.Bool
 	// knownKey is the known-browser cookie's MAC key (knownbrowser.go), the
 	// volume secret's subkey for knownKeyInfo; empty only when the handler
 	// has no file store, which mints no cookie and holds none.

@@ -225,3 +225,79 @@ func TestEnrollingLiftsTheRestriction(t *testing.T) {
 	enableTOTP(t, f.h, tok, "alice-pw")
 	wantShares(t, "the same token after enrolment", f.h, tok)
 }
+
+// A sign-in in the switch's own second counts as after it.
+func TestASignInInTheSwitchsOwnSecondIsRestricted(t *testing.T) {
+	f := newWebFixture(t, false)
+	now := time.Now()
+	if err := f.hd.setRequireTwoFactor(true, now); err != nil {
+		t.Fatal(err)
+	}
+	since, on := f.hd.requireTwoFactorSince()
+	if !on {
+		t.Fatal("the switch reads off after turning it on")
+	}
+	u := metadb.User{Username: "alice", Role: metadb.RoleUser}
+	if !f.hd.twoFactorRestricted(u, metadb.Token{ID: "t1", CreatedAt: since}) {
+		t.Error("a token signed in in the switch's second is unrestricted, want restricted")
+	}
+	if f.hd.twoFactorRestricted(u, metadb.Token{ID: "t2", CreatedAt: since.Add(-time.Second)}) {
+		t.Error("a token signed in the second before the switch is restricted, want unrestricted")
+	}
+}
+
+// A caller with no token row has no sign-in time, so it counts as signed
+// in after the switch.
+func TestACallerWithNoTokenRowCountsAsSignedInAfterTheSwitch(t *testing.T) {
+	f := newWebFixture(t, false)
+	u := metadb.User{Username: "alice", Role: metadb.RoleUser}
+	if f.hd.twoFactorRestricted(u, metadb.Token{}) {
+		t.Fatal("no token row with the switch off is restricted, want unrestricted")
+	}
+	if err := f.hd.setRequireTwoFactor(true, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if !f.hd.twoFactorRestricted(u, metadb.Token{}) {
+		t.Fatal("no token row with the switch on is unrestricted, want restricted")
+	}
+}
+
+// A switch that cannot be read restricts every account without a second
+// factor, whenever its token was signed in, and says so in the log once.
+func TestAnUnreadableSwitchRestrictsAccountsWithoutASecondFactor(t *testing.T) {
+	buf := captureLog(t)
+	f := newWebFixture(t, false)
+	if err := f.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	u := metadb.User{Username: "alice", Role: metadb.RoleUser}
+	old := metadb.Token{ID: "t1", CreatedAt: time.Now().Add(-24 * time.Hour)}
+	for range 2 {
+		if !f.hd.twoFactorRestricted(u, old) {
+			t.Fatal("an account without a second factor is unrestricted while the switch cannot be read")
+		}
+	}
+	if n := strings.Count(buf.String(), "reading the require switch"); n != 1 {
+		t.Fatalf("the log names the unreadable switch %d times, want once: %q", n, buf.String())
+	}
+}
+
+// A switch holding no time reads as on since the zero time, and the log
+// says so once.
+func TestAnUnparseableSwitchRestrictsAndLogsOnce(t *testing.T) {
+	buf := captureLog(t)
+	f := newWebFixture(t, false)
+	signedInBefore(t, f)
+	if err := f.db.SetSetting(requireTwoFactorKey, "not a time"); err != nil {
+		t.Fatal(err)
+	}
+	wantBearerRestricted(t, "alice's device signed in before an unparseable switch", f.h, f.aliceDevice)
+	wantBearerRestricted(t, "the same device again", f.h, f.aliceDevice)
+	if n := strings.Count(buf.String(), "the require switch holds no time"); n != 1 {
+		t.Fatalf("the log names the unparseable switch %d times, want once: %q", n, buf.String())
+	}
+	if err := f.db.DeleteSetting(requireTwoFactorKey); err != nil {
+		t.Fatal(err)
+	}
+	wantShares(t, "alice once the switch is off", f.h, f.aliceDevice)
+}

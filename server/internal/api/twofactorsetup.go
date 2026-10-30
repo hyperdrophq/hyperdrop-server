@@ -10,8 +10,9 @@ import (
 
 // An account that owes a second factor (twoFactorRestricted) reaches only
 // the routes in twoFactorSetupRoutes: signing in still mints, and the
-// account may enrol, look after its own sign-ins and devices, draw the
-// apps' screens and gate, and claim the server's first free name. h.auth
+// account may enrol, look after its own sign-ins, devices and this device's
+// push registration, draw the apps' screens and gate, and claim the
+// server's first free name. h.auth
 // refuses every other authenticated route with 403
 // two-factor-setup-required, after the caller resolves and before the
 // route runs, so the rule covers every gate built on it (h.read, h.admin,
@@ -40,7 +41,9 @@ var twoFactorSetupRoutes = map[string]setupRule{
 	"PATCH /api/me/password":        always,
 	"GET /api/me/tokens":            always,
 	"DELETE /api/me/tokens/{id}":    always,
+	"GET /api/me/push":              always,
 	"PUT /api/me/push":              always,
+	"DELETE /api/me/push":           always,
 	"PUT /api/me/activity":          always,
 	"GET /api/web/session":          always,
 	"POST /api/web/session/elevate": always,
@@ -53,22 +56,41 @@ var twoFactorSetupRoutes = map[string]setupRule{
 	"DELETE /api/ddns":              cancelsAPendingName,
 }
 
-// firstFreeNameSetup admits the free-name choice, and its retry after the
-// owner approves it, only during first setup: the server holds no free name
-// (one whose enrolment is still pending counts as none) and serves no
-// domain but, at most, the free name its install asked for
-// (HYPERDROP_DDNS_NAME adopts that name at boot whether or not the claim
-// went through). Changing a held name, or moving a server that serves a
-// domain of its own onto a free name, needs an account with a second factor.
+// firstFreeNameSetup admits the free-name choice, its retry after the
+// owner approves it, and that retry once the background updater has
+// confirmed the claim, only during first setup: the server serves no domain
+// but, at most, a free name (HYPERDROP_DDNS_NAME adopts the name its install
+// asked for at boot whether or not the claim went through). While a name is
+// held, putDDNS answers a restricted account's request for that same name
+// without replace as a confirmation (heldNameConfirmation) and refuses any
+// other with two-factor-setup-required, so changing a held name, like
+// moving a server that serves a domain of its own onto a free name, needs
+// an account with a second factor.
 func firstFreeNameSetup(h *handler, _ *http.Request) bool {
 	if h.ddns == nil {
 		return false
 	}
-	if st := h.ddns.Store().Snapshot(); st.Name != "" && !st.Pending {
-		return false
-	}
 	d := h.dom.Current()
 	return d == "" || strings.HasSuffix(d, "."+ddns.Zone)
+}
+
+// heldNameConfirmation answers a restricted account's PUT /api/ddns while
+// the server holds a confirmed free name, and reports whether it did. The
+// held name itself without replace is answered 200 with the name's state,
+// as GET /api/ddns would answer it, and changes nothing; any other request
+// is refused two-factor-setup-required. A server holding no name, or one
+// whose claim is still pending, is not answered here.
+func (h *handler) heldNameConfirmation(w http.ResponseWriter, r *http.Request, name string, replace bool) bool {
+	st := h.ddns.Store().Snapshot()
+	if st.Name == "" || st.Pending || !h.twoFactorRestricted(reqUser(r), h.callerToken(r)) {
+		return false
+	}
+	if name != st.Name || replace {
+		writeTwoFactorSetupRequired(w)
+		return true
+	}
+	writeJSON(w, http.StatusOK, h.ddnsOut())
+	return true
 }
 
 // cancelsAPendingName admits the cancel of a pending free name, which
@@ -84,7 +106,8 @@ func cancelsAPendingName(_ *handler, r *http.Request) bool {
 // "require two-factor for every account" was turned on
 // (requireTwoFactorSince). tok.CreatedAt is the sign-in time, which a
 // password change's replacement token keeps, so a device signed in before
-// the switch stays unrestricted.
+// the switch stays unrestricted. A zero tok (no row of the account's) has
+// no sign-in time and counts as signed in after the switch.
 func (h *handler) twoFactorRestricted(u metadb.User, tok metadb.Token) bool {
 	if u.TwoFactorEnabled() {
 		return false
@@ -93,7 +116,7 @@ func (h *handler) twoFactorRestricted(u metadb.User, tok metadb.Token) bool {
 		return true
 	}
 	since, on := h.requireTwoFactorSince()
-	return on && !tok.CreatedAt.Before(since)
+	return on && (tok.ID == "" || !tok.CreatedAt.Before(since))
 }
 
 // twoFactorSetupAllows reports whether a restricted account may make r.

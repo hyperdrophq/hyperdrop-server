@@ -17,7 +17,8 @@ const requireTwoFactorKey = "require_two_factor"
 // requireTwoFactorSince answers whether the switch is on and the second it
 // was turned on. A setting that cannot be read, or holds no time, reads as
 // on since the zero time, so every sign-in of an account without a second
-// factor is restricted until it can be read again.
+// factor is restricted until it can be read again or holds a time; the log
+// says so once for each.
 func (h *handler) requireTwoFactorSince() (since time.Time, on bool) {
 	v, ok, err := h.db.Setting(requireTwoFactorKey)
 	if err != nil {
@@ -30,12 +31,17 @@ func (h *handler) requireTwoFactorSince() (since time.Time, on bool) {
 		log.Printf("two-factor: the require switch can be read again")
 	}
 	if !ok {
+		h.requireTwoFactorUnparsed.Store(false)
 		return time.Time{}, false
 	}
 	ns, err := strconv.ParseInt(v, 10, 64)
 	if err != nil {
+		if !h.requireTwoFactorUnparsed.Swap(true) {
+			log.Printf("two-factor: the require switch holds no time (%q); every account without a second factor owes one until it is turned off or on again", v)
+		}
 		return time.Time{}, true
 	}
+	h.requireTwoFactorUnparsed.Store(false)
 	return time.Unix(0, ns).UTC(), true
 }
 
