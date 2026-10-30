@@ -161,11 +161,9 @@ func TestAStolenAdminTokenCannotReachTheUpdateRoute(t *testing.T) {
 func TestEveryRouteRefusesAMissingPasswordAsStepUpRequired(t *testing.T) {
 	h := newTestAPI(t)
 	wantStepUpRequired(t, "POST /api/me/totp", doReq(t, h, "POST", "/api/me/totp", testToken, `{}`))
-	// Turning the factor off and new recovery codes have something to do
-	// only once a factor is on.
+	// New recovery codes have something to do only once a factor is on.
 	enableTOTP(t, h, testToken, testAdminPassword)
 	for _, c := range []struct{ method, path, body string }{
-		{"DELETE", "/api/me/totp", `{"code":"123456"}`},
 		{"POST", "/api/me/totp/recovery", `{"code":"123456"}`},
 		{"PATCH", "/api/me/password", `{"password":"brand-new-pass"}`},
 		{"PUT", "/api/connectivity", `{"config":{"mode":"external","domain":"share.example.com"}}`},

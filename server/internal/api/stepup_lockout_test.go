@@ -103,14 +103,14 @@ func TestTheRightPasswordAloneDoesNotResetTheCodeCount(t *testing.T) {
 	enableTOTP(t, h, testToken, testAdminPassword)
 	wrongCode := `{"currentPassword":"` + testAdminPassword + `","code":"000000"}`
 	for i := range pwFailLimit - 1 {
-		if rec := doReq(t, h, "DELETE", "/api/me/totp", testToken, wrongCode); rec.Code != http.StatusUnauthorized {
+		if rec := doReq(t, h, "POST", "/api/me/totp/recovery", testToken, wrongCode); rec.Code != http.StatusUnauthorized {
 			t.Fatalf("wrong code %d = %d %s, want 401", i+1, rec.Code, rec.Body)
 		}
 	}
 	if rec := doReq(t, h, "POST", "/api/me/totp", testToken, `{"currentPassword":"`+testAdminPassword+`"}`); rec.Code == http.StatusOK || rec.Code == http.StatusTooManyRequests {
 		t.Fatalf("enrolment start with 2FA on = %d %s, want its refusal", rec.Code, rec.Body)
 	}
-	if rec := doReq(t, h, "DELETE", "/api/me/totp", testToken, wrongCode); rec.Code != http.StatusTooManyRequests {
+	if rec := doReq(t, h, "POST", "/api/me/totp/recovery", testToken, wrongCode); rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("wrong code %d = %d, want 429", pwFailLimit, rec.Code)
 	}
 }
@@ -122,13 +122,13 @@ func TestAFullStepUpClearsTheCount(t *testing.T) {
 	_, recovery := enableTOTP(t, h, testToken, testAdminPassword)
 	wrongCode := `{"currentPassword":"` + testAdminPassword + `","code":"000000"}`
 	for range pwFailLimit - 1 {
-		doReq(t, h, "DELETE", "/api/me/totp", testToken, wrongCode)
+		doReq(t, h, "POST", "/api/me/totp/recovery", testToken, wrongCode)
 	}
 	full := `{"currentPassword":"` + testAdminPassword + `","code":"` + recovery[0] + `"}`
 	if rec := doReq(t, h, "POST", "/api/me/totp/recovery", testToken, full); rec.Code != http.StatusOK {
 		t.Fatalf("full step-up = %d %s, want 200", rec.Code, rec.Body)
 	}
-	if rec := doReq(t, h, "DELETE", "/api/me/totp", testToken, wrongCode); rec.Code != http.StatusUnauthorized {
+	if rec := doReq(t, h, "POST", "/api/me/totp/recovery", testToken, wrongCode); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("wrong code after a full step-up = %d, want 401", rec.Code)
 	}
 }

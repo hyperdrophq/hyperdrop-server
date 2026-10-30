@@ -277,9 +277,22 @@ func (h *handler) totpConfirm(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"enabled": true, "recoveryCodes": codes})
 }
 
+// twoFactorOwed reports whether u must keep a second factor: every admin,
+// and every account while the "require two-factor for every account" switch
+// is on, whatever the sign-in time of the token asking.
+func (h *handler) twoFactorOwed(u metadb.User) bool {
+	if u.Role == metadb.RoleAdmin {
+		return true
+	}
+	_, on := h.requireTwoFactorSince()
+	return on
+}
+
 // totpDisable turns the factor off. Password AND a valid code: possession of
 // the token alone must not be able to strip the protection the token's owner
-// added.
+// added. An account that must keep a factor (twoFactorOwed) is refused with
+// 409 two-factor-required before any code is checked; another admin's reset
+// is the way to clear it.
 func (h *handler) totpDisable(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
 	body, ok := decodeTwoFactorBody(w, r)
@@ -288,6 +301,11 @@ func (h *handler) totpDisable(w http.ResponseWriter, r *http.Request) {
 	}
 	if !u.TwoFactorEnabled() {
 		writeJSON(w, http.StatusOK, map[string]any{"enabled": false})
+		return
+	}
+	if h.twoFactorOwed(u) {
+		writeErrorCode(w, http.StatusConflict, "two-factor-required",
+			"This server requires two-factor for this account, so it cannot be turned off.")
 		return
 	}
 	if !h.requireCurrentPasswordAndCode(w, r, body.CurrentPassword, body.Code) {

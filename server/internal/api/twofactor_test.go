@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/totp"
 )
 
@@ -193,21 +194,92 @@ func TestAWrongCodeCountsOnTheLoginLockout(t *testing.T) {
 
 // A stolen token must not be able to strip the protection its owner added.
 func TestDisablingNeedsThePasswordAndACode(t *testing.T) {
-	h, _, _ := newMultiUserAPI(t)
-	secret, _ := enableTOTP(t, h, testToken, testAdminPassword)
+	h, um, _ := newMultiUserAPI(t)
+	tok := seedUser(t, um, "alice")
+	secret, _ := enableTOTP(t, h, tok, "alice-pw")
 
-	wantStepUpRequired(t, "disable with no password", doReq(t, h, "DELETE", "/api/me/totp", testToken, `{}`))
-	if rec := doReq(t, h, "DELETE", "/api/me/totp", testToken,
-		`{"currentPassword":"`+testAdminPassword+`"}`); rec.Code != 401 {
+	wantStepUpRequired(t, "disable with no password", doReq(t, h, "DELETE", "/api/me/totp", tok, `{}`))
+	if rec := doReq(t, h, "DELETE", "/api/me/totp", tok,
+		`{"currentPassword":"alice-pw"}`); rec.Code != 401 {
 		t.Fatalf("disable with no code = %d, want 401", rec.Code)
 	}
-	rec := doReq(t, h, "DELETE", "/api/me/totp", testToken,
-		`{"currentPassword":"`+testAdminPassword+`","code":"`+nextCode(t, secret)+`"}`)
+	rec := doReq(t, h, "DELETE", "/api/me/totp", tok,
+		`{"currentPassword":"alice-pw","code":"`+nextCode(t, secret)+`"}`)
 	if rec.Code != 200 {
 		t.Fatalf("disable = %d %s, want 200", rec.Code, rec.Body)
 	}
-	if rec := tryLogin(t, h, "admin", testAdminPassword, ""); rec.Code != 200 {
+	if rec := tryLogin(t, h, "alice", "alice-pw", ""); rec.Code != 200 {
 		t.Fatalf("login after disabling = %d, want 200", rec.Code)
+	}
+}
+
+func wantTwoFactorRequired(t *testing.T, what string, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	if rec.Code != 409 || !strings.Contains(rec.Body.String(), `"two-factor-required"`) {
+		t.Fatalf("%s = %d %s, want 409 two-factor-required", what, rec.Code, rec.Body)
+	}
+}
+
+// An admin always owes a second factor, so turning their own off is refused
+// and the factor stays.
+func TestAnAdminCannotTurnOffTheirOwnFactor(t *testing.T) {
+	h, _, _ := newMultiUserAPI(t)
+	secret, _ := enableTOTP(t, h, testToken, testAdminPassword)
+	wantTwoFactorRequired(t, "admin self turn-off", doReq(t, h, "DELETE", "/api/me/totp", testToken,
+		`{"currentPassword":"`+testAdminPassword+`","code":"`+nextCode(t, secret)+`"}`))
+	if rec := tryLogin(t, h, "admin", testAdminPassword, ""); rec.Code != 401 {
+		t.Fatalf("admin login without a code after the refusal = %d, want 401", rec.Code)
+	}
+}
+
+func TestAUserCannotTurnOffTheirFactorWhileTheSwitchIsOn(t *testing.T) {
+	h, um, _ := newMultiUserAPI(t)
+	tok := seedUser(t, um, "alice")
+	secret, _ := enableTOTP(t, h, tok, "alice-pw")
+	patchRequireTwoFactor(t, h, true)
+
+	wantTwoFactorRequired(t, "user self turn-off with the switch on", doReq(t, h, "DELETE", "/api/me/totp", tok,
+		`{"currentPassword":"alice-pw","code":"`+nextCode(t, secret)+`"}`))
+	if rec := tryLogin(t, h, "alice", "alice-pw", ""); rec.Code != 401 {
+		t.Fatalf("alice login without a code after the refusal = %d, want 401", rec.Code)
+	}
+
+	patchRequireTwoFactor(t, h, false)
+	rec := doReq(t, h, "DELETE", "/api/me/totp", tok,
+		`{"currentPassword":"alice-pw","code":"`+nextCode(t, secret)+`"}`)
+	if rec.Code != 200 {
+		t.Fatalf("turn-off with the switch off = %d %s, want 200", rec.Code, rec.Body)
+	}
+}
+
+// The refusal comes before the step-up, so the code it was sent stays good.
+func TestTheTurnOffRefusalSpendsNoCode(t *testing.T) {
+	h, um, _ := newMultiUserAPI(t)
+	tok := seedUser(t, um, "alice")
+	secret, _ := enableTOTP(t, h, tok, "alice-pw")
+	patchRequireTwoFactor(t, h, true)
+
+	code := nextCode(t, secret)
+	wantTwoFactorRequired(t, "refused turn-off", doReq(t, h, "DELETE", "/api/me/totp", tok,
+		`{"currentPassword":"alice-pw","code":"`+code+`"}`))
+	if rec := tryLogin(t, h, "alice", "alice-pw", code); rec.Code != 200 {
+		t.Fatalf("login with the code the refusal was sent = %d %s, want 200", rec.Code, rec.Body)
+	}
+}
+
+func TestAnAdminCanStillResetAnotherAdminsFactor(t *testing.T) {
+	h, um, _ := newMultiUserAPI(t)
+	if _, err := um.CreateUser("boss", "boss-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	tok, err := um.MintToken("boss", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	enableTOTP(t, h, tok, "boss-pw")
+	if rec := doReq(t, h, "DELETE", "/api/users/boss/totp", testToken,
+		`{"currentPassword":"`+testAdminPassword+`"`+seededAdminTOTP(t)+`}`); rec.Code != 200 {
+		t.Fatalf("admin reset of another admin = %d %s, want 200", rec.Code, rec.Body)
 	}
 }
 

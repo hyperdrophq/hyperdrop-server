@@ -266,7 +266,6 @@ func TestElevationSparesTheCodeOnlyOnAdminRoutes(t *testing.T) {
 	}
 	pw := `"currentPassword":"` + testAdminPassword + `"`
 	for _, c := range []struct{ method, path, body string }{
-		{"DELETE", "/api/me/totp", `{` + pw + `}`},
 		{"POST", "/api/me/totp/recovery", `{` + pw + `}`},
 		{"PATCH", "/api/me/password", `{"password":"admin-new-password-2",` + pw + `,"signOutOthers":false}`},
 	} {
