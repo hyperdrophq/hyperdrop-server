@@ -55,7 +55,7 @@ func (p *pusher) inboxPass(ctx context.Context, owner string) (pending, complete
 	for id, ls := range settled {
 		next.Links[id] = ls
 	}
-	pending = inboxannounce.Pending(next, links, serverActivity, serverPresence)
+	pending = inboxannounce.Pending(next, links, serverActivity, p.now(), serverPresence)
 	send := len(out) > 0 && !p.quiet(owner)
 	unseen := 0
 	if send {

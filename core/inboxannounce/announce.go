@@ -219,7 +219,9 @@ func openGroups(l Link, floor time.Time, settled map[string]bool) []group {
 // Candidates answers every instant Evaluate and then Pending ask at about
 // for these inputs, each once and oldest first: the newest commit of each
 // finished delivery, and on a device that is not Usable also of each one
-// inside its quiet window. A client asks the server about exactly these
+// inside its quiet window. A commit after now (this device's clock behind
+// the server's) is never one: it is held until the clock reaches it, which
+// no presence read speeds up. A client asks the server about exactly these
 // before it evaluates, and asks nothing when there are none.
 func Candidates(st State, links []Link, act Activity, now time.Time) []time.Time {
 	seen := map[int64]bool{}
@@ -230,7 +232,7 @@ func Candidates(st State, links []Link, act Activity, now time.Time) []time.Time
 			continue
 		}
 		for _, g := range openGroups(l, floorOf(prev, l.SeenAt), settledSet(prev)) {
-			if g.busy || (act.Usable() && now.Sub(g.newest) < QuietWindow) {
+			if g.busy || g.newest.After(now) || (act.Usable() && now.Sub(g.newest) < QuietWindow) {
 				continue
 			}
 			if k := g.newest.UnixNano(); !seen[k] {
@@ -278,18 +280,19 @@ func Settle(st State, s Summary) (LinkState, bool) {
 // window needs a tick of its own to fire on, and a tick that can never
 // produce anything is pure idle work.
 //
-// On a device nobody is at, only a delivery whose presence is known waits on
-// the clock (its quiet window closing is what releases it); a delivery of
-// unknown presence waits for the owner to come back, which the client
-// reports, and a sender still uploading waits for the replica.
-func Pending(st State, links []Link, act Activity, at func(time.Time) Presence) bool {
+// On a device nobody is at, only a delivery whose presence is known and
+// whose newest commit is not after now waits on the clock (its quiet window
+// closing is what releases it); a delivery of unknown presence waits for the
+// owner to come back, which the client reports, a sender still uploading
+// waits for the replica, and a commit after now waits for a later pass.
+func Pending(st State, links []Link, act Activity, now time.Time, at func(time.Time) Presence) bool {
 	for _, l := range links {
 		prev, known := st.Links[l.ID]
 		if !l.Notify || !known {
 			continue
 		}
 		for _, g := range openGroups(l, floorOf(prev, l.SeenAt), settledSet(prev)) {
-			if act.Usable() || (!g.busy && presenceAt(at, g.newest) != PresenceUnknown) {
+			if act.Usable() || (!g.busy && !g.newest.After(now) && presenceAt(at, g.newest) != PresenceUnknown) {
 				return true
 			}
 		}

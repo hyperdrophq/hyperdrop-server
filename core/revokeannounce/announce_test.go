@@ -150,3 +150,12 @@ func TestTheRevokeFollowsTheSameRule(t *testing.T) {
 		t.Fatalf("candidates = %v with nothing revoked", c)
 	}
 }
+
+// A revoke after this computer's clock asks no presence.
+func TestARevokeAfterTheLocalClockAsksNoPresence(t *testing.T) {
+	now := at("2026-09-23T12:00:00Z")
+	revoked := []Source{{ShareID: "d1", Source: "photo", At: now.Add(time.Minute)}}
+	if c := Candidates(State{}, revoked, now); len(c) != 0 {
+		t.Fatalf("candidates = %v for a revoke after now", c)
+	}
+}

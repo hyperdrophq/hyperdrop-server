@@ -13,8 +13,8 @@ import (
 
 // serverVerdictDigest is the SHA-256 of every verdict serverVerdictWalk
 // records. The walk feeds inboxannounce and revokeannounce exactly what the
-// pusher feeds them (serverActivity, serverPresence), so a change to either
-// package that moves any push the server decides changes this digest.
+// pusher feeds them (serverActivity, serverPresence), so it names every push
+// the server decides over the walk.
 const serverVerdictDigest = "a573280cbf01084ef74c8870b6672adb7a3d4de652a04a6d8a554a8a11fa3bdf"
 
 // serverVerdictWalk evaluates every combination of mute, first meeting,
@@ -24,7 +24,7 @@ const serverVerdictDigest = "a573280cbf01084ef74c8870b6672adb7a3d4de652a04a6d8a5
 // and answers each verdict as one JSON line.
 func serverVerdictWalk(
 	inbox func(inboxannounce.State, []inboxannounce.Link, time.Time) (inboxannounce.State, []inboxannounce.Announcement),
-	pending func(inboxannounce.State, []inboxannounce.Link) bool,
+	pending func(inboxannounce.State, []inboxannounce.Link, time.Time) bool,
 	revoke func(revokeannounce.State, []revokeannounce.Source, time.Time) (revokeannounce.State, []revokeannounce.Announcement),
 ) [][]byte {
 	t0 := time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC)
@@ -72,8 +72,8 @@ func serverVerdictWalk(
 							}
 							next, out := inbox(st, []inboxannounce.Link{l}, now)
 							again, more := inbox(next, []inboxannounce.Link{l}, now.Add(time.Minute))
-							record([]any{next, out, pending(next, []inboxannounce.Link{l}), again, more,
-								pending(again, []inboxannounce.Link{l})})
+							record([]any{next, out, pending(next, []inboxannounce.Link{l}, now), again, more,
+								pending(again, []inboxannounce.Link{l}, now.Add(time.Minute))})
 						}
 					}
 				}
@@ -109,16 +109,17 @@ func digestOf(lines [][]byte) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// The server's push decisions are the ones it made before presence existed:
-// it passes inboxannounce and revokeannounce a presence that is always
-// unknown, which leaves their verdict to serverActivity alone.
+// The server's push decisions do not depend on presence: it passes
+// inboxannounce and revokeannounce a presence that is always unknown, which
+// leaves their verdict to serverActivity alone, and the digest pins every
+// verdict the walk records.
 func TestTheServersEvaluateIsUnchanged(t *testing.T) {
 	lines := serverVerdictWalk(
 		func(st inboxannounce.State, links []inboxannounce.Link, now time.Time) (inboxannounce.State, []inboxannounce.Announcement) {
 			return inboxannounce.Evaluate(st, links, serverActivity, now, serverPresence)
 		},
-		func(st inboxannounce.State, links []inboxannounce.Link) bool {
-			return inboxannounce.Pending(st, links, serverActivity, serverPresence)
+		func(st inboxannounce.State, links []inboxannounce.Link, now time.Time) bool {
+			return inboxannounce.Pending(st, links, serverActivity, now, serverPresence)
 		},
 		func(st revokeannounce.State, revoked []revokeannounce.Source, now time.Time) (revokeannounce.State, []revokeannounce.Announcement) {
 			return revokeannounce.Evaluate(st, revoked, serverActivity, now, serverPresence)
@@ -130,6 +131,6 @@ func TestTheServersEvaluateIsUnchanged(t *testing.T) {
 		}
 	}
 	if got := digestOf(lines); got != serverVerdictDigest {
-		t.Fatalf("the server's verdicts moved: digest %s over %d verdicts, want %s", got, len(lines), serverVerdictDigest)
+		t.Fatalf("the server's verdicts digest to %s over %d verdicts, want %s", got, len(lines), serverVerdictDigest)
 	}
 }

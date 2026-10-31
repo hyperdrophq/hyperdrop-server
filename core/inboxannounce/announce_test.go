@@ -263,7 +263,7 @@ func TestSettledStateCollapsesIntoTheWatermark(t *testing.T) {
 // Nothing waiting means the client has no reason to look at the clock, which
 // is what keeps an idle account from doing periodic work forever.
 func TestPendingIsFalseWithNothingWaiting(t *testing.T) {
-	if Pending(State{}, nil, active(), unknown) {
+	if Pending(State{}, nil, active(), t0.Add(time.Hour), unknown) {
 		t.Fatal("pending with no links")
 	}
 	l := link([]File{file("a.txt", "S1", t0)}, nil)
@@ -271,7 +271,7 @@ func TestPendingIsFalseWithNothingWaiting(t *testing.T) {
 	if len(out) != 1 {
 		t.Fatalf("out = %+v", out)
 	}
-	if Pending(st, []Link{l}, active(), unknown) {
+	if Pending(st, []Link{l}, active(), t0.Add(time.Hour), unknown) {
 		t.Fatal("pending after everything was announced")
 	}
 }
@@ -280,12 +280,12 @@ func TestPendingIsFalseWithNothingWaiting(t *testing.T) {
 // both reasons to keep ticking.
 func TestPendingWhileWaiting(t *testing.T) {
 	l := link([]File{file("a.txt", "S1", t0)}, nil)
-	if !Pending(known("L1"), []Link{l}, active(), unknown) {
+	if !Pending(known("L1"), []Link{l}, active(), t0.Add(time.Hour), unknown) {
 		t.Fatal("not pending with an unannounced file")
 	}
 	st, _ := Evaluate(known("L1"), []Link{l}, Activity{OnConsole: true, Idle: time.Hour},
 		t0.Add(10*time.Second), unknown)
-	if !Pending(st, []Link{l}, active(), unknown) {
+	if !Pending(st, []Link{l}, active(), t0.Add(time.Hour), unknown) {
 		t.Fatal("not pending while held")
 	}
 }
@@ -294,7 +294,7 @@ func TestPendingWhileWaiting(t *testing.T) {
 func TestPendingIgnoresMutedLinks(t *testing.T) {
 	l := link([]File{file("a.txt", "S1", t0)}, nil)
 	l.Notify = false
-	if Pending(known("L1"), []Link{l}, active(), unknown) {
+	if Pending(known("L1"), []Link{l}, active(), t0.Add(time.Hour), unknown) {
 		t.Fatal("a muted link reported as pending")
 	}
 }
@@ -390,7 +390,7 @@ func TestSettleAgreesWithEvaluate(t *testing.T) {
 										t.Fatalf("link %+v state %+v: Settle = %+v, Evaluate = %+v announcing %+v",
 											l, prev, got, want, out)
 									}
-									if Pending(next, []Link{l}, act, always(p)) {
+									if Pending(next, []Link{l}, act, now, always(p)) {
 										t.Fatalf("link %+v state %+v: settled yet Pending", l, prev)
 									}
 									if c := Candidates(st, []Link{l}, act, now); len(c) != 0 {
@@ -461,7 +461,7 @@ func TestAnArrivalWhileAnotherComputerWasInUseIsSettledSilently(t *testing.T) {
 	if len(asked) != 1 || !asked[0].Equal(t0) {
 		t.Fatalf("asked presence at %v, want the delivery's newest commit %v", asked, t0)
 	}
-	if Pending(st, []Link{l}, active(), other) {
+	if Pending(st, []Link{l}, active(), t0.Add(time.Hour), other) {
 		t.Fatal("a settled delivery still waits on the clock")
 	}
 	for _, act := range []Activity{active(), asleep()} {
@@ -504,15 +504,16 @@ func TestAnArrivalSeenElsewhereBeforeWakeStaysSilent(t *testing.T) {
 	}
 }
 
-// A presence nobody can answer keeps the rule a computer has always had:
-// hold until the owner is at it, then announce everything held as one.
+// A presence nobody can answer leaves the delivery to this computer's own
+// activity: held until the owner is at it, then everything held announces
+// as one.
 func TestUnknownPresenceKeepsHoldingUntilUsable(t *testing.T) {
 	l := link([]File{file("a.txt", "S1", t0)}, nil)
 	st, out := Evaluate(known("L1"), []Link{l}, asleep(), t0.Add(10*time.Second), unknown)
 	if len(out) != 0 {
 		t.Fatalf("announced while away: %+v", out)
 	}
-	if Pending(st, []Link{l}, asleep(), unknown) {
+	if Pending(st, []Link{l}, asleep(), t0.Add(time.Hour), unknown) {
 		t.Fatal("a hold only the owner releases waits on the clock")
 	}
 	l.Files = append(l.Files, file("b.txt", "S1", t0.Add(time.Minute)))
@@ -537,10 +538,10 @@ func TestPresenceReleasesAQuietWindowOnAComputerNobodyIsAt(t *testing.T) {
 	if len(out) != 0 {
 		t.Fatalf("announced inside the quiet window: %+v", out)
 	}
-	if !Pending(st, []Link{l}, asleep(), always(PresenceNone)) {
+	if !Pending(st, []Link{l}, asleep(), now, always(PresenceNone)) {
 		t.Fatal("a window presence releases is not waiting on the clock")
 	}
-	if Pending(st, []Link{l}, asleep(), unknown) {
+	if Pending(st, []Link{l}, asleep(), now, unknown) {
 		t.Fatal("a window nothing releases waits on the clock")
 	}
 	// A sender still uploading is released by the replica, never the clock.
@@ -557,5 +558,34 @@ func TestCandidatesAreDistinctAndOrdered(t *testing.T) {
 	c := Candidates(known("A", "B"), []Link{a, b}, active(), t0.Add(time.Hour))
 	if len(c) != 2 || !c[0].Equal(t0) || !c[1].Equal(t0.Add(time.Minute)) {
 		t.Fatalf("candidates = %v", c)
+	}
+}
+
+// A commit after this computer's clock (its clock behind the server's) is
+// held until the clock reaches it: it asks no presence and does not wait on
+// the clock through presence, so a skewed idle computer does not read
+// presence on every tick.
+func TestACommitAfterTheLocalClockAsksNoPresence(t *testing.T) {
+	ahead := t0.Add(time.Minute)
+	l := link([]File{file("a.txt", "S1", ahead)}, nil)
+	for _, act := range []Activity{asleep(), active()} {
+		if c := Candidates(known("L1"), []Link{l}, act, t0); len(c) != 0 {
+			t.Fatalf("%+v: candidates = %v for a commit after now", act, c)
+		}
+	}
+	none := always(PresenceNone)
+	st, out := Evaluate(known("L1"), []Link{l}, asleep(), t0, none)
+	if len(out) != 0 {
+		t.Fatalf("announced a commit after now: %+v", out)
+	}
+	if Pending(st, []Link{l}, asleep(), t0, none) {
+		t.Fatal("a commit after now waits on the clock through presence")
+	}
+	// Once the clock passes it, presence decides it as any other.
+	if c := Candidates(st, []Link{l}, asleep(), ahead.Add(time.Hour)); len(c) != 1 || !c[0].Equal(ahead) {
+		t.Fatalf("candidates = %v once the clock passed the commit", c)
+	}
+	if _, out = Evaluate(st, []Link{l}, asleep(), ahead.Add(time.Hour), none); len(out) != 1 {
+		t.Fatalf("out = %+v once the clock passed the commit", out)
 	}
 }

@@ -153,7 +153,8 @@ func Evaluate(st State, revoked []Source, act inboxannounce.Activity, now time.T
 
 // Candidates answers every instant Evaluate asks at about for these inputs,
 // each once and oldest first: the instant of each admin action this device
-// has not settled and that is inside ReplayWindow. A client asks the server
+// has not settled, inside ReplayWindow and not after now (this device's
+// clock behind the server's). A client asks the server
 // about exactly these before it evaluates, and asks nothing when there are
 // none.
 func Candidates(st State, revoked []Source, now time.Time) []time.Time {
@@ -166,7 +167,7 @@ func Candidates(st State, revoked []Source, now time.Time) []time.Time {
 	var out []time.Time
 	for _, s := range revoked {
 		k := keyOf(s)
-		if seen[k] || s.At.Before(now.Add(-ReplayWindow)) || asked[k.At] {
+		if seen[k] || s.At.Before(now.Add(-ReplayWindow)) || s.At.After(now) || asked[k.At] {
 			continue
 		}
 		asked[k.At] = true
