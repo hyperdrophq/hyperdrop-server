@@ -124,7 +124,7 @@ func TestAnExpectedComputerArrivesAndIsApproved(t *testing.T) {
 	f := newWebFixture(t, true)
 	k := newComputerKey(t)
 	start := time.Now()
-	exp := expectDesktop(t, f, f.aliceDevice, k, "Work‮ Mac")
+	exp := expectDesktop(t, f, f.aliceDevice, k, "Work\u202e Mac")
 	if exp.ID == "" {
 		t.Fatalf("expect %+v", exp)
 	}
