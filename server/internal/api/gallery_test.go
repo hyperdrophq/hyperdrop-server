@@ -433,3 +433,25 @@ func TestClosingADeepLinkedItemReturnsToTheGrid(t *testing.T) {
 		t.Fatal("the close still goes Back unconditionally, which leaves a deep-linked page")
 	}
 }
+
+// A gallery's link preview counts what it shows by kind ("2 photos · 1
+// video"), where any other share counts files.
+func TestAGalleryCardCountsPhotosAndVideos(t *testing.T) {
+	h := newTestAPI(t)
+	id := newMediaShare(t, h, map[string]string{
+		"beach.jpg": "photo-bytes", "cliff.jpg": "photo-bytes", "clip.mp4": "video-bytes",
+	})
+	rec := doReqUA(t, h, "/share/"+id, telegramUA)
+	if rec.Code != 200 {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	desc := metaContent(rec.Body.String(), "og:description")
+	if !strings.HasPrefix(desc, "2 photos · 1 video · ") || strings.Contains(desc, "files") {
+		t.Errorf("og:description = %q, want it to start with the kinds", desc)
+	}
+	ordinary, _ := shareWithFiles(t, h, "plain", map[string]string{"a.jpg": "x", "b.jpg": "y"})
+	rec = doReqUA(t, h, "/share/"+ordinary, telegramUA)
+	if desc := metaContent(rec.Body.String(), "og:description"); !strings.HasPrefix(desc, "2 files · ") {
+		t.Errorf("an ordinary share's og:description = %q, want the file count", desc)
+	}
+}
