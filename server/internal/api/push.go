@@ -130,7 +130,7 @@ func (h *handler) deletePush(w http.ResponseWriter, r *http.Request) {
 // putActivity records whether a computer's owner is at it. The server
 // leaves announcing to a computer of the account that saw its owner within
 // desktopIdleLimit; anything else clears the mark. A report of the owner at
-// it also records the span from the input it last saw until now, which
+// it also records the activity span ending at the input it last saw, which
 // GET /api/me/presence reads.
 func (h *handler) putActivity(w http.ResponseWriter, r *http.Request) {
 	var in struct {
@@ -148,7 +148,7 @@ func (h *handler) putActivity(w http.ResponseWriter, r *http.Request) {
 		t := now.Add(-time.Duration(in.IdleSeconds) * time.Second)
 		at = &t
 	}
-	if err := h.db.ReportConsoleActivity(h.callerToken(r).SHA256, at, now); err != nil {
+	if err := h.db.ReportConsoleActivity(h.callerToken(r).SHA256, at); err != nil {
 		writeRefusal(w, err)
 		return
 	}

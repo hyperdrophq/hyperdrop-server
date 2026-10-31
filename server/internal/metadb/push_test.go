@@ -563,7 +563,7 @@ func TestAReportSetsTheMarkAndTheSpanInOneWrite(t *testing.T) {
 	mac := tokenOf(t, db, "alice", h).ID
 	seen := at.Add(-30 * time.Second)
 	before := db.writeCount()
-	must(t, db.ReportConsoleActivity(h, &seen, at))
+	must(t, db.ReportConsoleActivity(h, &seen))
 	if n := db.writeCount() - before; n != 1 {
 		t.Fatalf("a report took %d writes, want 1", n)
 	}
@@ -577,7 +577,7 @@ func TestAReportSetsTheMarkAndTheSpanInOneWrite(t *testing.T) {
 		t.Fatalf("the reported span reads %q, want self", got)
 	}
 	// Not at it: the mark clears and no span is recorded.
-	must(t, db.ReportConsoleActivity(h, nil, at.Add(time.Hour)))
+	must(t, db.ReportConsoleActivity(h, nil))
 	if active, _ := db.DesktopActiveSince("alice", at.Add(-time.Hour)); active {
 		t.Fatal("a report of nobody at it kept the mark")
 	}
@@ -585,5 +585,48 @@ func TestAReportSetsTheMarkAndTheSpanInOneWrite(t *testing.T) {
 		t.Fatalf("a report of nobody at it left %d spans, want 1", n)
 	}
 	// A hash naming no token changes nothing.
-	must(t, db.ReportConsoleActivity(TokenHash("gone"), &seen, at))
+	must(t, db.ReportConsoleActivity(TokenHash("gone"), &seen))
+}
+
+func TestAReportedSpanEndsAtTheLastInput(t *testing.T) {
+	db := openTest(t)
+	h := pushUser(t, db, "alice")
+	if _, err := db.w.Exec(`UPDATE tokens SET client_platform = 'windows' WHERE sha256 = ?`, h); err != nil {
+		t.Fatal(err)
+	}
+	pc := tokenOf(t, db, "alice", h).ID
+	mac := desktopToken(t, db, "alice", "MacBook", "macos")
+	// The last input was at T; the report arrives 119 s later.
+	must(t, db.ReportConsoleActivity(h, &at))
+	if got := presenceOf(t, db, "alice", pc, at.Add(119*time.Second)); got != PresenceSelf {
+		t.Fatalf("119 s after the last input = %q, want self", got)
+	}
+	if got := presenceOf(t, db, "alice", pc, at.Add(150*time.Second)); got != PresenceNone {
+		t.Fatalf("150 s after the last input = %q, want none", got)
+	}
+	if got := presenceOf(t, db, "alice", mac, at.Add(150*time.Second)); got != PresenceNone {
+		t.Fatalf("another computer, 150 s after the last input = %q, want none", got)
+	}
+}
+
+func TestASittingReportedEveryMinuteStaysOneSpan(t *testing.T) {
+	db := openTest(t)
+	h := pushUser(t, db, "alice")
+	if _, err := db.w.Exec(`UPDATE tokens SET client_platform = 'windows' WHERE sha256 = ?`, h); err != nil {
+		t.Fatal(err)
+	}
+	pc := tokenOf(t, db, "alice", h).ID
+	for i := range 3 {
+		seen := at.Add(time.Duration(i) * time.Minute)
+		must(t, db.ReportConsoleActivity(h, &seen))
+	}
+	if n := spanCount(t, db, pc); n != 1 {
+		t.Fatalf("a sitting reported every minute left %d spans, want 1", n)
+	}
+	if got := presenceOf(t, db, "alice", pc, at.Add(130*time.Second)); got != PresenceSelf {
+		t.Fatalf("10 s after the last input = %q, want self", got)
+	}
+	if got := presenceOf(t, db, "alice", pc, at.Add(2*time.Minute+121*time.Second)); got != PresenceNone {
+		t.Fatalf("121 s after the last input = %q, want none", got)
+	}
 }

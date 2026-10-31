@@ -183,9 +183,10 @@ func (db *DB) SetConsoleActivity(tokenHash string, at *time.Time) error {
 
 // ReportConsoleActivity is one computer's activity report in one write: it
 // records when the token's computer last saw its owner (nil: not now) and,
-// when it did, the activity span from then until now. A hash naming no
-// token changes nothing.
-func (db *DB) ReportConsoleActivity(tokenHash string, at *time.Time, now time.Time) error {
+// when it did, the activity span ending at that input, so a computer counts
+// as in use for ActiveIdleLimit after the owner's last input however late
+// the report arrives. A hash naming no token changes nothing.
+func (db *DB) ReportConsoleActivity(tokenHash string, at *time.Time) error {
 	return db.write(func(tx *sql.Tx) error {
 		var id string
 		err := tx.QueryRow(`UPDATE tokens SET active_at = ? WHERE sha256 = ? RETURNING id`, toNSPtr(at), tokenHash).Scan(&id)
@@ -197,7 +198,7 @@ func (db *DB) ReportConsoleActivity(tokenHash string, at *time.Time, now time.Ti
 		case at == nil:
 			return nil
 		}
-		return recordActivitySpan(tx, id, *at, now)
+		return recordActivitySpan(tx, id, *at, *at)
 	})
 }
 
