@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -28,6 +29,13 @@ const ComputerKeyPrefix = "hddesk2:"
 // builds the same text itself; TestServerDesktopArriveMessageFixture here
 // and the server's TestDesktopArriveMessageFixture hold one fixture.
 const ArrivePrefix = "hddesk2-arrive\n"
+
+// ComputerCodeFor is how long a phone-first computer shows one code, and how
+// long a phone waits for it to arrive. The server's expectation lasts as
+// long (server/internal/api desktopExpectFor, pinned to this by
+// TestTheExpectationLastsAsLongAsTheCode), so an address typed while the
+// code shows finds it.
+const ComputerCodeFor = 5 * time.Minute
 
 // computerLabelMax bounds a code's label in bytes.
 const computerLabelMax = 256

@@ -128,8 +128,8 @@ func TestAnExpectedComputerArrivesAndIsApproved(t *testing.T) {
 	if exp.ID == "" {
 		t.Fatalf("expect %+v", exp)
 	}
-	if d := exp.ExpiresAt.Sub(start); d < 2*time.Minute-5*time.Second || d > 2*time.Minute+5*time.Second {
-		t.Fatalf("expiresAt is %v from now, want 2 minutes", d)
+	if d := exp.ExpiresAt.Sub(start); d < 5*time.Minute-5*time.Second || d > 5*time.Minute+5*time.Second {
+		t.Fatalf("expiresAt is %v from now, want 5 minutes", d)
 	}
 	if rec, out := arrivalReq(t, f, f.aliceDevice, exp.ID); rec.Code != 202 || out.State != "expected" {
 		t.Fatalf("before the arrival: %d %s, want 202 expected", rec.Code, rec.Body)
@@ -218,7 +218,7 @@ func TestArriveAtAServerExpectingNoSuchKeyIsNoExpectedSignIn(t *testing.T) {
 
 	lapsed := newComputerKey(t)
 	expectDesktop(t, f, f.aliceDevice, lapsed, "Mac")
-	now = now.Add(webSignInUnclaimedFor)
+	now = now.Add(desktopExpectFor)
 	refuse("an expectation that ran out", lapsed)
 
 	used := newComputerKey(t)
@@ -296,17 +296,21 @@ func TestExpectAppliesTheClaimsRules(t *testing.T) {
 			}
 		}
 	})
-	// A second expect of one key burns the first: two phones scanned the
-	// code, so neither signs the computer in.
-	t.Run("one key expected twice", func(t *testing.T) {
+	// One key is one spelling: a key whose unused trailing bits are set
+	// decodes to the same bytes, and is refused, so it can never stand for
+	// a key already expected.
+	t.Run("a key spelled another way", func(t *testing.T) {
 		f := newWebFixture(t, true)
-		bob := seedUser(t, f.db, "bob")
 		k := newComputerKey(t)
-		first := expectDesktop(t, f, f.aliceDevice, k, "Mac")
-		wantDesktopExpired(t, "the second expect", expectReq(t, f, bob, k, "Mac"))
-		rec, _ := arrivalReq(t, f, f.aliceDevice, first.ID)
-		wantDesktopExpired(t, "the first after the second", rec)
-		wantNoExpected(t, "the arrival", arriveReq(t, f, k.pub, k.proof(f.hd.fs.ServerID())))
+		alt := otherSpelling(t, k.pub)
+		if b1, _ := base64.RawURLEncoding.DecodeString(k.pub); string(b1) != mustDecodeLoose(t, alt) {
+			t.Fatal("the two spellings are not one key")
+		}
+		expectDesktop(t, f, f.aliceDevice, k, "Mac")
+		body := `{"key":"` + alt + `","label":"Mac","platform":"macos"}`
+		wantRefusal(t, "the other spelling", approverReq(t, f, "/api/me/desktop-sign-ins/expect", f.aliceDevice, body), 400, "invalid")
+		wantNoExpected(t, "an arrival with the other spelling", arriveReq(t, f, alt, k.proof(f.hd.fs.ServerID())))
+		arriveDesktop(t, f, k)
 	})
 	// An admin's account promoted between the expect and the poll mints
 	// nothing: the mint asks again.
@@ -333,6 +337,89 @@ func wantNoNumber(t *testing.T, rec *httptest.ResponseRecorder) {
 	t.Helper()
 	if strings.Contains(rec.Body.String(), "number") {
 		t.Fatalf("the phone's read carries the number: %s", rec.Body)
+	}
+}
+
+// otherSpelling is key with its last character's unused bits set: the
+// same 32 bytes under a loose decoder.
+func otherSpelling(t *testing.T, key string) string {
+	t.Helper()
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+	last := strings.IndexByte(alphabet, key[len(key)-1])
+	if last < 0 || last&3 != 0 {
+		t.Fatalf("key %q does not end on a canonical character", key)
+	}
+	return key[:len(key)-1] + string(alphabet[last|1])
+}
+
+func mustDecodeLoose(t *testing.T, s string) string {
+	t.Helper()
+	b, err := base64.RawURLEncoding.DecodeString(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// A key two phones expected stays burned: a third expect of it, from either
+// account or a third, starts nothing, and the computer holding it signs in
+// nowhere, so whoever saw the code cannot expect it again after the burn and
+// own the expectation. Both orders: the owner first, then whoever saw the
+// code, and the other way round.
+func TestABurnedKeyStaysBurned(t *testing.T) {
+	for _, ownerFirst := range []bool{true, false} {
+		name := "the owner first"
+		if !ownerFirst {
+			name = "the attacker first"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newWebFixture(t, true)
+			now := time.Now()
+			f.hd.desktopSignIns.clock = func() time.Time { return now }
+			owner, attacker := f.aliceDevice, seedUser(t, f.db, "mallory")
+			carol := seedUser(t, f.db, "carol")
+			k := newComputerKey(t)
+			first, second := owner, attacker
+			if !ownerFirst {
+				first, second = attacker, owner
+			}
+			exp := expectDesktop(t, f, first, k, "Mac")
+			wantDesktopExpired(t, "the second expect", expectReq(t, f, second, k, "Mac"))
+			for who, tok := range map[string]string{"the owner": owner, "the attacker": attacker, "a third account": carol} {
+				wantDesktopExpired(t, who+"'s third expect", expectReq(t, f, tok, k, "Mac"))
+			}
+			rec, _ := arrivalReq(t, f, first, exp.ID)
+			wantDesktopExpired(t, "the first expectation after the burn", rec)
+			rec = arriveReq(t, f, k.pub, k.proof(f.hd.fs.ServerID()))
+			wantNoExpected(t, "the computer's arrival", rec)
+			// Still burned just before burnedKeyFor, forgotten after it.
+			now = now.Add(burnedKeyFor - time.Second)
+			wantDesktopExpired(t, "an expect just before the burn ends", expectReq(t, f, attacker, k, "Mac"))
+			now = now.Add(time.Second)
+			expectDesktop(t, f, attacker, k, "Mac")
+			// No account's phone signed a computer in.
+			for acct, tok := range map[string]string{"alice": owner, "mallory": attacker, "carol": carol} {
+				u, err := f.db.User(acct)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if n, _ := f.db.SignInsApprovedSince(tokenNamed(u, metadb.TokenHash(tok)).ID, time.Now().Add(-time.Hour)); n != 0 {
+					t.Fatalf("%s signed a computer in", acct)
+				}
+			}
+		})
+	}
+}
+
+// Burned keys count against the book's cap with the live requests.
+func TestBurnedKeysCountAgainstTheCap(t *testing.T) {
+	now := time.Now()
+	b := webSignIns{burned: map[string]time.Time{}}
+	for i := range webSignInMax {
+		b.burned[strconv.Itoa(i)] = now.Add(time.Hour)
+	}
+	if _, _, ok, err := b.expect("fresh", "Mac", "macos", "alice", "t1", now); ok || err != errWebSignInsFull {
+		t.Fatalf("an expect with the book full of burned keys: ok %v err %v", ok, err)
 	}
 }
 
@@ -390,7 +477,7 @@ func TestAnExpectExpires(t *testing.T) {
 	f.hd.desktopSignIns.clock = func() time.Time { return now }
 	k := newComputerKey(t)
 	exp := expectDesktop(t, f, f.aliceDevice, k, "Mac")
-	now = now.Add(webSignInUnclaimedFor - time.Second)
+	now = now.Add(desktopExpectFor - time.Second)
 	if rec, out := arrivalReq(t, f, f.aliceDevice, exp.ID); rec.Code != 202 || out.State != "expected" {
 		t.Fatalf("just before: %d %s", rec.Code, rec.Body)
 	}

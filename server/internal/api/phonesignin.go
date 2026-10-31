@@ -131,6 +131,11 @@ type webSignIn struct {
 type webSignIns struct {
 	mu sync.Mutex
 	m  map[string]*webSignIn
+	// burned holds each phone-first key a second expect burned, until the
+	// longest a request for it could have lived (burnedKeyFor): no later
+	// expect of the key, from any account, starts a request. Its entries
+	// count against webSignInMax with the live requests.
+	burned map[string]time.Time
 	// clock is the book's time, time.Now when nil.
 	clock func() time.Time
 }
@@ -147,6 +152,11 @@ func (b *webSignIns) sweep(now time.Time) {
 	for id, s := range b.m {
 		if !now.Before(s.until) {
 			delete(b.m, id)
+		}
+	}
+	for key, until := range b.burned {
+		if !now.Before(until) {
+			delete(b.burned, key)
 		}
 	}
 }
@@ -375,7 +385,7 @@ func (b *webSignIns) deny(id, user, tokenID string, now time.Time) bool {
 	return true
 }
 
-// clear drops every request.
+// clear drops every request. A burned key stays burned.
 func (b *webSignIns) clear() {
 	b.mu.Lock()
 	defer b.mu.Unlock()

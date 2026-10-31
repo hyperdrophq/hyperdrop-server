@@ -30,7 +30,9 @@ import (
 // client header, no browser, the version window, the switch, the address
 // lockout), and answers every arrival it cannot match, whatever the reason,
 // with the one 404 no-expected-sign-in, counted on the lockout as a wrong
-// guess: the answer says nothing about which keys any account expects.
+// guess: the answer says nothing about which keys any account expects. A
+// burned key is one of those: no request expects it, and none can until
+// it is forgotten.
 
 // desktopArrivePrefix starts the text a phone-first computer signs, core/
 // joincode's DesktopArrivePrefix. TestDesktopArriveMessageFixture here and
@@ -46,32 +48,54 @@ func desktopArriveMessage(serverID, key string) string {
 	return desktopArrivePrefix + serverID + "\n" + key
 }
 
+// desktopExpectFor is how long an expectation waits for its computer: as
+// long as the computer shows its code (core/cli phoneSignInCodeFor, which
+// is core/joincode.ComputerCodeFor; TestTheExpectationLastsAsLongAsTheCode
+// there reads this line), so an address typed while the code shows finds
+// the expectation.
+const desktopExpectFor = 5 * time.Minute
+
+// burnedKeyFor is how long a burned key stays burned: the longest a request
+// for it could have lived, expected and then arrived.
+const burnedKeyFor = desktopExpectFor + webSignInClaimedFor
+
 // computerPlatforms are the systems a phone-first computer may name.
 var computerPlatforms = map[string]bool{"macos": true, "windows": true, "linux": true}
 
 // decodeB64 is s decoded as unpadded base64url when it decodes to exactly n
-// bytes; ok is false otherwise.
+// bytes and s is that value's one spelling (its unused trailing bits zero,
+// as core/joincode writes it), so one key is always one string; ok is
+// false otherwise.
 func decodeB64(s string, n int) ([]byte, bool) {
-	b, err := base64.RawURLEncoding.DecodeString(s)
-	if err != nil || len(b) != n {
+	b, err := base64.RawURLEncoding.Strict().DecodeString(s)
+	if err != nil || len(b) != n || base64.RawURLEncoding.EncodeToString(b) != s {
 		return nil, false
 	}
 	return b, true
 }
 
 // expect starts a phone-first request: account user's token tokenID
-// expects a computer holding key, which calls itself label on platform. A
-// key some live request already expects burns that request and starts
-// none (ok false): two phones scanned one code, so neither signs the
-// computer in. Like a claim, an expect drops every other live request the
-// account claimed or expects in this book.
+// expects a computer holding key, which calls itself label on platform,
+// for desktopExpectFor. A key some live request already expects burns that
+// request and the key itself (b.burned): two phones scanned one code, so
+// neither signs the computer in, and no later expect of the key, from any
+// account, starts a request until burnedKeyFor passes. Each such expect
+// answers ok false. Like a claim, an expect drops every other live request
+// the account claimed or expects in this book.
 func (b *webSignIns) expect(key, label, platform, user, tokenID string, now time.Time) (id string, until time.Time, ok bool, err error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.sweep(now)
+	if _, burned := b.burned[key]; burned {
+		return "", time.Time{}, false, nil
+	}
 	for rid, r := range b.m {
 		if r.key == key {
 			delete(b.m, rid)
+			if b.burned == nil {
+				b.burned = map[string]time.Time{}
+			}
+			b.burned[key] = now.Add(burnedKeyFor)
 			return "", time.Time{}, false, nil
 		}
 	}
@@ -80,13 +104,13 @@ func (b *webSignIns) expect(key, label, platform, user, tokenID string, now time
 			delete(b.m, oid)
 		}
 	}
-	if len(b.m) >= webSignInMax {
+	if len(b.m)+len(b.burned) >= webSignInMax {
 		return "", time.Time{}, false, errWebSignInsFull
 	}
 	if b.m == nil {
 		b.m = map[string]*webSignIn{}
 	}
-	id, until = webSecret(), now.Add(webSignInUnclaimedFor)
+	id, until = webSecret(), now.Add(desktopExpectFor)
 	b.m[id] = &webSignIn{key: key, label: label, platform: platform, state: webSignInExpected,
 		user: user, tokenID: tokenID, until: until}
 	return id, until, true, nil
@@ -178,8 +202,8 @@ func (h *handler) expectDesktopSignIn(w http.ResponseWriter, r *http.Request) {
 }
 
 // writeNoExpectedSignIn answers an arrival the server cannot match: an
-// unknown key, an expectation that ran out, was cancelled or already
-// arrived, or a proof that does not verify. One answer for all.
+// unknown or burned key, an expectation that ran out, was cancelled or
+// already arrived, or a proof that does not verify. One answer for all.
 func writeNoExpectedSignIn(w http.ResponseWriter) {
 	writeErrorCode(w, http.StatusNotFound, "no-expected-sign-in", "this server expects no computer holding this sign-in code's key")
 }

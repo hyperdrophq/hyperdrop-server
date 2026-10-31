@@ -5,8 +5,13 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fixtureKey is 32 bytes 0..31, base64url.
@@ -115,5 +120,33 @@ func TestAProofVerifiesForItsServerAlone(t *testing.T) {
 		if s := fmt.Sprintf(verb, p); s != "ComputerKeyPair{Key:"+p.Key+"}" {
 			t.Fatalf("%s formats the pair as %q", verb, s)
 		}
+	}
+}
+
+// The server's expectation lives as long as the computer shows its code. The
+// server links no client package, so this reads its source.
+func TestTheExpectationLastsAsLongAsTheCode(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("..", "..", "server", "internal", "api", "desktopexpect.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^const desktopExpectFor = (\d+) \* time\.Minute$`).FindSubmatch(src)
+	if m == nil {
+		t.Fatal("server/internal/api/desktopexpect.go declares no desktopExpectFor in minutes")
+	}
+	n, _ := strconv.Atoi(string(m[1]))
+	if got := time.Duration(n) * time.Minute; got != ComputerCodeFor {
+		t.Fatalf("the server's expectation lasts %v, the computer's code %v", got, ComputerCodeFor)
+	}
+}
+
+// fixtureKey's two spellings are one key to a loose decoder, which is why
+// the strict one refuses the second.
+func TestTheOtherSpellingIsTheSameBytes(t *testing.T) {
+	alt := fixtureKey[:len(fixtureKey)-1] + "9"
+	a, _ := base64.RawURLEncoding.DecodeString(fixtureKey)
+	b, err := base64.RawURLEncoding.DecodeString(alt)
+	if err != nil || string(a) != string(b) {
+		t.Fatalf("%q and %q decode apart: %v", fixtureKey, alt, err)
 	}
 }
