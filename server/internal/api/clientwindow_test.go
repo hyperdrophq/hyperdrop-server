@@ -26,6 +26,7 @@ func TestAClientOutsideTheWindowIsRefused(t *testing.T) {
 	}{
 		{"1.3.9 macos", "client-outdated", http.StatusConflict},
 		{"0.9.0 linux", "client-outdated", http.StatusConflict},
+		{"1.7.0 macos", "server-outdated", http.StatusConflict},
 		{"1.8.0 macos", "server-outdated", http.StatusConflict},
 		{"2.5.0 macos", "server-outdated", http.StatusConflict},
 	} {

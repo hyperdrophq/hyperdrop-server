@@ -24,6 +24,10 @@ var windowExempt = map[string]bool{
 	"POST /api/me/totp/confirm": true,
 }
 
+// A client checks compatibility before it sends a credential; this check stops
+// what that cannot: a long-running client (sync, an MCP session) that a server
+// update left outside the window.
+//
 // refuseClientOutsideWindow answers 409 and reports true when the client
 // version a request names (X-HyperDrop-Client) is outside this server's
 // window (core/compatwindow.Compatible, the rule the clients apply to a
