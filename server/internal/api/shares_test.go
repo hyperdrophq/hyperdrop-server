@@ -43,11 +43,28 @@ var stepUpRoutes = map[string]bool{
 	"PATCH /api/server/settings": true,
 }
 
+// resetsAnAccount reports whether a request sets another account's password
+// (PATCH /api/users/{name} naming one) or clears its second factor
+// (DELETE /api/users/{name}/totp), which take the caller's step-up.
+func resetsAnAccount(method, path, body string) bool {
+	rest, ok := strings.CutPrefix(path, "/api/users/")
+	if !ok || rest == "" {
+		return false
+	}
+	switch {
+	case method == http.MethodDelete && strings.HasSuffix(rest, "/totp"):
+		return true
+	case method == http.MethodPatch && !strings.Contains(rest, "/"):
+		return strings.Contains(body, `"resetPassword"`) || strings.Contains(body, `"password"`)
+	}
+	return false
+}
+
 // withStepUp adds the seeded admin's password and code to a JSON object body
 // (or an empty one) for a step-up route that names none.
 func withStepUp(t *testing.T, method, path, token, body string) string {
 	t.Helper()
-	if token != testToken || !stepUpRoutes[method+" "+path] || strings.Contains(body, "currentPassword") {
+	if token != testToken || !(stepUpRoutes[method+" "+path] || resetsAnAccount(method, path, body)) || strings.Contains(body, "currentPassword") {
 		return body
 	}
 	fields := map[string]any{}

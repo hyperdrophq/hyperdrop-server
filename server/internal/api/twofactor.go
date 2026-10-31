@@ -448,9 +448,7 @@ func (h *handler) adminResetTOTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		disable = h.db.DisableTOTP
-	} else if (creds.CurrentPassword != "" || creds.TOTP != "") &&
-		!h.requireCurrentPasswordAndCode(w, r, creds.CurrentPassword, creds.TOTP) {
-		// Credentials a plain user's reset carries are verified.
+	} else if !h.requireCurrentPasswordAndCode(w, r, creds.CurrentPassword, creds.TOTP) {
 		return
 	}
 	switch err := disable(name); {

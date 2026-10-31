@@ -288,10 +288,8 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 	if stepUp && !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
-	// A new password for an account that is not an admin needs no step-up,
-	// but credentials the request carries are verified.
+	// A new password for any account takes the caller's step-up.
 	if !stepUp && (req.ResetPassword || req.Password != "") &&
-		(req.CurrentPassword != "" || req.TOTP != "") &&
 		!h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}

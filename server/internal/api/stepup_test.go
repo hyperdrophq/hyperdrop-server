@@ -70,7 +70,7 @@ func TestPromotingAndRecredentialingAnAdminNeedTheStepUp(t *testing.T) {
 		// way around it.
 		{"/api/users/admin", `{"password":"thief-chosen-pw"}`},
 	} {
-		wantStepUpRequired(t, "PATCH "+c.path+" "+c.body, doReq(t, h, "PATCH", c.path, testToken, c.body))
+		wantStepUpRequired(t, "PATCH "+c.path+" "+c.body, doReqBare(t, h, "PATCH", c.path, testToken, c.body))
 	}
 	if u, _ := um.User("alice"); u.IsAdmin() {
 		t.Fatal("a refused promotion still promoted")
@@ -78,8 +78,9 @@ func TestPromotingAndRecredentialingAnAdminNeedTheStepUp(t *testing.T) {
 	if _, err := um.Authenticate("bob", "bob-pw"); err != nil {
 		t.Fatal("a refused password change still changed the password")
 	}
-	// Edits that grant nothing stay a bearer-token matter: a user's password,
-	// an admin's limits, and an admin row that keeps its role.
+	// Edits that set no admin's credentials and promote no one need no
+	// step-up: an admin's limits and an admin row that keeps its role. A
+	// user's new password takes the caller's step-up, which doReq sends.
 	for _, c := range []struct{ path, body string }{
 		{"/api/users/alice", `{"password":"alice-new-pw"}`},
 		{"/api/users/bob", `{"quotaBytes":10}`},
@@ -110,7 +111,7 @@ func TestClearingAnAdminsFactorNeedsTheStepUp(t *testing.T) {
 		t.Fatalf("login bob: %d", code)
 	}
 	enableTOTP(t, h, bob, "bob-pw")
-	wantStepUpRequired(t, "no body", doReq(t, h, "DELETE", "/api/users/bob/totp", testToken, ""))
+	wantStepUpRequired(t, "no body", doReqBare(t, h, "DELETE", "/api/users/bob/totp", testToken, ""))
 	if u, _ := um.User("bob"); !u.TwoFactorEnabled() {
 		t.Fatal("a refused reset still cleared the factor")
 	}
@@ -118,7 +119,7 @@ func TestClearingAnAdminsFactorNeedsTheStepUp(t *testing.T) {
 		`{"currentPassword":"`+testAdminPassword+`"`+seededAdminTOTP(t)+`}`); rec.Code != 200 {
 		t.Fatalf("reset with step-up: %d %s", rec.Code, rec.Body)
 	}
-	// A user's factor is still the lost-phone answer, bearer token alone.
+	// A user's factor is cleared with the caller's step-up too.
 	enableTOTP(t, h, alice, "alice-pw")
 	if rec := doReq(t, h, "DELETE", "/api/users/alice/totp", testToken, ""); rec.Code != 200 {
 		t.Fatalf("reset a user's factor: %d %s", rec.Code, rec.Body)
@@ -142,8 +143,8 @@ func TestAStolenAdminTokenCannotReachTheUpdateRoute(t *testing.T) {
 	// The same token through the other doors: a user promoted, the real
 	// admin re-passworded.
 	doReq(t, h, "POST", "/api/users", stolen, `{"username":"mallory","password":"mallory-pw","quotaBytes":1}`)
-	wantStepUpRequired(t, "promote", doReq(t, h, "PATCH", "/api/users/mallory", stolen, `{"role":"admin"}`))
-	wantStepUpRequired(t, "re-password the admin", doReq(t, h, "PATCH", "/api/users/admin", stolen, `{"password":"mallory-pw"}`))
+	wantStepUpRequired(t, "promote", doReqBare(t, h, "PATCH", "/api/users/mallory", stolen, `{"role":"admin"}`))
+	wantStepUpRequired(t, "re-password the admin", doReqBare(t, h, "PATCH", "/api/users/admin", stolen, `{"password":"mallory-pw"}`))
 
 	mallory, code := login(t, h, "mallory", "mallory-pw")
 	if code != 200 {

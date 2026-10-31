@@ -314,7 +314,7 @@ func TestTheAdminResetRefusesToTargetTheCaller(t *testing.T) {
 	seedUser(t, um, "alice")
 	enableTOTP(t, h, testToken, testAdminPassword)
 
-	rec := doReq(t, h, "DELETE", "/api/users/admin/totp", testToken, "")
+	rec := doReqBare(t, h, "DELETE", "/api/users/admin/totp", testToken, "")
 	if rec.Code != 403 || !strings.Contains(rec.Body.String(), "totp-self-reset") {
 		t.Fatalf("admin self-reset = %d %s, want 403 totp-self-reset", rec.Code, rec.Body)
 	}
@@ -384,5 +384,18 @@ func TestRegeneratingRecoveryCodesInvalidatesTheOldSet(t *testing.T) {
 	}
 	if rec := tryLogin(t, h, "admin", testAdminPassword, out.RecoveryCodes[0]); rec.Code != 200 {
 		t.Fatalf("new recovery code = %d, want 200", rec.Code)
+	}
+}
+
+func TestResettingAPlainUsersFactorNeedsTheStepUp(t *testing.T) {
+	h, um, _ := newMultiUserAPI(t)
+	tok := seedUser(t, um, "alice")
+	enableTOTP(t, h, tok, "alice-pw")
+	rec := doReqBare(t, h, "DELETE", "/api/users/alice/totp", testToken, "")
+	if rec.Code != 403 || errCode(t, rec.Body.String()) != "step-up-required" {
+		t.Fatalf("reset without a step-up = %d %s, want 403 step-up-required", rec.Code, rec.Body)
+	}
+	if rec := tryLogin(t, h, "alice", "alice-pw", ""); rec.Code != 401 {
+		t.Fatalf("alice login after the refused reset = %d, want 401 (factor still on)", rec.Code)
 	}
 }

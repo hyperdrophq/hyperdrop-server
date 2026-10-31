@@ -341,7 +341,7 @@ func TestAnAdminPasswordResetVoidsTheKnownBrowserCookie(t *testing.T) {
 	next := laneAddrs(0)
 	_, known := keptSignIn(t, f, next())
 	wantKnownLane(t, f, known, next(), true, "before the reset")
-	if rec := doReqFrom(t, f.h, "PATCH", "/api/users/alice", testToken, `{"password":"`+strongPassword+`"}`, next()); rec.Code != 200 {
+	if rec := doReqFrom(t, f.h, "PATCH", "/api/users/alice", testToken, `{"password":"`+strongPassword+`","currentPassword":"`+testAdminPassword+`"`+seededAdminTOTP(t)+`}`, next()); rec.Code != 200 {
 		t.Fatalf("the admin setting alice's password: %d %s", rec.Code, rec.Body)
 	}
 	wantKnownLane(t, f, known, next(), false, "after the admin set alice's password")
@@ -351,7 +351,7 @@ func TestAnAdminPasswordResetVoidsTheKnownBrowserCookie(t *testing.T) {
 func TestAKeptSignInAfterAPasswordResetMintsACookieThatHolds(t *testing.T) {
 	f := newWebFixture(t, true)
 	next := laneAddrs(0)
-	if rec := doReqFrom(t, f.h, "PATCH", "/api/users/alice", testToken, `{"password":"`+strongPassword+`"}`, next()); rec.Code != 200 {
+	if rec := doReqFrom(t, f.h, "PATCH", "/api/users/alice", testToken, `{"password":"`+strongPassword+`","currentPassword":"`+testAdminPassword+`"`+seededAdminTOTP(t)+`}`, next()); rec.Code != 200 {
 		t.Fatalf("the admin setting alice's password: %d %s", rec.Code, rec.Body)
 	}
 	rec := f.req(t, "POST", "/api/web/session", "", `{"username":"alice","password":"`+strongPassword+`","keep":true}`, from(next()))

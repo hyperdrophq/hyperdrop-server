@@ -356,3 +356,17 @@ func TestAnotherAdminCanBeDeleted(t *testing.T) {
 		t.Fatalf("bob survived: %v", err)
 	}
 }
+
+func TestResettingAPlainUsersPasswordNeedsTheStepUp(t *testing.T) {
+	h, um, _ := newMultiUserAPI(t)
+	alice := seedUser(t, um, "alice")
+	for _, body := range []string{`{"resetPassword":true}`, `{"password":"grape-stapler-9"}`} {
+		rec := doReqBare(t, h, "PATCH", "/api/users/alice", testToken, body)
+		if rec.Code != 403 || errCode(t, rec.Body.String()) != "step-up-required" {
+			t.Fatalf("PATCH %s without a step-up = %d %s, want 403 step-up-required", body, rec.Code, rec.Body)
+		}
+	}
+	if rec := doReq(t, h, "GET", "/api/me", alice, ""); rec.Code != 200 {
+		t.Fatalf("alice's token after the refused resets: %d, want 200", rec.Code)
+	}
+}

@@ -442,3 +442,25 @@ func TestARestrictedOwnersBearerFetchesNothingPublicRoutesHide(t *testing.T) {
 		t.Errorf("restricted owner's protected fetch = %d, want the anonymous answer %d", rec.Code, anon.Code)
 	}
 }
+
+// Once an admin has a second factor, releasing the served free name does not
+// reopen first setup to a restricted admin.
+func TestAReleasedFreeNameStaysClosedOnceAnAdminEnrolled(t *testing.T) {
+	upd, _ := testDDNS(t)
+	b := testBackend(t)
+	dom := testDomain(t)
+	if err := dom.Adopt(ddns.FQDN("mynas")); err != nil {
+		t.Fatal(err)
+	}
+	h := New(b, "2.0.0", dom, upd)
+	if _, err := b.DB.CreateUser("ops", "ops-pw-123456", metadb.RoleAdmin, metadb.Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	ops, err := b.DB.MintToken("ops", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := fmt.Sprintf(`{"name":"othername","currentPassword":%q}`, "ops-pw-123456")
+	rec := doReq(t, h, "PUT", "/api/ddns", ops, body)
+	wantSetupRequired(t, "PUT /api/ddns by a restricted admin after the served name was released", rec)
+}

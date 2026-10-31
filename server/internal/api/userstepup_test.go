@@ -18,18 +18,6 @@ func TestAPlainUsersPasswordResetVerifiesTheStepUpItCarries(t *testing.T) {
 	}
 }
 
-func TestAPlainUsersPasswordResetWithoutAStepUpStillWorks(t *testing.T) {
-	h, db, _ := newMultiUserAPI(t)
-	seedUser(t, db, "alice")
-	rec := doReqBare(t, h, "PATCH", "/api/users/alice", testToken, `{"resetPassword":true}`)
-	if rec.Code != 200 {
-		t.Fatalf("reset without a step-up: %d %s", rec.Code, rec.Body)
-	}
-	if _, err := db.Authenticate("alice", "alice-pw"); err == nil {
-		t.Fatal("the old password still works")
-	}
-}
-
 func TestAPlainUsersPasswordResetAcceptsTheStepUpItCarries(t *testing.T) {
 	h, db, _ := newMultiUserAPI(t)
 	seedUser(t, db, "alice")
@@ -52,15 +40,5 @@ func TestAPlainUsersTOTPResetVerifiesTheStepUpItCarries(t *testing.T) {
 	u, err := db.User("alice")
 	if err != nil || !u.TwoFactorEnabled() {
 		t.Fatalf("the factor was cleared despite the refused step-up: %+v %v", u, err)
-	}
-}
-
-func TestAPlainUsersTOTPResetWithoutAStepUpStillWorks(t *testing.T) {
-	h, db, _ := newMultiUserAPI(t)
-	token := seedUser(t, db, "alice")
-	enableTOTP(t, h, token, "alice-pw")
-	rec := doReqBare(t, h, "DELETE", "/api/users/alice/totp", testToken, ``)
-	if rec.Code != 200 {
-		t.Fatalf("reset without a step-up: %d %s", rec.Code, rec.Body)
 	}
 }
