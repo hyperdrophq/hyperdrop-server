@@ -1138,15 +1138,7 @@ func claimBodies(t *testing.T, w *world, k ed25519.PrivateKey, version string, t
 
 func TestClaimNameSendsTheMintedPassword(t *testing.T) {
 	w, k := newWorld(t, api.ExpectedServerVersion)
-	if b := claimBodies(t, w, k, "1.4.0", false); b["currentPassword"] != "minted-pw" {
-		t.Fatalf("body = %v", b)
-	}
-}
-
-func TestClaimNameSendsNoPartialStepUpForASecondFactorAccount(t *testing.T) {
-	w, k := newWorld(t, api.ExpectedServerVersion)
-	b := claimBodies(t, w, k, "1.4.0", true)
-	if _, ok := b["currentPassword"]; ok {
+	if b := claimBodies(t, w, k, "1.5.0", false); b["currentPassword"] != "minted-pw" {
 		t.Fatalf("body = %v", b)
 	}
 }

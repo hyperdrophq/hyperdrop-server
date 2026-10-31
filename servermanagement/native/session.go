@@ -155,12 +155,9 @@ func claimInProgress(ctx context.Context, c *api.Client, name string) (flow.Clai
 }
 
 // heldStepUp is the step-up proof for a gated call: the admin password this
-// run holds, and code for an account with a second factor on a server of
-// contract 1.5 or newer, which requires both; needsCode reports such an
-// account with no code. A server older than 1.5 checks only a step-up it is
-// sent and refuses a password without the code of an account with a second
-// factor, so such an account sends none there. When the account cannot be
-// read (GET /api/me fails), the password goes with whatever code the person
+// run holds, and code for an account with a second factor, which the server
+// requires; needsCode reports such an account with no code. When the account
+// cannot be read (GET /api/me fails), the password goes with whatever code the person
 // typed: the server checks the code of an account with a second factor and
 // accepts any for one without, so a typed code is never dropped and asked
 // for again.
@@ -174,9 +171,6 @@ func heldStepUp(ctx context.Context, c *api.Client, in flow.Installed, code stri
 	}
 	if !me.TwoFactorEnabled {
 		return api.StepUp{CurrentPassword: in.Password}, false
-	}
-	if has, err := c.ServerHas(ctx, "1.5"); err != nil || !has {
-		return api.StepUp{}, false
 	}
 	if code == "" {
 		return api.StepUp{}, true
