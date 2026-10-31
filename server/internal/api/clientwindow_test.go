@@ -1,10 +1,12 @@
 package api
 
 import (
+	"encoding/json"
 	"hyperdrop/server/internal/metadb"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -24,7 +26,7 @@ func TestAClientOutsideTheWindowIsRefused(t *testing.T) {
 	}{
 		{"1.3.9 macos", "client-outdated", http.StatusConflict},
 		{"0.9.0 linux", "client-outdated", http.StatusConflict},
-		{"1.7.0 macos", "server-outdated", http.StatusConflict},
+		{"1.8.0 macos", "server-outdated", http.StatusConflict},
 		{"2.5.0 macos", "server-outdated", http.StatusConflict},
 	} {
 		rec := httptest.NewRecorder()
@@ -68,6 +70,45 @@ func TestTheRepairRoutesAreReachableFromOutsideTheWindow(t *testing.T) {
 	for pattern := range windowExempt {
 		if !strings.Contains(string(src), `mux.Handle("`+pattern+`"`) {
 			t.Errorf("exempt pattern %q names no route: a renamed route lost its exemption", pattern)
+		}
+	}
+}
+
+// A server of this tree's contract judges a client by both sides' widths: a
+// 1.6 client reaches two minors each way, a 1.4 client one.
+func TestAOneSixServerJudgesClientsByBothWidths(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "core", "compatwindow", "testdata", "compatible.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []struct{ Client, Server, Verdict string }
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		t.Fatal(err)
+	}
+	h := &handler{version: "1.6.0"}
+	for _, want := range []struct {
+		client, code string
+	}{
+		{"1.4", "client-outdated"}, {"1.5", ""}, {"1.7", ""}, {"1.8", ""}, {"1.9", "server-outdated"},
+	} {
+		rec := httptest.NewRecorder()
+		refused := h.refuseClientOutsideWindow(rec, httptest.NewRequest(http.MethodGet, "/api/shares", nil), want.client+".0")
+		if refused != (want.code != "") || (refused && (rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"code":"`+want.code+`"`))) {
+			t.Errorf("client %s: refused=%v %d %s, want %q", want.client, refused, rec.Code, rec.Body, want.code)
+		}
+	}
+	for _, row := range rows {
+		if row.Server != "1.6.0" {
+			continue
+		}
+		rec := httptest.NewRecorder()
+		refused := h.refuseClientOutsideWindow(rec, httptest.NewRequest(http.MethodGet, "/api/shares", nil), row.Client)
+		got := "ok"
+		if refused {
+			got = "refused"
+		}
+		if (row.Verdict == "client-outdated" || row.Verdict == "server-outdated") != refused {
+			t.Errorf("client %s: server answers %s, fixture says %s", row.Client, got, row.Verdict)
 		}
 	}
 }
