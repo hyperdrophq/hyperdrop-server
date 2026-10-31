@@ -71,6 +71,8 @@ func TestEveryRouteNamesAnUnknownField(t *testing.T) {
 		{"POST", "/api/shares/delete", testToken},
 		{"POST", "/api/live-share", testToken},
 		{"POST", "/api/me/totp", testToken},
+		{"POST", "/api/me/totp/replace", testToken},
+		{"POST", "/api/me/totp/replace/confirm", testToken},
 		{"PATCH", "/api/me/password", testToken},
 		{"PUT", "/api/me/push", testToken},
 		{"PUT", "/api/me/activity", testToken},

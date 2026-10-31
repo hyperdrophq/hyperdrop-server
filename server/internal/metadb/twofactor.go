@@ -8,10 +8,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
 	"hyperdrop/server/internal/totp"
+	"hyperdrop/server/internal/volsecret"
 )
 
 const (
@@ -143,7 +145,7 @@ func (db *DB) StartTOTP(name string) (secret string, err error) {
 		if u.TwoFactorEnabled() {
 			return ErrTOTPAlreadyOn
 		}
-		_, err = tx.Exec(`UPDATE users SET totp_secret = ?, totp_confirmed_at = NULL, totp_last_step = 0 WHERE username = ?`, sealed, name)
+		_, err = tx.Exec(`UPDATE users SET totp_secret = ?, totp_confirmed_at = NULL, totp_last_step = 0, totp_pending = NULL WHERE username = ?`, sealed, name)
 		return err
 	})
 	if err != nil {
@@ -172,7 +174,7 @@ func (db *DB) ConfirmTOTP(name, code string, now time.Time) (codes []string, err
 		if !ok {
 			return ErrTOTPInvalid
 		}
-		if _, err := tx.Exec(`UPDATE users SET totp_confirmed_at = ?, totp_last_step = ? WHERE username = ?`, toNS(secs(now)), step, name); err != nil {
+		if _, err := tx.Exec(`UPDATE users SET totp_confirmed_at = ?, totp_last_step = ?, totp_pending = NULL WHERE username = ?`, toNS(secs(now)), step, name); err != nil {
 			return err
 		}
 		// An invite never spans a confirmed second factor: it dies when the
@@ -215,6 +217,9 @@ func disableTOTP(tx *sql.Tx, name string, refuseAdmin bool) error {
 	if _, err := tx.Exec(`UPDATE users SET totp_secret = NULL, totp_confirmed_at = NULL, totp_last_step = 0 WHERE username = ?`, name); err != nil {
 		return err
 	}
+	if err := clearTOTPPending(tx, name); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM recovery_codes WHERE username = ?`, name); err != nil {
 		return err
 	}
@@ -222,6 +227,113 @@ func disableTOTP(tx *sql.Tx, name string, refuseAdmin bool) error {
 		return clearInvite(tx, name)
 	}
 	return nil
+}
+
+// A replace of the authenticator is pending in users.totp_pending as
+// "<hex SHA-256 of the totp_secret it replaces>:<sealed new secret>", the
+// new secret sealed for the account as StartTOTP seals one. The account
+// keeps its confirmed factor until ConfirmTOTPReplace, so it never stands
+// without one. The previous release never names the column: it signs in by
+// totp_secret alone, and may turn the factor off and enrol another while a
+// replace is pending. The hash binds the pending value to the one secret it
+// replaces, and a totp_secret that no longer hashes to it leaves nothing
+// to confirm.
+
+// totpPendingValue is the totp_pending value of a replace of the active
+// stored secret by the sealed one.
+func totpPendingValue(active, sealed string) string {
+	return totpSecretHash(active) + ":" + sealed
+}
+
+// totpSecretHash is the hex SHA-256 of a stored secret as the row holds it.
+func totpSecretHash(stored string) string {
+	sum := sha256.Sum256([]byte(stored))
+	return hex.EncodeToString(sum[:])
+}
+
+// clearTOTPPending drops name's pending replace inside the caller's
+// transaction. A volume opened as is (the operator's reset2fa) may predate
+// the column, and then holds no pending replace to drop.
+func clearTOTPPending(tx *sql.Tx, name string) error {
+	_, err := tx.Exec(`UPDATE users SET totp_pending = NULL WHERE username = ?`, name)
+	if err != nil && strings.Contains(err.Error(), "no such column") {
+		return nil
+	}
+	return err
+}
+
+// StartTOTPReplace begins replacing a confirmed factor's authenticator: it
+// stores a fresh secret, sealed, as the pending replace (a second start
+// overwrites the first) and answers it in plaintext. The confirmed secret
+// stays the account's factor. ErrTOTPOff when the account has no confirmed
+// factor to replace.
+func (db *DB) StartTOTPReplace(name string) (secret string, err error) {
+	secret, err = totp.GenerateSecret()
+	if err != nil {
+		return "", err
+	}
+	sealed, err := sealTOTP(db.totpKey, name, secret)
+	if err != nil {
+		return "", err
+	}
+	err = db.write(func(tx *sql.Tx) error {
+		u, err := scanUser(tx, name)
+		if err != nil {
+			return err
+		}
+		if !u.TwoFactorEnabled() {
+			return ErrTOTPOff
+		}
+		_, err = tx.Exec(`UPDATE users SET totp_pending = ? WHERE username = ?`, totpPendingValue(u.TOTPStored, sealed), name)
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	return secret, nil
+}
+
+// ConfirmTOTPReplace finishes a replace with a code of the pending secret.
+// In one write the pending secret becomes the account's factor, confirmed
+// now, its spent step the code's, the recovery codes are replaced and the
+// pending value is cleared; the new codes are answered once.
+// ErrTOTPNotPending when nothing is pending, or the pending value was
+// started against a secret the account no longer has; ErrTOTPInvalid for a
+// code the pending secret does not give.
+func (db *DB) ConfirmTOTPReplace(name, code string, now time.Time) (codes []string, err error) {
+	err = db.write(func(tx *sql.Tx) error {
+		u, err := scanUser(tx, name)
+		if err != nil {
+			return err
+		}
+		var pending sql.NullString
+		if err := tx.QueryRow(`SELECT totp_pending FROM users WHERE username = ?`, name).Scan(&pending); err != nil {
+			return err
+		}
+		bound, sealed, ok := strings.Cut(pending.String, ":")
+		if !ok || !u.TwoFactorEnabled() || bound != totpSecretHash(u.TOTPStored) {
+			return ErrTOTPNotPending
+		}
+		secret, err := openTOTP(db.totpKey, name, sealed)
+		if errors.Is(err, volsecret.ErrUnreadable) {
+			log.Printf("database: the pending second-factor secret of %s does not open under this volume's key", name)
+			return ErrTOTPNotPending
+		}
+		if err != nil {
+			return err
+		}
+		step, ok := totp.Verify(secret, code, now, 0)
+		if !ok {
+			return ErrTOTPInvalid
+		}
+		if _, err := tx.Exec(`UPDATE users SET totp_secret = ?, totp_confirmed_at = ?, totp_last_step = ?, totp_pending = NULL WHERE username = ?`,
+			sealed, toNS(secs(now)), step, name); err != nil {
+			return err
+		}
+		codes, err = db.replaceRecoveryCodes(tx, name)
+		return err
+	})
+	return
 }
 
 func (db *DB) ResetRecoveryCodes(name string) (codes []string, err error) {

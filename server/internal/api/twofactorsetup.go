@@ -11,7 +11,8 @@ import (
 
 // An account that owes a second factor (twoFactorRestricted) reaches only
 // the routes in twoFactorSetupRoutes: signing in still mints, and the
-// account may enrol, look after its own sign-ins, devices and this device's
+// account may enrol (the replace routes sit with the enrolment's and refuse
+// an account with no factor to replace), look after its own sign-ins, devices and this device's
 // push registration, draw the apps' screens and gate, and, during first
 // setup, claim the server's first free name. h.auth
 // refuses every other authenticated route with 403
@@ -33,29 +34,31 @@ func always(*handler, *http.Request) bool { return true }
 // route reads the GET route's entry. The unauthenticated routes (sign-in,
 // the web sign-out, /api/health) never reach the check and are not listed.
 var twoFactorSetupRoutes = map[string]setupRule{
-	"GET /api/me":                   always,
-	"GET /api/me/totp":              always,
-	"POST /api/me/totp":             always,
-	"POST /api/me/totp/confirm":     always,
-	"POST /api/me/totp/recovery":    always,
-	"DELETE /api/auth/token":        always,
-	"PATCH /api/me/password":        always,
-	"GET /api/me/tokens":            always,
-	"DELETE /api/me/tokens/{id}":    always,
-	"GET /api/me/push":              always,
-	"PUT /api/me/push":              always,
-	"DELETE /api/me/push":           always,
-	"PUT /api/me/activity":          always,
-	"GET /api/me/presence":          always,
-	"GET /api/web/session":          always,
-	"POST /api/web/session/elevate": always,
-	"GET /api/usage":                always,
-	"GET /api/server/settings":      always,
-	"GET /api/local-addresses":      always,
-	"GET /api/ddns":                 always,
-	"GET /api/ddns/available":       always,
-	"PUT /api/ddns":                 choosesAFreeName,
-	"DELETE /api/ddns":              cancelsAPendingName,
+	"GET /api/me":                       always,
+	"GET /api/me/totp":                  always,
+	"POST /api/me/totp":                 always,
+	"POST /api/me/totp/confirm":         always,
+	"POST /api/me/totp/recovery":        always,
+	"POST /api/me/totp/replace":         always,
+	"POST /api/me/totp/replace/confirm": always,
+	"DELETE /api/auth/token":            always,
+	"PATCH /api/me/password":            always,
+	"GET /api/me/tokens":                always,
+	"DELETE /api/me/tokens/{id}":        always,
+	"GET /api/me/push":                  always,
+	"PUT /api/me/push":                  always,
+	"DELETE /api/me/push":               always,
+	"PUT /api/me/activity":              always,
+	"GET /api/me/presence":              always,
+	"GET /api/web/session":              always,
+	"POST /api/web/session/elevate":     always,
+	"GET /api/usage":                    always,
+	"GET /api/server/settings":          always,
+	"GET /api/local-addresses":          always,
+	"GET /api/ddns":                     always,
+	"GET /api/ddns/available":           always,
+	"PUT /api/ddns":                     choosesAFreeName,
+	"DELETE /api/ddns":                  cancelsAPendingName,
 }
 
 // choosesAFreeName admits a restricted account's free-name choice while

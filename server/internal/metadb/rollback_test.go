@@ -635,3 +635,117 @@ func TestTheRollbackReleaseServesAVolumeWithSpans(t *testing.T) {
 		t.Fatalf("this tree extends the span: %v", err)
 	}
 }
+
+// A replace started before a rollback is bound to the secret it replaces:
+// the previous release turning the factor off and enrolling a new one
+// leaves the pending value in a column it never names, and this tree's
+// confirm then refuses it, so a stale pending secret never becomes the
+// account's factor.
+func TestAStalePendingReplaceCannotConfirm(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.CreateUser("alice", "pw-alice", RoleUser, Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	enrolAt(t, db, "alice", now.Add(-time.Minute))
+	pending, err := db.StartTOTPReplace("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	prev, err := prevrelease.Open(dir)
+	if err != nil {
+		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+	}
+	if err := prev.DisableTOTP("alice"); err != nil {
+		t.Fatalf("server %s turns the factor off: %v", prevrelease.Version, err)
+	}
+	enrolled, err := prev.StartTOTP("alice")
+	if err != nil {
+		t.Fatalf("server %s starts an enrolment: %v", prevrelease.Version, err)
+	}
+	if _, err := prev.ConfirmTOTP("alice", codeAt(t, enrolled, now), now); err != nil {
+		t.Fatalf("server %s confirms it: %v", prevrelease.Version, err)
+	}
+	if err := prev.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatalf("this tree reopens the volume: %v", err)
+	}
+	defer db.Close()
+	later := now.Add(time.Minute)
+	if _, err := db.ConfirmTOTPReplace("alice", codeAt(t, pending, later), later); !errors.Is(err, ErrTOTPNotPending) {
+		t.Fatalf("confirming the stale pending secret: %v, want ErrTOTPNotPending", err)
+	}
+	if err := db.VerifySecondFactor("alice", codeAt(t, enrolled, later), later); err != nil {
+		t.Fatalf("the factor the previous release enrolled: %v", err)
+	}
+}
+
+// The previous release signs in, and checks a step-up, on a row holding a
+// pending replace, by the factor the account has; and a replace it only
+// signed in across still confirms here.
+func TestTheRollbackReleaseSignsInWithAPendingRowPresent(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.CreateUser("alice", "pw-alice", RoleUser, Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	old := enrolAt(t, db, "alice", now.Add(-2*time.Minute))
+	codes, err := db.ResetRecoveryCodes("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err := db.StartTOTPReplace("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	prev, err := prevrelease.Open(dir)
+	if err != nil {
+		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+	}
+	u, err := prev.User("alice")
+	if err != nil || !u.TwoFactorEnabled() {
+		t.Fatalf("server %s reads alice: enabled=%v, %v", prevrelease.Version, u.TwoFactorEnabled(), err)
+	}
+	if _, err := prev.MintTokenIfPasswordIs("alice", "Mac", u.PasswordHash, codeAt(t, pending, now), now); !errors.Is(err, prevrelease.ErrTOTPInvalid) {
+		t.Fatalf("server %s signs in with the pending secret's code: %v, want ErrTOTPInvalid", prevrelease.Version, err)
+	}
+	if _, err := prev.MintTokenIfPasswordIs("alice", "Mac", u.PasswordHash, codeAt(t, old, now), now); err != nil {
+		t.Fatalf("server %s signs in with the account's factor: %v", prevrelease.Version, err)
+	}
+	if err := prev.VerifySecondFactor("alice", codes[0], now); err != nil {
+		t.Fatalf("server %s takes a recovery code: %v", prevrelease.Version, err)
+	}
+	if err := prev.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatalf("this tree reopens the volume: %v", err)
+	}
+	defer db.Close()
+	later := now.Add(time.Minute)
+	if _, err := db.ConfirmTOTPReplace("alice", codeAt(t, pending, later), later); err != nil {
+		t.Fatalf("the replace confirms after the rollback signed in: %v", err)
+	}
+}

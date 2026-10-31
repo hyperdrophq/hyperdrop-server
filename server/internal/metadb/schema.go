@@ -18,7 +18,8 @@ CREATE TABLE users (
   totp_confirmed_at  INTEGER,                    -- NULL = enrolment unfinished, reads as off
   totp_last_step     INTEGER NOT NULL DEFAULT 0,
   invite_hash        TEXT,                       -- the one-time sign-in's hash; NULL = none
-  invite_expires_at  INTEGER
+  invite_expires_at  INTEGER,
+  totp_pending       TEXT                        -- a replace in progress: <hex SHA-256 of totp_secret>:<sealed new secret>; NULL = none; ADDITIVE at stamp 1 (additive.go)
 ) STRICT, WITHOUT ROWID;
 
 CREATE TABLE user_source_roots (                 -- admin-set linked-share allowlist

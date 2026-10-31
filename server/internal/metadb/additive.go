@@ -21,6 +21,7 @@ import (
 // rollback to that release still serves the volume: prevrelease/freeze.sh
 // freezes that release's metadb for the test that proves it.
 var additiveColumns = []struct{ table, column, decl string }{
+	{"users", "totp_pending", "TEXT"},
 	{"shares", "password_sealed", "BLOB"},
 	{"scheduled", "password_sealed", "BLOB"},
 	{"tokens", "push_relay", "TEXT"},

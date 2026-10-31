@@ -426,14 +426,16 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("DELETE /api/me/push", h.auth(h.deletePush))
 	mux.Handle("PUT /api/me/activity", h.auth(h.putActivity))
 	mux.Handle("GET /api/me/presence", h.read(h.getPresence))
-	// Optional TOTP second factor, self-scope. The literal /confirm and
-	// /recovery segments sit under the same /api/me/totp path with distinct
-	// methods, so no wildcard is involved.
+	// Optional TOTP second factor, self-scope. The literal /confirm,
+	// /recovery and /replace segments sit under the same /api/me/totp path
+	// with distinct methods, so no wildcard is involved.
 	mux.Handle("GET /api/me/totp", h.read(h.totpStatus))
 	mux.Handle("POST /api/me/totp", h.auth(h.totpStart))
 	mux.Handle("POST /api/me/totp/confirm", h.auth(h.totpConfirm))
 	mux.Handle("DELETE /api/me/totp", h.auth(h.totpDisable))
 	mux.Handle("POST /api/me/totp/recovery", h.auth(h.totpRecovery))
+	mux.Handle("POST /api/me/totp/replace", h.auth(h.totpReplaceStart))
+	mux.Handle("POST /api/me/totp/replace/confirm", h.auth(h.totpReplaceConfirm))
 	mux.Handle("DELETE /api/users/{name}/totp", h.admin(h.adminResetTOTP))
 	// Replacing the server's own binary. Admin, and step-up authenticated
 	// inside the handler (password + a second factor), because it grants root

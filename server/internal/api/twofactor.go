@@ -277,6 +277,75 @@ func (h *handler) totpConfirm(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"enabled": true, "recoveryCodes": codes})
 }
 
+// totpReplaceConfirmBody is what the replace's confirm accepts: the
+// pending secret's code alone.
+type totpReplaceConfirmBody struct {
+	Code string `json:"code"`
+}
+
+// totpReplaceStart begins replacing the caller's authenticator: the caller's
+// password and a code of the factor being replaced (a recovery code too),
+// then a PENDING secret answered with its otpauth:// URI, like totpStart's.
+// The confirmed factor stays the account's until totpReplaceConfirm, so an
+// account that must keep a factor (twoFactorOwed) replaces it without ever
+// turning it off. An account with no confirmed factor is refused 409
+// totp-off before anything is checked.
+func (h *handler) totpReplaceStart(w http.ResponseWriter, r *http.Request) {
+	u := reqUser(r)
+	body, ok := decodeTwoFactorBody(w, r)
+	if !ok {
+		return
+	}
+	if !u.TwoFactorEnabled() {
+		writeRefusal(w, metadb.ErrTOTPOff)
+		return
+	}
+	if !h.requireCurrentPasswordAndCode(w, r, body.CurrentPassword, body.Code) {
+		return
+	}
+	secret, err := h.db.StartTOTPReplace(u.Username)
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	account := h.totpAccount(u.Username)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"secret":  secret,
+		"uri":     totp.URI(secret, totpIssuer, account),
+		"issuer":  totpIssuer,
+		"account": account,
+	})
+}
+
+// totpReplaceConfirm finishes a replace with a code of the pending secret
+// and returns the new recovery codes ONCE. A wrong code counts on the
+// step-up's keys, as totpConfirm's does: the start proved the password and
+// the old factor, the confirm proves only the pending secret, so a right
+// code clears nothing.
+func (h *handler) totpReplaceConfirm(w http.ResponseWriter, r *http.Request) {
+	u := reqUser(r)
+	var body totpReplaceConfirmBody
+	if !decodeOptionalJSONBody(w, r, 64<<10, &body) {
+		return
+	}
+	now := time.Now()
+	att, until, ok := h.admitStepUp(r, now)
+	if !ok {
+		writeStepUpLockedOut(w, until, now)
+		return
+	}
+	defer att.abandon()
+	codes, err := h.db.ConfirmTOTPReplace(u.Username, body.Code, now)
+	if err != nil {
+		if errors.Is(err, metadb.ErrTOTPInvalid) && lockedOutBy(w, att, u.Username, writeStepUpLockedOut) {
+			return
+		}
+		writeRefusal(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"recoveryCodes": codes})
+}
+
 // twoFactorOwed reports whether u must keep a second factor: every admin,
 // and every account while the "require two-factor for every account" switch
 // is on, whatever the sign-in time of the token asking.
