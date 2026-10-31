@@ -77,8 +77,8 @@ type burnedKey struct {
 var errTooManyExpects = errors.New("this account burned too many sign-in codes")
 
 // burnKey burns key until burnedKeyFor from now, charged to account; b.mu
-// is held. A burn always lands, past burnedPerAccount too: a burn takes a
-// live request with it, so it never grows the book.
+// is held. A burn always lands: it takes a live request with it, so it never
+// grows the book, and expect bounds what any account is charged.
 func (b *webSignIns) burnKey(key, account string, now time.Time) {
 	if b.burned == nil {
 		b.burned = map[string]burnedKey{}
@@ -115,12 +115,22 @@ func decodeB64(s string, n int) ([]byte, bool) {
 
 // expect starts a phone-first request: account user's token tokenID
 // expects a computer holding key, which calls itself label on platform,
-// for desktopExpectFor. A burned key starts nothing (ok false). A key some
-// live request already expects burns that request and the key, charged to
-// user: two phones scanned one code, so neither signs the computer in (ok
-// false). An account holding burnedPerAccount live burned keys is refused
-// errTooManyExpects. Like a claim, an expect then burns every other request
-// the account claimed or expects (dropAccountsRequests).
+// for desktopExpectFor. A burned key starts nothing (ok false). An account
+// holding burnedPerAccount live burned keys is refused errTooManyExpects
+// before anything else, so it can neither burn another account's request
+// nor be charged a burn. Otherwise a key some live request already expects
+// burns that request and the key, charged to user: two phones scanned one
+// code, so neither signs the computer in (ok false). Like a claim, an
+// expect then burns every other request the account claimed or expects
+// (dropAccountsRequests).
+//
+// No account holds more than burnedPerAccount+1 live burned keys. Every
+// burn charged to an account consumes a request: another account's, here,
+// after the account passed the share check, or the account's own, by deny,
+// replacement, a wrong number or the switch. An account holds at most one
+// live request at a time (each expect and claim drops its others), and
+// only an expect that passed the share check starts one, so once at its
+// share an account burns at most that one more.
 func (b *webSignIns) expect(key, label, platform, user, tokenID string, now time.Time) (id string, until time.Time, ok bool, err error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -128,14 +138,14 @@ func (b *webSignIns) expect(key, label, platform, user, tokenID string, now time
 	if _, burned := b.burned[key]; burned {
 		return "", time.Time{}, false, nil
 	}
+	if b.burnedBy(user) >= burnedPerAccount {
+		return "", time.Time{}, false, errTooManyExpects
+	}
 	for rid, r := range b.m {
 		if r.key == key {
 			b.dropRequest(rid, user, now)
 			return "", time.Time{}, false, nil
 		}
-	}
-	if b.burnedBy(user) >= burnedPerAccount {
-		return "", time.Time{}, false, errTooManyExpects
 	}
 	b.dropAccountsRequests(user, now)
 	if len(b.m)+len(b.burned) >= webSignInMax {

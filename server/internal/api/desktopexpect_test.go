@@ -455,6 +455,93 @@ func TestOneAccountCannotFloodTheBurnedKeys(t *testing.T) {
 	expectDesktop(t, f, mallory, newComputerKey(t), "Mac")
 }
 
+// Two accounts taking turns cannot grow the book either: m2 expects a key,
+// mallory expects it too and burns it, charged to mallory. Once mallory is
+// at its share it is refused before it can burn m2's request, m2's own
+// burns then fill m2's share, and the book stops growing at the two shares
+// and m2's one live request.
+func TestTwoAccountsTakingTurnsCannotGrowTheBook(t *testing.T) {
+	var b webSignIns
+	now := time.Now()
+	sizes := map[int]bool{}
+	for i := range 2000 {
+		key := strconv.Itoa(i)
+		_, _, _, _ = b.expect(key, "Mac", "macos", "m2", "t2", now)
+		_, _, ok, err := b.expect(key, "Mac", "macos", "mallory", "t1", now)
+		if ok {
+			t.Fatalf("round %d: mallory's second expect of the key started a request", i)
+		}
+		if i > 100 && err != errTooManyExpects {
+			t.Fatalf("round %d: mallory's expect answered %v, want errTooManyExpects", i, err)
+		}
+		if i > 100 {
+			sizes[len(b.m)+len(b.burned)] = true
+		}
+	}
+	mallory, m2 := b.burnedBy("mallory"), b.burnedBy("m2")
+	if mallory > burnedPerAccount+1 || m2 > burnedPerAccount+1 || len(sizes) != 1 {
+		t.Fatalf("mallory charged %d, m2 charged %d, book sizes %v", mallory, m2, sizes)
+	}
+	for size := range sizes {
+		if size > 2*(burnedPerAccount+1)+1 {
+			t.Fatalf("the book holds %d", size)
+		}
+	}
+}
+
+// An account at its share burns at most its one live request more, by any
+// path that consumes it, and then starts nothing.
+func TestAnAccountAtItsShareBurnsAtMostOneMore(t *testing.T) {
+	for _, how := range []string{"deny", "a wrong number", "a replacing claim", "the switch"} {
+		t.Run(how, func(t *testing.T) {
+			f := newWebFixture(t, true)
+			b := &f.hd.desktopSignIns
+			now := time.Now()
+			b.clock = func() time.Time { return now }
+			b.mu.Lock()
+			b.burned = map[string]burnedKey{}
+			for i := range burnedPerAccount - 1 {
+				b.burned["old"+strconv.Itoa(i)] = burnedKey{until: now.Add(time.Hour), account: "alice"}
+			}
+			b.mu.Unlock()
+			k1, k2 := newComputerKey(t), newComputerKey(t)
+			expectDesktop(t, f, f.aliceDevice, k1, "Mac")
+			// The share check passes at one below; this expect burns k1, its
+			// own live request, and starts k2's.
+			exp := expectDesktop(t, f, f.aliceDevice, k2, "Mac")
+			switch how {
+			case "deny":
+				approverReq(t, f, "/api/me/desktop-sign-ins/"+exp.ID+"/deny", f.aliceDevice, `{}`)
+			case "a wrong number":
+				arr := arriveDesktop(t, f, k2)
+				wrong := 10
+				if arr.Number == 10 {
+					wrong = 11
+				}
+				approveDesktop(t, f, f.aliceDevice, exp.ID, wrong, "")
+			case "a replacing claim":
+				claimDesktop(t, f, f.aliceDevice, newDesktopSignIn(t, f, "alice", "Other").Code)
+			case "the switch":
+				if err := f.hd.setDesktopSwitch(false); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.hd.setDesktopSwitch(true); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for range 3 {
+				wantRefusal(t, "an expect past the share", expectReq(t, f, f.aliceDevice, newComputerKey(t), "Mac"), 429, "desktop-sign-in-attempts")
+			}
+			b.mu.Lock()
+			n := b.burnedBy("alice")
+			b.mu.Unlock()
+			if n != burnedPerAccount+1 {
+				t.Fatalf("alice is charged %d burned keys, want %d", n, burnedPerAccount+1)
+			}
+		})
+	}
+}
+
 // A phone-first key whose request the phone denied, or replaced with
 // another expect, is burned with it: nobody holding the computer's code can
 // expect it again and catch the computer's arrival, and the arrival signs
