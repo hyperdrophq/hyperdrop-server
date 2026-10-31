@@ -253,12 +253,17 @@ func totpSecretHash(stored string) string {
 
 // clearTOTPPending drops name's pending replace inside the caller's
 // transaction. A volume opened as is (the operator's reset2fa) may predate
-// the column, and then holds no pending replace to drop.
+// the column, and then holds no pending replace to drop, so the column is
+// looked up in the volume's own schema first.
 func clearTOTPPending(tx *sql.Tx, name string) error {
-	_, err := tx.Exec(`UPDATE users SET totp_pending = NULL WHERE username = ?`, name)
-	if err != nil && strings.Contains(err.Error(), "no such column") {
+	var has int
+	if err := tx.QueryRow(`SELECT count(*) FROM pragma_table_info('users') WHERE name = 'totp_pending'`).Scan(&has); err != nil {
+		return err
+	}
+	if has == 0 {
 		return nil
 	}
+	_, err := tx.Exec(`UPDATE users SET totp_pending = NULL WHERE username = ?`, name)
 	return err
 }
 

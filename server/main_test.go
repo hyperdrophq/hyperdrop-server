@@ -20,6 +20,7 @@ import (
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
 	"hyperdrop/server/internal/metadb"
+	"hyperdrop/server/internal/metadb/prevrelease"
 	"hyperdrop/server/internal/selfupdate"
 	"hyperdrop/server/internal/totp"
 
@@ -882,4 +883,92 @@ func TestAnUnreadableSeedStopsOnlyTheFirstBoot(t *testing.T) {
 	if _, err := os.Stat(seed); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("the ignored seed is still on disk: %v", err)
 	}
+}
+
+// enrolInPrevRelease creates a volume with server 1.5.0's metadb, which has
+// no totp_pending column, holding the admin dana with a confirmed second
+// factor.
+func enrolInPrevRelease(t *testing.T, dir string) {
+	t.Helper()
+	prev, err := prevrelease.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := prev.EnsureAdmin("dana", "pw"); err != nil {
+		t.Fatal(err)
+	}
+	secret, err := prev.StartTOTP("dana")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	otp, err := totp.Code(secret, totp.StepAt(now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prev.ConfirmTOTP("dana", otp, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := prev.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var has int
+	db, err := sql.Open("sqlite", filepath.Join(dir, metadb.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('users') WHERE name = 'totp_pending'`).Scan(&has); err != nil || has != 0 {
+		t.Fatalf("server %s's volume has totp_pending: %d, %v", prevrelease.Version, has, err)
+	}
+}
+
+// wantFactorCleared fails unless dana's factor and recovery codes are
+// gone, read through server 1.5.0's metadb so the volume is not altered.
+func wantFactorCleared(t *testing.T, dir string) {
+	t.Helper()
+	prev, err := prevrelease.OpenAsIs(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer prev.Close()
+	u, err := prev.User("dana")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.TwoFactorEnabled() || u.TOTPStored != "" || u.RecoveryCodesLeft != 0 {
+		t.Fatalf("the factor survived: enabled=%v secret=%q codes=%d", u.TwoFactorEnabled(), u.TOTPStored, u.RecoveryCodesLeft)
+	}
+}
+
+// reset2fa is the operator's last way back in, so it clears a factor on a
+// volume the previous release made, which lacks every column this tree
+// added since.
+func TestReset2FAClearsAFactorOnAPrevReleaseVolume(t *testing.T) {
+	dir := t.TempDir()
+	enrolInPrevRelease(t, dir)
+	exit := -1
+	out, errOut := captureOutput(t, func() { exit = runReset2FA(dir, "dana") })
+	if exit != 0 || out != "RESET2FA-DONE\n" || errOut != "" {
+		t.Fatalf("reset: exit %d, stdout %q, stderr %q", exit, out, errOut)
+	}
+	wantFactorCleared(t, dir)
+}
+
+// DisableTOTP on a volume opened as is clears the factor whether or not
+// the volume has the totp_pending column.
+func TestDisableTOTPOnAPrevReleaseVolumeOpenedAsIs(t *testing.T) {
+	dir := t.TempDir()
+	enrolInPrevRelease(t, dir)
+	db, err := metadb.OpenAsIs(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.DisableTOTP("dana"); err != nil {
+		t.Fatalf("DisableTOTP: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	wantFactorCleared(t, dir)
 }
