@@ -19,8 +19,9 @@ import (
 const QuietWindow = 3 * time.Second
 
 // ActiveIdleLimit is how recently this device must have seen input to count as
-// the one its owner is using.
-const ActiveIdleLimit = 5 * time.Minute
+// the one its owner is using. A computer reports once a minute while in use,
+// so the limit covers one missed report.
+const ActiveIdleLimit = 2 * time.Minute
 
 // Link is one inbox as the replica holds it.
 type Link struct {

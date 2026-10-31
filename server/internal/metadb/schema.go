@@ -294,4 +294,11 @@ CREATE TABLE sign_in_events (                    -- one audit row per computer a
 ) STRICT;
 CREATE INDEX sign_in_events_approver ON sign_in_events(approver_token_id, at);
 CREATE INDEX sign_in_events_user ON sign_in_events(username, at);
+
+CREATE TABLE activity_spans (                    -- when a token's computer saw its owner, kept ActivitySpansFor (push.go); ADDITIVE at stamp 1 (additive.go)
+  token_id TEXT NOT NULL REFERENCES tokens(id) ON DELETE CASCADE,
+  start_at INTEGER NOT NULL,
+  end_at   INTEGER NOT NULL
+) STRICT;
+CREATE INDEX activity_spans_token_end ON activity_spans(token_id, end_at);
 `

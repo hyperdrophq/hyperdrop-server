@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"hyperdrop/core/inboxannounce"
 )
 
 // PushRegistration is one device's push registration, kept on its token
@@ -191,6 +193,97 @@ func (db *DB) DesktopActiveSince(username string, since time.Time) (active bool,
 		return err
 	})
 	return active, err
+}
+
+// ActiveIdleLimit is how long after a computer's report its owner still
+// counts as at it: inboxannounce.ActiveIdleLimit, the one limit every client
+// and the server judge activity by.
+const ActiveIdleLimit = inboxannounce.ActiveIdleLimit
+
+// ActivitySpansFor is how long an activity span is kept after it ends
+// (PruneActivitySpans).
+const ActivitySpansFor = 30 * 24 * time.Hour
+
+// Presence is whose computer was in use at a time, as PresenceAt answers it
+// to one of the account's tokens.
+type Presence string
+
+const (
+	// PresenceSelf: the asking token's own computer was in use, whatever
+	// the account's other computers did.
+	PresenceSelf Presence = "self"
+	// PresenceOther: the asking token's was not, another computer of the
+	// account was.
+	PresenceOther Presence = "other"
+	// PresenceNone: no computer of the account was in use.
+	PresenceNone Presence = "none"
+)
+
+// RecordActivitySpan records that the token's computer saw its owner from
+// start to end. A report that starts within ActiveIdleLimit of the end of
+// the token's newest span extends that span, so a computer reporting every
+// minute keeps one row per sitting; any other report starts a new span.
+func (db *DB) RecordActivitySpan(tokenID string, start, end time.Time) error {
+	if end.Before(start) {
+		start = end
+	}
+	return db.write(func(tx *sql.Tx) error {
+		var rowid, startNS, endNS int64
+		err := tx.QueryRow(`SELECT rowid, start_at, end_at FROM activity_spans WHERE token_id = ?
+			ORDER BY end_at DESC LIMIT 1`, tokenID).Scan(&rowid, &startNS, &endNS)
+		switch {
+		case err == nil && toNS(start) <= endNS+int64(ActiveIdleLimit):
+			_, err = tx.Exec(`UPDATE activity_spans SET start_at = ?, end_at = ? WHERE rowid = ?`,
+				min(startNS, toNS(start)), max(endNS, toNS(end)), rowid)
+			return err
+		case err != nil && !errors.Is(err, sql.ErrNoRows):
+			return err
+		}
+		_, err = tx.Exec(`INSERT INTO activity_spans (token_id, start_at, end_at) VALUES (?, ?, ?)`,
+			tokenID, toNS(start), toNS(end))
+		return err
+	})
+}
+
+// PresenceAt answers whose computer of the account was in use at the
+// instant at, as the token callerToken (an id) sees it. A computer is a
+// token of a desktopPlatforms client, so a phone's or a browser's spans
+// never count; a span counts from its start until ActiveIdleLimit after its
+// end.
+func (db *DB) PresenceAt(username, callerToken string, at time.Time) (p Presence, err error) {
+	err = db.read(func(tx *sql.Tx) error {
+		var mine, inUse int
+		err := tx.QueryRow(`SELECT COALESCE(max(s.token_id = ?), 0), count(*) FROM activity_spans s
+			JOIN tokens t ON t.id = s.token_id
+			WHERE t.username = ? AND t.client_platform IN (SELECT value FROM json_each(?))
+			AND s.start_at <= ? AND s.end_at >= ?`, callerToken, username, idSet(desktopPlatforms),
+			toNS(at), toNS(at)-int64(ActiveIdleLimit)).Scan(&mine, &inUse)
+		switch {
+		case mine > 0:
+			p = PresenceSelf
+		case inUse > 0:
+			p = PresenceOther
+		default:
+			p = PresenceNone
+		}
+		return err
+	})
+	return p, err
+}
+
+// PruneActivitySpans deletes the spans that ended before before and answers
+// how many.
+func (db *DB) PruneActivitySpans(before time.Time) (n int, err error) {
+	err = db.write(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`DELETE FROM activity_spans WHERE end_at < ?`, toNS(before))
+		if err != nil {
+			return err
+		}
+		c, err := res.RowsAffected()
+		n = int(c)
+		return err
+	})
+	return n, err
 }
 
 // PushState answers what the pusher remembered for owner and kind.

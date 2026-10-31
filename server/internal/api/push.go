@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -128,7 +129,9 @@ func (h *handler) deletePush(w http.ResponseWriter, r *http.Request) {
 
 // putActivity records whether a computer's owner is at it. The server
 // leaves announcing to a computer of the account that saw its owner within
-// desktopIdleLimit; anything else clears the mark.
+// desktopIdleLimit; anything else clears the mark. A report of the owner at
+// it also records the span from the input it last saw until now, which
+// GET /api/me/presence reads.
 func (h *handler) putActivity(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		OnConsole   bool `json:"onConsole"`
@@ -139,14 +142,63 @@ func (h *handler) putActivity(w http.ResponseWriter, r *http.Request) {
 	}
 	// Bounded before it is multiplied: a huge idleSeconds would overflow the
 	// Duration and stamp the activity in the future.
+	now := time.Now()
 	var at *time.Time
 	if in.OnConsole && in.IdleSeconds >= 0 && in.IdleSeconds < int(desktopIdleLimit/time.Second) {
-		t := time.Now().Add(-time.Duration(in.IdleSeconds) * time.Second)
+		t := now.Add(-time.Duration(in.IdleSeconds) * time.Second)
 		at = &t
 	}
-	if err := h.db.SetConsoleActivity(h.callerToken(r).SHA256, at); err != nil {
+	tok := h.callerToken(r)
+	if err := h.db.SetConsoleActivity(tok.SHA256, at); err != nil {
 		writeRefusal(w, err)
 		return
 	}
+	if at != nil {
+		if err := h.db.RecordActivitySpan(tok.ID, *at, now); err != nil {
+			writeRefusal(w, err)
+			return
+		}
+	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// maxPresenceTimes bounds the times one GET /api/me/presence asks about.
+const maxPresenceTimes = 32
+
+// maxPresenceUnix bounds an asked time, in Unix seconds, below the instant
+// whose nanoseconds would overflow the stored int64.
+const maxPresenceUnix = 1 << 33
+
+// getPresence answers, for each asked time in order, whether the calling
+// token's computer was in use then ("self"), another computer of the
+// account was ("other"), or none was ("none").
+func (h *handler) getPresence(w http.ResponseWriter, r *http.Request) {
+	asked := r.URL.Query()["at"]
+	if len(asked) == 0 || len(asked) > maxPresenceTimes {
+		writeErrorCode(w, http.StatusBadRequest, "invalid", "at: one to 32 times, in Unix seconds")
+		return
+	}
+	type answer struct {
+		At       int64           `json:"at"`
+		Presence metadb.Presence `json:"presence"`
+	}
+	out := make([]answer, 0, len(asked))
+	for _, raw := range asked {
+		at, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || at < 0 || at > maxPresenceUnix {
+			writeErrorCode(w, http.StatusBadRequest, "invalid", "at: one to 32 times, in Unix seconds")
+			return
+		}
+		out = append(out, answer{At: at})
+	}
+	u, tok := reqUser(r), h.callerToken(r)
+	for i := range out {
+		p, err := h.db.PresenceAt(u.Username, tok.ID, time.Unix(out[i].At, 0))
+		if err != nil {
+			writeRefusal(w, err)
+			return
+		}
+		out[i].Presence = p
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"presence": out})
 }

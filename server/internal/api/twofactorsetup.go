@@ -46,6 +46,7 @@ var twoFactorSetupRoutes = map[string]setupRule{
 	"PUT /api/me/push":              always,
 	"DELETE /api/me/push":           always,
 	"PUT /api/me/activity":          always,
+	"GET /api/me/presence":          always,
 	"GET /api/web/session":          always,
 	"POST /api/web/session/elevate": always,
 	"GET /api/usage":                always,

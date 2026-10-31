@@ -121,7 +121,7 @@ func olderVolume(t *testing.T) (dir, id string) {
 var addedObjects = [][2]string{{"index", "tokens_push"}, {"index", "tokens_user"}, {"index", "files_committed"}, {"table", "push_state"},
 	{"table", "device_links"}, {"index", "device_links_user"}, {"index", "files_fold"}, {"index", "folders_fold"},
 	{"table", "sign_in_events"}, {"index", "sign_in_events_approver"}, {"index", "sign_in_events_user"},
-	{"table", "file_links"}, {"index", "file_links_file"}}
+	{"table", "file_links"}, {"index", "file_links_file"}, {"table", "activity_spans"}, {"index", "activity_spans_token_end"}}
 
 func hasObject(t *testing.T, dir, typ, name string) bool {
 	t.Helper()

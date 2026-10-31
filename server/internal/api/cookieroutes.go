@@ -79,6 +79,7 @@ var cookieRoutes = map[string]cookieClass{
 	"PUT /api/me/push":       cookieNever,
 	"DELETE /api/me/push":    cookieNever,
 	"PUT /api/me/activity":   cookieNever,
+	"GET /api/me/presence":   cookieJSON,
 
 	"GET /api/me/totp":              cookieJSON,
 	"POST /api/me/totp":             cookieJSON,

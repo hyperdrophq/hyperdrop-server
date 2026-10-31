@@ -534,3 +534,104 @@ func TestTheSettingRollsBackUnread(t *testing.T) {
 		t.Fatalf("the change reads back as %+v, %v", got, err)
 	}
 }
+
+// The activity spans are a table the previous release never names. It
+// opens, serves and edits a volume holding them, signing out a computer
+// that has spans and deleting an account whose computer has some, and this
+// tree reads back the spans of the computers still signed in, with the
+// signed-out ones' gone through the cascade.
+func TestTheRollbackReleaseServesAVolumeWithSpans(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"owner", "alice", "bob"} {
+		role := RoleUser
+		if name == "owner" {
+			role = RoleAdmin
+		}
+		if _, err := db.CreateUser(name, "pw-"+name, role, Settings{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mint := func(name, label, platform string) (id, raw string) {
+		t.Helper()
+		raw, err := db.MintToken(name, label)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.w.Exec(`UPDATE tokens SET client_platform = ? WHERE sha256 = ?`, platform, TokenHash(raw)); err != nil {
+			t.Fatal(err)
+		}
+		return tokenOf(t, db, name, TokenHash(raw)).ID, raw
+	}
+	mac, rawMac := mint("alice", "MacBook", "macos")
+	pc, _ := mint("alice", "Windows PC", "windows")
+	bobMac, _ := mint("bob", "iMac", "macos")
+	for _, tok := range []string{mac, pc, bobMac} {
+		if err := db.RecordActivitySpan(tok, now.Add(-10*time.Minute), now.Add(-5*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	asIs, err := prevrelease.OpenAsIs(dir)
+	if err != nil {
+		t.Fatalf("server %s OpenAsIs: %v", prevrelease.Version, err)
+	}
+	if admins, err := asIs.AdminNames(); err != nil || !slices.Equal(admins, []string{"owner"}) {
+		t.Fatalf("server %s admins: %v, %v", prevrelease.Version, admins, err)
+	}
+	if err := asIs.Close(); err != nil {
+		t.Fatal(err)
+	}
+	prev, err := prevrelease.Open(dir)
+	if err != nil {
+		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+	}
+	client := prevrelease.ClientInfo{Version: prevrelease.Version, Platform: "macos"}
+	if got, err := prev.UserByToken(rawMac, client); err != nil || got.Username != "alice" {
+		t.Fatalf("server %s authenticates the Mac as %q: %v", prevrelease.Version, got.Username, err)
+	}
+	if err := prev.SetConsoleActivity(TokenHash(rawMac), &now); err != nil {
+		t.Fatalf("server %s records the Mac's console activity: %v", prevrelease.Version, err)
+	}
+	if err := prev.RevokeToken("alice", pc); err != nil {
+		t.Fatalf("server %s signs out a computer holding spans: %v", prevrelease.Version, err)
+	}
+	if _, err := prev.MintToken("alice", "Linux laptop"); err != nil {
+		t.Fatalf("server %s mints a token: %v", prevrelease.Version, err)
+	}
+	if err := prev.DeleteUser("bob"); err != nil {
+		t.Fatalf("server %s deletes an account whose computer holds spans: %v", prevrelease.Version, err)
+	}
+	if err := prev.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatalf("this tree reopens the volume server %s served: %v", prevrelease.Version, err)
+	}
+	defer db.Close()
+	var dangling int
+	if err := db.w.QueryRow(`SELECT count(*) FROM pragma_foreign_key_check`).Scan(&dangling); err != nil || dangling != 0 {
+		t.Fatalf("foreign_key_check: %d dangling, %v", dangling, err)
+	}
+	for tok, want := range map[string]int{mac: 1, pc: 0, bobMac: 0} {
+		var n int
+		if err := db.w.QueryRow(`SELECT count(*) FROM activity_spans WHERE token_id = ?`, tok).Scan(&n); err != nil || n != want {
+			t.Fatalf("token %s holds %d spans (%v), want %d", tok, n, err, want)
+		}
+	}
+	if p, err := db.PresenceAt("alice", mac, now.Add(-7*time.Minute)); err != nil || p != PresenceSelf {
+		t.Fatalf("the Mac's span reads back as %q, %v", p, err)
+	}
+	if err := db.RecordActivitySpan(mac, now.Add(-4*time.Minute), now); err != nil {
+		t.Fatalf("this tree extends the span: %v", err)
+	}
+}

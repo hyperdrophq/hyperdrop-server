@@ -1389,7 +1389,8 @@ deleting the account all remove it.
 | `GET /api/me/push` | *Compressed.* `{"relay","registered","tag","muted"}`. `relay` is `""` when push is off. A registration made with another relay than the server's current one is never used and reads as unregistered. The handle is never answered. |
 | `PUT /api/me/push` `{"relay","handle","publicKey","tag","muted"}` | Registers the calling token (a later call replaces it) → `200 {"registered":true}`. `relay` must equal the server's own: the server compares it and never contacts any other relay. `handle` is the relay's handle for this device, 32 lowercase hex characters, and a capability: it is never logged or listed. `publicKey` is the device's X25519 public key, 32 bytes in standard base64. `tag` (up to 64 of `A-Za-z0-9._-`) is opaque to the server and echoed in every message, so the phone knows which account it is about. `muted` lists up to 16 kinds the device takes no push for. Body at most 4 KiB. Push off → `409 push-off`; another relay → `409 relay-mismatch`; a malformed field → `400 invalid` naming it. |
 | `DELETE /api/me/push` | Removes the calling token's registration → `204`. |
-| `PUT /api/me/activity` `{"onConsole","idleSeconds"}` | A computer reports whether its owner is at it → `204`. `onConsole:true` with `idleSeconds` from 0 to under 300 marks the token in use as of that long ago; anything else clears the mark. Body at most 1 KiB. |
+| `PUT /api/me/activity` `{"onConsole","idleSeconds"}` | A computer reports whether its owner is at it → `204`. `onConsole:true` with `idleSeconds` from 0 to under 120 marks the token in use as of that long ago, and records the span from then until now (a report starting within 2 minutes of the end of the token's newest span extends it); anything else clears the mark. Spans are kept 30 days after they end and go with the token. Body at most 1 KiB. |
+| `GET /api/me/presence` `?at=<unix>&at=<unix>…` | *Compressed; since 1.6.* Whose computer was in use at each asked time, in Unix seconds → `200 {"presence":[{"at","presence"}]}` in the order asked. `presence` is `self` when the calling token's own computer was in use, whatever the others did; `other` when it was not but another computer of the account was; `none` otherwise. A computer is a token whose `X-HyperDrop-Client` platform is `macos`, `windows` or `linux`, so a phone or a browser never counts, and a span counts from its start until 2 minutes after its end. One to 32 times; none, more, or a value that is not a whole number from 0 to 2³³ → `400 invalid`. |
 
 ### What is sent
 
@@ -1403,14 +1404,14 @@ deleting the account all remove it.
 | `deviceSignedIn` | A signed-in phone signed a computer in to the account, at the moment the computer collects its token. Each computer once. | Every registered device of the account except the new computer |
 
 Nothing is pushed for an account while one of its computers is in use: a token whose
-`X-HyperDrop-Client` platform is `macos`, `windows` or `linux` marked activity within the last 5
+`X-HyperDrop-Client` platform is `macos`, `windows` or `linux` marked activity within the last 2
 minutes. That computer announces instead, and what was skipped is not pushed later. The
 exceptions are `deviceSignedIn`, which is sent whatever any computer's activity, so a computer
 signed in by someone else cannot silence the notice about itself, and `domainChanged`, which no
 computer in use silences; no device can mute either (`muted` refuses them). A suspended or
 expired account is not pushed to. A device's muted kinds are never sent to it. The first
 evaluation for an account only records what exists, so a newly registered phone is not told about
-last month; a server back from a long absence (about seven minutes without its heartbeat, as when a
+last month; a server back from a long absence (about four minutes without its heartbeat, as when a
 previous release ran meanwhile) records everything and pushes nothing but a change of its address
 made within those minutes, which is news rather than backlog. Each announcement is
 recorded before it is sent and sent only once the record is durable, so a crash loses a
@@ -1699,7 +1700,7 @@ same store condition answers with the same status and code on every route that m
 | `device-link-wrong-number` | 409 | The approving number does not match the phone's; the link is burned. |
 | `device-too-new` | 403 | A token younger than 24 hours tried to sign another device out or mint a device link. |
 | `into-itself` | 400 | A move into the moved folder itself. |
-| `invalid` | 400 | `PUT /api/me/push` or `PATCH /api/server/settings`: a field is malformed (the message names it). |
+| `invalid` | 400 | `PUT /api/me/push` or `PATCH /api/server/settings`: a field is malformed (the message names it). `GET /api/me/presence`: no `at`, more than 32, or one that is not a time. |
 | `invite-invalid` | 404 | An invite that is unknown, spent or expired. |
 | `invite-needs-code` | 403 | An invite for an account with a second factor: sign in with the password and a code. |
 | `last-admin` | 409 | The change would leave the server without an active, or a never-expiring, administrator. |

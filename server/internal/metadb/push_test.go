@@ -335,3 +335,179 @@ func TestAnUnusableRegistrationIsRefused(t *testing.T) {
 		t.Fatal("dropping the empty handle dropped a registration")
 	}
 }
+
+// desktopToken mints a token of name's on platform and answers its id.
+func desktopToken(t *testing.T, db *DB, name, label, platform string) string {
+	t.Helper()
+	raw, err := db.MintToken(name, label)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.w.Exec(`UPDATE tokens SET client_platform = ? WHERE sha256 = ?`, platform, TokenHash(raw)); err != nil {
+		t.Fatal(err)
+	}
+	return tokenOf(t, db, name, TokenHash(raw)).ID
+}
+
+// presenceOf is PresenceAt that fails the test on an error.
+func presenceOf(t *testing.T, db *DB, name, caller string, when time.Time) Presence {
+	t.Helper()
+	p, err := db.PresenceAt(name, caller, when)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// spanCount is how many activity spans tokenID holds.
+func spanCount(t *testing.T, db *DB, tokenID string) int {
+	t.Helper()
+	var n int
+	if err := db.w.QueryRow(`SELECT count(*) FROM activity_spans WHERE token_id = ?`, tokenID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func TestPresenceIsSelfOtherOrNone(t *testing.T) {
+	db := openTest(t)
+	pushUser(t, db, "alice")
+	pushUser(t, db, "bob")
+	mac := desktopToken(t, db, "alice", "MacBook", "macos")
+	pc := desktopToken(t, db, "alice", "Windows PC", "windows")
+	bobMac := desktopToken(t, db, "bob", "iMac", "macos")
+	must(t, db.RecordActivitySpan(mac, at.Add(-10*time.Minute), at.Add(-5*time.Minute)))
+
+	if got := presenceOf(t, db, "alice", mac, at.Add(-7*time.Minute)); got != PresenceSelf {
+		t.Fatalf("the Mac asking about its own span = %q, want self", got)
+	}
+	if got := presenceOf(t, db, "alice", pc, at.Add(-7*time.Minute)); got != PresenceOther {
+		t.Fatalf("the PC asking about the Mac's span = %q, want other", got)
+	}
+	if got := presenceOf(t, db, "alice", pc, at.Add(-time.Hour)); got != PresenceNone {
+		t.Fatalf("before any span = %q, want none", got)
+	}
+	if got := presenceOf(t, db, "bob", bobMac, at.Add(-7*time.Minute)); got != PresenceNone {
+		t.Fatalf("another account's span counted for bob: %q", got)
+	}
+	// Both in use: the caller's own span decides.
+	must(t, db.RecordActivitySpan(pc, at.Add(-8*time.Minute), at.Add(-6*time.Minute)))
+	if got := presenceOf(t, db, "alice", pc, at.Add(-7*time.Minute)); got != PresenceSelf {
+		t.Fatalf("the PC in use beside the Mac = %q, want self", got)
+	}
+	// Signing the Mac out takes its spans with it.
+	must(t, db.RevokeToken("alice", mac))
+	if n := spanCount(t, db, mac); n != 0 {
+		t.Fatalf("the revoked Mac keeps %d spans", n)
+	}
+	if got := presenceOf(t, db, "alice", pc, at.Add(-9*time.Minute)); got != PresenceNone {
+		t.Fatalf("the revoked Mac's span still counts: %q", got)
+	}
+}
+
+func TestASpanCoversTwoMinutesAfterItsEnd(t *testing.T) {
+	db := openTest(t)
+	pushUser(t, db, "alice")
+	mac := desktopToken(t, db, "alice", "MacBook", "macos")
+	pc := desktopToken(t, db, "alice", "Linux laptop", "linux")
+	start, end := at.Add(-10*time.Minute), at.Add(-5*time.Minute)
+	must(t, db.RecordActivitySpan(mac, start, end))
+	if ActiveIdleLimit != 2*time.Minute {
+		t.Fatalf("ActiveIdleLimit = %v, want 2 minutes", ActiveIdleLimit)
+	}
+	for _, c := range []struct {
+		when time.Time
+		want Presence
+	}{
+		{start.Add(-time.Second), PresenceNone},
+		{start, PresenceOther},
+		{end, PresenceOther},
+		{end.Add(2 * time.Minute), PresenceOther},
+		{end.Add(2*time.Minute + time.Second), PresenceNone},
+	} {
+		if got := presenceOf(t, db, "alice", pc, c.when); got != c.want {
+			t.Errorf("at %v = %q, want %q", c.when.Sub(end), got, c.want)
+		}
+	}
+}
+
+func TestReportsWithinTheLimitExtendOneSpan(t *testing.T) {
+	db := openTest(t)
+	pushUser(t, db, "alice")
+	mac := desktopToken(t, db, "alice", "MacBook", "macos")
+	pc := desktopToken(t, db, "alice", "Windows PC", "windows")
+	// A report a minute, each seeing its owner a few seconds ago.
+	for i := range 5 {
+		now := at.Add(time.Duration(i) * time.Minute)
+		must(t, db.RecordActivitySpan(mac, now.Add(-5*time.Second), now))
+	}
+	if n := spanCount(t, db, mac); n != 1 {
+		t.Fatalf("five reports a minute apart left %d spans, want 1", n)
+	}
+	if got := presenceOf(t, db, "alice", pc, at.Add(2*time.Minute+30*time.Second)); got != PresenceOther {
+		t.Fatalf("between two reports = %q, want other", got)
+	}
+	// A report whose idle reaches back to within the limit of the span's
+	// end still extends it.
+	last := at.Add(4 * time.Minute)
+	must(t, db.RecordActivitySpan(mac, last.Add(2*time.Minute), last.Add(3*time.Minute)))
+	if n := spanCount(t, db, mac); n != 1 {
+		t.Fatalf("a report two minutes after the span's end left %d spans, want 1", n)
+	}
+	// A gap past the limit starts a new span, and the gap reads as none.
+	gap := last.Add(3 * time.Minute)
+	must(t, db.RecordActivitySpan(mac, gap.Add(10*time.Minute), gap.Add(11*time.Minute)))
+	if n := spanCount(t, db, mac); n != 2 {
+		t.Fatalf("a report after a ten-minute gap left %d spans, want 2", n)
+	}
+	if got := presenceOf(t, db, "alice", pc, gap.Add(5*time.Minute)); got != PresenceNone {
+		t.Fatalf("inside the gap = %q, want none", got)
+	}
+	if got := presenceOf(t, db, "alice", pc, gap.Add(10*time.Minute+30*time.Second)); got != PresenceOther {
+		t.Fatalf("inside the new span = %q, want other", got)
+	}
+}
+
+func TestAPhoneTokenNeverCounts(t *testing.T) {
+	db := openTest(t)
+	pushUser(t, db, "alice")
+	mac := desktopToken(t, db, "alice", "MacBook", "macos")
+	phone := desktopToken(t, db, "alice", "iPhone", "ios")
+	pixel := desktopToken(t, db, "alice", "Pixel", "android")
+	bare := desktopToken(t, db, "alice", "unknown", "")
+	for _, tok := range []string{phone, pixel, bare} {
+		must(t, db.RecordActivitySpan(tok, at.Add(-time.Minute), at))
+	}
+	if got := presenceOf(t, db, "alice", mac, at); got != PresenceNone {
+		t.Fatalf("a phone's span counted for the Mac: %q", got)
+	}
+	if got := presenceOf(t, db, "alice", phone, at); got != PresenceNone {
+		t.Fatalf("the phone's own span counted for it: %q", got)
+	}
+	must(t, db.RecordActivitySpan(mac, at.Add(-time.Minute), at))
+	if got := presenceOf(t, db, "alice", phone, at); got != PresenceOther {
+		t.Fatalf("the phone asking about the Mac in use = %q, want other", got)
+	}
+}
+
+func TestSpansOlderThanThirtyDaysArePruned(t *testing.T) {
+	db := openTest(t)
+	pushUser(t, db, "alice")
+	mac := desktopToken(t, db, "alice", "MacBook", "macos")
+	old := at.Add(-ActivitySpansFor - time.Hour)
+	must(t, db.RecordActivitySpan(mac, old.Add(-time.Minute), old))
+	must(t, db.RecordActivitySpan(mac, at.Add(-time.Minute), at))
+	if ActivitySpansFor != 30*24*time.Hour {
+		t.Fatalf("ActivitySpansFor = %v, want 30 days", ActivitySpansFor)
+	}
+	n, err := db.PruneActivitySpans(at.Add(-ActivitySpansFor))
+	if err != nil || n != 1 {
+		t.Fatalf("PruneActivitySpans = %d, %v, want the one older span", n, err)
+	}
+	if got := spanCount(t, db, mac); got != 1 {
+		t.Fatalf("%d spans left, want the recent one", got)
+	}
+	if got := presenceOf(t, db, "alice", "", at); got != PresenceOther {
+		t.Fatalf("the recent span after the prune = %q, want other", got)
+	}
+}

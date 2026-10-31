@@ -96,9 +96,13 @@ type Result struct {
 	// swept metadb.SignInEventsFor after they were written.
 	SignInEvents    int
 	SignInEventsErr error
-	OptimizeErr     error
-	BackedUp        bool
-	BackupErr       error
+	// ActivitySpans counts the spans of a computer in use swept
+	// metadb.ActivitySpansFor after they ended.
+	ActivitySpans    int
+	ActivitySpansErr error
+	OptimizeErr      error
+	BackedUp         bool
+	BackupErr        error
 	// MissingChecked is whether this pass counted stored files missing from
 	// disk (once a day, and on a process's first pass); MissingFiles is the
 	// count.
@@ -133,6 +137,7 @@ func (r Result) Lines() []string {
 	add(r.FileLinks, r.FileLinksErr, "removed keys of deleted files:", "file links")
 	add(r.WebSessions, r.WebSessionsErr, "removed expired sessions:", "web sessions")
 	add(r.SignInEvents, r.SignInEventsErr, "removed old records:", "sign-in records")
+	add(r.ActivitySpans, r.ActivitySpansErr, "removed old spans:", "activity spans")
 	if r.MissingFiles > 0 {
 		out = append(out, fmt.Sprintf("integrity: %d stored file(s) missing from disk", r.MissingFiles))
 	}
@@ -181,6 +186,7 @@ func (p *Pass) Run() Result {
 	r.FileLinks, r.FileLinksErr = p.DB.PruneOrphanFileLinks()
 	r.WebSessions, r.WebSessionsErr = p.DB.PruneWebSessions(now)
 	r.SignInEvents, r.SignInEventsErr = p.DB.PruneSignInEvents(now.Add(-metadb.SignInEventsFor))
+	r.ActivitySpans, r.ActivitySpansErr = p.DB.PruneActivitySpans(now.Add(-metadb.ActivitySpansFor))
 	r.OptimizeErr = p.DB.Optimize()
 	if p.DataDir != "" {
 		r.BackedUp, r.BackupErr = p.backup(now)

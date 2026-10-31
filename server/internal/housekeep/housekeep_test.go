@@ -539,6 +539,30 @@ func TestThePassPrunesOldSignInEvents(t *testing.T) {
 	}
 }
 
+func TestThePassPrunesOldActivitySpans(t *testing.T) {
+	x := setup(t)
+	if _, err := x.db.MintToken("alice", "Mac"); err != nil {
+		t.Fatal(err)
+	}
+	alice, err := x.db.User("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := x.db.RecordActivitySpan(alice.Tokens[0].ID, x.now.Add(-time.Minute), x.now); err != nil {
+		t.Fatal(err)
+	}
+	if res := x.pass(x.now.Add(metadb.ActivitySpansFor - time.Hour)); res.ActivitySpans != 0 || res.ActivitySpansErr != nil {
+		t.Fatalf("within the 30 days: %+v", res)
+	}
+	res := x.pass(x.now.Add(metadb.ActivitySpansFor + time.Minute))
+	if res.ActivitySpans != 1 || res.ActivitySpansErr != nil {
+		t.Fatalf("past the 30 days: %+v", res)
+	}
+	if !slices.ContainsFunc(res.Lines(), func(l string) bool { return strings.Contains(l, "activity spans") && strings.Contains(l, "1") }) {
+		t.Fatalf("lines %q name no activity span", res.Lines())
+	}
+}
+
 func TestPassCountsStoredFilesMissingFromDisk(t *testing.T) {
 	x := setup(t)
 	d := x.share(t, metadb.CreateOptions{})

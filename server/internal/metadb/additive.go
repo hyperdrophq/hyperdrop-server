@@ -90,6 +90,12 @@ var additiveObjects = []string{
   created_at INTEGER NOT NULL
 ) STRICT, WITHOUT ROWID`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS file_links_file ON file_links(share_id, slug)`,
+	`CREATE TABLE IF NOT EXISTS activity_spans (
+  token_id TEXT NOT NULL REFERENCES tokens(id) ON DELETE CASCADE,
+  start_at INTEGER NOT NULL,
+  end_at   INTEGER NOT NULL
+) STRICT`,
+	`CREATE INDEX IF NOT EXISTS activity_spans_token_end ON activity_spans(token_id, end_at)`,
 }
 
 // ensureAdditive adds every additive column and object the volume lacks,

@@ -419,11 +419,13 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("POST /api/me/device-links/{id}/deny", h.auth(h.denyDeviceLink))
 	mux.Handle("PATCH /api/me/password", h.auth(h.changeOwnPassword))
 	// A device's push registration and a computer's console activity sit on
-	// the calling token's row.
+	// the calling token's row; the presence read answers from the account's
+	// activity spans.
 	mux.Handle("GET /api/me/push", h.read(h.getPush))
 	mux.Handle("PUT /api/me/push", h.auth(h.putPush))
 	mux.Handle("DELETE /api/me/push", h.auth(h.deletePush))
 	mux.Handle("PUT /api/me/activity", h.auth(h.putActivity))
+	mux.Handle("GET /api/me/presence", h.read(h.getPresence))
 	// Optional TOTP second factor, self-scope. The literal /confirm and
 	// /recovery segments sit under the same /api/me/totp path with distinct
 	// methods, so no wildcard is involved.
