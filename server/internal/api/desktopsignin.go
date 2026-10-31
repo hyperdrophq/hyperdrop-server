@@ -25,12 +25,13 @@ import (
 // It is the browser's flow (phonesignin.go) on a second book of its own,
 // h.desktopSignIns, so neither kind of request is ever claimed, polled,
 // approved or capped as the other. Requests live in memory only; a restart
-// forgets every one. All five routes need the X-HyperDrop-Client header
+// forgets every one. Every route needs the X-HyperDrop-Client header
 // (requireClientHeader), which also puts them under the version window.
-// The computer's two are unauthenticated and answer only an installed app:
-// they refuse anything a browser sends (an Origin, a Sec-Fetch-Site, the
-// web client's header). The phone's three are a device token's alone
-// (cookieNever).
+// The computer's routes are unauthenticated and answer only an installed
+// app: they refuse anything a browser sends (an Origin, a Sec-Fetch-Site,
+// the web client's header). The phone's are a device token's alone
+// (cookieNever). A computer also signs in phone first, with the phone
+// expecting its key before it arrives (desktopexpect.go).
 //
 // A device token gives lasting access, so the claim asks more of the phone
 // than the browser's does: the account must be the one the computer typed,
@@ -309,48 +310,61 @@ func (h *handler) pollDesktopSignIn(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"token": raw, "user": h.toUserOut(u)})
 }
 
-// claimDesktopSignIn is a signed-in phone presenting the secret it
-// scanned. The calling device token must not be a computer a phone signed
-// in, must have been signed in for freshDeviceAge, and must have signed in
-// fewer than metadb.DesktopSignInsPerDay computers in the last day; the
-// account must not be an administrator's, and must be the one the
-// computer named, or the claim is answered as an unknown code and leaves
-// the request waiting. The answer is what the computer says of itself and
-// where it is: its label, its system, its address and whether the phone is
-// on its network.
-func (h *handler) claimDesktopSignIn(w http.ResponseWriter, r *http.Request) {
+// desktopApproverRefused answers a phone's request to sign a computer in
+// that the approver's rules refuse, in this order, and reports whether it
+// did: no client header, no device token, a computer a phone signed in
+// (refuseApproverByPhone), a token signed in for less than freshDeviceAge,
+// the switch, an administrator's account, and a token that signed in
+// metadb.DesktopSignInsPerDay computers in the last day. Otherwise it
+// answers the calling token and its account. The hddesk1 claim and the
+// phone-first expect both ask it.
+func (h *handler) desktopApproverRefused(w http.ResponseWriter, r *http.Request) (metadb.Token, metadb.User, bool) {
 	if _, ok := requireClientHeader(w, r); !ok {
-		return
+		return metadb.Token{}, metadb.User{}, true
 	}
 	tok := h.callerToken(r)
 	if tok.ID == "" {
 		writeNoCallerToken(w)
-		return
+		return tok, metadb.User{}, true
 	}
 	if h.refuseApproverByPhone(w, tok) {
-		return
+		return tok, metadb.User{}, true
 	}
 	if tooNew(tok) {
 		writeDeviceTooNew(w)
-		return
+		return tok, metadb.User{}, true
 	}
 	if !h.desktopSignInOn() {
 		writeDesktopSignInOff(w)
-		return
+		return tok, metadb.User{}, true
 	}
 	u := reqUser(r)
 	if u.IsAdmin() {
 		writeDesktopSignInAdmin(w)
-		return
+		return tok, u, true
 	}
-	now := h.desktopSignIns.now()
 	n, err := h.db.SignInsApprovedSince(tok.ID, time.Now().Add(-metadb.DesktopSignInWindow))
 	if err != nil {
 		writeRefusal(w, err)
-		return
+		return tok, u, true
 	}
 	if n >= metadb.DesktopSignInsPerDay {
 		writeDesktopSignInLimit(w)
+		return tok, u, true
+	}
+	return tok, u, false
+}
+
+// claimDesktopSignIn is a signed-in phone presenting the secret it
+// scanned. The calling device token and its account must pass
+// desktopApproverRefused, and the account must be the one the computer
+// named, or the claim is answered as an unknown code and leaves the request
+// waiting. The answer is what the computer says of itself and where it is:
+// its label, its system, its address and whether the phone is on its
+// network.
+func (h *handler) claimDesktopSignIn(w http.ResponseWriter, r *http.Request) {
+	tok, u, refused := h.desktopApproverRefused(w, r)
+	if refused {
 		return
 	}
 	var req struct {
@@ -359,7 +373,7 @@ func (h *handler) claimDesktopSignIn(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, 4<<10, &req) {
 		return
 	}
-	id, s, ok := h.desktopSignIns.claim(req.Secret, u.Username, tok.ID, now)
+	id, s, ok := h.desktopSignIns.claim(req.Secret, u.Username, tok.ID, h.desktopSignIns.now())
 	if !ok {
 		writeDesktopSignInExpired(w)
 		return

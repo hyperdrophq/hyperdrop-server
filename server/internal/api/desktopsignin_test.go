@@ -200,7 +200,7 @@ func phoneSignedIn(t *testing.T, f webFixture) string {
 	return raw
 }
 
-// All five routes answer a request without a well-formed client header
+// The five hddesk1 routes answer a request without a well-formed client header
 // 400 client-required, before anything else is judged, so every one of them
 // is under the version window.
 func TestDesktopRoutesNeedTheClientHeader(t *testing.T) {

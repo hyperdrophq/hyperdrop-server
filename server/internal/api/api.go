@@ -398,6 +398,12 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("POST /api/me/desktop-sign-ins/claim", h.auth(h.claimDesktopSignIn))
 	mux.Handle("POST /api/me/desktop-sign-ins/{id}/approve", h.auth(h.approveDesktopSignIn))
 	mux.Handle("POST /api/me/desktop-sign-ins/{id}/deny", h.auth(h.denyDesktopSignIn))
+	// Phone first (desktopexpect.go): the phone expects a computer's key,
+	// the computer arrives and proves it, and the arrival joins the routes
+	// above.
+	mux.Handle("POST /api/me/desktop-sign-ins/expect", h.auth(h.expectDesktopSignIn))
+	mux.Handle("GET /api/me/desktop-sign-ins/{id}", h.auth(h.desktopSignInArrival))
+	mux.HandleFunc("POST /api/auth/desktop-sign-in/arrive", h.arriveDesktopSignIn)
 	mux.Handle("GET /api/me", h.read(h.me))
 	// Device-token management, self-scope only: tokens never expire, so
 	// "sign out the lost laptop" must exist without nuking every device the

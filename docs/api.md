@@ -272,9 +272,9 @@ collects an ordinary device token. Requests live in memory only, in a book of th
 browser's request is never claimed, polled or approved here, nor the reverse. A restart forgets
 every one, and so does turning the switch off.
 
-The code is `hddesk1.` followed by the same payload as `hdweb1.`. All five routes need an
+The code is `hddesk1.` followed by the same payload as `hdweb1.`. Every route needs an
 `X-HyperDrop-Client` header naming a version and a system, judged before anything else
-(`400 client-required` without one), so every one of them is under the version window. The two
+(`400 client-required` without one), so every one of them is under the version window. The
 unauthenticated routes answer installed apps only: with an `Origin` or `Sec-Fetch-Site` header,
 or the `web` system → `403 desktop-sign-in-refused`. Then the [version window](#versions-and-the-client-header), the
 switch (`desktopSignIn` in [server settings](#updating-the-server), on unless turned off;
@@ -284,6 +284,8 @@ a computer, a browser, or a phone through a device link (`403 desktop-sign-in-re
 the approving device out, by anyone including itself, signs out every computer it signed in this
 way (`DELETE /api/me/tokens/{id}`, [Your account](#your-account)).
 
+From contract 1.6 a computer also signs in phone first, typing only the server's address. It makes a one-time Ed25519 key pair and shows `hddesk2:` followed by unpadded base64url of `{"k","l","p"}` (the public key, unpadded base64url; its label; `macos`, `windows` or `linux`). The phone that scans it expects that key on its own server (`POST /api/me/desktop-sign-ins/expect`) and shows its server's address; the computer, told the address, arrives there and proves the key (`POST /api/auth/desktop-sign-in/arrive`). The arrival is a claimed request from then on: the computer polls it, and the phone reads it (`GET /api/me/desktop-sign-ins/{id}`) and approves or denies it, through the routes below. A client sends these three routes only to a server of contract 1.6 or newer.
+
 | Call | Behaviour |
 |---|---|
 | `POST /api/auth/desktop-sign-in` `{"label","username"}` | No auth; the conditions above. → `201 {"id","pollSecret","code","expiresAt"}`, `Cache-Control: no-store`, `expiresAt` 2 minutes from now. `username` is the account's name as typed to sign in, matched with ASCII letters lowered; a name no account can have → `400 invalid`. Any other name gets the same answer whether or not an account has it, is suspended or is an administrator's. `label` is what the computer calls itself: control and format characters are removed, whitespace collapsed, and it is cut to 40 characters (`Computer` when nothing is left). An address key holds at most 3 live requests, an IPv6 /48 at most 32 and an IPv6 /32 at most 128: past any → `429 locked-out` with `Retry-After`. A server holding 4,096 → `503` (no code) with `Retry-After`. |
@@ -291,6 +293,9 @@ way (`DELETE /api/me/tokens/{id}`, [Your account](#your-account)).
 | `POST /api/me/desktop-sign-ins/claim` `{"secret"}` | A device token (a web session is refused `401 web-session-refused`), not itself signed in by phone (`403 desktop-sign-in-refused`), signed in for 24 hours (`403 device-too-new`), with the switch on (`403 desktop-sign-in-off`), of an account that is not an administrator's (`403 desktop-sign-in-admin`), which signed in fewer than 3 computers in the last 24 hours (`429 desktop-sign-in-limit`). The first claim of a waiting request draws its number and gives it 5 minutes → `200 {"id","label","platform","address","sameNetwork"}`: what the computer calls itself and its system (its own claims), the address it asked from, and whether the phone claims from the computer's address key. Another account's claim → `410 desktop-sign-in-expired` and leaves the request untouched. A second claim by the right account burns it, and a claim burns every other computer request the account claimed. Unknown, lapsed or burned → `410 desktop-sign-in-expired`. |
 | `POST /api/me/desktop-sign-ins/{id}/approve` `{"number","totp"}` | As the browser's approve: a different number → `409 device-link-wrong-number` and the request is burned; an account with a second factor gives its code (`401 totp-required`, `401 totp-invalid`, the request left claimed). → `204`. Otherwise `410 desktop-sign-in-expired`. |
 | `POST /api/me/desktop-sign-ins/{id}/deny` `{}` | The token that claimed it: burns the request → `204`; otherwise `410 desktop-sign-in-expired`. |
+| `POST /api/me/desktop-sign-ins/expect` `{"key","label","platform"}` | Contract 1.6, phone first: the phone that scanned a computer's `hddesk2:` code expects that computer. Asked of the phone exactly what the claim asks (the token, the switch, the account, the daily limit, in the claim's order). `key` is the computer's Ed25519 public key, unpadded base64url (32 bytes, else `400 invalid`); `platform` is `macos`, `windows` or `linux` (else `400 invalid`); `label` is kept as the claim keeps it. → `201 {"id","expiresAt"}`, `expiresAt` 2 minutes from now. A key some live request already expects burns that request and answers `410 desktop-sign-in-expired`: two phones scanned one code, so neither signs the computer in. An expect burns every other computer request the account claimed or expects. A server holding 4,096 requests → `503` (no code) with `Retry-After`. |
+| `GET /api/me/desktop-sign-ins/{id}` | Contract 1.6: the expecting token reads its request. → `202 {"state":"expected"}` until the computer arrives, then `200 {"state":"arrived","id","label","platform","address","sameNetwork","number"}`: the label the code carried, the system the arriving computer's client header names, the address it arrived from, whether the phone reads from the computer's address key, and the number the computer shows, for the phone to show beside it. The phone then approves with that number or denies through the two routes below. Another token's, lapsed, burned, denied or spent → `410 desktop-sign-in-expired`. `Cache-Control: no-store`. |
+| `POST /api/auth/desktop-sign-in/arrive` `{"key","proof"}` | No auth, contract 1.6; the conditions above. The computer arrives at the address the phone showed: `proof` is an Ed25519 signature, unpadded base64url, by the key's private half over `hddesk2-arrive\n<serverID>\n<key>`, `serverID` being `GET /api/health`'s. → `200 {"id","pollSecret","number"}`: the expected request becomes a claimed one, given 5 minutes, recording the address the computer arrived from, and the computer polls it with `POST /api/auth/desktop-sign-in/poll` as any request. A key no live request expects, one that ran out, was denied or already arrived, a malformed key or proof, and a proof that does not verify all answer the one `404 no-expected-sign-in`, counted on the sign-in lockout as a wrong guess. |
 
 ### Two-factor authentication
 
@@ -1689,7 +1694,7 @@ same store condition answers with the same status and code on every route that m
 | `body-too-large` | 413 | The request body passes the route's cap. |
 | `busy` | 503 | A `zstd` upload that waited 20 seconds for one of the server's eight decoder slots; `Retry-After: 2`, resend it. |
 | `client-outdated` | 409 | The client named in `X-HyperDrop-Client` is too old for this server. |
-| `client-required` | 400 | A request of the computer sign-in by phone (any of its five routes) without an `X-HyperDrop-Client` header naming a version and a system. |
+| `client-required` | 400 | A request of the computer sign-in by phone (any of its routes) without an `X-HyperDrop-Client` header naming a version and a system. |
 | `closed` | 403 | Upload into a Receive Inbox that is closed. |
 | `conflict` | 409 | A write lost a race with another (the inbox closed while the upload ran, say), or a publish's commit is still landing: staging into it, committing or aborting it, or moving a path it names. |
 | `ddns-unavailable` | 503 | The server runs no address updater, so the connectivity routes do not exist on it. |
@@ -1712,6 +1717,7 @@ same store condition answers with the same status and code on every route that m
 | `locked-out` | 429 | Too many wrong passwords or codes from this address, or a wait on an account's lane; `Retry-After` says when to try again. |
 | `manifest-too-big` | 413 | A creation manifest over 10,000 files (100,000 for a live share). |
 | `name-permanent` | 409 | `PUT /api/ddns`: another free name is connected; disconnect it first or send `replace`. |
+| `no-expected-sign-in` | 404 | A computer arriving to sign in phone first (contract 1.6) that this server cannot match: no live request expects its key, or its proof does not verify. One answer for every reason, counted on the sign-in lockout. |
 | `no-pictures` | 400 | `media:true` on a share with nothing a gallery shows. |
 | `no-such-publish` | 404 | The publish a route names is not open on that share: committed, aborted, swept, never opened, or the share is an inbox. |
 | `no-space` | 507 | The write would dip into the server's free-disk reserve, or the disk is full. |

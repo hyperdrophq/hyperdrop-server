@@ -93,6 +93,9 @@ const (
 	webSignInWaiting webSignInState = iota
 	webSignInClaimed
 	webSignInApproved
+	// webSignInExpected is a phone-first computer's request before the
+	// computer arrives: a phone's account expects a computer holding key.
+	webSignInExpected
 )
 
 // webSignIn is one request, a browser's or a computer's. The secrets are
@@ -111,8 +114,11 @@ type webSignIn struct {
 	// It is "" on a browser's request, which any account may claim. label
 	// and platform are what the computer calls itself.
 	wantUser, label, platform string
-	state                     webSignInState
-	until                     time.Time
+	// key is the public key a phone-first computer's request expects
+	// (base64url), "" on every other request.
+	key   string
+	state webSignInState
+	until time.Time
 	// The claim: the account and the device token that claimed it, and the
 	// number the browser shows.
 	user, tokenID string
