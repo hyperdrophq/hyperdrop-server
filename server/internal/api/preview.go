@@ -381,41 +381,42 @@ func (h *handler) ogImage(w http.ResponseWriter, r *http.Request) {
 	w.Write(ogPNG())
 }
 
-// ogPNG draws the card image once, on first use: the brand gradient with the
-// white HyperDrop mark centred. Drawn rather than embedded as a binary blob:
-// it is pure geometry (the same path as the inline SVG logo, scaled), and
-// a reviewable diff beats an opaque PNG in git. No text, so no font.
+// ogPNG draws the card image once, on first use: the app icon's white with
+// its near-black glyph centred (website/icon.svg's two paths, scaled).
+// Drawn rather than embedded as a binary blob: it is pure geometry, and a
+// reviewable diff beats an opaque PNG in git. No text, so no font.
 var ogPNG = sync.OnceValue(func() []byte {
 	const w, h = 1200, 630
-	// The mark in the 64-unit viewBox of the inline SVG logo: an arrow, a
-	// triangle head over a rectangular stem.
-	const scale, cx, cy = 9.0, 600.0, 315.0
-	at := func(x, y float64) (float64, float64) {
-		return cx + (x-32)*scale, cy + (y-30)*scale
-	}
-	ax, ay := at(32, 14)
-	bx, by := at(46, 31)
-	cx3, cy3 := at(18, 31)
-	rx0, ry0 := at(26, 31)
-	rx1, ry1 := at(38, 46)
-	inMark := func(x, y float64) bool {
-		if x >= rx0 && x <= rx1 && y >= ry0 && y <= ry1 {
-			return true
+	// The glyph spans x 73.3 to 566.7 and y 187.3 to 452.7 of icon.svg's
+	// 640 viewBox, centred on (320, 320); here it is 560 px wide.
+	const scale, cx, cy = 560.0 / 493.4, 600.0, 315.0
+	marks := make([][][2]float64, len(markPaths))
+	minX, minY, maxX, maxY := float64(w), float64(h), 0.0, 0.0
+	for i, path := range markPaths {
+		for _, p := range path {
+			x, y := cx+(p[0]-320)*scale, cy+(p[1]-320)*scale
+			marks[i] = append(marks[i], [2]float64{x, y})
+			minX, minY, maxX, maxY = min(minX, x), min(minY, y), max(maxX, x), max(maxY, y)
 		}
-		return inTriangle(x, y, ax, ay, bx, by, cx3, cy3)
+	}
+	inMark := func(x, y float64) bool {
+		if x < minX || x > maxX || y < minY || y > maxY {
+			return false
+		}
+		for _, m := range marks {
+			if inPolygon(x, y, m) {
+				return true
+			}
+		}
+		return false
 	}
 
-	top := [3]float64{0x6B, 0x52, 0xF2} // indigo
-	bot := [3]float64{0x1C, 0xAD, 0xF8} // sky
+	bg := [3]float64{0xFF, 0xFF, 0xFF}
+	ink := [3]float64{0x1D, 0x1D, 0x1F}
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
 	for y := 0; y < h; y++ {
-		t := float64(y) / float64(h-1)
-		var bg [3]float64
-		for i := range bg {
-			bg[i] = top[i] + (bot[i]-top[i])*t
-		}
 		for x := 0; x < w; x++ {
-			// 3x3 supersample so the arrow's diagonals aren't jagged.
+			// 3x3 supersample so the glyph's diagonals aren't jagged.
 			hits := 0
 			for sy := 0; sy < 3; sy++ {
 				for sx := 0; sx < 3; sx++ {
@@ -429,7 +430,7 @@ var ogPNG = sync.OnceValue(func() []byte {
 			cov := float64(hits) / 9
 			var px [3]uint8
 			for i := range px {
-				px[i] = uint8(bg[i] + (255-bg[i])*cov + 0.5)
+				px[i] = uint8(bg[i] + (ink[i]-bg[i])*cov + 0.5)
 			}
 			img.SetRGBA(x, y, color.RGBA{px[0], px[1], px[2], 255})
 		}
@@ -440,6 +441,30 @@ var ogPNG = sync.OnceValue(func() []byte {
 	}
 	return buf.Bytes()
 })
+
+// markPaths is the glyph of website/icon.svg, its two paths in that file's
+// 640 viewBox.
+var markPaths = [][][2]float64{
+	{{416.82, 187.3}, {510.1, 187.3}, {566.7, 274.18}, {416.5, 452.7}, {291.87, 452.7}, {318.01, 421.52},
+		{401.98, 421.52}, {527.95, 271.81}, {493.2, 218.48}, {431.4, 218.48}, {364.46, 298.68}, {254.51, 298.68},
+		{280.93, 267.5}, {349.87, 267.5}},
+	{{223.5, 187.3}, {348.13, 187.3}, {322.06, 218.48}, {238.02, 218.48}, {112.05, 368.19}, {146.8, 421.52},
+		{208.6, 421.52}, {275.54, 341.32}, {385.38, 341.32}, {359.11, 372.5}, {290.13, 372.5}, {223.18, 452.7},
+		{129.9, 452.7}, {73.3, 365.82}},
+}
+
+// inPolygon reports whether (px,py) lies inside the closed polygon poly, by
+// the even-odd rule.
+func inPolygon(px, py float64, poly [][2]float64) bool {
+	in := false
+	for i, j := 0, len(poly)-1; i < len(poly); j, i = i, i+1 {
+		xi, yi, xj, yj := poly[i][0], poly[i][1], poly[j][0], poly[j][1]
+		if (yi > py) != (yj > py) && px < (xj-xi)*(py-yi)/(yj-yi)+xi {
+			in = !in
+		}
+	}
+	return in
+}
 
 // inTriangle reports whether (px,py) lies inside the triangle abc, using the
 // sign of the three edge cross-products.
@@ -453,7 +478,7 @@ func inTriangle(px, py, ax, ay, bx, by, cx, cy float64) bool {
 	return !(neg && pos)
 }
 
-// ogVideoImage serves the generic video tile: the brand card with a play
+// ogVideoImage serves the generic video tile: the card with a play
 // button over it. Static and identical for every share, like /card.png, so it
 // carries no share information and is safe to serve unauthenticated.
 //
@@ -481,7 +506,8 @@ var ogVideoPNG = sync.OnceValue(func() []byte {
 	cx, cy := float64(b.Dx())/2, float64(b.Dy())/2
 	const rOuter = 132.0
 	white := color.RGBA{255, 255, 255, 255}
-	disc := color.RGBA{0, 0, 0, 110}
+	// Near-solid ink, so the play button reads over the glyph behind it.
+	disc := color.RGBA{0x1D, 0x1D, 0x1F, 235}
 	// Triangle pointing right, centred on the disc and optically balanced by
 	// nudging it off the geometric centre.
 	tri := [3][2]float64{{cx - 40, cy - 58}, {cx - 40, cy + 58}, {cx + 62, cy}}
