@@ -59,6 +59,12 @@ const pushLogEvery = time.Minute
 // settled and never pushed later.
 var serverActivity = inboxannounce.Activity{OnConsole: true}
 
+// serverPresence is the server's presence for inboxannounce and
+// revokeannounce: always unknown, which leaves their verdict to
+// serverActivity. Who was at a computer is a device's question about its
+// own banners; the pusher answers it with quiet.
+func serverPresence(time.Time) inboxannounce.Presence { return inboxannounce.PresenceUnknown }
+
 // pusher decides what to announce from the server's own rows, with the
 // client core's pure rules, and sends each announcement to every
 // registered device of its account that has not muted the kind. It runs

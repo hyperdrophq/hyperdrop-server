@@ -27,7 +27,7 @@ func (p *pusher) revokePass(ctx context.Context, owner string) (complete bool) {
 		sources = append(sources, revokeannounce.Source{ShareID: r.ShareID, ShareName: r.ShareName,
 			Source: r.Source, At: r.At, Files: r.Files})
 	}
-	next, out := revokeannounce.Evaluate(st, sources, serverActivity, p.now())
+	next, out := revokeannounce.Evaluate(st, sources, serverActivity, p.now(), serverPresence)
 	if !p.saveState(owner, pushStateRevoke, next) {
 		return false
 	}

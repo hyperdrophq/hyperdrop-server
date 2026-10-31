@@ -10,6 +10,17 @@ var t0 = time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC)
 
 func active() Activity { return Activity{OnConsole: true, Idle: time.Second} }
 
+// asleep is a computer nobody is at: a laptop that just woke, its owner not
+// yet back at it.
+func asleep() Activity { return Activity{OnConsole: true, Idle: time.Hour} }
+
+// unknown is the presence of a server that cannot say who was at a
+// computer: a 1.5 server, a failed read, or the server's own pusher.
+func unknown(time.Time) Presence { return PresenceUnknown }
+
+// always answers p for every instant.
+func always(p Presence) func(time.Time) Presence { return func(time.Time) Presence { return p } }
+
 func link(files []File, incoming []Claim) Link {
 	return Link{ID: "L1", Name: "share", Notify: true, Files: files, Incoming: incoming}
 }
@@ -32,7 +43,7 @@ func file(path, by string, at time.Time) File {
 // One sender, one file, quiet: one announcement naming it.
 func TestOneSenderOneFile(t *testing.T) {
 	l := link([]File{file("a.txt", "S1", t0)}, nil)
-	_, out := Evaluate(known("L1"), []Link{l}, active(), t0.Add(5*time.Second))
+	_, out := Evaluate(known("L1"), []Link{l}, active(), t0.Add(5*time.Second), unknown)
 	if len(out) != 1 || out[0].Count != 1 || out[0].Sender != "S1" || out[0].LinkID != "L1" {
 		t.Fatalf("out = %+v", out)
 	}
@@ -47,11 +58,11 @@ func TestOneSenderOneFile(t *testing.T) {
 // Announced once, never again: the state carries what was said.
 func TestAnnouncedOnce(t *testing.T) {
 	l := link([]File{file("a.txt", "S1", t0)}, nil)
-	st, out := Evaluate(known("L1"), []Link{l}, active(), t0.Add(5*time.Second))
+	st, out := Evaluate(known("L1"), []Link{l}, active(), t0.Add(5*time.Second), unknown)
 	if len(out) != 1 {
 		t.Fatalf("first pass = %+v", out)
 	}
-	if _, out = Evaluate(st, []Link{l}, active(), t0.Add(10*time.Second)); len(out) != 0 {
+	if _, out = Evaluate(st, []Link{l}, active(), t0.Add(10*time.Second), unknown); len(out) != 0 {
 		t.Fatalf("second pass announced again: %+v", out)
 	}
 }
@@ -60,7 +71,7 @@ func TestAnnouncedOnce(t *testing.T) {
 // files already committed have been sitting there.
 func TestSenderStillUploadingIsNotAnnounced(t *testing.T) {
 	l := link([]File{file("a.txt", "S1", t0)}, []Claim{{Name: "b.txt", By: "S1"}})
-	if _, out := Evaluate(known("L1"), []Link{l}, active(), t0.Add(time.Hour)); len(out) != 0 {
+	if _, out := Evaluate(known("L1"), []Link{l}, active(), t0.Add(time.Hour), unknown); len(out) != 0 {
 		t.Fatalf("announced mid-delivery: %+v", out)
 	}
 }
@@ -68,7 +79,7 @@ func TestSenderStillUploadingIsNotAnnounced(t *testing.T) {
 // The gap between two files of one delivery is a round trip, not a pause.
 func TestQuietWindowNotElapsed(t *testing.T) {
 	l := link([]File{file("a.txt", "S1", t0)}, nil)
-	if _, out := Evaluate(known("L1"), []Link{l}, active(), t0.Add(time.Second)); len(out) != 0 {
+	if _, out := Evaluate(known("L1"), []Link{l}, active(), t0.Add(time.Second), unknown); len(out) != 0 {
 		t.Fatalf("announced inside the quiet window: %+v", out)
 	}
 }
@@ -80,7 +91,7 @@ func TestOneSenderManyFilesIsOneAnnouncement(t *testing.T) {
 		file("b.txt", "S1", t0.Add(time.Second)),
 		file("c.txt", "S1", t0.Add(2*time.Second)),
 	}, nil)
-	_, out := Evaluate(known("L1"), []Link{l}, active(), t0.Add(10*time.Second))
+	_, out := Evaluate(known("L1"), []Link{l}, active(), t0.Add(10*time.Second), unknown)
 	if len(out) != 1 || out[0].Count != 3 {
 		t.Fatalf("out = %+v", out)
 	}
@@ -92,7 +103,7 @@ func TestTwoSendersAreTwoAnnouncements(t *testing.T) {
 		file("a.txt", "S1", t0),
 		file("b.txt", "S2", t0.Add(time.Second)),
 	}, nil)
-	_, out := Evaluate(known("L1"), []Link{l}, active(), t0.Add(10*time.Second))
+	_, out := Evaluate(known("L1"), []Link{l}, active(), t0.Add(10*time.Second), unknown)
 	if len(out) != 2 {
 		t.Fatalf("out = %+v", out)
 	}
@@ -104,7 +115,7 @@ func TestAnOlderSenderStillUploadingIsNotSwallowed(t *testing.T) {
 	early, late := t0, t0.Add(10*time.Second)
 	l := link([]File{file("slow.txt", "S2", early), file("fast.txt", "S1", late)},
 		[]Claim{{Name: "slow2.txt", By: "S2"}})
-	st, out := Evaluate(known("L1"), []Link{l}, active(), late.Add(5*time.Second))
+	st, out := Evaluate(known("L1"), []Link{l}, active(), late.Add(5*time.Second), unknown)
 	if len(out) != 1 || out[0].Sender != "S1" {
 		t.Fatalf("first pass = %+v", out)
 	}
@@ -112,7 +123,7 @@ func TestAnOlderSenderStillUploadingIsNotSwallowed(t *testing.T) {
 	// not repeat.
 	l.Incoming = nil
 	l.Files = append(l.Files, file("slow2.txt", "S2", late.Add(time.Second)))
-	_, out = Evaluate(st, []Link{l}, active(), late.Add(30*time.Second))
+	_, out = Evaluate(st, []Link{l}, active(), late.Add(30*time.Second), unknown)
 	if len(out) != 1 || out[0].Sender != "S2" || out[0].Count != 2 {
 		t.Fatalf("second pass = %+v", out)
 	}
@@ -124,12 +135,12 @@ func TestAnOlderSenderStillUploadingIsNotSwallowed(t *testing.T) {
 func TestTiedTimestampsDoNotSwallow(t *testing.T) {
 	l := link([]File{file("a.txt", "S1", t0), file("b.txt", "S2", t0)},
 		[]Claim{{Name: "b2.txt", By: "S2"}})
-	st, out := Evaluate(known("L1"), []Link{l}, active(), t0.Add(10*time.Second))
+	st, out := Evaluate(known("L1"), []Link{l}, active(), t0.Add(10*time.Second), unknown)
 	if len(out) != 1 || out[0].Sender != "S1" {
 		t.Fatalf("first pass = %+v", out)
 	}
 	l.Incoming = nil
-	_, out = Evaluate(st, []Link{l}, active(), t0.Add(20*time.Second))
+	_, out = Evaluate(st, []Link{l}, active(), t0.Add(20*time.Second), unknown)
 	if len(out) != 1 || out[0].Sender != "S2" || out[0].Files[0] != "b.txt" {
 		t.Fatalf("second pass = %+v", out)
 	}
@@ -140,12 +151,12 @@ func TestTiedTimestampsDoNotSwallow(t *testing.T) {
 func TestHeldWhileIdleThenAnnouncedOnReturn(t *testing.T) {
 	l := link([]File{file("a.txt", "S1", t0)}, nil)
 	idle := Activity{OnConsole: true, Idle: time.Hour}
-	st, out := Evaluate(known("L1"), []Link{l}, idle, t0.Add(10*time.Second))
+	st, out := Evaluate(known("L1"), []Link{l}, idle, t0.Add(10*time.Second), unknown)
 	if len(out) != 0 {
 		t.Fatalf("announced while away: %+v", out)
 	}
 	l.Files = append(l.Files, file("b.txt", "S1", t0.Add(time.Minute)))
-	_, out = Evaluate(st, []Link{l}, active(), t0.Add(2*time.Minute))
+	_, out = Evaluate(st, []Link{l}, active(), t0.Add(2*time.Minute), unknown)
 	if len(out) != 1 || out[0].Count != 2 {
 		t.Fatalf("on return = %+v", out)
 	}
@@ -154,7 +165,7 @@ func TestHeldWhileIdleThenAnnouncedOnReturn(t *testing.T) {
 // A locked or fast-user-switched session is not the Mac the owner is at.
 func TestOffConsoleHolds(t *testing.T) {
 	l := link([]File{file("a.txt", "S1", t0)}, nil)
-	_, out := Evaluate(known("L1"), []Link{l}, Activity{OnConsole: false}, t0.Add(10*time.Second))
+	_, out := Evaluate(known("L1"), []Link{l}, Activity{OnConsole: false}, t0.Add(10*time.Second), unknown)
 	if len(out) != 0 {
 		t.Fatalf("announced off console: %+v", out)
 	}
@@ -165,7 +176,7 @@ func TestOffConsoleHolds(t *testing.T) {
 func TestSeenElsewhereIsNeverAnnounced(t *testing.T) {
 	l := link([]File{file("a.txt", "S1", t0)}, nil)
 	l.SeenAt = t0.Add(time.Minute)
-	_, out := Evaluate(known("L1"), []Link{l}, active(), t0.Add(2*time.Minute))
+	_, out := Evaluate(known("L1"), []Link{l}, active(), t0.Add(2*time.Minute), unknown)
 	if len(out) != 0 {
 		t.Fatalf("announced what was already read: %+v", out)
 	}
@@ -176,12 +187,12 @@ func TestSeenElsewhereIsNeverAnnounced(t *testing.T) {
 func TestHeldThenSeenElsewhereIsDropped(t *testing.T) {
 	l := link([]File{file("a.txt", "S1", t0)}, nil)
 	st, out := Evaluate(known("L1"), []Link{l}, Activity{OnConsole: true, Idle: time.Hour},
-		t0.Add(10*time.Second))
+		t0.Add(10*time.Second), unknown)
 	if len(out) != 0 {
 		t.Fatalf("announced while away: %+v", out)
 	}
 	l.SeenAt = t0.Add(time.Minute)
-	if _, out = Evaluate(st, []Link{l}, active(), t0.Add(2*time.Minute)); len(out) != 0 {
+	if _, out = Evaluate(st, []Link{l}, active(), t0.Add(2*time.Minute), unknown); len(out) != 0 {
 		t.Fatalf("posted a banner for what was read elsewhere: %+v", out)
 	}
 }
@@ -190,12 +201,12 @@ func TestHeldThenSeenElsewhereIsDropped(t *testing.T) {
 func TestMutedLinkNeverAnnounces(t *testing.T) {
 	l := link([]File{file("a.txt", "S1", t0)}, nil)
 	l.Notify = false
-	st, out := Evaluate(known("L1"), []Link{l}, active(), t0.Add(10*time.Second))
+	st, out := Evaluate(known("L1"), []Link{l}, active(), t0.Add(10*time.Second), unknown)
 	if len(out) != 0 {
 		t.Fatalf("muted link announced: %+v", out)
 	}
 	l.Notify = true
-	if _, out = Evaluate(st, []Link{l}, active(), t0.Add(20*time.Second)); len(out) != 0 {
+	if _, out = Evaluate(st, []Link{l}, active(), t0.Add(20*time.Second), unknown); len(out) != 0 {
 		t.Fatalf("unmuting replayed history: %+v", out)
 	}
 }
@@ -204,7 +215,7 @@ func TestMutedLinkNeverAnnounces(t *testing.T) {
 // uploading three files is told about once.
 func TestCookielessSendersGroupTogether(t *testing.T) {
 	l := link([]File{file("a.txt", "", t0), file("b.txt", "", t0.Add(time.Second))}, nil)
-	_, out := Evaluate(known("L1"), []Link{l}, active(), t0.Add(10*time.Second))
+	_, out := Evaluate(known("L1"), []Link{l}, active(), t0.Add(10*time.Second), unknown)
 	if len(out) != 1 || out[0].Count != 2 || out[0].Sender != "" {
 		t.Fatalf("out = %+v", out)
 	}
@@ -213,7 +224,7 @@ func TestCookielessSendersGroupTogether(t *testing.T) {
 // A file with no commit time has not landed; it is not announceable.
 func TestUncommittedFilesAreIgnored(t *testing.T) {
 	l := link([]File{{Path: "a.txt", UploadedBy: "S1"}}, nil)
-	if _, out := Evaluate(known("L1"), []Link{l}, active(), t0.Add(time.Hour)); len(out) != 0 {
+	if _, out := Evaluate(known("L1"), []Link{l}, active(), t0.Add(time.Hour), unknown); len(out) != 0 {
 		t.Fatalf("announced an uncommitted file: %+v", out)
 	}
 }
@@ -222,7 +233,7 @@ func TestUncommittedFilesAreIgnored(t *testing.T) {
 func TestLinksAreIndependent(t *testing.T) {
 	a := Link{ID: "A", Name: "one", Notify: true, Files: []File{file("a.txt", "S1", t0)}}
 	b := Link{ID: "B", Name: "two", Notify: true, Files: []File{file("b.txt", "S1", t0)}}
-	st, out := Evaluate(known("A", "B"), []Link{a, b}, active(), t0.Add(10*time.Second))
+	st, out := Evaluate(known("A", "B"), []Link{a, b}, active(), t0.Add(10*time.Second), unknown)
 	if len(out) != 2 {
 		t.Fatalf("out = %+v", out)
 	}
@@ -240,7 +251,7 @@ func TestSettledStateCollapsesIntoTheWatermark(t *testing.T) {
 		files = append(files, file(string(rune('a'+i))+".txt", "S1", t0.Add(time.Duration(i)*time.Second)))
 	}
 	l := link(files, nil)
-	st, out := Evaluate(known("L1"), []Link{l}, active(), t0.Add(time.Hour))
+	st, out := Evaluate(known("L1"), []Link{l}, active(), t0.Add(time.Hour), unknown)
 	if len(out) != 1 || out[0].Count != 50 {
 		t.Fatalf("out = %+v", out)
 	}
@@ -252,15 +263,15 @@ func TestSettledStateCollapsesIntoTheWatermark(t *testing.T) {
 // Nothing waiting means the client has no reason to look at the clock, which
 // is what keeps an idle account from doing periodic work forever.
 func TestPendingIsFalseWithNothingWaiting(t *testing.T) {
-	if Pending(State{}, nil, active()) {
+	if Pending(State{}, nil, active(), unknown) {
 		t.Fatal("pending with no links")
 	}
 	l := link([]File{file("a.txt", "S1", t0)}, nil)
-	st, out := Evaluate(known("L1"), []Link{l}, active(), t0.Add(10*time.Second))
+	st, out := Evaluate(known("L1"), []Link{l}, active(), t0.Add(10*time.Second), unknown)
 	if len(out) != 1 {
 		t.Fatalf("out = %+v", out)
 	}
-	if Pending(st, []Link{l}, active()) {
+	if Pending(st, []Link{l}, active(), unknown) {
 		t.Fatal("pending after everything was announced")
 	}
 }
@@ -269,12 +280,12 @@ func TestPendingIsFalseWithNothingWaiting(t *testing.T) {
 // both reasons to keep ticking.
 func TestPendingWhileWaiting(t *testing.T) {
 	l := link([]File{file("a.txt", "S1", t0)}, nil)
-	if !Pending(known("L1"), []Link{l}, active()) {
+	if !Pending(known("L1"), []Link{l}, active(), unknown) {
 		t.Fatal("not pending with an unannounced file")
 	}
 	st, _ := Evaluate(known("L1"), []Link{l}, Activity{OnConsole: true, Idle: time.Hour},
-		t0.Add(10*time.Second))
-	if !Pending(st, []Link{l}, active()) {
+		t0.Add(10*time.Second), unknown)
+	if !Pending(st, []Link{l}, active(), unknown) {
 		t.Fatal("not pending while held")
 	}
 }
@@ -283,7 +294,7 @@ func TestPendingWhileWaiting(t *testing.T) {
 func TestPendingIgnoresMutedLinks(t *testing.T) {
 	l := link([]File{file("a.txt", "S1", t0)}, nil)
 	l.Notify = false
-	if Pending(known("L1"), []Link{l}, active()) {
+	if Pending(known("L1"), []Link{l}, active(), unknown) {
 		t.Fatal("a muted link reported as pending")
 	}
 }
@@ -293,13 +304,13 @@ func TestPendingIgnoresMutedLinks(t *testing.T) {
 // every delivery the link has ever received.
 func TestFirstEncounterAnnouncesNothing(t *testing.T) {
 	l := link([]File{file("old1.txt", "S1", t0), file("old2.txt", "S2", t0)}, nil)
-	st, out := Evaluate(State{}, []Link{l}, active(), t0.Add(time.Hour))
+	st, out := Evaluate(State{}, []Link{l}, active(), t0.Add(time.Hour), unknown)
 	if len(out) != 0 {
 		t.Fatalf("announced history on first sight: %+v", out)
 	}
 	// And the future still announces.
 	l.Files = append(l.Files, file("new.txt", "S3", t0.Add(2*time.Hour)))
-	_, out = Evaluate(st, []Link{l}, active(), t0.Add(3*time.Hour))
+	_, out = Evaluate(st, []Link{l}, active(), t0.Add(3*time.Hour), unknown)
 	if len(out) != 1 || out[0].Files[0] != "new.txt" {
 		t.Fatalf("second pass = %+v, want only the new file", out)
 	}
@@ -309,12 +320,12 @@ func TestFirstEncounterAnnouncesNothing(t *testing.T) {
 // that first sees it, so its first real arrival is still announced.
 func TestNewLinkStillAnnouncesItsFirstDelivery(t *testing.T) {
 	empty := link(nil, nil)
-	st, out := Evaluate(State{}, []Link{empty}, active(), t0)
+	st, out := Evaluate(State{}, []Link{empty}, active(), t0, unknown)
 	if len(out) != 0 {
 		t.Fatalf("an empty new link announced: %+v", out)
 	}
 	filled := link([]File{file("a.txt", "S1", t0.Add(time.Minute))}, nil)
-	_, out = Evaluate(st, []Link{filled}, active(), t0.Add(2*time.Minute))
+	_, out = Evaluate(st, []Link{filled}, active(), t0.Add(2*time.Minute), unknown)
 	if len(out) != 1 || out[0].Count != 1 {
 		t.Fatalf("first delivery = %+v, want one announcement", out)
 	}
@@ -351,6 +362,7 @@ func TestSettleAgreesWithEvaluate(t *testing.T) {
 	incomings := [][]Claim{nil, {{Name: "c", By: "S1"}}}
 	acts := []Activity{active(), {OnConsole: true, Idle: time.Hour}}
 	nows := []time.Time{at(11), at(60)}
+	presences := []Presence{PresenceUnknown, PresenceSelf, PresenceOther, PresenceNone}
 	decided, weighed := 0, 0
 	for _, notify := range []bool{true, false} {
 		for _, files := range fileSets {
@@ -370,15 +382,20 @@ func TestSettleAgreesWithEvaluate(t *testing.T) {
 						decided++
 						for _, act := range acts {
 							for _, now := range nows {
-								next, out := Evaluate(st, []Link{l}, act, now)
-								want := next.Links["L1"]
-								if len(out) != 0 || !want.Watermark.Equal(got.Watermark) ||
-									len(want.Announced) != 0 || len(got.Announced) != 0 {
-									t.Fatalf("link %+v state %+v: Settle = %+v, Evaluate = %+v announcing %+v",
-										l, prev, got, want, out)
-								}
-								if Pending(next, []Link{l}, act) {
-									t.Fatalf("link %+v state %+v: settled yet Pending", l, prev)
+								for _, p := range presences {
+									next, out := Evaluate(st, []Link{l}, act, now, always(p))
+									want := next.Links["L1"]
+									if len(out) != 0 || !want.Watermark.Equal(got.Watermark) ||
+										len(want.Announced) != 0 || len(got.Announced) != 0 {
+										t.Fatalf("link %+v state %+v: Settle = %+v, Evaluate = %+v announcing %+v",
+											l, prev, got, want, out)
+									}
+									if Pending(next, []Link{l}, act, always(p)) {
+										t.Fatalf("link %+v state %+v: settled yet Pending", l, prev)
+									}
+									if c := Candidates(st, []Link{l}, act, now); len(c) != 0 {
+										t.Fatalf("link %+v state %+v: settled yet asks presence at %v", l, prev, c)
+									}
 								}
 							}
 						}
@@ -427,5 +444,118 @@ func TestAKeyNamesOneDeliveryAndFitsACollapseID(t *testing.T) {
 	}
 	if (Announcement{LinkID: "Ab3dE5gH9k"}).Key() == (Announcement{LinkID: "Zz3dE5gH9k"}).Key() {
 		t.Fatal("two inboxes' keys without files agree")
+	}
+}
+
+// The owner was at another computer when the files landed: that computer
+// told them, so this one settles the delivery and never shows it, even once
+// its own owner sits down at it.
+func TestAnArrivalWhileAnotherComputerWasInUseIsSettledSilently(t *testing.T) {
+	l := link([]File{file("a.txt", "S1", t0)}, nil)
+	var asked []time.Time
+	other := func(at time.Time) Presence { asked = append(asked, at); return PresenceOther }
+	st, out := Evaluate(known("L1"), []Link{l}, active(), t0.Add(10*time.Second), other)
+	if len(out) != 0 {
+		t.Fatalf("announced what another computer told: %+v", out)
+	}
+	if len(asked) != 1 || !asked[0].Equal(t0) {
+		t.Fatalf("asked presence at %v, want the delivery's newest commit %v", asked, t0)
+	}
+	if Pending(st, []Link{l}, active(), other) {
+		t.Fatal("a settled delivery still waits on the clock")
+	}
+	for _, act := range []Activity{active(), asleep()} {
+		for _, p := range []Presence{PresenceUnknown, PresenceSelf, PresenceNone} {
+			if _, out = Evaluate(st, []Link{l}, act, t0.Add(time.Hour), always(p)); len(out) != 0 {
+				t.Fatalf("a settled delivery announced later (%v, %v): %+v", act, p, out)
+			}
+		}
+	}
+}
+
+// Nobody was at any computer when the files landed: every device tells the
+// owner, so a laptop that slept through it shows it at wake, before its
+// owner has touched it.
+func TestAnArrivalWhileNobodyWasAtAComputerAnnouncesAtWake(t *testing.T) {
+	l := link([]File{file("a.txt", "S1", t0), file("b.txt", "S1", t0.Add(time.Second))}, nil)
+	st, out := Evaluate(known("L1"), []Link{l}, asleep(), t0.Add(time.Hour), always(PresenceNone))
+	if len(out) != 1 || out[0].Count != 2 {
+		t.Fatalf("at wake = %+v, want the delivery", out)
+	}
+	if _, out = Evaluate(st, []Link{l}, active(), t0.Add(2*time.Hour), always(PresenceNone)); len(out) != 0 {
+		t.Fatalf("announced twice: %+v", out)
+	}
+	// This computer was the one in use: it tells the owner whatever it
+	// knows of its activity now.
+	if _, out = Evaluate(known("L1"), []Link{l}, Activity{}, t0.Add(time.Hour), always(PresenceSelf)); len(out) != 1 {
+		t.Fatalf("the computer in use = %+v, want the delivery", out)
+	}
+}
+
+// What the owner opened elsewhere since stays silent at wake: the read mark
+// is the floor whatever the presence says.
+func TestAnArrivalSeenElsewhereBeforeWakeStaysSilent(t *testing.T) {
+	l := link([]File{file("a.txt", "S1", t0)}, nil)
+	l.SeenAt = t0.Add(time.Minute)
+	for _, p := range []Presence{PresenceNone, PresenceSelf} {
+		if _, out := Evaluate(known("L1"), []Link{l}, asleep(), t0.Add(time.Hour), always(p)); len(out) != 0 {
+			t.Fatalf("%v: announced what was read elsewhere: %+v", p, out)
+		}
+	}
+}
+
+// A presence nobody can answer keeps the rule a computer has always had:
+// hold until the owner is at it, then announce everything held as one.
+func TestUnknownPresenceKeepsHoldingUntilUsable(t *testing.T) {
+	l := link([]File{file("a.txt", "S1", t0)}, nil)
+	st, out := Evaluate(known("L1"), []Link{l}, asleep(), t0.Add(10*time.Second), unknown)
+	if len(out) != 0 {
+		t.Fatalf("announced while away: %+v", out)
+	}
+	if Pending(st, []Link{l}, asleep(), unknown) {
+		t.Fatal("a hold only the owner releases waits on the clock")
+	}
+	l.Files = append(l.Files, file("b.txt", "S1", t0.Add(time.Minute)))
+	if _, out = Evaluate(st, []Link{l}, active(), t0.Add(2*time.Minute), unknown); len(out) != 1 || out[0].Count != 2 {
+		t.Fatalf("on return = %+v", out)
+	}
+}
+
+// A delivery inside its quiet window on a computer nobody is at waits on the
+// clock once presence can release it, and asks presence about it; a hold
+// presence cannot release does neither.
+func TestPresenceReleasesAQuietWindowOnAComputerNobodyIsAt(t *testing.T) {
+	l := link([]File{file("a.txt", "S1", t0)}, nil)
+	now := t0.Add(time.Second)
+	if c := Candidates(known("L1"), []Link{l}, asleep(), now); len(c) != 1 || !c[0].Equal(t0) {
+		t.Fatalf("candidates = %v, want the delivery's newest commit", c)
+	}
+	if c := Candidates(known("L1"), []Link{l}, active(), now); len(c) != 0 {
+		t.Fatalf("candidates = %v: a computer in use asks nothing until the window closes", c)
+	}
+	st, out := Evaluate(known("L1"), []Link{l}, asleep(), now, always(PresenceNone))
+	if len(out) != 0 {
+		t.Fatalf("announced inside the quiet window: %+v", out)
+	}
+	if !Pending(st, []Link{l}, asleep(), always(PresenceNone)) {
+		t.Fatal("a window presence releases is not waiting on the clock")
+	}
+	if Pending(st, []Link{l}, asleep(), unknown) {
+		t.Fatal("a window nothing releases waits on the clock")
+	}
+	// A sender still uploading is released by the replica, never the clock.
+	busy := link(l.Files, []Claim{{Name: "b.txt", By: "S1"}})
+	if c := Candidates(known("L1"), []Link{busy}, asleep(), t0.Add(time.Hour)); len(c) != 0 {
+		t.Fatalf("candidates = %v for a sender still uploading", c)
+	}
+}
+
+// Candidates answers each asked instant once, oldest first, over every link.
+func TestCandidatesAreDistinctAndOrdered(t *testing.T) {
+	a := Link{ID: "A", Notify: true, Files: []File{file("a", "S1", t0.Add(time.Minute)), file("b", "S2", t0)}}
+	b := Link{ID: "B", Notify: true, Files: []File{file("c", "S1", t0)}}
+	c := Candidates(known("A", "B"), []Link{a, b}, active(), t0.Add(time.Hour))
+	if len(c) != 2 || !c[0].Equal(t0) || !c[1].Equal(t0.Add(time.Minute)) {
+		t.Fatalf("candidates = %v", c)
 	}
 }

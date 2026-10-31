@@ -53,10 +53,36 @@ type Activity struct {
 	Idle      time.Duration
 }
 
-// Usable reports whether this device is the one the owner is at. A held
-// announcement is never dropped, only deferred until this turns true, which
-// is why a client re-evaluates when this verdict flips.
+// Usable reports whether this device is the one the owner is at. A delivery
+// whose presence is unknown is held, never dropped, until this turns true,
+// which is why a client re-evaluates when this verdict flips.
 func (a Activity) Usable() bool { return a.OnConsole && a.Idle < ActiveIdleLimit }
+
+// Presence is who of the account was at a computer at one instant, as the
+// server answers it for the device asking. The zero value is unknown.
+type Presence int
+
+const (
+	// PresenceUnknown: nobody can say (a server before 1.6, a failed read,
+	// the server's own pusher). The device's own Activity decides.
+	PresenceUnknown Presence = iota
+	// PresenceSelf: this computer was the one in use.
+	PresenceSelf
+	// PresenceOther: another computer of the account was in use, and it is
+	// the one that tells the owner.
+	PresenceOther
+	// PresenceNone: no computer of the account was in use, so every device
+	// tells the owner.
+	PresenceNone
+)
+
+// presenceAt is at(t), unknown when there is no at.
+func presenceAt(at func(time.Time) Presence, t time.Time) Presence {
+	if at == nil {
+		return PresenceUnknown
+	}
+	return at(t)
+}
 
 // Announcement is one finished delivery: one sender's files in one link.
 type Announcement struct {
@@ -102,7 +128,13 @@ type State struct {
 // state and the announcements to post right now. It is idempotent: called
 // twice with the same inputs it announces once, because the state it returns
 // records what was said.
-func Evaluate(st State, links []Link, act Activity, now time.Time) (State, []Announcement) {
+//
+// A finished delivery is decided by who was at a computer when its newest
+// file landed, at(newest): this computer or none announces it now, whoever
+// is at this one; another computer settles it here silently, for good; an
+// unknown presence holds it until this device is Usable. Files the owner has
+// read anywhere (the link's SeenAt) are below the floor and never announce.
+func Evaluate(st State, links []Link, act Activity, now time.Time, at func(time.Time) Presence) (State, []Announcement) {
 	next := State{Links: make(map[string]LinkState, len(links))}
 	var out []Announcement
 	for _, l := range links {
@@ -122,43 +154,93 @@ func Evaluate(st State, links []Link, act Activity, now time.Time) (State, []Ann
 		// Settled = already announced by this device. Anything the owner has
 		// since read elsewhere falls below the floor and drops out with it.
 		settled := settledSet(prev)
-		busy := make(map[string]bool, len(l.Incoming))
-		for _, c := range l.Incoming {
-			busy[c.By] = true
-		}
-		groups := map[string][]File{}
-		var senders []string
-		for _, f := range l.Files {
-			if f.CommittedAt.IsZero() || !f.CommittedAt.After(floor) || settled[f.Path] {
+		for _, g := range openGroups(l, floor, settled) {
+			// Still uploading or still inside the quiet window: hold. Holding
+			// costs nothing because the next tick recomputes the group from
+			// scratch, merged with whatever landed meanwhile.
+			if g.busy || now.Sub(g.newest) < QuietWindow {
 				continue
 			}
-			if _, seen := groups[f.UploadedBy]; !seen {
-				senders = append(senders, f.UploadedBy)
-			}
-			groups[f.UploadedBy] = append(groups[f.UploadedBy], f)
-		}
-		sort.Strings(senders)
-		for _, s := range senders {
-			g := groups[s]
-			// Still uploading, still inside the quiet window, or this is not
-			// the device the owner is at: hold. Holding costs nothing because
-			// the next tick recomputes the group from scratch, merged with
-			// whatever landed meanwhile.
-			if busy[s] || now.Sub(newest(g)) < QuietWindow || !act.Usable() {
+			p := presenceAt(at, g.newest)
+			if p == PresenceUnknown && !act.Usable() {
 				continue
 			}
-			sort.Slice(g, func(i, j int) bool { return byCommit(g[i], g[j]) })
-			names := make([]string, 0, len(g))
-			for _, f := range g {
+			sort.Slice(g.files, func(i, j int) bool { return byCommit(g.files[i], g.files[j]) })
+			names := make([]string, 0, len(g.files))
+			for _, f := range g.files {
 				names = append(names, f.Path)
 				settled[f.Path] = true
 			}
+			if p == PresenceOther {
+				continue
+			}
 			out = append(out, Announcement{LinkID: l.ID, LinkName: l.Name,
-				Sender: s, Files: names, Count: len(names)})
+				Sender: g.sender, Files: names, Count: len(names)})
 		}
 		next.Links[l.ID] = advance(l.Files, floor, settled)
 	}
 	return next, out
+}
+
+// group is one sender's unsettled files in one link.
+type group struct {
+	sender string
+	files  []File
+	newest time.Time
+	busy   bool // the sender still has an upload in flight
+}
+
+// openGroups answers a link's unsettled files above floor, one group per
+// sender, in sender order.
+func openGroups(l Link, floor time.Time, settled map[string]bool) []group {
+	busy := make(map[string]bool, len(l.Incoming))
+	for _, c := range l.Incoming {
+		busy[c.By] = true
+	}
+	files := map[string][]File{}
+	var senders []string
+	for _, f := range l.Files {
+		if f.CommittedAt.IsZero() || !f.CommittedAt.After(floor) || settled[f.Path] {
+			continue
+		}
+		if _, seen := files[f.UploadedBy]; !seen {
+			senders = append(senders, f.UploadedBy)
+		}
+		files[f.UploadedBy] = append(files[f.UploadedBy], f)
+	}
+	sort.Strings(senders)
+	out := make([]group, 0, len(senders))
+	for _, s := range senders {
+		out = append(out, group{sender: s, files: files[s], newest: newest(files[s]), busy: busy[s]})
+	}
+	return out
+}
+
+// Candidates answers every instant Evaluate and then Pending ask at about
+// for these inputs, each once and oldest first: the newest commit of each
+// finished delivery, and on a device that is not Usable also of each one
+// inside its quiet window. A client asks the server about exactly these
+// before it evaluates, and asks nothing when there are none.
+func Candidates(st State, links []Link, act Activity, now time.Time) []time.Time {
+	seen := map[int64]bool{}
+	var out []time.Time
+	for _, l := range links {
+		prev, known := st.Links[l.ID]
+		if !l.Notify || !known {
+			continue
+		}
+		for _, g := range openGroups(l, floorOf(prev, l.SeenAt), settledSet(prev)) {
+			if g.busy || (act.Usable() && now.Sub(g.newest) < QuietWindow) {
+				continue
+			}
+			if k := g.newest.UnixNano(); !seen[k] {
+				seen[k] = true
+				out = append(out, g.newest)
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Before(out[j]) })
+	return out
 }
 
 // Summary is what a client knows of a link without reading its files:
@@ -196,20 +278,18 @@ func Settle(st State, s Summary) (LinkState, bool) {
 // window needs a tick of its own to fire on, and a tick that can never
 // produce anything is pure idle work.
 //
-// A device nobody is at is never waiting on the clock, however much is held:
-// what releases those is the owner coming back, which the client reports.
-func Pending(st State, links []Link, act Activity) bool {
-	if !act.Usable() {
-		return false
-	}
+// On a device nobody is at, only a delivery whose presence is known waits on
+// the clock (its quiet window closing is what releases it); a delivery of
+// unknown presence waits for the owner to come back, which the client
+// reports, and a sender still uploading waits for the replica.
+func Pending(st State, links []Link, act Activity, at func(time.Time) Presence) bool {
 	for _, l := range links {
 		prev, known := st.Links[l.ID]
 		if !l.Notify || !known {
 			continue
 		}
-		floor, settled := floorOf(prev, l.SeenAt), settledSet(prev)
-		for _, f := range l.Files {
-			if !f.CommittedAt.IsZero() && f.CommittedAt.After(floor) && !settled[f.Path] {
+		for _, g := range openGroups(l, floorOf(prev, l.SeenAt), settledSet(prev)) {
+			if act.Usable() || (!g.busy && presenceAt(at, g.newest) != PresenceUnknown) {
 				return true
 			}
 		}

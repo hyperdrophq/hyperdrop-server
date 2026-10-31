@@ -60,14 +60,16 @@ func keyOf(s Source) Key {
 func instant(t time.Time) time.Time { return t.UTC().Truncate(time.Second) }
 
 // Evaluate folds the revoked sources and this device's activity into the
-// next state and the announcements due right now. Nothing is said, and
-// nothing remembered, on a device nobody is at; a revoke older than
+// next state and the announcements due right now. Each admin action (every
+// source revoked at one instant) is decided by who was at a computer then,
+// at(instant), the rule inboxannounce.Evaluate applies to a delivery: this
+// computer or none announces it now, whoever is at this one; another
+// computer remembers it silently; an unknown presence holds it, said and
+// remembered only once this device is Usable. A revoke older than
 // ReplayWindow is remembered without being said; a key that is no longer
 // revoked is forgotten.
-func Evaluate(st State, revoked []Source, act inboxannounce.Activity, now time.Time) (State, []Announcement) {
-	if !act.Usable() {
-		return st, nil
-	}
+func Evaluate(st State, revoked []Source, act inboxannounce.Activity, now time.Time,
+	at func(time.Time) inboxannounce.Presence) (State, []Announcement) {
 	seen := make(map[Key]bool, len(st.Announced))
 	for _, k := range st.Announced {
 		k.At = instant(k.At)
@@ -75,6 +77,8 @@ func Evaluate(st State, revoked []Source, act inboxannounce.Activity, now time.T
 	}
 	present := make(map[Key]bool, len(revoked))
 	groups := map[time.Time]*Announcement{}
+	keys := map[time.Time][]Key{}
+	grouped := map[Key]bool{}
 	var order []time.Time
 	for _, s := range revoked {
 		k := keyOf(s)
@@ -82,8 +86,8 @@ func Evaluate(st State, revoked []Source, act inboxannounce.Activity, now time.T
 		if seen[k] {
 			continue
 		}
-		seen[k] = true
 		if s.At.Before(now.Add(-ReplayWindow)) {
+			seen[k] = true
 			continue
 		}
 		g := groups[k.At]
@@ -92,12 +96,31 @@ func Evaluate(st State, revoked []Source, act inboxannounce.Activity, now time.T
 			groups[k.At] = g
 			order = append(order, k.At)
 		}
-		g.Shares = append(g.Shares, Loss{ID: s.ShareID, Name: s.ShareName, Source: s.Source, Files: s.Files})
+		if !grouped[k] {
+			grouped[k] = true
+			keys[k.At] = append(keys[k.At], k)
+			g.Shares = append(g.Shares, Loss{ID: s.ShareID, Name: s.ShareName, Source: s.Source, Files: s.Files})
+		}
 	}
 	sort.Slice(order, func(i, j int) bool { return order[i].Before(order[j]) })
 	var out []Announcement
-	for _, at := range order {
-		g := groups[at]
+	decided := false
+	for _, t := range order {
+		p := inboxannounce.PresenceUnknown
+		if at != nil {
+			p = at(t)
+		}
+		if p == inboxannounce.PresenceUnknown && !act.Usable() {
+			continue
+		}
+		decided = true
+		for _, k := range keys[t] {
+			seen[k] = true
+		}
+		if p == inboxannounce.PresenceOther {
+			continue
+		}
+		g := groups[t]
 		names := map[string]bool{}
 		for _, d := range g.Shares {
 			names[d.Source] = true
@@ -107,6 +130,10 @@ func Evaluate(st State, revoked []Source, act inboxannounce.Activity, now time.T
 		}
 		sort.Strings(g.Sources)
 		out = append(out, *g)
+	}
+	// A device nobody is at that decided nothing keeps its state as it was.
+	if !act.Usable() && !decided {
+		return st, nil
 	}
 	next := State{}
 	for k := range seen {
@@ -122,4 +149,29 @@ func Evaluate(st State, revoked []Source, act inboxannounce.Activity, now time.T
 		return a.ShareID+a.Source < b.ShareID+b.Source
 	})
 	return next, out
+}
+
+// Candidates answers every instant Evaluate asks at about for these inputs,
+// each once and oldest first: the instant of each admin action this device
+// has not settled and that is inside ReplayWindow. A client asks the server
+// about exactly these before it evaluates, and asks nothing when there are
+// none.
+func Candidates(st State, revoked []Source, now time.Time) []time.Time {
+	seen := make(map[Key]bool, len(st.Announced))
+	for _, k := range st.Announced {
+		k.At = instant(k.At)
+		seen[k] = true
+	}
+	asked := map[time.Time]bool{}
+	var out []time.Time
+	for _, s := range revoked {
+		k := keyOf(s)
+		if seen[k] || s.At.Before(now.Add(-ReplayWindow)) || asked[k.At] {
+			continue
+		}
+		asked[k.At] = true
+		out = append(out, k.At)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Before(out[j]) })
+	return out
 }
