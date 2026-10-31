@@ -292,6 +292,11 @@ func twoDigits(n int) string {
 func (h *handler) shareCard(r *http.Request, v shareView) ogCard {
 	n, total := v.Totals()
 	count := fileCount(n)
+	if v.Media {
+		if kinds := galleryCount(v, n); kinds != "" {
+			count = kinds
+		}
+	}
 	title := shareTitle(v)
 	return h.withImage(h.newCard(r, title, count+" · "+humanSize(total)+" · "+cardFooter, "/share/"+v.ID),
 		r, v)
@@ -305,6 +310,34 @@ func shareTitle(v shareView) string {
 	}
 	n, _ := v.Totals()
 	return fileCount(n)
+}
+
+// galleryCount is a gallery's card count by the kinds it shows, "12 photos ·
+// 3 videos" (mediaKind's buckets, the empty ones left out); "" when the view
+// holds a window of the share's n files rather than all of them, where the
+// card says the file count instead.
+func galleryCount(v shareView, n int) string {
+	if len(v.Files) < n {
+		return ""
+	}
+	counts := map[string]int{}
+	for _, f := range v.Files {
+		counts[mediaKind(f.Mime, f.Path)]++
+	}
+	var parts []string
+	for _, k := range []struct{ kind, one, many string }{
+		{kindPhoto, "photo", "photos"}, {kindVideo, "video", "videos"},
+		{kindAudio, "audio file", "audio files"}, {kindFile, "file", "files"},
+	} {
+		switch c := counts[k.kind]; c {
+		case 0:
+		case 1:
+			parts = append(parts, "1 "+k.one)
+		default:
+			parts = append(parts, strconv.Itoa(c)+" "+k.many)
+		}
+	}
+	return strings.Join(parts, " · ")
 }
 
 // fileCount is "1 file", "2 files".
