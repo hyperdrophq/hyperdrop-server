@@ -39,7 +39,6 @@ type desktopArrivalOut struct {
 	Platform    string `json:"platform"`
 	Address     string `json:"address"`
 	SameNetwork bool   `json:"sameNetwork"`
-	Number      int    `json:"number"`
 }
 
 // computerKey is the key pair a computer makes for one attempt, its public
@@ -146,9 +145,10 @@ func TestAnExpectedComputerArrivesAndIsApproved(t *testing.T) {
 	}
 	rec, got := arrivalReq(t, f, f.aliceDevice, exp.ID)
 	if rec.Code != 200 || got.State != "arrived" || got.ID != exp.ID || got.Label != "Work Mac" ||
-		got.Platform != "macos" || got.Address != "198.51.100.20" || got.Number != arr.Number {
+		got.Platform != "macos" || got.Address != "198.51.100.20" {
 		t.Fatalf("the arrival: %d %s", rec.Code, rec.Body)
 	}
+	wantNoNumber(t, rec)
 
 	if rec := approveDesktop(t, f, f.aliceDevice, exp.ID, arr.Number, ""); rec.Code != 204 {
 		t.Fatalf("approve: %d %s", rec.Code, rec.Body)
@@ -327,33 +327,61 @@ func TestExpectAppliesTheClaimsRules(t *testing.T) {
 	})
 }
 
-func TestTheArrivalCarriesSameNetworkAndTheNumber(t *testing.T) {
+// wantNoNumber fails when an answer to the phone names the number the
+// computer shows: the person types it.
+func wantNoNumber(t *testing.T, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	if strings.Contains(rec.Body.String(), "number") {
+		t.Fatalf("the phone's read carries the number: %s", rec.Body)
+	}
+}
+
+func TestTheArrivalCarriesSameNetworkAndNoNumber(t *testing.T) {
 	f := newWebFixture(t, true)
 	k := newComputerKey(t)
 	exp := expectDesktop(t, f, f.aliceDevice, k, "Mac")
-	arr := arriveDesktop(t, f, k)
+	arriveDesktop(t, f, k)
 	rec, elsewhere := arrivalReq(t, f, f.aliceDevice, exp.ID)
-	if rec.Code != 200 || elsewhere.SameNetwork || elsewhere.Number != arr.Number {
+	if rec.Code != 200 || elsewhere.SameNetwork {
 		t.Fatalf("read from another network: %d %s", rec.Code, rec.Body)
 	}
+	wantNoNumber(t, rec)
 	rec, here := arrivalReq(t, f, f.aliceDevice, exp.ID, from("198.51.100.20:6000"))
-	if rec.Code != 200 || !here.SameNetwork || here.Number != arr.Number {
+	if rec.Code != 200 || !here.SameNetwork {
 		t.Fatalf("read from the computer's network: %d %s", rec.Code, rec.Body)
 	}
+	wantNoNumber(t, rec)
 	rec, _ = arrivalReq(t, f, f.aliceDevice, exp.ID, header("X-HyperDrop-Client", ""))
 	wantRefusal(t, "a read without the client header", rec, 400, "client-required")
 	// Another account's phone reads nothing.
 	bob := seedUser(t, f.db, "bob")
 	rec, _ = arrivalReq(t, f, bob, exp.ID)
 	wantDesktopExpired(t, "another account's read", rec)
-	// A wrong number burns the arrival, as it burns a hddesk1 claim.
+}
+
+// A wrong typed number is refused at the approve, as the hddesk1 approve
+// refuses it, burns the request, and the computer is not signed in: its
+// poll finds nothing and no token is minted; the right number after it
+// approves nothing either.
+func TestAWrongTypedNumberSignsNothingIn(t *testing.T) {
+	f := newWebFixture(t, true)
+	k := newComputerKey(t)
+	exp := expectDesktop(t, f, f.aliceDevice, k, "Mac")
+	arr := arriveDesktop(t, f, k)
 	wrong := 10
 	if arr.Number == 10 {
 		wrong = 11
 	}
 	wantRefusal(t, "a wrong number", approveDesktop(t, f, f.aliceDevice, exp.ID, wrong, ""), 409, "device-link-wrong-number")
-	rec, _ = pollDesktop(t, f, desktopSignInOut{ID: arr.ID, PollSecret: arr.PollSecret})
+	wantDesktopExpired(t, "the right number after a wrong one", approveDesktop(t, f, f.aliceDevice, exp.ID, arr.Number, ""))
+	rec, out := pollDesktop(t, f, desktopSignInOut{ID: arr.ID, PollSecret: arr.PollSecret})
 	wantDesktopExpired(t, "the computer's poll after a wrong number", rec)
+	if out.Token != "" || strings.Contains(rec.Body.String(), "hd_u_") {
+		t.Fatalf("a token after a wrong number: %s", rec.Body)
+	}
+	if rec := approveDesktop(t, f, f.aliceDevice, exp.ID, 9, ""); rec.Code != 400 {
+		t.Fatalf("a number outside 10-99: %d %s, want 400", rec.Code, rec.Body)
+	}
 }
 
 func TestAnExpectExpires(t *testing.T) {

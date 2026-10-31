@@ -20,9 +20,9 @@ import (
 // same book (h.desktopSignIns), with the number the computer shows, the
 // address the computer arrived from and the phone's account and token. From
 // there the hddesk1 routes carry it: the phone reads it
-// (desktopSignInArrival) and approves or denies it with /approve and
-// /deny, and the computer's /poll collects the token metadb.MintDesktopSignIn
-// mints.
+// (desktopSignInArrival), the person types the number the computer shows,
+// the phone approves with it or denies through /approve and /deny, and the
+// computer's /poll collects the token metadb.MintDesktopSignIn mints.
 //
 // The phone's expect asks everything the hddesk1 claim asks
 // (desktopApproverRefused). The computer's arrival is unauthenticated, asks
@@ -226,10 +226,11 @@ func (h *handler) arriveDesktopSignIn(w http.ResponseWriter, r *http.Request) {
 
 // desktopSignInArrival is the phone reading the request it expects: 202
 // {"state":"expected"} until the computer arrives, then what the computer
-// arrived as (its label, its system, its address, whether the phone is on
-// its network) and the number it shows, for the phone to show beside it.
-// A request that ran out, was burned or is another token's is
-// desktop-sign-in-expired.
+// arrived as: its label, its system, its address and whether the phone is
+// on its network. The number the computer shows is never in the answer:
+// the person types it on the phone, and the approve judges it
+// (approveSignIn). A request that ran out, was burned or is another
+// token's is desktop-sign-in-expired.
 func (h *handler) desktopSignInArrival(w http.ResponseWriter, r *http.Request) {
 	if _, ok := requireClientHeader(w, r); !ok {
 		return
@@ -255,7 +256,6 @@ func (h *handler) desktopSignInArrival(w http.ResponseWriter, r *http.Request) {
 			Platform    string `json:"platform"`
 			Address     string `json:"address"`
 			SameNetwork bool   `json:"sameNetwork"`
-			Number      int    `json:"number"`
-		}{"arrived", id, s.label, s.platform, s.addr, s.addrMark == h.linkAddrMark(r), s.number})
+		}{"arrived", id, s.label, s.platform, s.addr, s.addrMark == h.linkAddrMark(r)})
 	}
 }
