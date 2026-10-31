@@ -131,11 +131,13 @@ type webSignIn struct {
 type webSignIns struct {
 	mu sync.Mutex
 	m  map[string]*webSignIn
-	// burned holds each phone-first key a second expect burned, until the
-	// longest a request for it could have lived (burnedKeyFor): no later
-	// expect of the key, from any account, starts a request. Its entries
-	// count against webSignInMax with the live requests.
-	burned map[string]time.Time
+	// burned holds each phone-first key whose request was burned, denied or
+	// replaced (dropRequest), until the longest a request for it could have
+	// lived (burnedKeyFor): no later expect of the key, from any account,
+	// starts a request. Each is charged to the account whose action made
+	// it, which may hold burnedPerAccount live ones before its expects are
+	// refused, and they count against webSignInMax with the live requests.
+	burned map[string]burnedKey
 	// clock is the book's time, time.Now when nil.
 	clock func() time.Time
 }
@@ -154,8 +156,8 @@ func (b *webSignIns) sweep(now time.Time) {
 			delete(b.m, id)
 		}
 	}
-	for key, until := range b.burned {
-		if !now.Before(until) {
+	for key, k := range b.burned {
+		if !now.Before(k.until) {
 			delete(b.burned, key)
 		}
 	}
@@ -301,14 +303,10 @@ func (b *webSignIns) claim(secret, user, tokenID string, now time.Time) (id stri
 		return "", webSignIn{}, false
 	}
 	if r.state != webSignInWaiting {
-		delete(b.m, id)
+		b.dropRequest(id, user, now)
 		return "", webSignIn{}, false
 	}
-	for oid, o := range b.m {
-		if o.state != webSignInWaiting && o.user == user {
-			delete(b.m, oid)
-		}
-	}
+	b.dropAccountsRequests(user, now)
 	r.state, r.user, r.tokenID = webSignInClaimed, user, tokenID
 	r.number = randomWebSignInNumber()
 	r.until = now.Add(webSignInClaimedFor)
@@ -352,7 +350,7 @@ func (b *webSignIns) match(id, user, tokenID string, number int, now time.Time) 
 		return false, false
 	}
 	if s.number != number {
-		delete(b.m, id)
+		b.dropRequest(id, user, now)
 		return true, true
 	}
 	return true, false
@@ -381,14 +379,45 @@ func (b *webSignIns) deny(id, user, tokenID string, now time.Time) bool {
 	if !ok || s.state == webSignInWaiting || s.user != user || s.tokenID != tokenID {
 		return false
 	}
-	delete(b.m, id)
+	b.dropRequest(id, user, now)
 	return true
 }
 
-// clear drops every request. A burned key stays burned.
+// dropRequest burns request id on account by's action: it is deleted, and a
+// phone-first request's key is burned, charged to by, so nobody holding
+// the computer's code can expect it again and catch the computer's
+// arrival; b.mu is held.
+func (b *webSignIns) dropRequest(id, by string, now time.Time) {
+	s, ok := b.m[id]
+	if !ok {
+		return
+	}
+	delete(b.m, id)
+	if s.key != "" {
+		b.burnKey(s.key, by, now)
+	}
+}
+
+// dropAccountsRequests burns every request account user claimed or
+// expects (dropRequest), so one account approves one request at a time;
+// b.mu is held.
+func (b *webSignIns) dropAccountsRequests(user string, now time.Time) {
+	for id, o := range b.m {
+		if o.state != webSignInWaiting && o.user == user {
+			b.dropRequest(id, user, now)
+		}
+	}
+}
+
+// clear drops every request, burning each phone-first key as its
+// request's account would. A burned key stays burned.
 func (b *webSignIns) clear() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	now := b.now()
+	for id, s := range b.m {
+		b.dropRequest(id, s.user, now)
+	}
 	b.m = nil
 }
 

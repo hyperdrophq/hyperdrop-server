@@ -414,12 +414,83 @@ func TestABurnedKeyStaysBurned(t *testing.T) {
 // Burned keys count against the book's cap with the live requests.
 func TestBurnedKeysCountAgainstTheCap(t *testing.T) {
 	now := time.Now()
-	b := webSignIns{burned: map[string]time.Time{}}
+	b := webSignIns{burned: map[string]burnedKey{}}
 	for i := range webSignInMax {
-		b.burned[strconv.Itoa(i)] = now.Add(time.Hour)
+		b.burned[strconv.Itoa(i)] = burnedKey{until: now.Add(time.Hour), account: "u" + strconv.Itoa(i)}
 	}
 	if _, _, ok, err := b.expect("fresh", "Mac", "macos", "alice", "t1", now); ok || err != errWebSignInsFull {
 		t.Fatalf("an expect with the book full of burned keys: ok %v err %v", ok, err)
+	}
+}
+
+// One account expecting fresh keys twice each burns only its own share:
+// past burnedPerAccount live burned keys its expects answer 429
+// desktop-sign-in-attempts, the book holds no more of its keys, and another
+// account's expect still works. Its share frees itself as the keys are
+// forgotten.
+func TestOneAccountCannotFloodTheBurnedKeys(t *testing.T) {
+	f := newWebFixture(t, true)
+	now := time.Now()
+	f.hd.desktopSignIns.clock = func() time.Time { return now }
+	mallory := seedUser(t, f.db, "mallory")
+	for range burnedPerAccount {
+		k := newComputerKey(t)
+		expectDesktop(t, f, mallory, k, "Mac")
+		wantDesktopExpired(t, "mallory's second expect", expectReq(t, f, mallory, k, "Mac"))
+	}
+	for range 3 {
+		wantRefusal(t, "an expect past the share", expectReq(t, f, mallory, newComputerKey(t), "Mac"), 429, "desktop-sign-in-attempts")
+	}
+	b := &f.hd.desktopSignIns
+	b.mu.Lock()
+	held, total := b.burnedBy("mallory"), len(b.burned)+len(b.m)
+	b.mu.Unlock()
+	if held != burnedPerAccount || total != burnedPerAccount {
+		t.Fatalf("mallory holds %d burned keys, the book %d entries; want %d each", held, total, burnedPerAccount)
+	}
+	k := newComputerKey(t)
+	expectDesktop(t, f, f.aliceDevice, k, "Mac")
+	arriveDesktop(t, f, k)
+	now = now.Add(burnedKeyFor)
+	expectDesktop(t, f, mallory, newComputerKey(t), "Mac")
+}
+
+// A phone-first key whose request the phone denied, or replaced with
+// another expect, is burned with it: nobody holding the computer's code can
+// expect it again and catch the computer's arrival, and the arrival signs
+// nothing in. The burn is charged to the denying or replacing account.
+func TestADeniedOrReplacedKeyIsBurned(t *testing.T) {
+	for _, how := range []string{"denied", "denied after the arrival", "replaced", "replaced by a claim"} {
+		t.Run(how, func(t *testing.T) {
+			f := newWebFixture(t, true)
+			mallory := seedUser(t, f.db, "mallory")
+			k := newComputerKey(t)
+			exp := expectDesktop(t, f, f.aliceDevice, k, "Mac")
+			switch how {
+			case "denied after the arrival":
+				arriveDesktop(t, f, k)
+				fallthrough
+			case "denied":
+				if rec := approverReq(t, f, "/api/me/desktop-sign-ins/"+exp.ID+"/deny", f.aliceDevice, `{}`); rec.Code != 204 {
+					t.Fatalf("deny: %d %s", rec.Code, rec.Body)
+				}
+			case "replaced":
+				expectDesktop(t, f, f.aliceDevice, newComputerKey(t), "Mac")
+			case "replaced by a claim":
+				s := newDesktopSignIn(t, f, "alice", "Other Mac")
+				claimDesktop(t, f, f.aliceDevice, s.Code)
+			}
+			wantDesktopExpired(t, "another account's expect of the key", expectReq(t, f, mallory, k, "Mac"))
+			wantDesktopExpired(t, "the owner's own expect of the key", expectReq(t, f, f.aliceDevice, k, "Mac"))
+			wantNoExpected(t, "the computer's arrival", arriveReq(t, f, k.pub, k.proof(f.hd.fs.ServerID())))
+			b := &f.hd.desktopSignIns
+			b.mu.Lock()
+			charged := b.burned[k.pub].account
+			b.mu.Unlock()
+			if charged != "alice" {
+				t.Fatalf("the burn is charged to %q, want alice", charged)
+			}
+		})
 	}
 }
 

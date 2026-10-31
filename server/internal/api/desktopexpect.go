@@ -3,6 +3,7 @@ package api
 import (
 	"crypto/ed25519"
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"time"
 
@@ -59,6 +60,44 @@ const desktopExpectFor = 5 * time.Minute
 // for it could have lived, expected and then arrived.
 const burnedKeyFor = desktopExpectFor + webSignInClaimedFor
 
+// burnedPerAccount is how many live burned keys one account may hold before
+// its expects are refused (errTooManyExpects): every burn is charged to the
+// account whose action made it, so no account fills the shared book.
+const burnedPerAccount = 8
+
+// burnedKey is a burned phone-first key: until when, and the account it is
+// charged to.
+type burnedKey struct {
+	until   time.Time
+	account string
+}
+
+// errTooManyExpects is an expect refused because its account holds
+// burnedPerAccount live burned keys.
+var errTooManyExpects = errors.New("this account burned too many sign-in codes")
+
+// burnKey burns key until burnedKeyFor from now, charged to account; b.mu
+// is held. A burn always lands, past burnedPerAccount too: a burn takes a
+// live request with it, so it never grows the book.
+func (b *webSignIns) burnKey(key, account string, now time.Time) {
+	if b.burned == nil {
+		b.burned = map[string]burnedKey{}
+	}
+	b.burned[key] = burnedKey{until: now.Add(burnedKeyFor), account: account}
+}
+
+// burnedBy is how many live burned keys are charged to account; b.mu is
+// held.
+func (b *webSignIns) burnedBy(account string) int {
+	n := 0
+	for _, k := range b.burned {
+		if k.account == account {
+			n++
+		}
+	}
+	return n
+}
+
 // computerPlatforms are the systems a phone-first computer may name.
 var computerPlatforms = map[string]bool{"macos": true, "windows": true, "linux": true}
 
@@ -76,12 +115,12 @@ func decodeB64(s string, n int) ([]byte, bool) {
 
 // expect starts a phone-first request: account user's token tokenID
 // expects a computer holding key, which calls itself label on platform,
-// for desktopExpectFor. A key some live request already expects burns that
-// request and the key itself (b.burned): two phones scanned one code, so
-// neither signs the computer in, and no later expect of the key, from any
-// account, starts a request until burnedKeyFor passes. Each such expect
-// answers ok false. Like a claim, an expect drops every other live request
-// the account claimed or expects in this book.
+// for desktopExpectFor. A burned key starts nothing (ok false). A key some
+// live request already expects burns that request and the key, charged to
+// user: two phones scanned one code, so neither signs the computer in (ok
+// false). An account holding burnedPerAccount live burned keys is refused
+// errTooManyExpects. Like a claim, an expect then burns every other request
+// the account claimed or expects (dropAccountsRequests).
 func (b *webSignIns) expect(key, label, platform, user, tokenID string, now time.Time) (id string, until time.Time, ok bool, err error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -91,19 +130,14 @@ func (b *webSignIns) expect(key, label, platform, user, tokenID string, now time
 	}
 	for rid, r := range b.m {
 		if r.key == key {
-			delete(b.m, rid)
-			if b.burned == nil {
-				b.burned = map[string]time.Time{}
-			}
-			b.burned[key] = now.Add(burnedKeyFor)
+			b.dropRequest(rid, user, now)
 			return "", time.Time{}, false, nil
 		}
 	}
-	for oid, o := range b.m {
-		if o.state != webSignInWaiting && o.user == user {
-			delete(b.m, oid)
-		}
+	if b.burnedBy(user) >= burnedPerAccount {
+		return "", time.Time{}, false, errTooManyExpects
 	}
+	b.dropAccountsRequests(user, now)
 	if len(b.m)+len(b.burned) >= webSignInMax {
 		return "", time.Time{}, false, errWebSignInsFull
 	}
@@ -187,6 +221,11 @@ func (h *handler) expectDesktopSignIn(w http.ResponseWriter, r *http.Request) {
 	}
 	now := h.desktopSignIns.now()
 	id, until, ok, err := h.desktopSignIns.expect(req.Key, sanitizeSignInLabel(req.Label), req.Platform, u.Username, tok.ID, now)
+	if errors.Is(err, errTooManyExpects) {
+		writeErrorCode(w, http.StatusTooManyRequests, "desktop-sign-in-attempts",
+			"too many sign-in attempts from this account; wait a few minutes")
+		return
+	}
 	if err != nil {
 		refuseSignInCreate(w, ok, err, until, now)
 		return
