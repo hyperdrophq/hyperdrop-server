@@ -181,6 +181,26 @@ func (db *DB) SetConsoleActivity(tokenHash string, at *time.Time) error {
 	})
 }
 
+// ReportConsoleActivity is one computer's activity report in one write: it
+// records when the token's computer last saw its owner (nil: not now) and,
+// when it did, the activity span from then until now. A hash naming no
+// token changes nothing.
+func (db *DB) ReportConsoleActivity(tokenHash string, at *time.Time, now time.Time) error {
+	return db.write(func(tx *sql.Tx) error {
+		var id string
+		err := tx.QueryRow(`UPDATE tokens SET active_at = ? WHERE sha256 = ? RETURNING id`, toNSPtr(at), tokenHash).Scan(&id)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return nil
+		case err != nil:
+			return err
+		case at == nil:
+			return nil
+		}
+		return recordActivitySpan(tx, id, *at, now)
+	})
+}
+
 // DesktopActiveSince reports whether a computer of the account reported its
 // owner at it at or after since.
 func (db *DB) DesktopActiveSince(username string, since time.Time) (active bool, err error) {
@@ -204,6 +224,11 @@ const ActiveIdleLimit = inboxannounce.ActiveIdleLimit
 // (PruneActivitySpans).
 const ActivitySpansFor = 30 * 24 * time.Hour
 
+// ActivitySpansKept is how many activity spans one token keeps, newest
+// first: a computer that keeps waking for a moment cannot grow its rows
+// without bound inside ActivitySpansFor.
+const ActivitySpansKept = 1000
+
 // Presence is whose computer was in use at a time, as PresenceAt answers it
 // to one of the account's tokens.
 type Presence string
@@ -222,27 +247,35 @@ const (
 // RecordActivitySpan records that the token's computer saw its owner from
 // start to end. A report that starts within ActiveIdleLimit of the end of
 // the token's newest span extends that span, so a computer reporting every
-// minute keeps one row per sitting; any other report starts a new span.
+// minute keeps one row per sitting; any other report starts a new span, and
+// the token then keeps its newest ActivitySpansKept.
 func (db *DB) RecordActivitySpan(tokenID string, start, end time.Time) error {
+	return db.write(func(tx *sql.Tx) error { return recordActivitySpan(tx, tokenID, start, end) })
+}
+
+func recordActivitySpan(tx *sql.Tx, tokenID string, start, end time.Time) error {
 	if end.Before(start) {
 		start = end
 	}
-	return db.write(func(tx *sql.Tx) error {
-		var rowid, startNS, endNS int64
-		err := tx.QueryRow(`SELECT rowid, start_at, end_at FROM activity_spans WHERE token_id = ?
-			ORDER BY end_at DESC LIMIT 1`, tokenID).Scan(&rowid, &startNS, &endNS)
-		switch {
-		case err == nil && toNS(start) <= endNS+int64(ActiveIdleLimit):
-			_, err = tx.Exec(`UPDATE activity_spans SET start_at = ?, end_at = ? WHERE rowid = ?`,
-				min(startNS, toNS(start)), max(endNS, toNS(end)), rowid)
-			return err
-		case err != nil && !errors.Is(err, sql.ErrNoRows):
-			return err
-		}
-		_, err = tx.Exec(`INSERT INTO activity_spans (token_id, start_at, end_at) VALUES (?, ?, ?)`,
-			tokenID, toNS(start), toNS(end))
+	var rowid, startNS, endNS int64
+	err := tx.QueryRow(`SELECT rowid, start_at, end_at FROM activity_spans WHERE token_id = ?
+		ORDER BY end_at DESC LIMIT 1`, tokenID).Scan(&rowid, &startNS, &endNS)
+	switch {
+	case err == nil && toNS(start) <= endNS+int64(ActiveIdleLimit):
+		_, err = tx.Exec(`UPDATE activity_spans SET start_at = ?, end_at = ? WHERE rowid = ?`,
+			min(startNS, toNS(start)), max(endNS, toNS(end)), rowid)
 		return err
-	})
+	case err != nil && !errors.Is(err, sql.ErrNoRows):
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO activity_spans (token_id, start_at, end_at) VALUES (?, ?, ?)`,
+		tokenID, toNS(start), toNS(end)); err != nil {
+		return err
+	}
+	_, err = tx.Exec(`DELETE FROM activity_spans WHERE token_id = ? AND rowid NOT IN
+		(SELECT rowid FROM activity_spans WHERE token_id = ? ORDER BY end_at DESC LIMIT ?)`,
+		tokenID, tokenID, ActivitySpansKept)
+	return err
 }
 
 // PresenceAt answers whose computer of the account was in use at the

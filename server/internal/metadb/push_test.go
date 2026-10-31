@@ -511,3 +511,79 @@ func TestSpansOlderThanThirtyDaysArePruned(t *testing.T) {
 		t.Fatalf("the recent span after the prune = %q, want other", got)
 	}
 }
+
+func TestATokenKeepsItsNewestThousandSpans(t *testing.T) {
+	db := openTest(t)
+	pushUser(t, db, "alice")
+	mac := desktopToken(t, db, "alice", "MacBook", "macos")
+	pc := desktopToken(t, db, "alice", "Windows PC", "windows")
+	// ActivitySpansKept spans ten minutes apart, written in one go.
+	first := at.Add(-time.Duration(ActivitySpansKept) * 10 * time.Minute)
+	tx, err := db.w.Begin()
+	must(t, err)
+	for i := range ActivitySpansKept {
+		s := first.Add(time.Duration(i) * 10 * time.Minute)
+		if _, err := tx.Exec(`INSERT INTO activity_spans (token_id, start_at, end_at) VALUES (?, ?, ?)`,
+			mac, toNS(s), toNS(s.Add(time.Minute))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(t, tx.Commit())
+	if got := presenceOf(t, db, "alice", pc, first); got != PresenceOther {
+		t.Fatalf("the oldest span before the cap = %q, want other", got)
+	}
+	// One more span, past the limit of the newest: the oldest goes.
+	must(t, db.RecordActivitySpan(mac, at.Add(time.Hour), at.Add(time.Hour+time.Minute)))
+	if n := spanCount(t, db, mac); n != ActivitySpansKept {
+		t.Fatalf("%d spans kept, want %d", n, ActivitySpansKept)
+	}
+	if got := presenceOf(t, db, "alice", pc, first); got != PresenceNone {
+		t.Fatalf("the oldest span after the cap = %q, want none", got)
+	}
+	second := first.Add(10 * time.Minute)
+	if got := presenceOf(t, db, "alice", pc, second); got != PresenceOther {
+		t.Fatalf("the second-oldest span after the cap = %q, want other", got)
+	}
+	// Extending the newest span adds no row.
+	must(t, db.RecordActivitySpan(mac, at.Add(time.Hour+time.Minute), at.Add(time.Hour+2*time.Minute)))
+	if n := spanCount(t, db, mac); n != ActivitySpansKept {
+		t.Fatalf("%d spans after an extension, want %d", n, ActivitySpansKept)
+	}
+	if got := presenceOf(t, db, "alice", pc, second); got != PresenceOther {
+		t.Fatalf("an extension dropped a span: %q", got)
+	}
+}
+
+func TestAReportSetsTheMarkAndTheSpanInOneWrite(t *testing.T) {
+	db := openTest(t)
+	h := pushUser(t, db, "alice")
+	if _, err := db.w.Exec(`UPDATE tokens SET client_platform = 'macos' WHERE sha256 = ?`, h); err != nil {
+		t.Fatal(err)
+	}
+	mac := tokenOf(t, db, "alice", h).ID
+	seen := at.Add(-30 * time.Second)
+	before := db.writeCount()
+	must(t, db.ReportConsoleActivity(h, &seen, at))
+	if n := db.writeCount() - before; n != 1 {
+		t.Fatalf("a report took %d writes, want 1", n)
+	}
+	if active, err := db.DesktopActiveSince("alice", at.Add(-time.Minute)); !active || err != nil {
+		t.Fatalf("the report set no mark: %v", err)
+	}
+	if n := spanCount(t, db, mac); n != 1 {
+		t.Fatalf("the report left %d spans, want 1", n)
+	}
+	if got := presenceOf(t, db, "alice", mac, seen); got != PresenceSelf {
+		t.Fatalf("the reported span reads %q, want self", got)
+	}
+	// Not at it: the mark clears and no span is recorded.
+	must(t, db.ReportConsoleActivity(h, nil, at.Add(time.Hour)))
+	if active, _ := db.DesktopActiveSince("alice", at.Add(-time.Hour)); active {
+		t.Fatal("a report of nobody at it kept the mark")
+	}
+	if n := spanCount(t, db, mac); n != 1 {
+		t.Fatalf("a report of nobody at it left %d spans, want 1", n)
+	}
+	// A hash naming no token changes nothing.
+	must(t, db.ReportConsoleActivity(TokenHash("gone"), &seen, at))
+}

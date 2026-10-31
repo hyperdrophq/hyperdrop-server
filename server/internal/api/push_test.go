@@ -200,6 +200,18 @@ func TestAComputerReportsWhetherItsOwnerIsAtIt(t *testing.T) {
 	if active, _ := hd.db.DesktopActiveSince("bob", since); active {
 		t.Fatal("a locked Mac is in use")
 	}
+	// The bound is desktopIdleLimit, two minutes: 119 seconds idle marks
+	// the Mac, 150 clears the mark. The mark is read over the last hour, so
+	// only the bound decides.
+	hourAgo := time.Now().Add(-time.Hour)
+	put(`{"onConsole":true,"idleSeconds":119}`)
+	if active, _ := hd.db.DesktopActiveSince("bob", hourAgo); !active {
+		t.Fatal("a Mac idle for 119 seconds left no mark")
+	}
+	put(`{"onConsole":true,"idleSeconds":150}`)
+	if active, _ := hd.db.DesktopActiveSince("bob", hourAgo); active {
+		t.Fatal("a Mac idle for 150 seconds kept a mark")
+	}
 }
 
 func TestTheRelaySettingIsAnHTTPSOrigin(t *testing.T) {

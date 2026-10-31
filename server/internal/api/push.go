@@ -148,16 +148,9 @@ func (h *handler) putActivity(w http.ResponseWriter, r *http.Request) {
 		t := now.Add(-time.Duration(in.IdleSeconds) * time.Second)
 		at = &t
 	}
-	tok := h.callerToken(r)
-	if err := h.db.SetConsoleActivity(tok.SHA256, at); err != nil {
+	if err := h.db.ReportConsoleActivity(h.callerToken(r).SHA256, at, now); err != nil {
 		writeRefusal(w, err)
 		return
-	}
-	if at != nil {
-		if err := h.db.RecordActivitySpan(tok.ID, *at, now); err != nil {
-			writeRefusal(w, err)
-			return
-		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

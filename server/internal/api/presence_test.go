@@ -75,15 +75,24 @@ func TestPresenceAnswersEachTimeInOrder(t *testing.T) {
 			}
 		}
 	}
-	// A report past the limit records nothing.
-	carol := seedUser(t, hd.db, "carol")
-	if rec := asComputer(t, h, "PUT", "/api/me/activity", carol, "macos", `{"onConsole":true,"idleSeconds":120}`); rec.Code != 204 {
-		t.Fatalf("the idle Mac's report = %d %s", rec.Code, rec.Body)
-	}
-	var got presenceAnswer
-	unmarshal(t, asComputer(t, h, "GET", presencePath(now.Add(-2*time.Minute)), carol, "macos", ""), &got)
-	if len(got.Presence) != 1 || got.Presence[0].Presence != "none" {
-		t.Fatalf("a Mac idle for the whole limit reads as %+v", got)
+	// The report's bound is the limit: 119 seconds idle records a span, 120
+	// records none. Each read asks about a second taken after the report,
+	// which the span from the input it last saw until now covers.
+	for _, c := range []struct {
+		idle int
+		want string
+	}{{119, "self"}, {120, "none"}} {
+		tok := seedUser(t, hd.db, fmt.Sprintf("idle%d", c.idle))
+		body := fmt.Sprintf(`{"onConsole":true,"idleSeconds":%d}`, c.idle)
+		if rec := asComputer(t, h, "PUT", "/api/me/activity", tok, "macos", body); rec.Code != 204 {
+			t.Fatalf("idle %d s: the report = %d %s", c.idle, rec.Code, rec.Body)
+		}
+		after := time.Now()
+		var got presenceAnswer
+		unmarshal(t, asComputer(t, h, "GET", presencePath(after, after.Add(-110*time.Second)), tok, "macos", ""), &got)
+		if len(got.Presence) != 2 || got.Presence[0].Presence != c.want || got.Presence[1].Presence != c.want {
+			t.Fatalf("idle %d s: the Mac reads as %+v, want %s", c.idle, got, c.want)
+		}
 	}
 }
 
