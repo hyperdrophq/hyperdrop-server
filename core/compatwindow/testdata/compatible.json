@@ -30,5 +30,9 @@
   {"client": "1.9.0", "server": "2.0.0", "verdict": "client-outdated"},
   {"client": "x", "server": "1.6.0", "verdict": "unknown"},
   {"client": "1.6.0", "server": "dev", "verdict": "unknown"},
-  {"client": "1.6.0", "server": "", "verdict": "unknown"}
+  {"client": "1.6.0", "server": "", "verdict": "unknown"},
+  {"client": "1.9223372036854775805", "server": "1.6.0", "verdict": "unknown"},
+  {"client": "1.6.0", "server": "1.9223372036854775805", "verdict": "unknown"},
+  {"client": "1.6.0", "server": "1.1048577", "verdict": "unknown"},
+  {"client": "1048577.0", "server": "1048577.0", "verdict": "unknown"}
 ]

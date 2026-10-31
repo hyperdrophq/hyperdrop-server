@@ -76,13 +76,13 @@ func TestReachOfAnUnreadableContractIsNone(t *testing.T) {
 	}
 }
 
-// Contracts up to 1.5 shipped with one minor either side; from 1.6 on a
-// build reaches two. A version that does not read is given the narrow width.
+// A build of a contract up to 1.5 reaches one minor either side; from 1.6
+// on, two. A version that does not read is given the narrow width.
 func TestWidthOf(t *testing.T) {
 	for v, want := range map[string]int{
 		"1.0.0": 1, "1.4.2": 1, "1.5.0": 1, "1.5.9": 1,
 		"1.6.0": 2, "1.7": 2, "1.10.0": 2, "2.0.0": 2, "3.4.1": 2,
-		"0.9.0": 1, "x": 1, "": 1,
+		"0.9.0": 1, "x": 1, "": 1, "1.9223372036854775805": 1,
 	} {
 		if got := WidthOf(v); got != want {
 			t.Errorf("WidthOf(%q) = %d, want %d", v, got, want)
@@ -101,5 +101,25 @@ func TestTheWidthConstantsAgree(t *testing.T) {
 	}
 	if WidthOf(Contract) != WindowMinors {
 		t.Fatalf("this client's contract %s has width %d, want %d", Contract, WidthOf(Contract), WindowMinors)
+	}
+}
+
+// A part above MaxVersionNumber does not read: Compatible answers unknown
+// and Reach reaches nothing, both at once, so no sum of a minor and a width
+// can overflow.
+func TestAHugeVersionDoesNotRead(t *testing.T) {
+	for _, v := range []string{"1.9223372036854775805", "1.1048577", "1048577.0", "9223372036854775807.6"} {
+		if got := Compatible(v, "1.6.0"); got != Unknown {
+			t.Errorf("Compatible(%q, 1.6.0) = %q, want unknown", v, got)
+		}
+		if got := Compatible("1.6.0", v); got != Unknown {
+			t.Errorf("Compatible(1.6.0, %q) = %q, want unknown", v, got)
+		}
+		if _, _, _, ok := Reach(v); ok {
+			t.Errorf("Reach(%q) reaches a server", v)
+		}
+	}
+	if _, _, _, ok := Reach("1.1048576"); !ok {
+		t.Error("a minor of exactly MaxVersionNumber reads")
 	}
 }

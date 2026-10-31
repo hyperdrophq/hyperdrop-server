@@ -21,9 +21,14 @@ const (
 	Unknown Verdict = "unknown"
 )
 
+// MaxVersionNumber is the largest major or minor a version may carry and
+// still read. Above it the version is unreadable (Unknown, no reach), which
+// keeps every minor-plus-width sum far from overflowing.
+const MaxVersionNumber = 1048576
+
 // majorMinor reads MAJOR.MINOR from "MAJOR.MINOR[.PATCH]", ignoring
-// whatever follows the second dot. ok is false for anything else, a negative
-// number included.
+// whatever follows the second dot. ok is false for anything else: a
+// negative number, or one above MaxVersionNumber.
 func majorMinor(v string) (major, minor int, ok bool) {
 	parts := strings.SplitN(strings.TrimSpace(v), ".", 3)
 	if len(parts) < 2 {
@@ -31,7 +36,7 @@ func majorMinor(v string) (major, minor int, ok bool) {
 	}
 	ma, err1 := strconv.Atoi(parts[0])
 	mi, err2 := strconv.Atoi(parts[1])
-	if err1 != nil || err2 != nil || ma < 0 || mi < 0 {
+	if err1 != nil || err2 != nil || ma < 0 || mi < 0 || ma > MaxVersionNumber || mi > MaxVersionNumber {
 		return 0, 0, false
 	}
 	return ma, mi, true
