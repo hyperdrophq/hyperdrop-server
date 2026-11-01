@@ -122,7 +122,7 @@ func TestTheEmbeddedPage(t *testing.T) {
 			t.Fatalf("the image rule pads the QR code: %s", line)
 		}
 	}
-	for _, want := range []string{"prefers-color-scheme: dark", ":focus-visible", `content: "\2713"`, "rgba(107, 82, 242, 0.12)", ".notice-error"} {
+	for _, want := range []string{"prefers-color-scheme: dark", ":focus-visible", `content: "\2713"`, "--accent-soft: rgba(29, 29, 31, 0.07)", ".notice-error"} {
 		if !strings.Contains(string(css), want) {
 			t.Fatalf("style.css lacks %q", want)
 		}
@@ -213,7 +213,7 @@ func TestThePageDrawsThePanel(t *testing.T) {
 			t.Fatalf("app.js lacks %q", want)
 		}
 	}
-	for _, want := range []string{".panel", "#6b52f2", "linear-gradient(160deg, #6B52F2, #4D75FA 55%, #1CADF7)", "@media (max-width: 640px)"} {
+	for _, want := range []string{".panel", "--accent: #1d1d1f", "--panel: #f2f2f5", "@media (max-width: 640px)"} {
 		if !strings.Contains(string(css), want) {
 			t.Fatalf("style.css lacks %q", want)
 		}
@@ -255,7 +255,7 @@ func TestThePageDrawsTheWelcome(t *testing.T) {
 			t.Fatalf("app.js lacks %q", want)
 		}
 	}
-	for _, want := range []string{".welcome-card", ".agent-card", "rgba(107, 82, 242, 0.35)", ".welcome-choice", ".welcome-add"} {
+	for _, want := range []string{".welcome-card", ".agent-card", ".agent-card { background: var(--accent-soft)", ".welcome-choice", ".welcome-add"} {
 		if !strings.Contains(string(css), want) {
 			t.Fatalf("style.css lacks %q", want)
 		}
