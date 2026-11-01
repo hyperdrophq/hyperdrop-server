@@ -259,7 +259,7 @@
     box.hidden = !children.length;
   }
 
-  // renderPanel draws the gradient left side: who asked for a job, the
+  // renderPanel draws the grey left side: who asked for a job, the
   // title, its paragraphs and numbered list, the steps (a done step the
   // person may go back to is a button posting its action), the agent chip
   // with its one link, and the footer line. The panel's buttons are drawn
