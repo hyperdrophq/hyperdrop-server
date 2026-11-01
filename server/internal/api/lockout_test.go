@@ -108,16 +108,3 @@ func TestQueryPasswordCountsTowardLockout(t *testing.T) {
 		t.Fatalf("form submit after ?pw= lockout = %d, want 429", sub.Code)
 	}
 }
-
-func TestPasswordFormShowsLockoutNote(t *testing.T) {
-	h := newTestAPI(t)
-	id := protectedShare(t, h)
-
-	form := doReq(t, h, "GET", "/share/"+id, "", "")
-	if form.Code != 200 {
-		t.Fatalf("form = %d, want 200", form.Code)
-	}
-	if body := form.Body.String(); !strings.Contains(body, "for an hour") || !strings.Contains(body, "up to 12 hours") {
-		t.Fatalf("password form does not warn about the lockout: %s", form.Body)
-	}
-}

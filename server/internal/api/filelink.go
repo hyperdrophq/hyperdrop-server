@@ -114,7 +114,7 @@ func (h *handler) enforceFileAccess(w http.ResponseWriter, r *http.Request, v sh
 	}
 	next := fileLinkNext(r.URL.Path, key)
 	if pw := r.URL.Query().Get("pw"); pw != "" {
-		unlocked, done := h.guessSharePassword(w, r, v, pw)
+		unlocked, done, _ := h.guessSharePassword(w, r, v, pw)
 		if done {
 			return shareView{}, false
 		}
@@ -270,12 +270,12 @@ func (h *handler) fileLinkUnlock(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, next, http.StatusSeeOther)
 		return
 	}
-	unlocked, done := h.guessSharePassword(w, r, v, r.PostFormValue("password"))
+	unlocked, done, left := h.guessSharePassword(w, r, v, r.PostFormValue("password"))
 	if done {
 		return
 	}
 	if !unlocked {
-		h.renderFileLinkPassword(w, r, key, v, f, next, "Incorrect password. Try again.", http.StatusUnauthorized)
+		h.renderFileLinkPassword(w, r, key, v, f, next, wrongPasswordMessage(left), http.StatusUnauthorized)
 		return
 	}
 	h.setFileAccessCookie(w, r, key, v.PasswordGen, keepRequested(r))

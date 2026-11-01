@@ -516,6 +516,27 @@ func (l *pwLimiter) blocked(key string, now time.Time) bool {
 	return a != nil && now.Before(a.blockedUntil)
 }
 
+// left is how many wrong guesses key has before its block starts at now: its
+// limit minus its live failures, and none while it is blocked. A key the
+// limiter does not track has its whole limit. A lane has no such count and
+// answers 0. It changes nothing.
+func (l *pwLimiter) left(key string, now time.Time) int {
+	if isLaneKey(key) {
+		return 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	limit, _ := keyLimit(key)
+	a := l.entries(key)[key]
+	if a == nil {
+		return limit
+	}
+	if now.Before(a.blockedUntil) {
+		return 0
+	}
+	return max(limit-a.live(now), 0)
+}
+
 // release returns one in-flight guess of key, dropping an entry left with
 // nothing to say. An entry that remembers a block's length is left for the
 // sweep, which drops it once the memory lapses (pwAttempts.stale). Runs

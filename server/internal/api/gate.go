@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -62,12 +63,12 @@ func (h *handler) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	next := unlockNext(r.FormValue("next"), id, fallback)
 	keep := keepRequested(r)
-	unlocked, done := h.unlockShare(w, r, sh, r.FormValue("password"), keep)
+	unlocked, done, left := h.unlockShare(w, r, sh, r.FormValue("password"), keep)
 	if done {
 		return
 	}
 	if !unlocked {
-		h.renderPasswordForm(w, r, sh, next, "Incorrect password. Try again.", http.StatusUnauthorized)
+		h.renderPasswordForm(w, r, sh, next, wrongPasswordMessage(left), http.StatusUnauthorized)
 		return
 	}
 	h.unlockedRedirect(w, r, sh, next, keep)
@@ -135,10 +136,12 @@ func withoutPassword(u *url.URL) string {
 // either is answered before any compare. done reports that the response is
 // written (the address is locked out at this share, or the lane is spacing
 // its guesses) or that the client left while queueing for a compare slot,
-// which counts nothing. A right password forgets the address's guesses at
-// this share, since knowing one share's password says nothing about
-// another's, and leaves the share's lane as it is: its failures are
-// strangers' guesses.
+// which counts nothing. left is, after a wrong guess that did not lock the
+// address out, the wrong guesses the address has left at this share, and -1
+// for a guess counted under no address (wrongPasswordMessage). A right
+// password forgets the address's guesses at this share, since knowing one
+// share's password says nothing about another's, and leaves the share's lane
+// as it is: its failures are strangers' guesses.
 //
 // A guess from another website's context is checked too, so a link or a
 // picture carrying ?pw= opens wherever it is clicked or embedded, and it
@@ -146,18 +149,19 @@ func withoutPassword(u *url.URL) string {
 // the visitor opens must not be able to block the visitor's address, and
 // everyone behind it, nor pause the share page for first-party visitors, by
 // making their browser guess wrong.
-func (h *handler) unlockShare(w http.ResponseWriter, r *http.Request, v shareView, password string, keep bool) (unlocked, done bool) {
-	unlocked, done = h.guessSharePassword(w, r, v, password)
+func (h *handler) unlockShare(w http.ResponseWriter, r *http.Request, v shareView, password string, keep bool) (unlocked, done bool, left int) {
+	unlocked, done, left = h.guessSharePassword(w, r, v, password)
 	if unlocked {
 		h.setAccessCookie(w, r, v.ID, v.PasswordGen, keep)
 	}
-	return unlocked, done
+	return unlocked, done, left
 }
 
 // guessSharePassword is unlockShare without the cookie: the one guess, its
 // limiter and its answers. The caller sets whichever cookie a right password
-// earns (a file link's is its own, never the share's).
-func (h *handler) guessSharePassword(w http.ResponseWriter, r *http.Request, v shareView, password string) (unlocked, done bool) {
+// earns (a file link's is its own, never the share's). left is unlockShare's,
+// read after the wrong guess is recorded.
+func (h *handler) guessSharePassword(w http.ResponseWriter, r *http.Request, v shareView, password string) (unlocked, done bool, left int) {
 	now := time.Now()
 	addr := ""
 	keys := []string{shareCrossLaneKey(v.ID)}
@@ -169,22 +173,39 @@ func (h *handler) guessSharePassword(w http.ResponseWriter, r *http.Request, v s
 	att, until, ok := h.limits.pw.admit(now, keys...)
 	if !ok {
 		h.renderLockedOut(w, until, now, forShare())
-		return false, true
+		return false, true, -1
 	}
 	defer att.abandon()
 	matched, aborted := passwordMatchesForOwner(r.Context(), v.Owner, v.PasswordHash, password)
 	if aborted {
-		return false, true
+		return false, true, -1
 	}
 	if !matched {
 		if until, blocked := att.failed(v.ID); blocked {
 			h.renderLockedOut(w, until, now, forShare())
-			return false, true
+			return false, true, -1
 		}
-		return false, false
+		if addr == "" {
+			return false, false, -1
+		}
+		return false, false, h.limits.pw.left(addr, now)
 	}
 	att.succeeded(v.ID)
-	return true, false
+	return true, false, -1
+}
+
+// wrongPasswordMessage is the error a password form shows after a wrong
+// guess: the wrong guesses the visitor's address has left at the share
+// before its pause starts, or, for a guess counted under no address
+// (left < 0), only that it was wrong.
+func wrongPasswordMessage(left int) string {
+	switch {
+	case left < 0:
+		return "Incorrect password. Try again."
+	case left == 1:
+		return "Incorrect password. 1 try left."
+	}
+	return "Incorrect password. " + strconv.Itoa(left) + " tries left."
 }
 
 // guessFirstParty reports whether a share-password guess comes from a
@@ -387,7 +408,7 @@ func (h *handler) enforceAccess(w http.ResponseWriter, r *http.Request, v shareV
 	// It always unlocks unticked: a password in an address is no visitor's
 	// choice to keep it.
 	if pw := r.URL.Query().Get("pw"); pw != "" {
-		unlocked, done := h.unlockShare(w, r, v, pw, false)
+		unlocked, done, _ := h.unlockShare(w, r, v, pw, false)
 		if done {
 			return shareView{}, false
 		}

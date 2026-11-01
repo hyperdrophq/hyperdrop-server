@@ -265,7 +265,7 @@ func TestFileLinkPassword(t *testing.T) {
 	}
 
 	rec = fileLinkUnlock(t, h, key, "nope", "/f/"+key)
-	if rec.Code != 401 || !strings.Contains(rec.Body.String(), "Incorrect password. Try again.") {
+	if rec.Code != 401 || !strings.Contains(rec.Body.String(), "Incorrect password. 9 tries left.") {
 		t.Fatalf("wrong = %d %s", rec.Code, rec.Body)
 	}
 	if cookieNamed(rec, "hdf_"+key) != nil {
