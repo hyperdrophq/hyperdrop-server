@@ -1,6 +1,5 @@
 :root {
   --ink: #1D1D1F; --paper: #FFFFFF; --muted: #6E6E73; --hairline: #E5E5EA;
-  --indigo: #6B52F2; --sky: #1CADF8;
 }
 @media (prefers-color-scheme: dark) {
   :root { --ink: #F2F2F7; --paper: #161618; --hairline: #3A3A3C; }

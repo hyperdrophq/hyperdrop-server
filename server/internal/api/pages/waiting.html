@@ -11,7 +11,8 @@
     {{template "brandTokens"}}
   }
   @media (prefers-color-scheme: dark) {
-    :root { --ink: #F2F2F7; --paper: #161618; --hairline: #3A3A3C; }
+    :root { --ink: #F2F2F7; --paper: #161618; --hairline: #3A3A3C;
+           --accent: #E8E8ED; --on-accent: #1D1D1F; --accent-hover: #C9C9D0; }
   }
   * { box-sizing: border-box; }
   body {
@@ -25,7 +26,7 @@
   .bar { height: 6px; border-radius: 3px; background: var(--hairline);
          margin: 1.6rem 0 .6rem; overflow: hidden; }
   .bar > div { height: 100%; width: 0%;
-         background: linear-gradient(90deg, var(--indigo), var(--sky));
+         background: var(--accent);
          border-radius: 3px; transition: width .6s ease; }
   .pct { color: var(--muted); font-size: .85rem;
          font-family: ui-monospace, Menlo, monospace; }

@@ -14,7 +14,8 @@
 }
 @media (prefers-color-scheme: dark){
   :root{ --ink:#F5F5F7; --paper:#131315; --muted:#9A9AA0; --hairline:#2E2E33;
-         --tile:#1E1E22; --chip:#232329; --chipOn:#F5F5F7; --chipOnInk:#131315; }
+         --tile:#1E1E22; --chip:#232329; --chipOn:#F5F5F7; --chipOnInk:#131315;
+         --accent: #E8E8ED; --on-accent: #1D1D1F; --accent-hover: #C9C9D0; }
 }
 *{box-sizing:border-box}
 /* On the root only: an overflow clip on body would make body the bar's
@@ -41,8 +42,7 @@ h1{font-size:19px;margin:0;letter-spacing:-.01em;overflow-wrap:anywhere}
      border:1px solid var(--hairline);border-radius:9px;background:transparent;
      color:inherit;font:inherit;font-size:13.5px;cursor:pointer;white-space:nowrap}
 .btn:hover{border-color:var(--muted)}
-.btn.primary{border:0;color:#fff;font-weight:600;
-             background:linear-gradient(135deg,var(--indigo),var(--sky))}
+.btn.primary{border:0;color:var(--on-accent);font-weight:600;background:var(--accent)}
 .btn.primary:hover{filter:brightness(1.07)}
 .chips{flex:0 1 auto;min-width:0;display:flex;gap:6px;overflow-x:auto;
        scrollbar-width:none;-ms-overflow-style:none}
@@ -54,7 +54,7 @@ h1{font-size:19px;margin:0;letter-spacing:-.01em;overflow-wrap:anywhere}
 .chip .n{opacity:.6;font-variant-numeric:tabular-nums}
 select{min-height:34px;padding:0 9px;font:inherit;font-size:13.5px;
   color:inherit;background:var(--chip);border:1px solid transparent;border-radius:9px}
-select:focus{outline:2px solid var(--sky);outline-offset:1px}
+select:focus{outline:2px solid var(--accent);outline-offset:1px}
 /* A section title, not a caption: at the muted grey the bar's own subtitle
    uses it read as a label on the grid rather than a break in it, which a
    gallery of ninety months is mostly made of. */
@@ -68,7 +68,7 @@ select:focus{outline:2px solid var(--sky);outline-offset:1px}
 .tile img{width:100%;height:100%;object-fit:cover;display:block;
           transition:transform .18s ease}
 .tile:hover img{transform:scale(1.035)}
-.tile:focus{outline:3px solid var(--sky);outline-offset:2px}
+.tile:focus{outline:3px solid var(--accent);outline-offset:2px}
 /* Scrolled into view, a tile clears the sticky bar above and the edge below,
    ring included. */
 .tile{scroll-margin:78px 0 14px}
@@ -86,8 +86,7 @@ select:focus{outline:2px solid var(--sky);outline-offset:1px}
 .row .nm{flex:1 1 auto;min-width:0;overflow-wrap:anywhere}
 .row .sz{color:var(--muted);font-size:12.5px;font-variant-numeric:tabular-nums;white-space:nowrap}
 .row .lk{white-space:nowrap;font-size:13px}
-.row .lk a{color:var(--indigo)}
-@media (prefers-color-scheme: dark){.row .lk a{color:var(--sky)}}
+.row .lk a{color:var(--ink);font-weight:500}
 .row .lk a:hover{text-decoration:underline}
 .empty{color:var(--muted);padding:40px 0;text-align:center}
 .more{margin:24px 0 0;text-align:center}

@@ -15,9 +15,10 @@
     --card: rgba(255, 255, 255, .82);
     --field: rgba(29, 29, 31, .045);
     --line: rgba(29, 29, 31, .09);
-    --shadow: 0 26px 70px rgba(42, 35, 82, .14);
-    --indigo: #6b52f2;
-    --sky: #1cadf8;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .04), 0 26px 70px rgba(0, 0, 0, .1);
+    --accent: #1d1d1f;
+    --on-accent: #ffffff;
+    --accent-hover: #3a3a3f;
     --ok: #34a853;
   }
   @media (prefers-color-scheme: dark) {
@@ -29,6 +30,9 @@
       --field: rgba(255, 255, 255, .06);
       --line: rgba(255, 255, 255, .09);
       --shadow: 0 28px 80px rgba(0, 0, 0, .42);
+      --accent: #e8e8ed;
+      --on-accent: #1d1d1f;
+      --accent-hover: #c9c9d0;
     }
   }
   * { box-sizing: border-box; }
@@ -40,10 +44,7 @@
     place-items: center;
     padding: 28px;
     color: var(--ink);
-    background:
-      radial-gradient(circle at 18% 12%, rgba(107, 82, 242, .14), transparent 34rem),
-      radial-gradient(circle at 86% 88%, rgba(28, 173, 248, .12), transparent 32rem),
-      var(--paper);
+    background: var(--paper);
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     -webkit-font-smoothing: antialiased;
   }
@@ -61,7 +62,6 @@
     width: 54px;
     height: 54px;
     margin-bottom: 22px;
-    filter: drop-shadow(0 9px 18px rgba(83, 73, 211, .24));
   }
   .eyebrow {
     margin: 0 0 8px;
@@ -69,10 +69,7 @@
     font-weight: 650;
     letter-spacing: .04em;
     text-transform: uppercase;
-    color: transparent;
-    background: linear-gradient(135deg, var(--indigo), var(--sky));
-    background-clip: text;
-    -webkit-background-clip: text;
+    color: var(--muted);
   }
   h1 {
     margin: 0 0 12px;
@@ -81,7 +78,7 @@
     letter-spacing: -.03em;
     overflow-wrap: anywhere;
   }
-  .lead a.more { color: var(--indigo); text-decoration: none; font-weight: 600; }
+  .lead a.more { color: var(--ink); text-decoration: none; font-weight: 600; }
   .lead a.more:hover { text-decoration: underline; }
   .lead {
     margin: 0 0 26px;
@@ -115,8 +112,8 @@
     border-radius: 50%;
     font-size: 14px;
     font-weight: 700;
-    color: #fff;
-    background: linear-gradient(135deg, var(--indigo), var(--sky));
+    color: var(--on-accent);
+    background: var(--accent);
   }
   ol.steps > li > strong { display: block; font-size: 17px; margin: 3px 0 4px; letter-spacing: -.01em; }
   ol.steps > li > p { margin: 0 0 4px; color: var(--muted); font-size: 15px; }
@@ -131,11 +128,10 @@
     font-size: 15px;
     font-weight: 650;
     text-decoration: none;
-    color: #fff;
-    background: linear-gradient(135deg, var(--indigo), var(--sky));
-    box-shadow: 0 8px 18px rgba(83, 73, 211, .22);
+    color: var(--on-accent);
+    background: var(--accent);
   }
-  .btn:hover { filter: brightness(1.05); }
+  .btn:hover { background: var(--accent-hover); }
   .card {
     margin-top: 10px;
     border: 1px solid var(--line);

@@ -261,13 +261,13 @@ func TestListingHeaderIconMatchesShareKind(t *testing.T) {
 	uploadGetSlug(t, h, resp.ID, "a.txt", "a")
 	uploadGetSlug(t, h, resp.ID, "b.txt", "b")
 	body := doReq(t, h, "GET", "/share/"+resp.ID, "", "").Body.String()
-	if !strings.Contains(body, "gdir40") || strings.Contains(body, "gdoc40") {
+	if !strings.Contains(body, `mark-folder" width="40"`) || strings.Contains(body, `mark-file" width="40"`) {
 		t.Errorf("folder share listing should use the folder mark, got neither/both")
 	}
 
 	id, _ := shareWithFiles(t, h, "loose", map[string]string{"a.txt": "a", "b.txt": "b"})
 	body = doReq(t, h, "GET", "/share/"+id, "", "").Body.String()
-	if !strings.Contains(body, "gdoc40") || strings.Contains(body, "gdir40") {
+	if !strings.Contains(body, `mark-file" width="40"`) || strings.Contains(body, `mark-folder" width="40"`) {
 		t.Errorf("loose-file share listing should use the file mark, got neither/both")
 	}
 }

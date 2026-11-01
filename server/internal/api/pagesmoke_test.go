@@ -34,8 +34,8 @@ func TestEveryPageEmbedsAndKeepsItsBrand(t *testing.T) {
 		if !strings.Contains(string(b), `{{template "brandTokens"}}`) {
 			t.Errorf("%s does not ask for the shared tokens", f)
 		}
-		if strings.Contains(string(b), `--indigo:#6B52F2`) ||
-			strings.Contains(string(b), `--indigo: #6B52F2`) {
+		if strings.Contains(string(b), `--accent:#1D1D1F`) ||
+			strings.Contains(string(b), `--accent: #1D1D1F`) {
 			t.Errorf("%s re-declares a shared token instead of using the partial", f)
 		}
 		if strings.Contains(string(b), `{{define "mark"}}`) {
@@ -53,14 +53,14 @@ func TestASharedPageRendersItsBrand(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := sb.String()
-	for _, want := range []string{"--indigo: #6B52F2", "--paper: #FFFFFF"} {
+	for _, want := range []string{"--accent: #1D1D1F", "--paper: #FFFFFF"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("rendered page is missing %q", want)
 		}
 	}
-	// The product mark: the purple square and the white glyph from icon.svg.
-	// A page that cannot reach the shared define renders neither.
-	if !strings.Contains(out, `fill="#712dff"`) || !strings.Contains(out, `M416.82 187.3`) {
+	// The product mark: icon.svg's white tile and near-black glyph. A page
+	// that cannot reach the shared define renders neither.
+	if !strings.Contains(out, `fill="#1d1d1f" d="M416.82 187.3`) {
 		t.Error("the wordmark did not render")
 	}
 }
