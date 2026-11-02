@@ -64,7 +64,7 @@ func TestSiteRescuesADoubleEncodedAddress(t *testing.T) {
 		if got.Code != 200 {
 			t.Fatalf("GET %s (the rescued address) = %d, want 200", loc, got.Code)
 		}
-		if body, want := got.Body.String(), "body of "+tc.rel; body != want {
+		if body, want := untouched(got.Body.String()), "body of "+tc.rel; body != want {
 			t.Errorf("GET %s served %q, want %q", loc, body, want)
 		}
 	}
@@ -88,7 +88,7 @@ func TestSiteExactMatchBeatsTheRescue(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatalf("GET the literal %%24 name = %d, want 200", rec.Code)
 	}
-	if got, want := rec.Body.String(), "body of lit%24.html"; got != want {
+	if got, want := untouched(rec.Body.String()), "body of lit%24.html"; got != want {
 		t.Errorf("served %q, want %q", got, want)
 	}
 	if rec := fileGet(t, h, "/site/"+id+"/lit%24.html"); rec.Code != 404 {

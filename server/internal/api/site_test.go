@@ -70,7 +70,7 @@ func TestADirectoryRequestIsItsIndex(t *testing.T) {
 		if rec.Code != 200 {
 			t.Fatalf("GET %s = %d, want 200", tc.path, rec.Code)
 		}
-		if rec.Body.String() != tc.want {
+		if untouched(rec.Body.String()) != tc.want {
 			t.Errorf("GET %s served %q, want %q", tc.path, rec.Body, tc.want)
 		}
 	}
@@ -253,7 +253,7 @@ func TestWebPageWaitsUntilEveryFileIsUploaded(t *testing.T) {
 	if got := pageGet(t, h, "/share/"+cr.ID); got.Code != http.StatusFound {
 		t.Fatalf("completed /share = %d, want redirect", got.Code)
 	}
-	if got := fileGet(t, h, "/site/"+cr.ID+"/index.html"); got.Code != http.StatusOK || got.Body.String() != "index" {
+	if got := fileGet(t, h, "/site/"+cr.ID+"/index.html"); got.Code != http.StatusOK || untouched(got.Body.String()) != "index" {
 		t.Fatalf("completed site = %d %q", got.Code, got.Body)
 	}
 }
@@ -336,11 +336,11 @@ func TestSiteOpensALinkedPageWhoseNameIsDecomposed(t *testing.T) {
 	id := linkedShare(t, b, "web")
 	for _, spelled := range []string{"cafe%CC%81", "caf%C3%A9"} {
 		rec := fileGet(t, h, "/site/"+id+"/"+spelled+".html")
-		if rec.Code != 200 || rec.Body.String() != "<p>page" {
+		if rec.Code != 200 || untouched(rec.Body.String()) != "<p>page" {
 			t.Errorf("%s.html = %d, want the page", spelled, rec.Code)
 		}
 		rec = fileGet(t, h, "/site/"+id+"/"+spelled+"/")
-		if rec.Code != 200 || rec.Body.String() != "<p>index" {
+		if rec.Code != 200 || untouched(rec.Body.String()) != "<p>index" {
 			t.Errorf("%s/ = %d, want the folder's index", spelled, rec.Code)
 		}
 		rec = fileGet(t, h, "/site/"+id+"/"+spelled)

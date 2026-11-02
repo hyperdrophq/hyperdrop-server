@@ -34,9 +34,26 @@ func sitePage(t *testing.T, h http.Handler, files ...string) string {
 
 const plainPage = "<!doctype html><html><head><title>x</title></head><body>hi</body></html>"
 
+// touchLink is the touch icon link a page is given for an address.
+func touchLink(href string) string {
+	return `<link rel="apple-touch-icon" sizes="512x512" href="` + href + `">`
+}
+
+// serverTouch is the server's own touch icon link, the one a page gets when
+// its share holds no apple-touch-icon.png.
+var serverTouch = touchLink("/apple-touch-icon.png")
+
+// untouched is a served page with the server's touch icon link taken off its
+// start, where a page with no head is given it: what a test about something
+// other than icons compares against the stored bytes.
+func untouched(body string) string {
+	return strings.TrimPrefix(body, serverTouch)
+}
+
 // A page that names no icon of its own gets the share's, right after its
 // <head>, addressed through the route the page was served on and versioned
-// by the icon's bytes; the response's length is the rewritten page's.
+// by the icon's bytes, and the server's touch icon after it; the response's
+// length is the rewritten page's.
 func TestAPageWithoutAnIconLinksTheSharesFavicon(t *testing.T) {
 	h := withDomain(t, "share.example.com")
 	id := sitePage(t, h, "index.html", plainPage, "favicon.ico", "ICO1")
@@ -45,7 +62,7 @@ func TestAPageWithoutAnIconLinksTheSharesFavicon(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatalf("page = %d", rec.Code)
 	}
-	link := `<link rel="icon" href="/site/` + id + `/favicon.ico?v=` + iconVer("ICO1") + `">`
+	link := `<link rel="icon" href="/site/` + id + `/favicon.ico?v=` + iconVer("ICO1") + `">` + serverTouch
 	want := strings.Replace(plainPage, "<head>", "<head>"+link, 1)
 	if got := rec.Body.String(); got != want {
 		t.Fatalf("body =\n%s\nwant\n%s", got, want)
@@ -88,6 +105,39 @@ func TestAPageWithoutAnIconLinksTheSharesFavicon(t *testing.T) {
 	if icon.Code != 200 || icon.Body.String() != "ICO1" {
 		t.Fatalf("icon = %d %q", icon.Code, icon.Body)
 	}
+	// So does the server's touch icon, on the page's own origin.
+	if touch := fileGet(t, h, "/apple-touch-icon.png"); touch.Code != 200 || touch.Body.String() != string(iconTouch) {
+		t.Fatalf("touch icon on the files origin = %d", touch.Code)
+	}
+}
+
+// A share's own apple-touch-icon.png is the touch icon its pages link, the
+// nearest one like the tab icon, through the page's route and versioned by
+// its bytes; it never stands in for the tab icon.
+func TestThePageLinksTheSharesOwnTouchIcon(t *testing.T) {
+	h := withDomain(t, "share.example.com")
+	id := sitePage(t, h,
+		"index.html", plainPage,
+		"apple-touch-icon.png", "ROOT",
+		"docs/apple-touch-icon.png", "DOCS",
+		"docs/guide/index.html", plainPage,
+		"blog/index.html", plainPage,
+	)
+	for _, tc := range []struct{ page, icon, content string }{
+		{"index.html", "apple-touch-icon.png", "ROOT"},
+		{"docs/guide/index.html", "docs/apple-touch-icon.png", "DOCS"},
+		{"blog/index.html", "apple-touch-icon.png", "ROOT"},
+	} {
+		rec := fileGet(t, h, "/site/"+id+"/"+tc.page)
+		want := strings.Replace(plainPage, "<head>", "<head>"+touchLink("/site/"+id+"/"+tc.icon+"?v="+iconVer(tc.content)), 1)
+		if got := rec.Body.String(); got != want {
+			t.Errorf("%s: body\n%s\nwant\n%s", tc.page, got, want)
+		}
+	}
+	touch := fileGet(t, h, "/site/"+id+"/apple-touch-icon.png?v="+iconVer("ROOT"))
+	if touch.Code != 200 || touch.Body.String() != "ROOT" {
+		t.Fatalf("touch icon = %d %q", touch.Code, touch.Body)
+	}
 }
 
 // The nearest icon wins: the page's own folder first, then each folder up
@@ -116,16 +166,19 @@ func TestThePageLinksTheNearestIcon(t *testing.T) {
 	}
 }
 
-// A page that declares its own icon is served byte for byte. Only an icon
-// link counts: an apple-touch-icon does not set the tab's icon.
+// A page that declares its own icon is served byte for byte: the server's
+// touch icon never outranks an icon the page names. A page's own touch icon
+// keeps the touch link out, and an icon link alone keeps it out unless the
+// share holds its own apple-touch-icon.png.
 func TestAPageWithItsOwnIconIsUntouched(t *testing.T) {
 	h := withDomain(t, "share.example.com")
 	own := `<!DOCTYPE html><HTML><HEAD><Link REL="Shortcut Icon" href="me.png"></HEAD><body>x</body></HTML>`
 	inBody := `<html><head><title>t</title></head><body><link rel="icon" href="b.png"></body></html>`
+	both := `<html><head><link rel="icon" href="i.png"><link rel="APPLE-TOUCH-ICON-PRECOMPOSED" href="t.png"></head></html>`
 	touch := `<html><head><link rel="apple-touch-icon" href="t.png"></head></html>`
-	id := sitePage(t, h, "own.html", own, "inbody.html", inBody, "touch.html", touch, "favicon.ico", "ICO")
+	id := sitePage(t, h, "own.html", own, "inbody.html", inBody, "both.html", both, "touch.html", touch, "favicon.ico", "ICO")
 
-	for p, body := range map[string]string{"own.html": own, "inbody.html": inBody} {
+	for p, body := range map[string]string{"own.html": own, "inbody.html": inBody, "both.html": both} {
 		rec := fileGet(t, h, "/site/"+id+"/"+p)
 		if rec.Body.String() != body {
 			t.Errorf("%s: body %q, want it untouched", p, rec.Body)
@@ -138,26 +191,77 @@ func TestAPageWithItsOwnIconIsUntouched(t *testing.T) {
 			t.Errorf("%s: Cache-Control = %q, want no-cache", p, got)
 		}
 	}
-	if body := fileGet(t, h, "/site/"+id+"/touch.html").Body.String(); !strings.Contains(body, `<link rel="icon" href="/site/`+id+`/favicon.ico?v=`) {
-		t.Errorf("an apple-touch-icon alone kept the share's icon out: %q", body)
+	// A touch icon of its own does not set the tab's icon: the share's is
+	// linked, and no second touch icon.
+	wantTouch := strings.Replace(touch, "<head>", `<head><link rel="icon" href="/site/`+id+`/favicon.ico?v=`+iconVer("ICO")+`">`, 1)
+	if body := fileGet(t, h, "/site/"+id+"/touch.html").Body.String(); body != wantTouch {
+		t.Errorf("touch.html = %q, want %q", body, wantTouch)
+	}
+
+	// The share's own touch icon joins a page that names only a tab icon.
+	uploadGetSlug(t, h, id, "apple-touch-icon.png", "TOUCH")
+	wantOwn := strings.Replace(own, "<HEAD>", "<HEAD>"+touchLink("/site/"+id+"/apple-touch-icon.png?v="+iconVer("TOUCH")), 1)
+	if body := fileGet(t, h, "/site/"+id+"/own.html").Body.String(); body != wantOwn {
+		t.Errorf("own.html with a share touch icon = %q, want %q", body, wantOwn)
+	}
+	if body := fileGet(t, h, "/site/"+id+"/both.html").Body.String(); body != both {
+		t.Errorf("both.html = %q, want it untouched", body)
 	}
 }
 
-// A share holding no icon serves its pages unmodified, so the tab falls back
-// to the server's own /favicon.ico.
-func TestAShareWithNoIconServesThePageUnmodified(t *testing.T) {
+// Only a touch icon link in the head counts as the page's own: iOS reads
+// the head's links alone, so one in the body or in a template leaves the
+// page without one.
+func TestATouchIconOutsideTheHeadIsNotThePagesOwn(t *testing.T) {
+	h := withDomain(t, "share.example.com")
+	inBody := `<html><head><title>t</title></head><body><link rel="apple-touch-icon" href="t.png"></body></html>`
+	inTemplate := `<html><head><template><link rel="apple-touch-icon" href="t.png"></template></head><body></body></html>`
+	id := sitePage(t, h, "inbody.html", inBody, "intemplate.html", inTemplate)
+	for p, page := range map[string]string{"inbody.html": inBody, "intemplate.html": inTemplate} {
+		want := strings.Replace(page, "<head>", "<head>"+serverTouch, 1)
+		if got := fileGet(t, h, "/site/"+id+"/"+p).Body.String(); got != want {
+			t.Errorf("%s = %q, want %q", p, got, want)
+		}
+	}
+}
+
+// A share holding no icon links no tab icon, so the tab falls back to the
+// server's own /favicon.ico; the page gets the server's touch icon alone,
+// the same mark at the size iOS shows on the lock screen.
+func TestAShareWithNoIconLinksTheServersTouchIconAlone(t *testing.T) {
 	h := withDomain(t, "share.example.com")
 	id := sitePage(t, h, "index.html", plainPage, "docs/icon.ico", "not a favicon name")
 	rec := fileGet(t, h, "/site/"+id+"/index.html")
-	if rec.Body.String() != plainPage {
-		t.Fatalf("body = %q, want it unmodified", rec.Body)
+	want := strings.Replace(plainPage, "<head>", "<head>"+serverTouch, 1)
+	if rec.Body.String() != want {
+		t.Fatalf("body = %q, want %q", rec.Body, want)
 	}
 	sum := sha256.Sum256([]byte(plainPage))
-	if got := rec.Header().Get("ETag"); got != `"`+hex.EncodeToString(sum[:])+`"` {
-		t.Errorf("ETag = %q, want the stored file's", got)
+	if got := rec.Header().Get("ETag"); got == `"`+hex.EncodeToString(sum[:])+`"` || got == "" {
+		t.Errorf("ETag = %q: a rewritten page must not carry the stored file's tag", got)
 	}
 	if got := rec.Header().Get("Cache-Control"); got != "no-cache" {
 		t.Errorf("Cache-Control = %q, want no-cache: an icon added later must reach a cached page", got)
+	}
+}
+
+// Adding the share's own touch icon changes the injected markup, and with it
+// the entity tag, so a cached page revalidates to the new link.
+func TestATouchIconAddedLaterIsANewRepresentation(t *testing.T) {
+	h := withDomain(t, "share.example.com")
+	id := sitePage(t, h, "index.html", plainPage)
+	page := "/site/" + id + "/index.html"
+	bare := fileGet(t, h, page)
+	uploadGetSlug(t, h, id, "apple-touch-icon.png", "T1")
+	after := fileGetWith(t, h, page, map[string]string{"If-None-Match": bare.Header().Get("ETag")}, nil)
+	if after.Code != 200 {
+		t.Fatalf("revalidating after a touch icon appeared = %d, want 200", after.Code)
+	}
+	if after.Header().Get("ETag") == bare.Header().Get("ETag") {
+		t.Fatalf("both answers carry the ETag %q", after.Header().Get("ETag"))
+	}
+	if want := touchLink("/site/" + id + "/apple-touch-icon.png?v=" + iconVer("T1")); !strings.Contains(after.Body.String(), want) {
+		t.Fatalf("body %q, want %s", after.Body, want)
 	}
 }
 
@@ -202,8 +306,10 @@ func TestAPageOpenedByItsSlugLinksTheIconBySlug(t *testing.T) {
 	id := createShare(t, h, "page")
 	pageSlug := uploadGetSlug(t, h, id, "page.html", plainPage)
 	iconSlug := uploadGetSlug(t, h, id, "favicon.png", "PNG")
+	touchSlug := uploadGetSlug(t, h, id, "apple-touch-icon.png", "TOUCH")
 	body := doReq(t, h, "GET", "/view/"+id+"/"+pageSlug, "", "").Body.String()
-	want := `<link rel="icon" href="/view/` + id + `/` + iconSlug + `?v=` + iconVer("PNG") + `">`
+	want := `<link rel="icon" href="/view/` + id + `/` + iconSlug + `?v=` + iconVer("PNG") + `">` +
+		touchLink("/view/"+id+"/"+touchSlug+"?v="+iconVer("TOUCH"))
 	if !strings.Contains(body, want) {
 		t.Fatalf("body %q, want %s", body, want)
 	}
@@ -223,7 +329,7 @@ func TestALinkedSharesIconIsLinked(t *testing.T) {
 	id := linkedShare(t, b, "public-share")
 
 	body := doReq(t, h, "GET", "/site/"+id+"/index.html", "", "").Body.String()
-	m := regexp.MustCompile(`^<link rel="icon" href="/site/` + id + `/favicon.svg\?v=[0-9a-f]{16}"><h1>hi</h1>$`)
+	m := regexp.MustCompile(`^<link rel="icon" href="/site/` + id + `/favicon.svg\?v=[0-9a-f]{16}">` + regexp.QuoteMeta(serverTouch) + `<h1>hi</h1>$`)
 	if !m.MatchString(body) {
 		t.Fatalf("/site body = %q", body)
 	}
@@ -247,7 +353,7 @@ func TestThePageWindowIsBounded(t *testing.T) {
 		t.Errorf("a head past the window was rewritten (%d bytes, want %d)", len(got), len(late))
 	}
 	rec := fileGet(t, h, "/site/"+id+"/big.html")
-	link := `<link rel="icon" href="/site/` + id + `/favicon.ico?v=` + iconVer("ICO") + `">`
+	link := `<link rel="icon" href="/site/` + id + `/favicon.ico?v=` + iconVer("ICO") + `">` + serverTouch
 	want := strings.Replace(big, "<head>", "<head>"+link, 1)
 	if rec.Body.String() != want {
 		t.Fatalf("big page: %d bytes, want %d rewritten", rec.Body.Len(), len(want))
@@ -300,6 +406,9 @@ func TestAProtectedSitesIconRidesTheGrant(t *testing.T) {
 	if m == nil || m[1] != "/site/"+id+"/"+grant+"/favicon.ico?v="+iconVer("ICO") {
 		t.Fatalf("href %v, want the icon under the grant", m)
 	}
+	if !strings.Contains(page.Body.String(), serverTouch) {
+		t.Errorf("body %q, want the server's touch icon, which needs no grant", page.Body)
+	}
 	if got := page.Header().Get("Cache-Control"); got != "private, no-cache" {
 		t.Errorf("Cache-Control = %q, want private, no-cache", got)
 	}
@@ -316,54 +425,62 @@ func TestAnInboxPageIsStillHidden(t *testing.T) {
 	id := createInbox(t, h, `{"name":"drop","receive":true}`)
 	commitFile(t, b, id, "index.html", plainPage)
 	commitFile(t, b, id, "favicon.ico", "ICO")
+	commitFile(t, b, id, "apple-touch-icon.png", "TOUCH")
 	f, err := b.DB.File(id, "index.html")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []string{"/site/" + id + "/index.html", "/site/" + id + "/favicon.ico", "/view/" + id + "/" + f.Slug} {
+	for _, p := range []string{"/site/" + id + "/index.html", "/site/" + id + "/favicon.ico", "/site/" + id + "/apple-touch-icon.png", "/view/" + id + "/" + f.Slug} {
 		if rec := doReq(t, h, "GET", p, "", ""); rec.Code != 404 {
 			t.Errorf("%s = %d, want 404", p, rec.Code)
 		}
 	}
 }
 
-// Where the link goes, decided on a page's first bytes alone.
+// Where the links go and which icons the page declares, decided on a page's
+// first bytes alone.
 func TestPageIconInsert(t *testing.T) {
 	bom := "\xef\xbb\xbf"
 	for _, tc := range []struct {
-		name, doc string
-		at        int // -1: nothing is inserted
+		name, doc   string
+		at          int
+		icon, touch bool // what the page declares
 	}{
-		{"after head", "<!doctype html><html><head><title>t</title></head>", len("<!doctype html><html><head>")},
-		{"head with attributes", `<html lang="en"><HEAD profile="x"><meta charset="utf-8">`, len(`<html lang="en"><HEAD profile="x">`)},
-		{"no head: after html", "<!DOCTYPE html>\n<html><body>x", len("<!DOCTYPE html>\n<html>")},
-		{"no head or html: after the doctype", "<!DOCTYPE html><p>x", len("<!DOCTYPE html>")},
-		{"nothing: the start", "<p>x</p>", 0},
-		{"byte order mark kept first", bom + "<p>x</p>", len(bom)},
-		{"a link in a title is text", "<head><title><link rel=icon></title></head>", len("<head>")},
-		{"a link in a script is text", `<head><script>"<link rel=icon>"</script></head>`, len("<head>")},
-		{"declared", "<head><link rel=icon href=a.png></head>", -1},
-		{"declared in mixed case, among tokens", `<head><link rel="ALTERNATE  icon" href=a.png></head>`, -1},
-		{"declared in the body", "<head></head><body><link rel=icon href=a.png>", -1},
-		{"mask-icon is not an icon link", `<head><link rel="mask-icon" href=a.svg></head>`, len("<head>")},
+		{"after head", "<!doctype html><html><head><title>t</title></head>", len("<!doctype html><html><head>"), false, false},
+		{"head with attributes", `<html lang="en"><HEAD profile="x"><meta charset="utf-8">`, len(`<html lang="en"><HEAD profile="x">`), false, false},
+		{"no head: after html", "<!DOCTYPE html>\n<html><body>x", len("<!DOCTYPE html>\n<html>"), false, false},
+		{"no head or html: after the doctype", "<!DOCTYPE html><p>x", len("<!DOCTYPE html>"), false, false},
+		{"nothing: the start", "<p>x</p>", 0, false, false},
+		{"byte order mark kept first", bom + "<p>x</p>", len(bom), false, false},
+		{"a link in a title is text", "<head><title><link rel=icon></title></head>", len("<head>"), false, false},
+		{"a link in a script is text", `<head><script>"<link rel=icon>"</script></head>`, len("<head>"), false, false},
+		{"declared", "<head><link rel=icon href=a.png></head>", len("<head>"), true, false},
+		{"declared in mixed case, among tokens", `<head><link rel="ALTERNATE  icon" href=a.png></head>`, len("<head>"), true, false},
+		{"declared in the body", "<head></head><body><link rel=icon href=a.png>", len("<head>"), true, false},
+		{"mask-icon is not an icon link", `<head><link rel="mask-icon" href=a.svg></head>`, len("<head>"), false, false},
+		{"a touch icon", `<head><link rel="apple-touch-icon" href=t.png></head>`, len("<head>"), false, true},
+		{"a precomposed touch icon", `<head><link rel="Apple-Touch-Icon-Precomposed" href=t.png></head>`, len("<head>"), false, true},
+		{"a touch icon in an implied head", `<!doctype html><link rel=apple-touch-icon href=t.png><p>x`, len("<!doctype html>"), false, true},
+		{"a touch icon in the body is not the head's", `<head></head><body><link rel=apple-touch-icon href=t.png>`, len("<head>"), false, false},
+		{"a touch icon in a template is not the head's", `<head><template><link rel=apple-touch-icon href=t.png></template></head>`, len("<head>"), false, false},
+		{"both", `<head><link rel=apple-touch-icon href=t.png><link rel=icon href=i.png></head>`, len("<head>"), true, true},
 	} {
-		at, ok := pageIconInsert([]byte(tc.doc), true)
-		if tc.at < 0 {
-			if ok {
-				t.Errorf("%s: inserted at %d, want nothing", tc.name, at)
-			}
-			continue
-		}
-		if !ok || at != tc.at {
-			t.Errorf("%s: (%d, %v), want %d", tc.name, at, ok, tc.at)
+		at, declared, ok := pageIconInsert([]byte(tc.doc), true)
+		if !ok || at != tc.at || declared.icon != tc.icon || declared.touch != tc.touch {
+			t.Errorf("%s: (%d, %+v, %v), want (%d, icon %v, touch %v)", tc.name, at, declared, ok, tc.at, tc.icon, tc.touch)
 		}
 	}
-	// A window that ends inside the head decides nothing: the icon link may
-	// come after it.
-	if _, ok := pageIconInsert([]byte("<html><head><title>t</title><meta name=a"), false); ok {
+	// A window that ends inside the head decides nothing: a link may come
+	// after it.
+	if _, _, ok := pageIconInsert([]byte("<html><head><title>t</title><meta name=a"), false); ok {
 		t.Error("a window ending inside the head inserted a link")
 	}
-	if at, ok := pageIconInsert([]byte("<html><head></head><body><p>lots"), false); !ok || at != len("<html><head>") {
+	if at, _, ok := pageIconInsert([]byte("<html><head></head><body><p>lots"), false); !ok || at != len("<html><head>") {
 		t.Errorf("a window past the head's end: (%d, %v)", at, ok)
+	}
+	for _, doc := range []string{"\xfe\xff\x00<", "\xff\xfe<\x00"} {
+		if _, _, ok := pageIconInsert([]byte(doc), true); ok {
+			t.Errorf("a UTF-16 page %q took a link", doc)
+		}
 	}
 }

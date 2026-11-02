@@ -1476,7 +1476,7 @@ Uploaded bytes are served only from `files.<domain>`; the server's own pages onl
 |---|---|
 | `files.<domain>` | `/view/…`, `/download/…`, `/zip/…`, `/site/…`, `/thumb/…`, `/access/…` |
 | `<domain>` | `/share/{id}`, `/unlock/{id}`, `/receive/…`, `/`, `/join` and `/app…` |
-| any host | `/api/…`, `/share/{id}/status`, `/card…`, `/favicon.ico`, `/icon.svg`, `/.well-known/hyperdrop-names`, and the not-found page |
+| any host | `/api/…`, `/share/{id}/status`, `/card…`, `/favicon.ico`, `/icon.svg`, `/apple-touch-icon.png`, `/.well-known/hyperdrop-names`, and the not-found page |
 
 A `GET` or `HEAD` on the wrong host (including the bare IP address) is answered `308` to the same
 path on the right one; any other method gets a plain `404`. Links may therefore name either host:
@@ -1531,7 +1531,7 @@ page, every payload response, the tiles and the poster carry `X-Robots-Tag: noin
 | `GET /receive/{id}`, `PUT /receive/{id}/files/{name}` | A Receive Inbox's upload page and its anonymous upload: [§ Receive Inboxes](#receive-inboxes). |
 | `GET /card.png`, `GET /card-video.png` | The static preview images (1200×630): the brand card and a play tile. |
 | `GET /card/{id}/poster.jpg` | The share's poster frame for link previews. Never for a password-protected share, a share whose poster's entry was deleted or hidden, or one with a revoked source (`404`). |
-| `GET /favicon.ico`, `GET /icon.svg` | The tab icon every page links: static, `Cache-Control: public, max-age=604800`, with an ETag. |
+| `GET /favicon.ico`, `GET /icon.svg`, `GET /apple-touch-icon.png` | The tab icon and the 512 px app icon every page links (`<link rel="apple-touch-icon" sizes="512x512">`, which iOS takes for a home-screen icon and for the lock screen's artwork while a page plays sound): static, `Cache-Control: public, max-age=604800`, with an ETag. |
 | `GET /{$}` (the bare `/`) and `GET /join` | The server's front page: a sentence saying files on this server are shared through the HyperDrop apps, with a link to them; `/join` also names the server's address and offers to open it in the app. An invite link is `/join#<code>`: the code rides in the URL fragment, which the browser never sends to the server, and the page's own script shows the sign-in it carries only when the code names this same server. Both link `/app/` ("Use HyperDrop in this browser") while it serves the [web client](#the-web-client). `no-store`, never framed. |
 | `GET /app`, `GET /app/{path...}` | The [web client](#the-web-client). |
 | `GET /` | Any other path: a not-found page (`404`). |
@@ -1910,6 +1910,7 @@ administrator.
 | `DELETE /api/ddns` | admin | [Free names and custom DDNS](#free-names-and-custom-ddns) |
 | `GET /favicon.ico` | none | [Public routes](#the-routes) |
 | `GET /icon.svg` | none | [Public routes](#the-routes) |
+| `GET /apple-touch-icon.png` | none | [Public routes](#the-routes) |
 | `GET /card.png` | none | [Public routes](#the-routes) |
 | `GET /card-video.png` | none | [Public routes](#the-routes) |
 | `GET /card/{id}/poster.jpg` | none | [Public routes](#the-routes) |

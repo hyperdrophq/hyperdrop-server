@@ -211,7 +211,7 @@ func TestAStagedUploadIsInvisible(t *testing.T) {
 	}
 	for path, want := range map[string]string{"index.html": "body of index.html", "style.css": "body of style.css"} {
 		rec := fileGet(t, h, "/site/"+id+"/"+path)
-		if rec.Code != 200 || rec.Body.String() != want {
+		if rec.Code != 200 || untouched(rec.Body.String()) != want {
 			t.Fatalf("/site/%s during a staged upload = %d %q, want %q", path, rec.Code, rec.Body, want)
 		}
 	}

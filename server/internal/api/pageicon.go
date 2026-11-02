@@ -21,28 +21,62 @@ import (
 // declare no icon link is given one, pointing at the share's own icon file
 // through the route the page came by: the same origin, the same sandbox and
 // the same gate as any other file of the share. A share holding no icon file
-// is served untouched, and the tab keeps HyperDrop's.
+// gets no icon link, and the tab keeps HyperDrop's.
+//
+// iOS takes a page's lock-screen artwork, while it plays sound, from the
+// icon links that are children of its head, touch icons first, and with
+// none stretches the 48 px /favicon.ico. So a page whose head declares no
+// touch icon is also given one: the share's own apple-touch-icon.png nearest
+// the page, addressed and versioned like the tab icon, or, when the page
+// declares no tab icon either, the server's 512 px mark on the page's own
+// origin. A page that names a tab icon of its own and sits in a share
+// holding no touch icon keeps that icon as its artwork, untouched.
 
 // pageIconNames are the files that count as a share's icon, in the order
 // one folder is searched.
 var pageIconNames = []string{"favicon.ico", "favicon.svg", "favicon.png"}
+
+// pageTouchIconNames are the files that count as a share's touch icon.
+var pageTouchIconNames = []string{"apple-touch-icon.png"}
+
+// serverTouchIcon is the server's own touch icon (icon.go), which answers
+// on either origin.
+const serverTouchIcon = "/apple-touch-icon.png"
+
+// pageIcons are the addresses of a share's icon files nearest one page, ""
+// for a kind the share does not hold.
+type pageIcons struct{ icon, touch string }
+
+// pageIconsFor finds both icons nearest a page and addresses each through
+// addr, versioned by its state.
+func pageIconsFor(files fileLookup, page string, addr func(fileView) string) pageIcons {
+	var out pageIcons
+	if f, ok := pageIcon(files, page, pageIconNames); ok {
+		out.icon = addr(f) + "?v=" + iconVersion(f)
+	}
+	if f, ok := pageIcon(files, page, pageTouchIconNames); ok {
+		out.touch = addr(f) + "?v=" + iconVersion(f)
+	}
+	return out
+}
 
 // pageHeadWindow bounds how much of a page is read to find its head. A page
 // whose head is not over within it is served unmodified: an icon link may
 // still come after.
 const pageHeadWindow = 64 << 10
 
-// pageIcon finds the icon nearest a page: its own folder first, then each
-// folder above it up to the share's root. The names match exactly and
-// case-sensitively, like indexName; a file still uploading is not an icon.
-func pageIcon(files fileLookup, page string) (fileView, bool) {
+// pageIcon finds the icon nearest a page, one of names: its own folder
+// first, then each folder above it up to the share's root. The names match
+// exactly and case-sensitively, like indexName; a file still uploading is
+// not an icon.
+func pageIcon(files fileLookup, page string, names []string) (fileView, bool) {
 	dir := path.Dir(page)
 	for {
 		prefix := ""
 		if dir != "." {
 			prefix = dir + "/"
 		}
-		for _, name := range pageIconNames {
+		for _, name := range names {
 			if f, ok := files.byPath(prefix + name); ok && !f.Pending {
 				return f, true
 			}
@@ -74,8 +108,36 @@ func pageIconLink(href string) string {
 	return `<link rel="icon" href="` + html.EscapeString(href) + `">`
 }
 
+// pageTouchLink is the element inserted into a page for a touch icon
+// address. Every touch icon it names is declared at the 512 px square iOS
+// scores best; a share's own is taken at its word.
+func pageTouchLink(href string) string {
+	return `<link rel="apple-touch-icon" sizes="512x512" href="` + html.EscapeString(href) + `">`
+}
+
+// pageIconLinks is the markup given to a page that declares declared: the
+// share's tab icon unless the page names one, and unless its head names a
+// touch icon, the share's touch icon or, when the page names no tab icon,
+// the server's. "" when the page is given nothing.
+func pageIconLinks(declared pageDeclares, icons pageIcons) string {
+	links := ""
+	if !declared.icon && icons.icon != "" {
+		links += pageIconLink(icons.icon)
+	}
+	if !declared.touch {
+		touch := icons.touch
+		if touch == "" && !declared.icon {
+			touch = serverTouchIcon
+		}
+		if touch != "" {
+			links += pageTouchLink(touch)
+		}
+	}
+	return links
+}
+
 // iconLinkTag is the entity-tag suffix of a page sent with link, so the
-// same page with another icon address is another representation.
+// same page with other icon markup is another representation.
 func iconLinkTag(link string) string {
 	sum := sha256.Sum256([]byte(link))
 	return "-i" + hex.EncodeToString(sum[:8])
@@ -112,22 +174,33 @@ var rawTextTags = map[string]bool{
 
 var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
 
-// pageIconInsert answers the offset in a page's first bytes where an icon
-// link belongs, and false when none may be inserted: the page declares an
-// icon link (a <link> whose rel holds the token "icon", in any case, which
-// is what "shortcut icon" holds too; apple-touch-icon and mask-icon do not
-// set the tab's icon), the bytes are a UTF-16 document, or the window ends
-// before the head does. complete says b is the whole page.
+// pageDeclares says which icons a page names itself.
+type pageDeclares struct {
+	// icon: a <link> whose rel holds the token "icon", in any case (which
+	// "shortcut icon" holds too; apple-touch-icon and mask-icon do not set
+	// the tab's icon), anywhere in the window, a link in the body included,
+	// since a browser honours that one too.
+	icon bool
+	// touch: a <link> whose rel holds apple-touch-icon or
+	// apple-touch-icon-precomposed, in the head and outside a template,
+	// the only place iOS reads one.
+	touch bool
+}
+
+// pageIconInsert answers the offset in a page's first bytes where icon links
+// belong and the icons the page declares, or false when nothing may be
+// inserted: the bytes are a UTF-16 document, or the window ends before the
+// head does. complete says b is the whole page.
 //
-// The link goes right after <head ...>. A page with no head tag takes it
+// The links go right after <head ...>. A page with no head tag takes it
 // after <html ...>, or after its doctype, or at its start (after a byte
 // order mark): a browser places a <link> met before the body in the head it
 // implies, and inserting ahead of a doctype would drop the page into quirks
-// mode. The whole window is searched for a declared icon, a link in the
-// body included, since a browser honours that one too.
-func pageIconInsert(b []byte, complete bool) (int, bool) {
+// mode.
+func pageIconInsert(b []byte, complete bool) (int, pageDeclares, bool) {
+	var declared pageDeclares
 	if len(b) >= 2 && (b[0] == 0xFE && b[1] == 0xFF || b[0] == 0xFF && b[1] == 0xFE) {
-		return 0, false
+		return 0, declared, false
 	}
 	base := 0
 	if bytes.HasPrefix(b, utf8BOM) {
@@ -142,7 +215,7 @@ func pageIconInsert(b []byte, complete bool) (int, bool) {
 		off += len(z.Raw())
 		if tt == nethtml.ErrorToken {
 			if !errors.Is(z.Err(), io.EOF) {
-				return 0, false
+				return 0, declared, false
 			}
 			break
 		}
@@ -163,8 +236,10 @@ func pageIconInsert(b []byte, complete bool) (int, bool) {
 		case nethtml.StartTagToken, nethtml.SelfClosingTagToken:
 			name, hasAttr := z.TagName()
 			tag := string(name)
-			if tag == "link" && hasAttr && declaresIcon(z) {
-				return 0, false
+			if tag == "link" && hasAttr {
+				icon, touch := linkRels(z)
+				declared.icon = declared.icon || icon
+				declared.touch = declared.touch || touch && inHead && template == 0
 			}
 			if template > 0 {
 				if tag == "template" {
@@ -199,34 +274,37 @@ func pageIconInsert(b []byte, complete bool) (int, bool) {
 		}
 	}
 	if inHead && !complete {
-		return 0, false
+		return 0, declared, false
 	}
-	return at, true
+	return at, declared, true
 }
 
-// declaresIcon reports whether the current <link> tag's rel holds the token
-// "icon".
-func declaresIcon(z *nethtml.Tokenizer) bool {
+// linkRels reports whether the current <link> tag's rel holds the token
+// "icon", and whether it holds a touch icon's.
+func linkRels(z *nethtml.Tokenizer) (icon, touch bool) {
 	for {
 		key, val, more := z.TagAttr()
 		if string(key) == "rel" {
 			for _, tok := range strings.Fields(strings.ToLower(string(val))) {
-				if tok == "icon" {
-					return true
+				switch tok {
+				case "icon":
+					icon = true
+				case "apple-touch-icon", "apple-touch-icon-precomposed":
+					touch = true
 				}
 			}
 		}
 		if !more {
-			return false
+			return icon, touch
 		}
 	}
 }
 
-// withPageIcon splices an icon link into a page whose bytes rs holds (size
+// withPageIcon splices icon links into a page whose bytes rs holds (size
 // long, positioned at its start), answering the rewritten page and the
-// element it carries, or false when the page is served as it is. Only the
+// markup it carries, or false when the page is served as it is. Only the
 // window is read here; the rest streams from rs.
-func withPageIcon(rs io.ReadSeeker, size int64, href string) (io.ReadSeeker, string, bool) {
+func withPageIcon(rs io.ReadSeeker, size int64, icons pageIcons) (io.ReadSeeker, string, bool) {
 	buf := make([]byte, min(size, pageHeadWindow))
 	n, err := io.ReadFull(rs, buf)
 	if _, serr := rs.Seek(0, io.SeekStart); serr != nil {
@@ -236,11 +314,14 @@ func withPageIcon(rs io.ReadSeeker, size int64, href string) (io.ReadSeeker, str
 		return nil, "", false
 	}
 	buf = buf[:n]
-	at, ok := pageIconInsert(buf, int64(n) >= size)
+	at, declared, ok := pageIconInsert(buf, int64(n) >= size)
 	if !ok {
 		return nil, "", false
 	}
-	link := pageIconLink(href)
+	link := pageIconLinks(declared, icons)
+	if link == "" {
+		return nil, "", false
+	}
 	head := make([]byte, 0, n+len(link))
 	head = append(head, buf[:at]...)
 	head = append(head, link...)

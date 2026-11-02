@@ -14,15 +14,22 @@ import (
 // website/favicon.ico; TestTheIconMatchesTheSiteCopy pins them equal). The
 // server is its own Go module, so it cannot embed across the repository and
 // carries its own.
+//
+// iconTouch is website/apple-touch-icon.png, the app icon as an opaque 512 px
+// square. Every page of the server's links it as its apple-touch-icon, which
+// iOS takes for a home-screen icon and for the lock screen's artwork while the
+// page plays sound; a share's page that names none links it too (pageicon.go).
 var (
 	//go:embed favicon.svg
 	iconSVG []byte
 	//go:embed favicon.ico
 	iconICO []byte
+	//go:embed apple-touch-icon.png
+	iconTouch []byte
 )
 
 // serveIcon answers with a static asset that never varies by share, viewer or
-// origin. Both routes are deliberately unpinned (routeOrigins calls them
+// origin. Every icon route is deliberately unpinned (routeOrigins calls them
 // anyHost): our pages render on BOTH hostnames, the listing and the password
 // form on the app origin and the waiting page on the file origin, and a tab
 // icon pinned to one of them would 308 the other.

@@ -37,13 +37,14 @@ import (
 // expiry reached after the first fetch meets the gate, and a conditional
 // request still costs a 304 without a body. A protected share's answer is
 // also private. An HTML page is revalidated for one more reason: what it is
-// sent as depends on the share's icon as well as its own bytes. icon, when set, answers the address of the share's icon
-// for that page, or "" for none; a page that declares no icon of its own is
-// sent with a link to it (pageicon.go). Such a rewritten page is its own
-// representation: its own length, an entity tag naming the link, no
+// sent as depends on the share's icons as well as its own bytes. icons, when
+// set, answers the addresses of the share's icon files nearest that page; a
+// page that declares no icon of its own is sent with links to them, or to the
+// server's touch icon (pageicon.go). Such a rewritten page is its own
+// representation: its own length, an entity tag naming the links, no
 // Last-Modified (the page's date cannot see the icon change), and Range
 // answered from the rewritten bytes.
-func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, v shareView, f fileView, inline bool, icon func() string, admit func(fileView) bool) {
+func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, v shareView, f fileView, inline bool, icons func() pageIcons, admit func(fileView) bool) {
 	rs, fi, f, err := h.openEntry(v, f)
 	if err != nil {
 		http.NotFound(w, r)
@@ -84,11 +85,9 @@ func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, v shar
 	iconLink := ""
 	revalidate(w)
 	if inline && isHTML(mimeType) {
-		if icon != nil && rewritablePage(mimeType) {
-			if href := icon(); href != "" {
-				if page, link, ok := withPageIcon(rs, fi.Size(), href); ok {
-					body, iconLink, modTime = page, link, time.Time{}
-				}
+		if icons != nil && rewritablePage(mimeType) {
+			if page, link, ok := withPageIcon(rs, fi.Size(), icons()); ok {
+				body, iconLink, modTime = page, link, time.Time{}
 			}
 		}
 	}

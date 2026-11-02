@@ -123,7 +123,7 @@ func TestAPasswordDoesNotChangeWhatTheLinkOpens(t *testing.T) {
 		loc, cookies := unlockSite(t, h, id, "hunter2")
 		granted := grantedPage(t, h, loc, cookies)
 		page := fileGetWith(t, h, granted, map[string]string{"Sec-Fetch-Dest": "document"}, cookies)
-		if page.Code != 200 || page.Body.String() != "body of index.html" {
+		if page.Code != 200 || untouched(page.Body.String()) != "body of index.html" {
 			t.Fatalf("unlocked index = %d %q", page.Code, page.Body)
 		}
 		if got := page.Header().Get("Content-Security-Policy"); got != sandboxCSP {
@@ -226,7 +226,7 @@ func TestAPlainSiteLinkOnAProtectedShareAsksForThePassword(t *testing.T) {
 
 	cookies := unlockCookies(t, h, id, "hunter2")
 	rec := fileGetWith(t, h, grantedPage(t, h, plain, cookies), nil, cookies)
-	if rec.Code != 200 || rec.Body.String() != "body of docs/index.html" {
+	if rec.Code != 200 || untouched(rec.Body.String()) != "body of docs/index.html" {
 		t.Fatalf("plain link with the cookie = %d %q, want the page", rec.Code, rec.Body)
 	}
 
@@ -259,7 +259,7 @@ func TestACopiedSitePageURLAsksForThePassword(t *testing.T) {
 		"Sec-Fetch-Mode": "navigate",
 		"Sec-Fetch-Site": "none",
 	}, nil)
-	if rec.Code == 200 && rec.Body.String() == "body of docs/index.html" {
+	if rec.Code == 200 && untouched(rec.Body.String()) == "body of docs/index.html" {
 		t.Fatal("copied granted URL served the page without the password")
 	}
 	if rec.Code == http.StatusSeeOther {
@@ -281,7 +281,7 @@ func TestAForgedGrantIsRefused(t *testing.T) {
 	id := protectedSite(t, h, "hunter2")
 	forged := "/site/" + id + "/9999999999." + strings.Repeat("0", 64) + "/index.html"
 	rec := fileGet(t, h, forged)
-	if rec.Code == 200 && rec.Body.String() == "body of index.html" {
+	if rec.Code == 200 && untouched(rec.Body.String()) == "body of index.html" {
 		t.Fatal("a forged grant served the page")
 	}
 	if !strings.Contains(rec.Body.String(), "password-protected") {
@@ -354,7 +354,7 @@ func TestADirectoryRedirectKeepsTheGrant(t *testing.T) {
 		t.Fatalf("directory = %d %q, want 301 to %s/", rec.Code, rec.Header().Get("Location"), granted)
 	}
 	root := grantedPage(t, h, "/site/"+id+"/", cookies)
-	if idx := fileGetWith(t, h, root, nil, cookies); idx.Code != 200 || idx.Body.String() != "body of index.html" {
+	if idx := fileGetWith(t, h, root, nil, cookies); idx.Code != 200 || untouched(idx.Body.String()) != "body of index.html" {
 		t.Fatalf("unlocked root = %d %q, want the index", idx.Code, idx.Body)
 	}
 }
@@ -469,7 +469,7 @@ func TestASandboxedPagesOwnAssetsLoadWithNothingButTheGrant(t *testing.T) {
 	doc := fileGetWith(t, h, granted, map[string]string{
 		"Sec-Fetch-Dest": "document", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Site": "none",
 	}, nil)
-	if doc.Body.String() == "body of index.html" {
+	if untouched(doc.Body.String()) == "body of index.html" {
 		t.Fatal("a granted address opened the page with no cookie")
 	}
 }
@@ -584,7 +584,7 @@ func TestAPageUnderAGrantStillOpensWithTheCookie(t *testing.T) {
 	rec := fileGetWith(t, h, "/site/"+id+"/"+grant+"/docs/index.html", map[string]string{
 		"Sec-Fetch-Dest": "object", "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Site": "same-origin",
 	}, cookies)
-	if rec.Code != 200 || rec.Body.String() != "body of docs/index.html" {
+	if rec.Code != 200 || untouched(rec.Body.String()) != "body of docs/index.html" {
 		t.Fatalf("page under a grant with the cookie = %d %q, want its bytes", rec.Code, rec.Body)
 	}
 }

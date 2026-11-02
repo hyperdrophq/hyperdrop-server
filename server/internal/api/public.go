@@ -133,7 +133,7 @@ type fileRoute struct {
 	gate    func(w http.ResponseWriter, r *http.Request, v shareView) (proven, done bool)
 	resolve func(*http.Request, fileLookup) resolution
 	// iconAddr addresses a share's icon file through this route, for the
-	// link a page that names no icon of its own is given (pageicon.go).
+	// links a page that names no icon of its own is given (pageicon.go).
 	// Unset on a route that serves no page.
 	iconAddr func(v shareView, icon fileView) string
 }
@@ -396,14 +396,10 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 		h.serveLiveShareFile(w, r, v, f, inline)
 		return
 	}
-	var icon func() string
+	var icons func() pageIcons
 	if rt.iconAddr != nil {
-		icon = func() string {
-			ic, ok := pageIcon(files, f.Path)
-			if !ok {
-				return ""
-			}
-			return rt.iconAddr(v, ic) + "?v=" + iconVersion(ic)
+		icons = func() pageIcons {
+			return pageIconsFor(files, f.Path, func(ic fileView) string { return rt.iconAddr(v, ic) })
 		}
 	}
 	var admit func(fileView) bool
@@ -416,7 +412,7 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 			return ok
 		}
 	}
-	h.serveStoredFile(w, r, v, f, inline, icon, admit)
+	h.serveStoredFile(w, r, v, f, inline, icons, admit)
 }
 
 // embedDests are the Sec-Fetch-Dest values of subresource loads: the ways a
