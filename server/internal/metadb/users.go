@@ -582,6 +582,18 @@ func setPassword(tx *sql.Tx, name, password string, revokeTokens bool) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrUserNotFound
 	}
+	// A password change ends every link not yet collected, whatever happens to
+	// the devices: a collected link is a device token and follows revokeTokens.
+	// A volume opened as-is may predate the table and then holds no links.
+	var hasLinks int
+	if err = tx.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'device_links'`).Scan(&hasLinks); err != nil {
+		return err
+	}
+	if hasLinks > 0 {
+		if _, err = tx.Exec(`DELETE FROM device_links WHERE username = ? AND state IN (`+liveLinkStates+`)`, name); err != nil {
+			return err
+		}
+	}
 	if revokeTokens {
 		if _, err = tx.Exec(`DELETE FROM tokens WHERE username = ?`, name); err != nil {
 			return err

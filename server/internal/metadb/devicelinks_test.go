@@ -352,6 +352,34 @@ func TestRevokingTheMintingDeviceKillsItsLink(t *testing.T) {
 	}
 }
 
+func TestAPasswordChangeKeepingDevicesStillCancelsUnspentLinks(t *testing.T) {
+	for _, approve := range []bool{true, false} {
+		name := "claimed"
+		if approve {
+			name = "approved"
+		}
+		t.Run(name, func(t *testing.T) {
+			db, desktop, _ := linkAccount(t)
+			link, secret := mintLink(t, db, desktop)
+			claim, err := db.ClaimDeviceLink(secret, "Pixel 9", "android", "203.0.113.7", at.Add(time.Second))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if approve {
+				if err := db.ApproveDeviceLink("alice", desktop.ID, link.ID, claim.Number, at.Add(2*time.Second)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := db.SetPasswordKeepingTokens("alice", "pw-new"); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, _, err := db.SpendDeviceLink(claim.ClaimID, claim.PollSecret, at.Add(3*time.Second)); !errors.Is(err, ErrDeviceLinkInvalid) {
+				t.Fatalf("spend after the password change: %v", err)
+			}
+		})
+	}
+}
+
 func TestADisabledAccountCannotCollect(t *testing.T) {
 	db, desktop, _ := linkAccount(t)
 	link, secret := mintLink(t, db, desktop)

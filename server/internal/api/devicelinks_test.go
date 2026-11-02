@@ -782,3 +782,44 @@ func TestAKeptAddressRunsOutWithTheClaim(t *testing.T) {
 		t.Fatal("a read past the claim's end kept the entry")
 	}
 }
+
+// Every password change ends a phone link that has not collected its token,
+// whether or not the other signed-in devices stay.
+func TestChangingThePasswordEndsAnApprovedPhoneLink(t *testing.T) {
+	const phone = "198.51.100.20:5000"
+	for _, c := range []struct {
+		name string
+		body string
+		web  bool
+	}{
+		{"sign out others", `{"currentPassword":"alice-pw","password":"brand-new-pass"}`, false},
+		{"keep devices", `{"currentPassword":"alice-pw","password":"brand-new-pass","signOutOthers":false}`, false},
+		{"web session", `{"currentPassword":"alice-pw","password":"brand-new-pass"}`, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newWebFixture(t, false)
+			rec := doReq(t, f.h, "POST", "/api/me/device-links", f.aliceDevice, `{"currentPassword":"alice-pw"}`)
+			if rec.Code != 201 {
+				t.Fatalf("mint: %d %s", rec.Code, rec.Body)
+			}
+			var link mintedLink
+			unmarshal(t, rec, &link)
+			claim := claimLink(t, f.h, link.Secret, "Ana's iPhone", phone)
+			if rec := doReq(t, f.h, "POST", "/api/me/device-links/"+link.ID+"/approve", f.aliceDevice,
+				`{"number":`+strconv.Itoa(claim.Number)+`}`); rec.Code != 204 {
+				t.Fatalf("approve: %d %s", rec.Code, rec.Body)
+			}
+			if c.web {
+				cookie := f.signIn(t, false)
+				rec = f.req(t, "PATCH", "/api/me/password", cookie, c.body)
+			} else {
+				rec = doReq(t, f.h, "PATCH", "/api/me/password", f.aliceDevice, c.body)
+			}
+			if rec.Code != 200 {
+				t.Fatalf("password change: %d %s", rec.Code, rec.Body)
+			}
+			wantLinkInvalid(t, "the phone's poll after the password change",
+				phoneReq(t, f.h, "/api/auth/device-link/poll", pollBody(claim), phone))
+		})
+	}
+}
