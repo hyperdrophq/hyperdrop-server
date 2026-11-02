@@ -885,10 +885,22 @@ func TestAnUnreadableSeedStopsOnlyTheFirstBoot(t *testing.T) {
 	}
 }
 
-// enrolInPrevRelease creates a volume with server 1.5.0's metadb, which has
-// no totp_pending column, holding the admin dana with a confirmed second
-// factor.
-func enrolInPrevRelease(t *testing.T, dir string) {
+// totpVolumeShapes are the two volumes a previous release may have left: the
+// previous release's own, with the totp_pending column, and the shape older
+// releases left, without it.
+var totpVolumeShapes = []struct {
+	name        string
+	withPending bool
+}{
+	{"with totp_pending", true},
+	{"without totp_pending", false},
+}
+
+// enrolInPrevRelease creates a volume with the previous release's metadb
+// (prevrelease.Version) holding the admin dana with a confirmed second
+// factor. With withPending false the totp_pending column is dropped
+// afterwards, leaving the shape older releases wrote.
+func enrolInPrevRelease(t *testing.T, dir string, withPending bool) {
 	t.Helper()
 	prev, err := prevrelease.Open(dir)
 	if err != nil {
@@ -918,13 +930,22 @@ func enrolInPrevRelease(t *testing.T, dir string) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('users') WHERE name = 'totp_pending'`).Scan(&has); err != nil || has != 0 {
-		t.Fatalf("server %s's volume has totp_pending: %d, %v", prevrelease.Version, has, err)
+	if !withPending {
+		if _, err := db.Exec(`ALTER TABLE users DROP COLUMN totp_pending`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := 0
+	if withPending {
+		want = 1
+	}
+	if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('users') WHERE name = 'totp_pending'`).Scan(&has); err != nil || has != want {
+		t.Fatalf("server %s's volume has totp_pending: %d, want %d, %v", prevrelease.Version, has, want, err)
 	}
 }
 
 // wantFactorCleared fails unless dana's factor and recovery codes are
-// gone, read through server 1.5.0's metadb so the volume is not altered.
+// gone, read through the previous release's metadb so the volume is not altered.
 func wantFactorCleared(t *testing.T, dir string) {
 	t.Helper()
 	prev, err := prevrelease.OpenAsIs(dir)
@@ -943,32 +964,40 @@ func wantFactorCleared(t *testing.T, dir string) {
 
 // reset2fa is the operator's last way back in, so it clears a factor on a
 // volume the previous release made, which lacks every column this tree
-// added since.
+// added since, and on one older still, which also lacks totp_pending.
 func TestReset2FAClearsAFactorOnAPrevReleaseVolume(t *testing.T) {
-	dir := t.TempDir()
-	enrolInPrevRelease(t, dir)
-	exit := -1
-	out, errOut := captureOutput(t, func() { exit = runReset2FA(dir, "dana") })
-	if exit != 0 || out != "RESET2FA-DONE\n" || errOut != "" {
-		t.Fatalf("reset: exit %d, stdout %q, stderr %q", exit, out, errOut)
+	for _, shape := range totpVolumeShapes {
+		t.Run(shape.name, func(t *testing.T) {
+			dir := t.TempDir()
+			enrolInPrevRelease(t, dir, shape.withPending)
+			exit := -1
+			out, errOut := captureOutput(t, func() { exit = runReset2FA(dir, "dana") })
+			if exit != 0 || out != "RESET2FA-DONE\n" || errOut != "" {
+				t.Fatalf("reset: exit %d, stdout %q, stderr %q", exit, out, errOut)
+			}
+			wantFactorCleared(t, dir)
+		})
 	}
-	wantFactorCleared(t, dir)
 }
 
 // DisableTOTP on a volume opened as is clears the factor whether or not
 // the volume has the totp_pending column.
 func TestDisableTOTPOnAPrevReleaseVolumeOpenedAsIs(t *testing.T) {
-	dir := t.TempDir()
-	enrolInPrevRelease(t, dir)
-	db, err := metadb.OpenAsIs(dir)
-	if err != nil {
-		t.Fatal(err)
+	for _, shape := range totpVolumeShapes {
+		t.Run(shape.name, func(t *testing.T) {
+			dir := t.TempDir()
+			enrolInPrevRelease(t, dir, shape.withPending)
+			db, err := metadb.OpenAsIs(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := db.DisableTOTP("dana"); err != nil {
+				t.Fatalf("DisableTOTP: %v", err)
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			wantFactorCleared(t, dir)
+		})
 	}
-	if err := db.DisableTOTP("dana"); err != nil {
-		t.Fatalf("DisableTOTP: %v", err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-	wantFactorCleared(t, dir)
 }
