@@ -24,13 +24,16 @@ import (
 // gets no icon link, and the tab keeps HyperDrop's.
 //
 // iOS takes a page's lock-screen artwork, while it plays sound, from the
-// icon links that are children of its head, touch icons first, and with
-// none stretches the 48 px /favicon.ico. So a page whose head declares no
-// touch icon is also given one: the share's own apple-touch-icon.png nearest
-// the page, addressed and versioned like the tab icon, or, when the page
-// declares no tab icon either, the server's 512 px mark on the page's own
-// origin. A page that names a tab icon of its own and sits in a share
-// holding no touch icon keeps that icon as its artwork, untouched.
+// icon links in its head, touch icons first, and with none stretches the
+// 48 px /favicon.ico. The site author's icon always wins: a page that
+// declares any icon of its own (an icon link or a touch icon) is given no
+// touch icon. A page that declares none is given the share's
+// apple-touch-icon.png nearest it, addressed and versioned like the tab
+// icon; failing that, when the share holds no icon file at all on the
+// page's path (no favicon.* and no apple-touch-icon.png in the page's
+// folder or any folder above it), the server's 512 px mark on the page's
+// own origin. A share holding only a favicon.* on that path gets its tab
+// icon link alone.
 
 // pageIconNames are the files that count as a share's icon, in the order
 // one folder is searched.
@@ -116,22 +119,22 @@ func pageTouchLink(href string) string {
 }
 
 // pageIconLinks is the markup given to a page that declares declared: the
-// share's tab icon unless the page names one, and unless its head names a
-// touch icon, the share's touch icon or, when the page names no tab icon,
-// the server's. "" when the page is given nothing.
+// share's tab icon unless the page names one; and, only when the page
+// declares no icon of any kind, the share's touch icon, or the server's when
+// icons holds no icon file of either kind. "" when the page is given nothing.
 func pageIconLinks(declared pageDeclares, icons pageIcons) string {
 	links := ""
 	if !declared.icon && icons.icon != "" {
 		links += pageIconLink(icons.icon)
 	}
-	if !declared.touch {
-		touch := icons.touch
-		if touch == "" && !declared.icon {
-			touch = serverTouchIcon
-		}
-		if touch != "" {
-			links += pageTouchLink(touch)
-		}
+	if declared.icon || declared.touch {
+		return links
+	}
+	switch {
+	case icons.touch != "":
+		links += pageTouchLink(icons.touch)
+	case icons.icon == "":
+		links += pageTouchLink(serverTouchIcon)
 	}
 	return links
 }
@@ -182,8 +185,7 @@ type pageDeclares struct {
 	// since a browser honours that one too.
 	icon bool
 	// touch: a <link> whose rel holds apple-touch-icon or
-	// apple-touch-icon-precomposed, in the head and outside a template,
-	// the only place iOS reads one.
+	// apple-touch-icon-precomposed, anywhere in the window like icon.
 	touch bool
 }
 
@@ -239,7 +241,7 @@ func pageIconInsert(b []byte, complete bool) (int, pageDeclares, bool) {
 			if tag == "link" && hasAttr {
 				icon, touch := linkRels(z)
 				declared.icon = declared.icon || icon
-				declared.touch = declared.touch || touch && inHead && template == 0
+				declared.touch = declared.touch || touch
 			}
 			if template > 0 {
 				if tag == "template" {
