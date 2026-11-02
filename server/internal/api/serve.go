@@ -40,7 +40,9 @@ import (
 // sent as depends on the share's icons as well as its own bytes. icons, when
 // set, answers the addresses of the share's icon files nearest that page; a
 // page that declares no icon of its own is sent with links to them, or to the
-// server's touch icon (pageicon.go). Such a rewritten page is its own
+// server's touch icon (pageicon.go), when the request loads it as the
+// top-level document; a page fetched or framed is served as stored, and the
+// answer varies by Sec-Fetch-Dest. Such a rewritten page is its own
 // representation: its own length, an entity tag naming the links, no
 // Last-Modified (the page's date cannot see the icon change), and Range
 // answered from the rewritten bytes.
@@ -86,8 +88,11 @@ func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, v shar
 	revalidate(w)
 	if inline && isHTML(mimeType) {
 		if icons != nil && rewritablePage(mimeType) {
-			if page, link, ok := withPageIcon(rs, fi.Size(), icons()); ok {
-				body, iconLink, modTime = page, link, time.Time{}
+			addVary(w, "Sec-Fetch-Dest")
+			if documentLoad(r) {
+				if page, link, ok := withPageIcon(rs, fi.Size(), icons()); ok {
+					body, iconLink, modTime = page, link, time.Time{}
+				}
 			}
 		}
 	}

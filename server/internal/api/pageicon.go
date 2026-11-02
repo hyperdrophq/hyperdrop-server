@@ -9,6 +9,7 @@ import (
 	"html"
 	"io"
 	"mime"
+	"net/http"
 	"path"
 	"strings"
 
@@ -34,6 +35,14 @@ import (
 // folder or any folder above it), the server's 512 px mark on the page's
 // own origin. A share holding only a favicon.* on that path gets its tab
 // icon link alone.
+//
+// Only a top-level document load is rewritten (documentLoad): the tab icon
+// and the lock-screen artwork are both read from the main frame. A page a
+// site's own script fetches and inserts, or loads in a frame, is served
+// byte for byte under the stored file's entity tag, so a fragment keeps its
+// one root element and a script comparing the text sees the file. The two
+// answers differ, so a page that could be rewritten varies by
+// Sec-Fetch-Dest.
 
 // pageIconNames are the files that count as a share's icon, in the order
 // one folder is searched.
@@ -137,6 +146,26 @@ func pageIconLinks(declared pageDeclares, icons pageIcons) string {
 		links += pageTouchLink(serverTouchIcon)
 	}
 	return links
+}
+
+// documentLoad reports whether a request loads a page as the top-level
+// document, the one load a page's icon links serve. A request with no
+// Sec-Fetch-Dest (an older browser, curl) counts as one.
+func documentLoad(r *http.Request) bool {
+	dest := r.Header.Get("Sec-Fetch-Dest")
+	return dest == "" || dest == "document"
+}
+
+// addVary adds header to a response's Vary unless it already names it.
+func addVary(w http.ResponseWriter, header string) {
+	for _, v := range w.Header().Values("Vary") {
+		for _, name := range strings.Split(v, ",") {
+			if strings.EqualFold(strings.TrimSpace(name), header) {
+				return
+			}
+		}
+	}
+	w.Header().Add("Vary", header)
 }
 
 // iconLinkTag is the entity-tag suffix of a page sent with link, so the

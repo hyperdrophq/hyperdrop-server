@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -253,6 +254,95 @@ func TestAShareWithNoIconLinksTheServersTouchIconAlone(t *testing.T) {
 	if got := rec.Header().Get("Cache-Control"); got != "no-cache" {
 		t.Errorf("Cache-Control = %q, want no-cache: an icon added later must reach a cached page", got)
 	}
+}
+
+// Only a top-level document load is rewritten: a page a site's own script
+// fetches (Sec-Fetch-Dest empty) or frames is served byte for byte under
+// the stored file's entity tag, so a fragment a template inserts keeps its
+// one root and a script comparing the text sees the file. A request with
+// no Sec-Fetch-Dest is a document. Both answers vary by the header, and the
+// two representations never share an entity tag.
+func TestOnlyADocumentLoadIsRewritten(t *testing.T) {
+	h := withDomain(t, "share.example.com")
+	part := `<div class="card">part</div>`
+	id := sitePage(t, h, "index.html", plainPage, "part.html", part)
+	sum := sha256.Sum256([]byte(part))
+	stored := `"` + hex.EncodeToString(sum[:]) + `"`
+
+	fetched := fileGetWith(t, h, "/site/"+id+"/part.html", map[string]string{
+		"Sec-Fetch-Dest": "empty", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Site": "same-origin"}, nil)
+	if fetched.Code != 200 || fetched.Body.String() != part {
+		t.Fatalf("fetched fragment = %d %q, want the stored bytes", fetched.Code, fetched.Body)
+	}
+	if got := fetched.Header().Get("ETag"); got != stored {
+		t.Errorf("fetched fragment ETag = %q, want the stored file's %s", got, stored)
+	}
+	for _, dest := range []string{"iframe", "frame"} {
+		framed := fileGetWith(t, h, "/site/"+id+"/index.html", map[string]string{"Sec-Fetch-Dest": dest}, nil)
+		if framed.Body.String() != plainPage {
+			t.Errorf("Sec-Fetch-Dest %s = %q, want the stored bytes", dest, framed.Body)
+		}
+	}
+
+	want := serverTouch + part
+	doc := fileGetWith(t, h, "/site/"+id+"/part.html", map[string]string{"Sec-Fetch-Dest": "document"}, nil)
+	if doc.Body.String() != want {
+		t.Errorf("document load = %q, want %q", doc.Body, want)
+	}
+	plain := fileGet(t, h, "/site/"+id+"/part.html")
+	if plain.Body.String() != want {
+		t.Errorf("no Sec-Fetch-Dest = %q, want %q", plain.Body, want)
+	}
+	if doc.Header().Get("ETag") == fetched.Header().Get("ETag") || doc.Header().Get("ETag") == "" {
+		t.Errorf("the document and the fetched fragment share the ETag %q", doc.Header().Get("ETag"))
+	}
+	if doc.Header().Get("ETag") != plain.Header().Get("ETag") {
+		t.Errorf("document ETag %q, no-header ETag %q: one representation", doc.Header().Get("ETag"), plain.Header().Get("ETag"))
+	}
+	for name, rec := range map[string]*httptest.ResponseRecorder{"fetched": fetched, "document": doc, "no header": plain} {
+		if !varies(rec, "Sec-Fetch-Dest") {
+			t.Errorf("%s: Vary %q, want Sec-Fetch-Dest", name, rec.Header().Values("Vary"))
+		}
+	}
+
+	// The fragment's cached tag never validates the document, nor the
+	// reverse.
+	if rec := fileGetWith(t, h, "/site/"+id+"/part.html", map[string]string{"If-None-Match": stored}, nil); rec.Code != 200 {
+		t.Errorf("document revalidated with the fragment's tag = %d, want 200", rec.Code)
+	}
+	if rec := fileGetWith(t, h, "/site/"+id+"/part.html", map[string]string{
+		"Sec-Fetch-Dest": "empty", "If-None-Match": doc.Header().Get("ETag")}, nil); rec.Code != 200 {
+		t.Errorf("fragment revalidated with the document's tag = %d, want 200", rec.Code)
+	}
+
+	// The share's own tab icon follows the same rule, and so does /view.
+	uploadGetSlug(t, h, id, "favicon.ico", "ICO")
+	if got := fileGetWith(t, h, "/site/"+id+"/part.html", map[string]string{"Sec-Fetch-Dest": "empty"}, nil).Body.String(); got != part {
+		t.Errorf("fetched fragment with a share favicon = %q, want the stored bytes", got)
+	}
+	if got := fileGet(t, h, "/site/"+id+"/part.html").Body.String(); !strings.Contains(got, `<link rel="icon"`) {
+		t.Errorf("document with a share favicon = %q, want its icon link", got)
+	}
+	viewSlug := uploadGetSlug(t, h, id, "frag.html", part)
+	view := "/view/" + id + "/" + viewSlug
+	if got := fileGetWith(t, h, view, map[string]string{"Sec-Fetch-Dest": "empty"}, nil).Body.String(); got != part {
+		t.Errorf("/view fetched = %q, want the stored bytes", got)
+	}
+	if got := fileGetWith(t, h, view, map[string]string{"Sec-Fetch-Dest": "document"}, nil).Body.String(); !strings.Contains(got, `<link rel="icon"`) {
+		t.Errorf("/view document = %q, want its icon link", got)
+	}
+}
+
+// varies reports whether a response's Vary names header.
+func varies(rec *httptest.ResponseRecorder, header string) bool {
+	for _, v := range rec.Header().Values("Vary") {
+		for _, name := range strings.Split(v, ",") {
+			if strings.EqualFold(strings.TrimSpace(name), header) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Adding the share's own touch icon changes the injected markup, and with it
