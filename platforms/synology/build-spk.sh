@@ -46,17 +46,16 @@ build_one() { # $1 = DSM major, $2 = filename/feed family, $3 = GOARCH, $4 = GOA
     mkdir -p "$work/payload/port_conf"
     cp port_conf/hyperdrop.sc "$work/payload/port_conf/"
     # DSM 7's main-menu page: the url app ui/config names, its CGI (the
-    # server's dsmpage subcommand) and the icons DSM draws for it, made from
-    # the package icons. DSM 6 gets no page: its authenticate.cgi does not
-    # run as the package user, so the page could not check the DSM user.
+    # server's dsmpage subcommand) and the icons DSM draws for it, each drawn
+    # at its size by make-icons.swift. DSM 6 gets no page: its authenticate.cgi
+    # does not run as the package user, so the page could not check the DSM user.
     if [ "$major" = "7" ]; then
         mkdir -p "$work/payload/ui/images"
         cp ui/config ui/index.cgi "$work/payload/ui/"
         chmod 755 "$work/payload/ui/index.cgi"
-        for size in 16 32 64; do
-            cp PACKAGE_ICON.PNG "$work/payload/ui/images/icon_$size.png"
+        for size in 16 32 64 256; do
+            cp "ui/images/icon_$size.png" "$work/payload/ui/images/"
         done
-        cp PACKAGE_ICON_256.PNG "$work/payload/ui/images/icon_256.png"
     fi
     # The licences of what the binary links ride beside it.
     cp ../../server/THIRD-PARTY-NOTICES.txt "$work/payload/bin/"
