@@ -201,8 +201,9 @@ at worst a stray file, never a row pointing at nothing:
   be typed on the minting device, which ties the approval to the phone that claimed but does not
   stop whoever holds the token, since they can claim and type it themselves. Changing the password
   signs every other device out (unless the change asks to keep them), phones added this way
-  included, and always ends any phone link not yet collected, claimed or approved. The address the phone claimed from is kept in memory only, for the minting device to
-  show beside the phone's name during the claim's 5 minutes, and a restart forgets it. The database
+  included, and always ends every device link not yet collected (shown, claimed or approved).
+  The address the phone claimed from is kept in memory only, for the minting device to show
+  beside the phone's name during the claim's 5 minutes, and a restart forgets it. The database
   keeps an HMAC mark of the minting address (under the volume secret), and of the claim only
   whether its mark matched, which is how the minting device is told the phone is on the same
   network.
