@@ -240,7 +240,12 @@ func TestTheNoSystemdRefusalNamesEachDSMsDataFolder(t *testing.T) {
 		t.Fatal("no refusal")
 	}
 	msg := err.Error()
-	for _, want := range []string{"/var/packages/hyperdrop/shares/HyperDrop", "/volume1/@appdata/hyperdrop/data"} {
+	for _, want := range []string{
+		"/var/packages/hyperdrop/shares/<folder>",
+		"HyperDrop unless another name was chosen at install",
+		"ls /var/packages/hyperdrop/shares",
+		"/volume1/@appdata/hyperdrop/data",
+	} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("refusal %q does not name %s", msg, want)
 		}
