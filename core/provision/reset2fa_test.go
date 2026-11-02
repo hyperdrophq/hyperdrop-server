@@ -232,6 +232,24 @@ func TestReset2FARefusesNonSystemd(t *testing.T) {
 	}
 }
 
+func TestTheNoSystemdRefusalNamesEachDSMsDataFolder(t *testing.T) {
+	s := &resetSession{}
+	s.answer("command -v systemctl", 0, "RESET-NO-SYSTEMD")
+	_, err := Reset2FA(resetDialer{s}, resetOpts())
+	if err == nil {
+		t.Fatal("no refusal")
+	}
+	msg := err.Error()
+	for _, want := range []string{"/var/packages/hyperdrop/shares/HyperDrop", "/volume1/@appdata/hyperdrop/data"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("refusal %q does not name %s", msg, want)
+		}
+	}
+	if strings.Contains(msg, "/var/packages/hyperdrop/var/data") {
+		t.Errorf("refusal %q names the data folder at /var/packages/hyperdrop/var/data, which DSM 7 does not keep it in", msg)
+	}
+}
+
 func TestReset2FAUsesSudoForNonRoot(t *testing.T) {
 	s := happyResetSession()
 	o := resetOpts()
