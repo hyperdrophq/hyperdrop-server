@@ -58,6 +58,11 @@ var ErrUpdating = errors.New("the server is installing an update, so nothing was
 // release (provision.sh's UPDATE_SERVICE).
 const updateUnit = "hyperdrop-update.service"
 
+// updateRunning is a shell condition true while updateUnit runs. The unit
+// is a oneshot without RemainAfterExit, which reads "activating" for as
+// long as it runs and never "active", so is-active cannot see it.
+const updateRunning = `case "$(systemctl show -p ActiveState ` + updateUnit + ` 2>/dev/null)" in ActiveState=activating|ActiveState=active) true ;; *) false ;; esac`
+
 // staleMinutes is how old a rescue's upload or seed directory must be
 // before a later read pass removes it as left behind by a dropped run; a
 // run of its own uses one for seconds.
@@ -247,18 +252,19 @@ func ListAccounts(d Dialer, o RescueTarget) (RescueList, error) {
 // login's upload directories and the service account's seed directories,
 // past staleMinutes. A cancel or a box that never answers abandons it.
 func readRescue(r rescueRunner, o RescueTarget) (RescueList, error) {
-	// The login's own sweep runs as the login, which owns its uploads.
-	r.session.Execute(`find /tmp -maxdepth 1 -type d -name "hyperdrop-rescue.*" -user "$(id -u)" -mmin +`+staleMinutes+
-		` -exec rm -rf {} + 2>/dev/null || true`, func(string) {})
+	// The login's own sweep runs as the login, which owns its uploads,
+	// through sh whatever the login's shell is.
+	if err := preflight(r.ctx, r.session, "the rescue's sweep", func() error {
+		_, err := r.session.Execute(`sh -c 'find /tmp -maxdepth 1 -type d -name "hyperdrop-rescue.*" -user "$(id -u)" -mmin +`+staleMinutes+
+			` -exec rm -rf {} + 2>/dev/null || true'`, func(string) {})
+		return err
+	}); err != nil {
+		return RescueList{}, err
+	}
 	var pre []string
 	if err := preflight(r.ctx, r.session, "the rescue's first check", func() error {
 		var err error
-		pre, _, err = r.run(`command -v systemctl >/dev/null 2>&1 || { echo RESCUE-NO-SYSTEMD; exit 0; }; ` +
-			`systemctl is-active --quiet ` + updateUnit + ` && echo RESCUE-UPDATING; ` +
-			`test -x ` + remoteBin + ` && echo RESCUE-VERSION:$(` + remoteBin + ` version 2>/dev/null); ` +
-			asServiceFunction + `as_svc find /tmp -maxdepth 1 -type d -name "hyperdrop-seed.*" -user "${SVC_USER:-hyperdrop}" -mmin +` + staleMinutes +
-			` -exec rm -rf {} + 2>/dev/null; ` +
-			`test -f ` + remoteDataDir + `/secret && echo RESCUE-SECRET:$(as_svc base64 ` + remoteDataDir + `/secret | tr -d "\n") || true`)
+		pre, _, err = r.run(readPassCommand())
 		return err
 	}); err != nil {
 		return RescueList{}, err
@@ -317,6 +323,18 @@ func readRescue(r rescueRunner, o RescueTarget) (RescueList, error) {
 	}
 	list.Accounts, list.Unrescuable = parseRescueAccounts(lines, list.AdminsOnly)
 	return list, nil
+}
+
+// readPassCommand is the read pass's one question: systemd, a running
+// update, the server's version, the service account's sweep of stale seed
+// directories, and the volume secret.
+func readPassCommand() string {
+	return `command -v systemctl >/dev/null 2>&1 || { echo RESCUE-NO-SYSTEMD; exit 0; }; ` +
+		`if ` + updateRunning + `; then echo RESCUE-UPDATING; fi; ` +
+		`test -x ` + remoteBin + ` && echo RESCUE-VERSION:$(` + remoteBin + ` version 2>/dev/null); ` +
+		asServiceFunction + `as_svc find /tmp -maxdepth 1 -type d -name "hyperdrop-seed.*" -user "${SVC_USER:-hyperdrop}" -mmin +` + staleMinutes +
+		` -exec rm -rf {} + 2>/dev/null; ` +
+		`test -f ` + remoteDataDir + `/secret && echo RESCUE-SECRET:$(as_svc base64 ` + remoteDataDir + `/secret | tr -d "\n") || true`
 }
 
 // serverNameRe is the server's own account name rule (metadb.ValidUsername).
@@ -532,8 +550,9 @@ func uploadSecret(ctx context.Context, session Session, secret string) (string, 
 // administrator it does not know; then it copies the uploaded password into
 // a 0600 seed in a fresh directory the service account owns, runs
 // setpassword (or resetadmin) and, when asked, reset2fa. The upload and the
-// seed directory are removed on exit whatever happened, a hang-up or an
-// interrupt included. Before any subcommand it checks that the binary still
+// seed directory are removed on exit whatever happened, a hang-up, an
+// interrupt or a broken pipe (a dropped session without a terminal)
+// included. Before any subcommand it checks that the binary still
 // answers version, the one the read pass found, and that no update is
 // installing: a binary rolled back below AccountRescueSince would serve on
 // accounts or setpassword. Exit 4: the account is gone; 5: the server
@@ -542,8 +561,8 @@ func uploadSecret(ctx context.Context, session Session, secret string) (string, 
 func rescueEdit(o RescueOptions, version string, adminsOnly, listed bool, upload string) string {
 	svc := "as_svc env HYPERDROP_DATA=" + remoteDataDir + " "
 	var b strings.Builder
-	b.WriteString(`UP=` + upload + `; sd=; cleanup() { if [ -n "$UP" ]; then rm -rf "$UP"; fi; if [ -n "$sd" ]; then rm -rf "$sd"; fi; }; trap cleanup EXIT; trap "exit 129" HUP INT TERM; `)
-	b.WriteString(`if systemctl is-active --quiet ` + updateUnit + ` 2>/dev/null; then echo RESCUE-UPDATING; exit 7; fi; `)
+	b.WriteString(`UP=` + upload + `; sd=; cleanup() { if [ -n "$UP" ]; then rm -rf "$UP"; fi; if [ -n "$sd" ]; then rm -rf "$sd"; fi; }; trap cleanup EXIT; trap "exit 129" HUP INT TERM PIPE; `)
+	b.WriteString(`if ` + updateRunning + `; then echo RESCUE-UPDATING; exit 7; fi; `)
 	b.WriteString(`[ "$(` + remoteBin + ` version 2>/dev/null)" = "` + version + `" ] || { echo RESCUE-VERSION-CHANGED; exit 6; }; `)
 	b.WriteString(asServiceFunction)
 	if listed {

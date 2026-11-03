@@ -539,7 +539,7 @@ func TestTheEditRefusesAChangedVersionOrARunningUpdate(t *testing.T) {
 	}
 	script := rescueEdit(rescueOpts("bob"), "1.6.3", false, true, "/tmp/hyperdrop-rescue.Ab12Cd")
 	version := strings.Index(script, `"$(`+remoteBin+` version 2>/dev/null)" = "1.6.3"`)
-	updating := strings.Index(script, "systemctl is-active --quiet hyperdrop-update.service")
+	updating := strings.Index(script, "systemctl show -p ActiveState hyperdrop-update.service")
 	first := strings.Index(script, remoteBin+" accounts")
 	if version < 0 || updating < 0 || version > first || updating > first {
 		t.Fatalf("the checks do not come first:\n%s", script)
@@ -558,7 +558,7 @@ func TestARescueRefusesWhileAnUpdateRuns(t *testing.T) {
 	if s.sent("systemctl stop") || len(s.uploads) != 0 {
 		t.Fatalf("acted during an update: %v", s.execs)
 	}
-	if pre := s.execs[s.indexOf(t, "command -v systemctl")]; !strings.Contains(pre, "systemctl is-active --quiet hyperdrop-update.service") {
+	if pre := s.execs[s.indexOf(t, "command -v systemctl")]; !strings.Contains(pre, "systemctl show -p ActiveState hyperdrop-update.service") {
 		t.Fatalf("the read pass does not ask: %q", pre)
 	}
 }
@@ -595,7 +595,7 @@ func TestTheReadPassRemovesStaleSecretDirectories(t *testing.T) {
 		t.Fatal(err)
 	}
 	login := s.execs[s.indexOf(t, `-name "hyperdrop-rescue.*"`)]
-	if strings.HasPrefix(login, "sudo") || !strings.Contains(login, `-user "$(id -u)"`) || !strings.Contains(login, "-mmin +2") {
+	if !strings.HasPrefix(login, "sh -c '") || !strings.Contains(login, `-user "$(id -u)"`) || !strings.Contains(login, "-mmin +2") {
 		t.Fatalf("the login's sweep: %q", login)
 	}
 	seeds := s.execs[s.indexOf(t, `-name "hyperdrop-seed.*"`)]
@@ -624,6 +624,14 @@ func TestTheEditCleansUpOnAHangUp(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("needs a POSIX shell")
 	}
+	for _, sig := range []syscall.Signal{syscall.SIGHUP, syscall.SIGPIPE} {
+		t.Run(sig.String(), func(t *testing.T) { editCleansUpOn(t, sig) })
+	}
+}
+
+// editCleansUpOn sends sig to the edit while setpassword runs and requires
+// the upload and the seed to be gone.
+func editCleansUpOn(t *testing.T, sig syscall.Signal) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "hyperdrop-server")
 	slow := `#!/bin/sh
@@ -655,7 +663,7 @@ esac
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	cmd.Process.Signal(syscall.SIGHUP)
+	cmd.Process.Signal(sig)
 	cmd.Wait()
 	if cmd.ProcessState.ExitCode() == 0 {
 		t.Fatal("the edit went on after a hang-up")
@@ -668,5 +676,57 @@ esac
 		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("%s survived the hang-up: %v", p, err)
 		}
+	}
+}
+
+// fakeSystemctl puts a systemctl on PATH that answers the updater's state
+// as state and answers every other question as a stopped unit.
+func fakeSystemctl(t *testing.T, state string) string {
+	t.Helper()
+	dir := t.TempDir()
+	script := "#!/bin/sh\ncase \"$*\" in\n*\"show -p ActiveState " + updateUnit + "\"*) echo ActiveState=" + state + " ;;\n*is-active*) exit 3 ;;\nesac\n"
+	if err := os.WriteFile(filepath.Join(dir, "systemctl"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return "PATH=" + dir + ":" + os.Getenv("PATH")
+}
+
+// The updater is a oneshot unit, which reads "activating" for as long as it
+// runs: both the read pass and the edit see that, through a real shell.
+func TestARunningOneshotUpdaterIsSeen(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a POSIX shell")
+	}
+	for state, want := range map[string]bool{"activating": true, "inactive": false, "failed": false} {
+		cmd := exec.Command("sh", "-c", readPassCommand())
+		cmd.Env = append(os.Environ(), fakeSystemctl(t, state))
+		out, _ := cmd.CombinedOutput()
+		if got := strings.Contains(string(out), "RESCUE-UPDATING"); got != want {
+			t.Fatalf("read pass, updater %s: updating = %v:\n%s", state, got, out)
+		}
+
+		o := rescueOpts("bob")
+		out2, exit, dir := runEdit(t, o, false, fakeSystemctl(t, state))
+		calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
+		if want && (exit != 7 || !strings.Contains(out2, "RESCUE-UPDATING") || len(calls) != 0) {
+			t.Fatalf("edit, updater %s: exit %d, calls %q:\n%s", state, exit, calls, out2)
+		}
+		if !want && exit != 0 {
+			t.Fatalf("edit, updater %s: exit %d:\n%s", state, exit, out2)
+		}
+	}
+}
+
+// The login's sweep is bounded and cancellable like every other question.
+func TestTheSweepEndsOnACancel(t *testing.T) {
+	s := rescueSession("1.6.3", newAccounts, nil)
+	s.blockOn = `-name "hyperdrop-rescue.*"`
+	s.started, s.closed = make(chan struct{}), make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { <-s.started; cancel() }()
+	o := rescueTarget()
+	o.Ctx = ctx
+	if _, err := ListAccounts(resetDialer{s}, o); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
 	}
 }
