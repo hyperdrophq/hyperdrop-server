@@ -1435,7 +1435,7 @@ The plaintext is JSON:
  "thread":"inbox-4Gt8sQx2Lm","tag":"…","unseen":5,"ref":"4Gt8sQx2Lm"}
 ```
 
-`thread` groups notifications (`inbox-<id>`, `revoked`, `domain`, `server-update`,
+`thread` groups notifications (`inbox-<id>`, `revoked`, `domain`, `domain-changed`, `server-update`,
 `device-signed-in`); `unseen` is the account's unseen inbox files now (on an inbox delivery; `0`
 otherwise); `ref` is the inbox or share a tap opens. A `deviceSignedIn` message also carries the
 computer's `tokenId` (the token its Sign Out action revokes), `label`, `platform`, `approvedBy`,
@@ -1597,7 +1597,7 @@ from another site (cross-site, or same-site without this server's page as its Re
 nothing, and the status poll and the inbox upload only read it. Each origin renews its own copy, and
 a files-origin navigation whose copy has lapsed goes through `GET /reaccess/{id}`, which restores it
 from the page origin's. An
-unscoped cookie with a 12-hour expiry, which a 1.3 server issues, verifies as an unticked one until
+unscoped cookie with a 12-hour expiry verifies as an unticked one until
 its own expiry. The share's
 expiry, a password change or removal (scheduled or not) and deleting the share end both kinds.
 
