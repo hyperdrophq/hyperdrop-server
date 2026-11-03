@@ -5,7 +5,7 @@ SSH (as root or a user with passwordless sudo) and creates its first admin
 account. It opens its setup wizard in its own window, on your list of
 servers when you have added or installed one before, or on a welcome screen
 otherwise, where you can connect an AI agent, set up a VPS or a Synology
-NAS, or add a server you already have. Reset two-factor and Remove sit on
+NAS, or add a server you already have. Account rescue and Remove sit on
 that server's own row in the list once it is there.
 
 What is in this folder:

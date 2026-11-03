@@ -121,6 +121,7 @@ func newFlags(command string) *flag.FlagSet {
 var synopses = map[string]string{
 	"install":        "install [ssh flags] (--domain D | --free-name NAME) [--admin-user N] [--reset-admin] [--auto-update] [--reveal] [--json] [--progress=json]",
 	"check":          "check [ssh flags] [--json]",
+	"rescue":         "rescue [ssh flags] (--list | --account A [--set-password] [--clear-2fa]) [--json] [--progress=json]",
 	"reset-2fa":      "reset-2fa [ssh flags] --account A [--json] [--progress=json]",
 	"remove":         "remove [ssh flags] [--purge] --confirm HOST [--json] [--progress=json]",
 	"auto-update":    "auto-update [on|off] [ssh flags] [--json] [--progress=json]",
@@ -138,7 +139,8 @@ const windowNote = "Without a terminal and without --password-stdin (or --key-pa
 // name.
 var notes = map[string]string{
 	"install":     windowNote + "\nWhen stdout is not a terminal, the Server Management window shows the admin password and join code and the answer only says whether they were saved (credentialsSaved); --reveal prints them instead. Ctrl-C before they are saved drops them.",
-	"reset-2fa":   windowNote,
+	"rescue":      "--list prints every account on the server (administrators only on a server older than " + provision.AccountRescueSince + ") and changes nothing. --account sets a new password, turns two-factor off, or both; the new password is typed twice at a no-echo prompt, never passed as a flag. Without a terminal for it, or for the SSH password or passphrase, the Server Management window asks, shows the accounts and asks you to confirm the rescue, and the command prints its progress on stderr until the job ends. Ctrl-C cancels it.",
+	"reset-2fa":   windowNote + "\nThe same as rescue --account A --clear-2fa.",
 	"remove":      windowNote + "\nThe window also asks you to confirm the removal by typing the host.",
 	"auto-update": "Without on or off it prints whether the server installs each new signed HyperDrop release on its own. It runs the server's own auto-update subcommand over SSH beside the running server, which checks for a release at once when turned on; a server older than " + provision.AutoUpdateSince + " is refused. The SSH password comes from --password-stdin or a terminal prompt. To change it signed in as an administrator instead, use Automatic updates… on the server's row in the Server Management window, or the server's card in HyperDrop.",
 	"update":      "Downloads the newest Server Management release when it has a signed build for this computer, checks its signature and replaces this copy with it; otherwise it names the download page. It is refused while a setup job or a check runs. It does not restart the window; open Server Management again to use the new version.",

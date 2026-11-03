@@ -21,8 +21,9 @@ type Kind string
 // added, shown when no door named a flow and the list holds any; Choose is
 // the welcome, shown in its place when the list holds none; Fresh installs
 // a server on a VPS over SSH, Synology signs in to a server installed from
-// Package Center and hands back its join code, Recover turns an account's
-// second factor off over SSH, Remove uninstalls a server over SSH, Agents
+// Package Center and hands back its join code, Recover is the account
+// rescue (a new password, the second factor off, or both, for any account
+// over SSH), Remove uninstalls a server over SSH, Agents
 // connects an AI agent to Server Management's MCP server, Add adds a server
 // installed elsewhere to the list, and Check checks a listed server over
 // SSH and records the identity it answers with, and Updates turns a listed
@@ -165,10 +166,22 @@ type run struct {
 	signinServer string
 	signinUser   string
 
-	// recover
-	account   string
-	resetting bool
-	reset     *ResetResult
+	// recover: account is the account proposed or picked, accounts the read
+	// pass's list, setPassword and clearTwoFactor the action screen's
+	// toggles ("on" or ""), newPassword the new password held from the
+	// action screen until the rescue ends, rescuing true while the read pass
+	// or the rescue runs, rescued and rescueAsked the finished rescue and
+	// what it asked (without the password). rescueUnlisted is a box the
+	// list does not hold, whose identity the confirmation shows.
+	account        string
+	accounts       *AccountList
+	setPassword    string
+	clearTwoFactor string
+	newPassword    string
+	rescuing       bool
+	rescued        *RescueResult
+	rescueAsked    RescueRequest
+	rescueUnlisted bool
 
 	// updates: updHow is how the switch is reached ("admin" or "ssh"),
 	// updState the switch as last read or saved, updChoice the on/off choice
@@ -242,7 +255,9 @@ var firstStep = map[Kind]string{
 }
 
 // New is a flow of kind. The launch context prefills the connection's
-// "host" and, for Recover, the "account"; other keys are ignored and a nil
+// "host" and, for Recover, the "account", which the rescue proposes with
+// turning its two-factor off ticked (a door names an account when the
+// app's two-factor screen sent the person); other keys are ignored and a nil
 // context prefills nothing. Any kind but Servers and Choose is a door's,
 // which finishes at its last screen.
 func New(kind Kind, a Actions, emit func(Screen), launch map[string]string) *Flow {
@@ -268,6 +283,9 @@ func (f *Flow) begin(kind Kind, launch map[string]string) {
 		connect: ConnectForm{Host: strings.TrimSpace(launch["host"]), Port: 22, User: "root", Auth: "password"}}
 	if kind == Recover {
 		f.account = strings.TrimSpace(launch["account"])
+		if f.account != "" {
+			f.clearTwoFactor = "on"
+		}
 	}
 }
 
@@ -324,14 +342,14 @@ func (f *Flow) Start(ctx context.Context) {
 // Tests use it; the binary waits on the window instead.
 func (f *Flow) Wait() { f.wg.Wait() }
 
-// Busy reports whether an install, a reset or an uninstall is running, or
+// Busy reports whether an install, a rescue or an uninstall is running, or
 // an action from the page or a blocking call (such as listing the agents
 // or applying an agent change) is, during which the wizard must stay up
 // whether or not a page is connected.
 func (f *Flow) Busy() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.installing || f.resetting || f.removing || f.busyText != "" || f.acting
+	return f.installing || f.rescuing || f.removing || f.busyText != "" || f.acting
 }
 
 func (f *Flow) Finished() bool {
@@ -373,7 +391,7 @@ var updateSteps = map[string]bool{
 // admin password and join code are shown once). Called with f.mu held.
 func (f *Flow) updateAllowed() bool {
 	return f.update != nil && f.installer != nil && updateSteps[f.step] &&
-		!f.installing && !f.resetting && !f.removing && f.installed == nil
+		!f.installing && !f.rescuing && !f.removing && f.installed == nil
 }
 
 // updateOffered reports whether the banner draws Update now: updateAllowed,
@@ -519,15 +537,13 @@ func (f *Flow) Act(ctx context.Context, in Input) {
 	case "approve":
 		f.approveAct(ctx, in)
 	case "recover-connect":
-		if in.Action == "reset" {
-			f.resetStart(ctx, in.Values)
+		if in.Action == "list" {
+			f.rescueList(ctx, in.Values)
 		} else if in.Action == "back" && f.canGoBack() {
 			f.goHome(ctx, "", "")
 		}
-	case "recover-done":
-		if in.Action == "finish" {
-			f.finishRun(ctx)
-		}
+	case "recover-pick", "recover-action", "recover-confirm", "recover-done":
+		f.rescueAct(ctx, step, in)
 	case "updates-how", "updates-signin", "updates-connect", "updates-set", "updates-code", "updates-done":
 		f.updatesAct(ctx, step, in)
 	case "done":
@@ -914,6 +930,9 @@ var rail = []RailItem{
 
 var recoverRail = []RailItem{
 	{ID: "recover-connect", Title: "Connect over SSH"},
+	{ID: "recover-pick", Title: "Account"},
+	{ID: "recover-action", Title: "What to change"},
+	{ID: "recover-confirm", Title: "Confirm"},
 	{ID: "recover-done", Title: "Done"},
 }
 
@@ -990,7 +1009,7 @@ func (f *Flow) railFor(step string) []RailItem {
 // welcomePanel is the welcome's panel: what Server Management does.
 var welcomePanel = Panel{Title: "HyperDrop Server Management",
 	Text:  []string{"Installs the HyperDrop server on a machine you control, and keeps the jobs that need its login in one place."},
-	Items: []string{"Installs on a Linux VPS", "Guides a Synology NAS", "Resets a lost two-factor", "Removes HyperDrop"}}
+	Items: []string{"Installs on a Linux VPS", "Guides a Synology NAS", "Rescues an account: a new password or two-factor off", "Removes HyperDrop"}}
 
 // agentHelp is the agent card's line when this app cannot connect an agent
 // itself: the website's Server Management page carries the command to add by hand.
@@ -1000,7 +1019,7 @@ const agentHelp = "To connect one, copy the command on the Server Management pag
 func (f *Flow) welcome() *Welcome {
 	w := &Welcome{
 		AgentTitle:  "Ask your AI agent",
-		AgentText:   "It can do all of it: VPS, Synology, two-factor reset, removal.",
+		AgentText:   "It can do all of it: VPS, Synology, account rescue, removal.",
 		AgentSafe:   "Passwords stay in this window. The AI never sees them.",
 		ManualTitle: "Do it myself",
 		Manual: []WelcomeChoice{
@@ -1020,7 +1039,7 @@ func (f *Flow) welcome() *Welcome {
 
 // agentsPanel is the panel of the agents screen and its confirmation sheet.
 var agentsPanel = Panel{Title: "Connect your AI agent", Text: []string{
-	"Your agent gets this app's tools: set up a VPS, guide a Synology NAS, reset two-factor, remove a server.",
+	"Your agent gets this app's tools: set up a VPS, guide a Synology NAS, rescue an account, remove a server.",
 	"When a password is needed, this app opens its own window for you to type it. The agent sees progress, never the password."}}
 
 // flowPanels are each wizard flow's panel title and text; the steps come
@@ -1028,7 +1047,7 @@ var agentsPanel = Panel{Title: "Connect your AI agent", Text: []string{
 var flowPanels = map[Kind]Panel{
 	Fresh:    {Title: "Set up on a VPS", Text: []string{"Installs HyperDrop on a Linux server you reach over SSH."}},
 	Synology: {Title: "Set up on a Synology NAS", Text: []string{"Walks you through installing the HyperDrop package from Package Center, then signs in to hand you a join code."}},
-	Recover:  {Title: "Reset two-factor", Text: []string{"Turns two-factor off for one account over SSH when the authenticator and the recovery codes are both gone."}},
+	Recover:  {Title: "Account rescue", Text: []string{"Sets a new password, turns two-factor off, or both, for any account on a server you reach over SSH: for when nobody can sign in as an administrator, or an authenticator and its recovery codes are gone."}},
 	Remove:   {Title: "Remove HyperDrop", Text: []string{"Uninstalls the server over SSH. Your shares can be kept or deleted."}},
 	Updates: {Title: "Automatic updates", Text: []string{"Turns a server's automatic updates on or off, signed in as an administrator or over its SSH login.",
 		"With them on, the server installs each new signed HyperDrop release on its own."}},
@@ -1096,16 +1115,8 @@ func (f *Flow) render() Screen {
 		s.Title = "Connect over SSH"
 		s.Fields = f.connectFields()
 		s.Actions = append(f.backHome(), Action{ID: "check", Label: "Check connection", Primary: true, Enter: true})
-	case "recover-connect":
-		s.Title = "Reset two-factor over SSH"
-		s.Fields = append(f.connectFields(), Field{ID: "account", Kind: KindText, Label: "Account", Value: f.account,
-			Error: f.errs["account"], Help: "The HyperDrop account whose second factor is reset"})
-		s.Progress = append([]ProgressRow(nil), f.rows...)
-		s.Actions = append(f.backHome(), Action{ID: "reset", Label: "Reset two-factor", Primary: true})
-	case "recover-done":
-		s.Title, s.Fields = f.resetOutcome()
-		s.Progress = append([]ProgressRow(nil), f.rows...)
-		s.Actions = []Action{{ID: "finish", Label: "Done", Primary: true}}
+	case "recover-connect", "recover-pick", "recover-action", "recover-confirm", "recover-done":
+		f.renderRescue(&s)
 	case "domain":
 		s.Title = "Your address"
 		s.Fields = append(f.addressFields(), []Field{
@@ -1920,64 +1931,6 @@ func (f *Flow) renderSynology(s *Screen) {
 	}
 }
 
-// ---- recover ----
-
-// resetStart validates the recover screen and runs the reset on its own
-// goroutine, drawing each of its steps as a row. The screen stays busy
-// until the reset ends: on success the done screen follows and the SSH
-// secrets are dropped; on failure the credential or the notice says why.
-func (f *Flow) resetStart(ctx context.Context, v map[string]string) {
-	f.mu.Lock()
-	f.errs = map[string]string{}
-	c := f.readConnect(v)
-	if a, ok := v["account"]; ok {
-		f.account = strings.TrimSpace(a)
-	}
-	if f.account == "" {
-		f.errs["account"] = "Enter the account whose second factor to reset."
-	}
-	if len(f.errs) > 0 {
-		f.mu.Unlock()
-		f.show()
-		return
-	}
-	account := f.account
-	f.say("", "")
-	f.rows = nil
-	f.resetting = true
-	f.busyText = "Resetting two-factor on " + c.Host + "…"
-	f.mu.Unlock()
-	f.show()
-	f.wg.Add(1)
-	go func() {
-		defer f.wg.Done()
-		res, err := f.a.ResetSecondFactor(ctx, c, account, f.stepRows(ResetStepLabel))
-		f.mu.Lock()
-		f.resetting = false
-		f.busyText = ""
-		if err != nil {
-			f.finishRunning("failed")
-			if sshAuthError(err) != nil {
-				f.placeConnectError(err)
-			} else {
-				f.say(err.Error(), ToneError)
-			}
-			f.mu.Unlock()
-			f.show()
-			return
-		}
-		f.finishRunning("done")
-		if res.Account == "" {
-			res.Account = account
-		}
-		f.reset = &res
-		f.connect.Password, f.connect.KeyPassphrase = "", ""
-		f.step = "recover-done"
-		f.mu.Unlock()
-		f.show()
-	}()
-}
-
 // startRow marks the running row done and adds a new running row. Called
 // with f.mu held.
 func (f *Flow) startRow(id, label, detail string) {
@@ -2208,18 +2161,4 @@ func ResetStepLabel(step string) string {
 		return "Checking it came back"
 	}
 	return step
-}
-
-// resetOutcome is the done screen's title and its one note.
-func (f *Flow) resetOutcome() (string, []Field) {
-	account := f.reset.Account
-	if account == "" {
-		account = "The account"
-	}
-	if f.reset.AlreadyOff {
-		return "Nothing to reset", []Field{{ID: "result", Kind: KindNote,
-			Value: account + " has no second factor on this server; there was nothing to reset."}}
-	}
-	return "Two-factor is off", []Field{{ID: "result", Kind: KindNote,
-		Value: "Two-factor is off for " + account + ". Sign in with just the password, then set up a fresh second factor."}}
 }

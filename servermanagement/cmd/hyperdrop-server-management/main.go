@@ -130,16 +130,18 @@ With no arguments, or a hyperdrop-server-management:// URL, opens the setup wind
 Commands:
   install     install the newest server over SSH and hand back its admin password and join code
   check       dial a box over SSH and read its kernel and sudo verdict
-  reset-2fa   turn an account's second factor off over SSH
+  rescue      list a server's accounts, or set one's password or turn its second factor off, over SSH
+  reset-2fa   turn an account's second factor off over SSH (rescue --clear-2fa)
   remove      uninstall HyperDrop from a box over SSH
   auto-update print, or turn on or off, whether a box's server installs updates on its own, over SSH
   servers     list, add or forget the servers this install knows
   update      replace this Server Management with the newest signed release
   mcp         serve Server Management's MCP server on stdin and stdout for an AI agent
 
-Without a terminal, install, reset-2fa and remove ask for the SSH password
-in a Server Management window, and install shows the admin password and join
-code there unless --reveal is passed.
+Without a terminal, install, rescue, reset-2fa and remove ask for the SSH
+password in a Server Management window, rescue asks there for the new
+password and the confirmation too, and install shows the admin password and
+join code there unless --reveal is passed.
 
 Run "hyperdrop-server-management <command> --help" for a command's own flags.
 `

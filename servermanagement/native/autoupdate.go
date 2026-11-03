@@ -6,13 +6,11 @@ import (
 	"fmt"
 	"net"
 	"net/url"
-	"strconv"
 	"strings"
 
 	"hyperdrop/core/api"
 	"hyperdrop/core/provision"
 	"hyperdrop/servermanagement/flow"
-	"hyperdrop/servermanagement/servers"
 )
 
 // AdminSignIn signs in as SignIn does, with the authenticator code an
@@ -145,18 +143,8 @@ func (a *Actions) AutoUpdateOverSSH(ctx context.Context, f flow.ConnectForm, set
 	if err != nil {
 		return flow.AutoUpdateState{}, err
 	}
-	expect := ""
-	if rows, err := a.Servers.Load(); err == nil {
-		port := f.Port
-		if port == 0 {
-			port = 22
-		}
-		if row, ok := servers.Find(rows, net.JoinHostPort(f.Host, strconv.Itoa(port))); ok {
-			expect = row.ServerID
-		}
-	}
 	res, err := provision.AutoUpdate(a.dialer(p), provision.AutoUpdateOptions{Ctx: ctx,
-		Host: f.Host, Port: f.Port, User: f.User, Auth: auth, Set: set, ExpectServerID: expect,
+		Host: f.Host, Port: f.Port, User: f.User, Auth: auth, Set: set, ExpectServerID: a.rowServerID(f.Host, f.Port),
 		OnStep: numbered([]string{"connect", "check", "switch", "notify"}, onEvent),
 	})
 	if errors.Is(err, provision.ErrAutoUpdateUnavailable) {

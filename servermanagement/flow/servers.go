@@ -16,7 +16,7 @@ import (
 // starts the flow its action names with the row's connection filled in,
 // and a flow started from the list or the welcome returns to the list when
 // it finishes. A row whose server answers with another identity offers no
-// Reset 2FA or Remove until Check has recorded that identity.
+// Account rescue or Remove until Check has recorded that identity.
 
 // appLink opens HyperDrop Desktop.
 const appLink = "hyperdrop://"
@@ -186,7 +186,7 @@ func (f *Flow) serversAct(ctx context.Context, in Input) {
 		f.forget(row)
 	case "row-check":
 		f.startFromRow(Check, row)
-	case "row-reset":
+	case "row-rescue":
 		f.startFromRow(Recover, row)
 	case "row-remove":
 		f.startFromRow(Remove, row)
@@ -245,7 +245,7 @@ func (f *Flow) forget(row servers.Row) {
 
 // startFromRow starts a flow of kind on row's connection: its host, port,
 // login, how it signs in and its key file. A password or passphrase is
-// typed on the form, never stored. A reset proposes the row's
+// typed on the form, never stored. A rescue proposes the row's
 // administrator as the account, and the automatic-update flow signs in at
 // the row's domain (else its host) as that administrator.
 func (f *Flow) startFromRow(kind Kind, row servers.Row) {
@@ -353,7 +353,7 @@ func (f *Flow) serverRow(r servers.Row) ServerRow {
 	case st.State == "changed":
 		out.Actions = []Action{check, forget}
 	default:
-		out.Actions = []Action{check, {ID: "row-reset:" + r.ID, Label: "Reset 2FA"},
+		out.Actions = []Action{check, {ID: "row-rescue:" + r.ID, Label: "Account rescue"},
 			{ID: "row-updates:" + r.ID, Label: "Automatic updates…"}, {ID: "row-remove:" + r.ID, Label: "Remove"}, forget}
 	}
 	if probed && st.State != "unreachable" && f.AppInstalled && f.OpenLink != nil {

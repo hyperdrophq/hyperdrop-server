@@ -67,8 +67,14 @@ type fakeJobs struct {
 
 	resets          []flow.ConnectForm
 	resetAlreadyOff bool
-	uninstalls      []flow.ConnectForm
-	adds            []flow.ConnectForm
+	// accountList answers ListAccounts; rescues records every RescueAccount
+	// request, which rescueRes answers.
+	accountList flow.AccountList
+	listForms   []flow.ConnectForm
+	rescues     []flow.RescueRequest
+	rescueRes   flow.RescueResult
+	uninstalls  []flow.ConnectForm
+	adds        []flow.ConnectForm
 	// autoOn is the box's automatic-update switch, autoSets every value
 	// AutoUpdateOverSSH was asked to set, and autoForms its forms.
 	autoOn    bool
@@ -145,6 +151,20 @@ func (f *fakeJobs) ResetSecondFactor(_ context.Context, form flow.ConnectForm, a
 	defer f.mu.Unlock()
 	f.resets = append(f.resets, form)
 	return flow.ResetResult{Account: account, AlreadyOff: f.resetAlreadyOff}, nil
+}
+
+func (f *fakeJobs) ListAccounts(_ context.Context, form flow.ConnectForm, _ func(flow.Event)) (flow.AccountList, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.listForms = append(f.listForms, form)
+	return f.accountList, nil
+}
+
+func (f *fakeJobs) RescueAccount(_ context.Context, _ flow.ConnectForm, r flow.RescueRequest, _ func(flow.Event)) (flow.RescueResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rescues = append(f.rescues, r)
+	return f.rescueRes, nil
 }
 
 func (f *fakeJobs) AutoUpdateOverSSH(_ context.Context, form flow.ConnectForm, set *bool, _ func(flow.Event)) (flow.AutoUpdateState, error) {

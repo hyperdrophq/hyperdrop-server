@@ -171,7 +171,7 @@
         box.setAttribute("aria-invalid", "true");
         box.setAttribute("aria-describedby", "e-" + field.id);
       }
-      box.addEventListener("change", () => { values[field.id] = box.checked ? "on" : ""; });
+      box.addEventListener("change", () => { values[field.id] = box.checked ? "on" : ""; renderForm(); });
       wrap.appendChild(el("label", { for: "f-" + field.id, class: "toggle" }, [box, el("span", { text: field.label })]));
       if (field.help) wrap.appendChild(el("p", { class: "help", text: field.help }));
       if (field.error) wrap.appendChild(errorLine(field));

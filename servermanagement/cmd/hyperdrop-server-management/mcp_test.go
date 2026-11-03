@@ -100,7 +100,7 @@ func TestServeMCPListsTheToolsAndEndsItsJobsWhenStdinCloses(t *testing.T) {
 	list := recv()
 	res, _ := list["result"].(map[string]any)
 	tools, _ := res["tools"].([]any)
-	if len(tools) != 11 {
+	if len(tools) != 12 {
 		t.Fatalf("tools/list answered %d tools: %v", len(tools), list)
 	}
 

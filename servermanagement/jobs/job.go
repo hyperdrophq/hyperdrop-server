@@ -1,7 +1,9 @@
-// Package jobs runs Server Management's agent jobs: an install, a two-factor
-// reset or a removal an MCP client started, which waits for what only a
-// person gives (the SSH password, the removal's confirmation, a question's
-// answer, a free name's approval, saving the credentials) in the job's own
+// Package jobs runs Server Management's agent jobs: an install, an account
+// rescue, a two-factor reset or a removal an MCP client started, which
+// waits for what only a person gives (the SSH password, the rescue's
+// account, new password and confirmation, the removal's confirmation, a
+// question's answer, a free name's approval, saving the credentials) in the
+// job's own
 // Server Management window. A job's State is what the agent reads and never holds
 // a secret; every secret the job is handed or shows lives in unexported
 // fields and is dropped when the job ends, and every string that enters the
@@ -17,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"hyperdrop/core/provision"
 	"hyperdrop/servermanagement/flow"
 	"hyperdrop/servermanagement/serve"
 )
@@ -28,6 +31,10 @@ const (
 	KindInstall        Kind = "install"
 	KindResetTwoFactor Kind = "reset-2fa"
 	KindRemove         Kind = "remove"
+	// KindRescueAccount sets an account's password, turns its second
+	// factor off, or both, over SSH; the person picks the account and what
+	// to change, types the new password and confirms, in the window.
+	KindRescueAccount Kind = "rescue-account"
 	// KindConfirmIdentity checks a listed server over SSH and records the
 	// identity it reports; when the box presents a new SSH host key, the
 	// person trusts it in the window first.
@@ -46,6 +53,10 @@ const (
 	// WaitHostKey is a box presenting a new SSH host key, which only the
 	// person trusts, on the page.
 	WaitHostKey Waiting = "host-key"
+	// WaitRescue is an account rescue's three screens: the person picks the
+	// account, chooses what to change (typing a new password twice) and
+	// confirms, on the page.
+	WaitRescue Waiting = "rescue"
 )
 
 // The statuses a job reports.
@@ -62,7 +73,8 @@ const (
 	// ActPassword carries "password" and "keyPassphrase".
 	ActPassword = "password"
 	// ActConfirm confirms a removal, carrying "confirmHost", the host the
-	// person typed, or a two-factor reset, carrying nothing.
+	// person typed, or a two-factor reset or an account rescue's
+	// confirmation screen, carrying nothing.
 	ActConfirm = "confirm"
 	// The admin-exists question's answers, as the wizard names them.
 	ActAnswerReset           = "answer-reset"
@@ -82,6 +94,12 @@ const (
 	ActCancel = "cancel"
 	// ActTrustHostKey trusts the new SSH host key the page shows.
 	ActTrustHostKey = "trust-host-key"
+	// ActRescueNext moves an account rescue from the pick screen (carrying
+	// "account") to the action screen, and from the action screen (carrying
+	// flow.ReadRescueChoice's values) to the confirmation, which ActConfirm
+	// answers. ActRescueBack goes back one screen.
+	ActRescueNext = "rescue-next"
+	ActRescueBack = "rescue-back"
 )
 
 const (
@@ -127,7 +145,8 @@ type State struct {
 
 // Check refuses, with bad-params, the Params a job of kind could not run
 // on, before any job is started: an install takes exactly one of a domain
-// and a well-formed free name, and a two-factor reset takes an account.
+// and a well-formed free name, a two-factor reset takes an account, and an
+// account rescue an account name its commands may carry, when it names one.
 func (p Params) Check(kind Kind) error {
 	switch kind {
 	case KindInstall:
@@ -136,6 +155,10 @@ func (p Params) Check(kind Kind) error {
 	case KindResetTwoFactor:
 		if strings.TrimSpace(p.Account) == "" {
 			return badParams("a two-factor reset needs the account to reset")
+		}
+	case KindRescueAccount:
+		if a := strings.TrimSpace(p.Account); a != "" && !provision.ValidAccountName(a) {
+			return badParams("an account name holds only letters, digits, dots, underscores and hyphens")
 		}
 	}
 	return nil
@@ -151,8 +174,13 @@ type Params struct {
 	ResetAdmin bool
 	// AutoUpdate is an install's automatic-update choice for a new server.
 	AutoUpdate bool
-	// Account is the account a two-factor reset acts on.
+	// Account is the account a two-factor reset acts on, and the account an
+	// account rescue proposes (the person picks the one it acts on).
 	Account string
+	// SetPassword and ClearTwoFactor are what an account rescue proposes to
+	// change; the person decides on the page.
+	SetPassword    bool
+	ClearTwoFactor bool
 	// Purge makes a removal also delete the data directory and the service
 	// user.
 	Purge bool
@@ -197,6 +225,8 @@ type reply struct {
 	// cancelled ends a credentials wait, which the job's own context does
 	// not end.
 	cancelled bool
+	// rescue is the account rescue the person confirmed.
+	rescue flow.RescueRequest
 }
 
 // pending is the wait a job is in: what it waits for and where the reply
@@ -213,7 +243,23 @@ type pending struct {
 	recorded, presented string
 	question            flow.Question
 	approvalURL         string
-	replies             chan reply
+	// rescue is an account rescue's screens.
+	rescue  *rescueWait
+	replies chan reply
+}
+
+// rescueWait is an account rescue's state on the page: the list, the
+// screen it shows ("pick", "action" or "confirm"), the account picked, the
+// action screen's toggles ("on" or ""), the new password once the action
+// screen took it (a secret, never on State), and the refusals by field.
+type rescueWait struct {
+	list           flow.AccountList
+	stage          string
+	account        string
+	setPassword    string
+	clearTwoFactor string
+	password       string
+	errs           map[string]string
 }
 
 // Job is one agent job. Its exported methods are safe for concurrent use.
@@ -457,6 +503,8 @@ func waitNext(w *pending) string {
 		return "Ask the person to save the admin password and join code shown in the Server Management window."
 	case WaitHostKey:
 		return "The box presents a new SSH host key: ask the person to compare it with the one their provider shows and trust it in the Server Management window only if the box was rebuilt on purpose."
+	case WaitRescue:
+		return "Ask the person to pick the account, choose what to change and confirm in the Server Management window; a new password is typed there, never in chat."
 	}
 	return ""
 }
@@ -560,6 +608,8 @@ func (j *Job) act(in flow.Input) {
 		j.deliver(reply{yes: true})
 	case w.kind == WaitHostKey && in.Action == ActTrustHostKey:
 		j.deliver(reply{yes: true})
+	case w.kind == WaitRescue:
+		j.actRescue(w, in)
 	case w.kind == WaitCredentials && in.Action == ActSaved:
 		if in.Values["saved"] != "on" {
 			j.notice = "Tick the box once you have saved them; they are shown only this once."
@@ -573,6 +623,7 @@ func (j *Job) act(in flow.Input) {
 // "cancel" anywhere but the credentials wait to cancel the job (at an
 // admin-exists question, the job ends as when the page keeps the box as it
 // is). A password, a code, a removal's or a two-factor reset's
+// confirmation, an account rescue's account, choice, new password and
 // confirmation, a new admin password ("reset", "reset-keep-domain") and
 // saving the credentials are the person's alone, so any other answer to
 // those waits is refused with answer-refused; while the credentials are
@@ -648,6 +699,8 @@ func refusal(w *pending) string {
 		return "saving the credentials is the person's alone"
 	case WaitHostKey:
 		return "a new SSH host key is trusted only by the person, in the Server Management window"
+	case WaitRescue:
+		return "an account rescue is chosen and confirmed only by the person, in the Server Management window"
 	}
 	return "the job waits for " + string(w.kind) + ", which this answer does not give"
 }
@@ -749,6 +802,80 @@ func (j *Job) WaitConfirmReset(host, account string) error {
 	}
 	_, err := j.await(&pending{kind: WaitConfirm, host: host, account: account}, nil, j.ctx)
 	return err
+}
+
+// WaitRescue shows an account rescue's screens over list, the accounts the
+// read pass found on host, with account preselected and setPassword and
+// clearTwoFactor ticked as proposed, and waits for the person to pick an
+// account, choose what to change and confirm. Only the page answers it; the
+// new password is noted as a secret and never reaches State. The answer is
+// the confirmed rescue, without ExpectServerID. An empty host is refused
+// with bad-target before anything is awaited.
+func (j *Job) WaitRescue(host string, list flow.AccountList, account string, setPassword, clearTwoFactor bool) (flow.RescueRequest, error) {
+	if strings.TrimSpace(host) == "" {
+		return flow.RescueRequest{}, &flow.CodedError{Code: "bad-target", Message: "an account rescue needs a host"}
+	}
+	rw := &rescueWait{list: list, stage: "pick", errs: map[string]string{}}
+	if _, ok := list.Find(strings.TrimSpace(account)); ok {
+		rw.account = strings.TrimSpace(account)
+	}
+	if setPassword {
+		rw.setPassword = "on"
+	}
+	if clearTwoFactor {
+		rw.clearTwoFactor = "on"
+	}
+	r, err := j.await(&pending{kind: WaitRescue, host: strings.TrimSpace(host), rescue: rw}, nil, j.ctx)
+	return r.rescue, err
+}
+
+// actRescue applies a page input to an account rescue's screens. The
+// caller holds j.mu.
+func (j *Job) actRescue(w *pending, in flow.Input) {
+	rw := w.rescue
+	rw.errs = map[string]string{}
+	switch {
+	case rw.stage == "pick" && in.Action == ActRescueNext:
+		name := strings.TrimSpace(in.Values[flow.FieldRescueAccount])
+		if _, ok := rw.list.Find(name); !ok {
+			j.notice = "Choose the account to rescue."
+			return
+		}
+		rw.account, rw.stage = name, "action"
+	case rw.stage == "action" && in.Action == ActRescueBack:
+		rw.stage, rw.password = "pick", ""
+	case rw.stage == "action" && in.Action == ActRescueNext:
+		acct, _ := rw.list.Find(rw.account)
+		c := flow.ReadRescueChoice(in.Values)
+		j.noteSecret(c.Password)
+		j.noteSecret(c.Again)
+		rw.setPassword, rw.clearTwoFactor = in.Values[flow.FieldRescueSetPassword], in.Values[flow.FieldRescueClearFactor]
+		if errs := flow.CheckRescueChoice(acct, c); len(errs) > 0 {
+			rw.errs = errs
+			j.notice = "Check the fields marked below."
+			return
+		}
+		rw.password = ""
+		if c.SetPassword {
+			rw.password = c.Password
+		}
+		rw.stage = "confirm"
+	case rw.stage == "confirm" && in.Action == ActRescueBack:
+		rw.stage, rw.password = "action", ""
+	case rw.stage == "confirm" && in.Action == ActConfirm:
+		j.deliver(reply{rescue: rescueRequest(rw)})
+		return
+	default:
+		return
+	}
+	j.notice = ""
+}
+
+// rescueRequest is the rescue rw's screens chose.
+func rescueRequest(rw *rescueWait) flow.RescueRequest {
+	acct, _ := rw.list.Find(rw.account)
+	return flow.RescueRequest{Account: rw.account, NewPassword: rw.password,
+		ClearTwoFactor: rw.clearTwoFactor == "on" && acct.TwoFactor != "off"}
 }
 
 // WaitHostKey waits for the person to trust presented, the SSH host key

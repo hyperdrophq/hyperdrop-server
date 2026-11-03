@@ -57,24 +57,6 @@ func TestCloseReportsASignOutThatFails(t *testing.T) {
 	}
 }
 
-func TestAResetNeedsAnAccount(t *testing.T) {
-	fk := &fake{}
-	rec := &recorder{}
-	f := New(Recover, fk, rec.emit, nil)
-	f.Start(context.Background())
-	v := recoverForm()
-	v["account"] = " "
-	f.Act(context.Background(), Input{Action: "reset", Values: v})
-	f.Wait()
-	s := rec.last()
-	if field(s, "account").Error != "Enter the account whose second factor to reset." || s.Busy != "" {
-		t.Fatalf("account %+v busy %q", field(s, "account"), s.Busy)
-	}
-	if len(fk.resets) != 0 {
-		t.Fatalf("reset ran: %v", fk.calls)
-	}
-}
-
 // signinFailed is a Provision that installed the server and could not sign
 // in to it: the password comes back with the coded error.
 func signinFailed(fk *fake) {

@@ -60,8 +60,8 @@ func TestNoCommandIsAUsageError(t *testing.T) {
 	}
 }
 
-func TestCommandsNamesTheEightCommands(t *testing.T) {
-	want := []string{"install", "check", "reset-2fa", "remove", "auto-update", "servers", "update", "mcp"}
+func TestCommandsNamesTheNineCommands(t *testing.T) {
+	want := []string{"install", "check", "rescue", "reset-2fa", "remove", "auto-update", "servers", "update", "mcp"}
 	if strings.Join(Commands, " ") != strings.Join(want, " ") {
 		t.Fatalf("Commands = %v", Commands)
 	}

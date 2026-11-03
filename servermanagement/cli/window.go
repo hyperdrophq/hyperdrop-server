@@ -265,6 +265,8 @@ func (r *jobReporter) waitText(s jobs.State) string {
 		return "The Server Management window asks for the authenticator code."
 	case jobs.WaitApproval:
 		return "Approve this server at the link shown in the Server Management window."
+	case jobs.WaitRescue:
+		return "Pick the account, choose what to change and confirm in the Server Management window."
 	case jobs.WaitCredentials:
 		return "The admin password and join code are in the Server Management window: save them there, tick that you have saved them and press Done. They stay there until you do, or until you cancel."
 	}

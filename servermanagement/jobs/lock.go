@@ -67,14 +67,15 @@ func LockTarget(configDir string, t flow.ConnectForm, what string) (unlock func(
 
 // TargetLocked is a flow.Actions (the wizard's) whose SSH work holds its
 // target's lock (LockTarget) while it runs: Provision, ResetSecondFactor,
-// Uninstall, AutoUpdateOverSSH and AddExisting each refuse job-running,
+// ListAccounts, RescueAccount, Uninstall, AutoUpdateOverSSH and
+// AddExisting each refuse job-running,
 // before any dial, while another job holds the target. Check holds the busy
 // lock alone (HoldBusy). Every other action is Actions' own.
 type TargetLocked struct {
 	flow.Actions
 	ConfigDir string
-	// Guard, when set, runs for ResetSecondFactor, Uninstall and
-	// AutoUpdateOverSSH once the
+	// Guard, when set, runs for ResetSecondFactor, ListAccounts,
+	// RescueAccount, Uninstall and AutoUpdateOverSSH once the
 	// target's lock is held and before any SSH work; its error is the
 	// action's (the wizard's refuses a listed server whose identity changed).
 	Guard func(ctx context.Context, f flow.ConnectForm) error
@@ -116,6 +117,32 @@ func (a TargetLocked) ResetSecondFactor(ctx context.Context, f flow.ConnectForm,
 		return flow.ResetResult{}, err
 	}
 	return a.Actions.ResetSecondFactor(ctx, f, account, onEvent)
+}
+
+// ListAccounts holds the target's lock while it reads the box, as the
+// rescue that follows does: the guard runs first.
+func (a TargetLocked) ListAccounts(ctx context.Context, f flow.ConnectForm, onEvent func(flow.Event)) (flow.AccountList, error) {
+	unlock, err := LockTarget(a.ConfigDir, f, Doing(KindRescueAccount, f.Host))
+	if err != nil {
+		return flow.AccountList{}, err
+	}
+	defer unlock()
+	if err := a.guard(ctx, f); err != nil {
+		return flow.AccountList{}, err
+	}
+	return a.Actions.ListAccounts(ctx, f, onEvent)
+}
+
+func (a TargetLocked) RescueAccount(ctx context.Context, f flow.ConnectForm, r flow.RescueRequest, onEvent func(flow.Event)) (flow.RescueResult, error) {
+	unlock, err := LockTarget(a.ConfigDir, f, Doing(KindRescueAccount, f.Host))
+	if err != nil {
+		return flow.RescueResult{}, err
+	}
+	defer unlock()
+	if err := a.guard(ctx, f); err != nil {
+		return flow.RescueResult{}, err
+	}
+	return a.Actions.RescueAccount(ctx, f, r, onEvent)
 }
 
 func (a TargetLocked) Uninstall(ctx context.Context, f flow.ConnectForm, purge bool, onEvent func(flow.Event)) error {

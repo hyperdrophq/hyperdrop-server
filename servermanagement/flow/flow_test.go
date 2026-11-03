@@ -911,12 +911,52 @@ func TestConnectionFieldsAppearOnlyOnConnect(t *testing.T) {
 	}
 }
 
-func resetSteps() []Event {
+func rescueSteps() []Event {
 	out := []Event{}
-	for i, l := range []string{"connect", "stop", "edit", "start", "verify"} {
-		out = append(out, Event{Kind: "step", N: i + 1, Of: 5, Label: l})
+	for i, l := range []string{"connect", "check", "stop", "edit", "start", "verify"} {
+		out = append(out, Event{Kind: "step", N: i + 1, Of: 6, Label: l})
 	}
 	return out
+}
+
+func listSteps() []Event {
+	return []Event{{Kind: "step", N: 1, Of: 2, Label: "connect"}, {Kind: "step", N: 2, Of: 2, Label: "check"}}
+}
+
+// threeAccounts is a 1.6.3 box's list: an administrator with two-factor, a
+// suspended user and an expired user with two-factor.
+func threeAccounts() AccountList {
+	return AccountList{Version: "1.6.3", ServerID: "9fd50944021c8ecb", Accounts: []RescueAccount{
+		{Name: "alice", Role: "admin", Standing: "active", TwoFactor: "on"},
+		{Name: "bob", Role: "user", Standing: "suspended", TwoFactor: "off"},
+		{Name: "ops", Role: "user", Standing: "expired", TwoFactor: "on"},
+	}}
+}
+
+func rescueFake() *fake {
+	return &fake{accountList: threeAccounts(), listSteps: listSteps(), rescueSteps: rescueSteps(),
+		rescueRes: RescueResult{Account: RescueAccount{Name: "ops", Role: "user", Standing: "expired", TwoFactor: "on"},
+			Version: "1.6.3", PasswordSet: true, TwoFactorCleared: true}}
+}
+
+// toRescueAction drives the rescue from its connect screen to the action
+// screen for account.
+func toRescueAction(t *testing.T, f *Flow, rec *recorder, connect map[string]string, account string) {
+	t.Helper()
+	f.Act(context.Background(), Input{Action: "list", Values: connect})
+	f.Wait()
+	if s := rec.last(); s.Screen != "recover-pick" {
+		t.Fatalf("after list: screen %q notice %q", s.Screen, s.Notice)
+	}
+	f.Act(context.Background(), Input{Action: "next", Values: map[string]string{"account": account}})
+	if s := rec.last(); s.Screen != "recover-action" {
+		t.Fatalf("after pick: screen %q fields %+v", s.Screen, s.Fields)
+	}
+}
+
+// both is the action screen asking for a new password and two-factor off.
+func both(pw string) map[string]string {
+	return map[string]string{"setPassword": "on", "newPassword": pw, "newPasswordAgain": pw, "clearTwoFactor": "on"}
 }
 
 func TestRecoverIsPrefilledFromTheContext(t *testing.T) {
@@ -924,14 +964,11 @@ func TestRecoverIsPrefilledFromTheContext(t *testing.T) {
 	f := New(Recover, &fake{keys: []string{"/k"}}, rec.emit, map[string]string{"host": "203.0.113.9", "account": "ops", "colour": "blue"})
 	f.Start(context.Background())
 	s := rec.last()
-	if s.Screen != "recover-connect" || s.Flow != "recover" {
-		t.Fatalf("screen %q flow %q", s.Screen, s.Flow)
+	if s.Screen != "recover-connect" || s.Flow != "recover" || s.Title != "Account rescue over SSH" {
+		t.Fatalf("screen %q flow %q title %q", s.Screen, s.Flow, s.Title)
 	}
-	if field(s, "host").Value != "203.0.113.9" || field(s, "account").Value != "ops" {
+	if field(s, "host").Value != "203.0.113.9" {
 		t.Fatalf("fields %+v", s.Fields)
-	}
-	if field(s, "account").Help != "The HyperDrop account whose second factor is reset" {
-		t.Fatalf("account help %q", field(s, "account").Help)
 	}
 	if field(s, "port").Value != "22" || field(s, "user").Value != "root" || field(s, "auth").Value != "password" {
 		t.Fatal("connection defaults")
@@ -944,58 +981,112 @@ func TestRecoverIsPrefilledFromTheContext(t *testing.T) {
 			t.Fatal("an unknown context key reached the screen")
 		}
 	}
-	if a, ok := action(s, "reset"); !ok || !a.Primary {
+	if a, ok := action(s, "list"); !ok || !a.Primary {
 		t.Fatalf("actions %+v", s.Actions)
 	}
-}
-
-func TestRecoverWithoutAContextLeavesTheFieldsEmpty(t *testing.T) {
-	rec := &recorder{}
-	f := New(Recover, &fake{}, rec.emit, nil)
-	f.Start(context.Background())
-	if s := rec.last(); field(s, "host").Value != "" || field(s, "account").Value != "" {
-		t.Fatalf("fields %+v", s.Fields)
+	if s.Panel.Title != "Account rescue" || len(s.Panel.Steps) != 5 {
+		t.Fatalf("panel %+v", s.Panel)
 	}
 }
 
-func recoverForm() map[string]string {
-	v := vpsForm()
-	v["account"] = "ops"
-	return v
-}
-
-func TestResetRunsWithTheTypedCredentialAndShowsItsSteps(t *testing.T) {
-	fk := &fake{resetSteps: resetSteps(), reset: ResetResult{Account: "ops"}}
+// The rescue lists every account, the person picks one, chooses what to
+// change and confirms once, naming the account and the host; the rescue
+// then runs with the typed credential, the new password and the identity
+// the list read.
+func TestARescueListsPicksChoosesAndConfirms(t *testing.T) {
+	fk := rescueFake()
 	rec := &recorder{}
 	f := New(Recover, fk, rec.emit, map[string]string{"host": "203.0.113.9"})
 	f.Start(context.Background())
-	f.Act(context.Background(), Input{Action: "reset", Values: recoverForm()})
+	f.Act(context.Background(), Input{Action: "list", Values: vpsForm()})
 	f.Wait()
-	if len(fk.resets) != 1 {
-		t.Fatalf("resets %+v", fk.resets)
-	}
-	r := fk.resets[0]
-	if r.Form.Host != "203.0.113.9" || r.Form.Auth != "password" || r.Form.Password != "rootpw" || r.Form.Port != 22 || r.Form.User != "root" || r.Account != "ops" {
-		t.Fatalf("reset %+v", r)
-	}
 	s := rec.last()
-	if s.Screen != "recover-done" {
-		t.Fatalf("screen %q", s.Screen)
+	if s.Screen != "recover-pick" || s.Title != "Account rescue · 203.0.113.9 (HyperDrop 1.6.3)" {
+		t.Fatalf("screen %q title %q", s.Screen, s.Title)
 	}
-	if len(s.Progress) != 5 {
-		t.Fatalf("progress %+v", s.Progress)
+	pick := field(s, "account")
+	if pick.Kind != KindChoice || len(pick.Options) != 3 || pick.Value != "" {
+		t.Fatalf("pick %+v", pick)
 	}
-	for _, row := range s.Progress {
-		if row.State != "done" {
-			t.Fatalf("row %+v", row)
+	if pick.Options[0].Title != "alice · administrator · can sign in · two-factor on" ||
+		pick.Options[1].Title != "bob · user · suspended · two-factor off" {
+		t.Fatalf("options %+v", pick.Options)
+	}
+	if len(fk.listedForms) != 1 || fk.listedForms[0].Password != "rootpw" {
+		t.Fatalf("listed %+v", fk.listedForms)
+	}
+
+	// Nothing picked is refused on the field.
+	f.Act(context.Background(), Input{Action: "next", Values: map[string]string{"account": ""}})
+	if s := rec.last(); s.Screen != "recover-pick" || field(s, "account").Error == "" {
+		t.Fatalf("%+v", s)
+	}
+	f.Act(context.Background(), Input{Action: "next", Values: map[string]string{"account": "ops"}})
+	s = rec.last()
+	if s.Screen != "recover-action" || s.Title != "Rescue ops on 203.0.113.9" {
+		t.Fatalf("screen %q title %q", s.Screen, s.Title)
+	}
+	if field(s, "newPassword").Kind != KindSecret || field(s, "newPassword").When == nil || field(s, "clearTwoFactor").Kind != KindToggle {
+		t.Fatalf("fields %+v", s.Fields)
+	}
+	if !strings.Contains(field(s, "standing").Value, "ops has expired") {
+		t.Fatalf("standing %+v", field(s, "standing"))
+	}
+
+	// Nothing chosen, two passwords that differ and a short one are refused.
+	for _, c := range []struct {
+		values map[string]string
+		field  string
+	}{
+		{map[string]string{}, "setPassword"},
+		{map[string]string{"setPassword": "on", "newPassword": "kettle-orbit-7", "newPasswordAgain": "kettle-orbit-8"}, "newPasswordAgain"},
+		{map[string]string{"setPassword": "on", "newPassword": "short", "newPasswordAgain": "short"}, "newPassword"},
+	} {
+		f.Act(context.Background(), Input{Action: "next", Values: c.values})
+		if s := rec.last(); s.Screen != "recover-action" || field(s, c.field).Error == "" {
+			t.Fatalf("%v: %+v", c.values, s.Fields)
 		}
 	}
-	note := field(s, "result").Value
-	if !strings.Contains(note, "ops") || strings.Contains(note, "nothing") {
-		t.Fatalf("note %q", note)
+
+	f.Act(context.Background(), Input{Action: "next", Values: both("kettle-orbit-7")})
+	s = rec.last()
+	if s.Screen != "recover-confirm" || s.Title != "Rescue ops on 203.0.113.9?" {
+		t.Fatalf("screen %q title %q", s.Screen, s.Title)
 	}
-	if !hasAction(s, "finish") {
-		t.Fatal("no finish")
+	if a, ok := action(s, "rescue"); !ok || a.Label != "Rescue ops" || !a.Primary {
+		t.Fatalf("actions %+v", s.Actions)
+	}
+	if !strings.Contains(field(s, "confirm-a").Value, "Sets a new password for ops and turns its two-factor off") ||
+		!strings.Contains(field(s, "confirm-b").Value, "stops for a few seconds") ||
+		!strings.Contains(field(s, "confirm-c").Value, "9fd50944021c8ecb") {
+		t.Fatalf("confirm %+v", s.Fields)
+	}
+	if len(fk.rescues) != 0 {
+		t.Fatal("rescued before the confirmation")
+	}
+	if b, _ := json.Marshal(s); strings.Contains(string(b), "kettle-orbit-7") {
+		t.Fatal("a screen carries the new password")
+	}
+
+	f.Act(context.Background(), Input{Action: "rescue"})
+	f.Wait()
+	if len(fk.rescues) != 1 {
+		t.Fatalf("rescues %+v", fk.rescues)
+	}
+	r := fk.rescues[0]
+	if r.Form.Password != "rootpw" || r.Request != (RescueRequest{Account: "ops", NewPassword: "kettle-orbit-7", ClearTwoFactor: true, ExpectServerID: "9fd50944021c8ecb"}) {
+		t.Fatalf("rescue %+v", r)
+	}
+	s = rec.last()
+	if s.Screen != "recover-done" || s.Title != "ops is rescued" || len(s.Progress) != 6 {
+		t.Fatalf("screen %q title %q progress %+v", s.Screen, s.Title, s.Progress)
+	}
+	if !strings.Contains(field(s, "result-a").Value, "new password is set for ops") ||
+		!strings.Contains(field(s, "result-b").Value, "Two-factor is off for ops") {
+		t.Fatalf("result %+v", s.Fields)
+	}
+	if b, _ := json.Marshal(s); strings.Contains(string(b), "kettle-orbit-7") || strings.Contains(string(b), "rootpw") {
+		t.Fatal("the done screen carries a secret")
 	}
 	f.Act(context.Background(), Input{Action: "finish"})
 	if !f.Finished() || !rec.last().Finished {
@@ -1003,86 +1094,212 @@ func TestResetRunsWithTheTypedCredentialAndShowsItsSteps(t *testing.T) {
 	}
 }
 
-func TestResetShowsTheStepsWhileItRuns(t *testing.T) {
-	fk := &fake{resetSteps: resetSteps()[:2], reset: ResetResult{Account: "admin"}}
+// A door naming an account preselects it with turning its two-factor off
+// ticked, as the app's two-factor screen asks; an account the list lacks
+// is not preselected.
+func TestADoorsAccountIsProposed(t *testing.T) {
+	rec := &recorder{}
+	f := New(Recover, rescueFake(), rec.emit, map[string]string{"host": "203.0.113.9", "account": "ops"})
+	f.Start(context.Background())
+	f.Act(context.Background(), Input{Action: "list", Values: vpsForm()})
+	f.Wait()
+	if v := field(rec.last(), "account").Value; v != "ops" {
+		t.Fatalf("preselected %q", v)
+	}
+	f.Act(context.Background(), Input{Action: "next", Values: map[string]string{"account": "ops"}})
+	if v := field(rec.last(), "clearTwoFactor").Value; v != "on" {
+		t.Fatalf("clearTwoFactor %q", v)
+	}
+
+	rec = &recorder{}
+	f = New(Recover, rescueFake(), rec.emit, map[string]string{"host": "203.0.113.9", "account": "nobody"})
+	f.Start(context.Background())
+	f.Act(context.Background(), Input{Action: "list", Values: vpsForm()})
+	f.Wait()
+	if v := field(rec.last(), "account").Value; v != "" {
+		t.Fatalf("preselected %q", v)
+	}
+}
+
+// An account with two-factor off offers no toggle for it.
+func TestAnAccountWithoutAFactorOffersOnlyThePassword(t *testing.T) {
+	rec := &recorder{}
+	fk := rescueFake()
+	f := New(Recover, fk, rec.emit, nil)
+	f.Start(context.Background())
+	toRescueAction(t, f, rec, vpsForm(), "bob")
+	s := rec.last()
+	if hasField(s, "clearTwoFactor") || !strings.Contains(field(s, "factor-off").Value, "already off") {
+		t.Fatalf("fields %+v", s.Fields)
+	}
+	f.Act(context.Background(), Input{Action: "next", Values: map[string]string{"clearTwoFactor": "on"}})
+	if s := rec.last(); s.Screen != "recover-action" || field(s, "setPassword").Error == "" {
+		t.Fatalf("%+v", s)
+	}
+}
+
+// Below 1.6.3 the list says it holds administrators only and how to reach
+// the rest.
+func TestAnOlderServerSaysItListsAdministratorsOnly(t *testing.T) {
+	fk := &fake{accountList: AccountList{Version: "1.4.0", AdminsOnly: true,
+		Note:     "This server (1.4.0) lists administrators only. Update it to 1.6.3 to rescue other accounts here, or reset them in HyperDrop signed in as an administrator.",
+		Accounts: []RescueAccount{{Name: "alice", Role: "admin", Standing: "unknown"}}}}
 	rec := &recorder{}
 	f := New(Recover, fk, rec.emit, nil)
 	f.Start(context.Background())
-	f.Act(context.Background(), Input{Action: "reset", Values: recoverForm()})
+	f.Act(context.Background(), Input{Action: "list", Values: vpsForm()})
+	f.Wait()
+	s := rec.last()
+	if !strings.Contains(field(s, "admins-only").Value, "This server (1.4.0) lists administrators only") {
+		t.Fatalf("fields %+v", s.Fields)
+	}
+	if field(s, "account").Options[0].Title != "alice · administrator · sign-in unknown" {
+		t.Fatalf("options %+v", field(s, "account").Options)
+	}
+}
+
+func TestTheRescueShowsItsStepsWhileItRuns(t *testing.T) {
+	fk := rescueFake()
+	fk.rescueSteps = rescueSteps()[:3]
+	rec := &recorder{}
+	f := New(Recover, fk, rec.emit, nil)
+	f.Start(context.Background())
+	toRescueAction(t, f, rec, vpsForm(), "ops")
+	f.Act(context.Background(), Input{Action: "next", Values: both("kettle-orbit-7")})
+	f.Act(context.Background(), Input{Action: "rescue"})
 	f.Wait()
 	var mid *Screen
 	for i := range rec.screens {
-		if len(rec.screens[i].Progress) == 2 && rec.screens[i].Screen == "recover-connect" {
+		if len(rec.screens[i].Progress) == 3 && rec.screens[i].Screen == "recover-confirm" {
 			mid = &rec.screens[i]
 		}
 	}
-	if mid == nil || mid.Busy == "" || mid.Progress[1].State != "running" || mid.Progress[0].State != "done" {
-		t.Fatalf("no running screen with two rows: %+v", mid)
+	if mid == nil || mid.Busy == "" || mid.Progress[2].State != "running" || mid.Progress[0].State != "done" {
+		t.Fatalf("no running screen with three rows: %+v", mid)
 	}
-	if mid.Progress[0].Label == "" || mid.Progress[0].Label == "connect" {
-		t.Fatalf("a step needs a readable label: %+v", mid.Progress[0])
+	if mid.Progress[2].Label != "Pausing the server" {
+		t.Fatalf("a step needs a readable label: %+v", mid.Progress[2])
 	}
 }
 
-func TestResetSaysWhenTheFactorWasAlreadyOff(t *testing.T) {
-	fk := &fake{resetSteps: resetSteps(), reset: ResetResult{Account: "ops", AlreadyOff: true}}
+func TestTheRescueSaysWhenTheFactorWasAlreadyOff(t *testing.T) {
+	fk := rescueFake()
+	fk.rescueRes = RescueResult{Account: RescueAccount{Name: "ops", Role: "user", Standing: "active", TwoFactor: "on"}}
 	rec := &recorder{}
 	f := New(Recover, fk, rec.emit, nil)
 	f.Start(context.Background())
-	f.Act(context.Background(), Input{Action: "reset", Values: recoverForm()})
+	toRescueAction(t, f, rec, vpsForm(), "ops")
+	f.Act(context.Background(), Input{Action: "next", Values: map[string]string{"clearTwoFactor": "on"}})
+	f.Act(context.Background(), Input{Action: "rescue"})
 	f.Wait()
 	s := rec.last()
-	if note := field(s, "result").Value; s.Screen != "recover-done" || !strings.Contains(note, "ops") || !strings.Contains(note, "nothing to reset") {
-		t.Fatalf("screen %q note %q", s.Screen, note)
+	if note := field(s, "result-a").Value; s.Screen != "recover-done" || !strings.Contains(note, "nothing to turn off") {
+		t.Fatalf("screen %q fields %+v", s.Screen, s.Fields)
+	}
+	if fk.rescues[0].Request.NewPassword != "" || !fk.rescues[0].Request.ClearTwoFactor {
+		t.Fatalf("rescue %+v", fk.rescues[0])
 	}
 }
 
-func TestAResetRefusedOverSSHLandsOnTheCredential(t *testing.T) {
-	fk := &fake{resetErr: &CodedError{Code: "ssh-auth", Message: "authentication failed"}}
+func TestAListRefusedOverSSHLandsOnTheCredential(t *testing.T) {
+	fk := &fake{listErr: &CodedError{Code: "ssh-auth", Message: "authentication failed"}}
 	rec := &recorder{}
 	f := New(Recover, fk, rec.emit, nil)
 	f.Start(context.Background())
-	f.Act(context.Background(), Input{Action: "reset", Values: recoverForm()})
+	f.Act(context.Background(), Input{Action: "list", Values: vpsForm()})
 	f.Wait()
 	s := rec.last()
 	if s.Screen != "recover-connect" || field(s, "password").Error != "authentication failed" || s.Busy != "" {
 		t.Fatalf("%+v", s)
 	}
-	if field(s, "account").Value != "ops" || field(s, "password").Value != "" {
-		t.Fatal("typed values survive, secrets are never echoed")
+	if field(s, "password").Value != "" {
+		t.Fatal("secrets are never echoed")
 	}
 }
 
-func TestAResetFailureIsANoticeWithTheRowFailed(t *testing.T) {
-	fk := &fake{resetSteps: resetSteps()[:1], resetErr: &CodedError{Message: "no account named ops"}}
+func TestAListFailureIsANotice(t *testing.T) {
+	fk := &fake{listSteps: listSteps()[:1], listErr: &CodedError{Code: "server-changed", Message: "a different server"}}
 	rec := &recorder{}
 	f := New(Recover, fk, rec.emit, nil)
 	f.Start(context.Background())
-	f.Act(context.Background(), Input{Action: "reset", Values: recoverForm()})
+	f.Act(context.Background(), Input{Action: "list", Values: vpsForm()})
 	f.Wait()
 	s := rec.last()
-	if s.Screen != "recover-connect" || s.Notice != "no account named ops" || s.NoticeTone != ToneError {
+	if s.Screen != "recover-connect" || s.Notice != "a different server" || s.NoticeTone != ToneError {
 		t.Fatalf("%+v", s)
 	}
-	if len(s.Progress) != 1 || s.Progress[0].State != "failed" {
+	if len(s.Progress) != 1 || s.Progress[0].State != "failed" || !hasAction(s, "list") {
 		t.Fatalf("progress %+v", s.Progress)
-	}
-	if !hasAction(s, "reset") {
-		t.Fatal("a failed reset can be tried again")
 	}
 }
 
-func TestAResetWithNoHostIsRefusedBeforeAnyDial(t *testing.T) {
+// A password the server refuses goes back to the action screen with the
+// refusal on the field; any other failure stays on the confirmation, which
+// can be tried again.
+func TestARescueFailureSaysWhy(t *testing.T) {
+	fk := rescueFake()
+	fk.rescueErr = &CodedError{Code: "password-common", Message: "the new password is one of the most common passwords: choose another"}
+	rec := &recorder{}
+	f := New(Recover, fk, rec.emit, nil)
+	f.Start(context.Background())
+	toRescueAction(t, f, rec, vpsForm(), "ops")
+	f.Act(context.Background(), Input{Action: "next", Values: both("password1")})
+	f.Act(context.Background(), Input{Action: "rescue"})
+	f.Wait()
+	s := rec.last()
+	if s.Screen != "recover-action" || !strings.Contains(field(s, "newPassword").Error, "most common") {
+		t.Fatalf("screen %q fields %+v", s.Screen, s.Fields)
+	}
+
+	fk.rescueErr = &CodedError{Code: "unit-not-back", Message: "the service did not come back"}
+	f.Act(context.Background(), Input{Action: "next", Values: both("kettle-orbit-7")})
+	f.Act(context.Background(), Input{Action: "rescue"})
+	f.Wait()
+	s = rec.last()
+	if s.Screen != "recover-confirm" || s.Notice != "the service did not come back" || !hasAction(s, "rescue") {
+		t.Fatalf("%+v", s)
+	}
+}
+
+func TestAListWithNoHostIsRefusedBeforeAnyDial(t *testing.T) {
 	fk := &fake{}
 	rec := &recorder{}
 	f := New(Recover, fk, rec.emit, nil)
 	f.Start(context.Background())
-	v := recoverForm()
+	v := vpsForm()
 	v["host"] = ""
-	f.Act(context.Background(), Input{Action: "reset", Values: v})
+	f.Act(context.Background(), Input{Action: "list", Values: v})
 	f.Wait()
-	if field(rec.last(), "host").Error == "" || len(fk.resets) != 0 {
-		t.Fatalf("resets %+v", fk.resets)
+	if field(rec.last(), "host").Error == "" || len(fk.listedForms) != 0 {
+		t.Fatalf("listed %+v", fk.listedForms)
+	}
+}
+
+// Back walks the rescue's screens and drops the typed new password.
+func TestBackFromTheConfirmationDropsTheNewPassword(t *testing.T) {
+	fk := rescueFake()
+	rec := &recorder{}
+	f := New(Recover, fk, rec.emit, nil)
+	f.Start(context.Background())
+	toRescueAction(t, f, rec, vpsForm(), "ops")
+	f.Act(context.Background(), Input{Action: "next", Values: both("kettle-orbit-7")})
+	f.Act(context.Background(), Input{Action: "back"})
+	if s := rec.last(); s.Screen != "recover-action" {
+		t.Fatalf("screen %q", s.Screen)
+	}
+	f.mu.Lock()
+	held := f.newPassword
+	f.mu.Unlock()
+	if held != "" {
+		t.Fatal("the new password outlived Back")
+	}
+	f.Act(context.Background(), Input{Action: "back"})
+	if s := rec.last(); s.Screen != "recover-pick" {
+		t.Fatalf("screen %q", s.Screen)
+	}
+	f.Act(context.Background(), Input{Action: "back"})
+	if s := rec.last(); s.Screen != "recover-connect" {
+		t.Fatalf("screen %q", s.Screen)
 	}
 }
 
@@ -1325,7 +1542,7 @@ func TestOpenStartsADoorOnTheChooserAndRefusesMidFlow(t *testing.T) {
 	if !f.Open(context.Background(), Recover, map[string]string{"host": "h", "account": "ops"}) {
 		t.Fatal("open on the chooser must start the flow")
 	}
-	if s := rec.last(); s.Screen != "recover-connect" || field(s, "host").Value != "h" || field(s, "account").Value != "ops" {
+	if s := rec.last(); s.Screen != "recover-connect" || field(s, "host").Value != "h" {
 		t.Fatalf("%+v", s)
 	}
 	if f.Open(context.Background(), Fresh, nil) {

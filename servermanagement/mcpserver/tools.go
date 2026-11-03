@@ -88,10 +88,10 @@ func (in sshIn) form(password bool) (flow.ConnectForm, error) {
 }
 
 // passwordNeeded is check_server's refusal of a password login.
-const passwordNeeded = "check_server cannot use a password: no tool takes one. Start the job you need (install_server, reset_two_factor or remove_server) with auth password; it asks the user for the password in the Server Management window."
+const passwordNeeded = "check_server cannot use a password: no tool takes one. Start the job you need (install_server, rescue_account, reset_two_factor or remove_server) with auth password; it asks the user for the password in the Server Management window."
 
 // passphraseNeeded is check_server's refusal of an encrypted key.
-const passphraseNeeded = "the key file has a passphrase, which check_server cannot ask for. Start the job you need (install_server, reset_two_factor or remove_server) with this key; it asks the user for the passphrase in the Server Management window."
+const passphraseNeeded = "the key file has a passphrase, which check_server cannot ask for. Start the job you need (install_server, rescue_account, reset_two_factor or remove_server) with this key; it asks the user for the passphrase in the Server Management window."
 
 func (t *tools) register(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{
@@ -120,8 +120,13 @@ func (t *tools) register(s *mcp.Server) {
 		Annotations: destructive(),
 	}, t.installServer)
 	mcp.AddTool(s, &mcp.Tool{
+		Name:        "rescue_account",
+		Description: "Start an account rescue using the box's SSH access: a new password for any account on the server, its second factor off, or both, for when nobody can sign in as an administrator or an authenticator is lost. Answers a job_id at once: poll get_job. The Server Management window lists the server's accounts (administrators only on a server older than 1.6.3, which says so), and the user picks the account there, chooses what to change, types any new password twice and confirms; account, reset_sign_in and clear_two_factor only propose, no tool carries the password and no answer confirms it. get_job's result is {account, role, passwordSet, twoFactorCleared, serverVersion, othersHidden}.",
+		Annotations: destructive(),
+	}, t.rescueAccount)
+	mcp.AddTool(s, &mcp.Tool{
 		Name:        "reset_two_factor",
-		Description: "Start turning one account's second factor off using the box's SSH access. Answers a job_id at once: poll get_job. The user always confirms the reset in the Server Management window, which names the account and the host, and no answer confirms it.",
+		Description: "Start turning one account's second factor off using the box's SSH access; rescue_account does this and more. Answers a job_id at once: poll get_job. The user always confirms the reset in the Server Management window, which names the account and the host, and no answer confirms it.",
 		Annotations: destructive(),
 	}, t.resetTwoFactor)
 	mcp.AddTool(s, &mcp.Tool{
@@ -141,7 +146,7 @@ func (t *tools) register(s *mcp.Server) {
 	}, t.getJob)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "answer_job",
-		Description: "Answer a job: approved once the user approved a free name, or cancel to stop the job. A password, a code, a removal's or a two-factor reset's confirmation, a new admin password for a box that already has an admin, and saving the credentials are the user's, in the Server Management window.",
+		Description: "Answer a job: approved once the user approved a free name, or cancel to stop the job. A password, a code, a removal's, a two-factor reset's or an account rescue's confirmation, a new admin password for a box that already has an admin, and saving the credentials are the user's, in the Server Management window.",
 		Annotations: nonDestructive(),
 	}, t.answerJob)
 	mcp.AddTool(s, &mcp.Tool{
@@ -352,6 +357,13 @@ type resetIn struct {
 	Account string `json:"account" jsonschema:"the account whose second factor to turn off"`
 }
 
+type rescueIn struct {
+	sshIn
+	Account        string `json:"account,omitempty" jsonschema:"the account to propose; the user picks the account in the Server Management window, which lists every one"`
+	ResetSignIn    bool   `json:"reset_sign_in,omitempty" jsonschema:"propose setting a new password, which the user types twice in the Server Management window; no tool carries it"`
+	ClearTwoFactor bool   `json:"clear_two_factor,omitempty" jsonschema:"propose turning the account's second factor off"`
+}
+
 type removeIn struct {
 	sshIn
 	Purge bool `json:"purge,omitempty" jsonschema:"also delete the data directory and the service user (every share is lost)"`
@@ -369,6 +381,10 @@ func (t *tools) installServer(_ context.Context, req *mcp.CallToolRequest, in in
 
 func (t *tools) resetTwoFactor(_ context.Context, req *mcp.CallToolRequest, in resetIn) (*mcp.CallToolResult, startOut, error) {
 	return t.start(req, jobs.KindResetTwoFactor, in.sshIn, jobs.Params{Account: in.Account})
+}
+
+func (t *tools) rescueAccount(_ context.Context, req *mcp.CallToolRequest, in rescueIn) (*mcp.CallToolResult, startOut, error) {
+	return t.start(req, jobs.KindRescueAccount, in.sshIn, jobs.Params{Account: in.Account, SetPassword: in.ResetSignIn, ClearTwoFactor: in.ClearTwoFactor})
 }
 
 func (t *tools) removeServer(_ context.Context, req *mcp.CallToolRequest, in removeIn) (*mcp.CallToolResult, startOut, error) {

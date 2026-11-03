@@ -201,7 +201,7 @@ type Screen struct {
 
 // ServerRow is one server on the list: its name, a line saying how it is
 // reached and when it was installed or added, its status pills and the
-// actions it offers ("row-check:<id>", "row-reset:<id>", "row-remove:<id>",
+// actions it offers ("row-check:<id>", "row-rescue:<id>", "row-remove:<id>",
 // "row-forget:<id>", "open-app"). While the row asks before forgetting,
 // Ask is the question and Actions its two answers ("forget-no",
 // "forget-yes:<id>").

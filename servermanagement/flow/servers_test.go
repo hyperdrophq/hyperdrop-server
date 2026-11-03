@@ -300,7 +300,7 @@ func TestEveryStatusDrawsItsPills(t *testing.T) {
 // An online row offers every action and, with the desktop app installed,
 // Open HyperDrop; an unreachable row offers no Open HyperDrop; a row whose
 // server changed offers Check, Forget and Open HyperDrop only, and a stale
-// page posting its Reset 2FA or Remove moves nothing.
+// page posting its Account rescue or Remove moves nothing.
 func TestAChangedRowOffersCheckForgetAndOpenOnly(t *testing.T) {
 	fk := &fake{}
 	rec := &recorder{}
@@ -312,19 +312,19 @@ func TestAChangedRowOffersCheckForgetAndOpenOnly(t *testing.T) {
 	f.Wait()
 	s := rec.last()
 	for id, want := range map[string][]string{
-		"aaa111": {"row-check:aaa111", "row-reset:aaa111", "row-updates:aaa111", "row-remove:aaa111", "row-forget:aaa111", "open-app"},
-		"ccc333": {"row-check:ccc333", "row-reset:ccc333", "row-updates:ccc333", "row-remove:ccc333", "row-forget:ccc333"},
+		"aaa111": {"row-check:aaa111", "row-rescue:aaa111", "row-updates:aaa111", "row-remove:aaa111", "row-forget:aaa111", "open-app"},
+		"ccc333": {"row-check:ccc333", "row-rescue:ccc333", "row-updates:ccc333", "row-remove:ccc333", "row-forget:ccc333"},
 		"ddd444": {"row-check:ddd444", "row-forget:ddd444", "open-app"},
 	} {
 		if got := rowActionIDs(serverRow(s, id)); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s offers %v, want %v", id, got, want)
 		}
 	}
-	if a := serverRow(s, "aaa111").Actions; a[0].Label != "Check" || a[1].Label != "Reset 2FA" || a[2].Label != "Automatic updates…" ||
+	if a := serverRow(s, "aaa111").Actions; a[0].Label != "Check" || a[1].Label != "Account rescue" || a[2].Label != "Automatic updates…" ||
 		a[3].Label != "Remove" || a[4].Label != "Forget" || a[5].Label != "Open HyperDrop" {
 		t.Fatalf("labels %+v", a)
 	}
-	for _, act := range []string{"row-reset:ddd444", "row-remove:ddd444", "row-updates:ddd444", "row-reset:nosuch"} {
+	for _, act := range []string{"row-rescue:ddd444", "row-remove:ddd444", "row-updates:ddd444", "row-rescue:nosuch"} {
 		f.Act(context.Background(), Input{Action: act})
 		if got := rec.last().Screen; got != "servers" {
 			t.Fatalf("%s moved the list to %q", act, got)
@@ -370,7 +370,7 @@ func TestOpenHyperDropOpensTheApp(t *testing.T) {
 func TestEachRowActionPrefillsItsFlow(t *testing.T) {
 	for _, c := range []struct{ action, screen, flow string }{
 		{"row-check:aaa111", "check-connect", "check"},
-		{"row-reset:aaa111", "recover-connect", "recover"},
+		{"row-rescue:aaa111", "recover-connect", "recover"},
 		{"row-remove:aaa111", "remove-connect", "remove"},
 	} {
 		rec := &recorder{}
@@ -389,8 +389,8 @@ func TestEachRowActionPrefillsItsFlow(t *testing.T) {
 		if !hasAction(s, "back") {
 			t.Fatalf("%s: no way back to the list", c.action)
 		}
-		if c.flow == "recover" && field(s, "account").Value != "admin" {
-			t.Fatalf("account %q", field(s, "account").Value)
+		if c.flow == "recover" && f.account != "admin" {
+			t.Fatalf("account %q", f.account)
 		}
 		f.Act(context.Background(), Input{Action: "back"})
 		f.Wait()
@@ -425,7 +425,7 @@ func TestCheckRepinsAndReturnsToTheList(t *testing.T) {
 	if !reflect.DeepEqual(l.repinned, []string{"192.0.2.50:22"}) || fk.calls[len(fk.calls)-1] != "check 192.0.2.50" {
 		t.Fatalf("repinned %v calls %v", l.repinned, fk.calls)
 	}
-	if l.probeCount() != 2 || !hasRowAction(serverRow(s, "ddd444"), "row-reset:ddd444") {
+	if l.probeCount() != 2 || !hasRowAction(serverRow(s, "ddd444"), "row-rescue:ddd444") {
 		t.Fatalf("probes %d, row %+v", l.probeCount(), serverRow(s, "ddd444"))
 	}
 	if b, _ := json.Marshal(s); strings.Contains(string(b), `"pw"`) {
@@ -575,13 +575,15 @@ func TestAFailedForgetSaysWhy(t *testing.T) {
 // A flow started from the list returns to it when it finishes, with the
 // list read again; nothing finishes, so the window stays.
 func TestFinishingFromTheListReturnsToIt(t *testing.T) {
-	fk := &fake{reset: ResetResult{Account: "admin"}}
+	fk := rescueFake()
 	l := listFake()
 	rec := &recorder{}
 	f := toList(t, fk, l, rec)
-	f.Act(context.Background(), Input{Action: "row-reset:aaa111"})
-	v := map[string]string{"host": "203.0.113.7", "port": "22", "user": "root", "auth": "key", "key": "/home/me/.ssh/id_ed25519", "account": "admin"}
-	f.Act(context.Background(), Input{Action: "reset", Values: v})
+	f.Act(context.Background(), Input{Action: "row-rescue:aaa111"})
+	v := map[string]string{"host": "203.0.113.7", "port": "22", "user": "root", "auth": "key", "key": "/home/me/.ssh/id_ed25519"}
+	toRescueAction(t, f, rec, v, "alice")
+	f.Act(context.Background(), Input{Action: "next", Values: map[string]string{"clearTwoFactor": "on"}})
+	f.Act(context.Background(), Input{Action: "rescue"})
 	f.Wait()
 	if s := rec.last(); s.Screen != "recover-done" {
 		t.Fatalf("screen %q", s.Screen)
@@ -655,7 +657,7 @@ func TestAnInstallFromTheListReturnsToTheListWithItsRow(t *testing.T) {
 
 // A flow a door opened still finishes and closes, list or not.
 func TestADoorFlowStillFinishes(t *testing.T) {
-	fk := &fake{reset: ResetResult{Account: "admin"}}
+	fk := rescueFake()
 	rec := &recorder{}
 	f := New(Recover, fk, rec.emit, map[string]string{"host": "203.0.113.7"})
 	f.List = listFake()
@@ -663,8 +665,13 @@ func TestADoorFlowStillFinishes(t *testing.T) {
 	if hasAction(rec.last(), "back") {
 		t.Fatal("a door's flow offers a way back to a list it never showed")
 	}
-	f.Act(context.Background(), Input{Action: "reset", Values: map[string]string{"host": "203.0.113.7", "auth": "agent", "account": "admin"}})
-	f.Wait()
+	rescueAlice := func(f *Flow, rec *recorder) {
+		toRescueAction(t, f, rec, map[string]string{"host": "203.0.113.7", "auth": "agent"}, "alice")
+		f.Act(context.Background(), Input{Action: "next", Values: map[string]string{"clearTwoFactor": "on"}})
+		f.Act(context.Background(), Input{Action: "rescue"})
+		f.Wait()
+	}
+	rescueAlice(f, rec)
 	f.Act(context.Background(), Input{Action: "finish"})
 	if s := rec.last(); !s.Finished || !f.Finished() {
 		t.Fatalf("screen %q finished %v", s.Screen, s.Finished)
@@ -676,8 +683,7 @@ func TestADoorFlowStillFinishes(t *testing.T) {
 	if !f.Open(context.Background(), Recover, map[string]string{"host": "203.0.113.7"}) {
 		t.Fatal("the list refused a door")
 	}
-	f.Act(context.Background(), Input{Action: "reset", Values: map[string]string{"host": "203.0.113.7", "auth": "agent", "account": "admin"}})
-	f.Wait()
+	rescueAlice(f, rec)
 	f.Act(context.Background(), Input{Action: "finish"})
 	if !f.Finished() {
 		t.Fatal("a door's flow opened over the list did not finish")

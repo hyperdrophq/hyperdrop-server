@@ -26,7 +26,7 @@ func TestTheChooserIsTheWelcome(t *testing.T) {
 	w := *s.Welcome
 	want := Welcome{
 		AgentTitle:  "Ask your AI agent",
-		AgentText:   "It can do all of it: VPS, Synology, two-factor reset, removal.",
+		AgentText:   "It can do all of it: VPS, Synology, account rescue, removal.",
 		AgentSafe:   "Passwords stay in this window. The AI never sees them.",
 		AgentAction: &Action{ID: "choose-agents", Label: "Connect my agent", Primary: true},
 		ManualTitle: "Do it myself",

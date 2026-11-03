@@ -5,10 +5,10 @@
 // a credential goes out only to a terminal, to the window, or on request
 // (--reveal).
 //
-// When install, reset-2fa or remove has no terminal for a secret (the SSH
-// password or a key's passphrase with no stdin flag, or an install's
-// admin password and join code with stdout not a terminal and no
-// --reveal), the command runs as a job (Env.Window) over the runners the
+// When install, rescue, reset-2fa or remove has no terminal for a secret
+// (the SSH password or a key's passphrase with no stdin flag, a rescue's
+// new password, or an install's admin password and join code with stdout
+// not a terminal and no --reveal), the command runs as a job (Env.Window) over the runners the
 // MCP server uses: its window asks for what the command line could not
 // read and shows the credentials, the command prints the job's progress
 // on stderr, and its answer carries no secret. The command ends with the
@@ -43,6 +43,8 @@ type Jobs interface {
 	SignOut(ctx context.Context, in flow.Installed) error
 	JoinCode(ctx context.Context, server, user, password string) (string, string, error)
 	ResetSecondFactor(ctx context.Context, f flow.ConnectForm, account string, onEvent func(flow.Event)) (flow.ResetResult, error)
+	ListAccounts(ctx context.Context, f flow.ConnectForm, onEvent func(flow.Event)) (flow.AccountList, error)
+	RescueAccount(ctx context.Context, f flow.ConnectForm, r flow.RescueRequest, onEvent func(flow.Event)) (flow.RescueResult, error)
 	Uninstall(ctx context.Context, f flow.ConnectForm, purge bool, onEvent func(flow.Event)) error
 	AutoUpdateOverSSH(ctx context.Context, f flow.ConnectForm, set *bool, onEvent func(flow.Event)) (flow.AutoUpdateState, error)
 	// Identity probes a listed server's health alone; LatestRelease names
@@ -78,7 +80,7 @@ type Env struct {
 // Commands names the subcommands main routes away from the window: every
 // one Run implements, and mcp, the MCP server on stdio, which main serves
 // itself.
-var Commands = []string{"install", "check", "reset-2fa", "remove", "auto-update", "servers", "update", "mcp"}
+var Commands = []string{"install", "check", "rescue", "reset-2fa", "remove", "auto-update", "servers", "update", "mcp"}
 
 // command runs one subcommand with the arguments after its name and answers
 // the exit code.
@@ -88,6 +90,7 @@ type command func(ctx context.Context, jobs Jobs, list servers.Store, env Env, a
 var commands = map[string]command{
 	"check":       runCheck,
 	"install":     runInstall,
+	"rescue":      runRescue,
 	"reset-2fa":   runReset,
 	"remove":      runRemove,
 	"auto-update": runAutoUpdate,
@@ -114,6 +117,7 @@ const (
 	jobKindInstall        = jobs.KindInstall
 	jobKindResetTwoFactor = jobs.KindResetTwoFactor
 	jobKindRemove         = jobs.KindRemove
+	jobKindRescueAccount  = jobs.KindRescueAccount
 )
 
 // lockTarget takes target's lock (jobs.LockTarget) in env's config

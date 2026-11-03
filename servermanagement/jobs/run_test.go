@@ -32,9 +32,10 @@ const (
 	joinSecret = "HDJOIN-9f8e7d6c5b4a"
 	totpCode   = "734291"
 	sessionTok = "hd-session-tok-5Rv"
+	rescuePW   = "rescue-Pa55-4Wn"
 )
 
-var runnerSecrets = []string{sshPW, phrase, adminPW, joinSecret, totpCode, sessionTok}
+var runnerSecrets = []string{sshPW, phrase, adminPW, joinSecret, totpCode, sessionTok, rescuePW}
 
 // fakeRunner is the Runner the job runners call; it records every call and
 // answers what its fields say.
@@ -73,6 +74,16 @@ type fakeRunner struct {
 	uninstallErr error
 	uninstalls   []flow.ConnectForm
 	purges       []bool
+
+	// accountList and listErr answer ListAccounts; rescueRes and rescueErr
+	// answer RescueAccount, which records each request in rescues and,
+	// with rescueEcho set, reports it as output lines.
+	accountList flow.AccountList
+	listErr     error
+	rescueRes   flow.RescueResult
+	rescueErr   error
+	rescueEcho  bool
+	rescues     []flow.RescueRequest
 
 	status native.Status
 	probed []servers.Row
@@ -167,6 +178,30 @@ func (f *fakeRunner) ResetSecondFactor(_ context.Context, form flow.ConnectForm,
 		}
 	}
 	onEvent(flow.Event{Kind: "step", N: 3, Of: 5, Label: "edit"})
+	return res, err
+}
+
+func (f *fakeRunner) ListAccounts(_ context.Context, form flow.ConnectForm, onEvent func(flow.Event)) (flow.AccountList, error) {
+	f.call("ListAccounts")
+	f.mu.Lock()
+	list, err := f.accountList, f.listErr
+	f.mu.Unlock()
+	onEvent(flow.Event{Kind: "step", N: 1, Of: 2, Label: "connect"})
+	onEvent(flow.Event{Kind: "step", N: 2, Of: 2, Label: "check"})
+	return list, err
+}
+
+func (f *fakeRunner) RescueAccount(_ context.Context, form flow.ConnectForm, r flow.RescueRequest, onEvent func(flow.Event)) (flow.RescueResult, error) {
+	f.call("RescueAccount")
+	f.mu.Lock()
+	f.rescues = append(f.rescues, r)
+	res, err, echo := f.rescueRes, f.rescueErr, f.rescueEcho
+	f.mu.Unlock()
+	onEvent(flow.Event{Kind: "step", N: 1, Of: 6, Label: "connect"})
+	if echo {
+		onEvent(flow.Event{Kind: "output", Line: "the box said " + r.NewPassword})
+	}
+	onEvent(flow.Event{Kind: "step", N: 4, Of: 6, Label: "edit"})
 	return res, err
 }
 

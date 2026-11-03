@@ -33,6 +33,17 @@ type fake struct {
 	resetErr    error
 	resetSteps  []Event
 	resets      []ResetCall
+	// accountList, listErr and listSteps script ListAccounts; listed
+	// records every form it was asked to read. rescueRes, rescueErr and
+	// rescueSteps script RescueAccount; rescues records every call.
+	accountList AccountList
+	listErr     error
+	listSteps   []Event
+	listedForms []ConnectForm
+	rescueRes   RescueResult
+	rescueErr   error
+	rescueSteps []Event
+	rescues     []RescueCall
 	// uninstallSteps and uninstallErr script Uninstall; purged records the
 	// purge it was asked for.
 	uninstallSteps []Event
@@ -295,6 +306,36 @@ func (f *fake) AddExisting(_ context.Context, c ConnectForm) (servers.Row, error
 	return f.addRow, nil
 }
 
+func (f *fake) ListAccounts(_ context.Context, c ConnectForm, onEvent func(Event)) (AccountList, error) {
+	f.note("list " + c.Host)
+	f.look("list")
+	f.mu.Lock()
+	f.listedForms = append(f.listedForms, c)
+	f.mu.Unlock()
+	for _, e := range f.listSteps {
+		onEvent(e)
+	}
+	return f.accountList, f.listErr
+}
+
+func (f *fake) RescueAccount(_ context.Context, c ConnectForm, r RescueRequest, onEvent func(Event)) (RescueResult, error) {
+	f.note("rescue " + c.Host + " " + r.Account)
+	f.look("rescue")
+	f.mu.Lock()
+	f.rescues = append(f.rescues, RescueCall{Form: c, Request: r})
+	f.mu.Unlock()
+	for _, e := range f.rescueSteps {
+		onEvent(e)
+	}
+	return f.rescueRes, f.rescueErr
+}
+
+// RescueCall is one RescueAccount the fake was asked for.
+type RescueCall struct {
+	Form    ConnectForm
+	Request RescueRequest
+}
+
 // ResetCall is one ResetSecondFactor the fake was asked for.
 type ResetCall struct {
 	Form    ConnectForm
@@ -375,4 +416,13 @@ func rebuiltBox(recorded, presented string) func(ConnectForm) error {
 		}
 		return &HostKeyChanged{Host: c.Host + ":22", Recorded: recorded, Presented: presented}
 	}
+}
+
+func hasField(s Screen, id string) bool {
+	for _, f := range s.Fields {
+		if f.ID == id {
+			return true
+		}
+	}
+	return false
 }

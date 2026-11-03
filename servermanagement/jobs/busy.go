@@ -43,6 +43,8 @@ func Doing(kind Kind, host string) string {
 		return "an install on " + host + " is running"
 	case KindResetTwoFactor:
 		return "a two-factor reset on " + host + " is running"
+	case KindRescueAccount:
+		return "an account rescue on " + host + " is running"
 	case KindRemove:
 		return "a removal from " + host + " is running"
 	case KindConfirmIdentity:

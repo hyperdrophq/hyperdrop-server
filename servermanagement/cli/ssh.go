@@ -103,7 +103,7 @@ func (s *sshFlags) target() flow.ConnectForm {
 // when asked for, else from a no-echo prompt when stdin is a terminal;
 // otherwise, and when the read fails or is empty, the answer is a
 // password-needed refusal, before anything dials. The refusal for a secret
-// nothing can supply is a noSource, which install, reset-2fa and remove
+// nothing can supply is a noSource, which install, rescue, reset-2fa and remove
 // answer by running as a job whose window asks. Every error is either a
 // usage error or coded; formFailure reports it.
 func (s *sshFlags) form(env Env) (flow.ConnectForm, error) {

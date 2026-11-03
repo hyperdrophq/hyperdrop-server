@@ -148,6 +148,10 @@ type RescueResult struct {
 	TwoFactorCleared bool
 }
 
+// ValidAccountName reports whether name may be named in a rescue's
+// commands: letters, digits, ".", "_" and "-", with no leading "." or "-".
+func ValidAccountName(name string) bool { return validAccountName(name) }
+
 // CheckRescuePassword is the length rule a new password meets before a
 // rescue dials anything; the server also refuses the most common passwords,
 // from AccountRescueSince on.

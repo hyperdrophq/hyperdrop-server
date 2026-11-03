@@ -91,7 +91,7 @@ func (m *Manager) Start(kind Kind, target flow.ConnectForm, params Params, agent
 // start is Start with the runner given.
 func (m *Manager) start(kind Kind, target flow.ConnectForm, params Params, agent string, run RunFunc) (*Job, error) {
 	switch kind {
-	case KindInstall, KindResetTwoFactor, KindRemove, KindConfirmIdentity:
+	case KindInstall, KindResetTwoFactor, KindRescueAccount, KindRemove, KindConfirmIdentity:
 	default:
 		return nil, badKind(kind)
 	}

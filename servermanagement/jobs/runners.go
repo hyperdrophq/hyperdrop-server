@@ -26,6 +26,8 @@ type Runner interface {
 	SignOut(ctx context.Context, in flow.Installed) error
 	JoinCode(ctx context.Context, server, user, password string) (code, link string, err error)
 	ResetSecondFactor(ctx context.Context, f flow.ConnectForm, account string, onEvent func(flow.Event)) (flow.ResetResult, error)
+	ListAccounts(ctx context.Context, f flow.ConnectForm, onEvent func(flow.Event)) (flow.AccountList, error)
+	RescueAccount(ctx context.Context, f flow.ConnectForm, r flow.RescueRequest, onEvent func(flow.Event)) (flow.RescueResult, error)
 	Uninstall(ctx context.Context, f flow.ConnectForm, purge bool, onEvent func(flow.Event)) error
 	Identity(ctx context.Context, r servers.Row) native.Status
 }
@@ -45,12 +47,13 @@ type Deps struct {
 	Confirm func(host string) string
 }
 
-// Runners are the install, reset-2fa, remove and confirm-identity runners
-// over d, for Manager.SetRunners.
+// Runners are the install, reset-2fa, rescue-account, remove and
+// confirm-identity runners over d, for Manager.SetRunners.
 func Runners(d Deps) map[Kind]RunFunc {
 	return map[Kind]RunFunc{
 		KindInstall:         d.install,
 		KindResetTwoFactor:  d.resetTwoFactor,
+		KindRescueAccount:   d.rescueAccount,
 		KindRemove:          d.remove,
 		KindConfirmIdentity: d.confirmIdentity,
 	}
@@ -152,6 +155,9 @@ type progress struct {
 	// records logs the DNS records the person creates; a free name's are
 	// the names service's.
 	records bool
+	// prefix keeps a second run's step IDs apart from the first's, when
+	// one job runs two (an account rescue's list, then its change).
+	prefix string
 
 	mu      sync.Mutex
 	running string
@@ -162,7 +168,7 @@ func (p *progress) event(e flow.Event) {
 	case "phase", "step":
 		id, label := e.Label, flow.PhaseLabel(e.Label)
 		if e.Kind == "step" {
-			id = "step-" + strconv.Itoa(e.N)
+			id = p.prefix + "step-" + strconv.Itoa(e.N)
 			label = p.stepLabel(e.Label)
 			if label == "" {
 				label = fmt.Sprintf("%d/%d %s", e.N, e.Of, e.Label)

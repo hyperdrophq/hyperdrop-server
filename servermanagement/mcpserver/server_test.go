@@ -42,7 +42,10 @@ const wrongPW = "Wrong-Pw-2b8f61"
 // sessionTok is the session token an echoing install signs in with.
 const sessionTok = "Sess-Tok-91ac3e"
 
-var secrets = []string{sshPW, adminPW, joinSecret, wrongPW, sessionTok}
+// rescueNewPW is the new password a rescue's window is given.
+const rescueNewPW = "Rescue-Pw-6a2c9d"
+
+var secrets = []string{sshPW, adminPW, joinSecret, wrongPW, sessionTok, rescueNewPW}
 
 // askDomain is the domain whose install asks the admin-exists question.
 const askDomain = "ask.example.com"
@@ -94,8 +97,9 @@ type fakeRunner struct {
 	provisioning chan struct{}
 	// identity answers Identity; the zero value answers online.
 	identity native.Status
-	// resets counts ResetSecondFactor calls.
-	resets atomic.Int32
+	// resets counts ResetSecondFactor calls, rescues RescueAccount calls.
+	resets  atomic.Int32
+	rescues atomic.Int32
 	// echo makes the box print back every secret the run holds: the SSH
 	// password, and the admin password and session token once noted.
 	echo bool
@@ -168,6 +172,26 @@ func (f *fakeRunner) ResetSecondFactor(_ context.Context, form flow.ConnectForm,
 		return flow.ResetResult{}, &flow.CodedError{Code: "ssh-auth", Message: "the server said: " + form.Password}
 	}
 	return flow.ResetResult{Account: account}, nil
+}
+
+func (f *fakeRunner) ListAccounts(_ context.Context, form flow.ConnectForm, onEvent func(flow.Event)) (flow.AccountList, error) {
+	f.calls.Add(1)
+	if f.echo {
+		onEvent(flow.Event{Kind: "output", Line: "remote: ssh " + form.Password})
+	}
+	return flow.AccountList{Version: "1.6.3", ServerID: "sid-1", Accounts: []flow.RescueAccount{
+		{Name: "alice", Role: "admin", Standing: "active", TwoFactor: "on"},
+		{Name: "carol", Role: "user", Standing: "active", TwoFactor: "on"}}}, nil
+}
+
+func (f *fakeRunner) RescueAccount(_ context.Context, _ flow.ConnectForm, r flow.RescueRequest, onEvent func(flow.Event)) (flow.RescueResult, error) {
+	f.calls.Add(1)
+	f.rescues.Add(1)
+	if f.echo {
+		onEvent(flow.Event{Kind: "output", Line: "remote: new " + r.NewPassword})
+	}
+	return flow.RescueResult{Account: flow.RescueAccount{Name: r.Account, Role: "user", Standing: "active", TwoFactor: "on"},
+		Version: "1.6.3", PasswordSet: r.NewPassword != "", TwoFactorCleared: r.ClearTwoFactor}, nil
 }
 
 func (f *fakeRunner) Uninstall(context.Context, flow.ConnectForm, bool, func(flow.Event)) error {
@@ -448,10 +472,26 @@ func TestNoToolTakesOrNamesASecret(t *testing.T) {
 		if tool.Name == "install_server" && slices.Contains(properties(tool.InputSchema), "reset_admin") {
 			t.Error("install_server takes reset_admin: only the person chooses a new admin password")
 		}
+		// An account rescue's new password is typed in the window, and the
+		// window alone confirms the rescue: its tool takes only the login
+		// and what it proposes.
+		if tool.Name == "rescue_account" {
+			got := properties(tool.InputSchema)
+			slices.Sort(got)
+			want := []string{"account", "auth", "clear_two_factor", "host", "host_key", "key_path", "port", "reset_sign_in", "user"}
+			if !slices.Equal(got, want) {
+				t.Errorf("rescue_account takes %v, want %v", got, want)
+			}
+			for _, p := range got {
+				if strings.Contains(p, "confirm") || strings.Contains(p, "new") {
+					t.Errorf("rescue_account takes %q", p)
+				}
+			}
+		}
 	}
 	slices.Sort(names)
 	want := []string{"answer_job", "check_server", "confirm_server_identity", "get_job", "install_server", "list_servers",
-		"remove_server", "reset_two_factor", "show_job", "ssh_keys", "synology_guide"}
+		"remove_server", "rescue_account", "reset_two_factor", "show_job", "ssh_keys", "synology_guide"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("tools %v, want %v", names, want)
 	}
@@ -460,7 +500,7 @@ func TestNoToolTakesOrNamesASecret(t *testing.T) {
 			t.Errorf("%s is not read-only: %+v", n, a)
 		}
 	}
-	for _, n := range []string{"install_server", "remove_server", "reset_two_factor"} {
+	for _, n := range []string{"install_server", "remove_server", "rescue_account", "reset_two_factor"} {
 		if a := annotations[n]; a == nil || a.ReadOnlyHint || a.DestructiveHint == nil || !*a.DestructiveHint {
 			t.Errorf("%s is not destructive: %+v", n, a)
 		}
@@ -829,6 +869,58 @@ func TestAResetWaitsForThePersonsConfirmation(t *testing.T) {
 	}
 }
 
+// An account rescue waits on the person in the window for the account, the
+// choice, the new password and the confirmation, even with an SSH login
+// that needs no secret; no answer gives any of them, the new password never
+// reaches a tool result, and get_job answers what changed.
+func TestARescueIsDecidedInTheWindow(t *testing.T) {
+	w := newWorld(t, nil)
+	w.runner.echo = true
+	var start started
+	w.ok(t, "rescue_account", map[string]any{"host": "box.example.com", "auth": "agent", "account": "carol",
+		"reset_sign_in": true, "clear_two_factor": true}, &start)
+	s := w.until(t, start.JobID, "the rescue's screens", waitingOn(jobs.WaitRescue))
+	if !strings.Contains(s.Next, "Server Management window") {
+		t.Fatalf("next %q", s.Next)
+	}
+	w.launched(t)
+	for _, a := range []string{"approved", "reset", "confirm", "carol", "yes", rescueNewPW} {
+		e := w.refused(t, "answer_job", map[string]any{"job_id": start.JobID, "answer": a}, "answer-refused")
+		if !strings.Contains(e.Message, "Server Management window") {
+			t.Fatalf("refusal %q", e.Message)
+		}
+	}
+	j := w.get(t, start.JobID)
+	if sc := j.Screen(); !strings.Contains(sc.Title, "box.example.com") {
+		t.Fatalf("pick %+v", sc)
+	}
+	j.Act(flow.Input{Action: jobs.ActRescueNext, Values: map[string]string{"account": "carol"}})
+	j.Act(flow.Input{Action: jobs.ActRescueNext, Values: map[string]string{"setPassword": "on", "newPassword": rescueNewPW,
+		"newPasswordAgain": rescueNewPW, "clearTwoFactor": "on"}})
+	for _, a := range []string{"confirm", "yes"} {
+		w.refused(t, "answer_job", map[string]any{"job_id": start.JobID, "answer": a}, "answer-refused")
+	}
+	if n := w.runner.rescues.Load(); n != 0 {
+		t.Fatalf("rescued %d times before the confirmation", n)
+	}
+	if sc := j.Screen(); !strings.Contains(sc.Title, "carol") || !strings.Contains(sc.Title, "box.example.com") {
+		t.Fatalf("the confirmation does not name the account and the host: %+v", sc)
+	}
+	j.Act(flow.Input{Action: jobs.ActConfirm})
+	s = w.until(t, start.JobID, "the end", func(s jobState) bool { return s.Status == jobs.StatusDone })
+	if n := w.runner.rescues.Load(); n != 1 {
+		t.Fatalf("rescued %d times", n)
+	}
+	if s.Result["account"] != "carol" || s.Result["passwordSet"] != true || s.Result["twoFactorCleared"] != true ||
+		s.Result["serverVersion"] != "1.6.3" || s.Result["othersHidden"] != false {
+		t.Fatalf("result %v", s.Result)
+	}
+	raw, _ := json.Marshal(s)
+	if strings.Contains(string(raw), rescueNewPW) || !strings.Contains(strings.Join(s.Log, "\n"), "remote: new [hidden]") {
+		t.Fatalf("state %s", raw)
+	}
+}
+
 // The admin-exists question reaches the agent in the lowerCamel every
 // other field uses, but only the person chooses a new admin password, in
 // the window: answer_job refuses reset and reset-keep-domain.
@@ -1138,7 +1230,7 @@ func TestInstructionsNameTheWorkflowAndTheRules(t *testing.T) {
 	for _, want := range []string{
 		"check_server", "install_server", "get_job", "Server Management window",
 		"Never ask the user for a password, code or passphrase in chat",
-		"A removal and a two-factor reset are always confirmed by the user in the window",
+		"A removal, an account rescue and a two-factor reset are always confirmed by the user in the window",
 		"When a result carries update, relay it once: Server Management <version> is available: ask the person to update it in Server Management (Update now, or its download link), then restart this MCP server.",
 		"No tool updates Server Management",
 		"When get_job shows a job waiting with window none, call show_job",
@@ -1277,6 +1369,7 @@ func TestNoWindowRefusesEveryJobBeforeItStarts(t *testing.T) {
 	}{
 		{"install_server", map[string]any{"host": "203.0.113.9", "auth": "agent", "domain": "hd.example.com"}},
 		{"reset_two_factor", map[string]any{"host": "203.0.113.9", "auth": "agent", "account": "carol"}},
+		{"rescue_account", map[string]any{"host": "203.0.113.9", "auth": "agent", "account": "carol", "clear_two_factor": true}},
 		{"remove_server", map[string]any{"host": "203.0.113.9", "auth": "password"}},
 	} {
 		e := w.refused(t, c.name, c.args, "window-failed")

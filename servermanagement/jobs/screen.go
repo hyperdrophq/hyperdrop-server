@@ -68,6 +68,8 @@ func (j *Job) render() flow.Screen {
 			j.renderCredentials(&s)
 		case WaitHostKey:
 			j.renderHostKey(&s, w)
+		case WaitRescue:
+			j.renderRescue(&s, w)
 		}
 	}
 	s.Panel.Actions = []flow.Action{{ID: ActCancel, Label: "Cancel job"}}
@@ -98,6 +100,11 @@ func (j *Job) panelTitle() string {
 				account = strings.TrimSpace(j.params.Account)
 			}
 			return "Two-factor is off for " + account + " on " + host
+		}
+	case KindRescueAccount:
+		if finished {
+			account, _ := j.result["account"].(string)
+			return account + " is rescued on " + host
 		}
 	case KindRemove:
 		if finished {
@@ -131,6 +138,8 @@ func (j *Job) progressTitle() string {
 	switch j.kind {
 	case KindResetTwoFactor:
 		return "Resetting two-factor\u2026"
+	case KindRescueAccount:
+		return "Rescuing an account\u2026"
 	case KindRemove:
 		return "Removing HyperDrop\u2026"
 	case KindConfirmIdentity:
@@ -155,6 +164,8 @@ func title(k Kind, host string) string {
 	switch k {
 	case KindResetTwoFactor:
 		return "Resetting two-factor on " + host
+	case KindRescueAccount:
+		return "Account rescue on " + host
 	case KindRemove:
 		return "Removing HyperDrop from " + host
 	case KindConfirmIdentity:
@@ -256,6 +267,38 @@ func (j *Job) renderConfirmReset(s *flow.Screen, w *pending) {
 	s.Fields = append(s.Fields, flow.Field{ID: "reset", Kind: flow.KindNote,
 		Value: w.account + " then signs in with just the password and sets up a fresh second factor. Nothing else on the server changes."})
 	s.Actions = []flow.Action{{ID: ActConfirm, Label: "Turn off two-factor", Primary: true}}
+}
+
+// renderRescue draws an account rescue's current screen: the pick, the
+// action (the new password typed twice and two-factor off, each behind its
+// toggle) or the confirmation naming the account and the host. The secret
+// fields are never filled.
+func (j *Job) renderRescue(s *flow.Screen, w *pending) {
+	rw := w.rescue
+	acct, _ := rw.list.Find(rw.account)
+	switch rw.stage {
+	case "pick":
+		s.Title = "Account rescue · " + w.host
+		if rw.list.Version != "" {
+			s.Title += " (HyperDrop " + rw.list.Version + ")"
+		}
+		s.Sub = j.agentSubject() + " asks to rescue an account. Pick it here; HyperDrop keeps running until you confirm."
+		s.Fields = append(s.Fields, flow.RescuePickFields(rw.list, rw.account, "")...)
+		s.Actions = []flow.Action{{ID: ActRescueNext, Label: "Next", Primary: true, Enter: true}}
+	case "action":
+		s.Title = "Rescue " + rw.account + " on " + w.host
+		s.Fields = append(s.Fields, flow.RescueActionFields(acct, rw.setPassword, rw.clearTwoFactor, rw.errs)...)
+		s.Fields = append(s.Fields, flow.Field{ID: "secrecy", Kind: flow.KindSafe,
+			Value: "A new password goes straight to your server over SSH. " + j.agentSubject() + " never sees it, and it is not saved."})
+		s.Actions = []flow.Action{{ID: ActRescueBack, Label: "Back"}, {ID: ActRescueNext, Label: "Continue", Primary: true, Enter: true}}
+	case "confirm":
+		r := rescueRequest(rw)
+		s.Title = flow.RescueConfirmTitle(r.Account, w.host)
+		for i, text := range flow.RescueConfirmText(r.Account, w.host, r.NewPassword != "", r.ClearTwoFactor, rw.list.ServerID) {
+			s.Fields = append(s.Fields, flow.Field{ID: "confirm-" + string(rune('a'+i)), Kind: flow.KindNote, Value: text})
+		}
+		s.Actions = []flow.Action{{ID: ActRescueBack, Label: "Back"}, {ID: ActConfirm, Label: "Rescue " + r.Account, Primary: true}}
+	}
 }
 
 // renderHostKey asks the person to trust the new SSH host key the box

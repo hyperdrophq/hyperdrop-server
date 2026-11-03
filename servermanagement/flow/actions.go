@@ -132,6 +132,62 @@ type ResetResult struct {
 	AlreadyOff bool
 }
 
+// RescueAccount is one account an account rescue lists: Role is "admin" or
+// "user"; Standing is "active", "suspended", "expired", or "unknown" on a
+// server too old to say; TwoFactor is "on", "off", or "" on a server too
+// old to say.
+type RescueAccount struct {
+	Name      string `json:"name"`
+	Role      string `json:"role"`
+	Standing  string `json:"standing"`
+	TwoFactor string `json:"twoFactor,omitempty"`
+}
+
+// AccountList is what an account rescue's read pass found on a box: the
+// server's version, the identity derived from its volume (empty on a box
+// with no volume yet) and its accounts. AdminsOnly is set on a server too
+// old to list anyone but its administrators, and Note is then the sentence
+// that says so and how to reach the rest.
+type AccountList struct {
+	Version    string          `json:"serverVersion"`
+	ServerID   string          `json:"serverID,omitempty"`
+	AdminsOnly bool            `json:"adminsOnly,omitempty"`
+	Note       string          `json:"note,omitempty"`
+	Accounts   []RescueAccount `json:"accounts"`
+}
+
+// Find answers the listed account named name.
+func (l AccountList) Find(name string) (RescueAccount, bool) {
+	for _, a := range l.Accounts {
+		if a.Name == name {
+			return a, true
+		}
+	}
+	return RescueAccount{}, false
+}
+
+// RescueRequest is what an account rescue changes: the account, its new
+// password ("" keeps the password) and whether its second factor is turned
+// off. ExpectServerID holds the box to the identity the read pass found;
+// empty falls back to the identity a listed row records.
+type RescueRequest struct {
+	Account        string
+	NewPassword    string
+	ClearTwoFactor bool
+	ExpectServerID string
+}
+
+// RescueResult is a finished account rescue: the account as listed, the
+// server's version, whether it lists administrators only, and what changed.
+// A factor that was already off is not TwoFactorCleared.
+type RescueResult struct {
+	Account          RescueAccount
+	Version          string
+	AdminsOnly       bool
+	PasswordSet      bool
+	TwoFactorCleared bool
+}
+
 // AutoUpdateState is a server's automatic-update switch: On, and
 // Unavailable, the sentence that says why the server cannot install updates
 // on its own (a NAS, a build or a box without the updater), empty when it
@@ -196,6 +252,14 @@ type Actions interface {
 	// ResetSecondFactor turns account's second factor off over SSH; account
 	// names the account the box resets. Each step arrives on onEvent.
 	ResetSecondFactor(ctx context.Context, f ConnectForm, account string, onEvent func(Event)) (ResetResult, error)
+	// ListAccounts reads the box's accounts over SSH while its service keeps
+	// running. Each step arrives on onEvent.
+	ListAccounts(ctx context.Context, f ConnectForm, onEvent func(Event)) (AccountList, error)
+	// RescueAccount sets an account's password, turns its second factor
+	// off, or both, over SSH, stopping the service once. Each step arrives
+	// on onEvent. A refused password is a CodedError whose code is the
+	// server's (password-too-short, password-too-long, password-common).
+	RescueAccount(ctx context.Context, f ConnectForm, r RescueRequest, onEvent func(Event)) (RescueResult, error)
 	// Uninstall removes HyperDrop from the box over SSH; purge also deletes
 	// the data directory and the service user. Each step arrives on onEvent.
 	Uninstall(ctx context.Context, f ConnectForm, purge bool, onEvent func(Event)) error

@@ -480,10 +480,11 @@ func TestEveryScreenHasItsPanel(t *testing.T) {
 	screens = append(screens, fullRun(t, "ssh-pw", "admin-pw")...)
 
 	rec := &recorder{}
-	rf := &fake{resetSteps: resetSteps(), reset: ResetResult{Account: "ops"}}
-	f := New(Recover, rf, rec.emit, map[string]string{"host": "203.0.113.9"})
+	f := New(Recover, rescueFake(), rec.emit, map[string]string{"host": "203.0.113.9"})
 	f.Start(context.Background())
-	f.Act(context.Background(), Input{Action: "reset", Values: recoverForm()})
+	toRescueAction(t, f, rec, vpsForm(), "ops")
+	f.Act(context.Background(), Input{Action: "next", Values: both("kettle-orbit-7")})
+	f.Act(context.Background(), Input{Action: "rescue"})
 	f.Wait()
 	collect(rec)
 
@@ -522,13 +523,13 @@ func TestEveryScreenHasItsPanel(t *testing.T) {
 	want := map[string]Panel{
 		string(Choose): {Title: "HyperDrop Server Management",
 			Text:  []string{"Installs the HyperDrop server on a machine you control, and keeps the jobs that need its login in one place."},
-			Items: []string{"Installs on a Linux VPS", "Guides a Synology NAS", "Resets a lost two-factor", "Removes HyperDrop"}},
+			Items: []string{"Installs on a Linux VPS", "Guides a Synology NAS", "Rescues an account: a new password or two-factor off", "Removes HyperDrop"}},
 		string(Agents): {Title: "Connect your AI agent", Text: []string{
-			"Your agent gets this app's tools: set up a VPS, guide a Synology NAS, reset two-factor, remove a server.",
+			"Your agent gets this app's tools: set up a VPS, guide a Synology NAS, rescue an account, remove a server.",
 			"When a password is needed, this app opens its own window for you to type it. The agent sees progress, never the password."}},
 		string(Fresh):    {Title: "Set up on a VPS", Text: []string{"Installs HyperDrop on a Linux server you reach over SSH."}},
 		string(Synology): {Title: "Set up on a Synology NAS"},
-		string(Recover):  {Title: "Reset two-factor"},
+		string(Recover):  {Title: "Account rescue"},
 		string(Remove):   {Title: "Remove HyperDrop"},
 		string(Add):      {Title: "Add a server"},
 	}

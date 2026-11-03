@@ -41,6 +41,16 @@ func (f *flowActions) ResetSecondFactor(_ context.Context, _ flow.ConnectForm, a
 	return flow.ResetResult{Account: account}, nil
 }
 
+func (f *flowActions) ListAccounts(_ context.Context, _ flow.ConnectForm, _ func(flow.Event)) (flow.AccountList, error) {
+	f.record("ListAccounts")
+	return flow.AccountList{}, nil
+}
+
+func (f *flowActions) RescueAccount(_ context.Context, _ flow.ConnectForm, _ flow.RescueRequest, _ func(flow.Event)) (flow.RescueResult, error) {
+	f.record("RescueAccount")
+	return flow.RescueResult{}, nil
+}
+
 func (f *flowActions) Uninstall(context.Context, flow.ConnectForm, bool, func(flow.Event)) error {
 	f.record("Uninstall")
 	return nil
@@ -93,6 +103,14 @@ func TestTargetLockedHoldsTheTargetForItsSSHWork(t *testing.T) {
 		},
 		"ResetSecondFactor": func() error {
 			_, err := a.ResetSecondFactor(ctx, target, "carol", nil)
+			return err
+		},
+		"ListAccounts": func() error {
+			_, err := a.ListAccounts(ctx, target, nil)
+			return err
+		},
+		"RescueAccount": func() error {
+			_, err := a.RescueAccount(ctx, target, flow.RescueRequest{Account: "carol", ClearTwoFactor: true}, nil)
 			return err
 		},
 		"Uninstall": func() error { return a.Uninstall(ctx, target, false, nil) },
@@ -149,8 +167,8 @@ func TestTargetLockedHoldsTheTargetForItsSSHWork(t *testing.T) {
 	free()
 }
 
-// A TargetLocked's Guard runs for a second-factor reset, a removal and a
-// change of automatic updates, after the target's lock is taken and before
+// A TargetLocked's Guard runs for a second-factor reset, an account list
+// and rescue, a removal and a change of automatic updates, after the target's lock is taken and before
 // any SSH work: its refusal is the action's error and nothing dials. An install and an adding of an
 // existing server never consult it, and a nil Guard lets every action
 // through.
@@ -180,11 +198,22 @@ func TestTargetLockedGuardsResetAndRemove(t *testing.T) {
 	if _, err := a.AutoUpdateOverSSH(ctx, target, nil, nil); err != refusal {
 		t.Fatalf("automatic updates = %v, want the guard's refusal", err)
 	}
+	if _, err := a.ListAccounts(ctx, target, nil); err != refusal {
+		t.Fatalf("account list = %v, want the guard's refusal", err)
+	}
+	if _, err := a.RescueAccount(ctx, target, flow.RescueRequest{Account: "carol", ClearTwoFactor: true}, nil); err != refusal {
+		t.Fatalf("account rescue = %v, want the guard's refusal", err)
+	}
 	if len(inner.calls) != 0 {
 		t.Fatalf("SSH work ran past the guard: %v", inner.calls)
 	}
-	if len(guarded) != 3 || guarded[0] != target || guarded[1] != target || guarded[2] != target {
+	if len(guarded) != 5 {
 		t.Fatalf("guarded %v", guarded)
+	}
+	for _, g := range guarded {
+		if g != target {
+			t.Fatalf("guarded %v", guarded)
+		}
 	}
 	for i, held := range heldInGuard {
 		if !held {
@@ -197,7 +226,7 @@ func TestTargetLockedGuardsResetAndRemove(t *testing.T) {
 	if _, err := a.AddExisting(ctx, target); err != nil {
 		t.Fatalf("add: %v", err)
 	}
-	if len(guarded) != 3 {
+	if len(guarded) != 5 {
 		t.Fatalf("an install or an add consulted the guard: %v", guarded)
 	}
 	a.Guard = func(context.Context, flow.ConnectForm) error { return nil }

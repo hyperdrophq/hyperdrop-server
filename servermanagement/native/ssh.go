@@ -172,6 +172,8 @@ func numbered(labels []string, onEvent func(flow.Event)) func(string) {
 	}
 }
 
+// ResetSecondFactor runs provision.Reset2FA on f's box. A box the server
+// list holds is held to the identity its row recorded.
 func (a *Actions) ResetSecondFactor(ctx context.Context, f flow.ConnectForm, account string, onEvent func(flow.Event)) (flow.ResetResult, error) {
 	auth, err := a.auth(f)
 	if err != nil {
@@ -183,10 +185,11 @@ func (a *Actions) ResetSecondFactor(ctx context.Context, f flow.ConnectForm, acc
 	}
 	res, err := provision.Reset2FA(a.dialer(p), provision.Reset2FAOptions{Ctx: ctx,
 		Host: f.Host, Port: f.Port, User: f.User, Auth: auth, Account: account,
-		OnStep: numbered([]string{"connect", "stop", "edit", "start", "verify"}, onEvent),
+		ExpectServerID: a.rowServerID(f.Host, f.Port),
+		OnStep:         numbered([]string{"connect", "stop", "edit", "start", "verify"}, onEvent),
 	})
 	if err != nil {
-		return flow.ResetResult{}, p.sshError(err)
+		return flow.ResetResult{}, rescueError(p, err)
 	}
 	return flow.ResetResult{Account: account, AlreadyOff: res.AlreadyOff}, nil
 }
