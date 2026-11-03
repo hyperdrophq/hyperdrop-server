@@ -9,7 +9,6 @@ package provision
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"strings"
@@ -108,15 +107,8 @@ func AutoUpdate(d Dialer, o AutoUpdateOptions) (AutoUpdateResult, error) {
 			secretB64 = rest
 		}
 	}
-	if o.ExpectServerID != "" {
-		secret, derr := base64.StdEncoding.DecodeString(secretB64)
-		if secretB64 == "" || derr != nil {
-			return AutoUpdateResult{}, fmt.Errorf("could not read this machine's HyperDrop identity to verify it is %s: refusing to change anything", o.Host)
-		}
-		if got := DeriveServerID(secret); got != o.ExpectServerID {
-			return AutoUpdateResult{}, fmt.Errorf("%w: %s reports identity %s, expected %s",
-				ErrWrongServer, o.Host, got, o.ExpectServerID)
-		}
+	if err := checkIdentity(o.Host, secretB64, o.ExpectServerID); err != nil {
+		return AutoUpdateResult{}, err
 	}
 	if !releasemanifest.Valid(version) {
 		return AutoUpdateResult{}, fmt.Errorf("no HyperDrop server is installed at %s on this machine", remoteBin)

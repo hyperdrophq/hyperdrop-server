@@ -14,7 +14,6 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -158,15 +157,8 @@ func Reset2FA(d Dialer, o Reset2FAOptions) (Reset2FAResult, error) {
 
 	// The identity gate, BEFORE anything mutates: resetting a look-alike box
 	// would report success while the real lockout stands.
-	if o.ExpectServerID != "" {
-		secret, derr := base64.StdEncoding.DecodeString(secretB64)
-		if secretB64 == "" || derr != nil {
-			return Reset2FAResult{}, fmt.Errorf("could not read this machine's HyperDrop identity to verify it is %s: refusing to change anything", o.Host)
-		}
-		if got := DeriveServerID(secret); got != o.ExpectServerID {
-			return Reset2FAResult{}, fmt.Errorf("%w: %s reports identity %s, expected %s",
-				ErrWrongServer, o.Host, got, o.ExpectServerID)
-		}
+	if err := checkIdentity(o.Host, secretB64, o.ExpectServerID); err != nil {
+		return Reset2FAResult{}, err
 	}
 
 	if err := ctx.Err(); err != nil {
