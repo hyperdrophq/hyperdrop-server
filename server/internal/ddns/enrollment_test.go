@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -527,5 +529,40 @@ func TestAnApprovedClaimDoesNotPollQuickly(t *testing.T) {
 	}
 	if wait := u.nextWait(); wait < u.Interval {
 		t.Fatalf("an approved claim waits %v, want the regular interval", wait)
+	}
+}
+
+// The loop is usually asleep on its regular interval when an administrator
+// starts a claim, so starting one wakes it: the quick poll begins at once,
+// not after the sleep the loop was already in.
+func TestStartingAClaimWakesTheSleepingLoop(t *testing.T) {
+	var claims atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/claim" {
+			claims.Add(1)
+		}
+		w.WriteHeader(http.StatusPreconditionRequired)
+		_, _ = w.Write([]byte(`{"code":"account-required","approvalURL":"https://gethyperdrop.com/account/#code=approval","challenge":"nonce","expiresAt":` + strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10) + `}`))
+	}))
+	defer srv.Close()
+	u, _ := emptyUpdaterFor(t, srv)
+	u.Interval = time.Hour
+	u.PendingInterval = 20 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	u.Start(ctx)
+	defer u.Stop()
+	// The first tick of a server holding no name sends nothing and returns at
+	// once; after it the loop sleeps for Interval.
+	time.Sleep(200 * time.Millisecond)
+	if err := u.Choose(ctx, "myserver", "1111111111111111"); err == nil {
+		t.Fatal("pending approval reported as connected")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for claims.Load() < 3 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := claims.Load(); n < 3 {
+		t.Fatalf("claims after Choose = %d, want the loop to wake and poll quickly", n)
 	}
 }

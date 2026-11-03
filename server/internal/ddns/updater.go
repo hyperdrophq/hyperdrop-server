@@ -56,9 +56,11 @@ type Updater struct {
 	names          *Client
 	addr           func(context.Context) (string, bool)
 
-	// Now and Interval are seams for tests; production leaves them alone.
-	Now      func() time.Time
-	Interval time.Duration
+	// Now, Interval and PendingInterval are seams for tests; production
+	// leaves them alone.
+	Now             func() time.Time
+	Interval        time.Duration
+	PendingInterval time.Duration
 
 	// runMu guards stop: Start and Stop are called from HTTP handlers (PUT
 	// and DELETE /api/ddns) that can race each other and the boot-time
@@ -96,12 +98,19 @@ type Updater struct {
 	// (ApprovalPollWindow from the last Take, Choose or Replace), guarded
 	// by tickMu. A restart forgets it, and the regular schedule polls.
 	approvalPollUntil time.Time
+
+	// wake ends the run loop's sleep when a claim starts or is retried, so
+	// the quick poll begins at once rather than after the regular interval
+	// the loop was already sleeping. Buffered for one: a wake sent while the
+	// loop is ticking is taken on its next sleep.
+	wake chan struct{}
 }
 
 func NewUpdater(s *Store, c *Client, addr func(context.Context) (string, bool)) *Updater {
 	return &Updater{
 		store: s, names: c, addr: addr,
-		Now: time.Now, Interval: TickInterval,
+		Now: time.Now, Interval: TickInterval, PendingInterval: PendingPollInterval,
+		wake: make(chan struct{}, 1),
 	}
 }
 
@@ -123,7 +132,7 @@ func (u *Updater) ObservedIPv4(ctx context.Context) (string, bool) { return u.ad
 func (u *Updater) Take(ctx context.Context, name, serverID string) error {
 	u.tickMu.Lock()
 	defer u.tickMu.Unlock()
-	u.approvalPollUntil = u.Now().Add(ApprovalPollWindow)
+	u.startApprovalPoll()
 	st := u.store.Snapshot()
 	if st.Disconnected {
 		return nil
@@ -197,7 +206,7 @@ func (u *Updater) finishClaimLocked(ctx context.Context, st State) error {
 func (u *Updater) Choose(ctx context.Context, name, serverID string) error {
 	u.tickMu.Lock()
 	defer u.tickMu.Unlock()
-	u.approvalPollUntil = u.Now().Add(ApprovalPollWindow)
+	u.startApprovalPoll()
 	st := u.store.Snapshot()
 	if st.Name != "" && st.Name != name {
 		return ErrNamePermanent
@@ -268,7 +277,7 @@ func (u *Updater) ChangeDomain(ctx context.Context, change func() error) error {
 func (u *Updater) Replace(ctx context.Context, name, serverID string) error {
 	u.tickMu.Lock()
 	defer u.tickMu.Unlock()
-	u.approvalPollUntil = u.Now().Add(ApprovalPollWindow)
+	u.startApprovalPoll()
 	st := u.store.Snapshot()
 	if st.Name != "" && st.Name != name {
 		if err := u.releaseLocked(ctx); err != nil {
@@ -574,8 +583,19 @@ func (u *Updater) run(ctx context.Context, stop, done chan struct{}) {
 			return
 		case <-stop:
 			return
+		case <-u.wake:
 		case <-time.After(u.nextWait()):
 		}
+	}
+}
+
+// startApprovalPoll opens the quick poll's window and wakes the run loop.
+// Called with tickMu held.
+func (u *Updater) startApprovalPoll() {
+	u.approvalPollUntil = u.Now().Add(ApprovalPollWindow)
+	select {
+	case u.wake <- struct{}{}:
+	default:
 	}
 }
 
@@ -588,6 +608,9 @@ func (u *Updater) nextWait() time.Duration {
 	u.tickMu.Unlock()
 	st := u.store.Snapshot()
 	if st.Pending && !st.Approved && !st.Cancelled && st.Enrollment != nil && u.Now().Before(until) {
+		if u.PendingInterval > 0 {
+			return u.PendingInterval
+		}
 		return PendingPollInterval
 	}
 	return u.jittered()

@@ -37,7 +37,8 @@ const (
 	addressRetry = 10 * time.Minute
 	// addressRefresh is how often the status file's approval link is
 	// re-read from the free-name state while a request waits; the names
-	// service rotates the link every few minutes.
+	// service issues a new link when the server stops polling long enough
+	// for the old one to expire.
 	addressRefresh = time.Minute
 	// addressRequestLimit bounds the request file: one short line.
 	addressRequestLimit = 512
