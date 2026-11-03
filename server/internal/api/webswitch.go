@@ -149,8 +149,9 @@ func (h *handler) webAppSettings() webAppOut {
 // admin installs a bundle archive (the body, at most webBundleMax) with its
 // signature file's base64 in X-HyperDrop-Signature, for a box that cannot
 // reach the web manifest. It is verified and installed exactly as a fetched
-// bundle is. X-HyperDrop-Password and X-HyperDrop-TOTP, when sent, must
-// verify as the caller's own step-up; the bearer alone installs.
+// bundle is. The caller's own step-up is required: X-HyperDrop-Password
+// (and X-HyperDrop-TOTP when the account has a second factor) must verify,
+// so the bearer alone does not install.
 func (h *handler) installWebBundle(w http.ResponseWriter, r *http.Request) {
 	if h.dep.Web == nil {
 		writeErrorCode(w, http.StatusServiceUnavailable, "web-unavailable", "this server has no place to install the web client")
