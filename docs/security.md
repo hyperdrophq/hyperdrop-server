@@ -207,20 +207,44 @@ at worst a stray file, never a row pointing at nothing:
   keeps an HMAC mark of the minting address (under the volume secret), and of the claim only
   whether its mark matched, which is how the minting device is told the phone is on the same
   network.
-- **Recovery codes** are stored as SHA-256 and work once.
+- **Recovery codes** are stored keyed with the volume secret (an HMAC-SHA256 of each code's
+  SHA-256) and work once.
 - **Second factors** are TOTP (SHA-1, 6 digits, 30 s) with one step of skew either side, and a code
   is never accepted twice: the newest accepted step is stored, and verification and its spend
   happen in the same transaction as the token they mint at sign-in; a step-up spends the code before the action it authorizes, atomically, so a code is never accepted twice, and an action that then fails has used its code.
 - **Step-up.** Changing a password, managing the second factor, granting an administrator
   identity, adopting a domain without proof, configuring DDNS and updating the server ask for the
-  caller's password (and code) again, and the address and switch routes (moving the server to a
-  new address, connecting or disconnecting a free name, automatic updates, the web client, signing
-  in with a phone) verify the step-up a 1.4 client sends, and serve a request without one for
-  older clients. A request that sends none still moves the address, which is why the alarm below tells every
-  administrator.
+  caller's password (and code) again. So do the address and switch routes: moving the server to a
+  new address, connecting or disconnecting a free name (cancelling a pending name and clearing a
+  name the server no longer serves excepted), automatic updates, the web client, signing in with a
+  phone and the other settings switches. Each of them requires the caller's own password, and the
+  code when the caller has a second factor, and answers `403 step-up-required` without them. A
+  stolen device token alone cannot move the address. The alarm below still tells every
+  administrator of each committed change.
   Updating the server's binary additionally requires the caller to have a second factor.
   Minting a device link is not on this list: it takes the password only when the caller sends it,
   and otherwise its approval takes the code on an account with a second factor (above).
+- **The server requires a second factor of an administrator, and of every account while an
+  administrator has the switch on.** An administrator with no confirmed second factor, and, while
+  "require two-factor for every account" is on (`requireTwoFactor` in `PATCH
+  /api/server/settings`), any account without one whose token was signed in at or after the
+  second the switch was turned on, reaches only a short allow-list: sign-in and sign-out,
+  enrolment, its own password, devices, push and activity, the web session, the reads an app
+  draws its screens from and the first free-name claim. Every other authenticated route answers
+  `403 two-factor-setup-required` (`server/internal/api/twofactorsetup.go`; a test walking the
+  router fails on a route nobody classified). Tokens signed in before the switch keep working,
+  turning it off lifts every restriction at once, and a setting that cannot be read restricts the
+  accounts without a factor until it reads again.
+- **A signed-in phone can sign a computer in without the password.** The phone claims a request
+  the computer shows, is shown the computer, and its owner types the computer's two-digit number
+  on the phone, with the account's code when it has a second factor. The phone must have been
+  signed in for 24 hours, and signs at most 3 computers in 24 hours (`429
+  desktop-sign-in-limit`, counted from the audit record of sign-ins, so a restart keeps it). An
+  administrator's account is never signed in this way (`403 desktop-sign-in-admin`), a token a
+  phone signed in never approves another (`403 desktop-sign-in-refused`), and an administrator
+  can turn the whole path off (`desktopSignIn`). Signing out the approving phone signs out the
+  computers it signed in. Every other device of the account is pushed a `deviceSignedIn`
+  notification, whatever any computer's activity says.
 - **Domain change alarm.** Every committed change of the server's address is recorded (the last 8 of
   the last 7 days, listed to administrators in `GET /api/server/settings`) and pushed once to every
   administrator's phones as `domainChanged`: never muted, and sent even while a computer of the
@@ -450,7 +474,7 @@ advisory and on gethyperdrop.com, and publish a release that no longer trusts th
 and settings; bcrypt hashes of account passwords and share passwords, open to offline guessing
 (cost 10); the SHA-256 of every device token, invite and device-link secret (256-bit values, not
 recoverable); recovery codes keyed with the volume secret (HMAC-SHA256 of each code's SHA-256,
-so the database alone gives none away; a backup taken before 1.3.1 still holds their plain SHA-256
+so the database alone gives none away; a backup taken before the keying holds their plain SHA-256
 until it rotates out);
 share names, file names, paths, sizes, hashes and dates; push handles, device public keys and
 tags; and the visitor and address HMACs (not reversible without the volume secret). It does
