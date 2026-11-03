@@ -480,3 +480,52 @@ func TestCustomObservationCannotHideManagedIPChangeDuringAdoptionRetry(t *testin
 		t.Fatal("custom observation hid the managed DNS IP change")
 	}
 }
+
+// An administrator who has just asked for a free name is about to approve
+// it, so the claim polls every PendingPollInterval for ApprovalPollWindow
+// and the approval connects within seconds; after that window an approval
+// nobody gave does not keep the server polling fast, and the regular
+// schedule (which the names service's sliding code still meets) takes over.
+func TestAFreshClaimPollsForItsApprovalQuicklyThenSettles(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusPreconditionRequired)
+		_, _ = w.Write([]byte(`{"code":"account-required","approvalURL":"https://gethyperdrop.com/account/#code=approval","challenge":"nonce","expiresAt":2000000600}`))
+	}))
+	defer srv.Close()
+	u, _ := emptyUpdaterFor(t, srv)
+	now := time.Unix(2000000000, 0)
+	u.Now = func() time.Time { return now }
+	if wait := u.nextWait(); wait < u.Interval {
+		t.Fatalf("a server with no claim waits %v, want the regular interval", wait)
+	}
+	if err := u.Choose(context.Background(), "myserver", "1111111111111111"); err == nil {
+		t.Fatal("pending approval reported as connected")
+	}
+	if wait := u.nextWait(); wait != PendingPollInterval {
+		t.Fatalf("a claim waiting for approval waits %v, want %v", wait, PendingPollInterval)
+	}
+	now = now.Add(ApprovalPollWindow)
+	if wait := u.nextWait(); wait < u.Interval {
+		t.Fatalf("after the approval window the claim waits %v, want the regular interval", wait)
+	}
+}
+
+// The quick poll serves an approval nobody has given yet; once the names
+// service has approved, publication retries follow the regular schedule.
+func TestAnApprovedClaimDoesNotPollQuickly(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusPreconditionRequired)
+		_, _ = w.Write([]byte(`{"code":"account-required","approvalURL":"https://gethyperdrop.com/account/#code=approval","challenge":"nonce","expiresAt":2000000600}`))
+	}))
+	defer srv.Close()
+	u, store := emptyUpdaterFor(t, srv)
+	now := time.Unix(2000000000, 0)
+	u.Now = func() time.Time { return now }
+	_ = u.Choose(context.Background(), "myserver", "1111111111111111")
+	if err := store.change(func(s *State) { s.Approved = true; s.Enrollment = nil }); err != nil {
+		t.Fatal(err)
+	}
+	if wait := u.nextWait(); wait < u.Interval {
+		t.Fatalf("an approved claim waits %v, want the regular interval", wait)
+	}
+}

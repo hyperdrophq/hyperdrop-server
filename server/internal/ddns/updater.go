@@ -24,6 +24,16 @@ const (
 	// on every tick while still recovering within an hour once connectivity
 	// returns.
 	MaxBackoff = time.Hour
+	// PendingPollInterval is how often a claim waiting for its account
+	// approval asks the names service again during ApprovalPollWindow, so an
+	// approval connects within seconds. An unapproved claim answers 428 from
+	// one database read, with no reachability probe.
+	PendingPollInterval = 10 * time.Second
+	// ApprovalPollWindow is how long after an administrator starts or retries
+	// a claim the quick poll lasts: the time someone is likely to be approving
+	// it. After it the regular schedule polls, which the names service's
+	// approval code outlives because each poll extends it.
+	ApprovalPollWindow = 10 * time.Minute
 )
 
 type Updater struct {
@@ -81,6 +91,11 @@ type Updater struct {
 	// is where GET /api/ddns finds it instead. Cleared the moment a claim
 	// succeeds.
 	lastClaimError string
+
+	// approvalPollUntil ends the quick poll for an account approval
+	// (ApprovalPollWindow from the last Take, Choose or Replace), guarded
+	// by tickMu. A restart forgets it, and the regular schedule polls.
+	approvalPollUntil time.Time
 }
 
 func NewUpdater(s *Store, c *Client, addr func(context.Context) (string, bool)) *Updater {
@@ -108,6 +123,7 @@ func (u *Updater) ObservedIPv4(ctx context.Context) (string, bool) { return u.ad
 func (u *Updater) Take(ctx context.Context, name, serverID string) error {
 	u.tickMu.Lock()
 	defer u.tickMu.Unlock()
+	u.approvalPollUntil = u.Now().Add(ApprovalPollWindow)
 	st := u.store.Snapshot()
 	if st.Disconnected {
 		return nil
@@ -181,6 +197,7 @@ func (u *Updater) finishClaimLocked(ctx context.Context, st State) error {
 func (u *Updater) Choose(ctx context.Context, name, serverID string) error {
 	u.tickMu.Lock()
 	defer u.tickMu.Unlock()
+	u.approvalPollUntil = u.Now().Add(ApprovalPollWindow)
 	st := u.store.Snapshot()
 	if st.Name != "" && st.Name != name {
 		return ErrNamePermanent
@@ -251,6 +268,7 @@ func (u *Updater) ChangeDomain(ctx context.Context, change func() error) error {
 func (u *Updater) Replace(ctx context.Context, name, serverID string) error {
 	u.tickMu.Lock()
 	defer u.tickMu.Unlock()
+	u.approvalPollUntil = u.Now().Add(ApprovalPollWindow)
 	st := u.store.Snapshot()
 	if st.Name != "" && st.Name != name {
 		if err := u.releaseLocked(ctx); err != nil {
@@ -544,16 +562,35 @@ func (u *Updater) run(ctx context.Context, stop, done chan struct{}) {
 				log.Printf("ddns: %v; the updater is stopping", err)
 				return
 			}
-			log.Printf("ddns: update failed: %v", err)
+			// A claim waiting for its account approval is a wait, not a
+			// failure; GET /api/ddns carries the approval link.
+			var approval *ServiceError
+			if !errors.As(err, &approval) || approval.Code != "account-required" {
+				log.Printf("ddns: update failed: %v", err)
+			}
 		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-stop:
 			return
-		case <-time.After(u.jittered()):
+		case <-time.After(u.nextWait()):
 		}
 	}
+}
+
+// nextWait is the pause before the loop's next tick: PendingPollInterval
+// while a claim waits for an approval inside its ApprovalPollWindow, and the
+// jittered interval otherwise.
+func (u *Updater) nextWait() time.Duration {
+	u.tickMu.Lock()
+	until := u.approvalPollUntil
+	u.tickMu.Unlock()
+	st := u.store.Snapshot()
+	if st.Pending && !st.Approved && !st.Cancelled && st.Enrollment != nil && u.Now().Before(until) {
+		return PendingPollInterval
+	}
+	return u.jittered()
 }
 
 // jittered spreads the fleet across the interval rather than having every
