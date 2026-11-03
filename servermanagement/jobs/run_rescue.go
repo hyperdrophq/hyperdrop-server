@@ -15,7 +15,8 @@ import (
 // held to the identity the read pass found. Params only propose the account
 // and the choice; nothing but the page confirms it. The result is
 // {account, role, passwordSet, twoFactorCleared, serverVersion,
-// othersHidden}, and never the password.
+// othersHidden}, and never the password; a rescue that fails once the box
+// saved a change still answers passwordSet and twoFactorCleared.
 func (d Deps) rescueAccount(ctx context.Context, j *Job) error {
 	params := j.Params()
 	if err := params.Check(KindRescueAccount); err != nil {
@@ -36,7 +37,10 @@ func (d Deps) rescueAccount(ctx context.Context, j *Job) error {
 	if list.Note != "" {
 		j.AddLog(list.Note)
 	}
-	if len(list.Accounts) == 0 {
+	if list.Hidden != "" {
+		j.AddLog(list.Hidden)
+	}
+	if !flow.RescueCanPick(list) {
 		return &flow.CodedError{Code: "no-account", Message: "this server holds no account to rescue"}
 	}
 	req, err := j.WaitRescue(f.Host, list, strings.TrimSpace(params.Account), params.SetPassword, params.ClearTwoFactor)
@@ -46,6 +50,11 @@ func (d Deps) rescueAccount(ctx context.Context, j *Job) error {
 	req.ExpectServerID = list.ServerID
 	p := &progress{j: j, stepLabel: flow.RescueStepLabel}
 	res, err := d.Actions.RescueAccount(ctx, f, req, p.event)
+	if res.PasswordSet || res.TwoFactorCleared {
+		// A failure after the change still reports what the box saved.
+		j.SetResult("passwordSet", res.PasswordSet)
+		j.SetResult("twoFactorCleared", res.TwoFactorCleared)
+	}
 	if err := p.endWith(err); err != nil {
 		return err
 	}

@@ -2101,3 +2101,65 @@ func TestARelaunchFailureStopsOfferingUpdateNow(t *testing.T) {
 		t.Fatalf("after a relaunch failure: %+v notice %q", s.Update, s.Notice)
 	}
 }
+
+// On a server that lists administrators only, an account it does not list
+// is still offered for turning two-factor off: a door's proposed account
+// lands on that choice with its name filled in, and any other name can be
+// typed; no password is offered for it.
+func TestAnOlderServerStillTurnsOffAnUnlistedAccountsFactor(t *testing.T) {
+	fk := &fake{accountList: AccountList{Version: "1.4.0", AdminsOnly: true, Note: "lists administrators only",
+		Accounts: []RescueAccount{{Name: "alice", Role: "admin", Standing: "active"}}},
+		rescueRes: RescueResult{Account: RescueAccount{Name: "bob", Standing: "unknown"}, Version: "1.4.0", AdminsOnly: true, TwoFactorCleared: true}}
+	rec := &recorder{}
+	f := New(Recover, fk, rec.emit, map[string]string{"host": "203.0.113.9", "account": "bob"})
+	f.Start(context.Background())
+	f.Act(context.Background(), Input{Action: "list", Values: vpsForm()})
+	f.Wait()
+	s := rec.last()
+	pick, other := field(s, "account"), field(s, "otherAccount")
+	if pick.Value != RescueOtherAccount || other.Value != "bob" || other.When == nil || other.When.Equals != RescueOtherAccount {
+		t.Fatalf("pick %+v other %+v", pick, other)
+	}
+	if last := pick.Options[len(pick.Options)-1]; last.ID != RescueOtherAccount || !strings.Contains(last.Title, "two-factor only") {
+		t.Fatalf("options %+v", pick.Options)
+	}
+
+	// A name that cannot be carried is refused on its field.
+	f.Act(context.Background(), Input{Action: "next", Values: map[string]string{"account": RescueOtherAccount, "otherAccount": "-bob"}})
+	if s := rec.last(); s.Screen != "recover-pick" || field(s, "otherAccount").Error == "" {
+		t.Fatalf("%+v", s.Fields)
+	}
+	f.Act(context.Background(), Input{Action: "next", Values: map[string]string{"account": RescueOtherAccount, "otherAccount": "bob"}})
+	s = rec.last()
+	if s.Screen != "recover-action" || hasField(s, "setPassword") || hasField(s, "newPassword") ||
+		field(s, "clearTwoFactor").Value != "on" || !strings.Contains(field(s, "unlisted").Value, "only two-factor") {
+		t.Fatalf("action %+v", s.Fields)
+	}
+	f.Act(context.Background(), Input{Action: "next", Values: map[string]string{"setPassword": "on", "newPassword": "kettle-orbit-7", "newPasswordAgain": "kettle-orbit-7", "clearTwoFactor": "on"}})
+	if s := rec.last(); s.Screen != "recover-action" {
+		t.Fatalf("a password for an unlisted account went through: %q", s.Screen)
+	}
+	f.Act(context.Background(), Input{Action: "next", Values: map[string]string{"clearTwoFactor": "on"}})
+	f.Act(context.Background(), Input{Action: "rescue"})
+	f.Wait()
+	if len(fk.rescues) != 1 || fk.rescues[0].Request.Account != "bob" || fk.rescues[0].Request.NewPassword != "" || !fk.rescues[0].Request.ClearTwoFactor {
+		t.Fatalf("rescues %+v", fk.rescues)
+	}
+	if s := rec.last(); s.Screen != "recover-done" {
+		t.Fatalf("screen %q notice %q", s.Screen, s.Notice)
+	}
+}
+
+// Accounts the list leaves out are named on the pick screen.
+func TestThePickScreenSaysWhichAccountsAreLeftOut(t *testing.T) {
+	fk := rescueFake()
+	fk.accountList.Hidden = "1 account can't be rescued here (their names start with . or -); reset them in HyperDrop as an administrator."
+	rec := &recorder{}
+	f := New(Recover, fk, rec.emit, nil)
+	f.Start(context.Background())
+	f.Act(context.Background(), Input{Action: "list", Values: vpsForm()})
+	f.Wait()
+	if got := field(rec.last(), "hidden").Value; got != fk.accountList.Hidden {
+		t.Fatalf("hidden %q", got)
+	}
+}

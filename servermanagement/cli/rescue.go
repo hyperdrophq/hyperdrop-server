@@ -136,8 +136,10 @@ func rescueList(ctx context.Context, jobs Jobs, env Env, jsonMode bool, mode str
 	for _, a := range list.Accounts {
 		b.WriteString("\n  " + flow.RescueOptionTitle(a))
 	}
-	if list.Note != "" {
-		b.WriteString("\n" + list.Note)
+	for _, note := range []string{list.Note, list.Hidden} {
+		if note != "" {
+			b.WriteString("\n" + note)
+		}
 	}
 	return answer(env, jsonMode, list, b.String())
 }

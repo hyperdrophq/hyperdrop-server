@@ -275,7 +275,6 @@ func (j *Job) renderConfirmReset(s *flow.Screen, w *pending) {
 // fields are never filled.
 func (j *Job) renderRescue(s *flow.Screen, w *pending) {
 	rw := w.rescue
-	acct, _ := rw.list.Find(rw.account)
 	switch rw.stage {
 	case "pick":
 		s.Title = "Account rescue · " + w.host
@@ -283,11 +282,11 @@ func (j *Job) renderRescue(s *flow.Screen, w *pending) {
 			s.Title += " (HyperDrop " + rw.list.Version + ")"
 		}
 		s.Sub = j.agentSubject() + " asks to rescue an account. Pick it here; HyperDrop keeps running until you confirm."
-		s.Fields = append(s.Fields, flow.RescuePickFields(rw.list, rw.account, "")...)
+		s.Fields = append(s.Fields, flow.RescuePickFields(rw.list, rw.account, rw.other, "")...)
 		s.Actions = []flow.Action{{ID: ActRescueNext, Label: "Next", Primary: true, Enter: true}}
 	case "action":
-		s.Title = "Rescue " + rw.account + " on " + w.host
-		s.Fields = append(s.Fields, flow.RescueActionFields(acct, rw.setPassword, rw.clearTwoFactor, rw.errs)...)
+		s.Title = "Rescue " + rw.picked.Name + " on " + w.host
+		s.Fields = append(s.Fields, flow.RescueActionFields(rw.picked, rw.setPassword, rw.clearTwoFactor, rw.errs)...)
 		s.Fields = append(s.Fields, flow.Field{ID: "secrecy", Kind: flow.KindSafe,
 			Value: "A new password goes straight to your server over SSH. " + j.agentSubject() + " never sees it, and it is not saved."})
 		s.Actions = []flow.Action{{ID: ActRescueBack, Label: "Back"}, {ID: ActRescueNext, Label: "Continue", Primary: true, Enter: true}}

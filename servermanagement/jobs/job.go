@@ -249,13 +249,16 @@ type pending struct {
 }
 
 // rescueWait is an account rescue's state on the page: the list, the
-// screen it shows ("pick", "action" or "confirm"), the account picked, the
-// action screen's toggles ("on" or ""), the new password once the action
-// screen took it (a secret, never on State), and the refusals by field.
+// screen it shows ("pick", "action" or "confirm"), the pick screen's choice
+// and the name typed for another account, the account picked, the action
+// screen's toggles ("on" or ""), the new password once the action screen
+// took it (a secret, never on State), and the refusals by field.
 type rescueWait struct {
 	list           flow.AccountList
 	stage          string
 	account        string
+	other          string
+	picked         flow.RescueAccount
 	setPassword    string
 	clearTwoFactor string
 	password       string
@@ -816,9 +819,7 @@ func (j *Job) WaitRescue(host string, list flow.AccountList, account string, set
 		return flow.RescueRequest{}, &flow.CodedError{Code: "bad-target", Message: "an account rescue needs a host"}
 	}
 	rw := &rescueWait{list: list, stage: "pick", errs: map[string]string{}}
-	if _, ok := list.Find(strings.TrimSpace(account)); ok {
-		rw.account = strings.TrimSpace(account)
-	}
+	rw.account, rw.other = flow.ProposeRescuePick(list, account)
 	if setPassword {
 		rw.setPassword = "on"
 	}
@@ -836,16 +837,20 @@ func (j *Job) actRescue(w *pending, in flow.Input) {
 	rw.errs = map[string]string{}
 	switch {
 	case rw.stage == "pick" && in.Action == ActRescueNext:
-		name := strings.TrimSpace(in.Values[flow.FieldRescueAccount])
-		if _, ok := rw.list.Find(name); !ok {
-			j.notice = "Choose the account to rescue."
+		rw.account, rw.other = strings.TrimSpace(in.Values[flow.FieldRescueAccount]), strings.TrimSpace(in.Values[flow.FieldRescueOther])
+		acct, refusal := flow.PickRescueAccount(rw.list, in.Values)
+		if refusal != "" {
+			j.notice = refusal
 			return
 		}
-		rw.account, rw.stage = name, "action"
+		if acct.Unlisted && acct.Name != rw.picked.Name {
+			rw.setPassword, rw.clearTwoFactor = "", "on"
+		}
+		rw.picked, rw.stage = acct, "action"
 	case rw.stage == "action" && in.Action == ActRescueBack:
 		rw.stage, rw.password = "pick", ""
 	case rw.stage == "action" && in.Action == ActRescueNext:
-		acct, _ := rw.list.Find(rw.account)
+		acct := rw.picked
 		c := flow.ReadRescueChoice(in.Values)
 		j.noteSecret(c.Password)
 		j.noteSecret(c.Again)
@@ -873,9 +878,8 @@ func (j *Job) actRescue(w *pending, in flow.Input) {
 
 // rescueRequest is the rescue rw's screens chose.
 func rescueRequest(rw *rescueWait) flow.RescueRequest {
-	acct, _ := rw.list.Find(rw.account)
-	return flow.RescueRequest{Account: rw.account, NewPassword: rw.password,
-		ClearTwoFactor: rw.clearTwoFactor == "on" && acct.TwoFactor != "off"}
+	return flow.RescueRequest{Account: rw.picked.Name, NewPassword: rw.password,
+		ClearTwoFactor: rw.clearTwoFactor == "on" && rw.picked.TwoFactor != "off"}
 }
 
 // WaitHostKey waits for the person to trust presented, the SSH host key

@@ -174,3 +174,18 @@ func TestTheServersPasswordRefusalKeepsItsCode(t *testing.T) {
 		t.Fatalf("RescueAccount = %v, want password-common", err)
 	}
 }
+
+func TestTheRescuesNewRefusalsKeepTheirCodes(t *testing.T) {
+	for code, edit := range map[string]struct {
+		exit int
+		line string
+	}{"version-changed": {6, "RESCUE-VERSION-CHANGED"}, "server-updating": {7, "RESCUE-UPDATING"}} {
+		b := &rescueBox{version: "1.6.3", editExit: edit.exit, edit: []string{edit.line}}
+		a := rescueActions(t, b, "")
+		_, err := a.RescueAccount(context.Background(), rescueForm(), flow.RescueRequest{Account: "bob", ClearTwoFactor: true}, func(flow.Event) {})
+		var ce *flow.CodedError
+		if !errors.As(err, &ce) || ce.Code != code {
+			t.Fatalf("%s: err = %v", code, err)
+		}
+	}
+}

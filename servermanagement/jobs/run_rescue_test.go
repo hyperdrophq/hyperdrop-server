@@ -209,3 +209,51 @@ func screenField(s flow.Screen, id string) flow.Field {
 	}
 	return flow.Field{}
 }
+
+// On a server that lists administrators only, the job window offers an
+// account it does not list (the proposed one filled in) for turning
+// two-factor off alone.
+func TestAJobOffersAnUnlistedAccountsFactorOnAnOlderServer(t *testing.T) {
+	w := rescueWorld(t)
+	w.fake.accountList = flow.AccountList{Version: "1.4.0", AdminsOnly: true, Note: "lists administrators only",
+		Accounts: []flow.RescueAccount{{Name: "alice", Role: "admin", Standing: "active"}}}
+	w.fake.rescueRes = flow.RescueResult{Account: flow.RescueAccount{Name: "bob"}, Version: "1.4.0", AdminsOnly: true, TwoFactorCleared: true}
+	j := w.start(t, KindRescueAccount, flow.ConnectForm{Host: "203.0.113.9", Auth: "agent"}, Params{Account: "bob", ClearTwoFactor: true})
+	waitFor(t, j, "the rescue's screens", waiting(WaitRescue))
+	sc := j.Screen()
+	if screenField(sc, "account").Value != flow.RescueOtherAccount || screenField(sc, "otherAccount").Value != "bob" {
+		t.Fatalf("pick %+v", sc.Fields)
+	}
+	j.Act(flow.Input{Action: ActRescueNext, Values: map[string]string{"account": flow.RescueOtherAccount, "otherAccount": "bob"}})
+	sc = j.Screen()
+	if sc.Title != "Rescue bob on 203.0.113.9" || screenField(sc, "setPassword").ID != "" || screenField(sc, "clearTwoFactor").Value != "on" {
+		t.Fatalf("action %+v", sc)
+	}
+	j.Act(flow.Input{Action: ActRescueNext, Values: map[string]string{"setPassword": "on", "newPassword": rescuePW, "newPasswordAgain": rescuePW}})
+	if sc := j.Screen(); sc.Title != "Rescue bob on 203.0.113.9" {
+		t.Fatalf("a password for an unlisted account went through: %+v", sc)
+	}
+	j.Act(flow.Input{Action: ActRescueNext, Values: map[string]string{"clearTwoFactor": "on"}})
+	j.Act(flow.Input{Action: ActConfirm})
+	if s := ended(t, j); s.Status != StatusDone {
+		t.Fatalf("final %+v", s)
+	}
+	if r := w.fake.rescues[0]; r.Account != "bob" || r.NewPassword != "" || !r.ClearTwoFactor {
+		t.Fatalf("rescue %+v", r)
+	}
+}
+
+// A rescue that fails once the box saved the change still reports it.
+func TestAFailureAfterTheChangeReportsWhatWasSaved(t *testing.T) {
+	w := rescueWorld(t)
+	w.fake.rescueErr = &flow.CodedError{Message: "the change is saved, but starting the service failed (exit 1)"}
+	w.fake.rescueRes = flow.RescueResult{PasswordSet: true, TwoFactorCleared: true}
+	j := w.start(t, KindRescueAccount, flow.ConnectForm{Host: "203.0.113.9", Auth: "agent"}, Params{})
+	toRescueConfirm(t, j)
+	j.Act(flow.Input{Action: ActConfirm})
+	s := ended(t, j)
+	if s.Status != StatusFailed || s.Result["passwordSet"] != true || s.Result["twoFactorCleared"] != true ||
+		!strings.Contains(s.Error.Message, "change is saved") {
+		t.Fatalf("final %+v", s)
+	}
+}

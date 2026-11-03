@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -17,9 +18,12 @@ import (
 // The screens' fields and sentences are exported for the job window, which
 // asks the same things.
 
-// The action screen's field IDs.
+// The pick and action screens' field IDs. FieldRescueOther is the name
+// typed for RescueOtherAccount, the pick a server that lists
+// administrators only offers for any other account.
 const (
 	FieldRescueAccount       = "account"
+	FieldRescueOther         = "otherAccount"
 	FieldRescueSetPassword   = "setPassword"
 	FieldRescuePassword      = "newPassword"
 	FieldRescuePasswordAgain = "newPasswordAgain"
@@ -46,13 +50,62 @@ func ReadRescueChoice(v map[string]string) RescueChoice {
 	}
 }
 
+// RescueOtherAccount is the pick screen's choice of an account a server
+// that lists administrators only does not list.
+const RescueOtherAccount = "*other"
+
+// rescueNameRe is the names a rescue's commands carry: the server's rule
+// (metadb.ValidUsername) without a leading "." or "-"
+// (provision.ValidAccountName).
+var rescueNameRe = regexp.MustCompile(`^[a-z0-9_][a-z0-9._-]{2,31}$`)
+
+// ProposeRescuePick is the pick screen's choice for a proposed account: the
+// account itself when list holds it, RescueOtherAccount with the name
+// typed in when a list of administrators only does not, else nothing.
+func ProposeRescuePick(list AccountList, proposed string) (selected, other string) {
+	proposed = strings.TrimSpace(proposed)
+	if _, ok := list.Find(proposed); ok {
+		return proposed, ""
+	}
+	if list.AdminsOnly && proposed != "" {
+		return RescueOtherAccount, proposed
+	}
+	return "", ""
+}
+
+// PickRescueAccount reads the pick screen's values: a listed account, or,
+// on a list of administrators only, another name typed in, which only has
+// its second factor turned off. It answers the refusal sentence instead
+// when the values pick nothing it can rescue.
+func PickRescueAccount(list AccountList, v map[string]string) (RescueAccount, string) {
+	name := strings.TrimSpace(v[FieldRescueAccount])
+	if name == RescueOtherAccount && list.AdminsOnly {
+		name = strings.TrimSpace(v[FieldRescueOther])
+		if a, ok := list.Find(name); ok {
+			return a, ""
+		}
+		if !rescueNameRe.MatchString(name) {
+			return RescueAccount{}, "Type the account's name: 3 to 32 lowercase letters, digits, dots, underscores and hyphens, not starting with a dot or a hyphen."
+		}
+		return RescueAccount{Name: name, Standing: "unknown", Unlisted: true}, ""
+	}
+	if a, ok := list.Find(name); ok {
+		return a, ""
+	}
+	return RescueAccount{}, "Choose the account to rescue."
+}
+
 // CheckRescueChoice is the action screen's refusals by field ID, empty when
 // c can run on acct: something chosen, a new password both times alike and
 // within the server's length rule, and a factor to turn off only on an
-// account that may have one.
+// account that may have one. An unlisted account takes no password.
 func CheckRescueChoice(acct RescueAccount, c RescueChoice) map[string]string {
 	errs := map[string]string{}
 	clear := c.ClearTwoFactor && acct.TwoFactor != "off"
+	if acct.Unlisted && c.SetPassword {
+		errs[FieldRescueSetPassword] = "This server lists administrators only, so only two-factor can be turned off for " + acct.Name + "."
+		return errs
+	}
 	if !c.SetPassword && !clear {
 		errs[FieldRescueSetPassword] = "Choose what to change: a new password, turning off two-factor, or both."
 		return errs
@@ -104,24 +157,40 @@ func RescueOptionTitle(a RescueAccount) string {
 }
 
 // RescuePickFields are the pick screen's fields: the accounts as one
-// choice, with selected chosen, and the list's note when the server lists
-// administrators only. A list with no account says so instead.
-func RescuePickFields(list AccountList, selected, err string) []Field {
+// choice, with selected chosen; on a list of administrators only, a last
+// choice for any other account (two-factor only) with its name field
+// holding other, and the note saying why; and the sentence naming the
+// accounts left out, when there are any. A list with nothing to pick says
+// so instead.
+func RescuePickFields(list AccountList, selected, other, err string) []Field {
 	var out []Field
-	if len(list.Accounts) == 0 {
+	if len(list.Accounts) == 0 && !list.AdminsOnly {
 		out = append(out, Field{ID: "empty", Kind: KindNote, Value: "This server holds no account to rescue."})
 	} else {
 		pick := Field{ID: FieldRescueAccount, Kind: KindChoice, Label: "Account", Value: selected, Error: err}
 		for _, a := range list.Accounts {
 			pick.Options = append(pick.Options, Option{ID: a.Name, Title: RescueOptionTitle(a)})
 		}
+		if list.AdminsOnly {
+			pick.Options = append(pick.Options, Option{ID: RescueOtherAccount, Title: "Another account: turn off two-factor only"})
+		}
 		out = append(out, pick)
+		if list.AdminsOnly {
+			out = append(out, Field{ID: FieldRescueOther, Kind: KindText, Label: "Account name", Value: other,
+				When: &When{Field: FieldRescueAccount, Equals: RescueOtherAccount}})
+		}
 	}
 	if list.Note != "" {
 		out = append(out, Field{ID: "admins-only", Kind: KindNote, Value: list.Note})
 	}
+	if list.Hidden != "" {
+		out = append(out, Field{ID: "hidden", Kind: KindNote, Value: list.Hidden})
+	}
 	return out
 }
+
+// RescueCanPick reports whether the pick screen offers anything to pick.
+func RescueCanPick(list AccountList) bool { return len(list.Accounts) > 0 || list.AdminsOnly }
 
 // RescueActionFields are the action screen's fields for acct: the new
 // password typed twice and turning two-factor off, each behind its toggle
@@ -129,6 +198,14 @@ func RescuePickFields(list AccountList, selected, err string) []Field {
 // The secret fields are never filled.
 func RescueActionFields(acct RescueAccount, setPassword, clearTwoFactor string, errs map[string]string) []Field {
 	name := acct.Name
+	if acct.Unlisted {
+		return []Field{
+			{ID: "unlisted", Kind: KindNote, Value: "This server lists administrators only, so for " + name +
+				" only two-factor can be turned off here. Update the server to set its password, or reset it in HyperDrop signed in as an administrator."},
+			{ID: FieldRescueClearFactor, Kind: KindToggle, Label: "Turn off two-factor", Value: clearTwoFactor, Error: errs[FieldRescueSetPassword],
+				Help: name + " signs in with just the password, then sets up a fresh second factor."},
+		}
+	}
 	out := []Field{
 		{ID: FieldRescueSetPassword, Kind: KindToggle, Label: "Set a new password", Value: setPassword, Error: errs[FieldRescueSetPassword]},
 		{ID: FieldRescuePassword, Kind: KindSecret, Label: "New password", Error: errs[FieldRescuePassword],
@@ -272,9 +349,7 @@ func (f *Flow) rescueList(ctx context.Context, v map[string]string) {
 		f.rows = nil
 		f.accounts = &list
 		f.rescueUnlisted = !listed
-		if _, ok := list.Find(f.account); !ok {
-			f.account = ""
-		}
+		f.account, f.otherAccount = ProposeRescuePick(list, f.account)
 		f.step = "recover-pick"
 		f.mu.Unlock()
 		f.show()
@@ -291,24 +366,31 @@ func (f *Flow) rescueAct(ctx context.Context, step string, in Input) {
 		f.step = "recover-connect"
 		f.accounts = nil
 	case step == "recover-pick" && in.Action == "next":
-		name := strings.TrimSpace(in.Values[FieldRescueAccount])
-		if _, ok := f.accounts.Find(name); !ok {
-			f.errs[FieldRescueAccount] = "Choose the account to rescue."
+		f.account, f.otherAccount = strings.TrimSpace(in.Values[FieldRescueAccount]), strings.TrimSpace(in.Values[FieldRescueOther])
+		acct, refusal := PickRescueAccount(*f.accounts, in.Values)
+		if refusal != "" {
+			id := FieldRescueAccount
+			if f.account == RescueOtherAccount {
+				id = FieldRescueOther
+			}
+			f.errs[id] = refusal
 			break
 		}
-		if name != f.account {
+		if f.picked.Name != "" && acct.Name != f.picked.Name {
 			f.setPassword, f.clearTwoFactor = "", ""
 		}
-		f.account = name
+		if acct.Unlisted {
+			f.setPassword, f.clearTwoFactor = "", "on"
+		}
+		f.picked = acct
 		f.step = "recover-action"
 	case step == "recover-action" && in.Action == "back":
 		f.step = "recover-pick"
 		f.newPassword = ""
 	case step == "recover-action" && in.Action == "next":
-		acct, _ := f.accounts.Find(f.account)
 		c := ReadRescueChoice(in.Values)
 		f.setPassword, f.clearTwoFactor = in.Values[FieldRescueSetPassword], in.Values[FieldRescueClearFactor]
-		if errs := CheckRescueChoice(acct, c); len(errs) > 0 {
+		if errs := CheckRescueChoice(f.picked, c); len(errs) > 0 {
 			f.errs = errs
 			break
 		}
@@ -340,10 +422,9 @@ func (f *Flow) rescueAct(ctx context.Context, step string, in Input) {
 // rescueRequest is the rescue the confirm screen runs. Called with f.mu
 // held.
 func (f *Flow) rescueRequest() RescueRequest {
-	r := RescueRequest{Account: f.account, NewPassword: f.newPassword}
+	r := RescueRequest{Account: f.picked.Name, NewPassword: f.newPassword,
+		ClearTwoFactor: f.clearTwoFactor == "on" && f.picked.TwoFactor != "off"}
 	if f.accounts != nil {
-		acct, _ := f.accounts.Find(f.account)
-		r.ClearTwoFactor = f.clearTwoFactor == "on" && acct.TwoFactor != "off"
 		r.ExpectServerID = f.accounts.ServerID
 	}
 	return r
@@ -424,15 +505,19 @@ func (f *Flow) renderRescue(s *Screen) {
 			s.Title += " (HyperDrop " + f.accounts.Version + ")"
 		}
 		s.Sub = "Pick the account to rescue. HyperDrop keeps running until you confirm."
-		s.Fields = RescuePickFields(*f.accounts, f.account, f.errs[FieldRescueAccount])
+		s.Fields = RescuePickFields(*f.accounts, f.account, f.otherAccount, f.errs[FieldRescueAccount])
+		for i := range s.Fields {
+			if s.Fields[i].ID == FieldRescueOther {
+				s.Fields[i].Error = f.errs[FieldRescueOther]
+			}
+		}
 		s.Actions = []Action{{ID: "back", Label: "Back"}}
-		if len(f.accounts.Accounts) > 0 {
+		if RescueCanPick(*f.accounts) {
 			s.Actions = append(s.Actions, Action{ID: "next", Label: "Next", Primary: true, Enter: true})
 		}
 	case "recover-action":
-		acct, _ := f.accounts.Find(f.account)
-		s.Title = "Rescue " + f.account + " on " + host
-		s.Fields = RescueActionFields(acct, f.setPassword, f.clearTwoFactor, f.errs)
+		s.Title = "Rescue " + f.picked.Name + " on " + host
+		s.Fields = RescueActionFields(f.picked, f.setPassword, f.clearTwoFactor, f.errs)
 		s.Actions = []Action{{ID: "back", Label: "Back"}, {ID: "next", Label: "Continue", Primary: true, Enter: true}}
 	case "recover-confirm":
 		r := f.rescueRequest()

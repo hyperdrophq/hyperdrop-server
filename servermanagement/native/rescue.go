@@ -46,6 +46,9 @@ func (a *Actions) ListAccounts(ctx context.Context, f flow.ConnectForm, onEvent 
 	if list.AdminsOnly {
 		out.Note = provision.AdminsOnlyText(list.Version)
 	}
+	if list.Unrescuable > 0 {
+		out.Hidden = provision.UnrescuableText(list.Unrescuable)
+	}
 	for _, acct := range list.Accounts {
 		out.Accounts = append(out.Accounts, rescueAccount(acct))
 	}
@@ -101,6 +104,10 @@ func rescueError(p dialPlan, err error) error {
 		return &flow.CodedError{Code: "no-account", Message: err.Error()}
 	case errors.Is(err, provision.ErrUnitNotBack):
 		return &flow.CodedError{Code: "unit-not-back", Message: err.Error()}
+	case errors.Is(err, provision.ErrVersionChanged):
+		return &flow.CodedError{Code: "version-changed", Message: err.Error()}
+	case errors.Is(err, provision.ErrUpdating):
+		return &flow.CodedError{Code: "server-updating", Message: err.Error()}
 	}
 	return p.sshError(err)
 }

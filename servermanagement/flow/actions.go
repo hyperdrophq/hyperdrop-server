@@ -141,18 +141,24 @@ type RescueAccount struct {
 	Role      string `json:"role"`
 	Standing  string `json:"standing"`
 	TwoFactor string `json:"twoFactor,omitempty"`
+	// Unlisted is a name typed for a server that lists administrators only
+	// (AccountList.AdminsOnly): only its second factor can be turned off.
+	Unlisted bool `json:"unlisted,omitempty"`
 }
 
 // AccountList is what an account rescue's read pass found on a box: the
 // server's version, the identity derived from its volume (empty on a box
 // with no volume yet) and its accounts. AdminsOnly is set on a server too
 // old to list anyone but its administrators, and Note is then the sentence
-// that says so and how to reach the rest.
+// that says so and how to reach the rest. Hidden is the sentence naming
+// how many accounts the list leaves out because no rescue command can
+// carry their names, empty when it leaves out none.
 type AccountList struct {
 	Version    string          `json:"serverVersion"`
 	ServerID   string          `json:"serverID,omitempty"`
 	AdminsOnly bool            `json:"adminsOnly,omitempty"`
 	Note       string          `json:"note,omitempty"`
+	Hidden     string          `json:"hidden,omitempty"`
 	Accounts   []RescueAccount `json:"accounts"`
 }
 

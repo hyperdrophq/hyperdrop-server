@@ -166,7 +166,9 @@ type run struct {
 	signinServer string
 	signinUser   string
 
-	// recover: account is the account proposed or picked, accounts the read
+	// recover: account is the pick screen's choice (an account, or
+	// RescueOtherAccount with otherAccount typed), picked the account the
+	// action screen acts on, accounts the read
 	// pass's list, setPassword and clearTwoFactor the action screen's
 	// toggles ("on" or ""), newPassword the new password held from the
 	// action screen until the rescue ends, rescuing true while the read pass
@@ -174,6 +176,8 @@ type run struct {
 	// what it asked (without the password). rescueUnlisted is a box the
 	// list does not hold, whose identity the confirmation shows.
 	account        string
+	otherAccount   string
+	picked         RescueAccount
 	accounts       *AccountList
 	setPassword    string
 	clearTwoFactor string
