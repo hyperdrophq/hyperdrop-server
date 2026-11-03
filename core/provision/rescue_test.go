@@ -8,7 +8,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 const rescuePassword = "kettle-orbit-7"
@@ -172,7 +174,7 @@ func TestRescueSetsAPasswordAndClearsAFactor(t *testing.T) {
 	stop := s.indexOf(t, "systemctl stop hyperdrop")
 	edit := s.indexOf(t, "trap cleanup EXIT")
 	start := s.indexOf(t, "systemctl start hyperdrop")
-	verify := s.indexOf(t, "is-active")
+	verify := s.indexOf(t, "echo RESET-NOT-ACTIVE")
 	if !(upload < stop && stop < edit && edit < start && start < verify) {
 		t.Fatalf("order wrong: %v", s.execs)
 	}
@@ -228,6 +230,7 @@ const fakeServerBin = `#!/bin/sh
 log=$(dirname "$0")/calls
 echo "$*" >> "$log"
 case "$1" in
+version) echo "${FAKE_VERSION:-1.6.3}" ;;
 accounts) printf "alice\tadmin\tactive\ton\nbob\tuser\tsuspended\toff\n" ;;
 admins) echo alice ;;
 setpassword) cat "$HYPERDROP_PASSWORD_FILE" > "$(dirname "$0")/got"; ls -ld "$(dirname "$HYPERDROP_PASSWORD_FILE")" "$HYPERDROP_PASSWORD_FILE" >> "$(dirname "$0")/modes"; rm -f "$HYPERDROP_PASSWORD_FILE"; echo SETPASSWORD-DONE ;;
@@ -240,7 +243,7 @@ esac
 // runEdit runs the edit rescueEdit composes, through the same sh -c wrapping
 // the rescue uses, against fakeServerBin in a scratch directory, with the
 // password uploaded where the rescue uploads it.
-func runEdit(t *testing.T, o RescueOptions, adminsOnly bool) (out string, exit int, dir string) {
+func runEdit(t *testing.T, o RescueOptions, adminsOnly bool, env ...string) (out string, exit int, dir string) {
 	t.Helper()
 	dir = t.TempDir()
 	bin := filepath.Join(dir, "hyperdrop-server")
@@ -255,10 +258,11 @@ func runEdit(t *testing.T, o RescueOptions, adminsOnly bool) (out string, exit i
 	if err := os.WriteFile(filepath.Join(upload, "password"), []byte(o.NewPassword), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	script := rescueEdit(o, adminsOnly, true, upload)
+	script := rescueEdit(o, "1.6.3", adminsOnly, true, upload)
 	script = strings.ReplaceAll(script, remoteBin, bin)
 	script = strings.ReplaceAll(script, remoteDataDir, dir)
 	cmd := exec.Command("sh", "-c", "sh -c '"+script+"'")
+	cmd.Env = append(os.Environ(), env...)
 	b, _ := cmd.CombinedOutput()
 	if _, err := os.Stat(upload); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the upload directory survived the edit: %v", err)
@@ -291,7 +295,7 @@ func TestTheRescueEditRuns(t *testing.T) {
 		t.Fatalf("the seed directory survived: %v", err)
 	}
 	calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
-	if string(calls) != "accounts\nsetpassword bob\nreset2fa bob\n" {
+	if string(calls) != "version\naccounts\nsetpassword bob\nreset2fa bob\n" {
 		t.Fatalf("calls:\n%s", calls)
 	}
 
@@ -299,7 +303,7 @@ func TestTheRescueEditRuns(t *testing.T) {
 	o = rescueOpts("mallory")
 	out, exit, dir = runEdit(t, o, false)
 	calls, _ = os.ReadFile(filepath.Join(dir, "calls"))
-	if exit != 4 || !strings.Contains(out, "RESCUE-NO-ACCOUNT") || string(calls) != "accounts\n" {
+	if exit != 4 || !strings.Contains(out, "RESCUE-NO-ACCOUNT") || string(calls) != "version\naccounts\n" {
 		t.Fatalf("exit %d, calls %q:\n%s", exit, calls, out)
 	}
 
@@ -309,8 +313,16 @@ func TestTheRescueEditRuns(t *testing.T) {
 	out, exit, dir = runEdit(t, o, true)
 	calls, _ = os.ReadFile(filepath.Join(dir, "calls"))
 	got, _ = os.ReadFile(filepath.Join(dir, "got"))
-	if exit != 0 || string(calls) != "admins\nresetadmin\n" || string(got) != o.NewPassword {
+	if exit != 0 || string(calls) != "version\nadmins\nresetadmin\n" || string(got) != o.NewPassword {
 		t.Fatalf("exit %d, calls %q, got %q:\n%s", exit, calls, got, out)
+	}
+
+	// A binary that rolled back since the read pass is asked nothing more.
+	o = rescueOpts("bob")
+	out, exit, dir = runEdit(t, o, false, "FAKE_VERSION=1.6.2")
+	calls, _ = os.ReadFile(filepath.Join(dir, "calls"))
+	if exit != 6 || !strings.Contains(out, "RESCUE-VERSION-CHANGED") || string(calls) != "version\n" {
+		t.Fatalf("exit %d, calls %q:\n%s", exit, calls, out)
 	}
 }
 
@@ -474,7 +486,7 @@ func TestRescueUnitNotBack(t *testing.T) {
 		lines  []string
 		exit   int
 		err    error
-	}{{"is-active", []string{"RESET-NOT-ACTIVE"}, 0, nil}}, s.answers...)
+	}{{"echo RESET-NOT-ACTIVE", []string{"RESET-NOT-ACTIVE"}, 0, nil}}, s.answers...)
 	res, err := RescueAccount(resetDialer{s}, rescueOpts("bob"))
 	if !errors.Is(err, ErrUnitNotBack) || !res.PasswordSet {
 		t.Fatalf("err = %v, res = %+v, want ErrUnitNotBack with the change saved", err, res)
@@ -497,5 +509,164 @@ func TestRescueCancelAfterStopRestarts(t *testing.T) {
 	}
 	if !s.sent("systemctl start hyperdrop") || s.sent("trap cleanup EXIT") {
 		t.Fatalf("ran %v", s.execs)
+	}
+}
+
+// The edit checks, with the unit stopped and before any subcommand, that the
+// binary still answers the version the read pass found and that no update
+// runs: a rollback between the two would leave a binary that serves on
+// accounts or setpassword. Either is refused with the unit started again.
+func TestTheEditRefusesAChangedVersionOrARunningUpdate(t *testing.T) {
+	for code, marker := range map[int]string{6: "RESCUE-VERSION-CHANGED", 7: "RESCUE-UPDATING"} {
+		s := rescueSession("1.6.3", newAccounts, nil)
+		s.answers = append([]struct {
+			substr string
+			lines  []string
+			exit   int
+			err    error
+		}{{"trap cleanup EXIT", []string{marker}, code, nil}}, s.answers...)
+		res, err := RescueAccount(resetDialer{s}, rescueOpts("bob"))
+		want := ErrVersionChanged
+		if code == 7 {
+			want = ErrUpdating
+		}
+		if !errors.Is(err, want) || res.PasswordSet {
+			t.Fatalf("exit %d: err = %v, res %+v", code, err, res)
+		}
+		if s.indexOf(t, "systemctl start hyperdrop") < s.indexOf(t, "trap cleanup EXIT") {
+			t.Fatalf("exit %d: not restarted: %v", code, s.execs)
+		}
+	}
+	script := rescueEdit(rescueOpts("bob"), "1.6.3", false, true, "/tmp/hyperdrop-rescue.Ab12Cd")
+	version := strings.Index(script, `"$(`+remoteBin+` version 2>/dev/null)" = "1.6.3"`)
+	updating := strings.Index(script, "systemctl is-active --quiet hyperdrop-update.service")
+	first := strings.Index(script, remoteBin+" accounts")
+	if version < 0 || updating < 0 || version > first || updating > first {
+		t.Fatalf("the checks do not come first:\n%s", script)
+	}
+}
+
+// An update running when the rescue reads the box is refused before
+// anything uploads or stops.
+func TestARescueRefusesWhileAnUpdateRuns(t *testing.T) {
+	s := &resetSession{}
+	s.answer("command -v systemctl", 0, "RESCUE-SECRET:"+testSecretB64, "RESCUE-VERSION:1.6.3", "RESCUE-UPDATING")
+	s.answer(" accounts", 0, newAccounts...)
+	if _, err := RescueAccount(resetDialer{s}, rescueOpts("bob")); !errors.Is(err, ErrUpdating) {
+		t.Fatalf("err = %v, want ErrUpdating", err)
+	}
+	if s.sent("systemctl stop") || len(s.uploads) != 0 {
+		t.Fatalf("acted during an update: %v", s.execs)
+	}
+	if pre := s.execs[s.indexOf(t, "command -v systemctl")]; !strings.Contains(pre, "systemctl is-active --quiet hyperdrop-update.service") {
+		t.Fatalf("the read pass does not ask: %q", pre)
+	}
+}
+
+// A name the commands cannot carry (a leading "." or "-") is not listed,
+// but counted, so the window can say some accounts are not offered.
+func TestAccountsTheCommandsCannotNameAreCounted(t *testing.T) {
+	s := rescueSession("1.6.3", append([]string{"-dash\tuser\tactive\toff", ".dot\tadmin\tactive\ton", "accounts: a warning on stderr"}, newAccounts...), nil)
+	list, err := ListAccounts(resetDialer{s}, rescueTarget())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Accounts) != 3 || list.Unrescuable != 1+1 {
+		t.Fatalf("list = %+v", list)
+	}
+	s = rescueSession("1.4.0", nil, []string{".dot\tactive", "alice\tactive"})
+	if list, _ = ListAccounts(resetDialer{s}, rescueTarget()); len(list.Accounts) != 1 || list.Unrescuable != 1 {
+		t.Fatalf("list = %+v", list)
+	}
+	if got := UnrescuableText(2); got != "2 accounts can't be rescued here (their names start with . or -); reset them in HyperDrop as an administrator." {
+		t.Fatalf("text %q", got)
+	}
+	if got := UnrescuableText(1); !strings.HasPrefix(got, "1 account can't") {
+		t.Fatalf("text %q", got)
+	}
+}
+
+// The read pass removes what a dropped run left behind: the login's upload
+// directories and the service account's seed directories, past their
+// minutes of use.
+func TestTheReadPassRemovesStaleSecretDirectories(t *testing.T) {
+	s := rescueSession("1.6.3", newAccounts, nil)
+	if _, err := ListAccounts(resetDialer{s}, rescueTarget()); err != nil {
+		t.Fatal(err)
+	}
+	login := s.execs[s.indexOf(t, `-name "hyperdrop-rescue.*"`)]
+	if strings.HasPrefix(login, "sudo") || !strings.Contains(login, `-user "$(id -u)"`) || !strings.Contains(login, "-mmin +2") {
+		t.Fatalf("the login's sweep: %q", login)
+	}
+	seeds := s.execs[s.indexOf(t, `-name "hyperdrop-seed.*"`)]
+	if !strings.Contains(seeds, "as_svc find /tmp") || !strings.Contains(seeds, "-mmin +2") {
+		t.Fatalf("the service account's sweep: %q", seeds)
+	}
+}
+
+// A start that fails after the change says the change is saved.
+func TestAStartFailureAfterTheChangeSaysItIsSaved(t *testing.T) {
+	s := rescueSession("1.6.3", newAccounts, nil)
+	s.answers = append([]struct {
+		substr string
+		lines  []string
+		exit   int
+		err    error
+	}{{"systemctl start", []string{"Job failed"}, 1, nil}}, s.answers...)
+	res, err := RescueAccount(resetDialer{s}, rescueOpts("bob"))
+	if err == nil || !strings.Contains(err.Error(), "change is saved") || !res.PasswordSet || !res.TwoFactorCleared {
+		t.Fatalf("err = %v, res = %+v", err, res)
+	}
+}
+
+// A hang-up while the edit runs still removes the upload and the seed.
+func TestTheEditCleansUpOnAHangUp(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a POSIX shell")
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "hyperdrop-server")
+	slow := `#!/bin/sh
+case "$1" in
+version) echo 1.6.3 ;;
+accounts) printf "bob\tuser\tactive\toff\n" ;;
+setpassword) dirname "$HYPERDROP_PASSWORD_FILE" > "$(dirname "$0")/seeddir"; touch "$(dirname "$0")/started"; sleep 1 ;;
+esac
+`
+	if err := os.WriteFile(bin, []byte(slow), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	upload, err := os.MkdirTemp("/tmp", "hyperdrop-rescue.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(upload) })
+	os.WriteFile(filepath.Join(upload, "password"), []byte(rescuePassword), 0o600)
+	o := rescueOpts("bob")
+	o.ClearTwoFactor = false
+	script := strings.ReplaceAll(strings.ReplaceAll(rescueEdit(o, "1.6.3", false, true, upload), remoteBin, bin), remoteDataDir, dir)
+	cmd := exec.Command("sh", "-c", script)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 200; i++ {
+		if _, err := os.Stat(filepath.Join(dir, "started")); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cmd.Process.Signal(syscall.SIGHUP)
+	cmd.Wait()
+	if cmd.ProcessState.ExitCode() == 0 {
+		t.Fatal("the edit went on after a hang-up")
+	}
+	seedDir, _ := os.ReadFile(filepath.Join(dir, "seeddir"))
+	for _, p := range []string{upload, strings.TrimSpace(string(seedDir))} {
+		if p == "" {
+			t.Fatal("the seed directory was never named")
+		}
+		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s survived the hang-up: %v", p, err)
+		}
 	}
 }

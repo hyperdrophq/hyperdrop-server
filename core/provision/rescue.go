@@ -45,6 +45,24 @@ var ErrAdminsOnly = errors.New("this server lists administrators only")
 // ErrNoAccount: the box holds no account by the name the rescue was given.
 var ErrNoAccount = errors.New("no such account on this server")
 
+// ErrVersionChanged: the server binary answered another version once the
+// unit was stopped than the read pass found (an update or its rollback ran
+// between the two), so nothing was changed.
+var ErrVersionChanged = errors.New("the server changed version while the rescue ran, so nothing was changed; try again")
+
+// ErrUpdating: the box's updater is installing a release, so nothing was
+// changed.
+var ErrUpdating = errors.New("the server is installing an update, so nothing was changed; try again in a minute")
+
+// updateUnit is the systemd unit provisioning installs to install a staged
+// release (provision.sh's UPDATE_SERVICE).
+const updateUnit = "hyperdrop-update.service"
+
+// staleMinutes is how old a rescue's upload or seed directory must be
+// before a later read pass removes it as left behind by a dropped run; a
+// run of its own uses one for seconds.
+const staleMinutes = "2"
+
 // PasswordRefusedError is a new password the server's rule refuses. Code is
 // the API's code for the rule: password-too-short, password-too-long or
 // password-common.
@@ -105,6 +123,19 @@ type RescueList struct {
 	// AdminsOnly: the server is older than AccountRescueSince, so only its
 	// administrators are listed and only they can have a password set.
 	AdminsOnly bool `json:"adminsOnly,omitempty"`
+	// Unrescuable counts the listed accounts whose names no rescue command
+	// can carry (a leading "." or "-"), which Accounts leaves out.
+	Unrescuable int `json:"unrescuable,omitempty"`
+}
+
+// UnrescuableText is the sentence a rescue surface shows for n accounts it
+// leaves out of its list.
+func UnrescuableText(n int) string {
+	what := fmt.Sprintf("%d accounts can't", n)
+	if n == 1 {
+		what = "1 account can't"
+	}
+	return what + " be rescued here (their names start with . or -); reset them in HyperDrop as an administrator."
 }
 
 // Find answers the listed account named name.
@@ -211,23 +242,34 @@ func ListAccounts(d Dialer, o RescueTarget) (RescueList, error) {
 	return readRescue(rescueRunner{ctx: ctx, session: session, user: o.User}, o)
 }
 
-// readRescue is the read pass both ListAccounts and RescueAccount run:
-// nothing on the box changes, so a cancel or a box that never answers
-// abandons it.
+// readRescue is the read pass both ListAccounts and RescueAccount run. It
+// changes nothing on the box but what a dropped run left behind: the SSH
+// login's upload directories and the service account's seed directories,
+// past staleMinutes. A cancel or a box that never answers abandons it.
 func readRescue(r rescueRunner, o RescueTarget) (RescueList, error) {
+	// The login's own sweep runs as the login, which owns its uploads.
+	r.session.Execute(`find /tmp -maxdepth 1 -type d -name "hyperdrop-rescue.*" -user "$(id -u)" -mmin +`+staleMinutes+
+		` -exec rm -rf {} + 2>/dev/null || true`, func(string) {})
 	var pre []string
 	if err := preflight(r.ctx, r.session, "the rescue's first check", func() error {
 		var err error
 		pre, _, err = r.run(`command -v systemctl >/dev/null 2>&1 || { echo RESCUE-NO-SYSTEMD; exit 0; }; ` +
+			`systemctl is-active --quiet ` + updateUnit + ` && echo RESCUE-UPDATING; ` +
 			`test -x ` + remoteBin + ` && echo RESCUE-VERSION:$(` + remoteBin + ` version 2>/dev/null); ` +
-			asServiceFunction + `test -f ` + remoteDataDir + `/secret && echo RESCUE-SECRET:$(as_svc base64 ` + remoteDataDir + `/secret | tr -d "\n") || true`)
+			asServiceFunction + `as_svc find /tmp -maxdepth 1 -type d -name "hyperdrop-seed.*" -user "${SVC_USER:-hyperdrop}" -mmin +` + staleMinutes +
+			` -exec rm -rf {} + 2>/dev/null; ` +
+			`test -f ` + remoteDataDir + `/secret && echo RESCUE-SECRET:$(as_svc base64 ` + remoteDataDir + `/secret | tr -d "\n") || true`)
 		return err
 	}); err != nil {
 		return RescueList{}, err
 	}
+	updating := false
 	version, secretB64 := "", ""
 	for _, l := range pre {
 		l = strings.TrimSpace(l)
+		if l == "RESCUE-UPDATING" {
+			updating = true
+		}
 		if l == "RESCUE-NO-SYSTEMD" {
 			return RescueList{}, errors.New("this server does not run under systemd, so Server Management cannot manage its service. On a Synology, open HyperDrop's page in DSM and use its admin rescue")
 		}
@@ -246,6 +288,9 @@ func readRescue(r rescueRunner, o RescueTarget) (RescueList, error) {
 	}
 	if err := checkIdentity(o.Host, secretB64, o.ExpectServerID); err != nil {
 		return RescueList{}, err
+	}
+	if updating {
+		return RescueList{}, ErrUpdating
 	}
 	if version == "" {
 		return RescueList{}, fmt.Errorf("no HyperDrop server is installed at %s on this machine", remoteBin)
@@ -270,19 +315,27 @@ func readRescue(r rescueRunner, o RescueTarget) (RescueList, error) {
 	if exit != 0 {
 		return RescueList{}, remoteFail("listing the accounts", lines, exit, nil)
 	}
-	list.Accounts = parseRescueAccounts(lines, list.AdminsOnly)
+	list.Accounts, list.Unrescuable = parseRescueAccounts(lines, list.AdminsOnly)
 	return list, nil
 }
+
+// serverNameRe is the server's own account name rule (metadb.ValidUsername).
+var serverNameRe = regexp.MustCompile(`^[a-z0-9._-]{3,32}$`)
 
 // parseRescueAccounts reads the accounts subcommand's lines, or, from a
 // server older than AccountRescueSince, admins --standing's (a server that
 // ignores the flag prints names alone, whose standing is unknown). A line
-// that is not an account (an error the command printed) is skipped.
-func parseRescueAccounts(lines []string, adminsOnly bool) []RescueAccountInfo {
-	var out []RescueAccountInfo
+// that is not an account (an error the command printed) is skipped; an
+// account whose name no rescue command can carry is counted in unrescuable
+// instead of listed.
+func parseRescueAccounts(lines []string, adminsOnly bool) (out []RescueAccountInfo, unrescuable int) {
 	for _, l := range lines {
 		f := strings.Split(strings.TrimSpace(l), "\t")
+		if !serverNameRe.MatchString(f[0]) || (adminsOnly && len(f) > 2) || (!adminsOnly && len(f) != 4) {
+			continue
+		}
 		if !validAccountName(f[0]) {
+			unrescuable++
 			continue
 		}
 		if adminsOnly {
@@ -299,7 +352,7 @@ func parseRescueAccounts(lines []string, adminsOnly bool) []RescueAccountInfo {
 		}
 		out = append(out, RescueAccountInfo{Name: f[0], Role: f[1], Standing: f[2], TwoFactor: f[3]})
 	}
-	return out
+	return out, unrescuable
 }
 
 // checkIdentity holds the box to expect when it is set: the secret must be
@@ -402,7 +455,7 @@ func RescueAccount(d Dialer, o RescueOptions) (RescueResult, error) {
 	}
 
 	step("edit")
-	lines, exit, err := r.run(rescueEdit(o, list.AdminsOnly, listed, upload))
+	lines, exit, err := r.run(rescueEdit(o, list.Version, list.AdminsOnly, listed, upload))
 	res.PasswordSet = slices.Contains(lines, "RESCUE-PASSWORD-SET")
 	res.TwoFactorCleared = slices.Contains(lines, "RESET2FA-DONE")
 	switch {
@@ -415,6 +468,12 @@ func RescueAccount(d Dialer, o RescueOptions) (RescueResult, error) {
 	case exit == 5:
 		restart()
 		return res, &PasswordRefusedError{Code: refusalCode(lines)}
+	case exit == 6:
+		restart()
+		return res, ErrVersionChanged
+	case exit == 7:
+		restart()
+		return res, ErrUpdating
 	case exit != 0 || !slices.Contains(lines, "RESCUE-DONE"):
 		restart()
 		failed := remoteFail("rescuing the account", lines, exit, nil)
@@ -426,7 +485,8 @@ func RescueAccount(d Dialer, o RescueOptions) (RescueResult, error) {
 
 	step("start")
 	if lines, exit, err := r.run("systemctl start " + remoteUnit); err != nil || exit != 0 {
-		return res, remoteFail("starting the service", lines, exit, err)
+		return res, fmt.Errorf("the change is saved, but %w; check `systemctl status hyperdrop` on the box",
+			remoteFail("starting the service", lines, exit, err))
 	}
 
 	step("verify")
@@ -472,12 +532,19 @@ func uploadSecret(ctx context.Context, session Session, secret string) (string, 
 // administrator it does not know; then it copies the uploaded password into
 // a 0600 seed in a fresh directory the service account owns, runs
 // setpassword (or resetadmin) and, when asked, reset2fa. The upload and the
-// seed directory are removed on exit whatever happened. Exit 4: the account
-// is gone; 5: the server refused the password (its code on the output).
-func rescueEdit(o RescueOptions, adminsOnly, listed bool, upload string) string {
+// seed directory are removed on exit whatever happened, a hang-up or an
+// interrupt included. Before any subcommand it checks that the binary still
+// answers version, the one the read pass found, and that no update is
+// installing: a binary rolled back below AccountRescueSince would serve on
+// accounts or setpassword. Exit 4: the account is gone; 5: the server
+// refused the password (its code on the output); 6: the version changed;
+// 7: an update is installing.
+func rescueEdit(o RescueOptions, version string, adminsOnly, listed bool, upload string) string {
 	svc := "as_svc env HYPERDROP_DATA=" + remoteDataDir + " "
 	var b strings.Builder
-	b.WriteString(`UP=` + upload + `; sd=; cleanup() { if [ -n "$UP" ]; then rm -rf "$UP"; fi; if [ -n "$sd" ]; then rm -rf "$sd"; fi; }; trap cleanup EXIT; `)
+	b.WriteString(`UP=` + upload + `; sd=; cleanup() { if [ -n "$UP" ]; then rm -rf "$UP"; fi; if [ -n "$sd" ]; then rm -rf "$sd"; fi; }; trap cleanup EXIT; trap "exit 129" HUP INT TERM; `)
+	b.WriteString(`if systemctl is-active --quiet ` + updateUnit + ` 2>/dev/null; then echo RESCUE-UPDATING; exit 7; fi; `)
+	b.WriteString(`[ "$(` + remoteBin + ` version 2>/dev/null)" = "` + version + `" ] || { echo RESCUE-VERSION-CHANGED; exit 6; }; `)
 	b.WriteString(asServiceFunction)
 	if listed {
 		lister := " accounts"
