@@ -1001,3 +1001,318 @@ func TestDisableTOTPOnAPrevReleaseVolumeOpenedAsIs(t *testing.T) {
 		})
 	}
 }
+
+// enrolTOTP confirms a second factor for name on db.
+func enrolTOTP(t *testing.T, db *metadb.DB, name string) {
+	t.Helper()
+	secret, err := db.StartTOTP(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	otp, err := totp.Code(secret, totp.StepAt(now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ConfirmTOTP(name, otp, now); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// accounts lists every account, administrators and users alike, with what
+// a rescue needs to show before anything is chosen: role, whether it can
+// sign in and whether a second factor is on. Like admins it is silent on a
+// directory with no database and leaves none behind.
+func TestRunAccountsListsEveryAccount(t *testing.T) {
+	empty := t.TempDir()
+	exit := -1
+	out, errOut := captureOutput(t, func() { exit = runAccounts(empty, nil) })
+	if exit != 0 || out != "" || errOut != "" {
+		t.Fatalf("empty dir: exit %d, stdout %q, stderr %q", exit, out, errOut)
+	}
+	if _, err := os.Stat(filepath.Join(empty, metadb.FileName)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("accounts created a database: %v", err)
+	}
+
+	dir := t.TempDir()
+	db, err := metadb.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.EnsureAdmin("dana", "pw"); err != nil {
+		t.Fatal(err)
+	}
+	enrolTOTP(t, db, "dana")
+	yes, past := true, time.Now().Add(-time.Hour)
+	for name, s := range map[string]metadb.Settings{
+		"bob":   {},
+		"carol": {Disabled: &yes},
+		"erin":  {AccountExpiresAt: &past},
+	} {
+		if _, err := db.CreateUser(name, "pw", metadb.RoleUser, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	out, errOut = captureOutput(t, func() { exit = runAccounts(dir, nil) })
+	want := "bob\tuser\tactive\toff\ncarol\tuser\tsuspended\toff\ndana\tadmin\tactive\ton\nerin\tuser\texpired\toff\n"
+	if exit != 0 || out != want || errOut != "" {
+		t.Fatalf("exit %d, stdout %q, stderr %q", exit, out, errOut)
+	}
+	out, _ = captureOutput(t, func() { exit = runAccounts(dir, []string{"--standing"}) })
+	if exit != 2 || out != "" {
+		t.Fatalf("an argument: exit %d, stdout %q", exit, out)
+	}
+}
+
+// writeSeed writes password into a fresh seed file and answers its path.
+func writeSeed(t *testing.T, password string) string {
+	t.Helper()
+	seed := filepath.Join(t.TempDir(), "password.seed")
+	if err := os.WriteFile(seed, []byte(password), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return seed
+}
+
+// wantSeedGone fails while the seed is still on disk: the password must not
+// outlive the command, whatever its outcome.
+func wantSeedGone(t *testing.T, seed string) {
+	t.Helper()
+	if _, err := os.Lstat(seed); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the seed is still on disk: %v", err)
+	}
+}
+
+// setpassword sets an ordinary account's password, removes the seed and
+// signs the account out everywhere: its device tokens and its live device
+// links go with the old password.
+func TestRunSetPasswordSetsAnyAccountsPasswordAndSignsItOut(t *testing.T) {
+	dir := t.TempDir()
+	db, err := metadb.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.EnsureAdmin("dana", "first-password"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.CreateUser("bob", "first-password", metadb.RoleUser, metadb.Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := db.MintToken("bob", "laptop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := db.User("bob")
+	if err != nil || len(u.Tokens) != 1 {
+		t.Fatalf("bob's tokens: %v %v", u.Tokens, err)
+	}
+	if _, _, err := db.MintDeviceLink("bob", u.Tokens[0].ID, "mark", true, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	seed := writeSeed(t, "a-new-password")
+	exit := -1
+	out, errOut := captureOutput(t, func() { exit = runSetPassword(dir, []string{"bob"}, seed) })
+	if exit != 0 || out != "SETPASSWORD-DONE\n" || errOut != "" {
+		t.Fatalf("exit %d, stdout %q, stderr %q", exit, out, errOut)
+	}
+	wantSeedGone(t, seed)
+
+	db, err = metadb.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Authenticate("bob", "a-new-password"); err != nil {
+		t.Fatalf("the new password does not sign in: %v", err)
+	}
+	if _, err := db.Authenticate("bob", "first-password"); err == nil {
+		t.Fatal("the replaced password still signs in")
+	}
+	if _, err := db.UserByToken(raw, metadb.ClientInfo{}); err == nil {
+		t.Fatal("bob's device token survived the new password")
+	}
+	if _, err := db.Authenticate("dana", "first-password"); err != nil {
+		t.Fatalf("another account's password changed: %v", err)
+	}
+	sqlDB, err := sql.Open("sqlite", filepath.Join(dir, metadb.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sqlDB.Close()
+	var links int
+	if err := sqlDB.QueryRow(`SELECT count(*) FROM device_links WHERE username = 'bob'`).Scan(&links); err != nil || links != 0 {
+		t.Fatalf("bob's live device links: %d, %v", links, err)
+	}
+}
+
+// setpassword never creates an account: a name the volume does not hold
+// exits 4 and leaves the accounts as they were.
+func TestRunSetPasswordNeverCreatesAnAccount(t *testing.T) {
+	dir := t.TempDir()
+	db, err := metadb.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.EnsureAdmin("dana", "pw"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	seed := writeSeed(t, "a-new-password")
+	exit := -1
+	out, errOut := captureOutput(t, func() { exit = runSetPassword(dir, []string{"mallory"}, seed) })
+	if exit != 4 || out != "" || !strings.Contains(errOut, "no account mallory") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", exit, out, errOut)
+	}
+	wantSeedGone(t, seed)
+	db, err = metadb.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.User("mallory"); !errors.Is(err, metadb.ErrUserNotFound) {
+		t.Fatalf("mallory: %v, want ErrUserNotFound", err)
+	}
+}
+
+// A password the server's own rule refuses exits 5 with the API's code on
+// stderr, changes nothing and still removes the seed.
+func TestRunSetPasswordRefusesWhatTheServerRefuses(t *testing.T) {
+	dir := t.TempDir()
+	db, err := metadb.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.CreateUser("bob", "first-password", metadb.RoleUser, metadb.Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for code, password := range map[string]string{
+		"password-too-short": "x7q",
+		"password-too-long":  strings.Repeat("x", metadb.MaxPasswordBytes+1),
+		"password-common":    "password1",
+	} {
+		seed := writeSeed(t, password)
+		exit := -1
+		out, errOut := captureOutput(t, func() { exit = runSetPassword(dir, []string{"bob"}, seed) })
+		if exit != 5 || out != "" || !strings.Contains(errOut, code) {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q", code, exit, out, errOut)
+		}
+		if strings.Contains(errOut, password) {
+			t.Errorf("%s: stderr quotes the password: %q", code, errOut)
+		}
+		wantSeedGone(t, seed)
+	}
+	db, err = metadb.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Authenticate("bob", "first-password"); err != nil {
+		t.Fatalf("a refused password changed bob's: %v", err)
+	}
+}
+
+// No seed named, a missing seed and a bad account name exit 2; the seed a
+// bad name came with is still removed.
+func TestRunSetPasswordUsage(t *testing.T) {
+	dir := t.TempDir()
+	for name, seed := range map[string]string{
+		"no seed named":  "",
+		"a missing seed": filepath.Join(t.TempDir(), "absent.seed"),
+	} {
+		exit := -1
+		captureOutput(t, func() { exit = runSetPassword(dir, []string{"bob"}, seed) })
+		if exit != 2 {
+			t.Errorf("%s: exit = %d, want 2", name, exit)
+		}
+	}
+	for name, args := range map[string][]string{
+		"no account":   nil,
+		"a bad name":   {"Bob Smith"},
+		"two accounts": {"bob", "carol"},
+	} {
+		seed := writeSeed(t, "a-new-password")
+		exit := -1
+		captureOutput(t, func() { exit = runSetPassword(dir, args, seed) })
+		if exit != 2 {
+			t.Errorf("%s: exit = %d, want 2", name, exit)
+		}
+		wantSeedGone(t, seed)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, metadb.FileName)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a refused run created a database: %v", err)
+	}
+}
+
+// accounts and setpassword run on a volume the previous release made, the
+// one a rescue meets on a box that rolled back, and leave it readable by
+// that release.
+func TestAccountsAndSetPasswordOnAPrevReleaseVolume(t *testing.T) {
+	for _, shape := range totpVolumeShapes {
+		t.Run(shape.name, func(t *testing.T) {
+			dir := t.TempDir()
+			enrolInPrevRelease(t, dir, shape.withPending)
+			prev, err := prevrelease.Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := prev.CreateUser("bob", "first-password", prevrelease.RoleUser, prevrelease.Settings{}); err != nil {
+				t.Fatal(err)
+			}
+			if err := prev.Close(); err != nil {
+				t.Fatal(err)
+			}
+			exit := -1
+			out, errOut := captureOutput(t, func() { exit = runAccounts(dir, nil) })
+			if want := "bob\tuser\tactive\toff\ndana\tadmin\tactive\ton\n"; exit != 0 || out != want || errOut != "" {
+				t.Fatalf("accounts: exit %d, stdout %q, stderr %q", exit, out, errOut)
+			}
+			seed := writeSeed(t, "a-new-password")
+			out, errOut = captureOutput(t, func() { exit = runSetPassword(dir, []string{"bob"}, seed) })
+			if exit != 0 || out != "SETPASSWORD-DONE\n" || errOut != "" {
+				t.Fatalf("setpassword: exit %d, stdout %q, stderr %q", exit, out, errOut)
+			}
+			prev, err = prevrelease.OpenAsIs(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer prev.Close()
+			if _, err := prev.Authenticate("bob", "a-new-password"); err != nil {
+				t.Fatalf("the previous release does not take the new password: %v", err)
+			}
+		})
+	}
+}
+
+// An argument the binary does not know exits 2 and never serves, so a
+// client asking for a subcommand never opens the volume in serving mode;
+// no argument at all serves.
+func TestAnUnknownCommandExitsInsteadOfServing(t *testing.T) {
+	dir := t.TempDir()
+	exit, serve := -1, true
+	_, errOut := captureOutput(t, func() { exit, serve = operatorCommand(dir, []string{"no-such-command"}) })
+	if serve || exit != 2 || !strings.Contains(errOut, "no-such-command") {
+		t.Fatalf("exit %d, serve %v, stderr %q", exit, serve, errOut)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatalf("the data directory was touched: %v %v", entries, err)
+	}
+	if _, serve := operatorCommand(dir, nil); !serve {
+		t.Fatal("no argument does not serve")
+	}
+	out, _ := captureOutput(t, func() { exit, serve = operatorCommand(dir, []string{"version"}) })
+	if serve || exit != 0 || strings.TrimSpace(out) != version {
+		t.Fatalf("version: exit %d, serve %v, stdout %q", exit, serve, out)
+	}
+}

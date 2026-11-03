@@ -543,11 +543,11 @@ func runResetAdmin(dataDir, name, seed string) int {
 // line is the name, a tab and whether the account can sign in: "active",
 // "suspended" or "expired" (the DSM page's admin rescue labels the last two).
 func runAdmins(dataDir string, args []string) int {
-	standing := false
+	withStanding := false
 	switch {
 	case len(args) == 0:
 	case len(args) == 1 && args[0] == "--standing":
-		standing = true
+		withStanding = true
 	default:
 		fmt.Fprintln(os.Stderr, "admins: usage: hyperdrop-server admins [--standing]")
 		return 2
@@ -572,7 +572,7 @@ func runAdmins(dataDir string, args []string) int {
 	}
 	now := time.Now()
 	for _, n := range names {
-		if !standing {
+		if !withStanding {
 			fmt.Println(n)
 			continue
 		}
@@ -581,15 +581,129 @@ func runAdmins(dataDir string, args []string) int {
 			fmt.Fprintf(os.Stderr, "admins: %v\n", err)
 			return 1
 		}
-		state := "active"
-		switch {
-		case u.Disabled:
-			state = "suspended"
-		case !u.Active(now):
-			state = "expired"
-		}
-		fmt.Printf("%s\t%s\n", n, state)
+		fmt.Printf("%s\t%s\n", n, standing(u, now))
 	}
+	return 0
+}
+
+// standing is whether an account can sign in, as the operator subcommands
+// print it: "active", "suspended" or "expired".
+func standing(u metadb.User, now time.Time) string {
+	switch {
+	case u.Disabled:
+		return "suspended"
+	case !u.Active(now):
+		return "expired"
+	}
+	return "active"
+}
+
+// runAccounts powers the `accounts` subcommand Server Management's account
+// rescue runs over SSH: one line per account, sorted by name, holding the
+// name, the role, the standing (standing) and whether a second factor is on
+// ("on" or "off"), separated by tabs. Like `admins` it never creates a
+// database and only reads one, so it runs beside a serving process.
+func runAccounts(dataDir string, args []string) int {
+	if len(args) != 0 {
+		fmt.Fprintln(os.Stderr, "accounts: usage: hyperdrop-server accounts")
+		return 2
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, metadb.FileName)); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return 0
+		}
+		fmt.Fprintf(os.Stderr, "accounts: %v\n", err)
+		return 1
+	}
+	db, err := metadb.OpenAsIs(dataDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "accounts: %v\n", err)
+		return 1
+	}
+	defer db.Close()
+	users, err := db.Users()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "accounts: %v\n", err)
+		return 1
+	}
+	now := time.Now()
+	for _, u := range users {
+		twoFactor := "off"
+		if u.TwoFactorEnabled() {
+			twoFactor = "on"
+		}
+		fmt.Printf("%s\t%s\t%s\t%s\n", u.Username, u.Role, standing(u, now), twoFactor)
+	}
+	return 0
+}
+
+// passwordRefusalCode is the code `setpassword` prints for a password
+// metadb.CheckChosenPassword refuses, the API's code for the same rule.
+func passwordRefusalCode(err error) string {
+	switch {
+	case errors.Is(err, metadb.ErrPasswordTooShort):
+		return "password-too-short"
+	case errors.Is(err, metadb.ErrPasswordTooLong):
+		return "password-too-long"
+	}
+	return "password-common"
+}
+
+// runSetPassword powers `setpassword <account>`: it sets an existing
+// account's password from the seed file HYPERDROP_PASSWORD_FILE names and
+// removes the file once read, whatever the outcome, so the password never
+// passes through an argv or an environment. It never creates an account
+// (exit 4 for a name the volume does not hold) and refuses a password the
+// server's own rule refuses (exit 5, the code on stderr). Every device token
+// and live device link of the account is revoked with the change, as a
+// password change through the API does. It prints SETPASSWORD-DONE.
+func runSetPassword(dataDir string, args []string, seed string) int {
+	if seed == "" {
+		fmt.Fprintln(os.Stderr, "setpassword: HYPERDROP_PASSWORD_FILE is not set")
+		return 2
+	}
+	b, err := os.ReadFile(seed)
+	if errors.Is(err, fs.ErrNotExist) {
+		fmt.Fprintf(os.Stderr, "setpassword: no password seed at %s\n", seed)
+		return 2
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "setpassword:", err)
+		_ = os.Remove(seed)
+		return 1
+	}
+	if err := os.Remove(seed); err != nil {
+		fmt.Fprintln(os.Stderr, "setpassword: removing the password seed:", err)
+		return 1
+	}
+	if len(args) != 1 || !metadb.ValidUsername(args[0]) {
+		fmt.Fprintln(os.Stderr, "setpassword: usage: HYPERDROP_PASSWORD_FILE=<seed> hyperdrop-server setpassword <account>")
+		return 2
+	}
+	account, password := args[0], string(b)
+	if err := metadb.CheckChosenPassword(password); err != nil {
+		fmt.Fprintf(os.Stderr, "setpassword: %s: %v\n", passwordRefusalCode(err), err)
+		return 5
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, metadb.FileName)); err != nil {
+		fmt.Fprintf(os.Stderr, "setpassword: no HyperDrop database in %s: %v\n", dataDir, err)
+		return 1
+	}
+	db, err := metadb.OpenAsIs(dataDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "setpassword: %v\n", err)
+		return 1
+	}
+	defer db.Close()
+	switch err := db.SetPassword(account, password); {
+	case errors.Is(err, metadb.ErrUserNotFound):
+		fmt.Fprintf(os.Stderr, "setpassword: no account %s\n", account)
+		return 4
+	case err != nil:
+		fmt.Fprintf(os.Stderr, "setpassword: %v\n", err)
+		return 1
+	}
+	fmt.Println("SETPASSWORD-DONE")
 	return 0
 }
 
@@ -685,103 +799,129 @@ func runReset2FA(dataDir, account string) int {
 	return 0
 }
 
+// operatorCommand runs the subcommand args names (os.Args without the
+// program) and answers its exit code. The operator subcommands each run
+// against the data volume and exit without serving; dsmpage and
+// dsmpage-apply are the Synology package page's CGI and its worker. With no
+// argument it answers serve true: the process starts a server. An argument
+// it does not know exits 2 rather than serving, so a caller that asks for a
+// subcommand a binary lacks never opens the volume in serving mode.
+func operatorCommand(dataDir string, args []string) (exit int, serve bool) {
+	if len(args) == 0 {
+		return 0, true
+	}
+	rest := args[1:]
+	switch args[0] {
+	case "checkschema":
+		// A read-only pre-flight the provisioner runs against the data
+		// volume BEFORE replacing the running container, so a downgrade
+		// is refused while the old server is still serving.
+		return runCheck("checkschema", dataDir, false), false
+	case "resetadmin":
+		// Sets the admin account's password from the seed file
+		// HYPERDROP_ADMIN_PASSWORD_FILE names, and removes the file.
+		//
+		// The recovery path for a data volume that outlived the password
+		// that created it: EnsureAdmin only seeds on a FIRST boot, so
+		// re-provisioning a volume that already has an admin cannot
+		// change it, and the install then succeeds while the login that
+		// follows bounces. Whoever runs this already has root on the box
+		// over SSH, which is strictly more authority than the admin
+		// account it resets, so it grants nothing new. It deliberately
+		// keeps every share: only the password changes.
+		return runResetAdmin(dataDir, os.Getenv("HYPERDROP_ADMIN_USER"), os.Getenv("HYPERDROP_ADMIN_PASSWORD_FILE")), false
+	case "admins":
+		// Prints the username of every administrator on the data volume,
+		// one per line. The provisioner, the installer's preflight and
+		// the app's arch probe read it to learn whether the volume
+		// already holds an administrator; empty output means it does not.
+		// --standing adds whether each one can sign in.
+		return runAdmins(dataDir, rest), false
+	case "reset2fa":
+		// reset2fa <account>: clears one account's second factor and
+		// recovery codes, for an operator who lost the authenticator that
+		// holds the only way into their own server. The client runs it
+		// over SSH with the unit stopped.
+		account := ""
+		if len(rest) > 0 {
+			account = rest[0]
+		}
+		return runReset2FA(dataDir, account), false
+	case "accounts":
+		// Prints every account on the data volume, one per line: name,
+		// role, standing and two-factor, tab-separated. Server
+		// Management's account rescue reads it over SSH beside the
+		// running server.
+		return runAccounts(dataDir, rest), false
+	case "setpassword":
+		// setpassword <account>: sets an existing account's password from
+		// the seed file HYPERDROP_PASSWORD_FILE names, and removes the
+		// file. Server Management's account rescue runs it over SSH with
+		// the unit stopped. Whoever runs it already holds the box, which
+		// is more than any administrator.
+		return runSetPassword(dataDir, rest, os.Getenv("HYPERDROP_PASSWORD_FILE")), false
+	case "auto-update":
+		// auto-update [on|off]: prints "on" or "off", or turns automatic
+		// updates on or off on the data volume, as an admin's switch in
+		// the apps does; a build that is not official says so on a second
+		// line and refuses the switch, as the API does. Server Management runs it over SSH as the
+		// service account, beside the running server, then sends that
+		// server SIGUSR1 so a switch turned on checks at once. Whoever
+		// runs it already holds the box, which is more than any admin.
+		return runAutoUpdate(dataDir, rest), false
+	case "checkdb":
+		// An integrity check of the data volume's database, printed.
+		return runCheck("checkdb", dataDir, true), false
+	case "logs":
+		// logs [--tail N]: the last N lines (default 2000) of the server's
+		// own log, across its rotated files. Server Management runs it over
+		// SSH, which is how a box whose service is down still shows what
+		// it did last.
+		return runLogs(dataDir, rest), false
+	case "verify-update":
+		// verify-update <binary> <signature>: exits 0 only when the
+		// signature is a release key's, names this binary's bytes and
+		// this host's arch, and is not older than this version. The root
+		// installer runs it with the binary ALREADY installed before it
+		// executes anything staged, which is what makes the release key,
+		// not whoever can write the staging directory, decide what runs
+		// as root.
+		return runVerifyUpdate(rest), false
+	case "system-files":
+		// Prints the provisioner this binary embeds and exits, touching
+		// nothing. The root updater runs it with the binary it has just
+		// verified, as root, and renders the service unit, itself and
+		// its units from what it prints, so a normal update refreshes
+		// what the install wrote.
+		return systemfiles.Run(os.Stdout), false
+	case "dsmpage":
+		// The CGI behind the package's page in DSM 7's main menu
+		// (ui/index.cgi execs it once per request). It never opens the
+		// data volume, so it answers while the server is stopped.
+		return dsmpage.Serve(), false
+	case "dsmpage-apply":
+		// dsmpage-apply <job>: the DSM page's Save, which the CGI starts
+		// in a session of its own because stopping, starting and
+		// watching the server outlasts the request.
+		return dsmpage.RunApply(rest), false
+	case "version", "--version", "-version":
+		// The over-the-air update installer runs this against a STAGED
+		// binary before it replaces a working one, so "does this file
+		// actually execute on this host" is answered without side
+		// effects and without binding a port. A client that runs another
+		// subcommand over SSH asks it first: a binary older than the
+		// subcommand starts a server on an argument it does not know.
+		fmt.Println(version)
+		return 0, false
+	}
+	fmt.Fprintf(os.Stderr, "hyperdrop-server: unknown command %q\n", args[0])
+	return 2, false
+}
+
 func main() {
 	dataDir := orDefault(os.Getenv("HYPERDROP_DATA"), "/data")
-	// The operator subcommands each run against the data volume and exit
-	// without serving; dsmpage and dsmpage-apply are the Synology package
-	// page's CGI and its worker. Any other argument falls through and starts
-	// a server.
-	if len(os.Args) > 1 {
-		switch os.Args[1] {
-		case "checkschema":
-			// A read-only pre-flight the provisioner runs against the data
-			// volume BEFORE replacing the running container, so a downgrade
-			// is refused while the old server is still serving.
-			os.Exit(runCheck("checkschema", dataDir, false))
-		case "resetadmin":
-			// Sets the admin account's password from the seed file
-			// HYPERDROP_ADMIN_PASSWORD_FILE names, and removes the file.
-			//
-			// The recovery path for a data volume that outlived the password
-			// that created it: EnsureAdmin only seeds on a FIRST boot, so
-			// re-provisioning a volume that already has an admin cannot
-			// change it, and the install then succeeds while the login that
-			// follows bounces. Whoever runs this already has root on the box
-			// over SSH, which is strictly more authority than the admin
-			// account it resets, so it grants nothing new. It deliberately
-			// keeps every share: only the password changes.
-			os.Exit(runResetAdmin(dataDir, os.Getenv("HYPERDROP_ADMIN_USER"), os.Getenv("HYPERDROP_ADMIN_PASSWORD_FILE")))
-		case "admins":
-			// Prints the username of every administrator on the data volume,
-			// one per line. The provisioner, the installer's preflight and
-			// the app's arch probe read it to learn whether the volume
-			// already holds an administrator; empty output means it does not.
-			// --standing adds whether each one can sign in.
-			os.Exit(runAdmins(dataDir, os.Args[2:]))
-		case "reset2fa":
-			// reset2fa <account>: clears one account's second factor and
-			// recovery codes, for an operator who lost the authenticator that
-			// holds the only way into their own server. The client runs it
-			// over SSH with the unit stopped.
-			account := ""
-			if len(os.Args) > 2 {
-				account = os.Args[2]
-			}
-			os.Exit(runReset2FA(dataDir, account))
-		case "auto-update":
-			// auto-update [on|off]: prints "on" or "off", or turns automatic
-			// updates on or off on the data volume, as an admin's switch in
-			// the apps does; a build that is not official says so on a second
-			// line and refuses the switch, as the API does. Server Management runs it over SSH as the
-			// service account, beside the running server, then sends that
-			// server SIGUSR1 so a switch turned on checks at once. Whoever
-			// runs it already holds the box, which is more than any admin.
-			os.Exit(runAutoUpdate(dataDir, os.Args[2:]))
-		case "checkdb":
-			// An integrity check of the data volume's database, printed.
-			os.Exit(runCheck("checkdb", dataDir, true))
-		case "logs":
-			// logs [--tail N]: the last N lines (default 2000) of the server's
-			// own log, across its rotated files. Server Management runs it over
-			// SSH, which is how a box whose service is down still shows what
-			// it did last.
-			os.Exit(runLogs(dataDir, os.Args[2:]))
-		case "verify-update":
-			// verify-update <binary> <signature>: exits 0 only when the
-			// signature is a release key's, names this binary's bytes and
-			// this host's arch, and is not older than this version. The root
-			// installer runs it with the binary ALREADY installed before it
-			// executes anything staged, which is what makes the release key,
-			// not whoever can write the staging directory, decide what runs
-			// as root.
-			os.Exit(runVerifyUpdate(os.Args[2:]))
-		case "system-files":
-			// Prints the provisioner this binary embeds and exits, touching
-			// nothing. The root updater runs it with the binary it has just
-			// verified, as root, and renders the service unit, itself and
-			// its units from what it prints, so a normal update refreshes
-			// what the install wrote.
-			os.Exit(systemfiles.Run(os.Stdout))
-		case "dsmpage":
-			// The CGI behind the package's page in DSM 7's main menu
-			// (ui/index.cgi execs it once per request). It never opens the
-			// data volume, so it answers while the server is stopped.
-			os.Exit(dsmpage.Serve())
-		case "dsmpage-apply":
-			// dsmpage-apply <job>: the DSM page's Save, which the CGI starts
-			// in a session of its own because stopping, starting and
-			// watching the server outlasts the request.
-			os.Exit(dsmpage.RunApply(os.Args[2:]))
-		case "version", "--version", "-version":
-			// The over-the-air update installer runs this against a STAGED
-			// binary before it replaces a working one, so "does this file
-			// actually execute on this host" is answered without side
-			// effects and without binding a port. Any argument the binary
-			// does not understand would otherwise fall through and start a
-			// server.
-			fmt.Println(version)
-			os.Exit(0)
-		}
+	if exit, serve := operatorCommand(dataDir, os.Args[1:]); !serve {
+		os.Exit(exit)
 	}
 
 	if err := checkDataWritable(dataDir); err != nil {
