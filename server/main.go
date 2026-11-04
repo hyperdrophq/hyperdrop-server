@@ -67,7 +67,7 @@ import (
 	"hyperdrop/server/internal/webapp"
 )
 
-const version = "1.6.3"
+const version = "1.6.4"
 
 // official is "true" in the binaries HyperDrop's own build scripts make
 // (-ldflags "-X main.official=true"). A build without it, such as a fork or
