@@ -10,8 +10,8 @@ body { background: #fff; }
 .dsm-nav { width: 150px; flex: none; background: #f3f6f9; border-right: 1px solid #dde3ea; padding: 10px 0; display: flex; flex-direction: column; }
 .dsm-nav button { font: inherit; text-align: left; padding: 7px 14px; color: #44505c; background: none; border: 0; cursor: pointer; }
 .dsm-nav button:hover { background: #e8eef5; }
-.dsm-nav button[aria-selected="true"] { background: #dbe8fb; color: #1d5fd1; font-weight: 600; }
-.dsm-nav button:focus-visible { outline: 2px solid #2f7bf6; outline-offset: -2px; }
+.dsm-nav button[aria-selected="true"] { background: #e0effd; color: #0066cc; font-weight: 600; }
+.dsm-nav button:focus-visible { outline: 2px solid #0071e3; outline-offset: -2px; }
 .dsm-main { flex: 1; min-width: 0; padding: 14px 18px; overflow: auto; }
 
 .dsm h4 { margin: 14px 0 6px; font-size: 13px; color: #1d2833; border-bottom: 1px solid #e6ebf0; padding-bottom: 4px; }
@@ -22,9 +22,9 @@ body { background: #fff; }
 .in.sm { width: 70px; }
 .suffix { color: #414b55; }
 .hint { color: #7a8691; font-size: 12px; margin-left: 120px; }
-.hint a, .msg a { color: #1d5fd1; }
+.hint a, .msg a { color: #0066cc; }
 .btn { font: inherit; display: inline-block; border: 1px solid #b9c3cd; border-radius: 3px; padding: 5px 14px; background: linear-gradient(#fff, #eef2f6); color: #2b3540; cursor: pointer; }
-.btn.primary { background: #2f7bf6; border-color: #2a6ad4; color: #fff; }
+.btn.primary { background: #0071e3; border-color: #0066cc; color: #fff; }
 .btn.danger { background: #fff; border-color: #d9534f; color: #c9302c; }
 .btn:disabled { opacity: .55; cursor: default; }
 .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; flex: none; }
