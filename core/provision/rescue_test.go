@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -632,6 +633,11 @@ func TestTheEditCleansUpOnAHangUp(t *testing.T) {
 // editCleansUpOn sends sig to the edit while setpassword runs and requires
 // the upload and the seed to be gone.
 func editCleansUpOn(t *testing.T, sig syscall.Signal) {
+	// A shell started with a signal ignored cannot trap it, which is what a
+	// run under nohup hands down.
+	if signal.Ignored(sig) {
+		t.Skipf("%v is ignored in this test run, so no child shell can trap it", sig)
+	}
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "hyperdrop-server")
 	slow := `#!/bin/sh
@@ -658,9 +664,8 @@ esac
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	// setpassword holds until the signal is pending, so a loaded machine
-	// cannot let the edit finish first. The shell runs its trap when that
-	// foreground command returns.
+	// setpassword holds until the signal is pending, so the edit cannot finish
+	// first. The shell runs its trap when that foreground command returns.
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		if _, err := os.Stat(filepath.Join(dir, "started")); err == nil {
