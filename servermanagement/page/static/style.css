@@ -1,6 +1,6 @@
 :root {
   --bg: #fbfbfd; --surface: #fff; --text: #1d1d21; --muted: #6e6e73; --line: #e3e3e8;
-  --accent: #1d1d1f; --on-accent: #fff; --accent-hover: #3a3a3f; --accent-text: #1d1d1f; --accent-soft: rgba(29, 29, 31, 0.07); --accent-line: rgba(29, 29, 31, 0.28);
+  --accent: #007AFF; --on-accent: #fff; --accent-hover: #0062CC; --accent-text: #0066CC; --accent-soft: rgba(0, 122, 255, 0.1); --accent-line: rgba(0, 122, 255, 0.4);
   --panel: #f2f2f5; --panel-fill: rgba(29, 29, 31, 0.06);
   --error: #b3261e; --ok: #15803d;
   --code-bg: #f1f1f5; --code-text: #3a3a40;
@@ -15,7 +15,7 @@
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #151519; --surface: #1e1e24; --text: #ececf1; --muted: #9d9da6; --line: #2f2f37;
-    --accent: #e8e8ed; --on-accent: #1d1d1f; --accent-hover: #c9c9d0; --accent-text: #e8e8ed; --accent-soft: rgba(232, 232, 237, 0.1); --accent-line: rgba(232, 232, 237, 0.35);
+    --accent: #0A84FF; --on-accent: #fff; --accent-hover: #3395FF; --accent-text: #409CFF; --accent-soft: rgba(10, 132, 255, 0.16); --accent-line: rgba(10, 132, 255, 0.5);
     --panel: #1a1a1f; --panel-fill: rgba(236, 236, 241, 0.08);
     --error: #f2877e; --ok: #4ade80;
     --code-bg: #26262d; --code-text: #d6d6dc;

@@ -34,8 +34,8 @@ func TestEveryPageEmbedsAndKeepsItsBrand(t *testing.T) {
 		if !strings.Contains(string(b), `{{template "brandTokens"}}`) {
 			t.Errorf("%s does not ask for the shared tokens", f)
 		}
-		if strings.Contains(string(b), `--accent:#1D1D1F`) ||
-			strings.Contains(string(b), `--accent: #1D1D1F`) {
+		if strings.Contains(string(b), `--accent:#007AFF`) ||
+			strings.Contains(string(b), `--accent: #007AFF`) {
 			t.Errorf("%s re-declares a shared token instead of using the partial", f)
 		}
 		if strings.Contains(string(b), `{{define "mark"}}`) {
@@ -53,7 +53,7 @@ func TestASharedPageRendersItsBrand(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := sb.String()
-	for _, want := range []string{"--accent: #1D1D1F", "--paper: #FFFFFF"} {
+	for _, want := range []string{"--accent: #007AFF", "--paper: #FFFFFF"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("rendered page is missing %q", want)
 		}
