@@ -638,7 +638,8 @@ func editCleansUpOn(t *testing.T, sig syscall.Signal) {
 case "$1" in
 version) echo 1.6.3 ;;
 accounts) printf "bob\tuser\tactive\toff\n" ;;
-setpassword) dirname "$HYPERDROP_PASSWORD_FILE" > "$(dirname "$0")/seeddir"; touch "$(dirname "$0")/started"; sleep 1 ;;
+setpassword) dirname "$HYPERDROP_PASSWORD_FILE" > "$(dirname "$0")/seeddir"; touch "$(dirname "$0")/started"
+  while [ ! -e "$(dirname "$0")/release" ]; do sleep 0.02; done ;;
 esac
 `
 	if err := os.WriteFile(bin, []byte(slow), 0o755); err != nil {
@@ -657,13 +658,27 @@ esac
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 200; i++ {
+	// setpassword holds until the signal is pending, so a loaded machine
+	// cannot let the edit finish first. The shell runs its trap when that
+	// foreground command returns.
+	deadline := time.Now().Add(30 * time.Second)
+	for {
 		if _, err := os.Stat(filepath.Join(dir, "started")); err == nil {
 			break
 		}
+		if time.Now().After(deadline) {
+			cmd.Process.Kill()
+			cmd.Wait()
+			t.Fatal("setpassword never started")
+		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	cmd.Process.Signal(sig)
+	if err := cmd.Process.Signal(sig); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "release"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cmd.Wait()
 	if cmd.ProcessState.ExitCode() == 0 {
 		t.Fatal("the edit went on after a hang-up")
