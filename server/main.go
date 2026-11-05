@@ -946,6 +946,7 @@ func main() {
 	// SIGINT/SIGTERM (docker stop) trigger a graceful shutdown instead of
 	// truncating in-flight transfers.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	go serverGuard.Run(ctx)
 	defer stop()
 
 	// A custom domain is REQUIRED. Two reasons, both structural:
@@ -1676,6 +1677,11 @@ const (
 	h2StreamWindow = 8 << 20
 )
 
+// h2MaxStreams is how many requests one HTTP/2 connection may have open, each of
+// which holds a goroutine: the lowest RFC 9113 recommends, well above what a browser
+// or a client's parallel chunks use, and well below Go's default of 250.
+const h2MaxStreams = 100
+
 // serverErrorLog is every HTTP server's error log: abandoned TLS handshakes
 // are counted per address and hour (handshakeLog), the rest logged as is.
 var serverErrorLog = log.New(newHandshakeLog(time.Now), "", 0)
@@ -1687,14 +1693,19 @@ var serverErrorLog = log.New(newHandshakeLog(time.Now), "", 0)
 // keep-alive connections between requests, so it is safe to set. The HTTP/2
 // windows apply where HTTP/2 is negotiated (the HTTPS server).
 func newServer(addr string, h http.Handler) *http.Server {
-	return &http.Server{Addr: addr, Handler: serverBodyDeadline.wrap(h),
+	return &http.Server{Addr: addr, Handler: serverGuard.Wrap(serverBodyDeadline.wrap(h)),
 		ErrorLog:          serverErrorLog,
 		ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute,
 		HTTP2: &http.HTTP2Config{
+			MaxConcurrentStreams:          h2MaxStreams,
 			MaxReceiveBufferPerConnection: h2ConnWindow,
 			MaxReceiveBufferPerStream:     h2StreamWindow,
 		}}
 }
+
+// serverGuard refuses new requests on every server this binary starts while the
+// machine cannot afford them (api.LoadGuard).
+var serverGuard = api.NewLoadGuard(api.ReadMemory)
 
 // serverRun pairs a server with its (blocking) serve call.
 type serverRun struct {

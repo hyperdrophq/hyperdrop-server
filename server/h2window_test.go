@@ -4,10 +4,14 @@ import (
 	"crypto/tls"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
 	"golang.org/x/net/http2"
+
+	"hyperdrop/server/internal/api"
 )
 
 // The HTTPS server opens wide receive windows: the SETTINGS it sends first
@@ -72,4 +76,44 @@ func TestTheHTTPSServerOpensWideReceiveWindows(t *testing.T) {
 	if connWindow != h2ConnWindow {
 		t.Fatalf("connection window = %d, want %d", connWindow, h2ConnWindow)
 	}
+}
+
+// Each HTTP/2 stream holds a goroutine, so what one connection may open is what it
+// can make the server hold: the most RFC 9113 recommends a server not go below.
+func TestOneConnectionOpensAHundredStreams(t *testing.T) {
+	srv := newServer("", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	if srv.HTTP2 == nil || srv.HTTP2.MaxConcurrentStreams != 100 {
+		t.Fatalf("HTTP2 config %+v", srv.HTTP2)
+	}
+}
+
+// The guard stands in front of every server this binary starts: past the few that
+// always run, a server out of memory refuses.
+func TestEveryServerStandsBehindTheLoadGuard(t *testing.T) {
+	saved := serverGuard
+	t.Cleanup(func() { serverGuard = saved })
+	serverGuard = api.NewLoadGuard(func() api.MemoryReading { return api.MemoryReading{Used: 99, Limit: 100} })
+	serverGuard.Tick()
+	release := make(chan struct{})
+	var entered, finished sync.WaitGroup
+	srv := newServer("", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		entered.Done()
+		<-release
+	}))
+	get := func() *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		srv.Handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/share/x", nil))
+		return w
+	}
+	for range 64 {
+		entered.Add(1)
+		finished.Add(1)
+		go func() { defer finished.Done(); get() }()
+	}
+	entered.Wait()
+	if w := get(); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("code %d past the few that always run", w.Code)
+	}
+	close(release)
+	finished.Wait()
 }

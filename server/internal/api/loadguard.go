@@ -1,0 +1,281 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"log"
+	"net/http"
+	"runtime/debug"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// The load guard stands in front of the whole server, because a request held open
+// costs memory on every route, not only the ones with a queue of their own: on a
+// 0.5 GB server a few thousand of them leave the kernel reclaiming until nothing
+// answers, SSH included. It answers two questions from what it can see before a
+// request does any work:
+//
+//   - is the machine nearly out of memory? New requests are told the server is busy
+//     until memory is well clear of the line, and what already runs carries on;
+//   - does this address already hold guardPerAddress requests? One address has no
+//     honest use for more, whichever route it asks for;
+//   - does the server already hold what free memory pays for? A reading of memory lags
+//     a burst, and a count does not.
+//
+// It also keeps the Go runtime's memory limit within what the machine has free. A limit
+// above that lets the heap take the whole machine, where nothing can be reclaimed and
+// nothing is killed either: the kernel evicts the program text of everything that runs
+// and faults it back in, for good.
+//
+// A refusal costs a few hundred bytes and ends the connection, so an attacker pays
+// for a new one each time and the server holds nothing for it.
+const (
+	// The Go runtime's use of its limit at which the guard refuses, and below which
+	// it stops: apart, so a server at the line does not flap on every request.
+	guardUsedPercent      = 90
+	guardUsedClearPercent = 85
+	// guardAlwaysServes is how many requests run whatever memory says: a machine short
+	// of memory for reasons of its own must keep serving, since refusing the little
+	// this server holds frees nothing and would leave it refusing for good.
+	guardAlwaysServes = 64
+	// guardPerAddress is how many requests one address (an IPv4 address, or an IPv6
+	// /64) may have running at once. It sits above what a browser opens over HTTP/2
+	// to one server, so a household or small office behind one address never meets it.
+	guardPerAddress = 128
+	// guardEvery is how often memory is read: reading opens files, so a request only
+	// ever reads the answer.
+	guardEvery = 250 * time.Millisecond
+	// guardGiveBackEvery is how often the guard collects past its line.
+	guardGiveBackEvery = time.Second
+	// guardBytesPerRequest is what one request is allowed for when counting what free
+	// memory pays for: a stalled file download on a 0.5 GB server holds about this much
+	// between the program and the kernel's buffers for its connection.
+	guardBytesPerRequest = 128 << 10
+	// guardRefitEvery is how often the limits follow what the machine has free.
+	guardRefitEvery = time.Minute
+	// guardLeastLimit is the lowest the runtime's memory limit goes, on a machine busy
+	// with other programs.
+	guardLeastLimit = 64 << 20
+	// busyRetryAfter is the seconds a busy answer asks a client to wait.
+	busyRetryAfter = "30"
+)
+
+// LoadGuard refuses new requests while the server cannot afford them.
+type LoadGuard struct {
+	read       func() MemoryReading
+	perAddress int
+	// alwaysServes is how many requests run whatever memory says.
+	alwaysServes int
+	shedding     atomic.Bool
+	now          func() time.Time
+	giveBack     func()
+	gaveBackAt   time.Time
+	// envLimit is the memory limit the server was started with, setLimit how the runtime
+	// is told its fitted one, and refitAt when it last was.
+	envLimit int64
+	setLimit func(int64)
+	refitAt  time.Time
+
+	mu         sync.Mutex
+	running    int
+	maxRunning int // 0: no limit
+	inFlight   map[string]int
+}
+
+// NewLoadGuard is a guard that reads memory with read.
+func NewLoadGuard(read func() MemoryReading) *LoadGuard {
+	return &LoadGuard{read: read, perAddress: guardPerAddress, alwaysServes: guardAlwaysServes, now: time.Now, giveBack: debug.FreeOSMemory,
+		envLimit: debug.SetMemoryLimit(-1), setLimit: func(n int64) { debug.SetMemoryLimit(n) }, inFlight: map[string]int{}}
+}
+
+// Run reads memory until ctx ends.
+func (g *LoadGuard) Run(ctx context.Context) {
+	g.Tick()
+	t := time.NewTicker(guardEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			g.Tick()
+		}
+	}
+}
+
+// Tick reads memory and decides whether new requests are refused. Past the runtime's
+// line it collects and reads again, at most once a guardGiveBackEvery: garbage may be
+// all that put it there, and while requests are refused nothing else would collect it.
+// With other programs holding the memory a collection would stop the world for nothing.
+// A field the system cannot report never reads as a server out of memory.
+func (g *LoadGuard) Tick() {
+	now := g.now()
+	r := g.read()
+	if now.Sub(g.refitAt) >= guardRefitEvery {
+		g.refitAt = now
+		g.setLimit(fittedLimit(r, g.envLimit))
+		g.mu.Lock()
+		g.maxRunning = max(g.maxRunning, runningLimit(r))
+		g.mu.Unlock()
+		r = g.read()
+	}
+	if r.overItsOwnLimit() && now.Sub(g.gaveBackAt) >= guardGiveBackEvery {
+		g.gaveBackAt = now
+		g.giveBack()
+		r = g.read()
+	}
+	switch {
+	case r.over() && !g.shedding.Swap(true):
+		log.Printf("load guard: refusing new requests, %d MiB used of %d, %d MiB of %d free on the machine",
+			r.Used>>20, r.Limit>>20, r.Available>>20, r.Total>>20)
+	case r.clear() && g.shedding.Swap(false):
+		log.Printf("load guard: taking requests again, %d MiB used of %d, %d MiB of %d free on the machine",
+			r.Used>>20, r.Limit>>20, r.Available>>20, r.Total>>20)
+	}
+}
+
+// over reports a reading past the guard's line.
+func (r MemoryReading) over() bool {
+	return r.overItsOwnLimit() || (r.Total > 0 && r.Available < availableFloor(r.Total))
+}
+
+// overItsOwnLimit reports the Go runtime past its line.
+func (r MemoryReading) overItsOwnLimit() bool {
+	return r.Limit > 0 && r.Used*100 >= r.Limit*guardUsedPercent
+}
+
+// clear reports a reading well below it.
+func (r MemoryReading) clear() bool {
+	return (r.Limit == 0 || r.Used*100 < r.Limit*guardUsedClearPercent) &&
+		(r.Total == 0 || r.Available >= availableClear(r.Total))
+}
+
+// availableFloor is the machine's free memory below which new requests are refused: a
+// tenth of it, and on a small machine 96 MiB, or a quarter on one too small to have
+// that. A 0.5 GB server loses SSH with about 20 MiB free and a burst covers tens of
+// MiB between two readings, so a share of its total stops too late.
+func availableFloor(total int64) int64 {
+	return max(total/10, min(96<<20, total/4))
+}
+
+// availableClear is the free memory above which requests are taken again, and which
+// a new zip leaves untouched, so zips stop before anything is refused.
+func availableClear(total int64) int64 {
+	return max(total*15/100, min(128<<20, total/3))
+}
+
+// fittedLimit is the most the Go runtime may hold: what it holds now and what the
+// machine could still give it, short of the line where requests are refused, and never
+// above the limit it was started with. Its own use and the machine's free memory move
+// together, so this stays put under load and moves only with other programs.
+func fittedLimit(r MemoryReading, env int64) int64 {
+	if r.Total == 0 {
+		return env
+	}
+	return min(env, max(r.Used+r.Available-availableFloor(r.Total), guardLeastLimit))
+}
+
+// runningLimit is how many requests the machine's free memory pays for, down to the
+// few that always run; 0, no limit, on a system that cannot report it. The guard keeps
+// the highest it has read: free memory falls under load, and a limit that followed it
+// down would refuse every page while a queue of zips held all it allowed.
+func runningLimit(r MemoryReading) int {
+	if r.Total == 0 {
+		return 0
+	}
+	return max(guardAlwaysServes, int((r.Available-availableClear(r.Total))/guardBytesPerRequest))
+}
+
+// Wrap puts the guard in front of next.
+func (g *LoadGuard) Wrap(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if guardExempt(r.URL.Path) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		addr := addrKey(clientIP(r))
+		if !g.enter(addr) {
+			writeBusy(w, r)
+			return
+		}
+		defer g.leave(addr)
+		next.ServeHTTP(w, r)
+	})
+}
+
+// guardExempt names what must answer whatever the load: a provisioner and the boot
+// self-check read health to decide whether the server is alive, and a certificate
+// missing its challenge is a server that stays down long after the load has gone.
+// Neither holds anything open.
+func guardExempt(path string) bool {
+	return path == "/api/health" || strings.HasPrefix(path, "/.well-known/acme-challenge/")
+}
+
+func (g *LoadGuard) enter(addr string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.shedding.Load() && g.running >= g.alwaysServes {
+		return false
+	}
+	if g.maxRunning > 0 && g.running >= g.maxRunning {
+		return false
+	}
+	if g.inFlight[addr] >= g.perAddress {
+		return false
+	}
+	g.running++
+	g.inFlight[addr]++
+	return true
+}
+
+func (g *LoadGuard) leave(addr string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.running--
+	if g.inFlight[addr]--; g.inFlight[addr] == 0 {
+		delete(g.inFlight, addr)
+	}
+}
+
+// busyPage is rendered once: a refusal must cost next to nothing, and the page names
+// nothing about what was asked for, so it is the same on every route, a file link's
+// included.
+var busyPage = func() []byte {
+	var b bytes.Buffer
+	if err := page("busy", "busy.html").Execute(&b, nil); err != nil {
+		panic("busy page: " + err.Error())
+	}
+	return b.Bytes()
+}()
+
+// busyPageCSP is the page's own policy, since a refusal has no request context to
+// compose the others from.
+const busyPageCSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+
+// writeBusy tells a client the server cannot take its request now: code busy on an
+// API route, a page on any other, on a connection that then closes.
+func writeBusy(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Retry-After", busyRetryAfter)
+	w.Header().Set("Connection", "close")
+	w.Header().Set("Cache-Control", "no-store")
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		writeErrorCode(w, http.StatusServiceUnavailable, "busy", "The server is busy, try again in a minute.")
+		return
+	}
+	noIndex(w)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Security-Policy", busyPageCSP)
+	w.WriteHeader(http.StatusServiceUnavailable)
+	_, _ = w.Write(busyPage)
+}
+
+// busyUnlessGone answers a wait that ended: the client's own leaving needs no answer,
+// and a wait past its limit is told the server is busy.
+func busyUnlessGone(w http.ResponseWriter, r *http.Request) {
+	if r.Context().Err() == nil {
+		writeBusy(w, r)
+	}
+}

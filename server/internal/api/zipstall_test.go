@@ -2,6 +2,7 @@ package api
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"io"
 	"net"
@@ -274,4 +275,72 @@ func TestADeclaredZipStopsAtAMissingFile(t *testing.T) {
 	if strings.Contains(rec.Body.String(), "BRAVO-CONTENT") {
 		t.Fatal("the stream went on past the missing file")
 	}
+}
+
+// Holding a place in line past the wait limit ends in the same busy answer as a full
+// line: a request has no business waiting for good on a client's say-so.
+func TestAZipThatWaitsTooLongIsToldTheServerIsBusy(t *testing.T) {
+	savedSlots, savedLimit := zipSlots, zipWaitLimit
+	zipSlots = newZipGate(func(int64) bool { return false })
+	zipWaitLimit = 100 * time.Millisecond
+	t.Cleanup(func() { zipSlots, zipWaitLimit = savedSlots, savedLimit })
+	for range zipFloor {
+		zipSlots.acquire(context.Background(), "someone-else", 0)
+	}
+	h := newTestAPI(t)
+	id, _ := shareWithFiles(t, h, "pair", map[string]string{"a.txt": "alpha"})
+	r := httptest.NewRequest(http.MethodGet, "/zip/"+id, nil)
+	r.RemoteAddr = "203.0.113.5:1000"
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("code %d", w.Code)
+	}
+	if w.Header().Get("Retry-After") != busyRetryAfter {
+		t.Errorf("Retry-After %q", w.Header().Get("Retry-After"))
+	}
+	if strings.Contains(w.Body.String(), id) {
+		t.Error("the busy page names the share")
+	}
+}
+
+// A full line refuses at once rather than holding the request.
+func TestAFullLineAnswersBusyAtOnce(t *testing.T) {
+	saved := zipWaiting
+	zipWaiting = newZipLine(func() int { return 0 })
+	t.Cleanup(func() { zipWaiting = saved })
+	h := newTestAPI(t)
+	id, _ := shareWithFiles(t, h, "pair", map[string]string{"a.txt": "alpha"})
+	r := httptest.NewRequest(http.MethodGet, "/zip/"+id, nil)
+	r.RemoteAddr = "203.0.113.5:1000"
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("code %d", w.Code)
+	}
+}
+
+// A zip once running holds no place in line: the line bounds who waits.
+func TestARunningZipHoldsNoPlaceInLine(t *testing.T) {
+	saved := zipWaiting
+	zipWaiting = newZipLine(func() int { return 1 })
+	t.Cleanup(func() { zipWaiting = saved })
+	h := newTestAPI(t)
+	id, _ := shareWithFiles(t, h, "pair", map[string]string{"a.txt": "alpha"})
+	running := &gatedRecorder{ResponseRecorder: httptest.NewRecorder(), started: make(chan struct{}), gate: make(chan struct{})}
+	done := make(chan struct{})
+	r := httptest.NewRequest(http.MethodGet, "/zip/"+id, nil)
+	r.RemoteAddr = "203.0.113.5:1000"
+	go func() { h.ServeHTTP(running, r); close(done) }()
+	defer func() { close(running.gate); <-done }()
+	select {
+	case <-running.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stream never started")
+	}
+	leave, ok := zipWaiting.enter("198.51.100.7")
+	if !ok {
+		t.Fatal("a running zip is still holding its place in line")
+	}
+	leave()
 }

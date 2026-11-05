@@ -2,6 +2,7 @@ package api
 
 import (
 	"archive/zip"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -11,11 +12,11 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"hyperdrop/server/internal/linked"
-	"hyperdrop/server/internal/sharefs"
 	"hyperdrop/server/internal/shareid"
 )
 
@@ -28,6 +29,10 @@ var zipSlots = newZipGate(newZipMachine().hasRoom)
 func zipListBytes(v shareView) int64 {
 	return int64(v.FileCount+len(v.Sources)*linked.MaxWalk) * zipListBytesPerFile
 }
+
+// zipWaiting bounds who waits for a stream: behind their own address's stream or for
+// zipSlots.
+var zipWaiting = newZipLine(sync.OnceValue(func() int { return zipLineLimit(ReadMemory().Limit) }))
 
 // zipAddrs runs one zip stream per client address (addrKey: an IPv4
 // address, or an IPv6 address's /64) at a time, taken before zipSlots: a
@@ -259,7 +264,8 @@ func zipFolderEntries(files []fileView, dir string) ([]fileView, bool) {
 // The gate reads the row alone and the file list waits for both stream slots,
 // so a request the password refuses, and every request queued for a slot, holds
 // no file list however large the share: at most the slots' worth of lists are
-// ever in memory at once.
+// ever in memory at once. A request past the line's size, or past zipWaitLimit in
+// it, is told the server is busy.
 func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 	noIndex(w)
 	v, ok := h.loadPublicShareVia(w, r, h.viewMeta)
@@ -308,19 +314,30 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 		h.renderWaiting(w, v, nil, false)
 		return
 	}
+	addr := addrKey(clientIP(r))
+	leaveLine, ok := zipWaiting.enter(addr)
+	if !ok {
+		writeBusy(w, r)
+		return
+	}
+	defer leaveLine()
 	if !owned {
 		h.recordVisit(v, h.visitorToken(r))
 	}
-	addr := addrKey(clientIP(r))
-	if !zipAddrs.acquire(r.Context(), addr) {
-		return // client gave up behind its own address's stream
+	waiting, stopWaiting := context.WithTimeout(r.Context(), zipWaitLimit)
+	defer stopWaiting()
+	if !zipAddrs.acquire(waiting, addr) {
+		busyUnlessGone(w, r)
+		return
 	}
 	defer zipAddrs.release(addr)
 	listBytes := zipListBytes(v)
-	if !zipSlots.acquire(r.Context(), v.Owner, listBytes) {
-		return // client gave up while waiting for its turn
+	if !zipSlots.acquire(waiting, v.Owner, listBytes) {
+		busyUnlessGone(w, r)
+		return
 	}
 	defer zipSlots.release(v.Owner, listBytes)
+	leaveLine()
 	// The wait can be long, so this read also answers for what changed during it.
 	v, ok = h.visibleShareVia(r, h.publicView)
 	if !ok {
@@ -400,7 +417,7 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 		}
 		dst, err := zw.CreateHeader(&zip.FileHeader{Name: f.Path, Method: zip.Store, Modified: now})
 		if err == nil {
-			_, err = sharefs.CopyBuffer(dst, src) // pooled 1 MB buffer for multi-GB shares
+			_, err = zipCopy(dst, src)
 		}
 		src.Close()
 		if err != nil {
@@ -414,6 +431,19 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 		log.Printf("zip %s: %v", id, err)
 		abortSlowStream(err)
 	}
+}
+
+// zipCopyBufs pools what a stream copies through, one chunk each: a client that stops
+// reading pins its stream's buffer until the stall cuts it off, so this is the memory
+// a crowd of them holds.
+var zipCopyBufs = sync.Pool{New: func() any { b := make([]byte, zipStallChunk); return &b }}
+
+// zipCopy copies src into dst through a pooled buffer. The wrappers hide WriterTo and
+// ReaderFrom so io.CopyBuffer uses it.
+func zipCopy(dst io.Writer, src io.Reader) (int64, error) {
+	bp := zipCopyBufs.Get().(*[]byte)
+	defer zipCopyBufs.Put(bp)
+	return io.CopyBuffer(struct{ io.Writer }{dst}, struct{ io.Reader }{src}, *bp)
 }
 
 // abortSlowStream drops the connection of a stream ended by errZipTooSlow or

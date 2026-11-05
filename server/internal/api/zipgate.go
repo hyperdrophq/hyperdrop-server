@@ -1,9 +1,15 @@
 package api
 
 import (
+	"container/list"
 	"context"
+	"math"
+	"os"
+	"path/filepath"
 	"runtime/debug"
 	"runtime/metrics"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -36,10 +42,83 @@ const (
 	// slow whatever the server does, so it is the fastest that show whether the
 	// server, its disk or its uplink has run out.
 	zipSpeedShare = 10
+	// zipProbeEvery is how often one more zip starts while the running ones crawl.
+	// Clients trickling just above zipMinRate look exactly like a server out of
+	// speed, so the line keeps moving at a walk: one fast download let in shows the
+	// server has speed to give and the line opens, and a server really out of it
+	// gains one stream a probe, which the slow streams' yielding balances.
+	zipProbeEvery = 30 * time.Second
 	// zipMemoryShare is how much of the memory the server may use it lets its heap
 	// and file lists reach before a new zip waits.
 	zipMemoryShare = 0.8
+	// zipStreamBytes is what a stream takes once it runs, beyond its file list: its
+	// copy buffer, its goroutines and its connection's buffers in the program and the
+	// kernel, measured on a 0.5 GB server with clients that stop reading. A stream
+	// started within zipStreamFreshFor counts as this much, since a memory reading does
+	// not show it yet and a burst would otherwise all read the same calm number.
+	zipStreamBytes    = 1 << 20
+	zipStreamFreshFor = 2 * time.Second
 )
+
+// The line is what waits for zipGate, and it holds memory while nothing runs: a
+// waiting request costs 30 to 60 KiB (its goroutines, its connection's buffers and
+// TLS state, measured on a 0.5 GB server), so it is bounded by what the server can
+// pay for, and one address can hold only a few places in it.
+const (
+	// zipLineBytesPerWaiter is the most a waiting request was measured to cost.
+	zipLineBytesPerWaiter = 64 << 10
+	// zipLineShare is the part of the server's memory the line may hold: one tenth.
+	zipLineShare = 10
+	// zipLineFloor is the shortest the line gets, on the smallest server or one
+	// whose memory cannot be read.
+	zipLineFloor = 64
+	// zipLinePerAddress is how many places one address may hold, enough for a
+	// household behind one address to queue its downloads.
+	zipLinePerAddress = 8
+)
+
+// zipWaitLimit is the longest a request waits in line. Past it the visitor is told
+// the server is busy, so that a place in line is never held for good.
+var zipWaitLimit = 5 * time.Minute
+
+// zipLineLimit is how many waiting requests limit bytes of memory pay for.
+func zipLineLimit(limit int64) int {
+	return max(zipLineFloor, int(limit/zipLineShare/zipLineBytesPerWaiter))
+}
+
+// zipLine counts who is waiting for a zip, behind their own address's stream or for
+// the gate, and refuses anyone past its size or their address's places.
+type zipLine struct {
+	size func() int
+
+	mu      sync.Mutex
+	waiting int
+	byAddr  map[string]int
+}
+
+func newZipLine(size func() int) *zipLine {
+	return &zipLine{size: size, byAddr: map[string]int{}}
+}
+
+// enter takes a place in line for addr, answering the call that gives it up, which
+// runs once, and false when there is no place.
+func (l *zipLine) enter(addr string) (leave func(), ok bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.waiting >= l.size() || l.byAddr[addr] >= zipLinePerAddress {
+		return nil, false
+	}
+	l.waiting++
+	l.byAddr[addr]++
+	return sync.OnceFunc(func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.waiting--
+		if l.byAddr[addr]--; l.byAddr[addr] == 0 {
+			delete(l.byAddr, addr)
+		}
+	}), true
+}
 
 // zipLoad answers whether the server has room for one more zip whose file list
 // needs bytes more memory. It reads the machine as it is now, because the same
@@ -51,6 +130,8 @@ type zipWaiter struct {
 	owner string
 	bytes int64
 	ready chan struct{}
+	seq   uint64
+	place *list.Element
 }
 
 // zipGate decides when a zip starts. There is no cap on how many run: past zipFloor
@@ -59,7 +140,8 @@ type zipWaiter struct {
 // disk or the uplink waits its turn rather than everyone crawling.
 // A request waits holding nothing but its goroutine, in a line that serves the
 // owner with the fewest zips running first, oldest first among equals, so one
-// account's popular share cannot keep another account's waiting.
+// account's popular share cannot keep another account's waiting. One timer moves the
+// line whatever its length, and it reads the machine once a tick.
 type zipGate struct {
 	load zipLoad
 	now  func() time.Time
@@ -68,12 +150,19 @@ type zipGate struct {
 	running   map[string]int
 	total     int
 	reserved  int64
-	waiters   []*zipWaiter
+	lines     map[string]*list.List
+	seq       uint64
+	ticking   bool
 	window    time.Time
 	windowFor int
 	streams   map[*zipTracked]struct{}
 	readAt    time.Time
 	crawling  bool
+	probedAt  time.Time
+	fresh     []time.Time
+
+	// waiting is how many are in line, read on every chunk of every stream.
+	waiting atomic.Int64
 }
 
 // zipTracked is one running stream's bytes, read for its speed.
@@ -85,7 +174,8 @@ type zipTracked struct {
 }
 
 func newZipGate(load zipLoad) *zipGate {
-	return &zipGate{load: load, now: time.Now, running: map[string]int{}, streams: map[*zipTracked]struct{}{}}
+	return &zipGate{load: load, now: time.Now, running: map[string]int{}, lines: map[string]*list.List{},
+		streams: map[*zipTracked]struct{}{}}
 }
 
 // acquire waits for owner's turn to start a zip whose file list needs bytes,
@@ -93,29 +183,46 @@ func newZipGate(load zipLoad) *zipGate {
 func (g *zipGate) acquire(ctx context.Context, owner string, bytes int64) bool {
 	w := &zipWaiter{owner: owner, bytes: bytes, ready: make(chan struct{})}
 	g.mu.Lock()
-	g.waiters = append(g.waiters, w)
-	g.pumpLocked()
+	moves := g.waiting.Load() == 0 || g.total < zipFloor
+	g.pushLocked(w)
+	if moves {
+		g.pumpLocked()
+	}
+	if g.waiting.Load() > 0 && !g.ticking {
+		g.ticking = true
+		go g.tick()
+	}
 	g.mu.Unlock()
-	tick := time.NewTicker(zipAdmitEvery)
-	defer tick.Stop()
-	for {
+	select {
+	case <-w.ready:
+		return true
+	case <-ctx.Done():
+		g.mu.Lock()
+		defer g.mu.Unlock()
 		select {
 		case <-w.ready:
-			return true
-		case <-tick.C:
-			g.mu.Lock()
-			g.pumpLocked()
-			g.mu.Unlock()
-		case <-ctx.Done():
-			g.mu.Lock()
-			defer g.mu.Unlock()
-			select {
-			case <-w.ready:
-				g.releaseLocked(owner, bytes)
-			default:
-				g.dropLocked(w)
-			}
-			return false
+			g.releaseLocked(owner, bytes)
+		default:
+			g.dropLocked(w)
+		}
+		return false
+	}
+}
+
+// tick moves the line for as long as anyone is in it.
+func (g *zipGate) tick() {
+	t := time.NewTicker(zipAdmitEvery)
+	defer t.Stop()
+	for range t.C {
+		g.mu.Lock()
+		g.pumpLocked()
+		done := g.waiting.Load() == 0
+		if done {
+			g.ticking = false
+		}
+		g.mu.Unlock()
+		if done {
+			return
 		}
 	}
 }
@@ -136,26 +243,50 @@ func (g *zipGate) releaseLocked(owner string, bytes int64) {
 	g.pumpLocked()
 }
 
-func (g *zipGate) dropLocked(w *zipWaiter) {
-	for i, other := range g.waiters {
-		if other == w {
-			g.waiters = append(g.waiters[:i], g.waiters[i+1:]...)
-			return
-		}
+func (g *zipGate) pushLocked(w *zipWaiter) {
+	line := g.lines[w.owner]
+	if line == nil {
+		line = list.New()
+		g.lines[w.owner] = line
 	}
+	g.seq++
+	w.seq = g.seq
+	w.place = line.PushBack(w)
+	g.waiting.Add(1)
+}
+
+func (g *zipGate) dropLocked(w *zipWaiter) {
+	line := g.lines[w.owner]
+	line.Remove(w.place)
+	if line.Len() == 0 {
+		delete(g.lines, w.owner)
+	}
+	g.waiting.Add(-1)
 }
 
 // pumpLocked starts every waiter the floor covers, and past it as many as this
-// window's share while the load allows.
+// window's share while the load allows and the running zips still move, or one each
+// zipProbeEvery while they crawl.
 func (g *zipGate) pumpLocked() {
-	for len(g.waiters) > 0 {
+	for g.waiting.Load() > 0 {
 		next := g.nextLocked()
 		if g.total >= zipFloor {
-			if now := g.now(); now.Sub(g.window) >= zipAdmitEvery {
+			now := g.now()
+			if now.Sub(g.window) >= zipAdmitEvery {
 				g.window, g.windowFor = now, max(1, g.total/zipAdmitShare)
 			}
-			if g.windowFor == 0 || g.crawlingLocked() || !g.load(g.reserved+next.bytes) {
+			if g.windowFor == 0 {
 				return
+			}
+			crawling := g.crawlingLocked()
+			if crawling && now.Sub(g.probedAt) < zipProbeEvery {
+				return
+			}
+			if !g.load(g.reserved + next.bytes + g.freshBytesLocked(now)) {
+				return
+			}
+			if crawling {
+				g.probedAt = now
 			}
 			g.windowFor--
 		}
@@ -163,8 +294,20 @@ func (g *zipGate) pumpLocked() {
 		g.total++
 		g.reserved += next.bytes
 		g.running[next.owner]++
+		g.fresh = append(g.fresh, g.now())
 		close(next.ready)
 	}
+}
+
+// freshBytesLocked is what the streams started within zipStreamFreshFor are about to
+// take.
+func (g *zipGate) freshBytesLocked(now time.Time) int64 {
+	old := 0
+	for old < len(g.fresh) && now.Sub(g.fresh[old]) >= zipStreamFreshFor {
+		old++
+	}
+	g.fresh = g.fresh[old:]
+	return int64(len(g.fresh)) * zipStreamBytes
 }
 
 // track registers a running stream, answering the counter its writes add to and the
@@ -183,7 +326,9 @@ func (g *zipGate) track() (*atomic.Int64, func()) {
 
 // crawlingLocked reports whether the running zips have run out of speed: too few of
 // them beat zipUsefulRate. It rereads them every zipSpeedWindow, and counts only
-// streams that have run for a whole window.
+// streams that have run for a whole window and moved a byte in it: a client taking
+// nothing at all says nothing about the server, whose disk and uplink would still
+// move something for everyone else. The probes' clock starts when the crawl does.
 func (g *zipGate) crawlingLocked() bool {
 	now := g.now()
 	if now.Sub(g.readAt) < zipSpeedWindow {
@@ -193,7 +338,7 @@ func (g *zipGate) crawlingLocked() bool {
 	counted, fast := 0, 0
 	for t := range g.streams {
 		sent, elapsed := t.sent.Load(), now.Sub(t.seenAt).Seconds()
-		if elapsed > 0 && now.Sub(t.began) >= zipSpeedWindow {
+		if elapsed > 0 && now.Sub(t.began) >= zipSpeedWindow && sent > t.seen {
 			counted++
 			if float64(sent-t.seen)/elapsed >= zipUsefulRate {
 				fast++
@@ -201,16 +346,22 @@ func (g *zipGate) crawlingLocked() bool {
 		}
 		t.seen, t.seenAt = sent, now
 	}
-	g.crawling = counted >= zipFloor && fast*100 < counted*zipSpeedShare
+	crawling := counted >= zipFloor && fast*100 < counted*zipSpeedShare
+	if crawling && !g.crawling {
+		g.probedAt = now
+	}
+	g.crawling = crawling
 	return g.crawling
 }
 
 // nextLocked is the waiter whose owner has the fewest zips running, the oldest of
-// those.
+// those. It looks at one waiter per owner, whatever the line's length.
 func (g *zipGate) nextLocked() *zipWaiter {
-	best := g.waiters[0]
-	for _, w := range g.waiters[1:] {
-		if g.running[w.owner] < g.running[best.owner] {
+	var best *zipWaiter
+	for _, line := range g.lines {
+		w := line.Front().Value.(*zipWaiter)
+		if best == nil || g.running[w.owner] < g.running[best.owner] ||
+			(g.running[w.owner] == g.running[best.owner] && w.seq < best.seq) {
 			best = w
 		}
 	}
@@ -219,9 +370,59 @@ func (g *zipGate) nextLocked() *zipWaiter {
 
 // hasWaiter reports whether a request is waiting for a zip to end.
 func (g *zipGate) hasWaiter() bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return len(g.waiters) > 0
+	return g.waiting.Load() > 0
+}
+
+// MemoryReading is how much memory the server and its machine have left. A field
+// the system cannot report is 0.
+type MemoryReading struct {
+	// Used is what the Go runtime holds from the system beyond the heap it has freed
+	// and could reuse at once, and Limit what it may hold: GOMEMLIMIT, or else the
+	// machine's memory.
+	Used, Limit int64
+	// Total is the machine's memory (a container's limit, inside one), and Available
+	// what the kernel could give to a process without swapping.
+	Total, Available int64
+}
+
+// ReadMemory reads the server's memory now. It opens files, so it runs a few times a
+// second at most, never once a request.
+func ReadMemory() MemoryReading {
+	sample := []metrics.Sample{{Name: "/memory/classes/total:bytes"}, {Name: "/memory/classes/heap/released:bytes"},
+		{Name: "/memory/classes/heap/free:bytes"}}
+	metrics.Read(sample)
+	r := MemoryReading{Used: int64(sample[0].Value.Uint64()) - int64(sample[1].Value.Uint64()) - int64(sample[2].Value.Uint64())}
+	r.Total, r.Available = machineMemory()
+	r.Limit = debug.SetMemoryLimit(-1)
+	if r.Limit <= 0 || r.Limit == math.MaxInt64 {
+		r.Limit = r.Total
+	}
+	return r
+}
+
+// cgroupMemory reads a cgroup directory's memory limit, and what is left of it once
+// the page cache the kernel could take back is set aside. A limit of 0 means none is
+// set or none can be read.
+func cgroupMemory(dir string) (limit, available int64) {
+	read := func(name string) string {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			return ""
+		}
+		return string(b)
+	}
+	limit, err := strconv.ParseInt(strings.TrimSpace(read("memory.max")), 10, 64)
+	if err != nil || limit <= 0 {
+		return 0, 0
+	}
+	current, _ := strconv.ParseInt(strings.TrimSpace(read("memory.current")), 10, 64)
+	var inactive int64
+	for line := range strings.Lines(read("memory.stat")) {
+		if rest, ok := strings.CutPrefix(line, "inactive_file "); ok {
+			inactive, _ = strconv.ParseInt(strings.TrimSpace(rest), 10, 64)
+		}
+	}
+	return limit, max(0, limit-(current-inactive))
 }
 
 // zipSchedWindow is how long a reading of the CPU covers. The delay is only
@@ -236,46 +437,53 @@ const zipSchedWindow = time.Second
 // second and the total throughput unchanged; let through, pages took over two.
 var zipSchedLimit = 100 * time.Millisecond
 
+// zipMachineReadEvery is how often memory and open files are read: each reading opens
+// files, and hasRoom runs under the gate's lock.
+const zipMachineReadEvery = 250 * time.Millisecond
+
 // zipMachine reads the running server's load for a zipGate.
 type zipMachine struct {
-	mu     sync.Mutex
-	now    func() time.Time
-	sample []metrics.Sample
-	last   []uint64
-	limit  int64
+	mu         sync.Mutex
+	now        func() time.Time
+	readMemory func() MemoryReading
+	sample     []metrics.Sample
+	last       []uint64
 	// delay is the last reading of the CPU, taken at readAt.
 	delay  time.Duration
 	readAt time.Time
+	// memory and files are the last reading of each, taken at memoryAt.
+	memory   MemoryReading
+	files    bool
+	memoryAt time.Time
 }
 
 func newZipMachine() *zipMachine {
-	limit := debug.SetMemoryLimit(-1)
-	if total, _ := machineMemory(); limit <= 0 || limit == 1<<63-1 {
-		limit = total
-	}
-	return &zipMachine{now: time.Now, limit: limit, sample: []metrics.Sample{
-		{Name: "/sched/latencies:seconds"}, {Name: "/memory/classes/total:bytes"}, {Name: "/memory/classes/heap/released:bytes"}}}
+	return &zipMachine{now: time.Now, readMemory: ReadMemory, sample: []metrics.Sample{{Name: "/sched/latencies:seconds"}}}
 }
 
 // hasRoom is the zipLoad of the running server: CPU, memory and open files.
 func (m *zipMachine) hasRoom(bytes int64) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	metrics.Read(m.sample)
-	if now := m.now(); now.Sub(m.readAt) >= zipSchedWindow {
+	now := m.now()
+	if now.Sub(m.readAt) >= zipSchedWindow {
+		metrics.Read(m.sample)
 		m.delay, m.readAt = m.schedDelayLocked(), now
 	}
 	if m.delay > zipSchedLimit {
 		return false
 	}
-	used := int64(m.sample[1].Value.Uint64()) - int64(m.sample[2].Value.Uint64())
-	if m.limit > 0 && float64(used+bytes) > float64(m.limit)*zipMemoryShare {
+	if now.Sub(m.memoryAt) >= zipMachineReadEvery {
+		m.memory, m.files, m.memoryAt = m.readMemory(), filesToSpare(), now
+	}
+	r := m.memory
+	if r.Limit > 0 && float64(r.Used+bytes) > float64(r.Limit)*zipMemoryShare {
 		return false
 	}
-	if total, avail := machineMemory(); total > 0 && avail-bytes < total/10 {
+	if r.Total > 0 && r.Available-bytes < availableClear(r.Total) {
 		return false
 	}
-	return filesToSpare()
+	return m.files
 }
 
 // schedDelayLocked is the 99th percentile of the time work waited for a core since

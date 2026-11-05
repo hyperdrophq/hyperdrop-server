@@ -2,6 +2,9 @@ package api
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -106,8 +109,8 @@ func TestTheAdmissionRateGrowsWithWhatRuns(t *testing.T) {
 	waiters := make([]*zipWaiter, 150)
 	for i := range waiters {
 		waiters[i] = &zipWaiter{owner: "a", ready: make(chan struct{})}
+		g.pushLocked(waiters[i])
 	}
-	g.waiters = append(g.waiters, waiters...)
 	clock.step(zipAdmitEvery)
 	g.mu.Lock()
 	g.pumpLocked()
@@ -211,7 +214,7 @@ func TestAListsMemoryIsReservedUntilItsZipEnds(t *testing.T) {
 	for range zipFloor {
 		g.acquire(context.Background(), "a", 100)
 	}
-	clock.step(zipAdmitEvery)
+	clock.step(zipStreamFreshFor)
 	g.acquire(context.Background(), "a", 100)
 	if len(seen) != 1 || seen[0] != 500 {
 		t.Fatalf("asked %v, want the 4 running and this one", seen)
@@ -261,5 +264,310 @@ func TestTheCPUReadingHoldsForItsWindow(t *testing.T) {
 	m.hasRoom(0)
 	if !m.readAt.Equal(clock) {
 		t.Fatal("the window ended and nothing was reread")
+	}
+}
+
+// A line of thousands costs one reading of the machine per tick, not one per person
+// waiting: each reading opens files, and a line that read for every waiter would
+// spend the server's whole core on asking whether it has room.
+func TestALongLineReadsTheMachineOnlyOnItsTimer(t *testing.T) {
+	var asked atomic.Int32
+	g, _ := testGate(func(int64) bool { asked.Add(1); return false })
+	for range zipFloor {
+		g.acquire(context.Background(), "a", 0)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	const waiters = 2000
+	for range waiters {
+		go g.acquire(ctx, "a", 0)
+	}
+	for !lineHolds(g, waiters) {
+		time.Sleep(time.Millisecond)
+	}
+	if n := asked.Load(); n > 50 {
+		t.Errorf("joining the line read the machine %d times", n)
+	}
+	asked.Store(0)
+	time.Sleep(3 * zipAdmitEvery)
+	if n := asked.Load(); n > 8 {
+		t.Errorf("three ticks read the machine %d times with %d waiting", n, waiters)
+	}
+}
+
+func lineHolds(g *zipGate, n int) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.waiting.Load() == int64(n)
+}
+
+// The timer stops with the line, so an idle server runs nothing for it.
+func TestTheLinesTimerEndsWithTheLine(t *testing.T) {
+	g, _ := testGate(func(int64) bool { return false })
+	for range zipFloor {
+		g.acquire(context.Background(), "a", 0)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	g.acquire(ctx, "a", 0)
+	deadline := time.Now().Add(5 * zipAdmitEvery)
+	for {
+		g.mu.Lock()
+		ticking := g.ticking
+		g.mu.Unlock()
+		if !ticking {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the timer outlived the line")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// A client that takes nothing at all says nothing about the server: four of them
+// must not stop everyone else's downloads.
+func TestStreamsThatTakeNothingDoNotHoldTheLine(t *testing.T) {
+	g, clock := testGate(func(int64) bool { return true })
+	for range zipFloor {
+		g.acquire(context.Background(), "a", 0)
+		g.track()
+	}
+	clock.step(zipSpeedWindow)
+	clock.step(zipSpeedWindow)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if !g.acquire(ctx, "b", 0) {
+		t.Fatal("clients that read nothing held the line")
+	}
+}
+
+// Clients trickling just above the minimum rate look exactly like a server out of
+// speed, so the line keeps moving at a walk: one fast download let in shows the
+// server has speed to give, and a server really out of it gains one stream a probe.
+func TestACrawlingCrowdStillLetsOneInEveryProbe(t *testing.T) {
+	g, clock := testGate(func(int64) bool { return true })
+	var counters []*atomic.Int64
+	for range zipFloor {
+		g.acquire(context.Background(), "a", 0)
+		sent, _ := g.track()
+		counters = append(counters, sent)
+	}
+	trickle := func(d time.Duration) {
+		clock.step(d)
+		for _, c := range counters {
+			c.Add(int64(zipMinRate) * int64(d/time.Second))
+		}
+	}
+	trickle(zipSpeedWindow)
+	trickle(zipSpeedWindow)
+	first, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	if g.acquire(first, "b", 0) {
+		t.Fatal("started another the moment the crowd crawled")
+	}
+	for elapsed := time.Duration(0); elapsed < zipProbeEvery; elapsed += zipSpeedWindow {
+		trickle(zipSpeedWindow)
+	}
+	second, cancel2 := context.WithTimeout(context.Background(), time.Second)
+	defer cancel2()
+	if !g.acquire(second, "b", 0) {
+		t.Fatal("the probe never came")
+	}
+	third, cancel3 := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel3()
+	if g.acquire(third, "b", 0) {
+		t.Fatal("two probes in one period")
+	}
+}
+
+// The line is as long as a share of the server's memory pays for, so a stronger
+// server keeps more people waiting and no fixed number decides it.
+func TestTheLineIsAsLongAsMemoryPays(t *testing.T) {
+	small, big := zipLineLimit(270<<20), zipLineLimit(4<<30)
+	if want := (270 << 20) / zipLineShare / zipLineBytesPerWaiter; small != want {
+		t.Errorf("270 MiB pays for %d, want %d", small, want)
+	}
+	if big <= small {
+		t.Errorf("4 GiB pays for %d, 270 MiB for %d", big, small)
+	}
+	if got := zipLineLimit(0); got != zipLineFloor {
+		t.Errorf("an unknown memory size gives %d, want the floor %d", got, zipLineFloor)
+	}
+}
+
+func TestOneAddressHoldsOnlyAFewPlacesInLine(t *testing.T) {
+	l := newZipLine(func() int { return 1000 })
+	var leaves []func()
+	for range zipLinePerAddress {
+		leave, ok := l.enter("203.0.113.5")
+		if !ok {
+			t.Fatal("refused inside the address's places")
+		}
+		leaves = append(leaves, leave)
+	}
+	if _, ok := l.enter("203.0.113.5"); ok {
+		t.Fatal("one address took more than its places")
+	}
+	if leave, ok := l.enter("198.51.100.7"); !ok {
+		t.Fatal("another address was refused")
+	} else {
+		leave()
+	}
+	leaves[0]()
+	if leave, ok := l.enter("203.0.113.5"); !ok {
+		t.Fatal("a place freed was not offered again")
+	} else {
+		leave()
+	}
+	for _, leave := range leaves[1:] {
+		leave()
+	}
+	if len(l.byAddr) != 0 {
+		t.Errorf("addresses left in the line's map: %v", l.byAddr)
+	}
+}
+
+func TestAFullLineRefusesTheNextAddress(t *testing.T) {
+	l := newZipLine(func() int { return 2 })
+	a, ok := l.enter("203.0.113.5")
+	if !ok {
+		t.Fatal("refused with room")
+	}
+	if _, ok := l.enter("203.0.113.6"); !ok {
+		t.Fatal("refused with room")
+	}
+	if _, ok := l.enter("203.0.113.7"); ok {
+		t.Fatal("the line grew past its size")
+	}
+	a()
+	if _, ok := l.enter("203.0.113.7"); !ok {
+		t.Fatal("a place freed was not offered again")
+	}
+}
+
+// A container's limit is the machine: its memory.max, and what the kernel could not
+// take back from memory.current.
+func TestACgroupLimitIsTheMachinesMemory(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if limit, _ := cgroupMemory(dir); limit != 0 {
+		t.Fatalf("no cgroup files read as %d", limit)
+	}
+	write("memory.max", "max\n")
+	if limit, _ := cgroupMemory(dir); limit != 0 {
+		t.Fatalf("an unlimited cgroup read as %d", limit)
+	}
+	write("memory.max", "1000000\n")
+	write("memory.current", "700000\n")
+	write("memory.stat", "anon 500000\ninactive_file 200000\nactive_file 10\n")
+	limit, avail := cgroupMemory(dir)
+	if limit != 1000000 || avail != 500000 {
+		t.Errorf("limit %d, available %d, want 1000000 and 500000", limit, avail)
+	}
+}
+
+// A stream's buffers show in a memory reading only once it has run a moment, so a burst
+// starting together would all read the same calm number: until then each counts as the
+// memory it is about to take.
+func TestStreamsJustStartedCountTowardMemory(t *testing.T) {
+	var last atomic.Int64
+	g, clock := testGate(func(bytes int64) bool { last.Store(bytes); return true })
+	g.total = 800
+	clock.step(zipAdmitEvery)
+	for range 3 {
+		w := &zipWaiter{owner: "a", ready: make(chan struct{})}
+		g.pushLocked(w)
+	}
+	g.mu.Lock()
+	g.pumpLocked()
+	g.mu.Unlock()
+	if got := last.Load(); got != 2*zipStreamBytes {
+		t.Errorf("the third asked for %d bytes, want the two before it, %d", got, 2*zipStreamBytes)
+	}
+	clock.step(zipStreamFreshFor + zipAdmitEvery)
+	g.pushLocked(&zipWaiter{owner: "a", ready: make(chan struct{})})
+	g.mu.Lock()
+	g.pumpLocked()
+	g.mu.Unlock()
+	if got := last.Load(); got != 0 {
+		t.Errorf("streams long started still count for %d bytes", got)
+	}
+}
+
+// A zip stream holds one chunk's buffer however large its files: a client that stops
+// reading pins it until the stall cuts it off.
+func TestAZipStreamCopiesAChunkAtATime(t *testing.T) {
+	src := strings.NewReader(strings.Repeat("x", 3*zipStallChunk))
+	var biggest int
+	dst := writerFunc(func(p []byte) (int, error) {
+		biggest = max(biggest, len(p))
+		return len(p), nil
+	})
+	if n, err := zipCopy(dst, src); err != nil || n != 3*zipStallChunk {
+		t.Fatalf("copied %d: %v", n, err)
+	}
+	if biggest != zipStallChunk {
+		t.Errorf("wrote %d bytes at once, want %d", biggest, zipStallChunk)
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+// Each chunk of each stream asks whether someone waits, so asking must not queue behind
+// the gate's lock.
+func TestAskingWhetherSomeoneWaitsTakesNoLock(t *testing.T) {
+	g, _ := testGate(func(int64) bool { return true })
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	done := make(chan bool)
+	go func() { done <- g.hasWaiter() }()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("hasWaiter waited on the gate's lock")
+	}
+}
+
+// The machine is read a few times a second however many are asked about: each reading
+// opens files, under the gate's lock.
+func TestTheMachineIsReadAFewTimesASecond(t *testing.T) {
+	reads := 0
+	m := newZipMachine()
+	now := time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
+	m.now = func() time.Time { return now }
+	m.readMemory = func() MemoryReading {
+		reads++
+		return MemoryReading{Limit: 1 << 30, Total: 1 << 30, Available: 1 << 30}
+	}
+	for range 100 {
+		m.hasRoom(0)
+	}
+	if reads != 1 {
+		t.Fatalf("%d readings in one moment", reads)
+	}
+	now = now.Add(zipMachineReadEvery)
+	m.hasRoom(0)
+	if reads != 2 {
+		t.Fatalf("%d readings after a period", reads)
+	}
+}
+
+// What one request costs is compared afresh each time, against one reading.
+func TestTheMachineStillWeighsEachRequest(t *testing.T) {
+	m := newZipMachine()
+	m.now = func() time.Time { return time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC) }
+	m.readMemory = func() MemoryReading { return MemoryReading{Limit: 100 << 20} }
+	if !m.hasRoom(1 << 20) {
+		t.Error("a small request found no room")
+	}
+	if m.hasRoom(90 << 20) {
+		t.Error("a large request found room")
 	}
 }

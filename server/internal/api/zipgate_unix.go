@@ -29,8 +29,17 @@ func filesToSpare() bool {
 }
 
 // machineMemory reads the machine's total and available memory, 0 on a system with
-// no /proc/meminfo.
+// neither /proc/meminfo nor a cgroup limit. Inside a container whose limit is below
+// the host's memory, the limit is the machine: /proc/meminfo describes the host.
 func machineMemory() (total, available int64) {
+	total, available = procMemory()
+	if limit, left := cgroupMemory("/sys/fs/cgroup"); limit > 0 && (total == 0 || limit < total) {
+		total, available = limit, left
+	}
+	return total, available
+}
+
+func procMemory() (total, available int64) {
 	f, err := os.Open("/proc/meminfo")
 	if err != nil {
 		return 0, 0
