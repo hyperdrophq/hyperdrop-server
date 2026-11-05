@@ -331,17 +331,13 @@ func (h *handler) visibleShareID(id string, read func(string) (shareView, error)
 	return v, true
 }
 
-// visibleShareAny is visibleShareVia without the kind rule: exists, not expired,
+// visibleShareAnyVia is visibleShareVia without the kind rule: exists, not expired,
 // owner active. The /receive handlers and /unlock build on it.
-func (h *handler) visibleShareAny(r *http.Request) (shareView, bool) {
-	return h.visibleShareAnyID(r.PathValue("id"), h.publicView)
-}
-
 func (h *handler) visibleShareAnyVia(r *http.Request, read func(string) (shareView, error)) (shareView, bool) {
 	return h.visibleShareAnyID(r.PathValue("id"), read)
 }
 
-// visibleShareAnyID is visibleShareAny over a caller-chosen read, for a share
+// visibleShareAnyID is visibleShareAnyVia for a share
 // id the caller already holds.
 func (h *handler) visibleShareAnyID(id string, read func(string) (shareView, error)) (shareView, bool) {
 	v, err := read(id)

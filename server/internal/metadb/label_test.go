@@ -12,10 +12,10 @@ import (
 // hide what is around it.
 func TestALabelKeepsNoControlOrFormatCharacter(t *testing.T) {
 	for in, want := range map[string]string{
-		"Dana's iPhone":   "Dana's iPhone",
-		"Da‮na​\"x\"\x07": "Dana\"x\"",
-		"a\nb\tc":           "abc",
-		"bad\xffutf8":       "badutf8",
+		"Dana's iPhone":             "Dana's iPhone",
+		"Da\u202ena\u200b\"x\"\x07": "Dana\"x\"",
+		"a\nb\tc":                     "abc",
+		"bad\xffutf8":                 "badutf8",
 	} {
 		if got := clampLabel(in); got != want {
 			t.Errorf("clampLabel(%q) = %q, want %q", in, got, want)

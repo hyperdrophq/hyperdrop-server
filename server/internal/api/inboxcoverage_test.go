@@ -17,7 +17,7 @@ import (
 //
 // The rule lives in `visibleShareVia`, which every public read is supposed to
 // resolve through. Nothing but this file forces a NEW public route to resolve
-// through it: a route that reaches for `visibleShareAny` (or reads the share
+// through it: a route that reaches for `visibleShareAnyVia` (or reads the share
 // directly) still answers, it just answers with content that was never meant
 // to be public. That is the same open-and-silent shape the origin split has,
 // and it is answered the same way: by walking the mux rather than by keeping
@@ -30,7 +30,7 @@ const (
 	// inboxOwn: the link's own public surface. The upload page, the
 	// anonymous PUT that feeds it, and the unlock that a password-protected
 	// upload page needs are exactly the three carve-outs from "an inbox is
-	// never served publicly", and they are the reason `visibleShareAny`
+	// never served publicly", and they are the reason `visibleShareAnyVia`
 	// exists at all.
 	inboxOwn
 	// notShareScoped: the route takes no share id, so containment cannot
