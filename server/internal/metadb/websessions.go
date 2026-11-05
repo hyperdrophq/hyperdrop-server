@@ -61,11 +61,17 @@ func WebSessionHash(raw string) string {
 // (trimTokens) counts it like any device.
 func mintWebSessionTx(tx *sql.Tx, name, label string, keep bool, signedIn, now time.Time) (string, error) {
 	idle, absolute := WebSessionLimits(keep)
+	// A kept session's limit slides with its use; a public one counts from its
+	// sign-in, which a replacement session (a password change) carries over.
+	expires := now.Add(absolute)
+	if !keep {
+		expires = signedIn.Add(absolute)
+	}
 	raw, id := WebTokenPrefix+randomHex(32), randomHex(8)
 	if _, err := tx.Exec(`INSERT INTO tokens(id, username, sha256, label, created_at, kind, idle_until, expires_at, keep)
 		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, name, WebSessionHash(raw), clampLabel(label), toNS(secs(signedIn)), TokenKindWeb,
-		toNS(now.Add(idle)), toNS(now.Add(absolute)), keep); err != nil {
+		toNS(now.Add(idle)), toNS(expires), keep); err != nil {
 		return "", err
 	}
 	return raw, trimTokens(tx, name, []string{id})
@@ -119,7 +125,12 @@ func (db *DB) MintWebSessionApprovedBy(name, approverID, label string, now time.
 		if raw, err = mintWebSessionTx(tx, name, label, false, now, now); err != nil {
 			return err
 		}
-		_, err = tx.Exec(`UPDATE tokens SET via_token = ? WHERE sha256 = ?`, approverID, WebSessionHash(raw))
+		if _, err = tx.Exec(`UPDATE tokens SET via_token = ?1, sign_in_method = ?2,
+			approved_by_label = (SELECT label FROM tokens WHERE id = ?1) WHERE sha256 = ?3`,
+			approverID, SignInMethodApproved, WebSessionHash(raw)); err != nil {
+			return err
+		}
+		u, err = scanUser(tx, name)
 		return err
 	})
 	if err != nil {
@@ -266,15 +277,6 @@ func (db *DB) PruneWebSessions(now time.Time) (int, error) {
 
 // deleteWebSessions deletes the token rows the condition where selects and
 // answers how many.
-func (db *DB) deleteWebSessions(where string, args ...any) (n int, err error) {
-	err = db.write(func(tx *sql.Tx) error {
-		res, err := tx.Exec(`DELETE FROM tokens WHERE `+where, args...)
-		if err != nil {
-			return err
-		}
-		c, err := res.RowsAffected()
-		n = int(c)
-		return err
-	})
-	return
+func (db *DB) deleteWebSessions(where string, args ...any) (int, error) {
+	return db.execCount(`DELETE FROM tokens WHERE `+where, args...)
 }

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/crypto/bcrypt"
@@ -372,16 +373,29 @@ func writeSettings(tx *sql.Tx, name string, s Settings) error {
 	return nil
 }
 
-func createUser(tx *sql.Tx, name, password, role string, s Settings) (User, error) {
+// NewNameRefusal answers what creating an account named name would be refused
+// for, as CreateUser refuses it, so a caller can ask before spending anything.
+func (db *DB) NewNameRefusal(name string) error {
+	return db.read(func(tx *sql.Tx) error { return newNameRefusal(tx, name) })
+}
+
+func newNameRefusal(tx *sql.Tx, name string) error {
 	if !ValidUsername(name) {
-		return User{}, fmt.Errorf("%w (got %q)", ErrBadName, name)
+		return fmt.Errorf("%w (got %q)", ErrBadName, name)
 	}
+	if _, err := scanUser(tx, name); err == nil {
+		return fmt.Errorf("%w: %s", ErrExists, name)
+	} else if !errors.Is(err, ErrUserNotFound) {
+		return err
+	}
+	return nil
+}
+
+func createUser(tx *sql.Tx, name, password, role string, s Settings) (User, error) {
 	if !ValidRole(role) {
 		return User{}, fmt.Errorf("%w: role %q", ErrBadRequest, role)
 	}
-	if _, err := scanUser(tx, name); err == nil {
-		return User{}, fmt.Errorf("%w: %s", ErrExists, name)
-	} else if !errors.Is(err, ErrUserNotFound) {
+	if err := newNameRefusal(tx, name); err != nil {
 		return User{}, err
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), BcryptCost)
@@ -663,6 +677,12 @@ const MaxLabelBytes = 128
 
 // clampLabel cuts label to MaxLabelBytes without splitting a character.
 func clampLabel(label string) string {
+	label = strings.Map(func(r rune) rune {
+		if r == utf8.RuneError || unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, label)
 	if len(label) <= MaxLabelBytes {
 		return label
 	}

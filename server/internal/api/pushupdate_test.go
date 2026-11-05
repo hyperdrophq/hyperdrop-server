@@ -63,7 +63,7 @@ func TestAReminderWaitsForTheAdminsToBeReadable(t *testing.T) {
 			t.Fatalf("pass %d sent %d without the admins", i, len(sent))
 		}
 	}
-	var mem updateMemory
+	var mem sentKeys
 	if !r.hd.push.loadState(pushStateServer, pushStateUpdate, &mem) || len(mem.Sent) != 0 {
 		t.Fatalf("recorded %v while the admins could not be read", mem.Sent)
 	}

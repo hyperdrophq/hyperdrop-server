@@ -93,6 +93,36 @@ func (c *Client) httpClient() *http.Client {
 	return &hc
 }
 
+// call makes one request to the names service through httpClient and reads
+// at most 64 KiB of the answer: path is relative to base, token (when set) is
+// sent as the bearer, and body (when set) as JSON. The answer's body is already
+// closed and read into the returned bytes. A nil response means no answer came
+// and err says why; with a response, err is what stopped the read, and the
+// bytes are what arrived before it.
+func (c *Client) call(ctx context.Context, method, path, token string, body []byte) (*http.Response, []byte, error) {
+	var reader io.Reader
+	if body != nil {
+		reader = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.base()+path, reader)
+	if err != nil {
+		return nil, nil, err
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+	return resp, data, err
+}
+
 // cgnat is the carrier-grade NAT range, 100.64.0.0/10.
 var cgnat = netip.MustParsePrefix("100.64.0.0/10")
 
@@ -139,19 +169,14 @@ type UpdateResult struct {
 }
 
 func (u *Updater) Available(ctx context.Context, name string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", u.names.base()+"/v1/available?"+url.Values{"name": {name}}.Encode(), nil)
-	if err != nil {
+	res, body, err := u.names.call(ctx, http.MethodGet, "/v1/available?"+url.Values{"name": {name}}.Encode(), "", nil)
+	if res == nil {
 		return nil, err
 	}
-	res, err := u.names.httpClient().Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer res.Body.Close()
 	if res.StatusCode != 200 {
 		return nil, errors.New("availability unavailable")
 	}
-	return io.ReadAll(io.LimitReader(res.Body, 64<<10))
+	return body, err
 }
 
 // PortObservation is what answered one public port when the names service
@@ -175,20 +200,14 @@ type PortsObservation struct {
 // reverse proxy in front routes the check like a visitor. Advisory: any
 // error, including an older registry's 404, means no information.
 func (c *Client) Ports(ctx context.Context, host string) (PortsObservation, error) {
-	u := c.base() + "/v1/ports"
+	path := "/v1/ports"
 	if host != "" {
-		u += "?host=" + url.QueryEscape(host)
+		path += "?host=" + url.QueryEscape(host)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
+	resp, body, err := c.call(ctx, http.MethodGet, path, "", nil)
+	if resp == nil {
 		return PortsObservation{}, err
 	}
-	resp, err := c.httpClient().Do(req)
-	if err != nil {
-		return PortsObservation{}, err
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
 	if resp.StatusCode != http.StatusOK {
 		return PortsObservation{}, fmt.Errorf("ddns: the names service answered %d to a port check", resp.StatusCode)
 	}
@@ -203,16 +222,10 @@ func (c *Client) Ports(ctx context.Context, host string) (PortsObservation, erro
 // it. The value is observation only: update still sends no address and the
 // service independently observes the authenticated heartbeat's connection.
 func (c *Client) PublicIPv4(ctx context.Context) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base()+"/v1/ip", nil)
-	if err != nil {
+	resp, body, err := c.call(ctx, http.MethodGet, "/v1/ip", "", nil)
+	if resp == nil {
 		return "", err
 	}
-	resp, err := c.httpClient().Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("ddns: the names service answered %d: %s", resp.StatusCode, serviceReason(body))
 	}
@@ -233,18 +246,10 @@ func (c *Client) PublicIPv4(ctx context.Context) (string, error) {
 // gets written is the source address of this very connection, which is why
 // a server cannot report a false one.
 func (c *Client) Update(ctx context.Context, token string) (UpdateResult, error) {
-	req, err := http.NewRequestWithContext(ctx, "POST", c.base()+"/v1/update", nil)
-	if err != nil {
+	resp, body, err := c.call(ctx, http.MethodPost, "/v1/update", token, nil)
+	if resp == nil {
 		return UpdateResult{}, err
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
-
-	resp, err := c.httpClient().Do(req)
-	if err != nil {
-		return UpdateResult{}, err
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
 
 	switch resp.StatusCode {
 	case http.StatusOK:
@@ -282,18 +287,10 @@ func (c *Client) Claim(ctx context.Context, name, serverID, token string) (Claim
 	if err != nil {
 		return ClaimResult{}, err
 	}
-	req, err := http.NewRequestWithContext(ctx, "POST", c.base()+"/v1/claim", bytes.NewReader(reqBody))
-	if err != nil {
+	resp, body, err := c.call(ctx, http.MethodPost, "/v1/claim", "", reqBody)
+	if resp == nil {
 		return ClaimResult{}, err
 	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := c.httpClient().Do(req)
-	if err != nil {
-		return ClaimResult{}, err
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
 
 	switch resp.StatusCode {
 	case http.StatusCreated:
@@ -319,17 +316,10 @@ func (c *Client) Claim(ctx context.Context, name, serverID, token string) (Claim
 
 // Release disconnects the machine, retaining the name in its owner’s account.
 func (c *Client) Release(ctx context.Context, token string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.base()+"/v1/name", nil)
-	if err != nil {
+	resp, data, err := c.call(ctx, http.MethodDelete, "/v1/name", token, nil)
+	if resp == nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := c.httpClient().Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
 	switch resp.StatusCode {
 	case http.StatusOK:
 		return nil

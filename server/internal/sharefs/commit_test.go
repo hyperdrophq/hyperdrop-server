@@ -475,3 +475,16 @@ func TestCommitCheckedRefusesBeforeThePathChanges(t *testing.T) {
 		t.Fatalf("part = %d, %v, want it still staged", n, err)
 	}
 }
+
+// RemoveFile is RemoveFileIf with no condition.
+func (f *FS) RemoveFile(id, rel string) error {
+	_, err := f.RemoveFileIf(id, rel, nil)
+	return err
+}
+
+// Rename is RenameLocked under the share lock.
+func (f *FS) Rename(id, from, to string) error {
+	release := f.rlockShare(id)
+	defer release()
+	return f.RenameLocked(id, from, to)
+}

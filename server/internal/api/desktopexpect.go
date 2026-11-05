@@ -183,7 +183,7 @@ func (b *webSignIns) arrive(key, platform string, from webSignIn, proved bool, n
 	pollSecret = webSecret()
 	r.addrKey, r.netKey, r.wideKey, r.addr, r.addrMark = from.addrKey, from.netKey, from.wideKey, from.addr, from.addrMark
 	r.pollHash, r.platform = metadb.TokenHash(pollSecret), platform
-	r.state, r.number, r.until = webSignInClaimed, randomWebSignInNumber(), now.Add(webSignInClaimedFor)
+	r.state, r.number, r.until = webSignInClaimed, metadb.RandomLinkNumber(), now.Add(webSignInClaimedFor)
 	return id, pollSecret, r.number, true
 }
 

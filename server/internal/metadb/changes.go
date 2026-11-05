@@ -14,7 +14,6 @@ type Change struct {
 	Owner   string
 	ShareID string
 	Deleted bool
-	At      time.Time
 }
 
 // recordChange appends the journal row every mutation owes, inside the
@@ -109,7 +108,7 @@ func (db *DB) Since(cursor, owner string, limit int) (b Batch, err error) {
 		}
 		// Rows newer than the cursor, newest-per-share only, in seq order,
 		// plus one to learn whether more remain.
-		q := `SELECT c.seq, c.owner, c.share_id, c.deleted, c.at FROM changes c
+		q := `SELECT c.seq, c.owner, c.share_id, c.deleted FROM changes c
 			WHERE c.seq > ? AND c.owner = ?
 			AND NOT EXISTS (SELECT 1 FROM changes n WHERE n.share_id = c.share_id AND n.seq > c.seq)
 			ORDER BY c.seq LIMIT ?`
@@ -119,11 +118,9 @@ func (db *DB) Since(cursor, owner string, limit int) (b Batch, err error) {
 		}
 		err = eachRow(rows, func() error {
 			var c Change
-			var at int64
-			if err := rows.Scan(&c.Seq, &c.Owner, &c.ShareID, &c.Deleted, &at); err != nil {
+			if err := rows.Scan(&c.Seq, &c.Owner, &c.ShareID, &c.Deleted); err != nil {
 				return err
 			}
-			c.At = fromNS(at)
 			b.Changes = append(b.Changes, c)
 			return nil
 		})

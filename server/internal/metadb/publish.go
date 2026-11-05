@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -177,18 +178,30 @@ func (db *DB) PublishFiles(shareID string, commits []PublishCommit, deletes []st
 			}
 		}
 
-		if net := newBytes - replacedBytes - deletedBytes; net > 0 {
-			var quota, used int64
-			if err := tx.QueryRow(`SELECT quota_bytes FROM users WHERE username = ?`, h.owner).Scan(&quota); err != nil {
-				return err
-			}
-			if quota > 0 {
+		var quota int64
+		if err := tx.QueryRow(`SELECT quota_bytes FROM users WHERE username = ?`, h.owner).Scan(&quota); err != nil {
+			return err
+		}
+		if quota > 0 {
+			if net := newBytes - replacedBytes - deletedBytes; net > 0 {
+				var used int64
 				if err := tx.QueryRow(`SELECT coalesce((SELECT bytes FROM owner_stats WHERE owner = ?), 0)`, h.owner).Scan(&used); err != nil {
 					return err
 				}
 				if used+net > quota {
 					return fmt.Errorf("%w: the account's quota is %d bytes", ErrQuota, quota)
 				}
+			}
+			// A path already committed adds no file, and a deleted one gives its
+			// place back.
+			adding := len(commits)
+			for _, p := range append(slices.Clone(spelled), dels...) {
+				if f, ok := old[p]; ok && !f.Pending {
+					adding--
+				}
+			}
+			if err := checkFileLimit(tx, h.owner, quota, adding); err != nil {
+				return err
 			}
 		}
 

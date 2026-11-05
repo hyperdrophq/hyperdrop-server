@@ -131,7 +131,7 @@ func TestCollidesFollowsTheUploadRule(t *testing.T) {
 		"a.jpg": true, "sub": true, "sub/c.jpg": true, "a.jpg/x": true,
 		"sub/new.txt": false, "new.txt": false, ".hidden/x": false, "": false,
 	} {
-		if got := Collides(roots, single, false, rel); got != want {
+		if got := Collides(roots, single, rel); got != want {
 			t.Errorf("single %q = %v, want %v", rel, got, want)
 		}
 	}
@@ -141,21 +141,21 @@ func TestCollidesFollowsTheUploadRule(t *testing.T) {
 		"photos": true, "photos/a.jpg": true, "doc.txt": true, "doc.txt/x": true,
 		"photos/new.txt": false, "other/x": false,
 	} {
-		if got := Collides(roots, prefixed, true, rel); got != want {
+		if got := Collides(roots, prefixed, rel); got != want {
 			t.Errorf("prefixed %q = %v, want %v", rel, got, want)
 		}
 	}
 
-	if Collides(roots, nil, false, "a.jpg") {
+	if Collides(roots, nil, "a.jpg") {
 		t.Error("a share with no source collided with something")
 	}
 }
 
 // openOne opens rel through an Opener of its own, the one entry it opens,
 // closed when the test ends; the caller closes the file.
-func openOne(t *testing.T, roots *Roots, specs []SourceSpec, prefixed bool, rel string) (*os.File, os.FileInfo, error) {
+func openOne(t *testing.T, roots *Roots, specs []SourceSpec, rel string) (*os.File, os.FileInfo, error) {
 	t.Helper()
-	o := NewOpener(roots, specs, prefixed)
+	o := NewOpener(roots, specs)
 	t.Cleanup(o.Close)
 	return o.Open(rel)
 }
@@ -164,7 +164,7 @@ func TestAnOpenerServesRegularFilesInsideTheSource(t *testing.T) {
 	roots := composeFixture(t)
 
 	single := []SourceSpec{{Path: "share/photos"}}
-	f, fi, err := openOne(t, roots, single, false, "a.jpg")
+	f, fi, err := openOne(t, roots, single, "a.jpg")
 	if err != nil {
 		t.Fatalf("a.jpg: %v", err)
 	}
@@ -173,7 +173,7 @@ func TestAnOpenerServesRegularFilesInsideTheSource(t *testing.T) {
 	}
 	f.Close()
 	for _, rel := range []string{"sub", "#recycle/x", "../doc.txt", "nope.jpg", ""} {
-		if f, _, err := openOne(t, roots, single, false, rel); err == nil {
+		if f, _, err := openOne(t, roots, single, rel); err == nil {
 			f.Close()
 			t.Errorf("single %q opened", rel)
 		}
@@ -181,7 +181,7 @@ func TestAnOpenerServesRegularFilesInsideTheSource(t *testing.T) {
 
 	prefixed := []SourceSpec{{Path: "share/photos"}, {Path: "share/doc.txt"}}
 	for rel, size := range map[string]int64{"photos/a.jpg": 1, "doc.txt": 5} {
-		f, fi, err := openOne(t, roots, prefixed, true, rel)
+		f, fi, err := openOne(t, roots, prefixed, rel)
 		if err != nil {
 			t.Fatalf("prefixed %q: %v", rel, err)
 		}
@@ -191,7 +191,7 @@ func TestAnOpenerServesRegularFilesInsideTheSource(t *testing.T) {
 		f.Close()
 	}
 	for _, rel := range []string{"nope/x", "photos", "doc.txt/x", "photos/#recycle/x"} {
-		if f, _, err := openOne(t, roots, prefixed, true, rel); err == nil {
+		if f, _, err := openOne(t, roots, prefixed, rel); err == nil {
 			f.Close()
 			t.Errorf("prefixed %q opened", rel)
 		}
@@ -236,26 +236,25 @@ func TestShownAppliesTheFilterWithoutTheFilesystem(t *testing.T) {
 	folder := SourceSpec{Path: "photo/2024", Fixed: &fixed, Hidden: []string{"sub"}}
 	file := SourceSpec{Path: "docs/report.pdf", Hidden: []string{"report.pdf"}}
 	cases := []struct {
-		specs    []SourceSpec
-		prefixed bool
-		rel      string
-		want     bool
+		specs []SourceSpec
+		rel   string
+		want  bool
 	}{
-		{[]SourceSpec{folder}, false, "a.jpg", true},
-		{[]SourceSpec{folder}, false, "b.jpg", false},     // not in the fixed list
-		{[]SourceSpec{folder}, false, "sub/c.jpg", false}, // hidden under sub
-		{[]SourceSpec{folder}, false, ".git/a.jpg", false},
-		{[]SourceSpec{folder}, false, "../a.jpg", false},
-		{[]SourceSpec{folder, file}, true, "2024/a.jpg", true},
-		{[]SourceSpec{folder, file}, true, "2024/b.jpg", false},
-		{[]SourceSpec{folder, file}, true, "report.pdf", false}, // a file source hidden by its own name
-		{[]SourceSpec{folder, file}, true, "other/a.jpg", false},
-		{[]SourceSpec{{Path: "photo/2024", Revoked: true}}, false, "a.jpg", false},
-		{[]SourceSpec{{Path: "docs/report.pdf"}}, false, "report.pdf", true},
+		{[]SourceSpec{folder}, "a.jpg", true},
+		{[]SourceSpec{folder}, "b.jpg", false},     // not in the fixed list
+		{[]SourceSpec{folder}, "sub/c.jpg", false}, // hidden under sub
+		{[]SourceSpec{folder}, ".git/a.jpg", false},
+		{[]SourceSpec{folder}, "../a.jpg", false},
+		{[]SourceSpec{folder, file}, "2024/a.jpg", true},
+		{[]SourceSpec{folder, file}, "2024/b.jpg", false},
+		{[]SourceSpec{folder, file}, "report.pdf", false}, // a file source hidden by its own name
+		{[]SourceSpec{folder, file}, "other/a.jpg", false},
+		{[]SourceSpec{{Path: "photo/2024", Revoked: true}}, "a.jpg", false},
+		{[]SourceSpec{{Path: "docs/report.pdf"}}, "report.pdf", true},
 	}
 	for _, c := range cases {
-		if got := Shown(c.specs, c.prefixed, c.rel); got != c.want {
-			t.Errorf("Shown(%v, %v, %q) = %v, want %v", c.specs, c.prefixed, c.rel, got, c.want)
+		if got := Shown(c.specs, c.rel); got != c.want {
+			t.Errorf("Shown(%v, %q) = %v, want %v", c.specs, c.rel, got, c.want)
 		}
 	}
 }
@@ -267,16 +266,16 @@ func TestAnOpenerRefusesWhatTheFilterTakesOut(t *testing.T) {
 	r := testRoots(t, map[string]string{"photo/2024/a.jpg": "A", "photo/2024/b.jpg": "B"})
 	fixed := []string{"a.jpg", "b.jpg"}
 	specs := []SourceSpec{{Path: "photo/2024", Fixed: &fixed, Hidden: []string{"b.jpg"}}}
-	f, _, err := openOne(t, r, specs, false, "a.jpg")
+	f, _, err := openOne(t, r, specs, "a.jpg")
 	if err != nil {
 		t.Fatalf("a shown entry: %v", err)
 	}
 	f.Close()
-	if _, _, err := openOne(t, r, specs, false, "b.jpg"); err == nil {
+	if _, _, err := openOne(t, r, specs, "b.jpg"); err == nil {
 		t.Fatal("a hidden entry opened")
 	}
 	only := []string{"a.jpg"}
-	if _, _, err := openOne(t, r, []SourceSpec{{Path: "photo/2024", Fixed: &only}}, false, "b.jpg"); err == nil {
+	if _, _, err := openOne(t, r, []SourceSpec{{Path: "photo/2024", Fixed: &only}}, "b.jpg"); err == nil {
 		t.Fatal("an entry outside the fixed list opened")
 	}
 }
@@ -326,7 +325,7 @@ func TestALinkInAFixedSourceServesOnlyATargetTheListShows(t *testing.T) {
 	if got := rels(l.Entries); got != "" {
 		t.Fatalf("listed %q, want nothing: the list does not show private.txt", got)
 	}
-	if _, _, err := openOne(t, roots, specs, false, "public.txt"); !errors.Is(err, os.ErrNotExist) {
+	if _, _, err := openOne(t, roots, specs, "public.txt"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("open: %v, want ErrNotExist", err)
 	}
 }
@@ -338,7 +337,7 @@ func TestALinkToAHiddenEntryIsNeitherListedNorServed(t *testing.T) {
 	if got := rels(l.Entries); got != "" {
 		t.Fatalf("listed %q, want nothing", got)
 	}
-	if _, _, err := openOne(t, roots, specs, false, "pub.txt"); !errors.Is(err, os.ErrNotExist) {
+	if _, _, err := openOne(t, roots, specs, "pub.txt"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("open: %v, want ErrNotExist", err)
 	}
 }
@@ -351,7 +350,7 @@ func TestALinkWhoseTargetTheFilterShowsIsServed(t *testing.T) {
 	if got := rels(l.Entries); got != "a.txt,b.txt" {
 		t.Fatalf("listed %q", got)
 	}
-	f, _, err := openOne(t, roots, specs, false, "a.txt")
+	f, _, err := openOne(t, roots, specs, "a.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,7 +366,7 @@ func TestALinkInAnUnfilteredSourceStillServesItsTarget(t *testing.T) {
 	if got := rels(l.Entries); got != "a.txt,sub/b.txt" {
 		t.Fatalf("listed %q", got)
 	}
-	f, _, err := openOne(t, roots, specs, false, "a.txt")
+	f, _, err := openOne(t, roots, specs, "a.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -390,7 +389,7 @@ func TestALinkRetargetedAfterTheListingIsCheckedAtOpen(t *testing.T) {
 	if err := os.Symlink("private.txt", filepath.Join(dir, "public.txt")); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := openOne(t, roots, specs, false, "public.txt"); !errors.Is(err, os.ErrNotExist) {
+	if _, _, err := openOne(t, roots, specs, "public.txt"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("open: %v, want ErrNotExist", err)
 	}
 }

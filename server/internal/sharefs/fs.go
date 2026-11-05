@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"hyperdrop/server/internal/shareid"
@@ -27,7 +28,6 @@ const (
 	stageDirName   = "stage"
 	stageOwnerName = "owner"
 	journalName    = "commit.json"
-	secretFileName = volsecret.FileName
 
 	// SidecarMaxBytes bounds one thumbnail or poster on the way in.
 	SidecarMaxBytes = 4 << 20
@@ -99,6 +99,9 @@ type FS struct {
 	// DiskSpace probes free and total bytes of the filesystem holding dir.
 	// Open sets the real Statfs probe; tests replace it.
 	DiskSpace func(dir string) (free, total int64, err error)
+	// InodeSpace probes free and total inodes of that filesystem. Open sets the
+	// real Statfs probe; tests replace it.
+	InodeSpace func(dir string) (free, total int64, err error)
 
 	secret []byte
 
@@ -135,6 +138,20 @@ type FS struct {
 	// keeps; OpenPublishes and StagedBytes count an owner's from it.
 	stagesMu sync.Mutex
 	stages   map[string]map[string]*stageState
+	// parts, under stagesMu, is what each plain ranged part is charged
+	// (ChargePart).
+	parts map[partKey]partCharge
+
+	// SidecarRoom, when set, is asked before a gallery tile or a poster adds
+	// bytes to the disk: the share, its owner and how many bytes it adds. An
+	// error refuses the write. Every writer passes through it, so a new route
+	// cannot leave the quota out.
+	SidecarRoom func(id, owner string, bytes int64) error
+	// sidecarMu guards sidecars: what each share's tiles and poster occupy
+	// (sidecar.go).
+	inodeLogged atomic.Int64
+	sidecarMu   sync.Mutex
+	sidecars    map[string]sidecarCount
 
 	// foldsCase is whether the volume under shares/ matches names
 	// case-insensitively (probeFoldsCase), read once at Open; simulated is
@@ -161,7 +178,7 @@ func Open(dataDir string) (*FS, error) {
 	if folds {
 		shareid.PrepareFold()
 	}
-	f := &FS{dataDir: dataDir, secret: secret, DiskSpace: statfsSpace, foldsCase: folds,
+	f := &FS{dataDir: dataDir, secret: secret, DiskSpace: statfsSpace, InodeSpace: statfsInodes, foldsCase: folds,
 		reservations: map[string]reservation{}, holds: map[*WriteHold]struct{}{}, staged: map[string]bool{},
 		stages: map[string]map[string]*stageState{}}
 	return f, nil
@@ -210,6 +227,17 @@ func partName(rel string) string {
 // under stage/<pid>/ for a publish's (stage is the publish id). path is the
 // part's location inside the share root.
 type partAt struct{ stage, rel, path string }
+
+// partKey names a plain ranged part in the charge ledger.
+type partKey struct{ id, name string }
+
+// partCharge is what one plain ranged part is charged to its owner, and when a
+// chunk last reached it.
+type partCharge struct {
+	owner   string
+	total   int64
+	touched time.Time
+}
 
 func plainPart(rel string) partAt { return partAt{rel: rel, path: partRel(rel)} }
 
@@ -295,7 +323,7 @@ func (k *keyedLocks[T]) acquire(key string) (l *T, done func()) {
 
 type pathLock struct {
 	// mu is held exclusively by every operation on a whole part (Write,
-	// Commit, CommitRanged, Discard, RemoveFile) and shared by ranged
+	// Commit, CommitRanged, Discard, RemoveFileIf) and shared by ranged
 	// chunk writes, which run in parallel.
 	mu sync.RWMutex
 	// meta serializes a ranged write's check of the part and its record of a

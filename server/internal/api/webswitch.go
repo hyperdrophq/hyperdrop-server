@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"hyperdrop/core/webbundle"
@@ -30,17 +31,30 @@ const webBundleMax = 64 << 20
 // says when reading it starts failing and when it works again, not on every
 // read (the health poll reads it).
 func (h *handler) webOn() bool {
-	v, ok, err := h.db.Setting(webSwitchKey)
+	v, ok, err := h.readSwitch(webSwitchKey, &h.webSwitchUnread, "web client", "the switch", "the web client is off until it can be read")
 	if err != nil {
-		if !h.webSwitchUnread.Swap(true) {
-			log.Printf("web client: reading the switch: %v; the web client is off until it can be read", err)
-		}
 		return false
 	}
-	if h.webSwitchUnread.Swap(false) {
-		log.Printf("web client: the switch can be read again")
-	}
 	return !ok || v != "off"
+}
+
+// readSwitch reads the setting key behind an administrator's switch and logs
+// when reading it starts failing and when it works again, not on every read:
+// unread remembers which it was. The log line opens with area, names the
+// switch as name and says what failing means as effect. What a value means,
+// and how a setting that cannot be read fails, are the caller's.
+func (h *handler) readSwitch(key string, unread *atomic.Bool, area, name, effect string) (v string, ok bool, err error) {
+	v, ok, err = h.db.Setting(key)
+	if err != nil {
+		if !unread.Swap(true) {
+			log.Printf("%s: reading %s: %v; %s", area, name, err, effect)
+		}
+		return "", false, err
+	}
+	if unread.Swap(false) {
+		log.Printf("%s: %s can be read again", area, name)
+	}
+	return v, ok, nil
 }
 
 // webState is whether /app serves the installed bundle: off when the

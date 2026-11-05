@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"crypto/tls"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -96,7 +95,7 @@ func probeNetwork(ctx context.Context, routerIP func(context.Context) (string, e
 	if err != nil {
 		return
 	}
-	if host != "" && !strings.HasSuffix(host, "."+ddns.Zone) && !dom.PointsAt(ctx, host, obs.IP) {
+	if host != "" && !ddns.InFreeZone(host) && !dom.PointsAt(ctx, host, obs.IP) {
 		dom.ClearPorts()
 		return
 	}

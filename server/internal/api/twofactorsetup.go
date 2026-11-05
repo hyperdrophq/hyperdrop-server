@@ -3,7 +3,6 @@ package api
 import (
 	"log"
 	"net/http"
-	"strings"
 
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/metadb"
@@ -93,7 +92,7 @@ func (h *handler) firstFreeNameSetup() bool {
 		return false
 	}
 	d := h.dom.Current()
-	if d != "" && !strings.HasSuffix(d, "."+ddns.Zone) {
+	if d != "" && !ddns.InFreeZone(d) {
 		return false
 	}
 	enrolled, err := h.db.ActiveAdminHasSecondFactor()

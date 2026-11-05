@@ -823,3 +823,11 @@ func TestChangingThePasswordEndsAnApprovedPhoneLink(t *testing.T) {
 		})
 	}
 }
+
+// has reports whether an address is kept for id, whatever its age.
+func (b *linkAddrBook) has(id string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	_, ok := b.m[id]
+	return ok
+}

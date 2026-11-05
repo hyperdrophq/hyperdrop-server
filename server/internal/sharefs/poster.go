@@ -10,16 +10,15 @@ import (
 // SetPoster stores or replaces the share's link-preview image together with
 // the note naming the entry it is taken from (sourceSlug, "" for a poster that
 // names no entry), a sidecar beside the files rather than one of them: it
-// takes no slug, no listing row, no zip entry and no quota byte. Bounded by
-// SidecarMaxBytes so a client cannot fill a share directory with something no
-// quota accounts for, and only a decodable JPEG lands, because what lands here
+// takes no slug, no listing row and no zip entry. Bounded by SidecarMaxBytes, and
+// only a decodable JPEG lands, because what lands here
 // is served to strangers as image/jpeg, on the app origin as well as the file
 // origin. A refused image changes neither file.
 //
 // The note is written before the image, and both under the share's poster
 // lock, which RemovePoster holds too: an image never lands beside an older
 // poster's note, nor beside no note after a removal ran between the two writes.
-func (f *FS) SetPoster(id, sourceSlug string, data []byte) error {
+func (f *FS) SetPoster(id, owner, sourceSlug string, data []byte) error {
 	if len(data) == 0 || len(data) > SidecarMaxBytes {
 		return ErrBadRequest
 	}
@@ -30,6 +29,13 @@ func (f *FS) SetPoster(id, sourceSlug string, data []byte) error {
 		return ErrBadRequest
 	}
 	defer f.lockPoster(id)()
+	// What it adds to the disk spends owner's quota (SidecarRoom), and it is
+	// admitted against owner's room above the disk reserve like any other write.
+	hold, err := f.AdmitWrite(id, owner, int64(len(data)))
+	if err != nil {
+		return err
+	}
+	defer hold.Release()
 	release := f.rlockShare(id)
 	defer release()
 	root, err := f.ensureRoot(id)
@@ -37,10 +43,18 @@ func (f *FS) SetPoster(id, sourceSlug string, data []byte) error {
 		return err
 	}
 	defer root.Close()
+	delta, err := f.admitSidecar(root, id, owner, posterFileName, int64(len(data)))
+	if err != nil {
+		return err
+	}
 	if err := writePosterSource(root, sourceSlug); err != nil {
 		return err
 	}
-	return replaceFile(root, posterFileName, data, false)
+	if err := replaceFile(root, posterFileName, data, false); err != nil {
+		return err
+	}
+	f.noteSidecar(id, owner, delta)
+	return nil
 }
 
 // lockPoster takes the share's poster lock, which covers the image and its
@@ -93,9 +107,11 @@ func (f *FS) RemovePoster(id string) error {
 		return err
 	}
 	defer root.Close()
+	size := regularSize(root, posterFileName)
 	if err := root.Remove(posterFileName); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
+	f.noteSidecar(id, "", -size)
 	if err := root.Remove(posterSourceFileName); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}

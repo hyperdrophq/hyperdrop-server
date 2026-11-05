@@ -86,24 +86,21 @@ func TestZipDownloadSendsContentLength(t *testing.T) {
 	}
 }
 
-// The concurrency cap: a request that can't get a slot before its client
-// goes away streams nothing (no partial zip bytes, no held slot).
+// A request that can't get its turn before its client goes away streams nothing
+// (no partial zip bytes, no held place).
 func TestZipStreamCapRespectsCancel(t *testing.T) {
 	h := newTestAPI(t)
 	id, _ := shareWithFiles(t, h, "bundle", map[string]string{"a.txt": "alpha"})
 
-	// Fill every global slot, each from a DIFFERENT owner so the per-owner
-	// sub-cap isn't what blocks this request.
-	for i := 0; i < cap(zipSem.global); i++ {
-		if !zipSem.acquire(context.Background(), fmt.Sprintf("hog-%d", i)) {
-			t.Fatal("could not fill the zip slots")
+	// Hold every place the load leaves.
+	saved := zipSlots
+	zipSlots = newZipGate(func(int64) bool { return false })
+	t.Cleanup(func() { zipSlots = saved })
+	for i := range zipFloor {
+		if !zipSlots.acquire(context.Background(), fmt.Sprintf("hog-%d", i), 0) {
+			t.Fatal("could not fill the zip places")
 		}
 	}
-	defer func() {
-		for i := 0; i < cap(zipSem.global); i++ {
-			zipSem.release(fmt.Sprintf("hog-%d", i))
-		}
-	}()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // client already gone

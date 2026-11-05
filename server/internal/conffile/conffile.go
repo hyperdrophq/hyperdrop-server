@@ -138,11 +138,6 @@ func Edit(path string, edit func(string) string) error {
 	return Write(path, next)
 }
 
-// Set is conf_set KEY VALUE on the conf at path.
-func Set(path, key, value string) error {
-	return Edit(path, func(text string) string { return SetText(text, key, value) })
-}
-
 // ParseTrustedProxies parses HYPERDROP_TRUSTED_PROXIES: a comma-separated
 // list of addresses and CIDR prefixes, spaces tolerated. Empty means none. An
 // IPv4-mapped IPv6 entry is normalised to IPv4, the form a peer is matched

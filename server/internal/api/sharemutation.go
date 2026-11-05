@@ -241,7 +241,7 @@ func (h *handler) applyEdit(v shareView, u metadb.User, req shareUpdate,
 		}
 		for _, f := range v.StoredFiles() {
 			if f.Pending {
-				if err := h.sourceSpecNameRefusal(specs, len(specs) > 1, f.Path); err != nil {
+				if err := h.sourceSpecNameRefusal(specs, f.Path); err != nil {
 					return shareView{}, err
 				}
 			}

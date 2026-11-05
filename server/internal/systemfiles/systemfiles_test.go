@@ -28,3 +28,6 @@ func TestRunPrintsTheProvisioner(t *testing.T) {
 		t.Fatal("the provisioner does not start with the line the updater checks")
 	}
 }
+
+// Provisioner answers the embedded provisioner.
+func Provisioner() []byte { return append([]byte(nil), provisioner...) }

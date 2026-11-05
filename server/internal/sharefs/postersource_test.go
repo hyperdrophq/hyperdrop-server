@@ -14,22 +14,22 @@ func TestPosterSourceRoundTrip(t *testing.T) {
 	}
 	const slug = "6f1c3b0e-2d4a-4b8e-9c3f-0a1b2c3d4e5f"
 	pic := jpegBytes(t)
-	if err := f.SetPoster(testID, slug, pic); err != nil {
+	if err := f.SetPoster(testID, "alice", slug, pic); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := f.PosterSource(testID); got != slug || err != nil {
 		t.Fatalf("PosterSource = %q, %v; want %q", got, err, slug)
 	}
-	if err := f.SetPoster(testID, "", pic); err != nil {
+	if err := f.SetPoster(testID, "alice", "", pic); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := f.PosterSource(testID); got != "" || err != nil {
 		t.Fatalf("a poster naming no entry: %q, %v", got, err)
 	}
-	if err := f.SetPoster(testID, "", pic); err != nil {
+	if err := f.SetPoster(testID, "alice", "", pic); err != nil {
 		t.Fatalf("setting again with no note: %v", err)
 	}
-	if err := f.SetPoster("bad", slug, pic); !errors.Is(err, ErrNotFound) {
+	if err := f.SetPoster("bad", "alice", slug, pic); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("bad id: %v", err)
 	}
 }
@@ -38,7 +38,7 @@ func TestPosterSourceRoundTrip(t *testing.T) {
 // so a card withholds the poster rather than shows it.
 func TestAGarbledPosterSourceIsAnError(t *testing.T) {
 	f := openTest(t)
-	if err := f.SetPoster(testID, "6f1c3b0e-2d4a-4b8e-9c3f-0a1b2c3d4e5f", jpegBytes(t)); err != nil {
+	if err := f.SetPoster(testID, "alice", "6f1c3b0e-2d4a-4b8e-9c3f-0a1b2c3d4e5f", jpegBytes(t)); err != nil {
 		t.Fatal(err)
 	}
 	dir, err := f.ShareDir(testID)

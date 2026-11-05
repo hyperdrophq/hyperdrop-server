@@ -61,33 +61,43 @@ func (h *handler) unlockedRedirect(w http.ResponseWriter, r *http.Request, v sha
 // so a stale or refused hop meets the gate of the address the visitor asked
 // for (askPassword on the file origin).
 func (h *handler) accessHop(w http.ResponseWriter, r *http.Request) {
-	v, ok := h.visibleShareVia(r, h.viewMeta)
+	v, ok := h.hopShare(w, r)
 	if !ok {
-		http.NotFound(w, r)
 		return
 	}
-	if v.Linked() {
-		// Only a composed linked share says whether its source can be
-		// read; a revoked one answers the unavailable page every other
-		// route of it answers.
-		full, err := h.lookupFor(v)
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		if full.v.SourceMissing {
-			h.renderUnavailable(w, r, full.v)
-			return
-		}
-	}
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Referrer-Policy", "no-referrer")
 	q := r.URL.Query()
 	if keep, ok := h.accessHopValid(q.Get("token"), v.ID, v.PasswordGen); ok && v.PasswordHash != "" {
 		h.setAccessCookie(w, r, v.ID, v.PasswordGen, keep)
 	}
 	next := unlockNext(q.Get("next"), v.ID, "/share/"+v.ID)
 	http.Redirect(w, r, h.onward(r, next), http.StatusSeeOther)
+}
+
+// hopShare resolves the share of a hop or re-access request and sets the
+// headers both routes answer with, or answers the refusal itself and reports
+// false: 404 for a share not visible (an inbox included), and the unavailable
+// page for a revoked linked share. Only a composed linked share says whether
+// its source can be read.
+func (h *handler) hopShare(w http.ResponseWriter, r *http.Request) (shareView, bool) {
+	v, ok := h.visibleShareVia(r, h.viewMeta)
+	if !ok {
+		http.NotFound(w, r)
+		return shareView{}, false
+	}
+	if v.Linked() {
+		full, err := h.lookupFor(v)
+		if err != nil {
+			http.NotFound(w, r)
+			return shareView{}, false
+		}
+		if full.v.SourceMissing {
+			h.renderUnavailable(w, r, full.v)
+			return shareView{}, false
+		}
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	return v, true
 }
 
 // Each origin renews its own copy of the access cookie on the visits it
@@ -166,24 +176,10 @@ func reaccessNext(raw, id string) string {
 // kind; any other request gets the password form here, whose unlock carries
 // the visitor on to next.
 func (h *handler) reaccess(w http.ResponseWriter, r *http.Request) {
-	v, ok := h.visibleShareVia(r, h.viewMeta)
+	v, ok := h.hopShare(w, r)
 	if !ok {
-		http.NotFound(w, r)
 		return
 	}
-	if v.Linked() {
-		full, err := h.lookupFor(v)
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		if full.v.SourceMissing {
-			h.renderUnavailable(w, r, full.v)
-			return
-		}
-	}
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Referrer-Policy", "no-referrer")
 	next := reaccessNext(r.URL.Query().Get("next"), v.ID)
 	if v.PasswordHash == "" {
 		http.Redirect(w, r, h.onward(r, next), http.StatusSeeOther)

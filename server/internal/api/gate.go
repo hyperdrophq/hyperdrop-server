@@ -11,6 +11,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"hyperdrop/server/internal/metadb"
+	"hyperdrop/server/internal/shareid"
 )
 
 // bcryptSem caps concurrent bcrypt compares. Each costs ~100 ms of pure CPU
@@ -171,6 +172,11 @@ func (h *handler) guessSharePassword(w http.ResponseWriter, r *http.Request, v s
 	}
 	forShare := func() bool { return addr == "" || !h.limits.pw.blocked(addr, now) }
 	att, until, ok := h.limits.pw.admit(now, keys...)
+	waiver := ""
+	if !ok && addr != "" {
+		att, waiver = h.guessPastTheLane(now, addr, laneWaiverKey(clientIP(r), v.ID))
+		ok = att != nil
+	}
 	if !ok {
 		h.renderLockedOut(w, until, now, forShare())
 		return false, true, -1
@@ -178,6 +184,9 @@ func (h *handler) guessSharePassword(w http.ResponseWriter, r *http.Request, v s
 	defer att.abandon()
 	matched, aborted := passwordMatchesForOwner(r.Context(), v.Owner, v.PasswordHash, password)
 	if aborted {
+		if waiver != "" {
+			h.limits.pw.returnWaiver(waiver)
+		}
 		return false, true, -1
 	}
 	if !matched {
@@ -192,6 +201,25 @@ func (h *handler) guessSharePassword(w http.ResponseWriter, r *http.Request, v s
 	}
 	att.succeeded(v.ID)
 	return true, false, -1
+}
+
+// guessPastTheLane admits a first-party guess the share's lane refused, once per
+// network and share within pwFailWindow, counted on the visitor's address alone.
+// One wrong guess every 30 seconds from anywhere holds a lane full, so without
+// this a stranger with the link could keep every new visitor out, however right
+// their password. It raises the rate an attacker can guess at, by one per address
+// it holds per window, and leaves the address's own limit in force. It answers no
+// attempt when the address is blocked or has spent its guess.
+func (h *handler) guessPastTheLane(now time.Time, addr, waiver string) (*pwAttempt, string) {
+	att, _, ok := h.limits.pw.admit(now, addr)
+	if !ok {
+		return nil, ""
+	}
+	if !h.limits.pw.takeWaiver(now, waiver) {
+		att.abandon()
+		return nil, ""
+	}
+	return att, waiver
 }
 
 // wrongPasswordMessage is the error a password form shows after a wrong
@@ -340,25 +368,23 @@ func (h *handler) visibleShareAnyID(id string, read func(string) (shareView, err
 // visibleInbox resolves an inbox for the /receive routes: anything that is
 // not an inbox answers 404, so a share id pasted into a /receive URL reveals
 // nothing.
+//
+// The read is the row alone: both routes answer from its fields, so an upload
+// or a page view costs the same however many files the inbox already holds.
 func (h *handler) visibleInbox(r *http.Request) (shareView, bool) {
-	v, ok := h.visibleShareAny(r)
+	v, ok := h.visibleShareAnyVia(r, h.viewMeta)
 	if !ok || !v.Inbox {
 		return shareView{}, false
 	}
 	return v, true
 }
 
-// loadPublicShare fetches the share for a public route and enforces access:
+// loadPublicShareVia fetches the share for a public route and enforces access:
 // 404 if missing or expired; for a password-protected share, access requires
 // a valid access cookie (which the visit renews, admitAccess) or a correct
 // ?pw= query. Otherwise it renders the HTML password form (browser path) so
-// the file bytes are never served.
-func (h *handler) loadPublicShare(w http.ResponseWriter, r *http.Request) (shareView, bool) {
-	return h.loadPublicShareVia(w, r, h.publicView)
-}
-
-// loadPublicShareVia is loadPublicShare over a caller-chosen read; see
-// visibleShareVia for why a route would want the windowed one.
+// the file bytes are never served. read is the caller's; see visibleShareVia
+// for why a route would want the windowed one.
 func (h *handler) loadPublicShareVia(w http.ResponseWriter, r *http.Request,
 	read func(string) (shareView, error)) (shareView, bool) {
 	v, ok := h.visibleShareVia(r, read)
@@ -390,7 +416,7 @@ func privateIfProtected(w http.ResponseWriter, v shareView) {
 	}
 }
 
-// enforceAccess is loadPublicShare's second half, split out for callers
+// enforceAccess is loadPublicShareVia's second half, split out for callers
 // that already hold the share: serveFile loads it to check the owner-bearer
 // bypass before it knows whether the password gate applies. It is where a
 // visitor is admitted by the access cookie on either origin, so it is where
@@ -452,13 +478,28 @@ func (h *handler) ownedShareMeta(w http.ResponseWriter, r *http.Request) (shareV
 func (h *handler) ownedShareVia(w http.ResponseWriter, r *http.Request,
 	read func(string) (shareView, error)) (shareView, metadb.User, bool) {
 	u := reqUser(r)
-	v, err := read(r.PathValue("id"))
-	if err == nil && v.Owner != u.Username {
-		err = metadb.ErrNotFound
-	}
+	v, err := h.ownedView(r.PathValue("id"), u, read)
 	if err != nil {
 		writeRefusal(w, err)
 		return shareView{}, u, false
 	}
 	return v, u, true
+}
+
+// ownedView reads share id through read for the account u and writes no
+// response, since a batch cannot abort the whole request on one missing id. A
+// share of another account answers ErrNotFound, indistinguishable from one
+// that does not exist.
+func (h *handler) ownedView(id string, u metadb.User, read func(string) (shareView, error)) (shareView, error) {
+	if !shareid.ValidID(id) {
+		return shareView{}, metadb.ErrNotFound
+	}
+	v, err := read(id)
+	if err != nil {
+		return shareView{}, err
+	}
+	if v.Owner != u.Username {
+		return shareView{}, metadb.ErrNotFound
+	}
+	return v, nil
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/netip"
@@ -271,5 +272,20 @@ func TestNewServerReadsBodiesUnderTheDeadline(t *testing.T) {
 	resp.Body.Close()
 	if !<-seen {
 		t.Fatal("newServer handed the handler an unwrapped body")
+	}
+}
+
+// The budget earned by a body past 8.59 GiB does not overflow into a negative
+// wait, which would fail a healthy body as stalled.
+func TestALongBodyKeepsItsEarnedBudget(t *testing.T) {
+	for _, received := range []int64{9_223_372_037, 1 << 40, math.MaxInt64} {
+		b := &deadlineBody{limits: bodyDeadline{grace: time.Minute, floor: 1024}, received: received}
+		if got := b.budget(); got <= time.Minute {
+			t.Errorf("received %d: budget %v", received, got)
+		}
+	}
+	b := &deadlineBody{limits: bodyDeadline{grace: 0, floor: 1024}, received: 512}
+	if got := b.budget(); got != 500*time.Millisecond {
+		t.Errorf("half the floor's bytes earned %v, want 500ms", got)
 	}
 }

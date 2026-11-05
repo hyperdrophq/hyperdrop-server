@@ -29,11 +29,11 @@ func thumbRel(slug string) string { return filepath.Join(thumbsDirName, slug+".j
 // to strangers as image/jpeg. Whether the slug names one of the share's files
 // is the caller's check, holds, which answers the file's size and whether the
 // share holds it; a share that does not hold it is ErrNotFound. A tile is no
-// larger than max(its file's size, MinThumbCap), or ErrTooLarge. A tile is
-// decoration and charged to no quota, but it is a write to the disk, so it is
-// admitted against owner's room above the disk reserve like any other (a full
-// disk answers ErrDiskFull or ErrNoSpace). A nil holds skips the ownership
-// and size checks.
+// larger than max(its file's size, MinThumbCap), or ErrTooLarge. What a tile
+// adds to the disk spends owner's quota (SidecarRoom), and it is admitted
+// against owner's room above the disk reserve like any other write (a full disk
+// answers ErrDiskFull or ErrNoSpace). A nil holds skips the ownership and size
+// checks.
 //
 // The tile is written without replaceFile's durable syncs: the rename keeps
 // a reader mid-replace on a whole file, and every sidecar is derived from a
@@ -78,7 +78,15 @@ func (f *FS) SetThumb(id, owner, slug string, data []byte, holds func() (int64, 
 	if err := root.MkdirAll(thumbsDirName, 0o700); err != nil {
 		return err
 	}
-	return replaceFile(root, thumbRel(slug), data, false)
+	delta, err := f.admitSidecar(root, id, owner, thumbRel(slug), int64(len(data)))
+	if err != nil {
+		return err
+	}
+	if err := replaceFile(root, thumbRel(slug), data, false); err != nil {
+		return err
+	}
+	f.noteSidecar(id, owner, delta)
+	return nil
 }
 
 // Thumb returns one file's stored tile, or ErrNoThumb.
@@ -114,7 +122,10 @@ func (f *FS) RemoveThumb(id, slug string) {
 		return
 	}
 	defer root.Close()
-	root.Remove(thumbRel(slug))
+	size := regularSize(root, thumbRel(slug))
+	if root.Remove(thumbRel(slug)) == nil {
+		f.noteSidecar(id, "", -size)
+	}
 }
 
 // thumbEntries lists the tiles a share holds. A share with no directory or no

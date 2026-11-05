@@ -15,9 +15,6 @@ import (
 //go:embed provision.sh
 var provisioner []byte
 
-// Provisioner answers the embedded provisioner.
-func Provisioner() []byte { return append([]byte(nil), provisioner...) }
-
 // Run is the system-files subcommand: it prints the provisioner and exits 0,
 // touching nothing else, whatever arguments follow.
 func Run(w io.Writer) int {

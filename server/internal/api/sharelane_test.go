@@ -42,13 +42,18 @@ func wantShareLaneWait(t *testing.T, rec *httptest.ResponseRecorder, what string
 }
 
 // throttleShare spends id's lane: its free guesses and the next spaced one,
-// each from its own address, then checks that the next guess waits.
-func throttleShare(t *testing.T, h http.Handler, id string, next func() string) {
+// each from its own address. An address gets one guess past the wait, so it then
+// spends that from one more address and checks that address's next guess waits,
+// and answers it.
+func throttleShare(t *testing.T, h http.Handler, id string, next func() string) string {
 	t.Helper()
 	for range laneFree + 1 {
 		wrongUnlock(t, h, id, next())
 	}
-	wantShareLaneWait(t, doReqFormFrom(t, h, "/unlock/"+id, wrongSharePW, next()), "a wrong unlock past the lane")
+	spent := next()
+	wrongUnlock(t, h, id, spent)
+	wantShareLaneWait(t, doReqFormFrom(t, h, "/unlock/"+id, wrongSharePW, spent), "a wrong unlock past the lane")
+	return spent
 }
 
 func TestAShareLaneSlowsDistributedGuesses(t *testing.T) {
@@ -60,8 +65,15 @@ func TestAShareLaneSlowsDistributedGuesses(t *testing.T) {
 	}
 	// The first guess past the free ones is admitted and answers the form.
 	wrongUnlock(t, h, id, next())
-	wantShareLaneWait(t, doReqFormFrom(t, h, "/unlock/"+id, wrongSharePW, next()), "the twelfth wrong unlock")
-	wantShareLaneWait(t, doReqFormFrom(t, h, "/unlock/"+id, rightSharePW, next()), "the right password inside the spacing")
+	// Past that, an address has one guess of its own, and waits after it.
+	spent := next()
+	wrongUnlock(t, h, id, spent)
+	wantShareLaneWait(t, doReqFormFrom(t, h, "/unlock/"+id, wrongSharePW, spent), "a second wrong unlock")
+	wantShareLaneWait(t, doReqFormFrom(t, h, "/unlock/"+id, rightSharePW, spent), "the right password after its guess")
+	// So a visitor who has guessed nothing gets in.
+	if rec := doReqFormFrom(t, h, "/unlock/"+id, rightSharePW, next()); rec.Code != http.StatusSeeOther {
+		t.Fatalf("a fresh address with the right password: %d %s, want 303", rec.Code, rec.Body)
+	}
 }
 
 func TestAShareLaneDoesNotSlowAnotherShare(t *testing.T) {
@@ -96,9 +108,13 @@ func TestTheQueryPasswordUsesTheSameLane(t *testing.T) {
 	for range laneFree - 6 + 1 {
 		wrongUnlock(t, h, id, next())
 	}
-	wantShareLaneWait(t, query("nope", next()), "a wrong ?pw= past the lane")
-	wantShareLaneWait(t, query("hunter2", next()), "the right ?pw= inside the spacing")
-	wantShareLaneWait(t, doReqFormFrom(t, h, "/unlock/"+id, rightSharePW, next()), "the right form password inside the spacing")
+	spent := next()
+	if rec := query("nope", spent); rec.Code != http.StatusOK {
+		t.Fatalf("an address's one guess past the lane by ?pw=: %d, want the form", rec.Code)
+	}
+	wantShareLaneWait(t, query("nope", spent), "a wrong ?pw= past the lane")
+	wantShareLaneWait(t, query("hunter2", spent), "the right ?pw= inside the spacing")
+	wantShareLaneWait(t, doReqFormFrom(t, h, "/unlock/"+id, rightSharePW, spent), "the right form password inside the spacing")
 }
 
 func TestAnAddressBlockStillNamesTheAddress(t *testing.T) {
@@ -191,8 +207,8 @@ func TestFirstPartyGuessesKeepTheShareLane(t *testing.T) {
 	h := newTestAPI(t)
 	id := protectedShare(t, h)
 	next := laneAddrs(0)
-	throttleShare(t, h, id, next)
-	wantShareLaneWait(t, doReqFormFrom(t, h, "/unlock/"+id, rightSharePW, next()), "the right password inside the spacing")
+	spent := throttleShare(t, h, id, next)
+	wantShareLaneWait(t, doReqFormFrom(t, h, "/unlock/"+id, rightSharePW, spent), "the right password inside the spacing")
 	if rec := crossSiteGuess(h, id, "nope", next()); rec.Code == http.StatusTooManyRequests {
 		t.Fatalf("a cross-site guess while only the share's lane waits: %d, want admitted", rec.Code)
 	}

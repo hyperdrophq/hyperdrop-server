@@ -125,6 +125,13 @@ per account, so several accounts with no quota can together take what the anonym
 leaves: that is a trust the administrator grants by creating them, and a quota is how to limit
 it.
 
+A quota counts what has not committed too: an account's staged uploads, each as declared from its
+first chunk, and its other shares' reservations stand beside its committed bytes, so neither parts
+left unfinished nor reservations pass it. Gallery tiles and link-preview posters spend it as well, and
+it bounds the number of files, one per 4 KiB of quota and at least 1,000. The server stops accepting
+writes with 5% of the filesystem's inodes left, where the filesystem has a fixed count, so tiny files
+cannot leave a disk that has bytes free and nothing that can be created on it.
+
 ## Linked shares and the server's disk
 
 A linked share serves a folder already on the server. Two boundaries apply, both checked by the
@@ -278,7 +285,7 @@ the device-link address HMACs, and the server's public `serverID` is a one-way H
 | Step-up passwords and codes, enrolment confirms | address (shared with sign-in) and the calling token | same |
 | Step-up passwords and codes, enrolment confirms, all of an account's tokens together | account | 20 wrong in an hour → every step-up of the account waits 1 hour |
 | Share passwords (`/unlock`, `?pw=`, a Receive Inbox's page), first-party guesses only | client address (IPv6 by /64) and share, a separate counter | 10 wrong in an hour → blocked from that share 1 hour, twice the previous block while it repeats, up to 12 hours (an HTML `429` page) |
-| Share passwords, first-party guesses from any addresses | share lane | 10 failed → one guess per 30 seconds, an HTML `429` page; an hour without a failure resets it |
+| Share passwords, first-party guesses from any addresses | share lane | 10 failed → one guess per 30 seconds, an HTML `429` page; an hour without a failure resets it. Each IPv4 address or IPv6 /48 keeps one guess per share per hour past that wait, so someone holding the lane full cannot keep a visitor with the right password out; an attacker gains one guess per address it holds per hour |
 | Share passwords, cross-site guesses from any addresses | the share's cross-site lane | the same rules, on a lane of its own (with the share lane, two spaced guesses per 30 seconds) |
 | Password checks in progress | server-wide | 2 at once, 32 waiting, then `503`; share-password checks 2 at once, 1 per owner |
 | Share creation (non-admin) | account | 30 at once, refilling at 300 an hour (`429 rate-limited`) |

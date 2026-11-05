@@ -5,6 +5,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"unicode/utf8"
@@ -300,7 +301,7 @@ func (db *DB) foldManifest(o CreateOptions) (CreateOptions, error) {
 		p, key := "", ""
 		for _, seg := range strings.Split(rel, "/") {
 			p, key = joinPath(p, seg), joinPath(key, shareid.FoldPath(seg))
-			if !contains(prefixes[key], p) {
+			if !slices.Contains(prefixes[key], p) {
 				prefixes[key] = append(prefixes[key], p)
 			}
 		}
@@ -337,15 +338,6 @@ func splitLast(p string) (parent, name string) {
 		return p[:i], p[i+1:]
 	}
 	return "", p
-}
-
-func contains(list []string, s string) bool {
-	for _, x := range list {
-		if x == s {
-			return true
-		}
-	}
-	return false
 }
 
 // PathsHeld answers, for each candidate, whether a file row of the share,

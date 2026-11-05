@@ -74,13 +74,10 @@ type FolderChild struct {
 	File File // the row, for a file
 }
 
-// Key is the child's place in its folder: its name, with a slash after a
+// ChildKey is a child's place in its folder: its name, with a slash after a
 // subfolder's. Children sort by their keys exactly as their relpaths sort,
 // which is what lets a page of them be read down the path key: "a-x" and
 // "a.txt" sort before the folder "a/", and "a0" after it.
-func (c FolderChild) Key() string { return ChildKey(c.Name, c.Dir) }
-
-// ChildKey is FolderChild.Key for a name and a kind.
 func ChildKey(name string, dir bool) string {
 	if dir {
 		return name + "/"

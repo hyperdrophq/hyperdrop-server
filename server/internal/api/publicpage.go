@@ -45,7 +45,7 @@ type publicShare struct {
 	slugs func(rels []string) (map[string]string, error)
 }
 
-// loadPublicPage is loadPublicShare for a page that shows the share one page
+// loadPublicPage is loadPublicShareVia for a page that shows the share one page
 // at a time: the gate runs over the row and the linked walk, and no file row
 // is read until the page asks for its own.
 func (h *handler) loadPublicPage(w http.ResponseWriter, r *http.Request) (*publicShare, bool) {

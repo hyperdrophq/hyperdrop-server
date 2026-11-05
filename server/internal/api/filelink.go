@@ -162,7 +162,7 @@ func (h *handler) serveFileLink(w http.ResponseWriter, r *http.Request, download
 	}
 	v := files.v
 	if v.SourceMissing {
-		h.renderFileLinkUnavailable(w, r)
+		h.renderFileLinkUnavailable(w)
 		return
 	}
 	// The file is looked up before the password so the form's card can show
@@ -251,7 +251,7 @@ func (h *handler) fileLinkUnlock(w http.ResponseWriter, r *http.Request) {
 	}
 	v := files.v
 	if v.SourceMissing {
-		h.renderFileLinkUnavailable(w, r)
+		h.renderFileLinkUnavailable(w)
 		return
 	}
 	// The form is tiny; anything bigger is abuse, not a password.

@@ -65,6 +65,10 @@ func (d bodyDeadline) wrap(next http.Handler) http.Handler {
 	})
 }
 
+// maxEarnedSeconds bounds what a body's bytes can earn, so the sum in budget
+// stays well inside a time.Duration.
+const maxEarnedSeconds = 1 << 32
+
 type deadlineBody struct {
 	io.ReadCloser
 	limits bodyDeadline
@@ -121,8 +125,11 @@ func (b *deadlineBody) Read(p []byte) (int, error) {
 // before it falls below the floor.
 func (b *deadlineBody) budget() time.Duration {
 	earned := b.limits.grace
-	if b.limits.floor > 0 {
-		earned += time.Duration(b.received) * time.Second / time.Duration(b.limits.floor)
+	if floor := int64(b.limits.floor); floor > 0 {
+		// Whole seconds first: received times a second overflows past 8.59 GiB.
+		// The cap is far past any wait a connection can spend.
+		whole := min(b.received/floor, maxEarnedSeconds)
+		earned += time.Duration(whole)*time.Second + time.Duration(b.received%floor)*time.Second/time.Duration(floor)
 	}
 	return earned - b.waited
 }

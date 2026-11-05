@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestValidIDAcceptsOnlyTenBase58Characters(t *testing.T) {
+func TestValidIDAcceptsOnlyBase58OfAMintedLength(t *testing.T) {
 	for _, ok := range []string{"abcdefghjk", "1234567891", NewID()} {
 		if !ValidID(ok) {
 			t.Errorf("ValidID(%q) = false, want true", ok)
@@ -22,7 +22,7 @@ func TestNewIDIsFreshEachCall(t *testing.T) {
 	seen := map[string]bool{}
 	for i := 0; i < 1000; i++ {
 		id := NewID()
-		if len(id) != 10 || seen[id] {
+		if len(id) != IDLen || seen[id] {
 			t.Fatalf("NewID produced %q (len %d, seen %v)", id, len(id), seen[id])
 		}
 		seen[id] = true

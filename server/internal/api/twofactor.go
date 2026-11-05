@@ -146,7 +146,17 @@ func (h *handler) stepUpCode(w http.ResponseWriter, r *http.Request, code string
 	if h.webElevated(r) {
 		return true
 	}
-	u := reqUser(r)
+	return h.countedCode(w, r, func(now time.Time) error {
+		return h.db.VerifySecondFactor(reqUser(r).Username, code, now)
+	})
+}
+
+// countedCode runs fn, which checks a second-factor code, as one guess on the
+// step-up's keys: a locked-out caller is refused before fn runs, and an
+// ErrTOTPInvalid from fn counts on the lockout. It writes every refusal
+// itself and reports whether fn accepted the code. It clears nothing on
+// success, so guesses spread around right codes still add up.
+func (h *handler) countedCode(w http.ResponseWriter, r *http.Request, fn func(now time.Time) error) bool {
 	now := time.Now()
 	att, until, ok := h.admitStepUp(r, now)
 	if !ok {
@@ -154,8 +164,8 @@ func (h *handler) stepUpCode(w http.ResponseWriter, r *http.Request, code string
 		return false
 	}
 	defer att.abandon()
-	if err := h.db.VerifySecondFactor(u.Username, code, now); err != nil {
-		if errors.Is(err, metadb.ErrTOTPInvalid) && lockedOutBy(w, att, u.Username, writeStepUpLockedOut) {
+	if err := fn(now); err != nil {
+		if errors.Is(err, metadb.ErrTOTPInvalid) && lockedOutBy(w, att, reqUser(r).Username, writeStepUpLockedOut) {
 			return false
 		}
 		writeRefusal(w, err)
@@ -239,7 +249,13 @@ func (h *handler) totpStart(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	account := h.totpAccount(u.Username)
+	h.writeEnrollment(w, u.Username, secret)
+}
+
+// writeEnrollment answers a pending secret of the account name with its
+// otpauth:// URI.
+func (h *handler) writeEnrollment(w http.ResponseWriter, name, secret string) {
+	account := h.totpAccount(name)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"secret":  secret,
 		"uri":     totp.URI(secret, totpIssuer, account),
@@ -259,19 +275,11 @@ func (h *handler) totpConfirm(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	now := time.Now()
-	att, until, ok := h.admitStepUp(r, now)
-	if !ok {
-		writeStepUpLockedOut(w, until, now)
-		return
-	}
-	defer att.abandon()
-	codes, err := h.db.ConfirmTOTP(u.Username, body.Code, now)
-	if err != nil {
-		if errors.Is(err, metadb.ErrTOTPInvalid) && lockedOutBy(w, att, u.Username, writeStepUpLockedOut) {
-			return
-		}
-		writeRefusal(w, err)
+	var codes []string
+	if !h.countedCode(w, r, func(now time.Time) (err error) {
+		codes, err = h.db.ConfirmTOTP(u.Username, body.Code, now)
+		return err
+	}) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"enabled": true, "recoveryCodes": codes})
@@ -308,13 +316,7 @@ func (h *handler) totpReplaceStart(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	account := h.totpAccount(u.Username)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"secret":  secret,
-		"uri":     totp.URI(secret, totpIssuer, account),
-		"issuer":  totpIssuer,
-		"account": account,
-	})
+	h.writeEnrollment(w, u.Username, secret)
 }
 
 // totpReplaceConfirm finishes a replace with a code of the pending secret
@@ -328,19 +330,11 @@ func (h *handler) totpReplaceConfirm(w http.ResponseWriter, r *http.Request) {
 	if !decodeOptionalJSONBody(w, r, 64<<10, &body) {
 		return
 	}
-	now := time.Now()
-	att, until, ok := h.admitStepUp(r, now)
-	if !ok {
-		writeStepUpLockedOut(w, until, now)
-		return
-	}
-	defer att.abandon()
-	codes, err := h.db.ConfirmTOTPReplace(u.Username, body.Code, now)
-	if err != nil {
-		if errors.Is(err, metadb.ErrTOTPInvalid) && lockedOutBy(w, att, u.Username, writeStepUpLockedOut) {
-			return
-		}
-		writeRefusal(w, err)
+	var codes []string
+	if !h.countedCode(w, r, func(now time.Time) (err error) {
+		codes, err = h.db.ConfirmTOTPReplace(u.Username, body.Code, now)
+		return err
+	}) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"recoveryCodes": codes})

@@ -122,8 +122,10 @@ func writeSelfTarget(w http.ResponseWriter) {
 		"you cannot demote, suspend, expire or delete your own account; ask another admin")
 }
 
-// stepUpCreds is the caller's own proof of identity on an admin-granting
-// edit. It names the CALLER, never the account being edited.
+// stepUpCreds is the caller's own proof of identity on a change a stolen device
+// token must not be able to make: one that hands out an account, an admin
+// identity or a server folder, or that destroys an account. It names the CALLER,
+// never the account being edited.
 type stepUpCreds struct {
 	CurrentPassword string `json:"currentPassword"`
 	TOTP            string `json:"totp"`
@@ -135,6 +137,21 @@ type stepUpCreds struct {
 func grantsAdminIdentity(target metadb.User, role *string, setsPassword bool) bool {
 	promotes := role != nil && *role == metadb.RoleAdmin && !target.IsAdmin()
 	return promotes || (target.IsAdmin() && setsPassword)
+}
+
+// widensSources reports whether an edit gives target a server folder its
+// allowlist does not already grant. An administrator is granted every folder, so
+// its list opens nothing; taking folders away is never a widening.
+func widensSources(target metadb.User, s metadb.Settings) bool {
+	if target.IsAdmin() || s.SourceRoots == nil {
+		return false
+	}
+	for _, root := range *s.SourceRoots {
+		if !linked.Granted(false, target.SourceRoots, root) {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *handler) createUser(w http.ResponseWriter, r *http.Request) {
@@ -183,7 +200,12 @@ func (h *handler) createUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Role = nil
-	if role == metadb.RoleAdmin && !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
+	// Refused before the step-up, which spends the caller's code.
+	if err := h.db.NewNameRefusal(req.Username); err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
 	password, generated := req.Password, false
@@ -269,7 +291,7 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 	// spends the authenticator code, and a 409 that the client answers with
 	// confirmRevoke must not leave it holding a code the server has already
 	// accepted.
-	stepUp := grantsAdminIdentity(current, req.Role, req.ResetPassword || req.Password != "")
+	stepUp := grantsAdminIdentity(current, req.Role, req.ResetPassword || req.Password != "") || widensSources(current, s)
 	if stepUp && req.CurrentPassword == "" {
 		writeStepUpRequired(w)
 		return
@@ -341,6 +363,10 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 // deleteUser removes the account AND all its shares, bytes included.
 func (h *handler) deleteUser(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
+	var req stepUpCreds
+	if !decodeOptionalJSONBody(w, r, 64<<10, &req) {
+		return
+	}
 	if name == reqUser(r).Username {
 		writeSelfTarget(w)
 		return
@@ -353,6 +379,10 @@ func (h *handler) deleteUser(w http.ResponseWriter, r *http.Request) {
 	// again in the write that removes the row.
 	if err := h.db.DeleteKeepsAnAdmin(name); err != nil {
 		writeRefusal(w, err)
+		return
+	}
+	// Last of the checks, since it spends the caller's code.
+	if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
 	// The shares go first: an account that still owns one cannot be

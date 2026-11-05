@@ -126,18 +126,9 @@ func (db *DB) File(shareID, path string) (f File, err error) {
 	return
 }
 
-// PathsWithPrefix answers the paths of a share's file rows, pending or
+// pathsWithPrefix answers the paths of a share's file rows, pending or
 // committed, that begin with prefix, in one walk of the share's path index:
 // how a caller numbering a name learns every candidate taken at once.
-func (db *DB) PathsWithPrefix(shareID, prefix string) (paths map[string]bool, err error) {
-	if !shareid.ValidID(shareID) {
-		return nil, ErrNotFound
-	}
-	err = db.read(func(tx *sql.Tx) error { paths, err = pathsWithPrefix(tx, shareID, prefix); return err })
-	return
-}
-
-// pathsWithPrefix is PathsWithPrefix inside a transaction.
 func pathsWithPrefix(tx *sql.Tx, shareID, prefix string) (map[string]bool, error) {
 	rows, err := tx.Query(`SELECT path FROM files WHERE share_id = ? AND path >= ? ORDER BY path`, shareID, prefix)
 	if err != nil {
@@ -200,6 +191,42 @@ func insertPending(tx *sql.Tx, shareID, path string, size int64, now time.Time) 
 	return err
 }
 
+// bytesPerFile is the quota one file costs at least: a file takes an inode and a
+// block on the disk whatever its size, which a quota counted in bytes alone never
+// sees.
+const bytesPerFile = 4096
+
+// minFileLimit is the fewest files a quota allows, so a small quota still holds an
+// ordinary folder of small files.
+const minFileLimit = 1000
+
+// FileLimit is how many committed files an account of this quota may hold, 0 for
+// no limit, which an account with no quota has.
+func FileLimit(quota int64) int64 {
+	if quota <= 0 {
+		return 0
+	}
+	return max(quota/bytesPerFile, minFileLimit)
+}
+
+// checkFileLimit refuses adding files to the account owner of this quota when
+// that would pass FileLimit. tx is the writing transaction, so two commits cannot
+// each find the last place free.
+func checkFileLimit(tx *sql.Tx, owner string, quota int64, adding int) error {
+	limit := FileLimit(quota)
+	if limit == 0 || adding <= 0 {
+		return nil
+	}
+	var held int64
+	if err := tx.QueryRow(`SELECT coalesce((SELECT committed FROM owner_stats WHERE owner = ?), 0)`, owner).Scan(&held); err != nil {
+		return err
+	}
+	if held+int64(adding) > limit {
+		return fmt.Errorf("%w: the account may hold %d files", ErrQuota, limit)
+	}
+	return nil
+}
+
 // checkLimits applies the owner's quota, and for an anonymous inbox upload
 // the link's own caps, given the share's counters before the commit and the
 // size the path held before (0 for a new or pending path). becomingCommitted
@@ -230,6 +257,9 @@ func checkLimits(tx *sql.Tx, h shareHead, in CommitInput, oldSize int64, becomin
 		}
 		if used-oldSize+in.Size > quota {
 			return fmt.Errorf("%w: the account's quota is %d bytes", ErrQuota, quota)
+		}
+		if becomingCommitted {
+			return checkFileLimit(tx, h.owner, quota, 1)
 		}
 	}
 	return nil

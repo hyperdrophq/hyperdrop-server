@@ -35,6 +35,10 @@ type SourceSpec struct {
 
 func (s SourceSpec) filtered() bool { return s.Fixed != nil || len(s.Hidden) > 0 }
 
+// prefixed reports whether a share of these sources lists each one under its
+// base name, which a share of several does. A revoked source counts.
+func prefixed(specs []SourceSpec) bool { return len(specs) > 1 }
+
 // nfc is the spelling a filter compares in. A hidden path is recorded in
 // NFC, the server's rule for every relpath it is sent, while the walk hands
 // out the filesystem's own bytes, which a folder copied from a Mac often
@@ -119,7 +123,7 @@ func Compose(roots *Roots, specs []SourceSpec, max int) (l Listing, readable boo
 			l.State[spec.Path] = SourceState{Fixed: spec.Fixed != nil, Hidden: len(entries) - len(shown)}
 			entries = shown
 		}
-		if len(specs) > 1 && sub == "." {
+		if prefixed(specs) && sub == "." {
 			base := path.Base(spec.Path) + "/"
 			for i := range entries {
 				entries[i].Rel = base + entries[i].Rel
@@ -146,14 +150,14 @@ func walkSource(root *os.Root, sub string, max int) ([]Entry, bool, error) {
 }
 
 // resolve answers the spec rel belongs to and the path inside that source.
-// A share of one source is the whole of rel; prefixed, rel's first segment
+// A share of one source is the whole of rel; of several, rel's first segment
 // names the source by its base name and the rest is the path inside it, so
 // an empty inner names the source's own listing entry.
-func resolve(specs []SourceSpec, prefixed bool, rel string) (SourceSpec, string, bool) {
+func resolve(specs []SourceSpec, rel string) (SourceSpec, string, bool) {
 	if len(specs) == 0 {
 		return SourceSpec{}, "", false
 	}
-	if !prefixed {
+	if !prefixed(specs) {
 		return specs[0], rel, true
 	}
 	head, inner, _ := strings.Cut(rel, "/")
@@ -169,23 +173,22 @@ func resolve(specs []SourceSpec, prefixed bool, rel string) (SourceSpec, string,
 // beneath, something a source serves live: rel names an entry the source
 // holds exactly, or a proper prefix of rel is a FILE the source holds. A
 // folder the source holds is open: an upload inside it lists beside the
-// folder's own files. prefixed says the share lists each source under its
-// base name; then rel's first segment picks the source and the rest is the
-// path inside it, a name no source has is free, and a file source's own
-// name and anything below it are taken. A hidden segment collides with
-// nothing, because the walk never serves it.
-func Collides(roots *Roots, specs []SourceSpec, prefixed bool, rel string) bool {
+// folder's own files. In a share of several sources rel's first segment picks
+// the source and the rest is the path inside it, a name no source has is free,
+// and a file source's own name and anything below it are taken. A hidden
+// segment collides with nothing, because the walk never serves it.
+func Collides(roots *Roots, specs []SourceSpec, rel string) bool {
 	if rel == "" || Hidden(rel) {
 		return false
 	}
-	spec, inner, ok := resolve(specs, prefixed, rel)
+	spec, inner, ok := resolve(specs, rel)
 	if !ok {
 		return false
 	}
 	if spec.Revoked {
 		return false
 	}
-	if prefixed && inner == "" {
+	if prefixed(specs) && inner == "" {
 		return true // the source's own listing name, folder or file
 	}
 	root, sub, err := roots.Open(spec.Path)
@@ -201,7 +204,7 @@ func Collides(roots *Roots, specs []SourceSpec, prefixed bool, rel string) bool 
 		if !st.Mode().IsRegular() {
 			return false
 		}
-		if prefixed {
+		if prefixed(specs) {
 			return true // below a file source's name
 		}
 		base := path.Base(sub)
@@ -230,8 +233,8 @@ func Collides(roots *Roots, specs []SourceSpec, prefixed bool, rel string) bool 
 // it. It is what a route keyed by a linked entry but answered without a walk
 // (a gallery tile) asks, so a revoked source or a hidden entry answers there
 // exactly as it answers on the listing.
-func Shown(specs []SourceSpec, prefixed bool, rel string) bool {
-	_, _, ok := shown(specs, prefixed, rel)
+func Shown(specs []SourceSpec, rel string) bool {
+	_, _, ok := shown(specs, rel)
 	return ok
 }
 
@@ -239,8 +242,8 @@ func Shown(specs []SourceSpec, prefixed bool, rel string) bool {
 // it. The filter is written in source-relative names: a folder source's
 // entry is its inner path, and a file source lists as its own base name,
 // which a prefixed share spends as rel's first segment.
-func shown(specs []SourceSpec, prefixed bool, rel string) (SourceSpec, string, bool) {
-	spec, inner, name, ok := entrySource(specs, prefixed, rel)
+func shown(specs []SourceSpec, rel string) (SourceSpec, string, bool) {
+	spec, inner, name, ok := entrySource(specs, rel)
 	if !ok || !spec.shows(name) {
 		return SourceSpec{}, "", false
 	}
@@ -250,16 +253,16 @@ func shown(specs []SourceSpec, prefixed bool, rel string) (SourceSpec, string, b
 // entrySource is everything shown asks before the filter: rel is a valid
 // relpath with no hidden segment and its source is not revoked. It answers
 // that source, the path inside it, and the name its filter is written in.
-func entrySource(specs []SourceSpec, prefixed bool, rel string) (spec SourceSpec, inner, name string, ok bool) {
+func entrySource(specs []SourceSpec, rel string) (spec SourceSpec, inner, name string, ok bool) {
 	if !ValidRel(rel) || Hidden(rel) {
 		return SourceSpec{}, "", "", false
 	}
-	spec, inner, ok = resolve(specs, prefixed, rel)
+	spec, inner, ok = resolve(specs, rel)
 	if !ok || spec.Revoked {
 		return SourceSpec{}, "", "", false
 	}
 	name = inner
-	if prefixed && inner == "" {
+	if prefixed(specs) && inner == "" {
 		name = path.Base(spec.Path)
 	}
 	return spec, inner, name, true
@@ -274,10 +277,9 @@ func entrySource(specs []SourceSpec, prefixed bool, rel string) (spec SourceSpec
 // regular file, through the source's root. An Opener is used by one
 // goroutine.
 type Opener struct {
-	roots    *Roots
-	specs    []SourceSpec
-	prefixed bool
-	sources  map[string]*openSource
+	roots   *Roots
+	specs   []SourceSpec
+	sources map[string]*openSource
 }
 
 // openSource is one source's boundary as Opener opened it, or the error
@@ -291,8 +293,8 @@ type openSource struct {
 }
 
 // NewOpener answers an Opener over specs; nothing is opened until an entry is.
-func NewOpener(roots *Roots, specs []SourceSpec, prefixed bool) *Opener {
-	return &Opener{roots: roots, specs: specs, prefixed: prefixed, sources: map[string]*openSource{}}
+func NewOpener(roots *Roots, specs []SourceSpec) *Opener {
+	return &Opener{roots: roots, specs: specs, sources: map[string]*openSource{}}
 }
 
 // Open opens one entry; the caller closes the file, and the root it came
@@ -313,7 +315,7 @@ func (o *Opener) Close() {
 }
 
 func (o *Opener) open(rel string) (*os.File, os.FileInfo, *openSource, error) {
-	spec, inner, name, ok := entrySource(o.specs, o.prefixed, rel)
+	spec, inner, name, ok := entrySource(o.specs, rel)
 	if !ok {
 		return nil, nil, nil, os.ErrNotExist
 	}
@@ -332,7 +334,7 @@ func (o *Opener) open(rel string) (*os.File, os.FileInfo, *openSource, error) {
 		// only relpath it can serve: naming it is what the share is for. A
 		// prefixed share spent that name on the first segment.
 		want := path.Base(src.sub)
-		if o.prefixed {
+		if prefixed(o.specs) {
 			want = ""
 		}
 		if inner != want {

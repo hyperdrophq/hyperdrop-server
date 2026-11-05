@@ -20,15 +20,9 @@ const requireTwoFactorKey = "require_two_factor"
 // factor is restricted until it can be read again or holds a time; the log
 // says so once for each.
 func (h *handler) requireTwoFactorSince() (since time.Time, on bool) {
-	v, ok, err := h.db.Setting(requireTwoFactorKey)
+	v, ok, err := h.readSwitch(requireTwoFactorKey, &h.requireTwoFactorUnread, "two-factor", "the require switch", "every account without a second factor owes one until it can be read")
 	if err != nil {
-		if !h.requireTwoFactorUnread.Swap(true) {
-			log.Printf("two-factor: reading the require switch: %v; every account without a second factor owes one until it can be read", err)
-		}
 		return time.Time{}, true
-	}
-	if h.requireTwoFactorUnread.Swap(false) {
-		log.Printf("two-factor: the require switch can be read again")
 	}
 	if !ok {
 		h.requireTwoFactorUnparsed.Store(false)

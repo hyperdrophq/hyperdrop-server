@@ -63,7 +63,7 @@ func TestAnOpenerRefusesAFIFOSwappedInWithoutWaiting(t *testing.T) {
 	dir := root.Name()
 	root.Close()
 	swapInFIFO(t, filepath.Join(dir, "a.jpg"))
-	o := NewOpener(roots, []SourceSpec{{Path: "share/photos"}}, false)
+	o := NewOpener(roots, []SourceSpec{{Path: "share/photos"}})
 	defer o.Close()
 	err = openWithin(t, func() (*os.File, error) {
 		f, _, err := o.Open("a.jpg")

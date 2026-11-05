@@ -101,7 +101,7 @@ func TestDomainChangesListedBeforeThePushersFirstPassAreNotPushed(t *testing.T) 
 	if sent := r.pass(); len(sent) != 0 {
 		t.Fatalf("the first pass pushed %d changes it only had to record", len(sent))
 	}
-	var mem domainChangeMemory
+	var mem sentKeys
 	if !r.hd.push.loadState(pushStateServer, pushStateDomainChange, &mem) || len(mem.Sent) != 1 {
 		t.Fatalf("recorded %v", mem.Sent)
 	}

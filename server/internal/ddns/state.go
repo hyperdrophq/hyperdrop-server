@@ -21,6 +21,9 @@ const Zone = "hyperdrop.link"
 
 func FQDN(name string) string { return name + "." + Zone }
 
+// InFreeZone reports whether d is a name under Zone. Zone itself is not.
+func InFreeZone(d string) bool { return strings.HasSuffix(d, "."+Zone) }
+
 // nameShape is what the names service issues: 5 to 32 characters of
 // lowercase letters, digits and hyphens, never starting or ending with one.
 var nameShape = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{3,30})[a-z0-9]$`)
@@ -218,5 +221,5 @@ func (s *Store) write(next State) error {
 	if err != nil {
 		return err
 	}
-	return fsatomic.Write(s.path, append(b, '\n'), 0o600)
+	return fsatomic.Write(s.path, append(b, '\n'))
 }

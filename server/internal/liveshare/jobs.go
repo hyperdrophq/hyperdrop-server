@@ -46,7 +46,6 @@ type Offer struct {
 
 type Job struct {
 	offer Offer
-	owner string
 
 	pr *io.PipeReader
 	pw *io.PipeWriter
@@ -160,7 +159,7 @@ func (g *Registry) NewJob(ctx context.Context, shareID, addr, kind, path string,
 	pr, pw := io.Pipe()
 	j := &Job{
 		offer: Offer{Job: "j_" + g.cfg.NewSlug(), Kind: kind, Path: path, Start: start, End: end},
-		owner: s.rec.Owner, pr: pr, pw: pw,
+		pr:    pr, pw: pw,
 		ready: make(chan struct{}), set: js, addr: addr,
 	}
 	js.active++

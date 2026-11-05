@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -138,7 +139,7 @@ func caseSpellings(name string, n int) []string {
 				b[i] -= 'a' - 'A'
 			}
 		}
-		if s := string(b); !contains(out, s) {
+		if s := string(b); !slices.Contains(out, s) {
 			out = append(out, s)
 		}
 	}

@@ -21,11 +21,10 @@ import (
 // mistaken for a partial record; a failed directory sync leaves a whole file
 // either way, so it is not an error.
 //
-// perm is the caller's: every current caller passes 0600, since each file
-// holds a key or a bearer token.
-func Write(path string, data []byte, perm os.FileMode) error {
+// The file is created 0600, for the account the server runs as alone.
+func Write(path string, data []byte) error {
 	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}

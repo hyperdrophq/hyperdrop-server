@@ -84,7 +84,7 @@ func (h *handler) galleryItems(v shareView) []galleryItem {
 			// viewURL, not a hand-built /view: an HTML file in a gallery's
 			// file list opens by PATH like it does in the listing, so its
 			// relative references resolve. Every other kind gets /view.
-			View: base + viewURL(v, f, ""),
+			View: base + viewURL(v, f),
 			Down: base + downloadURL(v, f),
 		}
 		if f.Path != name {

@@ -176,30 +176,14 @@ func (a *addressRequests) load() loadedAddressRequest {
 	return l
 }
 
-// parseAddressRequest accepts exactly one line, "free <name>" with a name
-// the names service issues, or "domain <fqdn>" with a domain outside the
-// free-name zone.
+// parseAddressRequest is ddns.ParseAddressRequest, a refused request being
+// errAddressInvalid.
 func parseAddressRequest(s string) (addressRequest, error) {
-	line, rest, _ := strings.Cut(s, "\n")
-	if strings.TrimSpace(rest) != "" {
-		return addressRequest{}, errAddressInvalid
-	}
-	kind, value, ok := strings.Cut(strings.TrimSpace(line), " ")
+	req, ok := ddns.ParseAddressRequest(s)
 	if !ok {
 		return addressRequest{}, errAddressInvalid
 	}
-	switch kind {
-	case "free":
-		if ddns.ValidName(value) {
-			return addressRequest{free: true, name: value}, nil
-		}
-	case "domain":
-		d := strings.TrimSuffix(strings.ToLower(value), ".")
-		if domain.Valid(d) && d != ddns.Zone && !strings.HasSuffix(d, "."+ddns.Zone) {
-			return addressRequest{name: d}, nil
-		}
-	}
-	return addressRequest{}, errAddressInvalid
+	return addressRequest{free: req.Free, name: req.Name}, nil
 }
 
 // apply makes one attempt at the request. done is true when nothing is left
@@ -314,7 +298,7 @@ func (a *addressRequests) applyFreeName(ctx context.Context, l loadedAddressRequ
 	if current == fqdn {
 		return a.finish(l)
 	}
-	if held := a.up.Store().Snapshot(); (held.Name != "" && held.Name != name) || strings.HasSuffix(current, "."+ddns.Zone) {
+	if held := a.up.Store().Snapshot(); (held.Name != "" && held.Name != name) || ddns.InFreeZone(current) {
 		return a.refuse(l, addressRenameText)
 	}
 	serverID := ""

@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"hyperdrop/server/internal/shareid"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -37,25 +38,28 @@ func doReq(t *testing.T, h http.Handler, method, path, token, body string) *http
 
 // stepUpRoutes are the routes that require the caller's own step-up.
 var stepUpRoutes = map[string]bool{
+	"POST /api/users":            true,
 	"PUT /api/domain":            true,
 	"PUT /api/ddns":              true,
 	"DELETE /api/ddns":           true,
 	"PATCH /api/server/settings": true,
 }
 
-// resetsAnAccount reports whether a request sets another account's password
-// (PATCH /api/users/{name} naming one) or clears its second factor
-// (DELETE /api/users/{name}/totp), which take the caller's step-up.
+// resetsAnAccount reports whether a request sets another account's password or
+// its server folders (PATCH /api/users/{name} naming them), clears its second
+// factor (DELETE /api/users/{name}/totp) or deletes it, which take the caller's
+// step-up.
 func resetsAnAccount(method, path, body string) bool {
 	rest, ok := strings.CutPrefix(path, "/api/users/")
 	if !ok || rest == "" {
 		return false
 	}
 	switch {
-	case method == http.MethodDelete && strings.HasSuffix(rest, "/totp"):
+	case method == http.MethodDelete && (strings.HasSuffix(rest, "/totp") || !strings.Contains(rest, "/")):
 		return true
 	case method == http.MethodPatch && !strings.Contains(rest, "/"):
-		return strings.Contains(body, `"resetPassword"`) || strings.Contains(body, `"password"`)
+		return strings.Contains(body, `"resetPassword"`) || strings.Contains(body, `"password"`) ||
+			strings.Contains(body, `"sourceRoots"`)
 	}
 	return false
 }
@@ -149,7 +153,7 @@ func TestCreateShare(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("bad JSON: %v", err)
 	}
-	if len(resp.ID) != 10 || resp.Name != "photos" || resp.CreatedAt == "" {
+	if len(resp.ID) != shareid.IDLen || resp.Name != "photos" || resp.CreatedAt == "" {
 		t.Errorf("resp = %+v", resp)
 	}
 }

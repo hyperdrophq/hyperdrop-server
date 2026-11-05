@@ -4,7 +4,12 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"hyperdrop/server/internal/volsecret"
 )
+
+// secretFileName is the volume secret's name in the data directory.
+const secretFileName = volsecret.FileName
 
 // serverIDVector is the fixed derivation vector every client that has stored
 // a server id relies on: the id for the secret whose bytes are 1 through 32

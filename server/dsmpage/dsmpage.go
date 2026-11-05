@@ -9,6 +9,7 @@
 package dsmpage
 
 import (
+	"cmp"
 	"context"
 	"embed"
 	"encoding/json"
@@ -20,10 +21,6 @@ import (
 	"slices"
 	"strings"
 )
-
-// ScriptPath is the address DSM serves the CGI at, the url in the package's
-// ui/config. The page loads its assets and calls its API under it.
-const ScriptPath = "/webman/3rdparty/hyperdrop/index.cgi"
 
 //go:embed assets
 var assets embed.FS
@@ -72,13 +69,6 @@ const (
 	packageTarget = "/var/packages/hyperdrop/target"
 )
 
-func orDefault(v, def string) string {
-	if v == "" {
-		return def
-	}
-	return v
-}
-
 // apiHandler serves one API route for the DSM administrator user.
 type apiHandler func(w http.ResponseWriter, r *http.Request, user string)
 
@@ -111,13 +101,13 @@ func newPage(d Deps) *page {
 			return runGroups(ctx, idProgram(), user)
 		}
 	}
-	d.VarDir = orDefault(d.VarDir, packageVar)
-	d.ConfPath = orDefault(d.ConfPath, d.VarDir+"/hyperdrop.conf")
-	d.StatusPath = orDefault(d.StatusPath, d.VarDir+"/status.json")
-	d.SharesDir = orDefault(d.SharesDir, "/var/packages/hyperdrop/shares")
-	d.ProcRoot = orDefault(d.ProcRoot, "/proc")
-	d.ServerBinary = orDefault(d.ServerBinary, packageTarget+"/bin/hyperdrop-server")
-	d.Script = orDefault(d.Script, "/var/packages/hyperdrop/scripts/start-stop-status")
+	d.VarDir = cmp.Or(d.VarDir, packageVar)
+	d.ConfPath = cmp.Or(d.ConfPath, d.VarDir+"/hyperdrop.conf")
+	d.StatusPath = cmp.Or(d.StatusPath, d.VarDir+"/status.json")
+	d.SharesDir = cmp.Or(d.SharesDir, "/var/packages/hyperdrop/shares")
+	d.ProcRoot = cmp.Or(d.ProcRoot, "/proc")
+	d.ServerBinary = cmp.Or(d.ServerBinary, packageTarget+"/bin/hyperdrop-server")
+	d.Script = cmp.Or(d.Script, "/var/packages/hyperdrop/scripts/start-stop-status")
 	if d.StartWorker == nil {
 		bin := d.ServerBinary
 		d.StartWorker = func(job string, lock *os.File) error { return startWorker(bin, job, lock) }
@@ -149,7 +139,7 @@ func Serve() int {
 }
 
 // onPathInfo routes a CGI request on PATH_INFO, the part of the address
-// after ScriptPath, which net/http/cgi leaves inside the full URL path.
+// after the CGI's own, which net/http/cgi leaves inside the full URL path.
 func onPathInfo(h http.Handler, getenv func(string) string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r2 := r.Clone(r.Context())

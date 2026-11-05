@@ -58,7 +58,7 @@ func (h *handler) toUserOut(u metadb.User) userOut {
 		QuotaBytes: u.QuotaBytes, NoEmbed: u.NoEmbed,
 		SourceRoots:      u.SourceRoots,
 		TwoFactorEnabled: u.TwoFactorEnabled(),
-		UsedBytes:        usage.Bytes, ShareCount: usage.Shares,
+		UsedBytes:        usage.Bytes + h.fs.SidecarBytes(u.Username), ShareCount: usage.Shares,
 	}
 	if tok, ok := u.LatestClient(); ok {
 		out.LatestClient = &clientOut{Version: tok.ClientVersion, Platform: tok.ClientPlatform, LastUsedAt: tok.LastUsedAt}
@@ -120,6 +120,10 @@ func (h *handler) signIn(w http.ResponseWriter, r *http.Request, att *pwAttempt,
 		writeAccountLockedOut(w, until, att.now)
 		return metadb.User{}, "", false
 	}
+	if until, over := h.signInMeter.over(username); over {
+		writeAccountLockedOut(w, until, att.now)
+		return metadb.User{}, "", false
+	}
 	u, err := h.authenticate(r.Context(), clientIP(r), username, password)
 	switch {
 	case errors.Is(err, metadb.ErrBadCredentials):
@@ -131,6 +135,7 @@ func (h *handler) signIn(w http.ResponseWriter, r *http.Request, att *pwAttempt,
 		writeAuthenticateError(w, r, err)
 		return metadb.User{}, "", false
 	}
+	h.signInMeter.spend(u.Username)
 	// The code is guessed only by someone holding the password, so it also
 	// counts under the account, from every address: an account key that the
 	// password alone cannot reach keeps a stranger from locking the owner out.
@@ -265,7 +270,7 @@ var errBcryptBusy = refuse(http.StatusServiceUnavailable, "", "the server is bus
 // returns the function that gives it back, or false when the queue or the
 // caller's /48 is full.
 func takeBcryptPlace(ip string) (func(), bool) {
-	net48 := slash48Key(ip)
+	net48 := webSignInNetKey(ip, 48)
 	if net48 != "" {
 		bcryptQueuedMu.Lock()
 		if bcryptQueuedBy48[net48] >= bcryptQueuePer48 {

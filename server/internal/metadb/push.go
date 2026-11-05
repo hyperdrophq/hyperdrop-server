@@ -307,17 +307,8 @@ func (db *DB) PresenceAt(username, callerToken string, at time.Time) (p Presence
 
 // PruneActivitySpans deletes the spans that ended before before and answers
 // how many.
-func (db *DB) PruneActivitySpans(before time.Time) (n int, err error) {
-	err = db.write(func(tx *sql.Tx) error {
-		res, err := tx.Exec(`DELETE FROM activity_spans WHERE end_at < ?`, toNS(before))
-		if err != nil {
-			return err
-		}
-		c, err := res.RowsAffected()
-		n = int(c)
-		return err
-	})
-	return n, err
+func (db *DB) PruneActivitySpans(before time.Time) (int, error) {
+	return db.execCount(`DELETE FROM activity_spans WHERE end_at < ?`, toNS(before))
 }
 
 // PushState answers what the pusher remembered for owner and kind.

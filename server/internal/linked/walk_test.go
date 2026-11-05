@@ -308,11 +308,11 @@ func TestALinkThroughAHiddenNameIsNeitherListedNorOpened(t *testing.T) {
 	}
 	specs := []SourceSpec{{Path: "v"}}
 	for _, rel := range []string{"innocent.txt", "chain.txt", "hop.txt", "sub/up.txt"} {
-		if _, _, err := openOne(t, r, specs, false, rel); err == nil {
+		if _, _, err := openOne(t, r, specs, rel); err == nil {
 			t.Errorf("%s opened a hidden file", rel)
 		}
 	}
-	f, _, err := openOne(t, r, specs, false, "plain.txt")
+	f, _, err := openOne(t, r, specs, "plain.txt")
 	if err != nil {
 		t.Fatalf("plain.txt: %v", err)
 	}
@@ -370,10 +370,10 @@ func TestAnOpenerAnswersTheSameAcrossEntries(t *testing.T) {
 	r := testRoots(t, map[string]string{"photo/2024/a.jpg": "A", "photo/2024/b.jpg": "B", "docs/x.pdf": "X"})
 	fixed := []string{"a.jpg", "b.jpg"}
 	specs := []SourceSpec{{Path: "photo/2024", Fixed: &fixed, Hidden: []string{"b.jpg"}}, {Path: "docs/x.pdf"}}
-	o := NewOpener(r, specs, true)
+	o := NewOpener(r, specs)
 	defer o.Close()
 	for _, rel := range []string{"2024/a.jpg", "2024/b.jpg", "x.pdf", "x.pdf/y", "2024", "nope/a.jpg"} {
-		f1, _, err1 := openOne(t, r, specs, true, rel)
+		f1, _, err1 := openOne(t, r, specs, rel)
 		if f1 != nil {
 			f1.Close()
 		}

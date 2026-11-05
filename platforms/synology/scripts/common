@@ -445,16 +445,47 @@ plain_file() {
     [ "$(ls -ld "$1" 2>/dev/null | awk '{print $2}')" = "1" ]
 }
 
-# write_file PATH MODE writes standard input to PATH through a new file in
-# the same directory renamed over it, so a link planted at PATH is replaced,
-# never followed.
-write_file() {
-    tmp=$(mktemp "$(dirname "$1")/.${1##*/}.XXXXXX") || return 1
-    if cat > "$tmp" && chmod "$2" "$tmp" && mv -f "$tmp" "$1"; then
-        return 0
+# enter_private DIR enters a directory mktemp -d just made and confirms it is
+# still this user's. The package user owns VAR, so on DSM 6, where the install
+# scripts run as root, it can rename any name in it and plant its own: a path
+# root opens there can lead anywhere. Once inside a directory only this user can
+# enter, a relative name cannot be swapped, and renaming the directory itself
+# changes nothing for a process already in it.
+enter_private() {
+    cd "$1" || return 1
+    # shellcheck disable=SC2012 # one directory, and ls is on every DSM
+    [ "$(ls -ldn . 2>/dev/null | awk '{print $3}')" = "$(id -u)" ]
+}
+
+# replace_with NEW PATH renames NEW over PATH, never through it: a plain mv given
+# a link to a directory moves NEW into that directory. A mv without -T first
+# renames what stands at PATH aside when it would be followed, and a link planted
+# again in that instant is the one case left open.
+replace_with() {
+    mv -fT "$1" "$2" 2>/dev/null && return 0
+    if [ -L "$2" ] || [ -d "$2" ]; then
+        mv -f "$2" replaced || return 1
+        rm -f replaced 2>/dev/null || rmdir replaced 2>/dev/null
     fi
-    rm -f "$tmp"
-    return 1
+    mv -f "$1" "$2"
+}
+
+# write_file PATH MODE writes standard input to the absolute PATH through a new
+# file in a private directory beside it, renamed over it, so a link planted at
+# PATH is replaced, never followed.
+write_file() {
+    private=$(mktemp -d "$(dirname "$1")/.${1##*/}.XXXXXX") || return 1
+    (
+        enter_private "$private" || exit 1
+        if cat > new && chmod "$2" new && replace_with new "$1"; then
+            exit 0
+        fi
+        rm -f new
+        exit 1
+    )
+    status=$?
+    rmdir "$private" 2>/dev/null
+    return $status
 }
 
 # write_var NAME MODE writes standard input to $VAR/NAME through write_file.
@@ -510,10 +541,9 @@ conf_get() {
 # when absent) and leaves every other line as it was. The proxy list is
 # written in double quotes, as it may hold spaces (so may the shared folder's
 # name); every other value is
-# unquoted. The conf is read only when it is a plain file and is written
-# through write_var, so a link planted at it is replaced, never followed. The
-# new text is built aside first, so a failure leaves the conf untouched. The
-# callers validate the values first (validate_answers); conf_set does not.
+# unquoted. The conf is read only when it is a plain file, and a link planted at
+# it is replaced, never followed. The new text is built aside first, so a failure
+# leaves the conf as it was. The callers validate the values first (validate_answers); conf_set does not.
 conf_set() {
     if [ "$1" = "HYPERDROP_TRUSTED_PROXIES" ] || [ "$1" = "HYPERDROP_SHARED_FOLDER" ]; then
         CONF_LINE="$1=\"$2\""
@@ -521,17 +551,29 @@ conf_set() {
         CONF_LINE="$1=$2"
     fi
     export CONF_LINE
-    aside=$(mktemp "$VAR/.conf_set.XXXXXX") || return 1
-    src=/dev/null
-    plain_file "$VAR/hyperdrop.conf" && src="$VAR/hyperdrop.conf"
-    awk -v key="$1=" '
-        index($0, key) == 1 { if (!done) print ENVIRON["CONF_LINE"]; done = 1; next }
-        { print }
-        END { if (!done) print ENVIRON["CONF_LINE"] }
-    ' "$src" > "$aside" || { rm -f "$aside"; return 1; }
-    write_var hyperdrop.conf 600 < "$aside"
+    private=$(mktemp -d "$VAR/.conf_set.XXXXXX") || return 1
+    (
+        enter_private "$private" || exit 1
+        # The conf is renamed in before it is judged, which does not follow a
+        # link, so what plain_file judges is what awk reads.
+        src=/dev/null
+        if mv -f "$VAR/hyperdrop.conf" held 2>/dev/null && plain_file held; then
+            src=held
+        fi
+        if awk -v key="$1=" '
+            index($0, key) == 1 { if (!done) print ENVIRON["CONF_LINE"]; done = 1; next }
+            { print }
+            END { if (!done) print ENVIRON["CONF_LINE"] }
+        ' "$src" > new && chmod 600 new && replace_with new "$VAR/hyperdrop.conf"; then
+            rm -f held
+            exit 0
+        fi
+        rm -f new
+        [ ! -e held ] || replace_with held "$VAR/hyperdrop.conf"
+        exit 1
+    )
     status=$?
-    rm -f "$aside"
+    rmdir "$private" 2>/dev/null
     return $status
 }
 

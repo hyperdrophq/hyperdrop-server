@@ -67,49 +67,18 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 	}
 	committed := make([]fileOut, 0, 16)
 	var total int64
-	for entries := 1; ; entries++ {
-		hdr, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			break
-		}
+	batch := batchReader{tr: tr, meter: meter}
+	spell := func(name string) string { return h.spelled(v.ID, relPath(name), "") }
+	for {
+		hdr, err := batch.next(spell, len(committed), total)
 		if err != nil {
-			// A truncated stream (client died mid-batch): report what landed
-			// so the caller knows what not to resend.
-			writeBatchResult(w, committed, meter.nextRefusal(err))
-			return
-		}
-		meter.entry(hdr)
-		if err := meter.metaRefusal(); err != nil {
+			// A truncated stream (client died mid-batch) lands here too:
+			// report what landed so the caller knows what not to resend.
 			writeBatchResult(w, committed, err)
 			return
 		}
-		if entries > batchMaxEntries {
-			writeBatchResult(w, committed, refuse(http.StatusRequestEntityTooLarge, "",
-				"batch holds more than the limit of entries"))
-			return
-		}
-		if hdr.Typeflag == tar.TypeDir {
-			continue // directories are implied by the file paths
-		}
-		if hdr.Typeflag != tar.TypeReg {
-			writeBatchResult(w, committed, refuse(http.StatusBadRequest, "",
-				"batch may only contain regular files (got type "+string(rune(hdr.Typeflag))+" for "+hdr.Name+")"))
-			return
-		}
-		hdr.Name = h.spelled(v.ID, relPath(hdr.Name), "")
-		if tooDeep(hdr.Name) {
-			writeBatchResult(w, committed, entryRefusal(hdr.Name, errPathTooDeep))
-			return
-		}
-		if len(committed) >= batchMaxFiles {
-			writeBatchResult(w, committed, refuse(http.StatusRequestEntityTooLarge, "",
-				"batch holds more than the limit of files"))
-			return
-		}
-		if total+hdr.Size > batchMaxBytes {
-			writeBatchResult(w, committed, refuse(http.StatusRequestEntityTooLarge, "",
-				"batch exceeds the per-request byte limit"))
-			return
+		if hdr == nil {
+			break
 		}
 		// A batched file takes the source's name rule exactly as a single
 		// PUT does: a name the source already serves is refused, and the
@@ -187,48 +156,17 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 func (h *handler) uploadBatchStaged(w http.ResponseWriter, tr *tar.Reader, meter *tarMeter, v shareView, u metadb.User, pid string) {
 	stagedFiles := make([]stagedOut, 0, 16)
 	var total int64
-	for entries := 1; ; entries++ {
-		hdr, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			break
-		}
+	batch := batchReader{tr: tr, meter: meter}
+	for {
+		hdr, err := batch.next(relPath, len(stagedFiles), total)
 		if err != nil {
-			writeBatchResult(w, stagedFiles, meter.nextRefusal(err))
-			return
-		}
-		meter.entry(hdr)
-		if err := meter.metaRefusal(); err != nil {
 			writeBatchResult(w, stagedFiles, err)
 			return
 		}
-		if entries > batchMaxEntries {
-			writeBatchResult(w, stagedFiles, refuse(http.StatusRequestEntityTooLarge, "",
-				"batch holds more than the limit of entries"))
-			return
+		if hdr == nil {
+			break
 		}
-		if hdr.Typeflag == tar.TypeDir {
-			continue
-		}
-		if hdr.Typeflag != tar.TypeReg {
-			writeBatchResult(w, stagedFiles, refuse(http.StatusBadRequest, "",
-				"batch may only contain regular files (got type "+string(rune(hdr.Typeflag))+" for "+hdr.Name+")"))
-			return
-		}
-		name := relPath(hdr.Name)
-		if tooDeep(name) {
-			writeBatchResult(w, stagedFiles, entryRefusal(name, errPathTooDeep))
-			return
-		}
-		if len(stagedFiles) >= batchMaxFiles {
-			writeBatchResult(w, stagedFiles, refuse(http.StatusRequestEntityTooLarge, "",
-				"batch holds more than the limit of files"))
-			return
-		}
-		if total+hdr.Size > batchMaxBytes {
-			writeBatchResult(w, stagedFiles, refuse(http.StatusRequestEntityTooLarge, "",
-				"batch exceeds the per-request byte limit"))
-			return
-		}
+		name := hdr.Name
 		if err := h.sourceNameRefusal(v, name); err != nil {
 			writeBatchResult(w, stagedFiles, entryRefusal(name, err))
 			return
@@ -255,6 +193,60 @@ func (h *handler) uploadBatchStaged(w http.ResponseWriter, tr *tar.Reader, meter
 	}
 	log.Printf("batch: share %s staged %d files, %d bytes", v.ID, len(stagedFiles), total)
 	writeBatchResult(w, stagedFiles, nil)
+}
+
+// batchReader walks a batch's tar stream up to the point an entry is the
+// loop's to admit.
+type batchReader struct {
+	tr      *tar.Reader
+	meter   *tarMeter
+	entries int
+}
+
+// next returns the batch's next regular file with hdr.Name passed through
+// spell, skipping directory entries, or a nil header at the end of the stream.
+// It refuses, in this order, a broken stream, oversized meta headers, too many
+// entries, an entry of another type, a path too deep, and then a file past the
+// caps given files already taken and their total bytes.
+func (b *batchReader) next(spell func(string) string, files int, total int64) (*tar.Header, error) {
+	for {
+		hdr, err := b.tr.Next()
+		if errors.Is(err, io.EOF) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, b.meter.nextRefusal(err)
+		}
+		b.entries++
+		b.meter.entry(hdr)
+		if err := b.meter.metaRefusal(); err != nil {
+			return nil, err
+		}
+		if b.entries > batchMaxEntries {
+			return nil, refuse(http.StatusRequestEntityTooLarge, "",
+				"batch holds more than the limit of entries")
+		}
+		if hdr.Typeflag == tar.TypeDir {
+			continue // directories are implied by the file paths
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			return nil, refuse(http.StatusBadRequest, "",
+				"batch may only contain regular files (got type "+string(rune(hdr.Typeflag))+" for "+hdr.Name+")")
+		}
+		hdr.Name = spell(hdr.Name)
+		if tooDeep(hdr.Name) {
+			return nil, entryRefusal(hdr.Name, errPathTooDeep)
+		}
+		if files >= batchMaxFiles {
+			return nil, refuse(http.StatusRequestEntityTooLarge, "",
+				"batch holds more than the limit of files")
+		}
+		if total+hdr.Size > batchMaxBytes {
+			return nil, refuse(http.StatusRequestEntityTooLarge, "",
+				"batch exceeds the per-request byte limit")
+		}
+		return hdr, nil
+	}
 }
 
 // tarRefusal is a broken batch stream's refusal: the request body's own

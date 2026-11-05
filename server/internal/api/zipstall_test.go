@@ -2,7 +2,6 @@ package api
 
 import (
 	"bufio"
-	"context"
 	"errors"
 	"io"
 	"net"
@@ -35,7 +34,7 @@ func (p *pacedWriter) Write(b []byte) (int, error) {
 
 // A zip stream read below zipMinRate over a zipRateWindow ends, however
 // fast it was read before: a client that trickles cannot hold one of
-// zipSem's slots for as long as it likes.
+// a place in line for as long as it likes.
 func TestZipEndsAStreamReadBelowTheMinimumRate(t *testing.T) {
 	stream := func(p *pacedWriter, then func(), total int) error {
 		sw := newStallWriter(p, http.NewResponseController(httptest.NewRecorder()), zipStallTimeout, zipMinRate)
@@ -93,9 +92,9 @@ func (g *gatedRecorder) Write(p []byte) (int, error) {
 // a second from the same address waits behind its own first, while another
 // address's stream goes ahead.
 func TestZipOneStreamPerAddress(t *testing.T) {
-	saved := zipSem
-	zipSem = newFairSem(2, 2)
-	t.Cleanup(func() { zipSem = saved })
+	saved := zipSlots
+	zipSlots = newZipGate(func(int64) bool { return true })
+	t.Cleanup(func() { zipSlots = saved })
 	h := newTestAPI(t)
 	id, _ := shareWithFiles(t, h, "pair", map[string]string{"a.txt": "alpha"})
 	get := func(addr string) *http.Request {
@@ -160,7 +159,7 @@ func TestZipOneStreamPerAddress(t *testing.T) {
 	}
 }
 
-// A client that stops reading a zip must not keep the stream's slot: zipSem
+// A client that stops reading a zip must not keep the stream's place: zipSlots
 // has two for the whole server and one per owner, so a stalled reader would
 // queue every other zip of that owner's shares behind it for as long as the
 // connection stays open.
@@ -196,12 +195,17 @@ func TestAStalledZipReaderGivesUpItsSlot(t *testing.T) {
 		t.Fatalf("status line = %q, %v", line, err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	if !zipSem.acquire(ctx, metadb.DefaultAdminName) {
-		t.Fatal("the stalled stream still holds the owner's zip slot")
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		zipSlots.mu.Lock()
+		running := zipSlots.running[metadb.DefaultAdminName]
+		zipSlots.mu.Unlock()
+		if running == 0 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
-	zipSem.release(metadb.DefaultAdminName)
+	t.Fatal("the stalled stream still holds its place")
 }
 
 // deadlineRecorder is a ResponseWriter that records every write deadline a

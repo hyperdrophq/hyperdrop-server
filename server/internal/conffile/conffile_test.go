@@ -172,3 +172,8 @@ func TestParseTrustedProxies(t *testing.T) {
 		}
 	}
 }
+
+// Set is conf_set KEY VALUE on the conf at path.
+func Set(path, key, value string) error {
+	return Edit(path, func(text string) string { return SetText(text, key, value) })
+}

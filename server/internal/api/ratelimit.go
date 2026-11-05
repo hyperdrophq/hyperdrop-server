@@ -279,6 +279,7 @@ type pwLimiter struct {
 	byKey     map[string]*pwAttempts // address keys, bounded by pwMaxKeys
 	accounts  map[string]*pwAttempts // account and token keys, swept once stale
 	lanes     map[string]*laneState  // lane keys, bounded by laneMaxKeys
+	waivers   map[string]time.Time   // when each laneWaiverKey was spent, bounded by laneWaiverMaxKeys
 	lastPrune time.Time
 }
 
@@ -287,6 +288,7 @@ func newPWLimiter() *pwLimiter {
 		byKey:    make(map[string]*pwAttempts),
 		accounts: make(map[string]*pwAttempts),
 		lanes:    make(map[string]*laneState),
+		waivers:  make(map[string]time.Time),
 	}
 }
 
@@ -357,6 +359,7 @@ func (l *pwLimiter) admit(now time.Time, keys ...string) (*pwAttempt, time.Time,
 				delete(l.lanes, k)
 			}
 		}
+		l.forgetSpentWaivers(now)
 		l.lastPrune = now
 	}
 	for _, k := range keys {
@@ -413,6 +416,56 @@ func (l *pwLimiter) admit(now time.Time, keys ...string) (*pwAttempt, time.Time,
 		att.keys = append(att.keys, k)
 	}
 	return att, time.Time{}, true
+}
+
+// laneWaiverMaxKeys bounds the addresses remembered as having spent a waiver.
+// Past it a waiver is refused until entries expire, leaving such a flood of
+// addresses to the shared wait.
+const laneWaiverMaxKeys = 1 << 16
+
+// laneWaiverKey names the one guess past share id's lane that the network at ip
+// holds: an IPv4 address, or an IPv6 /48, since one host can hold a whole /64 and
+// rent a /48 cheaply, and a waiver per /64 would hand it thousands of guesses.
+func laneWaiverKey(ip, id string) string {
+	net := webSignInNetKey(ip, 48)
+	if net == "" {
+		net = addrKey(ip)
+	}
+	return net + "|" + id
+}
+
+// takeWaiver spends key's one guess past a lane, and reports whether it was
+// there to spend. It comes back once pwFailWindow has passed.
+func (l *pwLimiter) takeWaiver(now time.Time, key string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if at, spent := l.waivers[key]; spent && now.Sub(at) < pwFailWindow {
+		return false
+	}
+	if _, spent := l.waivers[key]; !spent && len(l.waivers) >= laneWaiverMaxKeys {
+		l.forgetSpentWaivers(now)
+		if len(l.waivers) >= laneWaiverMaxKeys {
+			return false
+		}
+	}
+	l.waivers[key] = now
+	return true
+}
+
+// returnWaiver gives back a guess that was never compared.
+func (l *pwLimiter) returnWaiver(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.waivers, key)
+}
+
+// forgetSpentWaivers drops the waivers whose window has passed. Runs under l.mu.
+func (l *pwLimiter) forgetSpentWaivers(now time.Time) {
+	for k, at := range l.waivers {
+		if now.Sub(at) >= pwFailWindow {
+			delete(l.waivers, k)
+		}
+	}
 }
 
 // evictOne drops one sampled address entry, never one with an attempt in
@@ -725,29 +778,9 @@ func addrKey(ip string) string {
 // and, for an IPv6 address, its /56 and /48 prefixes.
 func addrKeys(ip string) []string {
 	keys := []string{addrKey(ip)}
-	a, err := netip.ParseAddr(ip)
-	if err != nil {
+	net56 := webSignInNetKey(ip, 56)
+	if net56 == "" {
 		return keys
 	}
-	a = a.Unmap().WithZone("")
-	if a.Is4() {
-		return keys
-	}
-	return append(keys,
-		v6Slash56Prefix+netip.PrefixFrom(a, 56).Masked().String(),
-		v6Slash48Prefix+netip.PrefixFrom(a, 48).Masked().String())
-}
-
-// slash48Key is the /48 an IPv6 address sits in, or "" for IPv4 and for text
-// that is no address.
-func slash48Key(ip string) string {
-	a, err := netip.ParseAddr(ip)
-	if err != nil {
-		return ""
-	}
-	a = a.Unmap().WithZone("")
-	if a.Is4() {
-		return ""
-	}
-	return netip.PrefixFrom(a, 48).Masked().String()
+	return append(keys, v6Slash56Prefix+net56, v6Slash48Prefix+webSignInNetKey(ip, 48))
 }

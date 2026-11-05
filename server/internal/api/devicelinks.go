@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"hyperdrop/core/signinannounce"
 	"hyperdrop/server/internal/metadb"
 )
 
@@ -48,6 +49,44 @@ func writeNoCallerToken(w http.ResponseWriter) {
 // tooNew reports whether tok has been signed in for less than freshDeviceAge.
 func tooNew(tok metadb.Token) bool {
 	return time.Since(tok.CreatedAt) < freshDeviceAge
+}
+
+// approverToken is the calling token when it may approve a new sign-in or
+// mint a device link. It refuses, in this order and answering itself, a
+// request naming no token of the account, a computer a phone signed in
+// (refuseApproverByPhone) and a token signed in for less than freshDeviceAge.
+func (h *handler) approverToken(w http.ResponseWriter, r *http.Request) (metadb.Token, bool) {
+	tok := h.callerToken(r)
+	if tok.ID == "" {
+		writeNoCallerToken(w)
+		return tok, false
+	}
+	if h.refuseApproverByPhone(w, tok) {
+		return tok, false
+	}
+	if tooNew(tok) {
+		writeDeviceTooNew(w)
+		return tok, false
+	}
+	return tok, true
+}
+
+// decodeApproval reads an approval's body: the number the other side shows
+// and the account's code, which may be empty. A missing number, or one that
+// is not two digits, is a 400, since no phone or computer ever shows one.
+func decodeApproval(w http.ResponseWriter, r *http.Request) (number int, code string, ok bool) {
+	var req struct {
+		Number *int   `json:"number"`
+		TOTP   string `json:"totp"`
+	}
+	if !decodeJSONBody(w, r, 4<<10, &req) {
+		return 0, "", false
+	}
+	if req.Number == nil || *req.Number < 10 || *req.Number > 99 {
+		writeError(w, http.StatusBadRequest, "the number is two digits, 10 to 99")
+		return 0, "", false
+	}
+	return *req.Number, req.TOTP, true
 }
 
 // writeDeviceTooNew answers a request the fresh-device rule refuses.
@@ -125,14 +164,6 @@ func (b *linkAddrBook) forgetClaim(claimID string) {
 	}
 }
 
-// has reports whether an address is kept for id, whatever its age.
-func (b *linkAddrBook) has(id string) bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	_, ok := b.m[id]
-	return ok
-}
-
 // sweep drops every entry whose claim has run out; b.mu is held.
 func (b *linkAddrBook) sweep(now time.Time) {
 	for id, a := range b.m {
@@ -157,16 +188,8 @@ type deviceLinkOut struct {
 // checked or counted. A body without a password mints at once; one with a
 // password is a step-up, checked with the code as every step-up is.
 func (h *handler) mintDeviceLink(w http.ResponseWriter, r *http.Request) {
-	tok := h.callerToken(r)
-	if tok.ID == "" {
-		writeNoCallerToken(w)
-		return
-	}
-	if h.refuseApproverByPhone(w, tok) {
-		return
-	}
-	if tooNew(tok) {
-		writeDeviceTooNew(w)
+	tok, ok := h.approverToken(w, r)
+	if !ok {
 		return
 	}
 	var req struct {
@@ -236,15 +259,8 @@ func (h *handler) deviceLinkStatus(w http.ResponseWriter, r *http.Request) {
 // the step-up, and a missing or wrong code leaves the link claimed for
 // another try.
 func (h *handler) approveDeviceLink(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Number *int   `json:"number"`
-		TOTP   string `json:"totp"`
-	}
-	if !decodeJSONBody(w, r, 4<<10, &req) {
-		return
-	}
-	if req.Number == nil || *req.Number < 10 || *req.Number > 99 {
-		writeError(w, http.StatusBadRequest, "the number is two digits, 10 to 99")
+	number, code, ok := decodeApproval(w, r)
+	if !ok {
 		return
 	}
 	caller := h.callerToken(r)
@@ -252,15 +268,15 @@ func (h *handler) approveDeviceLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name, tokenID, id := reqUser(r).Username, caller.ID, r.PathValue("id")
-	steppedUp, err := h.db.MatchDeviceLinkNumber(name, tokenID, id, *req.Number, time.Now())
+	steppedUp, err := h.db.MatchDeviceLinkNumber(name, tokenID, id, number, time.Now())
 	if err != nil {
 		writeRefusal(w, err)
 		return
 	}
-	if !steppedUp && reqUser(r).TwoFactorEnabled() && !h.stepUpCode(w, r, req.TOTP) {
+	if !steppedUp && reqUser(r).TwoFactorEnabled() && !h.stepUpCode(w, r, code) {
 		return
 	}
-	if err := h.db.ApproveDeviceLink(name, tokenID, id, *req.Number, time.Now()); err != nil {
+	if err := h.db.ApproveDeviceLink(name, tokenID, id, number, time.Now()); err != nil {
 		writeRefusal(w, err)
 		return
 	}
@@ -382,5 +398,8 @@ func (h *handler) pollDeviceLink(w http.ResponseWriter, r *http.Request) {
 	}
 	att.succeeded(deviceLinkTarget)
 	h.linkAddrs.forgetClaim(req.ClaimID)
+	tok := tokenNamed(u, metadb.TokenHash(token))
+	h.announceDeviceSignedIn(u, tok.ID, signinannounce.SignIn{Label: tok.Label, Platform: tok.ClientPlatform,
+		ApprovedBy: tok.ApprovedByLabel, At: tok.CreatedAt})
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "user": h.toUserOut(u)})
 }

@@ -343,7 +343,7 @@ func (h *handler) publishCommit(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, p := range files {
-			if err := h.sourceSpecNameRefusal(specs, v.Prefixed(), p); err != nil {
+			if err := h.sourceSpecNameRefusal(specs, p); err != nil {
 				writeRefusal(w, err)
 				return
 			}

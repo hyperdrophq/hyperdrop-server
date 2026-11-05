@@ -68,7 +68,7 @@ func (h *handler) putDomain(w http.ResponseWriter, r *http.Request) {
 	}
 	apply := func() error { return set(context.WithoutCancel(r.Context()), req.Domain) }
 	var applyErr error
-	if h.ddns != nil && strings.HasSuffix(strings.ToLower(strings.TrimSuffix(req.Domain, ".")), "."+ddns.Zone) {
+	if h.ddns != nil && ddns.InFreeZone(strings.ToLower(strings.TrimSuffix(req.Domain, "."))) {
 		writeError(w, 400, "connect managed domains through account approval")
 		return
 	}

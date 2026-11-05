@@ -18,6 +18,8 @@ import (
 	"text/template"
 	"text/template/parse"
 	"time"
+
+	"hyperdrop/server/internal/domain"
 )
 
 type HTTPConfig struct {
@@ -83,6 +85,7 @@ var reservedDestinations = []netip.Prefix{
 	netip.MustParsePrefix("64:ff9b::/96"),
 	netip.MustParsePrefix("64:ff9b:1::/48"),
 	netip.MustParsePrefix("2002::/16"),
+	netip.MustParsePrefix("fec0::/10"),
 }
 
 func publicAddress(ip netip.Addr) bool {
@@ -141,6 +144,12 @@ const renderLimit = 128 << 10
 
 var errRenderTooLarge = errors.New("rendered request is too large")
 
+// maxPipelineFuncs is the most functions one action runs a variable through.
+// renderLimit caps only what is finally written, and each function can grow its
+// input several times over before that, so a longer chain could spend the
+// server's memory on values no output would ever hold.
+const maxPipelineFuncs = 2
+
 // render executes one recipe value. A recipe is data, not a program: its
 // templates are text and actions that print a variable, optionally through
 // urlquery or json (plainTemplate), so nothing in one can loop, recurse or
@@ -166,9 +175,9 @@ func render(value string, vars map[string]string) (string, error) {
 
 // plainTemplate reports whether t holds only text, comments and actions of
 // the documented shapes: {{.name}}, {{urlquery .name}}, {{json .name}} and
-// the same as pipelines ({{.name | urlquery}}). Control actions (range, if,
-// with, template, define, block), variables and every other function are
-// refused.
+// the same as pipelines ({{.name | urlquery}}), through at most
+// maxPipelineFuncs functions. Control actions (range, if, with, template,
+// define, block), variables and every other function are refused.
 func plainTemplate(t *template.Template) bool {
 	if t.Tree == nil || len(t.Templates()) > 1 {
 		return false
@@ -191,16 +200,19 @@ func plainPipe(p *parse.PipeNode) bool {
 	if p == nil || p.IsAssign || len(p.Decl) > 0 || len(p.Cmds) == 0 {
 		return false
 	}
+	funcs := 0
 	for i, c := range p.Cmds {
 		switch {
 		case i == 0 && len(c.Args) == 1 && plainField(c.Args[0]):
 		case i == 0 && len(c.Args) == 2 && recipeFunc(c.Args[0]) && plainField(c.Args[1]):
+			funcs++
 		case i > 0 && len(c.Args) == 1 && recipeFunc(c.Args[0]):
+			funcs++
 		default:
 			return false
 		}
 	}
-	return true
+	return funcs <= maxPipelineFuncs
 }
 
 func plainField(n parse.Node) bool {
@@ -230,13 +242,13 @@ func (c HTTPConfig) Validate() error {
 	if c.Mode != "custom" && c.Mode != "external" {
 		return errors.New("mode must be custom or external")
 	}
-	if !validHost(c.Domain) || strings.HasSuffix(c.Domain, "."+Zone) || c.Domain == Zone {
+	if !domain.Valid(c.Domain) || InFreeZone(c.Domain) || c.Domain == Zone {
 		return errors.New("a custom domain is required")
 	}
 	if !providerLabel(c.Provider) {
 		return errors.New("provider must be a short lowercase label")
 	}
-	if c.ProviderZone != "" && !validHost(c.ProviderZone) {
+	if c.ProviderZone != "" && !domain.Valid(c.ProviderZone) {
 		return errors.New("providerZone must be a domain")
 	}
 	if c.RecipeVersion < 0 || c.RecipeVersion > 1000 {
@@ -332,23 +344,6 @@ func variableName(s string) bool {
 	for _, c := range s {
 		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_') {
 			return false
-		}
-	}
-	return true
-}
-
-func validHost(s string) bool {
-	if len(s) > 253 || !strings.Contains(s, ".") || net.ParseIP(s) != nil {
-		return false
-	}
-	for _, label := range strings.Split(s, ".") {
-		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
-			return false
-		}
-		for _, c := range label {
-			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
-				return false
-			}
 		}
 	}
 	return true

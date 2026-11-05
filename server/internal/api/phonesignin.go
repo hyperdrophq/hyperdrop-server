@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"hyperdrop/core/signinannounce"
 	"hyperdrop/server/internal/metadb"
 )
 
@@ -308,24 +309,9 @@ func (b *webSignIns) claim(secret, user, tokenID string, now time.Time) (id stri
 	}
 	b.dropAccountsRequests(user, now)
 	r.state, r.user, r.tokenID = webSignInClaimed, user, tokenID
-	r.number = randomWebSignInNumber()
+	r.number = metadb.RandomLinkNumber()
 	r.until = now.Add(webSignInClaimedFor)
 	return id, *r, true
-}
-
-// randomWebSignInNumber is a uniform integer in 10..99.
-func randomWebSignInNumber() int {
-	for {
-		var b [1]byte
-		if _, err := rand.Read(b[:]); err != nil {
-			panic("web sign-in: " + err.Error())
-		}
-		// 180 is the largest multiple of 90 below 256, so the draw is
-		// uniform.
-		if b[0] < 180 {
-			return 10 + int(b[0])%90
-		}
-	}
 }
 
 // claimedBy is request id when account user's token tokenID claimed it and
@@ -465,12 +451,16 @@ func (h *handler) createWebSignIn(w http.ResponseWriter, r *http.Request) {
 	if refuseSignInCreate(w, ok, err, until, now) {
 		return
 	}
-	writeJSON(w, http.StatusCreated, struct {
-		ID         string    `json:"id"`
-		PollSecret string    `json:"pollSecret"`
-		Code       string    `json:"code"`
-		ExpiresAt  time.Time `json:"expiresAt"`
-	}{id, pollSecret, webSignInCode(h.canonicalBase(r), h.fs.ServerID(), secret), until})
+	writeJSON(w, http.StatusCreated, signInRequestOut{id, pollSecret, webSignInCode(h.canonicalBase(r), h.fs.ServerID(), secret), until})
+}
+
+// signInRequestOut answers a created sign-in request: its id and poll secret,
+// the code the requester shows and when the code runs out.
+type signInRequestOut struct {
+	ID         string    `json:"id"`
+	PollSecret string    `json:"pollSecret"`
+	Code       string    `json:"code"`
+	ExpiresAt  time.Time `json:"expiresAt"`
 }
 
 // refuseSignInCreate answers a create the book refused, with err and until
@@ -531,6 +521,9 @@ func (h *handler) pollWebSignIn(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	tok := tokenNamed(u, metadb.WebSessionHash(raw))
+	h.announceDeviceSignedIn(u, tok.ID, signinannounce.SignIn{Label: signinannounce.LabelOf(tok.Label),
+		Platform: tok.ClientPlatform, ApprovedBy: tok.ApprovedByLabel, At: tok.CreatedAt})
 	idle, absolute := metadb.WebSessionLimits(false)
 	setWebCookie(w, raw, false)
 	writeJSON(w, http.StatusOK, map[string]any{"user": h.toUserOut(u), "session": map[string]any{
@@ -544,16 +537,8 @@ func (h *handler) pollWebSignIn(w http.ResponseWriter, r *http.Request) {
 // The answer names what is asking: the browser, its address and whether
 // the phone is on the browser's network.
 func (h *handler) claimWebSignIn(w http.ResponseWriter, r *http.Request) {
-	tok := h.callerToken(r)
-	if tok.ID == "" {
-		writeNoCallerToken(w)
-		return
-	}
-	if h.refuseApproverByPhone(w, tok) {
-		return
-	}
-	if tooNew(tok) {
-		writeDeviceTooNew(w)
+	tok, ok := h.approverToken(w, r)
+	if !ok {
 		return
 	}
 	var req struct {
@@ -589,19 +574,12 @@ func (h *handler) approveWebSignIn(w http.ResponseWriter, r *http.Request) {
 // another try. expired answers a request book does not hold as claimed by
 // the caller.
 func (h *handler) approveSignIn(w http.ResponseWriter, r *http.Request, book *webSignIns, expired func(http.ResponseWriter), who string) {
-	var req struct {
-		Number *int   `json:"number"`
-		TOTP   string `json:"totp"`
-	}
-	if !decodeJSONBody(w, r, 4<<10, &req) {
-		return
-	}
-	if req.Number == nil || *req.Number < 10 || *req.Number > 99 {
-		writeError(w, http.StatusBadRequest, "the number is two digits, 10 to 99")
+	number, code, ok := decodeApproval(w, r)
+	if !ok {
 		return
 	}
 	u, tokenID, id := reqUser(r), h.callerToken(r).ID, r.PathValue("id")
-	switch ok, wrong := book.match(id, u.Username, tokenID, *req.Number, book.now()); {
+	switch ok, wrong := book.match(id, u.Username, tokenID, number, book.now()); {
 	case !ok:
 		expired(w)
 		return
@@ -609,10 +587,10 @@ func (h *handler) approveSignIn(w http.ResponseWriter, r *http.Request, book *we
 		writeErrorCode(w, http.StatusConflict, "device-link-wrong-number", "that is not the number the "+who+" shows")
 		return
 	}
-	if u.TwoFactorEnabled() && !h.stepUpCode(w, r, req.TOTP) {
+	if u.TwoFactorEnabled() && !h.stepUpCode(w, r, code) {
 		return
 	}
-	if !book.approve(id, u.Username, tokenID, *req.Number, book.now()) {
+	if !book.approve(id, u.Username, tokenID, number, book.now()) {
 		expired(w)
 		return
 	}

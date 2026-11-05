@@ -139,13 +139,6 @@ type unmatchedSource struct {
 
 var unmatched = &unmatchedLog{now: time.Now, sources: map[string]*unmatchedSource{}}
 
-// resetUnmatchedLog forgets every source and reads the time from now.
-func resetUnmatchedLog(now func() time.Time) {
-	unmatched.mu.Lock()
-	defer unmatched.mu.Unlock()
-	unmatched.now, unmatched.sources = now, map[string]*unmatchedSource{}
-}
-
 func (u *unmatchedLog) log(line string, r *http.Request) {
 	peer := clientIP(r)
 	u.mu.Lock()

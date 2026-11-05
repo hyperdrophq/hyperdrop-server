@@ -10,7 +10,7 @@ func TestWriteReplacesWholeAndLeavesNoTemporary(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "secret")
 	for _, data := range []string{"first", "second, longer"} {
-		if err := Write(path, []byte(data), 0o600); err != nil {
+		if err := Write(path, []byte(data)); err != nil {
 			t.Fatal(err)
 		}
 		got, err := os.ReadFile(path)
@@ -26,7 +26,7 @@ func TestWriteReplacesWholeAndLeavesNoTemporary(t *testing.T) {
 	if len(entries) != 1 {
 		t.Fatalf("directory holds %v, want the file alone", entries)
 	}
-	if err := Write(filepath.Join(dir, "missing", "x"), []byte("x"), 0o600); err == nil {
+	if err := Write(filepath.Join(dir, "missing", "x"), []byte("x")); err == nil {
 		t.Fatal("a write into a missing directory succeeded")
 	}
 }

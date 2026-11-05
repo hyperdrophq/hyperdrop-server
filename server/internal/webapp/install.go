@@ -250,7 +250,7 @@ func (s *Store) Install(archive, sig []byte, version string, build int, contract
 		os.RemoveAll(final)
 		return err
 	}
-	if err := writePointer(filepath.Join(s.root, pointerName), []byte(name+"\n"), 0o600); err != nil {
+	if err := writePointer(filepath.Join(s.root, pointerName), []byte(name+"\n")); err != nil {
 		os.RemoveAll(final)
 		return fmt.Errorf("web client: switching to %s: %w", name, err)
 	}

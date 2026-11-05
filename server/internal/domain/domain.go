@@ -202,6 +202,16 @@ func (m *Manager) Identity() string {
 	return m.IP
 }
 
+// normalize is a typed domain trimmed, lowercase and without a trailing dot,
+// or ErrBadDomain when that is not a valid one.
+func normalize(d string) (string, error) {
+	d = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(d)), ".")
+	if !Valid(d) {
+		return "", fmt.Errorf("%w: %q", ErrBadDomain, d)
+	}
+	return d, nil
+}
+
 // Set runs the full pipeline: normalize → validate → DNS pre-check →
 // manage certificate → persist. An error at ANY stage leaves the
 // configured state unchanged (an error response never hides a committed
@@ -209,9 +219,9 @@ func (m *Manager) Identity() string {
 // worse inconsistency, so persistence comes last: if the write itself
 // fails, the extra managed cert is inert and vanishes on restart.
 func (m *Manager) Set(ctx context.Context, d string) error {
-	d = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(d)), ".")
-	if !Valid(d) {
-		return fmt.Errorf("%w: %q", ErrBadDomain, d)
+	d, err := normalize(d)
+	if err != nil {
+		return err
 	}
 	if m.IP == "" {
 		return ErrNoTLS
@@ -227,9 +237,9 @@ func (m *Manager) Set(ctx context.Context, d string) error {
 // CheckPointsHere runs Set's validation and points-here check on d, as Set
 // normalizes it, without applying anything.
 func (m *Manager) CheckPointsHere(ctx context.Context, d string) error {
-	d = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(d)), ".")
-	if !Valid(d) {
-		return fmt.Errorf("%w: %q", ErrBadDomain, d)
+	d, err := normalize(d)
+	if err != nil {
+		return err
 	}
 	if m.IP == "" {
 		return ErrNoTLS
@@ -246,9 +256,9 @@ func (m *Manager) CheckPointsHere(ctx context.Context, d string) error {
 // here first would be a deadlock for a server that must serve the domain
 // before its DNS can be pointed at it.
 func (m *Manager) Adopt(d string) error {
-	d = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(d)), ".")
-	if !Valid(d) {
-		return fmt.Errorf("%w: %q", ErrBadDomain, d)
+	d, err := normalize(d)
+	if err != nil {
+		return err
 	}
 	// Behind NAT there is no LOCAL public IP to hold, but HTTPS mode is on
 	// and ACME arbitrates reachability, so a missing IP is no ground for

@@ -16,7 +16,7 @@ func TestPosterRoundTrip(t *testing.T) {
 		t.Fatalf("missing: %v", err)
 	}
 	pic := jpegBytes(t)
-	if err := f.SetPoster(testID, "", pic); err != nil {
+	if err := f.SetPoster(testID, "alice", "", pic); err != nil {
 		t.Fatal(err)
 	}
 	if !f.HasPoster(testID) {
@@ -26,19 +26,19 @@ func TestPosterRoundTrip(t *testing.T) {
 	if err != nil || !bytes.Equal(got, pic) {
 		t.Fatalf("Poster: %d bytes, %v", len(got), err)
 	}
-	if err := f.SetPoster(testID, "", nil); !errors.Is(err, ErrBadRequest) {
+	if err := f.SetPoster(testID, "alice", "", nil); !errors.Is(err, ErrBadRequest) {
 		t.Fatalf("empty: %v", err)
 	}
-	if err := f.SetPoster(testID, "", make([]byte, SidecarMaxBytes+1)); !errors.Is(err, ErrBadRequest) {
+	if err := f.SetPoster(testID, "alice", "", make([]byte, SidecarMaxBytes+1)); !errors.Is(err, ErrBadRequest) {
 		t.Fatalf("oversize: %v", err)
 	}
-	if err := f.SetPoster(testID, "", []byte("\xff\xd8 not a picture")); !errors.Is(err, ErrBadRequest) {
+	if err := f.SetPoster(testID, "alice", "", []byte("\xff\xd8 not a picture")); !errors.Is(err, ErrBadRequest) {
 		t.Fatalf("not a JPEG: %v", err)
 	}
 	if got, _ := f.Poster(testID); !bytes.Equal(got, pic) {
 		t.Fatal("a refused poster replaced the stored one")
 	}
-	if err := f.SetPoster("bad", "", pic); !errors.Is(err, ErrNotFound) {
+	if err := f.SetPoster("bad", "alice", "", pic); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("bad id: %v", err)
 	}
 	if f.HasPoster("abcdefghjm") {
@@ -48,7 +48,7 @@ func TestPosterRoundTrip(t *testing.T) {
 
 func TestRemovePosterDeletesTheFileAndItsNote(t *testing.T) {
 	f := openTest(t)
-	if err := f.SetPoster(testID, "6f1c3b0e-2d4a-4b8e-9c3f-0a1b2c3d4e5f", jpegBytes(t)); err != nil {
+	if err := f.SetPoster(testID, "alice", "6f1c3b0e-2d4a-4b8e-9c3f-0a1b2c3d4e5f", jpegBytes(t)); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.RemovePoster(testID); err != nil {
@@ -77,7 +77,7 @@ func TestSetAndRemovePosterHoldTheOnePosterLock(t *testing.T) {
 		op    func() error
 		after func() bool
 	}{
-		{"set", func() error { return f.SetPoster(testID, slug, pic) }, func() bool {
+		{"set", func() error { return f.SetPoster(testID, "alice", slug, pic) }, func() bool {
 			got, err := f.PosterSource(testID)
 			return f.HasPoster(testID) && got == slug && err == nil
 		}},
@@ -115,13 +115,13 @@ func TestSetAndRemovePosterHoldTheOnePosterLock(t *testing.T) {
 func TestARefusedPosterKeepsTheStoredNote(t *testing.T) {
 	f := openTest(t)
 	const slug = "6f1c3b0e-2d4a-4b8e-9c3f-0a1b2c3d4e5f"
-	if err := f.SetPoster(testID, slug, jpegBytes(t)); err != nil {
+	if err := f.SetPoster(testID, "alice", slug, jpegBytes(t)); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.SetPoster(testID, "", []byte("not a picture")); !errors.Is(err, ErrBadRequest) {
+	if err := f.SetPoster(testID, "alice", "", []byte("not a picture")); !errors.Is(err, ErrBadRequest) {
 		t.Fatalf("not a JPEG: %v", err)
 	}
-	if err := f.SetPoster(testID, "../files/x", jpegBytes(t)); !errors.Is(err, ErrBadRequest) {
+	if err := f.SetPoster(testID, "alice", "../files/x", jpegBytes(t)); !errors.Is(err, ErrBadRequest) {
 		t.Fatalf("a non-slug note: %v", err)
 	}
 	if got, err := f.PosterSource(testID); got != slug || err != nil {

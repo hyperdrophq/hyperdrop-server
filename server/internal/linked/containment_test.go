@@ -39,7 +39,7 @@ func TestSelectedSourceContainsFileSymlinks(t *testing.T) {
 		t.Errorf("listing readable=%v entries=%s", readable, rels(listing.Entries))
 	}
 	for _, rel := range []string{"alias.txt", "sub/alias.txt"} {
-		f, _, err := openOne(t, roots, specs, false, rel)
+		f, _, err := openOne(t, roots, specs, rel)
 		if err != nil {
 			t.Errorf("in-source %s: %v", rel, err)
 			continue
@@ -51,7 +51,7 @@ func TestSelectedSourceContainsFileSymlinks(t *testing.T) {
 		}
 	}
 	for _, rel := range []string{"escape.txt", "link/secret.txt"} {
-		if f, _, err := openOne(t, roots, specs, false, rel); err == nil {
+		if f, _, err := openOne(t, roots, specs, rel); err == nil {
 			f.Close()
 			t.Errorf("opened escaped entry %s", rel)
 		}
@@ -81,7 +81,7 @@ func TestSourceReplacementCannotBroadenExistingShare(t *testing.T) {
 				target = "../denied/secret.txt"
 			}
 			specs := []SourceSpec{{Path: source}}
-			f, _, err := openOne(t, roots, specs, false, rel)
+			f, _, err := openOne(t, roots, specs, rel)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -95,7 +95,7 @@ func TestSourceReplacementCannotBroadenExistingShare(t *testing.T) {
 			if l, readable := Compose(roots, specs, MaxWalk); readable || len(l.Entries) != 0 {
 				t.Errorf("replacement became readable: %s", rels(l.Entries))
 			}
-			if f, _, err := openOne(t, roots, specs, false, rel); err == nil {
+			if f, _, err := openOne(t, roots, specs, rel); err == nil {
 				f.Close()
 				t.Fatal("replacement opened")
 			}
@@ -199,7 +199,7 @@ func TestAFolderSwappedForALinkServesNothing(t *testing.T) {
 	if l, _ := Compose(roots, specs, MaxWalk); rels(l.Entries) != "docs/config,other/config" {
 		t.Fatalf("listing = %s", rels(l.Entries))
 	}
-	o := NewOpener(roots, specs, false)
+	o := NewOpener(roots, specs)
 	defer o.Close()
 	f, _, err := o.Open("docs/config")
 	if err != nil {
@@ -234,13 +234,13 @@ func TestAnEntryOpensThroughRealFoldersOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	specs := []SourceSpec{{Path: "data/allowed"}}
-	f, _, err := openOne(t, roots, specs, false, "sub/alias.txt")
+	f, _, err := openOne(t, roots, specs, "sub/alias.txt")
 	if err != nil {
 		t.Fatalf("sub/alias.txt: %v", err)
 	}
 	f.Close()
 	for _, rel := range []string{"subalias/own.txt", "subalias/alias.txt"} {
-		if f, _, err := openOne(t, roots, specs, false, rel); err == nil {
+		if f, _, err := openOne(t, roots, specs, rel); err == nil {
 			f.Close()
 			t.Errorf("%s opened through a linked folder", rel)
 		}

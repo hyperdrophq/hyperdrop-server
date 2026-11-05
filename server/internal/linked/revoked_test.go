@@ -48,10 +48,10 @@ func TestARevokedSourceComposesNothingAndCountsForPrefixing(t *testing.T) {
 func TestARevokedSourceNeitherCollidesNorOpens(t *testing.T) {
 	roots := testRoots(t, map[string]string{"photo/2024/a.jpg": "A"})
 	specs := []SourceSpec{{Path: "photo/2024", Revoked: true}}
-	if Collides(roots, specs, false, "a.jpg") {
+	if Collides(roots, specs, "a.jpg") {
 		t.Fatal("an upload may land where a revoked source's entry was")
 	}
-	if _, _, err := openOne(t, roots, specs, false, "a.jpg"); err == nil {
+	if _, _, err := openOne(t, roots, specs, "a.jpg"); err == nil {
 		t.Fatal("a revoked source's bytes must not open")
 	}
 }

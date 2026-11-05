@@ -308,13 +308,13 @@ func (h *handler) sourceNameRefusal(v shareView, rel string) error {
 	if err != nil {
 		return err
 	}
-	return h.sourceSpecNameRefusal(specs, v.Prefixed(), rel)
+	return h.sourceSpecNameRefusal(specs, rel)
 }
 
 // sourceSpecNameRefusal is sourceNameRefusal over specs a caller composed
 // itself, for the create path, which has no share to read them off yet.
-func (h *handler) sourceSpecNameRefusal(specs []linked.SourceSpec, prefixed bool, rel string) error {
-	if !linked.Collides(h.roots, specs, prefixed, rel) {
+func (h *handler) sourceSpecNameRefusal(specs []linked.SourceSpec, rel string) error {
+	if !linked.Collides(h.roots, specs, rel) {
 		return nil
 	}
 	return refuse(http.StatusBadRequest, "path-taken", "a source already lists under the name "+rel)

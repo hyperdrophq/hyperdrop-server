@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -19,7 +20,7 @@ func wantStepUpRequired(t *testing.T, what string, rec *httptest.ResponseRecorde
 
 func TestCreatingAnAdminNeedsTheCallersPassword(t *testing.T) {
 	h, um, _ := newMultiUserAPI(t)
-	wantStepUpRequired(t, "no password", doReq(t, h, "POST", "/api/users", testToken,
+	wantStepUpRequired(t, "no password", doReqBare(t, h, "POST", "/api/users", testToken,
 		`{"username":"carol","password":"carol-chosen-pw","role":"admin"}`))
 	if rec := doReq(t, h, "POST", "/api/users", testToken,
 		`{"username":"carol","password":"carol-chosen-pw","role":"admin","currentPassword":"wrong"}`); rec.Code != 401 || !strings.Contains(rec.Body.String(), `"wrong-password"`) {
@@ -28,7 +29,7 @@ func TestCreatingAnAdminNeedsTheCallersPassword(t *testing.T) {
 	if _, err := um.User("carol"); err == nil {
 		t.Fatal("a refused step-up still created the account")
 	}
-	// A user account needs no step-up: it cannot reach an admin route.
+	// A user account takes the same step-up, and with it the create goes through.
 	if rec := doReq(t, h, "POST", "/api/users", testToken, `{"username":"dave","quotaBytes":1}`); rec.Code != 201 {
 		t.Fatalf("create user: %d %s", rec.Code, rec.Body)
 	}
@@ -132,17 +133,20 @@ func TestClearingAnAdminsFactorNeedsTheStepUp(t *testing.T) {
 // binary as that admin. The chain has to break at the first step.
 func TestAStolenAdminTokenCannotReachTheUpdateRoute(t *testing.T) {
 	h, dir := updateAPI(t)
-	enableTOTP(t, h, testToken, testAdminPassword)
+	adminSecret, _ := enableTOTP(t, h, testToken, testAdminPassword)
 	stolen := testToken
 
-	rec := doReq(t, h, "POST", "/api/users", stolen, `{"username":"mallory","password":"mallory-pw","role":"admin"}`)
+	rec := doReqBare(t, h, "POST", "/api/users", stolen, `{"username":"mallory","password":"mallory-pw","role":"admin"}`)
 	wantStepUpRequired(t, "mint an admin", rec)
 	if _, code := login(t, h, "mallory", "mallory-pw"); code == 200 {
 		t.Fatal("the minted admin can sign in")
 	}
 	// The same token through the other doors: a user promoted, the real
 	// admin re-passworded.
-	doReq(t, h, "POST", "/api/users", stolen, `{"username":"mallory","password":"mallory-pw","quotaBytes":1}`)
+	// The account the thief cannot make alone, made by its owner for the test.
+	if rec := doReqBare(t, h, "POST", "/api/users", stolen, fmt.Sprintf(`{"username":"mallory","password":"mallory-pw","quotaBytes":0,"currentPassword":%q,"totp":%q}`, testAdminPassword, nextCode(t, adminSecret))); rec.Code != 201 {
+		t.Fatalf("create mallory: %d %s", rec.Code, rec.Body)
+	}
 	wantStepUpRequired(t, "promote", doReqBare(t, h, "PATCH", "/api/users/mallory", stolen, `{"role":"admin"}`))
 	wantStepUpRequired(t, "re-password the admin", doReqBare(t, h, "PATCH", "/api/users/admin", stolen, `{"password":"mallory-pw"}`))
 

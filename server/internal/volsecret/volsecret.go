@@ -64,7 +64,7 @@ func LoadOrCreate(dataDir string) ([]byte, error) {
 	if _, err := rand.Read(b); err != nil {
 		return nil, err
 	}
-	if err := fsatomic.Write(path, b, 0o600); err != nil {
+	if err := fsatomic.Write(path, b); err != nil {
 		return nil, err
 	}
 	return b, nil

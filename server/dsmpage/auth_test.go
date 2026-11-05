@@ -16,6 +16,10 @@ import (
 	"time"
 )
 
+// ScriptPath is the address DSM serves the CGI at, the url in the package's
+// ui/config. The page loads its assets and calls its API under it.
+const ScriptPath = "/webman/3rdparty/hyperdrop/index.cgi"
+
 // fakeDSM stands in for authenticate.cgi and id: it answers user for the
 // session and groups for each user, and counts how often each one ran.
 type fakeDSM struct {

@@ -333,15 +333,9 @@ func pruneEmptyParents(r *os.Root, rel string) {
 	}
 }
 
-// RemoveFile unlinks rel's stored file and any staged part for it, pruning
+// RemoveFileIf unlinks rel's stored file and any staged part for it, pruning
 // emptied parents. Absent is fine: rows are the truth, and the caller has
-// already removed the row.
-func (f *FS) RemoveFile(id, rel string) error {
-	_, err := f.RemoveFileIf(id, rel, nil)
-	return err
-}
-
-// RemoveFileIf is RemoveFile for a caller deciding from a snapshot: cond,
+// already removed the row. It is for a caller deciding from a snapshot: cond,
 // when set, runs under the path's lock and the removal goes ahead only if it
 // still answers true. A commit writes its row under the same lock, so cond
 // sees either no commit of rel or the whole of one. It answers whether the
@@ -371,29 +365,14 @@ func (f *FS) RemoveFileIf(id, rel string, cond func() bool) (bool, error) {
 	return true, nil
 }
 
-// Rename moves a stored file or a whole subtree from one relpath to
+// RenameLocked moves a stored file or a whole subtree from one relpath to
 // another, creating the target's parents and pruning the source's. The
-// caller has already moved the rows and refused a taken target.
-func (f *FS) Rename(id, from, to string) error {
-	if !shareid.ValidRelPath(from) || !shareid.ValidRelPath(to) {
-		return ErrBadPath
-	}
-	release := f.rlockShare(id)
-	defer release()
-	return f.rename(id, from, to)
-}
-
-// RenameLocked is Rename for WithSwap's fn, which already holds the share
-// lock shared: it takes no lock.
+// caller has already moved the rows and refused a taken target. It is for
+// WithSwap's fn, which already holds the share lock shared: it takes no lock.
 func (f *FS) RenameLocked(id, from, to string) error {
 	if !shareid.ValidRelPath(from) || !shareid.ValidRelPath(to) {
 		return ErrBadPath
 	}
-	return f.rename(id, from, to)
-}
-
-// rename is Rename's work, under the share lock the caller holds.
-func (f *FS) rename(id, from, to string) error {
 	root, err := f.root(id)
 	if err != nil {
 		return err
@@ -428,5 +407,7 @@ func (f *FS) RemoveShare(id string) error {
 	err = os.RemoveAll(dir)
 	f.ReleaseReservation(id)
 	f.forgetShareStages(id)
+	f.releaseShareCharges(id)
+	f.forgetSidecars(id)
 	return err
 }

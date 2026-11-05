@@ -95,6 +95,13 @@ check_data_id() {
         return 0
     fi
     if [ -n "$held" ]; then
+        # The conf this goes into is sourced at every start and the marker sits
+        # in a folder other DSM users may write, so it is held to the shape this
+        # script mints.
+        case "$held" in
+        *[!0-9a-f]*) refuse_start "$replaced_text" ;;
+        esac
+        [ "${#held}" = "32" ] || refuse_start "$replaced_text"
         HYPERDROP_DATA_ID="$held"
     else
         for entry in "$DATA"/* "$DATA"/.[!.]* "$DATA"/..?*; do

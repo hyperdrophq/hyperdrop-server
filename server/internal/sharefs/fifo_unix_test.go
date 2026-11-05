@@ -18,7 +18,7 @@ func TestTilesAndPostersNeverWaitOnAFIFO(t *testing.T) {
 	if err := f.SetThumb(testID, "alice", slugA, jpegBytes(t), nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.SetPoster(testID, slugA, jpegBytes(t)); err != nil {
+	if err := f.SetPoster(testID, "alice", slugA, jpegBytes(t)); err != nil {
 		t.Fatal(err)
 	}
 	dir := shareDir(f, testID)

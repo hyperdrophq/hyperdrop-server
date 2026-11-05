@@ -334,3 +334,26 @@ func TestAStoredPrivateRecipeNamesTheOperatorSwitch(t *testing.T) {
 		t.Fatalf("connectivity %+v: want the operator's switch named, alerting", got)
 	}
 }
+
+// Each function can grow a value several times over and only the final output
+// is capped, so a pipeline stays short enough that no chain of them can spend
+// the server's memory before that cap is reached.
+func TestARecipePipelineCannotChainFunctionsWithoutLimit(t *testing.T) {
+	vars := map[string]string{"domain": "example.com"}
+	if _, err := render(`{{.domain | urlquery | json}}`, vars); err != nil {
+		t.Fatalf("two functions refused: %v", err)
+	}
+	long := `{{.domain` + strings.Repeat(` | json`, 24) + `}}`
+	if _, err := render(long, vars); err == nil {
+		t.Fatal("a chain of 24 functions was accepted")
+	}
+	if _, err := render(`{{json .domain | urlquery | json}}`, vars); err == nil {
+		t.Fatal("three functions accepted through the leading call")
+	}
+}
+
+func TestSiteLocalIPv6IsNotAPublicDestination(t *testing.T) {
+	if publicAddress(netip.MustParseAddr("fec0::1")) {
+		t.Fatal("fec0::1 counted as public")
+	}
+}

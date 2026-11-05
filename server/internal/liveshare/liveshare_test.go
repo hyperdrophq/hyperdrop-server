@@ -194,3 +194,11 @@ func TestDeleteOwnerEndsEveryShareOfThatAccount(t *testing.T) {
 		t.Fatal("another account's live share ended")
 	}
 }
+
+func (g *Registry) MarkSeen(id string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if s, ok := g.shares[id]; ok {
+		s.lastSeen = g.cfg.Now()
+	}
+}

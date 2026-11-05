@@ -2,7 +2,6 @@ package api
 
 import (
 	"errors"
-	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -61,15 +60,9 @@ const signInLabelDefault = "Computer"
 // again, not on every read (the unauthenticated routes read it before the
 // lockout admits them).
 func (h *handler) desktopSignInOn() bool {
-	v, ok, err := h.db.Setting(desktopSwitchKey)
+	v, ok, err := h.readSwitch(desktopSwitchKey, &h.desktopSwitchUnread, "desktop sign-in", "the switch", "signing computers in by phone is off until it can be read")
 	if err != nil {
-		if !h.desktopSwitchUnread.Swap(true) {
-			log.Printf("desktop sign-in: reading the switch: %v; signing computers in by phone is off until it can be read", err)
-		}
 		return false
-	}
-	if h.desktopSwitchUnread.Swap(false) {
-		log.Printf("desktop sign-in: the switch can be read again")
 	}
 	return !ok || v != "0"
 }
@@ -244,12 +237,7 @@ func (h *handler) createDesktopSignIn(w http.ResponseWriter, r *http.Request) {
 	if refuseSignInCreate(w, ok, err, until, now) {
 		return
 	}
-	writeJSON(w, http.StatusCreated, struct {
-		ID         string    `json:"id"`
-		PollSecret string    `json:"pollSecret"`
-		Code       string    `json:"code"`
-		ExpiresAt  time.Time `json:"expiresAt"`
-	}{id, pollSecret, desktopSignInCode(h.canonicalBase(r), h.fs.ServerID(), secret), until})
+	writeJSON(w, http.StatusCreated, signInRequestOut{id, pollSecret, desktopSignInCode(h.canonicalBase(r), h.fs.ServerID(), secret), until})
 }
 
 // pollDesktopSignIn is the computer waiting for its request: 202 with the
@@ -322,16 +310,8 @@ func (h *handler) desktopApproverRefused(w http.ResponseWriter, r *http.Request)
 	if _, ok := requireClientHeader(w, r); !ok {
 		return metadb.Token{}, metadb.User{}, true
 	}
-	tok := h.callerToken(r)
-	if tok.ID == "" {
-		writeNoCallerToken(w)
-		return tok, metadb.User{}, true
-	}
-	if h.refuseApproverByPhone(w, tok) {
-		return tok, metadb.User{}, true
-	}
-	if tooNew(tok) {
-		writeDeviceTooNew(w)
+	tok, ok := h.approverToken(w, r)
+	if !ok {
 		return tok, metadb.User{}, true
 	}
 	if !h.desktopSignInOn() {

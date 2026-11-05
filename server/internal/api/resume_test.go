@@ -341,9 +341,7 @@ func TestAnOverwriteRefusedByAParallelUploadKeepsThePreviousVersion(t *testing.T
 		done <- rec
 	}()
 	<-entered // admitted against 40 used: 40 - 40 + 60 <= 100
-	if rec := doReq(t, h, "PUT", "/api/shares/"+id+"/files/b.txt", tok, strings.Repeat("C", 50)); rec.Code != 201 {
-		t.Fatalf("parallel upload = %d %s", rec.Code, rec.Body)
-	}
+	commitFile(t, b, id, "b.txt", strings.Repeat("C", 50))
 	close(release)
 	if rec := <-done; rec.Code != 507 {
 		t.Fatalf("overwrite = %d %s, want 507 at commit (90 - 40 + 60 > 100)", rec.Code, rec.Body)

@@ -517,3 +517,6 @@ func TestShareWithoutFilesReadsNoFile(t *testing.T) {
 		t.Fatalf("head %+v, %v", got, err)
 	}
 }
+
+// Key is the child's ChildKey.
+func (c FolderChild) Key() string { return ChildKey(c.Name, c.Dir) }

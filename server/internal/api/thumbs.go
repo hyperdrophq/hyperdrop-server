@@ -33,7 +33,7 @@ const galleryMetaMaxBytes = 4 << 20
 //
 // The slug must name a file this share actually holds, which is what bounds
 // the number of thumbnails a share can accumulate: without it a client could
-// mint slugs forever and fill the directory with bytes no quota counts.
+// mint slugs forever.
 //
 // The body must DECODE as a JPEG. The file layer is handed client-supplied
 // bytes it will later serve to strangers, and "it is a JPEG because the route
@@ -236,7 +236,11 @@ func (h *handler) thumbImage(w http.ResponseWriter, r *http.Request) {
 	}
 	sum := sha256.Sum256(data)
 	w.Header().Set("ETag", `"`+hex.EncodeToString(sum[:16])+`"`)
-	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))
+	// The tile is held in memory until it is sent, so a reader that takes
+	// nothing must not keep it there.
+	sw, clearDeadline := withStallDeadlines(w)
+	defer clearDeadline()
+	http.ServeContent(sw, r, "", time.Time{}, bytes.NewReader(data))
 }
 
 // linkedTileShown reports whether a linked share's listing names the entry a
@@ -259,7 +263,7 @@ func (h *handler) linkedTileShown(v shareView, slug string) bool {
 		return false
 	}
 	specs, err := h.dbSpecs(v.Share)
-	return err == nil && linked.Shown(specs, v.Prefixed(), rel)
+	return err == nil && linked.Shown(specs, rel)
 }
 
 // Batched sidecars: a whole gallery's tiles in ONE request as a tar.
@@ -299,8 +303,8 @@ type sidecarBatchResult struct {
 //
 // `holds` answers whether a slug names one of this share's files and how big
 // that file is, which bounds both the number of tiles a share can accumulate
-// and the size of each: without it a client could mint slugs forever and fill
-// the directory with bytes no quota counts. `owner` is the account whose room
+// and the size of each: without it a client could mint slugs forever. `owner` is
+// the account whose quota each tile spends and whose room
 // above the disk reserve each tile is admitted against.
 // A free function taking the file layer rather than a handler method: the
 // file layer is all it needs.

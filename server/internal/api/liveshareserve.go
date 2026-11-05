@@ -198,28 +198,35 @@ func (h *handler) serveLiveShareFile(w http.ResponseWriter, r *http.Request, v s
 	if end == f.Size-1 {
 		jEnd = -1 // "to EOF" keeps the wire shape the same for a whole file
 	}
-	job, err := h.liveShareReg.NewJob(r.Context(), v.ID, addrKey(clientIP(r)), "file", f.Path, start, jEnd)
+	h.relayJob(w, r, v.ID, "file", f.Path, start, jEnd, writeHeaders, func(body io.Reader) {
+		// A short copy here is the sharer aborting (its own source changed
+		// mid read, or its connection dropped) AFTER headers were already
+		// sent, so the declared Content-Length is what turns that into a
+		// visible truncation on the visitor's end in every client: abort
+		// rather than let a partial file look complete.
+		io.Copy(w, io.LimitReader(body, length))
+	})
+}
+
+// relayJob asks the sharer's client for one job and, once it starts sending,
+// writes the headers and hands its bytes to send. Until then nothing has been
+// written to w, so the status is still ours to pick: writeLiveShareJobError
+// reads WHY the job failed rather than answering every case as "offline".
+func (h *handler) relayJob(w http.ResponseWriter, r *http.Request, id, kind, jobPath string, start, end int64, writeHeaders func(), send func(body io.Reader)) {
+	job, err := h.liveShareReg.NewJob(r.Context(), id, addrKey(clientIP(r)), kind, jobPath, start, end)
 	if err != nil {
 		writeNewJobError(w, r, err)
 		return
 	}
 	body, err := job.Body(r.Context(), liveShareClaimWait)
 	if err != nil {
-		// Nothing has been written to w yet, so the status is still ours to
-		// pick: writeLiveShareJobError reads WHY the job failed rather than
-		// answering every case as "offline".
 		writeLiveShareJobError(w, r, err)
 		return
 	}
 	defer body.Close()
 	stopWhenGone(r, body)
 	writeHeaders()
-	// A short copy here is the sharer aborting (its own source changed mid
-	// read, or its connection dropped) AFTER headers were already sent, so
-	// the declared Content-Length is what turns that into a visible
-	// truncation on the visitor's end in every client: abort rather than
-	// let a partial file look complete.
-	io.Copy(w, io.LimitReader(body, length))
+	send(body)
 }
 
 // serveLiveShareZip relays the share as one archive: exact Content-Length
@@ -258,20 +265,13 @@ func (h *handler) serveLiveShareZip(w http.ResponseWriter, r *http.Request, v sh
 		writeHeaders()
 		return
 	}
-	job, err := h.liveShareReg.NewJob(r.Context(), v.ID, addrKey(clientIP(r)), "zip", dir, 0, -1)
-	if err != nil {
-		writeNewJobError(w, r, err)
-		return
-	}
-	body, err := job.Body(r.Context(), liveShareClaimWait)
-	if err != nil {
-		writeLiveShareJobError(w, r, err)
-		return
-	}
-	defer body.Close()
-	stopWhenGone(r, body)
-	writeHeaders()
-	io.Copy(w, body)
+	h.relayJob(w, r, v.ID, "zip", dir, 0, -1, writeHeaders, func(body io.Reader) {
+		// A visitor who stops reading must not keep the job's place:
+		// stopWhenGone fires only once the client closes.
+		sw, clearDeadline := withStallDeadlines(w)
+		defer clearDeadline()
+		io.Copy(sw, body)
+	})
 }
 
 // stopWhenGone closes a claimed job's body once the visitor's request ends.

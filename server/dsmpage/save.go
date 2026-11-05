@@ -294,7 +294,7 @@ func validDomain(d string) bool {
 		return false
 	}
 	d = strings.ToLower(d)
-	return domain.Valid(d) && d != ddns.Zone && !strings.HasSuffix(d, "."+ddns.Zone)
+	return domain.Valid(d) && d != ddns.Zone && !ddns.InFreeZone(d)
 }
 
 // proxyRefusal answers proxyText unless v is empty or a list of addresses
@@ -640,23 +640,18 @@ func (p *page) pendingAddress(conf map[string]string) *Address {
 	if !ok || len(text) > requestLimit {
 		return nil
 	}
-	line, rest, _ := strings.Cut(text, "\n")
-	if strings.TrimSpace(rest) != "" {
+	req, ok := ddns.ParseAddressRequest(text)
+	if !ok {
 		return nil
 	}
-	kind, value, _ := strings.Cut(strings.TrimSpace(line), " ")
-	switch kind {
-	case "free":
-		if ddns.ValidName(value) && confAddress(conf) != "free "+value {
-			return &Address{"free", value}
-		}
-	case "domain":
-		d := strings.TrimSuffix(strings.ToLower(value), ".")
-		if domain.Valid(d) && d != ddns.Zone && !strings.HasSuffix(d, "."+ddns.Zone) && confAddress(conf) != "domain "+d {
-			return &Address{"domain", d}
-		}
+	kind := "domain"
+	if req.Free {
+		kind = "free"
 	}
-	return nil
+	if confAddress(conf) == kind+" "+req.Name {
+		return nil
+	}
+	return &Address{kind, req.Name}
 }
 
 // removePlain removes path when it is a regular file; a link or anything

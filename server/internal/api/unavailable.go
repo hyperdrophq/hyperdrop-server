@@ -39,6 +39,6 @@ const fileLinkUnavailableTitle = "This file is unavailable"
 
 // renderFileLinkUnavailable answers a file link whose share's source cannot
 // be read. It carries no share id and no name.
-func (h *handler) renderFileLinkUnavailable(w http.ResponseWriter, r *http.Request) {
+func (h *handler) renderFileLinkUnavailable(w http.ResponseWriter) {
 	h.renderPage(w, framable, 0, true, unavailableTmpl, unavailableData{Title: fileLinkUnavailableTitle})
 }

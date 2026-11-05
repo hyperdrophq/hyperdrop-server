@@ -38,7 +38,7 @@ const visitorTTL = 12 * time.Hour
 // visitorCookieName is the per-link grouping cookie. It carries NO authority:
 // no gate consults it, and it is scoped to this link's upload path so it never
 // reaches the file origin. "hdv_" cannot be read as the access cookie's
-// "hd_" + id, share ids being 10-char base58, an alphabet with no underscore.
+// "hd_" + id, share ids being base58, an alphabet with no underscore.
 func visitorCookieName(id string) string { return "hdv_" + id }
 
 // validVisitor accepts only what visitorSession mints: 22 base64url
@@ -206,11 +206,16 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 	// The owner's quota is checked before a slot, a claim, a hold or a row
 	// is taken: an upload the account cannot hold costs nothing. A
 	// colliding name is renamed rather than overwritten, so the upload
-	// replaces no file's bytes. The refusal tells a stranger nothing of
-	// what the account holds.
+	// replaces no file's bytes. The refusal's words name nothing of the
+	// account, though a sender probing lengths can bracket the room left: it
+	// comes before the body because that is what keeps a refused upload from
+	// costing the disk anything.
 	owner, err := h.db.User(v.Owner)
 	if err == nil {
 		err = h.ownerRoom(owner, v.ID, "", r.ContentLength)
+	}
+	if err == nil {
+		err = h.fileRoom(owner, v.ID, "")
 	}
 	if err != nil {
 		writeInboxRefusal(w, err)
@@ -290,6 +295,8 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 		writeInboxRefusal(w, err)
 		return
 	}
-	// No slug, no links: an uploader gets nothing it could fetch back.
-	writeJSON(w, http.StatusCreated, map[string]any{"name": f.Path, "size": f.Size})
+	// No slug, no links: an uploader gets nothing it could fetch back. The name
+	// is the one it asked for, not the one it was stored under: the number a
+	// collision takes would tell a sender what others sent.
+	writeJSON(w, http.StatusCreated, map[string]any{"name": name, "size": f.Size})
 }

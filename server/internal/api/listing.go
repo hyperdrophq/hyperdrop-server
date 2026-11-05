@@ -233,7 +233,7 @@ func (h *handler) folderPageOf(p *publicShare, dir, after string, filesFlag bool
 		if !c.dir {
 			f := c.file
 			page.Files = append(page.Files, listingFile{Name: c.name,
-				View: h.payloadURL(viewURL(p.v, f, "")), Down: h.payloadURL(downloadURL(p.v, f)),
+				View: h.payloadURL(viewURL(p.v, f)), Down: h.payloadURL(downloadURL(p.v, f)),
 				Size: humanSize(f.Size)})
 			continue
 		}

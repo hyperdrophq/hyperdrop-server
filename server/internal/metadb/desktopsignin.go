@@ -19,6 +19,13 @@ import (
 // SignInMethodPhone is the sign_in_method of a computer a phone signed in.
 const SignInMethodPhone = "phone"
 
+// SignInMethodApproved is the sign_in_method of a browser or a phone another
+// device approved. It raises the same alarm as SignInMethodPhone, the two being
+// what a relayed approval hands an attacker, and it is a value of its own
+// because a token marked SignInMethodPhone may never approve another device,
+// which a phone added this way may.
+const SignInMethodApproved = "approved"
+
 const (
 	// DesktopSignInsPerDay is how many computers one approving device may
 	// sign in within DesktopSignInWindow.
@@ -130,15 +137,6 @@ func signInsApprovedSince(tx *sql.Tx, approverID string, since time.Time) (n int
 
 // PruneSignInEvents deletes every audit row written before olderThan and
 // answers how many.
-func (db *DB) PruneSignInEvents(olderThan time.Time) (n int, err error) {
-	err = db.write(func(tx *sql.Tx) error {
-		res, err := tx.Exec(`DELETE FROM sign_in_events WHERE at < ?`, toNS(olderThan))
-		if err != nil {
-			return err
-		}
-		c, err := res.RowsAffected()
-		n = int(c)
-		return err
-	})
-	return
+func (db *DB) PruneSignInEvents(olderThan time.Time) (int, error) {
+	return db.execCount(`DELETE FROM sign_in_events WHERE at < ?`, toNS(olderThan))
 }

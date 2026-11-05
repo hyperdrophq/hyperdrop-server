@@ -11,29 +11,32 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
+	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/sharefs"
 	"hyperdrop/server/internal/shareid"
 )
 
-// zipSem caps concurrent zip streams: each one is a full-share disk read,
-// and a burst of them saturates a small VPS's disk and starves uploads.
-// Waiters hold no resources and give up when their client disconnects.
-// The per-owner sub-cap of 1 keeps one account's shares (however popular, or
-// however deliberately hammered) from holding every slot: two different owners
-// can still stream at once.
-var zipSem = newFairSem(2, 1)
+// zipSlots decides when a zip starts: a full-share disk read that holds the share's
+// file list in memory. How many run is the machine's load to decide (zipGate).
+var zipSlots = newZipGate(newZipMachine().hasRoom)
+
+// zipListBytes is what v's file list will cost a stream, known before it is read:
+// its stored files, and for each linked source the most its walk can find.
+func zipListBytes(v shareView) int64 {
+	return int64(v.FileCount+len(v.Sources)*linked.MaxWalk) * zipListBytesPerFile
+}
 
 // zipAddrs runs one zip stream per client address (addrKey: an IPv4
-// address, or an IPv6 address's /64) at a time, taken before zipSem: a
+// address, or an IPv6 address's /64) at a time, taken before zipSlots: a
 // second stream from one address waits behind its own first and holds
-// nothing another address needs, so one address cannot take both of
-// zipSem's slots.
+// nothing another address needs, so one address cannot take every place.
 var zipAddrs = newKeyedLock()
 
 // zipStallTimeout is how long one chunk of a zip stream may wait on its
-// client. A stream holds one of zipSem's slots for as long as it runs, so a
+// client. A stream holds its place for as long as it runs, so a
 // client that stops reading (a zero TCP window, a byte a second) would
 // otherwise hold the slot for good and queue every other zip behind it.
 // When a chunk misses the deadline the write fails, the stream ends and the
@@ -46,12 +49,25 @@ const zipStallChunk = 256 << 10
 
 // zipMinRate is the slowest a zip stream may be read on average, in bytes a
 // second over each zipRateWindow. A client reading just fast enough to beat
-// each chunk's deadline would otherwise hold a slot of zipSem for hours, so
+// each chunk's deadline would otherwise hold its place for hours, so
 // a stream that averages less over a window ends there.
 const (
 	zipMinRate    = 16 << 10
 	zipRateWindow = 30 * time.Second
 )
+
+// A stream old and slow enough to be holding others up gives its place to one
+// waiting: it has run for zipYieldAfter, its client has taken under zipUsefulRate
+// bytes a second of the time spent waiting on it, and a request is in line
+// (zipGate.hasWaiter). No stream at a working connection's speed ever meets this,
+// and none meets it with nobody waiting. A waiter's own speed is not known before
+// it starts, so any waiter counts.
+const (
+	zipYieldAfter = 10 * time.Minute
+)
+
+// errZipYielded ends a stream that gave its slot to one waiting.
+var errZipYielded = errors.New("zip stream gave its slot to one waiting")
 
 // errZipTooSlow ends a stream its client read below its minimum rate.
 var errZipTooSlow = errors.New("the client read the stream below its minimum rate")
@@ -74,10 +90,17 @@ type stallWriter struct {
 	now     func() time.Time // the rate's clock
 	since   time.Time        // when the window began
 	sent    int64            // bytes written in the window
+	// yield, when set, reports whether someone is waiting for this stream's slot.
+	yield   func() bool
+	counted *atomic.Int64 // when set, adds every byte written, for zipGate's speed
+	started time.Time     // when the stream began
+	total   int64         // bytes written since it began
+	waited  time.Duration // time in writes since it began: what the client cost
+	blocked time.Duration // time in writes in the window
 }
 
 func newStallWriter(w io.Writer, rc *http.ResponseController, stall time.Duration, minRate int) *stallWriter {
-	return &stallWriter{w: w, rc: rc, stall: stall, minRate: float64(minRate), now: time.Now, since: time.Now()}
+	return &stallWriter{w: w, rc: rc, stall: stall, minRate: float64(minRate), now: time.Now, since: time.Now(), started: time.Now()}
 }
 
 func (s *stallWriter) Write(p []byte) (int, error) {
@@ -86,18 +109,40 @@ func (s *stallWriter) Write(p []byte) (int, error) {
 		if err := s.judgeRate(); err != nil {
 			return n, err
 		}
+		if s.shouldYield() {
+			return n, errZipYielded
+		}
 		chunk := p[:min(len(p), zipStallChunk)]
 		_ = s.rc.SetWriteDeadline(time.Now().Add(s.stall))
+		began := s.now()
 		m, err := s.w.Write(chunk)
+		spent := s.now().Sub(began)
+		s.waited += spent
+		s.blocked += spent
 		_ = s.rc.SetWriteDeadline(time.Time{})
 		n += m
 		s.sent += int64(m)
+		s.total += int64(m)
+		if s.counted != nil {
+			s.counted.Add(int64(m))
+		}
 		if err != nil {
 			return n, err
 		}
 		p = p[m:]
 	}
 	return n, nil
+}
+
+// shouldYield reports whether this stream should give up its slot (zipYieldAfter).
+func (s *stallWriter) shouldYield() bool {
+	if s.yield == nil {
+		return false
+	}
+	if s.now().Sub(s.started) < zipYieldAfter {
+		return false
+	}
+	return float64(s.total) < zipUsefulRate*s.waited.Seconds() && s.yield()
 }
 
 // judgeRate closes a window once zipRateWindow has passed: errZipTooSlow
@@ -111,10 +156,12 @@ func (s *stallWriter) judgeRate() error {
 	if elapsed < zipRateWindow {
 		return nil
 	}
-	if float64(s.sent) < s.minRate*elapsed.Seconds() {
+	// Only the time spent waiting on the client counts: a share on a slow disk, or
+	// many zips sharing one, are not a slow reader.
+	if float64(s.sent) < s.minRate*s.blocked.Seconds() {
 		return errZipTooSlow
 	}
-	s.since, s.sent = now, 0
+	s.since, s.sent, s.blocked = now, 0, 0
 	return nil
 }
 
@@ -208,9 +255,14 @@ func zipFolderEntries(files []fileView, dir string) ([]fileView, bool) {
 // point recompressing arbitrary user files; streaming stays CPU-cheap).
 // When the archive fits without zip64 records the response carries an exact
 // Content-Length, so recipients get a real progress bar.
+//
+// The gate reads the row alone and the file list waits for both stream slots,
+// so a request the password refuses, and every request queued for a slot, holds
+// no file list however large the share: at most the slots' worth of lists are
+// ever in memory at once.
 func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 	noIndex(w)
-	v, ok := h.loadPublicShare(w, r)
+	v, ok := h.loadPublicShareVia(w, r, h.viewMeta)
 	if !ok {
 		return
 	}
@@ -226,7 +278,12 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 	// Building a whole archive for a link preview costs a full disk read and
 	// a stream slot, and the bot discards it. Hand over the card instead.
 	if isUnfurler(r.UserAgent()) {
-		h.renderCard(w, h.shareCard(r, v))
+		card, ok := h.visibleShareVia(r, h.publicViewCapped)
+		if !ok {
+			h.notFoundPage(w, r)
+			return
+		}
+		h.renderCard(w, h.shareCard(r, card))
 		return
 	}
 	revalidate(w)
@@ -244,9 +301,10 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 		h.serveLiveShareZip(w, r, v, dir)
 		return
 	}
-	if v.AnyPending() {
-		// Can't zip what hasn't arrived: the waiting page reloads into the
-		// real zip once every file has committed.
+	// Can't zip what hasn't arrived: the waiting page reloads into the real zip
+	// once every file has committed. The row's counters answer for its stored
+	// files without reading them.
+	if v.FileCount > v.Committed {
 		h.renderWaiting(w, v, nil, false)
 		return
 	}
@@ -258,10 +316,25 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 		return // client gave up behind its own address's stream
 	}
 	defer zipAddrs.release(addr)
-	if !zipSem.acquire(r.Context(), v.Owner) {
-		return // client gave up while waiting for a stream slot
+	listBytes := zipListBytes(v)
+	if !zipSlots.acquire(r.Context(), v.Owner, listBytes) {
+		return // client gave up while waiting for its turn
 	}
-	defer zipSem.release(v.Owner)
+	defer zipSlots.release(v.Owner, listBytes)
+	// The wait can be long, so this read also answers for what changed during it.
+	v, ok = h.visibleShareVia(r, h.publicView)
+	if !ok {
+		h.notFoundPage(w, r)
+		return
+	}
+	if v.SourceMissing {
+		h.renderUnavailable(w, r, v)
+		return
+	}
+	if v.AnyPending() {
+		h.renderWaiting(w, v, nil, false)
+		return
+	}
 	id := v.ID
 	name := zipDownloadName(v)
 
@@ -291,7 +364,12 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 	// The connection outlives this response (keep-alive), so the deadline
 	// the stream set must not outlive it too.
 	defer func() { _ = rc.SetWriteDeadline(time.Time{}) }()
-	zw := zip.NewWriter(newStallWriter(w, rc, zipStallTimeout, zipMinRate))
+	sw := newStallWriter(w, rc, zipStallTimeout, zipMinRate)
+	sw.yield = zipSlots.hasWaiter
+	sent, untrack := zipSlots.track()
+	defer untrack()
+	sw.counted = sent
+	zw := zip.NewWriter(sw)
 	open := h.entryOpener(v)
 	defer open.Close()
 	for _, f := range entries {
@@ -338,11 +416,11 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// abortSlowStream drops the connection of a stream ended by errZipTooSlow.
-// The connection itself still works, so returning would end a stream with
-// no declared length as if it were complete.
+// abortSlowStream drops the connection of a stream ended by errZipTooSlow or
+// errZipYielded. The connection itself still works, so returning would end a
+// stream with no declared length as if it were complete.
 func abortSlowStream(err error) {
-	if errors.Is(err, errZipTooSlow) {
+	if errors.Is(err, errZipTooSlow) || errors.Is(err, errZipYielded) {
 		panic(http.ErrAbortHandler)
 	}
 }

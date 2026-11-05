@@ -196,11 +196,26 @@ func (p *Pass) Run() Result {
 		p.lastMissing = now
 		r.MissingChecked = true
 		r.MissingFiles = p.countMissing()
+		p.recountSidecars()
 		if p.MissingFiles != nil {
 			p.MissingFiles.Store(int64(r.MissingFiles))
 		}
 	}
 	return r
+}
+
+// recountSidecars reads what every share's tiles and poster occupy from the disk,
+// which is how a process learns the count the quota charges them by and how it
+// corrects any drift (sharefs.SidecarBytes). It shares the integrity scan's
+// schedule, the first pass after a start included: both read the whole volume.
+func (p *Pass) recountSidecars() {
+	err := p.DB.EachShareOwner(func(id, owner string) error {
+		p.FS.RecountSidecars(id, owner)
+		return nil
+	})
+	if err != nil {
+		log.Printf("sidecar recount: %v", err)
+	}
 }
 
 // countMissing stats every stored file's bytes and answers how many are

@@ -280,7 +280,7 @@ func (h *handler) linkedWalkOf(d metadb.Share, v *shareView, cached bool) (compo
 		}
 		return linked.Compose(h.roots, specs, linked.MaxWalk)
 	}
-	walk := composedWalk{slugs: func(rels []string) (map[string]string, error) { return h.linkedSlugs(d.ID, rels) }}
+	walk := composedWalk{slugs: func(rels []string) (map[string]string, error) { return h.db.AssignSlugs(d.ID, rels) }}
 	var l linked.Listing
 	var readable bool
 	if cached {
@@ -292,7 +292,7 @@ func (h *handler) linkedWalkOf(d metadb.Share, v *shareView, cached bool) (compo
 		l, readable = w.listing, w.readable
 		walk.slugs = func(rels []string) (map[string]string, error) {
 			return w.slugs(rels, func(missing []string) (map[string]string, error) {
-				return h.linkedSlugs(d.ID, missing)
+				return h.db.AssignSlugs(d.ID, missing)
 			})
 		}
 	} else {
@@ -312,12 +312,6 @@ func (h *handler) linkedWalkOf(d metadb.Share, v *shareView, cached bool) (compo
 	v.Truncated = v.Truncated || l.Truncated
 	walk.entries = l.Entries
 	return walk, true
-}
-
-// linkedSlugs answers a slug for every listed linked entry, minting and
-// storing one for each entry that has none.
-func (h *handler) linkedSlugs(shareID string, rels []string) (map[string]string, error) {
-	return h.db.AssignSlugs(shareID, rels)
 }
 
 // viewFrom lifts a row already read into its view: the row, then the walk.

@@ -379,9 +379,9 @@ func (p *publicShare) siteEntry() (string, error) {
 // content replacement donates. Protected pages use the same copyable
 // relpath address as open ones: the access cookie, not a grant in the path,
 // is what lets the owner open them.
-func viewURL(v shareView, f fileView, grant string) string {
+func viewURL(v shareView, f fileView) string {
 	if isHTML(f.Mime) {
-		return siteAddr(siteBase(v.ID, grant), f.Path)
+		return sitePath(v.ID, f.Path)
 	}
 	return "/view/" + v.ID + "/" + f.Slug
 }

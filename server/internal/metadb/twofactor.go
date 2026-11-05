@@ -126,14 +126,24 @@ func (db *DB) replaceRecoveryCodes(tx *sql.Tx, name string) ([]string, error) {
 	return raw, nil
 }
 
+// newSealedSecret generates a TOTP secret for the account name and answers it
+// in plaintext and sealed.
+func (db *DB) newSealedSecret(name string) (secret, sealed string, err error) {
+	secret, err = totp.GenerateSecret()
+	if err != nil {
+		return "", "", err
+	}
+	sealed, err = sealTOTP(db.totpKey, name, secret)
+	if err != nil {
+		return "", "", err
+	}
+	return secret, sealed, nil
+}
+
 // StartTOTP begins an enrolment: it stores a fresh secret, sealed, and
 // answers it in plaintext, the one place the plaintext leaves the server.
 func (db *DB) StartTOTP(name string) (secret string, err error) {
-	secret, err = totp.GenerateSecret()
-	if err != nil {
-		return "", err
-	}
-	sealed, err := sealTOTP(db.totpKey, name, secret)
+	secret, sealed, err := db.newSealedSecret(name)
 	if err != nil {
 		return "", err
 	}
@@ -273,11 +283,7 @@ func clearTOTPPending(tx *sql.Tx, name string) error {
 // stays the account's factor. ErrTOTPOff when the account has no confirmed
 // factor to replace.
 func (db *DB) StartTOTPReplace(name string) (secret string, err error) {
-	secret, err = totp.GenerateSecret()
-	if err != nil {
-		return "", err
-	}
-	sealed, err := sealTOTP(db.totpKey, name, secret)
+	secret, sealed, err := db.newSealedSecret(name)
 	if err != nil {
 		return "", err
 	}

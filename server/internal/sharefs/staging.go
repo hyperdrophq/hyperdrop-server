@@ -185,6 +185,7 @@ func (f *FS) Discard(id, rel string) {
 	}
 	unlock := f.lockPath(id, rel)
 	defer unlock()
+	f.releasePartCharge(id, rel)
 	root, err := f.root(id)
 	if err != nil {
 		return

@@ -139,3 +139,10 @@ func TestRoutedRefusalsNameNoAddress(t *testing.T) {
 		t.Fatalf("routed refusals: %s", buf.String())
 	}
 }
+
+// resetUnmatchedLog forgets every source and reads the time from now.
+func resetUnmatchedLog(now func() time.Time) {
+	unmatched.mu.Lock()
+	defer unmatched.mu.Unlock()
+	unmatched.now, unmatched.sources = now, map[string]*unmatchedSource{}
+}

@@ -1,5 +1,6 @@
-// Package signinannounce decides which computers signed in by a phone a
-// client tells its user about, and in what words. It is pure: no I/O, no
+// Package signinannounce decides which approved sign-ins (a computer or browser a
+// phone signed in, a phone added through a device link) a client tells its user
+// about, and in what words. It is pure: no I/O, no
 // clock, no platform. The server's deviceSignedIn push and every client's
 // banner word one sign-in from this package, so a phone and a computer of
 // the account say the same thing about it.
@@ -16,17 +17,17 @@ import (
 const Window = 7 * 24 * time.Hour
 
 // Title and Action are the notification's title and its one action, which
-// signs the computer out.
+// signs the device out.
 const (
-	Title  = "A computer signed in"
+	Title  = "A device signed in"
 	Action = "Sign Out"
 )
 
-// SignIn is one computer a phone signed in. TokenID is the computer's token,
-// which Sign Out revokes; Label is the name the computer gave itself (the
-// sanitised label, without the server's "Phone sign-in: " prefix);
-// Platform is its client platform (macos, windows, linux); ApprovedBy is
-// the approving device's label; Username is the account.
+// SignIn is one device another device approved. TokenID is its token, which Sign
+// Out revokes; Label is the name it gave itself (the sanitised label, without the
+// server's "Phone sign-in: " prefix); Platform is its client platform (macos,
+// windows, linux, ios, android, blank for a browser); ApprovedBy is the approving
+// device's label; Username is the account.
 type SignIn struct {
 	TokenID    string    `json:"tokenId"`
 	Label      string    `json:"label"`

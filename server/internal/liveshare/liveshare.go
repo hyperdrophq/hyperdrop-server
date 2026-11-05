@@ -310,14 +310,6 @@ func (g *Registry) Online(id string) bool {
 	return s.parked > 0 || g.cfg.Now().Sub(s.lastSeen) < g.cfg.OfflineAfter
 }
 
-func (g *Registry) MarkSeen(id string) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if s, ok := g.shares[id]; ok {
-		s.lastSeen = g.cfg.Now()
-	}
-}
-
 // DeleteOwner ends every live share owner holds, failing their parked jobs,
 // for an account that is being deleted: ownership is keyed by username, so a
 // share left behind would pass to a new account created under the same name

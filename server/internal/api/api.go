@@ -72,6 +72,8 @@ type handler struct {
 	// three different files, and because keeping them adjacent is what makes
 	// the separate-instances rule visible.
 	limits rateLimits
+	// signInMeter limits the correct passwords one account presents.
+	signInMeter *signInMeter
 	// dep is where this server is installed: the paths and names that come
 	// from the box. Held as the struct it arrived in, so the fields cannot
 	// drift apart from Deployment's.
@@ -271,7 +273,7 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 		upd.Connected = dom.Adopt
 	}
 	// A live share and a stored share mint IDs from the same shareid.NewID
-	// keyspace. A collision (astronomically unlikely at ~58 bits of entropy,
+	// keyspace. A collision (astronomically unlikely at ~94 bits of entropy,
 	// but not impossible) would make the live share unreachable forever:
 	// visibleShareVia checks the database FIRST, so the id would always resolve
 	// to the pre-existing stored share and the relay registry's own copy would
@@ -288,6 +290,7 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 	}
 	h := &handler{db: b.DB, fs: b.FS, roots: b.Roots,
 		version: version, dom: dom, ddns: upd, dep: dep, pushRelay: dep.PushRelay,
+		signInMeter: newSignInMeter(),
 		limits: rateLimits{
 			pw: newPWLimiter(), login: newPWLimiter(), create: newCreateLimiter(),
 		},
@@ -358,6 +361,7 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 			return out
 		}
 	}
+	b.FS.SidecarRoom = h.sidecarRoom
 	return h
 }
 
@@ -1425,7 +1429,7 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 			specs = append(specs, linked.SourceSpec{Path: src})
 		}
 		for _, f := range req.Files {
-			if err := h.sourceSpecNameRefusal(specs, len(sources) > 1, f.Path); err != nil {
+			if err := h.sourceSpecNameRefusal(specs, f.Path); err != nil {
 				writeRefusal(w, err)
 				return
 			}
@@ -2039,7 +2043,7 @@ const zstdMaxWindow = 16 << 20
 // back onto an unapproved name or a released name still cached in DNS.
 func (h *handler) advertisedDomain() string {
 	d := h.dom.Current()
-	if h.ddns != nil && strings.HasSuffix(d, "."+ddns.Zone) {
+	if h.ddns != nil && ddns.InFreeZone(d) {
 		st := h.ddns.Store().Snapshot()
 		if !h.ddns.Store().Configured() || ddns.FQDN(st.Name) != d {
 			return ""

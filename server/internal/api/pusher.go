@@ -358,6 +358,45 @@ func (p *pusher) saveState(owner, kind string, v any) bool {
 	return true
 }
 
+// sentKeys is a server-wide pass's memory of the keys already pushed, oldest
+// first, stored under pushStateServer.
+type sentKeys struct {
+	Sent []string `json:"sent"`
+}
+
+// note remembers key as the newest and reports whether it was already there.
+// A key still due moves to the end, so recordSent's bound evicts only keys no
+// longer due.
+func (m *sentKeys) note(key string) (seen bool) {
+	if i := slices.Index(m.Sent, key); i >= 0 {
+		m.Sent = slices.Delete(m.Sent, i, i+1)
+		seen = true
+	}
+	m.Sent = append(m.Sent, key)
+	return seen
+}
+
+// recordSent records the newest limit keys of mem under kind, BEFORE the pass
+// sends anything, and reports whether they are durable. With wantAdmins it
+// first answers who to tell: without that read it records nothing, so the next
+// pass sends the same keys.
+func (p *pusher) recordSent(kind string, mem sentKeys, limit int, wantAdmins bool) (admins []string, ok bool) {
+	if len(mem.Sent) > limit {
+		mem.Sent = mem.Sent[len(mem.Sent)-limit:]
+	}
+	if mem.Sent == nil {
+		mem.Sent = []string{}
+	}
+	if wantAdmins {
+		var err error
+		if admins, err = p.adminNames(); err != nil {
+			p.logEvery("admins", "push: admins: %v", err)
+			return nil, false
+		}
+	}
+	return admins, p.saveState(pushStateServer, kind, mem)
+}
+
 // deliver seals m to every registered device of username that takes kind
 // and registered with this server's relay, and sends it. A handle the
 // relay calls gone is dropped; any other failure keeps the registration

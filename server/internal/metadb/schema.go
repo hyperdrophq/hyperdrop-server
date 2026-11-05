@@ -63,7 +63,7 @@ CREATE TABLE recovery_codes (                    -- each unused code keyed with 
 ) STRICT, WITHOUT ROWID;
 
 CREATE TABLE shares (
-  id            TEXT PRIMARY KEY,                -- 10-char base58, ValidID-checked before any query
+  id            TEXT PRIMARY KEY,                -- base58 (shareid.IDLen, or 10 on older shares), ValidID-checked before any query
   owner         TEXT NOT NULL REFERENCES users,  -- RESTRICT: the API deletes shares before an account
   name          TEXT NOT NULL,
   name_lower    TEXT NOT NULL,                   -- ?q= search key

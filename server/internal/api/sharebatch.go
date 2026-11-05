@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"hyperdrop/server/internal/metadb"
-	"hyperdrop/server/internal/shareid"
 )
 
 // How many share ids one batch request may name. Matches the downloads
@@ -92,45 +91,13 @@ func (h *handler) deleteShares(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": deleted, "failed": failed})
 }
 
+// deleteOwned gates on the view without a source walk: a delete has no use for
+// what the share holds.
 func (h *handler) deleteOwned(id string, u metadb.User) error {
-	if err := h.ownsShare(id, u); err != nil {
+	if _, err := h.ownedView(id, u, h.viewMeta); err != nil {
 		return err
 	}
 	return h.removeShare(id)
-}
-
-// ownsShare is the ownership gate without a response and without a source
-// walk: a batch cannot abort the whole request on one missing id, and a
-// delete has no use for what the share holds. A share of another account
-// answers ErrNotFound, indistinguishable from one that does not exist.
-func (h *handler) ownsShare(id string, u metadb.User) error {
-	if !shareid.ValidID(id) {
-		return metadb.ErrNotFound
-	}
-	d, err := h.db.ShareCapped(id, 1)
-	if err != nil {
-		return err
-	}
-	if d.Owner != u.Username {
-		return metadb.ErrNotFound
-	}
-	return nil
-}
-
-// ownedRow is ownsShare for the batch edit, which answers the row it wrote
-// and so needs the view the single-share routes gate on.
-func (h *handler) ownedRow(id string, u metadb.User) (shareView, error) {
-	if !shareid.ValidID(id) {
-		return shareView{}, metadb.ErrNotFound
-	}
-	v, err := h.viewCapped(id)
-	if err != nil {
-		return shareView{}, err
-	}
-	if v.Owner != u.Username {
-		return shareView{}, metadb.ErrNotFound
-	}
-	return v, nil
 }
 
 type editSharesReq struct {
@@ -191,7 +158,7 @@ func (h *handler) editShares(w http.ResponseWriter, r *http.Request) {
 // editOwned applies one batch row's change through the shared edit, so a
 // bulk pane and a single PATCH refuse the same things in the same words.
 func (h *handler) editOwned(id string, u metadb.User, req editSharesReq, hash string, pinAt time.Time) (any, *batchFail) {
-	v, err := h.ownedRow(id, u)
+	v, err := h.ownedView(id, u, h.viewCapped)
 	if err != nil {
 		fail := failErr(id, err)
 		return nil, &fail

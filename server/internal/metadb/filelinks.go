@@ -150,17 +150,8 @@ func (db *DB) FileKeys(shareID string) (map[string]string, error) {
 // PruneOrphanFileLinks deletes the keys whose (share, slug) is held by
 // neither files nor linked_slugs and answers how many. A hidden linked
 // entry keeps its linked_slugs row, so its key survives.
-func (db *DB) PruneOrphanFileLinks() (n int, err error) {
-	err = db.write(func(tx *sql.Tx) error {
-		res, err := tx.Exec(`DELETE FROM file_links
-			WHERE NOT EXISTS (SELECT 1 FROM files f WHERE f.share_id = file_links.share_id AND f.slug = file_links.slug)
-			  AND NOT EXISTS (SELECT 1 FROM linked_slugs l WHERE l.share_id = file_links.share_id AND l.slug = file_links.slug)`)
-		if err != nil {
-			return err
-		}
-		c, err := res.RowsAffected()
-		n = int(c)
-		return err
-	})
-	return
+func (db *DB) PruneOrphanFileLinks() (int, error) {
+	return db.execCount(`DELETE FROM file_links
+		WHERE NOT EXISTS (SELECT 1 FROM files f WHERE f.share_id = file_links.share_id AND f.slug = file_links.slug)
+		  AND NOT EXISTS (SELECT 1 FROM linked_slugs l WHERE l.share_id = file_links.share_id AND l.slug = file_links.slug)`)
 }

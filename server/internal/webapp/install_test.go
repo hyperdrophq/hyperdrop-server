@@ -305,7 +305,7 @@ func TestCrashBetweenExtractAndSwitchKeepsOld(t *testing.T) {
 	st := openStore(t, dir, s)
 	install(t, st, s, "1.0.0", 1, map[string]string{"index.html": "old"})
 
-	writePointer = func(string, []byte, os.FileMode) error { return errors.New("disk full") }
+	writePointer = func(string, []byte) error { return errors.New("disk full") }
 	t.Cleanup(func() { writePointer = fsatomic.Write })
 	archive := buildArchive(t, map[string]string{"index.html": "new"})
 	if err := st.Install(archive, s.sign(t, "1.1.0", 1, testContract, archive), "1.1.0", 1, testContract); err == nil {

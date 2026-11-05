@@ -1,9 +1,12 @@
 package metadb
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"testing"
+
+	"hyperdrop/server/internal/shareid"
 )
 
 func TestInboxFileCapCountsPendingToCommittedTransitions(t *testing.T) {
@@ -176,4 +179,13 @@ func TestATextShareTakesNoSource(t *testing.T) {
 	if len(got.Sources) != 0 {
 		t.Fatalf("the refused write left sources %v", got.Sources)
 	}
+}
+
+// PathsWithPrefix is pathsWithPrefix in a read transaction of its own.
+func (db *DB) PathsWithPrefix(shareID, prefix string) (paths map[string]bool, err error) {
+	if !shareid.ValidID(shareID) {
+		return nil, ErrNotFound
+	}
+	err = db.read(func(tx *sql.Tx) error { paths, err = pathsWithPrefix(tx, shareID, prefix); return err })
+	return
 }

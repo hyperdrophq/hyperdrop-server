@@ -14,8 +14,13 @@ import (
 // alphabet is base58: no 0, O, I or l, so an id survives being read aloud.
 const alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 
-// IDLen is the length of every share id.
-const IDLen = 10
+// IDLen is the length of a new share id: about 94 bits, far past what any
+// guessing a server can answer could reach.
+const IDLen = 16
+
+// shortIDLen is the other length a valid share id has, about 58 bits: shares
+// holding one have links out in the world, and those keep working.
+const shortIDLen = 10
 
 // NewID mints a random share id.
 func NewID() string { return RandomBase58(IDLen) }
@@ -23,20 +28,27 @@ func NewID() string { return RandomBase58(IDLen) }
 // RandomBase58 returns n random characters of the base58 alphabet share ids
 // use.
 func RandomBase58(n int) string {
-	b := make([]byte, n)
-	if _, err := rand.Read(b); err != nil {
-		panic(err) // crypto/rand failure is unrecoverable
+	out := make([]byte, 0, n)
+	buf := make([]byte, n+n/4+8)
+	for len(out) < n {
+		if _, err := rand.Read(buf); err != nil {
+			panic(err) // crypto/rand failure is unrecoverable
+		}
+		for _, c := range buf {
+			// A byte past the last whole run of the alphabet is thrown away:
+			// keeping it would favour the symbols at the alphabet's start.
+			if int(c) < 256-256%len(alphabet) && len(out) < n {
+				out = append(out, alphabet[int(c)%len(alphabet)])
+			}
+		}
 	}
-	for i := range b {
-		b[i] = alphabet[int(b[i])%len(alphabet)]
-	}
-	return string(b)
+	return string(out)
 }
 
 // ValidID accepts only what NewID mints. A caller-supplied id becomes a
 // directory name, so anything looser is a path traversal waiting to happen.
 func ValidID(id string) bool {
-	if len(id) != IDLen {
+	if len(id) != IDLen && len(id) != shortIDLen {
 		return false
 	}
 	for i := 0; i < len(id); i++ {

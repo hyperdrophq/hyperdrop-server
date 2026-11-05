@@ -50,6 +50,12 @@ func newWebFixture(t *testing.T, split bool) webFixture {
 // (none when it is empty) and upd as the server's ddns updater.
 func newWebFixtureOn(t *testing.T, appHost string, upd *ddns.Updater) webFixture {
 	t.Helper()
+	return newWebFixtureWith(t, appHost, upd, "")
+}
+
+// newWebFixtureWith is newWebFixtureOn with push on through relay, "" for off.
+func newWebFixtureWith(t *testing.T, appHost string, upd *ddns.Updater, relay string) webFixture {
+	t.Helper()
 	dir := t.TempDir()
 	b := testBackendAt(t, dir)
 	dom, err := domain.Load(filepath.Join(t.TempDir(), "domain"), "203.0.113.7")
@@ -71,7 +77,7 @@ func newWebFixtureOn(t *testing.T, appHost string, upd *ddns.Updater) webFixture
 		t.Fatal(err)
 	}
 	web.UseDevDir(dev)
-	hd := newHandler(b, "2.0.0", dom, upd, Deployment{Web: web})
+	hd := newHandler(b, "2.0.0", dom, upd, Deployment{Web: web, PushRelay: relay})
 	return webFixture{h: hd.routes(), hd: hd, db: b.DB, dir: dir, split: split, appHost: appHost, web: web,
 		aliceDevice: seedUser(t, b.DB, "alice")}
 }

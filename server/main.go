@@ -21,6 +21,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -143,8 +144,8 @@ func positiveDuration(v string) time.Duration {
 // domain there must be either a public HYPERDROP_IP or HYPERDROP_BEHIND_NAT=1.
 func resolveBoot(getenv func(string) string) (bootConfig, error) {
 	bc := bootConfig{
-		HTTPAddr:     orDefault(getenv("HYPERDROP_HTTP_ADDR"), ":80"),
-		HTTPSAddr:    orDefault(getenv("HYPERDROP_HTTPS_ADDR"), ":443"),
+		HTTPAddr:     cmp.Or(getenv("HYPERDROP_HTTP_ADDR"), ":80"),
+		HTTPSAddr:    cmp.Or(getenv("HYPERDROP_HTTPS_ADDR"), ":443"),
 		Domain:       getenv("HYPERDROP_DOMAIN"),
 		PublicIP:     getenv("HYPERDROP_IP"),
 		AllowPrivate: getenv("HYPERDROP_ALLOW_PRIVATE") == "1",
@@ -208,18 +209,11 @@ func resolveBoot(getenv func(string) string) (bootConfig, error) {
 	return bc, nil
 }
 
-func orDefault(v, def string) string {
-	if v != "" {
-		return v
-	}
-	return def
-}
-
 // initialCertSubjects is the subject list requested at boot. A pending
 // account connection must not request domain certificates before the names
 // service authorizes publication and charges certificate capacity.
 func initialCertSubjects(domainName, publicIP string, pending bool) []string {
-	if pending && strings.HasSuffix(domainName, "."+ddns.Zone) {
+	if pending && ddns.InFreeZone(domainName) {
 		if publicIP != "" {
 			return []string{publicIP}
 		}
@@ -465,6 +459,59 @@ func runCheck(cmd, dataDir string, reportOK bool) int {
 	return 0
 }
 
+// openVolume opens the data volume as is for the subcommand verb. On failure
+// it prints the error and answers a nil database and the exit code.
+func openVolume(verb, dataDir string) (*metadb.DB, int) {
+	db, err := metadb.OpenAsIs(dataDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%s: %v\n", verb, err)
+		return nil, 1
+	}
+	return db, 0
+}
+
+// openExistingVolume is openVolume for a read-only subcommand that never
+// creates a database: with none in dataDir it answers a nil database and exit
+// code 0, so a probe against a directory leaves nothing behind.
+func openExistingVolume(verb, dataDir string) (*metadb.DB, int) {
+	if _, err := os.Stat(filepath.Join(dataDir, metadb.FileName)); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, 0
+		}
+		fmt.Fprintf(os.Stderr, "%s: %v\n", verb, err)
+		return nil, 1
+	}
+	return openVolume(verb, dataDir)
+}
+
+// takeSeed reads the password seed file the environment variable env named
+// for the subcommand verb and removes it, answering its bytes and exit code 0,
+// or printing why not and answering the exit code. A seed that exists but
+// cannot be read is removed too only with removeUnreadable.
+func takeSeed(verb, env, seed string, removeUnreadable bool) ([]byte, int) {
+	if seed == "" {
+		fmt.Fprintf(os.Stderr, "%s: %s is not set\n", verb, env)
+		return nil, 2
+	}
+	b, err := os.ReadFile(seed)
+	if errors.Is(err, fs.ErrNotExist) {
+		fmt.Fprintf(os.Stderr, "%s: no password seed at %s\n", verb, seed)
+		return nil, 2
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%s: %v\n", verb, err)
+		if removeUnreadable {
+			_ = os.Remove(seed)
+		}
+		return nil, 1
+	}
+	if err := os.Remove(seed); err != nil {
+		fmt.Fprintf(os.Stderr, "%s: removing the password seed: %v\n", verb, err)
+		return nil, 1
+	}
+	return b, 0
+}
+
 // runLogs prints the tail of the server's log file. The default and the
 // cap match the admin route's, so the two readers show the same thing.
 func runLogs(dataDir string, args []string) int {
@@ -498,32 +545,18 @@ func runLogs(dataDir string, args []string) int {
 // token of that account is revoked with it: they were minted under the
 // password being replaced.
 func runResetAdmin(dataDir, name, seed string) int {
-	if seed == "" {
-		fmt.Fprintln(os.Stderr, "resetadmin: HYPERDROP_ADMIN_PASSWORD_FILE is not set")
-		return 2
-	}
-	b, err := os.ReadFile(seed)
-	if errors.Is(err, fs.ErrNotExist) {
-		fmt.Fprintf(os.Stderr, "resetadmin: no password seed at %s\n", seed)
-		return 2
-	}
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "resetadmin:", err)
-		return 1
-	}
-	if err := os.Remove(seed); err != nil {
-		fmt.Fprintln(os.Stderr, "resetadmin: removing the password seed:", err)
-		return 1
+	b, exit := takeSeed("resetadmin", "HYPERDROP_ADMIN_PASSWORD_FILE", seed, false)
+	if exit != 0 {
+		return exit
 	}
 	password := string(b)
 	if password == "" {
 		fmt.Fprintf(os.Stderr, "resetadmin: the password seed %s is empty\n", seed)
 		return 2
 	}
-	db, err := metadb.OpenAsIs(dataDir)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "resetadmin:", err)
-		return 1
+	db, exit := openVolume("resetadmin", dataDir)
+	if db == nil {
+		return exit
 	}
 	defer db.Close()
 	got, err := db.ResetAdmin(name, password)
@@ -552,17 +585,9 @@ func runAdmins(dataDir string, args []string) int {
 		fmt.Fprintln(os.Stderr, "admins: usage: hyperdrop-server admins [--standing]")
 		return 2
 	}
-	if _, err := os.Stat(filepath.Join(dataDir, metadb.FileName)); err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return 0
-		}
-		fmt.Fprintf(os.Stderr, "admins: %v\n", err)
-		return 1
-	}
-	db, err := metadb.OpenAsIs(dataDir)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "admins: %v\n", err)
-		return 1
+	db, exit := openExistingVolume("admins", dataDir)
+	if db == nil {
+		return exit
 	}
 	defer db.Close()
 	names, err := db.AdminNames()
@@ -608,17 +633,9 @@ func runAccounts(dataDir string, args []string) int {
 		fmt.Fprintln(os.Stderr, "accounts: usage: hyperdrop-server accounts")
 		return 2
 	}
-	if _, err := os.Stat(filepath.Join(dataDir, metadb.FileName)); err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return 0
-		}
-		fmt.Fprintf(os.Stderr, "accounts: %v\n", err)
-		return 1
-	}
-	db, err := metadb.OpenAsIs(dataDir)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "accounts: %v\n", err)
-		return 1
+	db, exit := openExistingVolume("accounts", dataDir)
+	if db == nil {
+		return exit
 	}
 	defer db.Close()
 	users, err := db.Users()
@@ -658,23 +675,9 @@ func passwordRefusalCode(err error) string {
 // and live device link of the account is revoked with the change, as a
 // password change through the API does. It prints SETPASSWORD-DONE.
 func runSetPassword(dataDir string, args []string, seed string) int {
-	if seed == "" {
-		fmt.Fprintln(os.Stderr, "setpassword: HYPERDROP_PASSWORD_FILE is not set")
-		return 2
-	}
-	b, err := os.ReadFile(seed)
-	if errors.Is(err, fs.ErrNotExist) {
-		fmt.Fprintf(os.Stderr, "setpassword: no password seed at %s\n", seed)
-		return 2
-	}
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "setpassword:", err)
-		_ = os.Remove(seed)
-		return 1
-	}
-	if err := os.Remove(seed); err != nil {
-		fmt.Fprintln(os.Stderr, "setpassword: removing the password seed:", err)
-		return 1
+	b, exit := takeSeed("setpassword", "HYPERDROP_PASSWORD_FILE", seed, true)
+	if exit != 0 {
+		return exit
 	}
 	if len(args) != 1 || !metadb.ValidUsername(args[0]) {
 		fmt.Fprintln(os.Stderr, "setpassword: usage: HYPERDROP_PASSWORD_FILE=<seed> hyperdrop-server setpassword <account>")
@@ -689,10 +692,9 @@ func runSetPassword(dataDir string, args []string, seed string) int {
 		fmt.Fprintf(os.Stderr, "setpassword: no HyperDrop database in %s: %v\n", dataDir, err)
 		return 1
 	}
-	db, err := metadb.OpenAsIs(dataDir)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "setpassword: %v\n", err)
-		return 1
+	db, exit := openVolume("setpassword", dataDir)
+	if db == nil {
+		return exit
 	}
 	defer db.Close()
 	switch err := db.SetPassword(account, password); {
@@ -734,10 +736,9 @@ func runAutoUpdate(dataDir string, args []string) int {
 		fmt.Fprintf(os.Stderr, "auto-update: no HyperDrop database in %s: %v\n", dataDir, err)
 		return 1
 	}
-	db, err := metadb.OpenAsIs(dataDir)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "auto-update: %v\n", err)
-		return 1
+	db, exit := openVolume("auto-update", dataDir)
+	if db == nil {
+		return exit
 	}
 	defer db.Close()
 	if set {
@@ -746,7 +747,7 @@ func runAutoUpdate(dataDir string, args []string) int {
 			return 1
 		}
 	}
-	on, err = selfupdate.AutoIn(db)
+	on, err := selfupdate.AutoIn(db)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "auto-update: %v\n", err)
 		return 1
@@ -772,10 +773,9 @@ func runReset2FA(dataDir, account string) int {
 		fmt.Fprintln(os.Stderr, "reset2fa: usage: hyperdrop-server reset2fa <account>")
 		return 2
 	}
-	db, err := metadb.OpenAsIs(dataDir)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "reset2fa: %v\n", err)
-		return 1
+	db, exit := openVolume("reset2fa", dataDir)
+	if db == nil {
+		return exit
 	}
 	defer db.Close()
 	u, err := db.User(account)
@@ -919,7 +919,7 @@ func operatorCommand(dataDir string, args []string) (exit int, serve bool) {
 }
 
 func main() {
-	dataDir := orDefault(os.Getenv("HYPERDROP_DATA"), "/data")
+	dataDir := cmp.Or(os.Getenv("HYPERDROP_DATA"), "/data")
 	if exit, serve := operatorCommand(dataDir, os.Args[1:]); !serve {
 		os.Exit(exit)
 	}

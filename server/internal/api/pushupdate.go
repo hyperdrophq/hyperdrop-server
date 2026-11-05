@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"slices"
 
 	"hyperdrop/core/pushseal"
 	"hyperdrop/core/updatenotice"
@@ -12,12 +11,6 @@ import (
 // sentUpdateKeys bounds the memory of reminders pushed: keys are per
 // version, so the newest few are all that can recur.
 const sentUpdateKeys = 32
-
-// updateMemory is the server-update reminder keys already pushed, oldest
-// first.
-type updateMemory struct {
-	Sent []string `json:"sent"`
-}
 
 // updatePass pushes each server-update reminder due now to every admin's
 // devices, once (read each pass, so a demoted admin is not told; deliver
@@ -35,10 +28,10 @@ func (p *pusher) updatePass(ctx context.Context) (complete bool) {
 		p.logEvery("update-state", "push: server-update memory: %v", err)
 		return false
 	}
-	var mem updateMemory
+	var mem sentKeys
 	parsed := stored && json.Unmarshal([]byte(raw), &mem) == nil
 	if !parsed {
-		mem = updateMemory{}
+		mem = sentKeys{}
 	}
 	// known is loadState's answer for the same row. What was sent is kept
 	// whatever it is: an absence (amnesia) only stops this pass from
@@ -48,32 +41,12 @@ func (p *pusher) updatePass(ctx context.Context) (complete bool) {
 	known := parsed && !(p.amnesia && !p.recorded[pushStateServer])
 	var fresh []updatenotice.Notice
 	for _, n := range p.updates() {
-		// A key still due moves to the end, so the bound below evicts
-		// only keys no longer due.
-		if i := slices.Index(mem.Sent, n.Key); i >= 0 {
-			mem.Sent = slices.Delete(mem.Sent, i, i+1)
-		} else {
+		if !mem.note(n.Key) {
 			fresh = append(fresh, n)
 		}
-		mem.Sent = append(mem.Sent, n.Key)
 	}
-	if len(mem.Sent) > sentUpdateKeys {
-		mem.Sent = mem.Sent[len(mem.Sent)-sentUpdateKeys:]
-	}
-	if mem.Sent == nil {
-		mem.Sent = []string{}
-	}
-	var admins []string
-	if known && len(fresh) > 0 {
-		// Who to tell is read before the keys are recorded: without it,
-		// record nothing, so the next pass sends the same reminders.
-		var err error
-		if admins, err = p.adminNames(); err != nil {
-			p.logEvery("admins", "push: admins: %v", err)
-			return false
-		}
-	}
-	if !p.saveState(pushStateServer, pushStateUpdate, mem) {
+	admins, ok := p.recordSent(pushStateUpdate, mem, sentUpdateKeys, known && len(fresh) > 0)
+	if !ok {
 		return false
 	}
 	if !known || len(fresh) == 0 {

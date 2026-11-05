@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"syscall"
 
@@ -105,6 +106,9 @@ func (f *FS) writeRange(id string, p partAt, r io.Reader, rg Range, total int64,
 		return RangeState{}, err
 	}
 	f.landed(id, fresh)
+	if p.stage == "" {
+		f.touchPartCharge(id, p.rel)
+	}
 	if copyErr != nil {
 		return st, f.mapDiskErr(copyErr)
 	}
@@ -259,5 +263,10 @@ func (f *FS) CommitRanged(id, rel string, total int64, session string, record Re
 	if m := missingRanges(st.Have, total); len(m) > 0 {
 		return Committed{}, fmt.Errorf("%w: %d byte ranges still missing", ErrBadRequest, len(m))
 	}
-	return f.commitPart(root, rel, total, nil, record)
+	c, err := f.commitPart(root, rel, total, nil, record)
+	// The bytes left the part unless the commit stopped before its rename.
+	if _, serr := root.Lstat(part); errors.Is(serr, fs.ErrNotExist) {
+		f.releasePartCharge(id, rel)
+	}
+	return c, err
 }

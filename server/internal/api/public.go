@@ -222,7 +222,7 @@ func (o *entryOpener) open(f fileView) (io.ReadSeekCloser, os.FileInfo, fileView
 		if err != nil {
 			return nil, nil, fileView{}, err
 		}
-		o.linked = linked.NewOpener(o.h.roots, specs, o.v.Prefixed())
+		o.linked = linked.NewOpener(o.h.roots, specs)
 	}
 	file, fi, err := o.linked.Open(f.Path)
 	if err != nil {

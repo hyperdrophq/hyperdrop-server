@@ -30,6 +30,13 @@ const (
 const FlatReserve = -1
 
 const (
+	// inodeReservePercent is the share of a filesystem's inodes writes leave free.
+	inodeReservePercent = 5
+	// inodeLogEvery spaces the log line saying writes are refused for inodes.
+	inodeLogEvery = time.Hour
+)
+
+const (
 	// defaultWriteWindow is the most an admitted write promises other
 	// uploads at once: its next bytes, admitted again window by window as
 	// they land (FS.WriteWindow overrides it).
@@ -309,6 +316,9 @@ func (f *FS) admitWrite(shareID, owner string, bytes int64, anon bool) (*WriteHo
 			log.Print(note)
 		}
 	}()
+	if f.inodesExhausted() {
+		return nil, fmt.Errorf("%w: the server is keeping its last files free for the system", ErrDiskFull)
+	}
 	f.resMu.Lock()
 	defer f.resMu.Unlock()
 	usable := free - f.systemReserve(total)
@@ -343,6 +353,28 @@ func (f *FS) admitWrite(shareID, owner string, bytes int64, anon bool) (*WriteHo
 	h.held = window
 	f.holds[h] = struct{}{}
 	return h, nil
+}
+
+// inodesExhausted reports whether the filesystem is down to inodeReservePercent of
+// its inodes. Every file takes one whatever its size, so without this a flood of
+// tiny files could leave a disk with bytes free and nothing that can be created on
+// it, the system's own files included. A filesystem with no fixed count, or a
+// probe that fails, says nothing. It logs at most once per inodeLogEvery: the disk
+// looks free, so an administrator needs the reason named.
+func (f *FS) inodesExhausted() bool {
+	if f.InodeSpace == nil {
+		return false
+	}
+	free, total, err := f.InodeSpace(f.dataDir)
+	if err != nil || total <= 0 || free > total/100*inodeReservePercent {
+		return false
+	}
+	now := time.Now().UnixNano()
+	if last := f.inodeLogged.Load(); now-last >= int64(inodeLogEvery) && f.inodeLogged.CompareAndSwap(last, now) {
+		log.Printf("disk: %d of %d inodes free, under the %d%% kept for the system: uploads are refused until files are deleted",
+			free, total, inodeReservePercent)
+	}
+	return true
 }
 
 // half is the most one pool may promise of usable bytes: the anonymous

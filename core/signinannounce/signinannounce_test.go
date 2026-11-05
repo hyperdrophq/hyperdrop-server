@@ -11,7 +11,7 @@ func at(s string) time.Time { t, _ := time.Parse(time.RFC3339, s); return t }
 func TestWordsAreTheNotificationCopy(t *testing.T) {
 	title, body := Words(SignIn{TokenID: "t1", Label: "Studio iMac", Platform: "macos", ApprovedBy: "Pixel 9",
 		Username: "alice", At: at("2026-10-27T10:00:00Z")})
-	if title != "A computer signed in" {
+	if title != "A device signed in" {
 		t.Fatalf("title %q", title)
 	}
 	if want := `"Studio iMac" (macOS) signed in to alice, approved by Pixel 9. If this wasn't you, sign it out.`; body != want {

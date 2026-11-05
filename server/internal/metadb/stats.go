@@ -240,3 +240,40 @@ func (db *DB) EachStoredFile(fn func(shareID, relPath string) error) error {
 		after = batch[len(batch)-1]
 	}
 }
+
+// EachShareOwner calls fn with every share's id and owner. Rows arrive in
+// batches read one transaction at a time, so fn may do slow work without holding
+// a read open, and a share deleted meanwhile may or may not be seen.
+func (db *DB) EachShareOwner(fn func(id, owner string) error) error {
+	type ref struct{ id, owner string }
+	after := ""
+	for {
+		var batch []ref
+		err := db.read(func(tx *sql.Tx) error {
+			rows, err := tx.Query(`SELECT id, owner FROM shares WHERE id > ? ORDER BY id LIMIT ?`, after, storedFileBatch)
+			if err != nil {
+				return err
+			}
+			return eachRow(rows, func() error {
+				var r ref
+				if err := rows.Scan(&r.id, &r.owner); err != nil {
+					return err
+				}
+				batch = append(batch, r)
+				return nil
+			})
+		})
+		if err != nil {
+			return err
+		}
+		for _, r := range batch {
+			if err := fn(r.id, r.owner); err != nil {
+				return err
+			}
+		}
+		if len(batch) < storedFileBatch {
+			return nil
+		}
+		after = batch[len(batch)-1].id
+	}
+}

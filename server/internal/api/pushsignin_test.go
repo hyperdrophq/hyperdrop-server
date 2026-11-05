@@ -440,3 +440,76 @@ func TestTheDesktopPollSignsInWithPushOff(t *testing.T) {
 		t.Fatalf("poll: %d %s", rec.Code, rec.Body)
 	}
 }
+
+// A phone added through a device link raises the same alarm as a computer a phone
+// signed in: a relayed approval hands an attacker a token just the same.
+func TestAPhoneAddedByLinkIsAnnounced(t *testing.T) {
+	r := newPushRig(t)
+	h := r.hd.routes()
+	r.register(testToken, "entry-admin")
+	desktop := loginWithLabel(t, h, "MacBook")
+	link := mintDeviceLink(t, h, desktop, testAdminPassword)
+	const phone = "198.51.100.20:5000"
+	claim := claimLink(t, h, link.Secret, "Ana's iPhone", phone)
+	if rec := doReq(t, h, "POST", "/api/me/device-links/"+link.ID+"/approve", desktop,
+		fmt.Sprintf(`{"number":%d}`, claim.Number)); rec.Code != 204 {
+		t.Fatalf("approve: %d %s", rec.Code, rec.Body)
+	}
+	if rec := phoneReq(t, h, "/api/auth/device-link/poll", pollBody(claim), phone); rec.Code != 200 {
+		t.Fatalf("poll: %d %s", rec.Code, rec.Body)
+	}
+	r.hd.push.settle()
+	sent := r.relay.take()
+	if len(sent) == 0 {
+		t.Fatal("nothing was pushed")
+	}
+	m := r.open(sent[0])
+	if m.Kind != pushKindDeviceSignedIn || m.Title != "A device signed in" ||
+		!strings.Contains(m.Body, "Ana's iPhone") || !strings.Contains(m.Body, "approved by MacBook") {
+		t.Fatalf("message %+v", m)
+	}
+}
+
+// A link the phone never got to spend announces nothing.
+func TestAnUnapprovedLinkIsNotAnnounced(t *testing.T) {
+	r := newPushRig(t)
+	h := r.hd.routes()
+	r.register(testToken, "entry-admin")
+	desktop := loginWithLabel(t, h, "MacBook")
+	link := mintDeviceLink(t, h, desktop, testAdminPassword)
+	const phone = "198.51.100.20:5000"
+	claim := claimLink(t, h, link.Secret, "Ana's iPhone", phone)
+	if rec := phoneReq(t, h, "/api/auth/device-link/poll", pollBody(claim), phone); rec.Code != 202 {
+		t.Fatalf("poll: %d %s", rec.Code, rec.Body)
+	}
+	r.hd.push.settle()
+	if sent := r.relay.take(); len(sent) != 0 {
+		t.Fatalf("sent %d, want none", len(sent))
+	}
+}
+
+// A browser a phone approved raises the same alarm, and it reaches the phone's
+// other devices through the same route a person's browser takes.
+func TestABrowserAPhoneApprovedIsAnnounced(t *testing.T) {
+	f := newWebFixtureWith(t, webAppHost, nil, testRelay)
+	r := &pushRig{t: t, hd: f.hd, relay: &fakeRelay{}, tok: f.aliceDevice}
+	r.adopt(f.hd.push)
+	r.phone, _ = phoneKey(t)
+	r.register(r.tok, "entry-1")
+	s := newWebSignIn(t, f, browserAddr)
+	claim := claimWebSignIn(t, f, r.tok, s.Code)
+	_, out, _ := pollWebSignIn(t, f, s)
+	approveWebSignIn(t, f, r.tok, claim.ID, out.Number, "")
+	if code, _, _ := pollWebSignIn(t, f, s); code != 200 {
+		t.Fatalf("poll = %d", code)
+	}
+	r.hd.push.settle()
+	sent := r.relay.take()
+	if len(sent) != 1 {
+		t.Fatalf("sent %d, want 1", len(sent))
+	}
+	m := r.open(sent[0])
+	if m.Kind != pushKindDeviceSignedIn || m.Title != "A device signed in" || !strings.Contains(m.Body, "Web browser") {
+		t.Fatalf("message %+v", m)
+	}
+}

@@ -28,8 +28,8 @@ const (
 )
 
 // posterMaxBytes caps the uploaded poster. A 1280x720 JPEG is around 150 KB;
-// this leaves generous room while keeping a stray upload from filling a share
-// directory with something no quota accounts for.
+// this leaves generous room while keeping one stray upload from spending a
+// quota on a picture no card needs at that size.
 const posterMaxBytes = 4 << 20
 
 // pickCardImage decides which image a share's card carries.
@@ -137,7 +137,7 @@ func (h *handler) setPoster(w http.ResponseWriter, r *http.Request) {
 	// taken from as one change, and refuses bytes that do not decode as a
 	// JPEG: the poster is served to strangers as image/jpeg on every host, the
 	// app origin included.
-	switch err := h.fs.SetPoster(v.ID, posterSourceSlug(v), data); {
+	switch err := h.fs.SetPoster(v.ID, v.Owner, posterSourceSlug(v), data); {
 	case errors.Is(err, sharefs.ErrNotFound):
 		writeError(w, http.StatusNotFound, "share not found")
 	case errors.Is(err, sharefs.ErrBadRequest):
@@ -272,7 +272,7 @@ func (h *handler) posterImage(w http.ResponseWriter, r *http.Request) {
 	// expired share and for a suspended or expired OWNER, so a poster cannot
 	// outlive the link it previews. The META read, for the reason thumbImage
 	// takes it: the image is a sidecar, so no file list and no source walk is
-	// needed to answer. visibleShareVia rather than loadPublicShare, because a
+	// needed to answer. visibleShareVia rather than loadPublicShareVia, because a
 	// protected share is REFUSED here rather than shown the password form.
 	v, ok := h.visibleShareVia(r, h.viewMeta)
 	if !ok || v.PasswordHash != "" {
@@ -289,5 +289,9 @@ func (h *handler) posterImage(w http.ResponseWriter, r *http.Request) {
 	// Short, unlike the immutable static tiles: a replaced file should not
 	// leave a stale frame on a CDN for a week.
 	w.Header().Set("Cache-Control", "public, max-age=3600")
-	w.Write(data)
+	// The picture is held in memory until it is sent, so a reader that takes
+	// nothing must not keep it there.
+	sw, clearDeadline := withStallDeadlines(w)
+	defer clearDeadline()
+	sw.Write(data)
 }

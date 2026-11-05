@@ -168,7 +168,19 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p uploadP
 		}
 		h.writeUploadDone(w, entry)
 	}
+	if err := h.fileRoom(p.u, p.id, p.rel); err != nil {
+		writeRefusal(w, err)
+		return
+	}
 	if total == 0 {
+		// An empty file stages no bytes and still takes an inode, so it meets the
+		// disk's admission like any other.
+		hold, err := h.fs.AdmitWrite(p.id, p.u.Username, 0)
+		if err != nil {
+			writeRefusal(w, err)
+			return
+		}
+		defer hold.Release()
 		var probe [1]byte
 		if n, readErr := p.body.Read(probe[:]); n != 0 || !errors.Is(readErr, io.EOF) {
 			writeError(w, http.StatusBadRequest, "body exceeds Upload-Total")
@@ -204,8 +216,11 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p uploadP
 		if f, err := h.db.File(p.id, p.rel); err == nil && committedBy(f, p.session, total) {
 			return errCommittedBySession
 		}
-		_, err := h.db.DeclareFile(p.id, p.rel, total)
-		return err
+		if _, err := h.db.DeclareFile(p.id, p.rel, total); err != nil {
+			return err
+		}
+		h.fs.ChargePart(p.id, p.rel, p.u.Username, total)
+		return nil
 	}
 	st, err := h.fs.WriteRange(p.id, p.rel, hold.Reader(p.body), rg, total, p.session, declare)
 	switch {

@@ -245,6 +245,21 @@ func (db *DB) write(fn func(tx *sql.Tx) error) error {
 	return tx.Commit()
 }
 
+// execCount runs one statement in a write transaction and answers how many
+// rows it affected.
+func (db *DB) execCount(query string, args ...any) (n int, err error) {
+	err = db.write(func(tx *sql.Tx) error {
+		res, err := tx.Exec(query, args...)
+		if err != nil {
+			return err
+		}
+		c, err := res.RowsAffected()
+		n = int(c)
+		return err
+	})
+	return
+}
+
 // read runs fn in one deferred (read) transaction so several statements see
 // one snapshot.
 func (db *DB) read(fn func(tx *sql.Tx) error) error {

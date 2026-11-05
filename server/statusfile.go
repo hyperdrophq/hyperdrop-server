@@ -147,7 +147,7 @@ func reachableFrom(host string, p domain.Ports, probed bool) *bool {
 		return nil
 	}
 	required := []string{p.HTTPS}
-	if strings.HasSuffix(host, "."+ddns.Zone) {
+	if ddns.InFreeZone(host) {
 		required = append(required, p.HTTP)
 	}
 	unknown := false
