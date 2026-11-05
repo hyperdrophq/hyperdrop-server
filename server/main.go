@@ -1693,7 +1693,7 @@ var serverErrorLog = log.New(newHandshakeLog(time.Now), "", 0)
 // keep-alive connections between requests, so it is safe to set. The HTTP/2
 // windows apply where HTTP/2 is negotiated (the HTTPS server).
 func newServer(addr string, h http.Handler) *http.Server {
-	return &http.Server{Addr: addr, Handler: serverGuard.Wrap(serverBodyDeadline.wrap(h)),
+	srv := &http.Server{Addr: addr, Handler: serverGuard.Wrap(serverBodyDeadline.wrap(h)),
 		ErrorLog:          serverErrorLog,
 		ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute,
 		HTTP2: &http.HTTP2Config{
@@ -1701,6 +1701,8 @@ func newServer(addr string, h http.Handler) *http.Server {
 			MaxReceiveBufferPerConnection: h2ConnWindow,
 			MaxReceiveBufferPerStream:     h2StreamWindow,
 		}}
+	serverGuard.AddServer(srv)
+	return srv
 }
 
 // serverGuard refuses new requests on every server this binary starts while the

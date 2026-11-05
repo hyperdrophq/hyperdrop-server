@@ -1,11 +1,15 @@
 package main
 
 import (
+	"bufio"
 	"crypto/tls"
+	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -116,4 +120,41 @@ func TestEveryServerStandsBehindTheLoadGuard(t *testing.T) {
 	}
 	close(release)
 	finished.Wait()
+}
+
+// A connection sitting idle after its one request is dropped when the guard starts
+// refusing, on a real server: it holds memory no request limit can see.
+func TestAnIdleConnectionIsDroppedWhenTheGuardRefuses(t *testing.T) {
+	saved := serverGuard
+	t.Cleanup(func() { serverGuard = saved })
+	var used atomic.Int64
+	used.Store(10)
+	serverGuard = api.NewLoadGuard(func() api.MemoryReading { return api.MemoryReading{Used: used.Load(), Limit: 100} })
+	srv := newServer("", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+	conn, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.Write([]byte("GET / HTTP/1.1\r\nHost: x\r\n\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	r := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(r, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	used.Store(99)
+	serverGuard.Tick()
+	conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := r.ReadByte(); !errors.Is(err, io.EOF) {
+		t.Fatalf("the idle connection stayed: %v", err)
+	}
 }

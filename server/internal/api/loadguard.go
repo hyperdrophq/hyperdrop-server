@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"log"
+	"net"
 	"net/http"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,6 +26,11 @@ import (
 //     honest use for more, whichever route it asks for;
 //   - does the server already hold what free memory pays for? A reading of memory lags
 //     a burst, and a count does not.
+//
+// It counts connections the same way, per address and in total, since one that has
+// sent its request sits idle for as long as keep-alive lets it. While memory or the
+// connections are short keep-alive ends, so a connection lasts one request and the
+// idle ones are dropped first.
 //
 // It also keeps the Go runtime's memory limit within what the machine has free. A limit
 // above that lets the heap take the whole machine, where nothing can be reclaimed and
@@ -54,6 +61,15 @@ const (
 	// memory pays for: a stalled file download on a 0.5 GB server holds about this much
 	// between the program and the kernel's buffers for its connection.
 	guardBytesPerRequest = 128 << 10
+	// guardBytesPerConn is what one open connection is allowed for: an idle one holds
+	// its goroutine, its buffers and its TLS state, 30 to 60 KiB.
+	guardBytesPerConn = 64 << 10
+	// guardConnsPerAddress is how many connections one address may hold, above what
+	// the browsers of a small office keep open.
+	guardConnsPerAddress = 256
+	// guardConnsTightTenths is how full the connections are, in tenths, when keep-alive
+	// ends and the idle ones go; it comes back below half.
+	guardConnsTightTenths = 9
 	// guardRefitEvery is how often the limits follow what the machine has free.
 	guardRefitEvery = time.Minute
 	// guardLeastLimit is the lowest the runtime's memory limit goes, on a machine busy
@@ -79,16 +95,91 @@ type LoadGuard struct {
 	setLimit func(int64)
 	refitAt  time.Time
 
-	mu         sync.Mutex
-	running    int
-	maxRunning int // 0: no limit
-	inFlight   map[string]int
+	// keepAlives switches keep-alive on every server, and keepAlivesOff is what it was
+	// last told.
+	keepAlives    func(bool)
+	keepAlivesOff bool
+
+	mu              sync.Mutex
+	running         int
+	maxRunning      int // 0: no limit
+	inFlight        map[string]int
+	servers         []*http.Server
+	openConns       int
+	maxConns        int // 0: no limit
+	connsPerAddress int
+	connAddr        map[net.Conn]string
+	addrConns       map[string]int
 }
 
 // NewLoadGuard is a guard that reads memory with read.
 func NewLoadGuard(read func() MemoryReading) *LoadGuard {
-	return &LoadGuard{read: read, perAddress: guardPerAddress, alwaysServes: guardAlwaysServes, now: time.Now, giveBack: debug.FreeOSMemory,
-		envLimit: debug.SetMemoryLimit(-1), setLimit: func(n int64) { debug.SetMemoryLimit(n) }, inFlight: map[string]int{}}
+	g := &LoadGuard{read: read, perAddress: guardPerAddress, alwaysServes: guardAlwaysServes, now: time.Now, giveBack: debug.FreeOSMemory,
+		envLimit: debug.SetMemoryLimit(-1), setLimit: func(n int64) { debug.SetMemoryLimit(n) }, inFlight: map[string]int{},
+		connsPerAddress: guardConnsPerAddress, connAddr: map[net.Conn]string{}, addrConns: map[string]int{}}
+	g.keepAlives = g.setKeepAlives
+	return g
+}
+
+// AddServer puts srv under the guard's connection limits.
+func (g *LoadGuard) AddServer(srv *http.Server) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.servers = append(g.servers, srv)
+	srv.ConnState = g.ConnState
+}
+
+// setKeepAlives switches keep-alive on every server. Switching it off drops the
+// connections sitting idle.
+func (g *LoadGuard) setKeepAlives(on bool) {
+	g.mu.Lock()
+	servers := slices.Clone(g.servers)
+	g.mu.Unlock()
+	for _, srv := range servers {
+		srv.SetKeepAlivesEnabled(on)
+	}
+}
+
+// ConnState counts connections. A connection costs memory for as long as it is open
+// with no request running for any other limit to count, so past what free memory pays
+// for one is closed as it is accepted, and past its address's limit at its first
+// request: through a proxy the address is not known before its first bytes are read.
+func (g *LoadGuard) ConnState(c net.Conn, state http.ConnState) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	switch state {
+	case http.StateNew:
+		g.openConns++
+		if g.maxConns > 0 && g.openConns > g.maxConns {
+			_ = c.Close()
+		}
+	case http.StateActive:
+		if _, seen := g.connAddr[c]; seen {
+			return
+		}
+		addr := connAddrKey(c)
+		g.connAddr[c] = addr
+		g.addrConns[addr]++
+		if g.addrConns[addr] > g.connsPerAddress {
+			_ = c.Close()
+		}
+	case http.StateClosed, http.StateHijacked:
+		g.openConns--
+		if addr, seen := g.connAddr[c]; seen {
+			delete(g.connAddr, c)
+			if g.addrConns[addr]--; g.addrConns[addr] == 0 {
+				delete(g.addrConns, addr)
+			}
+		}
+	}
+}
+
+func connAddrKey(c net.Conn) string {
+	remote := c.RemoteAddr().String()
+	if host, _, err := net.SplitHostPort(remote); err == nil {
+		return addrKey(host)
+	}
+	return remote
 }
 
 // Run reads memory until ctx ends.
@@ -118,7 +209,8 @@ func (g *LoadGuard) Tick() {
 		g.refitAt = now
 		g.setLimit(fittedLimit(r, g.envLimit))
 		g.mu.Lock()
-		g.maxRunning = max(g.maxRunning, runningLimit(r))
+		g.maxRunning = max(g.maxRunning, freeMemoryPaysFor(r, guardBytesPerRequest))
+		g.maxConns = max(g.maxConns, freeMemoryPaysFor(r, guardBytesPerConn))
 		g.mu.Unlock()
 		r = g.read()
 	}
@@ -134,6 +226,19 @@ func (g *LoadGuard) Tick() {
 	case r.clear() && g.shedding.Swap(false):
 		log.Printf("load guard: taking requests again, %d MiB used of %d, %d MiB of %d free on the machine",
 			r.Used>>20, r.Limit>>20, r.Available>>20, r.Total>>20)
+	}
+	g.mu.Lock()
+	full := g.maxConns > 0 && g.openConns*10 >= g.maxConns*guardConnsTightTenths
+	roomy := g.maxConns == 0 || g.openConns*2 < g.maxConns
+	g.mu.Unlock()
+	shedding := g.shedding.Load()
+	switch {
+	case (shedding || full) && !g.keepAlivesOff:
+		g.keepAlivesOff = true
+		g.keepAlives(false)
+	case !shedding && roomy && g.keepAlivesOff:
+		g.keepAlivesOff = false
+		g.keepAlives(true)
 	}
 }
 
@@ -178,15 +283,16 @@ func fittedLimit(r MemoryReading, env int64) int64 {
 	return min(env, max(r.Used+r.Available-availableFloor(r.Total), guardLeastLimit))
 }
 
-// runningLimit is how many requests the machine's free memory pays for, down to the
-// few that always run; 0, no limit, on a system that cannot report it. The guard keeps
-// the highest it has read: free memory falls under load, and a limit that followed it
-// down would refuse every page while a queue of zips held all it allowed.
-func runningLimit(r MemoryReading) int {
+// freeMemoryPaysFor is how many of something costing each bytes the machine's free
+// memory pays for, down to the few that always run; 0, no limit, on a system that
+// cannot report it. The guard keeps the highest it has read: free memory falls under
+// load, and a limit that followed it down would refuse every page while a queue of
+// zips held all it allowed.
+func freeMemoryPaysFor(r MemoryReading, each int64) int {
 	if r.Total == 0 {
 		return 0
 	}
-	return max(guardAlwaysServes, int((r.Available-availableClear(r.Total))/guardBytesPerRequest))
+	return max(guardAlwaysServes, int((r.Available-availableClear(r.Total))/each))
 }
 
 // Wrap puts the guard in front of next.

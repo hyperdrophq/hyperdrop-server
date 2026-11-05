@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -18,6 +19,7 @@ func testGuard(perAddress int) (*LoadGuard, *MemoryReading) {
 	g.perAddress = perAddress
 	g.alwaysServes = 0
 	g.setLimit = func(int64) {}
+	g.keepAlives = func(bool) {}
 	return g, reading
 }
 
@@ -322,13 +324,13 @@ func TestRunningRequestsAreWhatFreeMemoryPaysFor(t *testing.T) {
 	total := int64(451 << 20)
 	free := int64(232 << 20)
 	want := int((free - availableClear(total)) / guardBytesPerRequest)
-	if got := runningLimit(MemoryReading{Total: total, Available: free}); got != want {
+	if got := freeMemoryPaysFor(MemoryReading{Total: total, Available: free}, guardBytesPerRequest); got != want {
 		t.Errorf("got %d, want %d", got, want)
 	}
-	if got := runningLimit(MemoryReading{}); got != 0 {
+	if got := freeMemoryPaysFor(MemoryReading{}, guardBytesPerRequest); got != 0 {
 		t.Errorf("an unknown machine limits to %d, want none", got)
 	}
-	if got := runningLimit(MemoryReading{Total: total, Available: 1 << 20}); got != guardAlwaysServes {
+	if got := freeMemoryPaysFor(MemoryReading{Total: total, Available: 1 << 20}, guardBytesPerRequest); got != guardAlwaysServes {
 		t.Errorf("a machine already short limits to %d, want the %d that always run", got, guardAlwaysServes)
 	}
 }
@@ -412,5 +414,132 @@ func TestAFloodDoesNotLowerWhatFreeMemoryPaysFor(t *testing.T) {
 	g.Tick()
 	if g.maxRunning <= calm {
 		t.Errorf("more free memory left the limit at %d", g.maxRunning)
+	}
+}
+
+// fakeConn is a connection a test opens by hand.
+type fakeConn struct {
+	net.Conn
+	addr   string
+	closed bool
+}
+
+func (c *fakeConn) RemoteAddr() net.Addr {
+	a, _ := net.ResolveTCPAddr("tcp", c.addr)
+	return a
+}
+
+func (c *fakeConn) Close() error { c.closed = true; return nil }
+
+// A connection that has sent its one request costs memory for as long as it sits
+// idle, with no request running for any other limit to count.
+func TestOneAddressHoldsOnlySoManyConnections(t *testing.T) {
+	g, _ := testGuard(1000)
+	g.connsPerAddress = 2
+	open := func(addr string) *fakeConn {
+		c := &fakeConn{addr: addr}
+		g.ConnState(c, http.StateNew)
+		g.ConnState(c, http.StateActive)
+		return c
+	}
+	a, b := open("[2001:db8:1:2::5]:1"), open("[2001:db8:1:2::9]:2")
+	if a.closed || b.closed {
+		t.Fatal("closed inside the address's limit")
+	}
+	c := open("[2001:db8:1:2::7]:3")
+	if !c.closed {
+		t.Fatal("the same /64 went past its limit")
+	}
+	g.ConnState(c, http.StateClosed)
+	if other := open("[2001:db8:1:3::5]:1"); other.closed {
+		t.Fatal("another /64 was closed")
+	}
+	g.ConnState(a, http.StateActive)
+	if a.closed {
+		t.Fatal("a second request on one connection counted twice")
+	}
+	g.ConnState(a, http.StateClosed)
+	if d := open("[2001:db8:1:2::8]:4"); d.closed {
+		t.Fatal("a connection freed was not offered again")
+	}
+}
+
+// The total is judged when the connection is accepted, before it costs anything more:
+// through a proxy its address is not known until its first bytes are read.
+func TestTheServerHoldsOnlyTheConnectionsMemoryPaysFor(t *testing.T) {
+	g, _ := testGuard(1000)
+	g.maxConns = 2
+	a, b, c := &fakeConn{addr: "203.0.113.1:1"}, &fakeConn{addr: "203.0.113.2:1"}, &fakeConn{addr: "203.0.113.3:1"}
+	g.ConnState(a, http.StateNew)
+	g.ConnState(b, http.StateNew)
+	g.ConnState(c, http.StateNew)
+	if a.closed || b.closed || !c.closed {
+		t.Fatalf("closed %v %v %v", a.closed, b.closed, c.closed)
+	}
+	g.ConnState(c, http.StateClosed)
+	g.ConnState(a, http.StateClosed)
+	d := &fakeConn{addr: "203.0.113.4:1"}
+	g.ConnState(d, http.StateNew)
+	if d.closed {
+		t.Fatal("a connection freed was not offered again")
+	}
+}
+
+// Idle connections go first: while memory is short or the connections nearly full,
+// each one lasts one request, and those sitting idle are dropped.
+func TestKeepAlivesEndWhileMemoryOrConnectionsAreShort(t *testing.T) {
+	g, reading := testGuard(1000)
+	var told []bool
+	g.keepAlives = func(on bool) { told = append(told, on) }
+	g.Tick()
+	if len(told) != 0 {
+		t.Fatalf("told %v with nothing wrong", told)
+	}
+	reading.Used = 95
+	g.Tick()
+	if len(told) != 1 || told[0] {
+		t.Fatalf("told %v past the memory line", told)
+	}
+	reading.Used = 10
+	g.Tick()
+	if len(told) != 2 || !told[1] {
+		t.Fatalf("told %v with memory clear", told)
+	}
+	g.maxConns = 10
+	var conns []*fakeConn
+	for range 9 {
+		c := &fakeConn{addr: "203.0.113.1:1"}
+		g.ConnState(c, http.StateNew)
+		conns = append(conns, c)
+	}
+	g.Tick()
+	if len(told) != 3 || told[2] {
+		t.Fatalf("told %v with connections nearly full", told)
+	}
+	for _, c := range conns[:6] {
+		g.ConnState(c, http.StateClosed)
+	}
+	g.Tick()
+	if len(told) != 4 || !told[3] {
+		t.Fatalf("told %v with connections free again", told)
+	}
+}
+
+// A flood must not lower what free memory pays for here either.
+func TestAFloodDoesNotLowerTheConnectionsMemoryPaysFor(t *testing.T) {
+	g, reading := testGuard(1000)
+	now := time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
+	g.now = func() time.Time { return now }
+	reading.Total, reading.Available = 451<<20, 232<<20
+	g.Tick()
+	calm := g.maxConns
+	if want := int((232<<20 - availableClear(451<<20)) / guardBytesPerConn); calm != want {
+		t.Fatalf("a calm machine pays for %d, want %d", calm, want)
+	}
+	reading.Available = 100 << 20
+	now = now.Add(guardRefitEvery)
+	g.Tick()
+	if g.maxConns != calm {
+		t.Errorf("under load the limit went from %d to %d", calm, g.maxConns)
 	}
 }
