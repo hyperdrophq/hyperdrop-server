@@ -19,6 +19,8 @@ type File struct {
 	Pending              bool
 	CommittedAt, AddedAt *time.Time
 	UploadSession        string
+	// zipCRC is the column as stored; CRC32 reads it.
+	zipCRC string
 }
 
 // Scheduled is one scheduled change; Kind is "password" or "expiry".

@@ -125,6 +125,7 @@ CREATE TABLE files (
   upload_session TEXT NOT NULL DEFAULT '',       -- the inbox's per-sender grouping
   declared_at    INTEGER,                        -- when the pending row was declared
   fold_key       TEXT,                           -- shareid.FoldPath(path), the case-folding lookup's key; ADDITIVE at stamp 1 (additive.go)
+  zip_crc        TEXT,                           -- the CRC-32 a zip stream measured, bound to the bytes (zipcrc.go); ADDITIVE at stamp 1
   PRIMARY KEY (share_id, path)
 ) STRICT, WITHOUT ROWID;
 

@@ -41,6 +41,7 @@ var additiveColumns = []struct{ table, column, decl string }{
 	{"device_links", "stepped_up", "INTEGER"},
 	{"files", "fold_key", "TEXT"},
 	{"folders", "fold_key", "TEXT"},
+	{"files", "zip_crc", "TEXT"},
 }
 
 // additiveObjects run after additiveColumns; each is idempotent.

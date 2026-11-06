@@ -89,19 +89,19 @@ func finishShareWrite(tx *sql.Tx, h shareHead, id string, maxFiles int) (Share, 
 // answers from its own read after the edit commits.
 const editWindow = DefaultMaxFilesPerShare
 
-const fileCols = `path, slug, size, sha256, mime, pending, committed_at, added_at, upload_session`
+const fileCols = `path, slug, size, sha256, mime, pending, committed_at, added_at, upload_session, zip_crc`
 
 // scanFileRow maps one files row selected in fileCols order onto a File.
 // extra receives any columns the query selects after them.
 func scanFileRow(sc rowScanner, extra ...any) (File, error) {
 	var f File
-	var sha sql.NullString
+	var sha, crc sql.NullString
 	var ca, aa sql.NullInt64
-	dest := append([]any{&f.Path, &f.Slug, &f.Size, &sha, &f.Mime, &f.Pending, &ca, &aa, &f.UploadSession}, extra...)
+	dest := append([]any{&f.Path, &f.Slug, &f.Size, &sha, &f.Mime, &f.Pending, &ca, &aa, &f.UploadSession, &crc}, extra...)
 	if err := sc.Scan(dest...); err != nil {
 		return File{}, err
 	}
-	f.SHA256 = sha.String
+	f.SHA256, f.zipCRC = sha.String, crc.String
 	f.CommittedAt, f.AddedAt = fromNSPtr(ca), fromNSPtr(aa)
 	return f, nil
 }
