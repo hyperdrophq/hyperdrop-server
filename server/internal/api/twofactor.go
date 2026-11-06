@@ -108,6 +108,10 @@ func (h *handler) stepUp(w http.ResponseWriter, r *http.Request, password, code 
 		return false
 	}
 	defer att.abandon()
+	if until, over := h.signInMeter.over(u.Username); over {
+		writeLockedOut(w, until, now, "too many password checks for this account, try again later")
+		return false
+	}
 	switch _, err := h.authenticate(r.Context(), clientIP(r), u.Username, password); {
 	case errors.Is(err, metadb.ErrBadCredentials):
 		if !lockedOutBy(w, att, u.Username, writeStepUpLockedOut) {
@@ -118,6 +122,7 @@ func (h *handler) stepUp(w http.ResponseWriter, r *http.Request, password, code 
 		writeAuthenticateError(w, r, err)
 		return false
 	}
+	h.signInMeter.spend(u.Username)
 	switch {
 	case withCode:
 		if err := h.db.VerifySecondFactor(u.Username, code, now); err != nil {
