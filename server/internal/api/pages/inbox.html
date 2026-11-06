@@ -67,8 +67,9 @@ var zone = document.getElementById("zone");
 var pick = document.getElementById("pick");
 var rows = document.getElementById("rows");
 var queue = [], busy = false;
-// A busy server (429, a slot past its bound), an upload that stalled (408)
-// and a dropped connection are retried, each after a longer wait.
+// A busy server (429, a slot past its bound; 503, the load guard, its body a
+// page), an upload that stalled (408) and a dropped connection are retried,
+// each after a longer wait.
 var RETRIES = 4;
 
 zone.addEventListener("click", function () { pick.click(); });
@@ -146,8 +147,8 @@ function send(job) {
       busy = false; pump();
       return;
     }
-    if (xhr.status === 429 || xhr.status === 408) {
-      var busyServer = xhr.status === 429;
+    if (xhr.status === 429 || xhr.status === 503 || xhr.status === 408) {
+      var busyServer = xhr.status !== 408;
       if (retry(job, parseInt(xhr.getResponseHeader("Retry-After"), 10), busyServer ? "busy" : "stalled")) return;
       fail(job, busyServer ? "failed: the server is busy, try again in a moment"
                            : "failed: the upload stalled, try again");
