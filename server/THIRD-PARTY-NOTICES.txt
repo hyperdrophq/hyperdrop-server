@@ -14,7 +14,7 @@ github.com/caddyserver/zerossl v0.1.5 (MIT)
 github.com/dustin/go-humanize v1.0.1 (MIT)
 github.com/google/uuid v1.6.0 (BSD-3-Clause)
 github.com/huin/goupnp v1.3.0 (BSD-2-Clause)
-github.com/klauspost/compress v1.19.0 (BSD-3-Clause, Apache-2.0 and MIT, by directory)
+github.com/klauspost/compress v1.20.3 (BSD-3-Clause, Apache-2.0 and MIT, by directory)
 github.com/klauspost/cpuid/v2 v2.3.0 (MIT)
 github.com/libdns/libdns v1.1.1 (MIT)
 github.com/mholt/acmez/v3 v3.1.6 (Apache-2.0)
@@ -475,11 +475,11 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ================================================================================
-github.com/klauspost/compress v1.19.0
+github.com/klauspost/compress v1.20.3
 
 Licence: BSD-3-Clause, Apache-2.0 and MIT, by directory
 What it is: compiled into the server for Linux
-From: the Go module github.com/klauspost/compress v1.19.0
+From: the Go module github.com/klauspost/compress v1.20.3
 
 Copyright (c) 2012 The Go Authors. All rights reserved.
 Copyright (c) 2019 Klaus Post. All rights reserved.
