@@ -268,7 +268,8 @@ func TestADeclaredZipStopsAtAMissingFile(t *testing.T) {
 	if err := os.Remove(p); err != nil {
 		t.Fatal(err)
 	}
-	rec := doReq(t, h, "GET", "/zip/"+id, "", "")
+	rec := httptest.NewRecorder()
+	serveUntilAborted(t, h, rec, httptest.NewRequest(http.MethodGet, "/zip/"+id, nil))
 	if rec.Header().Get("Content-Length") == "" {
 		t.Fatal("the archive declared no length; the case under test is the declared one")
 	}

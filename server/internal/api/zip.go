@@ -2,7 +2,10 @@ package api
 
 import (
 	"archive/zip"
+	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +19,7 @@ import (
 	"time"
 
 	"hyperdrop/server/internal/linked"
+	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/shareid"
 )
 
@@ -172,54 +176,6 @@ func (s *stallWriter) judgeRate() error {
 	return nil
 }
 
-// zipNoZip64 is the boundary above which the zip needs zip64 records (whose
-// lengths the size predictor doesn't model): any single file, or the whole
-// archive, at or past 4 GiB.
-const zipNoZip64 = 1<<32 - 1
-
-// zipTotalSize predicts the exact byte length of the store-mode zip stream
-// for entries by dry-running the very writer zipShare uses with empty
-// bodies (headers, descriptors and central directory have data-independent
-// lengths) and adding the raw data lengths. ok=false when the archive
-// would need zip64 records or 65k+ entries; callers fall back to a
-// chunked stream with no declared length there.
-func zipTotalSize(entries []fileView, modified time.Time) (int64, bool) {
-	if len(entries) >= 0xFFFF {
-		return 0, false
-	}
-	var data int64
-	for _, f := range entries {
-		if f.Size >= zipNoZip64 {
-			return 0, false
-		}
-		data += f.Size
-	}
-	cw := &countingWriter{}
-	zw := zip.NewWriter(cw)
-	for _, f := range entries {
-		if _, err := zw.CreateHeader(&zip.FileHeader{Name: f.Path, Method: zip.Store, Modified: modified}); err != nil {
-			return 0, false
-		}
-	}
-	if err := zw.Close(); err != nil {
-		return 0, false
-	}
-	total := cw.n + data
-	if total >= zipNoZip64 {
-		return 0, false
-	}
-	return total, true
-}
-
-type countingWriter struct{ n int64 }
-
-func (c *countingWriter) Write(p []byte) (int, error) {
-	c.n += int64(len(p))
-	return len(p), nil
-}
-
-var _ io.Writer = (*countingWriter)(nil)
-
 // zipDownloadName is the archive's basename before the .zip suffix: the
 // share's name, or its ID when it has none. Shared by stored and live /zip so
 // the same share never downloads under two different names depending on
@@ -259,9 +215,10 @@ func zipFolderEntries(files []fileView, dir string) ([]fileView, bool) {
 }
 
 // zipShare streams the whole share as an uncompressed zip (Store method: no
-// point recompressing arbitrary user files; streaming stays CPU-cheap).
-// When the archive fits without zip64 records the response carries an exact
-// Content-Length, so recipients get a real progress bar.
+// point recompressing arbitrary user files; streaming stays CPU-cheap). A share of
+// stored files is one fixed archive with an exact Content-Length and a validator, so a
+// download cut off continues where it stopped (serveStoredZip); one with a linked source
+// is walked live and carries neither (streamLinkedZip).
 //
 // The gate reads the row alone and the file list waits for both stream slots,
 // so a request the password refuses, and every request queued for a slot, holds
@@ -350,7 +307,6 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 		h.renderWaiting(w, v, nil, false)
 		return
 	}
-	id := v.ID
 	name := zipDownloadName(v)
 
 	entries := v.Files
@@ -362,31 +318,45 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 		}
 		name = zipFolderName(dir)
 	}
-	if !owned {
+	if !owned && r.Method != http.MethodHead {
 		h.recordVisit(v, h.visitorToken(r))
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Path < entries[j].Path })
-	now := time.Now()
 
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", dispositionHeader(false, name+".zip"))
-	declared := false
-	if !v.Linked() {
-		if size, ok := zipTotalSize(entries, now); ok {
-			w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
-			declared = true
-		}
+	if v.Linked() {
+		h.streamLinkedZip(w, r, v, dir, entries, listBytes)
+		return
 	}
+	h.serveStoredZip(w, r, v, dir, entries, listBytes)
+}
 
+// zipStream is the writer a stream's bytes go through, and the call that ends it.
+func zipStream(w http.ResponseWriter, listBytes int64) (*stallWriter, func()) {
 	rc := http.NewResponseController(w)
-	// The connection outlives this response (keep-alive), so the deadline
-	// the stream set must not outlive it too.
-	defer func() { _ = rc.SetWriteDeadline(time.Time{}) }()
 	sw := newStallWriter(w, rc, zipStallTimeout, zipMinRate)
 	sw.yield = func() bool { return zipSlots.handOver(listBytes) }
 	counts, untrack := zipSlots.track()
-	defer untrack()
 	sw.counted = counts
+	return sw, func() {
+		untrack()
+		// The connection outlives this response (keep-alive), so the deadline
+		// the stream set must not outlive it too.
+		_ = rc.SetWriteDeadline(time.Time{})
+	}
+}
+
+// streamLinkedZip walks a share with a linked source. Its files are whatever the walk
+// finds and no row holds their CRCs, so it declares no length and promises no bytes: an
+// entry gone by the time it is reached is left out, and the visitor starts over.
+func (h *handler) streamLinkedZip(w http.ResponseWriter, r *http.Request, v shareView, dir string, entries []fileView, listBytes int64) {
+	if r.Method == http.MethodHead {
+		return
+	}
+	now := time.Now()
+	sw, end := zipStream(w, listBytes)
+	defer end()
 	zw := zip.NewWriter(sw)
 	open := h.entryOpener(v)
 	defer open.Close()
@@ -398,22 +368,8 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 		// Each entry opens under the share's swap lock (openStored), so it
 		// is one version of that file; entries opened on either side of a
 		// publish's commit carry their own side's bytes.
-		src, _, opened, err := open.open(entry)
-		if err == nil && declared && opened.Size != f.Size {
-			src.Close()
-			err = fmt.Errorf("%s changed size while the stream ran", entry.Path)
-		}
+		src, _, _, err := open.open(entry)
 		if err != nil {
-			// A file deleted, or committed at another size, while the stream
-			// runs. Without a declared length the archive simply goes on
-			// without a deleted file and carries a resized one; with one,
-			// either would end the body off its Content-Length, so the stream
-			// is abandoned instead and the client sees a failed download
-			// rather than a damaged archive.
-			if declared {
-				log.Printf("zip %s: %v", id, err)
-				return
-			}
 			continue
 		}
 		dst, err := zw.CreateHeader(&zip.FileHeader{Name: f.Path, Method: zip.Store, Modified: now})
@@ -423,15 +379,167 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 		src.Close()
 		if err != nil {
 			// Headers are already sent; all we can do is abort the stream.
-			log.Printf("zip %s: %v", id, err)
+			log.Printf("zip %s: %v", v.ID, err)
 			abortSlowStream(err)
 			return
 		}
 	}
 	if err := zw.Close(); err != nil {
-		log.Printf("zip %s: %v", id, err)
+		log.Printf("zip %s: %v", v.ID, err)
 		abortSlowStream(err)
 	}
+}
+
+// serveStoredZip answers a share of stored files: the whole archive, or the one range a
+// resume asks for. Every failure past the headers drops the connection, so the client
+// sees a download it can resume rather than a short file it takes for whole.
+func (h *handler) serveStoredZip(w http.ResponseWriter, r *http.Request, v shareView, dir string, entries []fileView, listBytes int64) {
+	files := make([]zipFile, len(entries))
+	for i, f := range entries {
+		crc, known := f.CRC32()
+		files[i] = zipFile{name: f.Path, size: f.Size, modified: zipEntryTime(f), crc: crc, hasCRC: known}
+	}
+	a := newZipArchive(files)
+	etag := zipETag(v.ID, dir, entries)
+	w.Header().Set("Accept-Ranges", "bytes")
+	w.Header().Set("ETag", etag)
+	start, end, partial := int64(0), a.total-1, false
+	if rng := r.Header.Get("Range"); rng != "" && r.Method == http.MethodGet {
+		// A validator that does not match means another archive: the whole of this
+		// one, never its tail stitched onto the other's head. Only the ETag can say:
+		// a date cannot prove the bytes are the same.
+		if ifRange := r.Header.Get("If-Range"); ifRange == "" || ifRange == etag {
+			if zipRangePastEnd(rng, a.total) {
+				w.Header().Del("Content-Type")
+				w.Header().Del("Content-Disposition")
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", a.total))
+				w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+				return
+			}
+			if s, e, p, ok := parseLiveShareRange(rng, a.total); ok {
+				start, end, partial = s, e, p
+			}
+		}
+	}
+	w.Header().Set("Content-Length", strconv.FormatInt(end-start+1, 10))
+	if partial {
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, a.total))
+		w.WriteHeader(http.StatusPartialContent)
+	}
+	if r.Method == http.MethodHead {
+		return
+	}
+	sw, finish := zipStream(w, listBytes)
+	defer finish()
+	src := &zipStoredSource{h: h, id: v.ID, dir: dir, entries: entries, opener: h.entryOpener(v), flushedAt: time.Now()}
+	defer src.opener.Close()
+	out := bufio.NewWriter(sw)
+	err := a.writeRange(r.Context(), out, start, end, src)
+	if err == nil {
+		err = out.Flush()
+	}
+	src.flush()
+	if err != nil {
+		log.Printf("zip %s: %v", v.ID, err)
+		panic(http.ErrAbortHandler)
+	}
+}
+
+// zipRangePastEnd reports a single range that starts at or past the archive's end, the
+// one form answered 416: anything else a server may ignore.
+func zipRangePastEnd(header string, total int64) bool {
+	spec, ok := strings.CutPrefix(header, "bytes=")
+	if !ok || strings.Contains(spec, ",") {
+		return false
+	}
+	first, _, ok := strings.Cut(spec, "-")
+	if !ok || first == "" {
+		return false
+	}
+	n, err := strconv.ParseInt(first, 10, 64)
+	return err == nil && n >= total
+}
+
+// zipEntryTime is the time an entry carries: when the file was uploaded, in UTC, so
+// the same file reads the same on every request and in every server's time zone.
+func zipEntryTime(f fileView) time.Time {
+	switch {
+	case f.CommittedAt != nil:
+		return f.CommittedAt.UTC()
+	case f.AddedAt != nil:
+		return f.AddedAt.UTC()
+	}
+	return time.Date(1980, 1, 1, 0, 0, 0, 0, time.UTC)
+}
+
+// zipETag names one archive: the share, the folder, and every entry's name, bytes and
+// time. Two responses under one tag are the same bytes, which is what lets a resume be
+// stitched to what came before.
+func zipETag(id, dir string, entries []fileView) string {
+	sum := sha256.New()
+	fmt.Fprintf(sum, "zip1\x00%s\x00%s\x00", id, dir)
+	for _, f := range entries {
+		fmt.Fprintf(sum, "%s\x00%d\x00%s\x00%d\n", f.Path, f.Size, f.SHA256, zipEntryTime(f).Unix())
+	}
+	return `"` + hex.EncodeToString(sum.Sum(nil)[:16]) + `"`
+}
+
+// zipCRCFlushAfter and zipCRCFlushEvery are how many measured CRCs, or how long, a
+// stream holds before writing them: a stream cut off keeps what it wrote, and most
+// streams measure nothing.
+const (
+	zipCRCFlushAfter = 256
+	zipCRCFlushEvery = 5 * time.Second
+)
+
+// zipStoredSource opens a stored archive's files and keeps the CRCs its stream measures.
+type zipStoredSource struct {
+	h         *handler
+	id, dir   string
+	entries   []fileView
+	opener    *entryOpener
+	measured  []metadb.FileCRC
+	flushedAt time.Time
+}
+
+// open opens entry i, which must still be the bytes the archive was laid out for. The
+// stream has declared its length and may hold their CRC, so other bytes end it.
+func (s *zipStoredSource) open(i int) (io.ReadSeekCloser, error) {
+	f := s.entries[i]
+	// The entry's Path is the name INSIDE the archive, which a folder zip has rebased;
+	// the bytes are always opened at the share-relative path.
+	full := path.Join(s.dir, f.Path)
+	entry := f
+	entry.Path = full
+	// It opens under the share's swap lock (openStored), so it is one version of the file.
+	src, _, opened, err := s.opener.open(entry)
+	if err != nil {
+		return nil, err
+	}
+	if opened.Size != f.Size || opened.SHA256 != f.SHA256 {
+		src.Close()
+		return nil, fmt.Errorf("%s changed while the stream ran", full)
+	}
+	return src, nil
+}
+
+func (s *zipStoredSource) measuredCRC(i int, crc uint32) {
+	f := s.entries[i]
+	s.measured = append(s.measured, metadb.FileCRC{Path: path.Join(s.dir, f.Path), SHA256: f.SHA256, CRC32: crc})
+	if len(s.measured) >= zipCRCFlushAfter || time.Since(s.flushedAt) >= zipCRCFlushEvery {
+		s.flush()
+	}
+}
+
+func (s *zipStoredSource) flush() {
+	s.flushedAt = time.Now()
+	if len(s.measured) == 0 {
+		return
+	}
+	if err := s.h.db.SetFileCRCs(s.id, s.measured); err != nil {
+		log.Printf("zip %s: keeping CRCs: %v", s.id, err)
+	}
+	s.measured = s.measured[:0]
 }
 
 // zipCopyBufs pools what a stream copies through, one chunk each: a client that stops
