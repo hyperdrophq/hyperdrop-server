@@ -537,6 +537,24 @@ conf_get() {
     sed -n "s/^$1=//p" "$VAR/hyperdrop.conf" | sed -n '1{s/^"\(.*\)"$/\1/;p;}'
 }
 
+# held_plain answers 0 when held, in the private directory conf_set entered, is
+# a regular file with no name but held and the conf. A root file linked at the
+# conf always has its own name too, so it counts three, or two with the conf not
+# its other name, whenever the service plants or removes that link: one look at the
+# conf reads its inode and its count at one instant. A count of one is a conf
+# replaced since the link was made, which nothing else names.
+held_plain() {
+    [ -f held ] && [ ! -L held ] || return 1
+    # shellcheck disable=SC2012,SC2046 # ls is on every DSM; the fields are wanted split
+    set -- $(ls -ldi held 2>/dev/null)
+    inode=$1
+    [ "$3" = "1" ] && return 0
+    [ "$3" = "2" ] || return 1
+    # shellcheck disable=SC2012,SC2046 # the same
+    set -- $(ls -ldi "$VAR/hyperdrop.conf" 2>/dev/null)
+    [ "${1:-}" = "$inode" ] && [ "${3:-}" = "2" ]
+}
+
 # conf_set KEY VALUE rewrites the one line KEY has in the conf (adding it
 # when absent) and leaves every other line as it was. The proxy list is
 # written in double quotes, as it may hold spaces (so may the shared folder's
@@ -554,10 +572,11 @@ conf_set() {
     private=$(mktemp -d "$VAR/.conf_set.XXXXXX") || return 1
     (
         enter_private "$private" || exit 1
-        # The conf is renamed in before it is judged, which does not follow a
-        # link, so what plain_file judges is what awk reads.
+        # The conf is hard linked in before it is judged, which does not follow a
+        # link, so what held_plain judges is what awk reads, and the conf stands
+        # at its path until the new text replaces it.
         src=/dev/null
-        if mv -f "$VAR/hyperdrop.conf" held 2>/dev/null && plain_file held; then
+        if ln "$VAR/hyperdrop.conf" held 2>/dev/null && held_plain; then
             src=held
         fi
         if awk -v key="$1=" '
@@ -568,8 +587,7 @@ conf_set() {
             rm -f held
             exit 0
         fi
-        rm -f new
-        [ ! -e held ] || replace_with held "$VAR/hyperdrop.conf"
+        rm -f new held
         exit 1
     )
     status=$?
