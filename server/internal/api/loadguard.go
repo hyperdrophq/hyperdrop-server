@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"container/list"
 	"context"
 	"log"
 	"net"
@@ -66,8 +67,10 @@ const (
 	// its goroutine, its buffers and its TLS state, 30 to 60 KiB.
 	guardBytesPerConn = 64 << 10
 	// guardConnsPerAddress is how many connections one address may hold, above what
-	// the browsers of a small office keep open.
-	guardConnsPerAddress = 256
+	// the browsers of a small office keep open. guardConnsAddressShare lowers it on a
+	// server that holds few: an address gets at most this fraction of them.
+	guardConnsPerAddress   = 256
+	guardConnsAddressShare = 4
 	// guardConnsTightTenths is how full the connections are, in tenths, when keep-alive
 	// ends and the idle ones go; it comes back below half.
 	guardConnsTightTenths = 9
@@ -116,13 +119,18 @@ type LoadGuard struct {
 	connAddr        map[net.Conn]string
 	addrConns       map[string]int
 	idleSince       map[net.Conn]time.Time
+	// silent holds the connections that have not yet sent anything, oldest first, and
+	// silentAt where each one is in it.
+	silent   *list.List
+	silentAt map[net.Conn]*list.Element
 }
 
 // NewLoadGuard is a guard that reads memory with read.
 func NewLoadGuard(read func() MemoryReading) *LoadGuard {
 	g := &LoadGuard{read: read, perAddress: guardPerAddress, alwaysServes: guardAlwaysServes, now: time.Now, giveBack: debug.FreeOSMemory,
 		envLimit: debug.SetMemoryLimit(-1), setLimit: func(n int64) { debug.SetMemoryLimit(n) }, inFlight: map[string]int{},
-		connsPerAddress: guardConnsPerAddress, connAddr: map[net.Conn]string{}, addrConns: map[string]int{}, idleSince: map[net.Conn]time.Time{}}
+		connsPerAddress: guardConnsPerAddress, connAddr: map[net.Conn]string{}, addrConns: map[string]int{}, idleSince: map[net.Conn]time.Time{},
+		silent: list.New(), silentAt: map[net.Conn]*list.Element{}}
 	g.keepAlives = g.setKeepAlives
 	return g
 }
@@ -148,31 +156,37 @@ func (g *LoadGuard) setKeepAlives(on bool) {
 }
 
 // ConnState counts connections. A connection costs memory for as long as it is open
-// with no request running for any other limit to count, so past what free memory pays
-// for one is closed as it is accepted, and past its address's limit as soon as its
-// address is known: as it is accepted, or through a listed proxy, whose header is read
-// from the connection, at its first request.
+// with no request running for any other limit to count, so what free memory pays for is
+// all the server holds. At that limit the oldest connection that has never sent anything
+// is closed to make room, so a silent flood pushes itself out and a newcomer gets in;
+// with none to close, the newcomer is. Past its address's limit a connection is closed as
+// soon as its address is known: as it is accepted, or through a listed proxy, whose header
+// is read from the connection, at its first request.
 func (g *LoadGuard) ConnState(c net.Conn, state http.ConnState) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	switch state {
 	case http.StateNew:
 		g.openConns++
-		if g.maxConns > 0 && g.openConns > g.maxConns {
+		if addr := addressAtAccept(c); addr != nil && g.countConnLocked(c, addr) {
+			return
+		}
+		if g.maxConns > 0 && g.openConns > g.maxConns && !g.closeOldestSilentLocked() {
 			_ = c.Close()
 			return
 		}
-		if addr := addressAtAccept(c); addr != nil {
-			g.countConnLocked(c, addr)
-		}
+		g.silentAt[c] = g.silent.PushBack(c)
 	case http.StateActive:
+		g.forgetSilentLocked(c)
 		delete(g.idleSince, c)
 		if _, seen := g.connAddr[c]; !seen {
 			g.countConnLocked(c, c.RemoteAddr())
 		}
 	case http.StateIdle:
+		g.forgetSilentLocked(c)
 		g.idleSince[c] = g.now()
 	case http.StateClosed, http.StateHijacked:
+		g.forgetSilentLocked(c)
 		delete(g.idleSince, c)
 		g.openConns--
 		if addr, seen := g.connAddr[c]; seen {
@@ -184,13 +198,42 @@ func (g *LoadGuard) ConnState(c net.Conn, state http.ConnState) {
 	}
 }
 
-func (g *LoadGuard) countConnLocked(c net.Conn, remote net.Addr) {
+func (g *LoadGuard) forgetSilentLocked(c net.Conn) {
+	if e, ok := g.silentAt[c]; ok {
+		g.silent.Remove(e)
+		delete(g.silentAt, c)
+	}
+}
+
+// closeOldestSilentLocked closes the connection silent longest and reports whether there
+// was one. Closing a TLS connection can wait seconds on a peer that stopped reading, so
+// that runs apart from the lock; the count falls when it reports closed.
+func (g *LoadGuard) closeOldestSilentLocked() bool {
+	e := g.silent.Front()
+	if e == nil {
+		return false
+	}
+	c := e.Value.(net.Conn)
+	g.forgetSilentLocked(c)
+	go c.Close()
+	return true
+}
+
+// countConnLocked counts c against its address and closes it past the address's limit,
+// reporting whether it did.
+func (g *LoadGuard) countConnLocked(c net.Conn, remote net.Addr) bool {
 	addr := connAddrKey(remote)
 	g.connAddr[c] = addr
 	g.addrConns[addr]++
-	if g.addrConns[addr] > g.connsPerAddress {
-		_ = c.Close()
+	limit := g.connsPerAddress
+	if g.maxConns > 0 {
+		limit = min(limit, max(1, g.maxConns/guardConnsAddressShare))
 	}
+	if g.addrConns[addr] > limit {
+		_ = c.Close()
+		return true
+	}
+	return false
 }
 
 // addressAtAccept is the address c came from when naming it reads nothing from c: a

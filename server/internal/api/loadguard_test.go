@@ -467,24 +467,103 @@ func TestOneAddressHoldsOnlySoManyConnections(t *testing.T) {
 	}
 }
 
-// The total is judged when the connection is accepted, before it costs anything more:
-// through a proxy its address is not known until its first bytes are read.
-func TestTheServerHoldsOnlyTheConnectionsMemoryPaysFor(t *testing.T) {
+// The server holds what memory pays for. At that limit a connection that has never said
+// anything makes room for the newcomer, the oldest first: a silent flood pushes itself
+// out, and a visitor, a health check or a certificate's challenge still gets in.
+func TestAtTheLimitTheOldestSilentConnectionMakesRoom(t *testing.T) {
 	g, _ := testGuard(1000)
 	g.maxConns = 2
-	a, b, c := &fakeConn{addr: "203.0.113.1:1"}, &fakeConn{addr: "203.0.113.2:1"}, &fakeConn{addr: "203.0.113.3:1"}
+	newConn := func() *closeCountingConn {
+		c := &closeCountingConn{fakeConn: fakeConn{addr: "203.0.113.1:1"}, closed: make(chan struct{})}
+		return c
+	}
+	a, b, c := newConn(), newConn(), newConn()
 	g.ConnState(a, http.StateNew)
 	g.ConnState(b, http.StateNew)
 	g.ConnState(c, http.StateNew)
-	if a.closed || b.closed || !c.closed {
-		t.Fatalf("closed %v %v %v", a.closed, b.closed, c.closed)
+	waitUntilBlocked(t, a.isClosed)
+	if b.isClosed() || c.isClosed() {
+		t.Fatalf("closed %v %v, want only the oldest", b.isClosed(), c.isClosed())
+	}
+	g.ConnState(a, http.StateClosed)
+	if g.openConns != 2 {
+		t.Fatalf("%d open", g.openConns)
+	}
+}
+
+// A connection that has spoken is someone's: at the limit the newcomer is the one refused.
+func TestAtTheLimitAConnectionThatSpokeStays(t *testing.T) {
+	g, _ := testGuard(1000)
+	g.maxConns = 2
+	a, b := &fakeConn{addr: "203.0.113.1:1"}, &fakeConn{addr: "203.0.113.2:1"}
+	for _, x := range []*fakeConn{a, b} {
+		g.ConnState(x, http.StateNew)
+		g.ConnState(x, http.StateActive)
+	}
+	g.ConnState(b, http.StateIdle)
+	c := &fakeConn{addr: "203.0.113.3:1"}
+	g.ConnState(c, http.StateNew)
+	if !c.closed || a.closed || b.closed {
+		t.Fatalf("closed a=%v b=%v c=%v, want only the newcomer", a.closed, b.closed, c.closed)
 	}
 	g.ConnState(c, http.StateClosed)
 	g.ConnState(a, http.StateClosed)
 	d := &fakeConn{addr: "203.0.113.4:1"}
 	g.ConnState(d, http.StateNew)
 	if d.closed {
-		t.Fatal("a connection freed was not offered again")
+		t.Fatal("a connection closed with room to spare")
+	}
+}
+
+// A connection that came and went must not stay a candidate.
+func TestAClosedConnectionIsNoLongerSilent(t *testing.T) {
+	g, _ := testGuard(1000)
+	g.maxConns = 1
+	a := &closeCountingConn{fakeConn: fakeConn{addr: "203.0.113.1:1"}, closed: make(chan struct{})}
+	g.ConnState(a, http.StateNew)
+	g.ConnState(a, http.StateClosed)
+	b := &closeCountingConn{fakeConn: fakeConn{addr: "203.0.113.2:1"}, closed: make(chan struct{})}
+	g.ConnState(b, http.StateNew)
+	c := &fakeConn{addr: "203.0.113.3:1"}
+	g.ConnState(c, http.StateNew)
+	waitUntilBlocked(t, b.isClosed)
+	if a.isClosed() || c.closed {
+		t.Fatalf("a=%v c=%v", a.isClosed(), c.closed)
+	}
+}
+
+// One address gets a quarter of what the server holds at most, so on a small box it
+// cannot crowd the others out with connections it answers on.
+func TestOneAddressTakesAQuarterOfTheConnections(t *testing.T) {
+	g, _ := testGuard(1000)
+	g.maxConns = 8
+	var conns []*peerConn
+	for range 3 {
+		c := &peerConn{fakeConn{addr: "203.0.113.1:1"}}
+		g.ConnState(c, http.StateNew)
+		conns = append(conns, c)
+	}
+	if conns[0].closed || conns[1].closed || !conns[2].closed {
+		t.Fatalf("closed %v %v %v, want the third", conns[0].closed, conns[1].closed, conns[2].closed)
+	}
+}
+
+// A newcomer its own address refuses frees nothing, so it pushes nobody out.
+func TestANewcomerItsAddressRefusesMakesNoRoom(t *testing.T) {
+	g, _ := testGuard(1000)
+	g.maxConns, g.connsPerAddress = 2, 1
+	other := &closeCountingConn{fakeConn: fakeConn{addr: "203.0.113.9:1"}, closed: make(chan struct{})}
+	g.ConnState(other, http.StateNew)
+	first := &peerConn{fakeConn{addr: "203.0.113.1:1"}}
+	g.ConnState(first, http.StateNew)
+	over := &peerConn{fakeConn{addr: "203.0.113.1:1"}}
+	g.ConnState(over, http.StateNew)
+	if !over.closed {
+		t.Fatal("over its address's limit, and let in")
+	}
+	time.Sleep(20 * time.Millisecond)
+	if other.isClosed() {
+		t.Fatal("pushed out someone else's connection to make room for one refused")
 	}
 }
 
@@ -606,7 +685,7 @@ func (c *peerConn) AddressAtAccept() net.Addr { return c.RemoteAddr() }
 // and every other visitor's would be closed on accept.
 func TestOneAddressCannotFillTheServerWithSilentConnections(t *testing.T) {
 	g, _ := testGuard(1000)
-	g.maxConns, g.connsPerAddress = 4, 2
+	g.maxConns, g.connsPerAddress = 8, 2
 	for range 10 {
 		c := &peerConn{fakeConn{addr: "203.0.113.1:1"}}
 		g.ConnState(c, http.StateNew)
