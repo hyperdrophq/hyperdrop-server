@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -296,7 +297,7 @@ func TestAZipThatWaitsTooLongIsToldTheServerIsBusy(t *testing.T) {
 	zipWaitLimit = 100 * time.Millisecond
 	t.Cleanup(func() { zipSlots, zipWaitLimit = savedSlots, savedLimit })
 	for range zipFloor {
-		zipSlots.acquire(context.Background(), "someone-else", 0)
+		zipSlots.acquire(context.Background(), oneShare("someone-else"), 0)
 	}
 	h := newTestAPI(t)
 	id, _ := shareWithFiles(t, h, "pair", map[string]string{"a.txt": "alpha"})
@@ -331,6 +332,73 @@ func TestAFullLineAnswersBusyAtOnce(t *testing.T) {
 	}
 }
 
+// A flood on one share fills only that share's part of the line. Its next request is
+// refused at once, while a visitor of another share of the same account gets a place,
+// and starts ahead of the flood's older waiters when a place to run comes free.
+func TestAFloodOnOneShareLeavesTheLineOpenForAnother(t *testing.T) {
+	savedLine, savedSlots, savedLimit := zipWaiting, zipSlots, zipWaitLimit
+	zipWaiting = newZipLine(func() int { return 2 * zipLineShareParts })
+	zipSlots = newZipGate(func(int64) bool { return false })
+	zipWaitLimit = time.Minute
+	t.Cleanup(func() { zipWaiting, zipSlots, zipWaitLimit = savedLine, savedSlots, savedLimit })
+	h := newTestAPI(t)
+	flooded, _ := shareWithFiles(t, h, "flooded", map[string]string{"a.txt": "alpha"})
+	quiet, _ := shareWithFiles(t, h, "quiet", map[string]string{"b.txt": "bravo"})
+	floodTurn := zipTurn{owner: metadb.DefaultAdminName, share: flooded}
+	for range zipFloor {
+		if !zipSlots.acquire(context.Background(), floodTurn, 0) {
+			t.Fatal("could not fill the places that run")
+		}
+	}
+	get := func(ctx context.Context, id, addr string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, "/zip/"+id, nil).WithContext(ctx)
+		r.RemoteAddr = addr
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	ctx, cancelFlood := context.WithCancel(context.Background())
+	var flood sync.WaitGroup
+	for i := range 2 {
+		flood.Add(1)
+		go func() {
+			defer flood.Done()
+			// A waiter that starts as the test ends drops its stream on the cancelled request.
+			defer func() {
+				if got := recover(); got != nil && got != http.ErrAbortHandler {
+					t.Errorf("recovered %v", got)
+				}
+			}()
+			get(ctx, flooded, fmt.Sprintf("203.0.113.%d:1000", i+1))
+		}()
+	}
+	defer func() { cancelFlood(); flood.Wait() }()
+	waitUntilBlocked(t, func() bool {
+		zipWaiting.mu.Lock()
+		defer zipWaiting.mu.Unlock()
+		return zipWaiting.waiting == 2
+	})
+	if w := get(context.Background(), flooded, "203.0.113.50:1000"); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("the flood's next request answered %d", w.Code)
+	}
+	answer := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answer <- get(context.Background(), quiet, "198.51.100.7:1000") }()
+	waitUntilBlocked(t, func() bool {
+		zipWaiting.mu.Lock()
+		defer zipWaiting.mu.Unlock()
+		return zipWaiting.waiting == 3
+	})
+	zipSlots.release(floodTurn, 0)
+	select {
+	case w := <-answer:
+		if w.Code != http.StatusOK {
+			t.Fatalf("the other share answered %d", w.Code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the other share never got its turn")
+	}
+}
+
 // A zip once running holds no place in line: the line bounds who waits.
 func TestARunningZipHoldsNoPlaceInLine(t *testing.T) {
 	saved := zipWaiting
@@ -349,7 +417,7 @@ func TestARunningZipHoldsNoPlaceInLine(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the stream never started")
 	}
-	leave, ok := zipWaiting.enter("198.51.100.7")
+	leave, ok := zipWaiting.enter("198.51.100.7", "one-share")
 	if !ok {
 		t.Fatal("a running zip is still holding its place in line")
 	}
@@ -403,7 +471,7 @@ func TestABrowserWaitsBrieflyThenGetsAPageThatRetries(t *testing.T) {
 	zipFreshWait, zipWaitLimit = 50*time.Millisecond, time.Hour
 	t.Cleanup(func() { zipSlots, zipFreshWait, zipWaitLimit = savedSlots, savedFresh, savedLimit })
 	for range zipFloor {
-		zipSlots.acquire(context.Background(), "someone-else", 0)
+		zipSlots.acquire(context.Background(), oneShare("someone-else"), 0)
 	}
 	h := newTestAPI(t)
 	id, _ := shareWithFiles(t, h, "pair", map[string]string{"a.txt": "alpha"})
@@ -539,7 +607,7 @@ func TestAHeadWaitsBriefly(t *testing.T) {
 	zipFreshWait, zipWaitLimit = 50*time.Millisecond, time.Hour
 	t.Cleanup(func() { zipSlots, zipFreshWait, zipWaitLimit = savedSlots, savedFresh, savedLimit })
 	for range zipFloor {
-		zipSlots.acquire(context.Background(), "someone-else", 0)
+		zipSlots.acquire(context.Background(), oneShare("someone-else"), 0)
 	}
 	h := newTestAPI(t)
 	id, _ := shareWithFiles(t, h, "pair", map[string]string{"a.txt": "alpha"})

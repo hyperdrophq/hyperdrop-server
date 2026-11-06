@@ -1013,7 +1013,7 @@ func TestAnHTTP2ResponseDoesNotMarkItsConnection(t *testing.T) {
 // hold, and once they have sat past the moment a newcomer from it gets in.
 func TestClientsThatNeverReadCannotFillTheConnections(t *testing.T) {
 	g, reading := testGuard(1000)
-	g.maxConns = 12 // a quarter of it, 3, for the one address a test connects from
+	g.maxConns = 12        // a quarter of it, 3, for the one address a test connects from
 	g.refitAt = time.Now() // the limit stays where it is for the length of the test
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

@@ -39,7 +39,7 @@ func TestZipStreamCapRespectsCancel(t *testing.T) {
 	zipSlots = newZipGate(func(int64) bool { return false })
 	t.Cleanup(func() { zipSlots = saved })
 	for i := range zipFloor {
-		if !zipSlots.acquire(context.Background(), fmt.Sprintf("hog-%d", i), 0) {
+		if !zipSlots.acquire(context.Background(), oneShare(fmt.Sprintf("hog-%d", i)), 0) {
 			t.Fatal("could not fill the zip places")
 		}
 	}

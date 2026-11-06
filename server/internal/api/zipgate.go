@@ -45,7 +45,7 @@ const (
 	// zipProbeEvery is how often one more zip starts while the running ones crawl
 	// waiting on their clients, when something says one more is worth it: a stream
 	// running fast shows the server has speed to give and those crawling are slow
-	// clients, and an owner with nothing running has no other way in.
+	// clients, and a share with nothing running has no other way in.
 	zipProbeEvery = 30 * time.Second
 	// zipFullLineProbeEvery is the same with nothing to say so: every stream crawling
 	// on its client is most likely an uplink out of speed, where each one let in
@@ -73,7 +73,8 @@ const (
 // The line is what waits for zipGate, and it holds memory while nothing runs: a
 // waiting request costs 30 to 60 KiB (its goroutines, its connection's buffers and
 // TLS state, measured on a 0.5 GB server), so it is bounded by what the server can
-// pay for, and one address can hold only a few places in it.
+// pay for. One address can hold only a few places in it, and one share only a part of
+// it, so a flood on one link leaves room for the visitors of every other share.
 const (
 	// zipLineBytesPerWaiter is the most a waiting request was measured to cost.
 	zipLineBytesPerWaiter = 64 << 10
@@ -85,6 +86,9 @@ const (
 	// zipLinePerAddress is how many places one address may hold, enough for a
 	// household behind one address to queue its downloads.
 	zipLinePerAddress = 8
+	// zipLineShareParts is what one share's part of the line is: a quarter, so it takes
+	// floods on four links to fill it. A visitor past it gets the page that retries.
+	zipLineShareParts = 4
 )
 
 // zipFreshWait is how long a person who clicked Download waits for a place, behind
@@ -104,35 +108,43 @@ func zipLineLimit(limit int64) int {
 }
 
 // zipLine counts who is waiting for a zip, behind their own address's stream or for
-// the gate, and refuses anyone past its size or their address's places.
+// the gate, and refuses anyone past its size, their address's places or their share's
+// part of it.
 type zipLine struct {
 	size func() int
 
 	mu      sync.Mutex
 	waiting int
 	byAddr  map[string]int
+	byShare map[string]int
 }
 
 func newZipLine(size func() int) *zipLine {
-	return &zipLine{size: size, byAddr: map[string]int{}}
+	return &zipLine{size: size, byAddr: map[string]int{}, byShare: map[string]int{}}
 }
 
-// enter takes a place in line for addr, answering the call that gives it up, which
-// runs once, and false when there is no place.
-func (l *zipLine) enter(addr string) (leave func(), ok bool) {
+// enter takes a place in line for addr asking for share, answering the call that gives
+// it up, which runs once, and false when there is no place. A line too short to divide
+// still gives a share one place.
+func (l *zipLine) enter(addr, share string) (leave func(), ok bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.waiting >= l.size() || l.byAddr[addr] >= zipLinePerAddress {
+	size := l.size()
+	if l.waiting >= size || l.byAddr[addr] >= zipLinePerAddress || l.byShare[share] >= max(1, size/zipLineShareParts) {
 		return nil, false
 	}
 	l.waiting++
 	l.byAddr[addr]++
+	l.byShare[share]++
 	return sync.OnceFunc(func() {
 		l.mu.Lock()
 		defer l.mu.Unlock()
 		l.waiting--
 		if l.byAddr[addr]--; l.byAddr[addr] == 0 {
 			delete(l.byAddr, addr)
+		}
+		if l.byShare[share]--; l.byShare[share] == 0 {
+			delete(l.byShare, share)
 		}
 	}), true
 }
@@ -142,9 +154,14 @@ func (l *zipLine) enter(addr string) (leave func(), ok bool) {
 // number of zips is nothing on one server and too many on another.
 type zipLoad func(bytes int64) bool
 
+// zipTurn is whose zip is asking: the share's owner, and the share.
+type zipTurn struct {
+	owner, share string
+}
+
 // zipWaiter is one request waiting for its turn.
 type zipWaiter struct {
-	owner string
+	turn  zipTurn
 	bytes int64
 	ready chan struct{}
 	seq   uint64
@@ -156,25 +173,28 @@ type zipWaiter struct {
 // a useful speed, so a stronger server serves more, and a crowd too big for the
 // disk or the uplink waits its turn rather than everyone crawling.
 // A request waits holding nothing but its goroutine, in a line that serves the
-// owner with the fewest zips running first, oldest first among equals, so one
-// account's popular share cannot keep another account's waiting. One timer moves the
-// line whatever its length, and it reads the machine once a tick.
+// owner with the fewest zips running first, then that owner's share with the fewest,
+// oldest first among equals, so a popular or flooded share cannot keep another share
+// waiting, of another account or the same one. One timer moves the line whatever its
+// length, and it reads the machine once a tick.
 type zipGate struct {
 	load zipLoad
 	now  func() time.Time
 
-	mu        sync.Mutex
-	running   map[string]int
-	total     int
-	reserved  int64
-	lines     map[string]*list.List
-	seq       uint64
-	ticking   bool
-	window    time.Time
-	windowFor int
-	streams   map[*zipTracked]struct{}
-	readAt    time.Time
-	crawling  bool
+	mu      sync.Mutex
+	running map[string]int
+	// runningShares is the same count by share.
+	runningShares map[string]int
+	total         int
+	reserved      int64
+	lines         map[zipTurn]*list.List
+	seq           uint64
+	ticking       bool
+	window        time.Time
+	windowFor     int
+	streams       map[*zipTracked]struct{}
+	readAt        time.Time
+	crawling      bool
 	// heldByClients says the crawl waits on its clients rather than the disk, and
 	// someFast that a stream still beat zipUsefulRate: both read with crawling.
 	heldByClients bool
@@ -202,14 +222,14 @@ type zipTracked struct {
 }
 
 func newZipGate(load zipLoad) *zipGate {
-	return &zipGate{load: load, now: time.Now, running: map[string]int{}, lines: map[string]*list.List{},
+	return &zipGate{load: load, now: time.Now, running: map[string]int{}, runningShares: map[string]int{}, lines: map[zipTurn]*list.List{},
 		streams: map[*zipTracked]struct{}{}}
 }
 
 // acquire waits for owner's turn to start a zip whose file list needs bytes,
 // reporting false when ctx ends first, in which case nothing is held.
-func (g *zipGate) acquire(ctx context.Context, owner string, bytes int64) bool {
-	w := &zipWaiter{owner: owner, bytes: bytes, ready: make(chan struct{})}
+func (g *zipGate) acquire(ctx context.Context, turn zipTurn, bytes int64) bool {
+	w := &zipWaiter{turn: turn, bytes: bytes, ready: make(chan struct{})}
 	g.mu.Lock()
 	moves := g.waiting.Load() == 0 || g.total < zipFloor
 	g.pushLocked(w)
@@ -229,7 +249,7 @@ func (g *zipGate) acquire(ctx context.Context, owner string, bytes int64) bool {
 		defer g.mu.Unlock()
 		select {
 		case <-w.ready:
-			g.releaseLocked(owner, bytes)
+			g.releaseLocked(turn, bytes)
 		default:
 			g.dropLocked(w)
 		}
@@ -256,26 +276,29 @@ func (g *zipGate) tick() {
 }
 
 // release ends a zip acquire admitted.
-func (g *zipGate) release(owner string, bytes int64) {
+func (g *zipGate) release(turn zipTurn, bytes int64) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.releaseLocked(owner, bytes)
+	g.releaseLocked(turn, bytes)
 }
 
-func (g *zipGate) releaseLocked(owner string, bytes int64) {
+func (g *zipGate) releaseLocked(turn zipTurn, bytes int64) {
 	g.total--
 	g.reserved -= bytes
-	if g.running[owner]--; g.running[owner] == 0 {
-		delete(g.running, owner)
+	if g.running[turn.owner]--; g.running[turn.owner] == 0 {
+		delete(g.running, turn.owner)
+	}
+	if g.runningShares[turn.share]--; g.runningShares[turn.share] == 0 {
+		delete(g.runningShares, turn.share)
 	}
 	g.pumpLocked()
 }
 
 func (g *zipGate) pushLocked(w *zipWaiter) {
-	line := g.lines[w.owner]
+	line := g.lines[w.turn]
 	if line == nil {
 		line = list.New()
-		g.lines[w.owner] = line
+		g.lines[w.turn] = line
 	}
 	g.seq++
 	w.seq = g.seq
@@ -284,10 +307,10 @@ func (g *zipGate) pushLocked(w *zipWaiter) {
 }
 
 func (g *zipGate) dropLocked(w *zipWaiter) {
-	line := g.lines[w.owner]
+	line := g.lines[w.turn]
 	line.Remove(w.place)
 	if line.Len() == 0 {
-		delete(g.lines, w.owner)
+		delete(g.lines, w.turn)
 	}
 	g.waiting.Add(-1)
 }
@@ -328,7 +351,7 @@ func (g *zipGate) probeEveryLocked(w *zipWaiter) time.Duration {
 	switch {
 	case !g.heldByClients:
 		return zipDiskProbeEvery
-	case g.someFast || g.running[w.owner] == 0:
+	case g.someFast || g.runningShares[w.turn.share] == 0:
 		return zipProbeEvery
 	}
 	return zipFullLineProbeEvery
@@ -339,7 +362,8 @@ func (g *zipGate) startLocked(w *zipWaiter) {
 	g.dropLocked(w)
 	g.total++
 	g.reserved += w.bytes
-	g.running[w.owner]++
+	g.running[w.turn.owner]++
+	g.runningShares[w.turn.share]++
 	now := g.now()
 	g.freshBytesLocked(now)
 	g.fresh = append(g.fresh, now)
@@ -408,18 +432,29 @@ func (g *zipGate) crawlingLocked() bool {
 	return g.crawling
 }
 
-// nextLocked is the waiter whose owner has the fewest zips running, the oldest of
-// those. It looks at one waiter per owner, whatever the line's length.
+// nextLocked is the waiter whose owner has the fewest zips running, then whose share
+// has the fewest, the oldest of those. It looks at one waiter per share, whatever the
+// line's length.
 func (g *zipGate) nextLocked() *zipWaiter {
 	var best *zipWaiter
 	for _, line := range g.lines {
 		w := line.Front().Value.(*zipWaiter)
-		if best == nil || g.running[w.owner] < g.running[best.owner] ||
-			(g.running[w.owner] == g.running[best.owner] && w.seq < best.seq) {
+		if best == nil || g.before(w, best) {
 			best = w
 		}
 	}
 	return best
+}
+
+// before reports whether a goes ahead of b.
+func (g *zipGate) before(a, b *zipWaiter) bool {
+	if ao, bo := g.running[a.turn.owner], g.running[b.turn.owner]; ao != bo {
+		return ao < bo
+	}
+	if as, bs := g.runningShares[a.turn.share], g.runningShares[b.turn.share]; as != bs {
+		return as < bs
+	}
+	return a.seq < b.seq
 }
 
 // hasWaiter reports whether a request is waiting for a zip to end.

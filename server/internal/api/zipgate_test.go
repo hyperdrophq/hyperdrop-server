@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -24,18 +25,21 @@ func testGate(room func(int64) bool) (*zipGate, *gateClock) {
 	return g, clock
 }
 
+// oneShare is the turn of an owner with a single share.
+func oneShare(owner string) zipTurn { return zipTurn{owner: owner, share: "share-of-" + owner} }
+
 func TestTheFloorRunsWhateverTheLoad(t *testing.T) {
 	g, _ := testGate(func(int64) bool { return false })
 	for i := range zipFloor {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
-		if !g.acquire(ctx, "a", 0) {
+		if !g.acquire(ctx, oneShare("a"), 0) {
 			t.Fatalf("zip %d waited under a full load", i)
 		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	if g.acquire(ctx, "a", 0) {
+	if g.acquire(ctx, oneShare("a"), 0) {
 		t.Fatal("past the floor under a full load")
 	}
 	if g.hasWaiter() {
@@ -49,7 +53,7 @@ func TestNoCapStopsAServerWithRoom(t *testing.T) {
 	for i := range 1000 {
 		clock.step(zipAdmitEvery)
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		if !g.acquire(ctx, "a", 0) {
+		if !g.acquire(ctx, oneShare("a"), 0) {
 			t.Fatalf("zip %d waited with room to spare", i)
 		}
 		cancel()
@@ -62,13 +66,13 @@ func TestAdmissionsPastTheFloorAreSpaced(t *testing.T) {
 	var asked atomic.Int32
 	g, clock := testGate(func(int64) bool { asked.Add(1); return true })
 	for range zipFloor {
-		g.acquire(context.Background(), "a", 0)
+		g.acquire(context.Background(), oneShare("a"), 0)
 	}
 	clock.step(zipAdmitEvery)
-	g.acquire(context.Background(), "a", 0)
+	g.acquire(context.Background(), oneShare("a"), 0)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
-	if g.acquire(ctx, "a", 0) {
+	if g.acquire(ctx, oneShare("a"), 0) {
 		t.Fatal("a second zip in the same instant")
 	}
 }
@@ -79,12 +83,12 @@ func TestTheOwnerWithFewestZipsGoesFirst(t *testing.T) {
 	room := atomic.Bool{}
 	g, clock := testGate(func(int64) bool { return room.Load() })
 	for range zipFloor {
-		g.acquire(context.Background(), "popular", 0)
+		g.acquire(context.Background(), oneShare("popular"), 0)
 	}
 	order := make(chan string, 2)
 	start := func(owner string) {
 		go func() {
-			if g.acquire(context.Background(), owner, 0) {
+			if g.acquire(context.Background(), oneShare(owner), 0) {
 				order <- owner
 			}
 		}()
@@ -108,7 +112,7 @@ func TestTheAdmissionRateGrowsWithWhatRuns(t *testing.T) {
 	g.total = 800
 	waiters := make([]*zipWaiter, 150)
 	for i := range waiters {
-		waiters[i] = &zipWaiter{owner: "a", ready: make(chan struct{})}
+		waiters[i] = &zipWaiter{turn: oneShare("a"), ready: make(chan struct{})}
 		g.pushLocked(waiters[i])
 	}
 	clock.step(zipAdmitEvery)
@@ -135,7 +139,7 @@ func TestAnotherZipWaitsWhenEveryoneIsCrawling(t *testing.T) {
 	g, clock := testGate(func(int64) bool { return true })
 	var counters []*zipStreamCounts
 	for range zipFloor {
-		g.acquire(context.Background(), "a", 0)
+		g.acquire(context.Background(), oneShare("a"), 0)
 		counts, _ := g.track()
 		counters = append(counters, counts)
 	}
@@ -149,13 +153,13 @@ func TestAnotherZipWaitsWhenEveryoneIsCrawling(t *testing.T) {
 	step(zipUsefulRate / 4)
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
 	defer cancel()
-	if g.acquire(ctx, "b", 0) {
+	if g.acquire(ctx, oneShare("b"), 0) {
 		t.Fatal("started another while everyone crawled")
 	}
 	step(zipUsefulRate * 4)
 	ctx2, cancel2 := context.WithTimeout(context.Background(), time.Second)
 	defer cancel2()
-	if !g.acquire(ctx2, "b", 0) {
+	if !g.acquire(ctx2, oneShare("b"), 0) {
 		t.Fatal("waited with the running zips moving well")
 	}
 }
@@ -167,7 +171,7 @@ func TestSlowClientsAloneDoNotStopTheLine(t *testing.T) {
 	var counters []*zipStreamCounts
 	for range 8 {
 		clock.step(zipAdmitEvery)
-		g.acquire(context.Background(), "a", 0)
+		g.acquire(context.Background(), oneShare("a"), 0)
 		counts, _ := g.track()
 		counters = append(counters, counts)
 	}
@@ -180,7 +184,7 @@ func TestSlowClientsAloneDoNotStopTheLine(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if !g.acquire(ctx, "b", 0) {
+	if !g.acquire(ctx, oneShare("b"), 0) {
 		t.Fatal("slow clients held the line")
 	}
 }
@@ -189,13 +193,13 @@ func TestSlowClientsAloneDoNotStopTheLine(t *testing.T) {
 func TestReleaseMovesTheLine(t *testing.T) {
 	g, clock := testGate(func(int64) bool { return false })
 	for range zipFloor {
-		g.acquire(context.Background(), "a", 0)
+		g.acquire(context.Background(), oneShare("a"), 0)
 	}
 	done := make(chan bool, 1)
-	go func() { done <- g.acquire(context.Background(), "b", 0) }()
+	go func() { done <- g.acquire(context.Background(), oneShare("b"), 0) }()
 	waitUntilBlocked(t, g.hasWaiter)
 	clock.step(zipAdmitEvery)
-	g.release("a", 0)
+	g.release(oneShare("a"), 0)
 	select {
 	case ok := <-done:
 		if !ok {
@@ -212,14 +216,14 @@ func TestAListsMemoryIsReservedUntilItsZipEnds(t *testing.T) {
 	var seen []int64
 	g, clock := testGate(func(b int64) bool { seen = append(seen, b); return true })
 	for range zipFloor {
-		g.acquire(context.Background(), "a", 100)
+		g.acquire(context.Background(), oneShare("a"), 100)
 	}
 	clock.step(zipStreamFreshFor)
-	g.acquire(context.Background(), "a", 100)
+	g.acquire(context.Background(), oneShare("a"), 100)
 	if len(seen) != 1 || seen[0] != 500 {
 		t.Fatalf("asked %v, want the 4 running and this one", seen)
 	}
-	g.release("a", 100)
+	g.release(oneShare("a"), 100)
 	if g.reserved != 400 {
 		t.Fatalf("reserved %d", g.reserved)
 	}
@@ -274,13 +278,13 @@ func TestALongLineReadsTheMachineOnlyOnItsTimer(t *testing.T) {
 	var asked atomic.Int32
 	g, _ := testGate(func(int64) bool { asked.Add(1); return false })
 	for range zipFloor {
-		g.acquire(context.Background(), "a", 0)
+		g.acquire(context.Background(), oneShare("a"), 0)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	const waiters = 2000
 	for range waiters {
-		go g.acquire(ctx, "a", 0)
+		go g.acquire(ctx, oneShare("a"), 0)
 	}
 	for !lineHolds(g, waiters) {
 		time.Sleep(time.Millisecond)
@@ -305,11 +309,11 @@ func lineHolds(g *zipGate, n int) bool {
 func TestTheLinesTimerEndsWithTheLine(t *testing.T) {
 	g, _ := testGate(func(int64) bool { return false })
 	for range zipFloor {
-		g.acquire(context.Background(), "a", 0)
+		g.acquire(context.Background(), oneShare("a"), 0)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	g.acquire(ctx, "a", 0)
+	g.acquire(ctx, oneShare("a"), 0)
 	deadline := time.Now().Add(5 * zipAdmitEvery)
 	for {
 		g.mu.Lock()
@@ -330,14 +334,14 @@ func TestTheLinesTimerEndsWithTheLine(t *testing.T) {
 func TestStreamsThatTakeNothingDoNotHoldTheLine(t *testing.T) {
 	g, clock := testGate(func(int64) bool { return true })
 	for range zipFloor {
-		g.acquire(context.Background(), "a", 0)
+		g.acquire(context.Background(), oneShare("a"), 0)
 		g.track()
 	}
 	clock.step(zipSpeedWindow)
 	clock.step(zipSpeedWindow)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if !g.acquire(ctx, "b", 0) {
+	if !g.acquire(ctx, oneShare("b"), 0) {
 		t.Fatal("clients that read nothing held the line")
 	}
 }
@@ -350,7 +354,7 @@ func TestACrawlingCrowdStillLetsOneInEveryProbe(t *testing.T) {
 	g, clock := testGate(func(int64) bool { return true })
 	var counters []*zipStreamCounts
 	for range zipFloor {
-		g.acquire(context.Background(), "a", 0)
+		g.acquire(context.Background(), oneShare("a"), 0)
 		counts, _ := g.track()
 		counters = append(counters, counts)
 	}
@@ -365,7 +369,7 @@ func TestACrawlingCrowdStillLetsOneInEveryProbe(t *testing.T) {
 	trickle(zipSpeedWindow)
 	first, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
 	defer cancel()
-	if g.acquire(first, "b", 0) {
+	if g.acquire(first, oneShare("b"), 0) {
 		t.Fatal("started another the moment the crowd crawled")
 	}
 	for elapsed := time.Duration(0); elapsed < zipProbeEvery; elapsed += zipSpeedWindow {
@@ -373,12 +377,12 @@ func TestACrawlingCrowdStillLetsOneInEveryProbe(t *testing.T) {
 	}
 	second, cancel2 := context.WithTimeout(context.Background(), time.Second)
 	defer cancel2()
-	if !g.acquire(second, "b", 0) {
+	if !g.acquire(second, oneShare("b"), 0) {
 		t.Fatal("the probe never came")
 	}
 	third, cancel3 := context.WithTimeout(context.Background(), 40*time.Millisecond)
 	defer cancel3()
-	if g.acquire(third, "b", 0) {
+	if g.acquire(third, oneShare("b"), 0) {
 		t.Fatal("two probes in one period")
 	}
 }
@@ -402,22 +406,22 @@ func TestOneAddressHoldsOnlyAFewPlacesInLine(t *testing.T) {
 	l := newZipLine(func() int { return 1000 })
 	var leaves []func()
 	for range zipLinePerAddress {
-		leave, ok := l.enter("203.0.113.5")
+		leave, ok := l.enter("203.0.113.5", "one-share")
 		if !ok {
 			t.Fatal("refused inside the address's places")
 		}
 		leaves = append(leaves, leave)
 	}
-	if _, ok := l.enter("203.0.113.5"); ok {
+	if _, ok := l.enter("203.0.113.5", "one-share"); ok {
 		t.Fatal("one address took more than its places")
 	}
-	if leave, ok := l.enter("198.51.100.7"); !ok {
+	if leave, ok := l.enter("198.51.100.7", "one-share"); !ok {
 		t.Fatal("another address was refused")
 	} else {
 		leave()
 	}
 	leaves[0]()
-	if leave, ok := l.enter("203.0.113.5"); !ok {
+	if leave, ok := l.enter("203.0.113.5", "one-share"); !ok {
 		t.Fatal("a place freed was not offered again")
 	} else {
 		leave()
@@ -432,18 +436,18 @@ func TestOneAddressHoldsOnlyAFewPlacesInLine(t *testing.T) {
 
 func TestAFullLineRefusesTheNextAddress(t *testing.T) {
 	l := newZipLine(func() int { return 2 })
-	a, ok := l.enter("203.0.113.5")
+	a, ok := l.enter("203.0.113.5", "share-1")
 	if !ok {
 		t.Fatal("refused with room")
 	}
-	if _, ok := l.enter("203.0.113.6"); !ok {
+	if _, ok := l.enter("203.0.113.6", "share-2"); !ok {
 		t.Fatal("refused with room")
 	}
-	if _, ok := l.enter("203.0.113.7"); ok {
+	if _, ok := l.enter("203.0.113.7", "share-3"); ok {
 		t.Fatal("the line grew past its size")
 	}
 	a()
-	if _, ok := l.enter("203.0.113.7"); !ok {
+	if _, ok := l.enter("203.0.113.7", "share-3"); !ok {
 		t.Fatal("a place freed was not offered again")
 	}
 }
@@ -482,7 +486,7 @@ func TestStreamsJustStartedCountTowardMemory(t *testing.T) {
 	g.total = 800
 	clock.step(zipAdmitEvery)
 	for range 3 {
-		w := &zipWaiter{owner: "a", ready: make(chan struct{})}
+		w := &zipWaiter{turn: oneShare("a"), ready: make(chan struct{})}
 		g.pushLocked(w)
 	}
 	g.mu.Lock()
@@ -492,7 +496,7 @@ func TestStreamsJustStartedCountTowardMemory(t *testing.T) {
 		t.Errorf("the third asked for %d bytes, want the two before it, %d", got, 2*zipStreamBytes)
 	}
 	clock.step(zipStreamFreshFor + zipAdmitEvery)
-	g.pushLocked(&zipWaiter{owner: "a", ready: make(chan struct{})})
+	g.pushLocked(&zipWaiter{turn: oneShare("a"), ready: make(chan struct{})})
 	g.mu.Lock()
 	g.pumpLocked()
 	g.mu.Unlock()
@@ -579,8 +583,8 @@ func TestTheMachineStillWeighsEachRequest(t *testing.T) {
 func TestAQuietServerForgetsTheZipsItStarted(t *testing.T) {
 	g, clock := testGate(func(int64) bool { return true })
 	for range 100 {
-		g.acquire(context.Background(), "a", 0)
-		g.release("a", 0)
+		g.acquire(context.Background(), oneShare("a"), 0)
+		g.release(oneShare("a"), 0)
 		clock.step(zipStreamFreshFor)
 	}
 	g.mu.Lock()
@@ -616,7 +620,7 @@ func TestACrowdHeldByTheDiskTakesOneTestZipEveryFewMinutes(t *testing.T) {
 	g, clock := testGate(func(int64) bool { return true })
 	var counters []*zipStreamCounts
 	for range zipFloor {
-		g.acquire(context.Background(), "a", 0)
+		g.acquire(context.Background(), oneShare("a"), 0)
 		counts, _ := g.track()
 		counters = append(counters, counts)
 	}
@@ -630,7 +634,7 @@ func TestACrowdHeldByTheDiskTakesOneTestZipEveryFewMinutes(t *testing.T) {
 	tryOnce := func() bool {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
 		defer cancel()
-		return g.acquire(ctx, "b", 0)
+		return g.acquire(ctx, oneShare("b"), 0)
 	}
 	crawl()
 	crawl()
@@ -655,7 +659,7 @@ func TestACrowdHeldByTheDiskTakesOneTestZipEveryFewMinutes(t *testing.T) {
 	clock.step(zipSpeedWindow)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if !g.acquire(ctx, "b", 0) {
+	if !g.acquire(ctx, oneShare("b"), 0) {
 		t.Fatal("the line stayed shut once the streams moved well")
 	}
 }
@@ -665,7 +669,7 @@ func TestACrowdHeldByTheDiskTakesOneTestZipEveryFewMinutes(t *testing.T) {
 func crawlingOnClients(g *zipGate, clock *gateClock, running int) (trickle func(time.Duration), counters []*zipStreamCounts) {
 	for range running {
 		clock.step(zipAdmitEvery)
-		g.acquire(context.Background(), "a", 0)
+		g.acquire(context.Background(), oneShare("a"), 0)
 		counts, _ := g.track()
 		counters = append(counters, counts)
 	}
@@ -687,7 +691,7 @@ func TestAFullLineTakesASameOwnerZipOnlyEveryFewMinutes(t *testing.T) {
 	tryOnce := func() bool {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
 		defer cancel()
-		return g.acquire(ctx, "a", 0)
+		return g.acquire(ctx, oneShare("a"), 0)
 	}
 	trickle(zipSpeedWindow)
 	trickle(zipSpeedWindow)
@@ -720,7 +724,7 @@ func TestAFastStreamKeepsTheProbesQuick(t *testing.T) {
 	tryOnce := func() bool {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
 		defer cancel()
-		return g.acquire(ctx, "a", 0)
+		return g.acquire(ctx, oneShare("a"), 0)
 	}
 	if tryOnce() {
 		t.Fatal("started another the moment the crowd crawled")
@@ -743,7 +747,7 @@ func TestAnOwnerWithNothingRunningGetsAQuickProbeOnAFullLine(t *testing.T) {
 	trickle(zipSpeedWindow)
 	first, cancelFirst := context.WithTimeout(context.Background(), 5*time.Millisecond)
 	defer cancelFirst()
-	if g.acquire(first, "b", 0) {
+	if g.acquire(first, oneShare("b"), 0) {
 		t.Fatal("started another the moment the crowd crawled")
 	}
 	for elapsed := time.Duration(0); elapsed < zipProbeEvery; elapsed += zipSpeedWindow {
@@ -751,7 +755,7 @@ func TestAnOwnerWithNothingRunningGetsAQuickProbeOnAFullLine(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if !g.acquire(ctx, "b", 0) {
+	if !g.acquire(ctx, oneShare("b"), 0) {
 		t.Fatal("the other account's visitor got no probe")
 	}
 	for elapsed := time.Duration(0); elapsed < 2*zipProbeEvery; elapsed += zipSpeedWindow {
@@ -759,7 +763,7 @@ func TestAnOwnerWithNothingRunningGetsAQuickProbeOnAFullLine(t *testing.T) {
 	}
 	soon, cancel2 := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel2()
-	if g.acquire(soon, "b", 0) {
+	if g.acquire(soon, oneShare("b"), 0) {
 		t.Fatal("an owner already running kept the quick probes")
 	}
 }
@@ -776,7 +780,7 @@ func TestAQuickProbeNeedsTheMachine(t *testing.T) {
 	room.Store(false)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	if g.acquire(ctx, "b", 0) {
+	if g.acquire(ctx, oneShare("b"), 0) {
 		t.Fatal("a probe the machine refuses went in")
 	}
 }
@@ -788,7 +792,7 @@ func TestAFullLineCutsNobody(t *testing.T) {
 	trickle, _ := crawlingOnClients(g, clock, zipFloor)
 	trickle(zipSpeedWindow)
 	trickle(zipSpeedWindow)
-	go g.acquire(t.Context(), "a", 0)
+	go g.acquire(t.Context(), oneShare("a"), 0)
 	waitUntilBlocked(t, g.hasWaiter)
 	if g.handOver(0) {
 		t.Fatal("a stream ended for a line only the uplink is holding")
@@ -806,7 +810,7 @@ func fillPastFloor(t *testing.T, running int) (*zipGate, *atomic.Bool) {
 		clock.step(zipAdmitEvery)
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
-		if !g.acquire(ctx, "a", 0) {
+		if !g.acquire(ctx, oneShare("a"), 0) {
 			t.Fatalf("zip %d did not start", i)
 		}
 	}
@@ -820,7 +824,7 @@ func TestOneWaiterTakesOneStreamsPlace(t *testing.T) {
 	g, _ := fillPastFloor(t, 20)
 	started := make(chan struct{})
 	go func() {
-		if g.acquire(context.Background(), "b", 0) {
+		if g.acquire(context.Background(), oneShare("b"), 0) {
 			close(started)
 		}
 	}()
@@ -829,7 +833,7 @@ func TestOneWaiterTakesOneStreamsPlace(t *testing.T) {
 	for range 19 {
 		if g.handOver(0) {
 			yields++
-			g.release("a", 0)
+			g.release(oneShare("a"), 0)
 		}
 	}
 	if yields != 1 {
@@ -848,11 +852,11 @@ func TestNoStreamEndsForALineThatMoves(t *testing.T) {
 	for range zipFloor + 1 {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
-		if !g.acquire(ctx, "a", 0) {
+		if !g.acquire(ctx, oneShare("a"), 0) {
 			t.Fatal("a zip with room did not start")
 		}
 	}
-	go g.acquire(t.Context(), "b", 0)
+	go g.acquire(t.Context(), oneShare("b"), 0)
 	waitUntilBlocked(t, g.hasWaiter)
 	if g.handOver(0) {
 		t.Fatal("a stream ended for a waiter waiting only for the next window")
@@ -863,12 +867,130 @@ func TestNoStreamEndsForALineThatMoves(t *testing.T) {
 // keeps running when what it would free does not cover the waiter's list.
 func TestAWaitersLargerListNeedsRoom(t *testing.T) {
 	g, _ := fillPastFloor(t, zipFloor+1)
-	go g.acquire(t.Context(), "b", 1<<20)
+	go g.acquire(t.Context(), oneShare("b"), 1<<20)
 	waitUntilBlocked(t, g.hasWaiter)
 	if g.handOver(1 << 10) {
 		t.Fatal("gave way to a list the load refuses")
 	}
 	if !g.handOver(1 << 20) {
 		t.Fatal("did not give way to a list its own frees")
+	}
+}
+
+// One share can fill only its part of the line, so a flood on one link leaves places
+// for every other share. The count follows the line's size, and a place freed is offered
+// again.
+func TestOneShareHoldsOnlyItsPartOfTheLine(t *testing.T) {
+	l := newZipLine(func() int { return 8 * zipLineShareParts })
+	var leaves []func()
+	for i := range 8 {
+		leave, ok := l.enter("203.0.113."+strconv.Itoa(i), "flooded")
+		if !ok {
+			t.Fatalf("refused inside the share's part, after %d", i)
+		}
+		leaves = append(leaves, leave)
+	}
+	if _, ok := l.enter("203.0.113.100", "flooded"); ok {
+		t.Fatal("one share took more than its part of the line")
+	}
+	other, ok := l.enter("203.0.113.100", "another")
+	if !ok {
+		t.Fatal("another share was refused while the line had room")
+	}
+	other()
+	leaves[0]()
+	again, ok := l.enter("203.0.113.100", "flooded")
+	if !ok {
+		t.Fatal("a place freed was not offered again")
+	}
+	again()
+	for _, leave := range leaves[1:] {
+		leave()
+	}
+	if len(l.byShare) != 0 {
+		t.Errorf("shares left in the line's map: %v", l.byShare)
+	}
+}
+
+// On a line too short to divide, a share still has a place.
+func TestAShortLineStillGivesAShareAPlace(t *testing.T) {
+	l := newZipLine(func() int { return 1 })
+	if _, ok := l.enter("203.0.113.5", "only"); !ok {
+		t.Fatal("no place on a line of one")
+	}
+}
+
+// Within one account the share with the fewest zips running goes first, oldest first
+// among equals, so a server with a single account is as fair as one with many.
+func TestTheShareWithFewestZipsGoesFirstWithinAnAccount(t *testing.T) {
+	room := atomic.Bool{}
+	g, clock := testGate(func(int64) bool { return room.Load() })
+	flooded, quiet := zipTurn{owner: "me", share: "flooded"}, zipTurn{owner: "me", share: "quiet"}
+	for range zipFloor {
+		g.acquire(context.Background(), flooded, 0)
+	}
+	order := make(chan zipTurn, 2)
+	start := func(turn zipTurn) {
+		go func() {
+			if g.acquire(context.Background(), turn, 0) {
+				order <- turn
+			}
+		}()
+	}
+	start(flooded)
+	waitUntilBlocked(t, g.hasWaiter)
+	time.Sleep(10 * time.Millisecond)
+	start(quiet)
+	time.Sleep(10 * time.Millisecond)
+	room.Store(true)
+	clock.step(zipAdmitEvery)
+	if first := <-order; first != quiet {
+		t.Fatalf("%v started first", first)
+	}
+}
+
+// The owner comes first and the share second: a quiet share of a busy account does not
+// overtake an account with less running.
+func TestTheOwnerWithFewestZipsComesBeforeAQuietShare(t *testing.T) {
+	g, _ := testGate(func(int64) bool { return true })
+	g.running["busy"], g.running["calm"] = 5, 1
+	g.runningShares["calm-share"] = 1
+	quiet := &zipWaiter{turn: zipTurn{owner: "busy", share: "quiet"}, ready: make(chan struct{})}
+	calm := &zipWaiter{turn: zipTurn{owner: "calm", share: "calm-share"}, ready: make(chan struct{})}
+	g.pushLocked(quiet)
+	g.pushLocked(calm)
+	if next := g.nextLocked(); next != calm {
+		t.Fatalf("%v goes first", next.turn)
+	}
+}
+
+// A share with nothing running gets a quick probe on a full line even when its owner
+// has zips running elsewhere, and stops being quick once it has one of its own.
+func TestAShareWithNothingRunningGetsAQuickProbeOnAFullLine(t *testing.T) {
+	g, clock := testGate(func(int64) bool { return true })
+	trickle, _ := crawlingOnClients(g, clock, zipFloor)
+	quiet := zipTurn{owner: "a", share: "quiet"}
+	trickle(zipSpeedWindow)
+	trickle(zipSpeedWindow)
+	first, cancelFirst := context.WithTimeout(context.Background(), 5*time.Millisecond)
+	defer cancelFirst()
+	if g.acquire(first, quiet, 0) {
+		t.Fatal("started another the moment the crowd crawled")
+	}
+	for elapsed := time.Duration(0); elapsed < zipProbeEvery; elapsed += zipSpeedWindow {
+		trickle(zipSpeedWindow)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if !g.acquire(ctx, quiet, 0) {
+		t.Fatal("the quiet share got no probe")
+	}
+	for elapsed := time.Duration(0); elapsed < 2*zipProbeEvery; elapsed += zipSpeedWindow {
+		trickle(zipSpeedWindow)
+	}
+	soon, cancel2 := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel2()
+	if g.acquire(soon, quiet, 0) {
+		t.Fatal("a share already running kept the quick probes")
 	}
 }

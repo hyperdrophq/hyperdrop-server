@@ -278,7 +278,7 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	addr := addrKey(clientIP(r))
-	leaveLine, ok := zipWaiting.enter(addr)
+	leaveLine, ok := zipWaiting.enter(addr, v.ID)
 	if !ok {
 		writeZipRefusal(w, r, addr)
 		return
@@ -294,11 +294,12 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 	}
 	defer zipAddrs.release(addr)
 	listBytes := zipListBytes(v)
-	if !zipSlots.acquire(waiting, v.Owner, listBytes) {
+	turn := zipTurn{owner: v.Owner, share: v.ID}
+	if !zipSlots.acquire(waiting, turn, listBytes) {
 		busyUnlessGone(w, r)
 		return
 	}
-	defer zipSlots.release(v.Owner, listBytes)
+	defer zipSlots.release(turn, listBytes)
 	leaveLine()
 	// The wait can be long, so this read also answers for what changed during it.
 	v, ok = h.visibleShareVia(r, h.publicView)
