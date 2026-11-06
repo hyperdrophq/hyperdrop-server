@@ -1,8 +1,11 @@
 package api
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -860,5 +863,212 @@ func TestAnIdleHTTP2ConnectionClosesWhileKeepAliveIsOff(t *testing.T) {
 			t.Fatal("the idle HTTP/2 connection stayed open with keep-alive off")
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// stuckGuard is a guard on a clock of its own, with connections short enough that
+// keep-alive is off, and a connection through it.
+func stuckGuard(t *testing.T) (g *LoadGuard, reading *MemoryReading, step func(time.Duration), conn func() (*closeCountingConn, context.Context)) {
+	t.Helper()
+	g, reading = testGuard(1000)
+	now := time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	g.now = func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	step = func(d time.Duration) { mu.Lock(); now = now.Add(d); mu.Unlock() }
+	conn = func() (*closeCountingConn, context.Context) {
+		c := &closeCountingConn{fakeConn: fakeConn{addr: "203.0.113.1:1"}, closed: make(chan struct{})}
+		ctx := g.connContext(context.Background(), c)
+		g.ConnState(c, http.StateNew)
+		g.ConnState(c, http.StateActive)
+		return c, ctx
+	}
+	return g, reading, step, conn
+}
+
+func guardServe(g *LoadGuard, ctx context.Context, w http.ResponseWriter, next http.HandlerFunc) {
+	r := httptest.NewRequest(http.MethodGet, "/x", nil).WithContext(ctx)
+	r.RemoteAddr = "203.0.113.1:1"
+	g.Wrap(next).ServeHTTP(w, r)
+}
+
+// A handler that has returned leaves the server flushing its response, with no request
+// running for any limit to count and no deadline on the write: while connections are
+// short, one whose client takes nothing goes the way an idle one does.
+func TestAResponseStuckAfterItsHandlerClosesWhileKeepAliveIsOff(t *testing.T) {
+	g, reading, step, conn := stuckGuard(t)
+	stuck, ctx := conn()
+	guardServe(g, ctx, httptest.NewRecorder(), func(http.ResponseWriter, *http.Request) {})
+	step(time.Hour)
+	g.Tick()
+	if stuck.isClosed() {
+		t.Fatal("closed with keep-alive on")
+	}
+	reading.Used = 95
+	g.Tick()
+	waitUntilBlocked(t, stuck.isClosed)
+}
+
+// A flush that finishes makes the connection idle, and the next request starts clean.
+func TestAFinishedResponseIsNotStuck(t *testing.T) {
+	g, reading, step, conn := stuckGuard(t)
+	c, ctx := conn()
+	guardServe(g, ctx, httptest.NewRecorder(), func(http.ResponseWriter, *http.Request) {})
+	g.ConnState(c, http.StateIdle)
+	g.ConnState(c, http.StateActive) // the next request, its handler running
+	reading.Used = 95
+	step(time.Hour)
+	g.Tick()
+	time.Sleep(20 * time.Millisecond)
+	if c.isClosed() {
+		t.Fatal("closed a connection with a request running")
+	}
+}
+
+// blockingWriter holds a write until it is let go, a client whose window is shut.
+type blockingWriter struct {
+	*httptest.ResponseRecorder
+	writing chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingWriter) Write(p []byte) (int, error) {
+	close(b.writing)
+	<-b.release
+	return b.ResponseRecorder.Write(p)
+}
+
+// A handler stuck in a write is the same case, and is one a limit does count.
+func TestAWriteStuckInItsHandlerClosesWhileKeepAliveIsOff(t *testing.T) {
+	g, reading, step, conn := stuckGuard(t)
+	stuck, ctx := conn()
+	bw := &blockingWriter{ResponseRecorder: httptest.NewRecorder(), writing: make(chan struct{}), release: make(chan struct{})}
+	done := make(chan struct{})
+	go func() {
+		guardServe(g, ctx, bw, func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("x")) })
+		close(done)
+	}()
+	<-bw.writing
+	reading.Used = 95
+	g.Tick()
+	step(guardIdleGrace - time.Second)
+	g.Tick()
+	time.Sleep(20 * time.Millisecond)
+	if stuck.isClosed() {
+		t.Fatal("closed inside its moment")
+	}
+	step(2 * time.Second)
+	g.Tick()
+	waitUntilBlocked(t, stuck.isClosed)
+	close(bw.release)
+	<-done
+}
+
+// A write that returns is no stall, however long the response goes on: a download
+// moving at all is not stuck, and neither is a handler waiting on something else, an
+// upload's body or a long poll.
+func TestAHandlerNotWritingIsNotStuck(t *testing.T) {
+	g, reading, step, conn := stuckGuard(t)
+	running, ctx := conn()
+	wrote, finish := make(chan struct{}), make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		guardServe(g, ctx, httptest.NewRecorder(), func(w http.ResponseWriter, _ *http.Request) {
+			w.Write([]byte("x"))
+			close(wrote)
+			<-finish
+		})
+		close(done)
+	}()
+	<-wrote
+	reading.Used = 95
+	step(time.Hour)
+	g.Tick()
+	time.Sleep(20 * time.Millisecond)
+	if running.isClosed() {
+		t.Fatal("closed a request waiting on something other than its client")
+	}
+	close(finish)
+	<-done
+}
+
+// One HTTP/2 connection carries many streams, and one stream's finished or stalled
+// response says nothing of the others: its state goes idle when they are all done.
+func TestAnHTTP2ResponseDoesNotMarkItsConnection(t *testing.T) {
+	g, reading, step, conn := stuckGuard(t)
+	c, ctx := conn()
+	r := httptest.NewRequest(http.MethodGet, "/x", nil).WithContext(ctx)
+	r.RemoteAddr = "203.0.113.1:1"
+	r.ProtoMajor = 2
+	g.Wrap(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(httptest.NewRecorder(), r)
+	reading.Used = 95
+	step(time.Hour)
+	g.Tick()
+	time.Sleep(20 * time.Millisecond)
+	if c.isClosed() {
+		t.Fatal("closed an HTTP/2 connection over one stream")
+	}
+}
+
+// Through the real server: clients that ask and never read fill what an address may
+// hold, and once they have sat past the moment a newcomer from it gets in.
+func TestClientsThatNeverReadCannotFillTheConnections(t *testing.T) {
+	g, reading := testGuard(1000)
+	g.maxConns = 12 // a quarter of it, 3, for the one address a test connects from
+	g.refitAt = time.Now() // the limit stays where it is for the length of the test
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	big := bytes.Repeat([]byte("x"), 8<<20)
+	srv := &http.Server{Handler: g.Wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/big" {
+			w.Write(big)
+			return
+		}
+		w.Write([]byte("ok"))
+	}))}
+	g.AddServer(srv)
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+	var stuck []net.Conn
+	t.Cleanup(func() {
+		for _, c := range stuck {
+			c.Close()
+		}
+	})
+	for range 3 {
+		c, err := net.Dial("tcp", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.(*net.TCPConn).SetReadBuffer(1024)
+		fmt.Fprintf(c, "GET /big HTTP/1.1\r\nHost: x\r\n\r\n")
+		stuck = append(stuck, c)
+	}
+	time.Sleep(200 * time.Millisecond)
+	reading.Used = 95 // keep-alive off, as connections this full turn it
+	g.Tick()
+	refused := func() bool {
+		cl := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+		resp, err := cl.Get("http://" + ln.Addr().String() + "/small")
+		if err != nil {
+			return true
+		}
+		resp.Body.Close()
+		return resp.StatusCode != 200
+	}
+	if !refused() {
+		t.Fatal("the connections were not full: the case under test did not arise")
+	}
+	time.Sleep(guardIdleGrace + 100*time.Millisecond)
+	g.Tick()
+	reading.Used = 10
+	g.Tick()
+	deadline := time.Now().Add(5 * time.Second)
+	for refused() {
+		if time.Now().After(deadline) {
+			t.Fatal("a newcomer stayed refused with every other connection stuck past its moment")
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }

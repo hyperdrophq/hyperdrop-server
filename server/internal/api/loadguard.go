@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"container/list"
 	"context"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -123,14 +124,67 @@ type LoadGuard struct {
 	// silentAt where each one is in it.
 	silent   *list.List
 	silentAt map[net.Conn]*list.Element
+	// writes holds each open connection's state of its response, read only while
+	// connections are short.
+	writes map[net.Conn]*guardConn
 }
+
+// guardConn says since when a connection's response has been going out to a client
+// that may not be taking it, in Unix nanoseconds, 0 when none is: while a write runs,
+// and from a handler's return until the server has flushed what it wrote, which happens
+// under no deadline and with no request left running for any limit to count.
+type guardConn struct{ writingSince atomic.Int64 }
+
+type guardConnKey struct{}
+
+// connContext gives a new connection its guardConn.
+func (g *LoadGuard) connContext(ctx context.Context, c net.Conn) context.Context {
+	gc := &guardConn{}
+	g.mu.Lock()
+	g.writes[c] = gc
+	g.mu.Unlock()
+	return context.WithValue(ctx, guardConnKey{}, gc)
+}
+
+// guardedWrites marks a response's writes on its connection.
+type guardedWrites struct {
+	http.ResponseWriter
+	gc  *guardConn
+	now func() time.Time
+}
+
+func (w *guardedWrites) begin() { w.gc.writingSince.Store(w.now().UnixNano()) }
+func (w *guardedWrites) end()   { w.gc.writingSince.Store(0) }
+
+func (w *guardedWrites) Write(b []byte) (int, error) {
+	w.begin()
+	defer w.end()
+	return w.ResponseWriter.Write(b)
+}
+
+func (w *guardedWrites) Flush() {
+	w.begin()
+	defer w.end()
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+// ReadFrom keeps sendfile: a file response comes through in bounded chunks (stallWriter).
+func (w *guardedWrites) ReadFrom(src io.Reader) (int64, error) {
+	w.begin()
+	defer w.end()
+	return readFrom(w.ResponseWriter, src)
+}
+
+func (w *guardedWrites) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // NewLoadGuard is a guard that reads memory with read.
 func NewLoadGuard(read func() MemoryReading) *LoadGuard {
 	g := &LoadGuard{read: read, perAddress: guardPerAddress, alwaysServes: guardAlwaysServes, now: time.Now, giveBack: debug.FreeOSMemory,
 		envLimit: debug.SetMemoryLimit(-1), setLimit: func(n int64) { debug.SetMemoryLimit(n) }, inFlight: map[string]int{},
 		connsPerAddress: guardConnsPerAddress, connAddr: map[net.Conn]string{}, addrConns: map[string]int{}, idleSince: map[net.Conn]time.Time{},
-		silent: list.New(), silentAt: map[net.Conn]*list.Element{}}
+		silent: list.New(), silentAt: map[net.Conn]*list.Element{}, writes: map[net.Conn]*guardConn{}}
 	g.keepAlives = g.setKeepAlives
 	return g
 }
@@ -141,6 +195,7 @@ func (g *LoadGuard) AddServer(srv *http.Server) {
 	defer g.mu.Unlock()
 	g.servers = append(g.servers, srv)
 	srv.ConnState = g.ConnState
+	srv.ConnContext = g.connContext
 }
 
 // setKeepAlives switches keep-alive on every server. Switching it off drops the HTTP/1
@@ -178,15 +233,18 @@ func (g *LoadGuard) ConnState(c net.Conn, state http.ConnState) {
 		g.silentAt[c] = g.silent.PushBack(c)
 	case http.StateActive:
 		g.forgetSilentLocked(c)
+		g.responseDoneLocked(c)
 		delete(g.idleSince, c)
 		if _, seen := g.connAddr[c]; !seen {
 			g.countConnLocked(c, c.RemoteAddr())
 		}
 	case http.StateIdle:
 		g.forgetSilentLocked(c)
+		g.responseDoneLocked(c)
 		g.idleSince[c] = g.now()
 	case http.StateClosed, http.StateHijacked:
 		g.forgetSilentLocked(c)
+		delete(g.writes, c)
 		delete(g.idleSince, c)
 		g.openConns--
 		if addr, seen := g.connAddr[c]; seen {
@@ -195,6 +253,14 @@ func (g *LoadGuard) ConnState(c net.Conn, state http.ConnState) {
 				delete(g.addrConns, addr)
 			}
 		}
+	}
+}
+
+// responseDoneLocked notes that c's last response has gone out: the server reports a
+// connection idle or active again only once it has flushed.
+func (g *LoadGuard) responseDoneLocked(c net.Conn) {
+	if gc := g.writes[c]; gc != nil {
+		gc.writingSince.Store(0)
 	}
 }
 
@@ -323,15 +389,23 @@ func (g *LoadGuard) Tick() {
 	}
 }
 
-// dropIdleConns closes the connections idle past guardIdleGrace. Closing a TLS
-// connection can wait seconds on a peer that stopped reading, so none of that runs here
-// or under the lock.
+// dropIdleConns closes the connections idle past guardIdleGrace, and those whose client
+// has taken nothing of a response for as long: to them the server's write has no deadline,
+// and nothing else would ever end it. Closing a TLS connection can wait seconds on a peer
+// that stopped reading, so none of that runs here or under the lock.
 func (g *LoadGuard) dropIdleConns(now time.Time) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	for c, since := range g.idleSince {
 		if now.Sub(since) >= guardIdleGrace {
 			delete(g.idleSince, c)
+			go c.Close()
+		}
+	}
+	for c, gc := range g.writes {
+		since := gc.writingSince.Load()
+		if since != 0 && now.UnixNano()-since >= int64(guardIdleGrace) {
+			gc.writingSince.Store(0)
 			go c.Close()
 		}
 	}
@@ -396,6 +470,13 @@ func freeMemoryPaysFor(r MemoryReading, each int64) int {
 // Wrap puts the guard in front of next.
 func (g *LoadGuard) Wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// One HTTP/2 connection carries many streams, so one stream's response says
+		// nothing of the connection: the server's own idle state speaks for it.
+		if gc, ok := r.Context().Value(guardConnKey{}).(*guardConn); ok && r.ProtoMajor == 1 {
+			gw := &guardedWrites{ResponseWriter: w, gc: gc, now: g.now}
+			w = gw
+			defer gw.begin() // the server flushes after the handler returns
+		}
 		if guardExempt(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
