@@ -37,11 +37,15 @@ func zipListBytes(v shareView) int64 {
 // zipSlots.
 var zipWaiting = newZipLine(sync.OnceValue(func() int { return zipLineLimit(ReadMemory().Limit) }))
 
-// zipAddrs runs one zip stream per client address (addrKey: an IPv4
-// address, or an IPv6 address's /64) at a time, taken before zipSlots: a
-// second stream from one address waits behind its own first and holds
-// nothing another address needs, so one address cannot take every place.
-var zipAddrs = newKeyedLock()
+// zipsPerAddress is how many zips run from one client address at a time: a home or a
+// small office downloads side by side, and with fewer than zipFloor no address can take
+// every place that always runs.
+const zipsPerAddress = 3
+
+// zipAddrs holds the streams of each client address (addrKey: an IPv4 address, or an
+// IPv6 address's /64), taken before zipSlots: one past the limit waits behind its own
+// and holds nothing another address needs.
+var zipAddrs = newKeyedSem(zipsPerAddress)
 
 // zipStallTimeout is how long one chunk of a zip stream may wait on its
 // client. A stream holds its place for as long as it runs, so a
@@ -223,8 +227,8 @@ func zipFolderEntries(files []fileView, dir string) ([]fileView, bool) {
 // The gate reads the row alone and the file list waits for both stream slots,
 // so a request the password refuses, and every request queued for a slot, holds
 // no file list however large the share: at most the slots' worth of lists are
-// ever in memory at once. A request past the line's size, or past zipWaitLimit in
-// it, is told the server is busy.
+// ever in memory at once. A request past the line's size, or past its wait in it
+// (zipWaitFor), is told why, on a page that keeps trying.
 func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 	noIndex(w)
 	v, ok := h.loadPublicShareVia(w, r, h.viewMeta)
@@ -276,16 +280,19 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 	addr := addrKey(clientIP(r))
 	leaveLine, ok := zipWaiting.enter(addr)
 	if !ok {
-		writeBusy(w, r)
+		writeZipRefusal(w, r, addr)
 		return
 	}
 	defer leaveLine()
-	if !zipAddrs.acquire(r.Context(), addr) {
+	waiting, stopWaiting := context.WithTimeout(r.Context(), zipWaitFor(r))
+	defer stopWaiting()
+	if !zipAddrs.acquire(waiting, addr) {
+		if r.Context().Err() == nil {
+			writeBusyPage(w, r, zipAddressPage)
+		}
 		return
 	}
 	defer zipAddrs.release(addr)
-	waiting, stopWaiting := context.WithTimeout(r.Context(), zipWaitLimit)
-	defer stopWaiting()
 	listBytes := zipListBytes(v)
 	if !zipSlots.acquire(waiting, v.Owner, listBytes) {
 		busyUnlessGone(w, r)
@@ -482,6 +489,25 @@ func zipETag(id, dir string, entries []fileView) string {
 		fmt.Fprintf(sum, "%s\x00%d\x00%s\x00%d\n", f.Path, f.Size, f.SHA256, zipEntryTime(f).Unix())
 	}
 	return `"` + hex.EncodeToString(sum.Sum(nil)[:16]) + `"`
+}
+
+// zipWaitFor is how long a request waits for its turn. A person looking at a browser
+// tab is better told; a resume or a program has no page to show.
+func zipWaitFor(r *http.Request) time.Duration {
+	if r.Method == http.MethodGet && (r.Header.Get("Range") != "" || !strings.Contains(r.Header.Get("Accept"), "text/html")) {
+		return zipWaitLimit
+	}
+	return zipFreshWait
+}
+
+// writeZipRefusal answers a request the line has no place for: an address already
+// running all it may is told that rather than blamed on the server.
+func writeZipRefusal(w http.ResponseWriter, r *http.Request, addr string) {
+	if zipAddrs.full(addr) {
+		writeBusyPage(w, r, zipAddressPage)
+		return
+	}
+	writeBusy(w, r)
 }
 
 // zipCRCFlushAfter and zipCRCFlushEvery are how many measured CRCs, or how long, a

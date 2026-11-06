@@ -4,9 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 {{template "favicon"}}
-<title>This server is busy</title>
+<title>{{.Title}}</title>
 <meta name="robots" content="noindex">
-<style>
+{{if .Retry}}<meta http-equiv="refresh" content="{{.Retry}}">
+{{end}}<style>
   :root {
     {{template "brandTokens"}}
   }
@@ -33,9 +34,10 @@
 <body>
 <main class="card">
   {{template "mark" 44}}
-  <h1>This server is busy</h1>
-  <p class="note">It is handling more than it can right now. Try again in a minute.</p>
-</main>
+  <h1>{{.Title}}</h1>
+  <p class="note">{{.Note}}</p>
+{{if .Retry}}  <p class="note">It tries again every {{.Retry}} seconds. Once it starts, you will find it in your browser's downloads.</p>
+{{end}}</main>
 <footer>{{template "mark" 14}}<span>Shared with <strong><a class="brand-link" href="https://gethyperdrop.com" rel="noopener">HyperDrop</a></strong></span></footer>
 </body>
 </html>

@@ -88,10 +88,11 @@ func (s *fairSem) release(owner string) {
 	<-s.ownerSlots(owner)
 }
 
-// keyedLock is one slot per key, for a key taken from request input (a
+// keyedSem is size slots per key, for a key taken from request input (a
 // client address): a key's entry lives only while a caller holds or waits
 // for it, so the map holds no more entries than there are callers.
-type keyedLock struct {
+type keyedSem struct {
+	size int
 	mu   sync.Mutex
 	keys map[string]*keyedSlot
 }
@@ -101,17 +102,17 @@ type keyedSlot struct {
 	users int // holders and waiters
 }
 
-func newKeyedLock() *keyedLock {
-	return &keyedLock{keys: make(map[string]*keyedSlot)}
+func newKeyedSem(size int) *keyedSem {
+	return &keyedSem{size: size, keys: make(map[string]*keyedSlot)}
 }
 
-// acquire waits for key's slot. It returns false when ctx is done first, in
-// which case nothing is held.
-func (k *keyedLock) acquire(ctx context.Context, key string) bool {
+// acquire waits for one of key's slots. It returns false when ctx is done first,
+// in which case nothing is held.
+func (k *keyedSem) acquire(ctx context.Context, key string) bool {
 	k.mu.Lock()
 	e := k.keys[key]
 	if e == nil {
-		e = &keyedSlot{slot: make(chan struct{}, 1)}
+		e = &keyedSlot{slot: make(chan struct{}, k.size)}
 		k.keys[key] = e
 	}
 	e.users++
@@ -125,7 +126,15 @@ func (k *keyedLock) acquire(ctx context.Context, key string) bool {
 	}
 }
 
-func (k *keyedLock) release(key string) {
+// full reports whether every one of key's slots is held.
+func (k *keyedSem) full(key string) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	e := k.keys[key]
+	return e != nil && len(e.slot) == k.size
+}
+
+func (k *keyedSem) release(key string) {
 	k.mu.Lock()
 	e := k.keys[key]
 	k.mu.Unlock()
@@ -134,7 +143,7 @@ func (k *keyedLock) release(key string) {
 }
 
 // leave forgets one holder or waiter of key, and the entry with its last.
-func (k *keyedLock) leave(key string, e *keyedSlot) {
+func (k *keyedSem) leave(key string, e *keyedSlot) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if e.users--; e.users == 0 {

@@ -87,10 +87,15 @@ const (
 	zipLinePerAddress = 8
 )
 
-// zipWaitLimit is the longest a request waits for the gate. Past it the visitor is told
-// the server is busy, so that a place in line is never held for good. The wait behind
-// its own address's stream does not count: that stream has no time bound, and the
-// address's places in line are few.
+// zipFreshWait is how long a person who clicked Download waits for a place, behind
+// their own address's streams and for the gate together, before a page tells them why
+// nothing is happening and keeps trying for them. A place that is free is taken at once,
+// so only a server that is really full shows the page.
+var zipFreshWait = 15 * time.Second
+
+// zipWaitLimit is the same wait for a client no page can reach: a browser resuming a
+// download, or a program that would save the page as the zip it asked for. Past it they
+// are told the server is busy, so that a place in line is never held for good.
 var zipWaitLimit = 5 * time.Minute
 
 // zipLineLimit is how many waiting requests limit bytes of memory pay for.

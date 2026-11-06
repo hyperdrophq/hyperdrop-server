@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -89,10 +90,10 @@ func (g *gatedRecorder) Write(p []byte) (int, error) {
 	return g.ResponseRecorder.Write(p)
 }
 
-// One zip runs per client address (an IPv6 address by its /64) at a time:
-// a second from the same address waits behind its own first, while another
-// address's stream goes ahead.
-func TestZipOneStreamPerAddress(t *testing.T) {
+// Three zips run per client address (an IPv6 address by its /64) at a time: a home or
+// a small office downloads side by side, and one address cannot take all of zipFloor's
+// places. A fourth waits behind its own, while another address's stream goes ahead.
+func TestThreeZipsRunPerAddress(t *testing.T) {
 	saved := zipSlots
 	zipSlots = newZipGate(func(int64) bool { return true })
 	t.Cleanup(func() { zipSlots = saved })
@@ -103,29 +104,38 @@ func TestZipOneStreamPerAddress(t *testing.T) {
 		r.RemoteAddr = addr
 		return r
 	}
-	for _, c := range []struct{ first, same, other string }{
-		{"203.0.113.5:1000", "203.0.113.5:2000", "198.51.100.7:1000"},
-		{"[2001:db8:1:2::5]:1000", "[2001:db8:1:2::9]:1000", "[2001:db8:1:3::5]:1000"},
+	for _, c := range []struct{ name, same, other string }{
+		{"ipv4", "203.0.113.5:1000", "203.0.113.6:1000"},
+		{"ipv6 /64", "[2001:db8:0:1::1]:1000", "[2001:db8:0:2::1]:1000"},
 	} {
-		first := &gatedRecorder{ResponseRecorder: httptest.NewRecorder(),
-			started: make(chan struct{}), gate: make(chan struct{})}
-		var once sync.Once
-		open := func() { once.Do(func() { close(first.gate) }) }
-		t.Cleanup(open)
-		firstDone := make(chan struct{})
-		go func() { h.ServeHTTP(first, get(c.first)); close(firstDone) }()
-		select {
-		case <-first.started:
-		case <-time.After(5 * time.Second):
-			t.Fatal("the first stream never started")
+		same := c.same
+		if host, _, _ := net.SplitHostPort(same); strings.Contains(host, ":") {
+			same = "[2001:db8:0:1::2]:1000" // the same /64, another address in it
+		}
+		gate := make(chan struct{})
+		var running []chan struct{}
+		for i := range zipsPerAddress {
+			addr := c.same
+			if i > 0 {
+				addr = same
+			}
+			rec := &gatedRecorder{ResponseRecorder: httptest.NewRecorder(), started: make(chan struct{}), gate: gate}
+			done := make(chan struct{})
+			go func() { h.ServeHTTP(rec, get(addr)); close(done) }()
+			select {
+			case <-rec.started:
+			case <-time.After(5 * time.Second):
+				t.Fatalf("%s: stream %d of %d did not start", c.name, i+1, zipsPerAddress)
+			}
+			running = append(running, done)
 		}
 
-		same := httptest.NewRecorder()
-		sameDone := make(chan struct{})
-		go func() { h.ServeHTTP(same, get(c.same)); close(sameDone) }()
+		over := httptest.NewRecorder()
+		overDone := make(chan struct{})
+		go func() { h.ServeHTTP(over, get(same)); close(overDone) }()
 		select {
-		case <-sameDone:
-			t.Fatalf("%s: a second zip from the same address ran beside the first", c.same)
+		case <-overDone:
+			t.Fatalf("%s: one zip too many from the same address ran beside the others", c.name)
 		case <-time.After(200 * time.Millisecond):
 		}
 
@@ -135,22 +145,22 @@ func TestZipOneStreamPerAddress(t *testing.T) {
 		select {
 		case <-otherDone:
 		case <-time.After(5 * time.Second):
-			t.Fatalf("%s: another address's zip waited behind the first", c.other)
+			t.Fatalf("%s: another address's zip waited behind them", c.name)
 		}
 		if other.Code != http.StatusOK {
 			t.Fatalf("another address's zip = %d", other.Code)
 		}
 
-		open()
-		for _, done := range []chan struct{}{firstDone, sameDone} {
+		close(gate)
+		for _, done := range append(running, overDone) {
 			select {
 			case <-done:
 			case <-time.After(5 * time.Second):
-				t.Fatal("a stream never finished once the first was let go")
+				t.Fatal("a stream never finished once they were let go")
 			}
 		}
-		if same.Code != http.StatusOK {
-			t.Fatalf("the same address's second zip = %d", same.Code)
+		if over.Code != http.StatusOK {
+			t.Fatalf("the zip behind its own address = %d", over.Code)
 		}
 	}
 	zipAddrs.mu.Lock()
@@ -346,35 +356,213 @@ func TestARunningZipHoldsNoPlaceInLine(t *testing.T) {
 	leave()
 }
 
-// A running stream has no time bound, so the wait limit does not start until the
-// request stands in the gate's own line: a second zip from an address runs once the
-// first ends, however long that takes.
-func TestASecondZipOutlastsTheWaitLimitBehindItsAddress(t *testing.T) {
+// zipFullAddress runs zipsPerAddress streams from addr until the returned call lets
+// them finish.
+func zipFullAddress(t *testing.T, h http.Handler, id, addr string) (finish func()) {
+	t.Helper()
+	gate := make(chan struct{})
+	var dones []chan struct{}
+	for range zipsPerAddress {
+		rec := &gatedRecorder{ResponseRecorder: httptest.NewRecorder(), started: make(chan struct{}), gate: gate}
+		r := httptest.NewRequest(http.MethodGet, "/zip/"+id, nil)
+		r.RemoteAddr = addr
+		done := make(chan struct{})
+		go func() { h.ServeHTTP(rec, r); close(done) }()
+		select {
+		case <-rec.started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("a stream never started")
+		}
+		dones = append(dones, done)
+	}
+	var once sync.Once
+	finish = func() {
+		once.Do(func() {
+			close(gate)
+			for _, d := range dones {
+				<-d
+			}
+		})
+	}
+	t.Cleanup(finish)
+	return finish
+}
+
+func zipPageRequest(id, addr string) *http.Request {
+	r := httptest.NewRequest(http.MethodGet, "/zip/"+id, nil)
+	r.RemoteAddr = addr
+	r.Header.Set("Accept", "text/html,application/xhtml+xml,*/*;q=0.8")
+	return r
+}
+
+// A person clicking Download sees why nothing is happening within seconds, and the
+// page keeps trying for them: a browser spinning for minutes says nothing.
+func TestABrowserWaitsBrieflyThenGetsAPageThatRetries(t *testing.T) {
+	savedSlots, savedFresh, savedLimit := zipSlots, zipFreshWait, zipWaitLimit
+	zipSlots = newZipGate(func(int64) bool { return false })
+	zipFreshWait, zipWaitLimit = 50*time.Millisecond, time.Hour
+	t.Cleanup(func() { zipSlots, zipFreshWait, zipWaitLimit = savedSlots, savedFresh, savedLimit })
+	for range zipFloor {
+		zipSlots.acquire(context.Background(), "someone-else", 0)
+	}
+	h := newTestAPI(t)
+	id, _ := shareWithFiles(t, h, "pair", map[string]string{"a.txt": "alpha"})
+	w := httptest.NewRecorder()
+	began := time.Now()
+	h.ServeHTTP(w, zipPageRequest(id, "203.0.113.5:1000"))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("code %d", w.Code)
+	}
+	if time.Since(began) > 10*time.Second {
+		t.Fatal("the browser waited past its brief wait")
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, `http-equiv="refresh" content="`+busyRetryAfter+`"`) {
+		t.Errorf("the page does not retry: %s", body)
+	}
+	if !strings.Contains(body, "overloaded") || !strings.Contains(body, "starts by itself") {
+		t.Errorf("the page does not say what is happening: %s", body)
+	}
+	if strings.Contains(body, id) {
+		t.Error("the page names the share")
+	}
+	if w.Header().Get("Retry-After") != busyRetryAfter {
+		t.Errorf("Retry-After %q", w.Header().Get("Retry-After"))
+	}
+}
+
+// The wait behind an address's own streams is bounded the same way, and its page says
+// what the visitor can do about it: the server is not overloaded.
+func TestAFourthZipFromAnAddressIsToldWhy(t *testing.T) {
+	savedSlots, savedFresh := zipSlots, zipFreshWait
+	zipSlots = newZipGate(func(int64) bool { return true })
+	zipFreshWait = 50 * time.Millisecond
+	t.Cleanup(func() { zipSlots, zipFreshWait = savedSlots, savedFresh })
+	h := newTestAPI(t)
+	id, _ := shareWithFiles(t, h, "pair", map[string]string{"a.txt": "alpha"})
+	zipFullAddress(t, h, id, "203.0.113.5:1000")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, zipPageRequest(id, "203.0.113.5:2000"))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("code %d", w.Code)
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, "your connection") || !strings.Contains(body, strconv.Itoa(zipsPerAddress)) {
+		t.Errorf("the page does not say why: %s", body)
+	}
+	if strings.Contains(body, "overloaded") {
+		t.Error("the page blames the server")
+	}
+	if !strings.Contains(body, `http-equiv="refresh"`) {
+		t.Error("the page does not retry")
+	}
+}
+
+// A resume is a download the browser runs itself: no page can show, so it keeps waiting
+// for its turn, up to the wait limit, behind its own address and in the gate alike.
+func TestAResumeKeepsWaitingForItsTurn(t *testing.T) {
+	savedSlots, savedFresh := zipSlots, zipFreshWait
+	zipSlots = newZipGate(func(int64) bool { return true })
+	zipFreshWait = 20 * time.Millisecond
+	t.Cleanup(func() { zipSlots, zipFreshWait = savedSlots, savedFresh })
+	h := newTestAPI(t)
+	id, _ := shareWithFiles(t, h, "pair", map[string]string{"a.txt": "alpha"})
+	finish := zipFullAddress(t, h, id, "203.0.113.5:1000")
+	r := zipPageRequest(id, "203.0.113.5:2000")
+	r.Header.Set("Range", "bytes=5-")
+	w := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() { h.ServeHTTP(w, r); close(done) }()
+	select {
+	case <-done:
+		t.Fatalf("a resume stopped waiting: %d", w.Code)
+	case <-time.After(10 * zipFreshWait):
+	}
+	finish()
+	<-done
+	if w.Code != http.StatusPartialContent {
+		t.Fatalf("code %d", w.Code)
+	}
+}
+
+// So does a client that would save a page as the zip it asked for.
+func TestAClientThatCannotShowAPageKeepsWaiting(t *testing.T) {
+	savedSlots, savedFresh := zipSlots, zipFreshWait
+	zipSlots = newZipGate(func(int64) bool { return true })
+	zipFreshWait = 20 * time.Millisecond
+	t.Cleanup(func() { zipSlots, zipFreshWait = savedSlots, savedFresh })
+	h := newTestAPI(t)
+	id, _ := shareWithFiles(t, h, "pair", map[string]string{"a.txt": "alpha"})
+	finish := zipFullAddress(t, h, id, "203.0.113.5:1000")
+	r := httptest.NewRequest(http.MethodGet, "/zip/"+id, nil)
+	r.RemoteAddr = "203.0.113.5:2000"
+	r.Header.Set("Accept", "*/*")
+	w := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() { h.ServeHTTP(w, r); close(done) }()
+	select {
+	case <-done:
+		t.Fatalf("it stopped waiting: %d", w.Code)
+	case <-time.After(10 * zipFreshWait):
+	}
+	finish()
+	<-done
+	if w.Code != http.StatusOK {
+		t.Fatalf("code %d", w.Code)
+	}
+}
+
+// Even a resume's wait has an end, behind its own address too: a stream has no time
+// bound, and a place in line must not be held for good.
+func TestAResumeBehindItsOwnAddressStopsAtTheWaitLimit(t *testing.T) {
 	savedSlots, savedLimit := zipSlots, zipWaitLimit
 	zipSlots = newZipGate(func(int64) bool { return true })
 	zipWaitLimit = 50 * time.Millisecond
 	t.Cleanup(func() { zipSlots, zipWaitLimit = savedSlots, savedLimit })
 	h := newTestAPI(t)
 	id, _ := shareWithFiles(t, h, "pair", map[string]string{"a.txt": "alpha"})
-	get := func() *http.Request {
-		r := httptest.NewRequest(http.MethodGet, "/zip/"+id, nil)
-		r.RemoteAddr = "203.0.113.5:1000"
-		return r
+	zipFullAddress(t, h, id, "203.0.113.5:1000")
+	r := httptest.NewRequest(http.MethodGet, "/zip/"+id, nil)
+	r.RemoteAddr = "203.0.113.5:2000"
+	r.Header.Set("Range", "bytes=5-")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("code %d", w.Code)
 	}
-	first := &gatedRecorder{ResponseRecorder: httptest.NewRecorder(),
-		started: make(chan struct{}), gate: make(chan struct{})}
-	firstDone := make(chan struct{})
-	go func() { h.ServeHTTP(first, get()); close(firstDone) }()
-	<-first.started
+}
 
-	second := httptest.NewRecorder()
-	secondDone := make(chan struct{})
-	go func() { h.ServeHTTP(second, get()); close(secondDone) }()
-	time.Sleep(4 * zipWaitLimit)
-	close(first.gate)
-	<-firstDone
-	<-secondDone
-	if second.Code != http.StatusOK {
-		t.Fatalf("the second zip = %d, want it to run after the first", second.Code)
+// A HEAD has nothing to wait for that a person is watching.
+func TestAHeadWaitsBriefly(t *testing.T) {
+	savedSlots, savedFresh, savedLimit := zipSlots, zipFreshWait, zipWaitLimit
+	zipSlots = newZipGate(func(int64) bool { return false })
+	zipFreshWait, zipWaitLimit = 50*time.Millisecond, time.Hour
+	t.Cleanup(func() { zipSlots, zipFreshWait, zipWaitLimit = savedSlots, savedFresh, savedLimit })
+	for range zipFloor {
+		zipSlots.acquire(context.Background(), "someone-else", 0)
+	}
+	h := newTestAPI(t)
+	id, _ := shareWithFiles(t, h, "pair", map[string]string{"a.txt": "alpha"})
+	r := httptest.NewRequest(http.MethodHead, "/zip/"+id, nil)
+	r.RemoteAddr = "203.0.113.5:1000"
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("code %d", w.Code)
+	}
+}
+
+// The load guard's refusal of a zip is the same page: it comes first, and the visitor
+// waiting on the page may meet it on any retry.
+func TestTheGuardsRefusalOfAZipRetriesToo(t *testing.T) {
+	w := httptest.NewRecorder()
+	writeBusy(w, httptest.NewRequest(http.MethodGet, "/zip/abc", nil))
+	if !strings.Contains(w.Body.String(), `http-equiv="refresh"`) {
+		t.Error("a refused zip does not retry")
+	}
+	w = httptest.NewRecorder()
+	writeBusy(w, httptest.NewRequest(http.MethodGet, "/share/abc", nil))
+	if strings.Contains(w.Body.String(), `http-equiv="refresh"`) {
+		t.Error("a refused page reloads itself")
 	}
 }

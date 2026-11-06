@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -400,16 +401,26 @@ func (g *LoadGuard) leave(addr string) {
 	}
 }
 
-// busyPage is rendered once: a refusal must cost next to nothing, and the page names
-// nothing about what was asked for, so it is the same on every route, a file link's
-// included.
-var busyPage = func() []byte {
+// busyPageFor renders one busy page. Each is rendered once: a refusal must cost next to
+// nothing, and the pages name no share. Retry, on a page answering a zip, is the seconds
+// after which the browser asks for that zip again: a zip's download starts by itself once
+// there is room, and leaves the page where it is, so the asking stops there.
+func busyPageFor(title, note, retry string) []byte {
 	var b bytes.Buffer
-	if err := page("busy", "busy.html").Execute(&b, nil); err != nil {
+	if err := page("busy", "busy.html").Execute(&b, struct{ Title, Note, Retry string }{title, note, retry}); err != nil {
 		panic("busy page: " + err.Error())
 	}
 	return b.Bytes()
-}()
+}
+
+var (
+	busyPage = busyPageFor("This server is busy",
+		"It is handling more than it can right now. Try again in a minute.", "")
+	zipBusyPage = busyPageFor("This server is overloaded",
+		"It can't start your zip right now. Leave this page open: the download starts by itself when there is room.", busyRetryAfter)
+	zipAddressPage = busyPageFor("Already downloading from your connection",
+		"Only "+strconv.Itoa(zipsPerAddress)+" zips at a time can run from one internet connection, and that many are running from yours. Leave this page open: this one starts by itself when one finishes.", busyRetryAfter)
+)
 
 // busyPageCSP is the page's own policy, since a refusal has no request context to
 // compose the others from.
@@ -418,6 +429,14 @@ const busyPageCSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data
 // writeBusy tells a client the server cannot take its request now: code busy on an
 // API route, a page on any other, on a connection that then closes.
 func writeBusy(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/zip/") {
+		writeBusyPage(w, r, zipBusyPage)
+		return
+	}
+	writeBusyPage(w, r, busyPage)
+}
+
+func writeBusyPage(w http.ResponseWriter, r *http.Request, busy []byte) {
 	w.Header().Set("Retry-After", busyRetryAfter)
 	w.Header().Set("Connection", "close")
 	w.Header().Set("Cache-Control", "no-store")
@@ -429,7 +448,7 @@ func writeBusy(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Content-Security-Policy", busyPageCSP)
 	w.WriteHeader(http.StatusServiceUnavailable)
-	_, _ = w.Write(busyPage)
+	_, _ = w.Write(busy)
 }
 
 // busyUnlessGone answers a wait that ended: the client's own leaving needs no answer,
