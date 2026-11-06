@@ -464,7 +464,7 @@ func TestACgroupLimitIsTheMachinesMemory(t *testing.T) {
 	}
 	write("memory.max", "1000000\n")
 	write("memory.current", "700000\n")
-	write("memory.stat", "anon 500000\ninactive_file 200000\nactive_file 10\n")
+	write("memory.stat", "anon 500000\ninactive_file 200000\n")
 	limit, avail := cgroupMemory(dir)
 	if limit != 1000000 || avail != 500000 {
 		t.Errorf("limit %d, available %d, want 1000000 and 500000", limit, avail)
@@ -585,5 +585,24 @@ func TestAQuietServerForgetsTheZipsItStarted(t *testing.T) {
 	defer g.mu.Unlock()
 	if len(g.fresh) > 1 {
 		t.Fatalf("holds %d starts older than %v", len(g.fresh), zipStreamFreshFor)
+	}
+}
+
+// The kernel takes back all of a cgroup's file cache and reclaimable slab under
+// pressure, whichever list it sits on, as /proc/meminfo's MemAvailable counts it. A
+// container that serves the same files holds most of its cache on the active list.
+func TestACgroupsReclaimableMemoryCountsAsAvailable(t *testing.T) {
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"memory.max":     "1000000\n",
+		"memory.current": "950000\n",
+		"memory.stat":    "anon 100000\nfile 800000\nactive_file 600000\ninactive_file 200000\nslab_reclaimable 50000\nslab_unreclaimable 1000\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, avail := cgroupMemory(dir); avail != 900000 {
+		t.Errorf("available %d, want 900000", avail)
 	}
 }

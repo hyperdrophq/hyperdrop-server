@@ -405,8 +405,8 @@ func ReadMemory() MemoryReading {
 }
 
 // cgroupMemory reads a cgroup directory's memory limit, and what is left of it once
-// the page cache the kernel could take back is set aside. A limit of 0 means none is
-// set or none can be read.
+// the file cache and slab the kernel could take back are set aside, as /proc/meminfo's
+// MemAvailable sets them aside. A limit of 0 means none is set or none can be read.
 func cgroupMemory(dir string) (limit, available int64) {
 	read := func(name string) string {
 		b, err := os.ReadFile(filepath.Join(dir, name))
@@ -420,13 +420,16 @@ func cgroupMemory(dir string) (limit, available int64) {
 		return 0, 0
 	}
 	current, _ := strconv.ParseInt(strings.TrimSpace(read("memory.current")), 10, 64)
-	var inactive int64
+	var reclaimable int64
 	for line := range strings.Lines(read("memory.stat")) {
-		if rest, ok := strings.CutPrefix(line, "inactive_file "); ok {
-			inactive, _ = strconv.ParseInt(strings.TrimSpace(rest), 10, 64)
+		name, value, _ := strings.Cut(line, " ")
+		switch name {
+		case "active_file", "inactive_file", "slab_reclaimable":
+			n, _ := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
+			reclaimable += n
 		}
 	}
-	return limit, max(0, limit-(current-inactive))
+	return limit, max(0, limit-(current-reclaimable))
 }
 
 // zipSchedWindow is how long a reading of the CPU covers. The delay is only
