@@ -323,9 +323,6 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer leaveLine()
-	if !owned {
-		h.recordVisit(v, h.visitorToken(r))
-	}
 	waiting, stopWaiting := context.WithTimeout(r.Context(), zipWaitLimit)
 	defer stopWaiting()
 	if !zipAddrs.acquire(waiting, addr) {
@@ -365,6 +362,9 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		name = zipFolderName(dir)
+	}
+	if !owned {
+		h.recordVisit(v, h.visitorToken(r))
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Path < entries[j].Path })
 	now := time.Now()
