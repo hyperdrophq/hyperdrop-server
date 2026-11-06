@@ -344,3 +344,36 @@ func TestARunningZipHoldsNoPlaceInLine(t *testing.T) {
 	}
 	leave()
 }
+
+// A running stream has no time bound, so the wait limit does not start until the
+// request stands in the gate's own line: a second zip from an address runs once the
+// first ends, however long that takes.
+func TestASecondZipOutlastsTheWaitLimitBehindItsAddress(t *testing.T) {
+	savedSlots, savedLimit := zipSlots, zipWaitLimit
+	zipSlots = newZipGate(func(int64) bool { return true })
+	zipWaitLimit = 50 * time.Millisecond
+	t.Cleanup(func() { zipSlots, zipWaitLimit = savedSlots, savedLimit })
+	h := newTestAPI(t)
+	id, _ := shareWithFiles(t, h, "pair", map[string]string{"a.txt": "alpha"})
+	get := func() *http.Request {
+		r := httptest.NewRequest(http.MethodGet, "/zip/"+id, nil)
+		r.RemoteAddr = "203.0.113.5:1000"
+		return r
+	}
+	first := &gatedRecorder{ResponseRecorder: httptest.NewRecorder(),
+		started: make(chan struct{}), gate: make(chan struct{})}
+	firstDone := make(chan struct{})
+	go func() { h.ServeHTTP(first, get()); close(firstDone) }()
+	<-first.started
+
+	second := httptest.NewRecorder()
+	secondDone := make(chan struct{})
+	go func() { h.ServeHTTP(second, get()); close(secondDone) }()
+	time.Sleep(4 * zipWaitLimit)
+	close(first.gate)
+	<-firstDone
+	<-secondDone
+	if second.Code != http.StatusOK {
+		t.Fatalf("the second zip = %d, want it to run after the first", second.Code)
+	}
+}

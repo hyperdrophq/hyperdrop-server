@@ -77,8 +77,10 @@ const (
 	zipLinePerAddress = 8
 )
 
-// zipWaitLimit is the longest a request waits in line. Past it the visitor is told
-// the server is busy, so that a place in line is never held for good.
+// zipWaitLimit is the longest a request waits for the gate. Past it the visitor is told
+// the server is busy, so that a place in line is never held for good. The wait behind
+// its own address's stream does not count: that stream has no time bound, and the
+// address's places in line are few.
 var zipWaitLimit = 5 * time.Minute
 
 // zipLineLimit is how many waiting requests limit bytes of memory pay for.

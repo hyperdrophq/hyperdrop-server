@@ -324,13 +324,12 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 	if !owned {
 		h.recordVisit(v, h.visitorToken(r))
 	}
-	waiting, stopWaiting := context.WithTimeout(r.Context(), zipWaitLimit)
-	defer stopWaiting()
-	if !zipAddrs.acquire(waiting, addr) {
-		busyUnlessGone(w, r)
+	if !zipAddrs.acquire(r.Context(), addr) {
 		return
 	}
 	defer zipAddrs.release(addr)
+	waiting, stopWaiting := context.WithTimeout(r.Context(), zipWaitLimit)
+	defer stopWaiting()
 	listBytes := zipListBytes(v)
 	if !zipSlots.acquire(waiting, v.Owner, listBytes) {
 		busyUnlessGone(w, r)
