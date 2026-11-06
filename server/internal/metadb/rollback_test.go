@@ -414,7 +414,7 @@ func TestThePreviousReleaseServesAVolumeThisTreeWrote(t *testing.T) {
 	if laptop.SignInMethod != "" || laptop.ApprovedByLabel != "" || laptop.ViaToken != "" {
 		t.Fatalf("the token server %s minted reads back as %+v", prevrelease.Version, laptop)
 	}
-	if pixel := tokenOf(t, db, "alice", TokenHash(rawPixel)); pixel.ViaToken != v.studio || pixel.SignInMethod != "" {
+	if pixel := tokenOf(t, db, "alice", TokenHash(rawPixel)); pixel.ViaToken != v.studio || pixel.SignInMethod != SignInMethodApproved {
 		t.Fatalf("the phone the device link signed in reads back as %+v", pixel)
 	}
 	ids := tokenIDs(t, db, "alice")
