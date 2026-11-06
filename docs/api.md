@@ -30,6 +30,7 @@ machine-readable error code in [§ Error codes](#error-codes).
 - [Server administration](#server-administration)
 - [Push notifications](#push-notifications)
 - [Public routes](#public-routes)
+- [The load guard](#the-load-guard)
 - [Error codes](#error-codes)
 - [Route index](#route-index)
 
@@ -85,7 +86,7 @@ like any dropped connection.
 **Every response** carries `X-Content-Type-Options: nosniff`, the redirects between the two
 origins and their refusals included.
 
-**Ids and paths.** A share id is 10 base58 characters. A file's public **slug** is a UUIDv4,
+**Ids and paths.** A share id is 16 base58 characters, or 10 on an older share. A file's public **slug** is a UUIDv4,
 minted when the server first learns the file and kept for the life of the entry. A relative path
 (*relpath*) names a file inside a share: `/`-separated, clean, relative, with no `.` or `..`
 segment, no NUL or backslash, at most 4,096 bytes with segments of at most 255; anything else is a
@@ -98,10 +99,11 @@ source) is the exception and is matched byte for byte.
 The server's version (`GET /api/health` → `version`, `MAJOR.MINOR.PATCH`) is the version of the
 wire contract. A minor version adds routes and fields; a patch never changes the wire.
 
-**The window.** A client of contract `M.N` works with servers of major `M` whose minor is `N-1`,
-`N` or `N+1`. Inside the window:
+**The window.** A client `M.N` and a server `M.K` work together when `|N-K|` is at most the smaller
+of their widths: 1 up to minor 5, 2 from minor 6. So a 1.7 client works with servers 1.6 to 1.9.
+Inside the window:
 
-- a server of contract `M.N` keeps every request and response of an `M.(N-1)` client working;
+- a server keeps every request and response of every client inside its window working;
 - a new response field is *omitted when empty*, and its absence means "off";
 - a client sends a new field, or calls a new route, only when the server's version says it has
   it. The server refuses an unknown field (see [§ Conventions](#conventions)), so a client that
@@ -330,7 +332,8 @@ An operator who lost their only factor clears it on the box with `hyperdrop-serv
 
 The calls that would let a stolen token take over an account or the server ask for the caller's
 own password again, and a code when the caller has a second factor: changing one's password,
-starting, turning off or re-keying the second factor, the admin-granting
+starting, turning off or re-keying the second factor, creating or deleting any account, a
+`sourceRoots` naming a folder the list does not yet grant, the admin-granting
 account edits ([below](#accounts-admin)), `PUT /api/domain` with `adopt`, `PUT /api/connectivity`
 and `POST /api/server/update`. Moving the address and flipping a switch (`PUT /api/domain`, `PUT /api/ddns`, `DELETE /api/ddns`, `PUT /api/server/web` and `PATCH /api/server/settings`) require it. The body carries `currentPassword` and `totp` (`code` on the
 second-factor routes). The answers are the same everywhere:
@@ -389,7 +392,8 @@ reads no lane, so an owner can always sign in with a phone already signed in.
 Sign-in and step-up share the address counter, so ten wrong step-ups from one address also lock
 that address out of sign-in.
 
-At most 2 password checks run at once; with more than 32 waiting, sign-in and step-up answer
+An account's correct passwords, at sign-in and step-up, are limited to 60 per 10 minutes, then
+`429 locked-out`. At most 2 password checks run at once; with more than 32 waiting, sign-in and step-up answer
 `503` (no code) with `Retry-After: 2`. Share-password checks have their own 2 slots, at most 1 per
 share owner, so one account's popular links cannot hold every slot.
 
@@ -416,7 +420,7 @@ Push registration (`GET`/`PUT`/`DELETE /api/me/push`) and `PUT /api/me/activity`
 |---|---|
 | `username`, `role` | `role` is `admin` or `user`. |
 | `createdAt` | When the account was created. |
-| `usedBytes`, `shareCount` | What the account's shares hold now (stored bytes; a linked share's bytes are not counted). |
+| `usedBytes`, `shareCount` | What the account's shares hold now (stored bytes plus gallery tiles and posters; a linked share's bytes are not counted). |
 | `quotaBytes` | The account's storage quota; omitted when unlimited. |
 | `disabled` | `true` while an administrator has suspended the account. |
 | `accountExpiresAt` | When the account stops working; omitted when it never does. |
@@ -461,8 +465,10 @@ Rules on those edits:
 
 **What an account's limits do:**
 
-- **Quota** (`quotaBytes`): committed bytes, plus the bytes of uploads in flight, plus the new
-  upload must fit; checked before staging and again when a file commits. Refusal: `507 quota`.
+- **Quota** (`quotaBytes`): committed bytes, tiles, posters, staged uploads as declared, open
+  publishes and other shares' reservations, plus the new upload, must fit; checked before staging
+  and again when a file commits. An account holds one file per 4 KiB of quota, at least 1,000.
+  Refusal: `507 quota`.
 - **Suspension and expiry**: the account's sign-in and tokens answer `403 account-disabled`, and
   every public link of its shares answers `404`. Content stays on disk; resuming restores the
   links.
@@ -649,7 +655,7 @@ Nothing to change → `400`. A negative number → `400`. An inbox takes no `ent
 | `DELETE /api/shares/{id}` | Deletes the share, rows first, then its bytes → `204`. |
 | `POST /api/shares/delete` `{"ids":[…]}` | Deletes up to 1,000 shares → `200 {"deleted":[ids],"failed":[{"id","error","code"}]}` (both arrays always present). An id that is unknown, malformed or another account's fails alone with `not-found`. More than 1,000 → `413`; none → `400`. |
 | `POST /api/shares/edit` `{"ids","password","expiresInSeconds","pinned"}` | Applies one password, expiry and/or pin change to up to 1,000 shares → `200 {"updated":[<share>…],"failed":[…]}`. Meanings as on `PATCH`; no other field is accepted. An inbox given an expiry or a pin fails alone. One bcrypt covers every share; every share pinned by one request shares one pin time. |
-| `GET /api/downloads?id=<id>&id=…` | How many reads of the named shares are streaming right now → `{"active":N}`, summed over up to 1,000 ids (`400 bad-request` for none or more). Counts `/view`, `/download` and `/zip` (live shares included) from the first byte to the end; refusals, redirects and waiting pages are not reads, and neither is the owner's own bearer read. An id the account does not own counts 0. In memory: a warning before deleting something someone is pulling, never a lock. |
+| `GET /api/downloads?id=<id>&id=…` | How many reads of the named shares are streaming right now → `{"active":N}`, summed over up to 1,000 ids (`400 bad-request` for none or more). Counts `/view`, `/download` and `/zip` (live shares included) from the first byte to the end; a `/zip` counts from passing its gate, its line and waiting page included; other refusals, redirects and waiting pages are not reads, and neither is the owner's own bearer read. An id the account does not own counts 0. In memory: a warning before deleting something someone is pulling, never a lock. |
 
 ### What the View link opens
 
@@ -759,7 +765,7 @@ Refusals, in the order the server checks them:
 | `400` | `bad-body` | A `zstd` body that arrived whole and does not decode ([§ Compressed uploads](#compressed-uploads)). |
 | `408` | `body-incomplete` | The body stopped arriving: it stalled past the limits above, or its connection ended first. What landed is recorded; ask the status route and send the rest. |
 | `507` | `quota` | The declared total would pass the owner's quota (checked before staging and again in the commit transaction). |
-| `507` | `no-space` | The chunk would dip into the server's free-disk reserve, or the disk filled while writing. |
+| `507` | `no-space` | The chunk would dip into the server's free-disk reserve, the disk filled while writing, or only 5% of the filesystem's inodes are left. |
 | `409` | | The staged part changed under this chunk, the commit is between its rename and its row, or the part is gone. No code: ask the status route and send the missing ranges again. |
 
 An uncoded `409`, a `5xx` and a dropped connection are worth retrying after asking the status
@@ -856,9 +862,9 @@ web session is refused.
   wake once.
 - A refused commit changes nothing and leaves the publish open, so the client can fix what was
   refused and commit again, or abort.
-- Two requests can still straddle a commit (a page fetched before it, a picture after), and a zip
-  streamed across one carries the files it opened before it from the old version. One response is
-  never mixed.
+- Two requests can still straddle a commit (a page fetched before it, a picture after). A stored
+  share's zip stream ends when it reaches a file the commit replaced or removed, and a linked share's
+  entries carry the side they opened on. One file's response is never mixed.
 
 Refusals:
 
@@ -888,6 +894,8 @@ slug already minted, so every link of the share is valid at once. Until the byte
   commits.
 - `/share/{id}` and `/zip/{id}` serve the waiting page for the whole share while any file is
   pending, so a visitor never sees a half-uploaded folder or website.
+- A request with `Range` gets `503` in place of the waiting page, since a browser resuming a
+  download would save a `200` page as the file.
 - A pending file's `size` is the declared one, it has no `sha256`, and its `viewable` is judged by
   its name alone.
 
@@ -962,7 +970,8 @@ The server never decodes a picture or a video frame to make a preview. What a ga
 preview shows beyond names and sizes is uploaded by the owner's client: a **poster** (one frame for
 the whole share), **gallery tiles** (one small JPEG per file) and **gallery records** (each file's
 pixel size, duration and capture time). None of them is a file entry: they take no slug, no
-listing row, no zip entry and no quota byte, and none moves `modifiedAt`. A gallery with none of
+listing row and no zip entry, and none moves `modifiedAt`. Tiles and posters spend the owner's
+quota (`507 quota`; a batch skips that entry). A gallery with none of
 them renders from the full-size files as square tiles in name order.
 
 | Call | Behaviour |
@@ -1062,7 +1071,7 @@ A `{name}` the inbox already holds, or one another upload in flight has claimed,
 `413 receive-full`), so a second sender never overwrites the first. A body that sends nothing for
 a minute, or whose connection ends first, ends the upload with `408 body-incomplete`, its staging and
 pending row removed. → `201 {"name","size"}`:
-no slug, nothing an uploader could fetch back.
+no slug, nothing an uploader could fetch back. `name` is the name sent, never the name stored.
 
 **The sender's grouping token.** The upload page sets `hdv_<id>`: 16 random bytes as base64url,
 `HttpOnly`, `SameSite=Lax`, `Secure` under TLS, host-only, scoped to `Path=/receive/<id>`, for 12
@@ -1410,7 +1419,7 @@ deleting the account all remove it.
 | `domain` | The server's free name broke (unauthorized, silent or failing) or recovered. | Every administrator |
 | `serverUpdate` | A server update reminder came due (a new release, or a failed install). Each reminder once. | Every administrator |
 | `domainChanged` | The server's address changed (a committed change of its domain). Each change once. | Every administrator |
-| `deviceSignedIn` | A signed-in phone signed a computer in to the account, at the moment the computer collects its token. Each computer once. | Every registered device of the account except the new computer |
+| `deviceSignedIn` | A device approved a new sign-in: a computer or browser a phone signed in, or a phone added through a device link, at the moment it collects its token. Each one once. | Every registered device of the account except the new one |
 
 Nothing is pushed for an account while one of its computers is in use: a token whose
 `X-HyperDrop-Client` platform is `macos`, `windows` or `linux` marked activity within the last 2
@@ -1439,7 +1448,7 @@ The plaintext is JSON:
 `device-signed-in`); `unseen` is the account's unseen inbox files now (on an inbox delivery; `0`
 otherwise); `ref` is the inbox or share a tap opens. A `deviceSignedIn` message also carries the
 computer's `tokenId` (the token its Sign Out action revokes), `label`, `platform`, `approvedBy`,
-`username` and `at` (RFC 3339); no other kind carries those keys. Its title is "A computer
+`username` and `at` (RFC 3339); no other kind carries those keys. Its title is "A device
 signed in" and its body `"<label>" (<system>) signed in to <username>, approved by <approving
 device>. If this wasn't you, sign it out.` The plaintext is at most 2,800 bytes (the body is cut
 first, then the title). It is
@@ -1462,7 +1471,7 @@ inbox or share id), the account's name or the server's tokens.
 
 ## Public routes
 
-The public routes take no account: the share's id (10 base58 characters) and each file's UUIDv4
+The public routes take no account: the share's id (16 base58 characters, or 10 on an older share) and each file's UUIDv4
 slug are the capability, and URLs never carry a file's name. Nothing distinguishes a share that
 never existed from one that expired, was deleted, belongs to a suspended account, or is a Receive
 Inbox: each is the same `404`.
@@ -1516,7 +1525,7 @@ page, every payload response, the tiles and the poster carry `X-Robots-Tag: noin
 | `GET /share/{id}` | The View link. In order: the access gate (below); a link unfurler gets a preview card; while any file is still uploading, the whole-share waiting page; a gallery (`media`) renders the gallery; a share with an `entry` that resolves → `302` to `/site/{id}/<entry>`; a share of one file without `listing` → `302` to `/view/{id}/{slug}`; otherwise the listing of the share's root, or of one folder with `?dir=<relpath>` (an unknown folder → `404`). `?files=1` renders the listing whatever the share opens as. The listing names files as they were shared; its links use slugs and `/site` paths, and offers "Download all (.zip)" and, inside a folder, that folder's zip. *Compressed.* |
 | `GET /view/{id}/{path...}` | `{path...}` is the file's slug. The file inline (`Content-Disposition: inline; filename=…`), its type from the name with a sniffing fallback. A file a browser does not render inline is served as an attachment instead, so a hand-built View link degrades into a download. Ranges and resumption (`Accept-Ranges: bytes`, `206`, `If-Range` against the ETag or the date); the ETag is the file's SHA-256. Text-like types negotiate `zstd` or `gzip` when the request has no `Range` (the ETag then gains a `-zstd`/`-gzip` suffix and `Content-Length` goes); PDFs, media and archives are never encoded. An inbox's file → `404`, even with a bearer. |
 | `GET /download/{id}/{path...}` | `{path...}` is the file's slug. The same file as an attachment, byte for byte, with ranges; never content-encoded. Also accepts `Authorization: Bearer` with the **owner's** token, which passes the password gate (and is the one read of an inbox's files): the owner's own client can read bytes it has no password for. No cookie is set then. Here, on `/view` and on `/site`, a reader that takes no bytes for 60 seconds is dropped. |
-| `GET /zip/{id}?dir=<relpath>` | The share (or one folder of it, entries rebased onto that folder) as a zip, store method, named after the share or the folder, entries sorted by path and stamped with their upload time. A share of stored files is one fixed archive and resumes: an exact `Content-Length` at every size, `Accept-Ranges: bytes`, a strong `ETag`, and one `Range` → `206` (`416` past the end; several ranges or an `If-Range` that is not the `ETag` get the whole archive). A file replaced under a running stream ends it. A share with a linked source streams without a length, `ETag` or ranges. Three zips stream per client address at a time, an IPv6 address by its /64. A browser's request (`Accept: text/html`, no `Range`) waits 15 seconds at most for its turn, then → `503` with `Retry-After: 30` and a page that reloads itself every 30 seconds; a resume or a program waits up to 5 minutes for the same `503`. A stream whose reader stops taking bytes for 60 seconds is dropped, and so is one read at less than 16 KiB/s on average over 30 seconds. While any file is pending, the waiting page instead. An unknown folder → `404`. |
+| `GET /zip/{id}?dir=<relpath>` | The share (or one folder of it, entries rebased onto that folder) as a zip, store method, named after the share or the folder, entries sorted by path and stamped with their upload time. A share of stored files is one fixed archive and resumes: an exact `Content-Length` at every size, `Accept-Ranges: bytes`, a strong `ETag`, and one `Range` → `206` (`416` past the end; several ranges or an `If-Range` that is not the `ETag` get the whole archive). A file replaced under a running stream ends it. A share with a linked source streams without a length, `ETag` or ranges. Three zips stream per client address at a time, an IPv6 address by its /64. A browser's request (`Accept: text/html`, no `Range`) waits 15 seconds at most for its turn, then → `503` with `Retry-After: 30` and a page that reloads itself every 30 seconds; a resume or a program waits up to 5 minutes for the same `503`. The line holds a tenth of the memory limit at 64 KiB each, at least 64 places, 8 per address and a quarter per share; past it, that `503` at once. Four zips always run, and more start while CPU, memory, open files and the running zips' speed allow, the account with the fewest running first, then its share with the fewest. A stream past 10 minutes read under 256 KiB/s may yield to a waiter. A stream whose reader stops taking bytes for 60 seconds is dropped, and so is one read at less than 16 KiB/s on average over 30 seconds. While any file is pending, the waiting page instead. An unknown folder → `404`. |
 | `GET /site/{id}/{path...}` | A file of the share by its **relative path** rather than its slug, so a folder of HTML works as a website: a page at `/view/{id}/{slug}` would resolve `href="style.css"` to nothing. Served exactly like `/view` (sandbox included). A directory serves its `index.html`, and a directory path without the trailing slash is `301`'d to it so relative links resolve. A path the share does not hold is `404`, which is also the traversal defence: matching is against the share's own list, so nothing else is addressable however it is spelled. A path that a chat client re-encoded (`%2524` for `%24`) is `301`'d to its canonical form. While a website's files are still uploading, the waiting page. |
 | `GET /site/{id}` | `301` to `/site/{id}/`. |
 | `GET /thumb/{id}/{slug}` | One gallery tile (`image/jpeg`). Gated like `/view`: a protected share asks for its password, and the tile is then `Cache-Control: private, no-cache`; an open share's is `no-cache`, with an `ETag` for a `304`. No tile → `404`. |
@@ -1552,7 +1561,8 @@ Every public read of a share passes the same gate:
     the address bar and history;
   - otherwise the server answers the share's own address with a self-contained **password form**
     (`200`; nothing of the file, listing or zip is sent) that posts to `POST /unlock/{id}`, with
-    a **This is my computer** checkbox, unticked by default.
+    a **This is my computer** checkbox, unticked by default; a request with `Range` gets the form
+    in a `401`.
 - Every response a protected share admits carries `Cache-Control: private` (or something
   stricter), so no shared cache answers the next visitor.
 
@@ -1572,7 +1582,7 @@ navigation or form) is checked all the same and counts on a cross-site lane of t
 share page. Each share also has a lane: after ten wrong first-party guesses at it from any addresses, it admits one guess per 30 seconds, and the rest get the
 `429` page ("Password entry for this share is paused."; an address block reads "Password entry from
 your address is paused."), an HTML page with no `code` and no `Retry-After` header. An hour without a
-failure resets the lane, and a correct password keeps its count. The counter is in memory; existing
+failure resets the lane, and a correct password keeps its count. Each IPv4 address or IPv6 /48 keeps one guess per share per hour past that wait. The counter is in memory; existing
 access cookies keep working during a block.
 
 **The access cookie** is `hd_<id>`, valued `<expiry Unix seconds>.<hex HMAC-SHA256>` over
@@ -1675,6 +1685,18 @@ its type and its dimensions, and plays inside the chat message. The unfurler dow
 and keeps a copy on its own infrastructure, which outlives deleting the share: this is the one
 place a preview carries content rather than metadata.
 
+## The load guard
+
+Any request except `GET /api/health` and `/.well-known/acme-challenge/` can answer **503** with `Retry-After: 30` and `Connection: close` when the server cannot afford it: on an `/api/` route `{"error":"…","code":"busy"}`, on any other a page that names nothing about what was asked for. A client treats it like a dropped connection and tries again later. It answers when:
+
+- the machine is nearly out of memory (under a tenth of it free, and on a small machine under 96 MiB, or a quarter on one too small to have that), or the Go runtime is past 90% of its limit, while at least 64 requests are running, until memory is well clear of the line;
+- the address (an IPv4 address, or an IPv6 /64) already has 128 requests running;
+- the server already holds what its free memory pays for, at 128 KiB a request.
+
+Connections are counted too. One address holds at most 256, or a quarter of what the server holds if that is less; past that the connection closes as it is accepted (behind a listed proxy, whose header names the address, at its first request). The server holds what free memory pays for at 64 KiB each: past that the oldest connection that has never sent anything closes to make room, and with none to close the new connection does. While memory is short, or connections are at 90% of that limit, keep-alive ends: each connection serves one request, and those idle for 5 seconds close, along with HTTP/1 connections whose client has taken nothing of a response for 5 seconds.
+
+One HTTP/2 connection carries at most 100 streams. A server behind a proxy that does not send the PROXY protocol sees every visitor as one address, so the 128 are shared: list the proxy (`HYPERDROP_TRUSTED_PROXIES`, [configuration](configuration.md)).
+
 ## Error codes
 
 Every `code` the server answers. A refusal without a code is identified by its status alone. The
@@ -1694,7 +1716,7 @@ same store condition answers with the same status and code on every route that m
 | `bad-source` | 400 | A linked-share path that is malformed or hidden, two sources with one name, `source` and `sources` together, or a folder where a file is wanted. |
 | `body-incomplete` | 408 | An upload body that stopped arriving: it stalled past the server's limits, or its connection ended before it was whole. |
 | `body-too-large` | 413 | The request body passes the route's cap. |
-| `busy` | 503 | A `zstd` upload that waited 20 seconds for one of the server's eight decoder slots; `Retry-After: 2`, resend it. |
+| `busy` | 503 | A `zstd` upload that waited 20 seconds for one of the server's eight decoder slots (`Retry-After: 2`, resend it), or [the load guard](#the-load-guard) refused the request (`Retry-After: 30`). |
 | `client-outdated` | 409 | The client named in `X-HyperDrop-Client` is too old for this server. |
 | `client-required` | 400 | A request of the computer sign-in by phone (any of its routes) without an `X-HyperDrop-Client` header naming a version and a system. |
 | `closed` | 403 | Upload into a Receive Inbox that is closed. |
@@ -1717,13 +1739,13 @@ same store condition answers with the same status and code on every route that m
 | `linked-filter-too-big` | 413 | A linked share's filters would hold more than 20,000 paths. |
 | `live-share-ended` | 404 | Resuming a live share that ended or is not the caller's. |
 | `live-share-resume-mismatch` | 409 | Resuming a live share with a manifest that differs. |
-| `locked-out` | 429 | Too many wrong passwords or codes from this address, or a wait on an account's lane; `Retry-After` says when to try again. |
+| `locked-out` | 429 | Too many wrong passwords or codes from this address, a wait on an account's lane, or too many correct passwords on one account; `Retry-After` says when to try again. |
 | `manifest-too-big` | 413 | A creation manifest over 10,000 files (100,000 for a live share). |
 | `name-permanent` | 409 | `PUT /api/ddns`: another free name is connected; disconnect it first or send `replace`. |
 | `no-expected-sign-in` | 404 | A computer arriving to sign in phone first (contract 1.6) that this server cannot match: no live request expects its key, or its proof does not verify. One answer for every reason, counted on the sign-in lockout. |
 | `no-pictures` | 400 | `media:true` on a share with nothing a gallery shows. |
 | `no-such-publish` | 404 | The publish a route names is not open on that share: committed, aborted, swept, never opened, or the share is an inbox. |
-| `no-space` | 507 | The write would dip into the server's free-disk reserve, or the disk is full. |
+| `no-space` | 507 | The write would dip into the server's free-disk reserve, the disk is full, or only 5% of the filesystem's inodes are left. |
 | `not-a-server-binary` | 400 | `POST /api/server/update`: the body is not a Linux executable. |
 | `not-a-source` | 400 | A `linked` edit names a source the share does not have. |
 | `not-empty` | 409 | Deleting a folder that still holds files. |
@@ -1738,7 +1760,7 @@ same store condition answers with the same status and code on every route that m
 | `publish-incomplete` | 409 | An atomic publish's commit naming a path with no finished staged upload; the answer lists them under `missing` and nothing changed. |
 | `publish-limit` | 409 | `POST /api/shares/{id}/publishes` while the owner already holds 8 open publishes, or a staged upload of a new path into a publish already holding 20,000. |
 | `push-off` | 409 | Push notifications are off on this server. |
-| `quota` | 507 | The write would pass the owner's storage quota. |
+| `quota` | 507 | The write would pass the owner's storage quota or its file count (one file per 4 KiB of quota, at least 1,000). |
 | `quota-required` | 400 | Creating a `user` account without `quotaBytes`. |
 | `rate-limited` | 429 | The share-creation rate limit, or no free slot for an anonymous inbox upload; `Retry-After` says when. |
 | `receive` | 409 | A Receive Inbox's files cannot be moved and it holds no folders. |
@@ -1823,9 +1845,12 @@ administrator.
 | `POST /api/me/web-sign-ins/{id}/deny` | token | [Signing a browser in with a phone](#signing-a-browser-in-with-a-phone) |
 | `POST /api/auth/desktop-sign-in` | none | [Signing a computer in with a phone](#signing-a-computer-in-with-a-phone) |
 | `POST /api/auth/desktop-sign-in/poll` | none | [Signing a computer in with a phone](#signing-a-computer-in-with-a-phone) |
+| `POST /api/auth/desktop-sign-in/arrive` | none | [Signing a computer in with a phone](#signing-a-computer-in-with-a-phone) |
 | `POST /api/me/desktop-sign-ins/claim` | token | [Signing a computer in with a phone](#signing-a-computer-in-with-a-phone) |
 | `POST /api/me/desktop-sign-ins/{id}/approve` | token | [Signing a computer in with a phone](#signing-a-computer-in-with-a-phone) |
 | `POST /api/me/desktop-sign-ins/{id}/deny` | token | [Signing a computer in with a phone](#signing-a-computer-in-with-a-phone) |
+| `POST /api/me/desktop-sign-ins/expect` | token | [Signing a computer in with a phone](#signing-a-computer-in-with-a-phone) |
+| `GET /api/me/desktop-sign-ins/{id}` | token | [Signing a computer in with a phone](#signing-a-computer-in-with-a-phone) |
 | `GET /api/me` | token | [Your account](#your-account) |
 | `GET /api/local-addresses` | token | [Your account](#your-account) |
 | `GET /api/me/tokens` | token | [Your account](#your-account) |
@@ -1840,6 +1865,7 @@ administrator.
 | `PUT /api/me/push` | token | [Push notifications](#registering-a-device) |
 | `DELETE /api/me/push` | token | [Push notifications](#registering-a-device) |
 | `PUT /api/me/activity` | token | [Push notifications](#registering-a-device) |
+| `GET /api/me/presence` | token | [Push notifications](#registering-a-device) |
 | `GET /api/me/totp` | token | [Two-factor authentication](#two-factor-authentication) |
 | `POST /api/me/totp` | token | [Two-factor authentication](#two-factor-authentication) |
 | `POST /api/me/totp/confirm` | token | [Two-factor authentication](#two-factor-authentication) |
@@ -1849,6 +1875,7 @@ administrator.
 | `POST /api/me/totp/replace/confirm` | token | [Two-factor authentication](#two-factor-authentication) |
 | `DELETE /api/users/{name}/totp` | admin | [Two-factor authentication](#two-factor-authentication) |
 | `POST /api/server/update` | admin | [Updating the server](#updating-the-server) |
+| `POST /api/server/update/latest` | admin | [Updating the server](#updating-the-server) |
 | `GET /api/server/settings` | admin | [Updating the server](#updating-the-server) |
 | `PATCH /api/server/settings` | admin | [Updating the server](#updating-the-server) |
 | `PUT /api/server/web` | admin | [The web client](#the-web-client) |
@@ -1864,6 +1891,8 @@ administrator.
 | `GET /api/sources/file` | token | [Linked shares](#browsing-the-servers-folders) |
 | `PUT /api/shares/{id}/files/{path...}` | token | [Uploads](#uploads) |
 | `DELETE /api/shares/{id}/files/{path...}` | token | [Files and folders](#files-and-folders-in-a-share) |
+| `POST /api/shares/{id}/file-links` | token | [Direct links to one file](#direct-links-to-one-file) |
+| `DELETE /api/shares/{id}/file-links/{slug}` | token | [Direct links to one file](#direct-links-to-one-file) |
 | `POST /api/shares/{id}/move` | token | [Files and folders](#files-and-folders-in-a-share) |
 | `POST /api/shares/{id}/folders` | token | [Files and folders](#files-and-folders-in-a-share) |
 | `DELETE /api/shares/{id}/folders/{path...}` | token | [Files and folders](#files-and-folders-in-a-share) |
@@ -1925,6 +1954,7 @@ administrator.
 | `POST /unlock/{id}` | none | [Public routes](#the-routes) |
 | `GET /access/{id}` | none | [Public routes](#the-routes) |
 | `GET /access/clear` | none | [Public routes](#the-routes) |
+| `GET /reaccess/{id}` | none | [Public routes](#the-routes) |
 | `GET /f/{fileKey}` | none | [Public routes](#the-routes) |
 | `GET /f/{fileKey}/download` | none | [Public routes](#the-routes) |
 | `GET /f/{fileKey}/status` | none | [Public routes](#the-routes) |

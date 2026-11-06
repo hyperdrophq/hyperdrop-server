@@ -219,7 +219,7 @@ at worst a stray file, never a row pointing at nothing:
 - **Second factors** are TOTP (SHA-1, 6 digits, 30 s) with one step of skew either side, and a code
   is never accepted twice: the newest accepted step is stored, and verification and its spend
   happen in the same transaction as the token they mint at sign-in; a step-up spends the code before the action it authorizes, atomically, so a code is never accepted twice, and an action that then fails has used its code.
-- **Step-up.** Changing a password, managing the second factor, granting an administrator
+- **Step-up.** Changing a password, managing the second factor, creating or deleting any account, widening an account's `sourceRoots`, granting an administrator
   identity, adopting a domain without proof, configuring DDNS and updating the server ask for the
   caller's password (and code) again. So do the address and switch routes: moving the server to a
   new address, connecting or disconnecting a free name (cancelling a pending name and clearing a
@@ -291,8 +291,11 @@ the device-link address HMACs, and the server's public `serverID` is a one-way H
 | Share creation (non-admin) | account | 30 at once, refilling at 300 an hour (`429 rate-limited`) |
 | Anonymous inbox uploads | inbox, address, server | 16, 8 and 64 in flight |
 | Live shares | account | 3 at once |
-| Watch long-polls | account, server | 4 and 256 parked |
-| Zip streams | owner, server | 1 and 2 at once |
+| Watch long-polls | account, server | 16 and 256 parked |
+| Zip streams | address, server | 3 per address; 4 always, more by load; a bounded line (8 per address, a quarter per share) |
+| Correct passwords at sign-in and step-up | account | 60 per 10 minutes, then `429 locked-out` |
+| Requests | address, server | 128 running per address; what free memory pays for at 128 KiB each; `503` while memory is short ([the load guard](api.md#the-load-guard)) |
+| Connections | address, server | 256 per address or a quarter of the limit if less; the limit is free memory at 64 KiB each, and the oldest silent connection closes first |
 
 **A share-password guess counts on the address only from a first-party context.** That is a request
 with no Fetch Metadata (the apps, curl, an older browser, and every browser on plain HTTP, which

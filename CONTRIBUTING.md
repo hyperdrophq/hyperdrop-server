@@ -29,7 +29,7 @@ own.
 ## Rules a change must keep
 
 - **The wire is a contract with installed apps.** A server keeps serving every request and
-  response of a client one minor version behind it. A new route, or a field a client sends or
+  response of every client inside its version window (`docs/api.md`). A new route, or a field a client sends or
   reads, is a minor version; a new response field is `omitempty` and its absence means "off". The
   server refuses an unknown request field (`decodeRequest`), so a client never sends one to a
   server too old to know it. See `docs/api.md` § Versions and the client header.

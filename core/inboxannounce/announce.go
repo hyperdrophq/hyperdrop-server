@@ -63,8 +63,8 @@ func (a Activity) Usable() bool { return a.OnConsole && a.Idle < ActiveIdleLimit
 type Presence int
 
 const (
-	// PresenceUnknown: nobody can say (a server before 1.6, a failed read,
-	// the server's own pusher). The device's own Activity decides.
+	// PresenceUnknown: nobody can say (a failed read, the server's own
+	// pusher). The device's own Activity decides.
 	PresenceUnknown Presence = iota
 	// PresenceSelf: this computer was the one in use.
 	PresenceSelf
