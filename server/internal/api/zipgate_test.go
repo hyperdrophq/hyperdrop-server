@@ -571,3 +571,19 @@ func TestTheMachineStillWeighsEachRequest(t *testing.T) {
 		t.Error("a large request found room")
 	}
 }
+
+// The memory a stream is about to take counts for a moment after it starts, so a
+// server that never reaches the floor keeps no record of the zips it served long ago.
+func TestAQuietServerForgetsTheZipsItStarted(t *testing.T) {
+	g, clock := testGate(func(int64) bool { return true })
+	for range 100 {
+		g.acquire(context.Background(), "a", 0)
+		g.release("a", 0)
+		clock.step(zipStreamFreshFor)
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if len(g.fresh) > 1 {
+		t.Fatalf("holds %d starts older than %v", len(g.fresh), zipStreamFreshFor)
+	}
+}

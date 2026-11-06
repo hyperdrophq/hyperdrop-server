@@ -294,13 +294,15 @@ func (g *zipGate) pumpLocked() {
 		g.total++
 		g.reserved += next.bytes
 		g.running[next.owner]++
-		g.fresh = append(g.fresh, g.now())
+		now := g.now()
+		g.freshBytesLocked(now)
+		g.fresh = append(g.fresh, now)
 		close(next.ready)
 	}
 }
 
 // freshBytesLocked is what the streams started within zipStreamFreshFor are about to
-// take.
+// take, and forgets the older ones.
 func (g *zipGate) freshBytesLocked(now time.Time) int64 {
 	old := 0
 	for old < len(g.fresh) && now.Sub(g.fresh[old]) >= zipStreamFreshFor {
