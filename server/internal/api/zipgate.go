@@ -43,13 +43,21 @@ const (
 	// server, its disk or its uplink has run out.
 	zipSpeedShare = 10
 	// zipProbeEvery is how often one more zip starts while the running ones crawl
-	// waiting on their clients. Clients trickling just above zipMinRate look exactly
-	// like an uplink out of speed, so the line keeps moving at a walk: one fast
-	// download let in shows the server has speed to give and the line opens, and a
-	// server really out of it gains one stream a probe, which the slow streams'
-	// yielding balances. A crowd crawling with its writes returning at once is held by
-	// the disk, where nothing yields and one more reader slows them all: it gets none.
+	// waiting on their clients, when something says one more is worth it: a stream
+	// running fast shows the server has speed to give and those crawling are slow
+	// clients, and an owner with nothing running has no other way in.
 	zipProbeEvery = 30 * time.Second
+	// zipFullLineProbeEvery is the same with nothing to say so: every stream crawling
+	// on its client is most likely an uplink out of speed, where each one let in
+	// shrinks everyone's share. It stays above zero because clients trickling just
+	// above zipMinRate look exactly the same: one fast download let in shows it, and the
+	// quick probes take over.
+	zipFullLineProbeEvery = 5 * time.Minute
+	// zipDiskProbeEvery is how often one more zip starts while the running ones crawl
+	// with their writes returning at once. That crowd is held by the disk, where one
+	// more reader slows them all, but the reading could be wrong, and only a zip that
+	// runs well can say so.
+	zipDiskProbeEvery = 2 * time.Minute
 	// zipMemoryShare is how much of the memory the server may use it lets its heap
 	// and file lists reach before a new zip waits.
 	zipMemoryShare = 0.8
@@ -162,9 +170,12 @@ type zipGate struct {
 	streams   map[*zipTracked]struct{}
 	readAt    time.Time
 	crawling  bool
-	probing   bool
-	probedAt  time.Time
-	fresh     []time.Time
+	// heldByClients says the crawl waits on its clients rather than the disk, and
+	// someFast that a stream still beat zipUsefulRate: both read with crawling.
+	heldByClients bool
+	someFast      bool
+	probedAt      time.Time
+	fresh         []time.Time
 
 	// waiting is how many are in line, read on every chunk of every stream.
 	waiting atomic.Int64
@@ -291,7 +302,7 @@ func (g *zipGate) pumpLocked() {
 				return
 			}
 			crawling := g.crawlingLocked()
-			if crawling && (!g.probing || now.Sub(g.probedAt) < zipProbeEvery) {
+			if crawling && now.Sub(g.probedAt) < g.probeEveryLocked(next) {
 				return
 			}
 			if !g.load(g.reserved + next.bytes + g.freshBytesLocked(now)) {
@@ -304,6 +315,18 @@ func (g *zipGate) pumpLocked() {
 		}
 		g.startLocked(next)
 	}
+}
+
+// probeEveryLocked is how long the line waits between probes for w while the running
+// zips crawl.
+func (g *zipGate) probeEveryLocked(w *zipWaiter) time.Duration {
+	switch {
+	case !g.heldByClients:
+		return zipDiskProbeEvery
+	case g.someFast || g.running[w.owner] == 0:
+		return zipProbeEvery
+	}
+	return zipFullLineProbeEvery
 }
 
 // startLocked takes w out of the line and lets it run.
@@ -347,9 +370,9 @@ func (g *zipGate) track() (*zipStreamCounts, func()) {
 // them beat zipUsefulRate. It rereads them every zipSpeedWindow, and counts only
 // streams that have run for a whole window and moved a byte in it: a client taking
 // nothing at all says nothing about the server, whose disk and uplink would still
-// move something for everyone else. Probes go in only while most of them spend at least
-// half the window waiting on their clients: the same speed with writes returning at once
-// is the disk's. The probes' clock starts when the crawl does.
+// move something for everyone else. Most of them spending at least half the window
+// waiting on their clients means the crawl is on the clients' side: the same speed with
+// writes returning at once is the disk's. The probes' clock starts when the crawl does.
 func (g *zipGate) crawlingLocked() bool {
 	now := g.now()
 	if now.Sub(g.readAt) < zipSpeedWindow {
@@ -375,7 +398,8 @@ func (g *zipGate) crawlingLocked() bool {
 		g.probedAt = now
 	}
 	g.crawling = crawling
-	g.probing = crawling && heldByClient*2 >= counted
+	g.heldByClients = heldByClient*2 >= counted
+	g.someFast = fast > 0
 	return g.crawling
 }
 
@@ -400,9 +424,11 @@ func (g *zipGate) hasWaiter() bool {
 
 // handOver starts the next in line in the place of a stream holding bytes, which
 // then ends, and reports whether it did: so a stream ends only for a waiter that
-// moves because of it, and one waiter costs one stream. A line the gate would move
-// by itself takes nobody's place, and a waiter whose file list is larger than what
-// the stream frees still needs the memory for the difference.
+// moves because of it, and one waiter costs one stream. It happens only when the machine
+// is what refuses the waiter. A line waiting on the crowd's speed takes nobody's place:
+// the waiter would take the ended stream's exact share of the uplink, so the bytes sent
+// would be thrown away for nothing. A waiter whose file list is larger than what the
+// stream frees still needs the memory for the difference.
 func (g *zipGate) handOver(bytes int64) bool {
 	if !g.hasWaiter() {
 		return false
@@ -414,7 +440,7 @@ func (g *zipGate) handOver(bytes int64) bool {
 	}
 	next := g.nextLocked()
 	fresh := g.freshBytesLocked(g.now())
-	if !g.crawlingLocked() && g.load(g.reserved+next.bytes+fresh) {
+	if g.load(g.reserved + next.bytes + fresh) {
 		return false
 	}
 	if next.bytes > bytes && !g.load(g.reserved-bytes+next.bytes+fresh) {

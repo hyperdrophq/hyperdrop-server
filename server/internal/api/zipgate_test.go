@@ -345,6 +345,7 @@ func TestStreamsThatTakeNothingDoNotHoldTheLine(t *testing.T) {
 // Clients trickling just above the minimum rate look exactly like a server out of
 // speed, so the line keeps moving at a walk: one fast download let in shows the
 // server has speed to give, and a server really out of it gains one stream a probe.
+// Here the waiter's owner has nothing running, which takes the quick interval.
 func TestACrawlingCrowdStillLetsOneInEveryProbe(t *testing.T) {
 	g, clock := testGate(func(int64) bool { return true })
 	var counters []*zipStreamCounts
@@ -609,9 +610,9 @@ func TestACgroupsReclaimableMemoryCountsAsAvailable(t *testing.T) {
 }
 
 // Streams that crawl with their writes returning at once are held by the disk, not by
-// their clients. Nothing makes those yield, and one more reader slows them all, so the
-// line waits for one to finish and no probe goes in.
-func TestACrowdHeldByTheDiskGetsNoProbes(t *testing.T) {
+// their clients, and one more reader slows them all. The line still takes one zip a
+// zipDiskProbeEvery, in case the reading was wrong; a test zip that runs well opens it.
+func TestACrowdHeldByTheDiskTakesOneTestZipEveryFewMinutes(t *testing.T) {
 	g, clock := testGate(func(int64) bool { return true })
 	var counters []*zipStreamCounts
 	for range zipFloor {
@@ -626,14 +627,27 @@ func TestACrowdHeldByTheDiskGetsNoProbes(t *testing.T) {
 			c.inClientWrites.Add(int64(zipSpeedWindow / 100))
 		}
 	}
-	for range 3 * int(zipProbeEvery/zipSpeedWindow) {
-		crawl()
+	tryOnce := func() bool {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
-		admitted := g.acquire(ctx, "b", 0)
-		cancel()
-		if admitted {
-			t.Fatal("a probe joined a crowd the disk holds")
+		defer cancel()
+		return g.acquire(ctx, "b", 0)
+	}
+	crawl()
+	crawl()
+	for elapsed := time.Duration(0); elapsed < zipDiskProbeEvery-2*zipSpeedWindow; elapsed += zipSpeedWindow {
+		crawl()
+		if tryOnce() {
+			t.Fatalf("a zip joined a crowd the disk holds after %v", elapsed)
 		}
+	}
+	crawl()
+	crawl()
+	crawl() // the interval runs from when a waiter first read the crawl
+	if !tryOnce() {
+		t.Fatal("no test zip after the disk's interval")
+	}
+	if tryOnce() {
+		t.Fatal("a second test zip at once")
 	}
 	for _, c := range counters {
 		c.sent.Add(zipUsefulRate * 4 * int64(zipSpeedWindow/time.Second))
@@ -643,6 +657,141 @@ func TestACrowdHeldByTheDiskGetsNoProbes(t *testing.T) {
 	defer cancel()
 	if !g.acquire(ctx, "b", 0) {
 		t.Fatal("the line stayed shut once the streams moved well")
+	}
+}
+
+// crawlingOnClients starts running zips of owner "a" and answers the call that passes
+// d of everyone reading slowly, their writes held by their clients.
+func crawlingOnClients(g *zipGate, clock *gateClock, running int) (trickle func(time.Duration), counters []*zipStreamCounts) {
+	for range running {
+		clock.step(zipAdmitEvery)
+		g.acquire(context.Background(), "a", 0)
+		counts, _ := g.track()
+		counters = append(counters, counts)
+	}
+	return func(d time.Duration) {
+		clock.step(d)
+		for _, c := range counters {
+			c.sent.Add(int64(zipMinRate) * int64(d/time.Second))
+			c.inClientWrites.Add(int64(d))
+		}
+	}, counters
+}
+
+// A line whose every stream crawls on its clients has probably run out of uplink, and
+// each stream let in only shrinks everyone's share, so the owner already running waits
+// long between probes.
+func TestAFullLineTakesASameOwnerZipOnlyEveryFewMinutes(t *testing.T) {
+	g, clock := testGate(func(int64) bool { return true })
+	trickle, _ := crawlingOnClients(g, clock, zipFloor)
+	tryOnce := func() bool {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
+		defer cancel()
+		return g.acquire(ctx, "a", 0)
+	}
+	trickle(zipSpeedWindow)
+	trickle(zipSpeedWindow)
+	for elapsed := time.Duration(0); elapsed < zipFullLineProbeEvery-2*zipSpeedWindow; elapsed += zipSpeedWindow {
+		trickle(zipSpeedWindow)
+		if tryOnce() {
+			t.Fatalf("another zip on a full line after %v", elapsed)
+		}
+	}
+	trickle(zipSpeedWindow)
+	trickle(zipSpeedWindow)
+	trickle(zipSpeedWindow) // the interval runs from when a waiter first read the crawl
+	if !tryOnce() {
+		t.Fatal("no probe after the full line's interval")
+	}
+}
+
+// One stream beating the useful speed shows the server still has speed to give: the
+// slow ones are slow clients, so the line keeps its quick probes until the crowd moves.
+func TestAFastStreamKeepsTheProbesQuick(t *testing.T) {
+	g, clock := testGate(func(int64) bool { return true })
+	trickle, counters := crawlingOnClients(g, clock, 12)
+	fast := counters[0]
+	step := func(d time.Duration) {
+		trickle(d)
+		fast.sent.Add(zipUsefulRate * 2 * int64(d/time.Second))
+	}
+	step(zipSpeedWindow)
+	step(zipSpeedWindow)
+	tryOnce := func() bool {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
+		defer cancel()
+		return g.acquire(ctx, "a", 0)
+	}
+	if tryOnce() {
+		t.Fatal("started another the moment the crowd crawled")
+	}
+	for elapsed := time.Duration(0); elapsed < zipProbeEvery; elapsed += zipSpeedWindow {
+		step(zipSpeedWindow)
+	}
+	if !tryOnce() {
+		t.Fatal("no quick probe with a fast stream running")
+	}
+}
+
+// A waiter whose owner has nothing running gets a quick probe on a full line: one more
+// stream costs the others little, and it is the only way the other account's visitor
+// gets a download at all. It stops being quick once that owner has one.
+func TestAnOwnerWithNothingRunningGetsAQuickProbeOnAFullLine(t *testing.T) {
+	g, clock := testGate(func(int64) bool { return true })
+	trickle, _ := crawlingOnClients(g, clock, zipFloor)
+	trickle(zipSpeedWindow)
+	trickle(zipSpeedWindow)
+	first, cancelFirst := context.WithTimeout(context.Background(), 5*time.Millisecond)
+	defer cancelFirst()
+	if g.acquire(first, "b", 0) {
+		t.Fatal("started another the moment the crowd crawled")
+	}
+	for elapsed := time.Duration(0); elapsed < zipProbeEvery; elapsed += zipSpeedWindow {
+		trickle(zipSpeedWindow)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if !g.acquire(ctx, "b", 0) {
+		t.Fatal("the other account's visitor got no probe")
+	}
+	for elapsed := time.Duration(0); elapsed < 2*zipProbeEvery; elapsed += zipSpeedWindow {
+		trickle(zipSpeedWindow)
+	}
+	soon, cancel2 := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel2()
+	if g.acquire(soon, "b", 0) {
+		t.Fatal("an owner already running kept the quick probes")
+	}
+}
+
+// The quick probe is still within what the machine can pay for.
+func TestAQuickProbeNeedsTheMachine(t *testing.T) {
+	room := &atomic.Bool{}
+	room.Store(true)
+	g, clock := testGate(func(int64) bool { return room.Load() })
+	trickle, _ := crawlingOnClients(g, clock, zipFloor)
+	for elapsed := time.Duration(0); elapsed < 2*zipProbeEvery; elapsed += zipSpeedWindow {
+		trickle(zipSpeedWindow)
+	}
+	room.Store(false)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if g.acquire(ctx, "b", 0) {
+		t.Fatal("a probe the machine refuses went in")
+	}
+}
+
+// On a full line a waiter would take the cut stream's exact share, so a cut only throws
+// away what that stream sent: while the machine has room, nobody's stream ends for it.
+func TestAFullLineCutsNobody(t *testing.T) {
+	g, clock := testGate(func(int64) bool { return true })
+	trickle, _ := crawlingOnClients(g, clock, zipFloor)
+	trickle(zipSpeedWindow)
+	trickle(zipSpeedWindow)
+	go g.acquire(t.Context(), "a", 0)
+	waitUntilBlocked(t, g.hasWaiter)
+	if g.handOver(0) {
+		t.Fatal("a stream ended for a line only the uplink is holding")
 	}
 }
 
