@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"hyperdrop/server/internal/linked"
@@ -97,11 +96,11 @@ type stallWriter struct {
 	sent    int64            // bytes written in the window
 	// yield, when set, reports whether someone is waiting for this stream's slot.
 	yield   func() bool
-	counted *atomic.Int64 // when set, adds every byte written, for zipGate's speed
-	started time.Time     // when the stream began
-	total   int64         // bytes written since it began
-	waited  time.Duration // time in writes since it began: what the client cost
-	blocked time.Duration // time in writes in the window
+	counted *zipStreamCounts // when set, adds every write, for zipGate's speed
+	started time.Time        // when the stream began
+	total   int64            // bytes written since it began
+	waited  time.Duration    // time in writes since it began: what the client cost
+	blocked time.Duration    // time in writes in the window
 }
 
 func newStallWriter(w io.Writer, rc *http.ResponseController, stall time.Duration, minRate int) *stallWriter {
@@ -129,7 +128,8 @@ func (s *stallWriter) Write(p []byte) (int, error) {
 		s.sent += int64(m)
 		s.total += int64(m)
 		if s.counted != nil {
-			s.counted.Add(int64(m))
+			s.counted.sent.Add(int64(m))
+			s.counted.inClientWrites.Add(int64(spent))
 		}
 		if err != nil {
 			return n, err
@@ -382,9 +382,9 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 	defer func() { _ = rc.SetWriteDeadline(time.Time{}) }()
 	sw := newStallWriter(w, rc, zipStallTimeout, zipMinRate)
 	sw.yield = zipSlots.hasWaiter
-	sent, untrack := zipSlots.track()
+	counts, untrack := zipSlots.track()
 	defer untrack()
-	sw.counted = sent
+	sw.counted = counts
 	zw := zip.NewWriter(sw)
 	open := h.entryOpener(v)
 	defer open.Close()

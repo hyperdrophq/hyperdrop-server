@@ -133,16 +133,16 @@ func TestTheAdmissionRateGrowsWithWhatRuns(t *testing.T) {
 // person waits and those running finish.
 func TestAnotherZipWaitsWhenEveryoneIsCrawling(t *testing.T) {
 	g, clock := testGate(func(int64) bool { return true })
-	var counters []*atomic.Int64
+	var counters []*zipStreamCounts
 	for range zipFloor {
 		g.acquire(context.Background(), "a", 0)
-		sent, _ := g.track()
-		counters = append(counters, sent)
+		counts, _ := g.track()
+		counters = append(counters, counts)
 	}
 	step := func(perStream int64) {
 		clock.step(zipSpeedWindow)
 		for _, c := range counters {
-			c.Add(perStream * int64(zipSpeedWindow/time.Second))
+			c.sent.Add(perStream * int64(zipSpeedWindow/time.Second))
 		}
 	}
 	step(zipUsefulRate / 4)
@@ -164,18 +164,18 @@ func TestAnotherZipWaitsWhenEveryoneIsCrawling(t *testing.T) {
 // others are slow because of their own links, which no amount of waiting fixes.
 func TestSlowClientsAloneDoNotStopTheLine(t *testing.T) {
 	g, clock := testGate(func(int64) bool { return true })
-	var counters []*atomic.Int64
+	var counters []*zipStreamCounts
 	for range 8 {
 		clock.step(zipAdmitEvery)
 		g.acquire(context.Background(), "a", 0)
-		sent, _ := g.track()
-		counters = append(counters, sent)
+		counts, _ := g.track()
+		counters = append(counters, counts)
 	}
 	for range 2 {
 		clock.step(zipSpeedWindow)
-		counters[0].Add(zipUsefulRate * 10 * int64(zipSpeedWindow/time.Second))
+		counters[0].sent.Add(zipUsefulRate * 10 * int64(zipSpeedWindow/time.Second))
 		for _, c := range counters[1:] {
-			c.Add(1024)
+			c.sent.Add(1024)
 		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -347,16 +347,17 @@ func TestStreamsThatTakeNothingDoNotHoldTheLine(t *testing.T) {
 // server has speed to give, and a server really out of it gains one stream a probe.
 func TestACrawlingCrowdStillLetsOneInEveryProbe(t *testing.T) {
 	g, clock := testGate(func(int64) bool { return true })
-	var counters []*atomic.Int64
+	var counters []*zipStreamCounts
 	for range zipFloor {
 		g.acquire(context.Background(), "a", 0)
-		sent, _ := g.track()
-		counters = append(counters, sent)
+		counts, _ := g.track()
+		counters = append(counters, counts)
 	}
 	trickle := func(d time.Duration) {
 		clock.step(d)
 		for _, c := range counters {
-			c.Add(int64(zipMinRate) * int64(d/time.Second))
+			c.sent.Add(int64(zipMinRate) * int64(d/time.Second))
+			c.inClientWrites.Add(int64(d))
 		}
 	}
 	trickle(zipSpeedWindow)
@@ -604,5 +605,43 @@ func TestACgroupsReclaimableMemoryCountsAsAvailable(t *testing.T) {
 	}
 	if _, avail := cgroupMemory(dir); avail != 900000 {
 		t.Errorf("available %d, want 900000", avail)
+	}
+}
+
+// Streams that crawl with their writes returning at once are held by the disk, not by
+// their clients. Nothing makes those yield, and one more reader slows them all, so the
+// line waits for one to finish and no probe goes in.
+func TestACrowdHeldByTheDiskGetsNoProbes(t *testing.T) {
+	g, clock := testGate(func(int64) bool { return true })
+	var counters []*zipStreamCounts
+	for range zipFloor {
+		g.acquire(context.Background(), "a", 0)
+		counts, _ := g.track()
+		counters = append(counters, counts)
+	}
+	crawl := func() {
+		clock.step(zipSpeedWindow)
+		for _, c := range counters {
+			c.sent.Add(int64(zipMinRate) * int64(zipSpeedWindow/time.Second))
+			c.inClientWrites.Add(int64(zipSpeedWindow / 100))
+		}
+	}
+	for range 3 * int(zipProbeEvery/zipSpeedWindow) {
+		crawl()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
+		admitted := g.acquire(ctx, "b", 0)
+		cancel()
+		if admitted {
+			t.Fatal("a probe joined a crowd the disk holds")
+		}
+	}
+	for _, c := range counters {
+		c.sent.Add(zipUsefulRate * 4 * int64(zipSpeedWindow/time.Second))
+	}
+	clock.step(zipSpeedWindow)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if !g.acquire(ctx, "b", 0) {
+		t.Fatal("the line stayed shut once the streams moved well")
 	}
 }

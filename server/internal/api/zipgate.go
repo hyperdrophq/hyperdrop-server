@@ -42,11 +42,13 @@ const (
 	// slow whatever the server does, so it is the fastest that show whether the
 	// server, its disk or its uplink has run out.
 	zipSpeedShare = 10
-	// zipProbeEvery is how often one more zip starts while the running ones crawl.
-	// Clients trickling just above zipMinRate look exactly like a server out of
-	// speed, so the line keeps moving at a walk: one fast download let in shows the
-	// server has speed to give and the line opens, and a server really out of it
-	// gains one stream a probe, which the slow streams' yielding balances.
+	// zipProbeEvery is how often one more zip starts while the running ones crawl
+	// waiting on their clients. Clients trickling just above zipMinRate look exactly
+	// like an uplink out of speed, so the line keeps moving at a walk: one fast
+	// download let in shows the server has speed to give and the line opens, and a
+	// server really out of it gains one stream a probe, which the slow streams'
+	// yielding balances. A crowd crawling with its writes returning at once is held by
+	// the disk, where nothing yields and one more reader slows them all: it gets none.
 	zipProbeEvery = 30 * time.Second
 	// zipMemoryShare is how much of the memory the server may use it lets its heap
 	// and file lists reach before a new zip waits.
@@ -160,6 +162,7 @@ type zipGate struct {
 	streams   map[*zipTracked]struct{}
 	readAt    time.Time
 	crawling  bool
+	probing   bool
 	probedAt  time.Time
 	fresh     []time.Time
 
@@ -167,12 +170,19 @@ type zipGate struct {
 	waiting atomic.Int64
 }
 
-// zipTracked is one running stream's bytes, read for its speed.
+// zipStreamCounts is what a running stream's writes add to: its bytes, and the
+// nanoseconds it spent in them, waiting on its client.
+type zipStreamCounts struct {
+	sent, inClientWrites atomic.Int64
+}
+
+// zipTracked is one running stream, read for its speed.
 type zipTracked struct {
-	sent   atomic.Int64
-	began  time.Time
-	seen   int64
-	seenAt time.Time
+	zipStreamCounts
+	began      time.Time
+	seen       int64
+	seenWrites int64
+	seenAt     time.Time
 }
 
 func newZipGate(load zipLoad) *zipGate {
@@ -268,7 +278,7 @@ func (g *zipGate) dropLocked(w *zipWaiter) {
 
 // pumpLocked starts every waiter the floor covers, and past it as many as this
 // window's share while the load allows and the running zips still move, or one each
-// zipProbeEvery while they crawl.
+// zipProbeEvery while they crawl on their clients.
 func (g *zipGate) pumpLocked() {
 	for g.waiting.Load() > 0 {
 		next := g.nextLocked()
@@ -281,7 +291,7 @@ func (g *zipGate) pumpLocked() {
 				return
 			}
 			crawling := g.crawlingLocked()
-			if crawling && now.Sub(g.probedAt) < zipProbeEvery {
+			if crawling && (!g.probing || now.Sub(g.probedAt) < zipProbeEvery) {
 				return
 			}
 			if !g.load(g.reserved + next.bytes + g.freshBytesLocked(now)) {
@@ -314,14 +324,14 @@ func (g *zipGate) freshBytesLocked(now time.Time) int64 {
 	return int64(len(g.fresh)) * zipStreamBytes
 }
 
-// track registers a running stream, answering the counter its writes add to and the
+// track registers a running stream, answering the counts its writes add to and the
 // call that ends it.
-func (g *zipGate) track() (*atomic.Int64, func()) {
+func (g *zipGate) track() (*zipStreamCounts, func()) {
 	t := &zipTracked{began: g.now(), seenAt: g.now()}
 	g.mu.Lock()
 	g.streams[t] = struct{}{}
 	g.mu.Unlock()
-	return &t.sent, func() {
+	return &t.zipStreamCounts, func() {
 		g.mu.Lock()
 		delete(g.streams, t)
 		g.mu.Unlock()
@@ -332,29 +342,35 @@ func (g *zipGate) track() (*atomic.Int64, func()) {
 // them beat zipUsefulRate. It rereads them every zipSpeedWindow, and counts only
 // streams that have run for a whole window and moved a byte in it: a client taking
 // nothing at all says nothing about the server, whose disk and uplink would still
-// move something for everyone else. The probes' clock starts when the crawl does.
+// move something for everyone else. Probes go in only while most of them spend at least
+// half the window waiting on their clients: the same speed with writes returning at once
+// is the disk's. The probes' clock starts when the crawl does.
 func (g *zipGate) crawlingLocked() bool {
 	now := g.now()
 	if now.Sub(g.readAt) < zipSpeedWindow {
 		return g.crawling
 	}
 	g.readAt = now
-	counted, fast := 0, 0
+	counted, fast, heldByClient := 0, 0, 0
 	for t := range g.streams {
-		sent, elapsed := t.sent.Load(), now.Sub(t.seenAt).Seconds()
+		sent, writes, elapsed := t.sent.Load(), t.inClientWrites.Load(), now.Sub(t.seenAt)
 		if elapsed > 0 && now.Sub(t.began) >= zipSpeedWindow && sent > t.seen {
 			counted++
-			if float64(sent-t.seen)/elapsed >= zipUsefulRate {
+			if float64(sent-t.seen)/elapsed.Seconds() >= zipUsefulRate {
 				fast++
 			}
+			if (writes-t.seenWrites)*2 >= int64(elapsed) {
+				heldByClient++
+			}
 		}
-		t.seen, t.seenAt = sent, now
+		t.seen, t.seenWrites, t.seenAt = sent, writes, now
 	}
 	crawling := counted >= zipFloor && fast*100 < counted*zipSpeedShare
 	if crawling && !g.crawling {
 		g.probedAt = now
 	}
 	g.crawling = crawling
+	g.probing = crawling && heldByClient*2 >= counted
 	return g.crawling
 }
 
