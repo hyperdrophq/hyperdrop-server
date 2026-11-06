@@ -422,6 +422,19 @@ func (db *DB) User(name string) (u User, err error) {
 	return
 }
 
+// QuotaOf reads one account's quota alone: a check run once per gallery tile has
+// no use for the account's tokens and source roots.
+func (db *DB) QuotaOf(name string) (quota int64, err error) {
+	err = db.read(func(tx *sql.Tx) error {
+		err := tx.QueryRow(`SELECT quota_bytes FROM users WHERE username = ?`, name).Scan(&quota)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrUserNotFound
+		}
+		return err
+	})
+	return
+}
+
 func (db *DB) Users() (out []User, err error) {
 	err = db.read(func(tx *sql.Tx) error {
 		rows, err := tx.Query(`SELECT username FROM users ORDER BY username`)

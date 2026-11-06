@@ -111,11 +111,11 @@ func (h *handler) admitBytes(u metadb.User, shareID, rel string, bytes int64) (*
 // transaction counts committed bytes alone, so this check and ownerRoom are what
 // keep previews and files inside one quota together.
 func (h *handler) sidecarRoom(id, owner string, bytes int64) error {
-	u, err := h.db.User(owner)
+	quota, err := h.db.QuotaOf(owner)
 	if err != nil {
 		return nil
 	}
-	return h.ownerRoom(u, id, "", bytes)
+	return h.ownerRoom(metadb.User{Username: owner, QuotaBytes: quota}, id, "", bytes)
 }
 
 // fileRoom is the advisory check before a file a person is uploading lands: a new
