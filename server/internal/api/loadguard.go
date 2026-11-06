@@ -205,6 +205,11 @@ func (g *LoadGuard) Run(ctx context.Context) {
 func (g *LoadGuard) Tick() {
 	now := g.now()
 	r := g.read()
+	if r.overItsOwnLimit() && now.Sub(g.gaveBackAt) >= guardGiveBackEvery {
+		g.gaveBackAt = now
+		g.giveBack()
+		r = g.read()
+	}
 	if now.Sub(g.refitAt) >= guardRefitEvery {
 		g.refitAt = now
 		g.setLimit(fittedLimit(r, g.envLimit))
@@ -212,11 +217,6 @@ func (g *LoadGuard) Tick() {
 		g.maxRunning = max(g.maxRunning, freeMemoryPaysFor(r, guardBytesPerRequest))
 		g.maxConns = max(g.maxConns, freeMemoryPaysFor(r, guardBytesPerConn))
 		g.mu.Unlock()
-		r = g.read()
-	}
-	if r.overItsOwnLimit() && now.Sub(g.gaveBackAt) >= guardGiveBackEvery {
-		g.gaveBackAt = now
-		g.giveBack()
 		r = g.read()
 	}
 	switch {
@@ -275,12 +275,15 @@ func availableClear(total int64) int64 {
 // fittedLimit is the most the Go runtime may hold: what it holds now and what the
 // machine could still give it, short of the line where requests are refused, and never
 // above the limit it was started with. Its own use and the machine's free memory move
-// together, so this stays put under load and moves only with other programs.
+// together, so this stays put under load and moves only with other programs. It stays
+// clear of what the runtime holds, read after a collection when that was near the line:
+// the runtime cannot go below what is live, and a limit under it would leave the
+// collector and the guard's give-back running for nothing while others hold the memory.
 func fittedLimit(r MemoryReading, env int64) int64 {
 	if r.Total == 0 {
 		return env
 	}
-	return min(env, max(r.Used+r.Available-availableFloor(r.Total), guardLeastLimit))
+	return min(env, max(r.Used+r.Available-availableFloor(r.Total), r.Used*100/guardUsedClearPercent, guardLeastLimit))
 }
 
 // freeMemoryPaysFor is how many of something costing each bytes the machine's free

@@ -543,3 +543,52 @@ func TestAFloodDoesNotLowerTheConnectionsMemoryPaysFor(t *testing.T) {
 		t.Errorf("under load the limit went from %d to %d", calm, g.maxConns)
 	}
 }
+
+// A limit below what the runtime holds cannot be met: with other programs holding the
+// memory the collector would run against it for nothing, and the guard with it.
+func TestTheMemoryLimitStaysAboveWhatTheServerHolds(t *testing.T) {
+	const mib = 1 << 20
+	r := MemoryReading{Used: 100 * mib, Total: 451 * mib, Available: 50 * mib}
+	if got := fittedLimit(r, 1<<62); r.Used*100 >= got*guardUsedPercent {
+		t.Errorf("fitted %d MiB holding %d", got/mib, r.Used/mib)
+	}
+	if got := fittedLimit(r, 80*mib); got != 80*mib {
+		t.Errorf("fitted %d MiB, want the 80 it started with", got/mib)
+	}
+}
+
+func TestOtherProgramsHoldingTheMemoryCostNoCollections(t *testing.T) {
+	g, reading := testGuard(10)
+	now := time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
+	g.now = func() time.Time { return now }
+	gave := 0
+	g.giveBack = func() { gave++ }
+	g.envLimit = 1 << 62
+	g.setLimit = func(n int64) { reading.Limit = n }
+	reading.Used, reading.Limit, reading.Total, reading.Available = 100<<20, 270<<20, 451<<20, 50<<20
+	for range 300 {
+		g.Tick()
+		now = now.Add(guardEvery)
+	}
+	if gave != 0 {
+		t.Errorf("collected %d times in %v with other programs holding the memory", gave, 300*guardEvery)
+	}
+}
+
+// Garbage is no reason to raise the limit: it is collected first, and the limit fits
+// what that leaves.
+func TestTheLimitFitsWhatACollectionLeaves(t *testing.T) {
+	g, reading := testGuard(10)
+	now := time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
+	g.now = func() time.Time { return now }
+	g.envLimit = 1 << 62
+	var set int64
+	g.setLimit = func(n int64) { set, reading.Limit = n, n }
+	g.giveBack = func() { reading.Used = 60 << 20 }
+	reading.Used, reading.Limit, reading.Total, reading.Available = 150<<20, 156<<20, 451<<20, 96<<20
+	g.refitAt = now.Add(-guardRefitEvery)
+	g.Tick()
+	if want := fittedLimit(MemoryReading{Used: 60 << 20, Total: 451 << 20, Available: 96 << 20}, 1<<62); set != want {
+		t.Errorf("fitted %d MiB, want %d from what the collection left", set>>20, want>>20)
+	}
+}
