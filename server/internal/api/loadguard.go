@@ -70,6 +70,10 @@ const (
 	// guardConnsTightTenths is how full the connections are, in tenths, when keep-alive
 	// ends and the idle ones go; it comes back below half.
 	guardConnsTightTenths = 9
+	// guardIdleGrace is how long a connection may sit idle while keep-alive is off. An
+	// HTTP/2 connection reads as idle before its first request, so this is that
+	// request's moment to arrive.
+	guardIdleGrace = 5 * time.Second
 	// guardRefitEvery is how often the limits follow what the machine has free.
 	guardRefitEvery = time.Minute
 	// guardLeastLimit is the lowest the runtime's memory limit goes, on a machine busy
@@ -110,13 +114,14 @@ type LoadGuard struct {
 	connsPerAddress int
 	connAddr        map[net.Conn]string
 	addrConns       map[string]int
+	idleSince       map[net.Conn]time.Time
 }
 
 // NewLoadGuard is a guard that reads memory with read.
 func NewLoadGuard(read func() MemoryReading) *LoadGuard {
 	g := &LoadGuard{read: read, perAddress: guardPerAddress, alwaysServes: guardAlwaysServes, now: time.Now, giveBack: debug.FreeOSMemory,
 		envLimit: debug.SetMemoryLimit(-1), setLimit: func(n int64) { debug.SetMemoryLimit(n) }, inFlight: map[string]int{},
-		connsPerAddress: guardConnsPerAddress, connAddr: map[net.Conn]string{}, addrConns: map[string]int{}}
+		connsPerAddress: guardConnsPerAddress, connAddr: map[net.Conn]string{}, addrConns: map[string]int{}, idleSince: map[net.Conn]time.Time{}}
 	g.keepAlives = g.setKeepAlives
 	return g
 }
@@ -129,8 +134,9 @@ func (g *LoadGuard) AddServer(srv *http.Server) {
 	srv.ConnState = g.ConnState
 }
 
-// setKeepAlives switches keep-alive on every server. Switching it off drops the
-// connections sitting idle.
+// setKeepAlives switches keep-alive on every server. Switching it off drops the HTTP/1
+// connections sitting idle; dropIdleConns drops the HTTP/2 ones, which the server's own
+// switch leaves until their idle timeout.
 func (g *LoadGuard) setKeepAlives(on bool) {
 	g.mu.Lock()
 	servers := slices.Clone(g.servers)
@@ -159,10 +165,14 @@ func (g *LoadGuard) ConnState(c net.Conn, state http.ConnState) {
 			g.countConnLocked(c, addr)
 		}
 	case http.StateActive:
+		delete(g.idleSince, c)
 		if _, seen := g.connAddr[c]; !seen {
 			g.countConnLocked(c, c.RemoteAddr())
 		}
+	case http.StateIdle:
+		g.idleSince[c] = g.now()
 	case http.StateClosed, http.StateHijacked:
+		delete(g.idleSince, c)
 		g.openConns--
 		if addr, seen := g.connAddr[c]; seen {
 			delete(g.connAddr, c)
@@ -263,6 +273,23 @@ func (g *LoadGuard) Tick() {
 	case !shedding && roomy && g.keepAlivesOff:
 		g.keepAlivesOff = false
 		g.keepAlives(true)
+	}
+	if g.keepAlivesOff {
+		g.dropIdleConns(now)
+	}
+}
+
+// dropIdleConns closes the connections idle past guardIdleGrace. Closing a TLS
+// connection can wait seconds on a peer that stopped reading, so none of that runs here
+// or under the lock.
+func (g *LoadGuard) dropIdleConns(now time.Time) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for c, since := range g.idleSince {
+		if now.Sub(since) >= guardIdleGrace {
+			delete(g.idleSince, c)
+			go c.Close()
+		}
 	}
 }
 

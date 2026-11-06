@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -670,5 +671,115 @@ func TestALateAddressIsJudgedAtItsFirstRequest(t *testing.T) {
 	g.ConnState(b, http.StateActive)
 	if a.closed || !b.closed {
 		t.Fatalf("closed %v %v at the first request", a.closed, b.closed)
+	}
+}
+
+// Over HTTP/2 the server's own switch drops no idle connection, and a request's end
+// drops the one it ran on only after that request. One that has just been opened reads
+// as idle before its first request, so it gets a moment.
+func TestIdleConnectionsCloseOnlyWhileKeepAliveIsOff(t *testing.T) {
+	g, reading := testGuard(1000)
+	now := time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
+	g.now = func() time.Time { return now }
+	open := func(state http.ConnState) *closeCountingConn {
+		c := &closeCountingConn{closed: make(chan struct{})}
+		c.addr = "203.0.113.1:1"
+		g.ConnState(c, http.StateNew)
+		g.ConnState(c, http.StateActive)
+		g.ConnState(c, state)
+		return c
+	}
+	idle, busy := open(http.StateIdle), open(http.StateActive)
+	now = now.Add(time.Hour)
+	g.Tick()
+	if idle.isClosed() {
+		t.Fatal("closed an idle connection with keep-alive on")
+	}
+	reading.Used = 95
+	fresh := open(http.StateIdle)
+	g.Tick()
+	select {
+	case <-idle.closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("an idle connection stayed open with keep-alive off")
+	}
+	if busy.isClosed() {
+		t.Fatal("closed a connection with a request running")
+	}
+	if fresh.isClosed() {
+		t.Fatal("closed a connection before its first request could arrive")
+	}
+	now = now.Add(guardIdleGrace)
+	g.Tick()
+	select {
+	case <-fresh.closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a connection that stayed silent past its moment stayed open")
+	}
+	if busy.isClosed() {
+		t.Fatal("closed a connection with a request running")
+	}
+}
+
+// closeCountingConn reports its Close to a test watching from another goroutine.
+type closeCountingConn struct {
+	fakeConn
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (c *closeCountingConn) Close() error {
+	c.once.Do(func() { close(c.closed) })
+	return nil
+}
+
+func (c *closeCountingConn) isClosed() bool {
+	select {
+	case <-c.closed:
+		return true
+	default:
+		return false
+	}
+}
+
+// The same over a real HTTP/2 connection, the protocol browsers speak to the HTTPS
+// server.
+func TestAnIdleHTTP2ConnectionClosesWhileKeepAliveIsOff(t *testing.T) {
+	g, reading := testGuard(1000)
+	g.keepAlives = g.setKeepAlives
+	g.giveBack = func() {}
+	var clock atomic.Int64
+	start := time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
+	g.now = func() time.Time { return start.Add(time.Duration(clock.Load())) }
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	ts.EnableHTTP2 = true
+	g.AddServer(ts.Config)
+	ts.StartTLS()
+	defer ts.Close()
+	res, err := ts.Client().Get(ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.ProtoMajor != 2 {
+		t.Fatalf("spoke %s", res.Proto)
+	}
+	openConns := func() int {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		return g.openConns
+	}
+	if n := openConns(); n != 1 {
+		t.Fatalf("%d connections open after a request", n)
+	}
+	reading.Used = 95
+	clock.Add(int64(guardIdleGrace))
+	g.Tick()
+	deadline := time.Now().Add(5 * time.Second)
+	for openConns() != 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the idle HTTP/2 connection stayed open with keep-alive off")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
