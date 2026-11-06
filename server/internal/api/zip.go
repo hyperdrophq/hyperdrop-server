@@ -62,10 +62,11 @@ const (
 
 // A stream old and slow enough to be holding others up gives its place to one
 // waiting: it has run for zipYieldAfter, its client has taken under zipUsefulRate
-// bytes a second of the time spent waiting on it, and a request is in line
-// (zipGate.hasWaiter). No stream at a working connection's speed ever meets this,
-// and none meets it with nobody waiting. A waiter's own speed is not known before
-// it starts, so any waiter counts.
+// bytes a second of the time spent waiting on it, and the gate started a request
+// the line was holding in its place (zipGate.handOver). No stream at a working
+// connection's speed ever meets this, and none meets it unless a waiter moves
+// because of it. A waiter's own speed is not known before it starts, so any waiter
+// counts.
 const (
 	zipYieldAfter = 10 * time.Minute
 )
@@ -94,7 +95,8 @@ type stallWriter struct {
 	now     func() time.Time // the rate's clock
 	since   time.Time        // when the window began
 	sent    int64            // bytes written in the window
-	// yield, when set, reports whether someone is waiting for this stream's slot.
+	// yield, when set, reports whether someone took this stream's slot, which then
+	// ends.
 	yield   func() bool
 	counted *zipStreamCounts // when set, adds every write, for zipGate's speed
 	started time.Time        // when the stream began
@@ -321,9 +323,6 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer leaveLine()
-	if !owned {
-		h.recordVisit(v, h.visitorToken(r))
-	}
 	if !zipAddrs.acquire(r.Context(), addr) {
 		return
 	}
@@ -363,6 +362,9 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 		}
 		name = zipFolderName(dir)
 	}
+	if !owned {
+		h.recordVisit(v, h.visitorToken(r))
+	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Path < entries[j].Path })
 	now := time.Now()
 
@@ -381,7 +383,7 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 	// the stream set must not outlive it too.
 	defer func() { _ = rc.SetWriteDeadline(time.Time{}) }()
 	sw := newStallWriter(w, rc, zipStallTimeout, zipMinRate)
-	sw.yield = zipSlots.hasWaiter
+	sw.yield = func() bool { return zipSlots.handOver(listBytes) }
 	counts, untrack := zipSlots.track()
 	defer untrack()
 	sw.counted = counts

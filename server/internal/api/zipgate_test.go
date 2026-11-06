@@ -645,3 +645,81 @@ func TestACrowdHeldByTheDiskGetsNoProbes(t *testing.T) {
 		t.Fatal("the line stayed shut once the streams moved well")
 	}
 }
+
+// fillPastFloor starts running zips of owner "a" while the load allows, and
+// answers the switch that makes it refuse.
+func fillPastFloor(t *testing.T, running int) (*zipGate, *atomic.Bool) {
+	t.Helper()
+	room := &atomic.Bool{}
+	room.Store(true)
+	g, clock := testGate(func(int64) bool { return room.Load() })
+	for i := range running {
+		clock.step(zipAdmitEvery)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if !g.acquire(ctx, "a", 0) {
+			t.Fatalf("zip %d did not start", i)
+		}
+	}
+	room.Store(false)
+	return g, room
+}
+
+// A stream that ends for someone in line is what starts them, whatever the load
+// says, and one waiter costs one stream however many are old and slow.
+func TestOneWaiterTakesOneStreamsPlace(t *testing.T) {
+	g, _ := fillPastFloor(t, 20)
+	started := make(chan struct{})
+	go func() {
+		if g.acquire(context.Background(), "b", 0) {
+			close(started)
+		}
+	}()
+	waitUntilBlocked(t, g.hasWaiter)
+	yields := 0
+	for range 19 {
+		if g.handOver(0) {
+			yields++
+			g.release("a", 0)
+		}
+	}
+	if yields != 1 {
+		t.Fatalf("%d streams ended for one waiter", yields)
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("the waiter did not start in the place given up")
+	}
+}
+
+// A line the load is not holding moves by itself, so nobody's stream ends for it.
+func TestNoStreamEndsForALineThatMoves(t *testing.T) {
+	g, _ := testGate(func(int64) bool { return true })
+	for range zipFloor + 1 {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if !g.acquire(ctx, "a", 0) {
+			t.Fatal("a zip with room did not start")
+		}
+	}
+	go g.acquire(t.Context(), "b", 0)
+	waitUntilBlocked(t, g.hasWaiter)
+	if g.handOver(0) {
+		t.Fatal("a stream ended for a waiter waiting only for the next window")
+	}
+}
+
+// Taking a place must not let in a file list the memory cannot pay for: the stream
+// keeps running when what it would free does not cover the waiter's list.
+func TestAWaitersLargerListNeedsRoom(t *testing.T) {
+	g, _ := fillPastFloor(t, zipFloor+1)
+	go g.acquire(t.Context(), "b", 1<<20)
+	waitUntilBlocked(t, g.hasWaiter)
+	if g.handOver(1 << 10) {
+		t.Fatal("gave way to a list the load refuses")
+	}
+	if !g.handOver(1 << 20) {
+		t.Fatal("did not give way to a list its own frees")
+	}
+}

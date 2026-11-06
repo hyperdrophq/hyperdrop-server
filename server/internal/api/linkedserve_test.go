@@ -264,3 +264,24 @@ func TestASwappedLinkedRootServesNothingFromTheDataFolder(t *testing.T) {
 		}
 	}
 }
+
+// A zip of a share whose folder is gone delivers nothing, so nobody visited.
+func TestAZipOfAGoneFolderCountsNoVisit(t *testing.T) {
+	vol := seedLinkedVolume(t)
+	roots, err := linked.NewRoots(nil, []string{vol}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := testBackendWithRoots(t, roots)
+	hh := newHandler(b, "2.0.0", testDomain(t), nil, Deployment{})
+	h := hh.routes()
+	id := linkedShare(t, b, "photo/2024")
+	os.RemoveAll(filepath.Join(vol, "photo"))
+	rec := get(h, "/zip/"+id, "Mozilla/5.0", "10.0.0.9:1", nil)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "not available on this server") {
+		t.Fatalf("zip: %d %q", rec.Code, rec.Body.String()[:min(80, rec.Body.Len())])
+	}
+	if n := visitorsOf(t, hh, h, id); n != 0 {
+		t.Fatalf("the unavailable page counted %d visitors", n)
+	}
+}

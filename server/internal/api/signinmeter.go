@@ -6,10 +6,10 @@ import (
 )
 
 const (
-	// signInMeterMax is how many correct passwords one account's sign-ins may
-	// present in signInMeterWindow. An app signs in once per device and an
-	// account with a second factor spends two (the prompt, then the code), so
-	// this is far past any person, and it bounds what a script can make the
+	// signInMeterMax is how many correct passwords one account's sign-ins and
+	// step-ups may present in signInMeterWindow. An app signs in once per device
+	// and an account with a second factor spends two (the prompt, then the code),
+	// so this is far past any person, and it bounds what a script can make the
 	// server's bcrypt slots and durable commits do.
 	signInMeterMax = 60
 	// signInMeterWindow is the window signInMeterMax counts in.
