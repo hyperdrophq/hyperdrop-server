@@ -351,3 +351,40 @@ func TestProxyListenerSilentClientDoesNotBlockOthers(t *testing.T) {
 		t.Fatal("a silent client blocked another client's request")
 	}
 }
+
+// The load guard judges an address as the connection is accepted, so naming it must not
+// wait for a silent client's first bytes, and only a peer that is no listed proxy is the
+// visitor.
+func TestOnlyAnUnlistedPeerIsNamedAtAccept(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		trusted []netip.Prefix
+		named   bool
+	}{
+		{"an unlisted peer", nil, true},
+		{"a listed proxy", []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}, false},
+	} {
+		tcp, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tcp.Close()
+		client, err := net.Dial("tcp", tcp.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+		conn, err := tls.NewListener(wrapProxyListener(tcp, c.trusted, &proxyWatch{}), tlsTestConfig(t, "http/1.1")).Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		named, ok := conn.(*tls.Conn).NetConn().(interface{ AddressAtAccept() net.Addr })
+		if ok != c.named {
+			t.Fatalf("%s: named at accept %v", c.name, ok)
+		}
+		if ok && named.AddressAtAccept().String() != client.LocalAddr().String() {
+			t.Fatalf("%s: named %v, want %v", c.name, named.AddressAtAccept(), client.LocalAddr())
+		}
+	}
+}

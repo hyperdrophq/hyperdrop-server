@@ -2,9 +2,11 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"runtime"
 	"strings"
 	"sync"
@@ -590,5 +592,83 @@ func TestTheLimitFitsWhatACollectionLeaves(t *testing.T) {
 	g.Tick()
 	if want := fittedLimit(MemoryReading{Used: 60 << 20, Total: 451 << 20, Available: 96 << 20}, 1<<62); set != want {
 		t.Errorf("fitted %d MiB, want %d from what the collection left", set>>20, want>>20)
+	}
+}
+
+// peerConn is a connection whose address is known as it is accepted.
+type peerConn struct{ fakeConn }
+
+func (c *peerConn) AddressAtAccept() net.Addr { return c.RemoteAddr() }
+
+// A connection that never sends a byte never reaches a first request, so one address
+// is judged as it connects, or its silent connections would fill what memory pays for
+// and every other visitor's would be closed on accept.
+func TestOneAddressCannotFillTheServerWithSilentConnections(t *testing.T) {
+	g, _ := testGuard(1000)
+	g.maxConns, g.connsPerAddress = 4, 2
+	for range 10 {
+		c := &peerConn{fakeConn{addr: "203.0.113.1:1"}}
+		g.ConnState(c, http.StateNew)
+		if c.closed {
+			g.ConnState(c, http.StateClosed)
+		}
+	}
+	other := &peerConn{fakeConn{addr: "198.51.100.7:1"}}
+	g.ConnState(other, http.StateNew)
+	if other.closed {
+		t.Fatal("one address's silent connections shut another out")
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.openConns != 3 {
+		t.Fatalf("%d connections open, want the address's 2 and the other", g.openConns)
+	}
+}
+
+// A plain TCP connection needs nothing else to name its address; this is what reaches
+// port 80.
+func TestASilentTCPConnectionCountsAgainstItsAddress(t *testing.T) {
+	g, _ := testGuard(1000)
+	g.connsPerAddress = 2
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.NotFoundHandler()}
+	g.AddServer(srv)
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+	closedByServer := 0
+	for range 5 {
+		c, err := net.Dial("tcp", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		c.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+		if _, err := c.Read(make([]byte, 1)); err != nil && !errors.Is(err, os.ErrDeadlineExceeded) {
+			closedByServer++
+		}
+	}
+	if closedByServer != 3 {
+		t.Fatalf("%d of 5 silent connections closed, want those past the address's 2", closedByServer)
+	}
+}
+
+// A connection whose address is not known yet, one through a listed proxy, is judged at
+// its first request.
+func TestALateAddressIsJudgedAtItsFirstRequest(t *testing.T) {
+	g, _ := testGuard(1000)
+	g.connsPerAddress = 1
+	a, b := &fakeConn{addr: "203.0.113.1:1"}, &fakeConn{addr: "203.0.113.1:2"}
+	g.ConnState(a, http.StateNew)
+	g.ConnState(b, http.StateNew)
+	if a.closed || b.closed {
+		t.Fatal("closed before the address was known")
+	}
+	g.ConnState(a, http.StateActive)
+	g.ConnState(b, http.StateActive)
+	if a.closed || !b.closed {
+		t.Fatalf("closed %v %v at the first request", a.closed, b.closed)
 	}
 }

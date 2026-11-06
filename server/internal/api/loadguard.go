@@ -142,8 +142,9 @@ func (g *LoadGuard) setKeepAlives(on bool) {
 
 // ConnState counts connections. A connection costs memory for as long as it is open
 // with no request running for any other limit to count, so past what free memory pays
-// for one is closed as it is accepted, and past its address's limit at its first
-// request: through a proxy the address is not known before its first bytes are read.
+// for one is closed as it is accepted, and past its address's limit as soon as its
+// address is known: as it is accepted, or through a listed proxy, whose header is read
+// from the connection, at its first request.
 func (g *LoadGuard) ConnState(c net.Conn, state http.ConnState) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -152,16 +153,14 @@ func (g *LoadGuard) ConnState(c net.Conn, state http.ConnState) {
 		g.openConns++
 		if g.maxConns > 0 && g.openConns > g.maxConns {
 			_ = c.Close()
-		}
-	case http.StateActive:
-		if _, seen := g.connAddr[c]; seen {
 			return
 		}
-		addr := connAddrKey(c)
-		g.connAddr[c] = addr
-		g.addrConns[addr]++
-		if g.addrConns[addr] > g.connsPerAddress {
-			_ = c.Close()
+		if addr := addressAtAccept(c); addr != nil {
+			g.countConnLocked(c, addr)
+		}
+	case http.StateActive:
+		if _, seen := g.connAddr[c]; !seen {
+			g.countConnLocked(c, c.RemoteAddr())
 		}
 	case http.StateClosed, http.StateHijacked:
 		g.openConns--
@@ -174,12 +173,37 @@ func (g *LoadGuard) ConnState(c net.Conn, state http.ConnState) {
 	}
 }
 
-func connAddrKey(c net.Conn) string {
-	remote := c.RemoteAddr().String()
-	if host, _, err := net.SplitHostPort(remote); err == nil {
+func (g *LoadGuard) countConnLocked(c net.Conn, remote net.Addr) {
+	addr := connAddrKey(remote)
+	g.connAddr[c] = addr
+	g.addrConns[addr]++
+	if g.addrConns[addr] > g.connsPerAddress {
+		_ = c.Close()
+	}
+}
+
+// addressAtAccept is the address c came from when naming it reads nothing from c: a
+// plain TCP connection's, or what a listener that takes PROXY headers says of a peer it
+// holds to none. It is nil for one whose address only its first bytes can tell.
+func addressAtAccept(c net.Conn) net.Addr {
+	if t, ok := c.(interface{ NetConn() net.Conn }); ok {
+		c = t.NetConn()
+	}
+	switch p := c.(type) {
+	case *net.TCPConn:
+		return p.RemoteAddr()
+	case interface{ AddressAtAccept() net.Addr }:
+		return p.AddressAtAccept()
+	}
+	return nil
+}
+
+func connAddrKey(remote net.Addr) string {
+	s := remote.String()
+	if host, _, err := net.SplitHostPort(s); err == nil {
 		return addrKey(host)
 	}
-	return remote
+	return s
 }
 
 // Run reads memory until ctx ends.

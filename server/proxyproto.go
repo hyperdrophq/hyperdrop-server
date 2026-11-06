@@ -137,11 +137,26 @@ func (l *proxyListener) Accept() (net.Conn, error) {
 		proxyproto.WithPolicy(policy),
 		proxyproto.ValidateHeader(validateProxyHeader),
 		proxyproto.SetReadHeaderTimeout(proxyHeaderTimeout))
-	if l.watch == nil {
-		return pc, nil
+	var conn net.Conn = pc
+	if l.watch != nil {
+		conn = &watchedConn{Conn: pc, peer: peer, sent: sent, watch: l.watch}
 	}
-	return &watchedConn{Conn: pc, peer: peer, sent: sent, watch: l.watch}, nil
+	if sent == nil {
+		return &unlistedConn{Conn: conn, addr: c.RemoteAddr()}, nil
+	}
+	return conn, nil
 }
+
+// unlistedConn is a connection from a peer that is not a listed proxy, so that peer is
+// the visitor. Its RemoteAddr would wait for the check of its first bytes, and the load
+// guard must judge its address before it sends any.
+type unlistedConn struct {
+	net.Conn
+	addr net.Addr
+}
+
+// AddressAtAccept names the TCP peer without reading from the connection.
+func (c *unlistedConn) AddressAtAccept() net.Addr { return c.addr }
 
 // sentConn notes whether a listed peer sent any byte, which tells a proxy
 // that sent something other than a header from one that connected and
