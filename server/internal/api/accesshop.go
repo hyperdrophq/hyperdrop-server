@@ -128,6 +128,12 @@ const reaccessMark = "hd_reaccess"
 // ?pw= admitted: the re-access bounce when it applies (reaccessBounce), the
 // password form otherwise.
 func (h *handler) askPassword(w http.ResponseWriter, r *http.Request, v shareView) {
+	// A browser takes a 200 to its Range, a download resuming with its cookie lapsed,
+	// for the whole new file and would save the form as that file.
+	if r.Header.Get("Range") != "" {
+		h.renderPasswordForm(w, r, v, r.URL.RequestURI(), "", http.StatusUnauthorized)
+		return
+	}
 	if h.reaccessBounce(w, r, v) {
 		return
 	}

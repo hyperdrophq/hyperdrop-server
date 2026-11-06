@@ -374,3 +374,81 @@ func TestALinkedZipOffersNoResume(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A browser takes a 200 to its Range for the whole new file and saves what it reads, so
+// a resume must never be answered with a page in that status: the visitor would hold a
+// page named bundle.zip and no error.
+func TestAResumeOfAShareStillUploadingIsNotAPage(t *testing.T) {
+	h := newTestAPI(t)
+	id, _ := shareWithFiles(t, h, "bundle", zipResumeFiles)
+	etag := zipFrom(t, h, "/zip/"+id, nil).Header().Get("ETag")
+	if rec := doReqSession(t, h, "/api/shares/"+id+"/files/late.txt", "half", "0", "8", "replacing"); rec.Code >= 300 {
+		t.Fatalf("partial upload: %d %s", rec.Code, rec.Body)
+	}
+	rec := zipFrom(t, h, "/zip/"+id, map[string]string{"Range": "bytes=100-", "If-Range": etag})
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("code %d, type %q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	if rec.Header().Get("Retry-After") == "" {
+		t.Error("no Retry-After")
+	}
+	// A person opening the link still gets the page that waits with them.
+	if page := zipFrom(t, h, "/zip/"+id, nil); page.Code != 200 || !strings.Contains(page.Header().Get("Content-Type"), "text/html") {
+		t.Fatalf("a fresh request: %d %q", page.Code, page.Header().Get("Content-Type"))
+	}
+}
+
+// The access cookie can lapse between a download's cut and its resume, for a zip and
+// for a single file alike.
+func TestAResumeWithoutAccessIsNotAnsweredWithTheForm(t *testing.T) {
+	h := newTestAPI(t)
+	id, slug := protectedShareWithFile(t, h)
+	for _, path := range []string{"/zip/" + id, "/download/" + id + "/" + slug} {
+		rec := zipFrom(t, h, path, map[string]string{"Range": "bytes=100-", "If-Range": `"whatever"`})
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("%s: code %d", path, rec.Code)
+		}
+		if page := zipFrom(t, h, path, nil); page.Code != 200 {
+			t.Errorf("%s: a person opening it: %d", path, page.Code)
+		}
+	}
+}
+
+// So too on a file link, and on the file origin, where a person's visit is bounced to
+// the other origin: a redirect would end at the form all the same.
+func TestAResumeIsNeverBouncedToAForm(t *testing.T) {
+	_, h := splitHandler(t)
+	id, slug := hopShare(t, h, "s3cret")
+	rec := fileLinkReq(t, h, "GET", "https://"+hopFile+"/download/"+id+"/"+slug, map[string]string{
+		"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document", "Range": "bytes=100-"})
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("code %d, Location %q", rec.Code, rec.Header().Get("Location"))
+	}
+}
+
+func TestAFileLinkResumeWithoutAccessIsNotAnsweredWithTheForm(t *testing.T) {
+	h := newTestAPI(t)
+	_, _, key := protectedFileLink(t, h)
+	rec := fileLinkReq(t, h, "GET", "/f/"+key, map[string]string{"Range": "bytes=100-"})
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("code %d", rec.Code)
+	}
+}
+
+// A single file a new upload has put back to pending is the same case as a zip.
+func TestAResumeOfAFileStillUploadingIsNotAPage(t *testing.T) {
+	h := newTestAPI(t)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"early","files":[{"path":"a.bin","size":8}]}`)
+	if rec.Code != 201 {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body)
+	}
+	var made struct {
+		ID    string
+		Files []struct{ Slug string }
+	}
+	unmarshal(t, rec, &made)
+	got := zipFrom(t, h, "/download/"+made.ID+"/"+made.Files[0].Slug, map[string]string{"Range": "bytes=2-"})
+	if got.Code != http.StatusServiceUnavailable {
+		t.Fatalf("code %d", got.Code)
+	}
+}

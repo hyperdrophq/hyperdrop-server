@@ -367,6 +367,10 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 	if f.Pending {
 		// The mime is an extension guess while pending, good enough to
 		// predict whether the finished reload shows the file or downloads it.
+		if r.Header.Get("Range") != "" {
+			writeBusy(w, r) // a browser would save a 200 page as the file it is resuming
+			return
+		}
 		h.renderWaiting(w, v, &f, inline && mimetype.Viewable(f.MimeOrGuess()))
 		return
 	}

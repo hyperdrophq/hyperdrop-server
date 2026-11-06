@@ -274,7 +274,7 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 	// once every file has committed. The row's counters answer for its stored
 	// files without reading them.
 	if v.FileCount > v.Committed {
-		h.renderWaiting(w, v, nil, false)
+		h.renderZipWaiting(w, r, v)
 		return
 	}
 	addr := addrKey(clientIP(r))
@@ -311,7 +311,7 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if v.AnyPending() {
-		h.renderWaiting(w, v, nil, false)
+		h.renderZipWaiting(w, r, v)
 		return
 	}
 	name := zipDownloadName(v)
@@ -489,6 +489,17 @@ func zipETag(id, dir string, entries []fileView) string {
 		fmt.Fprintf(sum, "%s\x00%d\x00%s\x00%d\n", f.Path, f.Size, f.SHA256, zipEntryTime(f).Unix())
 	}
 	return `"` + hex.EncodeToString(sum.Sum(nil)[:16]) + `"`
+}
+
+// renderZipWaiting answers a zip whose files have not all arrived: the waiting page for
+// a person, and for a resume a refusal it can retry. A browser takes a 200 to its Range
+// for the whole new file and would save the page as the zip.
+func (h *handler) renderZipWaiting(w http.ResponseWriter, r *http.Request, v shareView) {
+	if r.Header.Get("Range") != "" {
+		writeBusy(w, r)
+		return
+	}
+	h.renderWaiting(w, v, nil, false)
 }
 
 // zipWaitFor is how long a request waits for its turn. A person looking at a browser

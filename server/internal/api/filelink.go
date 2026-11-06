@@ -128,7 +128,11 @@ func (h *handler) enforceFileAccess(w http.ResponseWriter, r *http.Request, v sh
 			return v, true
 		}
 	}
-	h.renderFileLinkPassword(w, r, key, v, f, next, "", http.StatusOK)
+	code := http.StatusOK
+	if r.Header.Get("Range") != "" {
+		code = http.StatusUnauthorized // a browser would save a 200 page as the file it is resuming
+	}
+	h.renderFileLinkPassword(w, r, key, v, f, next, "", code)
 	return shareView{}, false
 }
 
