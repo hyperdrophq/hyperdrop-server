@@ -290,13 +290,18 @@ func (g *zipGate) pumpLocked() {
 			}
 			g.windowFor--
 		}
-		g.dropLocked(next)
-		g.total++
-		g.reserved += next.bytes
-		g.running[next.owner]++
-		g.fresh = append(g.fresh, g.now())
-		close(next.ready)
+		g.startLocked(next)
 	}
+}
+
+// startLocked takes w out of the line and lets it run.
+func (g *zipGate) startLocked(w *zipWaiter) {
+	g.dropLocked(w)
+	g.total++
+	g.reserved += w.bytes
+	g.running[w.owner]++
+	g.fresh = append(g.fresh, g.now())
+	close(w.ready)
 }
 
 // freshBytesLocked is what the streams started within zipStreamFreshFor are about to
@@ -371,6 +376,32 @@ func (g *zipGate) nextLocked() *zipWaiter {
 // hasWaiter reports whether a request is waiting for a zip to end.
 func (g *zipGate) hasWaiter() bool {
 	return g.waiting.Load() > 0
+}
+
+// handOver starts the next in line in the place of a stream holding bytes, which
+// then ends, and reports whether it did: so a stream ends only for a waiter that
+// moves because of it, and one waiter costs one stream. A line the gate would move
+// by itself takes nobody's place, and a waiter whose file list is larger than what
+// the stream frees still needs the memory for the difference.
+func (g *zipGate) handOver(bytes int64) bool {
+	if !g.hasWaiter() {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.waiting.Load() == 0 {
+		return false
+	}
+	next := g.nextLocked()
+	fresh := g.freshBytesLocked(g.now())
+	if !g.crawlingLocked() && g.load(g.reserved+next.bytes+fresh) {
+		return false
+	}
+	if next.bytes > bytes && !g.load(g.reserved-bytes+next.bytes+fresh) {
+		return false
+	}
+	g.startLocked(next)
+	return true
 }
 
 // MemoryReading is how much memory the server and its machine have left. A field
