@@ -105,6 +105,12 @@ PrivateTmp=yes
 ProtectSystem=strict
 ReadWritePaths=$UPDATE_RW"
 SVC_USER=hyperdrop
+# The swap file an install adds to a box with no swap, and the fstab line that
+# marks it as HyperDrop's, so an uninstall removes that one and no other.
+SWAPFILE=/swapfile
+FSTAB=/etc/fstab
+SWAP_MIB=512
+SWAP_MARK="# HyperDrop's swap file, removed when HyperDrop is uninstalled"
 # The admin password's seed file: written by the service account and read and
 # removed by the server's first boot or by resetadmin.
 SEED="$DATA_DIR/admin-password.seed"
@@ -183,7 +189,7 @@ bind_cap_bounded() {
 AMBIENT=AmbientCapabilities=CAP_NET_BIND_SERVICE
 
 # box_service_values sets the service user, the ambient capability line and
-# the memory ceiling for this box.
+# the memory ceiling and cap for this box.
 box_service_values() {
     svc_user="$SVC_USER"
     caps="$AMBIENT"
@@ -210,13 +216,82 @@ box_service_values() {
     else
         gomemlimit_mib=256
     fi
+    memory_max_for
 }
 
-# installed_service_values reads the same three values back from the installed
-# unit, which only root can write. It fails, and the refresh keeps that unit,
-# when the unit is missing, runs the service as anyone but $SVC_USER (moving
-# a box to another user re-owns its data, which only an install does) or
-# carries no memory ceiling this script writes.
+# memory_max_for sets memorymax_mib, the service's hard memory cap, from
+# $mem_total_kb and $gomemlimit_mib: the machine's memory less what the system
+# and SSH need (a tenth of it, and on a small machine 96 MiB, or a quarter on one
+# too small to have that, as the server's own load guard keeps free), never
+# below 64 MiB over the soft limit. Past it the kernel ends the service, which
+# Restart= brings back, where without it a box with no swap stops answering
+# anything, SSH included, until it is restarted from outside. Empty, no cap,
+# when MemTotal could not be read.
+memory_max_for() {
+    memorymax_mib=""
+    [ -n "$mem_total_kb" ] || return 0
+    total_mib=$((mem_total_kb / 1024))
+    keep_mib=$((total_mib / 4))
+    [ "$keep_mib" -gt 96 ] && keep_mib=96
+    [ "$keep_mib" -lt $((total_mib / 10)) ] && keep_mib=$((total_mib / 10))
+    memorymax_mib=$((total_mib - keep_mib))
+    [ "$memorymax_mib" -lt $((gomemlimit_mib + 64)) ] && memorymax_mib=$((gomemlimit_mib + 64))
+    return 0
+}
+
+# add_swapfile gives a box with no swap at all a swap file of $SWAP_MIB MiB, so a
+# burst of memory pages out rather than starving the box. It leaves alone a box
+# that has swap or a $SWAPFILE already, has less than 1 GiB of disk to spare
+# beside it, runs btrfs (where a swap file needs settings of its own) or refuses
+# swapon (a container), and says which.
+add_swapfile() {
+    if [ -n "$(awk 'NR > 1' /proc/swaps 2>/dev/null)" ]; then
+        echo "swap: the box has swap already"
+        return 0
+    fi
+    if [ -e "$SWAPFILE" ]; then
+        echo "swap: $SWAPFILE exists, no swap file added"
+        return 0
+    fi
+    swap_dir=$(dirname "$SWAPFILE")
+    avail_kb=$(df -Pk "$swap_dir" 2>/dev/null | awk 'NR == 2 {print $4}')
+    if [ -z "$avail_kb" ] || [ "$avail_kb" -lt $(((SWAP_MIB + 1024) * 1024)) ]; then
+        echo "swap: too little free disk for a $SWAP_MIB MiB swap file, none added"
+        return 0
+    fi
+    if [ "$(stat -f -c %T "$swap_dir" 2>/dev/null)" = btrfs ]; then
+        echo "swap: the disk is btrfs, no swap file added"
+        return 0
+    fi
+    if ! (umask 077 && dd if=/dev/zero of="$SWAPFILE" bs=1M count="$SWAP_MIB" status=none) ||
+        ! chmod 600 "$SWAPFILE" || ! mkswap "$SWAPFILE" >/dev/null 2>&1 || ! swapon "$SWAPFILE" 2>/dev/null; then
+        rm -f "$SWAPFILE"
+        echo "swap: this box refused a swap file (a container cannot have one), none added"
+        return 0
+    fi
+    printf '%s\n%s none swap sw 0 0\n' "$SWAP_MARK" "$SWAPFILE" >> "$FSTAB"
+    echo "swap: added a $SWAP_MIB MiB swap file at $SWAPFILE"
+}
+
+# remove_swapfile undoes add_swapfile, and only where fstab carries HyperDrop's
+# mark. A swap file the kernel will not let go of yet stays, with its line.
+remove_swapfile() {
+    grep -qxF "$SWAP_MARK" "$FSTAB" 2>/dev/null || return 0
+    if ! swapoff "$SWAPFILE" 2>/dev/null && grep -q "^$SWAPFILE " /proc/swaps 2>/dev/null; then
+        echo "swap: $SWAPFILE is still in use; it goes at the next uninstall or by hand"
+        return 0
+    fi
+    awk -v mark="$SWAP_MARK" -v entry="$SWAPFILE none swap sw 0 0" '$0 == mark || $0 == entry {next} {print}' "$FSTAB" > "$FSTAB.hyperdrop" &&
+        cat "$FSTAB.hyperdrop" > "$FSTAB"
+    rm -f "$FSTAB.hyperdrop" "$SWAPFILE"
+}
+
+# installed_service_values reads the same values back from the installed unit,
+# which only root can write; a unit with no hard cap gets the one an install on
+# this box would write. It fails, and the refresh keeps that unit, when the unit
+# is missing, runs the service as anyone but $SVC_USER (moving a box to another
+# user re-owns its data, which only an install does) or carries no memory
+# ceiling this script writes.
 installed_service_values() {
     [ -f "$UNIT" ] || return 1
     svc_user=$(sed -n 's/^User=//p' "$UNIT" | tail -n 1)
@@ -226,11 +301,16 @@ installed_service_values() {
         caps="$AMBIENT"
     fi
     gomemlimit_mib=$(sed -n 's/^Environment=GOMEMLIMIT=\([0-9][0-9]*\)MiB$/\1/p' "$UNIT" | tail -n 1)
-    [ -n "$gomemlimit_mib" ]
+    [ -n "$gomemlimit_mib" ] || return 1
+    memorymax_mib=$(sed -n 's/^MemoryMax=\([0-9][0-9]*\)M$/\1/p' "$UNIT" | tail -n 1)
+    if [ -z "$memorymax_mib" ]; then
+        mem_total_kb=$(awk '/^MemTotal:/{print $2}' /proc/meminfo 2>/dev/null)
+        memory_max_for
+    fi
 }
 
-# render_unit prints the service unit for $svc_user, $caps and
-# $gomemlimit_mib.
+# render_unit prints the service unit for $svc_user, $caps, $gomemlimit_mib and
+# $memorymax_mib.
 render_unit() {
     cat <<EOF
 [Unit]
@@ -251,6 +331,7 @@ User=$svc_user
 ExecStart=$BIN
 EnvironmentFile=$ENV_FILE
 Environment=GOMEMLIMIT=${gomemlimit_mib}MiB
+${memorymax_mib:+MemoryMax=${memorymax_mib}M}
 WorkingDirectory=$DATA_DIR
 Restart=always
 RestartSec=2
@@ -963,6 +1044,7 @@ if [ "${HYPERDROP_UNINSTALL:-}" = "1" ]; then
     # The over-the-air update units are root-owned and would otherwise outlive
     # the uninstall, leaving a path unit watching a directory that is gone.
     systemctl disable --now hyperdrop-update.path >/dev/null 2>&1 || true
+    remove_swapfile
     rm -f "$UNIT" "$UNIT.old" "$UPDATE_PATH" "$UPDATE_PATH.old" \
           "$UPDATE_SERVICE" "$UPDATE_SERVICE.old" "$UPDATER" "$UPDATER.old"
     rm -rf "$(dirname "$UPDATER")"/.refresh.*
@@ -1085,6 +1167,7 @@ echo "host: $(uname -s) $arch, systemd $(systemctl --version 2>/dev/null | head 
 
 echo "HYPERDROP-STEP:2:install"
 box_service_values
+add_swapfile
 
 if ! id -u "$SVC_USER" >/dev/null 2>&1; then
     # --system is portable across shadow-utils and busybox variants; fall

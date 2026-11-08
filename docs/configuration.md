@@ -175,7 +175,7 @@ It installs:
   `SystemCallArchitectures=native`, `SystemCallFilter=@system-service` (`EPERM` otherwise),
   `RestrictAddressFamilies` to IPv4, IPv6, Unix and netlink, `InaccessiblePaths` over the host's
   D-Bus, systemd, Docker, containerd and Podman control sockets, `Restart=always` and
-  `GOMEMLIMIT` at 60% of the host's memory (at least 128 MiB), which the server lowers to fit free memory and never raises past that value. A container image may switch some
+  `GOMEMLIMIT` at 60% of the host's memory (at least 128 MiB), which the server lowers to fit free memory and never raises past that value, and `MemoryMax` at the host's memory less a tenth of it (96 MiB on a small host, at least 64 MiB over `GOMEMLIMIT`), past which the kernel ends the service and `Restart=always` brings it back. A container image may switch some
   of these off for every service with a drop-in of its own (the linuxcontainers images' `lxc`
   generator turns off `NoNewPrivileges`, `ProtectKernelTunables` and `ProtectControlGroups`, and
   more in a privileged container); the unit then runs with the rest, the bounding set,
@@ -193,7 +193,9 @@ reads and removes. The provisioner refuses to run over a server that already has
 unless `HYPERDROP_RESET_ADMIN=1` asks it to reset that administrator's password, which it does
 by writing the same seed file and running `resetadmin` with `HYPERDROP_ADMIN_PASSWORD_FILE` naming
 it (`HYPERDROP_RESET_DOMAIN=1` alongside also forgets the stored domain, so `HYPERDROP_DOMAIN` applies
-again). `HYPERDROP_UNINSTALL=1` removes the service, the updater and the binary;
+again). A host with no swap gets a 512 MiB swap file at `/swapfile`, marked as HyperDrop's in
+`/etc/fstab`, unless it has under 1.5 GiB of disk free, runs btrfs or refuses swap (a container).
+`HYPERDROP_UNINSTALL=1` removes the service, the updater, the binary and that swap file;
 `HYPERDROP_PURGE=1` with it also removes the data and the `hyperdrop` user. These and
 `HYPERDROP_BIN_SHA256` (the expected SHA-256 of the uploaded `.gz`) are the provisioner's inputs;
 the server itself does not read them.
