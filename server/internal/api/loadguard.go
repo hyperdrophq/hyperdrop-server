@@ -127,6 +127,8 @@ type LoadGuard struct {
 	// writes holds each open connection's state of its response, read only while
 	// connections are short.
 	writes map[net.Conn]*guardConn
+	// streams holds each HTTP/2 response being written, the same way.
+	streams map[*guardStream]struct{}
 }
 
 // guardConn says since when a connection's response has been going out to a client
@@ -136,6 +138,33 @@ type LoadGuard struct {
 type guardConn struct{ writingSince atomic.Int64 }
 
 type guardConnKey struct{}
+
+// guardStream is one HTTP/2 response. Its connection carries other streams, so a
+// stream whose client takes nothing ends alone: its write deadline is set to now,
+// which resets the stream and lets its handler go. The deadline is only set while the
+// handler runs, the one time a ResponseController may be used.
+type guardStream struct {
+	guardConn
+	rc   *http.ResponseController
+	mu   sync.Mutex
+	done bool
+}
+
+// end lets the stream's handler go with a write error.
+func (s *guardStream) end() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.done {
+		s.rc.SetWriteDeadline(time.Now())
+	}
+}
+
+// finish marks the handler returned.
+func (s *guardStream) finish() {
+	s.mu.Lock()
+	s.done = true
+	s.mu.Unlock()
+}
 
 // connContext gives a new connection its guardConn.
 func (g *LoadGuard) connContext(ctx context.Context, c net.Conn) context.Context {
@@ -149,8 +178,9 @@ func (g *LoadGuard) connContext(ctx context.Context, c net.Conn) context.Context
 // guardedWrites marks a response's writes on its connection.
 type guardedWrites struct {
 	http.ResponseWriter
-	gc  *guardConn
-	now func() time.Time
+	gc     *guardConn
+	stream *guardStream // an HTTP/2 response's stream, nil on HTTP/1
+	now    func() time.Time
 }
 
 func (w *guardedWrites) begin() { w.gc.writingSince.Store(w.now().UnixNano()) }
@@ -184,7 +214,8 @@ func NewLoadGuard(read func() MemoryReading) *LoadGuard {
 	g := &LoadGuard{read: read, perAddress: guardPerAddress, alwaysServes: guardAlwaysServes, now: time.Now, giveBack: debug.FreeOSMemory,
 		envLimit: debug.SetMemoryLimit(-1), setLimit: func(n int64) { debug.SetMemoryLimit(n) }, inFlight: map[string]int{},
 		connsPerAddress: guardConnsPerAddress, connAddr: map[net.Conn]string{}, addrConns: map[string]int{}, idleSince: map[net.Conn]time.Time{},
-		silent: list.New(), silentAt: map[net.Conn]*list.Element{}, writes: map[net.Conn]*guardConn{}}
+		silent: list.New(), silentAt: map[net.Conn]*list.Element{}, writes: map[net.Conn]*guardConn{},
+		streams: map[*guardStream]struct{}{}}
 	g.keepAlives = g.setKeepAlives
 	return g
 }
@@ -391,7 +422,7 @@ func (g *LoadGuard) Tick() {
 
 // dropIdleConns closes the connections idle past guardIdleGrace, and those whose client
 // has taken nothing of a response for as long: to them the server's write has no deadline,
-// and nothing else would ever end it. Closing a TLS connection can wait seconds on a peer
+// and nothing else would ever end it. An HTTP/2 stream in that state is reset alone. Closing a TLS connection can wait seconds on a peer
 // that stopped reading, so none of that runs here or under the lock.
 func (g *LoadGuard) dropIdleConns(now time.Time) {
 	g.mu.Lock()
@@ -407,6 +438,13 @@ func (g *LoadGuard) dropIdleConns(now time.Time) {
 		if since != 0 && now.UnixNano()-since >= int64(guardIdleGrace) {
 			gc.writingSince.Store(0)
 			go c.Close()
+		}
+	}
+	for s := range g.streams {
+		since := s.writingSince.Load()
+		if since != 0 && now.UnixNano()-since >= int64(guardIdleGrace) {
+			s.writingSince.Store(0)
+			go s.end()
 		}
 	}
 }
@@ -472,10 +510,15 @@ func (g *LoadGuard) Wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// One HTTP/2 connection carries many streams, so one stream's response says
 		// nothing of the connection: the server's own idle state speaks for it.
-		if gc, ok := r.Context().Value(guardConnKey{}).(*guardConn); ok && r.ProtoMajor == 1 {
-			gw := &guardedWrites{ResponseWriter: w, gc: gc, now: g.now}
-			w = gw
-			defer gw.begin() // the server flushes after the handler returns
+		if gc, ok := r.Context().Value(guardConnKey{}).(*guardConn); ok {
+			if r.ProtoMajor == 1 {
+				gw := &guardedWrites{ResponseWriter: w, gc: gc, now: g.now}
+				w = gw
+				defer gw.begin() // the server flushes after the handler returns
+			} else {
+				w = g.guardStream(w)
+				defer g.streamDone(w.(*guardedWrites))
+			}
 		}
 		if guardExempt(r.URL.Path) {
 			next.ServeHTTP(w, r)
@@ -489,6 +532,32 @@ func (g *LoadGuard) Wrap(next http.Handler) http.Handler {
 		defer g.leave(addr)
 		next.ServeHTTP(w, r)
 	})
+}
+
+// guardStream puts an HTTP/2 response's writes under the guard.
+func (g *LoadGuard) guardStream(w http.ResponseWriter) *guardedWrites {
+	s := &guardStream{rc: http.NewResponseController(w)}
+	g.mu.Lock()
+	g.streams[s] = struct{}{}
+	g.mu.Unlock()
+	return &guardedWrites{ResponseWriter: w, gc: &s.guardConn, stream: s, now: g.now}
+}
+
+// streamDone ends a stream's watch. The server flushes what is left after the handler
+// returns, under no deadline, so while connections are short that flush happens here,
+// where a client taking nothing still ends the stream; with connections to spare the
+// server keeps its own flush, which sets the length of a short response.
+func (g *LoadGuard) streamDone(w *guardedWrites) {
+	g.mu.Lock()
+	short := g.keepAlivesOff
+	g.mu.Unlock()
+	if short {
+		w.Flush()
+	}
+	w.stream.finish()
+	g.mu.Lock()
+	delete(g.streams, w.stream)
+	g.mu.Unlock()
 }
 
 // guardExempt names what must answer whatever the load: a provisioner and the boot
