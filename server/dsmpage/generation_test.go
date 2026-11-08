@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -117,5 +118,36 @@ func TestNewPageOnDSM6WithoutAVolumeStillAnswers(t *testing.T) {
 	}
 	if st := decodeMap(t, w); st["running"] != false {
 		t.Errorf("running = %v", st["running"])
+	}
+}
+
+// A DSM 6 whose target names no volume has nowhere to write: a Save or a
+// rescue is refused with the sentence, and nothing lands in the CGI's
+// working directory under a relative name.
+func TestNewPageOnDSM6WithoutAVolumeRefusesWrites(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	root := t.TempDir()
+	p := newPage(dsm6Deps(targetLink(t, root, "nowhere")))
+	for _, c := range []struct{ path, body string }{
+		{"/api/settings", `{"kind":"free","address":"alice","httpPort":5080,"httpsPort":5443}`},
+		{"/api/rescue", `{"account":"admin","password":"a new password"}`},
+	} {
+		req := httptest.NewRequest(http.MethodPost, c.path, strings.NewReader(c.body))
+		req.Header.Set("X-SYNO-TOKEN", "tok")
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		p.ServeHTTP(w, req)
+		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), dsm6MissingText) {
+			t.Errorf("POST %s: %d %s", c.path, w.Code, w.Body)
+		}
+	}
+	entries, _ := os.ReadDir(cwd)
+	if len(entries) != 0 {
+		names := []string{}
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Errorf("files written under relative names: %v", names)
 	}
 }

@@ -65,7 +65,10 @@ func (s rootStep) run(ctx context.Context, env []string, d *Deps) error {
 	}
 	dsmUser := ""
 	if tokenIn(env) {
-		if u, err := s.Authenticate(ctx, env); err == nil {
+		actx, cancel := context.WithTimeout(ctx, commandTimeout)
+		u, err := s.Authenticate(actx, env)
+		cancel()
+		if err == nil {
 			dsmUser = u
 		}
 	}

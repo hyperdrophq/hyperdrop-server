@@ -194,6 +194,13 @@ func (p *page) startJob(w http.ResponseWriter, kind string, job any) {
 // takeChangeLock takes the lock one change holds at a time, answering 409
 // while another change holds it (or 500 when it cannot be opened) and false.
 func (p *page) takeChangeLock(w http.ResponseWriter) (*os.File, bool) {
+	// No var directory (a DSM 6 whose target names no volume) is nowhere to
+	// write: refused before any path is composed, so nothing lands under a
+	// relative name.
+	if p.deps.VarDir == "" {
+		writeError(w, http.StatusConflict, p.missingDataText())
+		return nil, false
+	}
 	lock, busy, err := takeLock(p.lockPath())
 	// The state poll holds the lock shared for a moment: wait that out.
 	for try := 0; busy && try < lockTries; try++ {

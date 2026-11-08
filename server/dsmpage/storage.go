@@ -97,10 +97,7 @@ func (p *page) serveStorage(w http.ResponseWriter, r *http.Request, user string)
 	dir, ok := p.dataDir()
 	if !ok {
 		out["locked"] = true
-		out["text"] = lockedText
-		if p.dsm6() {
-			out["text"] = dsm6MissingText
-		}
+		out["text"] = p.missingDataText()
 		writeJSON(w, http.StatusOK, out)
 		return
 	}

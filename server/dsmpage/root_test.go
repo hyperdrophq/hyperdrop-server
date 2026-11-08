@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fakeRoot is a rootStep whose every system call is recorded, standing in
@@ -178,5 +179,26 @@ func TestServeAnswers500WhenTheRootStepFails(t *testing.T) {
 	}
 	if !strings.Contains(w.Body.String(), `"error":"`+errUnsafeInstall.Error()+`"`) {
 		t.Errorf("body %s", w.Body)
+	}
+}
+
+// The one program root runs is bounded like the package user's run of it.
+func TestRootStepBoundsAuthenticate(t *testing.T) {
+	f := safeRoot()
+	var left time.Duration
+	step := f.step()
+	inner := step.Authenticate
+	step.Authenticate = func(ctx context.Context, env []string) (string, error) {
+		if dl, ok := ctx.Deadline(); ok {
+			left = time.Until(dl)
+		}
+		return inner(ctx, env)
+	}
+	d, _ := sentinelDeps()
+	if err := step.run(context.Background(), cgiEnv, d); err != nil {
+		t.Fatal(err)
+	}
+	if left <= 0 || left > commandTimeout {
+		t.Errorf("authenticate ran with %v left, want a deadline within %v", left, commandTimeout)
 	}
 }

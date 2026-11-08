@@ -608,3 +608,17 @@ func TestDSM6RescueListsFromVarData(t *testing.T) {
 		t.Errorf("the administrators were not listed: %s", w.Body)
 	}
 }
+
+// On DSM 6 a missing data folder is named as what it is, never as a shared
+// folder to unlock: DSM 6 has none for this package.
+func TestDSM6RescueWithoutDataSaysWhereItIsMissing(t *testing.T) {
+	r := newRescueRig(t)
+	r.deps.Major = 6
+	w := r.getRescue()
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), dsm6MissingText) {
+		t.Errorf("GET /api/rescue: %d %s", w.Code, w.Body)
+	}
+	if strings.Contains(w.Body.String(), "Shared Folder") {
+		t.Errorf("a DSM 6 answer names a shared folder: %s", w.Body)
+	}
+}
