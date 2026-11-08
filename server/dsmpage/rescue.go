@@ -85,9 +85,9 @@ type rescueJob struct {
 
 func (p *page) seedPath() string { return p.varPath(".dsmpage-admin.seed") }
 
-// rescueDir resolves the data folder the conf names.
+// rescueDir resolves the data folder the rescue runs against.
 func (p *page) rescueDir() (string, bool) {
-	return p.dataDir(readConf(p.deps.ConfPath)["SHARED_FOLDER"])
+	return p.dataDir()
 }
 
 // serveAdmins answers {"admins": [...]}, the volume's administrators.

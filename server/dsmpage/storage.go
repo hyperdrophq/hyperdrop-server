@@ -83,7 +83,7 @@ func (p *page) serveStorage(w http.ResponseWriter, r *http.Request, user string)
 		writeJSON(w, http.StatusOK, map[string]any{"available": false})
 		return
 	}
-	dir, ok := p.dataDir(folder)
+	dir, ok := p.dataDir()
 	if !ok {
 		writeJSON(w, http.StatusOK, map[string]any{"folder": folder, "available": true, "locked": true, "text": lockedText})
 		return

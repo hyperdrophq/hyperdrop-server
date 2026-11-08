@@ -389,3 +389,24 @@ func TestStateAsksToOpenNonDefaultPortsInTheFirewall(t *testing.T) {
 		t.Fatal("the default ports owe no firewall message")
 	}
 }
+
+// On DSM 6 the data folder is data/ under the var directory, whatever the
+// conf says about a shared folder: DSM 6 has none.
+func TestDSM6DataFolderIsUnderVar(t *testing.T) {
+	r := newStateRig(t, "HYPERDROP_HTTP_ADDR=:5080\nHYPERDROP_SHARED_FOLDER=hyperdrop\n")
+	r.deps.Major = 6
+	os.Remove(filepath.Join(r.root, "shares", "hyperdrop"))
+	if err := os.MkdirAll(filepath.Join(r.root, "var", "data", "logs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r.write("var/data/logs/server.log", "hello\n")
+	if got := r.get().Log; got != "hello\n" {
+		t.Errorf("log = %q, want the var data folder's log", got)
+	}
+	if err := os.RemoveAll(filepath.Join(r.root, "var", "data")); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.get().Log; got != "" {
+		t.Errorf("log = %q with no data folder", got)
+	}
+}
