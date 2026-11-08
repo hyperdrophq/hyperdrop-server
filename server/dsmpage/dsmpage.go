@@ -1,7 +1,8 @@
-// Package dsmpage is HyperDrop's page in DSM 7's main menu: a CGI program
+// Package dsmpage is HyperDrop's page in DSM's main menu: a CGI program
 // (`hyperdrop-server dsmpage`, run by the package's ui/index.cgi) that DSM's
-// own web server runs once per request, as the package user, on DSM's
-// origin. It serves the page and a small JSON API to DSM administrators.
+// own web server runs once per request on DSM's origin, as the package user
+// (DSM 6 runs it as root and it becomes the package user first, root.go). It
+// serves the page and a small JSON API to DSM administrators.
 //
 // The process is short-lived and serves one request: it opens no data
 // volume itself, binds nothing and reads no HYPERDROP_DATA. What it needs
