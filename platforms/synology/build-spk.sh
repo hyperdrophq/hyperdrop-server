@@ -45,18 +45,16 @@ build_one() { # $1 = DSM major, $2 = filename/feed family, $3 = GOARCH, $4 = GOA
     # protocol-file inside the package target.
     mkdir -p "$work/payload/port_conf"
     cp port_conf/hyperdrop.sc "$work/payload/port_conf/"
-    # DSM 7's main-menu page: the url app ui/config names, its CGI (the
-    # server's dsmpage subcommand) and the icons DSM draws for it, each drawn
-    # at its size by make-icons.swift. DSM 6 gets no page: its authenticate.cgi
-    # does not run as the package user, so the page could not check the DSM user.
-    if [ "$major" = "7" ]; then
-        mkdir -p "$work/payload/ui/images"
-        cp ui/config ui/index.cgi "$work/payload/ui/"
-        chmod 755 "$work/payload/ui/index.cgi"
-        for size in 16 32 64 256; do
-            cp "ui/images/icon_$size.png" "$work/payload/ui/images/"
-        done
-    fi
+    # The main-menu page, on both generations: the url app ui/config names,
+    # its CGI (the server's dsmpage subcommand) and the icons DSM draws for
+    # it, each drawn at its size by make-icons.swift. INFO.in's dsmuidir and
+    # dsmappname point DSM at them.
+    mkdir -p "$work/payload/ui/images"
+    cp ui/config ui/index.cgi "$work/payload/ui/"
+    chmod 755 "$work/payload/ui/index.cgi"
+    for size in 16 32 64 256; do
+        cp "ui/images/icon_$size.png" "$work/payload/ui/images/"
+    done
     # The licences of what the binary links ride beside it.
     cp ../../server/THIRD-PARTY-NOTICES.txt "$work/payload/bin/"
     local prebuilt="${HYPERDROP_LINUX_SERVER_DIR:-}/hyperdrop-server-linux-$goarch"
@@ -69,8 +67,10 @@ build_one() { # $1 = DSM major, $2 = filename/feed family, $3 = GOARCH, $4 = GOA
             -o "$work/payload/bin/hyperdrop-server" .)
     fi
     # --no-xattrs: macOS tar otherwise records each file's extended
-    # attributes as pax headers that a NAS's tar does not know.
-    tar --no-xattrs -czf "$work/package.tgz" -C "$work/payload" .
+    # attributes as pax headers that a NAS's tar does not know; and
+    # COPYFILE_DISABLE, or it adds an AppleDouble ._name beside a file that
+    # carries Finder attributes, which the NAS then unpacks as a file.
+    COPYFILE_DISABLE=1 tar --no-xattrs -czf "$work/package.tgz" -C "$work/payload" .
     local sum
     sum=$(md5one "$work/package.tgz")
     cp -R scripts conf WIZARD_UIFILES \
@@ -89,9 +89,6 @@ build_one() { # $1 = DSM major, $2 = filename/feed family, $3 = GOARCH, $4 = GOA
     sed -e "s/@VERSION@/$VERSION/" -e "s/@ARCH@/$info_arch/" \
         -e "s/@CHECKSUM@/$sum/" -e "s/@OSMIN@/$osmin/" \
         INFO.in > "$work/INFO"
-    if [ "$major" = "7" ]; then
-        printf '%s\n' 'dsmuidir="ui"' 'dsmappname="SYNO.SDS._ThirdParty.App.hyperdrop"' >> "$work/INFO"
-    fi
     # The package's own changelog, HYPERDROP_SPK_CHANGELOG quoted the way
     # INFO wants. $ and the backquote are dropped rather than escaped:
     # whatever reads INFO, neither can then expand.
@@ -104,7 +101,7 @@ body = open(info).read().replace("@CHANGELOG@", text)
 open(info, "w").write(body)
 PY
     local spk="$OUT/hyperdrop-$VERSION-dsm$major-$syno.spk"
-    (cd "$work" && tar --no-xattrs -cf - INFO package.tgz scripts conf WIZARD_UIFILES \
+    (cd "$work" && COPYFILE_DISABLE=1 tar --no-xattrs -cf - INFO package.tgz scripts conf WIZARD_UIFILES \
         PACKAGE_ICON.PNG PACKAGE_ICON_256.PNG) > "$spk"
     echo "built $spk"
     rm -rf "$work"
@@ -177,28 +174,24 @@ for spk in "$OUT"/hyperdrop-"$VERSION"-*.spk; do
     if [ "$major" = "6" ] && grep -q '"data-share"' "$v/conf/resource"; then
         echo "$spk: a DSM 6 package carries the data-share resource" >&2; exit 1
     fi
-    # The DSM page: DSM 7 packages carry the app, its executable CGI, its
-    # icons and the INFO keys that point DSM at them; DSM 6 packages none.
+    # The DSM page: every package carries the app, its executable CGI, its
+    # icons and the INFO keys that point DSM at them.
     payload=$(tar -tzvf "$v/package.tgz")
-    if [ "$major" = "7" ]; then
-        for f in ui/config ui/images/icon_16.png ui/images/icon_32.png \
-            ui/images/icon_64.png ui/images/icon_256.png; do
-            grep -E "^-.* \./$f\$" <<<"$payload" >/dev/null \
-                || { echo "$spk: the payload lacks $f" >&2; exit 1; }
-        done
-        grep -E '^-[r-][w-]x.* \./ui/index\.cgi$' <<<"$payload" >/dev/null \
-            || { echo "$spk: the payload lacks an executable ui/index.cgi" >&2; exit 1; }
-        grep -qx 'dsmuidir="ui"' "$v/INFO" \
-            || { echo "$spk: INFO lacks dsmuidir" >&2; exit 1; }
-        grep -qx 'dsmappname="SYNO.SDS._ThirdParty.App.hyperdrop"' "$v/INFO" \
-            || { echo "$spk: INFO lacks dsmappname" >&2; exit 1; }
-    else
-        if grep -E ' \./ui(/|$)' <<<"$payload" >/dev/null; then
-            echo "$spk: a DSM $major package carries the DSM page" >&2; exit 1
-        fi
-        if grep -qE '^dsm(uidir|appname)=' "$v/INFO"; then
-            echo "$spk: a DSM $major INFO names the DSM page" >&2; exit 1
-        fi
+    for f in ui/config ui/images/icon_16.png ui/images/icon_32.png \
+        ui/images/icon_64.png ui/images/icon_256.png; do
+        grep -E "^-.* \./$f\$" <<<"$payload" >/dev/null \
+            || { echo "$spk: the payload lacks $f" >&2; exit 1; }
+    done
+    grep -E '^-[r-][w-]x.* \./ui/index\.cgi$' <<<"$payload" >/dev/null \
+        || { echo "$spk: the payload lacks an executable ui/index.cgi" >&2; exit 1; }
+    grep -qx 'dsmuidir="ui"' "$v/INFO" \
+        || { echo "$spk: INFO lacks dsmuidir" >&2; exit 1; }
+    grep -qx 'dsmappname="SYNO.SDS._ThirdParty.App.hyperdrop"' "$v/INFO" \
+        || { echo "$spk: INFO lacks dsmappname" >&2; exit 1; }
+    # No AppleDouble file in the package or its payload: a NAS would unpack
+    # ._name as a file of its own.
+    if grep -E '(^| |/)\._' <<<"$payload" >/dev/null || grep -E '(^|/)\._' <<<"$members" >/dev/null; then
+        echo "$spk: an AppleDouble ._ file is packed" >&2; exit 1
     fi
     rm -rf "$v"
     trap - EXIT

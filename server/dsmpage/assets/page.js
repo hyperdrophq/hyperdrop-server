@@ -1,7 +1,8 @@
 // HyperDrop's page in DSM. Every API call carries DSM's session token as
-// X-SYNO-TOKEN, which is how the CGI learns the DSM user behind the request
-// (and why another site cannot call it). The token comes from DSM's own
-// login.cgi with the session cookie.
+// X-SYNO-TOKEN: on DSM 7 that is how the CGI learns the DSM user behind the
+// request, and on both generations it is why another site cannot call it.
+// The token comes from DSM's own login.cgi with the session cookie; DSM 6
+// answers it only when asked with enable_syno_token=yes, DSM 7 either way.
 'use strict';
 
 const BASE = '/webman/3rdparty/hyperdrop/index.cgi';
@@ -10,7 +11,7 @@ const SIGN_IN = 'Sign in to DSM again.';
 let token = '';
 
 async function fetchToken() {
-  const res = await fetch('/webman/login.cgi', { credentials: 'same-origin', cache: 'no-store' });
+  const res = await fetch('/webman/login.cgi?enable_syno_token=yes', { credentials: 'same-origin', cache: 'no-store' });
   let body = {};
   try { body = await res.json(); } catch (_) { /* not JSON: no session */ }
   token = typeof body.SynoToken === 'string' ? body.SynoToken : '';
@@ -405,7 +406,9 @@ async function startAfterMove(button) {
 }
 
 // renderStorage draws the Storage tab from GET /api/storage: where the data
-// folder is and the guided move to another volume.
+// folder is and, where DSM can move it (movable), the guided move to another
+// volume. On DSM 6 the data sits beside the package and the tab only says
+// where.
 function renderStorage(storage, lastChange) {
   const panel = document.getElementById('panel-storage');
   panel.replaceChildren();
@@ -414,6 +417,20 @@ function renderStorage(storage, lastChange) {
   panel.append(el('h4', '', 'Storage'));
   if (!storage.available) {
     panel.append(el('div', 'cap lead', 'HyperDrop keeps its files in its own folder on this NAS.'));
+    return;
+  }
+  if (storage.movable === false) {
+    if (storage.locked) {
+      const box = el('div', 'msg red', storage.text);
+      box.setAttribute('role', 'alert');
+      panel.append(box);
+      return;
+    }
+    const volume = storage.volume ? ' on ' + storage.volume.replace('/volume', 'Volume ') : '';
+    const free = typeof storage.freeBytes === 'number' ? ', ' + humanBytes(storage.freeBytes) + ' free' : '';
+    panel.append(el('div', '', 'HyperDrop keeps its data' + volume + ', beside the package' + free));
+    panel.append(el('div', 'cap', storage.path));
+    panel.append(hint('This folder is what to back up. DSM 6 cannot move it to another volume.', 'storage'));
     return;
   }
   if (storage.locked) {

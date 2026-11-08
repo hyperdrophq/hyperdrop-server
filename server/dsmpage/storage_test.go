@@ -274,3 +274,70 @@ func TestStorageRoutesAnswer409WhileAChangeIsApplying(t *testing.T) {
 		t.Fatal("a refused request changed something")
 	}
 }
+
+func TestStorageOnDSM7SaysMovable(t *testing.T) {
+	r := newSaveRig(t, freeConf)
+	r.onVolume1()
+	got := decodeMap(t, r.storage(http.MethodGet, "/api/storage"))
+	if got["movable"] != true {
+		t.Errorf("movable = %v on DSM 7, want true: %v", got["movable"], got)
+	}
+}
+
+// dsm6Storage is a save rig on DSM 6: the var directory on volume1 with a
+// data folder in it when withData is set.
+func dsm6Storage(t *testing.T, withData bool) *saveRig {
+	t.Helper()
+	r := newSaveRig(t, freeConf)
+	r.deps.Major = 6
+	r.deps.VarDir = filepath.Join(r.root, "volume1", "@appdata", "hyperdrop")
+	dir := r.deps.VarDir
+	if withData {
+		dir = filepath.Join(dir, "data")
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func TestStorageOnDSM6ShowsThePathReadOnly(t *testing.T) {
+	r := dsm6Storage(t, true)
+	got := decodeMap(t, r.storage(http.MethodGet, "/api/storage"))
+	if got["available"] != true || got["movable"] != false || got["locked"] != nil {
+		t.Fatalf("shape: %v", got)
+	}
+	if p, _ := got["path"].(string); !strings.HasSuffix(p, "/volume1/@appdata/hyperdrop/data") {
+		t.Errorf("path = %v", got["path"])
+	}
+	if got["volume"] != "/volume1" {
+		t.Errorf("volume = %v", got["volume"])
+	}
+	if _, ok := got["freeBytes"].(float64); !ok {
+		t.Errorf("freeBytes = %v", got["freeBytes"])
+	}
+	if _, has := got["folder"]; has {
+		t.Errorf("a DSM 6 answer names a shared folder: %v", got)
+	}
+}
+
+func TestStorageOnDSM6WithoutDataIsLocked(t *testing.T) {
+	r := dsm6Storage(t, false)
+	got := decodeMap(t, r.storage(http.MethodGet, "/api/storage"))
+	if got["available"] != true || got["movable"] != false || got["locked"] != true || got["text"] != dsm6MissingText {
+		t.Errorf("shape: %v", got)
+	}
+}
+
+func TestDSM6RefusesTheMoveRoutes(t *testing.T) {
+	r := dsm6Storage(t, true)
+	for _, path := range []string{"/api/storage/stop", "/api/storage/stop-failed", "/api/storage/start"} {
+		w := r.storage(http.MethodPost, path)
+		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), notMovableText) {
+			t.Errorf("POST %s: %d %s", path, w.Code, w.Body)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(r.deps.VarDir, "last-change.json")); err == nil {
+		t.Error("a refused move recorded a change")
+	}
+}

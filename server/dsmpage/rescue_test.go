@@ -590,3 +590,35 @@ func TestRescueRefusesACommonPassword(t *testing.T) {
 		t.Fatal("a refused rescue started something")
 	}
 }
+
+// On DSM 6 the admin rescue reads the volume under the var directory's
+// data folder, not through a shared-folder link.
+func TestDSM6RescueListsFromVarData(t *testing.T) {
+	r := newRescueRig(t)
+	r.deps.Major = 6
+	os.Remove(filepath.Join(r.root, "shares", "hyperdrop"))
+	if err := os.Symlink(r.data, filepath.Join(r.root, "var", "data")); err != nil {
+		t.Fatal(err)
+	}
+	w := r.getRescue()
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /api/rescue: %d %s", w.Code, w.Body)
+	}
+	if !strings.Contains(w.Body.String(), `"alice"`) {
+		t.Errorf("the administrators were not listed: %s", w.Body)
+	}
+}
+
+// On DSM 6 a missing data folder is named as what it is, never as a shared
+// folder to unlock: DSM 6 has none for this package.
+func TestDSM6RescueWithoutDataSaysWhereItIsMissing(t *testing.T) {
+	r := newRescueRig(t)
+	r.deps.Major = 6
+	w := r.getRescue()
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), dsm6MissingText) {
+		t.Errorf("GET /api/rescue: %d %s", w.Code, w.Body)
+	}
+	if strings.Contains(w.Body.String(), "Shared Folder") {
+		t.Errorf("a DSM 6 answer names a shared folder: %s", w.Body)
+	}
+}

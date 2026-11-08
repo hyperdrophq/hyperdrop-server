@@ -1,7 +1,8 @@
-// Package dsmpage is HyperDrop's page in DSM 7's main menu: a CGI program
+// Package dsmpage is HyperDrop's page in DSM's main menu: a CGI program
 // (`hyperdrop-server dsmpage`, run by the package's ui/index.cgi) that DSM's
-// own web server runs once per request, as the package user, on DSM's
-// origin. It serves the page and a small JSON API to DSM administrators.
+// own web server runs once per request on DSM's origin, as the package user
+// (DSM 6 runs it as root and it becomes the package user first, root.go). It
+// serves the page and a small JSON API to DSM administrators.
 //
 // The process is short-lived and serves one request: it opens no data
 // volume itself, binds nothing and reads no HYPERDROP_DATA. What it needs
@@ -56,6 +57,11 @@ type Deps struct {
 	// its job, last-change.json, address-request and the admin rescue's
 	// password seed. Script is the package's start-stop-status.
 	VarDir, Script string
+	// Major is the DSM generation, 6 or 7; 0 reads it from VersionFile
+	// (/etc.defaults/VERSION). Target is the package's target link, which
+	// on DSM 6 names the volume VarDir is on.
+	Major               int
+	VersionFile, Target string
 	// Service stops, starts and checks the server (start-stop-status).
 	Service Service
 	// StartWorker starts the worker on the job file (a Save, an admin
@@ -101,9 +107,23 @@ func newPage(d Deps) *page {
 			return runGroups(ctx, idProgram(), user)
 		}
 	}
-	d.VarDir = cmp.Or(d.VarDir, packageVar)
-	d.ConfPath = cmp.Or(d.ConfPath, d.VarDir+"/hyperdrop.conf")
-	d.StatusPath = cmp.Or(d.StatusPath, d.VarDir+"/status.json")
+	d.VersionFile = cmp.Or(d.VersionFile, versionFile)
+	if d.Major == 0 {
+		d.Major = readMajor(d.VersionFile)
+	}
+	d.Target = cmp.Or(d.Target, packageTarget)
+	if d.Major == 6 {
+		// A target under no volume leaves VarDir empty: every route then
+		// answers its locked or empty shape, and nothing reads a path under
+		// /var/packages.
+		d.VarDir = cmp.Or(d.VarDir, dsm6VarDir(d.Target))
+	} else {
+		d.VarDir = cmp.Or(d.VarDir, packageVar)
+	}
+	if d.VarDir != "" {
+		d.ConfPath = cmp.Or(d.ConfPath, d.VarDir+"/hyperdrop.conf")
+		d.StatusPath = cmp.Or(d.StatusPath, d.VarDir+"/status.json")
+	}
 	d.SharesDir = cmp.Or(d.SharesDir, "/var/packages/hyperdrop/shares")
 	d.ProcRoot = cmp.Or(d.ProcRoot, "/proc")
 	d.ServerBinary = cmp.Or(d.ServerBinary, packageTarget+"/bin/hyperdrop-server")
@@ -129,9 +149,18 @@ func newPage(d Deps) *page {
 }
 
 // Serve answers the one CGI request in this process's environment and
-// returns the exit code.
+// returns the exit code. A process that starts as root (DSM 6) first runs
+// the root step (root.go); when that refuses, every request gets its
+// sentence and nothing else runs.
 func Serve() int {
-	if err := cgi.Serve(onPathInfo(New(Deps{}), os.Getenv)); err != nil {
+	var d Deps
+	h := http.Handler(nil)
+	if err := realRootStep().run(context.Background(), os.Environ(), &d); err != nil {
+		h = serveRefusal(err)
+	} else {
+		h = New(d)
+	}
+	if err := cgi.Serve(onPathInfo(h, os.Getenv)); err != nil {
 		fmt.Fprintf(os.Stderr, "dsmpage: %v\n", err)
 		return 1
 	}

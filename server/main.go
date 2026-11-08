@@ -895,7 +895,7 @@ func operatorCommand(dataDir string, args []string) (exit int, serve bool) {
 		// what the install wrote.
 		return systemfiles.Run(os.Stdout), false
 	case "dsmpage":
-		// The CGI behind the package's page in DSM 7's main menu
+		// The CGI behind the package's page in DSM's main menu
 		// (ui/index.cgi execs it once per request). It never opens the
 		// data volume, so it answers while the server is stopped.
 		return dsmpage.Serve(), false

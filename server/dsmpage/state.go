@@ -108,7 +108,7 @@ func (p *page) readState() State {
 		s.Address = Address{"domain", conf["DOMAIN"]}
 	}
 	s.Messages = messagesFor(st, s)
-	s.Log = p.readLog(conf["SHARED_FOLDER"])
+	s.Log = p.readLog()
 	s.PendingAddress = p.pendingAddress(conf)
 	s.LastChange = p.lastChange()
 	return s
@@ -223,11 +223,23 @@ func notServer(path string) bool {
 	return strings.Contains(strings.TrimSuffix(string(b), "\x00"), "\x00")
 }
 
-// dataDir resolves the data folder the conf's shared folder name names, as
+// dataDir resolves the data folder: on DSM 6 the data directory under the
+// var directory; on DSM 7 the shared folder the conf names, the way
 // start-stop-status does: DSM's link to it under SharesDir, followed. ok is
-// false when the name is not one folder's or the link does not resolve, as
-// for a locked or missing folder.
-func (p *page) dataDir(folder string) (dir string, ok bool) {
+// false when there is no such folder, as for a locked or missing shared
+// folder or a DSM 6 var directory no volume holds.
+func (p *page) dataDir() (dir string, ok bool) {
+	if p.dsm6() {
+		if p.deps.VarDir == "" {
+			return "", false
+		}
+		dir = filepath.Join(p.deps.VarDir, "data")
+		if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+			return "", false
+		}
+		return dir, true
+	}
+	folder := readConf(p.deps.ConfPath)["SHARED_FOLDER"]
 	if folder == "" || folder == "." || folder == ".." || strings.ContainsAny(folder, "/\x00") {
 		return "", false
 	}
@@ -238,10 +250,10 @@ func (p *page) dataDir(folder string) (dir string, ok bool) {
 	return dir, true
 }
 
-// readLog answers the tail of the server log in the data folder the conf
-// names: its last logMaxLines lines within the last logMaxBytes bytes.
-func (p *page) readLog(folder string) string {
-	dir, ok := p.dataDir(folder)
+// readLog answers the tail of the server log in the data folder: its last
+// logMaxLines lines within the last logMaxBytes bytes.
+func (p *page) readLog() string {
+	dir, ok := p.dataDir()
 	if !ok {
 		return ""
 	}

@@ -85,16 +85,25 @@ type rescueJob struct {
 
 func (p *page) seedPath() string { return p.varPath(".dsmpage-admin.seed") }
 
-// rescueDir resolves the data folder the conf names.
+// missingDataText is the sentence for a data folder that does not resolve:
+// on DSM 7 a shared folder to unlock, on DSM 6 the folder beside the package.
+func (p *page) missingDataText() string {
+	if p.dsm6() {
+		return dsm6MissingText
+	}
+	return lockedText
+}
+
+// rescueDir resolves the data folder the rescue runs against.
 func (p *page) rescueDir() (string, bool) {
-	return p.dataDir(readConf(p.deps.ConfPath)["SHARED_FOLDER"])
+	return p.dataDir()
 }
 
 // serveAdmins answers {"admins": [...]}, the volume's administrators.
 func (p *page) serveAdmins(w http.ResponseWriter, r *http.Request, user string) {
 	dir, ok := p.rescueDir()
 	if !ok {
-		writeError(w, http.StatusConflict, lockedText)
+		writeError(w, http.StatusConflict, p.missingDataText())
 		return
 	}
 	admins, err := p.admins(dir)
@@ -117,7 +126,7 @@ func (p *page) serveRescue(w http.ResponseWriter, r *http.Request, user string) 
 	}
 	dir, ok := p.rescueDir()
 	if !ok {
-		writeError(w, http.StatusConflict, lockedText)
+		writeError(w, http.StatusConflict, p.missingDataText())
 		return
 	}
 	if msg, code := p.rescueRefusal(req, dir); msg != "" {
@@ -172,7 +181,7 @@ func (p *page) Rescue(req RescueRequest, svc Service, clk Clock) LastChange {
 	}
 	dir, ok := p.rescueDir()
 	if !ok {
-		return failed(lockedText)
+		return failed(p.missingDataText())
 	}
 	if msg, _ := p.rescueRefusal(req, dir); msg != "" {
 		return failed(msg)
