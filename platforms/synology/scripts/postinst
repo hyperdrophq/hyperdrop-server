@@ -97,4 +97,5 @@ fi
 # the start script.
 write_port_conf
 own_data
+own_program
 exit 0

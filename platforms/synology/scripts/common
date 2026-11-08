@@ -621,6 +621,26 @@ own_data() {
     return 0
 }
 
+# own_program hands the program tree (TARGET: the binary, the DSM page's CGI
+# and its assets) to root with no group or other write bit, on DSM 6 and only
+# when this script runs as root (postinst does there). DSM 6 gives the tree to
+# the package user when it extracts the package, and DSM 6's web server runs
+# the package's CGI as root, so the tree must be root's or a compromised
+# service process could put its own program where root will run it. Nothing
+# the package user does needs to write under TARGET (the data and the conf
+# live under VAR; write_port_conf is best-effort). Every entry is handed over
+# by its own name (-h, and only a plain file or directory gets a mode), so a
+# link planted in the tree is never followed. On DSM 7 DSM runs the CGI as the
+# package user and this does nothing.
+own_program() {
+    [ "$DSM_MAJOR" = "6" ] || return 0
+    [ "$(id -u)" = "0" ] || return 0
+    [ -d "$TARGET/." ] || return 0
+    find "$TARGET/." -xdev -exec chown -h root:root {} \; 2>/dev/null
+    find "$TARGET/." -xdev ! -type l -exec chmod go-w {} \; 2>/dev/null
+    return 0
+}
+
 if ! data_dir && [ -z "${COMMON_OPTIONAL_VAR:-}" ]; then
     if [ "$DSM_MAJOR" = "6" ]; then
         echo "cannot tell which volume holds the package" >&2
