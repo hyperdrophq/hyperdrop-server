@@ -34,6 +34,8 @@ const (
 	startJobKind       = "start"
 
 	stoppedForMoveState = "stopped-for-move"
+	dsm6MissingText     = "HyperDrop's data folder is missing from the volume the package is installed on."
+	notMovableText      = "This NAS keeps HyperDrop's data beside the package; it cannot be moved."
 	finishMoveText      = "Finish the move first: start HyperDrop on the Storage tab."
 	runningAgainText    = "HyperDrop is running again."
 	stoppedForMoveText  = "HyperDrop is stopped for a move."
@@ -73,23 +75,37 @@ type startAfterMoveJob struct {
 	Since int64  `json:"since"`
 }
 
-// serveStorage answers where the data folder lives: {"folder", "path",
-// "volume", "freeBytes", "available": true}; {"folder", "available": true,
-// "locked": true, "text"} when the folder does not resolve; and
-// {"available": false} for a package with no shared folder.
+// serveStorage answers where the data folder lives. On DSM 7: {"folder",
+// "path", "volume", "freeBytes", "available": true, "movable": true};
+// {"folder", "available": true, "movable": true, "locked": true, "text"}
+// when the folder does not resolve; and {"available": false} for a package
+// with no shared folder. On DSM 6 the data sits beside the package and DSM
+// cannot move it, so the answer has no folder and "movable": false:
+// {"path", "volume", "freeBytes", "available": true, "movable": false}, or
+// {"available": true, "movable": false, "locked": true, "text"} when the
+// data folder is not there.
 func (p *page) serveStorage(w http.ResponseWriter, r *http.Request, user string) {
-	folder := readConf(p.deps.ConfPath)["SHARED_FOLDER"]
-	if folder == "" {
-		writeJSON(w, http.StatusOK, map[string]any{"available": false})
-		return
+	out := map[string]any{"available": true, "movable": !p.dsm6()}
+	if !p.dsm6() {
+		folder := readConf(p.deps.ConfPath)["SHARED_FOLDER"]
+		if folder == "" {
+			writeJSON(w, http.StatusOK, map[string]any{"available": false})
+			return
+		}
+		out["folder"] = folder
 	}
 	dir, ok := p.dataDir()
 	if !ok {
-		writeJSON(w, http.StatusOK, map[string]any{"folder": folder, "available": true, "locked": true, "text": lockedText})
+		out["locked"] = true
+		out["text"] = lockedText
+		if p.dsm6() {
+			out["text"] = dsm6MissingText
+		}
+		writeJSON(w, http.StatusOK, out)
 		return
 	}
 	volume, volDir := volumeOf(dir)
-	out := map[string]any{"folder": folder, "path": dir, "volume": volume, "available": true}
+	out["path"], out["volume"] = dir, volume
 	var fs syscall.Statfs_t
 	if syscall.Statfs(volDir, &fs) == nil {
 		out["freeBytes"] = uint64(fs.Bavail) * uint64(fs.Bsize)
@@ -97,11 +113,24 @@ func (p *page) serveStorage(w http.ResponseWriter, r *http.Request, user string)
 	writeJSON(w, http.StatusOK, out)
 }
 
+// refuseMoveOnDSM6 answers 409 and true on DSM 6, where the data cannot
+// move, so a stale page cannot start a move there.
+func (p *page) refuseMoveOnDSM6(w http.ResponseWriter) bool {
+	if !p.dsm6() {
+		return false
+	}
+	writeError(w, http.StatusConflict, notMovableText)
+	return true
+}
+
 // serveStopForMove records "stopped-for-move" under the lock and answers
 // {"state": "stopped-for-move"}. It stops nothing: the page asks DSM to stop
 // the package next, and the hold is in place before HyperDrop goes down, so
 // no Save or admin rescue can start it during the move.
 func (p *page) serveStopForMove(w http.ResponseWriter, r *http.Request, user string) {
+	if p.refuseMoveOnDSM6(w) {
+		return
+	}
 	lock, ok := p.takeChangeLock(w)
 	if !ok {
 		return
@@ -119,6 +148,9 @@ func (p *page) serveStopForMove(w http.ResponseWriter, r *http.Request, user str
 // nothing starts HyperDrop during a move. Any other last change is left as
 // it is.
 func (p *page) serveStopFailed(w http.ResponseWriter, r *http.Request, user string) {
+	if p.refuseMoveOnDSM6(w) {
+		return
+	}
 	lock, ok := p.takeChangeLock(w)
 	if !ok {
 		return
@@ -137,6 +169,9 @@ func (p *page) serveStopFailed(w http.ResponseWriter, r *http.Request, user stri
 // serveStartAfterMove starts the worker that waits for HyperDrop once the
 // page has had DSM start the package.
 func (p *page) serveStartAfterMove(w http.ResponseWriter, r *http.Request, user string) {
+	if p.refuseMoveOnDSM6(w) {
+		return
+	}
 	since := time.Now().Unix()
 	if c := p.lastChange(); c != nil && c.HoldsMove && c.At > 0 && c.At < since {
 		since = c.At
