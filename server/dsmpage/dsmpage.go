@@ -56,6 +56,11 @@ type Deps struct {
 	// its job, last-change.json, address-request and the admin rescue's
 	// password seed. Script is the package's start-stop-status.
 	VarDir, Script string
+	// Major is the DSM generation, 6 or 7; 0 reads it from VersionFile
+	// (/etc.defaults/VERSION). Target is the package's target link, which
+	// on DSM 6 names the volume VarDir is on.
+	Major               int
+	VersionFile, Target string
 	// Service stops, starts and checks the server (start-stop-status).
 	Service Service
 	// StartWorker starts the worker on the job file (a Save, an admin
@@ -101,9 +106,23 @@ func newPage(d Deps) *page {
 			return runGroups(ctx, idProgram(), user)
 		}
 	}
-	d.VarDir = cmp.Or(d.VarDir, packageVar)
-	d.ConfPath = cmp.Or(d.ConfPath, d.VarDir+"/hyperdrop.conf")
-	d.StatusPath = cmp.Or(d.StatusPath, d.VarDir+"/status.json")
+	d.VersionFile = cmp.Or(d.VersionFile, versionFile)
+	if d.Major == 0 {
+		d.Major = readMajor(d.VersionFile)
+	}
+	d.Target = cmp.Or(d.Target, packageTarget)
+	if d.Major == 6 {
+		// A target under no volume leaves VarDir empty: every route then
+		// answers its locked or empty shape, and nothing reads a path under
+		// /var/packages.
+		d.VarDir = cmp.Or(d.VarDir, dsm6VarDir(d.Target))
+	} else {
+		d.VarDir = cmp.Or(d.VarDir, packageVar)
+	}
+	if d.VarDir != "" {
+		d.ConfPath = cmp.Or(d.ConfPath, d.VarDir+"/hyperdrop.conf")
+		d.StatusPath = cmp.Or(d.StatusPath, d.VarDir+"/status.json")
+	}
 	d.SharesDir = cmp.Or(d.SharesDir, "/var/packages/hyperdrop/shares")
 	d.ProcRoot = cmp.Or(d.ProcRoot, "/proc")
 	d.ServerBinary = cmp.Or(d.ServerBinary, packageTarget+"/bin/hyperdrop-server")
