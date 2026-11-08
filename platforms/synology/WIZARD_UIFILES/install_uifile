@@ -6,7 +6,7 @@
     "items": [
       {
         "type": "textfield",
-        "desc": "The administrator account you will sign in with from the HyperDrop app.",
+        "desc": "HyperDrop's first administrator: a HyperDrop account created here, not your DSM user. You sign in with it from the HyperDrop app, and it creates the other accounts.",
         "subitems": [
           {
             "key": "wizard_admin_user",
@@ -22,7 +22,7 @@
       },
       {
         "type": "password",
-        "desc": "Its password.",
+        "desc": "Its password (a new one, not your DSM password).",
         "subitems": [
           {
             "key": "wizard_admin_password",
@@ -81,7 +81,7 @@
       },
       {
         "type": "textfield",
-        "desc": "Listen ports on this NAS. On your router, forward port 443 to the HTTPS port, and port 80 to the HTTP port for a free address. Ports already used by DSM or another device: gethyperdrop.com/docs/synology/#ports",
+        "desc": "Listen ports on this NAS; nobody types them. People reach this server at https:// followed by the address above, with no port, once your router forwards port 443 to the HTTPS port and port 80 to the HTTP port (port 80 is required for a free address). Ports already used by DSM or another device: gethyperdrop.com/docs/synology/#ports",
         "subitems": [
           {
             "key": "wizard_http_port",
