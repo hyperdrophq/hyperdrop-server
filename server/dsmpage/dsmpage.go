@@ -129,9 +129,18 @@ func newPage(d Deps) *page {
 }
 
 // Serve answers the one CGI request in this process's environment and
-// returns the exit code.
+// returns the exit code. A process that starts as root (DSM 6) first runs
+// the root step (root.go); when that refuses, every request gets its
+// sentence and nothing else runs.
 func Serve() int {
-	if err := cgi.Serve(onPathInfo(New(Deps{}), os.Getenv)); err != nil {
+	var d Deps
+	h := http.Handler(nil)
+	if err := realRootStep().run(context.Background(), os.Environ(), &d); err != nil {
+		h = serveRefusal(err)
+	} else {
+		h = New(d)
+	}
+	if err := cgi.Serve(onPathInfo(h, os.Getenv)); err != nil {
 		fmt.Fprintf(os.Stderr, "dsmpage: %v\n", err)
 		return 1
 	}

@@ -13,8 +13,10 @@ import (
 )
 
 // authenticateCGI prints the DSM user signed in to the request whose CGI
-// environment it runs with, and prints nothing unless that request carries
-// DSM's X-SYNO-TOKEN header: the session cookie alone is not enough.
+// environment it runs with. On DSM 7 it prints nothing unless that request
+// carries DSM's X-SYNO-TOKEN header; on DSM 6 the session cookie alone is
+// enough, and only root may run it (root.go runs it before the CGI becomes
+// the package user).
 const authenticateCGI = "/usr/syno/synoman/webman/modules/authenticate.cgi"
 
 // commandTimeout bounds each DSM program the check runs.
@@ -39,9 +41,12 @@ var (
 // requireDSMAdmin answers the DSM user behind the request when that user is
 // in DSM's administrators group, and otherwise the status code and error to
 // answer. A request without the token header is refused before anything
-// runs. The token header is also what makes a POST safe from another site:
-// a cross-site form cannot send it, and nothing on another origin can read
-// it from DSM.
+// runs, on both DSM generations. The header means two things: on DSM 7 DSM
+// verifies it (authenticate.cgi names nobody without a valid one); on DSM 6
+// nothing verifies it, and it is the cross-site guard alone, because a page
+// on another origin cannot put a custom header on a request without a CORS
+// preflight DSM never answers, and nothing on another origin can read the
+// token from DSM.
 func (p *page) requireDSMAdmin(r *http.Request) (string, int, error) {
 	if r.Header.Get("X-SYNO-TOKEN") == "" {
 		return "", http.StatusUnauthorized, errSignIn

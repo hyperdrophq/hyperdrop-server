@@ -388,6 +388,10 @@ func startWorker(bin, job string, lock *os.File) error {
 // starts. It applies the job with the package's start-stop-status and
 // answers 0 when the change was kept.
 func RunApply(args []string) int {
+	if os.Geteuid() == 0 {
+		fmt.Fprintln(os.Stderr, "dsmpage-apply: refusing to run as root")
+		return 1
+	}
 	if len(args) != 1 {
 		fmt.Fprintln(os.Stderr, "usage: hyperdrop-server dsmpage-apply <job file>")
 		return 2
