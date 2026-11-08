@@ -36,6 +36,10 @@ const (
 	// reasonAddressPending is an address change requested from DSM that
 	// waits until the new address is proven.
 	reasonAddressPending = "address-pending"
+	// reasonCertificatePending is a served domain with no certificate in
+	// storage yet, so every HTTPS handshake is refused until Let's Encrypt
+	// issues one.
+	reasonCertificatePending = "certificate-pending"
 )
 
 // The two ways a connection's PROXY header can be wrong, as the HTTPS
@@ -104,6 +108,9 @@ type healthInputs struct {
 	// for; both empty when none is pending.
 	PendingAddress string
 	PendingReason  string
+	// CertificatePending is the served domain that has no certificate in
+	// storage yet; "" when it has one or no domain is served.
+	CertificatePending string
 }
 
 // healthLevels are the verdict's levels, least severe first.
@@ -180,6 +187,15 @@ func evaluateHealth(in healthInputs) healthVerdict {
 			"Connections from the internet start with a PROXY header. A proxy in front of HyperDrop must be on this network.")
 	}
 
+	// A domain with no certificate refuses every handshake: the cause is
+	// almost always the name not pointing here yet or port 443 not reaching
+	// this server, which only the person at the router can fix.
+	if in.CertificatePending != "" {
+		add(healthWarn, reasonCertificatePending, fmt.Sprintf(
+			"No certificate for %s yet, so nothing can connect over HTTPS. Let's Encrypt issues one once %s points at this server's public address and port 443 reaches it (port 80 too for a free name): check the router's forwards; the first certificate can take a few minutes after that.",
+			in.CertificatePending, in.CertificatePending))
+	}
+
 	// The old address keeps serving until the requested one is proven.
 	if in.PendingAddress != "" {
 		add(healthWarn, reasonAddressPending, fmt.Sprintf(
@@ -223,6 +239,9 @@ func (h *handler) healthVerdict(sp sharefs.Space, memTotal, memAvail int64) heal
 	in.Synology = h.dep.Channel == "synology"
 	if h.dep.AddressPending != nil {
 		in.PendingAddress, in.PendingReason = h.dep.AddressPending()
+	}
+	if h.dep.CertificatePending != nil {
+		in.CertificatePending = h.dep.CertificatePending()
 	}
 	if h.dep.DataDir != "" {
 		if rec, ok := metadb.ReadRecovered(h.dep.DataDir); ok {

@@ -244,6 +244,20 @@ func TestStateNotReachable(t *testing.T) {
 	}
 }
 
+func TestStateCertificatePending(t *testing.T) {
+	r := newStateRig(t, freeConf)
+	r.run(rigBin)
+	r.status(`{"certificatePending":"home.example.net"}`)
+	m := r.get().message("certificate-pending")
+	if m == nil || !strings.HasPrefix(m.Text, "No certificate for home.example.net yet") || !strings.Contains(m.Text, "port 443") || !strings.HasSuffix(m.Link, "#router") {
+		t.Fatalf("%+v", m)
+	}
+	r.status(`{"reachable":true}`)
+	if r.get().message("certificate-pending") != nil {
+		t.Fatal("a certificate in storage shows nothing")
+	}
+}
+
 func TestStateAddressPending(t *testing.T) {
 	r := newStateRig(t, freeConf)
 	r.run(rigBin)

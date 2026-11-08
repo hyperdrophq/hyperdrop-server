@@ -1216,6 +1216,19 @@ func main() {
 		}
 		webFetcher = webapp.NewFetcher(web, wc.Base, nil)
 	}
+	// certificatePending names the served domain while no certificate for
+	// it is in storage: the health verdict and the DSM page both say so,
+	// since every handshake is refused until Let's Encrypt issues one.
+	certificatePending := func() string {
+		d := dom.Current()
+		if d == "" {
+			return ""
+		}
+		if _, _, ok := storedCertificate(context.Background(), certmagic.Default.Storage, d); ok {
+			return ""
+		}
+		return d
+	}
 	mux := api.NewServer(api.Backend{DB: db, FS: store, Roots: roots}, version, dom, updater, api.Deployment{
 		DataDir:      dataDir,
 		MissingFiles: missingFiles,
@@ -1233,11 +1246,12 @@ func main() {
 			}
 			return "", ""
 		},
-		AddressChange: addressReqs.AppChange,
-		UpdateDir:     updateDir,
-		Channel:       os.Getenv("HYPERDROP_CHANNEL"),
-		LocalPort:     localPort,
-		Platform:      bc.Platform,
+		CertificatePending: certificatePending,
+		AddressChange:      addressReqs.AppChange,
+		UpdateDir:          updateDir,
+		Channel:            os.Getenv("HYPERDROP_CHANNEL"),
+		LocalPort:          localPort,
+		Platform:           bc.Platform,
 
 		LiveShareGrace: bc.LiveShareGrace,
 		PushRelay:      pushRelay,
@@ -1347,7 +1361,8 @@ func main() {
 			defer cancel()
 			probeNetwork(ctx, netprobe.RouterExternalIP, namesClient, store.ServerID(), dom)
 			reachable := reachableFromManager(dom)
-			status.Update(func(s *Status) { s.Reachable = reachable })
+			pending := certificatePending()
+			status.Update(func(s *Status) { s.Reachable, s.CertificatePending = reachable, pending })
 		}
 	}
 

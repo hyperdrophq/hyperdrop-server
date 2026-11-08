@@ -205,6 +205,10 @@ type Deployment struct {
 	// DSM that waits until the new address is proven, and why; both empty
 	// when none is pending. The health verdict reports it.
 	AddressPending func() (address, reason string)
+	// CertificatePending, when set, answers the served domain that has no
+	// certificate in storage yet ("" when it has one or none is served). The
+	// health verdict reports it, since every handshake is refused until then.
+	CertificatePending func() string
 	// AddressChange, when set, runs every address change the app makes
 	// (PUT /api/domain, PUT and DELETE /api/ddns): change applies it and
 	// reports whether it was accepted, and an accepted one replaces an

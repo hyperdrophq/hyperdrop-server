@@ -81,6 +81,7 @@ type statusFile struct {
 		Reason      string `json:"reason"`
 		ApprovalURL string `json:"approvalURL"`
 	} `json:"addressPending"`
+	CertificatePending string `json:"certificatePending"`
 }
 
 func (p *page) serveState(w http.ResponseWriter, r *http.Request, user string) {
@@ -150,6 +151,15 @@ func messagesFor(st statusFile, s State) []Message {
 	}
 	if st.MissingFiles > 0 {
 		add("files-missing", missingFilesText(st.MissingFiles), "missing-files", nil)
+	}
+	if d := st.CertificatePending; d != "" {
+		text := "No certificate for " + d + " yet, so nothing can connect over HTTPS. Let's Encrypt issues one once " + d + " points at this network's public address and your router forwards port 443"
+		if s.HTTPSPort > 0 && s.HTTPPort > 0 {
+			text += fmt.Sprintf(" to %d and port 80 to %d", s.HTTPSPort, s.HTTPPort)
+		} else {
+			text += " and port 80"
+		}
+		add("certificate-pending", text+" to this NAS; the first certificate can take a few minutes after that.", "router", nil)
 	}
 	if st.Reachable != nil && !*st.Reachable && s.HTTPSPort > 0 {
 		port := strconv.Itoa(s.HTTPSPort)

@@ -444,3 +444,32 @@ func TestTheDiskReasonsNameTheRoomForNewShares(t *testing.T) {
 		t.Fatalf("critical reasons %+v, want %q", crit.Reasons, want)
 	}
 }
+
+// A domain with no certificate in storage yet is the first thing a server
+// behind a router says: Let's Encrypt cannot issue one until the name points
+// at it and port 443 reaches it, and until then nothing can connect.
+func TestHealthReportsAMissingCertificate(t *testing.T) {
+	v := evaluateHealth(roomy(healthInputs{CertificatePending: "home.example.net"}))
+	if v.Level != healthWarn || len(v.Reasons) != 1 || v.Reasons[0].Code != reasonCertificatePending {
+		t.Fatalf("%+v", v)
+	}
+	for _, want := range []string{"No certificate for home.example.net yet", "port 443", "port 80", "router"} {
+		if !strings.Contains(v.Reasons[0].Text, want) {
+			t.Errorf("text %q lacks %q", v.Reasons[0].Text, want)
+		}
+	}
+	if v := evaluateHealth(healthInputs{}); hasReason(v, reasonCertificatePending) {
+		t.Fatal("no missing certificate raised a reason")
+	}
+}
+
+func TestUsageReportsAMissingCertificate(t *testing.T) {
+	h := newHandler(testBackend(t), "2.0.0", testDomain(t), nil, Deployment{
+		DataDir:            t.TempDir(),
+		CertificatePending: func() string { return "home.example.net" },
+	}).routes()
+	rec := doReq(t, h, "GET", "/api/usage", testToken, "")
+	if body := rec.Body.String(); !strings.Contains(body, `"code":"certificate-pending"`) || !strings.Contains(body, "home.example.net") {
+		t.Fatalf("usage: %s", body)
+	}
+}

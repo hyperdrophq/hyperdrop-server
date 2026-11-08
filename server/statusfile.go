@@ -47,6 +47,9 @@ type Status struct {
 	MissingFiles   int             `json:"missingFiles,omitempty"`
 	Reachable      *bool           `json:"reachable,omitempty"` // the outside port check's last answer; nil when unknown
 	AddressPending *AddressPending `json:"addressPending,omitempty"`
+	// CertificatePending is the served domain with no certificate in
+	// storage yet, refreshed with the outside port check; "" when it has one.
+	CertificatePending string `json:"certificatePending,omitempty"`
 }
 
 // statusWriter keeps the status file current. It writes only when the
