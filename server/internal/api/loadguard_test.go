@@ -1072,3 +1072,96 @@ func TestClientsThatNeverReadCannotFillTheConnections(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 }
+
+// h2StuckServer is a real HTTPS server speaking HTTP/2 through the guard, on the
+// guard's clock, whose /big writes until its client stops taking it and whose other
+// paths answer at once. wrote reports each /big handler's Write error.
+func h2StuckServer(t *testing.T) (g *LoadGuard, reading *MemoryReading, step func(time.Duration), ts *httptest.Server, wrote chan error) {
+	t.Helper()
+	g, reading = testGuard(1000)
+	g.keepAlives = g.setKeepAlives
+	g.giveBack = func() {}
+	var clock atomic.Int64
+	start := time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)
+	g.now = func() time.Time { return start.Add(time.Duration(clock.Load())) }
+	step = func(d time.Duration) { clock.Add(int64(d)) }
+	wrote = make(chan error, 4)
+	chunk := bytes.Repeat([]byte("x"), 256<<10)
+	ts = httptest.NewUnstartedServer(g.Wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/big" {
+			w.Write([]byte("ok"))
+			return
+		}
+		for range 1024 {
+			if _, err := w.Write(chunk); err != nil {
+				wrote <- err
+				return
+			}
+		}
+		wrote <- nil
+	})))
+	ts.EnableHTTP2 = true
+	g.AddServer(ts.Config)
+	ts.StartTLS()
+	t.Cleanup(ts.Close)
+	return g, reading, step, ts, wrote
+}
+
+// startStuckStream asks for /big over HTTP/2 and never reads it, so the stream's
+// window shuts and the handler's next write waits on the client.
+func startStuckStream(t *testing.T, ts *httptest.Server) *http.Response {
+	t.Helper()
+	res, err := ts.Client().Get(ts.URL + "/big")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { res.Body.Close() })
+	if res.ProtoMajor != 2 {
+		t.Fatalf("spoke %s", res.Proto)
+	}
+	time.Sleep(300 * time.Millisecond) // the window fills and the write blocks
+	return res
+}
+
+// While connections are short, an HTTP/2 stream whose client has taken nothing of
+// its response for the moment an idle connection gets ends, and the handler writing
+// it is let go. The server answers the next request once memory is back.
+func TestAStuckHTTP2StreamEndsWhileKeepAliveIsOff(t *testing.T) {
+	g, reading, step, ts, wrote := h2StuckServer(t)
+	startStuckStream(t, ts)
+	reading.Used = 95
+	g.Tick()
+	step(guardIdleGrace + time.Second)
+	g.Tick()
+	select {
+	case err := <-wrote:
+		if err == nil {
+			t.Fatal("the stuck response finished")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stuck stream's handler was still writing")
+	}
+	reading.Used = 10
+	g.Tick()
+	res, err := ts.Client().Get(ts.URL + "/small")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("the next request answered %d", res.StatusCode)
+	}
+}
+
+// With connections to spare a slow client keeps its stream, however long it waits.
+func TestAStuckHTTP2StreamStaysWhileKeepAliveIsOn(t *testing.T) {
+	g, _, step, ts, wrote := h2StuckServer(t)
+	startStuckStream(t, ts)
+	step(time.Hour)
+	g.Tick()
+	select {
+	case err := <-wrote:
+		t.Fatalf("the stream ended with connections to spare: %v", err)
+	case <-time.After(500 * time.Millisecond):
+	}
+}
