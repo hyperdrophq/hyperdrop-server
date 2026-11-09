@@ -252,9 +252,25 @@ func TestStateCertificatePending(t *testing.T) {
 	if m == nil || !strings.HasPrefix(m.Text, "No certificate for home.example.net yet") || !strings.Contains(m.Text, "port 443") || !strings.HasSuffix(m.Link, "#router") {
 		t.Fatalf("%+v", m)
 	}
+	if !strings.Contains(m.Text, "port 80 to its port") {
+		t.Fatalf("a free address owes port 80: %q", m.Text)
+	}
 	r.status(`{"reachable":true}`)
 	if r.get().message("certificate-pending") != nil {
 		t.Fatal("a certificate in storage shows nothing")
+	}
+}
+
+// A custom domain's certificate needs port 443 alone, so the notice names
+// no port 80 forward.
+func TestStateCertificatePendingForADomain(t *testing.T) {
+	conf := strings.Replace(freeConf, "HYPERDROP_DOMAIN=\nHYPERDROP_DDNS_NAME=alice", "HYPERDROP_DOMAIN=home.example.net\nHYPERDROP_DDNS_NAME=", 1)
+	r := newStateRig(t, conf)
+	r.run(rigBin)
+	r.status(`{"certificatePending":"home.example.net"}`)
+	m := r.get().message("certificate-pending")
+	if m == nil || !strings.Contains(m.Text, "port 443 to this NAS's port 5443;") || strings.Contains(m.Text, "port 80") {
+		t.Fatalf("%+v", m)
 	}
 }
 

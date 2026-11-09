@@ -153,13 +153,21 @@ func messagesFor(st statusFile, s State) []Message {
 		add("files-missing", missingFilesText(st.MissingFiles), "missing-files", nil)
 	}
 	if d := st.CertificatePending; d != "" {
-		text := "No certificate for " + d + " yet, so nothing can connect over HTTPS. Let's Encrypt issues one once " + d + " points at this network's public address and your router forwards port 443"
-		if s.HTTPSPort > 0 && s.HTTPPort > 0 {
-			text += fmt.Sprintf(" to %d and port 80 to %d", s.HTTPSPort, s.HTTPPort)
-		} else {
-			text += " and port 80"
+		// Port 80 is owed only for a free address, as the server's own health
+		// verdict says.
+		text := "No certificate for " + d + " yet, so nothing can connect over HTTPS. Let's Encrypt issues one once " + d + " points at this network's public address and your router forwards"
+		free := s.Address.Kind == "free"
+		switch {
+		case s.HTTPSPort > 0 && free && s.HTTPPort > 0:
+			text += fmt.Sprintf(" port 443 to this NAS's port %d and port 80 to its port %d", s.HTTPSPort, s.HTTPPort)
+		case s.HTTPSPort > 0 && !free:
+			text += fmt.Sprintf(" port 443 to this NAS's port %d", s.HTTPSPort)
+		case free:
+			text += " ports 443 and 80 to this NAS"
+		default:
+			text += " port 443 to this NAS"
 		}
-		add("certificate-pending", text+" to this NAS; the first certificate can take a few minutes after that.", "router", nil)
+		add("certificate-pending", text+"; the first certificate can take a few minutes after that.", "router", nil)
 	}
 	if st.Reachable != nil && !*st.Reachable && s.HTTPSPort > 0 {
 		port := strconv.Itoa(s.HTTPSPort)
