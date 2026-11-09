@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -27,8 +28,8 @@ func TestCorrectPasswordsAreMeteredPerAccount(t *testing.T) {
 			t.Fatalf("sign-in %d = %d %s", i, code, body)
 		}
 	}
-	if code, body := login("bob", "bob-pw"); code != 429 || errCode(t, body) != "locked-out" {
-		t.Fatalf("past the meter = %d %s, want 429 locked-out", code, body)
+	if code, body := login("bob", "bob-pw"); code != 429 || errCode(t, body) != "locked-out" || strings.Contains(body, "failed") {
+		t.Fatalf("past the meter = %d %s, want 429 locked-out naming no failure", code, body)
 	}
 	if code, body := login("amy", "amy-pw"); code != 200 {
 		t.Fatalf("another account = %d %s", code, body)

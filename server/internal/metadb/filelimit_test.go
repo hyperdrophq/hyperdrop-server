@@ -3,6 +3,7 @@ package metadb
 import (
 	"errors"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -43,8 +44,10 @@ func TestACommitPastTheFileLimitIsRefused(t *testing.T) {
 			t.Fatalf("file %d: %v", i, err)
 		}
 	}
-	if err := commit(1000); !errors.Is(err, ErrQuota) {
-		t.Fatalf("file 1001: %v, want ErrQuota", err)
+	// The apps word a quota refusal as the file count when its message names
+	// one (core/judge's QuotaNamesFiles).
+	if err := commit(1000); !errors.Is(err, ErrQuota) || !strings.Contains(err.Error(), "may hold 1000 files") {
+		t.Fatalf("file 1001: %v, want ErrQuota naming the file count", err)
 	}
 	if err := commit(999); err != nil {
 		t.Fatalf("replacing a file at the limit: %v", err)

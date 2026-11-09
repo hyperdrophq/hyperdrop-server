@@ -3,6 +3,7 @@ package metadb
 import (
 	"database/sql"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -60,7 +61,7 @@ func TestCommitFileEnforcesTheOwnerQuotaInsideTheTransaction(t *testing.T) {
 	b := mustShare(t, db, CreateOptions{Name: "b", Owner: "alice"})
 	commit(t, db, a.ID, "one", 50)
 	commit(t, db, b.ID, "one", 45)
-	if _, err := db.CommitFile(CommitInput{ShareID: b.ID, Path: "two", Size: 6}); !errors.Is(err, ErrQuota) {
+	if _, err := db.CommitFile(CommitInput{ShareID: b.ID, Path: "two", Size: 6}); !errors.Is(err, ErrQuota) || strings.Contains(err.Error(), " files") {
 		t.Fatalf("quota: %v", err)
 	}
 	commit(t, db, a.ID, "one", 40) // a re-upload that shrinks frees quota
