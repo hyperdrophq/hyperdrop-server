@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 )
 
 // fakeRoot is a rootStep whose every system call is recorded, standing in
@@ -22,8 +21,6 @@ type fakeRoot struct {
 	rootUID int // the package root, above bin
 	rootMod os.FileMode
 	exeErr  error
-	user    string
-	authErr error
 	lookupE error
 	setuidE error
 }
@@ -57,35 +54,21 @@ func (f *fakeRoot) step() rootStep {
 		Setgroups: func(g []int) error { f.calls = append(f.calls, "setgroups"); return nil },
 		Setgid:    func(g int) error { f.calls = append(f.calls, "setgid"); return nil },
 		Setuid:    func(u int) error { f.calls = append(f.calls, "setuid"); return f.setuidE },
-		Authenticate: func(ctx context.Context, env []string) (string, error) {
-			f.calls = append(f.calls, "authenticate")
-			return f.user, f.authErr
-		},
 	}
 }
 
 func safeRoot() *fakeRoot {
-	return &fakeRoot{euids: []int{0, 257575}, exeUID: 0, exeMode: 0o755, dirUID: 0, dirMode: 0o755 | os.ModeDir, rootUID: 0, rootMod: 0o755 | os.ModeDir, user: "alice"}
-}
-
-func sentinelDeps() (*Deps, *int) {
-	n := 0
-	return &Deps{Authenticate: func(context.Context, []string) (string, error) { n++; return "sentinel", nil }}, &n
+	return &fakeRoot{euids: []int{0, 257575}, exeUID: 0, exeMode: 0o755, dirUID: 0, dirMode: 0o755 | os.ModeDir, rootUID: 0, rootMod: 0o755 | os.ModeDir}
 }
 
 func TestRootStepDoesNothingWhenNotRoot(t *testing.T) {
 	f := safeRoot()
 	f.euids = []int{1000}
-	d, n := sentinelDeps()
-	if err := f.step().run(context.Background(), cgiEnv, d); err != nil {
+	if err := f.step().run(); err != nil {
 		t.Fatal(err)
 	}
 	if len(f.calls) != 0 {
 		t.Errorf("calls as a non-root process: %v", f.calls)
-	}
-	d.Authenticate(context.Background(), nil)
-	if *n != 1 {
-		t.Error("Authenticate was replaced in a non-root process")
 	}
 }
 
@@ -104,13 +87,9 @@ func TestRootStepRefusesAProgramThePackageUserCanWrite(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			f := safeRoot()
 			c.set(f)
-			d, _ := sentinelDeps()
-			err := f.step().run(context.Background(), cgiEnv, d)
+			err := f.step().run()
 			if !errors.Is(err, errUnsafeInstall) {
 				t.Fatalf("err = %v, want errUnsafeInstall", err)
-			}
-			if slices.Contains(f.calls, "authenticate") {
-				t.Errorf("authenticate ran on an unsafe install: %v", f.calls)
 			}
 			if !slices.Contains(f.calls, "setuid") {
 				t.Errorf("the refusal is served as root: no drop in %v", f.calls)
@@ -124,50 +103,37 @@ func TestRootStepRefusesAProgramThePackageUserCanWrite(t *testing.T) {
 func TestRootStepNamesAMissingProgram(t *testing.T) {
 	f := safeRoot()
 	f.exeErr = errors.New("readlink /proc/self/exe: no such file")
-	d, _ := sentinelDeps()
-	if err := f.step().run(context.Background(), cgiEnv, d); !errors.Is(err, errNoProgram) {
+	if err := f.step().run(); !errors.Is(err, errNoProgram) {
 		t.Fatalf("err = %v, want errNoProgram", err)
 	}
-	if slices.Contains(f.calls, "authenticate") || !slices.Contains(f.calls, "setuid") {
-		t.Errorf("calls = %v: want no authenticate and a drop", f.calls)
+	if !slices.Contains(f.calls, "setuid") {
+		t.Errorf("calls = %v: want a drop", f.calls)
 	}
 }
 
-func TestRootStepAuthenticatesThenDrops(t *testing.T) {
+// As root the step only stats and drops: no program runs and nothing of
+// the request is read before the process is the package user.
+func TestRootStepOnlyStatsThenDrops(t *testing.T) {
 	f := safeRoot()
-	d, n := sentinelDeps()
-	if err := f.step().run(context.Background(), cgiEnv, d); err != nil {
+	if err := f.step().run(); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"stat-exe", "stat-dir", "stat-root", "authenticate", "lookup hyperdrop", "setgroups", "setgid", "setuid"}
+	want := []string{"stat-exe", "stat-dir", "stat-root", "lookup hyperdrop", "setgroups", "setgid", "setuid"}
 	if !slices.Equal(f.calls, want) {
 		t.Errorf("calls = %v, want %v", f.calls, want)
 	}
-	before := len(f.calls)
-	user, err := d.Authenticate(context.Background(), nil)
-	if err != nil || user != "alice" {
-		t.Errorf("memoised Authenticate = %q, %v; want alice", user, err)
-	}
-	if len(f.calls) != before || *n != 0 {
-		t.Error("the memoised answer ran a program")
-	}
 }
 
-func TestRootStepSkipsAuthenticateWithoutTheToken(t *testing.T) {
-	f := safeRoot()
-	d, _ := sentinelDeps()
-	env := []string{"HTTP_COOKIE=id=session", "REMOTE_ADDR=192.0.2.7", "HTTP_X_SYNO_TOKEN="}
-	if err := f.step().run(context.Background(), env, d); err != nil {
+// The step decides nothing about the session: the page's own Authenticate
+// is what runs, as the package user, on every request.
+func TestRootStepLeavesTheSessionCheckToThePage(t *testing.T) {
+	n := 0
+	d := Deps{Authenticate: func(context.Context, []string) (string, error) { n++; return "sentinel", nil }}
+	if err := safeRoot().step().run(); err != nil {
 		t.Fatal(err)
 	}
-	if slices.Contains(f.calls, "authenticate") {
-		t.Errorf("authenticate ran without the token header: %v", f.calls)
-	}
-	if !slices.Contains(f.calls, "setuid") {
-		t.Errorf("the drop did not happen: %v", f.calls)
-	}
-	if user, _ := d.Authenticate(context.Background(), nil); user != "" {
-		t.Errorf("memoised user = %q, want none", user)
+	if user, _ := d.Authenticate(context.Background(), nil); user != "sentinel" || n != 1 {
+		t.Errorf("Authenticate answered %q after %d calls; want the page's own", user, n)
 	}
 }
 
@@ -183,31 +149,9 @@ func TestRootStepRefusesWhenTheDropDoesNotTake(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			f := safeRoot()
 			c.set(f)
-			d, _ := sentinelDeps()
-			if err := f.step().run(context.Background(), cgiEnv, d); !errors.Is(err, errCannotDrop) {
+			if err := f.step().run(); !errors.Is(err, errCannotDrop) {
 				t.Fatalf("err = %v, want errCannotDrop", err)
 			}
 		})
-	}
-}
-
-// The one program root runs is bounded like the package user's run of it.
-func TestRootStepBoundsAuthenticate(t *testing.T) {
-	f := safeRoot()
-	var left time.Duration
-	step := f.step()
-	inner := step.Authenticate
-	step.Authenticate = func(ctx context.Context, env []string) (string, error) {
-		if dl, ok := ctx.Deadline(); ok {
-			left = time.Until(dl)
-		}
-		return inner(ctx, env)
-	}
-	d, _ := sentinelDeps()
-	if err := step.run(context.Background(), cgiEnv, d); err != nil {
-		t.Fatal(err)
-	}
-	if left <= 0 || left > commandTimeout {
-		t.Errorf("authenticate ran with %v left, want a deadline within %v", left, commandTimeout)
 	}
 }

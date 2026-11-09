@@ -1,7 +1,6 @@
 package dsmpage
 
 import (
-	"context"
 	"net/http"
 	"os"
 	"os/user"
@@ -11,15 +10,16 @@ import (
 	"syscall"
 )
 
-// On DSM 6 DSM's web server runs a package's CGI as root, and only root may
-// run authenticate.cgi there. So a CGI that starts as root does three things
-// before it serves anything: it checks that the program it runs is root's
-// (DSM hands the program tree to the package user when it extracts a
-// package, and postinst hands it back to root; a program the package user
-// could write must never run as root), it asks DSM who is signed in, and it
-// becomes the package user. Everything after that, every read and write and
-// every program it starts, happens as the package user, exactly as on DSM 7,
-// where DSM runs the CGI as the package user from the start.
+// On DSM 6 DSM's web server runs a package's CGI as root. So a CGI that
+// starts as root does two things before it serves anything, and nothing
+// else: it checks that the program it runs is root's (DSM hands the program
+// tree to the package user when it extracts a package, and postinst hands it
+// back to root; a program the package user could write must never run as
+// root), and it becomes the package user. While root it only stats files: it
+// runs no program and reads nothing of the request. Everything after that,
+// the session check included (webapi.go), every read and write and every
+// program it starts, happens as the package user, exactly as on DSM 7, where
+// DSM runs the CGI as the package user from the start.
 
 // packageUser is the account the server and the page run as.
 const packageUser = "hyperdrop"
@@ -33,47 +33,29 @@ var (
 // rootStep is what the CGI does while it is still root, with every system
 // call behind a field so a test runs it unprivileged.
 type rootStep struct {
-	Euid         func() int
-	Exe          func() (string, error)
-	Stat         func(path string) (uid int, mode os.FileMode, err error)
-	Lookup       func(name string) (uid, gid int, err error)
-	Setgroups    func([]int) error
-	Setgid       func(int) error
-	Setuid       func(int) error
-	Authenticate func(ctx context.Context, env []string) (string, error)
+	Euid      func() int
+	Exe       func() (string, error)
+	Stat      func(path string) (uid int, mode os.FileMode, err error)
+	Lookup    func(name string) (uid, gid int, err error)
+	Setgroups func([]int) error
+	Setgid    func(int) error
+	Setuid    func(int) error
 }
 
 // run does nothing when the process is not root. Otherwise it checks the
-// program (checkProgram), asks DSM for the signed-in user when the program
-// is safe and env carries the token header (the rule requireDSMAdmin
-// applies; a request without the header is refused there and DSM is never
-// asked), becomes the package user and sets d.Authenticate to answer that
-// user from memory. The drop happens whatever the check found, so a refusal
-// is answered by the package user too; a drop that does not take is
-// errCannotDrop.
-func (s rootStep) run(ctx context.Context, env []string, d *Deps) error {
+// program (checkProgram) and becomes the package user. The drop happens
+// whatever the check found, so a refusal is answered by the package user
+// too; a drop that does not take is errCannotDrop.
+func (s rootStep) run() error {
 	if s.Euid() != 0 {
 		return nil
 	}
 	refusal := s.checkProgram()
-	dsmUser := ""
-	if refusal == nil && tokenIn(env) {
-		actx, cancel := context.WithTimeout(ctx, commandTimeout)
-		u, err := s.Authenticate(actx, env)
-		cancel()
-		if err == nil {
-			dsmUser = u
-		}
-	}
 	uid, gid, err := s.Lookup(packageUser)
 	if err != nil || s.Setgroups([]int{gid}) != nil || s.Setgid(gid) != nil || s.Setuid(uid) != nil || s.Euid() == 0 {
 		return errCannotDrop
 	}
-	if refusal != nil {
-		return refusal
-	}
-	d.Authenticate = func(context.Context, []string) (string, error) { return dsmUser, nil }
-	return nil
+	return refusal
 }
 
 // checkProgram answers errNoProgram when the process cannot name its own
@@ -95,17 +77,6 @@ func (s rootStep) checkProgram() error {
 		}
 	}
 	return nil
-}
-
-// tokenIn answers whether the CGI environment carries a non-empty
-// X-SYNO-TOKEN header.
-func tokenIn(env []string) bool {
-	for _, kv := range env {
-		if v, ok := strings.CutPrefix(kv, "HTTP_X_SYNO_TOKEN="); ok {
-			return v != ""
-		}
-	}
-	return false
 }
 
 // realRootStep is the step over the real process and DSM.
@@ -139,9 +110,6 @@ func realRootStep() rootStep {
 		Setgroups: syscall.Setgroups,
 		Setgid:    syscall.Setgid,
 		Setuid:    syscall.Setuid,
-		Authenticate: func(ctx context.Context, env []string) (string, error) {
-			return runAuthenticate(ctx, authenticateCGI, env)
-		},
 	}
 }
 
