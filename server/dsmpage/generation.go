@@ -40,8 +40,10 @@ func readMajor(path string) int {
 	return 7
 }
 
-// volumePrefix matches the volume directory a DSM path lives on.
-var volumePrefix = regexp.MustCompile(`^(.*?/volume[0-9]+)/`)
+// volumePrefix matches a path up to and including its first segment whose
+// name begins with "volume". On DSM that is the leading /volumeN, the volume
+// data_dir in scripts/common names from the same path.
+var volumePrefix = regexp.MustCompile(`^(.*?/volume[^/]*)/`)
 
 // dsm6VarDir answers the package's var directory on DSM 6, @appdata on the
 // volume the target link resolves to, and "" when the link does not resolve
@@ -51,6 +53,11 @@ func dsm6VarDir(target string) string {
 	if err != nil {
 		return ""
 	}
+	return dsm6VarDirOf(dest)
+}
+
+// dsm6VarDirOf is dsm6VarDir for a target path already resolved.
+func dsm6VarDirOf(dest string) string {
 	m := volumePrefix.FindStringSubmatch(dest)
 	if m == nil {
 		return ""

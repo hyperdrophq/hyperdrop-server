@@ -26,6 +26,7 @@ const packageUser = "hyperdrop"
 
 var (
 	errUnsafeInstall error = pageError("HyperDrop's page is not installed safely on this NAS: its program is not owned by root.")
+	errNoProgram     error = pageError("HyperDrop's page could not find its own program on this NAS.")
 	errCannotDrop    error = pageError("HyperDrop's page cannot run as the package user on this NAS.")
 )
 
@@ -42,29 +43,21 @@ type rootStep struct {
 	Authenticate func(ctx context.Context, env []string) (string, error)
 }
 
-// run does nothing when the process is not root. Otherwise it refuses with
-// errUnsafeInstall unless the program and its directory are root's and
-// writable by nobody else, asks DSM for the signed-in user when env carries
-// the token header (the rule requireDSMAdmin applies; a request without the
-// header is refused there and DSM is never asked), becomes the package user
-// and sets d.Authenticate to answer that user from memory. A drop that does
-// not take is errCannotDrop.
+// run does nothing when the process is not root. Otherwise it checks the
+// program (checkProgram), asks DSM for the signed-in user when the program
+// is safe and env carries the token header (the rule requireDSMAdmin
+// applies; a request without the header is refused there and DSM is never
+// asked), becomes the package user and sets d.Authenticate to answer that
+// user from memory. The drop happens whatever the check found, so a refusal
+// is answered by the package user too; a drop that does not take is
+// errCannotDrop.
 func (s rootStep) run(ctx context.Context, env []string, d *Deps) error {
 	if s.Euid() != 0 {
 		return nil
 	}
-	exe, err := s.Exe()
-	if err != nil {
-		return errUnsafeInstall
-	}
-	for _, path := range []string{exe, filepath.Dir(exe)} {
-		uid, mode, err := s.Stat(path)
-		if err != nil || uid != 0 || mode.Perm()&0o022 != 0 {
-			return errUnsafeInstall
-		}
-	}
+	refusal := s.checkProgram()
 	dsmUser := ""
-	if tokenIn(env) {
+	if refusal == nil && tokenIn(env) {
 		actx, cancel := context.WithTimeout(ctx, commandTimeout)
 		u, err := s.Authenticate(actx, env)
 		cancel()
@@ -73,13 +66,34 @@ func (s rootStep) run(ctx context.Context, env []string, d *Deps) error {
 		}
 	}
 	uid, gid, err := s.Lookup(packageUser)
-	if err != nil {
+	if err != nil || s.Setgroups([]int{gid}) != nil || s.Setgid(gid) != nil || s.Setuid(uid) != nil || s.Euid() == 0 {
 		return errCannotDrop
 	}
-	if s.Setgroups([]int{gid}) != nil || s.Setgid(gid) != nil || s.Setuid(uid) != nil || s.Euid() == 0 {
-		return errCannotDrop
+	if refusal != nil {
+		return refusal
 	}
 	d.Authenticate = func(context.Context, []string) (string, error) { return dsmUser, nil }
+	return nil
+}
+
+// checkProgram answers errNoProgram when the process cannot name its own
+// program, and errUnsafeInstall unless the program, the directory holding
+// it and the package's program tree above that (bin's parent, where the CGI
+// script's folder sits too) are all root's and writable by nobody else: the
+// package user could otherwise replace the program, or rename a directory
+// on the way to it and plant another.
+func (s rootStep) checkProgram() error {
+	exe, err := s.Exe()
+	if err != nil {
+		return errNoProgram
+	}
+	bin := filepath.Dir(exe)
+	for _, path := range []string{exe, bin, filepath.Dir(bin)} {
+		uid, mode, err := s.Stat(path)
+		if err != nil || uid != 0 || mode.Perm()&0o022 != 0 {
+			return errUnsafeInstall
+		}
+	}
 	return nil
 }
 

@@ -630,14 +630,23 @@ own_data() {
 # the package user does needs to write under TARGET (the data and the conf
 # live under VAR; write_port_conf is best-effort). Every entry is handed over
 # by its own name (-h, and only a plain file or directory gets a mode), so a
-# link planted in the tree is never followed. On DSM 7 DSM runs the CGI as the
-# package user and this does nothing.
+# link planted in the tree is never followed. The directories are closed
+# before the files are touched, and the owners set again after that, so
+# nothing the package user slips into a still-open directory keeps its owner.
+# A tree that is not root's afterwards is said on stderr: the DSM page then
+# refuses to run. On DSM 7 DSM runs the CGI as the package user and this does
+# nothing.
 own_program() {
     [ "$DSM_MAJOR" = "6" ] || return 0
     [ "$(id -u)" = "0" ] || return 0
     [ -d "$TARGET/." ] || return 0
     find "$TARGET/." -xdev -exec chown -h root:root {} \; 2>/dev/null
-    find "$TARGET/." -xdev ! -type l -exec chmod go-w {} \; 2>/dev/null
+    find "$TARGET/." -xdev -type d -exec chmod go-w {} \; 2>/dev/null
+    find "$TARGET/." -xdev -exec chown -h root:root {} \; 2>/dev/null
+    find "$TARGET/." -xdev ! -type l ! -type d -exec chmod go-w {} \; 2>/dev/null
+    if [ -n "$(find "$TARGET/." -xdev \( ! -user root -o ! -type l \( -perm -g+w -o -perm -o+w \) \) 2>/dev/null | head -n 1)" ]; then
+        echo "HyperDrop's program folder is not owned by root, so its page in DSM will not open. Reinstall the package." >&2
+    fi
     return 0
 }
 

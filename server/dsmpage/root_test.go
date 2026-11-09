@@ -21,6 +21,9 @@ type fakeRoot struct {
 	exeMode os.FileMode
 	dirUID  int
 	dirMode os.FileMode
+	rootUID int // the package root, above bin
+	rootMod os.FileMode
+	exeErr  error
 	user    string
 	authErr error
 	lookupE error
@@ -36,11 +39,15 @@ func (f *fakeRoot) step() rootStep {
 			}
 			return e
 		},
-		Exe: func() (string, error) { return "/volume1/@appstore/hyperdrop/bin/hyperdrop-server", nil },
+		Exe: func() (string, error) { return "/volume1/@appstore/hyperdrop/bin/hyperdrop-server", f.exeErr },
 		Stat: func(path string) (int, os.FileMode, error) {
 			if strings.HasSuffix(path, "/bin") {
 				f.calls = append(f.calls, "stat-dir")
 				return f.dirUID, f.dirMode, nil
+			}
+			if strings.HasSuffix(path, "/@appstore/hyperdrop") {
+				f.calls = append(f.calls, "stat-root")
+				return f.rootUID, f.rootMod, nil
 			}
 			f.calls = append(f.calls, "stat-exe")
 			return f.exeUID, f.exeMode, nil
@@ -60,7 +67,7 @@ func (f *fakeRoot) step() rootStep {
 }
 
 func safeRoot() *fakeRoot {
-	return &fakeRoot{euids: []int{0, 257575}, exeUID: 0, exeMode: 0o755, dirUID: 0, dirMode: 0o755 | os.ModeDir, user: "alice"}
+	return &fakeRoot{euids: []int{0, 257575}, exeUID: 0, exeMode: 0o755, dirUID: 0, dirMode: 0o755 | os.ModeDir, rootUID: 0, rootMod: 0o755 | os.ModeDir, user: "alice"}
 }
 
 func sentinelDeps() (*Deps, *int) {
@@ -86,29 +93,45 @@ func TestRootStepDoesNothingWhenNotRoot(t *testing.T) {
 
 func TestRootStepRefusesAProgramThePackageUserCanWrite(t *testing.T) {
 	for _, c := range []struct {
-		name             string
-		exeUID, dirUID   int
-		exeMode, dirMode os.FileMode
+		name string
+		set  func(*fakeRoot)
 	}{
-		{"the program is the package user's", 257575, 0, 0o755, 0o755 | os.ModeDir},
-		{"the program is group-writable", 0, 0, 0o775, 0o755 | os.ModeDir},
-		{"its directory is world-writable", 0, 0, 0o755, 0o777 | os.ModeDir},
-		{"its directory is the package user's", 0, 257575, 0o755, 0o755 | os.ModeDir},
+		{"the program is the package user's", func(f *fakeRoot) { f.exeUID = 257575 }},
+		{"the program is group-writable", func(f *fakeRoot) { f.exeMode = 0o775 }},
+		{"its directory is world-writable", func(f *fakeRoot) { f.dirMode = 0o777 | os.ModeDir }},
+		{"its directory is the package user's", func(f *fakeRoot) { f.dirUID = 257575 }},
+		{"the package root is the package user's", func(f *fakeRoot) { f.rootUID = 257575 }},
+		{"the package root is group-writable", func(f *fakeRoot) { f.rootMod = 0o775 | os.ModeDir }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := safeRoot()
-			f.exeUID, f.dirUID, f.exeMode, f.dirMode = c.exeUID, c.dirUID, c.exeMode, c.dirMode
+			c.set(f)
 			d, _ := sentinelDeps()
 			err := f.step().run(context.Background(), cgiEnv, d)
 			if !errors.Is(err, errUnsafeInstall) {
 				t.Fatalf("err = %v, want errUnsafeInstall", err)
 			}
-			for _, call := range f.calls {
-				if call == "setuid" || call == "authenticate" {
-					t.Errorf("%s ran on an unsafe install: %v", call, f.calls)
-				}
+			if slices.Contains(f.calls, "authenticate") {
+				t.Errorf("authenticate ran on an unsafe install: %v", f.calls)
+			}
+			if !slices.Contains(f.calls, "setuid") {
+				t.Errorf("the refusal is served as root: no drop in %v", f.calls)
 			}
 		})
+	}
+}
+
+// A process that cannot name its own program says so, and still stops
+// being root before it answers.
+func TestRootStepNamesAMissingProgram(t *testing.T) {
+	f := safeRoot()
+	f.exeErr = errors.New("readlink /proc/self/exe: no such file")
+	d, _ := sentinelDeps()
+	if err := f.step().run(context.Background(), cgiEnv, d); !errors.Is(err, errNoProgram) {
+		t.Fatalf("err = %v, want errNoProgram", err)
+	}
+	if slices.Contains(f.calls, "authenticate") || !slices.Contains(f.calls, "setuid") {
+		t.Errorf("calls = %v: want no authenticate and a drop", f.calls)
 	}
 }
 
@@ -118,7 +141,7 @@ func TestRootStepAuthenticatesThenDrops(t *testing.T) {
 	if err := f.step().run(context.Background(), cgiEnv, d); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"stat-exe", "stat-dir", "authenticate", "lookup hyperdrop", "setgroups", "setgid", "setuid"}
+	want := []string{"stat-exe", "stat-dir", "stat-root", "authenticate", "lookup hyperdrop", "setgroups", "setgid", "setuid"}
 	if !slices.Equal(f.calls, want) {
 		t.Errorf("calls = %v, want %v", f.calls, want)
 	}
