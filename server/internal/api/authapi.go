@@ -121,7 +121,8 @@ func (h *handler) signIn(w http.ResponseWriter, r *http.Request, att *pwAttempt,
 		return metadb.User{}, "", false
 	}
 	if until, over := h.signInMeter.over(username); over {
-		writeAccountLockedOut(w, until, att.now)
+		// The meter counts correct passwords, so its wait names no failure.
+		writeLockedOut(w, until, att.now, "too many sign-ins for this account, try again later")
 		return metadb.User{}, "", false
 	}
 	u, err := h.authenticate(r.Context(), clientIP(r), username, password)
