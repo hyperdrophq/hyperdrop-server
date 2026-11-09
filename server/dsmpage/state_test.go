@@ -376,8 +376,8 @@ func TestStateNeedsAnAdmin(t *testing.T) {
 	req.Header.Set("X-SYNO-TOKEN", "tok")
 	w := httptest.NewRecorder()
 	New(r.deps).ServeHTTP(w, req)
-	if w.Code != http.StatusForbidden {
-		t.Fatalf("%d", w.Code)
+	if got := answered(t, w); got != http.StatusForbidden {
+		t.Fatalf("%d", got)
 	}
 }
 

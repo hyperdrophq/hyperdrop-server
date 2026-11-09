@@ -82,7 +82,7 @@ func TestStorageIsUnavailableWithoutASharedFolder(t *testing.T) {
 
 func TestTheMoveRouteIsGone(t *testing.T) {
 	r := newSaveRig(t, freeConf)
-	if w := r.storage(http.MethodPost, "/api/storage/move"); w.Code != http.StatusNotFound {
+	if w := r.storage(http.MethodPost, "/api/storage/move"); answered(t, w) != http.StatusNotFound {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
 }

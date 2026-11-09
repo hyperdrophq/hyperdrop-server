@@ -17,6 +17,7 @@ func TestPageScriptCarriesTheDSM6Words(t *testing.T) {
 		"/webman/login.cgi?enable_syno_token=yes",
 		"storage.movable === false",
 		"beside the package",
+		"data.status",
 	} {
 		if !strings.Contains(string(js), want) {
 			t.Errorf("page.js lacks %q", want)

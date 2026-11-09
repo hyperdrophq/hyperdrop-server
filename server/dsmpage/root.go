@@ -145,9 +145,16 @@ func realRootStep() rootStep {
 	}
 }
 
-// serveRefusal answers every request with the step's one sentence.
+// serveRefusal serves the page and its assets as usual, since they hold no
+// data, and answers every API call with the step's one sentence, which the
+// page then shows.
 func serveRefusal(err error) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		setHeaders(w.Header())
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		serveStatic(w, r)
 	})
 }

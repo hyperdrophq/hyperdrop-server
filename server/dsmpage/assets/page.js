@@ -24,7 +24,9 @@ class APIError extends Error {
 
 // api(method, path, body) calls BASE + path and answers the decoded JSON,
 // or throws an APIError carrying the server's one-sentence error. A 401
-// fetches a fresh token and tries once more.
+// fetches a fresh token and tries once more. DSM replaces the body of a
+// 403, 404 or 5xx a CGI answers with its own error page, so the CGI sends
+// those as 200 with {error, status}, read here as that status.
 async function api(method, path, body) {
   for (let attempt = 0; attempt < 2; attempt++) {
     if (!token || attempt > 0) {
@@ -39,11 +41,13 @@ async function api(method, path, body) {
     const res = await fetch(BASE + path, init);
     let data = null;
     try { data = await res.json(); } catch (_) { /* no JSON body */ }
-    if (res.status === 401 && attempt === 0) continue;
-    if (res.status === 401) throw new APIError(401, SIGN_IN);
-    if (!res.ok) {
-      const msg = data && typeof data.error === 'string' ? data.error : 'HyperDrop could not answer (' + res.status + ').';
-      throw new APIError(res.status, msg);
+    const carried = res.ok && !!data && typeof data.error === 'string';
+    const status = carried ? (typeof data.status === 'number' ? data.status : 500) : res.status;
+    if (status === 401 && attempt === 0) continue;
+    if (status === 401) throw new APIError(401, SIGN_IN);
+    if (!res.ok || carried) {
+      const msg = data && typeof data.error === 'string' ? data.error : 'HyperDrop could not answer (' + status + ').';
+      throw new APIError(status, msg);
     }
     return data;
   }

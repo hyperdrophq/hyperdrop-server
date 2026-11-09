@@ -187,10 +187,7 @@ func onPathInfo(h http.Handler, getenv func(string) string) http.Handler {
 // method is even looked at.
 func (p *page) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
-	h.Set("Cache-Control", "no-store")
-	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Content-Security-Policy", csp)
-	h.Set("Referrer-Policy", "no-referrer")
+	setHeaders(h)
 
 	path := r.URL.Path
 	if strings.HasPrefix(path, "/api/") {
@@ -213,7 +210,21 @@ func (p *page) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		serve(w, r, user)
 		return
 	}
+	serveStatic(w, r)
+}
 
+// setHeaders sets the headers every answer of the CGI carries.
+func setHeaders(h http.Header) {
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Security-Policy", csp)
+	h.Set("Referrer-Policy", "no-referrer")
+}
+
+// serveStatic serves the page ("/") and its assets, which hold no data.
+func serveStatic(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	path := r.URL.Path
 	name, ctype := "", ""
 	switch {
 	case path == "/":
@@ -250,7 +261,22 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	json.NewEncoder(w).Encode(v)
 }
 
+// dsmReplaces are the statuses whose body DSM's web server replaces with its
+// own error page when a package's CGI answers them (error_page with
+// scgi_intercept_errors in DSM's nginx), on DSM 6 and DSM 7.
+var dsmReplaces = map[int]bool{
+	http.StatusForbidden: true, http.StatusNotFound: true, http.StatusInternalServerError: true,
+	http.StatusBadGateway: true, http.StatusServiceUnavailable: true, http.StatusGatewayTimeout: true,
+}
+
 // writeError answers {"error": msg}, msg being one sentence the page shows.
+// A status DSM would replace travels as 200 with the status beside the
+// sentence ({"error", "status"}), or the sentence would never reach the
+// page; the page's script reads both forms.
 func writeError(w http.ResponseWriter, code int, msg string) {
+	if dsmReplaces[code] {
+		writeJSON(w, http.StatusOK, map[string]any{"error": msg, "status": code})
+		return
+	}
 	writeJSON(w, code, map[string]string{"error": msg})
 }

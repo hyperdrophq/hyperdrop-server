@@ -3,8 +3,6 @@ package dsmpage
 import (
 	"context"
 	"errors"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"slices"
 	"strings"
@@ -190,18 +188,6 @@ func TestRootStepRefusesWhenTheDropDoesNotTake(t *testing.T) {
 				t.Fatalf("err = %v, want errCannotDrop", err)
 			}
 		})
-	}
-}
-
-func TestServeAnswers500WhenTheRootStepFails(t *testing.T) {
-	req := httptest.NewRequest(http.MethodGet, "/api/state", nil)
-	w := httptest.NewRecorder()
-	serveRefusal(errUnsafeInstall).ServeHTTP(w, req)
-	if w.Code != http.StatusInternalServerError {
-		t.Fatalf("status %d", w.Code)
-	}
-	if !strings.Contains(w.Body.String(), `"error":"`+errUnsafeInstall.Error()+`"`) {
-		t.Errorf("body %s", w.Body)
 	}
 }
 

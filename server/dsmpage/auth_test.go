@@ -155,8 +155,8 @@ func TestAPIForANonAdministratorAnswers403OnEveryRoute(t *testing.T) {
 		h := f.handler()
 		for _, rt := range apiRoutes {
 			w := call(t, h, rt.method, rt.path, true)
-			if w.Code != http.StatusForbidden {
-				t.Errorf("groups %q, %s %s: %d, want 403", groups, rt.method, rt.path, w.Code)
+			if got := answered(t, w); got != http.StatusForbidden {
+				t.Errorf("groups %q, %s %s: %d, want 403", groups, rt.method, rt.path, got)
 			}
 			if got := errorText(t, w); got != "Only DSM administrators can use this page." {
 				t.Errorf("%s %s: error %q", rt.method, rt.path, got)
@@ -188,8 +188,8 @@ func TestAPIRoutesCheckTheSessionBeforeTheMethodOrThePath(t *testing.T) {
 		t.Errorf("wrong method without a token: %d, want 401", w.Code)
 	}
 	w := call(t, h, "GET", "/api/nope", true)
-	if w.Code != http.StatusNotFound {
-		t.Errorf("unknown route: %d, want 404", w.Code)
+	if got := answered(t, w); got != http.StatusNotFound {
+		t.Errorf("unknown route: %d, want 404", got)
 	}
 	errorText(t, w)
 	w = call(t, h, "GET", "/api/settings", true)
