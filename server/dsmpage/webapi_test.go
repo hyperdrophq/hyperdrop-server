@@ -73,7 +73,10 @@ func TestWebAPIAuthenticateNamesTheSessionsUser(t *testing.T) {
 	if got := r.Header.Get("X-Syno-Token"); got != "tok" {
 		t.Errorf("X-SYNO-TOKEN %q", got)
 	}
-	for _, h := range []string{"X-Forwarded-For", "X-Real-IP", "Referer", "Origin"} {
+	if got := r.Header.Get("X-Forwarded-For"); got != "192.0.2.7" {
+		t.Errorf("X-Forwarded-For %q: want the request's own REMOTE_ADDR", got)
+	}
+	for _, h := range []string{"X-Real-IP", "Referer", "Origin", "Host"} {
 		if r.Header.Get(h) != "" {
 			t.Errorf("the check sent %s", h)
 		}
@@ -125,7 +128,7 @@ func TestWebAPIAuthenticateNeverFollowsARedirect(t *testing.T) {
 	}))
 	t.Cleanup(hop.Close)
 	u, _ := url.Parse(hop.URL)
-	env := []string{"REQUEST_SCHEME=http", "SERVER_PORT=" + u.Port(), "HTTP_COOKIE=id=session", "HTTP_X_SYNO_TOKEN=tok"}
+	env := []string{"REQUEST_SCHEME=http", "SERVER_PORT=" + u.Port(), "HTTP_COOKIE=id=session", "HTTP_X_SYNO_TOKEN=tok", "REMOTE_ADDR=192.0.2.7"}
 	user, err := webAPIAuthenticate(context.Background(), env)
 	if err == nil || user != "" {
 		t.Errorf("got %q, %v; want a refusal", user, err)
@@ -143,15 +146,18 @@ func TestWebAPIAuthenticateRefusesWithoutDiallingWhenTheRequestIsNotOneToForward
 		name string
 		env  []string
 	}{
-		{"no cookie", []string{"REQUEST_SCHEME=http", port, "HTTP_X_SYNO_TOKEN=tok"}},
-		{"empty cookie", []string{"REQUEST_SCHEME=http", port, "HTTP_COOKIE=", "HTTP_X_SYNO_TOKEN=tok"}},
-		{"no port", []string{"REQUEST_SCHEME=http", "HTTP_COOKIE=id=s"}},
-		{"port 0", []string{"REQUEST_SCHEME=http", "SERVER_PORT=0", "HTTP_COOKIE=id=s"}},
-		{"port 70000", []string{"REQUEST_SCHEME=http", "SERVER_PORT=70000", "HTTP_COOKIE=id=s"}},
-		{"port with a host", []string{"REQUEST_SCHEME=http", "SERVER_PORT=example.com:" + u.Port(), "HTTP_COOKIE=id=s"}},
-		{"no scheme", []string{port, "HTTP_COOKIE=id=s"}},
-		{"ftp", []string{"REQUEST_SCHEME=ftp", port, "HTTP_COOKIE=id=s"}},
-		{"HTTPS=off with no scheme", []string{"HTTPS=off", port, "HTTP_COOKIE=id=s"}},
+		{"no cookie", []string{"REQUEST_SCHEME=http", port, "HTTP_X_SYNO_TOKEN=tok", "REMOTE_ADDR=192.0.2.7"}},
+		{"empty cookie", []string{"REQUEST_SCHEME=http", port, "HTTP_COOKIE=", "HTTP_X_SYNO_TOKEN=tok", "REMOTE_ADDR=192.0.2.7"}},
+		{"no port", []string{"REQUEST_SCHEME=http", "HTTP_COOKIE=id=s", "REMOTE_ADDR=192.0.2.7"}},
+		{"port 0", []string{"REQUEST_SCHEME=http", "SERVER_PORT=0", "HTTP_COOKIE=id=s", "REMOTE_ADDR=192.0.2.7"}},
+		{"port 70000", []string{"REQUEST_SCHEME=http", "SERVER_PORT=70000", "HTTP_COOKIE=id=s", "REMOTE_ADDR=192.0.2.7"}},
+		{"port with a host", []string{"REQUEST_SCHEME=http", "SERVER_PORT=example.com:" + u.Port(), "HTTP_COOKIE=id=s", "REMOTE_ADDR=192.0.2.7"}},
+		{"no scheme", []string{port, "HTTP_COOKIE=id=s", "REMOTE_ADDR=192.0.2.7"}},
+		{"ftp", []string{"REQUEST_SCHEME=ftp", port, "HTTP_COOKIE=id=s", "REMOTE_ADDR=192.0.2.7"}},
+		{"HTTPS=off with no scheme", []string{"HTTPS=off", port, "HTTP_COOKIE=id=s", "REMOTE_ADDR=192.0.2.7"}},
+		{"no client address", []string{"REQUEST_SCHEME=http", port, "HTTP_COOKIE=id=s"}},
+		{"a client address that is not an IP", []string{"REQUEST_SCHEME=http", port, "HTTP_COOKIE=id=s", "REMOTE_ADDR=10.0.2.2, evil"}},
+		{"a client address with a port", []string{"REQUEST_SCHEME=http", port, "HTTP_COOKIE=id=s", "REMOTE_ADDR=10.0.2.2:1234"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			before := f.hits.Load()
@@ -170,7 +176,7 @@ func TestWebAPIAuthenticateRefusesWithoutDiallingWhenTheRequestIsNotOneToForward
 func TestWebAPIAuthenticateReadsHTTPSOn(t *testing.T) {
 	f := newFakeWebAPI(t, true)
 	u, _ := url.Parse(f.srv.URL)
-	env := []string{"HTTPS=on", "SERVER_PORT=" + u.Port(), "HTTP_COOKIE=id=session"}
+	env := []string{"HTTPS=on", "SERVER_PORT=" + u.Port(), "HTTP_COOKIE=id=session", "REMOTE_ADDR=2001:db8::7"}
 	if user, err := webAPIAuthenticate(context.Background(), env); err != nil || user != "tester" {
 		t.Errorf("got %q, %v", user, err)
 	}
@@ -237,7 +243,7 @@ func TestWebAPIAuthenticateStopsAtTheDeadline(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	user, err := webAPIAuthenticate(ctx, []string{"REQUEST_SCHEME=http", "SERVER_PORT=" + u.Port(), "HTTP_COOKIE=id=s"})
+	user, err := webAPIAuthenticate(ctx, []string{"REQUEST_SCHEME=http", "SERVER_PORT=" + u.Port(), "HTTP_COOKIE=id=s", "REMOTE_ADDR=192.0.2.7"})
 	if err == nil || user != "" {
 		t.Errorf("got %q, %v", user, err)
 	}
@@ -253,7 +259,7 @@ func TestWebAPIAuthenticateRefusesAPortNothingListensOn(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
 	defer cancel()
 	start := time.Now()
-	user, err := webAPIAuthenticate(ctx, []string{"REQUEST_SCHEME=http", "SERVER_PORT=" + port, "HTTP_COOKIE=id=s"})
+	user, err := webAPIAuthenticate(ctx, []string{"REQUEST_SCHEME=http", "SERVER_PORT=" + port, "HTTP_COOKIE=id=s", "REMOTE_ADDR=192.0.2.7"})
 	if err == nil || user != "" || time.Since(start) > 2*time.Second {
 		t.Errorf("got %q, %v after %v", user, err, time.Since(start))
 	}

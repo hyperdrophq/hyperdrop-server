@@ -19,8 +19,14 @@ import (
 // server received the request on (its CGI environment names them), which
 // answers the session's user name for every class of user and a refusal
 // (error 119) for a cookie DSM does not know, whether forged, logged out
-// or expired. The token header travels with it; DSM 6 does not verify it
-// on the web API, so it stays the page's cross-site guard (auth.go).
+// or expired. A session DSM's login page made is bound to the browser's
+// address and requires the session's token on the web API: DSM answers
+// error 150 and ends the session when a call comes from another address,
+// and error 105 for a wrong or missing token. So the call carries the
+// request's own client address in X-Forwarded-For, which DSM's web server
+// trusts from loopback alone and reads as the client, and the request's
+// token header. A session the API made is bound to neither; both kinds
+// answer the same way to this call.
 
 // webAPIPath is the query that names the session's user.
 const webAPIPath = "/webapi/entry.cgi?api=SYNO.Core.NormalUser&version=1&method=get"
@@ -32,11 +38,14 @@ const webAPIBodyLimit = 64 << 10
 var errNotForwardable = errors.New("dsmpage: the request carries no DSM session to check")
 
 // webAPIAuthenticate answers the DSM user signed in to the request whose
-// CGI environment env is, or an error for a request DSM does not know.
+// CGI environment env is, or an error for a request DSM does not know. A
+// request without a cookie, a client address, a scheme or a port is
+// refused without dialling.
 func webAPIAuthenticate(ctx context.Context, env []string) (string, error) {
 	scheme, port, ok := sessionTargetIn(env)
 	cookie := envValue(env, "HTTP_COOKIE")
-	if !ok || cookie == "" {
+	client := envValue(env, "REMOTE_ADDR")
+	if !ok || cookie == "" || net.ParseIP(client) == nil {
 		return "", errNotForwardable
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, scheme+"://127.0.0.1:"+port+webAPIPath, nil)
@@ -44,6 +53,7 @@ func webAPIAuthenticate(ctx context.Context, env []string) (string, error) {
 		return "", err
 	}
 	req.Header.Set("Cookie", cookie)
+	req.Header.Set("X-Forwarded-For", client)
 	if tok := envValue(env, "HTTP_X_SYNO_TOKEN"); tok != "" {
 		req.Header.Set("X-SYNO-TOKEN", tok)
 	}
