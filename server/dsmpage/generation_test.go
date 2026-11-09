@@ -151,3 +151,45 @@ func TestNewPageOnDSM6WithoutAVolumeRefusesWrites(t *testing.T) {
 		t.Errorf("files written under relative names: %v", names)
 	}
 }
+
+// On DSM 6 the page's session check is DSM's web API on loopback, with the
+// request's cookie; on DSM 7 it is authenticate.cgi, which never dials.
+func TestNewPageOnDSM6AsksDSMsWebAPIForTheUser(t *testing.T) {
+	f := newFakeWebAPI(t, false)
+	root := t.TempDir()
+	d := dsm6Deps(targetLink(t, root, "volume1"))
+	d.Authenticate = nil
+	d.Environ = func() []string { return f.env() }
+	p := newPage(d)
+	req := httptest.NewRequest(http.MethodGet, "/api/state", nil)
+	req.Header.Set("X-SYNO-TOKEN", "tok")
+	w := httptest.NewRecorder()
+	p.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("state: %d %s", w.Code, w.Body)
+	}
+	r := f.gotReq.Load()
+	if r == nil || r.Header.Get("Cookie") != "stay_login=0; id=session; smid=x" {
+		t.Fatalf("DSM's web API did not get the request's cookie: %v", r)
+	}
+}
+
+func TestNewPageOnDSM7KeepsAuthenticateCGI(t *testing.T) {
+	f := newFakeWebAPI(t, false)
+	d := dsm6Deps("")
+	d.Major = 7
+	d.Target = ""
+	d.Authenticate = nil
+	d.Environ = func() []string { return f.env() }
+	p := newPage(d)
+	req := httptest.NewRequest(http.MethodGet, "/api/state", nil)
+	req.Header.Set("X-SYNO-TOKEN", "tok")
+	w := httptest.NewRecorder()
+	p.ServeHTTP(w, req)
+	if f.hits.Load() != 0 {
+		t.Error("DSM 7 dialled the web API")
+	}
+	if w.Code != http.StatusUnauthorized {
+		t.Errorf("state without authenticate.cgi on this machine: %d, want 401", w.Code)
+	}
+}

@@ -43,7 +43,8 @@ type Deps struct {
 	// Environ is the CGI request's environment (os.Environ).
 	Environ func() []string
 	// Authenticate answers the DSM user signed in to the request whose
-	// environment it is given (authenticate.cgi), or "" for none.
+	// environment it is given, or "" for none: on DSM 7 authenticate.cgi,
+	// on DSM 6 DSM's web API on loopback (webapi.go).
 	Authenticate func(ctx context.Context, env []string) (string, error)
 	// Groups answers the DSM groups a user belongs to (id -Gn).
 	Groups func(ctx context.Context, user string) ([]string, error)
@@ -97,19 +98,23 @@ func newPage(d Deps) *page {
 	if d.Environ == nil {
 		d.Environ = os.Environ
 	}
+	d.VersionFile = cmp.Or(d.VersionFile, versionFile)
+	if d.Major == 0 {
+		d.Major = readMajor(d.VersionFile)
+	}
 	if d.Authenticate == nil {
-		d.Authenticate = func(ctx context.Context, env []string) (string, error) {
-			return runAuthenticate(ctx, authenticateCGI, env)
+		if d.Major == 6 {
+			d.Authenticate = webAPIAuthenticate
+		} else {
+			d.Authenticate = func(ctx context.Context, env []string) (string, error) {
+				return runAuthenticate(ctx, authenticateCGI, env)
+			}
 		}
 	}
 	if d.Groups == nil {
 		d.Groups = func(ctx context.Context, user string) ([]string, error) {
 			return runGroups(ctx, idProgram(), user)
 		}
-	}
-	d.VersionFile = cmp.Or(d.VersionFile, versionFile)
-	if d.Major == 0 {
-		d.Major = readMajor(d.VersionFile)
 	}
 	d.Target = cmp.Or(d.Target, packageTarget)
 	if d.Major == 6 {
