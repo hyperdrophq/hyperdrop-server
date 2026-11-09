@@ -87,8 +87,8 @@ func TestQuotaLoweredBeforeResumePreservesOriginalFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := doReqResumeAs(t, h, path, token, "xxxxx", "5", "10")
-	if rec.Code != 507 || errCode(t, rec.Body.String()) != "quota" {
-		t.Fatalf("resume=%d %s", rec.Code, rec.Body)
+	if rec.Code != 507 || errCode(t, rec.Body.String()) != "quota" || namesFiles.MatchString(errMessage(t, rec.Body.String())) {
+		t.Fatalf("resume=%d %s, want a byte refusal that names no file count", rec.Code, rec.Body)
 	}
 	f, _, err := b.FS.Open(id, "a.txt")
 	if err != nil {

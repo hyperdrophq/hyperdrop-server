@@ -1,7 +1,9 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
+	"regexp"
 	"testing"
 
 	"hyperdrop/server/internal/metadb"
@@ -22,20 +24,36 @@ func atFileLimit(t *testing.T) *quotaFixture {
 	return f
 }
 
+// namesFiles is core/judge's QuotaNamesFiles pattern: the apps word a quota
+// refusal as the file count only when its message matches it, since the code
+// is quota for both the count and the bytes.
+var namesFiles = regexp.MustCompile(`\b(may hold|holds) [0-9]+ files\b`)
+
+func errMessage(t *testing.T, body string) string {
+	t.Helper()
+	var e struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(body), &e); err != nil {
+		t.Fatalf("decoding error body %q: %v", body, err)
+	}
+	return e.Error
+}
+
 // Empty files cost no bytes, so a quota alone never stops them.
 func TestAnEmptyFilePastTheFileLimitIsRefused(t *testing.T) {
 	f := atFileLimit(t)
 	rec := putRange(t, f.h, f.token, f.id, "one-more", "sess-more", 0, 0, 0, nil)
-	if rec.Code != 507 || errCode(t, rec.Body.String()) != "quota" {
-		t.Fatalf("= %d %s, want 507 quota", rec.Code, rec.Body)
+	if rec.Code != 507 || errCode(t, rec.Body.String()) != "quota" || !namesFiles.MatchString(errMessage(t, rec.Body.String())) {
+		t.Fatalf("= %d %s, want 507 quota naming the file count", rec.Code, rec.Body)
 	}
 }
 
 func TestAFilePastTheFileLimitIsRefusedBeforeItsBytes(t *testing.T) {
 	f := atFileLimit(t)
 	rec := putRange(t, f.h, f.token, f.id, "one-more.bin", "sess-more", 0, 1, 10, []byte{1})
-	if rec.Code != 507 || errCode(t, rec.Body.String()) != "quota" {
-		t.Fatalf("= %d %s, want 507 quota", rec.Code, rec.Body)
+	if rec.Code != 507 || errCode(t, rec.Body.String()) != "quota" || !namesFiles.MatchString(errMessage(t, rec.Body.String())) {
+		t.Fatalf("= %d %s, want 507 quota naming the file count", rec.Code, rec.Body)
 	}
 	if n, _ := f.b.FS.PartSize(f.id, "one-more.bin"); n != 0 {
 		t.Fatalf("%d bytes staged", n)
