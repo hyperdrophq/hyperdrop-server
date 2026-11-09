@@ -1,7 +1,6 @@
 package dsmpage
 
 import (
-	"context"
 	"errors"
 	"os"
 	"slices"
@@ -121,19 +120,6 @@ func TestRootStepOnlyStatsThenDrops(t *testing.T) {
 	want := []string{"stat-exe", "stat-dir", "stat-root", "lookup hyperdrop", "setgroups", "setgid", "setuid"}
 	if !slices.Equal(f.calls, want) {
 		t.Errorf("calls = %v, want %v", f.calls, want)
-	}
-}
-
-// The step decides nothing about the session: the page's own Authenticate
-// is what runs, as the package user, on every request.
-func TestRootStepLeavesTheSessionCheckToThePage(t *testing.T) {
-	n := 0
-	d := Deps{Authenticate: func(context.Context, []string) (string, error) { n++; return "sentinel", nil }}
-	if err := safeRoot().step().run(); err != nil {
-		t.Fatal(err)
-	}
-	if user, _ := d.Authenticate(context.Background(), nil); user != "sentinel" || n != 1 {
-		t.Errorf("Authenticate answered %q after %d calls; want the page's own", user, n)
 	}
 }
 

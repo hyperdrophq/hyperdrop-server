@@ -45,16 +45,26 @@ func webAPIAuthenticate(ctx context.Context, env []string) (string, error) {
 	scheme, port, ok := sessionTargetIn(env)
 	cookie := envValue(env, "HTTP_COOKIE")
 	client := envValue(env, "REMOTE_ADDR")
-	if !ok || cookie == "" || net.ParseIP(client) == nil {
+	host := envValue(env, "HTTP_HOST")
+	if !ok || cookie == "" || net.ParseIP(client) == nil || !headerValueOK(cookie) || !hostOK(host) {
 		return "", errNotForwardable
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, scheme+"://127.0.0.1:"+port+webAPIPath, nil)
 	if err != nil {
 		return "", err
 	}
+	if host != "" {
+		// The browser's Host header picks the server block DSM's web
+		// server answered the request from (DSM reached through a
+		// customised domain has one of its own); the dial stays loopback.
+		req.Host = host
+	}
 	req.Header.Set("Cookie", cookie)
 	req.Header.Set("X-Forwarded-For", client)
 	if tok := envValue(env, "HTTP_X_SYNO_TOKEN"); tok != "" {
+		if !headerValueOK(tok) {
+			return "", errNotForwardable
+		}
 		req.Header.Set("X-SYNO-TOKEN", tok)
 	}
 	res, err := loopbackClient(port).Do(req)
@@ -104,6 +114,23 @@ func sessionTargetIn(env []string) (scheme, port string, ok bool) {
 		return "", "", false
 	}
 	return scheme, port, true
+}
+
+// headerValueOK answers whether v can travel as one header value: no
+// control character, so nothing in it can end the header or start another.
+func headerValueOK(v string) bool {
+	for _, r := range v {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+// hostOK answers whether h can travel as a Host header: one token, no
+// control character and no space.
+func hostOK(h string) bool {
+	return headerValueOK(h) && !strings.ContainsAny(h, " /\\?#@")
 }
 
 // envValue answers the value of name in a CGI environment, "" when unset.

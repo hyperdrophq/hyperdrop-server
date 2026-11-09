@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -81,8 +82,68 @@ func TestWebAPIAuthenticateNamesTheSessionsUser(t *testing.T) {
 			t.Errorf("the check sent %s", h)
 		}
 	}
-	if r.Host != "127.0.0.1:"+strings.TrimPrefix(f.srv.URL, "http://127.0.0.1:") {
-		t.Errorf("Host %q: want loopback, not the browser's HTTP_HOST", r.Host)
+	if r.Host != "nas.example:5000" {
+		t.Errorf("Host %q: want the request's own HTTP_HOST, so DSM's web server picks the block that served the browser", r.Host)
+	}
+}
+
+// Without an HTTP_HOST the call names loopback itself.
+func TestWebAPIAuthenticateNamesLoopbackWithoutAHostHeader(t *testing.T) {
+	f := newFakeWebAPI(t, false)
+	u, _ := url.Parse(f.srv.URL)
+	env := []string{"REQUEST_SCHEME=http", "SERVER_PORT=" + u.Port(), "HTTP_COOKIE=id=session", "REMOTE_ADDR=192.0.2.7"}
+	if user, err := webAPIAuthenticate(context.Background(), env); err != nil || user != "tester" {
+		t.Fatalf("got %q, %v", user, err)
+	}
+	if r := f.gotReq.Load(); r == nil || r.Host != "127.0.0.1:"+u.Port() {
+		t.Errorf("Host %v", r)
+	}
+}
+
+// A header value with a line break never reaches DSM: the request is refused
+// before anything is dialled.
+func TestWebAPIAuthenticateRefusesHeaderValuesWithLineBreaks(t *testing.T) {
+	f := newFakeWebAPI(t, false)
+	u, _ := url.Parse(f.srv.URL)
+	base := []string{"REQUEST_SCHEME=http", "SERVER_PORT=" + u.Port(), "REMOTE_ADDR=192.0.2.7"}
+	for _, c := range []struct {
+		name string
+		env  []string
+	}{
+		{"cookie with CRLF", append(slices.Clone(base), "HTTP_COOKIE=id=s\r\nX-Forwarded-For: 10.0.0.1")},
+		{"cookie with LF", append(slices.Clone(base), "HTTP_COOKIE=id=s\nX-Forwarded-For: 10.0.0.1")},
+		{"token with CRLF", append(slices.Clone(base), "HTTP_COOKIE=id=s", "HTTP_X_SYNO_TOKEN=t\r\nX-Forwarded-For: 10.0.0.1")},
+		{"host with CRLF", append(slices.Clone(base), "HTTP_COOKIE=id=s", "HTTP_HOST=nas\r\nX-Forwarded-For: 10.0.0.1")},
+		{"host with a space", append(slices.Clone(base), "HTTP_COOKIE=id=s", "HTTP_HOST=nas example")},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			before := f.hits.Load()
+			user, err := webAPIAuthenticate(context.Background(), c.env)
+			if err == nil || user != "" {
+				t.Errorf("got %q, %v; want a refusal", user, err)
+			}
+			if f.hits.Load() != before {
+				t.Error("DSM was dialled")
+			}
+		})
+	}
+}
+
+// An answer exactly at the body limit is read; one byte more is refused.
+func TestWebAPIAuthenticateBodyLimitBoundary(t *testing.T) {
+	f := newFakeWebAPI(t, false)
+	head := `{"success":true,"data":{"username":"tester","pad":"`
+	tail := `"}}`
+	f.body = head + strings.Repeat("x", webAPIBodyLimit-len(head)-len(tail)) + tail
+	if len(f.body) != webAPIBodyLimit {
+		t.Fatalf("body is %d bytes", len(f.body))
+	}
+	if user, err := webAPIAuthenticate(context.Background(), f.env()); err != nil || user != "tester" {
+		t.Errorf("at the limit: got %q, %v", user, err)
+	}
+	f.body = head + strings.Repeat("x", webAPIBodyLimit-len(head)-len(tail)+1) + tail
+	if user, err := webAPIAuthenticate(context.Background(), f.env()); err == nil || user != "" {
+		t.Errorf("one over the limit: got %q, %v", user, err)
 	}
 }
 

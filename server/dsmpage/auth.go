@@ -43,10 +43,12 @@ var (
 // answer. A request without the token header is refused before anything
 // runs, on both DSM generations. The header means two things: on DSM 7 DSM
 // verifies it (authenticate.cgi names nobody without a valid one); on DSM 6
-// nothing verifies it (the web API answers with or without it), and it is
-// the cross-site guard alone, because a page on another origin cannot put a
-// custom header on a request without a CORS preflight DSM never answers, and
-// nothing on another origin can read the token from DSM.
+// the page's own code verifies nothing about it, and it is the cross-site
+// guard, because a page on another origin cannot put a custom header on a
+// request without a CORS preflight DSM never answers, and nothing on another
+// origin can read the token from DSM; DSM 6's web API does verify it for a
+// session its login page made (error 105 without it), which is why the
+// session check forwards it (webapi.go).
 func (p *page) requireDSMAdmin(r *http.Request) (string, int, error) {
 	if r.Header.Get("X-SYNO-TOKEN") == "" {
 		return "", http.StatusUnauthorized, errSignIn
