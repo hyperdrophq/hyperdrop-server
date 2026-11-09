@@ -5,9 +5,11 @@ import (
 	crand "crypto/rand"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"log"
 	"math/rand/v2"
 	"net/http"
+	"net/netip"
 	"sync"
 	"time"
 )
@@ -454,6 +456,9 @@ func (u *Updater) managedPostLocked(ctx context.Context) error {
 		addEvent(&s.Connectivity, now, "update-started", "Updating managed DNS")
 	})
 	res, err := u.names.Update(ctx, st.Token)
+	if err == nil {
+		err = checkUpdateIP(res.IP)
+	}
 	if err != nil {
 		_ = u.store.Record("", "", now, err.Error())
 		u.failStreak++
@@ -483,6 +488,18 @@ func (u *Updater) managedPostLocked(ctx context.Context) error {
 		addEvent(&s.Connectivity, now, "update-accepted", "Managed DNS update accepted")
 	})
 	return u.verify(ctx, res.IP)
+}
+
+// checkUpdateIP refuses an update answer whose address is not a public IPv4
+// one: the address is what verify dials next, with this server's name as
+// SNI, and the names service, trusted with the records, is not thereby
+// trusted to point that probe at this server's own network.
+func checkUpdateIP(ip string) error {
+	a, err := netip.ParseAddr(ip)
+	if err != nil || !IsPublicIPv4(a) {
+		return fmt.Errorf("the names service answered with %q, not a public IPv4 address", ip)
+	}
+	return nil
 }
 
 // backoffFor is the wait before the next attempt after streak consecutive

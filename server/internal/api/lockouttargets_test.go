@@ -40,13 +40,13 @@ func TestSigningInToYourOwnAccountKeepsTheGuessesAtAnother(t *testing.T) {
 func TestOpeningOneShareKeepsTheGuessesAtAnother(t *testing.T) {
 	h := newTestAPI(t)
 	known := protectedShare(t, h)
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"other","password":"swordfish"}`)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"other","password":"swordfish-share"}`)
 	var cr struct{ ID string }
 	unmarshal(t, rec, &cr)
 	other := cr.ID
 	const addr = "203.0.113.21:1000"
-	wrong := url.Values{"password": {"nope"}}.Encode()
-	right := url.Values{"password": {"hunter2"}}.Encode()
+	wrong := url.Values{"password": {"nope-share"}}.Encode()
+	right := url.Values{"password": {"hunter2-share"}}.Encode()
 	for range 5 {
 		for range pwFailLimit - 1 {
 			if rec := doReqFormFrom(t, h, "/unlock/"+other, wrong, addr); rec.Code == http.StatusTooManyRequests {

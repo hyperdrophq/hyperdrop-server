@@ -88,6 +88,8 @@ func TestAPasswordResetMintsAFreshInvite(t *testing.T) {
 	}
 }
 
+// Bad invites are rate limited like bad passwords, on the address's own
+// secret lockout: the address is locked out of invites, not of signing in.
 func TestSpendingAnInviteIsRateLimitedLikeLogin(t *testing.T) {
 	h, _, _ := newMultiUserAPI(t)
 	var last int
@@ -96,6 +98,9 @@ func TestSpendingAnInviteIsRateLimitedLikeLogin(t *testing.T) {
 	}
 	if last != 429 {
 		t.Fatalf("after twelve bad invites: %d, want 429", last)
+	}
+	if code := loginFrom(t, h, "192.0.2.1:1234"); code != 200 {
+		t.Fatalf("a password sign-in from the address locked out of invites: %d, want 200", code)
 	}
 }
 

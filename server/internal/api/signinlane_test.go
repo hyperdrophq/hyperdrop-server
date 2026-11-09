@@ -69,12 +69,12 @@ func shareOneLane(t *testing.T) (web, app *httptest.ResponseRecorder) {
 		wrongLogin(t, f, "alice", next())
 	}
 	for i := range 4 {
-		if rec := f.req(t, "POST", "/api/web/session", "", `{"username":"alice","password":"wrong"}`, from(next())); rec.Code != 401 {
+		if rec := f.req(t, "POST", "/api/web/session", "", `{"username":"alice","password":"wrong-share"}`, from(next())); rec.Code != 401 {
 			t.Fatalf("wrong web sign-in %d: %d %s, want 401", i+1, rec.Code, rec.Body)
 		}
 	}
 	wrongLogin(t, f, "alice", next())
-	web = f.req(t, "POST", "/api/web/session", "", `{"username":"alice","password":"wrong"}`, from(next()))
+	web = f.req(t, "POST", "/api/web/session", "", `{"username":"alice","password":"wrong-share"}`, from(next()))
 	app = doReqFrom(t, f.h, "POST", "/api/auth/login", "", loginBody("alice", "alice-pw", ""), next())
 	return web, app
 }

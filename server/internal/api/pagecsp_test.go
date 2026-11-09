@@ -107,14 +107,14 @@ func TestEveryPageCarriesThePagePolicy(t *testing.T) {
 // answers too many of them has nothing to click and stays framable.
 func TestThePasswordFormRefusesFraming(t *testing.T) {
 	h := domainAPI(t, cspDomain)
-	id, slug := createProtectedFile(t, h, "s3cret", "a.txt", "data")
+	id, slug := createProtectedFile(t, h, "s3cret-share", "a.txt", "data")
 
 	wantPagePolicy(t, "form on the app origin",
 		pageReq(h, "GET", cspDomain, "/share/"+id, "", ""), 200, unframedPageCSP, true)
 	wantPagePolicy(t, "form in place of /view",
 		pageReq(h, "GET", cspFiles, "/view/"+id+"/"+slug, "", ""), 200, unframedPageCSP, true)
 
-	wrong := url.Values{"password": {"nope"}}.Encode()
+	wrong := url.Values{"password": {"nope-share"}}.Encode()
 	for i := 0; i < pwFailLimit-1; i++ {
 		wantPagePolicy(t, "form after a wrong password",
 			pageReq(h, "POST", cspDomain, "/unlock/"+id, wrong, ""), 401, unframedPageCSP, true)
@@ -131,7 +131,7 @@ func TestThePasswordFormRefusesFraming(t *testing.T) {
 // posted the form, the app origin's and the files origin's alike.
 func TestTheUnlockChainStaysInsideFormAction(t *testing.T) {
 	h := domainAPI(t, cspDomain)
-	id, slug := createProtectedFile(t, h, "s3cret", "a.txt", "data")
+	id, slug := createProtectedFile(t, h, "s3cret-share", "a.txt", "data")
 
 	for _, tc := range []struct{ formHost, formPath, next string }{
 		{cspDomain, "/share/" + id, "/share/" + id},
@@ -144,7 +144,7 @@ func TestTheUnlockChainStaysInsideFormAction(t *testing.T) {
 		if tc.formHost == cspFiles {
 			action = "https://" + cspDomain + "/unlock/" + id
 		}
-		body := url.Values{"password": {"s3cret"}, "next": {tc.next}}.Encode()
+		body := url.Values{"password": {"s3cret-share"}, "next": {tc.next}}.Encode()
 		method, target, hops := "POST", action, 0
 		var cookies []*http.Cookie
 		for {
@@ -231,7 +231,7 @@ func TestAnUploadedPageKeepsTheSandbox(t *testing.T) {
 // Without a domain there is one origin, and 'self' is the whole form-action.
 func TestWithoutADomainThePagePolicyNamesSelf(t *testing.T) {
 	h := newTestAPI(t)
-	id := createProtectedShare(t, h, "s3cret")
+	id := createProtectedShare(t, h, "s3cret-share")
 	wantPagePolicy(t, "form without a domain", doReq(t, h, "GET", "/share/"+id, "", ""), 200,
 		"base-uri 'none'; object-src 'none'; form-action 'self'; frame-ancestors 'none'", true)
 	wantPagePolicy(t, "404 without a domain", doReq(t, h, "GET", "/no-such-page", "", ""), 404,

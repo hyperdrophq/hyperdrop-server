@@ -38,7 +38,7 @@ var (
 	metaAppForm = fetchMeta{site: "same-origin", dest: "document", mode: "navigate", origin: "https://" + fpApp}
 	// The password form rendered on the file origin posting to the app's /unlock.
 	metaFileForm = fetchMeta{site: "same-site", dest: "document", mode: "navigate", origin: "https://" + fpFile}
-	// <img src="https://box/share/<id>?pw=x"> on another website.
+	// <img src="https://box/share/<id>?pw=xx-share"> on another website.
 	metaCrossImage = fetchMeta{site: "cross-site", dest: "image", mode: "no-cors"}
 	// Another website navigating the tab, or a popup it opened, to a ?pw= link.
 	metaCrossNav = fetchMeta{site: "cross-site", dest: "document", mode: "navigate"}
@@ -59,7 +59,7 @@ var (
 )
 
 // sharePWFixture is a split server holding a protected share with a file and
-// a protected inbox, both with the password hunter2.
+// a protected inbox, both with the password hunter2-share.
 type sharePWFixture struct {
 	h                  http.Handler
 	share, slug, inbox string
@@ -69,7 +69,7 @@ func newSharePWFixture(t *testing.T) sharePWFixture {
 	t.Helper()
 	h := domainAPI(t, fpApp)
 	id, slug := protectedShareWithFile(t, h)
-	inbox := createInbox(t, h, `{"name":"drop","receive":true,"password":"hunter2"}`)
+	inbox := createInbox(t, h, `{"name":"drop","receive":true,"password":"hunter2-share"}`)
 	return sharePWFixture{h: h, share: id, slug: slug, inbox: inbox}
 }
 
@@ -217,7 +217,7 @@ func TestAFirstPartyGuessBlocksTheAddress(t *testing.T) {
 				wantWrongAnswer(t, tc.via(t, f, id, "nope", addr), fmt.Sprintf("first-party wrong guess %d", i+1))
 			}
 			wantAddressWait(t, tc.via(t, f, id, "nope", addr), "the tenth first-party wrong guess")
-			wantAddressWait(t, tc.via(t, f, id, "hunter2", addr), "the right password from the blocked address")
+			wantAddressWait(t, tc.via(t, f, id, "hunter2-share", addr), "the right password from the blocked address")
 		})
 	}
 }
@@ -257,17 +257,17 @@ func TestOneSharesAddressBlockLeavesAnotherOpen(t *testing.T) {
 	wantAddressWait(t, form(t, f, f.share, "nope", addr), "the tenth wrong guess at the first share")
 
 	wantWrongAnswer(t, form(t, f, other, "nope", addr), "a wrong guess at the other share")
-	if rec := form(t, f, other, "hunter2", addr); rec.Code != http.StatusSeeOther {
+	if rec := form(t, f, other, "hunter2-share", addr); rec.Code != http.StatusSeeOther {
 		t.Fatalf("the right password at the other share: %d %.300s, want 303", rec.Code, rec.Body)
 	}
-	wantAddressWait(t, form(t, f, f.share, "hunter2", addr), "the right password at the blocked share")
+	wantAddressWait(t, form(t, f, f.share, "hunter2-share", addr), "the right password at the blocked share")
 }
 
 // A cross-site guess is checked, so a picture another page embeds with its
 // password in the address loads.
 func TestACrossSiteRightPasswordOpens(t *testing.T) {
 	f := newSharePWFixture(t)
-	rec := fileQueryGuess(metaCrossImage)(t, f, f.share, "hunter2", "203.0.113.63:5000")
+	rec := fileQueryGuess(metaCrossImage)(t, f, f.share, "hunter2-share", "203.0.113.63:5000")
 	if rec.Code != http.StatusOK || rec.Body.String() != "data" {
 		t.Fatalf("a cross-site picture with the right ?pw=: %d %.300s, want the bytes", rec.Code, rec.Body)
 	}
@@ -293,7 +293,7 @@ func TestWithoutADomainASameSiteFormCountsOnlyFromItsOwnHost(t *testing.T) {
 			const addr = "203.0.113.64:5000"
 			meta := fetchMeta{site: "same-site", dest: "document", mode: "navigate", origin: tc.origin}
 			guess := func() *httptest.ResponseRecorder {
-				req := httptest.NewRequest("POST", "http://"+host+"/unlock/"+id, strings.NewReader("password=nope"))
+				req := httptest.NewRequest("POST", "http://"+host+"/unlock/"+id, strings.NewReader("password=nope-share"))
 				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 				return serveAs(h, req, addr, meta)
 			}

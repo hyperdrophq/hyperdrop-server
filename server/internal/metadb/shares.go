@@ -322,6 +322,9 @@ func (db *DB) CreateShare(o CreateOptions) (d Share, err error) {
 			o.MaxBytes, o.MaxFiles, pw, sealedOrNull(sealed, o.PasswordHash), toNS(created), toNSPtr(o.ExpiresAt)); err != nil {
 			return err
 		}
+		if err := checkPendingLimit(tx, o.Owner, len(o.Files)); err != nil {
+			return err
+		}
 		for _, f := range o.Files {
 			if err := insertPending(tx, id, f.Path, f.Size, now); err != nil {
 				return err

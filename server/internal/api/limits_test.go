@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"hyperdrop/server/internal/domain"
 	"hyperdrop/server/internal/metadb"
@@ -223,5 +224,31 @@ func TestNoEmbedLeavesASitesOwnAssetsAlone(t *testing.T) {
 	}
 	if got := rec.Header().Get("Cross-Origin-Resource-Policy"); got != "same-origin" {
 		t.Fatalf("plain share's file by path CORP = %q, want same-origin", got)
+	}
+}
+
+// The token buckets are bounded: past their key cap a new key is admitted
+// untracked rather than grown into the map, so a flood of addresses failing
+// once each cannot grow the inbox failure buckets without end.
+func TestATokenLimiterAdmitsUntrackedPastItsKeyCap(t *testing.T) {
+	l := newTokenLimiter(3, 3)
+	l.maxKeys = 2
+	now := time.Now()
+	for _, k := range []string{"a", "b"} {
+		if _, ok := l.allow(k, now); !ok {
+			t.Fatalf("%s refused", k)
+		}
+	}
+	if _, ok := l.allow("c", now); !ok {
+		t.Fatal("a key past the cap must be admitted")
+	}
+	if retry, out := l.exhausted("c", now); out || retry != 0 {
+		t.Fatal("an untracked key is never exhausted")
+	}
+	l.mu.Lock()
+	n := len(l.byUser)
+	l.mu.Unlock()
+	if n != 2 {
+		t.Fatalf("buckets = %d, want the cap of 2", n)
 	}
 }

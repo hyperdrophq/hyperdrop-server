@@ -15,8 +15,8 @@ const (
 )
 
 var (
-	wrongSharePW = url.Values{"password": {"nope"}}.Encode()
-	rightSharePW = url.Values{"password": {"hunter2"}}.Encode()
+	wrongSharePW = url.Values{"password": {"nope-share"}}.Encode()
+	rightSharePW = url.Values{"password": {"hunter2-share"}}.Encode()
 )
 
 // wrongUnlock is one wrong POST /unlock/{id} from addr, answered with the
@@ -113,7 +113,7 @@ func TestTheQueryPasswordUsesTheSameLane(t *testing.T) {
 		t.Fatalf("an address's one guess past the lane by ?pw=: %d, want the form", rec.Code)
 	}
 	wantShareLaneWait(t, query("nope", spent), "a wrong ?pw= past the lane")
-	wantShareLaneWait(t, query("hunter2", spent), "the right ?pw= inside the spacing")
+	wantShareLaneWait(t, query("hunter2-share", spent), "the right ?pw= inside the spacing")
 	wantShareLaneWait(t, doReqFormFrom(t, h, "/unlock/"+id, rightSharePW, spent), "the right form password inside the spacing")
 }
 
@@ -200,7 +200,7 @@ func TestCrossSiteGuessesAreStillSpaced(t *testing.T) {
 	for range laneFree + 1 {
 		crossSiteGuess(h, id, "nope", next())
 	}
-	wantShareLaneWait(t, crossSiteGuess(h, id, "hunter2", next()), "the right cross-site guess inside the spacing")
+	wantShareLaneWait(t, crossSiteGuess(h, id, "hunter2-share", next()), "the right cross-site guess inside the spacing")
 }
 
 func TestFirstPartyGuessesKeepTheShareLane(t *testing.T) {

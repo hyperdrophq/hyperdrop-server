@@ -16,16 +16,19 @@ func TestTwoAdminsCannotLeaveTheServerWithoutOne(t *testing.T) {
 	if _, err := db.CreateUser("boris", "boris-password", metadb.RoleAdmin, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
-	confirmTOTPInStore(t, db, "boris")
+	_, borisRecovery := confirmTOTPInStore(t, db, "boris")
 	boris, err := db.MintToken("boris", "test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	later := `{"accountExpiresAt":"` + time.Now().Add(48*time.Hour).UTC().Format(time.RFC3339) + `"}`
+	// Expiring an admin takes the caller's step-up.
+	at := time.Now().Add(48 * time.Hour).UTC().Format(time.RFC3339)
+	later := `{"accountExpiresAt":"` + at + `","currentPassword":"` + testAdminPassword + `"` + seededAdminTOTP(t) + `}`
 	if rec := doReq(t, h, "PATCH", "/api/users/boris", testToken, later); rec.Code != http.StatusOK {
 		t.Fatalf("expiring the other admin = %d %s", rec.Code, rec.Body)
 	}
-	rec := doReq(t, h, "PATCH", "/api/users/admin", boris, later)
+	byBoris := `{"accountExpiresAt":"` + at + `","currentPassword":"boris-password","totp":"` + borisRecovery[0] + `"}`
+	rec := doReq(t, h, "PATCH", "/api/users/admin", boris, byBoris)
 	if rec.Code != http.StatusConflict || errCode(t, rec.Body.String()) != "last-admin" {
 		t.Fatalf("expiring the last lasting admin = %d %s, want 409 last-admin", rec.Code, rec.Body)
 	}

@@ -104,7 +104,7 @@ func TestATextShareHoldsOneFileAndKeepsWhatItOpensAs(t *testing.T) {
 	}
 	for name, body := range map[string]string{
 		"name":     `{"name":"Renamed"}`,
-		"password": `{"password":"pw"}`,
+		"password": `{"password":"pw-share"}`,
 		"expiry":   `{"expiresInSeconds":3600}`,
 	} {
 		if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, body); rec.Code != 200 {

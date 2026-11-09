@@ -23,7 +23,7 @@ func captureLog(t *testing.T) *bytes.Buffer {
 func TestRefusedResponsesAreLoggedByRoutePatternNeverByPath(t *testing.T) {
 	buf := captureLog(t)
 	h := newTestAPI(t)
-	id := createInbox(t, h, `{"name":"drops","receive":true,"password":"pw"}`)
+	id := createInbox(t, h, `{"name":"drops","receive":true,"password":"pw-share"}`)
 	// No unlock cookie: the anonymous PUT is refused, and the refusal must
 	// not name the file the stranger tried to send.
 	req := httptest.NewRequest("PUT", "/receive/"+id+"/files/secret-name.pdf", strings.NewReader("x"))

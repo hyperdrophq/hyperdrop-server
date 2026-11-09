@@ -221,7 +221,7 @@ func TestGalleryURLsFollowTheOriginSplit(t *testing.T) {
 func TestAProtectedGalleryShowsThePasswordForm(t *testing.T) {
 	h := newTestAPI(t)
 	rec := doReq(t, h, "POST", "/api/shares", testToken,
-		`{"name":"Trip","media":true,"password":"letmein"}`)
+		`{"name":"Trip","media":true,"password":"letmein-share"}`)
 	var created struct {
 		ID string `json:"id"`
 	}
@@ -234,7 +234,7 @@ func TestAProtectedGalleryShowsThePasswordForm(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "password-protected") {
 		t.Fatalf("not the password form: %s", rec.Body.String()[:min(rec.Body.Len(), 200)])
 	}
-	rec = doReq(t, h, "GET", "/share/"+created.ID+"?pw=letmein", "", "")
+	rec = doReq(t, h, "GET", "/share/"+created.ID+"?pw=letmein-share", "", "")
 	if !strings.Contains(rec.Body.String(), `id="lb"`) {
 		t.Fatal("the unlocked gallery did not render")
 	}

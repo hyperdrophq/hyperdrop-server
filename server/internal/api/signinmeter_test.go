@@ -64,7 +64,7 @@ func TestAWrongPasswordDoesNotSpendTheMeter(t *testing.T) {
 	b := testBackend(t)
 	hh := newHandler(b, "test", testDomain(t), nil, Deployment{})
 	seedUser(t, b.DB, "bob")
-	body, _ := json.Marshal(map[string]string{"username": "bob", "password": "wrong"})
+	body, _ := json.Marshal(map[string]string{"username": "bob", "password": "wrong-share"})
 	if rec := doReqBare(t, hh.routes(), "POST", "/api/auth/login", "", string(body)); rec.Code != 401 {
 		t.Fatalf("= %d %s", rec.Code, rec.Body)
 	}

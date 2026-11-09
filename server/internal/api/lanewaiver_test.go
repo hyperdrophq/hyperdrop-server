@@ -16,7 +16,7 @@ func spacedShare(t *testing.T) (http.Handler, *handler, string) {
 	t.Helper()
 	hh := newHandler(testBackend(t), "2.0.0", testDomain(t), nil, Deployment{})
 	h := hh.routes()
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"p","password":"s3cret"}`)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"p","password":"s3cret-share"}`)
 	var created struct{ ID string }
 	unmarshal(t, rec, &created)
 	for _, lane := range []string{shareLaneKey(created.ID), shareCrossLaneKey(created.ID)} {
@@ -55,7 +55,7 @@ func unlocked(rec *httptest.ResponseRecorder) bool {
 // and a visitor who has guessed nothing still gets in with the right password.
 func TestAVisitorWithTheRightPasswordGetsInDuringAnAttack(t *testing.T) {
 	h, _, id := spacedShare(t)
-	if rec := unlockFrom(t, h, id, "198.51.100.1:1000", "s3cret"); !unlocked(rec) {
+	if rec := unlockFrom(t, h, id, "198.51.100.1:1000", "s3cret-share"); !unlocked(rec) {
 		t.Fatalf("= %d %s", rec.Code, rec.Body)
 	}
 }
@@ -68,10 +68,10 @@ func TestOneAddressHasOneGuessPastTheWait(t *testing.T) {
 	if rec := unlockFrom(t, h, id, addr, "wrong"); rec.Code == http.StatusTooManyRequests {
 		t.Fatalf("the address's one guess was refused: %d", rec.Code)
 	}
-	if rec := unlockFrom(t, h, id, addr, "s3cret"); rec.Code != http.StatusTooManyRequests {
+	if rec := unlockFrom(t, h, id, addr, "s3cret-share"); rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("a second guess = %d, want 429", rec.Code)
 	}
-	if rec := unlockFrom(t, h, id, "198.51.100.3:1000", "s3cret"); !unlocked(rec) {
+	if rec := unlockFrom(t, h, id, "198.51.100.3:1000", "s3cret-share"); !unlocked(rec) {
 		t.Fatalf("another address = %d", rec.Code)
 	}
 }
@@ -81,10 +81,10 @@ func TestOneAddressHasOneGuessPastTheWait(t *testing.T) {
 func TestAnIPv6SlashFortyEightHasOneGuess(t *testing.T) {
 	h, _, id := spacedShare(t)
 	unlockFrom(t, h, id, "[2001:db8:1:1::1]:1000", "wrong")
-	if rec := unlockFrom(t, h, id, "[2001:db8:1:2::1]:1000", "s3cret"); rec.Code != http.StatusTooManyRequests {
+	if rec := unlockFrom(t, h, id, "[2001:db8:1:2::1]:1000", "s3cret-share"); rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("another /64 of the same /48 = %d, want 429", rec.Code)
 	}
-	if rec := unlockFrom(t, h, id, "[2001:db8:2:1::1]:1000", "s3cret"); !unlocked(rec) {
+	if rec := unlockFrom(t, h, id, "[2001:db8:2:1::1]:1000", "s3cret-share"); !unlocked(rec) {
 		t.Fatalf("another /48 = %d", rec.Code)
 	}
 }
@@ -94,7 +94,7 @@ func TestAnAddressHasItsGuessPerShare(t *testing.T) {
 	h, hh, id := spacedShare(t)
 	const addr = "198.51.100.4:1000"
 	unlockFrom(t, h, id, addr, "wrong")
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"q","password":"other"}`)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"q","password":"other-share"}`)
 	var other struct{ ID string }
 	unmarshal(t, rec, &other)
 	for range laneFree + 1 {
@@ -104,7 +104,7 @@ func TestAnAddressHasItsGuessPerShare(t *testing.T) {
 		}
 		att.failed(other.ID)
 	}
-	if rec := unlockFrom(t, h, other.ID, addr, "other"); !unlocked(rec) {
+	if rec := unlockFrom(t, h, other.ID, addr, "other-share"); !unlocked(rec) {
 		t.Fatalf("the other share = %d", rec.Code)
 	}
 }
@@ -114,11 +114,11 @@ func TestAnAddressHasItsGuessPerShare(t *testing.T) {
 func TestACrossSiteGuessHasNoGuessPastTheWait(t *testing.T) {
 	h, _, id := spacedShare(t)
 	const addr = "198.51.100.5:1000"
-	rec := unlockFrom(t, h, id, addr, "s3cret", "Sec-Fetch-Site", "cross-site", "Sec-Fetch-Dest", "document")
+	rec := unlockFrom(t, h, id, addr, "s3cret-share", "Sec-Fetch-Site", "cross-site", "Sec-Fetch-Dest", "document")
 	if rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("= %d, want 429", rec.Code)
 	}
-	if rec := unlockFrom(t, h, id, addr, "s3cret"); !unlocked(rec) {
+	if rec := unlockFrom(t, h, id, addr, "s3cret-share"); !unlocked(rec) {
 		t.Fatalf("the visitor's own guess afterwards = %d", rec.Code)
 	}
 }

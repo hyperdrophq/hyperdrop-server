@@ -8,11 +8,11 @@ import (
 
 func TestCreateResponseNeverLeaksHash(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"x","password":"hunter2"}`)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"x","password":"hunter2-share"}`)
 	if rec.Code != 201 {
 		t.Fatalf("create = %d %s", rec.Code, rec.Body)
 	}
-	if strings.Contains(rec.Body.String(), "passwordHash") || strings.Contains(rec.Body.String(), "hunter2") {
+	if strings.Contains(rec.Body.String(), "passwordHash") || strings.Contains(rec.Body.String(), "hunter2-share") {
 		t.Fatalf("response leaked password material: %s", rec.Body)
 	}
 	if !strings.Contains(rec.Body.String(), `"hasPassword":true`) {
@@ -23,7 +23,7 @@ func TestCreateResponseNeverLeaksHash(t *testing.T) {
 func TestPublicRoutesRequirePasswordViaQuery(t *testing.T) {
 	h := newTestAPI(t)
 	// create protected share + upload a file
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"secret","password":"hunter2"}`)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"secret","password":"hunter2-share"}`)
 	var cr struct{ ID string }
 	json.Unmarshal(rec.Body.Bytes(), &cr)
 	slug := uploadGetSlug(t, h, cr.ID, "a.txt", "data")
@@ -34,12 +34,12 @@ func TestPublicRoutesRequirePasswordViaQuery(t *testing.T) {
 		t.Fatal("served protected file without a password")
 	}
 	// correct ?pw= → 200 + bytes
-	ok := doReq(t, h, "GET", "/download/"+cr.ID+"/"+slug+"?pw=hunter2", "", "")
+	ok := doReq(t, h, "GET", "/download/"+cr.ID+"/"+slug+"?pw=hunter2-share", "", "")
 	if ok.Code != 200 || ok.Body.String() != "data" {
 		t.Fatalf("correct pw: code=%d body=%q", ok.Code, ok.Body)
 	}
 	// wrong ?pw= → not served
-	bad := doReq(t, h, "GET", "/download/"+cr.ID+"/"+slug+"?pw=nope", "", "")
+	bad := doReq(t, h, "GET", "/download/"+cr.ID+"/"+slug+"?pw=nope-share", "", "")
 	if bad.Code == 200 && bad.Body.String() == "data" {
 		t.Fatal("served protected file with a wrong password")
 	}
@@ -47,7 +47,7 @@ func TestPublicRoutesRequirePasswordViaQuery(t *testing.T) {
 
 func TestPasswordFormBodyCapped(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"p","password":"x"}`)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"p","password":"xx-share"}`)
 	var cr struct{ ID string }
 	json.Unmarshal(rec.Body.Bytes(), &cr)
 	// The form is capped at 64 KB; an oversized body is rejected, not parsed.
@@ -59,7 +59,7 @@ func TestPasswordFormBodyCapped(t *testing.T) {
 
 func TestListReportsHasPassword(t *testing.T) {
 	h := newTestAPI(t)
-	doReq(t, h, "POST", "/api/shares", testToken, `{"name":"p","password":"x"}`)
+	doReq(t, h, "POST", "/api/shares", testToken, `{"name":"p","password":"xx-share"}`)
 	rec := doReq(t, h, "GET", "/api/shares", testToken, "")
 	if !strings.Contains(rec.Body.String(), `"hasPassword":true`) {
 		t.Fatalf("list missing hasPassword: %s", rec.Body)

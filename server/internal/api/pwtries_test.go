@@ -86,7 +86,7 @@ func TestFileLinkPasswordCountsTriesLeft(t *testing.T) {
 		t.Fatalf("the last guess = %d %.300s, want the address's pause", rec.Code, rec.Body)
 	}
 
-	form := url.Values{"password": {"nope"}, "next": {"/f/" + key}}.Encode()
+	form := url.Values{"password": {"nope-share"}, "next": {"/f/" + key}}.Encode()
 	req := httptest.NewRequest("POST", "/f/"+key+"/unlock", strings.NewReader(form))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.RemoteAddr = "198.51.100.11:4000"

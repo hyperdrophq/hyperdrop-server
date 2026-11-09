@@ -15,6 +15,13 @@ import (
 const (
 	// Interval is how often a pass runs.
 	Interval = 5 * time.Minute
+	// DeclaredLifetime is how long a pending row with nothing staged for it
+	// (a manifest entry whose upload never began) is kept before the stalled
+	// sweep removes it: long enough for the slowest folder upload to reach
+	// its last file, short enough that a row no byte ever backs does not
+	// hold the account's file limit for good.
+	DeclaredLifetime = 7 * 24 * time.Hour
+	// DeclaredLifetime ends here; stalledBatch is a variable below.
 	// EmptyGrace is how long a share with no committed file is left alone
 	// before the sweep takes it as abandoned: long enough that a slow first
 	// upload, or a client that went offline mid-share, is never mistaken for
@@ -40,6 +47,13 @@ const (
 )
 
 // Pass is one housekeeping run over a database and its file layer.
+// stalledBatch bounds the pending rows one pass examines; the next pass
+// continues after the last row this one examined (Pass.stalledAfter), and
+// starts over from the oldest once a pass comes up short, so a volume holding
+// many stays within a pass's time and memory and a row a pass keeps does not
+// hide the rows behind it. A variable so a test can shorten it.
+var stalledBatch = 10000
+
 type Pass struct {
 	DB *metadb.DB
 	FS *sharefs.FS
@@ -56,6 +70,9 @@ type Pass struct {
 	MissingFiles *atomic.Int64
 
 	lastMissing time.Time
+	// stalledAfter is the last pending row the stalled sweep examined, which
+	// the next pass continues after; zero starts from the oldest.
+	stalledAfter metadb.PendingRef
 	// beforeStat, when set, runs before the integrity scan stats a file: the
 	// tests' seam between reading a batch of rows and the disk.
 	beforeStat func(shareID, rel string)
@@ -326,8 +343,11 @@ func (p *Pass) removeShares(ids []string, del func(id string) (bool, error)) (in
 //
 // Two rows stay. One whose part is fresh is a live upload. One with
 // neither a part nor a file has nothing staged to clear: the client that
-// declared it may not have sent a byte yet, its slug may already be in a
-// link, and expiry and the empty sweep own it.
+// declared it may not have sent a byte yet and its slug may already be in a
+// link, so it stays for DeclaredLifetime, and goes once that has passed
+// since it was declared, since a row no byte ever backs would otherwise
+// hold the account's file limit (metadb.checkPendingLimit) for good. The
+// candidate list is bounded (stalledBatch), oldest first.
 //
 // The candidates are a snapshot, so the removal re-checks under the path's
 // lock that the row is still pending and its part still quiet: an upload
@@ -335,9 +355,14 @@ func (p *Pass) removeShares(ids []string, del func(id string) (bool, error)) (in
 // that lock) keeps its bytes.
 func (p *Pass) sweepStalled(now time.Time) (parts, rows int, err error) {
 	window := p.FS.AbandonedUploadWindow()
-	refs, err := p.DB.PendingFiles(now.Add(-window))
+	refs, err := p.DB.PendingFiles(now.Add(-window), p.stalledAfter, stalledBatch)
 	if err != nil {
 		return 0, 0, err
+	}
+	if len(refs) < stalledBatch {
+		p.stalledAfter = metadb.PendingRef{}
+	} else {
+		p.stalledAfter = refs[len(refs)-1]
 	}
 	var errs []error
 	for _, ref := range refs {
@@ -348,6 +373,36 @@ func (p *Pass) sweepStalled(now time.Time) (parts, rows int, err error) {
 			}
 			staged = true
 		} else if _, err := p.FS.Stat(ref.ShareID, ref.Path); err != nil {
+			if now.Sub(ref.DeclaredAt) < DeclaredLifetime {
+				continue
+			}
+			// Nothing staged and nothing served: only the row goes, decided
+			// under the path's lock like the removal below, so an upload
+			// that stages its part this instant keeps its row. A commit since
+			// the snapshot has set pending = 0, which RemovePending leaves
+			// alone.
+			bare, err := p.FS.RemoveFileIf(ref.ShareID, ref.Path, func() bool {
+				if f, err := p.DB.File(ref.ShareID, ref.Path); err != nil || !f.Pending {
+					return false
+				}
+				if _, ok := p.FS.PartAge(ref.ShareID, ref.Path); ok {
+					return false
+				}
+				_, err := p.FS.Stat(ref.ShareID, ref.Path)
+				return err != nil
+			})
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s/%s: %w", ref.ShareID, ref.Path, err))
+				continue
+			}
+			if !bare {
+				continue
+			}
+			if err := p.DB.RemovePending(ref.ShareID, ref.Path); err != nil {
+				errs = append(errs, fmt.Errorf("%s/%s: %w", ref.ShareID, ref.Path, err))
+				continue
+			}
+			rows++
 			continue
 		}
 		// The file goes before the row: a removal that fails leaves the row

@@ -158,7 +158,7 @@ func TestAPublicWebSignInSetsNoKnownBrowserCookie(t *testing.T) {
 	if rec := f.req(t, "POST", "/api/web/session", "", `{"username":"alice","password":"alice-pw"}`); rec.Code != 200 || setsKnownCookie(rec) {
 		t.Fatalf("public web sign-in: %d %s %q, want 200 and no known-browser cookie", rec.Code, rec.Body, rec.Header().Values("Set-Cookie"))
 	}
-	if rec := f.req(t, "POST", "/api/web/session", "", `{"username":"alice","password":"wrong","keep":true}`); rec.Code != 401 || setsKnownCookie(rec) {
+	if rec := f.req(t, "POST", "/api/web/session", "", `{"username":"alice","password":"wrong-share","keep":true}`); rec.Code != 401 || setsKnownCookie(rec) {
 		t.Fatalf("wrong kept web sign-in: %d %s %q, want 401 and no known-browser cookie", rec.Code, rec.Body, rec.Header().Values("Set-Cookie"))
 	}
 }
@@ -180,7 +180,7 @@ func TestAKnownBrowserHasALaneOfItsOwn(t *testing.T) {
 	f := newWebFixture(t, true)
 	next := laneAddrs(0)
 	_, known := keptSignIn(t, f, next())
-	wrong := `{"username":"alice","password":"wrong","keep":true}`
+	wrong := `{"username":"alice","password":"wrong-share","keep":true}`
 	for i := range laneFree + 1 {
 		if rec := f.req(t, "POST", "/api/web/session", "", wrong, from(next()), withKnown(known)); rec.Code != 401 {
 			t.Fatalf("wrong sign-in %d with the cookie: %d %s, want 401", i+1, rec.Code, rec.Body)
@@ -252,7 +252,7 @@ func TestAKnownBrowserCookieThatDoesNotHoldIsAStranger(t *testing.T) {
 			f := fixture{webFixture: wf, t: t, key: knownKeyOf(t, wf.hd.fs.Secret()), alice: alice, now: time.Now().Unix()}
 			cookie := c.cookie(f)
 			next := laneAddrs(0)
-			wrong := `{"username":"` + c.user + `","password":"wrong","keep":true}`
+			wrong := `{"username":"` + c.user + `","password":"wrong-share","keep":true}`
 			if rec := wf.req(t, "POST", "/api/web/session", "", wrong, from(next()), withKnown(cookie)); rec.Code != 401 {
 				t.Fatalf("wrong sign-in: %d %s, want 401", rec.Code, rec.Body)
 			}
@@ -289,7 +289,7 @@ func TestAKnownBrowserCookieDiesWithItsAccount(t *testing.T) {
 	if _, err := f.db.CreateUser("alice", "alice-pw", metadb.RoleUser, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
-	if rec := f.req(t, "POST", "/api/web/session", "", `{"username":"alice","password":"wrong"}`, from(next()), withKnown(known)); rec.Code != 401 {
+	if rec := f.req(t, "POST", "/api/web/session", "", `{"username":"alice","password":"wrong-share"}`, from(next()), withKnown(known)); rec.Code != 401 {
 		t.Fatalf("wrong sign-in with the old alice's cookie: %d %s, want 401", rec.Code, rec.Body)
 	}
 	if n := laneFails(f, signInLaneKey("alice")); n != 1 || knownLanes(f) != 0 {
@@ -303,7 +303,7 @@ func TestAKnownBrowserCookieDiesWithItsAccount(t *testing.T) {
 func wantKnownLane(t *testing.T, f webFixture, known, addr string, holds bool, what string) {
 	t.Helper()
 	strangerBefore, knownBefore := laneFails(f, signInLaneKey("alice")), knownLanes(f)
-	if rec := f.req(t, "POST", "/api/web/session", "", `{"username":"alice","password":"wrong"}`, from(addr), withKnown(known)); rec.Code != 401 {
+	if rec := f.req(t, "POST", "/api/web/session", "", `{"username":"alice","password":"wrong-share"}`, from(addr), withKnown(known)); rec.Code != 401 {
 		t.Fatalf("%s: wrong sign-in with the cookie: %d %s, want 401", what, rec.Code, rec.Body)
 	}
 	stranger := laneFails(f, signInLaneKey("alice")) - strangerBefore

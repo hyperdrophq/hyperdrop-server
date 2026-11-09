@@ -24,6 +24,12 @@ type SourceAccess struct {
 // the wrong owner or mutate a share name does not own. Every flipped share is
 // touched and journaled so the owner's clients wake, and subscribers are
 // woken only when something flipped.
+// UpdateUserAccess applies s and the source access changes to the account
+// name in one transaction. notAdmin says the edit was decided without the
+// caller's step-up and so must not land on an administrator: a password set
+// or a lock-out (a demotion, a suspension, an expiry) of a row that is an
+// admin when the write runs is refused ErrStepUpRequired, whatever role the
+// caller read before.
 func (db *DB) UpdateUserAccess(name string, s Settings, access []SourceAccess, notAdmin bool) (u User, err error) {
 	fn := func(tx *sql.Tx) error {
 		cur, err := scanUser(tx, name)

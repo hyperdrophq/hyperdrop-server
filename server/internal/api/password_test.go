@@ -44,18 +44,18 @@ func sharePassword(t *testing.T, h http.Handler, token, id string) (string, bool
 
 func TestTheOwnerReadsThePasswordBack(t *testing.T) {
 	h := newTestAPI(t)
-	id := createShareWithPassword(t, h, "doc", "hunter2")
-	if pw, _ := sharePassword(t, h, testToken, id); pw != "hunter2" {
+	id := createShareWithPassword(t, h, "doc", "hunter2-share")
+	if pw, _ := sharePassword(t, h, testToken, id); pw != "hunter2-share" {
 		t.Fatalf("password = %q", pw)
 	}
-	rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"password":"swordfish"}`)
+	rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"password":"swordfish-share"}`)
 	if rec.Code != 200 {
 		t.Fatalf("patch = %d %s", rec.Code, rec.Body)
 	}
-	if strings.Contains(rec.Body.String(), "swordfish") || strings.Contains(rec.Body.String(), `"password"`) {
+	if strings.Contains(rec.Body.String(), "swordfish-share") || strings.Contains(rec.Body.String(), `"password"`) {
 		t.Fatalf("the PATCH answer carries the password: %s", rec.Body)
 	}
-	if pw, _ := sharePassword(t, h, testToken, id); pw != "swordfish" {
+	if pw, _ := sharePassword(t, h, testToken, id); pw != "swordfish-share" {
 		t.Fatalf("after a change = %q", pw)
 	}
 	doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"password":""}`)
@@ -66,11 +66,11 @@ func TestTheOwnerReadsThePasswordBack(t *testing.T) {
 
 func TestTheCreateAnswerDoesNotCarryThePassword(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"doc","password":"hunter2"}`)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"doc","password":"hunter2-share"}`)
 	if rec.Code != 201 {
 		t.Fatalf("create = %d %s", rec.Code, rec.Body)
 	}
-	if strings.Contains(rec.Body.String(), "hunter2") || strings.Contains(rec.Body.String(), `"password"`) {
+	if strings.Contains(rec.Body.String(), "hunter2-share") || strings.Contains(rec.Body.String(), `"password"`) {
 		t.Fatalf("the create answer carries the password: %s", rec.Body)
 	}
 }
@@ -78,8 +78,8 @@ func TestTheCreateAnswerDoesNotCarryThePassword(t *testing.T) {
 func TestAnotherAccountNeverReadsIt(t *testing.T) {
 	h, b := newTestAPIBackend(t)
 	bob := seedUser(t, b.DB, "bob")
-	id := createShareWithPassword(t, h, "doc", "hunter2")
-	if rec := doReq(t, h, "GET", "/api/shares/"+id, bob, ""); rec.Code != 404 || strings.Contains(rec.Body.String(), "hunter2") {
+	id := createShareWithPassword(t, h, "doc", "hunter2-share")
+	if rec := doReq(t, h, "GET", "/api/shares/"+id, bob, ""); rec.Code != 404 || strings.Contains(rec.Body.String(), "hunter2-share") {
 		t.Fatalf("another account: %d %s", rec.Code, rec.Body)
 	}
 }
@@ -89,16 +89,16 @@ func TestAnotherAccountNeverReadsIt(t *testing.T) {
 func TestAnAdminNeverReadsAnotherAccountsPassword(t *testing.T) {
 	h, b := newTestAPIBackend(t)
 	bob := seedUser(t, b.DB, "bob")
-	rec := doReq(t, h, "POST", "/api/shares", bob, `{"name":"doc","password":"hunter2"}`)
+	rec := doReq(t, h, "POST", "/api/shares", bob, `{"name":"doc","password":"hunter2-share"}`)
 	if rec.Code != 201 {
 		t.Fatalf("create = %d %s", rec.Code, rec.Body)
 	}
 	var cr struct{ ID string }
 	unmarshal(t, rec, &cr)
-	if pw, _ := sharePassword(t, h, bob, cr.ID); pw != "hunter2" {
+	if pw, _ := sharePassword(t, h, bob, cr.ID); pw != "hunter2-share" {
 		t.Fatalf("owner reads %q", pw)
 	}
-	if rec := doReq(t, h, "GET", "/api/shares/"+cr.ID, testToken, ""); rec.Code != 404 || strings.Contains(rec.Body.String(), "hunter2") {
+	if rec := doReq(t, h, "GET", "/api/shares/"+cr.ID, testToken, ""); rec.Code != 404 || strings.Contains(rec.Body.String(), "hunter2-share") {
 		t.Fatalf("admin: %d %s", rec.Code, rec.Body)
 	}
 }
@@ -111,24 +111,24 @@ func TestOnlyTheShareRouteCarriesThePassword(t *testing.T) {
 		Cursor string `json:"cursor"`
 	}
 	unmarshal(t, doReq(t, h, "GET", "/api/shares/changes", testToken, ""), &start)
-	id := createShareWithPassword(t, h, "doc", "hunter2")
+	id := createShareWithPassword(t, h, "doc", "hunter2-share")
 	for _, path := range []string{"/api/shares", "/api/shares/changes?since=" + start.Cursor} {
 		rec := doReq(t, h, "GET", path, testToken, "")
 		if !strings.Contains(rec.Body.String(), id) {
 			t.Fatalf("%s does not answer the share: %s", path, rec.Body)
 		}
-		if strings.Contains(rec.Body.String(), "hunter2") || strings.Contains(rec.Body.String(), `"password"`) {
+		if strings.Contains(rec.Body.String(), "hunter2-share") || strings.Contains(rec.Body.String(), `"password"`) {
 			t.Fatalf("%s carries the password: %s", path, rec.Body)
 		}
 	}
-	rec := doReq(t, h, "POST", "/api/shares/edit", testToken, `{"ids":["`+id+`"],"password":"swordfish"}`)
+	rec := doReq(t, h, "POST", "/api/shares/edit", testToken, `{"ids":["`+id+`"],"password":"swordfish-share"}`)
 	if rec.Code/100 != 2 {
 		t.Fatalf("batch edit = %d %s", rec.Code, rec.Body)
 	}
-	if strings.Contains(rec.Body.String(), "swordfish") || strings.Contains(rec.Body.String(), `"password"`) {
+	if strings.Contains(rec.Body.String(), "swordfish-share") || strings.Contains(rec.Body.String(), `"password"`) {
 		t.Fatalf("batch edit result carries the password: %s", rec.Body)
 	}
-	if pw, _ := sharePassword(t, h, testToken, id); pw != "swordfish" {
+	if pw, _ := sharePassword(t, h, testToken, id); pw != "swordfish-share" {
 		t.Fatalf("a batch-set password reads %q", pw)
 	}
 }
@@ -137,14 +137,14 @@ func TestOnlyTheShareRouteCarriesThePassword(t *testing.T) {
 // its own share id.
 func TestABatchSealsEachShareItsOwnCopy(t *testing.T) {
 	h, b := newTestAPIBackend(t)
-	one := createShareWithPassword(t, h, "one", "a")
-	two := createShareWithPassword(t, h, "two", "b")
-	rec := doReq(t, h, "POST", "/api/shares/edit", testToken, `{"ids":["`+one+`","`+two+`"],"password":"same"}`)
+	one := createShareWithPassword(t, h, "one", "a-share-1")
+	two := createShareWithPassword(t, h, "two", "b-share-2")
+	rec := doReq(t, h, "POST", "/api/shares/edit", testToken, `{"ids":["`+one+`","`+two+`"],"password":"same-share"}`)
 	if rec.Code/100 != 2 {
 		t.Fatalf("batch edit = %d %s", rec.Code, rec.Body)
 	}
 	for _, id := range []string{one, two} {
-		if pw, _ := sharePassword(t, h, testToken, id); pw != "same" {
+		if pw, _ := sharePassword(t, h, testToken, id); pw != "same-share" {
 			t.Fatalf("%s reads %q", id, pw)
 		}
 	}
@@ -157,24 +157,24 @@ func TestABatchSealsEachShareItsOwnCopy(t *testing.T) {
 
 func TestAScheduledPasswordIsReadableOnceApplied(t *testing.T) {
 	h, b := newTestAPIBackend(t)
-	id := createShareWithPassword(t, h, "doc", "hunter2")
-	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"password":"later","applyInSeconds":60}`); rec.Code != 200 {
+	id := createShareWithPassword(t, h, "doc", "hunter2-share")
+	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"password":"later-share","applyInSeconds":60}`); rec.Code != 200 {
 		t.Fatalf("schedule = %d %s", rec.Code, rec.Body)
 	}
-	if pw, _ := sharePassword(t, h, testToken, id); pw != "hunter2" {
+	if pw, _ := sharePassword(t, h, testToken, id); pw != "hunter2-share" {
 		t.Fatalf("before the time = %q", pw)
 	}
 	if _, err := b.DB.ApplyDue(time.Now().Add(2 * time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if pw, _ := sharePassword(t, h, testToken, id); pw != "later" {
+	if pw, _ := sharePassword(t, h, testToken, id); pw != "later-share" {
 		t.Fatalf("after the time = %q", pw)
 	}
 }
 
 func TestASealedCopyThatNoLongerOpensReadsAsSet(t *testing.T) {
 	h, b := newTestAPIBackend(t)
-	id := createShareWithPassword(t, h, "doc", "hunter2")
+	id := createShareWithPassword(t, h, "doc", "hunter2-share")
 	// The same volume served under another secret, as after a restore that
 	// brought the database without its secret.
 	if err := os.WriteFile(filepath.Join(b.FS.DataDir(), "secret"), bytes.Repeat([]byte{3}, 32), 0o600); err != nil {
@@ -193,12 +193,12 @@ func TestASealedCopyThatNoLongerOpensReadsAsSet(t *testing.T) {
 
 func TestTheStoredCopyIsNotThePlaintext(t *testing.T) {
 	h, b := newTestAPIBackend(t)
-	id := createShareWithPassword(t, h, "doc", "hunter2")
+	id := createShareWithPassword(t, h, "doc", "hunter2-share")
 	d, err := b.DB.Share(id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(d.PasswordSealed) == 0 || bytes.Contains(d.PasswordSealed, []byte("hunter2")) {
+	if len(d.PasswordSealed) == 0 || bytes.Contains(d.PasswordSealed, []byte("hunter2-share")) {
 		t.Fatalf("sealed copy = %q", d.PasswordSealed)
 	}
 }
@@ -248,8 +248,8 @@ func TestAPasswordHashChangedBesideItsCopyReadsAsSet(t *testing.T) {
 	dir := t.TempDir()
 	b := testBackendAt(t, dir)
 	h := New(b, "2.0.0", testDomain(t), nil)
-	id := createShareWithPassword(t, h, "doc", "p1")
-	if pw, _ := sharePassword(t, h, testToken, id); pw != "p1" {
+	id := createShareWithPassword(t, h, "doc", "p1-share")
+	if pw, _ := sharePassword(t, h, testToken, id); pw != "p1-share" {
 		t.Fatalf("before = %q", pw)
 	}
 	h, _ = reopenUnder(t, dir, b, func(raw *sql.DB) {
@@ -270,14 +270,14 @@ func TestTheBootSweepClearsCopiesThatNoLongerOpen(t *testing.T) {
 	dir := t.TempDir()
 	b := testBackendAt(t, dir)
 	h := New(b, "2.0.0", testDomain(t), nil)
-	good := createShareWithPassword(t, h, "good", "g")
-	goodLater := createShareWithPassword(t, h, "good-later", "g1")
-	stale := createShareWithPassword(t, h, "stale", "s1")
-	removed := createShareWithPassword(t, h, "removed", "r1")
-	foreign := createShareWithPassword(t, h, "foreign", "f1")
-	rescheduled := createShareWithPassword(t, h, "rescheduled", "x1")
+	good := createShareWithPassword(t, h, "good", "g-share-0")
+	goodLater := createShareWithPassword(t, h, "good-later", "g1-share")
+	stale := createShareWithPassword(t, h, "stale", "s1-share")
+	removed := createShareWithPassword(t, h, "removed", "r1-share")
+	foreign := createShareWithPassword(t, h, "foreign", "f1-share")
+	rescheduled := createShareWithPassword(t, h, "rescheduled", "x1-share")
 	for _, id := range []string{goodLater, rescheduled} {
-		if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"password":"later","applyInSeconds":600}`); rec.Code != 200 {
+		if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"password":"later-share","applyInSeconds":600}`); rec.Code != 200 {
 			t.Fatalf("schedule = %d %s", rec.Code, rec.Body)
 		}
 	}
@@ -286,7 +286,7 @@ func TestTheBootSweepClearsCopiesThatNoLongerOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, err := sealpw.Seal(bytes.Repeat([]byte{9}, 32), foreign, fd.PasswordHash, "f1")
+	other, err := sealpw.Seal(bytes.Repeat([]byte{9}, 32), foreign, fd.PasswordHash, "f1-share")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -330,7 +330,7 @@ func TestTheBootSweepClearsCopiesThatNoLongerOpen(t *testing.T) {
 	if n, err := SweepSealed(context.Background(), nb.DB, nb.FS.Secret()); err != nil || n != 0 {
 		t.Fatalf("a second sweep = %d, %v", n, err)
 	}
-	if pw, _ := sharePassword(t, h, testToken, good); pw != "g" {
+	if pw, _ := sharePassword(t, h, testToken, good); pw != "g-share-0" {
 		t.Fatalf("the good copy reads %q", pw)
 	}
 	for _, id := range []string{stale, foreign} {

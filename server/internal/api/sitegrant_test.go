@@ -112,7 +112,7 @@ func fileGetWith(t *testing.T, h http.Handler, path string, headers map[string]s
 func TestAPasswordDoesNotChangeWhatTheLinkOpens(t *testing.T) {
 	t.Run("site", func(t *testing.T) {
 		h := withDomain(t, "share.example.com")
-		id := protectedSite(t, h, "hunter2")
+		id := protectedSite(t, h, "hunter2-share")
 
 		var sh struct{ Entry string }
 		unmarshal(t, doReq(t, h, "GET", "/api/shares/"+id, testToken, ""), &sh)
@@ -120,7 +120,7 @@ func TestAPasswordDoesNotChangeWhatTheLinkOpens(t *testing.T) {
 			t.Fatalf("entry after the password = %q, want index.html", sh.Entry)
 		}
 
-		loc, cookies := unlockSite(t, h, id, "hunter2")
+		loc, cookies := unlockSite(t, h, id, "hunter2-share")
 		granted := grantedPage(t, h, loc, cookies)
 		page := fileGetWith(t, h, granted, map[string]string{"Sec-Fetch-Dest": "document"}, cookies)
 		if page.Code != 200 || untouched(page.Body.String()) != "body of index.html" {
@@ -142,10 +142,10 @@ func TestAPasswordDoesNotChangeWhatTheLinkOpens(t *testing.T) {
 		h := withDomain(t, "share.example.com")
 		id := createShareBody(t, h, `{"name":"Trip","media":true}`)
 		uploadGetSlug(t, h, id, "a.jpg", "x")
-		if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"password":"hunter2"}`); rec.Code != 200 {
+		if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"password":"hunter2-share"}`); rec.Code != 200 {
 			t.Fatalf("set password = %d %s", rec.Code, rec.Body)
 		}
-		rec := pageGet(t, h, "/share/"+id+"?pw=hunter2")
+		rec := pageGet(t, h, "/share/"+id+"?pw=hunter2-share")
 		if rec.Code != 200 || !strings.Contains(rec.Body.String(), `id="lb"`) {
 			t.Fatalf("protected gallery = %d, want the gallery page", rec.Code)
 		}
@@ -154,10 +154,10 @@ func TestAPasswordDoesNotChangeWhatTheLinkOpens(t *testing.T) {
 		h := withDomain(t, "share.example.com")
 		id := createShareBody(t, h, `{"name":"Docs","listing":true}`)
 		uploadGetSlug(t, h, id, "only.pdf", "x")
-		if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"password":"hunter2"}`); rec.Code != 200 {
+		if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"password":"hunter2-share"}`); rec.Code != 200 {
 			t.Fatalf("set password = %d %s", rec.Code, rec.Body)
 		}
-		rec := pageGet(t, h, "/share/"+id+"?pw=hunter2")
+		rec := pageGet(t, h, "/share/"+id+"?pw=hunter2-share")
 		if rec.Code != 200 || !strings.Contains(rec.Body.String(), "only.pdf") {
 			t.Fatalf("protected listing = %d, want the listing", rec.Code)
 		}
@@ -210,7 +210,7 @@ func TestAnExpiryDoesNotChangeWhatTheLinkOpens(t *testing.T) {
 // once unlocked serves that same copyable address.
 func TestAPlainSiteLinkOnAProtectedShareAsksForThePassword(t *testing.T) {
 	h := withDomain(t, "share.example.com")
-	id := protectedSite(t, h, "hunter2")
+	id := protectedSite(t, h, "hunter2-share")
 	plain := "/site/" + id + "/docs/index.html"
 
 	form := fileGet(t, h, plain)
@@ -224,13 +224,13 @@ func TestAPlainSiteLinkOnAProtectedShareAsksForThePassword(t *testing.T) {
 		t.Error("the form does not return the visitor to the page they asked for")
 	}
 
-	cookies := unlockCookies(t, h, id, "hunter2")
+	cookies := unlockCookies(t, h, id, "hunter2-share")
 	rec := fileGetWith(t, h, grantedPage(t, h, plain, cookies), nil, cookies)
 	if rec.Code != 200 || untouched(rec.Body.String()) != "body of docs/index.html" {
 		t.Fatalf("plain link with the cookie = %d %q, want the page", rec.Code, rec.Body)
 	}
 
-	r := httptest.NewRequest("POST", "/unlock/"+id, strings.NewReader("password=hunter2&next="+plain))
+	r := httptest.NewRequest("POST", "/unlock/"+id, strings.NewReader("password=hunter2-share&next="+plain))
 	r.Host = "share.example.com"
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	post := httptest.NewRecorder()
@@ -251,8 +251,8 @@ func TestAPlainSiteLinkOnAProtectedShareAsksForThePassword(t *testing.T) {
 // and asks for it.
 func TestACopiedSitePageURLAsksForThePassword(t *testing.T) {
 	h := withDomain(t, "share.example.com")
-	id := protectedSite(t, h, "hunter2")
-	grant, _ := liveGrant(t, h, id, "hunter2")
+	id := protectedSite(t, h, "hunter2-share")
+	grant, _ := liveGrant(t, h, id, "hunter2-share")
 	copied := "/site/" + id + "/" + grant + "/docs/index.html"
 	rec := fileGetWith(t, h, copied, map[string]string{
 		"Sec-Fetch-Dest": "document",
@@ -278,7 +278,7 @@ func TestACopiedSitePageURLAsksForThePassword(t *testing.T) {
 // else is a visitor without the password.
 func TestAForgedGrantIsRefused(t *testing.T) {
 	h := withDomain(t, "share.example.com")
-	id := protectedSite(t, h, "hunter2")
+	id := protectedSite(t, h, "hunter2-share")
 	forged := "/site/" + id + "/9999999999." + strings.Repeat("0", 64) + "/index.html"
 	rec := fileGet(t, h, forged)
 	if rec.Code == 200 && untouched(rec.Body.String()) == "body of index.html" {
@@ -294,8 +294,8 @@ func TestAForgedGrantIsRefused(t *testing.T) {
 // than sent to the form.
 func TestAnInvalidGrantWithAValidCookieIsReissued(t *testing.T) {
 	h := withDomain(t, "share.example.com")
-	id := protectedSite(t, h, "hunter2")
-	cookies := unlockCookies(t, h, id, "hunter2")
+	id := protectedSite(t, h, "hunter2-share")
+	cookies := unlockCookies(t, h, id, "hunter2-share")
 	stale := "/site/" + id + "/9999999999." + strings.Repeat("0", 64) + "/docs/index.html"
 	rec := fileGetWith(t, h, stale, nil, cookies)
 	loc := rec.Header().Get("Location")
@@ -312,13 +312,13 @@ func TestAnInvalidGrantWithAValidCookieIsReissued(t *testing.T) {
 // already revokes every cookie.
 func TestChangingThePasswordRevokesAGrant(t *testing.T) {
 	h := withDomain(t, "share.example.com")
-	id := protectedSite(t, h, "hunter2")
-	grant, _ := liveGrant(t, h, id, "hunter2")
+	id := protectedSite(t, h, "hunter2-share")
+	grant, _ := liveGrant(t, h, id, "hunter2-share")
 	old := "/site/" + id + "/" + grant + "/assets/style.css"
 	if rec := fileGetWith(t, h, old, subresource, nil); rec.Code != 200 {
 		t.Fatalf("stylesheet under a live grant = %d, want its bytes", rec.Code)
 	}
-	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"password":"changed"}`); rec.Code != 200 {
+	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"password":"changed-share"}`); rec.Code != 200 {
 		t.Fatalf("change password = %d %s", rec.Code, rec.Body)
 	}
 	rec := fileGetWith(t, h, old, subresource, nil)
@@ -331,9 +331,9 @@ func TestChangingThePasswordRevokesAGrant(t *testing.T) {
 // share one.
 func TestAGrantIsBoundToItsShare(t *testing.T) {
 	h := withDomain(t, "share.example.com")
-	a := protectedSite(t, h, "hunter2")
-	b := protectedSite(t, h, "hunter2")
-	grant, _ := liveGrant(t, h, a, "hunter2")
+	a := protectedSite(t, h, "hunter2-share")
+	b := protectedSite(t, h, "hunter2-share")
+	grant, _ := liveGrant(t, h, a, "hunter2-share")
 	rec := fileGetWith(t, h, "/site/"+b+"/"+grant+"/assets/style.css", subresource, nil)
 	if rec.Body.String() == "body of assets/style.css" {
 		t.Fatal("share A's grant opened share B")
@@ -346,8 +346,8 @@ func TestAGrantIsBoundToItsShare(t *testing.T) {
 // one of them.
 func TestADirectoryRedirectKeepsTheGrant(t *testing.T) {
 	h := withDomain(t, "share.example.com")
-	id := protectedSite(t, h, "hunter2")
-	cookies := unlockCookies(t, h, id, "hunter2")
+	id := protectedSite(t, h, "hunter2-share")
+	cookies := unlockCookies(t, h, id, "hunter2-share")
 	granted := grantedPage(t, h, "/site/"+id+"/docs", cookies)
 	rec := fileGetWith(t, h, granted, nil, cookies)
 	if rec.Code != 301 || rec.Header().Get("Location") != granted+"/" {
@@ -364,8 +364,8 @@ func TestADirectoryRedirectKeepsTheGrant(t *testing.T) {
 // answering 404 for a file the share plainly holds.
 func TestAnOldGrantOnAnOpenShareRedirectsToThePlainPath(t *testing.T) {
 	h := withDomain(t, "share.example.com")
-	id := protectedSite(t, h, "hunter2")
-	grant, _ := liveGrant(t, h, id, "hunter2")
+	id := protectedSite(t, h, "hunter2-share")
+	grant, _ := liveGrant(t, h, id, "hunter2-share")
 	old := "/site/" + id + "/" + grant + "/index.html"
 	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"password":""}`); rec.Code != 200 {
 		t.Fatalf("remove password = %d %s", rec.Code, rec.Body)
@@ -382,8 +382,8 @@ func TestAnOldGrantOnAnOpenShareRedirectsToThePlainPath(t *testing.T) {
 // why they need the grant at all.)
 func TestAGrantedSiteResponseSendsNoReferrer(t *testing.T) {
 	h := withDomain(t, "share.example.com")
-	id := protectedSite(t, h, "hunter2")
-	loc, cookies := unlockSite(t, h, id, "hunter2")
+	id := protectedSite(t, h, "hunter2-share")
+	loc, cookies := unlockSite(t, h, id, "hunter2-share")
 	granted := grantedPage(t, h, loc, cookies)
 	if got := fileGetWith(t, h, granted, nil, cookies).Header().Get("Referrer-Policy"); got != "no-referrer" {
 		t.Fatalf("Referrer-Policy = %q, want no-referrer", got)
@@ -394,8 +394,8 @@ func TestAGrantedSiteResponseSendsNoReferrer(t *testing.T) {
 // file-list URL still asks the next visitor for the password.
 func TestAProtectedListingLinksPagesByRelpath(t *testing.T) {
 	h := withDomain(t, "share.example.com")
-	id := protectedSite(t, h, "hunter2")
-	rec := pageGet(t, h, "/share/"+id+"?files=1&pw=hunter2")
+	id := protectedSite(t, h, "hunter2-share")
+	rec := pageGet(t, h, "/share/"+id+"?files=1&pw=hunter2-share")
 	if rec.Code != 200 {
 		t.Fatalf("listing = %d", rec.Code)
 	}
@@ -420,8 +420,8 @@ func TestAProtectedListingLinksPagesByRelpath(t *testing.T) {
 // honouring them would only ever admit something that is not that browser.
 func TestOnlyAGrantOpensAProtectedSitesStylesheet(t *testing.T) {
 	h := withDomain(t, "share.example.com")
-	id := protectedSite(t, h, "hunter2")
-	cookies := unlockCookies(t, h, id, "hunter2")
+	id := protectedSite(t, h, "hunter2-share")
+	cookies := unlockCookies(t, h, id, "hunter2-share")
 	plain := "/site/" + id + "/assets/style.css"
 
 	if bare := fileGetWith(t, h, plain, subresource, nil); bare.Body.String() == "body of assets/style.css" {
@@ -447,8 +447,8 @@ func TestOnlyAGrantOpensAProtectedSitesStylesheet(t *testing.T) {
 // site's CSS, scripts and pictures while the page itself loads.
 func TestASandboxedPagesOwnAssetsLoadWithNothingButTheGrant(t *testing.T) {
 	h := withDomain(t, "share.example.com")
-	id := protectedSite(t, h, "hunter2")
-	loc, cookies := unlockSite(t, h, id, "hunter2")
+	id := protectedSite(t, h, "hunter2-share")
+	loc, cookies := unlockSite(t, h, id, "hunter2-share")
 	granted := grantedPage(t, h, loc, cookies)
 	// What href="assets/style.css" inside that page resolves to.
 	css := fileGetWith(t, h, strings.TrimSuffix(granted, "index.html")+"assets/style.css",
@@ -486,7 +486,7 @@ func grantScopeSite(t *testing.T, h http.Handler) (id string, slugs map[string]s
 	if rec := setEntry(t, h, id, "index.html"); rec.Code != 200 {
 		t.Fatalf("set entry = %d %s", rec.Code, rec.Body)
 	}
-	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"password":"hunter2"}`); rec.Code != 200 {
+	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"password":"hunter2-share"}`); rec.Code != 200 {
 		t.Fatalf("set password = %d %s", rec.Code, rec.Body)
 	}
 	return id, slugs
@@ -498,7 +498,7 @@ func grantScopeSite(t *testing.T, h http.Handler) (id string, slugs map[string]s
 func TestAGrantIsNotAnAccessCookie(t *testing.T) {
 	h := withDomain(t, "share.example.com")
 	id, slugs := grantScopeSite(t, h)
-	grant, _ := liveGrant(t, h, id, "hunter2")
+	grant, _ := liveGrant(t, h, id, "hunter2-share")
 	asCookie := []*http.Cookie{{Name: "hd_" + id, Value: grant}}
 
 	for _, path := range []string{
@@ -530,8 +530,8 @@ func TestAGrantIsNotAnAccessCookie(t *testing.T) {
 // not a grant, so it opens no asset either.
 func TestAnAccessCookieValueIsNotAGrant(t *testing.T) {
 	h := withDomain(t, "share.example.com")
-	id := protectedSite(t, h, "hunter2")
-	cookies := unlockCookies(t, h, id, "hunter2")
+	id := protectedSite(t, h, "hunter2-share")
+	cookies := unlockCookies(t, h, id, "hunter2-share")
 	path := "/site/" + id + "/" + accessCookieValue(t, cookies, id) + "/assets/style.css"
 	if rec := fileGetWith(t, h, path, subresource, nil); rec.Body.String() == "body of assets/style.css" {
 		t.Fatal("the cookie's value in the address opened a stylesheet")
@@ -544,7 +544,7 @@ func TestAnAccessCookieValueIsNotAGrant(t *testing.T) {
 func TestAGrantAloneNeverServesAPage(t *testing.T) {
 	h := withDomain(t, "share.example.com")
 	id, _ := grantScopeSite(t, h)
-	grant, _ := liveGrant(t, h, id, "hunter2")
+	grant, _ := liveGrant(t, h, id, "hunter2-share")
 	base := "/site/" + id + "/" + grant + "/"
 
 	for _, dest := range []string{"", "image", "style", "script", "object", "embed", "video"} {
@@ -580,7 +580,7 @@ func TestAGrantAloneNeverServesAPage(t *testing.T) {
 func TestAPageUnderAGrantStillOpensWithTheCookie(t *testing.T) {
 	h := withDomain(t, "share.example.com")
 	id, _ := grantScopeSite(t, h)
-	grant, cookies := liveGrant(t, h, id, "hunter2")
+	grant, cookies := liveGrant(t, h, id, "hunter2-share")
 	rec := fileGetWith(t, h, "/site/"+id+"/"+grant+"/docs/index.html", map[string]string{
 		"Sec-Fetch-Dest": "object", "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Site": "same-origin",
 	}, cookies)

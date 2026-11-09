@@ -352,7 +352,10 @@ func TestAPhoneSignsInThroughALink(t *testing.T) {
 	wantLinkInvalid(t, "a second poll after the token", phoneReq(t, h, "/api/auth/device-link/poll", pollBody(claim), phone))
 }
 
-func TestAnUnknownSecretCountsOnTheLoginLockout(t *testing.T) {
+// Guessed secrets count on the address's own secret lockout, apart from the
+// sign-in one: ten malformed claims from an office's address must not keep
+// everyone behind it from signing in with their password.
+func TestAnUnknownSecretCountsOnTheSecretLockout(t *testing.T) {
 	h := newTestAPI(t)
 	link := mintDeviceLink(t, h, testToken, testAdminPassword)
 	const guesser, other = "203.0.113.50:1000", "198.51.100.60:1000"
@@ -376,10 +379,25 @@ func TestAnUnknownSecretCountsOnTheLoginLockout(t *testing.T) {
 	if st := readDeviceLink(t, h, testToken, link.ID); st.State != "minted" {
 		t.Fatalf("after the locked-out claim: %+v, want minted", st)
 	}
+	if code := loginFrom(t, h, guesser); code != 200 {
+		t.Fatalf("a password sign-in from the address locked out of secrets: %d, want 200", code)
+	}
 	claimLink(t, h, link.Secret, "x", other)
 }
 
-func TestAWrongPollSecretCountsOnTheLoginLockout(t *testing.T) {
+// loginFrom signs the seeded admin in with the password from addr and
+// answers the status.
+func loginFrom(t *testing.T, h http.Handler, addr string) int {
+	t.Helper()
+	req := httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(loginBody(metadb.DefaultAdminName, testAdminPassword, seededAdminCode(t))))
+	req.Header.Set("Content-Type", "application/json")
+	req.RemoteAddr = addr
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec.Code
+}
+
+func TestAWrongPollSecretCountsOnTheSecretLockout(t *testing.T) {
 	h := newTestAPI(t)
 	link := mintDeviceLink(t, h, testToken, testAdminPassword)
 	const phone, guesser = "198.51.100.60:1000", "203.0.113.50:1000"
@@ -404,6 +422,9 @@ func TestAWrongPollSecretCountsOnTheLoginLockout(t *testing.T) {
 	}
 	if rec := phoneReq(t, h, "/api/auth/device-link/poll", pollBody(claim), phone); rec.Code != 202 {
 		t.Fatalf("the phone's own poll: %d %s, want 202", rec.Code, rec.Body)
+	}
+	if code := loginFrom(t, h, guesser); code != 200 {
+		t.Fatalf("a password sign-in from the address locked out of secrets: %d, want 200", code)
 	}
 }
 

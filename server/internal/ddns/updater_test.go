@@ -1143,3 +1143,19 @@ func TestReplacingAHealthyConnectionOnlyHeartbeats(t *testing.T) {
 		t.Fatalf("replace threw away a working connection: %+v", got)
 	}
 }
+
+// The names service's update answer names the address the records now hold,
+// which the server then dials to verify its certificate: only a public IPv4
+// address is dialled, so a service answering a private or link-local one
+// cannot point the probe into this server's own network.
+func TestAnUpdateAnswerMustNameAPublicIPv4(t *testing.T) {
+	for ip, ok := range map[string]bool{
+		"203.0.113.7": true,
+		"10.0.0.1":    false, "127.0.0.1": false, "169.254.169.254": false,
+		"2001:db8::1": false, "": false, "not-an-ip": false,
+	} {
+		if err := checkUpdateIP(ip); (err == nil) != ok {
+			t.Errorf("checkUpdateIP(%q) = %v, want ok=%v", ip, err, ok)
+		}
+	}
+}

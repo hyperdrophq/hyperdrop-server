@@ -294,12 +294,13 @@ func (h *handler) denyDeviceLink(w http.ResponseWriter, r *http.Request) {
 }
 
 // The phone's half, unauthenticated: the scanned secret is the claim's only
-// credential and the claim's poll secret the poll's. Both share the login
-// lockout like spendInvite: a locked-out address is refused before any
-// lookup, every unknown or malformed secret counts as a wrong password
-// does, and only a poll that collects a token clears the address's guessed
-// secrets. A pending poll counts nothing either way, so a phone waiting on
-// its owner is never locked out by its own polling.
+// credential and the claim's poll secret the poll's. Both count on the
+// address's secret lockout like spendInvite (admitSecretGuess): a locked-out
+// address is refused before any lookup, every unknown or malformed secret
+// counts as a wrong password does, and only a poll that collects a token
+// clears the address's guessed secrets. A pending poll counts nothing
+// either way, so a phone waiting on its owner is never locked out by its
+// own polling.
 
 // wellFormedLinkSecret reports whether s is 32 bytes of unpadded base64url,
 // the shape of every secret and poll secret the server mints.
@@ -326,7 +327,7 @@ const deviceLinkTarget = "device-link"
 // desktop, and the claim id and poll secret the phone polls with.
 func (h *handler) claimDeviceLink(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
-	att, ok := h.admitLogin(w, r, now)
+	att, ok := h.admitSecretGuess(w, r, now)
 	if !ok {
 		return
 	}
@@ -368,7 +369,7 @@ func (h *handler) claimDeviceLink(w http.ResponseWriter, r *http.Request) {
 // login answers it.
 func (h *handler) pollDeviceLink(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
-	att, ok := h.admitLogin(w, r, now)
+	att, ok := h.admitSecretGuess(w, r, now)
 	if !ok {
 		return
 	}

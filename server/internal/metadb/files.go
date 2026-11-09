@@ -170,6 +170,9 @@ func (db *DB) DeclareFile(shareID, path string, size int64) (f File, err error) 
 		} else if !errors.Is(err, ErrNotFound) {
 			return err
 		}
+		if err := checkPendingLimit(tx, h.owner, 1); err != nil {
+			return err
+		}
 		now := time.Now()
 		if err := insertPending(tx, shareID, path, size, now); err != nil {
 			return err
@@ -223,6 +226,35 @@ func checkFileLimit(tx *sql.Tx, owner string, quota int64, adding int) error {
 	}
 	if held+int64(adding) > limit {
 		return fmt.Errorf("%w: the account may hold %d files", ErrQuota, limit)
+	}
+	return nil
+}
+
+// checkPendingLimit refuses declaring adding more rows to the account owner
+// when, with the rows it already has awaiting upload, that would pass the
+// file limit of its quota: a declared row costs no byte, so the byte quota
+// alone would let an account leave the volume rows without number. Rows
+// awaiting upload are a share's files less its committed ones, read over the
+// owner's shares; tx is the writing transaction, so two declarations cannot
+// each find the last places free.
+func checkPendingLimit(tx *sql.Tx, owner string, adding int) error {
+	if adding <= 0 {
+		return nil
+	}
+	var quota int64
+	if err := tx.QueryRow(`SELECT quota_bytes FROM users WHERE username = ?`, owner).Scan(&quota); err != nil {
+		return err
+	}
+	limit := FileLimit(quota)
+	if limit == 0 {
+		return nil
+	}
+	var pending int64
+	if err := tx.QueryRow(`SELECT coalesce(sum(files - committed), 0) FROM shares WHERE owner = ?`, owner).Scan(&pending); err != nil {
+		return err
+	}
+	if pending+int64(adding) > limit {
+		return fmt.Errorf("%w: the account may have %d files awaiting upload", ErrQuota, limit)
 	}
 	return nil
 }

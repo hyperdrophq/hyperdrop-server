@@ -303,13 +303,14 @@ func TestPatchChangesTheRole(t *testing.T) {
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"role":"admin"`) {
 		t.Fatalf("promote: %d %s", rec.Code, rec.Body)
 	}
-	confirmTOTPInStore(t, um, "alice")
+	_, recovery := confirmTOTPInStore(t, um, "alice")
 	if rec := doReq(t, h, "GET", "/api/users", alice, ""); rec.Code != 200 {
 		t.Fatalf("promoted alice on the admin route: %d %s", rec.Code, rec.Body)
 	}
 	// The original admin is an ordinary account to the promoted one: its
-	// limits are editable and it can be demoted by ANOTHER admin.
-	rec = doReq(t, h, "PATCH", "/api/users/admin", alice, `{"quotaBytes":5,"role":"user"}`)
+	// limits are editable and it can be demoted by ANOTHER admin, on that
+	// admin's own step-up.
+	rec = doReq(t, h, "PATCH", "/api/users/admin", alice, `{"quotaBytes":5,"role":"user","currentPassword":"alice-pw","totp":"`+recovery[0]+`"}`)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"role":"user"`) {
 		t.Fatalf("demote the first admin: %d %s", rec.Code, rec.Body)
 	}
@@ -368,5 +369,38 @@ func TestResettingAPlainUsersPasswordNeedsTheStepUp(t *testing.T) {
 	}
 	if rec := doReq(t, h, "GET", "/api/me", alice, ""); rec.Code != 200 {
 		t.Fatalf("alice's token after the refused resets: %d, want 200", rec.Code)
+	}
+}
+
+// Taking another admin's access away (a demotion, a suspension, an expiry)
+// takes the caller's step-up like deleting one does: a stolen admin token
+// alone must not be able to lock every other admin out.
+func TestLockingAnotherAdminOutNeedsTheStepUp(t *testing.T) {
+	h, um, _ := newMultiUserAPI(t)
+	if _, err := um.CreateUser("bob", "bob-pw-long", metadb.RoleAdmin, metadb.Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{`{"role":"user"}`, `{"disabled":true}`, `{"accountExpiresAt":"2099-01-01T00:00:00Z"}`} {
+		rec := doReqBare(t, h, "PATCH", "/api/users/bob", testToken, body)
+		if rec.Code != 403 || errCode(t, rec.Body.String()) != "step-up-required" {
+			t.Fatalf("PATCH bob %s without a step-up = %d %s, want 403 step-up-required", body, rec.Code, rec.Body)
+		}
+	}
+	if u, err := um.User("bob"); err != nil || !u.IsAdmin() || u.Disabled || u.AccountExpiresAt != nil {
+		t.Fatalf("bob after the refused edits: %+v %v", u, err)
+	}
+	// The same edits on a plain user, and limits on an admin, ask nothing.
+	seedUser(t, um, "carol")
+	for _, body := range []string{`{"disabled":true}`, `{"accountExpiresAt":"2099-01-01T00:00:00Z"}`} {
+		if rec := doReqBare(t, h, "PATCH", "/api/users/carol", testToken, body); rec.Code != 200 {
+			t.Fatalf("PATCH carol %s = %d %s", body, rec.Code, rec.Body)
+		}
+	}
+	if rec := doReqBare(t, h, "PATCH", "/api/users/bob", testToken, `{"quotaBytes":5}`); rec.Code != 200 {
+		t.Fatalf("a limit on bob = %d %s", rec.Code, rec.Body)
+	}
+	rec := doReq(t, h, "PATCH", "/api/users/bob", testToken, `{"disabled":true,"currentPassword":"`+testAdminPassword+`"`+seededAdminTOTP(t)+`}`)
+	if rec.Code != 200 {
+		t.Fatalf("suspend bob with the step-up = %d %s", rec.Code, rec.Body)
 	}
 }

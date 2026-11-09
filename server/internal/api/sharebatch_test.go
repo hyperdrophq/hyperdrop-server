@@ -112,7 +112,7 @@ func TestBatchEditSetsPasswordOnEveryShare(t *testing.T) {
 	h := newTestAPI(t)
 	a := createShare(t, h, "one")
 	b := createShare(t, h, "two")
-	body := fmt.Sprintf(`{"ids":[%q,%q],"password":"secret"}`, a, b)
+	body := fmt.Sprintf(`{"ids":[%q,%q],"password":"secret-share"}`, a, b)
 	rec := doReq(t, h, "POST", "/api/shares/edit", testToken, body)
 	if rec.Code != 200 {
 		t.Fatalf("status = %d body %s", rec.Code, rec.Body)

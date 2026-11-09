@@ -89,8 +89,8 @@ func TestHashPasswordLeavesAnEmptyOneEmpty(t *testing.T) {
 	if !ok || hash != "" {
 		t.Fatalf("hash = %q ok = %v", hash, ok)
 	}
-	hash, ok = hashPassword(w, "hunter2")
-	if !ok || hash == "" || hash == "hunter2" {
+	hash, ok = hashPassword(w, "hunter2-share")
+	if !ok || hash == "" || hash == "hunter2-share" {
 		t.Fatalf("a real password must hash, got %q", hash)
 	}
 }

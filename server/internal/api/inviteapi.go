@@ -12,12 +12,14 @@ import (
 // app does when a hdjoin2 link is opened, so an invited person is signed
 // in without typing the password the invite also carries. The invite is
 // spent by the exchange (metadb.SpendInvite); a second device with the
-// same link signs in with the password. Shares the login lockout, so a
-// guessed invite costs what a guessed password does, and an invite is
-// refused for an account with a second factor rather than bypassing it.
+// same link signs in with the password. A guess counts on the address's
+// secret lockout (admitSecretGuess), so a guessed invite costs what a
+// guessed password does without locking the address out of signing in, and
+// an invite is refused for an account with a second factor rather than
+// bypassing it.
 func (h *handler) spendInvite(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
-	att, ok := h.admitLogin(w, r, now)
+	att, ok := h.admitSecretGuess(w, r, now)
 	if !ok {
 		return
 	}

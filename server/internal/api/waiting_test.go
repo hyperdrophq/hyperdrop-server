@@ -200,7 +200,7 @@ func TestZipPendingShowsWaitingPage(t *testing.T) {
 func TestWaitingPagePasswordGated(t *testing.T) {
 	h := newTestAPI(t)
 	rec := doReq(t, h, "POST", "/api/shares", testToken,
-		`{"name":"secret","password":"hunter2","files":[{"path":"a.txt","size":5}]}`)
+		`{"name":"secret","password":"hunter2-share","files":[{"path":"a.txt","size":5}]}`)
 	if rec.Code != 201 {
 		t.Fatalf("create = %d %s", rec.Code, rec.Body)
 	}

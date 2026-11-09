@@ -100,13 +100,18 @@ func sharePasswordHash(password string) (string, error) {
 
 // hashPassword is sharePasswordHash for a handler holding the writer: it
 // answers the refusal itself and reports whether the caller should carry on.
-// A share password longer than bcrypt reads is 400 password-too-long, the
-// account passwords' bound and code; a share password has no minimum.
+// A share password set here is a chosen password under the accounts' rule
+// (checkChosenPassword: 8 to 72 bytes, not among the most common; 400
+// password-too-short, password-too-long, or the too-common message), since
+// the share's lanes slow a guesser down but cannot save a four-digit PIN. An
+// empty password removes the password and is not judged; a password already
+// stored is never measured, so a share set before the rule still opens.
 func hashPassword(w http.ResponseWriter, password string) (string, bool) {
-	if len(password) > maxPasswordBytes {
-		writeErrorCode(w, http.StatusBadRequest, "password-too-long",
-			"a share password can be at most 72 bytes long")
-		return "", false
+	if password != "" {
+		if err := checkChosenPassword(password); err != nil {
+			writeRefusal(w, err)
+			return "", false
+		}
 	}
 	hash, err := sharePasswordHash(password)
 	if err != nil {

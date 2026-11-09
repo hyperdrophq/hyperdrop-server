@@ -306,7 +306,7 @@ func TestWebSignInSharesTheLoginLockout(t *testing.T) {
 	f := newWebFixture(t, true)
 	const a = "198.51.100.1:4000"
 	for i := 1; i <= pwFailLimit; i++ {
-		rec := f.req(t, "POST", "/api/web/session", "", `{"username":"alice","password":"wrong"}`, from(a))
+		rec := f.req(t, "POST", "/api/web/session", "", `{"username":"alice","password":"wrong-share"}`, from(a))
 		want := 401
 		if i == pwFailLimit {
 			want = 429
@@ -336,11 +336,11 @@ func TestWebSignInSharesTheLoginLockout(t *testing.T) {
 func TestWebSignInCounterDoesNotTellNamesApart(t *testing.T) {
 	f := newWebFixture(t, true)
 	for i := 1; i <= laneFree+1; i++ {
-		if rec := f.req(t, "POST", "/api/web/session", "", `{"username":"nobody","password":"wrong"}`, from("203.0.113."+strconv.Itoa(i)+":4000")); rec.Code != 401 {
+		if rec := f.req(t, "POST", "/api/web/session", "", `{"username":"nobody","password":"wrong-share"}`, from("203.0.113."+strconv.Itoa(i)+":4000")); rec.Code != 401 {
 			t.Fatalf("wrong web sign-in %d at a name no account has: %d %s, want 401", i, rec.Code, rec.Body)
 		}
 	}
-	rec := f.req(t, "POST", "/api/web/session", "", `{"username":"nobody","password":"wrong"}`, from("203.0.113.99:4000"))
+	rec := f.req(t, "POST", "/api/web/session", "", `{"username":"nobody","password":"wrong-share"}`, from("203.0.113.99:4000"))
 	if rec.Code != 429 || !strings.Contains(rec.Body.String(), accountWait) {
 		t.Fatalf("a name no account has: %d %s, want 429 with the account's wait", rec.Code, rec.Body)
 	}
@@ -525,7 +525,7 @@ func TestSignOutRevokesServerSide(t *testing.T) {
 // the name, domain and path its unlock set, and nothing that is not one.
 func TestSignOutClearsShareAccessCookies(t *testing.T) {
 	f := newWebFixture(t, true)
-	rec := doReq(t, f.h, "POST", "/api/shares", f.aliceDevice, `{"name":"p","password":"first"}`)
+	rec := doReq(t, f.h, "POST", "/api/shares", f.aliceDevice, `{"name":"p","password":"first-share"}`)
 	if rec.Code != 201 {
 		t.Fatalf("create = %d %s", rec.Code, rec.Body)
 	}
@@ -533,7 +533,7 @@ func TestSignOutClearsShareAccessCookies(t *testing.T) {
 	unmarshal(t, rec, &made)
 	uploadGetSlugAs(t, f.h, f.aliceDevice, made.ID, "a.txt", "hello")
 
-	unlock := httptest.NewRequest("POST", "/unlock/"+made.ID, strings.NewReader("password=first&next=/share/"+made.ID))
+	unlock := httptest.NewRequest("POST", "/unlock/"+made.ID, strings.NewReader("password=first-share&next=/share/"+made.ID))
 	unlock.Host = webAppHost
 	unlock.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	unlocked := httptest.NewRecorder()

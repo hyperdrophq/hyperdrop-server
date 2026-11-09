@@ -22,7 +22,7 @@ func doReqFormFrom(t *testing.T, h http.Handler, path, body, remoteAddr string) 
 
 func protectedShare(t *testing.T, h http.Handler) string {
 	t.Helper()
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"secret","password":"hunter2"}`)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"secret","password":"hunter2-share"}`)
 	var cr struct{ ID string }
 	unmarshal(t, rec, &cr)
 	uploadGetSlug(t, h, cr.ID, "a.txt", "data")
@@ -32,7 +32,7 @@ func protectedShare(t *testing.T, h http.Handler) string {
 func TestPasswordLockoutBlocksTenthFailure(t *testing.T) {
 	h := newTestAPI(t)
 	id := protectedShare(t, h)
-	wrong := url.Values{"password": {"nope"}}.Encode()
+	wrong := url.Values{"password": {"nope-share"}}.Encode()
 
 	for i := 0; i < pwFailLimit-1; i++ {
 		rec := doReqFormFrom(t, h, "/unlock/"+id, wrong, "203.0.113.9:4321")
@@ -50,7 +50,7 @@ func TestPasswordLockoutBlocksTenthFailure(t *testing.T) {
 	}
 
 	// Even the CORRECT password is refused while blocked.
-	right := url.Values{"password": {"hunter2"}}.Encode()
+	right := url.Values{"password": {"hunter2-share"}}.Encode()
 	rec = doReqFormFrom(t, h, "/unlock/"+id, right, "203.0.113.9:9999")
 	if rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("correct password while blocked = %d, want 429", rec.Code)
@@ -69,8 +69,8 @@ func TestPasswordLockoutBlocksTenthFailure(t *testing.T) {
 func TestPasswordSuccessResetsLockoutCounter(t *testing.T) {
 	h := newTestAPI(t)
 	id := protectedShare(t, h)
-	wrong := url.Values{"password": {"nope"}}.Encode()
-	right := url.Values{"password": {"hunter2"}}.Encode()
+	wrong := url.Values{"password": {"nope-share"}}.Encode()
+	right := url.Values{"password": {"hunter2-share"}}.Encode()
 
 	for i := 0; i < pwFailLimit-1; i++ {
 		doReqFormFrom(t, h, "/unlock/"+id, wrong, "203.0.113.9:4321")
@@ -90,20 +90,20 @@ func TestQueryPasswordCountsTowardLockout(t *testing.T) {
 
 	// Wrong ?pw= guesses on the public route burn the same per-IP budget.
 	for i := 0; i < pwFailLimit; i++ {
-		req := httptest.NewRequest("GET", "/share/"+id+"?pw=nope", nil)
+		req := httptest.NewRequest("GET", "/share/"+id+"?pw=nope-share", nil)
 		req.RemoteAddr = "203.0.113.9:4321"
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 	}
 	// Correct ?pw= from the now-blocked IP is ignored.
-	req := httptest.NewRequest("GET", "/share/"+id+"?pw=hunter2", nil)
+	req := httptest.NewRequest("GET", "/share/"+id+"?pw=hunter2-share", nil)
 	req.RemoteAddr = "203.0.113.9:4321"
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("blocked ?pw= = %d, want 429", rec.Code)
 	}
-	right := url.Values{"password": {"hunter2"}}.Encode()
+	right := url.Values{"password": {"hunter2-share"}}.Encode()
 	if sub := doReqFormFrom(t, h, "/unlock/"+id, right, "203.0.113.9:4321"); sub.Code != http.StatusTooManyRequests {
 		t.Fatalf("form submit after ?pw= lockout = %d, want 429", sub.Code)
 	}

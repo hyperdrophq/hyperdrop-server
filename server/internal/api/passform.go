@@ -271,10 +271,15 @@ func (h *handler) scopedValueExp(scope, value, id string, gen int) (time.Time, b
 
 // openDests are the Sec-Fetch-Dest values a browser sends when a PERSON is
 // opening the file: a plugin or a media element re-requesting what the tab
-// already navigated to. They are honoured on the file origin; the ones left
-// out (iframe, frame, fencedframe, script, style, font, the worker family,
-// manifest, xslt) only ever come from a page pulling the response INTO itself
-// somewhere it can read it.
+// already navigated to. They are honoured on the file origin from the
+// visitor's own context and this server's own pages, never from another
+// site's page: a sibling host under the same registrable domain (another
+// name under hyperdrop.link, which is no public suffix) is same-site, so a
+// browser sends the Lax cookie with that page's image, and the answer would
+// tell the page whether its visitor has the share unlocked and the picture's
+// size. The ones left out (iframe, frame, fencedframe, script, style, font,
+// the worker family, manifest, xslt) only ever come from a page pulling the
+// response INTO itself somewhere it can read it.
 var openDests = map[string]bool{
 	"image": true, "video": true, "audio": true, "track": true,
 	"embed": true, "object": true,
@@ -320,6 +325,12 @@ func (h *handler) cookieHonoured(r *http.Request) bool {
 			r.Header.Get("Sec-Fetch-Site") == "same-origin"
 	}
 	if openDests[dest] {
+		switch r.Header.Get("Sec-Fetch-Site") {
+		case "cross-site":
+			return false
+		case "same-site":
+			return h.embeddedByOwnPage(r)
+		}
 		return true
 	}
 	// Everything else asks to pull the response INTO a page. A protected

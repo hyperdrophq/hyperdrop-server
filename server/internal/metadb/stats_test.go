@@ -116,7 +116,7 @@ func TestPendingFilesComeFromTheDeclaredStamp(t *testing.T) {
 	if _, err := db.DeclareFile(old.ID, "late", 1); err != nil {
 		t.Fatal(err)
 	}
-	refs, err := db.PendingFiles(time.Now().Add(time.Second))
+	refs, err := db.PendingFiles(time.Now().Add(time.Second), PendingRef{}, 10000)
 	if err != nil || len(refs) != 3 {
 		t.Fatalf("all pending: %v, %v", refs, err)
 	}
@@ -128,18 +128,18 @@ func TestPendingFilesComeFromTheDeclaredStamp(t *testing.T) {
 	if refs[2].Path != "late" {
 		t.Fatalf("oldest first: %v", refs)
 	}
-	if refs, _ := db.PendingFiles(time.Now().Add(-time.Hour)); len(refs) != 0 {
+	if refs, _ := db.PendingFiles(time.Now().Add(-time.Hour), PendingRef{}, 10000); len(refs) != 0 {
 		t.Fatalf("nothing declared an hour ago: %v", refs)
 	}
 	commit(t, db, old.ID, "a", 1)
-	refs, _ = db.PendingFiles(time.Now().Add(time.Second))
+	refs, _ = db.PendingFiles(time.Now().Add(time.Second), PendingRef{}, 10000)
 	if len(refs) != 2 {
 		t.Fatalf("a committed row leaves the pending set: %v", refs)
 	}
 	if err := db.RemovePending(old.ID, "b"); err != nil {
 		t.Fatal(err)
 	}
-	if refs, _ := db.PendingFiles(time.Now().Add(time.Second)); len(refs) != 1 || refs[0].Path != "late" {
+	if refs, _ := db.PendingFiles(time.Now().Add(time.Second), PendingRef{}, 10000); len(refs) != 1 || refs[0].Path != "late" {
 		t.Fatalf("after RemovePending: %v", refs)
 	}
 }
@@ -214,5 +214,45 @@ func TestDeleteEmptyShareRechecksEveryReasonToKeep(t *testing.T) {
 	}
 	if ok, err := db.DeleteEmptyShare("nope", cutoff); ok || err != nil {
 		t.Fatalf("invalid id: %v, %v", ok, err)
+	}
+}
+
+// The stalled sweep's candidate list is bounded: a volume holding more
+// pending rows than one pass should touch answers the oldest limit of them,
+// and the rest wait for the next pass.
+func TestPendingFilesAnswersAtMostTheLimit(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	mustShare(t, db, CreateOptions{Name: "many", Owner: "alice", Files: []PendingFile{
+		{Path: "a", Size: 1}, {Path: "b", Size: 1}, {Path: "c", Size: 1}}})
+	refs, err := db.PendingFiles(time.Now().Add(time.Hour), PendingRef{}, 2)
+	if err != nil || len(refs) != 2 {
+		t.Fatalf("PendingFiles(limit 2) = %d rows, %v; want 2", len(refs), err)
+	}
+	refs, err = db.PendingFiles(time.Now().Add(time.Hour), PendingRef{}, 10)
+	if err != nil || len(refs) != 3 {
+		t.Fatalf("PendingFiles(limit 10) = %d rows, %v; want 3", len(refs), err)
+	}
+}
+
+// The sweep pages through the pending rows with a cursor: the rows after
+// the one it last examined, in (declared_at, share, path) order, so a batch
+// of rows it keeps does not hide the rows behind them from every pass.
+func TestPendingFilesContinuesAfterACursor(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	d := mustShare(t, db, CreateOptions{Name: "many", Owner: "alice", Files: []PendingFile{
+		{Path: "a", Size: 1}, {Path: "b", Size: 1}, {Path: "c", Size: 1}}})
+	later := time.Now().Add(time.Hour)
+	first, err := db.PendingFiles(later, PendingRef{}, 2)
+	if err != nil || len(first) != 2 || first[0].Path != "a" || first[1].Path != "b" {
+		t.Fatalf("first page = %v, %v; want a, b", first, err)
+	}
+	second, err := db.PendingFiles(later, first[1], 2)
+	if err != nil || len(second) != 1 || second[0].Path != "c" || second[0].ShareID != d.ID {
+		t.Fatalf("second page = %v, %v; want c", second, err)
+	}
+	if rest, _ := db.PendingFiles(later, second[0], 2); len(rest) != 0 {
+		t.Fatalf("past the last row = %v, want none", rest)
 	}
 }

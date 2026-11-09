@@ -196,7 +196,12 @@ func (h *handler) admitStepUp(r *http.Request, now time.Time) (*pwAttempt, time.
 	username := reqUser(r).Username
 	own := "account:" + username
 	if id := h.callerToken(r).ID; id != "" {
-		own = stepUpTokenKey(id)
+		// A device signed in through a link, a phone sign-in or a web
+		// sign-in counts under the token that approved it, up the chain
+		// (metadb.TokenLineageRoot): a stolen token that signs in devices
+		// of its own gets no fresh set of guesses with each, and so cannot
+		// keep the account's shared wait renewed from them.
+		own = stepUpTokenKey(h.db.TokenLineageRoot(id))
 	}
 	return h.limits.login.admit(now, append(addrKeys(clientIP(r)), own, stepUpAccountKey(username))...)
 }

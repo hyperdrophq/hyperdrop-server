@@ -125,12 +125,12 @@ func TestDownloadResumeHeaders(t *testing.T) {
 // Range also works through the password gate once the access cookie is set.
 func TestDownloadResumeThroughPasswordGate(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"secret","password":"hunter2"}`)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"secret","password":"hunter2-share"}`)
 	var cr struct{ ID string }
 	unmarshal(t, rec, &cr)
 	slug := uploadGetSlug(t, h, cr.ID, "data.bin", "0123456789")
 
-	body := url.Values{"password": {"hunter2"}, "next": {"/share/" + cr.ID}}.Encode()
+	body := url.Values{"password": {"hunter2-share"}, "next": {"/share/" + cr.ID}}.Encode()
 	sub := doReqForm(t, h, "POST", "/unlock/"+cr.ID, body)
 	cookie := strings.SplitN(sub.Header().Get("Set-Cookie"), ";", 2)[0]
 

@@ -75,18 +75,18 @@ func TestEveryPayloadAnswerIsRevalidated(t *testing.T) {
 	}
 	id, slug := setup(`{"name":"open","media":true}`)
 	check("open", id, slug, "", "no-cache")
-	pid, pslug := setup(`{"name":"secret","media":true,"password":"hunter2"}`)
-	check("protected", pid, pslug, unlockCookie(t, h, pid, "hunter2"), "private, no-cache")
+	pid, pslug := setup(`{"name":"secret","media":true,"password":"hunter2-share"}`)
+	check("protected", pid, pslug, unlockCookie(t, h, pid, "hunter2-share"), "private, no-cache")
 }
 
 func TestALapsedCookieMeetsTheFormNotACachedFile(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"secret","password":"hunter2"}`)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"secret","password":"hunter2-share"}`)
 	var cr struct{ ID string }
 	unmarshal(t, rec, &cr)
 	slug := uploadGetSlug(t, h, cr.ID, "a.txt", "data")
 	p := "/view/" + cr.ID + "/" + slug
-	first := doReqHeaders(t, h, "GET", p, map[string]string{"Cookie": unlockCookie(t, h, cr.ID, "hunter2")})
+	first := doReqHeaders(t, h, "GET", p, map[string]string{"Cookie": unlockCookie(t, h, cr.ID, "hunter2-share")})
 	etag := first.Header().Get("ETag")
 	if first.Code != 200 || etag == "" {
 		t.Fatalf("first: %d etag %q", first.Code, etag)
@@ -106,7 +106,7 @@ func TestAPasswordAddedLaterReachesARevalidatingCache(t *testing.T) {
 	if etag == "" {
 		t.Fatal("no ETag")
 	}
-	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"password":"hunter2"}`); rec.Code != 200 {
+	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"password":"hunter2-share"}`); rec.Code != 200 {
 		t.Fatalf("patch = %d %s", rec.Code, rec.Body)
 	}
 	got := doReqHeaders(t, h, "GET", p, map[string]string{"If-None-Match": etag})
@@ -120,14 +120,14 @@ func TestAnUnchangedFileStillRevalidatesWithA304(t *testing.T) {
 	for _, protected := range []bool{false, true} {
 		body, cookie := `{"name":"s"}`, ""
 		if protected {
-			body = `{"name":"s","password":"hunter2"}`
+			body = `{"name":"s","password":"hunter2-share"}`
 		}
 		rec := doReq(t, h, "POST", "/api/shares", testToken, body)
 		var cr struct{ ID string }
 		unmarshal(t, rec, &cr)
 		slug := uploadGetSlug(t, h, cr.ID, "a.txt", "0123456789")
 		if protected {
-			cookie = unlockCookie(t, h, cr.ID, "hunter2")
+			cookie = unlockCookie(t, h, cr.ID, "hunter2-share")
 		}
 		p := "/view/" + cr.ID + "/" + slug
 		etag := doReqHeaders(t, h, "GET", p, map[string]string{"Cookie": cookie}).Header().Get("ETag")
@@ -144,12 +144,12 @@ func TestAnUnchangedFileStillRevalidatesWithA304(t *testing.T) {
 
 func TestTheThumbnailOfAProtectedShareIsNotKeptAfterTheCookie(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"Trip","media":true,"password":"letmein"}`)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"Trip","media":true,"password":"letmein-share"}`)
 	var cr struct{ ID string }
 	unmarshal(t, rec, &cr)
 	slug := uploadGetSlug(t, h, cr.ID, "a.jpg", "photo")
 	doReq(t, h, "PUT", "/api/shares/"+cr.ID+"/thumbs/"+slug, testToken, string(aJPEG(t, 8, 8)))
-	got := doReqHeaders(t, h, "GET", "/thumb/"+cr.ID+"/"+slug, map[string]string{"Cookie": unlockCookie(t, h, cr.ID, "letmein")})
+	got := doReqHeaders(t, h, "GET", "/thumb/"+cr.ID+"/"+slug, map[string]string{"Cookie": unlockCookie(t, h, cr.ID, "letmein-share")})
 	cc := got.Header().Get("Cache-Control")
 	if got.Code != 200 || cc != "private, no-cache" || strings.Contains(cc, "max-age") {
 		t.Fatalf("thumb: %d Cache-Control = %q", got.Code, cc)

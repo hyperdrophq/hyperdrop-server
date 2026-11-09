@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -158,7 +159,7 @@ func writeInboxRefusal(w http.ResponseWriter, err error) {
 // quota (507) -> a slot among the uploads in flight (429) -> the name
 // claim -> disk room -> the row, which charges the bytes to the inbox's
 // OWNER and enforces the link's own caps inside its transaction. The body
-// is read under an idle deadline.
+// is read under the idle cut and the pool's pace (pacedUpload).
 func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 	v, ok := h.visibleInbox(r)
 	if !ok {
@@ -223,7 +224,14 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	// Keyed like the lockouts: a host holding an IPv6 /64 holds 2^64
 	// addresses, and one per upload would take every slot.
-	releaseSlot, ok := h.inboxSlots.take(v.ID, addrKey(clientIP(r)))
+	addr := addrKey(clientIP(r))
+	if retry, out := h.limits.inboxFail.exhausted(addr, time.Now()); out {
+		w.Header().Set("Retry-After", strconv.Itoa(int(retry.Round(time.Second)/time.Second)))
+		writeErrorCode(w, http.StatusTooManyRequests, "rate-limited",
+			"too many uploads from your address failed just now, try again later")
+		return
+	}
+	releaseSlot, ok := h.inboxSlots.take(v.ID, addr)
 	if !ok {
 		w.Header().Set("Retry-After", "10")
 		writeErrorCode(w, http.StatusTooManyRequests, "rate-limited",
@@ -231,7 +239,7 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer releaseSlot()
-	src := &sourceBody{r: idleBody{r: r.Body, rc: http.NewResponseController(w)}}
+	src := &sourceBody{r: &pacedUpload{r: r.Body, rc: http.NewResponseController(w), floor: h.inboxSlots.floor}}
 	body := requestBody{r: src, src: src}
 	// The claim renames a colliding basename (blind share: a second sender
 	// must never overwrite the first) and keeps concurrent same-name
@@ -278,6 +286,7 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 	// resolves never shows it still arriving.
 	up.Finish()
 	if err != nil {
+		h.limits.inboxFail.allow(addr, time.Now())
 		h.fs.Discard(v.ID, chosen)
 		_ = h.db.RemovePending(v.ID, chosen)
 		writeInboxRefusal(w, err)
@@ -290,6 +299,7 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		// A one-shot body has no resume state: whatever stayed staged goes
 		// with the row, or it would sit outside every cap and sweep.
+		h.limits.inboxFail.allow(addr, time.Now())
 		h.fs.Discard(v.ID, chosen)
 		_ = h.db.RemovePending(v.ID, chosen)
 		writeInboxRefusal(w, err)

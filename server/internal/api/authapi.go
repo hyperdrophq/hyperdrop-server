@@ -216,6 +216,25 @@ func (h *handler) admitLogin(w http.ResponseWriter, r *http.Request, now time.Ti
 	return att, ok
 }
 
+// secretGuessPrefix starts the key of an address's guesses at the secrets
+// that sign a device in without a password: an invite, a device link's
+// secret and its poll secret. They are counted apart from the address's
+// sign-in failures with the same limit and block, so a guessed secret costs
+// what a guessed password does, while a handful of malformed ones from an
+// office's or a carrier's address locks that address out of invites and
+// device links, never out of signing in with a password.
+const secretGuessPrefix = "secret:"
+
+// admitSecretGuess admits one guess at a sign-in secret from the caller's
+// address, or answers the lockout and reports false.
+func (h *handler) admitSecretGuess(w http.ResponseWriter, r *http.Request, now time.Time) (*pwAttempt, bool) {
+	att, until, ok := h.limits.login.admit(now, secretGuessPrefix+addrKey(clientIP(r)))
+	if !ok {
+		writeLoginLockedOut(w, until, now)
+	}
+	return att, ok
+}
+
 // lockedOutBy settles att as a wrong guess at target and, when that locks
 // the caller out, answers the lockout with write and reports true; otherwise
 // the caller answers its own refusal.

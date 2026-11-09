@@ -63,8 +63,8 @@ func fileReq(path, dest, mode string, cookies []*http.Cookie) *http.Request {
 // same-origin privilege that makes any of these readable at all.
 func TestUploadedPageCannotReadAnUnlockedShareAsADocumentSubresource(t *testing.T) {
 	h := withDomain(t, "share.example.com")
-	id, slug := createProtectedFile(t, h, "pw123", "a.txt", "TOP-SECRET-PAYLOAD")
-	cookies := unlockCookies(t, h, id, "pw123")
+	id, slug := createProtectedFile(t, h, "pw123-share", "a.txt", "TOP-SECRET-PAYLOAD")
+	cookies := unlockCookies(t, h, id, "pw123-share")
 
 	for _, dest := range []string{"iframe", "frame", "fencedframe", "script", "style", "worker"} {
 		rec := httptest.NewRecorder()
@@ -80,8 +80,8 @@ func TestUploadedPageCannotReadAnUnlockedShareAsADocumentSubresource(t *testing.
 // read an uploaded page can attempt.
 func TestScriptedFetchOnTheFileOriginIsRefused(t *testing.T) {
 	h := withDomain(t, "share.example.com")
-	id, slug := createProtectedFile(t, h, "pw123", "a.txt", "TOP-SECRET-PAYLOAD")
-	cookies := unlockCookies(t, h, id, "pw123")
+	id, slug := createProtectedFile(t, h, "pw123-share", "a.txt", "TOP-SECRET-PAYLOAD")
+	cookies := unlockCookies(t, h, id, "pw123-share")
 
 	for _, mode := range []string{"cors", "no-cors", "same-origin"} {
 		rec := httptest.NewRecorder()
@@ -143,8 +143,8 @@ func TestOrdinaryFilesAreNotSandboxed(t *testing.T) {
 // tests above.
 func TestNavigationWithAValidCookieStillGetsTheFile(t *testing.T) {
 	h := withDomain(t, "share.example.com")
-	id, slug := createProtectedFile(t, h, "pw123", "a.txt", "TOP-SECRET-PAYLOAD")
-	cookies := unlockCookies(t, h, id, "pw123")
+	id, slug := createProtectedFile(t, h, "pw123-share", "a.txt", "TOP-SECRET-PAYLOAD")
+	cookies := unlockCookies(t, h, id, "pw123-share")
 
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, fileReq("/view/"+id+"/"+slug, "document", "navigate", cookies))
@@ -163,8 +163,8 @@ func TestNavigationWithAValidCookieStillGetsTheFile(t *testing.T) {
 // mode=navigate, so the pair separates them.
 func TestSavingAProtectedLinkToDiskKeepsTheCookie(t *testing.T) {
 	h := withDomain(t, "share.example.com")
-	id, slug := createProtectedFile(t, h, "pw123", "a.txt", "TOP-SECRET-PAYLOAD")
-	cookies := unlockCookies(t, h, id, "pw123")
+	id, slug := createProtectedFile(t, h, "pw123-share", "a.txt", "TOP-SECRET-PAYLOAD")
+	cookies := unlockCookies(t, h, id, "pw123-share")
 
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, fileReq("/download/"+id+"/"+slug, "empty", "navigate", cookies))
@@ -177,8 +177,8 @@ func TestSavingAProtectedLinkToDiskKeepsTheCookie(t *testing.T) {
 // itself) must keep working: the headers are a hint, not an authorisation.
 func TestPlainClientWithNoSecFetchHeadersStillGetsTheFile(t *testing.T) {
 	h := withDomain(t, "share.example.com")
-	id, slug := createProtectedFile(t, h, "pw123", "a.txt", "TOP-SECRET-PAYLOAD")
-	cookies := unlockCookies(t, h, id, "pw123")
+	id, slug := createProtectedFile(t, h, "pw123-share", "a.txt", "TOP-SECRET-PAYLOAD")
+	cookies := unlockCookies(t, h, id, "pw123-share")
 
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, fileReq("/view/"+id+"/"+slug, "", "", cookies))
@@ -194,8 +194,8 @@ func TestPlainClientWithNoSecFetchHeadersStillGetsTheFile(t *testing.T) {
 // with an upload still running reloads itself every 1.5 s.
 func TestStatusPollFromOurOwnPageKeepsTheCookie(t *testing.T) {
 	h := withDomain(t, "share.example.com")
-	id, _ := createProtectedFile(t, h, "pw123", "a.txt", "TOP-SECRET-PAYLOAD")
-	cookies := unlockCookies(t, h, id, "pw123")
+	id, _ := createProtectedFile(t, h, "pw123-share", "a.txt", "TOP-SECRET-PAYLOAD")
+	cookies := unlockCookies(t, h, id, "pw123-share")
 
 	r := httptest.NewRequest("GET", "/share/"+id+"/status", nil)
 	r.Host = "share.example.com"
@@ -216,7 +216,7 @@ func TestStatusPollFromOurOwnPageKeepsTheCookie(t *testing.T) {
 // bypassable by asking for the JSON instead of the page.
 func TestStatusPollWithoutACookieIsStillRefused(t *testing.T) {
 	h := withDomain(t, "share.example.com")
-	id, _ := createProtectedFile(t, h, "pw123", "a.txt", "TOP-SECRET-PAYLOAD")
+	id, _ := createProtectedFile(t, h, "pw123-share", "a.txt", "TOP-SECRET-PAYLOAD")
 
 	r := httptest.NewRequest("GET", "/share/"+id+"/status", nil)
 	r.Host = "share.example.com"

@@ -954,19 +954,17 @@ EOF
 # With update_sandbox=yes, set where update_sandbox_works has passed on this
 # box, the unit runs the updater in a sandbox that lets it write $UPDATE_RW
 # alone. Its start limit is set so that a path unit re-triggering it never
-# exhausts the limit: a path unit whose service hits the limit stops
-# watching, and no update reaches the box again until someone logs in. Where
-# the probe fails the unit carries neither.
+# exhausts the limit on honest triggers: a path unit whose service hits the
+# limit stops watching, and no update reaches the box again until someone
+# logs in. The limit does not depend on the sandbox: systemd's default (five
+# starts in ten seconds) is what five files dropped into the staging
+# directory in a row would exhaust, sandbox or not.
 render_update_service() {
     cat <<EOF
 [Unit]
 Description=Install a staged HyperDrop server binary
-EOF
-    [ "${update_sandbox:-}" != yes ] || cat <<EOF
 StartLimitIntervalSec=1h
 StartLimitBurst=20
-EOF
-    cat <<EOF
 [Service]
 Type=oneshot
 ExecStart=$UPDATER

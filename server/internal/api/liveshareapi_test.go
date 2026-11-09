@@ -358,7 +358,7 @@ func TestPatchLiveSharePasswordAndExpiry(t *testing.T) {
 	h := newTestAPI(t)
 	sh := createLiveShare(t, h, testToken, liveShareCreateBodyOne)
 	rec := doReq(t, h, "PATCH", "/api/live-share/"+sh.ID, testToken,
-		`{"password":"secret","expiresInSeconds":3600}`)
+		`{"password":"secret-share","expiresInSeconds":3600}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PATCH: %d %s", rec.Code, rec.Body)
 	}
@@ -380,10 +380,10 @@ func TestPatchLiveSharePasswordAndExpiry(t *testing.T) {
 // as it does for a stored share (TestPasswordChangeRevokesCookies).
 func TestLivePasswordChangeRevokesCookies(t *testing.T) {
 	h := newTestAPI(t)
-	sh := createLiveShare(t, h, testToken, `{"name":"demo","password":"first","files":[`+
+	sh := createLiveShare(t, h, testToken, `{"name":"demo","password":"first-share","files":[`+
 		`{"path":"a.txt","size":5,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}]}`)
 
-	rec := doReqForm(t, h, "POST", "/unlock/"+sh.ID, "password=first&next=/share/"+sh.ID)
+	rec := doReqForm(t, h, "POST", "/unlock/"+sh.ID, "password=first-share&next=/share/"+sh.ID)
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("unlock status = %d: %s", rec.Code, rec.Body)
 	}
@@ -405,7 +405,7 @@ func TestLivePasswordChangeRevokesCookies(t *testing.T) {
 		t.Fatalf("cookie should grant access (302 to the file): %d %s", w.Code, w.Body)
 	}
 
-	for _, body := range []string{`{"password":"second"}`, `{"password":""}`, `{"password":"first"}`} {
+	for _, body := range []string{`{"password":"second-share"}`, `{"password":""}`, `{"password":"first-share"}`} {
 		if rec := doReq(t, h, "PATCH", "/api/live-share/"+sh.ID, testToken, body); rec.Code != http.StatusOK {
 			t.Fatalf("PATCH %s: %d %s", body, rec.Code, rec.Body)
 		}

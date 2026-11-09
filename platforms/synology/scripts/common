@@ -452,7 +452,12 @@ plain_file() {
 # enter, a relative name cannot be swapped, and renaming the directory itself
 # changes nothing for a process already in it.
 enter_private() {
+    # The directory entered must be the one named, where it was made: a link
+    # planted under its name would lead somewhere this user owns too (/tmp),
+    # which the owner check alone accepts.
+    want="$(cd "$(dirname "$1")" 2>/dev/null && pwd -P)/$(basename "$1")" || return 1
     cd "$1" || return 1
+    [ "$(pwd -P)" = "$want" ] || return 1
     # shellcheck disable=SC2012 # one directory, and ls is on every DSM
     [ "$(ls -ldn . 2>/dev/null | awk '{print $3}')" = "$(id -u)" ]
 }

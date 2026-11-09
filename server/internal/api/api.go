@@ -297,6 +297,7 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 		signInMeter: newSignInMeter(),
 		limits: rateLimits{
 			pw: newPWLimiter(), login: newPWLimiter(), create: newCreateLimiter(),
+			inboxFail: newTokenLimiter(inboxFailBurst, inboxFailPerHour),
 		},
 		dl: newDownloads(),
 		watch: watchState{

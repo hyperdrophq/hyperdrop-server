@@ -109,9 +109,9 @@ func TestEveryResponseCarriesNoSniff(t *testing.T) {
 // access hop (accesshop_test.go).
 func TestAccessCookieIsHostOnly(t *testing.T) {
 	h := withDomain(t, "share.example.com")
-	id := createShareWithPassword(t, h, "secret", "pw123")
+	id := createShareWithPassword(t, h, "secret", "pw123-share")
 
-	r := httptest.NewRequest("GET", "/share/"+id+"?pw=pw123", nil)
+	r := httptest.NewRequest("GET", "/share/"+id+"?pw=pw123-share", nil)
 	r.Host = "share.example.com"
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, r)
@@ -135,9 +135,9 @@ func TestAccessCookieIsHostOnly(t *testing.T) {
 // so the refusal belongs on the file origin.
 func TestAccessCookieIsNotHonouredForAScriptedFetch(t *testing.T) {
 	h := withDomain(t, "share.example.com")
-	id := createShareWithPassword(t, h, "secret", "pw123")
+	id := createShareWithPassword(t, h, "secret", "pw123-share")
 
-	unlock := httptest.NewRequest("GET", "/share/"+id+"?pw=pw123", nil)
+	unlock := httptest.NewRequest("GET", "/share/"+id+"?pw=pw123-share", nil)
 	unlock.Host = "share.example.com"
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, unlock)
@@ -213,9 +213,9 @@ func TestStatusAnswersOnTheFileOrigin(t *testing.T) {
 // metadata, never payload bytes.
 func TestProtectedStatusPollOnTheFileOriginHonoursTheCookie(t *testing.T) {
 	h := withDomain(t, "share.example.com")
-	id := createShareWithPassword(t, h, "secret", "pw123")
+	id := createShareWithPassword(t, h, "secret", "pw123-share")
 
-	unlock := httptest.NewRequest("GET", "/share/"+id+"?pw=pw123", nil)
+	unlock := httptest.NewRequest("GET", "/share/"+id+"?pw=pw123-share", nil)
 	unlock.Host = "share.example.com"
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, unlock)

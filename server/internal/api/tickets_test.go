@@ -197,7 +197,7 @@ func TestTicketOfAnotherUserOpensNothing(t *testing.T) {
 	h, db := newTestAPIWithUsers(t)
 	guest := seedUser(t, db, "guest")
 	id, slug := inboxWithFile(t, h)
-	rec := doReq(t, h, "POST", "/api/shares", guest, `{"name":"g","password":"pw"}`)
+	rec := doReq(t, h, "POST", "/api/shares", guest, `{"name":"g","password":"pw-share"}`)
 	if rec.Code != 201 {
 		t.Fatalf("create = %d %s", rec.Code, rec.Body)
 	}
@@ -356,7 +356,7 @@ func webTicketPath(t *testing.T, f webFixture, cookie, id, slug string) string {
 // the switch each leave it unspendable.
 func TestTicketDiesWithItsWebSession(t *testing.T) {
 	f := newWebFixture(t, false)
-	rec := doReq(t, f.h, "POST", "/api/shares", f.aliceDevice, `{"name":"a","password":"pw"}`)
+	rec := doReq(t, f.h, "POST", "/api/shares", f.aliceDevice, `{"name":"a","password":"pw-share"}`)
 	if rec.Code != 201 {
 		t.Fatalf("create = %d %s", rec.Code, rec.Body)
 	}

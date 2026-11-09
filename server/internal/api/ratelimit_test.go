@@ -979,3 +979,104 @@ func TestAddrKeysAddsTheIPv6Prefixes(t *testing.T) {
 		t.Fatalf("addrKeys(mapped IPv4) = %v", got)
 	}
 }
+
+// A share's lane spaces its guesses further apart the longer the guessing
+// goes on: the spacing doubles every laneFree wrong guesses past the free
+// ones, up to laneSpacingMax, so a guesser who never lets the lane rest gets
+// a few guesses an hour at most, not one every thirty seconds forever.
+func TestAShareLaneDoublesItsSpacingEveryTenFailures(t *testing.T) {
+	for _, lane := range []string{shareLaneKey("abc"), shareCrossLaneKey("abc")} {
+		l := newPWLimiter()
+		now := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
+		for range laneFree {
+			guess(t, l, now, "abc", lane)
+		}
+		want := laneSpacing
+		for tier := 0; tier < 8; tier++ {
+			for range laneFree {
+				guess(t, l, now, "abc", lane)
+				if _, until, ok := l.admit(now.Add(want-time.Second), lane); ok || !until.Equal(now.Add(want)) {
+					t.Fatalf("%s tier %d: a guess %v before the spacing: admitted %v until %v, want refused until %v",
+						lane, tier, time.Second, ok, until, now.Add(want))
+				}
+				now = now.Add(want)
+			}
+			want = min(2*want, laneSpacingMax)
+		}
+		if want != laneSpacingMax {
+			t.Fatalf("%s: the spacing never reached its cap", lane)
+		}
+	}
+}
+
+// A lane that has escalated does not start over after one quiet hour: each
+// quiet hour forgets laneFree of its failures, so a guesser who pauses to
+// reset the lane gains less than one who keeps going, and a share that was
+// under attack loosens by degrees.
+func TestAnEscalatedShareLaneLoosensOneTierPerQuietHour(t *testing.T) {
+	l := newPWLimiter()
+	t0 := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
+	lane := shareLaneKey("abc")
+	now := t0
+	// 30 failures: the third tier, 2 minutes apart.
+	for i := 0; i < 3*laneFree; i++ {
+		guess(t, l, now, "abc", lane)
+		if i >= laneFree {
+			now = now.Add(laneSpacingMax)
+		}
+	}
+	l.mu.Lock()
+	l.lastPrune = now.Add(3 * laneQuiet) // hold the sweep off the quiet lane
+	l.mu.Unlock()
+	// One quiet hour forgets ten: twenty remain, the second tier, so the
+	// next guess holds the lane for a minute.
+	quiet := now.Add(laneQuiet)
+	guess(t, l, quiet, "abc", lane)
+	if _, until, ok := l.admit(quiet.Add(2*laneSpacing-time.Second), lane); ok || !until.Equal(quiet.Add(2*laneSpacing)) {
+		t.Fatalf("after one quiet hour: admitted %v until %v, want refused until %v", ok, until, quiet.Add(2*laneSpacing))
+	}
+	// Three quiet hours from there forget the rest: the lane is free again.
+	free := quiet.Add(3 * laneQuiet)
+	for i := range laneFree {
+		att, _, ok := l.admit(free, lane)
+		if !ok {
+			t.Fatalf("guess %d after three quiet hours refused", i+1)
+		}
+		att.failed("abc")
+	}
+}
+
+// Only the share lanes escalate: an account's sign-in lane keeps its flat
+// spacing, because the owner signs in on it too.
+func TestASignInLaneKeepsItsFlatSpacing(t *testing.T) {
+	l := newPWLimiter()
+	now := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
+	const lane = "signin:alice"
+	for i := 0; i < 4*laneFree; i++ {
+		if i > laneFree {
+			now = now.Add(laneSpacing)
+		}
+		guess(t, l, now, "alice", lane)
+	}
+	if _, until, ok := l.admit(now.Add(laneSpacing-time.Second), lane); ok || !until.Equal(now.Add(laneSpacing)) {
+		t.Fatalf("after 40 failures: admitted %v until %v, want refused until %v", ok, until, now.Add(laneSpacing))
+	}
+}
+
+// Eviction ranks a throttled lane by when it frees: an escalated share lane
+// stays throttled for a quiet hour per ten failures, so a fresher flat lane
+// goes first, and a flood of names cannot reset a share's spacing.
+func TestEvictLaneKeepsAnEscalatedLaneOverAFresherFlatOne(t *testing.T) {
+	l := newPWLimiter()
+	now := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
+	l.mu.Lock()
+	l.lanes[shareLaneKey("abc")] = &laneState{escalating: true, fails: 4 * laneFree, lastFail: now.Add(-50 * time.Minute), nextAt: now.Add(time.Minute)}
+	l.lanes["signin:bob"] = &laneState{fails: laneFree + 1, lastFail: now.Add(-10 * time.Minute), nextAt: now.Add(time.Second)}
+	ok := l.evictLane(now)
+	_, shareKept := l.lanes[shareLaneKey("abc")]
+	_, bobKept := l.lanes["signin:bob"]
+	l.mu.Unlock()
+	if !ok || !shareKept || bobKept {
+		t.Fatalf("evicted=%v share kept=%v bob kept=%v; want the flat lane evicted", ok, shareKept, bobKept)
+	}
+}

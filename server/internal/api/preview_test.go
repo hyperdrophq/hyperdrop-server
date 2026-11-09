@@ -239,7 +239,7 @@ func TestZipCardGeneratesNoArchive(t *testing.T) {
 func TestProtectedShareCardHidesName(t *testing.T) {
 	h := newTestAPI(t)
 	rec := doReq(t, h, "POST", "/api/shares", testToken,
-		`{"name":"secret-merger-docs","password":"hunter2"}`)
+		`{"name":"secret-merger-docs","password":"hunter2-share"}`)
 	if rec.Code != 201 {
 		t.Fatalf("create status = %d body %s", rec.Code, rec.Body)
 	}
@@ -491,7 +491,7 @@ func TestNonMP4GetsNoPlayableCard(t *testing.T) {
 
 func TestProtectedVideoRevealsNothing(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"demo","password":"s3cret"}`)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"demo","password":"s3cret-share"}`)
 	if rec.Code != 201 {
 		t.Fatalf("create status = %d body %s", rec.Code, rec.Body)
 	}

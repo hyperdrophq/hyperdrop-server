@@ -294,6 +294,9 @@ type rateLimits struct {
 	// create throttles share creation per account (non-admins; an admin owns
 	// the box).
 	create *createLimiter
+	// inboxFail bounds, per address, the anonymous uploads that fail after
+	// their row is declared (inboxslots.go).
+	inboxFail *createLimiter
 }
 
 // visibleShareVia answers the question every public route asks first: does

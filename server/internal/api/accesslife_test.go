@@ -75,14 +75,14 @@ func unlockBothOrigins(t *testing.T, h http.Handler, id, form string) (app, file
 // both origins; leaving it unticked, for 24 hours. The hop carries the kind.
 func TestTheUnlockLifetimeFollowsTheCheckbox(t *testing.T) {
 	_, h := splitHandler(t)
-	id, slug := hopShare(t, h, "s3cret")
+	id, slug := hopShare(t, h, "s3cret-share")
 	next := "&next=" + url.QueryEscape("/view/"+id+"/"+slug)
 
-	app, file, _, _ := unlockBothOrigins(t, h, id, "password=s3cret&keep=1"+next)
+	app, file, _, _ := unlockBothOrigins(t, h, id, "password=s3cret-share&keep=1"+next)
 	wantLifetime(t, "ticked, app origin", app, accessKeepTTL)
 	wantLifetime(t, "ticked, file origin", file, accessKeepTTL)
 
-	app, file, _, _ = unlockBothOrigins(t, h, id, "password=s3cret"+next)
+	app, file, _, _ = unlockBothOrigins(t, h, id, "password=s3cret-share"+next)
 	wantLifetime(t, "unticked, app origin", app, accessTTL)
 	wantLifetime(t, "unticked, file origin", file, accessTTL)
 
@@ -96,7 +96,7 @@ func TestTheUnlockLifetimeFollowsTheCheckbox(t *testing.T) {
 // the other.
 func TestTheAccessHopCarriesTheKind(t *testing.T) {
 	hh, h := splitHandler(t)
-	id, _ := hopShare(t, h, "s3cret")
+	id, _ := hopShare(t, h, "s3cret-share")
 	gen := passwordGen(t, hh, id)
 	soon := time.Now().Add(time.Minute)
 	for _, keep := range []bool{false, true} {
@@ -119,9 +119,9 @@ func TestTheAccessHopCarriesTheKind(t *testing.T) {
 // attribute as the unlock set it.
 func TestAnAdmittedVisitRefreshesTheAccessCookie(t *testing.T) {
 	hh, h := splitHandler(t)
-	id, slug := hopShare(t, h, "s3cret")
+	id, slug := hopShare(t, h, "s3cret-share")
 	gen := passwordGen(t, hh, id)
-	_, _, appAttrs, fileAttrs := unlockBothOrigins(t, h, id, "password=s3cret&next="+url.QueryEscape("/view/"+id+"/"+slug))
+	_, _, appAttrs, fileAttrs := unlockBothOrigins(t, h, id, "password=s3cret-share&next="+url.QueryEscape("/view/"+id+"/"+slug))
 	now := time.Now()
 
 	for _, origin := range []struct {
@@ -174,7 +174,7 @@ func TestAnAdmittedVisitRefreshesTheAccessCookie(t *testing.T) {
 // never the unticked one's.
 func TestAnUntickedCookieCannotBecomeKept(t *testing.T) {
 	hh, h := splitHandler(t)
-	id, _ := hopShare(t, h, "s3cret")
+	id, _ := hopShare(t, h, "s3cret-share")
 	gen := passwordGen(t, hh, id)
 	exp := time.Now().Add(20 * time.Hour)
 	unticked := hh.signAccess(id, gen, exp, false)
@@ -202,14 +202,14 @@ func TestAnUntickedCookieCannotBecomeKept(t *testing.T) {
 // Changing the share's password signs out both kinds, on both origins.
 func TestAPasswordChangeRefusesBothKinds(t *testing.T) {
 	hh, h := splitHandler(t)
-	id, slug := hopShare(t, h, "s3cret")
+	id, slug := hopShare(t, h, "s3cret-share")
 	gen := passwordGen(t, hh, id)
 	exp := time.Now().Add(20 * time.Hour)
 	cookies := map[string]*http.Cookie{
 		"unticked": {Name: "hd_" + id, Value: hh.signAccess(id, gen, exp, false)},
 		"kept":     {Name: "hd_" + id, Value: hh.signAccess(id, gen, exp.Add(300*24*time.Hour), true)},
 	}
-	if rec := patchShare(t, h, id, `{"password":"another"}`); rec.Code != 200 {
+	if rec := patchShare(t, h, id, `{"password":"another-share"}`); rec.Code != 200 {
 		t.Fatalf("change: %d %s", rec.Code, rec.Body)
 	}
 	for name, c := range cookies {
@@ -231,8 +231,8 @@ func TestAPasswordChangeRefusesBothKinds(t *testing.T) {
 // origin and through the hop.
 func TestAPasswordQueryUnlocksUnticked(t *testing.T) {
 	_, h := splitHandler(t)
-	id, _ := hopShare(t, h, "s3cret")
-	rec := browse(t, h, "GET", hopApp, "/share/"+id+"?pw=s3cret&keep=1", "")
+	id, _ := hopShare(t, h, "s3cret-share")
+	rec := browse(t, h, "GET", hopApp, "/share/"+id+"?pw=s3cret-share&keep=1", "")
 	wantLifetime(t, "?pw= app origin", accessCookieOf(rec, id), accessTTL)
 	hop, _ := hopTarget(t, rec, id)
 	landed := browse(t, h, "GET", hopFile, hop, "")
@@ -247,16 +247,16 @@ func TestAFileLinkCookieFollowsTheSameRules(t *testing.T) {
 	id, _, key := protectedFileLink(t, h)
 	name := "hdf_" + key
 
-	ticked := doReqForm(t, h, "POST", "/f/"+key+"/unlock", url.Values{"password": {"hunter2"}, "keep": {"1"}}.Encode())
+	ticked := doReqForm(t, h, "POST", "/f/"+key+"/unlock", url.Values{"password": {"hunter2-share"}, "keep": {"1"}}.Encode())
 	wantLifetime(t, "ticked", cookieNamed(ticked, name), accessKeepTTL)
-	unticked := fileLinkUnlock(t, h, key, "hunter2", "")
+	unticked := fileLinkUnlock(t, h, key, "hunter2-share", "")
 	wantLifetime(t, "unticked", cookieNamed(unticked, name), accessTTL)
 	attrs := cookieAttrs(t, unticked, name)
 	if got := cookieAttrs(t, ticked, name); strings.Join(got, "; ") != strings.Join(attrs, "; ") {
 		t.Errorf("ticked attributes %q, unticked %q", got, attrs)
 	}
 	nav := map[string]string{"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}
-	pw := fileLinkReq(t, h, "GET", "/f/"+key+"?pw=hunter2&keep=1", nav)
+	pw := fileLinkReq(t, h, "GET", "/f/"+key+"?pw=hunter2-share&keep=1", nav)
 	wantLifetime(t, "?pw=", cookieNamed(pw, name), accessTTL)
 
 	gen := passwordGen(t, hh, id)
@@ -297,7 +297,7 @@ func TestAFileLinkCookieFollowsTheSameRules(t *testing.T) {
 	}
 
 	kept := &http.Cookie{Name: name, Value: hh.signFileAccess(key, gen, now.Add(300*24*time.Hour), true)}
-	if rec := patchShare(t, h, id, `{"password":"another"}`); rec.Code != 200 {
+	if rec := patchShare(t, h, id, `{"password":"another-share"}`); rec.Code != 200 {
 		t.Fatalf("change: %d %s", rec.Code, rec.Body)
 	}
 	if rec := fileLinkReq(t, h, "GET", "/f/"+key, nil, kept); rec.Body.String() == "data" || cookieNamed(rec, name) != nil {
@@ -309,7 +309,7 @@ func TestAFileLinkCookieFollowsTheSameRules(t *testing.T) {
 // with: an address leaks more easily than a cookie.
 func TestASiteGrantExpiresAfter12Hours(t *testing.T) {
 	hh, h := splitHandler(t)
-	id, _ := hopShare(t, h, "s3cret")
+	id, _ := hopShare(t, h, "s3cret-share")
 	v, err := hh.viewMeta(id)
 	if err != nil {
 		t.Fatal(err)
@@ -331,8 +331,8 @@ func TestASiteGrantExpiresAfter12Hours(t *testing.T) {
 // Every password page carries the "This is my computer" checkbox, unticked.
 func TestEveryPasswordFormOffersThisIsMyComputer(t *testing.T) {
 	_, h := splitHandler(t)
-	id, slug := hopShare(t, h, "s3cret")
-	inbox := createInbox(t, h, `{"name":"drop","receive":true,"password":"s3cret"}`)
+	id, slug := hopShare(t, h, "s3cret-share")
+	inbox := createInbox(t, h, `{"name":"drop","receive":true,"password":"s3cret-share"}`)
 	key := mintFileKey(t, h, testToken, id, slug)
 	for what, req := range map[string][2]string{
 		"share, app origin":  {hopApp, "/share/" + id},
@@ -379,7 +379,7 @@ func hdSetCookies(rec *httptest.ResponseRecorder, name string) []string {
 // a fresh copy of the app cookie's own kind.
 func TestALapsedFileOriginCopyIsRestoredFromTheAppOrigin(t *testing.T) {
 	hh, h := splitHandler(t)
-	id, slug := hopShare(t, h, "s3cret")
+	id, slug := hopShare(t, h, "s3cret-share")
 	gen := passwordGen(t, hh, id)
 	view := "/view/" + id + "/" + slug
 	app := &http.Cookie{Name: "hd_" + id, Value: hh.signAccess(id, gen, time.Now().Add(300*24*time.Hour), true)}
@@ -415,7 +415,7 @@ func TestALapsedFileOriginCopyIsRestoredFromTheAppOrigin(t *testing.T) {
 // A subresource load is never bounced.
 func TestTheReaccessBounceHappensOnce(t *testing.T) {
 	_, h := splitHandler(t)
-	id, slug := hopShare(t, h, "s3cret")
+	id, slug := hopShare(t, h, "s3cret-share")
 	view := "/view/" + id + "/" + slug
 	first := browse(t, h, "GET", hopFile, view, "")
 	u, err := url.Parse(first.Header().Get("Location"))
@@ -445,8 +445,8 @@ func TestTheReaccessBounceHappensOnce(t *testing.T) {
 // addresses; anything else lands on the share's page.
 func TestTheReaccessRouteIsNoOpenRedirect(t *testing.T) {
 	hh, h := splitHandler(t)
-	id, slug := hopShare(t, h, "s3cret")
-	other, otherSlug := hopShare(t, h, "s3cret")
+	id, slug := hopShare(t, h, "s3cret-share")
+	other, otherSlug := hopShare(t, h, "s3cret-share")
 	app := &http.Cookie{Name: "hd_" + id, Value: hh.signAccess(id, passwordGen(t, hh, id), time.Now().Add(20*time.Hour), false)}
 	for _, next := range []string{"https://evil.example/x", "//evil.example/view/" + id + "/" + slug,
 		"/view/" + other + "/" + otherSlug, "/share/" + id + "/status", "/unlock/" + id, ""} {
@@ -467,7 +467,7 @@ func TestTheReaccessRouteIsNoOpenRedirect(t *testing.T) {
 func TestNoOtherSignedValueOpensAShareOrAFileLink(t *testing.T) {
 	h, hh := newTestAPIParts(t)
 	id, slug, key := protectedFileLink(t, h)
-	other := createProtectedShare(t, h, "hunter2")
+	other := createProtectedShare(t, h, "hunter2-share")
 	gen := passwordGen(t, hh, id)
 	exp := time.Now().Add(20 * time.Hour)
 	for name, value := range map[string]string{
@@ -511,7 +511,7 @@ func TestTheReadOnlyRoutesRenewNothing(t *testing.T) {
 	if rec := fileLinkReq(t, h, "GET", "/f/"+key+"/status", nil, hdf); rec.Code != 200 || len(rec.Header().Values("Set-Cookie")) != 0 {
 		t.Errorf("file link status = %d, Set-Cookie %q", rec.Code, rec.Header().Values("Set-Cookie"))
 	}
-	inbox := createInbox(t, h, `{"name":"drop","receive":true,"password":"s3cret"}`)
+	inbox := createInbox(t, h, `{"name":"drop","receive":true,"password":"s3cret-share"}`)
 	ic := &http.Cookie{Name: "hd_" + inbox, Value: hh.signAccess(inbox, passwordGen(t, hh, inbox), due, false)}
 	req := httptest.NewRequest("PUT", "/receive/"+inbox+"/files/note.txt", strings.NewReader("hello"))
 	req.AddCookie(ic)
@@ -541,8 +541,8 @@ func TestAnAdmittedAnswerIsPrivate(t *testing.T) {
 	// A site folder's address without its slash is a 301, which a shared
 	// cache keeps unless it is told otherwise.
 	sh, sp := splitHandler(t)
-	site := protectedSite(t, sp, "s3cret")
-	grant, _ := liveGrant(t, sp, site, "s3cret")
+	site := protectedSite(t, sp, "s3cret-share")
+	grant, _ := liveGrant(t, sp, site, "s3cret-share")
 	cookie := &http.Cookie{Name: "hd_" + site, Value: sh.signAccess(site, passwordGen(t, sh, site), due, false)}
 	rec = fileGetWith(t, sp, "/site/"+site+"/"+grant+"/docs", navigate, []*http.Cookie{cookie})
 	if rec.Code != http.StatusMovedPermanently || len(hdSetCookies(rec, "hd_"+site)) != 1 || !sharedCacheRefuses(rec) {
@@ -562,7 +562,7 @@ func sharedCacheRefuses(rec *httptest.ResponseRecorder) bool {
 // page loading the file does.
 func TestAnEmbedFromAnotherSiteRenewsNothing(t *testing.T) {
 	hh, h := splitHandler(t)
-	id, slug := hopShare(t, h, "s3cret")
+	id, slug := hopShare(t, h, "s3cret-share")
 	due := &http.Cookie{Name: "hd_" + id, Value: hh.signAccess(id, passwordGen(t, hh, id), time.Now().Add(2*time.Hour), false)}
 	view := "https://" + hopFile + "/view/" + id + "/" + slug
 	for name, tc := range map[string]struct {
@@ -585,8 +585,8 @@ func TestAnEmbedFromAnotherSiteRenewsNothing(t *testing.T) {
 // page under a live grant passes siteGate and serveFile.
 func TestARequestRenewsOnce(t *testing.T) {
 	hh, h := splitHandler(t)
-	id := protectedSite(t, h, "s3cret")
-	grant, _ := liveGrant(t, h, id, "s3cret")
+	id := protectedSite(t, h, "s3cret-share")
+	grant, _ := liveGrant(t, h, id, "s3cret-share")
 	due := &http.Cookie{Name: "hd_" + id, Value: hh.signAccess(id, passwordGen(t, hh, id), time.Now().Add(2*time.Hour), false)}
 	rec := fileGetWith(t, h, "/site/"+id+"/"+grant+"/index.html", navigate, []*http.Cookie{due})
 	if rec.Code != 200 {
@@ -602,7 +602,7 @@ func TestARequestRenewsOnce(t *testing.T) {
 // straight on with no cookie, and an expired share answers 404.
 func TestTheReaccessRouteKeepsTheKindAndTheShareRules(t *testing.T) {
 	hh, h := splitHandler(t)
-	id, slug := hopShare(t, h, "s3cret")
+	id, slug := hopShare(t, h, "s3cret-share")
 	view := "/view/" + id + "/" + slug
 	unticked := &http.Cookie{Name: "hd_" + id, Value: hh.signAccess(id, passwordGen(t, hh, id), time.Now().Add(20*time.Hour), false)}
 	rehop := browse(t, h, "GET", hopApp, reaccessPrefix+id+"?next="+url.QueryEscape(view), "", unticked)
@@ -635,5 +635,33 @@ func TestTheReaccessRouteKeepsTheKindAndTheShareRules(t *testing.T) {
 	}
 	if rec := browse(t, h, "GET", hopApp, reaccessPrefix+expired.ID+"?next=/share/"+expired.ID, ""); rec.Code != http.StatusNotFound {
 		t.Fatalf("expired share re-access = %d, want 404", rec.Code)
+	}
+}
+
+// An embed from another site is not served on the unlock either: a sibling
+// host under the same registrable domain is same-site, so a browser sends
+// the Lax cookie with its image, and without this rule that page could tell
+// whether its visitor has the share unlocked and what size the picture is.
+// This server's own page embedding the file is served.
+func TestAnEmbedFromAnotherSiteIsNotServed(t *testing.T) {
+	hh, h := splitHandler(t)
+	id, slug := hopShare(t, h, "s3cret-share")
+	due := &http.Cookie{Name: "hd_" + id, Value: hh.signAccess(id, passwordGen(t, hh, id), time.Now().Add(2*time.Hour), false)}
+	view := "https://" + hopFile + "/view/" + id + "/" + slug
+	for name, tc := range map[string]struct {
+		headers map[string]string
+		served  bool
+	}{
+		"cross-site image":           {map[string]string{"Sec-Fetch-Dest": "image", "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "no-cors"}, false},
+		"a sibling site's image":     {map[string]string{"Sec-Fetch-Dest": "image", "Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "no-cors", "Referer": "https://other.example.com/"}, false},
+		"a sibling site's embed":     {map[string]string{"Sec-Fetch-Dest": "embed", "Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "navigate", "Referer": "https://other.example.com/"}, false},
+		"this server's page's image": {map[string]string{"Sec-Fetch-Dest": "image", "Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "no-cors", "Referer": "https://" + hopApp + "/share/" + id}, true},
+		"the file's own page":        {map[string]string{"Sec-Fetch-Dest": "video", "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "no-cors"}, true},
+		"a navigation":               {navigate, true},
+	} {
+		rec := fileLinkReq(t, h, "GET", view, tc.headers, due)
+		if got := rec.Code == http.StatusOK && rec.Body.String() == "protected bytes"; got != tc.served {
+			t.Errorf("%s: served=%v, want %v (%d %q)", name, got, tc.served, rec.Code, rec.Header().Get("Content-Type"))
+		}
 	}
 }

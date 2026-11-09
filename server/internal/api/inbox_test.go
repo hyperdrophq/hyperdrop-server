@@ -107,7 +107,7 @@ func TestPatchInboxCloseReopenAndNote(t *testing.T) {
 	for name, body := range map[string]string{
 		"entry":     `{"entry":"index.html"}`,
 		"expiry":    `{"expiresInSeconds":60}`,
-		"scheduled": `{"password":"pw","applyInSeconds":60}`,
+		"scheduled": `{"password":"pw-share","applyInSeconds":60}`,
 	} {
 		if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, body); rec.Code != 400 {
 			t.Errorf("%s on request = %d %s", name, rec.Code, rec.Body)
@@ -281,7 +281,7 @@ func TestInboxPageStates(t *testing.T) {
 // PUT behind the unlock cookie, and the unlock POST keeps working for it.
 func TestInboxPasswordGate(t *testing.T) {
 	h := newTestAPI(t)
-	id := createInbox(t, h, `{"name":"inbox","receive":true,"password":"pw1"}`)
+	id := createInbox(t, h, `{"name":"inbox","receive":true,"password":"pw1-share"}`)
 	rec := doReq(t, h, "GET", "/receive/"+id, "", "")
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "password") {
 		t.Fatalf("protected page = %d", rec.Code)
@@ -291,7 +291,7 @@ func TestInboxPasswordGate(t *testing.T) {
 	}
 	// ?pw= on the request's OWN page mints the cookie (the /share route
 	// rightly 404s a request, so the shared unlockCookies helper cannot).
-	unlock := httptest.NewRequest("GET", "/receive/"+id+"?pw=pw1", nil)
+	unlock := httptest.NewRequest("GET", "/receive/"+id+"?pw=pw1-share", nil)
 	unlockRec := httptest.NewRecorder()
 	h.ServeHTTP(unlockRec, unlock)
 	cookies := unlockRec.Result().Cookies()
@@ -416,7 +416,7 @@ func TestVisitorCookieIsReusedNotReminted(t *testing.T) {
 // access cookie, and holding one must not open a protected link.
 func TestVisitorCookieGrantsNoAccess(t *testing.T) {
 	h := newTestAPI(t)
-	id := createInbox(t, h, `{"name":"inbox","receive":true,"password":"hunter2"}`)
+	id := createInbox(t, h, `{"name":"inbox","receive":true,"password":"hunter2-share"}`)
 	if visitorCookieName(id) == "hd_"+id {
 		t.Fatal("visitor and access cookie names collide")
 	}
@@ -699,5 +699,37 @@ func TestPatchMaxFilesAboveTheBoundStoresTheBound(t *testing.T) {
 	rec := doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
 	if !strings.Contains(rec.Body.String(), fmt.Sprintf(`"maxFiles":%d`, metadb.InboxMaxFiles)) {
 		t.Fatalf("read: %s", rec.Body)
+	}
+}
+
+// A sender whose anonymous uploads keep failing after their row is declared
+// (a body cut short) is refused for a while: each such failure costs the
+// server two write transactions and wakes the owner's devices twice, and a
+// stranger's address gets inboxFailBurst of them an hour.
+func TestAnAddressWhoseInboxUploadsKeepFailingIsPaused(t *testing.T) {
+	h := newTestAPI(t)
+	id := createInbox(t, h, `{"name":"inbox","receive":true}`)
+	shortBody := func(addr string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("PUT", "/receive/"+id+"/files/a.txt", strings.NewReader("x"))
+		req.ContentLength = 5
+		req.RemoteAddr = addr
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	for i := 0; i < inboxFailBurst; i++ {
+		if rec := shortBody("203.0.113.9:1000"); rec.Code != 400 {
+			t.Fatalf("short body %d = %d %s, want 400", i+1, rec.Code, rec.Body)
+		}
+	}
+	if rec := shortBody("203.0.113.9:1000"); rec.Code != 429 || rec.Header().Get("Retry-After") == "" {
+		t.Fatalf("after %d failures: %d %s (Retry-After %q), want 429", inboxFailBurst, rec.Code, rec.Body, rec.Header().Get("Retry-After"))
+	}
+	// A good upload from the paused address waits too; another address's goes through.
+	if rec := doReqFrom(t, h, "PUT", "/receive/"+id+"/files/b.txt", "", "ok", "203.0.113.9:1000"); rec.Code != 429 {
+		t.Fatalf("a good upload from the paused address = %d, want 429", rec.Code)
+	}
+	if rec := doReqFrom(t, h, "PUT", "/receive/"+id+"/files/b.txt", "", "ok", "198.51.100.7:1000"); rec.Code != 201 {
+		t.Fatalf("another address's upload = %d %s, want 201", rec.Code, rec.Body)
 	}
 }

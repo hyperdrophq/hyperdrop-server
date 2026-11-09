@@ -121,8 +121,14 @@ const pwBusyRetry = 5 * time.Second
 // together, and never blocks: it admits laneFree wrong guesses, then one
 // every laneSpacing, until laneQuiet passes with no failure, which frees it
 // again. Whoever spreads guesses over many addresses therefore gets at most
-// laneFree plus one per laneSpacing. Each refusal's Retry-After is
-// laneSpacing at most, but while someone keeps guessing, the owner signing
+// laneFree plus one per laneSpacing. A SHARE's lanes escalate on top of that
+// (laneState.escalating): their spacing doubles every laneFree wrong guesses
+// past the free ones, up to laneSpacingMax, and a quiet hour forgets laneFree
+// failures rather than all of them, so a guesser who never lets the lane
+// rest gets a few guesses an hour and one who pauses to reset it gains
+// less than one who keeps going. An account's sign-in lane stays flat,
+// because the owner signs in on it too. Each refusal's Retry-After is the
+// lane's spacing at most, but while someone keeps guessing, the owner signing
 // in on the same lane with a password alone (a new browser, an app) may wait
 // as long as that lasts. A kept browser, phone sign-in and a linked device
 // read no stranger lane, and an administrator's password reset frees it, so
@@ -137,10 +143,11 @@ const pwBusyRetry = 5 * time.Second
 //   - sharex:<id>, the lane of the password guesses another website
 //     makes a browser send at a share (shareCrossLaneKey).
 const (
-	laneFree    = 10
-	laneSpacing = 30 * time.Second
-	laneQuiet   = pwFailWindow
-	laneMaxKeys = 1 << 16
+	laneFree       = 10
+	laneSpacing    = 30 * time.Second
+	laneSpacingMax = 10 * time.Minute
+	laneQuiet      = pwFailWindow
+	laneMaxKeys    = 1 << 16
 )
 
 const (
@@ -149,6 +156,12 @@ const (
 	shareLanePrefix  = "share:"
 	shareCrossPrefix = "sharex:"
 )
+
+// laneEscalates reports whether the lane key spaces its guesses further
+// apart the longer the guessing lasts: a share's lanes do.
+func laneEscalates(key string) bool {
+	return strings.HasPrefix(key, shareLanePrefix) || strings.HasPrefix(key, shareCrossPrefix)
+}
 
 // isLaneKey reports whether key names a lane rather than an address or an
 // account.
@@ -170,24 +183,81 @@ func shareCrossLaneKey(id string) string { return shareCrossPrefix + id }
 
 // laneState is one lane: the failures since it was last free, the attempts
 // admitted and not yet settled, the latest failure, and the earliest a
-// guess past the free ones is admitted again.
+// guess past the free ones is admitted again. An escalating lane
+// (laneEscalates) spaces its guesses by tier and forgets its failures a
+// tier per quiet hour; any other lane spaces them laneSpacing apart and
+// forgets them all after one.
 type laneState struct {
+	escalating       bool
 	fails, inFlight  int
 	lastFail, nextAt time.Time
 }
 
-// quiet reports whether the lane's failures are all older than laneQuiet,
-// which frees it at now.
+// quiet reports whether the lane's failures have all been forgotten at now,
+// which frees it.
 func (e *laneState) quiet(now time.Time) bool {
-	return e.fails > 0 && now.Sub(e.lastFail) >= laneQuiet
+	return e.fails > 0 && e.failsAt(now) == 0
 }
 
-// failsAt is the lane's failures that still count at now.
+// failsAt is the lane's failures that still count at now: none once
+// laneQuiet has passed since the last, or, on an escalating lane, laneFree
+// fewer for every laneQuiet that has.
 func (e *laneState) failsAt(now time.Time) int {
-	if e.quiet(now) {
+	if e.fails == 0 {
 		return 0
 	}
-	return e.fails
+	hours := int(now.Sub(e.lastFail) / laneQuiet)
+	if hours <= 0 {
+		return e.fails
+	}
+	if !e.escalating {
+		return 0
+	}
+	return max(0, e.fails-laneFree*hours)
+}
+
+// settle writes the failures that still count at now into the lane, moving
+// the time they count from along with them, so a quiet hour is forgotten
+// once; a lane with no failure left has no spacing either.
+func (e *laneState) settle(now time.Time) {
+	if e.fails == 0 {
+		return
+	}
+	hours := int(now.Sub(e.lastFail) / laneQuiet)
+	if hours <= 0 {
+		return
+	}
+	e.fails = e.failsAt(now)
+	e.lastFail = e.lastFail.Add(time.Duration(hours) * laneQuiet)
+	if e.fails == 0 {
+		e.nextAt = time.Time{}
+	}
+}
+
+// freesAt is when the lane's failures are all forgotten with no further
+// guess: a quiet hour, or on an escalating lane a quiet hour per laneFree
+// failures.
+func (e *laneState) freesAt() time.Time {
+	hours := 1
+	if e.escalating {
+		hours = (e.fails + laneFree - 1) / laneFree
+	}
+	return e.lastFail.Add(time.Duration(hours) * laneQuiet)
+}
+
+// spacing is how long a guess past the free ones holds the lane: laneSpacing,
+// doubled on an escalating lane for every laneFree guesses past the free
+// ones, up to laneSpacingMax.
+func (e *laneState) spacing() time.Duration {
+	if !e.escalating {
+		return laneSpacing
+	}
+	tier := (e.fails + e.inFlight - laneFree) / laneFree
+	spacing := laneSpacing
+	for ; tier > 0 && spacing < laneSpacingMax; tier-- {
+		spacing *= 2
+	}
+	return min(spacing, laneSpacingMax)
 }
 
 // refusal reports whether the lane refuses a guess at now, and until when,
@@ -206,16 +276,14 @@ func (e *laneState) refusal(now time.Time) (time.Time, bool) {
 }
 
 // reserve holds one guess of a lane that does not refuse it at now: a lane
-// past its quiet hour starts free, and a guess past the free ones holds the
-// next for laneSpacing. For such a guess it answers the spacing it set and
-// the one it replaced, so an abandoned attempt can give its slot back
-// (pwAttempt.abandon).
+// settles what its quiet hours forgot, and a guess past the free ones holds
+// the next for the lane's spacing. For such a guess it answers the spacing
+// it set and the one it replaced, so an abandoned attempt can give its slot
+// back (pwAttempt.abandon).
 func (e *laneState) reserve(now time.Time) (prev, set time.Time, spaced bool) {
-	if e.quiet(now) {
-		e.fails, e.nextAt = 0, time.Time{}
-	}
+	e.settle(now)
 	if e.fails+e.inFlight >= laneFree {
-		prev, set, spaced = e.nextAt, now.Add(laneSpacing), true
+		prev, set, spaced = e.nextAt, now.Add(e.spacing()), true
 		e.nextAt = set
 	}
 	e.inFlight++
@@ -394,7 +462,7 @@ func (l *pwLimiter) admit(now time.Time, keys ...string) (*pwAttempt, time.Time,
 				if len(l.lanes) >= laneMaxKeys && !l.evictLane(now) {
 					continue
 				}
-				e = &laneState{}
+				e = &laneState{escalating: laneEscalates(k)}
 				l.lanes[k] = e
 			}
 			if prev, set, spaced := e.reserve(now); spaced {
@@ -506,7 +574,7 @@ func (l *pwLimiter) evictOne(now time.Time) bool {
 
 // evictLane drops one sampled lane, never one with an attempt in flight:
 // the one with the fewest failures among those still free, or, when every
-// candidate is spacing its guesses, the one whose quiet hour ends soonest.
+// candidate is spacing its guesses, the one that frees soonest (freesAt).
 // A flood of new names therefore takes the place of other new names, never
 // of a lane it is being throttled on. It reports false when every sampled
 // lane has an attempt in flight. Runs under l.mu.
@@ -527,7 +595,7 @@ func (l *pwLimiter) evictLane(now time.Time) bool {
 			}
 			continue
 		}
-		if ends := e.lastFail.Add(laneQuiet); throttled == "" || ends.Before(soonest) {
+		if ends := e.freesAt(); throttled == "" || ends.Before(soonest) {
 			throttled, soonest = k, ends
 		}
 	}

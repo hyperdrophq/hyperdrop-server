@@ -418,7 +418,7 @@ func TestAResumeWithoutAccessIsNotAnsweredWithTheForm(t *testing.T) {
 // the other origin: a redirect would end at the form all the same.
 func TestAResumeIsNeverBouncedToAForm(t *testing.T) {
 	_, h := splitHandler(t)
-	id, slug := hopShare(t, h, "s3cret")
+	id, slug := hopShare(t, h, "s3cret-share")
 	rec := fileLinkReq(t, h, "GET", "https://"+hopFile+"/download/"+id+"/"+slug, map[string]string{
 		"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document", "Range": "bytes=100-"})
 	if rec.Code != http.StatusUnauthorized {

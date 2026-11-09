@@ -386,6 +386,11 @@ for passthrough in HYPERDROP_ADMIN_USER HYPERDROP_BEHIND_NAT HYPERDROP_AUTO_UPDA
     fi
 done
 run_provisioner || exit 1
+# The provisioner has the password; nothing started from here on may: the
+# summary below runs the installed binary as the service user, and a process
+# of that user can read another's environment.
+shown_password=$HYPERDROP_ADMIN_PASSWORD
+unset HYPERDROP_ADMIN_PASSWORD
 
 # ------------------------------------------------------------- the summary
 
@@ -436,7 +441,7 @@ else
     say "    User:      $shown_user"
 fi
 if [ "$generated" = 1 ]; then
-    say "    Password:  $HYPERDROP_ADMIN_PASSWORD"
+    say "    Password:  $shown_password"
 else
     say "    Password:  the one you set"
 fi

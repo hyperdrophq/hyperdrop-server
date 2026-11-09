@@ -75,10 +75,10 @@ func TestAShortPasswordSetBeforeTheRuleStillSignsIn(t *testing.T) {
 	}
 }
 
-// A share password longer than bcrypt reads is 400 password-too-long on every
-// route that sets one, never a 500; 72 bytes and a short one are accepted,
-// since a share password has no minimum.
-func TestASharePasswordOverSeventyTwoBytesIsRefused(t *testing.T) {
+// A share password is a chosen password too (hashPassword): under 8 bytes
+// and over 72 are refused with the accounts' codes on every route a share
+// password is set, and a password of 8 to 72 bytes is taken.
+func TestASharePasswordIsEightToSeventyTwoBytes(t *testing.T) {
 	h, _, _ := newMultiUserAPI(t)
 	id := createShare(t, h, "kept")
 	live := createLiveShare(t, h, testToken, liveShareCreateBodyOne)
@@ -95,7 +95,10 @@ func TestASharePasswordOverSeventyTwoBytesIsRefused(t *testing.T) {
 			t.Errorf("%s %s = %d %s, want 400 password-too-long", tc.method, tc.path, rec.Code, rec.Body)
 		}
 	}
-	for _, pw := range []string{"1", strings.Repeat("y", 72)} {
+	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"password":"1234567"}`); rec.Code != http.StatusBadRequest || errCode(t, rec.Body.String()) != "password-too-short" {
+		t.Errorf("a 7-byte share password = %d %s, want 400 password-too-short", rec.Code, rec.Body)
+	}
+	for _, pw := range []string{"eight-ch", strings.Repeat("y", 72)} {
 		if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"password":"`+pw+`"}`); rec.Code != http.StatusOK {
 			t.Errorf("a %d-byte share password = %d %s, want 200", len(pw), rec.Code, rec.Body)
 		}

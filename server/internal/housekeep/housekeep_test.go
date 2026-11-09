@@ -239,6 +239,25 @@ func TestAManifestRowWithNothingStagedKeepsItsRowAndSlug(t *testing.T) {
 	if !found {
 		t.Fatalf("the declared row lost its place: %+v", got.Files)
 	}
+	// Past DeclaredLifetime with still nothing staged, the row is an upload
+	// that never came, and goes: the share stops promising a file that no
+	// byte backs, and the account's file limit gets the place back.
+	res = x.pass(x.now.Add(DeclaredLifetime + time.Hour))
+	if res.StalledErr != nil || res.StalledRows != 1 || res.StalledParts != 0 {
+		t.Fatalf("stalled past the lifetime: %+v, want the one row swept", res)
+	}
+	got, err = x.db.Share(d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range got.Files {
+		if f.Path == "later" {
+			t.Fatalf("the declared row survived its lifetime: %+v", f)
+		}
+	}
+	if len(got.Files) != 1 || got.Files[0].Path != "kept" {
+		t.Fatalf("the committed file did not survive: %+v", got.Files)
+	}
 }
 
 // A part no pending row leads to (its upload's row was withdrawn, or it is
@@ -635,5 +654,36 @@ func TestMissingFilesIgnoresPendingRowsAndPublishesTheCount(t *testing.T) {
 	p := &Pass{DB: x.db, FS: x.fs, Now: func() time.Time { return x.now }, MissingFiles: &shared}
 	if r := p.Run(); r.MissingFiles != 1 || shared.Load() != 1 {
 		t.Fatalf("missing=%d shared=%d, want 1 1 (the pending row is not counted)", r.MissingFiles, shared.Load())
+	}
+}
+
+// A pass examines a bounded batch of pending rows and the next pass takes
+// up after it: a row a pass keeps (a live upload) does not hide the rows
+// behind it from every pass.
+func TestTheStalledSweepPagesPastTheRowsItKeeps(t *testing.T) {
+	defer func(n int) { stalledBatch = n }(stalledBatch)
+	stalledBatch = 1
+	x := setup(t)
+	d := x.share(t, metadb.CreateOptions{Files: []metadb.PendingFile{{Path: "a-live", Size: 4}, {Path: "b-never", Size: 4}}})
+	x.upload(t, d.ID, "kept", "bytes")
+	if _, err := x.fs.WriteRange(d.ID, "a-live", strings.NewReader("abc"), sharefs.Range{Start: 0, End: 3}, 4, "s", nil); err != nil {
+		t.Fatal(err)
+	}
+	at := x.now.Add(DeclaredLifetime + time.Hour)
+	p := &Pass{DB: x.db, FS: x.fs, Now: func() time.Time { return at }}
+	if res := p.Run(); res.StalledErr != nil || res.StalledRows != 0 {
+		t.Fatalf("first pass: %+v, want the live row kept and nothing else examined", res)
+	}
+	if res := p.Run(); res.StalledErr != nil || res.StalledRows != 1 {
+		t.Fatalf("second pass: %+v, want the never-uploaded row swept", res)
+	}
+	got, err := x.db.Share(d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range got.Files {
+		if f.Path == "b-never" {
+			t.Fatal("the never-uploaded row survived the second pass")
+		}
 	}
 }

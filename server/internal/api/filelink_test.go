@@ -142,7 +142,7 @@ func TestFileLinkBareDomainRedirects(t *testing.T) {
 			}
 		}
 	}
-	req := httptest.NewRequest("POST", "/f/"+key+"/unlock", strings.NewReader("password=x"))
+	req := httptest.NewRequest("POST", "/f/"+key+"/unlock", strings.NewReader("password=xx-share"))
 	req.Host = "share.example.com"
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rec := httptest.NewRecorder()
@@ -242,7 +242,7 @@ func TestFileLinkGateRefusals(t *testing.T) {
 // file's slug and its key.
 func protectedFileLink(t *testing.T, h http.Handler) (id, slug, key string) {
 	t.Helper()
-	id = createProtectedShare(t, h, "hunter2")
+	id = createProtectedShare(t, h, "hunter2-share")
 	slug = uploadGetSlug(t, h, id, "a.txt", "data")
 	return id, slug, mintFileKey(t, h, testToken, id, slug)
 }
@@ -272,7 +272,7 @@ func TestFileLinkPassword(t *testing.T) {
 		t.Fatal("a wrong guess set the cookie")
 	}
 
-	rec = fileLinkUnlock(t, h, key, "hunter2", "/f/"+key+"/download")
+	rec = fileLinkUnlock(t, h, key, "hunter2-share", "/f/"+key+"/download")
 	if rec.Code != 303 || rec.Header().Get("Location") != "/f/"+key+"/download" {
 		t.Fatalf("right = %d %q", rec.Code, rec.Header().Get("Location"))
 	}
@@ -286,27 +286,27 @@ func TestFileLinkPassword(t *testing.T) {
 		t.Fatalf("with the cookie = %d %q", got.Code, got.Body)
 	}
 
-	for _, next := range []string{"/share/x", "/share/" + id, "/f/" + key + "?pw=x", "//evil.example/f/" + key,
+	for _, next := range []string{"/share/x", "/share/" + id, "/f/" + key + "?pw=xx-share", "//evil.example/f/" + key,
 		"https://evil.example/f/" + key, "/f/" + key + "/status", "/f/" + shareid.NewFileKey(), ""} {
-		rec = fileLinkUnlock(t, h, key, "hunter2", next)
+		rec = fileLinkUnlock(t, h, key, "hunter2-share", next)
 		if rec.Code != 303 || rec.Header().Get("Location") != "/f/"+key {
 			t.Errorf("next %q = %d %q, want /f/<key>", next, rec.Code, rec.Header().Get("Location"))
 		}
 	}
 
 	nav := map[string]string{"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}
-	rec = fileLinkReq(t, h, "GET", "/f/"+key+"/download?pw=hunter2", nav)
+	rec = fileLinkReq(t, h, "GET", "/f/"+key+"/download?pw=hunter2-share", nav)
 	if rec.Code != 303 || rec.Header().Get("Location") != "/f/"+key+"/download" || cookieNamed(rec, "hdf_"+key) == nil {
 		t.Fatalf("?pw= navigation = %d %q", rec.Code, rec.Header().Get("Location"))
 	}
-	if rec = fileLinkReq(t, h, "GET", "/f/"+key+"?pw=hunter2", nil); rec.Code != 200 || rec.Body.String() != "data" {
+	if rec = fileLinkReq(t, h, "GET", "/f/"+key+"?pw=hunter2-share", nil); rec.Code != 200 || rec.Body.String() != "data" {
 		t.Fatalf("?pw= without Fetch Metadata = %d %q", rec.Code, rec.Body)
 	}
-	if rec = fileLinkReq(t, h, "GET", "/f/"+key+"?pw=nope", nil); rec.Body.String() == "data" {
+	if rec = fileLinkReq(t, h, "GET", "/f/"+key+"?pw=nope-share", nil); rec.Body.String() == "data" {
 		t.Fatal("a wrong ?pw= served the file")
 	}
 
-	wrong := url.Values{"password": {"nope"}}.Encode()
+	wrong := url.Values{"password": {"nope-share"}}.Encode()
 	for i := 0; i < pwFailLimit-1; i++ {
 		if rec := doReqFormFrom(t, h, "/f/"+key+"/unlock", wrong, "203.0.113.50:1"); rec.Code != 401 {
 			t.Fatalf("guess %d = %d", i+1, rec.Code)
@@ -315,7 +315,7 @@ func TestFileLinkPassword(t *testing.T) {
 	if rec := doReqFormFrom(t, h, "/f/"+key+"/unlock", wrong, "203.0.113.50:1"); rec.Code != 429 {
 		t.Fatalf("guess %d = %d, want 429", pwFailLimit, rec.Code)
 	}
-	right := url.Values{"password": {"hunter2"}}.Encode()
+	right := url.Values{"password": {"hunter2-share"}}.Encode()
 	if rec := doReqFormFrom(t, h, "/f/"+key+"/unlock", right, "203.0.113.50:2"); rec.Code != 429 || cookieNamed(rec, "hdf_"+key) != nil {
 		t.Fatalf("the right password while locked out = %d", rec.Code)
 	}
@@ -324,14 +324,14 @@ func TestFileLinkPassword(t *testing.T) {
 func TestFileLinkCookieDiesWithAPasswordChange(t *testing.T) {
 	h := newTestAPI(t)
 	id, _, key := protectedFileLink(t, h)
-	c := cookieNamed(fileLinkUnlock(t, h, key, "hunter2", ""), "hdf_"+key)
+	c := cookieNamed(fileLinkUnlock(t, h, key, "hunter2-share", ""), "hdf_"+key)
 	if c == nil {
 		t.Fatal("no cookie")
 	}
 	if rec := fileLinkReq(t, h, "GET", "/f/"+key, nil, c); rec.Body.String() != "data" {
 		t.Fatalf("before the change: %d", rec.Code)
 	}
-	if rec := patchShare(t, h, id, `{"password":"another"}`); rec.Code != 200 {
+	if rec := patchShare(t, h, id, `{"password":"another-share"}`); rec.Code != 200 {
 		t.Fatalf("change: %d %s", rec.Code, rec.Body)
 	}
 	if rec := fileLinkReq(t, h, "GET", "/f/"+key, nil, c); rec.Body.String() == "data" || !strings.Contains(rec.Body.String(), "/unlock") {
@@ -346,7 +346,7 @@ func TestShareCookieDoesNotOpenAFileLinkNorTheReverse(t *testing.T) {
 	h := newTestAPI(t)
 	id, slug, key := protectedFileLink(t, h)
 
-	rec := doReqForm(t, h, "POST", "/unlock/"+id, url.Values{"password": {"hunter2"}}.Encode())
+	rec := doReqForm(t, h, "POST", "/unlock/"+id, url.Values{"password": {"hunter2-share"}}.Encode())
 	share := cookieNamed(rec, "hd_"+id)
 	if share == nil {
 		t.Fatalf("the share's unlock set no cookie: %d", rec.Code)
@@ -361,7 +361,7 @@ func TestShareCookieDoesNotOpenAFileLinkNorTheReverse(t *testing.T) {
 		t.Fatal("the share cookie's value opened the file link under its name")
 	}
 
-	rec = fileLinkUnlock(t, h, key, "hunter2", "")
+	rec = fileLinkUnlock(t, h, key, "hunter2-share", "")
 	file := cookieNamed(rec, "hdf_"+key)
 	if file == nil {
 		t.Fatal("no file cookie")
@@ -385,7 +385,7 @@ func TestShareCookieDoesNotOpenAFileLinkNorTheReverse(t *testing.T) {
 func TestFileLinkStatusNeedsTheCookie(t *testing.T) {
 	h := newTestAPI(t)
 	_, _, key := protectedFileLink(t, h)
-	for _, p := range []string{"/f/" + key + "/status", "/f/" + key + "/status?pw=hunter2"} {
+	for _, p := range []string{"/f/" + key + "/status", "/f/" + key + "/status?pw=hunter2-share"} {
 		rec := fileLinkReq(t, h, "GET", p, nil)
 		if rec.Code != 401 || !strings.HasPrefix(rec.Header().Get("Content-Type"), "application/json") {
 			t.Fatalf("%s = %d %s", p, rec.Code, rec.Body)
@@ -394,7 +394,7 @@ func TestFileLinkStatusNeedsTheCookie(t *testing.T) {
 			t.Fatalf("%s set the cookie", p)
 		}
 	}
-	c := cookieNamed(fileLinkUnlock(t, h, key, "hunter2", ""), "hdf_"+key)
+	c := cookieNamed(fileLinkUnlock(t, h, key, "hunter2-share", ""), "hdf_"+key)
 	poll := map[string]string{"Sec-Fetch-Dest": "empty", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Site": "same-origin"}
 	rec := fileLinkReq(t, h, "GET", "/f/"+key+"/status", poll, c)
 	if rec.Code != 200 || rec.Header().Get("Cache-Control") != "no-store" {
@@ -572,14 +572,14 @@ func TestFileLinkAnswersAreRevalidated(t *testing.T) {
 	check("open card", fileLinkReq(t, h, "GET", "/f/"+key, unfurler), "no-cache")
 
 	_, _, locked := protectedFileLink(t, h)
-	c := cookieNamed(fileLinkUnlock(t, h, locked, "hunter2", ""), "hdf_"+locked)
+	c := cookieNamed(fileLinkUnlock(t, h, locked, "hunter2-share", ""), "hdf_"+locked)
 	if c == nil {
 		t.Fatal("no cookie")
 	}
 	check("protected view", fileLinkReq(t, h, "GET", "/f/"+locked, nil, c), "private, no-cache")
 	check("protected download", fileLinkReq(t, h, "GET", "/f/"+locked+"/download", nil, c), "private, no-cache")
 	check("protected card", fileLinkReq(t, h, "GET", "/f/"+locked, unfurler, c), "private, no-cache")
-	check("protected ?pw=", fileLinkReq(t, h, "GET", "/f/"+locked+"?pw=hunter2", nil), "private, no-cache")
+	check("protected ?pw=", fileLinkReq(t, h, "GET", "/f/"+locked+"?pw=hunter2-share", nil), "private, no-cache")
 
 	lh := newTestLiveShareHandler(t)
 	mux := lh.routes()
@@ -597,7 +597,7 @@ func TestFileLinkCookieOpensOnlyItsOwnKey(t *testing.T) {
 	h := newTestAPI(t)
 	id, _, keyA := protectedFileLink(t, h)
 	keyB := mintFileKey(t, h, testToken, id, uploadGetSlug(t, h, id, "b.txt", "bees"))
-	a := cookieNamed(fileLinkUnlock(t, h, keyA, "hunter2", ""), "hdf_"+keyA)
+	a := cookieNamed(fileLinkUnlock(t, h, keyA, "hunter2-share", ""), "hdf_"+keyA)
 	if a == nil {
 		t.Fatal("no cookie for A")
 	}

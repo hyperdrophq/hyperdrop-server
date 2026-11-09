@@ -19,7 +19,7 @@ func newTestAPIWithUsers(t *testing.T) (http.Handler, *metadb.DB) {
 
 func protectedShareWithFile(t *testing.T, h http.Handler) (id, slug string) {
 	t.Helper()
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"p","password":"hunter2"}`)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"p","password":"hunter2-share"}`)
 	if rec.Code != 201 {
 		t.Fatalf("create = %d %s", rec.Code, rec.Body)
 	}

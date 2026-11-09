@@ -137,7 +137,7 @@ func TestShareStatusMidUpload(t *testing.T) {
 // once the cookie is set via POST /unlock/{id} (gate_test.go's flow).
 func TestShareStatusPassword(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"secret","password":"hunter2"}`)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"secret","password":"hunter2-share"}`)
 	var cr struct{ ID string }
 	unmarshal(t, rec, &cr)
 
@@ -154,7 +154,7 @@ func TestShareStatusPassword(t *testing.T) {
 	}
 
 	// Obtain the access cookie the same way gate_test.go does.
-	body := url.Values{"password": {"hunter2"}, "next": {"/share/" + cr.ID}}.Encode()
+	body := url.Values{"password": {"hunter2-share"}, "next": {"/share/" + cr.ID}}.Encode()
 	sub := doReqForm(t, h, "POST", "/unlock/"+cr.ID, body)
 	if sub.Code != 303 {
 		t.Fatalf("password submit = %d, want 303", sub.Code)

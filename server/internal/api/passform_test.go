@@ -10,7 +10,7 @@ import (
 
 func TestBrowserFormFlow(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"secret","password":"hunter2"}`)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"secret","password":"hunter2-share"}`)
 	var cr struct{ ID string }
 	unmarshal(t, rec, &cr)
 	slug := uploadGetSlug(t, h, cr.ID, "a.txt", "data")
@@ -23,7 +23,7 @@ func TestBrowserFormFlow(t *testing.T) {
 	}
 
 	// POST correct password → 303 redirect + Set-Cookie
-	body := url.Values{"password": {"hunter2"}, "next": {"/share/" + cr.ID}}.Encode()
+	body := url.Values{"password": {"hunter2-share"}, "next": {"/share/" + cr.ID}}.Encode()
 	sub := doReqForm(t, h, "POST", "/unlock/"+cr.ID, body)
 	if sub.Code != 303 {
 		t.Fatalf("submit = %d, want 303", sub.Code)
@@ -41,7 +41,7 @@ func TestBrowserFormFlow(t *testing.T) {
 
 	// Wrong password → form again, no access cookie (the form still mints a
 	// visitor cookie, since it is shown again regardless of the password).
-	badBody := url.Values{"password": {"nope"}}.Encode()
+	badBody := url.Values{"password": {"nope-share"}}.Encode()
 	bad := doReqForm(t, h, "POST", "/unlock/"+cr.ID, badBody)
 	for _, c := range bad.Result().Cookies() {
 		if c.Name == "hd_"+cr.ID {
@@ -58,12 +58,12 @@ func TestBrowserFormFlow(t *testing.T) {
 // match would take the decoy and ask a visitor for the password again.
 func TestAShadowingCookieDoesNotUnauthenticateAVisitor(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"secret","password":"hunter2"}`)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"secret","password":"hunter2-share"}`)
 	var cr struct{ ID string }
 	unmarshal(t, rec, &cr)
 	slug := uploadGetSlug(t, h, cr.ID, "a.txt", "data")
 
-	body := url.Values{"password": {"hunter2"}, "next": {"/share/" + cr.ID}}.Encode()
+	body := url.Values{"password": {"hunter2-share"}, "next": {"/share/" + cr.ID}}.Encode()
 	sub := doReqForm(t, h, "POST", "/unlock/"+cr.ID, body)
 	real := strings.SplitN(sub.Header().Get("Set-Cookie"), ";", 2)[0]
 	if !strings.HasPrefix(real, "hd_"+cr.ID+"=") {
@@ -90,14 +90,14 @@ func TestAShadowingCookieDoesNotUnauthenticateAVisitor(t *testing.T) {
 
 func TestPasswordSubmitOpenRedirect(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"secret","password":"hunter2"}`)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"secret","password":"hunter2-share"}`)
 	var cr struct{ ID string }
 	unmarshal(t, rec, &cr)
 	slug := uploadGetSlug(t, h, cr.ID, "a.txt", "data")
 
 	// A protocol-relative "next" must NOT be honored: browsers treat
 	// "//evil.com" as an absolute, cross-origin redirect (CWE-601).
-	body := url.Values{"password": {"hunter2"}, "next": {"//evil.com"}}.Encode()
+	body := url.Values{"password": {"hunter2-share"}, "next": {"//evil.com"}}.Encode()
 	sub := doReqForm(t, h, "POST", "/unlock/"+cr.ID, body)
 	if sub.Code != 303 {
 		t.Fatalf("submit = %d, want 303", sub.Code)
@@ -108,7 +108,7 @@ func TestPasswordSubmitOpenRedirect(t *testing.T) {
 
 	// A backslash-prefixed "next" must also be rejected: browsers normalize
 	// "\" to "/", so "/\evil.com" would become "//evil.com" (CWE-601).
-	backslashBody := url.Values{"password": {"hunter2"}, "next": {"/\\evil.com"}}.Encode()
+	backslashBody := url.Values{"password": {"hunter2-share"}, "next": {"/\\evil.com"}}.Encode()
 	subBackslash := doReqForm(t, h, "POST", "/unlock/"+cr.ID, backslashBody)
 	if subBackslash.Code != 303 {
 		t.Fatalf("submit = %d, want 303", subBackslash.Code)
@@ -119,7 +119,7 @@ func TestPasswordSubmitOpenRedirect(t *testing.T) {
 
 	// A normal, local "next" (e.g. a direct-download link) is still honored.
 	next := "/download/" + cr.ID + "/" + slug
-	body2 := url.Values{"password": {"hunter2"}, "next": {next}}.Encode()
+	body2 := url.Values{"password": {"hunter2-share"}, "next": {next}}.Encode()
 	sub2 := doReqForm(t, h, "POST", "/unlock/"+cr.ID, body2)
 	if sub2.Code != 303 {
 		t.Fatalf("submit = %d, want 303", sub2.Code)
@@ -138,10 +138,10 @@ func TestUnlockNextStaysOnTheSharesOwnRoutes(t *testing.T) {
 	for _, tc := range []struct{ raw, want string }{
 		{"/share/" + id, "/share/" + id},
 		{"/share/" + id + "?dir=photos%2F2024", "/share/" + id + "?dir=photos%2F2024"},
-		{"/share/" + id + "?files=1&pw=hunter2", "/share/" + id + "?files=1"},
+		{"/share/" + id + "?files=1&pw=hunter2-share", "/share/" + id + "?files=1"},
 		{"/zip/" + id + "?dir=photos", "/zip/" + id + "?dir=photos"},
 		{"/view/" + id + "/0f8e6d1c-0000-4000-8000-000000000000", "/view/" + id + "/0f8e6d1c-0000-4000-8000-000000000000"},
-		{"/download/" + id + "/slug?pw=x", "/download/" + id + "/slug"},
+		{"/download/" + id + "/slug?pw=xx-share", "/download/" + id + "/slug"},
 		{"/site/" + id + "/My%20Page.html?q=a+b", "/site/" + id + "/My%20Page.html?q=a+b"},
 		{"/site/" + id, "/site/" + id},
 		{"/thumb/" + id + "/slug", "/thumb/" + id + "/slug"},
@@ -180,7 +180,7 @@ func TestUnlockNextStaysOnTheSharesOwnRoutes(t *testing.T) {
 // a folder's zip asked for behind a password is that folder's zip after it.
 func TestUnlockKeepsTheQueryAndDropsThePassword(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"secret","password":"hunter2"}`)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"secret","password":"hunter2-share"}`)
 	var cr struct{ ID string }
 	unmarshal(t, rec, &cr)
 	uploadGetSlug(t, h, cr.ID, "photos/a.txt", "data")
@@ -189,7 +189,7 @@ func TestUnlockKeepsTheQueryAndDropsThePassword(t *testing.T) {
 	if !strings.Contains(form.Body.String(), `value="/zip/`+cr.ID+`?dir=photos"`) {
 		t.Fatalf("the form does not carry the asked-for address:\n%s", form.Body)
 	}
-	body := url.Values{"password": {"hunter2"}, "next": {"/zip/" + cr.ID + "?dir=photos&pw=wrong"}}.Encode()
+	body := url.Values{"password": {"hunter2-share"}, "next": {"/zip/" + cr.ID + "?dir=photos&pw=wrong-share"}}.Encode()
 	sub := doReqForm(t, h, "POST", "/unlock/"+cr.ID, body)
 	if sub.Code != 303 {
 		t.Fatalf("submit = %d, want 303", sub.Code)
@@ -205,7 +205,7 @@ func TestUnlockKeepsTheQueryAndDropsThePassword(t *testing.T) {
 // The share page is private only: it is not a payload.
 func TestProtectedContentIsPrivateToTheBrowser(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"secret","password":"hunter2"}`)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"secret","password":"hunter2-share"}`)
 	var cr struct{ ID string }
 	unmarshal(t, rec, &cr)
 	slug := uploadGetSlug(t, h, cr.ID, "a.txt", "data")
@@ -217,7 +217,7 @@ func TestProtectedContentIsPrivateToTheBrowser(t *testing.T) {
 		"/view/" + cr.ID + "/" + slug: "private, no-cache", "/download/" + cr.ID + "/" + slug: "private, no-cache",
 		"/zip/" + cr.ID: "private, no-cache", "/share/" + cr.ID: "private",
 	} {
-		got := doReq(t, h, "GET", p+"?pw=hunter2", "", "")
+		got := doReq(t, h, "GET", p+"?pw=hunter2-share", "", "")
 		if got.Code != 200 {
 			t.Fatalf("%s: %d", p, got.Code)
 		}
@@ -227,7 +227,7 @@ func TestProtectedContentIsPrivateToTheBrowser(t *testing.T) {
 	}
 	// /site puts a protected share's file under a grant, which a page's
 	// asset request then proves access with.
-	site := doReq(t, h, "GET", "/site/"+cr.ID+"/a.txt?pw=hunter2", "", "")
+	site := doReq(t, h, "GET", "/site/"+cr.ID+"/a.txt?pw=hunter2-share", "", "")
 	granted := doReqWithHeader(t, h, "GET", site.Header().Get("Location"), "Sec-Fetch-Dest", "image")
 	if cc := granted.Header().Get("Cache-Control"); granted.Body.String() != "data" || cc != "private, no-cache" {
 		t.Errorf("granted /site asset: %d, Cache-Control = %q, want private, no-cache", granted.Code, cc)
@@ -249,13 +249,13 @@ func TestProtectedContentIsPrivateToTheBrowser(t *testing.T) {
 // client that is not navigating (curl, the CLI) keeps the bytes in place.
 func TestAPasswordInTheAddressIsDroppedForABrowser(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"secret","password":"hunter2"}`)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"secret","password":"hunter2-share"}`)
 	var cr struct{ ID string }
 	unmarshal(t, rec, &cr)
 	slug := uploadGetSlug(t, h, cr.ID, "photos/a.txt", "data")
 
 	for _, p := range []string{"/view/" + cr.ID + "/" + slug, "/zip/" + cr.ID} {
-		r := httptest.NewRequest("GET", p+"?dir=photos&pw=hunter2", nil)
+		r := httptest.NewRequest("GET", p+"?dir=photos&pw=hunter2-share", nil)
 		r.Header.Set("Sec-Fetch-Mode", "navigate")
 		r.Header.Set("Sec-Fetch-Dest", "document")
 		got := httptest.NewRecorder()
@@ -270,7 +270,7 @@ func TestAPasswordInTheAddressIsDroppedForABrowser(t *testing.T) {
 			t.Fatalf("%s: no access cookie with the redirect", p)
 		}
 	}
-	if got := doReq(t, h, "GET", "/view/"+cr.ID+"/"+slug+"?pw=hunter2", "", ""); got.Body.String() != "data" {
+	if got := doReq(t, h, "GET", "/view/"+cr.ID+"/"+slug+"?pw=hunter2-share", "", ""); got.Body.String() != "data" {
 		t.Fatalf("a non-browser ?pw= fetch = %d, want the bytes", got.Code)
 	}
 }
@@ -280,13 +280,13 @@ func TestAPasswordInTheAddressIsDroppedForABrowser(t *testing.T) {
 // password form, and submitting that form inside the frame back to it.
 func TestAPasswordInAFramesAddressServesInPlace(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"secret","password":"hunter2"}`)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"secret","password":"hunter2-share"}`)
 	var cr struct{ ID string }
 	unmarshal(t, rec, &cr)
 	slug := uploadGetSlug(t, h, cr.ID, "a.txt", "data")
 
 	for _, dest := range []string{"iframe", "frame"} {
-		r := httptest.NewRequest("GET", "/view/"+cr.ID+"/"+slug+"?pw=hunter2", nil)
+		r := httptest.NewRequest("GET", "/view/"+cr.ID+"/"+slug+"?pw=hunter2-share", nil)
 		r.Header.Set("Sec-Fetch-Mode", "navigate")
 		r.Header.Set("Sec-Fetch-Dest", dest)
 		r.Header.Set("Sec-Fetch-Site", "cross-site")

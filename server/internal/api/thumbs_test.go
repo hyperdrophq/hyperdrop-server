@@ -138,7 +138,7 @@ func TestThumbNeedsTheOwner(t *testing.T) {
 func TestThumbOnAProtectedShareNeedsTheCookie(t *testing.T) {
 	h := newTestAPI(t)
 	rec := doReq(t, h, "POST", "/api/shares", testToken,
-		`{"name":"Trip","media":true,"password":"letmein"}`)
+		`{"name":"Trip","media":true,"password":"letmein-share"}`)
 	if rec.Code != 201 {
 		t.Fatalf("create = %d %s", rec.Code, rec.Body)
 	}
@@ -159,7 +159,7 @@ func TestThumbOnAProtectedShareNeedsTheCookie(t *testing.T) {
 		t.Fatalf("uncookied thumb = %d, body starts %q", rec.Code, rec.Body.String()[:min(rec.Body.Len(), 60)])
 	}
 	// With the password, the picture.
-	rec = doReq(t, h, "GET", "/thumb/"+created.ID+"/"+up.Slug+"?pw=letmein", "", "")
+	rec = doReq(t, h, "GET", "/thumb/"+created.ID+"/"+up.Slug+"?pw=letmein-share", "", "")
 	if rec.Code != 200 || rec.Header().Get("Content-Type") != "image/jpeg" {
 		t.Fatalf("unlocked thumb = %d %q", rec.Code, rec.Header().Get("Content-Type"))
 	}
@@ -306,7 +306,7 @@ func TestThumbBatchRefusesTooManyEntries(t *testing.T) {
 func TestAProtectedThumbLoadsAsAnImageAndNotAsAScriptRead(t *testing.T) {
 	h := withDomain(t, "share.example.com")
 	rec := doReq(t, h, "POST", "/api/shares", testToken,
-		`{"name":"Trip","media":true,"password":"pw123"}`)
+		`{"name":"Trip","media":true,"password":"pw123-share"}`)
 	if rec.Code != 201 {
 		t.Fatalf("create = %d %s", rec.Code, rec.Body)
 	}
@@ -317,7 +317,7 @@ func TestAProtectedThumbLoadsAsAnImageAndNotAsAScriptRead(t *testing.T) {
 	if rec := doReq(t, h, "PUT", "/api/shares/"+cr.ID+"/thumbs/"+slug, testToken, string(jpg)); rec.Code != 204 {
 		t.Fatalf("put thumb = %d %s", rec.Code, rec.Body)
 	}
-	cookies := unlockCookies(t, h, cr.ID, "pw123")
+	cookies := unlockCookies(t, h, cr.ID, "pw123-share")
 	path := "/thumb/" + cr.ID + "/" + slug
 
 	// The grid's own request: a person looking at the page.
@@ -420,7 +420,7 @@ func TestALinkedTileOlderThanItsFileIsNotCurrent(t *testing.T) {
 // /thumb stays behind the password.
 func TestTheOwnerReadsAProtectedGallerysTile(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"Trip","media":true,"password":"letmein"}`)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"Trip","media":true,"password":"letmein-share"}`)
 	var created struct {
 		ID string `json:"id"`
 	}

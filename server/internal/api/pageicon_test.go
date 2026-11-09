@@ -497,10 +497,10 @@ func TestAProtectedSitesIconRidesTheGrant(t *testing.T) {
 	if rec := setEntry(t, h, id, "index.html"); rec.Code != 200 {
 		t.Fatalf("set entry = %d", rec.Code)
 	}
-	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"password":"hunter2"}`); rec.Code != 200 {
+	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"password":"hunter2-share"}`); rec.Code != 200 {
 		t.Fatalf("set password = %d", rec.Code)
 	}
-	grant, cookies := liveGrant(t, h, id, "hunter2")
+	grant, cookies := liveGrant(t, h, id, "hunter2-share")
 	page := fileGetWith(t, h, "/site/"+id+"/"+grant+"/index.html", map[string]string{"Sec-Fetch-Dest": "document"}, cookies)
 	m := iconHrefRe.FindStringSubmatch(page.Body.String())
 	if m == nil || m[1] != "/site/"+id+"/"+grant+"/favicon.ico?v="+iconVer("ICO") {
@@ -524,10 +524,10 @@ func TestAProtectedSitesIconRidesTheGrant(t *testing.T) {
 	if rec := setEntry(t, h, bare, "index.html"); rec.Code != 200 {
 		t.Fatalf("set entry = %d", rec.Code)
 	}
-	if rec := doReq(t, h, "PATCH", "/api/shares/"+bare, testToken, `{"password":"hunter2"}`); rec.Code != 200 {
+	if rec := doReq(t, h, "PATCH", "/api/shares/"+bare, testToken, `{"password":"hunter2-share"}`); rec.Code != 200 {
 		t.Fatalf("set password = %d", rec.Code)
 	}
-	grant, cookies = liveGrant(t, h, bare, "hunter2")
+	grant, cookies = liveGrant(t, h, bare, "hunter2-share")
 	page = fileGetWith(t, h, "/site/"+bare+"/"+grant+"/index.html", map[string]string{"Sec-Fetch-Dest": "document"}, cookies)
 	if want := strings.Replace(plainPage, "<head>", "<head>"+serverTouch, 1); page.Body.String() != want {
 		t.Errorf("body %q, want %q", page.Body, want)

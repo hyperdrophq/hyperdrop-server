@@ -3,6 +3,7 @@ package metadb
 import (
 	"errors"
 	"testing"
+	"time"
 )
 
 func linkedShareFor(t *testing.T, db *DB, owner string, sources ...string) Share {
@@ -164,3 +165,31 @@ func TestAPasswordSetOnAUserNeedsNoStepUp(t *testing.T) {
 		t.Fatal("the password was not set")
 	}
 }
+
+// Taking an admin's access away without the caller's step-up is refused in
+// the write itself, on the row as it is then: a promotion landing between
+// the route's read and its write must not let a demotion, a suspension or an
+// expiry through unstepped.
+func TestAnUnsteppedLockoutOfAnAdminIsRefusedInTheWrite(t *testing.T) {
+	db := openTest(t)
+	for _, name := range []string{"boss", "other-admin"} {
+		if _, err := db.CreateUser(name, name+"-password", RoleAdmin, Settings{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	user, disabled := RoleUser, true
+	for name, s := range map[string]Settings{
+		"demotion":   {Role: &user},
+		"suspension": {Disabled: &disabled},
+		"expiry":     {AccountExpiresAt: ptrTime(time.Now().Add(48 * time.Hour))},
+	} {
+		if _, err := db.UpdateUserAccess("boss", s, nil, true); !errors.Is(err, ErrStepUpRequired) {
+			t.Fatalf("%s of an admin without a step-up = %v, want ErrStepUpRequired", name, err)
+		}
+	}
+	if u, err := db.User("boss"); err != nil || !u.IsAdmin() || u.Disabled || u.AccountExpiresAt != nil {
+		t.Fatalf("boss after the refused edits: %+v %v", u, err)
+	}
+}
+
+func ptrTime(t time.Time) *time.Time { return &t }

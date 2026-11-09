@@ -64,8 +64,6 @@ type userSettingsReq struct {
 // errBadRole is the 400 a role outside the two known ones earns.
 var errBadRole = refuse(http.StatusBadRequest, "bad-role", `role must be "admin" or "user"`)
 
-// maxPasswordBytes is the most of a password bcrypt reads.
-const maxPasswordBytes = metadb.MaxPasswordBytes
 
 // checkChosenPassword refuses a chosen password outside metadb's bounds or
 // one of the most common passwords.
@@ -124,8 +122,8 @@ func writeSelfTarget(w http.ResponseWriter) {
 
 // stepUpCreds is the caller's own proof of identity on a change a stolen device
 // token must not be able to make: one that hands out an account, an admin
-// identity or a server folder, or that destroys an account. It names the CALLER,
-// never the account being edited.
+// identity or a server folder, or that destroys an account or takes another
+// admin's access away. It names the CALLER, never the account being edited.
 type stepUpCreds struct {
 	CurrentPassword string `json:"currentPassword"`
 	TOTP            string `json:"totp"`
@@ -137,6 +135,15 @@ type stepUpCreds struct {
 func grantsAdminIdentity(target metadb.User, role *string, setsPassword bool) bool {
 	promotes := role != nil && *role == metadb.RoleAdmin && !target.IsAdmin()
 	return promotes || (target.IsAdmin() && setsPassword)
+}
+
+// locksOutAdmin reports whether an edit of target takes an admin's access
+// away: a demotion, a suspension or an expiry of an account that is an
+// admin. Like deleting one, it takes the caller's step-up, so a stolen
+// admin token cannot shut every other admin out on its own. The same edits
+// on a plain account, and an admin's limits, ask nothing.
+func locksOutAdmin(target metadb.User, req userSettingsReq) bool {
+	return target.IsAdmin() && locksOutCaller(req)
 }
 
 // widensSources reports whether an edit gives target a server folder its
@@ -291,7 +298,8 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 	// spends the authenticator code, and a 409 that the client answers with
 	// confirmRevoke must not leave it holding a code the server has already
 	// accepted.
-	stepUp := grantsAdminIdentity(current, req.Role, req.ResetPassword || req.Password != "") || widensSources(current, s)
+	stepUp := grantsAdminIdentity(current, req.Role, req.ResetPassword || req.Password != "") ||
+		widensSources(current, s) || locksOutAdmin(current, req.userSettingsReq)
 	if stepUp && req.CurrentPassword == "" {
 		writeStepUpRequired(w)
 		return
@@ -324,9 +332,11 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 	if password != "" {
 		s.Password = &password
 	}
-	// A password set that needed no step-up was decided on a role read before
-	// this write; the write refuses it when the row is an admin by then.
-	u, err := h.db.UpdateUserAccess(name, s, flips, password != "" && !stepUp)
+	// A password set or a lock-out that needed no step-up was decided on a
+	// role read before this write; the write refuses it when the row is an
+	// admin by then (a promotion landing in between).
+	unstepped := !stepUp && (password != "" || locksOutCaller(req.userSettingsReq))
+	u, err := h.db.UpdateUserAccess(name, s, flips, unstepped)
 	if errors.Is(err, metadb.ErrStepUpRequired) {
 		writeStepUpRequired(w)
 		return

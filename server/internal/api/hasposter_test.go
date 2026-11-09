@@ -47,7 +47,7 @@ func TestListReportsHasPoster(t *testing.T) {
 // refuses.
 func TestOwnerPosterRouteServesProtectedShares(t *testing.T) {
 	h := newTestAPI(t)
-	id := createShareWithPassword(t, h, "secret", "hunter2")
+	id := createShareWithPassword(t, h, "secret", "hunter2-share")
 	if code := putPoster(t, h, id, posterJPEG(t, "frame")); code != http.StatusNoContent {
 		t.Fatalf("PUT poster = %d", code)
 	}

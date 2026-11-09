@@ -109,7 +109,7 @@ func TestScaleLatencies(t *testing.T) {
 	median("commit one file", 20*time.Millisecond, func() {
 		db.CommitFile(CommitInput{ShareID: scaleID(1), Path: fmt.Sprintf("new%d", r.Int()), Size: 1, SHA256: "x", Mime: "text/plain"})
 	})
-	median("pending files", 5*time.Millisecond, func() { db.PendingFiles(at) })
+	median("pending files", 5*time.Millisecond, func() { db.PendingFiles(at, PendingRef{}, 10000) })
 	median("share ids", 500*time.Millisecond, func() { db.ShareIDs() })
 	walk := time.Now()
 	cursor := ""

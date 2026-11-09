@@ -68,7 +68,7 @@ func TestPosterUploadAndServe(t *testing.T) {
 // providers cache what they fetch, so one leak outlives deleting the share.
 func TestAProtectedSharesPosterIs404(t *testing.T) {
 	h := newTestAPI(t)
-	id := createShareWithPassword(t, h, "secret", "hunter2")
+	id := createShareWithPassword(t, h, "secret", "hunter2-share")
 	if code := putPoster(t, h, id, posterJPEG(t, "frame")); code != http.StatusNoContent {
 		t.Fatalf("PUT poster = %d", code)
 	}
@@ -85,7 +85,7 @@ func TestAProtectedSharesPosterIs404(t *testing.T) {
 // share id, so nothing about the share is disclosed by the URL either.
 func TestAProtectedVideoCardUsesTheStaticTile(t *testing.T) {
 	h := newTestAPI(t)
-	id := createShareWithPassword(t, h, "secret", "hunter2")
+	id := createShareWithPassword(t, h, "secret", "hunter2-share")
 	uploadGetSlug(t, h, id, "clip.mp4", "video bytes")
 	rec := doReqWithHeader(t, h, "GET", "/share/"+id, "User-Agent", "Twitterbot/1.0")
 	body := rec.Body.String()
@@ -199,11 +199,11 @@ func TestAProtectedInboxCardRevealsNothingItReceived(t *testing.T) {
 	if rec := doReq(t, h, "PUT", "/receive/"+id+"/files/clip.mp4", "", "video bytes"); rec.Code != http.StatusCreated {
 		t.Fatalf("inbox upload = %d %s", rec.Code, rec.Body)
 	}
-	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"password":"hunter2"}`); rec.Code != http.StatusOK {
+	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"password":"hunter2-share"}`); rec.Code != http.StatusOK {
 		t.Fatalf("set password = %d %s", rec.Code, rec.Body)
 	}
 	form := doReqUA(t, h, "/receive/"+id, telegramUA)
-	wrong := httptest.NewRequest("POST", "/unlock/"+id, strings.NewReader("password=nope"))
+	wrong := httptest.NewRequest("POST", "/unlock/"+id, strings.NewReader("password=nope-share"))
 	wrong.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	wrong.Header.Set("User-Agent", telegramUA)
 	retry := httptest.NewRecorder()

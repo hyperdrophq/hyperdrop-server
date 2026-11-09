@@ -236,3 +236,35 @@ func TestOneTokensGuessesBlockOtherTokensOnlyForTheAccountsWait(t *testing.T) {
 		t.Fatal("the guessing token's own block ended with the account's wait")
 	}
 }
+
+// A device signed in through a link shares the step-up budget of the token
+// that approved it, and so on up the chain: a stolen token that mints a link
+// and signs its own "phone" in gets no second set of guesses, so it cannot
+// keep the account's shared wait (stepUpAccountKey) renewed from fresh
+// tokens and lock the owner out of changing the password.
+func TestATokenSignedInThroughALinkSharesItsApproversStepUpBudget(t *testing.T) {
+	h, _, _ := newMultiUserAPI(t)
+	link := mintDeviceLink(t, h, testToken, testAdminPassword)
+	const phone = "198.51.100.20:5000"
+	claim := claimLink(t, h, link.Secret, "phone", phone)
+	if rec := approve(t, h, testToken, link.ID, numberBody(claim.Number, seededAdminCode(t))); rec.Code != 204 {
+		t.Fatalf("approve: %d %s", rec.Code, rec.Body)
+	}
+	rec := phoneReq(t, h, "/api/auth/device-link/poll", pollBody(claim), phone)
+	var out struct {
+		Token string `json:"token"`
+	}
+	unmarshal(t, rec, &out)
+	if rec.Code != 200 || out.Token == "" {
+		t.Fatalf("poll: %d %s", rec.Code, rec.Body)
+	}
+	for i := range pwFailLimit {
+		addr := fmt.Sprintf("198.51.100.%d:1000", i+30)
+		if rec := doReqFrom(t, h, "PATCH", "/api/me/password", out.Token, changePasswordBody("wrong"), addr); rec.Code != 401 && rec.Code != 429 {
+			t.Fatalf("guess %d from the linked token = %d %s", i+1, rec.Code, rec.Body)
+		}
+	}
+	if rec := doReqFrom(t, h, "PATCH", "/api/me/password", testToken, changePasswordBody(testAdminPassword), "192.0.2.78:1000"); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("the approving token's step-up after its linked device's guesses = %d %s, want 429", rec.Code, rec.Body)
+	}
+}

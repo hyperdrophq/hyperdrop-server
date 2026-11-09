@@ -24,6 +24,11 @@ const (
 	createBurst      = 30
 	createPerHour    = 300
 	createPruneAbove = 1024
+	// tokenMaxKeys bounds a limiter's buckets. Past it a key with no bucket
+	// is admitted untracked (it fails open: the limiter protects the server's
+	// time, and a flood of addresses must not take anyone's uploads with it),
+	// after a prune has made no room.
+	tokenMaxKeys = 1 << 16
 )
 
 type createBucket struct {
@@ -39,11 +44,35 @@ type createLimiter struct {
 	// the limiter without sleeping for real refills.
 	burst   float64
 	perHour float64
+	maxKeys int
 }
 
 func newCreateLimiter() *createLimiter {
-	return &createLimiter{byUser: make(map[string]*createBucket),
-		burst: createBurst, perHour: createPerHour}
+	return newTokenLimiter(createBurst, createPerHour)
+}
+
+// newTokenLimiter is a token bucket per key with the given burst and refill:
+// the create limiter's shape, keyed by whatever the caller spends for.
+func newTokenLimiter(burst, perHour float64) *createLimiter {
+	return &createLimiter{byUser: make(map[string]*createBucket), burst: burst, perHour: perHour, maxKeys: tokenMaxKeys}
+}
+
+// exhausted reports whether key's bucket has no token left at now, and how
+// long until one is back, spending nothing.
+func (l *createLimiter) exhausted(key string, now time.Time) (retryAfter time.Duration, out bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	b := l.byUser[key]
+	if b == nil {
+		return 0, false
+	}
+	perSecond := l.perHour / 3600
+	tokens := min(b.tokens+now.Sub(b.last).Seconds()*perSecond, l.burst)
+	if tokens >= 1 {
+		return 0, false
+	}
+	wait := time.Duration((1 - tokens) / perSecond * float64(time.Second))
+	return max(wait, time.Second), true
 }
 
 // allow spends one token for user. ok=false means the caller is over its rate;
@@ -56,6 +85,13 @@ func (l *createLimiter) allow(user string, now time.Time) (retryAfter time.Durat
 
 	b := l.byUser[user]
 	if b == nil {
+		if len(l.byUser) >= l.maxKeys {
+			l.lastPrune = time.Time{}
+			l.pruneLocked(now)
+			if len(l.byUser) >= l.maxKeys {
+				return 0, true
+			}
+		}
 		b = &createBucket{tokens: l.burst, last: now}
 		l.byUser[user] = b
 	}

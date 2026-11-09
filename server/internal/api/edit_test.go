@@ -40,7 +40,7 @@ func TestPatchSetAndRemovePassword(t *testing.T) {
 	h := newTestAPI(t)
 	id := createShare(t, h, "x")
 
-	rec := patchShare(t, h, id, `{"password":"secret"}`)
+	rec := patchShare(t, h, id, `{"password":"secret-share"}`)
 	if rec.Code != 200 {
 		t.Fatalf("status = %d body %s", rec.Code, rec.Body)
 	}
@@ -77,7 +77,7 @@ func TestPatchScheduledChange(t *testing.T) {
 	h, b := newTestAPIBackend(t)
 	id := createShare(t, h, "x")
 
-	rec := patchShare(t, h, id, `{"password":"secret","applyInSeconds":3600}`)
+	rec := patchShare(t, h, id, `{"password":"secret-share","applyInSeconds":3600}`)
 	if rec.Code != 200 {
 		t.Fatalf("status = %d body %s", rec.Code, rec.Body)
 	}
@@ -148,7 +148,7 @@ func TestPatchScheduledExpiryStartsAtApply(t *testing.T) {
 func TestPatchCancelPending(t *testing.T) {
 	h := newTestAPI(t)
 	id := createShare(t, h, "x")
-	patchShare(t, h, id, `{"password":"p","applyInSeconds":3600}`)
+	patchShare(t, h, id, `{"password":"pp-share","applyInSeconds":3600}`)
 	patchShare(t, h, id, `{"expiresInSeconds":60,"applyInSeconds":3600}`)
 
 	rec := patchShare(t, h, id, `{"cancelPending":"password"}`)
@@ -168,27 +168,27 @@ func TestPatchValidation(t *testing.T) {
 	h := newTestAPI(t)
 	id := createShare(t, h, "x")
 	for body, want := range map[string]int{
-		``:                                     400,
-		`{}`:                                   400,
-		`{"cancelPending":"bogus"}`:            400,
-		`{"expiresInSeconds":-5}`:              400,
-		`{"password":"x","applyInSeconds":-1}`: 400,
+		``:                          400,
+		`{}`:                        400,
+		`{"cancelPending":"bogus"}`: 400,
+		`{"expiresInSeconds":-5}`:   400,
+		`{"password":"xx-share","applyInSeconds":-1}`: 400,
 	} {
 		if rec := patchShare(t, h, id, body); rec.Code != want {
 			t.Errorf("body %q: status = %d, want %d (%s)", body, rec.Code, want, rec.Body)
 		}
 	}
-	if rec := patchShare(t, h, "missing123", `{"password":"x"}`); rec.Code != 404 {
+	if rec := patchShare(t, h, "missing123", `{"password":"xx-share"}`); rec.Code != 404 {
 		t.Errorf("missing share: status = %d, want 404", rec.Code)
 	}
-	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, "", `{"password":"x"}`); rec.Code != 401 {
+	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, "", `{"password":"xx-share"}`); rec.Code != 401 {
 		t.Errorf("no token: status = %d, want 401", rec.Code)
 	}
 }
 
 func TestPasswordChangeRevokesCookies(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"x","password":"first"}`)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"x","password":"first-share"}`)
 	var created struct {
 		ID string `json:"id"`
 	}
@@ -197,7 +197,7 @@ func TestPasswordChangeRevokesCookies(t *testing.T) {
 	doReq(t, h, "PUT", "/api/shares/"+id+"/files/a.txt", testToken, "hello")
 
 	// Unlock with the password → cookie.
-	rec = doReqForm(t, h, "POST", "/unlock/"+id, "password=first&next=/share/"+id)
+	rec = doReqForm(t, h, "POST", "/unlock/"+id, "password=first-share&next=/share/"+id)
 	if rec.Code != 303 {
 		t.Fatalf("unlock status = %d", rec.Code)
 	}
@@ -221,7 +221,7 @@ func TestPasswordChangeRevokesCookies(t *testing.T) {
 	}
 
 	// Change the password → old cookie must stop working.
-	patchShare(t, h, id, `{"password":"second"}`)
+	patchShare(t, h, id, `{"password":"second-share"}`)
 	if w := withCookie(); w.Code != 200 || !strings.Contains(w.Body.String(), "password-protected") {
 		t.Fatalf("old cookie survived a password change: %d", w.Code)
 	}
@@ -300,7 +300,7 @@ func TestARenameAppliesNowEvenAlongsideAScheduledChange(t *testing.T) {
 	h := newTestAPI(t)
 	id := createShare(t, h, "3 files")
 
-	rec := patchShare(t, h, id, `{"name":"Q3 Financials","password":"secret","applyInSeconds":3600}`)
+	rec := patchShare(t, h, id, `{"name":"Q3 Financials","password":"secret-share","applyInSeconds":3600}`)
 	if rec.Code != 200 {
 		t.Fatalf("status = %d body %s", rec.Code, rec.Body)
 	}

@@ -145,10 +145,13 @@ func TestDemotionRevokesAndPromotionRestores(t *testing.T) {
 	}
 	var made revokedView
 	unmarshal(t, doReq(t, h, "POST", "/api/shares", carol, `{"source":"photo/2024"}`), &made)
-	if rec := doReq(t, h, "PATCH", "/api/users/carol", testToken, `{"role":"user"}`); rec.Code != 409 {
-		t.Fatalf("demotion without confirmation: %d", rec.Code)
+	// Demoting an admin takes the caller's step-up; the revoke question is
+	// asked before the code is spent, so one code serves both calls.
+	stepUp := `,"currentPassword":"` + testAdminPassword + `"` + seededAdminTOTP(t)
+	if rec := doReq(t, h, "PATCH", "/api/users/carol", testToken, `{"role":"user"`+stepUp+`}`); rec.Code != 409 {
+		t.Fatalf("demotion without confirmation: %d %s", rec.Code, rec.Body)
 	}
-	if rec := doReq(t, h, "PATCH", "/api/users/carol", testToken, `{"role":"user","confirmRevoke":true}`); rec.Code != 200 {
+	if rec := doReq(t, h, "PATCH", "/api/users/carol", testToken, `{"role":"user","confirmRevoke":true`+stepUp+`}`); rec.Code != 200 {
 		t.Fatalf("demotion: %d %s", rec.Code, rec.Body)
 	}
 	var revoked revokedView
@@ -264,7 +267,7 @@ func TestAnAdminsBearerUnlocksNoOtherAccountsDownload(t *testing.T) {
 	bob := seedUser(t, um, "bob")
 
 	var protected revokedView
-	unmarshal(t, doReq(t, h, "POST", "/api/shares", bob, `{"name":"p","password":"hunter2"}`), &protected)
+	unmarshal(t, doReq(t, h, "POST", "/api/shares", bob, `{"name":"p","password":"hunter2-share"}`), &protected)
 	if rec := doReq(t, h, "PUT", "/api/shares/"+protected.ID+"/files/a.txt", bob, "secret"); rec.Code != 201 {
 		t.Fatalf("upload to protected share: %d %s", rec.Code, rec.Body)
 	}

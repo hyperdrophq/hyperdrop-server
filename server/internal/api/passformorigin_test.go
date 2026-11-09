@@ -30,7 +30,7 @@ func domainAPI(t *testing.T, name string) http.Handler {
 // 404. Reported live on 2026-08-08.
 func TestThePasswordFormPostsToTheAppOrigin(t *testing.T) {
 	h := domainAPI(t, "share.example.com")
-	id := createProtectedShare(t, h, "s3cret")
+	id := createProtectedShare(t, h, "s3cret-share")
 
 	req := httptest.NewRequest("GET", "/view/"+id+"/whatever", nil)
 	req.Host = "files.share.example.com"
@@ -52,7 +52,7 @@ func TestThePasswordFormPostsToTheAppOrigin(t *testing.T) {
 // would only be noise.
 func TestOnTheAppOriginTheFormStaysRelative(t *testing.T) {
 	h := domainAPI(t, "share.example.com")
-	id := createProtectedShare(t, h, "s3cret")
+	id := createProtectedShare(t, h, "s3cret-share")
 
 	req := httptest.NewRequest("GET", "/share/"+id, nil)
 	req.Host = "share.example.com"
@@ -66,7 +66,7 @@ func TestOnTheAppOriginTheFormStaysRelative(t *testing.T) {
 // A server with no domain has no split and no absolute host to name.
 func TestWithoutADomainTheFormStaysRelative(t *testing.T) {
 	h := newTestAPI(t)
-	id := createProtectedShare(t, h, "s3cret")
+	id := createProtectedShare(t, h, "s3cret-share")
 	rec := doReq(t, h, "GET", "/share/"+id, "", "")
 	if got := formAction(rec.Body.String()); got != `action="/unlock/`+id+`"` {
 		t.Fatalf("no-domain form action = %s, want the relative form", got)
@@ -112,8 +112,8 @@ func TestCookiesAreSecureWheneverTheServerHasADomain(t *testing.T) {
 		{domainAPI(t, "share.example.com"), "share.example.com", true},
 		{newTestAPI(t), "192.168.1.5", false},
 	} {
-		id := createProtectedShare(t, tc.h, "hunter2")
-		r := httptest.NewRequest("POST", "/unlock/"+id, strings.NewReader("password=hunter2"))
+		id := createProtectedShare(t, tc.h, "hunter2-share")
+		r := httptest.NewRequest("POST", "/unlock/"+id, strings.NewReader("password=hunter2-share"))
 		r.Host = tc.host
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		rec := httptest.NewRecorder()

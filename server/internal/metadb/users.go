@@ -1050,3 +1050,28 @@ func (db *DB) TokenLive(name, tokenID string, now time.Time) (kind string, live 
 // account passwords here, share passwords in the api package. Tests lower
 // it; nothing on a request path writes it.
 var BcryptCost = bcrypt.DefaultCost
+
+// tokenLineageHops bounds the chain TokenLineageRoot follows: a device
+// approved by a device approved by a device, and so on, never runs this deep
+// in practice, and a cycle a corrupt volume might hold must not spin.
+const tokenLineageHops = 16
+
+// TokenLineageRoot is the token at the top of id's approval chain: the token
+// that approved id's sign-in (via_token), that token's approver, and so on,
+// up to the first with none, or id itself. A token whose approver is gone
+// (revoked, ON DELETE SET NULL) is its own root from then on. An id no row
+// holds answers itself.
+func (db *DB) TokenLineageRoot(id string) string {
+	root := id
+	_ = db.read(func(tx *sql.Tx) error {
+		for range tokenLineageHops {
+			var via sql.NullString
+			if err := tx.QueryRow(`SELECT via_token FROM tokens WHERE id = ?`, root).Scan(&via); err != nil || !via.Valid || via.String == "" {
+				return nil
+			}
+			root = via.String
+		}
+		return nil
+	})
+	return root
+}

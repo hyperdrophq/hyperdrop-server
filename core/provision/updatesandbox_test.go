@@ -59,9 +59,11 @@ var sandboxedLines = []string{
 }
 
 // unsandboxedUpdateService is the update service a box keeps where the
-// sandbox does not work.
+// sandbox does not work: the start limit stays, the sandbox goes.
 const unsandboxedUpdateService = `[Unit]
 Description=Install a staged HyperDrop server binary
+StartLimitIntervalSec=1h
+StartLimitBurst=20
 [Service]
 Type=oneshot
 ExecStart=/usr/local/lib/hyperdrop/update.sh
@@ -123,7 +125,7 @@ func contains(lines []string, want string) bool {
 }
 
 // The update service writes only what the updater writes, and where the
-// sandbox does not work it carries neither the sandbox nor the start limit.
+// sandbox does not work it carries the start limit without the sandbox.
 func TestTheUpdateServiceIsSandboxed(t *testing.T) {
 	if got, want := strings.Join(sandboxOf(renderUpdateService(t, true)), "\n"), strings.Join(sandboxedLines, "\n"); got != want {
 		t.Errorf("the update service's sandbox is\n%s\nwant\n%s", got, want)
@@ -135,12 +137,14 @@ func TestTheUpdateServiceIsSandboxed(t *testing.T) {
 
 // A path unit whose service has hit its start limit stops watching, and no
 // update reaches the box until someone logs in, so the limit outlasts any
-// run of honest triggers.
+// run of honest triggers, with the sandbox and without it.
 func TestTheUpdateServiceStartLimitIsGenerous(t *testing.T) {
-	unit := section(renderUpdateService(t, true), "Unit")
-	for _, want := range []string{"StartLimitIntervalSec=1h", "StartLimitBurst=20"} {
-		if !contains(unit, want) {
-			t.Errorf("the update service has no %q under [Unit]:\n%s", want, strings.Join(unit, "\n"))
+	for _, sandboxed := range []bool{true, false} {
+		unit := section(renderUpdateService(t, sandboxed), "Unit")
+		for _, want := range []string{"StartLimitIntervalSec=1h", "StartLimitBurst=20"} {
+			if !contains(unit, want) {
+				t.Errorf("sandboxed=%v: the update service has no %q under [Unit]:\n%s", sandboxed, want, strings.Join(unit, "\n"))
+			}
 		}
 	}
 }

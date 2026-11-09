@@ -185,7 +185,7 @@ func TestFileLinkCards(t *testing.T) {
 		}
 	}
 
-	pid := createShareBody(t, h, `{"name":"Zebra","password":"hunter2"}`)
+	pid := createShareBody(t, h, `{"name":"Zebra","password":"hunter2-share"}`)
 	pclip := uploadGetSlug(t, h, pid, "a/deep/clip.mp4", mp4Fixture(23, 1920, 1200, 4096))
 	pdoc := uploadGetSlug(t, h, pid, "doc.pdf", "pdf")
 	for _, tc := range []struct{ slug, image string }{
@@ -281,7 +281,7 @@ func TestAFileLinkNeverNamesItsShare(t *testing.T) {
 		source   = "OkapiSourceFolder"
 		report   = "a/secret-folder/report.pdf"
 		pending  = "a/secret-folder/pending.mp4"
-		password = "hunter2"
+		password = "hunter2-share"
 	)
 	contents := map[string]string{report: "%PDF report", "page.html": "<p>page</p>", "other.txt": "sibling"}
 	manifest := `"files":[{"path":"` + report + `","size":11},{"path":"page.html","size":11},` +
@@ -444,7 +444,7 @@ func TestAFileLinkNeverNamesItsShare(t *testing.T) {
 	check("embed refusal", fileLinkReq(t, h, "GET", "/f/"+open.keys[report], embed), 403, words(open))
 
 	// The lockout.
-	wrong := url.Values{"password": {"nope"}}.Encode()
+	wrong := url.Values{"password": {"nope-share"}}.Encode()
 	var rec *httptest.ResponseRecorder
 	for i := 0; i < pwFailLimit; i++ {
 		rec = doReqFormFrom(t, h, "/f/"+lk+"/unlock", wrong, "203.0.113.50:1")

@@ -116,7 +116,7 @@ func hopTarget(t *testing.T, rec *httptest.ResponseRecorder, id string) (path st
 // route) posts to the app origin too.
 func TestUnlockHopsThroughTheFileOriginAndServesTheFile(t *testing.T) {
 	_, h := splitHandler(t)
-	id, slug := hopShare(t, h, "s3cret")
+	id, slug := hopShare(t, h, "s3cret-share")
 	view := "/view/" + id + "/" + slug
 
 	bounce := browse(t, h, "GET", hopFile, view, "")
@@ -137,7 +137,7 @@ func TestUnlockHopsThroughTheFileOriginAndServesTheFile(t *testing.T) {
 		t.Fatalf("file-origin form action = %s", got)
 	}
 
-	unlock := browse(t, h, "POST", hopApp, "/unlock/"+id, "password=s3cret&next="+url.QueryEscape(view))
+	unlock := browse(t, h, "POST", hopApp, "/unlock/"+id, "password=s3cret-share&next="+url.QueryEscape(view))
 	wantNoAccessDomain(t, unlock, "unlock")
 	if accessCookieOf(unlock, id) == nil {
 		t.Fatalf("unlock set no access cookie on the app origin: %q", unlock.Header().Values("Set-Cookie"))
@@ -169,8 +169,8 @@ func TestUnlockHopsThroughTheFileOriginAndServesTheFile(t *testing.T) {
 // An unlock whose next is the listing forwards back to the app origin.
 func TestTheAccessHopForwardsAPageBackToTheAppOrigin(t *testing.T) {
 	_, h := splitHandler(t)
-	id, _ := hopShare(t, h, "s3cret")
-	unlock := browse(t, h, "POST", hopApp, "/unlock/"+id, "password=s3cret&next=/share/"+id)
+	id, _ := hopShare(t, h, "s3cret-share")
+	unlock := browse(t, h, "POST", hopApp, "/unlock/"+id, "password=s3cret-share&next=/share/"+id)
 	hop, _ := hopTarget(t, unlock, id)
 	landed := browse(t, h, "GET", hopFile, hop, "")
 	if want := "https://" + hopApp + "/share/" + id; landed.Header().Get("Location") != want {
@@ -185,8 +185,8 @@ func TestTheAccessHopForwardsAPageBackToTheAppOrigin(t *testing.T) {
 // its listing links to open on the file origin's own cookie.
 func TestAPasswordInTheAddressHopsThroughTheFileOrigin(t *testing.T) {
 	_, h := splitHandler(t)
-	id, _ := hopShare(t, h, "s3cret")
-	rec := browse(t, h, "GET", hopApp, "/share/"+id+"?pw=s3cret", "")
+	id, _ := hopShare(t, h, "s3cret-share")
+	rec := browse(t, h, "GET", hopApp, "/share/"+id+"?pw=s3cret-share", "")
 	wantNoAccessDomain(t, rec, "?pw= on the app origin")
 	_, q := hopTarget(t, rec, id)
 	if q.Get("next") != "/share/"+id {
@@ -194,8 +194,8 @@ func TestAPasswordInTheAddressHopsThroughTheFileOrigin(t *testing.T) {
 	}
 
 	// On the file origin the cookie it sets is the one that origin needs.
-	id2, slug := hopShare(t, h, "other")
-	rec = browse(t, h, "GET", hopFile, "/view/"+id2+"/"+slug+"?pw=other", "")
+	id2, slug := hopShare(t, h, "other-share")
+	rec = browse(t, h, "GET", hopFile, "/view/"+id2+"/"+slug+"?pw=other-share", "")
 	wantNoAccessDomain(t, rec, "?pw= on the file origin")
 	if accessCookieOf(rec, id2) == nil {
 		t.Fatalf("?pw= on the file origin set no cookie: %d", rec.Code)
@@ -209,8 +209,8 @@ func TestAPasswordInTheAddressHopsThroughTheFileOrigin(t *testing.T) {
 // at its current password generation, and still unexpired.
 func TestTheAccessHopRefusesABadToken(t *testing.T) {
 	hh, h := splitHandler(t)
-	id, _ := hopShare(t, h, "s3cret")
-	other, _ := hopShare(t, h, "s3cret")
+	id, _ := hopShare(t, h, "s3cret-share")
+	other, _ := hopShare(t, h, "s3cret-share")
 	gen := func(id string) int {
 		v, err := hh.viewMeta(id)
 		if err != nil {
@@ -259,8 +259,8 @@ func tamper(token string) string {
 // this server's two origins, whatever next says.
 func TestTheAccessHopIsNoOpenRedirect(t *testing.T) {
 	hh, h := splitHandler(t)
-	id, _ := hopShare(t, h, "s3cret")
-	other, slug := hopShare(t, h, "s3cret")
+	id, _ := hopShare(t, h, "s3cret-share")
+	other, slug := hopShare(t, h, "s3cret-share")
 	v, _ := hh.viewMeta(id)
 	token := url.QueryEscape(hh.signAccessHop(id, v.PasswordGen, time.Now().Add(time.Minute), false))
 	fallback := "https://" + hopApp + "/share/" + id
@@ -280,8 +280,8 @@ func TestTheAccessHopIsNoOpenRedirect(t *testing.T) {
 // where its page and its upload live, and the hop answers 404 for it.
 func TestAnInboxUnlockTakesNoHop(t *testing.T) {
 	hh, h := splitHandler(t)
-	id := createInbox(t, h, `{"name":"drop","receive":true,"password":"s3cret"}`)
-	unlock := browse(t, h, "POST", hopApp, "/unlock/"+id, "password=s3cret")
+	id := createInbox(t, h, `{"name":"drop","receive":true,"password":"s3cret-share"}`)
+	unlock := browse(t, h, "POST", hopApp, "/unlock/"+id, "password=s3cret-share")
 	wantNoAccessDomain(t, unlock, "inbox unlock")
 	if unlock.Code != http.StatusSeeOther || unlock.Header().Get("Location") != "/receive/"+id {
 		t.Fatalf("inbox unlock = %d Location %q, want 303 to /receive/%s", unlock.Code, unlock.Header().Get("Location"), id)
@@ -303,9 +303,9 @@ func TestAnInboxUnlockTakesNoHop(t *testing.T) {
 // redirects straight to next and the cookie it sets is host-only there.
 func TestWithoutASplitTheUnlockTakesNoHop(t *testing.T) {
 	h := newTestAPI(t)
-	id, slug := hopShare(t, h, "s3cret")
+	id, slug := hopShare(t, h, "s3cret-share")
 	view := "/view/" + id + "/" + slug
-	unlock := browse(t, h, "POST", "localhost:8081", "/unlock/"+id, "password=s3cret&next="+url.QueryEscape(view))
+	unlock := browse(t, h, "POST", "localhost:8081", "/unlock/"+id, "password=s3cret-share&next="+url.QueryEscape(view))
 	wantNoAccessDomain(t, unlock, "single-origin unlock")
 	if unlock.Code != http.StatusSeeOther || unlock.Header().Get("Location") != view {
 		t.Fatalf("unlock = %d Location %q, want 303 to %s", unlock.Code, unlock.Header().Get("Location"), view)
@@ -324,8 +324,8 @@ func TestWithoutASplitTheUnlockTakesNoHop(t *testing.T) {
 // cookie and the attributes that cookie was set with.
 func unlockedOnTheFileOrigin(t *testing.T, f webFixture) (string, *http.Cookie, []string) {
 	t.Helper()
-	id, slug := hopShare(t, f.h, "s3cret")
-	unlock := browse(t, f.h, "POST", f.appHost, "/unlock/"+id, "password=s3cret&next=/view/"+id+"/"+slug)
+	id, slug := hopShare(t, f.h, "s3cret-share")
+	unlock := browse(t, f.h, "POST", f.appHost, "/unlock/"+id, "password=s3cret-share&next=/view/"+id+"/"+slug)
 	if unlock.Code != http.StatusSeeOther {
 		t.Fatalf("unlock = %d", unlock.Code)
 	}

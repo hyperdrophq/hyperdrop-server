@@ -3,6 +3,7 @@ package metadb
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -468,5 +469,39 @@ func TestUploadProgressAnswersTheWholeShareFromAWindow(t *testing.T) {
 		if _, err := db.UploadProgress(id, 2, ""); !errors.Is(err, ErrNotFound) {
 			t.Errorf("UploadProgress(%q) = %v, want ErrNotFound", id, err)
 		}
+	}
+}
+
+// Rows declared and not yet uploaded count against the account's file limit
+// as committed files do: an account with a quota may hold at most FileLimit
+// of them, whether a manifest declares them at creation or one is declared
+// later, so a guest cannot leave the volume millions of rows that no byte
+// ever backs. An account without a quota has no such limit.
+func TestDeclaredRowsCountAgainstTheFileLimit(t *testing.T) {
+	db := openTest(t)
+	quota := int64(1 << 20) // FileLimit's floor of 1,000 files
+	if _, err := db.CreateUser("guest", "pw", RoleUser, Settings{QuotaBytes: &quota}); err != nil {
+		t.Fatal(err)
+	}
+	limit := int(FileLimit(quota))
+	files := make([]PendingFile, limit)
+	for i := range files {
+		files[i] = PendingFile{Path: fmt.Sprintf("f%04d", i), Size: 1}
+	}
+	d := mustShare(t, db, CreateOptions{Name: "big", Owner: "guest", Files: files})
+	if _, err := db.DeclareFile(d.ID, "one-more", 1); !errors.Is(err, ErrQuota) {
+		t.Fatalf("declaring past the file limit: %v, want ErrQuota", err)
+	}
+	if _, err := db.CreateShare(CreateOptions{Name: "another", Owner: "guest", Files: []PendingFile{{Path: "x", Size: 1}}}); !errors.Is(err, ErrQuota) {
+		t.Fatalf("a manifest past the file limit: %v, want ErrQuota", err)
+	}
+	// A path already held is no new row.
+	if _, err := db.DeclareFile(d.ID, "f0000", 1); err != nil {
+		t.Fatalf("re-declaring a held path: %v", err)
+	}
+	mustUser(t, db, "alice") // no quota
+	free := mustShare(t, db, CreateOptions{Name: "free", Owner: "alice", Files: files})
+	if _, err := db.DeclareFile(free.ID, "one-more", 1); err != nil {
+		t.Fatalf("an account without a quota declaring past 1,000: %v", err)
 	}
 }
