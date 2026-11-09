@@ -1296,6 +1296,7 @@ signals, each failing one adding a reason with a stable code and a sentence:
 | Missing files | `files-missing` | a daily pass (and the boot) found stored files absent from disk; the text counts them and says to restore the data folder from a backup | never |
 | PROXY header | `proxy-header` | 3 or more PROXY headers from public addresses within the last hour; the text never names them | a private source sent a header it may not (an unlisted proxy) or a listed proxy sent none; the text names the address and the fix |
 | Address change waiting | `address-pending` | an address change asked for on the Synology package (`HYPERDROP_ADDRESS_REQUEST`) waits until the new address is proven; the text names it and why | never |
+| No certificate yet | `certificate-pending` | the served domain has no certificate in storage yet, so every HTTPS handshake is refused until Let's Encrypt issues one; the text names the domain and the two router forwards | never |
 
 There is no share-count ceiling: nothing the server holds in memory grows with the number of
 shares.
