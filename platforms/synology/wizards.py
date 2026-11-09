@@ -54,7 +54,7 @@ KEPT = (
     "Nothing here needs to change: click Next to install the update. Change a "
     "value only to move HyperDrop to another address, other ports or a proxy."
 )
-KEPT_DSM7 = " You can also change them at any time on the HyperDrop page in DSM's main menu."
+KEPT_PAGE = " You can also change them at any time on the HyperDrop page in DSM's main menu."
 # The shared folder stays on the DSM 7 update page, read-only, because DSM
 # resolves the data-share resource from an update's answers too.
 FOLDER_KEPT = (
@@ -96,8 +96,8 @@ UPDATE_VIEW = """ if (p.hdEdit === undefined) { p.hdEdit = false; }
 """
 
 
-def update_view(dsm):
-    view = VIEW + (KEPT_DSM7 if dsm == "7" else "")
+def update_view():
+    view = VIEW + KEPT_PAGE
     return UPDATE_VIEW.replace("__VIEW__", json.dumps(view)).replace("__EDIT__", json.dumps(EDIT))
 
 
@@ -119,9 +119,9 @@ def template(dsm, upgrade):
             keep.append(item)
         if upgrade:
             step["step_title"] = UPDATE_TITLE
-            keep.insert(0, {"desc": KEPT + (KEPT_DSM7 if dsm == "7" else "")})
+            keep.insert(0, {"desc": KEPT + KEPT_PAGE})
             body = step["activeate"].rstrip()
-            step["activeate"] = body[:-1].rstrip() + update_view(dsm) + "}"
+            step["activeate"] = body[:-1].rstrip() + update_view() + "}"
         step["items"] = keep
         for item in keep:
             for sub in item.get("subitems", []):
