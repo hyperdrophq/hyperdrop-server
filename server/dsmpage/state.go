@@ -238,16 +238,26 @@ func notServer(path string) bool {
 // folder or a DSM 6 var directory no volume holds.
 func (p *page) dataDir() (dir string, ok bool) {
 	if p.dsm6() {
-		if p.deps.VarDir == "" {
-			return "", false
-		}
-		dir = filepath.Join(p.deps.VarDir, "data")
-		if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
-			return "", false
-		}
-		return dir, true
+		return p.dataDirOnDSM6()
 	}
-	folder := readConf(p.deps.ConfPath)["SHARED_FOLDER"]
+	return p.sharedFolderDir(readConf(p.deps.ConfPath)["SHARED_FOLDER"])
+}
+
+// dataDirOnDSM6 is dataDir on DSM 6.
+func (p *page) dataDirOnDSM6() (dir string, ok bool) {
+	if p.deps.VarDir == "" {
+		return "", false
+	}
+	dir = filepath.Join(p.deps.VarDir, "data")
+	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+		return "", false
+	}
+	return dir, true
+}
+
+// sharedFolderDir is dataDir on DSM 7 for the shared folder the conf names,
+// so a caller that already read the conf does not read it again.
+func (p *page) sharedFolderDir(folder string) (dir string, ok bool) {
 	if folder == "" || folder == "." || folder == ".." || strings.ContainsAny(folder, "/\x00") {
 		return "", false
 	}

@@ -86,15 +86,19 @@ type startAfterMoveJob struct {
 // data folder is not there.
 func (p *page) serveStorage(w http.ResponseWriter, r *http.Request, user string) {
 	out := map[string]any{"available": true, "movable": !p.dsm6()}
-	if !p.dsm6() {
+	var dir string
+	var ok bool
+	if p.dsm6() {
+		dir, ok = p.dataDirOnDSM6()
+	} else {
 		folder := readConf(p.deps.ConfPath)["SHARED_FOLDER"]
 		if folder == "" {
 			writeJSON(w, http.StatusOK, map[string]any{"available": false})
 			return
 		}
 		out["folder"] = folder
+		dir, ok = p.sharedFolderDir(folder)
 	}
-	dir, ok := p.dataDir()
 	if !ok {
 		out["locked"] = true
 		out["text"] = p.missingDataText()
