@@ -175,14 +175,15 @@ func (h *handler) withImage(c ogCard, r *http.Request, v shareView) ogCard {
 	return c
 }
 
-// fileLinkCard is the card a file link unfurls as: fileCard's words for the
-// file (its base name, its kind, a video's duration, its size) at the link's
-// own address /f/{fileKey}, with og:video at that address for a playable MP4
-// as fileCard offers it. Its picture is fileLinkImage's. It reads nothing of
-// the share but the file and the share's kind, so it names neither the share
-// nor another file.
+// fileLinkCard is the card a file link unfurls as: the file's base name as the
+// title and fileWords for the rest (its kind, a video's duration, its size) at
+// the link's own address /f/{fileKey}, with og:video at that address for a
+// playable MP4 as fileCard offers it. Its picture is fileLinkImage's. It reads
+// nothing of the share but the file and the share's kind, so it names neither
+// the share nor another file: the share's name never titles a file link.
 func (h *handler) fileLinkCard(r *http.Request, key string, v shareView, f fileView) ogCard {
-	card := h.newCard(r, path.Base(f.Path), typeLabel(f.Mime, f.Path)+" · "+humanSize(f.Size)+" · "+cardFooter, "/f/"+key)
+	name := path.Base(f.Path)
+	card := h.newCard(r, name, fileWords(name, f, 0), "/f/"+key)
 	card.Image = h.fileLinkImage(r, v, f)
 	return h.withVideo(card, v, f)
 }
@@ -212,16 +213,44 @@ func (h *handler) renderCard(w http.ResponseWriter, c ogCard) {
 	})
 }
 
-// fileCard describes one file: its name, what kind of thing it is, and how
-// big. Pending (declared-but-not-uploaded) files use their manifest size, so
-// an early link previews correctly from the moment it is created.
+// fileCard describes one file of a share: the share's name as the title, the
+// file's name, what kind of thing it is and how big in the description. The
+// title is the sharer's words for what they shared, so a file reached through
+// its share (a share of one file, the page a share opens, a view or download
+// link) unfurls under the share's name however the link was pasted; the file's
+// own name is kept in the description. Pending (declared-but-not-uploaded)
+// files use their manifest size, so an early link previews correctly from the
+// moment it is created.
 func (h *handler) fileCard(r *http.Request, v shareView, f fileView) ogCard {
-	name := path.Base(f.Path)
+	title := fileCardTitle(v, f)
 	view := "/view/" + v.ID + "/" + f.Slug
-	card := h.withImage(
-		h.newCard(r, name, typeLabel(f.Mime, f.Path)+" · "+humanSize(f.Size)+" · "+cardFooter, view),
-		r, v)
+	card := h.withImage(h.newCard(r, title, fileWords(title, f, 0), view), r, v)
 	return h.withVideo(card, v, f)
+}
+
+// fileCardTitle is what a file's card is called: its share's name, or the
+// file's base name when the share has none.
+func fileCardTitle(v shareView, f fileView) string {
+	if v.Name != "" {
+		return v.Name
+	}
+	return path.Base(f.Path)
+}
+
+// fileWords is a file card's description: the file's base name when the title
+// is not it (a share named after its one file, as a share of one file is by
+// default, carries the name once), its kind, its length when known, its size
+// and the footer.
+func fileWords(title string, f fileView, duration int) string {
+	words := typeLabel(f.Mime, f.Path)
+	if duration > 0 {
+		words += " · " + humanDuration(duration)
+	}
+	words += " · " + humanSize(f.Size) + " · " + cardFooter
+	if name := path.Base(f.Path); name != title {
+		words = name + " · " + words
+	}
+	return words
 }
 
 // withVideo adds an MP4's facts to its card: the duration in the description
@@ -255,8 +284,7 @@ func (h *handler) withVideo(card ogCard, v shareView, f fileView) ogCard {
 		return file, err
 	})
 	if info.Duration > 0 {
-		card.Description = typeLabel(f.Mime, f.Path) + " · " + humanDuration(info.Duration) +
-			" · " + humanSize(f.Size) + " · " + cardFooter
+		card.Description = fileWords(card.Title, f, info.Duration)
 	}
 	if !ok {
 		return card

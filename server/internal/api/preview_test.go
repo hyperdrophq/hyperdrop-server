@@ -133,14 +133,12 @@ func TestSingleFileCard(t *testing.T) {
 		t.Fatalf("Content-Type = %q, want text/html", ct)
 	}
 	body := rec.Body.String()
-	if got := metaContent(body, "og:title"); got != "severance-agreement.pdf" {
-		t.Errorf("og:title = %q, want the filename", got)
+	if got := metaContent(body, "og:title"); got != "report" {
+		t.Errorf("og:title = %q, want the share's name", got)
 	}
 	desc := metaContent(body, "og:description")
-	for _, want := range []string{"PDF", "2.0 KB", "Shared via HyperDrop"} {
-		if !strings.Contains(desc, want) {
-			t.Errorf("og:description = %q, want it to contain %q", desc, want)
-		}
+	if want := "severance-agreement.pdf · PDF · 2.0 KB · Shared via HyperDrop"; desc != want {
+		t.Errorf("og:description = %q, want %q", desc, want)
 	}
 	if got := metaContent(body, "og:image"); got != "https://203.0.113.7/card.png" {
 		t.Errorf("og:image = %q", got)
@@ -168,11 +166,29 @@ func TestDownloadLinkCardServesNoBytes(t *testing.T) {
 	if strings.Contains(rec.Body.String(), big) {
 		t.Error("/download card streamed the file to a bot")
 	}
-	if got := metaContent(rec.Body.String(), "og:title"); got != "movie.mp4" {
-		t.Errorf("og:title = %q", got)
+	if got := metaContent(rec.Body.String(), "og:title"); got != "dl" {
+		t.Errorf("og:title = %q, want the share's name", got)
 	}
 	if cd := rec.Header().Get("Content-Disposition"); cd != "" {
 		t.Errorf("Content-Disposition = %q, want none on a card", cd)
+	}
+}
+
+// A share named after its one file, as a share of one file is by default,
+// carries the name once: as the title, not again in the description.
+func TestFileCardNamedAfterItsFileCarriesTheNameOnce(t *testing.T) {
+	h := newTestAPI(t)
+	id, slugs := shareWithFiles(t, h, "notes.txt", map[string]string{"notes.txt": "hello"})
+	rec := doReqUA(t, h, "/view/"+id+"/"+slugs["notes.txt"], telegramUA)
+	if rec.Code != 200 {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	body := rec.Body.String()
+	if got := metaContent(body, "og:title"); got != "notes.txt" {
+		t.Errorf("og:title = %q", got)
+	}
+	if got, want := metaContent(body, "og:description"), "TXT · 5 B · Shared via HyperDrop"; got != want {
+		t.Errorf("og:description = %q, want %q", got, want)
 	}
 }
 
@@ -282,10 +298,13 @@ func TestPendingFileCardShowsFinalSizeNotProgress(t *testing.T) {
 		t.Fatalf("status = %d", w.Code)
 	}
 	body := w.Body.String()
-	if got := metaContent(body, "og:title"); got != "report.pdf" {
-		t.Errorf("og:title = %q", got)
+	if got := metaContent(body, "og:title"); got != "docs" {
+		t.Errorf("og:title = %q, want the share's name", got)
 	}
 	desc := metaContent(body, "og:description")
+	if !strings.HasPrefix(desc, "report.pdf · ") {
+		t.Errorf("og:description = %q, want it to name the file first", desc)
+	}
 	if !strings.Contains(desc, "2.0 KB") {
 		t.Errorf("og:description = %q, want the final size", desc)
 	}
