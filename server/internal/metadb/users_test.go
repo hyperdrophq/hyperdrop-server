@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
 func ptr[T any](v T) *T { return &v }
@@ -310,5 +312,64 @@ func TestCheckChosenPasswordRefusesACommonOne(t *testing.T) {
 		if got := CheckChosenPassword(pw); got != want {
 			t.Errorf("CheckChosenPassword(%q) = %v, want %v", pw, got, want)
 		}
+	}
+}
+
+// A password that matches a hash of a lower cost is hashed again at
+// BcryptCost, and only the hash moves: the account's tokens stay signed in.
+// A wrong password, or a hash set again meanwhile, leaves the row alone.
+func TestASignInRehashesACheaperPassword(t *testing.T) {
+	db := openTest(t)
+	defer func(c int) { BcryptCost = c }(BcryptCost)
+	BcryptCost = bcrypt.MinCost
+	if _, err := db.CreateUser("alice", "pw", RoleUser, Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := db.MintToken("alice", "mac")
+	if err != nil {
+		t.Fatal(err)
+	}
+	BcryptCost = bcrypt.MinCost + 1
+	cost := func() int {
+		t.Helper()
+		u, err := db.User("alice")
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := bcrypt.Cost([]byte(u.PasswordHash))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	if _, err := db.Authenticate("alice", "wrong"); !errors.Is(err, ErrBadCredentials) {
+		t.Fatalf("wrong password: %v", err)
+	}
+	if c := cost(); c != bcrypt.MinCost {
+		t.Fatalf("a wrong password moved the cost to %d", c)
+	}
+	stale, err := db.User("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Authenticate("alice", "pw"); err != nil {
+		t.Fatal(err)
+	}
+	if c := cost(); c != BcryptCost {
+		t.Fatalf("cost after a sign-in = %d, want %d", c, BcryptCost)
+	}
+	if _, err := db.Authenticate("alice", "pw"); err != nil {
+		t.Fatalf("the rehashed password: %v", err)
+	}
+	if _, err := db.UserByToken(raw, ClientInfo{}); err != nil {
+		t.Fatalf("a rehash signed the device out: %v", err)
+	}
+	if err := db.SetPasswordKeepingTokens("alice", "pw2"); err != nil {
+		t.Fatal(err)
+	}
+	BcryptCost = bcrypt.MinCost + 2
+	db.rehash(stale, "pw")
+	if _, err := db.Authenticate("alice", "pw2"); err != nil {
+		t.Fatalf("a rehash of the old hash overwrote the password set since: %v", err)
 	}
 }

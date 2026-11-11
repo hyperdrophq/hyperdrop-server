@@ -203,9 +203,12 @@ at worst a stray file, never a row pointing at nothing:
 
 ## Passwords, tokens and secrets
 
-- **Account passwords** are bcrypt hashes (cost 10). A chosen password is 8 to 72 bytes and is not one of the 10,000 most common ones. At sign-in
+- **Account passwords** are bcrypt hashes (cost 12). A chosen password is 8 to 72 bytes and is not one of the 10,000 most common ones. At sign-in
   an unknown username costs a bcrypt compare like a known one, and both answer the same
-  `bad-credentials`, so usernames cannot be probed by timing or by answer.
+  `bad-credentials`, so usernames cannot be probed by timing or by answer. A hash made at a
+  lower cost is made again at 12 when its password next signs in, and until then a wrong password
+  at it is padded to the work of one compare at 12. Share passwords are hashed at 12 when they are
+  set; one set at a lower cost keeps it until it is set again.
 - **Device tokens** are 256 random bits (`hd_u_` and 64 hex), shown once and stored as their
   SHA-256. They do not expire; each is revoked individually, by a password change that signs other
   devices out, or by an administrator. A token younger than 24 hours cannot sign other devices out
