@@ -80,6 +80,12 @@ docker run -e HYPERDROP_ADMIN_PASSWORD=change-me -e HYPERDROP_ALLOW_PRIVATE=1 \
 The image runs as uid 10001. A volume an older (root) image created needs
 `docker run --rm -v hyperdrop-data:/data alpine chown -R 10001:10001 /data` once.
 
+`HYPERDROP_ADMIN_PASSWORD` stays in the container's configuration, where `docker inspect` shows
+it to anyone who can run it. On a server where others can, give the first password as a file
+instead: `HYPERDROP_ADMIN_PASSWORD_FILE` naming a file uid 10001 can read, a Docker or Compose
+secret such as `/run/secrets/admin_password` included. The server reads it only on the first
+boot of an empty volume and removes it when it can.
+
 `HYPERDROP_ALLOW_PRIVATE=1` with no `HYPERDROP_DOMAIN` is the development mode: plain HTTP on one
 origin, no certificate. It does not exercise the separate files origin, so anything that depends on it (an uploaded `.html`
 rendered by `/view`, the sandbox CSP) needs a real domain to test. The two empty variables turn
