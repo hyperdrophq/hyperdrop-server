@@ -861,6 +861,19 @@ func addrKey(ip string) string {
 	return netip.PrefixFrom(a, 64).Masked().String()
 }
 
+// netAddrKey is a visitor's key where one holder of many addresses must
+// count as one: an IPv4 address as itself, and an IPv6 address by its /48,
+// the delegation a site is commonly given, so the 65,536 /64s inside it are
+// one visitor, as a household behind one IPv4 address is. It suits a bound
+// a visitor waits out, never a lockout, since the /64s of one /48 can be
+// different people.
+func netAddrKey(ip string) string {
+	if k := webSignInNetKey(ip, 48); k != "" {
+		return k
+	}
+	return addrKey(ip)
+}
+
 // addrKeys is every lockout key a sign-in from ip counts under: addrKey(ip)
 // and, for an IPv6 address, its /56 and /48 prefixes.
 func addrKeys(ip string) []string {

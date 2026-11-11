@@ -96,9 +96,9 @@ func liveShareOffline(w http.ResponseWriter) {
 
 // liveShareBusyRetry is the Retry-After of a visitor turned away because the
 // share's line of visitors waiting for a place is full or the visitor waited
-// liveshare.Config.QueueWait in it, or because its address (addrKey: an IPv4
-// address, an IPv6 address's /64) held all the places one address may for as
-// long as NewJob waits. A page answering a person asks again after as long.
+// liveshare.Config.QueueWait in it, or because its address (netAddrKey: an
+// IPv4 address, an IPv6 address's /48) held all the places one address may
+// for as long as NewJob waits. A page answering a person asks again after as long.
 const liveShareBusyRetry = "5"
 
 // liveShareStartsThen is where a live transfer that starts from a busy page
@@ -252,7 +252,7 @@ func (h *handler) serveLiveShareFile(w http.ResponseWriter, r *http.Request, v s
 // written to w, so the status is still ours to pick: writeLiveShareJobError
 // reads WHY the job failed rather than answering every case as "offline".
 func (h *handler) relayJob(w http.ResponseWriter, r *http.Request, id, kind, jobPath string, start, end int64, writeHeaders func(), send func(body io.Reader)) {
-	job, err := h.liveShareReg.NewJob(r.Context(), id, addrKey(clientIP(r)), kind, jobPath, start, end)
+	job, err := h.liveShareReg.NewJob(r.Context(), id, netAddrKey(clientIP(r)), kind, jobPath, start, end)
 	if err != nil {
 		writeNewJobError(w, r, err)
 		return

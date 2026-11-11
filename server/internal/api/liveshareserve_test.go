@@ -890,7 +890,8 @@ func doLiveShareGetFrom(t *testing.T, h http.Handler, path, addr string) *httpte
 }
 
 // One visitor address holds at most liveshare.MinJobsPerAddress of a live
-// share's transfers (an IPv6 address by its /64). One more from it waits,
+// share's transfers (an IPv6 address by its /48, so the /64s of one
+// delegation are one visitor). One more from it waits,
 // offering the sharer nothing, while another address gets in at once; it
 // goes ahead when one of its address's transfers ends, and a wait past
 // Config.AddressWait is 503 with Retry-After.
@@ -933,14 +934,14 @@ func TestLiveShareQueuesAThirdJobFromOneAddress(t *testing.T) {
 		}
 	}
 	firstDone := park("[2001:db8:1:2::5]:1000")
-	park("[2001:db8:1:2::6]:1000")
+	park("[2001:db8:1:3::6]:1000")
 	offered(liveshare.MinJobsPerAddress)
-	third := park("[2001:db8:1:2::7]:1000")
-	park("198.51.100.9:1000")
+	third := park("[2001:db8:1:ff::7]:1000")
+	park("[2001:db8:2::9]:1000")
 	offered(liveshare.MinJobsPerAddress + 1)
 	select {
 	case <-third:
-		t.Fatal("a third transfer from one /64 did not wait")
+		t.Fatal("a third transfer from one /48 did not wait")
 	case <-time.After(200 * time.Millisecond):
 	}
 	cancels[0]()

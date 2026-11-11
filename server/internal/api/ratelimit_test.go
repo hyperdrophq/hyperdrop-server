@@ -969,6 +969,21 @@ func TestShareAddrKeys(t *testing.T) {
 	}
 }
 
+func TestNetAddrKeyGroupsAnIPv6SiteByItsSlash48(t *testing.T) {
+	for in, want := range map[string]string{
+		"203.0.113.9":          "203.0.113.9",
+		"::ffff:203.0.113.9":   "203.0.113.9",
+		"2001:db8:1:2:3:4:5:6": "2001:db8:1::/48",
+		"2001:db8:1:ff::1":     "2001:db8:1::/48",
+		"2001:db8:2::1":        "2001:db8:2::/48",
+		"not an address":       "not an address",
+	} {
+		if got := netAddrKey(in); got != want {
+			t.Errorf("netAddrKey(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestAddrKeysAddsTheIPv6Prefixes(t *testing.T) {
 	got := addrKeys("2001:db8:1:2:3:4:5:6")
 	want := []string{"2001:db8:1:2::/64", "v6/56:2001:db8:1::/56", "v6/48:2001:db8:1::/48"}
