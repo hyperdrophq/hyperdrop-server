@@ -353,7 +353,9 @@ counting by its /64 (behind a listed proxy, the address the PROXY header names; 
 every attempt while blocked, right or wrong, answers `429 locked-out` with `Retry-After` in
 seconds. A key whose remaining guesses are all in flight answers the same `429` with
 `Retry-After: 5`. A correct answer forgets only the guesses aimed at the same target (the same
-account, or the same share). The counters live in memory and a restart clears them.
+account, or the same share). A new password for an account, its own change or an admin's reset,
+ends the block of that account's second-factor codes at sign-in. The counters live in memory and a
+restart clears them.
 
 | What is guessed | Keys counted |
 |---|---|

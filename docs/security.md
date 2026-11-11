@@ -282,7 +282,7 @@ the device-link address HMACs, and the server's public `serverID` is a one-way H
 |---|---|---|
 | Sign-in passwords, invites, device-link claims and polls | client address (IPv6 by /64) | 10 wrong in an hour → blocked 12 hours (`429 locked-out`) |
 | Sign-in and web sign-in passwords and codes, from any addresses | account lane (a kept browser's own lane for a web sign-in from a browser holding `__Host-hd_known`) | 10 failed sign-ins → one attempt per 30 seconds, `429 locked-out` with `Retry-After` of 30 at most; an hour without a failure resets it; never a block |
-| Second-factor codes at sign-in | address and account | same as the address row |
+| Second-factor codes at sign-in | address and account | same as the address row; a new password for the account ends the account's block |
 | Step-up passwords and codes, enrolment confirms | address (shared with sign-in) and the calling token | same |
 | Step-up passwords and codes, enrolment confirms, all of an account's tokens together | account | 20 wrong in an hour → every step-up of the account waits 1 hour |
 | Share passwords (`/unlock`, `?pw=`, a Receive Inbox's page), first-party guesses only | client address (IPv6 by /64) and share, a separate counter | 10 wrong in an hour → blocked from that share 1 hour, twice the previous block while it repeats, up to 12 hours (an HTML `429` page) |

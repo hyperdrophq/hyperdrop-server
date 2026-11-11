@@ -627,6 +627,24 @@ func (l *pwLimiter) forgetLane(key string) {
 	e.fails, e.nextAt = 0, time.Time{}
 }
 
+// forgetKey frees a key that is not a lane: its failures and any block
+// it holds are forgotten, and an entry with no attempt in flight is
+// dropped.
+func (l *pwLimiter) forgetKey(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	m := l.entries(key)
+	a := m[key]
+	if a == nil {
+		return
+	}
+	if a.inFlight == 0 {
+		delete(m, key)
+		return
+	}
+	a.failures, a.blockedUntil = nil, time.Time{}
+}
+
 // blocked reports whether key is blocked at now. A lane is never blocked.
 func (l *pwLimiter) blocked(key string, now time.Time) bool {
 	if isLaneKey(key) {

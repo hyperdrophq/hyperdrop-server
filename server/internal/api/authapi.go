@@ -187,11 +187,13 @@ func signInLaneKey(username string) string {
 	return signInLanePrefix + loginTarget(strings.ToLower(username))
 }
 
-// forgetSignInLane frees the stranger lane of the account name after its
-// password is set: the guesses counted there were aimed at a password the
-// account no longer has.
-func (h *handler) forgetSignInLane(name string) {
+// forgetSignInGuesses frees the stranger lane and the sign-in codes' key
+// (totpLoginKey) of the account name after its password is set: the
+// guesses counted there were aimed at, or made with, a password the account
+// no longer has.
+func (h *handler) forgetSignInGuesses(name string) {
 	h.limits.login.forgetLane(signInLaneKey(name))
+	h.limits.login.forgetKey(totpLoginKey(name))
 }
 
 // unnamedTarget is the target of a wrong sign-in at a name no account can
@@ -515,7 +517,7 @@ func (h *handler) changeOwnPassword(w http.ResponseWriter, r *http.Request) {
 			writeRefusal(w, err)
 			return
 		}
-		h.forgetSignInLane(u.Username)
+		h.forgetSignInGuesses(u.Username)
 		writeJSON(w, http.StatusOK, map[string]any{"signedOutOthers": false})
 		return
 	}
@@ -529,7 +531,7 @@ func (h *handler) changeOwnPassword(w http.ResponseWriter, r *http.Request) {
 			writeRefusal(w, err)
 			return
 		}
-		h.forgetSignInLane(u.Username)
+		h.forgetSignInGuesses(u.Username)
 		setWebCookie(w, raw, caller.Keep)
 		writeJSON(w, http.StatusOK, map[string]any{"signedOutOthers": true})
 		return
@@ -551,6 +553,6 @@ func (h *handler) changeOwnPassword(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	h.forgetSignInLane(u.Username)
+	h.forgetSignInGuesses(u.Username)
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "signedOutOthers": true})
 }

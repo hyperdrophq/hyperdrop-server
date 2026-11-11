@@ -210,6 +210,54 @@ func TestAPasswordChangeFreesTheLane(t *testing.T) {
 	}
 }
 
+// lockAlicesCodes enrols alice in a second factor and spends her account's
+// code guesses with her right password and a wrong code, each from its own
+// address, until her sign-in codes are blocked. It returns her secret and
+// recovery codes; enrolment spent the current step's code.
+func lockAlicesCodes(t *testing.T, f webFixture, next func() string) (string, []string) {
+	t.Helper()
+	secret, recovery := enableTOTP(t, f.h, f.aliceDevice, "alice-pw")
+	wrongCode := "000000"
+	if wrongCode == codeNow(t, secret) || wrongCode == nextCode(t, secret) {
+		wrongCode = "111111"
+	}
+	for range pwFailLimit {
+		doReqFrom(t, f.h, "POST", "/api/auth/login", "", loginBody("alice", "alice-pw", wrongCode), next())
+	}
+	if rec := doReqFrom(t, f.h, "POST", "/api/auth/login", "", loginBody("alice", "alice-pw", codeNow(t, secret)), next()); rec.Code != 429 {
+		t.Fatalf("the right code after %d wrong ones: %d %s, want 429", pwFailLimit, rec.Code, rec.Body)
+	}
+	return secret, recovery
+}
+
+// The codes' block answers guesses made by someone holding the password, so
+// a new password ends it: whoever guessed no longer holds the account's
+// password.
+func TestAPasswordChangeEndsTheCodesBlock(t *testing.T) {
+	f := newWebFixture(t, true)
+	next := laneAddrs(0)
+	secret, recovery := lockAlicesCodes(t, f, next)
+	body := `{"password":"` + strongPassword + `","currentPassword":"alice-pw","totp":"` + nextCode(t, secret) + `","signOutOthers":false}`
+	if rec := doReqFrom(t, f.h, "PATCH", "/api/me/password", f.aliceDevice, body, next()); rec.Code != 200 {
+		t.Fatalf("alice changing her password: %d %s", rec.Code, rec.Body)
+	}
+	if rec := doReqFrom(t, f.h, "POST", "/api/auth/login", "", loginBody("alice", strongPassword, recovery[0]), next()); rec.Code != 200 {
+		t.Fatalf("alice's new password and a recovery code after she changed it: %d %s, want 200", rec.Code, rec.Body)
+	}
+}
+
+func TestAnAdminPasswordResetEndsTheCodesBlock(t *testing.T) {
+	f := newWebFixture(t, true)
+	next := laneAddrs(0)
+	secret, _ := lockAlicesCodes(t, f, next)
+	if rec := doReqFrom(t, f.h, "PATCH", "/api/users/alice", testToken, `{"password":"`+strongPassword+`","currentPassword":"`+testAdminPassword+`"`+seededAdminTOTP(t)+`}`, next()); rec.Code != 200 {
+		t.Fatalf("the admin setting alice's password: %d %s", rec.Code, rec.Body)
+	}
+	if rec := doReqFrom(t, f.h, "POST", "/api/auth/login", "", loginBody("alice", strongPassword, nextCode(t, secret)), next()); rec.Code != 200 {
+		t.Fatalf("alice's new password and code after the admin set it: %d %s, want 200", rec.Code, rec.Body)
+	}
+}
+
 // An account with a second factor, past its lane's free guesses, signs in
 // with one spaced slot: the password-only leg answers totp-required and gives
 // the slot back, so the leg with the code is admitted at once.

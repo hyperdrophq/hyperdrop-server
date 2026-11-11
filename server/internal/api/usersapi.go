@@ -64,7 +64,6 @@ type userSettingsReq struct {
 // errBadRole is the 400 a role outside the two known ones earns.
 var errBadRole = refuse(http.StatusBadRequest, "bad-role", `role must be "admin" or "user"`)
 
-
 // checkChosenPassword refuses a chosen password outside metadb's bounds or
 // one of the most common passwords.
 func checkChosenPassword(pw string) error {
@@ -346,7 +345,7 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if password != "" {
-		h.forgetSignInLane(name)
+		h.forgetSignInGuesses(u.Username)
 	}
 	// The edit is committed from here on, and the answer reports it: a
 	// generated password exists nowhere else, so nothing after this point
