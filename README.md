@@ -50,7 +50,7 @@ proves it, for the downloads and for the binary installed on your own server:
 
 ## Build
 
-Go 1.27.3 or newer, the `go` line of `server/go.mod`: older 1.27 releases build a server whose
+Go 1.27.4 or newer, the `go` line of `server/go.mod`: older 1.27 releases build a server whose
 standard library carries known vulnerabilities (net/http, crypto/tls, crypto/x509, html/template).
 
 ```sh
