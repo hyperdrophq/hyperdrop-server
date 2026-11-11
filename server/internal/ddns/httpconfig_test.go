@@ -152,9 +152,11 @@ func TestRecipeValidationRejectsUnsafeAndUnboundedConfiguration(t *testing.T) {
 		}
 	}
 	for _, ip := range []string{"127.0.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "::1", "::ffff:127.0.0.1",
-		// NAT64 (well-known and local-use) and 6to4 carry an IPv4 address a
-		// gateway reaches on the server's behalf: 127.0.0.1 and 192.168.1.1.
-		"64:ff9b::7f00:1", "64:ff9b:1::c0a8:101", "2002:7f00:1::1", "2002:c0a8:101::1"} {
+		// NAT64 (well-known and local-use), 6to4 and Teredo carry an IPv4
+		// address a gateway or relay reaches on the server's behalf:
+		// 127.0.0.1 and 192.168.1.1 (Teredo's client address is inverted).
+		"64:ff9b::7f00:1", "64:ff9b:1::c0a8:101", "2002:7f00:1::1", "2002:c0a8:101::1",
+		"2001:0:4136:e378:8000:63bf:80ff:fffe"} {
 		if publicAddress(netip.MustParseAddr(ip)) {
 			t.Errorf("accepted private destination %s", ip)
 		}
