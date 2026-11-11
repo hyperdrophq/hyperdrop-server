@@ -1,6 +1,7 @@
 package liveshare
 
 import (
+	"container/list"
 	"context"
 	"errors"
 	"fmt"
@@ -12,9 +13,12 @@ import (
 var (
 	ErrNoShare   = errors.New("no such live share")
 	ErrJobFailed = errors.New("live share transfer failed")
-	// ErrBusy is NewJob on a share already holding MaxJobsPerShare jobs, or
-	// one that waited Config.AddressWait for a place of its address.
+	// ErrBusy is NewJob on a share whose line is full, or one that waited
+	// Config.QueueWait in it for a place.
 	ErrBusy = errors.New("live share has too many transfers in flight")
+	// ErrAddressBusy is NewJob that waited Config.AddressWait for a place of
+	// its address. It wraps ErrBusy.
+	ErrAddressBusy = fmt.Errorf("%w from this address", ErrBusy)
 )
 
 // FailedError is what Job.Body returns when the SHARER reported a failure
@@ -58,6 +62,9 @@ type Job struct {
 	set      *jobSet
 	addr     string    // the visitor's address key, counted in set.byAddr
 	released sync.Once // gives the job's places in set.active and set.byAddr back
+	// streaming says the sharer claimed the job while it held its place, and
+	// gone that the place was given back; both are guarded by set.mu.
+	streaming, gone bool
 }
 
 // jobSet is one share's jobs. The lock order is Registry.mu, then jobSet.mu,
@@ -68,16 +75,37 @@ type jobSet struct {
 	mu     sync.Mutex
 	jobs   map[string]*Job // offered jobs: unclaimed, not failed
 	active int             // jobs holding a place, claimed ones included
-	byAddr map[string]int  // active by visitor address; an address with none has no entry
+	// byAddr counts, by visitor address, the jobs holding a place and the
+	// visitors in line; an address with none has no entry.
+	byAddr map[string]int
 	// freed holds, for an address NewJob is waiting on, the channel the
 	// address's next release closes (and deletes), waking every waiter.
 	freed map[string]chan struct{}
+	// line holds the *placeWaiter visitors waiting for a place, oldest
+	// first. A place given back goes to its front, so a newcomer takes a
+	// free place only when nobody is in line.
+	line  *list.List
+	ended chan struct{} // closed when the share goes away
 	wake  chan struct{} // buffered 1; NewJob signals, Poll drains
+	g     gauge         // how many places the share holds, and what it measures
 }
 
-func newJobSet() *jobSet {
-	return &jobSet{jobs: map[string]*Job{}, byAddr: map[string]int{},
-		freed: map[string]chan struct{}{}, wake: make(chan struct{}, 1)}
+// placeWaiter is one visitor in a share's line. granted is set, under the
+// set's mu, when a place is handed to it; ready closes then.
+type placeWaiter struct {
+	granted bool
+	ready   chan struct{}
+	at      *list.Element
+}
+
+func newJobSet(window time.Duration, ceiling int) *jobSet {
+	js := &jobSet{jobs: map[string]*Job{}, byAddr: map[string]int{},
+		freed: map[string]chan struct{}{}, line: list.New(), ended: make(chan struct{}),
+		wake: make(chan struct{}, 1)}
+	js.g.limit = MinJobsPerShare
+	js.g.ceiling = max(ceiling, MinJobsPerShare)
+	js.g.window = window
+	return js
 }
 
 func (js *jobSet) signal() {
@@ -88,10 +116,20 @@ func (js *jobSet) signal() {
 }
 
 // failAll ends every job when the share goes away, so parked visitors get an
-// error instead of hanging until their claimWait.
+// error instead of hanging until their claimWait, and wakes every visitor
+// waiting for a place.
 func (js *jobSet) failAll(code string) {
 	js.mu.Lock()
 	defer js.mu.Unlock()
+	select {
+	case <-js.ended:
+	default:
+		close(js.ended)
+	}
+	if js.g.timer != nil {
+		js.g.timer.Stop()
+		js.g.timer = nil
+	}
 	for id, j := range js.jobs {
 		j.fail(code)
 		delete(js.jobs, id)
@@ -110,11 +148,16 @@ func (j *Job) fail(code string) {
 }
 
 // NewJob offers the sharer a transfer for a visitor whose address key is
-// addr. While the address holds MaxJobsPerAddress of the share's jobs it
-// waits for one of them to end, holding no place and offering nothing, and
-// gives up with ctx's error when ctx ends or with ErrBusy after
-// Config.AddressWait. With a place of its address, a share already holding
-// MaxJobsPerShare jobs is ErrBusy at once.
+// addr. While the address holds all the places, in line or holding a job,
+// one address may have (addrLimitLocked), it waits for one of them to end or
+// the share's limit to grow, and gives up with ErrAddressBusy after
+// Config.AddressWait. A share holding as many jobs as its limit allows, or
+// with anyone in line, puts the visitor at the back of its line, which gives
+// places out oldest first; a full line (lineLimitLocked) is ErrBusy at once, and a wait in line ends with ErrBusy after
+// Config.QueueWait, or, for a request that first waited for its address,
+// when what is left of Config.AddressWait runs out. Either wait holds no job
+// and offers the sharer nothing. It gives up with ctx's error
+// when ctx ends, and with ErrNoShare when the share goes away meanwhile.
 func (g *Registry) NewJob(ctx context.Context, shareID, addr, kind, path string, start, end int64) (*Job, error) {
 	g.mu.Lock()
 	s, ok := g.shares[shareID]
@@ -124,8 +167,13 @@ func (g *Registry) NewJob(ctx context.Context, shareID, addr, kind, path string,
 	}
 	js := s.jobs
 	var bound *time.Timer
+	defer func() {
+		if bound != nil {
+			bound.Stop()
+		}
+	}()
 	js.mu.Lock()
-	for js.byAddr[addr] >= MaxJobsPerAddress {
+	for js.byAddr[addr] >= js.addrLimitLocked() {
 		freed := js.freed[addr]
 		if freed == nil {
 			freed = make(chan struct{})
@@ -134,27 +182,64 @@ func (g *Registry) NewJob(ctx context.Context, shareID, addr, kind, path string,
 		js.mu.Unlock()
 		if bound == nil {
 			bound = time.NewTimer(g.cfg.AddressWait)
-			defer bound.Stop()
 		}
 		select {
 		case <-freed:
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-bound.C:
-			return nil, ErrBusy
-		}
-		// The share may have ended while the request waited.
-		g.mu.Lock()
-		cur := g.shares[shareID]
-		g.mu.Unlock()
-		if cur != s {
+			return nil, ErrAddressBusy
+		case <-js.ended:
 			return nil, ErrNoShare
 		}
 		js.mu.Lock()
 	}
-	if js.active >= MaxJobsPerShare {
+	if isEnded(js) {
 		js.mu.Unlock()
-		return nil, ErrBusy
+		return nil, ErrNoShare
+	}
+	if js.active >= js.g.limit || js.line.Len() > 0 {
+		if js.line.Len() >= js.lineLimitLocked() {
+			js.mu.Unlock()
+			return nil, ErrBusy
+		}
+		w := &placeWaiter{ready: make(chan struct{})}
+		w.at = js.line.PushBack(w)
+		js.byAddr[addr]++
+		js.armLocked()
+		js.mu.Unlock()
+		if bound == nil {
+			bound = time.NewTimer(g.cfg.QueueWait)
+		}
+		var gaveUp error
+		select {
+		case <-w.ready:
+		case <-ctx.Done():
+			gaveUp = ctx.Err()
+		case <-bound.C:
+			gaveUp = ErrBusy
+		case <-js.ended:
+			gaveUp = ErrNoShare
+		}
+		js.mu.Lock()
+		if !w.granted {
+			js.line.Remove(w.at)
+		}
+		if gaveUp == nil && isEnded(js) {
+			gaveUp = ErrNoShare
+		}
+		if gaveUp != nil {
+			if w.granted {
+				js.active--
+				js.grantLocked()
+			}
+			js.forgetAddrLocked(addr)
+			js.mu.Unlock()
+			return nil, gaveUp
+		}
+	} else {
+		js.active++
+		js.byAddr[addr]++
 	}
 	pr, pw := io.Pipe()
 	j := &Job{
@@ -162,12 +247,54 @@ func (g *Registry) NewJob(ctx context.Context, shareID, addr, kind, path string,
 		pr:    pr, pw: pw,
 		ready: make(chan struct{}), set: js, addr: addr,
 	}
-	js.active++
-	js.byAddr[addr]++
 	js.jobs[j.offer.Job] = j
 	js.mu.Unlock()
 	js.signal()
 	return j, nil
+}
+
+func isEnded(js *jobSet) bool {
+	select {
+	case <-js.ended:
+		return true
+	default:
+		return false
+	}
+}
+
+// grantLocked hands free places to the front of the line, each counted in
+// active as it is handed. The caller holds js.mu.
+func (js *jobSet) grantLocked() {
+	for js.active < js.g.limit && js.line.Len() > 0 {
+		w := js.line.Remove(js.line.Front()).(*placeWaiter)
+		w.granted = true
+		js.active++
+		close(w.ready)
+	}
+}
+
+// releaseLocked gives back the place j held, to the front of the line. The
+// caller holds js.mu.
+func (js *jobSet) releaseLocked(j *Job) {
+	j.gone = true
+	if j.streaming {
+		js.streamedLocked(-1)
+	}
+	js.active--
+	js.grantLocked()
+	js.forgetAddrLocked(j.addr)
+}
+
+// forgetAddrLocked gives one of addr's places back and wakes whoever waits
+// for one. The caller holds js.mu.
+func (js *jobSet) forgetAddrLocked(addr string) {
+	if js.byAddr[addr]--; js.byAddr[addr] == 0 {
+		delete(js.byAddr, addr)
+	}
+	if freed, ok := js.freed[addr]; ok {
+		close(freed)
+		delete(js.freed, addr)
+	}
 }
 
 // release gives the job's place back, once. It takes the set's lock, so
@@ -175,14 +302,7 @@ func (g *Registry) NewJob(ctx context.Context, shareID, addr, kind, path string,
 func (j *Job) release() {
 	j.released.Do(func() {
 		j.set.mu.Lock()
-		j.set.active--
-		if j.set.byAddr[j.addr]--; j.set.byAddr[j.addr] == 0 {
-			delete(j.set.byAddr, j.addr)
-		}
-		if freed, ok := j.set.freed[j.addr]; ok {
-			close(freed)
-			delete(j.set.freed, j.addr)
-		}
+		j.set.releaseLocked(j)
 		j.set.mu.Unlock()
 	})
 }
@@ -193,6 +313,7 @@ type jobBody struct{ j *Job }
 
 func (b jobBody) Read(p []byte) (int, error) {
 	n, err := b.j.pr.Read(p)
+	b.j.set.g.sent.Add(int64(n))
 	if err != nil {
 		b.j.release()
 	}
@@ -239,18 +360,17 @@ func (j *Job) Cancel() {
 	j.release()
 }
 
-// MaxJobsPerShare bounds the visitor transfers one share holds at once,
-// waiting for the sharer or streaming from it, so a publicly posted link
-// cannot queue unbounded work on the sharer's computer; it also bounds a
-// poll's answer. A job holds its place from NewJob until its visitor's
-// Body fails, its body ends or is closed, or Cancel.
-const MaxJobsPerShare = 8
-
-// MaxJobsPerAddress bounds the jobs one visitor address holds of a share at
-// once, within MaxJobsPerShare. One more from that address waits for one of
-// the address's own places (NewJob), so a browser fetching a page's assets
-// at once gets every one of them while one address never fills the share.
-const MaxJobsPerAddress = 2
+// A share holds at most its adaptive limit of visitor transfers at once
+// (adapt.go), waiting for the sharer or streaming from it, so a publicly
+// posted link cannot queue unbounded work on the sharer's computer; the
+// limit also bounds a poll's answer. A job holds its place from NewJob until
+// its visitor's Body fails, its body ends or is closed, or Cancel. One
+// address holds a part of them (addrLimitLocked), its places in the share's
+// line included: one more from that address waits for one of the address's
+// own places (NewJob), so a browser fetching a page's assets at once gets
+// every one of them while one address never fills the share. A waiting
+// request costs its goroutine and its connection's buffers, so the line is
+// bounded too (lineLimitLocked).
 
 func (g *Registry) Poll(ctx context.Context, shareID, owner string, park time.Duration) ([]Offer, error) {
 	g.mu.Lock()
@@ -339,9 +459,14 @@ func (g *Registry) Claim(owner, jobID string) (*Claimed, bool) {
 	j.mu.Unlock()
 	// Claimed jobs leave the set so re-offers never include them, after j.mu
 	// is released (the lock order on jobSet). Poll already skips a claimed
-	// job by its j.claimed, so the moment between changes nothing.
+	// job by its j.claimed, so the moment between changes nothing. A job
+	// still holding its place starts counting as streaming.
 	j.set.mu.Lock()
 	delete(j.set.jobs, j.offer.Job)
+	if !j.gone {
+		j.streaming = true
+		j.set.streamedLocked(1)
+	}
 	j.set.mu.Unlock()
 	return &Claimed{pw: j.pw}, true
 }

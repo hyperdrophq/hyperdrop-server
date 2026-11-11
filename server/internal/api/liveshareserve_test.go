@@ -741,11 +741,13 @@ func TestASuffixRangeOfAnEmptyLiveFileIsTheWholeFile(t *testing.T) {
 	}
 }
 
-// A live share holds at most liveshare.MaxJobsPerShare visitor transfers at
-// once: one more is answered 503 with Retry-After and never offered to the
-// sharer, and a visitor leaving frees its place.
+// A live share holds at most liveshare.MinJobsPerShare visitor transfers at
+// once: one more waits in line, offering the sharer nothing, takes the first
+// place that frees, and past its wait is answered 503 with Retry-After: a
+// page that asks again for a person in a browser, and the plain refusal for
+// anything else. Neither names the share or its file.
 func TestLiveShareRefusesJobsBeyondThePerShareCap(t *testing.T) {
-	h := newTestLiveShareHandler(t)
+	h := newTestHandlerLiveShare(t, liveshare.Config{QueueWait: 300 * time.Millisecond})
 	mux := h.routes()
 	sh := createLiveShare(t, mux, testToken, `{"name":"demo","files":[`+
 		`{"path":"f.txt","size":10,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}]}`)
@@ -783,19 +785,89 @@ func TestLiveShareRefusesJobsBeyondThePerShareCap(t *testing.T) {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
-	for range liveshare.MaxJobsPerShare {
+	for range liveshare.MinJobsPerShare {
 		park()
 	}
-	offered(liveshare.MaxJobsPerShare)
+	offered(liveshare.MinJobsPerShare)
 	rec := doLiveShareGetFrom(t, mux, path, "203.0.113.50:1000")
 	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "5" {
 		t.Fatalf("one over the cap = %d Retry-After %q, want 503 and 5", rec.Code, rec.Header().Get("Retry-After"))
 	}
-	offered(liveshare.MaxJobsPerShare)
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
+		t.Fatalf("a program over the cap got %q, want the plain refusal", ct)
+	}
+	browser := liveShareBrowserGet(t, mux, path, "203.0.113.51:1000", "")
+	assertLiveShareBusyPage(t, browser, "Too many people are downloading this right now", "demo", "f.txt")
+	video := liveShareBrowserGet(t, mux, path, "203.0.113.52:1000", "bytes=0-")
+	if video.Code != http.StatusServiceUnavailable || !strings.HasPrefix(video.Header().Get("Content-Type"), "text/plain") {
+		t.Fatalf("a ranged read over the cap = %d %q, want the plain 503", video.Code, video.Header().Get("Content-Type"))
+	}
+	offered(liveshare.MinJobsPerShare)
+
+	// A visitor in line takes the first place that frees.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancels = append(cancels, cancel)
+	r := httptest.NewRequest("GET", path, nil).WithContext(ctx)
+	r.RemoteAddr = "203.0.113.60:1000"
+	inLine := make(chan struct{})
+	go func() { mux.ServeHTTP(httptest.NewRecorder(), r); close(inLine) }()
+	time.Sleep(50 * time.Millisecond)
 	cancels[0]()
-	offered(liveshare.MaxJobsPerShare - 1)
+	offered(liveshare.MinJobsPerShare)
+	select {
+	case <-inLine:
+		t.Fatal("the visitor in line was answered instead of taking the freed place")
+	default:
+	}
+	cancel()
+	offered(liveshare.MinJobsPerShare - 1)
 	park()
-	offered(liveshare.MaxJobsPerShare)
+	offered(liveshare.MinJobsPerShare)
+}
+
+// liveShareBrowserGet is a browser's GET of path from addr, with rangeHeader
+// when it is not empty.
+func liveShareBrowserGet(t *testing.T, h http.Handler, path, addr, rangeHeader string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	req.RemoteAddr = addr
+	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+	if rangeHeader != "" {
+		req.Header.Set("Range", rangeHeader)
+	}
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		h.ServeHTTP(rec, req)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for a live response")
+	}
+	return rec
+}
+
+// assertLiveShareBusyPage checks the page a browser gets from a busy live
+// share: 503, Retry-After, a refresh, the title, and none of names.
+func assertLiveShareBusyPage(t *testing.T, rec *httptest.ResponseRecorder, title string, names ...string) {
+	t.Helper()
+	body := rec.Body.String()
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "5" {
+		t.Fatalf("busy page = %d Retry-After %q, want 503 and 5", rec.Code, rec.Header().Get("Retry-After"))
+	}
+	if !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/html") || rec.Header().Get("Content-Security-Policy") != busyPageCSP {
+		t.Fatalf("busy page headers: %v", rec.Header())
+	}
+	if !strings.Contains(body, title) || !strings.Contains(body, `http-equiv="refresh" content="5"`) {
+		t.Fatalf("busy page lacks %q or its refresh:\n%s", title, body)
+	}
+	for _, name := range names {
+		if strings.Contains(body, name) {
+			t.Fatalf("busy page names %q:\n%s", name, body)
+		}
+	}
 }
 
 // doLiveShareGetFrom is doLiveShareGet from the client address addr.
@@ -817,7 +889,7 @@ func doLiveShareGetFrom(t *testing.T, h http.Handler, path, addr string) *httpte
 	return rec
 }
 
-// One visitor address holds at most liveshare.MaxJobsPerAddress of a live
+// One visitor address holds at most liveshare.MinJobsPerAddress of a live
 // share's transfers (an IPv6 address by its /64). One more from it waits,
 // offering the sharer nothing, while another address gets in at once; it
 // goes ahead when one of its address's transfers ends, and a wait past
@@ -862,10 +934,10 @@ func TestLiveShareQueuesAThirdJobFromOneAddress(t *testing.T) {
 	}
 	firstDone := park("[2001:db8:1:2::5]:1000")
 	park("[2001:db8:1:2::6]:1000")
-	offered(liveshare.MaxJobsPerAddress)
+	offered(liveshare.MinJobsPerAddress)
 	third := park("[2001:db8:1:2::7]:1000")
 	park("198.51.100.9:1000")
-	offered(liveshare.MaxJobsPerAddress + 1)
+	offered(liveshare.MinJobsPerAddress + 1)
 	select {
 	case <-third:
 		t.Fatal("a third transfer from one /64 did not wait")
@@ -873,7 +945,7 @@ func TestLiveShareQueuesAThirdJobFromOneAddress(t *testing.T) {
 	}
 	cancels[0]()
 	<-firstDone
-	offered(liveshare.MaxJobsPerAddress + 1)
+	offered(liveshare.MinJobsPerAddress + 1)
 	select {
 	case <-third:
 		t.Fatal("the waiting transfer ended instead of taking the freed place")
@@ -885,7 +957,7 @@ func TestLiveShareQueuesAThirdJobFromOneAddress(t *testing.T) {
 	qsh := createLiveShare(t, qmux, testToken, `{"name":"demo","files":[`+
 		`{"path":"f.txt","size":10,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}]}`)
 	qpath := "/download/" + qsh.ID + "/" + qsh.Files[0].Slug
-	for range liveshare.MaxJobsPerAddress {
+	for range liveshare.MinJobsPerAddress {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancels = append(cancels, cancel)
 		r := httptest.NewRequest("GET", qpath, nil).WithContext(ctx)
@@ -895,15 +967,17 @@ func TestLiveShareQueuesAThirdJobFromOneAddress(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		offers, _ := quick.liveShareReg.Poll(context.Background(), qsh.ID, metadb.DefaultAdminName, 50*time.Millisecond)
-		if len(offers) == liveshare.MaxJobsPerAddress {
+		if len(offers) == liveshare.MinJobsPerAddress {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("offers = %d, want %d", len(offers), liveshare.MaxJobsPerAddress)
+			t.Fatalf("offers = %d, want %d", len(offers), liveshare.MinJobsPerAddress)
 		}
 	}
 	rec := doLiveShareGetFrom(t, qmux, qpath, "203.0.113.5:2000")
 	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "5" {
 		t.Fatalf("a wait past its bound = %d Retry-After %q, want 503 and 5", rec.Code, rec.Header().Get("Retry-After"))
 	}
+	browser := liveShareBrowserGet(t, qmux, qpath, "203.0.113.5:3000", "")
+	assertLiveShareBusyPage(t, browser, "Already downloading from your connection", "demo", "f.txt")
 }
