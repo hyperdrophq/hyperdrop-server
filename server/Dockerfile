@@ -15,7 +15,7 @@ COPY server /src/server
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/hyperdrop-server .
 
-FROM alpine:3.21@sha256:ee16d92f96db08d9d2d07da48555a27f3a69d8f0759021dbc601195ed0d2b5bd
+FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 # The server runs as the fixed uid 10001 and holds only the capability to bind
 # ports 80 and 443. /data is created owned by that user, so a new named volume
 # is seeded with the same owner.
