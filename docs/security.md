@@ -83,6 +83,17 @@ admits only non-document files, expires in 12 hours and dies with a password cha
 media, frame or object (`Cross-Origin-Resource-Policy` plus a redirect for a request that announces
 itself as a cross-site embed).
 
+**Free names share one site.** A server on a free name (`<name>.hyperdrop.link`) is a sibling of
+every other free name, and `hyperdrop.link` is not on the Public Suffix List, so a browser treats
+all of them as one site: `SameSite` separates nothing between them, and a page on another free name
+can make a visitor's browser send this server its `Lax` cookies. The server does not rely on
+`SameSite` there. Its access cookies are host-only, so no sibling ever receives them, and each is
+an HMAC keyed with this server's volume secret, so no sibling can forge one; a sibling can set a
+same-named cookie of its own, so the server tries every cookie of that name rather than the first;
+and a media request carrying the cookie is served only from the visitor's own navigation or this
+server's own pages (`Sec-Fetch-Site`, and a `Referer` naming the page origin for a same-site one),
+never from a sibling's page. A server on a domain of its own is not affected.
+
 ## Receive Inboxes are never served publicly
 
 A Receive Inbox is the server's one anonymous write path, so what it holds was written by
@@ -104,7 +115,12 @@ must fit what is usable then, and held as a bounded rolling window: an upload pr
 uploads only its next 64 MiB at most, admitted again as its bytes land, and anonymous uploads
 together hold at most half the usable space, so a stranger dripping a huge body holds one window
 rather than the disk. A refusal names nothing of what the disk holds or what other uploads are
-promised; only the configured system reserve is stated. A colliding name is renamed, never
+promised; only the configured system reserve is stated. The refusal's timing does say something: the quota and
+the disk are judged on the declared `Content-Length` before any byte is sent, so anyone who can upload
+to an open inbox (its link, and its password when it has one) can, by declaring sizes and sending
+nothing, learn how much the owner's quota has left,
+or, for an account without a quota, roughly how much the disk has free. Closing an inbox ends it.
+A colliding name is renamed, never
 overwritten. Bytes are stored by name, so on a data volume that matches names case-insensitively
 (probed once at startup) a name the volume takes for a stored one collides too: `Report.pdf` beside
 `report.pdf` becomes `Report 2.pdf`, and an owner's write names the stored spelling, so a share's
@@ -427,7 +443,10 @@ though an administrator can still install an official release over it.
 
 **The release check** reads an unsigned manifest over HTTPS and only follows redirects that stay on
 the same scheme and host. The manifest decides only which version to fetch and what to remind
-administrators of; the signature decides whether it is installed.
+administrators of; the signature decides whether it is installed. So whoever controls what that
+manifest answers (the release site, or anyone who can impersonate it over TLS) cannot make a server
+install anything unsigned or older, but can withhold a release: a server shown an old manifest
+neither installs nor reminds its administrators of anything newer.
 
 **The web client** a server serves at `/app` is a signed bundle too, and it is installed the same
 way: the server reads the web release manifest about once a day where automatic updates are on, and on a
