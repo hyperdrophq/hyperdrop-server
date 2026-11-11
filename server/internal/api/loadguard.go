@@ -596,12 +596,12 @@ func (g *LoadGuard) leave(addr string) {
 }
 
 // busyPageFor renders one busy page. Each is rendered once: a refusal must cost next to
-// nothing, and the pages name no share. Retry, on a page answering a zip, is the seconds
-// after which the browser asks for that zip again: a zip's download starts by itself once
-// there is room, and leaves the page where it is, so the asking stops there.
-func busyPageFor(title, note, retry string) []byte {
+// nothing, and the pages name no share. Retry, on a page answering a download, is the
+// seconds after which the browser asks for it again, and then what the visitor sees once
+// it starts: a download leaves the page where it is, so the asking stops there.
+func busyPageFor(title, note, retry, then string) []byte {
 	var b bytes.Buffer
-	if err := page("busy", "busy.html").Execute(&b, struct{ Title, Note, Retry string }{title, note, retry}); err != nil {
+	if err := page("busy", "busy.html").Execute(&b, struct{ Title, Note, Retry, Then string }{title, note, retry, then}); err != nil {
 		panic("busy page: " + err.Error())
 	}
 	return b.Bytes()
@@ -609,12 +609,15 @@ func busyPageFor(title, note, retry string) []byte {
 
 var (
 	busyPage = busyPageFor("This server is busy",
-		"It is handling more than it can right now. Try again in a minute.", "")
+		"It is handling more than it can right now. Try again in a minute.", "", "")
 	zipBusyPage = busyPageFor("This server is overloaded",
-		"It can't start your zip right now. Leave this page open: the download starts by itself when there is room.", busyRetryAfter)
+		"It can't start your zip right now. Leave this page open: the download starts by itself when there is room.", busyRetryAfter, zipStartsThen)
 	zipAddressPage = busyPageFor("Already downloading from your connection",
-		"Only "+strconv.Itoa(zipsPerAddress)+" zips at a time can run from one internet connection, and that many are running from yours. Leave this page open: this one starts by itself when one finishes.", busyRetryAfter)
+		"Only "+strconv.Itoa(zipsPerAddress)+" zips at a time can run from one internet connection, and that many are running from yours. Leave this page open: this one starts by itself when one finishes.", busyRetryAfter, zipStartsThen)
 )
+
+// zipStartsThen is where a zip that starts from a busy page ends up.
+const zipStartsThen = "Once it starts, you will find it in your browser's downloads."
 
 // busyPageCSP is the page's own policy, since a refusal has no request context to
 // compose the others from.

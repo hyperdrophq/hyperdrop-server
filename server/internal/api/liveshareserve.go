@@ -95,25 +95,64 @@ func liveShareOffline(w http.ResponseWriter) {
 }
 
 // liveShareBusyRetry is the Retry-After of a visitor turned away because the
-// share already holds liveshare.MaxJobsPerShare transfers, or because its
-// address (addrKey: an IPv4 address, an IPv6 address's /64) held
-// liveshare.MaxJobsPerAddress for as long as NewJob waits.
+// share's line of visitors waiting for a place is full or the visitor waited
+// liveshare.Config.QueueWait in it, or because its address (addrKey: an IPv4
+// address, an IPv6 address's /64) held liveshare.MaxJobsPerAddress for as
+// long as NewJob waits. A page answering a person asks again after as long.
 const liveShareBusyRetry = "5"
 
-// writeNewJobError answers a NewJob refusal: a share at its job cap, or a
-// visitor that waited out its address's places, is busy (503, nothing
-// reaches the sharer); a visitor that left while it waited is answered
-// nothing; any other refusal is a share gone.
+// liveShareStartsThen is where a live transfer that starts from a busy page
+// ends up: /view opens in the tab, /download and /zip in the downloads.
+const liveShareStartsThen = "Once it starts, it opens here or in your browser's downloads."
+
+var (
+	liveShareBusyPage = busyPageFor("Too many people are downloading this right now",
+		"It comes straight from the device of the person sharing it, which sends only "+strconv.Itoa(liveshare.MaxJobsPerShare)+" downloads at a time. Leave this page open: yours starts by itself when one finishes.", liveShareBusyRetry, liveShareStartsThen)
+	liveShareAddressPage = busyPageFor("Already downloading from your connection",
+		"Only "+strconv.Itoa(liveshare.MaxJobsPerAddress)+" downloads of this at a time can run from one internet connection, and that many are running from yours. Leave this page open: this one starts by itself when one finishes.", liveShareBusyRetry, liveShareStartsThen)
+)
+
+// writeNewJobError answers a NewJob refusal: a share whose line is full or
+// was waited in too long, or a visitor that waited out its address's places,
+// is busy (503, nothing reaches the sharer); a visitor that left while it
+// waited is answered nothing; any other refusal is a share gone.
 func writeNewJobError(w http.ResponseWriter, r *http.Request, err error) {
 	if r.Context().Err() != nil {
 		return
 	}
 	if errors.Is(err, liveshare.ErrBusy) {
-		w.Header().Set("Retry-After", liveShareBusyRetry)
-		http.Error(w, "the server is busy, try again in a moment", http.StatusServiceUnavailable)
+		busy := liveShareBusyPage
+		if errors.Is(err, liveshare.ErrAddressBusy) {
+			busy = liveShareAddressPage
+		}
+		writeLiveShareBusy(w, r, busy)
 		return
 	}
 	http.NotFound(w, r)
+}
+
+// writeLiveShareBusy answers a busy live share: a person who opened the link
+// in a browser gets the page that asks again by itself, and anything else (a
+// video player's ranged read, a program, a resumed download) a plain 503 with
+// Retry-After, since it would show or save the page as what it asked for.
+func writeLiveShareBusy(w http.ResponseWriter, r *http.Request, busy []byte) {
+	w.Header().Set("Retry-After", liveShareBusyRetry)
+	if !opensAsPage(r) {
+		http.Error(w, "the server is busy, try again in a moment", http.StatusServiceUnavailable)
+		return
+	}
+	noIndex(w)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Security-Policy", busyPageCSP)
+	w.WriteHeader(http.StatusServiceUnavailable)
+	_, _ = w.Write(busy)
+}
+
+// opensAsPage says a request is a browser navigation, whose answer the tab
+// shows: a GET asking for HTML with no Range.
+func opensAsPage(r *http.Request) bool {
+	return r.Method == http.MethodGet && r.Header.Get("Range") == "" && strings.Contains(r.Header.Get("Accept"), "text/html")
 }
 
 // writeLiveShareJobError answers a job.Body failure that happened BEFORE any

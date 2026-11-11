@@ -18,6 +18,7 @@ const (
 	defaultMaxPerOwner  = 3
 	defaultMaxFiles     = 100000
 	defaultAddressWait  = 30 * time.Second
+	defaultQueueWait    = 30 * time.Second
 )
 
 var (
@@ -76,6 +77,7 @@ type Config struct {
 	MaxVisitors  int              // 0 = 100000; tokens past it are not kept
 	MaxFiles     int              // 0 = 100000; a Patch past it is refused
 	AddressWait  time.Duration    // 0 = 30 s; how long NewJob waits for a place of the visitor's address
+	QueueWait    time.Duration    // 0 = 30 s; how long NewJob waits, in all, for a place of the share
 	NewID        func() string    // shareid.NewID
 	NewSlug      func() string    // shareid.NewSlug
 	NewFileKey   func() string    // shareid.NewFileKey
@@ -129,6 +131,9 @@ func NewRegistry(cfg Config) *Registry {
 	}
 	if cfg.AddressWait <= 0 {
 		cfg.AddressWait = defaultAddressWait
+	}
+	if cfg.QueueWait <= 0 {
+		cfg.QueueWait = defaultQueueWait
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
