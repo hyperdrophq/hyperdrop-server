@@ -103,6 +103,33 @@ func displayableName(name string) bool {
 	return true
 }
 
+// visibleName drops from a stranger's file name the characters that render
+// as nothing or break the line wherever it is shown: the soft hyphen, the
+// Mongolian vowel separator, the zero-width space, the byte order mark, the
+// invisible operators (U+2060 to U+2064) and the deprecated format
+// characters (U+206A to U+206F), the interlinear annotation marks, the tag
+// characters, which can carry hidden text, and the line and paragraph
+// separators. Two names differing only by them would read as one name to
+// the owner. What gives visible text its shape stays: U+200C, which Persian
+// spells with, U+200D, which joins an emoji sequence, the variation
+// selectors and the Arabic format signs. Invalid UTF-8 comes back as it
+// arrived, for displayableName to refuse.
+func visibleName(name string) string {
+	if !utf8.ValidString(name) {
+		return name
+	}
+	return strings.Map(func(c rune) rune {
+		switch {
+		case c == 0x00ad, c == 0x180e, c == 0x200b, c == 0xfeff,
+			c == 0x2028, c == 0x2029,
+			c >= 0x2060 && c <= 0x2065, c >= 0x206a && c <= 0x206f,
+			c >= 0xfff9 && c <= 0xfffb, c >= 0xe0000 && c <= 0xe007f:
+			return -1
+		}
+		return c
+	}, name)
+}
+
 // inboxPage serves GET /receive/{id}: the public upload page. A protected
 // inbox shows the shared password form first (same cookie, same lockout);
 // a closed inbox renders the page in its closed state rather than 404,
@@ -176,8 +203,10 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	// One path segment, through relPath like every relpath. The wildcard
 	// is {name}, but ServeMux hands it the percent-DECODED value, so a %2F
-	// arrives as a slash and must be refused here.
-	name := relPath(r.PathValue("name"))
+	// arrives as a slash and must be refused here. The invisible characters
+	// go before the NFC step, which composes across the gap they leave.
+	asked := relPath(r.PathValue("name"))
+	name := relPath(visibleName(r.PathValue("name")))
 	if name == "" || strings.Contains(name, "/") || !shareid.ValidRelPath(name) || !displayableName(name) {
 		writeError(w, http.StatusBadRequest, "bad file name")
 		return
@@ -310,5 +339,5 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 	// No slug, no links: an uploader gets nothing it could fetch back. The name
 	// is the one it asked for, not the one it was stored under: the number a
 	// collision takes would tell a sender what others sent.
-	writeJSON(w, http.StatusCreated, map[string]any{"name": name, "size": f.Size})
+	writeJSON(w, http.StatusCreated, map[string]any{"name": asked, "size": f.Size})
 }

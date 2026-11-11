@@ -1051,7 +1051,10 @@ the name and note.
 3. the inbox is open (`403 closed`);
 4. `{name}` is one path segment, NFC, valid UTF-8, with no control character and no bidirectional
    formatting character, since the owner reads it in a notification and a terminal (`400`
-   otherwise);
+   otherwise). The characters that render as nothing (U+00AD, U+180E, U+200B, U+FEFF, U+2060 to
+   U+2065, U+206A to U+206F, U+FFF9 to U+FFFB, the tag characters U+E0000 to U+E007F) and the line
+   and paragraph separators U+2028 and U+2029 are removed first, so the stored name is the one
+   the owner reads; U+200C, U+200D and the variation selectors stay. A name left empty is `400`;
 5. no `Content-Encoding` (`400`) and a `Content-Length` (`411`), so the caps are checked before
    the first byte;
 6. the caps: the inbox's file count and `maxBytes` (`413 receive-full`);
@@ -1238,7 +1241,8 @@ suspended owner, no-embed), falling back to the live registry when no stored sha
 - **A share holds at most 8 visitor transfers at once**, waiting or streaming; one more answers
   `503` with `Retry-After: 5` and never reaches the sharer. One visitor address (an IPv6 address
   by its /64) holds at most 2: its further requests wait up to 30 seconds for one of its own to
-  end, and then get the same `503`.
+  end, and then get the same `503`. Four addresses holding two each do fill a share: the cap
+  protects the sharer's computer and connection, not a visitor's place.
 - **The ETag** is `"<size>-<mtime in Unix nanoseconds>"`, from the manifest. It is strong because
   the sharer's client re-checks size and mtime before every transfer and refuses to serve a file
   that changed.

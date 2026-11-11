@@ -95,7 +95,8 @@ through every public route, proving each probe against an ordinary share that do
 (`inboxcoverage_test.go`); a new public route must be added there.
 
 Anonymous uploads are bounded: one path segment per name, with no control or bidirectional
-formatting character; a `Content-Length` before the first byte; the inbox's own byte and file caps
+formatting character, and with the characters that render as nothing (a zero-width space, a
+byte order mark, a soft hyphen, tag characters) and the line separators removed; a `Content-Length` before the first byte; the inbox's own byte and file caps
 (at most 10,000 files); 16 uploads in flight per inbox, 8 per address and 64 per server; the
 owner's quota, checked before the first byte; and the disk. The quota and the inbox's caps are
 decided again inside the commit transaction. The disk is admitted up front, where the whole file

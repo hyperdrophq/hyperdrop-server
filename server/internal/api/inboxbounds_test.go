@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -127,6 +128,63 @@ func TestInboxRefusesNamesThatDisplayAsSomethingElse(t *testing.T) {
 		if rec := doReq(t, h, "PUT", "/receive/"+id+"/files/"+name, "", "x"); rec.Code != 201 {
 			t.Errorf("%s = %d %s, want 201", name, rec.Code, rec.Body)
 		}
+	}
+}
+
+// A stranger's file name loses the characters that render as nothing (a
+// zero-width space, a byte order mark, a soft hyphen, the invisible
+// operators, tag characters) and the line and paragraph separators, so the
+// owner never reads two different files as one name or a name that hides
+// text. What gives visible text its shape stays: the zero-width non-joiner
+// Persian spells with and the joiner of an emoji sequence. A name of nothing
+// but invisible characters is no name.
+func TestInboxDropsInvisibleCharactersFromAName(t *testing.T) {
+	h := newTestAPI(t)
+	id := createInbox(t, h, `{"name":"inbox","receive":true}`)
+	stripped := map[string]string{
+		"re%E2%80%8Bport%EF%BB%BF.pdf":                               "report.pdf",
+		"a%E2%80%A8b%E2%80%A9c.txt":                                  "abc.txt",
+		"x%F3%A0%81%81%F3%A0%81%82%F3%A0%81%BF.txt":                  "x.txt",
+		"soft%C2%ADhyphen%E2%81%A0%E2%81%A4.txt":                     "softhyphen.txt",
+		"report%E2%80%8B.pdf":                                        "report 2.pdf",
+		"%D9%85%DB%8C%E2%80%8C%D8%AE%D9%88%D8%A7%D9%87%D9%85.txt":    "می‌خواهم.txt",
+		"%F0%9F%91%A8%E2%80%8D%F0%9F%91%A9%E2%80%8D%F0%9F%91%A7.jpg": "👨‍👩‍👧.jpg",
+	}
+	for _, name := range []string{
+		"re%E2%80%8Bport%EF%BB%BF.pdf", "report%E2%80%8B.pdf", "a%E2%80%A8b%E2%80%A9c.txt",
+		"x%F3%A0%81%81%F3%A0%81%82%F3%A0%81%BF.txt", "soft%C2%ADhyphen%E2%81%A0%E2%81%A4.txt",
+		"%D9%85%DB%8C%E2%80%8C%D8%AE%D9%88%D8%A7%D9%87%D9%85.txt",
+		"%F0%9F%91%A8%E2%80%8D%F0%9F%91%A9%E2%80%8D%F0%9F%91%A7.jpg",
+	} {
+		if rec := doReq(t, h, "PUT", "/receive/"+id+"/files/"+name, "", "x"); rec.Code != 201 {
+			t.Fatalf("%s = %d %s, want 201", name, rec.Code, rec.Body)
+		}
+	}
+	for _, name := range []string{"%E2%80%8B", "%E2%80%8B%EF%BB%BF", "%E2%80%8B.", "%C2%AD.%E2%80%8B."} {
+		if rec := doReq(t, h, "PUT", "/receive/"+id+"/files/"+name, "", "x"); rec.Code != 400 {
+			t.Errorf("%s = %d %s, want 400", name, rec.Code, rec.Body)
+		}
+	}
+	rec := doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
+	var got struct {
+		Files []struct {
+			Path string `json:"path"`
+		} `json:"files"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("owner view = %d %s: %v", rec.Code, rec.Body, err)
+	}
+	stored := map[string]bool{}
+	for _, f := range got.Files {
+		stored[f.Path] = true
+	}
+	for asked, want := range stripped {
+		if !stored[want] {
+			t.Errorf("%s: stored %v, want %q among them", asked, stored, want)
+		}
+	}
+	if len(stored) != len(stripped) {
+		t.Errorf("stored %d files %v, want %d", len(stored), stored, len(stripped))
 	}
 }
 
