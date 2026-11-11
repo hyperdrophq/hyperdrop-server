@@ -147,8 +147,8 @@ func TestInboxDropsInvisibleCharactersFromAName(t *testing.T) {
 		"x%F3%A0%81%81%F3%A0%81%82%F3%A0%81%BF.txt":                  "x.txt",
 		"soft%C2%ADhyphen%E2%81%A0%E2%81%A4.txt":                     "softhyphen.txt",
 		"report%E2%80%8B.pdf":                                        "report 2.pdf",
-		"%D9%85%DB%8C%E2%80%8C%D8%AE%D9%88%D8%A7%D9%87%D9%85.txt":    "می‌خواهم.txt",
-		"%F0%9F%91%A8%E2%80%8D%F0%9F%91%A9%E2%80%8D%F0%9F%91%A7.jpg": "👨‍👩‍👧.jpg",
+		"%D9%85%DB%8C%E2%80%8C%D8%AE%D9%88%D8%A7%D9%87%D9%85.txt":    "می\u200cخواهم.txt",
+		"%F0%9F%91%A8%E2%80%8D%F0%9F%91%A9%E2%80%8D%F0%9F%91%A7.jpg": "👨\u200d👩\u200d👧.jpg",
 	}
 	for _, name := range []string{
 		"re%E2%80%8Bport%EF%BB%BF.pdf", "report%E2%80%8B.pdf", "a%E2%80%A8b%E2%80%A9c.txt",
