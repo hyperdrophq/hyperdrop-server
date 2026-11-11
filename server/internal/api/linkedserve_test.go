@@ -1,9 +1,12 @@
 package api
 
 import (
+	"archive/zip"
+	"bytes"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -283,5 +286,34 @@ func TestAZipOfAGoneFolderCountsNoVisit(t *testing.T) {
 	}
 	if n := visitorsOf(t, hh, h, id); n != 0 {
 		t.Fatalf("the unavailable page counted %d visitors", n)
+	}
+}
+
+// A linked file whose Linux name holds a backslash never reaches a zip, so no
+// unzipper that splits on "\" can be handed a path out of its folder.
+func TestALinkedZipNamesNoEntryWithABackslash(t *testing.T) {
+	h, b, vol := linkedTestAPI(t)
+	planted := `a\..\..\evil.bat`
+	if err := os.WriteFile(filepath.Join(vol, "photo/2024", planted), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	id := linkedShare(t, b, "photo/2024")
+	rec := get(h, "/zip/"+id, "Mozilla/5.0", "10.0.0.9:1", nil)
+	if rec.Code != 200 {
+		t.Fatalf("zip: %d %.120q", rec.Code, rec.Body.String())
+	}
+	zr, err := zip.NewReader(bytes.NewReader(rec.Body.Bytes()), int64(rec.Body.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, f := range zr.File {
+		names = append(names, f.Name)
+		if strings.Contains(f.Name, `\`) {
+			t.Errorf("entry %q carries a backslash", f.Name)
+		}
+	}
+	if !slices.Equal(names, []string{"a.jpg", "b.jpg"}) {
+		t.Fatalf("entries %q, want a.jpg and b.jpg", names)
 	}
 }

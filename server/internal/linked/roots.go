@@ -71,26 +71,6 @@ func ValidRel(rel string) bool {
 	return shareid.ValidRelPath(rel)
 }
 
-// ValidHide accepts what a source's filter may hide: any path Walk can list,
-// which is ValidRel with a backslash taken as the ordinary byte it is in a
-// Linux name. Nothing composes a filesystem path from a hidden path (Skipped
-// only compares it with what the walk listed), and it is still clean and
-// local, so it can name nothing outside the source.
-func ValidHide(rel string) bool {
-	if rel == "" || rel == "." || len(rel) > shareid.MaxRelPathBytes || strings.ContainsRune(rel, 0) {
-		return false
-	}
-	if !filepath.IsLocal(rel) || path.Clean(rel) != rel {
-		return false
-	}
-	for seg := range strings.SplitSeq(rel, "/") {
-		if len(seg) > shareid.MaxNameBytes {
-			return false
-		}
-	}
-	return true
-}
-
 // NewRoots builds the root set from fixed directories and scanned volumes. A
 // directory that equals, contains or lies inside any exclude path is never
 // listed, so a linked share cannot reach what the server keeps for itself.

@@ -25,17 +25,20 @@ type Entry struct {
 const MaxWalk = 10000
 
 // Hidden reports whether rel holds a segment a share never shows: any
-// segment beginning ".", "@" or "#", at any depth. It is the ONE definition
-// of that rule, and it is the same rule the root scan applies to a volume's
-// top level, so the system directories a NAS is full of stay out of a
-// listing whether they sit beside a shared folder or inside one: Synology
-// keeps thumbnails in @eaDir, a shared folder's deleted files in #recycle
-// and its snapshots in #snapshot. Walk skips these names, so every reader
-// resolving a relpath must refuse them too, or a path the listing cannot
-// produce still serves its bytes.
+// segment beginning ".", "@" or "#", or holding a backslash, at any depth.
+// It is the ONE definition of that rule, and it is the same rule the root
+// scan applies to a volume's top level, so the system directories a NAS is
+// full of stay out of a listing whether they sit beside a shared folder or
+// inside one: Synology keeps thumbnails in @eaDir, a shared folder's deleted
+// files in #recycle and its snapshots in #snapshot. A backslash is an
+// ordinary byte in a Linux name, but no relpath carries one
+// (shareid.ValidRelPath), so no reader could serve such a name, and a zip
+// entry named with one is a path to an unzipper that splits on it. Walk
+// skips these names, so every reader resolving a relpath must refuse them
+// too, or a path the listing cannot produce still serves its bytes.
 func Hidden(rel string) bool {
 	for _, seg := range strings.Split(rel, "/") {
-		if strings.HasPrefix(seg, ".") || strings.HasPrefix(seg, "@") || strings.HasPrefix(seg, "#") {
+		if strings.HasPrefix(seg, ".") || strings.HasPrefix(seg, "@") || strings.HasPrefix(seg, "#") || strings.Contains(seg, `\`) {
 			return true
 		}
 	}

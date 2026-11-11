@@ -140,21 +140,6 @@ func TestFromEnvSplitsOnColons(t *testing.T) {
 	}
 }
 
-// A hidden path is held to what Walk can list: clean and local, with a
-// backslash an ordinary byte.
-func TestValidHide(t *testing.T) {
-	for rel, want := range map[string]bool{
-		"a.jpg": true, `a\b.jpg`: true, "dir/a.jpg": true, `..\x`: true,
-		"": false, ".": false, "..": false, "../a": false, "/a": false, "a/": false,
-		"a//b": false, "a/./b": false, "a/../b": false, "a\x00b": false,
-		strings.Repeat("a", 256): false,
-	} {
-		if got := ValidHide(rel); got != want {
-			t.Errorf("ValidHide(%q) = %v, want %v", rel, got, want)
-		}
-	}
-}
-
 // A configured root the data folder excludes is never listed, and the
 // operator is told so once, when the roots are built.
 func TestAnExcludedFixedRootIsLogged(t *testing.T) {

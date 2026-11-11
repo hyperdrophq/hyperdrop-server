@@ -144,7 +144,7 @@ func TestWalkStopsDescendingOnceMaxIsReached(t *testing.T) {
 // listing cannot produce is a path nothing serves.
 func TestHiddenNamesEveryUnservedSegment(t *testing.T) {
 	for _, rel := range []string{".env", "sub/.git/config", "@eaDir", "a/@eaDir/x", ".",
-		"#recycle", "#recycle/deleted.txt", "sub/#snapshot/x", "@tmp/x"} {
+		"#recycle", "#recycle/deleted.txt", "sub/#snapshot/x", "@tmp/x", `a\b.jpg`, `sub/a\..\x/y`} {
 		if !Hidden(rel) {
 			t.Errorf("Hidden(%q) = false", rel)
 		}

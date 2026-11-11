@@ -405,10 +405,10 @@ func TestARevokedSourceIsNeverFixed(t *testing.T) {
 	}
 }
 
-// A name the walk lists can be hidden, a backslash in it included (an
-// ordinary byte in a Linux file name), while a path that is not clean and
-// local is still refused.
-func TestAListedNameWithABackslashCanBeHidden(t *testing.T) {
+// A file whose Linux name holds a backslash is never listed, since no
+// relpath can name its bytes, so a hide naming one is refused with the other
+// paths that are not clean, local relpaths.
+func TestALinkedNameWithABackslashIsNeitherListedNorHideable(t *testing.T) {
 	h, _, vol := linkedTestAPI(t)
 	if err := os.WriteFile(filepath.Join(vol, "photo/2024", `a\b.jpg`), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
@@ -416,26 +416,15 @@ func TestAListedNameWithABackslashCanBeHidden(t *testing.T) {
 	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"source":"photo/2024","name":"trip"}`)
 	var made linkedView
 	unmarshal(t, rec, &made)
-	listed := false
+	if len(made.Files) == 0 {
+		t.Fatalf("the share lists nothing: %s", rec.Body)
+	}
 	for _, f := range made.Files {
-		listed = listed || f.Path == `a\b.jpg`
-	}
-	if !listed {
-		t.Fatalf("the walk does not list the name: %+v", made.Files)
-	}
-	rec = doReq(t, h, "PATCH", "/api/shares/"+made.ID, testToken,
-		`{"linked":{"photo/2024":{"hide":["a\\b.jpg"]}}}`)
-	if rec.Code != 200 {
-		t.Fatalf("hide: %d %s", rec.Code, rec.Body)
-	}
-	var after linkedView
-	unmarshal(t, rec, &after)
-	for _, f := range after.Files {
-		if f.Path == `a\b.jpg` {
-			t.Fatalf("the hidden name is still listed: %+v", after.Files)
+		if strings.Contains(f.Path, `\`) {
+			t.Fatalf("the walk lists %q", f.Path)
 		}
 	}
-	for _, bad := range []string{"../a.jpg", "a/../b", "a/./b", "a/"} {
+	for _, bad := range []string{`a\\b.jpg`, "../a.jpg", "a/../b", "a/./b", "a/"} {
 		rec = doReq(t, h, "PATCH", "/api/shares/"+made.ID, testToken,
 			`{"linked":{"photo/2024":{"hide":["`+bad+`"]}}}`)
 		if rec.Code != 400 || !strings.Contains(rec.Body.String(), "bad-source") {
