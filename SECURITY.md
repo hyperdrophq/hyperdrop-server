@@ -58,3 +58,28 @@ The full model, including what a leaked database or backup does and does not exp
 - Account tokens are 256-bit random values stored as SHA-256; passwords are bcrypt. Wrong
   sign-in and share passwords are rate limited per address; wrong second-factor codes, and the
   password re-entered to confirm a sensitive change, per address and per account.
+
+## Deliberate trade-offs
+
+Reviews of this repository, by people and by automated agents, regularly report the points below.
+Each one is a choice the security model states, not an oversight, so it is not a vulnerability on
+its own. A report that shows one of them doing more than is described here is a vulnerability, and
+welcome.
+
+| Reported as | What is so | Stated in |
+|---|---|---|
+| Device tokens never expire | Each is revoked on its own, by an administrator, or by a password change that signs the other devices out. Every device is listed with when it was last used. A token under 24 hours old cannot sign other devices out, and every new sign-in alerts the account's other devices. | [Passwords, tokens and secrets](docs/security.md#passwords-tokens-and-secrets) |
+| Files are not encrypted at rest | The data directory is the boundary: whoever reads it reads every stored file. Encrypt the disk and every backup. | [What leaks when](docs/security.md#what-leaks-when) |
+| The server can read share passwords back | A share's password is sealed under the volume secret so its owner sees it on every device, and it is checked against its bcrypt hash. The database alone does not open it, and whoever holds the volume secret can already read the files the password protects. | [Sealed values](docs/security.md#sealed-values) |
+| There is no revocation for a stolen release key, and a forged high version blocks later updates | Both are stated, with what HyperDrop does and what an administrator can do. Reproducible builds give a check that does not depend on the key. | [The release keys](docs/security.md#the-release-keys) |
+| The one-line installer checks a SHA-256, not the release signature | The installer and the binaries it fetches come from the same site, so a key pinned in that installer would add no independent check. The installer is the trust root of a new box; every later update must pass the installed binary's signature check. | [Updates](docs/security.md#updates) |
+| The load guard's request and connection limits only rise | Free memory falls under the server's own load, so each limit is the highest the server has read. When other programs take the memory, the separate low-memory line refuses new requests once 64 are running, and on a Linux install the systemd unit's `MemoryMax` ends the service before the machine runs out. | [The load guard](docs/api.md#the-load-guard), [configuration](docs/configuration.md) |
+| The route coverage tests read source code instead of the router | `http.ServeMux` cannot list what it holds, so the tests parse `server/internal/api` and fail on any route they cannot read: a `Handle` or `HandleFunc` call outside `api.go`, or a pattern that is not a string literal (`routesource_test.go`). The origin split, cookie routes, Receive Inbox containment and the second-factor allow-list all use that one list. | [Two origins](docs/security.md#two-origins) |
+| A local run serves both origins from one host | That is the development mode, `HYPERDROP_ALLOW_PRIVATE=1` with no domain. A production server always splits them. | [Run it locally](README.md#run-it-locally) |
+| The container could be hardened further (`read_only`, `cap_drop`, `no-new-privileges`) | The image runs as uid 10001 with only `CAP_NET_BIND_SERVICE`; the rest belongs to how a container is run, and a Linux install's systemd unit applies it: `NoNewPrivileges`, `ProtectSystem=strict` with only the data directory writable, a system-call filter and more. | [configuration](docs/configuration.md) |
+| One SQLite file and one machine | That is the design: one server per box, with every row in one file and the bytes as plain files beside it. | [README](README.md#design-in-one-paragraph) |
+
+This repository's own checks run `go vet`, the whole test suite under the race detector,
+`staticcheck` and `govulncheck`, and a commit is published here only after they pass. A `govulncheck` advisory listed
+only "in packages you import" or "in modules you require" is one the analysis found no call to:
+a later dependency update picks it up, and it is not handled as a vulnerability.

@@ -4,9 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"reflect"
-	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -14,30 +12,6 @@ import (
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/metadb"
 )
-
-// authRouteRE pulls each mux registration in api.go whose handler starts
-// with one of the gates built on h.auth, the routes the second-factor rule
-// covers.
-var authRouteRE = regexp.MustCompile(`mux\.Handle\("([A-Z]+) (/[^"]*)",\s*h\.(?:auth|read|admin|adminRead|webAuth)\(`)
-
-// authenticatedRoutes is every route in api.go behind h.auth or a gate built
-// on it.
-func authenticatedRoutes(t *testing.T) []registeredRoute {
-	t.Helper()
-	src, err := os.ReadFile("api.go")
-	if err != nil {
-		t.Fatalf("read api.go: %v", err)
-	}
-	m := authRouteRE.FindAllSubmatch(src, -1)
-	if len(m) == 0 {
-		t.Fatal("found no authenticated routes in api.go: the regex has drifted from the source")
-	}
-	out := make([]registeredRoute, 0, len(m))
-	for _, g := range m {
-		out = append(out, registeredRoute{Method: string(g[1]), Pattern: string(g[2])})
-	}
-	return out
-}
 
 // restrictedAdminAPI is a handler whose seeded admin (testToken) has no
 // second factor, and the store behind it.

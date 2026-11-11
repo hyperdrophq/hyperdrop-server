@@ -1,9 +1,6 @@
 package api
 
 import (
-	"os"
-	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 )
@@ -83,39 +80,6 @@ var routeOrigins = map[string]originClass{
 	"/f/{fileKey}/unlock":          onFile,
 	"/receive/{id}":                onApp,
 	"/receive/{id}/files/{name}":   onApp,
-}
-
-// muxPatternRE pulls the method and the path out of every mux registration in
-// api.go. http.ServeMux exposes no way to enumerate what was registered, so
-// the source is read the same way TestExpectedServerVersionMatchesServerSource
-// and TestFileOriginLabelMatchesServerSource read theirs.
-//
-// ONE reader, because two coverage rules now hang off it (the origin split
-// here and the inbox containment in inboxcoverage_test.go), and a
-// second regex is a second thing to drift from the source.
-var muxPatternRE = regexp.MustCompile(`mux\.(?:Handle|HandleFunc)\("([A-Z]+) (/[^"]*)"`)
-
-// registeredRoute is one mux registration.
-type registeredRoute struct {
-	Method  string
-	Pattern string
-}
-
-func registeredRoutes(t *testing.T) []registeredRoute {
-	t.Helper()
-	src, err := os.ReadFile(filepath.Join("api.go"))
-	if err != nil {
-		t.Fatalf("read api.go: %v", err)
-	}
-	m := muxPatternRE.FindAllSubmatch(src, -1)
-	if len(m) == 0 {
-		t.Fatal("found no mux registrations in api.go: the regex has drifted from the source")
-	}
-	out := make([]registeredRoute, 0, len(m))
-	for _, g := range m {
-		out = append(out, registeredRoute{Method: string(g[1]), Pattern: string(g[2])})
-	}
-	return out
 }
 
 func registeredPatterns(t *testing.T) []string {

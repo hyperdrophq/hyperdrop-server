@@ -38,8 +38,8 @@ certificate. A second origin is the only fix; no response header is.
   another origin has no more power over it than any HTTP client, and pinning it would break a
   client that reaches the server by IP before DNS resolves. The one cookie it reads is the web
   client's session, `__Host-hd_web`, on the app host alone, from a same-origin fetch of the web
-  client, and only on the JSON routes `cookieroutes.go` lists (a test walking the router fails on
-  an unlisted one); every other route refuses it. `/api` reads `__Host-hd_known` on
+  client, and only on the JSON routes `cookieroutes.go` lists (a test reading every route
+  registration fails on an unlisted one); every other route refuses it. `/api` reads `__Host-hd_known` on
   `POST /api/web/session` alone, for a lane and nothing else.
 - The access cookie names no `Domain`: it is host-only on each origin, so no other host under the
   domain receives it, which matters when the domain is an apex whose `www`, blog or CNAMEd hosts
@@ -255,8 +255,8 @@ at worst a stray file, never a row pointing at nothing:
   second the switch was turned on, reaches only a short allow-list: sign-in and sign-out,
   enrolment, its own password, devices, push and activity, the web session, the reads an app
   draws its screens from and the first free-name claim. Every other authenticated route answers
-  `403 two-factor-setup-required` (`server/internal/api/twofactorsetup.go`; a test walking the
-  router fails on a route nobody classified). Tokens signed in before the switch keep working,
+  `403 two-factor-setup-required` (`server/internal/api/twofactorsetup.go`; a test reading every
+  route registration fails on a route nobody classified). Tokens signed in before the switch keep working,
   turning it off lifts every restriction at once, and a setting that cannot be read restricts the
   accounts without a factor until it reads again.
 - **A signed-in phone can sign a computer in without the password.** The phone claims a request
