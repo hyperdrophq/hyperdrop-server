@@ -322,7 +322,7 @@ func TestDrainReleasesAParkedPoll(t *testing.T) {
 	}
 }
 
-// A share holds at most MaxJobsPerShare jobs: one more waits in line and is
+// A share holds at most MinJobsPerShare jobs: one more waits in line and is
 // ErrBusy past Config.QueueWait, never offered, and every way a job ends (its
 // visitor leaving, its body read to the end, the sharer failing it) gives its
 // place back.
@@ -340,7 +340,7 @@ func TestNewJobRefusesBeyondTheCapUntilAJobEnds(t *testing.T) {
 	// Every job from an address of its own, so only the share's cap counts.
 	addrs := 0
 	next := func() string { addrs++; return strconv.Itoa(addrs) }
-	jobs := make([]*Job, MaxJobsPerShare)
+	jobs := make([]*Job, MinJobsPerShare)
 	for i := range jobs {
 		if jobs[i], err = g.NewJob(context.Background(), rec.ID, next(), "file", "a.txt", 0, -1); err != nil {
 			t.Fatal(err)
@@ -357,8 +357,8 @@ func TestNewJobRefusesBeyondTheCapUntilAJobEnds(t *testing.T) {
 		}
 	}
 	full(true)
-	if offers, _ := g.Poll(context.Background(), rec.ID, "alice", time.Second); len(offers) != MaxJobsPerShare {
-		t.Fatalf("offers = %d, want %d", len(offers), MaxJobsPerShare)
+	if offers, _ := g.Poll(context.Background(), rec.ID, "alice", time.Second); len(offers) != MinJobsPerShare {
+		t.Fatalf("offers = %d, want %d", len(offers), MinJobsPerShare)
 	}
 
 	jobs[0].Cancel()
@@ -386,7 +386,7 @@ func TestNewJobRefusesBeyondTheCapUntilAJobEnds(t *testing.T) {
 	full(true)
 }
 
-// A share's jobs from one address past MaxJobsPerAddress wait for one of
+// A share's jobs from one address past MinJobsPerAddress wait for one of
 // that address's own places, offering nothing meanwhile, while another
 // address goes ahead at once; one of the address's jobs ending lets the
 // waiter in.
@@ -395,7 +395,7 @@ func TestAnAddressBeyondItsCapWaitsForItsOwnPlace(t *testing.T) {
 	g := testRegistry(&now)
 	rec, _ := g.Create(Record{Owner: "amy"})
 	var held []*Job
-	for range MaxJobsPerAddress {
+	for range MinJobsPerAddress {
 		j, err := g.NewJob(context.Background(), rec.ID, "198.51.100.7", "file", "a.txt", 0, -1)
 		if err != nil {
 			t.Fatal(err)
@@ -420,8 +420,8 @@ func TestAnAddressBeyondItsCapWaitsForItsOwnPlace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("another address behind the first's queue: %v", err)
 	}
-	if offers, _ := g.Poll(context.Background(), rec.ID, "amy", 10*time.Millisecond); len(offers) != MaxJobsPerAddress+1 {
-		t.Fatalf("offers = %d, want %d: a waiting request offers nothing", len(offers), MaxJobsPerAddress+1)
+	if offers, _ := g.Poll(context.Background(), rec.ID, "amy", 10*time.Millisecond); len(offers) != MinJobsPerAddress+1 {
+		t.Fatalf("offers = %d, want %d: a waiting request offers nothing", len(offers), MinJobsPerAddress+1)
 	}
 	held[0].Cancel()
 	var r result
@@ -460,7 +460,7 @@ func TestAWaitingRequestThatLeavesHoldsNothing(t *testing.T) {
 	g := testRegistry(&now)
 	rec, _ := g.Create(Record{Owner: "amy"})
 	var held []*Job
-	for range MaxJobsPerAddress {
+	for range MinJobsPerAddress {
 		j, err := g.NewJob(context.Background(), rec.ID, "198.51.100.7", "file", "a.txt", 0, -1)
 		if err != nil {
 			t.Fatal(err)
@@ -488,7 +488,7 @@ func TestAWaitPastItsBoundIsBusy(t *testing.T) {
 		AddressWait: 50 * time.Millisecond,
 	})
 	rec, _ := g.Create(Record{Owner: "amy"})
-	for range MaxJobsPerAddress {
+	for range MinJobsPerAddress {
 		if _, err := g.NewJob(context.Background(), rec.ID, "198.51.100.7", "file", "a.txt", 0, -1); err != nil {
 			t.Fatal(err)
 		}
@@ -500,16 +500,16 @@ func TestAWaitPastItsBoundIsBusy(t *testing.T) {
 	if waited := time.Since(started); waited < 50*time.Millisecond || waited > 5*time.Second {
 		t.Fatalf("waited %v, want about the 50 ms bound", waited)
 	}
-	if offers, _ := g.Poll(context.Background(), rec.ID, "amy", 10*time.Millisecond); len(offers) != MaxJobsPerAddress {
-		t.Fatalf("offers = %d, want %d", len(offers), MaxJobsPerAddress)
+	if offers, _ := g.Poll(context.Background(), rec.ID, "amy", 10*time.Millisecond); len(offers) != MinJobsPerAddress {
+		t.Fatalf("offers = %d, want %d", len(offers), MinJobsPerAddress)
 	}
 }
 
-// fillShare gives a share all MaxJobsPerShare places, each from an address
+// fillShare gives a share all MinJobsPerShare places, each from an address
 // of its own, and answers the jobs holding them.
 func fillShare(t *testing.T, g *Registry, id string) []*Job {
 	t.Helper()
-	jobs := make([]*Job, MaxJobsPerShare)
+	jobs := make([]*Job, MinJobsPerShare)
 	for i := range jobs {
 		j, err := g.NewJob(context.Background(), id, "198.51.100."+strconv.Itoa(i+1), "file", "a.txt", 0, -1)
 		if err != nil {
@@ -589,8 +589,8 @@ func TestAFullShareGivesPlacesOutOldestFirst(t *testing.T) {
 	waitInLine(t, g, rec.ID, 1)
 	second := queue(context.Background(), g, rec.ID, "203.0.113.2")
 	waitInLine(t, g, rec.ID, 2)
-	if offers, _ := g.Poll(context.Background(), rec.ID, "amy", 10*time.Millisecond); len(offers) != MaxJobsPerShare {
-		t.Fatalf("offers = %d, want %d: a visitor in line offers nothing", len(offers), MaxJobsPerShare)
+	if offers, _ := g.Poll(context.Background(), rec.ID, "amy", 10*time.Millisecond); len(offers) != MinJobsPerShare {
+		t.Fatalf("offers = %d, want %d: a visitor in line offers nothing", len(offers), MinJobsPerShare)
 	}
 
 	held[0].Cancel()
@@ -622,7 +622,7 @@ func TestAFullShareGivesPlacesOutOldestFirst(t *testing.T) {
 	assertNoPlaces(t, g, rec.ID)
 }
 
-// A line MaxQueuedPerShare long turns the next visitor away at once.
+// A line MinQueuedPerShare long turns the next visitor away at once.
 func TestAFullLineIsBusyAtOnce(t *testing.T) {
 	now := time.Now()
 	g := testRegistry(&now)
@@ -630,7 +630,7 @@ func TestAFullLineIsBusyAtOnce(t *testing.T) {
 	held := fillShare(t, g, rec.ID)
 	ctx, cancel := context.WithCancel(context.Background())
 	var waiting []chan newJobResult
-	for i := range MaxQueuedPerShare {
+	for i := range MinQueuedPerShare {
 		waiting = append(waiting, queue(ctx, g, rec.ID, "203.0.113."+strconv.Itoa(i+1)))
 		waitInLine(t, g, rec.ID, i+1)
 	}
@@ -727,7 +727,7 @@ func TestAPlaceHandedToAVisitorThatLeftGoesToTheNext(t *testing.T) {
 	js.mu.Lock()
 	leave()
 	time.Sleep(100 * time.Millisecond)
-	held[0].released.Do(func() { js.releaseLocked(held[0].addr) })
+	held[0].released.Do(func() { js.releaseLocked(held[0]) })
 	js.mu.Unlock()
 	if r := receive(t, leaving); !errors.Is(r.err, context.Canceled) {
 		t.Fatalf("a visitor that left before taking its place: %v, want context.Canceled", r.err)

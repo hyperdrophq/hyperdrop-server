@@ -97,7 +97,7 @@ func liveShareOffline(w http.ResponseWriter) {
 // liveShareBusyRetry is the Retry-After of a visitor turned away because the
 // share's line of visitors waiting for a place is full or the visitor waited
 // liveshare.Config.QueueWait in it, or because its address (addrKey: an IPv4
-// address, an IPv6 address's /64) held liveshare.MaxJobsPerAddress for as
+// address, an IPv6 address's /64) held all the places one address may for as
 // long as NewJob waits. A page answering a person asks again after as long.
 const liveShareBusyRetry = "5"
 
@@ -107,9 +107,9 @@ const liveShareStartsThen = "Once it starts, it opens here or in your browser's 
 
 var (
 	liveShareBusyPage = busyPageFor("Too many people are downloading this right now",
-		"It comes straight from the device of the person sharing it, which sends only "+strconv.Itoa(liveshare.MaxJobsPerShare)+" downloads at a time. Leave this page open: yours starts by itself when one finishes.", liveShareBusyRetry, liveShareStartsThen)
+		"It comes straight from the device of the person sharing it, which is already sending as many downloads as its connection can carry. Leave this page open: yours starts by itself when one finishes.", liveShareBusyRetry, liveShareStartsThen)
 	liveShareAddressPage = busyPageFor("Already downloading from your connection",
-		"Only "+strconv.Itoa(liveshare.MaxJobsPerAddress)+" downloads of this at a time can run from one internet connection, and that many are running from yours. Leave this page open: this one starts by itself when one finishes.", liveShareBusyRetry, liveShareStartsThen)
+		"Your internet connection is already running as many downloads of this as one connection may. Leave this page open: this one starts by itself when one finishes.", liveShareBusyRetry, liveShareStartsThen)
 )
 
 // writeNewJobError answers a NewJob refusal: a share whose line is full or
@@ -320,4 +320,16 @@ func (h *handler) serveLiveShareZip(w http.ResponseWriter, r *http.Request, v sh
 // here and fails the sharer's next write.
 func stopWhenGone(r *http.Request, body io.Closer) {
 	context.AfterFunc(r.Context(), func() { body.Close() })
+}
+
+// liveShareJobBytes is what one relayed transfer can hold in the server's
+// memory: the visitor's connection and the sharer's, each a waiting request's
+// worth (zipLineBytesPerWaiter), and the copy buffer between them, rounded up.
+const liveShareJobBytes = 256 << 10
+
+// liveShareMaxJobs is how far one live share's adaptive limit may grow on a
+// server whose memory limit is limit: a tenth of it, as the zip line takes,
+// and never below the limit every share starts at.
+func liveShareMaxJobs(limit int64) int {
+	return max(liveshare.MinJobsPerShare, int(limit/10/liveShareJobBytes))
 }

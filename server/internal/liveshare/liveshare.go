@@ -19,6 +19,8 @@ const (
 	defaultMaxFiles     = 100000
 	defaultAddressWait  = 30 * time.Second
 	defaultQueueWait    = 30 * time.Second
+	defaultProbeWindow  = 5 * time.Second
+	defaultMaxJobs      = 256
 )
 
 var (
@@ -78,6 +80,8 @@ type Config struct {
 	MaxFiles     int              // 0 = 100000; a Patch past it is refused
 	AddressWait  time.Duration    // 0 = 30 s; how long NewJob waits for a place of the visitor's address
 	QueueWait    time.Duration    // 0 = 30 s; how long NewJob waits, in all, for a place of the share
+	ProbeWindow  time.Duration    // 0 = 5 s; how long a share's speed is measured before its limit moves
+	MaxJobs      int              // 0 = 256; the most a share's adaptive limit reaches, what the server's memory pays for
 	NewID        func() string    // shareid.NewID
 	NewSlug      func() string    // shareid.NewSlug
 	NewFileKey   func() string    // shareid.NewFileKey
@@ -134,6 +138,12 @@ func NewRegistry(cfg Config) *Registry {
 	}
 	if cfg.QueueWait <= 0 {
 		cfg.QueueWait = defaultQueueWait
+	}
+	if cfg.ProbeWindow <= 0 {
+		cfg.ProbeWindow = defaultProbeWindow
+	}
+	if cfg.MaxJobs <= 0 {
+		cfg.MaxJobs = defaultMaxJobs
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -223,7 +233,7 @@ func (g *Registry) Create(rec Record) (Record, error) {
 		rec.Files[i].Slug = g.cfg.NewSlug()
 		rec.Files[i].Key = g.cfg.NewFileKey()
 	}
-	g.shares[rec.ID] = &liveShare{rec: rec, lastSeen: rec.CreatedAt, jobs: newJobSet()}
+	g.shares[rec.ID] = &liveShare{rec: rec, lastSeen: rec.CreatedAt, jobs: newJobSet(g.cfg.ProbeWindow, g.cfg.MaxJobs)}
 	g.indexLocked(rec)
 	return rec, nil
 }
