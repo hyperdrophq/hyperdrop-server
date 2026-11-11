@@ -742,12 +742,13 @@ func (f *FS) DiscardStaged(id, pid, rel string) {
 	}
 	unlock := f.lockPath(id, rel)
 	defer unlock()
-	root, err := f.writablePartRoot(id, stagedPart(pid, rel))
+	part := stagedPart(pid, rel)
+	root, err := f.writablePartRoot(id, part)
 	if err != nil {
 		return
 	}
 	defer root.Close()
-	removePart(root, stagedPartRel(pid, rel))
+	removePart(root, part.path)
 	f.undeclareStaged(id, pid, rel)
 }
 
@@ -1109,6 +1110,17 @@ func (f *FS) StagedGone(id, pid, rel string) bool {
 	return errors.Is(err, fs.ErrNotExist)
 }
 
+// stagePIDs answers the ids of the share's open publishes.
+func (f *FS) stagePIDs(id string) []string {
+	f.stagesMu.Lock()
+	defer f.stagesMu.Unlock()
+	pids := make([]string, 0, len(f.stages[id]))
+	for pid := range f.stages[id] {
+		pids = append(pids, pid)
+	}
+	return pids
+}
+
 // JournalOverlaps reports whether a commit journal remaining in an open
 // publish of the share names a path that one of paths is, sits beneath or
 // sits above (compared as the volume compares names): the paths it makes
@@ -1117,12 +1129,7 @@ func (f *FS) StagedGone(id, pid, rel string) bool {
 // caller that must not race a commit's rows runs it in WithSwap's swap
 // step.
 func (f *FS) JournalOverlaps(id string, paths ...string) bool {
-	f.stagesMu.Lock()
-	pids := make([]string, 0, len(f.stages[id]))
-	for pid := range f.stages[id] {
-		pids = append(pids, pid)
-	}
-	f.stagesMu.Unlock()
+	pids := f.stagePIDs(id)
 	keys := make([]string, len(paths))
 	for i, p := range paths {
 		keys[i] = f.pathKey(p)

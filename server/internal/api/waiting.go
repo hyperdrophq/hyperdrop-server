@@ -51,14 +51,11 @@ func (h *handler) renderWaiting(w http.ResponseWriter, v shareView, f *fileView,
 	}
 	if f != nil {
 		d.Gone = waitingFileGone
-	} else {
-		d.Gone = "The upload was canceled or the share was removed on the sender's side, so the files aren't coming. Ask the sender to share them again."
-	}
-	if f != nil {
 		d.Slug = f.Slug
 		d.OneFile = true
 		d.Title = f.Path
 	} else {
+		d.Gone = "The upload was canceled or the share was removed on the sender's side, so the files aren't coming. Ask the sender to share them again."
 		d.Title = v.Name
 		if d.Title == "" {
 			d.Title = "Files"

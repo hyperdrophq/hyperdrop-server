@@ -93,7 +93,7 @@ func ChildKey(name string, dir bool) string {
 func ChildRange(dir, after string) (from string, inclusive bool, below string) {
 	prefix := ""
 	if dir != "" {
-		prefix, below = dir+"/", dir+"0"
+		prefix, below = beneath(dir)
 	}
 	switch name, isDir := strings.CutSuffix(after, "/"); {
 	case after == "":
@@ -204,7 +204,8 @@ func (db *DB) FolderTotals(id string, dirs []string) (totals map[string]FolderTo
 		defer stmt.Close()
 		for _, dir := range dirs {
 			var t FolderTotal
-			if err := stmt.QueryRow(id, dir+"/", dir+"0").Scan(&t.Files, &t.Bytes); err != nil {
+			lo, hi := beneath(dir)
+			if err := stmt.QueryRow(id, lo, hi).Scan(&t.Files, &t.Bytes); err != nil {
 				return err
 			}
 			totals[dir] = t

@@ -112,8 +112,5 @@ func (f *FS) RemovePoster(id string) error {
 		return err
 	}
 	f.noteSidecar(id, "", -size)
-	if err := root.Remove(posterSourceFileName); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	return nil
+	return writePosterSource(root, "")
 }

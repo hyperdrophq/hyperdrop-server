@@ -370,7 +370,7 @@ func (p *publicShare) siteEntry() (string, error) {
 	if err != nil || !has {
 		return "", err
 	}
-	return siteAddr(siteBase(p.v.ID, ""), p.v.Entry), nil
+	return sitePath(p.v.ID, p.v.Entry), nil
 }
 
 // viewURL is a file's View link on the listing page. HTML is addressed by

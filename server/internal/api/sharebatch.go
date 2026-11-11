@@ -146,7 +146,6 @@ func (h *handler) editShares(w http.ResponseWriter, r *http.Request) {
 	for _, id := range ids {
 		row, fail := h.editOwned(id, u, req, hash, pinAt)
 		if fail != nil {
-			fail.ID = id
 			failed = append(failed, *fail)
 			continue
 		}

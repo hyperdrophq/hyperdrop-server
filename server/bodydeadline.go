@@ -125,7 +125,7 @@ func (b *deadlineBody) Read(p []byte) (int, error) {
 // before it falls below the floor.
 func (b *deadlineBody) budget() time.Duration {
 	earned := b.limits.grace
-	if floor := int64(b.limits.floor); floor > 0 {
+	if floor := b.limits.floor; floor > 0 {
 		// Whole seconds first: received times a second overflows past 8.59 GiB.
 		// The cap is far past any wait a connection can spend.
 		whole := min(b.received/floor, maxEarnedSeconds)

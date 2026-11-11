@@ -131,15 +131,14 @@ func (db *DB) FileKeys(shareID string) (map[string]string, error) {
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
-		for rows.Next() {
+		return eachRow(rows, func() error {
 			var slug, key string
 			if err := rows.Scan(&slug, &key); err != nil {
 				return err
 			}
 			keys[slug] = key
-		}
-		return rows.Err()
+			return nil
+		})
 	})
 	if err != nil {
 		return nil, err

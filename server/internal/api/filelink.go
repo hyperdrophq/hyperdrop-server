@@ -120,8 +120,7 @@ func (h *handler) enforceFileAccess(w http.ResponseWriter, r *http.Request, v sh
 		}
 		if unlocked {
 			h.setFileAccessCookie(w, r, key, v.PasswordGen, false)
-			if r.Method == http.MethodGet && r.Header.Get("Sec-Fetch-Mode") == "navigate" &&
-				r.Header.Get("Sec-Fetch-Dest") == "document" {
+			if documentNavigation(r) {
 				http.Redirect(w, r, next, http.StatusSeeOther)
 				return shareView{}, false
 			}

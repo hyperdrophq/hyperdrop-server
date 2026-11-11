@@ -128,9 +128,7 @@ func stagingFailed(step string, err error) error {
 // a decompressing stream straight into the part file and staged under the
 // same lock as the route's.
 func (h *handler) stageRelease(raw io.Reader, sig []byte) error {
-	h.stageMu.Lock()
-	defer h.stageMu.Unlock()
-	_, err := h.stageLocked(raw, sig)
+	_, err := h.stage(raw, sig)
 	return err
 }
 

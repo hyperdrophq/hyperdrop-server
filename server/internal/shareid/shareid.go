@@ -48,11 +48,13 @@ func RandomBase58(n int) string {
 // ValidID accepts only what NewID mints. A caller-supplied id becomes a
 // directory name, so anything looser is a path traversal waiting to happen.
 func ValidID(id string) bool {
-	if len(id) != IDLen && len(id) != shortIDLen {
-		return false
-	}
-	for i := 0; i < len(id); i++ {
-		if !strings.ContainsRune(alphabet, rune(id[i])) {
+	return (len(id) == IDLen || len(id) == shortIDLen) && inAlphabet(id)
+}
+
+// inAlphabet reports whether every byte of s is one the ids are minted from.
+func inAlphabet(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if !strings.ContainsRune(alphabet, rune(s[i])) {
 			return false
 		}
 	}
@@ -70,15 +72,7 @@ func NewPublishID() string { return RandomBase58(PublishIDLen) }
 // publish id becomes a directory name, so anything looser is a path
 // traversal waiting to happen.
 func ValidPublishID(id string) bool {
-	if len(id) != PublishIDLen {
-		return false
-	}
-	for i := 0; i < len(id); i++ {
-		if !strings.ContainsRune(alphabet, rune(id[i])) {
-			return false
-		}
-	}
-	return true
+	return len(id) == PublishIDLen && inAlphabet(id)
 }
 
 // FileKeyLen is the length of every file key: about 129 bits, and a length no
@@ -91,15 +85,7 @@ func NewFileKey() string { return RandomBase58(FileKeyLen) }
 // ValidFileKey accepts only what NewFileKey mints. A key arrives from a URL
 // path, so it is checked before any query that takes one.
 func ValidFileKey(k string) bool {
-	if len(k) != FileKeyLen {
-		return false
-	}
-	for i := 0; i < len(k); i++ {
-		if !strings.ContainsRune(alphabet, rune(k[i])) {
-			return false
-		}
-	}
-	return true
+	return len(k) == FileKeyLen && inAlphabet(k)
 }
 
 // NewSlug mints a UUIDv4, the public token of one file.

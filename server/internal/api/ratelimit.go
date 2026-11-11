@@ -507,10 +507,11 @@ func laneWaiverKey(ip, id string) string {
 func (l *pwLimiter) takeWaiver(now time.Time, key string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if at, spent := l.waivers[key]; spent && now.Sub(at) < pwFailWindow {
+	at, spent := l.waivers[key]
+	if spent && now.Sub(at) < pwFailWindow {
 		return false
 	}
-	if _, spent := l.waivers[key]; !spent && len(l.waivers) >= laneWaiverMaxKeys {
+	if !spent && len(l.waivers) >= laneWaiverMaxKeys {
 		l.forgetSpentWaivers(now)
 		if len(l.waivers) >= laneWaiverMaxKeys {
 			return false

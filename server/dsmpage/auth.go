@@ -1,7 +1,6 @@
 package dsmpage
 
 import (
-	"bytes"
 	"context"
 	"net/http"
 	"os"
@@ -94,7 +93,7 @@ func runGroups(ctx context.Context, program, user string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return strings.Fields(string(bytes.TrimSpace(out))), nil
+	return strings.Fields(string(out)), nil
 }
 
 // idProgram is id's path on DSM, where a CGI's PATH may be minimal.

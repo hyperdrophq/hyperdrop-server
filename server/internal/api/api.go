@@ -1078,10 +1078,6 @@ func toShareOut(v shareView) shareOut {
 	return out
 }
 
-// updateShare edits an existing share's password/expiry, immediately or
-// scheduled via applyInSeconds (the server applies it later; the client can
-// be offline). Editing an already-expired-but-unswept share is allowed and
-// can rescue it by setting a new expiry.
 // shareUpdate is the PATCH /api/shares/{id} body. A named type rather than an
 // anonymous struct so the questions asked of it (is anything set? which fields
 // belong to an inbox?) can be methods beside the fields they read,
@@ -1255,6 +1251,10 @@ func (u shareUpdate) options(name, passwordHash string,
 	return o, actions
 }
 
+// updateShare edits an existing share's password/expiry, immediately or
+// scheduled via applyInSeconds (the server applies it later; the client can
+// be offline). Editing an already-expired-but-unswept share is allowed and
+// can rescue it by setting a new expiry.
 func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 	v, caller, ok := h.ownedShare(w, r)
 	if !ok {
@@ -1607,12 +1607,13 @@ var (
 // of those same matches.
 func (h *handler) listShares(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
-	q := metadb.ListQuery{Name: r.URL.Query().Get("q"), Limit: metadb.DefaultListLimit,
+	query := r.URL.Query()
+	q := metadb.ListQuery{Name: query.Get("q"), Limit: metadb.DefaultListLimit,
 		MaxFiles: listMaxFilesPerShare, MaxPageFiles: listMaxFilesPerPage,
-		After: r.URL.Query().Get("after")}
+		After: query.Get("after")}
 	// The default listing is ordinary shares only; inboxes are their own
 	// scope (?kind=receive), so no existing consumer ever sees them.
-	switch kind := r.URL.Query().Get("kind"); kind {
+	switch kind := query.Get("kind"); kind {
 	case "", kindInbox:
 		q.Kind = kind
 	default:
@@ -1620,10 +1621,10 @@ func (h *handler) listShares(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q.Owner = u.Username
-	if v, err := strconv.Atoi(r.URL.Query().Get("offset")); err == nil && v > 0 {
+	if v, err := strconv.Atoi(query.Get("offset")); err == nil && v > 0 {
 		q.Offset = v
 	}
-	if v, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && v > 0 {
+	if v, err := strconv.Atoi(query.Get("limit")); err == nil && v > 0 {
 		q.Limit = min(v, metadb.MaxListLimit)
 	}
 	page, err := h.db.List(q)

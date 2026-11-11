@@ -447,8 +447,7 @@ func (h *handler) enforceAccess(w http.ResponseWriter, r *http.Request, v shareV
 			// so the redirect would land on the password form. A frame, and
 			// any client that sends no Fetch Metadata, keeps the bytes in
 			// place.
-			if r.Method == http.MethodGet && r.Header.Get("Sec-Fetch-Mode") == "navigate" &&
-				r.Header.Get("Sec-Fetch-Dest") == "document" {
+			if documentNavigation(r) {
 				h.unlockedRedirect(w, r, v, withoutPassword(r.URL), false)
 				return shareView{}, false
 			}
@@ -458,6 +457,13 @@ func (h *handler) enforceAccess(w http.ResponseWriter, r *http.Request, v shareV
 	// Browser: ask for the password (askPassword), with the current path as `next`.
 	h.askPassword(w, r, v)
 	return shareView{}, false
+}
+
+// documentNavigation reports a GET that is a browser's top-level navigation,
+// by its Fetch Metadata.
+func documentNavigation(r *http.Request) bool {
+	return r.Method == http.MethodGet && r.Header.Get("Sec-Fetch-Mode") == "navigate" &&
+		r.Header.Get("Sec-Fetch-Dest") == "document"
 }
 
 // ownedShare loads a share for an authenticated share route and enforces

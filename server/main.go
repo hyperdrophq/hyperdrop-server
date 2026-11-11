@@ -1475,9 +1475,7 @@ func main() {
 	// heartbeat on boot, the same way it resumes after any PUT /api/ddns: a
 	// restart must not leave the address unpublished until the next config
 	// change. On a server holding neither, the loop's ticks send nothing.
-	if domainName != "" {
-		updater.Start(context.Background())
-	}
+	updater.Start(context.Background())
 
 	// A free name outlives a domain change made before this boot: links
 	// already issued under it must keep answering, so a certificate for it

@@ -44,10 +44,7 @@ func (f *FS) SameName(a, b string) bool {
 	if a == b {
 		return true
 	}
-	if !validSegment(a) || !validSegment(b) {
-		return shareid.FoldPath(a) == shareid.FoldPath(b)
-	}
-	if f.simulated {
+	if !validSegment(a) || !validSegment(b) || f.simulated {
 		return shareid.FoldPath(a) == shareid.FoldPath(b)
 	}
 	dir, err := os.MkdirTemp(filepath.Join(f.dataDir, sharesDirName), probePrefix+"*")

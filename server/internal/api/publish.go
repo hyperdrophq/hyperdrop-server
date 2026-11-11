@@ -314,8 +314,10 @@ func (h *handler) publishCommit(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	named := make(map[string]bool, len(files)+len(deletes))
-	for _, p := range append(append([]string{}, files...), deletes...) {
+	// locked is every path the commit names, which is also what its swap locks.
+	locked := append(append([]string{}, files...), deletes...)
+	named := make(map[string]bool, len(locked))
+	for _, p := range locked {
 		if !shareid.ValidRelPath(p) {
 			writeError(w, http.StatusBadRequest, "not a clean relative path: "+p)
 			return
@@ -355,7 +357,6 @@ func (h *handler) publishCommit(w http.ResponseWriter, r *http.Request) {
 	var res metadb.PublishResult
 	var commits []metadb.PublishCommit
 	retired := false
-	locked := append(append([]string{}, files...), deletes...)
 	prepare := func() error {
 		staged, err := h.fs.StagedFiles(v.ID, pid)
 		if err != nil {

@@ -345,13 +345,7 @@ func stageWritten(root *os.Root, pid string) (time.Time, bool) {
 // recentStage reports whether an open publish of the share was written
 // within window.
 func (f *FS) recentStage(root *os.Root, id string, window time.Duration) bool {
-	f.stagesMu.Lock()
-	pids := make([]string, 0, len(f.stages[id]))
-	for pid := range f.stages[id] {
-		pids = append(pids, pid)
-	}
-	f.stagesMu.Unlock()
-	for _, pid := range pids {
+	for _, pid := range f.stagePIDs(id) {
 		if newest, ok := stageWritten(root, pid); ok && time.Since(newest) < window {
 			return true
 		}

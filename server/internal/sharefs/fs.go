@@ -32,7 +32,7 @@ const (
 	// SidecarMaxBytes bounds one thumbnail or poster on the way in.
 	SidecarMaxBytes = 4 << 20
 
-	// defaultAbandonedUpload is how long after its last byte an interrupted
+	// DefaultAbandonedUpload is how long after its last byte an interrupted
 	// upload is taken as abandoned: its staged part is deleted and the
 	// pending row it belonged to goes with it. Long enough that a closed
 	// laptop or a dropped connection still resumes mid-file, short enough
@@ -147,11 +147,13 @@ type FS struct {
 	// error refuses the write. Every writer passes through it, so a new route
 	// cannot leave the quota out.
 	SidecarRoom func(id, owner string, bytes int64) error
+	// inodeLogged is when the inode shortage was last logged, in Unix
+	// nanoseconds (inodesExhausted).
+	inodeLogged atomic.Int64
 	// sidecarMu guards sidecars: what each share's tiles and poster occupy
 	// (sidecar.go).
-	inodeLogged atomic.Int64
-	sidecarMu   sync.Mutex
-	sidecars    map[string]sidecarCount
+	sidecarMu sync.Mutex
+	sidecars  map[string]sidecarCount
 
 	// foldsCase is whether the volume under shares/ matches names
 	// case-insensitively (probeFoldsCase), read once at Open; simulated is

@@ -113,9 +113,7 @@ func writeDomainError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, domain.ErrBadDomain):
 		writeError(w, http.StatusBadRequest, err.Error())
-	case errors.Is(err, domain.ErrNoTLS):
-		writeError(w, http.StatusConflict, err.Error())
-	case errors.As(err, &np):
+	case errors.Is(err, domain.ErrNoTLS), errors.As(err, &np):
 		writeError(w, http.StatusConflict, err.Error())
 	default:
 		writeRefusal(w, err)

@@ -93,6 +93,7 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 	v := p.v
 	query := r.URL.Query()
 	after := query.Get("after")
+	filesFlag := query.Get("files") == "1"
 	// Every unfurler is answered here, before the single-file redirect:
 	// unfurlers that don't follow redirects would otherwise see nothing at
 	// all.
@@ -129,7 +130,7 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 	// Ahead of the single-file redirect, so a gallery of one photo still opens
 	// as a gallery: the owner chose the kind deliberately, and handing over
 	// the raw image instead would answer a different question.
-	if v.Media && query.Get("files") != "1" {
+	if v.Media && !filesFlag {
 		h.galleryPage(w, r, p, after)
 		return
 	}
@@ -150,7 +151,7 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 	if entry != "" {
 		site = h.payloadURL(entry)
 	}
-	if site != "" && query.Get("files") != "1" {
+	if site != "" && !filesFlag {
 		http.Redirect(w, r, site, http.StatusFound)
 		return
 	}
@@ -180,7 +181,6 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 		h.notFoundPage(w, r)
 		return
 	}
-	filesFlag := query.Get("files") == "1"
 	page, more, ok, err := h.folderPageOf(p, dir, after, filesFlag)
 	if err != nil {
 		h.pageError(w, err)

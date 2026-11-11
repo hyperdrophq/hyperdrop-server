@@ -125,14 +125,11 @@ func quickCheck(path string) error {
 		return err
 	}
 	defer db.Close()
+	var lines []string
 	rows, err := db.Query(`PRAGMA quick_check`)
-	if err != nil {
-		if isCorruptionError(err) {
-			return fmt.Errorf("%w: %v", errCorrupt, err)
-		}
-		return fmt.Errorf("quick_check: %w", err)
+	if err == nil {
+		lines, err = scanStrings(rows)
 	}
-	lines, err := scanStrings(rows)
 	if err != nil {
 		if isCorruptionError(err) {
 			return fmt.Errorf("%w: %v", errCorrupt, err)

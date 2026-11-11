@@ -15,8 +15,8 @@ func (h *handler) ddnsOut() map[string]any {
 		return out
 	}
 	st := h.ddns.Store().Snapshot()
+	out["name"] = st.Name
 	if !ddnsPublished(st) {
-		out["name"] = st.Name
 		if st.Pending && st.Enrollment != nil {
 			out["enrollment"] = map[string]any{"approvalURL": st.Enrollment.ApprovalURL, "expiresAt": st.Enrollment.ExpiresAt}
 		}
@@ -29,7 +29,6 @@ func (h *handler) ddnsOut() map[string]any {
 		return out
 	}
 	out["configured"] = true
-	out["name"] = st.Name
 	out["fqdn"] = ddns.FQDN(st.Name)
 	out["lastUpdate"] = st.LastUpdate
 	out["lastIP"] = st.LastIP

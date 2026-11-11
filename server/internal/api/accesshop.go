@@ -147,8 +147,7 @@ func (h *handler) askPassword(w http.ResponseWriter, r *http.Request, v shareVie
 func (h *handler) reaccessBounce(w http.ResponseWriter, r *http.Request, v shareView) bool {
 	o := h.origins()
 	q := r.URL.Query()
-	if !o.Split() || hostOnly(r.Host) != o.File || v.Inbox || r.Method != http.MethodGet ||
-		r.Header.Get("Sec-Fetch-Mode") != "navigate" || r.Header.Get("Sec-Fetch-Dest") != "document" ||
+	if !o.Split() || hostOnly(r.Host) != o.File || v.Inbox || !documentNavigation(r) ||
 		q.Has(reaccessMark) || q.Get("pw") != "" {
 		return false
 	}

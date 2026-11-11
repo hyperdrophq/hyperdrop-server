@@ -194,7 +194,7 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	// Pending declarations describe uploads in flight, not occupied slots
 	// or committed bytes. A stalled sender must not reserve either cap.
-	if v.Committed >= metadb.InboxFileCap(v.MaxFiles) {
+	if inboxFull(v.MaxFiles, v.Committed) {
 		writeErrorCode(w, http.StatusRequestEntityTooLarge, "receive-full",
 			"this inbox is not accepting more files")
 		return
@@ -267,6 +267,14 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	defer up.Release()
 	chosen := up.Name
+	// fail answers an upload whose bytes or row did not land: the failure
+	// counts against the address, and whatever stayed staged goes with the row.
+	fail := func(err error) {
+		h.limits.inboxFail.allow(addr, time.Now())
+		h.fs.Discard(v.ID, chosen)
+		_ = h.db.RemovePending(v.ID, chosen)
+		writeInboxRefusal(w, err)
+	}
 	hold, err := h.fs.AdmitAnonymousWrite(v.ID, r.ContentLength)
 	if err != nil {
 		writeInboxRefusal(w, err)
@@ -286,10 +294,7 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 	// resolves never shows it still arriving.
 	up.Finish()
 	if err != nil {
-		h.limits.inboxFail.allow(addr, time.Now())
-		h.fs.Discard(v.ID, chosen)
-		_ = h.db.RemovePending(v.ID, chosen)
-		writeInboxRefusal(w, err)
+		fail(err)
 		return
 	}
 	// The caps above are advisory: two admitted uploads can race past them
@@ -299,10 +304,7 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		// A one-shot body has no resume state: whatever stayed staged goes
 		// with the row, or it would sit outside every cap and sweep.
-		h.limits.inboxFail.allow(addr, time.Now())
-		h.fs.Discard(v.ID, chosen)
-		_ = h.db.RemovePending(v.ID, chosen)
-		writeInboxRefusal(w, err)
+		fail(err)
 		return
 	}
 	// No slug, no links: an uploader gets nothing it could fetch back. The name

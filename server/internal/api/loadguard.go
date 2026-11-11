@@ -516,8 +516,9 @@ func (g *LoadGuard) Wrap(next http.Handler) http.Handler {
 				w = gw
 				defer gw.begin() // the server flushes after the handler returns
 			} else {
-				w = g.guardStream(w)
-				defer g.streamDone(w.(*guardedWrites))
+				gw := g.guardStream(w)
+				w = gw
+				defer g.streamDone(gw)
 			}
 		}
 		if guardExempt(r.URL.Path) {

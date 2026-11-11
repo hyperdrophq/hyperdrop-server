@@ -443,17 +443,15 @@ func (h *handler) adminResetTOTP(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	if !h.requireCurrentPasswordAndCode(w, r, creds.CurrentPassword, creds.TOTP) {
+		return
+	}
 	// An account read as not an admin is cleared only if it still is not
 	// one in the clearing write, so a promotion in between cannot skip the
 	// step-up.
 	disable := h.db.DisableNonAdminTOTP
 	if target.IsAdmin() {
-		if !h.requireCurrentPasswordAndCode(w, r, creds.CurrentPassword, creds.TOTP) {
-			return
-		}
 		disable = h.db.DisableTOTP
-	} else if !h.requireCurrentPasswordAndCode(w, r, creds.CurrentPassword, creds.TOTP) {
-		return
 	}
 	switch err := disable(name); {
 	case errors.Is(err, metadb.ErrIsAdmin):

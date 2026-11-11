@@ -69,7 +69,7 @@ func choosesAFreeName(h *handler, _ *http.Request) bool {
 	if h.ddns == nil {
 		return false
 	}
-	if st := h.ddns.Store().Snapshot(); st.Name != "" && !st.Pending {
+	if ddnsPublished(h.ddns.Store().Snapshot()) {
 		return true
 	}
 	return h.firstFreeNameSetup()
@@ -117,7 +117,7 @@ func (h *handler) heldNameConfirmation(w http.ResponseWriter, r *http.Request, n
 		return false
 	}
 	st := h.ddns.Store().Snapshot()
-	if st.Name == "" || st.Pending {
+	if !ddnsPublished(st) {
 		if h.firstFreeNameSetup() {
 			return false
 		}

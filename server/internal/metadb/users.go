@@ -159,11 +159,7 @@ var tokenCols = []string{"id", "sha256", "label", "created_at", "last_used_at", 
 // reads as NULL, so its tokens read as device tokens with no approver and no
 // sign-in method.
 func asIsTokenCols(tx *sql.Tx) (string, error) {
-	rows, err := tx.Query(`SELECT name FROM pragma_table_info('tokens')`)
-	if err != nil {
-		return "", err
-	}
-	have, err := scanStrings(rows)
+	have, err := queryStrings(tx, `SELECT name FROM pragma_table_info('tokens')`)
 	if err != nil {
 		return "", err
 	}
@@ -221,14 +217,10 @@ func scanUser(tx *sql.Tx, name string) (User, error) {
 	u.AccountExpiresAt = fromNSPtr(expires)
 	u.TOTPStored = secret.String
 	u.TOTPConfirmedAt = fromNSPtr(confirmed)
-	rows, err := tx.Query(`SELECT root FROM user_source_roots WHERE username = ? ORDER BY root`, name)
-	if err != nil {
+	if u.SourceRoots, err = queryStrings(tx, `SELECT root FROM user_source_roots WHERE username = ? ORDER BY root`, name); err != nil {
 		return User{}, err
 	}
-	if u.SourceRoots, err = scanStrings(rows); err != nil {
-		return User{}, err
-	}
-	rows, err = tx.Query(`SELECT `+strings.Join(tokenCols, ", ")+tokensOf, name)
+	rows, err := tx.Query(`SELECT `+strings.Join(tokenCols, ", ")+tokensOf, name)
 	if err != nil && strings.Contains(err.Error(), "no such column") {
 		// A volume opened as is may predate the additive token columns
 		// (asIsTokenCols). The serving path never meets this, so it pays
@@ -437,11 +429,7 @@ func (db *DB) QuotaOf(name string) (quota int64, err error) {
 
 func (db *DB) Users() (out []User, err error) {
 	err = db.read(func(tx *sql.Tx) error {
-		rows, err := tx.Query(`SELECT username FROM users ORDER BY username`)
-		if err != nil {
-			return err
-		}
-		names, err := scanStrings(rows)
+		names, err := queryStrings(tx, `SELECT username FROM users ORDER BY username`)
 		if err != nil {
 			return err
 		}
@@ -516,11 +504,7 @@ func (db *DB) ActiveAdminHasSecondFactor() (found bool, err error) {
 }
 
 func adminNames(tx *sql.Tx) ([]string, error) {
-	rows, err := tx.Query(`SELECT username FROM users WHERE role = ? ORDER BY username`, RoleAdmin)
-	if err != nil {
-		return nil, err
-	}
-	return scanStrings(rows)
+	return queryStrings(tx, `SELECT username FROM users WHERE role = ? ORDER BY username`, RoleAdmin)
 }
 
 func (db *DB) AdminNames() (out []string, err error) {
@@ -748,14 +732,10 @@ func trimTokens(tx *sql.Tx, name string, keep []string) error {
 	if n <= MaxTokensPerAccount {
 		return nil
 	}
-	rows, err := tx.Query(`SELECT id FROM tokens AS t WHERE username = ?
+	ids, err := queryStrings(tx, `SELECT id FROM tokens AS t WHERE username = ?
 		AND NOT EXISTS (SELECT 1 FROM tokens AS d WHERE d.username = t.username AND d.via_token = t.id
 			AND (d.sign_in_method = ? OR d.kind = ?))
 		ORDER BY coalesce(last_used_at, created_at), id`, name, SignInMethodPhone, TokenKindWeb)
-	if err != nil {
-		return err
-	}
-	ids, err := scanStrings(rows)
 	if err != nil {
 		return err
 	}

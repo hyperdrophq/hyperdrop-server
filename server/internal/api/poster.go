@@ -285,7 +285,7 @@ func (h *handler) posterImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "image/jpeg")
-	w.Header().Set("X-Robots-Tag", "noindex")
+	noIndex(w)
 	// Short, unlike the immutable static tiles: a replaced file should not
 	// leave a stale frame on a CDN for a week.
 	w.Header().Set("Cache-Control", "public, max-age=3600")

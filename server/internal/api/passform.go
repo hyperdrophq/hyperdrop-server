@@ -541,7 +541,7 @@ var lockedOutTmpl = page("locked", "lockedout.html")
 // forShare words it as the share's wait (its lane is spacing the guesses of
 // every address) rather than the caller's address's.
 func (h *handler) renderLockedOut(w http.ResponseWriter, until, now time.Time, forShare bool) {
-	wait := "12 hours"
+	var wait string
 	if left := until.Sub(now).Round(time.Hour); left > 0 {
 		if hrs := int(left / time.Hour); hrs <= 1 {
 			wait = "an hour"

@@ -21,7 +21,6 @@ const (
 	// its last file, short enough that a row no byte ever backs does not
 	// hold the account's file limit for good.
 	DeclaredLifetime = 7 * 24 * time.Hour
-	// DeclaredLifetime ends here; stalledBatch is a variable below.
 	// EmptyGrace is how long a share with no committed file is left alone
 	// before the sweep takes it as abandoned: long enough that a slow first
 	// upload, or a client that went offline mid-share, is never mistaken for

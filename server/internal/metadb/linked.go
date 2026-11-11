@@ -85,11 +85,7 @@ func setSources(tx *sql.Tx, shareID string, sources []string, rekey func(string)
 	for _, s := range sources {
 		keep[s] = true
 	}
-	rows, err := tx.Query(`SELECT source FROM share_sources WHERE share_id = ?`, shareID)
-	if err != nil {
-		return nil, err
-	}
-	had, err := scanStrings(rows)
+	had, err := queryStrings(tx, `SELECT source FROM share_sources WHERE share_id = ?`, shareID)
 	if err != nil {
 		return nil, err
 	}
