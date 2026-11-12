@@ -13,17 +13,22 @@ import (
 // total speed is measured exactly, and a share learns its limit by trying.
 const (
 	// MinJobsPerShare is the limit every share starts at and never drops
-	// below: what any sharer's connection carries.
-	MinJobsPerShare = 8
+	// below. It is more than a slow uplink carries at speed: a share starts
+	// with room for a crowd, and a visitor whose transfer is slow because the
+	// sharer's uplink is split many ways still has one.
+	MinJobsPerShare = 32
 	// MinJobsPerAddress is the fewest transfers one visitor address may hold
-	// of a share, however low its limit. An address holds a quarter of the
-	// share's limit past that (addrLimitLocked), so a household or an office
-	// behind one address shares a fast uplink while one address never fills
-	// the share.
-	MinJobsPerAddress = 2
+	// of a share: a browser's parallel reads of one video or page. An address
+	// holds a tenth of the share's limit past that (addrLimitLocked), so a
+	// household or an office behind one address shares a fast uplink, and at
+	// every limit it takes at least ten addresses to hold a whole share.
+	MinJobsPerAddress = 3
+	// addressShare is the part of a share's limit one address may hold.
+	addressShare = 10
 	// MinQueuedPerShare is the shortest a share's line of visitors waiting for
-	// a place gets; a line holds twice the share's limit past that.
-	MinQueuedPerShare = 16
+	// a place gets, twice MinJobsPerShare; a line holds twice the share's
+	// limit past that.
+	MinQueuedPerShare = 2 * MinJobsPerShare
 	// adaptGrowShare is how much a try adds: an eighth of the limit, at least
 	// one, so a fast uplink is found in a few tries rather than one place at a
 	// time.
@@ -72,7 +77,7 @@ const (
 // addrLimitLocked is how many places, in line or holding a job, one address
 // may have.
 func (js *jobSet) addrLimitLocked() int {
-	return max(MinJobsPerAddress, js.g.limit/4)
+	return max(MinJobsPerAddress, js.g.limit/addressShare)
 }
 
 // lineLimitLocked is how long the share's line may grow.
@@ -103,18 +108,27 @@ func (js *jobSet) streamedLocked(delta int) {
 	js.g.minStreaming = min(js.g.minStreaming, js.g.streaming)
 }
 
+// tick ends a measurement window: it moves the limit, ends the transfers
+// that held their places idle while visitors waited, and stops measuring once
+// nobody waits and no try is under way.
 func (js *jobSet) tick() {
 	js.mu.Lock()
-	defer js.mu.Unlock()
 	if isEnded(js) || js.g.timer == nil {
+		js.mu.Unlock()
 		return
 	}
-	js.adaptLocked(time.Now())
+	now := time.Now()
+	js.adaptLocked(now)
+	idle := js.idleLocked(now)
 	if js.line.Len() == 0 && js.g.state == adaptIdle {
 		js.g.timer = nil
-		return
+	} else {
+		js.g.timer.Reset(js.g.window)
 	}
-	js.g.timer.Reset(js.g.window)
+	js.mu.Unlock()
+	for _, j := range idle {
+		j.endIdle()
+	}
 }
 
 // adaptLocked reads the window that ended at now and moves the limit. While

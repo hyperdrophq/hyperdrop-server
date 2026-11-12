@@ -80,15 +80,17 @@ func (a *adaptShare) step(d time.Duration, perSecond int64) {
 	a.js.mu.Unlock()
 }
 
-// admitted takes the next visitor let in from the line.
-func (a *adaptShare) admitted() {
+// admitted takes the next n visitors let in from the line.
+func (a *adaptShare) admitted(n int) {
 	a.t.Helper()
-	r := receive(a.t, a.queued[0])
-	a.queued = a.queued[1:]
-	if r.err != nil {
-		a.t.Fatalf("a visitor let in from the line: %v", r.err)
+	for range n {
+		r := receive(a.t, a.queued[0])
+		a.queued = a.queued[1:]
+		if r.err != nil {
+			a.t.Fatalf("a visitor let in from the line: %v", r.err)
+		}
+		a.jobs = append(a.jobs, r.j)
 	}
-	a.jobs = append(a.jobs, r.j)
 }
 
 func (a *adaptShare) limit() (int, adaptState) {
@@ -116,30 +118,33 @@ func (a *adaptShare) close() {
 
 const mb = 1 << 20
 
-// A share whose places all stream while visitors wait tries one more; the
-// try's place goes to the oldest in line, and once it streams too, a speed
-// that grew with it keeps it.
+// firstTry is how many places a share at its starting limit adds in a try.
+const firstTry = MinJobsPerShare / adaptGrowShare
+
+// A share whose places all stream while visitors wait tries more; the try's
+// places go to the line, and once they stream too, a speed that grew with
+// them keeps them.
 func TestAShareWithRoomKeepsTheTriedPlace(t *testing.T) {
-	a := newAdaptShare(t, 0, 3)
+	a := newAdaptShare(t, 0, 3*firstTry)
 	a.step(5*time.Second, 8*mb)
-	a.wantLimit(MinJobsPerShare+1, adaptFilling)
-	a.admitted()
+	a.wantLimit(MinJobsPerShare+firstTry, adaptFilling)
+	a.admitted(firstTry)
 	a.claim()
 	a.step(5*time.Second, 8*mb)
-	a.wantLimit(MinJobsPerShare+1, adaptTrying)
+	a.wantLimit(MinJobsPerShare+firstTry, adaptTrying)
 	a.step(5*time.Second, 9*mb)
-	a.wantLimit(MinJobsPerShare+1, adaptIdle)
+	a.wantLimit(MinJobsPerShare+firstTry, adaptIdle)
 	// And it goes on trying while visitors still wait.
 	a.step(5*time.Second, 9*mb)
-	a.wantLimit(MinJobsPerShare+2, adaptFilling)
+	a.wantLimit(MinJobsPerShare+firstTry+(MinJobsPerShare+firstTry)/adaptGrowShare, adaptFilling)
 }
 
-// A try that adds no speed gives its place back, and the share waits before
+// A try that adds no speed gives its places back, and the share waits before
 // the next try, twice as long after each failure.
 func TestAFullUplinkGivesTheTriedPlaceBack(t *testing.T) {
-	a := newAdaptShare(t, 0, 3)
+	a := newAdaptShare(t, 0, 3*firstTry)
 	a.step(5*time.Second, 8*mb)
-	a.admitted()
+	a.admitted(firstTry)
 	a.claim()
 	a.step(5*time.Second, 8*mb)
 	a.step(5*time.Second, 8*mb)
@@ -147,14 +152,14 @@ func TestAFullUplinkGivesTheTriedPlaceBack(t *testing.T) {
 	a.step(5*time.Second, 8*mb)
 	a.wantLimit(MinJobsPerShare, adaptIdle)
 
-	// The visitor let in for the try holds a ninth place until its transfer
-	// ends: no one else is let in meanwhile.
+	// The visitors let in for the try hold places past the limit until their
+	// transfers end: no one else is let in meanwhile.
 	a.jobs[0].Cancel()
 	a.jobs = a.jobs[1:]
 	stillWaiting(t, a.queued[0])
 	a.step(adaptHoldMin, 8*mb)
-	a.wantLimit(MinJobsPerShare+1, adaptFilling)
-	a.admitted()
+	a.wantLimit(MinJobsPerShare+firstTry, adaptFilling)
+	a.admitted(1)
 	a.claim()
 	a.step(5*time.Second, 8*mb)
 	a.step(5*time.Second, 8*mb)
@@ -167,14 +172,14 @@ func TestAFullUplinkGivesTheTriedPlaceBack(t *testing.T) {
 	}
 }
 
-// A try whose place the sharer does not claim in time measured nothing: the
-// place is given back.
+// A try whose places the sharer does not claim in time measured nothing: the
+// places are given back.
 func TestATryThatCannotFillGivesItsPlaceBack(t *testing.T) {
-	a := newAdaptShare(t, 0, 3)
+	a := newAdaptShare(t, 0, 3*firstTry)
 	a.step(5*time.Second, 8*mb)
-	a.admitted() // let in, never claimed
+	a.admitted(firstTry) // let in, never claimed
 	a.step(5*time.Second, 8*mb)
-	a.wantLimit(MinJobsPerShare+1, adaptFilling)
+	a.wantLimit(MinJobsPerShare+firstTry, adaptFilling)
 	a.step(5*time.Second, 8*mb)
 	a.step(time.Second, 8*mb)
 	a.wantLimit(MinJobsPerShare, adaptIdle)
@@ -194,17 +199,17 @@ func TestASharerTriesOnlyWhenItCanMeasure(t *testing.T) {
 	unsteady := newAdaptShare(t, 0, 3)
 	unsteady.jobs[0].Cancel()
 	unsteady.jobs = unsteady.jobs[1:]
-	unsteady.admitted() // the freed place went to the line, not yet claimed
+	unsteady.admitted(1) // the freed place went to the line, not yet claimed
 	unsteady.step(5*time.Second, 8*mb)
 	unsteady.wantLimit(MinJobsPerShare, adaptIdle)
 }
 
-// One address may hold a quarter of the share's limit, at least two, and the
-// line holds twice the limit, at least sixteen.
+// One address may hold a tenth of the share's limit, at least three, and the
+// line holds twice the limit.
 func TestAddressesAndTheLineFollowTheLimit(t *testing.T) {
-	js := newJobSet(time.Second, 1000)
+	js := newJobSet(time.Second, time.Second, 1000)
 	for _, c := range []struct{ limit, addr, line int }{
-		{8, 2, 16}, {12, 3, 24}, {40, 10, 80},
+		{32, 3, 64}, {39, 3, 78}, {40, 4, 80}, {100, 10, 200}, {256, 25, 512},
 	} {
 		js.g.limit = c.limit
 		if got := js.addrLimitLocked(); got != c.addr {
@@ -221,20 +226,21 @@ func TestAddressesAndTheLineFollowTheLimit(t *testing.T) {
 func TestARaiseWakesAnAddressThatWaits(t *testing.T) {
 	a := newAdaptShare(t, 0, 0)
 	a.js.mu.Lock()
-	a.js.g.limit = 12 // as a share that has learned it
+	a.js.g.limit = 40 // as a share that has learned it
 	a.js.mu.Unlock()
-	for range 2 {
+	for range 3 {
 		j, err := a.g.NewJob(context.Background(), a.id, "198.51.100.1", "file", "a.txt", 0, -1)
 		if err != nil {
 			t.Fatal(err)
 		}
 		a.jobs = append(a.jobs, j)
 	}
-	// 198.51.100.1 holds 3 of the 12-place share's 10: its next waits.
+	// 198.51.100.1 holds the 4 places a 40-place share gives one address: its
+	// next waits.
 	third := queue(context.Background(), a.g, a.id, "198.51.100.1")
 	stillWaiting(t, third)
 	a.js.mu.Lock()
-	a.js.g.limit = 16
+	a.js.g.limit = 50
 	a.js.wakeAddressesLocked()
 	a.js.mu.Unlock()
 	r := receive(t, third)

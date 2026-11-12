@@ -895,7 +895,7 @@ func doLiveShareGetFrom(t *testing.T, h http.Handler, path, addr string) *httpte
 // offering the sharer nothing, while another address gets in at once; it
 // goes ahead when one of its address's transfers ends, and a wait past
 // Config.AddressWait is 503 with Retry-After.
-func TestLiveShareQueuesAThirdJobFromOneAddress(t *testing.T) {
+func TestLiveShareQueuesOneJobTooManyFromOneAddress(t *testing.T) {
 	h := newTestHandlerLiveShare(t, liveshare.Config{AddressWait: 2 * time.Second})
 	mux := h.routes()
 	sh := createLiveShare(t, mux, testToken, `{"name":"demo","files":[`+
@@ -934,14 +934,16 @@ func TestLiveShareQueuesAThirdJobFromOneAddress(t *testing.T) {
 		}
 	}
 	firstDone := park("[2001:db8:1:2::5]:1000")
-	park("[2001:db8:1:3::6]:1000")
+	for i := range liveshare.MinJobsPerAddress - 1 {
+		park(fmt.Sprintf("[2001:db8:1:%d::6]:1000", 3+i))
+	}
 	offered(liveshare.MinJobsPerAddress)
 	third := park("[2001:db8:1:ff::7]:1000")
 	park("[2001:db8:2::9]:1000")
 	offered(liveshare.MinJobsPerAddress + 1)
 	select {
 	case <-third:
-		t.Fatal("a third transfer from one /48 did not wait")
+		t.Fatal("one transfer more than a /48 may hold did not wait")
 	case <-time.After(200 * time.Millisecond):
 	}
 	cancels[0]()

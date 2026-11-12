@@ -433,7 +433,7 @@ func TestAnAddressBeyondItsCapWaitsForItsOwnPlace(t *testing.T) {
 	if r.err != nil {
 		t.Fatalf("the waiting request: %v", r.err)
 	}
-	for _, j := range []*Job{r.j, held[1], other} {
+	for _, j := range append(held[1:], r.j, other) {
 		j.Cancel()
 	}
 	assertNoPlaces(t, g, rec.ID)
@@ -448,8 +448,9 @@ func assertNoPlaces(t *testing.T, g *Registry, id string) {
 	g.mu.Unlock()
 	js.mu.Lock()
 	defer js.mu.Unlock()
-	if js.active != 0 || len(js.byAddr) != 0 || len(js.freed) != 0 || js.line.Len() != 0 {
-		t.Fatalf("active %d, by address %v, waited on %d, in line %d", js.active, js.byAddr, len(js.freed), js.line.Len())
+	if js.active != 0 || len(js.byAddr) != 0 || len(js.held) != 0 || len(js.streams) != 0 || js.g.streaming != 0 || len(js.freed) != 0 || js.line.Len() != 0 {
+		t.Fatalf("active %d, by address %v, held %v, streaming %d and %d, waited on %d, in line %d",
+			js.active, js.byAddr, js.held, len(js.streams), js.g.streaming, len(js.freed), js.line.Len())
 	}
 }
 
@@ -578,8 +579,9 @@ func stillWaiting(t *testing.T, c chan newJobResult) {
 }
 
 // A visitor past the share's cap waits in line, offering the sharer nothing,
-// and places go out oldest first: a visitor arriving while others wait goes
-// to the back even when a place frees as it arrives.
+// and among addresses that hold no place, places go out oldest first: a
+// visitor arriving while others wait goes to the back even when a place frees
+// as it arrives.
 func TestAFullShareGivesPlacesOutOldestFirst(t *testing.T) {
 	now := time.Now()
 	g := testRegistry(&now)
@@ -679,9 +681,9 @@ func TestAWaitInLinePastItsBoundIsBusy(t *testing.T) {
 	assertNoPlaces(t, g, rec.ID)
 }
 
-// A visitor in line holds one of its address's places: a third request from
-// an address with one transfer and one place in line waits for its address,
-// and is ErrAddressBusy past Config.AddressWait.
+// A visitor in line holds one of its address's places: one more request from
+// an address whose transfer and places in line are all it may have waits for
+// its address, and is ErrAddressBusy past Config.AddressWait.
 func TestAPlaceInLineCountsForItsAddress(t *testing.T) {
 	n := 0
 	g := NewRegistry(Config{
@@ -693,14 +695,19 @@ func TestAPlaceInLineCountsForItsAddress(t *testing.T) {
 	held := fillShare(t, g, rec.ID) // 198.51.100.1 holds one place
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	inLine := queue(ctx, g, rec.ID, "198.51.100.1")
-	waitInLine(t, g, rec.ID, 1)
-	if _, err := g.NewJob(context.Background(), rec.ID, "198.51.100.1", "file", "a.txt", 0, -1); !errors.Is(err, ErrAddressBusy) {
-		t.Fatalf("a third from one address: %v, want ErrAddressBusy", err)
+	var inLine []chan newJobResult
+	for i := range MinJobsPerAddress - 1 {
+		inLine = append(inLine, queue(ctx, g, rec.ID, "198.51.100.1"))
+		waitInLine(t, g, rec.ID, i+1)
 	}
-	waitInLine(t, g, rec.ID, 1)
+	if _, err := g.NewJob(context.Background(), rec.ID, "198.51.100.1", "file", "a.txt", 0, -1); !errors.Is(err, ErrAddressBusy) {
+		t.Fatalf("one more from an address with all its places: %v, want ErrAddressBusy", err)
+	}
+	waitInLine(t, g, rec.ID, MinJobsPerAddress-1)
 	cancel()
-	receive(t, inLine)
+	for _, c := range inLine {
+		receive(t, c)
+	}
 	for _, j := range held {
 		j.Cancel()
 	}
@@ -727,7 +734,7 @@ func TestAPlaceHandedToAVisitorThatLeftGoesToTheNext(t *testing.T) {
 	js.mu.Lock()
 	leave()
 	time.Sleep(100 * time.Millisecond)
-	held[0].released.Do(func() { js.releaseLocked(held[0]) })
+	js.releaseLocked(held[0])
 	js.mu.Unlock()
 	if r := receive(t, leaving); !errors.Is(r.err, context.Canceled) {
 		t.Fatalf("a visitor that left before taking its place: %v, want context.Canceled", r.err)
@@ -752,13 +759,18 @@ func TestAShareThatEndsEmptiesItsLine(t *testing.T) {
 	fillShare(t, g, rec.ID)
 	inLine := queue(context.Background(), g, rec.ID, "203.0.113.1")
 	waitInLine(t, g, rec.ID, 1)
-	forAddress := queue(context.Background(), g, rec.ID, "198.51.100.1")
-	forAddress2 := queue(context.Background(), g, rec.ID, "198.51.100.1")
-	waitInLine(t, g, rec.ID, 2)
+	// 198.51.100.1 holds a place: its next requests fill its places in line,
+	// and one more waits for its address.
+	waiting := []chan newJobResult{inLine}
+	for i := range MinJobsPerAddress - 1 {
+		waiting = append(waiting, queue(context.Background(), g, rec.ID, "198.51.100.1"))
+		waitInLine(t, g, rec.ID, i+2)
+	}
+	waiting = append(waiting, queue(context.Background(), g, rec.ID, "198.51.100.1"))
 	if !g.Delete(rec.ID, "amy") {
 		t.Fatal("delete refused")
 	}
-	for _, c := range []chan newJobResult{inLine, forAddress, forAddress2} {
+	for _, c := range waiting {
 		if r := receive(t, c); !errors.Is(r.err, ErrNoShare) {
 			t.Fatalf("a visitor waiting on a share that ended: %v, want ErrNoShare", r.err)
 		}
