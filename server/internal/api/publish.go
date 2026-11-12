@@ -330,7 +330,14 @@ func (h *handler) publishCommit(w http.ResponseWriter, r *http.Request) {
 	}
 	base := make(map[string]string, len(in.Base))
 	for p, sum := range in.Base {
-		base[relPath(p)] = sum
+		p = relPath(p)
+		// Two spellings of one path would leave which hash is checked to
+		// the map's order.
+		if _, twice := base[p]; twice {
+			writeError(w, http.StatusBadRequest, p+" is named twice in base")
+			return
+		}
+		base[p] = sum
 	}
 	if v.Text {
 		writeRefusal(w, errPublishText)

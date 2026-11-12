@@ -600,7 +600,8 @@ func TestATextShareTakesNoPublish(t *testing.T) {
 }
 
 // The commit takes at most 20,000 files to publish and as many to delete,
-// and refuses a body naming nothing, an unclean path or a path twice.
+// and refuses a body naming nothing, an unclean path, a path twice or a
+// base naming one path in two spellings.
 // (TestEveryRouteNamesAnUnknownField holds both bodies to strict decoding.)
 func TestPublishCommitBodiesAreBounded(t *testing.T) {
 	h, _ := publishAPI(t)
@@ -615,7 +616,9 @@ func TestPublishCommitBodiesAreBounded(t *testing.T) {
 		t.Fatalf("commit of %d files: %d %s", len(paths), rec.Code, rec.Body)
 	}
 	for _, body := range []string{`{}`, `{"files":["../x"]}`, `{"files":["a.txt","a.txt"]}`, `{"files":["a.txt"],"delete":["a.txt"]}`,
-		`{"files":["a.txt"],"base":{"a.txt":"","b.txt":""}}`} {
+		`{"files":["a.txt"],"base":{"a.txt":"","b.txt":""}}`,
+		// One path in its composed and its decomposed spelling.
+		`{"files":["caf\u00e9.txt","b.txt"],"base":{"caf\u00e9.txt":"","cafe\u0301.txt":""}}`} {
 		if rec := commitPublish(t, h, id, pid, body); rec.Code != http.StatusBadRequest {
 			t.Fatalf("commit %s: %d %s", body, rec.Code, rec.Body)
 		}
