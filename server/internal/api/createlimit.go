@@ -21,8 +21,8 @@ import (
 // In-memory like the password lockout: a restart forgiving the counters is
 // fine for this threat model.
 const (
-	createBurst      = 30
-	createPerHour    = 300
+	createBurst      = 100
+	createPerHour    = 600
 	createPruneAbove = 1024
 	// tokenMaxKeys bounds a limiter's buckets. Past it a key with no bucket
 	// is admitted untracked (it fails open: the limiter protects the server's

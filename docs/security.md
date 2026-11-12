@@ -308,7 +308,7 @@ the device-link address HMACs, and the server's public `serverID` is a one-way H
 | Share passwords, first-party guesses from any addresses | share lane | 10 failed → one guess per 30 seconds, an HTML `429` page; an hour without a failure resets it. Each IPv4 address or IPv6 /48 keeps one guess per share per hour past that wait, so someone holding the lane full cannot keep a visitor with the right password out; an attacker gains one guess per address it holds per hour |
 | Share passwords, cross-site guesses from any addresses | the share's cross-site lane | the same rules, on a lane of its own (with the share lane, two spaced guesses per 30 seconds) |
 | Password checks in progress | server-wide | 2 at once, 32 waiting, then `503`; share-password checks 2 at once, 1 per owner |
-| Share creation (non-admin) | account | 30 at once, refilling at 300 an hour (`429 rate-limited`) |
+| Share creation (non-admin) | account | 100 at once, refilling at 600 an hour (`429 rate-limited`) |
 | Anonymous inbox uploads | inbox, address, server | 16, 8 and 64 in flight |
 | Live shares | account | 3 at once |
 | A live share's visitor transfers | share, address (IPv6 by /48) | 32 at once to start, more while the sharer's uplink carries more; a tenth per address, at least 3; a bounded line with fair turns by address; while anyone waits, a transfer under 1 KiB/s for 20 seconds ends |
