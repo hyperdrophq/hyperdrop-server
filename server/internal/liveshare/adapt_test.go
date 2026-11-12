@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -250,14 +251,18 @@ func TestARaiseWakesAnAddressThatWaits(t *testing.T) {
 	a.jobs = append(a.jobs, r.j)
 }
 
-// End to end, with the windows on a real clock: a sharer whose transfers are
+// End to end, three seconds of real windows: a sharer whose transfers are
 // each held back by its visitor, not by its uplink, is given more places; a
-// sharer whose uplink is full keeps the places it starts with.
+// sharer whose uplink is full keeps the places it starts with. Each run is a
+// synctest bubble, whose clock moves only while every goroutine waits, so
+// the speeds measured are the ones written here and not this machine's.
 func TestALiveShareFindsWhatItsUplinkCarries(t *testing.T) {
-	if testing.Short() {
-		t.Skip("measures for seconds")
-	}
-	run := func(uplink *sync.Mutex) int {
+	run := func(full bool) int {
+		// One chunk at a time crosses a full uplink.
+		var uplink chan struct{}
+		if full {
+			uplink = make(chan struct{}, 1)
+		}
 		n := 0
 		var mu sync.Mutex
 		g := NewRegistry(Config{
@@ -291,12 +296,16 @@ func TestALiveShareFindsWhatItsUplinkCarries(t *testing.T) {
 						chunk := make([]byte, 4<<10)
 						for ctx.Err() == nil {
 							if uplink != nil {
-								uplink.Lock()
+								select {
+								case uplink <- struct{}{}:
+								case <-ctx.Done():
+									return
+								}
 							}
 							_, err := c.Write(chunk)
 							time.Sleep(2 * time.Millisecond)
 							if uplink != nil {
-								uplink.Unlock()
+								<-uplink
 							}
 							if err != nil {
 								return
@@ -340,10 +349,14 @@ func TestALiveShareFindsWhatItsUplinkCarries(t *testing.T) {
 		wg.Wait()
 		return limit
 	}
-	if got := run(nil); got <= MinJobsPerShare {
-		t.Fatalf("a sharer with room kept its limit at %d", got)
-	}
-	if got := run(&sync.Mutex{}); got != MinJobsPerShare {
-		t.Fatalf("a sharer whose uplink is full grew its limit to %d", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		if got := run(false); got <= MinJobsPerShare {
+			t.Fatalf("a sharer with room kept its limit at %d", got)
+		}
+	})
+	synctest.Test(t, func(t *testing.T) {
+		if got := run(true); got != MinJobsPerShare {
+			t.Fatalf("a sharer whose uplink is full grew its limit to %d", got)
+		}
+	})
 }
