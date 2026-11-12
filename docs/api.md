@@ -154,7 +154,7 @@ An authenticated route answers:
 
 **Usernames** are 3 to 32 characters of `a-z 0-9 . _ -` (`400 bad-name` otherwise). **A chosen
 password** is 8 to 72 bytes (`400 password-too-short` / `password-too-long`). One of the 10,000 most common passwords is refused with `400 {"error":"this password is too common, choose another"}` (no `code`). The check applies only where a person chooses a password (creating an account, an administrator setting one, `PATCH /api/me/password`, the Synology rescue page), never to a generated password, a sign-in, a share password or the first administrator's password at install. A password already
-set is never measured. Passwords are stored as bcrypt hashes (cost 10). A generated password is 16
+set is never measured. Passwords are stored as bcrypt hashes (cost 12). A generated password is 16
 base58 characters.
 
 ### Signing in

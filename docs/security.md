@@ -516,7 +516,8 @@ advisory and on gethyperdrop.com, and publish a release that no longer trusts th
 
 **The database or a backup of it** (`hyperdrop.db`, `backups/*.db`) exposes: account names, roles
 and settings; bcrypt hashes of account passwords and share passwords, open to offline guessing
-(cost 10); the SHA-256 of every device token, invite and device-link secret (256-bit values, not
+(cost 12; a hash made at cost 10 keeps it until its account next signs in, or its share's password
+is set again); the SHA-256 of every device token, invite and device-link secret (256-bit values, not
 recoverable); recovery codes keyed with the volume secret (HMAC-SHA256 of each code's SHA-256,
 so the database alone gives none away; a backup taken before the keying holds their plain SHA-256
 until it rotates out);
