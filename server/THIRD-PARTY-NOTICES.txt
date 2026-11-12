@@ -25,11 +25,11 @@ github.com/zeebo/blake3 v0.2.4 (CC0-1.0)
 go.uber.org/multierr v1.11.0 (MIT)
 go.uber.org/zap v1.27.1 (MIT)
 go.uber.org/zap/exp v0.3.0 (MIT)
-golang.org/x/crypto v0.57.0 (BSD-3-Clause)
-golang.org/x/net v0.60.0 (BSD-3-Clause)
-golang.org/x/sync v0.23.0 (BSD-3-Clause)
-golang.org/x/sys v0.48.0 (BSD-3-Clause)
-golang.org/x/text v0.42.0 (BSD-3-Clause)
+golang.org/x/crypto v0.59.0 (BSD-3-Clause)
+golang.org/x/net v0.62.0 (BSD-3-Clause)
+golang.org/x/sync v0.25.0 (BSD-3-Clause)
+golang.org/x/sys v0.50.0 (BSD-3-Clause)
+golang.org/x/text v0.44.0 (BSD-3-Clause)
 modernc.org/libc v1.74.1 (BSD-3-Clause)
 modernc.org/mathutil v1.7.1 (BSD-3-Clause)
 modernc.org/memory v1.11.0 (BSD-3-Clause)
@@ -1616,11 +1616,11 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ================================================================================
-golang.org/x/crypto v0.57.0
+golang.org/x/crypto v0.59.0
 
 Licence: BSD-3-Clause
 What it is: compiled into the server for Linux
-From: the Go module golang.org/x/crypto v0.57.0
+From: the Go module golang.org/x/crypto v0.59.0
 
 Copyright 2009 The Go Authors.
 
@@ -1657,11 +1657,11 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ================================================================================
-golang.org/x/net v0.60.0
+golang.org/x/net v0.62.0
 
 Licence: BSD-3-Clause
 What it is: compiled into the server for Linux
-From: the Go module golang.org/x/net v0.60.0
+From: the Go module golang.org/x/net v0.62.0
 
 Copyright 2009 The Go Authors.
 
@@ -1698,11 +1698,11 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ================================================================================
-golang.org/x/sync v0.23.0
+golang.org/x/sync v0.25.0
 
 Licence: BSD-3-Clause
 What it is: compiled into the server for Linux
-From: the Go module golang.org/x/sync v0.23.0
+From: the Go module golang.org/x/sync v0.25.0
 
 Copyright 2009 The Go Authors.
 
@@ -1739,11 +1739,11 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ================================================================================
-golang.org/x/sys v0.48.0
+golang.org/x/sys v0.50.0
 
 Licence: BSD-3-Clause
 What it is: compiled into the server for Linux
-From: the Go module golang.org/x/sys v0.48.0
+From: the Go module golang.org/x/sys v0.50.0
 
 Copyright 2009 The Go Authors.
 
@@ -1780,11 +1780,11 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ================================================================================
-golang.org/x/text v0.42.0
+golang.org/x/text v0.44.0
 
 Licence: BSD-3-Clause
 What it is: compiled into the server for Linux
-From: the Go module golang.org/x/text v0.42.0
+From: the Go module golang.org/x/text v0.44.0
 
 Copyright 2009 The Go Authors.
 
