@@ -237,13 +237,14 @@ func (h *handler) serveLiveShareFile(w http.ResponseWriter, r *http.Request, v s
 	if end == f.Size-1 {
 		jEnd = -1 // "to EOF" keeps the wire shape the same for a whole file
 	}
-	h.relayJob(w, r, v.ID, "file", f.Path, start, jEnd, writeHeaders, func(body io.Reader) {
+	h.relayJob(w, r, v.ID, "file", f.Path, start, jEnd, writeHeaders, func(body io.Reader) error {
 		// A short copy here is the sharer aborting (its own source changed
 		// mid read, or its connection dropped) AFTER headers were already
 		// sent, so the declared Content-Length is what turns that into a
 		// visible truncation on the visitor's end in every client: abort
 		// rather than let a partial file look complete.
-		io.Copy(w, io.LimitReader(body, length))
+		_, err := io.Copy(w, io.LimitReader(body, length))
+		return err
 	})
 }
 
@@ -251,7 +252,14 @@ func (h *handler) serveLiveShareFile(w http.ResponseWriter, r *http.Request, v s
 // writes the headers and hands its bytes to send. Until then nothing has been
 // written to w, so the status is still ours to pick: writeLiveShareJobError
 // reads WHY the job failed rather than answering every case as "offline".
-func (h *handler) relayJob(w http.ResponseWriter, r *http.Request, id, kind, jobPath string, start, end int64, writeHeaders func(), send func(body io.Reader)) {
+//
+// A transfer the share ends for holding its place idle while others wait
+// (liveshare's idle.go) is cut off like a dropped connection: the write the
+// copy is blocked in fails at once, and the response is aborted rather than
+// finished, so a browser sees a transfer that broke and asks for the rest
+// again (a paused player does when it plays on), never an archive that looks
+// whole.
+func (h *handler) relayJob(w http.ResponseWriter, r *http.Request, id, kind, jobPath string, start, end int64, writeHeaders func(), send func(body io.Reader) error) {
 	job, err := h.liveShareReg.NewJob(r.Context(), id, netAddrKey(clientIP(r)), kind, jobPath, start, end)
 	if err != nil {
 		writeNewJobError(w, r, err)
@@ -264,8 +272,12 @@ func (h *handler) relayJob(w http.ResponseWriter, r *http.Request, id, kind, job
 	}
 	defer body.Close()
 	stopWhenGone(r, body)
+	rc := http.NewResponseController(w)
+	defer job.OnIdle(func() { _ = rc.SetWriteDeadline(time.Now()) })()
 	writeHeaders()
-	send(body)
+	if err := send(body); err != nil && job.Idled() {
+		panic(http.ErrAbortHandler)
+	}
 }
 
 // serveLiveShareZip relays the share as one archive: exact Content-Length
@@ -304,12 +316,13 @@ func (h *handler) serveLiveShareZip(w http.ResponseWriter, r *http.Request, v sh
 		writeHeaders()
 		return
 	}
-	h.relayJob(w, r, v.ID, "zip", dir, 0, -1, writeHeaders, func(body io.Reader) {
+	h.relayJob(w, r, v.ID, "zip", dir, 0, -1, writeHeaders, func(body io.Reader) error {
 		// A visitor who stops reading must not keep the job's place:
 		// stopWhenGone fires only once the client closes.
 		sw, clearDeadline := withStallDeadlines(w)
 		defer clearDeadline()
-		io.Copy(sw, body)
+		_, err := io.Copy(sw, body)
+		return err
 	})
 }
 
