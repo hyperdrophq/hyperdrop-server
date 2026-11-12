@@ -75,7 +75,7 @@ func walkMP4(r io.ReaderAt, off, size int64, visited *int, info *mp4Info) error 
 			boxSize = int64(binary.BigEndian.Uint64(ext[:]))
 			body += 8
 		}
-		if boxSize < 8 || off+boxSize > end {
+		if boxSize < 8 || boxSize > end-off {
 			return errMP4Malformed
 		}
 		switch name {
