@@ -1240,11 +1240,26 @@ suspended owner, no-embed), falling back to the live registry when no stored sha
   `/zip` answer `503` with `Retry-After: 30` and a plain-text sentence. The listing still renders,
   with an offline note.
 - **A visitor waits up to 30 seconds** for the sharer's client to take the job; past that, `503`.
-- **A share holds at most 8 visitor transfers at once**, waiting or streaming; one more answers
-  `503` with `Retry-After: 5` and never reaches the sharer. One visitor address (an IPv6 address
-  by its /64) holds at most 2: its further requests wait up to 30 seconds for one of its own to
-  end, and then get the same `503`. Four addresses holding two each do fill a share: the cap
-  protects the sharer's computer and connection, not a visitor's place.
+- **A share holds a limited number of visitor transfers at once**, waiting or streaming: 32 to
+  start, and more while one more transfer still adds speed on the sharer's uplink, up to what
+  the server's memory pays for. One more waits in the share's line (twice the limit long) for up
+  to 30 seconds and never reaches the sharer meanwhile; a full line, or a wait past its 30
+  seconds, answers `503` with `Retry-After: 5`, to a browser opening the link as a page that asks
+  again by itself. One visitor address (an IPv4 address, or an IPv6 address's /48) holds a tenth
+  of the limit, at least 3, places in line included: its further requests wait up to 30 seconds
+  for one of its own to end, and then get the same `503`. So it takes at least ten addresses to
+  hold a share.
+- **Turns are fair by address.** A freed place goes to the waiting visitor whose address holds
+  the fewest places, the longest-waiting of them first.
+- **No place is held idle while someone waits.** While the line is not empty, a streaming
+  transfer whose visitor takes under 1 KiB/s over 20 seconds is ended and its place goes to the
+  line. Only the visitor's own delay counts, never the sharer's, and nothing is ended while
+  nobody waits. The response ends as a dropped connection does, short of its `Content-Length`,
+  so a download manager or a video player resumes with a `Range` request.
+- These bounds protect the sharer's computer and connection and raise the cost of occupying a
+  share; they do not make a public link impossible to occupy
+  ([security model](security.md#guessing-and-rate-limits)). A share password does: a visitor
+  without it never reaches a transfer.
 - **The ETag** is `"<size>-<mtime in Unix nanoseconds>"`, from the manifest. It is strong because
   the sharer's client re-checks size and mtime before every transfer and refuses to serve a file
   that changed.

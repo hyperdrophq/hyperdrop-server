@@ -311,6 +311,7 @@ the device-link address HMACs, and the server's public `serverID` is a one-way H
 | Share creation (non-admin) | account | 30 at once, refilling at 300 an hour (`429 rate-limited`) |
 | Anonymous inbox uploads | inbox, address, server | 16, 8 and 64 in flight |
 | Live shares | account | 3 at once |
+| A live share's visitor transfers | share, address (IPv6 by /48) | 32 at once to start, more while the sharer's uplink carries more; a tenth per address, at least 3; a bounded line with fair turns by address; while anyone waits, a transfer under 1 KiB/s for 20 seconds ends |
 | Watch long-polls | account, server | 16 and 256 parked |
 | Zip streams | address, server | 3 per address; 4 always, more by load; a bounded line (8 per address, a quarter per share) |
 | Correct passwords at sign-in and step-up | account | 60 per 10 minutes, then `429 locked-out` |
@@ -368,6 +369,16 @@ proxy's address and one person's guessing would lock everyone out.
 Request bodies are judged by stalls rather than by time (a body that keeps arriving at any usable
 rate never fails), and request headers must arrive within 10 seconds, so a client that trickles
 cannot hold a connection open indefinitely.
+
+**A live share's transfer limits protect the sharer, not a visitor's place.** Every byte of a live
+share crosses the sharer's own connection, so the limits bound what a public link can ask of that
+computer, and they raise the cost of occupying a share: it takes at least ten networks (an IPv4
+address or an IPv6 /48 each) to hold every place, a freed place goes to the waiting address that
+holds the fewest, and while anyone waits a transfer that moves almost no data is ended, so each
+place held has to keep real data moving. They do not make a publicly posted link impossible to
+occupy: whoever controls enough addresses and pulls data through all of them keeps other visitors
+waiting. A share password is the control for that, since a visitor without it never reaches a
+transfer.
 
 ## Updates
 
