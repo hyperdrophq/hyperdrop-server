@@ -109,35 +109,65 @@ func fmtValue(v Value) string {
 	if v.NotAvailable != "" {
 		return "not available: " + v.NotAvailable
 	}
-	if v.Unit == "" {
-		return sig3(v.V)
+	n := sig3(v.V)
+	if counts(v.Unit) && v.V == math.Trunc(v.V) && math.Abs(v.V) < 1<<53 {
+		n = strconv.FormatFloat(v.V, 'f', 0, 64)
 	}
-	return sig3(v.V) + " " + v.Unit
+	if v.Unit == "" {
+		return n
+	}
+	return n + " " + v.Unit
+}
+
+// counts reports whether unit counts things (pages, shares, requests),
+// whose whole values print exactly. A time, a size, a ratio, a percentage
+// or a rate (any unit with a "/") is a measure, printed to three
+// significant figures.
+func counts(unit string) bool {
+	switch unit {
+	case "", "s", "ms", "us", "MiB", "GiB", "x", "%":
+		return false
+	}
+	return !strings.Contains(unit, "/")
+}
+
+// round3 rounds f to three significant figures.
+func round3(f float64) float64 {
+	mag := int(math.Floor(math.Log10(math.Abs(f))))
+	if mag >= 2 {
+		p := math.Pow(10, float64(mag-2))
+		return math.Round(f/p) * p
+	}
+	p := math.Pow(10, float64(2-mag))
+	return math.Round(f*p) / p
 }
 
 // sig3 formats a number to three significant figures without exponents.
+// It rounds before it chooses the decimals, so 999.6 prints as 1000.
 func sig3(f float64) string {
 	if f == 0 || math.IsNaN(f) || math.IsInf(f, 0) {
 		return fmt.Sprintf("%g", f)
 	}
-	mag := int(math.Floor(math.Log10(math.Abs(f))))
-	dec := 2 - mag
+	f = round3(f)
+	dec := 2 - int(math.Floor(math.Log10(math.Abs(f))))
 	if dec < 0 {
-		p := math.Pow(10, float64(-dec))
-		return fmt.Sprintf("%.0f", math.Round(f/p)*p)
+		return fmt.Sprintf("%.0f", f)
 	}
 	return fmt.Sprintf("%.*f", dec, f)
 }
 
-// fmtDur formats a duration to three significant figures in its natural unit.
+// fmtDur formats a duration to three significant figures in its natural
+// unit, chosen after rounding, so 999.6us prints as 1.00ms.
 func fmtDur(d time.Duration) string {
-	switch {
-	case d < time.Microsecond:
+	if d < time.Microsecond {
 		return fmt.Sprintf("%dns", int64(d))
-	case d < time.Millisecond:
-		return sig3(float64(d)/1e3) + "us"
-	case d < time.Second:
-		return sig3(float64(d)/1e6) + "ms"
 	}
-	return sig3(d.Seconds()) + "s"
+	r := round3(float64(d))
+	switch {
+	case r < 1e6:
+		return sig3(r/1e3) + "us"
+	case r < 1e9:
+		return sig3(r/1e6) + "ms"
+	}
+	return sig3(r/1e9) + "s"
 }

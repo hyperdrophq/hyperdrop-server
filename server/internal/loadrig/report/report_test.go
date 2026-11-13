@@ -150,9 +150,35 @@ func TestCompare(t *testing.T) {
 }
 
 func TestSig3(t *testing.T) {
-	for in, want := range map[time.Duration]string{1234567: "1.23ms", 999 * time.Microsecond: "999us", 12345 * time.Millisecond: "12.3s"} {
+	for in, want := range map[time.Duration]string{1234567: "1.23ms", 999 * time.Microsecond: "999us", 12345 * time.Millisecond: "12.3s",
+		999600: "1.00ms", 999_600_000: "1.00s", 999: "999ns", 1000: "1.00us", 99_960: "100us"} {
 		if got := fmtDur(in); got != want {
 			t.Errorf("%v: %s want %s", in, got, want)
+		}
+	}
+	for in, want := range map[float64]string{999.6: "1000", 0.9996: "1.00", 1.234: "1.23", 0.01234: "0.0123", 123456: "123000", 99.96: "100"} {
+		if got := sig3(in); got != want {
+			t.Errorf("sig3(%v) = %s want %s", in, got, want)
+		}
+	}
+}
+
+func TestCountsPrintExactlyAndMeasuresToThreeFigures(t *testing.T) {
+	for _, c := range []struct {
+		v    Value
+		want string
+	}{
+		{Value{V: 2, Unit: "pages"}, "2 pages"},
+		{Value{V: 300412, Unit: "shares"}, "300412 shares"},
+		{Value{V: 1234567, Unit: "requests"}, "1234567 requests"},
+		{Value{V: 2.5, Unit: "watches"}, "2.50 watches"},
+		{Value{V: 300412, Unit: "s"}, "300000 s"},
+		{Value{V: 1234.5, Unit: "MiB/s"}, "1230 MiB/s"},
+		{Value{V: 12.345, Unit: "MiB"}, "12.3 MiB"},
+		{Value{V: 1234, Unit: "x"}, "1230 x"},
+	} {
+		if got := fmtValue(c.v); got != c.want {
+			t.Errorf("%+v printed %q, want %q", c.v, got, c.want)
 		}
 	}
 }
