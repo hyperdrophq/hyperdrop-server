@@ -97,18 +97,31 @@ func StartLocal(ctx context.Context, binary, dataDir string) (Target, error) {
 	return t, nil
 }
 
-// start launches the process and waits for it to be healthy.
-func (t *local) start(ctx context.Context) (time.Duration, error) {
-	cmd := exec.Command(t.binary)
-	cmd.Env = append(os.Environ(),
+// serverEnv is the environment the rig starts the server with: environ
+// without any HYPERDROP_ variable, so nothing set in the rig's own shell
+// changes the server measured, and then the rig's own settings.
+func serverEnv(environ []string, dataDir, addr string) []string {
+	var env []string
+	for _, kv := range environ {
+		if !strings.HasPrefix(kv, "HYPERDROP_") {
+			env = append(env, kv)
+		}
+	}
+	return append(env,
 		"HYPERDROP_ALLOW_PRIVATE=1",
 		"HYPERDROP_PUSH_RELAY=",
 		"HYPERDROP_SERVER_RELEASES=",
-		"HYPERDROP_DATA="+t.dataDir,
-		"HYPERDROP_HTTP_ADDR="+t.addr,
+		"HYPERDROP_DATA="+dataDir,
+		"HYPERDROP_HTTP_ADDR="+addr,
 		"HYPERDROP_ADMIN_USER="+adminUser,
 		"HYPERDROP_ADMIN_PASSWORD="+adminPassword,
 	)
+}
+
+// start launches the process and waits for it to be healthy.
+func (t *local) start(ctx context.Context) (time.Duration, error) {
+	cmd := exec.Command(t.binary)
+	cmd.Env = serverEnv(os.Environ(), t.dataDir, t.addr)
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		return 0, err
