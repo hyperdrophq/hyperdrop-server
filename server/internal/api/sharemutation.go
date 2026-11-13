@@ -318,10 +318,10 @@ func (req *shareUpdate) fieldsRefusal(v shareView) (string, error) {
 
 // editFilters composes the request's `linked` map into filter edits before
 // anything is written, so a source the request cannot fix refuses the whole
-// edit rather than half of it. Fixing sources the request also sets holds
-// the share's pending uploads to the collision gate a create carrying
-// sources applies; committed uploads keep their existing shadowing when
-// sources are added later.
+// edit rather than half of it. A request that sets the sources and edits
+// their filters holds the share's pending uploads to the collision gate a
+// create carrying sources applies; committed uploads keep their shadowing
+// when sources are added later.
 func (h *handler) editFilters(v shareView, req shareUpdate) ([]metadb.FilterEdit, error) {
 	var filters []metadb.FilterEdit
 	if len(req.Linked) > 0 {
