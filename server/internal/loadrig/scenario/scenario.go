@@ -38,8 +38,8 @@ type Env struct {
 }
 
 // Scenario is one named measurement. NeedsLocal marks a scenario that
-// restarts the server or reads its log or memory, so it runs only on a
-// server the rig started. Run returns an error when the scenario could not
+// restarts the server, reads its log or memory, or floods it, so it runs
+// only on a server the rig started. Run returns an error when the scenario could not
 // run; Skip makes that error a skip with its reason.
 type Scenario struct {
 	Name, About string
@@ -109,8 +109,10 @@ var errStopped = errors.New("the server stopped answering")
 // lines, or completed. A server that no longer answers when the scenario
 // ends is a failure, whatever Run returned.
 func RunOne(ctx context.Context, s Scenario, e Env) (out report.Scenario) {
-	if s.NeedsLocal && !e.Target.Info().Local {
-		return report.Scenario{Name: s.Name, Skipped: "needs a server the rig started: it restarts the server or reads its log and memory"}
+	// Log answers whether the rig started the server without sending it a
+	// request.
+	if _, local := e.Target.Log(); s.NeedsLocal && !local {
+		return report.Scenario{Name: s.Name, Skipped: "needs a server the rig started: it restarts the server, reads its log or memory, or floods it"}
 	}
 	rec := report.NewRecorder()
 	began := time.Now()

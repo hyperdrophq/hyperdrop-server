@@ -134,9 +134,14 @@ func visitorStep(ctx context.Context, e Env, rec *report.Recorder, shares []*vis
 		}
 		k := visits[w]
 		visits[w]++
-		return visit(ctx, jars[w], shares[(w+k*n)%len(shares)], pageOp, viewOp, downloadOp)
+		return visit(ctx, jars[w], shares[visitorShare(w, k, len(shares))], pageOp, viewOp, downloadOp)
 	})
 }
+
+// visitorShare is which of shares visitor w opens on its k-th visit: each
+// visitor moves on to the next share every visit, from a start of its own,
+// so it reaches every share whatever the number of visitors.
+func visitorShare(w, k, shares int) int { return (w + k) % shares }
 
 // visit opens s's page, follows it to a file's view (the file the page
 // redirects to, or one of the listing's), and downloads that file. A

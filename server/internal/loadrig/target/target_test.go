@@ -395,3 +395,70 @@ func TestStreamHandsOverTheBodyAndTimesItsFirstByte(t *testing.T) {
 		t.Fatalf("rejected = %+v", r)
 	}
 }
+
+func TestStreamWaitsOnProgressNotOnTheWholeRequest(t *testing.T) {
+	savedRequest, savedHeader, savedIdle := requestTimeout, streamHeaderWait, streamIdleGap
+	requestTimeout, streamHeaderWait, streamIdleGap = 200*time.Millisecond, 300*time.Millisecond, 300*time.Millisecond
+	t.Cleanup(func() { requestTimeout, streamHeaderWait, streamIdleGap = savedRequest, savedHeader, savedIdle })
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/queued":
+			// Headers late, but within the header wait.
+			time.Sleep(150 * time.Millisecond)
+			fallthrough
+		case "/trickle":
+			// A body taking well past the whole-request timeout, never idle long.
+			w.Header().Set("Content-Length", "20")
+			for range 20 {
+				w.Write([]byte("t"))
+				w.(http.Flusher).Flush()
+				time.Sleep(50 * time.Millisecond)
+			}
+		case "/no-headers":
+			time.Sleep(time.Second)
+		case "/stalls":
+			w.Header().Set("Content-Length", "20")
+			w.Write([]byte("0123456789"))
+			w.(http.Flusher).Flush()
+			time.Sleep(time.Second)
+		}
+	}))
+	defer srv.Close()
+	rec := report.NewRecorder()
+	c := NewClient(Remote(srv.URL), rec, nil)
+	defer c.Close()
+	ctx := context.Background()
+	readAll := func(r *http.Response, _ time.Duration) error {
+		_, err := io.Copy(io.Discard, r.Body)
+		return err
+	}
+	for _, path := range []string{"/trickle", "/queued"} {
+		if err := c.Stream(ctx, path, "GET", path, "", readAll); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+	}
+	for _, path := range []string{"/no-headers", "/stalls"} {
+		began := time.Now()
+		if err := c.Stream(ctx, path, "GET", path, "", readAll); err == nil {
+			t.Fatalf("%s streamed without error", path)
+		}
+		if took := time.Since(began); took > 800*time.Millisecond {
+			t.Fatalf("%s gave up after %v", path, took)
+		}
+	}
+	sc := rec.Scenario("s", time.Second)
+	byName := map[string]report.Op{}
+	for _, o := range sc.Ops {
+		byName[o.Name] = o
+	}
+	for _, name := range []string{"/trickle", "/queued"} {
+		if o := byName[name]; o.Count != 1 || o.Wrong != 0 || o.Max < 4*requestTimeout {
+			t.Fatalf("%s = %+v", name, o)
+		}
+	}
+	for _, name := range []string{"/no-headers", "/stalls"} {
+		if o := byName[name]; o.Count != 1 || o.ByAnswer["failed: timeout"] != 1 {
+			t.Fatalf("%s = %+v", name, o)
+		}
+	}
+}

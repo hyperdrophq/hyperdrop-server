@@ -2,12 +2,15 @@ package scenario
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"sort"
-	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"hyperdrop/server/internal/loadrig/report"
@@ -25,6 +28,7 @@ const (
 	valFloodOpen        = "flood requests open"
 	valFloodPerAddress  = "flood requests open per address"
 	valFloodRefusals    = "flood refusals (429 or 503 busy)"
+	valFloodClosed      = "flood connections the load guard closed"
 	valListMedianBefore = "list page median before flood"
 	valMemoryBefore     = "memory before flood"
 	valPeakDuring       = "peak memory during flood"
@@ -65,8 +69,10 @@ var overloadScenario = Scenario{
 		"one client asks /api/health every 200 ms. Reported: the flood's answers by code (a failed connection is " +
 		"the load guard closing one past the 256 an address may hold), the health probe (any " +
 		"failure is wrong), peak memory, and how long after the flood until 20 listing requests in a row succeed " +
-		"under twice their pre-flood median.",
-	Run: overload,
+		"under twice their pre-flood median. Only on a server the rig started: on a server named by URL the flood " +
+		"would be an outage.",
+	NeedsLocal: true,
+	Run:        overload,
 }
 
 func overload(ctx context.Context, e Env, rec *report.Recorder) error {
@@ -158,6 +164,7 @@ func overload(ctx context.Context, e Env, rec *report.Recorder) error {
 	rec.Value(valPerAddress, perAddressRequests, "requests")
 	rec.Value(valConnsPerAddress, perAddressConns, "connections")
 	floodRec := report.NewRecorder()
+	closes := map[string]*atomic.Int64{floodListOp: new(atomic.Int64), floodDownloadOp: new(atomic.Int64)}
 	began := time.Now()
 	err = parallel(ctx, e, floodRec, perAddress*e.addresses(), until(began.Add(e.hold(floodHold))), func(w int, fc *target.Client) error {
 		op, path, token := floodListOp, "/api/shares", acct.Token
@@ -165,10 +172,13 @@ func overload(ctx context.Context, e Env, rec *report.Recorder) error {
 			op, path, token = floodDownloadOp, downloadPath, ""
 		}
 		served := false
-		fc.Do(ctx, op, http.MethodGet, path, token, nil, func(r *http.Response) error {
+		err := fc.Do(ctx, op, http.MethodGet, path, token, nil, func(r *http.Response) error {
 			served = r.StatusCode == http.StatusOK
 			return nil
 		})
+		if err != nil && closedByGuard(err) {
+			closes[op].Add(1)
+		}
 		if !served {
 			select {
 			case <-ctx.Done():
@@ -183,7 +193,11 @@ func overload(ctx context.Context, e Env, rec *report.Recorder) error {
 	if err != nil {
 		return err
 	}
-	floodAnswers(rec, floodRec.Scenario("flood", stopped.Sub(began)))
+	closed := map[string]int{}
+	for op, n := range closes {
+		closed[op] = int(n.Load())
+	}
+	floodAnswers(rec, floodRec.Scenario("flood", stopped.Sub(began)), closed)
 	if peakOK {
 		rec.Value(valPeakDuring, mib(peak), "MiB")
 	} else {
@@ -193,22 +207,20 @@ func overload(ctx context.Context, e Env, rec *report.Recorder) error {
 }
 
 // floodAnswers writes the flood's answers into rec: each op's rate, its
-// answers by code and the median of those served. Answers neither served
-// nor refused by a limit are wrong; a connection the server closed is
-// counted as an answer, since the load guard closes a connection past its
-// address's limit as it is accepted.
-func floodAnswers(rec *report.Recorder, sc report.Scenario) {
-	refused := 0
+// answers by code and the median of those served. closed counts, by op, the
+// requests whose connection the load guard closed (closedByGuard), which it
+// does to one past its address's limit as it is accepted: they are answers.
+// Every other answer neither served nor refused by a limit is wrong,
+// including a connection refused or a timeout.
+func floodAnswers(rec *report.Recorder, sc report.Scenario, closed map[string]int) {
+	refused, closes := 0, 0
 	for _, o := range sc.Ops {
 		refused += refusals(o)
+		closes += closed[o.Name]
 		rec.Value(o.Name+" rate", o.PerSecond, "/s")
 		keys := make([]string, 0, len(o.ByAnswer))
-		failed := 0
-		for k, v := range o.ByAnswer {
+		for k := range o.ByAnswer {
 			keys = append(keys, k)
-			if strings.HasPrefix(k, "failed: ") {
-				failed += v
-			}
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
@@ -217,22 +229,28 @@ func floodAnswers(rec *report.Recorder, sc report.Scenario) {
 		if o.ByAnswer["200"] > 0 {
 			rec.Value(o.Name+" served median", o.P50.Seconds()*1000, "ms")
 		}
-		if wrong := o.Wrong - failed; wrong > 0 {
-			rec.Wrong(o.Name, fmt.Sprintf("%d answers neither served nor refused by a limit", wrong))
+		if wrong := o.Wrong - closed[o.Name]; wrong > 0 {
+			rec.Wrong(o.Name, fmt.Sprintf("%d answers neither served, refused by a limit, nor a connection the load guard closed", wrong))
 		}
 	}
 	rec.Value(valFloodRefusals, float64(refused), "answers")
+	rec.Value(valFloodClosed, float64(closes), "connections")
 }
 
-// recovery measures how long after stopped the listing page answers
-// recoveryStreak times in a row under recoverySlower times median, from the
-// start of the first of them. A server that has not within the wait did not
+// closedByGuard reports a request failed the way one does whose connection
+// the server closed as it was accepted: the end of the stream, or a reset.
+func closedByGuard(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET)
+}
+
+// recovery measures how long after stopped the listing page has answered
+// recoveryStreak times in a row under recoverySlower times median, to the end
+// of the last of them. A server that has not within the wait did not
 // recover, which is wrong.
 func recovery(ctx context.Context, e Env, rec *report.Recorder, c *target.Client, token string, median time.Duration, stopped time.Time) error {
 	wait := max(e.hold(recoveryWait), recoveryLeast)
 	deadline := stopped.Add(wait)
 	streak, requests := 0, 0
-	var streakBegan time.Time
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -245,11 +263,8 @@ func recovery(ctx context.Context, e Env, rec *report.Recorder, c *target.Client
 		})
 		requests++
 		if err == nil && status == http.StatusOK && time.Since(began) < recoverySlower*median {
-			if streak == 0 {
-				streakBegan = began
-			}
 			if streak++; streak == recoveryStreak {
-				rec.Value(valRecovery, streakBegan.Sub(stopped).Seconds(), "s")
+				rec.Value(valRecovery, time.Since(stopped).Seconds(), "s")
 				rec.Value(valRecoveryRequests, float64(requests), "requests")
 				return nil
 			}

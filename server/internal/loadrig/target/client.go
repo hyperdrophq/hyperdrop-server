@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -15,9 +17,22 @@ import (
 	"hyperdrop/server/internal/loadrig/report"
 )
 
-const (
-	// requestTimeout bounds one request including its body.
+// The limits on how long a request may take. They are variables so tests can
+// shorten them.
+var (
+	// requestTimeout bounds one request of Do, including its body.
 	requestTimeout = 5 * time.Minute
+	// streamHeaderWait bounds how long Stream waits for an answer's headers:
+	// past the 5 minutes the server's zip line keeps a client that is not a
+	// browser waiting for its turn.
+	streamHeaderWait = 10 * time.Minute
+	// streamIdleGap bounds how long Stream waits for the next bytes of a
+	// body: past the 60 s the server lets one chunk of a zip wait on its
+	// client.
+	streamIdleGap = 2 * time.Minute
+)
+
+const (
 	// bodyKeepLimit is how much of an answer's body is kept in memory for
 	// the check; a longer body is drained and counted, and the check sees
 	// the kept part with ContentLength set to the true length. It holds a
@@ -34,6 +49,8 @@ type Client struct {
 	rec  *report.Recorder
 	tr   *http.Transport
 	http *http.Client
+	// stream is http without the whole-request timeout, for Stream.
+	stream *http.Client
 }
 
 // NewClient makes a client whose connections leave from source (the default
@@ -48,13 +65,15 @@ func NewClient(t Target, rec *report.Recorder, source net.IP) *Client {
 		MaxIdleConnsPerHost: idleConnsPerHost,
 		IdleConnTimeout:     90 * time.Second,
 	}
-	return &Client{t: t, rec: rec, tr: tr, http: newHTTP(tr, nil)}
+	return &Client{t: t, rec: rec, tr: tr, http: newHTTP(tr, nil, requestTimeout), stream: newHTTP(tr, nil, 0)}
 }
 
-func newHTTP(tr *http.Transport, jar http.CookieJar) *http.Client {
+// newHTTP is a client over tr that follows no redirect; a zero timeout is
+// none.
+func newHTTP(tr *http.Transport, jar http.CookieJar, timeout time.Duration) *http.Client {
 	return &http.Client{
 		Transport: tr,
-		Timeout:   requestTimeout,
+		Timeout:   timeout,
 		Jar:       jar,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
@@ -67,7 +86,8 @@ func newHTTP(tr *http.Transport, jar http.CookieJar) *http.Client {
 func (c *Client) WithJar() *Client {
 	jar, _ := cookiejar.New(nil)
 	cp := *c
-	cp.http = newHTTP(c.tr, jar)
+	cp.http = newHTTP(c.tr, jar, requestTimeout)
+	cp.stream = newHTTP(c.tr, jar, 0)
 	return &cp
 }
 
@@ -127,7 +147,25 @@ func (c *Client) Do(ctx context.Context, op, method, path, token string, body io
 // recorded as Do records it, and sink is not called. A transport error,
 // sending or reading the body, is recorded with Fail and returned; sink's own
 // error is recorded with Wrong and returned.
+//
+// No limit applies to the whole request, since a large body is slow without
+// being wrong: the headers must come within streamHeaderWait and each read of
+// the body within streamIdleGap of the last, and past either the request ends
+// as a timeout.
 func (c *Client) Stream(ctx context.Context, op, method, path, token string, sink func(r *http.Response, first time.Duration) error) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	waiting := time.AfterFunc(streamHeaderWait, func() { cancel(waitError{"no answer", streamHeaderWait}) })
+	defer waiting.Stop()
+	// failed is err, or the wait that ended the request when one did.
+	failed := func(err error) error {
+		if cause := context.Cause(ctx); errors.As(cause, new(waitError)) {
+			err = cause
+		}
+		c.rec.Fail(op, err)
+		return err
+	}
+
 	var firstByte time.Time
 	trace := &httptrace.ClientTrace{GotFirstResponseByte: func() { firstByte = time.Now() }}
 	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, trace), method, c.t.BaseURL()+path, nil)
@@ -139,18 +177,21 @@ func (c *Client) Stream(ctx context.Context, op, method, path, token string, sin
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	start := time.Now()
-	resp, err := c.http.Do(req)
+	resp, err := c.stream.Do(req)
 	if err != nil {
-		c.rec.Fail(op, err)
-		return err
+		return failed(err)
 	}
 	defer resp.Body.Close()
+	waiting.Stop()
+	idle := time.AfterFunc(streamIdleGap, func() { cancel(waitError{"no bytes", streamIdleGap}) })
+	defer idle.Stop()
+	body := &watchedBody{r: resp.Body, read: func() { idle.Reset(streamIdleGap) }}
+	resp.Body = body
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		kept, _, err := drain(resp.Body)
+		kept, _, err := drain(body)
 		took := time.Since(start)
 		if err != nil {
-			c.rec.Fail(op, err)
-			return err
+			return failed(err)
 		}
 		c.rec.Observe(op, took, resp.StatusCode, answerCode(resp, kept))
 		return nil
@@ -159,14 +200,11 @@ func (c *Client) Stream(ctx context.Context, op, method, path, token string, sin
 	if !firstByte.IsZero() {
 		first = firstByte.Sub(start)
 	}
-	body := &watchedBody{r: resp.Body}
-	resp.Body = body
 	sinkErr := sink(resp, first)
 	io.Copy(io.Discard, body)
 	took := time.Since(start)
 	if body.err != nil {
-		c.rec.Fail(op, body.err)
-		return body.err
+		return failed(body.err)
 	}
 	c.rec.Observe(op, took, resp.StatusCode, "")
 	if sinkErr != nil {
@@ -175,14 +213,30 @@ func (c *Client) Stream(ctx context.Context, op, method, path, token string, sin
 	return sinkErr
 }
 
-// watchedBody keeps the first error reading a body met other than its end.
+// waitError ends a Stream that waited past one of its limits; it reads as a
+// timeout.
+type waitError struct {
+	what  string
+	limit time.Duration
+}
+
+func (e waitError) Error() string   { return fmt.Sprintf("%s within %s", e.what, e.limit) }
+func (e waitError) Timeout() bool   { return true }
+func (e waitError) Temporary() bool { return false }
+
+// watchedBody keeps the first error reading a body met other than its end,
+// and calls read after every read that returned bytes.
 type watchedBody struct {
-	r   io.ReadCloser
-	err error
+	r    io.ReadCloser
+	read func()
+	err  error
 }
 
 func (b *watchedBody) Read(p []byte) (int, error) {
 	n, err := b.r.Read(p)
+	if n > 0 {
+		b.read()
+	}
 	if err != nil && err != io.EOF && b.err == nil {
 		b.err = err
 	}

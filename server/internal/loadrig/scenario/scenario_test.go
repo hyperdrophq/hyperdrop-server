@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -572,5 +575,72 @@ func TestOverloadIsRefusedKeepsHealthAndRecovers(t *testing.T) {
 		if o.Wrong != 0 {
 			t.Fatalf("op %q: %d wrong %q", o.Name, o.Wrong, o.WrongReasons)
 		}
+	}
+}
+
+func TestOverloadSkipsAServerNamedByURLWithoutARequest(t *testing.T) {
+	var requests atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Write([]byte(`{"status":"ok","version":"9.9.9"}`))
+	}))
+	defer srv.Close()
+	man := volume.Manifest{Plan: volume.NewPlan(testShares, 1), Accounts: []volume.Account{{Name: "u000000", Token: "t", Shares: 1}}}
+	e := Env{Target: target.Remote(srv.URL), Volume: man, Plan: man.Plan, Scale: testScale}
+	sc := RunOne(context.Background(), byName(t, "overload"), e)
+	if sc.Skipped == "" || sc.Failed != "" || len(sc.Ops) != 0 {
+		t.Fatalf("overload against a server named by URL: %+v", sc)
+	}
+	if n := requests.Load(); n != 0 {
+		t.Fatalf("overload sent %d requests to a server named by URL", n)
+	}
+}
+
+func TestEveryVisitorMovesAcrossShares(t *testing.T) {
+	const shares = 8
+	for _, workers := range []int{1, shares, 2 * shares, 3} {
+		seen := map[int]bool{}
+		for k := range shares {
+			seen[visitorShare(0, k, shares)] = true
+		}
+		if len(seen) != shares {
+			t.Fatalf("with %d workers, a worker visits %d of %d shares", workers, len(seen), shares)
+		}
+		at := map[int]bool{}
+		for w := range min(workers, shares) {
+			at[visitorShare(w, 0, shares)] = true
+		}
+		if len(at) != min(workers, shares) {
+			t.Fatalf("with %d workers, the first round opens %d shares", workers, len(at))
+		}
+	}
+}
+
+func TestFloodCountsOnlyTheGuardsClosesAsAnswers(t *testing.T) {
+	flood := report.NewRecorder()
+	closed := map[string]int{}
+	for _, err := range []error{
+		&url.Error{Op: "Get", URL: "http://x/", Err: io.EOF},
+		&url.Error{Op: "Get", URL: "http://x/", Err: syscall.ECONNRESET},
+		&url.Error{Op: "Get", URL: "http://x/", Err: syscall.ECONNREFUSED},
+		context.DeadlineExceeded,
+	} {
+		flood.Fail(floodListOp, err)
+		if closedByGuard(err) {
+			closed[floodListOp]++
+		}
+	}
+	flood.Observe(floodListOp, time.Millisecond, http.StatusServiceUnavailable, "busy")
+	rec := report.NewRecorder()
+	floodAnswers(rec, flood.Scenario("flood", time.Second), closed)
+	sc := rec.Scenario("overload", time.Second)
+	if o, ok := opNamed(sc, floodListOp); !ok || o.Wrong != 1 {
+		t.Fatalf("a refused connection and a timeout are wrong, the guard's closes are not: %+v", o)
+	}
+	if v, ok := valueNamed(sc, valFloodClosed); !ok || v.V != 2 {
+		t.Fatalf("%s = %+v", valFloodClosed, v)
+	}
+	if v, ok := valueNamed(sc, valFloodRefusals); !ok || v.V != 1 {
+		t.Fatalf("%s = %+v", valFloodRefusals, v)
 	}
 }
