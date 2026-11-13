@@ -793,8 +793,8 @@ type blob struct {
 }
 
 // blobFile is the file the next hard link to one blob is made to: path is
-// copy number copies of the blob (0 is the blob's own file), and links is
-// how many links have been made to it.
+// the blob's own file while copies is 0 and its newest copy after, and links
+// is how many links have been made to that file.
 type blobFile struct {
 	mu     sync.Mutex
 	path   string

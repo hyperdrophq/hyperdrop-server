@@ -94,8 +94,9 @@ type local struct {
 // logs is kept: the server writes each line to stderr as well as to its own
 // log file.
 //
-// The server runs in a process group of its own, so only Close stops it,
-// and while it runs <dataDir>/loadrig-server.pid names it. StartLocal
+// The server runs in a process group of its own, so a terminal's Ctrl-C
+// does not reach it and Close is what stops it, and while it runs
+// <dataDir>/loadrig-server.pid names it. StartLocal
 // refuses a data directory whose pid file names a server still running.
 func StartLocal(ctx context.Context, binary, dataDir string) (Target, error) {
 	if err := checkPidFile(dataDir); err != nil {
