@@ -384,3 +384,56 @@ func TestLoadingTheStoredDomainRecordsNothing(t *testing.T) {
 		t.Fatalf("current %q, moves %v", m.Current(), r.moves)
 	}
 }
+
+func TestAFailedDomainSaveKeepsTheOldValue(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("a read-only directory does not stop root")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "domain")
+	if err := os.WriteFile(path, []byte("old.example.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := Load(path, "203.0.113.7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Lookup = lookupReturning("203.0.113.7")
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0o700) })
+
+	if err := m.Set(context.Background(), "new.example.com"); err == nil {
+		t.Fatal("Set succeeded although the save could not be written")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != "old.example.com\n" {
+		t.Fatalf("file after failed save = %q err=%v, want the old value", data, err)
+	}
+	if m.Current() != "old.example.com" {
+		t.Fatalf("current = %q, want old.example.com", m.Current())
+	}
+	again, err := Load(path, "203.0.113.7")
+	if err != nil || again.Current() != "old.example.com" {
+		t.Fatalf("Load after failed save: current=%q err=%v", again.Current(), err)
+	}
+}
+
+func TestTheDomainSaveLeavesNoTruncatedFile(t *testing.T) {
+	m, _ := newTestManager(t, "203.0.113.7")
+	if err := m.Set(context.Background(), "share.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(filepath.Dir(m.Path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "domain" {
+		t.Fatalf("directory holds %v, want only the domain file", entries)
+	}
+	info, err := os.Stat(m.Path)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode = %v err=%v, want 0600", info.Mode().Perm(), err)
+	}
+}
