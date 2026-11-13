@@ -75,159 +75,22 @@ func (db *DB) PublishFiles(shareID string, commits []PublishCommit, deletes []st
 		if h.text {
 			return ErrTextShare
 		}
-
-		// Spell every path first: a path folding onto a stored one takes its
-		// spelling, and two paths naming one file are one path.
-		spelled := make([]string, len(commits))
-		inCommit := map[string]bool{}
-		canon := map[string][]string{}
-		for i, c := range commits {
-			if spelled[i], err = db.spell(tx, shareID, c.Path, ""); err != nil {
-				return err
-			}
-			if db.folds() {
-				spelled[i] = db.agreeWithBatch(shareID, spelled[i], canon)
-			}
-			if inCommit[spelled[i]] {
-				return pathTaken(spelled[i])
-			}
-			inCommit[spelled[i]] = true
-		}
-		dels := make([]string, len(deletes))
-		seenDel := map[string]bool{}
-		for i, p := range deletes {
-			if dels[i], err = db.spell(tx, shareID, p, ""); err != nil {
-				return err
-			}
-			if inCommit[dels[i]] || seenDel[dels[i]] {
-				return fmt.Errorf("%w: %q is named twice in one publish", ErrBadRequest, p)
-			}
-			seenDel[dels[i]] = true
-		}
-
-		// Decide base and existence for every replaced or deleted path.
-		var conflicts []string
-		old := map[string]File{}
-		baseOf := func(orig, spelledPath string) (string, bool) {
-			if v, ok := base[spelledPath]; ok {
-				return v, true
-			}
-			v, ok := base[orig]
-			return v, ok
-		}
-		var replacedBytes, deletedBytes, newBytes int64
-		for i, c := range commits {
-			newBytes += c.Size
-			f, err := scanFile(tx, shareID, spelled[i])
-			if errors.Is(err, ErrNotFound) {
-				if want, ok := baseOf(c.Path, spelled[i]); ok && want != "" {
-					conflicts = append(conflicts, spelled[i])
-				}
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			old[spelled[i]] = f
-			if want, ok := baseOf(c.Path, spelled[i]); ok {
-				// "" speaks of the path exactly as sent: a row reached only
-				// by folding its case is replaced with no base check.
-				if want == "" && spelled[i] == c.Path {
-					conflicts = append(conflicts, spelled[i])
-					continue
-				}
-				if want != "" && (f.Pending || f.SHA256 != want) {
-					conflicts = append(conflicts, spelled[i])
-					continue
-				}
-			}
-			if !f.Pending {
-				replacedBytes += f.Size
-			}
-		}
-		for i, p := range dels {
-			f, err := scanFile(tx, shareID, p)
-			if errors.Is(err, ErrNotFound) || (err == nil && f.Pending) {
-				conflicts = append(conflicts, p)
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			if want, ok := baseOf(deletes[i], p); ok && f.SHA256 != want {
-				conflicts = append(conflicts, p)
-				continue
-			}
-			old[p] = f
-			deletedBytes += f.Size
-		}
-		if len(conflicts) > 0 {
-			sort.Strings(conflicts)
-			return &ErrPublishConflict{Conflicts: conflicts}
-		}
-
-		for _, p := range spelled {
-			// A commit beneath another commit: some ancestor of p is committed.
-			for i := 0; i < len(p); i++ {
-				if p[i] == '/' && inCommit[p[:i]] {
-					return pathTaken(p[:i])
-				}
-			}
-			if err := checkPublishPath(tx, shareID, p, seenDel); err != nil {
-				return err
-			}
-		}
-
-		var quota int64
-		if err := tx.QueryRow(`SELECT quota_bytes FROM users WHERE username = ?`, h.owner).Scan(&quota); err != nil {
+		p, err := db.spellPublish(tx, shareID, commits, deletes)
+		if err != nil {
 			return err
 		}
-		if quota > 0 {
-			if net := newBytes - replacedBytes - deletedBytes; net > 0 {
-				var used int64
-				if err := tx.QueryRow(`SELECT coalesce((SELECT bytes FROM owner_stats WHERE owner = ?), 0)`, h.owner).Scan(&used); err != nil {
-					return err
-				}
-				if used+net > quota {
-					return fmt.Errorf("%w: the account's quota is %d bytes", ErrQuota, quota)
-				}
-			}
-			// A path already committed adds no file, and a deleted one gives its
-			// place back.
-			adding := len(commits)
-			for _, p := range append(slices.Clone(spelled), dels...) {
-				if f, ok := old[p]; ok && !f.Pending {
-					adding--
-				}
-			}
-			if err := checkFileLimit(tx, h.owner, quota, adding); err != nil {
-				return err
-			}
+		if err := p.decide(tx, base); err != nil {
+			return err
 		}
-
+		if err := p.checkPaths(tx); err != nil {
+			return err
+		}
+		if err := p.checkQuota(tx, h.owner); err != nil {
+			return err
+		}
 		now := time.Now()
-		for i, c := range commits {
-			row := fileRow{ShareID: shareID, Path: spelled[i], Size: c.Size, SHA256: c.SHA256, Mime: c.Mime, At: now}
-			if f, ok := old[spelled[i]]; ok {
-				row.Existing = &f
-			}
-			if err := writeFileRow(tx, row); err != nil {
-				return err
-			}
-		}
-		for _, p := range dels {
-			if _, err := tx.Exec(`DELETE FROM files WHERE share_id = ? AND path = ?`, shareID, p); err != nil {
-				return err
-			}
-			res.Deleted = append(res.Deleted, old[p])
-		}
-		if len(dels) > 0 {
-			if err := pruneGalleryRows(tx, shareID); err != nil {
-				return err
-			}
-			if err := clearDanglingEntry(tx, shareID); err != nil {
-				return err
-			}
+		if res.Deleted, err = p.writeRows(tx, now); err != nil {
+			return err
 		}
 		if err := touch(tx, shareID, now); err != nil {
 			return err
@@ -235,19 +98,238 @@ func (db *DB) PublishFiles(shareID string, commits []PublishCommit, deletes []st
 		if err := recordChange(tx, h.owner, shareID, false, now); err != nil {
 			return err
 		}
-		for _, p := range spelled {
-			f, err := scanFile(tx, shareID, p)
-			if err != nil {
-				return err
-			}
-			res.Files = append(res.Files, f)
-		}
-		return nil
+		res.Files, err = p.readCommitted(tx)
+		return err
 	})
 	if err != nil {
 		res = PublishResult{}
 	}
 	return
+}
+
+// publishPlan is one publish inside its transaction: the commits and deletes
+// as sent and as the share spells them, then what decide reads of the rows
+// they replace and delete. The steps run in the order PublishFiles calls
+// them, and each reads what the steps before it filled in.
+type publishPlan struct {
+	shareID string
+	commits []PublishCommit
+	deletes []string
+	// spelled[i] is commits[i].Path and dels[i] is deletes[i] as the share
+	// spells them; committing and deleting hold the same paths as sets.
+	spelled, dels        []string
+	committing, deleting map[string]bool
+	// old maps a spelled path to the row it replaces or deletes.
+	old map[string]File
+	// newBytes is every commit's size; replacedBytes and deletedBytes are
+	// the stored bytes of the committed rows the publish replaces and deletes.
+	newBytes, replacedBytes, deletedBytes int64
+}
+
+// spellPublish spells every path of a publish: a path folding onto a stored
+// one takes its spelling, and two paths naming one file are one path. A
+// commit path named twice is refused with ErrPathTaken, and a delete path
+// named twice or also committed with ErrBadRequest, the commits checked
+// first.
+func (db *DB) spellPublish(tx *sql.Tx, shareID string, commits []PublishCommit, deletes []string) (*publishPlan, error) {
+	p := &publishPlan{
+		shareID:    shareID,
+		commits:    commits,
+		deletes:    deletes,
+		spelled:    make([]string, len(commits)),
+		committing: map[string]bool{},
+		dels:       make([]string, len(deletes)),
+		deleting:   map[string]bool{},
+		old:        map[string]File{},
+	}
+	var err error
+	canon := map[string][]string{}
+	for i, c := range commits {
+		if p.spelled[i], err = db.spell(tx, shareID, c.Path, ""); err != nil {
+			return nil, err
+		}
+		if db.folds() {
+			p.spelled[i] = db.agreeWithBatch(shareID, p.spelled[i], canon)
+		}
+		if p.committing[p.spelled[i]] {
+			return nil, pathTaken(p.spelled[i])
+		}
+		p.committing[p.spelled[i]] = true
+	}
+	for i, d := range deletes {
+		if p.dels[i], err = db.spell(tx, shareID, d, ""); err != nil {
+			return nil, err
+		}
+		if p.committing[p.dels[i]] || p.deleting[p.dels[i]] {
+			return nil, fmt.Errorf("%w: %q is named twice in one publish", ErrBadRequest, d)
+		}
+		p.deleting[p.dels[i]] = true
+	}
+	return p, nil
+}
+
+// decide reads the row at every commit and delete path and holds it to base:
+// a commit path the client expects to hold a hash conflicts when no row is
+// there, or when its row is pending or holds another hash; a commit path the
+// client expects new ("") conflicts when a row stands at it exactly as sent;
+// a delete path conflicts when no committed row is there, or when its base
+// names another hash. It refuses every conflict at once with an
+// ErrPublishConflict naming them sorted, and otherwise fills in old and the
+// byte counts.
+func (p *publishPlan) decide(tx *sql.Tx, base map[string]string) error {
+	var conflicts []string
+	baseOf := func(orig, spelledPath string) (string, bool) {
+		if v, ok := base[spelledPath]; ok {
+			return v, true
+		}
+		v, ok := base[orig]
+		return v, ok
+	}
+	for i, c := range p.commits {
+		p.newBytes += c.Size
+		f, err := scanFile(tx, p.shareID, p.spelled[i])
+		if errors.Is(err, ErrNotFound) {
+			if want, ok := baseOf(c.Path, p.spelled[i]); ok && want != "" {
+				conflicts = append(conflicts, p.spelled[i])
+			}
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		p.old[p.spelled[i]] = f
+		if want, ok := baseOf(c.Path, p.spelled[i]); ok {
+			// "" speaks of the path exactly as sent: a row reached only
+			// by folding its case is replaced with no base check.
+			if want == "" && p.spelled[i] == c.Path {
+				conflicts = append(conflicts, p.spelled[i])
+				continue
+			}
+			if want != "" && (f.Pending || f.SHA256 != want) {
+				conflicts = append(conflicts, p.spelled[i])
+				continue
+			}
+		}
+		if !f.Pending {
+			p.replacedBytes += f.Size
+		}
+	}
+	for i, d := range p.dels {
+		f, err := scanFile(tx, p.shareID, d)
+		if errors.Is(err, ErrNotFound) || (err == nil && f.Pending) {
+			conflicts = append(conflicts, d)
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if want, ok := baseOf(p.deletes[i], d); ok && f.SHA256 != want {
+			conflicts = append(conflicts, d)
+			continue
+		}
+		p.old[d] = f
+		p.deletedBytes += f.Size
+	}
+	if len(conflicts) > 0 {
+		sort.Strings(conflicts)
+		return &ErrPublishConflict{Conflicts: conflicts}
+	}
+	return nil
+}
+
+// checkPaths refuses (ErrPathTaken), in commit order, a commit path beneath
+// another commit of the same publish, then one checkPublishPath refuses.
+func (p *publishPlan) checkPaths(tx *sql.Tx) error {
+	for _, c := range p.spelled {
+		// A commit beneath another commit: some ancestor of c is committed.
+		for i := 0; i < len(c); i++ {
+			if c[i] == '/' && p.committing[c[:i]] {
+				return pathTaken(c[:i])
+			}
+		}
+		if err := checkPublishPath(tx, p.shareID, c, p.deleting); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkQuota holds the publish to the owner's quota, when the account has
+// one: the byte quota only when the net change (new bytes, less the bytes of
+// the rows replaced and deleted) adds bytes, then the file limit against the
+// files the publish adds.
+func (p *publishPlan) checkQuota(tx *sql.Tx, owner string) error {
+	var quota int64
+	if err := tx.QueryRow(`SELECT quota_bytes FROM users WHERE username = ?`, owner).Scan(&quota); err != nil {
+		return err
+	}
+	if quota <= 0 {
+		return nil
+	}
+	if net := p.newBytes - p.replacedBytes - p.deletedBytes; net > 0 {
+		var used int64
+		if err := tx.QueryRow(`SELECT coalesce((SELECT bytes FROM owner_stats WHERE owner = ?), 0)`, owner).Scan(&used); err != nil {
+			return err
+		}
+		if used+net > quota {
+			return fmt.Errorf("%w: the account's quota is %d bytes", ErrQuota, quota)
+		}
+	}
+	// A path already committed adds no file, and a deleted one gives its
+	// place back.
+	adding := len(p.commits)
+	for _, path := range append(slices.Clone(p.spelled), p.dels...) {
+		if f, ok := p.old[path]; ok && !f.Pending {
+			adding--
+		}
+	}
+	return checkFileLimit(tx, owner, quota, adding)
+}
+
+// writeRows writes the publish's rows at now: each commit's row in commit
+// order (a new path with a fresh slug, a replaced row keeping its slug and
+// addedAt), then deletes each deleted row and, when there were any, the
+// gallery rows and entry they leave dangling. It answers the deleted rows in
+// delete order.
+func (p *publishPlan) writeRows(tx *sql.Tx, now time.Time) ([]File, error) {
+	for i, c := range p.commits {
+		row := fileRow{ShareID: p.shareID, Path: p.spelled[i], Size: c.Size, SHA256: c.SHA256, Mime: c.Mime, At: now}
+		if f, ok := p.old[p.spelled[i]]; ok {
+			row.Existing = &f
+		}
+		if err := writeFileRow(tx, row); err != nil {
+			return nil, err
+		}
+	}
+	var deleted []File
+	for _, d := range p.dels {
+		if _, err := tx.Exec(`DELETE FROM files WHERE share_id = ? AND path = ?`, p.shareID, d); err != nil {
+			return nil, err
+		}
+		deleted = append(deleted, p.old[d])
+	}
+	if len(p.dels) > 0 {
+		if err := pruneGalleryRows(tx, p.shareID); err != nil {
+			return nil, err
+		}
+		if err := clearDanglingEntry(tx, p.shareID); err != nil {
+			return nil, err
+		}
+	}
+	return deleted, nil
+}
+
+// readCommitted reads back each committed row, in commit order.
+func (p *publishPlan) readCommitted(tx *sql.Tx) ([]File, error) {
+	var files []File
+	for _, c := range p.spelled {
+		f, err := scanFile(tx, p.shareID, c)
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, f)
+	}
+	return files, nil
 }
 
 // checkPublishPath refuses (ErrPathTaken) a commit path that a folder record,
