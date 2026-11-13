@@ -23,7 +23,8 @@ func TestPlanIsDeterministicPerSeed(t *testing.T) {
 		if a.Share(i) != b.Share(i) {
 			t.Fatalf("share %d differs between two plans of one seed", i)
 		}
-		if a.Share(i) != a.Share(i) {
+		first, again := a.Share(i), a.Share(i)
+		if first != again {
 			t.Fatalf("share %d differs between two calls", i)
 		}
 		if a.Share(i) != c.Share(i) {
