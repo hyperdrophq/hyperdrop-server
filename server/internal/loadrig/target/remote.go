@@ -18,9 +18,11 @@ import (
 type Target interface {
 	BaseURL() string
 	Info() report.ServerInfo
-	// Memory is the peak resident set of the server process since the
-	// target started; ok is false for a server the rig did not start.
-	Memory() (rssBytes int64, ok bool)
+	// Memory is the server process's resident set read now (the last
+	// sample once the process is gone) and the highest sample of the
+	// current process, which Restart resets; ok is false for a server the
+	// rig did not start.
+	Memory() (current, peak int64, ok bool)
 	// Log is every line the server logged since the target started, across
 	// restarts; ok is false for a server the rig did not start.
 	Log() (lines []string, ok bool)
@@ -30,7 +32,8 @@ type Target interface {
 	WaitLog(ctx context.Context, prefix string) (line string, err error)
 	// Restart stops the server process and starts it again on the same
 	// port and data directory. It returns the time from the new process
-	// start until /api/health answers healthy.
+	// start until /api/health answers healthy. After an error the caller
+	// must Close the target.
 	Restart(ctx context.Context) (healthyAfter time.Duration, err error)
 	Alive() bool
 	// Close stops a server the rig started. It never deletes the data
@@ -84,10 +87,10 @@ func (r *remote) Info() report.ServerInfo {
 	return report.ServerInfo{Version: v, BaseURL: r.base}
 }
 
-func (r *remote) Memory() (int64, bool) { return 0, false }
-func (r *remote) Log() ([]string, bool) { return nil, false }
-func (r *remote) Alive() bool           { _, err := health(context.Background(), r.base); return err == nil }
-func (r *remote) Close() error          { return nil }
+func (r *remote) Memory() (int64, int64, bool) { return 0, 0, false }
+func (r *remote) Log() ([]string, bool)        { return nil, false }
+func (r *remote) Alive() bool                  { _, err := health(context.Background(), r.base); return err == nil }
+func (r *remote) Close() error                 { return nil }
 
 func (r *remote) WaitLog(context.Context, string) (string, error) {
 	return "", errors.New("a remote server's log is not available")

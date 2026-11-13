@@ -16,8 +16,10 @@ import (
 const (
 	// requestTimeout bounds one request including its body.
 	requestTimeout = 5 * time.Minute
-	// errorBodyPeek is how much of an error answer is read to find its code.
-	errorBodyPeek = 64 << 10
+	// bodyKeepLimit is how much of an answer's body is kept in memory for
+	// the check; a longer body is drained and counted, and the check sees
+	// the kept part with ContentLength set to the true length.
+	bodyKeepLimit = 8 << 20
 	// idleConnsPerHost is how many keep-alive connections one client holds.
 	idleConnsPerHost = 256
 )
@@ -69,10 +71,11 @@ func (c *Client) WithJar() *Client {
 func (c *Client) Close() { c.tr.CloseIdleConnections() }
 
 // Do sends one request and records exactly one observation under op: the
-// time from just before the request to the end of reading the answer, the
+// time from just before the request to the end of reading the body, the
 // status and the "code" of a JSON error body. A transport error is recorded
-// with Fail. A non-nil check runs with a readable body; its error is
-// recorded with Wrong and returned. The body is always drained and closed.
+// with Fail. A non-nil check runs after the body has been read, with a
+// readable body; its error is recorded with Wrong (unless the answer was
+// already counted wrong as a server error) and returned.
 func (c *Client) Do(ctx context.Context, op, method, path, token string, body io.Reader, check func(*http.Response) error) error {
 	req, err := http.NewRequestWithContext(ctx, method, c.t.BaseURL()+path, body)
 	if err != nil {
@@ -89,25 +92,34 @@ func (c *Client) Do(ctx context.Context, op, method, path, token string, body io
 		return err
 	}
 	defer resp.Body.Close()
+	kept, err := io.ReadAll(io.LimitReader(resp.Body, bodyKeepLimit))
+	var total int64 = int64(len(kept))
+	if err == nil {
+		var rest int64
+		rest, err = io.Copy(io.Discard, resp.Body)
+		total += rest
+	}
+	took := time.Since(start)
+	if err != nil {
+		c.rec.Fail(op, err)
+		return err
+	}
 	var code string
 	if resp.StatusCode >= 400 {
-		peek, _ := io.ReadAll(io.LimitReader(resp.Body, errorBodyPeek))
-		code = errorCode(peek)
-		resp.Body = io.NopCloser(io.MultiReader(bytes.NewReader(peek), resp.Body))
-	}
-	var checkErr error
-	if check != nil {
-		checkErr = check(resp)
-	}
-	_, drainErr := io.Copy(io.Discard, resp.Body)
-	took := time.Since(start)
-	if drainErr != nil && checkErr == nil {
-		c.rec.Fail(op, drainErr)
-		return drainErr
+		code = errorCode(kept)
 	}
 	c.rec.Observe(op, took, resp.StatusCode, code)
+	if check == nil {
+		return nil
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(kept))
+	resp.ContentLength = total
+	checkErr := check(resp)
 	if checkErr != nil {
-		c.rec.Wrong(op, checkErr.Error())
+		// Observe already scored an unexpected server error as wrong.
+		if resp.StatusCode < 500 || (resp.StatusCode == http.StatusServiceUnavailable && code == "busy") {
+			c.rec.Wrong(op, checkErr.Error())
+		}
 	}
 	return checkErr
 }

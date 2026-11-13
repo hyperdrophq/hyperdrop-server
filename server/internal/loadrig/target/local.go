@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -20,9 +21,6 @@ const (
 	// stopLimit is how long a stopping server gets after SIGTERM before it
 	// is killed.
 	stopLimit = 30 * time.Second
-	// healthyLimit is how long a starting server gets to answer /api/health;
-	// opening a large volume takes a while.
-	healthyLimit = 3 * time.Minute
 	// sampleEvery is the pace of the memory sampler.
 	sampleEvery = time.Second
 	// adminUser and adminPassword seed the administrator a generated volume
@@ -66,12 +64,17 @@ type local struct {
 	cmd   *exec.Cmd
 	done  chan struct{} // closed when the current process has exited and its log is read
 	lines []string
-	since int // index in lines where the current process's output begins
-	peak  int64
+	since int   // index in lines where the current process's output begins
+	peak  int64 // highest sample of the current process
+	last  int64 // latest sample of the current process
+	// version is what /api/health reported when the server first answered.
+	version string
 }
 
 // StartLocal runs the server binary on dataDir, listening on a free loopback
-// port, and returns once /api/health answers healthy. Everything the process
+// port, and returns once /api/health answers healthy. It waits as long as ctx
+// allows, so the caller sets the bound; a server that exits first is an
+// error carrying its last log lines. Everything the process
 // logs is kept: the server writes each line to stderr as well as to its own
 // log file.
 func StartLocal(ctx context.Context, binary, dataDir string) (Target, error) {
@@ -117,6 +120,7 @@ func (t *local) start(ctx context.Context) (time.Duration, error) {
 	done := make(chan struct{})
 	t.mu.Lock()
 	t.cmd, t.done, t.since = cmd, done, len(t.lines)
+	t.peak, t.last = 0, 0
 	t.mu.Unlock()
 	go func() {
 		defer close(done)
@@ -127,12 +131,18 @@ func (t *local) start(ctx context.Context) (time.Duration, error) {
 			t.lines = append(t.lines, sc.Text())
 			t.mu.Unlock()
 		}
+		// A read error (a line over maxLogLine) must not leave the pipe
+		// undrained: a full pipe blocks the server's next log write.
+		io.Copy(io.Discard, stderr)
 		cmd.Wait()
 	}()
 	go t.sample(cmd.Process.Pid, done)
 
 	for {
-		if _, err := health(ctx, t.BaseURL()); err == nil {
+		if v, err := health(ctx, t.BaseURL()); err == nil {
+			t.mu.Lock()
+			t.version = v
+			t.mu.Unlock()
 			return time.Since(began), nil
 		}
 		select {
@@ -141,9 +151,6 @@ func (t *local) start(ctx context.Context) (time.Duration, error) {
 		case <-ctx.Done():
 			return 0, ctx.Err()
 		case <-time.After(50 * time.Millisecond):
-		}
-		if time.Since(began) > healthyLimit {
-			return 0, fmt.Errorf("server not healthy after %s:\n%s", healthyLimit, t.tail(20))
 		}
 	}
 }
@@ -169,22 +176,28 @@ func (t *local) sample(pid int, done <-chan struct{}) {
 	}
 }
 
-func (t *local) observeRSS(pid int) {
-	if rss, ok := rssOf(pid); ok {
-		t.mu.Lock()
-		t.peak = max(t.peak, rss)
-		t.mu.Unlock()
+func (t *local) observeRSS(pid int) (int64, bool) {
+	rss, ok := rssOf(pid)
+	if !ok {
+		return 0, false
 	}
+	t.mu.Lock()
+	t.peak = max(t.peak, rss)
+	t.last = rss
+	t.mu.Unlock()
+	return rss, true
 }
 
 func (t *local) BaseURL() string { return "http://" + t.addr }
 
 func (t *local) Info() report.ServerInfo {
-	v, _ := health(context.Background(), t.BaseURL())
+	t.mu.Lock()
+	v := t.version
+	t.mu.Unlock()
 	return report.ServerInfo{Version: v, Commit: t.commit, BaseURL: t.BaseURL(), Local: true}
 }
 
-func (t *local) Memory() (int64, bool) {
+func (t *local) Memory() (current, peak int64, ok bool) {
 	t.mu.Lock()
 	cmd := t.cmd
 	t.mu.Unlock()
@@ -193,7 +206,7 @@ func (t *local) Memory() (int64, bool) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.peak, true
+	return t.last, t.peak, true
 }
 
 func (t *local) Log() ([]string, bool) {
@@ -285,6 +298,8 @@ func (t *local) stop() {
 	}
 }
 
+// Restart stops the process and starts it again; after an error the caller
+// must Close the target.
 func (t *local) Restart(ctx context.Context) (time.Duration, error) {
 	t.stop()
 	return t.start(ctx)

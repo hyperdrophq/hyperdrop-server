@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -102,9 +103,9 @@ func TestStartLocalIsHealthyAndReportsItself(t *testing.T) {
 
 func TestMemoryAndLog(t *testing.T) {
 	tg, _ := startTarget(t)
-	rss, ok := tg.Memory()
-	if !ok || rss <= 0 {
-		t.Fatalf("Memory() = %d, %v", rss, ok)
+	cur, peak, ok := tg.Memory()
+	if !ok || cur <= 0 || peak < cur {
+		t.Fatalf("Memory() = %d, %d, %v", cur, peak, ok)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -157,6 +158,12 @@ func TestKilledChildIsNotAliveAndDoFails(t *testing.T) {
 	if tg.Alive() {
 		t.Fatal("alive after kill")
 	}
+	if info := tg.Info(); info.Version == "" {
+		t.Fatalf("Info() after the kill lost the version: %+v", info)
+	}
+	if cur, _, ok := tg.Memory(); !ok || cur <= 0 {
+		t.Fatalf("Memory() after the kill = %d, %v", cur, ok)
+	}
 	rec := report.NewRecorder()
 	c := NewClient(tg, rec, nil)
 	defer c.Close()
@@ -175,7 +182,7 @@ func TestRemoteHasNoMemoryOrLog(t *testing.T) {
 	}))
 	defer srv.Close()
 	r := Remote(srv.URL + "/")
-	if _, ok := r.Memory(); ok {
+	if _, _, ok := r.Memory(); ok {
 		t.Fatal("remote Memory ok")
 	}
 	if _, ok := r.Log(); ok {
@@ -221,6 +228,10 @@ func TestClientRecordsErrorCodesAndWrongAnswers(t *testing.T) {
 		case "/denied":
 			w.WriteHeader(http.StatusForbidden)
 			json.NewEncoder(w).Encode(map[string]string{"error": "no", "code": "nope"})
+		case "/boom":
+			w.WriteHeader(http.StatusInternalServerError)
+		case "/big":
+			fmt.Fprint(w, strings.Repeat("y", bodyKeepLimit+10))
 		case "/moved":
 			http.Redirect(w, r, "/elsewhere", http.StatusFound)
 		case "/cookie":
@@ -244,6 +255,17 @@ func TestClientRecordsErrorCodesAndWrongAnswers(t *testing.T) {
 	if err == nil {
 		t.Fatal("check error not returned")
 	}
+	c.Do(ctx, "boom", "GET", "/boom", "", nil, func(*http.Response) error { return fmt.Errorf("rejected") })
+	var seen int64
+	var kept int
+	c.Do(ctx, "big", "GET", "/big", "", nil, func(r *http.Response) error {
+		b, _ := io.ReadAll(r.Body)
+		seen, kept = r.ContentLength, len(b)
+		return nil
+	})
+	if seen != bodyKeepLimit+10 || kept != bodyKeepLimit {
+		t.Fatalf("big body: length %d, kept %d", seen, kept)
+	}
 	jar := c.WithJar()
 	jar.Do(ctx, "cookie", "GET", "/cookie", "", nil, nil)
 	jar.Do(ctx, "cookie", "GET", "/cookie", "", nil, nil)
@@ -257,6 +279,9 @@ func TestClientRecordsErrorCodesAndWrongAnswers(t *testing.T) {
 	}
 	if a := byName["denied"].ByAnswer; a["403 nope"] != 1 {
 		t.Fatalf("denied answers = %v", byName["denied"].ByAnswer)
+	}
+	if b := byName["boom"]; b.Wrong != 1 || b.Count != 1 {
+		t.Fatalf("boom = %+v", b)
 	}
 	if a := byName["moved"].ByAnswer; a["302"] != 1 {
 		t.Fatalf("moved answers = %v", byName["moved"].ByAnswer)
