@@ -132,129 +132,12 @@ func hashPassword(w http.ResponseWriter, password string) (string, bool) {
 // it edits.
 func (h *handler) applyEdit(v shareView, u metadb.User, req shareUpdate,
 	passwordHash string) (shareView, error) {
-	if !req.any() {
-		return shareView{}, refuse(http.StatusBadRequest, "", "nothing to change")
-	}
-	// A text share's View answer is its file. Asked before the opens rule, so
-	// the caller learns the kind that refused rather than a pair that did.
-	if v.Text && (req.Entry != nil || req.Media != nil || req.Listing != nil) {
-		return shareView{}, refuse(http.StatusConflict, "text-share", "a text share opens as its file: entry, media and listing cannot change")
-	}
-	if v.Text && (len(req.Linked) > 0 || req.Sources != nil) {
-		return shareView{}, refuse(http.StatusConflict, "text-share", "a text share is one text file: it takes no server folder")
-	}
-	opens := linkOpens{Listing: v.Listing, Entry: v.Entry != "", Gallery: v.Media}
-	if err := opens.with(req.Listing, req.Media, req.Entry).refuse(); err != nil {
+	plan, err := h.planEdit(v, u, &req)
+	if err != nil {
 		return shareView{}, err
 	}
-	if v.Inbox && (len(req.Linked) > 0 || req.Sources != nil) {
-		return shareView{}, refuse(http.StatusBadRequest, "source-exclusive", "an inbox takes no sources")
-	}
-	// anyDir settles the folder flag below: a share that points at a folder
-	// reads as one, whatever it was created from.
-	var sourcesHoldAFolder bool
-	if req.Sources != nil {
-		anyDir, err := h.sourceListRefusal(u, *req.Sources)
-		if err != nil {
-			return shareView{}, err
-		}
-		sourcesHoldAFolder = anyDir
-	}
-	if v.Inbox {
-		// A request's content is never published, so the publish-side fields
-		// cannot apply: no entry page, no expiry, and nothing schedulable
-		// (open/closed takes effect the moment it is set).
-		if req.publishOnly() {
-			return shareView{}, refuse(http.StatusBadRequest, "",
-				"an inbox takes no entry, gallery, listing, expiry, pin or scheduled change")
-		}
-	} else if req.inboxOnly() {
-		return shareView{}, refuse(http.StatusBadRequest, "",
-			"closed, note, notify, seenAt, maxBytes and maxFiles apply to Receive Inboxes only")
-	}
-	// After the inbox refusal above, so an inbox is turned away for
-	// being one rather than for having no pictures to show.
-	if req.Media != nil && *req.Media && !v.Media {
-		if err := galleryRefusal(v); err != nil {
-			return shareView{}, err
-		}
-	}
-	if (req.MaxBytes != nil && *req.MaxBytes < 0) || (req.MaxFiles != nil && *req.MaxFiles < 0) {
-		return shareView{}, refuse(http.StatusBadRequest, "", "negative cap")
-	}
-	if req.Note != nil {
-		if err := inboxNoteRefusal(*req.Note); err != nil {
-			return shareView{}, err
-		}
-	}
-	if req.Entry != nil {
-		entry := relPath(*req.Entry)
-		req.Entry = &entry
-	}
-	if req.Entry != nil && *req.Entry != "" && !shareid.ValidRelPath(*req.Entry) {
-		return shareView{}, refuse(http.StatusBadRequest, "", "entry must be a relative path inside the share")
-	}
-	if req.ApplyInSeconds < 0 || (req.ExpiresInSeconds != nil && *req.ExpiresInSeconds < 0) {
-		return shareView{}, refuse(http.StatusBadRequest, "", "negative duration")
-	}
-	var newName string
-	if req.Name != nil {
-		clean, err := cleanShareName(*req.Name)
-		if err != nil {
-			return shareView{}, refuse(http.StatusBadRequest, "", err.Error())
-		}
-		newName = clean
-	}
-	switch req.CancelPending {
-	case "", metadb.ScheduledPassword, metadb.ScheduledExpiry, "all":
-	default:
-		return shareView{}, refuse(http.StatusBadRequest, "", "cancelPending must be password, expiry, or all")
-	}
-	// The filters are composed before anything is written, so a source the
-	// request cannot fix refuses the whole edit rather than half of it.
-	var filters []metadb.FilterEdit
-	if len(req.Linked) > 0 {
-		sources := v.SourceList()
-		if req.Sources != nil {
-			sources = *req.Sources
-		}
-		revoked := map[string]bool{}
-		for _, src := range v.Sources {
-			revoked[src.Path] = src.Revoked()
-		}
-		var err error
-		if filters, err = h.filterEdits(sources, revoked, req.Linked); err != nil {
-			return shareView{}, err
-		}
-	}
-	// A manifest created before attaching fixed sources must get the same
-	// collision gate as a create carrying sources. Committed uploads retain
-	// their existing shadowing behavior when sources are added later.
-	if req.Sources != nil && len(filters) > 0 {
-		specs := make([]linked.SourceSpec, 0, len(*req.Sources))
-		existing, err := h.dbSpecs(v.Share)
-		if err != nil {
-			return shareView{}, err
-		}
-		for _, source := range *req.Sources {
-			spec := linked.SourceSpec{Path: source}
-			for _, old := range existing {
-				if old.Path == source {
-					spec = old
-				}
-			}
-			specs = append(specs, spec)
-		}
-		for _, f := range v.StoredFiles() {
-			if f.Pending {
-				if err := h.sourceSpecNameRefusal(specs, f.Path); err != nil {
-					return shareView{}, err
-				}
-			}
-		}
-	}
 	now := time.Now().UTC().Truncate(time.Second)
-	opts, actions := req.options(newName, passwordHash, now)
+	opts, actions := req.options(plan.name, passwordHash, now)
 	// A batch bcrypts once and seals per share here, each copy bound to its
 	// share's id and to the hash written beside it.
 	if req.Password != nil && *req.Password != "" {
@@ -275,7 +158,7 @@ func (h *handler) applyEdit(v shareView, u metadb.User, req shareUpdate,
 	// upload beside them each make it a tree. It never goes back: a share
 	// that has held several files is not one file again.
 	if req.Sources != nil {
-		folder := v.Folder || sourcesHoldAFolder || len(*req.Sources) > 1 || len(v.StoredFiles()) > 0
+		folder := v.Folder || plan.sourcesHoldAFolder || len(*req.Sources) > 1 || len(v.StoredFiles()) > 0
 		opts.SetFolder, opts.Folder = folder != v.Folder, folder
 	}
 	if req.CancelPending != "" {
@@ -284,34 +167,10 @@ func (h *handler) applyEdit(v shareView, u metadb.User, req shareUpdate,
 		}
 	}
 	// Sources first, so a source added in the same request is one the
-	// filters below can name. The slug map moves onto the names the new
-	// list produces in the same transaction that changes the rows, so a link
-	// already copied keeps pointing at its file. A removed source's tiles go
-	// after the commit, rows first: a crash between leaves a stray tile no
-	// slug names, the documented worst case.
+	// filters below can name.
 	if req.Sources != nil {
-		rekey := h.realignSlugs(v.SourceList(), *req.Sources)
-		_, removed, err := h.db.SetSources(v.ID, *req.Sources, rekey, filters)
-		if err != nil {
+		if err := h.replaceSources(v, *req.Sources, plan.filters); err != nil {
 			return shareView{}, err
-		}
-		for _, slug := range removed {
-			h.fs.RemoveThumb(v.ID, slug)
-		}
-		had := make(map[string]bool, len(v.Sources))
-		for _, src := range v.Sources {
-			had[src.Path] = true
-		}
-		var added []string
-		for _, src := range *req.Sources {
-			if !had[src] {
-				added = append(added, src)
-			}
-		}
-		// The sources are committed; the second look is logged when it
-		// fails rather than failing an edit that has already applied.
-		if err := h.revokeUngranted(v.ID, v.Owner, added); err != nil {
-			log.Printf("share %s: revoking ungranted sources: %v", v.ID, err)
 		}
 	}
 	if !opts.Empty() {
@@ -319,8 +178,8 @@ func (h *handler) applyEdit(v shareView, u metadb.User, req shareUpdate,
 			return shareView{}, err
 		}
 	}
-	if req.Sources == nil && len(filters) > 0 {
-		if _, err := h.db.EditFilter(v.ID, filters); err != nil {
+	if req.Sources == nil && len(plan.filters) > 0 {
+		if _, err := h.db.EditFilter(v.ID, plan.filters); err != nil {
 			return shareView{}, err
 		}
 	}
@@ -332,6 +191,210 @@ func (h *handler) applyEdit(v shareView, u metadb.User, req shareUpdate,
 		}
 	}
 	return h.view(v.ID)
+}
+
+// editPlan is what an edit's checks settle before anything is written: the
+// cleaned name, whether the new sources hold a folder, and the filter edits
+// the `linked` map composes.
+type editPlan struct {
+	name               string
+	sourcesHoldAFolder bool
+	filters            []metadb.FilterEdit
+}
+
+// planEdit runs every check of an edit against v, in the order that decides
+// which refusal a request wrong in several ways gets: what the share's kind
+// refuses, the new sources, the fields, then the filters and the names a
+// fixed source would take. It writes nothing; it spells req.Entry as a
+// relpath for the options built from req afterwards.
+func (h *handler) planEdit(v shareView, u metadb.User, req *shareUpdate) (editPlan, error) {
+	if err := req.kindRefusal(v); err != nil {
+		return editPlan{}, err
+	}
+	var plan editPlan
+	// anyDir settles the folder flag: a share that points at a folder reads
+	// as one, whatever it was created from.
+	if req.Sources != nil {
+		anyDir, err := h.sourceListRefusal(u, *req.Sources)
+		if err != nil {
+			return editPlan{}, err
+		}
+		plan.sourcesHoldAFolder = anyDir
+	}
+	name, err := req.fieldsRefusal(v)
+	if err != nil {
+		return editPlan{}, err
+	}
+	plan.name = name
+	if plan.filters, err = h.editFilters(v, *req); err != nil {
+		return editPlan{}, err
+	}
+	return plan, nil
+}
+
+// kindRefusal is what the share's kind refuses of the request: an empty
+// request, a text share's opens and sources, an opens pair in the resulting
+// state, and an inbox's sources.
+func (req shareUpdate) kindRefusal(v shareView) error {
+	if !req.any() {
+		return refuse(http.StatusBadRequest, "", "nothing to change")
+	}
+	// A text share's View answer is its file. Asked before the opens rule, so
+	// the caller learns the kind that refused rather than a pair that did.
+	if v.Text && (req.Entry != nil || req.Media != nil || req.Listing != nil) {
+		return refuse(http.StatusConflict, "text-share", "a text share opens as its file: entry, media and listing cannot change")
+	}
+	if v.Text && (len(req.Linked) > 0 || req.Sources != nil) {
+		return refuse(http.StatusConflict, "text-share", "a text share is one text file: it takes no server folder")
+	}
+	opens := linkOpens{Listing: v.Listing, Entry: v.Entry != "", Gallery: v.Media}
+	if err := opens.with(req.Listing, req.Media, req.Entry).refuse(); err != nil {
+		return err
+	}
+	if v.Inbox && (len(req.Linked) > 0 || req.Sources != nil) {
+		return refuse(http.StatusBadRequest, "source-exclusive", "an inbox takes no sources")
+	}
+	return nil
+}
+
+// fieldsRefusal checks the request's fields against v and answers the
+// cleaned name (empty when the request names none): the fields of the other
+// kind of share, a gallery the files cannot make, the caps, the note, the
+// entry (spelled as a relpath in req), the durations, the name and
+// cancelPending.
+func (req *shareUpdate) fieldsRefusal(v shareView) (string, error) {
+	if v.Inbox {
+		// A request's content is never published, so the publish-side fields
+		// cannot apply: no entry page, no expiry, and nothing schedulable
+		// (open/closed takes effect the moment it is set).
+		if req.publishOnly() {
+			return "", refuse(http.StatusBadRequest, "",
+				"an inbox takes no entry, gallery, listing, expiry, pin or scheduled change")
+		}
+	} else if req.inboxOnly() {
+		return "", refuse(http.StatusBadRequest, "",
+			"closed, note, notify, seenAt, maxBytes and maxFiles apply to Receive Inboxes only")
+	}
+	// After the inbox refusal above, so an inbox is turned away for
+	// being one rather than for having no pictures to show.
+	if req.Media != nil && *req.Media && !v.Media {
+		if err := galleryRefusal(v); err != nil {
+			return "", err
+		}
+	}
+	if (req.MaxBytes != nil && *req.MaxBytes < 0) || (req.MaxFiles != nil && *req.MaxFiles < 0) {
+		return "", refuse(http.StatusBadRequest, "", "negative cap")
+	}
+	if req.Note != nil {
+		if err := inboxNoteRefusal(*req.Note); err != nil {
+			return "", err
+		}
+	}
+	if req.Entry != nil {
+		entry := relPath(*req.Entry)
+		req.Entry = &entry
+	}
+	if req.Entry != nil && *req.Entry != "" && !shareid.ValidRelPath(*req.Entry) {
+		return "", refuse(http.StatusBadRequest, "", "entry must be a relative path inside the share")
+	}
+	if req.ApplyInSeconds < 0 || (req.ExpiresInSeconds != nil && *req.ExpiresInSeconds < 0) {
+		return "", refuse(http.StatusBadRequest, "", "negative duration")
+	}
+	var newName string
+	if req.Name != nil {
+		clean, err := cleanShareName(*req.Name)
+		if err != nil {
+			return "", refuse(http.StatusBadRequest, "", err.Error())
+		}
+		newName = clean
+	}
+	switch req.CancelPending {
+	case "", metadb.ScheduledPassword, metadb.ScheduledExpiry, "all":
+	default:
+		return "", refuse(http.StatusBadRequest, "", "cancelPending must be password, expiry, or all")
+	}
+	return newName, nil
+}
+
+// editFilters composes the request's `linked` map into filter edits before
+// anything is written, so a source the request cannot fix refuses the whole
+// edit rather than half of it. Fixing sources the request also sets holds
+// the share's pending uploads to the collision gate a create carrying
+// sources applies; committed uploads keep their existing shadowing when
+// sources are added later.
+func (h *handler) editFilters(v shareView, req shareUpdate) ([]metadb.FilterEdit, error) {
+	var filters []metadb.FilterEdit
+	if len(req.Linked) > 0 {
+		sources := v.SourceList()
+		if req.Sources != nil {
+			sources = *req.Sources
+		}
+		revoked := map[string]bool{}
+		for _, src := range v.Sources {
+			revoked[src.Path] = src.Revoked()
+		}
+		var err error
+		if filters, err = h.filterEdits(sources, revoked, req.Linked); err != nil {
+			return nil, err
+		}
+	}
+	if req.Sources != nil && len(filters) > 0 {
+		specs := make([]linked.SourceSpec, 0, len(*req.Sources))
+		existing, err := h.dbSpecs(v.Share)
+		if err != nil {
+			return nil, err
+		}
+		for _, source := range *req.Sources {
+			spec := linked.SourceSpec{Path: source}
+			for _, old := range existing {
+				if old.Path == source {
+					spec = old
+				}
+			}
+			specs = append(specs, spec)
+		}
+		for _, f := range v.StoredFiles() {
+			if f.Pending {
+				if err := h.sourceSpecNameRefusal(specs, f.Path); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
+	return filters, nil
+}
+
+// replaceSources sets the share's sources to sources, with filters applied
+// in the same write. The slug map moves onto the names the new list
+// produces in the same transaction that changes the rows, so a link already
+// copied keeps pointing at its file. A removed source's tiles go after the
+// commit, rows first: a crash between leaves a stray tile no slug names,
+// the documented worst case. The sources added are then checked against the
+// owner's allowlist once more; that look is logged when it fails rather
+// than failing an edit that has already applied.
+func (h *handler) replaceSources(v shareView, sources []string, filters []metadb.FilterEdit) error {
+	rekey := h.realignSlugs(v.SourceList(), sources)
+	_, removed, err := h.db.SetSources(v.ID, sources, rekey, filters)
+	if err != nil {
+		return err
+	}
+	for _, slug := range removed {
+		h.fs.RemoveThumb(v.ID, slug)
+	}
+	had := make(map[string]bool, len(v.Sources))
+	for _, src := range v.Sources {
+		had[src.Path] = true
+	}
+	var added []string
+	for _, src := range sources {
+		if !had[src] {
+			added = append(added, src)
+		}
+	}
+	if err := h.revokeUngranted(v.ID, v.Owner, added); err != nil {
+		log.Printf("share %s: revoking ungranted sources: %v", v.ID, err)
+	}
+	return nil
 }
 
 // filterEdits turns the PATCH `linked` map into the edits the rows take,
