@@ -17,18 +17,15 @@ import (
 	"hyperdrop/server/internal/totp"
 )
 
-// drainLimit is serveUntilShutdown's grace for the servers' Shutdown. A
-// drained server exits well inside it: Drain answers every parked long-poll
-// at once, so Shutdown has no request left to wait for.
-const drainLimit = 5 * time.Second
-
 // TestBootServesAndDrains builds the server binary and runs it the way an
 // operator does, on the plain-HTTP development path against an empty data
 // directory, to pin main()'s wiring end to end: the health route answers,
 // the administrator is seeded from the environment, a share is created,
 // uploaded to and downloaded byte for byte, housekeeping runs its first
 // pass, and SIGTERM drains a parked watch and ends the process with exit 0
-// inside the shutdown grace.
+// inside the shutdown grace (shutdownGrace). A drained server exits well
+// inside it: Drain answers every parked long-poll at once, so Shutdown has
+// no request left to wait for.
 func TestBootServesAndDrains(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds and starts the server")
@@ -103,7 +100,9 @@ func TestBootServesAndDrains(t *testing.T) {
 	if file.Path != "boot.txt" || file.Size != len(content) || file.Slug == "" {
 		t.Fatalf("upload = %+v, want boot.txt of %d bytes with a slug", file, len(content))
 	}
-	got := c.body(c.request("GET", "/download/"+share.ID+"/"+file.Slug, "", nil), http.StatusOK)
+	// The owner's bearer fetch: an anonymous download counts a visit, whose
+	// flush writes a journal row that would wake the watch parked below.
+	got := c.body(c.request("GET", "/download/"+share.ID+"/"+file.Slug, token, nil), http.StatusOK)
 	if !bytes.Equal(got, content) {
 		t.Fatalf("downloaded %d bytes that differ from the %d uploaded", len(got), len(content))
 	}
@@ -115,23 +114,36 @@ func TestBootServesAndDrains(t *testing.T) {
 	}
 
 	// A watch parked on the current cursor holds a request open, which only
-	// Drain answers before the grace runs out.
-	var cursor struct {
-		Cursor string `json:"cursor"`
+	// Drain answers before the grace runs out. It must answer after SIGTERM
+	// and with no change, or something other than Drain released it.
+	type watchAnswer struct {
+		Cursor  string `json:"cursor"`
+		Changed bool   `json:"changed"`
 	}
+	var cursor watchAnswer
 	c.json("GET", "/api/shares/watch", token, nil, http.StatusOK, &cursor)
-	watched := make(chan error, 1)
+	type watchResult struct {
+		answer watchAnswer
+		at     time.Time
+		err    error
+	}
+	watched := make(chan watchResult, 1)
 	go func() {
+		var res watchResult
 		req := c.request("GET", "/api/shares/watch?since="+cursor.Cursor, token, nil)
 		resp, err := http.DefaultClient.Do(req)
 		if err == nil {
-			io.Copy(io.Discard, resp.Body)
+			b, _ := io.ReadAll(resp.Body)
 			resp.Body.Close()
-			if resp.StatusCode != http.StatusOK {
-				err = fmt.Errorf("answered %d", resp.StatusCode)
+			switch {
+			case resp.StatusCode != http.StatusOK:
+				err = fmt.Errorf("answered %d %s", resp.StatusCode, b)
+			default:
+				err = json.Unmarshal(b, &res.answer)
 			}
 		}
-		watched <- err
+		res.at, res.err = time.Now(), err
+		watched <- res
 	}()
 	time.Sleep(500 * time.Millisecond)
 
@@ -142,11 +154,16 @@ func TestBootServesAndDrains(t *testing.T) {
 		t.Fatalf("after SIGTERM the server exited with %v, want exit 0", err)
 	}
 	t.Logf("exit 0, %v after SIGTERM", took.Round(time.Millisecond))
-	if took >= drainLimit {
-		t.Fatalf("the server took %v to stop after SIGTERM, want under %v", took, drainLimit)
+	if took >= shutdownGrace {
+		t.Fatalf("the server took %v to stop after SIGTERM, want under %v", took, shutdownGrace)
 	}
-	if err := <-watched; err != nil {
-		t.Fatalf("the parked watch: %v, want Drain's answer", err)
+	res := <-watched
+	if res.err != nil {
+		t.Fatalf("the parked watch: %v, want Drain's answer", res.err)
+	}
+	if res.at.Before(began) || res.answer.Changed || res.answer.Cursor != cursor.Cursor {
+		t.Fatalf("the parked watch answered %+v %v after SIGTERM, want Drain's unchanged answer after it",
+			res.answer, res.at.Sub(began))
 	}
 	lines, _ := tg.Log()
 	if !slices.ContainsFunc(lines, func(l string) bool { return strings.HasSuffix(l, "shutting down") }) {

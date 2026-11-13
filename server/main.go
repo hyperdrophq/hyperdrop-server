@@ -169,9 +169,9 @@ type bootConfig struct {
 	// Web is the web client's configuration (resolveWeb).
 	Web webConfig
 
-	// The fields below each hold a value resolveBoot could not parse, which
-	// main refuses or logs where it first uses the value rather than with
-	// resolveBoot's own error: a malformed HYPERDROP_AUTO_UPDATE or
+	// The fields below each hold the error of a value resolveBoot could not
+	// parse, which main refuses or logs where it first uses the value rather
+	// than with resolveBoot's own error: a malformed HYPERDROP_AUTO_UPDATE or
 	// HYPERDROP_DISK_RESERVE is fatal once the volume is open, a malformed
 	// HYPERDROP_ACME_CA_CERT only in HTTPS mode, and a malformed
 	// HYPERDROP_PUSH_RELAY or HYPERDROP_SERVER_RELEASES turns its feature off
@@ -1117,12 +1117,16 @@ type serverRun struct {
 	serve func() error
 }
 
+// shutdownGrace is how long each server's graceful Shutdown may wait for
+// the requests still running.
+const shutdownGrace = 5 * time.Second
+
 // serveUntilShutdown runs the servers and, when ctx is canceled (SIGINT/
 // SIGTERM), drains the parked long-polls and gives each server a short
-// graceful Shutdown. The grace is 5 s, not the watch timeout: long-polls are
-// woken by drain, resumable uploads pick up where they were cut, and holding
-// the listener longer is downtime for everyone during an update. A serve
-// error before that is fatal.
+// graceful Shutdown. The grace (shutdownGrace) is not the watch timeout:
+// long-polls are woken by drain, resumable uploads pick up where they were
+// cut, and holding the listener longer is downtime for everyone during an
+// update. A serve error before that is fatal.
 func serveUntilShutdown(ctx context.Context, drain func(), servers ...serverRun) {
 	errc := make(chan error, len(servers))
 	for _, s := range servers {
@@ -1135,7 +1139,7 @@ func serveUntilShutdown(ctx context.Context, drain func(), servers ...serverRun)
 	}
 	log.Print("shutting down")
 	drain()
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
 	defer cancel()
 	var wg sync.WaitGroup
 	for _, s := range servers {
