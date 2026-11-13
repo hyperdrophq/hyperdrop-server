@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime/debug"
 	"strconv"
@@ -551,6 +552,12 @@ func TestTheCommitIsTheOneTheBinaryCarries(t *testing.T) {
 }
 
 func TestTheRigsBuildCarriesItsCommit(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not on PATH, so the build cannot be known to stamp a commit")
+	}
+	if out, err := exec.Command("git", "-C", "../../..", "rev-parse", "--is-inside-work-tree").Output(); err != nil || strings.TrimSpace(string(out)) != "true" {
+		t.Skip("the server module is not inside a git work tree, so go build stamps no commit")
+	}
 	bin := serverBinary(t)
 	if got := binaryCommit(bin); got == "" {
 		t.Fatal("the rig's build of the server carries no commit")
