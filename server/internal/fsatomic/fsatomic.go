@@ -1,7 +1,7 @@
 // Package fsatomic holds the one durable file-replace the server uses for the
-// files it keeps outside the database, such as the per-volume cookie secret
-// (sharefs). Each holds a key, so a write must never leave a truncated or
-// empty file in its place.
+// files it keeps outside the database, such as the per-volume secret, the
+// domain and the DDNS state. A truncated or empty one would lose a key or
+// the server's own settings, so a write must never leave one in its place.
 package fsatomic
 
 import (

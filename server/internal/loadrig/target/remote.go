@@ -77,7 +77,10 @@ func health(ctx context.Context, base string) (version string, err error) {
 type remote struct{ base string }
 
 // Remote is a server the rig did not start, named by its base URL. The rig
-// only reads from it: it has no memory, no log and no restart.
+// reads from it and writes through its API as a client does (the upload,
+// catchup and accounts scenarios create shares, pin them and sign in), but
+// never floods, restarts or stops it: it has no memory, no log and no
+// restart.
 func Remote(baseURL string) Target { return &remote{base: strings.TrimRight(baseURL, "/")} }
 
 func (r *remote) BaseURL() string { return r.base }

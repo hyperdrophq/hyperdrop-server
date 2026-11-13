@@ -1049,8 +1049,10 @@ func main() {
 	// The startup pass runs in the background rather than ahead of the
 	// listener: every step is advisory cleanup that takes the same locks as a
 	// scheduled pass, and blocking the listener on it costs a minute of
-	// downtime per restart on a big volume. A pass that finds nothing to do
-	// logs nothing, so an idle server stays silent in the journal.
+	// downtime per restart on a big volume. A pass logs a line for each thing
+	// it did or failed, and its timing only on the process's first pass or
+	// when it took a second or longer, so an idle server's later passes stay
+	// silent in the journal.
 	missingFiles := new(atomic.Int64)
 	status := newStatusWriter(os.Getenv("HYPERDROP_STATUS_FILE"))
 	status.Set(Status{Version: version, StartedAt: time.Now().Unix()})
