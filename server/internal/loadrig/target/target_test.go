@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -509,5 +511,35 @@ func TestTheServerEnvironmentHoldsOnlyTheRigsHyperDropVariables(t *testing.T) {
 		if _, ok := got[k]; ok {
 			t.Errorf("%s from the rig's environment reached the server", k)
 		}
+	}
+}
+
+func TestTheCommitIsTheOneTheBinaryCarries(t *testing.T) {
+	for _, c := range []struct {
+		settings []debug.BuildSetting
+		want     string
+	}{
+		{[]debug.BuildSetting{{Key: "vcs.revision", Value: "abc123"}, {Key: "vcs.modified", Value: "false"}}, "abc123"},
+		{[]debug.BuildSetting{{Key: "vcs.modified", Value: "true"}, {Key: "vcs.revision", Value: "abc123"}}, "abc123+dirty"},
+		{[]debug.BuildSetting{{Key: "vcs.modified", Value: "true"}}, ""},
+		{nil, ""},
+	} {
+		if got := vcsCommit(c.settings); got != c.want {
+			t.Errorf("vcsCommit(%v) = %q, want %q", c.settings, got, c.want)
+		}
+	}
+	notGo := filepath.Join(t.TempDir(), "server")
+	if err := os.WriteFile(notGo, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := binaryCommit(notGo); got != "" {
+		t.Fatalf("a binary carrying no build information has commit %q", got)
+	}
+}
+
+func TestTheRigsBuildCarriesItsCommit(t *testing.T) {
+	bin := serverBinary(t)
+	if got := binaryCommit(bin); got == "" {
+		t.Fatal("the rig's build of the server carries no commit")
 	}
 }

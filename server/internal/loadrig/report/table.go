@@ -43,7 +43,11 @@ func (r Run) writeHeader(w io.Writer) {
 	}
 	fmt.Fprintln(w)
 	s := r.Server
-	fmt.Fprintf(w, "Server: version %s, commit %s, %s, local %t\n", orDash(s.Version), orDash(s.Commit), orDash(s.BaseURL), s.Local)
+	commit := s.Commit
+	if commit == "" {
+		commit = "unknown"
+	}
+	fmt.Fprintf(w, "Server: version %s, commit %s, %s, local %t\n", orDash(s.Version), commit, orDash(s.BaseURL), s.Local)
 	v := r.Volume
 	fmt.Fprintf(w, "Volume: %d shares, %d files, %d accounts, seed %d", v.Shares, v.Files, v.Accounts, v.Seed)
 	for _, k := range sortedKeys(v.ByKind) {

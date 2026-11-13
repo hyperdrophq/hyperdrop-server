@@ -21,7 +21,8 @@ type Machine struct {
 	FileSystem  string `json:"fileSystem,omitempty"`
 }
 
-// ServerInfo names the server that was measured.
+// ServerInfo names the server that was measured. Commit is what the
+// server's binary says it was built from, empty when it says nothing.
 type ServerInfo struct {
 	Version string `json:"version,omitempty"`
 	Commit  string `json:"commit,omitempty"`

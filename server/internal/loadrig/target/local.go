@@ -3,12 +3,14 @@ package target
 import (
 	"bufio"
 	"context"
+	"debug/buildinfo"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"syscall"
@@ -31,11 +33,10 @@ const (
 	maxLogLine = 1 << 20
 )
 
-// commits remembers the commit each BuildServer binary was built from.
-var commits sync.Map
-
 // BuildServer builds the server in moduleDir into outDir and answers the
-// binary's path.
+// binary's path. The build stamps the commit it was made from into the
+// binary, as go build does inside a repository, which is where StartLocal
+// reads it.
 func BuildServer(ctx context.Context, moduleDir, outDir string) (binary string, err error) {
 	binary = filepath.Join(outDir, "hyperdrop-server")
 	cmd := exec.CommandContext(ctx, "go", "build", "-o", binary, ".")
@@ -43,18 +44,33 @@ func BuildServer(ctx context.Context, moduleDir, outDir string) (binary string, 
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("go build: %w\n%s", err, out)
 	}
-	commits.Store(binary, gitCommit(moduleDir))
 	return binary, nil
 }
 
-func gitCommit(dir string) string {
-	cmd := exec.Command("git", "rev-parse", "--short", "HEAD")
-	cmd.Dir = dir
-	out, err := cmd.Output()
+// binaryCommit is the commit a Go binary says it was built from, with
+// "+dirty" when its tree had changes, or "" when it carries none.
+func binaryCommit(binary string) string {
+	info, err := buildinfo.ReadFile(binary)
 	if err != nil {
 		return ""
 	}
-	return strings.TrimSpace(string(out))
+	return vcsCommit(info.Settings)
+}
+
+func vcsCommit(settings []debug.BuildSetting) string {
+	rev, modified := "", false
+	for _, s := range settings {
+		switch s.Key {
+		case "vcs.revision":
+			rev = s.Value
+		case "vcs.modified":
+			modified = s.Value == "true"
+		}
+	}
+	if rev != "" && modified {
+		rev += "+dirty"
+	}
+	return rev
 }
 
 type local struct {
@@ -84,12 +100,7 @@ func StartLocal(ctx context.Context, binary, dataDir string) (Target, error) {
 	}
 	addr := l.Addr().String()
 	l.Close()
-	commit, _ := commits.Load(binary)
-	c, _ := commit.(string)
-	if c == "" {
-		c = gitCommit(".")
-	}
-	t := &local{binary: binary, dataDir: dataDir, addr: addr, commit: c}
+	t := &local{binary: binary, dataDir: dataDir, addr: addr, commit: binaryCommit(binary)}
 	if _, err := t.start(ctx); err != nil {
 		t.Close()
 		return nil, err
