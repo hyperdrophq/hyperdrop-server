@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -69,6 +70,8 @@ type Pass struct {
 	MissingFiles *atomic.Int64
 
 	lastMissing time.Time
+	// ran is whether a Run has completed, so the next one is not the first.
+	ran bool
 	// stalledAfter is the last pending row the stalled sweep examined, which
 	// the next pass continues after; zero starts from the oldest.
 	stalledAfter metadb.PendingRef
@@ -124,6 +127,45 @@ type Result struct {
 	// count.
 	MissingChecked bool
 	MissingFiles   int
+
+	// Steps is how long each step that ran took, in run order; Took is the
+	// whole pass. First is set on the process's first pass.
+	Steps []Step
+	Took  time.Duration
+	First bool
+}
+
+// Step is one named step of a pass and how long it took.
+type Step struct {
+	Name string
+	Took time.Duration
+}
+
+// stepLeftOut is the shortest step Timing names.
+const stepLeftOut = 10 * time.Millisecond
+
+// Timing is the one line a pass reports about how long it took, or "" for a
+// quiet pass: only the process's first pass and a pass of a second or longer
+// report. Steps under 10 ms are left out.
+func (r Result) Timing() string {
+	if !r.First && r.Took < time.Second {
+		return ""
+	}
+	head := "housekeeping pass: "
+	if r.First {
+		head = "housekeeping first pass: "
+	}
+	var parts []string
+	for _, s := range r.Steps {
+		if s.Took >= stepLeftOut {
+			parts = append(parts, s.Name+" "+s.Took.Round(time.Millisecond).String())
+		}
+	}
+	line := head + r.Took.Round(time.Millisecond).String()
+	if len(parts) > 0 {
+		line += " (" + strings.Join(parts, ", ") + ")"
+	}
+	return line
 }
 
 // Lines is what the caller logs: one line per thing that happened or
@@ -188,35 +230,63 @@ func (p *Pass) now() time.Time {
 // then removes it in the same pass rather than an hour later.
 func (p *Pass) Run() Result {
 	var r Result
+	r.First = !p.ran
+	p.ran = true
+	start := time.Now()
+	// step runs fn and adds its time to the step called name, which keeps
+	// its place when a later piece of the same step runs.
+	step := func(name string, fn func()) {
+		t := time.Now()
+		fn()
+		d := time.Since(t)
+		for i := range r.Steps {
+			if r.Steps[i].Name == name {
+				r.Steps[i].Took += d
+				return
+			}
+		}
+		r.Steps = append(r.Steps, Step{Name: name, Took: d})
+	}
 	now := p.now()
-	r.Reservations = p.FS.SweepReservations()
-	r.Due, r.DueErr = p.DB.ApplyDue(now)
-	r.Expired, r.ExpiredErr = p.sweepExpired(now)
-	r.StalledParts, r.StalledRows, r.StalledErr = p.sweepStalled(now)
-	r.StalledParts += p.FS.SweepStaleParts()
-	r.PublishesFinished, r.PublishesErr = RetryPublishes(p.DB, p.FS)
-	r.Publishes = p.FS.SweepStages()
-	r.Empty, r.EmptyErr = p.sweepEmpty(now)
-	r.Changes, r.ChangesErr = p.DB.PruneChanges(now.Add(-metadb.ChangesRetention))
-	r.DeviceLinks, r.DeviceLinksErr = p.DB.PruneDeviceLinks(now.Add(-DeviceLinkMaxAge))
-	r.FileLinks, r.FileLinksErr = p.DB.PruneOrphanFileLinks()
-	r.WebSessions, r.WebSessionsErr = p.DB.PruneWebSessions(now)
-	r.SignInEvents, r.SignInEventsErr = p.DB.PruneSignInEvents(now.Add(-metadb.SignInEventsFor))
-	r.ActivitySpans, r.ActivitySpansErr = p.DB.PruneActivitySpans(now.Add(-metadb.ActivitySpansFor))
-	r.OptimizeErr = p.DB.Optimize()
+	step("reservations", func() { r.Reservations = p.FS.SweepReservations() })
+	step("scheduled", func() { r.Due, r.DueErr = p.DB.ApplyDue(now) })
+	step("expiry", func() { r.Expired, r.ExpiredErr = p.sweepExpired(now) })
+	step("stalled", func() {
+		r.StalledParts, r.StalledRows, r.StalledErr = p.sweepStalled(now)
+		r.StalledParts += p.FS.SweepStaleParts()
+	})
+	step("publishes", func() {
+		r.PublishesFinished, r.PublishesErr = RetryPublishes(p.DB, p.FS)
+		r.Publishes = p.FS.SweepStages()
+	})
+	step("empty", func() { r.Empty, r.EmptyErr = p.sweepEmpty(now) })
+	step("prunes", func() {
+		r.Changes, r.ChangesErr = p.DB.PruneChanges(now.Add(-metadb.ChangesRetention))
+		r.DeviceLinks, r.DeviceLinksErr = p.DB.PruneDeviceLinks(now.Add(-DeviceLinkMaxAge))
+		r.FileLinks, r.FileLinksErr = p.DB.PruneOrphanFileLinks()
+		r.WebSessions, r.WebSessionsErr = p.DB.PruneWebSessions(now)
+		r.SignInEvents, r.SignInEventsErr = p.DB.PruneSignInEvents(now.Add(-metadb.SignInEventsFor))
+		r.ActivitySpans, r.ActivitySpansErr = p.DB.PruneActivitySpans(now.Add(-metadb.ActivitySpansFor))
+	})
+	step("optimize", func() { r.OptimizeErr = p.DB.Optimize() })
 	if p.DataDir != "" {
-		r.BackedUp, r.BackupErr = p.backup(now)
-		p.expireRecovered(now)
+		step("backup", func() {
+			r.BackedUp, r.BackupErr = p.backup(now)
+			p.expireRecovered(now)
+		})
 	}
 	if now.Sub(p.lastMissing) >= MissingInterval {
 		p.lastMissing = now
-		r.MissingChecked = true
-		r.MissingFiles = p.countMissing()
-		p.recountSidecars()
-		if p.MissingFiles != nil {
-			p.MissingFiles.Store(int64(r.MissingFiles))
-		}
+		step("integrity", func() {
+			r.MissingChecked = true
+			r.MissingFiles = p.countMissing()
+			p.recountSidecars()
+			if p.MissingFiles != nil {
+				p.MissingFiles.Store(int64(r.MissingFiles))
+			}
+		})
 	}
+	r.Took = time.Since(start)
 	return r
 }
 

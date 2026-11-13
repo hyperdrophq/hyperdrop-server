@@ -687,3 +687,51 @@ func TestTheStalledSweepPagesPastTheRowsItKeeps(t *testing.T) {
 		}
 	}
 }
+
+func TestAQuietPassSaysNothingAboutTiming(t *testing.T) {
+	f := setup(t)
+	p := &Pass{DB: f.db, FS: f.fs, Now: func() time.Time { return f.now }}
+	p.Run()
+	res := p.Run()
+	if res.First {
+		t.Fatal("the second pass is marked first")
+	}
+	if got := res.Timing(); got != "" {
+		t.Fatalf("Timing() = %q, want empty", got)
+	}
+	if lines := res.Lines(); len(lines) != 0 {
+		t.Fatalf("Lines() = %q, want none", lines)
+	}
+}
+
+func TestTheFirstPassAlwaysReportsItsTiming(t *testing.T) {
+	f := setup(t)
+	p := &Pass{DB: f.db, FS: f.fs, Now: func() time.Time { return f.now }}
+	res := p.Run()
+	if !res.First {
+		t.Fatal("the first pass is not marked first")
+	}
+	if got := res.Timing(); !strings.HasPrefix(got, "housekeeping first pass: ") {
+		t.Fatalf("Timing() = %q", got)
+	}
+	names := []string{}
+	for _, s := range res.Steps {
+		names = append(names, s.Name)
+	}
+	want := []string{"reservations", "scheduled", "expiry", "stalled", "publishes", "empty", "prunes", "optimize", "integrity"}
+	if !slices.Equal(names, want) {
+		t.Fatalf("steps = %v, want %v", names, want)
+	}
+}
+
+func TestASlowPassNamesItsSteps(t *testing.T) {
+	r := Result{Took: 3 * time.Second, Steps: []Step{
+		{"expiry", 2500 * time.Millisecond},
+		{"optimize", 4 * time.Millisecond},
+		{"integrity", 400 * time.Millisecond},
+	}}
+	const want = "housekeeping pass: 3s (expiry 2.5s, integrity 400ms)"
+	if got := r.Timing(); got != want {
+		t.Fatalf("Timing() = %q, want %q", got, want)
+	}
+}

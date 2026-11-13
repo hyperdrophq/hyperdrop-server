@@ -1075,6 +1075,9 @@ func main() {
 				for _, line := range res.Lines() {
 					log.Print(line)
 				}
+				if t := res.Timing(); t != "" {
+					log.Print(t)
+				}
 				if res.MissingChecked {
 					n := int(missingFiles.Load())
 					status.Update(func(s *Status) { s.MissingFiles = n })
