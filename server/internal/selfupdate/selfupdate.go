@@ -34,6 +34,7 @@ import (
 
 	"hyperdrop/core/releasemanifest"
 	"hyperdrop/core/updatenotice"
+	"hyperdrop/server/internal/fetchloop"
 	"hyperdrop/server/internal/updatesig"
 )
 
@@ -219,6 +220,16 @@ type permanent struct{ error }
 
 func (p permanent) Unwrap() error { return p.error }
 
+// permanentIfOversized marks a download that answered more bytes than its
+// limit as permanent: the published file does not hold, as a checksum
+// mismatch does. Any other download error is left to the next check.
+func permanentIfOversized(err error) error {
+	if errors.Is(err, fetchloop.ErrTooLarge) {
+		return permanent{err}
+	}
+	return err
+}
+
 // Start settles what the last run left and, when checking is on, runs the
 // daily check: the first a few minutes after boot, then every day, and
 // every minute while a staged release waits for the installer.
@@ -232,29 +243,22 @@ func (c *Checker) Start() {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	c.cancel, c.done = cancel, make(chan struct{})
+	next := func() time.Duration {
+		wait := CheckEvery + jitter(time.Hour)
+		if c.pending() {
+			wait = time.Minute
+		}
+		return wait
+	}
 	go func() {
 		defer close(c.done)
-		wait := 2*time.Minute + jitter(30*time.Minute)
-		for {
-			t := time.NewTimer(wait)
-			select {
-			case <-ctx.Done():
-				t.Stop()
-				return
-			case <-c.nudge:
-				t.Stop()
-			case <-t.C:
-			}
+		fetchloop.Loop(ctx, 2*time.Minute+jitter(30*time.Minute), next, c.nudge, func(bool) {
 			if c.pending() {
 				c.Settle()
 			} else if err := c.Check(ctx); err != nil && ctx.Err() == nil {
 				log.Printf("self-update: %v", err)
 			}
-			wait = CheckEvery + jitter(time.Hour)
-			if c.pending() {
-				wait = time.Minute
-			}
-		}
+		})
 	}()
 }
 
@@ -494,16 +498,16 @@ func (c *Checker) install(ctx context.Context, r releasemanifest.Release) error 
 		return permanent{fmt.Errorf("HyperDrop Server %s for %s is %d bytes, over the %d byte limit", r.Version, c.cfg.Arch, f.Length, maxBinary)}
 	}
 	name := releasemanifest.BinaryName(r.Version, c.cfg.Arch)
-	gz, err := c.get(ctx, c.cfg.Base+name, f.Length+1)
+	gz, err := c.get(ctx, c.cfg.Base+name, f.Length)
 	if err != nil {
-		return fmt.Errorf("downloading %s: %w", name, err)
+		return permanentIfOversized(fmt.Errorf("downloading %s: %w", name, err))
 	}
 	if err := releasemanifest.CheckDigest(name, gz, f); err != nil {
 		return permanent{err}
 	}
 	sig, err := c.get(ctx, c.cfg.Base+name+".sig", updatesig.MaxSize)
 	if err != nil {
-		return fmt.Errorf("downloading the signature of %s: %w", name, err)
+		return permanentIfOversized(fmt.Errorf("downloading the signature of %s: %w", name, err))
 	}
 	// The signature is checked over the decompressed stream, and staging
 	// decompresses it again into a file it verifies: the binary is never held
@@ -642,23 +646,9 @@ func (c *Checker) forget(key string) {
 	}
 }
 
-// get fetches at most limit bytes; a longer body is cut there, which the
-// caller's own check (the manifest parse, the digest, the signature) refuses.
+// get fetches u, refusing a body over limit bytes (fetchloop.ErrTooLarge).
 func (c *Checker) get(ctx context.Context, u string, limit int64) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", "hyperdrop-server/"+c.cfg.Version)
-	resp, err := c.cfg.HTTP.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%s answered %s", u, resp.Status)
-	}
-	return io.ReadAll(io.LimitReader(resp.Body, limit))
+	return fetchloop.Get(ctx, c.cfg.HTTP, u, "hyperdrop-server/"+c.cfg.Version, limit)
 }
 
 // gunzip answers gz decompressed as a stream, refusing data that is not gzip.

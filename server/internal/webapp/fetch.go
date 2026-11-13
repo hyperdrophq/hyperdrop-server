@@ -3,7 +3,6 @@ package webapp
 import (
 	"context"
 	"fmt"
-	"io"
 	"log"
 	"math/rand/v2"
 	"net/http"
@@ -12,6 +11,7 @@ import (
 	"time"
 
 	"hyperdrop/core/webbundle"
+	"hyperdrop/server/internal/fetchloop"
 	"hyperdrop/server/internal/selfupdate"
 )
 
@@ -138,37 +138,34 @@ func (f *Fetcher) Start(ctx context.Context) {
 	if f.base == "" {
 		return
 	}
-	go func() {
-		wait := f.firstDelay
-		trigger := TriggerBoot
-		for {
-			t := time.NewTimer(wait)
-			select {
-			case <-ctx.Done():
-				t.Stop()
-				return
-			case <-f.nudge:
-				t.Stop()
-				trigger = TriggerAsked
-			case <-t.C:
-			}
-			p := f.currentPolicy()
-			if p == nil || p.Allow(trigger) {
-				if err := f.Run(ctx); err != nil {
-					if ctx.Err() == nil {
-						log.Printf("web client: %v", err)
-					}
-				} else if p != nil {
-					p.Fetched()
+	next := func() time.Duration {
+		wait := f.every
+		if f.spread > 0 {
+			wait += time.Duration(rand.Int64N(int64(f.spread))) // #nosec G404 -- a schedule spread, not a secret
+		}
+		return wait
+	}
+	boot := true
+	go fetchloop.Loop(ctx, f.firstDelay, next, f.nudge, func(nudged bool) {
+		trigger := TriggerDaily
+		switch {
+		case nudged:
+			trigger = TriggerAsked
+		case boot:
+			trigger = TriggerBoot
+		}
+		boot = false
+		p := f.currentPolicy()
+		if p == nil || p.Allow(trigger) {
+			if err := f.Run(ctx); err != nil {
+				if ctx.Err() == nil {
+					log.Printf("web client: %v", err)
 				}
-			}
-			trigger = TriggerDaily
-			wait = f.every
-			if f.spread > 0 {
-				wait += time.Duration(rand.Int64N(int64(f.spread))) // #nosec G404 -- a schedule spread, not a secret
+			} else if p != nil {
+				p.Fetched()
 			}
 		}
-	}()
+	})
 }
 
 // Nudge runs a fetch now, as TriggerAsked.
@@ -294,25 +291,5 @@ func (f *Fetcher) resolve(ref string) (string, error) {
 
 // get fetches u, refusing a body over limit bytes.
 func (f *Fetcher) get(ctx context.Context, u string, limit int64) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", "hyperdrop-server/"+f.st.contract)
-	resp, err := f.http.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%s answered %s", u, resp.Status)
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(body)) > limit {
-		return nil, fmt.Errorf("%s is over %d bytes", u, limit)
-	}
-	return body, nil
+	return fetchloop.Get(ctx, f.http, u, "hyperdrop-server/"+f.st.contract, limit)
 }

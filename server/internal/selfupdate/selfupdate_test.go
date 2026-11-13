@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -248,13 +249,99 @@ func TestAChecksumMismatchIsAFailure(t *testing.T) {
 	r := newRig(t, "1.1.0")
 	r.publish("1.1.1", "2026-11-02", releaseKey)
 	name := "hyperdrop-server-1.1.1-linux-amd64.gz"
-	r.site.setFile(name, append(r.site.file(name), 0))
+	gz := r.site.file(name)
+	gz[len(gz)-1] ^= 0xff
+	r.site.setFile(name, gz)
 	c := r.checker()
 	if err := c.Check(context.Background()); err == nil || !strings.Contains(err.Error(), "does not match") {
 		t.Fatalf("err = %v", err)
 	}
 	if c.Facts().SelfUpdate != updatenotice.Failed {
 		t.Fatal("not a failure")
+	}
+}
+
+// A binary longer than the manifest's length is refused: nothing is staged,
+// no attempt is left behind, the release is recorded as failed, and it is
+// not downloaded again.
+func TestAnOversizedUpdateIsRefused(t *testing.T) {
+	r := newRig(t, "1.1.0")
+	r.publish("1.1.1", "2026-11-02", releaseKey)
+	name := "hyperdrop-server-1.1.1-linux-amd64.gz"
+	r.site.setFile(name, append(r.site.file(name), 0))
+	c := r.checker()
+	err := c.Check(context.Background())
+	if err == nil {
+		t.Fatal("an oversized binary was accepted")
+	}
+	if len(r.staged) != 0 {
+		t.Fatal("staged")
+	}
+	if _, ok := r.store.m[keyAttempt]; ok {
+		t.Fatal("an attempt was left behind")
+	}
+	if _, ok := r.store.m[keyRetrying]; ok {
+		t.Fatal("an oversized binary is waiting to be retried")
+	}
+	f := c.Facts()
+	if f.SelfUpdate != updatenotice.Failed || f.Failed == nil || f.Failed.Version != "1.1.1" ||
+		f.Failed.Reason != err.Error() || len(f.Notices) != 1 || f.Notices[0].Key != "failed:1.1.1" {
+		t.Fatalf("%+v", f)
+	}
+	t.Logf("recorded reason: %q", f.Failed.Reason)
+	r.site.resetHits()
+	c.Check(context.Background())
+	for _, h := range r.site.lockedHits() {
+		if strings.HasSuffix(h, ".gz") {
+			t.Fatal("a failed version was downloaded again")
+		}
+	}
+}
+
+// A signature file over its cap is a failure, not a download to retry.
+func TestAnOversizedSignatureIsAFailure(t *testing.T) {
+	r := newRig(t, "1.1.0")
+	r.publish("1.1.1", "2026-11-02", releaseKey)
+	name := "hyperdrop-server-1.1.1-linux-amd64.gz.sig"
+	r.site.setFile(name, append(r.site.file(name), bytes.Repeat([]byte{'x'}, 5<<10)...))
+	c := r.checker()
+	if err := c.Check(context.Background()); err == nil {
+		t.Fatal("an oversized signature was accepted")
+	}
+	if _, ok := r.store.m[keyRetrying]; ok || len(r.staged) != 0 {
+		t.Fatal("an oversized signature is waiting to be retried")
+	}
+	f := c.Facts()
+	if f.SelfUpdate != updatenotice.Failed || f.Failed == nil || f.Failed.Version != "1.1.1" {
+		t.Fatalf("%+v", f)
+	}
+	t.Logf("recorded reason: %q", f.Failed.Reason)
+}
+
+// Start checks when nudged, and Stop ends the loop.
+func TestStartChecksOnANudgeAndStopEndsTheLoop(t *testing.T) {
+	r := newRig(t, "1.1.1")
+	r.publish("1.1.1", "2026-11-02", releaseKey)
+	c := r.checker()
+	c.Start()
+	defer c.Stop()
+	c.Nudge()
+	deadline := time.Now().Add(5 * time.Second)
+	for !slices.Contains(r.site.lockedHits(), "releases.json") {
+		if time.Now().After(deadline) {
+			t.Fatal("a nudge did not run the check")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if f := c.Facts(); f.Latest != "1.1.1" {
+		t.Fatalf("%+v", f)
+	}
+	c.Stop()
+	r.site.resetHits()
+	c.Nudge()
+	time.Sleep(50 * time.Millisecond)
+	if hits := r.site.lockedHits(); len(hits) != 0 {
+		t.Fatalf("a stopped loop checked: %v", hits)
 	}
 }
 
