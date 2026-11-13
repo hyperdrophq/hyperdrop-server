@@ -208,6 +208,27 @@ var shareTables = map[string]tableRule{
 	"file_links":    {empty: true},
 }
 
+// checkRuleColumns fails on a column of table the rule neither compares nor
+// normalises, and on a name in the rule the table does not have, so a new or
+// misspelled column cannot pass unseen.
+func checkRuleColumns(t *testing.T, table string, rule tableRule, cols []string) {
+	t.Helper()
+	for _, c := range cols {
+		if _, normalised := rule.norm[c]; !normalised && !slices.Contains(rule.exact, c) {
+			t.Errorf("column %s.%s is neither compared nor normalised", table, c)
+		}
+	}
+	named := slices.Clone(rule.exact)
+	for c := range rule.norm {
+		named = append(named, c)
+	}
+	for _, c := range named {
+		if !slices.Contains(cols, c) {
+			t.Errorf("the rule for %s names %s, which the table does not have", table, c)
+		}
+	}
+}
+
 // shareTableNames lists the schema's tables that hold a share's rows:
 // shares itself and every table with a share_id column.
 func shareTableNames(t *testing.T, db *sql.DB) []string {
@@ -426,11 +447,7 @@ func TestGeneratedSharesMatchAPICreatedOnes(t *testing.T) {
 		if rule.empty {
 			continue
 		}
-		for _, c := range columnsOf(t, a.db, table) {
-			if _, normalised := rule.norm[c]; !normalised && !slices.Contains(rule.exact, c) {
-				t.Errorf("column %s.%s is neither compared nor normalised", table, c)
-			}
-		}
+		checkRuleColumns(t, table, rule, columnsOf(t, a.db, table))
 	}
 	for name := range shareTables {
 		if !slices.Contains(tables, name) {

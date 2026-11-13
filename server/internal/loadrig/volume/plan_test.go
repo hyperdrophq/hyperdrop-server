@@ -12,8 +12,11 @@ import (
 	"hyperdrop/server/internal/shareid"
 )
 
+// fixedEpoch keeps the plans a test compares on one day, whenever it runs.
+var fixedEpoch = time.Date(2026, 11, 1, 15, 4, 5, 0, time.UTC)
+
 func TestPlanIsDeterministicPerSeed(t *testing.T) {
-	a, b, c := NewPlan(100000, 7), NewPlan(100000, 7), NewPlan(100000, 8)
+	a, b, c := NewPlanAt(100000, 7, fixedEpoch), NewPlanAt(100000, 7, fixedEpoch), NewPlanAt(100000, 8, fixedEpoch)
 	differs := 0
 	for k := 0; k < 1000; k++ {
 		i := k * 97
@@ -29,6 +32,35 @@ func TestPlanIsDeterministicPerSeed(t *testing.T) {
 	}
 	if differs == 0 {
 		t.Fatal("another seed produced the same shares")
+	}
+}
+
+func TestAPlanIsAPureFunctionOfItsInputs(t *testing.T) {
+	a := NewPlanAt(5000, 9, fixedEpoch)
+	b := NewPlanAt(5000, 9, fixedEpoch.Add(5*time.Hour).In(time.FixedZone("east", 3*3600)))
+	if a != b {
+		t.Fatalf("two plans of one day differ: %+v and %+v", a, b)
+	}
+	if want := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC); a.Epoch != want {
+		t.Fatalf("Epoch %v, want the day's UTC midnight %v", a.Epoch, want)
+	}
+	for i := 0; i < a.Shares; i += 37 {
+		if a.Share(i) != b.Share(i) {
+			t.Fatalf("share %d differs between two plans of the same inputs", i)
+		}
+	}
+	if NewPlanAt(5000, 9, fixedEpoch.Add(24*time.Hour)).Share(0) == a.Share(0) {
+		t.Fatal("a plan for the next day dates its shares the same")
+	}
+}
+
+func TestNewPlanIsPlannedForToday(t *testing.T) {
+	before := time.Now().UTC()
+	p := NewPlan(300, 1)
+	after := time.Now().UTC()
+	midnight := func(t time.Time) time.Time { return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC) }
+	if p.Epoch != midnight(before) && p.Epoch != midnight(after) {
+		t.Fatalf("NewPlan's Epoch %v, want today's UTC midnight %v", p.Epoch, midnight(after))
 	}
 }
 

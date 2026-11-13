@@ -63,8 +63,8 @@ func TestAGeneratedVolumeServesAsAServerWould(t *testing.T) {
 		t.Fatalf("manifest: complete %v, %d shares, %d files, %d accounts; want %d shares, %d files, %d accounts",
 			m.Complete, m.Shares, m.Files, len(m.Accounts), p.Shares, files, p.Accounts)
 	}
-	if read, err := ReadManifest(dir); err != nil || !read.Complete || read.Files != files {
-		t.Fatalf("ReadManifest: %+v, %v", read.Complete, err)
+	if read, err := ReadManifest(dir); err != nil || !read.Complete || read.Files != files || read.Plan != p {
+		t.Fatalf("ReadManifest: complete %v, %d files, plan %+v, %v; want the plan %+v", read.Complete, read.Files, read.Plan, err, p)
 	}
 
 	db, err := metadb.Open(dir)
@@ -119,18 +119,24 @@ func TestAGeneratedVolumeServesAsAServerWould(t *testing.T) {
 		t.Errorf("a walk of the journal from zero answered %+v, %v; want a reset", b, err)
 	}
 
+	// The pass's clock decides what is due: every share whose expiry is
+	// past it, which on the day the volume is generated is the Expired kind.
+	now := time.Now()
 	var expired []string
 	for i := 0; i < p.Shares; i++ {
-		if s := p.Share(i); s.Kind == Expired {
+		if s := p.Share(i); !s.ExpiresAt.IsZero() && s.ExpiresAt.Before(now) {
 			expired = append(expired, s.ID)
 		}
 	}
-	r := (&housekeep.Pass{DB: db, FS: store}).Run()
+	if len(expired) != byKind[Expired] {
+		t.Errorf("%d shares are due at %v, the plan has %d expired ones", len(expired), now, byKind[Expired])
+	}
+	r := (&housekeep.Pass{DB: db, FS: store, Now: func() time.Time { return now }}).Run()
 	if !r.MissingChecked || r.MissingFiles != 0 {
 		t.Errorf("integrity: checked %v, %d stored files missing", r.MissingChecked, r.MissingFiles)
 	}
-	if r.Expired != byKind[Expired] || r.ExpiredErr != nil {
-		t.Errorf("the expiry sweep removed %d shares (%v), want the plan's %d expired", r.Expired, r.ExpiredErr, byKind[Expired])
+	if r.Expired != len(expired) || r.ExpiredErr != nil {
+		t.Errorf("the expiry sweep removed %d shares (%v), want the %d due", r.Expired, r.ExpiredErr, len(expired))
 	}
 	if r.Empty != 0 || r.StalledRows != 0 || r.StalledParts != 0 || r.Publishes != 0 {
 		t.Errorf("the pass removed %d empty shares, %d stalled rows, %d parts, %d publishes; want none",
@@ -182,12 +188,53 @@ func TestEveryAccountSignsInAndHoldsItsToken(t *testing.T) {
 	if len(accounts) != p.Accounts {
 		t.Fatalf("%d accounts, want %d", len(accounts), p.Accounts)
 	}
+	// A copied-hash account's row is a CreateUser row in every column but
+	// its name and creation time.
+	v := openCompared(t, dir)
+	cols := columnsOf(t, v.db, "users")
+	rule := tableRule{
+		exact: []string{"password_hash", "role", "disabled", "account_expires_at", "quota_bytes", "no_embed",
+			"totp_secret", "totp_confirmed_at", "totp_last_step", "invite_hash", "invite_expires_at", "totp_pending"},
+		norm: map[string]normaliser{"username": present("username"), "created_at": present("created_at")},
+	}
+	checkRuleColumns(t, "users", rule, cols)
+	user := func(name string) []string {
+		row := map[string]any{}
+		vals := make([]any, len(cols))
+		ptrs := make([]any, len(cols))
+		for i := range vals {
+			ptrs[i] = &vals[i]
+		}
+		if err := v.db.QueryRow(`SELECT * FROM users WHERE username = ?`, name).Scan(ptrs...); err != nil {
+			t.Fatal(err)
+		}
+		for i, c := range cols {
+			row[c] = vals[i]
+		}
+		return compared(v, rule, []map[string]any{row})
+	}
+	if made, copied := user(p.Account(0)), user(p.Account(p.Accounts-1)); !slices.Equal(made, copied) {
+		t.Errorf("a copied-hash account differs from a created one:\n created %v\n copied  %v", made, copied)
+	}
 	for _, a := range accounts {
 		if _, err := w.db.Authenticate(a.Name, Password); err != nil {
 			t.Errorf("%s does not sign in with Password: %v", a.Name, err)
 		}
 		if u, err := w.db.UserByToken(a.Token, metadb.ClientInfo{}); err != nil || u.Username != a.Name || u.Role != metadb.RoleUser {
 			t.Errorf("token of %s: %q %q, %v", a.Name, u.Username, u.Role, err)
+		}
+	}
+}
+
+func TestGenerateRefusesAPlanFarFromToday(t *testing.T) {
+	for _, days := range []int{-8, 8} {
+		dir := filepath.Join(t.TempDir(), "volume")
+		p := NewPlanAt(300, 1, time.Now().AddDate(0, 0, days))
+		if _, err := Generate(context.Background(), Options{Dir: dir, Plan: p}); err == nil || !strings.Contains(err.Error(), "epoch") {
+			t.Errorf("a plan %d days from today: %v, want a refusal naming the epoch", days, err)
+		}
+		if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("a refused plan %d days from today created %s: %v", days, dir, err)
 		}
 	}
 }

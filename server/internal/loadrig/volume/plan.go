@@ -46,8 +46,10 @@ type ShareSpec struct {
 	ExpiresAt time.Time
 }
 
-// Plan is the shape of one volume. Epoch is the fixed instant the volume's
-// dates are measured from; creation times spread over the year before it.
+// Plan is the shape of one volume. Epoch is the UTC midnight the volume's
+// dates are measured from, the day it is generated: creation times spread
+// over the year before it, so a server started on the volume that day finds
+// the history a year of use leaves.
 type Plan struct {
 	Seed     int64
 	Shares   int
@@ -68,9 +70,14 @@ const (
 	idStride = 196836001
 )
 
-// NewPlan plans a volume of the given number of shares. The caps are the
-// server's own.
-func NewPlan(shares int, seed int64) Plan {
+// NewPlan plans a volume of the given number of shares whose Epoch is
+// today's UTC midnight. The caps are the server's own.
+func NewPlan(shares int, seed int64) Plan { return NewPlanAt(shares, seed, time.Now()) }
+
+// NewPlanAt plans a volume whose Epoch is the UTC midnight of the day epoch
+// falls on. The plan is a pure function of the three.
+func NewPlanAt(shares int, seed int64, epoch time.Time) Plan {
+	e := epoch.UTC()
 	accounts := shares / 200
 	if accounts < 20 {
 		accounts = 20
@@ -84,7 +91,7 @@ func NewPlan(shares int, seed int64) Plan {
 		Accounts: accounts,
 		FileCap:  sharefs.DefaultStageMaxFiles,
 		InboxCap: metadb.InboxMaxFiles,
-		Epoch:    time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC),
+		Epoch:    time.Date(e.Year(), e.Month(), e.Day(), 0, 0, 0, 0, time.UTC),
 	}
 }
 

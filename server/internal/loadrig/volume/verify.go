@@ -79,13 +79,14 @@ type Projection struct {
 // target shares. Disk, inodes and time all grow with the files a volume
 // holds far more than with anything else, so each is taken as a straight
 // line through the two volumes in their file counts and read at the
-// target's file count, which the target's plan gives exactly. Two volumes
+// target's file count, which the target's plan (the larger volume's seed and
+// epoch) gives exactly. Two volumes
 // of one file count scale the larger in proportion instead.
 func Project(small, large Manifest, target int) Projection {
 	if small.Files > large.Files {
 		small, large = large, small
 	}
-	files, _ := NewPlan(target, large.Plan.Seed).Totals()
+	files, _ := NewPlanAt(target, large.Plan.Seed, large.Plan.Epoch).Totals()
 	at := func(s, l int64) int64 {
 		if large.Files == small.Files {
 			if large.Files == 0 {

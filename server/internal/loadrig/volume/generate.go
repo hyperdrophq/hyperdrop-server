@@ -51,6 +51,11 @@ const (
 	txFileRows = 50000
 	// rowsPerInsert is how many rows one multi-row INSERT carries.
 	rowsPerInsert = 100
+	// epochSlack is how far a plan's Epoch may lie from the day it is
+	// generated: a volume describes a year of use ending at its Epoch, and a
+	// server pruning its journal by its own clock would discard the history
+	// of a plan much older than that.
+	epochSlack = 7 * 24 * time.Hour
 	// commitStep is how long after the previous one each file of an
 	// uploading share commits: the batch route's pace for small files.
 	commitStep = 20 * time.Millisecond
@@ -66,12 +71,17 @@ const (
 // and every planned share with its rows, its change journal and its files
 // on disk. It refuses a directory it did not create (ErrNotOurs), one whose
 // earlier generation did not finish (ErrIncomplete) and one that already
-// holds a volume (ErrExists), before changing anything there. It removes
-// nothing. A generation that stops for any reason leaves the marker
-// incomplete.
+// holds a volume (ErrExists), before changing anything there, and a plan
+// whose Epoch is more than epochSlack from now before touching the disk.
+// It removes nothing. A generation that stops for any reason leaves the
+// marker incomplete.
 func Generate(ctx context.Context, o Options) (Manifest, error) {
 	if o.Dir == "" || o.Plan.Shares <= 0 || o.Plan.Accounts <= 0 {
 		return Manifest{}, errors.New("generate: a directory and a plan of at least one share are required")
+	}
+	if d := time.Since(o.Plan.Epoch); d > epochSlack || d < -epochSlack {
+		return Manifest{}, fmt.Errorf("generate: the plan's epoch %s is more than %d days from now: plan the volume for today",
+			o.Plan.Epoch.Format(time.DateOnly), int(epochSlack/(24*time.Hour)))
 	}
 	workers := o.Workers
 	if workers <= 0 {
