@@ -177,7 +177,7 @@ func TestAllRunsHousekeepingFirstAndOverloadLast(t *testing.T) {
 		}
 		names = append(names, s.Name)
 	}
-	if got := strings.Join(names, ","); !strings.HasPrefix(got, "housekeeping,startup,reads,visitors,zips,") || !strings.HasSuffix(got, ",overload") {
+	if got := strings.Join(names, ","); got != "housekeeping,startup,reads,visitors,zips,upload,catchup,accounts,overload" {
 		t.Fatalf("All() = %s", got)
 	}
 }
@@ -193,6 +193,10 @@ func TestTheLimitsCopiedMatchTheServer(t *testing.T) {
 		{"loadguard.go", `(?m)^\s*guardConnsPerAddress\s*=\s*(\d+)\s*$`, strconv.Itoa(perAddressConns)},
 		{"zip.go", `(?m)^const zipsPerAddress = (\d+)$`, strconv.Itoa(zipsPerAddress)},
 		{"visits.go", `(?m)^const visitFlushInterval = (\d+) \* time\.Second$`, strconv.Itoa(int(visitFlushInterval / time.Second))},
+		{"watch.go", `(?m)^\s*watchMaxPerOwner\s*=\s*(\d+)\s*$`, strconv.Itoa(watchMaxPerOwner)},
+		{"watch.go", `(?m)^\s*watchMaxTotal\s*=\s*(\d+)\s*$`, strconv.Itoa(watchMaxTotal)},
+		{"createlimit.go", `(?m)^\s*createBurst\s*=\s*(\d+)\s*$`, strconv.Itoa(createBurst)},
+		{"createlimit.go", `(?m)^\s*createPerHour\s*=\s*(\d+)\s*$`, strconv.Itoa(createPerHour)},
 	} {
 		src, err := os.ReadFile(filepath.Join("..", "..", "api", c.file))
 		if err != nil {
@@ -642,5 +646,105 @@ func TestFloodCountsOnlyTheGuardsClosesAsAnswers(t *testing.T) {
 	}
 	if v, ok := valueNamed(sc, valFloodRefusals); !ok || v.V != 1 {
 		t.Fatalf("%s = %+v", valFloodRefusals, v)
+	}
+}
+
+func noWrongAnywhere(t *testing.T, sc report.Scenario) {
+	t.Helper()
+	for _, o := range sc.Ops {
+		if o.Wrong != 0 {
+			t.Fatalf("op %q: %d wrong %q, answers %v", o.Name, o.Wrong, o.WrongReasons, o.ByAnswer)
+		}
+	}
+}
+
+func TestAccountsSignInTheSampleAndListEveryAccount(t *testing.T) {
+	tg, e := start(t, "shared")
+	settle(t, tg)
+	sc := run(t, byName(t, "accounts"), e)
+	completed(t, sc)
+	noWrongAnywhere(t, sc)
+	sample := e.times(signInSample)
+	if sample != 20 {
+		t.Fatalf("the test scale samples %d accounts, want the 20 created through the server", sample)
+	}
+	if o := noWrongOp(t, sc, opSignIn); o.Count != sample || o.ByAnswer["200"] != sample {
+		t.Fatalf("%s = %+v", opSignIn, o)
+	}
+	if o := noWrongOp(t, sc, opSignOut); o.ByAnswer["204"] != sample {
+		t.Fatalf("%s = %+v", opSignOut, o)
+	}
+	for _, name := range []string{opAccountList, opAccountUsage} {
+		if o := noWrongOp(t, sc, name); o.Count != len(e.Volume.Accounts) || o.ByAnswer["200"] != o.Count {
+			t.Fatalf("%s = %+v, want one answer for each of %d accounts", name, o, len(e.Volume.Accounts))
+		}
+	}
+	if v, ok := valueNamed(sc, valSignInRefused); !ok || v.V != 0 {
+		t.Fatalf("%s = %+v", valSignInRefused, v)
+	}
+}
+
+func TestCatchupWalksEveryShareAndCapsTheWatchers(t *testing.T) {
+	tg, e := start(t, "shared")
+	settle(t, tg)
+	sc := run(t, byName(t, "catchup"), e)
+	completed(t, sc)
+	noWrongAnywhere(t, sc)
+	if o := noWrongOp(t, sc, opFeedZero); o.ByAnswer["200"] != 1 {
+		t.Fatalf("%s = %+v", opFeedZero, o)
+	}
+	if v, ok := valueNamed(sc, valFeedReset); !ok || v.V != 1 {
+		t.Fatalf("%s = %+v: the volume's journal is pruned, so the feed from zero resets", valFeedReset, v)
+	}
+	total, ok := valueNamed(sc, valCatchupTotal)
+	walked, ok2 := valueNamed(sc, valCatchupShares)
+	if !ok || !ok2 || total.V <= 0 || walked.V != total.V {
+		t.Fatalf("the walk found %+v distinct shares of a listing of %+v", walked, total)
+	}
+	for _, name := range []string{opCatchupWalk, opCatchupWatch, opWatchWrite} {
+		noWrongOp(t, sc, name)
+	}
+	if o := noWrongOp(t, sc, watchStepOp(watchMaxPerOwner)); refusals(o) != 0 {
+		t.Fatalf("%d watchers of one account: %v", watchMaxPerOwner, o.ByAnswer)
+	}
+	over := noWrongOp(t, sc, watchStepOp(watchMaxPerOwner+watchOver))
+	if over.ByAnswer["429 too-many-watchers"] != watchOver || refusals(over) != watchOver {
+		t.Fatalf("%d watchers of one account: %v, want exactly %d refused", watchMaxPerOwner+watchOver, over.ByAnswer, watchOver)
+	}
+	if _, ok := opNamed(sc, watchAnsweredOp(watchMaxPerOwner)); !ok {
+		t.Fatalf("no %q op: %+v", watchAnsweredOp(watchMaxPerOwner), sc.Ops)
+	}
+	if v, ok := valueNamed(sc, valAcrossWatchers); !ok || v.V <= float64(watchMaxPerOwner) {
+		t.Fatalf("%s = %+v", valAcrossWatchers, v)
+	}
+}
+
+// TestUploadFillsAShareAndCreatesAcrossAccounts runs last: it leaves the
+// shares it creates in the shared volume.
+func TestUploadFillsAShareAndCreatesAcrossAccounts(t *testing.T) {
+	tg, e := start(t, "shared")
+	settle(t, tg)
+	e.Scale = 0.01
+	sc := run(t, byName(t, "upload"), e)
+	completed(t, sc)
+	noWrongAnywhere(t, sc)
+	if o := noWrongOp(t, sc, uploadWindowOp(1)); o.Count != uploadLeast || o.ByAnswer["201"] != uploadLeast {
+		t.Fatalf("%s = %+v, want %d files", uploadWindowOp(1), o, uploadLeast)
+	}
+	for _, name := range []string{valFilesUploaded, valShareFiles} {
+		if v, ok := valueNamed(sc, name); !ok || int(v.V) != uploadLeast {
+			t.Fatalf("%s = %+v, want %d", name, v, uploadLeast)
+		}
+	}
+	if v, ok := valueNamed(sc, valPastCap); !ok || v.NotAvailable == "" {
+		t.Fatalf("%s = %+v: a fill short of the cap sends nothing past it", valPastCap, v)
+	}
+	noWrongOp(t, sc, opCreateShare)
+	noWrongOp(t, sc, opCreateOne)
+	if v, ok := valueNamed(sc, valSharesCreated); !ok || v.V < 2 {
+		t.Fatalf("%s = %+v", valSharesCreated, v)
+	}
+	if _, ok := valueNamed(sc, valCreateRate); !ok {
+		t.Fatalf("no %q value: %+v", valCreateRate, sc.Values)
 	}
 }

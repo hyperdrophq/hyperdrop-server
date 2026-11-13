@@ -301,6 +301,33 @@ func TestClientRecordsErrorCodesAndWrongAnswers(t *testing.T) {
 	}
 }
 
+func TestDoHeaderSendsItsHeadersAndBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		if r.Header.Get("Upload-Range") != "0-5" || r.Header.Get("Authorization") != "Bearer tok" || string(b) != "hello" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer srv.Close()
+	rec := report.NewRecorder()
+	c := NewClient(Remote(srv.URL), rec, nil)
+	defer c.Close()
+	h := http.Header{"Upload-Range": {"0-5"}}
+	if err := c.DoHeader(context.Background(), "put", "PUT", "/f", "tok", h, strings.NewReader("hello"), func(r *http.Response) error {
+		if r.StatusCode != http.StatusCreated {
+			return fmt.Errorf("answered %d", r.StatusCode)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if o := rec.Scenario("s", time.Second).Ops[0]; o.ByAnswer["201"] != 1 || o.Wrong != 0 {
+		t.Fatalf("put = %+v", o)
+	}
+}
+
 func TestSourceAddrsAndAliasHint(t *testing.T) {
 	addrs := SourceAddrs()
 	if len(addrs) == 0 || addrs[0].String() != "127.0.0.1" {

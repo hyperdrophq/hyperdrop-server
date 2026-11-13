@@ -62,29 +62,8 @@ func reads(ctx context.Context, e Env, rec *report.Recorder) error {
 	defer c.Close()
 	n := e.times(readsSerial)
 
-	listPage := func(c *target.Client, op string) error {
-		return c.Do(ctx, op, http.MethodGet, "/api/shares", acct.Token, nil, func(r *http.Response) error {
-			p, err := readListPage(r)
-			if err != nil {
-				return err
-			}
-			return p.within(metadb.DefaultListLimit)
-		})
-	}
-	usage := func(c *target.Client, op string) error {
-		return c.Do(ctx, op, http.MethodGet, "/api/me", acct.Token, nil, func(r *http.Response) error {
-			var me struct {
-				Username string `json:"username"`
-			}
-			if err := decodeOK(r, &me); err != nil {
-				return err
-			}
-			if me.Username != acct.Name {
-				return fmt.Errorf("signed in as %s, answered for %q", acct.Name, me.Username)
-			}
-			return nil
-		})
-	}
+	listPage := func(c *target.Client, op string) error { return firstPage(ctx, c, op, acct.Token) }
+	usage := func(c *target.Client, op string) error { return me(ctx, c, op, acct.Token, acct.Name) }
 	search := func() error {
 		return c.Do(ctx, opListSearch, http.MethodGet, "/api/shares?q="+searchTerm, acct.Token, nil, func(r *http.Response) error {
 			p, err := readListPage(r)
@@ -108,7 +87,7 @@ func reads(ctx context.Context, e Env, rec *report.Recorder) error {
 	}
 	first := true
 	if err := repeat(ctx, e, count(e.times(walksSerial)), func() error {
-		w, err := walk(ctx, c, rec, acct.Token)
+		w, err := walk(ctx, c, rec, acct.Token, readsWalk)
 		if err == nil && first {
 			first = false
 			rec.Value(valWalkPages, float64(w.pages), "pages")
@@ -160,21 +139,58 @@ func reads(ctx context.Context, e Env, rec *report.Recorder) error {
 	return parallel(ctx, e, rec, readsWorkers, count(n), func(_ int, c *target.Client) error { return usage(c, opUsageParallel) })
 }
 
+// firstPage is the account's default listing page through c, checked
+// against the default limit.
+func firstPage(ctx context.Context, c *target.Client, op, token string) error {
+	return c.Do(ctx, op, http.MethodGet, "/api/shares", token, nil, func(r *http.Response) error {
+		p, err := readListPage(r)
+		if err != nil {
+			return err
+		}
+		return p.within(metadb.DefaultListLimit)
+	})
+}
+
+// me is account name's GET /api/me through c, which must answer for name.
+func me(ctx context.Context, c *target.Client, op, token, name string) error {
+	return c.Do(ctx, op, http.MethodGet, "/api/me", token, nil, func(r *http.Response) error {
+		var got struct {
+			Username string `json:"username"`
+		}
+		if err := decodeOK(r, &got); err != nil {
+			return err
+		}
+		if got.Username != name {
+			return fmt.Errorf("signed in as %s, answered for %q", name, got.Username)
+		}
+		return nil
+	})
+}
+
 type walked struct {
 	pages, rows int
+	// distinct is how many share ids the walk answered, each counted once.
+	distinct int
+	// total is the listing's own count from its first page, -1 when no page
+	// carried one.
+	total int
 	// cut is set when a page was longer than the client keeps, so its rows
 	// were not all counted.
 	cut bool
 }
 
+// walkOps names what a walk records: each page, and the whole walk.
+type walkOps struct{ page, whole string }
+
+var readsWalk = walkOps{page: opWalkPage, whole: opWalk}
+
 // walk pages through the account's whole listing by cursor at the page cap,
-// recording each page under opWalkPage and the whole walk under opWalk. A
+// recording each page under ops.page and the whole walk under ops.whole. A
 // share answered twice, or a walk whose rows differ from the listing's
 // total, is wrong.
-func walk(ctx context.Context, c *target.Client, rec *report.Recorder, token string) (walked, error) {
-	var w walked
+func walk(ctx context.Context, c *target.Client, rec *report.Recorder, token string, ops walkOps) (walked, error) {
+	w := walked{total: -1}
 	seen := map[string]bool{}
-	total := -1
 	after := ""
 	began := time.Now()
 	for {
@@ -183,7 +199,7 @@ func walk(ctx context.Context, c *target.Client, rec *report.Recorder, token str
 			path += "&after=" + url.QueryEscape(after)
 		}
 		var p listPage
-		err := c.Do(ctx, opWalkPage, http.MethodGet, path, token, nil, func(r *http.Response) error {
+		err := c.Do(ctx, ops.page, http.MethodGet, path, token, nil, func(r *http.Response) error {
 			var err error
 			if p, err = readListPage(r); err != nil {
 				return err
@@ -195,12 +211,12 @@ func walk(ctx context.Context, c *target.Client, rec *report.Recorder, token str
 		}
 		w.pages++
 		w.cut = w.cut || p.cut
-		if total < 0 && p.hasTotal {
-			total = p.total
+		if w.total < 0 && p.hasTotal {
+			w.total = p.total
 		}
 		for _, id := range p.ids {
 			if seen[id] {
-				rec.Wrong(opWalk, "share "+id+" answered on two pages")
+				rec.Wrong(ops.whole, "share "+id+" answered on two pages")
 			}
 			seen[id] = true
 		}
@@ -210,9 +226,10 @@ func walk(ctx context.Context, c *target.Client, rec *report.Recorder, token str
 		}
 		after = p.next
 	}
-	rec.Observe(opWalk, time.Since(began), http.StatusOK, "")
-	if !w.cut && total >= 0 && w.rows != total {
-		rec.Wrong(opWalk, fmt.Sprintf("the walk answered %d shares of a listing of %d", w.rows, total))
+	w.distinct = len(seen)
+	rec.Observe(ops.whole, time.Since(began), http.StatusOK, "")
+	if !w.cut && w.total >= 0 && w.rows != w.total {
+		rec.Wrong(ops.whole, fmt.Sprintf("the walk answered %d shares of a listing of %d", w.rows, w.total))
 	}
 	return w, nil
 }

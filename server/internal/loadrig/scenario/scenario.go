@@ -50,13 +50,15 @@ type Scenario struct {
 // All is every scenario in the order a full run takes them: housekeeping
 // first, because it consumes the volume's expired shares; startup next,
 // booting the swept volume; then the reads on a settled server, the
-// visitors and the zips. Overload is last, because it leaves the server's
-// guards and limiters hot for whatever runs after it.
+// visitors and the zips, which read the volume as generated. Upload, catchup
+// and accounts follow them, since upload leaves the shares it creates in the
+// volume. Overload is last, because it leaves the server's guards and
+// limiters hot for whatever runs after it.
 func All() []Scenario {
 	return []Scenario{
 		housekeepingScenario, startupScenario, readsScenario,
 		visitorsScenario, zipsScenario,
-		// Every other scenario goes here, before overload.
+		uploadScenario, catchupScenario, accountsScenario,
 		overloadScenario,
 	}
 }
@@ -78,6 +80,16 @@ const (
 	// visitFlushInterval is api's visitFlushInterval: how often the server
 	// writes the visits it has counted.
 	visitFlushInterval = 15 * time.Second
+	// watchMaxPerOwner is api's watchMaxPerOwner: how many watches one
+	// account may hold at once, past which one is refused too-many-watchers.
+	watchMaxPerOwner = 16
+	// watchMaxTotal is api's watchMaxTotal: how many watches the server holds
+	// at once over every account, refused the same way past it.
+	watchMaxTotal = 256
+	// createBurst and createPerHour are api's create limit: the shares one
+	// account may create at once, and how many more an hour refills.
+	createBurst   = 100
+	createPerHour = 600
 )
 
 // Values more than one scenario reports.

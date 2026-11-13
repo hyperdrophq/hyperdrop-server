@@ -101,10 +101,19 @@ func (c *Client) Close() { c.tr.CloseIdleConnections() }
 // readable body; its error is recorded with Wrong (unless the answer was
 // already counted wrong as a server error) and returned.
 func (c *Client) Do(ctx context.Context, op, method, path, token string, body io.Reader, check func(*http.Response) error) error {
+	return c.DoHeader(ctx, op, method, path, token, nil, body, check)
+}
+
+// DoHeader is Do with header's fields added to the request, for a route
+// that reads its own headers, such as an upload's Upload-Range.
+func (c *Client) DoHeader(ctx context.Context, op, method, path, token string, header http.Header, body io.Reader, check func(*http.Response) error) error {
 	req, err := http.NewRequestWithContext(ctx, method, c.t.BaseURL()+path, body)
 	if err != nil {
 		c.rec.Fail(op, err)
 		return err
+	}
+	for k, v := range header {
+		req.Header[http.CanonicalHeaderKey(k)] = v
 	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
