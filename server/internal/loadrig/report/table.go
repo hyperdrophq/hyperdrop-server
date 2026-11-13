@@ -15,9 +15,15 @@ import (
 func (r Run) Write(w io.Writer) {
 	r.writeHeader(w)
 	for _, sc := range r.Scenarios {
-		fmt.Fprintln(w)
-		sc.write(w)
+		WriteScenario(w, sc)
 	}
+}
+
+// WriteScenario prints one scenario's table after a blank line, as Write
+// prints each.
+func WriteScenario(w io.Writer, sc Scenario) {
+	fmt.Fprintln(w)
+	sc.write(w)
 }
 
 // writeHeader prints when the run was, the machine, the server, the volume

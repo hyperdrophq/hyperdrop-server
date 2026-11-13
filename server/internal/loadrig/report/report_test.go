@@ -248,3 +248,16 @@ func TestCompareNotesWhatDiffersAndNothingElse(t *testing.T) {
 		}
 	}
 }
+
+func TestWriteScenarioPrintsWhatWritePrintsForIt(t *testing.T) {
+	r := NewRecorder()
+	r.Observe("get", time.Millisecond, 200, "")
+	sc := r.Scenario("s", time.Second)
+	var head, whole, one bytes.Buffer
+	Run{}.Write(&head)
+	Run{Scenarios: []Scenario{sc}}.Write(&whole)
+	WriteScenario(&one, sc)
+	if head.String()+one.String() != whole.String() {
+		t.Fatalf("header then WriteScenario:\n%s%s\nWrite:\n%s", head.String(), one.String(), whole.String())
+	}
+}

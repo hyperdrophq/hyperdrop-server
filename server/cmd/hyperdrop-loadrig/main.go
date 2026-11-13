@@ -5,7 +5,6 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -323,9 +322,7 @@ func runScenarios(args []string, stdout, stderr io.Writer) error {
 			res.Only = append(res.Only, s.Name)
 		}
 	}
-	var header bytes.Buffer
-	res.Write(&header)
-	stdout.Write(header.Bytes())
+	res.Write(stdout)
 
 	env := scenario.Env{Target: tgt, Volume: man, Plan: man.Plan, Sources: target.SourceAddrs(), Scale: *scale}
 	failed := false
@@ -338,11 +335,7 @@ func runScenarios(args []string, stdout, stderr io.Writer) error {
 		if sc.Failed != "" {
 			failed = true
 		}
-		var buf bytes.Buffer
-		one := res
-		one.Scenarios = []report.Scenario{sc}
-		one.Write(&buf)
-		stdout.Write(buf.Bytes()[header.Len():])
+		report.WriteScenario(stdout, sc)
 	}
 	path, err := report.Save(res, resultsDir)
 	if err != nil {
