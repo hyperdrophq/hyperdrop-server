@@ -39,12 +39,15 @@ type VolumeInfo struct {
 	Dir      string         `json:"dir,omitempty"`
 }
 
-// Run is one complete rig run.
+// Run is one complete rig run. Scale is the run's --scale, zero in a run
+// saved without it; Only is the scenario names it asked for, empty for all.
 type Run struct {
 	At        time.Time  `json:"at"`
 	Machine   Machine    `json:"machine"`
 	Server    ServerInfo `json:"server"`
 	Volume    VolumeInfo `json:"volume"`
+	Scale     float64    `json:"scale,omitempty"`
+	Only      []string   `json:"only,omitempty"`
 	Scenarios []Scenario `json:"scenarios"`
 }
 

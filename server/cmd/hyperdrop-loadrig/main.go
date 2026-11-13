@@ -316,6 +316,12 @@ func runScenarios(args []string, stdout, stderr io.Writer) error {
 			Shares: int64(man.Plan.Shares), Files: files, Accounts: len(man.Accounts),
 			Seed: man.Plan.Seed, ByKind: kinds, Dir: *dir,
 		},
+		Scale: *scale,
+	}
+	if strings.TrimSpace(*only) != "" {
+		for _, s := range chosen {
+			res.Only = append(res.Only, s.Name)
+		}
 	}
 	var header bytes.Buffer
 	res.Write(&header)

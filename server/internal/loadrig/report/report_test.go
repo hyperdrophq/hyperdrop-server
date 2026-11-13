@@ -156,3 +156,95 @@ func TestSig3(t *testing.T) {
 		}
 	}
 }
+
+// line is the line of out whose first column is key.
+func line(out, key string) string {
+	for _, l := range strings.Split(out, "\n") {
+		if strings.HasPrefix(l, key+"  ") {
+			return l
+		}
+	}
+	return ""
+}
+
+func TestCompareShowsEveryScenarioAndEveryAnswer(t *testing.T) {
+	before := NewRecorder()
+	before.Observe("get", time.Millisecond, 200, "")
+	before.Observe("get", time.Millisecond, 429, "")
+	before.Value("seen", 1, "x")
+	before.Value("seen", 2, "x")
+	after := NewRecorder()
+	after.Observe("get", time.Millisecond, 200, "")
+	after.Observe("get", time.Millisecond, 503, "busy")
+	after.Value("seen", 3, "x")
+	after.Value("seen", 4, "x")
+	b := Run{Scale: 1, Scenarios: []Scenario{
+		before.Scenario("s", time.Second),
+		{Name: "gone", Skipped: "no volume"},
+		{Name: "both", Failed: "boom\nlast log lines:\nx"},
+	}}
+	a := Run{Scenarios: []Scenario{
+		after.Scenario("s", time.Second),
+		{Name: "both"},
+		{Name: "new"},
+	}}
+	var buf bytes.Buffer
+	Compare(b, a, &buf)
+	out := buf.String()
+	for key, want := range map[string][]string{
+		"s / get answer 200":      {" 1 ", " 1 "},
+		"s / get answer 429":      {" 1 ", " - "},
+		"s / get answer 503 busy": {" - ", " 1 "},
+		"s / seen":                {"1.00 x", "3.00 x", "+200.0%"},
+		"s / seen #2":             {"2.00 x", "4.00 x", "+100.0%"},
+		"gone":                    {"skipped: no volume", "not run"},
+		"both":                    {"failed: boom", "completed"},
+		"new":                     {"not run", "completed"},
+	} {
+		l := line(out, key)
+		for _, w := range want {
+			if !strings.Contains(l, w) {
+				t.Errorf("row %q = %q, want %q in it", key, l, w)
+			}
+		}
+	}
+	if l := line(out, "s"); l != "" {
+		t.Errorf("a scenario completed in both runs has a state row: %q", l)
+	}
+	if strings.Contains(out, "last log lines") {
+		t.Errorf("a failure's state carries more than its first line:\n%s", out)
+	}
+	if !strings.Contains(out, "Settings: scale 1, scenarios all") || !strings.Contains(out, "Settings: scale unknown") {
+		t.Errorf("the headers lack the settings:\n%s", out)
+	}
+	if !strings.Contains(out, "note: the runs differ in scale") {
+		t.Errorf("no note on the scale:\n%s", out)
+	}
+}
+
+func TestCompareNotesWhatDiffersAndNothingElse(t *testing.T) {
+	base := Run{Machine: Machine{OS: "linux", Cores: 4}, Server: ServerInfo{Version: "1.0.0", Commit: "a"},
+		Volume: VolumeInfo{Shares: 10, Files: 20, Seed: 1}, Scale: 1, Only: []string{"reads"}}
+	other := base
+	other.Server.Commit = "b"
+	other.Only = nil
+	var same bytes.Buffer
+	Compare(base, other, &same)
+	if strings.Contains(same.String(), "note:") {
+		t.Fatalf("runs differing only in commit and scenarios carry a note:\n%s", same.String())
+	}
+	if !strings.Contains(same.String(), "scenarios reads") {
+		t.Fatalf("the header does not name the scenarios asked for:\n%s", same.String())
+	}
+	other.Machine.Cores = 8
+	other.Server.Version = "1.0.1"
+	other.Volume.Seed = 2
+	other.Scale = 0.5
+	var diff bytes.Buffer
+	Compare(base, other, &diff)
+	for _, what := range []string{"machine", "server version", "volume", "scale"} {
+		if !strings.Contains(diff.String(), "note: the runs differ in "+what+"\n") {
+			t.Errorf("no note on the %s:\n%s", what, diff.String())
+		}
+	}
+}

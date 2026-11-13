@@ -4,13 +4,25 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
 )
 
-// Write prints the run as plain tables, one per scenario.
+// Write prints the run's header and then its scenarios as plain tables, one
+// per scenario.
 func (r Run) Write(w io.Writer) {
+	r.writeHeader(w)
+	for _, sc := range r.Scenarios {
+		fmt.Fprintln(w)
+		sc.write(w)
+	}
+}
+
+// writeHeader prints when the run was, the machine, the server, the volume
+// and the run's settings.
+func (r Run) writeHeader(w io.Writer) {
 	fmt.Fprintf(w, "Run at %s\n", r.At.UTC().Format(time.RFC3339))
 	m := r.Machine
 	fmt.Fprintf(w, "Machine: %s/%s, %d cores", m.OS, m.Arch, m.Cores)
@@ -32,10 +44,15 @@ func (r Run) Write(w io.Writer) {
 		fmt.Fprintf(w, ", %s %d", k, v.ByKind[k])
 	}
 	fmt.Fprintln(w)
-	for _, sc := range r.Scenarios {
-		fmt.Fprintln(w)
-		sc.write(w)
+	scale := "unknown"
+	if r.Scale > 0 {
+		scale = strconv.FormatFloat(r.Scale, 'g', -1, 64)
 	}
+	only := "all"
+	if len(r.Only) > 0 {
+		only = strings.Join(r.Only, ", ")
+	}
+	fmt.Fprintf(w, "Settings: scale %s, scenarios %s\n", scale, only)
 }
 
 func orDash(s string) string {
