@@ -49,7 +49,8 @@ var readsScenario = Scenario{
 	Name: "reads",
 	About: "The largest account's reads on the full volume: its default listing page, a name search, " +
 		"a full cursor walk at the page cap, its usage, one share at the file cap and that share's public page, " +
-		"each one after another (the walk 3 times, the rest 50 times), then the listing page and usage from 16 clients at once.",
+		"each one after another (the walk 3 times, the rest 50 times), then the listing page and usage from 16 clients at once. " +
+		"A walk's time is the whole walk, its pages' requests and the rig decoding each page to read the next cursor.",
 	Run: reads,
 }
 

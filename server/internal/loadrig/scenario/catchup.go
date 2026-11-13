@@ -76,7 +76,8 @@ var catchupScenario = Scenario{
 		"watchers hold for 60 s while each watched account takes a write every 5 s: 16 of one account (its cap), " +
 		"16 + 4 (the 4 refused too-many-watchers), and across accounts up to 4 past the server-wide cap of 256, " +
 		"or as many as the load guard's 128 requests per address allow. Reported: how long after each write the " +
-		"watchers were answered.",
+		"watchers were answered. The catchup walk's time includes the rig decoding each page; a watch @n op's " +
+		"latency is how long a watch was parked waiting for a change, not what the server spent on it.",
 	Run: catchup,
 }
 
