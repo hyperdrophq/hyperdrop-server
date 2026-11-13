@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -622,7 +623,7 @@ func TestEveryVisitorMovesAcrossShares(t *testing.T) {
 
 func TestFloodCountsOnlyTheGuardsClosesAsAnswers(t *testing.T) {
 	flood := report.NewRecorder()
-	closed := map[string]int{}
+	tally := &floodTally{}
 	for _, err := range []error{
 		&url.Error{Op: "Get", URL: "http://x/", Err: io.EOF},
 		&url.Error{Op: "Get", URL: "http://x/", Err: syscall.ECONNRESET},
@@ -630,16 +631,18 @@ func TestFloodCountsOnlyTheGuardsClosesAsAnswers(t *testing.T) {
 		context.DeadlineExceeded,
 	} {
 		flood.Fail(floodListOp, err)
-		if closedByGuard(err) {
-			closed[floodListOp]++
-		}
+		tally.failed(err)
 	}
 	flood.Observe(floodListOp, time.Millisecond, http.StatusServiceUnavailable, "busy")
 	rec := report.NewRecorder()
-	floodAnswers(rec, flood.Scenario("flood", time.Second), closed)
+	floodAnswers(rec, flood.Scenario("flood", time.Second), map[string]*floodTally{floodListOp: tally})
 	sc := rec.Scenario("overload", time.Second)
-	if o, ok := opNamed(sc, floodListOp); !ok || o.Wrong != 1 {
+	o, ok := opNamed(sc, floodListOp)
+	if !ok || o.Wrong != 1 {
 		t.Fatalf("a refused connection and a timeout are wrong, the guard's closes are not: %+v", o)
+	}
+	if why := o.WrongReasons[0]; !strings.Contains(why, "connection refused") || !strings.Contains(why, "deadline exceeded") {
+		t.Fatalf("the reason does not name the answers: %q", why)
 	}
 	if v, ok := valueNamed(sc, valFloodClosed); !ok || v.V != 2 {
 		t.Fatalf("%s = %+v", valFloodClosed, v)
@@ -758,5 +761,81 @@ func TestUploadFillsSharesAndCreatesAcrossAccounts(t *testing.T) {
 	}
 	if _, ok := valueNamed(sc, valCreateRate); !ok {
 		t.Fatalf("no %q value: %+v", valCreateRate, sc.Values)
+	}
+}
+
+// TestClosedByGuardKnowsEachWayACloseAtAcceptReads holds closedByGuard to
+// each error net/http's transport reports for a connection the server closed
+// as it was accepted, and to nothing else.
+func TestClosedByGuardKnowsEachWayACloseAtAcceptReads(t *testing.T) {
+	get := func(err error) error { return &url.Error{Op: "Get", URL: "http://127.0.0.1:1/api/shares", Err: err} }
+	for _, c := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"the end of the stream", get(io.EOF), true},
+		{"a reset", get(&net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ECONNRESET)}), true},
+		{"a reset found peeking", get(fmt.Errorf("readLoopPeekFailLocked: %w", syscall.ECONNRESET)), true},
+		{"a write to a closed peer", get(&net.OpError{Op: "write", Net: "tcp", Err: os.NewSyscallError("write", syscall.EPIPE)}), true},
+		{"the transport's close under the write", get(&net.OpError{Op: "write", Net: "tcp", Err: net.ErrClosed}), true},
+		{"the close before the request was read", get(errors.New("http: server closed idle connection")), true},
+		{"a refused connection", get(&net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}), false},
+		{"a timeout", get(context.DeadlineExceeded), false},
+		{"anything else", get(errors.New("malformed HTTP response")), false},
+	} {
+		if got := closedByGuard(c.err); got != c.want {
+			t.Errorf("%s (%v): closedByGuard = %v, want %v", c.name, c.err, got, c.want)
+		}
+	}
+}
+
+// TestEveryFailureOfACloseAtAcceptIsClosedByGuard closes every connection as
+// it is accepted, as the load guard does past an address's limit, and sends
+// requests at it from many fresh connections at once: whatever the transport
+// reports for each must read as the guard's close.
+func TestEveryFailureOfACloseAtAcceptIsClosedByGuard(t *testing.T) {
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	var mu sync.Mutex
+	kinds := map[string]int{}
+	var wg sync.WaitGroup
+	for range 64 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			tr := &http.Transport{}
+			defer tr.CloseIdleConnections()
+			c := &http.Client{Transport: tr, Timeout: 10 * time.Second}
+			for range 20 {
+				resp, err := c.Get("http://" + l.Addr().String() + "/api/shares")
+				if err == nil {
+					resp.Body.Close()
+					t.Error("a connection closed at accept answered")
+					return
+				}
+				if !closedByGuard(err) {
+					mu.Lock()
+					kinds[err.Error()]++
+					mu.Unlock()
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if len(kinds) > 0 {
+		t.Fatalf("failures of a close at accept closedByGuard does not know: %v", kinds)
 	}
 }

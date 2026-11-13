@@ -131,7 +131,7 @@ func (c *Client) DoHeader(ctx context.Context, op, method, path, token string, h
 		c.rec.Fail(op, err)
 		return err
 	}
-	code := answerCode(resp, kept)
+	code := AnswerCode(resp, kept)
 	c.rec.Observe(op, took, resp.StatusCode, code)
 	if check == nil {
 		return nil
@@ -202,7 +202,7 @@ func (c *Client) Stream(ctx context.Context, op, method, path, token string, sin
 		if err != nil {
 			return failed(err)
 		}
-		c.rec.Observe(op, took, resp.StatusCode, answerCode(resp, kept))
+		c.rec.Observe(op, took, resp.StatusCode, AnswerCode(resp, kept))
 		return nil
 	}
 	first := time.Since(start)
@@ -267,10 +267,10 @@ func drain(body io.Reader) (kept []byte, total int64, err error) {
 	return kept, total, err
 }
 
-// answerCode is the code an answer is recorded with: for an error answer, the
+// AnswerCode is the code an answer is recorded with: for an error answer, the
 // "code" of its JSON body, or "busy" for the load guard's busy page, a 503
 // HTML page with Retry-After that names nothing of what was asked for.
-func answerCode(resp *http.Response, kept []byte) string {
+func AnswerCode(resp *http.Response, kept []byte) string {
 	if resp.StatusCode < 400 {
 		return ""
 	}
