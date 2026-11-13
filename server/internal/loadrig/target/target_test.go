@@ -102,6 +102,15 @@ func TestStartLocalIsHealthyAndReportsItself(t *testing.T) {
 	if !tg.Alive() {
 		t.Fatal("not alive")
 	}
+	dir, _ := tinyVolume(t)
+	b, err := os.ReadFile(pidPath(dir))
+	if first, _, _ := strings.Cut(string(b), "\n"); err != nil || first != strconv.Itoa(tg.(*local).cmd.Process.Pid) {
+		t.Fatalf("pid file %q, %v while the server runs", b, err)
+	}
+	tg.Close()
+	if _, err := os.Stat(pidPath(dir)); !os.IsNotExist(err) {
+		t.Fatalf("the pid file outlived Close: %v", err)
+	}
 }
 
 func TestMemoryAndLog(t *testing.T) {

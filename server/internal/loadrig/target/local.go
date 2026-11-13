@@ -93,7 +93,14 @@ type local struct {
 // error carrying its last log lines. Everything the process
 // logs is kept: the server writes each line to stderr as well as to its own
 // log file.
+//
+// The server runs in a process group of its own, so only Close stops it,
+// and while it runs <dataDir>/loadrig-server.pid names it. StartLocal
+// refuses a data directory whose pid file names a server still running.
 func StartLocal(ctx context.Context, binary, dataDir string) (Target, error) {
+	if err := checkPidFile(dataDir); err != nil {
+		return nil, err
+	}
 	l, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
@@ -133,6 +140,7 @@ func serverEnv(environ []string, dataDir, addr string) []string {
 func (t *local) start(ctx context.Context) (time.Duration, error) {
 	cmd := exec.Command(t.binary)
 	cmd.Env = serverEnv(os.Environ(), t.dataDir, t.addr)
+	cmd.SysProcAttr = serverProcAttr()
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		return 0, err
@@ -140,6 +148,14 @@ func (t *local) start(ctx context.Context) (time.Duration, error) {
 	began := time.Now()
 	if err := cmd.Start(); err != nil {
 		return 0, err
+	}
+	pid := cmd.Process.Pid
+	// The file is written before anything waits on the process, so the
+	// removal that follows its exit always comes after it.
+	if err := writePidFile(t.dataDir, pid, t.binary); err != nil {
+		cmd.Process.Kill()
+		cmd.Wait()
+		return 0, fmt.Errorf("record the server's pid: %w", err)
 	}
 	done := make(chan struct{})
 	t.mu.Lock()
@@ -159,8 +175,9 @@ func (t *local) start(ctx context.Context) (time.Duration, error) {
 		// undrained: a full pipe blocks the server's next log write.
 		io.Copy(io.Discard, stderr)
 		cmd.Wait()
+		removePidFile(t.dataDir, pid)
 	}()
-	go t.sample(cmd.Process.Pid, done)
+	go t.sample(pid, done)
 
 	for {
 		if v, err := health(ctx, t.BaseURL()); err == nil {

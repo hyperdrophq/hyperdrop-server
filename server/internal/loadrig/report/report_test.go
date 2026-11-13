@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"math"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -303,5 +304,31 @@ func TestATextValuePrintsItsWordAndComparesWithoutAChange(t *testing.T) {
 	Compare(mk("yes"), mk("no"), &cmp)
 	if l := line(cmp.String(), "s / recovered"); !strings.Contains(l, "yes") || !strings.Contains(l, "no") || !strings.HasSuffix(strings.TrimSpace(l), "-") {
 		t.Fatalf("row %q", l)
+	}
+}
+
+func TestSaveAsReplacesTheRunWholeAndLeavesNothingElse(t *testing.T) {
+	dir := t.TempDir()
+	run := Run{At: time.Date(2026, 11, 13, 10, 0, 0, 0, time.UTC)}
+	path, err := Save(run, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"one", "two"} {
+		run.Scenarios = append(run.Scenarios, Scenario{Name: name})
+		if err := SaveAs(run, path); err != nil {
+			t.Fatal(err)
+		}
+		got, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got.Scenarios) != len(run.Scenarios) {
+			t.Fatalf("saved %d scenarios, read back %d", len(run.Scenarios), len(got.Scenarios))
+		}
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 1 {
+		t.Fatalf("the results directory holds %v, want the run alone", entries)
 	}
 }

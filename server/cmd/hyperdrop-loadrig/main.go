@@ -273,7 +273,9 @@ func runScenarios(args []string, stdout, stderr io.Writer) error {
 		resultsDir = filepath.Join(*dir, "loadrig-results")
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	// A hangup cancels the run as Ctrl-C does, so a closed terminal still
+	// saves what the run measured and stops the server the rig started.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 
 	var tgt target.Target
@@ -323,6 +325,12 @@ func runScenarios(args []string, stdout, stderr io.Writer) error {
 		}
 	}
 	res.Write(stdout)
+	// The run is saved before the first scenario and again after each one,
+	// so an interruption at any point keeps every scenario that finished.
+	path, err := report.Save(res, resultsDir)
+	if err != nil {
+		return fmt.Errorf("save the result: %w", err)
+	}
 
 	env := scenario.Env{Target: tgt, Volume: man, Plan: man.Plan, Sources: target.SourceAddrs(), Scale: *scale}
 	failed := false
@@ -336,10 +344,9 @@ func runScenarios(args []string, stdout, stderr io.Writer) error {
 			failed = true
 		}
 		report.WriteScenario(stdout, sc)
-	}
-	path, err := report.Save(res, resultsDir)
-	if err != nil {
-		return fmt.Errorf("save the result: %w", err)
+		if err := report.SaveAs(res, path); err != nil {
+			return fmt.Errorf("save the result: %w", err)
+		}
 	}
 	fmt.Fprintf(stdout, "\nSaved %s\n", path)
 	switch {

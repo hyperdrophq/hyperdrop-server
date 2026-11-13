@@ -60,7 +60,8 @@ func ThisMachine(dir string) Machine {
 	return m
 }
 
-// Save writes the run as indented JSON to <dir>/run-<UTC timestamp>.json.
+// Save writes the run as indented JSON to <dir>/run-<UTC timestamp>.json,
+// through SaveAs, and answers the path.
 func Save(r Run, dir string) (string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
@@ -69,15 +70,36 @@ func Save(r Run, dir string) (string, error) {
 	if at.IsZero() {
 		at = time.Now()
 	}
+	path := filepath.Join(dir, "run-"+at.UTC().Format("20060102T150405.000Z")+".json")
+	return path, SaveAs(r, path)
+}
+
+// SaveAs writes the run as indented JSON to path, replacing what is there
+// whole: it writes a temporary file beside path and renames it over path, so
+// a run saved again after every scenario is never left half written.
+func SaveAs(r Run, path string) error {
 	data, err := json.MarshalIndent(r, "", "  ")
 	if err != nil {
-		return "", err
+		return err
 	}
-	path := filepath.Join(dir, "run-"+at.UTC().Format("20060102T150405.000Z")+".json")
-	if err := os.WriteFile(path, append(data, '\n'), 0o644); err != nil {
-		return "", err
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
 	}
-	return path, nil
+	_, err = tmp.Write(append(data, '\n'))
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Chmod(tmp.Name(), 0o644)
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), path)
+	}
+	if err != nil {
+		os.Remove(tmp.Name())
+	}
+	return err
 }
 
 // Load reads a run saved by Save.
