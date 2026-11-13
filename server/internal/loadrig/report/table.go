@@ -109,6 +109,9 @@ func fmtValue(v Value) string {
 	if v.NotAvailable != "" {
 		return "not available: " + v.NotAvailable
 	}
+	if v.Text != "" {
+		return v.Text
+	}
 	n := sig3(v.V)
 	if counts(v.Unit) && v.V == math.Trunc(v.V) && math.Abs(v.V) < 1<<53 {
 		n = strconv.FormatFloat(v.V, 'f', 0, 64)

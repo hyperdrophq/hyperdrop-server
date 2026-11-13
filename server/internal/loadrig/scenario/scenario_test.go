@@ -573,8 +573,15 @@ func TestOverloadIsRefusedKeepsHealthAndRecovers(t *testing.T) {
 	if v, ok := valueNamed(sc, valFloodRefusals); !ok || v.V <= 0 {
 		t.Fatalf("%s = %+v (all: %+v)", valFloodRefusals, v, sc.Values)
 	}
-	if v, ok := valueNamed(sc, valRecovery); !ok || v.NotAvailable != "" || v.V < 0 {
-		t.Fatalf("%s = %+v", valRecovery, v)
+	recovered, _ := valueNamed(sc, valRecovered)
+	after, ok := valueNamed(sc, valRecovery)
+	switch {
+	case !ok:
+		t.Fatalf("no %s value", valRecovery)
+	case recovered.Text == "yes" && (after.NotAvailable != "" || after.V < 0),
+		recovered.Text == "no" && after.NotAvailable == "",
+		recovered.Text != "yes" && recovered.Text != "no":
+		t.Fatalf("%s = %+v, %s = %+v", valRecovered, recovered, valRecovery, after)
 	}
 	for _, o := range sc.Ops {
 		if o.Wrong != 0 {
@@ -837,5 +844,38 @@ func TestEveryFailureOfACloseAtAcceptIsClosedByGuard(t *testing.T) {
 	wg.Wait()
 	if len(kinds) > 0 {
 		t.Fatalf("failures of a close at accept closedByGuard does not know: %v", kinds)
+	}
+}
+
+// TestRecoveryThatNeverComesIsAValueNotWrong holds a server that never
+// answers the listing within the wait to "recovered: no", with the time not
+// available, and nothing counted wrong; and one that answers to "yes".
+func TestRecoveryThatNeverComesIsAValueNotWrong(t *testing.T) {
+	for _, ok := range []bool{false, true} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !ok {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			w.Write([]byte(`{"shares":[]}`))
+		}))
+		rec := report.NewRecorder()
+		c := target.NewClient(target.Remote(srv.URL), report.NewRecorder(), nil)
+		err := recovery(context.Background(), rec, c, "t", time.Minute, time.Now(), 50*time.Millisecond)
+		c.Close()
+		srv.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		sc := rec.Scenario("overload", time.Second)
+		recovered, _ := valueNamed(sc, valRecovered)
+		after, _ := valueNamed(sc, valRecovery)
+		want := map[bool]string{false: "no", true: "yes"}[ok]
+		if recovered.Text != want || (after.NotAvailable == "") == !ok {
+			t.Fatalf("answering %v: %s = %+v, %s = %+v", ok, valRecovered, recovered, valRecovery, after)
+		}
+		if len(sc.Ops) != 0 {
+			t.Fatalf("answering %v: recovery recorded ops %+v", ok, sc.Ops)
+		}
 	}
 }

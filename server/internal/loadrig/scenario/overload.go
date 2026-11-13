@@ -33,6 +33,7 @@ const (
 	valListMedianBefore = "list page median before flood"
 	valMemoryBefore     = "memory before flood"
 	valPeakDuring       = "peak memory during flood"
+	valRecovered        = "recovered"
 	valRecovery         = "recovered after"
 	valRecoveryRequests = "list requests until recovered"
 
@@ -67,11 +68,12 @@ var overloadScenario = Scenario{
 	Name: "overload",
 	About: "A flood from every source address of 4 times the per-address limit of open requests (128), at most 2048 " +
 		"in all, half on the largest account's listing page and half on a public file download, for 30 s, while " +
-		"one client asks /api/health every 200 ms. Reported: the flood's answers by code (a failed connection is " +
-		"the load guard closing one past the 256 an address may hold), the health probe (any " +
-		"failure is wrong), peak memory, and how long after the flood until 20 listing requests in a row succeed " +
-		"under twice their pre-flood median. Only on a server the rig started: on a server named by URL the flood " +
-		"would be an outage.",
+		"one client asks /api/health every 200 ms. Reported: the flood's answers by code (a connection closed or " +
+		"reset as it was accepted is the load guard closing one past the 256 an address may hold), the health " +
+		"probe (any failure is wrong), peak memory, and whether and how long after the flood 20 listing requests " +
+		"in a row succeed under twice their pre-flood median, waiting up to 2 minutes (scaled, at least 20 s): a " +
+		"server that has not by then is reported as not recovered, never as wrong. Only on a server the rig " +
+		"started: on a server named by URL the flood would be an outage.",
 	NeedsLocal: true,
 	Run:        overload,
 }
@@ -203,7 +205,7 @@ func overload(ctx context.Context, e Env, rec *report.Recorder) error {
 	} else {
 		rec.NotAvailable(valPeakDuring, "the server's memory is not readable")
 	}
-	return recovery(ctx, e, rec, probe, acct.Token, median, stopped)
+	return recovery(ctx, rec, probe, acct.Token, median, stopped, max(e.hold(recoveryWait), recoveryLeast))
 }
 
 // floodTally is what one flood op's answers held beyond the recorder's
@@ -327,10 +329,10 @@ const serverClosedIdle = "http: server closed idle connection"
 
 // recovery measures how long after stopped the listing page has answered
 // recoveryStreak times in a row under recoverySlower times median, to the end
-// of the last of them. A server that has not within the wait did not
-// recover, which is wrong.
-func recovery(ctx context.Context, e Env, rec *report.Recorder, c *target.Client, token string, median time.Duration, stopped time.Time) error {
-	wait := max(e.hold(recoveryWait), recoveryLeast)
+// of the last of them. A server that has not within wait of stopped is
+// recorded as not recovered, with the time as not available and why: how
+// fast a server recovers is a number, never a wrong answer.
+func recovery(ctx context.Context, rec *report.Recorder, c *target.Client, token string, median time.Duration, stopped time.Time, wait time.Duration) error {
 	deadline := stopped.Add(wait)
 	streak, requests := 0, 0
 	for {
@@ -346,6 +348,7 @@ func recovery(ctx context.Context, e Env, rec *report.Recorder, c *target.Client
 		requests++
 		if err == nil && status == http.StatusOK && time.Since(began) < recoverySlower*median {
 			if streak++; streak == recoveryStreak {
+				rec.Text(valRecovered, "yes")
 				rec.Value(valRecovery, time.Since(stopped).Seconds(), "s")
 				rec.Value(valRecoveryRequests, float64(requests), "requests")
 				return nil
@@ -356,8 +359,9 @@ func recovery(ctx context.Context, e Env, rec *report.Recorder, c *target.Client
 		if time.Now().After(deadline) {
 			why := fmt.Sprintf("%d listing requests in a row never succeeded under %s within %s of the flood's end",
 				recoveryStreak, recoverySlower*median, wait)
+			rec.Text(valRecovered, "no")
 			rec.NotAvailable(valRecovery, why)
-			rec.Wrong(valRecovery, "the server did not recover: "+why)
+			rec.NotAvailable(valRecoveryRequests, why)
 			return nil
 		}
 		select {

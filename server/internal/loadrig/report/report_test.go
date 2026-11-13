@@ -287,3 +287,21 @@ func TestWriteScenarioPrintsWhatWritePrintsForIt(t *testing.T) {
 		t.Fatalf("header then WriteScenario:\n%s%s\nWrite:\n%s", head.String(), one.String(), whole.String())
 	}
 }
+
+func TestATextValuePrintsItsWordAndComparesWithoutAChange(t *testing.T) {
+	mk := func(word string) Run {
+		r := NewRecorder()
+		r.Text("recovered", word)
+		return Run{Scenarios: []Scenario{r.Scenario("s", time.Second)}}
+	}
+	var one bytes.Buffer
+	mk("no").Write(&one)
+	if !strings.Contains(one.String(), "recovered  no") {
+		t.Fatalf("the text value is not printed as its word:\n%s", one.String())
+	}
+	var cmp bytes.Buffer
+	Compare(mk("yes"), mk("no"), &cmp)
+	if l := line(cmp.String(), "s / recovered"); !strings.Contains(l, "yes") || !strings.Contains(l, "no") || !strings.HasSuffix(strings.TrimSpace(l), "-") {
+		t.Fatalf("row %q", l)
+	}
+}

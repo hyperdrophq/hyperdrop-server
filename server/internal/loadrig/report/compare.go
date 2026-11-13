@@ -83,7 +83,7 @@ func Compare(before, after Run, w io.Writer) {
 				if seen[key]++; seen[key] > 1 {
 					key += fmt.Sprintf(" #%d", seen[key])
 				}
-				if v.NotAvailable != "" {
+				if v.NotAvailable != "" || v.Text != "" {
 					c.add(side, key, false, number{text: fmtValue(v)})
 					continue
 				}

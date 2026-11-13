@@ -26,11 +26,13 @@ type Op struct {
 	Max          time.Duration  `json:"max"`
 }
 
-// Value is one measured number, or a statement that none is available and why.
+// Value is one measured number, a word for an outcome that is not a number
+// (Text), or a statement that none is available and why.
 type Value struct {
 	Name         string  `json:"name"`
 	V            float64 `json:"v"`
 	Unit         string  `json:"unit"`
+	Text         string  `json:"text,omitempty"`
 	NotAvailable string  `json:"notAvailable,omitempty"`
 }
 
@@ -228,6 +230,14 @@ func (r *Recorder) Value(name string, v float64, unit string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.values = append(r.values, Value{Name: name, V: v, Unit: unit})
+}
+
+// Text records an outcome that is a word rather than a number, such as
+// whether something happened.
+func (r *Recorder) Text(name, text string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.values = append(r.values, Value{Name: name, Text: text})
 }
 
 // NotAvailable records that a number could not be measured, and why.
