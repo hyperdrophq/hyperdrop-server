@@ -1,0 +1,296 @@
+package target
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"hyperdrop/server/internal/loadrig/report"
+)
+
+const (
+	// stopLimit is how long a stopping server gets after SIGTERM before it
+	// is killed.
+	stopLimit = 30 * time.Second
+	// healthyLimit is how long a starting server gets to answer /api/health;
+	// opening a large volume takes a while.
+	healthyLimit = 3 * time.Minute
+	// sampleEvery is the pace of the memory sampler.
+	sampleEvery = time.Second
+	// adminUser and adminPassword seed the administrator a generated volume
+	// lacks, since the server refuses to boot on a volume with none.
+	adminUser     = "loadrig-admin"
+	adminPassword = "loadrig-admin-password"
+	// maxLogLine is the longest log line the rig keeps whole.
+	maxLogLine = 1 << 20
+)
+
+// commits remembers the commit each BuildServer binary was built from.
+var commits sync.Map
+
+// BuildServer builds the server in moduleDir into outDir and answers the
+// binary's path.
+func BuildServer(ctx context.Context, moduleDir, outDir string) (binary string, err error) {
+	binary = filepath.Join(outDir, "hyperdrop-server")
+	cmd := exec.CommandContext(ctx, "go", "build", "-o", binary, ".")
+	cmd.Dir = moduleDir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("go build: %w\n%s", err, out)
+	}
+	commits.Store(binary, gitCommit(moduleDir))
+	return binary, nil
+}
+
+func gitCommit(dir string) string {
+	cmd := exec.Command("git", "rev-parse", "--short", "HEAD")
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+type local struct {
+	binary, dataDir, addr, commit string
+
+	mu    sync.Mutex
+	cmd   *exec.Cmd
+	done  chan struct{} // closed when the current process has exited and its log is read
+	lines []string
+	since int // index in lines where the current process's output begins
+	peak  int64
+}
+
+// StartLocal runs the server binary on dataDir, listening on a free loopback
+// port, and returns once /api/health answers healthy. Everything the process
+// logs is kept: the server writes each line to stderr as well as to its own
+// log file.
+func StartLocal(ctx context.Context, binary, dataDir string) (Target, error) {
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+	addr := l.Addr().String()
+	l.Close()
+	commit, _ := commits.Load(binary)
+	c, _ := commit.(string)
+	if c == "" {
+		c = gitCommit(".")
+	}
+	t := &local{binary: binary, dataDir: dataDir, addr: addr, commit: c}
+	if _, err := t.start(ctx); err != nil {
+		t.Close()
+		return nil, err
+	}
+	return t, nil
+}
+
+// start launches the process and waits for it to be healthy.
+func (t *local) start(ctx context.Context) (time.Duration, error) {
+	cmd := exec.Command(t.binary)
+	cmd.Env = append(os.Environ(),
+		"HYPERDROP_ALLOW_PRIVATE=1",
+		"HYPERDROP_PUSH_RELAY=",
+		"HYPERDROP_SERVER_RELEASES=",
+		"HYPERDROP_DATA="+t.dataDir,
+		"HYPERDROP_HTTP_ADDR="+t.addr,
+		"HYPERDROP_ADMIN_USER="+adminUser,
+		"HYPERDROP_ADMIN_PASSWORD="+adminPassword,
+	)
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return 0, err
+	}
+	began := time.Now()
+	if err := cmd.Start(); err != nil {
+		return 0, err
+	}
+	done := make(chan struct{})
+	t.mu.Lock()
+	t.cmd, t.done, t.since = cmd, done, len(t.lines)
+	t.mu.Unlock()
+	go func() {
+		defer close(done)
+		sc := bufio.NewScanner(stderr)
+		sc.Buffer(make([]byte, 0, 64<<10), maxLogLine)
+		for sc.Scan() {
+			t.mu.Lock()
+			t.lines = append(t.lines, sc.Text())
+			t.mu.Unlock()
+		}
+		cmd.Wait()
+	}()
+	go t.sample(cmd.Process.Pid, done)
+
+	for {
+		if _, err := health(ctx, t.BaseURL()); err == nil {
+			return time.Since(began), nil
+		}
+		select {
+		case <-done:
+			return 0, fmt.Errorf("server exited before it was healthy:\n%s", t.tail(20))
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+		if time.Since(began) > healthyLimit {
+			return 0, fmt.Errorf("server not healthy after %s:\n%s", healthyLimit, t.tail(20))
+		}
+	}
+}
+
+func (t *local) tail(n int) string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	from := max(t.since, len(t.lines)-n)
+	return strings.Join(t.lines[from:], "\n")
+}
+
+// sample keeps the peak resident set of pid until it exits.
+func (t *local) sample(pid int, done <-chan struct{}) {
+	tick := time.NewTicker(sampleEvery)
+	defer tick.Stop()
+	for {
+		t.observeRSS(pid)
+		select {
+		case <-done:
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+func (t *local) observeRSS(pid int) {
+	if rss, ok := rssOf(pid); ok {
+		t.mu.Lock()
+		t.peak = max(t.peak, rss)
+		t.mu.Unlock()
+	}
+}
+
+func (t *local) BaseURL() string { return "http://" + t.addr }
+
+func (t *local) Info() report.ServerInfo {
+	v, _ := health(context.Background(), t.BaseURL())
+	return report.ServerInfo{Version: v, Commit: t.commit, BaseURL: t.BaseURL(), Local: true}
+}
+
+func (t *local) Memory() (int64, bool) {
+	t.mu.Lock()
+	cmd := t.cmd
+	t.mu.Unlock()
+	if cmd != nil && cmd.Process != nil && t.Alive() {
+		t.observeRSS(cmd.Process.Pid)
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.peak, true
+}
+
+func (t *local) Log() ([]string, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return append([]string(nil), t.lines...), true
+}
+
+func (t *local) WaitLog(ctx context.Context, prefix string) (string, error) {
+	next := -1
+	for {
+		t.mu.Lock()
+		if next < 0 {
+			next = t.since
+		}
+		for ; next < len(t.lines); next++ {
+			if m := logMessage(t.lines[next]); strings.HasPrefix(m, prefix) {
+				t.mu.Unlock()
+				return m, nil
+			}
+		}
+		done := t.done
+		t.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-done:
+			// The process is gone; one last look at what it logged.
+			t.mu.Lock()
+			for ; next < len(t.lines); next++ {
+				if m := logMessage(t.lines[next]); strings.HasPrefix(m, prefix) {
+					t.mu.Unlock()
+					return m, nil
+				}
+			}
+			t.mu.Unlock()
+			return "", fmt.Errorf("server exited without logging %q", prefix)
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+// logTimeLen is the length of the "2006/01/02 15:04:05 " every log line of
+// the server starts with.
+const logTimeLen = len("2006/01/02 15:04:05 ")
+
+// logMessage is a log line without its leading time.
+func logMessage(line string) string {
+	if len(line) >= logTimeLen && line[4] == '/' && line[7] == '/' && line[10] == ' ' && line[13] == ':' && line[16] == ':' && line[19] == ' ' {
+		return line[logTimeLen:]
+	}
+	return line
+}
+
+func (t *local) Alive() bool {
+	t.mu.Lock()
+	done := t.done
+	t.mu.Unlock()
+	if done == nil {
+		return false
+	}
+	select {
+	case <-done:
+		return false
+	default:
+		return true
+	}
+}
+
+// stop sends SIGTERM and waits for the process, killing it after stopLimit.
+func (t *local) stop() {
+	t.mu.Lock()
+	cmd, done := t.cmd, t.done
+	t.mu.Unlock()
+	if cmd == nil || done == nil {
+		return
+	}
+	select {
+	case <-done:
+		return
+	default:
+	}
+	cmd.Process.Signal(syscall.SIGTERM)
+	select {
+	case <-done:
+	case <-time.After(stopLimit):
+		cmd.Process.Kill()
+		<-done
+	}
+}
+
+func (t *local) Restart(ctx context.Context) (time.Duration, error) {
+	t.stop()
+	return t.start(ctx)
+}
+
+func (t *local) Close() error {
+	t.stop()
+	return nil
+}

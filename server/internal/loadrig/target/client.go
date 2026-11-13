@@ -1,0 +1,124 @@
+package target
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/cookiejar"
+	"time"
+
+	"hyperdrop/server/internal/loadrig/report"
+)
+
+const (
+	// requestTimeout bounds one request including its body.
+	requestTimeout = 5 * time.Minute
+	// errorBodyPeek is how much of an error answer is read to find its code.
+	errorBodyPeek = 64 << 10
+	// idleConnsPerHost is how many keep-alive connections one client holds.
+	idleConnsPerHost = 256
+)
+
+// Client drives a Target from one source address and records every answer.
+type Client struct {
+	t    Target
+	rec  *report.Recorder
+	tr   *http.Transport
+	http *http.Client
+}
+
+// NewClient makes a client whose connections leave from source (the default
+// address when nil), with keep-alives, no redirect following and no cookies.
+func NewClient(t Target, rec *report.Recorder, source net.IP) *Client {
+	d := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+	if source != nil {
+		d.LocalAddr = &net.TCPAddr{IP: source}
+	}
+	tr := &http.Transport{
+		DialContext:         d.DialContext,
+		MaxIdleConnsPerHost: idleConnsPerHost,
+		IdleConnTimeout:     90 * time.Second,
+	}
+	return &Client{t: t, rec: rec, tr: tr, http: newHTTP(tr, nil)}
+}
+
+func newHTTP(tr *http.Transport, jar http.CookieJar) *http.Client {
+	return &http.Client{
+		Transport: tr,
+		Timeout:   requestTimeout,
+		Jar:       jar,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
+// WithJar returns a copy that shares the connections and keeps its own
+// cookies, for a scenario that plays a visitor.
+func (c *Client) WithJar() *Client {
+	jar, _ := cookiejar.New(nil)
+	cp := *c
+	cp.http = newHTTP(c.tr, jar)
+	return &cp
+}
+
+// Close drops the client's idle connections.
+func (c *Client) Close() { c.tr.CloseIdleConnections() }
+
+// Do sends one request and records exactly one observation under op: the
+// time from just before the request to the end of reading the answer, the
+// status and the "code" of a JSON error body. A transport error is recorded
+// with Fail. A non-nil check runs with a readable body; its error is
+// recorded with Wrong and returned. The body is always drained and closed.
+func (c *Client) Do(ctx context.Context, op, method, path, token string, body io.Reader, check func(*http.Response) error) error {
+	req, err := http.NewRequestWithContext(ctx, method, c.t.BaseURL()+path, body)
+	if err != nil {
+		c.rec.Fail(op, err)
+		return err
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	start := time.Now()
+	resp, err := c.http.Do(req)
+	if err != nil {
+		c.rec.Fail(op, err)
+		return err
+	}
+	defer resp.Body.Close()
+	var code string
+	if resp.StatusCode >= 400 {
+		peek, _ := io.ReadAll(io.LimitReader(resp.Body, errorBodyPeek))
+		code = errorCode(peek)
+		resp.Body = io.NopCloser(io.MultiReader(bytes.NewReader(peek), resp.Body))
+	}
+	var checkErr error
+	if check != nil {
+		checkErr = check(resp)
+	}
+	_, drainErr := io.Copy(io.Discard, resp.Body)
+	took := time.Since(start)
+	if drainErr != nil && checkErr == nil {
+		c.rec.Fail(op, drainErr)
+		return drainErr
+	}
+	c.rec.Observe(op, took, resp.StatusCode, code)
+	if checkErr != nil {
+		c.rec.Wrong(op, checkErr.Error())
+	}
+	return checkErr
+}
+
+// errorCode is the "code" field of a JSON error body, empty otherwise.
+func errorCode(b []byte) string {
+	var e struct {
+		Code string `json:"code"`
+	}
+	if json.Unmarshal(b, &e) != nil {
+		return ""
+	}
+	return e.Code
+}
