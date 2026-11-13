@@ -414,11 +414,7 @@ func (db *DB) CommitFile(in CommitInput) (f File, err error) {
 // slugs in paths order, for the caller to remove the tiles they named; it is
 // nil whenever err is set.
 func (db *DB) RemoveFiles(shareID string, paths []string) (d Share, slugs []string, err error) {
-	err = db.commit(func(tx *sql.Tx) error {
-		h, err := readHead(tx, shareID)
-		if err != nil {
-			return err
-		}
+	d, err = db.editShare(shareID, 0, func(tx *sql.Tx, _ shareHead) error {
 		for _, p := range paths {
 			var slug string
 			err := tx.QueryRow(`DELETE FROM files WHERE share_id = ? AND path = ? RETURNING slug`, shareID, p).Scan(&slug)
@@ -436,8 +432,7 @@ func (db *DB) RemoveFiles(shareID string, paths []string) (d Share, slugs []stri
 		if err := clearDanglingEntry(tx, shareID); err != nil {
 			return err
 		}
-		d, err = finishShareWrite(tx, h, shareID, 0)
-		return err
+		return nil
 	})
 	if err != nil {
 		slugs = nil
@@ -460,11 +455,7 @@ func (db *DB) ReplaceEntry(shareID, newPath, oldPath string) (d Share, err error
 	if newPath == oldPath {
 		return db.Share(shareID)
 	}
-	err = db.commit(func(tx *sql.Tx) error {
-		h, err := readHead(tx, shareID)
-		if err != nil {
-			return err
-		}
+	d, err = db.editShare(shareID, 0, func(tx *sql.Tx, _ shareHead) error {
 		old, err := scanFile(tx, shareID, oldPath)
 		if err != nil {
 			return err
@@ -487,8 +478,7 @@ func (db *DB) ReplaceEntry(shareID, newPath, oldPath string) (d Share, err error
 		if err := pruneGalleryRows(tx, shareID); err != nil {
 			return err
 		}
-		d, err = finishShareWrite(tx, h, shareID, 0)
-		return err
+		return nil
 	})
 	return
 }
@@ -503,11 +493,7 @@ func (db *DB) ReplaceAll(shareID, newPath string) (d Share, err error) {
 	if !shareid.ValidRelPath(newPath) {
 		return Share{}, fmt.Errorf("%w: replace-all", ErrBadRequest)
 	}
-	err = db.commit(func(tx *sql.Tx) error {
-		h, err := readHead(tx, shareID)
-		if err != nil {
-			return err
-		}
+	d, err = db.editShare(shareID, 0, func(tx *sql.Tx, _ shareHead) error {
 		if _, err := scanFile(tx, shareID, newPath); err != nil {
 			return err
 		}
@@ -562,8 +548,7 @@ func (db *DB) ReplaceAll(shareID, newPath string) (d Share, err error) {
 				return err
 			}
 		}
-		d, err = finishShareWrite(tx, h, shareID, 0)
-		return err
+		return nil
 	})
 	return
 }
@@ -583,11 +568,7 @@ func (db *DB) MoveEntries(shareID, from, to string) (d Share, err error) {
 	if under(to, from) {
 		return Share{}, ErrIntoItself
 	}
-	err = db.commit(func(tx *sql.Tx) error {
-		h, err := readHead(tx, shareID)
-		if err != nil {
-			return err
-		}
+	d, err = db.editShare(shareID, 0, func(tx *sql.Tx, _ shareHead) error {
 		// On a volume that folds case, to takes the spelling of what stays
 		// (Spelling), so a destination the volume takes for a staying entry
 		// meets it exactly below; and a destination the volume puts beneath
@@ -661,8 +642,7 @@ func (db *DB) MoveEntries(shareID, from, to string) (d Share, err error) {
 				return err
 			}
 		}
-		d, err = finishShareWrite(tx, h, shareID, 0)
-		return err
+		return nil
 	})
 	return
 }

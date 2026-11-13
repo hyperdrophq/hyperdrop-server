@@ -16,11 +16,7 @@ func (db *DB) AddFolder(shareID, rel string) (d Share, err error) {
 	if !shareid.ValidRelPath(rel) {
 		return Share{}, fmt.Errorf("%w: folder %q", ErrBadRequest, rel)
 	}
-	err = db.commit(func(tx *sql.Tx) error {
-		h, err := readHead(tx, shareID)
-		if err != nil {
-			return err
-		}
+	d, err = db.editShare(shareID, 0, func(tx *sql.Tx, _ shareHead) error {
 		// On a volume that folds case a folder folding onto an entry is that
 		// entry, which the check below then refuses.
 		if rel, err = db.spell(tx, shareID, rel, ""); err != nil {
@@ -48,8 +44,7 @@ func (db *DB) AddFolder(shareID, rel string) (d Share, err error) {
 		if _, err := tx.Exec(`INSERT INTO folders(share_id, path, fold_key) VALUES(?, ?, ?)`, shareID, rel, foldKey(rel)); err != nil {
 			return err
 		}
-		d, err = finishShareWrite(tx, h, shareID, 0)
-		return err
+		return nil
 	})
 	return
 }
@@ -61,11 +56,7 @@ func (db *DB) RemoveFolder(shareID, rel string) (d Share, err error) {
 	if !shareid.ValidRelPath(rel) {
 		return Share{}, fmt.Errorf("%w: folder %q", ErrBadRequest, rel)
 	}
-	err = db.commit(func(tx *sql.Tx) error {
-		h, err := readHead(tx, shareID)
-		if err != nil {
-			return err
-		}
+	d, err = db.editShare(shareID, 0, func(tx *sql.Tx, _ shareHead) error {
 		lo, hi := beneath(rel)
 		var n int
 		if err := tx.QueryRow(`SELECT count(*) FROM files WHERE share_id = ? AND (path = ? OR (path >= ? AND path < ?))`,
@@ -83,8 +74,7 @@ func (db *DB) RemoveFolder(shareID, rel string) (d Share, err error) {
 		if k, _ := res.RowsAffected(); k == 0 {
 			return notFound("folder " + rel)
 		}
-		d, err = finishShareWrite(tx, h, shareID, 0)
-		return err
+		return nil
 	})
 	return
 }

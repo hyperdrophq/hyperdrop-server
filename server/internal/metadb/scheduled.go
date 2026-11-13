@@ -22,11 +22,7 @@ func (db *DB) Schedule(id string, actions ...Scheduled) (d Share, err error) {
 			return Share{}, fmt.Errorf("%w: scheduled kind %q", ErrBadRequest, a.Kind)
 		}
 	}
-	err = db.commit(func(tx *sql.Tx) error {
-		h, err := readHead(tx, id)
-		if err != nil {
-			return err
-		}
+	d, err = db.editShare(id, editWindow, func(tx *sql.Tx, _ shareHead) error {
 		for _, a := range actions {
 			hash := nullIfEmpty(a.PasswordHash)
 			if _, err := tx.Exec(`INSERT INTO scheduled(share_id, kind, apply_at, clear, password_hash, password_sealed, expires_at) VALUES(?, ?, ?, ?, ?, ?, ?)
@@ -36,8 +32,7 @@ func (db *DB) Schedule(id string, actions ...Scheduled) (d Share, err error) {
 				return err
 			}
 		}
-		d, err = finishShareWrite(tx, h, id, editWindow)
-		return err
+		return nil
 	})
 	return
 }
@@ -47,23 +42,13 @@ func (db *DB) CancelScheduled(id, kind string) (d Share, err error) {
 	if kind != "all" && !validKind(kind) {
 		return Share{}, fmt.Errorf("%w: cancel kind %q", ErrBadRequest, kind)
 	}
-	err = db.commit(func(tx *sql.Tx) error {
-		h, err := readHead(tx, id)
-		if err != nil {
-			return err
-		}
+	return db.editShare(id, editWindow, func(tx *sql.Tx, _ shareHead) error {
 		if kind == "all" {
-			_, err = tx.Exec(`DELETE FROM scheduled WHERE share_id = ?`, id)
-		} else {
-			err = cancelScheduled(tx, id, kind)
-		}
-		if err != nil {
+			_, err := tx.Exec(`DELETE FROM scheduled WHERE share_id = ?`, id)
 			return err
 		}
-		d, err = finishShareWrite(tx, h, id, editWindow)
-		return err
+		return cancelScheduled(tx, id, kind)
 	})
-	return
 }
 
 // cancelScheduled discards the share's pending change of one kind.
