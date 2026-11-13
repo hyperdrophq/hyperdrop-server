@@ -1,0 +1,397 @@
+package scenario
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"hyperdrop/server/internal/housekeep"
+	"hyperdrop/server/internal/loadrig/report"
+	"hyperdrop/server/internal/loadrig/target"
+	"hyperdrop/server/internal/loadrig/volume"
+	"hyperdrop/server/internal/metadb"
+)
+
+// testShares is the size of the test volumes: the smallest plan that holds
+// every kind the scenarios read (shares at the file cap, expired shares,
+// single-file shares of the largest account). The three cap shares, 60,000
+// files, are most of what generating one costs.
+const testShares = 300
+
+// testScale shrinks repetitions and holds so a scenario runs in seconds.
+const testScale = 0.1
+
+var (
+	scratch string
+
+	buildOnce  sync.Once
+	binaryPath string
+	buildErr   error
+
+	volumes   sync.Map // name -> *testVolume
+	volumesMu sync.Mutex
+)
+
+type testVolume struct {
+	once sync.Once
+	dir  string
+	man  volume.Manifest
+	err  error
+}
+
+func TestMain(m *testing.M) {
+	var err error
+	scratch, err = os.MkdirTemp("", "loadrig-scenario-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	code := m.Run()
+	os.RemoveAll(scratch)
+	os.Exit(code)
+}
+
+func serverBinary(t *testing.T) string {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("starts a server")
+	}
+	buildOnce.Do(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer cancel()
+		binaryPath, buildErr = target.BuildServer(ctx, "../../..", scratch)
+	})
+	if buildErr != nil {
+		t.Fatal(buildErr)
+	}
+	return binaryPath
+}
+
+// generated is the volume called name, generated once per test binary. A
+// test that changes a volume beyond what a first boot does uses a name of
+// its own.
+func generated(t *testing.T, name string) (string, volume.Manifest) {
+	t.Helper()
+	v, _ := volumes.LoadOrStore(name, &testVolume{})
+	tv := v.(*testVolume)
+	tv.once.Do(func() {
+		tv.dir = filepath.Join(scratch, name)
+		if tv.err = os.Mkdir(tv.dir, 0o755); tv.err != nil {
+			return
+		}
+		tv.man, tv.err = volume.Generate(context.Background(), volume.Options{Dir: tv.dir, Plan: volume.NewPlan(testShares, 1)})
+	})
+	if tv.err != nil {
+		t.Fatal(tv.err)
+	}
+	return tv.dir, tv.man
+}
+
+// start runs a server on the named volume for the length of the test.
+func start(t *testing.T, name string) (target.Target, Env) {
+	t.Helper()
+	bin := serverBinary(t)
+	dir, man := generated(t, name)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	tg, err := target.StartLocal(ctx, bin, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tg.Close() })
+	return tg, Env{Target: tg, Volume: man, Plan: man.Plan, Scale: testScale}
+}
+
+func settle(t *testing.T, tg target.Target) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if _, err := tg.WaitLog(ctx, firstPassPrefix); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func run(t *testing.T, s Scenario, e Env) report.Scenario {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	return RunOne(ctx, s, e)
+}
+
+func byName(t *testing.T, name string) Scenario {
+	t.Helper()
+	for _, s := range All() {
+		if s.Name == name {
+			return s
+		}
+	}
+	t.Fatalf("no scenario %q", name)
+	return Scenario{}
+}
+
+func opNamed(sc report.Scenario, name string) (report.Op, bool) {
+	for _, o := range sc.Ops {
+		if o.Name == name {
+			return o, true
+		}
+	}
+	return report.Op{}, false
+}
+
+func valueNamed(sc report.Scenario, name string) (report.Value, bool) {
+	for _, v := range sc.Values {
+		if v.Name == name {
+			return v, true
+		}
+	}
+	return report.Value{}, false
+}
+
+func completed(t *testing.T, sc report.Scenario) {
+	t.Helper()
+	if sc.Failed != "" || sc.Skipped != "" {
+		t.Fatalf("%s: failed %q, skipped %q", sc.Name, sc.Failed, sc.Skipped)
+	}
+}
+
+func TestAllRunsHousekeepingBeforeStartupBeforeReads(t *testing.T) {
+	var names []string
+	for _, s := range All() {
+		if s.Run == nil || s.About == "" {
+			t.Fatalf("%q has no Run or no About", s.Name)
+		}
+		names = append(names, s.Name)
+	}
+	if got := strings.Join(names, ","); !strings.HasPrefix(got, "housekeeping,startup,reads") {
+		t.Fatalf("All() = %s", got)
+	}
+}
+
+func TestTheLinesReadAreTheOnesTheServerLogs(t *testing.T) {
+	first := housekeep.Result{First: true, Took: 1500 * time.Millisecond,
+		Steps: []housekeep.Step{{Name: "expiry", Took: 800 * time.Millisecond}, {Name: "integrity", Took: 25 * time.Millisecond}}}
+	line := first.Timing()
+	if !strings.HasPrefix(line, firstPassPrefix) {
+		t.Fatalf("first pass line %q lacks %q", line, firstPassPrefix)
+	}
+	p, err := parsePass(line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.total != 1500*time.Millisecond || len(p.steps) != 2 ||
+		p.steps[0] != (passStep{"expiry", 800 * time.Millisecond}) || p.steps[1] != (passStep{"integrity", 25 * time.Millisecond}) {
+		t.Fatalf("parsePass(%q) = %+v", line, p)
+	}
+	quick := housekeep.Result{First: true, Took: 4 * time.Millisecond}
+	if p, err := parsePass(quick.Timing()); err != nil || p.total != 4*time.Millisecond || len(p.steps) != 0 {
+		t.Fatalf("parsePass(%q) = %+v, %v", quick.Timing(), p, err)
+	}
+	lines := housekeep.Result{Expired: 1234}.Lines()
+	if len(lines) != 1 {
+		t.Fatalf("Lines() = %q", lines)
+	}
+	if n, ok, err := parseRemoved(lines[0]); err != nil || !ok || n != 1234 {
+		t.Fatalf("parseRemoved(%q) = %d, %v, %v", lines[0], n, ok, err)
+	}
+}
+
+func TestLocalScenariosSkipAServerNamedByURL(t *testing.T) {
+	e := Env{Target: target.Remote("http://127.0.0.1:1"), Scale: testScale}
+	for _, name := range []string{"startup", "housekeeping"} {
+		sc := RunOne(context.Background(), byName(t, name), e)
+		if sc.Skipped == "" || sc.Failed != "" || len(sc.Ops) != 0 {
+			t.Fatalf("%s against a remote server: %+v", name, sc)
+		}
+	}
+}
+
+// largestOwner is the plan's largest account and how many shares the
+// default listing shows it once the first pass has run: inboxes are listed
+// apart and expired shares are gone.
+func largestOwner(p volume.Plan) (owner string, listed int) {
+	owner, _ = p.Largest()
+	for i := 0; i < p.Shares; i++ {
+		if s := p.Share(i); s.Owner == owner && s.Kind != volume.Inbox && s.Kind != volume.Expired {
+			listed++
+		}
+	}
+	return owner, listed
+}
+
+func TestReadsRecordsEveryReadAndWalksEveryPage(t *testing.T) {
+	tg, e := start(t, "shared")
+	settle(t, tg)
+	sc := run(t, byName(t, "reads"), e)
+	completed(t, sc)
+	for _, name := range []string{opListPage, opListSearch, opWalkPage, opWalk, opUsage, opCapShare, opPublicListing, opListPageParallel, opUsageParallel} {
+		o, ok := opNamed(sc, name)
+		if !ok || o.Count == 0 {
+			t.Fatalf("op %q missing: %+v", name, sc.Ops)
+		}
+		if o.Wrong != 0 {
+			t.Fatalf("op %q: %d wrong %q, answers %v", name, o.Wrong, o.WrongReasons, o.ByAnswer)
+		}
+	}
+	_, listed := largestOwner(e.Plan)
+	wantPages := (listed + metadb.MaxListLimit - 1) / metadb.MaxListLimit
+	if v, ok := valueNamed(sc, valWalkPages); !ok || int(v.V) != wantPages {
+		t.Fatalf("walk pages = %+v, want %d", v, wantPages)
+	}
+	if v, ok := valueNamed(sc, valWalkShares); !ok || int(v.V) != listed {
+		t.Fatalf("walk shares = %+v, want %d", v, listed)
+	}
+}
+
+func TestHousekeepingMeasuresTheSweepOfTheExpiredShares(t *testing.T) {
+	tg, e := start(t, "housekeeping")
+	sc := run(t, byName(t, "housekeeping"), e)
+	completed(t, sc)
+
+	var expired []volume.ShareSpec
+	for i := 0; i < e.Plan.Shares; i++ {
+		if s := e.Plan.Share(i); s.Kind == volume.Expired {
+			expired = append(expired, s)
+		}
+	}
+	if v, ok := valueNamed(sc, valRemoved); !ok || int(v.V) != len(expired) || len(expired) == 0 {
+		t.Fatalf("removed = %+v, want %d", v, len(expired))
+	}
+	if _, ok := valueNamed(sc, valFirstPass); !ok {
+		t.Fatalf("no %q value: %+v", valFirstPass, sc.Values)
+	}
+	for _, name := range []string{opListAfter, opDownloadAfter, opExpiredGone} {
+		if o, ok := opNamed(sc, name); !ok || o.Count == 0 || o.Wrong != 0 {
+			t.Fatalf("op %q: %+v (all: %+v)", name, o, sc.Ops)
+		}
+	}
+
+	tokens := map[string]string{}
+	for _, a := range e.Volume.Accounts {
+		tokens[a.Name] = a.Token
+	}
+	for _, s := range expired {
+		for _, probe := range []struct{ path, token string }{{"/api/shares/" + s.ID, tokens[s.Owner]}, {"/share/" + s.ID, ""}} {
+			req, _ := http.NewRequest(http.MethodGet, tg.BaseURL()+probe.path, nil)
+			if probe.token != "" {
+				req.Header.Set("Authorization", "Bearer "+probe.token)
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusNotFound {
+				t.Fatalf("expired share %s: %s answered %d", s.ID, probe.path, resp.StatusCode)
+			}
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	if _, err := tg.Restart(ctx); err != nil {
+		t.Fatal(err)
+	}
+	again := run(t, byName(t, "housekeeping"), e)
+	if again.Skipped != "already swept" {
+		t.Fatalf("a run on the swept volume: %+v", again)
+	}
+}
+
+// passingTarget is a server whose first pass is logged once release is
+// closed.
+type passingTarget struct {
+	target.Target
+	release chan struct{}
+}
+
+func (p passingTarget) WaitLog(ctx context.Context, prefix string) (string, error) {
+	select {
+	case <-p.release:
+		return firstPassPrefix + "2s (expiry 1.5s)", nil
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+func (p passingTarget) Alive() bool { return true }
+
+func TestDuringRequestsUntilThePassIsLogged(t *testing.T) {
+	release := make(chan struct{})
+	e := Env{Target: passingTarget{release: release}}
+	rec := report.NewRecorder()
+	var lists, downloads atomic.Int64
+	list := func(op string) error {
+		rec.Observe(op, time.Millisecond, http.StatusOK, "")
+		if lists.Add(1) == 3 {
+			close(release)
+		}
+		return nil
+	}
+	download := func(op string) error {
+		rec.Observe(op, time.Millisecond, http.StatusOK, "")
+		downloads.Add(1)
+		return nil
+	}
+	line, err := during(context.Background(), e, rec, list, download)
+	if err != nil || !strings.HasPrefix(line, firstPassPrefix) {
+		t.Fatalf("during = %q, %v", line, err)
+	}
+	if lists.Load() < 3 || downloads.Load() != lists.Load() {
+		t.Fatalf("%d list and %d download requests", lists.Load(), downloads.Load())
+	}
+	sc := rec.Scenario("housekeeping", time.Second)
+	if v, ok := valueNamed(sc, valDuring); !ok || int(v.V) != int(lists.Load()+downloads.Load()) {
+		t.Fatalf("%s = %+v", valDuring, v)
+	}
+}
+
+func TestStartupReportsBootFirstPassAndMemory(t *testing.T) {
+	_, e := start(t, "shared")
+	sc := run(t, byName(t, "startup"), e)
+	completed(t, sc)
+	for _, name := range []string{valHealthyAfter, valFirstPassAfter, valPeakToFirstPass, memoryAfterName(e.hold(memoryHold))} {
+		v, ok := valueNamed(sc, name)
+		if !ok || v.NotAvailable != "" || v.V <= 0 {
+			t.Fatalf("value %q = %+v (all: %+v)", name, v, sc.Values)
+		}
+	}
+}
+
+// dyingTarget stops the server it wraps once the rig has asked for its
+// address after more than calls requests.
+type dyingTarget struct {
+	target.Target
+	calls atomic.Int64
+	after int64
+	once  sync.Once
+}
+
+func (d *dyingTarget) BaseURL() string {
+	if d.calls.Add(1) > d.after {
+		d.once.Do(func() { go d.Target.Close() })
+	}
+	return d.Target.BaseURL()
+}
+
+func TestATargetThatDiesMidScenarioFailsAndKeepsItsOps(t *testing.T) {
+	tg, e := start(t, "shared")
+	settle(t, tg)
+	e.Target = &dyingTarget{Target: tg, after: 8}
+	sc := run(t, byName(t, "reads"), e)
+	if sc.Failed == "" || sc.Skipped != "" {
+		t.Fatalf("reads on a dying server: %+v", sc)
+	}
+	if len(sc.Ops) == 0 {
+		t.Fatal("no ops kept")
+	}
+	if !strings.Contains(sc.Failed, "housekeeping") {
+		t.Fatalf("failure carries no log lines: %q", sc.Failed)
+	}
+}
