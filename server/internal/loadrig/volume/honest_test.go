@@ -208,6 +208,10 @@ var shareTables = map[string]tableRule{
 	"file_links":    {empty: true},
 }
 
+// ownerStats is how an owner's owner_stats row is compared, under the same
+// rule as the share tables: every column named.
+var ownerStats = tableRule{exact: []string{"owner", "shares", "bytes", "committed"}}
+
 // checkRuleColumns fails on a column of table the rule neither compares nor
 // normalises, and on a name in the rule the table does not have, so a new or
 // misspelled column cannot pass unseen.
@@ -276,7 +280,14 @@ func rowsOf(t *testing.T, db *sql.DB, table, id string) []map[string]any {
 	if table == "shares" {
 		key = "id"
 	}
-	rows, err := db.Query(`SELECT * FROM `+table+` WHERE `+key+` = ?`, id)
+	return rowsWhere(t, db, table, key, id)
+}
+
+// rowsWhere reads a table's rows whose column key holds val, each as column
+// to value; a changes table's rows are cut to the newest.
+func rowsWhere(t *testing.T, db *sql.DB, table, key, val string) []map[string]any {
+	t.Helper()
+	rows, err := db.Query(`SELECT * FROM `+table+` WHERE `+key+` = ?`, val)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -476,17 +487,14 @@ func TestGeneratedSharesMatchAPICreatedOnes(t *testing.T) {
 			t.Errorf("%v share %s: directories differ\n api: %v\n gen: %v", s.Kind, s.ID, ta, tb)
 		}
 	}
+	checkRuleColumns(t, "owner_stats", ownerStats, columnsOf(t, a.db, "owner_stats"))
 	for o := range owners {
-		stat := func(v volumeDB) string {
-			var shares, bytes, committed int64
-			if err := v.db.QueryRow(`SELECT shares, bytes, committed FROM owner_stats WHERE owner = ?`, o).
-				Scan(&shares, &bytes, &committed); err != nil {
-				t.Fatal(err)
-			}
-			return fmt.Sprintf("%d shares, %d bytes, %d committed", shares, bytes, committed)
+		ra, rb := rowsWhere(t, a.db, "owner_stats", "owner", o), rowsWhere(t, b.db, "owner_stats", "owner", o)
+		if len(ra) != 1 {
+			t.Errorf("owner_stats holds %d API rows of %s, want one", len(ra), o)
 		}
-		if sa, sb := stat(a), stat(b); sa != sb {
-			t.Errorf("owner_stats of %s: api %s, generated %s", o, sa, sb)
+		if ca, cb := compared(a, ownerStats, ra), compared(b, ownerStats, rb); !slices.Equal(ca, cb) {
+			t.Errorf("owner_stats of %s differ\n api: %v\n gen: %v", o, ca, cb)
 		}
 	}
 }
@@ -595,4 +603,40 @@ func journalIDs(t *testing.T, db *sql.DB) []string {
 		out = append(out, id)
 	}
 	return out
+}
+
+// TestFinishRefusesALogItCouldNotEmpty holds a read transaction open on the
+// database while finish checkpoints it, so the checkpoint cannot empty the
+// log, and holds finish to an error rather than a volume marked complete
+// with its rows still in the log.
+func TestFinishRefusesALogItCouldNotEmpty(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "gen")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	w, err := openWriter(dir, NewPlan(300, 1), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.close()
+	if _, err := w.accounts(); err != nil {
+		t.Fatal(err)
+	}
+	reader := openCompared(t, dir).db
+	tx, err := reader.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var n int
+	if err := tx.QueryRow(`SELECT count(*) FROM users`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.bulk.Exec(`INSERT INTO owner_stats(owner, shares, bytes, committed) VALUES(?, 0, 0, 0)
+		ON CONFLICT(owner) DO UPDATE SET shares = shares`, w.plan.Account(0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.finish(); err == nil || !strings.Contains(err.Error(), "checkpoint") {
+		t.Fatalf("finish with a reader holding the log = %v, want the checkpoint's refusal", err)
+	}
 }

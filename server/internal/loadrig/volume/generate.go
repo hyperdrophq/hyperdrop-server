@@ -745,8 +745,14 @@ func (w *writer) finish() error {
 	if err := w.db.Optimize(); err != nil {
 		return err
 	}
-	if _, err := w.bulk.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+	// The checkpoint answers one row: busy is 1 when a reader kept it from
+	// copying the whole log into the file and emptying the log.
+	var busy, logFrames, checkpointed int
+	if err := w.bulk.QueryRow(`PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &logFrames, &checkpointed); err != nil {
 		return err
+	}
+	if busy != 0 {
+		return fmt.Errorf("the checkpoint of the database's log did not finish: %d of %d frames copied", checkpointed, logFrames)
 	}
 	w.close()
 	f, err := os.Open(filepath.Join(w.dir, metadb.FileName))
