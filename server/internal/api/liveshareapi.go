@@ -463,14 +463,11 @@ func (u liveShareUpdate) any() bool {
 // readLiveShareBody reads a live share request body, answering 413 itself
 // when it is over liveShareBodyLimit.
 func readLiveShareBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, liveShareBodyLimit))
-	if err != nil {
+	return readCapped(w, r, liveShareBodyLimit, func(w http.ResponseWriter) {
 		writeErrorCode(w, http.StatusRequestEntityTooLarge, "body-too-large",
 			fmt.Sprintf("live share request over %d bytes; a live share describes at most %d files",
 				liveShareBodyLimit, liveShareManifestMaxFiles))
-		return nil, false
-	}
-	return body, true
+	})
 }
 
 // toLiveFiles converts a request's file list to the registry's.

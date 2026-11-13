@@ -6,7 +6,6 @@ import (
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/shareid"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -87,15 +86,18 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 		// lists under its own name. Exclusive with Source.
 		Sources []string `json:"sources"`
 	}
-	// A LimitReader would truncate an oversized manifest into invalid JSON and
-	// report it as a syntax error, which is exactly how a 765k-file folder
-	// share fails to explain itself. MaxBytesReader makes the size the error.
-	if body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, createBodyLimit)); err != nil {
+	// An oversized manifest is answered as a size, never as a JSON syntax
+	// error: readCapped reads through http.MaxBytesReader, not a truncating
+	// reader.
+	body, ok := readCapped(w, r, createBodyLimit, func(w http.ResponseWriter) {
 		writeErrorCode(w, http.StatusRequestEntityTooLarge, "body-too-large",
 			fmt.Sprintf("share request too large (limit %d bytes): send at most %d files in the manifest",
 				createBodyLimit, maxManifestFiles))
+	})
+	if !ok {
 		return
-	} else if len(body) > 0 {
+	}
+	if len(body) > 0 {
 		if err := decodeRequest(body, &req); err != nil {
 			writeError(w, http.StatusBadRequest, badJSONMessage(err))
 			return

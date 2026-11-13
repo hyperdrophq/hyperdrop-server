@@ -146,6 +146,19 @@ func (b requestBody) refusal(err error) error {
 	return errBodyIncomplete(err)
 }
 
+// readCapped reads r's whole body, which may be at most max bytes. A longer
+// body, or a body that stops arriving, gets tooLarge written and reports
+// false; http.MaxBytesReader also marks the connection to close, since the
+// rest of the body is never read.
+func readCapped(w http.ResponseWriter, r *http.Request, max int64, tooLarge func(http.ResponseWriter)) ([]byte, bool) {
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, max))
+	if err != nil {
+		tooLarge(w)
+		return nil, false
+	}
+	return data, true
+}
+
 // decodeOptionalJSONBody is decodeJSONBody for a route whose body may be
 // absent: an empty body leaves dst as it is and reports true.
 func decodeOptionalJSONBody(w http.ResponseWriter, r *http.Request, limit int64, dst any) bool {
