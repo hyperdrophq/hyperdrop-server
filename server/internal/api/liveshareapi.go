@@ -29,7 +29,7 @@ const liveSharePark = 20 * time.Second
 const liveShareFailBodyLimit = 4 << 10
 
 // newLiveShareID wraps a raw id minter so it never hands out an id the
-// database already holds (see newHandler in api.go for why that collision
+// database already holds (see newHandler in server.go for why that collision
 // would make the live share permanently unreachable). Factored out as a
 // function of mint/exists, rather than inlined as a closure over *metadb.DB,
 // purely so the loop itself is unit-testable without forcing a real

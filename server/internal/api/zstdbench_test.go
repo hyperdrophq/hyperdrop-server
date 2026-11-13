@@ -41,7 +41,7 @@ func zstdEncode(b *testing.B, data []byte) []byte {
 }
 
 // BenchmarkUploadDecode measures the upload path's zstd decode: the pooled
-// single-concurrency decoder from api.go, reading exactly as uploadFile does.
+// single-concurrency decoder from body.go, reading exactly as uploadFile does.
 // Reported b/s are ORIGINAL bytes per second, i.e. the rate at which a
 // compressed upload can be turned back into stored content.
 //

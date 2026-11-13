@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/klauspost/compress/zstd"
@@ -204,3 +205,34 @@ func badJSONMessage(err error) string {
 	}
 	return "invalid JSON"
 }
+
+// zstdDecoders pools stream decoders across compressed PUTs: building one
+// per request is expensive; klauspost's documented reuse is Reset per stream.
+// Pooled decoders are never Closed.
+//
+// Decoders are bounded in memory, not in CPU: decode measures 12 to 15 GB/s
+// per core, ~100x what a 1 Gbit/s link delivers (BenchmarkUploadDecode). A
+// decoder buffers twice the window a frame declares, so zstdMaxWindow bounds
+// a frame's declared window and, as the decoder's memory bound, a
+// single-segment frame's content size, which stands in for its window; and
+// zstdSlots admits at most eight decoders at once, so decoder memory is
+// capped at 8 x 16 MiB = 128 MiB however many uploads arrive.
+var zstdDecoders = sync.Pool{New: func() any {
+	zr, _ := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1),
+		zstd.WithDecoderMaxWindow(zstdMaxWindow), zstd.WithDecoderMaxMemory(zstdMaxWindow))
+	return zr
+}}
+
+// zstdSlots holds one token per decoder in use. decodeBody takes one before
+// it draws a decoder and returns it from its cleanup (or at once, on a
+// refusal); a request that finds all eight taken waits up to zstdSlotWait,
+// then answers 503 busy.
+var zstdSlots = make(chan struct{}, 8)
+
+// zstdSlotWait is how long a compressed upload waits for a decoder slot.
+var zstdSlotWait = 20 * time.Second
+
+// zstdMaxWindow is the largest window a compressed upload may declare: twice
+// the 8 MiB the reference client's encoder uses at every level
+// (core/api compress.go), so a stream past it is refused as a bad request.
+const zstdMaxWindow = 16 << 20

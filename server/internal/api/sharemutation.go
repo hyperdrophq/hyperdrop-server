@@ -5,6 +5,7 @@ import (
 	"log"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -513,4 +514,207 @@ const maxRequestSeconds = 100 * 365 * 24 * 60 * 60
 // maxRequestSeconds.
 func afterSeconds(now time.Time, secs int64) time.Time {
 	return now.Add(time.Duration(min(secs, maxRequestSeconds)) * time.Second)
+}
+
+// shareUpdate is the PATCH /api/shares/{id} body. A named type rather than an
+// anonymous struct so the questions asked of it (is anything set? which fields
+// belong to an inbox?) can be methods beside the fields they read,
+// instead of three long conjunctions inside the handler.
+type shareUpdate struct {
+	// Pointer semantics: absent = leave unchanged. "" removes the
+	// password; expiresInSeconds 0 removes the expiry.
+	Password         *string `json:"password"`
+	ExpiresInSeconds *int64  `json:"expiresInSeconds"`
+	// ApplyInSeconds > 0 schedules the change(s) instead of applying now.
+	ApplyInSeconds int64 `json:"applyInSeconds"`
+	// CancelPending: "password" | "expiry" | "all".
+	CancelPending string `json:"cancelPending"`
+	// Name: absent = unchanged. Unlike Password, "" is NOT "remove": a
+	// share has to have a name, so an empty one is a 400.
+	Name *string `json:"name"`
+	// Entry: absent = unchanged, "" = back to the file listing, a relpath
+	// = the page /share opens. Not checked against the file list, which may
+	// legitimately be empty when this is set: /share resolves it at serve time.
+	Entry *string `json:"entry"`
+	// Closed/Note mutate an inbox (refused on ordinary shares):
+	// closed stops the /receive page accepting uploads, note is its message.
+	Closed *bool   `json:"closed"`
+	Note   *string `json:"note"`
+	// Notify/SeenAt are inbox fields like Closed and Note.
+	Notify *bool      `json:"notify"`
+	SeenAt *time.Time `json:"seenAt"`
+	// MaxBytes/MaxFiles set an inbox's own caps: absent = unchanged, 0 = no
+	// cap of its own, negative = refused. A file cap above the server's bound
+	// is stored as the bound. Lowering a cap below what the inbox holds
+	// deletes nothing; the inbox reads full.
+	MaxBytes *int64 `json:"maxBytes"`
+	MaxFiles *int   `json:"maxFiles"`
+	// Sources replaces the share's sources, validated exactly like create.
+	// Refused on an inbox. An empty list is a share with no sources.
+	Sources *[]string `json:"sources"`
+	// Linked edits what each named source SHOWS of what its walk finds,
+	// applied per source and merged with what the share holds: a client that
+	// knows one source's change need not know the others'. Applied after
+	// Sources, so a source added in the same request can be fixed in it.
+	// Refused on an inbox, like Sources.
+	Linked map[string]linkedSourceEdit `json:"linked"`
+	// Media turns the share into a GALLERY, or back into a file listing.
+	// Asymmetric on purpose: false is always allowed, because a listing
+	// renders anything, while true is gated on every file that would be
+	// TILED being one a browser plays (see galleryRefusal).
+	Media *bool `json:"media"`
+	// Listing makes a one-file share open its file listing rather than
+	// the file. Symmetric, unlike Media: a listing renders anything, so
+	// both directions are always allowed.
+	Listing *bool `json:"listing"`
+	// Pinned pins the share to the top of the owner's list, or unpins it.
+	// Pinning an already pinned share keeps its pin time. Refused on an
+	// inbox, and never moves modifiedAt: the order of the owner's own list
+	// is not a change to the share.
+	Pinned *bool `json:"pinned"`
+	// pinAt is the pin time a new pin takes, set by a batch so every share
+	// it pins shares one time and keeps its place among the others; zero
+	// takes the edit's own time.
+	pinAt time.Time
+}
+
+// linkedSourceEdit is one source's instruction under shareUpdate.Linked.
+// Fixed true snapshots the source now (the server walks it and records what
+// it found), false returns it to live, absent leaves that alone. Hide takes
+// relpaths (source-relative) out of what the source shows; Show is the undo.
+type linkedSourceEdit struct {
+	Fixed *bool    `json:"fixed"`
+	Hide  []string `json:"hide"`
+	Show  []string `json:"show"`
+}
+
+func (e linkedSourceEdit) edit(source string) metadb.FilterEdit {
+	out := metadb.FilterEdit{Source: source, Hide: relPaths(e.Hide), Show: relPaths(e.Show)}
+	if e.Fixed != nil {
+		out.SetFixed, out.Fixed = true, *e.Fixed
+	}
+	return out
+}
+
+// any reports whether the request asks for anything at all. Every field is a
+// pointer or a zero-meaning-absent scalar, so "nothing to change" is a real
+// state a client can send by accident.
+func (u shareUpdate) any() bool {
+	return u.Password != nil || u.ExpiresInSeconds != nil || u.CancelPending != "" ||
+		u.Name != nil || u.Entry != nil || u.Closed != nil || u.Note != nil ||
+		u.Notify != nil || u.SeenAt != nil || u.Media != nil || u.Listing != nil ||
+		u.Sources != nil || len(u.Linked) > 0 || u.Pinned != nil ||
+		u.MaxBytes != nil || u.MaxFiles != nil
+}
+
+// inboxOnly reports whether the request touches a field that exists only on
+// an inbox.
+func (u shareUpdate) inboxOnly() bool {
+	return u.Closed != nil || u.Note != nil || u.Notify != nil || u.SeenAt != nil ||
+		u.MaxBytes != nil || u.MaxFiles != nil
+}
+
+// publishOnly reports whether the request touches a field that only a
+// PUBLISHED share has. An inbox's content is never served, so none of
+// these can apply to one.
+func (u shareUpdate) publishOnly() bool {
+	return u.Entry != nil || u.Media != nil || u.Listing != nil ||
+		u.ExpiresInSeconds != nil || u.ApplyInSeconds > 0 || u.Pinned != nil
+}
+
+// options turns the request into the row edit, plus the changes it asks to
+// be applied later.
+//
+// A name ALWAYS applies immediately, even beside a scheduled password or
+// expiry change: scheduling exists because an access decision has a "let it
+// lapse later" story, and a name has none. The same goes for what the link
+// opens. Only the password and the expiry are schedulable, which is why they
+// are the only two read under ApplyInSeconds == 0 here and answered as
+// scheduled changes when it is not.
+func (u shareUpdate) options(name, passwordHash string,
+	now time.Time) (metadb.UpdateOptions, []metadb.Scheduled) {
+	var o metadb.UpdateOptions
+	if u.Name != nil {
+		o.SetName, o.Name = true, name
+	}
+	if u.Entry != nil {
+		o.SetEntry, o.Entry = true, *u.Entry
+	}
+	if u.Media != nil {
+		o.SetMedia, o.Media = true, *u.Media
+	}
+	if u.Listing != nil {
+		o.SetListing, o.Listing = true, *u.Listing
+	}
+	if u.Closed != nil {
+		o.SetClosed, o.Closed = true, *u.Closed
+	}
+	if u.Note != nil {
+		o.SetNote, o.Note = true, strings.TrimSpace(*u.Note)
+	}
+	if u.Notify != nil {
+		o.SetNotify, o.Notify = true, *u.Notify
+	}
+	if u.SeenAt != nil {
+		o.SeenAt = u.SeenAt
+	}
+	if u.MaxBytes != nil {
+		o.SetMaxBytes, o.MaxBytes = true, *u.MaxBytes
+	}
+	if u.MaxFiles != nil {
+		o.SetMaxFiles, o.MaxFiles = true, min(*u.MaxFiles, metadb.InboxMaxFiles)
+	}
+	if u.Pinned != nil {
+		o.SetPinned, o.Pinned, o.PinnedAt = true, *u.Pinned, u.pinAt
+	}
+	if u.ApplyInSeconds <= 0 {
+		if u.Password != nil {
+			o.SetPassword, o.PasswordHash = true, passwordHash
+		}
+		if u.ExpiresInSeconds != nil {
+			o.SetExpiry, o.ExpiresAt = true, expiryAt(now, *u.ExpiresInSeconds)
+		}
+		return o, nil
+	}
+	applyAt := afterSeconds(now, u.ApplyInSeconds)
+	var actions []metadb.Scheduled
+	if u.Password != nil {
+		actions = append(actions, metadb.Scheduled{Kind: metadb.ScheduledPassword,
+			ApplyAt: applyAt, Clear: *u.Password == "", PasswordHash: passwordHash})
+	}
+	if u.ExpiresInSeconds != nil {
+		actions = append(actions, metadb.Scheduled{Kind: metadb.ScheduledExpiry, ApplyAt: applyAt,
+			Clear: *u.ExpiresInSeconds == 0, ExpiresAt: expiryAt(applyAt, *u.ExpiresInSeconds)})
+	}
+	return o, actions
+}
+
+// updateShare edits an existing share's password/expiry, immediately or
+// scheduled via applyInSeconds (the server applies it later; the client can
+// be offline). Editing an already-expired-but-unswept share is allowed and
+// can rescue it by setting a new expiry.
+func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
+	v, caller, ok := h.ownedShare(w, r)
+	if !ok {
+		return
+	}
+	var req shareUpdate
+	if !decodeJSONBody(w, r, 1<<20, &req) {
+		return
+	}
+	var hash string
+	if req.Password != nil {
+		if hash, ok = hashPassword(w, *req.Password); !ok {
+			return
+		}
+	}
+	edited, err := h.applyEdit(v, caller, req, hash)
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	// The full resolved row, not the bare DTO: clients persist this response
+	// into their replicas as a whole-row overwrite, so a missing hasPoster or
+	// incoming here would erase state the listing had already delivered.
+	writeJSON(w, http.StatusOK, h.resolvedRow(edited))
 }
