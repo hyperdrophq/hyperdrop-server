@@ -704,12 +704,17 @@ func TestCatchupWalksEveryShareAndCapsTheWatchers(t *testing.T) {
 	for _, name := range []string{opCatchupWalk, opCatchupWatch, opWatchWrite} {
 		noWrongOp(t, sc, name)
 	}
-	if o := noWrongOp(t, sc, watchStepOp(watchMaxPerOwner)); refusals(o) != 0 {
-		t.Fatalf("%d watchers of one account: %v", watchMaxPerOwner, o.ByAnswer)
-	}
-	over := noWrongOp(t, sc, watchStepOp(watchMaxPerOwner+watchOver))
-	if over.ByAnswer["429 too-many-watchers"] != watchOver || refusals(over) != watchOver {
-		t.Fatalf("%d watchers of one account: %v, want exactly %d refused", watchMaxPerOwner+watchOver, over.ByAnswer, watchOver)
+	// noWrongOp holds each step to the caps: Wrong counts a step whose
+	// too-many-watchers refusals pass the excess over the cap, or fall short of
+	// it by more than the watchers that took no slot or came late.
+	for _, n := range []int{watchMaxPerOwner, watchMaxPerOwner + watchOver} {
+		noWrongOp(t, sc, watchStepOp(n))
+		refused, ok := valueNamed(sc, watchRefusedName(watchStepOp(n)))
+		short, ok2 := valueNamed(sc, watchNoSlotName(watchStepOp(n)))
+		want := float64(n - watchMaxPerOwner)
+		if !ok || !ok2 || refused.V > want || refused.V+short.V < want {
+			t.Fatalf("%d watchers of one account: %+v refused, %+v took no slot, want %v refused", n, refused, short, want)
+		}
 	}
 	if _, ok := opNamed(sc, watchAnsweredOp(watchMaxPerOwner)); !ok {
 		t.Fatalf("no %q op: %+v", watchAnsweredOp(watchMaxPerOwner), sc.Ops)
@@ -719,19 +724,25 @@ func TestCatchupWalksEveryShareAndCapsTheWatchers(t *testing.T) {
 	}
 }
 
-// TestUploadFillsAShareAndCreatesAcrossAccounts runs last: it leaves the
-// shares it creates in the shared volume.
-func TestUploadFillsAShareAndCreatesAcrossAccounts(t *testing.T) {
-	tg, e := start(t, "shared")
+// TestUploadFillsSharesAndCreatesAcrossAccounts runs on a volume of its own:
+// it leaves the shares it creates in the volume.
+func TestUploadFillsSharesAndCreatesAcrossAccounts(t *testing.T) {
+	tg, e := start(t, "upload")
 	settle(t, tg)
 	e.Scale = 0.01
 	sc := run(t, byName(t, "upload"), e)
 	completed(t, sc)
 	noWrongAnywhere(t, sc)
-	if o := noWrongOp(t, sc, uploadWindowOp(1)); o.Count != uploadLeast || o.ByAnswer["201"] != uploadLeast {
-		t.Fatalf("%s = %+v, want %d files", uploadWindowOp(1), o, uploadLeast)
+	for _, op := range []string{uploadWindowOp(1), pendingWindowOp(1)} {
+		if o := noWrongOp(t, sc, op); o.Count != uploadLeast || o.ByAnswer["201"] != uploadLeast {
+			t.Fatalf("%s = %+v, want %d files", op, o, uploadLeast)
+		}
 	}
-	for _, name := range []string{valFilesUploaded, valShareFiles} {
+	if o := noWrongOp(t, sc, batchWindowOp(1)); o.Count != 1 || o.ByAnswer["200"] != 1 {
+		t.Fatalf("%s = %+v, want one batch", batchWindowOp(1), o)
+	}
+	for _, name := range []string{valFilesUploaded, valShareFiles, valBatchFilesUploaded, valBatchShareFiles,
+		valManifestFiles, valPendingUploaded, valManifestShareFiles} {
 		if v, ok := valueNamed(sc, name); !ok || int(v.V) != uploadLeast {
 			t.Fatalf("%s = %+v, want %d", name, v, uploadLeast)
 		}
@@ -739,9 +750,10 @@ func TestUploadFillsAShareAndCreatesAcrossAccounts(t *testing.T) {
 	if v, ok := valueNamed(sc, valPastCap); !ok || v.NotAvailable == "" {
 		t.Fatalf("%s = %+v: a fill short of the cap sends nothing past it", valPastCap, v)
 	}
-	noWrongOp(t, sc, opCreateShare)
-	noWrongOp(t, sc, opCreateOne)
-	if v, ok := valueNamed(sc, valSharesCreated); !ok || v.V < 2 {
+	for _, op := range []string{opCreateShare, opCreateBatchShare, opCreateWithManifest, opCreateOne} {
+		noWrongOp(t, sc, op)
+	}
+	if v, ok := valueNamed(sc, valSharesCreated); !ok || v.V < 4 {
 		t.Fatalf("%s = %+v", valSharesCreated, v)
 	}
 	if _, ok := valueNamed(sc, valCreateRate); !ok {

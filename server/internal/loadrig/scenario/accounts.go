@@ -98,7 +98,7 @@ func signIns(ctx context.Context, e Env, rec *report.Recorder) error {
 		}
 		var token string
 		err = c.Do(ctx, opSignIn, http.MethodPost, "/api/auth/login", "", bytes.NewReader(body), func(r *http.Response) error {
-			if r.StatusCode == http.StatusTooManyRequests || r.StatusCode == http.StatusServiceUnavailable {
+			if refusedByLimit(r) {
 				refused++
 				if limit == "" {
 					limit = refusalReason(r)

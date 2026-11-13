@@ -2,7 +2,9 @@ package scenario
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -52,6 +54,9 @@ const (
 	// watchHeadroom is how many of an address's requests the steps leave to
 	// the writer and the probes beside the held watches.
 	watchHeadroom = 8
+	// watchWriteTries is how many times a write the watchers wait for is
+	// tried while a limit refuses it.
+	watchWriteTries = 5
 	// watchSettle is how long the caught-up client's watch parks before the
 	// write it waits for.
 	watchSettle = time.Second
@@ -61,6 +66,7 @@ func watchStepOp(n int) string          { return fmt.Sprintf("watch @%d", n) }
 func watchAcrossOp(n int) string        { return fmt.Sprintf("watch @%d across accounts", n) }
 func watchAnsweredOp(n int) string      { return fmt.Sprintf("watch @%d answered after write", n) }
 func watchRefusedName(op string) string { return op + " refused too-many-watchers" }
+func watchNoSlotName(op string) string  { return op + " took no slot or came late" }
 
 var catchupScenario = Scenario{
 	Name: "catchup",
@@ -78,10 +84,46 @@ var catchupScenario = Scenario{
 // unpins share, which moves the account's change feed and nothing else.
 type watched struct {
 	name, token, share string
-	// pinned is the share's pin, changed only by the writer.
+	// pinned is the share's pin as read before the first write and as each
+	// landed write left it; only one goroutine writes at a time.
 	pinned bool
-	// lastWrite is when the latest write was sent, in Unix nanoseconds.
-	lastWrite atomic.Int64
+	mu     sync.Mutex
+	// writes is when each write was sent, oldest first.
+	writes []time.Time
+}
+
+// newWatched is account name's watched share, its pin read from the server,
+// so a pin an earlier run left cannot make a write change nothing.
+func newWatched(ctx context.Context, probe *target.Client, name, token, share string) (*watched, error) {
+	s, err := readShare(ctx, probe, "probe", share, token)
+	if err != nil {
+		return nil, fmt.Errorf("reading share %s: %w", share, err)
+	}
+	return &watched{name: name, token: token, share: share, pinned: s.PinnedAt != ""}, nil
+}
+
+// written is how many writes a has had sent.
+func (a *watched) written() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return len(a.writes)
+}
+
+// answered is how long after the watcher's oldest write not yet answered
+// (the seen-th) its answer at at came, and moves seen past every write sent
+// by at. It reports false when no such write was sent by at, so a latency
+// is never negative.
+func (a *watched) answered(seen *int, at time.Time) (time.Duration, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if *seen >= len(a.writes) || a.writes[*seen].After(at) {
+		return 0, false
+	}
+	d := at.Sub(a.writes[*seen])
+	for *seen < len(a.writes) && !a.writes[*seen].After(at) {
+		*seen++
+	}
+	return d, true
 }
 
 func catchup(ctx context.Context, e Env, rec *report.Recorder) error {
@@ -93,9 +135,12 @@ func catchup(ctx context.Context, e Env, rec *report.Recorder) error {
 	if shares[acct.Name] == "" {
 		return Skip(acct.Name + " owns no share a write can pin")
 	}
-	largest := &watched{name: acct.Name, token: acct.Token, share: shares[acct.Name]}
 	probe := e.probe()
 	defer probe.Close()
+	largest, err := newWatched(ctx, probe, acct.Name, acct.Token, shares[acct.Name])
+	if err != nil {
+		return err
+	}
 	c := e.client(rec, 0)
 	defer c.Close()
 
@@ -149,7 +194,7 @@ func catchup(ctx context.Context, e Env, rec *report.Recorder) error {
 	rec.Value(valPerAddress, perAddressRequests, "requests")
 	hold := max(e.hold(watchHold), watchWriteEvery)
 	for _, n := range []int{watchMaxPerOwner, watchMaxPerOwner + watchOver} {
-		if err := watchStep(ctx, e, rec, probe, []*watched{largest}, n, watchStepOp(n), max(0, n-watchMaxPerOwner), hold); err != nil {
+		if err := watchStep(ctx, e, rec, probe, []*watched{largest}, n, watchStepOp(n), watchMaxPerOwner, hold); err != nil {
 			return err
 		}
 	}
@@ -161,7 +206,11 @@ func catchup(ctx context.Context, e Env, rec *report.Recorder) error {
 			break
 		}
 		if a.Token != "" && a.Name != largest.name && shares[a.Name] != "" {
-			accts = append(accts, &watched{name: a.Name, token: a.Token, share: shares[a.Name]})
+			w, err := newWatched(ctx, probe, a.Name, a.Token, shares[a.Name])
+			if err != nil {
+				return err
+			}
+			accts = append(accts, w)
 		}
 	}
 	switch {
@@ -175,7 +224,7 @@ func catchup(ctx context.Context, e Env, rec *report.Recorder) error {
 	}
 	rec.Value(valAcrossWatchers, float64(n), "watches")
 	rec.Value(valAcrossAccounts, float64(len(accts)), "accounts")
-	return watchStep(ctx, e, rec, probe, accts, n, watchAcrossOp(n), max(0, n-watchMaxTotal), hold)
+	return watchStep(ctx, e, rec, probe, accts, n, watchAcrossOp(n), watchMaxTotal, hold)
 }
 
 // feedPage is what the scenarios read of one GET /api/shares/changes answer.
@@ -227,6 +276,7 @@ func firstWatch(ctx context.Context, e Env, rec *report.Recorder, c, probe *targ
 		at      time.Time
 		err     error
 	}
+	seen := a.written()
 	done := make(chan answer, 1)
 	go func() {
 		w, err := watchOnce(ctx, c, opCatchupWatch, a.token, cursor)
@@ -239,7 +289,7 @@ func firstWatch(ctx context.Context, e Env, rec *report.Recorder, c, probe *targ
 	}
 	wc := e.client(rec, 0)
 	defer wc.Close()
-	err := pinWrite(ctx, wc, a)
+	err := landWrite(ctx, e, wc, a, watchWriteTries)
 	got := <-done
 	defer unpin(ctx, probe, a)
 	switch {
@@ -251,7 +301,11 @@ func firstWatch(ctx context.Context, e Env, rec *report.Recorder, c, probe *targ
 	case !got.changed:
 		rec.Wrong(opCatchupWatch, "the watch was answered with no change after a write to its account")
 	default:
-		rec.Value(valWatchAnswered, got.at.Sub(time.Unix(0, a.lastWrite.Load())).Seconds()*1000, "ms")
+		if d, ok := a.answered(&seen, got.at); ok {
+			rec.Value(valWatchAnswered, d.Seconds()*1000, "ms")
+		} else {
+			rec.NotAvailable(valWatchAnswered, "the watch was answered before a write to its account landed")
+		}
 	}
 	return nil
 }
@@ -260,16 +314,21 @@ func firstWatch(ctx context.Context, e Env, rec *report.Recorder, c, probe *targ
 type watchAnswer struct {
 	Cursor  string `json:"cursor"`
 	Changed bool   `json:"changed"`
-	// refused is set when a limit refused the watch.
+	// refused is set when a limit refused the watch, with the code it gave.
 	refused bool
+	code    string
 }
 
 // watchOnce holds one watch from cursor until the server answers it.
 func watchOnce(ctx context.Context, c *target.Client, op, token, cursor string) (watchAnswer, error) {
 	var w watchAnswer
 	err := c.Do(ctx, op, http.MethodGet, "/api/shares/watch?since="+url.QueryEscape(cursor), token, nil, func(r *http.Response) error {
-		if r.StatusCode == http.StatusTooManyRequests || r.StatusCode == http.StatusServiceUnavailable {
-			w.refused = true
+		if refusedByLimit(r) {
+			var body struct {
+				Code string `json:"code"`
+			}
+			json.NewDecoder(r.Body).Decode(&body)
+			w.refused, w.code = true, body.Code
 			return nil
 		}
 		return decodeOK(r, &w)
@@ -280,17 +339,30 @@ func watchOnce(ctx context.Context, c *target.Client, op, token, cursor string) 
 // watchStep holds n watchers over accts, watcher w on accts[w%len(accts)],
 // for hold while a writer writes to every account of accts every
 // watchWriteEvery and once more at the hold's end. A watcher answered with a
-// change records how long after its account's last write it was answered,
-// and holds again until the hold has passed; a watcher a limit refuses
-// stops there, as a client that falls back to polling does. The step's
-// too-many-watchers refusals must number want.
-func watchStep(ctx context.Context, e Env, rec *report.Recorder, probe *target.Client, accts []*watched, n int, op string, want int, hold time.Duration) error {
+// change records how long after the oldest write it had not been answered
+// for it was answered, and holds again until the hold has passed;
+// a watcher a limit refuses stops there, as a client that falls back to
+// polling does.
+//
+// capacity is how many of the step's watchers the caps let the server hold
+// at once, so it refuses n-capacity of them too-many-watchers when every
+// watcher takes a slot. A watcher the load guard refuses, whose request
+// fails, or that starts after the first write (when held watchers are
+// briefly between two holds) may take no slot, so the step is wrong only
+// when the server refused more than n-capacity, or fewer than n-capacity
+// less those watchers.
+func watchStep(ctx context.Context, e Env, rec *report.Recorder, probe *target.Client, accts []*watched, n int, op string, capacity int, hold time.Duration) error {
 	cursor, err := headCursor(ctx, probe, accts[0].token)
 	if err != nil {
 		return err
 	}
+	base := make([]int, len(accts))
+	for i, a := range accts {
+		base[i] = a.written()
+	}
 	answered := watchAnsweredOp(n)
 	end := time.Now().Add(hold)
+	var firstWrite, tooMany, noSlot atomic.Int64
 	var wg sync.WaitGroup
 	var writeErr error
 	wg.Add(1)
@@ -298,21 +370,41 @@ func watchStep(ctx context.Context, e Env, rec *report.Recorder, probe *target.C
 		defer wg.Done()
 		wc := e.client(rec, 0)
 		defer wc.Close()
-		writeErr = writer(ctx, e, wc, accts, end)
+		writeErr = writer(ctx, e, wc, accts, end, &firstWrite)
 	}()
 	err = parallel(ctx, e, rec, n, count(1), func(w int, c *target.Client) error {
-		a := accts[w%len(accts)]
+		a, seen := accts[w%len(accts)], base[w%len(accts)]
+		started := time.Now()
 		since := cursor
+		held := false
 		for {
 			ans, err := watchOnce(ctx, c, op, a.token, since)
 			at := time.Now()
-			if err != nil || ans.refused {
+			switch {
+			case err != nil:
+				if !held {
+					noSlot.Add(1)
+				}
 				return err
+			case ans.refused && ans.code == "too-many-watchers":
+				tooMany.Add(1)
+				return nil
+			case ans.refused:
+				if !held {
+					noSlot.Add(1)
+				}
+				return nil
+			}
+			if !held {
+				held = true
+				if first := firstWrite.Load(); first != 0 && started.UnixNano() > first {
+					noSlot.Add(1)
+				}
 			}
 			if !ans.Changed {
 				rec.Wrong(op, "a watcher was answered with no change while its account took a write every "+watchWriteEvery.String())
-			} else if wrote := a.lastWrite.Load(); wrote != 0 {
-				rec.Observe(answered, at.Sub(time.Unix(0, wrote)), http.StatusOK, "")
+			} else if d, ok := a.answered(&seen, at); ok {
+				rec.Observe(answered, d, http.StatusOK, "")
 			}
 			since = ans.Cursor
 			if at.After(end) {
@@ -330,44 +422,68 @@ func watchStep(ctx context.Context, e Env, rec *report.Recorder, probe *target.C
 	if writeErr != nil {
 		return writeErr
 	}
-	got := 0
-	for _, o := range rec.Scenario("", 0).Ops {
-		if o.Name == op {
-			got = o.ByAnswer["429 too-many-watchers"]
-		}
-	}
+	want, got, short := max(0, n-capacity), int(tooMany.Load()), int(noSlot.Load())
 	rec.Value(watchRefusedName(op), float64(got), "watches")
-	if got != want {
-		rec.Wrong(op, fmt.Sprintf("%d watchers were refused too-many-watchers, the caps refuse %d", got, want))
+	rec.Value(watchNoSlotName(op), float64(short), "watches")
+	switch {
+	case got > want:
+		rec.Wrong(op, fmt.Sprintf("%d of %d watchers were refused too-many-watchers, more than the %d past the caps' %d", got, n, want, capacity))
+	case got < want-short:
+		rec.Wrong(op, fmt.Sprintf("%d of %d watchers were refused too-many-watchers, fewer than the %d past the caps' %d less the %d that took no slot or came late",
+			got, n, want, capacity, short))
 	}
 	return nil
 }
 
 // writer writes to every account of accts every watchWriteEvery until end,
-// and once more at end.
-func writer(ctx context.Context, e Env, c *target.Client, accts []*watched, end time.Time) error {
+// and once more at end, that last write retried while a limit refuses it so
+// every watcher is answered. first is set to when the first write was sent.
+func writer(ctx context.Context, e Env, c *target.Client, accts []*watched, end time.Time, first *atomic.Int64) error {
 	tick := time.NewTicker(watchWriteEvery)
 	defer tick.Stop()
 	for {
-		last := false
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-tick.C:
 		case <-time.After(time.Until(end)):
 		}
-		if !time.Now().Before(end) {
-			last = true
+		last := !time.Now().Before(end)
+		tries := 1
+		if last {
+			tries = watchWriteTries
 		}
+		first.CompareAndSwap(0, time.Now().UnixNano())
 		for _, a := range accts {
-			if err := pinWrite(ctx, c, a); err != nil && !answering(e.Target) {
-				return errStopped
+			if err := landWrite(ctx, e, c, a, tries); err != nil {
+				return err
 			}
 		}
 		if last {
 			return nil
 		}
 	}
+}
+
+// landWrite writes to a, trying again a second later while a limit refuses
+// the write, at most tries times. It fails only when the server stopped
+// answering.
+func landWrite(ctx context.Context, e Env, c *target.Client, a *watched, tries int) error {
+	for k := range tries {
+		landed, err := pinWrite(ctx, c, a)
+		if err != nil && !answering(e.Target) {
+			return errStopped
+		}
+		if landed || err != nil || k == tries-1 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+	return nil
 }
 
 // headCursor is the change journal's head, from the feed's answer to no
@@ -386,27 +502,44 @@ func headCursor(ctx context.Context, c *target.Client, token string) (string, er
 	return p.Cursor, err
 }
 
-// pinWrite pins a's share when it is unpinned and unpins it otherwise,
-// recorded under opWatchWrite.
-func pinWrite(ctx context.Context, c *target.Client, a *watched) error {
-	a.lastWrite.Store(time.Now().UnixNano())
-	err := setPin(ctx, c, opWatchWrite, a, !a.pinned)
-	if err == nil {
-		a.pinned = !a.pinned
+// pinWrite flips a's pin, recorded under opWatchWrite, and reports whether
+// it landed: a refusal by the server's limits changes nothing. The write is
+// in a's writes from just before it is sent, so a watcher answered before
+// the writer reads the answer finds it, and leaves them when it did not land.
+func pinWrite(ctx context.Context, c *target.Client, a *watched) (bool, error) {
+	a.mu.Lock()
+	a.writes = append(a.writes, time.Now())
+	a.mu.Unlock()
+	refused := false
+	err := c.Do(ctx, opWatchWrite, http.MethodPatch, "/api/shares/"+a.share, a.token, pinBody(!a.pinned), func(r *http.Response) error {
+		if refusedByLimit(r) {
+			refused = true
+			return nil
+		}
+		return wantStatus(http.StatusOK)(r)
+	})
+	if err != nil || refused {
+		a.mu.Lock()
+		a.writes = a.writes[:len(a.writes)-1]
+		a.mu.Unlock()
+		return false, err
 	}
-	return err
+	a.pinned = !a.pinned
+	return true, nil
 }
 
 // unpin leaves a's share unpinned, as the volume has it.
 func unpin(ctx context.Context, probe *target.Client, a *watched) {
-	if a.pinned && setPin(ctx, probe, "probe", a, false) == nil {
+	if !a.pinned {
+		return
+	}
+	if probe.Do(ctx, "probe", http.MethodPatch, "/api/shares/"+a.share, a.token, pinBody(false), wantStatus(http.StatusOK)) == nil {
 		a.pinned = false
 	}
 }
 
-func setPin(ctx context.Context, c *target.Client, op string, a *watched, pinned bool) error {
-	body := strings.NewReader(`{"pinned":` + strconv.FormatBool(pinned) + `}`)
-	return c.Do(ctx, op, http.MethodPatch, "/api/shares/"+a.share, a.token, body, wantStatus(http.StatusOK))
+func pinBody(pinned bool) io.Reader {
+	return strings.NewReader(`{"pinned":` + strconv.FormatBool(pinned) + `}`)
 }
 
 // pinnable is, for each owner, the first share of the plan a write can pin:

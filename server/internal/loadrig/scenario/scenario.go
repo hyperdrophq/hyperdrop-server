@@ -308,6 +308,13 @@ func refusals(o report.Op) int {
 	return n
 }
 
+// refusedByLimit reports an answer the server's limits gave instead of
+// serving the request: a 429 with any code, or a 503 (the load guard's busy
+// answer, which the recorder holds to its code).
+func refusedByLimit(r *http.Response) bool {
+	return r.StatusCode == http.StatusTooManyRequests || r.StatusCode == http.StatusServiceUnavailable
+}
+
 // wantStatus is a check that the answer had status code.
 func wantStatus(code int) func(*http.Response) error {
 	return func(r *http.Response) error {
@@ -334,6 +341,7 @@ type shareRead struct {
 	ID        string `json:"id"`
 	FileCount int    `json:"fileCount"`
 	Visitors  int    `json:"visitors"`
+	PinnedAt  string `json:"pinnedAt"`
 	Files     []struct {
 		Path string `json:"path"`
 		Size int64  `json:"size"`
