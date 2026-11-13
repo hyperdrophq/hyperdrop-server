@@ -57,9 +57,8 @@ func (h *handler) watchShares(w http.ResponseWriter, r *http.Request) {
 	// map, and a caller-controlled key grows it without bound (see fairSem).
 	owner := u.Username
 	if !h.watch.watchSem.tryAcquire(owner) {
-		w.Header().Set("Retry-After", "5")
-		writeErrorCode(w, http.StatusTooManyRequests, "too-many-watchers",
-			"too many open watchers for this account")
+		writeRetry(w, http.StatusTooManyRequests, "too-many-watchers",
+			"too many open watchers for this account", 5)
 		return
 	}
 	defer h.watch.watchSem.release(owner)

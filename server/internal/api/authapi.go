@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -264,8 +263,7 @@ func writeAccountLockedOut(w http.ResponseWriter, until, now time.Time) {
 // naming when the block ends.
 func writeLockedOut(w http.ResponseWriter, until, now time.Time, msg string) {
 	secs := int(until.Sub(now).Round(time.Second) / time.Second)
-	w.Header().Set("Retry-After", strconv.Itoa(max(secs, 1)))
-	writeErrorCode(w, http.StatusTooManyRequests, "locked-out", msg)
+	writeRetry(w, http.StatusTooManyRequests, "locked-out", msg, max(secs, 1))
 }
 
 // bcryptQueueMax bounds the requests waiting for a bcrypt slot to sign in

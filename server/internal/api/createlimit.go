@@ -2,7 +2,6 @@ package api
 
 import (
 	"net/http"
-	"strconv"
 	"sync"
 	"time"
 
@@ -134,9 +133,9 @@ func (h *handler) allowCreate(w http.ResponseWriter, u metadb.User) bool {
 	}
 	retry, ok := h.limits.create.allow(u.Username, time.Now())
 	if !ok {
-		w.Header().Set("Retry-After", strconv.Itoa(int(retry.Round(time.Second)/time.Second)))
-		writeErrorCode(w, http.StatusTooManyRequests, "rate-limited",
-			"too many shares created just now, wait a moment and try again")
+		writeRetry(w, http.StatusTooManyRequests, "rate-limited",
+			"too many shares created just now, wait a moment and try again",
+			int(retry.Round(time.Second)/time.Second))
 	}
 	return ok
 }

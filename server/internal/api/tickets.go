@@ -198,9 +198,8 @@ func (h *handler) downloadTicket(w http.ResponseWriter, r *http.Request) {
 	}
 	t, err := h.tickets.issue(u.Username, caller.ID, v.ID, body.Slug, time.Now())
 	if err != nil {
-		w.Header().Set("Retry-After", "5")
-		writeErrorCode(w, http.StatusTooManyRequests, "too-many-tickets",
-			"too many downloads asked for at once, try again in a moment")
+		writeRetry(w, http.StatusTooManyRequests, "too-many-tickets",
+			"too many downloads asked for at once, try again in a moment", 5)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{
