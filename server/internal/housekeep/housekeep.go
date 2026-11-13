@@ -233,19 +233,11 @@ func (p *Pass) Run() Result {
 	r.First = !p.ran
 	p.ran = true
 	start := time.Now()
-	// step runs fn and adds its time to the step called name, which keeps
-	// its place when a later piece of the same step runs.
+	// step runs fn and records how long it took under name.
 	step := func(name string, fn func()) {
 		t := time.Now()
 		fn()
-		d := time.Since(t)
-		for i := range r.Steps {
-			if r.Steps[i].Name == name {
-				r.Steps[i].Took += d
-				return
-			}
-		}
-		r.Steps = append(r.Steps, Step{Name: name, Took: d})
+		r.Steps = append(r.Steps, Step{Name: name, Took: time.Since(t)})
 	}
 	now := p.now()
 	step("reservations", func() { r.Reservations = p.FS.SweepReservations() })
