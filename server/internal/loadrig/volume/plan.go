@@ -15,8 +15,8 @@ import (
 type Kind int
 
 const (
-	Plain Kind = iota
-	Password
+	Plain     Kind = iota
+	Protected      // password-protected
 	Expiring
 	Expired
 	Gallery
@@ -140,7 +140,7 @@ func (p Plan) special(i, count, ending int) (int, bool) {
 // slotKinds are the residues of an index modulo 100 that hold a non-plain,
 // non-expired kind: 8% of shares in all.
 var slotKinds = map[int]Kind{
-	1: Password, 21: Password,
+	1: Protected, 21: Protected,
 	2: Expiring,
 	4: Gallery, 42: Gallery,
 	6: Text,
