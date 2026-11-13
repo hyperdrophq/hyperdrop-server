@@ -1,0 +1,221 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"hyperdrop/server/internal/loadrig/target"
+	"hyperdrop/server/internal/totp"
+)
+
+// drainLimit is serveUntilShutdown's grace for the servers' Shutdown. A
+// drained server exits well inside it: Drain answers every parked long-poll
+// at once, so Shutdown has no request left to wait for.
+const drainLimit = 5 * time.Second
+
+// TestBootServesAndDrains builds the server binary and runs it the way an
+// operator does, on the plain-HTTP development path against an empty data
+// directory, to pin main()'s wiring end to end: the health route answers,
+// the administrator is seeded from the environment, a share is created,
+// uploaded to and downloaded byte for byte, housekeeping runs its first
+// pass, and SIGTERM drains a parked watch and ends the process with exit 0
+// inside the shutdown grace.
+func TestBootServesAndDrains(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and starts the server")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	bin, err := target.BuildServer(ctx, ".", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// StartLocal returns once /api/health answers status "ok".
+	tg, err := target.StartLocal(ctx, bin, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tg.Close() })
+	c := bootClient{t: t, base: tg.BaseURL()}
+
+	var health struct {
+		Status  string `json:"status"`
+		Version string `json:"version"`
+	}
+	c.json("GET", "/api/health", "", nil, http.StatusOK, &health)
+	if health.Status != "ok" || health.Version != version {
+		t.Fatalf("health = %+v, want ok at %s", health, version)
+	}
+
+	var login struct {
+		Token string `json:"token"`
+		User  struct {
+			Username string `json:"username"`
+			Role     string `json:"role"`
+		} `json:"user"`
+	}
+	c.json("POST", "/api/auth/login", "", map[string]any{
+		"username": target.AdminUser, "password": target.AdminPassword, "label": "boot test",
+	}, http.StatusOK, &login)
+	if login.Token == "" || login.User.Username != target.AdminUser || login.User.Role != "admin" {
+		t.Fatalf("sign-in = %+v, want the seeded administrator", login)
+	}
+	token := login.Token
+
+	// An administrator owes a second factor before it may create a share.
+	var start struct {
+		Secret string `json:"secret"`
+	}
+	c.json("POST", "/api/me/totp", token, map[string]any{"currentPassword": target.AdminPassword}, http.StatusOK, &start)
+	code, err := totp.Code(start.Secret, totp.StepAt(time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.json("POST", "/api/me/totp/confirm", token, map[string]any{"code": code}, http.StatusOK, nil)
+
+	content := []byte("hyperdrop boot test\n" + strings.Repeat("0123456789", 1000))
+	var share struct {
+		ID string `json:"id"`
+	}
+	c.json("POST", "/api/shares", token, map[string]any{"name": "boot test", "reserveBytes": len(content)}, http.StatusCreated, &share)
+	if share.ID == "" {
+		t.Fatal("a created share without an id")
+	}
+	put := c.request("PUT", "/api/shares/"+share.ID+"/files/boot.txt", token, bytes.NewReader(content))
+	put.Header.Set("Upload-Session", "boot-test")
+	put.Header.Set("Upload-Total", strconv.Itoa(len(content)))
+	put.Header.Set("Upload-Range", "0-"+strconv.Itoa(len(content)))
+	var file struct {
+		Path string `json:"path"`
+		Size int    `json:"size"`
+		Slug string `json:"slug"`
+	}
+	c.do(put, http.StatusCreated, &file)
+	if file.Path != "boot.txt" || file.Size != len(content) || file.Slug == "" {
+		t.Fatalf("upload = %+v, want boot.txt of %d bytes with a slug", file, len(content))
+	}
+	got := c.body(c.request("GET", "/download/"+share.ID+"/"+file.Slug, "", nil), http.StatusOK)
+	if !bytes.Equal(got, content) {
+		t.Fatalf("downloaded %d bytes that differ from the %d uploaded", len(got), len(content))
+	}
+
+	lctx, lcancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer lcancel()
+	if _, err := tg.WaitLog(lctx, "housekeeping first pass: "); err != nil {
+		t.Fatal(err)
+	}
+
+	// A watch parked on the current cursor holds a request open, which only
+	// Drain answers before the grace runs out.
+	var cursor struct {
+		Cursor string `json:"cursor"`
+	}
+	c.json("GET", "/api/shares/watch", token, nil, http.StatusOK, &cursor)
+	watched := make(chan error, 1)
+	go func() {
+		req := c.request("GET", "/api/shares/watch?since="+cursor.Cursor, token, nil)
+		resp, err := http.DefaultClient.Do(req)
+		if err == nil {
+			io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				err = fmt.Errorf("answered %d", resp.StatusCode)
+			}
+		}
+		watched <- err
+	}()
+	time.Sleep(500 * time.Millisecond)
+
+	began := time.Now()
+	err = tg.Close()
+	took := time.Since(began)
+	if err != nil {
+		t.Fatalf("after SIGTERM the server exited with %v, want exit 0", err)
+	}
+	t.Logf("exit 0, %v after SIGTERM", took.Round(time.Millisecond))
+	if took >= drainLimit {
+		t.Fatalf("the server took %v to stop after SIGTERM, want under %v", took, drainLimit)
+	}
+	if err := <-watched; err != nil {
+		t.Fatalf("the parked watch: %v, want Drain's answer", err)
+	}
+	lines, _ := tg.Log()
+	if !slices.ContainsFunc(lines, func(l string) bool { return strings.HasSuffix(l, "shutting down") }) {
+		t.Fatal(`the server did not log "shutting down"`)
+	}
+}
+
+// bootClient is the plain HTTP client TestBootServesAndDrains signs in and
+// shares through.
+type bootClient struct {
+	t    *testing.T
+	base string
+}
+
+func (c bootClient) request(method, path, token string, body io.Reader) *http.Request {
+	c.t.Helper()
+	req, err := http.NewRequest(method, c.base+path, body)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	return req
+}
+
+// body sends req and answers its body, failing unless it answers want.
+func (c bootClient) body(req *http.Request, want int) []byte {
+	c.t.Helper()
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		c.t.Fatalf("%s %s: %v", req.Method, req.URL.Path, err)
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		c.t.Fatalf("%s %s: %v", req.Method, req.URL.Path, err)
+	}
+	if resp.StatusCode != want {
+		c.t.Fatalf("%s %s = %d %s, want %d", req.Method, req.URL.Path, resp.StatusCode, b, want)
+	}
+	return b
+}
+
+// do sends req and decodes its JSON answer into out (nil reads nothing).
+func (c bootClient) do(req *http.Request, want int, out any) {
+	c.t.Helper()
+	b := c.body(req, want)
+	if out != nil {
+		if err := json.Unmarshal(b, out); err != nil {
+			c.t.Fatalf("%s %s: %v in %s", req.Method, req.URL.Path, err, b)
+		}
+	}
+}
+
+// json sends in as a JSON body (nil sends none) and decodes the answer.
+func (c bootClient) json(method, path, token string, in any, want int, out any) {
+	c.t.Helper()
+	var body io.Reader
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			c.t.Fatal(err)
+		}
+		body = bytes.NewReader(b)
+	}
+	req := c.request(method, path, token, body)
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	c.do(req, want, out)
+}

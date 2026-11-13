@@ -25,10 +25,11 @@ const (
 	stopLimit = 30 * time.Second
 	// sampleEvery is the pace of the memory sampler.
 	sampleEvery = time.Second
-	// adminUser and adminPassword seed the administrator a generated volume
-	// lacks, since the server refuses to boot on a volume with none.
-	adminUser     = "loadrig-admin"
-	adminPassword = "loadrig-admin-password"
+	// AdminUser and AdminPassword seed the administrator a generated volume
+	// lacks, since the server refuses to boot on a volume with none. On an
+	// empty data directory they are the one account the server has.
+	AdminUser     = "loadrig-admin"
+	AdminPassword = "loadrig-admin-password"
 	// maxLogLine is the longest log line the rig keeps whole.
 	maxLogLine = 1 << 20
 )
@@ -79,6 +80,7 @@ type local struct {
 	mu    sync.Mutex
 	cmd   *exec.Cmd
 	done  chan struct{} // closed when the current process has exited and its log is read
+	exit  error         // the current process's exit (cmd.Wait), set before done is closed
 	lines []string
 	since int   // index in lines where the current process's output begins
 	peak  int64 // highest sample of the current process
@@ -132,8 +134,8 @@ func serverEnv(environ []string, dataDir, addr string) []string {
 		"HYPERDROP_SERVER_RELEASES=",
 		"HYPERDROP_DATA="+dataDir,
 		"HYPERDROP_HTTP_ADDR="+addr,
-		"HYPERDROP_ADMIN_USER="+adminUser,
-		"HYPERDROP_ADMIN_PASSWORD="+adminPassword,
+		"HYPERDROP_ADMIN_USER="+AdminUser,
+		"HYPERDROP_ADMIN_PASSWORD="+AdminPassword,
 	)
 }
 
@@ -160,7 +162,7 @@ func (t *local) start(ctx context.Context) (time.Duration, error) {
 	}
 	done := make(chan struct{})
 	t.mu.Lock()
-	t.cmd, t.done, t.since = cmd, done, len(t.lines)
+	t.cmd, t.done, t.since, t.exit = cmd, done, len(t.lines), nil
 	t.peak, t.last = 0, 0
 	t.mu.Unlock()
 	go func() {
@@ -175,7 +177,12 @@ func (t *local) start(ctx context.Context) (time.Duration, error) {
 		// A read error (a line over maxLogLine) must not leave the pipe
 		// undrained: a full pipe blocks the server's next log write.
 		io.Copy(io.Discard, stderr)
-		cmd.Wait()
+		err := cmd.Wait()
+		t.mu.Lock()
+		if t.cmd == cmd {
+			t.exit = err
+		}
+		t.mu.Unlock()
 		removePidFile(t.dataDir, pid)
 	}()
 	go t.sample(pid, done)
@@ -318,26 +325,29 @@ func (t *local) Alive() bool {
 	}
 }
 
-// stop sends SIGTERM and waits for the process, killing it after stopLimit.
-func (t *local) stop() {
+// stop sends SIGTERM and waits for the process, killing it after stopLimit,
+// and answers how the process exited: nil for exit 0.
+func (t *local) stop() error {
 	t.mu.Lock()
 	cmd, done := t.cmd, t.done
 	t.mu.Unlock()
 	if cmd == nil || done == nil {
-		return
+		return nil
 	}
 	select {
 	case <-done:
-		return
 	default:
+		cmd.Process.Signal(syscall.SIGTERM)
+		select {
+		case <-done:
+		case <-time.After(stopLimit):
+			cmd.Process.Kill()
+			<-done
+		}
 	}
-	cmd.Process.Signal(syscall.SIGTERM)
-	select {
-	case <-done:
-	case <-time.After(stopLimit):
-		cmd.Process.Kill()
-		<-done
-	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.exit
 }
 
 // Restart stops the process and starts it again; after an error the caller
@@ -348,6 +358,5 @@ func (t *local) Restart(ctx context.Context) (time.Duration, error) {
 }
 
 func (t *local) Close() error {
-	t.stop()
-	return nil
+	return t.stop()
 }

@@ -36,8 +36,10 @@ type Target interface {
 	// must Close the target.
 	Restart(ctx context.Context) (healthyAfter time.Duration, err error)
 	Alive() bool
-	// Close stops a server the rig started. It never deletes the data
-	// directory.
+	// Close stops a server the rig started (SIGTERM, then a kill after 30 s)
+	// and answers how its process exited: nil for exit 0, the exit status
+	// otherwise, and nil for a server the rig did not start. It never
+	// deletes the data directory.
 	Close() error
 }
 
