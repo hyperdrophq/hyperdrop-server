@@ -35,8 +35,7 @@ var (
 	binaryPath string
 	buildErr   error
 
-	volumes   sync.Map // name -> *testVolume
-	volumesMu sync.Mutex
+	volumes sync.Map // name -> *testVolume
 )
 
 type testVolume struct {
@@ -263,6 +262,11 @@ func TestHousekeepingMeasuresTheSweepOfTheExpiredShares(t *testing.T) {
 	if v, ok := valueNamed(sc, valRemoved); !ok || int(v.V) != len(expired) || len(expired) == 0 {
 		t.Fatalf("removed = %+v, want %d", v, len(expired))
 	}
+	for _, o := range sc.Ops {
+		if o.Wrong != 0 {
+			t.Fatalf("op %q: %d wrong %q", o.Name, o.Wrong, o.WrongReasons)
+		}
+	}
 	if _, ok := valueNamed(sc, valFirstPass); !ok {
 		t.Fatalf("no %q value: %+v", valFirstPass, sc.Values)
 	}
@@ -391,7 +395,7 @@ func TestATargetThatDiesMidScenarioFailsAndKeepsItsOps(t *testing.T) {
 	if len(sc.Ops) == 0 {
 		t.Fatal("no ops kept")
 	}
-	if !strings.Contains(sc.Failed, "housekeeping") {
+	if !strings.Contains(sc.Failed, logTailMarker) {
 		t.Fatalf("failure carries no log lines: %q", sc.Failed)
 	}
 }

@@ -34,6 +34,10 @@ const (
 
 	// readsSerial is how many times each read runs one after another.
 	readsSerial = 50
+	// walksSerial is how many full walks run one after another: one walk of
+	// the largest account at 1,000,000 shares is about 150 pages of several
+	// MB each.
+	walksSerial = 3
 	// readsWorkers is how many clients read at once in the parallel part,
 	// each as many times as a serial read.
 	readsWorkers = 16
@@ -45,7 +49,7 @@ var readsScenario = Scenario{
 	Name: "reads",
 	About: "The largest account's reads on the full volume: its default listing page, a name search, " +
 		"a full cursor walk at the page cap, its usage, one share at the file cap and that share's public page, " +
-		"each one after another, then the listing page and usage from 16 clients at once.",
+		"each one after another (the walk 3 times, the rest 50 times), then the listing page and usage from 16 clients at once.",
 	Run: reads,
 }
 
@@ -103,7 +107,7 @@ func reads(ctx context.Context, e Env, rec *report.Recorder) error {
 		return err
 	}
 	first := true
-	if err := repeat(ctx, e, n, func() error {
+	if err := repeat(ctx, e, e.times(walksSerial), func() error {
 		w, err := walk(ctx, c, rec, acct.Token)
 		if err == nil && first {
 			first = false

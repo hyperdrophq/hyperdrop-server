@@ -54,8 +54,12 @@ func All() []Scenario {
 	return []Scenario{housekeepingScenario, startupScenario, readsScenario}
 }
 
-// logTail is how many of the server's last log lines a failure carries.
-const logTail = 20
+// logTail is how many of the server's last log lines a failure carries,
+// after logTailMarker.
+const (
+	logTail       = 20
+	logTailMarker = "last log lines:"
+)
 
 type skipped struct{ reason string }
 
@@ -127,7 +131,7 @@ func failure(err error, t target.Target) string {
 		msg += "; " + errStopped.Error()
 	}
 	if lines, ok := t.Log(); ok && len(lines) > 0 {
-		msg += "\nlast log lines:\n" + strings.Join(lines[max(0, len(lines)-logTail):], "\n")
+		msg += "\n" + logTailMarker + "\n" + strings.Join(lines[max(0, len(lines)-logTail):], "\n")
 	}
 	return msg
 }

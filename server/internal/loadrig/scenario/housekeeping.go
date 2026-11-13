@@ -159,6 +159,9 @@ func housekeeping(ctx context.Context, e Env, rec *report.Recorder) error {
 			return Skip("already swept")
 		}
 	}
+	if removed != planned {
+		rec.Wrong(valRemoved, fmt.Sprintf("the first pass removed %d expired shares of the %d the plan holds", removed, planned))
+	}
 
 	n := e.times(readsSerial)
 	if err := repeat(ctx, e, n, func() error { return list(opListAfter) }); err != nil {
@@ -171,6 +174,7 @@ func housekeeping(ctx context.Context, e Env, rec *report.Recorder) error {
 	for _, s := range sample {
 		token, err := e.token(s.Owner)
 		if err != nil {
+			rec.Wrong(opExpiredGone, "expired share "+s.ID+": "+err.Error())
 			continue
 		}
 		if err := c.Do(ctx, opExpiredGone, http.MethodGet, "/api/shares/"+s.ID, token, nil, wantStatus(http.StatusNotFound)); err != nil && !answering(e.Target) {

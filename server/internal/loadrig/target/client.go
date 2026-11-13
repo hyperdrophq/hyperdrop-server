@@ -18,8 +18,10 @@ const (
 	requestTimeout = 5 * time.Minute
 	// bodyKeepLimit is how much of an answer's body is kept in memory for
 	// the check; a longer body is drained and counted, and the check sees
-	// the kept part with ContentLength set to the true length.
-	bodyKeepLimit = 8 << 20
+	// the kept part with ContentLength set to the true length. It holds a
+	// whole listing page at the page cap of 2000 rows, each carrying up to
+	// 100 file entries within the page's 50,000-entry budget.
+	bodyKeepLimit = 64 << 20
 	// idleConnsPerHost is how many keep-alive connections one client holds.
 	idleConnsPerHost = 256
 )

@@ -266,6 +266,9 @@ func TestClientRecordsErrorCodesAndWrongAnswers(t *testing.T) {
 	if seen != bodyKeepLimit+10 || kept != bodyKeepLimit {
 		t.Fatalf("big body: length %d, kept %d", seen, kept)
 	}
+	if bodyKeepLimit != 64<<20 {
+		t.Fatalf("bodyKeepLimit = %d, want 64 MiB: a full listing page at the page cap must reach the check", bodyKeepLimit)
+	}
 	jar := c.WithJar()
 	jar.Do(ctx, "cookie", "GET", "/cookie", "", nil, nil)
 	jar.Do(ctx, "cookie", "GET", "/cookie", "", nil, nil)
