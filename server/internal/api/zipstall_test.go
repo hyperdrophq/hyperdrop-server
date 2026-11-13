@@ -374,9 +374,7 @@ func TestAFloodOnOneShareLeavesTheLineOpenForAnother(t *testing.T) {
 	}
 	defer func() { cancelFlood(); flood.Wait() }()
 	waitUntilBlocked(t, func() bool {
-		zipWaiting.mu.Lock()
-		defer zipWaiting.mu.Unlock()
-		return zipWaiting.waiting == 2
+		return zipWaiting.slots.total() == 2
 	})
 	if w := get(context.Background(), flooded, "203.0.113.50:1000"); w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("the flood's next request answered %d", w.Code)
@@ -384,9 +382,7 @@ func TestAFloodOnOneShareLeavesTheLineOpenForAnother(t *testing.T) {
 	answer := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answer <- get(context.Background(), quiet, "198.51.100.7:1000") }()
 	waitUntilBlocked(t, func() bool {
-		zipWaiting.mu.Lock()
-		defer zipWaiting.mu.Unlock()
-		return zipWaiting.waiting == 3
+		return zipWaiting.slots.total() == 3
 	})
 	zipSlots.release(floodTurn, 0)
 	select {

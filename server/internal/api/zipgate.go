@@ -105,42 +105,23 @@ func zipLineLimit(limit int64) int {
 // the gate, and refuses anyone past its size, their address's places or their share's
 // part of it.
 type zipLine struct {
-	size func() int
-
-	mu      sync.Mutex
-	waiting int
-	byAddr  map[string]int
-	byShare map[string]int
+	size  func() int
+	slots slotTable
 }
 
 func newZipLine(size func() int) *zipLine {
-	return &zipLine{size: size, byAddr: map[string]int{}, byShare: map[string]int{}}
+	return &zipLine{size: size}
 }
 
 // enter takes a place in line for addr asking for share, answering the call that gives
 // it up, which runs once, and false when there is no place. A line too short to divide
 // still gives a share one place.
 func (l *zipLine) enter(addr, share string) (leave func(), ok bool) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
 	size := l.size()
-	if l.waiting >= size || l.byAddr[addr] >= zipLinePerAddress || l.byShare[share] >= max(1, size/zipLineShareParts) {
-		return nil, false
-	}
-	l.waiting++
-	l.byAddr[addr]++
-	l.byShare[share]++
-	return sync.OnceFunc(func() {
-		l.mu.Lock()
-		defer l.mu.Unlock()
-		l.waiting--
-		if l.byAddr[addr]--; l.byAddr[addr] == 0 {
-			delete(l.byAddr, addr)
-		}
-		if l.byShare[share]--; l.byShare[share] == 0 {
-			delete(l.byShare, share)
-		}
-	}), true
+	leave, refused := l.slots.take(size,
+		slotCap{"addr " + addr, zipLinePerAddress},
+		slotCap{"share " + share, max(1, size/zipLineShareParts)})
+	return leave, refused < 0
 }
 
 // zipLoad answers whether the server has room for one more zip whose file list

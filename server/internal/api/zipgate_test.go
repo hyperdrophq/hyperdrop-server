@@ -429,8 +429,8 @@ func TestOneAddressHoldsOnlyAFewPlacesInLine(t *testing.T) {
 	for _, leave := range leaves[1:] {
 		leave()
 	}
-	if len(l.byAddr) != 0 {
-		t.Errorf("addresses left in the line's map: %v", l.byAddr)
+	if len(l.slots.keys) != 0 {
+		t.Errorf("keys left in the line's table: %v", l.slots.keys)
 	}
 }
 
@@ -907,8 +907,8 @@ func TestOneShareHoldsOnlyItsPartOfTheLine(t *testing.T) {
 	for _, leave := range leaves[1:] {
 		leave()
 	}
-	if len(l.byShare) != 0 {
-		t.Errorf("shares left in the line's map: %v", l.byShare)
+	if len(l.slots.keys) != 0 {
+		t.Errorf("keys left in the line's table: %v", l.slots.keys)
 	}
 }
 

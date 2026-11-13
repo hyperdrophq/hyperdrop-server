@@ -1,8 +1,8 @@
 package api
 
 import (
+	"math"
 	"net/http"
-	"sync"
 )
 
 // downloads counts the byte-serving requests in flight per share, so an owner
@@ -11,51 +11,34 @@ import (
 //
 // In memory and per instance on purpose: no stream survives a restart, so a
 // count that resets with one is the correct count. A share nobody is reading
-// holds no entry, which is what keeps the map bounded by concurrency rather
+// holds no entry, which is what keeps the table bounded by concurrency rather
 // than by how many shares exist.
 //
-// Each entry carries its share's OWNER, which is what lets the route answer
-// for several shares at once without reading a single meta file: the counter
-// already knows whose share each id is, and an id nobody is reading needs no
-// answer beyond zero.
+// Each read is counted under its share's OWNER and id together, which is what
+// lets the route answer for several shares at once without reading a single
+// meta file: the counter already knows whose share each id is, and an id
+// nobody is reading needs no answer beyond zero.
 type downloads struct {
-	mu sync.Mutex
-	n  map[string]inFlight
-}
-
-type inFlight struct {
-	owner string
-	count int
+	reads slotTable
 }
 
 func newDownloads() *downloads {
-	return &downloads{n: map[string]inFlight{}}
+	return &downloads{}
+}
+
+// downloadKey is the count of owner's reads of shareID. A username holds no
+// space, so the first space ends the owner whatever an id asked about holds.
+func downloadKey(owner, shareID string) string {
+	return owner + " " + shareID
 }
 
 // begin records one in-flight read of shareID and returns the release. The
 // release is idempotent: a handler that both defers it and calls it early must
-// not push the count below zero and hide a real download.
+// not push the count below zero and hide a real download. A read is never
+// refused: the table's total is unbounded and the key has no cap.
 func (d *downloads) begin(shareID, owner string) func() {
-	d.mu.Lock()
-	e := d.n[shareID]
-	e.owner = owner
-	e.count++
-	d.n[shareID] = e
-	d.mu.Unlock()
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			d.mu.Lock()
-			defer d.mu.Unlock()
-			e := d.n[shareID]
-			if e.count <= 1 {
-				delete(d.n, shareID)
-				return
-			}
-			e.count--
-			d.n[shareID] = e
-		})
-	}
+	release, _ := d.reads.take(math.MaxInt, slotCap{key: downloadKey(owner, shareID)})
+	return release
 }
 
 // activeFor totals the reads in flight across ids, counting only the shares
@@ -63,13 +46,9 @@ func (d *downloads) begin(shareID, owner string) func() {
 // id nobody is reading, so the total tells a caller nothing about shares that
 // are not theirs.
 func (d *downloads) activeFor(owner string, ids []string) int {
-	d.mu.Lock()
-	defer d.mu.Unlock()
 	total := 0
 	for _, id := range ids {
-		if e, ok := d.n[id]; ok && e.owner == owner {
-			total += e.count
-		}
+		total += d.reads.held(downloadKey(owner, id))
 	}
 	return total
 }
