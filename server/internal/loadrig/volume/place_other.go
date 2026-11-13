@@ -2,8 +2,6 @@
 
 package volume
 
-import "os"
-
-// placeFile makes dst a hard link to blob: every path the server may stat
-// or open is real, while the bytes are stored once.
-func placeFile(blob, dst string) error { return os.Link(blob, dst) }
+// cloneFile makes no clones on this system: every stored file is a hard
+// link to a blob file (blobPool.link).
+func cloneFile(blob, dst string) (cloned bool, err error) { return false, nil }

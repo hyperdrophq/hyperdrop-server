@@ -155,7 +155,7 @@ func idOrder(p Plan) []int {
 }
 
 // writer writes shares into one data directory: rows through its own bulk
-// connection, files through placeFile from the blob pool.
+// connection, files through the blob pool's place.
 type writer struct {
 	dir     string
 	plan    Plan
@@ -683,7 +683,7 @@ func (w *writer) place(j *job) error {
 			}
 			made[d] = true
 		}
-		if err := placeFile(w.pool.blobs[f.blob].path, dst); err != nil {
+		if err := w.pool.place(f.blob, dst); err != nil {
 			return err
 		}
 	}
@@ -765,6 +765,11 @@ const (
 	blobSizes = blobCount / flavours
 )
 
+// maxLinksPerBlob is how many hard links the pool makes to one blob file
+// before it writes a fresh copy of the blob and links to that: ext4 allows
+// 65,000 links to an inode.
+const maxLinksPerBlob = 50000
+
 // The flavours: the bytes a file of each extension starts with, so what
 // mimetype.Detect sniffs agrees with the name even on a box whose mime
 // table does not know the extension.
@@ -781,18 +786,32 @@ type blob struct {
 	sha256 string
 }
 
+// blobFile is the file the next hard link to one blob is made to: path is
+// copy number copies of the blob (0 is the blob's own file), and links is
+// how many links have been made to it.
+type blobFile struct {
+	mu     sync.Mutex
+	path   string
+	copies int
+	links  int
+}
+
 // blobPool is the files every stored file is placed from, and the type
 // mimetype.Detect gives each blob under each extension.
 type blobPool struct {
 	blobs   [blobCount]blob
 	content [blobCount][]byte
-	mu      sync.Mutex
-	mimes   map[string]string
+	files   [blobCount]blobFile
+	// maxLinks is how many links one blob file takes: maxLinksPerBlob, or
+	// less in a test.
+	maxLinks int
+	mu       sync.Mutex
+	mimes    map[string]string
 }
 
 // newBlobPool writes the pool under <dir>/loadrig-blobs.
 func newBlobPool(dir string, seed int64) (*blobPool, error) {
-	p := &blobPool{mimes: map[string]string{}}
+	p := &blobPool{mimes: map[string]string{}, maxLinks: maxLinksPerBlob}
 	bdir := filepath.Join(dir, blobDirName)
 	if err := os.Mkdir(bdir, 0o700); err != nil {
 		return nil, err
@@ -806,8 +825,40 @@ func newBlobPool(dir string, seed int64) (*blobPool, error) {
 		}
 		p.blobs[k] = blob{path: path, size: int64(len(c)), sha256: hex.EncodeToString(sum[:])}
 		p.content[k] = c
+		p.files[k].path = path
 	}
 	return p, nil
+}
+
+// place makes dst a file holding blob k's bytes: a clone where the file
+// system makes one, otherwise a hard link through link.
+func (p *blobPool) place(k int, dst string) error {
+	if cloned, err := cloneFile(p.blobs[k].path, dst); cloned || err != nil {
+		return err
+	}
+	return p.link(k, dst)
+}
+
+// link makes dst a hard link to a file holding blob k's bytes. Once a blob
+// file has taken maxLinks links, it writes the next copy of the blob,
+// loadrig-blobs/blob-<k>-<n>, and links to that from then on. Safe for
+// concurrent use.
+func (p *blobPool) link(k int, dst string) error {
+	f := &p.files[k]
+	f.mu.Lock()
+	if f.links >= p.maxLinks {
+		f.copies++
+		path := fmt.Sprintf("%s-%d", p.blobs[k].path, f.copies)
+		if err := os.WriteFile(path, p.content[k], 0o600); err != nil {
+			f.mu.Unlock()
+			return err
+		}
+		f.path, f.links = path, 0
+	}
+	f.links++
+	src := f.path
+	f.mu.Unlock()
+	return os.Link(src, dst)
 }
 
 // mime is what mimetype.Detect answers for blob k stored under name, which

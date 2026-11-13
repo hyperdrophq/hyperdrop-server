@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -297,5 +298,99 @@ func TestProjectFollowsTheFiles(t *testing.T) {
 	if got.Shares != want.Shares || got.Files != want.Files || !near(got.DiskBytes, want.DiskBytes) ||
 		!near(got.Inodes, want.Inodes) || !near(int64(got.Took), int64(want.Took)) {
 		t.Fatalf("Project: %+v, want %+v", got, want)
+	}
+}
+
+// TestNoBlobFileTakesMoreLinksThanTheLimit links many files to a few blobs
+// from many goroutines with the limit lowered, and holds every blob file to
+// the limit and every placed file to its blob's bytes.
+func TestNoBlobFileTakesMoreLinksThanTheLimit(t *testing.T) {
+	dir := t.TempDir()
+	p, err := newBlobPool(dir, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const limit, perBlob, workers = 7, 40, 8
+	p.maxLinks = limit
+	blobs := []int{0, 1, 5}
+	out := filepath.Join(dir, "out")
+	if err := os.Mkdir(out, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	type placed struct {
+		path string
+		blob int
+	}
+	var all []placed
+	for _, k := range blobs {
+		for n := range perBlob {
+			all = append(all, placed{filepath.Join(out, fmt.Sprintf("%d-%d", k, n)), k})
+		}
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, len(all))
+	for w := range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := w; i < len(all); i += workers {
+				if err := p.link(all[i].blob, all[i].path); err != nil {
+					errs <- err
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+
+	entries, err := os.ReadDir(filepath.Join(dir, blobDirName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sources []os.FileInfo
+	for _, e := range entries {
+		fi, err := os.Stat(filepath.Join(dir, blobDirName, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sources = append(sources, fi)
+	}
+	links := map[string]int{}
+	for _, f := range all {
+		got, err := os.ReadFile(f.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, p.content[f.blob]) {
+			t.Fatalf("%s does not hold blob %d's bytes", f.path, f.blob)
+		}
+		fi, err := os.Stat(f.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		source := ""
+		for _, s := range sources {
+			if os.SameFile(fi, s) {
+				source = s.Name()
+			}
+		}
+		if source == "" {
+			t.Fatalf("%s is not a link to any file of %s", f.path, blobDirName)
+		}
+		if !strings.HasPrefix(source, fmt.Sprintf("blob-%02d", f.blob)) {
+			t.Fatalf("%s of blob %d links to %s", f.path, f.blob, source)
+		}
+		links[source]++
+	}
+	for source, n := range links {
+		if n > limit {
+			t.Fatalf("%s took %d links, over the limit of %d", source, n, limit)
+		}
+	}
+	if want := len(blobs) * ((perBlob + limit - 1) / limit); len(links) != want {
+		t.Fatalf("the links went to %d blob files, want %d: %v", len(links), want, links)
 	}
 }
