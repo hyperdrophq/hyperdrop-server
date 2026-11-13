@@ -10,6 +10,8 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
+	"hyperdrop/server/internal/loadrig/report"
+	"hyperdrop/server/internal/loadrig/scenario"
 	"hyperdrop/server/internal/loadrig/target"
 	"hyperdrop/server/internal/metadb"
 )
@@ -44,9 +46,20 @@ func TestGenerateRunAndCompareEndToEnd(t *testing.T) {
 	if !strings.Contains(out, "== reads ==") || !strings.Contains(out, "Saved ") {
 		t.Fatalf("run output lacks the table or the saved path:\n%s", out)
 	}
+	if !strings.Contains(out, "== volume ==") || !strings.Contains(out, "database file at end") {
+		t.Fatalf("run output lacks the volume's sizes:\n%s", out)
+	}
 	saved, _ := filepath.Glob(filepath.Join(results, "run-*.json"))
 	if len(saved) != 1 {
 		t.Fatalf("saved results = %v", saved)
+	}
+	got, err := report.Load(saved[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Scenarios) != 2 || got.Scenarios[0].Name != scenario.VolumeName || got.Scenarios[1].Name != "reads" ||
+		got.Scale != 0.05 || strings.Join(got.Only, ",") != "reads" {
+		t.Fatalf("saved run: scale %v, only %v, scenarios %+v", got.Scale, got.Only, got.Scenarios)
 	}
 	code, out, errOut = exec(t, "compare", saved[0], saved[0])
 	if code != 0 || !strings.Contains(out, "reads") {

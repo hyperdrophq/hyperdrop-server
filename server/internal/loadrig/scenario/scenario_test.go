@@ -879,3 +879,36 @@ func TestRecoveryThatNeverComesIsAValueNotWrong(t *testing.T) {
 		}
 	}
 }
+
+func TestTheVolumeSizesAreTheDatabaseItsLogAndTheManifest(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, metadb.FileName), make([]byte, 3<<20), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec := report.NewRecorder()
+	RecordVolumeSizes(rec, dir, volume.Manifest{DiskBytes: 5 << 20, Inodes: 42}, "at start", true)
+	if err := os.WriteFile(filepath.Join(dir, metadb.FileName+"-wal"), make([]byte, 1<<20), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	RecordVolumeSizes(rec, dir, volume.Manifest{}, "at end", false)
+	sc := rec.Scenario(VolumeName, time.Second)
+	for name, want := range map[string]float64{
+		valDatabase + " at start": 3, valDatabaseLog + " at start": 0, valGeneratedDisk: 5, valGeneratedNode: 42,
+		valDatabase + " at end": 3, valDatabaseLog + " at end": 1,
+	} {
+		if v, ok := valueNamed(sc, name); !ok || v.NotAvailable != "" || v.V != want {
+			t.Errorf("%s = %+v, want %v", name, v, want)
+		}
+	}
+	if len(sc.Values) != 6 {
+		t.Errorf("values %+v, want the six", sc.Values)
+	}
+
+	missing := report.NewRecorder()
+	RecordVolumeSizes(missing, t.TempDir(), volume.Manifest{}, "at start", true)
+	for _, v := range missing.Scenario(VolumeName, time.Second).Values {
+		if v.NotAvailable == "" {
+			t.Errorf("%s = %+v, want not available with a reason", v.Name, v)
+		}
+	}
+}

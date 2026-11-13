@@ -324,6 +324,10 @@ func runScenarios(args []string, stdout, stderr io.Writer) error {
 			res.Only = append(res.Only, s.Name)
 		}
 	}
+	// The volume's sizes on disk come first, read again when the run ends.
+	sizes := report.NewRecorder()
+	scenario.RecordVolumeSizes(sizes, *dir, man, "at start", true)
+	res.Scenarios = []report.Scenario{sizes.Scenario(scenario.VolumeName, 0)}
 	res.Write(stdout)
 	// The run is saved before the first scenario and again after each one,
 	// so an interruption at any point keeps every scenario that finished.
@@ -347,6 +351,12 @@ func runScenarios(args []string, stdout, stderr io.Writer) error {
 		if err := report.SaveAs(res, path); err != nil {
 			return fmt.Errorf("save the result: %w", err)
 		}
+	}
+	scenario.RecordVolumeSizes(sizes, *dir, man, "at end", false)
+	res.Scenarios[0] = sizes.Scenario(scenario.VolumeName, 0)
+	report.WriteScenario(stdout, res.Scenarios[0])
+	if err := report.SaveAs(res, path); err != nil {
+		return fmt.Errorf("save the result: %w", err)
 	}
 	fmt.Fprintf(stdout, "\nSaved %s\n", path)
 	switch {
