@@ -120,13 +120,12 @@ func TestNilRootsMeansNoRoots(t *testing.T) {
 	}
 }
 
-func TestFromEnvSplitsOnColons(t *testing.T) {
+func TestSplitListSplitsOnColons(t *testing.T) {
 	vol := t.TempDir()
 	os.Mkdir(filepath.Join(vol, "a"), 0o755)
 	fixed := filepath.Join(t.TempDir(), "srv")
 	os.Mkdir(fixed, 0o755)
-	env := map[string]string{"HYPERDROP_LINKED_ROOTS": fixed, "HYPERDROP_LINKED_SCAN": vol + ":" + "/nonexistent"}
-	r, err := FromEnv(func(k string) string { return env[k] })
+	r, err := NewRoots(SplitList(fixed), SplitList(vol+":"+"/nonexistent"), []string{"/data"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,9 +133,12 @@ func TestFromEnvSplitsOnColons(t *testing.T) {
 	if len(l) != 2 || l[0].Name != "a" || l[1].Name != "srv" {
 		t.Fatalf("List = %+v", l)
 	}
-	r2, _ := FromEnv(func(string) string { return "" })
+	if got := SplitList(" /a : :/b: "); !slices.Equal(got, []string{"/a", "/b"}) {
+		t.Fatalf("SplitList = %q, want [/a /b]", got)
+	}
+	r2, _ := NewRoots(SplitList(""), SplitList(""), []string{"/data"})
 	if r2.Enabled() {
-		t.Fatal("empty env enabled")
+		t.Fatal("empty lists enabled")
 	}
 }
 
@@ -256,9 +258,8 @@ func TestRootsNeverListTheDataFolder(t *testing.T) {
 			t.Fatalf("a folder inside the data folder was listed: %v", got)
 		}
 	})
-	t.Run("FromEnv reads HYPERDROP_DATA", func(t *testing.T) {
-		env := map[string]string{"HYPERDROP_LINKED_SCAN": scan, "HYPERDROP_DATA": data}
-		r, err := FromEnv(func(k string) string { return env[k] })
+	t.Run("a scanned volume holding the data folder", func(t *testing.T) {
+		r, err := NewRoots(nil, SplitList(scan), []string{data})
 		if err != nil {
 			t.Fatal(err)
 		}

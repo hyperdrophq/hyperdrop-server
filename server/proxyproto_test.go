@@ -21,12 +21,12 @@ import (
 
 func TestResolveBootParsesTrustedProxies(t *testing.T) {
 	env := map[string]string{"HYPERDROP_ALLOW_PRIVATE": "1"}
-	bc, err := resolveBoot(func(k string) string { return env[k] })
+	bc, err := resolveBoot(lookupIn(env))
 	if err != nil || len(bc.TrustedProxies) != 0 {
 		t.Fatalf("unset variable: TrustedProxies = %v, %v; want none", bc.TrustedProxies, err)
 	}
 	env["HYPERDROP_TRUSTED_PROXIES"] = "192.168.1.30"
-	bc, err = resolveBoot(func(k string) string { return env[k] })
+	bc, err = resolveBoot(lookupIn(env))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +36,7 @@ func TestResolveBootParsesTrustedProxies(t *testing.T) {
 	for _, bad := range []string{"192.168.1.30, nope", "0.0.0.0/0"} {
 		env["HYPERDROP_TRUSTED_PROXIES"] = bad
 		entry := strings.TrimSpace(bad[strings.LastIndex(bad, ",")+1:])
-		if _, err := resolveBoot(func(k string) string { return env[k] }); err == nil || !strings.Contains(err.Error(), entry) {
+		if _, err := resolveBoot(lookupIn(env)); err == nil || !strings.Contains(err.Error(), entry) {
 			t.Fatalf("%q must refuse to boot naming %q, got %v", bad, entry, err)
 		}
 	}

@@ -97,14 +97,6 @@ func NewRoots(fixed, scan, exclude []string) (*Roots, error) {
 	return r, nil
 }
 
-func FromEnv(getenv func(string) string) (*Roots, error) {
-	data := getenv("HYPERDROP_DATA")
-	if data == "" {
-		data = "/data"
-	}
-	return NewRoots(splitList(getenv("HYPERDROP_LINKED_ROOTS")), splitList(getenv("HYPERDROP_LINKED_SCAN")), []string{data})
-}
-
 // realPath is dir with symlinks resolved, or dir cleaned when it cannot be.
 func realPath(dir string) string {
 	if p, err := filepath.EvalSymlinks(dir); err == nil {
@@ -135,7 +127,9 @@ func (r *Roots) excluded(dir string) bool {
 	return false
 }
 
-func splitList(v string) []string {
+// SplitList splits a colon-separated directory list (HYPERDROP_LINKED_ROOTS,
+// HYPERDROP_LINKED_SCAN), trimming each entry and dropping empty ones.
+func SplitList(v string) []string {
 	var out []string
 	for _, p := range strings.Split(v, ":") {
 		if p = strings.TrimSpace(p); p != "" {

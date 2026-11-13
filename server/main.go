@@ -117,6 +117,70 @@ type bootConfig struct {
 	// NamesURL (HYPERDROP_NAMES_URL) is the free-name service this server
 	// talks to; unset is the HyperDrop service (ddns.ParseBaseURL).
 	NamesURL string
+
+	// DataDir (HYPERDROP_DATA, default /data) holds the database, the shares
+	// and the log directory; the operator subcommands read it too.
+	DataDir string
+	// Channel (HYPERDROP_CHANNEL) is the package channel; "synology" keeps
+	// the log off stderr (logSink), and /api/health reports it.
+	Channel string
+	// LinkedRoots (HYPERDROP_LINKED_ROOTS) and LinkedScan
+	// (HYPERDROP_LINKED_SCAN) are the colon-separated fixed roots and scanned
+	// volumes of linked shares (linked.SplitList); main builds the root set
+	// from them once the store is open.
+	LinkedRoots []string
+	LinkedScan  []string
+	// AutoUpdate (HYPERDROP_AUTO_UPDATE, selfupdate.ParseChoice) is a new
+	// volume's automatic-update choice.
+	AutoUpdate bool
+	// DiskReserve (HYPERDROP_DISK_RESERVE) is the upload reserve
+	// (diskReservePercent).
+	DiskReserve int
+	// StatusFile (HYPERDROP_STATUS_FILE) is where the status writer records
+	// this process's state; "" writes none.
+	StatusFile string
+	// ConfFile (HYPERDROP_CONF) is the Synology package's conf, which names
+	// the current address; "" on every other server.
+	ConfFile string
+	// DDNSAllowPrivate (HYPERDROP_DDNS_ALLOW_PRIVATE=1) lets a DDNS recipe
+	// name a private address.
+	DDNSAllowPrivate bool
+	// AddressRequest (HYPERDROP_ADDRESS_REQUEST) is the file through which
+	// DSM asks for an address change; "" asks nothing.
+	AddressRequest string
+	// UpdateDir (HYPERDROP_UPDATE_DIR) is the directory the root-owned
+	// installer watches; "" keeps the update route off.
+	UpdateDir string
+	// PushRelay (HYPERDROP_PUSH_RELAY, api.ParsePushRelay) is the push relay:
+	// api.DefaultPushRelay when unset, "" when set empty or malformed.
+	PushRelay string
+	// Releases (HYPERDROP_SERVER_RELEASES, selfupdate.ParseBase) is the
+	// website directory the self-updater reads: selfupdate.DefaultBase when
+	// unset, "" when set empty or malformed.
+	Releases string
+	// ACMEEmail (HYPERDROP_ACME_EMAIL) is the ACME account's address, and
+	// ACMECA (HYPERDROP_ACME_CA) a private CA's directory URL in place of
+	// Let's Encrypt; both are read in HTTPS mode only.
+	ACMEEmail string
+	ACMECA    string
+	// ACMETrustedRoots (HYPERDROP_ACME_CA_CERT, PEM) are the roots a private
+	// ACME CA's TLS certificate is checked against; nil when unset.
+	ACMETrustedRoots *x509.CertPool
+	// Web is the web client's configuration (resolveWeb).
+	Web webConfig
+
+	// The fields below each hold a value resolveBoot could not parse, which
+	// main refuses or logs where it first uses the value rather than with
+	// resolveBoot's own error: a malformed HYPERDROP_AUTO_UPDATE or
+	// HYPERDROP_DISK_RESERVE is fatal once the volume is open, a malformed
+	// HYPERDROP_ACME_CA_CERT only in HTTPS mode, and a malformed
+	// HYPERDROP_PUSH_RELAY or HYPERDROP_SERVER_RELEASES turns its feature off
+	// with a log line.
+	AutoUpdateErr       error
+	DiskReserveErr      error
+	ACMETrustedRootsErr error
+	PushRelayErr        error
+	ReleasesErr         error
 }
 
 // positiveDuration parses a Go duration override ("45m", "12h"), answering 0
@@ -130,11 +194,21 @@ func positiveDuration(v string) time.Duration {
 	return d
 }
 
-// resolveBoot validates the whole environment in one place. A custom domain
-// is REQUIRED (two structural reasons: the files.<domain> origin split, and
+// resolveBoot reads the whole serving environment, through lookup, in one
+// place. It only reads (the environment, and the directory
+// HYPERDROP_WEB_DEV_DIR names), so main calls it before the operator
+// subcommands and refuses its error once the log is open. A custom domain is
+// REQUIRED (two structural reasons: the files.<domain> origin split, and
 // links that survive a move, see the comment at the call site), and with a
 // domain there must be either a public HYPERDROP_IP or HYPERDROP_BEHIND_NAT=1.
-func resolveBoot(getenv func(string) string) (bootConfig, error) {
+// The web client's variables are judged last (resolveWeb), so a server with
+// both kinds of error reports the domain's first. DataDir and Channel are set
+// even when it answers an error.
+func resolveBoot(lookup func(string) (string, bool)) (bootConfig, error) {
+	getenv := func(k string) string {
+		v, _ := lookup(k)
+		return v
+	}
 	bc := bootConfig{
 		HTTPAddr:     cmp.Or(getenv("HYPERDROP_HTTP_ADDR"), ":80"),
 		HTTPSAddr:    cmp.Or(getenv("HYPERDROP_HTTPS_ADDR"), ":443"),
@@ -145,6 +219,42 @@ func resolveBoot(getenv func(string) string) (bootConfig, error) {
 
 		LiveShareGrace:  positiveDuration(getenv("HYPERDROP_LIVE_SHARE_GRACE")),
 		AbandonedWindow: positiveDuration(getenv("HYPERDROP_ABANDONED_UPLOAD_TTL")),
+
+		DataDir:          cmp.Or(getenv("HYPERDROP_DATA"), "/data"),
+		Channel:          getenv("HYPERDROP_CHANNEL"),
+		LinkedRoots:      linked.SplitList(getenv("HYPERDROP_LINKED_ROOTS")),
+		LinkedScan:       linked.SplitList(getenv("HYPERDROP_LINKED_SCAN")),
+		StatusFile:       getenv("HYPERDROP_STATUS_FILE"),
+		ConfFile:         getenv("HYPERDROP_CONF"),
+		DDNSAllowPrivate: getenv("HYPERDROP_DDNS_ALLOW_PRIVATE") == "1",
+		AddressRequest:   getenv("HYPERDROP_ADDRESS_REQUEST"),
+		UpdateDir:        getenv("HYPERDROP_UPDATE_DIR"),
+		ACMEEmail:        getenv("HYPERDROP_ACME_EMAIL"),
+		ACMECA:           getenv("HYPERDROP_ACME_CA"),
+	}
+	bc.AutoUpdate, bc.AutoUpdateErr = selfupdate.ParseChoice(getenv("HYPERDROP_AUTO_UPDATE"))
+	bc.DiskReserve, bc.DiskReserveErr = diskReservePercent(getenv("HYPERDROP_DISK_RESERVE"))
+	// Unset is the HyperDrop relay; set and empty turns push off.
+	bc.PushRelay = api.DefaultPushRelay
+	if v, set := lookup("HYPERDROP_PUSH_RELAY"); set {
+		bc.PushRelay = v
+	}
+	if bc.PushRelay, bc.PushRelayErr = api.ParsePushRelay(bc.PushRelay, bc.AllowPrivate); bc.PushRelayErr != nil {
+		bc.PushRelay = ""
+	}
+	// Unset is the HyperDrop site; set and empty never checks.
+	bc.Releases = selfupdate.DefaultBase
+	if raw, set := lookup("HYPERDROP_SERVER_RELEASES"); set {
+		bc.Releases, bc.ReleasesErr = selfupdate.ParseBase(raw)
+	}
+	// A test hook: a private ACME CA's TLS certificate (e.g. Pebble's), PEM.
+	if pem := getenv("HYPERDROP_ACME_CA_CERT"); pem != "" {
+		pool := x509.NewCertPool()
+		if pool.AppendCertsFromPEM([]byte(pem)) {
+			bc.ACMETrustedRoots = pool
+		} else {
+			bc.ACMETrustedRootsErr = errors.New("HYPERDROP_ACME_CA_CERT: invalid PEM")
+		}
 	}
 	behindNAT := getenv("HYPERDROP_BEHIND_NAT") == "1"
 	bc.BehindNAT = behindNAT
@@ -198,11 +308,17 @@ func resolveBoot(getenv func(string) string) (bootConfig, error) {
 			return bc, fmt.Errorf("HYPERDROP_IP=%q is not a public IPv4; behind NAT leave it unset", bc.PublicIP)
 		}
 	}
+	if bc.Web, err = resolveWeb(lookup, bc.AllowPrivate); err != nil {
+		return bc, err
+	}
 	return bc, nil
 }
 
 func main() {
-	dataDir := cmp.Or(os.Getenv("HYPERDROP_DATA"), "/data")
+	// Read before the operator subcommands, which need only DataDir; the
+	// error is refused below, once the log is open, so it lands there.
+	bc, bootErr := resolveBoot(os.LookupEnv)
+	dataDir := bc.DataDir
 	if exit, serve := operatorCommand(dataDir, os.Args[1:]); !serve {
 		os.Exit(exit)
 	}
@@ -220,7 +336,7 @@ func main() {
 		log.Fatalf("opening the log directory: %v", err)
 	}
 	defer logs.Close()
-	sink := logSink(os.Getenv("HYPERDROP_CHANNEL"), logs)
+	sink := logSink(bc.Channel, logs)
 	log.SetFlags(log.LUTC | log.Ldate | log.Ltime)
 	log.SetOutput(sink)
 	certmagic.Default.Logger = certLogger(sink)
@@ -245,14 +361,10 @@ func main() {
 	// client-side flag of the same name): plain HTTP, one origin, no domain.
 	// An env var rather than a flag, so it stays out of --help and cannot be
 	// reached by accident. The rest of the rules live in resolveBoot.
-	bc, err := resolveBoot(os.Getenv)
-	if err != nil {
-		log.Fatal(err)
+	if bootErr != nil {
+		log.Fatal(bootErr)
 	}
-	wc, err := resolveWeb(os.LookupEnv, bc.AllowPrivate)
-	if err != nil {
-		log.Fatal(err)
-	}
+	wc := bc.Web
 	publicIP := bc.PublicIP
 	httpAddr := bc.HTTPAddr
 	if len(bc.TrustedProxies) > 0 {
@@ -271,7 +383,7 @@ func main() {
 		log.Fatalf("opening the data directory at %s: %v", dataDir, err)
 	}
 	store.AbandonedWindow = bc.AbandonedWindow
-	roots, err := linked.FromEnv(os.Getenv)
+	roots, err := linked.NewRoots(bc.LinkedRoots, bc.LinkedScan, []string{dataDir})
 	if err != nil {
 		log.Fatalf("linked roots: %v", err)
 	}
@@ -287,18 +399,16 @@ func main() {
 	// and HYPERDROP_ADMIN_PASSWORD on first boot; once any admin exists both
 	// env values are ignored (renames and password changes win), and so is
 	// HYPERDROP_AUTO_UPDATE, the new volume's automatic-update choice.
-	autoUpdate, err := selfupdate.ParseChoice(os.Getenv("HYPERDROP_AUTO_UPDATE"))
-	if err != nil {
-		log.Fatalf("HYPERDROP_AUTO_UPDATE: %v", err)
+	if bc.AutoUpdateErr != nil {
+		log.Fatalf("HYPERDROP_AUTO_UPDATE: %v", bc.AutoUpdateErr)
 	}
-	if err := seedAdmin(db, autoUpdate); err != nil {
+	if err := seedAdmin(db, bc.AutoUpdate); err != nil {
 		log.Fatalf("admin bootstrap: %v", err)
 	}
-	pct, err := diskReservePercent(os.Getenv("HYPERDROP_DISK_RESERVE"))
-	if err != nil {
-		log.Fatalf("HYPERDROP_DISK_RESERVE: %v", err)
+	if bc.DiskReserveErr != nil {
+		log.Fatalf("HYPERDROP_DISK_RESERVE: %v", bc.DiskReserveErr)
 	}
-	store.ReservePercent = pct
+	store.ReservePercent = bc.DiskReserve
 
 	// The boot pass lists shares/ once and removes what no row names, then
 	// reclaims stale staging. Rows are the truth; a directory without one is a
@@ -337,7 +447,7 @@ func main() {
 	// when it took a second or longer, so an idle server's later passes stay
 	// silent in the journal.
 	missingFiles := new(atomic.Int64)
-	status := newStatusWriter(os.Getenv("HYPERDROP_STATUS_FILE"))
+	status := newStatusWriter(bc.StatusFile)
 	status.Set(Status{Version: version, StartedAt: time.Now().Unix()})
 	// The HTTPS listener's record of connections failing on the PROXY
 	// header, kept in the status file and the health verdict.
@@ -381,7 +491,7 @@ func main() {
 	}
 	// The Synology package's conf names the current address, whichever path
 	// changes it.
-	conf := &confAddress{path: os.Getenv("HYPERDROP_CONF")}
+	conf := &confAddress{path: bc.ConfFile}
 	dom.Changed = conf.Sync
 	dom.Moved = func(from, to string) {
 		now := time.Now()
@@ -410,7 +520,7 @@ func main() {
 	dom.BehindNAT = bc.BehindNAT
 	updater.Connected = func(string) error { return errors.New("certificate management is starting") }
 	updater.Domain = dom.Current
-	updater.PrivateRecipes = os.Getenv("HYPERDROP_DDNS_ALLOW_PRIVATE") == "1"
+	updater.PrivateRecipes = bc.DDNSAllowPrivate
 	updater.ServerID = store.ServerID
 	// A desired free name is claimed before the domain is adopted, so the A
 	// pair exists by the time ACME goes looking for it. A refusal is logged
@@ -445,7 +555,7 @@ func main() {
 	// An address change asked for on DSM; unset, as on every server but the
 	// Synology package, nothing is asked.
 	var addressReqs *addressRequests
-	if path := os.Getenv("HYPERDROP_ADDRESS_REQUEST"); path != "" {
+	if path := bc.AddressRequest; path != "" {
 		addressReqs = &addressRequests{path: path, dom: dom, up: updater, st: status}
 	}
 
@@ -454,7 +564,7 @@ func main() {
 	// container image or a package manager, so the update route stays off and
 	// /api/health says so rather than accepting a binary nothing would ever
 	// install.
-	updateDir := os.Getenv("HYPERDROP_UPDATE_DIR")
+	updateDir := bc.UpdateDir
 	// The port /api/local-addresses joins onto the server's private
 	// addresses. bc.HTTPSAddr is always host:port shaped (":443" default),
 	// so the split cannot fail; plain-HTTP mode reports no candidates.
@@ -465,24 +575,16 @@ func main() {
 	// Unset is the HyperDrop relay; set and empty turns push off. A malformed
 	// value turns push off with a log line rather than refusing to boot: a
 	// typo must not take the shares offline.
-	pushRelay := api.DefaultPushRelay
-	if v, set := os.LookupEnv("HYPERDROP_PUSH_RELAY"); set {
-		pushRelay = v
-	}
-	if pushRelay, err = api.ParsePushRelay(pushRelay, bc.AllowPrivate); err != nil {
-		log.Printf("push notifications are off: %v", err)
-		pushRelay = ""
+	pushRelay := bc.PushRelay
+	if bc.PushRelayErr != nil {
+		log.Printf("push notifications are off: %v", bc.PushRelayErr)
 	}
 	// The website directory the self-updater reads once a day. Unset: the
 	// HyperDrop site; empty: never check (the box then gets no reminders
 	// and installs nothing on its own); malformed: logged, never check.
-	releases := selfupdate.DefaultBase
-	if raw, set := os.LookupEnv("HYPERDROP_SERVER_RELEASES"); set {
-		parsed, err := selfupdate.ParseBase(raw)
-		if err != nil {
-			log.Printf("HYPERDROP_SERVER_RELEASES: %v; this server will not check for updates", err)
-		}
-		releases = parsed
+	releases := bc.Releases
+	if bc.ReleasesErr != nil {
+		log.Printf("HYPERDROP_SERVER_RELEASES: %v; this server will not check for updates", bc.ReleasesErr)
 	}
 	// The web client's installs under the data directory, and the fetch that
 	// keeps them current from the web release manifest. A store that cannot
@@ -537,7 +639,7 @@ func main() {
 		CertificatePending: certificatePending,
 		AddressChange:      addressReqs.AppChange,
 		UpdateDir:          updateDir,
-		Channel:            os.Getenv("HYPERDROP_CHANNEL"),
+		Channel:            bc.Channel,
 		LocalPort:          localPort,
 		Platform:           bc.Platform,
 
@@ -592,24 +694,23 @@ func main() {
 	certmagic.Default.Storage = certpair.NewFileOriginAlias(
 		&certmagic.FileStorage{Path: certPath}, managed)
 	certmagic.DefaultACME.Agreed = true
-	certmagic.DefaultACME.Email = os.Getenv("HYPERDROP_ACME_EMAIL")
+	certmagic.DefaultACME.Email = bc.ACMEEmail
 	certmagic.DefaultACME.Profile = certpair.DomainProfile
 	// Test hook: point ACME at a private CA (e.g. Pebble) instead of Let's
 	// Encrypt. Both CA and TestCA are set to the override: certmagic retries
 	// a failed order against TestCA, so leaving it at its Let's Encrypt
 	// staging default would send a test server's ACME traffic to a public
 	// CA on the open internet on the very first retry.
-	if ca := os.Getenv("HYPERDROP_ACME_CA"); ca != "" {
+	if ca := bc.ACMECA; ca != "" {
 		certmagic.DefaultACME.CA = ca
 		certmagic.DefaultACME.TestCA = ca
 	}
-	// Test hook: trust a private ACME CA's TLS cert (e.g. Pebble). PEM content.
-	if pem := os.Getenv("HYPERDROP_ACME_CA_CERT"); pem != "" {
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM([]byte(pem)) {
-			log.Fatal("HYPERDROP_ACME_CA_CERT: invalid PEM")
-		}
-		certmagic.DefaultACME.TrustedRoots = pool
+	// Test hook: trust a private ACME CA's TLS cert (e.g. Pebble).
+	if bc.ACMETrustedRootsErr != nil {
+		log.Fatal(bc.ACMETrustedRootsErr)
+	}
+	if bc.ACMETrustedRoots != nil {
+		certmagic.DefaultACME.TrustedRoots = bc.ACMETrustedRoots
 	}
 	keys := certpair.NewKeyRecorder(certmagic.DefaultKeyGenerator)
 	// Every field the certificate pair depends on is set on certmagic.Default

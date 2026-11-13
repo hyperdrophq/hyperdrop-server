@@ -364,9 +364,7 @@ func TestRunCheckDBAnswersOkAndFailsOnACorruptFile(t *testing.T) {
 }
 
 func TestResolveBoot(t *testing.T) {
-	env := func(m map[string]string) func(string) string {
-		return func(k string) string { return m[k] }
-	}
+	env := lookupIn
 	t.Run("overrides", func(t *testing.T) {
 		bc, err := resolveBoot(env(map[string]string{
 			"HYPERDROP_DOMAIN": "share.example.com", "HYPERDROP_IP": "203.0.113.7",
@@ -517,7 +515,7 @@ func TestAFreeNameSuppliesTheDomain(t *testing.T) {
 		"HYPERDROP_DDNS_NAME":  "alice",
 		"HYPERDROP_BEHIND_NAT": "1",
 	}
-	bc, err := resolveBoot(func(k string) string { return env[k] })
+	bc, err := resolveBoot(lookupIn(env))
 	if err != nil {
 		t.Fatalf("resolveBoot: %v", err)
 	}
@@ -539,7 +537,7 @@ func TestAFreeNameAndADomainTogetherAreRefused(t *testing.T) {
 		"HYPERDROP_DOMAIN":     "share.example.com",
 		"HYPERDROP_BEHIND_NAT": "1",
 	}
-	_, err := resolveBoot(func(k string) string { return env[k] })
+	_, err := resolveBoot(lookupIn(env))
 	if err == nil {
 		t.Fatal("a name and a domain together were accepted")
 	}
@@ -552,7 +550,7 @@ func TestAMalformedFreeNameIsRefusedAtBoot(t *testing.T) {
 	for _, name := range []string{"bob", "Alice", "al_ice", "-alice", "alice-", "al--ice",
 		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"} {
 		env := map[string]string{"HYPERDROP_DDNS_NAME": name, "HYPERDROP_BEHIND_NAT": "1"}
-		if _, err := resolveBoot(func(k string) string { return env[k] }); err == nil {
+		if _, err := resolveBoot(lookupIn(env)); err == nil {
 			t.Errorf("name %q was accepted", name)
 		}
 	}
@@ -560,7 +558,7 @@ func TestAMalformedFreeNameIsRefusedAtBoot(t *testing.T) {
 
 func TestNoFreeNameLeavesTheDomainAlone(t *testing.T) {
 	env := map[string]string{"HYPERDROP_DOMAIN": "share.example.com", "HYPERDROP_BEHIND_NAT": "1"}
-	bc, err := resolveBoot(func(k string) string { return env[k] })
+	bc, err := resolveBoot(lookupIn(env))
 	if err != nil {
 		t.Fatalf("resolveBoot: %v", err)
 	}
@@ -574,7 +572,7 @@ func TestNoFreeNameLeavesTheDomainAlone(t *testing.T) {
 // set rather than the HYPERDROP_DOMAIN they never touched.
 func TestAFreeNameNeedingIPNamesItselfNotDomain(t *testing.T) {
 	env := map[string]string{"HYPERDROP_DDNS_NAME": "alice"}
-	_, err := resolveBoot(func(k string) string { return env[k] })
+	_, err := resolveBoot(lookupIn(env))
 	if err == nil {
 		t.Fatal("want error")
 	}
