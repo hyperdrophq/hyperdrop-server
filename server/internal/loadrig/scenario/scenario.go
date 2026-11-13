@@ -49,10 +49,42 @@ type Scenario struct {
 
 // All is every scenario in the order a full run takes them: housekeeping
 // first, because it consumes the volume's expired shares; startup next,
-// booting the swept volume; then the reads on a settled server.
+// booting the swept volume; then the reads on a settled server, the
+// visitors and the zips. Overload is last, because it leaves the server's
+// guards and limiters hot for whatever runs after it.
 func All() []Scenario {
-	return []Scenario{housekeepingScenario, startupScenario, readsScenario}
+	return []Scenario{
+		housekeepingScenario, startupScenario, readsScenario,
+		visitorsScenario, zipsScenario,
+		// Every other scenario goes here, before overload.
+		overloadScenario,
+	}
 }
+
+// The server's limits the scenarios run up to. Package api does not export
+// them; TestTheLimitsCopiedMatchTheServer holds each copy to the server's
+// source.
+const (
+	// perAddressRequests is the load guard's guardPerAddress: how many
+	// requests one address may have running at once.
+	perAddressRequests = 128
+	// perAddressConns is the load guard's guardConnsPerAddress: how many
+	// connections one address may hold, past which a new one is closed as
+	// it is accepted.
+	perAddressConns = 256
+	// zipsPerAddress is api's zipsPerAddress: how many zips run from one
+	// address at once, the rest waiting behind them.
+	zipsPerAddress = 3
+	// visitFlushInterval is api's visitFlushInterval: how often the server
+	// writes the visits it has counted.
+	visitFlushInterval = 15 * time.Second
+)
+
+// Values more than one scenario reports.
+const (
+	valSources    = "source addresses"
+	valPerAddress = "load guard requests per address"
+)
 
 // logTail is how many of the server's last log lines a failure carries,
 // after logTailMarker.
@@ -202,10 +234,21 @@ func (e Env) find(ok func(volume.ShareSpec) bool) (volume.ShareSpec, bool) {
 	return volume.ShareSpec{}, false
 }
 
-// repeat calls fn n times, one after another. It stops at the context's end,
-// and when a request fails on a server that no longer answers.
-func repeat(ctx context.Context, e Env, n int, fn func() error) error {
-	for range n {
+// rounds says whether a loop runs its i-th round, counting from 0.
+type rounds func(i int) bool
+
+// count is n rounds.
+func count(n int) rounds { return func(i int) bool { return i < n } }
+
+// until is as many rounds as begin before t; a round that has begun runs to
+// its end.
+func until(t time.Time) rounds { return func(int) bool { return time.Now().Before(t) } }
+
+// repeat calls fn for as many rounds as r gives, one after another. It stops
+// at the context's end, and when a request fails on a server that no longer
+// answers.
+func repeat(ctx context.Context, e Env, r rounds, fn func() error) error {
+	for i := 0; r(i); i++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -216,9 +259,10 @@ func repeat(ctx context.Context, e Env, n int, fn func() error) error {
 	return nil
 }
 
-// parallel runs workers goroutines, each with its own client, each calling
-// fn n times, and waits for all of them.
-func parallel(ctx context.Context, e Env, rec *report.Recorder, workers, n int, fn func(c *target.Client) error) error {
+// parallel runs workers goroutines, each with its own client leaving from
+// the w-th source address round robin, each calling fn with its index for as
+// many rounds as r gives, and waits for all of them.
+func parallel(ctx context.Context, e Env, rec *report.Recorder, workers int, r rounds, fn func(w int, c *target.Client) error) error {
 	var wg sync.WaitGroup
 	errs := make([]error, workers)
 	for w := range workers {
@@ -227,11 +271,27 @@ func parallel(ctx context.Context, e Env, rec *report.Recorder, workers, n int, 
 			defer wg.Done()
 			c := e.client(rec, w)
 			defer c.Close()
-			errs[w] = repeat(ctx, e, n, func() error { return fn(c) })
+			errs[w] = repeat(ctx, e, r, func() error { return fn(w, c) })
 		}()
 	}
 	wg.Wait()
 	return errors.Join(errs...)
+}
+
+// addresses is how many source addresses the scenario's connections leave
+// from: the default one when none is named.
+func (e Env) addresses() int { return max(1, len(e.Sources)) }
+
+// refusals is how many of an op's answers were refusals by the server's
+// limits: a 429 with any code, or a 503 busy.
+func refusals(o report.Op) int {
+	n := 0
+	for k, v := range o.ByAnswer {
+		if k == "429" || strings.HasPrefix(k, "429 ") || k == "503 busy" {
+			n += v
+		}
+	}
+	return n
 }
 
 // wantStatus is a check that the answer had status code.
@@ -259,6 +319,7 @@ func decodeOK(r *http.Response, v any) error {
 type shareRead struct {
 	ID        string `json:"id"`
 	FileCount int    `json:"fileCount"`
+	Visitors  int    `json:"visitors"`
 	Files     []struct {
 		Path string `json:"path"`
 		Size int64  `json:"size"`

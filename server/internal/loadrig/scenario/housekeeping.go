@@ -164,10 +164,10 @@ func housekeeping(ctx context.Context, e Env, rec *report.Recorder) error {
 	}
 
 	n := e.times(readsSerial)
-	if err := repeat(ctx, e, n, func() error { return list(opListAfter) }); err != nil {
+	if err := repeat(ctx, e, count(n), func() error { return list(opListAfter) }); err != nil {
 		return err
 	}
-	if err := repeat(ctx, e, n, func() error { return download(opDownloadAfter) }); err != nil {
+	if err := repeat(ctx, e, count(n), func() error { return download(opDownloadAfter) }); err != nil {
 		return err
 	}
 	rec.Expect(opExpiredGone, http.StatusNotFound, "not-found")

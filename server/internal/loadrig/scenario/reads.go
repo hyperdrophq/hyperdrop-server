@@ -100,14 +100,14 @@ func reads(ctx context.Context, e Env, rec *report.Recorder) error {
 		})
 	}
 
-	if err := repeat(ctx, e, n, func() error { return listPage(c, opListPage) }); err != nil {
+	if err := repeat(ctx, e, count(n), func() error { return listPage(c, opListPage) }); err != nil {
 		return err
 	}
-	if err := repeat(ctx, e, n, search); err != nil {
+	if err := repeat(ctx, e, count(n), search); err != nil {
 		return err
 	}
 	first := true
-	if err := repeat(ctx, e, e.times(walksSerial), func() error {
+	if err := repeat(ctx, e, count(e.times(walksSerial)), func() error {
 		w, err := walk(ctx, c, rec, acct.Token)
 		if err == nil && first {
 			first = false
@@ -122,7 +122,7 @@ func reads(ctx context.Context, e Env, rec *report.Recorder) error {
 	}); err != nil {
 		return err
 	}
-	if err := repeat(ctx, e, n, func() error { return usage(c, opUsage) }); err != nil {
+	if err := repeat(ctx, e, count(n), func() error { return usage(c, opUsage) }); err != nil {
 		return err
 	}
 
@@ -130,7 +130,7 @@ func reads(ctx context.Context, e Env, rec *report.Recorder) error {
 	if !ok {
 		rec.NotAvailable(opCapShare, acct.Name+" owns no share at the file cap")
 	} else {
-		if err := repeat(ctx, e, n, func() error {
+		if err := repeat(ctx, e, count(n), func() error {
 			s, err := readShare(ctx, c, opCapShare, capShare.ID, acct.Token)
 			if err == nil && (s.FileCount != e.Plan.FileCap || len(s.Files) != e.Plan.FileCap) {
 				rec.Wrong(opCapShare, fmt.Sprintf("a share of %d files answered fileCount %d with %d entries", e.Plan.FileCap, s.FileCount, len(s.Files)))
@@ -139,7 +139,7 @@ func reads(ctx context.Context, e Env, rec *report.Recorder) error {
 		}); err != nil {
 			return err
 		}
-		if err := repeat(ctx, e, n, func() error {
+		if err := repeat(ctx, e, count(n), func() error {
 			return c.Do(ctx, opPublicListing, http.MethodGet, "/share/"+capShare.ID, "", nil, func(r *http.Response) error {
 				if r.StatusCode != http.StatusOK {
 					return fmt.Errorf("answered %d", r.StatusCode)
@@ -154,10 +154,10 @@ func reads(ctx context.Context, e Env, rec *report.Recorder) error {
 		}
 	}
 
-	if err := parallel(ctx, e, rec, readsWorkers, n, func(c *target.Client) error { return listPage(c, opListPageParallel) }); err != nil {
+	if err := parallel(ctx, e, rec, readsWorkers, count(n), func(_ int, c *target.Client) error { return listPage(c, opListPageParallel) }); err != nil {
 		return err
 	}
-	return parallel(ctx, e, rec, readsWorkers, n, func(c *target.Client) error { return usage(c, opUsageParallel) })
+	return parallel(ctx, e, rec, readsWorkers, count(n), func(_ int, c *target.Client) error { return usage(c, opUsageParallel) })
 }
 
 type walked struct {

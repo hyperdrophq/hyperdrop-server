@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -307,5 +308,90 @@ func TestSourceAddrsAndAliasHint(t *testing.T) {
 	}
 	if AliasHint(3) == "" {
 		t.Fatal("empty hint")
+	}
+}
+
+func TestStreamHandsOverTheBodyAndTimesItsFirstByte(t *testing.T) {
+	const size = 3 << 20
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/big":
+			w.Header().Set("Content-Length", strconv.Itoa(size))
+			w.WriteHeader(http.StatusOK)
+			w.(http.Flusher).Flush()
+			time.Sleep(50 * time.Millisecond)
+			w.Write([]byte(strings.Repeat("z", size)))
+		case "/short":
+			w.Header().Set("Content-Length", "1000")
+			w.Write([]byte(strings.Repeat("s", 10)))
+			panic(http.ErrAbortHandler)
+		case "/busy":
+			w.Header().Set("Retry-After", "30")
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			fmt.Fprint(w, "<!doctype html><title>This server is busy</title>")
+		case "/gone":
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	rec := report.NewRecorder()
+	c := NewClient(Remote(srv.URL), rec, nil)
+	defer c.Close()
+	ctx := context.Background()
+
+	var first time.Duration
+	var read, length int64
+	err := c.Stream(ctx, "big", "GET", "/big", "", func(r *http.Response, f time.Duration) error {
+		first, length = f, r.ContentLength
+		n, err := io.CopyN(io.Discard, r.Body, size/2)
+		read = n
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first <= 0 || first >= 50*time.Millisecond || read != size/2 || length != size {
+		t.Fatalf("first %v, read %d, length %d", first, read, length)
+	}
+	called := false
+	sink := func(*http.Response, time.Duration) error { called = true; return nil }
+	if err := c.Stream(ctx, "short", "GET", "/short", "", func(r *http.Response, _ time.Duration) error {
+		_, err := io.Copy(io.Discard, r.Body)
+		return err
+	}); err == nil {
+		t.Fatal("a body cut short streamed without error")
+	}
+	c.Stream(ctx, "busy", "GET", "/busy", "", sink)
+	c.Stream(ctx, "gone", "GET", "/gone", "", sink)
+	if called {
+		t.Fatal("sink called for an answer that is not a success")
+	}
+	if err := c.Stream(ctx, "rejected", "GET", "/big", "", func(*http.Response, time.Duration) error { return fmt.Errorf("bad zip") }); err == nil {
+		t.Fatal("sink error not returned")
+	}
+	c.Do(ctx, "busy page", "GET", "/busy", "", nil, nil)
+
+	sc := rec.Scenario("s", time.Second)
+	byName := map[string]report.Op{}
+	for _, o := range sc.Ops {
+		byName[o.Name] = o
+	}
+	if b := byName["big"]; b.Count != 1 || b.Wrong != 0 || b.ByAnswer["200"] != 1 || b.Max < 50*time.Millisecond {
+		t.Fatalf("big = %+v", b)
+	}
+	if s := byName["short"]; s.Count != 1 || s.Wrong != 1 {
+		t.Fatalf("short = %+v", s)
+	}
+	for _, name := range []string{"busy", "busy page"} {
+		if b := byName[name]; b.Count != 1 || b.Wrong != 0 || b.ByAnswer["503 busy"] != 1 {
+			t.Fatalf("%s = %+v", name, b)
+		}
+	}
+	if g := byName["gone"]; g.Count != 1 || g.Wrong != 1 || g.ByAnswer["404"] != 1 {
+		t.Fatalf("gone = %+v", g)
+	}
+	if r := byName["rejected"]; r.Count != 1 || r.Wrong != 1 || r.WrongReasons[0] != "bad zip" {
+		t.Fatalf("rejected = %+v", r)
 	}
 }

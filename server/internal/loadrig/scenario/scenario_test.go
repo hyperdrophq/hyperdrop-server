@@ -1,11 +1,17 @@
 package scenario
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -160,7 +166,7 @@ func completed(t *testing.T, sc report.Scenario) {
 	}
 }
 
-func TestAllRunsHousekeepingBeforeStartupBeforeReads(t *testing.T) {
+func TestAllRunsHousekeepingFirstAndOverloadLast(t *testing.T) {
 	var names []string
 	for _, s := range All() {
 		if s.Run == nil || s.About == "" {
@@ -168,8 +174,97 @@ func TestAllRunsHousekeepingBeforeStartupBeforeReads(t *testing.T) {
 		}
 		names = append(names, s.Name)
 	}
-	if got := strings.Join(names, ","); !strings.HasPrefix(got, "housekeeping,startup,reads") {
+	if got := strings.Join(names, ","); !strings.HasPrefix(got, "housekeeping,startup,reads,visitors,zips,") || !strings.HasSuffix(got, ",overload") {
 		t.Fatalf("All() = %s", got)
+	}
+}
+
+// TestTheLimitsCopiedMatchTheServer holds each limit the scenarios copy from
+// package api, which does not export them, to the server's source.
+func TestTheLimitsCopiedMatchTheServer(t *testing.T) {
+	for _, c := range []struct {
+		file, pattern string
+		want          string
+	}{
+		{"loadguard.go", `(?m)^\s*guardPerAddress\s*=\s*(\d+)\s*$`, strconv.Itoa(perAddressRequests)},
+		{"loadguard.go", `(?m)^\s*guardConnsPerAddress\s*=\s*(\d+)\s*$`, strconv.Itoa(perAddressConns)},
+		{"zip.go", `(?m)^const zipsPerAddress = (\d+)$`, strconv.Itoa(zipsPerAddress)},
+		{"visits.go", `(?m)^const visitFlushInterval = (\d+) \* time\.Second$`, strconv.Itoa(int(visitFlushInterval / time.Second))},
+	} {
+		src, err := os.ReadFile(filepath.Join("..", "..", "api", c.file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := regexp.MustCompile(c.pattern).FindSubmatch(src)
+		if m == nil {
+			t.Fatalf("%s no longer matches %s: copy the limit again", c.file, c.pattern)
+		}
+		if string(m[1]) != c.want {
+			t.Fatalf("%s says %s, the scenarios copy %s", c.file, m[1], c.want)
+		}
+	}
+}
+
+// zipOf is a stored zip of n small files.
+func zipOf(t *testing.T, n int) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	zw := zip.NewWriter(&b)
+	for i := range n {
+		w, err := zw.CreateHeader(&zip.FileHeader{Name: fmt.Sprintf("set/file_%05d.txt", i), Method: zip.Store})
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(w, "file %d\n", i)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+func zipAnswer(body []byte, length int64) *http.Response {
+	return &http.Response{StatusCode: http.StatusOK, ContentLength: length, Body: io.NopCloser(bytes.NewReader(body))}
+}
+
+func TestReadZipCountsTheEntriesFromItsTail(t *testing.T) {
+	z := zipOf(t, 500)
+	got, err := readZip(zipAnswer(z, int64(len(z))), 500, 64<<10)
+	if err != nil || got.entries != 500 || got.size != int64(len(z)) {
+		t.Fatalf("readZip = %+v, %v", got, err)
+	}
+	if _, err := readZip(zipAnswer(z, int64(len(z))), 499, 64<<10); err == nil {
+		t.Fatal("a zip of 500 entries passed for a share of 499 files")
+	}
+	if got, err := readZip(zipAnswer(z, int64(len(z))), 500, 1<<10); err != nil || got.entries != -1 {
+		t.Fatalf("a directory longer than the tail: %+v, %v", got, err)
+	}
+	if _, err := readZip(zipAnswer(z, int64(len(z))+10), 500, 64<<10); err == nil {
+		t.Fatal("a zip short of its Content-Length passed")
+	}
+	if _, err := readZip(zipAnswer(z[:len(z)/2], -1), 500, 64<<10); err == nil {
+		t.Fatal("half a zip passed")
+	}
+}
+
+func TestTailKeepsTheLastBytesWritten(t *testing.T) {
+	var all []byte
+	tl := newTail(10)
+	for i, chunk := range []string{"abc", "defghij", "k", "lmnopqrstuvwxyz", "0123"} {
+		tl.Write([]byte(chunk))
+		all = append(all, chunk...)
+		want := all[max(0, len(all)-10):]
+		if got := tl.bytes(); !bytes.Equal(got, want) {
+			t.Fatalf("after write %d: %q, want %q", i, got, want)
+		}
+	}
+	r := tl.readerAt(int64(len(all)))
+	p := make([]byte, 4)
+	if n, err := r.ReadAt(p, int64(len(all))-6); n != 4 || err != nil || string(p) != "yz01" {
+		t.Fatalf("ReadAt = %d, %v, %q", n, err, p)
+	}
+	if _, err := r.ReadAt(p, 0); !errors.Is(err, errBeforeTail) {
+		t.Fatalf("ReadAt before the tail = %v", err)
 	}
 }
 
@@ -397,5 +492,85 @@ func TestATargetThatDiesMidScenarioFailsAndKeepsItsOps(t *testing.T) {
 	}
 	if !strings.Contains(sc.Failed, logTailMarker) {
 		t.Fatalf("failure carries no log lines: %q", sc.Failed)
+	}
+}
+
+// loadScale is the scale of the visitors, zips and overload tests.
+const loadScale = 0.05
+
+func noWrongOp(t *testing.T, sc report.Scenario, name string) report.Op {
+	t.Helper()
+	o, ok := opNamed(sc, name)
+	if !ok || o.Count == 0 {
+		t.Fatalf("op %q missing: %+v", name, sc.Ops)
+	}
+	if o.Wrong != 0 {
+		t.Fatalf("op %q: %d wrong %q, answers %v", name, o.Wrong, o.WrongReasons, o.ByAnswer)
+	}
+	return o
+}
+
+func TestVisitorsOpenPagesViewsAndDownloadsAndAreCounted(t *testing.T) {
+	tg, e := start(t, "shared")
+	settle(t, tg)
+	e.Scale = loadScale
+	sc := run(t, byName(t, "visitors"), e)
+	completed(t, sc)
+	for _, n := range visitorSteps {
+		page, view, download := visitorOps(n)
+		for _, name := range []string{page, view, download} {
+			noWrongOp(t, sc, name)
+		}
+		if _, ok := valueNamed(sc, refusedName(n)); !ok {
+			t.Fatalf("no %q value: %+v", refusedName(n), sc.Values)
+		}
+	}
+	if v, ok := valueNamed(sc, valSampleVisitors); !ok || v.V <= 0 {
+		t.Fatalf("%s = %+v", valSampleVisitors, v)
+	}
+	if v, ok := valueNamed(sc, valPerAddress); !ok || v.V != perAddressRequests {
+		t.Fatalf("%s = %+v", valPerAddress, v)
+	}
+}
+
+func TestZipsReadEveryZipWhole(t *testing.T) {
+	tg, e := start(t, "shared")
+	settle(t, tg)
+	e.Scale = loadScale
+	sc := run(t, byName(t, "zips"), e)
+	completed(t, sc)
+	for _, n := range zipSteps {
+		if o := noWrongOp(t, sc, zipOp(n)); o.Count != n {
+			t.Fatalf("%s: %d zips", zipOp(n), o.Count)
+		}
+		for _, name := range []string{zipFirstByte(n), zipRate(n)} {
+			if v, ok := valueNamed(sc, name); !ok || v.V <= 0 {
+				t.Fatalf("%s = %+v", name, v)
+			}
+		}
+	}
+	if v, ok := valueNamed(sc, valZipEntries); !ok || int(v.V) != e.Plan.FileCap {
+		t.Fatalf("%s = %+v, want %d", valZipEntries, v, e.Plan.FileCap)
+	}
+}
+
+func TestOverloadIsRefusedKeepsHealthAndRecovers(t *testing.T) {
+	tg, e := start(t, "shared")
+	settle(t, tg)
+	e.Scale = loadScale
+	sc := run(t, byName(t, "overload"), e)
+	completed(t, sc)
+	noWrongOp(t, sc, opHealthFlood)
+	noWrongOp(t, sc, opListBefore)
+	if v, ok := valueNamed(sc, valFloodRefusals); !ok || v.V <= 0 {
+		t.Fatalf("%s = %+v (all: %+v)", valFloodRefusals, v, sc.Values)
+	}
+	if v, ok := valueNamed(sc, valRecovery); !ok || v.NotAvailable != "" || v.V < 0 {
+		t.Fatalf("%s = %+v", valRecovery, v)
+	}
+	for _, o := range sc.Ops {
+		if o.Wrong != 0 {
+			t.Fatalf("op %q: %d wrong %q", o.Name, o.Wrong, o.WrongReasons)
+		}
 	}
 }

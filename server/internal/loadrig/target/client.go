@@ -8,6 +8,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/cookiejar"
+	"net/http/httptrace"
+	"strings"
 	"time"
 
 	"hyperdrop/server/internal/loadrig/report"
@@ -74,7 +76,7 @@ func (c *Client) Close() { c.tr.CloseIdleConnections() }
 
 // Do sends one request and records exactly one observation under op: the
 // time from just before the request to the end of reading the body, the
-// status and the "code" of a JSON error body. A transport error is recorded
+// status and the code answerCode gives it. A transport error is recorded
 // with Fail. A non-nil check runs after the body has been read, with a
 // readable body; its error is recorded with Wrong (unless the answer was
 // already counted wrong as a server error) and returned.
@@ -94,22 +96,13 @@ func (c *Client) Do(ctx context.Context, op, method, path, token string, body io
 		return err
 	}
 	defer resp.Body.Close()
-	kept, err := io.ReadAll(io.LimitReader(resp.Body, bodyKeepLimit))
-	var total int64 = int64(len(kept))
-	if err == nil {
-		var rest int64
-		rest, err = io.Copy(io.Discard, resp.Body)
-		total += rest
-	}
+	kept, total, err := drain(resp.Body)
 	took := time.Since(start)
 	if err != nil {
 		c.rec.Fail(op, err)
 		return err
 	}
-	var code string
-	if resp.StatusCode >= 400 {
-		code = errorCode(kept)
-	}
+	code := answerCode(resp, kept)
 	c.rec.Observe(op, took, resp.StatusCode, code)
 	if check == nil {
 		return nil
@@ -124,6 +117,108 @@ func (c *Client) Do(ctx context.Context, op, method, path, token string, body io
 		}
 	}
 	return checkErr
+}
+
+// Stream sends one request and hands a 2xx answer to sink with its body unread,
+// along with the time from just before the request to the answer's first byte.
+// Whatever sink leaves unread is drained, so a body of any size is measured
+// without being kept. It records one observation under op whose latency ends
+// when the body has been read to its end. Any other answer is read and
+// recorded as Do records it, and sink is not called. A transport error,
+// sending or reading the body, is recorded with Fail and returned; sink's own
+// error is recorded with Wrong and returned.
+func (c *Client) Stream(ctx context.Context, op, method, path, token string, sink func(r *http.Response, first time.Duration) error) error {
+	var firstByte time.Time
+	trace := &httptrace.ClientTrace{GotFirstResponseByte: func() { firstByte = time.Now() }}
+	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, trace), method, c.t.BaseURL()+path, nil)
+	if err != nil {
+		c.rec.Fail(op, err)
+		return err
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	start := time.Now()
+	resp, err := c.http.Do(req)
+	if err != nil {
+		c.rec.Fail(op, err)
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		kept, _, err := drain(resp.Body)
+		took := time.Since(start)
+		if err != nil {
+			c.rec.Fail(op, err)
+			return err
+		}
+		c.rec.Observe(op, took, resp.StatusCode, answerCode(resp, kept))
+		return nil
+	}
+	first := time.Since(start)
+	if !firstByte.IsZero() {
+		first = firstByte.Sub(start)
+	}
+	body := &watchedBody{r: resp.Body}
+	resp.Body = body
+	sinkErr := sink(resp, first)
+	io.Copy(io.Discard, body)
+	took := time.Since(start)
+	if body.err != nil {
+		c.rec.Fail(op, body.err)
+		return body.err
+	}
+	c.rec.Observe(op, took, resp.StatusCode, "")
+	if sinkErr != nil {
+		c.rec.Wrong(op, sinkErr.Error())
+	}
+	return sinkErr
+}
+
+// watchedBody keeps the first error reading a body met other than its end.
+type watchedBody struct {
+	r   io.ReadCloser
+	err error
+}
+
+func (b *watchedBody) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	if err != nil && err != io.EOF && b.err == nil {
+		b.err = err
+	}
+	return n, err
+}
+
+func (b *watchedBody) Close() error { return b.r.Close() }
+
+// drain reads a body to its end, keeping its first bodyKeepLimit bytes, and
+// answers them with the body's whole length.
+func drain(body io.Reader) (kept []byte, total int64, err error) {
+	kept, err = io.ReadAll(io.LimitReader(body, bodyKeepLimit))
+	total = int64(len(kept))
+	if err == nil {
+		var rest int64
+		rest, err = io.Copy(io.Discard, body)
+		total += rest
+	}
+	return kept, total, err
+}
+
+// answerCode is the code an answer is recorded with: for an error answer, the
+// "code" of its JSON body, or "busy" for the load guard's busy page, a 503
+// HTML page with Retry-After that names nothing of what was asked for.
+func answerCode(resp *http.Response, kept []byte) string {
+	if resp.StatusCode < 400 {
+		return ""
+	}
+	if code := errorCode(kept); code != "" {
+		return code
+	}
+	if resp.StatusCode == http.StatusServiceUnavailable && resp.Header.Get("Retry-After") != "" &&
+		strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html") {
+		return "busy"
+	}
+	return ""
 }
 
 // errorCode is the "code" field of a JSON error body, empty otherwise.
