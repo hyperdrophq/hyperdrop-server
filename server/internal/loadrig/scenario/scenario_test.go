@@ -703,7 +703,7 @@ func TestCatchupWalksEveryShareAndCapsTheWatchers(t *testing.T) {
 	if o := noWrongOp(t, sc, opFeedZero); o.ByAnswer["200"] != 1 {
 		t.Fatalf("%s = %+v", opFeedZero, o)
 	}
-	if v, ok := valueNamed(sc, valFeedReset); !ok || v.V != 1 {
+	if v, ok := valueNamed(sc, valFeedReset); !ok || v.Text != "yes" {
 		t.Fatalf("%s = %+v: the volume's journal is pruned, so the feed from zero resets", valFeedReset, v)
 	}
 	total, ok := valueNamed(sc, valCatchupTotal)

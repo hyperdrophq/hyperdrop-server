@@ -154,7 +154,7 @@ func catchup(ctx context.Context, e Env, rec *report.Recorder) error {
 	}
 	cursor := "0"
 	if zero.Reset {
-		rec.Value(valFeedReset, 1, "yes")
+		rec.Text(valFeedReset, "yes")
 		walkBegan := time.Now()
 		w, err := walk(ctx, c, rec, acct.Token, walkOps{page: opCatchupPage, whole: opCatchupWalk})
 		if err != nil {
@@ -175,7 +175,7 @@ func catchup(ctx context.Context, e Env, rec *report.Recorder) error {
 		}
 		cursor = zero.Cursor
 	} else {
-		rec.Value(valFeedReset, 0, "yes")
+		rec.Text(valFeedReset, "no")
 		rec.NotAvailable(valCatchupTook, "the feed from zero answered changes, so the client follows it instead of walking")
 	}
 	pages, rows, cursor, err := follow(ctx, c, rec, acct.Token, cursor)

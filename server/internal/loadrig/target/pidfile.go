@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"hyperdrop/server/internal/fsatomic"
 )
 
 // PidFileName is the file in the data directory that names the server
@@ -56,9 +58,10 @@ func isServerName(name, binary string) bool {
 		(len(name) >= len(serverCommand) && strings.HasPrefix(want, name))
 }
 
-// writePidFile records the server process pid started from binary.
+// writePidFile records the server process pid started from binary. The file
+// is replaced whole, so a reader never sees it empty or half written.
 func writePidFile(dataDir string, pid int, binary string) error {
-	return os.WriteFile(pidPath(dataDir), []byte(fmt.Sprintf("%d\n%s\n", pid, binary)), 0o644)
+	return fsatomic.Write(pidPath(dataDir), []byte(fmt.Sprintf("%d\n%s\n", pid, binary)))
 }
 
 // removePidFile removes the pid file when it still names pid.
