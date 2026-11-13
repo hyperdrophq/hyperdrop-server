@@ -297,6 +297,40 @@ func checkLimits(tx *sql.Tx, h shareHead, in CommitInput, oldSize int64, becomin
 	return nil
 }
 
+// fileRow is one file made live, as CommitFile and PublishFiles record it.
+// Existing is the row already at Path, pending or committed, or nil for a
+// new path; UploadSession is "" for none; At is the commit time.
+type fileRow struct {
+	ShareID, Path string
+	Size          int64
+	SHA256, Mime  string
+	UploadSession string
+	Existing      *File
+	At            time.Time
+}
+
+// writeFileRow writes r as a committed row. A new path gets a fresh slug and
+// At as its added time; an existing row keeps its slug, and its added time
+// unless it has none, which then becomes At.
+func writeFileRow(tx *sql.Tx, r fileRow) error {
+	ns := toNS(r.At)
+	// A hash the caller does not have is NULL, the one value the sha index
+	// treats as absent.
+	sha := nullIfEmpty(r.SHA256)
+	if r.Existing == nil {
+		_, err := tx.Exec(`INSERT INTO files(share_id, path, slug, size, sha256, mime, pending, committed_at, added_at, upload_session, fold_key)
+			VALUES(?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`, r.ShareID, r.Path, newSlug(), r.Size, sha, r.Mime, ns, ns, r.UploadSession, foldKey(r.Path))
+		return err
+	}
+	added := toNSPtr(r.Existing.AddedAt)
+	if added == nil {
+		added = ns
+	}
+	_, err := tx.Exec(`UPDATE files SET size = ?, sha256 = ?, mime = ?, pending = 0, committed_at = ?, added_at = ?, upload_session = ?
+		WHERE share_id = ? AND path = ?`, r.Size, sha, r.Mime, ns, added, r.UploadSession, r.ShareID, r.Path)
+	return err
+}
+
 // CommitFile records that the bytes for one path are in place. An existing
 // row (pending or committed) keeps its slug and addedAt; a new path gets
 // both. On a volume that folds case the path takes the share's own spelling
@@ -356,22 +390,11 @@ func (db *DB) CommitFile(in CommitInput) (f File, err error) {
 			}
 		}
 		now := time.Now()
-		ns := toNS(now)
-		// A hash the caller does not have is NULL, the one value the sha
-		// index treats as absent.
-		sha := nullIfEmpty(in.SHA256)
-		if newPath {
-			_, err = tx.Exec(`INSERT INTO files(share_id, path, slug, size, sha256, mime, pending, committed_at, added_at, upload_session, fold_key)
-				VALUES(?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`, in.ShareID, in.Path, newSlug(), in.Size, sha, in.Mime, ns, ns, in.UploadSession, foldKey(in.Path))
-		} else {
-			added := toNSPtr(old.AddedAt)
-			if added == nil {
-				added = ns
-			}
-			_, err = tx.Exec(`UPDATE files SET size = ?, sha256 = ?, mime = ?, pending = 0, committed_at = ?, added_at = ?, upload_session = ?
-				WHERE share_id = ? AND path = ?`, in.Size, sha, in.Mime, ns, added, in.UploadSession, in.ShareID, in.Path)
+		row := fileRow{ShareID: in.ShareID, Path: in.Path, Size: in.Size, SHA256: in.SHA256, Mime: in.Mime, UploadSession: in.UploadSession, At: now}
+		if !newPath {
+			row.Existing = &old
 		}
-		if err != nil {
+		if err := writeFileRow(tx, row); err != nil {
 			return err
 		}
 		if err := touch(tx, in.ShareID, now); err != nil {

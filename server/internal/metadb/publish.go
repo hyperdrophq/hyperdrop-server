@@ -206,21 +206,12 @@ func (db *DB) PublishFiles(shareID string, commits []PublishCommit, deletes []st
 		}
 
 		now := time.Now()
-		ns := toNS(now)
 		for i, c := range commits {
-			sha := nullIfEmpty(c.SHA256)
+			row := fileRow{ShareID: shareID, Path: spelled[i], Size: c.Size, SHA256: c.SHA256, Mime: c.Mime, At: now}
 			if f, ok := old[spelled[i]]; ok {
-				added := toNSPtr(f.AddedAt)
-				if added == nil {
-					added = ns
-				}
-				_, err = tx.Exec(`UPDATE files SET size = ?, sha256 = ?, mime = ?, pending = 0, committed_at = ?, added_at = ?, upload_session = ''
-					WHERE share_id = ? AND path = ?`, c.Size, sha, c.Mime, ns, added, shareID, spelled[i])
-			} else {
-				_, err = tx.Exec(`INSERT INTO files(share_id, path, slug, size, sha256, mime, pending, committed_at, added_at, upload_session, fold_key)
-					VALUES(?, ?, ?, ?, ?, ?, 0, ?, ?, '', ?)`, shareID, spelled[i], newSlug(), c.Size, sha, c.Mime, ns, ns, foldKey(spelled[i]))
+				row.Existing = &f
 			}
-			if err != nil {
+			if err := writeFileRow(tx, row); err != nil {
 				return err
 			}
 		}
