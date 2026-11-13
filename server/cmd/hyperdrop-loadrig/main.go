@@ -290,9 +290,9 @@ func runScenarios(args []string, stdout, stderr io.Writer) error {
 			defer cleanup()
 			binary = built
 		}
-		startCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-		tgt, err = target.StartLocal(startCtx, binary, *dir)
-		cancel()
+		tgt, err = waitBooting(stdout, bootNoticeEvery, func() (target.Target, error) {
+			return target.StartLocal(ctx, binary, *dir)
+		})
 		if err != nil {
 			return fmt.Errorf("start the server: %w", err)
 		}
@@ -350,6 +350,35 @@ func runScenarios(args []string, stdout, stderr io.Writer) error {
 		return errors.New("a scenario failed")
 	}
 	return nil
+}
+
+// bootNoticeEvery is how often waitBooting says it is still waiting.
+const bootNoticeEvery = 30 * time.Second
+
+// waitBooting runs start, which returns once the server is healthy, has
+// exited or the run is cancelled, and prints a line every interval until it
+// returns, so a boot that reads a large database is not taken for a hang.
+func waitBooting(w io.Writer, every time.Duration, start func() (target.Target, error)) (target.Target, error) {
+	began := time.Now()
+	done := make(chan struct{})
+	printed := make(chan struct{})
+	go func() {
+		defer close(printed)
+		tick := time.NewTicker(every)
+		defer tick.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-tick.C:
+				fmt.Fprintf(w, "waiting for the server to boot: %s\n", time.Since(began).Round(time.Second))
+			}
+		}
+	}()
+	tgt, err := start()
+	close(done)
+	<-printed
+	return tgt, err
 }
 
 // choose is the scenarios --only names, in the order a full run takes them,

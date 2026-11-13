@@ -6,9 +6,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/bcrypt"
 
+	"hyperdrop/server/internal/loadrig/target"
 	"hyperdrop/server/internal/metadb"
 )
 
@@ -25,6 +27,9 @@ func exec(t *testing.T, args ...string) (code int, out, errOut string) {
 }
 
 func TestGenerateRunAndCompareEndToEnd(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts a server")
+	}
 	vol := filepath.Join(t.TempDir(), "vol")
 	if code, out, errOut := exec(t, "generate", "--dir", vol, "--shares", "300"); code != 0 {
 		t.Fatalf("generate exit %d\n%s\n%s", code, out, errOut)
@@ -96,5 +101,24 @@ func TestUsageErrors(t *testing.T) {
 func TestProjectNeedsGeneratedVolumes(t *testing.T) {
 	if code, _, _ := exec(t, "project", "--small", t.TempDir(), "--large", t.TempDir(), "--shares", "1000"); code == 0 {
 		t.Fatal("project over directories that are not volumes exited 0")
+	}
+}
+
+func TestWaitBootingSaysItIsWaitingUntilTheStartReturns(t *testing.T) {
+	var buf bytes.Buffer
+	tg, err := waitBooting(&buf, 10*time.Millisecond, func() (target.Target, error) {
+		time.Sleep(55 * time.Millisecond)
+		return target.Remote("http://127.0.0.1:1"), nil
+	})
+	if err != nil || tg == nil {
+		t.Fatalf("waitBooting = %v, %v", tg, err)
+	}
+	lines := strings.Count(buf.String(), "waiting for the server to boot: ")
+	if lines < 3 {
+		t.Fatalf("%d waiting lines over 55 ms at a 10 ms pace:\n%s", lines, buf.String())
+	}
+	time.Sleep(30 * time.Millisecond)
+	if after := strings.Count(buf.String(), "waiting for the server to boot: "); after != lines {
+		t.Fatalf("waitBooting printed %d lines after the start returned", after-lines)
 	}
 }
