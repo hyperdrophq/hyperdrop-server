@@ -268,6 +268,7 @@ func TestClientRecordsErrorCodesAndWrongAnswers(t *testing.T) {
 		t.Fatal("check error not returned")
 	}
 	c.Do(ctx, "boom", "GET", "/boom", "", nil, func(*http.Response) error { return fmt.Errorf("rejected") })
+	c.Do(ctx, "denied checked", "GET", "/denied", "tok", nil, func(*http.Response) error { return fmt.Errorf("refused") })
 	var seen int64
 	var kept int
 	c.Do(ctx, "big", "GET", "/big", "", nil, func(r *http.Response) error {
@@ -297,6 +298,9 @@ func TestClientRecordsErrorCodesAndWrongAnswers(t *testing.T) {
 	}
 	if b := byName["boom"]; b.Wrong != 1 || b.Count != 1 {
 		t.Fatalf("boom = %+v", b)
+	}
+	if d := byName["denied checked"]; d.Wrong != 1 || d.Count != 1 || len(d.WrongReasons) != 1 || d.WrongReasons[0] != "refused" {
+		t.Fatalf("an unexpected 4xx the check also rejects = %+v, want one wrong with the check's reason", d)
 	}
 	if a := byName["moved"].ByAnswer; a["302"] != 1 {
 		t.Fatalf("moved answers = %v", byName["moved"].ByAnswer)

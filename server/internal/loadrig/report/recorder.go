@@ -147,8 +147,9 @@ func answerKey(status int, code string) string {
 	return strconv.Itoa(status) + " " + code
 }
 
-// Observe records one answer: how long it took, its status and, for an error, its code.
-func (r *Recorder) Observe(op string, took time.Duration, status int, code string) {
+// Observe records one answer: how long it took, its status and, for an error,
+// its code. It reports whether it counted the answer wrong.
+func (r *Recorder) Observe(op string, took time.Duration, status int, code string) (wrong bool) {
 	now := time.Now()
 	key := answerKey(status, code)
 	r.mu.Lock()
@@ -167,7 +168,9 @@ func (r *Recorder) Observe(op string, took time.Duration, status int, code strin
 		// Refusals by the server's own limits are an answer, not an error.
 	default:
 		s.wrong++
+		return true
 	}
+	return false
 }
 
 // Expect declares an answer the scenario provokes on purpose, so it is not Wrong
@@ -215,6 +218,18 @@ func (r *Recorder) Wrong(op, why string) {
 	defer r.mu.Unlock()
 	s := r.op(op)
 	s.wrong++
+	s.reason(why)
+}
+
+// Reason keeps why an answer already counted wrong was wrong, without
+// counting it again.
+func (r *Recorder) Reason(op, why string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.op(op).reason(why)
+}
+
+func (s *opState) reason(why string) {
 	for _, w := range s.reasons {
 		if w == why {
 			return

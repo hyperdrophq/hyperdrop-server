@@ -98,8 +98,9 @@ func (c *Client) Close() { c.tr.CloseIdleConnections() }
 // time from just before the request to the end of reading the body, the
 // status and the code answerCode gives it. A transport error is recorded
 // with Fail. A non-nil check runs after the body has been read, with a
-// readable body; its error is recorded with Wrong (unless the answer was
-// already counted wrong as a server error) and returned.
+// readable body; its error is returned and recorded with Wrong, or, for an
+// answer Observe already counted wrong (an error status the scenario did
+// not expect), kept as that answer's reason without counting it twice.
 func (c *Client) Do(ctx context.Context, op, method, path, token string, body io.Reader, check func(*http.Response) error) error {
 	return c.DoHeader(ctx, op, method, path, token, nil, body, check)
 }
@@ -131,19 +132,19 @@ func (c *Client) DoHeader(ctx context.Context, op, method, path, token string, h
 		c.rec.Fail(op, err)
 		return err
 	}
-	code := AnswerCode(resp, kept)
-	c.rec.Observe(op, took, resp.StatusCode, code)
+	counted := c.rec.Observe(op, took, resp.StatusCode, AnswerCode(resp, kept))
 	if check == nil {
 		return nil
 	}
 	resp.Body = io.NopCloser(bytes.NewReader(kept))
 	resp.ContentLength = total
 	checkErr := check(resp)
-	if checkErr != nil {
-		// Observe already scored an unexpected server error as wrong.
-		if resp.StatusCode < 500 || (resp.StatusCode == http.StatusServiceUnavailable && code == "busy") {
-			c.rec.Wrong(op, checkErr.Error())
-		}
+	switch {
+	case checkErr == nil:
+	case counted:
+		c.rec.Reason(op, checkErr.Error())
+	default:
+		c.rec.Wrong(op, checkErr.Error())
 	}
 	return checkErr
 }
