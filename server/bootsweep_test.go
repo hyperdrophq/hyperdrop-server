@@ -16,25 +16,25 @@ import (
 	"hyperdrop/server/internal/sharefs"
 )
 
-// syncBuffer is a log destination a test reads while goroutines write it.
-type syncBuffer struct {
+// bootLogBuffer is a log destination a test reads while goroutines write it.
+type bootLogBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
 }
 
-func (b *syncBuffer) Write(p []byte) (int, error) {
+func (b *bootLogBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.Write(p)
 }
 
-func (b *syncBuffer) String() string {
+func (b *bootLogBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
 }
 
-func (b *syncBuffer) has(s string) bool {
+func (b *bootLogBuffer) has(s string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return strings.Contains(b.buf.String(), s)
@@ -91,7 +91,7 @@ func TestTheFirstPassWaitsForTheBootSweepsParts(t *testing.T) {
 		}
 	}
 
-	var logged syncBuffer
+	var logged bootLogBuffer
 	log.SetOutput(&logged)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	release := make(chan struct{})
