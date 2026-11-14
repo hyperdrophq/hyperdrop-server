@@ -49,14 +49,14 @@ type Scenario struct {
 
 // All is every scenario in the order a full run takes them: housekeeping
 // first, because it consumes the volume's expired shares; startup next,
-// booting the swept volume; then the reads on a settled server, the
+// booting the swept volume, and startup-killed after it; then the reads on a settled server, the
 // visitors and the zips, which read the volume as generated. Upload, catchup
 // and accounts follow them, since upload leaves the shares it creates in the
 // volume. Overload is last, because it leaves the server's guards and
 // limiters hot for whatever runs after it.
 func All() []Scenario {
 	return []Scenario{
-		housekeepingScenario, startupScenario, readsScenario,
+		housekeepingScenario, startupScenario, startupKilledScenario, readsScenario,
 		visitorsScenario, zipsScenario,
 		uploadScenario, catchupScenario, accountsScenario,
 		overloadScenario,

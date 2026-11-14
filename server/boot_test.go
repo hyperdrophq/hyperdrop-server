@@ -182,6 +182,27 @@ func TestBootServesAndDrains(t *testing.T) {
 	if !slices.ContainsFunc(lines, func(l string) bool { return strings.HasSuffix(l, "shutting down") }) {
 		t.Fatal(`the server did not log "shutting down"`)
 	}
+	// The boot phases are timed: each line appears once, in the order the
+	// phases run, before the listener starts.
+	serving := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, "serving HTTP") })
+	if serving < 0 {
+		t.Fatal(`the server did not log "serving HTTP"`)
+	}
+	at := -1
+	for _, prefix := range []string{"boot: database check: ", "boot: schema: ", "boot: store: ", "boot: share ids: ",
+		"boot pass: ", "boot: publishes: ", "boot: volume ready: "} {
+		var found []int
+		for i, l := range lines {
+			if strings.HasPrefix(l[min(len(l), len("2006/01/02 15:04:05 ")):], prefix) {
+				found = append(found, i)
+			}
+		}
+		if len(found) != 1 || found[0] <= at || found[0] >= serving {
+			t.Fatalf("%q is at lines %v, want once after line %d and before serving at %d\n%s",
+				prefix, found, at, serving, strings.Join(lines, "\n"))
+		}
+		at = found[0]
+	}
 }
 
 // bootClient is the plain HTTP client TestBootServesAndDrains signs in and

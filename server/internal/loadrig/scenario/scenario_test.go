@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -178,7 +179,7 @@ func TestAllRunsHousekeepingFirstAndOverloadLast(t *testing.T) {
 		}
 		names = append(names, s.Name)
 	}
-	if got := strings.Join(names, ","); got != "housekeeping,startup,reads,visitors,zips,upload,catchup,accounts,overload" {
+	if got := strings.Join(names, ","); got != "housekeeping,startup,startup-killed,reads,visitors,zips,upload,catchup,accounts,overload" {
 		t.Fatalf("All() = %s", got)
 	}
 }
@@ -306,7 +307,7 @@ func TestTheLinesReadAreTheOnesTheServerLogs(t *testing.T) {
 
 func TestLocalScenariosSkipAServerNamedByURL(t *testing.T) {
 	e := Env{Target: target.Remote("http://127.0.0.1:1"), Scale: testScale}
-	for _, name := range []string{"startup", "housekeeping"} {
+	for _, name := range []string{"startup", "startup-killed", "housekeeping"} {
 		sc := RunOne(context.Background(), byName(t, name), e)
 		if sc.Skipped == "" || sc.Failed != "" || len(sc.Ops) != 0 {
 			t.Fatalf("%s against a remote server: %+v", name, sc)
@@ -468,6 +469,69 @@ func TestStartupReportsBootFirstPassAndMemory(t *testing.T) {
 		if !ok || v.NotAvailable != "" || v.V <= 0 {
 			t.Fatalf("value %q = %+v (all: %+v)", name, v, sc.Values)
 		}
+	}
+	for _, b := range bootLines {
+		if v, ok := valueNamed(sc, b.value); !ok || v.NotAvailable != "" {
+			t.Fatalf("value %q = %+v (all: %+v)", b.value, v, sc.Values)
+		}
+	}
+}
+
+func TestStartupKilledReportsHealthyAndTheBootPhases(t *testing.T) {
+	tg, e := start(t, "shared")
+	settle(t, tg)
+	sc := run(t, byName(t, "startup-killed"), e)
+	completed(t, sc)
+	if v, ok := valueNamed(sc, valHealthyAfter); !ok || v.NotAvailable != "" || v.V <= 0 {
+		t.Fatalf("%s = %+v", valHealthyAfter, v)
+	}
+	for _, b := range bootLines {
+		if v, ok := valueNamed(sc, b.value); !ok || v.NotAvailable != "" {
+			t.Fatalf("%q = %+v (all: %+v)", b.value, v, sc.Values)
+		}
+	}
+}
+
+// bootLogTarget is a server whose log holds the lines it is given; only
+// WaitLog answers.
+type bootLogTarget struct {
+	target.Target
+	lines []string
+}
+
+func (b bootLogTarget) WaitLog(ctx context.Context, prefix string) (string, error) {
+	for _, l := range b.lines {
+		if strings.HasPrefix(l, prefix) {
+			return l, nil
+		}
+	}
+	return "", errors.New("not logged")
+}
+
+func TestBootLinesRecordAsSecondsAndAMissingOneIsNotAvailable(t *testing.T) {
+	tg := bootLogTarget{lines: []string{
+		"boot: database check: 612.4s (31.3 GB, ok)",
+		"boot: schema: 1m16.2s (additive 12ms, names 2.1s, fold keys 1m14s, second factors 3ms)",
+		"boot: store: 410ms (folds case: false)",
+		"boot: share ids: 3.2s (1000000 shares)",
+		"boot pass progress: 100000 of 1000000 entries after 9.6s",
+		"boot pass: 1m35.2s (1000000 entries, 1000000 share directories, 0 orphans removed)",
+		"boot: volume ready: 812.3s",
+	}}
+	rec := report.NewRecorder()
+	recordBoot(tg, rec)
+	sc := rec.Scenario("startup", time.Second)
+	for name, want := range map[string]float64{
+		"boot database check": 612.4, "boot schema": 76.2, "boot store": 0.41, "boot share ids": 3.2,
+		"boot pass": 95.2, "boot volume ready": 812.3,
+	} {
+		v, ok := valueNamed(sc, name)
+		if !ok || v.NotAvailable != "" || math.Abs(v.V-want) > 1e-6 || v.Unit != "s" {
+			t.Errorf("%q = %+v, want %v s", name, v, want)
+		}
+	}
+	if v, ok := valueNamed(sc, "boot publishes"); !ok || v.NotAvailable == "" {
+		t.Errorf("a line the server did not log = %+v, want not available", v)
 	}
 }
 

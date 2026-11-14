@@ -357,3 +357,35 @@ func TestAStageRefusesAPathPastItsCap(t *testing.T) {
 		t.Fatalf("a path already staged: %v", err)
 	}
 }
+
+func TestBootPassReportsProgressAndWhatItSaw(t *testing.T) {
+	defer func(n int) { bootProgressEvery = n }(bootProgressEvery)
+	bootProgressEvery = 2
+	f := openTest(t)
+	ids := []string{"abcdefghja", "abcdefghjb", "abcdefghjc", "abcdefghjd", "abcdefghje"}
+	for _, id := range ids {
+		stage(t, f, id, "a", "x")
+	}
+	const oldOrphan = "abcdefghje"
+	backdate(t, shareDir(f, oldOrphan), 2*DefaultAbandonedUpload)
+	if err := os.MkdirAll(filepath.Join(f.DataDir(), sharesDirName, "not-a-share-id"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	type report struct{ visited, entries int }
+	var got []report
+	st, err := f.BootPass(func(id string) bool { return id != oldOrphan }, func(visited, entries int) {
+		got = append(got, report{visited, entries})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Entries != 6 || st.Shares != 5 || st.Removed != 1 || st.Took <= 0 {
+		t.Fatalf("stats = %+v, want 6 entries, 5 shares, 1 removed", st)
+	}
+	if want := []report{{2, 6}, {4, 6}}; len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("progress = %v, want %v", got, want)
+	}
+	if exists(shareDir(f, oldOrphan)) {
+		t.Fatal("the old rowless directory stayed")
+	}
+}

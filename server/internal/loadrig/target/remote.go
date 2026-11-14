@@ -35,6 +35,10 @@ type Target interface {
 	// start until /api/health answers healthy. After an error the caller
 	// must Close the target.
 	Restart(ctx context.Context) (healthyAfter time.Duration, err error)
+	// RestartKilled is Restart after SIGKILL instead of SIGTERM, so the
+	// server gets no chance to shut down cleanly. A server the rig did not
+	// start answers an error.
+	RestartKilled(ctx context.Context) (healthyAfter time.Duration, err error)
 	Alive() bool
 	// Close stops a server the rig started (SIGTERM, then a kill after 30 s)
 	// and answers how its process exited: nil for exit 0, the exit status
@@ -103,4 +107,8 @@ func (r *remote) WaitLog(context.Context, string) (string, error) {
 
 func (r *remote) Restart(context.Context) (time.Duration, error) {
 	return 0, errors.New("a remote server cannot be restarted by the rig")
+}
+
+func (r *remote) RestartKilled(context.Context) (time.Duration, error) {
+	return 0, errors.New("a server the rig did not start cannot be killed by the rig")
 }

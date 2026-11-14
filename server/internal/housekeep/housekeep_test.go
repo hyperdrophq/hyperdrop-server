@@ -105,6 +105,30 @@ func TestExpiredSharesLoseRowsThenDirectory(t *testing.T) {
 	}
 }
 
+func TestTheExpiryStepTimesItsRowsAndItsDirectories(t *testing.T) {
+	x := setup(t)
+	soon := x.now.Add(time.Hour)
+	for range 2 {
+		d := x.share(t, metadb.CreateOptions{ExpiresAt: &soon})
+		x.upload(t, d.ID, "a", "bytes")
+	}
+	res := x.pass(x.now.Add(2 * time.Hour))
+	if res.Expired != 2 || res.ExpiryRows <= 0 || res.ExpiryDirs <= 0 {
+		t.Fatalf("expired %d, rows %v, directories %v", res.Expired, res.ExpiryRows, res.ExpiryDirs)
+	}
+	var names []string
+	for _, s := range res.Steps {
+		names = append(names, s.Name)
+	}
+	i := slices.Index(names, "expiry")
+	if i < 0 || len(names) < i+3 || names[i+1] != "expiry-rows" || names[i+2] != "expiry-dirs" {
+		t.Fatalf("steps = %v, want expiry-rows and expiry-dirs right after expiry", names)
+	}
+	if res.Steps[i+1].Took != res.ExpiryRows || res.Steps[i+2].Took != res.ExpiryDirs {
+		t.Fatalf("steps %+v do not carry the durations %v and %v", res.Steps[i:i+3], res.ExpiryRows, res.ExpiryDirs)
+	}
+}
+
 func TestDueScheduledChangesAreApplied(t *testing.T) {
 	x := setup(t)
 	d := x.share(t, metadb.CreateOptions{})
@@ -718,7 +742,7 @@ func TestTheFirstPassAlwaysReportsItsTiming(t *testing.T) {
 	for _, s := range res.Steps {
 		names = append(names, s.Name)
 	}
-	want := []string{"reservations", "scheduled", "expiry", "stalled", "publishes", "empty", "prunes", "optimize", "integrity"}
+	want := []string{"reservations", "scheduled", "expiry", "expiry-rows", "expiry-dirs", "stalled", "publishes", "empty", "prunes", "optimize", "integrity"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("steps = %v, want %v", names, want)
 	}
@@ -727,10 +751,12 @@ func TestTheFirstPassAlwaysReportsItsTiming(t *testing.T) {
 func TestASlowPassNamesItsSteps(t *testing.T) {
 	r := Result{Took: 3 * time.Second, Steps: []Step{
 		{"expiry", 2500 * time.Millisecond},
+		{"expiry-rows", 2 * time.Second},
+		{"expiry-dirs", 450 * time.Millisecond},
 		{"optimize", 4 * time.Millisecond},
 		{"integrity", 400 * time.Millisecond},
 	}}
-	const want = "housekeeping pass: 3s (expiry 2.5s, integrity 400ms)"
+	const want = "housekeeping pass: 3s (expiry 2.5s, expiry-rows 2s, expiry-dirs 450ms, integrity 400ms)"
 	if got := r.Timing(); got != want {
 		t.Fatalf("Timing() = %q, want %q", got, want)
 	}

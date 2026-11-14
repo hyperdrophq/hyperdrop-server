@@ -357,6 +357,19 @@ func (t *local) Restart(ctx context.Context) (time.Duration, error) {
 	return t.start(ctx)
 }
 
+// RestartKilled kills the process with SIGKILL, waits for it to be gone and
+// starts it again; after an error the caller must Close the target.
+func (t *local) RestartKilled(ctx context.Context) (time.Duration, error) {
+	t.mu.Lock()
+	cmd, done := t.cmd, t.done
+	t.mu.Unlock()
+	if cmd != nil && done != nil {
+		cmd.Process.Kill()
+		<-done
+	}
+	return t.start(ctx)
+}
+
 func (t *local) Close() error {
 	return t.stop()
 }

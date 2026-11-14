@@ -3,9 +3,11 @@ package scenario
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"hyperdrop/server/internal/loadrig/report"
+	"hyperdrop/server/internal/loadrig/target"
 )
 
 const (
@@ -23,10 +25,62 @@ func memoryAfterName(hold time.Duration) string {
 	return fmt.Sprintf("memory %s after first pass", hold)
 }
 
+// bootLines are the lines a boot logs for its phases, each with the value the
+// scenarios record it as: the line's prefix, then the phase's duration.
+var bootLines = []struct{ prefix, value string }{
+	{"boot: database check: ", "boot database check"},
+	{"boot: schema: ", "boot schema"},
+	{"boot: store: ", "boot store"},
+	{"boot: share ids: ", "boot share ids"},
+	{"boot pass: ", "boot pass"},
+	{"boot: publishes: ", "boot publishes"},
+	{"boot: volume ready: ", "boot volume ready"},
+}
+
+// recordBoot records the duration each boot line of the current server
+// process states, in seconds. The lines are logged before the server answers
+// healthy, so none is waited for: a line the process did not log (a server
+// built before it existed) is recorded as not available.
+func recordBoot(t target.Target, rec *report.Recorder) {
+	for _, b := range bootLines {
+		line, ok := logged(t, b.prefix)
+		if !ok {
+			rec.NotAvailable(b.value, "the server did not log a line starting "+fmt.Sprintf("%q", b.prefix))
+			continue
+		}
+		took, _, _ := strings.Cut(strings.TrimPrefix(line, b.prefix), " ")
+		d, err := time.ParseDuration(took)
+		if err != nil {
+			rec.NotAvailable(b.value, fmt.Sprintf("the server logged %q", line))
+			continue
+		}
+		rec.Value(b.value, d.Seconds(), "s")
+	}
+}
+
+var startupKilledScenario = Scenario{
+	Name: "startup-killed",
+	About: "A restart after SIGKILL, which leaves no clean-shutdown record: how long until the server answers healthy " +
+		"and what each boot phase took. It does not wait for the first housekeeping pass.",
+	NeedsLocal: true,
+	Run:        startupKilled,
+}
+
+func startupKilled(ctx context.Context, e Env, rec *report.Recorder) error {
+	healthy, err := e.Target.RestartKilled(ctx)
+	if err != nil {
+		return fmt.Errorf("restart after a kill: %w", err)
+	}
+	rec.Value(valHealthyAfter, healthy.Seconds(), "s")
+	recordBoot(e.Target, rec)
+	return nil
+}
+
 var startupScenario = Scenario{
 	Name: "startup",
-	About: "A restart on the volume: how long until the server answers healthy, until its first housekeeping " +
-		"pass is logged and what each of that pass's steps took, its peak memory up to then, and its memory 30 s later.",
+	About: "A restart on the volume: how long until the server answers healthy and what each boot phase took, " +
+		"until its first housekeeping pass is logged and what each of that pass's steps took, its peak memory up to then, " +
+		"and its memory 30 s later.",
 	NeedsLocal: true,
 	Run:        startup,
 }
@@ -38,6 +92,7 @@ func startup(ctx context.Context, e Env, rec *report.Recorder) error {
 	}
 	answered := time.Now()
 	rec.Value(valHealthyAfter, healthy.Seconds(), "s")
+	recordBoot(e.Target, rec)
 
 	line, err := e.Target.WaitLog(ctx, firstPassPrefix)
 	if err != nil {

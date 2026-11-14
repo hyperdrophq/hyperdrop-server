@@ -122,7 +122,26 @@ func (f *FS) noteStaged(id string) {
 	f.stagedMu.Unlock()
 }
 
-// Orphans is the one pass over shares/, run at boot: a directory named like
+// bootProgressEvery is how many entries of shares/ the boot pass visits
+// between two progress reports. A variable so a test can shorten it.
+var bootProgressEvery = 100000
+
+// BootPassStats is what the boot pass saw and did: the entries of shares/,
+// how many of them are named like a share id, how many rowless directories it
+// removed, and how long it took.
+type BootPassStats struct {
+	Entries, Shares, Removed int
+	Took                     time.Duration
+}
+
+// Orphans runs the boot pass without progress reports and answers how many
+// rowless directories it removed.
+func (f *FS) Orphans(hasRow func(id string) bool) (removed int, err error) {
+	st, err := f.BootPass(hasRow, nil)
+	return st.Removed, err
+}
+
+// BootPass is the one pass over shares/, run at boot: a directory named like
 // a share id that hasRow denies, untouched for the abandoned-upload window,
 // is removed; every other share directory has its stale staging cleaned,
 // stage/ keeping only open publishes (cleanStages).
@@ -132,25 +151,35 @@ func (f *FS) noteStaged(id string) {
 // a delete that crashed between the rows and the directory, or an upload
 // into a share deleted meanwhile, and either is safe to remove once nothing
 // has written to it for the window.
-func (f *FS) Orphans(hasRow func(id string) bool) (removed int, err error) {
+//
+// A non-nil progress is called with the entries visited and the entries in
+// all after every bootProgressEvery of them, except the last.
+func (f *FS) BootPass(hasRow func(id string) bool, progress func(visited, entries int)) (BootPassStats, error) {
+	start := time.Now()
+	var st BootPassStats
 	sharesDir := filepath.Join(f.dataDir, sharesDirName)
 	entries, err := os.ReadDir(sharesDir)
 	if err != nil {
-		return 0, err
+		return st, err
 	}
+	st.Entries = len(entries)
 	window := f.AbandonedUploadWindow()
-	for _, e := range entries {
+	for i, e := range entries {
+		if progress != nil && i > 0 && i%bootProgressEvery == 0 {
+			progress(i, len(entries))
+		}
 		id := e.Name()
 		if !e.IsDir() || !shareid.ValidID(id) {
 			continue
 		}
+		st.Shares++
 		if hasRow(id) {
 			if r, err := f.root(id); err == nil {
 				if _, left := cleanParts(r, window, true); left {
 					f.noteStaged(id)
 				}
-				for pid, st := range cleanStages(r) {
-					f.noteStage(id, pid, st)
+				for pid, stage := range cleanStages(r) {
+					f.noteStage(id, pid, stage)
 				}
 				r.Close()
 			}
@@ -162,11 +191,12 @@ func (f *FS) Orphans(hasRow func(id string) bool) (removed int, err error) {
 		}
 		release := f.lockShare(id)
 		if os.RemoveAll(filepath.Join(sharesDir, id)) == nil {
-			removed++
+			st.Removed++
 		}
 		release()
 	}
-	return removed, nil
+	st.Took = time.Since(start)
+	return st, nil
 }
 
 // StageJournal is a commit journal found in an open publish.

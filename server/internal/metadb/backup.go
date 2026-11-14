@@ -155,8 +155,9 @@ func isCorruptionError(err error) bool {
 // recoverDatabase puts the newest backup that passes its check in place of
 // a damaged database, moving the damaged file aside first and recording the
 // restore in the marker. With no passing backup nothing moves and it answers
-// ErrNoUsableDatabase, so the next boot refuses the same way.
-func recoverDatabase(dataDir string, now time.Time) error {
+// ErrNoUsableDatabase, so the next boot refuses the same way. It answers the
+// backup it restored from.
+func recoverDatabase(dataDir string, now time.Time) (restored string, err error) {
 	all := backups(filepath.Join(dataDir, "backups"))
 	chosen := ""
 	for i := len(all) - 1; i >= 0; i-- {
@@ -168,26 +169,26 @@ func recoverDatabase(dataDir string, now time.Time) error {
 		break
 	}
 	if chosen == "" {
-		return ErrNoUsableDatabase
+		return "", ErrNoUsableDatabase
 	}
 	main := filepath.Join(dataDir, FileName)
 	corrupt := main + ".corrupt-" + now.UTC().Format(backupTimeLayout)
 	for _, suffix := range []string{"", "-wal", "-shm"} {
 		if err := os.Rename(main+suffix, corrupt+suffix); err != nil && !os.IsNotExist(err) {
-			return err
+			return "", err
 		}
 	}
 	log.Printf("database: %s failed its check; moved to %s", main, corrupt)
 	if err := copyFile(chosen, main); err != nil {
-		return err
+		return "", err
 	}
 	rec := Recovered{At: now.UTC(), BackupAt: BackupTime(chosen), Backup: chosen, Corrupt: corrupt}
 	data, _ := json.Marshal(rec)
 	if err := os.WriteFile(filepath.Join(dataDir, RecoveredMarker), data, 0o600); err != nil {
-		return err
+		return "", err
 	}
 	log.Printf("database: restored from %s", chosen)
-	return nil
+	return chosen, nil
 }
 
 func copyFile(src, dst string) error {

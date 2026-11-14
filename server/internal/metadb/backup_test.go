@@ -99,6 +99,9 @@ func TestACorruptDatabaseBootsFromTheNewestGoodBackup(t *testing.T) {
 	if _, err := os.Stat(rec.Corrupt); err != nil {
 		t.Fatal("the corrupt file was not kept")
 	}
+	if got := db2.OpenStats().Recovered; got != rec.Backup {
+		t.Fatalf("OpenStats().Recovered = %q, want the backup %q", got, rec.Backup)
+	}
 }
 
 func TestACorruptDatabaseWithNoBackupRefusesToBoot(t *testing.T) {

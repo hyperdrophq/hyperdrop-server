@@ -189,6 +189,30 @@ func TestKilledChildIsNotAliveAndDoFails(t *testing.T) {
 	}
 }
 
+func TestRestartKilledEndsTheProcessBySignalAndStartsAgain(t *testing.T) {
+	tg, _ := startTarget(t)
+	l := tg.(*local)
+	old := l.cmd
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	took, err := tg.RestartKilled(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if old.ProcessState == nil || old.ProcessState.ExitCode() != -1 {
+		t.Fatalf("the first process ended with %v, want a signal", old.ProcessState)
+	}
+	if l.cmd == old || l.cmd.Process.Pid == old.Process.Pid {
+		t.Fatal("no new process started")
+	}
+	if took <= 0 || !tg.Alive() {
+		t.Fatalf("took %v, alive %v", took, tg.Alive())
+	}
+	if _, err := tg.WaitLog(ctx, "housekeeping first pass: "); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRemoteHasNoMemoryOrLog(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]string{"status": "ok", "version": "9.9.9"})
@@ -203,6 +227,9 @@ func TestRemoteHasNoMemoryOrLog(t *testing.T) {
 	}
 	if _, err := r.Restart(context.Background()); err == nil {
 		t.Fatal("remote Restart succeeded")
+	}
+	if _, err := r.RestartKilled(context.Background()); err == nil || !strings.Contains(err.Error(), "did not start") {
+		t.Fatalf("remote RestartKilled = %v, want an error naming a server the rig did not start", err)
 	}
 	if info := r.Info(); info.Version != "9.9.9" || info.Local || info.BaseURL != srv.URL {
 		t.Fatalf("info = %+v", info)

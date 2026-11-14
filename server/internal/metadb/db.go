@@ -44,7 +44,28 @@ type DB struct {
 
 	subMu sync.Mutex
 	subs  map[chan struct{}]struct{}
+
+	// stats is what the open measured, set before the open returns.
+	stats OpenStats
 }
+
+// OpenStats is what an open measured: the size of the database file before
+// the check, whether the check ran (a serving open only), how long it took,
+// the backup restored in the damaged file's place ("" when none), and how
+// long each serving step of ensureSchema took.
+type OpenStats struct {
+	Size      int64
+	Checked   bool
+	Check     time.Duration
+	Recovered string
+	Additive  time.Duration
+	Names     time.Duration
+	Folds     time.Duration
+	Seal      time.Duration
+}
+
+// OpenStats answers what the open that made db measured.
+func (db *DB) OpenStats() OpenStats { return db.stats }
 
 // fileURI is path as the file: URI SQLite opens. The path is escaped, so a
 // ? or # in a directory name cannot end the path early and carry the
@@ -92,15 +113,24 @@ func open(dataDir string, serving bool) (*DB, error) {
 	// operator subcommands open the volume as it is: another server may be
 	// serving it.
 	recovered := false
+	var stats OpenStats
+	if fi, err := os.Stat(path); err == nil {
+		stats.Size = fi.Size()
+	}
 	if serving {
-		if err := quickCheck(path); err != nil {
+		checkStart := time.Now()
+		err := quickCheck(path)
+		stats.Checked, stats.Check = true, time.Since(checkStart)
+		if err != nil {
 			log.Printf("database: %v", err)
 			if !errors.Is(err, errCorrupt) {
 				return nil, err
 			}
-			if err := recoverDatabase(dataDir, time.Now()); err != nil {
+			restored, err := recoverDatabase(dataDir, time.Now())
+			if err != nil {
 				return nil, err
 			}
+			stats.Recovered = restored
 			recovered = true
 		}
 	}
@@ -122,7 +152,7 @@ func open(dataDir string, serving bool) (*DB, error) {
 	// again.
 	r.SetMaxOpenConns(8)
 	r.SetMaxIdleConns(8)
-	db := &DB{w: w, r: r, totpKey: totpKey, recoveryKey: recoveryKey, subs: map[chan struct{}]struct{}{}}
+	db := &DB{w: w, r: r, totpKey: totpKey, recoveryKey: recoveryKey, subs: map[chan struct{}]struct{}{}, stats: stats}
 	sealed, keyed, err := db.ensureSchema(serving)
 	if err != nil {
 		_ = db.Close() // the schema's error is the one the caller needs
@@ -187,19 +217,28 @@ func (db *DB) ensureSchema(serving bool) (sealed, keyed int, err error) {
 			if !serving {
 				return nil
 			}
+			t := time.Now()
+			lap := func(d *time.Duration) {
+				*d = time.Since(t)
+				t = time.Now()
+			}
 			if err := ensureAdditive(tx); err != nil {
 				return err
 			}
+			lap(&db.stats.Additive)
 			if err := rekeyNames(tx); err != nil {
 				return err
 			}
+			lap(&db.stats.Names)
 			if err := rekeyFolds(tx); err != nil {
 				return err
 			}
+			lap(&db.stats.Folds)
 			if sealed, err = sealPlainTOTP(tx, db.totpKey); err != nil {
 				return err
 			}
 			keyed, err = rekeyRecoveryCodes(tx, db.recoveryKey)
+			lap(&db.stats.Seal)
 			return err
 		case v > SchemaVersion:
 			return fmt.Errorf("%w (stamp %d)", ErrSchemaTooNew, v)

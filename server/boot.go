@@ -17,6 +17,7 @@ import (
 
 	"hyperdrop/core/domainconn"
 	"hyperdrop/server/internal/api"
+	"hyperdrop/server/internal/bytefmt"
 	"hyperdrop/server/internal/certpair"
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
@@ -37,15 +38,19 @@ import (
 // pass, so the volume is settled before anything else reads it. main closes
 // the answer's database when it returns.
 func openServingVolume(bc bootConfig) api.Backend {
+	volumeStart := time.Now()
 	dataDir := bc.DataDir
 	db, err := metadb.Open(dataDir)
 	if err != nil {
 		log.Fatalf("opening the database at %s: %v", dataDir, err)
 	}
+	logDatabaseOpen(db.OpenStats(), time.Since(volumeStart))
+	storeStart := time.Now()
 	store, err := sharefs.Open(dataDir)
 	if err != nil {
 		log.Fatalf("opening the data directory at %s: %v", dataDir, err)
 	}
+	log.Printf("boot: store: %s (folds case: %t)", bootDuration(time.Since(storeStart)), store.FoldsCase())
 	store.AbandonedWindow = bc.AbandonedWindow
 	roots, err := linked.NewRoots(bc.LinkedRoots, bc.LinkedScan, []string{dataDir})
 	if err != nil {
@@ -74,14 +79,35 @@ func openServingVolume(bc bootConfig) api.Backend {
 	}
 	store.ReservePercent = bc.DiskReserve
 	bootPass(db, store)
+	log.Printf("boot: volume ready: %s", bootDuration(time.Since(volumeStart)))
 	return api.Backend{DB: db, FS: store, Roots: roots}
+}
+
+// bootDuration is d as the boot lines state it: to the millisecond.
+func bootDuration(d time.Duration) string { return d.Round(time.Millisecond).String() }
+
+// logDatabaseOpen logs the two lines the database's open accounts for: the
+// integrity check on the file as it was (its size, and the backup it was
+// replaced by when it failed), and the rest of the open, which is the schema
+// steps a serving open runs. opened is the whole open's duration.
+func logDatabaseOpen(st metadb.OpenStats, opened time.Duration) {
+	outcome := "ok"
+	if st.Recovered != "" {
+		outcome = "restored from " + st.Recovered
+	}
+	log.Printf("boot: database check: %s (%s, %s)", bootDuration(st.Check), bytefmt.Binary(st.Size), outcome)
+	log.Printf("boot: schema: %s (additive %s, names %s, fold keys %s, second factors %s)",
+		bootDuration(opened-st.Check), bootDuration(st.Additive), bootDuration(st.Names),
+		bootDuration(st.Folds), bootDuration(st.Seal))
 }
 
 // bootPass lists shares/ once and removes what no row names, then reclaims
 // stale staging and settles the publishes a crash or a failed rename stopped.
 // Rows are the truth; a directory without one is a delete that crashed
-// between its two halves.
+// between its two halves. It logs how long the share ids, the pass over
+// shares/ (with a progress line every 100,000 entries) and the publishes took.
 func bootPass(db *metadb.DB, store *sharefs.FS) {
+	idsStart := time.Now()
 	ids, err := db.ShareIDs()
 	if err != nil {
 		log.Fatalf("listing shares: %v", err)
@@ -90,24 +116,26 @@ func bootPass(db *metadb.DB, store *sharefs.FS) {
 	for _, id := range ids {
 		known[id] = true
 	}
-	if removed, err := store.Orphans(func(id string) bool { return known[id] }); err != nil {
+	log.Printf("boot: share ids: %s (%d shares)", bootDuration(time.Since(idsStart)), len(ids))
+	passStart := time.Now()
+	st, err := store.BootPass(func(id string) bool { return known[id] }, func(visited, entries int) {
+		log.Printf("boot pass progress: %d of %d entries after %s", visited, entries, bootDuration(time.Since(passStart)))
+	})
+	if err != nil {
 		log.Printf("boot pass: %v", err)
-	} else if removed > 0 {
-		log.Printf("boot pass: orphan share directories removed: %d", removed)
+	} else {
+		log.Printf("boot pass: %s (%d entries, %d share directories, %d orphans removed)",
+			bootDuration(st.Took), st.Entries, st.Shares, st.Removed)
 	}
 	// A publish whose commit journal remains is a commit a crash or a failed
 	// rename stopped: settled here, before the listener starts, so no
 	// visitor reads rows naming bytes still in stage/.
+	publishStart := time.Now()
 	finished, reopened, err := bootPublishes(db, store)
 	if err != nil {
 		log.Printf("boot pass: publishes left for the next boot: %v", err)
 	}
-	if finished > 0 {
-		log.Printf("boot pass: interrupted publish commits finished: %d", finished)
-	}
-	if reopened > 0 {
-		log.Printf("boot pass: publishes reopened, their commits never written: %d", reopened)
-	}
+	log.Printf("boot: publishes: %s (%d finished, %d reopened)", bootDuration(time.Since(publishStart)), finished, reopened)
 }
 
 // upkeep is the status writer, the HTTPS listener's PROXY header record and

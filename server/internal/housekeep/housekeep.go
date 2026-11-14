@@ -133,6 +133,10 @@ type Result struct {
 	Steps []Step
 	Took  time.Duration
 	First bool
+	// ExpiryRows and ExpiryDirs are how much of the expiry step went to
+	// deleting the rows and to removing the directories; Steps names each
+	// right after "expiry".
+	ExpiryRows, ExpiryDirs time.Duration
 }
 
 // Step is one named step of a pass and how long it took.
@@ -242,7 +246,8 @@ func (p *Pass) Run() Result {
 	now := p.now()
 	step("reservations", func() { r.Reservations = p.FS.SweepReservations() })
 	step("scheduled", func() { r.Due, r.DueErr = p.DB.ApplyDue(now) })
-	step("expiry", func() { r.Expired, r.ExpiredErr = p.sweepExpired(now) })
+	step("expiry", func() { r.Expired, r.ExpiredErr = p.sweepExpired(now, &r.ExpiryRows, &r.ExpiryDirs) })
+	r.Steps = append(r.Steps, Step{Name: "expiry-rows", Took: r.ExpiryRows}, Step{Name: "expiry-dirs", Took: r.ExpiryDirs})
 	step("stalled", func() {
 		r.StalledParts, r.StalledRows, r.StalledErr = p.sweepStalled(now)
 		r.StalledParts += p.FS.SweepStaleParts()
@@ -361,23 +366,30 @@ func (p *Pass) expireRecovered(now time.Time) {
 
 // sweepExpired removes shares whose expiry has passed: rows first, under a
 // re-check inside the write transaction, then the directory.
-func (p *Pass) sweepExpired(now time.Time) (int, error) {
+// rows and dirs receive how long its row deletions and its directory removals
+// took.
+func (p *Pass) sweepExpired(now time.Time, rows, dirs *time.Duration) (int, error) {
 	ids, err := p.DB.Expired(now)
 	if err != nil {
 		return 0, err
 	}
-	return p.removeShares(ids, func(id string) (bool, error) { return p.DB.DeleteExpiredShare(id, now) })
+	return p.removeShares(ids, func(id string) (bool, error) { return p.DB.DeleteExpiredShare(id, now) }, rows, dirs)
 }
 
 // removeShares deletes each share's rows through del, which re-tests the
 // sweep's condition inside its write transaction and answers false when it no
 // longer holds, and only then removes the share's directory. It answers how
-// many shares went.
-func (p *Pass) removeShares(ids []string, del func(id string) (bool, error)) (int, error) {
+// many shares went. A non-nil rows or dirs is added the time del or the
+// directory removals took.
+func (p *Pass) removeShares(ids []string, del func(id string) (bool, error), rows, dirs *time.Duration) (int, error) {
 	n := 0
 	var errs []error
 	for _, id := range ids {
+		t := time.Now()
 		ok, err := del(id)
+		if rows != nil {
+			*rows += time.Since(t)
+		}
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -385,7 +397,12 @@ func (p *Pass) removeShares(ids []string, del func(id string) (bool, error)) (in
 		if !ok {
 			continue
 		}
-		if err := p.FS.RemoveShare(id); err != nil {
+		t = time.Now()
+		err = p.FS.RemoveShare(id)
+		if dirs != nil {
+			*dirs += time.Since(t)
+		}
+		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", id, err))
 			continue
 		}
@@ -515,5 +532,5 @@ func (p *Pass) sweepEmpty(now time.Time) (int, error) {
 			return false, nil
 		}
 		return p.DB.DeleteEmptyShare(id, cutoff)
-	})
+	}, nil, nil)
 }
