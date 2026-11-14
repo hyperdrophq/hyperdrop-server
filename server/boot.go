@@ -1,12 +1,18 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"log"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"hyperdrop/core/domainconn"
 	"hyperdrop/server/internal/api"
+	"hyperdrop/server/internal/ddns"
+	"hyperdrop/server/internal/domain"
 	"hyperdrop/server/internal/housekeep"
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
@@ -150,4 +156,104 @@ func (u upkeep) startHousekeeping() {
 			time.Sleep(housekeep.Interval)
 		}
 	}()
+}
+
+// addressing is how the server is reached: the domain manager, the DDNS
+// state, the names-service client and the updater, DSM's address requests,
+// and the domain this boot serves.
+type addressing struct {
+	dom      *domain.Manager
+	dstore   *ddns.Store
+	names    *ddns.Client
+	updater  *ddns.Updater
+	requests *addressRequests // nil unless HYPERDROP_ADDRESS_REQUEST is set
+	// domainName is the domain this boot serves: the persisted one, else
+	// bc.Domain; "" on a development server.
+	domainName string
+}
+
+// openAddressing loads the domain and the DDNS state, claims a desired free
+// name and adopts the boot domain, so the A pair exists by the time ACME
+// goes looking for it.
+func openAddressing(ctx context.Context, bc bootConfig, vol api.Backend, status *statusWriter) addressing {
+	db, store := vol.DB, vol.FS
+	domainName := bc.Domain
+	// The domain is persisted in the data volume and can be CHANGED at
+	// runtime via PUT /api/domain, but it cannot be absent: see main's
+	// HYPERDROP_DOMAIN check.
+	dom, err := domain.Load(filepath.Join(bc.DataDir, "domain"), bc.PublicIP)
+	if err != nil {
+		log.Fatalf("reading domain state: %v", err)
+	}
+	// The Synology package's conf names the current address, whichever path
+	// changes it.
+	conf := &confAddress{path: bc.ConfFile}
+	dom.Changed = conf.Sync
+	dom.Moved = func(from, to string) {
+		now := time.Now()
+		if err := db.RecordDomainChange(domainconn.Change{From: from, To: to, At: now}, now); err != nil {
+			log.Printf("domain change %s → %s not recorded: %v", from, to, err)
+		}
+	}
+	// Installation environment is a seed. Runtime domain changes must
+	// survive a restart, including switching a managed name to custom DDNS.
+	if persisted := dom.Current(); persisted != "" {
+		domainName = persisted
+	}
+	// The free-name address and a DDNS recipe. Both are absent on a server
+	// with a domain of its own, the ordinary case: its updater's ticks then
+	// send nothing anywhere, and the address and hostnames are checked only
+	// when an administrator asks (POST /api/connectivity/check).
+	dstore, err := ddns.Load(filepath.Join(bc.DataDir, "ddns"))
+	if err != nil {
+		log.Fatalf("reading ddns state: %v", err)
+	}
+	namesClient := &ddns.Client{BaseURL: bc.NamesURL}
+	updater := ddns.NewUpdater(dstore, namesClient, func(ctx context.Context) (string, bool) {
+		ip, err := namesClient.PublicIPv4(ctx)
+		return ip, err == nil
+	})
+	dom.BehindNAT = bc.BehindNAT
+	updater.Connected = func(string) error { return errors.New("certificate management is starting") }
+	updater.Domain = dom.Current
+	updater.PrivateRecipes = bc.DDNSAllowPrivate
+	updater.ServerID = store.ServerID
+	// A desired free name is claimed before the domain is adopted, so the A
+	// pair exists by the time ACME goes looking for it. A refusal is logged
+	// and carried in GET /api/ddns: the server still boots and serves over
+	// its IP, it simply does not hold the name it was asked to.
+	if bc.DDNSName != "" && (dom.Current() == "" || domainName == ddns.FQDN(bc.DDNSName)) {
+		if err := bootTake(ctx, updater, bc.DDNSName, store.ServerID(), bootTakeLimit); err != nil {
+			log.Printf("ddns: taking %s: %v", ddns.FQDN(bc.DDNSName), err)
+		}
+	}
+	// A stored domain wins over HYPERDROP_DOMAIN; the variable seeds a server
+	// that has none. Adopt rather than Set: Set verifies the domain already
+	// resolves HERE, which cannot be true yet on a server that has not
+	// started serving.
+	if domainName != "" && dom.Current() != domainName {
+		if err := dom.Adopt(domainName); err != nil {
+			// A free name that could not be claimed must not stop the
+			// server from booting: it serves over its IP and GET
+			// /api/ddns explains why. An explicitly configured
+			// HYPERDROP_DOMAIN is an operator error and stays fatal.
+			if bc.DDNSName != "" {
+				log.Printf("ddns: configuring domain %s: %v", domainName, err)
+			} else {
+				log.Fatalf("configuring domain %s: %v", domainName, err)
+			}
+		}
+	}
+
+	// The persisted domain wins over the conf's seed, so the conf may name an
+	// older address until now.
+	conf.Sync(dom.Current())
+	// An address change asked for on DSM; unset, as on every server but the
+	// Synology package, nothing is asked.
+	var addressReqs *addressRequests
+	if path := bc.AddressRequest; path != "" {
+		addressReqs = &addressRequests{path: path, dom: dom, up: updater, st: status}
+	}
+	return addressing{dom: dom, dstore: dstore, names: namesClient, updater: updater,
+		requests: addressReqs, domainName: domainName}
 }

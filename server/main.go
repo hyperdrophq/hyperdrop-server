@@ -44,7 +44,6 @@ import (
 
 	"github.com/caddyserver/certmagic"
 
-	"hyperdrop/core/domainconn"
 	"hyperdrop/server/internal/api"
 	"hyperdrop/server/internal/certpair"
 	"hyperdrop/server/internal/conffile"
@@ -371,7 +370,6 @@ func main() {
 		log.Printf("HTTPS requires a PROXY header from %s and refuses one from anyone else",
 			joinPrefixes(bc.TrustedProxies))
 	}
-	domainName := bc.Domain
 
 	vol := openServingVolume(bc)
 	defer vol.DB.Close()
@@ -379,82 +377,9 @@ func main() {
 	up := startUpkeep(bc, vol)
 	status, proxyHeaders, pass, missingFiles := up.status, up.proxyHeaders, up.pass, up.missingFiles
 
-	// The domain is persisted in the data volume and can be CHANGED at
-	// runtime via PUT /api/domain, but it cannot be absent: see the
-	// HYPERDROP_DOMAIN check above.
-	dom, err := domain.Load(filepath.Join(dataDir, "domain"), publicIP)
-	if err != nil {
-		log.Fatalf("reading domain state: %v", err)
-	}
-	// The Synology package's conf names the current address, whichever path
-	// changes it.
-	conf := &confAddress{path: bc.ConfFile}
-	dom.Changed = conf.Sync
-	dom.Moved = func(from, to string) {
-		now := time.Now()
-		if err := db.RecordDomainChange(domainconn.Change{From: from, To: to, At: now}, now); err != nil {
-			log.Printf("domain change %s → %s not recorded: %v", from, to, err)
-		}
-	}
-	// Installation environment is a seed. Runtime domain changes must
-	// survive a restart, including switching a managed name to custom DDNS.
-	if persisted := dom.Current(); persisted != "" {
-		domainName = persisted
-	}
-	// The free-name address and a DDNS recipe. Both are absent on a server
-	// with a domain of its own, the ordinary case: its updater's ticks then
-	// send nothing anywhere, and the address and hostnames are checked only
-	// when an administrator asks (POST /api/connectivity/check).
-	dstore, err := ddns.Load(filepath.Join(dataDir, "ddns"))
-	if err != nil {
-		log.Fatalf("reading ddns state: %v", err)
-	}
-	namesClient := &ddns.Client{BaseURL: bc.NamesURL}
-	updater := ddns.NewUpdater(dstore, namesClient, func(ctx context.Context) (string, bool) {
-		ip, err := namesClient.PublicIPv4(ctx)
-		return ip, err == nil
-	})
-	dom.BehindNAT = bc.BehindNAT
-	updater.Connected = func(string) error { return errors.New("certificate management is starting") }
-	updater.Domain = dom.Current
-	updater.PrivateRecipes = bc.DDNSAllowPrivate
-	updater.ServerID = store.ServerID
-	// A desired free name is claimed before the domain is adopted, so the A
-	// pair exists by the time ACME goes looking for it. A refusal is logged
-	// and carried in GET /api/ddns: the server still boots and serves over
-	// its IP, it simply does not hold the name it was asked to.
-	if bc.DDNSName != "" && (dom.Current() == "" || domainName == ddns.FQDN(bc.DDNSName)) {
-		if err := bootTake(ctx, updater, bc.DDNSName, store.ServerID(), bootTakeLimit); err != nil {
-			log.Printf("ddns: taking %s: %v", ddns.FQDN(bc.DDNSName), err)
-		}
-	}
-	// A stored domain wins over HYPERDROP_DOMAIN; the variable seeds a server
-	// that has none. Adopt rather than Set: Set verifies the domain already
-	// resolves HERE, which cannot be true yet on a server that has not
-	// started serving.
-	if domainName != "" && dom.Current() != domainName {
-		if err := dom.Adopt(domainName); err != nil {
-			// A free name that could not be claimed must not stop the
-			// server from booting: it serves over its IP and GET
-			// /api/ddns explains why. An explicitly configured
-			// HYPERDROP_DOMAIN is an operator error and stays fatal.
-			if bc.DDNSName != "" {
-				log.Printf("ddns: configuring domain %s: %v", domainName, err)
-			} else {
-				log.Fatalf("configuring domain %s: %v", domainName, err)
-			}
-		}
-	}
-
-	// The persisted domain wins over the conf's seed, so the conf may name an
-	// older address until now.
-	conf.Sync(dom.Current())
-	// An address change asked for on DSM; unset, as on every server but the
-	// Synology package, nothing is asked.
-	var addressReqs *addressRequests
-	if path := bc.AddressRequest; path != "" {
-		addressReqs = &addressRequests{path: path, dom: dom, up: updater, st: status}
-	}
+	addr := openAddressing(ctx, bc, vol, status)
+	dom, dstore, namesClient, updater, addressReqs := addr.dom, addr.dstore, addr.names, addr.updater, addr.requests
+	domainName := addr.domainName
 
 	// Set by the systemd unit provisioning writes, beside the root-owned
 	// installer unit that watches it. Without it the binary belongs to a
