@@ -56,7 +56,6 @@ import (
 	"hyperdrop/server/internal/netprobe"
 	"hyperdrop/server/internal/selfupdate"
 	"hyperdrop/server/internal/sharefs"
-	"hyperdrop/server/internal/webapp"
 )
 
 const version = "1.7.10"
@@ -363,7 +362,6 @@ func main() {
 	if bootErr != nil {
 		log.Fatal(bootErr)
 	}
-	wc := bc.Web
 	publicIP := bc.PublicIP
 	httpAddr := bc.HTTPAddr
 	if len(bc.TrustedProxies) > 0 {
@@ -394,40 +392,10 @@ func main() {
 	if domainName == "" {
 		localPort = ""
 	}
-	// Unset is the HyperDrop relay; set and empty turns push off. A malformed
-	// value turns push off with a log line rather than refusing to boot: a
-	// typo must not take the shares offline.
 	pushRelay := bc.PushRelay
-	if bc.PushRelayErr != nil {
-		log.Printf("push notifications are off: %v", bc.PushRelayErr)
-	}
-	// The website directory the self-updater reads once a day. Unset: the
-	// HyperDrop site; empty: never check (the box then gets no reminders
-	// and installs nothing on its own); malformed: logged, never check.
 	releases := bc.Releases
-	if bc.ReleasesErr != nil {
-		log.Printf("HYPERDROP_SERVER_RELEASES: %v; this server will not check for updates", bc.ReleasesErr)
-	}
-	// The web client's installs under the data directory, and the fetch that
-	// keeps them current from the web release manifest. A store that cannot
-	// be opened leaves /app saying the web version is not installed rather
-	// than keeping the shares offline, and the settings say why.
-	if wc.BaseErr != nil {
-		log.Printf("%v; this server will not fetch the web version", wc.BaseErr)
-	}
-	var webFetcher *webapp.Fetcher
-	webFailed := ""
-	web, err := webapp.Open(dataDir, wc.Keys, version)
-	if err != nil {
-		log.Printf("the web version is unavailable: %v", err)
-		web, webFailed = nil, err.Error()
-	} else {
-		if wc.DevDir != "" {
-			log.Printf("serving the web version unsigned from %s (HYPERDROP_WEB_DEV_DIR)", wc.DevDir)
-			web.UseDevDir(wc.DevDir)
-		}
-		webFetcher = webapp.NewFetcher(web, wc.Base, nil)
-	}
+	wcl := prepareServices(bc)
+	web, webFailed, webFetcher := wcl.store, wcl.failed, wcl.fetcher
 	// certificatePending names the served domain while no certificate for
 	// it is in storage: the health verdict and the DSM page both say so,
 	// since every handshake is refused until Let's Encrypt issues one.

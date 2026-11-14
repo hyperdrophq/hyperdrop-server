@@ -17,6 +17,7 @@ import (
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/sharefs"
+	"hyperdrop/server/internal/webapp"
 )
 
 // The serving process's phases, which main runs in this file's order. Each
@@ -256,4 +257,48 @@ func openAddressing(ctx context.Context, bc bootConfig, vol api.Backend, status 
 	}
 	return addressing{dom: dom, dstore: dstore, names: namesClient, updater: updater,
 		requests: addressReqs, domainName: domainName}
+}
+
+// webClient is the web client's install store, why it could not be opened
+// ("" when it could), and the fetch that keeps it current; store and fetcher
+// are nil when the store could not be opened.
+type webClient struct {
+	store   *webapp.Store
+	failed  string
+	fetcher *webapp.Fetcher
+}
+
+// prepareServices logs the push relay and the self-updater's release
+// directory when either is malformed, and opens the web client's store.
+func prepareServices(bc bootConfig) webClient {
+	// Unset is the HyperDrop relay; set and empty turns push off. A malformed
+	// value turns push off with a log line rather than refusing to boot: a
+	// typo must not take the shares offline.
+	if bc.PushRelayErr != nil {
+		log.Printf("push notifications are off: %v", bc.PushRelayErr)
+	}
+	// The website directory the self-updater reads once a day. Unset: the
+	// HyperDrop site; empty: never check (the box then gets no reminders
+	// and installs nothing on its own); malformed: logged, never check.
+	if bc.ReleasesErr != nil {
+		log.Printf("HYPERDROP_SERVER_RELEASES: %v; this server will not check for updates", bc.ReleasesErr)
+	}
+	// The web client's installs under the data directory, and the fetch that
+	// keeps them current from the web release manifest. A store that cannot
+	// be opened leaves /app saying the web version is not installed rather
+	// than keeping the shares offline, and the settings say why.
+	wc := bc.Web
+	if wc.BaseErr != nil {
+		log.Printf("%v; this server will not fetch the web version", wc.BaseErr)
+	}
+	web, err := webapp.Open(bc.DataDir, wc.Keys, version)
+	if err != nil {
+		log.Printf("the web version is unavailable: %v", err)
+		return webClient{failed: err.Error()}
+	}
+	if wc.DevDir != "" {
+		log.Printf("serving the web version unsigned from %s (HYPERDROP_WEB_DEV_DIR)", wc.DevDir)
+		web.UseDevDir(wc.DevDir)
+	}
+	return webClient{store: web, fetcher: webapp.NewFetcher(web, wc.Base, nil)}
 }
