@@ -189,8 +189,14 @@ func (db *DB) DeclareFile(shareID, path string, size int64) (f File, err error) 
 // insertPending adds a pending row, with a fresh slug, for a path declared
 // at now and not yet uploaded.
 func insertPending(tx *sql.Tx, shareID, path string, size int64, now time.Time) error {
+	return insertPendingAs(tx, shareID, path, newSlug(), size, now)
+}
+
+// insertPendingAs is insertPending under a slug the caller minted, which a
+// duplicate needs to know to re-key what names the original's.
+func insertPendingAs(tx *sql.Tx, shareID, path, slug string, size int64, now time.Time) error {
 	_, err := tx.Exec(`INSERT INTO files(share_id, path, slug, size, pending, declared_at, fold_key) VALUES(?, ?, ?, ?, 1, ?, ?)`,
-		shareID, path, newSlug(), size, toNS(now), foldKey(path))
+		shareID, path, slug, size, toNS(now), foldKey(path))
 	return err
 }
 

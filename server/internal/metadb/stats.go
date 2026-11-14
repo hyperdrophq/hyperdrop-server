@@ -41,8 +41,10 @@ func (db *DB) Totals() (shares int, bytes int64, err error) {
 // holds for a stored share still waiting for its first byte past the grace
 // period; its one argument is the cutoff in nanoseconds. Its first two terms
 // are shares_empty's own condition, which is what lets a query read through
-// that index.
+// that index. A duplicate still copying (copying_from) is its worker's: a
+// slow copy can hold no committed file past the grace period.
 const emptyShareCond = `d.committed = 0 AND d.inbox = 0 AND d.created_at < ?
+	AND d.copying_from IS NULL
 	AND NOT EXISTS (SELECT 1 FROM share_sources s WHERE s.share_id = d.id)
 	AND NOT EXISTS (SELECT 1 FROM folders f WHERE f.share_id = d.id)`
 
@@ -51,7 +53,7 @@ const emptyShareCond = `d.committed = 0 AND d.inbox = 0 AND d.created_at < ?
 // answer rather than the table. It lists stored shares that never received a byte and are past the
 // grace period. Inboxes wait for senders and linked shares hold no uploads by
 // design, so both are excluded, and so is a share holding a folder record,
-// which is a share being built folder first.
+// which is a share being built folder first, and a duplicate still copying.
 func (db *DB) EmptyShares(olderThan time.Time) (ids []string, err error) {
 	err = db.read(func(tx *sql.Tx) error {
 		ids, err = queryStrings(tx, `SELECT id FROM shares d INDEXED BY shares_empty
