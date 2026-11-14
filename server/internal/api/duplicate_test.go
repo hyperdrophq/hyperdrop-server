@@ -398,6 +398,54 @@ func TestACopyingShareShowsTheWaitingPage(t *testing.T) {
 	}
 }
 
+// A share answered while it is copying says so, even once every file has
+// landed and only its tiles remain, and the finished copy omits the field,
+// which is what a client waiting on the copy reads.
+func TestACopyingShareAnswersCopying(t *testing.T) {
+	h, b := newTestAPIBackend(t)
+	src := uploadedShare(t, h, testToken, "orig", map[string]string{"a.txt": "alpha"})
+	d, jobs, err := b.DB.DuplicateShare(src, metadb.DuplicateOptions{NewID: shareid.NewID()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	copying := func() (bool, bool) {
+		t.Helper()
+		var out map[string]any
+		unmarshal(t, doReq(t, h, "GET", "/api/shares/"+d.ID, testToken, ""), &out)
+		v, present := out["copying"]
+		return v == true, present
+	}
+	if on, _ := copying(); !on {
+		t.Fatal("a share still copying did not answer copying:true")
+	}
+	for _, j := range jobs {
+		if _, err := b.FS.StageCopy(src, j.Rel, d.ID, j.Rel); err != nil {
+			t.Fatal(err)
+		}
+		c, err := b.FS.Commit(d.ID, j.Rel, j.Size, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.DB.CommitFile(metadb.CommitInput{ShareID: d.ID, Path: j.Rel, Size: c.Size, SHA256: c.SHA256, Mime: c.Mime}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if on, _ := copying(); !on {
+		t.Fatal("every file landed but the copy is unfinished, and it did not answer copying:true")
+	}
+	if err := b.DB.FinishCopy(d.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, present := copying(); present {
+		t.Fatal("the finished copy still carries copying")
+	}
+	var orig map[string]any
+	unmarshal(t, doReq(t, h, "GET", "/api/shares/"+src, testToken, ""), &orig)
+	if _, present := orig["copying"]; present {
+		t.Fatal("an ordinary share carries copying")
+	}
+}
+
 // The copy line runs one duplicate per owner and two at once, and refuses a
 // duplicate past its waiting bounds: 32 in all, and per owner.
 func TestTheCopyLineIsBounded(t *testing.T) {

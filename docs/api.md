@@ -532,6 +532,7 @@ empty*:
 | `text` | A text share ([below](#text-shares)). |
 | `pinnedAt` | When the owner pinned the share; clients list pinned shares first, the newest pin on top. The server's own order ignores it. |
 | `linksOff` | (1.8): true while the owner has turned the share's links off; absent when on. |
+| `copying` | (1.8): true while a duplicate is still being filled; absent once it is complete. |
 | `pending` | Scheduled changes: `{"kind":"password"|"expiry","applyAt","clear"}`, `clear:true` meaning the field will be removed. The values stay on the server. |
 | `folders` | The share's explicit folder records (an empty folder is one); folders that a file's path implies are read off `files`. At most 1,000. |
 | `filesTruncated` | `files` is a window onto the share (in a listing or the change feed); `fileCount` and `totalSize` still describe the whole share. |

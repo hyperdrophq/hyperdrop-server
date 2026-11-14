@@ -871,6 +871,10 @@ type shareOut struct {
 	// public route answers the links-off page instead of the share. Absent
 	// when the links are on, which is what an older server's share reads as.
 	LinksOff bool `json:"linksOff,omitempty"`
+	// Copying says the share is a duplicate still being filled: its files,
+	// tiles and poster are not all in yet. Absent once the copy is complete,
+	// which is what a client waiting on the copy reads.
+	Copying bool `json:"copying,omitempty"`
 	// Inbox marks an INBOX (a container strangers fill through the public
 	// /receive/{id} page); Note, Closed and the caps travel with it. The default
 	// listing excludes inboxes: clients ask for them with ?kind=receive.
@@ -1070,6 +1074,7 @@ func toShareOut(v shareView) shareOut {
 		Media:    v.Media,
 		Listing:  v.Listing,
 		LinksOff: v.LinksOff(),
+		Copying:  v.CopyingFrom != "",
 		Inbox:    v.Inbox, Text: v.Text, Note: v.Note, Closed: v.Closed,
 		MaxBytes: v.MaxBytes, MaxFiles: v.MaxFiles,
 		Source: v.Source(), SourceMissing: v.SourceMissing, Sources: v.SourceList(),
