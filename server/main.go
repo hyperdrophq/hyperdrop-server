@@ -371,100 +371,17 @@ func main() {
 
 	vol := openServingVolume(bc)
 	defer vol.DB.Close()
-	db, store, roots := vol.DB, vol.FS, vol.Roots
+	store := vol.FS
 	up := startUpkeep(bc, vol)
-	status, proxyHeaders, pass, missingFiles := up.status, up.proxyHeaders, up.pass, up.missingFiles
+	status, proxyHeaders := up.status, up.proxyHeaders
 
 	addr := openAddressing(ctx, bc, vol, status)
 	dom, dstore, namesClient, updater, addressReqs := addr.dom, addr.dstore, addr.names, addr.updater, addr.requests
 	domainName := addr.domainName
 
-	// Set by the systemd unit provisioning writes, beside the root-owned
-	// installer unit that watches it. Without it the binary belongs to a
-	// container image or a package manager, so the update route stays off and
-	// /api/health says so rather than accepting a binary nothing would ever
-	// install.
-	updateDir := bc.UpdateDir
-	// The port /api/local-addresses joins onto the server's private
-	// addresses. bc.HTTPSAddr is always host:port shaped (":443" default),
-	// so the split cannot fail; plain-HTTP mode reports no candidates.
-	_, localPort, _ := net.SplitHostPort(bc.HTTPSAddr)
-	if domainName == "" {
-		localPort = ""
-	}
-	pushRelay := bc.PushRelay
-	releases := bc.Releases
 	wcl := prepareServices(bc)
-	web, webFailed, webFetcher := wcl.store, wcl.failed, wcl.fetcher
-	// certificatePending names the served domain while no certificate for
-	// it is in storage: the health verdict and the DSM page both say so,
-	// since every handshake is refused until Let's Encrypt issues one.
-	certificatePending := func() string {
-		d := dom.Current()
-		if d == "" {
-			return ""
-		}
-		if _, _, ok := storedCertificate(context.Background(), certmagic.Default.Storage, d); ok {
-			return ""
-		}
-		return d
-	}
-	mux := api.NewServer(api.Backend{DB: db, FS: store, Roots: roots}, version, dom, updater, api.Deployment{
-		DataDir:      dataDir,
-		MissingFiles: missingFiles,
-		ProxyHeaders: func() ([]api.ProxyHeaderSource, int) {
-			private, public := proxyHeaders.Snapshot()
-			out := make([]api.ProxyHeaderSource, len(private))
-			for i, s := range private {
-				out[i] = api.ProxyHeaderSource{Addr: s.Addr, Kind: s.Kind}
-			}
-			return out, public
-		},
-		AddressPending: func() (string, string) {
-			if p := status.Current().AddressPending; p != nil {
-				return p.Address, p.Reason
-			}
-			return "", ""
-		},
-		CertificatePending: certificatePending,
-		AddressChange:      addressReqs.AppChange,
-		UpdateDir:          updateDir,
-		Channel:            bc.Channel,
-		LocalPort:          localPort,
-		Platform:           bc.Platform,
-
-		LiveShareGrace: bc.LiveShareGrace,
-		PushRelay:      pushRelay,
-		Releases:       releases,
-		Official:       official == "true",
-		Web:            web,
-		WebFailed:      webFailed,
-		WebFetcher:     webFetcher,
-	})
-	if webFetcher != nil {
-		webFetcher.Start(ctx)
-	}
-	pass.Alive = mux.PreparingReportedSince
-	watchSelfUpdateSwitch(ctx, mux.RereadSelfUpdate)
-	// The pass starts once the API exists, because its empty sweep asks the
-	// API's preparing tracker whether a sender is still making a share's
-	// bytes.
-	up.startHousekeeping()
-	// A readable password copy that no longer opens beside its row's hash
-	// (the previous release changed or removed the hash, or the copy came
-	// from another server's volume) is cleared once per boot, in the
-	// background so it never delays the listener or the updater's health
-	// wait: every read already treats such a copy as absent. It stops
-	// between batches at shutdown.
-	go func() {
-		cleared, err := api.SweepSealed(ctx, db, store.Secret())
-		if cleared > 0 {
-			log.Printf("sealed passwords: cleared %d stale", cleared)
-		}
-		if err != nil && ctx.Err() == nil {
-			log.Printf("sealed passwords: %v", err)
-		}
-	}()
+	mux := startAPI(ctx, bc, vol, up, addr, wcl)
+	certificatePending := certificatePending(dom)
 
 	if domainName == "" {
 		log.Printf("hyperdrop-server %s serving HTTP on %s (no domain, development mode)",
