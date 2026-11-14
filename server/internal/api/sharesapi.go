@@ -232,8 +232,10 @@ func (req *createShareRequest) opensRefusal() error {
 }
 
 // createSourcesRefusal judges a LINKED share's sources and answers them as
-// one list (nil for a share with none): Source and Sources are exclusive, an
-// inbox takes none, every source passes both boundaries and resolves, and no
+// one list (the request's sources as sent, empty for a share with none; an
+// empty non-nil slice comes back unchanged): Source and Sources are
+// exclusive, an inbox takes none, every source passes both boundaries and
+// resolves, and no
 // manifest path lists on top of an entry a source serves. A share of several
 // sources, of a folder, or of a source beside uploads is stored as a folder.
 func (h *handler) createSourcesRefusal(u metadb.User, req *createShareRequest) ([]string, error) {

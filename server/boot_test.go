@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -128,9 +130,14 @@ func TestBootServesAndDrains(t *testing.T) {
 		err    error
 	}
 	watched := make(chan watchResult, 1)
+	sent := make(chan struct{})
+	var sentOnce sync.Once
 	go func() {
 		var res watchResult
 		req := c.request("GET", "/api/shares/watch?since="+cursor.Cursor, token, nil)
+		req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+			WroteRequest: func(httptrace.WroteRequestInfo) { sentOnce.Do(func() { close(sent) }) },
+		}))
 		resp, err := http.DefaultClient.Do(req)
 		if err == nil {
 			b, _ := io.ReadAll(resp.Body)
@@ -145,6 +152,12 @@ func TestBootServesAndDrains(t *testing.T) {
 		res.at, res.err = time.Now(), err
 		watched <- res
 	}()
+	select {
+	case <-sent:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the watch request was never sent")
+	}
+	// Only the server's side of the hand-off is left to wait for.
 	time.Sleep(500 * time.Millisecond)
 
 	began := time.Now()

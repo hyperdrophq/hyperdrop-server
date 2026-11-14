@@ -197,12 +197,13 @@ func TestACreateWrongTwiceAnswersItsFirstRefusal(t *testing.T) {
 // Validation runs before the creation limiter, so a refused request spends
 // no token; past the limit, the limiter answers before the password rule.
 func TestACreateIsValidatedBeforeTheLimiterAndLimitedBeforeItsPassword(t *testing.T) {
-	h, um, _ := newMultiUserAPI(t)
+	b := testBackend(t)
+	hd := newHandler(b, "2.0.0", testDomain(t), nil, Deployment{})
+	hd.limits.create = newTokenLimiter(1, 1)
+	h, um := hd.routes(), b.DB
 	carol := seedUser(t, um, "carol")
-	for i := 0; i < createBurst; i++ {
-		if rec := doReq(t, h, "POST", "/api/shares", carol, `{}`); rec.Code != http.StatusCreated {
-			t.Fatalf("share %d: %d %s", i, rec.Code, rec.Body)
-		}
+	if rec := doReq(t, h, "POST", "/api/shares", carol, `{}`); rec.Code != http.StatusCreated {
+		t.Fatalf("the share that spends the token: %d %s", rec.Code, rec.Body)
 	}
 	for _, row := range []struct{ body, want string }{
 		{`{"entry":"../x","password":"short"}`, `400 {"error":"entry must be a relative path inside the share"}`},

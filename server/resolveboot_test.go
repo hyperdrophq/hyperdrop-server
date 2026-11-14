@@ -123,8 +123,8 @@ func TestResolveBootParsesTheAutoUpdateChoice(t *testing.T) {
 	}
 }
 
-// A malformed HYPERDROP_DISK_RESERVE is refused by main once the admin is
-// seeded, not by resolveBoot.
+// A malformed HYPERDROP_DISK_RESERVE is refused by openServingVolume once
+// the admin is seeded, not by resolveBoot.
 func TestResolveBootParsesTheDiskReserve(t *testing.T) {
 	if bc := resolveDev(t, nil); bc.DiskReserve != sharefs.FlatReserve || bc.DiskReserveErr != nil {
 		t.Fatalf("unset = %d, %v; want the flat reserve", bc.DiskReserve, bc.DiskReserveErr)

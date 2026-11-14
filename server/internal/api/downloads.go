@@ -26,8 +26,9 @@ func newDownloads() *downloads {
 	return &downloads{}
 }
 
-// downloadKey is the count of owner's reads of shareID. A username holds no
-// space, so the first space ends the owner whatever an id asked about holds.
+// downloadKey is the key the count of owner's reads of shareID is held
+// under. A username holds no space, so the first space ends the owner
+// whatever an id asked about holds.
 func downloadKey(owner, shareID string) string {
 	return owner + " " + shareID
 }

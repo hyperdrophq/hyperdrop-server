@@ -248,7 +248,7 @@ func (db *DB) write(fn func(tx *sql.Tx) error) error {
 // editShare is the frame of a share mutation that moves modified_at: in one
 // committed write it reads the share's head (ErrNotFound for an id naming no
 // share), runs fn, then finishes the write (finishShareWrite) and answers the
-// share read back with at most maxFiles file entries, every one for 0. An
+// share read back with at most maxFiles file entries, every one for 0 or less. An
 // error from fn rolls the whole write back.
 func (db *DB) editShare(id string, maxFiles int, fn func(tx *sql.Tx, h shareHead) error) (d Share, err error) {
 	err = db.commit(func(tx *sql.Tx) error {

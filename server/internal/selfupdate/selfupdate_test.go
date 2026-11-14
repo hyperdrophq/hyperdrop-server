@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -327,14 +326,11 @@ func TestStartChecksOnANudgeAndStopEndsTheLoop(t *testing.T) {
 	defer c.Stop()
 	c.Nudge()
 	deadline := time.Now().Add(5 * time.Second)
-	for !slices.Contains(r.site.lockedHits(), "releases.json") {
+	for c.Facts().Latest != "1.1.1" {
 		if time.Now().After(deadline) {
-			t.Fatal("a nudge did not run the check")
+			t.Fatalf("a nudge did not run the check: %+v", c.Facts())
 		}
 		time.Sleep(10 * time.Millisecond)
-	}
-	if f := c.Facts(); f.Latest != "1.1.1" {
-		t.Fatalf("%+v", f)
 	}
 	c.Stop()
 	r.site.resetHits()

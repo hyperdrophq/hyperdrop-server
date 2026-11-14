@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -33,8 +34,21 @@ func TestLoopRunsAfterFirstThenEveryNext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	runs := make(chan bool, 3)
-	go Loop(ctx, 10*time.Millisecond, func() time.Duration { return 10 * time.Millisecond }, nil,
-		func(nudged bool) { runs <- nudged })
+	var mu sync.Mutex
+	var order []string
+	record := func(s string) {
+		mu.Lock()
+		defer mu.Unlock()
+		order = append(order, s)
+	}
+	go Loop(ctx, 10*time.Millisecond, func() time.Duration { record("next"); return 10 * time.Millisecond },
+		nil, func(nudged bool) {
+			record("run")
+			select {
+			case runs <- nudged:
+			default:
+			}
+		})
 	for i := range 3 {
 		select {
 		case nudged := <-runs:
@@ -43,6 +57,15 @@ func TestLoopRunsAfterFirstThenEveryNext(t *testing.T) {
 			}
 		case <-time.After(5 * time.Second):
 			t.Fatalf("run %d did not happen", i)
+		}
+	}
+	cancel()
+	mu.Lock()
+	defer mu.Unlock()
+	// next is asked after each run, never before the first.
+	for i, s := range order {
+		if want := []string{"run", "next"}[i%2]; s != want {
+			t.Fatalf("call %d was %q, want %q (order %v)", i, s, want, order)
 		}
 	}
 }

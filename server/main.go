@@ -165,12 +165,13 @@ type bootConfig struct {
 	Web webConfig
 
 	// The fields below each hold the error of a value resolveBoot could not
-	// parse, which main refuses or logs where it first uses the value rather
-	// than with resolveBoot's own error: a malformed HYPERDROP_AUTO_UPDATE or
-	// HYPERDROP_DISK_RESERVE is fatal once the volume is open, a malformed
-	// HYPERDROP_ACME_CA_CERT only in HTTPS mode, and a malformed
-	// HYPERDROP_PUSH_RELAY or HYPERDROP_SERVER_RELEASES turns its feature off
-	// with a log line.
+	// parse, which a later boot phase refuses or logs where it first uses the
+	// value rather than with resolveBoot's own error: a malformed
+	// HYPERDROP_AUTO_UPDATE or HYPERDROP_DISK_RESERVE is fatal in
+	// openServingVolume, a malformed HYPERDROP_ACME_CA_CERT is fatal in
+	// setupCertificates (HTTPS mode only), and a malformed HYPERDROP_PUSH_RELAY
+	// or HYPERDROP_SERVER_RELEASES turns its feature off with a log line in
+	// prepareServices.
 	AutoUpdateErr       error
 	DiskReserveErr      error
 	ACMETrustedRootsErr error
