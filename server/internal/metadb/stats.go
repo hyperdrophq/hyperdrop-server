@@ -222,8 +222,8 @@ func (db *DB) DeleteExpiredShare(id string, now time.Time) (bool, error) {
 // ExpiredBatchBudget and ExpiredBatchMax bound one DeleteExpiredShares
 // transaction: no share is added to a batch once the budget has passed
 // since the batch began or the batch holds the max, so a write queued
-// behind the expiry sweep waits for at most one batch. Variables so a test
-// can change them.
+// behind the expiry sweep waits for at most one batch, the budget plus the
+// last share's own delete. Variables so a test can change them.
 var (
 	ExpiredBatchBudget = 50 * time.Millisecond
 	ExpiredBatchMax    = 500

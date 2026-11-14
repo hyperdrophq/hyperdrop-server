@@ -2,6 +2,7 @@ package housekeep
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,6 +13,8 @@ import (
 
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/sharefs"
+
+	_ "modernc.org/sqlite"
 )
 
 type fixture struct {
@@ -803,6 +806,68 @@ func TestExpiredSharesGoInBatchesRowsBeforeDirectories(t *testing.T) {
 	}
 	if r.ExpiryRows <= 0 || r.ExpiryDirs <= 0 {
 		t.Fatalf("rows %v, directories %v, want both timed", r.ExpiryRows, r.ExpiryDirs)
+	}
+}
+
+// A share whose delete fails ends its batch there and rolls the batch back;
+// the sweep then judges that batch's shares one transaction each, so the
+// others still go, rows before directories, in the same pass, and only the
+// failing share stays, whole, with its failure reported. The batch after it
+// goes as usual.
+func TestAFailingShareKeepsOnlyItselfFromItsBatch(t *testing.T) {
+	x := setup(t)
+	expiredBatches(t, 10)
+	soon := x.now.Add(time.Hour)
+	var ids []string
+	for range 15 {
+		d := x.share(t, metadb.CreateOptions{ExpiresAt: &soon})
+		x.upload(t, d.ID, "a", "bytes")
+		ids = append(ids, d.ID)
+	}
+	slices.Sort(ids)
+	failing := ids[6]
+	raw, err := sql.Open("sqlite", "file:"+filepath.Join(x.dir, metadb.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`CREATE TRIGGER fail_one BEFORE DELETE ON shares WHEN OLD.id = '` + failing + `'
+		BEGIN SELECT RAISE(ABORT, 'forced'); END`); err != nil {
+		t.Fatal(err)
+	}
+	p := &Pass{DB: x.db, FS: x.fs, Now: func() time.Time { return x.now.Add(2 * time.Hour) }}
+	var batches [][]string
+	p.beforeExpiredDirs = func(batch []string) {
+		batches = append(batches, slices.Clone(batch))
+		if len(batches) > 1 {
+			return
+		}
+		// The failed batch (the shares up to the failing one) removed
+		// nothing before the one-by-one pass decided: every one of its
+		// shares still has its directory.
+		for _, id := range ids[:7] {
+			if _, err := os.Stat(x.shareDir(id)); err != nil {
+				t.Errorf("%s: directory gone before the failed batch was judged again: %v", id, err)
+			}
+		}
+		for _, id := range batch {
+			if _, err := x.db.Share(id); err == nil {
+				t.Errorf("%s: rows still there before its directory goes", id)
+			}
+		}
+	}
+	r := p.Run(context.Background())
+	if r.Expired != 14 || r.ExpiredErr == nil || !strings.Contains(r.ExpiredErr.Error(), failing) {
+		t.Fatalf("expired %d, %v; want 14 and an error naming %s", r.Expired, r.ExpiredErr, failing)
+	}
+	if len(batches) != 2 || !slices.Equal(batches[0], ids[:6]) || !slices.Equal(batches[1], ids[7:]) {
+		t.Fatalf("batches %v, want the six before %s, then the eight after it", batches, failing)
+	}
+	if n := wholeOrGone(t, x, ids); n != 14 {
+		t.Fatalf("%d shares gone, want 14", n)
+	}
+	if _, err := x.db.Share(failing); err != nil {
+		t.Fatalf("the failing share lost its rows: %v", err)
 	}
 }
 

@@ -256,7 +256,8 @@ func (p *Pass) now() time.Time {
 // empty sweep then removes it in the same pass rather than an hour later.
 //
 // ctx stops the pass: it is checked before every step, between the expiry
-// sweep's batches, between the shares the empty sweep removes, between the
+// sweep's batches (and between the shares of a failed batch it judges
+// again one by one), between the shares the empty sweep removes, between the
 // stalled sweep's rows, and between the backup copy's page steps. A share
 // whose rows went (for the expiry sweep, every share of the batch whose rows
 // went) loses its directory before the next check, so a stop never leaves
@@ -356,9 +357,13 @@ func (p *Pass) expireRecovered(now time.Time) {
 // in one write transaction, each share under its own expiry re-check and
 // with its own journal row (metadb.DeleteExpiredShares, bounded by
 // metadb.ExpiredBatchBudget and ExpiredBatchMax), and only then do that
-// batch's directories go, expiryDirWorkers at a time. ctx is checked only
-// before a batch's rows, so every share of a batch whose rows went loses its
-// directory too. A crash between a batch's rows and its directories leaves
+// batch's directories go, expiryDirWorkers at a time. A batch that fails
+// rolls back whole, so its shares are judged again one transaction each
+// (expireOneByOne): a share whose delete always fails then keeps only
+// itself, not the shares batched with it, as the ids and so the batches are
+// the same on every pass. ctx is checked only before a batch's rows, so
+// every share of a batch whose rows went loses its directory too. A crash
+// between a batch's rows and its directories leaves
 // rowless directories, which the boot pass removes once nothing has written
 // to them for the abandoned-upload window. rows and dirs receive how long
 // the batches' row deletions and their directory removals took.
@@ -380,10 +385,16 @@ func (p *Pass) sweepExpired(ctx context.Context, now time.Time, rows, dirs *time
 			errs = append(errs, err)
 			break
 		}
+		batch := ids[i : i+judged]
 		i += judged
 		if err != nil {
-			errs = append(errs, err)
-			continue
+			if judged == 1 {
+				errs = append(errs, err)
+				continue
+			}
+			var failed []error
+			deleted, failed = p.expireOneByOne(ctx, batch, now, rows)
+			errs = append(errs, failed...)
 		}
 		if len(deleted) == 0 {
 			continue
@@ -400,6 +411,30 @@ func (p *Pass) sweepExpired(ctx context.Context, now time.Time, rows, dirs *time
 		}
 	}
 	return n, errors.Join(errs...)
+}
+
+// expireOneByOne judges the shares of a batch that failed one write
+// transaction each (metadb.DeleteExpiredShare), so the failure stays with the
+// share it belongs to, and answers the ids whose rows went and the failures,
+// each naming its share. The caller removes the directories afterwards. ctx
+// stops it between shares. rows receives how long the deletes took.
+func (p *Pass) expireOneByOne(ctx context.Context, ids []string, now time.Time, rows *time.Duration) (deleted []string, errs []error) {
+	for _, id := range ids {
+		if ctx.Err() != nil {
+			break
+		}
+		t := time.Now()
+		ok, err := p.DB.DeleteExpiredShare(id, now)
+		*rows += time.Since(t)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", id, err))
+			continue
+		}
+		if ok {
+			deleted = append(deleted, id)
+		}
+	}
+	return deleted, errs
 }
 
 // removeDirs removes the directories of shares whose rows already went,
