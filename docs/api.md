@@ -1579,6 +1579,14 @@ the image routes, the status poll and the inbox upload answer a plain `404`.
 
 Every public read of a share passes the same gate:
 
+- **Links off** (1.8, the share's `linksOff`): decided after the share is known to exist and not
+  to have expired (an expired share stays a `404`) and before the password, so a protected share
+  never shows its form and a right password sets no cookie. Every page route, file links
+  included, answers `503` with one page, "Links temporarily disabled", that names nothing (no id,
+  share name or file name), with `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, no
+  link-preview card and no visit counted; the picture and status routes (`/thumb`, the card
+  poster, both status polls) answer `404`. The owner's own token on `/download` still reads the
+  share; the owner's `/view` and `/zip` get the page like anyone's.
 - **No password**: served.
 - **Password**: the request needs one of
   - a valid **access cookie** `hd_<id>` (below);
