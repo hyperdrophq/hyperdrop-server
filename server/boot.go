@@ -7,6 +7,7 @@ import (
 	"net"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -14,11 +15,13 @@ import (
 
 	"hyperdrop/core/domainconn"
 	"hyperdrop/server/internal/api"
+	"hyperdrop/server/internal/certpair"
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
 	"hyperdrop/server/internal/housekeep"
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
+	"hyperdrop/server/internal/netprobe"
 	"hyperdrop/server/internal/sharefs"
 	"hyperdrop/server/internal/webapp"
 )
@@ -395,4 +398,239 @@ func certificatePending(dom *domain.Manager) func() string {
 		}
 		return d
 	}
+}
+
+// certificates is what the listeners need from certificate management: the
+// CertMagic config whose TLS configuration the HTTPS listener serves, the
+// domain's ACME issuer, whose challenge handler port 80 serves, the selector
+// that picks the certificate for a handshake on the bare public IP, and the
+// flag that lets the NAT probe run once both listeners are bound.
+type certificates struct {
+	magic      *certmagic.Config
+	domainACME *certmagic.ACMEIssuer
+	selector   *bootstrapCertificateSelector
+	listening  *atomic.Bool
+}
+
+// setupCertificates runs in HTTPS mode only, after the API exists and before
+// either listener binds. It configures CertMagic, puts the boot domain (and
+// the public IP) under certificate management, routes every later domain
+// change through that management, starts the DDNS update loop and keeps a
+// free name's certificate. Its order is load-bearing, and each step that
+// depends on another says so where it runs:
+//
+//   - every certmagic.Default field the certificate pair depends on (storage,
+//     key source, subject transformer, event hook, fallback name) is set
+//     before the cache and the config are built from it, and the issuers,
+//     which need that config, go on both afterwards;
+//   - the ACME CA and trusted-root hooks are applied before the IP issuer's
+//     template is copied from certmagic.DefaultACME;
+//   - dom.ReprobeNAT is assigned before the event hook and before any domain
+//     enters management;
+//   - updater.LocalLeaf is set before the update loop starts and before the
+//     listeners serve the connectivity check;
+//   - the boot subjects enter management here, because the boot adoption
+//     (openAddressing) runs while dom.Manage is unset and updater.Connected
+//     still refuses; dom.Manage and updater.Connected are wired after them,
+//     the update loop starts after both, and the free name's certificate is
+//     kept last, through dom.Manage.
+func setupCertificates(ctx context.Context, bc bootConfig, addr addressing, store *sharefs.FS, status *statusWriter) certificates {
+	dom, dstore, namesClient, updater := addr.dom, addr.dstore, addr.names, addr.updater
+	subject := addr.domainName
+	publicIP := bc.PublicIP
+	certificatePending := certificatePending(dom)
+
+	// managed is the live set of domains under certificate management, which
+	// both the storage alias and the subject transformer below consult. It is
+	// filled by the manage closure, the one way a domain enters management.
+	managed := certpair.NewSubjects(api.ShareHost)
+	certPath := filepath.Join(bc.DataDir, "certmagic")
+	certmagic.Default.Storage = certpair.NewFileOriginAlias(
+		&certmagic.FileStorage{Path: certPath}, managed)
+	certmagic.DefaultACME.Agreed = true
+	certmagic.DefaultACME.Email = bc.ACMEEmail
+	certmagic.DefaultACME.Profile = certpair.DomainProfile
+	// Test hook: point ACME at a private CA (e.g. Pebble) instead of Let's
+	// Encrypt. Both CA and TestCA are set to the override: certmagic retries
+	// a failed order against TestCA, so leaving it at its Let's Encrypt
+	// staging default would send a test server's ACME traffic to a public
+	// CA on the open internet on the very first retry.
+	if ca := bc.ACMECA; ca != "" {
+		certmagic.DefaultACME.CA = ca
+		certmagic.DefaultACME.TestCA = ca
+	}
+	// Test hook: trust a private ACME CA's TLS cert (e.g. Pebble).
+	if bc.ACMETrustedRootsErr != nil {
+		log.Fatal(bc.ACMETrustedRootsErr)
+	}
+	if bc.ACMETrustedRoots != nil {
+		certmagic.DefaultACME.TrustedRoots = bc.ACMETrustedRoots
+	}
+	keys := certpair.NewKeyRecorder(certmagic.DefaultKeyGenerator)
+	// Every field the certificate pair depends on is set on certmagic.Default
+	// rather than on the config below, because background certificate
+	// maintenance does not use that config: it asks the certificate cache for
+	// one, and the cache builds a fresh config out of certmagic.Default. A
+	// renewal that ran with the stock key generator and the bare ACME issuer
+	// would replace the certificate with one covering the app domain alone
+	// and take the file origin down.
+	certmagic.Default.KeySource = keys
+	// CertMagic renews a cached certificate under its FIRST name, which for a
+	// paired certificate is whichever of the two origins sorts first (see
+	// certpair.FileOriginAlias). Mapping a file origin back to its app domain
+	// here is what keeps the ACME order, the storage lock and every
+	// certificate event naming the domain an operator can act on.
+	certmagic.Default.SubjectTransformer = managed.Subject
+	// Behind NAT the router is the only thing that knows whether inbound
+	// traffic can ever arrive, so classify the NAT above it and ask the
+	// names service to dial our public 443 and 80 (probeNetwork). Async and
+	// advisory. Assigned before CertMagic's event hook is installed and before
+	// any domain enters management, so nothing that fires it (Adopt, a
+	// freshly issued certificate, a manual connectivity check) can race the
+	// assignment; a probe does nothing until both listeners are bound: a dial
+	// back that lands first would read "closed" and raise a false alarm.
+	// Probes run one at a time, so a slow one can never overwrite a newer
+	// verdict.
+	netListening := new(atomic.Bool)
+	if bc.BehindNAT {
+		var probeMu sync.Mutex
+		dom.ReprobeNAT = func() {
+			if !netListening.Load() {
+				return
+			}
+			probeMu.Lock()
+			defer probeMu.Unlock()
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			probeNetwork(ctx, netprobe.RouterExternalIP, namesClient, store.ServerID(), dom)
+			reachable := reachableFromManager(dom)
+			pending := certificatePending()
+			status.Update(func(s *Status) { s.Reachable, s.CertificatePending = reachable, pending })
+		}
+	}
+
+	// One certificate covers both origins, so a lifecycle event for a
+	// managed domain is its file origin's event too: /api/domain reports a
+	// state for each name an operator can point DNS at, for every domain
+	// this process manages, not only the one it booted with.
+	certmagic.Default.OnEvent = func(_ context.Context, event string, data map[string]any) error {
+		dom.RecordCertEvent(event, data)
+		if paired, ok := certpair.PairedCertEvent(api.ShareHost, data); ok {
+			dom.RecordCertEvent(event, paired)
+		}
+		updater.CertificateEvent(event, data)
+		return nil
+	}
+	// Keep the ordinary fallback stable. The selector below handles direct-IP
+	// NAT connections separately, without mutating live CertMagic configuration.
+	certmagic.Default.DefaultServerName = subject
+	// The cache is this process's own rather than CertMagic's default, which
+	// is unreachable, so a subject can be removed from maintenance: the IP
+	// certificate of an address the box no longer has. Like the default
+	// cache, it builds each certificate's config fresh out of
+	// certmagic.Default.
+	var certCache *certmagic.Cache
+	certCache = certmagic.NewCache(certmagic.CacheOptions{
+		GetConfigForCert: func(certmagic.Certificate) (*certmagic.Config, error) {
+			return certmagic.New(certCache, certmagic.Default), nil
+		},
+		Logger: certmagic.Default.Logger,
+	})
+	magic := certmagic.New(certCache, certmagic.Default)
+	bootstrapTLS := &bootstrapCertificateSelector{getCertificate: magic.GetCertificate}
+	// Custom DDNS pins its HTTPS checks to the leaf this process serves.
+	// Set before the update loop starts and before the API serves the
+	// connectivity check, the two callers that read it concurrently.
+	updater.LocalLeaf = func(host string) []byte { return localLeaf(magic.GetCertificateWithContext, host) }
+	bootstrapTLS.observe(publicIP)
+	domainACME := certmagic.NewACMEIssuer(magic, certmagic.DefaultACME)
+	ipTemplate := certmagic.DefaultACME
+	ipTemplate.Profile = certpair.IPProfile
+	ipACME := certmagic.NewACMEIssuer(magic, ipTemplate)
+	// One PairIssuer instance serves every domain this process ever manages:
+	// the boot domain, a free name claimed at runtime and a domain set through
+	// the API all widen through it, and it sends the IP certificate to the one
+	// issuer ordering the profile Let's Encrypt issues an IP address under.
+	certmagic.Default.Issuers = []certmagic.Issuer{certpair.NewPairIssuer(domainACME, ipACME, keys, api.ShareHost)}
+	magic.Issuers = certmagic.Default.Issuers
+
+	// manage is the one way a domain enters certificate management, so it is
+	// where the alias, the subject transformer and the paired-certificate
+	// check all see it. Recording precedes the request: certificate work
+	// begins immediately and resolves names through that set.
+	manage := func(ctx context.Context, names []string) error {
+		managed.Add(names...)
+		if err := magic.ManageAsync(ctx, names); err != nil {
+			return err
+		}
+		// Async for the same reason management is: a transient ACME outage
+		// must not crash-loop the service. The carry-over runs first and in
+		// the same goroutine, so the file origin has a certificate to serve
+		// before the ACME round trip the check below can start.
+		go func() {
+			carryOverFileOriginCertificates(ctx, magic, certPath, names)
+			ensurePairedCertificates(ctx, magic, names)
+		}()
+		return nil
+	}
+
+	// The app domain alone: files.<domain> is a real origin serving real
+	// bytes and still needs its own DNS A record, which is why `domain set`
+	// creates two, but its certificate rides the app domain's order through
+	// the paired issuer above instead of being requested here.
+	//
+	// The bare IP is kept as an ADDITIONAL subject, never as the identity: a
+	// server has to be reachable before its DNS points here at all, the
+	// client logs in right after installing. It does not reopen the
+	// origin split, which is enforced by the Host header (origins.go): a
+	// payload request arriving on the IP is redirected to the file origin.
+	//
+	// Async so a transient ACME/network outage doesn't crash-loop the
+	// service; issuance retries while :80 stays up.
+	subjects := initialCertSubjects(subject, publicIP, !dstore.Configured())
+	if err := manage(context.Background(), subjects); err != nil {
+		log.Fatalf("certmagic manage %v: %v", subjects, err)
+	}
+	// Every domain change after boot, a free name claimed at runtime or an
+	// operator-set domain, runs certificate
+	// management through this closure. It manages the domain alone: the
+	// PairIssuer constructed above widens whichever domain CertMagic orders
+	// a certificate for, so the file origin never needs its own subject here.
+	dom.Manage = func(d string) error {
+		return manage(context.Background(), []string{d})
+	}
+
+	updater.Connected = dom.Adopt
+	if bc.BehindNAT && bc.DDNSName != "" && publicIP == "" {
+		go bootstrapIPCertificate(ctx, 30*time.Second, ddns.TickInterval, namesClient.PublicIPv4, func(ip string) error {
+			if err := manage(ctx, []string{ip}); err != nil {
+				return err
+			}
+			bootstrapTLS.observe(ip)
+			return nil
+		}, func(ip string) {
+			certCache.RemoveManaged([]certmagic.SubjectIssuer{{Subject: ip}})
+			log.Printf("tls: the public IP changed; stopped managing the certificate for %s", ip)
+		})
+	}
+
+	// A server that already holds a name or a DDNS recipe resumes its
+	// heartbeat on boot, the same way it resumes after any PUT /api/ddns: a
+	// restart must not leave the address unpublished until the next config
+	// change. On a server holding neither, the loop's ticks send nothing.
+	updater.Start(context.Background())
+
+	// A free name outlives a domain change made before this boot: links
+	// already issued under it must keep answering, so a certificate for it
+	// stays managed even when it is not the server's current domain.
+	// Without this a server that changed domain would lose the free name's
+	// certificate at its next restart, and every link issued under that name
+	// would start failing a TLS handshake instead of just going unused.
+	if st := dstore.Snapshot(); !st.Pending && st.Name != "" && ddns.FQDN(st.Name) != dom.Current() {
+		if err := dom.Manage(ddns.FQDN(st.Name)); err != nil {
+			log.Printf("ddns: keeping a certificate for %s: %v", ddns.FQDN(st.Name), err)
+		}
+	}
+
+	return certificates{magic: magic, domainACME: domainACME, selector: bootstrapTLS, listening: netListening}
 }

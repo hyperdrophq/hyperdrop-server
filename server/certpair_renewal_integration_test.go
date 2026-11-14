@@ -71,10 +71,11 @@ func TestMaintenanceRenewsAPairWhoseFirstNameIsTheFileOrigin(t *testing.T) {
 	// The wiring under test is the production wiring: the live set of managed
 	// subjects, the storage alias over the same on-disk layout, the key
 	// recorder as the config's key source, the subject transformer, and
-	// PairIssuer in front of the ACME issuer. main.go sets these on
-	// certmagic.Default because the default cache builds maintenance configs
-	// out of it; a cache whose GetConfigForCert answers this config hands
-	// maintenance the same values without touching package state.
+	// PairIssuer in front of the ACME issuer. setupCertificates (boot.go)
+	// sets these on certmagic.Default because the default cache builds
+	// maintenance configs out of it; a cache whose GetConfigForCert answers
+	// this config hands maintenance the same values without touching package
+	// state.
 	managed := certpair.NewSubjects(api.ShareHost)
 	keys := certpair.NewKeyRecorder(certmagic.DefaultKeyGenerator)
 	storage := certpair.NewFileOriginAlias(
