@@ -97,6 +97,9 @@ func (h *handler) deleteOwned(id string, u metadb.User) error {
 	if _, err := h.ownedView(id, u, h.viewMeta); err != nil {
 		return err
 	}
+	if err := h.copySourceRefusal(id); err != nil {
+		return err
+	}
 	return h.removeShare(id)
 }
 

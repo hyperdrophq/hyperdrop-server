@@ -50,6 +50,10 @@ func (h *handler) moveFile(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	if err := h.copyRefusal(v); err != nil {
+		writeRefusal(w, err)
+		return
+	}
 	if v.Linked() {
 		if err := h.linkedMoveRefusal(v, from, to); err != nil {
 			writeRefusal(w, err)

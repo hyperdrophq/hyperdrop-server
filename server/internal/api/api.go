@@ -1774,6 +1774,10 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if err := h.copyRefusal(v); err != nil {
+		writeRefusal(w, err)
+		return
+	}
 	if tooDeep(rel) {
 		writeRefusal(w, errPathTooDeep)
 		return
@@ -2031,6 +2035,10 @@ func validUploadSession(s string) bool {
 
 func (h *handler) deleteShare(w http.ResponseWriter, r *http.Request) {
 	if _, _, ok := h.ownedShareMeta(w, r); !ok {
+		return
+	}
+	if err := h.copySourceRefusal(r.PathValue("id")); err != nil {
+		writeRefusal(w, err)
 		return
 	}
 	if err := h.removeShare(r.PathValue("id")); err != nil {

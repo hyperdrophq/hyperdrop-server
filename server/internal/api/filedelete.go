@@ -25,6 +25,10 @@ func (h *handler) deleteFile(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	if err := h.copyRefusal(v); err != nil {
+		writeRefusal(w, err)
+		return
+	}
 	// A linked entry lives on the server's own disk: the share can let go
 	// of the source, never delete the file. A stored file beside it deletes as ever.
 	if f, held := v.FileByPath(rel); held && f.Linked {

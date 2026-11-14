@@ -199,6 +199,10 @@ func (h *handler) publishOpen(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, errPublishText)
 		return
 	}
+	if err := h.copyRefusal(v); err != nil {
+		writeRefusal(w, err)
+		return
+	}
 	// One open at a time, so two cannot both pass the count.
 	h.publishOpenMu.Lock()
 	defer h.publishOpenMu.Unlock()

@@ -215,6 +215,74 @@ func TestAFailedStageCopyLeavesNoPart(t *testing.T) {
 const slugC = "2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e"
 const slugD = "3c4d5e6f-7a8b-4c9d-8e0f-2a3b4c5d6e7f"
 
+// copySidecars is the copy line's sidecar pass over one map: the tiles, the
+// poster through the same map, and the recount.
+func copySidecars(f *FS, srcID, dstID string, slugMap map[string]string, owner string) error {
+	if err := f.CopyThumbs(srcID, dstID, slugMap, owner); err != nil {
+		return err
+	}
+	err := f.CopyPoster(srcID, dstID, owner, func(old string) (string, bool, error) {
+		slug, ok := slugMap[old]
+		return slug, ok, nil
+	})
+	if err != nil {
+		return err
+	}
+	f.RecountSidecars(dstID, owner)
+	return nil
+}
+
+// Tiles copied a page at a time land as one copy: each page's map alone,
+// then the poster through a lookup that names a slug no page held.
+func TestCopyThumbsInPagesThenThePoster(t *testing.T) {
+	f := openTest(t)
+	tile := jpegBytes(t)
+	for _, s := range []string{slugA, slugB} {
+		if err := f.SetThumb(testID, "alice", s, tile, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.SetPoster(testID, "alice", slugB, jpegBytes(t)); err != nil {
+		t.Fatal(err)
+	}
+	for _, page := range []map[string]string{{slugA: slugC}, {slugB: slugD}} {
+		if err := f.CopyThumbs(testID, copyDstID, page, "alice"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	asked := ""
+	if err := f.CopyPoster(testID, copyDstID, "alice", func(old string) (string, bool, error) {
+		asked = old
+		return slugD, true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if asked != slugB {
+		t.Fatalf("the poster asked for %q, want %s", asked, slugB)
+	}
+	for _, s := range []string{slugC, slugD} {
+		if _, err := f.Thumb(copyDstID, s); err != nil {
+			t.Fatalf("tile %s: %v", s, err)
+		}
+	}
+	if src, err := f.PosterSource(copyDstID); err != nil || src != slugD {
+		t.Fatalf("the copy's poster names %q, %v", src, err)
+	}
+	// A lookup that fails fails the poster; one that answers a bad slug is
+	// refused before anything is written.
+	other := "zxcvbnmasd"
+	if err := f.CopyPoster(testID, other, "alice", func(string) (string, bool, error) {
+		return "", false, errors.New("the database is gone")
+	}); err == nil {
+		t.Fatal("a failed lookup copied the poster")
+	}
+	if err := f.CopyPoster(testID, other, "alice", func(string) (string, bool, error) {
+		return "../x", true, nil
+	}); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("a bad slug from the lookup: %v", err)
+	}
+}
+
 func TestCopySidecarsRekeysThumbs(t *testing.T) {
 	f := openTest(t)
 	tileA, tileB, poster := jpegBytes(t), jpegBytes(t), jpegBytes(t)
@@ -231,8 +299,8 @@ func TestCopySidecarsRekeysThumbs(t *testing.T) {
 	const untiled = "4d5e6f7a-8b9c-4d0e-9f1a-3b4c5d6e7f80"
 	const untiledNew = "5e6f7a8b-9c0d-4e1f-8a2b-4c5d6e7f8091"
 	slugMap := map[string]string{slugA: slugC, slugB: slugD, untiled: untiledNew}
-	if err := f.CopySidecars(testID, copyDstID, slugMap, "alice"); err != nil {
-		t.Fatalf("CopySidecars: %v", err)
+	if err := copySidecars(f, testID, copyDstID, slugMap, "alice"); err != nil {
+		t.Fatalf("copySidecars: %v", err)
 	}
 	for old, tile := range map[string][]byte{slugC: tileA, slugD: tileB} {
 		got, err := f.Thumb(copyDstID, old)
@@ -286,8 +354,8 @@ func TestCopySidecarsCopiesThePosterOnlyWhenItsEntryCame(t *testing.T) {
 			if err := tc.set(f); err != nil {
 				t.Fatal(err)
 			}
-			if err := f.CopySidecars(testID, copyDstID, map[string]string{slugA: slugC}, "alice"); err != nil {
-				t.Fatalf("CopySidecars: %v", err)
+			if err := copySidecars(f, testID, copyDstID, map[string]string{slugA: slugC}, "alice"); err != nil {
+				t.Fatalf("copySidecars: %v", err)
 			}
 			if got := f.HasPoster(copyDstID); got != tc.wantCopy {
 				t.Fatalf("the copy has a poster: %v, want %v", got, tc.wantCopy)
@@ -304,15 +372,15 @@ func TestCopySidecarsRefusesBadIDsAndSlugs(t *testing.T) {
 	if err := f.SetThumb(testID, "alice", slugA, jpegBytes(t), nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.CopySidecars("../x", copyDstID, nil, "alice"); !errors.Is(err, ErrNotFound) {
+	if err := copySidecars(f, "../x", copyDstID, nil, "alice"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("bad source id: %v", err)
 	}
-	if err := f.CopySidecars(testID, "../x", nil, "alice"); !errors.Is(err, ErrNotFound) {
+	if err := copySidecars(f, testID, "../x", nil, "alice"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("bad destination id: %v", err)
 	}
 	for _, m := range []map[string]string{{slugA: "../../x"}, {"../x": slugC}} {
-		if err := f.CopySidecars(testID, copyDstID, m, "alice"); !errors.Is(err, ErrBadRequest) {
-			t.Fatalf("CopySidecars(%v) = %v, want ErrBadRequest", m, err)
+		if err := copySidecars(f, testID, copyDstID, m, "alice"); !errors.Is(err, ErrBadRequest) {
+			t.Fatalf("copySidecars(%v) = %v, want ErrBadRequest", m, err)
 		}
 	}
 	if exists(shareDir(f, copyDstID)) {
@@ -324,7 +392,7 @@ func TestCopySidecarsRefusesBadIDsAndSlugs(t *testing.T) {
 // nothing to copy.
 func TestCopySidecarsOfAShareWithNoDirectory(t *testing.T) {
 	f := openTest(t)
-	if err := f.CopySidecars(testID, copyDstID, map[string]string{slugA: slugC}, "alice"); err != nil {
+	if err := copySidecars(f, testID, copyDstID, map[string]string{slugA: slugC}, "alice"); err != nil {
 		t.Fatal(err)
 	}
 	if f.HasPoster(copyDstID) || f.SidecarBytes("alice") != 0 {

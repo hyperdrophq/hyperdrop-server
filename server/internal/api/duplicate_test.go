@@ -1,10 +1,13 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
+	"log"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"sync"
@@ -61,6 +64,39 @@ func waitCopyDone(t *testing.T, db *metadb.DB, id string) bool {
 	}
 	t.Fatalf("copy %s did not finish", id)
 	return false
+}
+
+// copyJobsOf answers every job of the copy id still to do.
+func copyJobsOf(t *testing.T, db *metadb.DB, id string) []metadb.CopyJob {
+	t.Helper()
+	jobs, err := db.CopyJobs(id, "", 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return jobs
+}
+
+// holdCopy holds the copy line inside its first file until the release it
+// answers is called (once, or at the test's end): entered is closed once a
+// copy is inside it.
+func holdCopy(t *testing.T) (entered <-chan struct{}, release func()) {
+	t.Helper()
+	in, out := make(chan struct{}), make(chan struct{})
+	var first, done sync.Once
+	real := stageCopy
+	stageCopy = func(f *sharefs.FS, srcID, srcRel, dstID, dstRel string) (int64, error) {
+		first.Do(func() {
+			close(in)
+			<-out
+		})
+		return real(f, srcID, srcRel, dstID, dstRel)
+	}
+	release = func() { done.Do(func() { close(out) }) }
+	t.Cleanup(func() {
+		release()
+		stageCopy = real
+	})
+	return in, release
 }
 
 // readStored answers the bytes share id stores at rel.
@@ -317,10 +353,11 @@ func TestAFailedCopyDeletesTheDuplicate(t *testing.T) {
 func TestBootDeletesAnUnfinishedCopy(t *testing.T) {
 	h, b := newTestAPIBackend(t)
 	src := uploadedShare(t, h, testToken, "orig", map[string]string{"a.txt": "alpha"})
-	d, jobs, err := b.DB.DuplicateShare(src, metadb.DuplicateOptions{NewID: shareid.NewID()})
+	d, err := b.DB.DuplicateShare(src, metadb.DuplicateOptions{NewID: shareid.NewID()})
 	if err != nil {
 		t.Fatal(err)
 	}
+	jobs := copyJobsOf(t, b.DB, d.ID)
 	if _, err := b.FS.StageCopy(src, jobs[0].Rel, d.ID, jobs[0].Rel); err != nil {
 		t.Fatal(err)
 	}
@@ -351,10 +388,11 @@ func TestBootDeletesAnUnfinishedCopy(t *testing.T) {
 func TestACopyingShareShowsTheWaitingPage(t *testing.T) {
 	h, b := newTestAPIBackend(t)
 	src := uploadedShare(t, h, testToken, "orig", map[string]string{"a.txt": "alpha", "b.txt": "bravo"})
-	d, jobs, err := b.DB.DuplicateShare(src, metadb.DuplicateOptions{NewID: shareid.NewID()})
+	d, err := b.DB.DuplicateShare(src, metadb.DuplicateOptions{NewID: shareid.NewID()})
 	if err != nil {
 		t.Fatal(err)
 	}
+	jobs := copyJobsOf(t, b.DB, d.ID)
 	waiting := func(when string) {
 		t.Helper()
 		body := doReq(t, h, "GET", "/share/"+d.ID, "", "").Body.String()
@@ -404,10 +442,11 @@ func TestACopyingShareShowsTheWaitingPage(t *testing.T) {
 func TestACopyingShareAnswersCopying(t *testing.T) {
 	h, b := newTestAPIBackend(t)
 	src := uploadedShare(t, h, testToken, "orig", map[string]string{"a.txt": "alpha"})
-	d, jobs, err := b.DB.DuplicateShare(src, metadb.DuplicateOptions{NewID: shareid.NewID()})
+	d, err := b.DB.DuplicateShare(src, metadb.DuplicateOptions{NewID: shareid.NewID()})
 	if err != nil {
 		t.Fatal(err)
 	}
+	jobs := copyJobsOf(t, b.DB, d.ID)
 	copying := func() (bool, bool) {
 		t.Helper()
 		var out map[string]any
@@ -470,7 +509,7 @@ func TestTheCopyLineIsBounded(t *testing.T) {
 	}
 	submit := func(owner string) error {
 		t.Helper()
-		slot, err := c.reserve(owner, 1)
+		slot, err := c.reserve(owner, "src-"+owner, 1)
 		if err != nil {
 			return err
 		}
@@ -503,7 +542,7 @@ func TestTheCopyLineIsBounded(t *testing.T) {
 	if most > copyMaxRunning || mostOwner > 1 {
 		t.Fatalf("ran %d at once, %d for one owner", most, mostOwner)
 	}
-	if _, err := c.reserve("alice", 1); !errors.Is(err, errCopyBusy) {
+	if _, err := c.reserve("alice", "src", 1); !errors.Is(err, errCopyBusy) {
 		t.Fatalf("a stopped line took a copy: %v", err)
 	}
 }
@@ -544,5 +583,237 @@ func TestShutdownLeavesAnInterruptedCopyForBoot(t *testing.T) {
 	}
 	if got.Committed != 1 {
 		t.Fatalf("the copy went on past the shutdown: %d committed", got.Committed)
+	}
+}
+
+// waitCopiesIdle waits until the copy line holds nothing for src: no copy
+// of it running or waiting.
+func waitCopiesIdle(t *testing.T, c *copier, src string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for c.reading(src) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the copy line still reads %s", src)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// While a copy reads a share, every change to what the original holds is
+// refused 409 copy-in-progress (the share's delete, alone and in a batch, a
+// file's delete, a move, an upload or replace, a batch upload, a publish),
+// and the same content edits of the copy itself, so the copy is the
+// original as it was asked for. What does not touch the bytes (a rename)
+// still applies to both. Once the copy is done, the original deletes.
+func TestACopyInProgressFreezesTheOriginalsContent(t *testing.T) {
+	hd := newTestLiveShareHandler(t)
+	h := hd.routes()
+	src := uploadedShare(t, h, testToken, "orig", map[string]string{"a.txt": "alpha", "b.txt": "bravo"})
+	entered, release := holdCopy(t)
+	d := duplicateOf(t, h, testToken, src, `{}`)
+	<-entered
+
+	refused := func(what string, rec *httptest.ResponseRecorder) {
+		t.Helper()
+		if rec.Code != http.StatusConflict || errCode(t, rec.Body.String()) != "copy-in-progress" {
+			t.Fatalf("%s: %d %s, want 409 copy-in-progress", what, rec.Code, rec.Body)
+		}
+	}
+	for _, id := range []string{src, d.ID} {
+		who := map[string]string{src: "the original", d.ID: "the copy"}[id]
+		refused(who+": a file's delete", doReq(t, h, "DELETE", "/api/shares/"+id+"/files/a.txt", testToken, ""))
+		refused(who+": a move", doReq(t, h, "POST", "/api/shares/"+id+"/move", testToken, `{"from":"a.txt","to":"c.txt"}`))
+		refused(who+": an upload", doReq(t, h, "PUT", "/api/shares/"+id+"/files/new.txt", testToken, "x"))
+		refused(who+": a replace", doReq(t, h, "PUT", "/api/shares/"+id+"/files/a2.txt?replaces=a.txt", testToken, "x"))
+		refused(who+": a batch upload", doReq(t, h, "POST", "/api/shares/"+id+"/batch", testToken, ""))
+		refused(who+": a publish", doReq(t, h, "POST", "/api/shares/"+id+"/publishes", testToken, ""))
+		if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"name":"renamed"}`); rec.Code != http.StatusOK {
+			t.Fatalf("%s: a rename = %d %s", who, rec.Code, rec.Body)
+		}
+	}
+	refused("the original's delete", doReq(t, h, "DELETE", "/api/shares/"+src, testToken, ""))
+	rec := doReq(t, h, "POST", "/api/shares/delete", testToken, `{"ids":["`+src+`"]}`)
+	var bulk struct {
+		Deleted []string `json:"deleted"`
+		Failed  []struct {
+			ID   string `json:"id"`
+			Code string `json:"code"`
+		} `json:"failed"`
+	}
+	unmarshal(t, rec, &bulk)
+	if len(bulk.Deleted) != 0 || len(bulk.Failed) != 1 || bulk.Failed[0].ID != src || bulk.Failed[0].Code != "copy-in-progress" {
+		t.Fatalf("the bulk delete of the original: %d %s", rec.Code, rec.Body)
+	}
+
+	release()
+	if !waitCopyDone(t, hd.db, d.ID) {
+		t.Fatal("the copy was deleted")
+	}
+	waitCopiesIdle(t, &hd.copies, src)
+	got, err := hd.db.Share(d.ID)
+	if err != nil || got.Committed != 2 || got.FileCount != 2 {
+		t.Fatalf("the finished copy: %+v %v", got, err)
+	}
+	if readStored(t, hd.fs, d.ID, "a.txt") != "alpha" || readStored(t, hd.fs, d.ID, "b.txt") != "bravo" {
+		t.Fatal("the copy's bytes are not the original's")
+	}
+	if rec := doReq(t, h, "DELETE", "/api/shares/"+d.ID+"/files/a.txt", testToken, ""); rec.Code != http.StatusOK {
+		t.Fatalf("the finished copy's file delete = %d %s", rec.Code, rec.Body)
+	}
+	if rec := doReq(t, h, "DELETE", "/api/shares/"+src, testToken, ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("the original's delete once the copy is done = %d %s", rec.Code, rec.Body)
+	}
+}
+
+// A copy waiting in the line for its owner's running one already holds its
+// original: the original's delete is refused before the copy starts.
+func TestAWaitingCopyHoldsItsOriginal(t *testing.T) {
+	hd := newTestLiveShareHandler(t)
+	h := hd.routes()
+	first := uploadedShare(t, h, testToken, "one", map[string]string{"a.txt": "alpha"})
+	second := uploadedShare(t, h, testToken, "two", map[string]string{"b.txt": "bravo"})
+	entered, release := holdCopy(t)
+	d1 := duplicateOf(t, h, testToken, first, `{}`)
+	<-entered
+	d2 := duplicateOf(t, h, testToken, second, `{}`)
+	rec := doReq(t, h, "DELETE", "/api/shares/"+second, testToken, "")
+	if rec.Code != http.StatusConflict || errCode(t, rec.Body.String()) != "copy-in-progress" {
+		t.Fatalf("the waiting copy's original deleted: %d %s", rec.Code, rec.Body)
+	}
+	release()
+	for _, id := range []string{d1.ID, d2.ID} {
+		if !waitCopyDone(t, hd.db, id) {
+			t.Fatalf("copy %s was deleted", id)
+		}
+	}
+	waitCopiesIdle(t, &hd.copies, second)
+	if rec := doReq(t, h, "DELETE", "/api/shares/"+second, testToken, ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("the original's delete once its copy is done = %d %s", rec.Code, rec.Body)
+	}
+}
+
+// The copy itself can be deleted while it is still being made: the share is
+// gone at once, its worker drops the rest of the job without logging it as
+// a failure, and nothing of it is left on disk.
+func TestDeletingACopyInProgress(t *testing.T) {
+	hd := newTestLiveShareHandler(t)
+	h := hd.routes()
+	src := uploadedShare(t, h, testToken, "orig", map[string]string{"a.txt": "alpha", "b.txt": "bravo"})
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	entered, release := holdCopy(t)
+	d := duplicateOf(t, h, testToken, src, `{}`)
+	<-entered
+	if rec := doReq(t, h, "DELETE", "/api/shares/"+d.ID, testToken, ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("the copy's delete = %d %s", rec.Code, rec.Body)
+	}
+	release()
+	waitCopiesIdle(t, &hd.copies, src)
+	if _, err := hd.db.Share(d.ID); !errors.Is(err, metadb.ErrNotFound) {
+		t.Fatalf("the deleted copy's rows: %v", err)
+	}
+	dir, err := hd.fs.ShareDir(d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the deleted copy's directory: %v", err)
+	}
+	if strings.Contains(logged.String(), d.ID) {
+		t.Fatalf("the dropped copy was logged: %s", logged.String())
+	}
+	if readStored(t, hd.fs, src, "a.txt") != "alpha" {
+		t.Fatal("the original lost its bytes")
+	}
+}
+
+// A gallery's copy is a gallery of its own: its tile is served under the
+// file's new slug, its card shows the poster, its page lists the new slugs
+// with the gallery row's numbers, and the original's slugs name nothing in
+// it. The worker reads its jobs a page at a time, here one, so the tiles and
+// the poster land across pages.
+func TestADuplicatedGalleryServesItsTilesAndPoster(t *testing.T) {
+	old := copyJobsPage
+	copyJobsPage = 1
+	t.Cleanup(func() { copyJobsPage = old })
+	h, b := newTestAPIBackend(t)
+	src := newMediaShare(t, h, map[string]string{"a.jpg": "x"})
+	if code := putPoster(t, h, src, posterJPEG(t, "the-poster")); code != http.StatusNoContent {
+		t.Fatalf("PUT poster = %d", code)
+	}
+	if rec := doReq(t, h, "PUT", "/api/shares/"+src+"/files/b.jpg", testToken, "y"); rec.Code != http.StatusCreated {
+		t.Fatalf("upload b.jpg = %d %s", rec.Code, rec.Body)
+	}
+	var orig dupOut
+	unmarshal(t, doReq(t, h, "GET", "/api/shares/"+src, testToken, ""), &orig)
+	oldSlug := map[string]string{}
+	for _, f := range orig.Files {
+		oldSlug[f.Path] = f.Slug
+	}
+	tile := string(aJPEG(t, 32, 24))
+	if rec := doReq(t, h, "PUT", "/api/shares/"+src+"/thumbs/"+oldSlug["a.jpg"], testToken, tile); rec.Code/100 != 2 {
+		t.Fatalf("PUT tile = %d %s", rec.Code, rec.Body)
+	}
+	if rec := doReq(t, h, "PUT", "/api/shares/"+src+"/gallery", testToken,
+		`{"items":[{"slug":"`+oldSlug["a.jpg"]+`","w":4032,"h":3024}]}`); rec.Code/100 != 2 {
+		t.Fatalf("PUT gallery = %d %s", rec.Code, rec.Body)
+	}
+
+	d := duplicateOf(t, h, testToken, src, `{}`)
+	if !waitCopyDone(t, b.DB, d.ID) {
+		t.Fatal("the copy was deleted")
+	}
+	var got dupOut
+	unmarshal(t, doReq(t, h, "GET", "/api/shares/"+d.ID, testToken, ""), &got)
+	newSlug := map[string]string{}
+	for _, f := range got.Files {
+		newSlug[f.Path] = f.Slug
+	}
+	if len(newSlug) != 2 || newSlug["a.jpg"] == "" || newSlug["a.jpg"] == oldSlug["a.jpg"] {
+		t.Fatalf("the copy's files: %+v", got.Files)
+	}
+
+	rec := doReq(t, h, "GET", "/thumb/"+d.ID+"/"+newSlug["a.jpg"], "", "")
+	if rec.Code != http.StatusOK || rec.Body.String() != tile {
+		t.Fatalf("the copy's tile = %d (%d bytes)", rec.Code, rec.Body.Len())
+	}
+	rec = doReq(t, h, "GET", "/card/"+d.ID+"/poster.jpg", "", "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "the-poster") {
+		t.Fatalf("the copy's poster = %d", rec.Code)
+	}
+	if src, err := b.FS.PosterSource(d.ID); err != nil || src != newSlug["a.jpg"] {
+		t.Fatalf("the copy's poster names %q (%v), want a.jpg's new slug %s", src, err, newSlug["a.jpg"])
+	}
+
+	items := galleryItemsOf(t, doReq(t, h, "GET", "/share/"+d.ID, "", "").Body.String())
+	byName := map[string]map[string]any{}
+	for _, it := range items {
+		byName[it["n"].(string)] = it
+	}
+	a, bItem := byName["a.jpg"], byName["b.jpg"]
+	if a == nil || bItem == nil {
+		t.Fatalf("the copy's gallery lists %v", items)
+	}
+	if a["t"] != "/thumb/"+d.ID+"/"+newSlug["a.jpg"] || a["w"] != float64(4032) || a["h"] != float64(3024) {
+		t.Fatalf("a.jpg in the copy's gallery: %v", a)
+	}
+	if v := a["v"].(string); !strings.Contains(v, newSlug["a.jpg"]) {
+		t.Fatalf("a.jpg's view in the copy = %q", v)
+	}
+	if v := bItem["v"].(string); !strings.Contains(v, newSlug["b.jpg"]) {
+		t.Fatalf("b.jpg's view in the copy = %q", v)
+	}
+
+	for path, slug := range oldSlug {
+		for _, route := range []string{"/thumb/", "/view/"} {
+			if rec := doReq(t, h, "GET", route+d.ID+"/"+slug, "", ""); rec.Code != http.StatusNotFound {
+				t.Fatalf("the original's %s slug on the copy's %s = %d", path, route, rec.Code)
+			}
+		}
+	}
+	// The original still serves its own.
+	if rec := doReq(t, h, "GET", "/thumb/"+src+"/"+oldSlug["a.jpg"], "", ""); rec.Code != http.StatusOK {
+		t.Fatalf("the original's tile = %d", rec.Code)
 	}
 }

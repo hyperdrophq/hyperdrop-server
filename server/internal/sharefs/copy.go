@@ -112,20 +112,17 @@ func (f *FS) fillPart(root *os.Root, part, dstID string, dst, src *os.File) (int
 	return n, nil
 }
 
-// CopySidecars copies a share's gallery tiles and poster into its duplicate,
-// re-keyed to the duplicate's slugs: thumbs/<old>.jpg lands as
-// thumbs/<slugMap[old]>.jpg, and the poster lands naming the slug its entry
-// has in the duplicate. A slug with no tile is skipped (the app backfills
-// tiles). The poster is copied only when the entry it names came across (or
-// it names none): a poster naming an entry the duplicate does not hold, or a
-// note that cannot be read, is one the original withholds from its card, so
-// the duplicate must not show it. Every write goes through SetThumb and
-// SetPoster, so the bytes spend owner's quota and pass the disk reserve like
-// any tile; the duplicate's count is then read back from the disk.
+// CopyThumbs copies a share's gallery tiles into its duplicate, re-keyed to
+// the duplicate's slugs: thumbs/<old>.jpg lands as thumbs/<slugMap[old]>.jpg.
+// A slug with no tile is skipped (the app backfills tiles). The copy line
+// calls it once per page of entries, so no map holds a whole share; every
+// write goes through SetThumb, so the bytes spend owner's quota and pass the
+// disk reserve like any tile. RecountSidecars settles the duplicate's count
+// once the last page and the poster are in.
 //
 // Both ids and every slug in slugMap are validated before anything is
 // written: a bad id is ErrNotFound, a bad slug ErrBadRequest.
-func (f *FS) CopySidecars(srcID, dstID string, slugMap map[string]string, owner string) error {
+func (f *FS) CopyThumbs(srcID, dstID string, slugMap map[string]string, owner string) error {
 	if !shareid.ValidID(srcID) || !shareid.ValidID(dstID) {
 		return ErrNotFound
 	}
@@ -146,16 +143,20 @@ func (f *FS) CopySidecars(srcID, dstID string, slugMap map[string]string, owner 
 			return err
 		}
 	}
-	if err := f.copyPoster(srcID, dstID, slugMap, owner); err != nil {
-		return err
-	}
-	f.RecountSidecars(dstID, owner)
 	return nil
 }
 
-// copyPoster is CopySidecars' poster: the image with its note re-keyed, or
-// nothing when the source shows none.
-func (f *FS) copyPoster(srcID, dstID string, slugMap map[string]string, owner string) error {
+// CopyPoster copies a share's poster into its duplicate, naming the slug
+// copied answers for the entry the original's poster names. The poster is
+// copied only when that entry came across (copied answers ok) or it names
+// none: a poster naming an entry the duplicate does not hold, or a note that
+// cannot be read, is one the original withholds from its card, so the
+// duplicate must not show it. The write goes through SetPoster, so its
+// bytes spend owner's quota and pass the disk reserve.
+func (f *FS) CopyPoster(srcID, dstID, owner string, copied func(old string) (slug string, ok bool, err error)) error {
+	if !shareid.ValidID(srcID) || !shareid.ValidID(dstID) {
+		return ErrNotFound
+	}
 	data, err := f.Poster(srcID)
 	if errors.Is(err, ErrNoPoster) || errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -173,8 +174,11 @@ func (f *FS) copyPoster(srcID, dstID string, slugMap map[string]string, owner st
 	slug := ""
 	if old != "" {
 		var ok bool
-		if slug, ok = slugMap[old]; !ok {
-			return nil
+		if slug, ok, err = copied(old); err != nil || !ok {
+			return err
+		}
+		if !ValidSlug(slug) {
+			return ErrBadRequest
 		}
 	}
 	return f.SetPoster(dstID, owner, slug, data)

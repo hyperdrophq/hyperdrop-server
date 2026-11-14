@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"database/sql"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -19,11 +20,32 @@ func duplicate(t *testing.T, db *DB, src string, o DuplicateOptions) (Share, []C
 	if o.NewID == "" {
 		o.NewID = shareid.NewID()
 	}
-	d, jobs, err := db.DuplicateShare(src, o)
+	d, err := db.DuplicateShare(src, o)
 	if err != nil {
 		t.Fatalf("DuplicateShare(%s): %v", src, err)
 	}
-	return d, jobs
+	return d, allCopyJobs(t, db, d.ID, 2)
+}
+
+// allCopyJobs reads every job of the copy id, limit at a time.
+func allCopyJobs(t *testing.T, db *DB, id string, limit int) []CopyJob {
+	t.Helper()
+	var all []CopyJob
+	after := ""
+	for {
+		page, err := db.CopyJobs(id, after, limit)
+		if err != nil {
+			t.Fatalf("CopyJobs(%s, %q): %v", id, after, err)
+		}
+		if len(page) > limit {
+			t.Fatalf("CopyJobs answered %d jobs, past its limit %d", len(page), limit)
+		}
+		all = append(all, page...)
+		if len(page) < limit {
+			return all
+		}
+		after = page[len(page)-1].Cursor()
+	}
 }
 
 // scalar reads one integer the query answers.
@@ -178,7 +200,7 @@ func TestDuplicateCopiesTheSettings(t *testing.T) {
 	// A Reseal that fails creates nothing.
 	before := scalar(t, db, `SELECT count(*) FROM shares`)
 	boom := errors.New("boom")
-	if _, _, err := db.DuplicateShare(src.ID, DuplicateOptions{NewID: shareid.NewID(),
+	if _, err := db.DuplicateShare(src.ID, DuplicateOptions{NewID: shareid.NewID(),
 		Reseal: func(string, []byte) ([]byte, error) { return nil, boom }}); !errors.Is(err, boom) {
 		t.Fatalf("failing Reseal: %v", err)
 	}
@@ -315,7 +337,7 @@ func TestDuplicateRefusesAnInboxABusyShareAndARevokedSource(t *testing.T) {
 			c.id = mustShare(t, db, CreateOptions{Name: "plain", Owner: "alice"}).ID
 			before++
 		}
-		if _, _, err := db.DuplicateShare(c.id, DuplicateOptions{NewID: newID}); !errors.Is(err, c.want) {
+		if _, err := db.DuplicateShare(c.id, DuplicateOptions{NewID: newID}); !errors.Is(err, c.want) {
 			t.Errorf("%s: %v, want %v", c.name, err, c.want)
 		}
 	}
@@ -469,5 +491,124 @@ func TestPendingFilesSkipACopyInProgress(t *testing.T) {
 	refs, err := db.PendingFiles(later, PendingRef{}, 10000)
 	if err != nil || len(refs) != 1 || refs[0].ShareID != d.ID || refs[0].Path != "a.txt" {
 		t.Fatalf("PendingFiles after FinishCopy = %v, %v", refs, err)
+	}
+}
+
+// The copy's jobs come a page at a time, the stored files in path order and
+// then the linked entries, each page after the cursor of the last: every
+// entry exactly once, so the worker never holds more than a page. A stored
+// file already committed in the copy is no longer a job, a share that is not
+// copying has none, and a share that does not exist is ErrNotFound.
+func TestCopyJobsPageTheCopy(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	src := mustShare(t, db, CreateOptions{Name: "nas", Owner: "alice", Sources: []string{"photos"}})
+	rels := []string{"photos/a.jpg", "photos/b.jpg", "photos/c.jpg"}
+	if _, err := db.AssignSlugs(src.ID, rels); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"x1.txt", "x2.txt", "x3.txt", "x4.txt", "x5.txt"} {
+		commit(t, db, src.ID, p, 1)
+	}
+	d, err := db.DuplicateShare(src.ID, DuplicateOptions{NewID: shareid.NewID()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, limit := range []int{1, 2, 3, 100} {
+		jobs := allCopyJobs(t, db, d.ID, limit)
+		var order []string
+		for _, j := range jobs {
+			order = append(order, j.Rel)
+		}
+		want := []string{"x1.txt", "x2.txt", "x3.txt", "x4.txt", "x5.txt", "photos/a.jpg", "photos/b.jpg", "photos/c.jpg"}
+		if !slices.Equal(order, want) {
+			t.Fatalf("limit %d: jobs %v, want %v", limit, order, want)
+		}
+		for i, j := range jobs {
+			if j.Linked != (i >= 5) {
+				t.Fatalf("limit %d: %s linked %v", limit, j.Rel, j.Linked)
+			}
+		}
+	}
+
+	// A file the worker committed is no longer a job; the rest still are.
+	if _, err := db.CommitFile(CommitInput{ShareID: d.ID, Path: "x2.txt", Size: 1, SHA256: "abc", Mime: "text/plain"}); err != nil {
+		t.Fatal(err)
+	}
+	jobs := allCopyJobs(t, db, d.ID, 2)
+	if len(jobs) != 7 || slices.ContainsFunc(jobs, func(j CopyJob) bool { return j.Rel == "x2.txt" }) {
+		t.Fatalf("after one commit: %+v", jobs)
+	}
+
+	// The poster's slug is found by the same pairing.
+	x1, err := db.File(src.ID, "x1.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := db.CopiedSlug(d.ID, x1.Slug); err != nil || got != fileSlug(t, db, d.ID, "x1.txt") {
+		t.Fatalf("CopiedSlug(x1) = %q, %v", got, err)
+	}
+	srcLinked, _ := db.Slugs(src.ID, rels)
+	dupLinked, _ := db.Slugs(d.ID, rels)
+	if got, err := db.CopiedSlug(d.ID, srcLinked["photos/b.jpg"]); err != nil || got != dupLinked["photos/b.jpg"] {
+		t.Fatalf("CopiedSlug(linked b) = %q, %v", got, err)
+	}
+	if _, err := db.CopiedSlug(d.ID, shareid.NewSlug()); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("CopiedSlug of a slug the original lacks = %v", err)
+	}
+
+	if _, err := db.CopyJobs(d.ID, "bogus", 2); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("a cursor CopyJobs never answered: %v", err)
+	}
+	if err := db.FinishCopy(d.ID); err != nil {
+		t.Fatal(err)
+	}
+	if jobs, err := db.CopyJobs(d.ID, "", 10); err != nil || len(jobs) != 0 {
+		t.Fatalf("a finished copy's jobs: %+v, %v", jobs, err)
+	}
+	if _, err := db.CopyJobs(shareid.NewID(), "", 10); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("no such share: %v", err)
+	}
+}
+
+// DuplicateShare reads and writes the original's rows a page at a time, and
+// a share several pages long is copied whole: every stored file pending
+// under a new slug, every linked entry with a new slug, every gallery row on
+// its entry's new slug.
+func TestDuplicateCopiesEveryPage(t *testing.T) {
+	old := copyPage
+	copyPage = 2
+	t.Cleanup(func() { copyPage = old })
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	src := mustShare(t, db, CreateOptions{Name: "big", Owner: "alice", Media: true, Sources: []string{"photos"}})
+	rels := []string{"photos/a.jpg", "photos/b.jpg", "photos/c.jpg", "photos/d.jpg", "photos/e.jpg"}
+	linked, err := db.AssignSlugs(src.ID, rels)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := map[string]GalleryItem{}
+	for i := range 7 {
+		f := commit(t, db, src.ID, fmt.Sprintf("f%d.jpg", i), 1)
+		items[f.Slug] = GalleryItem{Width: 10 + i}
+	}
+	for _, rel := range rels {
+		items[linked[rel]] = GalleryItem{Width: 100}
+	}
+	if err := db.SetGallery(src.ID, items); err != nil {
+		t.Fatal(err)
+	}
+	d, jobs := duplicate(t, db, src.ID, DuplicateOptions{})
+	if d.FileCount != 7 || len(jobs) != 12 {
+		t.Fatalf("copy holds %d files and %d jobs, want 7 and 12", d.FileCount, len(jobs))
+	}
+	g, err := db.allGalleryRows(d.ID)
+	if err != nil || len(g) != 12 {
+		t.Fatalf("copy gallery: %d rows, %v", len(g), err)
+	}
+	for _, j := range jobs {
+		if it, ok := g[j.NewSlug]; !ok || it.Width != items[j.OldSlug].Width {
+			t.Fatalf("%s: gallery row %+v, want %+v", j.Rel, it, items[j.OldSlug])
+		}
 	}
 }

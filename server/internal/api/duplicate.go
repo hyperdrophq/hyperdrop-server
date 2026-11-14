@@ -26,9 +26,23 @@ import (
 // copy that fails is deleted whole, rows then directory; one a shutdown
 // stops is left marked, and the boot pass removes it
 // (RemoveUnfinishedCopies), so a half copy is never left for the owner.
+//
+// While a copy is waiting or running, what its original holds is frozen:
+// every content edit of the original (its delete, a file's delete, a move,
+// an upload or replace, a publish) is refused 409 copy-in-progress
+// (copyRefusal), and so is every content edit of the copy itself, whose
+// files are the worker's; a metadata edit applies to both. The
+// copy itself can still be deleted: its worker then drops the rest of the
+// job. The worker reads its work from the database a page at a time
+// (metadb.CopyJobs), so the line holds ids and counts, never a share's
+// entries.
 
 // stageCopy stages one stored file's copy; a test stands in a failure.
 var stageCopy = (*sharefs.FS).StageCopy
+
+// copyJobsPage is how many entries the worker reads from the database at a
+// time; a test pages it smaller.
+var copyJobsPage = 500
 
 // duplicateBodyLimit bounds the request body: a name and a flag.
 const duplicateBodyLimit = 4 << 10
@@ -36,9 +50,10 @@ const duplicateBodyLimit = 4 << 10
 // The copy line's bounds. One copy runs per owner and copyMaxRunning at once;
 // the rest wait in memory, at most copyMaxWaiting in all and
 // copyMaxWaitingPerOwner for one account, so no account fills the line, and
-// at most copyMaxWaitingEntries file entries between them (a waiting copy
-// holds its entry list), past the first. A duplicate past a bound is refused
-// 503 busy before anything is written. Nothing waits on a request: the route
+// at most copyMaxWaitingEntries file entries between them, past the first
+// (counted from the original's row: a waiting copy holds only ids, and the
+// bound keeps the line's wait in proportion to the work it has taken on). A
+// duplicate past a bound is refused 503 busy before anything is written. Nothing waits on a request: the route
 // answers at once and the copy fills in like an upload.
 const (
 	copyMaxRunning         = 2
@@ -54,6 +69,11 @@ const copyStopWait = 10 * time.Second
 
 // errCopyBusy is the copy line refusing another copy.
 var errCopyBusy = errors.New("the server is copying other shares")
+
+// errCopyInProgress refuses a content edit of a share a copy is reading or of
+// a copy still being made.
+var errCopyInProgress = refuse(http.StatusConflict, "copy-in-progress",
+	"a copy of this share is still being made: try again when it has finished")
 
 // errCopyChanged is a copied file that is not the bytes the original's row
 // names: the original was replaced since the duplicate was asked for.
@@ -104,7 +124,7 @@ func (h *handler) duplicateShare(w http.ResponseWriter, r *http.Request) {
 	if !h.allowCreate(w, u) {
 		return
 	}
-	slot, err := h.copies.reserve(u.Username, v.FileCount)
+	slot, err := h.copies.reserve(u.Username, v.ID, v.FileCount)
 	if err != nil {
 		w.Header().Set("Retry-After", busyRetryAfter)
 		writeErrorCode(w, http.StatusServiceUnavailable, "busy",
@@ -112,7 +132,7 @@ func (h *handler) duplicateShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	newID := shareid.NewID()
-	d, jobs, err := h.db.DuplicateShare(v.ID, metadb.DuplicateOptions{NewID: newID, Name: req.Name,
+	d, err := h.db.DuplicateShare(v.ID, metadb.DuplicateOptions{NewID: newID, Name: req.Name,
 		LinksOff: req.LinksOff, Reseal: h.resealFor(v.ID, newID)})
 	if err != nil {
 		h.copies.unreserve(slot)
@@ -136,7 +156,7 @@ func (h *handler) duplicateShare(w http.ResponseWriter, r *http.Request) {
 		writeErrorCode(w, http.StatusInsufficientStorage, "no-space", spaceMessage(err, u.IsAdmin()))
 		return
 	}
-	h.copies.submit(slot, copyTask{src: v.ID, dst: d.ID, owner: u.Username, jobs: jobs}, h.runCopy)
+	h.copies.submit(slot, copyTask{src: v.ID, dst: d.ID, owner: u.Username}, h.runCopy)
 	writeJSON(w, http.StatusCreated, h.resolvedRow(h.viewFrom(d)))
 }
 
@@ -199,6 +219,25 @@ func duplicateRefusalOf(err error) error {
 	return err
 }
 
+// copyRefusal refuses a content edit of v while a copy is reading it (the
+// original of a duplicate waiting or running) or while v is itself a copy
+// still being made.
+func (h *handler) copyRefusal(v shareView) error {
+	if v.CopyingFrom != "" {
+		return errCopyInProgress
+	}
+	return h.copySourceRefusal(v.ID)
+}
+
+// copySourceRefusal refuses the delete of a share a copy is reading. A copy
+// still being made is not refused: deleting it ends its copy.
+func (h *handler) copySourceRefusal(id string) error {
+	if h.copies.reading(id) {
+		return errCopyInProgress
+	}
+	return nil
+}
+
 // sourcePaths is the paths of a linked share's sources.
 func sourcePaths(sources []metadb.Source) []string {
 	out := make([]string, 0, len(sources))
@@ -222,11 +261,10 @@ func (h *handler) resealFor(srcID, newID string) func(hash string, sealed []byte
 	}
 }
 
-// copyTask is one duplicate's copy work: the original, the copy, its owner
-// and the entries DuplicateShare re-keyed.
+// copyTask is one duplicate's copy work: the original, the copy and its
+// owner. The entries are the database's (metadb.CopyJobs).
 type copyTask struct {
 	src, dst, owner string
-	jobs            []metadb.CopyJob
 }
 
 // runCopy fills the copy t names and finishes it, or deletes it when the
@@ -238,38 +276,66 @@ func (h *handler) runCopy(ctx context.Context, t copyTask) {
 	case ctx.Err() != nil:
 		log.Printf("duplicate %s: stopped by the shutdown; the next start removes it", t.dst)
 	default:
-		if _, gone := h.db.ShareCapped(t.dst, 1); errors.Is(gone, metadb.ErrNotFound) {
-			log.Printf("duplicate %s: removed while it copied", t.dst)
-		} else {
+		// A copy its owner deleted while it copied failed by design: only
+		// what it left on disk goes, quietly.
+		if _, gone := h.db.ShareCapped(t.dst, 1); !errors.Is(gone, metadb.ErrNotFound) {
 			log.Printf("duplicate %s of %s failed, removing it: %v", t.dst, t.src, err)
 		}
 		h.dropCopy(t.dst)
 	}
 }
 
-// copyFiles stages and commits every stored file of t, copies the tiles and
-// the poster under the new slugs and clears the copy's mark. It stops
-// between files once ctx is done.
+// copyFiles stages and commits every stored file of t a page of jobs at a
+// time, copying each page's tiles under the new slugs, then the poster, and
+// clears the copy's mark. It stops between files once ctx is done.
 func (h *handler) copyFiles(ctx context.Context, t copyTask) error {
-	slugs := make(map[string]string, len(t.jobs))
-	for _, j := range t.jobs {
-		slugs[j.OldSlug] = j.NewSlug
-		if j.Linked {
-			continue
-		}
+	after := ""
+	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := h.copyFile(t, j); err != nil {
-			return fmt.Errorf("%s: %w", j.Rel, err)
+		jobs, err := h.db.CopyJobs(t.dst, after, copyJobsPage)
+		if err != nil {
+			return err
 		}
+		slugs := make(map[string]string, len(jobs))
+		for _, j := range jobs {
+			if j.OldSlug == "" {
+				return fmt.Errorf("%s: %w", j.Rel, errCopyChanged)
+			}
+			slugs[j.OldSlug] = j.NewSlug
+			if j.Linked {
+				continue
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := h.copyFile(t, j); err != nil {
+				return fmt.Errorf("%s: %w", j.Rel, err)
+			}
+		}
+		if err := h.fs.CopyThumbs(t.src, t.dst, slugs, t.owner); err != nil {
+			return fmt.Errorf("tiles: %w", err)
+		}
+		if len(jobs) < copyJobsPage {
+			break
+		}
+		after = jobs[len(jobs)-1].Cursor()
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := h.fs.CopySidecars(t.src, t.dst, slugs, t.owner); err != nil {
-		return fmt.Errorf("tiles and poster: %w", err)
+	err := h.fs.CopyPoster(t.src, t.dst, t.owner, func(old string) (string, bool, error) {
+		slug, err := h.db.CopiedSlug(t.dst, old)
+		if errors.Is(err, metadb.ErrNotFound) {
+			return "", false, nil
+		}
+		return slug, err == nil, err
+	})
+	if err != nil {
+		return fmt.Errorf("poster: %w", err)
 	}
+	h.fs.RecountSidecars(t.dst, t.owner)
 	if err := h.db.FinishCopy(t.dst); err != nil {
 		return err
 	}
@@ -354,6 +420,9 @@ type copier struct {
 	running int
 	busy    map[string]bool // owners with a copy running
 	queue   []queuedCopy
+	// readers counts the copies reserved, waiting or running of each
+	// original, for reading and so copyRefusal.
+	readers map[string]int
 	// The waiting tally: the queue plus the places reserved and not yet
 	// submitted, in all, per owner and in entries.
 	waiting, waitingEntries int
@@ -361,30 +430,34 @@ type copier struct {
 	wg                      sync.WaitGroup
 }
 
-// queuedCopy is a copy waiting for a place.
+// queuedCopy is a copy waiting for a place, in the slot reserve gave it.
 type queuedCopy struct {
 	task copyTask
+	slot copySlot
 	run  func(context.Context, copyTask)
 }
 
-// copySlot is a place reserve held for a copy before its rows exist.
+// copySlot is a place reserve held for a copy of src before its rows exist,
+// and the copy's place while it waits.
 type copySlot struct {
-	owner   string
-	entries int
+	owner, src string
+	entries    int
 }
 
-// reserve holds a waiting place for a copy of about entries entries owned by
-// owner, or answers errCopyBusy past a bound or once the line has stopped. A
-// slot is given back by submit or unreserve.
-func (c *copier) reserve(owner string, entries int) (copySlot, error) {
+// reserve holds a waiting place for a copy of src, about entries entries,
+// owned by owner, or answers errCopyBusy past a bound or once the line has
+// stopped. From here until the copy ends src is being read (reading). A slot
+// is given back by submit or unreserve.
+func (c *copier) reserve(owner, src string, entries int) (copySlot, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.stopped || c.waiting >= copyMaxWaiting || c.waitingBy[owner] >= copyMaxWaitingPerOwner ||
 		c.waiting > 0 && c.waitingEntries+entries > copyMaxWaitingEntries {
 		return copySlot{}, errCopyBusy
 	}
-	s := copySlot{owner: owner, entries: entries}
+	s := copySlot{owner: owner, src: src, entries: entries}
 	c.holdLocked(s, 1)
+	c.readLocked(src, 1)
 	return s, nil
 }
 
@@ -393,6 +466,26 @@ func (c *copier) unreserve(s copySlot) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.holdLocked(s, -1)
+	c.readLocked(s.src, -1)
+}
+
+// reading reports whether a copy of src is reserved, waiting or running.
+func (c *copier) reading(src string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.readers[src] > 0
+}
+
+// readLocked moves src's count of copies reading it by n. Unlike the waiting
+// tally it is kept after stop: a copy still running reads its original until
+// it ends.
+func (c *copier) readLocked(src string, n int) {
+	if c.readers == nil {
+		c.readers = map[string]int{}
+	}
+	if c.readers[src] += n; c.readers[src] <= 0 {
+		delete(c.readers, src)
+	}
 }
 
 // holdLocked moves the waiting tally by one place of s, up (n = 1) or down
@@ -416,12 +509,11 @@ func (c *copier) holdLocked(s copySlot, n int) {
 func (c *copier) submit(s copySlot, task copyTask, run func(context.Context, copyTask)) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.holdLocked(s, -1)
 	if c.stopped {
+		c.readLocked(s.src, -1)
 		return
 	}
-	c.holdLocked(copySlot{owner: task.owner, entries: len(task.jobs)}, 1)
-	c.queue = append(c.queue, queuedCopy{task: task, run: run})
+	c.queue = append(c.queue, queuedCopy{task: task, slot: s, run: run})
 	c.startLocked()
 }
 
@@ -441,7 +533,7 @@ func (c *copier) startLocked() {
 			continue
 		}
 		c.queue = append(c.queue[:i], c.queue[i+1:]...)
-		c.holdLocked(copySlot{owner: q.task.owner, entries: len(q.task.jobs)}, -1)
+		c.holdLocked(q.slot, -1)
 		c.running++
 		c.busy[q.task.owner] = true
 		c.wg.Add(1)
@@ -457,6 +549,7 @@ func (c *copier) run(ctx context.Context, q queuedCopy) {
 	defer c.mu.Unlock()
 	c.running--
 	delete(c.busy, q.task.owner)
+	c.readLocked(q.slot.src, -1)
 	if !c.stopped {
 		c.startLocked()
 	}
@@ -468,6 +561,9 @@ func (c *copier) run(ctx context.Context, q queuedCopy) {
 func (c *copier) stop(wait time.Duration) {
 	c.mu.Lock()
 	c.stopped = true
+	for _, q := range c.queue {
+		c.readLocked(q.slot.src, -1)
+	}
 	c.queue, c.waiting, c.waitingEntries, c.waitingBy = nil, 0, 0, nil
 	if c.cancel != nil {
 		c.cancel()
