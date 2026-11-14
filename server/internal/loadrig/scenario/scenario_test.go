@@ -999,3 +999,68 @@ func TestTheVolumeSizesAreTheDatabaseItsLogAndTheManifest(t *testing.T) {
 		}
 	}
 }
+
+// scanLogTarget logs its integrity scan line from the time until; an empty line
+// logs none and answers an error at once.
+type scanLogTarget struct {
+	target.Target
+	line  string
+	until time.Time
+}
+
+func (s scanLogTarget) WaitLog(ctx context.Context, prefix string) (string, error) {
+	if prefix != integrityPrefix || s.line == "" {
+		return "", errors.New("not logged")
+	}
+	if !time.Now().Before(s.until) {
+		return s.line, nil
+	}
+	select {
+	case <-time.After(time.Until(s.until)):
+		return s.line, nil
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+func TestWaitIntegrityReturnsOnlyAfterTheScanLine(t *testing.T) {
+	const line = "integrity scan: 4m30s (5800000 files, 0 missing)"
+	rec := report.NewRecorder()
+	begin := time.Now()
+	tg := scanLogTarget{line: line, until: begin.Add(150 * time.Millisecond)}
+	if err := waitIntegrity(context.Background(), tg, rec, passTiming{steps: []passStep{{"expiry", time.Second}}}); err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(begin) < 150*time.Millisecond {
+		t.Fatal("returned before the scan line")
+	}
+	if v, ok := valueNamed(rec.Scenario("housekeeping", time.Second), valIntegrity); !ok || v.NotAvailable != "" || v.V != 270 {
+		t.Fatalf("%q = %+v, want 270 s", valIntegrity, v)
+	}
+}
+
+func TestWaitIntegrityDoesNotWaitWhenThePassRanTheScan(t *testing.T) {
+	rec := report.NewRecorder()
+	begin := time.Now()
+	tg := scanLogTarget{}
+	pass := passTiming{steps: []passStep{{"expiry", time.Second}, {"integrity", 3 * time.Second}}}
+	if err := waitIntegrity(context.Background(), tg, rec, pass); err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(begin) > time.Second {
+		t.Fatal("waited for a scan line the pass already covers")
+	}
+	if v, ok := valueNamed(rec.Scenario("housekeeping", time.Second), valIntegrity); ok {
+		t.Fatalf("recorded %+v with no scan line", v)
+	}
+}
+
+func TestWaitIntegrityRecordsNotAvailableWhenNoLineComes(t *testing.T) {
+	rec := report.NewRecorder()
+	if err := waitIntegrity(context.Background(), scanLogTarget{}, rec, passTiming{}); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := valueNamed(rec.Scenario("housekeeping", time.Second), valIntegrity); !ok || v.NotAvailable == "" {
+		t.Fatalf("%q = %+v, want not available", valIntegrity, v)
+	}
+}

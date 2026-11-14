@@ -30,7 +30,8 @@ var housekeepingScenario = Scenario{
 	Name: "housekeeping",
 	About: "The first housekeeping pass on a volume whose expired shares are due: what each step took, how many " +
 		"shares it removed, and the listing page and a public download in a loop while it runs, beside the same " +
-		"two after it, and the integrity scan's time when the process has logged one by the end.",
+		"two after it, then waits for the integrity scan, which runs beside the pass, and records its time (a server " +
+		"that runs the scan inside the pass is not waited for).",
 	NeedsLocal: true,
 	Run:        housekeeping,
 }
@@ -181,7 +182,29 @@ func housekeeping(ctx context.Context, e Env, rec *report.Recorder) error {
 			return errStopped
 		}
 	}
-	recordIntegrity(e.Target, rec)
+	return waitIntegrity(ctx, e.Target, rec, pass)
+}
+
+// waitIntegrity waits for the current process to log its integrity scan and
+// records its time. A pass whose timing line names an integrity step ran the
+// scan inside the pass, so no separate line follows and nothing is waited
+// for. A scan that is never logged is recorded as not available; only a
+// stopped context ends the wait early with an error.
+func waitIntegrity(ctx context.Context, t target.Target, rec *report.Recorder, pass passTiming) error {
+	for _, s := range pass.steps {
+		if s.name == "integrity" {
+			recordIntegrity(t, rec)
+			return nil
+		}
+	}
+	if _, err := t.WaitLog(ctx, integrityPrefix); err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("waiting for the integrity scan: %w", ctx.Err())
+		}
+		rec.NotAvailable(valIntegrity, "the server logged no integrity scan line")
+		return nil
+	}
+	recordIntegrity(t, rec)
 	return nil
 }
 
