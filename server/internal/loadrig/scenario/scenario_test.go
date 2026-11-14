@@ -520,7 +520,7 @@ func TestBootLinesRecordAsSecondsAndAMissingOneIsNotAvailable(t *testing.T) {
 		"boot: store: 410ms (folds case: false)",
 		"boot: share ids: 3.2s (1000000 shares)",
 		"boot pass progress: 100000 of 1000000 entries after 9.6s",
-		"boot pass: 1m35.2s (1000000 entries, 1000000 share directories, 0 orphans removed)",
+		"boot pass: 1m35.2s (1000000 entries, 1000000 share directories, 0 without a row)",
 		"boot: volume ready: 812.3s",
 	}}
 	rec := report.NewRecorder()

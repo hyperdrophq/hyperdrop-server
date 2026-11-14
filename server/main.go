@@ -373,7 +373,7 @@ func main() {
 	}
 
 	// The phases (boot.go), in the order they run.
-	vol := openServingVolume(bc)
+	vol, sweep := openServingVolume(bc)
 	up := startUpkeep(bc, vol)
 	// Deferred after stop and logs.Close, so it runs before them: the
 	// background work stops and is waited for, and the database closes and
@@ -382,7 +382,7 @@ func main() {
 	defer closeVolume(vol.DB, up)
 	addr := openAddressing(ctx, bc, vol, up.status)
 	web := prepareServices(bc)
-	mux := startAPI(ctx, bc, vol, up, addr, web)
+	mux := startAPI(ctx, bc, vol, up, addr, web, sweep)
 	if addr.domainName == "" {
 		serveHTTP(ctx, bc.HTTPAddr, mux)
 		return

@@ -35,9 +35,11 @@ import (
 
 // openServingVolume opens the database and the share store under bc.DataDir,
 // builds the linked roots, seeds the first administrator and runs the boot
-// pass, so the volume is settled before anything else reads it. main closes
-// the answer's database when it returns (closeVolume).
-func openServingVolume(bc bootConfig) api.Backend {
+// pass's scan, so the volume is settled before anything else reads it; the
+// answer's bootSweep is the rest of the pass, which the API phase starts
+// once the API exists (startBootSweep). main closes the answer's database
+// when it returns (closeVolume).
+func openServingVolume(bc bootConfig) (api.Backend, bootSweep) {
 	volumeStart := time.Now()
 	dataDir := bc.DataDir
 	db, err := metadb.Open(dataDir)
@@ -78,9 +80,9 @@ func openServingVolume(bc bootConfig) api.Backend {
 		log.Fatalf("HYPERDROP_DISK_RESERVE: %v", bc.DiskReserveErr)
 	}
 	store.ReservePercent = bc.DiskReserve
-	bootPass(db, store)
+	sweep := bootPass(db, store)
 	log.Printf("boot: volume ready: %s", bootDuration(time.Since(volumeStart)))
-	return api.Backend{DB: db, FS: store, Roots: roots}
+	return api.Backend{DB: db, FS: store, Roots: roots}, sweep
 }
 
 // bootDuration is d as the boot lines state it: to the millisecond.
@@ -107,12 +109,23 @@ func logDatabaseOpen(st metadb.OpenStats, opened time.Duration) {
 		bootDuration(st.Folds), bootDuration(st.Seal))
 }
 
-// bootPass lists shares/ once and removes what no row names, then reclaims
-// stale staging and settles the publishes a crash or a failed rename stopped.
-// Rows are the truth; a directory without one is a delete that crashed
-// between its two halves. It logs how long the share ids, the pass over
-// shares/ (with a progress line every 100,000 entries) and the publishes took.
-func bootPass(db *metadb.DB, store *sharefs.FS) {
+// bootSweep is what the boot pass leaves for after the listener starts: the
+// scan's work (sharefs.BootWork) and when the scan began, before which every
+// file it finds was written by an earlier process.
+type bootSweep struct {
+	work    sharefs.BootWork
+	started time.Time
+}
+
+// bootPass lists shares/ once (sharefs.BootScan), recording every open
+// publish and removing the stages a crash left without an owner, then
+// settles the publishes a crash or a failed rename stopped, and answers the
+// sweep of stale parts and rowless directories that runs once the listener
+// has started. Rows are the truth; a directory without one is a delete that
+// crashed between its two halves. It logs how long the share ids, the scan
+// of shares/ (with a progress line every 100,000 entries) and the publishes
+// took.
+func bootPass(db *metadb.DB, store *sharefs.FS) bootSweep {
 	idsStart := time.Now()
 	ids, err := db.ShareIDs()
 	if err != nil {
@@ -124,14 +137,14 @@ func bootPass(db *metadb.DB, store *sharefs.FS) {
 	}
 	log.Printf("boot: share ids: %s (%d shares)", bootDuration(time.Since(idsStart)), len(ids))
 	passStart := time.Now()
-	st, err := store.BootPass(func(id string) bool { return known[id] }, func(visited, entries int) {
+	st, work, err := store.BootScan(func(id string) bool { return known[id] }, func(visited, entries int) {
 		log.Printf("boot pass progress: %d of %d entries after %s", visited, entries, bootDuration(time.Since(passStart)))
 	})
 	if err != nil {
 		log.Printf("boot pass: %v", err)
 	} else {
-		log.Printf("boot pass: %s (%d entries, %d share directories, %d orphans removed)",
-			bootDuration(st.Took), st.Entries, st.Shares, st.Removed)
+		log.Printf("boot pass: %s (%d entries, %d share directories, %d without a row)",
+			bootDuration(st.Took), st.Entries, st.Shares, st.Rowless)
 	}
 	// A publish whose commit journal remains is a commit a crash or a failed
 	// rename stopped: settled here, before the listener starts, so no
@@ -142,6 +155,7 @@ func bootPass(db *metadb.DB, store *sharefs.FS) {
 		log.Printf("boot pass: publishes left for the next boot: %v", err)
 	}
 	log.Printf("boot: publishes: %s (%d finished, %d reopened)", bootDuration(time.Since(publishStart)), finished, reopened)
+	return bootSweep{work: work, started: passStart}
 }
 
 // upkeep is the status writer, the HTTPS listener's PROXY header record,
@@ -190,10 +204,11 @@ func (o *owedCheck) exits(r housekeep.Result) bool {
 var housekeepStopLimit = 10 * time.Second
 
 // background runs fn in a goroutine that wait counts. The goroutines the
-// boot starts that query the database for longer than a request does
-// (housekeeping, the integrity scan and the sealed-password sweep) run here
-// and return once the context they were handed ends; the API's own background
-// work is joined by its Drain, which serveUntilShutdown calls.
+// boot starts that query the database or walk the volume for longer than a
+// request does (the boot sweep, housekeeping, the integrity scan and the
+// sealed-password sweep) run here and return once the context they were
+// handed ends; the API's own background work is joined by its Drain, which
+// serveUntilShutdown calls.
 func (u upkeep) background(fn func()) {
 	u.bg.Add(1)
 	go func() {
@@ -269,6 +284,25 @@ func startUpkeep(bc bootConfig, vol api.Backend) upkeep {
 	}
 	owed := &owedCheck{supervised: bc.Supervised, checked: vol.DB.OpenStats().Checked}
 	return upkeep{status: status, proxyHeaders: proxyHeaders, pass: pass, missingFiles: missingFiles, owed: owed, bg: new(sync.WaitGroup)}
+}
+
+// startBootSweep runs the boot pass's sweep (sharefs.BootSweep) in the
+// background: the stale parts and the rowless directories the scan found,
+// which no request reads (a stale part is what SweepStaleParts reclaims on a
+// running server, and every route reads a share's row before its
+// directory), so the listener does not wait for them. It logs what it did
+// and how long it took, or that it stopped for shutdown.
+func (u upkeep) startBootSweep(ctx context.Context, store *sharefs.FS, s bootSweep) {
+	u.background(func() {
+		start := time.Now()
+		removed, cleaned := store.BootSweep(ctx, s.work, s.started)
+		took := bootDuration(time.Since(start))
+		if ctx.Err() != nil {
+			log.Printf("boot sweep: stopped for shutdown after %s (%d shares' parts cleaned, %d orphans removed)", took, cleaned, removed)
+			return
+		}
+		log.Printf("boot sweep: %s (%d shares' parts cleaned, %d orphans removed)", took, cleaned, removed)
+	})
 }
 
 // startHousekeeping runs the pass in the background, every
@@ -504,9 +538,9 @@ func prepareServices(bc bootConfig) webClient {
 }
 
 // startAPI builds the API handler, then starts the web client's fetch, the
-// self-update switch's watch, housekeeping, the integrity scan and the
-// sealed-password sweep, in that order.
-func startAPI(ctx context.Context, bc bootConfig, vol api.Backend, up upkeep, addr addressing, web webClient) *api.Server {
+// self-update switch's watch, the boot sweep, housekeeping, the integrity
+// scan and the sealed-password sweep, in that order.
+func startAPI(ctx context.Context, bc bootConfig, vol api.Backend, up upkeep, addr addressing, web webClient, sweep bootSweep) *api.Server {
 	// The port /api/local-addresses joins onto the server's private
 	// addresses. bc.HTTPSAddr is always host:port shaped (":443" default),
 	// so the split cannot fail; plain-HTTP mode reports no candidates.
@@ -556,6 +590,7 @@ func startAPI(ctx context.Context, bc bootConfig, vol api.Backend, up upkeep, ad
 	}
 	up.pass.Alive = mux.PreparingReportedSince
 	watchSelfUpdateSwitch(ctx, mux.RereadSelfUpdate)
+	up.startBootSweep(ctx, vol.FS, sweep)
 	// The pass starts once the API exists, because its empty sweep asks the
 	// API's preparing tracker whether a sender is still making a share's
 	// bytes.

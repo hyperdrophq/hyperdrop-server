@@ -203,6 +203,17 @@ func TestBootServesAndDrains(t *testing.T) {
 		}
 		at = found[0]
 	}
+	// The boot pass's sweep runs once the API phase starts, after the volume
+	// is ready, and logs one line.
+	var swept []int
+	for i, l := range lines {
+		if strings.HasPrefix(l[min(len(l), len("2006/01/02 15:04:05 ")):], "boot sweep: ") {
+			swept = append(swept, i)
+		}
+	}
+	if len(swept) != 1 || swept[0] <= at {
+		t.Fatalf("\"boot sweep: \" is at lines %v, want once after line %d\n%s", swept, at, strings.Join(lines, "\n"))
+	}
 }
 
 // A SIGTERM closes the database cleanly and records it, so the next start

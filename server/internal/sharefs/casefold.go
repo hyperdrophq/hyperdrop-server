@@ -12,7 +12,8 @@ import (
 
 // probePrefix names every scratch file and directory the case probes make
 // in shares/. No share id begins with ".", so none is ever taken for a
-// share, and Open removes whatever a crash left there.
+// share, and the boot scan's listing removes whatever a crash left there
+// (listShares).
 const probePrefix = ".casefold-"
 
 // FoldsCase reports whether the data volume stores report.pdf and
@@ -136,19 +137,4 @@ func probeFoldsCase(dir string) (bool, error) {
 		return false, err
 	}
 	return os.SameFile(fi, other), nil
-}
-
-// removeStaleProbes removes what a probe interrupted by a crash left in
-// shares/. Best effort: what cannot be read or removed now is tried again at
-// the next start.
-func removeStaleProbes(dir string) {
-	ents, err := os.ReadDir(dir)
-	if err != nil {
-		return
-	}
-	for _, e := range ents {
-		if strings.HasPrefix(e.Name(), probePrefix) {
-			os.RemoveAll(filepath.Join(dir, e.Name()))
-		}
-	}
 }
