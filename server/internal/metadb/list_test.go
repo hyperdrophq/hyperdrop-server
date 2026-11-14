@@ -9,8 +9,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"hyperdrop/server/internal/shareid"
 )
 
 func seedListing(t *testing.T, db *DB, n int) {
@@ -343,7 +341,6 @@ func TestListWindowCostDoesNotScaleWithASharesFileCount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got.FileKeys = nil // only a page carries keys
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("the page's window differs from ShareCapped's:\npage %+v\nshare %+v", got.Files[:3], want.Files[:3])
 	}
@@ -558,97 +555,5 @@ func TestSearchReadsOnlyTheSearchIndex(t *testing.T) {
 		if !strings.Contains(plan, "COVERING INDEX shares_owner_search") {
 			t.Errorf("%s does not read the covering search index:\n%s", name, plan)
 		}
-	}
-}
-
-// TestListCarriesEachSharesFileKeys pins that a page hands over the keys of
-// each stored share's window as DB.FileKeys reads them, in the page's one
-// read transaction, and leaves the keys of every other share nil.
-func TestListCarriesEachSharesFileKeys(t *testing.T) {
-	db := openTest(t)
-	mustUser(t, db, "alice")
-	stored := mustShare(t, db, CreateOptions{Name: "stored", Owner: "alice", Folder: true,
-		Files: []PendingFile{{Path: "a.txt", Size: 1}, {Path: "b.txt", Size: 1}, {Path: "c.txt", Size: 1}}})
-	for _, p := range []string{"a.txt", "b.txt", "c.txt"} {
-		commit(t, db, stored.ID, p, 1)
-	}
-	slugs := []string{fileSlug(t, db, stored.ID, "a.txt"), fileSlug(t, db, stored.ID, "b.txt"), fileSlug(t, db, stored.ID, "c.txt")}
-	if _, err := db.MintFileKeys(stored.ID, slugs, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	linkedShare := mustShare(t, db, CreateOptions{Name: "linked", Owner: "alice"})
-	linkedSlug := shareid.NewSlug()
-	if err := db.write(func(tx *sql.Tx) error {
-		if _, err := tx.Exec(`INSERT INTO share_sources(share_id, source, position) VALUES(?, '/srv/photos', 0)`, linkedShare.ID); err != nil {
-			return err
-		}
-		_, err := tx.Exec(`INSERT INTO linked_slugs(share_id, rel, slug) VALUES(?, 'x/y.txt', ?)`, linkedShare.ID, linkedSlug)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.MintFileKeys(linkedShare.ID, []string{linkedSlug}, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	bare := mustShare(t, db, CreateOptions{Name: "bare", Owner: "alice"})
-
-	before := db.reads.Load()
-	page, err := db.List(ListQuery{Owner: "alice", MaxFiles: 2})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n := db.reads.Load() - before; n != 1 {
-		t.Fatalf("a page opened %d read transactions, want 1", n)
-	}
-	if len(page.Shares) != 3 {
-		t.Fatalf("page holds %d shares", len(page.Shares))
-	}
-	for _, d := range page.Shares {
-		switch d.ID {
-		case stored.ID:
-			// The window is the first two files: exactly their keys.
-			want, err := db.FileKeys(d.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(d.Files) != 2 || len(d.FileKeys) != 2 {
-				t.Fatalf("stored share: %d files, keys %v", len(d.Files), d.FileKeys)
-			}
-			for _, f := range d.Files {
-				if d.FileKeys[f.Slug] == "" || d.FileKeys[f.Slug] != want[f.Slug] {
-					t.Fatalf("stored share key of %s = %q, want %q", f.Path, d.FileKeys[f.Slug], want[f.Slug])
-				}
-			}
-		case linkedShare.ID, bare.ID:
-			if d.FileKeys != nil {
-				t.Fatalf("%s carries %v, want nil", d.Name, d.FileKeys)
-			}
-		}
-	}
-}
-
-// TestListReadsNoKeysPastThePageBudget pins that a share the page budget
-// leaves no window reads no keys, however many it holds.
-func TestListReadsNoKeysPastThePageBudget(t *testing.T) {
-	db := openTest(t)
-	mustUser(t, db, "alice")
-	first := mustShare(t, db, CreateOptions{Name: "first", Owner: "alice", CreatedAt: at.Add(time.Second), Files: []PendingFile{{Path: "a", Size: 1}}})
-	second := mustShare(t, db, CreateOptions{Name: "second", Owner: "alice", CreatedAt: at, Files: []PendingFile{{Path: "b", Size: 1}}})
-	commit(t, db, first.ID, "a", 1)
-	commit(t, db, second.ID, "b", 1)
-	for _, s := range []struct{ id, path string }{{first.ID, "a"}, {second.ID, "b"}} {
-		if _, err := db.MintFileKeys(s.id, []string{fileSlug(t, db, s.id, s.path)}, time.Now()); err != nil {
-			t.Fatal(err)
-		}
-	}
-	page, err := db.List(ListQuery{Owner: "alice", MaxFiles: 5, MaxPageFiles: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(page.Shares) != 2 || len(page.Shares[0].Files) != 1 || len(page.Shares[1].Files) != 0 {
-		t.Fatalf("windows: %+v", page.Shares)
-	}
-	if len(page.Shares[0].FileKeys) != 1 || page.Shares[1].FileKeys != nil {
-		t.Fatalf("keys: %v and %v", page.Shares[0].FileKeys, page.Shares[1].FileKeys)
 	}
 }

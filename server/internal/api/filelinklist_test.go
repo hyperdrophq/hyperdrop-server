@@ -4,40 +4,27 @@ import (
 	"testing"
 )
 
-// A listing page of stored shares reads their file keys inside the page's own
-// transaction: the page costs the same number of read transactions for two
-// shares as for six, and answers each file's key.
-func TestAListingPageCostsNoPerShareKeyRead(t *testing.T) {
-	h, db := newTestAPIWithUsers(t)
-	cost := func() int64 {
-		before := db.ReadTransactions()
-		if rec := doReq(t, h, "GET", "/api/shares", testToken, ""); rec.Code != 200 {
-			t.Fatalf("list: %d %s", rec.Code, rec.Body)
-		}
-		return db.ReadTransactions() - before
-	}
+// A listing page answers each file's key: the keyed share's file carries its
+// key and an unkeyed share's file carries none.
+func TestAListingPageAnswersEachFilesKey(t *testing.T) {
+	h, _ := newTestAPIWithUsers(t)
 	var keyed string
-	add := func(n int) {
-		for i := 0; i < n; i++ {
-			id := createShare(t, h, "s")
-			uploadFile(t, h, testToken, id, "a.txt", "A")
-			if keyed == "" {
-				keyed = id
-				slug := getFileLinkShare(t, h, testToken, id).Files[0].Slug
-				mintFileKey(t, h, testToken, id, slug)
-			}
+	for i := 0; i < 6; i++ {
+		id := createShare(t, h, "s")
+		uploadFile(t, h, testToken, id, "a.txt", "A")
+		if keyed == "" {
+			keyed = id
+			slug := getFileLinkShare(t, h, testToken, id).Files[0].Slug
+			mintFileKey(t, h, testToken, id, slug)
 		}
-	}
-	add(2)
-	few := cost()
-	add(4)
-	if many := cost(); many != few {
-		t.Fatalf("a page of six shares opened %d read transactions, a page of two %d", many, few)
 	}
 	if got := getFileLinkShare(t, h, testToken, keyed); got.Files[0].FileKey == "" {
 		t.Fatal("the keyed share's own answer lost its key")
 	}
 	rec := doReq(t, h, "GET", "/api/shares", testToken, "")
+	if rec.Code != 200 {
+		t.Fatalf("list: %d %s", rec.Code, rec.Body)
+	}
 	var listing struct {
 		Shares []fileLinkShare `json:"shares"`
 	}

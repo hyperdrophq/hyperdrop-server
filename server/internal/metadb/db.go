@@ -38,10 +38,6 @@ type DB struct {
 	// read path takes the write lock only when it has something to write.
 	writes atomic.Int64
 
-	// reads counts the read transactions opened, for the same proof about
-	// a listing page.
-	reads atomic.Int64
-
 	// sameName is set when the data volume folds case: it answers whether
 	// the volume takes two relpaths of a share for one entry (casefold.go).
 	sameName atomic.Pointer[func(shareID, held, incoming string) bool]
@@ -371,15 +367,9 @@ func (db *DB) execCount(query string, args ...any) (n int, err error) {
 	return
 }
 
-// ReadTransactions answers how many read transactions the database has
-// opened, so a test can prove a read path costs the same for one share as
-// for many.
-func (db *DB) ReadTransactions() int64 { return db.reads.Load() }
-
 // read runs fn in one deferred (read) transaction so several statements see
 // one snapshot.
 func (db *DB) read(fn func(tx *sql.Tx) error) error {
-	db.reads.Add(1)
 	tx, err := db.r.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return err

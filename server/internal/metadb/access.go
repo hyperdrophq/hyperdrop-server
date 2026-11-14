@@ -98,7 +98,7 @@ func (db *DB) LinkedSharesOf(owner string) (out []Share, err error) {
 			return err
 		}
 		// A window of one file per share; the page budget covers every one.
-		out, err = fetchPage(tx, ids, 1, len(ids), false)
+		out, err = fetchPage(tx, ids, 1, len(ids))
 		return err
 	})
 	return
