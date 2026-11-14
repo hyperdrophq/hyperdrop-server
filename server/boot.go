@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"log"
 	"net"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -221,6 +223,9 @@ func openAddressing(ctx context.Context, bc bootConfig, vol api.Backend, status 
 		return ip, err == nil
 	})
 	dom.BehindNAT = bc.BehindNAT
+	// A claim the updater completes cannot adopt its domain until
+	// setupCertificates replaces this with dom.Adopt, once certificate
+	// management exists.
 	updater.Connected = func(string) error { return errors.New("certificate management is starting") }
 	updater.Domain = dom.Current
 	updater.PrivateRecipes = bc.DDNSAllowPrivate
@@ -416,8 +421,7 @@ type certificates struct {
 // either listener binds. It configures CertMagic, puts the boot domain (and
 // the public IP) under certificate management, routes every later domain
 // change through that management, starts the DDNS update loop and keeps a
-// free name's certificate. Its order is load-bearing, and each step that
-// depends on another says so where it runs:
+// free name's certificate. Its order is load-bearing:
 //
 //   - every certmagic.Default field the certificate pair depends on (storage,
 //     key source, subject transformer, event hook, fallback name) is set
@@ -592,10 +596,10 @@ func setupCertificates(ctx context.Context, bc bootConfig, addr addressing, stor
 		log.Fatalf("certmagic manage %v: %v", subjects, err)
 	}
 	// Every domain change after boot, a free name claimed at runtime or an
-	// operator-set domain, runs certificate
-	// management through this closure. It manages the domain alone: the
-	// PairIssuer constructed above widens whichever domain CertMagic orders
-	// a certificate for, so the file origin never needs its own subject here.
+	// operator-set domain, runs certificate management through this
+	// closure. It manages the domain alone: the PairIssuer constructed above
+	// widens whichever domain CertMagic orders a certificate for, so the file
+	// origin never needs its own subject here.
 	dom.Manage = func(d string) error {
 		return manage(context.Background(), []string{d})
 	}
@@ -633,4 +637,82 @@ func setupCertificates(ctx context.Context, bc bootConfig, addr addressing, stor
 	}
 
 	return certificates{magic: magic, domainACME: domainACME, selector: bootstrapTLS, listening: netListening}
+}
+
+// serveHTTP serves a development server, plain HTTP on addr with both
+// origins on one, until ctx ends.
+func serveHTTP(ctx context.Context, addr string, mux *api.Server) {
+	log.Printf("hyperdrop-server %s serving HTTP on %s (no domain, development mode)",
+		version, addr)
+	// Not proxy-wrapped: the boot self-check dials this one listener
+	// over loopback with no header, and a development server has no
+	// HTTPS listener for a proxy to sit in front of.
+	srv := newServer(addr, mux)
+	go bootSelfCheck(addr)
+	serveUntilShutdown(ctx, mux.Drain, serverRun{srv, srv.ListenAndServe})
+}
+
+// serveHTTPS binds the HTTPS listener and then port 80, starts the boot
+// self-check, the NAT probe once both are bound and DSM's address requests,
+// and serves both ports until ctx ends.
+func serveHTTPS(ctx context.Context, bc bootConfig, addr addressing, up upkeep, mux *api.Server, certs certificates) {
+	dom, subject := addr.dom, addr.domainName
+	status := up.status
+
+	// :80 serves the ACME challenge, health and the redirect to https.
+	httpMux := http.NewServeMux()
+	httpMux.Handle("GET /api/health", mux) // the api handler's open health route
+	httpMux.Handle("GET /.well-known/hyperdrop-names", mux)
+	httpMux.Handle("/", redirectToHTTPS(dom, subject))
+	// CertMagic keeps every pending challenge in one process-wide table read
+	// through the shared config, so the domain issuer's handler answers the
+	// IP issuer's challenges as well.
+	httpSrv := newServer(bc.HTTPAddr, certs.domainACME.HTTPChallengeHandler(httpMux))
+
+	tlsConfig := httpsTLSConfig(certs.magic.TLSConfig(), certs.selector.GetCertificate)
+	// The PROXY header precedes the TLS ClientHello, so the proxy listener
+	// sits BELOW TLS: TCP, then PROXY, then TLS. Port 80 stays unwrapped
+	// (proxyproto.go says why).
+	tcpLn, err := listenRecording(status, bc.HTTPSAddr)
+	if err != nil {
+		log.Fatalf("listen %s: %v", bc.HTTPSAddr, err)
+	}
+	ln := tls.NewListener(wrapProxyListener(tcpLn, bc.TrustedProxies, up.proxyHeaders), tlsConfig)
+	log.Printf("hyperdrop-server %s serving HTTPS for %s", version, subject)
+	// Bound here rather than by ListenAndServe so both ports accept before
+	// the first port check asks the names service to dial them.
+	httpLn, err := listenRecording(status, bc.HTTPAddr)
+	if err != nil {
+		log.Fatalf("listen %s: %v", bc.HTTPAddr, err)
+	}
+	tlsSrv := newServer("", mux)
+	go bootSelfCheck(bc.HTTPAddr)
+	if dom.ReprobeNAT != nil {
+		certs.listening.Store(true)
+		go func() {
+			dom.ReprobeNAT()
+			// A user who fixes the router sees the warning go away without
+			// a restart; a check is one small request to the registry.
+			t := time.NewTicker(30 * time.Minute)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					dom.ReprobeNAT()
+				}
+			}
+		}()
+	}
+	// An address change asked for on DSM waits for certificate management
+	// and the updater's adoption hook (setupCertificates), and runs beside
+	// the listeners: it may wait for DNS or approval for as long as it
+	// takes, and the old address serves meanwhile.
+	if addr.requests != nil {
+		go addr.requests.watch(ctx, addressRetry, addressRefresh)
+	}
+	serveUntilShutdown(ctx, mux.Drain,
+		serverRun{httpSrv, func() error { return httpSrv.Serve(httpLn) }},
+		serverRun{tlsSrv, func() error { return tlsSrv.Serve(ln) }})
 }

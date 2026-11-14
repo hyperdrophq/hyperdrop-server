@@ -359,97 +359,24 @@ func main() {
 	if bootErr != nil {
 		log.Fatal(bootErr)
 	}
-	httpAddr := bc.HTTPAddr
 	if len(bc.TrustedProxies) > 0 {
 		log.Printf("HTTPS requires a PROXY header from %s and refuses one from anyone else",
 			joinPrefixes(bc.TrustedProxies))
 	}
 
+	// The phases (boot.go), in the order they run.
 	vol := openServingVolume(bc)
 	defer vol.DB.Close()
-	store := vol.FS
 	up := startUpkeep(bc, vol)
-	status, proxyHeaders := up.status, up.proxyHeaders
-
-	addr := openAddressing(ctx, bc, vol, status)
-	dom, addressReqs := addr.dom, addr.requests
-	domainName := addr.domainName
-
-	wcl := prepareServices(bc)
-	mux := startAPI(ctx, bc, vol, up, addr, wcl)
-
-	if domainName == "" {
-		log.Printf("hyperdrop-server %s serving HTTP on %s (no domain, development mode)",
-			version, httpAddr)
-		// Not proxy-wrapped: the boot self-check dials this one listener
-		// over loopback with no header, and a development server has no
-		// HTTPS listener for a proxy to sit in front of.
-		srv := newServer(httpAddr, mux)
-		go bootSelfCheck(httpAddr)
-		serveUntilShutdown(ctx, mux.Drain, serverRun{srv, srv.ListenAndServe})
+	addr := openAddressing(ctx, bc, vol, up.status)
+	web := prepareServices(bc)
+	mux := startAPI(ctx, bc, vol, up, addr, web)
+	if addr.domainName == "" {
+		serveHTTP(ctx, bc.HTTPAddr, mux)
 		return
 	}
-	subject := domainName
-
-	certs := setupCertificates(ctx, bc, addr, store, status)
-	magic, domainACME, bootstrapTLS, netListening := certs.magic, certs.domainACME, certs.selector, certs.listening
-
-	// :80 serves the ACME challenge, health and the redirect to https.
-	httpMux := http.NewServeMux()
-	httpMux.Handle("GET /api/health", mux) // the api handler's open health route
-	httpMux.Handle("GET /.well-known/hyperdrop-names", mux)
-	httpMux.Handle("/", redirectToHTTPS(dom, subject))
-	// CertMagic keeps every pending challenge in one process-wide table read
-	// through the shared config, so the domain issuer's handler answers the
-	// IP issuer's challenges as well.
-	httpSrv := newServer(bc.HTTPAddr, domainACME.HTTPChallengeHandler(httpMux))
-
-	tlsConfig := httpsTLSConfig(magic.TLSConfig(), bootstrapTLS.GetCertificate)
-	// The PROXY header precedes the TLS ClientHello, so the proxy listener
-	// sits BELOW TLS: TCP, then PROXY, then TLS. Port 80 stays unwrapped
-	// (proxyproto.go says why).
-	tcpLn, err := listenRecording(status, bc.HTTPSAddr)
-	if err != nil {
-		log.Fatalf("listen %s: %v", bc.HTTPSAddr, err)
-	}
-	ln := tls.NewListener(wrapProxyListener(tcpLn, bc.TrustedProxies, proxyHeaders), tlsConfig)
-	log.Printf("hyperdrop-server %s serving HTTPS for %s", version, subject)
-	// Bound here rather than by ListenAndServe so both ports accept before
-	// the first port check asks the names service to dial them.
-	httpLn, err := listenRecording(status, bc.HTTPAddr)
-	if err != nil {
-		log.Fatalf("listen %s: %v", bc.HTTPAddr, err)
-	}
-	tlsSrv := newServer("", mux)
-	go bootSelfCheck(bc.HTTPAddr)
-	if dom.ReprobeNAT != nil {
-		netListening.Store(true)
-		go func() {
-			dom.ReprobeNAT()
-			// A user who fixes the router sees the warning go away without
-			// a restart; a check is one small request to the registry.
-			t := time.NewTicker(30 * time.Minute)
-			defer t.Stop()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-t.C:
-					dom.ReprobeNAT()
-				}
-			}
-		}()
-	}
-	// An address change asked for on DSM waits for certificate management
-	// and the updater's adoption hook above, and runs beside the listeners:
-	// it may wait for DNS or approval for as long as it takes, and the old
-	// address serves meanwhile.
-	if addressReqs != nil {
-		go addressReqs.watch(ctx, addressRetry, addressRefresh)
-	}
-	serveUntilShutdown(ctx, mux.Drain,
-		serverRun{httpSrv, func() error { return httpSrv.Serve(httpLn) }},
-		serverRun{tlsSrv, func() error { return tlsSrv.Serve(ln) }})
+	certs := setupCertificates(ctx, bc, addr, vol.FS, up.status)
+	serveHTTPS(ctx, bc, addr, up, mux, certs)
 }
 
 // bootTakeLimit bounds the free-name claim that runs before the listeners
