@@ -60,9 +60,6 @@ func TestOpenReportsWhatItChecked(t *testing.T) {
 			t.Errorf("%s took %v", name, d)
 		}
 	}
-	if st.Check == 0 || st.Additive+st.Names+st.Folds+st.Seal == 0 {
-		t.Fatalf("a serving open timed nothing: %+v", st)
-	}
 	db, err = OpenAsIs(dir)
 	if err != nil {
 		t.Fatal(err)

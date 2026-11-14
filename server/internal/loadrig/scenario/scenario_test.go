@@ -482,8 +482,13 @@ func TestStartupKilledReportsHealthyAndTheBootPhases(t *testing.T) {
 	settle(t, tg)
 	sc := run(t, byName(t, "startup-killed"), e)
 	completed(t, sc)
-	if v, ok := valueNamed(sc, valHealthyAfter); !ok || v.NotAvailable != "" || v.V <= 0 {
-		t.Fatalf("%s = %+v", valHealthyAfter, v)
+	for _, name := range []string{valHealthyAfter, valFirstPassAfter} {
+		if v, ok := valueNamed(sc, name); !ok || v.NotAvailable != "" || v.V <= 0 {
+			t.Fatalf("%s = %+v", name, v)
+		}
+	}
+	if _, ok := logged(tg, firstPassPrefix); !ok {
+		t.Fatal("startup-killed returned before the first housekeeping pass was logged")
 	}
 	for _, b := range bootLines {
 		if v, ok := valueNamed(sc, b.value); !ok || v.NotAvailable != "" {

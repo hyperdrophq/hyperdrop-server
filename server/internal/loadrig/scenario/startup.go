@@ -25,6 +25,9 @@ func memoryAfterName(hold time.Duration) string {
 	return fmt.Sprintf("memory %s after first pass", hold)
 }
 
+// bootLineWait bounds how long recordBoot waits for the boot's last line.
+const bootLineWait = 5 * time.Second
+
 // bootLines are the lines a boot logs for its phases, each with the value the
 // scenarios record it as: the line's prefix, then the phase's duration.
 var bootLines = []struct{ prefix, value string }{
@@ -39,9 +42,14 @@ var bootLines = []struct{ prefix, value string }{
 
 // recordBoot records the duration each boot line of the current server
 // process states, in seconds. The lines are logged before the server answers
-// healthy, so none is waited for: a line the process did not log (a server
-// built before it existed) is recorded as not available.
+// healthy, so it waits at most bootLineWait for the last of them (a line may
+// still be in the log pipe) and no longer for any other: a line the process
+// did not log (a server built before it existed) is recorded as not
+// available.
 func recordBoot(t target.Target, rec *report.Recorder) {
+	ctx, cancel := context.WithTimeout(context.Background(), bootLineWait)
+	t.WaitLog(ctx, bootLines[len(bootLines)-1].prefix)
+	cancel()
 	for _, b := range bootLines {
 		line, ok := logged(t, b.prefix)
 		if !ok {
@@ -61,7 +69,8 @@ func recordBoot(t target.Target, rec *report.Recorder) {
 var startupKilledScenario = Scenario{
 	Name: "startup-killed",
 	About: "A restart after SIGKILL, which leaves no clean-shutdown record: how long until the server answers healthy " +
-		"and what each boot phase took. It does not wait for the first housekeeping pass.",
+		"and what each boot phase took, then until its first housekeeping pass is logged, so the scenarios after it " +
+		"measure a settled server.",
 	NeedsLocal: true,
 	Run:        startupKilled,
 }
@@ -71,8 +80,13 @@ func startupKilled(ctx context.Context, e Env, rec *report.Recorder) error {
 	if err != nil {
 		return fmt.Errorf("restart after a kill: %w", err)
 	}
+	answered := time.Now()
 	rec.Value(valHealthyAfter, healthy.Seconds(), "s")
 	recordBoot(e.Target, rec)
+	if _, err := e.Target.WaitLog(ctx, firstPassPrefix); err != nil {
+		return fmt.Errorf("waiting for the first pass: %w", err)
+	}
+	rec.Value(valFirstPassAfter, (healthy + time.Since(answered)).Seconds(), "s")
 	return nil
 }
 
