@@ -106,6 +106,45 @@ func TestExpiredSharesLoseRowsThenDirectory(t *testing.T) {
 	}
 }
 
+// Every expired share the pass removes is its own deletion in the journal,
+// and the owner's counters drop by exactly what the removed shares held.
+func TestEachExpiredShareJournalsItsOwnDeletion(t *testing.T) {
+	x := setup(t)
+	soon := x.now.Add(time.Hour)
+	expired := map[string]bool{}
+	for range 3 {
+		d := x.share(t, metadb.CreateOptions{ExpiresAt: &soon})
+		x.upload(t, d.ID, "a", "bytes")
+		expired[d.ID] = true
+	}
+	keep := x.share(t, metadb.CreateOptions{})
+	x.upload(t, keep.ID, "a", "kept!!")
+	cursor, err := x.db.Cursor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res := x.pass(x.now.Add(2 * time.Hour)); res.Expired != 3 || res.ExpiredErr != nil {
+		t.Fatalf("expired %d, %v, want 3", res.Expired, res.ExpiredErr)
+	}
+	b, err := x.db.Since(cursor, "alice", 100)
+	if err != nil || b.Reset || b.More {
+		t.Fatalf("since: %+v, %v", b, err)
+	}
+	if len(b.Changes) != 3 {
+		t.Fatalf("changes %+v, want one per removed share", b.Changes)
+	}
+	for _, c := range b.Changes {
+		if !c.Deleted || !expired[c.ShareID] {
+			t.Fatalf("change %+v, want the deletion of an expired share", c)
+		}
+		delete(expired, c.ShareID)
+	}
+	u, err := x.db.Usage("alice")
+	if err != nil || u.Shares != 1 || u.Committed != 1 || u.Bytes != int64(len("kept!!")) {
+		t.Fatalf("usage %+v, %v, want only the kept share", u, err)
+	}
+}
+
 func TestTheExpiryStepTimesItsRowsAndItsDirectories(t *testing.T) {
 	x := setup(t)
 	soon := x.now.Add(time.Hour)
@@ -698,10 +737,114 @@ func TestASlowPassNamesItsSteps(t *testing.T) {
 	}
 }
 
+// expiredBatches sets the expiry batch to at most max shares, with a budget
+// no test reaches, for the length of the test.
+func expiredBatches(t *testing.T, max int) {
+	t.Helper()
+	n, b := metadb.ExpiredBatchMax, metadb.ExpiredBatchBudget
+	t.Cleanup(func() { metadb.ExpiredBatchMax, metadb.ExpiredBatchBudget = n, b })
+	metadb.ExpiredBatchMax, metadb.ExpiredBatchBudget = max, time.Hour
+}
+
+// wholeOrGone fails the test when a share holds its rows without its
+// directory or its directory without its rows, and answers how many of ids
+// are wholly gone.
+func wholeOrGone(t *testing.T, x *fixture, ids []string) (gone int) {
+	t.Helper()
+	for _, id := range ids {
+		_, rowErr := x.db.Share(id)
+		_, dirErr := os.Stat(x.shareDir(id))
+		switch {
+		case rowErr != nil && dirErr != nil:
+			gone++
+		case rowErr == nil && dirErr == nil:
+		default:
+			t.Fatalf("%s: rows err %v, directory err %v, want both gone or both present", id, rowErr, dirErr)
+		}
+	}
+	return gone
+}
+
+// The expiry sweep deletes a batch's rows in one transaction and only then
+// removes that batch's directories, batch after batch, until every expired
+// share is gone.
+func TestExpiredSharesGoInBatchesRowsBeforeDirectories(t *testing.T) {
+	x := setup(t)
+	expiredBatches(t, 10)
+	soon := x.now.Add(time.Hour)
+	var ids []string
+	for range 35 {
+		d := x.share(t, metadb.CreateOptions{ExpiresAt: &soon})
+		x.upload(t, d.ID, "a", "bytes")
+		ids = append(ids, d.ID)
+	}
+	p := &Pass{DB: x.db, FS: x.fs, Now: func() time.Time { return x.now.Add(2 * time.Hour) }}
+	var sizes []int
+	p.beforeExpiredDirs = func(batch []string) {
+		sizes = append(sizes, len(batch))
+		for _, id := range batch {
+			if _, err := x.db.Share(id); err == nil {
+				t.Errorf("%s: rows still there before its directory goes", id)
+			}
+			if _, err := os.Stat(x.shareDir(id)); err != nil {
+				t.Errorf("%s: directory gone before its batch's rows all went: %v", id, err)
+			}
+		}
+	}
+	r := p.Run(context.Background())
+	if r.Expired != 35 || r.ExpiredErr != nil || r.Cancelled {
+		t.Fatalf("expired %d, %v, cancelled %v; want 35", r.Expired, r.ExpiredErr, r.Cancelled)
+	}
+	if !slices.Equal(sizes, []int{10, 10, 10, 5}) {
+		t.Fatalf("batches %v, want 10, 10, 10, 5", sizes)
+	}
+	if n := wholeOrGone(t, x, ids); n != 35 {
+		t.Fatalf("%d shares gone, want 35", n)
+	}
+	if r.ExpiryRows <= 0 || r.ExpiryDirs <= 0 {
+		t.Fatalf("rows %v, directories %v, want both timed", r.ExpiryRows, r.ExpiryDirs)
+	}
+}
+
+// A context that ends once a batch's rows went still lets that batch's
+// directories go before the sweep stops; the batches after it keep both.
+func TestACancelledExpiryRemovesTheBatchWhoseRowsWent(t *testing.T) {
+	x := setup(t)
+	expiredBatches(t, 10)
+	soon := x.now.Add(time.Hour)
+	var ids []string
+	for range 35 {
+		d := x.share(t, metadb.CreateOptions{ExpiresAt: &soon})
+		x.upload(t, d.ID, "a", "bytes")
+		ids = append(ids, d.ID)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	p := &Pass{DB: x.db, FS: x.fs, Now: func() time.Time { return x.now.Add(2 * time.Hour) }}
+	var first []string
+	p.beforeExpiredDirs = func(batch []string) {
+		if first == nil {
+			first = slices.Clone(batch)
+		}
+		cancel()
+	}
+	r := p.Run(ctx)
+	if !r.Cancelled || r.Expired != 10 || len(first) != 10 {
+		t.Fatalf("cancelled=%v expired=%d first batch %d, want true 10 10", r.Cancelled, r.Expired, len(first))
+	}
+	if n := wholeOrGone(t, x, ids); n != 10 {
+		t.Fatalf("%d shares gone, want the first batch's 10", n)
+	}
+	if n := wholeOrGone(t, x, first); n != 10 {
+		t.Fatalf("%d of the first batch gone, want all 10", n)
+	}
+}
+
 // A share whose rows went loses its directory even when the context ends
 // between the two; the shares after it keep both.
 func TestACancelledExpiryNeverLeavesRowsWithoutRemovingTheDirectory(t *testing.T) {
 	x := setup(t)
+	expiredBatches(t, 1)
 	soon := x.now.Add(time.Hour)
 	var ids []string
 	for range 3 {
@@ -713,33 +856,52 @@ func TestACancelledExpiryNeverLeavesRowsWithoutRemovingTheDirectory(t *testing.T
 	defer cancel()
 	p := &Pass{DB: x.db, FS: x.fs, Now: func() time.Time { return x.now.Add(2 * time.Hour) }}
 	removed := 0
-	p.afterRows = func(string) {
-		removed++
+	p.beforeExpiredDirs = func(batch []string) {
+		removed += len(batch)
 		cancel()
 	}
 	r := p.Run(ctx)
 	if !r.Cancelled || r.Expired != 1 || removed != 1 {
 		t.Fatalf("cancelled=%v expired=%d removed=%d, want true 1 1", r.Cancelled, r.Expired, removed)
 	}
-	whollyGone := 0
-	for _, id := range ids {
-		_, rowErr := x.db.Share(id)
-		_, dirErr := os.Stat(x.shareDir(id))
-		switch {
-		case rowErr != nil && dirErr != nil:
-			whollyGone++
-		case rowErr == nil && dirErr == nil:
-		default:
-			t.Fatalf("%s: rows err %v, directory err %v, want both gone or both present", id, rowErr, dirErr)
-		}
-	}
-	if whollyGone != 1 {
-		t.Fatalf("%d shares gone, want 1", whollyGone)
+	if n := wholeOrGone(t, x, ids); n != 1 {
+		t.Fatalf("%d shares gone, want 1", n)
 	}
 	for _, s := range r.Steps {
 		if s.Name == "stalled" || s.Name == "optimize" {
 			t.Fatalf("step %q ran after the context ended: %+v", s.Name, r.Steps)
 		}
+	}
+}
+
+// The empty sweep keeps the same rule a share at a time: a share whose rows
+// went loses its directory before the sweep stops.
+func TestACancelledEmptySweepNeverLeavesRowsWithoutRemovingTheDirectory(t *testing.T) {
+	x := setup(t)
+	window := sharefs.DefaultAbandonedUpload
+	var ids []string
+	for range 3 {
+		d := x.share(t, metadb.CreateOptions{Files: []metadb.PendingFile{{Path: "p", Size: 1}}})
+		if _, err := x.fs.Write(d.ID, "p", strings.NewReader("x")); err != nil {
+			t.Fatal(err)
+		}
+		backdatePart(t, x, d.ID, "p", time.Now().Add(-2*window))
+		ids = append(ids, d.ID)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	p := &Pass{DB: x.db, FS: x.fs, Now: func() time.Time { return x.now.Add(2 * window) }}
+	removed := 0
+	p.afterRows = func(string) {
+		removed++
+		cancel()
+	}
+	r := p.Run(ctx)
+	if !r.Cancelled || r.Empty != 1 || removed != 1 {
+		t.Fatalf("cancelled=%v empty=%d removed=%d, want true 1 1", r.Cancelled, r.Empty, removed)
+	}
+	if n := wholeOrGone(t, x, ids); n != 1 {
+		t.Fatalf("%d shares gone, want 1", n)
 	}
 }
 

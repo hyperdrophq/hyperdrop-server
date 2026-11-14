@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -53,6 +55,10 @@ const (
 // hide the rows behind it. A variable so a test can shorten it.
 var stalledBatch = 10000
 
+// expiryDirWorkers is how many expired shares' directories are removed at
+// once, each under its own share lock (sharefs.RemoveShare).
+var expiryDirWorkers = 4
+
 type Pass struct {
 	DB *metadb.DB
 	FS *sharefs.FS
@@ -83,9 +89,14 @@ type Pass struct {
 	// of one share's rows on disk: the tests' seam between reading the rows
 	// and the disk.
 	beforeCheck func(shareID string, rels []string)
-	// afterRows, when set, runs after a removed share's rows went and before
-	// its directory goes: the tests' seam between the two halves.
+	// afterRows, when set, runs after a share the empty sweep removes lost
+	// its rows and before its directory goes: the tests' seam between the
+	// two halves.
 	afterRows func(shareID string)
+	// beforeExpiredDirs, when set, runs after a batch of expired shares lost
+	// their rows and before any of their directories goes: the tests' seam
+	// between the two halves.
+	beforeExpiredDirs func(ids []string)
 }
 
 // Result is what one pass did. Counts are zero and errors nil on a quiet
@@ -244,12 +255,13 @@ func (p *Pass) now() time.Time {
 // pending row or a quiet publish is what leaves a share with nothing, and the
 // empty sweep then removes it in the same pass rather than an hour later.
 //
-// ctx stops the pass: it is checked before every step, between the shares
-// the expiry and empty sweeps remove, between the stalled sweep's rows, and
-// between the backup copy's page steps. A share whose rows went loses its
-// directory before the next check, so a stop never leaves rows-less bytes
-// the boot pass would have to find. A pass cancelled before it starts runs
-// no step and leaves the next one first.
+// ctx stops the pass: it is checked before every step, between the expiry
+// sweep's batches, between the shares the empty sweep removes, between the
+// stalled sweep's rows, and between the backup copy's page steps. A share
+// whose rows went (for the expiry sweep, every share of the batch whose rows
+// went) loses its directory before the next check, so a stop never leaves
+// rows-less bytes the boot pass would have to find. A pass cancelled before
+// it starts runs no step and leaves the next one first.
 func (p *Pass) Run(ctx context.Context) Result {
 	var r Result
 	if ctx.Err() != nil {
@@ -339,36 +351,102 @@ func (p *Pass) expireRecovered(now time.Time) {
 	}
 }
 
-// sweepExpired removes shares whose expiry has passed: rows first, under a
-// re-check inside the write transaction, then the directory.
-// rows and dirs receive how long its row deletions and its directory removals
-// took.
+// sweepExpired removes shares whose expiry has passed, in batches, in id
+// order so each batch visits the id-keyed trees in order: a batch's rows go
+// in one write transaction, each share under its own expiry re-check and
+// with its own journal row (metadb.DeleteExpiredShares, bounded by
+// metadb.ExpiredBatchBudget and ExpiredBatchMax), and only then do that
+// batch's directories go, expiryDirWorkers at a time. ctx is checked only
+// before a batch's rows, so every share of a batch whose rows went loses its
+// directory too. A crash between a batch's rows and its directories leaves
+// rowless directories, which the boot pass removes once nothing has written
+// to them for the abandoned-upload window. rows and dirs receive how long
+// the batches' row deletions and their directory removals took.
 func (p *Pass) sweepExpired(ctx context.Context, now time.Time, rows, dirs *time.Duration) (int, error) {
 	ids, err := p.DB.Expired(now)
 	if err != nil {
 		return 0, err
 	}
-	return p.removeShares(ctx, ids, func(id string) (bool, error) { return p.DB.DeleteExpiredShare(id, now) }, rows, dirs)
+	slices.Sort(ids)
+	n := 0
+	var errs []error
+	for i := 0; i < len(ids) && ctx.Err() == nil; {
+		t := time.Now()
+		deleted, judged, err := p.DB.DeleteExpiredShares(ids[i:], now)
+		*rows += time.Since(t)
+		if judged == 0 {
+			// The batch could not begin: nothing was judged, so trying the
+			// same ids again would only meet the same failure.
+			errs = append(errs, err)
+			break
+		}
+		i += judged
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if len(deleted) == 0 {
+			continue
+		}
+		if p.beforeExpiredDirs != nil {
+			p.beforeExpiredDirs(deleted)
+		}
+		t = time.Now()
+		removed, err := p.removeDirs(deleted)
+		*dirs += time.Since(t)
+		n += removed
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return n, errors.Join(errs...)
+}
+
+// removeDirs removes the directories of shares whose rows already went,
+// expiryDirWorkers at a time, and answers how many went.
+func (p *Pass) removeDirs(ids []string) (int, error) {
+	work := make(chan string)
+	var (
+		mu   sync.Mutex
+		n    int
+		errs []error
+		wg   sync.WaitGroup
+	)
+	for range min(max(expiryDirWorkers, 1), len(ids)) {
+		wg.Go(func() {
+			for id := range work {
+				err := p.FS.RemoveShare(id)
+				mu.Lock()
+				if err != nil {
+					errs = append(errs, fmt.Errorf("%s: %w", id, err))
+				} else {
+					n++
+				}
+				mu.Unlock()
+			}
+		})
+	}
+	for _, id := range ids {
+		work <- id
+	}
+	close(work)
+	wg.Wait()
+	return n, errors.Join(errs...)
 }
 
 // removeShares deletes each share's rows through del, which re-tests the
 // sweep's condition inside its write transaction and answers false when it no
 // longer holds, and only then removes the share's directory. It answers how
-// many shares went. A non-nil rows or dirs is added the time del or the
-// directory removals took. ctx is checked only before a share's rows, so a
-// share whose rows went always loses its directory too.
-func (p *Pass) removeShares(ctx context.Context, ids []string, del func(id string) (bool, error), rows, dirs *time.Duration) (int, error) {
+// many shares went. ctx is checked only before a share's rows, so a share
+// whose rows went always loses its directory too.
+func (p *Pass) removeShares(ctx context.Context, ids []string, del func(id string) (bool, error)) (int, error) {
 	n := 0
 	var errs []error
 	for _, id := range ids {
 		if ctx.Err() != nil {
 			break
 		}
-		t := time.Now()
 		ok, err := del(id)
-		if rows != nil {
-			*rows += time.Since(t)
-		}
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -379,12 +457,7 @@ func (p *Pass) removeShares(ctx context.Context, ids []string, del func(id strin
 		if p.afterRows != nil {
 			p.afterRows(id)
 		}
-		t = time.Now()
-		err = p.FS.RemoveShare(id)
-		if dirs != nil {
-			*dirs += time.Since(t)
-		}
-		if err != nil {
+		if err := p.FS.RemoveShare(id); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", id, err))
 			continue
 		}
@@ -525,5 +598,5 @@ func (p *Pass) sweepEmpty(ctx context.Context, now time.Time) (int, error) {
 			return false, nil
 		}
 		return p.DB.DeleteEmptyShare(id, cutoff)
-	}, nil, nil)
+	})
 }
