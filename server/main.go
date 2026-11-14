@@ -119,6 +119,12 @@ type bootConfig struct {
 	// Channel (HYPERDROP_CHANNEL) is the package channel; "synology" keeps
 	// the log off stderr (logSink), and /api/health reports it.
 	Channel string
+	// Supervised is INVOCATION_ID set: systemd started the process and
+	// restarts it when it exits (Restart=always), so a damaged daily copy
+	// exits it into a start that checks the file (owedCheck). The Synology
+	// package is never supervised: DSM starts its script under a unit of
+	// its own that does not restart the server.
+	Supervised bool
 	// LinkedRoots (HYPERDROP_LINKED_ROOTS) and LinkedScan
 	// (HYPERDROP_LINKED_SCAN) are the colon-separated fixed roots and scanned
 	// volumes of linked shares (linked.SplitList); main builds the root set
@@ -228,6 +234,7 @@ func resolveBoot(lookup func(string) (string, bool)) (bootConfig, error) {
 		ACMEEmail:        getenv("HYPERDROP_ACME_EMAIL"),
 		ACMECA:           getenv("HYPERDROP_ACME_CA"),
 	}
+	bc.Supervised = getenv("INVOCATION_ID") != "" && bc.Channel != "synology"
 	bc.AutoUpdate, bc.AutoUpdateErr = selfupdate.ParseChoice(getenv("HYPERDROP_AUTO_UPDATE"))
 	bc.DiskReserve, bc.DiskReserveErr = diskReservePercent(getenv("HYPERDROP_DISK_RESERVE"))
 	// Unset is the HyperDrop relay; set and empty turns push off.
@@ -369,8 +376,9 @@ func main() {
 	vol := openServingVolume(bc)
 	up := startUpkeep(bc, vol)
 	// Deferred after stop and logs.Close, so it runs before them: the
-	// background work stops and is waited for, and the database closes,
-	// while the log still takes lines.
+	// background work stops and is waited for, and the database closes and
+	// records a clean close, while the log still takes lines. A log.Fatal
+	// exits without running it, so a fatal stop leaves no record.
 	defer closeVolume(vol.DB, up)
 	addr := openAddressing(ctx, bc, vol, up.status)
 	web := prepareServices(bc)

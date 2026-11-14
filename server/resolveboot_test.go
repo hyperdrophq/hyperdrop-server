@@ -80,6 +80,21 @@ func TestResolveBootSetsTheDataDirAndChannelOnAnError(t *testing.T) {
 	}
 }
 
+// A process systemd started (INVOCATION_ID set) is one it restarts, so it
+// is supervised; the Synology package's script runs under a unit of DSM's
+// that does not restart the server, so a server there is not.
+func TestResolveBootReadsWhetherSystemdSupervises(t *testing.T) {
+	if resolveDev(t, nil).Supervised {
+		t.Error("INVOCATION_ID unset is supervised")
+	}
+	if !resolveDev(t, map[string]string{"INVOCATION_ID": "0123456789abcdef0123456789abcdef"}).Supervised {
+		t.Error("INVOCATION_ID set is not supervised")
+	}
+	if resolveDev(t, map[string]string{"INVOCATION_ID": "0123456789abcdef0123456789abcdef", "HYPERDROP_CHANNEL": "synology"}).Supervised {
+		t.Error("the Synology package is supervised")
+	}
+}
+
 func TestResolveBootReadsTheDDNSPrivateSwitch(t *testing.T) {
 	for v, want := range map[string]bool{"1": true, "": false, "0": false, "true": false, "yes": false} {
 		if got := resolveDev(t, map[string]string{"HYPERDROP_DDNS_ALLOW_PRIVATE": v}).DDNSAllowPrivate; got != want {

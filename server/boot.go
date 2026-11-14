@@ -87,15 +87,21 @@ func openServingVolume(bc bootConfig) api.Backend {
 func bootDuration(d time.Duration) string { return d.Round(time.Millisecond).String() }
 
 // logDatabaseOpen logs the two lines the database's open accounts for: the
-// integrity check on the file as it was (its size, and the backup it was
-// replaced by when it failed), and the rest of the open, which is the schema
-// steps a serving open runs. opened is the whole open's duration.
+// integrity check on the file as it was (its size, then that the check was
+// skipped for a clean close's record, or its verdict, the backup it was
+// replaced by when it failed, and why the record was not trusted), and the
+// rest of the open, which is the schema steps a serving open runs. opened
+// is the whole open's duration.
 func logDatabaseOpen(st metadb.OpenStats, opened time.Duration) {
-	outcome := "ok"
-	if st.Recovered != "" {
-		outcome = "restored from " + st.Recovered
+	if st.Trusted {
+		log.Printf("boot: database check: %s (%s, skipped: closed cleanly)", bootDuration(st.Check), bytefmt.Binary(st.Size))
+	} else {
+		outcome := "ok"
+		if st.Recovered != "" {
+			outcome = "restored from " + st.Recovered
+		}
+		log.Printf("boot: database check: %s (%s, %s, checked: %s)", bootDuration(st.Check), bytefmt.Binary(st.Size), outcome, st.Distrust)
 	}
-	log.Printf("boot: database check: %s (%s, %s)", bootDuration(st.Check), bytefmt.Binary(st.Size), outcome)
 	log.Printf("boot: schema: %s (additive %s, names %s, fold keys %s, second factors %s)",
 		bootDuration(opened-st.Check), bootDuration(st.Additive), bootDuration(st.Names),
 		bootDuration(st.Folds), bootDuration(st.Seal))
@@ -140,14 +146,40 @@ func bootPass(db *metadb.DB, store *sharefs.FS) {
 
 // upkeep is the status writer, the HTTPS listener's PROXY header record,
 // the housekeeping pass, which startUpkeep builds and the API phase starts
-// (startHousekeeping), and the count of the background work that holds a
-// database connection (background), which closeVolume waits for.
+// (startHousekeeping), what a damaged daily copy does (owed), and the count
+// of the background work that holds a database connection (background),
+// which closeVolume waits for.
 type upkeep struct {
 	status       *statusWriter
 	proxyHeaders *proxyWatch
 	pass         *housekeep.Pass
 	missingFiles *atomic.Int64
+	owed         *owedCheck
 	bg           *sync.WaitGroup
+}
+
+// owedCheck decides what a damaged daily copy (metadb.ErrCopyDamaged, which
+// leaves metadb.CheckOwedFile) does to the process. A server nothing
+// restarts keeps serving, and its next start checks the file and restores
+// the newest good backup. A supervised one exits so that start comes now,
+// with one exception that bounds the restarts: while this process's own
+// boot ran the full check and no copy has passed since, the check and the
+// copy disagree about one file, and a start after an exit would check the
+// same file and meet the same copy, so it keeps serving and its next start
+// checks again. A copy that passes ends the exception: damage after it is
+// new, and is worth a start that checks it.
+type owedCheck struct {
+	supervised bool
+	checked    bool // the boot ran the full check (metadb.OpenStats.Checked)
+	copyPassed bool // a daily copy has passed its check since the boot
+}
+
+// exits records r and answers whether its damaged copy stops the process.
+func (o *owedCheck) exits(r housekeep.Result) bool {
+	if r.BackedUp {
+		o.copyPassed = true
+	}
+	return errors.Is(r.BackupErr, metadb.ErrCopyDamaged) && o.supervised && (!o.checked || o.copyPassed)
 }
 
 // housekeepStopLimit is how long closeVolume waits for the background work
@@ -188,15 +220,22 @@ func (u upkeep) wait(limit time.Duration) bool {
 }
 
 // closeVolume waits for the background work (housekeepStopLimit), then
-// closes the database. A goroutine still running after the wait meets a
-// closed database at its next query; the connection it holds keeps the
-// write-ahead log, which the next boot replays.
+// closes the database and records the clean close (metadb.CloseClean). A
+// goroutine still running after the wait, or a request handler still
+// running past the listeners' grace, meets a closed database at its next
+// query; the connection it holds keeps the write-ahead log, so no record is
+// written and the next boot replays the log and checks the file.
 func closeVolume(db *metadb.DB, u upkeep) {
 	if !u.wait(housekeepStopLimit) {
 		log.Printf("shutdown: background work still running after %s; closing the database under it", bootDuration(housekeepStopLimit))
 	}
-	if err := db.Close(); err != nil {
+	switch recorded, err := db.CloseClean(); {
+	case err != nil:
 		log.Printf("closing the database: %v", err)
+	case recorded:
+		log.Print("database: closed cleanly; the next start skips its check")
+	default:
+		log.Print("database: closed with its write-ahead log still open; the next start checks it")
 	}
 }
 
@@ -218,7 +257,8 @@ func startUpkeep(bc bootConfig, vol api.Backend) upkeep {
 		}
 	}()
 	pass := &housekeep.Pass{DB: vol.DB, FS: vol.FS, DataDir: bc.DataDir, MissingFiles: missingFiles}
-	return upkeep{status: status, proxyHeaders: proxyHeaders, pass: pass, missingFiles: missingFiles, bg: new(sync.WaitGroup)}
+	owed := &owedCheck{supervised: bc.Supervised, checked: vol.DB.OpenStats().Checked}
+	return upkeep{status: status, proxyHeaders: proxyHeaders, pass: pass, missingFiles: missingFiles, owed: owed, bg: new(sync.WaitGroup)}
 }
 
 // startHousekeeping runs the pass in the background, every
@@ -227,8 +267,10 @@ func startUpkeep(bc bootConfig, vol api.Backend) upkeep {
 // blocking the listener on it costs a minute of downtime per restart on a big
 // volume. A pass logs a line for each thing it did or failed, and its timing
 // only on the process's first pass or when it took a second or longer, so an
-// idle server's later passes stay silent in the journal. When ctx ends the
-// pass under way stops at its next check and the loop returns.
+// idle server's later passes stay silent in the journal. A damaged daily
+// copy exits a supervised server (owedCheck) with no clean-close record, so
+// the start systemd makes next checks the file. When ctx ends the pass under
+// way stops at its next check and the loop returns.
 func (u upkeep) startHousekeeping(ctx context.Context) {
 	u.background(func() {
 		for {
@@ -238,6 +280,13 @@ func (u upkeep) startHousekeeping(ctx context.Context) {
 			}
 			if t := res.Timing(); t != "" {
 				log.Print(t)
+			}
+			exit := u.owed.exits(res)
+			if errors.Is(res.BackupErr, metadb.ErrCopyDamaged) {
+				if exit {
+					log.Fatalf("database: %v; exiting so the next start checks it and restores the newest good backup", res.BackupErr)
+				}
+				log.Printf("database: %v; the next start checks it and restores the newest good backup", res.BackupErr)
 			}
 			if res.MissingChecked {
 				n := int(u.missingFiles.Load())
@@ -461,7 +510,12 @@ func startAPI(ctx context.Context, bc bootConfig, vol api.Backend, up upkeep, ad
 	// from another server's volume) is cleared once per boot, in the
 	// background so it never delays the listener or the updater's health
 	// wait: every read already treats such a copy as absent. It stops
-	// between batches at shutdown, and closeVolume waits for it.
+	// between batches at shutdown, and closeVolume waits for it. A boot that
+	// trusted a clean close's record skips it: no other release and no
+	// other volume's file wrote the database since this release closed it.
+	if vol.DB.OpenStats().Trusted {
+		return mux
+	}
 	up.background(func() {
 		cleared, err := api.SweepSealed(ctx, vol.DB, vol.FS.Secret())
 		if cleared > 0 {

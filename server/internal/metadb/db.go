@@ -58,11 +58,15 @@ type DB struct {
 }
 
 // OpenStats is what an open measured: the size of the database file before
-// the check, whether the check ran (a serving open only), how long it took,
-// the backup restored in the damaged file's place ("" when none), and how
-// long each serving step of ensureSchema took.
+// the check, whether a clean-close record was trusted in place of the check
+// (Trusted) or why not (Distrust, a serving open only), whether the check
+// ran (a serving open only), how long it took, the backup restored in the
+// damaged file's place ("" when none), and how long each serving step of
+// ensureSchema took.
 type OpenStats struct {
 	Size      int64
+	Trusted   bool
+	Distrust  string
 	Checked   bool
 	Check     time.Duration
 	Recovered string
@@ -94,7 +98,10 @@ func dsn(path string, immediate bool) string {
 // damaged file with the newest good backup; a check that passes removes
 // CheckOwedFile. It reads the volume secret, creating it on a fresh volume,
 // and seals every second-factor secret a row holds in plaintext
-// (totpseal.go). It is what the serving process calls.
+// (totpseal.go). It is what the serving process calls. It first takes the
+// clean-close record (CleanCloseFile, removing it); when the record still
+// describes the file exactly, the check and the boot repairs are skipped,
+// and SQLite's corruption codes met on that open check the file after all.
 func Open(dataDir string) (*DB, error) { return open(dataDir, true) }
 
 // OpenAsIs opens the database without the integrity-and-recover pass and
@@ -117,15 +124,27 @@ func open(dataDir string, serving bool) (*DB, error) {
 		}
 	}
 	path := filepath.Join(dataDir, FileName)
+	var stats OpenStats
+	if fi, err := os.Stat(path); err == nil {
+		stats.Size = fi.Size()
+	}
+	if serving {
+		stats.Distrust = takeCleanClose(dataDir)
+		stats.Trusted = stats.Distrust == ""
+	}
+	if stats.Trusted {
+		db, err := openHandles(dataDir, serving, totpKey, recoveryKey, stats, false)
+		if err == nil || !isCorruptionError(err) {
+			return db, err
+		}
+		log.Printf("database: %v: the file closed cleanly but is damaged; checking it", err)
+		stats.Trusted, stats.Distrust = false, distrustDamaged
+	}
 	// The serving process checks the file before it opens it, and a file
 	// that fails is replaced by the newest good backup (backup.go). The
 	// operator subcommands open the volume as it is: another server may be
 	// serving it.
 	recovered := false
-	var stats OpenStats
-	if fi, err := os.Stat(path); err == nil {
-		stats.Size = fi.Size()
-	}
 	if serving {
 		checkStart := time.Now()
 		err := quickCheck(path)
@@ -146,6 +165,16 @@ func open(dataDir string, serving bool) (*DB, error) {
 			recovered = true
 		}
 	}
+	return openHandles(dataDir, serving, totpKey, recoveryKey, stats, recovered)
+}
+
+// openHandles opens the write connection and the read pool over the
+// database file and settles its schema (ensureSchema; a trusted open runs
+// no boot repair), then logs what the serving steps sealed and keyed. After
+// a restore it empties the change journal (forgetJournal). An error closes
+// both handles.
+func openHandles(dataDir string, serving bool, totpKey *volsecret.Key, recoveryKey []byte, stats OpenStats, recovered bool) (*DB, error) {
+	path := filepath.Join(dataDir, FileName)
 	if err := createOwnerOnly(path); err != nil {
 		return nil, err
 	}
@@ -165,7 +194,7 @@ func open(dataDir string, serving bool) (*DB, error) {
 	r.SetMaxOpenConns(8)
 	r.SetMaxIdleConns(8)
 	db := &DB{w: w, r: r, totpKey: totpKey, recoveryKey: recoveryKey, subs: map[chan struct{}]struct{}{}, stats: stats, dataDir: dataDir}
-	sealed, keyed, err := db.ensureSchema(serving)
+	sealed, keyed, err := db.ensureSchema(serving, stats.Trusted)
 	if err != nil {
 		_ = db.Close() // the schema's error is the one the caller needs
 		return nil, err
@@ -211,11 +240,14 @@ func createOwnerOnly(path string) error {
 // file and folder rows whose fold_key is missing or stale (rekeyFolds),
 // seals the second-factor secrets a row holds in plaintext (sealPlainTOTP)
 // and keys the recovery codes a row holds as plain hashes
-// (rekeyRecoveryCodes), answering how many it sealed and keyed. Any other stamp is refused: a higher one was
-// written by a newer server, and a stamp-0 file that already holds tables is
-// not ours. Serving, it builds FoldPath's table first, which every write
-// that sets a path reads.
-func (db *DB) ensureSchema(serving bool) (sealed, keyed int, err error) {
+// (rekeyRecoveryCodes), answering how many it sealed and keyed; a trusted
+// open (a clean-close record that still describes the file) runs only the
+// additive step, since no other process wrote the file since a close by a
+// build of the same RepairGeneration. Any other stamp is refused: a higher
+// one was written by a newer server, and a stamp-0 file that already holds
+// tables is not ours. Serving, it builds FoldPath's table first, which every
+// write that sets a path reads.
+func (db *DB) ensureSchema(serving, trusted bool) (sealed, keyed int, err error) {
 	if serving {
 		shareid.PrepareFold()
 	}
@@ -238,6 +270,9 @@ func (db *DB) ensureSchema(serving bool) (sealed, keyed int, err error) {
 				return err
 			}
 			lap(&db.stats.Additive)
+			if trusted {
+				return nil
+			}
 			if err := rekeyNames(tx); err != nil {
 				return err
 			}

@@ -576,6 +576,52 @@ func TestTheSettingRollsBackUnread(t *testing.T) {
 	}
 }
 
+// A clean close's record never outlives a write by the previous release: a
+// rollback to it serves the volume, which ignores the record, and the
+// rename it makes moves the file's modification time, so the next open of
+// this tree checks the file and runs every boot repair again (rekeyFolds
+// among them), and a folded lookup finds the renamed folder.
+func TestARollbackWriteDefeatsTheRecord(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustUser(t, db, "alice")
+	sh := mustShare(t, db, CreateOptions{Name: "s", Owner: "alice"})
+	if _, err := db.AddFolder(sh.ID, "Plans"); err != nil {
+		t.Fatal(err)
+	}
+	if recorded, err := db.CloseClean(); err != nil || !recorded {
+		t.Fatalf("CloseClean = %v, %v, want a record", recorded, err)
+	}
+
+	prev, err := prevrelease.Open(dir)
+	if err != nil {
+		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+	}
+	if _, err := prev.MoveEntries(sh.ID, "Plans", "Pläne"); err != nil {
+		t.Fatalf("server %s renames a folder: %v", prevrelease.Version, err)
+	}
+	if err := prev.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatalf("this tree reopens the volume: %v", err)
+	}
+	defer db.Close()
+	st := db.OpenStats()
+	if st.Trusted || !st.Checked || (st.Distrust != "modification time differs" && st.Distrust != "size differs") || st.Folds <= 0 {
+		t.Fatalf("OpenStats = %+v, want the record defeated and the repairs run", st)
+	}
+	db.SetFoldCase(bySegment(fullFold))
+	if got, err := db.Spelling(sh.ID, "PLÄNE/a.txt", ""); err != nil || got != "Pläne/a.txt" {
+		t.Fatalf("Spelling = %q, %v, want the renamed folder's spelling", got, err)
+	}
+}
+
 // The activity spans are a table the previous release never names. It
 // opens, serves and edits a volume holding them, signing out a computer
 // that has spans and deleting an account whose computer has some, and this

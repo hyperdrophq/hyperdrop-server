@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"hyperdrop/server/internal/housekeep"
 	"hyperdrop/server/internal/metadb"
 )
 
@@ -77,5 +79,38 @@ func TestCloseVolumeWaitsThenLeavesNoWriteAheadLog(t *testing.T) {
 	}
 	if _, err := os.Stat(wal); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("%s after closeVolume: %v, want it gone", wal, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, metadb.CleanCloseFile)); err != nil {
+		t.Fatalf("no %s after a clean close: %v", metadb.CleanCloseFile, err)
+	}
+}
+
+// What a damaged daily copy does: a server nothing restarts keeps serving;
+// a supervised one exits so its next start checks the file, except while
+// this process's own boot checked the file and no copy has passed since,
+// where the next start would check the same file and meet the same copy.
+func TestADamagedCopyStopsASupervisedServerOncePerCheck(t *testing.T) {
+	damaged := housekeep.Result{BackupErr: fmt.Errorf("%w: test", metadb.ErrCopyDamaged)}
+	passed := housekeep.Result{BackedUp: true}
+	other := housekeep.Result{BackupErr: errors.New("disk full")}
+	for _, c := range []struct {
+		name                string
+		supervised, checked bool
+		results             []housekeep.Result
+		want                []bool
+	}{
+		{"unsupervised", false, false, []housekeep.Result{damaged, passed, damaged}, []bool{false, false, false}},
+		{"after a trusted boot", true, false, []housekeep.Result{damaged}, []bool{true}},
+		{"after a checked boot", true, true, []housekeep.Result{damaged, damaged}, []bool{false, false}},
+		{"after a checked boot and a good copy", true, true, []housekeep.Result{passed, damaged}, []bool{false, true}},
+		{"another backup error", true, false, []housekeep.Result{other}, []bool{false}},
+		{"no backup due", true, false, []housekeep.Result{{}}, []bool{false}},
+	} {
+		o := owedCheck{supervised: c.supervised, checked: c.checked}
+		for i, r := range c.results {
+			if got := o.exits(r); got != c.want[i] {
+				t.Errorf("%s: result %d exits = %v, want %v", c.name, i, got, c.want[i])
+			}
+		}
 	}
 }

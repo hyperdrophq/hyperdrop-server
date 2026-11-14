@@ -205,6 +205,57 @@ func TestBootServesAndDrains(t *testing.T) {
 	}
 }
 
+// A SIGTERM closes the database cleanly and records it, so the next start
+// skips the check; a SIGKILL leaves no record, so the start after it checks.
+// Each start answers healthy.
+func TestACleanRestartSkipsTheCheckAndAKilledOneDoesNot(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and starts the server")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	bin, err := target.BuildServer(ctx, ".", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tg, err := target.StartLocal(ctx, bin, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tg.Close() })
+	c := bootClient{t: t, base: tg.BaseURL()}
+	checkLine := func(want string) {
+		t.Helper()
+		lctx, lcancel := context.WithTimeout(ctx, time.Minute)
+		defer lcancel()
+		line, err := tg.WaitLog(lctx, "boot: database check: ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(line, want) {
+			t.Fatalf("%q, want it to say %q", line, want)
+		}
+		c.json("GET", "/api/health", "", nil, http.StatusOK, nil)
+	}
+	checkLine("checked: no record")
+
+	if _, err := tg.Restart(ctx); err != nil {
+		t.Fatal(err)
+	}
+	lines, _ := tg.Log()
+	if !slices.ContainsFunc(lines, func(l string) bool {
+		return strings.HasSuffix(l, "database: closed cleanly; the next start skips its check")
+	}) {
+		t.Fatalf("the stopped server did not record its clean close:\n%s", strings.Join(lines, "\n"))
+	}
+	checkLine("skipped: closed cleanly")
+
+	if _, err := tg.RestartKilled(ctx); err != nil {
+		t.Fatal(err)
+	}
+	checkLine("checked: no record")
+}
+
 // bootClient is the plain HTTP client TestBootServesAndDrains signs in and
 // shares through.
 type bootClient struct {
