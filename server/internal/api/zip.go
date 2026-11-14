@@ -231,7 +231,7 @@ func zipFolderEntries(files []fileView, dir string) ([]fileView, bool) {
 // (zipWaitFor), is told why, on a page that keeps trying.
 func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 	noIndex(w)
-	v, ok := h.loadPublicShareVia(w, r, h.viewMeta)
+	v, ok := h.loadPublicShareVia(w, r, h.viewMeta, true)
 	if !ok {
 		return
 	}
@@ -247,9 +247,9 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 	// Building a whole archive for a link preview costs a full disk read and
 	// a stream slot, and the bot discards it. Hand over the card instead.
 	if isUnfurler(r.UserAgent()) {
-		card, ok := h.visibleShareVia(r, h.publicViewCapped)
-		if !ok {
-			h.notFoundPage(w, r)
+		card, o := h.visibleShareVia(r, h.publicViewCapped)
+		if o != gateVisible {
+			h.refuseGate(w, r, o, true)
 			return
 		}
 		h.renderCard(w, h.shareCard(r, card))
@@ -302,9 +302,9 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 	defer zipSlots.release(turn, listBytes)
 	leaveLine()
 	// The wait can be long, so this read also answers for what changed during it.
-	v, ok = h.visibleShareVia(r, h.publicView)
-	if !ok {
-		h.notFoundPage(w, r)
+	v, o := h.visibleShareVia(r, h.publicView)
+	if o != gateVisible {
+		h.refuseGate(w, r, o, true)
 		return
 	}
 	if v.SourceMissing {

@@ -130,3 +130,31 @@ func TestLinksOffRefusedOnAnInbox(t *testing.T) {
 		t.Fatalf("create an inbox with links off = %d %s, want the inbox's 400", rec.Code, rec.Body)
 	}
 }
+
+// Turning the links off and on is not a content edit: modifiedAt stays where
+// the last upload put it, but each toggle is a change the owner's other
+// devices must hear about, so the change feed carries the share.
+func TestALinksToggleLeavesModifiedAtAndFeedsTheChange(t *testing.T) {
+	h := newTestAPI(t)
+	id, _ := shareWithFiles(t, h, "notes", map[string]string{"a.txt": "data"})
+	var before pinnedRow
+	unmarshal(t, doReq(t, h, "GET", "/api/shares/"+id, testToken, ""), &before)
+	if before.ModifiedAt == nil {
+		t.Fatal("a share holding a file has no modifiedAt to compare")
+	}
+	for _, body := range []string{`{"linksOff":true}`, `{"linksOff":false}`} {
+		cursor := changesCursor(t, h)
+		rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, body)
+		if rec.Code != 200 {
+			t.Fatalf("%s = %d %s", body, rec.Code, rec.Body)
+		}
+		var after pinnedRow
+		unmarshal(t, rec, &after)
+		if after.ModifiedAt == nil || !after.ModifiedAt.Equal(*before.ModifiedAt) {
+			t.Fatalf("%s moved modifiedAt: %v -> %v", body, before.ModifiedAt, after.ModifiedAt)
+		}
+		if n := changesSince(t, h, cursor); n != 1 {
+			t.Fatalf("%s fed %d changes, want 1", body, n)
+		}
+	}
+}

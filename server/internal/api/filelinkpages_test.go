@@ -466,6 +466,29 @@ func TestAFileLinkNeverNamesItsShare(t *testing.T) {
 	check("unavailable poll", fileLinkReq(t, h, "GET", "/f/"+lnk+"/status", nil), 200, words(ln))
 	check("unavailable unlock", fileLinkUnlock(t, h, lnk, password, ""), 200, words(ln))
 
+	// The links-off page and its poll, on an open and a protected share: the
+	// page is the same for both and names nothing, and a right password
+	// unlocks nothing and sets no cookie.
+	for _, fx := range []fixture{open, locked} {
+		setLinksOff(t, h, fx.id, true)
+		k := fx.keys[report]
+		for _, p := range []string{"/f/" + k, "/f/" + k + "/download"} {
+			rec := fileLinkReq(t, h, "GET", p, nil)
+			check("links off "+p, rec, http.StatusServiceUnavailable, words(fx))
+			if !strings.Contains(rec.Body.String(), "Links temporarily disabled") {
+				t.Errorf("links off %s: %s", p, rec.Body)
+			}
+		}
+		check("links-off card", fileLinkReq(t, h, "GET", "/f/"+k, bot), http.StatusServiceUnavailable, words(fx))
+		check("links-off poll", fileLinkReq(t, h, "GET", "/f/"+k+"/status", nil), 404, words(fx))
+		unlock := fileLinkUnlock(t, h, k, password, "/f/"+k)
+		check("links-off unlock", unlock, http.StatusServiceUnavailable, words(fx))
+		if sc := unlock.Header().Values("Set-Cookie"); len(sc) != 0 {
+			t.Errorf("a links-off unlock set %v", sc)
+		}
+		setLinksOff(t, h, fx.id, false)
+	}
+
 	// A live file: View, Download and HEAD while the sharer is online, its
 	// card, then the offline answer.
 	liveBody := `{"name":"` + name + `","files":[` +

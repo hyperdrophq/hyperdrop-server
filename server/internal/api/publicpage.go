@@ -61,7 +61,7 @@ func (h *handler) loadPublicPage(w http.ResponseWriter, r *http.Request) (*publi
 		walk, hasWalk = h.linkedWalkOf(d, &v, true)
 		return v, nil
 	}
-	v, ok := h.loadPublicShareVia(w, r, read)
+	v, ok := h.loadPublicShareVia(w, r, read, true)
 	if !ok {
 		return nil, false
 	}

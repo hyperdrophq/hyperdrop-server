@@ -196,8 +196,9 @@ func (h *handler) thumbForOwner(w http.ResponseWriter, r *http.Request) {
 //
 // The gate is /view's, not /card's: a thumbnail is a view of the share's
 // CONTENT, so a protected share's thumbnails are behind its password, and
-// visibleShareVia keeps an expired share, a suspended owner and an inbox
-// answering 404 here as everywhere else.
+// visibleShareVia keeps an expired share, a suspended owner, an inbox and a
+// share whose links are off answering 404 here (a tile is a picture, never a
+// page).
 func (h *handler) thumbImage(w http.ResponseWriter, r *http.Request) {
 	// The META read, not the whole share: a gallery fires one of these per
 	// file, and nothing here needs the file list or a linked share's walk.
@@ -206,7 +207,7 @@ func (h *handler) thumbImage(w http.ResponseWriter, r *http.Request) {
 	// re-checked against the share on every read. A linked entry's tile
 	// outlives a revoke and a hide (its slug is kept so a restore or a show
 	// brings the link back), so linkedTileShown asks that question here.
-	v, ok := h.loadPublicShareVia(w, r, h.viewMeta)
+	v, ok := h.loadPublicShareVia(w, r, h.viewMeta, false)
 	if !ok {
 		return
 	}

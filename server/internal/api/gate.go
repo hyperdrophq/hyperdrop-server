@@ -47,8 +47,14 @@ func (h *handler) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 	// Any kind: this is how a password-protected INBOX's form
 	// submits too, so the kind rule cannot apply here. Every question the
 	// form asks is a column of the row, so the row is all it reads.
-	sh, ok := h.visibleShareAnyVia(r, h.viewMeta)
-	if !ok || sh.PasswordHash == "" {
+	sh, o := h.visibleShareAnyVia(r, h.viewMeta)
+	if o != gateVisible {
+		// A links-off share answers its page before the password is
+		// looked at, so a right password sets no cookie.
+		h.refuseGate(w, r, o, true)
+		return
+	}
+	if sh.PasswordHash == "" {
 		http.NotFound(w, r)
 		return
 	}
@@ -299,11 +305,41 @@ type rateLimits struct {
 	inboxFail *createLimiter
 }
 
+// gateOutcome is the public gate's answer about one share. The zero value
+// refuses, so an outcome nobody set never opens a share.
+type gateOutcome int
+
+const (
+	// gateMissing: missing, expired, an inactive owner's, or (on the
+	// kind-refusing gates) an inbox. Every caller answers it 404.
+	gateMissing gateOutcome = iota
+	// gateVisible: the share exists for the outside world.
+	gateVisible
+	// gateLinksOff: the share exists, but its owner turned its links off.
+	// A page route answers the links-off page (refuseGate), a machine route
+	// 404, and only the owner's bearer /download reads past it (serveFile).
+	// The view comes back with it for that one check; no other caller may
+	// use it.
+	gateLinksOff
+)
+
+// refuseGate answers a refused outcome: the links-off page on a page route,
+// a plain 404 for everything else (gateMissing, and every refusal of a route
+// that answers a picture or JSON, page=false).
+func (h *handler) refuseGate(w http.ResponseWriter, r *http.Request, o gateOutcome, page bool) {
+	if o == gateLinksOff && page {
+		h.renderLinksOff(w)
+		return
+	}
+	http.NotFound(w, r)
+}
+
 // visibleShareVia answers the question every public route asks first: does
 // this share exist for the outside world at all? Missing, expired, or owned
-// by a suspended, expired or deleted account are all the same answer, and
-// the caller renders it (404 page, JSON 404), which is the only part that
-// differs.
+// by a suspended, expired or deleted account are all the same answer
+// (gateMissing), and the caller renders it (404 page, JSON 404), which is the
+// only part that differs. A share whose owner turned its links off is the
+// third answer, gateLinksOff, decided only once the share is known to exist.
 //
 // An inbox is refused here: its only public surface is /receive/{id} and the
 // upload PUT, which resolve through visibleInbox. Refusing in one place
@@ -313,85 +349,96 @@ type rateLimits struct {
 // (server/internal/liveshare): a live share has no row and no expiry of its
 // own, so it skips straight to the owner-active check. This is the ONE
 // fallback point, so a live share answers every public route with no second
-// implementation.
+// implementation. A live share's links are never off.
 //
 // read is the caller's choice of read (h.publicView, or a windowed one for a
 // route that needs no file list).
 //
 // It reads the id from the request path; visibleShareID is the same gate for
 // a route whose path names no share (a file link resolves its key first).
-func (h *handler) visibleShareVia(r *http.Request, read func(string) (shareView, error)) (shareView, bool) {
+func (h *handler) visibleShareVia(r *http.Request, read func(string) (shareView, error)) (shareView, gateOutcome) {
 	return h.visibleShareID(r.PathValue("id"), read)
 }
 
 // visibleShareID is visibleShareVia for a share id the caller already holds.
 // Every public read reaches the inbox rule here.
-func (h *handler) visibleShareID(id string, read func(string) (shareView, error)) (shareView, bool) {
-	v, ok := h.visibleShareAnyID(id, read)
-	if !ok || v.Inbox {
-		return shareView{}, false
+func (h *handler) visibleShareID(id string, read func(string) (shareView, error)) (shareView, gateOutcome) {
+	v, o := h.visibleShareAnyID(id, read)
+	if o != gateMissing && v.Inbox {
+		return shareView{}, gateMissing
 	}
-	return v, true
+	return v, o
 }
 
 // visibleShareAnyVia is visibleShareVia without the kind rule: exists, not expired,
-// owner active. The /receive handlers and /unlock build on it.
-func (h *handler) visibleShareAnyVia(r *http.Request, read func(string) (shareView, error)) (shareView, bool) {
+// owner active, links on. The /receive handlers and /unlock build on it.
+func (h *handler) visibleShareAnyVia(r *http.Request, read func(string) (shareView, error)) (shareView, gateOutcome) {
 	return h.visibleShareAnyID(r.PathValue("id"), read)
 }
 
 // visibleShareAnyID is visibleShareAnyVia for a share
 // id the caller already holds.
-func (h *handler) visibleShareAnyID(id string, read func(string) (shareView, error)) (shareView, bool) {
+//
+// The order is the rule: gone (missing, expired, an inactive owner's) is
+// decided first and is a 404, so the links-off page never says that a share
+// which no longer exists does; links off is decided next, before anything a
+// caller asks afterwards (the password above all).
+func (h *handler) visibleShareAnyID(id string, read func(string) (shareView, error)) (shareView, gateOutcome) {
 	v, err := read(id)
 	if err != nil {
 		rec, ok := h.liveShareReg.Get(id)
 		if !ok {
-			return shareView{}, false
+			return shareView{}, gateMissing
 		}
 		v = liveShareView(rec)
 	}
 	if v.Expired() {
-		return shareView{}, false
+		return shareView{}, gateMissing
 	}
 	// A suspended, expired, or deleted owner takes their public links with
 	// them; re-enabling restores everything.
 	u, err := h.db.User(v.Owner)
 	if err != nil || !u.Active(time.Now()) {
-		return shareView{}, false
+		return shareView{}, gateMissing
 	}
 	v.ownerNoEmbed = u.NoEmbed
-	return v, true
+	if v.LinksOff() {
+		return v, gateLinksOff
+	}
+	return v, gateVisible
 }
 
 // visibleInbox resolves an inbox for the /receive routes: anything that is
 // not an inbox answers 404, so a share id pasted into a /receive URL reveals
-// nothing.
+// nothing. A links-off outcome is missing here (an inbox's links cannot be
+// turned off, so only a share that is not an inbox can be one).
 //
 // The read is the row alone: both routes answer from its fields, so an upload
 // or a page view costs the same however many files the inbox already holds.
 func (h *handler) visibleInbox(r *http.Request) (shareView, bool) {
-	v, ok := h.visibleShareAnyVia(r, h.viewMeta)
-	if !ok || !v.Inbox {
+	v, o := h.visibleShareAnyVia(r, h.viewMeta)
+	if o != gateVisible || !v.Inbox {
 		return shareView{}, false
 	}
 	return v, true
 }
 
 // loadPublicShareVia fetches the share for a public route and enforces access:
-// 404 if missing or expired; for a password-protected share, access requires
-// a valid access cookie (which the visit renews, admitAccess) or a correct
-// ?pw= query. Otherwise it renders the HTML password form (browser path) so
-// the file bytes are never served. read is the caller's; see visibleShareVia
-// for why a route would want the windowed one.
+// 404 if missing or expired; the links-off page (page) or 404 (!page, a
+// route answering a picture) if its links are off; for a password-protected
+// share, access requires a valid access cookie (which the visit renews,
+// admitAccess) or a correct ?pw= query. Otherwise it renders the HTML
+// password form (browser path) so the file bytes are never served. read is
+// the caller's; see visibleShareVia for why a route would want the windowed
+// one.
 func (h *handler) loadPublicShareVia(w http.ResponseWriter, r *http.Request,
-	read func(string) (shareView, error)) (shareView, bool) {
-	v, ok := h.visibleShareVia(r, read)
-	if !ok {
-		http.NotFound(w, r)
+	read func(string) (shareView, error), page bool) (shareView, bool) {
+	v, o := h.visibleShareVia(r, read)
+	if o != gateVisible {
+		h.refuseGate(w, r, o, page)
 		return shareView{}, false
 	}
-	v, ok = h.enforceAccess(w, r, v)
+	v, ok := h.enforceAccess(w, r, v)
 	if !ok {
 		return shareView{}, false
 	}

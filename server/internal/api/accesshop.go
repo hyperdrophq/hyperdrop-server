@@ -75,13 +75,14 @@ func (h *handler) accessHop(w http.ResponseWriter, r *http.Request) {
 
 // hopShare resolves the share of a hop or re-access request and sets the
 // headers both routes answer with, or answers the refusal itself and reports
-// false: 404 for a share not visible (an inbox included), and the unavailable
-// page for a revoked linked share. Only a composed linked share says whether
-// its source can be read.
+// false: 404 for a share not visible (an inbox included), the links-off page
+// for a share whose links are off, and the unavailable page for a revoked
+// linked share. Only a composed linked share says whether its source can be
+// read.
 func (h *handler) hopShare(w http.ResponseWriter, r *http.Request) (shareView, bool) {
-	v, ok := h.visibleShareVia(r, h.viewMeta)
-	if !ok {
-		http.NotFound(w, r)
+	v, o := h.visibleShareVia(r, h.viewMeta)
+	if o != gateVisible {
+		h.refuseGate(w, r, o, true)
 		return shareView{}, false
 	}
 	if v.Linked() {

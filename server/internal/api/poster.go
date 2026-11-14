@@ -263,10 +263,10 @@ func (h *handler) posterForOwner(w http.ResponseWriter, r *http.Request) {
 //
 // Unauthenticated by necessity, since the unfurler bots that fetch og:image
 // carry no cookies and no token. That is exactly why the gate below is a
-// REFUSAL rather than a redirect: a protected share, a Receive Inbox or an
-// expired share answers 404 and shows nothing. Anything else would put a frame of
-// someone's video into chat providers' preview caches, which outlive deleting
-// the share.
+// REFUSAL rather than a redirect: a protected share, a Receive Inbox, an
+// expired share or one whose links are off answers 404 and shows nothing.
+// Anything else would put a frame of someone's video into chat providers'
+// preview caches, which outlive deleting the share.
 func (h *handler) posterImage(w http.ResponseWriter, r *http.Request) {
 	// visibleShareVia is the canonical public gate: it already answers 404 for an
 	// expired share and for a suspended or expired OWNER, so a poster cannot
@@ -274,8 +274,8 @@ func (h *handler) posterImage(w http.ResponseWriter, r *http.Request) {
 	// takes it: the image is a sidecar, so no file list and no source walk is
 	// needed to answer. visibleShareVia rather than loadPublicShareVia, because a
 	// protected share is REFUSED here rather than shown the password form.
-	v, ok := h.visibleShareVia(r, h.viewMeta)
-	if !ok || v.PasswordHash != "" {
+	v, o := h.visibleShareVia(r, h.viewMeta)
+	if o != gateVisible || v.PasswordHash != "" {
 		http.NotFound(w, r)
 		return
 	}

@@ -253,8 +253,8 @@ func (o *entryOpener) Close() {
 func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute) {
 	noIndex(w)
 	inline := rt.inline
-	v, ok := h.visibleShareAnyVia(r, h.viewMeta)
-	if !ok {
+	v, o := h.visibleShareAnyVia(r, h.viewMeta)
+	if o == gateMissing {
 		http.NotFound(w, r)
 		return
 	}
@@ -280,6 +280,14 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 		http.NotFound(w, r)
 		return
 	}
+	// A share whose links are off is the links-off page on every public
+	// read, with the same ONE exception and for the same reason: the owner's
+	// own bearer (or download ticket) on the download route. Ahead of every
+	// other gate, the password and a /site grant included.
+	if o == gateLinksOff && !(rt.allowBearer && ownerFetch()) {
+		h.refuseGate(w, r, o, true)
+		return
+	}
 	proven := false
 	if rt.gate != nil {
 		var done bool
@@ -299,6 +307,7 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 			http.NotFound(w, r)
 			return
 		}
+		var ok bool
 		if v, ok = h.enforceAccess(w, r, v); !ok {
 			return
 		}

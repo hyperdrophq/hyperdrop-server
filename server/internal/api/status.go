@@ -16,8 +16,9 @@ import "net/http"
 // linked entries are counted, listed and sized in the answer and the walk is
 // what says whether a source can be read at all.
 func (h *handler) shareStatus(w http.ResponseWriter, r *http.Request) {
-	sh, ok := h.visibleShareVia(r, h.viewMeta)
-	if !ok {
+	// A share whose links are off is the same JSON 404 as a missing one.
+	sh, o := h.visibleShareVia(r, h.viewMeta)
+	if o != gateVisible {
 		writeError(w, http.StatusNotFound, "share not found")
 		return
 	}

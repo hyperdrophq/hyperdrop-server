@@ -22,7 +22,9 @@ import (
 //
 //  1. the key's shape;
 //  2. the key: metadb's file_links first, then the live registry;
-//  3. the share's visibility, through visibleShareID, which refuses an inbox;
+//  3. the share's visibility, through visibleShareID, which refuses an inbox
+//     (404) and answers a share whose links are off with the links-off page,
+//     which names nothing (404 on the status poll);
 //  4. the share's sources (a linked share that cannot be read answers the
 //     file link's unavailable page);
 //  5. the share's password, proven by the link's own cookie or ?pw=;
@@ -56,26 +58,27 @@ func (h *handler) resolveFileKey(key string) (shareID, slug string, ok bool) {
 }
 
 // fileLinkTarget runs the first four gates for key: it answers the share's
-// file lookup and the file's slug, or ok=false for the one 404 every refusal
-// shares. A linked share whose sources cannot be read comes back with
-// SourceMissing set, which the caller answers.
-func (h *handler) fileLinkTarget(key string) (files fileLookup, slug string, ok bool) {
+// file lookup and the file's slug with gateVisible, or the refusal:
+// gateMissing for the one 404 every other refusal shares, gateLinksOff for a
+// share whose links are off. A linked share whose sources cannot be read
+// comes back with SourceMissing set, which the caller answers.
+func (h *handler) fileLinkTarget(key string) (files fileLookup, slug string, o gateOutcome) {
 	id, slug, ok := h.resolveFileKey(key)
 	if !ok {
-		return fileLookup{}, "", false
+		return fileLookup{}, "", gateMissing
 	}
-	v, ok := h.visibleShareID(id, h.viewMeta)
-	if !ok {
-		return fileLookup{}, "", false
+	v, o := h.visibleShareID(id, h.viewMeta)
+	if o != gateVisible {
+		return fileLookup{}, "", o
 	}
 	files, err := h.lookupFor(v)
 	if err != nil {
-		return fileLookup{}, "", false
+		return fileLookup{}, "", gateMissing
 	}
 	// A linked share's lookup holds a freshly composed view, which the gate's
 	// reading of the owner's setting is not part of.
 	files.v.ownerNoEmbed = v.ownerNoEmbed
-	return files, slug, true
+	return files, slug, gateVisible
 }
 
 // fileLinkHeaders are carried by every /f/ answer: no Referer, so a document
@@ -158,9 +161,9 @@ func (h *handler) fileLinkDownload(w http.ResponseWriter, r *http.Request) {
 func (h *handler) serveFileLink(w http.ResponseWriter, r *http.Request, download bool) {
 	fileLinkHeaders(w)
 	key := r.PathValue("fileKey")
-	files, slug, ok := h.fileLinkTarget(key)
-	if !ok {
-		http.NotFound(w, r)
+	files, slug, o := h.fileLinkTarget(key)
+	if o != gateVisible {
+		h.refuseGate(w, r, o, true)
 		return
 	}
 	v := files.v
@@ -247,9 +250,9 @@ func (h *handler) applyFileLinkNoEmbed(w http.ResponseWriter, r *http.Request) b
 func (h *handler) fileLinkUnlock(w http.ResponseWriter, r *http.Request) {
 	fileLinkHeaders(w)
 	key := r.PathValue("fileKey")
-	files, slug, ok := h.fileLinkTarget(key)
-	if !ok {
-		http.NotFound(w, r)
+	files, slug, o := h.fileLinkTarget(key)
+	if o != gateVisible {
+		h.refuseGate(w, r, o, true)
 		return
 	}
 	v := files.v
@@ -294,8 +297,8 @@ func (h *handler) fileLinkStatus(w http.ResponseWriter, r *http.Request) {
 	fileLinkHeaders(w)
 	w.Header().Set("Cache-Control", "no-store")
 	key := r.PathValue("fileKey")
-	files, slug, ok := h.fileLinkTarget(key)
-	if !ok {
+	files, slug, o := h.fileLinkTarget(key)
+	if o != gateVisible {
 		writeError(w, http.StatusNotFound, "not found")
 		return
 	}
