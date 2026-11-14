@@ -66,6 +66,23 @@ func (p *Pass) IntegrityDue(now time.Time) (bool, error) {
 	return last.IsZero() || now.Sub(last) >= MissingInterval, nil
 }
 
+// NotDueLine is the one line a process logs, at its first check, when no scan
+// is owed: the last recorded scan's time and counts. It starts with
+// "integrity scan not due: ", which is not the finished-scan prefix, and ok is
+// false when a scan is owed or none was recorded.
+func (p *Pass) NotDueLine(now time.Time) (line string, ok bool, err error) {
+	d, err := p.IntegrityDue(now)
+	if err != nil || d {
+		return "", false, err
+	}
+	s, found, err := p.DB.LastIntegrityScan()
+	if err != nil || !found {
+		return "", false, err
+	}
+	return fmt.Sprintf("integrity scan not due: last finished %s (%d files, %d missing)",
+		s.At.UTC().Format(time.RFC3339), s.Files, s.Missing), true, nil
+}
+
 // Integrity counts the stored files missing from disk. A scan that finishes
 // publishes the count to MissingFiles and records it with the time it
 // started (metadb.RecordIntegrityScan); a cancelled one does neither, so the

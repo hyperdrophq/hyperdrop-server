@@ -1000,24 +1000,34 @@ func TestTheVolumeSizesAreTheDatabaseItsLogAndTheManifest(t *testing.T) {
 	}
 }
 
-// scanLogTarget logs its integrity scan line from the time until; an empty line
-// logs none and answers an error at once.
+// scanLogTarget logs the lines of its map, each from the time it is mapped
+// to; a prefix with no line is never logged, and the wait for it answers an
+// error once exit is closed.
 type scanLogTarget struct {
 	target.Target
+	lines map[string]scanLine
+	exit  chan struct{}
+}
+
+type scanLine struct {
 	line  string
 	until time.Time
 }
 
 func (s scanLogTarget) WaitLog(ctx context.Context, prefix string) (string, error) {
-	if prefix != integrityPrefix || s.line == "" {
-		return "", errors.New("not logged")
+	l, ok := s.lines[prefix]
+	if ok && !time.Now().Before(l.until) {
+		return l.line, nil
 	}
-	if !time.Now().Before(s.until) {
-		return s.line, nil
+	var late <-chan time.Time
+	if ok {
+		late = time.After(time.Until(l.until))
 	}
 	select {
-	case <-time.After(time.Until(s.until)):
-		return s.line, nil
+	case <-late:
+		return l.line, nil
+	case <-s.exit:
+		return "", errors.New("the server exited")
 	case <-ctx.Done():
 		return "", ctx.Err()
 	}
@@ -1027,7 +1037,7 @@ func TestWaitIntegrityReturnsOnlyAfterTheScanLine(t *testing.T) {
 	const line = "integrity scan: 4m30s (5800000 files, 0 missing)"
 	rec := report.NewRecorder()
 	begin := time.Now()
-	tg := scanLogTarget{line: line, until: begin.Add(150 * time.Millisecond)}
+	tg := scanLogTarget{lines: map[string]scanLine{integrityPrefix: {line, begin.Add(150 * time.Millisecond)}}}
 	if err := waitIntegrity(context.Background(), tg, rec, passTiming{steps: []passStep{{"expiry", time.Second}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -1055,12 +1065,45 @@ func TestWaitIntegrityDoesNotWaitWhenThePassRanTheScan(t *testing.T) {
 	}
 }
 
-func TestWaitIntegrityRecordsNotAvailableWhenNoLineComes(t *testing.T) {
+func TestWaitIntegrityReturnsAtOnceOnTheNotDueLine(t *testing.T) {
 	rec := report.NewRecorder()
-	if err := waitIntegrity(context.Background(), scanLogTarget{}, rec, passTiming{}); err != nil {
+	const line = "integrity scan not due: last finished 2026-11-14T01:02:03Z (5800000 files, 0 missing)"
+	tg := scanLogTarget{lines: map[string]scanLine{integrityNotDuePrefix: {line, time.Time{}}}}
+	begin := time.Now()
+	if err := waitIntegrity(context.Background(), tg, rec, passTiming{}); err != nil {
 		t.Fatal(err)
 	}
-	if v, ok := valueNamed(rec.Scenario("housekeeping", time.Second), valIntegrity); !ok || v.NotAvailable == "" {
-		t.Fatalf("%q = %+v, want not available", valIntegrity, v)
+	if time.Since(begin) > time.Second {
+		t.Fatal("waited past the not-due line")
+	}
+	v, ok := valueNamed(rec.Scenario("housekeeping", time.Second), valIntegrity)
+	if !ok || !strings.HasPrefix(v.NotAvailable, "no scan due (last finished 2026-11-14T01:02:03Z") {
+		t.Fatalf("%q = %+v", valIntegrity, v)
+	}
+}
+
+func TestWaitIntegrityRecordsNotAvailableWithTheErrorWhenTheServerExits(t *testing.T) {
+	rec := report.NewRecorder()
+	exit := make(chan struct{})
+	close(exit)
+	if err := waitIntegrity(context.Background(), scanLogTarget{exit: exit}, rec, passTiming{}); err != nil {
+		t.Fatal(err)
+	}
+	v, ok := valueNamed(rec.Scenario("housekeeping", time.Second), valIntegrity)
+	if !ok || !strings.Contains(v.NotAvailable, "the server exited") {
+		t.Fatalf("%q = %+v, want not available naming the error", valIntegrity, v)
+	}
+}
+
+func TestWaitIntegrityReturnsTheErrorOfAStoppedContext(t *testing.T) {
+	rec := report.NewRecorder()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := waitIntegrity(ctx, scanLogTarget{}, rec, passTiming{})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if v, ok := valueNamed(rec.Scenario("housekeeping", time.Second), valIntegrity); ok {
+		t.Fatalf("recorded %+v", v)
 	}
 }

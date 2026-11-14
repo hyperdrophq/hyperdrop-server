@@ -313,7 +313,7 @@ func (u upkeep) startHousekeeping(ctx context.Context) {
 // tiles and poster occupy (housekeep.Pass.RecountSidecars), which the quota
 // counts from memory, then every housekeep.Interval asks the database
 // whether a scan is due (housekeep.Pass.IntegrityDue) and, when one is,
-// scans, logs its line, publishes the count to the health verdict and the
+// scans, logs its line (at its first check, when none is owed, it logs when the last one finished instead), publishes the count to the health verdict and the
 // status file, and recounts again unless it recounted at this start: the
 // disk is awake for the scan, and the recount corrects any drift. When ctx
 // ends the recount or the scan under way stops at its next check, records
@@ -322,11 +322,18 @@ func (u upkeep) startIntegrity(ctx context.Context) {
 	u.background(func() {
 		u.pass.RecountSidecars(ctx)
 		recounted := true
+		first := true
 		for ctx.Err() == nil {
 			due, err := u.pass.IntegrityDue(time.Now())
 			if err != nil {
 				log.Printf("integrity scan record: %v", err)
 			}
+			if first && !due {
+				if line, ok, err := u.pass.NotDueLine(time.Now()); err == nil && ok {
+					log.Print(line)
+				}
+			}
+			first = false
 			if due {
 				res := u.pass.Integrity(ctx)
 				if res.Cancelled {

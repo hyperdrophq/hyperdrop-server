@@ -374,6 +374,9 @@ const (
 	// (housekeep.IntegrityResult.Line): "<prefix><took> (<files> files,
 	// <missing> missing)". No other line the server logs starts with it.
 	integrityPrefix = "integrity scan: "
+	// integrityNotDuePrefix starts the line a process logs at its first
+	// check when no scan is owed (housekeep.Pass.NotDueLine).
+	integrityNotDuePrefix = "integrity scan not due: "
 
 	valIntegrity = "integrity scan"
 )

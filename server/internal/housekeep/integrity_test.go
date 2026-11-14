@@ -280,3 +280,27 @@ func TestACancelledScanStopsInsideALargeShare(t *testing.T) {
 		t.Fatalf("%+v after %d pieces, want cancelled after the first piece of 2 files", r, checks)
 	}
 }
+
+func TestNotDueLineNamesTheLastScanOnlyWhileNoScanIsOwed(t *testing.T) {
+	x := setup(t)
+	at := x.now
+	p := x.scanner(&at, nil)
+	if line, ok, err := p.NotDueLine(at); err != nil || ok {
+		t.Fatalf("no scan recorded: %q, %v, %v", line, ok, err)
+	}
+	p.Integrity(context.Background())
+	line, ok, err := p.NotDueLine(at.Add(time.Hour))
+	if err != nil || !ok {
+		t.Fatalf("a scan within a day: %q, %v, %v", line, ok, err)
+	}
+	want := "integrity scan not due: last finished " + at.UTC().Format(time.RFC3339) + " (0 files, 0 missing)"
+	if line != want {
+		t.Fatalf("line = %q, want %q", line, want)
+	}
+	if strings.HasPrefix(line, "integrity scan: ") {
+		t.Fatal("the not-due line starts like a finished scan's")
+	}
+	if line, ok, _ := p.NotDueLine(at.Add(MissingInterval)); ok {
+		t.Fatalf("a scan is due, yet the line %q", line)
+	}
+}

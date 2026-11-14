@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"hyperdrop/server/internal/loadrig/report"
 	"hyperdrop/server/internal/loadrig/target"
@@ -30,8 +31,8 @@ var housekeepingScenario = Scenario{
 	Name: "housekeeping",
 	About: "The first housekeeping pass on a volume whose expired shares are due: what each step took, how many " +
 		"shares it removed, and the listing page and a public download in a loop while it runs, beside the same " +
-		"two after it, then waits for the integrity scan, which runs beside the pass, and records its time (a server " +
-		"that runs the scan inside the pass is not waited for).",
+		"two after it, then waits for the integrity scan, which runs beside the pass, and records its time, or that none was " +
+		"due (a server that runs the scan inside the pass is not waited for).",
 	NeedsLocal: true,
 	Run:        housekeeping,
 }
@@ -185,11 +186,13 @@ func housekeeping(ctx context.Context, e Env, rec *report.Recorder) error {
 	return waitIntegrity(ctx, e.Target, rec, pass)
 }
 
-// waitIntegrity waits for the current process to log its integrity scan and
-// records its time. A pass whose timing line names an integrity step ran the
-// scan inside the pass, so no separate line follows and nothing is waited
-// for. A scan that is never logged is recorded as not available; only a
-// stopped context ends the wait early with an error.
+// waitIntegrity waits for the current process to say what its integrity scan
+// is doing: the finished-scan line, whose time it records, or the line a
+// process logs when no scan is due, which it records as not available with
+// that line's reason. A pass whose timing line names an integrity step ran
+// the scan inside the pass, so nothing is waited for. A server that exits
+// without either line is recorded as not available with the error; only a
+// stopped context ends the wait with an error.
 func waitIntegrity(ctx context.Context, t target.Target, rec *report.Recorder, pass passTiming) error {
 	for _, s := range pass.steps {
 		if s.name == "integrity" {
@@ -197,14 +200,40 @@ func waitIntegrity(ctx context.Context, t target.Target, rec *report.Recorder, p
 			return nil
 		}
 	}
-	if _, err := t.WaitLog(ctx, integrityPrefix); err != nil {
-		if ctx.Err() != nil {
-			return fmt.Errorf("waiting for the integrity scan: %w", ctx.Err())
-		}
-		rec.NotAvailable(valIntegrity, "the server logged no integrity scan line")
-		return nil
+	wctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type answer struct {
+		line string
+		err  error
 	}
-	recordIntegrity(t, rec)
+	finished, notDue := make(chan answer, 1), make(chan answer, 1)
+	wait := func(prefix string, out chan<- answer) {
+		line, err := t.WaitLog(wctx, prefix)
+		out <- answer{line, err}
+	}
+	go wait(integrityPrefix, finished)
+	go wait(integrityNotDuePrefix, notDue)
+	var errs []error
+	for len(errs) < 2 {
+		select {
+		case a := <-finished:
+			if a.err == nil {
+				recordIntegrity(t, rec)
+				return nil
+			}
+			errs = append(errs, a.err)
+		case a := <-notDue:
+			if a.err == nil {
+				rec.NotAvailable(valIntegrity, "no scan due ("+strings.TrimPrefix(a.line, integrityNotDuePrefix)+")")
+				return nil
+			}
+			errs = append(errs, a.err)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("waiting for the integrity scan: %w", err)
+	}
+	rec.NotAvailable(valIntegrity, "the server logged no integrity scan line: "+errs[0].Error())
 	return nil
 }
 
