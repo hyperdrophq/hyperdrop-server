@@ -1017,6 +1017,13 @@ func main() {
 	}
 	store.ReservePercent = pct
 
+	// A duplicate still copying when the last process stopped will never
+	// fill: it goes first, rows then directory (duplicate.go).
+	if n, err := api.RemoveUnfinishedCopies(db, store); err != nil {
+		log.Printf("boot pass: unfinished duplicates: %v", err)
+	} else if n > 0 {
+		log.Printf("boot pass: unfinished duplicates removed: %d", n)
+	}
 	// The boot pass lists shares/ once and removes what no row names, then
 	// reclaims stale staging. Rows are the truth; a directory without one is a
 	// delete that crashed between its two halves.

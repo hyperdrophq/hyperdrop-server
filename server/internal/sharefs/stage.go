@@ -1110,6 +1110,14 @@ func (f *FS) StagedGone(id, pid, rel string) bool {
 	return errors.Is(err, fs.ErrNotExist)
 }
 
+// HasOpenPublish reports whether the share has a publish open: its staged
+// files are uploads still under way, which a duplicate must wait for.
+func (f *FS) HasOpenPublish(id string) bool {
+	f.stagesMu.Lock()
+	defer f.stagesMu.Unlock()
+	return len(f.stages[id]) > 0
+}
+
 // stagePIDs answers the ids of the share's open publishes.
 func (f *FS) stagePIDs(id string) []string {
 	f.stagesMu.Lock()

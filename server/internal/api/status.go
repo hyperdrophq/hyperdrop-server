@@ -95,7 +95,7 @@ func (h *handler) shareStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	out := map[string]any{
-		"complete": p.committed == p.files, "uploadedBytes": uploaded, "totalBytes": p.committedBytes + p.pendingBytes,
+		"complete": p.committed == p.files && sh.CopyingFrom == "", "uploadedBytes": uploaded, "totalBytes": p.committedBytes + p.pendingBytes,
 		"counts": map[string]int{"total": p.files, "completed": p.committed, "pending": p.files - p.committed},
 		// How many pending files the sender is still preparing, so the
 		// whole-share page can show that phase before any byte moves.

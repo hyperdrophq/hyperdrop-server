@@ -114,6 +114,8 @@ type handler struct {
 	// committing holds the ranged commits between their rename and their
 	// row (ranged.go).
 	committing rangedCommits
+	// copies runs the duplicates' copy work (duplicate.go).
+	copies copier
 	// publishes serializes a commit and an abort of one publish, and
 	// publishOpenMu the opens, so two cannot both pass the per-owner cap
 	// (publish.go).
@@ -158,8 +160,8 @@ type Server struct {
 
 // Drain releases every parked long-poll (the share watch and the stream job
 // polls) and makes later ones answer immediately. It also stops the pusher,
-// after any send in flight, and writes every visit still pending, so a
-// shutdown loses none.
+// after any send in flight, writes every visit still pending, so a
+// shutdown loses none, and stops the duplicates' copies (duplicate.go).
 func (s *Server) Drain() {
 	if s.h.push != nil {
 		s.h.push.stop()
@@ -168,6 +170,7 @@ func (s *Server) Drain() {
 	s.h.liveShareReg.Drain()
 	s.h.visits.close()
 	s.h.updates.Stop()
+	s.h.copies.stop(copyStopWait)
 }
 
 // RereadSelfUpdate checks for a release and for the web client now when
@@ -485,6 +488,7 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("PUT /api/shares/{id}/files/{path...}", h.auth(h.uploadFile))
 	mux.Handle("DELETE /api/shares/{id}/files/{path...}", h.auth(h.deleteFile))
 	mux.Handle("POST /api/shares/{id}/move", h.auth(h.moveFile))
+	mux.Handle("POST /api/shares/{id}/duplicate", h.auth(h.duplicateShare))
 	mux.Handle("POST /api/shares/{id}/file-links", h.auth(h.mintFileLinks))
 	mux.Handle("DELETE /api/shares/{id}/file-links/{slug}", h.auth(h.stopFileLink))
 	mux.Handle("POST /api/shares/{id}/folders", h.auth(h.createFolder))

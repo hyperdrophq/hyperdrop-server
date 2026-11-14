@@ -92,6 +92,7 @@ func TestEveryRouteNamesAnUnknownField(t *testing.T) {
 	for _, tc := range []struct{ method, path string }{
 		{"POST", "/api/shares/" + id + "/publishes"},
 		{"POST", "/api/shares/" + id + "/publishes/" + pid + "/commit"},
+		{"POST", "/api/shares/" + id + "/duplicate"},
 	} {
 		rec := doReq(t, h, tc.method, tc.path, testToken, `{"bogusField":1}`)
 		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `does not know the field \"bogusField\"`) {

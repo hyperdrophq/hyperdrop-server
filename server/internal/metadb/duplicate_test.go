@@ -448,3 +448,26 @@ func TestAnEmptySweepSkipsACopyInProgress(t *testing.T) {
 		t.Fatalf("FinishCopy of no share: %v", err)
 	}
 }
+
+// The stalled-upload sweep's candidates leave out a copy in progress: its
+// pending rows wait on the copy worker, not on a client, and a long copy must
+// not lose them. Once the copy finishes they are candidates like any other.
+func TestPendingFilesSkipACopyInProgress(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	src := mustShare(t, db, CreateOptions{Name: "x", Owner: "alice", Files: []PendingFile{{Path: "a.txt", Size: 1}}})
+	commit(t, db, src.ID, "a.txt", 1)
+	d, _ := duplicate(t, db, src.ID, DuplicateOptions{})
+	later := time.Now().Add(time.Hour)
+
+	if refs, err := db.PendingFiles(later, PendingRef{}, 10000); err != nil || len(refs) != 0 {
+		t.Fatalf("PendingFiles lists the copy in progress: %v, %v", refs, err)
+	}
+	if err := db.FinishCopy(d.ID); err != nil {
+		t.Fatal(err)
+	}
+	refs, err := db.PendingFiles(later, PendingRef{}, 10000)
+	if err != nil || len(refs) != 1 || refs[0].ShareID != d.ID || refs[0].Path != "a.txt" {
+		t.Fatalf("PendingFiles after FinishCopy = %v, %v", refs, err)
+	}
+}

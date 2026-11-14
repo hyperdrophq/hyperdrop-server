@@ -660,6 +660,7 @@ Nothing to change → `400`. A negative number → `400`. An inbox takes no `ent
 | `DELETE /api/shares/{id}` | Deletes the share, rows first, then its bytes → `204`. |
 | `POST /api/shares/delete` `{"ids":[…]}` | Deletes up to 1,000 shares → `200 {"deleted":[ids],"failed":[{"id","error","code"}]}` (both arrays always present). An id that is unknown, malformed or another account's fails alone with `not-found`. More than 1,000 → `413`; none → `400`. |
 | `POST /api/shares/edit` `{"ids","password","expiresInSeconds","pinned","linksOff"}` | Applies one password, expiry, pin and/or `linksOff` change to up to 1,000 shares → `200 {"updated":[<share>…],"failed":[…]}`. Meanings as on `PATCH`; no other field is accepted. An inbox given an expiry, a pin or `linksOff` fails alone. One bcrypt covers every share; every share pinned by one request shares one pin time. |
+| `POST /api/shares/{id}/duplicate` `{"name","linksOff"}` | (1.8) Copies the share into a new one of the same owner → `201` with the new share, as create answers. Both fields are optional (an empty body is fine): `name` (rules as on create) defaults to `"<name> copy"`, `linksOff` to the original's state. The copy takes every committed file under the same path and a new slug, the folders, the password (the same one opens it), the expiry, what the View link opens, the scheduled changes, the linked sources with their filters, and the gallery records, tiles and poster re-keyed to the new slugs; never the direct file links, the visitors, the pin or the seen mark. The answer's files are pending: the server copies the bytes after answering (a clone where the filesystem makes one), and the copy is a share still uploading until the last file and tile land, so its public links show the waiting page. A copy that fails is deleted whole; one a restart interrupts is deleted at the next start. An inbox or a live share → `409 duplicate-unsupported`; a share with a file still uploading or a publish open → `409 share-busy`; a linked source the owner's access no longer covers → `409 source-revoked` (or `403 source-forbidden`); past the owner's quota → `507 quota`; the disk → `507 no-space`; the server's copy line full → `503 busy` with `Retry-After`; the share-creation rate limit applies as to a create. |
 | `GET /api/downloads?id=<id>&id=…` | How many reads of the named shares are streaming right now → `{"active":N}`, summed over up to 1,000 ids (`400 bad-request` for none or more). Counts `/view`, `/download` and `/zip` (live shares included) from the first byte to the end; a `/zip` counts from passing its gate, its line and waiting page included; other refusals, redirects and waiting pages are not reads, and neither is the owner's own bearer read. An id the account does not own counts 0. In memory: a warning before deleting something someone is pulling, never a lock. |
 
 ### What the View link opens
@@ -1758,6 +1759,7 @@ same store condition answers with the same status and code on every route that m
 | `device-link-invalid` | 404 | A device link that is unknown, expired, burned, spent, another device's, or in the wrong state. |
 | `device-link-wrong-number` | 409 | The approving number does not match the phone's; the link is burned. |
 | `device-too-new` | 403 | A token younger than 24 hours tried to sign another device out or mint a device link. |
+| `duplicate-unsupported` | 409 | `POST /api/shares/{id}/duplicate` on a Receive Inbox or a live share. |
 | `into-itself` | 400 | A move into the moved folder itself. |
 | `invalid` | 400 | `PUT /api/me/push` or `PATCH /api/server/settings`: a field is malformed (the message names it). `GET /api/me/presence`: no `at`, more than 32, or one that is not a time. |
 | `invite-invalid` | 404 | An invite that is unknown, spent or expired. |
@@ -1797,13 +1799,14 @@ same store condition answers with the same status and code on every route that m
 | `self-target` | 403 | An administrator aimed a demotion, suspension, expiry or deletion at their own account. |
 | `self-update-unavailable` | 409 | This server cannot install updates on its own, so the switch does not apply. |
 | `server-outdated` | 409 | The client named in `X-HyperDrop-Client` is too new for this server: an administrator updates it. |
+| `share-busy` | 409 | `POST /api/shares/{id}/duplicate` on a share with a file still uploading, a publish open, or that is itself still copying. |
 | `share-incomplete` | 409, 400 | Moving a file that is still uploading (`409`); `media:true` while files are uploading (`400`). |
 | `share-linked` | 409 | Deleting or moving an entry a linked source serves. |
 | `source-exclusive` | 400 | A linked source on a Receive Inbox. |
 | `source-forbidden` | 403 | A linked-share path outside what the caller may share; `?all=1` from a non-administrator. |
 | `file-pending` | 409 | A download ticket, or a text share's text, asked for a file that is still uploading. |
 | `source-missing` | 404 | A linked-share path that resolves to nothing, or the owner's download of a share whose source cannot be read. |
-| `source-revoked` | 409 | Fixing a source the owner's access no longer covers. |
+| `source-revoked` | 409 | Fixing a source the owner's access no longer covers, or duplicating a share that links one. |
 | `source-too-big-to-fix` | 400 | Fixing a source whose walk passes 10,000 entries. |
 | `speedtest-busy` | 429 | Another upload probe is running. |
 | `step-up-required` | 403 | The call needs the caller's current password (and code). |
@@ -1912,6 +1915,7 @@ administrator.
 | `GET /api/shares/changes` | token | [Watching for changes](#watching-for-changes) |
 | `POST /api/shares/delete` | token | [Editing a share](#editing-a-share) |
 | `POST /api/shares/edit` | token | [Editing a share](#editing-a-share) |
+| `POST /api/shares/{id}/duplicate` | token | [Editing a share](#editing-a-share) |
 | `GET /api/shares/{id}` | token | [Reading one share](#reading-one-share) |
 | `GET /api/sources` | token | [Linked shares](#browsing-the-servers-folders) |
 | `GET /api/sources/browse` | token | [Linked shares](#browsing-the-servers-folders) |

@@ -142,8 +142,12 @@ func (p *publicShare) memFrom(from string, inclusive bool) int {
 
 // pending reports whether any file is still uploading: the row's counters
 // for a stored share, which its triggers keep in the statement that writes
-// each file row, and the list for a live share.
+// each file row, and the list for a live share. A duplicate still copying
+// is pending until its copy finishes, its tiles included.
 func (p *publicShare) pending() bool {
+	if p.v.CopyingFrom != "" {
+		return true
+	}
 	if p.stored {
 		return p.v.FileCount > p.v.Committed
 	}

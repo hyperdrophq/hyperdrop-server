@@ -32,6 +32,16 @@ func (f *FS) SidecarBytes(owner string) int64 {
 // RecountSidecars sets what share id's tiles and poster occupy from the disk. A
 // share with no directory holds none.
 func (f *FS) RecountSidecars(id, owner string) {
+	n := f.ShareSidecarBytes(id)
+	f.sidecarMu.Lock()
+	defer f.sidecarMu.Unlock()
+	f.setSidecarLocked(id, owner, n)
+}
+
+// ShareSidecarBytes measures what share id's tiles and poster occupy on the
+// disk now, for a caller that must size them before copying them (a
+// duplicate's quota check). A share with no directory holds none.
+func (f *FS) ShareSidecarBytes(id string) int64 {
 	var n int64
 	if entries, err := f.thumbEntries(id); err == nil {
 		for _, e := range entries {
@@ -44,9 +54,7 @@ func (f *FS) RecountSidecars(id, owner string) {
 		n = addSat(n, regularSize(root, posterFileName))
 		root.Close()
 	}
-	f.sidecarMu.Lock()
-	defer f.sidecarMu.Unlock()
-	f.setSidecarLocked(id, owner, n)
+	return n
 }
 
 // admitSidecar asks SidecarRoom for what writing size bytes over rel adds, and

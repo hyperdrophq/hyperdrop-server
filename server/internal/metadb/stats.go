@@ -132,10 +132,14 @@ func (db *DB) ShareIDs() (ids []string, err error) {
 // pages and no disk, and one holding more pending rows than a pass should
 // touch answers a page and leaves the rest to the next, which continues
 // after the last row this one answered. A zero after starts at the oldest.
+// A duplicate still copying (copying_from set) is left out: its rows wait on
+// the copy worker rather than a client, and the boot pass removes a copy no
+// worker will finish.
 func (db *DB) PendingFiles(olderThan time.Time, after PendingRef, limit int) (refs []PendingRef, err error) {
 	err = db.read(func(tx *sql.Tx) error {
 		rows, err := tx.Query(`SELECT share_id, path, declared_at FROM files INDEXED BY files_pending
 			WHERE pending = 1 AND declared_at < ? AND (declared_at, share_id, path) > (?, ?, ?)
+			AND NOT EXISTS (SELECT 1 FROM shares s WHERE s.id = files.share_id AND s.copying_from IS NOT NULL)
 			ORDER BY declared_at, share_id, path LIMIT ?`,
 			toNS(olderThan), toNS(after.DeclaredAt), after.ShareID, after.Path, limit)
 		if err != nil {
