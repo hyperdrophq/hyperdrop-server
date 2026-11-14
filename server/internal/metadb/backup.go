@@ -69,14 +69,15 @@ func BackupTime(path string) time.Time {
 }
 
 // ErrCopyDamaged is what Backup answers when the finished copy fails its
-// check. The copy holds the live file's own pages, so the damage is the
-// live file's: the copy is removed, the older copies stay, and the data
+// check, or when SQLite reports the live file damaged while the copy reads
+// it. The copy holds the live file's own pages, so the damage is the live
+// file's: the copy is removed, the older copies stay, and the data
 // directory gains CheckOwedFile.
 var ErrCopyDamaged = errors.New("the database copy failed its check")
 
-// CheckOwedFile is the marker a copy that failed its check leaves in the
-// data directory, {"at":…, "reason":…}: the live database owes a check. A
-// serving open whose check passes removes it.
+// CheckOwedFile is the marker a damaged copy leaves in the data directory,
+// {"at":…, "reason":…}, at the backup's time: the live database owes a
+// check. A serving open whose check passes removes it.
 const CheckOwedFile = "check-owed"
 
 // backupStepPages is how many pages one step of the copy moves; the copy
@@ -99,7 +100,8 @@ type backuper interface {
 // back and nothing they commit meanwhile reaches the copy. It is written as
 // a part file (one an earlier backup left is removed first), checked with
 // quick_check, made durable and only then renamed into place, and only then
-// are older copies pruned. A copy that fails its check answers
+// are older copies pruned. A copy that fails its check, or meets SQLite's
+// own corruption codes while it reads the live file, answers
 // ErrCopyDamaged and leaves CheckOwedFile; a cancelled ctx answers its
 // error. Either way the part file is removed and the copies stay as they
 // were. One backup runs at a time; another waits for it.
@@ -119,13 +121,15 @@ func Backup(ctx context.Context, db *DB, dir string, now time.Time) (string, err
 	}
 	if err := db.copyTo(ctx, tmp); err != nil {
 		removePart(tmp)
+		if isCorruptionError(err) {
+			return "", db.copyDamaged(now, fmt.Errorf("%w: copying: %w", errCorrupt, err))
+		}
 		return "", fmt.Errorf("backup: %w", err)
 	}
 	if err := quickCheck(tmp); err != nil {
 		removePart(tmp)
 		if errors.Is(err, errCorrupt) {
-			db.markCheckOwed(err)
-			return "", fmt.Errorf("%w: %w", ErrCopyDamaged, err)
+			return "", db.copyDamaged(now, err)
 		}
 		return "", fmt.Errorf("backup: checking the copy: %w", err)
 	}
@@ -220,14 +224,21 @@ func removePart(tmp string) {
 	}
 }
 
+// copyDamaged records the damage a copy showed (markCheckOwed) and answers
+// ErrCopyDamaged wrapping it.
+func (db *DB) copyDamaged(now time.Time, damage error) error {
+	db.markCheckOwed(now, damage)
+	return fmt.Errorf("%w: %w", ErrCopyDamaged, damage)
+}
+
 // markCheckOwed records in the data directory that the live database owes
-// a check, and why. A marker that cannot be written is logged: the error
-// the caller answers carries the damage either way.
-func (db *DB) markCheckOwed(reason error) {
+// a check, since now, and why. A marker that cannot be written is logged:
+// the error the caller answers carries the damage either way.
+func (db *DB) markCheckOwed(now time.Time, reason error) {
 	data, _ := json.Marshal(struct {
 		At     time.Time `json:"at"`
 		Reason string    `json:"reason"`
-	}{time.Now().UTC(), reason.Error()})
+	}{now.UTC(), reason.Error()})
 	if err := fsatomic.Write(filepath.Join(db.dataDir, CheckOwedFile), data); err != nil {
 		log.Printf("database: recording that a check is owed: %v", err)
 	}

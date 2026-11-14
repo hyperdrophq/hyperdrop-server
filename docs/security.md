@@ -519,11 +519,19 @@ and settings; bcrypt hashes of account passwords and share passwords, open to of
 (cost 12; a hash made at cost 10 keeps it until its account next signs in, or its share's password
 is set again); the SHA-256 of every device token, invite and device-link secret (256-bit values, not
 recoverable); recovery codes keyed with the volume secret (HMAC-SHA256 of each code's SHA-256,
-so the database alone gives none away; a backup taken before the keying holds their plain SHA-256
-until it rotates out);
+so a keyed row alone gives none away);
 share names, file names, paths, sizes, hashes and dates; push handles, device public keys and
-tags; and the visitor and address HMACs (not reversible without the volume secret). It does
+tags; and the visitor and address HMACs (not reversible without the volume secret). Its rows do
 **not** expose the sealed share passwords or TOTP secrets, which need the volume secret.
+
+The database and its backups also carry deleted content until SQLite reuses the page that held
+it: a backup is a page copy of the live file, so it holds the same freed cells and free pages
+the live file holds at that moment, and both are owner-only in the same data directory. The
+serving open that seals a plaintext TOTP secret or keys a plain recovery-code hash rewrites the
+file (`VACUUM`), so the freed copies go from the live file then, and backups taken afterwards
+lack them; a backup taken before it holds those plaintext secrets and plain SHA-256s until it
+rotates out, and if that rewrite fails (it is logged) the live file and every later backup keep
+them as freed space until SQLite reuses those pages.
 
 **The volume secret** (`<data>/secret`) additionally lets its holder forge access cookies and site
 grants for any share (passing every share password), open the sealed share passwords and TOTP

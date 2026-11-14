@@ -292,11 +292,81 @@ func TestADamagedSourceIsCaughtOnTheCopy(t *testing.T) {
 		At     time.Time `json:"at"`
 		Reason string    `json:"reason"`
 	}
-	if err := json.Unmarshal(data, &owed); err != nil || owed.At.IsZero() || owed.Reason == "" {
+	if err := json.Unmarshal(data, &owed); err != nil || !owed.At.Equal(at.AddDate(0, 0, 3)) || owed.Reason == "" {
 		t.Fatalf("marker %s: %v", data, err)
 	}
 	if st, err := os.Stat(filepath.Join(dir, CheckOwedFile)); err != nil || st.Mode().Perm()&0o077 != 0 {
 		t.Fatalf("marker mode %v, %v", st.Mode().Perm(), err)
+	}
+}
+
+// corruptSchemaTree overwrites page 1 past the file header: the root of
+// sqlite_schema, which every statement that names a table reads first.
+func corruptSchemaTree(t *testing.T, path string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	header := make([]byte, 100)
+	if _, err := f.ReadAt(header, 0); err != nil {
+		t.Fatal(err)
+	}
+	pageSize := int(binary.BigEndian.Uint16(header[16:18]))
+	if pageSize == 1 {
+		pageSize = 65536
+	}
+	if _, err := f.WriteAt(bytes.Repeat([]byte{0xFF}, pageSize-100), 100); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Damage SQLite reports while the copy reads the live file, before any
+// copy exists to check, is the same damage: ErrCopyDamaged, the marker, no
+// part file and the older copies as they were.
+func TestDamageMetDuringTheCopyIsADamagedCopy(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedUser(t, db, "admin")
+	seedShare(t, db, "s1s1", "admin")
+	bdir := filepath.Join(dir, "backups")
+	for i := range 3 {
+		if _, err := Backup(context.Background(), db, bdir, at.AddDate(0, 0, i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	good := readAll(t, backups(bdir))
+	// The damage reaches the file under a serving process: every page is in
+	// the main file and no read connection holds a page of it cached, so
+	// the copy's connection reads page 1 from the disk. (An open of a file
+	// so damaged refuses before it could back anything up.)
+	defer db.Close()
+	if _, err := db.w.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+		t.Fatal(err)
+	}
+	db.r.SetMaxIdleConns(0)
+	db.r.SetMaxIdleConns(8)
+	corruptSchemaTree(t, filepath.Join(dir, FileName))
+	now := at.AddDate(0, 0, 3)
+	_, err = Backup(context.Background(), db, bdir, now)
+	if !errors.Is(err, ErrCopyDamaged) || !errors.Is(err, errCorrupt) {
+		t.Fatalf("got %v, want ErrCopyDamaged", err)
+	}
+	sameFiles(t, bdir, good)
+	data, err := os.ReadFile(filepath.Join(dir, CheckOwedFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var owed struct {
+		At     time.Time `json:"at"`
+		Reason string    `json:"reason"`
+	}
+	if err := json.Unmarshal(data, &owed); err != nil || !owed.At.Equal(now) || owed.Reason == "" {
+		t.Fatalf("marker %s: %v", data, err)
 	}
 }
 
