@@ -47,6 +47,14 @@ type DB struct {
 
 	// stats is what the open measured, set before the open returns.
 	stats OpenStats
+
+	// dataDir is the directory the database lives in, where Backup records
+	// a check the live file owes (CheckOwedFile).
+	dataDir string
+
+	// backupMu serializes Backup: each one removes every part file it finds,
+	// which must never be another backup's copy under way.
+	backupMu sync.Mutex
 }
 
 // OpenStats is what an open measured: the size of the database file before
@@ -83,9 +91,10 @@ func dsn(path string, immediate bool) string {
 }
 
 // Open opens or creates <dataDir>/hyperdrop.db, checks it and replaces a
-// damaged file with the newest good backup. It reads the volume secret,
-// creating it on a fresh volume, and seals every second-factor secret a row
-// holds in plaintext (totpseal.go). It is what the serving process calls.
+// damaged file with the newest good backup; a check that passes removes
+// CheckOwedFile. It reads the volume secret, creating it on a fresh volume,
+// and seals every second-factor secret a row holds in plaintext
+// (totpseal.go). It is what the serving process calls.
 func Open(dataDir string) (*DB, error) { return open(dataDir, true) }
 
 // OpenAsIs opens the database without the integrity-and-recover pass and
@@ -121,7 +130,10 @@ func open(dataDir string, serving bool) (*DB, error) {
 		checkStart := time.Now()
 		err := quickCheck(path)
 		stats.Checked, stats.Check = true, time.Since(checkStart)
-		if err != nil {
+		if err == nil {
+			// The check a damaged copy left owed has run and passed.
+			os.Remove(filepath.Join(dataDir, CheckOwedFile))
+		} else {
 			log.Printf("database: %v", err)
 			if !errors.Is(err, errCorrupt) {
 				return nil, err
@@ -152,7 +164,7 @@ func open(dataDir string, serving bool) (*DB, error) {
 	// again.
 	r.SetMaxOpenConns(8)
 	r.SetMaxIdleConns(8)
-	db := &DB{w: w, r: r, totpKey: totpKey, recoveryKey: recoveryKey, subs: map[chan struct{}]struct{}{}, stats: stats}
+	db := &DB{w: w, r: r, totpKey: totpKey, recoveryKey: recoveryKey, subs: map[chan struct{}]struct{}{}, stats: stats, dataDir: dataDir}
 	sealed, keyed, err := db.ensureSchema(serving)
 	if err != nil {
 		_ = db.Close() // the schema's error is the one the caller needs

@@ -1,8 +1,10 @@
 package metadb
 
 import (
+	"context"
 	"database/sql"
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -489,6 +491,45 @@ func TestThePreviousReleaseServesAVolumeThisTreeWrote(t *testing.T) {
 	}
 	if err := db.VerifySecondFactor("owner", v.recovery[1], now.Add(time.Minute)); err != nil {
 		t.Fatalf("the recovery code server %s left unspent is refused, back on this tree: %v", prevrelease.Version, err)
+	}
+}
+
+// A copy this tree's backup wrote is one the previous release restores: its
+// boot check fails on the damaged live file, it picks the copy, and the
+// share the copy holds serves.
+func TestThePreviousReleaseRestoresACopyThisTreeWrote(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.CreateUser("owner", "pw-owner", RoleAdmin, Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	share, err := db.CreateShare(CreateOptions{Name: "kept", Owner: "owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	copyPath, err := Backup(context.Background(), db, filepath.Join(dir, "backups"), at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	corrupt(t, filepath.Join(dir, FileName))
+
+	prev, err := prevrelease.Open(dir)
+	if err != nil {
+		t.Fatalf("server %s serving open over a damaged file: %v", prevrelease.Version, err)
+	}
+	defer prev.Close()
+	if rec, ok := prevrelease.ReadRecovered(dir); !ok || rec.Backup != copyPath {
+		t.Fatalf("server %s restored %+v (%v), want %s", prevrelease.Version, rec, ok, copyPath)
+	}
+	got, err := prev.Share(share.ID)
+	if err != nil || got.Name != "kept" {
+		t.Fatalf("server %s reads the restored share as %q: %v", prevrelease.Version, got.Name, err)
 	}
 }
 

@@ -2,7 +2,7 @@
 // keys derived from it.
 //
 // The secret is a file beside the database, never a row in it, so neither
-// the database nor a backup of it (VACUUM INTO, under <data>/backups/) holds
+// the database nor a backup of it (metadb.Backup, under <data>/backups/) holds
 // it: a copy of the database alone opens no sealed value.
 //
 // A Key is AES-256-GCM under a key derived from the secret with HKDF-SHA256

@@ -1,6 +1,7 @@
 package housekeep
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -206,9 +207,12 @@ func (r Result) Lines() []string {
 	if r.OptimizeErr != nil {
 		out = append(out, fmt.Sprintf("optimize: %v", r.OptimizeErr))
 	}
-	if r.BackupErr != nil {
+	switch {
+	case errors.Is(r.BackupErr, metadb.ErrCopyDamaged):
+		out = append(out, fmt.Sprintf("backup: the database's own pages are damaged (%v); the older copies are kept and <data>/%s asks for a check", r.BackupErr, metadb.CheckOwedFile))
+	case r.BackupErr != nil:
 		out = append(out, fmt.Sprintf("backup: %v", r.BackupErr))
-	} else if r.BackedUp {
+	case r.BackedUp:
 		out = append(out, "backup: wrote a copy of the database")
 	}
 	return out
@@ -268,7 +272,7 @@ func (p *Pass) Run() Result {
 	step("optimize", func() { r.OptimizeErr = p.DB.Optimize() })
 	if p.DataDir != "" {
 		step("backup", func() {
-			r.BackedUp, r.BackupErr = p.backup(now)
+			r.BackedUp, r.BackupErr = p.backup(context.Background(), now)
 			p.expireRecovered(now)
 		})
 	}
@@ -343,15 +347,16 @@ func (p *Pass) countMissing() int {
 }
 
 // backup writes a copy when the newest one is older than BackupInterval.
-// The newest copy's name carries its time, so no other state is kept.
-func (p *Pass) backup(now time.Time) (bool, error) {
+// The newest copy's name carries its time, so no other state is kept. ctx
+// stops a copy under way between its steps.
+func (p *Pass) backup(ctx context.Context, now time.Time) (bool, error) {
 	dir := filepath.Join(p.DataDir, "backups")
 	if newest := metadb.NewestBackup(dir); newest != "" {
 		if at := metadb.BackupTime(newest); !at.IsZero() && now.Sub(at) < BackupInterval {
 			return false, nil
 		}
 	}
-	_, err := metadb.Backup(p.DB, dir, now)
+	_, err := metadb.Backup(ctx, p.DB, dir, now)
 	return err == nil, err
 }
 

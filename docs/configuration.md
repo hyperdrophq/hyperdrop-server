@@ -101,7 +101,8 @@ database alone opens no sealed value (see [`docs/security.md`](security.md#what-
 | `ddns` | The free name's state and its bearer token, and a custom DDNS recipe with its provider credentials (mode 0600). |
 | `certmagic/` | Certificates, keys and ACME account data. |
 | `logs/server.log` | The server's own log, rotated at 10 MB with ten files kept. Read with `hyperdrop-server logs` or `GET /api/admin/log`. |
-| `backups/hyperdrop-<UTC time>.db` | A copy of the database (`VACUUM INTO`) taken once a day by the housekeeping pass and before an update over the API; the newest three are kept. A database that fails its integrity check at boot is moved aside and the newest backup that passes is restored. |
+| `backups/hyperdrop-<UTC time>.db` | A copy of the database (SQLite's online backup, checked with `quick_check` before it replaces anything) taken once a day by the housekeeping pass and before an update over the API; the newest three are kept. A database that fails its integrity check at boot is moved aside and the newest backup that passes is restored. |
+| `check-owed` | Present after a backup's copy failed its check, which means the live database's pages are damaged; the older copies are kept, and a boot whose integrity check passes removes it. |
 | `recovered.json` | Present for a week after a boot restored the database from a backup; `GET /api/usage` reports it as `db-recovered`. |
 | `web/` | The web client's installed bundles: `<version>-<build>/` per install, `current` naming the one `/app` serves; the one before it is kept and older ones are removed. |
 | `update/` | Where a staged binary waits for the root updater (the Linux install sets `HYPERDROP_UPDATE_DIR` to it). |

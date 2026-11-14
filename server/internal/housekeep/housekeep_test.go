@@ -1,6 +1,7 @@
 package housekeep
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -424,6 +425,16 @@ func TestAPassBacksUpTheDatabaseOncePerDay(t *testing.T) {
 	names, _ := filepath.Glob(filepath.Join(backups, "hyperdrop-*.db"))
 	if len(names) != 2 {
 		t.Fatalf("backups: %v", names)
+	}
+}
+
+// A copy that failed its check is reported as the damage it shows, with
+// where the owed check is recorded, rather than as a backup that failed.
+func TestADamagedCopyIsLoggedAsDamage(t *testing.T) {
+	res := Result{BackupErr: fmt.Errorf("%w: quick_check: page 7", metadb.ErrCopyDamaged)}
+	lines := res.Lines()
+	if len(lines) != 1 || !strings.Contains(lines[0], metadb.CheckOwedFile) || !strings.Contains(lines[0], "page 7") {
+		t.Fatalf("Lines = %q", lines)
 	}
 }
 

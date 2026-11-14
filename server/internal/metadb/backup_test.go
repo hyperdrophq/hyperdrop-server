@@ -1,12 +1,20 @@
 package metadb
 
 import (
+	"bytes"
+	"context"
 	"database/sql"
+	"encoding/binary"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func hasShare(t *testing.T, db *DB, id string) bool {
@@ -51,7 +59,7 @@ func TestBackupWritesAConsistentCopyAndKeepsThree(t *testing.T) {
 	backups := filepath.Join(dir, "backups")
 	var last string
 	for i := range 4 {
-		p, err := Backup(db, backups, at.AddDate(0, 0, i))
+		p, err := Backup(context.Background(), db, backups, at.AddDate(0, 0, i))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -61,11 +69,360 @@ func TestBackupWritesAConsistentCopyAndKeepsThree(t *testing.T) {
 	if len(names) != KeepBackups {
 		t.Fatalf("kept %d: %v", len(names), names)
 	}
+	for _, p := range append(names, backups) {
+		if st, err := os.Stat(p); err != nil || st.Mode().Perm()&0o077 != 0 {
+			t.Errorf("%s: %v, %v; want no group or other bits", p, st.Mode().Perm(), err)
+		}
+	}
 	if err := quickCheck(last); err != nil {
 		t.Fatal(err)
 	}
 	if got := NewestBackup(backups); got != last {
 		t.Fatalf("newest %q, want %q", got, last)
+	}
+	if got := shareIDsIn(t, last); !slices.Equal(got, []string{"s1s1"}) {
+		t.Fatalf("the copy holds %v", got)
+	}
+}
+
+// shareIDsIn opens a copy read-only and answers its share ids in order.
+func shareIDsIn(t *testing.T, path string) []string {
+	t.Helper()
+	c, err := sql.Open("sqlite", fileURI(path)+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	rows, err := c.Query(`SELECT id FROM shares ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := scanStrings(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ids
+}
+
+// setBackupStep makes Backup copy pages a step at a time, running after
+// once after every step, for the length of the test.
+func setBackupStep(t *testing.T, pages int32, after func()) {
+	t.Helper()
+	oldPages, oldAfter := backupStepPages, afterBackupStep
+	backupStepPages, afterBackupStep = pages, after
+	t.Cleanup(func() { backupStepPages, afterBackupStep = oldPages, oldAfter })
+}
+
+// readAll answers each file's bytes by path.
+func readAll(t *testing.T, paths []string) map[string][]byte {
+	t.Helper()
+	out := map[string][]byte{}
+	for _, p := range paths {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[p] = b
+	}
+	return out
+}
+
+// sameFiles fails the test unless dir's copies are exactly want, byte for
+// byte, and dir holds no part file.
+func sameFiles(t *testing.T, dir string, want map[string][]byte) {
+	t.Helper()
+	got := backups(dir)
+	if len(got) != len(want) {
+		t.Fatalf("copies %v, want %d", got, len(want))
+	}
+	for _, p := range got {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(b, want[p]) {
+			t.Fatalf("%s changed", p)
+		}
+	}
+	if parts, _ := filepath.Glob(filepath.Join(dir, "*.part")); len(parts) != 0 {
+		t.Fatalf("part files left: %v", parts)
+	}
+}
+
+// corruptLastPage overwrites the database's last page, which the open's
+// own reads never reach.
+func corruptLastPage(t *testing.T, path string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	header := make([]byte, 100)
+	if _, err := f.ReadAt(header, 0); err != nil {
+		t.Fatal(err)
+	}
+	pageSize := int64(binary.BigEndian.Uint16(header[16:18]))
+	if pageSize == 1 {
+		pageSize = 65536
+	}
+	st, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Size() < 3*pageSize {
+		t.Fatalf("the database has %d bytes, too few pages to damage the last", st.Size())
+	}
+	junk := bytes.Repeat([]byte{0xFF}, int(pageSize))
+	if _, err := f.WriteAt(junk, st.Size()-pageSize); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A copy taken while another connection writes holds the database as it was
+// when the copy began: the read snapshot it copies under is fixed, so the
+// writes neither restart it nor reach it.
+func TestABackupDuringWritesIsOneSnapshot(t *testing.T) {
+	db := openTest(t)
+	seedUser(t, db, "admin")
+	for _, id := range []string{"a1a1", "b2b2", "c3c3"} {
+		seedShare(t, db, id, "admin")
+	}
+	const limit = 100000
+	steps := 0
+	setBackupStep(t, 1, func() {
+		steps++
+		if steps <= limit {
+			seedShare(t, db, fmt.Sprintf("w%06d", steps), "admin")
+		}
+	})
+	p, err := Backup(context.Background(), db, filepath.Join(t.TempDir(), "backups"), at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if steps < 2 || steps > limit {
+		t.Fatalf("the copy took %d steps", steps)
+	}
+	if err := quickCheck(p); err != nil {
+		t.Fatal(err)
+	}
+	if got := shareIDsIn(t, p); !slices.Equal(got, []string{"a1a1", "b2b2", "c3c3"}) {
+		t.Fatalf("the copy holds %v", got)
+	}
+	if !hasShare(t, db, "w000001") {
+		t.Fatal("the writes during the copy did not reach the database")
+	}
+}
+
+// The copy is a plain rollback-journal database: restoring it copies one
+// file, and checking it creates no -wal or -shm beside it.
+func TestTheCopyIsNotInWALMode(t *testing.T) {
+	db := openTest(t)
+	seedUser(t, db, "admin")
+	seedShare(t, db, "s1s1", "admin")
+	dir := filepath.Join(t.TempDir(), "backups")
+	p, err := Backup(context.Background(), db, dir, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := sql.Open("sqlite", fileURI(p)+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mode string
+	err = c.QueryRow(`PRAGMA journal_mode`).Scan(&mode)
+	c.Close()
+	if err != nil || mode != "delete" {
+		t.Fatalf("journal_mode %q, %v", mode, err)
+	}
+	if err := quickCheck(p); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if ok, _ := filepath.Match("hyperdrop-*.db", e.Name()); !ok {
+			t.Errorf("backups/ holds %s", e.Name())
+		}
+	}
+}
+
+// A page the live file holds damaged is copied as it is, and the copy's
+// check catches it: the copy is removed, the older copies stay as they
+// were, and the data directory records that the database owes a check.
+func TestADamagedSourceIsCaughtOnTheCopy(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedUser(t, db, "admin")
+	for i := range 200 {
+		seedShare(t, db, fmt.Sprintf("s%05d", i), "admin")
+	}
+	bdir := filepath.Join(dir, "backups")
+	for i := range 3 {
+		if _, err := Backup(context.Background(), db, bdir, at.AddDate(0, 0, i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	good := readAll(t, backups(bdir))
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	corruptLastPage(t, filepath.Join(dir, FileName))
+
+	db, err = OpenAsIs(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	_, err = Backup(context.Background(), db, bdir, at.AddDate(0, 0, 3))
+	if !errors.Is(err, ErrCopyDamaged) || !errors.Is(err, errCorrupt) {
+		t.Fatalf("got %v, want ErrCopyDamaged", err)
+	}
+	sameFiles(t, bdir, good)
+	data, err := os.ReadFile(filepath.Join(dir, CheckOwedFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var owed struct {
+		At     time.Time `json:"at"`
+		Reason string    `json:"reason"`
+	}
+	if err := json.Unmarshal(data, &owed); err != nil || owed.At.IsZero() || owed.Reason == "" {
+		t.Fatalf("marker %s: %v", data, err)
+	}
+	if st, err := os.Stat(filepath.Join(dir, CheckOwedFile)); err != nil || st.Mode().Perm()&0o077 != 0 {
+		t.Fatalf("marker mode %v, %v", st.Mode().Perm(), err)
+	}
+}
+
+// A backup cut short leaves no part file and no change to the copies, and
+// the connection it read through goes back to the pool out of its
+// transaction.
+func TestACancelledBackupLeavesNothing(t *testing.T) {
+	db := openTest(t)
+	seedUser(t, db, "admin")
+	seedShare(t, db, "s1s1", "admin")
+	dir := filepath.Join(t.TempDir(), "backups")
+	if _, err := Backup(context.Background(), db, dir, at); err != nil {
+		t.Fatal(err)
+	}
+	good := readAll(t, backups(dir))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	setBackupStep(t, 1, cancel)
+	if _, err := Backup(ctx, db, dir, at.AddDate(0, 0, 1)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v, want context.Canceled", err)
+	}
+	sameFiles(t, dir, good)
+	setBackupStep(t, 1024, nil)
+	// Every pooled read connection is free to start a transaction, and the
+	// write connection is not held back by a snapshot left open.
+	for range 16 {
+		if !hasShare(t, db, "s1s1") {
+			t.Fatal("the share is gone")
+		}
+	}
+	seedShare(t, db, "s2s2", "admin")
+	if !hasShare(t, db, "s2s2") {
+		t.Fatal("a write after the cancelled backup did not land")
+	}
+}
+
+// Two backups at once, the daily pass's and an update's, both finish: the
+// second waits for the first rather than removing its part file as stale.
+func TestTwoBackupsAtOnceBothFinish(t *testing.T) {
+	db := openTest(t)
+	seedUser(t, db, "admin")
+	seedShare(t, db, "s1s1", "admin")
+	dir := filepath.Join(t.TempDir(), "backups")
+	second := make(chan error, 1)
+	var once sync.Once
+	setBackupStep(t, 1, func() {
+		once.Do(func() {
+			go func() {
+				_, err := Backup(context.Background(), db, dir, at.AddDate(0, 0, 1))
+				second <- err
+			}()
+			// Long enough for an unserialized second backup to have swept
+			// the part files; a serialized one is still waiting.
+			select {
+			case err := <-second:
+				second <- err
+			case <-time.After(300 * time.Millisecond):
+			}
+		})
+	})
+	if _, err := Backup(context.Background(), db, dir, at); err != nil {
+		t.Fatalf("the first backup: %v", err)
+	}
+	if err := <-second; err != nil {
+		t.Fatalf("the second backup: %v", err)
+	}
+	if got := backups(dir); len(got) != 2 {
+		t.Fatalf("copies %v", got)
+	}
+}
+
+// A part file a crash left behind is removed by the next backup.
+func TestAStalePartIsRemovedByTheNextBackup(t *testing.T) {
+	db := openTest(t)
+	seedUser(t, db, "admin")
+	dir := filepath.Join(t.TempDir(), "backups")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stale := filepath.Join(dir, "hyperdrop-20200101T000000Z.db.part")
+	if err := os.WriteFile(stale, []byte("half a copy"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Backup(context.Background(), db, dir, at); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("the stale part is still there: %v", err)
+	}
+	if got := backups(dir); len(got) != 1 {
+		t.Fatalf("copies %v", got)
+	}
+}
+
+// A serving open whose check passes has paid the check a damaged copy
+// owed, and removes the marker; an open as is checks nothing and keeps it.
+func TestAPassingBootCheckClearsACheckOwed(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedUser(t, db, "admin")
+	db.Close()
+	marker := filepath.Join(dir, CheckOwedFile)
+	if err := os.WriteFile(marker, []byte(`{"at":"2026-09-19T12:00:00Z","reason":"test"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	asIs, err := OpenAsIs(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	asIs.Close()
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("an open as is removed the marker: %v", err)
+	}
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if !db.OpenStats().Checked {
+		t.Fatal("the serving open did not check")
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("the marker survived a passing check: %v", err)
 	}
 }
 
@@ -78,7 +435,7 @@ func TestACorruptDatabaseBootsFromTheNewestGoodBackup(t *testing.T) {
 	id := "s1s1"
 	seedUser(t, db, "admin")
 	seedShare(t, db, id, "admin")
-	if _, err := Backup(db, filepath.Join(dir, "backups"), at); err != nil {
+	if _, err := Backup(context.Background(), db, filepath.Join(dir, "backups"), at); err != nil {
 		t.Fatal(err)
 	}
 	db.Close()
@@ -131,7 +488,7 @@ func TestALostWALIsNotACorruption(t *testing.T) {
 	}
 	seedUser(t, db, "admin")
 	seedShare(t, db, "s1s1", "admin")
-	Backup(db, filepath.Join(dir, "backups"), at)
+	Backup(context.Background(), db, filepath.Join(dir, "backups"), at)
 	seedShare(t, db, "s2s2", "admin")
 	db.Close()
 	os.Remove(filepath.Join(dir, FileName+"-wal"))
@@ -150,7 +507,7 @@ func TestClearRecoveredRemovesTheMarker(t *testing.T) {
 	db, _ := Open(dir)
 	seedUser(t, db, "admin")
 	seedShare(t, db, "s1s1", "admin")
-	Backup(db, filepath.Join(dir, "backups"), at)
+	Backup(context.Background(), db, filepath.Join(dir, "backups"), at)
 	db.Close()
 	corrupt(t, filepath.Join(dir, FileName))
 	db2, err := Open(dir)
@@ -197,7 +554,7 @@ func TestAnUnreadableDatabaseIsNotRecoveredOver(t *testing.T) {
 	}
 	seedUser(t, db, "admin")
 	seedShare(t, db, "s1s1", "admin")
-	Backup(db, filepath.Join(dir, "backups"), at)
+	Backup(context.Background(), db, filepath.Join(dir, "backups"), at)
 	seedShare(t, db, "s2s2", "admin")
 	db.Close()
 	path := filepath.Join(dir, FileName)
@@ -228,7 +585,7 @@ func TestTheMarkerNamesTheBackupsTime(t *testing.T) {
 	db, _ := Open(dir)
 	seedUser(t, db, "admin")
 	seedShare(t, db, "s1s1", "admin")
-	Backup(db, filepath.Join(dir, "backups"), at)
+	Backup(context.Background(), db, filepath.Join(dir, "backups"), at)
 	db.Close()
 	corrupt(t, filepath.Join(dir, FileName))
 	db2, err := Open(dir)
@@ -254,7 +611,7 @@ func TestARestoreInvalidatesEveryOldCursor(t *testing.T) {
 	seedUser(t, db, "admin")
 	mustShare(t, db, CreateOptions{Name: "one", Owner: "admin"})
 	early, _ := db.Cursor()
-	Backup(db, filepath.Join(dir, "backups"), at)
+	Backup(context.Background(), db, filepath.Join(dir, "backups"), at)
 	mustShare(t, db, CreateOptions{Name: "two", Owner: "admin"})
 	mustShare(t, db, CreateOptions{Name: "three", Owner: "admin"})
 	late, _ := db.Cursor()
@@ -291,7 +648,7 @@ func TestTheStoreIsCreatedOwnerOnly(t *testing.T) {
 	}
 	seedUser(t, db, "admin")
 	backups := filepath.Join(dir, "backups")
-	backup, err := Backup(db, backups, at)
+	backup, err := Backup(context.Background(), db, backups, at)
 	if err != nil {
 		t.Fatal(err)
 	}

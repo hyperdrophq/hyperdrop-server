@@ -1,7 +1,9 @@
 package metadb
 
 import (
+	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,7 +16,10 @@ import (
 	"strings"
 	"time"
 
+	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
+
+	"hyperdrop/server/internal/fsatomic"
 )
 
 // KeepBackups bounds the backup directory: the newest this many copies stay.
@@ -63,37 +68,188 @@ func BackupTime(path string) time.Time {
 	return t
 }
 
-// Backup writes a consistent copy of the database (VACUUM INTO, which reads
-// through the same connection as every query and needs no lock on writers)
-// to <dir>/hyperdrop-<UTC time>.db and prunes the directory to KeepBackups.
-func Backup(db *DB, dir string, now time.Time) (string, error) {
+// ErrCopyDamaged is what Backup answers when the finished copy fails its
+// check. The copy holds the live file's own pages, so the damage is the
+// live file's: the copy is removed, the older copies stay, and the data
+// directory gains CheckOwedFile.
+var ErrCopyDamaged = errors.New("the database copy failed its check")
+
+// CheckOwedFile is the marker a copy that failed its check leaves in the
+// data directory, {"at":…, "reason":…}: the live database owes a check. A
+// serving open whose check passes removes it.
+const CheckOwedFile = "check-owed"
+
+// backupStepPages is how many pages one step of the copy moves; the copy
+// checks its context between steps. A variable so a test can shrink it.
+var backupStepPages int32 = 1024
+
+// afterBackupStep, when set, runs after every step of the copy: the tests'
+// seam for writing or cancelling while a copy is under way.
+var afterBackupStep func()
+
+// backuper is the driver connection's online backup.
+type backuper interface {
+	NewBackup(dstURI string) (*sqlite.Backup, error)
+}
+
+// Backup writes a consistent copy of the database to
+// <dir>/hyperdrop-<UTC time>.db and prunes the directory to KeepBackups.
+// The copy is SQLite's online backup, a sequential page copy under one read
+// snapshot on a read-pool connection (copyTo), so writers are never held
+// back and nothing they commit meanwhile reaches the copy. It is written as
+// a part file (one an earlier backup left is removed first), checked with
+// quick_check, made durable and only then renamed into place, and only then
+// are older copies pruned. A copy that fails its check answers
+// ErrCopyDamaged and leaves CheckOwedFile; a cancelled ctx answers its
+// error. Either way the part file is removed and the copies stay as they
+// were. One backup runs at a time; another waits for it.
+func Backup(ctx context.Context, db *DB, dir string, now time.Time) (string, error) {
+	db.backupMu.Lock()
+	defer db.backupMu.Unlock()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
+	removeParts(dir)
 	name := backupName(dir, now)
 	tmp := name + ".part"
-	os.Remove(tmp)
-	// VACUUM INTO writes into an empty file it is given, which keeps the
-	// copy owner-only like the database it copies.
+	// The copy is written into an empty file it is given, which keeps it
+	// owner-only like the database it copies.
 	if err := createOwnerOnly(tmp); err != nil {
 		return "", err
 	}
-	// VACUUM refuses to run inside a transaction, so this is the one
-	// statement that bypasses db.read.
-	_, err := db.r.Exec(`VACUUM INTO ?`, tmp)
-	if err != nil {
-		os.Remove(tmp)
+	if err := db.copyTo(ctx, tmp); err != nil {
+		removePart(tmp)
+		return "", fmt.Errorf("backup: %w", err)
+	}
+	if err := quickCheck(tmp); err != nil {
+		removePart(tmp)
+		if errors.Is(err, errCorrupt) {
+			db.markCheckOwed(err)
+			return "", fmt.Errorf("%w: %w", ErrCopyDamaged, err)
+		}
+		return "", fmt.Errorf("backup: checking the copy: %w", err)
+	}
+	if err := syncFile(tmp); err != nil {
+		removePart(tmp)
 		return "", fmt.Errorf("backup: %w", err)
 	}
 	if err := os.Rename(tmp, name); err != nil {
-		os.Remove(tmp)
+		removePart(tmp)
 		return "", err
 	}
+	syncDir(dir)
 	all := backups(dir)
 	for _, old := range all[:max(0, len(all)-KeepBackups)] {
 		os.Remove(old)
 	}
 	return name, nil
+}
+
+// copyTo copies the database page by page into the empty file at path,
+// backupStepPages at a time, checking ctx between steps. One read-pool
+// connection holds a read transaction across every step, so every page
+// comes from one snapshot: a write on another connection neither restarts
+// the copy nor reaches it. The finished copy is switched from WAL, which it
+// inherits from the live file's header, to a rollback journal, so it is one
+// plain file that opens without -wal or -shm companions.
+func (db *DB) copyTo(ctx context.Context, path string) error {
+	conn, err := db.r.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `BEGIN`); err != nil {
+		return err
+	}
+	defer func() {
+		if _, err := conn.ExecContext(context.WithoutCancel(ctx), `ROLLBACK`); err != nil {
+			// A connection still inside the transaction would pin its
+			// snapshot and refuse the next BEGIN, so it leaves the pool.
+			conn.Raw(func(any) error { return driver.ErrBadConn })
+		}
+	}()
+	// BEGIN is deferred: this first read opens the snapshot the copy reads.
+	var tables int
+	if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema`).Scan(&tables); err != nil {
+		return err
+	}
+	return conn.Raw(func(dc any) error {
+		b, err := dc.(backuper).NewBackup(fileURI(path))
+		if err != nil {
+			return err
+		}
+		for more := true; more; {
+			if err := ctx.Err(); err != nil {
+				b.Finish()
+				return err
+			}
+			if more, err = b.Step(backupStepPages); err != nil {
+				b.Finish()
+				return err
+			}
+			if afterBackupStep != nil {
+				afterBackupStep()
+			}
+		}
+		dst, err := b.Commit()
+		if err != nil {
+			return err
+		}
+		_, err = dst.(driver.ExecerContext).ExecContext(context.WithoutCancel(ctx), `PRAGMA journal_mode=DELETE`, nil)
+		return errors.Join(err, dst.Close())
+	})
+}
+
+// partPattern matches a copy being written and the journal SQLite keeps
+// beside it while it writes.
+const partPattern = "hyperdrop-*.db.part*"
+
+// removeParts removes every part file in dir: what a backup cut short by a
+// crash left behind, which no boot reads.
+func removeParts(dir string) {
+	parts, _ := filepath.Glob(filepath.Join(dir, partPattern))
+	for _, p := range parts {
+		os.Remove(p)
+	}
+}
+
+// removePart removes one part file and its journal.
+func removePart(tmp string) {
+	for _, suffix := range []string{"", "-journal", "-wal", "-shm"} {
+		os.Remove(tmp + suffix)
+	}
+}
+
+// markCheckOwed records in the data directory that the live database owes
+// a check, and why. A marker that cannot be written is logged: the error
+// the caller answers carries the damage either way.
+func (db *DB) markCheckOwed(reason error) {
+	data, _ := json.Marshal(struct {
+		At     time.Time `json:"at"`
+		Reason string    `json:"reason"`
+	}{time.Now().UTC(), reason.Error()})
+	if err := fsatomic.Write(filepath.Join(db.dataDir, CheckOwedFile), data); err != nil {
+		log.Printf("database: recording that a check is owed: %v", err)
+	}
+}
+
+// syncFile flushes path's bytes to the disk.
+func syncFile(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	err = f.Sync()
+	return errors.Join(err, f.Close())
+}
+
+// syncDir makes a rename in dir durable. A failed sync leaves a whole file
+// under one name or the other, so it is not an error.
+func syncDir(dir string) {
+	if d, err := os.Open(dir); err == nil {
+		d.Sync()
+		d.Close()
+	}
 }
 
 // backups lists the directory's copies oldest first; the names sort by time.
