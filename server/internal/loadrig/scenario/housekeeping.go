@@ -30,7 +30,7 @@ var housekeepingScenario = Scenario{
 	Name: "housekeeping",
 	About: "The first housekeeping pass on a volume whose expired shares are due: what each step took, how many " +
 		"shares it removed, and the listing page and a public download in a loop while it runs, beside the same " +
-		"two after it.",
+		"two after it, and the integrity scan's time when the process has logged one by the end.",
 	NeedsLocal: true,
 	Run:        housekeeping,
 }
@@ -181,6 +181,7 @@ func housekeeping(ctx context.Context, e Env, rec *report.Recorder) error {
 			return errStopped
 		}
 	}
+	recordIntegrity(e.Target, rec)
 	return nil
 }
 

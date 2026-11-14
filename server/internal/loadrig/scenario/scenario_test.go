@@ -540,6 +540,24 @@ func TestBootLinesRecordAsSecondsAndAMissingOneIsNotAvailable(t *testing.T) {
 	}
 }
 
+func TestTheIntegrityScanRecordsAsSecondsOnlyWhenLogged(t *testing.T) {
+	rec := report.NewRecorder()
+	recordIntegrity(bootLogTarget{lines: []string{
+		"housekeeping first pass: 2.1s (expiry 1.5s)",
+		"integrity scan: 4m30.25s (5800000 files, 0 missing)",
+	}}, rec)
+	sc := rec.Scenario("startup", time.Second)
+	if v, ok := valueNamed(sc, valIntegrity); !ok || v.NotAvailable != "" || math.Abs(v.V-270.25) > 1e-6 || v.Unit != "s" {
+		t.Fatalf("%q = %+v, want 270.25 s", valIntegrity, v)
+	}
+
+	rec = report.NewRecorder()
+	recordIntegrity(bootLogTarget{lines: []string{"housekeeping first pass: 2.1s (expiry 1.5s)"}}, rec)
+	if v, ok := valueNamed(rec.Scenario("startup", time.Second), valIntegrity); ok {
+		t.Fatalf("a process that logged no scan records %+v", v)
+	}
+}
+
 // dyingTarget stops the server it wraps once the rig has asked for its
 // address after more than calls requests.
 type dyingTarget struct {

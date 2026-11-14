@@ -146,9 +146,10 @@ func bootPass(db *metadb.DB, store *sharefs.FS) {
 
 // upkeep is the status writer, the HTTPS listener's PROXY header record,
 // the housekeeping pass, which startUpkeep builds and the API phase starts
-// (startHousekeeping), what a damaged daily copy does (owed), and the count
-// of the background work that holds a database connection (background),
-// which closeVolume waits for.
+// (startHousekeeping, and the integrity scan's own loop, startIntegrity),
+// what a damaged daily copy does (owed), and the count of the background
+// work that holds a database connection (background), which closeVolume
+// waits for.
 type upkeep struct {
 	status       *statusWriter
 	proxyHeaders *proxyWatch
@@ -190,9 +191,9 @@ var housekeepStopLimit = 10 * time.Second
 
 // background runs fn in a goroutine that wait counts. The goroutines the
 // boot starts that query the database for longer than a request does
-// (housekeeping and the sealed-password sweep) run here and return once the
-// context they were handed ends; the API's own background work is joined by
-// its Drain, which serveUntilShutdown calls.
+// (housekeeping, the integrity scan and the sealed-password sweep) run here
+// and return once the context they were handed ends; the API's own background
+// work is joined by its Drain, which serveUntilShutdown calls.
 func (u upkeep) background(fn func()) {
 	u.bg.Add(1)
 	go func() {
@@ -241,7 +242,7 @@ func closeVolume(db *metadb.DB, u upkeep) {
 
 // startUpkeep records this process in the status file, starts the PROXY
 // header record's minute tick and builds the housekeeping pass over vol,
-// which it leaves unstarted.
+// which it leaves unstarted, with the last integrity scan's count loaded.
 func startUpkeep(bc bootConfig, vol api.Backend) upkeep {
 	missingFiles := new(atomic.Int64)
 	status := newStatusWriter(bc.StatusFile)
@@ -257,6 +258,15 @@ func startUpkeep(bc bootConfig, vol api.Backend) upkeep {
 		}
 	}()
 	pass := &housekeep.Pass{DB: vol.DB, FS: vol.FS, DataDir: bc.DataDir, MissingFiles: missingFiles}
+	// The last integrity scan's count reaches the health verdict and the
+	// status file before the listener opens, so a restart does not hide a
+	// warning until the next scan.
+	if err := pass.LoadIntegrity(); err != nil {
+		log.Printf("integrity scan record: %v", err)
+	}
+	if n := int(missingFiles.Load()); n > 0 {
+		status.Update(func(s *Status) { s.MissingFiles = n })
+	}
 	owed := &owedCheck{supervised: bc.Supervised, checked: vol.DB.OpenStats().Checked}
 	return upkeep{status: status, proxyHeaders: proxyHeaders, pass: pass, missingFiles: missingFiles, owed: owed, bg: new(sync.WaitGroup)}
 }
@@ -288,10 +298,48 @@ func (u upkeep) startHousekeeping(ctx context.Context) {
 				}
 				log.Printf("database: %v; the next start checks it and restores the newest good backup", res.BackupErr)
 			}
-			if res.MissingChecked {
-				n := int(u.missingFiles.Load())
-				u.status.Update(func(s *Status) { s.MissingFiles = n })
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(housekeep.Interval):
 			}
+		}
+	})
+}
+
+// startIntegrity runs the integrity scan in its own background loop, apart
+// from the housekeeping pass, whose five-minute steps it would otherwise hold
+// up for as long as it reads the volume. It first recounts what every share's
+// tiles and poster occupy (housekeep.Pass.RecountSidecars), which the quota
+// counts from memory, then every housekeep.Interval asks the database
+// whether a scan is due (housekeep.Pass.IntegrityDue) and, when one is,
+// scans, logs its line, publishes the count to the health verdict and the
+// status file, and recounts again unless it recounted at this start: the
+// disk is awake for the scan, and the recount corrects any drift. When ctx
+// ends the recount or the scan under way stops at its next check, records
+// nothing, and the loop returns.
+func (u upkeep) startIntegrity(ctx context.Context) {
+	u.background(func() {
+		u.pass.RecountSidecars(ctx)
+		recounted := true
+		for ctx.Err() == nil {
+			due, err := u.pass.IntegrityDue(time.Now())
+			if err != nil {
+				log.Printf("integrity scan record: %v", err)
+			}
+			if due {
+				res := u.pass.Integrity(ctx)
+				if res.Cancelled {
+					log.Printf("integrity scan stopped for shutdown after %s (%d files checked)", bootDuration(res.Took), res.Files)
+					return
+				}
+				log.Print(res.Line())
+				u.status.Update(func(s *Status) { s.MissingFiles = res.Missing })
+				if !recounted {
+					u.pass.RecountSidecars(ctx)
+				}
+			}
+			recounted = false
 			select {
 			case <-ctx.Done():
 				return
@@ -449,8 +497,8 @@ func prepareServices(bc bootConfig) webClient {
 }
 
 // startAPI builds the API handler, then starts the web client's fetch, the
-// self-update switch's watch, housekeeping and the sealed-password sweep, in
-// that order.
+// self-update switch's watch, housekeeping, the integrity scan and the
+// sealed-password sweep, in that order.
 func startAPI(ctx context.Context, bc bootConfig, vol api.Backend, up upkeep, addr addressing, web webClient) *api.Server {
 	// The port /api/local-addresses joins onto the server's private
 	// addresses. bc.HTTPSAddr is always host:port shaped (":443" default),
@@ -505,6 +553,7 @@ func startAPI(ctx context.Context, bc bootConfig, vol api.Backend, up upkeep, ad
 	// API's preparing tracker whether a sender is still making a share's
 	// bytes.
 	up.startHousekeeping(ctx)
+	up.startIntegrity(ctx)
 	// A readable password copy that no longer opens beside its row's hash
 	// (the previous release changed or removed the hash, or the copy came
 	// from another server's volume) is cleared once per boot, in the

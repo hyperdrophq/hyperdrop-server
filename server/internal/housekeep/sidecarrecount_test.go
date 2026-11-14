@@ -2,18 +2,18 @@ package housekeep
 
 import (
 	"bytes"
+	"context"
 	"image"
 	"image/jpeg"
 	"testing"
-	"time"
 
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/sharefs"
 )
 
-// The quota's count of tiles and posters lives in memory, so the first pass after
-// a start is what brings it back from the disk.
-func TestTheFirstPassLearnsWhatTilesAndPostersOccupy(t *testing.T) {
+// The quota's count of tiles and posters lives in memory, so the recount a
+// process runs at its start is what brings it back from the disk.
+func TestTheRecountLearnsWhatTilesAndPostersOccupy(t *testing.T) {
 	x := setup(t)
 	id := x.share(t, metadb.CreateOptions{}).ID
 	var buf bytes.Buffer
@@ -30,9 +30,8 @@ func TestTheFirstPassLearnsWhatTilesAndPostersOccupy(t *testing.T) {
 	if got := fresh.SidecarBytes("alice"); got != 0 {
 		t.Fatalf("a fresh process knows %d", got)
 	}
-	x.fs = fresh
-	x.pass(time.Now())
+	(&Pass{DB: x.db, FS: fresh}).RecountSidecars(context.Background())
 	if got, want := fresh.SidecarBytes("alice"), int64(buf.Len()); got != want {
-		t.Fatalf("after the pass: %d, want %d", got, want)
+		t.Fatalf("after the recount: %d, want %d", got, want)
 	}
 }

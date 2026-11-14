@@ -297,32 +297,6 @@ func (f *FS) Stat(id, rel string) (os.FileInfo, error) {
 	return fi, nil
 }
 
-// FileMissing answers whether a stored file's bytes are absent: its share
-// directory or the file itself does not exist, or what stands there is not a
-// regular file. Any other failure to look (permission, I/O) is returned as an
-// error and says nothing about the file.
-func (f *FS) FileMissing(id, rel string) (bool, error) {
-	if !shareid.ValidRelPath(rel) {
-		return false, ErrBadPath
-	}
-	root, err := f.root(id)
-	if errors.Is(err, ErrNotFound) {
-		return true, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	defer root.Close()
-	fi, err := root.Stat(fileRel(rel))
-	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-		return true, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return !fi.Mode().IsRegular(), nil
-}
-
 // pruneEmptyParents removes emptied directories above rel up to, never
 // including, files/.
 func pruneEmptyParents(r *os.Root, rel string) {

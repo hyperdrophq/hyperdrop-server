@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -39,8 +38,7 @@ const (
 	// writes another.
 	BackupInterval = 24 * time.Hour
 	// MissingInterval is how long a count of stored files missing from disk
-	// stands before a pass counts again. The first pass of a process always
-	// counts.
+	// stands before the integrity scan counts again (IntegrityDue).
 	MissingInterval = 24 * time.Hour
 	// RecoveredMarkerAge is how long the recovered marker (a boot that
 	// restored the database from a backup) stays for the health verdict.
@@ -67,18 +65,24 @@ type Pass struct {
 	// bytes are still being made. Nil means no such reports exist.
 	Alive func(shareID string, since time.Time) bool
 	// MissingFiles, when set, receives the latest count of stored files
-	// missing from disk, for the health verdict to read.
+	// missing from disk, for the health verdict to read: the stored one
+	// (LoadIntegrity), then each finished scan's (Integrity).
 	MissingFiles *atomic.Int64
 
-	lastMissing time.Time
+	// scannedAt is when this process's last finished integrity scan
+	// started, zero before one finishes. It and beforeCheck belong to the
+	// integrity scan alone, which runs beside Run in its own goroutine; no
+	// step of Run reads them.
+	scannedAt time.Time
 	// ran is whether a Run has completed, so the next one is not the first.
 	ran bool
 	// stalledAfter is the last pending row the stalled sweep examined, which
 	// the next pass continues after; zero starts from the oldest.
 	stalledAfter metadb.PendingRef
-	// beforeStat, when set, runs before the integrity scan stats a file: the
-	// tests' seam between reading a batch of rows and the disk.
-	beforeStat func(shareID, rel string)
+	// beforeCheck, when set, runs before the integrity scan checks a piece
+	// of one share's rows on disk: the tests' seam between reading the rows
+	// and the disk.
+	beforeCheck func(shareID string, rels []string)
 	// afterRows, when set, runs after a removed share's rows went and before
 	// its directory goes: the tests' seam between the two halves.
 	afterRows func(shareID string)
@@ -126,11 +130,6 @@ type Result struct {
 	OptimizeErr      error
 	BackedUp         bool
 	BackupErr        error
-	// MissingChecked is whether this pass counted stored files missing from
-	// disk (once a day, and on a process's first pass); MissingFiles is the
-	// count.
-	MissingChecked bool
-	MissingFiles   int
 
 	// Steps is how long each step that ran took, in run order; Took is the
 	// whole pass. First is set on the process's first pass.
@@ -208,9 +207,6 @@ func (r Result) Lines() []string {
 	add(r.WebSessions, r.WebSessionsErr, "removed expired sessions:", "web sessions")
 	add(r.SignInEvents, r.SignInEventsErr, "removed old records:", "sign-in records")
 	add(r.ActivitySpans, r.ActivitySpansErr, "removed old spans:", "activity spans")
-	if r.MissingFiles > 0 {
-		out = append(out, fmt.Sprintf("integrity: %d stored file(s) missing from disk", r.MissingFiles))
-	}
 	if r.OptimizeErr != nil {
 		out = append(out, fmt.Sprintf("optimize: %v", r.OptimizeErr))
 	}
@@ -238,18 +234,18 @@ func (p *Pass) now() time.Time {
 // Run performs one pass. Every step asks the database or memory whether it
 // has work and reads the disk only for the shares a query or that memory
 // named, so a volume with nothing due costs no syscalls under shares/ and a
-// NAS disk can stay spun down between requests. Stalled uploads are swept
-// with their rows first, and then the parts no pending row leads to, which
-// the boot pass would otherwise be the only one to remove; then the
-// commits whose renames failed after their rows are finished, and the
-// open publishes nothing has written to for the same window go. They go
-// before empty shares, deliberately: removing a dead pending row or a
-// quiet publish is what leaves a share with nothing, and the empty sweep
-// then removes it in the same pass rather than an hour later.
+// NAS disk can stay spun down between requests. The integrity scan, which
+// reads every stored file, is not a step: it runs in its own loop
+// (Integrity). Stalled uploads are swept with their rows first, and then the
+// parts no pending row leads to, which the boot pass would otherwise be the
+// only one to remove; then the commits whose renames failed after their rows
+// are finished, and the open publishes nothing has written to for the same
+// window go. They go before empty shares, deliberately: removing a dead
+// pending row or a quiet publish is what leaves a share with nothing, and the
+// empty sweep then removes it in the same pass rather than an hour later.
 //
 // ctx stops the pass: it is checked before every step, between the shares
-// the expiry and empty sweeps remove, between the stalled sweep's rows,
-// between the integrity scan's files and the sidecar recount's shares, and
+// the expiry and empty sweeps remove, between the stalled sweep's rows, and
 // between the backup copy's page steps. A share whose rows went loses its
 // directory before the next check, so a stop never leaves rows-less bytes
 // the boot pass would have to find. A pass cancelled before it starts runs
@@ -313,94 +309,11 @@ func (p *Pass) Run(ctx context.Context) Result {
 			p.expireRecovered(now)
 		})
 	}
-	if now.Sub(p.lastMissing) >= MissingInterval {
-		step("integrity", func() {
-			missing, done := p.countMissing(ctx)
-			if !done {
-				return
-			}
-			p.recountSidecars(ctx)
-			// The schedule moves and the count is published only for a scan
-			// of the whole volume: a stopped one leaves the earlier count and
-			// owes the next pass a scan.
-			p.lastMissing = now
-			r.MissingChecked = true
-			r.MissingFiles = missing
-			if p.MissingFiles != nil {
-				p.MissingFiles.Store(int64(missing))
-			}
-		})
-	}
 	if ctx.Err() != nil {
 		r.Cancelled = true
 	}
 	r.Took = time.Since(start)
 	return r
-}
-
-// recountSidecars reads what every share's tiles and poster occupy from the disk,
-// which is how a process learns the count the quota charges them by and how it
-// corrects any drift (sharefs.SidecarBytes). It shares the integrity scan's
-// schedule, the first pass after a start included: both read the whole volume.
-// ctx stops it between shares.
-func (p *Pass) recountSidecars(ctx context.Context) {
-	err := p.DB.EachShareOwner(func(id, owner string) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		p.FS.RecountSidecars(id, owner)
-		return nil
-	})
-	if err != nil && ctx.Err() == nil {
-		log.Printf("sidecar recount: %v", err)
-	}
-}
-
-// countMissing stats every stored file's bytes and answers how many are
-// absent. Rows stream in batches, so memory does not grow with the volume,
-// and an absent file counts only once a one-row lookup shows its row still
-// stands committed. A stat or lookup that fails for any reason but absence
-// says nothing about the file and is not counted; the first such failure of
-// a pass is logged. ctx stops the scan between files, and done is false
-// when it did.
-func (p *Pass) countMissing(ctx context.Context) (missing int, done bool) {
-	var statErr error
-	err := p.DB.EachStoredFile(func(shareID, rel string) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if p.beforeStat != nil {
-			p.beforeStat(shareID, rel)
-		}
-		gone, err := p.FS.FileMissing(shareID, rel)
-		switch {
-		case err != nil:
-			if statErr == nil {
-				statErr = fmt.Errorf("%s/%s: %w", shareID, rel, err)
-			}
-		case gone:
-			// The rows were read a batch ago: a file whose row has since
-			// gone (its share or the file deleted) or gone back to pending
-			// (a replace) is not missing.
-			f, err := p.DB.File(shareID, rel)
-			if err == nil && !f.Pending {
-				missing++
-			} else if err != nil && !errors.Is(err, metadb.ErrNotFound) && statErr == nil {
-				statErr = fmt.Errorf("%s/%s: %w", shareID, rel, err)
-			}
-		}
-		return nil
-	})
-	if ctx.Err() != nil {
-		return missing, false
-	}
-	if err != nil {
-		log.Printf("integrity scan: %v", err)
-	}
-	if statErr != nil {
-		log.Printf("integrity scan: some files could not be checked, first: %v", statErr)
-	}
-	return missing, true
 }
 
 // backup writes a copy when the newest one is older than BackupInterval.

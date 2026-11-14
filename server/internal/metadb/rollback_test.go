@@ -576,6 +576,54 @@ func TestTheSettingRollsBackUnread(t *testing.T) {
 	}
 }
 
+// The last integrity scan is one meta row the previous release never
+// names. It opens, serves and edits a setting of a volume holding it, and
+// this tree reads the record back unchanged.
+func TestTheRollbackReleaseIgnoresTheIntegrityRecord(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.CreateUser("owner", "pw-owner", RoleAdmin, Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	scan := IntegrityScan{At: time.Unix(0, time.Now().UnixNano()), Files: 58, Missing: 3}
+	if err := db.RecordIntegrityScan(scan); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	prev, err := prevrelease.Open(dir)
+	if err != nil {
+		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+	}
+	if _, err := prev.User("owner"); err != nil {
+		t.Fatalf("server %s reads the account: %v", prevrelease.Version, err)
+	}
+	if err := prev.SetSetting("webapp.fetchedFor", "1.4.0"); err != nil {
+		t.Fatalf("server %s edits a setting: %v", prevrelease.Version, err)
+	}
+	if err := prev.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatalf("this tree reopens the volume: %v", err)
+	}
+	defer db.Close()
+	got, ok, err := db.LastIntegrityScan()
+	if err != nil || !ok || !got.At.Equal(scan.At) || got.Files != scan.Files || got.Missing != scan.Missing {
+		t.Fatalf("the record reads back as %+v, %v, %v; want %+v", got, ok, err, scan)
+	}
+	if v, ok, err := db.Setting("webapp.fetchedFor"); err != nil || !ok || v != "1.4.0" {
+		t.Fatalf("the previous release's setting reads back as %q, %v, %v", v, ok, err)
+	}
+}
+
 // A clean close's record never outlives a write by the previous release: a
 // rollback to it serves the volume, which ignores the record, and the
 // rename it makes moves the file's modification time, so the next open of

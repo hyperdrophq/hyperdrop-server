@@ -94,7 +94,7 @@ var startupScenario = Scenario{
 	Name: "startup",
 	About: "A restart on the volume: how long until the server answers healthy and what each boot phase took, " +
 		"until its first housekeeping pass is logged and what each of that pass's steps took, its peak memory up to then, " +
-		"and its memory 30 s later.",
+		"its memory 30 s later, and the integrity scan's time when the process has logged one by then.",
 	NeedsLocal: true,
 	Run:        startup,
 }
@@ -139,5 +139,6 @@ func startup(ctx context.Context, e Env, rec *report.Recorder) error {
 	} else {
 		rec.NotAvailable(name, "the server's memory is not readable")
 	}
+	recordIntegrity(e.Target, rec)
 	return nil
 }

@@ -14,9 +14,10 @@ type sidecarCount struct {
 // The count lives in memory and comes from the disk: a row would mean a durable
 // commit per tile, which a tile's own write skips on purpose (SetThumb), and the
 // disk is what a rollback to an older server leaves correct. A process learns it
-// from RecountSidecars, so until the first housekeeping pass after a start this
-// answers low, and the quota is lenient by that much. A delta landing during a
-// share's recount can be lost until the next pass, by at most one tile's size.
+// from RecountSidecars, which the integrity loop runs at its start and after each
+// later scan, so until the recount at a start this answers low, and the quota is
+// lenient by that much. A delta landing during a share's recount can be lost
+// until the next recount, by at most one tile's size.
 func (f *FS) SidecarBytes(owner string) int64 {
 	f.sidecarMu.Lock()
 	defer f.sidecarMu.Unlock()

@@ -370,7 +370,30 @@ const (
 	firstPassPrefix = "housekeeping first pass: "
 	removedPrefix   = "expiry sweep: "
 	removedVerb     = "removed expired shares: "
+	// integrityPrefix starts the line a finished integrity scan logs
+	// (housekeep.IntegrityResult.Line): "<prefix><took> (<files> files,
+	// <missing> missing)". No other line the server logs starts with it.
+	integrityPrefix = "integrity scan: "
+
+	valIntegrity = "integrity scan"
 )
+
+// recordIntegrity records how long the current server process's integrity
+// scan took, in seconds, when it has logged one by now; a process that has
+// not (no scan was due, or it is still under way) records nothing.
+func recordIntegrity(t target.Target, rec *report.Recorder) {
+	line, ok := logged(t, integrityPrefix)
+	if !ok {
+		return
+	}
+	took, _, _ := strings.Cut(strings.TrimPrefix(line, integrityPrefix), " ")
+	d, err := time.ParseDuration(took)
+	if err != nil {
+		rec.NotAvailable(valIntegrity, fmt.Sprintf("the server logged %q", line))
+		return
+	}
+	rec.Value(valIntegrity, d.Seconds(), "s")
+}
 
 type passStep struct {
 	name string

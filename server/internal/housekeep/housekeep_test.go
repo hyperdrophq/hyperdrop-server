@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -618,81 +617,6 @@ func TestThePassPrunesOldActivitySpans(t *testing.T) {
 	}
 }
 
-func TestPassCountsStoredFilesMissingFromDisk(t *testing.T) {
-	x := setup(t)
-	d := x.share(t, metadb.CreateOptions{})
-	x.upload(t, d.ID, "a.txt", "a")
-	x.upload(t, d.ID, "dir/b.txt", "b")
-	x.upload(t, d.ID, "c.txt", "c")
-	if r := x.pass(x.now); !r.MissingChecked || r.MissingFiles != 0 {
-		t.Fatalf("intact volume: checked=%v missing=%d, want true 0", r.MissingChecked, r.MissingFiles)
-	}
-	if err := os.Remove(filepath.Join(x.shareDir(d.ID), "files", "dir", "b.txt")); err != nil {
-		t.Fatal(err)
-	}
-	p := &Pass{DB: x.db, FS: x.fs, Now: func() time.Time { return x.now }}
-	if r := p.Run(context.Background()); r.MissingFiles != 1 {
-		t.Fatalf("one file deleted: missing=%d, want 1", r.MissingFiles)
-	}
-	// A second pass inside the interval does not scan again.
-	if r := p.Run(context.Background()); r.MissingChecked {
-		t.Fatal("scanned twice within a day")
-	}
-	p.Now = func() time.Time { return x.now.Add(MissingInterval) }
-	if r := p.Run(context.Background()); !r.MissingChecked || r.MissingFiles != 1 {
-		t.Fatalf("a day later: checked=%v missing=%d, want true 1", r.MissingChecked, r.MissingFiles)
-	}
-}
-
-// A share deleted after the scan read its rows is gone on purpose, and its
-// files are not counted as missing.
-func TestMissingFilesSkipsAShareDeletedDuringTheScan(t *testing.T) {
-	x := setup(t)
-	kept := x.share(t, metadb.CreateOptions{})
-	x.upload(t, kept.ID, "a.txt", "a")
-	x.upload(t, kept.ID, "b.txt", "b")
-	gone := x.share(t, metadb.CreateOptions{})
-	x.upload(t, gone.ID, "c.txt", "c")
-	x.upload(t, gone.ID, "d.txt", "d")
-	if err := os.Remove(filepath.Join(x.shareDir(kept.ID), "files", "b.txt")); err != nil {
-		t.Fatal(err)
-	}
-	p := &Pass{DB: x.db, FS: x.fs, Now: func() time.Time { return x.now }}
-	deleted := false
-	p.beforeStat = func(shareID, rel string) {
-		if shareID != gone.ID || deleted {
-			return
-		}
-		deleted = true
-		if err := x.db.DeleteShare(gone.ID); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.RemoveAll(x.shareDir(gone.ID)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if r := p.Run(context.Background()); r.MissingFiles != 1 || !deleted {
-		t.Fatalf("missing=%d deleted=%v, want 1 true (only kept/b.txt)", r.MissingFiles, deleted)
-	}
-}
-
-func TestMissingFilesIgnoresPendingRowsAndPublishesTheCount(t *testing.T) {
-	x := setup(t)
-	d := x.share(t, metadb.CreateOptions{})
-	x.upload(t, d.ID, "a.txt", "a")
-	if _, err := x.db.DeclareFile(d.ID, "pending.txt", 5); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(filepath.Join(x.shareDir(d.ID), "files", "a.txt")); err != nil {
-		t.Fatal(err)
-	}
-	var shared atomic.Int64
-	p := &Pass{DB: x.db, FS: x.fs, Now: func() time.Time { return x.now }, MissingFiles: &shared}
-	if r := p.Run(context.Background()); r.MissingFiles != 1 || shared.Load() != 1 {
-		t.Fatalf("missing=%d shared=%d, want 1 1 (the pending row is not counted)", r.MissingFiles, shared.Load())
-	}
-}
-
 // A pass examines a bounded batch of pending rows and the next pass takes
 // up after it: a row a pass keeps (a live upload) does not hide the rows
 // behind it from every pass.
@@ -754,7 +678,7 @@ func TestTheFirstPassAlwaysReportsItsTiming(t *testing.T) {
 	for _, s := range res.Steps {
 		names = append(names, s.Name)
 	}
-	want := []string{"reservations", "scheduled", "expiry", "expiry-rows", "expiry-dirs", "stalled", "publishes", "empty", "prunes", "optimize", "integrity"}
+	want := []string{"reservations", "scheduled", "expiry", "expiry-rows", "expiry-dirs", "stalled", "publishes", "empty", "prunes", "optimize"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("steps = %v, want %v", names, want)
 	}
@@ -766,50 +690,11 @@ func TestASlowPassNamesItsSteps(t *testing.T) {
 		{"expiry-rows", 2 * time.Second},
 		{"expiry-dirs", 450 * time.Millisecond},
 		{"optimize", 4 * time.Millisecond},
-		{"integrity", 400 * time.Millisecond},
+		{"backup", 400 * time.Millisecond},
 	}}
-	const want = "housekeeping pass: 3s (expiry 2.5s, expiry-rows 2s, expiry-dirs 450ms, integrity 400ms)"
+	const want = "housekeeping pass: 3s (expiry 2.5s, expiry-rows 2s, expiry-dirs 450ms, backup 400ms)"
 	if got := r.Timing(); got != want {
 		t.Fatalf("Timing() = %q, want %q", got, want)
-	}
-}
-
-// A pass whose context ends while the integrity scan reads the volume stops
-// at the next file and publishes no count: a count of part of the volume is
-// not the volume's.
-func TestACancelledPassStopsInsideTheIntegrityScan(t *testing.T) {
-	x := setup(t)
-	d := x.share(t, metadb.CreateOptions{})
-	x.upload(t, d.ID, "a.txt", "a")
-	x.upload(t, d.ID, "b.txt", "b")
-	x.upload(t, d.ID, "c.txt", "c")
-	if err := os.Remove(filepath.Join(x.shareDir(d.ID), "files", "c.txt")); err != nil {
-		t.Fatal(err)
-	}
-	var shared atomic.Int64
-	shared.Store(42)
-	p := &Pass{DB: x.db, FS: x.fs, Now: func() time.Time { return x.now }, MissingFiles: &shared}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	stats := 0
-	p.beforeStat = func(string, string) {
-		stats++
-		cancel()
-	}
-	r := p.Run(ctx)
-	if !r.Cancelled {
-		t.Fatalf("%+v, want Cancelled", r)
-	}
-	if stats != 1 {
-		t.Fatalf("the scan went on to %d files after its context ended, want 1", stats)
-	}
-	if r.MissingChecked || shared.Load() != 42 {
-		t.Fatalf("checked=%v shared=%d, want false and the earlier 42 kept", r.MissingChecked, shared.Load())
-	}
-	// The next pass in the same process owes the scan the cancelled one
-	// did not finish.
-	if r := p.Run(context.Background()); !r.MissingChecked || r.MissingFiles != 1 || shared.Load() != 1 {
-		t.Fatalf("the next pass: checked=%v missing=%d shared=%d, want true 1 1", r.MissingChecked, r.MissingFiles, shared.Load())
 	}
 }
 
@@ -852,7 +737,7 @@ func TestACancelledExpiryNeverLeavesRowsWithoutRemovingTheDirectory(t *testing.T
 		t.Fatalf("%d shares gone, want 1", whollyGone)
 	}
 	for _, s := range r.Steps {
-		if s.Name == "stalled" || s.Name == "integrity" {
+		if s.Name == "stalled" || s.Name == "optimize" {
 			t.Fatalf("step %q ran after the context ended: %+v", s.Name, r.Steps)
 		}
 	}
@@ -867,7 +752,7 @@ func TestAPassCancelledBeforeItStartsDoesNothing(t *testing.T) {
 	cancel()
 	p := &Pass{DB: x.db, FS: x.fs, DataDir: x.dir, Now: func() time.Time { return x.now.Add(2 * time.Hour) }}
 	r := p.Run(ctx)
-	if !r.Cancelled || len(r.Steps) != 0 || r.Expired != 0 || r.MissingChecked || r.BackedUp {
+	if !r.Cancelled || len(r.Steps) != 0 || r.Expired != 0 || r.BackedUp {
 		t.Fatalf("%+v, want Cancelled and no step run", r)
 	}
 	if _, err := x.db.Share(d.ID); err != nil {
