@@ -446,7 +446,10 @@ func foldedHeld(tx *sql.Tx, shareID string, candidates []string, held map[string
 // table is one statement and no row is read out into Go; the stale rows are
 // found by a scan of the narrow fold index rather than the table, about
 // 75 ms for 200,000 rows whose keys are current. The serving open runs it
-// on every boot.
+// on every boot that does not trust a clean-shutdown record
+// (CleanCloseFile). A trusted boot skips it: the record says a build of the
+// same RepairGeneration and the same key tables (keyTables) closed the file
+// and nothing wrote it since, so every key is already that build's.
 func rekeyFolds(tx *sql.Tx) error {
 	for _, table := range []string{"files", "folders"} {
 		if _, err := tx.Exec(`UPDATE ` + table + ` SET fold_key = hd_fold_key(path)

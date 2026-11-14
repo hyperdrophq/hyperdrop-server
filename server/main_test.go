@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"database/sql"
@@ -360,6 +361,62 @@ func TestRunCheckDBAnswersOkAndFailsOnACorruptFile(t *testing.T) {
 	}
 	if errOut == "" {
 		t.Error("a corrupt database was refused without a message")
+	}
+}
+
+// checkdb's finding damage leaves the marker that makes the next start
+// check the file rather than trust a clean close's record; a volume that
+// passes leaves none.
+func TestRunCheckDBLeavesACheckOwedOnDamage(t *testing.T) {
+	dir := t.TempDir()
+	db, err := metadb.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recorded, err := db.CloseClean(); err != nil || !recorded {
+		t.Fatalf("CloseClean = %v, %v", recorded, err)
+	}
+	owed := filepath.Join(dir, metadb.CheckOwedFile)
+	exit := -1
+	captureOutput(t, func() { exit = runCheck("checkdb", dir, true) })
+	if _, err := os.Stat(owed); exit != 0 || !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("healthy volume: exit %d, %s: %v", exit, metadb.CheckOwedFile, err)
+	}
+
+	// The last page holds junk, kept at its modification time: the volume
+	// opens, and only the integrity check sees the damage.
+	path := filepath.Join(dir, metadb.FileName)
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := make([]byte, 100)
+	if _, err := f.ReadAt(header, 0); err != nil {
+		t.Fatal(err)
+	}
+	pageSize := int64(header[16])<<8 | int64(header[17])
+	if pageSize == 1 {
+		pageSize = 65536
+	}
+	if _, err := f.WriteAt(bytes.Repeat([]byte{0xFF}, int(pageSize)), fi.Size()-pageSize); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, fi.ModTime(), fi.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	_, errOut := captureOutput(t, func() { exit = runCheck("checkdb", dir, true) })
+	if exit != 1 || !strings.Contains(errOut, "integrity_check") {
+		t.Fatalf("damaged volume: exit %d, stderr %q", exit, errOut)
+	}
+	if _, err := os.Stat(owed); err != nil {
+		t.Fatalf("checkdb found damage and left no %s: %v", metadb.CheckOwedFile, err)
 	}
 }
 

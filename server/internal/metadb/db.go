@@ -104,7 +104,8 @@ func dsn(path string, immediate bool) string {
 // and seals every second-factor secret a row holds in plaintext
 // (totpseal.go). It is what the serving process calls. It first takes the
 // clean-close record (CleanCloseFile, removing it); when the record still
-// describes the file exactly, the check and the boot repairs are skipped,
+// describes the file exactly and names this build's key tables, the check
+// and the boot repairs are skipped,
 // and SQLite's corruption codes met on that open check the file after all.
 func Open(dataDir string) (*DB, error) { return open(dataDir, true) }
 
@@ -247,10 +248,10 @@ func createOwnerOnly(path string) error {
 // (rekeyRecoveryCodes), answering how many it sealed and keyed; a trusted
 // open (a clean-close record that still describes the file) runs only the
 // additive step, since no other process wrote the file since a close by a
-// build of the same RepairGeneration. Any other stamp is refused: a higher
-// one was written by a newer server, and a stamp-0 file that already holds
-// tables is not ours. Serving, it builds FoldPath's table first, which every
-// write that sets a path reads.
+// build of the same RepairGeneration and key tables (keyTables). Any other
+// stamp is refused: a higher one was written by a newer server, and a
+// stamp-0 file that already holds tables is not ours. Serving, it builds
+// FoldPath's table first, which every write that sets a path reads.
 func (db *DB) ensureSchema(serving, trusted bool) (sealed, keyed int, err error) {
 	if serving {
 		shareid.PrepareFold()

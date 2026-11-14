@@ -623,7 +623,9 @@ func startAPI(ctx context.Context, bc bootConfig, vol api.Backend, up upkeep, ad
 	// wait: every read already treats such a copy as absent. It stops
 	// between batches at shutdown, and closeVolume waits for it. A boot that
 	// trusted a clean close's record skips it: no other release and no
-	// other volume's file wrote the database since this release closed it.
+	// other volume's file wrote the database since a build of the same
+	// metadb.RepairGeneration closed it, and that generation names this
+	// sweep, so a change to the sealed-password scheme raises it.
 	if vol.DB.OpenStats().Trusted {
 		return mux
 	}

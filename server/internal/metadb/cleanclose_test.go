@@ -1,6 +1,7 @@
 package metadb
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -80,6 +81,7 @@ func TestACleanCloseSkipsTheCheckAndTheRepairs(t *testing.T) {
 	v := writeCleanVolume(t)
 	var rec struct {
 		Generation int    `json:"generation"`
+		KeyTables  string `json:"keyTables"`
 		Size       int64  `json:"size"`
 		MtimeNs    int64  `json:"mtimeNs"`
 		Inode      uint64 `json:"inode"`
@@ -89,7 +91,7 @@ func TestACleanCloseSkipsTheCheckAndTheRepairs(t *testing.T) {
 		t.Fatalf("record %s: %v", data, err)
 	}
 	fi, _ := os.Stat(v.file())
-	if rec.Generation != RepairGeneration || rec.Size != fi.Size() || rec.MtimeNs != fi.ModTime().UnixNano() || rec.Inode == 0 {
+	if rec.Generation != RepairGeneration || rec.KeyTables == "" || rec.KeyTables != keyTables() || rec.Size != fi.Size() || rec.MtimeNs != fi.ModTime().UnixNano() || rec.Inode == 0 {
 		t.Fatalf("record %s, file %d bytes at %d", data, fi.Size(), fi.ModTime().UnixNano())
 	}
 
@@ -119,8 +121,12 @@ func TestEachInvalidatorForcesTheFullOpen(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// Numbers stay json.Number, so the size and nanosecond time come
+		// back exactly and only the edited field differs.
 		var rec map[string]any
-		if err := json.Unmarshal(data, &rec); err != nil {
+		dec := json.NewDecoder(bytes.NewReader(data))
+		dec.UseNumber()
+		if err := dec.Decode(&rec); err != nil {
 			t.Fatal(err)
 		}
 		edit(rec)
@@ -160,6 +166,12 @@ func TestEachInvalidatorForcesTheFullOpen(t *testing.T) {
 		}},
 		{"generation", fmt.Sprintf("generation 0, this build repairs to %d", RepairGeneration), func(t *testing.T, v cleanVolume) {
 			rewrite(t, v, func(rec map[string]any) { rec["generation"] = 0 })
+		}},
+		{"key tables", "key tables differ", func(t *testing.T, v cleanVolume) {
+			rewrite(t, v, func(rec map[string]any) { rec["keyTables"] = "unicode 15.0.0, golang.org/x/text v0.21.0" })
+		}},
+		{"no key tables", "key tables differ", func(t *testing.T, v cleanVolume) {
+			rewrite(t, v, func(rec map[string]any) { delete(rec, "keyTables") })
 		}},
 		{"missing", "no record", func(t *testing.T, v cleanVolume) {
 			if err := os.Remove(v.record()); err != nil {
@@ -216,6 +228,26 @@ func TestEachInvalidatorForcesTheFullOpen(t *testing.T) {
 				t.Fatalf("the passing check left %s: %v", CheckOwedFile, err)
 			}
 		})
+	}
+}
+
+// A build that cannot name its key tables (no build info, or no version for
+// golang.org/x/text) records none and trusts no record, its own included.
+func TestUnknownKeyTablesAreNeverTrusted(t *testing.T) {
+	known := keyTables
+	t.Cleanup(func() { keyTables = known })
+	keyTables = func() string { return "" }
+	v := writeCleanVolume(t)
+	db, err := Open(v.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if st := db.OpenStats(); st.Trusted || !st.Checked || st.Distrust != distrustKeyTables {
+		t.Fatalf("OpenStats = %+v, want checked for %q", st, distrustKeyTables)
+	}
+	if got := v.foldKeyOf(t, db); got != shareid.FoldPath(v.path) {
+		t.Fatalf("fold_key = %q, want rekeyFolds' %q", got, shareid.FoldPath(v.path))
 	}
 }
 
@@ -358,7 +390,9 @@ func TestACloseUnderAnOpenConnectionWritesNoRecord(t *testing.T) {
 // for a database at SchemaVersion makes, besides ensureAdditive (which a
 // trusted open runs too) and the steps' timing (lap, time.Now): a repair
 // added there owes the generation a raise, or a record an earlier build's
-// close left would let the open skip it.
+// close left would let the open skip it. The steps outside this package that
+// a trusted boot skips (trustedBootSkips) are still called from the file the
+// list names.
 func TestTheRepairGenerationNamesEveryBootRepair(t *testing.T) {
 	f, err := parser.ParseFile(token.NewFileSet(), "db.go", nil, 0)
 	if err != nil {
@@ -411,8 +445,38 @@ func TestTheRepairGenerationNamesEveryBootRepair(t *testing.T) {
 			return true
 		})
 	}
+	var skips []string
+	for _, s := range trustedBootSkips {
+		skips = append(skips, s.call+" ("+s.file+")")
+	}
 	if !slices.Equal(calls, bootRepairs[:]) {
-		t.Fatalf("ensureSchema's serving branch calls %s, RepairGeneration %d lists %s: raise RepairGeneration and list it",
-			strings.Join(calls, ", "), RepairGeneration, strings.Join(bootRepairs[:], ", "))
+		t.Fatalf("ensureSchema's serving branch calls %s, RepairGeneration %d lists %s: raise RepairGeneration and list it "+
+			"(a trusted boot also skips %s, so a change to what it judges, the sealed-password scheme, raises it too)",
+			strings.Join(calls, ", "), RepairGeneration, strings.Join(bootRepairs[:], ", "), strings.Join(skips, ", "))
+	}
+	// Each step outside this package that a trusted boot skips is still
+	// called where the list says.
+	for _, s := range trustedBootSkips {
+		f, err := parser.ParseFile(token.NewFileSet(), filepath.Join("..", "..", s.file), nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pkg, fn, _ := strings.Cut(s.call, ".")
+		found := false
+		ast.Inspect(f, func(n ast.Node) bool {
+			if c, ok := n.(*ast.CallExpr); ok {
+				if sel, ok := c.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == fn {
+					if x, ok := sel.X.(*ast.Ident); ok && x.Name == pkg {
+						found = true
+					}
+				}
+			}
+			return !found
+		})
+		if !found {
+			t.Fatalf("%s no longer calls %s, which RepairGeneration %d names as a step a trusted boot skips: "+
+				"update trustedBootSkips, and raise RepairGeneration when the boot gains or changes a repair",
+				s.file, s.call, RepairGeneration)
+		}
 	}
 }

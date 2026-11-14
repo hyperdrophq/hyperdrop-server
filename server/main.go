@@ -123,7 +123,7 @@ type bootConfig struct {
 	// restarts it when it exits (Restart=always), so a damaged daily copy
 	// exits it into a start that checks the file (owedCheck). The Synology
 	// package is never supervised: DSM starts its script under a unit of
-	// its own that does not restart the server.
+	// its own, which is not relied on to restart the server.
 	Supervised bool
 	// LinkedRoots (HYPERDROP_LINKED_ROOTS) and LinkedScan
 	// (HYPERDROP_LINKED_SCAN) are the colon-separated fixed roots and scanned

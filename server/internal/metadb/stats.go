@@ -86,7 +86,12 @@ func (db *DB) RemovePending(shareID, path string) error {
 	})
 }
 
-// Check runs SQLite's integrity check and reports anything but "ok".
+// Check runs SQLite's integrity check and reports anything but "ok". When
+// the check finds the file damaged (a verdict other than "ok", or SQLite's
+// own corruption codes) it also leaves CheckOwedFile, as a damaged backup
+// copy does, so the next serving open checks the file rather than trust a
+// clean close's record over damage the check has shown; while a server
+// serves the file the marker only makes its next start check.
 func (db *DB) Check() error {
 	var lines []string
 	err := db.read(func(tx *sql.Tx) (err error) {
@@ -94,10 +99,15 @@ func (db *DB) Check() error {
 		return err
 	})
 	if err != nil {
+		if isCorruptionError(err) {
+			db.markCheckOwed(time.Now(), err)
+		}
 		return err
 	}
 	if len(lines) != 1 || lines[0] != "ok" {
-		return fmt.Errorf("integrity_check: %s", strings.Join(lines, "; "))
+		err := fmt.Errorf("integrity_check: %s", strings.Join(lines, "; "))
+		db.markCheckOwed(time.Now(), err)
+		return err
 	}
 	return nil
 }

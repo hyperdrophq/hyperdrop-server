@@ -20,10 +20,14 @@ var missingChunk = 10000
 // checked, how many of them are missing from disk, and how long it took.
 // Cancelled is whether its context ended first, in which case the counts
 // cover only part of the volume and nothing was recorded or published.
+// Failed is whether reading the rows failed partway for another reason: the
+// counts cover the rows read before it and are published, but not recorded,
+// so the next process still owes a scan.
 type IntegrityResult struct {
 	Files, Missing int
 	Took           time.Duration
 	Cancelled      bool
+	Failed         bool
 }
 
 // Line is the one line a finished scan logs.
@@ -51,6 +55,10 @@ func (p *Pass) LoadIntegrity() error {
 // latest started at least MissingInterval ago, or, until this process has
 // finished one, when the recorded one found files missing: an operator who
 // restored them and restarts sees the warning clear without waiting a day.
+// A start after now (a clock set back since) counts as no scan, so the
+// clock's correction never holds scans off until it catches up: a recorded
+// one is passed over for this process's own, and when this process's own is
+// after now too a scan is owed.
 func (p *Pass) IntegrityDue(now time.Time) (bool, error) {
 	s, ok, err := p.DB.LastIntegrityScan()
 	if err != nil {
@@ -60,10 +68,10 @@ func (p *Pass) IntegrityDue(now time.Time) (bool, error) {
 		return true, nil
 	}
 	last := p.scannedAt
-	if ok && s.At.After(last) {
+	if ok && s.At.After(last) && !now.Before(s.At) {
 		last = s.At
 	}
-	return last.IsZero() || now.Sub(last) >= MissingInterval, nil
+	return last.IsZero() || now.Before(last) || now.Sub(last) >= MissingInterval, nil
 }
 
 // NotDueLine is the one line a process logs, at its first check, when no scan
@@ -86,18 +94,25 @@ func (p *Pass) NotDueLine(now time.Time) (line string, ok bool, err error) {
 // Integrity counts the stored files missing from disk. A scan that finishes
 // publishes the count to MissingFiles and records it with the time it
 // started (metadb.RecordIntegrityScan); a cancelled one does neither, so the
-// earlier count stands and the next IntegrityDue still owes a scan.
+// earlier count stands and the next IntegrityDue still owes a scan. A scan
+// whose row stream fails partway publishes its count and counts as this
+// process's scan, so the loop does not read the volume again within the
+// interval, but records nothing: a count of part of the volume is not the
+// volume's, and the next process owes a scan.
 func (p *Pass) Integrity(ctx context.Context) IntegrityResult {
 	at := p.now()
 	start := time.Now()
-	files, missing, done := p.countMissing(ctx)
-	r := IntegrityResult{Files: files, Missing: missing, Took: time.Since(start), Cancelled: !done}
+	files, missing, done, failed := p.countMissing(ctx)
+	r := IntegrityResult{Files: files, Missing: missing, Took: time.Since(start), Cancelled: !done, Failed: failed}
 	if !done {
 		return r
 	}
 	p.scannedAt = at
 	if p.MissingFiles != nil {
 		p.MissingFiles.Store(int64(missing))
+	}
+	if failed {
+		return r
 	}
 	if err := p.DB.RecordIntegrityScan(metadb.IntegrityScan{At: at, Files: files, Missing: missing}); err != nil {
 		log.Printf("integrity scan record: %v", err)
@@ -126,14 +141,17 @@ func (p *Pass) RecountSidecars(ctx context.Context) {
 // countMissing checks every stored file's bytes and answers how many rows it
 // checked and how many files are absent. Rows stream in batches in
 // (share, path) order and are checked a share at a time, in pieces of at
-// most missingChunk, through one listing per directory
-// (sharefs.MissingAmong), so memory does not grow with the volume. An absent
-// file counts only once a one-row lookup shows its row still stands
-// committed. A check or lookup that fails for any reason but absence says
+// most missingChunk, through one listing per directory a piece names
+// (sharefs.MissingAmong), so memory does not grow with the volume and a
+// directory of more than missingChunk stored files is listed once per
+// piece. An absent file counts only once a one-row lookup shows its row
+// still stands committed. A check or lookup that fails for any reason but absence says
 // nothing about the file and is not counted; the first such failure of a
 // scan is logged. ctx is checked at every row, so it stops the scan between
-// pieces, and done is false when it did.
-func (p *Pass) countMissing(ctx context.Context) (files, missing int, done bool) {
+// pieces, and done is false when it did. failed is whether the row stream
+// itself failed for another reason, after the rows read before it were
+// checked: the counts then cover part of the volume.
+func (p *Pass) countMissing(ctx context.Context) (files, missing int, done, failed bool) {
 	var checkErr error
 	note := func(err error) {
 		if checkErr == nil {
@@ -167,7 +185,11 @@ func (p *Pass) countMissing(ctx context.Context) (files, missing int, done bool)
 			}
 		}
 	}
-	err := p.DB.EachStoredFile(func(shareID, rel string) error {
+	each := p.DB.EachStoredFile
+	if p.storedFiles != nil {
+		each = p.storedFiles
+	}
+	err := each(func(shareID, rel string) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -182,7 +204,7 @@ func (p *Pass) countMissing(ctx context.Context) (files, missing int, done bool)
 		check()
 	}
 	if ctx.Err() != nil {
-		return files, missing, false
+		return files, missing, false, false
 	}
 	if err != nil {
 		log.Printf("integrity scan failed: %v", err)
@@ -190,5 +212,5 @@ func (p *Pass) countMissing(ctx context.Context) (files, missing int, done bool)
 	if checkErr != nil {
 		log.Printf("integrity scan could not check some files, first: %v", checkErr)
 	}
-	return files, missing, true
+	return files, missing, true, err != nil
 }

@@ -8,35 +8,83 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime/debug"
+	"sync"
+	"unicode"
 
 	"hyperdrop/server/internal/fsatomic"
 )
 
 // CleanCloseFile is the record a clean close leaves in the data directory,
-// {"generation","size","mtimeNs","inode"} of hyperdrop.db as the close left
-// it. A serving open reads and removes it before it opens the database, and
-// trusts it, skipping the integrity check and the boot repairs, only when
-// the file is still exactly what the record describes.
+// {"generation","keyTables","size","mtimeNs","inode"} of hyperdrop.db as the
+// close left it. A serving open reads and removes it before it opens the
+// database, and trusts it, skipping the integrity check and the boot
+// repairs, only when the file is still exactly what the record describes
+// and this build keys with the tables the record names.
 const CleanCloseFile = "clean-close.json"
 
-// RepairGeneration names the set of repairs the serving open runs
-// (rekeyNames, rekeyFolds, sealPlainTOTP, rekeyRecoveryCodes); a release that
-// adds or changes one raises it, so a record written by a build that did
-// not run that repair is not trusted.
+// RepairGeneration names the set of repairs a trusted boot skips: the ones
+// the serving open runs (rekeyNames, rekeyFolds, sealPlainTOTP,
+// rekeyRecoveryCodes) and the sealed-password sweep the serving process
+// runs after it (api.SweepSealed, server/boot.go). A release that adds or
+// changes one, or changes the sealed-password scheme the sweep judges
+// copies by, raises it, so a record written by a build that did not run
+// that repair is not trusted.
 const RepairGeneration = 1
 
-// bootRepairs is the list RepairGeneration names, in the order ensureSchema
-// runs them; TestTheRepairGenerationNamesEveryBootRepair holds ensureSchema
-// to it.
+// bootRepairs is the serving open's part of the list RepairGeneration
+// names, in the order ensureSchema runs them;
+// TestTheRepairGenerationNamesEveryBootRepair holds ensureSchema to it.
 var bootRepairs = [...]string{"rekeyNames", "rekeyFolds", "sealPlainTOTP", "rekeyRecoveryCodes"}
+
+// trustedBootSkips is the rest of the list RepairGeneration names: the boot
+// steps outside this package that a boot trusting a record skips, each with
+// the file that calls it, which TestTheRepairGenerationNamesEveryBootRepair
+// reads.
+var trustedBootSkips = [...]struct{ call, file string }{{"api.SweepSealed", "boot.go"}}
+
+// keyTables names the tables the keys rekeyFolds and rekeyNames write come
+// from: Go's Unicode tables (unicode.Version, which unicode.ToUpper and
+// strings.ToLower read) and the golang.org/x/text module this build links
+// (shareid.FoldPath's cases.Fold and norm.NFC). A build of another Go or
+// x/text can key a character differently with neither repair's code
+// changed, so a record names the tables its build keyed with, and a record
+// naming other tables is not trusted. It answers "" when the build info or
+// the module is missing or names no version: such a build's tables are
+// unknown, and an unknown never matches. A variable so a test can stand in
+// for another build.
+var keyTables = sync.OnceValue(func() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return ""
+	}
+	for _, m := range info.Deps {
+		if m.Path != "golang.org/x/text" {
+			continue
+		}
+		if m.Replace != nil {
+			m = m.Replace
+		}
+		if m.Version == "" || m.Version == "(devel)" {
+			return ""
+		}
+		return "unicode " + unicode.Version + ", golang.org/x/text " + m.Version
+	}
+	return ""
+})
 
 // distrustDamaged is OpenStats.Distrust for a trusted open that met
 // SQLite's corruption codes and checked the file after all.
 const distrustDamaged = "damaged after a clean close"
 
+// distrustKeyTables is OpenStats.Distrust for a record whose build keyed
+// with other tables than this one's, or with tables it could not name.
+const distrustKeyTables = "key tables differ"
+
 // cleanClose is CleanCloseFile's content.
 type cleanClose struct {
 	Generation int    `json:"generation"`
+	KeyTables  string `json:"keyTables"`
 	Size       int64  `json:"size"`
 	MtimeNs    int64  `json:"mtimeNs"`
 	Inode      uint64 `json:"inode"`
@@ -64,7 +112,7 @@ func (db *DB) CloseClean() (recorded bool, err error) {
 		return false, nil
 	}
 	inode, _ := fileIdentity(fi)
-	data, err := json.Marshal(cleanClose{Generation: RepairGeneration, Size: fi.Size(), MtimeNs: fi.ModTime().UnixNano(), Inode: inode})
+	data, err := json.Marshal(cleanClose{Generation: RepairGeneration, KeyTables: keyTables(), Size: fi.Size(), MtimeNs: fi.ModTime().UnixNano(), Inode: inode})
 	if err != nil {
 		return false, err
 	}
@@ -99,7 +147,8 @@ func takeCleanClose(dataDir string) (distrust string) {
 }
 
 // judgeCleanClose answers why rec does not describe the database file as it
-// is now, "" when it does: the same repair generation, an inode to compare,
+// is now, "" when it does: the same repair generation, the same known key
+// tables (keyTables; a record without them names none), an inode to compare,
 // the same size, modification time to the nanosecond and inode, no
 // write-ahead log and no check owed. Any file another process wrote since
 // the close (an older release after a rollback, an operator subcommand, a
@@ -108,6 +157,9 @@ func takeCleanClose(dataDir string) (distrust string) {
 func judgeCleanClose(dataDir string, rec cleanClose) string {
 	if rec.Generation != RepairGeneration {
 		return fmt.Sprintf("generation %d, this build repairs to %d", rec.Generation, RepairGeneration)
+	}
+	if kt := keyTables(); kt == "" || rec.KeyTables != kt {
+		return distrustKeyTables
 	}
 	path := filepath.Join(dataDir, FileName)
 	fi, err := os.Stat(path)

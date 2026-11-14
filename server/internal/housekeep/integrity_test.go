@@ -2,6 +2,7 @@ package housekeep
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -302,5 +303,80 @@ func TestNotDueLineNamesTheLastScanOnlyWhileNoScanIsOwed(t *testing.T) {
 	}
 	if line, ok, _ := p.NotDueLine(at.Add(MissingInterval)); ok {
 		t.Fatalf("a scan is due, yet the line %q", line)
+	}
+}
+
+// A row stream that fails partway for a reason other than the context
+// publishes what it counted and holds this process off for the interval, but
+// leaves the recorded scan as it was, so the next process still owes one.
+func TestAFailedRowStreamRecordsNothing(t *testing.T) {
+	x := setup(t)
+	d := x.share(t, metadb.CreateOptions{})
+	for _, rel := range []string{"a", "b", "c"} {
+		x.upload(t, d.ID, rel, rel)
+	}
+	at := x.now
+	if r := x.scanner(&at, nil).Integrity(context.Background()); r.Cancelled || r.Failed || r.Files != 3 {
+		t.Fatalf("first scan: %+v", r)
+	}
+	recorded, _, err := x.db.LastIntegrityScan()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	x.removeStored(t, d.ID, "a")
+	var shared atomic.Int64
+	later := at.Add(MissingInterval)
+	p := x.scanner(&later, &shared)
+	p.storedFiles = func(fn func(shareID, relPath string) error) error {
+		rows := 0
+		err := x.db.EachStoredFile(func(shareID, rel string) error {
+			if rows == 2 {
+				return errors.New("disk I/O error")
+			}
+			rows++
+			return fn(shareID, rel)
+		})
+		return err
+	}
+	r := p.Integrity(context.Background())
+	if r.Cancelled || !r.Failed || r.Files != 2 || r.Missing != 1 || shared.Load() != 1 {
+		t.Fatalf("failed scan: %+v shared=%d, want 2 files and 1 missing published, failed and not cancelled", r, shared.Load())
+	}
+	if s, ok, err := x.db.LastIntegrityScan(); err != nil || !ok || s != recorded {
+		t.Fatalf("recorded %+v, %v, %v after the failed scan, want %+v unchanged", s, ok, err, recorded)
+	}
+	if due(t, p, later.Add(time.Hour)) {
+		t.Fatal("the process whose scan failed scans again within the interval")
+	}
+	next := later.Add(time.Hour)
+	if !due(t, x.scanner(&next, nil), next) {
+		t.Fatal("a new process owes no scan after a failed one")
+	}
+}
+
+// A recorded scan that started after now (the clock set back since) owes a
+// scan rather than holding scans off until the clock catches up; the scan
+// it owes settles the schedule.
+func TestARecordedScanInTheFutureIsDue(t *testing.T) {
+	x := setup(t)
+	d := x.share(t, metadb.CreateOptions{})
+	x.upload(t, d.ID, "a", "a")
+	ahead := x.now.Add(6 * time.Hour)
+	if r := x.scanner(&ahead, nil).Integrity(context.Background()); r.Cancelled || r.Failed {
+		t.Fatalf("%+v", r)
+	}
+	at := x.now
+	p := x.scanner(&at, nil)
+	if !due(t, p, at) {
+		t.Fatal("a scan recorded in the future holds the next one off")
+	}
+	p.Integrity(context.Background())
+	if due(t, p, at.Add(time.Hour)) {
+		t.Fatal("a scan is due within the day of the one the clock's correction owed")
+	}
+	fresh := x.scanner(&at, nil)
+	if due(t, fresh, at.Add(time.Hour)) {
+		t.Fatal("a new process owes a scan within the day of the recorded one")
 	}
 }

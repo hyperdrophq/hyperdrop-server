@@ -75,10 +75,10 @@ type Pass struct {
 	// (LoadIntegrity), then each finished scan's (Integrity).
 	MissingFiles *atomic.Int64
 
-	// scannedAt is when this process's last finished integrity scan
-	// started, zero before one finishes. It and beforeCheck belong to the
-	// integrity scan alone, which runs beside Run in its own goroutine; no
-	// step of Run reads them.
+	// scannedAt is when this process's last integrity scan that was not
+	// cancelled started, zero before one ends. It, beforeCheck and storedFiles
+	// belong to the integrity scan alone, which runs beside Run in its own
+	// goroutine; no step of Run reads them.
 	scannedAt time.Time
 	// ran is whether a Run has completed, so the next one is not the first.
 	ran bool
@@ -89,6 +89,10 @@ type Pass struct {
 	// of one share's rows on disk: the tests' seam between reading the rows
 	// and the disk.
 	beforeCheck func(shareID string, rels []string)
+	// storedFiles, when set, stands in for DB.EachStoredFile as the
+	// integrity scan's row stream: the tests' seam for a stream that fails
+	// partway.
+	storedFiles func(fn func(shareID, relPath string) error) error
 	// afterRows, when set, runs after a share the empty sweep removes lost
 	// its rows and before its directory goes: the tests' seam between the
 	// two halves.
