@@ -37,8 +37,8 @@ type rollbackVolume struct {
 // alice with a phone, a computer signed in by password, two computers the
 // phone signed in (their sign_in_events rows beside them), a web session and
 // one the phone approved, and a device link; bob with a computer his phone
-// signed in; a share of alice's with two committed files; the
-// administrator's site, which a publish committed (a page replaced, a
+// signed in; a share of alice's with two committed files and its links off;
+// the administrator's site, which a publish committed (a page replaced, a
 // picture added and a stylesheet deleted in one transaction); and the
 // administrator's second factor with its recovery codes. A publish still
 // open writes no row: it lives in the share's stage/ directory alone
@@ -106,6 +106,11 @@ func writeReleaseVolume(t *testing.T, dataDir string, now time.Time) rollbackVol
 	}
 	v.shareID = d.ID
 	v.slugA, v.slugC = fileSlug(t, db, d.ID, "a.txt"), fileSlug(t, db, d.ID, "b/c.txt")
+	// The share's links are off: links_off_at is a column the previous
+	// release never names.
+	if _, err := db.UpdateShare(d.ID, UpdateOptions{SetLinksOff: true, LinksOff: true}); err != nil {
+		t.Fatal(err)
+	}
 
 	site, err := db.CreateShare(CreateOptions{Name: "Site", Owner: "owner", Folder: true,
 		Files: []PendingFile{{Path: "index.html", Size: 4}, {Path: "old.css", Size: 6}}})
@@ -473,6 +478,9 @@ func TestThePreviousReleaseServesAVolumeThisTreeWrote(t *testing.T) {
 	if d.Name != "Holiday 2026" || len(d.Files) != 3 || fileSlug(t, db, v.shareID, "a.txt") != v.slugA ||
 		fileSlug(t, db, v.shareID, "b/c.txt") != v.slugC {
 		t.Fatalf("the share reads back as %+v", d)
+	}
+	if !d.LinksOff() {
+		t.Fatalf("the share whose links were off reads back with them on after server %s edited it", prevrelease.Version)
 	}
 	site, err := db.Share(v.siteID)
 	if err != nil {

@@ -90,6 +90,8 @@ CREATE TABLE shares (
   files         INTEGER NOT NULL DEFAULT 0,      -- including pending
   visitors      INTEGER NOT NULL DEFAULT 0,      -- distinct visitor tokens, kept by the visitors triggers
   password_sealed BLOB,                          -- the owner's readable copy (sealpw), bound to password_hash; NULL = none; ADDITIVE at stamp 1 (additive.go)
+  links_off_at  INTEGER,                         -- NULL = links on; when the owner turned them off, never an edit; ADDITIVE at stamp 1 (additive.go)
+  copying_from  TEXT,                            -- NULL = not a copy in progress; the original's id while a duplicate copies; ADDITIVE at stamp 1 (additive.go)
   CHECK ((entry <> '') + media + listing <= 1),  -- one View answer, enforced by the database
   CHECK (text + inbox <= 1),                     -- a text share is never an inbox
   CHECK (text = 0 OR (entry = '' AND media = 0 AND listing = 0))  -- a text share opens as its file

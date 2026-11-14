@@ -23,6 +23,8 @@ import (
 var additiveColumns = []struct{ table, column, decl string }{
 	{"users", "totp_pending", "TEXT"},
 	{"shares", "password_sealed", "BLOB"},
+	{"shares", "links_off_at", "INTEGER"},
+	{"shares", "copying_from", "TEXT"},
 	{"scheduled", "password_sealed", "BLOB"},
 	{"tokens", "push_relay", "TEXT"},
 	{"tokens", "push_handle", "TEXT"},
