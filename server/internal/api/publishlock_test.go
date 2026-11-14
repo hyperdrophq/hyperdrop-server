@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -136,14 +137,14 @@ func TestHousekeepingFinishesAFailedRename(t *testing.T) {
 		t.Fatalf("a commit whose rename fails: %d %s", rec.Code, rec.Body)
 	}
 	pass := &housekeep.Pass{DB: b.DB, FS: b.FS}
-	if r := pass.Run(); r.PublishesFinished != 0 || r.PublishesErr == nil {
+	if r := pass.Run(context.Background()); r.PublishesFinished != 0 || r.PublishesErr == nil {
 		t.Fatalf("a pass while the rename still fails: finished %d, %v", r.PublishesFinished, r.PublishesErr)
 	}
 	if _, held, _ := b.FS.ReadJournal(id, pid); !held {
 		t.Fatal("the journal went while its rename still fails")
 	}
 	os.Chmod(locked, 0o700)
-	if r := pass.Run(); r.PublishesFinished != 1 || r.PublishesErr != nil {
+	if r := pass.Run(context.Background()); r.PublishesFinished != 1 || r.PublishesErr != nil {
 		t.Fatalf("the pass after the disk recovers: finished %d, %v", r.PublishesFinished, r.PublishesErr)
 	}
 	if b.FS.StageExists(id, pid) {

@@ -132,7 +132,7 @@ func TestAGeneratedVolumeServesAsAServerWould(t *testing.T) {
 	if len(expired) != byKind[Expired] {
 		t.Errorf("%d shares are due at %v, the plan has %d expired ones", len(expired), now, byKind[Expired])
 	}
-	r := (&housekeep.Pass{DB: db, FS: store, Now: func() time.Time { return now }}).Run()
+	r := (&housekeep.Pass{DB: db, FS: store, Now: func() time.Time { return now }}).Run(context.Background())
 	if !r.MissingChecked || r.MissingFiles != 0 {
 		t.Errorf("integrity: checked %v, %d stored files missing", r.MissingChecked, r.MissingFiles)
 	}

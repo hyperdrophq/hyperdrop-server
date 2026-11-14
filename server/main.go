@@ -367,8 +367,11 @@ func main() {
 
 	// The phases (boot.go), in the order they run.
 	vol := openServingVolume(bc)
-	defer vol.DB.Close()
 	up := startUpkeep(bc, vol)
+	// Deferred after stop and logs.Close, so it runs before them: the
+	// background work stops and is waited for, and the database closes,
+	// while the log still takes lines.
+	defer closeVolume(vol.DB, up)
 	addr := openAddressing(ctx, bc, vol, up.status)
 	web := prepareServices(bc)
 	mux := startAPI(ctx, bc, vol, up, addr, web)

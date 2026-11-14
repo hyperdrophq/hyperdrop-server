@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -96,7 +97,7 @@ func TestPatchScheduledChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	pass := housekeep.Pass{DB: b.DB, FS: b.FS}
-	if res := pass.Run(); res.Due != 1 {
+	if res := pass.Run(context.Background()); res.Due != 1 {
 		t.Fatalf("housekeeping applied %d due changes, want 1", res.Due)
 	}
 	rec = doReq(t, h, "GET", "/api/shares", testToken, "")

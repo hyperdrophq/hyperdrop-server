@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -54,7 +55,7 @@ func TestAFileLinkFollowsAPublish(t *testing.T) {
 		t.Fatalf("the key went before housekeeping: %v", err)
 	}
 	pass := housekeep.Pass{DB: b.DB, FS: b.FS}
-	if res := pass.Run(); res.FileLinksErr != nil || res.FileLinks != 1 {
+	if res := pass.Run(context.Background()); res.FileLinksErr != nil || res.FileLinks != 1 {
 		t.Fatalf("housekeeping pruned %d file links (%v), want 1", res.FileLinks, res.FileLinksErr)
 	}
 	if _, _, err := b.DB.ResolveFileKey(key); !errors.Is(err, metadb.ErrNotFound) {

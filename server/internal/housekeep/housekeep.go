@@ -79,6 +79,9 @@ type Pass struct {
 	// beforeStat, when set, runs before the integrity scan stats a file: the
 	// tests' seam between reading a batch of rows and the disk.
 	beforeStat func(shareID, rel string)
+	// afterRows, when set, runs after a removed share's rows went and before
+	// its directory goes: the tests' seam between the two halves.
+	afterRows func(shareID string)
 }
 
 // Result is what one pass did. Counts are zero and errors nil on a quiet
@@ -138,6 +141,10 @@ type Result struct {
 	// deleting the rows and to removing the directories; Steps names each
 	// right after "expiry".
 	ExpiryRows, ExpiryDirs time.Duration
+	// Cancelled is whether the pass's context ended before the pass
+	// returned: no step after that point ran, and a step it stopped inside
+	// reports what it did up to there.
+	Cancelled bool
 }
 
 // Step is one named step of a pass and how long it took.
@@ -215,6 +222,9 @@ func (r Result) Lines() []string {
 	case r.BackedUp:
 		out = append(out, "backup: wrote a copy of the database")
 	}
+	if r.Cancelled {
+		out = append(out, "housekeeping: stopped for shutdown")
+	}
 	return out
 }
 
@@ -236,13 +246,30 @@ func (p *Pass) now() time.Time {
 // before empty shares, deliberately: removing a dead pending row or a
 // quiet publish is what leaves a share with nothing, and the empty sweep
 // then removes it in the same pass rather than an hour later.
-func (p *Pass) Run() Result {
+//
+// ctx stops the pass: it is checked before every step, between the shares
+// the expiry and empty sweeps remove, between the stalled sweep's rows,
+// between the integrity scan's files and the sidecar recount's shares, and
+// between the backup copy's page steps. A share whose rows went loses its
+// directory before the next check, so a stop never leaves rows-less bytes
+// the boot pass would have to find. A pass cancelled before it starts runs
+// no step and leaves the next one first.
+func (p *Pass) Run(ctx context.Context) Result {
 	var r Result
+	if ctx.Err() != nil {
+		r.Cancelled = true
+		return r
+	}
 	r.First = !p.ran
 	p.ran = true
 	start := time.Now()
-	// step runs fn and records how long it took under name.
+	// step runs fn and records how long it took under name, unless ctx has
+	// ended, which marks the pass cancelled and skips fn.
 	step := func(name string, fn func()) {
+		if ctx.Err() != nil {
+			r.Cancelled = true
+			return
+		}
 		t := time.Now()
 		fn()
 		r.Steps = append(r.Steps, Step{Name: name, Took: time.Since(t)})
@@ -250,17 +277,21 @@ func (p *Pass) Run() Result {
 	now := p.now()
 	step("reservations", func() { r.Reservations = p.FS.SweepReservations() })
 	step("scheduled", func() { r.Due, r.DueErr = p.DB.ApplyDue(now) })
-	step("expiry", func() { r.Expired, r.ExpiredErr = p.sweepExpired(now, &r.ExpiryRows, &r.ExpiryDirs) })
-	r.Steps = append(r.Steps, Step{Name: "expiry-rows", Took: r.ExpiryRows}, Step{Name: "expiry-dirs", Took: r.ExpiryDirs})
+	step("expiry", func() { r.Expired, r.ExpiredErr = p.sweepExpired(ctx, now, &r.ExpiryRows, &r.ExpiryDirs) })
+	if n := len(r.Steps); n > 0 && r.Steps[n-1].Name == "expiry" {
+		r.Steps = append(r.Steps, Step{Name: "expiry-rows", Took: r.ExpiryRows}, Step{Name: "expiry-dirs", Took: r.ExpiryDirs})
+	}
 	step("stalled", func() {
-		r.StalledParts, r.StalledRows, r.StalledErr = p.sweepStalled(now)
-		r.StalledParts += p.FS.SweepStaleParts()
+		r.StalledParts, r.StalledRows, r.StalledErr = p.sweepStalled(ctx, now)
+		if ctx.Err() == nil {
+			r.StalledParts += p.FS.SweepStaleParts()
+		}
 	})
 	step("publishes", func() {
 		r.PublishesFinished, r.PublishesErr = RetryPublishes(p.DB, p.FS)
 		r.Publishes = p.FS.SweepStages()
 	})
-	step("empty", func() { r.Empty, r.EmptyErr = p.sweepEmpty(now) })
+	step("empty", func() { r.Empty, r.EmptyErr = p.sweepEmpty(ctx, now) })
 	step("prunes", func() {
 		r.Changes, r.ChangesErr = p.DB.PruneChanges(now.Add(-metadb.ChangesRetention))
 		r.DeviceLinks, r.DeviceLinksErr = p.DB.PruneDeviceLinks(now.Add(-DeviceLinkMaxAge))
@@ -272,20 +303,36 @@ func (p *Pass) Run() Result {
 	step("optimize", func() { r.OptimizeErr = p.DB.Optimize() })
 	if p.DataDir != "" {
 		step("backup", func() {
-			r.BackedUp, r.BackupErr = p.backup(context.Background(), now)
+			r.BackedUp, r.BackupErr = p.backup(ctx, now)
+			if r.BackupErr != nil && ctx.Err() != nil && !errors.Is(r.BackupErr, metadb.ErrCopyDamaged) {
+				// A copy stopped by ctx is no failure to report: Backup
+				// removed its part file and the older copies stand.
+				r.BackupErr = nil
+				return
+			}
 			p.expireRecovered(now)
 		})
 	}
 	if now.Sub(p.lastMissing) >= MissingInterval {
-		p.lastMissing = now
 		step("integrity", func() {
+			missing, done := p.countMissing(ctx)
+			if !done {
+				return
+			}
+			p.recountSidecars(ctx)
+			// The schedule moves and the count is published only for a scan
+			// of the whole volume: a stopped one leaves the earlier count and
+			// owes the next pass a scan.
+			p.lastMissing = now
 			r.MissingChecked = true
-			r.MissingFiles = p.countMissing()
-			p.recountSidecars()
+			r.MissingFiles = missing
 			if p.MissingFiles != nil {
-				p.MissingFiles.Store(int64(r.MissingFiles))
+				p.MissingFiles.Store(int64(missing))
 			}
 		})
+	}
+	if ctx.Err() != nil {
+		r.Cancelled = true
 	}
 	r.Took = time.Since(start)
 	return r
@@ -295,12 +342,16 @@ func (p *Pass) Run() Result {
 // which is how a process learns the count the quota charges them by and how it
 // corrects any drift (sharefs.SidecarBytes). It shares the integrity scan's
 // schedule, the first pass after a start included: both read the whole volume.
-func (p *Pass) recountSidecars() {
+// ctx stops it between shares.
+func (p *Pass) recountSidecars(ctx context.Context) {
 	err := p.DB.EachShareOwner(func(id, owner string) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		p.FS.RecountSidecars(id, owner)
 		return nil
 	})
-	if err != nil {
+	if err != nil && ctx.Err() == nil {
 		log.Printf("sidecar recount: %v", err)
 	}
 }
@@ -310,11 +361,14 @@ func (p *Pass) recountSidecars() {
 // and an absent file counts only once a one-row lookup shows its row still
 // stands committed. A stat or lookup that fails for any reason but absence
 // says nothing about the file and is not counted; the first such failure of
-// a pass is logged.
-func (p *Pass) countMissing() int {
-	missing := 0
+// a pass is logged. ctx stops the scan between files, and done is false
+// when it did.
+func (p *Pass) countMissing(ctx context.Context) (missing int, done bool) {
 	var statErr error
 	err := p.DB.EachStoredFile(func(shareID, rel string) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if p.beforeStat != nil {
 			p.beforeStat(shareID, rel)
 		}
@@ -337,13 +391,16 @@ func (p *Pass) countMissing() int {
 		}
 		return nil
 	})
+	if ctx.Err() != nil {
+		return missing, false
+	}
 	if err != nil {
 		log.Printf("integrity scan: %v", err)
 	}
 	if statErr != nil {
 		log.Printf("integrity scan: some files could not be checked, first: %v", statErr)
 	}
-	return missing
+	return missing, true
 }
 
 // backup writes a copy when the newest one is older than BackupInterval.
@@ -373,23 +430,27 @@ func (p *Pass) expireRecovered(now time.Time) {
 // re-check inside the write transaction, then the directory.
 // rows and dirs receive how long its row deletions and its directory removals
 // took.
-func (p *Pass) sweepExpired(now time.Time, rows, dirs *time.Duration) (int, error) {
+func (p *Pass) sweepExpired(ctx context.Context, now time.Time, rows, dirs *time.Duration) (int, error) {
 	ids, err := p.DB.Expired(now)
 	if err != nil {
 		return 0, err
 	}
-	return p.removeShares(ids, func(id string) (bool, error) { return p.DB.DeleteExpiredShare(id, now) }, rows, dirs)
+	return p.removeShares(ctx, ids, func(id string) (bool, error) { return p.DB.DeleteExpiredShare(id, now) }, rows, dirs)
 }
 
 // removeShares deletes each share's rows through del, which re-tests the
 // sweep's condition inside its write transaction and answers false when it no
 // longer holds, and only then removes the share's directory. It answers how
 // many shares went. A non-nil rows or dirs is added the time del or the
-// directory removals took.
-func (p *Pass) removeShares(ids []string, del func(id string) (bool, error), rows, dirs *time.Duration) (int, error) {
+// directory removals took. ctx is checked only before a share's rows, so a
+// share whose rows went always loses its directory too.
+func (p *Pass) removeShares(ctx context.Context, ids []string, del func(id string) (bool, error), rows, dirs *time.Duration) (int, error) {
 	n := 0
 	var errs []error
 	for _, id := range ids {
+		if ctx.Err() != nil {
+			break
+		}
 		t := time.Now()
 		ok, err := del(id)
 		if rows != nil {
@@ -401,6 +462,9 @@ func (p *Pass) removeShares(ids []string, del func(id string) (bool, error), row
 		}
 		if !ok {
 			continue
+		}
+		if p.afterRows != nil {
+			p.afterRows(id)
 		}
 		t = time.Now()
 		err = p.FS.RemoveShare(id)
@@ -436,9 +500,13 @@ func (p *Pass) removeShares(ids []string, del func(id string) (bool, error), row
 // lock that the row is still pending and its part still quiet: an upload
 // resumed or committed since (a commit renames and writes its row under
 // that lock) keeps its bytes.
-func (p *Pass) sweepStalled(now time.Time) (parts, rows int, err error) {
+//
+// ctx stops the sweep between rows; the next pass then continues after the
+// last row this one examined.
+func (p *Pass) sweepStalled(ctx context.Context, now time.Time) (parts, rows int, err error) {
 	window := p.FS.AbandonedUploadWindow()
-	refs, err := p.DB.PendingFiles(now.Add(-window), p.stalledAfter, stalledBatch)
+	from := p.stalledAfter
+	refs, err := p.DB.PendingFiles(now.Add(-window), from, stalledBatch)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -448,7 +516,14 @@ func (p *Pass) sweepStalled(now time.Time) (parts, rows int, err error) {
 		p.stalledAfter = refs[len(refs)-1]
 	}
 	var errs []error
-	for _, ref := range refs {
+	for i, ref := range refs {
+		if ctx.Err() != nil {
+			p.stalledAfter = from
+			if i > 0 {
+				p.stalledAfter = refs[i-1]
+			}
+			break
+		}
 		staged := false
 		if age, ok := p.FS.PartAge(ref.ShareID, ref.Path); ok {
 			if age < window {
@@ -523,13 +598,13 @@ func (p *Pass) sweepStalled(now time.Time) (parts, rows int, err error) {
 // fresh staging (a part, or an open publish written within the window) is a
 // transfer that may still resume. The database re-tests the first three
 // inside the delete; the file layer answers the last.
-func (p *Pass) sweepEmpty(now time.Time) (int, error) {
+func (p *Pass) sweepEmpty(ctx context.Context, now time.Time) (int, error) {
 	cutoff := now.Add(-EmptyGrace)
 	ids, err := p.DB.EmptyShares(cutoff)
 	if err != nil {
 		return 0, err
 	}
-	return p.removeShares(ids, func(id string) (bool, error) {
+	return p.removeShares(ctx, ids, func(id string) (bool, error) {
 		if p.FS.HasRecentPart(id, p.FS.AbandonedUploadWindow()) {
 			return false, nil
 		}

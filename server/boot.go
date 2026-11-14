@@ -36,7 +36,7 @@ import (
 // openServingVolume opens the database and the share store under bc.DataDir,
 // builds the linked roots, seeds the first administrator and runs the boot
 // pass, so the volume is settled before anything else reads it. main closes
-// the answer's database when it returns.
+// the answer's database when it returns (closeVolume).
 func openServingVolume(bc bootConfig) api.Backend {
 	volumeStart := time.Now()
 	dataDir := bc.DataDir
@@ -138,14 +138,66 @@ func bootPass(db *metadb.DB, store *sharefs.FS) {
 	log.Printf("boot: publishes: %s (%d finished, %d reopened)", bootDuration(time.Since(publishStart)), finished, reopened)
 }
 
-// upkeep is the status writer, the HTTPS listener's PROXY header record and
+// upkeep is the status writer, the HTTPS listener's PROXY header record,
 // the housekeeping pass, which startUpkeep builds and the API phase starts
-// (startHousekeeping).
+// (startHousekeeping), and the count of the background work that holds a
+// database connection (background), which closeVolume waits for.
 type upkeep struct {
 	status       *statusWriter
 	proxyHeaders *proxyWatch
 	pass         *housekeep.Pass
 	missingFiles *atomic.Int64
+	bg           *sync.WaitGroup
+}
+
+// housekeepStopLimit is how long closeVolume waits for the background work
+// once the listeners have shut down: it starts after shutdownGrace, and both
+// together stay inside the 30 s the load rig and the 90 s systemd give a
+// stopping server before they kill it. A variable so a test can shorten it.
+var housekeepStopLimit = 10 * time.Second
+
+// background runs fn in a goroutine that wait counts. The goroutines the
+// boot starts that query the database for longer than a request does
+// (housekeeping and the sealed-password sweep) run here and return once the
+// context they were handed ends; the API's own background work is joined by
+// its Drain, which serveUntilShutdown calls.
+func (u upkeep) background(fn func()) {
+	u.bg.Add(1)
+	go func() {
+		defer u.bg.Done()
+		fn()
+	}()
+}
+
+// wait answers once every goroutine background started has returned, true,
+// or once limit has passed with one still running, false.
+func (u upkeep) wait(limit time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		u.bg.Wait()
+		close(done)
+	}()
+	t := time.NewTimer(limit)
+	defer t.Stop()
+	select {
+	case <-done:
+		return true
+	case <-t.C:
+		return false
+	}
+}
+
+// closeVolume waits for the background work (housekeepStopLimit), then
+// closes the database. A goroutine still running after the wait meets a
+// closed database at its next query; the connection it holds keeps the
+// write-ahead log, which the next boot replays.
+func closeVolume(db *metadb.DB, u upkeep) {
+	if !u.wait(housekeepStopLimit) {
+		log.Printf("shutdown: background work still running after %s; closing the database under it", bootDuration(housekeepStopLimit))
+	}
+	if err := db.Close(); err != nil {
+		log.Printf("closing the database: %v", err)
+	}
 }
 
 // startUpkeep records this process in the status file, starts the PROXY
@@ -166,7 +218,7 @@ func startUpkeep(bc bootConfig, vol api.Backend) upkeep {
 		}
 	}()
 	pass := &housekeep.Pass{DB: vol.DB, FS: vol.FS, DataDir: bc.DataDir, MissingFiles: missingFiles}
-	return upkeep{status: status, proxyHeaders: proxyHeaders, pass: pass, missingFiles: missingFiles}
+	return upkeep{status: status, proxyHeaders: proxyHeaders, pass: pass, missingFiles: missingFiles, bg: new(sync.WaitGroup)}
 }
 
 // startHousekeeping runs the pass in the background, every
@@ -175,11 +227,12 @@ func startUpkeep(bc bootConfig, vol api.Backend) upkeep {
 // blocking the listener on it costs a minute of downtime per restart on a big
 // volume. A pass logs a line for each thing it did or failed, and its timing
 // only on the process's first pass or when it took a second or longer, so an
-// idle server's later passes stay silent in the journal.
-func (u upkeep) startHousekeeping() {
-	go func() {
+// idle server's later passes stay silent in the journal. When ctx ends the
+// pass under way stops at its next check and the loop returns.
+func (u upkeep) startHousekeeping(ctx context.Context) {
+	u.background(func() {
 		for {
-			res := u.pass.Run()
+			res := u.pass.Run(ctx)
 			for _, line := range res.Lines() {
 				log.Print(line)
 			}
@@ -190,9 +243,13 @@ func (u upkeep) startHousekeeping() {
 				n := int(u.missingFiles.Load())
 				u.status.Update(func(s *Status) { s.MissingFiles = n })
 			}
-			time.Sleep(housekeep.Interval)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(housekeep.Interval):
+			}
 		}
-	}()
+	})
 }
 
 // addressing is how the server is reached: the domain manager, the DDNS
@@ -398,14 +455,14 @@ func startAPI(ctx context.Context, bc bootConfig, vol api.Backend, up upkeep, ad
 	// The pass starts once the API exists, because its empty sweep asks the
 	// API's preparing tracker whether a sender is still making a share's
 	// bytes.
-	up.startHousekeeping()
+	up.startHousekeeping(ctx)
 	// A readable password copy that no longer opens beside its row's hash
 	// (the previous release changed or removed the hash, or the copy came
 	// from another server's volume) is cleared once per boot, in the
 	// background so it never delays the listener or the updater's health
 	// wait: every read already treats such a copy as absent. It stops
-	// between batches at shutdown.
-	go func() {
+	// between batches at shutdown, and closeVolume waits for it.
+	up.background(func() {
 		cleared, err := api.SweepSealed(ctx, vol.DB, vol.FS.Secret())
 		if cleared > 0 {
 			log.Printf("sealed passwords: cleared %d stale", cleared)
@@ -413,7 +470,7 @@ func startAPI(ctx context.Context, bc bootConfig, vol api.Backend, up upkeep, ad
 		if err != nil && ctx.Err() == nil {
 			log.Printf("sealed passwords: %v", err)
 		}
-	}()
+	})
 	return mux
 }
 
