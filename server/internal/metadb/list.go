@@ -192,9 +192,11 @@ func qualify(alias, cols string) string {
 // pageFiles. Shares come back in the order the index handed the ids over, and
 // an id naming no share is absent. A share's files are skipped outright when its
 // files counter is zero: files_ai and files_ad keep that counter in the same
-// statement as every insert and delete of a files row. withKeys adds the
-// fifth read, each share's file keys by slug, leaving Share.FileKeys a
-// non-nil map even for a share with none; without it FileKeys stays nil.
+// statement as every insert and delete of a files row. withKeys adds a fifth
+// read: the file keys of the files each stored share's window shows, by slug,
+// in Share.FileKeys (a non-nil map, empty when none is minted). A share with
+// sources, a share with no window and an inbox keep FileKeys nil, and without
+// withKeys every share does.
 func fetchPage(tx *sql.Tx, ids []string, maxFiles, pageFiles int, withKeys bool) ([]Share, error) {
 	if len(ids) == 0 {
 		return nil, nil
@@ -335,26 +337,43 @@ func fetchPage(tx *sql.Tx, ids []string, maxFiles, pageFiles int, withKeys bool)
 	}
 
 	if withKeys {
+		// Only a stored share's window needs keys: the pairs of the files
+		// the page shows, sought down file_links_file. A linked share's
+		// entries come from the walk, so its keys, a windowless share's and
+		// an inbox's stay nil for the caller to read.
+		var pairs [][2]string
 		for _, d := range order {
+			if len(d.Sources) > 0 || d.Inbox || len(d.Files) == 0 {
+				continue
+			}
 			d.FileKeys = map[string]string{}
-		}
-		rows, err = tx.Query(`SELECT l.share_id, l.slug, l.file_key FROM json_each(?) j
-			JOIN file_links l ON l.share_id = j.value`, set)
-		if err != nil {
-			return nil, err
-		}
-		err = eachRow(rows, func() error {
-			var id, slug, key string
-			if err := rows.Scan(&id, &slug, &key); err != nil {
-				return err
+			for _, f := range d.Files {
+				pairs = append(pairs, [2]string{d.ID, f.Slug})
 			}
-			if d := byID[id]; d != nil {
-				d.FileKeys[slug] = key
+		}
+		if len(pairs) > 0 {
+			b, err := json.Marshal(pairs)
+			if err != nil {
+				return nil, err
 			}
-			return nil
-		})
-		if err != nil {
-			return nil, err
+			rows, err = tx.Query(`SELECT l.share_id, l.slug, l.file_key FROM json_each(?) j
+				JOIN file_links l ON l.share_id = j.value ->> 0 AND l.slug = j.value ->> 1`, string(b))
+			if err != nil {
+				return nil, err
+			}
+			err = eachRow(rows, func() error {
+				var id, slug, key string
+				if err := rows.Scan(&id, &slug, &key); err != nil {
+					return err
+				}
+				if d := byID[id]; d != nil {
+					d.FileKeys[slug] = key
+				}
+				return nil
+			})
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 

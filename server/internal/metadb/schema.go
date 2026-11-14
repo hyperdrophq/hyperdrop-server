@@ -99,7 +99,7 @@ CREATE TABLE shares (
 -- offset skip reads a table row per skipped index entry to test the kind.
 CREATE INDEX shares_owner_created ON shares(owner, inbox, created_at DESC, id DESC);
 CREATE INDEX shares_owner_name    ON shares(owner, inbox, name_lower, created_at DESC, id DESC);
--- name search reads this one alone: bytes rides in it so the totals never touch the table.
+-- name search reads this one alone: bytes rides in it so the totals never touch the table; ADDITIVE at stamp 1 (additive.go)
 CREATE INDEX shares_owner_search  ON shares(owner, inbox, name_lower, created_at DESC, id DESC, bytes);
 CREATE INDEX shares_expiring      ON shares(expires_at) WHERE expires_at IS NOT NULL;
 CREATE INDEX shares_created       ON shares(inbox, created_at DESC, id DESC);

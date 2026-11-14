@@ -370,6 +370,11 @@ func (db *DB) execCount(query string, args ...any) (n int, err error) {
 	return
 }
 
+// ReadTransactions answers how many read transactions the database has
+// opened, so a test can prove a read path costs the same for one share as
+// for many.
+func (db *DB) ReadTransactions() int64 { return db.reads.Load() }
+
 // read runs fn in one deferred (read) transaction so several statements see
 // one snapshot.
 func (db *DB) read(fn func(tx *sql.Tx) error) error {
