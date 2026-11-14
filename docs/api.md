@@ -531,6 +531,7 @@ empty*:
 | `entry`, `media`, `listing` | What the View link opens ([below](#what-the-view-link-opens)). |
 | `text` | A text share ([below](#text-shares)). |
 | `pinnedAt` | When the owner pinned the share; clients list pinned shares first, the newest pin on top. The server's own order ignores it. |
+| `linksOff` | (1.8): true while the owner has turned the share's links off; absent when on. |
 | `pending` | Scheduled changes: `{"kind":"password"|"expiry","applyAt","clear"}`, `clear:true` meaning the field will be removed. The values stay on the server. |
 | `folders` | The share's explicit folder records (an empty folder is one); folders that a file's path implies are read off `files`. At most 1,000. |
 | `filesTruncated` | `files` is a window onto the share (in a listing or the change feed); `fileCount` and `totalSize` still describe the whole share. |
@@ -574,6 +575,7 @@ linked bytes, without the declared sizes of pending files.
 | `text` | A text share ([below](#text-shares)). |
 | `receive`, `note`, `maxBytes`, `maxFiles` | A Receive Inbox ([§ Receive Inboxes](#receive-inboxes)); `note` and the caps on any other share → `400`. |
 | `source`, `sources` | A linked share ([§ Linked shares](#linked-shares)). |
+| `linksOff` | (1.8) `true`: the share is created with its links off. An inbox refuses it (`400`). |
 
 A share created with no file and no upload activity is deleted by the housekeeping pass after an
 hour (an inbox, a linked share and a share with a folder record excepted), so create one when you
@@ -646,17 +648,18 @@ most 1 MiB.
 | `cancelPending` | `"password"`, `"expiry"` or `"all"`: drops scheduled changes (first, before the rest of the request). |
 | `entry`, `media`, `listing` | What the View link opens; applied at once, never scheduled. |
 | `pinned` | `true` pins, `false` unpins. Re-pinning keeps the pin time. Not an edit: `modifiedAt` does not move. |
+| `linksOff` | (1.8) `true` turns the share's links off, `false` back on. Not an edit: `modifiedAt` does not move. |
 | `closed`, `note`, `notify`, `seenAt` | Inboxes only ([§ Receive Inboxes](#receive-inboxes)). |
 | `sources`, `linked` | Linked shares only ([§ Linked shares](#linked-shares)). |
 
 Nothing to change → `400`. A negative number → `400`. An inbox takes no `entry`, `media`,
-`listing`, expiry, schedule or pin (`400`); the inbox fields on another share → `400`.
+`listing`, expiry, schedule, pin or `linksOff` (`400`); the inbox fields on another share → `400`.
 
 | Call | Behaviour |
 |---|---|
 | `DELETE /api/shares/{id}` | Deletes the share, rows first, then its bytes → `204`. |
 | `POST /api/shares/delete` `{"ids":[…]}` | Deletes up to 1,000 shares → `200 {"deleted":[ids],"failed":[{"id","error","code"}]}` (both arrays always present). An id that is unknown, malformed or another account's fails alone with `not-found`. More than 1,000 → `413`; none → `400`. |
-| `POST /api/shares/edit` `{"ids","password","expiresInSeconds","pinned"}` | Applies one password, expiry and/or pin change to up to 1,000 shares → `200 {"updated":[<share>…],"failed":[…]}`. Meanings as on `PATCH`; no other field is accepted. An inbox given an expiry or a pin fails alone. One bcrypt covers every share; every share pinned by one request shares one pin time. |
+| `POST /api/shares/edit` `{"ids","password","expiresInSeconds","pinned","linksOff"}` | Applies one password, expiry, pin and/or `linksOff` change to up to 1,000 shares → `200 {"updated":[<share>…],"failed":[…]}`. Meanings as on `PATCH`; no other field is accepted. An inbox given an expiry, a pin or `linksOff` fails alone. One bcrypt covers every share; every share pinned by one request shares one pin time. |
 | `GET /api/downloads?id=<id>&id=…` | How many reads of the named shares are streaming right now → `{"active":N}`, summed over up to 1,000 ids (`400 bad-request` for none or more). Counts `/view`, `/download` and `/zip` (live shares included) from the first byte to the end; a `/zip` counts from passing its gate, its line and waiting page included; other refusals, redirects and waiting pages are not reads, and neither is the owner's own bearer read. An id the account does not own counts 0. In memory: a warning before deleting something someone is pulling, never a lock. |
 
 ### What the View link opens

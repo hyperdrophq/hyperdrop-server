@@ -105,19 +105,20 @@ type editSharesReq struct {
 	Password         *string  `json:"password"`
 	ExpiresInSeconds *int64   `json:"expiresInSeconds"`
 	Pinned           *bool    `json:"pinned"`
+	LinksOff         *bool    `json:"linksOff,omitempty"`
 }
 
-// editShares applies one password, expiry and/or pin change to many shares
-// the caller owns. The fields use PATCH /api/shares/{id} pointer semantics.
-// Name, entry, gallery and inbox-only fields are not accepted: a bulk
-// pane only ever sets or clears a password, an expiry or a pin. One bcrypt
-// of the password covers every share.
+// editShares applies one password, expiry, pin and/or links change to many
+// shares the caller owns. The fields use PATCH /api/shares/{id} pointer
+// semantics. Name, entry, gallery and inbox-only fields are not accepted: a
+// bulk pane only ever sets or clears a password, an expiry, a pin or the
+// links. One bcrypt of the password covers every share.
 func (h *handler) editShares(w http.ResponseWriter, r *http.Request) {
 	var req editSharesReq
 	if !decodeJSONBody(w, r, 1<<20, &req) || !checkBatchIDs(w, req.IDs) {
 		return
 	}
-	if req.Password == nil && req.ExpiresInSeconds == nil && req.Pinned == nil {
+	if req.Password == nil && req.ExpiresInSeconds == nil && req.Pinned == nil && req.LinksOff == nil {
 		writeError(w, http.StatusBadRequest, "nothing to change")
 		return
 	}
@@ -162,7 +163,8 @@ func (h *handler) editOwned(id string, u metadb.User, req editSharesReq, hash st
 		fail := failErr(id, err)
 		return nil, &fail
 	}
-	edit := shareUpdate{Password: req.Password, ExpiresInSeconds: req.ExpiresInSeconds, Pinned: req.Pinned, pinAt: pinAt}
+	edit := shareUpdate{Password: req.Password, ExpiresInSeconds: req.ExpiresInSeconds, Pinned: req.Pinned,
+		LinksOff: req.LinksOff, pinAt: pinAt}
 	edited, err := h.applyEdit(v, u, edit, hash)
 	if err != nil {
 		fail := failErr(id, err)

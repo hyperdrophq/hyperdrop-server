@@ -863,6 +863,10 @@ type shareOut struct {
 	// Listing forces the file listing on a share of ONE file, which
 	// /share/{id} otherwise redirects straight to.
 	Listing bool `json:"listing,omitempty"`
+	// LinksOff says the owner turned the share's public links off: every
+	// public route answers the links-off page instead of the share. Absent
+	// when the links are on, which is what an older server's share reads as.
+	LinksOff bool `json:"linksOff,omitempty"`
 	// Inbox marks an INBOX (a container strangers fill through the public
 	// /receive/{id} page); Note, Closed and the caps travel with it. The default
 	// listing excludes inboxes: clients ask for them with ?kind=receive.
@@ -1059,9 +1063,10 @@ func toShareOut(v shareView) shareOut {
 		ID: v.ID, Name: v.Name, Folder: v.Folder, Entry: v.Entry,
 		CreatedAt: v.CreatedAt, ModifiedAt: v.ModifiedAt,
 		ExpiresAt: v.ExpiresAt, HasPassword: v.PasswordHash != "",
-		Media:   v.Media,
-		Listing: v.Listing,
-		Inbox:   v.Inbox, Text: v.Text, Note: v.Note, Closed: v.Closed,
+		Media:    v.Media,
+		Listing:  v.Listing,
+		LinksOff: v.LinksOff(),
+		Inbox:    v.Inbox, Text: v.Text, Note: v.Note, Closed: v.Closed,
 		MaxBytes: v.MaxBytes, MaxFiles: v.MaxFiles,
 		Source: v.Source(), SourceMissing: v.SourceMissing, Sources: v.SourceList(),
 		Linked:  v.LinkedState,
@@ -1134,6 +1139,10 @@ type shareUpdate struct {
 	// inbox, and never moves modifiedAt: the order of the owner's own list
 	// is not a change to the share.
 	Pinned *bool `json:"pinned"`
+	// LinksOff turns the share's public links off (true) or back on (false).
+	// Refused on an inbox, whose content is never served, and never moves
+	// modifiedAt: the content did not change.
+	LinksOff *bool `json:"linksOff,omitempty"`
 	// pinAt is the pin time a new pin takes, set by a batch so every share
 	// it pins shares one time and keeps its place among the others; zero
 	// takes the edit's own time.
@@ -1166,7 +1175,7 @@ func (u shareUpdate) any() bool {
 		u.Name != nil || u.Entry != nil || u.Closed != nil || u.Note != nil ||
 		u.Notify != nil || u.SeenAt != nil || u.Media != nil || u.Listing != nil ||
 		u.Sources != nil || len(u.Linked) > 0 || u.Pinned != nil ||
-		u.MaxBytes != nil || u.MaxFiles != nil
+		u.MaxBytes != nil || u.MaxFiles != nil || u.LinksOff != nil
 }
 
 // inboxOnly reports whether the request touches a field that exists only on
@@ -1181,7 +1190,8 @@ func (u shareUpdate) inboxOnly() bool {
 // these can apply to one.
 func (u shareUpdate) publishOnly() bool {
 	return u.Entry != nil || u.Media != nil || u.Listing != nil ||
-		u.ExpiresInSeconds != nil || u.ApplyInSeconds > 0 || u.Pinned != nil
+		u.ExpiresInSeconds != nil || u.ApplyInSeconds > 0 || u.Pinned != nil ||
+		u.LinksOff != nil
 }
 
 // options turns the request into the row edit, plus the changes it asks to
@@ -1228,6 +1238,9 @@ func (u shareUpdate) options(name, passwordHash string,
 	}
 	if u.Pinned != nil {
 		o.SetPinned, o.Pinned, o.PinnedAt = true, *u.Pinned, u.pinAt
+	}
+	if u.LinksOff != nil {
+		o.SetLinksOff, o.LinksOff = true, *u.LinksOff
 	}
 	if u.ApplyInSeconds <= 0 {
 		if u.Password != nil {
@@ -1354,6 +1367,9 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 		// Sources makes ONE linked share of several picks at once; each
 		// lists under its own name. Exclusive with Source.
 		Sources []string `json:"sources"`
+		// LinksOff creates the share with its public links already off;
+		// absent or false, they are on. Refused on an inbox.
+		LinksOff *bool `json:"linksOff,omitempty"`
 	}
 	// A LimitReader would truncate an oversized manifest into invalid JSON and
 	// report it as a syntax error, which is exactly how a 765k-file folder
@@ -1440,13 +1456,14 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	linksOff := req.LinksOff != nil && *req.LinksOff
 	if req.Inbox {
 		// A request carries none of a share's publish-side machinery: no
 		// manifest (nothing is known up front), no entry page (its content
 		// is never served publicly), no expiry (close is the off switch),
 		// and no reservation (the owner is not about to upload).
-		if len(req.Files) > 0 || req.Entry != "" || req.ExpiresInSeconds != 0 || req.ReserveBytes != 0 {
-			writeError(w, http.StatusBadRequest, "an inbox takes no manifest, entry, expiry or reservation")
+		if len(req.Files) > 0 || req.Entry != "" || req.ExpiresInSeconds != 0 || req.ReserveBytes != 0 || linksOff {
+			writeError(w, http.StatusBadRequest, "an inbox takes no manifest, entry, expiry, reservation or links off")
 			return
 		}
 		// The name titles the upload page, so unlike a share there is no
@@ -1484,7 +1501,7 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 		Listing: req.Listing,
 		Inbox:   req.Inbox, Text: req.Text, Note: req.Note,
 		MaxBytes: req.MaxBytes, MaxFiles: req.MaxFiles,
-		Sources: sources}
+		Sources: sources, LinksOff: linksOff}
 	for _, f := range req.Files {
 		opts.Files = append(opts.Files, metadb.PendingFile{Path: f.Path, Size: f.Size})
 	}
