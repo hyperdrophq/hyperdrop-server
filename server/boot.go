@@ -286,16 +286,29 @@ func startUpkeep(bc bootConfig, vol api.Backend) upkeep {
 	return upkeep{status: status, proxyHeaders: proxyHeaders, pass: pass, missingFiles: missingFiles, owed: owed, bg: new(sync.WaitGroup)}
 }
 
-// startBootSweep runs the boot pass's sweep (sharefs.BootSweep) in the
-// background: the stale parts and the rowless directories the scan found,
-// which no request reads (a stale part is what SweepStaleParts reclaims on a
-// running server, and every route reads a share's row before its
-// directory), so the listener does not wait for them. It logs what it did
-// and how long it took, or that it stopped for shutdown.
-func (u upkeep) startBootSweep(ctx context.Context, store *sharefs.FS, s bootSweep) {
+// beforeBootSweep runs as the boot sweep starts. A variable so a test can
+// hold the sweep back.
+var beforeBootSweep = func() {}
+
+// startBootSweep runs the boot pass's sweep in the background: the stale
+// parts the scan found (sharefs.BootSweepParts), then its rowless
+// directories (sharefs.BootSweepOrphans), which no request reads (a stale
+// part is what SweepStaleParts reclaims on a running server, and every
+// route reads a share's row before its directory), so the listener does not
+// wait for them. The answer closes once the parts are done, or the sweep
+// stopped: the first housekeeping pass waits for it (startHousekeeping), so
+// its stalled step finds a pending row whose part the boot found stale
+// with neither part nor file, and keeps the row and its slug for
+// housekeep.DeclaredLifetime, whichever goroutine runs first. It logs what
+// it did and how long it took, or that it stopped for shutdown.
+func (u upkeep) startBootSweep(ctx context.Context, store *sharefs.FS, s bootSweep) <-chan struct{} {
+	partsDone := make(chan struct{})
 	u.background(func() {
 		start := time.Now()
-		removed, cleaned := store.BootSweep(ctx, s.work, s.started)
+		beforeBootSweep()
+		cleaned := store.BootSweepParts(ctx, s.work, s.started)
+		close(partsDone)
+		removed := store.BootSweepOrphans(ctx, s.work)
 		took := bootDuration(time.Since(start))
 		if ctx.Err() != nil {
 			log.Printf("boot sweep: stopped for shutdown after %s (%d shares' parts cleaned, %d orphans removed)", took, cleaned, removed)
@@ -303,6 +316,7 @@ func (u upkeep) startBootSweep(ctx context.Context, store *sharefs.FS, s bootSwe
 		}
 		log.Printf("boot sweep: %s (%d shares' parts cleaned, %d orphans removed)", took, cleaned, removed)
 	})
+	return partsDone
 }
 
 // startHousekeeping runs the pass in the background, every
@@ -313,10 +327,16 @@ func (u upkeep) startBootSweep(ctx context.Context, store *sharefs.FS, s bootSwe
 // only on the process's first pass or when it took a second or longer, so an
 // idle server's later passes stay silent in the journal. A damaged daily
 // copy exits a supervised server (owedCheck) with no clean-close record, so
-// the start systemd makes next checks the file. When ctx ends the pass under
-// way stops at its next check and the loop returns.
-func (u upkeep) startHousekeeping(ctx context.Context) {
+// the start systemd makes next checks the file. The first pass waits for
+// after to close (the boot sweep's parts, startBootSweep). When ctx ends the
+// pass under way stops at its next check and the loop returns.
+func (u upkeep) startHousekeeping(ctx context.Context, after <-chan struct{}) {
 	u.background(func() {
+		select {
+		case <-after:
+		case <-ctx.Done():
+			return
+		}
 		for {
 			res := u.pass.Run(ctx)
 			for _, line := range res.Lines() {
@@ -590,11 +610,11 @@ func startAPI(ctx context.Context, bc bootConfig, vol api.Backend, up upkeep, ad
 	}
 	up.pass.Alive = mux.PreparingReportedSince
 	watchSelfUpdateSwitch(ctx, mux.RereadSelfUpdate)
-	up.startBootSweep(ctx, vol.FS, sweep)
+	partsSwept := up.startBootSweep(ctx, vol.FS, sweep)
 	// The pass starts once the API exists, because its empty sweep asks the
 	// API's preparing tracker whether a sender is still making a share's
 	// bytes.
-	up.startHousekeeping(ctx)
+	up.startHousekeeping(ctx, partsSwept)
 	up.startIntegrity(ctx)
 	// A readable password copy that no longer opens beside its row's hash
 	// (the previous release changed or removed the hash, or the copy came

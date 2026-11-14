@@ -289,27 +289,27 @@ func (f *FS) visitAtBoot(sharesRoot *os.Root, id string) (holdsParts bool) {
 }
 
 // BootSweep is the part of the boot pass that runs after the listener
-// starts, over what BootScan left (w): it cleans each share's parts/
-// (cleanParts), taking a file written before started for an earlier
-// process's, and removes each rowless directory nothing has written to for
-// the abandoned-upload window. A share's parts/ is cleaned with the share
-// held exclusively, as SweepStaleParts holds it; a share some writer holds
-// is skipped rather than waited for and noted, so SweepStaleParts cleans it
-// on a later pass, and so is a share still holding a part. A rowless
-// directory goes under the share's lock, as RemoveShare takes it. The age
-// guard is what makes that safe: a share directory is born by the first
-// upload after its row exists, so a rowless directory is a delete that
-// crashed between the rows and the directory, or an upload into a share
-// deleted meanwhile, and either is safe to remove once nothing has written
-// to it for the window. No request reaches a rowless directory, since
-// every route reads the row first. The sweep checks ctx before each share
-// and stops when it has ended. It answers how many rowless directories it
-// removed and how many shares' parts/ it cleaned.
+// starts, over what BootScan left (w): BootSweepParts, then
+// BootSweepOrphans. It answers how many rowless directories it removed and
+// in how many shares it removed a stale part.
 func (f *FS) BootSweep(ctx context.Context, w BootWork, started time.Time) (removed, cleaned int) {
+	cleaned = f.BootSweepParts(ctx, w, started)
+	return f.BootSweepOrphans(ctx, w), cleaned
+}
+
+// BootSweepParts cleans the parts/ of each share BootScan found holding one
+// (cleanParts), taking a file written before started for an earlier
+// process's. A share's parts/ is cleaned with the share held exclusively,
+// as SweepStaleParts holds it; a share some writer holds is skipped rather
+// than waited for and noted, so SweepStaleParts cleans it on a later pass,
+// and so is a share still holding a part. It checks ctx before each share
+// and stops when it has ended, and answers in how many shares it removed a
+// stale part.
+func (f *FS) BootSweepParts(ctx context.Context, w BootWork, started time.Time) (cleaned int) {
 	window := f.AbandonedUploadWindow()
 	for _, id := range w.parts {
 		if ctx.Err() != nil {
-			return removed, cleaned
+			return cleaned
 		}
 		release, ok := f.tryLockShare(id)
 		if !ok {
@@ -317,18 +317,36 @@ func (f *FS) BootSweep(ctx context.Context, w BootWork, started time.Time) (remo
 			continue
 		}
 		if r, err := f.root(id); err == nil {
-			if _, left := cleanParts(r, window, started); left {
+			removed, left := cleanParts(r, window, started)
+			if left {
 				f.noteStaged(id)
 			}
 			r.Close()
-			cleaned++
+			if removed > 0 {
+				cleaned++
+			}
 		}
 		release()
 	}
+	return cleaned
+}
+
+// BootSweepOrphans removes each directory BootScan found that no row
+// claims, once nothing has written to it for the abandoned-upload window,
+// under the share's lock, as RemoveShare takes it. The age guard is what
+// makes that safe: a share directory is born by the first upload after its
+// row exists, so a rowless directory is a delete that crashed between the
+// rows and the directory, or an upload into a share deleted meanwhile, and
+// either is safe to remove once nothing has written to it for the window.
+// No request reaches a rowless directory, since every route reads the row
+// first. It checks ctx before each directory and stops when it has ended,
+// and answers how many it removed.
+func (f *FS) BootSweepOrphans(ctx context.Context, w BootWork) (removed int) {
+	window := f.AbandonedUploadWindow()
 	sharesDir := filepath.Join(f.dataDir, sharesDirName)
 	for _, id := range w.rowless {
 		if ctx.Err() != nil {
-			return removed, cleaned
+			return removed
 		}
 		dir := filepath.Join(sharesDir, id)
 		fi, err := os.Lstat(dir)
@@ -341,7 +359,7 @@ func (f *FS) BootSweep(ctx context.Context, w BootWork, started time.Time) (remo
 		}
 		release()
 	}
-	return removed, cleaned
+	return removed
 }
 
 // StageJournal is a commit journal found in an open publish.

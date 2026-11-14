@@ -392,8 +392,9 @@ func TestBootPassReportsProgressAndWhatItSaw(t *testing.T) {
 	if !exists(shareDir(f, oldOrphan)) {
 		t.Fatal("the scan removed a rowless directory; that is the sweep's")
 	}
-	if removed, cleaned := f.BootSweep(context.Background(), w, time.Now()); removed != 1 || cleaned != 4 {
-		t.Fatalf("sweep: %d removed, %d cleaned, want 1 and 4", removed, cleaned)
+	// The four shares' parts are fresh, so no share loses one.
+	if removed, cleaned := f.BootSweep(context.Background(), w, time.Now()); removed != 1 || cleaned != 0 {
+		t.Fatalf("sweep: %d removed, %d cleaned, want 1 and 0", removed, cleaned)
 	}
 	if exists(shareDir(f, oldOrphan)) {
 		t.Fatal("the old rowless directory stayed")
@@ -499,11 +500,10 @@ func TestTheSweepSkipsAShareAWriterHolds(t *testing.T) {
 	}
 }
 
-// The boot sweep takes a file written before the process started for an
-// earlier process's, which "at boot" meant when the pass ran before the
-// listener: an interrupted sidecar write goes whatever its part, and a
-// sidecar whose part is gone goes whatever its age. Written since the start,
-// either is this process's and stays.
+// The boot sweep takes a file written before the scan began for an earlier
+// process's: an interrupted sidecar write goes whatever its part, and a
+// sidecar whose part is gone goes whatever its age. Written since, either is
+// this process's and stays.
 func TestASidecarWrittenSinceTheStartSurvivesTheSweep(t *testing.T) {
 	f := openTest(t)
 	for _, rel := range []string{"old.bin", "new.bin"} {
@@ -588,8 +588,8 @@ func TestTheBootSweepStopsAtShutdown(t *testing.T) {
 }
 
 // Many shares visited by more workers than the default, for the race
-// detector: every open publish is counted, every share holding parts/ is
-// swept, and every old rowless directory goes.
+// detector: every open publish is counted, every share's stale part goes,
+// and every old rowless directory goes.
 func TestTheBootScanVisitsManySharesAtOnce(t *testing.T) {
 	defer func(n int) { bootVisitWorkers = n }(bootVisitWorkers)
 	bootVisitWorkers = 8
@@ -605,6 +605,7 @@ func TestTheBootScanVisitsManySharesAtOnce(t *testing.T) {
 			continue
 		}
 		withRow = append(withRow, id)
+		backdate(t, filepath.Join(shareDir(f, id), partRel("a.bin")), 2*DefaultAbandonedUpload)
 		if err := f.OpenStage(id, shareid.NewPublishID(), "owner-"+id); err != nil {
 			t.Fatal(err)
 		}
