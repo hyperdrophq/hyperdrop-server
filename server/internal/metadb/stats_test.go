@@ -188,6 +188,11 @@ func TestDeleteExpiredShareRechecksInsideTheTransaction(t *testing.T) {
 // are skipped, and each deleted share gets its own journal row.
 func TestDeleteExpiredSharesJudgesEachShareInOneTransaction(t *testing.T) {
 	db := openTest(t)
+	// The batch holds every share this test judges however slowly the
+	// machine runs: the time budget is set past what a test can spend.
+	budget := ExpiredBatchBudget
+	t.Cleanup(func() { ExpiredBatchBudget = budget })
+	ExpiredBatchBudget = time.Hour
 	mustUser(t, db, "alice")
 	exp := at.Add(time.Hour)
 	for i := range 27 {
