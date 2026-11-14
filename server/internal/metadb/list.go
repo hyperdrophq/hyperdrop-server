@@ -22,6 +22,19 @@ type ListQuery struct {
 	MaxPageFiles int    // per-page files ceiling; <= 0 = DefaultMaxFilesPerPage
 }
 
+// searchIndex is the index a name search reads alone: every column the
+// totals and the page ids need is in it.
+const searchIndex = "shares_owner_search"
+
+// listCountSQL and listIDsSQL are the two statements List runs over index.
+func listCountSQL(index, cond string) string {
+	return `SELECT count(*), coalesce(sum(bytes),0) FROM shares INDEXED BY ` + index + ` WHERE ` + cond
+}
+
+func listIDsSQL(index, cond string) string {
+	return `SELECT id FROM shares INDEXED BY ` + index + ` WHERE ` + cond + ` ORDER BY created_at DESC, id DESC LIMIT ?`
+}
+
 const (
 	DefaultListLimit        = 500
 	MaxListLimit            = 2000
@@ -52,7 +65,7 @@ func parseCursor(c string) (created int64, id string, err error) {
 func cursorOf(d Share) string { return strconv.FormatInt(toNS(d.CreatedAt), 10) + ":" + d.ID }
 
 // List answers one page. Ids come out of an index alone (owner+created, or
-// the covering name index when searching), so the rows OFFSET skips are
+// the covering search index when searching), so the rows OFFSET skips are
 // never read; the page's rows are then fetched by id. Totals come from
 // owner_stats when nothing but owner and kind filter, and from a covered
 // count otherwise. A query naming no owner, or a kind other than "" and
@@ -97,7 +110,7 @@ func (db *DB) List(q ListQuery) (page ListPage, err error) {
 		if name != "" {
 			where = append(where, "instr(name_lower, ?) > 0")
 			args = append(args, name)
-			index = "shares_owner_name"
+			index = searchIndex
 		}
 		// The totals count every match; only the page stops at the cursor.
 		countCond, countArgs := strings.Join(where, " AND "), slices.Clone(args)
@@ -122,13 +135,13 @@ func (db *DB) List(q ListQuery) (page ListPage, err error) {
 			}
 			page.Total, page.TotalBytes = shares-cShares, bytes-cBytes
 		} else {
-			if err := tx.QueryRow(`SELECT count(*), coalesce(sum(bytes),0) FROM shares INDEXED BY `+index+` WHERE `+countCond, countArgs...).Scan(&page.Total, &page.TotalBytes); err != nil {
+			if err := tx.QueryRow(listCountSQL(index, countCond), countArgs...).Scan(&page.Total, &page.TotalBytes); err != nil {
 				return err
 			}
 		}
 
 		// Page ids.
-		idQ := `SELECT id FROM shares INDEXED BY ` + index + ` WHERE ` + cond + ` ORDER BY created_at DESC, id DESC LIMIT ?`
+		idQ := listIDsSQL(index, cond)
 		idArgs := append(append([]any{}, args...), q.Limit)
 		if q.After == "" && q.Offset > 0 {
 			idQ += ` OFFSET ?`
@@ -139,7 +152,7 @@ func (db *DB) List(q ListQuery) (page ListPage, err error) {
 			return err
 		}
 
-		if page.Shares, err = fetchPage(tx, ids, q.MaxFiles, q.MaxPageFiles); err != nil {
+		if page.Shares, err = fetchPage(tx, ids, q.MaxFiles, q.MaxPageFiles, true); err != nil {
 			return err
 		}
 		if len(ids) == q.Limit {
@@ -170,8 +183,8 @@ func qualify(alias, cols string) string {
 	return strings.Join(parts, ", ")
 }
 
-// fetchPage reads a whole listing page in four batched queries (the share
-// rows, the folders, the scheduled rows and the sources), each driving
+// fetchPage reads a whole listing page in five batched queries (the share
+// rows, the folders, the scheduled rows, the sources and the file keys), each driving
 // json_each() over the id set and seeking the child table's primary key, plus
 // one bounded read per share that shows files. Every read is limited to the
 // rows the page displays, so a share of 100,000 files costs its window and not
@@ -179,8 +192,10 @@ func qualify(alias, cols string) string {
 // pageFiles. Shares come back in the order the index handed the ids over, and
 // an id naming no share is absent. A share's files are skipped outright when its
 // files counter is zero: files_ai and files_ad keep that counter in the same
-// statement as every insert and delete of a files row.
-func fetchPage(tx *sql.Tx, ids []string, maxFiles, pageFiles int) ([]Share, error) {
+// statement as every insert and delete of a files row. withKeys adds the
+// fifth read, each share's file keys by slug, leaving Share.FileKeys a
+// non-nil map even for a share with none; without it FileKeys stays nil.
+func fetchPage(tx *sql.Tx, ids []string, maxFiles, pageFiles int, withKeys bool) ([]Share, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -317,6 +332,30 @@ func fetchPage(tx *sql.Tx, ids []string, maxFiles, pageFiles int) ([]Share, erro
 	})
 	if err != nil {
 		return nil, err
+	}
+
+	if withKeys {
+		for _, d := range order {
+			d.FileKeys = map[string]string{}
+		}
+		rows, err = tx.Query(`SELECT l.share_id, l.slug, l.file_key FROM json_each(?) j
+			JOIN file_links l ON l.share_id = j.value`, set)
+		if err != nil {
+			return nil, err
+		}
+		err = eachRow(rows, func() error {
+			var id, slug, key string
+			if err := rows.Scan(&id, &slug, &key); err != nil {
+				return err
+			}
+			if d := byID[id]; d != nil {
+				d.FileKeys[slug] = key
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	out := make([]Share, 0, len(order))

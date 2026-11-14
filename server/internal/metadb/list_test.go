@@ -4,11 +4,14 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"hyperdrop/server/internal/shareid"
 )
 
 func seedListing(t *testing.T, db *DB, n int) {
@@ -341,6 +344,7 @@ func TestListWindowCostDoesNotScaleWithASharesFileCount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	got.FileKeys = nil // only a page carries keys
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("the page's window differs from ShareCapped's:\npage %+v\nshare %+v", got.Files[:3], want.Files[:3])
 	}
@@ -520,3 +524,101 @@ func TestShareWithoutFilesReadsNoFile(t *testing.T) {
 
 // Key is the child's ChildKey.
 func (c FolderChild) Key() string { return ChildKey(c.Name, c.Dir) }
+
+// planOf is the EXPLAIN QUERY PLAN of one statement, a line per step.
+func planOf(t *testing.T, db *DB, query string, args ...any) string {
+	t.Helper()
+	rows, err := db.r.Query("EXPLAIN QUERY PLAN "+query, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, detail)
+	}
+	return strings.Join(plan, "\n")
+}
+
+// TestSearchReadsOnlyTheSearchIndex pins that a name search answers its
+// totals and its page ids from shares_owner_search alone, never the table.
+func TestSearchReadsOnlyTheSearchIndex(t *testing.T) {
+	db := openTest(t)
+	cond := "inbox = ? AND owner = ? AND instr(name_lower, ?) > 0"
+	for name, query := range map[string]string{
+		"totals":   listCountSQL(searchIndex, cond),
+		"page ids": listIDsSQL(searchIndex, cond),
+	} {
+		plan := planOf(t, db, query, 0, "alice", "x", 10)
+		t.Logf("%s:\n%s", name, plan)
+		if !strings.Contains(plan, "COVERING INDEX shares_owner_search") {
+			t.Errorf("%s does not read the covering search index:\n%s", name, plan)
+		}
+	}
+}
+
+// TestListCarriesEachSharesFileKeys pins that a page hands over each share's
+// keys as DB.FileKeys reads them, in the page's one read transaction.
+func TestListCarriesEachSharesFileKeys(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	stored := mustShare(t, db, CreateOptions{Name: "stored", Owner: "alice", Folder: true,
+		Files: []PendingFile{{Path: "a.txt", Size: 1}, {Path: "b.txt", Size: 1}}})
+	commit(t, db, stored.ID, "a.txt", 1)
+	commit(t, db, stored.ID, "b.txt", 1)
+	if _, err := db.MintFileKeys(stored.ID, []string{fileSlug(t, db, stored.ID, "a.txt"), fileSlug(t, db, stored.ID, "b.txt")}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	linkedShare := mustShare(t, db, CreateOptions{Name: "linked", Owner: "alice"})
+	linkedSlug := shareid.NewSlug()
+	if err := db.write(func(tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO linked_slugs(share_id, rel, slug) VALUES(?, 'x/y.txt', ?)`, linkedShare.ID, linkedSlug)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.MintFileKeys(linkedShare.ID, []string{linkedSlug}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	bare := mustShare(t, db, CreateOptions{Name: "bare", Owner: "alice"})
+
+	before := db.reads.Load()
+	page, err := db.List(ListQuery{Owner: "alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := db.reads.Load() - before; n != 1 {
+		t.Fatalf("a page opened %d read transactions, want 1", n)
+	}
+	if len(page.Shares) != 3 {
+		t.Fatalf("page holds %d shares", len(page.Shares))
+	}
+	for _, d := range page.Shares {
+		want, err := db.FileKeys(d.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d.FileKeys == nil || !maps.Equal(d.FileKeys, want) {
+			t.Fatalf("share %s carries %v, want %v", d.Name, d.FileKeys, want)
+		}
+		switch d.ID {
+		case stored.ID:
+			if len(d.FileKeys) != 2 {
+				t.Fatalf("stored share carries %v", d.FileKeys)
+			}
+		case linkedShare.ID:
+			if len(d.FileKeys) != 1 {
+				t.Fatalf("linked share carries %v", d.FileKeys)
+			}
+		case bare.ID:
+			if len(d.FileKeys) != 0 {
+				t.Fatalf("bare share carries %v", d.FileKeys)
+			}
+		}
+	}
+}

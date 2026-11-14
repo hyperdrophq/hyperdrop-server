@@ -24,7 +24,7 @@ func (db *DB) ShareWithoutFiles(id string) (d Share, err error) {
 	}
 	err = db.read(func(tx *sql.Tx) error {
 		// A one-file window with no page budget reads no file row.
-		shares, err := fetchPage(tx, []string{id}, 1, 0)
+		shares, err := fetchPage(tx, []string{id}, 1, 0, false)
 		if err != nil {
 			return err
 		}

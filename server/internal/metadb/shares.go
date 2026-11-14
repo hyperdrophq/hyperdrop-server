@@ -76,6 +76,9 @@ type Share struct {
 	Folders               []string
 	Scheduled             []Scheduled
 	Sources               []Source
+	// FileKeys holds the share's direct-link keys by slug: set (possibly
+	// empty) on the shares of a List page, nil everywhere else.
+	FileKeys map[string]string
 }
 
 func (d Share) Linked() bool      { return len(d.Sources) > 0 }
@@ -178,7 +181,7 @@ func scanShare(tx *sql.Tx, id string, maxFiles int) (Share, error) {
 	if !shareid.ValidID(id) {
 		return Share{}, ErrNotFound
 	}
-	shares, err := fetchPage(tx, []string{id}, maxFiles, maxFiles)
+	shares, err := fetchPage(tx, []string{id}, maxFiles, maxFiles, false)
 	if err != nil {
 		return Share{}, err
 	}
@@ -217,7 +220,7 @@ func (db *DB) SharesByID(ids []string, maxFiles int) (shares []Share, err error)
 		}
 	}
 	err = db.read(func(tx *sql.Tx) error {
-		shares, err = fetchPage(tx, unique, maxFiles, maxFiles*len(unique))
+		shares, err = fetchPage(tx, unique, maxFiles, maxFiles*len(unique), false)
 		return err
 	})
 	return

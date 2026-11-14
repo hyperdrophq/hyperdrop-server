@@ -178,7 +178,7 @@ func (h *handler) resolvedRow(v shareView) shareOut {
 	so := toShareOut(v)
 	so.HasPoster = h.fs.HasPoster(v.ID)
 	so.Incoming = h.incomingFor(v)
-	h.fillFileKeys(&so)
+	h.fillFileKeys(&so, v.FileKeys)
 	if v.Media {
 		// One directory read per share view, never per file, the way the
 		// gallery page reads its tiles.

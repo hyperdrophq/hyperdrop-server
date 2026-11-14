@@ -884,3 +884,60 @@ func TestTheRollbackReleaseSignsInWithAPendingRowPresent(t *testing.T) {
 		t.Fatalf("the replace confirms after the rollback signed in: %v", err)
 	}
 }
+
+// The search index is current when the previous release creates, renames and
+// fills a share on a volume holding it: it does not name the index, SQLite
+// maintains it, and this tree's search reads the new name and bytes from it.
+func TestThePreviousReleaseKeepsTheSearchIndexCurrent(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustUser(t, db, "alice")
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !hasObject(t, dir, "index", "shares_owner_search") {
+		t.Fatal("the volume lacks the search index")
+	}
+
+	prev, err := prevrelease.Open(dir)
+	if err != nil {
+		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+	}
+	made, err := prev.CreateShare(prevrelease.CreateOptions{Name: "Harbor", Owner: "alice",
+		Files: []prevrelease.PendingFile{{Path: "a.txt", Size: 5}}})
+	if err != nil {
+		t.Fatalf("server %s creates a share: %v", prevrelease.Version, err)
+	}
+	if _, err := prev.UpdateShare(made.ID, prevrelease.UpdateOptions{SetName: true, Name: "Sunset Harbor"}); err != nil {
+		t.Fatalf("server %s renames the share: %v", prevrelease.Version, err)
+	}
+	if _, err := prev.CommitFile(prevrelease.CommitInput{ShareID: made.ID, Path: "a.txt", Size: 5, Mime: "text/plain"}); err != nil {
+		t.Fatalf("server %s commits a file: %v", prevrelease.Version, err)
+	}
+	if err := prev.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatalf("this tree reopens the volume server %s served: %v", prevrelease.Version, err)
+	}
+	defer db.Close()
+	page, err := db.List(ListQuery{Owner: "alice", Name: "sunset"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Total != 1 || page.TotalBytes != 5 || len(page.Shares) != 1 || page.Shares[0].ID != made.ID {
+		t.Fatalf("search after server %s wrote: %+v", prevrelease.Version, page)
+	}
+	if page, _ := db.List(ListQuery{Owner: "alice", Name: "harbor"}); page.Total != 1 {
+		t.Fatalf("the old name still matches or the new one is lost: %+v", page)
+	}
+	var integrity string
+	if err := db.read(func(tx *sql.Tx) error { return tx.QueryRow(`PRAGMA integrity_check`).Scan(&integrity) }); err != nil || integrity != "ok" {
+		t.Fatalf("integrity_check = %q, %v", integrity, err)
+	}
+}

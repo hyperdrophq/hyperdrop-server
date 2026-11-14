@@ -10,14 +10,21 @@ import (
 // maxFileLinkSlugs bounds one mint request.
 const maxFileLinkSlugs = 1000
 
-// fillFileKeys sets each entry's fileKey from the share's file_links rows:
-// one read per share answered. An inbox's entries never carry one.
-func (h *handler) fillFileKeys(so *shareOut) {
+// fillFileKeys sets each entry's fileKey from the share's file_links rows.
+// known holds the keys a listing page already read; nil reads them with one
+// read per share answered. An inbox's entries never carry one.
+func (h *handler) fillFileKeys(so *shareOut, known map[string]string) {
 	if so.Inbox || len(so.Files) == 0 {
 		return
 	}
-	keys, err := h.db.FileKeys(so.ID)
-	if err != nil || len(keys) == 0 {
+	keys := known
+	if keys == nil {
+		var err error
+		if keys, err = h.db.FileKeys(so.ID); err != nil {
+			return
+		}
+	}
+	if len(keys) == 0 {
 		return
 	}
 	for i := range so.Files {
