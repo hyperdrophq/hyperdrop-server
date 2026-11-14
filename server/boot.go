@@ -3,8 +3,11 @@ package main
 import (
 	"log"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"hyperdrop/server/internal/api"
+	"hyperdrop/server/internal/housekeep"
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/sharefs"
@@ -90,4 +93,61 @@ func bootPass(db *metadb.DB, store *sharefs.FS) {
 	if reopened > 0 {
 		log.Printf("boot pass: publishes reopened, their commits never written: %d", reopened)
 	}
+}
+
+// upkeep is the status writer, the HTTPS listener's PROXY header record and
+// the housekeeping pass, which startUpkeep builds and the API phase starts
+// (startHousekeeping).
+type upkeep struct {
+	status       *statusWriter
+	proxyHeaders *proxyWatch
+	pass         *housekeep.Pass
+	missingFiles *atomic.Int64
+}
+
+// startUpkeep records this process in the status file, starts the PROXY
+// header record's minute tick and builds the housekeeping pass over vol,
+// which it leaves unstarted.
+func startUpkeep(bc bootConfig, vol api.Backend) upkeep {
+	missingFiles := new(atomic.Int64)
+	status := newStatusWriter(bc.StatusFile)
+	status.Set(Status{Version: version, StartedAt: time.Now().Unix()})
+	// The HTTPS listener's record of connections failing on the PROXY
+	// header, kept in the status file and the health verdict.
+	proxyHeaders := newProxyWatch(func(private []ProxySource, public int) {
+		status.Update(func(s *Status) { s.ProxySources, s.PublicProxy = private, public })
+	})
+	go func() {
+		for range time.Tick(time.Minute) {
+			proxyHeaders.Tick()
+		}
+	}()
+	pass := &housekeep.Pass{DB: vol.DB, FS: vol.FS, DataDir: bc.DataDir, MissingFiles: missingFiles}
+	return upkeep{status: status, proxyHeaders: proxyHeaders, pass: pass, missingFiles: missingFiles}
+}
+
+// startHousekeeping runs the pass in the background, every
+// housekeep.Interval, rather than ahead of the listener: every step is
+// advisory cleanup that takes the same locks as a scheduled pass, and
+// blocking the listener on it costs a minute of downtime per restart on a big
+// volume. A pass logs a line for each thing it did or failed, and its timing
+// only on the process's first pass or when it took a second or longer, so an
+// idle server's later passes stay silent in the journal.
+func (u upkeep) startHousekeeping() {
+	go func() {
+		for {
+			res := u.pass.Run()
+			for _, line := range res.Lines() {
+				log.Print(line)
+			}
+			if t := res.Timing(); t != "" {
+				log.Print(t)
+			}
+			if res.MissingChecked {
+				n := int(u.missingFiles.Load())
+				u.status.Update(func(s *Status) { s.MissingFiles = n })
+			}
+			time.Sleep(housekeep.Interval)
+		}
+	}()
 }

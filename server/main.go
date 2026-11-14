@@ -376,48 +376,8 @@ func main() {
 	vol := openServingVolume(bc)
 	defer vol.DB.Close()
 	db, store, roots := vol.DB, vol.FS, vol.Roots
-	// The startup pass runs in the background rather than ahead of the
-	// listener: every step is advisory cleanup that takes the same locks as a
-	// scheduled pass, and blocking the listener on it costs a minute of
-	// downtime per restart on a big volume. A pass logs a line for each thing
-	// it did or failed, and its timing only on the process's first pass or
-	// when it took a second or longer, so an idle server's later passes stay
-	// silent in the journal.
-	missingFiles := new(atomic.Int64)
-	status := newStatusWriter(bc.StatusFile)
-	status.Set(Status{Version: version, StartedAt: time.Now().Unix()})
-	// The HTTPS listener's record of connections failing on the PROXY
-	// header, kept in the status file and the health verdict.
-	proxyHeaders := newProxyWatch(func(private []ProxySource, public int) {
-		status.Update(func(s *Status) { s.ProxySources, s.PublicProxy = private, public })
-	})
-	go func() {
-		for range time.Tick(time.Minute) {
-			proxyHeaders.Tick()
-		}
-	}()
-	pass := &housekeep.Pass{DB: db, FS: store, DataDir: dataDir, MissingFiles: missingFiles}
-	// The pass starts once the API exists, because its empty sweep asks the
-	// API's preparing tracker whether a sender is still making a share's
-	// bytes (below, after NewServer).
-	startHousekeeping := func() {
-		go func() {
-			for {
-				res := pass.Run()
-				for _, line := range res.Lines() {
-					log.Print(line)
-				}
-				if t := res.Timing(); t != "" {
-					log.Print(t)
-				}
-				if res.MissingChecked {
-					n := int(missingFiles.Load())
-					status.Update(func(s *Status) { s.MissingFiles = n })
-				}
-				time.Sleep(housekeep.Interval)
-			}
-		}()
-	}
+	up := startUpkeep(bc, vol)
+	status, proxyHeaders, pass, missingFiles := up.status, up.proxyHeaders, up.pass, up.missingFiles
 
 	// The domain is persisted in the data volume and can be CHANGED at
 	// runtime via PUT /api/domain, but it cannot be absent: see the
@@ -593,7 +553,10 @@ func main() {
 	}
 	pass.Alive = mux.PreparingReportedSince
 	watchSelfUpdateSwitch(ctx, mux.RereadSelfUpdate)
-	startHousekeeping()
+	// The pass starts once the API exists, because its empty sweep asks the
+	// API's preparing tracker whether a sender is still making a share's
+	// bytes.
+	up.startHousekeeping()
 	// A readable password copy that no longer opens beside its row's hash
 	// (the previous release changed or removed the hash, or the copy came
 	// from another server's volume) is cleared once per boot, in the
