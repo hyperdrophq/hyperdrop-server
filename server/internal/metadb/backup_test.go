@@ -104,13 +104,13 @@ func shareIDsIn(t *testing.T, path string) []string {
 	return ids
 }
 
-// setBackupStep makes Backup copy pages a step at a time, running after
-// once after every step, for the length of the test.
-func setBackupStep(t *testing.T, pages int32, after func()) {
+// setBeforeBackupCopy runs before just as every backup's copy starts,
+// for the length of the test.
+func setBeforeBackupCopy(t *testing.T, before func()) {
 	t.Helper()
-	oldPages, oldAfter := backupStepPages, afterBackupStep
-	backupStepPages, afterBackupStep = pages, after
-	t.Cleanup(func() { backupStepPages, afterBackupStep = oldPages, oldAfter })
+	old := beforeBackupCopy
+	beforeBackupCopy = before
+	t.Cleanup(func() { beforeBackupCopy = old })
 }
 
 // readAll answers each file's bytes by path.
@@ -180,37 +180,89 @@ func corruptLastPage(t *testing.T, path string) {
 }
 
 // A copy taken while another connection writes holds the database as it was
-// when the copy began: the read snapshot it copies under is fixed, so the
-// writes neither restart it nor reach it.
+// at one moment: the shares that existed when it began, and of the shares
+// written meanwhile an unbroken run from the first, never a later one
+// without an earlier. The writes are not held back and all of them land.
 func TestABackupDuringWritesIsOneSnapshot(t *testing.T) {
 	db := openTest(t)
 	seedUser(t, db, "admin")
 	for _, id := range []string{"a1a1", "b2b2", "c3c3"} {
 		seedShare(t, db, id, "admin")
 	}
-	const limit = 100000
-	steps := 0
-	setBackupStep(t, 1, func() {
-		steps++
-		if steps <= limit {
-			seedShare(t, db, fmt.Sprintf("w%06d", steps), "admin")
+	if err := db.write(func(tx *sql.Tx) error {
+		for i := range 5000 {
+			if _, err := tx.Exec(`INSERT INTO shares(id,owner,name,name_lower,created_at) VALUES(?,?,?,?,?)`,
+				fmt.Sprintf("f%05d", i), "admin", "filler", "filler", toNS(at)); err != nil {
+				return err
+			}
 		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		n   int
+		err error
+	}
+	stop, wrote := make(chan struct{}), make(chan result)
+	setBeforeBackupCopy(t, func() {
+		go func() {
+			n := 0
+			for {
+				select {
+				case <-stop:
+					wrote <- result{n, nil}
+					return
+				default:
+				}
+				id := fmt.Sprintf("w%06d", n+1)
+				if err := db.write(func(tx *sql.Tx) error {
+					_, err := tx.Exec(`INSERT INTO shares(id,owner,name,name_lower,created_at) VALUES(?,?,?,?,?)`, id, "admin", "N", "n", toNS(at))
+					return err
+				}); err != nil {
+					<-stop
+					wrote <- result{n, err}
+					return
+				}
+				n++
+			}
+		}()
 	})
 	p, err := Backup(context.Background(), db, filepath.Join(t.TempDir(), "backups"), at)
+	close(stop)
+	w := <-wrote
 	if err != nil {
 		t.Fatal(err)
 	}
-	if steps < 2 || steps > limit {
-		t.Fatalf("the copy took %d steps", steps)
+	if w.err != nil {
+		t.Fatalf("a write during the copy: %v", w.err)
 	}
+	n := w.n
 	if err := quickCheck(p); err != nil {
 		t.Fatal(err)
 	}
-	if got := shareIDsIn(t, p); !slices.Equal(got, []string{"a1a1", "b2b2", "c3c3"}) {
-		t.Fatalf("the copy holds %v", got)
+	var copied []string
+	for _, id := range shareIDsIn(t, p) {
+		if strings.HasPrefix(id, "w") {
+			copied = append(copied, id)
+		} else if id[0] != 'f' && !slices.Contains([]string{"a1a1", "b2b2", "c3c3"}, id) {
+			t.Fatalf("the copy holds %s", id)
+		}
 	}
-	if !hasShare(t, db, "w000001") {
-		t.Fatal("the writes during the copy did not reach the database")
+	slices.Sort(copied)
+	for i, id := range copied {
+		if want := fmt.Sprintf("w%06d", i+1); id != want {
+			t.Fatalf("the copy holds %v: %s where %s belongs", copied, id, want)
+		}
+	}
+	for _, id := range []string{"a1a1", "b2b2", "c3c3"} {
+		if !slices.Contains(shareIDsIn(t, p), id) {
+			t.Fatalf("the copy lacks %s", id)
+		}
+	}
+	t.Logf("%d shares written during the copy, %d of them in it", n, len(copied))
+	if n == 0 || !hasShare(t, db, fmt.Sprintf("w%06d", n)) {
+		t.Fatalf("the writes during the copy did not land (%d written)", n)
 	}
 }
 
@@ -384,12 +436,12 @@ func TestACancelledBackupLeavesNothing(t *testing.T) {
 	good := readAll(t, backups(dir))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	setBackupStep(t, 1, cancel)
+	setBeforeBackupCopy(t, cancel)
 	if _, err := Backup(ctx, db, dir, at.AddDate(0, 0, 1)); !errors.Is(err, context.Canceled) {
 		t.Fatalf("got %v, want context.Canceled", err)
 	}
 	sameFiles(t, dir, good)
-	setBackupStep(t, 1024, nil)
+	setBeforeBackupCopy(t, nil)
 	// Every pooled read connection is free to start a transaction, and the
 	// write connection is not held back by a snapshot left open.
 	for range 16 {
@@ -412,7 +464,7 @@ func TestTwoBackupsAtOnceBothFinish(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "backups")
 	second := make(chan error, 1)
 	var once sync.Once
-	setBackupStep(t, 1, func() {
+	setBeforeBackupCopy(t, func() {
 		once.Do(func() {
 			go func() {
 				_, err := Backup(context.Background(), db, dir, at.AddDate(0, 0, 1))
@@ -743,5 +795,67 @@ func TestTheStoreIsCreatedOwnerOnly(t *testing.T) {
 		if st, err := os.Stat(p); err != nil || st.Mode().Perm()&0o077 != 0 {
 			t.Errorf("%s after the restore: %v, %v", p, st.Mode().Perm(), err)
 		}
+	}
+}
+
+// A copy holds only what the database holds now: no free pages, and none of
+// the deleted content the live file still keeps in freed space.
+func TestTheCopyCarriesNoDeletedContent(t *testing.T) {
+	db := openTest(t)
+	seedUser(t, db, "admin")
+	const gone = "remanence-marker-of-a-deleted-share"
+	err := db.write(func(tx *sql.Tx) error {
+		for i := range 400 {
+			name := fmt.Sprintf("%s-%04d", gone, i)
+			if _, err := tx.Exec(`INSERT INTO shares(id,owner,name,name_lower,created_at) VALUES(?,?,?,?,?)`,
+				fmt.Sprintf("d%05d", i), "admin", name, name, toNS(at)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedShare(t, db, "keep1", "admin")
+	if err := db.write(func(tx *sql.Tx) error {
+		_, err := tx.Exec(`DELETE FROM shares WHERE id LIKE 'd%'`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.w.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+		t.Fatal(err)
+	}
+	live, err := os.ReadFile(filepath.Join(db.dataDir, FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(live, []byte(gone)) {
+		t.Fatal("the live file kept no deleted content; the test proves nothing")
+	}
+
+	p, err := Backup(context.Background(), db, filepath.Join(t.TempDir(), "backups"), at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copied, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(copied, []byte(gone)) {
+		t.Fatal("the copy carries a deleted share's name")
+	}
+	c, err := sql.Open("sqlite", fileURI(p)+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	var free int
+	if err := c.QueryRow(`PRAGMA freelist_count`).Scan(&free); err != nil || free != 0 {
+		t.Fatalf("freelist_count %d, %v", free, err)
+	}
+	if got := shareIDsIn(t, p); !slices.Equal(got, []string{"keep1"}) {
+		t.Fatalf("the copy holds %v", got)
 	}
 }

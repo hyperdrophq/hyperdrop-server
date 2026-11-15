@@ -3,7 +3,6 @@ package metadb
 import (
 	"context"
 	"database/sql"
-	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,7 +15,6 @@ import (
 	"strings"
 	"time"
 
-	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 
 	"hyperdrop/server/internal/fsatomic"
@@ -80,31 +78,25 @@ var ErrCopyDamaged = errors.New("the database copy failed its check")
 // check. A serving open whose check passes removes it.
 const CheckOwedFile = "check-owed"
 
-// backupStepPages is how many pages one step of the copy moves; the copy
-// checks its context between steps. A variable so a test can shrink it.
-var backupStepPages int32 = 1024
-
-// afterBackupStep, when set, runs after every step of the copy: the tests'
-// seam for writing or cancelling while a copy is under way.
-var afterBackupStep func()
-
-// backuper is the driver connection's online backup.
-type backuper interface {
-	NewBackup(dstURI string) (*sqlite.Backup, error)
-}
+// beforeBackupCopy, when set, runs on the copy's connection just before the
+// copy starts: the tests' seam for writing or cancelling while a backup is
+// under way.
+var beforeBackupCopy func()
 
 // Backup writes a consistent copy of the database to
 // <dir>/hyperdrop-<UTC time>.db and prunes the directory to KeepBackups.
-// The copy is SQLite's online backup, a sequential page copy under one read
-// snapshot on a read-pool connection (copyTo), so writers are never held
-// back and nothing they commit meanwhile reaches the copy. It is written as
-// a part file (one an earlier backup left is removed first), checked with
-// quick_check, made durable and only then renamed into place, and only then
-// are older copies pruned. A copy that fails its check, or meets SQLite's
-// own corruption codes while it reads the live file, answers
-// ErrCopyDamaged and leaves CheckOwedFile; a cancelled ctx answers its
-// error. Either way the part file is removed and the copies stay as they
-// were. One backup runs at a time; another waits for it.
+// The copy is VACUUM INTO on a read-pool connection (copyTo): one read
+// snapshot, so writers are never held back and nothing they commit
+// meanwhile reaches the copy, and only the content the database holds now,
+// so the copy carries no free pages and none of the deleted content the
+// live file keeps in freed space. It is written as a part file (one an
+// earlier backup left is removed first), checked with quick_check, made
+// durable and only then renamed into place, and only then are older copies
+// pruned. A copy that fails its check, or meets SQLite's own corruption
+// codes while it reads the live file, answers ErrCopyDamaged and leaves
+// CheckOwedFile; a cancelled ctx answers its error. Either way the part
+// file is removed and the copies stay as they were. One backup runs at a
+// time; another waits for it.
 func Backup(ctx context.Context, db *DB, dir string, now time.Time) (string, error) {
 	db.backupMu.Lock()
 	defer db.backupMu.Unlock()
@@ -149,12 +141,11 @@ func Backup(ctx context.Context, db *DB, dir string, now time.Time) (string, err
 	return name, nil
 }
 
-// copyTo copies the database page by page into the empty file at path,
-// backupStepPages at a time, checking ctx between steps. One read-pool
-// connection holds a read transaction across every step, so every page
-// comes from one snapshot: a write on another connection neither restarts
-// the copy nor reaches it. The finished copy is switched from WAL, which it
-// inherits from the live file's header, to a rollback journal, so it is one
+// copyTo writes the database into the empty file at path with VACUUM INTO
+// on a read-pool connection, which reads under one snapshot of its own and
+// writes only live content; a cancelled ctx interrupts it. VACUUM refuses
+// to run inside a transaction, so this is the one read that bypasses
+// db.read. The finished copy is switched to a rollback journal, so it is one
 // plain file that opens without -wal or -shm companions.
 func (db *DB) copyTo(ctx context.Context, path string) error {
 	conn, err := db.r.Conn(ctx)
@@ -162,46 +153,21 @@ func (db *DB) copyTo(ctx context.Context, path string) error {
 		return err
 	}
 	defer conn.Close()
-	if _, err := conn.ExecContext(ctx, `BEGIN`); err != nil {
+	if beforeBackupCopy != nil {
+		beforeBackupCopy()
+	}
+	if _, err := conn.ExecContext(ctx, `VACUUM INTO ?`, path); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return err
 	}
-	defer func() {
-		if _, err := conn.ExecContext(context.WithoutCancel(ctx), `ROLLBACK`); err != nil {
-			// A connection still inside the transaction would pin its
-			// snapshot and refuse the next BEGIN, so it leaves the pool.
-			conn.Raw(func(any) error { return driver.ErrBadConn })
-		}
-	}()
-	// BEGIN is deferred: this first read opens the snapshot the copy reads.
-	var tables int
-	if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema`).Scan(&tables); err != nil {
+	c, err := sql.Open("sqlite", fileURI(path))
+	if err != nil {
 		return err
 	}
-	return conn.Raw(func(dc any) error {
-		b, err := dc.(backuper).NewBackup(fileURI(path))
-		if err != nil {
-			return err
-		}
-		for more := true; more; {
-			if err := ctx.Err(); err != nil {
-				b.Finish()
-				return err
-			}
-			if more, err = b.Step(backupStepPages); err != nil {
-				b.Finish()
-				return err
-			}
-			if afterBackupStep != nil {
-				afterBackupStep()
-			}
-		}
-		dst, err := b.Commit()
-		if err != nil {
-			return err
-		}
-		_, err = dst.(driver.ExecerContext).ExecContext(context.WithoutCancel(ctx), `PRAGMA journal_mode=DELETE`, nil)
-		return errors.Join(err, dst.Close())
-	})
+	_, err = c.ExecContext(context.WithoutCancel(ctx), `PRAGMA journal_mode=DELETE`)
+	return errors.Join(err, c.Close())
 }
 
 // partPattern matches a copy being written and the journal SQLite keeps

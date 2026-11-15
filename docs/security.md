@@ -524,14 +524,16 @@ share names, file names, paths, sizes, hashes and dates; push handles, device pu
 tags; and the visitor and address HMACs (not reversible without the volume secret). Its rows do
 **not** expose the sealed share passwords or TOTP secrets, which need the volume secret.
 
-The database and its backups also carry deleted content until SQLite reuses the page that held
-it: a backup is a page copy of the live file, so it holds the same freed cells and free pages
-the live file holds at that moment, and both are owner-only in the same data directory. The
-serving open that seals a plaintext TOTP secret or keys a plain recovery-code hash rewrites the
-file (`VACUUM`), so the freed copies go from the live file then, and backups taken afterwards
-lack them; a backup taken before it holds those plaintext secrets and plain SHA-256s until it
-rotates out, and if that rewrite fails (it is logged) the live file and every later backup keep
-them as freed space until SQLite reuses those pages.
+The live database also carries deleted content in freed cells and free pages, and nothing
+promises when SQLite overwrites it: a reused page can keep old bytes past its new content. A
+backup does not: it is written with `VACUUM INTO`, which copies only the rows and indexes the
+database holds at that moment, so a copy holds no freed space. An older copy keeps what the
+database held when it was taken until it rotates out (the newest three are kept), and every copy
+is owner-only in the same data directory as the live file. The serving open that seals a plaintext
+TOTP secret or keys a plain recovery-code hash rewrites the live file (`VACUUM`), so the freed
+copies go from it then; if that rewrite fails (it is logged) the live file keeps them as freed
+space, which no later backup carries. A backup taken before that open holds the plaintext
+secrets and plain SHA-256s as its rows until it rotates out.
 
 **The volume secret** (`<data>/secret`) additionally lets its holder forge access cookies and site
 grants for any share (passing every share password), open the sealed share passwords and TOTP
