@@ -319,6 +319,26 @@ func (u upkeep) startBootSweep(ctx context.Context, store *sharefs.FS, s bootSwe
 	return partsDone
 }
 
+// dropRetired drops the objects metadb retires (metadb.DropRetired) in the
+// background once the listener is open, so the updater's health wait never
+// includes it, and logs what it dropped and how long it took. A shutdown
+// waits for it as for the rest of the background work (closeVolume); one that
+// ends the process before the drop commits leaves the volume as it was, for
+// the next boot to drop.
+func (u upkeep) dropRetired(db *metadb.DB) {
+	u.background(func() {
+		start := time.Now()
+		n, err := db.DropRetired()
+		if err != nil {
+			log.Printf("retired objects: %v", err)
+			return
+		}
+		if n > 0 {
+			log.Printf("retired objects: dropped %d in %s", n, bootDuration(time.Since(start)))
+		}
+	})
+}
+
 // startHousekeeping runs the pass in the background, every
 // housekeep.Interval, rather than ahead of the listener: every step is
 // advisory cleanup that takes the same locks as a scheduled pass, and
@@ -611,6 +631,7 @@ func startAPI(ctx context.Context, bc bootConfig, vol api.Backend, up upkeep, ad
 	up.pass.Alive = mux.PreparingReportedSince
 	watchSelfUpdateSwitch(ctx, mux.RereadSelfUpdate)
 	partsSwept := up.startBootSweep(ctx, vol.FS, sweep)
+	up.dropRetired(vol.DB)
 	// The pass starts once the API exists, because its empty sweep asks the
 	// API's preparing tracker whether a sender is still making a share's
 	// bytes.

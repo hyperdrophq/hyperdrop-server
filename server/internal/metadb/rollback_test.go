@@ -941,3 +941,78 @@ func TestThePreviousReleaseKeepsTheSearchIndexCurrent(t *testing.T) {
 		t.Fatalf("integrity_check = %q, %v", integrity, err)
 	}
 }
+
+// DropRetired drops files_sha, the index of committed files' hashes that no
+// statement reads, from a volume the previous release made with it, once:
+// neither the serving open nor an operator open drops it. The previous
+// release then still serves the volume without it, committing a file with a
+// hash, and the volume checks clean.
+func TestDropRetiredDropsTheUnreadHashIndex(t *testing.T) {
+	dir := t.TempDir()
+	prev, err := prevrelease.Open(dir)
+	if err != nil {
+		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+	}
+	if err := prev.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !hasObject(t, dir, "index", "files_sha") {
+		t.Fatalf("server %s made no files_sha; the test proves nothing", prevrelease.Version)
+	}
+
+	db, err := OpenAsIs(dir)
+	if err != nil {
+		t.Fatalf("OpenAsIs: %v", err)
+	}
+	db.Close()
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasObject(t, dir, "index", "files_sha") {
+		t.Fatal("an open dropped files_sha before DropRetired")
+	}
+	mustUser(t, db, "alice")
+	if n, err := db.DropRetired(); err != nil || n != 1 {
+		t.Fatalf("DropRetired = %d, %v; want 1", n, err)
+	}
+	if hasObject(t, dir, "index", "files_sha") {
+		t.Fatal("DropRetired left files_sha")
+	}
+	if n, err := db.DropRetired(); err != nil || n != 0 {
+		t.Fatalf("DropRetired again = %d, %v; want 0", n, err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	prev, err = prevrelease.Open(dir)
+	if err != nil {
+		t.Fatalf("server %s serving open after the drop: %v", prevrelease.Version, err)
+	}
+	made, err := prev.CreateShare(prevrelease.CreateOptions{Name: "Harbor", Owner: "alice",
+		Files: []prevrelease.PendingFile{{Path: "a.txt", Size: 5}}})
+	if err != nil {
+		t.Fatalf("server %s creates a share: %v", prevrelease.Version, err)
+	}
+	if _, err := prev.CommitFile(prevrelease.CommitInput{ShareID: made.ID, Path: "a.txt", Size: 5,
+		SHA256: strings.Repeat("ab", 32), Mime: "text/plain"}); err != nil {
+		t.Fatalf("server %s commits a file: %v", prevrelease.Version, err)
+	}
+	if err := prev.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if hasObject(t, dir, "index", "files_sha") {
+		t.Fatalf("server %s re-created files_sha", prevrelease.Version)
+	}
+
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatalf("this tree reopens the volume server %s served: %v", prevrelease.Version, err)
+	}
+	defer db.Close()
+	var integrity string
+	if err := db.read(func(tx *sql.Tx) error { return tx.QueryRow(`PRAGMA integrity_check`).Scan(&integrity) }); err != nil || integrity != "ok" {
+		t.Fatalf("integrity_check = %q, %v", integrity, err)
+	}
+}

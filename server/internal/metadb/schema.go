@@ -132,7 +132,6 @@ CREATE TABLE files (
 ) STRICT, WITHOUT ROWID;
 
 CREATE UNIQUE INDEX files_slug ON files(share_id, slug);
-CREATE INDEX files_sha ON files(sha256) WHERE sha256 IS NOT NULL;  -- the committed-file walk
 CREATE INDEX files_pending ON files(declared_at) WHERE pending = 1;
 CREATE INDEX files_committed ON files(share_id, committed_at) WHERE pending = 0;  -- the pusher's inbox reads; ADDITIVE at stamp 1 (additive.go)
 CREATE INDEX files_fold ON files(share_id, fold_key);  -- the case-folding lookups (casefold.go); ADDITIVE at stamp 1 (additive.go)

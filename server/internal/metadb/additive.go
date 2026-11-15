@@ -3,6 +3,7 @@ package metadb
 import (
 	"database/sql"
 	"fmt"
+	"strings"
 )
 
 // additiveColumns and additiveObjects are the columns and objects a stamp-1
@@ -42,6 +43,17 @@ var additiveColumns = []struct{ table, column, decl string }{
 	{"files", "fold_key", "TEXT"},
 	{"folders", "fold_key", "TEXT"},
 	{"files", "zip_crc", "TEXT"},
+}
+
+// retiredObjects are objects an earlier build created that no statement
+// reads any more, which the base schema no longer holds. Each is one the
+// previous public release names in no statement and whose presence it never
+// checks, so a rollback serves the volume without it; that release does not
+// re-create it either, since it creates its schema only on a new volume
+// (TestDropRetiredDropsTheUnreadHashIndex). files_sha is the index of
+// committed files' hashes.
+var retiredObjects = []struct{ typ, name string }{
+	{"index", "files_sha"},
 }
 
 // additiveObjects run after additiveColumns; each is idempotent.
@@ -132,4 +144,52 @@ func ensureAdditive(tx *sql.Tx) error {
 		}
 	}
 	return nil
+}
+
+// DropRetired drops each retired object the volume still holds, in one
+// write, and answers how many it dropped; a volume holding none costs one
+// read. The server runs it in the background once its listener is open,
+// never on an OpenAsIs volume: at 1,000,000 shares files_sha is about two
+// million pages, a minute and more of I/O that must not delay the updater's
+// health wait, and every write waits for it meanwhile.
+func (db *DB) DropRetired() (int, error) {
+	present := func(tx *sql.Tx) ([]string, error) {
+		var names []string
+		for _, o := range retiredObjects {
+			var n int
+			if err := tx.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type = ? AND name = ?`,
+				o.typ, o.name).Scan(&n); err != nil {
+				return nil, err
+			}
+			if n > 0 {
+				names = append(names, "DROP "+strings.ToUpper(o.typ)+" "+o.name)
+			}
+		}
+		return names, nil
+	}
+	var drops []string
+	if err := db.read(func(tx *sql.Tx) (err error) {
+		drops, err = present(tx)
+		return err
+	}); err != nil || len(drops) == 0 {
+		return 0, err
+	}
+	dropped := 0
+	err := db.write(func(tx *sql.Tx) error {
+		drops, err := present(tx)
+		if err != nil {
+			return err
+		}
+		for _, q := range drops {
+			if _, err := tx.Exec(q); err != nil {
+				return fmt.Errorf("%s: %w", q, err)
+			}
+		}
+		dropped = len(drops)
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return dropped, nil
 }
