@@ -244,9 +244,10 @@ func (db *DB) markCheckOwed(now time.Time, reason error) {
 	}
 }
 
-// syncFile flushes path's bytes to the disk.
+// syncFile flushes path's bytes to the disk. It opens the file for writing:
+// Windows refuses to flush a handle opened read-only.
 func syncFile(path string) error {
-	f, err := os.Open(path)
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
 	if err != nil {
 		return err
 	}
