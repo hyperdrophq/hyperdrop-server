@@ -168,9 +168,10 @@ func withClone(t *testing.T, clone func(dst, src *os.File) error) {
 }
 
 // A filesystem that cannot clone (or not across these two files) gets a
-// plain copy.
+// plain copy, and so does a system that forbids the clone itself: an
+// unprivileged container answers EPERM for it on every filesystem.
 func TestStageCopyFallsBackToACopyWhenTheCloneIsRefused(t *testing.T) {
-	for _, errno := range []syscall.Errno{syscall.EOPNOTSUPP, syscall.EXDEV, syscall.EINVAL, syscall.ENOTTY, syscall.ENOSYS} {
+	for _, errno := range []syscall.Errno{syscall.EOPNOTSUPP, syscall.EXDEV, syscall.EINVAL, syscall.ENOTTY, syscall.ENOSYS, syscall.EPERM, syscall.EACCES} {
 		t.Run(errno.Error(), func(t *testing.T) {
 			f := openTest(t)
 			data := storeFile(t, f, testID, "a.bin", 4096)

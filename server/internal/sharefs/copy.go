@@ -20,11 +20,15 @@ var cloneFile = cloneFileOS
 var errNoClone = errors.New("no filesystem clone on this system")
 
 // cloneRefused reports a clone the filesystem cannot make between these two
-// files (no reflink support, two filesystems, no such ioctl), which a plain
-// copy stands in for. Anything else is a failure of the copy.
+// files (no reflink support, two filesystems, no such ioctl) or the system
+// forbids (an unprivileged container answers EPERM for the ioctl on every
+// filesystem), which a plain copy stands in for: the copy reads and writes
+// the two open files, so it fails by itself where the files are the problem.
+// Anything else is a failure of the copy.
 func cloneRefused(err error) bool {
 	return errors.Is(err, errNoClone) || errors.Is(err, syscall.EOPNOTSUPP) || errors.Is(err, syscall.EXDEV) ||
-		errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOTTY) || errors.Is(err, syscall.ENOSYS)
+		errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOTTY) || errors.Is(err, syscall.ENOSYS) ||
+		errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES)
 }
 
 // StageCopy stages a copy of srcID's stored file srcRel as dstID's upload of

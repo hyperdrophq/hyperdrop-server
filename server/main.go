@@ -55,7 +55,7 @@ import (
 	"hyperdrop/server/internal/sharefs"
 )
 
-const version = "1.8.0"
+const version = "1.8.1"
 
 // official is "true" in the binaries HyperDrop's own build scripts make
 // (-ldflags "-X main.official=true"). A build without it, such as a fork or
