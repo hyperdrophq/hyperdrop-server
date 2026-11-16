@@ -475,7 +475,7 @@ func TestAFileLinkNeverNamesItsShare(t *testing.T) {
 		for _, p := range []string{"/f/" + k, "/f/" + k + "/download"} {
 			rec := fileLinkReq(t, h, "GET", p, nil)
 			check("links off "+p, rec, http.StatusServiceUnavailable, words(fx))
-			if !strings.Contains(rec.Body.String(), "Links temporarily disabled") {
+			if !strings.Contains(rec.Body.String(), "Link temporarily disabled") {
 				t.Errorf("links off %s: %s", p, rec.Body)
 			}
 		}

@@ -45,8 +45,8 @@ var linksOffMachineRoutes = map[string]bool{
 }
 
 const (
-	linksOffTitle = "Links temporarily disabled"
-	linksOffBody  = "The owner has temporarily disabled the links to this share. Nothing has been deleted: " +
+	linksOffTitle = "Link temporarily disabled"
+	linksOffBody  = "The owner has temporarily disabled this link. Nothing has been deleted: " +
 		"check back later, or ask the person who sent you the link."
 	// linksOffName is the probes' share name: distinctive, so a body that
 	// names the share cannot pass by naming something else.
