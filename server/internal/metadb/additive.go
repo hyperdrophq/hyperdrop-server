@@ -45,8 +45,8 @@ var additiveColumns = []struct{ table, column, decl string }{
 	{"files", "zip_crc", "TEXT"},
 }
 
-// retiredObjects are objects an earlier build created that no statement
-// reads any more, which the base schema no longer holds. Each is one the
+// retiredObjects are objects the base schema does not hold and no statement
+// reads; a volume an earlier build created may still carry each. Each is one the
 // previous public release names in no statement and whose presence it never
 // checks, so a rollback serves the volume without it; that release does not
 // re-create it either, since it creates its schema only on a new volume

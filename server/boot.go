@@ -207,8 +207,9 @@ var housekeepStopLimit = 10 * time.Second
 // boot starts that query the database or walk the volume for longer than a
 // request does (the boot sweep, housekeeping, the integrity scan and the
 // sealed-password sweep) run here and return once the context they were
-// handed ends; the API's own background work is joined by its Drain, which
-// serveUntilShutdown calls.
+// handed ends; the retired objects' drop runs here too and takes no context,
+// one statement that cannot be interrupted. The API's own background work is
+// joined by its Drain, which serveUntilShutdown calls.
 func (u upkeep) background(fn func()) {
 	u.bg.Add(1)
 	go func() {
@@ -322,9 +323,10 @@ func (u upkeep) startBootSweep(ctx context.Context, store *sharefs.FS, s bootSwe
 // dropRetired drops the objects metadb retires (metadb.DropRetired) in the
 // background once the listener is open, so the updater's health wait never
 // includes it, and logs what it dropped and how long it took. A shutdown
-// waits for it as for the rest of the background work (closeVolume); one that
-// ends the process before the drop commits leaves the volume as it was, for
-// the next boot to drop.
+// waits housekeepStopLimit for it as for the rest of the background work
+// (closeVolume). A drop still running then is cut off with the process: the
+// volume stays as it was, no clean-close record is written, so the next boot
+// takes the full check and drops it again.
 func (u upkeep) dropRetired(db *metadb.DB) {
 	u.background(func() {
 		start := time.Now()
