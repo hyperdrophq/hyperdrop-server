@@ -3,7 +3,6 @@ package api
 import (
 	"io"
 	"net/http"
-	"sync"
 	"time"
 )
 
@@ -57,54 +56,31 @@ const (
 	inboxFailPerHour = 30
 )
 
-// inboxSlots counts the anonymous uploads in flight. Its maps hold an entry
+// inboxSlots counts the anonymous uploads in flight. Its table holds a key
 // only while an upload holds it, so a key a stranger chooses (an address)
 // never outlives the request, and the server-wide bound, checked with the
-// others, bounds both maps.
+// others, bounds how many keys it holds.
 type inboxSlots struct {
-	mu      sync.Mutex
-	total   int
-	byShare map[string]int
-	byAddr  map[string]int
+	slots slotTable
 }
 
 func newInboxSlots() *inboxSlots {
-	return &inboxSlots{byShare: map[string]int{}, byAddr: map[string]int{}}
+	return &inboxSlots{}
 }
 
 // take holds a slot for one upload into shareID from addr, or answers false
 // when any bound is reached. The release gives the slot back; it is safe to
 // call more than once.
 func (s *inboxSlots) take(shareID, addr string) (release func(), ok bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.total >= inboxUploadsMax || s.byShare[shareID] >= inboxUploadsPerShare || s.byAddr[addr] >= inboxUploadsPerAddr {
-		return nil, false
-	}
-	s.total++
-	s.byShare[shareID]++
-	s.byAddr[addr]++
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			s.mu.Lock()
-			defer s.mu.Unlock()
-			s.total--
-			if s.byShare[shareID]--; s.byShare[shareID] == 0 {
-				delete(s.byShare, shareID)
-			}
-			if s.byAddr[addr]--; s.byAddr[addr] == 0 {
-				delete(s.byAddr, addr)
-			}
-		})
-	}, true
+	release, refused := s.slots.take(inboxUploadsMax,
+		slotCap{"share " + shareID, inboxUploadsPerShare},
+		slotCap{"addr " + addr, inboxUploadsPerAddr})
+	return release, refused < 0
 }
 
 // floor is the pace the pool asks of every anonymous body right now.
 func (s *inboxSlots) floor() int64 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.total > inboxUploadsMax/2 {
+	if s.slots.total() > inboxUploadsMax/2 {
 		return inboxPacing.busy
 	}
 	return inboxPacing.calm

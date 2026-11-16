@@ -85,8 +85,9 @@ func TestSamePathAsksAboutTheStoredFile(t *testing.T) {
 	}
 }
 
-// A probe a crash interrupted is removed at the next Open.
-func TestOpenRemovesWhatAnInterruptedProbeLeft(t *testing.T) {
+// A probe a crash interrupted is removed by the next boot scan's listing,
+// and is not one of its entries.
+func TestAStaleProbeGoesInTheScan(t *testing.T) {
 	dir := t.TempDir()
 	shares := filepath.Join(dir, sharesDirName)
 	if err := os.MkdirAll(filepath.Join(shares, probePrefix+"123", "x"), 0o700); err != nil {
@@ -98,12 +99,17 @@ func TestOpenRemovesWhatAnInterruptedProbeLeft(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(shares, testID), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Open(dir); err != nil {
+	f, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, _, err := f.BootScan(func(string) bool { return true }, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
 	ents, _ := os.ReadDir(shares)
-	if len(ents) != 1 || ents[0].Name() != testID {
-		t.Fatalf("shares/ holds %v", ents)
+	if len(ents) != 1 || ents[0].Name() != testID || st.Entries != 1 {
+		t.Fatalf("shares/ holds %v; the scan saw %d entries", ents, st.Entries)
 	}
 }
 

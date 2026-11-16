@@ -29,7 +29,7 @@ const liveSharePark = 20 * time.Second
 const liveShareFailBodyLimit = 4 << 10
 
 // newLiveShareID wraps a raw id minter so it never hands out an id the
-// database already holds (see newHandler in api.go for why that collision
+// database already holds (see newHandler in server.go for why that collision
 // would make the live share permanently unreachable). Factored out as a
 // function of mint/exists, rather than inlined as a closure over *metadb.DB,
 // purely so the loop itself is unit-testable without forcing a real
@@ -463,14 +463,11 @@ func (u liveShareUpdate) any() bool {
 // readLiveShareBody reads a live share request body, answering 413 itself
 // when it is over liveShareBodyLimit.
 func readLiveShareBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, liveShareBodyLimit))
-	if err != nil {
+	return readCapped(w, r, liveShareBodyLimit, func(w http.ResponseWriter) {
 		writeErrorCode(w, http.StatusRequestEntityTooLarge, "body-too-large",
 			fmt.Sprintf("live share request over %d bytes; a live share describes at most %d files",
 				liveShareBodyLimit, liveShareManifestMaxFiles))
-		return nil, false
-	}
-	return body, true
+	})
 }
 
 // toLiveFiles converts a request's file list to the registry's.

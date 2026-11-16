@@ -388,8 +388,8 @@ func (h *handler) dropCopy(id string) {
 // RemoveUnfinishedCopies deletes every duplicate a stopped process left
 // copying (copying_from still set), rows then directory, and answers how
 // many went. A copy's worker dies with its process, so such a share would
-// never fill. The boot pass runs it before the orphan pass and before the
-// listener starts.
+// never fill. The boot pass runs it first, on every boot, before it lists
+// the share ids and before the listener starts.
 func RemoveUnfinishedCopies(db *metadb.DB, fs *sharefs.FS) (int, error) {
 	ids, err := db.CopyingShares()
 	if err != nil {

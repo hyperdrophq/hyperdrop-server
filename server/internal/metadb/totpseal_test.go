@@ -2,6 +2,7 @@ package metadb
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -272,7 +273,7 @@ func TestABackupAloneOpensNoSecret(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	backup, err := Backup(db, t.TempDir(), at)
+	backup, err := Backup(context.Background(), db, t.TempDir(), at)
 	db.Close()
 	if err != nil {
 		t.Fatal(err)

@@ -147,6 +147,24 @@ func TestFetcherRecordsFailure(t *testing.T) {
 	}
 }
 
+// A manifest over its cap and a manifest that is not there are failures
+// whose text names the URL.
+func TestFetcherFailureTexts(t *testing.T) {
+	st := openStore(t, t.TempDir(), newSigner(t))
+	site := newReleaseSite(t, nil, map[string][]byte{})
+	site.files["releases.json"] = make([]byte, maxManifest+1)
+	f := NewFetcher(st, site.base(), nil)
+	want := "fetching the web version from " + site.base() + ": " + site.base() + "releases.json is over 1048576 bytes"
+	if err := f.Run(context.Background()); err == nil || err.Error() != want || f.Status().Failed != want {
+		t.Fatalf("an oversized manifest: %v %+v", err, f.Status())
+	}
+	gone := NewFetcher(st, site.srv.URL+"/nowhere/", nil)
+	want = "fetching the web version from " + site.srv.URL + "/nowhere/: " + site.srv.URL + "/nowhere/releases.json answered 404 Not Found"
+	if err := gone.Run(context.Background()); err == nil || err.Error() != want || gone.Status().Failed != want {
+		t.Fatalf("a missing manifest: %v %+v", err, gone.Status())
+	}
+}
+
 func TestFetcherRefusesAnotherOrigin(t *testing.T) {
 	s := newSigner(t)
 	want, archive, sig := release(t, s, "1.0.1", 2, "1.2.0", map[string]string{"index.html": "picked"})

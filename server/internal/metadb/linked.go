@@ -56,11 +56,7 @@ func filterSize(tx *sql.Tx, shareID string) (int, error) {
 // bare name reads like a removed source's prefix keeps its slug. A text
 // share takes no source (ErrTextShare).
 func (db *DB) SetSources(shareID string, sources []string, rekey func(string) string, edits []FilterEdit) (d Share, removed []string, err error) {
-	err = db.commit(func(tx *sql.Tx) error {
-		h, err := readHead(tx, shareID)
-		if err != nil {
-			return err
-		}
+	d, err = db.editShare(shareID, editWindow, func(tx *sql.Tx, h shareHead) error {
 		if h.text && len(sources) > 0 {
 			return ErrTextShare
 		}
@@ -71,8 +67,7 @@ func (db *DB) SetSources(shareID string, sources []string, rekey func(string) st
 		if err := editFilter(tx, shareID, edits); err != nil {
 			return err
 		}
-		d, err = finishShareWrite(tx, h, shareID, editWindow)
-		return err
+		return nil
 	})
 	if err != nil {
 		removed = nil
@@ -148,18 +143,9 @@ func deleteSourceSlugs(tx *sql.Tx, shareID, source string, prefixed bool) ([]str
 }
 
 func (db *DB) EditFilter(shareID string, edits []FilterEdit) (d Share, err error) {
-	err = db.commit(func(tx *sql.Tx) error {
-		h, err := readHead(tx, shareID)
-		if err != nil {
-			return err
-		}
-		if err := editFilter(tx, shareID, edits); err != nil {
-			return err
-		}
-		d, err = finishShareWrite(tx, h, shareID, editWindow)
-		return err
+	return db.editShare(shareID, editWindow, func(tx *sql.Tx, _ shareHead) error {
+		return editFilter(tx, shareID, edits)
 	})
-	return
 }
 
 func editFilter(tx *sql.Tx, shareID string, edits []FilterEdit) error {

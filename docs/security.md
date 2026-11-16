@@ -519,11 +519,21 @@ and settings; bcrypt hashes of account passwords and share passwords, open to of
 (cost 12; a hash made at cost 10 keeps it until its account next signs in, or its share's password
 is set again); the SHA-256 of every device token, invite and device-link secret (256-bit values, not
 recoverable); recovery codes keyed with the volume secret (HMAC-SHA256 of each code's SHA-256,
-so the database alone gives none away; a backup taken before the keying holds their plain SHA-256
-until it rotates out);
+so a keyed row alone gives none away);
 share names, file names, paths, sizes, hashes and dates; push handles, device public keys and
-tags; and the visitor and address HMACs (not reversible without the volume secret). It does
+tags; and the visitor and address HMACs (not reversible without the volume secret). Its rows do
 **not** expose the sealed share passwords or TOTP secrets, which need the volume secret.
+
+The live database also carries deleted content in freed cells and free pages, and nothing
+promises when SQLite overwrites it: a reused page can keep old bytes past its new content. A
+backup does not: it is written with `VACUUM INTO`, which copies only the rows and indexes the
+database holds at that moment, so a copy holds no freed space. An older copy keeps what the
+database held when it was taken until it rotates out (the newest three are kept), and every copy
+is owner-only in the same data directory as the live file. The serving open that seals a plaintext
+TOTP secret or keys a plain recovery-code hash rewrites the live file (`VACUUM`), so the freed
+copies go from it then; if that rewrite fails (it is logged) the live file keeps them as freed
+space, which no later backup carries. A backup taken before that open holds the plaintext
+secrets and plain SHA-256s as its rows until it rotates out.
 
 **The volume secret** (`<data>/secret`) additionally lets its holder forge access cookies and site
 grants for any share (passing every share password), open the sealed share passwords and TOTP

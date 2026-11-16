@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"errors"
 	"io"
@@ -49,14 +50,14 @@ func (e *stageError) Error() string { return e.msg }
 // upload never rotates a good restore point out of backups/. The update route and the self-updater
 // both stage through it, so both meet the same checks before the installed
 // binary's own verify-update decides.
-func (h *handler) stage(body io.Reader, sig []byte) (int64, error) {
+func (h *handler) stage(ctx context.Context, body io.Reader, sig []byte) (int64, error) {
 	h.stageMu.Lock()
 	defer h.stageMu.Unlock()
-	return h.stageLocked(body, sig)
+	return h.stageLocked(ctx, body, sig)
 }
 
 // stageLocked is stage with stageMu held.
-func (h *handler) stageLocked(body io.Reader, sig []byte) (int64, error) {
+func (h *handler) stageLocked(ctx context.Context, body io.Reader, sig []byte) (int64, error) {
 	if err := os.MkdirAll(h.dep.UpdateDir, 0o700); err != nil {
 		return 0, stagingFailed("creating the update directory", err)
 	}
@@ -92,11 +93,12 @@ func (h *handler) stageLocked(body io.Reader, sig []byte) (int64, error) {
 		return 0, &stageError{http.StatusBadRequest, code, err.Error()}
 	}
 	// A copy of the database before the binary changes: the restore point
-	// for a damaged database. A rollback needs none, since the binary it
-	// restarts serves every volume this one writes: a schema change at the
-	// same stamp is one that binary ignores (metadb/additive.go).
+	// for a damaged database, which a client hanging up does not cut short.
+	// A rollback needs none, since the binary it restarts serves every
+	// volume this one writes: a schema change at the same stamp is one that
+	// binary ignores (metadb/additive.go).
 	if h.dep.DataDir != "" {
-		if _, err := metadb.Backup(h.db, filepath.Join(h.dep.DataDir, "backups"), time.Now()); err != nil {
+		if _, err := metadb.Backup(context.WithoutCancel(ctx), h.db, filepath.Join(h.dep.DataDir, "backups"), time.Now()); err != nil {
 			os.Remove(part)
 			log.Printf("server update: backing up the database: %v", err)
 			return 0, &stageError{http.StatusInternalServerError, "backup-failed",
@@ -128,7 +130,7 @@ func stagingFailed(step string, err error) error {
 // a decompressing stream straight into the part file and staged under the
 // same lock as the route's.
 func (h *handler) stageRelease(raw io.Reader, sig []byte) error {
-	_, err := h.stage(raw, sig)
+	_, err := h.stage(context.Background(), raw, sig)
 	return err
 }
 
@@ -192,7 +194,7 @@ func (h *handler) updateServer(w http.ResponseWriter, r *http.Request) {
 		writeErrorCode(w, http.StatusBadRequest, "bad-signature", "the signature header is not base64")
 		return
 	}
-	n, err := h.stage(r.Body, sig)
+	n, err := h.stage(r.Context(), r.Body, sig)
 	var refused *stageError
 	switch {
 	case errors.As(err, &refused) && refused.code == "":

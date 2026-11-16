@@ -1,6 +1,7 @@
 package metadb
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,8 @@ import (
 	"time"
 
 	sqlite3 "modernc.org/sqlite/lib"
+
+	"hyperdrop/server/internal/fsatomic"
 )
 
 // KeepBackups bounds the backup directory: the newest this many copies stay.
@@ -63,37 +66,168 @@ func BackupTime(path string) time.Time {
 	return t
 }
 
-// Backup writes a consistent copy of the database (VACUUM INTO, which reads
-// through the same connection as every query and needs no lock on writers)
-// to <dir>/hyperdrop-<UTC time>.db and prunes the directory to KeepBackups.
-func Backup(db *DB, dir string, now time.Time) (string, error) {
+// ErrCopyDamaged is what Backup answers when the finished copy fails its
+// check, or when SQLite reports the live file damaged while the copy reads
+// it. The copy holds the live file's own pages, so the damage is the live
+// file's: the copy is removed, the older copies stay, and the data
+// directory gains CheckOwedFile.
+var ErrCopyDamaged = errors.New("the database copy failed its check")
+
+// CheckOwedFile is the marker a damaged copy leaves in the data directory,
+// {"at":…, "reason":…}, at the backup's time: the live database owes a
+// check. A serving open whose check passes removes it.
+const CheckOwedFile = "check-owed"
+
+// beforeBackupCopy, when set, runs on the copy's connection just before the
+// copy starts: the tests' seam for writing or cancelling while a backup is
+// under way.
+var beforeBackupCopy func()
+
+// Backup writes a consistent copy of the database to
+// <dir>/hyperdrop-<UTC time>.db and prunes the directory to KeepBackups.
+// The copy is VACUUM INTO on a read-pool connection (copyTo): one read
+// snapshot, so writers are never held back and nothing they commit
+// meanwhile reaches the copy, and only the content the database holds now,
+// so the copy carries no free pages and none of the deleted content the
+// live file keeps in freed space. It is written as a part file (one an
+// earlier backup left is removed first), checked with quick_check, made
+// durable and only then renamed into place, and only then are older copies
+// pruned. A copy that fails its check, or meets SQLite's own corruption
+// codes while it reads the live file, answers ErrCopyDamaged and leaves
+// CheckOwedFile; a cancelled ctx answers its error. Either way the part
+// file is removed and the copies stay as they were. One backup runs at a
+// time; another waits for it.
+func Backup(ctx context.Context, db *DB, dir string, now time.Time) (string, error) {
+	db.backupMu.Lock()
+	defer db.backupMu.Unlock()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
+	removeParts(dir)
 	name := backupName(dir, now)
 	tmp := name + ".part"
-	os.Remove(tmp)
-	// VACUUM INTO writes into an empty file it is given, which keeps the
-	// copy owner-only like the database it copies.
+	// The copy is written into an empty file it is given, which keeps it
+	// owner-only like the database it copies.
 	if err := createOwnerOnly(tmp); err != nil {
 		return "", err
 	}
-	// VACUUM refuses to run inside a transaction, so this is the one
-	// statement that bypasses db.read.
-	_, err := db.r.Exec(`VACUUM INTO ?`, tmp)
-	if err != nil {
-		os.Remove(tmp)
+	if err := db.copyTo(ctx, tmp); err != nil {
+		removePart(tmp)
+		if isCorruptionError(err) {
+			return "", db.copyDamaged(now, fmt.Errorf("%w: copying: %w", errCorrupt, err))
+		}
+		return "", fmt.Errorf("backup: %w", err)
+	}
+	if err := quickCheck(tmp); err != nil {
+		removePart(tmp)
+		if errors.Is(err, errCorrupt) {
+			return "", db.copyDamaged(now, err)
+		}
+		return "", fmt.Errorf("backup: checking the copy: %w", err)
+	}
+	if err := syncFile(tmp); err != nil {
+		removePart(tmp)
 		return "", fmt.Errorf("backup: %w", err)
 	}
 	if err := os.Rename(tmp, name); err != nil {
-		os.Remove(tmp)
+		removePart(tmp)
 		return "", err
 	}
+	syncDir(dir)
 	all := backups(dir)
 	for _, old := range all[:max(0, len(all)-KeepBackups)] {
 		os.Remove(old)
 	}
 	return name, nil
+}
+
+// copyTo writes the database into the empty file at path with VACUUM INTO
+// on a read-pool connection, which reads under one snapshot of its own and
+// writes only live content; a cancelled ctx interrupts it. VACUUM refuses
+// to run inside a transaction, so this is the one read that bypasses
+// db.read. The finished copy is switched to a rollback journal, so it is one
+// plain file that opens without -wal or -shm companions.
+func (db *DB) copyTo(ctx context.Context, path string) error {
+	conn, err := db.r.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if beforeBackupCopy != nil {
+		beforeBackupCopy()
+	}
+	if _, err := conn.ExecContext(ctx, `VACUUM INTO ?`, path); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return err
+	}
+	c, err := sql.Open("sqlite", fileURI(path))
+	if err != nil {
+		return err
+	}
+	_, err = c.ExecContext(context.WithoutCancel(ctx), `PRAGMA journal_mode=DELETE`)
+	return errors.Join(err, c.Close())
+}
+
+// partPattern matches a copy being written and the journal SQLite keeps
+// beside it while it writes.
+const partPattern = "hyperdrop-*.db.part*"
+
+// removeParts removes every part file in dir: what a backup cut short by a
+// crash left behind, which no boot reads.
+func removeParts(dir string) {
+	parts, _ := filepath.Glob(filepath.Join(dir, partPattern))
+	for _, p := range parts {
+		os.Remove(p)
+	}
+}
+
+// removePart removes one part file and its journal.
+func removePart(tmp string) {
+	for _, suffix := range []string{"", "-journal", "-wal", "-shm"} {
+		os.Remove(tmp + suffix)
+	}
+}
+
+// copyDamaged records the damage a copy showed (markCheckOwed) and answers
+// ErrCopyDamaged wrapping it.
+func (db *DB) copyDamaged(now time.Time, damage error) error {
+	db.markCheckOwed(now, damage)
+	return fmt.Errorf("%w: %w", ErrCopyDamaged, damage)
+}
+
+// markCheckOwed records in the data directory that the live database owes
+// a check, since now, and why. A marker that cannot be written is logged:
+// the error the caller answers carries the damage either way.
+func (db *DB) markCheckOwed(now time.Time, reason error) {
+	data, _ := json.Marshal(struct {
+		At     time.Time `json:"at"`
+		Reason string    `json:"reason"`
+	}{now.UTC(), reason.Error()})
+	if err := fsatomic.Write(filepath.Join(db.dataDir, CheckOwedFile), data); err != nil {
+		log.Printf("database: recording that a check is owed: %v", err)
+	}
+}
+
+// syncFile flushes path's bytes to the disk. It opens the file for writing:
+// Windows refuses to flush a handle opened read-only.
+func syncFile(path string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	err = f.Sync()
+	return errors.Join(err, f.Close())
+}
+
+// syncDir makes a rename in dir durable. A failed sync leaves a whole file
+// under one name or the other, so it is not an error.
+func syncDir(dir string) {
+	if d, err := os.Open(dir); err == nil {
+		d.Sync()
+		d.Close()
+	}
 }
 
 // backups lists the directory's copies oldest first; the names sort by time.
@@ -155,8 +289,9 @@ func isCorruptionError(err error) bool {
 // recoverDatabase puts the newest backup that passes its check in place of
 // a damaged database, moving the damaged file aside first and recording the
 // restore in the marker. With no passing backup nothing moves and it answers
-// ErrNoUsableDatabase, so the next boot refuses the same way.
-func recoverDatabase(dataDir string, now time.Time) error {
+// ErrNoUsableDatabase, so the next boot refuses the same way. It answers the
+// backup it restored from.
+func recoverDatabase(dataDir string, now time.Time) (restored string, err error) {
 	all := backups(filepath.Join(dataDir, "backups"))
 	chosen := ""
 	for i := len(all) - 1; i >= 0; i-- {
@@ -168,26 +303,26 @@ func recoverDatabase(dataDir string, now time.Time) error {
 		break
 	}
 	if chosen == "" {
-		return ErrNoUsableDatabase
+		return "", ErrNoUsableDatabase
 	}
 	main := filepath.Join(dataDir, FileName)
 	corrupt := main + ".corrupt-" + now.UTC().Format(backupTimeLayout)
 	for _, suffix := range []string{"", "-wal", "-shm"} {
 		if err := os.Rename(main+suffix, corrupt+suffix); err != nil && !os.IsNotExist(err) {
-			return err
+			return "", err
 		}
 	}
 	log.Printf("database: %s failed its check; moved to %s", main, corrupt)
 	if err := copyFile(chosen, main); err != nil {
-		return err
+		return "", err
 	}
 	rec := Recovered{At: now.UTC(), BackupAt: BackupTime(chosen), Backup: chosen, Corrupt: corrupt}
 	data, _ := json.Marshal(rec)
 	if err := os.WriteFile(filepath.Join(dataDir, RecoveredMarker), data, 0o600); err != nil {
-		return err
+		return "", err
 	}
 	log.Printf("database: restored from %s", chosen)
-	return nil
+	return chosen, nil
 }
 
 func copyFile(src, dst string) error {

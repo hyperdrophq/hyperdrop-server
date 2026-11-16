@@ -1,13 +1,17 @@
 package sharefs
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"hyperdrop/server/internal/shareid"
 )
 
 func backdate(t *testing.T, p string, age time.Duration) {
@@ -355,5 +359,280 @@ func TestAStageRefusesAPathPastItsCap(t *testing.T) {
 	}
 	if _, err := f.WriteStaged(testID, pid, "b.txt", strings.NewReader("b again")); err != nil {
 		t.Fatalf("a path already staged: %v", err)
+	}
+}
+
+func TestBootPassReportsProgressAndWhatItSaw(t *testing.T) {
+	defer func(n int) { bootProgressEvery = n }(bootProgressEvery)
+	bootProgressEvery = 2
+	f := openTest(t)
+	ids := []string{"abcdefghja", "abcdefghjb", "abcdefghjc", "abcdefghjd", "abcdefghje"}
+	for _, id := range ids {
+		stage(t, f, id, "a", "x")
+	}
+	const oldOrphan = "abcdefghje"
+	backdate(t, shareDir(f, oldOrphan), 2*DefaultAbandonedUpload)
+	if err := os.MkdirAll(filepath.Join(f.DataDir(), sharesDirName, "not-a-share-id"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	type report struct{ visited, entries int }
+	var got []report
+	st, w, err := f.BootScan(func(id string) bool { return id != oldOrphan }, func(visited, entries int) {
+		got = append(got, report{visited, entries})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Entries != 6 || st.Shares != 5 || st.Rowless != 1 || st.Took <= 0 {
+		t.Fatalf("stats = %+v, want 6 entries, 5 shares, 1 without a row", st)
+	}
+	if want := []report{{2, 6}, {4, 6}}; len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("progress = %v, want %v", got, want)
+	}
+	if !exists(shareDir(f, oldOrphan)) {
+		t.Fatal("the scan removed a rowless directory; that is the sweep's")
+	}
+	// The four shares' parts are fresh, so no share loses one.
+	if removed, cleaned := f.BootSweep(context.Background(), w, time.Now()); removed != 1 || cleaned != 0 {
+		t.Fatalf("sweep: %d removed, %d cleaned, want 1 and 0", removed, cleaned)
+	}
+	if exists(shareDir(f, oldOrphan)) {
+		t.Fatal("the old rowless directory stayed")
+	}
+}
+
+// The boot lists shares/ once: Open reads no share, and the scan's one
+// streaming listing reads every entry, past one batch of the listing.
+func TestTheBootScanListsSharesOnce(t *testing.T) {
+	f := openTest(t)
+	dir := f.DataDir()
+	stage(t, f, testID, "a", "x")
+	shares := filepath.Join(dir, sharesDirName)
+	for i := range bootListBatch + 10 {
+		if err := os.WriteFile(filepath.Join(shares, fmt.Sprintf("stray-%d", i)), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	listings := 0
+	defer func(o func(string) (*os.File, error)) { openSharesDir = o }(openSharesDir)
+	openSharesDir = func(name string) (*os.File, error) {
+		if filepath.Clean(name) == shares {
+			listings++
+		}
+		return os.Open(name)
+	}
+	g, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, w, err := g.BootScan(func(string) bool { return true }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if listings != 1 {
+		t.Fatalf("shares/ was listed %d times, want once", listings)
+	}
+	if st.Entries != bootListBatch+11 || st.Shares != 1 || len(w.parts) != 1 || len(w.rowless) != 0 {
+		t.Fatalf("stats %+v, work %+v", st, w)
+	}
+}
+
+// Stage discovery is the scan's, before the listener: once BootScan has
+// run, with no sweep after it, an open publish is counted for its owner and
+// a stage without its owner file is gone.
+func TestStageDiscoveryStaysInTheScan(t *testing.T) {
+	f := openTest(t)
+	pid := openStage(t, f)
+	stageWhole(t, f, pid, "a.bin", payload(10))
+	ownerless := filepath.Join(shareDir(f, testID), stageDirName, shareid.NewPublishID())
+	if err := os.MkdirAll(ownerless, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	g, err := Open(f.DataDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := g.BootScan(func(string) bool { return true }, nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := g.OpenPublishes("alice"); n != 1 || !g.StageExists(testID, pid) {
+		t.Fatalf("after the scan alice has %d open publishes (want 1), stage exists %v", n, g.StageExists(testID, pid))
+	}
+	if exists(ownerless) {
+		t.Fatal("a stage without its owner file survived the scan")
+	}
+}
+
+// A share some writer holds is skipped by the boot sweep rather than waited
+// for, and noted, so the housekeeping pass's SweepStaleParts cleans it.
+func TestTheSweepSkipsAShareAWriterHolds(t *testing.T) {
+	f := openTest(t)
+	stage(t, f, testID, "stale.bin", "x")
+	part := filepath.Join(shareDir(f, testID), partRel("stale.bin"))
+	tmp := part + partRangesExt + ".tmp"
+	if err := os.WriteFile(tmp, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	backdate(t, part, 2*DefaultAbandonedUpload)
+	backdate(t, tmp, 2*DefaultAbandonedUpload)
+	g, err := Open(f.DataDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, w, err := g.BootScan(func(string) bool { return true }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := g.rlockShare(testID)
+	removed, cleaned := g.BootSweep(context.Background(), w, time.Now())
+	release()
+	if removed != 0 || cleaned != 0 || !exists(tmp) || !exists(part) {
+		t.Fatalf("sweep of a held share: %d removed, %d cleaned, tmp %v, part %v", removed, cleaned, exists(tmp), exists(part))
+	}
+	g.stagedMu.Lock()
+	noted := g.staged[testID]
+	g.stagedMu.Unlock()
+	if !noted {
+		t.Fatal("the skipped share was not noted for SweepStaleParts")
+	}
+	if n := g.SweepStaleParts(); n != 1 || exists(part) {
+		t.Fatalf("SweepStaleParts after the release removed %d, part exists %v", n, exists(part))
+	}
+}
+
+// The boot sweep takes a file written before the scan began for an earlier
+// process's: an interrupted sidecar write goes whatever its part, and a
+// sidecar whose part is gone goes whatever its age. Written since, either is
+// this process's and stays.
+func TestASidecarWrittenSinceTheStartSurvivesTheSweep(t *testing.T) {
+	f := openTest(t)
+	for _, rel := range []string{"old.bin", "new.bin"} {
+		if _, err := f.WriteRange(testID, rel, strings.NewReader("ab"), Range{0, 2}, 4, "s", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := shareDir(f, testID)
+	started := time.Now()
+	at := func(p string, when time.Time) string {
+		t.Helper()
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, when, when); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	before, since := started.Add(-time.Minute), started.Add(time.Second)
+	oldTmp := at(filepath.Join(dir, partRel("old.bin")+partRangesExt+".tmp"), before)
+	newTmp := at(filepath.Join(dir, partRel("new.bin")+partRangesExt+".tmp"), since)
+	oldSession := at(filepath.Join(dir, partRel("gone-old")+partSessionExt), before)
+	newSession := at(filepath.Join(dir, partRel("gone-new")+partSessionExt), since)
+	_, w, err := f.BootScan(func(string) bool { return true }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.BootSweep(context.Background(), w, started)
+	if exists(oldTmp) || exists(oldSession) {
+		t.Fatalf("written before the start: tmp kept %v, partless session kept %v", exists(oldTmp), exists(oldSession))
+	}
+	if !exists(newTmp) || !exists(newSession) {
+		t.Fatalf("written since the start: tmp kept %v, partless session kept %v", exists(newTmp), exists(newSession))
+	}
+	for _, rel := range []string{"old.bin", "new.bin"} {
+		if st, ok := f.PartRanges(testID, rel, "s"); !ok || st.Received != 2 {
+			t.Fatalf("the fresh part %s lost its resume state", rel)
+		}
+	}
+}
+
+// A rowless directory goes in the sweep, not the scan, and only once
+// nothing has written to it for the abandoned-upload window.
+func TestTheSweepKeepsTheOrphanWindow(t *testing.T) {
+	f := openTest(t)
+	const young, old = "abcdefghjm", "abcdefghjn"
+	stage(t, f, young, "a", "x")
+	stage(t, f, old, "a", "x")
+	backdate(t, shareDir(f, young), time.Hour)
+	backdate(t, shareDir(f, old), 4*time.Hour)
+	_, w, err := f.BootScan(func(string) bool { return false }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !exists(shareDir(f, old)) {
+		t.Fatal("the scan removed a rowless directory")
+	}
+	removed, _ := f.BootSweep(context.Background(), w, time.Now())
+	if removed != 1 || exists(shareDir(f, old)) || !exists(shareDir(f, young)) {
+		t.Fatalf("removed %d; old exists %v, young exists %v", removed, exists(shareDir(f, old)), exists(shareDir(f, young)))
+	}
+}
+
+// A sweep whose context has ended stops before the next share.
+func TestTheBootSweepStopsAtShutdown(t *testing.T) {
+	f := openTest(t)
+	const orphan = "abcdefghjn"
+	stage(t, f, testID, "stale.bin", "x")
+	stage(t, f, orphan, "a", "x")
+	backdate(t, filepath.Join(shareDir(f, testID), partRel("stale.bin")), 2*DefaultAbandonedUpload)
+	backdate(t, shareDir(f, orphan), 2*DefaultAbandonedUpload)
+	_, w, err := f.BootScan(func(id string) bool { return id != orphan }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if removed, cleaned := f.BootSweep(ctx, w, time.Now()); removed != 0 || cleaned != 0 || !exists(shareDir(f, orphan)) {
+		t.Fatalf("a stopped sweep removed %d and cleaned %d", removed, cleaned)
+	}
+}
+
+// Many shares visited by more workers than the default, for the race
+// detector: every open publish is counted, every share's stale part goes,
+// and every old rowless directory goes.
+func TestTheBootScanVisitsManySharesAtOnce(t *testing.T) {
+	defer func(n int) { bootVisitWorkers = n }(bootVisitWorkers)
+	bootVisitWorkers = 8
+	f := openTest(t)
+	rowless := map[string]bool{}
+	var withRow []string
+	for i := range 50 {
+		id := shareid.NewID()
+		stage(t, f, id, "a.bin", "x")
+		if i%5 == 0 {
+			rowless[id] = true
+			backdate(t, shareDir(f, id), 2*DefaultAbandonedUpload)
+			continue
+		}
+		withRow = append(withRow, id)
+		backdate(t, filepath.Join(shareDir(f, id), partRel("a.bin")), 2*DefaultAbandonedUpload)
+		if err := f.OpenStage(id, shareid.NewPublishID(), "owner-"+id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g, err := Open(f.DataDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, w, err := g.BootScan(func(id string) bool { return !rowless[id] }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Shares != 50 || st.Rowless != len(rowless) || len(w.parts) != len(withRow) {
+		t.Fatalf("stats %+v, %d shares with parts", st, len(w.parts))
+	}
+	for _, id := range withRow {
+		if n := g.OpenPublishes("owner-" + id); n != 1 {
+			t.Fatalf("share %s: %d open publishes after the scan, want 1", id, n)
+		}
+	}
+	removed, cleaned := g.BootSweep(context.Background(), w, time.Now())
+	if removed != len(rowless) || cleaned != len(withRow) {
+		t.Fatalf("sweep: %d removed, %d cleaned, want %d and %d", removed, cleaned, len(rowless), len(withRow))
+	}
+	for id := range rowless {
+		if exists(shareDir(g, id)) {
+			t.Fatalf("rowless %s stayed", id)
+		}
 	}
 }

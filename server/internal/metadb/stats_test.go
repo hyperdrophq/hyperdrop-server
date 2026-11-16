@@ -1,7 +1,10 @@
 package metadb
 
 import (
+	"database/sql"
 	"errors"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 )
@@ -176,6 +179,113 @@ func TestDeleteExpiredShareRechecksInsideTheTransaction(t *testing.T) {
 	// differs in `deleted`, so it takes a row of its own.
 	if n, del := changeRows(t, db); n != 2 || !del {
 		t.Fatalf("changes: n=%d lastDeleted=%v, want the coalesced edit plus the deletion", n, del)
+	}
+}
+
+// One call deletes a batch of expired shares in one write transaction, and
+// still judges every share on its own: an expiry moved past now since the
+// list was read keeps that share, an invalid id and a share already gone
+// are skipped, and each deleted share gets its own journal row.
+func TestDeleteExpiredSharesJudgesEachShareInOneTransaction(t *testing.T) {
+	db := openTest(t)
+	// The batch holds every share this test judges however slowly the
+	// machine runs: the time budget is set past what a test can spend.
+	budget := ExpiredBatchBudget
+	t.Cleanup(func() { ExpiredBatchBudget = budget })
+	ExpiredBatchBudget = time.Hour
+	mustUser(t, db, "alice")
+	exp := at.Add(time.Hour)
+	for i := range 27 {
+		d := mustShare(t, db, CreateOptions{Name: fmt.Sprintf("s%d", i), Owner: "alice", ExpiresAt: &exp})
+		commit(t, db, d.ID, "a", 3)
+	}
+	now := at.Add(2 * time.Hour)
+	ids, err := db.Expired(now)
+	if err != nil || len(ids) != 27 {
+		t.Fatalf("Expired = %d ids, %v; want 27", len(ids), err)
+	}
+	moved, gone := ids[3], ids[11]
+	later := at.Add(48 * time.Hour)
+	if _, err := db.UpdateShare(moved, UpdateOptions{SetExpiry: true, ExpiresAt: &later}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.DeleteShare(gone); err != nil {
+		t.Fatal(err)
+	}
+	ids = append(ids, "nope")
+	before, _ := changeRows(t, db)
+	writes := db.writeCount()
+	deleted, judged, err := db.DeleteExpiredShares(ids, now)
+	if err != nil || judged != len(ids) || len(deleted) != 25 {
+		t.Fatalf("deleted %d, judged %d of %d, %v; want 25 deleted and every id judged", len(deleted), judged, len(ids), err)
+	}
+	if got := db.writeCount() - writes; got != 1 {
+		t.Fatalf("%d write transactions, want 1", got)
+	}
+	want := slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return id == moved || id == gone || id == "nope" })
+	if !slices.Equal(deleted, want) {
+		t.Fatalf("deleted %v, want %v in order", deleted, want)
+	}
+	for _, id := range deleted {
+		if _, err := db.Share(id); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("%s rows still there: %v", id, err)
+		}
+	}
+	if _, err := db.Share(moved); err != nil {
+		t.Fatalf("the share whose expiry moved went: %v", err)
+	}
+	var deletions int
+	if err := db.read(func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT count(DISTINCT share_id) FROM changes WHERE deleted = 1 AND share_id <> ?`, gone).Scan(&deletions)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if n, last := changeRows(t, db); n != before+25 || !last || deletions != 25 {
+		t.Fatalf("journal rows %d (was %d), last deleted %v, %d shares journaled as deleted; want one row per deleted share", n, before, last, deletions)
+	}
+	if u, _ := db.Usage("alice"); u.Shares != 1 || u.Committed != 1 || u.Bytes != 3 {
+		t.Fatalf("usage %+v, want only the moved share", u)
+	}
+}
+
+// A batch stops at its count and at its time budget, judges at least one id
+// however small the budget, and an empty list opens no transaction, so a
+// caller stepping through a list by what each call judged always ends.
+func TestDeleteExpiredSharesStopsAtItsBoundsAndAlwaysJudgesOne(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	exp := at.Add(time.Hour)
+	for i := range 5 {
+		mustShare(t, db, CreateOptions{Name: fmt.Sprintf("s%d", i), Owner: "alice", ExpiresAt: &exp})
+	}
+	now := at.Add(2 * time.Hour)
+	ids, err := db.Expired(now)
+	if err != nil || len(ids) != 5 {
+		t.Fatalf("Expired = %d ids, %v; want 5", len(ids), err)
+	}
+	defer func(n int, b time.Duration) { ExpiredBatchMax, ExpiredBatchBudget = n, b }(ExpiredBatchMax, ExpiredBatchBudget)
+	ExpiredBatchMax, ExpiredBatchBudget = 2, time.Hour
+	if deleted, judged, err := db.DeleteExpiredShares(ids, now); err != nil || judged != 2 || len(deleted) != 2 {
+		t.Fatalf("at a max of 2: deleted %v, judged %d, %v", deleted, judged, err)
+	}
+	ExpiredBatchMax, ExpiredBatchBudget = 500, 0
+	calls := 0
+	for i := 2; i < len(ids); calls++ {
+		deleted, judged, err := db.DeleteExpiredShares(ids[i:], now)
+		if err != nil || judged != 1 || len(deleted) != 1 || deleted[0] != ids[i] {
+			t.Fatalf("with no budget, call %d: deleted %v, judged %d, %v; want %s alone", calls, deleted, judged, err, ids[i])
+		}
+		i += judged
+	}
+	if calls != 3 {
+		t.Fatalf("%d calls, want 3", calls)
+	}
+	writes := db.writeCount()
+	if deleted, judged, err := db.DeleteExpiredShares(nil, now); err != nil || judged != 0 || deleted != nil {
+		t.Fatalf("an empty list: deleted %v, judged %d, %v", deleted, judged, err)
+	}
+	if db.writeCount() != writes {
+		t.Fatal("an empty list opened a write transaction")
 	}
 }
 

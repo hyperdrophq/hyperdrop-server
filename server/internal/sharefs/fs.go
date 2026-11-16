@@ -126,8 +126,9 @@ type FS struct {
 	holds map[*WriteHold]struct{}
 
 	// stagedMu guards staged: the shares a part was staged in since boot, or
-	// that still held a part when the boot pass ran. SweepStaleParts reads
-	// only these, so an idle volume costs it no disk access.
+	// that the boot sweep left holding a part or skipped because a writer
+	// held them (BootSweep). SweepStaleParts reads only these, so an idle
+	// volume costs it no disk access.
 	stagedMu sync.Mutex
 	staged   map[string]bool
 
@@ -162,7 +163,8 @@ type FS struct {
 }
 
 // Open prepares the data directory: shares/ exists, the secret exists, the
-// disk probe is armed. It reads no share.
+// disk probe is armed. It neither lists shares/ nor reads a share; the boot
+// scan does both (BootScan).
 func Open(dataDir string) (*FS, error) {
 	if err := os.MkdirAll(filepath.Join(dataDir, sharesDirName), 0o700); err != nil {
 		return nil, err
@@ -171,9 +173,7 @@ func Open(dataDir string) (*FS, error) {
 	if err != nil {
 		return nil, err
 	}
-	shares := filepath.Join(dataDir, sharesDirName)
-	removeStaleProbes(shares)
-	folds, err := probeFoldsCase(shares)
+	folds, err := probeFoldsCase(filepath.Join(dataDir, sharesDirName))
 	if err != nil {
 		return nil, err
 	}

@@ -297,71 +297,12 @@ func (h *handler) publishCommit(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, publishCommitMaxBody, &in) {
 		return
 	}
-	files, deletes := relPaths(in.Files), relPaths(in.Delete)
-	if len(files) > publishMaxFiles || len(deletes) > publishMaxFiles {
-		writeError(w, http.StatusRequestEntityTooLarge,
-			"a publish holds at most "+strconv.Itoa(publishMaxFiles)+" files to publish and as many to delete")
+	plan, err := h.planCommit(v, in)
+	if err != nil {
+		writeRefusal(w, err)
 		return
 	}
-	if len(files)+len(deletes) == 0 {
-		writeError(w, http.StatusBadRequest, "a commit names files to publish or delete")
-		return
-	}
-	// base names at most one hash per path the commit names.
-	if len(in.Base) > len(files)+len(deletes) {
-		writeError(w, http.StatusBadRequest, "base names more paths than the commit publishes and deletes")
-		return
-	}
-	for _, p := range files {
-		if tooDeep(p) {
-			writeRefusal(w, errPathTooDeep)
-			return
-		}
-	}
-	// locked is every path the commit names, which is also what its swap locks.
-	locked := append(append([]string{}, files...), deletes...)
-	named := make(map[string]bool, len(locked))
-	for _, p := range locked {
-		if !shareid.ValidRelPath(p) {
-			writeError(w, http.StatusBadRequest, "not a clean relative path: "+p)
-			return
-		}
-		if named[p] {
-			writeError(w, http.StatusBadRequest, p+" is named twice in one commit")
-			return
-		}
-		named[p] = true
-	}
-	base := make(map[string]string, len(in.Base))
-	for p, sum := range in.Base {
-		p = relPath(p)
-		// Two spellings of one path would leave which hash is checked to
-		// the map's order.
-		if _, twice := base[p]; twice {
-			writeError(w, http.StatusBadRequest, p+" is named twice in base")
-			return
-		}
-		base[p] = sum
-	}
-	if v.Text {
-		writeRefusal(w, errPublishText)
-		return
-	}
-	// The database knows a linked entry only by its slug cache, so the
-	// source's own walk judges every new name, as it does at staging.
-	if v.Linked() {
-		specs, err := h.dbSpecs(v.Share)
-		if err != nil {
-			writeRefusal(w, err)
-			return
-		}
-		for _, p := range files {
-			if err := h.sourceSpecNameRefusal(specs, p); err != nil {
-				writeRefusal(w, err)
-				return
-			}
-		}
-	}
+	files, deletes, base, locked := plan.files, plan.deletes, plan.base, plan.locked
 
 	unlock := h.publishes.lock(v.ID, pid)
 	defer unlock()
@@ -435,7 +376,7 @@ func (h *handler) publishCommit(w http.ResponseWriter, r *http.Request) {
 		retired = true
 		return nil
 	}
-	err := h.fs.WithSwap(v.ID, locked, prepare, swap)
+	err = h.fs.WithSwap(v.ID, locked, prepare, swap)
 	if retired {
 		// What was staged and not committed goes with no lock held.
 		if perr := h.fs.PurgeStage(v.ID, pid); perr != nil {
@@ -474,6 +415,77 @@ func (h *handler) publishCommit(w http.ResponseWriter, r *http.Request) {
 		shareOut
 		Published published `json:"published"`
 	}{out, published{Files: len(res.Files), Deleted: len(res.Deleted)}})
+}
+
+// commitPlan is a commit's body as the swap takes it: the relpaths to make
+// live and to delete, spelled NFC, every path the commit names (which is
+// also what its swap locks), and the base hash per path.
+type commitPlan struct {
+	files, deletes, locked []string
+	base                   map[string]string
+}
+
+// planCommit checks a commit's body against share v before any lock is
+// taken, in the order that decides which refusal a body wrong in several
+// ways gets: the counts, an empty commit, base's size, the depth of every
+// path to publish, each named path's spelling and repetition, base's
+// spellings, a text share, and a name a linked source already lists.
+func (h *handler) planCommit(v shareView, in publishCommitIn) (commitPlan, error) {
+	files, deletes := relPaths(in.Files), relPaths(in.Delete)
+	if len(files) > publishMaxFiles || len(deletes) > publishMaxFiles {
+		return commitPlan{}, refuse(http.StatusRequestEntityTooLarge, "",
+			"a publish holds at most "+strconv.Itoa(publishMaxFiles)+" files to publish and as many to delete")
+	}
+	if len(files)+len(deletes) == 0 {
+		return commitPlan{}, refuse(http.StatusBadRequest, "", "a commit names files to publish or delete")
+	}
+	// base names at most one hash per path the commit names.
+	if len(in.Base) > len(files)+len(deletes) {
+		return commitPlan{}, refuse(http.StatusBadRequest, "", "base names more paths than the commit publishes and deletes")
+	}
+	for _, p := range files {
+		if tooDeep(p) {
+			return commitPlan{}, errPathTooDeep
+		}
+	}
+	locked := append(append([]string{}, files...), deletes...)
+	named := make(map[string]bool, len(locked))
+	for _, p := range locked {
+		if !shareid.ValidRelPath(p) {
+			return commitPlan{}, refuse(http.StatusBadRequest, "", "not a clean relative path: "+p)
+		}
+		if named[p] {
+			return commitPlan{}, refuse(http.StatusBadRequest, "", p+" is named twice in one commit")
+		}
+		named[p] = true
+	}
+	base := make(map[string]string, len(in.Base))
+	for p, sum := range in.Base {
+		p = relPath(p)
+		// Two spellings of one path would leave which hash is checked to
+		// the map's order.
+		if _, twice := base[p]; twice {
+			return commitPlan{}, refuse(http.StatusBadRequest, "", p+" is named twice in base")
+		}
+		base[p] = sum
+	}
+	if v.Text {
+		return commitPlan{}, errPublishText
+	}
+	// The database knows a linked entry only by its slug cache, so the
+	// source's own walk judges every new name, as it does at staging.
+	if v.Linked() {
+		specs, err := h.dbSpecs(v.Share)
+		if err != nil {
+			return commitPlan{}, err
+		}
+		for _, p := range files {
+			if err := h.sourceSpecNameRefusal(specs, p); err != nil {
+				return commitPlan{}, err
+			}
+		}
+	}
+	return commitPlan{files: files, deletes: deletes, locked: locked, base: base}, nil
 }
 
 // uploadStaged stages one chunk of a ranged upload into publish pid, or a

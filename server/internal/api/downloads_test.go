@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
@@ -74,9 +75,9 @@ func TestDownloadsForgetsIdleShares(t *testing.T) {
 	d := newDownloads()
 	end := d.begin("a", "u")
 	end()
-	d.mu.Lock()
-	n := len(d.n)
-	d.mu.Unlock()
+	d.reads.mu.Lock()
+	n := len(d.reads.keys)
+	d.reads.mu.Unlock()
 	if n != 0 {
 		t.Fatalf("tracked shares after everyone left = %d, want 0", n)
 	}
@@ -268,9 +269,15 @@ func (c *countingRecorder) Write(p []byte) (int, error) {
 	return c.ResponseRecorder.Write(p)
 }
 
-// active is how many reads of one share are in flight.
+// active is how many reads of one share are in flight, whoever owns it.
 func (d *downloads) active(shareID string) int {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return d.n[shareID].count
+	d.reads.mu.Lock()
+	defer d.reads.mu.Unlock()
+	n := 0
+	for key, held := range d.reads.keys {
+		if strings.HasSuffix(key, " "+shareID) {
+			n += held
+		}
+	}
+	return n
 }

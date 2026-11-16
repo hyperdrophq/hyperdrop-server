@@ -1,8 +1,10 @@
 package housekeep
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -49,6 +51,34 @@ func TestAnIdlePassNeverTouchesTheSharesTree(t *testing.T) {
 	res := x.pass(x.now.Add(time.Hour))
 	if len(res.Lines()) != 0 {
 		t.Fatalf("an idle pass has nothing to log: %v", res.Lines())
+	}
+}
+
+// The integrity loop asks IntegrityDue every pass interval and, between its
+// daily scans, the database alone answers it.
+func TestAnIntegrityCheckWithinADayNeverTouchesTheSharesTree(t *testing.T) {
+	x := setup(t)
+	quietVolume(t, x)
+	at := x.now
+	if r := x.scanner(&at, nil).Integrity(context.Background()); r.Cancelled || r.Missing != 0 || r.Files != 3 {
+		t.Fatalf("the warm-up scan: %+v", r)
+	}
+	seal(t, x)
+	var shared atomic.Int64
+	p := x.scanner(&at, &shared)
+	if err := p.LoadIntegrity(); err != nil {
+		t.Fatalf("LoadIntegrity under the seal: %v", err)
+	}
+	if d, err := p.IntegrityDue(x.now.Add(time.Hour)); d || err != nil {
+		t.Fatalf("IntegrityDue under the seal = %v, %v; want false and no error", d, err)
+	}
+	// The control: a scan does read the tree, and the seal makes it fail.
+	ids, err := x.db.ShareIDs()
+	if err != nil || len(ids) == 0 {
+		t.Fatalf("ShareIDs = %v, %v", ids, err)
+	}
+	if _, err := x.fs.MissingAmong(ids[0], []string{"f"}); err == nil {
+		t.Fatal("MissingAmong read a sealed shares/ without error")
 	}
 }
 

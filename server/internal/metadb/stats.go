@@ -88,7 +88,12 @@ func (db *DB) RemovePending(shareID, path string) error {
 	})
 }
 
-// Check runs SQLite's integrity check and reports anything but "ok".
+// Check runs SQLite's integrity check and reports anything but "ok". When
+// the check finds the file damaged (a verdict other than "ok", or SQLite's
+// own corruption codes) it also leaves CheckOwedFile, as a damaged backup
+// copy does, so the next serving open checks the file rather than trust a
+// clean close's record over damage the check has shown; while a server
+// serves the file the marker only makes its next start check.
 func (db *DB) Check() error {
 	var lines []string
 	err := db.read(func(tx *sql.Tx) (err error) {
@@ -96,10 +101,15 @@ func (db *DB) Check() error {
 		return err
 	})
 	if err != nil {
+		if isCorruptionError(err) {
+			db.markCheckOwed(time.Now(), err)
+		}
 		return err
 	}
 	if len(lines) != 1 || lines[0] != "ok" {
-		return fmt.Errorf("integrity_check: %s", strings.Join(lines, "; "))
+		err := fmt.Errorf("integrity_check: %s", strings.Join(lines, "; "))
+		db.markCheckOwed(time.Now(), err)
+		return err
 	}
 	return nil
 }
@@ -161,28 +171,24 @@ func (db *DB) PendingFiles(olderThan time.Time, after PendingRef, limit int) (re
 
 // deleteShareIf removes the share and everything under it only while cond (a
 // WHERE fragment over the shares row, aliased d) still holds, and records the
-// deletion. cond is spliced into the statement, so it is always a package
-// constant and never caller input; its values travel as args. It answers false, without error, when the share is gone or the
-// condition no longer holds: the sweep that asked read a snapshot, and an
-// edit or an upload may have landed since.
+// deletion, in one write transaction (deleteShareIfTx). It answers false,
+// without error, when the share is gone or the condition no longer holds:
+// the sweep that asked read a snapshot, and an edit or an upload may have
+// landed since.
 func (db *DB) deleteShareIf(id, cond string, args ...any) (deleted bool, err error) {
 	if !shareid.ValidID(id) {
 		return false, nil
 	}
 	err = db.commit(func(tx *sql.Tx) error {
-		var owner string
-		err := tx.QueryRow(`SELECT d.owner FROM shares d WHERE d.id = ? AND (`+cond+`)`, append([]any{id}, args...)...).Scan(&owner)
-		if errors.Is(err, sql.ErrNoRows) {
-			return errNothingToDelete
-		}
+		ok, err := deleteShareIfTx(tx, id, cond, args...)
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`DELETE FROM shares WHERE id = ?`, id); err != nil {
-			return err
+		if !ok {
+			return errNothingToDelete
 		}
 		deleted = true
-		return recordChange(tx, owner, id, true, time.Now())
+		return nil
 	})
 	if errors.Is(err, errNothingToDelete) {
 		return false, nil
@@ -190,14 +196,98 @@ func (db *DB) deleteShareIf(id, cond string, args ...any) (deleted bool, err err
 	return deleted, err
 }
 
+// deleteShareIfTx is one share's conditional delete inside tx: it re-tests
+// cond against the shares row, deletes the share (the cascade takes
+// everything under it) and records the deletion in the journal. cond is
+// spliced into the statement, so it is always a package constant and never
+// caller input; its values travel as args. It answers false, writing
+// nothing, when the share is gone, the id is not a share id, or the
+// condition no longer holds.
+func deleteShareIfTx(tx *sql.Tx, id, cond string, args ...any) (bool, error) {
+	if !shareid.ValidID(id) {
+		return false, nil
+	}
+	var owner string
+	err := tx.QueryRow(`SELECT d.owner FROM shares d WHERE d.id = ? AND (`+cond+`)`, append([]any{id}, args...)...).Scan(&owner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(`DELETE FROM shares WHERE id = ?`, id); err != nil {
+		return false, err
+	}
+	return true, recordChange(tx, owner, id, true, time.Now())
+}
+
 // errNothingToDelete rolls a conditional delete back without reporting a
 // failure to the caller.
 var errNothingToDelete = errors.New("nothing to delete")
 
+// expiredCond is the expiry re-check every expired share's delete runs
+// inside its transaction.
+const expiredCond = `d.expires_at IS NOT NULL AND d.expires_at < ?`
+
 // DeleteExpiredShare deletes the share if its expiry is still before now. The
 // caller removes the directory afterwards when it answers true.
 func (db *DB) DeleteExpiredShare(id string, now time.Time) (bool, error) {
-	return db.deleteShareIf(id, `d.expires_at IS NOT NULL AND d.expires_at < ?`, toNS(now))
+	return db.deleteShareIf(id, expiredCond, toNS(now))
+}
+
+// ExpiredBatchBudget and ExpiredBatchMax bound one DeleteExpiredShares
+// transaction: no share is added to a batch once the budget has passed
+// since the batch began or the batch holds the max, so a write queued
+// behind the expiry sweep waits for at most one batch, the budget plus the
+// last share's own delete. Variables so a test can change them.
+var (
+	ExpiredBatchBudget = 50 * time.Millisecond
+	ExpiredBatchMax    = 500
+)
+
+// DeleteExpiredShares judges ids in order inside one write transaction,
+// each with its own expiry re-check and journal row (deleteShareIfTx), until
+// the budget or the max (ExpiredBatchBudget, ExpiredBatchMax); at least one
+// id is judged whenever ids holds one. It answers the ids whose rows went,
+// in order, and how many of ids it judged, so the caller continues at
+// ids[judged:]. An id that is not a share id, a share already gone and a
+// share whose expiry moved past now are judged and kept. The batch commits
+// once and wakes the change watchers once; it writes nothing when no share
+// went. An error rolls the whole batch back: deleted is then empty and
+// judged still counts the ids the batch reached. The caller removes the
+// deleted shares' directories afterwards.
+func (db *DB) DeleteExpiredShares(ids []string, now time.Time) (deleted []string, judged int, err error) {
+	if len(ids) == 0 {
+		return nil, 0, nil
+	}
+	var batch []string
+	err = db.commit(func(tx *sql.Tx) error {
+		start := time.Now()
+		for _, id := range ids {
+			if judged > 0 && (judged >= ExpiredBatchMax || time.Since(start) >= ExpiredBatchBudget) {
+				break
+			}
+			judged++
+			ok, err := deleteShareIfTx(tx, id, expiredCond, toNS(now))
+			if err != nil {
+				return fmt.Errorf("%s: %w", id, err)
+			}
+			if ok {
+				batch = append(batch, id)
+			}
+		}
+		if len(batch) == 0 {
+			return errNothingToDelete
+		}
+		return nil
+	})
+	if errors.Is(err, errNothingToDelete) {
+		return nil, judged, nil
+	}
+	if err != nil {
+		return nil, judged, err
+	}
+	return batch, judged, nil
 }
 
 // DeleteEmptyShare deletes the share if it still holds no committed file, is

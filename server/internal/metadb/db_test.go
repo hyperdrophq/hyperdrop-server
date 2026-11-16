@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
 )
 
 func TestOpenStampsAFreshDirectoryAndReopensIt(t *testing.T) {
@@ -31,6 +32,42 @@ func TestOpenStampsAFreshDirectoryAndReopensIt(t *testing.T) {
 		t.Fatalf("second Open: %v", err)
 	}
 	db.Close()
+}
+
+func TestOpenReportsWhatItChecked(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	fi, err := os.Stat(filepath.Join(dir, FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := db.OpenStats()
+	db.Close()
+	if !st.Checked || st.Size != fi.Size() || st.Size == 0 || st.Recovered != "" {
+		t.Fatalf("serving open stats = %+v, want checked at size %d", st, fi.Size())
+	}
+	for name, d := range map[string]time.Duration{"check": st.Check, "additive": st.Additive,
+		"names": st.Names, "folds": st.Folds, "seal": st.Seal} {
+		if d < 0 {
+			t.Errorf("%s took %v", name, d)
+		}
+	}
+	db, err = OpenAsIs(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if got := db.OpenStats(); got.Checked || got.Check != 0 {
+		t.Fatalf("OpenAsIs stats = %+v, want unchecked", got)
+	}
 }
 
 func TestOpenRefusesOtherStamps(t *testing.T) {

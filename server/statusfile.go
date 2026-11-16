@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -14,6 +12,7 @@ import (
 
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
+	"hyperdrop/server/internal/fsatomic"
 )
 
 // ProxySource is one address that sent the server a forwarding header while
@@ -108,22 +107,14 @@ func (w *statusWriter) Update(fn func(*Status)) {
 	w.flush()
 }
 
-// flush writes the current status through a temporary file in the same
-// directory and a rename, mode 0600. Failures are ignored: the file is
-// advisory.
+// flush writes the current status durably (mode 0600). Failures are ignored:
+// the file is advisory.
 func (w *statusWriter) flush() {
 	b, err := json.Marshal(w.cur)
 	if err != nil || bytes.Equal(b, w.last) {
 		return
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(w.path), ".status-*")
-	if err != nil {
-		return
-	}
-	_, werr := tmp.Write(b)
-	cerr := tmp.Close()
-	if werr != nil || cerr != nil || os.Chmod(tmp.Name(), 0o600) != nil || os.Rename(tmp.Name(), w.path) != nil {
-		os.Remove(tmp.Name())
+	if fsatomic.Write(w.path, b) != nil {
 		return
 	}
 	w.last = b

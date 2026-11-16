@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"hyperdrop/server/internal/fsatomic"
 )
 
 var (
@@ -286,7 +288,7 @@ func (m *Manager) commitLocked(d string) error {
 			return fmt.Errorf("certificate management for %s: %w", d, err)
 		}
 	}
-	if err := os.WriteFile(m.Path, []byte(d+"\n"), 0o600); err != nil {
+	if err := fsatomic.Write(m.Path, []byte(d+"\n")); err != nil {
 		return err
 	}
 	from := m.current

@@ -1,8 +1,10 @@
 package metadb
 
 import (
+	"context"
 	"database/sql"
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -500,6 +502,45 @@ func TestThePreviousReleaseServesAVolumeThisTreeWrote(t *testing.T) {
 	}
 }
 
+// A copy this tree's backup wrote is one the previous release restores: its
+// boot check fails on the damaged live file, it picks the copy, and the
+// share the copy holds serves.
+func TestThePreviousReleaseRestoresACopyThisTreeWrote(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.CreateUser("owner", "pw-owner", RoleAdmin, Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	share, err := db.CreateShare(CreateOptions{Name: "kept", Owner: "owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	copyPath, err := Backup(context.Background(), db, filepath.Join(dir, "backups"), at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	corrupt(t, filepath.Join(dir, FileName))
+
+	prev, err := prevrelease.Open(dir)
+	if err != nil {
+		t.Fatalf("server %s serving open over a damaged file: %v", prevrelease.Version, err)
+	}
+	defer prev.Close()
+	if rec, ok := prevrelease.ReadRecovered(dir); !ok || rec.Backup != copyPath {
+		t.Fatalf("server %s restored %+v (%v), want %s", prevrelease.Version, rec, ok, copyPath)
+	}
+	got, err := prev.Share(share.ID)
+	if err != nil || got.Name != "kept" {
+		t.Fatalf("server %s reads the restored share as %q: %v", prevrelease.Version, got.Name, err)
+	}
+}
+
 // The domain changes a server remembers are one settings row. The previous
 // release opens, serves and edits other settings of a volume holding it, and
 // this tree reads the row back untouched.
@@ -540,6 +581,100 @@ func TestTheSettingRollsBackUnread(t *testing.T) {
 	got, err := db.DomainChanges(now)
 	if err != nil || len(got) != 1 || got[0].To != c.To || got[0].From != c.From {
 		t.Fatalf("the change reads back as %+v, %v", got, err)
+	}
+}
+
+// The last integrity scan is one meta row the previous release never
+// names. It opens, serves and edits a setting of a volume holding it, and
+// this tree reads the record back unchanged.
+func TestTheRollbackReleaseIgnoresTheIntegrityRecord(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.CreateUser("owner", "pw-owner", RoleAdmin, Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	scan := IntegrityScan{At: time.Unix(0, time.Now().UnixNano()), Files: 58, Missing: 3}
+	if err := db.RecordIntegrityScan(scan); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	prev, err := prevrelease.Open(dir)
+	if err != nil {
+		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+	}
+	if _, err := prev.User("owner"); err != nil {
+		t.Fatalf("server %s reads the account: %v", prevrelease.Version, err)
+	}
+	if err := prev.SetSetting("webapp.fetchedFor", "1.4.0"); err != nil {
+		t.Fatalf("server %s edits a setting: %v", prevrelease.Version, err)
+	}
+	if err := prev.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatalf("this tree reopens the volume: %v", err)
+	}
+	defer db.Close()
+	got, ok, err := db.LastIntegrityScan()
+	if err != nil || !ok || !got.At.Equal(scan.At) || got.Files != scan.Files || got.Missing != scan.Missing {
+		t.Fatalf("the record reads back as %+v, %v, %v; want %+v", got, ok, err, scan)
+	}
+	if v, ok, err := db.Setting("webapp.fetchedFor"); err != nil || !ok || v != "1.4.0" {
+		t.Fatalf("the previous release's setting reads back as %q, %v, %v", v, ok, err)
+	}
+}
+
+// A clean close's record never outlives a write by the previous release: a
+// rollback to it serves the volume, which ignores the record, and the
+// rename it makes moves the file's modification time, so the next open of
+// this tree checks the file and runs every boot repair again (rekeyFolds
+// among them), and a folded lookup finds the renamed folder.
+func TestARollbackWriteDefeatsTheRecord(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustUser(t, db, "alice")
+	sh := mustShare(t, db, CreateOptions{Name: "s", Owner: "alice"})
+	if _, err := db.AddFolder(sh.ID, "Plans"); err != nil {
+		t.Fatal(err)
+	}
+	if recorded, err := db.CloseClean(); err != nil || !recorded {
+		t.Fatalf("CloseClean = %v, %v, want a record", recorded, err)
+	}
+
+	prev, err := prevrelease.Open(dir)
+	if err != nil {
+		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+	}
+	if _, err := prev.MoveEntries(sh.ID, "Plans", "Pläne"); err != nil {
+		t.Fatalf("server %s renames a folder: %v", prevrelease.Version, err)
+	}
+	if err := prev.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatalf("this tree reopens the volume: %v", err)
+	}
+	defer db.Close()
+	st := db.OpenStats()
+	if st.Trusted || !st.Checked || (st.Distrust != "modification time differs" && st.Distrust != "size differs") || st.Folds <= 0 {
+		t.Fatalf("OpenStats = %+v, want the record defeated and the repairs run", st)
+	}
+	db.SetFoldCase(bySegment(fullFold))
+	if got, err := db.Spelling(sh.ID, "PLÄNE/a.txt", ""); err != nil || got != "Pläne/a.txt" {
+		t.Fatalf("Spelling = %q, %v, want the renamed folder's spelling", got, err)
 	}
 }
 
@@ -755,5 +890,137 @@ func TestTheRollbackReleaseSignsInWithAPendingRowPresent(t *testing.T) {
 	later := now.Add(time.Minute)
 	if _, err := db.ConfirmTOTPReplace("alice", codeAt(t, pending, later), later); err != nil {
 		t.Fatalf("the replace confirms after the rollback signed in: %v", err)
+	}
+}
+
+// The search index is current when the previous release creates, renames and
+// fills a share on a volume holding it: it does not name the index, SQLite
+// maintains it, and this tree's search reads the new name and bytes from it.
+func TestThePreviousReleaseKeepsTheSearchIndexCurrent(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustUser(t, db, "alice")
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !hasObject(t, dir, "index", "shares_owner_search") {
+		t.Fatal("the volume lacks the search index")
+	}
+
+	prev, err := prevrelease.Open(dir)
+	if err != nil {
+		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+	}
+	made, err := prev.CreateShare(prevrelease.CreateOptions{Name: "Harbor", Owner: "alice",
+		Files: []prevrelease.PendingFile{{Path: "a.txt", Size: 5}}})
+	if err != nil {
+		t.Fatalf("server %s creates a share: %v", prevrelease.Version, err)
+	}
+	if _, err := prev.UpdateShare(made.ID, prevrelease.UpdateOptions{SetName: true, Name: "Sunset Harbor"}); err != nil {
+		t.Fatalf("server %s renames the share: %v", prevrelease.Version, err)
+	}
+	if _, err := prev.CommitFile(prevrelease.CommitInput{ShareID: made.ID, Path: "a.txt", Size: 5, Mime: "text/plain"}); err != nil {
+		t.Fatalf("server %s commits a file: %v", prevrelease.Version, err)
+	}
+	if err := prev.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatalf("this tree reopens the volume server %s served: %v", prevrelease.Version, err)
+	}
+	defer db.Close()
+	page, err := db.List(ListQuery{Owner: "alice", Name: "sunset"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Total != 1 || page.TotalBytes != 5 || len(page.Shares) != 1 || page.Shares[0].ID != made.ID {
+		t.Fatalf("search after server %s wrote: %+v", prevrelease.Version, page)
+	}
+	if page, _ := db.List(ListQuery{Owner: "alice", Name: "harbor"}); page.Total != 1 {
+		t.Fatalf("the old name still matches or the new one is lost: %+v", page)
+	}
+	var integrity string
+	if err := db.read(func(tx *sql.Tx) error { return tx.QueryRow(`PRAGMA integrity_check`).Scan(&integrity) }); err != nil || integrity != "ok" {
+		t.Fatalf("integrity_check = %q, %v", integrity, err)
+	}
+}
+
+// DropRetired drops files_sha, the index of committed files' hashes that no
+// statement reads, from a volume the previous release made with it, once:
+// neither the serving open nor an operator open drops it. The previous
+// release then still serves the volume without it, committing a file with a
+// hash, and the volume checks clean.
+func TestDropRetiredDropsTheUnreadHashIndex(t *testing.T) {
+	dir := t.TempDir()
+	prev, err := prevrelease.Open(dir)
+	if err != nil {
+		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+	}
+	if err := prev.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !hasObject(t, dir, "index", "files_sha") {
+		t.Fatalf("server %s made no files_sha; the test proves nothing", prevrelease.Version)
+	}
+
+	db, err := OpenAsIs(dir)
+	if err != nil {
+		t.Fatalf("OpenAsIs: %v", err)
+	}
+	db.Close()
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasObject(t, dir, "index", "files_sha") {
+		t.Fatal("an open dropped files_sha before DropRetired")
+	}
+	mustUser(t, db, "alice")
+	if n, err := db.DropRetired(); err != nil || n != 1 {
+		t.Fatalf("DropRetired = %d, %v; want 1", n, err)
+	}
+	if hasObject(t, dir, "index", "files_sha") {
+		t.Fatal("DropRetired left files_sha")
+	}
+	if n, err := db.DropRetired(); err != nil || n != 0 {
+		t.Fatalf("DropRetired again = %d, %v; want 0", n, err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	prev, err = prevrelease.Open(dir)
+	if err != nil {
+		t.Fatalf("server %s serving open after the drop: %v", prevrelease.Version, err)
+	}
+	made, err := prev.CreateShare(prevrelease.CreateOptions{Name: "Harbor", Owner: "alice",
+		Files: []prevrelease.PendingFile{{Path: "a.txt", Size: 5}}})
+	if err != nil {
+		t.Fatalf("server %s creates a share: %v", prevrelease.Version, err)
+	}
+	if _, err := prev.CommitFile(prevrelease.CommitInput{ShareID: made.ID, Path: "a.txt", Size: 5,
+		SHA256: strings.Repeat("ab", 32), Mime: "text/plain"}); err != nil {
+		t.Fatalf("server %s commits a file: %v", prevrelease.Version, err)
+	}
+	if err := prev.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if hasObject(t, dir, "index", "files_sha") {
+		t.Fatalf("server %s re-created files_sha", prevrelease.Version)
+	}
+
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatalf("this tree reopens the volume server %s served: %v", prevrelease.Version, err)
+	}
+	defer db.Close()
+	var integrity string
+	if err := db.read(func(tx *sql.Tx) error { return tx.QueryRow(`PRAGMA integrity_check`).Scan(&integrity) }); err != nil || integrity != "ok" {
+		t.Fatalf("integrity_check = %q, %v", integrity, err)
 	}
 }

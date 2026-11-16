@@ -101,6 +101,8 @@ CREATE TABLE shares (
 -- offset skip reads a table row per skipped index entry to test the kind.
 CREATE INDEX shares_owner_created ON shares(owner, inbox, created_at DESC, id DESC);
 CREATE INDEX shares_owner_name    ON shares(owner, inbox, name_lower, created_at DESC, id DESC);
+-- name search reads this one alone: bytes rides in it so the totals never touch the table; ADDITIVE at stamp 1 (additive.go)
+CREATE INDEX shares_owner_search  ON shares(owner, inbox, name_lower, created_at DESC, id DESC, bytes);
 CREATE INDEX shares_expiring      ON shares(expires_at) WHERE expires_at IS NOT NULL;
 CREATE INDEX shares_created       ON shares(inbox, created_at DESC, id DESC);
 -- the empty-share sweep runs every tick and matches almost nothing; the
@@ -132,7 +134,6 @@ CREATE TABLE files (
 ) STRICT, WITHOUT ROWID;
 
 CREATE UNIQUE INDEX files_slug ON files(share_id, slug);
-CREATE INDEX files_sha ON files(sha256) WHERE sha256 IS NOT NULL;  -- the committed-file walk
 CREATE INDEX files_pending ON files(declared_at) WHERE pending = 1;
 CREATE INDEX files_committed ON files(share_id, committed_at) WHERE pending = 0;  -- the pusher's inbox reads; ADDITIVE at stamp 1 (additive.go)
 CREATE INDEX files_fold ON files(share_id, fold_key);  -- the case-folding lookups (casefold.go); ADDITIVE at stamp 1 (additive.go)

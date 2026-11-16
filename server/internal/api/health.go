@@ -11,11 +11,14 @@ package api
 
 import (
 	"fmt"
+	"net/http"
+	"runtime"
 	"slices"
 
 	"hyperdrop/server/internal/bytefmt"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/sharefs"
+	"hyperdrop/server/internal/webapp"
 )
 
 // Health levels, ordered: a verdict takes the worst of its signals.
@@ -249,4 +252,89 @@ func (h *handler) healthVerdict(sp sharefs.Space, memTotal, memAvail int64) heal
 		}
 	}
 	return evaluateHealth(in)
+}
+
+func (h *handler) health(w http.ResponseWriter, r *http.Request) {
+	out := map[string]any{
+		"status": "ok", "version": h.version, "serverID": h.fs.ServerID(),
+		// The architecture this binary was built for, so a client updating the
+		// server over the API sends the matching build. It is on the OPEN
+		// health route because a client reads it before it has authenticated.
+		// Non-secret: it is inferable from the binary anyone could fetch.
+		"arch": runtime.GOARCH,
+	}
+	// Whether this server can be updated over its own API, which needs the
+	// root-owned installer unit that provisioning installs. A server without
+	// that unit reports false, and the client refuses `server update` rather
+	// than staging a binary nothing will ever pick up: the fix is a fresh
+	// install with HyperDrop Server Management.
+	if h.dep.UpdateDir != "" {
+		out["updateOverAPI"] = true
+	}
+	// Who manages the installed binary. A Synology install is updated in
+	// Package Center, so the client must not offer the API update even
+	// though the version differs.
+	if h.dep.Channel != "" {
+		out["channel"] = h.dep.Channel
+	}
+	if h.dep.Platform == "dsm7" || h.dep.Platform == "dsm6" {
+		out["platform"] = h.dep.Platform
+	}
+	// Whether this server has at least one folder a linked share may point
+	// at. The app shows its server picker only when this is true.
+	if h.roots.Enabled() {
+		out["sources"] = true
+	}
+	// The domain this server serves, so a client whose registry entry holds a
+	// bare IP can move its LINKS onto the name. Links are composed CLIENT-side
+	// from that entry, so an entry created by joining over an IP hands out IP
+	// links forever unless it can learn this.
+	//
+	// On the UNAUTHENTICATED route deliberately, unlike GET /api/domain, which
+	// is admin-only: a guest who joined over an IP is exactly the client that
+	// cannot read that route and most needs this. It discloses nothing, the TLS
+	// certificate presents the same name to anyone who connects on 443, and
+	// og:url embeds it in every unfurl.
+	if d := h.advertisedDomain(); d != "" {
+		out["domain"] = d
+	}
+	// Whether /app serves the web client, so an app can offer to open it.
+	if h.webState() == webapp.StateOn {
+		out["web"] = true
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (h *handler) usage(w http.ResponseWriter, r *http.Request) {
+	sp, err := h.fs.Space()
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	shares, bytes, err := h.db.Totals()
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	out := map[string]any{
+		"mode": "vps", "totalBytes": sp.Total, "usedBytes": sp.Used,
+		"freeBytes": sp.Free, "hyperdropBytes": bytes,
+		"reservePercent": max(h.fs.ReservePercent, 0), "reserveBytes": sp.Reserve,
+	}
+	// Server health beyond disk: clients turn these into "your server
+	// needs attention" warnings instead of looking broken.
+	memTotal, memAvail, load1 := readSysinfo()
+	if memTotal > 0 {
+		out["memTotalBytes"] = memTotal
+		out["memAvailableBytes"] = memAvail
+		out["load1"] = load1
+	}
+	// The verdict is computed HERE, not in each client: the thresholds are a
+	// property of the server's own limits (its disk reserve, the host's
+	// memory), and three clients deriving them separately would drift.
+	// Admin-only, like the rest of /api/usage - a guest reading how close the
+	// box is to failing is a disclosure, not a feature.
+	out["health"] = h.healthVerdict(sp, memTotal, memAvail)
+	out["shares"] = map[string]any{"count": shares}
+	writeJSON(w, http.StatusOK, out)
 }

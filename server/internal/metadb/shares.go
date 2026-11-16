@@ -374,7 +374,10 @@ func setName(tx *sql.Tx, id, name string) error {
 // outside ASCII. Only a name holding a character outside printable ASCII can
 // differ, and the GLOB picks those out inside SQLite, so a volume of ASCII
 // names costs one scan and no row reaches Go. The serving open runs it on
-// every boot, which re-keys any row a release keying with lower() wrote.
+// every boot that does not trust a clean-shutdown record (CleanCloseFile),
+// which re-keys any row a release keying with lower() wrote. A trusted boot
+// skips it: the record says a build of the same RepairGeneration and the
+// same key tables (keyTables) closed the file and nothing wrote it since.
 func rekeyNames(tx *sql.Tx) error {
 	rows, err := tx.Query(`SELECT id, name, name_lower FROM shares WHERE name GLOB '*[^ -~]*'`)
 	if err != nil {

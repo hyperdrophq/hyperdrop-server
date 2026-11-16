@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"database/sql"
@@ -363,10 +364,64 @@ func TestRunCheckDBAnswersOkAndFailsOnACorruptFile(t *testing.T) {
 	}
 }
 
-func TestResolveBoot(t *testing.T) {
-	env := func(m map[string]string) func(string) string {
-		return func(k string) string { return m[k] }
+// checkdb's finding damage leaves the marker that makes the next start
+// check the file rather than trust a clean close's record; a volume that
+// passes leaves none.
+func TestRunCheckDBLeavesACheckOwedOnDamage(t *testing.T) {
+	dir := t.TempDir()
+	db, err := metadb.Open(dir)
+	if err != nil {
+		t.Fatal(err)
 	}
+	if recorded, err := db.CloseClean(); err != nil || !recorded {
+		t.Fatalf("CloseClean = %v, %v", recorded, err)
+	}
+	owed := filepath.Join(dir, metadb.CheckOwedFile)
+	exit := -1
+	captureOutput(t, func() { exit = runCheck("checkdb", dir, true) })
+	if _, err := os.Stat(owed); exit != 0 || !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("healthy volume: exit %d, %s: %v", exit, metadb.CheckOwedFile, err)
+	}
+
+	// The last page holds junk, kept at its modification time: the volume
+	// opens, and only the integrity check sees the damage.
+	path := filepath.Join(dir, metadb.FileName)
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := make([]byte, 100)
+	if _, err := f.ReadAt(header, 0); err != nil {
+		t.Fatal(err)
+	}
+	pageSize := int64(header[16])<<8 | int64(header[17])
+	if pageSize == 1 {
+		pageSize = 65536
+	}
+	if _, err := f.WriteAt(bytes.Repeat([]byte{0xFF}, int(pageSize)), fi.Size()-pageSize); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, fi.ModTime(), fi.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	_, errOut := captureOutput(t, func() { exit = runCheck("checkdb", dir, true) })
+	if exit != 1 || !strings.Contains(errOut, "integrity_check") {
+		t.Fatalf("damaged volume: exit %d, stderr %q", exit, errOut)
+	}
+	if _, err := os.Stat(owed); err != nil {
+		t.Fatalf("checkdb found damage and left no %s: %v", metadb.CheckOwedFile, err)
+	}
+}
+
+func TestResolveBoot(t *testing.T) {
+	env := lookupIn
 	t.Run("overrides", func(t *testing.T) {
 		bc, err := resolveBoot(env(map[string]string{
 			"HYPERDROP_DOMAIN": "share.example.com", "HYPERDROP_IP": "203.0.113.7",
@@ -517,7 +572,7 @@ func TestAFreeNameSuppliesTheDomain(t *testing.T) {
 		"HYPERDROP_DDNS_NAME":  "alice",
 		"HYPERDROP_BEHIND_NAT": "1",
 	}
-	bc, err := resolveBoot(func(k string) string { return env[k] })
+	bc, err := resolveBoot(lookupIn(env))
 	if err != nil {
 		t.Fatalf("resolveBoot: %v", err)
 	}
@@ -539,7 +594,7 @@ func TestAFreeNameAndADomainTogetherAreRefused(t *testing.T) {
 		"HYPERDROP_DOMAIN":     "share.example.com",
 		"HYPERDROP_BEHIND_NAT": "1",
 	}
-	_, err := resolveBoot(func(k string) string { return env[k] })
+	_, err := resolveBoot(lookupIn(env))
 	if err == nil {
 		t.Fatal("a name and a domain together were accepted")
 	}
@@ -552,7 +607,7 @@ func TestAMalformedFreeNameIsRefusedAtBoot(t *testing.T) {
 	for _, name := range []string{"bob", "Alice", "al_ice", "-alice", "alice-", "al--ice",
 		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"} {
 		env := map[string]string{"HYPERDROP_DDNS_NAME": name, "HYPERDROP_BEHIND_NAT": "1"}
-		if _, err := resolveBoot(func(k string) string { return env[k] }); err == nil {
+		if _, err := resolveBoot(lookupIn(env)); err == nil {
 			t.Errorf("name %q was accepted", name)
 		}
 	}
@@ -560,7 +615,7 @@ func TestAMalformedFreeNameIsRefusedAtBoot(t *testing.T) {
 
 func TestNoFreeNameLeavesTheDomainAlone(t *testing.T) {
 	env := map[string]string{"HYPERDROP_DOMAIN": "share.example.com", "HYPERDROP_BEHIND_NAT": "1"}
-	bc, err := resolveBoot(func(k string) string { return env[k] })
+	bc, err := resolveBoot(lookupIn(env))
 	if err != nil {
 		t.Fatalf("resolveBoot: %v", err)
 	}
@@ -574,7 +629,7 @@ func TestNoFreeNameLeavesTheDomainAlone(t *testing.T) {
 // set rather than the HYPERDROP_DOMAIN they never touched.
 func TestAFreeNameNeedingIPNamesItselfNotDomain(t *testing.T) {
 	env := map[string]string{"HYPERDROP_DDNS_NAME": "alice"}
-	_, err := resolveBoot(func(k string) string { return env[k] })
+	_, err := resolveBoot(lookupIn(env))
 	if err == nil {
 		t.Fatal("want error")
 	}

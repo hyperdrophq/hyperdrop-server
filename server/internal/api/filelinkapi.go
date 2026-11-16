@@ -11,7 +11,11 @@ import (
 const maxFileLinkSlugs = 1000
 
 // fillFileKeys sets each entry's fileKey from the share's file_links rows:
-// one read per share answered. An inbox's entries never carry one.
+// one short read per share answered, after the listing page's own read
+// transaction has ended. A page never holds one of the pooled read
+// connections through its shares' keys, so a short read (an /api/me, a
+// sign-in, a share by id) waits for one key read at most, never for a whole
+// page. An inbox's entries never carry one.
 func (h *handler) fillFileKeys(so *shareOut) {
 	if so.Inbox || len(so.Files) == 0 {
 		return

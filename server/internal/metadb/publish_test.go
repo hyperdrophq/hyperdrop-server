@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -180,6 +181,94 @@ func TestPublishFilesRefusalChangesNothing(t *testing.T) {
 			t.Errorf("%s: the refusal changed the share or the change feed", c.name)
 		}
 	}
+}
+
+// A publish wrong in several ways gets the answer of the first check it
+// fails, in the order PublishFiles checks: the paths and sizes as sent, a
+// text share, a path named twice, the base and existence of what it
+// replaces and deletes, a path something already holds, the byte quota,
+// then the file limit. Each case names its error by its exact text.
+func TestPublishFilesRefusesASeveralFaultPublishAtItsFirstCheck(t *testing.T) {
+	db := openTest(t)
+	if _, err := db.CreateUser("alice", "pw", RoleUser, Settings{QuotaBytes: ptr(int64(100))}); err != nil {
+		t.Fatal(err)
+	}
+	sh := mustShare(t, db, CreateOptions{Name: "s", Owner: "alice"})
+	commitSHA(t, db, sh.ID, "a.txt", 10, "a1")
+	commitSHA(t, db, sh.ID, "b.txt", 10, "b1")
+	if _, err := db.AddFolder(sh.ID, "dir"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.commit(func(tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO linked_slugs(share_id, rel, slug) VALUES(?, 'linked.txt', 'ls1')`, sh.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	text := mustShare(t, db, CreateOptions{Name: "t", Owner: "alice", Text: true,
+		Files: []PendingFile{{Path: "note.txt", Size: 1}}})
+
+	const conflictAZ = "the share changed since it was read: a.txt, z.txt"
+	cases := []struct {
+		name    string
+		id      string
+		commits []PublishCommit
+		deletes []string
+		base    map[string]string
+		want    string
+	}{
+		{"a bad commit path and a bad delete path", sh.ID,
+			[]PublishCommit{pc("../x", 1, "x")}, []string{"../y"}, nil,
+			`bad request: publish "../x"`},
+		{"a negative size and a text share", text.ID,
+			[]PublishCommit{pc("two.txt", -1, "t")}, nil, nil,
+			`bad request: publish "two.txt"`},
+		{"a bad delete path and a text share", text.ID,
+			[]PublishCommit{pc("two.txt", 1, "t")}, []string{"../y"}, nil,
+			`bad request: delete "../y"`},
+		{"a text share and a commit path twice", text.ID,
+			[]PublishCommit{pc("n", 1, "a"), pc("n", 1, "b")}, nil, nil,
+			ErrTextShare.Error()},
+		{"a commit path twice and a delete path twice", sh.ID,
+			[]PublishCommit{pc("n", 1, "a"), pc("n", 1, "b")}, []string{"b.txt", "b.txt"}, nil,
+			"a file or folder already stands at n"},
+		{"a deleted commit path and a stale base", sh.ID,
+			[]PublishCommit{pc("a.txt", 1, "x")}, []string{"a.txt"}, map[string]string{"a.txt": "stale"},
+			`bad request: "a.txt" is named twice in one publish`},
+		{"a stale commit base and a stale delete base", sh.ID,
+			[]PublishCommit{pc("z.txt", 1, "z")}, []string{"a.txt"}, map[string]string{"z.txt": "zz", "a.txt": "stale"},
+			conflictAZ},
+		{"conflicts, a folder and the quota", sh.ID,
+			[]PublishCommit{pc("z.txt", 1, "z"), pc("dir", 1, "d"), pc("huge", 200, "h")}, []string{"a.txt"},
+			map[string]string{"z.txt": "zz", "a.txt": "stale"},
+			conflictAZ},
+		{"a commit beneath a commit before a folder", sh.ID,
+			[]PublishCommit{pc("m/n", 1, "a"), pc("m", 1, "b"), pc("dir", 1, "d")}, nil, nil,
+			"a file or folder already stands at m"},
+		{"a commit beneath a commit beneath a stored file", sh.ID,
+			[]PublishCommit{pc("a.txt/inner/z", 1, "a"), pc("a.txt/inner", 1, "b")}, nil, nil,
+			"a file or folder already stands at a.txt/inner"},
+		{"a linked entry and the quota", sh.ID,
+			[]PublishCommit{pc("linked.txt", 1, "l"), pc("huge", 200, "h")}, nil, nil,
+			"a file or folder already stands at linked.txt"},
+	}
+	for _, c := range cases {
+		_, err := db.PublishFiles(c.id, c.commits, c.deletes, c.base)
+		if err == nil || err.Error() != c.want {
+			t.Errorf("%s: err = %v, want %q", c.name, err, c.want)
+		}
+	}
+
+	t.Run("the byte quota and the file limit", func(t *testing.T) {
+		db, id := quotaShare(t, ptr(int64(4096*1000)))
+		commits := make([]PublishCommit, 1001)
+		for i := range commits {
+			commits[i] = pc("f"+strconv.Itoa(i), 0, "x")
+		}
+		commits[0].Size = 4096*1000 + 1
+		_, err := db.PublishFiles(id, commits, nil, nil)
+		wantQuota(t, "1001 files over the byte quota", err, "storage quota exceeded: the account's quota is 4096000 bytes")
+	})
 }
 
 func TestPublishFilesSpellsOnAFoldingVolume(t *testing.T) {

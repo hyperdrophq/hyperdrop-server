@@ -1,16 +1,20 @@
 package housekeep
 
 import (
+	"context"
+	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/sharefs"
+
+	_ "modernc.org/sqlite"
 )
 
 type fixture struct {
@@ -39,7 +43,7 @@ func setup(t *testing.T) *fixture {
 }
 
 func (x *fixture) pass(at time.Time) Result {
-	return (&Pass{DB: x.db, FS: x.fs, Now: func() time.Time { return at }}).Run()
+	return (&Pass{DB: x.db, FS: x.fs, Now: func() time.Time { return at }}).Run(context.Background())
 }
 
 func (x *fixture) share(t *testing.T, o metadb.CreateOptions) metadb.Share {
@@ -102,6 +106,69 @@ func TestExpiredSharesLoseRowsThenDirectory(t *testing.T) {
 	}
 	if len(res.Lines()) != 1 || !strings.Contains(res.Lines()[0], "expired") {
 		t.Fatalf("Lines = %v", res.Lines())
+	}
+}
+
+// Every expired share the pass removes is its own deletion in the journal,
+// and the owner's counters drop by exactly what the removed shares held.
+func TestEachExpiredShareJournalsItsOwnDeletion(t *testing.T) {
+	x := setup(t)
+	soon := x.now.Add(time.Hour)
+	expired := map[string]bool{}
+	for range 3 {
+		d := x.share(t, metadb.CreateOptions{ExpiresAt: &soon})
+		x.upload(t, d.ID, "a", "bytes")
+		expired[d.ID] = true
+	}
+	keep := x.share(t, metadb.CreateOptions{})
+	x.upload(t, keep.ID, "a", "kept!!")
+	cursor, err := x.db.Cursor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res := x.pass(x.now.Add(2 * time.Hour)); res.Expired != 3 || res.ExpiredErr != nil {
+		t.Fatalf("expired %d, %v, want 3", res.Expired, res.ExpiredErr)
+	}
+	b, err := x.db.Since(cursor, "alice", 100)
+	if err != nil || b.Reset || b.More {
+		t.Fatalf("since: %+v, %v", b, err)
+	}
+	if len(b.Changes) != 3 {
+		t.Fatalf("changes %+v, want one per removed share", b.Changes)
+	}
+	for _, c := range b.Changes {
+		if !c.Deleted || !expired[c.ShareID] {
+			t.Fatalf("change %+v, want the deletion of an expired share", c)
+		}
+		delete(expired, c.ShareID)
+	}
+	u, err := x.db.Usage("alice")
+	if err != nil || u.Shares != 1 || u.Committed != 1 || u.Bytes != int64(len("kept!!")) {
+		t.Fatalf("usage %+v, %v, want only the kept share", u, err)
+	}
+}
+
+func TestTheExpiryStepTimesItsRowsAndItsDirectories(t *testing.T) {
+	x := setup(t)
+	soon := x.now.Add(time.Hour)
+	for range 2 {
+		d := x.share(t, metadb.CreateOptions{ExpiresAt: &soon})
+		x.upload(t, d.ID, "a", "bytes")
+	}
+	res := x.pass(x.now.Add(2 * time.Hour))
+	if res.Expired != 2 || res.ExpiryRows <= 0 || res.ExpiryDirs <= 0 {
+		t.Fatalf("expired %d, rows %v, directories %v", res.Expired, res.ExpiryRows, res.ExpiryDirs)
+	}
+	var names []string
+	for _, s := range res.Steps {
+		names = append(names, s.Name)
+	}
+	i := slices.Index(names, "expiry")
+	if i < 0 || len(names) < i+3 || names[i+1] != "expiry-rows" || names[i+2] != "expiry-dirs" {
+		t.Fatalf("steps = %v, want expiry-rows and expiry-dirs right after expiry", names)
+	}
+	if res.Steps[i+1].Took != res.ExpiryRows || res.Steps[i+2].Took != res.ExpiryDirs {
+		t.Fatalf("steps %+v do not carry the durations %v and %v", res.Steps[i:i+3], res.ExpiryRows, res.ExpiryDirs)
 	}
 }
 
@@ -387,14 +454,14 @@ func TestAPassBacksUpTheDatabaseOncePerDay(t *testing.T) {
 	x := setup(t)
 	backups := filepath.Join(x.dir, "backups")
 	p := &Pass{DB: x.db, FS: x.fs, DataDir: x.dir, Now: func() time.Time { return x.now }}
-	if res := p.Run(); !res.BackedUp || res.BackupErr != nil {
+	if res := p.Run(context.Background()); !res.BackedUp || res.BackupErr != nil {
 		t.Fatalf("first pass: %+v", res)
 	}
-	if res := p.Run(); res.BackedUp {
+	if res := p.Run(context.Background()); res.BackedUp {
 		t.Fatal("a second pass the same day backed up again")
 	}
 	p.Now = func() time.Time { return x.now.Add(25 * time.Hour) }
-	if res := p.Run(); !res.BackedUp {
+	if res := p.Run(context.Background()); !res.BackedUp {
 		t.Fatal("a pass a day later did not back up")
 	}
 	names, _ := filepath.Glob(filepath.Join(backups, "hyperdrop-*.db"))
@@ -403,17 +470,27 @@ func TestAPassBacksUpTheDatabaseOncePerDay(t *testing.T) {
 	}
 }
 
+// A copy that failed its check is reported as the damage it shows, with
+// where the owed check is recorded, rather than as a backup that failed.
+func TestADamagedCopyIsLoggedAsDamage(t *testing.T) {
+	res := Result{BackupErr: fmt.Errorf("%w: quick_check: page 7", metadb.ErrCopyDamaged)}
+	lines := res.Lines()
+	if len(lines) != 1 || !strings.Contains(lines[0], metadb.CheckOwedFile) || !strings.Contains(lines[0], "page 7") {
+		t.Fatalf("Lines = %q", lines)
+	}
+}
+
 func TestARecoveredMarkerIsRemovedAfterAWeek(t *testing.T) {
 	x := setup(t)
 	os.WriteFile(filepath.Join(x.dir, metadb.RecoveredMarker),
 		[]byte(`{"at":"`+x.now.Add(-6*24*time.Hour).UTC().Format(time.RFC3339)+`","backup":"b","corrupt":"c"}`), 0o644)
 	p := &Pass{DB: x.db, FS: x.fs, DataDir: x.dir, Now: func() time.Time { return x.now }}
-	p.Run()
+	p.Run(context.Background())
 	if _, ok := metadb.ReadRecovered(x.dir); !ok {
 		t.Fatal("a six-day-old marker was removed")
 	}
 	p.Now = func() time.Time { return x.now.Add(2 * 24 * time.Hour) }
-	p.Run()
+	p.Run(context.Background())
 	if _, ok := metadb.ReadRecovered(x.dir); ok {
 		t.Fatal("an eight-day-old marker survived")
 	}
@@ -433,7 +510,7 @@ func TestAFreshPreparingReportKeepsAnEmptyShare(t *testing.T) {
 		}
 		return true
 	}
-	res := (&Pass{DB: x.db, FS: x.fs, Now: func() time.Time { return at }, Alive: alive}).Run()
+	res := (&Pass{DB: x.db, FS: x.fs, Now: func() time.Time { return at }, Alive: alive}).Run(context.Background())
 	if res.EmptyErr != nil || res.Empty != 0 {
 		t.Fatalf("a reported-on share was swept: %+v", res)
 	}
@@ -441,7 +518,7 @@ func TestAFreshPreparingReportKeepsAnEmptyShare(t *testing.T) {
 		t.Fatalf("Alive asked with %v, want the grace cutoff %v", asked, at.Add(-EmptyGrace))
 	}
 	dead := func(string, time.Time) bool { return false }
-	res = (&Pass{DB: x.db, FS: x.fs, Now: func() time.Time { return at }, Alive: dead}).Run()
+	res = (&Pass{DB: x.db, FS: x.fs, Now: func() time.Time { return at }, Alive: dead}).Run(context.Background())
 	if res.EmptyErr != nil || res.Empty != 1 {
 		t.Fatalf("a share nobody reports on survived: %+v", res)
 	}
@@ -582,81 +659,6 @@ func TestThePassPrunesOldActivitySpans(t *testing.T) {
 	}
 }
 
-func TestPassCountsStoredFilesMissingFromDisk(t *testing.T) {
-	x := setup(t)
-	d := x.share(t, metadb.CreateOptions{})
-	x.upload(t, d.ID, "a.txt", "a")
-	x.upload(t, d.ID, "dir/b.txt", "b")
-	x.upload(t, d.ID, "c.txt", "c")
-	if r := x.pass(x.now); !r.MissingChecked || r.MissingFiles != 0 {
-		t.Fatalf("intact volume: checked=%v missing=%d, want true 0", r.MissingChecked, r.MissingFiles)
-	}
-	if err := os.Remove(filepath.Join(x.shareDir(d.ID), "files", "dir", "b.txt")); err != nil {
-		t.Fatal(err)
-	}
-	p := &Pass{DB: x.db, FS: x.fs, Now: func() time.Time { return x.now }}
-	if r := p.Run(); r.MissingFiles != 1 {
-		t.Fatalf("one file deleted: missing=%d, want 1", r.MissingFiles)
-	}
-	// A second pass inside the interval does not scan again.
-	if r := p.Run(); r.MissingChecked {
-		t.Fatal("scanned twice within a day")
-	}
-	p.Now = func() time.Time { return x.now.Add(MissingInterval) }
-	if r := p.Run(); !r.MissingChecked || r.MissingFiles != 1 {
-		t.Fatalf("a day later: checked=%v missing=%d, want true 1", r.MissingChecked, r.MissingFiles)
-	}
-}
-
-// A share deleted after the scan read its rows is gone on purpose, and its
-// files are not counted as missing.
-func TestMissingFilesSkipsAShareDeletedDuringTheScan(t *testing.T) {
-	x := setup(t)
-	kept := x.share(t, metadb.CreateOptions{})
-	x.upload(t, kept.ID, "a.txt", "a")
-	x.upload(t, kept.ID, "b.txt", "b")
-	gone := x.share(t, metadb.CreateOptions{})
-	x.upload(t, gone.ID, "c.txt", "c")
-	x.upload(t, gone.ID, "d.txt", "d")
-	if err := os.Remove(filepath.Join(x.shareDir(kept.ID), "files", "b.txt")); err != nil {
-		t.Fatal(err)
-	}
-	p := &Pass{DB: x.db, FS: x.fs, Now: func() time.Time { return x.now }}
-	deleted := false
-	p.beforeStat = func(shareID, rel string) {
-		if shareID != gone.ID || deleted {
-			return
-		}
-		deleted = true
-		if err := x.db.DeleteShare(gone.ID); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.RemoveAll(x.shareDir(gone.ID)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if r := p.Run(); r.MissingFiles != 1 || !deleted {
-		t.Fatalf("missing=%d deleted=%v, want 1 true (only kept/b.txt)", r.MissingFiles, deleted)
-	}
-}
-
-func TestMissingFilesIgnoresPendingRowsAndPublishesTheCount(t *testing.T) {
-	x := setup(t)
-	d := x.share(t, metadb.CreateOptions{})
-	x.upload(t, d.ID, "a.txt", "a")
-	if _, err := x.db.DeclareFile(d.ID, "pending.txt", 5); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(filepath.Join(x.shareDir(d.ID), "files", "a.txt")); err != nil {
-		t.Fatal(err)
-	}
-	var shared atomic.Int64
-	p := &Pass{DB: x.db, FS: x.fs, Now: func() time.Time { return x.now }, MissingFiles: &shared}
-	if r := p.Run(); r.MissingFiles != 1 || shared.Load() != 1 {
-		t.Fatalf("missing=%d shared=%d, want 1 1 (the pending row is not counted)", r.MissingFiles, shared.Load())
-	}
-}
-
 // A pass examines a bounded batch of pending rows and the next pass takes
 // up after it: a row a pass keeps (a live upload) does not hide the rows
 // behind it from every pass.
@@ -671,10 +673,10 @@ func TestTheStalledSweepPagesPastTheRowsItKeeps(t *testing.T) {
 	}
 	at := x.now.Add(DeclaredLifetime + time.Hour)
 	p := &Pass{DB: x.db, FS: x.fs, Now: func() time.Time { return at }}
-	if res := p.Run(); res.StalledErr != nil || res.StalledRows != 0 {
+	if res := p.Run(context.Background()); res.StalledErr != nil || res.StalledRows != 0 {
 		t.Fatalf("first pass: %+v, want the live row kept and nothing else examined", res)
 	}
-	if res := p.Run(); res.StalledErr != nil || res.StalledRows != 1 {
+	if res := p.Run(context.Background()); res.StalledErr != nil || res.StalledRows != 1 {
 		t.Fatalf("second pass: %+v, want the never-uploaded row swept", res)
 	}
 	got, err := x.db.Share(d.ID)
@@ -685,5 +687,305 @@ func TestTheStalledSweepPagesPastTheRowsItKeeps(t *testing.T) {
 		if f.Path == "b-never" {
 			t.Fatal("the never-uploaded row survived the second pass")
 		}
+	}
+}
+
+func TestAQuietPassSaysNothingAboutTiming(t *testing.T) {
+	f := setup(t)
+	p := &Pass{DB: f.db, FS: f.fs, Now: func() time.Time { return f.now }}
+	p.Run(context.Background())
+	res := p.Run(context.Background())
+	if res.First {
+		t.Fatal("the second pass is marked first")
+	}
+	if got := res.Timing(); got != "" {
+		t.Fatalf("Timing() = %q, want empty", got)
+	}
+	if lines := res.Lines(); len(lines) != 0 {
+		t.Fatalf("Lines() = %q, want none", lines)
+	}
+}
+
+func TestTheFirstPassAlwaysReportsItsTiming(t *testing.T) {
+	f := setup(t)
+	p := &Pass{DB: f.db, FS: f.fs, Now: func() time.Time { return f.now }}
+	res := p.Run(context.Background())
+	if !res.First {
+		t.Fatal("the first pass is not marked first")
+	}
+	if got := res.Timing(); !strings.HasPrefix(got, "housekeeping first pass: ") {
+		t.Fatalf("Timing() = %q", got)
+	}
+	names := []string{}
+	for _, s := range res.Steps {
+		names = append(names, s.Name)
+	}
+	want := []string{"reservations", "scheduled", "expiry", "expiry-rows", "expiry-dirs", "stalled", "publishes", "empty", "prunes", "optimize"}
+	if !slices.Equal(names, want) {
+		t.Fatalf("steps = %v, want %v", names, want)
+	}
+}
+
+func TestASlowPassNamesItsSteps(t *testing.T) {
+	r := Result{Took: 3 * time.Second, Steps: []Step{
+		{"expiry", 2500 * time.Millisecond},
+		{"expiry-rows", 2 * time.Second},
+		{"expiry-dirs", 450 * time.Millisecond},
+		{"optimize", 4 * time.Millisecond},
+		{"backup", 400 * time.Millisecond},
+	}}
+	const want = "housekeeping pass: 3s (expiry 2.5s, expiry-rows 2s, expiry-dirs 450ms, backup 400ms)"
+	if got := r.Timing(); got != want {
+		t.Fatalf("Timing() = %q, want %q", got, want)
+	}
+}
+
+// expiredBatches sets the expiry batch to at most max shares, with a budget
+// no test reaches, for the length of the test.
+func expiredBatches(t *testing.T, max int) {
+	t.Helper()
+	n, b := metadb.ExpiredBatchMax, metadb.ExpiredBatchBudget
+	t.Cleanup(func() { metadb.ExpiredBatchMax, metadb.ExpiredBatchBudget = n, b })
+	metadb.ExpiredBatchMax, metadb.ExpiredBatchBudget = max, time.Hour
+}
+
+// wholeOrGone fails the test when a share holds its rows without its
+// directory or its directory without its rows, and answers how many of ids
+// are wholly gone.
+func wholeOrGone(t *testing.T, x *fixture, ids []string) (gone int) {
+	t.Helper()
+	for _, id := range ids {
+		_, rowErr := x.db.Share(id)
+		_, dirErr := os.Stat(x.shareDir(id))
+		switch {
+		case rowErr != nil && dirErr != nil:
+			gone++
+		case rowErr == nil && dirErr == nil:
+		default:
+			t.Fatalf("%s: rows err %v, directory err %v, want both gone or both present", id, rowErr, dirErr)
+		}
+	}
+	return gone
+}
+
+// The expiry sweep deletes a batch's rows in one transaction and only then
+// removes that batch's directories, batch after batch, until every expired
+// share is gone.
+func TestExpiredSharesGoInBatchesRowsBeforeDirectories(t *testing.T) {
+	x := setup(t)
+	expiredBatches(t, 10)
+	soon := x.now.Add(time.Hour)
+	var ids []string
+	for range 35 {
+		d := x.share(t, metadb.CreateOptions{ExpiresAt: &soon})
+		x.upload(t, d.ID, "a", "bytes")
+		ids = append(ids, d.ID)
+	}
+	p := &Pass{DB: x.db, FS: x.fs, Now: func() time.Time { return x.now.Add(2 * time.Hour) }}
+	var sizes []int
+	p.beforeExpiredDirs = func(batch []string) {
+		sizes = append(sizes, len(batch))
+		for _, id := range batch {
+			if _, err := x.db.Share(id); err == nil {
+				t.Errorf("%s: rows still there before its directory goes", id)
+			}
+			if _, err := os.Stat(x.shareDir(id)); err != nil {
+				t.Errorf("%s: directory gone before its batch's rows all went: %v", id, err)
+			}
+		}
+	}
+	r := p.Run(context.Background())
+	if r.Expired != 35 || r.ExpiredErr != nil || r.Cancelled {
+		t.Fatalf("expired %d, %v, cancelled %v; want 35", r.Expired, r.ExpiredErr, r.Cancelled)
+	}
+	if !slices.Equal(sizes, []int{10, 10, 10, 5}) {
+		t.Fatalf("batches %v, want 10, 10, 10, 5", sizes)
+	}
+	if n := wholeOrGone(t, x, ids); n != 35 {
+		t.Fatalf("%d shares gone, want 35", n)
+	}
+	if r.ExpiryRows <= 0 || r.ExpiryDirs <= 0 {
+		t.Fatalf("rows %v, directories %v, want both timed", r.ExpiryRows, r.ExpiryDirs)
+	}
+}
+
+// A share whose delete fails ends its batch there and rolls the batch back;
+// the sweep then judges that batch's shares one transaction each, so the
+// others still go, rows before directories, in the same pass, and only the
+// failing share stays, whole, with its failure reported. The batch after it
+// goes as usual.
+func TestAFailingShareKeepsOnlyItselfFromItsBatch(t *testing.T) {
+	x := setup(t)
+	expiredBatches(t, 10)
+	soon := x.now.Add(time.Hour)
+	var ids []string
+	for range 15 {
+		d := x.share(t, metadb.CreateOptions{ExpiresAt: &soon})
+		x.upload(t, d.ID, "a", "bytes")
+		ids = append(ids, d.ID)
+	}
+	slices.Sort(ids)
+	failing := ids[6]
+	raw, err := sql.Open("sqlite", "file:"+filepath.Join(x.dir, metadb.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`CREATE TRIGGER fail_one BEFORE DELETE ON shares WHEN OLD.id = '` + failing + `'
+		BEGIN SELECT RAISE(ABORT, 'forced'); END`); err != nil {
+		t.Fatal(err)
+	}
+	p := &Pass{DB: x.db, FS: x.fs, Now: func() time.Time { return x.now.Add(2 * time.Hour) }}
+	var batches [][]string
+	p.beforeExpiredDirs = func(batch []string) {
+		batches = append(batches, slices.Clone(batch))
+		if len(batches) > 1 {
+			return
+		}
+		// The failed batch (the shares up to the failing one) removed
+		// nothing before the one-by-one pass decided: every one of its
+		// shares still has its directory.
+		for _, id := range ids[:7] {
+			if _, err := os.Stat(x.shareDir(id)); err != nil {
+				t.Errorf("%s: directory gone before the failed batch was judged again: %v", id, err)
+			}
+		}
+		for _, id := range batch {
+			if _, err := x.db.Share(id); err == nil {
+				t.Errorf("%s: rows still there before its directory goes", id)
+			}
+		}
+	}
+	r := p.Run(context.Background())
+	if r.Expired != 14 || r.ExpiredErr == nil || !strings.Contains(r.ExpiredErr.Error(), failing) {
+		t.Fatalf("expired %d, %v; want 14 and an error naming %s", r.Expired, r.ExpiredErr, failing)
+	}
+	if len(batches) != 2 || !slices.Equal(batches[0], ids[:6]) || !slices.Equal(batches[1], ids[7:]) {
+		t.Fatalf("batches %v, want the six before %s, then the eight after it", batches, failing)
+	}
+	if n := wholeOrGone(t, x, ids); n != 14 {
+		t.Fatalf("%d shares gone, want 14", n)
+	}
+	if _, err := x.db.Share(failing); err != nil {
+		t.Fatalf("the failing share lost its rows: %v", err)
+	}
+}
+
+// A context that ends once a batch's rows went still lets that batch's
+// directories go before the sweep stops; the batches after it keep both.
+func TestACancelledExpiryRemovesTheBatchWhoseRowsWent(t *testing.T) {
+	x := setup(t)
+	expiredBatches(t, 10)
+	soon := x.now.Add(time.Hour)
+	var ids []string
+	for range 35 {
+		d := x.share(t, metadb.CreateOptions{ExpiresAt: &soon})
+		x.upload(t, d.ID, "a", "bytes")
+		ids = append(ids, d.ID)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	p := &Pass{DB: x.db, FS: x.fs, Now: func() time.Time { return x.now.Add(2 * time.Hour) }}
+	var first []string
+	p.beforeExpiredDirs = func(batch []string) {
+		if first == nil {
+			first = slices.Clone(batch)
+		}
+		cancel()
+	}
+	r := p.Run(ctx)
+	if !r.Cancelled || r.Expired != 10 || len(first) != 10 {
+		t.Fatalf("cancelled=%v expired=%d first batch %d, want true 10 10", r.Cancelled, r.Expired, len(first))
+	}
+	if n := wholeOrGone(t, x, ids); n != 10 {
+		t.Fatalf("%d shares gone, want the first batch's 10", n)
+	}
+	if n := wholeOrGone(t, x, first); n != 10 {
+		t.Fatalf("%d of the first batch gone, want all 10", n)
+	}
+}
+
+// A share whose rows went loses its directory even when the context ends
+// between the two; the shares after it keep both.
+func TestACancelledExpiryNeverLeavesRowsWithoutRemovingTheDirectory(t *testing.T) {
+	x := setup(t)
+	expiredBatches(t, 1)
+	soon := x.now.Add(time.Hour)
+	var ids []string
+	for range 3 {
+		d := x.share(t, metadb.CreateOptions{ExpiresAt: &soon})
+		x.upload(t, d.ID, "a", "bytes")
+		ids = append(ids, d.ID)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	p := &Pass{DB: x.db, FS: x.fs, Now: func() time.Time { return x.now.Add(2 * time.Hour) }}
+	removed := 0
+	p.beforeExpiredDirs = func(batch []string) {
+		removed += len(batch)
+		cancel()
+	}
+	r := p.Run(ctx)
+	if !r.Cancelled || r.Expired != 1 || removed != 1 {
+		t.Fatalf("cancelled=%v expired=%d removed=%d, want true 1 1", r.Cancelled, r.Expired, removed)
+	}
+	if n := wholeOrGone(t, x, ids); n != 1 {
+		t.Fatalf("%d shares gone, want 1", n)
+	}
+	for _, s := range r.Steps {
+		if s.Name == "stalled" || s.Name == "optimize" {
+			t.Fatalf("step %q ran after the context ended: %+v", s.Name, r.Steps)
+		}
+	}
+}
+
+// The empty sweep keeps the same rule a share at a time: a share whose rows
+// went loses its directory before the sweep stops.
+func TestACancelledEmptySweepNeverLeavesRowsWithoutRemovingTheDirectory(t *testing.T) {
+	x := setup(t)
+	window := sharefs.DefaultAbandonedUpload
+	var ids []string
+	for range 3 {
+		d := x.share(t, metadb.CreateOptions{Files: []metadb.PendingFile{{Path: "p", Size: 1}}})
+		if _, err := x.fs.Write(d.ID, "p", strings.NewReader("x")); err != nil {
+			t.Fatal(err)
+		}
+		backdatePart(t, x, d.ID, "p", time.Now().Add(-2*window))
+		ids = append(ids, d.ID)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	p := &Pass{DB: x.db, FS: x.fs, Now: func() time.Time { return x.now.Add(2 * window) }}
+	removed := 0
+	p.afterRows = func(string) {
+		removed++
+		cancel()
+	}
+	r := p.Run(ctx)
+	if !r.Cancelled || r.Empty != 1 || removed != 1 {
+		t.Fatalf("cancelled=%v empty=%d removed=%d, want true 1 1", r.Cancelled, r.Empty, removed)
+	}
+	if n := wholeOrGone(t, x, ids); n != 1 {
+		t.Fatalf("%d shares gone, want 1", n)
+	}
+}
+
+func TestAPassCancelledBeforeItStartsDoesNothing(t *testing.T) {
+	x := setup(t)
+	soon := x.now.Add(time.Hour)
+	d := x.share(t, metadb.CreateOptions{ExpiresAt: &soon})
+	x.upload(t, d.ID, "a", "bytes")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	p := &Pass{DB: x.db, FS: x.fs, DataDir: x.dir, Now: func() time.Time { return x.now.Add(2 * time.Hour) }}
+	r := p.Run(ctx)
+	if !r.Cancelled || len(r.Steps) != 0 || r.Expired != 0 || r.BackedUp {
+		t.Fatalf("%+v, want Cancelled and no step run", r)
+	}
+	if _, err := x.db.Share(d.ID); err != nil {
+		t.Fatalf("the expired share went: %v", err)
+	}
+	if metadb.NewestBackup(filepath.Join(x.dir, "backups")) != "" {
+		t.Fatal("a cancelled pass wrote a backup")
 	}
 }

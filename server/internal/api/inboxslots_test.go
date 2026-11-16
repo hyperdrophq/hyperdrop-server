@@ -48,8 +48,8 @@ func TestInboxSlotsBoundEachKeyAndForgetIdleKeys(t *testing.T) {
 		release()
 		release()
 	}
-	if s.total != 0 || len(s.byShare) != 0 || len(s.byAddr) != 0 {
-		t.Fatalf("released slots left %d, %v, %v", s.total, s.byShare, s.byAddr)
+	if s.slots.total() != 0 || len(s.slots.keys) != 0 {
+		t.Fatalf("released slots left %d, %v", s.slots.total(), s.slots.keys)
 	}
 }
 

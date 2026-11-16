@@ -66,9 +66,10 @@ const startupSettleWindow = 90 * time.Second
 // inside that process, to renew a paired certificate whose first name is the
 // file origin.
 //
-// The wiring this covers is main.go's. Maintenance does not use the
-// certmagic.Config the server builds: it asks the certificate cache for one,
-// and the cache builds a fresh config out of package-level certmagic.Default.
+// The wiring this covers is setupCertificates' (boot.go). Maintenance does
+// not use the certmagic.Config the server builds: it asks the certificate
+// cache for one, and the cache builds a fresh config out of package-level
+// certmagic.Default.
 // A key source, an issuer, a storage alias or a subject transformer set only
 // on the server's own config is invisible to maintenance, and every background
 // renewal would then issue a certificate covering the app domain alone and

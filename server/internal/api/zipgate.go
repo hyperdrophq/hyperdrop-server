@@ -3,13 +3,7 @@ package api
 import (
 	"container/list"
 	"context"
-	"math"
-	"os"
-	"path/filepath"
-	"runtime/debug"
 	"runtime/metrics"
-	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -111,42 +105,23 @@ func zipLineLimit(limit int64) int {
 // the gate, and refuses anyone past its size, their address's places or their share's
 // part of it.
 type zipLine struct {
-	size func() int
-
-	mu      sync.Mutex
-	waiting int
-	byAddr  map[string]int
-	byShare map[string]int
+	size  func() int
+	slots slotTable
 }
 
 func newZipLine(size func() int) *zipLine {
-	return &zipLine{size: size, byAddr: map[string]int{}, byShare: map[string]int{}}
+	return &zipLine{size: size}
 }
 
 // enter takes a place in line for addr asking for share, answering the call that gives
 // it up, which runs once, and false when there is no place. A line too short to divide
 // still gives a share one place.
 func (l *zipLine) enter(addr, share string) (leave func(), ok bool) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
 	size := l.size()
-	if l.waiting >= size || l.byAddr[addr] >= zipLinePerAddress || l.byShare[share] >= max(1, size/zipLineShareParts) {
-		return nil, false
-	}
-	l.waiting++
-	l.byAddr[addr]++
-	l.byShare[share]++
-	return sync.OnceFunc(func() {
-		l.mu.Lock()
-		defer l.mu.Unlock()
-		l.waiting--
-		if l.byAddr[addr]--; l.byAddr[addr] == 0 {
-			delete(l.byAddr, addr)
-		}
-		if l.byShare[share]--; l.byShare[share] == 0 {
-			delete(l.byShare, share)
-		}
-	}), true
+	leave, refused := l.slots.take(size,
+		slotCap{"addr " + addr, zipLinePerAddress},
+		slotCap{"share " + share, max(1, size/zipLineShareParts)})
+	return leave, refused < 0
 }
 
 // zipLoad answers whether the server has room for one more zip whose file list
@@ -488,61 +463,6 @@ func (g *zipGate) handOver(bytes int64) bool {
 	}
 	g.startLocked(next)
 	return true
-}
-
-// MemoryReading is how much memory the server and its machine have left. A field
-// the system cannot report is 0.
-type MemoryReading struct {
-	// Used is what the Go runtime holds from the system beyond the heap it has freed
-	// and could reuse at once, and Limit what it may hold: GOMEMLIMIT, or else the
-	// machine's memory.
-	Used, Limit int64
-	// Total is the machine's memory (a container's limit, inside one), and Available
-	// what the kernel could give to a process without swapping.
-	Total, Available int64
-}
-
-// ReadMemory reads the server's memory now. It opens files, so it runs a few times a
-// second at most, never once a request.
-func ReadMemory() MemoryReading {
-	sample := []metrics.Sample{{Name: "/memory/classes/total:bytes"}, {Name: "/memory/classes/heap/released:bytes"},
-		{Name: "/memory/classes/heap/free:bytes"}}
-	metrics.Read(sample)
-	r := MemoryReading{Used: int64(sample[0].Value.Uint64()) - int64(sample[1].Value.Uint64()) - int64(sample[2].Value.Uint64())}
-	r.Total, r.Available = machineMemory()
-	r.Limit = debug.SetMemoryLimit(-1)
-	if r.Limit <= 0 || r.Limit == math.MaxInt64 {
-		r.Limit = r.Total
-	}
-	return r
-}
-
-// cgroupMemory reads a cgroup directory's memory limit, and what is left of it once
-// the file cache and slab the kernel could take back are set aside, as /proc/meminfo's
-// MemAvailable sets them aside. A limit of 0 means none is set or none can be read.
-func cgroupMemory(dir string) (limit, available int64) {
-	read := func(name string) string {
-		b, err := os.ReadFile(filepath.Join(dir, name))
-		if err != nil {
-			return ""
-		}
-		return string(b)
-	}
-	limit, err := strconv.ParseInt(strings.TrimSpace(read("memory.max")), 10, 64)
-	if err != nil || limit <= 0 {
-		return 0, 0
-	}
-	current, _ := strconv.ParseInt(strings.TrimSpace(read("memory.current")), 10, 64)
-	var reclaimable int64
-	for line := range strings.Lines(read("memory.stat")) {
-		name, value, _ := strings.Cut(line, " ")
-		switch name {
-		case "active_file", "inactive_file", "slab_reclaimable":
-			n, _ := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
-			reclaimable += n
-		}
-	}
-	return limit, max(0, limit-(current-reclaimable))
 }
 
 // zipSchedWindow is how long a reading of the CPU covers. The delay is only

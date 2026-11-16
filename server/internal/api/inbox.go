@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -255,16 +254,15 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 	// addresses, and one per upload would take every slot.
 	addr := addrKey(clientIP(r))
 	if retry, out := h.limits.inboxFail.exhausted(addr, time.Now()); out {
-		w.Header().Set("Retry-After", strconv.Itoa(int(retry.Round(time.Second)/time.Second)))
-		writeErrorCode(w, http.StatusTooManyRequests, "rate-limited",
-			"too many uploads from your address failed just now, try again later")
+		writeRetry(w, http.StatusTooManyRequests, "rate-limited",
+			"too many uploads from your address failed just now, try again later",
+			int(retry.Round(time.Second)/time.Second))
 		return
 	}
 	releaseSlot, ok := h.inboxSlots.take(v.ID, addr)
 	if !ok {
-		w.Header().Set("Retry-After", "10")
-		writeErrorCode(w, http.StatusTooManyRequests, "rate-limited",
-			"too many uploads to this inbox at once, try again in a moment")
+		writeRetry(w, http.StatusTooManyRequests, "rate-limited",
+			"too many uploads to this inbox at once, try again in a moment", 10)
 		return
 	}
 	defer releaseSlot()
