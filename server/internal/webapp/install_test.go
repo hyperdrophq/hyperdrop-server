@@ -45,7 +45,7 @@ func buildArchive(t *testing.T, files map[string]string) []byte {
 	return buildEntries(t, es)
 }
 
-func buildEntries(t *testing.T, es []entry) []byte {
+func buildEntries(t testing.TB, es []entry) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)

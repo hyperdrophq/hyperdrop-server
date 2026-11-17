@@ -633,10 +633,11 @@ func TestTheRollbackReleaseIgnoresTheIntegrityRecord(t *testing.T) {
 }
 
 // A clean close's record never outlives a write by the previous release: a
-// rollback to it serves the volume, which ignores the record, and the
-// rename it makes moves the file's modification time, so the next open of
-// this tree checks the file and runs every boot repair again (rekeyFolds
-// among them), and a folded lookup finds the renamed folder.
+// rollback to it serves the volume, and either its open takes the record
+// away or the rename it makes moves the file's size or modification time
+// under a record it ignores. The next open of this tree then checks the file
+// and runs every boot repair again (rekeyFolds among them), and a folded
+// lookup finds the renamed folder.
 func TestARollbackWriteDefeatsTheRecord(t *testing.T) {
 	dir := t.TempDir()
 	db, err := Open(dir)
@@ -669,7 +670,8 @@ func TestARollbackWriteDefeatsTheRecord(t *testing.T) {
 	}
 	defer db.Close()
 	st := db.OpenStats()
-	if st.Trusted || !st.Checked || (st.Distrust != "modification time differs" && st.Distrust != "size differs") || st.Folds <= 0 {
+	distrusts := []string{"no record", "modification time differs", "size differs"}
+	if st.Trusted || !st.Checked || !slices.Contains(distrusts, st.Distrust) || st.Folds <= 0 {
 		t.Fatalf("OpenStats = %+v, want the record defeated and the repairs run", st)
 	}
 	db.SetFoldCase(bySegment(fullFold))
@@ -951,7 +953,7 @@ func TestThePreviousReleaseKeepsTheSearchIndexCurrent(t *testing.T) {
 }
 
 // DropRetired drops files_sha, the index of committed files' hashes that no
-// statement reads, from a volume the previous release made with it, once:
+// statement reads, from a volume an older release made with it, once:
 // neither the serving open nor an operator open drops it. The previous
 // release then still serves the volume without it, committing a file with a
 // hash, and the volume checks clean.
@@ -964,8 +966,9 @@ func TestDropRetiredDropsTheUnreadHashIndex(t *testing.T) {
 	if err := prev.Close(); err != nil {
 		t.Fatal(err)
 	}
+	// The index as the releases that made it declared it.
 	if !hasObject(t, dir, "index", "files_sha") {
-		t.Fatalf("server %s made no files_sha; the test proves nothing", prevrelease.Version)
+		execRawMeta(t, dir, `CREATE INDEX files_sha ON files(sha256) WHERE sha256 IS NOT NULL`)
 	}
 
 	db, err := OpenAsIs(dir)

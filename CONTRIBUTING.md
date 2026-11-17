@@ -42,6 +42,11 @@ own.
 - **A new public route** owes an entry in `server/internal/api/origins.go` (which origin serves
   it) and in `inboxcoverage_test.go` (proving a Receive Inbox stays hidden on it). Both tests fail
   open when forgotten, which is why they walk the router.
+- **Code that reads bytes an outsider chose carries a fuzz target** (an upload's tar stream and
+  path, a request body, a range header, a PROXY header, a staged archive or signature file), which
+  asserts what must hold for any input, not only that nothing faults. `go test` replays each
+  target's seeds; `go test ./internal/api -run '^$' -fuzz '^FuzzUploadBatch$' -fuzztime 60s`
+  searches with one, and every target is run that way before a release.
 - **Every id and path** goes through `shareid.ValidID` and `shareid.ValidRelPath` before a query
   or a path is composed from it. Relative paths on the wire are Unicode NFC.
 - **Rows are the truth.** Create writes the row first; a commit renames the staged part, then
@@ -53,3 +58,23 @@ own.
 `gofmt`, and code that reads like the code around it. Comments describe how the code works now:
 the behaviour, the contract, or a constraint the code cannot show. The history of a change belongs
 in its commit message, not in a comment.
+
+## How this project is developed
+
+The code is written with heavy use of AI coding tools, by a small team that reads and decides
+every change. Two habits follow from that, and both are deliberate.
+
+**Comments are long.** A comment states the contract or the constraint the code cannot show: why
+an order of writes matters, what a refused input would have reached. It is what the next change,
+by a person or a tool, is checked against.
+
+**What keeps the code maintainable is the checks, not the comments.** The server carries more
+test code than server code, and a change without a failing test is not accepted. A forgotten rule
+is a failing test rather than a silent gap: the coverage tests walk the router, so a new public
+route without its origin and Receive Inbox entries does not build. A schema change is tested
+against the previous release's database code, and every tagged release rebuilds byte for byte from
+its source ([`docs/reproducible-builds.md`](docs/reproducible-builds.md)).
+
+`SECURITY.md` names automated agents among its reviewers for the same reason: automated reviews
+of this repository are common and report the same points, so the deliberate trade-offs are listed
+once.

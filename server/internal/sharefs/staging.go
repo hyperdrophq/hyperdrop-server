@@ -13,6 +13,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"hyperdrop/server/internal/shareid"
 )
@@ -93,6 +94,14 @@ func (f *FS) diskFullErr() error {
 	return ErrDiskFull
 }
 
+// uploadable reports whether rel is a path a client's bytes may be staged
+// for: a path the share may create, in valid UTF-8. A name that is not UTF-8
+// cannot be carried in JSON, so no listing could name the file, and some
+// volumes refuse to store it.
+func uploadable(rel string) bool {
+	return shareid.ValidNewRelPath(rel) && utf8.ValidString(rel)
+}
+
 // Write stages a whole body for rel, replacing any staged part and its
 // sidecars, hashing as it copies so Commit needs no second read. Returns the
 // bytes written. A failed copy discards the part: a one-shot body has no
@@ -104,7 +113,7 @@ func (f *FS) diskFullErr() error {
 // inode, the digest sidecar's write fails harmlessly and the Commit that
 // follows answers ErrNotFound through root.
 func (f *FS) Write(id, rel string, r io.Reader) (int64, error) {
-	if !shareid.ValidNewRelPath(rel) {
+	if !uploadable(rel) {
 		return 0, ErrBadPath
 	}
 	unlock := f.lockPath(id, rel)

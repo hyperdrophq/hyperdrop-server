@@ -119,10 +119,25 @@ func readRanges(r *os.Root, part string) (rangesState, bool) {
 		return rangesState{}, false
 	}
 	var st rangesState
-	if json.Unmarshal(data, &st) != nil || st.Total <= 0 {
+	if json.Unmarshal(data, &st) != nil || st.Total <= 0 || !wellFormed(st.Have, st.Total) {
 		return rangesState{}, false
 	}
 	return st, true
+}
+
+// wellFormed reports whether have is a list addRange makes for a file of
+// total bytes: non-empty ranges inside the file, sorted, with a gap between
+// neighbours. A damaged sidecar that is not one reads as no sidecar, so it
+// can never count bytes the part does not hold.
+func wellFormed(have []Range, total int64) bool {
+	at := int64(-1)
+	for _, h := range have {
+		if h.Start <= at || h.Start < 0 || h.End <= h.Start || h.End > total {
+			return false
+		}
+		at = h.End
+	}
+	return true
 }
 
 func writeRanges(r *os.Root, part string, st rangesState) error {

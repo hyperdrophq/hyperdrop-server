@@ -91,7 +91,7 @@ minted when the server first learns the file and kept for the life of the entry.
 (*relpath*) names a file inside a share: `/`-separated, clean, relative, with no `.` or `..`
 segment, no NUL or backslash, at most 4,096 bytes with segments of at most 255; anything else is a
 `400`. Every relpath a request names is normalized to Unicode NFC on arrival, so the composed and
-decomposed spellings of `café` are one path on every route. A path that addresses the server's own disk (a linked share's
+decomposed spellings of `café` are one path on every route. A path bytes are uploaded to (a single upload, a ranged chunk, a batch entry, staged or not) is also valid UTF-8, or it is a `400`: JSON cannot carry any other name, so no listing could name the file. A path that addresses the server's own disk (a linked share's
 source) is the exception and is matched byte for byte.
 
 ## Versions and the client header
@@ -153,7 +153,7 @@ An authenticated route answers:
 - `409 client-outdated` / `server-outdated` as described above, before any of these.
 
 **Usernames** are 3 to 32 characters of `a-z 0-9 . _ -` (`400 bad-name` otherwise). **A chosen
-password** is 8 to 72 bytes (`400 password-too-short` / `password-too-long`). One of the 10,000 most common passwords is refused with `400 {"error":"this password is too common, choose another"}` (no `code`). The check applies only where a person chooses a password (creating an account, an administrator setting one, `PATCH /api/me/password`, the Synology rescue page), never to a generated password, a sign-in, a share password or the first administrator's password at install. A password already
+password** is 8 to 72 bytes (`400 password-too-short` / `password-too-long`). One of the 10,000 most common passwords is refused with `400 {"error":"this password is too common, choose another"}` (no `code`). The check applies only where a person chooses a password (creating an account, an administrator setting one, `PATCH /api/me/password`, the Synology rescue page, setting a share's password), never to a generated password, a sign-in, a password a visitor types to open a share or the first administrator's password at install. A password already
 set is never measured. Passwords are stored as bcrypt hashes (cost 12). A generated password is 16
 base58 characters.
 
@@ -568,7 +568,7 @@ linked bytes, without the declared sizes of pending files.
 |---|---|
 | `name` | The title on the share's pages and the zip's file name. Trimmed; at most 120 characters, no `/`, no control character (`400` otherwise). Required for an inbox. |
 | `folder` | Display hint. |
-| `password` | Non-empty: every public route of the share asks for it. At most 72 bytes (what bcrypt reads; more is `400 password-too-long` on every route that sets a share password), with no minimum. Stored as a bcrypt hash, plus a sealed copy the owner can read back. |
+| `password` | Non-empty: every public route of the share asks for it. A chosen password under the accounts' rule on every route that sets one: 8 to 72 bytes (`400 password-too-short` / `password-too-long`; 72 is what bcrypt reads) and not one of the 10,000 most common (`400`, no `code`). A password already set is never measured, and an empty one on an edit removes it. Stored as a bcrypt hash, plus a sealed copy the owner can read back. |
 | `expiresInSeconds` | Positive: the share expires that long from now (capped at a century). Zero, negative or absent: never. |
 | `reserveBytes` | The total the client is about to upload. Checked against the owner's quota (`507 quota`) and then against free disk, so two uploads cannot both start into room for one (`507 no-space`); a refused share is not created. What is reserved is clamped to the account's half of the usable space, less what the account already holds, and is never refused for that. Each write into the share draws on the reservation when it is admitted; what the reservation cannot cover is admitted window by window like any other write. A reservation lives 15 minutes, restarted each time the share's uploads land 64 MiB of new bytes (a re-sent range counts nothing); one past that is released, and the upload goes on with each write admitted on its own. |
 | `files` | `[{"path","size"}]`, the files the share will hold, at most 10,000 (`413 manifest-too-big`). Each becomes a pending entry with its slug minted now, so every link works before a byte is sent ([§ Early links](#early-links)). Each path is validated like an upload's and must be unique; sizes must not be negative (`400` otherwise, and nothing is created). A share that needs no per-file link before upload can skip it. |
@@ -1791,8 +1791,8 @@ same store condition answers with the same status and code on every route that m
 | `not-found` | 404 | The share (or the file, folder, token, tile or poster the route names) does not exist for this account. To a client mid-upload, the share was deleted or expired meanwhile. |
 | `not-gallery-playable` | 400 | `media:true` on a share holding a file browsers cannot play. |
 | `not-text-share` | 409 | `GET /api/shares/{id}/text` on a share that is not a text share. |
-| `password-too-long` | 400 | A chosen password or a share password over 72 bytes. |
-| `password-too-short` | 400 | A chosen password under 8 bytes. |
+| `password-too-long` | 400 | A chosen password, a share's included, over 72 bytes. |
+| `password-too-short` | 400 | A chosen password, a share's included, under 8 bytes. |
 | `path-taken` | 400 | A file or folder already stands at the destination, or a linked source lists that name. |
 | `publish-conflict` | 409 | An atomic publish's commit whose `base` hash no longer matches, or whose `delete` path is not a stored file; the answer lists the paths under `conflicts` and nothing changed. |
 | `publish-inbox` | 409 | `POST /api/shares/{id}/publishes` on a Receive Inbox. |

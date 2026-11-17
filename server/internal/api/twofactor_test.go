@@ -29,7 +29,7 @@ func nextCode(t *testing.T, secret string) string {
 	return codeAt(t, secret, 1)
 }
 
-func codeAt(t *testing.T, secret string, offset int64) string {
+func codeAt(t testing.TB, secret string, offset int64) string {
 	t.Helper()
 	c, err := totp.Code(secret, totp.StepAt(time.Now())+offset)
 	if err != nil {

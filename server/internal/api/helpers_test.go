@@ -32,7 +32,7 @@ const testAdminPassword = "admin-test-pw"
 // testBackend opens a fresh database and file layer in one temp dir and
 // seeds the admin holding the constant bearer every test passes, with a
 // confirmed second factor (confirmSeededAdminTOTP).
-func testBackend(t *testing.T) Backend {
+func testBackend(t testing.TB) Backend {
 	t.Helper()
 	return testBackendAt(t, t.TempDir())
 }
@@ -47,7 +47,7 @@ func New(b Backend, version string, dom *domain.Manager, upd *ddns.Updater) http
 
 // testBackendAt is testBackend rooted at a caller-chosen directory, for a
 // test that needs the data laid out where something else on disk expects it.
-func testBackendAt(t *testing.T, dir string) Backend {
+func testBackendAt(t testing.TB, dir string) Backend {
 	t.Helper()
 	db, err := metadb.Open(dir)
 	if err != nil {
@@ -71,7 +71,7 @@ func testBackendAt(t *testing.T, dir string) Backend {
 // execRaw runs one statement on the database file in dir through a handle
 // of its own. The admin's device token is seeded this way because the store
 // mints every token's value itself, and every test here sends testToken.
-func execRaw(t *testing.T, dir, query string, args ...any) {
+func execRaw(t testing.TB, dir, query string, args ...any) {
 	t.Helper()
 	raw, err := sql.Open("sqlite", "file:"+filepath.Join(dir, metadb.FileName))
 	if err != nil {
@@ -136,7 +136,7 @@ func newTestAPIParts(t *testing.T) (http.Handler, *handler) {
 
 // testDomain is the domain manager most handler tests pass to New: TLS
 // mode (a public IP) with no domain configured.
-func testDomain(t *testing.T) *domain.Manager {
+func testDomain(t testing.TB) *domain.Manager {
 	t.Helper()
 	dom, err := domain.Load(filepath.Join(t.TempDir(), "domain"), "203.0.113.7")
 	if err != nil {
@@ -252,7 +252,7 @@ func doReqForm(t *testing.T, h http.Handler, method, path, body string) *httptes
 	return rec
 }
 
-func unmarshal(t *testing.T, rec *httptest.ResponseRecorder, v any) {
+func unmarshal(t testing.TB, rec *httptest.ResponseRecorder, v any) {
 	t.Helper()
 	if err := json.Unmarshal(rec.Body.Bytes(), v); err != nil {
 		t.Fatalf("bad JSON %s: %v", rec.Body, err)
@@ -292,13 +292,13 @@ type seededFactor struct {
 // seededFactors holds each test's seeded admin factor, which enableTOTP
 // answers for testToken in place of enrolling again. Tests in this package
 // do not run in parallel.
-var seededFactors = map[*testing.T]seededFactor{}
+var seededFactors = map[testing.TB]seededFactor{}
 
 // confirmSeededAdminTOTP enrols the seeded admin through the store, the way
 // every admin that uses the server has a second factor, and returns its
 // secret. The confirmation spends the previous step, so codeNow and
 // nextCode both still answer a step-up afterwards.
-func confirmSeededAdminTOTP(t *testing.T, db *metadb.DB) (secret string) {
+func confirmSeededAdminTOTP(t testing.TB, db *metadb.DB) (secret string) {
 	t.Helper()
 	secret, recovery := confirmTOTPInStore(t, db, metadb.DefaultAdminName)
 	seededFactors[t] = seededFactor{secret: secret, recovery: recovery}
@@ -308,7 +308,7 @@ func confirmSeededAdminTOTP(t *testing.T, db *metadb.DB) (secret string) {
 
 // confirmTOTPInStore enrols name's second factor through the store,
 // spending the previous step, and returns its secret and recovery codes.
-func confirmTOTPInStore(t *testing.T, db *metadb.DB, name string) (secret string, recovery []string) {
+func confirmTOTPInStore(t testing.TB, db *metadb.DB, name string) (secret string, recovery []string) {
 	t.Helper()
 	secret, err := db.StartTOTP(name)
 	if err != nil {

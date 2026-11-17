@@ -356,8 +356,8 @@ against the 10,000 most common passwords of 8 to 72 bytes and refused when it is
 `Passwords/Common-Credentials/10-million-password-list-top-100000.txt` (MIT licence, Daniel
 Miessler and contributors; its data is Mark Burnett's public-domain 2015 release), pinned by
 commit and SHA-256 and carried with its licence in `server/THIRD-PARTY-NOTICES.txt`. It is checked
-only where a person chooses a password, never for a generated one, a sign-in or a share password,
-so every existing password keeps working. The first administrator's password typed into an
+only where a person chooses a password, a share's password among them, never for a generated one,
+a sign-in or a password a visitor types to open a share, so every existing password keeps working. The first administrator's password typed into an
 installer is not checked.
 
 A correct answer forgets only the guesses aimed at the same target. The counters are in memory: a

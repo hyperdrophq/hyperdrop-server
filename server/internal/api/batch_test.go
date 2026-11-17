@@ -8,7 +8,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -16,7 +18,7 @@ import (
 	"hyperdrop/server/internal/metadb"
 )
 
-func tarOf(t *testing.T, files map[string]string, order []string) []byte {
+func tarOf(t testing.TB, files map[string]string, order []string) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
@@ -42,7 +44,7 @@ func tarOf(t *testing.T, files map[string]string, order []string) []byte {
 	return buf.Bytes()
 }
 
-func postBatch(t *testing.T, h http.Handler, id, token string, body []byte, encoding string) *httptest.ResponseRecorder {
+func postBatch(t testing.TB, h http.Handler, id, token string, body []byte, encoding string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest("POST", "/api/shares/"+id+"/batch", bytes.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+token)
@@ -449,5 +451,43 @@ func TestADirectoryWithAHugeSizeDoesNotHideAPAXRun(t *testing.T) {
 	rec := postBatch(t, h, id, testToken, buf.Bytes(), "")
 	if rec.Code != http.StatusRequestEntityTooLarge || !strings.Contains(rec.Body.String(), "headers exceed") {
 		t.Fatalf("→ %d: %s", rec.Code, rec.Body)
+	}
+}
+
+// A name that is not valid UTF-8 is refused as a bad path on every way bytes
+// arrive, a batch entry and a single upload alike, and nothing is staged.
+func TestUploadRefusesANameThatIsNotUTF8(t *testing.T) {
+	h, _, b := newMultiUserAPI(t)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"bytes"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create → %d", rec.Code)
+	}
+	var created struct{ ID string }
+	unmarshal(t, rec, &created)
+
+	rec = postBatch(t, h, created.ID, testToken, tarOf(t, map[string]string{"ok.txt": "a", "caf\xe9.txt": "b"}, []string{"ok.txt", "caf\xe9.txt"}), "")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("batch → %d %s", rec.Code, rec.Body)
+	}
+	var out struct{ Committed int }
+	unmarshal(t, rec, &out)
+	if out.Committed != 1 {
+		t.Fatalf("committed %d, want the one entry before the refused name", out.Committed)
+	}
+
+	req := httptest.NewRequest("PUT", "/api/shares/"+created.ID+"/files/caf%E9.txt", strings.NewReader("b"))
+	req.Header.Set("Authorization", "Bearer "+testToken)
+	put := httptest.NewRecorder()
+	h.ServeHTTP(put, req)
+	if put.Code != http.StatusBadRequest {
+		t.Fatalf("PUT → %d %s", put.Code, put.Body)
+	}
+
+	dir, err := b.FS.ShareDir(created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parts, _ := os.ReadDir(filepath.Join(dir, "parts")); len(parts) != 0 {
+		t.Fatalf("%d parts are still staged", len(parts))
 	}
 }
