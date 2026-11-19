@@ -46,9 +46,23 @@ func (db *DB) TurnTeamsOn(everyone bool, team []string, by string, now time.Time
 	})
 }
 
+// ProviderEnabled reports whether any company login is enabled.
+func (db *DB) ProviderEnabled() (on bool, err error) {
+	err = db.read(func(tx *sql.Tx) error {
+		var n int
+		if err := tx.QueryRow(`SELECT count(*) FROM login_providers WHERE enabled = 1`).Scan(&n); err != nil {
+			return err
+		}
+		on = n > 0
+		return nil
+	})
+	return on, err
+}
+
 // TurnTeamsOff switches Teams off in one transaction and adds 1 to every
 // share's grant_gen, which ends the access named grants gave. It is refused
-// with ErrProviderOn while any company login is enabled. Accounts, groups,
+// with ErrProviderOn while any company login is enabled. Turning off a server
+// that is already off changes nothing. Accounts, groups,
 // members and grants stay as they are.
 func (db *DB) TurnTeamsOff(now time.Time) error {
 	return db.write(func(tx *sql.Tx) error {
@@ -59,10 +73,14 @@ func (db *DB) TurnTeamsOff(now time.Time) error {
 		if on > 0 {
 			return ErrProviderOn
 		}
-		if _, err := tx.Exec(`DELETE FROM meta WHERE key = ?`, settingPrefix+teamsSetting); err != nil {
+		res, err := tx.Exec(`DELETE FROM meta WHERE key = ?`, settingPrefix+teamsSetting)
+		if err != nil {
 			return err
 		}
-		_, err := tx.Exec(`UPDATE shares SET grant_gen = COALESCE(grant_gen, 0) + 1`)
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			return err
+		}
+		_, err = tx.Exec(`UPDATE shares SET grant_gen = COALESCE(grant_gen, 0) + 1`)
 		return err
 	})
 }

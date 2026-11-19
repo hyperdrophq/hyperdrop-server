@@ -240,3 +240,17 @@ func TestSeedEveryoneRefusesAClashWithAnotherGroupsName(t *testing.T) {
 		t.Fatal("the refused call left Teams on")
 	}
 }
+
+func TestTurningTeamsOffWhenAlreadyOffChangesNothing(t *testing.T) {
+	db := teamsFixture(t)
+	d, err := db.CreateShare(CreateOptions{Name: "one", Owner: "alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.TurnTeamsOff(at); err != nil {
+		t.Fatal(err)
+	}
+	if n := countRows(t, db, `SELECT count(*) FROM shares WHERE id = ? AND grant_gen IS NULL`, d.ID); n != 1 {
+		t.Fatal("turning off an off server rewrote a share")
+	}
+}

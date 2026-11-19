@@ -1209,6 +1209,9 @@ func TestThePreviousReleaseServesAVolumeWithSharingTables(t *testing.T) {
 	if err := prev.DeleteShare(share.ID); err != nil {
 		t.Fatalf("server %s deletes the share: %v", prevrelease.Version, err)
 	}
+	if _, err := prev.UpdateShare(kept.ID, prevrelease.UpdateOptions{SetName: true, Name: "Kept, renamed"}); err != nil {
+		t.Fatalf("server %s edits a share: %v", prevrelease.Version, err)
+	}
 	if _, err := prev.CreateShare(prevrelease.CreateOptions{Name: "Written", Owner: "alice",
 		Files: []prevrelease.PendingFile{{Path: "w.txt", Size: 2}}}); err != nil {
 		t.Fatalf("server %s creates a share: %v", prevrelease.Version, err)
