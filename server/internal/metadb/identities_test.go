@@ -77,7 +77,7 @@ func TestCreateBoundAccountMintsTheSession(t *testing.T) {
 func TestTwoFinishesOfOnePickMakeOneAccount(t *testing.T) {
 	db := openTest(t)
 	p := newProvider(t, db)
-	if err := db.PutPick(Pick{ProviderID: p.ID, Subject: "U1", DisplayName: "Anna Smith", PickedBy: "admin",
+	if _, err := db.PutPick(Pick{ProviderID: p.ID, Subject: "U1", DisplayName: "Anna Smith", PickedBy: "admin",
 		QuotaBytes: 1 << 20, PickedAt: loginNow}); err != nil {
 		t.Fatal(err)
 	}
@@ -138,11 +138,11 @@ func TestAPickIsListedMessagedAndDeleted(t *testing.T) {
 	p := newProvider(t, db)
 	want := Pick{ProviderID: p.ID, Subject: "U1", DisplayName: "Anna", Email: "anna@example.test", PickedBy: "admin",
 		QuotaBytes: 7, PickedAt: loginNow}
-	if err := db.PutPick(want); err != nil {
-		t.Fatal(err)
+	if inserted, err := db.PutPick(want); err != nil || !inserted {
+		t.Fatalf("PutPick = %v, %v, want inserted", inserted, err)
 	}
-	if err := db.MarkPickMessaged(p.ID, "U1", loginNow.Add(time.Hour)); err != nil {
-		t.Fatal(err)
+	if claimed, err := db.ClaimPickMessage(p.ID, "U1", nil, loginNow.Add(time.Hour)); err != nil || !claimed {
+		t.Fatalf("ClaimPickMessage = %v, %v", claimed, err)
 	}
 	picks, err := db.Picks(p.ID)
 	if err != nil || len(picks) != 1 {
@@ -491,5 +491,85 @@ func TestBindRefusesAnAccountThatCannotSignIn(t *testing.T) {
 	}
 	if u, _ := db.User("alice"); u.SlackOnly() {
 		t.Fatal("a refused bind dropped the password")
+	}
+}
+
+// A second pick of the same person is not stored over the first.
+func TestAPickIsStoredOnce(t *testing.T) {
+	db := openTest(t)
+	p := newProvider(t, db)
+	first := Pick{ProviderID: p.ID, Subject: "U1", PickedBy: "admin", QuotaBytes: 7, PickedAt: loginNow}
+	if inserted, err := db.PutPick(first); err != nil || !inserted {
+		t.Fatalf("first PutPick = %v, %v, want inserted", inserted, err)
+	}
+	second := first
+	second.QuotaBytes, second.PickedBy = 9, "other"
+	if inserted, err := db.PutPick(second); err != nil || inserted {
+		t.Fatalf("second PutPick = %v, %v, want not inserted", inserted, err)
+	}
+	if got, err := db.PickOf(p.ID, "U1"); err != nil || got.QuotaBytes != 7 || got.PickedBy != "admin" {
+		t.Fatalf("pick = %+v, %v, want the first", got, err)
+	}
+	if _, err := db.PutPick(Pick{ProviderID: "missing", Subject: "U1", PickedAt: loginNow}); !errors.Is(err, ErrNoSuchProvider) {
+		t.Fatalf("a pick of an unknown login: err = %v", err)
+	}
+}
+
+// Sending a picked person the link is claimed first: of two claims one
+// wins, a released claim can be claimed again, and a resend claim waits for
+// the last send to be older than the limit.
+func TestAPickMessageIsClaimedOnce(t *testing.T) {
+	db := openTest(t)
+	p := newProvider(t, db)
+	if _, err := db.PutPick(Pick{ProviderID: p.ID, Subject: "U1", PickedBy: "admin", PickedAt: loginNow}); err != nil {
+		t.Fatal(err)
+	}
+	claim := func(olderThan *time.Time, now time.Time) bool {
+		t.Helper()
+		ok, err := db.ClaimPickMessage(p.ID, "U1", olderThan, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	var wg sync.WaitGroup
+	wins := make([]bool, 2)
+	for i := range wins {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			ok, err := db.ClaimPickMessage(p.ID, "U1", nil, loginNow)
+			wins[i] = ok && err == nil
+		}(i)
+	}
+	wg.Wait()
+	if wins[0] == wins[1] {
+		t.Fatalf("two first claims: %v, want exactly one", wins)
+	}
+	if err := db.ReleasePickMessage(p.ID, "U1", loginNow.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if claim(nil, loginNow.Add(2*time.Second)) {
+		t.Fatal("a release naming another claim freed the pick")
+	}
+	if err := db.ReleasePickMessage(p.ID, "U1", loginNow); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := db.PickOf(p.ID, "U1"); got.MessagedAt != nil {
+		t.Fatalf("after the release: messaged %v", got.MessagedAt)
+	}
+	if !claim(nil, loginNow) {
+		t.Fatal("a released pick cannot be claimed again")
+	}
+	inside := loginNow.Add(30 * time.Second)
+	if claim(ptrTime(inside.Add(-time.Minute)), inside) {
+		t.Fatal("a resend 30 s after the last send was claimed")
+	}
+	after := loginNow.Add(61 * time.Second)
+	if !claim(ptrTime(after.Add(-time.Minute)), after) {
+		t.Fatal("a resend past the limit was not claimed")
+	}
+	if ok, err := db.ClaimPickMessage(p.ID, "U9", nil, loginNow); err != nil || ok {
+		t.Fatalf("a claim on someone not picked = %v, %v", ok, err)
 	}
 }

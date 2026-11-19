@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -443,7 +444,7 @@ func TestMembersHidesGuestsAndBots(t *testing.T) {
 	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: id, Subject: anna.ID, Username: "alice"}, true, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.f.db.PutPick(metadb.Pick{ProviderID: id, Subject: bob.ID, PickedBy: metadb.DefaultAdminName, PickedAt: time.Now()}); err != nil {
+	if _, err := s.f.db.PutPick(metadb.Pick{ProviderID: id, Subject: bob.ID, PickedBy: metadb.DefaultAdminName, PickedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	got := map[string]memberRow{}
@@ -927,5 +928,95 @@ func TestASearchReadsOnPastTheFirstPage(t *testing.T) {
 	found := s.members(t, id, "?q=faraway")
 	if len(found) != 1 || found[0].Subject != "UFAR" {
 		t.Fatalf("a search for someone past the first page = %+v", found)
+	}
+}
+
+// serveTogether serves the requests at once and answers their answers in
+// order; no goroutine touches t.
+func serveTogether(h http.Handler, reqs ...*http.Request) []*httptest.ResponseRecorder {
+	recs := make([]*httptest.ResponseRecorder, len(reqs))
+	var wg sync.WaitGroup
+	for i, r := range reqs {
+		recs[i] = httptest.NewRecorder()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			h.ServeHTTP(recs[i], r)
+		}()
+	}
+	wg.Wait()
+	return recs
+}
+
+// adminRequest is a request from the seeded admin's device token.
+func adminRequest(method, path, body string) *http.Request {
+	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	r.Header.Set("Authorization", "Bearer "+testToken)
+	return r
+}
+
+// Two turn-ons at once (a double click, a retried request) send each
+// waiting pick one message between them.
+func TestTwoTurnOnsAtOnceSendEachWaitingPickOnce(t *testing.T) {
+	s := newSetupFixture(t)
+	id := s.configured(t)
+	s.pick(t, id, `"`+anna.ID+`","`+bob.ID+`"`)
+	s.fake.Slow(200 * time.Millisecond)
+	recs := serveTogether(s.f.h,
+		adminRequest("PATCH", providerPath(id, ""), `{"enabled":true,`+stepUpOnly(t)+`}`),
+		adminRequest("PATCH", providerPath(id, ""), `{"enabled":true,`+stepUpOnly(t)+`}`))
+	for i, rec := range recs {
+		if rec.Code != http.StatusOK {
+			t.Fatalf("turn-on %d = %d %s", i, rec.Code, rec.Body)
+		}
+	}
+	to := map[string]int{}
+	for _, m := range s.fake.Messages() {
+		to[m.To]++
+	}
+	if len(to) != 2 || to[anna.ID] != 1 || to[bob.ID] != 1 {
+		t.Fatalf("messages = %+v, want one to each waiting pick", to)
+	}
+}
+
+// Two picks of the same new person at once store one pick and send one
+// message.
+func TestTwoPicksOfOnePersonAtOnceSendOneMessage(t *testing.T) {
+	s := newSetupFixture(t)
+	id := s.enabled(t)
+	s.fake.Slow(100 * time.Millisecond)
+	body := `{"subjects":["` + bob.ID + `"],"quotaBytes":0}`
+	for i, rec := range serveTogether(s.f.h, adminRequest("POST", providerPath(id, "/picks"), body),
+		adminRequest("POST", providerPath(id, "/picks"), body)) {
+		if rec.Code != http.StatusOK {
+			t.Fatalf("pick %d = %d %s", i, rec.Code, rec.Body)
+		}
+	}
+	if n := len(s.fake.Messages()); n != 1 {
+		t.Fatalf("messages = %d, want 1", n)
+	}
+}
+
+// A message that fails while turning the login on gives its claim back, so
+// the next turn-on sends it.
+func TestAFailedSendIsSentByTheNextTurnOn(t *testing.T) {
+	s := newSetupFixture(t)
+	id := s.configured(t)
+	s.pick(t, id, `"`+bob.ID+`"`)
+	s.fake.RefuseMessages("messages_tab_disabled")
+	rec := s.admin(t, "PATCH", providerPath(id, ""), `{"enabled":true,`+stepUpOnly(t)+`}`)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"notMessaged":["`+bob.ID+`"]`) {
+		t.Fatalf("turning on = %d %s, want bob not messaged", rec.Code, rec.Body)
+	}
+	if k, err := s.f.db.PickOf(id, bob.ID); err != nil || k.MessagedAt != nil {
+		t.Fatalf("pick after the failed send = %+v, %v, want no message recorded", k, err)
+	}
+	s.fake.RefuseMessages("")
+	rec = s.admin(t, "PATCH", providerPath(id, ""), `{"enabled":true,`+stepUpOnly(t)+`}`)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"messaged":1`) {
+		t.Fatalf("turning on again = %d %s, want messaged 1", rec.Code, rec.Body)
+	}
+	if msgs := s.fake.Messages(); len(msgs) != 1 || msgs[0].To != bob.ID {
+		t.Fatalf("messages = %+v, want one to bob", msgs)
 	}
 }

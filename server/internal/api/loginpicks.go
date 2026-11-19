@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net/http"
 	"slices"
@@ -189,10 +190,14 @@ type pickResult struct {
 // picked them and when, and whether they were sent the link) and sending
 // nothing; "not-a-member" when the directory does not call them a member
 // now; and "picked" otherwise. The directory not answering about anyone is
-// 503 provider-unavailable and picks nobody. With the login on, every new
-// pick is sent the sign-in link (pickMessage) and a pick whose message
-// failed stays; with it off, the new picks wait for it to be turned on and
-// the answer carries "heldUntilOn": true. Each picked person's "messaged"
+// 503 provider-unavailable and picks nobody. A pick is stored only when
+// the person is not picked yet (another request storing it first answers
+// it as that request left it), and only the picks this request stored are
+// sent the link. With the login on, read once the picks are written, each
+// is sent the sign-in link (pickMessage, claimed first: sendPickMessage)
+// and a pick whose message failed stays; with it off, they wait for it to
+// be turned on and the answer carries "heldUntilOn": true. Each picked
+// person's "messaged"
 // says whether they have been sent the link → {"results": [...],
 // "notMessaged": [the picked subjects not sent the link while the login is
 // on], "signInURL"}.
@@ -278,14 +283,41 @@ func (h *handler) addPicks(w http.ResponseWriter, r *http.Request) {
 			QuotaBytes: *req.QuotaBytes, PickedBy: reqUser(r).Username, PickedAt: now}
 		results = append(results, pickResult{Subject: subject, Result: "picked"})
 	}
-	for _, res := range results {
-		if k, ok := fresh[res.Subject]; ok {
-			if err := h.db.PutPick(k); err != nil {
-				writeRefusal(w, err)
-				return
-			}
+	// Only the picks this request's own insert stored are sent the link
+	// here; one another request stored first is answered as that request
+	// left it.
+	inserted := map[string]bool{}
+	for i, res := range results {
+		k, ok := fresh[res.Subject]
+		if !ok {
+			continue
 		}
+		created, err := h.db.PutPick(k)
+		if err != nil {
+			writeRefusal(w, err)
+			return
+		}
+		if created {
+			inserted[res.Subject] = true
+			continue
+		}
+		cur, err := h.db.PickOf(p.ID, res.Subject)
+		if err != nil {
+			writeRefusal(w, err)
+			return
+		}
+		messaged := cur.MessagedAt != nil
+		results[i].Messaged = &messaged
 	}
+	// Whether the login is on is read once the picks are written, so a pick
+	// written after an enable read the waiting picks is sent here, not left
+	// waiting.
+	cur, err := h.db.LoginProvider(p.ID)
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	on := cur.Enabled
 	signIn, server := signInURL(base), serverName(base)
 	// The picks are stored, so their messages go even when the caller has
 	// gone; each answers in the result whether it went.
@@ -296,38 +328,62 @@ func (h *handler) addPicks(w http.ResponseWriter, r *http.Request) {
 		if res.Result != "picked" {
 			continue
 		}
-		if k, ok := fresh[res.Subject]; ok {
-			sent := p.Enabled && h.sendPickMessage(mctx, s, p, k, server, signIn) == nil
+		if inserted[res.Subject] {
+			sent := false
+			if on {
+				// A claim lost to another sender is a send under way.
+				claimed, err := h.sendPickMessage(mctx, s, cur, fresh[res.Subject], server, signIn, nil)
+				sent = err == nil || !claimed
+			}
 			results[i].Messaged = &sent
 		}
-		if p.Enabled && !*results[i].Messaged {
+		if on && !*results[i].Messaged {
 			notMessaged = append(notMessaged, res.Subject)
 		}
 	}
 	out := map[string]any{"results": results, "notMessaged": notMessaged, "signInURL": signIn}
-	if !p.Enabled {
+	if !on {
 		out["heldUntilOn"] = true
 	}
 	writeJSON(w, http.StatusOK, out)
 }
 
-// sendPickMessage sends the picked person k the sign-in link and records
-// when; a failure is logged and answered.
-func (h *handler) sendPickMessage(ctx context.Context, s *slack.Slack, p metadb.LoginProvider, k metadb.Pick, server, signIn string) error {
+// errPickClaimed is a send whose claim another sender holds.
+var errPickClaimed = errors.New("the pick's message is claimed by another send")
+
+// sendPickMessage sends the picked person k the sign-in link once it has
+// claimed the send in the database (metadb.ClaimPickMessage with
+// olderThan): a claim another send holds sends nothing and answers claimed
+// false with errPickClaimed. A message that does not go gives the claim
+// back (metadb.ReleasePickMessage), so a later turn-on or resend sends it;
+// the failure is logged and answered with claimed true.
+func (h *handler) sendPickMessage(ctx context.Context, s *slack.Slack, p metadb.LoginProvider, k metadb.Pick, server, signIn string,
+	olderThan *time.Time) (claimed bool, err error) {
+	now := time.Now()
+	claimed, err = h.db.ClaimPickMessage(p.ID, k.Subject, olderThan, now)
+	if err != nil {
+		log.Printf("company login %s: claiming a picked person's message: %v", p.ID, err)
+		return false, err
+	}
+	if !claimed {
+		return false, errPickClaimed
+	}
 	if err := s.Message(ctx, k.Subject, pickMessage(k.DisplayName, server, providerName(p), signIn)); err != nil {
 		log.Printf("company login %s: the sign-in message to a picked person was not sent: %v", p.ID, err)
-		return err
+		if rerr := h.db.ReleasePickMessage(p.ID, k.Subject, now); rerr != nil {
+			log.Printf("company login %s: giving back a message claim: %v", p.ID, rerr)
+		}
+		return true, err
 	}
-	if err := h.db.MarkPickMessaged(p.ID, k.Subject, time.Now()); err != nil {
-		log.Printf("company login %s: recording a sent message: %v", p.ID, err)
-	}
-	return nil
+	return true, nil
 }
 
 // messageWaitingPicks sends the sign-in link to every pick of the login p
 // not yet sent it, as turning the login on does, within
 // pickMessagesTimeout, and answers how many went and the subjects that did
-// not. A login whose directory cannot be built sends nothing.
+// not. Each send is claimed first (sendPickMessage), so two turn-ons at
+// once send each pick one message; a pick another send holds is neither
+// counted nor named. A login whose directory cannot be built sends nothing.
 func (h *handler) messageWaitingPicks(ctx context.Context, p metadb.LoginProvider) (sent int, failed []string) {
 	failed = []string{}
 	picks, err := h.db.Picks(p.ID)
@@ -356,9 +412,11 @@ func (h *handler) messageWaitingPicks(ctx context.Context, p metadb.LoginProvide
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pickMessagesTimeout)
 	defer cancel()
 	for _, k := range waiting {
-		if h.sendPickMessage(ctx, s, p, k, serverName(base), signInURL(base)) == nil {
+		claimed, err := h.sendPickMessage(ctx, s, p, k, serverName(base), signInURL(base), nil)
+		switch {
+		case err == nil:
 			sent++
-		} else {
+		case claimed || !errors.Is(err, errPickClaimed):
 			failed = append(failed, k.Subject)
 		}
 	}
@@ -368,9 +426,10 @@ func (h *handler) messageWaitingPicks(ctx context.Context, p metadb.LoginProvide
 // messagePick is POST /api/login-providers/{id}/picks/{subject}/message: the
 // picked person is sent the sign-in link again. Someone not picked is 404
 // not-found; a login that is off provider-not-ready (turning it on sends
-// the link); within pickMessageEvery of the last message to them 429
-// rate-limited with Retry-After; a message that does not go 503
-// provider-unavailable → {"messaged": true}.
+// the link); the send is claimed only when no message went to them within
+// pickMessageEvery and no other send holds it (429 rate-limited with
+// Retry-After otherwise); a message that does not go gives the claim back
+// and is 503 provider-unavailable → {"messaged": true}.
 func (h *handler) messagePick(w http.ResponseWriter, r *http.Request) {
 	p, err := h.db.LoginProvider(r.PathValue("id"))
 	if err != nil {
@@ -386,13 +445,6 @@ func (h *handler) messagePick(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, providerNotReady(p.Label))
 		return
 	}
-	if k.MessagedAt != nil {
-		if wait := k.MessagedAt.Add(pickMessageEvery).Sub(time.Now()); wait > 0 {
-			writeRetry(w, http.StatusTooManyRequests, "rate-limited", "This person was just sent the link. Try again in a minute.",
-				max(int(wait.Round(time.Second)/time.Second), 1))
-			return
-		}
-	}
 	s, err := h.setupSlack(p)
 	if err != nil {
 		writeRefusal(w, err)
@@ -405,7 +457,17 @@ func (h *handler) messagePick(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), setupCallTimeout)
 	defer cancel()
-	if err := h.sendPickMessage(ctx, s, p, k, serverName(base), signInURL(base)); err != nil {
+	olderThan := time.Now().Add(-pickMessageEvery)
+	switch _, err := h.sendPickMessage(ctx, s, p, k, serverName(base), signInURL(base), &olderThan); {
+	case errors.Is(err, errPickClaimed):
+		wait := pickMessageEvery
+		if cur, err := h.db.PickOf(p.ID, k.Subject); err == nil && cur.MessagedAt != nil {
+			wait = time.Until(cur.MessagedAt.Add(pickMessageEvery))
+		}
+		writeRetry(w, http.StatusTooManyRequests, "rate-limited", "This person was just sent the link. Try again in a minute.",
+			max(int(wait.Round(time.Second)/time.Second), 1))
+		return
+	case err != nil:
 		writeErrorCode(w, http.StatusServiceUnavailable, "provider-unavailable",
 			"The message was not sent. Copy the sign-in link to them instead.")
 		return

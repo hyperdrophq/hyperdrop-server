@@ -19,19 +19,27 @@ type Pick struct {
 	MessagedAt                                        *time.Time // when the person was sent word of it; nil = not yet
 }
 
-// PutPick stores the pick, replacing one for the same person. The provider
-// must exist (ErrNoSuchProvider).
-func (db *DB) PutPick(p Pick) error {
-	return db.write(func(tx *sql.Tx) error {
+// PutPick stores the pick unless the person is already picked, and
+// answers whether it stored it: an existing pick is kept as it is. The
+// provider must exist (ErrNoSuchProvider).
+func (db *DB) PutPick(p Pick) (inserted bool, err error) {
+	err = db.write(func(tx *sql.Tx) error {
 		if err := providerExists(tx, p.ProviderID); err != nil {
 			return err
 		}
-		_, err := tx.Exec(`INSERT OR REPLACE INTO login_picks(provider_id, subject, display_name, email, quota_bytes,
-			picked_by, picked_at, messaged_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
+		res, err := tx.Exec(`INSERT INTO login_picks(provider_id, subject, display_name, email, quota_bytes,
+			picked_by, picked_at, messaged_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(provider_id, subject) DO NOTHING`,
 			p.ProviderID, p.Subject, nullIfEmpty(p.DisplayName), nullIfEmpty(p.Email), p.QuotaBytes,
 			p.PickedBy, toNS(p.PickedAt), toNSPtr(p.MessagedAt))
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		inserted = n == 1
 		return err
 	})
+	return inserted, err
 }
 
 const pickCols = `provider_id, subject, display_name, email, quota_bytes, picked_by, picked_at, messaged_at`
@@ -84,10 +92,29 @@ func (db *DB) DeletePick(providerID, subject string) error {
 	return err
 }
 
-// MarkPickMessaged records that the picked person was sent word at now; an
-// unknown pick is not an error.
-func (db *DB) MarkPickMessaged(providerID, subject string, now time.Time) error {
-	_, err := db.execCount(`UPDATE login_picks SET messaged_at = ? WHERE provider_id = ? AND subject = ?`,
-		toNS(now), providerID, subject)
+// ClaimPickMessage claims sending the picked person word of their pick,
+// stamping messaged_at with now, and answers whether this call claimed it.
+// With olderThan nil only a pick never sent word is claimed (a first send);
+// otherwise also one last sent word before olderThan (a resend). Of two
+// claims at once one wins, so word goes once. An unknown pick claims
+// nothing.
+func (db *DB) ClaimPickMessage(providerID, subject string, olderThan *time.Time, now time.Time) (bool, error) {
+	query := `UPDATE login_picks SET messaged_at = ? WHERE provider_id = ? AND subject = ? AND messaged_at IS NULL`
+	args := []any{toNS(now), providerID, subject}
+	if olderThan != nil {
+		query = `UPDATE login_picks SET messaged_at = ? WHERE provider_id = ? AND subject = ?
+			AND (messaged_at IS NULL OR messaged_at < ?)`
+		args = append(args, toNS(*olderThan))
+	}
+	n, err := db.execCount(query, args...)
+	return n == 1, err
+}
+
+// ReleasePickMessage gives back the claim ClaimPickMessage made at
+// claimedAt, for word that was not sent: messaged_at goes back to unset
+// only while it still holds that claim.
+func (db *DB) ReleasePickMessage(providerID, subject string, claimedAt time.Time) error {
+	_, err := db.execCount(`UPDATE login_picks SET messaged_at = NULL WHERE provider_id = ? AND subject = ? AND messaged_at = ?`,
+		providerID, subject, toNS(claimedAt))
 	return err
 }

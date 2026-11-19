@@ -365,7 +365,7 @@ func TestIAlreadyHaveAnAccountParksTheSignInForTheConnect(t *testing.T) {
 
 func TestAPickSignsStraightIn(t *testing.T) {
 	s := newSlackFlow(t, false)
-	if err := s.f.db.PutPick(metadb.Pick{ProviderID: s.id, Subject: bob.ID, DisplayName: bob.RealName,
+	if _, err := s.f.db.PutPick(metadb.Pick{ProviderID: s.id, Subject: bob.ID, DisplayName: bob.RealName,
 		QuotaBytes: 5 << 20, PickedBy: metadb.DefaultAdminName, PickedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
@@ -415,7 +415,7 @@ func TestNoPickNoAutoCreateIsNoAccess(t *testing.T) {
 // A pick taken back before the person's first sign-in admits nobody.
 func TestAPickRemovedBeforeTheFirstSignInIsNoAccess(t *testing.T) {
 	s := newSlackFlow(t, false)
-	if err := s.f.db.PutPick(metadb.Pick{ProviderID: s.id, Subject: bob.ID, PickedBy: metadb.DefaultAdminName, PickedAt: time.Now()}); err != nil {
+	if _, err := s.f.db.PutPick(metadb.Pick{ProviderID: s.id, Subject: bob.ID, PickedBy: metadb.DefaultAdminName, PickedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	rec, cookie := s.start(t, false)
@@ -452,7 +452,7 @@ func TestACancelAtSlackSaysCancelled(t *testing.T) {
 
 func TestAReplayedCallbackIsExpired(t *testing.T) {
 	s := newSlackFlow(t, false)
-	if err := s.f.db.PutPick(metadb.Pick{ProviderID: s.id, Subject: bob.ID, PickedBy: metadb.DefaultAdminName, PickedAt: time.Now()}); err != nil {
+	if _, err := s.f.db.PutPick(metadb.Pick{ProviderID: s.id, Subject: bob.ID, PickedBy: metadb.DefaultAdminName, PickedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	rec, cookie := s.start(t, false)
@@ -787,7 +787,7 @@ func TestNoAccessSaysWhichReason(t *testing.T) {
 func TestLoginRedirectsStayUnderApp(t *testing.T) {
 	s := newSlackFlow(t, false)
 	adminBound(t, s)
-	if err := s.f.db.PutPick(metadb.Pick{ProviderID: s.id, Subject: bob.ID, PickedBy: metadb.DefaultAdminName, PickedAt: time.Now()}); err != nil {
+	if _, err := s.f.db.PutPick(metadb.Pick{ProviderID: s.id, Subject: bob.ID, PickedBy: metadb.DefaultAdminName, PickedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	var answers []*httptest.ResponseRecorder

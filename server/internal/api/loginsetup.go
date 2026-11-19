@@ -275,9 +275,9 @@ func (h *handler) loginSetupInfo(w http.ResponseWriter, r *http.Request) {
 // provider (verifyCredentials: 400 invalid, 503 provider-unavailable) and
 // then stored as the login's pending credentials, with the workspace they
 // reach, which spends the link; an administrator sees that workspace and
-// confirms them before they are used. → {"workspace": "<the verified workspace's name>"}. The link's
-// refusals are loginSetupInfo's, and a refused or unverified paste leaves
-// the link unspent.
+// confirms them before they are used → {"workspace": "<the verified
+// workspace's name>"}. The link's refusals are loginSetupInfo's, and a
+// refused or unverified paste leaves the link unspent.
 func (h *handler) loginSetupSubmit(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	now := time.Now()
