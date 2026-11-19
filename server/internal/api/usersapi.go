@@ -36,11 +36,30 @@ func (h *handler) listUsers(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	ids, err := h.db.AccountIdentities()
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
 	out := make([]userOut, 0, len(list))
 	for _, u := range list {
-		out = append(out, h.toUserOut(u))
+		o := h.toUserOut(u)
+		o.Identities = identitiesOut(ids[u.Username])
+		out = append(out, o)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"users": out})
+}
+
+// adminUserOut is u as the admin account routes answer it: toUserOut with
+// the account's company identities.
+func (h *handler) adminUserOut(u metadb.User) (userOut, error) {
+	ids, err := h.db.AccountIdentities(u.Username)
+	if err != nil {
+		return userOut{}, err
+	}
+	out := h.toUserOut(u)
+	out.Identities = identitiesOut(ids[u.Username])
+	return out, nil
 }
 
 // userSettingsReq is the shared settings body for create and PATCH. Pointer
@@ -116,7 +135,7 @@ func locksOutCaller(req userSettingsReq) bool {
 // account. Coded, so a client can tell it from a plain permission refusal.
 func writeSelfTarget(w http.ResponseWriter) {
 	writeErrorCode(w, http.StatusForbidden, "self-target",
-		"you cannot demote, suspend, expire or delete your own account; ask another admin")
+		"you cannot demote, suspend, expire, delete or turn off sign-in for your own account; ask another admin")
 }
 
 // stepUpCreds is the caller's own proof of identity on a change a stolen device
@@ -240,7 +259,12 @@ func (h *handler) getUser(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, h.toUserOut(u))
+	out, err := h.adminUserOut(u)
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
@@ -254,6 +278,12 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 		// generated one, with the same token revocation. It is never echoed
 		// back; the caller already holds it.
 		Password string `json:"password"`
+		// SignInOff true turns the account's sign-in off: every device and
+		// session of it is signed out, its password and invite stop working,
+		// and its links keep serving. False turns it back on, after which
+		// the account signs in with a company login or a password set in
+		// this edit or a later one.
+		SignInOff *bool `json:"signInOff"`
 		stepUpCreds
 	}
 	if !decodeJSONBody(w, r, 64<<10, &req) {
@@ -261,6 +291,12 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.ResetPassword && req.Password != "" {
 		writeError(w, http.StatusBadRequest, "send either resetPassword or password, not both")
+		return
+	}
+	setsPassword := req.ResetPassword || req.Password != ""
+	turnsOff := req.SignInOff != nil && *req.SignInOff
+	if turnsOff && setsPassword {
+		writeError(w, http.StatusBadRequest, "send either signInOff:true or a password, not both")
 		return
 	}
 	// A web session setting its own account's password here would sign
@@ -283,7 +319,7 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	if name == reqUser(r).Username && locksOutCaller(req.userSettingsReq) {
+	if name == reqUser(r).Username && (locksOutCaller(req.userSettingsReq) || turnsOff) {
 		writeSelfTarget(w)
 		return
 	}
@@ -292,13 +328,22 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	// The refusals the edit would meet in its write whatever the step-up
+	// says are answered here, so they spend no code.
+	if err := h.knownEditRefusal(current, req.Role, req.SignInOff, setsPassword); err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	// Turning an account's sign-in off or back on takes the step-up; asking
+	// for the state it is already in asks nothing.
+	changesSignIn := req.SignInOff != nil && *req.SignInOff != (current.SignInOffAt != nil)
 	// A missing password is refused before anything else is decided, but the
 	// credentials are only CHECKED after the revoke question below: checking
 	// spends the authenticator code, and a 409 that the client answers with
 	// confirmRevoke must not leave it holding a code the server has already
 	// accepted.
-	stepUp := grantsAdminIdentity(current, req.Role, req.ResetPassword || req.Password != "") ||
-		widensSources(current, s) || locksOutAdmin(current, req.userSettingsReq)
+	stepUp := grantsAdminIdentity(current, req.Role, setsPassword) ||
+		widensSources(current, s) || locksOutAdmin(current, req.userSettingsReq) || changesSignIn
 	if stepUp && req.CurrentPassword == "" {
 		writeStepUpRequired(w)
 		return
@@ -318,7 +363,7 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A new password for any account takes the caller's step-up.
-	if !stepUp && (req.ResetPassword || req.Password != "") &&
+	if !stepUp && setsPassword &&
 		!h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
@@ -331,6 +376,7 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 	if password != "" {
 		s.Password = &password
 	}
+	s.SignInOff = req.SignInOff
 	// A password set or a lock-out that needed no step-up was decided on a
 	// role read before this write; the write refuses it when the row is an
 	// admin by then (a promotion landing in between).
@@ -354,19 +400,49 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 	if err := h.revokeLateSources(name, s); err != nil {
 		log.Printf("users: %s: second revoke pass: %v", name, err)
 	}
-	out := map[string]any{"user": h.toUserOut(u)}
+	user, err := h.adminUserOut(u)
+	if err != nil {
+		log.Printf("users: %s: reading the account's identities: %v", name, err)
+		user = h.toUserOut(u)
+	}
+	out := map[string]any{"user": user}
 	if req.ResetPassword {
 		out["password"] = password
 	}
 	// A new password is a new invite: the one-time link the admin sends
 	// beside it. Minted after the password is set, since setting one clears
 	// the invite it replaces.
-	if req.ResetPassword || req.Password != "" {
+	if setsPassword {
 		if err := h.mintInviteInto(out, name); err != nil {
 			log.Printf("users: %s: minting the invite: %v", name, err)
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// knownEditRefusal answers what an edit of current would be refused for
+// in its write whatever the caller's step-up: turning off the sign-in of an
+// administrator whose standing the server needs (409 last-admin, the
+// question a delete asks), promoting an account that holds the password
+// marker without giving it a password (409 provider-bound), and a password
+// for an account whose sign-in is off and stays off (409 sign-in-off). The
+// write asks each again.
+func (h *handler) knownEditRefusal(current metadb.User, role *string, signInOff *bool, setsPassword bool) error {
+	off := current.SignInOffAt != nil
+	if signInOff != nil && *signInOff && !off && current.IsAdmin() {
+		if err := h.db.DeleteKeepsAnAdmin(current.Username); err != nil {
+			return err
+		}
+	}
+	if role != nil && *role == metadb.RoleAdmin && !current.IsAdmin() && !setsPassword && current.SlackOnly() {
+		if err := h.db.PromotionRefusal(current.Username); err != nil {
+			return err
+		}
+	}
+	if off && setsPassword && (signInOff == nil || *signInOff) {
+		return metadb.ErrSignInOff
+	}
+	return nil
 }
 
 // deleteUser removes the account AND all its shares, bytes included.

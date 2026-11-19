@@ -93,3 +93,45 @@ func refuseMarkerPromotion(tx *sql.Tx, name string) error {
 	}
 	return ErrProviderBound
 }
+
+// dropDemotedPassword replaces the password of an administrator bound to a
+// company login with the marker, as its demotion to a user is written: a
+// bound non-administrator signs in with the company login alone. An
+// unbound account, one that is not an administrator and one already
+// holding the marker are left as they are. Its tokens stay, and an unspent
+// invite is cleared. Runs inside tx.
+func dropDemotedPassword(tx *sql.Tx, name string) error {
+	var hash, role string
+	err := tx.QueryRow(`SELECT password_hash, role FROM users WHERE username = ?`, name).Scan(&hash, &role)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if role != RoleAdmin || hash == ProviderPasswordMarker {
+		return nil
+	}
+	bound, err := boundTx(tx, name)
+	if err != nil || !bound {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE users SET password_hash = ? WHERE username = ?`, ProviderPasswordMarker, name); err != nil {
+		return err
+	}
+	return clearInvite(tx, name)
+}
+
+// PromotionRefusal answers what making name an administrator without a
+// password would be refused for (refuseMarkerPromotion), so a caller can
+// ask before spending anything; nil when it would not be.
+func (db *DB) PromotionRefusal(name string) error {
+	return db.read(func(tx *sql.Tx) error { return refuseMarkerPromotion(tx, name) })
+}
+
+// HasIdentity reports whether the account has an identity at a company
+// login.
+func (db *DB) HasIdentity(name string) (bound bool, err error) {
+	err = db.read(func(tx *sql.Tx) error { bound, err = boundTx(tx, name); return err })
+	return bound, err
+}

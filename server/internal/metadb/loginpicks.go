@@ -92,29 +92,51 @@ func (db *DB) DeletePick(providerID, subject string) error {
 	return err
 }
 
-// ClaimPickMessage claims sending the picked person word of their pick,
-// stamping messaged_at with now, and answers whether this call claimed it.
-// With olderThan nil only a pick never sent word is claimed (a first send);
-// otherwise also one last sent word before olderThan (a resend). Of two
-// claims at once one wins, so word goes once. An unknown pick claims
-// nothing.
-func (db *DB) ClaimPickMessage(providerID, subject string, olderThan *time.Time, now time.Time) (bool, error) {
-	query := `UPDATE login_picks SET messaged_at = ? WHERE provider_id = ? AND subject = ? AND messaged_at IS NULL`
-	args := []any{toNS(now), providerID, subject}
-	if olderThan != nil {
-		query = `UPDATE login_picks SET messaged_at = ? WHERE provider_id = ? AND subject = ?
-			AND (messaged_at IS NULL OR messaged_at < ?)`
-		args = append(args, toNS(*olderThan))
-	}
-	n, err := db.execCount(query, args...)
-	return n == 1, err
+// PickClaim is a claim ClaimPickMessage made: the time it stamped and the
+// send it replaced (nil for a pick never sent word).
+type PickClaim struct {
+	At       time.Time
+	Previous *time.Time
 }
 
-// ReleasePickMessage gives back the claim ClaimPickMessage made at
-// claimedAt, for word that was not sent: messaged_at goes back to unset
-// only while it still holds that claim.
-func (db *DB) ReleasePickMessage(providerID, subject string, claimedAt time.Time) error {
-	_, err := db.execCount(`UPDATE login_picks SET messaged_at = NULL WHERE provider_id = ? AND subject = ? AND messaged_at = ?`,
-		providerID, subject, toNS(claimedAt))
+// ClaimPickMessage claims sending the picked person word of their pick,
+// stamping messaged_at with now, and answers the claim and whether this
+// call made it. With olderThan nil only a pick never sent word is claimed
+// (a first send); otherwise also one last sent word before olderThan (a
+// resend). Of two claims at once one wins, so word goes once. An unknown
+// pick claims nothing.
+func (db *DB) ClaimPickMessage(providerID, subject string, olderThan *time.Time, now time.Time) (c PickClaim, claimed bool, err error) {
+	err = db.write(func(tx *sql.Tx) error {
+		var prev sql.NullInt64
+		err := tx.QueryRow(`SELECT messaged_at FROM login_picks WHERE provider_id = ? AND subject = ?`,
+			providerID, subject).Scan(&prev)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if prev.Valid && (olderThan == nil || prev.Int64 >= toNS(*olderThan)) {
+			return nil
+		}
+		if _, err := tx.Exec(`UPDATE login_picks SET messaged_at = ? WHERE provider_id = ? AND subject = ?`,
+			toNS(now), providerID, subject); err != nil {
+			return err
+		}
+		c, claimed = PickClaim{At: now, Previous: fromNSPtr(prev)}, true
+		return nil
+	})
+	if err != nil {
+		return PickClaim{}, false, err
+	}
+	return c, claimed, nil
+}
+
+// ReleasePickMessage gives back claim c, for word that was not sent:
+// messaged_at goes back to the send the claim replaced (unset when there
+// was none), and only while it still holds that claim.
+func (db *DB) ReleasePickMessage(providerID, subject string, c PickClaim) error {
+	_, err := db.execCount(`UPDATE login_picks SET messaged_at = ? WHERE provider_id = ? AND subject = ? AND messaged_at = ?`,
+		toNSPtr(c.Previous), providerID, subject, toNS(c.At))
 	return err
 }

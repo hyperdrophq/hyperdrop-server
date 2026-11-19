@@ -141,7 +141,7 @@ func TestAPickIsListedMessagedAndDeleted(t *testing.T) {
 	if inserted, err := db.PutPick(want); err != nil || !inserted {
 		t.Fatalf("PutPick = %v, %v, want inserted", inserted, err)
 	}
-	if claimed, err := db.ClaimPickMessage(p.ID, "U1", nil, loginNow.Add(time.Hour)); err != nil || !claimed {
+	if _, claimed, err := db.ClaimPickMessage(p.ID, "U1", nil, loginNow.Add(time.Hour)); err != nil || !claimed {
 		t.Fatalf("ClaimPickMessage = %v, %v", claimed, err)
 	}
 	picks, err := db.Picks(p.ID)
@@ -526,7 +526,7 @@ func TestAPickMessageIsClaimedOnce(t *testing.T) {
 	}
 	claim := func(olderThan *time.Time, now time.Time) bool {
 		t.Helper()
-		ok, err := db.ClaimPickMessage(p.ID, "U1", olderThan, now)
+		_, ok, err := db.ClaimPickMessage(p.ID, "U1", olderThan, now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -538,7 +538,7 @@ func TestAPickMessageIsClaimedOnce(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			ok, err := db.ClaimPickMessage(p.ID, "U1", nil, loginNow)
+			_, ok, err := db.ClaimPickMessage(p.ID, "U1", nil, loginNow)
 			wins[i] = ok && err == nil
 		}(i)
 	}
@@ -546,13 +546,13 @@ func TestAPickMessageIsClaimedOnce(t *testing.T) {
 	if wins[0] == wins[1] {
 		t.Fatalf("two first claims: %v, want exactly one", wins)
 	}
-	if err := db.ReleasePickMessage(p.ID, "U1", loginNow.Add(time.Second)); err != nil {
+	if err := db.ReleasePickMessage(p.ID, "U1", PickClaim{At: loginNow.Add(time.Second)}); err != nil {
 		t.Fatal(err)
 	}
 	if claim(nil, loginNow.Add(2*time.Second)) {
 		t.Fatal("a release naming another claim freed the pick")
 	}
-	if err := db.ReleasePickMessage(p.ID, "U1", loginNow); err != nil {
+	if err := db.ReleasePickMessage(p.ID, "U1", PickClaim{At: loginNow}); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := db.PickOf(p.ID, "U1"); got.MessagedAt != nil {
@@ -569,7 +569,68 @@ func TestAPickMessageIsClaimedOnce(t *testing.T) {
 	if !claim(ptrTime(after.Add(-time.Minute)), after) {
 		t.Fatal("a resend past the limit was not claimed")
 	}
-	if ok, err := db.ClaimPickMessage(p.ID, "U9", nil, loginNow); err != nil || ok {
+	if _, ok, err := db.ClaimPickMessage(p.ID, "U9", nil, loginNow); err != nil || ok {
 		t.Fatalf("a claim on someone not picked = %v, %v", ok, err)
+	}
+}
+
+// A resend's claim carries the send it replaced, and giving it back restores
+// that send's time: a person already sent the link never reads as unsent
+// because a later resend failed.
+func TestAFailedResendKeepsTheEarlierSend(t *testing.T) {
+	db := openTest(t)
+	p := newProvider(t, db)
+	if _, err := db.PutPick(Pick{ProviderID: p.ID, Subject: "U1", PickedBy: "admin", PickedAt: loginNow}); err != nil {
+		t.Fatal(err)
+	}
+	first, ok, err := db.ClaimPickMessage(p.ID, "U1", nil, loginNow)
+	if err != nil || !ok || first.Previous != nil || !first.At.Equal(loginNow) {
+		t.Fatalf("the first claim = %+v, %v, %v; want claimed with no earlier send", first, ok, err)
+	}
+	later := loginNow.Add(2 * time.Minute)
+	resend, ok, err := db.ClaimPickMessage(p.ID, "U1", ptrTime(later.Add(-time.Minute)), later)
+	if err != nil || !ok || resend.Previous == nil || !resend.Previous.Equal(loginNow) {
+		t.Fatalf("the resend's claim = %+v, %v, %v; want claimed over the first send", resend, ok, err)
+	}
+	if err := db.ReleasePickMessage(p.ID, "U1", resend); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := db.PickOf(p.ID, "U1"); err != nil || got.MessagedAt == nil || !got.MessagedAt.Equal(loginNow) {
+		t.Fatalf("after the failed resend: messaged %v, %v; want the first send's time", got.MessagedAt, err)
+	}
+	// A release that no longer holds the row changes nothing.
+	if err := db.ReleasePickMessage(p.ID, "U1", resend); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := db.PickOf(p.ID, "U1"); got.MessagedAt == nil || !got.MessagedAt.Equal(loginNow) {
+		t.Fatalf("a stale release moved the send to %v", got.MessagedAt)
+	}
+}
+
+// AccountIdentities reads the named accounts' identities, or every
+// account's, with their provider's kind and label.
+func TestAccountIdentitiesCarryTheirProvider(t *testing.T) {
+	db := openTest(t)
+	p := provisioned(t, db)
+	for _, name := range []string{"alice", "bob", "carol"} {
+		mustUser(t, db, name)
+	}
+	for _, b := range []struct{ subject, name string }{{"U1", "alice"}, {"U2", "bob"}} {
+		if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: b.subject, Username: b.name, DisplayName: b.name + " at work"},
+			false, loginNow); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all, err := db.AccountIdentities()
+	if err != nil || len(all) != 2 || len(all["alice"]) != 1 || len(all["bob"]) != 1 || all["carol"] != nil {
+		t.Fatalf("every account's identities = %+v, %v; want alice's and bob's", all, err)
+	}
+	a := all["alice"][0]
+	if a.ProviderID != p.ID || a.Subject != "U1" || a.Kind != "slack" || a.Label != "Example" || a.DisplayName != "alice at work" {
+		t.Fatalf("alice's identity = %+v", a)
+	}
+	some, err := db.AccountIdentities("bob", "carol")
+	if err != nil || len(some) != 1 || len(some["bob"]) != 1 {
+		t.Fatalf("bob's and carol's identities = %+v, %v; want bob's alone", some, err)
 	}
 }

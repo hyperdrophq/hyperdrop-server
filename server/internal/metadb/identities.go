@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -20,12 +21,25 @@ type Identity struct {
 
 const identityCols = `provider_id, subject, username, email, display_name, bound_at, last_check_at, last_check`
 
-func scanIdentity(row interface{ Scan(...any) error }) (Identity, error) {
+// qualified prefixes each column of the comma-separated list cols with the
+// table alias.
+func qualified(alias, cols string) string {
+	parts := strings.Split(cols, ", ")
+	for i, c := range parts {
+		parts[i] = alias + "." + c
+	}
+	return strings.Join(parts, ", ")
+}
+
+// scanIdentity reads one row of identityCols, then any columns after them
+// into extra.
+func scanIdentity(row interface{ Scan(...any) error }, extra ...any) (Identity, error) {
 	var id Identity
 	var email, name, check sql.NullString
 	var bound int64
 	var checked sql.NullInt64
-	if err := row.Scan(&id.ProviderID, &id.Subject, &id.Username, &email, &name, &bound, &checked, &check); err != nil {
+	dest := append([]any{&id.ProviderID, &id.Subject, &id.Username, &email, &name, &bound, &checked, &check}, extra...)
+	if err := row.Scan(dest...); err != nil {
 		return Identity{}, err
 	}
 	id.Email, id.DisplayName, id.LastCheck = email.String, name.String, check.String
@@ -61,6 +75,50 @@ func (db *DB) IdentityOf(username string) (id Identity, err error) {
 		return err
 	})
 	return id, err
+}
+
+// AccountIdentity is an identity with the kind and label of its provider.
+type AccountIdentity struct {
+	Identity
+	Kind, Label string
+}
+
+// AccountIdentities answers the identities of the named accounts, or of
+// every account when none is named, with their providers' kinds and labels,
+// keyed by username, each account's earliest bound first. It reads them in
+// one query, so a list of accounts costs one read for all of them.
+func (db *DB) AccountIdentities(names ...string) (out map[string][]AccountIdentity, err error) {
+	query := `SELECT ` + qualified("i", identityCols) + `, p.kind, p.label
+		FROM user_identities i JOIN login_providers p ON p.id = i.provider_id`
+	args := make([]any, len(names))
+	if len(names) > 0 {
+		query += ` WHERE i.username IN (?` + strings.Repeat(`, ?`, len(names)-1) + `)`
+		for i, n := range names {
+			args[i] = n
+		}
+	}
+	query += ` ORDER BY i.username, i.bound_at, i.provider_id`
+	out = map[string][]AccountIdentity{}
+	err = db.read(func(tx *sql.Tx) error {
+		rows, err := tx.Query(query, args...)
+		if err != nil {
+			return err
+		}
+		return eachRow(rows, func() error {
+			var a AccountIdentity
+			id, err := scanIdentity(rows, &a.Kind, &a.Label)
+			if err != nil {
+				return err
+			}
+			a.Identity = id
+			out[id.Username] = append(out[id.Username], a)
+			return nil
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // BindIdentity binds an existing account (ErrUserNotFound) that can sign in

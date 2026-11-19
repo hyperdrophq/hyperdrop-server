@@ -82,6 +82,10 @@ type Settings struct {
 	ClearAccountExpiry bool
 	SourceRoots        *[]string
 	Role               *string
+	// SignInOff turns the account's sign-in off or back on (setSignInOff),
+	// before Password is set, so one edit can turn it on and give the
+	// account a password.
+	SignInOff *bool
 	// Password sets a new password, which signs out every device and clears
 	// the account's invite (setPassword), in the transaction that applies
 	// the rest, so an edit that cannot set it changes nothing.
@@ -271,7 +275,7 @@ func keepsAnAdmin(tx *sql.Tx, change func() error) error {
 // row, refused with ErrLastAdmin when the edit would leave the server
 // without an admin (keepsAnAdmin). Runs inside tx.
 func applySettings(tx *sql.Tx, name string, s Settings) error {
-	if s.Role == nil && s.Disabled == nil && s.AccountExpiresAt == nil {
+	if s.Role == nil && s.Disabled == nil && s.AccountExpiresAt == nil && s.SignInOff == nil {
 		return writeSettings(tx, name, s)
 	}
 	return keepsAnAdmin(tx, func() error { return writeSettings(tx, name, s) })
@@ -289,6 +293,11 @@ func writeSettings(tx *sql.Tx, name string, s Settings) error {
 		}
 		if *s.Role == RoleAdmin && s.Password == nil {
 			if err := refuseMarkerPromotion(tx, name); err != nil {
+				return err
+			}
+		}
+		if *s.Role == RoleUser && s.Password == nil {
+			if err := dropDemotedPassword(tx, name); err != nil {
 				return err
 			}
 		}
@@ -329,6 +338,11 @@ func writeSettings(tx *sql.Tx, name string, s Settings) error {
 			if _, err := tx.Exec(`INSERT OR IGNORE INTO user_source_roots(username, root) VALUES(?, ?)`, name, r); err != nil {
 				return err
 			}
+		}
+	}
+	if s.SignInOff != nil {
+		if err := setSignInOff(tx, name, *s.SignInOff, time.Now()); err != nil {
+			return err
 		}
 	}
 	if s.Password != nil {

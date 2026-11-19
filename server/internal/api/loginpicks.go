@@ -332,8 +332,8 @@ func (h *handler) addPicks(w http.ResponseWriter, r *http.Request) {
 			sent := false
 			if on {
 				// A claim lost to another sender is a send under way.
-				claimed, err := h.sendPickMessage(mctx, s, cur, fresh[res.Subject], server, signIn, nil)
-				sent = err == nil || !claimed
+				_, err := h.sendPickMessage(mctx, s, cur, fresh[res.Subject], server, signIn, nil)
+				sent = err == nil || errors.Is(err, errPickClaimed)
 			}
 			results[i].Messaged = &sent
 		}
@@ -354,13 +354,14 @@ var errPickClaimed = errors.New("the pick's message is claimed by another send")
 // sendPickMessage sends the picked person k the sign-in link once it has
 // claimed the send in the database (metadb.ClaimPickMessage with
 // olderThan): a claim another send holds sends nothing and answers claimed
-// false with errPickClaimed. A message that does not go gives the claim
-// back (metadb.ReleasePickMessage), so a later turn-on or resend sends it;
-// the failure is logged and answered with claimed true.
+// false with errPickClaimed, and a claim that cannot be written answers
+// claimed false with its error. A message that does not go gives the claim
+// back (metadb.ReleasePickMessage), so a pick never sent word waits for a
+// later turn-on or resend and a resend's pick keeps the time of the send
+// before it; the failure is logged and answered with claimed true.
 func (h *handler) sendPickMessage(ctx context.Context, s *slack.Slack, p metadb.LoginProvider, k metadb.Pick, server, signIn string,
 	olderThan *time.Time) (claimed bool, err error) {
-	now := time.Now()
-	claimed, err = h.db.ClaimPickMessage(p.ID, k.Subject, olderThan, now)
+	claim, claimed, err := h.db.ClaimPickMessage(p.ID, k.Subject, olderThan, time.Now())
 	if err != nil {
 		log.Printf("company login %s: claiming a picked person's message: %v", p.ID, err)
 		return false, err
@@ -370,7 +371,7 @@ func (h *handler) sendPickMessage(ctx context.Context, s *slack.Slack, p metadb.
 	}
 	if err := s.Message(ctx, k.Subject, pickMessage(k.DisplayName, server, providerName(p), signIn)); err != nil {
 		log.Printf("company login %s: the sign-in message to a picked person was not sent: %v", p.ID, err)
-		if rerr := h.db.ReleasePickMessage(p.ID, k.Subject, now); rerr != nil {
+		if rerr := h.db.ReleasePickMessage(p.ID, k.Subject, claim); rerr != nil {
 			log.Printf("company login %s: giving back a message claim: %v", p.ID, rerr)
 		}
 		return true, err

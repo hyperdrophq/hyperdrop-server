@@ -142,6 +142,9 @@ func refusalOf(err error) *refusal {
 	case errors.Is(err, metadb.ErrTenantMismatch):
 		status, code, msg = http.StatusConflict, "tenant-mismatch",
 			"These details belong to another workspace than the one this server's accounts sign in with."
+	case errors.Is(err, metadb.ErrSignInOff):
+		status, code, msg = http.StatusConflict, "sign-in-off",
+			"Sign-in is off for this account. Turn it back on first."
 	case errors.Is(err, metadb.ErrLastAdmin):
 		status, code = http.StatusConflict, "last-admin"
 	case errors.Is(err, metadb.ErrConflict):

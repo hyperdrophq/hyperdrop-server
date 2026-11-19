@@ -592,6 +592,14 @@ func TestARestrictedNonAdminConnects(t *testing.T) {
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("a restricted non-admin's parked connect = %d %s, want 204", rec.Code, rec.Body)
 	}
+	// Bound now, with no password of her own, alice is vouched for by the
+	// login: the switch no longer holds her session.
+	if meRequiresTwoFactor(t, s.f, session) {
+		t.Fatal("the connected account still reads as owing a second factor")
+	}
+	if rec := s.f.req(t, "POST", "/api/shares", session, `{"name":"x"}`); rec.Code != http.StatusCreated {
+		t.Fatalf("the connected account's share = %d %s, want 201", rec.Code, rec.Body)
+	}
 
 	clearSeededAdminTOTP(t, s.f.db)
 	admin := s.f.signInAs(t, metadb.DefaultAdminName, testAdminPassword)

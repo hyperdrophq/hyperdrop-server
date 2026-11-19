@@ -38,6 +38,38 @@ type userOut struct {
 	// LatestClient is the newest app version any of this account's tokens
 	// reported itself as; nil when none has reported one yet.
 	LatestClient *clientOut `json:"latestClient,omitempty"`
+	// SignInOff reports that an administrator turned the account's sign-in
+	// off: it holds no device or session and cannot sign in, and its links
+	// keep serving.
+	SignInOff bool `json:"signInOff,omitempty"`
+	// Identities are the company logins the account signs in with, earliest
+	// bound first. Only the admin account routes fill it.
+	Identities []identityOut `json:"identities,omitempty"`
+}
+
+// identityOut is a company login an account signs in with, as the admin
+// screens read it: the login's id and kind, the kind's name ("Slack"), the
+// login's own label (the workspace), the name the provider gives the
+// person, and the provider's last answer about their membership with its
+// time (absent until the first check).
+type identityOut struct {
+	Provider    string     `json:"provider"`
+	Kind        string     `json:"kind"`
+	Name        string     `json:"name"`
+	Label       string     `json:"label"`
+	DisplayName string     `json:"displayName,omitempty"`
+	LastCheck   string     `json:"lastCheck,omitempty"`
+	LastCheckAt *time.Time `json:"lastCheckAt,omitempty"`
+}
+
+// identitiesOut is ids as the admin screens read them; nil for none.
+func identitiesOut(ids []metadb.AccountIdentity) []identityOut {
+	var out []identityOut
+	for _, id := range ids {
+		out = append(out, identityOut{Provider: id.ProviderID, Kind: id.Kind, Name: providerKindNames[id.Kind],
+			Label: id.Label, DisplayName: id.DisplayName, LastCheck: id.LastCheck, LastCheckAt: id.LastCheckAt})
+	}
+	return out
 }
 
 // clientOut is the newest client an account was seen from.
@@ -58,6 +90,7 @@ func (h *handler) toUserOut(u metadb.User) userOut {
 		SourceRoots:      u.SourceRoots,
 		TwoFactorEnabled: u.TwoFactorEnabled(),
 		UsedBytes:        usage.Bytes + h.fs.SidecarBytes(u.Username), ShareCount: usage.Shares,
+		SignInOff:        u.SignInOffAt != nil,
 	}
 	if tok, ok := u.LatestClient(); ok {
 		out.LatestClient = &clientOut{Version: tok.ClientVersion, Platform: tok.ClientPlatform, LastUsedAt: tok.LastUsedAt}

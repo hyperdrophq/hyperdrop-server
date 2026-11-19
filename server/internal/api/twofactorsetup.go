@@ -153,7 +153,8 @@ func cancelsAPendingName(h *handler, r *http.Request) bool {
 // factor before it may use the server: an account with no confirmed one
 // that is an admin, or whose tok was signed in at or after the second
 // "require two-factor for every account" was turned on
-// (requireTwoFactorSince). tok.CreatedAt is the sign-in time, which a
+// (requireTwoFactorSince) and that the company login does not vouch for
+// (vouchedByCompanyLogin). tok.CreatedAt is the sign-in time, which a
 // password change's replacement token keeps, so a device signed in before
 // the switch stays unrestricted. A zero tok (no row of the account's) has
 // no sign-in time and counts as signed in after the switch.
@@ -165,7 +166,27 @@ func (h *handler) twoFactorRestricted(u metadb.User, tok metadb.Token) bool {
 		return true
 	}
 	since, on := h.requireTwoFactorSince()
-	return on && (tok.ID == "" || !tok.CreatedAt.Before(since))
+	if !on || (tok.ID != "" && tok.CreatedAt.Before(since)) {
+		return false
+	}
+	return !h.vouchedByCompanyLogin(u)
+}
+
+// vouchedByCompanyLogin reports whether a company login vouches for u in
+// place of a second factor: u is not an administrator, holds no password of
+// its own (the marker) and is bound to an identity, read at each call, so
+// an account unlinked from its login owes the factor from its next request.
+// An identity that cannot be read vouches for nothing.
+func (h *handler) vouchedByCompanyLogin(u metadb.User) bool {
+	if u.IsAdmin() || !u.SlackOnly() {
+		return false
+	}
+	bound, err := h.db.HasIdentity(u.Username)
+	if err != nil {
+		log.Printf("two-factor: reading whether %s is bound to a company login: %v; it owes a second factor until it can be read", u.Username, err)
+		return false
+	}
+	return bound
 }
 
 // twoFactorSetupAllows reports whether a restricted account may make r.

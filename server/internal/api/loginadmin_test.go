@@ -589,6 +589,23 @@ func TestAFailedMessageKeepsThePick(t *testing.T) {
 	}
 }
 
+// A pick whose message claim cannot be written was not sent the link: it
+// is answered not messaged, and no message goes.
+func TestAPickWhoseClaimFailsIsNotMessaged(t *testing.T) {
+	s := newSetupFixture(t)
+	id := s.enabled(t)
+	execRaw(t, s.f.dir, `CREATE TRIGGER refuse_claims BEFORE UPDATE OF messaged_at ON login_picks
+		BEGIN SELECT RAISE(ABORT, 'claims refused'); END`)
+	out := s.pick(t, id, `"`+bob.ID+`"`)
+	if len(out.Results) != 1 || out.Results[0].Messaged == nil || *out.Results[0].Messaged ||
+		len(out.NotMessaged) != 1 || out.NotMessaged[0] != bob.ID {
+		t.Fatalf("pick = %+v, want bob picked and not messaged", out)
+	}
+	if n := len(s.fake.Messages()); n != 0 {
+		t.Fatalf("messages = %d, want none", n)
+	}
+}
+
 func stepUpOnly(t *testing.T) string {
 	return `"currentPassword":"` + testAdminPassword + `"` + seededAdminTOTP(t)
 }
