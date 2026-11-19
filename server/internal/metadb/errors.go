@@ -43,6 +43,16 @@ var (
 // administrator turned this account's sign-in off.
 var ErrSignInOff = errors.New("sign-in is off for this account")
 
+// The refusals of a company login's identities. ErrNoSuchIdentity is a
+// subject or an account no identity names; ErrIdentityTaken is a subject
+// already bound to an account, or an account already bound to another subject
+// of the provider; ErrNoAccess is an account created from a pick that is gone.
+var (
+	ErrNoSuchIdentity = errors.New("no account is bound to this company login identity")
+	ErrIdentityTaken  = errors.New("this company login identity is already bound")
+	ErrNoAccess       = errors.New("this person has no access to this server")
+)
+
 // ErrDeviceLinkInvalid is a device link that is unknown, expired, burned,
 // spent, or claimed a second time: one answer, so a guess learns nothing.
 // ErrDeviceLinkWrongNumber is the approval that burned its link.

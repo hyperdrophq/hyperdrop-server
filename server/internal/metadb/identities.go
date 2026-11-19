@@ -1,0 +1,275 @@
+package metadb
+
+import (
+	"database/sql"
+	"errors"
+	"strconv"
+	"time"
+)
+
+// Identity binds an account to one person at a company login: the provider's
+// stable subject for them, with the email and name the provider last gave.
+// LastCheck is the provider's last answer about the person's membership and
+// LastCheckAt when it came; nil = never checked.
+type Identity struct {
+	ProviderID, Subject, Username, Email, DisplayName string
+	BoundAt                                           time.Time
+	LastCheckAt                                       *time.Time
+	LastCheck                                         string
+}
+
+const identityCols = `provider_id, subject, username, email, display_name, bound_at, last_check_at, last_check`
+
+func scanIdentity(row interface{ Scan(...any) error }) (Identity, error) {
+	var id Identity
+	var email, name, check sql.NullString
+	var bound int64
+	var checked sql.NullInt64
+	if err := row.Scan(&id.ProviderID, &id.Subject, &id.Username, &email, &name, &bound, &checked, &check); err != nil {
+		return Identity{}, err
+	}
+	id.Email, id.DisplayName, id.LastCheck = email.String, name.String, check.String
+	id.BoundAt, id.LastCheckAt = fromNS(bound), fromNSPtr(checked)
+	return id, nil
+}
+
+// identityWhere reads the one identity the condition selects, or answers
+// ErrNoSuchIdentity.
+func identityWhere(tx *sql.Tx, where string, args ...any) (Identity, error) {
+	id, err := scanIdentity(tx.QueryRow(`SELECT `+identityCols+` FROM user_identities WHERE `+where, args...))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Identity{}, ErrNoSuchIdentity
+	}
+	return id, err
+}
+
+// IdentityBySubject answers the identity the provider's subject is bound as,
+// or ErrNoSuchIdentity.
+func (db *DB) IdentityBySubject(providerID, subject string) (id Identity, err error) {
+	err = db.read(func(tx *sql.Tx) error {
+		id, err = identityWhere(tx, `provider_id = ? AND subject = ?`, providerID, subject)
+		return err
+	})
+	return id, err
+}
+
+// IdentityOf answers the account's identity, the earliest bound when it has
+// several, or ErrNoSuchIdentity.
+func (db *DB) IdentityOf(username string) (id Identity, err error) {
+	err = db.read(func(tx *sql.Tx) error {
+		id, err = identityWhere(tx, `username = ? ORDER BY bound_at, provider_id LIMIT 1`, username)
+		return err
+	})
+	return id, err
+}
+
+// BindIdentity binds an existing account (ErrUserNotFound) to the subject at
+// the provider (ErrNoSuchProvider), stamped now. It answers ErrIdentityTaken
+// when the subject is bound to another account or the account is bound to
+// another subject of the provider; binding the same subject to the same
+// account again changes nothing. With dropPassword a non-administrator's
+// password hash becomes ProviderPasswordMarker; an administrator keeps its
+// password. The account's tokens stay.
+func (db *DB) BindIdentity(id Identity, dropPassword bool, now time.Time) error {
+	return db.write(func(tx *sql.Tx) error {
+		u, err := scanUser(tx, id.Username)
+		if err != nil {
+			return err
+		}
+		if err := providerExists(tx, id.ProviderID); err != nil {
+			return err
+		}
+		held, err := identityWhere(tx, `provider_id = ? AND subject = ?`, id.ProviderID, id.Subject)
+		switch {
+		case err == nil && held.Username == id.Username:
+			return nil
+		case err == nil:
+			return ErrIdentityTaken
+		case !errors.Is(err, ErrNoSuchIdentity):
+			return err
+		}
+		if _, err := identityWhere(tx, `provider_id = ? AND username = ?`, id.ProviderID, id.Username); err == nil {
+			return ErrIdentityTaken
+		} else if !errors.Is(err, ErrNoSuchIdentity) {
+			return err
+		}
+		if err := insertIdentity(tx, id, now); err != nil {
+			return err
+		}
+		if !dropPassword || u.IsAdmin() {
+			return nil
+		}
+		_, err = tx.Exec(`UPDATE users SET password_hash = ? WHERE username = ?`, ProviderPasswordMarker, id.Username)
+		return err
+	})
+}
+
+func insertIdentity(tx *sql.Tx, id Identity, now time.Time) error {
+	_, err := tx.Exec(`INSERT INTO user_identities(provider_id, subject, username, email, display_name, bound_at)
+		VALUES(?, ?, ?, ?, ?, ?)`, id.ProviderID, id.Subject, id.Username, nullIfEmpty(id.Email), nullIfEmpty(id.DisplayName),
+		toNS(now))
+	return err
+}
+
+// UnbindIdentity removes the account's identities and nothing else, or
+// answers ErrNoSuchIdentity. A non-administrator holding the marker then has
+// no way to sign in until an administrator invites it.
+func (db *DB) UnbindIdentity(username string) error {
+	n, err := db.execCount(`DELETE FROM user_identities WHERE username = ?`, username)
+	if err == nil && n == 0 {
+		return ErrNoSuchIdentity
+	}
+	return err
+}
+
+// RecordCheck stores the provider's answer about the subject's membership,
+// stamped now, or answers ErrNoSuchIdentity. With revoke it also deletes every
+// token and web session of the bound account in the same transaction; the
+// account stays active, so its share links keep serving.
+func (db *DB) RecordCheck(providerID, subject, status string, revoke bool, now time.Time) error {
+	return db.write(func(tx *sql.Tx) error {
+		id, err := identityWhere(tx, `provider_id = ? AND subject = ?`, providerID, subject)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE user_identities SET last_check = ?, last_check_at = ? WHERE provider_id = ? AND subject = ?`,
+			status, toNS(now), providerID, subject); err != nil {
+			return err
+		}
+		if !revoke {
+			return nil
+		}
+		_, err = tx.Exec(`DELETE FROM tokens WHERE username = ?`, id.Username)
+		return err
+	})
+}
+
+// DueForCheck answers up to limit of the provider's identities never checked
+// or last checked before olderThan, never checked first and then oldest
+// check first, of accounts holding a device token or a web session inside
+// its limits at the time of the call. An account signed in nowhere is not
+// checked: it has nothing to revoke.
+func (db *DB) DueForCheck(providerID string, olderThan time.Time, limit int) (out []Identity, err error) {
+	now := toNS(time.Now())
+	err = db.read(func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT `+identityCols+` FROM user_identities i
+			WHERE provider_id = ? AND (last_check_at IS NULL OR last_check_at < ?)
+			AND EXISTS (SELECT 1 FROM tokens t WHERE t.username = i.username
+				AND (coalesce(t.kind, '') <> ? OR (t.idle_until > ? AND t.expires_at > ?)))
+			ORDER BY last_check_at, subject LIMIT ?`, providerID, toNS(olderThan), TokenKindWeb, now, now, limit)
+		if err != nil {
+			return err
+		}
+		return eachRow(rows, func() error {
+			id, err := scanIdentity(rows)
+			if err != nil {
+				return err
+			}
+			out = append(out, id)
+			return nil
+		})
+	})
+	return out, err
+}
+
+// NewBoundAccount is an account CreateBoundAccount makes for a person a
+// company login vouched for.
+type NewBoundAccount struct {
+	ProviderID string
+	Identity   Identity       // Subject, Email and DisplayName; the rest is filled in
+	QuotaBytes int64          // 0 = no limit
+	PickKey    string         // the pick's subject when created from a pick; "" otherwise
+	Session    *NewWebSession // nil: no web session is minted
+}
+
+// NewWebSession is the web session CreateBoundAccount mints with the account.
+type NewWebSession struct {
+	Label string
+	Keep  bool
+}
+
+// CreateBoundAccount creates an account for a person the provider vouched
+// for, bound to their identity, in one write transaction:
+//
+//   - the identity must not exist yet (ErrIdentityTaken, which the caller
+//     answers by signing in to the account it is bound to);
+//   - with PickKey set, that pick must still exist (ErrNoAccess) and is
+//     deleted;
+//   - the username is UsernameFrom the identity's name and email, with "-2",
+//     "-3"… appended to the first free one (the base cut so the whole stays
+//     within 32 characters);
+//   - the account is a user with the quota, holding ProviderPasswordMarker;
+//   - with Session set, a web session is minted and its raw value answered
+//     ("" otherwise).
+//
+// Two finishes of one sign-in serialize on the write transaction, so exactly
+// one creates the account.
+func (db *DB) CreateBoundAccount(a NewBoundAccount, now time.Time) (u User, rawSession string, err error) {
+	err = db.write(func(tx *sql.Tx) error {
+		if err := providerExists(tx, a.ProviderID); err != nil {
+			return err
+		}
+		if _, err := identityWhere(tx, `provider_id = ? AND subject = ?`, a.ProviderID, a.Identity.Subject); err == nil {
+			return ErrIdentityTaken
+		} else if !errors.Is(err, ErrNoSuchIdentity) {
+			return err
+		}
+		if a.PickKey != "" {
+			res, err := tx.Exec(`DELETE FROM login_picks WHERE provider_id = ? AND subject = ?`, a.ProviderID, a.PickKey)
+			if err != nil {
+				return err
+			}
+			if n, err := res.RowsAffected(); err != nil {
+				return err
+			} else if n == 0 {
+				return ErrNoAccess
+			}
+		}
+		name, err := freeUsername(tx, UsernameFrom(a.Identity.DisplayName, a.Identity.Email))
+		if err != nil {
+			return err
+		}
+		quota := a.QuotaBytes
+		if _, err := insertUser(tx, name, ProviderPasswordMarker, RoleUser, Settings{QuotaBytes: &quota}); err != nil {
+			return err
+		}
+		id := a.Identity
+		id.ProviderID, id.Username = a.ProviderID, name
+		if err := insertIdentity(tx, id, now); err != nil {
+			return err
+		}
+		if a.Session != nil {
+			if rawSession, err = mintWebSessionTx(tx, name, a.Session.Label, a.Session.Keep, now, now); err != nil {
+				return err
+			}
+		}
+		u, err = scanUser(tx, name)
+		return err
+	})
+	if err != nil {
+		return User{}, "", err
+	}
+	return u, rawSession, nil
+}
+
+// freeUsername answers base, or the first of base-2, base-3… no account
+// holds, cutting base so the name stays within usernameMax.
+func freeUsername(tx *sql.Tx, base string) (string, error) {
+	for n := 1; ; n++ {
+		name := base
+		if n > 1 {
+			suffix := "-" + strconv.Itoa(n)
+			if len(name) > usernameMax-len(suffix) {
+				name = name[:usernameMax-len(suffix)]
+			}
+			name += suffix
+		}
+		err := newNameRefusal(tx, name)
+		if err == nil {
+			return name, nil
+		}
+		if !errors.Is(err, ErrExists) {
+			return "", err
+		}
+	}
+}

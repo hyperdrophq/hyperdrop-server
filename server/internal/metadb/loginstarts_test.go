@@ -1,0 +1,128 @@
+package metadb
+
+import (
+	"errors"
+	"testing"
+	"time"
+)
+
+func newStart(t *testing.T, db *DB, providerID, raw string) LoginStart {
+	t.Helper()
+	s, err := db.CreateLoginStart(LoginStart{ProviderID: providerID, Nonce: "n-1", Purpose: "sign-in",
+		PKCEVerifier: "the-verifier", Keep: true}, raw, loginNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func TestAStartIsOneUse(t *testing.T) {
+	db := openTest(t)
+	p := newProvider(t, db)
+
+	s := newStart(t, db, p.ID, "state-1")
+	if s.ID == "" || !s.ExpiresAt.Equal(loginNow.Add(10*time.Minute)) {
+		t.Fatalf("created start = %+v", s)
+	}
+	got, err := db.ConsumeLoginStart("state-1", loginNow.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ID != s.ID || got.PKCEVerifier != "the-verifier" || got.Nonce != "n-1" || !got.Keep || got.Purpose != "sign-in" {
+		t.Fatalf("consumed start = %+v", got)
+	}
+	if _, err := db.ConsumeLoginStart("state-1", loginNow.Add(time.Minute)); !errors.Is(err, ErrLoginExpired) {
+		t.Fatalf("second consume: err = %v, want ErrLoginExpired", err)
+	}
+
+	newStart(t, db, p.ID, "state-2")
+	if _, err := db.ConsumeLoginStart("state-2", loginNow.Add(10*time.Minute)); !errors.Is(err, ErrLoginExpired) {
+		t.Fatalf("consume at +10 min: err = %v, want ErrLoginExpired", err)
+	}
+
+	newStart(t, db, p.ID, "state-3")
+	consumed, err := db.ConsumeLoginStart("state-3", loginNow.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	consumed.VerifiedSubject, consumed.VerifiedEmail, consumed.VerifiedName = "U1", "anna@example.test", "Anna"
+	if err := db.ParkLoginStart(consumed, "code"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ConsumeLoginStart("state-3", loginNow.Add(2*time.Minute)); !errors.Is(err, ErrLoginExpired) {
+		t.Fatalf("replayed callback on a parked start: err = %v, want ErrLoginExpired", err)
+	}
+	for i := 0; i < 2; i++ {
+		parked, err := db.TakeParkedStart("state-3", "code", loginNow.Add(2*time.Minute))
+		if err != nil {
+			t.Fatalf("take %d: %v", i+1, err)
+		}
+		if parked.ID != consumed.ID || parked.NextStep != "code" || parked.VerifiedSubject != "U1" ||
+			parked.VerifiedEmail != "anna@example.test" || parked.VerifiedName != "Anna" || !parked.ExpiresAt.Equal(consumed.ExpiresAt) {
+			t.Fatalf("take %d = %+v", i+1, parked)
+		}
+	}
+	if err := db.DeleteLoginStart(consumed.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.TakeParkedStart("state-3", "code", loginNow.Add(2*time.Minute)); !errors.Is(err, ErrLoginExpired) {
+		t.Fatalf("take after delete: err = %v, want ErrLoginExpired", err)
+	}
+}
+
+func TestAParkedStartAtChoiceIsTakenOnce(t *testing.T) {
+	db := openTest(t)
+	p := newProvider(t, db)
+	newStart(t, db, p.ID, "state-1")
+	s, err := db.ConsumeLoginStart("state-1", loginNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ParkLoginStart(s, "choose"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.TakeParkedStart("state-1", "code", loginNow); !errors.Is(err, ErrLoginExpired) {
+		t.Fatalf("take at another step: err = %v, want ErrLoginExpired", err)
+	}
+	if _, err := db.TakeParkedStart("state-1", "choose", loginNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.TakeParkedStart("state-1", "choose", loginNow); !errors.Is(err, ErrLoginExpired) {
+		t.Fatalf("second take: err = %v, want ErrLoginExpired", err)
+	}
+}
+
+func TestAStartKeepsOnlyTheStateHashAndASealedVerifier(t *testing.T) {
+	db := openTest(t)
+	p := newProvider(t, db)
+	s := newStart(t, db, p.ID, "state-raw")
+	var hash string
+	var sealed []byte
+	if err := db.r.QueryRow(`SELECT state_hash, pkce_verifier_sealed FROM login_starts WHERE id = ?`, s.ID).
+		Scan(&hash, &sealed); err != nil {
+		t.Fatal(err)
+	}
+	if hash != setupLinkHash("state-raw") {
+		t.Fatalf("state_hash = %q, want the hash of the raw state", hash)
+	}
+	if len(sealed) == 0 || string(sealed) == "the-verifier" {
+		t.Fatalf("pkce_verifier_sealed = %q, want a sealed value", sealed)
+	}
+}
+
+func TestSweepLoginStartsDeletesTheExpired(t *testing.T) {
+	db := openTest(t)
+	p := newProvider(t, db)
+	newStart(t, db, p.ID, "state-1")
+	if _, err := db.CreateLoginStart(LoginStart{ProviderID: p.ID, Nonce: "n", Purpose: "sign-in"}, "state-2",
+		loginNow.Add(5*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	n, err := db.SweepLoginStarts(loginNow.Add(10 * time.Minute))
+	if err != nil || n != 1 {
+		t.Fatalf("sweep = %d, %v; want 1", n, err)
+	}
+	if _, err := db.ConsumeLoginStart("state-2", loginNow.Add(10*time.Minute)); err != nil {
+		t.Fatalf("the unexpired start: %v", err)
+	}
+}

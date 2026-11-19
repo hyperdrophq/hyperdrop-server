@@ -364,8 +364,15 @@ func createUser(tx *sql.Tx, name, password, role string, s Settings) (User, erro
 	if err != nil {
 		return User{}, err
 	}
+	return insertUser(tx, name, string(hash), role, s)
+}
+
+// insertUser writes a new account's row with the password hash as given and
+// applies s, answering the account read back. The caller has validated the
+// role and the name (newNameRefusal). Runs inside tx.
+func insertUser(tx *sql.Tx, name, hash, role string, s Settings) (User, error) {
 	if _, err := tx.Exec(`INSERT INTO users(username, password_hash, role, created_at) VALUES(?, ?, ?, ?)`,
-		name, string(hash), role, toNS(secs(time.Now()))); err != nil {
+		name, hash, role, toNS(secs(time.Now()))); err != nil {
 		return User{}, err
 	}
 	if err := writeSettings(tx, name, s); err != nil {
