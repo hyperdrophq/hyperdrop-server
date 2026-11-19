@@ -105,9 +105,9 @@ func New(t testing.TB) *Fake {
 }
 
 // Serve starts a fake Slack like New(nil), serving on l until the caller's Close, which closes l
-// too. url is its base URL as its callers reach l (a container's name, say, rather than the
+// too. base is its base URL as its callers reach l (a container's name, say, rather than the
 // address it listens on), and so the issuer of its ID tokens; "" is "http://" and l's address.
-func Serve(l net.Listener, url string) (*Fake, error) {
+func Serve(l net.Listener, base string) (*Fake, error) {
 	f, err := build()
 	if err != nil {
 		l.Close()
@@ -115,7 +115,7 @@ func Serve(l net.Listener, url string) (*Fake, error) {
 	}
 	f.srv = &httptest.Server{Listener: l, Config: &http.Server{Handler: f.gate(f.mux)}}
 	f.srv.Start()
-	f.base = strings.TrimSuffix(url, "/")
+	f.base = strings.TrimSuffix(base, "/")
 	if f.base == "" {
 		f.base = f.srv.URL
 	}

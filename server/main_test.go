@@ -1490,9 +1490,40 @@ func TestSlackEndpointsHookRefusesMalformedValues(t *testing.T) {
 		{"HYPERDROP_SLACK_ENDPOINTS": "http://fake-slack", "HYPERDROP_ROSTER_RECHECK_EVERY": "soon"},
 		{"HYPERDROP_SLACK_ENDPOINTS": "http://fake-slack", "HYPERDROP_ROSTER_RECHECK_EVERY": "0s"},
 		{"HYPERDROP_SLACK_ENDPOINTS": "http://fake-slack", "HYPERDROP_ROSTER_RECHECK_EVERY": "-2s"},
+		{"HYPERDROP_SLACK_ENDPOINTS": "http://fake-slack", "HYPERDROP_ROSTER_RECHECK_EVERY": "999ms"},
 	} {
 		if _, err := resolveBoot(devEnv(env)); err == nil {
 			t.Errorf("%v resolved", env)
 		}
+	}
+}
+
+// The interval is at least a second, which a pass's own calls take: a
+// smaller one is refused, naming the variable, and a second is taken.
+func TestSlackEndpointsHookRefusesARecheckUnderASecond(t *testing.T) {
+	_, err := resolveBoot(devEnv(map[string]string{"HYPERDROP_SLACK_ENDPOINTS": "http://fake-slack", "HYPERDROP_ROSTER_RECHECK_EVERY": "10ms"}))
+	if err == nil || !strings.Contains(err.Error(), "HYPERDROP_ROSTER_RECHECK_EVERY") || !strings.Contains(err.Error(), "1s") {
+		t.Fatalf("a 10ms interval: %v", err)
+	}
+	if bc := resolveDev(t, map[string]string{"HYPERDROP_SLACK_ENDPOINTS": "http://fake-slack", "HYPERDROP_ROSTER_RECHECK_EVERY": "1s"}); bc.Slack.RecheckEvery != time.Second {
+		t.Fatalf("a 1s interval read as %v", bc.Slack.RecheckEvery)
+	}
+}
+
+// The hook's URLs are used as parsed: scheme and host in lower case, with no
+// trailing slash, so the issuer the server checks is spelt one way.
+func TestSlackEndpointsHookNormalisesItsURLs(t *testing.T) {
+	bc := resolveDev(t, map[string]string{
+		"HYPERDROP_SLACK_ENDPOINTS":     "HTTP://Fake-Slack/",
+		"HYPERDROP_SLACK_REDIRECT_BASE": "HTTP://LocalHost:18085/",
+	})
+	if bc.Slack.Base != "http://fake-slack" || bc.Slack.Endpoints().Issuer != "http://fake-slack" {
+		t.Fatalf("base %q, issuer %q", bc.Slack.Base, bc.Slack.Endpoints().Issuer)
+	}
+	if bc.Slack.RedirectBase != "http://localhost:18085" {
+		t.Fatalf("redirect base %q", bc.Slack.RedirectBase)
+	}
+	if bc := resolveDev(t, map[string]string{"HYPERDROP_SLACK_ENDPOINTS": "http://fake-slack:18086/prefix/"}); bc.Slack.Base != "http://fake-slack:18086/prefix" {
+		t.Fatalf("a base with a path read as %q", bc.Slack.Base)
 	}
 }

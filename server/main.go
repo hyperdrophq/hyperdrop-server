@@ -373,6 +373,10 @@ func (s slackHook) announce() {
 	}
 }
 
+// minRecheckEvery is the shortest HYPERDROP_ROSTER_RECHECK_EVERY taken: a
+// shorter one would run the recheck loop back to back.
+const minRecheckEvery = time.Second
+
 // resolveSlackHook reads the company login's test hook through lookup. It
 // sends a server's sign-ins and directory reads to a Slack of the caller's
 // choosing, so HYPERDROP_SLACK_ENDPOINTS set without allowPrivate
@@ -381,7 +385,7 @@ func (s slackHook) announce() {
 // one too. A value the hook cannot use is an error rather than ignored: the
 // base and the redirect base must be http or https URLs with a host and no
 // user, query or fragment (the redirect base an origin, with no path), and
-// the interval a positive Go duration.
+// the interval a Go duration of at least minRecheckEvery.
 func resolveSlackHook(lookup func(string) (string, bool), allowPrivate bool) (slackHook, error) {
 	get := func(k string) string {
 		v, _ := lookup(k)
@@ -412,16 +416,17 @@ func resolveSlackHook(lookup func(string) (string, bool), allowPrivate bool) (sl
 		}
 	}
 	if every != "" {
-		if h.RecheckEvery, err = time.ParseDuration(every); err != nil || h.RecheckEvery <= 0 {
-			return slackHook{}, fmt.Errorf("HYPERDROP_ROSTER_RECHECK_EVERY=%q is not a positive duration such as 2s", every)
+		if h.RecheckEvery, err = time.ParseDuration(every); err != nil || h.RecheckEvery < minRecheckEvery {
+			return slackHook{}, fmt.Errorf("HYPERDROP_ROSTER_RECHECK_EVERY=%q is not a duration of at least %s, such as 2s", every, minRecheckEvery)
 		}
 	}
 	return h, nil
 }
 
-// hookURL checks the test hook's URL raw, named name, and answers it without
-// a trailing slash: http or https, a host, and no user, query or fragment;
-// with origin, no path either.
+// hookURL checks the test hook's URL raw, named name: http or https, a host,
+// and no user, query or fragment; with origin, no path either. It answers
+// the URL as parsed, its scheme and host in lower case and without a
+// trailing slash.
 func hookURL(name, raw string, origin bool) (string, error) {
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
@@ -432,7 +437,10 @@ func hookURL(name, raw string, origin bool) (string, error) {
 		}
 		return "", fmt.Errorf("%s=%q is not %s", name, raw, what)
 	}
-	return strings.TrimSuffix(raw, "/"), nil
+	u.Scheme, u.Host = strings.ToLower(u.Scheme), strings.ToLower(u.Host)
+	u.Path = strings.TrimSuffix(u.Path, "/")
+	u.RawPath = strings.TrimSuffix(u.RawPath, "/")
+	return u.String(), nil
 }
 
 func main() {

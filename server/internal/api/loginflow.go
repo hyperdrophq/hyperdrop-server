@@ -467,12 +467,17 @@ func writeLoginStartHeld(w http.ResponseWriter, held *loginStartHeld, now time.T
 	writeLockedOut(w, held.until, now, "too many sign-ins in flight from your address, try again later")
 }
 
-// fromTheProvider reports whether a request to the callback is the
-// top-level navigation the provider sends the browser back with: its
-// Sec-Fetch-Site, when present, is cross-site or same-site.
+// fromTheProvider reports whether a request to the callback can be the
+// navigation the provider sends the browser back with: its Sec-Fetch-Site is
+// absent, cross-site, same-site, or none (a start the browser itself opened,
+// from a bookmark, a typed address or a URL an app handed it, keeps none
+// across the provider's redirects). same-origin, a request this server's own
+// pages make, is refused. The header only sorts out that request: what holds
+// a forced or injected callback off is its state, which must be the start
+// the host-only sign-in cookie names.
 func fromTheProvider(r *http.Request) bool {
 	switch r.Header.Get("Sec-Fetch-Site") {
-	case "", "cross-site", "same-site":
+	case "", "cross-site", "same-site", "none":
 		return true
 	}
 	return false
@@ -481,8 +486,8 @@ func fromTheProvider(r *http.Request) bool {
 // loginCallback is GET /login/{id}/callback, where the provider sends the
 // browser back. In order: the caller's address must not be held back on its
 // callback lockout (loginGuessPrefix; else login-expired, the provider never
-// asked); the request must come from the provider (fromTheProvider;
-// login-mismatch); the start the sign-in cookie names is consumed (none,
+// asked); the request must not be one this server's own pages make
+// (fromTheProvider; login-mismatch); the start the sign-in cookie names is consumed (none,
 // unknown or expired: login-expired) and must carry the query's state, name
 // this route's provider and be a sign-in or a connect (login-mismatch); the
 // login must take a sign-in now (provider-not-ready), and while it owes its

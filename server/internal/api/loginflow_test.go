@@ -500,18 +500,33 @@ func TestAStartFinishesOnlyAtItsOwnProvider(t *testing.T) {
 	landsOn(t, s.callback(t, back, cookie), "/app/sign-in?login=login-mismatch")
 }
 
+// The callback takes the provider's navigation back whatever began it: a
+// page's button (cross-site, or same-site from a sibling host), a start the
+// browser itself opened (none: a bookmark, a typed address, a URL an app
+// handed it) or a client that sends no header. A request this server's own
+// pages make (same-origin) is no return from the provider.
 func TestTheCallbackIsANavigationFromTheProvider(t *testing.T) {
 	s := newSlackFlow(t, true)
-	for _, site := range []string{"same-origin", "none"} {
-		rec, cookie := s.start(t, false)
-		back := s.atSlack(t, rec, anna.ID)
-		landsOn(t, s.callback(t, back, cookie, navigation(site)), "/app/sign-in?login=login-mismatch")
-	}
-	for _, site := range []string{"same-site", ""} {
+	rec, cookie := s.start(t, false)
+	back := s.atSlack(t, rec, anna.ID)
+	landsOn(t, s.callback(t, back, cookie, navigation("same-origin")), "/app/sign-in?login=login-mismatch")
+	for _, site := range []string{"cross-site", "same-site", "none", ""} {
 		rec, cookie := s.start(t, false)
 		back := s.atSlack(t, rec, anna.ID)
 		landsOn(t, s.callback(t, back, cookie, navigation(site)), "/app/sign-in?step=choose")
 	}
+}
+
+// A callback the browser itself opened is held to the sign-in cookie's
+// start like any other: under another start's cookie its state is refused,
+// and it finishes only under the cookie of the start it carries.
+func TestABrowserOpenedCallbackStillNeedsTheCookiesState(t *testing.T) {
+	s := newSlackFlow(t, true)
+	rec, cookie := s.start(t, false)
+	back := s.atSlack(t, rec, anna.ID)
+	_, other := s.start(t, false)
+	landsOn(t, s.callback(t, back, other, navigation("none")), "/app/sign-in?login=login-mismatch")
+	landsOn(t, s.callback(t, back, cookie, navigation("none")), "/app/sign-in?step=choose")
 }
 
 // Refusals count on the caller's address, and an address the lockout holds
