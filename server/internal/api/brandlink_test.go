@@ -24,9 +24,11 @@ func TestEveryBrandLineLinksToTheSite(t *testing.T) {
 		}
 		s := string(data)
 		// A brand line is told by its markup, whatever its words: the
-		// brand-link class every brand line's link carries, or the footer
-		// the pages put it in.
-		if !strings.Contains(s, `class="brand-link"`) && !strings.Contains(s, "<footer") {
+		// brand-link class a brand line's link carries, the footer the
+		// pages put it in, or the brand class a page without a footer
+		// writes it in.
+		if !strings.Contains(s, `class="brand-link"`) && !strings.Contains(s, "<footer") &&
+			!strings.Contains(s, `class="brand"`) {
 			continue
 		}
 		seen++

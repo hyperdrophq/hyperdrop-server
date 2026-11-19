@@ -1808,16 +1808,21 @@ person's session, ending when that session ends or that person loses View. Every
 checked against the present: the signature at the share's current generations, the session still
 live (inside its limits, its account active, the web client on, no second factor owed), and that
 account still viewing the share by the [rule every share route applies](#who-may-call-a-share-route)
-(the owner too needs Teams on). So removing the person, or the group that gave them the share,
-stops both origins' copies on the next request, and so do Teams turned off, an account expiring,
-a sign-out, a revoke or the session's own end. It opens one share and nothing else: never a
+(the owner too needs Teams on). Removing the person, or the group that gave them the share,
+turning their sign-in off, changing the share's password, a sign-out, a revoke or the session's own
+end ends both origins' copies for good on the next request. Teams turned off, the web client
+turned off, the person's account suspended or expired, the share expired or its owner's account
+inactive only stop them while that holds: a cookie still inside its lifetime opens again once it
+no longer does. It opens one share and nothing else: never a
 Receive Inbox, a file link or the card poster. `POST /unlock/{id}` on a share whose links are off
 answers the links-off page whatever grant cookie it carries. **A limit of this release:** a share
 that opens as a page (`entry`) and whose links are off is not opened for the people it is shared
 with (its sandboxed subresources carry no cookie, and the site grant serves a protected share
 only): no grant cookie is minted for it or opens it, `POST /api/shares/{id}/open` answers
-`409 not-allowed`, and a signed-in navigation gets the links-off page. With its links on, a page
-share without a password opens as for anyone, and one with a password opens through the grant
+`409 not-allowed`, and a signed-in navigation gets the links-off page; their own token or a
+download ticket still downloads its files. An HTML file inside a share that opens as a listing,
+with its links off, opens for them through the grant cookie but without its assets, which carry no
+cookie. With its links on, a page share without a password opens as for anyone, and one with a password opens through the grant
 cookie and then the site grant.
 
 **How long it lives.** An unticked form unlock, and every `?pw=` unlock, sets a cookie that lives

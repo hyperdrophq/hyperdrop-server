@@ -61,8 +61,9 @@ func (h *handler) unlockedRedirect(w http.ResponseWriter, r *http.Request, v sha
 // this share sets the access cookie here, of the kind the token was signed
 // for; a grant hop token that verifies (grantHopValid) sets the grant cookie
 // it carries, with its session and expiry, whatever the share's password or
-// links, where a grant cookie is needed (grantNeeded); any other token sets
-// nothing. Either way the answer is a 303 onward, so a stale or refused hop
+// links, where a grant cookie is needed (grantNeeded), except on a share that
+// opens as a page and whose links are off (grantCanOpen), where it sets
+// nothing; any other token sets nothing. Either way the answer is a 303 onward, so a stale or refused hop
 // meets the gate of the address the visitor asked for (askPassword on the
 // file origin).
 func (h *handler) accessHop(w http.ResponseWriter, r *http.Request) {
@@ -209,8 +210,10 @@ func reaccessNext(raw, id string) string {
 // kind. A share the app origin's grant cookie opens is sent through the hop
 // with that cookie's session and expiry, and one a signed-in navigation's
 // account views gets a fresh grant cookie and the same hop
-// (grantNavigation), links off or not. Any other request gets the password
-// form here, whose unlock carries the visitor on to next.
+// (grantNavigation), links off or not, except a share that opens as a page
+// and whose links are off (grantCanOpen), which gets the links-off page. Any
+// other request gets the password form here, whose unlock carries the
+// visitor on to next.
 func (h *handler) reaccess(w http.ResponseWriter, r *http.Request) {
 	var sess metadb.Token
 	var signedIn bool

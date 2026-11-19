@@ -792,13 +792,25 @@ func TestAPageShareWithAPasswordOpensThroughTheSiteGrant(t *testing.T) {
 // people it is shared with: its sandboxed subresources could carry no proof,
 // so the page would open broken. The open route refuses it in words, a
 // signed-in navigation gets the links-off page, no grant cookie is minted,
-// and one minted while its links were on opens nothing once they are off.
+// and one minted while its links were on opens nothing once they are off,
+// nor does a site grant's address it led to.
 func TestAPageShareWithItsLinksOffStaysClosed(t *testing.T) {
 	g := newGrantFix(t, "", false)
 	id := g.sitePage(t, "s3cret-site")
 	addr, app := g.open(t, id, g.session)
 	file, _ := g.hop(t, id, addr)
+	plain := browse(t, g.h, "GET", hopFile, "/site/"+id+"/index.html", "", file)
+	granted, err := url.Parse(plain.Header().Get("Location"))
+	if plain.Code != http.StatusFound || err != nil || !strings.HasSuffix(granted.Path, "/index.html") {
+		t.Fatalf("the page with the grant cookie = %d %q, want 302 to a granted address", plain.Code, plain.Header().Get("Location"))
+	}
+	css := strings.TrimSuffix(granted.Path, "index.html") + "style.css"
+	wantOK(t, "its stylesheet on the site grant while the links are on", asset(t, g.h, css), "color:red")
 	setLinksOff(t, g.h, id, true)
+
+	if rec := asset(t, g.h, css); rec.Code == http.StatusOK || strings.Contains(rec.Body.String(), "color:red") {
+		t.Errorf("the site grant's stylesheet once the links are off = %d %.200s, want it refused", rec.Code, rec.Body)
+	}
 
 	rec := g.req(t, "POST", "/api/shares/"+id+"/open", g.session, "")
 	wantRefusal(t, "open of a links-off page share", rec, http.StatusConflict, "not-allowed")
@@ -823,6 +835,7 @@ func TestAPageShareWithItsLinksOffStaysClosed(t *testing.T) {
 	u, _ := url.Parse(addr)
 	hop := browse(t, g.h, "GET", hopFile, u.RequestURI(), "")
 	wantLinksOffPage(t, "a grant hop token", hop)
+	setsNoAccessCookie(t, "a grant hop token", hop, id)
 }
 
 // The password form of a share whose links are off answers the links-off
