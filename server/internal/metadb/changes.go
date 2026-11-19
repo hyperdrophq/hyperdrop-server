@@ -21,14 +21,18 @@ type Change struct {
 // the newest row, so a burst of commits into one share is one row rather
 // than one per file: only the newest row of the whole table is a
 // candidate, which keeps the order between shares intact, and a reader
-// whose cursor sat on the replaced row re-reads that share once.
+// whose cursor sat on the replaced row re-reads that share once. A share
+// someone is shared with also gets a content row in the grantee journal
+// (recordContentChange), coalesced the same way.
 func recordChange(tx *sql.Tx, owner, id string, deleted bool, now time.Time) error {
 	if _, err := tx.Exec(`DELETE FROM changes WHERE seq = (SELECT max(seq) FROM changes)
 		AND owner = ? AND share_id = ? AND deleted = ?`, owner, id, deleted); err != nil {
 		return err
 	}
-	_, err := tx.Exec(`INSERT INTO changes(owner, share_id, deleted, at) VALUES(?, ?, ?, ?)`, owner, id, deleted, toNS(now))
-	return err
+	if _, err := tx.Exec(`INSERT INTO changes(owner, share_id, deleted, at) VALUES(?, ?, ?, ?)`, owner, id, deleted, toNS(now)); err != nil {
+		return err
+	}
+	return recordContentChange(tx, id, now)
 }
 
 // commit runs a mutation and wakes subscribers once it is durable.
@@ -48,11 +52,21 @@ type Batch struct {
 	Reset   bool   // the cursor was unusable: re-walk, then continue from Next
 }
 
+// prunedKey is the meta key of the share journal's pruned watermark.
 const prunedKey = "changes_pruned_through"
 
-func prunedThrough(tx *sql.Tx) (int64, error) {
+// journals are the change journals, each a table whose seq a cursor names
+// and the meta key of its pruned watermark.
+var journals = []struct{ table, prunedKey string }{
+	{"changes", prunedKey},
+	{"grant_changes", grantPrunedKey},
+}
+
+// prunedThrough answers the watermark stored under key: the highest seq a
+// prune or a restore removed from its journal, 0 for none.
+func prunedThrough(tx *sql.Tx, key string) (int64, error) {
 	var v string
-	err := tx.QueryRow(`SELECT value FROM meta WHERE key = ?`, prunedKey).Scan(&v)
+	err := tx.QueryRow(`SELECT value FROM meta WHERE key = ?`, key).Scan(&v)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
@@ -62,22 +76,38 @@ func prunedThrough(tx *sql.Tx) (int64, error) {
 	return strconv.ParseInt(v, 10, 64)
 }
 
-func headSeq(tx *sql.Tx) (int64, error) {
+// headSeq answers the newest seq of the journal table whose watermark is
+// stored under key.
+func headSeq(tx *sql.Tx, table, key string) (int64, error) {
 	var v sql.NullInt64
-	if err := tx.QueryRow(`SELECT max(seq) FROM changes`).Scan(&v); err != nil {
+	if err := tx.QueryRow(`SELECT max(seq) FROM ` + table).Scan(&v); err != nil {
 		return 0, err
 	}
 	if v.Valid {
 		return v.Int64, nil
 	}
 	// Nothing retained: the watermark is the newest seq that ever existed.
-	return prunedThrough(tx)
+	return prunedThrough(tx, key)
+}
+
+// cursorWithin reads a journal cursor against the journal's watermark and
+// head, and answers false for one the client must re-walk from: one that is
+// no number, one below the watermark (its rows are pruned), and one past
+// the head, which names a journal this database never wrote (the database
+// was restored from a backup), so the client's copy holds shares that no
+// longer exist.
+func cursorWithin(cursor string, pruned, head int64) (int64, bool) {
+	since, err := strconv.ParseInt(cursor, 10, 64)
+	if err != nil || since < pruned || since > head {
+		return 0, false
+	}
+	return since, true
 }
 
 // Cursor is where a client that has just walked everything continues from.
 func (db *DB) Cursor() (c string, err error) {
 	err = db.read(func(tx *sql.Tx) error {
-		h, err := headSeq(tx)
+		h, err := headSeq(tx, "changes", prunedKey)
 		c = strconv.FormatInt(h, 10)
 		return err
 	})
@@ -89,28 +119,26 @@ func (db *DB) Since(cursor, owner string, limit int) (b Batch, err error) {
 		limit = 500
 	}
 	err = db.read(func(tx *sql.Tx) error {
-		head, err := headSeq(tx)
+		head, err := headSeq(tx, "changes", prunedKey)
 		if err != nil {
 			return err
 		}
-		pruned, err := prunedThrough(tx)
+		pruned, err := prunedThrough(tx, prunedKey)
 		if err != nil {
 			return err
 		}
-		// A cursor past the head names a journal this database never wrote
-		// (the database was restored from a backup): the client's replica
-		// holds shares that no longer exist, so it re-walks like a pruned
-		// cursor does.
-		since, perr := strconv.ParseInt(cursor, 10, 64)
-		if perr != nil || since < pruned || since > head {
+		since, ok := cursorWithin(cursor, pruned, head)
+		if !ok {
 			b = Batch{Reset: true, Next: strconv.FormatInt(head, 10)}
 			return nil
 		}
-		// Rows newer than the cursor, newest-per-share only, in seq order,
-		// plus one to learn whether more remain.
+		// Rows newer than the cursor, the owner's newest per share only, in
+		// seq order, plus one to learn whether more remain. Only the same
+		// owner's rows hide one: after a change of owner the old owner's
+		// delete row stands although the new owner's add row is newer.
 		q := `SELECT c.seq, c.owner, c.share_id, c.deleted FROM changes c
 			WHERE c.seq > ? AND c.owner = ?
-			AND NOT EXISTS (SELECT 1 FROM changes n WHERE n.share_id = c.share_id AND n.seq > c.seq)
+			AND NOT EXISTS (SELECT 1 FROM changes n WHERE n.share_id = c.share_id AND n.owner = c.owner AND n.seq > c.seq)
 			ORDER BY c.seq LIMIT ?`
 		rows, err := tx.Query(q, since, owner, limit+1)
 		if err != nil {
@@ -139,24 +167,32 @@ func (db *DB) Since(cursor, owner string, limit int) (b Batch, err error) {
 	return
 }
 
-// PruneChanges deletes journal rows older than the cutoff and remembers the
-// highest seq it removed, which is what turns an old cursor into a Reset.
+// PruneChanges deletes the rows of both change journals (the owners' and
+// the grantees') older than the cutoff, answers how many, and remembers per
+// journal the highest seq it removed, which is what turns an old cursor
+// into a Reset.
 func (db *DB) PruneChanges(olderThan time.Time) (n int, err error) {
 	err = db.write(func(tx *sql.Tx) error {
-		var top sql.NullInt64
-		if err := tx.QueryRow(`SELECT max(seq) FROM changes WHERE at < ?`, toNS(olderThan)).Scan(&top); err != nil {
-			return err
+		n = 0
+		for _, j := range journals {
+			var top sql.NullInt64
+			if err := tx.QueryRow(`SELECT max(seq) FROM `+j.table+` WHERE at < ?`, toNS(olderThan)).Scan(&top); err != nil {
+				return err
+			}
+			if !top.Valid {
+				continue
+			}
+			res, err := tx.Exec(`DELETE FROM `+j.table+` WHERE seq <= ?`, top.Int64)
+			if err != nil {
+				return err
+			}
+			c, _ := res.RowsAffected()
+			n += int(c)
+			if err := setMeta(tx, j.prunedKey, strconv.FormatInt(top.Int64, 10)); err != nil {
+				return err
+			}
 		}
-		if !top.Valid {
-			return nil
-		}
-		res, err := tx.Exec(`DELETE FROM changes WHERE seq <= ?`, top.Int64)
-		if err != nil {
-			return err
-		}
-		c, _ := res.RowsAffected()
-		n = int(c)
-		return setMeta(tx, prunedKey, strconv.FormatInt(top.Int64, 10))
+		return nil
 	})
 	return
 }

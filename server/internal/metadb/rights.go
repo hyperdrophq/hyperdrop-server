@@ -50,6 +50,17 @@ func grantsReaching(user, share string) string {
 	return own + "\n\t\tUNION ALL\n\t\t" + group
 }
 
+// grantViews is the SQL condition true while the account user views the
+// share share without owning it: Teams is on, a grant reaches it
+// (grantsReaching) and it is not the share's owner, which is AccessOf's
+// View for anyone but the owner. user and share are SQL expressions read
+// more than once, so neither is a placeholder; its one placeholder is the
+// Teams switch's key.
+func grantViews(user, share string) string {
+	return teamsLive + ` AND EXISTS (` + grantsReaching(user, share) + `)
+		AND NOT EXISTS (SELECT 1 FROM shares so WHERE so.id = ` + share + ` AND so.owner = ` + user + `)`
+}
+
 // AccessOf answers the account's access to the share, ErrNotFound for an id
 // naming no share. The owner holds every right. Anyone else holds the union
 // of the grants that reach them (grantsReaching), and only while Teams is

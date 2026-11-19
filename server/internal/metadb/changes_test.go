@@ -179,3 +179,33 @@ func TestACursorPastTheHeadResets(t *testing.T) {
 		t.Fatal("the head itself must not reset")
 	}
 }
+
+func TestTheOldOwnerSeesTheDeleteAfterAChangeOfOwner(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	mustUser(t, db, "bob")
+	start, _ := db.Cursor()
+	s := mustShare(t, db, CreateOptions{Name: "handover", Owner: "alice"})
+	// The rows a change of owner writes: a delete for the old owner, then
+	// an add for the new one.
+	err := db.commit(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`UPDATE shares SET owner = 'bob' WHERE id = ?`, s.ID); err != nil {
+			return err
+		}
+		if err := recordChange(tx, "alice", s.ID, true, at); err != nil {
+			return err
+		}
+		return recordChange(tx, "bob", s.ID, false, at)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := db.Since(start, "alice", 100)
+	if err != nil || len(old.Changes) != 1 || old.Changes[0].ShareID != s.ID || !old.Changes[0].Deleted {
+		t.Fatalf("the old owner's feed = %+v, %v; want the delete", old.Changes, err)
+	}
+	now, err := db.Since(start, "bob", 100)
+	if err != nil || len(now.Changes) != 1 || now.Changes[0].ShareID != s.ID || now.Changes[0].Deleted {
+		t.Fatalf("the new owner's feed = %+v, %v; want the add", now.Changes, err)
+	}
+}

@@ -199,8 +199,9 @@ func (db *DB) deleteShareIf(id, cond string, args ...any) (deleted bool, err err
 }
 
 // deleteShareIfTx is one share's conditional delete inside tx: it re-tests
-// cond against the shares row, deletes the share (the cascade takes
-// everything under it) and records the deletion in the journal. cond is
+// cond against the shares row, tells everyone it is shared with that it is
+// gone (recordShareGone), deletes the share (the cascade takes everything
+// under it) and records the deletion in the journal. cond is
 // spliced into the statement, so it is always a package constant and never
 // caller input; its values travel as args. It answers false, writing
 // nothing, when the share is gone, the id is not a share id, or the
@@ -217,10 +218,14 @@ func deleteShareIfTx(tx *sql.Tx, id, cond string, args ...any) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	now := time.Now()
+	if err := recordShareGone(tx, id, now); err != nil {
+		return false, err
+	}
 	if _, err := tx.Exec(`DELETE FROM shares WHERE id = ?`, id); err != nil {
 		return false, err
 	}
-	return true, recordChange(tx, owner, id, true, time.Now())
+	return true, recordChange(tx, owner, id, true, now)
 }
 
 // errNothingToDelete rolls a conditional delete back without reporting a
