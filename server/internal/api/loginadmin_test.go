@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -76,6 +77,16 @@ func (s setupFixture) configured(t *testing.T) string {
 	id := s.create(t).ID
 	if rec := s.admin(t, "POST", providerPath(id, "/credentials"), credsBody(t)); rec.Code != http.StatusOK {
 		t.Fatalf("credentials = %d %s", rec.Code, rec.Body)
+	}
+	return id
+}
+
+// enabled is configured, and the login turned on.
+func (s setupFixture) enabled(t *testing.T) string {
+	t.Helper()
+	id := s.configured(t)
+	if rec := s.admin(t, "PATCH", providerPath(id, ""), `{"enabled":true,`+stepUpOnly(t)+`}`); rec.Code != http.StatusOK {
+		t.Fatalf("turning on = %d %s", rec.Code, rec.Body)
 	}
 	return id
 }
@@ -239,7 +250,7 @@ func TestCredentialsAreVerifiedBeforeSaving(t *testing.T) {
 			`","currentPassword":"` + testAdminPassword + `","totp":"` + code + `"}`
 	}
 	wantRefusal(t, "a wrong bot token", s.admin(t, "POST", providerPath(id, "/credentials"), body("xoxb-wrong")),
-		http.StatusBadRequest, "credentials-refused")
+		http.StatusBadRequest, "invalid")
 	s.fake.Down(true)
 	wantRefusal(t, "credentials while Slack is down", s.admin(t, "POST", providerPath(id, "/credentials"), body(slacktest.BotToken)),
 		http.StatusServiceUnavailable, "provider-unavailable")
@@ -324,7 +335,7 @@ func TestThePasteLinkStoresPendingOnly(t *testing.T) {
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"server":"`+webAppHost+`"`) {
 		t.Fatalf("the paste page's read = %d %s", rec.Code, rec.Body)
 	}
-	wantRefusal(t, "a paste with a wrong token", s.paste(t, raw, "xoxb-wrong"), http.StatusBadRequest, "credentials-refused")
+	wantRefusal(t, "a paste with a wrong token", s.paste(t, raw, "xoxb-wrong"), http.StatusBadRequest, "invalid")
 	rec = s.paste(t, raw, slacktest.BotToken)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"workspace":"`+providerLabel+`"`) {
 		t.Fatalf("the paste = %d %s", rec.Code, rec.Body)
@@ -472,7 +483,7 @@ func (s setupFixture) pick(t *testing.T, id, subjects string) picksOut {
 
 func TestPickWithMessageSendsOneSlackMessage(t *testing.T) {
 	s := newSetupFixture(t)
-	id := s.configured(t)
+	id := s.enabled(t)
 	out := s.pick(t, id, `"`+bob.ID+`"`)
 	if len(out.Results) != 1 || out.Results[0].Result != "picked" || out.Results[0].Messaged == nil || !*out.Results[0].Messaged {
 		t.Fatalf("pick = %+v", out)
@@ -490,7 +501,7 @@ func TestPickWithMessageSendsOneSlackMessage(t *testing.T) {
 
 func TestPickingSeveralAtOnce(t *testing.T) {
 	s := newSetupFixture(t)
-	id := s.configured(t)
+	id := s.enabled(t)
 	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: id, Subject: boss.ID, Username: metadb.DefaultAdminName}, false, time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -510,7 +521,7 @@ func TestPickingSeveralAtOnce(t *testing.T) {
 		t.Fatalf("messages = %d, want 2", n)
 	}
 	s.fake.Down(true)
-	rec := s.admin(t, "POST", providerPath(id, "/picks"), `{"subjects":["`+anna.ID+`"],"quotaBytes":0}`)
+	rec := s.admin(t, "POST", providerPath(id, "/picks"), `{"subjects":["`+guest.ID+`"],"quotaBytes":0}`)
 	wantRefusal(t, "a pick while Slack is down", rec, http.StatusServiceUnavailable, "provider-unavailable")
 }
 
@@ -518,7 +529,7 @@ func TestPickingSeveralAtOnce(t *testing.T) {
 // pick without it.
 func TestAPickAlwaysMessages(t *testing.T) {
 	s := newSetupFixture(t)
-	id := s.configured(t)
+	id := s.enabled(t)
 	rec := s.admin(t, "POST", providerPath(id, "/picks"), `{"subjects":["`+anna.ID+`"],"quotaBytes":0,"message":false}`)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("a pick asking for no message = %d %s, want 400", rec.Code, rec.Body)
@@ -535,7 +546,7 @@ func TestAPickAlwaysMessages(t *testing.T) {
 
 func TestAFailedMessageKeepsThePick(t *testing.T) {
 	s := newSetupFixture(t)
-	id := s.configured(t)
+	id := s.enabled(t)
 	s.fake.RefuseMessages("messages_tab_disabled")
 	out := s.pick(t, id, `"`+bob.ID+`"`)
 	if len(out.Results) != 1 || out.Results[0].Result != "picked" || out.Results[0].Messaged == nil || *out.Results[0].Messaged ||
@@ -618,7 +629,7 @@ func TestAProviderNeedsTeams(t *testing.T) {
 	wantRefusal(t, "turning on without credentials", s.admin(t, "PATCH", providerPath(id, ""), on), http.StatusConflict, "provider-not-ready")
 	if err := s.f.db.SetProviderCredentials(id, slacktest.ClientID, providerLabel, "",
 		[]metadb.LoginTenant{{ID: slacktest.Team, Label: providerLabel}},
-		metadb.ProviderSecrets{ClientSecret: slacktest.ClientSecret, RosterToken: slacktest.BotToken}, time.Now()); err != nil {
+		metadb.ProviderSecrets{ClientSecret: slacktest.ClientSecret, RosterToken: slacktest.BotToken}, "", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	// A caller that reaches the route while Teams is off (the gate read it
@@ -714,9 +725,149 @@ func TestAnotherWorkspaceIsRefusedWhileAccountsAreBound(t *testing.T) {
 		!strings.Contains(rec.Body.String(), `"signedOut":1`) {
 		t.Fatalf("clearing = %d %s, want signedOut 1", rec.Code, rec.Body)
 	}
+	// The refusal comes before the step-up, so the code it was sent stays
+	// good for the request that follows.
+	code := seededAdminCode(t)
+	body := `{"clientId":"` + slacktest.ClientID + `","clientSecret":"` + slacktest.ClientSecret + `","rosterToken":"` +
+		slacktest.BotToken + `","currentPassword":"` + testAdminPassword + `","totp":"` + code + `"}`
 	s.fake.SetTeam("T5", "Another Workspace")
-	wantRefusal(t, "another workspace's credentials", s.admin(t, "POST", providerPath(id, "/credentials"), credsBody(t)),
+	wantRefusal(t, "another workspace's credentials", s.admin(t, "POST", providerPath(id, "/credentials"), body),
 		http.StatusConflict, "tenant-mismatch")
+	if p := s.stored(t, id); p.HasCredentials {
+		t.Fatal("another workspace's credentials were stored")
+	}
+	s.fake.SetTeam(slacktest.Team, providerLabel)
+	if rec := s.admin(t, "POST", providerPath(id, "/credentials"), body); rec.Code != http.StatusOK {
+		t.Fatalf("the same workspace's credentials with the code the refusal was sent = %d %s, want 200", rec.Code, rec.Body)
+	}
+}
+
+// The admin sees which workspace pasted details reach before confirming
+// them, and a confirmation saves that workspace and no other.
+func TestPastedDetailsShowTheirWorkspace(t *testing.T) {
+	s := newSetupFixture(t)
+	id := s.create(t).ID
+	raw := s.mintSetupLink(t, id)
+	if rec := s.paste(t, raw, slacktest.BotToken); rec.Code != http.StatusOK {
+		t.Fatalf("the paste = %d %s", rec.Code, rec.Body)
+	}
+	var p providerOut
+	unmarshal(t, s.admin(t, "GET", providerPath(id, ""), ""), &p)
+	if p.PendingWorkspace == nil || p.PendingWorkspace.ID != slacktest.Team || p.PendingWorkspace.Name != providerLabel {
+		t.Fatalf("pendingWorkspace = %+v, want %s %q", p.PendingWorkspace, slacktest.Team, providerLabel)
+	}
+	// The same values reaching another workspace now are not saved.
+	s.fake.SetTeam("T5", "Another Workspace")
+	wantRefusal(t, "confirming details that reach another workspace now", s.admin(t, "POST", providerPath(id, "/credentials"),
+		`{"confirmPending":true`+adminStepUp(t)+`}`), http.StatusBadRequest, "invalid")
+	if got := s.stored(t, id); got.HasCredentials || !got.HasPending {
+		t.Fatalf("after the refused confirmation = %+v", got)
+	}
+	s.fake.SetTeam(slacktest.Team, providerLabel)
+	if rec := s.admin(t, "POST", providerPath(id, "/credentials"), `{"confirmPending":true`+adminStepUp(t)+`}`); rec.Code != http.StatusOK {
+		t.Fatalf("confirming = %d %s", rec.Code, rec.Body)
+	}
+	got := s.stored(t, id)
+	if !got.HasCredentials || got.Label != providerLabel || len(got.Tenants) != 1 || got.Tenants[0].ID != slacktest.Team {
+		t.Fatalf("saved = %+v, want the pasted workspace", got)
+	}
+	var after providerOut
+	unmarshal(t, s.admin(t, "GET", providerPath(id, ""), ""), &after)
+	if after.PendingWorkspace != nil {
+		t.Fatalf("pendingWorkspace after the confirmation = %+v", after.PendingWorkspace)
+	}
+}
+
+func TestPickingTheSamePersonTwiceSendsOneMessage(t *testing.T) {
+	s := newSetupFixture(t)
+	id := s.enabled(t)
+	s.pick(t, id, `"`+bob.ID+`"`)
+	before, err := s.f.db.PickOf(id, bob.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := s.admin(t, "POST", providerPath(id, "/picks"), `{"subjects":["`+bob.ID+`"],"quotaBytes":1}`)
+	var out picksOut
+	unmarshal(t, rec, &out)
+	if rec.Code != http.StatusOK || len(out.Results) != 1 || out.Results[0].Result != "picked" || out.Results[0].Messaged == nil ||
+		!*out.Results[0].Messaged {
+		t.Fatalf("picking bob again = %d %s, want picked and messaged", rec.Code, rec.Body)
+	}
+	if n := len(s.fake.Messages()); n != 1 {
+		t.Fatalf("messages = %d, want 1", n)
+	}
+	after, err := s.f.db.PickOf(id, bob.ID)
+	if err != nil || after.QuotaBytes != before.QuotaBytes || after.MessagedAt == nil || !after.MessagedAt.Equal(*before.MessagedAt) ||
+		!after.PickedAt.Equal(before.PickedAt) {
+		t.Fatalf("pick after picking again = %+v, want %+v", after, before)
+	}
+}
+
+// A pick made while the login is off waits: turning the login on sends the
+// link to each waiting pick, and a pick made while it is on is sent at once.
+func TestAPickWhileOffWaitsForTheLoginToBeOn(t *testing.T) {
+	s := newSetupFixture(t)
+	id := s.configured(t)
+	rec := s.admin(t, "POST", providerPath(id, "/picks"), `{"subjects":["`+anna.ID+`","`+bob.ID+`"],"quotaBytes":0}`)
+	var out picksOut
+	unmarshal(t, rec, &out)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"heldUntilOn":true`) || len(out.Results) != 2 ||
+		out.Results[0].Messaged == nil || *out.Results[0].Messaged || len(out.NotMessaged) != 0 {
+		t.Fatalf("a pick while off = %d %s, want held and not messaged", rec.Code, rec.Body)
+	}
+	if n := len(s.fake.Messages()); n != 0 {
+		t.Fatalf("messages while off = %d, want none", n)
+	}
+	wantRefusal(t, "sending again while off", s.admin(t, "POST", providerPath(id, "/picks/"+bob.ID+"/message"), ""),
+		http.StatusConflict, "provider-not-ready")
+	s.fake.RefuseMessages("")
+	rec = s.admin(t, "PATCH", providerPath(id, ""), `{"enabled":true,`+stepUpOnly(t)+`}`)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"messaged":2`) {
+		t.Fatalf("turning on = %d %s, want messaged 2", rec.Code, rec.Body)
+	}
+	to := map[string]int{}
+	for _, m := range s.fake.Messages() {
+		to[m.To]++
+	}
+	if len(to) != 2 || to[anna.ID] != 1 || to[bob.ID] != 1 {
+		t.Fatalf("messages after turning on = %+v, want one to each pick", to)
+	}
+	// Turning on again sends nothing more: every pick has been sent it.
+	if rec := s.admin(t, "PATCH", providerPath(id, ""), `{"enabled":true,`+stepUpOnly(t)+`}`); rec.Code != http.StatusOK ||
+		!strings.Contains(rec.Body.String(), `"messaged":0`) {
+		t.Fatalf("turning on again = %d %s, want messaged 0", rec.Code, rec.Body)
+	}
+	out = s.pick(t, id, `"`+boss.ID+`"`)
+	if len(out.Results) != 1 || out.Results[0].Messaged == nil || !*out.Results[0].Messaged || len(s.fake.Messages()) != 3 {
+		t.Fatalf("a pick while on = %+v, messages %d", out, len(s.fake.Messages()))
+	}
+}
+
+// A failed message while turning the login on leaves it on and names who
+// was not reached.
+func TestTurningOnWithAFailedMessageStaysOn(t *testing.T) {
+	s := newSetupFixture(t)
+	id := s.configured(t)
+	s.pick(t, id, `"`+bob.ID+`"`)
+	s.fake.RefuseMessages("messages_tab_disabled")
+	rec := s.admin(t, "PATCH", providerPath(id, ""), `{"enabled":true,`+stepUpOnly(t)+`}`)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"messaged":0`) ||
+		!strings.Contains(rec.Body.String(), `"notMessaged":["`+bob.ID+`"]`) {
+		t.Fatalf("turning on = %d %s, want messaged 0, bob not messaged", rec.Code, rec.Body)
+	}
+	if !s.stored(t, id).Enabled {
+		t.Fatal("a failed message undid the enable")
+	}
+}
+
+func TestASetupWriteFromTheWebNeedsElevation(t *testing.T) {
+	s := newSetupFixture(t)
+	session := s.f.signInAs(t, metadb.DefaultAdminName, testAdminPassword)
+	rec := s.f.req(t, "POST", "/api/login-providers", session, `{"kind":"slack","defaultQuotaBytes":0}`)
+	wantRefusal(t, "a create from an unelevated session", rec, http.StatusForbidden, "web-elevation-required")
+	if list, _ := s.f.db.LoginProviders(); len(list) != 0 {
+		t.Fatalf("a login was stored: %+v", list)
+	}
 }
 
 func TestTheAnnouncementNamesTheSignInPage(t *testing.T) {
@@ -757,5 +908,24 @@ func TestTheSetupRoutesAnswerTeamsOffOnASimpleServer(t *testing.T) {
 		if rec := doReq(t, f.h, c.method, c.path, testToken, `{}`); rec.Code != http.StatusNotFound || errCode(t, rec.Body.String()) != "teams-off" {
 			t.Errorf("%s %s on a simple server = %d %s, want 404 teams-off", c.method, c.path, rec.Code, rec.Body)
 		}
+	}
+}
+
+// A search reads on past a directory page that holds nobody it matches.
+func TestASearchReadsOnPastTheFirstPage(t *testing.T) {
+	s := newSetupFixture(t)
+	id := s.configured(t)
+	for i := range 250 {
+		s.fake.AddUser(slacktest.User{ID: fmt.Sprintf("UX%03d", i), TeamID: slacktest.Team, Name: fmt.Sprintf("person%03d", i)})
+	}
+	s.fake.AddUser(slacktest.User{ID: "UFAR", TeamID: slacktest.Team, Name: "zed", RealName: "Zed Faraway"})
+	for _, m := range s.members(t, id, "") {
+		if m.Subject == "UFAR" {
+			t.Fatal("the person searched for is on the first page")
+		}
+	}
+	found := s.members(t, id, "?q=faraway")
+	if len(found) != 1 || found[0].Subject != "UFAR" {
+		t.Fatalf("a search for someone past the first page = %+v", found)
 	}
 }

@@ -1,0 +1,448 @@
+package api
+
+import (
+	"context"
+	"log"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	companylogin "hyperdrop/server/internal/login"
+	"hyperdrop/server/internal/login/slack"
+	"hyperdrop/server/internal/metadb"
+)
+
+// Who signs in with a company login when it does not create accounts on its
+// own: the directory an administrator picks people from, the picks, the
+// sign-in link sent to each picked person, and the announcement for when it
+// does create them. A picked person is sent the link once the login is on:
+// a pick made while it is off waits, and turning it on sends every waiting
+// one (messageWaitingPicks). These are admin routes (loginadmin.go); none
+// answers a secret.
+
+const (
+	// pickBatchMax bounds the people one request picks.
+	pickBatchMax = 50
+	// pickMessageEvery is how soon a picked person may be sent the sign-in
+	// link again.
+	pickMessageEvery = time.Minute
+	// pickMessagesTimeout bounds the messages one request sends together; a
+	// message past it is reported not sent.
+	pickMessagesTimeout = 30 * time.Second
+	// memberQueryMax bounds a member search.
+	memberQueryMax = 100
+	// memberCursorMax bounds the directory cursor a request carries.
+	memberCursorMax = 1024
+	// memberPageMax is the most people one members answer holds, and
+	// memberSearchPages the most directory pages a search reads to fill it.
+	memberPageMax     = 200
+	memberSearchPages = 5
+)
+
+// memberOut is one person of the directory, with whether they have an
+// account here (state account, with its name), are picked, or neither.
+type memberOut struct {
+	Subject     string `json:"subject"`
+	DisplayName string `json:"displayName"`
+	RealName    string `json:"realName"`
+	Email       string `json:"email"`
+	Tenant      string `json:"tenant"`
+	State       string `json:"state"`
+	Account     string `json:"account,omitempty"`
+}
+
+// providerMembers is GET /api/login-providers/{id}/members?q=&cursor=&tenant=:
+// the directory of the workspace tenant (the login's first when none is
+// named; one it does not admit is 400 invalid) from cursor, holding only
+// the people the membership rule admits (no guests, bots, invites or
+// deactivated people) → {"members": [...], "nextCursor"}. Without q it is
+// one directory page; with q, the people whose names or email contain it
+// (any case), read page after page until memberPageMax are found,
+// memberSearchPages pages are read or the directory ends, and nextCursor
+// continues from there. A login without credentials is
+// provider-not-ready; no answer from the directory 503 provider-unavailable.
+func (h *handler) providerMembers(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	query, cursor := strings.ToLower(strings.TrimSpace(q.Get("q"))), q.Get("cursor")
+	if len(query) > memberQueryMax || len(cursor) > memberCursorMax {
+		writeErrorCode(w, http.StatusBadRequest, "invalid", "the search or the cursor is too long")
+		return
+	}
+	p, err := h.db.LoginProvider(r.PathValue("id"))
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	s, err := h.setupSlack(p)
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	tenant := q.Get("tenant")
+	if tenant == "" && len(p.Tenants) > 0 {
+		tenant = p.Tenants[0].ID
+	}
+	if !slices.Contains(tenantIDs(p), tenant) {
+		writeErrorCode(w, http.StatusBadRequest, "invalid", "this login does not admit that workspace")
+		return
+	}
+	bound, err := h.db.ProviderSubjects(p.ID)
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	picked, err := h.pickedSet(p.ID)
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), setupCallTimeout)
+	defer cancel()
+	out := []memberOut{}
+	for page := 0; ; page++ {
+		members, next, err := s.List(ctx, tenant, cursor)
+		if err != nil {
+			writeRefusal(w, providerFault(err, "listing members", func(string) error { return errProviderUnavailable }))
+			return
+		}
+		for _, m := range members {
+			if query != "" && !strings.Contains(strings.ToLower(m.DisplayName+"\n"+m.RealName+"\n"+m.Email), query) {
+				continue
+			}
+			row := memberOut{Subject: m.Subject, DisplayName: m.DisplayName, RealName: m.RealName, Email: m.Email,
+				Tenant: m.Tenant, State: "none"}
+			if name, ok := bound[m.Subject]; ok {
+				row.State, row.Account = "account", name
+			} else if picked[m.Subject] {
+				row.State = "picked"
+			}
+			out = append(out, row)
+		}
+		cursor = next
+		if query == "" || next == "" || len(out) >= memberPageMax || page+1 >= memberSearchPages {
+			break
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"members": out, "nextCursor": cursor})
+}
+
+// pickedSet is the set of the subjects the login id has picked.
+func (h *handler) pickedSet(id string) (map[string]bool, error) {
+	picks, err := h.db.Picks(id)
+	if err != nil {
+		return nil, err
+	}
+	set := make(map[string]bool, len(picks))
+	for _, k := range picks {
+		set[k.Subject] = true
+	}
+	return set, nil
+}
+
+// pickOut is a pick as the admin screens read it.
+type pickOut struct {
+	Subject     string     `json:"subject"`
+	DisplayName string     `json:"displayName"`
+	Email       string     `json:"email"`
+	QuotaBytes  int64      `json:"quotaBytes"`
+	PickedBy    string     `json:"pickedBy"`
+	PickedAt    time.Time  `json:"pickedAt"`
+	MessagedAt  *time.Time `json:"messagedAt"`
+}
+
+// listPicks is GET /api/login-providers/{id}/picks → {"picks": [...]},
+// oldest first.
+func (h *handler) listPicks(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, err := h.db.LoginProvider(id); err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	picks, err := h.db.Picks(id)
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	out := []pickOut{}
+	for _, k := range picks {
+		out = append(out, pickOut{k.Subject, k.DisplayName, k.Email, k.QuotaBytes, k.PickedBy, k.PickedAt, k.MessagedAt})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"picks": out})
+}
+
+// pickResult is what a pick request did for one person.
+type pickResult struct {
+	Subject  string `json:"subject"`
+	Result   string `json:"result"`
+	Account  string `json:"account,omitempty"`
+	Messaged *bool  `json:"messaged,omitempty"`
+}
+
+// addPicks is POST /api/login-providers/{id}/picks {"subjects": [...],
+// "quotaBytes"}: one to pickBatchMax people, each new pick made with the one
+// quota (at least 0; 400 invalid otherwise). The login needs credentials
+// (provider-not-ready) and the server its sign-in page (setupBase). Each
+// person is answered "has-account" when an account is bound to them;
+// "picked" when already picked, keeping that pick as it is (its quota, who
+// picked them and when, and whether they were sent the link) and sending
+// nothing; "not-a-member" when the directory does not call them a member
+// now; and "picked" otherwise. The directory not answering about anyone is
+// 503 provider-unavailable and picks nobody. With the login on, every new
+// pick is sent the sign-in link (pickMessage) and a pick whose message
+// failed stays; with it off, the new picks wait for it to be turned on and
+// the answer carries "heldUntilOn": true. Each picked person's "messaged"
+// says whether they have been sent the link → {"results": [...],
+// "notMessaged": [the picked subjects not sent the link while the login is
+// on], "signInURL"}.
+func (h *handler) addPicks(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Subjects   []string `json:"subjects"`
+		QuotaBytes *int64   `json:"quotaBytes"`
+	}
+	if !decodeJSONBody(w, r, 64<<10, &req) {
+		return
+	}
+	if len(req.Subjects) == 0 || len(req.Subjects) > pickBatchMax || req.QuotaBytes == nil || *req.QuotaBytes < 0 ||
+		slices.ContainsFunc(req.Subjects, func(s string) bool { return s == "" || len(s) > linkSubjectMax }) {
+		writeErrorCode(w, http.StatusBadRequest, "invalid",
+			`expected {"subjects": ["<the person's id at the login>", ...], "quotaBytes": <bytes, 0 for no limit>}, at most `+
+				strconv.Itoa(pickBatchMax)+` people`)
+		return
+	}
+	p, err := h.db.LoginProvider(r.PathValue("id"))
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	s, err := h.setupSlack(p)
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	base, err := h.setupBase()
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	bound, err := h.db.ProviderSubjects(p.ID)
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	existing, err := h.db.Picks(p.ID)
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	stored := make(map[string]metadb.Pick, len(existing))
+	for _, k := range existing {
+		stored[k.Subject] = k
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), setupCallTimeout)
+	defer cancel()
+	seen := map[string]bool{}
+	results := []pickResult{}
+	fresh := map[string]metadb.Pick{}
+	now := time.Now()
+	for _, subject := range req.Subjects {
+		if seen[subject] {
+			continue
+		}
+		seen[subject] = true
+		if name, ok := bound[subject]; ok {
+			results = append(results, pickResult{Subject: subject, Result: "has-account", Account: name})
+			continue
+		}
+		if k, ok := stored[subject]; ok {
+			messaged := k.MessagedAt != nil
+			results = append(results, pickResult{Subject: subject, Result: "picked", Messaged: &messaged})
+			continue
+		}
+		m, status, err := s.Person(ctx, subject)
+		if status == companylogin.StatusUnknown {
+			log.Printf("company login %s: the directory did not answer at a pick: %v", p.ID, err)
+			writeRefusal(w, errProviderUnavailable)
+			return
+		}
+		if status != companylogin.StatusMember {
+			results = append(results, pickResult{Subject: subject, Result: "not-a-member"})
+			continue
+		}
+		name := m.RealName
+		if name == "" {
+			name = m.DisplayName
+		}
+		fresh[subject] = metadb.Pick{ProviderID: p.ID, Subject: subject, DisplayName: name, Email: m.Email,
+			QuotaBytes: *req.QuotaBytes, PickedBy: reqUser(r).Username, PickedAt: now}
+		results = append(results, pickResult{Subject: subject, Result: "picked"})
+	}
+	for _, res := range results {
+		if k, ok := fresh[res.Subject]; ok {
+			if err := h.db.PutPick(k); err != nil {
+				writeRefusal(w, err)
+				return
+			}
+		}
+	}
+	signIn, server := signInURL(base), serverName(base)
+	// The picks are stored, so their messages go even when the caller has
+	// gone; each answers in the result whether it went.
+	mctx, mcancel := context.WithTimeout(context.WithoutCancel(r.Context()), pickMessagesTimeout)
+	defer mcancel()
+	notMessaged := []string{}
+	for i, res := range results {
+		if res.Result != "picked" {
+			continue
+		}
+		if k, ok := fresh[res.Subject]; ok {
+			sent := p.Enabled && h.sendPickMessage(mctx, s, p, k, server, signIn) == nil
+			results[i].Messaged = &sent
+		}
+		if p.Enabled && !*results[i].Messaged {
+			notMessaged = append(notMessaged, res.Subject)
+		}
+	}
+	out := map[string]any{"results": results, "notMessaged": notMessaged, "signInURL": signIn}
+	if !p.Enabled {
+		out["heldUntilOn"] = true
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// sendPickMessage sends the picked person k the sign-in link and records
+// when; a failure is logged and answered.
+func (h *handler) sendPickMessage(ctx context.Context, s *slack.Slack, p metadb.LoginProvider, k metadb.Pick, server, signIn string) error {
+	if err := s.Message(ctx, k.Subject, pickMessage(k.DisplayName, server, providerName(p), signIn)); err != nil {
+		log.Printf("company login %s: the sign-in message to a picked person was not sent: %v", p.ID, err)
+		return err
+	}
+	if err := h.db.MarkPickMessaged(p.ID, k.Subject, time.Now()); err != nil {
+		log.Printf("company login %s: recording a sent message: %v", p.ID, err)
+	}
+	return nil
+}
+
+// messageWaitingPicks sends the sign-in link to every pick of the login p
+// not yet sent it, as turning the login on does, within
+// pickMessagesTimeout, and answers how many went and the subjects that did
+// not. A login whose directory cannot be built sends nothing.
+func (h *handler) messageWaitingPicks(ctx context.Context, p metadb.LoginProvider) (sent int, failed []string) {
+	failed = []string{}
+	picks, err := h.db.Picks(p.ID)
+	if err != nil {
+		log.Printf("company login %s: reading the picks to message: %v", p.ID, err)
+		return 0, failed
+	}
+	var waiting []metadb.Pick
+	for _, k := range picks {
+		if k.MessagedAt == nil {
+			waiting = append(waiting, k)
+		}
+	}
+	if len(waiting) == 0 {
+		return 0, failed
+	}
+	s, err := h.setupSlack(p)
+	base, berr := h.setupBase()
+	if err != nil || berr != nil {
+		log.Printf("company login %s: the waiting picks were not messaged: %v %v", p.ID, err, berr)
+		for _, k := range waiting {
+			failed = append(failed, k.Subject)
+		}
+		return 0, failed
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pickMessagesTimeout)
+	defer cancel()
+	for _, k := range waiting {
+		if h.sendPickMessage(ctx, s, p, k, serverName(base), signInURL(base)) == nil {
+			sent++
+		} else {
+			failed = append(failed, k.Subject)
+		}
+	}
+	return sent, failed
+}
+
+// messagePick is POST /api/login-providers/{id}/picks/{subject}/message: the
+// picked person is sent the sign-in link again. Someone not picked is 404
+// not-found; a login that is off provider-not-ready (turning it on sends
+// the link); within pickMessageEvery of the last message to them 429
+// rate-limited with Retry-After; a message that does not go 503
+// provider-unavailable → {"messaged": true}.
+func (h *handler) messagePick(w http.ResponseWriter, r *http.Request) {
+	p, err := h.db.LoginProvider(r.PathValue("id"))
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	k, err := h.db.PickOf(p.ID, r.PathValue("subject"))
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	if !p.Enabled {
+		writeRefusal(w, providerNotReady(p.Label))
+		return
+	}
+	if k.MessagedAt != nil {
+		if wait := k.MessagedAt.Add(pickMessageEvery).Sub(time.Now()); wait > 0 {
+			writeRetry(w, http.StatusTooManyRequests, "rate-limited", "This person was just sent the link. Try again in a minute.",
+				max(int(wait.Round(time.Second)/time.Second), 1))
+			return
+		}
+	}
+	s, err := h.setupSlack(p)
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	base, err := h.setupBase()
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), setupCallTimeout)
+	defer cancel()
+	if err := h.sendPickMessage(ctx, s, p, k, serverName(base), signInURL(base)); err != nil {
+		writeErrorCode(w, http.StatusServiceUnavailable, "provider-unavailable",
+			"The message was not sent. Copy the sign-in link to them instead.")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"messaged": true})
+}
+
+// removePick is DELETE /api/login-providers/{id}/picks/{subject}: the pick
+// is gone, and the person gets no account at their first sign-in → 204,
+// also for someone not picked.
+func (h *handler) removePick(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, err := h.db.LoginProvider(id); err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	if err := h.db.DeletePick(id, r.PathValue("subject")); err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// providerAnnouncement is GET /api/login-providers/{id}/announcement: the
+// text an administrator posts to the company when the login creates
+// accounts on its own, answered whether or not it does → {"text"}. The
+// server must have its sign-in page (setupBase).
+func (h *handler) providerAnnouncement(w http.ResponseWriter, r *http.Request) {
+	p, err := h.db.LoginProvider(r.PathValue("id"))
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	base, err := h.setupBase()
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"text": announcementText(serverName(base), providerName(p), signInURL(base))})
+}

@@ -3,14 +3,10 @@ package api
 import (
 	"context"
 	"errors"
-	"log"
 	"net/http"
 	"slices"
-	"strconv"
-	"strings"
 	"time"
 
-	companylogin "hyperdrop/server/internal/login"
 	"hyperdrop/server/internal/login/slack"
 	"hyperdrop/server/internal/metadb"
 )
@@ -26,22 +22,8 @@ import (
 // code. Every write to a login forgets the provider the registry built from
 // it (loginRegistry.forget). No answer carries a secret or a token.
 
-const (
-	// pickBatchMax bounds the people one request picks.
-	pickBatchMax = 50
-	// tenantsMax bounds the workspaces one request ticks.
-	tenantsMax = 500
-	// pickMessageEvery is how soon a picked person may be sent the sign-in
-	// link again.
-	pickMessageEvery = time.Minute
-	// memberQueryMax bounds a member search.
-	memberQueryMax = 100
-	// memberCursorMax bounds the directory cursor a request carries.
-	memberCursorMax = 1024
-	// pickMessagesTimeout bounds the messages one pick request sends
-	// together; a message past it is reported not sent.
-	pickMessagesTimeout = 30 * time.Second
-)
+// tenantsMax bounds the workspaces one request ticks.
+const tenantsMax = 500
 
 var (
 	errMatchFirst = refuse(http.StatusConflict, "match-first",
@@ -59,32 +41,45 @@ type tenantOut struct {
 // field but the secrets, how many accounts sign in with it alone
 // (accounts, the ones turning it off signs out), and, while the server can
 // host the setup, its redirect address, its app's manifest and the link that
-// creates the app (notReady names what is missing otherwise).
+// creates the app (notReady names what is missing otherwise). While pasted
+// credentials wait for the administrator, pendingWorkspace names the
+// workspace they were verified to reach.
 type providerOut struct {
-	ID                  string      `json:"id"`
-	Kind                string      `json:"kind"`
-	Name                string      `json:"name"`
-	Label               string      `json:"label"`
-	Issuer              string      `json:"issuer"`
-	ClientID            string      `json:"clientId"`
-	EnterpriseID        string      `json:"enterpriseId"`
-	AutoCreate          bool        `json:"autoCreate"`
-	Enabled             bool        `json:"enabled"`
-	DefaultQuotaBytes   int64       `json:"defaultQuotaBytes"`
-	CreatedAt           time.Time   `json:"createdAt"`
-	VerifiedAt          *time.Time  `json:"verifiedAt"`
-	HasCredentials      bool        `json:"hasCredentials"`
-	HasPending          bool        `json:"hasPending"`
-	NeedsRedirect       string      `json:"needsRedirect"`
-	UnknownSince        *time.Time  `json:"unknownSince"`
-	Tenants             []tenantOut `json:"tenants"`
-	VerifiedRedirectURL string      `json:"verifiedRedirectURL"`
-	MatchDone           bool        `json:"matchDone"`
-	Accounts            int         `json:"accounts"`
-	RedirectURL         string      `json:"redirectURL,omitempty"`
-	Manifest            string      `json:"manifest,omitempty"`
-	CreateAppURL        string      `json:"createAppURL,omitempty"`
-	NotReady            string      `json:"notReady,omitempty"`
+	ID                  string               `json:"id"`
+	Kind                string               `json:"kind"`
+	Name                string               `json:"name"`
+	Label               string               `json:"label"`
+	Issuer              string               `json:"issuer"`
+	ClientID            string               `json:"clientId"`
+	EnterpriseID        string               `json:"enterpriseId"`
+	AutoCreate          bool                 `json:"autoCreate"`
+	Enabled             bool                 `json:"enabled"`
+	DefaultQuotaBytes   int64                `json:"defaultQuotaBytes"`
+	CreatedAt           time.Time            `json:"createdAt"`
+	VerifiedAt          *time.Time           `json:"verifiedAt"`
+	HasCredentials      bool                 `json:"hasCredentials"`
+	HasPending          bool                 `json:"hasPending"`
+	NeedsRedirect       string               `json:"needsRedirect"`
+	UnknownSince        *time.Time           `json:"unknownSince"`
+	Tenants             []tenantOut          `json:"tenants"`
+	VerifiedRedirectURL string               `json:"verifiedRedirectURL"`
+	MatchDone           bool                 `json:"matchDone"`
+	Accounts            int                  `json:"accounts"`
+	RedirectURL         string               `json:"redirectURL,omitempty"`
+	Manifest            string               `json:"manifest,omitempty"`
+	CreateAppURL        string               `json:"createAppURL,omitempty"`
+	NotReady            string               `json:"notReady,omitempty"`
+	PendingWorkspace    *pendingWorkspaceOut `json:"pendingWorkspace,omitempty"`
+}
+
+// pendingWorkspaceOut is the workspace pending credentials reach: a workspace (id,
+// name), of an organisation when enterpriseId is set, or an organisation
+// alone (id empty, name the organisation's).
+type pendingWorkspaceOut struct {
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	EnterpriseID   string `json:"enterpriseId,omitempty"`
+	EnterpriseName string `json:"enterpriseName,omitempty"`
 }
 
 func (h *handler) providerOut(p metadb.LoginProvider) (providerOut, error) {
@@ -101,6 +96,18 @@ func (h *handler) providerOut(p metadb.LoginProvider) (providerOut, error) {
 		return out, err
 	}
 	out.Accounts = n
+	if p.HasPending {
+		pc, err := h.db.PendingCredentials(p.ID)
+		if err != nil {
+			return out, err
+		}
+		ws := pc.Workspace
+		name := ws.Name
+		if ws.TeamID == "" {
+			name = ws.EnterpriseName
+		}
+		out.PendingWorkspace = &pendingWorkspaceOut{ws.TeamID, name, ws.EnterpriseID, ws.EnterpriseName}
+	}
 	base, redirect, err := h.setupAddresses(p.ID)
 	var rf *refusal
 	switch {
@@ -116,9 +123,19 @@ func (h *handler) providerOut(p metadb.LoginProvider) (providerOut, error) {
 	return out, nil
 }
 
-// writeProvider answers the login id as providerOut, with extra fields
+// providerAnswer is providerOut with what a PATCH did beside it: how many
+// accounts turning the login off signed out, and how many waiting picks
+// turning it on sent the sign-in link, with the ones it did not reach.
+type providerAnswer struct {
+	providerOut
+	SignedOut   *int     `json:"signedOut,omitempty"`
+	Messaged    *int     `json:"messaged,omitempty"`
+	NotMessaged []string `json:"notMessaged,omitempty"`
+}
+
+// writeProvider answers the login id as providerOut, with extra's fields
 // beside it.
-func (h *handler) writeProvider(w http.ResponseWriter, status int, id string, extra map[string]any) {
+func (h *handler) writeProvider(w http.ResponseWriter, status int, id string, extra providerAnswer) {
 	p, err := h.db.LoginProvider(id)
 	if err != nil {
 		writeRefusal(w, err)
@@ -129,14 +146,8 @@ func (h *handler) writeProvider(w http.ResponseWriter, status int, id string, ex
 		writeRefusal(w, err)
 		return
 	}
-	if len(extra) == 0 {
-		writeJSON(w, status, out)
-		return
-	}
-	writeJSON(w, status, struct {
-		providerOut
-		SignedOut any `json:"signedOut,omitempty"`
-	}{out, extra["signedOut"]})
+	extra.providerOut = out
+	writeJSON(w, status, extra)
 }
 
 // listLoginProviders is GET /api/login-providers → {"providers": [...]}.
@@ -160,7 +171,7 @@ func (h *handler) listLoginProviders(w http.ResponseWriter, r *http.Request) {
 
 // getLoginProvider is GET /api/login-providers/{id} → providerOut.
 func (h *handler) getLoginProvider(w http.ResponseWriter, r *http.Request) {
-	h.writeProvider(w, http.StatusOK, r.PathValue("id"), nil)
+	h.writeProvider(w, http.StatusOK, r.PathValue("id"), providerAnswer{})
 }
 
 // createLoginProvider is POST /api/login-providers {"kind",
@@ -191,7 +202,7 @@ func (h *handler) createLoginProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.logins.forget(p.ID)
-	h.writeProvider(w, http.StatusCreated, p.ID, nil)
+	h.writeProvider(w, http.StatusCreated, p.ID, providerAnswer{})
 }
 
 // patchLoginProvider is PATCH /api/login-providers/{id} {"autoCreate",
@@ -204,8 +215,12 @@ func (h *handler) createLoginProvider(w http.ResponseWriter, r *http.Request) {
 // and provider-not-ready without verified credentials or with the server
 // unable to host the login (setupBase). A change of "enabled" then takes the
 // step-up. Turning the login off signs out every account that signs in with
-// it alone (never an administrator); the answer is providerOut, with
-// "signedOut" (how many) when "enabled" was sent false.
+// it alone (never an administrator); turning it on, once that is stored,
+// sends the sign-in link to every pick not yet sent it
+// (messageWaitingPicks; a failed message never undoes it). The answer is
+// providerOut, with "signedOut" (how many) when "enabled" was sent false,
+// and "messaged" (how many) and "notMessaged" (the subjects the link did
+// not reach) when it was sent true.
 func (h *handler) patchLoginProvider(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		AutoCreate        *bool  `json:"autoCreate"`
@@ -281,7 +296,7 @@ func (h *handler) patchLoginProvider(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	var extra map[string]any
+	var extra providerAnswer
 	if req.Enabled != nil {
 		signedOut, err := h.db.SetProviderEnabled(id, *req.Enabled)
 		switch {
@@ -294,8 +309,11 @@ func (h *handler) patchLoginProvider(w http.ResponseWriter, r *http.Request) {
 			writeRefusal(w, err)
 			return
 		}
-		if !*req.Enabled {
-			extra = map[string]any{"signedOut": signedOut}
+		if *req.Enabled {
+			sent, failed := h.messageWaitingPicks(r.Context(), p)
+			extra.Messaged, extra.NotMessaged = &sent, failed
+		} else {
+			extra.SignedOut = &signedOut
 		}
 	}
 	h.writeProvider(w, http.StatusOK, id, extra)
@@ -366,14 +384,18 @@ type credentialsOut struct {
 // request is 400 invalid; an unknown login 404; the server unable to host
 // the login provider-not-ready (setupAddresses); nothing pending 404
 // not-found; nothing stored for "tenants" alone provider-not-ready. The bot
-// token is then verified with the provider (400 credentials-refused, 503
-// provider-unavailable). An organisation install without a tick answers 200
+// token is then verified with the provider (400 invalid when it refuses it,
+// 503 provider-unavailable when it does not answer); pending values must
+// still reach the workspace they reached when they were pasted (400
+// invalid). An organisation install without a tick answers 200
 // {"saved": false} with the choices and stores nothing; each ticked
 // workspace must be one of the choices and answer the provider (400
-// invalid). Then the step-up, and the credentials, the ticked workspaces and
-// the redirect address they were verified with are stored (409
-// tenant-mismatch for another workspace than the one bound accounts belong
-// to), dropping any pending ones → 200 {"saved": true, ...}.
+// invalid). While accounts are bound to the login, another workspace than
+// the one they belong to is 409 tenant-mismatch (metadb.TenantsMismatch).
+// Only then the step-up, and the credentials, the ticked workspaces and the
+// redirect address they were verified with are stored in one write, which
+// checks the workspace again and drops any pending values → 200
+// {"saved": true, ...}.
 func (h *handler) postProviderCredentials(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ClientID       string   `json:"clientId"`
@@ -409,6 +431,7 @@ func (h *handler) postProviderCredentials(w http.ResponseWriter, r *http.Request
 		return
 	}
 	clientID, secrets := req.ClientID, metadb.ProviderSecrets{ClientSecret: req.ClientSecret, RosterToken: req.RosterToken}
+	var pasted *metadb.PendingWorkspace
 	switch {
 	case req.ConfirmPending:
 		pc, err := h.db.PendingCredentials(id)
@@ -421,6 +444,7 @@ func (h *handler) postProviderCredentials(w http.ResponseWriter, r *http.Request
 			return
 		}
 		clientID, secrets = pc.ClientID, metadb.ProviderSecrets{ClientSecret: pc.ClientSecret, RosterToken: pc.RosterToken}
+		pasted = &pc.Workspace
 	case !typed:
 		if !p.HasCredentials {
 			writeRefusal(w, providerNotReady(p.Label))
@@ -439,6 +463,11 @@ func (h *handler) postProviderCredentials(w http.ResponseWriter, r *http.Request
 		writeRefusal(w, err)
 		return
 	}
+	if pasted != nil && (pasted.TeamID != ws.TeamID || pasted.EnterpriseID != ws.EnterpriseID) {
+		writeErrorCode(w, http.StatusBadRequest, "invalid",
+			"These details reach another workspace than when they were pasted. Ask for them to be pasted again.")
+		return
+	}
 	out := credentialsOut{Workspace: workspaceOut{ws.TeamID, workspaceName(ws), ws.EnterpriseID, ws.EnterpriseName}, Choices: []tenantOut{}}
 	for _, c := range choices {
 		out.Choices = append(out.Choices, tenantOut{c.TeamID, c.Name})
@@ -452,6 +481,13 @@ func (h *handler) postProviderCredentials(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusOK, out)
 		return
 	}
+	if n, err := h.db.ProviderIdentityCount(id); err != nil {
+		writeRefusal(w, err)
+		return
+	} else if n > 0 && metadb.TenantsMismatch(p, ws.EnterpriseID, tenants) {
+		writeRefusal(w, metadb.ErrTenantMismatch)
+		return
+	}
 	if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
@@ -460,11 +496,7 @@ func (h *handler) postProviderCredentials(w http.ResponseWriter, r *http.Request
 	if label == "" {
 		label = tenants[0].Label
 	}
-	if err := h.db.SetProviderCredentials(id, clientID, label, ws.EnterpriseID, tenants, secrets, time.Now()); err != nil {
-		writeRefusal(w, err)
-		return
-	}
-	if err := h.db.SetProviderRedirectURL(id, redirect); err != nil {
+	if err := h.db.SetProviderCredentials(id, clientID, label, ws.EnterpriseID, tenants, secrets, redirect, time.Now()); err != nil {
 		writeRefusal(w, err)
 		return
 	}
@@ -551,9 +583,6 @@ func (h *handler) deleteProviderCredentials(w http.ResponseWriter, r *http.Reque
 	}
 	defer h.logins.forget(id)
 	n, err := h.db.ClearProviderCredentials(id)
-	if err == nil {
-		err = h.db.SetProviderRedirectURL(id, "")
-	}
 	if err != nil {
 		writeRefusal(w, err)
 		return
@@ -601,316 +630,4 @@ func (h *handler) postSetupLink(w http.ResponseWriter, r *http.Request) {
 	server := serverName(base)
 	writeJSON(w, http.StatusOK, map[string]string{"url": link,
 		"request": setupRequest(providerKindNames[p.Kind], server, slackCreateAppURL(slackManifest(server, redirect)), link)})
-}
-
-// memberOut is one person of the directory, with whether they have an
-// account here (state account, with its name), are picked, or neither.
-type memberOut struct {
-	Subject     string `json:"subject"`
-	DisplayName string `json:"displayName"`
-	RealName    string `json:"realName"`
-	Email       string `json:"email"`
-	Tenant      string `json:"tenant"`
-	State       string `json:"state"`
-	Account     string `json:"account,omitempty"`
-}
-
-// providerMembers is GET /api/login-providers/{id}/members?q=&cursor=&tenant=:
-// one page of the directory of the workspace tenant (the login's first when
-// none is named; one it does not admit is 400 invalid) from cursor, holding
-// only the people the membership rule admits (no guests, bots, invites or
-// deactivated people), narrowed to those whose names or email contain q
-// (any case) → {"members": [...], "nextCursor"}. A login without
-// credentials is provider-not-ready; no answer from the directory 503
-// provider-unavailable.
-func (h *handler) providerMembers(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	query, cursor := strings.ToLower(strings.TrimSpace(q.Get("q"))), q.Get("cursor")
-	if len(query) > memberQueryMax || len(cursor) > memberCursorMax {
-		writeErrorCode(w, http.StatusBadRequest, "invalid", "the search or the cursor is too long")
-		return
-	}
-	p, err := h.db.LoginProvider(r.PathValue("id"))
-	if err != nil {
-		writeRefusal(w, err)
-		return
-	}
-	s, err := h.setupSlack(p)
-	if err != nil {
-		writeRefusal(w, err)
-		return
-	}
-	tenant := q.Get("tenant")
-	if tenant == "" && len(p.Tenants) > 0 {
-		tenant = p.Tenants[0].ID
-	}
-	if !slices.Contains(tenantIDs(p), tenant) {
-		writeErrorCode(w, http.StatusBadRequest, "invalid", "this login does not admit that workspace")
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), setupCallTimeout)
-	defer cancel()
-	members, next, err := s.List(ctx, tenant, cursor)
-	if err != nil {
-		writeRefusal(w, providerFault(err, "listing members", func(string) error { return errProviderUnavailable }))
-		return
-	}
-	bound, err := h.db.ProviderSubjects(p.ID)
-	if err != nil {
-		writeRefusal(w, err)
-		return
-	}
-	picks, err := h.db.Picks(p.ID)
-	if err != nil {
-		writeRefusal(w, err)
-		return
-	}
-	out := []memberOut{}
-	for _, m := range members {
-		if query != "" && !strings.Contains(strings.ToLower(m.DisplayName+"\n"+m.RealName+"\n"+m.Email), query) {
-			continue
-		}
-		row := memberOut{Subject: m.Subject, DisplayName: m.DisplayName, RealName: m.RealName, Email: m.Email, Tenant: m.Tenant, State: "none"}
-		if name, ok := bound[m.Subject]; ok {
-			row.State, row.Account = "account", name
-		} else if slices.ContainsFunc(picks, func(k metadb.Pick) bool { return k.Subject == m.Subject }) {
-			row.State = "picked"
-		}
-		out = append(out, row)
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"members": out, "nextCursor": next})
-}
-
-// pickOut is a pick as the admin screens read it.
-type pickOut struct {
-	Subject     string     `json:"subject"`
-	DisplayName string     `json:"displayName"`
-	Email       string     `json:"email"`
-	QuotaBytes  int64      `json:"quotaBytes"`
-	PickedBy    string     `json:"pickedBy"`
-	PickedAt    time.Time  `json:"pickedAt"`
-	MessagedAt  *time.Time `json:"messagedAt"`
-}
-
-// listPicks is GET /api/login-providers/{id}/picks → {"picks": [...]},
-// oldest first.
-func (h *handler) listPicks(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if _, err := h.db.LoginProvider(id); err != nil {
-		writeRefusal(w, err)
-		return
-	}
-	picks, err := h.db.Picks(id)
-	if err != nil {
-		writeRefusal(w, err)
-		return
-	}
-	out := []pickOut{}
-	for _, k := range picks {
-		out = append(out, pickOut{k.Subject, k.DisplayName, k.Email, k.QuotaBytes, k.PickedBy, k.PickedAt, k.MessagedAt})
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"picks": out})
-}
-
-// pickResult is what a pick request did for one person.
-type pickResult struct {
-	Subject  string `json:"subject"`
-	Result   string `json:"result"`
-	Account  string `json:"account,omitempty"`
-	Messaged *bool  `json:"messaged,omitempty"`
-}
-
-// addPicks is POST /api/login-providers/{id}/picks {"subjects": [...],
-// "quotaBytes"}: one to pickBatchMax people, each picked with the one quota
-// (at least 0; 400 invalid otherwise). The login needs credentials
-// (provider-not-ready) and the server its sign-in page (setupBase). Each
-// person is answered "has-account" when an account is bound to them,
-// "not-a-member" when the directory does not call them a member now, and
-// "picked" otherwise; the directory not answering about anyone is 503
-// provider-unavailable and picks nobody. Every picked person is then sent the
-// sign-in link (pickMessage); "messaged" says whether it went, and a pick
-// whose message failed stays → {"results": [...], "notMessaged": [subjects],
-// "signInURL"}.
-func (h *handler) addPicks(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Subjects   []string `json:"subjects"`
-		QuotaBytes *int64   `json:"quotaBytes"`
-	}
-	if !decodeJSONBody(w, r, 64<<10, &req) {
-		return
-	}
-	if len(req.Subjects) == 0 || len(req.Subjects) > pickBatchMax || req.QuotaBytes == nil || *req.QuotaBytes < 0 ||
-		slices.ContainsFunc(req.Subjects, func(s string) bool { return s == "" || len(s) > linkSubjectMax }) {
-		writeErrorCode(w, http.StatusBadRequest, "invalid",
-			`expected {"subjects": ["<the person's id at the login>", ...], "quotaBytes": <bytes, 0 for no limit>}, at most `+
-				strconv.Itoa(pickBatchMax)+` people`)
-		return
-	}
-	p, err := h.db.LoginProvider(r.PathValue("id"))
-	if err != nil {
-		writeRefusal(w, err)
-		return
-	}
-	s, err := h.setupSlack(p)
-	if err != nil {
-		writeRefusal(w, err)
-		return
-	}
-	base, err := h.setupBase()
-	if err != nil {
-		writeRefusal(w, err)
-		return
-	}
-	bound, err := h.db.ProviderSubjects(p.ID)
-	if err != nil {
-		writeRefusal(w, err)
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), setupCallTimeout)
-	defer cancel()
-	seen := map[string]bool{}
-	results := []pickResult{}
-	var picked []metadb.Pick
-	now := time.Now()
-	for _, subject := range req.Subjects {
-		if seen[subject] {
-			continue
-		}
-		seen[subject] = true
-		if name, ok := bound[subject]; ok {
-			results = append(results, pickResult{Subject: subject, Result: "has-account", Account: name})
-			continue
-		}
-		m, status, err := s.Person(ctx, subject)
-		if status == companylogin.StatusUnknown {
-			log.Printf("company login %s: the directory did not answer at a pick: %v", p.ID, err)
-			writeRefusal(w, errProviderUnavailable)
-			return
-		}
-		if status != companylogin.StatusMember {
-			results = append(results, pickResult{Subject: subject, Result: "not-a-member"})
-			continue
-		}
-		name := m.RealName
-		if name == "" {
-			name = m.DisplayName
-		}
-		picked = append(picked, metadb.Pick{ProviderID: p.ID, Subject: subject, DisplayName: name, Email: m.Email,
-			QuotaBytes: *req.QuotaBytes, PickedBy: reqUser(r).Username, PickedAt: now})
-		results = append(results, pickResult{Subject: subject, Result: "picked"})
-	}
-	for _, k := range picked {
-		if err := h.db.PutPick(k); err != nil {
-			writeRefusal(w, err)
-			return
-		}
-	}
-	signIn, server := signInURL(base), serverName(base)
-	// The picks are stored, so their messages go even when the caller has
-	// gone; each answers in the result whether it went.
-	mctx, mcancel := context.WithTimeout(context.WithoutCancel(r.Context()), pickMessagesTimeout)
-	defer mcancel()
-	notMessaged := []string{}
-	for i := range results {
-		if results[i].Result != "picked" {
-			continue
-		}
-		k := picked[slices.IndexFunc(picked, func(k metadb.Pick) bool { return k.Subject == results[i].Subject })]
-		sent := h.sendPickMessage(mctx, s, p, k, server, signIn) == nil
-		results[i].Messaged = &sent
-		if !sent {
-			notMessaged = append(notMessaged, k.Subject)
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"results": results, "notMessaged": notMessaged, "signInURL": signIn})
-}
-
-// sendPickMessage sends the picked person k the sign-in link and records
-// when; a failure is logged and answered.
-func (h *handler) sendPickMessage(ctx context.Context, s *slack.Slack, p metadb.LoginProvider, k metadb.Pick, server, signIn string) error {
-	if err := s.Message(ctx, k.Subject, pickMessage(k.DisplayName, server, providerName(p), signIn)); err != nil {
-		log.Printf("company login %s: the sign-in message to a picked person was not sent: %v", p.ID, err)
-		return err
-	}
-	if err := h.db.MarkPickMessaged(p.ID, k.Subject, time.Now()); err != nil {
-		log.Printf("company login %s: recording a sent message: %v", p.ID, err)
-	}
-	return nil
-}
-
-// messagePick is POST /api/login-providers/{id}/picks/{subject}/message: the
-// picked person is sent the sign-in link again. Someone not picked is 404
-// not-found; within pickMessageEvery of the last message to them 429
-// rate-limited with Retry-After; a message that does not go 503
-// provider-unavailable → {"messaged": true}.
-func (h *handler) messagePick(w http.ResponseWriter, r *http.Request) {
-	p, err := h.db.LoginProvider(r.PathValue("id"))
-	if err != nil {
-		writeRefusal(w, err)
-		return
-	}
-	k, err := h.db.PickOf(p.ID, r.PathValue("subject"))
-	if err != nil {
-		writeRefusal(w, err)
-		return
-	}
-	if k.MessagedAt != nil {
-		if wait := k.MessagedAt.Add(pickMessageEvery).Sub(time.Now()); wait > 0 {
-			writeRetry(w, http.StatusTooManyRequests, "rate-limited", "This person was just sent the link. Try again in a minute.",
-				max(int(wait.Round(time.Second)/time.Second), 1))
-			return
-		}
-	}
-	s, err := h.setupSlack(p)
-	if err != nil {
-		writeRefusal(w, err)
-		return
-	}
-	base, err := h.setupBase()
-	if err != nil {
-		writeRefusal(w, err)
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), setupCallTimeout)
-	defer cancel()
-	if err := h.sendPickMessage(ctx, s, p, k, serverName(base), signInURL(base)); err != nil {
-		writeErrorCode(w, http.StatusServiceUnavailable, "provider-unavailable",
-			"The message was not sent. Copy the sign-in link to them instead.")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]bool{"messaged": true})
-}
-
-// removePick is DELETE /api/login-providers/{id}/picks/{subject}: the pick
-// is gone, and the person gets no account at their first sign-in
-// → 204, also for someone not picked.
-func (h *handler) removePick(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if _, err := h.db.LoginProvider(id); err != nil {
-		writeRefusal(w, err)
-		return
-	}
-	if err := h.db.DeletePick(id, r.PathValue("subject")); err != nil {
-		writeRefusal(w, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
-// providerAnnouncement is GET /api/login-providers/{id}/announcement: the
-// text an administrator posts to the company when the login creates
-// accounts on its own → {"text"}. The server must have its sign-in page
-// (setupBase).
-func (h *handler) providerAnnouncement(w http.ResponseWriter, r *http.Request) {
-	p, err := h.db.LoginProvider(r.PathValue("id"))
-	if err != nil {
-		writeRefusal(w, err)
-		return
-	}
-	base, err := h.setupBase()
-	if err != nil {
-		writeRefusal(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]string{"text": announcementText(serverName(base), providerName(p), signInURL(base))})
 }

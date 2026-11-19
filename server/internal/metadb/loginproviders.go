@@ -68,18 +68,31 @@ type LoginProvider struct {
 type ProviderSecrets struct{ ClientSecret, RosterToken string }
 
 // PendingCredentials are the three values an invited person pasted through a
-// setup link, held until an administrator accepts them. StorePendingCredentials
-// sets At to the time it stores them and ignores the value passed in.
+// setup link, with the workspace they were verified to reach then, held until
+// an administrator accepts them. StorePendingCredentials sets At to the time
+// it stores them and ignores the value passed in.
 type PendingCredentials struct {
 	ClientID, ClientSecret, RosterToken string
+	Workspace                           PendingWorkspace
 	At                                  time.Time
 }
 
+// PendingWorkspace is what pending credentials were verified to be installed
+// in: a workspace (TeamID, Name), which belongs to an organisation when
+// EnterpriseID is set, or an organisation alone (TeamID empty).
+type PendingWorkspace struct {
+	TeamID, Name, EnterpriseID, EnterpriseName string
+}
+
 type pendingJSON struct {
-	ClientID     string `json:"clientId"`
-	ClientSecret string `json:"clientSecret"`
-	RosterToken  string `json:"rosterToken"`
-	At           int64  `json:"at"`
+	ClientID       string `json:"clientId"`
+	ClientSecret   string `json:"clientSecret"`
+	RosterToken    string `json:"rosterToken"`
+	TeamID         string `json:"teamId,omitempty"`
+	TeamName       string `json:"teamName,omitempty"`
+	EnterpriseID   string `json:"enterpriseId,omitempty"`
+	EnterpriseName string `json:"enterpriseName,omitempty"`
+	At             int64  `json:"at"`
 }
 
 const providerCols = `id, kind, label, issuer, client_id, enterprise_id, auto_create, default_quota_bytes,
@@ -217,12 +230,14 @@ func (db *DB) ProviderSecrets(id string) (ProviderSecrets, error) {
 	return s, nil
 }
 
-// SetProviderCredentials stores credentials the caller has verified: it seals
-// the secrets, replaces the tenants, stamps verified_at and drops any pending
+// SetProviderCredentials stores credentials the caller has verified with the
+// redirect address redirectURL: it seals the secrets, replaces the tenants,
+// records the redirect address, stamps verified_at and drops any pending
 // credentials. An empty tenant set is refused. With identities bound it
 // refuses ErrTenantMismatch when the enterprise id differs or the new tenants
-// share no id with the stored ones (or none are stored).
-func (db *DB) SetProviderCredentials(id, clientID, label, enterpriseID string, tenants []LoginTenant, s ProviderSecrets, now time.Time) error {
+// share no id with the stored ones (or none are stored), TenantsMismatch.
+func (db *DB) SetProviderCredentials(id, clientID, label, enterpriseID string, tenants []LoginTenant, s ProviderSecrets,
+	redirectURL string, now time.Time) error {
 	if len(tenants) == 0 {
 		return errors.New("metadb: a company login needs at least one tenant")
 	}
@@ -243,12 +258,13 @@ func (db *DB) SetProviderCredentials(id, clientID, label, enterpriseID string, t
 		if err := tx.QueryRow(`SELECT count(*) FROM user_identities WHERE provider_id = ?`, id).Scan(&identities); err != nil {
 			return err
 		}
-		if identities > 0 && tenantsMismatch(cur, enterpriseID, tenants) {
+		if identities > 0 && TenantsMismatch(cur, enterpriseID, tenants) {
 			return ErrTenantMismatch
 		}
 		if _, err := tx.Exec(`UPDATE login_providers SET client_id = ?, label = ?, enterprise_id = ?,
-			client_secret_sealed = ?, roster_token_sealed = ?, verified_at = ?, pending_credentials_sealed = NULL
-			WHERE id = ?`, clientID, label, nullIfEmpty(enterpriseID), secret, roster, toNS(now), id); err != nil {
+			client_secret_sealed = ?, roster_token_sealed = ?, verified_at = ?, pending_credentials_sealed = NULL,
+			redirect_url = ? WHERE id = ?`, clientID, label, nullIfEmpty(enterpriseID), secret, roster, toNS(now),
+			nullIfEmpty(redirectURL), id); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`DELETE FROM login_provider_tenants WHERE provider_id = ?`, id); err != nil {
@@ -264,7 +280,10 @@ func (db *DB) SetProviderCredentials(id, clientID, label, enterpriseID string, t
 	})
 }
 
-func tenantsMismatch(cur LoginProvider, enterpriseID string, tenants []LoginTenant) bool {
+// TenantsMismatch reports whether credentials for the organisation
+// enterpriseID admitting tenants belong to another workspace than the stored
+// provider cur: another organisation, or no tenant in common.
+func TenantsMismatch(cur LoginProvider, enterpriseID string, tenants []LoginTenant) bool {
 	if cur.EnterpriseID != enterpriseID {
 		return true
 	}
@@ -305,7 +324,7 @@ func signOutProviderOnly(tx *sql.Tx, id string) (int, error) {
 }
 
 // ClearProviderCredentials removes the client id, both sealed secrets, the
-// pending credentials and verified_at, keeping the tenants and enterprise id
+// pending credentials, the verified redirect address and verified_at, keeping the tenants and enterprise id
 // that record which workspace the bound identities belong to, and signs out every provider-only account of the
 // provider (never an administrator), answering how many.
 func (db *DB) ClearProviderCredentials(id string) (signedOut int, err error) {
@@ -317,7 +336,8 @@ func (db *DB) ClearProviderCredentials(id string) (signedOut int, err error) {
 			return err
 		}
 		_, err = tx.Exec(`UPDATE login_providers SET client_id = NULL, client_secret_sealed = NULL,
-			roster_token_sealed = NULL, pending_credentials_sealed = NULL, verified_at = NULL WHERE id = ?`, id)
+			roster_token_sealed = NULL, pending_credentials_sealed = NULL, verified_at = NULL, redirect_url = NULL
+			WHERE id = ?`, id)
 		return err
 	})
 	return signedOut, err
@@ -447,7 +467,9 @@ func (db *DB) SetupLinkProvider(raw string, now time.Time) (p LoginProvider, err
 // StorePendingCredentials seals the pasted values for the provider the link
 // opens, replacing any pending ones, and spends the link.
 func (db *DB) StorePendingCredentials(raw string, p PendingCredentials, now time.Time) error {
-	body, err := json.Marshal(pendingJSON{p.ClientID, p.ClientSecret, p.RosterToken, toNS(now)})
+	w := p.Workspace
+	body, err := json.Marshal(pendingJSON{p.ClientID, p.ClientSecret, p.RosterToken, w.TeamID, w.Name, w.EnterpriseID,
+		w.EnterpriseName, toNS(now)})
 	if err != nil {
 		return err
 	}
@@ -487,7 +509,8 @@ func (db *DB) PendingCredentials(id string) (PendingCredentials, error) {
 	if err := json.Unmarshal(body, &j); err != nil {
 		return PendingCredentials{}, volsecret.ErrUnreadable
 	}
-	return PendingCredentials{j.ClientID, j.ClientSecret, j.RosterToken, fromNS(j.At)}, nil
+	return PendingCredentials{j.ClientID, j.ClientSecret, j.RosterToken,
+		PendingWorkspace{j.TeamID, j.TeamName, j.EnterpriseID, j.EnterpriseName}, fromNS(j.At)}, nil
 }
 
 // DropPendingCredentials discards the credentials waiting for the
@@ -500,12 +523,6 @@ func (db *DB) DropPendingCredentials(id string) error {
 // configured with; "" clears it.
 func (db *DB) SetNeedsRedirect(id, url string) error {
 	return db.updateProvider(id, `UPDATE login_providers SET needs_redirect = ? WHERE id = ?`, nullIfEmpty(url), id)
-}
-
-// SetProviderRedirectURL records the redirect address the provider's
-// credentials were verified with; "" clears it.
-func (db *DB) SetProviderRedirectURL(id, url string) error {
-	return db.updateProvider(id, `UPDATE login_providers SET redirect_url = ? WHERE id = ?`, nullIfEmpty(url), id)
 }
 
 // SetProviderMatchDone records whether an administrator has passed or

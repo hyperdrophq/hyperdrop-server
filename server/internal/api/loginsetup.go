@@ -195,13 +195,13 @@ func providerFault(err error, what string, refused func(code string) error) erro
 }
 
 // verifyCredentials checks the bot token against Slack (slack.Verify) and
-// answers what it is installed in: a token Slack refuses is 400
-// credentials-refused, no answer provider-unavailable.
+// answers what it is installed in: a token Slack refuses is 400 invalid, no
+// answer provider-unavailable.
 func (h *handler) verifyCredentials(ctx context.Context, kind, token string) (slack.Workspace, []slack.LoginTenantChoice, error) {
 	ws, choices, err := slack.Verify(ctx, h.logins.endpoints, token)
 	if err != nil {
 		return ws, nil, providerFault(err, "verifying credentials", func(code string) error {
-			return refuse(http.StatusBadRequest, "credentials-refused",
+			return refuse(http.StatusBadRequest, "invalid",
 				providerKindNames[kind]+" refused these details ("+code+"). Check the bot token and try again.")
 		})
 	}
@@ -272,10 +272,10 @@ func (h *handler) loginSetupInfo(w http.ResponseWriter, r *http.Request) {
 // loginSetupSubmit is POST /api/web/login-setup/{token}
 // {"clientId", "clientSecret", "rosterToken"}, the paste page's answer. The
 // three values (each at most setupValueMax bytes) are verified with the
-// provider (verifyCredentials: 400 credentials-refused, 503
-// provider-unavailable) and then stored as the login's pending credentials,
-// which spends the link; an administrator confirms them before they are
-// used. → {"workspace": "<the verified workspace's name>"}. The link's
+// provider (verifyCredentials: 400 invalid, 503 provider-unavailable) and
+// then stored as the login's pending credentials, with the workspace they
+// reach, which spends the link; an administrator sees that workspace and
+// confirms them before they are used. → {"workspace": "<the verified workspace's name>"}. The link's
 // refusals are loginSetupInfo's, and a refused or unverified paste leaves
 // the link unspent.
 func (h *handler) loginSetupSubmit(w http.ResponseWriter, r *http.Request) {
@@ -316,7 +316,8 @@ func (h *handler) loginSetupSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.db.StorePendingCredentials(raw, metadb.PendingCredentials{ClientID: req.ClientID,
-		ClientSecret: req.ClientSecret, RosterToken: req.RosterToken}, now); err != nil {
+		ClientSecret: req.ClientSecret, RosterToken: req.RosterToken, Workspace: metadb.PendingWorkspace{
+			TeamID: ws.TeamID, Name: ws.Name, EnterpriseID: ws.EnterpriseID, EnterpriseName: ws.EnterpriseName}}, now); err != nil {
 		writeRefusal(w, err)
 		return
 	}

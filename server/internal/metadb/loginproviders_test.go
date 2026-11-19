@@ -24,7 +24,7 @@ func provisioned(t *testing.T, db *DB) LoginProvider {
 	t.Helper()
 	p := newProvider(t, db)
 	err := db.SetProviderCredentials(p.ID, "client-1", "Example", "", []LoginTenant{{ID: "T1", Label: "Example"}},
-		ProviderSecrets{ClientSecret: "the-client-secret", RosterToken: "the-roster-token"}, loginNow)
+		ProviderSecrets{ClientSecret: "the-client-secret", RosterToken: "the-roster-token"}, "", loginNow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestProviderSealsNeedTheVolumeKey(t *testing.T) {
 	if _, err := as.ProviderSecrets(p.ID); !errors.Is(err, ErrNoVolumeKey) {
 		t.Fatalf("err = %v, want ErrNoVolumeKey", err)
 	}
-	if err := as.SetProviderCredentials(p.ID, "c", "l", "", []LoginTenant{{ID: "T1"}}, ProviderSecrets{ClientSecret: "x"}, loginNow); !errors.Is(err, ErrNoVolumeKey) {
+	if err := as.SetProviderCredentials(p.ID, "c", "l", "", []LoginTenant{{ID: "T1"}}, ProviderSecrets{ClientSecret: "x"}, "", loginNow); !errors.Is(err, ErrNoVolumeKey) {
 		t.Fatalf("seal: err = %v, want ErrNoVolumeKey", err)
 	}
 }
@@ -167,20 +167,20 @@ func TestDifferentWorkspaceRefusedWhileIdentitiesExist(t *testing.T) {
 	p := provisioned(t, db)
 	s := ProviderSecrets{ClientSecret: "s", RosterToken: "r"}
 	same := []LoginTenant{{ID: "T1", Label: "Renamed"}, {ID: "T2", Label: "Second"}}
-	if err := db.SetProviderCredentials(p.ID, "c2", "L", "", same, s, loginNow); err != nil {
+	if err := db.SetProviderCredentials(p.ID, "c2", "L", "", same, s, "", loginNow); err != nil {
 		t.Fatalf("no identities, overlapping: %v", err)
 	}
-	if err := db.SetProviderCredentials(p.ID, "c2", "L", "", []LoginTenant{{ID: "T9", Label: "x"}}, s, loginNow); err != nil {
+	if err := db.SetProviderCredentials(p.ID, "c2", "L", "", []LoginTenant{{ID: "T9", Label: "x"}}, s, "", loginNow); err != nil {
 		t.Fatalf("no identities, different: %v", err)
 	}
 	bindIdentity(t, db, p.ID, "alice", true)
-	if err := db.SetProviderCredentials(p.ID, "c3", "L", "", []LoginTenant{{ID: "T1", Label: "x"}}, s, loginNow); !errors.Is(err, ErrTenantMismatch) {
+	if err := db.SetProviderCredentials(p.ID, "c3", "L", "", []LoginTenant{{ID: "T1", Label: "x"}}, s, "", loginNow); !errors.Is(err, ErrTenantMismatch) {
 		t.Fatalf("different team: err = %v, want ErrTenantMismatch", err)
 	}
-	if err := db.SetProviderCredentials(p.ID, "c3", "L", "", []LoginTenant{{ID: "T9", Label: "x"}, {ID: "T5", Label: "y"}}, s, loginNow); err != nil {
+	if err := db.SetProviderCredentials(p.ID, "c3", "L", "", []LoginTenant{{ID: "T9", Label: "x"}, {ID: "T5", Label: "y"}}, s, "", loginNow); err != nil {
 		t.Fatalf("shared tenant: %v", err)
 	}
-	if err := db.SetProviderCredentials(p.ID, "c3", "L", "E1", []LoginTenant{{ID: "T9", Label: "x"}}, s, loginNow); !errors.Is(err, ErrTenantMismatch) {
+	if err := db.SetProviderCredentials(p.ID, "c3", "L", "E1", []LoginTenant{{ID: "T9", Label: "x"}}, s, "", loginNow); !errors.Is(err, ErrTenantMismatch) {
 		t.Fatalf("different enterprise: err = %v, want ErrTenantMismatch", err)
 	}
 }
@@ -247,7 +247,8 @@ func TestPendingCredentialsWaitForTheAdmin(t *testing.T) {
 	db := openTest(t)
 	p := newProvider(t, db)
 	raw, _ := db.MintSetupLink(p.ID, loginNow)
-	if err := db.StorePendingCredentials(raw, PendingCredentials{ClientID: "c", ClientSecret: "s", RosterToken: "r"}, loginNow); err != nil {
+	ws := PendingWorkspace{TeamID: "T1", Name: "Acme", EnterpriseID: "E1", EnterpriseName: "Acme Org"}
+	if err := db.StorePendingCredentials(raw, PendingCredentials{ClientID: "c", ClientSecret: "s", RosterToken: "r", Workspace: ws}, loginNow); err != nil {
 		t.Fatal(err)
 	}
 	got, err := db.LoginProvider(p.ID)
@@ -258,7 +259,7 @@ func TestPendingCredentialsWaitForTheAdmin(t *testing.T) {
 		t.Fatalf("secrets = %+v, %v", s, err)
 	}
 	pc, err := db.PendingCredentials(p.ID)
-	if err != nil || pc.ClientID != "c" || pc.ClientSecret != "s" || pc.RosterToken != "r" || !pc.At.Equal(loginNow) {
+	if err != nil || pc.ClientID != "c" || pc.ClientSecret != "s" || pc.RosterToken != "r" || pc.Workspace != ws || !pc.At.Equal(loginNow) {
 		t.Fatalf("pending = %+v, %v", pc, err)
 	}
 	if err := db.DropPendingCredentials(p.ID); err != nil {
@@ -271,7 +272,7 @@ func TestPendingCredentialsWaitForTheAdmin(t *testing.T) {
 	if err := db.StorePendingCredentials(raw, PendingCredentials{ClientID: "c"}, loginNow); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.SetProviderCredentials(p.ID, "c", "L", "", []LoginTenant{{ID: "T1", Label: "x"}}, ProviderSecrets{ClientSecret: "s"}, loginNow); err != nil {
+	if err := db.SetProviderCredentials(p.ID, "c", "L", "", []LoginTenant{{ID: "T1", Label: "x"}}, ProviderSecrets{ClientSecret: "s"}, "", loginNow); err != nil {
 		t.Fatal(err)
 	}
 	got, _ = db.LoginProvider(p.ID)
@@ -318,13 +319,13 @@ func TestClearedProviderKeepsItsWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := ProviderSecrets{ClientSecret: "s", RosterToken: "r"}
-	if err := db.SetProviderCredentials(p.ID, "c", "L", "", []LoginTenant{{ID: "T9", Label: "x"}}, s, loginNow); !errors.Is(err, ErrTenantMismatch) {
+	if err := db.SetProviderCredentials(p.ID, "c", "L", "", []LoginTenant{{ID: "T9", Label: "x"}}, s, "", loginNow); !errors.Is(err, ErrTenantMismatch) {
 		t.Fatalf("different team: err = %v, want ErrTenantMismatch", err)
 	}
-	if err := db.SetProviderCredentials(p.ID, "c", "L", "", []LoginTenant{{ID: "T1", Label: "x"}}, s, loginNow); err != nil {
+	if err := db.SetProviderCredentials(p.ID, "c", "L", "", []LoginTenant{{ID: "T1", Label: "x"}}, s, "", loginNow); err != nil {
 		t.Fatalf("same team: %v", err)
 	}
-	if err := db.SetProviderCredentials(p.ID, "c", "L", "", nil, s, loginNow); err == nil {
+	if err := db.SetProviderCredentials(p.ID, "c", "L", "", nil, s, "", loginNow); err == nil {
 		t.Fatal("an empty tenant set was accepted")
 	}
 }
@@ -363,14 +364,16 @@ func TestProviderRedirectAndMatchStep(t *testing.T) {
 	if p.RedirectURL != "" || p.MatchDone {
 		t.Fatalf("new provider = %+v", p)
 	}
-	if err := db.SetProviderRedirectURL(p.ID, "https://x.test/login/"+p.ID+"/callback"); err != nil {
+	redirect := "https://x.test/login/" + p.ID + "/callback"
+	if err := db.SetProviderCredentials(p.ID, "c", "L", "", []LoginTenant{{ID: "T1", Label: "x"}},
+		ProviderSecrets{ClientSecret: "s", RosterToken: "r"}, redirect, loginNow); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.SetProviderMatchDone(p.ID, true); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := db.LoginProvider(p.ID)
-	if got.RedirectURL != "https://x.test/login/"+p.ID+"/callback" || !got.MatchDone {
+	if got.RedirectURL != redirect || !got.MatchDone {
 		t.Fatalf("provider = %+v", got)
 	}
 	if err := db.SetProviderMatchDone(p.ID, false); err != nil {
@@ -379,10 +382,14 @@ func TestProviderRedirectAndMatchStep(t *testing.T) {
 	if got, _ := db.LoginProvider(p.ID); got.MatchDone {
 		t.Fatal("match step still done")
 	}
-	for _, err := range []error{db.SetProviderRedirectURL("x", ""), db.SetProviderMatchDone("x", true)} {
-		if !errors.Is(err, ErrNoSuchProvider) {
-			t.Fatalf("err = %v, want ErrNoSuchProvider", err)
-		}
+	if _, err := db.ClearProviderCredentials(p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := db.LoginProvider(p.ID); got.RedirectURL != "" {
+		t.Fatalf("the redirect address outlived the credentials: %q", got.RedirectURL)
+	}
+	if err := db.SetProviderMatchDone("x", true); !errors.Is(err, ErrNoSuchProvider) {
+		t.Fatalf("err = %v, want ErrNoSuchProvider", err)
 	}
 }
 

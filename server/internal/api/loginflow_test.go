@@ -51,7 +51,7 @@ func setUpSlack(t *testing.T, f webFixture, autoCreate bool) (*slacktest.Fake, s
 	}
 	if err := f.db.SetProviderCredentials(p.ID, slacktest.ClientID, providerLabel, "",
 		[]metadb.LoginTenant{{ID: slacktest.Team, Label: slacktest.TeamName}},
-		metadb.ProviderSecrets{ClientSecret: slacktest.ClientSecret, RosterToken: slacktest.BotToken}, now); err != nil {
+		metadb.ProviderSecrets{ClientSecret: slacktest.ClientSecret, RosterToken: slacktest.BotToken}, "", now); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.db.SetProviderAdmission(p.ID, autoCreate, 1<<30); err != nil {
