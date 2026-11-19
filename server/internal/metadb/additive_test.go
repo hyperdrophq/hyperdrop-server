@@ -122,7 +122,9 @@ var addedObjects = [][2]string{{"index", "tokens_push"}, {"index", "tokens_user"
 	{"table", "device_links"}, {"index", "device_links_user"}, {"index", "files_fold"}, {"index", "folders_fold"},
 	{"table", "sign_in_events"}, {"index", "sign_in_events_approver"}, {"index", "sign_in_events_user"},
 	{"table", "file_links"}, {"index", "file_links_file"}, {"table", "activity_spans"}, {"index", "activity_spans_token_end"},
-	{"index", "shares_owner_search"}}
+	{"index", "shares_owner_search"},
+	{"table", "login_providers"}, {"table", "login_provider_tenants"}, {"table", "user_identities"},
+	{"index", "user_identities_user"}, {"index", "user_identities_due"}, {"table", "login_picks"}, {"table", "login_starts"}}
 
 func hasObject(t *testing.T, dir, typ, name string) bool {
 	t.Helper()

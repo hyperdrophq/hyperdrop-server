@@ -1027,3 +1027,102 @@ func TestDropRetiredDropsTheUnreadHashIndex(t *testing.T) {
 		t.Fatalf("integrity_check = %q, %v", integrity, err)
 	}
 }
+
+// A volume holding company-login rows is served by the previous release: it
+// lists the accounts, refuses a password against a provider-only account's
+// hash, creates a share, and this tree reads every row back unchanged.
+func TestThePreviousReleaseServesAVolumeWithLoginTables(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.CreateUser("alice", "pw-alice", RoleUser, Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.CreateUser("carol", "pw-carol", RoleUser, Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`UPDATE users SET password_hash = '!provider', sign_in_off_at = 1700000000 WHERE username = 'carol'`,
+		`INSERT INTO login_providers (id, kind, label, issuer, client_id, client_secret_sealed, roster_token_sealed, enterprise_id,
+			auto_create, default_quota_bytes, default_groups, enabled, created_at, verified_at, pending_credentials_sealed,
+			redirect_url, needs_redirect, match_done, setup_link_hash, setup_link_expires_at, unknown_since)
+			VALUES ('p1', 'slack', 'Acme', 'https://slack.com', 'cid', x'0102', x'0304', 'E1', 1, 1000, 'g1', 1, 1700000001,
+			1700000002, x'05', 'https://x/cb', 'https://y/cb', 1, 'hash1', 1700000003, 1700000004)`,
+		`INSERT INTO login_provider_tenants (provider_id, tenant, label) VALUES ('p1', 'T1', 'Acme team')`,
+		`INSERT INTO user_identities (provider_id, subject, username, email, display_name, bound_at, last_check_at, last_check)
+			VALUES ('p1', 'U1', 'carol', 'carol@acme.test', 'Carol', 1700000005, 1700000006, 'ok')`,
+		`INSERT INTO login_picks (provider_id, subject, display_name, email, quota_bytes, picked_by, picked_at, messaged_at)
+			VALUES ('p1', 'U2', 'Dan', 'dan@acme.test', 500, 'alice', 1700000007, 1700000008)`,
+		`INSERT INTO login_starts (id, provider_id, state_hash, nonce, pkce_verifier_sealed, purpose, username, keep,
+			verified_subject, verified_email, verified_name, next_step, created_at, expires_at)
+			VALUES ('s1', 'p1', 'sh1', 'n1', x'06', 'sign-in', 'alice', 1, 'U3', 'e@acme.test', 'Eve', 'choose', 1700000009, 1700000010)`,
+	} {
+		if _, err := db.w.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	rows := func(db *DB) []string {
+		t.Helper()
+		var out []string
+		for _, q := range []string{
+			`SELECT quote(id)||quote(kind)||quote(label)||quote(issuer)||quote(client_id)||quote(client_secret_sealed)||quote(roster_token_sealed)||quote(enterprise_id)||quote(auto_create)||quote(default_quota_bytes)||quote(default_groups)||quote(enabled)||quote(created_at)||quote(verified_at)||quote(pending_credentials_sealed)||quote(redirect_url)||quote(needs_redirect)||quote(match_done)||quote(setup_link_hash)||quote(setup_link_expires_at)||quote(unknown_since) FROM login_providers`,
+			`SELECT quote(provider_id)||quote(tenant)||quote(label) FROM login_provider_tenants`,
+			`SELECT quote(provider_id)||quote(subject)||quote(username)||quote(email)||quote(display_name)||quote(bound_at)||quote(last_check_at)||quote(last_check) FROM user_identities`,
+			`SELECT quote(provider_id)||quote(subject)||quote(display_name)||quote(email)||quote(quota_bytes)||quote(picked_by)||quote(picked_at)||quote(messaged_at) FROM login_picks`,
+			`SELECT quote(id)||quote(provider_id)||quote(state_hash)||quote(nonce)||quote(pkce_verifier_sealed)||quote(purpose)||quote(username)||quote(keep)||quote(verified_subject)||quote(verified_email)||quote(verified_name)||quote(next_step)||quote(created_at)||quote(expires_at) FROM login_starts`,
+			`SELECT quote(username)||quote(password_hash)||quote(sign_in_off_at) FROM users ORDER BY username`,
+		} {
+			r, err := db.w.Query(q)
+			if err != nil {
+				t.Fatalf("%s: %v", q, err)
+			}
+			for r.Next() {
+				var s string
+				if err := r.Scan(&s); err != nil {
+					t.Fatal(err)
+				}
+				out = append(out, s)
+			}
+			r.Close()
+		}
+		return out
+	}
+	before := rows(db)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	prev, err := prevrelease.Open(dir)
+	if err != nil {
+		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+	}
+	users, err := prev.Users()
+	if err != nil || len(users) != 2 {
+		t.Fatalf("server %s lists %d accounts: %v", prevrelease.Version, len(users), err)
+	}
+	if _, err := prev.Authenticate("carol", "any password"); !errors.Is(err, prevrelease.ErrBadCredentials) {
+		t.Fatalf("server %s authenticates the provider-only account: %v", prevrelease.Version, err)
+	}
+	if _, err := prev.CreateShare(prevrelease.CreateOptions{Name: "Notes", Owner: "alice",
+		Files: []prevrelease.PendingFile{{Path: "notes.txt", Size: 2}}}); err != nil {
+		t.Fatalf("server %s creates a share: %v", prevrelease.Version, err)
+	}
+	if err := prev.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatalf("this tree reopens the volume server %s served: %v", prevrelease.Version, err)
+	}
+	defer db.Close()
+	if after := rows(db); !slices.Equal(before, after) {
+		t.Fatalf("rows changed across the rollback:\n before %q\n after  %q", before, after)
+	}
+	var dangling int
+	if err := db.w.QueryRow(`SELECT count(*) FROM pragma_foreign_key_check`).Scan(&dangling); err != nil || dangling != 0 {
+		t.Fatalf("foreign_key_check: %d dangling, %v", dangling, err)
+	}
+}

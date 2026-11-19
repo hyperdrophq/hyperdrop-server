@@ -19,7 +19,8 @@ CREATE TABLE users (
   totp_last_step     INTEGER NOT NULL DEFAULT 0,
   invite_hash        TEXT,                       -- the one-time sign-in's hash; NULL = none
   invite_expires_at  INTEGER,
-  totp_pending       TEXT                        -- a replace in progress: <hex SHA-256 of totp_secret>:<sealed new secret>; NULL = none; ADDITIVE at stamp 1 (additive.go)
+  totp_pending       TEXT,                       -- a replace in progress: <hex SHA-256 of totp_secret>:<sealed new secret>; NULL = none; ADDITIVE at stamp 1 (additive.go)
+  sign_in_off_at     INTEGER                     -- when an administrator turned this account's sign-in off; NULL = on; ADDITIVE at stamp 1 (additive.go)
 ) STRICT, WITHOUT ROWID;
 
 CREATE TABLE user_source_roots (                 -- admin-set linked-share allowlist
@@ -306,4 +307,42 @@ CREATE TABLE activity_spans (                    -- when a token's computer saw 
   end_at   INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX activity_spans_token_end ON activity_spans(token_id, end_at);
+
+-- Company login: providers, their tenants, bound identities, roster picks and sign-in starts. ADDITIVE at stamp 1 (additive.go).
+CREATE TABLE login_providers (
+  id TEXT PRIMARY KEY, kind TEXT NOT NULL, label TEXT NOT NULL, issuer TEXT NOT NULL,
+  client_id TEXT, client_secret_sealed BLOB, roster_token_sealed BLOB, enterprise_id TEXT,
+  auto_create INTEGER NOT NULL DEFAULT 0, default_quota_bytes INTEGER NOT NULL,
+  default_groups TEXT, enabled INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL,
+  verified_at INTEGER, pending_credentials_sealed BLOB, redirect_url TEXT, needs_redirect TEXT, match_done INTEGER,
+  setup_link_hash TEXT UNIQUE, setup_link_expires_at INTEGER, unknown_since INTEGER
+) STRICT, WITHOUT ROWID;
+CREATE TABLE login_provider_tenants (
+  provider_id TEXT NOT NULL REFERENCES login_providers ON DELETE CASCADE,
+  tenant TEXT NOT NULL, label TEXT NOT NULL, PRIMARY KEY (provider_id, tenant)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE user_identities (
+  provider_id TEXT NOT NULL REFERENCES login_providers ON DELETE RESTRICT,
+  subject TEXT NOT NULL,
+  username TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
+  email TEXT, display_name TEXT, bound_at INTEGER NOT NULL,
+  last_check_at INTEGER, last_check TEXT,
+  PRIMARY KEY (provider_id, subject), UNIQUE (provider_id, username)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX user_identities_user ON user_identities(username);
+CREATE INDEX user_identities_due ON user_identities(provider_id, last_check_at);
+CREATE TABLE login_picks (
+  provider_id TEXT NOT NULL REFERENCES login_providers ON DELETE CASCADE,
+  subject TEXT NOT NULL, display_name TEXT, email TEXT, quota_bytes INTEGER NOT NULL,
+  picked_by TEXT NOT NULL, picked_at INTEGER NOT NULL, messaged_at INTEGER,
+  PRIMARY KEY (provider_id, subject)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE login_starts (
+  id TEXT PRIMARY KEY,
+  provider_id TEXT NOT NULL REFERENCES login_providers ON DELETE CASCADE,
+  state_hash TEXT NOT NULL UNIQUE, nonce TEXT NOT NULL, pkce_verifier_sealed BLOB,
+  purpose TEXT NOT NULL, username TEXT REFERENCES users ON DELETE CASCADE,
+  keep INTEGER NOT NULL, verified_subject TEXT, verified_email TEXT, verified_name TEXT,
+  next_step TEXT, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
 `
