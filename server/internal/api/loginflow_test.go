@@ -142,10 +142,17 @@ func (s slackFlow) atSlack(t *testing.T, startRec *httptest.ResponseRecorder, su
 	if startRec.Code != http.StatusFound {
 		t.Fatalf("start = %d %s, want 302 to Slack", startRec.Code, startRec.Body)
 	}
+	return s.authorizeAt(t, startRec.Header().Get("Location"), subject)
+}
+
+// authorizeAt takes the browser to the fake's authorize address authURL as
+// subject, and answers where the fake sends it back to.
+func (s slackFlow) authorizeAt(t *testing.T, authURL, subject string) *url.URL {
+	t.Helper()
 	s.fake.NextSignIn(subject)
 	client := *s.fake.Endpoints().HTTPClient
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	resp, err := client.Get(startRec.Header().Get("Location"))
+	resp, err := client.Get(authURL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -863,9 +870,9 @@ func loginStartRows(t *testing.T, dir string) int {
 	return n
 }
 
-// One address holds a bounded number of sign-ins in flight, answered as the
-// phone sign-in answers its own cap, and the stored starts do not grow past
-// it; another address still starts.
+// One address holds a bounded number of sign-ins in flight, and the stored
+// starts do not grow past it; the browser past the cap lands on the sign-in
+// page with locked-out, and another address still starts.
 func TestAStartFloodFromOneAddressIsCapped(t *testing.T) {
 	s := newSlackFlow(t, true)
 	addr := from("198.51.100.30:5000")
@@ -876,9 +883,9 @@ func TestAStartFloodFromOneAddressIsCapped(t *testing.T) {
 	}
 	for i := 0; i < 5; i++ {
 		rec, cookie := s.start(t, false, addr)
-		if rec.Code != http.StatusTooManyRequests || errCode(t, rec.Body.String()) != "locked-out" ||
-			rec.Header().Get("Retry-After") == "" || cookie != "" {
-			t.Fatalf("a start past the address's cap = %d %s, want 429 locked-out with Retry-After", rec.Code, rec.Body)
+		landsOn(t, rec, "/app/sign-in?login=locked-out")
+		if cookie != "" {
+			t.Fatalf("a start past the address's cap set %v", rec.Header().Values("Set-Cookie"))
 		}
 	}
 	if n := loginStartRows(t, s.f.dir); n != loginStartsPerAddress {
@@ -951,7 +958,7 @@ func TestRefusalsThatAreNoGuessesLockNothing(t *testing.T) {
 
 // Guessed callbacks block the address's company sign-in, without the
 // provider being asked, and leave its password sign-in alone.
-func TestGuessedCallbacksBlockOnlyTheCallbackLane(t *testing.T) {
+func TestGuessedCallbacksBlockOnlyTheCallbackLockout(t *testing.T) {
 	s := newSlackFlow(t, true)
 	addr := from("198.51.100.70:5000")
 	back := &url.URL{Path: "/login/" + s.id + "/callback", RawQuery: "code=c&state=s"}
@@ -963,5 +970,5 @@ func TestGuessedCallbacksBlockOnlyTheCallbackLane(t *testing.T) {
 	s.fake.Down(true)
 	landsOn(t, s.callback(t, back, cookie, addr), "/app/sign-in?login=login-expired")
 	s.fake.Down(false)
-	signsInWithAPassword(t, s, addr, "with the callback lane blocked")
+	signsInWithAPassword(t, s, addr, "with the callback lockout blocking the address")
 }

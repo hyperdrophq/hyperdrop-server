@@ -21,34 +21,39 @@ import (
 // GET /login/{id}/callback; a sign-in that needs one more answer (whether
 // to create an account, or an admin's authenticator code) is parked under
 // the same state and finished by POST /api/web/login/choose or
-// POST /api/web/login/code. The raw state lives only in the browser's
-// loginCookie; the database keeps its hash (metadb/loginstarts.go). Every
-// address the server sends the browser to inside the web client is built by
-// webPath from fixed paths: nothing a request carries is ever a redirect
-// target. No state, code or token is ever logged.
+// POST /api/web/login/code. A signed-in account connecting its identity
+// (loginconnect.go) starts from its own route and comes back to the same
+// callback. The raw state lives only in the browser's loginCookie; the
+// database keeps its hash (metadb/loginstarts.go). Every address the server
+// sends the browser to inside the web client is built by webPath from fixed
+// paths: nothing a request carries is ever a redirect target. No state,
+// code or token is ever logged.
 
 const (
 	// loginCookie carries the raw state of the browser's sign-in in flight:
 	// host-only on the app origin, Secure, HttpOnly, and SameSite=Lax so the
 	// provider's top-level GET back to the callback carries it.
 	loginCookie = "__Host-hd_login"
-	// purposeSignIn is a start that signs a browser in.
-	purposeSignIn = "sign-in"
+	// purposeSignIn is a start that signs a browser in; purposeConnect one
+	// that binds the account the start names to the person (loginconnect.go).
+	purposeSignIn  = "sign-in"
+	purposeConnect = "connect"
 	// loginFinishTimeout bounds the callback's calls to the provider: the
 	// code exchange and the signing keys at Finish, and the directory at
 	// Check, each held to its own 5 s by the provider package.
 	loginFinishTimeout = 20 * time.Second
 	// loginRefusalTarget is what a refused callback counts as a wrong guess
-	// at on its address's lane (loginGuessPrefix).
+	// at on its address's callback lockout (loginGuessPrefix).
 	loginRefusalTarget = "company-login"
-	// loginGuessPrefix starts the key a callback's guesses count under: the
-	// address key, apart from the address's password sign-ins, with the
-	// same limit and block. Only a callback that guessed (a sign-in state
-	// that is missing, unknown, expired or not this browser's, or a proof
-	// that does not hold) counts, so an office's colleagues refused for who
-	// they are, or a provider outage, lock nobody out of anything, and a
-	// burst of forged callbacks locks an address out of company sign-in,
-	// never out of signing in with a password.
+	// loginGuessPrefix starts the key a callback's guesses count under, the
+	// callback lockout: the address key, apart from the address's password
+	// sign-ins, with the same limit and block. Only a callback that guessed
+	// (a sign-in state that is missing, unknown, expired or not this
+	// browser's, or a proof that does not hold) counts, so an office's
+	// colleagues refused for who they are, or a provider outage, lock
+	// nobody out of anything, and a burst of forged callbacks locks an
+	// address out of company sign-in, never out of signing in with a
+	// password.
 	loginGuessPrefix = "login:"
 )
 
@@ -250,12 +255,33 @@ func loginCookieValue(r *http.Request) string {
 	return ""
 }
 
-// toSignIn ends a sign-in the browser is navigating through: it drops the
-// sign-in cookie and sends the browser to the web client's sign-in page
+// The web client's pages a company login lands the browser on: a sign-in
+// on the sign-in page, a connect on the account page.
+const (
+	signInPage  = "/sign-in"
+	accountPage = "/account"
+)
+
+// landingPage is the web client's page a start of purpose lands on.
+func landingPage(purpose string) string {
+	if purpose == purposeConnect {
+		return accountPage
+	}
+	return signInPage
+}
+
+// toSignIn ends a sign-in the browser is navigating through on the sign-in
+// page (toLoginPage).
+func toSignIn(w http.ResponseWriter, r *http.Request, err error) {
+	toLoginPage(w, r, signInPage, err)
+}
+
+// toLoginPage ends a company login the browser is navigating through: it
+// drops the sign-in cookie and sends the browser to the web client's page
 // with err's code, and with the reason a no-access refusal names. An error
 // without a code (a fault of this server, logged by refusalOf) lands as
 // "error".
-func toSignIn(w http.ResponseWriter, r *http.Request, err error) {
+func toLoginPage(w http.ResponseWriter, r *http.Request, page string, err error) {
 	clearLoginCookie(w)
 	rf := refusalOf(err)
 	q := url.Values{"login": {rf.code}}
@@ -265,7 +291,7 @@ func toSignIn(w http.ResponseWriter, r *http.Request, err error) {
 	if reason, ok := rf.extra["reason"].(string); ok {
 		q.Set("reason", reason)
 	}
-	toWebClient(w, r, "/sign-in?"+q.Encode())
+	toWebClient(w, r, page+"?"+q.Encode())
 }
 
 // loginReady reports whether p takes a sign-in from the browser: on, with
@@ -307,12 +333,11 @@ func (h *handler) loginOptions(w http.ResponseWriter, r *http.Request) {
 
 // loginStart is GET /login/{id}/start?keep=0|1&purpose=sign-in, a
 // top-level navigation from the sign-in page: it stores a sign-in in
-// flight under a new random state, sets the sign-in cookie to it and sends
-// the browser to the provider's page with that state and a nonce. keep=1
-// asks for a kept session. A login that cannot take a sign-in now lands on
-// the sign-in page with provider-not-ready. The starts in flight are capped
-// per address and per network (loginStartBook) and on the server
-// (metadb.LoginStartsMax), each answered as refuseLoginStartHeld says.
+// flight (beginLogin), sets the sign-in cookie to its state and sends the
+// browser to the provider's page. keep=1 asks for a kept session. A login
+// that cannot take a sign-in now lands on the sign-in page with
+// provider-not-ready, and a browser past its address's cap with locked-out;
+// past the server's cap the answer is 503 (writeLoginStartHeld).
 func (h *handler) loginStart(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	q := r.URL.Query()
@@ -320,56 +345,101 @@ func (h *handler) loginStart(w http.ResponseWriter, r *http.Request) {
 		toSignIn(w, r, errLoginMismatch)
 		return
 	}
-	id := r.PathValue("id")
-	prov, _, p, err := h.logins.provider(id)
-	if errors.Is(err, metadb.ErrNoSuchProvider) || errors.Is(err, metadb.ErrProviderNotReady) || (err == nil && !loginReady(p)) {
-		toSignIn(w, r, providerNotReady(p.Label))
-		return
+	prov, _, p, err := h.readyLogin(r.PathValue("id"))
+	if errors.Is(err, metadb.ErrNoSuchProvider) {
+		err = providerNotReady("")
 	}
 	if err != nil {
 		toSignIn(w, r, err)
 		return
 	}
-	redirect, err := h.redirectURL(id)
-	if err != nil {
-		toSignIn(w, r, providerNotReady(p.Label))
+	now := time.Now()
+	authURL, state, err := h.beginLogin(r, prov, p, metadb.LoginStart{Purpose: purposeSignIn, Keep: q.Get("keep") == "1"}, now)
+	var held *loginStartHeld
+	switch {
+	case errors.As(err, &held) && held.full:
+		writeLoginStartHeld(w, held, now)
 		return
+	case errors.As(err, &held):
+		toWebClient(w, r, signInPage+"?login=locked-out")
+		return
+	case err != nil:
+		toSignIn(w, r, err)
+		return
+	}
+	setLoginCookie(w, state)
+	http.Redirect(w, r, authURL, http.StatusFound)
+}
+
+// readyLogin answers the company login id when it takes a sign-in now. An
+// unknown id is metadb.ErrNoSuchProvider; a login that is off, holds no
+// verified credentials, owes its provider a redirect address or is of a
+// kind this server does not name is the provider-not-ready refusal naming
+// its label.
+func (h *handler) readyLogin(id string) (companylogin.Provider, companylogin.Roster, metadb.LoginProvider, error) {
+	prov, roster, p, err := h.logins.provider(id)
+	if errors.Is(err, metadb.ErrProviderNotReady) || (err == nil && !loginReady(p)) {
+		return nil, nil, p, providerNotReady(p.Label)
+	}
+	return prov, roster, p, err
+}
+
+// loginStartHeld is a start the caps refused: full when the server holds as
+// many sign-ins in flight as it takes, and otherwise until, when the oldest
+// of the caller's address or network runs out.
+type loginStartHeld struct {
+	full  bool
+	until time.Time
+}
+
+func (e *loginStartHeld) Error() string { return "too many sign-ins in flight" }
+
+// beginLogin stores st, a start at the ready login p (readyLogin), under a
+// new random state with a new nonce, and answers the provider's address the
+// browser is sent to and the raw state, which the caller sets in the
+// sign-in cookie. The starts in flight are capped per address and per
+// network (loginStartBook) and on the server (metadb.LoginStartsMax),
+// either refused as a *loginStartHeld. A server that cannot take the
+// browser back (redirectURL) is the provider-not-ready refusal.
+func (h *handler) beginLogin(r *http.Request, prov companylogin.Provider, p metadb.LoginProvider, st metadb.LoginStart,
+	now time.Time) (authURL, state string, err error) {
+	redirect, err := h.redirectURL(p.ID)
+	if err != nil {
+		return "", "", providerNotReady(p.Label)
 	}
 	// Slack takes no PKCE: its PKCE turns the app into a public client for
 	// good, so a Slack start carries no verifier and the server stays a
 	// confidential client with its secret.
 	state, nonce := rand.Text(), rand.Text()
-	now := time.Now()
 	until, ok, err := h.loginStarts.hold(state, clientIP(r), now)
-	if err != nil || !ok {
-		refuseLoginStartHeld(w, err, until, now)
-		return
+	if err != nil {
+		return "", "", &loginStartHeld{full: true}
 	}
-	if _, err := h.db.CreateLoginStart(metadb.LoginStart{ProviderID: id, Nonce: nonce, Purpose: purposeSignIn, Keep: q.Get("keep") == "1"},
-		state, now); err != nil {
+	if !ok {
+		return "", "", &loginStartHeld{until: until}
+	}
+	st.ProviderID, st.Nonce = p.ID, nonce
+	if _, err := h.db.CreateLoginStart(st, state, now); err != nil {
 		h.loginStarts.release(state)
 		if errors.Is(err, metadb.ErrLoginStartsFull) {
-			refuseLoginStartHeld(w, errLoginStartsHeld, until, now)
-			return
+			return "", "", &loginStartHeld{full: true}
 		}
-		toSignIn(w, r, err)
-		return
+		return "", "", err
 	}
-	setLoginCookie(w, state)
-	http.Redirect(w, r, prov.Begin(companylogin.Start{State: state, Nonce: nonce, RedirectURL: redirect, Tenants: tenantIDs(p)}), http.StatusFound)
+	return prov.Begin(companylogin.Start{State: state, Nonce: nonce, RedirectURL: redirect, Tenants: tenantIDs(p)}), state, nil
 }
 
-// refuseLoginStartHeld answers a start the caps refused, as the phone
+// writeLoginStartHeld answers a start the caps refused, as the phone
 // sign-in answers its own: 503 with Retry-After while the server holds as
-// many sign-ins in flight as it takes (err set), and 429 locked-out with
-// Retry-After naming when the oldest of the caller's runs out otherwise.
-func refuseLoginStartHeld(w http.ResponseWriter, err error, until, now time.Time) {
-	if err != nil {
+// many sign-ins in flight as it takes, and 429 locked-out with Retry-After
+// naming when the oldest of the caller's runs out otherwise.
+func writeLoginStartHeld(w http.ResponseWriter, held *loginStartHeld, now time.Time) {
+	if held.full {
 		w.Header().Set("Retry-After", "10")
 		writeError(w, http.StatusServiceUnavailable, "the server is holding too many sign-ins in flight, try again shortly")
 		return
 	}
-	writeLockedOut(w, until, now, "too many sign-ins in flight from your address, try again later")
+	writeLockedOut(w, held.until, now, "too many sign-ins in flight from your address, try again later")
 }
 
 // fromTheProvider reports whether a request to the callback is the
@@ -385,18 +455,19 @@ func fromTheProvider(r *http.Request) bool {
 
 // loginCallback is GET /login/{id}/callback, where the provider sends the
 // browser back. In order: the caller's address must not be held back on its
-// callback lane (loginGuessPrefix; else login-expired, the provider never
+// callback lockout (loginGuessPrefix; else login-expired, the provider never
 // asked); the request must come from the provider (fromTheProvider;
 // login-mismatch); the start the sign-in cookie names is consumed (none,
 // unknown or expired: login-expired) and must carry the query's state, name
-// this route's provider and be a sign-in (login-mismatch); the provider
-// finishes the sign-in (a cancel lands as "cancelled", a bad proof is
-// login-mismatch, no answer provider-unavailable) and its directory must
-// call the person a member (unknown: provider-unavailable; anything else:
-// not-a-member). finishSignIn then decides. Every answer lands on the web
-// client (toSignIn). Only login-expired and login-mismatch count on the
-// lane: they are guesses at a sign-in, and every other refusal is about the
-// person, the provider or this server.
+// this route's provider and be a sign-in or a connect (login-mismatch); the
+// provider finishes the sign-in (a cancel lands as "cancelled", a bad proof
+// is login-mismatch, no answer provider-unavailable) and its directory must
+// call the person a member (memberNow). finishSignIn then decides for a
+// sign-in, and finishConnect for a connect. Every answer lands on the web
+// client: on the sign-in page until the start is consumed, and then on its
+// purpose's page (landingPage). Only login-expired and login-mismatch count
+// on the callback lockout: they are guesses at a sign-in, and every other
+// refusal is about the person, the provider or this server.
 func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	now := time.Now()
@@ -406,9 +477,11 @@ func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer att.abandon()
+	page := signInPage
+	land := func(err error) { toLoginPage(w, r, page, err) }
 	guessed := func(err error) {
 		att.failed(loginRefusalTarget)
-		toSignIn(w, r, err)
+		land(err)
 	}
 	if !fromTheProvider(r) {
 		guessed(errLoginMismatch)
@@ -426,11 +499,12 @@ func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		toSignIn(w, r, err)
+		land(err)
 		return
 	}
+	page = landingPage(st.Purpose)
 	if subtle.ConstantTimeCompare([]byte(raw), []byte(r.URL.Query().Get("state"))) != 1 ||
-		st.ProviderID != r.PathValue("id") || st.Purpose != purposeSignIn {
+		st.ProviderID != r.PathValue("id") || (st.Purpose != purposeSignIn && st.Purpose != purposeConnect) {
 		guessed(errLoginMismatch)
 		return
 	}
@@ -439,12 +513,12 @@ func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, metadb.ErrNoSuchProvider) || errors.Is(err, metadb.ErrProviderNotReady) {
 			err = providerNotReady(p.Label)
 		}
-		toSignIn(w, r, err)
+		land(err)
 		return
 	}
 	redirect, err := h.redirectURL(st.ProviderID)
 	if err != nil {
-		toSignIn(w, r, providerNotReady(p.Label))
+		land(providerNotReady(p.Label))
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), loginFinishTimeout)
@@ -455,28 +529,47 @@ func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 	case companylogin.ResultOK:
 	case companylogin.ResultDenied:
 		clearLoginCookie(w)
-		toWebClient(w, r, "/sign-in?login=cancelled")
+		toWebClient(w, r, page+"?login=cancelled")
 		return
 	case companylogin.ResultBadProof:
 		guessed(errLoginMismatch)
 		return
 	default:
-		toSignIn(w, r, errProviderUnavailable)
+		land(errProviderUnavailable)
 		return
 	}
-	status, err := roster.Check(ctx, idn)
-	switch {
-	case status == companylogin.StatusUnknown:
-		log.Printf("company login %s: the directory did not answer at sign-in: %v", p.ID, err)
-		toSignIn(w, r, errProviderUnavailable)
+	if err := memberNow(ctx, roster, p, idn, st.Purpose); err != nil {
+		land(err)
 		return
-	case status != companylogin.StatusMember:
-		toSignIn(w, r, errNotAMember)
+	}
+	if st.Purpose == purposeConnect {
+		if err := h.finishConnect(st, p, idn, now); err != nil {
+			land(err)
+			return
+		}
+		clearLoginCookie(w)
+		toWebClient(w, r, accountPage+"?"+url.Values{"connected": {p.ID}}.Encode())
 		return
 	}
 	if err := h.finishSignIn(w, r, st, p, idn, now); err != nil {
-		toSignIn(w, r, err)
+		land(err)
 	}
+}
+
+// memberNow asks the directory of the login p about idn now, for what (a
+// start's purpose, or another word for the log): nil for a member,
+// provider-unavailable when the directory does not answer (logged), and
+// not-a-member for anyone else.
+func memberNow(ctx context.Context, roster companylogin.Roster, p metadb.LoginProvider, idn companylogin.Identity, what string) error {
+	status, err := roster.Check(ctx, idn)
+	switch {
+	case status == companylogin.StatusUnknown:
+		log.Printf("company login %s: the directory did not answer at %s: %v", p.ID, what, err)
+		return errProviderUnavailable
+	case status != companylogin.StatusMember:
+		return errNotAMember
+	}
+	return nil
 }
 
 // finishSignIn signs in the member idn the provider p vouched for, on the

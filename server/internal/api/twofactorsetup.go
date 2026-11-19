@@ -22,7 +22,7 @@ import (
 // new route is refused until it is listed here.
 
 // setupRule decides whether a restricted account may make request r on a
-// listed route.
+// listed route; r carries the caller (reqUser).
 type setupRule func(h *handler, r *http.Request) bool
 
 // always admits every request on its route.
@@ -59,7 +59,14 @@ var twoFactorSetupRoutes = map[string]setupRule{
 	"GET /api/ddns/available":           always,
 	"PUT /api/ddns":                     choosesAFreeName,
 	"DELETE /api/ddns":                  cancelsAPendingName,
+	// A non-administrator who owes a second factor connects a company
+	// login instead, which then vouches for the account; an administrator
+	// enrols first.
+	"POST /api/me/identities/{provider}/connect": notAnAdmin,
 }
+
+// notAnAdmin admits a caller that is not an administrator.
+func notAnAdmin(_ *handler, r *http.Request) bool { return !reqUser(r).IsAdmin() }
 
 // choosesAFreeName admits a restricted account's free-name choice while
 // the server holds a confirmed free name, which putDDNS answers through

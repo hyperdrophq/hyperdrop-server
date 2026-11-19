@@ -125,6 +125,11 @@ func refusalOf(err error) *refusal {
 		status, code, msg = http.StatusConflict, "provider-not-ready", "The company login is not ready on this server."
 	case errors.Is(err, metadb.ErrNoAccess):
 		status, code = http.StatusForbidden, "no-access"
+	case errors.Is(err, metadb.ErrIdentityTaken):
+		status, code, msg = http.StatusConflict, "identity-taken",
+			"That company login account is already connected to another HyperDrop account."
+	case errors.Is(err, metadb.ErrNoSuchIdentity):
+		status, code = http.StatusNotFound, "not-found"
 	case errors.Is(err, metadb.ErrNoSuchProvider):
 		status, code = http.StatusNotFound, "not-found"
 	case errors.Is(err, metadb.ErrLastAdmin):

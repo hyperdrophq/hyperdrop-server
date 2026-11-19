@@ -482,7 +482,10 @@ func refuseSignInCreate(w http.ResponseWriter, ok bool, err error, until, now ti
 // (and the number to show once a phone claimed it), then, once approved,
 // the public web session in the cookie, answered as the web sign-in answers
 // it. The session is minted after the poll spent the request, from the
-// device token that approved it while that token is still signed in.
+// device token that approved it while that token is still signed in, and
+// for an account bound to a company login only once the login's directory
+// calls the person a member (boundMemberNow: 403 not-a-member, 503
+// provider-unavailable).
 func (h *handler) pollWebSignIn(w http.ResponseWriter, r *http.Request) {
 	now := h.signIns.now()
 	att, refused := h.webSignInRequestRefused(w, r, now)
@@ -509,6 +512,12 @@ func (h *handler) pollWebSignIn(w http.ResponseWriter, r *http.Request) {
 		// The account whose phone claimed it, so the browser can say whose
 		// phone approves; only the poll secret's holder reads it.
 		writeJSON(w, http.StatusAccepted, map[string]any{"state": "claimed", "number": p.number, "username": p.user})
+		return
+	}
+	// An account bound to a company login gets a session only while the
+	// login's directory calls the person a member.
+	if err := h.boundMemberNow(r.Context(), p.user); err != nil {
+		writeRefusal(w, err)
 		return
 	}
 	minted := time.Now()

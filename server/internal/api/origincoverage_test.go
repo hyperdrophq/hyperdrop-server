@@ -110,6 +110,7 @@ func samplePath(pattern string) string {
 		"{name}", "alice",
 		"{hash}", "0f1e2d3c",
 		"{job}", "job-1",
+		"{provider}", "p1",
 	)
 	return r.Replace(pattern)
 }

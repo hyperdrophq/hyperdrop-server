@@ -96,12 +96,12 @@ func (h *handler) auth(next http.HandlerFunc) http.Handler {
 			writeRefusal(w, err)
 			return
 		}
+		r = r.WithContext(context.WithValue(context.WithValue(r.Context(), userKey, u), tokenKey, tok))
 		if h.twoFactorRestricted(u, tok) && !h.twoFactorSetupAllows(r) {
 			writeTwoFactorSetupRequired(w)
 			return
 		}
-		ctx := context.WithValue(context.WithValue(r.Context(), userKey, u), tokenKey, tok)
-		next(w, r.WithContext(ctx))
+		next(w, r)
 	})
 }
 

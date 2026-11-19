@@ -1,0 +1,309 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"time"
+
+	companylogin "hyperdrop/server/internal/login"
+	"hyperdrop/server/internal/metadb"
+)
+
+// Connecting an existing account to a company login, and an admin's link
+// and unlink of an account. A connect binds the person the provider
+// vouches for to the account that asked: from the account's own web session
+// through the provider's page (connectIdentity, then the callback's
+// finishConnect), or right after a password sign-in that an "I already have
+// an account" answer parked (connectIdentity with parked). The account a
+// connect binds is always the one its start names, or the caller of the
+// parked connect: the browser coming back from the provider carries no
+// session cookie on that navigation, so the stored start, not a cookie, says
+// who is connecting. A non-administrator bound to a login holds the password
+// marker; an administrator keeps the password. Binding keeps the account's
+// tokens and sessions. No state, code or token is ever logged.
+
+// linkSubjectMax bounds the subject an admin names for a link.
+const linkSubjectMax = 256
+
+// identityTaken refuses binding subject to the account username at the
+// login p: the subject bound to another account, or the account to another
+// person at p, each worded by p's label.
+func (h *handler) identityTaken(p metadb.LoginProvider, subject, username string) error {
+	label := p.Label
+	if label == "" {
+		label = "company login"
+	}
+	if id, err := h.db.IdentityBySubject(p.ID, subject); err == nil && id.Username != username {
+		return refuse(http.StatusConflict, "identity-taken", "That "+label+" account is already connected to another HyperDrop account.")
+	}
+	return refuse(http.StatusConflict, "identity-taken", "This HyperDrop account is already connected to another "+label+" account.")
+}
+
+// bindConnect binds the person id names to the account username at the
+// login p, for a connect: refused no-access (with its reason) when the
+// account is gone or cannot sign in now (signInRefusal), and identity-taken
+// when the person is bound to another account or the account to another
+// person at p. Binding the person the account is already bound to changes
+// nothing. The password gives way to the marker unless the account is an
+// administrator (metadb.BindIdentity), since a non-administrator bound to a
+// login never keeps a password; the connect's route had the person confirm
+// it.
+func (h *handler) bindConnect(username string, p metadb.LoginProvider, id metadb.Identity, now time.Time) error {
+	u, err := h.db.User(username)
+	if errors.Is(err, metadb.ErrUserNotFound) {
+		return noAccess("")
+	}
+	if err != nil {
+		return err
+	}
+	if rf := signInRefusal(u, now); rf != nil {
+		return rf
+	}
+	id.ProviderID, id.Username = p.ID, u.Username
+	switch err := h.db.BindIdentity(id, true, now); {
+	case errors.Is(err, metadb.ErrIdentityTaken):
+		return h.identityTaken(p, id.Subject, u.Username)
+	case errors.Is(err, metadb.ErrUserNotFound):
+		return noAccess("")
+	default:
+		return err
+	}
+}
+
+// finishConnect binds the member idn the provider p vouched for to the
+// account the consumed connect start st names (bindConnect).
+func (h *handler) finishConnect(st metadb.LoginStart, p metadb.LoginProvider, idn companylogin.Identity, now time.Time) error {
+	return h.bindConnect(st.Username, p, metadb.Identity{Subject: idn.Subject, Email: idn.Email, DisplayName: idn.DisplayName}, now)
+}
+
+// connectIdentity is POST /api/me/identities/{provider}/connect
+// {"dropPassword": bool, "parked": bool}, from a web session. A
+// non-administrator must send dropPassword true, the confirmation that the
+// password stops working (400 invalid otherwise); an administrator keeps the
+// password either way.
+//
+// Without parked it starts a connect at the login: a start of purpose
+// connect naming the caller's account, capped and stored as a sign-in's
+// (beginLogin), the sign-in cookie set to its state, answered
+// {"url": "<the provider's page>"} for the browser to go to. The callback
+// then binds the person (finishConnect) and lands on the account page. The
+// login must take a sign-in now (provider-not-ready otherwise; an unknown
+// one is 404).
+//
+// With parked it binds, with no second trip to the provider, the person a
+// sign-in parked at "connect" under the request's sign-in cookie: the start
+// is spent first (one use; none, unknown or expired: 410 login-expired),
+// must be this route's login (400 login-mismatch) and the login must still
+// be ready; then bindConnect binds it to the caller. Every answer from the
+// spent start on drops the sign-in cookie; success is 204.
+func (h *handler) connectIdentity(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	var req struct {
+		DropPassword bool `json:"dropPassword"`
+		Parked       bool `json:"parked"`
+	}
+	if !decodeJSONBody(w, r, 64<<10, &req) {
+		return
+	}
+	u := reqUser(r)
+	if !u.IsAdmin() && !req.DropPassword {
+		writeErrorCode(w, http.StatusBadRequest, "invalid",
+			`confirm that the password stops working: {"dropPassword": true}`)
+		return
+	}
+	now := time.Now()
+	if req.Parked {
+		h.connectParked(w, r, u, now)
+		return
+	}
+	prov, _, p, err := h.readyLogin(r.PathValue("provider"))
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	authURL, state, err := h.beginLogin(r, prov, p, metadb.LoginStart{Purpose: purposeConnect, Username: u.Username}, now)
+	if held := (*loginStartHeld)(nil); errors.As(err, &held) {
+		writeLoginStartHeld(w, held, now)
+		return
+	}
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	setLoginCookie(w, state)
+	writeJSON(w, http.StatusOK, map[string]string{"url": authURL})
+}
+
+// connectParked binds the person parked at "connect" under the request's
+// sign-in cookie to the caller u (connectIdentity with parked).
+func (h *handler) connectParked(w http.ResponseWriter, r *http.Request, u metadb.User, now time.Time) {
+	raw := loginCookieValue(r)
+	if raw == "" {
+		h.endLogin(w, "", metadb.ErrLoginExpired)
+		return
+	}
+	st, err := h.db.TakeParkedStart(raw, "connect", now)
+	if err != nil {
+		h.endLogin(w, "", err)
+		return
+	}
+	if st.ProviderID != r.PathValue("provider") {
+		h.endLogin(w, "", errLoginMismatch)
+		return
+	}
+	_, _, p, err := h.readyLogin(st.ProviderID)
+	if errors.Is(err, metadb.ErrNoSuchProvider) {
+		err = providerNotReady("")
+	}
+	if err != nil {
+		h.endLogin(w, "", err)
+		return
+	}
+	if err := h.bindConnect(u.Username, p, metadb.Identity{Subject: st.VerifiedSubject, Email: st.VerifiedEmail,
+		DisplayName: st.VerifiedName}, now); err != nil {
+		h.endLogin(w, "", err)
+		return
+	}
+	clearLoginCookie(w)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// linkUser is POST /api/users/{name}/identities {"provider", "subject",
+// "currentPassword", "totp"}, an admin binding the account name to the
+// person subject at the login provider. In order: both fields named and the
+// subject at most linkSubjectMax bytes (400 invalid); the account exists
+// (404 user-not-found); the login takes a sign-in now (provider-not-ready;
+// an unknown one is 404); the person is not bound to another account
+// (409 identity-taken); the caller's step-up is sent (403
+// step-up-required); the login's directory calls the person a member now
+// (memberNow); and then the step-up is checked
+// (requireCurrentPasswordAndCode), so a refusal the request would get
+// anyway spends no code. The binding drops a non-administrator's password
+// (the marker) and keeps an administrator's; the account's tokens stay.
+// → 204.
+func (h *handler) linkUser(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Provider string `json:"provider"`
+		Subject  string `json:"subject"`
+		stepUpCreds
+	}
+	if !decodeJSONBody(w, r, 64<<10, &req) {
+		return
+	}
+	if req.Provider == "" || req.Subject == "" || len(req.Subject) > linkSubjectMax {
+		writeErrorCode(w, http.StatusBadRequest, "invalid",
+			`expected {"provider": "<login id>", "subject": "<the person's id at the login>"}`)
+		return
+	}
+	name := r.PathValue("name")
+	target, err := h.db.User(name)
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	_, roster, p, err := h.readyLogin(req.Provider)
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	if id, err := h.db.IdentityBySubject(p.ID, req.Subject); err == nil && id.Username != target.Username {
+		writeRefusal(w, h.identityTaken(p, req.Subject, target.Username))
+		return
+	} else if err != nil && !errors.Is(err, metadb.ErrNoSuchIdentity) {
+		writeRefusal(w, err)
+		return
+	}
+	if req.CurrentPassword == "" {
+		writeStepUpRequired(w)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), loginFinishTimeout)
+	defer cancel()
+	if err := memberNow(ctx, roster, p, companylogin.Identity{Subject: req.Subject}, "an admin's link"); err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
+		return
+	}
+	err = h.db.BindIdentity(metadb.Identity{ProviderID: p.ID, Subject: req.Subject, Username: target.Username},
+		!target.IsAdmin(), time.Now())
+	if errors.Is(err, metadb.ErrIdentityTaken) {
+		err = h.identityTaken(p, req.Subject, target.Username)
+	}
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// unlinkMe is DELETE /api/me/identities/{provider}: an administrator
+// removing its own account's identity at the login (unlink). Only an
+// administrator reaches it, since an administrator keeps a password; a
+// non-administrator's account is unlinked by an administrator.
+func (h *handler) unlinkMe(w http.ResponseWriter, r *http.Request) {
+	h.unlink(w, reqUser(r).Username, r.PathValue("provider"))
+}
+
+// unlinkUser is DELETE /api/users/{name}/identities/{provider}: an admin
+// removing the account's identity at the login (unlink). An account that
+// does not exist is 404 user-not-found.
+func (h *handler) unlinkUser(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if _, err := h.db.User(name); err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	h.unlink(w, name, r.PathValue("provider"))
+}
+
+// unlink removes the identity of the account name, which must be bound at
+// the login providerID (404 not-found otherwise), and nothing else: the
+// account's tokens stay, an administrator keeps the password, and a
+// non-administrator holding the marker has no way to sign in until an
+// administrator sets a password or sends an invite. → 204.
+func (h *handler) unlink(w http.ResponseWriter, name, providerID string) {
+	id, err := h.db.IdentityOf(name)
+	if errors.Is(err, metadb.ErrNoSuchIdentity) || (err == nil && id.ProviderID != providerID) {
+		writeErrorCode(w, http.StatusNotFound, "not-found", "this account is not connected to that company login")
+		return
+	}
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	if err := h.db.UnbindIdentity(name); err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// boundMemberNow is the membership check a sign-in that no provider page
+// vouched for (a browser a phone approves) runs for the account name: nil
+// for an account bound to no login, or bound to a login that vouches for
+// nobody now (off or without verified credentials: turning a login off
+// signs its accounts without a password out, and the others sign in with
+// their password); otherwise the login's directory must call the person a
+// member now (memberNow).
+func (h *handler) boundMemberNow(ctx context.Context, name string) error {
+	id, err := h.db.IdentityOf(name)
+	if errors.Is(err, metadb.ErrNoSuchIdentity) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, roster, p, err := h.logins.provider(id.ProviderID)
+	if errors.Is(err, metadb.ErrProviderNotReady) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, loginFinishTimeout)
+	defer cancel()
+	return memberNow(ctx, roster, p, companylogin.Identity{Subject: id.Subject}, "a phone-approved sign-in")
+}

@@ -163,6 +163,14 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("GET /api/web/login-options", h.teamsOn(h.webServed(h.loginOptions)))
 	mux.Handle("POST /api/web/login/choose", h.teamsOn(h.webServed(h.loginChoose)))
 	mux.Handle("POST /api/web/login/code", h.teamsOn(h.webServed(h.loginCode)))
+	// Connecting an account to a company login (loginconnect.go), on a
+	// Teams server only: the account's own connect from its web session,
+	// an administrator's own disconnect, and an admin's link and unlink of
+	// an account.
+	mux.Handle("POST /api/me/identities/{provider}/connect", h.teamsOn(h.webAuth(h.connectIdentity)))
+	mux.Handle("DELETE /api/me/identities/{provider}", h.teamsOn(h.admin(h.unlinkMe)))
+	mux.Handle("POST /api/users/{name}/identities", h.teamsOn(h.admin(h.linkUser)))
+	mux.Handle("DELETE /api/users/{name}/identities/{provider}", h.teamsOn(h.admin(h.unlinkUser)))
 	// Signing a browser in with a phone (phonesignin.go): the browser's two
 	// routes are unauthenticated and refuse while the web client is not
 	// served; the phone claims, approves and denies with its device token.
