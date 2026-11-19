@@ -64,7 +64,7 @@ func refusalOf(err error) *refusal {
 	case errors.Is(err, sharefs.ErrStageCommitting):
 		status, code, msg = http.StatusConflict, "conflict", errPublishCommitted.Error()
 	case errors.Is(err, sharefs.ErrShareBusy):
-		status, code, msg = http.StatusConflict, "share-busy", "the share is changing owner: try again in a moment"
+		status, code, msg = http.StatusConflict, "share-busy", "This share is busy right now. Try again in a moment."
 	case errors.Is(err, metadb.ErrQuota):
 		status, code = http.StatusInsufficientStorage, "quota"
 	case errors.Is(err, metadb.ErrInboxFull):

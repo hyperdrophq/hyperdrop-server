@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -127,6 +128,17 @@ func TestChangeOwnerWaitsForAnOpenUpload(t *testing.T) {
 func TestAnAdminChangesOwnerWithElevation(t *testing.T) {
 	p := newPeopleFix(t)
 	raw := p.f.signInAs(t, metadb.DefaultAdminName, testAdminPassword)
+	// A refusal the request gets anyway comes before the elevation.
+	for _, c := range []struct {
+		what, id, body, code string
+		status               int
+	}{
+		{"a share that does not exist", "abcdefghjkmn", `{"username":"carol"}`, "not-found", http.StatusNotFound},
+		{"the current owner named", p.share, `{"username":"alice"}`, "invalid", http.StatusBadRequest},
+		{"a new owner that is no account", p.share, `{"username":"nobody"}`, "not-found", http.StatusNotFound},
+	} {
+		wantCode(t, "an unelevated admin session, "+c.what, p.f.req(t, "POST", "/api/shares/"+c.id+"/owner", raw, c.body), c.status, c.code)
+	}
 	body := `{"username":"carol"}`
 	rec := p.f.req(t, "POST", "/api/shares/"+p.share+"/owner", raw, body)
 	wantCode(t, "an unelevated admin session", rec, http.StatusForbidden, "web-elevation-required")
@@ -236,6 +248,9 @@ func TestTheNewOwnerIsToldAndTheOldFeedSaysDeleted(t *testing.T) {
 	if rights, _ := row["rights"].(map[string]any); rights["add"] != true || rights["edit"] != true || rights["delete"] != true || rights["share"] != true {
 		t.Fatalf("alice's switches = %v", row["rights"])
 	}
+	if row["grantedBy"] != "bob" {
+		t.Fatalf("alice's Shared with me names the granter %v, want the new owner", row["grantedBy"])
+	}
 	if ids := idsOf(t, p.swmList(t, "bob", "")); len(ids) != 0 {
 		t.Fatalf("bob's Shared with me = %v", ids)
 	}
@@ -317,8 +332,10 @@ func TestAnInboxChangesOwnerWithoutAGrant(t *testing.T) {
 }
 
 // A share showing a server folder goes only to someone whose folder
-// allowlist covers it, and a folder the old owner had lost is restored for a
-// new owner who may use it.
+// allowlist covers it. A folder taken away from the owner never comes back
+// through a change of owner: its owner may not hand the share over at all,
+// and when an administrator does, the folder stays withheld until an
+// administrator edits the new owner's allowlist.
 func TestALinkedShareNeedsTheNewOwnersFolders(t *testing.T) {
 	h, b, _ := linkedTestAPI(t)
 	tok := map[string]string{"admin": testToken}
@@ -335,10 +352,18 @@ func TestALinkedShareNeedsTheNewOwnersFolders(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := linkedShare(t, b, "photo/2024")
+	slug := linkedEntry(t, h, id, "a.jpg").Slug
 	give := func(who, to string) *httptest.ResponseRecorder {
 		rec := doReq(t, h, "POST", "/api/shares/"+id+"/owner", tok[who], `{"username":"`+to+`"}`)
 		ownerStatsExact(t, b.FS.DataDir())
 		return rec
+	}
+	withheld := func(what string) {
+		t.Helper()
+		rec := doReq(t, h, "GET", "/download/"+id+"/"+slug, "", "")
+		if rec.Body.String() == "AAAA" || !(rec.Code == 404 || strings.Contains(rec.Body.String(), "not available on this server")) {
+			t.Fatalf("%s: the withheld folder serves %d %q", what, rec.Code, rec.Body.String())
+		}
 	}
 	rec := give("admin", "bob")
 	wantCode(t, "to someone whose allowlist does not cover the folder", rec, http.StatusConflict, "not-allowed")
@@ -349,25 +374,49 @@ func TestALinkedShareNeedsTheNewOwnersFolders(t *testing.T) {
 	if rec := give("admin", "dave"); rec.Code != http.StatusOK {
 		t.Fatalf("to dave = %d %s", rec.Code, rec.Body)
 	}
-	// dave loses the folder: the source is revoked.
+	// dave loses the folder: the source is revoked and serves nothing.
 	none := []string{}
 	if _, err := b.DB.UpdateUserAccess("dave", metadb.Settings{SourceRoots: &none},
 		[]metadb.SourceAccess{{ShareID: id, Source: "photo/2024", Revoke: true}}, false); err != nil {
 		t.Fatal(err)
 	}
-	if rec := give("dave", "carol"); rec.Code != http.StatusOK {
-		t.Fatalf("dave to carol = %d %s", rec.Code, rec.Body)
+	withheld("after the revoke")
+	rec = give("dave", "carol")
+	wantCode(t, "dave handing over a folder taken from him", rec, http.StatusConflict, "not-allowed")
+	if !strings.Contains(rec.Body.String(), "This share points at a server folder that was taken away from you. Ask an admin to hand it over.") {
+		t.Fatalf("the refusal says %s", rec.Body)
+	}
+	ownerIs(t, b.DB, id, "dave")
+	withheld("after dave's refused change")
+
+	// An administrator hands it over; the folder stays withheld.
+	if rec := give("admin", "carol"); rec.Code != http.StatusOK {
+		t.Fatalf("the admin to carol = %d %s", rec.Code, rec.Body)
 	}
 	d, err := b.DB.ShareCapped(id, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.Owner != "carol" || len(d.Sources) != 1 || d.Sources[0].Revoked() {
-		t.Fatalf("the share after the change = owner %s, sources %+v", d.Owner, d.Sources)
+	if d.Owner != "carol" || len(d.Sources) != 1 || !d.Sources[0].Revoked() {
+		t.Fatalf("the share after the change = owner %s, sources %+v; want carol's with the source still revoked", d.Owner, d.Sources)
+	}
+	withheld("after the change")
+	if rec := doReq(t, h, "GET", "/download/"+id+"/"+slug, tok["carol"], ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("the new owner's bearer fetch of the withheld folder = %d", rec.Code)
+	}
+	if rec := doReq(t, h, "GET", "/download/"+id+"/"+slug, tok["dave"], ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("the old owner's bearer fetch of the withheld folder = %d", rec.Code)
 	}
 	// dave keeps a grant, View only on a linked share.
 	if a, err := b.DB.AccessOf(id, "dave"); err != nil || !a.View || a.Rights != (metadb.Rights{}) {
 		t.Fatalf("dave's access = %+v, %v", a, err)
+	}
+	// An administrator's edit of carol's allowlist is what brings it back.
+	if rec := doReq(t, h, "PATCH", "/api/users/carol", testToken, `{"sourceRoots":["photo"]}`); rec.Code != http.StatusOK {
+		t.Fatalf("the allowlist edit = %d %s", rec.Code, rec.Body)
+	}
+	if rec := doReq(t, h, "GET", "/download/"+id+"/"+slug, "", ""); rec.Code != http.StatusOK || rec.Body.String() != "AAAA" {
+		t.Fatalf("after the allowlist edit = %d %q", rec.Code, rec.Body.String())
 	}
 }
 
@@ -471,5 +520,109 @@ func TestUsersSharesListsAnAccountsShares(t *testing.T) {
 	}
 	if rec := p.do(t, "GET", "/api/users/alice/shares", "alice", ""); rec.Code != http.StatusForbidden {
 		t.Fatalf("the account itself = %d %s", rec.Code, rec.Body)
+	}
+}
+
+// A live share has no row: it cannot change owner, for its owner or an
+// administrator, and both are told it does not exist.
+func TestALiveShareCannotChangeOwner(t *testing.T) {
+	p := newPeopleFix(t)
+	rec := p.do(t, "POST", "/api/live-share", "alice", liveShareKeysBody)
+	if rec.Code != http.StatusCreated && rec.Code != http.StatusOK {
+		t.Fatalf("live share = %d %s", rec.Code, rec.Body)
+	}
+	var live struct{ ID string }
+	unmarshal(t, rec, &live)
+	wantCode(t, "the owner of a live share", p.giveTo(t, "alice", live.ID, "bob"), http.StatusNotFound, "not-found")
+	wantCode(t, "an admin on a live share", p.giveTo(t, "admin", live.ID, "bob"), http.StatusNotFound, "not-found")
+}
+
+// A change of owner refused because the share is busy holds up nothing:
+// the parallel chunks of the upload that makes it busy all land while
+// changes keep being refused, its last chunk commits it, and the change goes
+// through once it has.
+func TestARefusedChangeOfOwnerHoldsUpNoUpload(t *testing.T) {
+	p := newPeopleFix(t)
+	const chunk, chunks = 1000, 12
+	data := rangedBytes(chunk * chunks)
+	if rec := putRange(t, p.f.h, p.tok["alice"], p.share, "big.bin", "sess-1", 0, chunk, len(data), data[:chunk]); rec.Code != 202 {
+		t.Fatalf("first chunk = %d %s", rec.Code, rec.Body)
+	}
+	var wg sync.WaitGroup
+	codes := make(chan string, 1000)
+	stop := make(chan struct{})
+	for _, who := range []string{"alice", "admin"} {
+		wg.Go(func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				rec := doReq(t, p.f.h, "POST", "/api/shares/"+p.share+"/owner", p.tok[who], `{"username":"bob"}`)
+				if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"share-busy"`) {
+					codes <- "a change while the upload runs = " + rec.Body.String()
+				}
+			}
+		})
+	}
+	var chunksWG sync.WaitGroup
+	for i := 1; i < chunks-1; i++ {
+		chunksWG.Go(func() {
+			start := i * chunk
+			rec := putRange(t, p.f.h, p.tok["alice"], p.share, "big.bin", "sess-1", start, start+chunk, len(data), data[start:start+chunk])
+			if rec.Code != 202 && rec.Code != 201 {
+				codes <- "a chunk = " + rec.Body.String()
+			}
+		})
+	}
+	chunksWG.Wait()
+	close(stop)
+	wg.Wait()
+	close(codes)
+	for c := range codes {
+		t.Fatal(c)
+	}
+	last := (chunks - 1) * chunk
+	if rec := putRange(t, p.f.h, p.tok["alice"], p.share, "big.bin", "sess-1", last, len(data), len(data), data[last:]); rec.Code != 201 {
+		t.Fatalf("last chunk = %d %s", rec.Code, rec.Body)
+	}
+	if f, err := p.f.db.File(p.share, "big.bin"); err != nil || f.Pending || f.Size != int64(len(data)) {
+		t.Fatalf("the upload after the refused changes = %+v, %v", f, err)
+	}
+	ownerStatsExact(t, p.f.dir)
+	if rec := p.giveTo(t, "alice", p.share, "bob"); rec.Code != http.StatusOK {
+		t.Fatalf("the change once the upload is in = %d %s", rec.Code, rec.Body)
+	}
+}
+
+// A change refused inside its transaction, after the share's idle hold was
+// taken, refuses writes only while it holds; once it answers, writes go on.
+func TestAChangeRefusedAfterItsHoldLeavesTheShareOpen(t *testing.T) {
+	p := newPeopleFix(t)
+	held := false
+	p.f.hd.ownerHeld = func(id string) {
+		held = true
+		rec := doReq(t, p.f.h, "PUT", "/api/shares/"+id+"/files/during.txt", p.tok["alice"], "abc")
+		wantCode(t, "a write while the change holds the share", rec, http.StatusConflict, "share-busy")
+		if !strings.Contains(rec.Body.String(), "This share is busy right now. Try again in a moment.") {
+			t.Fatalf("the busy refusal says %s", rec.Body)
+		}
+		// bob loses sign-in before the transaction reads him.
+		if err := p.f.db.SetSignInOff("bob", true, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantCode(t, "a change whose new owner lost sign-in", p.giveTo(t, "alice", p.share, "bob"), http.StatusNotFound, "not-found")
+	if !held {
+		t.Fatal("the change never held the share")
+	}
+	ownerIs(t, p.f.db, p.share, "alice")
+	p.f.hd.ownerHeld = nil
+	if rec := doReq(t, p.f.h, "PUT", "/api/shares/"+p.share+"/files/after.txt", p.tok["alice"], "abc"); rec.Code != http.StatusCreated {
+		t.Fatalf("a write after the refused change = %d %s", rec.Code, rec.Body)
+	}
+	if rec := p.giveTo(t, "alice", p.share, "dave"); rec.Code != http.StatusOK {
+		t.Fatalf("the next change = %d %s", rec.Code, rec.Body)
 	}
 }

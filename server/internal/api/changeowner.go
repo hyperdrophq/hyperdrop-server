@@ -21,29 +21,44 @@ var errOwnerBusy = refuse(http.StatusConflict, "share-busy",
 // the caller does not see, and one that cannot sign in.
 var errNoNewOwner = refuse(http.StatusNotFound, "not-found", "There is no one by that name to give this share to.")
 
+// errRevokedSource refuses a non-administrator's change of owner of a share
+// holding a server folder their allowlist no longer covers: handing it over
+// must not bring the folder back, nor keep its owner a way to read it.
+var errRevokedSource = refuse(http.StatusConflict, "not-allowed",
+	"This share points at a server folder that was taken away from you. Ask an admin to hand it over.")
+
 // changeOwner is POST /api/shares/{id}/owner {"username"}, on a Teams
 // server: the share's owner, or an administrator (a web session elevated),
 // gives the share to another account, which must be able to sign in and be
 // one the caller sees (an administrator sees every account).
 //
-// The refusals, in order: a body that is not {"username"} (400 invalid); a
-// share the caller does not view, or a live share (404), and one they view
-// without owning it (403 not-allowed), unless they are an administrator;
-// the owner named as the new owner (400 invalid); a new owner the caller
-// does not see, that is no account or that cannot sign in (404 not-found,
-// one answer for the three); a share showing a server folder the new
-// owner's allowlist does not cover (409 not-allowed); a share a copy is
-// reading, or with an upload, a publish or a copy into it still under way
-// (409 share-busy); and a new owner without room for it under their quota
-// (507 quota, naming none of their figures). The change itself is
-// metadb.ChangeOwner, made under the share's idle hold (sharefs.HoldIdle),
-// so no write can start between the check that nothing is writing and the
-// commit; once committed, the share's new owner is noted (NoteOwner, so a
-// request that read the old owner asks again), its tiles and poster are
-// counted to the new owner, and its sources are settled against the new
-// owner's allowlist as it reads now (settleSources). The old owner keeps a
-// grant with every switch, unless the share is a Receive Inbox, and the new
-// owner is owed a notice unless they made the change. The answer is
+// The refusals, in order, each before anything is held: a body that is not
+// {"username"} (400 invalid); a share the caller does not view, or a live
+// share (404), and one they view without owning it (403 not-allowed),
+// unless they are an administrator; the owner named as the new owner (400
+// invalid); a new owner the caller does not see, that is no account or that
+// cannot sign in (404 not-found, one answer for the three); a server folder
+// still shown that the new owner's allowlist does not cover (409
+// not-allowed); a share holding a folder taken away from its owner, when the
+// caller is no administrator (409 not-allowed, errRevokedSource); a share
+// with a file still uploading, a publish open, a copy reading it or itself a
+// copy still being made (409 share-busy); and a new owner without room for
+// it under their quota (507 quota, naming none of their figures). Only then
+// is an administrator who is not the owner asked for the web elevation (403
+// web-elevation-required), so a refusal the request gets anyway spends none.
+//
+// The change itself is metadb.ChangeOwner, made under the share's idle hold
+// (sharefs.HoldIdle), so no write can start between the check that nothing
+// is writing and the commit; a hold refused is 409 share-busy and holds
+// nothing. Once committed, and before the hold is released, the share's new
+// owner is noted (NoteOwner, so a request that read the old owner asks
+// again) and its tiles and poster are counted to the new owner. After the
+// release, any source the new owner's allowlist, read again, does not grant
+// is revoked (revokeUngranted, for an administrator's narrowing that
+// committed meanwhile); a source already revoked stays revoked: only an
+// edit of the new owner's allowlist restores it. The old owner keeps a grant
+// with every switch, unless the share is a Receive Inbox, and the new owner
+// is owed a notice unless they made the change. The answer is
 // {"owner": "<username>"}.
 func (h *handler) changeOwner(w http.ResponseWriter, r *http.Request) {
 	var req struct {
@@ -66,12 +81,10 @@ func (h *handler) changeOwner(w http.ResponseWriter, r *http.Request) {
 	caller := reqUser(r)
 	id := r.PathValue("id")
 	v, _, err := h.shareFor(id, caller, rightOwner, h.viewMeta)
+	asAdmin := false
 	if err != nil {
 		if !caller.IsAdmin() {
 			writeRefusal(w, err)
-			return
-		}
-		if !h.adminElevated(w, r) {
 			return
 		}
 		if !shareid.ValidID(id) {
@@ -82,49 +95,22 @@ func (h *handler) changeOwner(w http.ResponseWriter, r *http.Request) {
 			writeRefusal(w, err)
 			return
 		}
+		asAdmin = true
 	}
 	if req.Username == v.Owner {
 		writeErrorCode(w, http.StatusBadRequest, "invalid", "The share already belongs to "+v.Owner+".")
 		return
 	}
-	p, err := h.db.VisiblePerson(caller, req.Username)
-	if errors.Is(err, metadb.ErrNotFound) {
-		writeRefusal(w, errNoNewOwner)
-		return
-	}
+	to, name, err := h.newOwner(caller, req.Username)
 	if err != nil {
 		writeRefusal(w, err)
 		return
 	}
-	to, err := h.db.User(p.Username)
-	if errors.Is(err, metadb.ErrUserNotFound) {
-		writeRefusal(w, errNoNewOwner)
-		return
-	}
-	if err != nil {
+	if err := h.ownerChangeRefusal(caller, v, to, name); err != nil {
 		writeRefusal(w, err)
 		return
 	}
-	name := p.DisplayName
-	if name == "" {
-		name = p.Username
-	}
-	for _, src := range v.Sources {
-		if !linked.Granted(to.IsAdmin(), to.SourceRoots, src.Path) {
-			writeErrorCode(w, http.StatusConflict, "not-allowed", name+" can't use the server folder this share shows.")
-			return
-		}
-	}
-	if h.copies.reading(v.ID) {
-		writeRefusal(w, errOwnerBusy)
-		return
-	}
-	noRoom := refuse(http.StatusInsufficientStorage, "quota", name+" doesn't have room for this share.")
-	if err := h.copyRoom(to, v); errors.Is(err, metadb.ErrQuota) {
-		writeRefusal(w, noRoom)
-		return
-	} else if err != nil {
-		writeRefusal(w, err)
+	if asAdmin && !h.adminElevated(w, r) {
 		return
 	}
 	release, ok := h.fs.HoldIdle(v.ID)
@@ -132,64 +118,96 @@ func (h *handler) changeOwner(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, errOwnerBusy)
 		return
 	}
-	defer release()
+	if h.ownerHeld != nil {
+		h.ownerHeld(v.ID)
+	}
 	err = h.db.ChangeOwner(metadb.OwnerChange{ShareID: v.ID, From: v.Owner, To: to.Username, By: caller.Username,
 		KeepGrant: !v.Inbox, Notify: caller.Username != to.Username, Now: time.Now()})
-	switch {
-	case errors.Is(err, metadb.ErrShareBusy):
-		err = errOwnerBusy
-	case errors.Is(err, metadb.ErrQuota):
-		err = noRoom
-	case errors.Is(err, metadb.ErrUserNotFound):
-		err = errNoNewOwner
-	}
 	if err != nil {
+		release()
+		switch {
+		case errors.Is(err, metadb.ErrShareBusy):
+			err = errOwnerBusy
+		case errors.Is(err, metadb.ErrQuota):
+			err = noRoomFor(name)
+		case errors.Is(err, metadb.ErrUserNotFound):
+			err = errNoNewOwner
+		}
 		writeRefusal(w, err)
 		return
 	}
 	h.fs.NoteOwner(v.ID, to.Username)
 	h.fs.RecountSidecars(v.ID, to.Username)
+	release()
 	if len(v.Sources) > 0 {
-		if err := h.settleSources(v.ID, to.Username); err != nil {
-			log.Printf("share %s: settling its sources for %s: %v", v.ID, to.Username, err)
+		if err := h.revokeUngranted(v.ID, to.Username, sourcePaths(v.Sources)); err != nil {
+			log.Printf("share %s: revoking the sources %s may not use: %v", v.ID, to.Username, err)
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"owner": to.Username})
 }
 
-// settleSources brings every source of the linked share to what owner's
-// allowlist, read now, grants: a revoked source it grants is restored, and a
-// source it does not grant is revoked. A change of owner checks each source
-// against the allowlist its request read; an administrator's narrowing that
-// committed after that read is caught here, and one that commits after this
-// read finds the share in its own second pass (revokeLateSources). A share
-// that has changed hands again since is the next change's to settle.
-func (h *handler) settleSources(shareID, owner string) error {
-	u, err := h.db.User(owner)
-	if err != nil {
-		return err
+// newOwner resolves the account named as a share's new owner as caller sees
+// it, and the name a refusal calls them by (their company login name, else
+// their username): errNoNewOwner for a name caller does not see, that is no
+// account or that cannot sign in, one answer after the same statement.
+func (h *handler) newOwner(caller metadb.User, username string) (metadb.User, string, error) {
+	p, err := h.db.VisiblePerson(caller, username)
+	if errors.Is(err, metadb.ErrNotFound) {
+		return metadb.User{}, "", errNoNewOwner
 	}
-	d, err := h.db.ShareCapped(shareID, 1)
 	if err != nil {
-		return err
+		return metadb.User{}, "", err
 	}
-	var flips []metadb.SourceAccess
-	for _, src := range d.Sources {
-		granted := linked.Granted(u.IsAdmin(), u.SourceRoots, src.Path)
-		switch {
-		case granted && src.Revoked():
-			flips = append(flips, metadb.SourceAccess{ShareID: d.ID, Source: src.Path})
-		case !granted && !src.Revoked():
-			flips = append(flips, metadb.SourceAccess{ShareID: d.ID, Source: src.Path, Revoke: true,
-				Files: h.listedCount(d, src.Path)})
+	to, err := h.db.User(p.Username)
+	if errors.Is(err, metadb.ErrUserNotFound) {
+		return metadb.User{}, "", errNoNewOwner
+	}
+	if err != nil {
+		return metadb.User{}, "", err
+	}
+	name := p.DisplayName
+	if name == "" {
+		name = p.Username
+	}
+	return to, name, nil
+}
+
+// ownerChangeRefusal is what refuses giving v to the account to (called name)
+// before anything is held, from the share as read and this process's own
+// state: a server folder still shown that to's allowlist does not cover; a
+// folder taken away from the owner, when caller is no administrator; a share
+// still being written (a file uploading, a publish open, a copy reading it
+// or itself a copy still being made); and, advisory, to's room for the
+// share's bytes, tiles and poster beside what to's account and uploads hold,
+// and for its files. The transaction and the idle hold decide again.
+func (h *handler) ownerChangeRefusal(caller metadb.User, v shareView, to metadb.User, name string) error {
+	revoked := false
+	for _, src := range v.Sources {
+		if src.Revoked() {
+			revoked = true
+			continue
+		}
+		if !linked.Granted(to.IsAdmin(), to.SourceRoots, src.Path) {
+			return refuse(http.StatusConflict, "not-allowed", name+" can't use the server folder this share shows.")
 		}
 	}
-	if len(flips) == 0 {
-		return nil
+	if revoked && !caller.IsAdmin() {
+		return errRevokedSource
 	}
-	_, err = h.db.UpdateUserAccess(owner, metadb.Settings{}, flips, false)
-	if errors.Is(err, metadb.ErrNotFound) {
-		return nil
+	if v.CopyingFrom != "" || v.FileCount != v.Committed || h.fs.HasOpenPublish(v.ID) || h.copies.reading(v.ID) {
+		return errOwnerBusy
 	}
-	return err
+	if err := h.copyRoom(to, v); errors.Is(err, metadb.ErrQuota) {
+		return noRoomFor(name)
+	} else if err != nil {
+		return err
+	}
+	return nil
+}
+
+// noRoomFor is the quota refusal of a change of owner, naming the new owner
+// and none of their figures.
+func noRoomFor(name string) error {
+	return refuse(http.StatusInsufficientStorage, "quota", name+" doesn't have room for this share.")
 }

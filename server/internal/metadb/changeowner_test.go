@@ -254,8 +254,8 @@ func TestChangeOwnerRefusesWithoutRoom(t *testing.T) {
 	changeOwner(t, db, OwnerChange{ShareID: s.ID, From: "alice", To: "bob", By: "alice", KeepGrant: true})
 }
 
-// The old owner keeps a grant of their own with every switch on, added by
-// whoever made the change; the new owner's grant goes, since the share is
+// The old owner keeps a grant of their own with every switch on, recorded
+// as added by the new owner whoever made the change; the new owner's grant goes, since the share is
 // now theirs; everyone else's grants stay. The grantee feed tells the old
 // owner the share is shared with them, the new owner it no longer is, and
 // every other person who views it that it changed.
@@ -277,7 +277,7 @@ func TestTheOldOwnerKeepsEverySwitch(t *testing.T) {
 		}
 	}
 	slices.Sort(lines)
-	if want := []string{"alice by root", "carol by alice"}; !slices.Equal(lines, want) {
+	if want := []string{"alice by bob", "carol by alice"}; !slices.Equal(lines, want) {
 		t.Fatalf("grants = %v, want %v", lines, want)
 	}
 	if a := accessOf(t, db, s.ID, "alice"); a.Owner || !a.View || a.Rights != allRights {
@@ -310,6 +310,9 @@ func TestTheOldOwnerKeepsEverySwitch(t *testing.T) {
 	}
 	if a := accessOf(t, db, s.ID, "bob"); a.Owner || a.Rights != allRights {
 		t.Fatalf("bob's access after the change back = %+v", a)
+	}
+	if gs, err := db.Grants(s.ID); err != nil || !slices.ContainsFunc(gs, func(g Grant) bool { return g.Name == "bob" && g.GrantedBy == "alice" }) {
+		t.Fatalf("bob's kept grant after he gave the share back = %+v, %v; want one added by alice", gs, err)
 	}
 
 	// Without KeepGrant the old owner keeps nothing.

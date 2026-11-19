@@ -40,7 +40,8 @@ type OwnerChange struct {
 // writes a deletion in c.From's change feed and an addition in c.To's;
 // deletes any grant of c.To's own on the share and, with KeepGrant on a
 // share that is no inbox, gives c.From a grant with every switch (a linked
-// share stores View only), added by c.By; tells the grantee feed, in a grant
+// share stores View only), recorded as added by c.To, the share's owner from
+// then on, so the old owner's Shared with me reads it as shared by them; tells the grantee feed, in a grant
 // row, every account that views the share as a grantee afterwards that its
 // row changed, and in a remove row every account that did before and no
 // longer does (c.To, when a grant reached them), dropping the added notice
@@ -128,7 +129,7 @@ func (db *DB) ChangeOwner(c OwnerChange) error {
 				ON CONFLICT(share_id, username) DO UPDATE SET can_add = excluded.can_add, can_edit = excluded.can_edit,
 					can_delete = excluded.can_delete, can_share = excluded.can_share,
 					granted_by = excluded.granted_by, granted_at = excluded.granted_at`,
-				c.ShareID, c.From, r.Add, r.Edit, r.Delete, r.Share, c.By, toNS(now)); err != nil {
+				c.ShareID, c.From, r.Add, r.Edit, r.Delete, r.Share, c.To, toNS(now)); err != nil {
 				return err
 			}
 		}

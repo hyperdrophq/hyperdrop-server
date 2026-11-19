@@ -2,6 +2,7 @@ package sharefs
 
 import (
 	"errors"
+	"sync"
 	"testing"
 
 	"hyperdrop/server/internal/shareid"
@@ -201,4 +202,53 @@ type zeros struct{}
 func (zeros) Read(p []byte) (int, error) {
 	clear(p)
 	return len(p), nil
+}
+
+// A refused idle hold marks nothing: while one write lands, writes, charges
+// and publishes racing any number of refused holds all pass.
+func TestARefusedHoldRefusesNobody(t *testing.T) {
+	f := openTest(t)
+	f.DiskSpace = fixedDisk(1<<40, 1<<41)
+	landing, err := f.AdmitWrite(testID, "alice", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer landing.Release()
+	var wg sync.WaitGroup
+	errs := make(chan error, 400)
+	for range 4 {
+		wg.Go(func() {
+			for range 200 {
+				if release, ok := f.HoldIdle(testID); ok {
+					release()
+					errs <- errors.New("an idle hold was given while a write landed")
+				}
+			}
+		})
+	}
+	for i := range 4 {
+		wg.Go(func() {
+			for range 100 {
+				h, err := f.AdmitWrite(testID, "alice", 10)
+				if err != nil {
+					errs <- err
+					return
+				}
+				h.Release()
+				if err := f.ChargePart(testID, "part.bin", "alice", int64(i)); err != nil {
+					errs <- err
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+	pid := shareid.NewPublishID()
+	if err := f.OpenStage(testID, pid, "alice", "alice"); err != nil {
+		t.Fatalf("a publish after refused holds: %v", err)
+	}
 }

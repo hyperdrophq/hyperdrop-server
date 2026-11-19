@@ -8,7 +8,7 @@ import (
 // ErrShareBusy refuses a write, a publish, a part's charge or a reservation
 // into a share whose idle hold is held (HoldIdle), or one made in the name of
 // an account that no longer owns the share (NoteOwner).
-var ErrShareBusy = errors.New("the share has an upload, a publish or a copy in progress")
+var ErrShareBusy = errors.New("the share is busy")
 
 // HoldIdle takes share id's idle hold when nothing in this process is
 // writing into it or charging an account for it: no write admitted and still
@@ -16,43 +16,45 @@ var ErrShareBusy = errors.New("the share has an upload, a publish or a copy in p
 // asked about included), no publish open (OpenStage, and the ones the boot
 // pass kept), no ranged part charged inside the abandoned window
 // (ChargePart), and no live reservation with budget left (Reserve). ok=false
-// says one of them exists, or another idle hold is held. While the hold is
-// held every one of those is refused ErrShareBusy, so nothing the hold's
-// holder does to the share's owner can race a new one; release gives the
-// share back.
+// says one of them exists, or another idle hold is held, and leaves nothing
+// behind: it refuses nobody. While a hold given is held every one of those is
+// refused ErrShareBusy, so nothing the hold's holder does to the share's
+// owner can race a new one; release gives the share back.
 //
-// The hold is marked first and each record is read after, under the lock
-// that records it, and every way in reads the mark under that same lock
-// before it records: so a way in either recorded before the read, which then
-// sees it, or reads the mark and is refused.
+// The records are read and the hold marked under resMu and stagesMu
+// together, the two locks every way in records under, and every way in reads
+// the mark (busyFor) inside its own section of one of them before it
+// records: so a way in either recorded before, and is seen, or reads the mark
+// and is refused. Lock order: resMu, then stagesMu, then idleMu; nothing
+// takes resMu while holding stagesMu or idleMu, nor stagesMu while holding
+// idleMu.
 func (f *FS) HoldIdle(id string) (release func(), ok bool) {
+	f.resMu.Lock()
+	defer f.resMu.Unlock()
+	f.stagesMu.Lock()
+	defer f.stagesMu.Unlock()
+	if !f.idleWritesLocked(id) || !f.idleStagesLocked(id) {
+		return nil, false
+	}
 	f.idleMu.Lock()
+	defer f.idleMu.Unlock()
 	if f.idleHeld[id] {
-		f.idleMu.Unlock()
 		return nil, false
 	}
 	if f.idleHeld == nil {
 		f.idleHeld = map[string]bool{}
 	}
 	f.idleHeld[id] = true
-	f.idleMu.Unlock()
-	release = func() {
+	return func() {
 		f.idleMu.Lock()
 		delete(f.idleHeld, id)
 		f.idleMu.Unlock()
-	}
-	if !f.idleWrites(id) || !f.idleStages(id) {
-		release()
-		return nil, false
-	}
-	return release, true
+	}, true
 }
 
-// idleWrites reports whether share id has no write landing and no live
-// reservation with budget left.
-func (f *FS) idleWrites(id string) bool {
-	f.resMu.Lock()
-	defer f.resMu.Unlock()
+// idleWritesLocked reports whether share id has no write landing and no live
+// reservation with budget left. The caller holds resMu.
+func (f *FS) idleWritesLocked(id string) bool {
 	if r, ok := f.liveReservationLocked(id); ok && r.bytes > 0 {
 		return false
 	}
@@ -64,11 +66,10 @@ func (f *FS) idleWrites(id string) bool {
 	return true
 }
 
-// idleStages reports whether share id has no publish open and no ranged part
-// charged inside the abandoned window.
-func (f *FS) idleStages(id string) bool {
-	f.stagesMu.Lock()
-	defer f.stagesMu.Unlock()
+// idleStagesLocked reports whether share id has no publish open and no
+// ranged part charged inside the abandoned window. The caller holds
+// stagesMu.
+func (f *FS) idleStagesLocked(id string) bool {
 	if len(f.stages[id]) > 0 {
 		return false
 	}
