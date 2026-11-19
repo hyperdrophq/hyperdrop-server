@@ -128,6 +128,9 @@ type handler struct {
 	// volume secret's subkey for knownKeyInfo; empty only when the handler
 	// has no file store, which mints no cookie and holds none.
 	knownKey []byte
+	// shareMessages holds when each person was last sent each share's link
+	// through a company login, in memory only (people.go).
+	shareMessages shareMessageBook
 	// logins holds the company logins' providers built from their stored
 	// secrets (loginflow.go).
 	logins *loginRegistry
@@ -323,6 +326,15 @@ func (h *handler) routes() http.Handler {
 	// The web client's way into a share it views: the grant cookie and the
 	// address to open (grantaccess.go).
 	mux.Handle("POST /api/shares/{id}/open", h.teamsOn(h.webAuth(h.openShare)))
+	// Sharing with people (people.go), on a Teams server only: whom the
+	// caller may pick, a share's people, and its history. Literal segments
+	// under {id}, so no wildcard meets them.
+	mux.Handle("GET /api/people", h.teamsOn(h.read(h.searchPeople)))
+	mux.Handle("GET /api/shares/{id}/people", h.teamsOn(h.read(h.sharePeople)))
+	mux.Handle("POST /api/shares/{id}/people", h.teamsOn(h.auth(h.addPeople)))
+	mux.Handle("PATCH /api/shares/{id}/people/{kind}/{name}", h.teamsOn(h.auth(h.changePerson)))
+	mux.Handle("DELETE /api/shares/{id}/people/{kind}/{name}", h.teamsOn(h.auth(h.removePerson)))
+	mux.Handle("GET /api/shares/{id}/history", h.teamsOn(h.read(h.shareHistory)))
 	mux.Handle("DELETE /api/shares/{id}", h.auth(h.deleteShare))
 	// Live Shares (server/internal/liveshare): relay-only, nothing lands on disk.
 	mux.Handle("POST /api/live-share", h.auth(h.createLiveShare))

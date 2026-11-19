@@ -392,7 +392,9 @@ func (db *DB) PutGrants(shareID string, in []GrantInput, o GrantOpts) (added, up
 // added (ErrNotAllowed). A share by does not view, a grant that does not
 // exist, and for anyone but the owner a grantee by does not see (a person
 // by does not see, a group by may not name) are ErrNotFound, whether or not
-// such a grant exists.
+// such a grant exists. The grant is read whether or not by sees the
+// grantee, so a grantee by does not see costs the statements one they see
+// does.
 func editableGrantTx(tx *sql.Tx, shareID, kind, name, by string) (grantShare, Access, Rights, string, error) {
 	if _, _, err := grantTable(kind); err != nil {
 		return grantShare{}, Access{}, Rights{}, "", err
@@ -401,8 +403,8 @@ func editableGrantTx(tx *sql.Tx, shareID, kind, name, by string) (grantShare, Ac
 	if err != nil {
 		return grantShare{}, Access{}, Rights{}, "", err
 	}
+	seen := a.Owner
 	if !a.Owner {
-		var seen bool
 		if kind == GrantUser {
 			seen, err = seesTx(tx, granter, name)
 		} else {
@@ -411,16 +413,16 @@ func editableGrantTx(tx *sql.Tx, shareID, kind, name, by string) (grantShare, Ac
 		if err != nil {
 			return grantShare{}, Access{}, Rights{}, "", err
 		}
-		if !seen {
-			return grantShare{}, Access{}, Rights{}, "", notFound("grant")
-		}
-		if !a.Rights.Share {
-			return grantShare{}, Access{}, Rights{}, "", ErrNotAllowed
-		}
 	}
 	old, grantedBy, found, err := readGrant(tx, shareID, kind, name)
 	if err != nil {
 		return grantShare{}, Access{}, Rights{}, "", err
+	}
+	if !seen {
+		return grantShare{}, Access{}, Rights{}, "", notFound("grant")
+	}
+	if !a.Owner && !a.Rights.Share {
+		return grantShare{}, Access{}, Rights{}, "", ErrNotAllowed
 	}
 	if !found {
 		return grantShare{}, Access{}, Rights{}, "", notFound("grant")
@@ -431,15 +433,40 @@ func editableGrantTx(tx *sql.Tx, shareID, kind, name, by string) (grantShare, Ac
 	return s, a, old, grantedBy, nil
 }
 
+// RightsPatch names the switches a change sets; a nil field keeps its
+// switch as it is.
+type RightsPatch struct{ Add, Edit, Delete, Share *bool }
+
+// apply answers r with every switch p names set as p says.
+func (p RightsPatch) apply(r Rights) Rights {
+	for _, f := range []struct {
+		set *bool
+		sw  *bool
+	}{{p.Add, &r.Add}, {p.Edit, &r.Edit}, {p.Delete, &r.Delete}, {p.Share, &r.Share}} {
+		if f.set != nil {
+			*f.sw = *f.set
+		}
+	}
+	return r
+}
+
 // UpdateGrant sets an existing grant's switches (changeGrant) and answers
 // the grant as stored. A granter other than the owner may change only a
 // grant they added and set no switch beyond their own (ErrNotAllowed).
-func (db *DB) UpdateGrant(shareID, kind, name string, r Rights, by string, now time.Time) (g Grant, err error) {
+func (db *DB) UpdateGrant(shareID, kind, name string, r Rights, by string, now time.Time) (Grant, error) {
+	return db.PatchGrant(shareID, kind, name, RightsPatch{Add: &r.Add, Edit: &r.Edit, Delete: &r.Delete, Share: &r.Share}, by, now)
+}
+
+// PatchGrant is UpdateGrant for the switches p names, the others kept as
+// the grant holds them, read and written in one transaction. The switches
+// that result are what a granter other than the owner must hold.
+func (db *DB) PatchGrant(shareID, kind, name string, p RightsPatch, by string, now time.Time) (g Grant, err error) {
 	err = db.commit(func(tx *sql.Tx) error {
 		s, a, old, grantedBy, err := editableGrantTx(tx, shareID, kind, name, by)
 		if err != nil {
 			return err
 		}
+		r := p.apply(old)
 		if !a.Owner && !r.Within(a.Rights) {
 			return ErrNotAllowed
 		}
@@ -509,6 +536,36 @@ func (db *DB) RemoveGrant(shareID, kind, name, by string, now time.Time) error {
 		}
 		return recordEvent(tx, shareID, by, ShareEventRemove, label, now)
 	})
+}
+
+// AlsoThrough answers, for each account holding a grant of its own on the
+// share, the names of the share's group grants that reach it too, by name:
+// each enabled group it belongs to whose grant another account made
+// (grantsReaching). An account no group grant reaches is not in the map.
+func (db *DB) AlsoThrough(shareID string) (out map[string][]string, err error) {
+	if !shareid.ValidID(shareID) {
+		return nil, ErrNotFound
+	}
+	out = map[string][]string{}
+	err = db.read(func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT ug.username, g.name FROM share_user_grants ug
+			JOIN group_members m ON m.username = ug.username
+			JOIN groups g ON g.id = m.group_id AND g.enabled = 1
+			JOIN share_group_grants gg ON gg.share_id = ug.share_id AND gg.group_id = m.group_id AND gg.granted_by <> m.username
+			WHERE ug.share_id = ? ORDER BY ug.username, g.name_fold, g.id`, shareID)
+		if err != nil {
+			return err
+		}
+		return eachRow(rows, func() error {
+			var user, group string
+			if err := rows.Scan(&user, &group); err != nil {
+				return err
+			}
+			out[user] = append(out[user], group)
+			return nil
+		})
+	})
+	return out, err
 }
 
 // Grants answers the share's grants, oldest first, or ErrNotFound for an id

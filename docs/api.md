@@ -609,13 +609,14 @@ the right it names:
 
 | Right | Routes |
 |---|---|
-| View (every grant) | `GET /api/shares/{id}`, `…/text`, `…/poster`, `…/thumbs/{slug}`, `POST …/download-ticket`, `POST …/open` |
+| View (every grant) | `GET /api/shares/{id}`, `…/text`, `…/poster`, `…/thumbs/{slug}`, `…/people`, `POST …/download-ticket`, `POST …/open` |
+| Share with others | `POST …/people`, `PATCH` and `DELETE …/people/{kind}/{name}` (a grant the caller added, unless they own the share) |
 | Edit | `PUT` and `DELETE …/poster`, `PUT …/gallery`, `POST …/move` |
 | Delete | `DELETE …/files/{relpath…}`, `DELETE …/folders/{relpath…}` |
 | Add | `POST …/folders`, `PUT …/preparing/{relpath…}` |
 | Add or Edit | `PUT …/thumbs/{slug}` and `POST …/thumbs` (replacing a tile the file already has takes Edit: the `PUT` answers `403 not-allowed`, the batch skips the entry), `GET …/uploads/{relpath…}`, `POST …/publishes`, `DELETE …/publishes/{pid}`, `POST …/publishes/{pid}/commit` |
 | By path | `PUT …/files/{relpath…}` and each entry of `POST …/batch`, staged (`?publish=`) or not: Edit for a path holding a committed file, Add for a new or pending one; `?replaces=` also takes Edit, `?replaceAll=1` Edit and Delete. A publish's commit: Add for every new path, Edit for every replaced one, Delete for any delete |
-| The owner alone | `PATCH` and `DELETE /api/shares/{id}`, `POST /api/shares/delete` and `/edit`, `…/duplicate`, the file links |
+| The owner alone | `PATCH` and `DELETE /api/shares/{id}`, `POST /api/shares/delete` and `/edit`, `…/duplicate`, the file links, `GET …/history` (which an administrator also reads, on any share) |
 
 A share the caller may not view answers the `404 not-found` an unknown share answers: an
 administrator holds nothing on another account's share without a grant, and a grant opens nothing
@@ -1136,6 +1137,32 @@ them renders from the full-size files as square tiles in name order.
 | `POST /api/shares/{id}/download-ticket` `{"slug"}` | A single-use URL for one file of a share the caller views (its owner, or anyone it is shared with), for a client whose credential does not reach the files origin (the web client's session cookie) → `200 {"url"}`: `https://files.<domain>/download/<id>/<slug>?t=<ticket>` (the request's own origin when the server has no split origins). The ticket is 32 random bytes kept in memory only, valid 2 minutes, spent by its first use, and bound to the account, the share, the slug and the token that asked for it (the web session or the device token): it is honoured only while that token is still signed in (a web session inside its limits and while the web client is on) and its account still views the share, so a sign-out, a revoke, a password change, the switch or losing the share leaves an unspent ticket dead. At most 64 live tickets an account and 4,096 a server, past either `429 too-many-tickets` with `Retry-After: 5`. `/download` honours it exactly where it honours a signed-in bearer (a password-protected share and one whose links are off included, and an inbox's files for the owner's ticket alone); every other route ignores `t`. Only the owner's ticket goes uncounted as a download. Another account's share (an admin's too), an unknown share or a slug the share does not hold → `404 not-found`; a file still uploading → `409 file-pending`. A HEAD with the ticket honours it without spending it. |
 
 The public side of previews is described in [§ Link previews](#link-previews).
+
+## Sharing with people
+
+On a Teams server (contract 1.9; every route here answers `404 teams-off` while Teams is off) a
+share's owner adds people and groups to it, each with switches beyond View: Add, Edit, Delete and
+Share with others ([§ Who may call a share route](#who-may-call-a-share-route)). A person holding
+Share with others adds people with switches no wider than their own and changes or removes only
+the grants they added.
+
+**Nobody learns of a person or group they do not see.** Two accounts see each other while they
+share an enabled group; an administrator sees everyone. The picker answers only those the caller
+sees; an add names a person the caller does not see, and a group they are not in, exactly as a
+name that is no account: `not-found`, after the same statement. A change or removal of a grantee
+the caller does not see answers the same `404 not-found` body as a name that is no account, after
+the same statements, and a name no account or group could hold is answered so before any query
+names it. A share's people list is the one place a name outside the caller's groups shows: it
+names whoever holds a grant on the share, since a grant outlives the two people sharing a group.
+
+| Call | Behaviour |
+|---|---|
+| `GET /api/people?q=` | Whom the caller may pick: the accounts they see that can sign in, never themselves, whose username or company login display name starts with `q`, and the groups they may share with (an administrator any group, anyone else an enabled group they are in) whose name does, ignoring case; at most 50 of each, people by username and groups Everyone first then by name. An empty `q` answers the first 50 of each; a `q` over 64 characters → `400 invalid` → `200 {"people":[{"username","displayName","messageable"}],"groups":[{"id","name","members"}]}`. `messageable` (omitted when false) says the person can be sent a share's link through the company login (below). |
+| `GET /api/shares/{id}/people` | View. The share's owner and every grant on it, oldest first → `200 {"owner":{"username","displayName"},"people":[<row>],"messageVia"}`. Each row carries `kind` (`user` or `group`), `name` (the username or the group id) and `displayName` (the account's company login name, `""` for none, or the group's name) for everyone who views the share. For its owner and a person holding Share with others, a row also carries the switches `add`, `edit`, `delete` and `share` (all `false` on a linked share), `grantedBy`, `grantedAt`, `canChange` (the caller is the owner or added the grant), a group's `members` (its member count) and a person's `alsoThrough` (the names of the share's group grants that reach them too, omitted when none). No row carries an email, an identity or its checks. `messageVia` is the label of the company login an add can send the link through, for the owner and a person holding Share with others, omitted when none can. A share the caller does not view → `404 not-found`, an administrator's of another account's share included. |
+| `POST /api/shares/{id}/people` `{"people":[{"kind","name","add","edit","delete","share"}],"notify","slack"}` | Share with others. Adds or updates each entry's grant in one transaction: 1 to 50 entries, each `kind` `user` or `group` (`400 invalid` otherwise, and for an unknown field); switches wider than the caller's own, or an update of a grant someone else added, refuse the whole call `403 not-allowed` with nothing written, unless the caller owns the share. `notify` (absent: `true`) owes each person the grant newly reaches a notice in their HyperDrop apps. With `slack`, once the grants are stored, each person added (never a group's members) is sent `<actor> shared “<share name>” with you: https://<domain>/app/shared/<id>` through the company login that is on, the actor named by their display name else their username; at most 20 messages, within 20 seconds, and a person already sent that share's link within the minute is not sent it again. A message that does not go leaves the grant stored. A Receive Inbox → `409 not-allowed` ("A Receive Inbox can't be shared with people."); a live share has no row (`404 not-found`); a linked share stores View alone → `200 {"results":[{"kind","name","status","message"}]}` in order, `status` one of `added`, `updated`, `not-found` (no such account or group, or one the caller does not see), `owner`, `self`; `message`, only for a person added with `slack` asked, one of `sent`, `failed` (the login refused or did not answer, or no login can send it), `no-identity` (the person has no identity at the login) and `not-sent` (past the count or time limit, or sent that share's link within the minute). |
+| `PATCH /api/shares/{id}/people/{kind}/{name}` `{"add","edit","delete","share"}` | Share with others. Sets the switches named, each optional, and keeps the others, read and written in one transaction; a caller other than the owner changes only a grant they added and leaves no switch beyond their own (`403 not-allowed`) → `200 <row>` as in the people list. A `kind` other than `user` or `group` → `400 invalid`; no such grant, a grantee the caller does not see, and a name no account or group could hold → `404 not-found`, one body for all of them. |
+| `DELETE /api/shares/{id}/people/{kind}/{name}` | Share with others. Removes the grant; a caller other than the owner removes only a grant they added (`403 not-allowed`); refusals as for `PATCH` → `204`. Everyone the grant reached stops opening the share at once, unless another grant still reaches them. |
+| `GET /api/shares/{id}/history?before=&limit=` | The share's history, newest first, for its owner and for an administrator, who reads any share's (an id naming no share → `404 not-found`); anyone else who views the share → `403 not-allowed`, anyone who does not → `404 not-found` → `200 {"events":[{"at","actor","action","detail"}],"next"}`. `action` is `grant`, `change`, `remove`, `owner`, `upload`, `edit` or `delete`; `detail` names who or what (a grant's switches as `view, add, …`). `limit` is 1 to 100 (default 100, `400 invalid` outside it); `next`, present while older events remain, is the `before` of the next page. Events are kept 180 days. |
 
 ## Receive Inboxes
 
@@ -1966,7 +1993,7 @@ same store condition answers with the same status and code on every route that m
 | `duplicate-unsupported` | 409 | `POST /api/shares/{id}/duplicate` on a Receive Inbox or a live share. |
 | `identity-taken` | 409 | The company login's person is already bound to another account, or the account to another person at that login: "That <login> account is already connected to another HyperDrop account." Arrives on the account page as `?login=identity-taken`. |
 | `into-itself` | 400 | A move into the moved folder itself. |
-| `invalid` | 400 | `PUT /api/me/push` or `PATCH /api/server/settings`: a field is malformed (the message names it). A company login's details the provider refuses, or pasted details that reach another workspace than when pasted. A non-administrator's connect without `dropPassword:true`; a link without a `provider` or `subject`. `GET /api/me/presence`: no `at`, more than 32, or one that is not a time. |
+| `invalid` | 400 | `PUT /api/me/push` or `PATCH /api/server/settings`: a field is malformed (the message names it). A company login's details the provider refuses, or pasted details that reach another workspace than when pasted. A non-administrator's connect without `dropPassword:true`; a link without a `provider` or `subject`. `GET /api/me/presence`: no `at`, more than 32, or one that is not a time. The people routes: a grantee's `kind` other than `user` or `group`, an add of no entries or more than 50, a body field the route does not name, a picker search over 64 characters, a history `limit` outside 1-100 or a `before` that is not a page's `next` ([§ Sharing with people](#sharing-with-people)). |
 | `invite-invalid` | 404 | An invite that is unknown, spent or expired. |
 | `invite-needs-code` | 403 | An invite for an account with a second factor: sign in with the password and a code. |
 | `last-admin` | 409 | The change would leave the server without an active, or a never-expiring, administrator. |
@@ -1989,7 +2016,7 @@ same store condition answers with the same status and code on every route that m
 | `not-a-source` | 400 | A `linked` edit names a source the share does not have. |
 | `not-allowed` | 403 | A share the caller views through a grant without the right the route names, a route only its owner may call included ([§ Who may call a share route](#who-may-call-a-share-route)). `409` for a grant asked on a Receive Inbox, and for `POST /api/shares/{id}/open` on a share that opens as a page and whose links are off. |
 | `not-empty` | 409 | Deleting a folder that still holds files. |
-| `not-found` | 404 | The share (or the file, folder, token, tile or poster the route names) does not exist for this account. To a client mid-upload, the share was deleted or expired meanwhile. An unknown company login, or an unlink of an account not bound at the login. |
+| `not-found` | 404 | The share (or the file, folder, token, tile or poster the route names) does not exist for this account. To a client mid-upload, the share was deleted or expired meanwhile. An unknown company login, or an unlink of an account not bound at the login. A grant a change or removal names that does not exist or whose person or group the caller does not see, one answer for both ([§ Sharing with people](#sharing-with-people)). |
 | `not-gallery-playable` | 400 | `media:true` on a share holding a file browsers cannot play. |
 | `not-text-share` | 409 | `GET /api/shares/{id}/text` on a share that is not a text share. |
 | `password-too-long` | 400 | A chosen password, a share's included, over 72 bytes. |
@@ -2180,6 +2207,12 @@ administrator.
 | `PUT /api/shares/{id}/gallery` | token | [Previews and gallery records](#previews-and-gallery-records) |
 | `POST /api/shares/{id}/download-ticket` | token | [Previews and gallery records](#previews-and-gallery-records) |
 | `POST /api/shares/{id}/open` | web session | [Previews and gallery records](#previews-and-gallery-records) |
+| `GET /api/people` | token | [Sharing with people](#sharing-with-people) |
+| `GET /api/shares/{id}/people` | token | [Sharing with people](#sharing-with-people) |
+| `POST /api/shares/{id}/people` | token | [Sharing with people](#sharing-with-people) |
+| `PATCH /api/shares/{id}/people/{kind}/{name}` | token | [Sharing with people](#sharing-with-people) |
+| `DELETE /api/shares/{id}/people/{kind}/{name}` | token | [Sharing with people](#sharing-with-people) |
+| `GET /api/shares/{id}/history` | token | [Sharing with people](#sharing-with-people) |
 | `GET /api/downloads` | token | [Editing a share](#editing-a-share) |
 | `DELETE /api/shares/{id}/poster` | token | [Previews and gallery records](#previews-and-gallery-records) |
 | `GET /api/shares/{id}/poster` | token | [Previews and gallery records](#previews-and-gallery-records) |

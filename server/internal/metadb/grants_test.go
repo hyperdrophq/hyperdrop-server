@@ -430,3 +430,64 @@ func TestDeletingAShareTakesItsGrantsEventsAndNotices(t *testing.T) {
 		}
 	}
 }
+
+func TestAPatchChangesOnlyTheSwitchesItNames(t *testing.T) {
+	db, s := sharingServer(t)
+	put(t, db, s.ID, by("alice"), person("bob", Rights{Add: true, Edit: true}))
+	off, on := false, true
+	g, err := db.PatchGrant(s.ID, GrantUser, "bob", RightsPatch{Edit: &off, Delete: &on}, "alice", at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (Rights{Add: true, Delete: true}); g.Rights != want {
+		t.Fatalf("patched = %+v, want %+v", g.Rights, want)
+	}
+	if g, err = db.PatchGrant(s.ID, GrantUser, "bob", RightsPatch{}, "alice", at); err != nil || g.Rights != (Rights{Add: true, Delete: true}) {
+		t.Fatalf("an empty patch = %+v, %v; want the grant as it was", g.Rights, err)
+	}
+	// A granter other than the owner sets nothing beyond their own.
+	mustUser(t, db, "dave")
+	put(t, db, s.ID, by("alice"), person("carol", Rights{Share: true}))
+	put(t, db, s.ID, by("carol"), person("dave", Rights{}))
+	if _, err := db.PatchGrant(s.ID, GrantUser, "dave", RightsPatch{Add: &on}, "carol", at); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("carol widening dave past her own: %v, want ErrNotAllowed", err)
+	}
+	if _, err := db.PatchGrant(s.ID, GrantUser, "nobody", RightsPatch{}, "alice", at); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a patch of no grant: %v, want ErrNotFound", err)
+	}
+}
+
+func TestAlsoThroughNamesTheGroupGrantsThatReachAPerson(t *testing.T) {
+	db := teamsServer(t, false)
+	s := mustShare(t, db, CreateOptions{Name: "report", Owner: "alice"})
+	design := mustGroup(t, db, "Design", "alice", "bob", "carol")
+	ops := mustGroup(t, db, "Ops", "alice", "bob", "carol")
+	// Everyone, which holds all three, is turned off once granted: its grant
+	// reaches nobody.
+	if err := db.SetEveryoneEnabled(true, at); err != nil {
+		t.Fatal(err)
+	}
+	res := put(t, db, s.ID, by("alice"), person("bob", Rights{Share: true}), person("carol", Rights{}),
+		toGroup(design.ID, Rights{}), toGroup(EveryoneID, Rights{}))
+	if got := outcomes(res); got[3] != EveryoneID+" added" {
+		t.Fatalf("results = %v", got)
+	}
+	if err := db.SetEveryoneEnabled(false, at); err != nil {
+		t.Fatal(err)
+	}
+	// A group grant bob made gives bob nothing, so it is not a way in for him.
+	put(t, db, s.ID, by("bob"), toGroup(ops.ID, Rights{}))
+	got, err := db.AlsoThrough(s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := got["bob"]; !slices.Equal(b, []string{"Design"}) {
+		t.Fatalf("bob also through %v, want [Design]", b)
+	}
+	if c := got["carol"]; !slices.Equal(c, []string{"Design", "Ops"}) {
+		t.Fatalf("carol also through %v, want [Design Ops]", c)
+	}
+	if _, ok := got["alice"]; ok || len(got) != 2 {
+		t.Fatalf("also through = %v, want bob and carol alone", got)
+	}
+}

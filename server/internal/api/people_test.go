@@ -1,0 +1,668 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"hyperdrop/server/internal/login/slacktest"
+	"hyperdrop/server/internal/metadb"
+)
+
+// peopleFix is a Teams server with a company login (setUpSlack: Everyone
+// off) where alice, bob, dave and erin share the group Design and carol and
+// dave the group Ops, so alice does not see carol. bob is bound to the
+// login as the fake's bob, carol as anna. alice owns the share "Q3 report".
+type peopleFix struct {
+	f      webFixture
+	fake   *slacktest.Fake
+	login  string
+	tok    map[string]string
+	design metadb.Group
+	ops    metadb.Group
+	share  string
+}
+
+func newPeopleFix(t *testing.T) *peopleFix {
+	t.Helper()
+	f := newWebFixture(t, true)
+	fake, login := setUpSlack(t, f, false)
+	p := &peopleFix{f: f, fake: fake, login: login, tok: map[string]string{"alice": f.aliceDevice, "admin": testToken}}
+	for _, name := range []string{"bob", "carol", "dave", "erin"} {
+		p.tok[name] = seedUser(t, f.db, name)
+	}
+	now := time.Now()
+	p.design = p.group(t, "Design", "alice", "bob", "dave", "erin")
+	p.ops = p.group(t, "Ops", "carol", "dave")
+	for name, u := range map[string]slacktest.User{"bob": bob, "carol": anna} {
+		if err := f.db.BindIdentity(metadb.Identity{ProviderID: login, Subject: u.ID, Username: name, DisplayName: u.RealName},
+			false, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p.share = p.newShare(t, "alice", "Q3 report")
+	return p
+}
+
+func (p *peopleFix) group(t *testing.T, name string, members ...string) metadb.Group {
+	t.Helper()
+	g, err := p.f.db.CreateGroup(name, metadb.DefaultAdminName, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range members {
+		if err := p.f.db.AddGroupMember(g.ID, m, metadb.DefaultAdminName, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g.Members = len(members)
+	return g
+}
+
+func (p *peopleFix) newShare(t *testing.T, owner, name string) string {
+	t.Helper()
+	rec := p.do(t, "POST", "/api/shares", owner, `{"name":"`+name+`"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create = %d %s", rec.Code, rec.Body)
+	}
+	var made struct{ ID string }
+	unmarshal(t, rec, &made)
+	return made.ID
+}
+
+func (p *peopleFix) do(t *testing.T, method, path, who, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	return doReq(t, p.f.h, method, path, p.tok[who], body)
+}
+
+// add is POST /api/shares/{share}/people by who with body; it fails the
+// test unless the answer is 200, and answers the results.
+func (p *peopleFix) add(t *testing.T, who, body string) []addedEntry {
+	t.Helper()
+	rec := p.do(t, "POST", "/api/shares/"+p.share+"/people", who, body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("add by %s %s = %d %s", who, body, rec.Code, rec.Body)
+	}
+	var out struct{ Results []addedEntry }
+	unmarshal(t, rec, &out)
+	return out.Results
+}
+
+type addedEntry struct {
+	Kind, Name, Status, Message string
+}
+
+func statuses(rs []addedEntry) []string {
+	out := make([]string, len(rs))
+	for i, r := range rs {
+		out[i] = r.Name + " " + r.Status
+		if r.Message != "" {
+			out[i] += " " + r.Message
+		}
+	}
+	return out
+}
+
+// grantRows counts the grant rows on the fixture's share.
+func (p *peopleFix) grantRows(t *testing.T) int {
+	t.Helper()
+	gs, err := p.f.db.Grants(p.share)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(gs)
+}
+
+// list is GET /api/shares/{share}/people as who, decoded loosely so a test
+// sees exactly which fields each row carries.
+func (p *peopleFix) list(t *testing.T, who string) map[string]any {
+	t.Helper()
+	rec := p.do(t, "GET", "/api/shares/"+p.share+"/people", who, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("people as %s = %d %s", who, rec.Code, rec.Body)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// rowOf is the people row named name in a list.
+func rowOf(t *testing.T, list map[string]any, name string) map[string]any {
+	t.Helper()
+	rows, _ := list["people"].([]any)
+	for _, r := range rows {
+		if m := r.(map[string]any); m["name"] == name {
+			return m
+		}
+	}
+	t.Fatalf("no row for %s in %v", name, list)
+	return nil
+}
+
+func fieldNames(m map[string]any) []string {
+	var out []string
+	for k := range m {
+		out = append(out, k)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// Typing a colleague's name who is in no group with the caller answers
+// exactly as a name that is no account: the picker shows neither, an add
+// answers both not-found with the same status and shape and writes no row,
+// and the change and remove routes answer the same 404 body for both.
+func TestAnUnseenPersonIsNotFoundLikeAnUnknownName(t *testing.T) {
+	p := newPeopleFix(t)
+	unseen := p.do(t, "GET", "/api/people?q=carol", "alice", "")
+	unknown := p.do(t, "GET", "/api/people?q=zelda", "alice", "")
+	if unseen.Code != http.StatusOK || unseen.Body.String() != unknown.Body.String() {
+		t.Fatalf("picker: unseen %d %s, unknown %d %s", unseen.Code, unseen.Body, unknown.Code, unknown.Body)
+	}
+	if unseen.Body.String() != `{"people":[],"groups":[]}`+"\n" {
+		t.Fatalf("picker for an unseen name = %s, want nothing", unseen.Body)
+	}
+	// By display name too: carol is bound as Anna Smith.
+	if rec := p.do(t, "GET", "/api/people?q=anna", "alice", ""); rec.Body.String() != unknown.Body.String() {
+		t.Fatalf("picker by an unseen person's display name = %s", rec.Body)
+	}
+
+	one := func(name string) *httptest.ResponseRecorder {
+		return p.do(t, "POST", "/api/shares/"+p.share+"/people", "alice",
+			`{"people":[{"kind":"user","name":"`+name+`","add":true}],"slack":true}`)
+	}
+	a, b := one("carol"), one("zelda")
+	if a.Code != http.StatusOK || b.Code != http.StatusOK ||
+		strings.Replace(a.Body.String(), "carol", "zelda", 1) != b.Body.String() {
+		t.Fatalf("add: unseen %d %s, unknown %d %s", a.Code, a.Body, b.Code, b.Body)
+	}
+	if got := statuses(p.add(t, "alice", `{"people":[{"kind":"user","name":"carol"},{"kind":"user","name":"zelda"}]}`)); !slices.Equal(got, []string{"carol not-found", "zelda not-found"}) {
+		t.Fatalf("results = %v", got)
+	}
+	if n := p.grantRows(t); n != 0 {
+		t.Fatalf("%d grant rows after naming only unseen and unknown people", n)
+	}
+	if len(p.fake.Messages()) != 0 {
+		t.Fatalf("messages sent: %v", p.fake.Messages())
+	}
+
+	// A holder of Share who does not see carol, on a share whose owner
+	// shared it with carol through a group: carol's grant is there, and the
+	// change and remove routes still answer as for a name that is no account.
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob","share":true}]}`)
+	if err := p.f.db.AddGroupMember(p.ops.ID, "alice", metadb.DefaultAdminName, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"carol"}]}`)
+	for _, who := range []string{"alice", "bob"} {
+		for _, method := range []string{"PATCH", "DELETE"} {
+			body := ""
+			if method == "PATCH" {
+				body = `{"add":false}`
+			}
+			// Neither sees the account named here, and it holds no grant.
+			name := metadb.DefaultAdminName
+			if who == "bob" {
+				name = "carol"
+			}
+			x := p.do(t, method, "/api/shares/"+p.share+"/people/user/"+name, who, body)
+			y := p.do(t, method, "/api/shares/"+p.share+"/people/user/nobody-here", who, body)
+			z := p.do(t, method, "/api/shares/"+p.share+"/people/user/No%2FSuch", who, body)
+			if x.Code != http.StatusNotFound || x.Body.String() != y.Body.String() || y.Body.String() != z.Body.String() {
+				t.Fatalf("%s by %s: %s %d %s; unknown %d %s; invalid %d %s", method, who, name, x.Code, x.Body, y.Code, y.Body, z.Code, z.Body)
+			}
+			wantRefusal(t, method+" of an unseen person", x, http.StatusNotFound, "not-found")
+		}
+	}
+	if n := p.grantRows(t); n != 2 {
+		t.Fatalf("%d grant rows, want bob's and carol's", n)
+	}
+}
+
+// The picker answers the people the caller sees whose username or display
+// name starts with what was typed, and the groups they may share with.
+func TestPeopleSearchesNamesAndGroups(t *testing.T) {
+	p := newPeopleFix(t)
+	type answer struct {
+		People []struct {
+			Username, DisplayName string
+			Messageable           bool
+		}
+		Groups []struct {
+			ID, Name string
+			Members  int
+		}
+	}
+	search := func(who, q string) answer {
+		t.Helper()
+		rec := p.do(t, "GET", "/api/people?q="+q, who, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("search %q = %d %s", q, rec.Code, rec.Body)
+		}
+		var out answer
+		unmarshal(t, rec, &out)
+		return out
+	}
+	got := search("alice", "bo")
+	if len(got.People) != 1 || got.People[0].Username != "bob" || got.People[0].DisplayName != "Bob Jones" ||
+		!got.People[0].Messageable || len(got.Groups) != 0 {
+		t.Fatalf("bo = %+v", got)
+	}
+	if got = search("alice", "bob%20j"); len(got.People) != 1 || got.People[0].Username != "bob" {
+		t.Fatalf("by display name = %+v", got)
+	}
+	if got = search("alice", "da"); len(got.People) != 1 || got.People[0].Username != "dave" || got.People[0].Messageable {
+		t.Fatalf("da = %+v", got)
+	}
+	if got = search("alice", "DES"); len(got.People) != 0 || len(got.Groups) != 1 ||
+		got.Groups[0].ID != p.design.ID || got.Groups[0].Name != "Design" || got.Groups[0].Members != 4 {
+		t.Fatalf("DES = %+v", got)
+	}
+	if got = search("alice", "ops"); len(got.Groups) != 0 {
+		t.Fatalf("a group alice is not in = %+v", got)
+	}
+	// Everything alice sees, never alice herself.
+	got = search("alice", "")
+	var names []string
+	for _, x := range got.People {
+		names = append(names, x.Username)
+	}
+	if !slices.Equal(names, []string{"bob", "dave", "erin"}) || len(got.Groups) != 1 {
+		t.Fatalf("an empty search = %v %+v", names, got.Groups)
+	}
+	// An administrator sees every account and every group.
+	got = search("admin", "")
+	if len(got.People) != 5 || len(got.Groups) != 3 {
+		t.Fatalf("the admin's search = %+v", got)
+	}
+	wantRefusal(t, "a search past its length", p.do(t, "GET", "/api/people?q="+strings.Repeat("a", 65), "alice", ""),
+		http.StatusBadRequest, "invalid")
+}
+
+// Adding people needs Share with others: a person holding View alone is
+// refused 403, and someone the share is not shared with gets 404 as for no
+// share.
+func TestAddingPeopleNeedsShareWithOthers(t *testing.T) {
+	p := newPeopleFix(t)
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob"},{"kind":"user","name":"dave","share":true}]}`)
+	body := `{"people":[{"kind":"user","name":"erin"}]}`
+	wantRefusal(t, "an add by a viewer", p.do(t, "POST", "/api/shares/"+p.share+"/people", "bob", body),
+		http.StatusForbidden, "not-allowed")
+	wantRefusal(t, "an add by a stranger", p.do(t, "POST", "/api/shares/"+p.share+"/people", "erin", body),
+		http.StatusNotFound, "not-found")
+	wantRefusal(t, "an add by an admin on another account's share", p.do(t, "POST", "/api/shares/"+p.share+"/people", "admin", body),
+		http.StatusNotFound, "not-found")
+	// A holder of Share adds within their own switches, and no wider.
+	if got := statuses(p.add(t, "dave", body)); !slices.Equal(got, []string{"erin added"}) {
+		t.Fatalf("dave's add = %v", got)
+	}
+	wantRefusal(t, "an add wider than the granter's own", p.do(t, "POST", "/api/shares/"+p.share+"/people", "dave",
+		`{"people":[{"kind":"user","name":"erin","edit":true}]}`), http.StatusForbidden, "not-allowed")
+	// Adding a person again is an update.
+	if got := statuses(p.add(t, "dave", body)); !slices.Equal(got, []string{"erin updated"}) {
+		t.Fatalf("dave's second add = %v", got)
+	}
+}
+
+// The owner and the caller are answered as such, and nothing is written.
+func TestTheOwnerCannotBeAdded(t *testing.T) {
+	p := newPeopleFix(t)
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob","share":true}]}`)
+	if got := statuses(p.add(t, "bob", `{"people":[{"kind":"user","name":"alice"},{"kind":"user","name":"bob"}]}`)); !slices.Equal(got, []string{"alice owner", "bob self"}) {
+		t.Fatalf("results = %v", got)
+	}
+	if got := statuses(p.add(t, "alice", `{"people":[{"kind":"user","name":"alice"}]}`)); !slices.Equal(got, []string{"alice owner"}) {
+		t.Fatalf("the owner adding herself = %v", got)
+	}
+	if n := p.grantRows(t); n != 1 {
+		t.Fatalf("%d grant rows, want bob's alone", n)
+	}
+}
+
+// A group the caller does not belong to is not found, as a group that does
+// not exist; one they belong to is added.
+func TestAddingAGroupAsANonMemberIsNotFound(t *testing.T) {
+	p := newPeopleFix(t)
+	got := statuses(p.add(t, "alice", `{"people":[{"kind":"group","name":"`+p.ops.ID+`"},{"kind":"group","name":"0123456789abcdef"},{"kind":"group","name":"`+p.design.ID+`"}]}`))
+	if !slices.Equal(got, []string{p.ops.ID + " not-found", "0123456789abcdef not-found", p.design.ID + " added"}) {
+		t.Fatalf("results = %v", got)
+	}
+	x := p.do(t, "DELETE", "/api/shares/"+p.share+"/people/group/"+p.ops.ID, "alice", "")
+	y := p.do(t, "DELETE", "/api/shares/"+p.share+"/people/group/0123456789abcdef", "alice", "")
+	if x.Code != http.StatusNotFound || x.Body.String() != y.Body.String() {
+		t.Fatalf("remove of a group with no grant = %d %s, unknown %d %s", x.Code, x.Body, y.Code, y.Body)
+	}
+	list := p.list(t, "alice")
+	row := rowOf(t, list, p.design.ID)
+	if row["kind"] != "group" || row["displayName"] != "Design" || row["members"] != float64(4) {
+		t.Fatalf("the group's row = %v", row)
+	}
+	if rec := p.do(t, "DELETE", "/api/shares/"+p.share+"/people/group/"+p.design.ID, "alice", ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("remove = %d %s", rec.Code, rec.Body)
+	}
+}
+
+// A holder of Share removes and changes only the grants they added.
+func TestRemovingSomeoneElsesGrantIsNotAllowed(t *testing.T) {
+	p := newPeopleFix(t)
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob","share":true,"add":true},{"kind":"user","name":"dave"}]}`)
+	p.add(t, "bob", `{"people":[{"kind":"user","name":"erin"}]}`)
+	wantRefusal(t, "bob removing alice's grant", p.do(t, "DELETE", "/api/shares/"+p.share+"/people/user/dave", "bob", ""),
+		http.StatusForbidden, "not-allowed")
+	wantRefusal(t, "bob changing alice's grant", p.do(t, "PATCH", "/api/shares/"+p.share+"/people/user/dave", "bob", `{"add":true}`),
+		http.StatusForbidden, "not-allowed")
+	wantRefusal(t, "a viewer removing", p.do(t, "DELETE", "/api/shares/"+p.share+"/people/user/erin", "dave", ""),
+		http.StatusForbidden, "not-allowed")
+	// bob changes his own grant within his switches, and no wider.
+	rec := p.do(t, "PATCH", "/api/shares/"+p.share+"/people/user/erin", "bob", `{"add":true}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bob's change = %d %s", rec.Code, rec.Body)
+	}
+	var row struct {
+		Kind, Name               string
+		Add, Edit, Delete, Share bool
+		GrantedBy                string
+		CanChange                bool
+	}
+	unmarshal(t, rec, &row)
+	if row.Kind != "user" || row.Name != "erin" || !row.Add || row.Edit || row.GrantedBy != "bob" || !row.CanChange {
+		t.Fatalf("bob's change answered %+v", row)
+	}
+	wantRefusal(t, "bob widening past his own", p.do(t, "PATCH", "/api/shares/"+p.share+"/people/user/erin", "bob", `{"delete":true}`),
+		http.StatusForbidden, "not-allowed")
+	if rec := p.do(t, "DELETE", "/api/shares/"+p.share+"/people/user/erin", "bob", ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("bob removing his own = %d %s", rec.Code, rec.Body)
+	}
+	if rec := p.do(t, "DELETE", "/api/shares/"+p.share+"/people/user/dave", "alice", ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("the owner removing any = %d %s", rec.Code, rec.Body)
+	}
+	// The kind is user or group, in a path and in a body.
+	wantRefusal(t, "an unknown kind in the path", p.do(t, "DELETE", "/api/shares/"+p.share+"/people/team/bob", "alice", ""),
+		http.StatusBadRequest, "invalid")
+	wantRefusal(t, "an unknown kind in the body", p.do(t, "POST", "/api/shares/"+p.share+"/people", "alice",
+		`{"people":[{"kind":"team","name":"bob"}]}`), http.StatusBadRequest, "invalid")
+}
+
+// "Also message them" sends one message to each person added who has an
+// identity at the company login, with the exact text and the share's link
+// in the web app; someone without one is answered no-identity; a login that
+// does not answer is failed, and the grant stays either way.
+func TestAlsoSendInSlackMessagesThePerson(t *testing.T) {
+	p := newPeopleFix(t)
+	if err := p.f.db.BindIdentity(metadb.Identity{ProviderID: p.login, Subject: boss.ID, Username: "alice", DisplayName: "Anna"},
+		false, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.list(t, "alice")["messageVia"]; got != providerLabel {
+		t.Fatalf("messageVia = %v, want %q", got, providerLabel)
+	}
+	got := statuses(p.add(t, "alice", `{"people":[{"kind":"user","name":"bob"},{"kind":"user","name":"dave"},{"kind":"group","name":"`+p.design.ID+`"}],"slack":true}`))
+	if !slices.Equal(got, []string{"bob added sent", "dave added no-identity", p.design.ID + " added"}) {
+		t.Fatalf("results = %v", got)
+	}
+	want := "Anna shared “Q3 report” with you: https://" + webAppHost + "/app/shared/" + p.share
+	if msgs := p.fake.Messages(); len(msgs) != 1 || msgs[0].To != bob.ID || msgs[0].Text != want {
+		t.Fatalf("messages = %+v, want one to %s: %q", msgs, bob.ID, want)
+	}
+	// Adding bob again updates his grant and messages nobody; without the
+	// box nobody is messaged and no message field is answered.
+	if got := statuses(p.add(t, "alice", `{"people":[{"kind":"user","name":"bob"}],"slack":true}`)); !slices.Equal(got, []string{"bob updated"}) {
+		t.Fatalf("again = %v", got)
+	}
+	// Removed and added again within the minute: not messaged twice.
+	if rec := p.do(t, "DELETE", "/api/shares/"+p.share+"/people/user/bob", "alice", ""); rec.Code != http.StatusNoContent {
+		t.Fatal(rec.Code)
+	}
+	if got := statuses(p.add(t, "alice", `{"people":[{"kind":"user","name":"bob"}],"slack":true}`)); !slices.Equal(got, []string{"bob added not-sent"}) {
+		t.Fatalf("within the minute = %v", got)
+	}
+	if n := len(p.fake.Messages()); n != 1 {
+		t.Fatalf("%d messages, want 1", n)
+	}
+
+	// The login down: the grant is made, the message failed.
+	second := p.newShare(t, "alice", "Budget")
+	p.share = second
+	p.fake.Down(true)
+	if got := statuses(p.add(t, "alice", `{"people":[{"kind":"user","name":"bob"}],"slack":true}`)); !slices.Equal(got, []string{"bob added failed"}) {
+		t.Fatalf("with the login down = %v", got)
+	}
+	if n := p.grantRows(t); n != 1 {
+		t.Fatalf("%d grant rows after a failed message, want 1", n)
+	}
+	p.fake.Down(false)
+	if got := statuses(p.add(t, "alice", `{"people":[{"kind":"user","name":"erin"}]}`)); !slices.Equal(got, []string{"erin added"}) {
+		t.Fatalf("without the box = %v", got)
+	}
+	// With the login off there is nothing to message through.
+	if _, err := p.f.db.SetProviderEnabled(p.login, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := p.list(t, "alice")["messageVia"]; ok {
+		t.Fatal("messageVia answered with the login off")
+	}
+	p.share = p.newShare(t, "alice", "Plan")
+	if got := statuses(p.add(t, "alice", `{"people":[{"kind":"user","name":"bob"}],"slack":true}`)); !slices.Equal(got, []string{"bob added failed"}) {
+		t.Fatalf("with the login off = %v", got)
+	}
+}
+
+// History is the owner's and the admins': a person the share is shared
+// with is refused 403, someone it is not shared with 404, and an admin
+// reads it, newest first, a page at a time.
+func TestHistoryIsForTheOwnerAndAdmins(t *testing.T) {
+	p := newPeopleFix(t)
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob","share":true},{"kind":"user","name":"dave"}]}`)
+	p.add(t, "bob", `{"people":[{"kind":"user","name":"erin"}]}`)
+	wantRefusal(t, "a grantee's history", p.do(t, "GET", "/api/shares/"+p.share+"/history", "bob", ""),
+		http.StatusForbidden, "not-allowed")
+	wantRefusal(t, "a stranger's history", p.do(t, "GET", "/api/shares/"+p.share+"/history", "carol", ""),
+		http.StatusNotFound, "not-found")
+	wantRefusal(t, "an admin's history of no share", p.do(t, "GET", "/api/shares/AAAAAAAAAAAAAAAAAAAAAA/history", "admin", ""),
+		http.StatusNotFound, "not-found")
+	type page struct {
+		Events []struct {
+			At                    time.Time
+			Actor, Action, Detail string
+		}
+		Next *int64
+	}
+	read := func(who, query string) page {
+		t.Helper()
+		rec := p.do(t, "GET", "/api/shares/"+p.share+"/history"+query, who, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("history as %s%s = %d %s", who, query, rec.Code, rec.Body)
+		}
+		var out page
+		unmarshal(t, rec, &out)
+		return out
+	}
+	for _, who := range []string{"alice", "admin"} {
+		all := read(who, "")
+		var lines []string
+		for _, e := range all.Events {
+			lines = append(lines, e.Actor+" "+e.Action+" "+e.Detail)
+			if e.At.IsZero() {
+				t.Fatalf("an event without its time: %+v", e)
+			}
+		}
+		if want := []string{"bob grant erin", "alice grant dave", "alice grant bob"}; !slices.Equal(lines, want) || all.Next != nil {
+			t.Fatalf("history as %s = %v next %v, want %v", who, lines, all.Next, want)
+		}
+	}
+	first := read("alice", "?limit=2")
+	if len(first.Events) != 2 || first.Next == nil {
+		t.Fatalf("first page = %+v", first)
+	}
+	rest := read("alice", "?limit=2&before="+jsonNumber(*first.Next))
+	if len(rest.Events) != 1 || rest.Events[0].Detail != "bob" || rest.Next != nil {
+		t.Fatalf("second page = %+v", rest)
+	}
+	wantRefusal(t, "a limit past 100", p.do(t, "GET", "/api/shares/"+p.share+"/history?limit=101", "alice", ""),
+		http.StatusBadRequest, "invalid")
+}
+
+func jsonNumber(n int64) string {
+	b, _ := json.Marshal(n)
+	return string(b)
+}
+
+// Every body field is one the route declares.
+func TestUnknownFieldsAreRefused(t *testing.T) {
+	p := newPeopleFix(t)
+	rec := p.do(t, "POST", "/api/shares/"+p.share+"/people", "alice", `{"people":[{"kind":"user","name":"bob"}],"rights":{}}`)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "rights") {
+		t.Fatalf("an unknown field = %d %s, want 400 naming it", rec.Code, rec.Body)
+	}
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob"}]}`)
+	if rec := p.do(t, "PATCH", "/api/shares/"+p.share+"/people/user/bob", "alice", `{"view":false}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("an unknown switch = %d %s, want 400", rec.Code, rec.Body)
+	}
+	if n := p.grantRows(t); n != 1 {
+		t.Fatalf("%d grant rows, want bob's alone", n)
+	}
+	var many []string
+	for range 51 {
+		many = append(many, `{"kind":"user","name":"bob"}`)
+	}
+	wantRefusal(t, "51 entries", p.do(t, "POST", "/api/shares/"+p.share+"/people", "alice", `{"people":[`+strings.Join(many, ",")+`]}`),
+		http.StatusBadRequest, "invalid")
+	wantRefusal(t, "no entries", p.do(t, "POST", "/api/shares/"+p.share+"/people", "alice", `{"people":[]}`),
+		http.StatusBadRequest, "invalid")
+}
+
+// The owner sees every grant with its switches, who added it and where else
+// a person's access comes from; a holder of Share sees the same, each row
+// saying whether they may change it; a viewer sees who else has it and
+// nothing more; no row carries an email, an identity or its checks.
+func TestTheShareListOfPeopleShowsEachCallerItsFields(t *testing.T) {
+	p := newPeopleFix(t)
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob","share":true,"add":true},{"kind":"user","name":"dave"},{"kind":"group","name":"`+p.design.ID+`"}]}`)
+	p.add(t, "bob", `{"people":[{"kind":"user","name":"erin"}]}`)
+
+	owner := p.list(t, "alice")
+	if o := owner["owner"].(map[string]any); o["username"] != "alice" {
+		t.Fatalf("owner = %v", o)
+	}
+	full := []string{"add", "alsoThrough", "canChange", "delete", "displayName", "edit", "grantedAt", "grantedBy", "kind", "name", "share"}
+	if got := fieldNames(rowOf(t, owner, "bob")); !slices.Equal(got, full) {
+		t.Fatalf("the owner's row for bob carries %v, want %v", got, full)
+	}
+	bobRow := rowOf(t, owner, "bob")
+	if bobRow["displayName"] != "Bob Jones" || bobRow["add"] != true || bobRow["share"] != true || bobRow["grantedBy"] != "alice" ||
+		bobRow["canChange"] != true || !slices.Equal(toStrings(bobRow["alsoThrough"]), []string{"Design"}) {
+		t.Fatalf("the owner's row for bob = %v", bobRow)
+	}
+	if rowOf(t, owner, "erin")["canChange"] != true {
+		t.Fatal("the owner may not change a grant bob added")
+	}
+	groupRow := rowOf(t, owner, p.design.ID)
+	if got := fieldNames(groupRow); !slices.Equal(got, []string{"add", "canChange", "delete", "displayName", "edit", "grantedAt", "grantedBy", "kind", "members", "name", "share"}) {
+		t.Fatalf("the owner's group row carries %v", got)
+	}
+
+	holder := p.list(t, "bob")
+	if rowOf(t, holder, "erin")["canChange"] != true || rowOf(t, holder, "dave")["canChange"] != false {
+		t.Fatalf("bob's rows = %v", holder["people"])
+	}
+	if got := fieldNames(rowOf(t, holder, "dave")); !slices.Equal(got, []string{"add", "alsoThrough", "canChange", "delete", "displayName", "edit", "grantedAt", "grantedBy", "kind", "name", "share"}) {
+		t.Fatalf("bob's row for dave carries %v", got)
+	}
+	if holder["messageVia"] != providerLabel {
+		t.Fatalf("a holder of Share is not offered the message: %v", holder["messageVia"])
+	}
+
+	viewer := p.list(t, "dave")
+	for _, name := range []string{"bob", "erin", "dave", p.design.ID} {
+		if got := fieldNames(rowOf(t, viewer, name)); !slices.Equal(got, []string{"displayName", "kind", "name"}) {
+			t.Fatalf("a viewer's row for %s carries %v", name, got)
+		}
+	}
+	if _, ok := viewer["messageVia"]; ok {
+		t.Fatal("a viewer is offered the message")
+	}
+	for _, list := range []map[string]any{owner, holder, viewer} {
+		raw, _ := json.Marshal(list)
+		for _, private := range []string{"@example.test", bob.ID, "lastCheck", "email", "subject"} {
+			if strings.Contains(string(raw), private) {
+				t.Fatalf("a people list carries %q: %s", private, raw)
+			}
+		}
+	}
+	wantRefusal(t, "a stranger's list", p.do(t, "GET", "/api/shares/"+p.share+"/people", "carol", ""), http.StatusNotFound, "not-found")
+	wantRefusal(t, "an admin's list of another account's share", p.do(t, "GET", "/api/shares/"+p.share+"/people", "admin", ""),
+		http.StatusNotFound, "not-found")
+}
+
+func toStrings(v any) []string {
+	list, _ := v.([]any)
+	out := make([]string, len(list))
+	for i, x := range list {
+		out[i], _ = x.(string)
+	}
+	return out
+}
+
+// A Receive Inbox takes no people, a live share is no share here, and a
+// linked share stores View alone, its switches answering false.
+func TestAddingPeopleWhereAShareTakesNone(t *testing.T) {
+	p := newPeopleFix(t)
+	rec := p.do(t, "POST", "/api/shares", "alice", `{"name":"Drop","receive":true}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("inbox = %d %s", rec.Code, rec.Body)
+	}
+	var inbox struct{ ID string }
+	unmarshal(t, rec, &inbox)
+	rec = p.do(t, "POST", "/api/shares/"+inbox.ID+"/people", "alice", `{"people":[{"kind":"user","name":"bob"}]}`)
+	wantRefusal(t, "an inbox", rec, http.StatusConflict, "not-allowed")
+	if !strings.Contains(rec.Body.String(), "A Receive Inbox can't be shared with people.") {
+		t.Fatalf("inbox refusal = %s", rec.Body)
+	}
+
+	execRaw(t, p.f.dir, `INSERT INTO share_sources(share_id, source, position, fixed) VALUES(?, 'docs', 0, 0)`, p.share)
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob","add":true,"edit":true,"delete":true,"share":true}]}`)
+	row := rowOf(t, p.list(t, "alice"), "bob")
+	for _, sw := range []string{"add", "edit", "delete", "share"} {
+		if row[sw] != false {
+			t.Fatalf("a linked share's %s = %v, want false", sw, row[sw])
+		}
+	}
+
+	live := p.do(t, "POST", "/api/live-share", "alice", liveShareKeysBody)
+	var made struct{ ID string }
+	unmarshal(t, live, &made)
+	if made.ID == "" {
+		t.Fatalf("live share = %d %s", live.Code, live.Body)
+	}
+	wantRefusal(t, "a live share", p.do(t, "POST", "/api/shares/"+made.ID+"/people", "alice", `{"people":[{"kind":"user","name":"bob"}]}`),
+		http.StatusNotFound, "not-found")
+}
+
+// On a simple server none of the people routes exists.
+func TestPeopleRoutesAreOffOnASimpleServer(t *testing.T) {
+	p := newPeopleFix(t)
+	if _, err := p.f.db.SetProviderEnabled(p.login, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.f.db.TurnTeamsOff(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []struct{ method, path, body string }{
+		{"GET", "/api/people?q=b", ""},
+		{"GET", "/api/shares/" + p.share + "/people", ""},
+		{"POST", "/api/shares/" + p.share + "/people", `{"people":[{"kind":"user","name":"bob"}]}`},
+		{"PATCH", "/api/shares/" + p.share + "/people/user/bob", `{}`},
+		{"DELETE", "/api/shares/" + p.share + "/people/user/bob", ""},
+		{"GET", "/api/shares/" + p.share + "/history", ""},
+	} {
+		for _, who := range []string{"alice", "admin"} {
+			wantRefusal(t, r.method+" "+r.path+" as "+who, p.do(t, r.method, r.path, who, r.body), http.StatusNotFound, "teams-off")
+		}
+	}
+}
