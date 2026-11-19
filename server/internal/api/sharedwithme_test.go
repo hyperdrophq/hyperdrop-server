@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -60,6 +61,9 @@ func TestSharedWithMeListsWhatWasGiven(t *testing.T) {
 	if rec := p.do(t, "PATCH", "/api/shares/"+second, "alice", `{"password":"s3cret-pw"}`); rec.Code != http.StatusOK {
 		t.Fatalf("set password = %d %s", rec.Code, rec.Body)
 	}
+	if rec := p.do(t, "PUT", "/api/shares/"+second+"/files/a.txt", "alice", "hello"); rec.Code != http.StatusOK && rec.Code != http.StatusCreated {
+		t.Fatalf("upload = %d %s", rec.Code, rec.Body)
+	}
 	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob","edit":true}]}`)
 	if rec := p.do(t, "POST", "/api/shares/"+second+"/people", "alice", `{"people":[{"kind":"user","name":"bob"}]}`); rec.Code != http.StatusOK {
 		t.Fatalf("add on the second = %d %s", rec.Code, rec.Body)
@@ -87,6 +91,15 @@ func TestSharedWithMeListsWhatWasGiven(t *testing.T) {
 				t.Fatalf("row carries %q: %v", hidden, m)
 			}
 		}
+	}
+	raw := p.do(t, "GET", "/api/shared-with-me", "bob", "").Body.String()
+	for _, hidden := range []string{"s3cret-pw", `"password"`, `"hasPassword"`, `"visitors"`, `"fileKey"`, `"key"`} {
+		if strings.Contains(raw, hidden) {
+			t.Fatalf("the body carries %s: %s", hidden, raw)
+		}
+	}
+	if !strings.Contains(raw, "a.txt") {
+		t.Fatalf("the second share's file is not listed: %s", raw)
 	}
 	if list := p.swmList(t, "erin", ""); len(idsOf(t, list)) != 0 {
 		t.Fatalf("erin, granted nothing, lists %v", list["shares"])
@@ -294,8 +307,8 @@ func TestASoloServerSaysNoPeopleSharing(t *testing.T) {
 	if out := me(testToken); out["peopleSharing"] != true {
 		t.Fatalf("an administrator's /api/me = %v, want peopleSharing", out)
 	}
-	for _, tok := range []string{user} {
-		out := me(tok)
+	{
+		out := me(user)
 		if _, ok := out["peopleSharing"]; ok {
 			t.Fatalf("a solo server's /api/me says peopleSharing: %v", out)
 		}
@@ -328,5 +341,93 @@ func TestSharedWithMeIsOffOnASimpleServer(t *testing.T) {
 		if _, ok := out[k]; ok {
 			t.Fatalf("/api/me carries %s on a simple server: %v", k, out)
 		}
+	}
+}
+
+// The granter is named by the people list's rule: the owner, the caller, or
+// someone the caller sees; a Share holder the caller shares no group with is
+// not named in the list or in the feed.
+func TestSharedWithMeNamesAGranterOnlyToSomeoneWhoCouldSeeThem(t *testing.T) {
+	p := newPeopleFix(t)
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"dave","share":true}]}`)
+	cursor := p.swmList(t, "carol", "")["cursor"].(string)
+	erinCursor := p.swmList(t, "erin", "")["cursor"].(string)
+	body := `{"people":[{"kind":"user","name":"carol"},{"kind":"user","name":"erin"}]}`
+	if got := statuses(p.add(t, "dave", body)); !slices.Equal(got, []string{"carol added", "erin added"}) {
+		t.Fatalf("dave adds = %v", got)
+	}
+	// carol leaves Ops: she no longer shares a group with dave, and the
+	// grant she holds stays.
+	if err := p.f.db.RemoveGroupMember(p.ops.ID, "carol", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	grantedBy := func(who string) (string, string) {
+		rec := p.do(t, "GET", "/api/shared-with-me", who, "")
+		var out struct {
+			Shares []map[string]any `json:"shares"`
+		}
+		unmarshal(t, rec, &out)
+		if len(out.Shares) != 1 {
+			t.Fatalf("%s lists %s", who, rec.Body)
+		}
+		g, _ := out.Shares[0]["grantedBy"].(string)
+		return g, rec.Body.String()
+	}
+	if g, raw := grantedBy("carol"); g != "" || strings.Contains(raw, "dave") {
+		t.Fatalf("carol is told of an unseen granter: %s", raw)
+	}
+	if g, _ := grantedBy("erin"); g != "dave" {
+		t.Fatalf("erin sees dave and is told he granted, got %q", g)
+	}
+
+	// The feed never names a granter either way.
+	for who, since := range map[string]string{"carol": cursor, "erin": erinCursor} {
+		rec := p.do(t, "GET", "/api/shared-with-me/changes?since="+url.QueryEscape(since), who, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("changes as %s = %d %s", who, rec.Code, rec.Body)
+		}
+		if who == "carol" && strings.Contains(rec.Body.String(), "dave") {
+			t.Fatalf("carol's feed names the unseen granter: %s", rec.Body)
+		}
+		if strings.Contains(rec.Body.String(), "grantedBy") {
+			t.Fatalf("the feed carries grantedBy: %s", rec.Body)
+		}
+	}
+}
+
+// An entry is a share object only when the caller views the share at the
+// moment it is built: a journal row naming a share the caller cannot view,
+// or one that is gone, becomes its bare id.
+func TestSharedChangeEntriesJudgeAccessAtReadTime(t *testing.T) {
+	p := newPeopleFix(t)
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob"}]}`)
+	bob, err := p.f.db.User("bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	carol, err := p.f.db.User("carol")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone := "ZZZZZZZZZZZZZZZZ"
+	rows := []metadb.GrantChange{{ShareID: p.share}, {ShareID: gone}}
+
+	got, err := p.f.hd.sharedChangeEntries(bob, rows)
+	if err != nil || len(got) != 2 || got[0].Share == nil || got[0].Removed != "" || got[1].Removed != gone {
+		t.Fatalf("for the grantee: %+v %v", got, err)
+	}
+	got, err = p.f.hd.sharedChangeEntries(carol, rows)
+	if err != nil || len(got) != 2 || got[0].Share != nil || got[0].Removed != p.share || got[1].Removed != gone {
+		t.Fatalf("for someone with no grant: %+v %v, want ids only", got, err)
+	}
+	// The share expired: the journal row says content, access is gone.
+	past := time.Now().Add(-time.Hour)
+	if _, err := p.f.db.UpdateShare(p.share, metadb.UpdateOptions{SetExpiry: true, ExpiresAt: &past}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = p.f.hd.sharedChangeEntries(bob, rows[:1])
+	if err != nil || len(got) != 1 || got[0].Share != nil || got[0].Removed != p.share {
+		t.Fatalf("for an expired share: %+v %v, want its id only", got, err)
 	}
 }

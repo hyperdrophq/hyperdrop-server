@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -12,11 +13,11 @@ import (
 
 // sharedOut is one row of Shared with me: the share as the person it is
 // shared with reads it (granteeRow), when the newest grant reaching them was
-// made and by whom.
+// made and by whom, the granter named only as grantedByShown allows.
 type sharedOut struct {
 	shareOut
 	GrantedAt time.Time `json:"grantedAt"`
-	GrantedBy string    `json:"grantedBy"`
+	GrantedBy string    `json:"grantedBy,omitempty"`
 }
 
 // sharedWithMe is GET /api/shared-with-me: a page of the shares others have
@@ -46,13 +47,25 @@ func (h *handler) sharedWithMe(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	granters := make([]string, 0, len(rows))
+	for _, row := range rows {
+		granters = append(granters, row.GrantedBy)
+	}
+	seen, _, err := h.db.SeenAmong(u, slices.Compact(slices.Sorted(slices.Values(granters))), nil)
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
 	out := make([]sharedOut, 0, len(rows))
 	for _, row := range rows {
 		a := shareAccess{Access: row.Access, Caller: u}
-		out = append(out, sharedOut{
-			shareOut:  h.granteeRow(h.viewFrom(row.Share), a),
-			GrantedAt: row.GrantedAt, GrantedBy: row.GrantedBy,
-		})
+		so := sharedOut{shareOut: h.granteeRow(h.viewFrom(row.Share), a), GrantedAt: row.GrantedAt}
+		// Who granted is told by the people list's rule: the caller, the
+		// share's owner, or a person the caller sees.
+		if g := row.GrantedBy; g == u.Username || g == row.Share.Owner || seen[g] {
+			so.GrantedBy = g
+		}
+		out = append(out, so)
 	}
 	resp := map[string]any{"shares": out, "cursor": cursor}
 	if next != "" {
@@ -94,45 +107,60 @@ func (h *handler) sharedWithMeChanges(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"reset": true, "cursor": cursor})
 		return
 	}
-	ids := make([]string, 0, len(batch.Changes))
-	for _, c := range batch.Changes {
+	out, err := h.sharedChangeEntries(u, batch.Changes)
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"changes": out, "cursor": batch.Next, "more": batch.More,
+	})
+}
+
+// sharedChange is one entry of the grantee feed: the share as the caller
+// reads it, or the bare id of one they no longer view.
+type sharedChange struct {
+	Share   *shareOut `json:"share,omitempty"`
+	Removed string    `json:"removed,omitempty"`
+}
+
+// sharedChangeEntries builds the entries for changes from the shares as
+// they are now. An entry is a share object only when the caller views the
+// share this moment (granteeAccess); a share that is gone, expired or
+// otherwise not viewed is its bare id, whatever the journal row said. The
+// shares are read in one batch within the page's file budget.
+func (h *handler) sharedChangeEntries(u metadb.User, changes []metadb.GrantChange) ([]sharedChange, error) {
+	ids := make([]string, 0, len(changes))
+	for _, c := range changes {
 		if !c.Removed {
 			ids = append(ids, c.ShareID)
 		}
 	}
 	shares, err := h.db.SharesByIDPage(ids, listMaxFilesPerShare, listMaxFilesPerPage)
 	if err != nil {
-		writeRefusal(w, err)
-		return
+		return nil, err
 	}
 	byID := make(map[string]metadb.Share, len(shares))
 	for _, d := range shares {
 		byID[d.ID] = d
 	}
-	type changeOut struct {
-		Share   *shareOut `json:"share,omitempty"`
-		Removed string    `json:"removed,omitempty"`
-	}
-	out := make([]changeOut, 0, len(batch.Changes))
-	for _, c := range batch.Changes {
+	out := make([]sharedChange, 0, len(changes))
+	for _, c := range changes {
 		d, ok := byID[c.ShareID]
 		if c.Removed || !ok {
-			out = append(out, changeOut{Removed: c.ShareID})
+			out = append(out, sharedChange{Removed: c.ShareID})
 			continue
 		}
-		v := viewOf(d)
-		a, _, err := h.granteeAccess(v, u.Username)
+		a, _, err := h.granteeAccess(viewOf(d), u.Username)
 		if err != nil {
 			if !errors.Is(err, metadb.ErrNotFound) {
 				log.Printf("shared with me: reading %s's access to %s: %v", u.Username, c.ShareID, err)
 			}
-			out = append(out, changeOut{Removed: c.ShareID})
+			out = append(out, sharedChange{Removed: c.ShareID})
 			continue
 		}
 		so := h.granteeRow(h.viewFrom(d), shareAccess{Access: a, Caller: u})
-		out = append(out, changeOut{Share: &so})
+		out = append(out, sharedChange{Share: &so})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"changes": out, "cursor": batch.Next, "more": batch.More,
-	})
+	return out, nil
 }
