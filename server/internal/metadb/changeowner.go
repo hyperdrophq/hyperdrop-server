@@ -41,11 +41,11 @@ type OwnerChange struct {
 // deletes any grant of c.To's own on the share and, with KeepGrant on a
 // share that is no inbox, gives c.From a grant with every switch (a linked
 // share stores View only), recorded as added by c.To, the share's owner from
-// then on, so the old owner's Shared with me reads it as shared by them; tells the grantee feed, in a grant
-// row, every account that views the share as a grantee afterwards that its
-// row changed, and in a remove row every account that did before and no
-// longer does (c.To, when a grant reached them), dropping the added notice
-// still owed to them; drops a notice of being made owner still owed to
+// then on, so the old owner's Shared with me reads it as shared by them;
+// tells the grantee feed, in a grant row, every account that views the share
+// as a grantee afterwards that its row changed, and in a remove row every
+// account that did before and no longer does (c.To, when a grant reached
+// them), dropping the added notice still owed to them; drops a notice of being made owner still owed to
 // c.From; records an owner event, "From → To", by c.By; and with Notify owes
 // c.To an owner notice from c.By.
 func (db *DB) ChangeOwner(c OwnerChange) error {

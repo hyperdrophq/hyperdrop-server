@@ -5,6 +5,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"sync"
 	"time"
 
 	"hyperdrop/server/internal/linked"
@@ -53,12 +54,12 @@ var errRevokedSource = refuse(http.StatusConflict, "not-allowed",
 // nothing. Once committed, and before the hold is released, the share's new
 // owner is noted (NoteOwner, so a request that read the old owner asks
 // again) and its tiles and poster are counted to the new owner. After the
-// release, any source the new owner's allowlist, read again, does not grant
-// is revoked (revokeUngranted, for an administrator's narrowing that
-// committed meanwhile); a source already revoked stays revoked: only an
-// edit of the new owner's allowlist restores it. The old owner keeps a grant
-// with every switch, unless the share is a Receive Inbox, and the new owner
-// is owed a notice unless they made the change. The answer is
+// release, the share's sources are read again and any the new owner's
+// allowlist does not grant is revoked (revokeUngrantedSources); a source
+// already revoked stays revoked: only an edit of the new owner's allowlist
+// restores it. The hold is also released if the change panics. The old owner
+// keeps a grant with every switch, unless the share is a Receive Inbox, and
+// the new owner is owed a notice unless they made the change. The answer is
 // {"owner": "<username>"}.
 func (h *handler) changeOwner(w http.ResponseWriter, r *http.Request) {
 	var req struct {
@@ -113,11 +114,14 @@ func (h *handler) changeOwner(w http.ResponseWriter, r *http.Request) {
 	if asAdmin && !h.adminElevated(w, r) {
 		return
 	}
-	release, ok := h.fs.HoldIdle(v.ID)
+	hold, ok := h.fs.HoldIdle(v.ID)
 	if !ok {
 		writeRefusal(w, errOwnerBusy)
 		return
 	}
+	var once sync.Once
+	release := func() { once.Do(hold) }
+	defer release()
 	if h.ownerHeld != nil {
 		h.ownerHeld(v.ID)
 	}
@@ -139,12 +143,30 @@ func (h *handler) changeOwner(w http.ResponseWriter, r *http.Request) {
 	h.fs.NoteOwner(v.ID, to.Username)
 	h.fs.RecountSidecars(v.ID, to.Username)
 	release()
-	if len(v.Sources) > 0 {
-		if err := h.revokeUngranted(v.ID, to.Username, sourcePaths(v.Sources)); err != nil {
-			log.Printf("share %s: revoking the sources %s may not use: %v", v.ID, to.Username, err)
-		}
+	if err := h.revokeUngrantedSources(v.ID, to.Username); err != nil {
+		log.Printf("share %s: revoking the sources %s may not use: %v", v.ID, to.Username, err)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"owner": to.Username})
+}
+
+// revokeUngrantedSources revokes the sources the share holds now, read again
+// after the change committed, that owner's allowlist does not grant. A source
+// already revoked is left as it is.
+func (h *handler) revokeUngrantedSources(shareID, owner string) error {
+	d, err := h.db.ShareCapped(shareID, 1)
+	if err != nil {
+		return err
+	}
+	var paths []string
+	for _, src := range d.Sources {
+		if !src.Revoked() {
+			paths = append(paths, src.Path)
+		}
+	}
+	if len(paths) == 0 {
+		return nil
+	}
+	return h.revokeUngranted(shareID, owner, paths)
 }
 
 // newOwner resolves the account named as a share's new owner as caller sees

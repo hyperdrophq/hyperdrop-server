@@ -3,9 +3,12 @@ package api
 import (
 	"database/sql"
 	"encoding/json"
+	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -13,7 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
+	"hyperdrop/server/internal/shareid"
 )
 
 // ownerStatsExact fails the test unless every account's owner_stats row in
@@ -133,7 +138,8 @@ func TestAnAdminChangesOwnerWithElevation(t *testing.T) {
 		what, id, body, code string
 		status               int
 	}{
-		{"a share that does not exist", "abcdefghjkmn", `{"username":"carol"}`, "not-found", http.StatusNotFound},
+		{"an id of the wrong length", "abcdefghjkmn", `{"username":"carol"}`, "not-found", http.StatusNotFound},
+		{"a well-formed id that names no share", shareid.NewID(), `{"username":"carol"}`, "not-found", http.StatusNotFound},
 		{"the current owner named", p.share, `{"username":"alice"}`, "invalid", http.StatusBadRequest},
 		{"a new owner that is no account", p.share, `{"username":"nobody"}`, "not-found", http.StatusNotFound},
 	} {
@@ -624,5 +630,65 @@ func TestAChangeRefusedAfterItsHoldLeavesTheShareOpen(t *testing.T) {
 	}
 	if rec := p.giveTo(t, "alice", p.share, "dave"); rec.Code != http.StatusOK {
 		t.Fatalf("the next change = %d %s", rec.Code, rec.Body)
+	}
+}
+
+// A panic between taking the share's idle hold and releasing it still gives
+// the share back: the server answers 500 and a write to the share succeeds.
+func TestAPanicInAChangeReleasesTheHold(t *testing.T) {
+	p := newPeopleFix(t)
+	p.f.hd.ownerHeld = func(string) { panic("a change that dies while it holds the share") }
+	log.SetOutput(io.Discard)
+	rec := p.giveTo(t, "alice", p.share, "dave")
+	log.SetOutput(os.Stderr)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("the change that panicked = %d %s", rec.Code, rec.Body)
+	}
+	p.f.hd.ownerHeld = nil
+	if rec := doReq(t, p.f.h, "PUT", "/api/shares/"+p.share+"/files/after.txt", p.tok["alice"], "abc"); rec.Code != http.StatusCreated {
+		t.Fatalf("a write after the panicked change = %d %s", rec.Code, rec.Body)
+	}
+	ownerIs(t, p.f.db, p.share, "alice")
+}
+
+// A source added to the share after the change read it, and before the
+// change committed, is judged against the new owner's allowlist: the folder
+// the new owner may not use is revoked, the one they may use is not.
+func TestASourceAddedDuringAChangeIsJudged(t *testing.T) {
+	vol := seedLinkedVolume(t)
+	roots, err := linked.NewRoots(nil, []string{vol}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := testBackendWithRoots(t, roots)
+	hd := newHandler(b, "2.0.0", testDomain(t), nil, Deployment{})
+	h := hd.routes()
+	tok := map[string]string{"admin": testToken, "dave": seedUser(t, b.DB, "dave")}
+	photo := []string{"photo"}
+	if _, err := b.DB.UpdateUser("dave", metadb.Settings{SourceRoots: &photo}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.DB.TurnTeamsOn(true, []string{"dave"}, metadb.DefaultAdminName, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	id := linkedShare(t, b, "photo/2024")
+	hd.ownerHeld = func(id string) {
+		if _, _, err := b.DB.SetSources(id, []string{"photo/2024", "public-share"}, nil, nil); err != nil {
+			t.Error(err)
+		}
+	}
+	if rec := doReq(t, h, "POST", "/api/shares/"+id+"/owner", tok["admin"], `{"username":"dave"}`); rec.Code != http.StatusOK {
+		t.Fatalf("the change = %d %s", rec.Code, rec.Body)
+	}
+	d, err := b.DB.ShareCapped(id, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revoked := map[string]bool{}
+	for _, s := range d.Sources {
+		revoked[s.Path] = s.Revoked()
+	}
+	if len(revoked) != 2 || revoked["photo/2024"] || !revoked["public-share"] {
+		t.Fatalf("the sources after the change (path: revoked) = %v; want public-share revoked and photo/2024 not", revoked)
 	}
 }

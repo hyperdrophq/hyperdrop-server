@@ -255,8 +255,8 @@ func TestChangeOwnerRefusesWithoutRoom(t *testing.T) {
 }
 
 // The old owner keeps a grant of their own with every switch on, recorded
-// as added by the new owner whoever made the change; the new owner's grant goes, since the share is
-// now theirs; everyone else's grants stay. The grantee feed tells the old
+// as added by the new owner whoever made the change; the new owner's grant
+// goes, since the share is now theirs; everyone else's grants stay. The grantee feed tells the old
 // owner the share is shared with them, the new owner it no longer is, and
 // every other person who views it that it changed.
 func TestTheOldOwnerKeepsEverySwitch(t *testing.T) {
