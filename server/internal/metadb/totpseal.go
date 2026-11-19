@@ -35,9 +35,9 @@ const totpInfo = "hyperdrop-totp-secret-v1"
 // from, and a plaintext secret never starts with it.
 const sealedTOTPPrefix = "sealed:"
 
-// ErrNoVolumeKey is a second-factor seal or open on a database opened as
-// is: OpenAsIs never reads the volume secret, and the operator subcommands
-// that use it never need a second factor's secret.
+// ErrNoVolumeKey is a second-factor or company-login seal or open on a
+// database opened as is: OpenAsIs never reads the volume secret, and the
+// operator subcommands that use it never need those secrets.
 var ErrNoVolumeKey = errors.New("metadb: the database was opened without the volume key")
 
 // volumeKeys reads the volume secret, creating it on a fresh volume, and

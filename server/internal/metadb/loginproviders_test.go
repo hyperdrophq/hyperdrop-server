@@ -91,7 +91,7 @@ func TestProviderSealsNeedTheVolumeKey(t *testing.T) {
 	if _, err := as.ProviderSecrets(p.ID); !errors.Is(err, ErrNoVolumeKey) {
 		t.Fatalf("err = %v, want ErrNoVolumeKey", err)
 	}
-	if err := as.SetProviderCredentials(p.ID, "c", "l", "", nil, ProviderSecrets{ClientSecret: "x"}, loginNow); !errors.Is(err, ErrNoVolumeKey) {
+	if err := as.SetProviderCredentials(p.ID, "c", "l", "", []LoginTenant{{ID: "T1"}}, ProviderSecrets{ClientSecret: "x"}, loginNow); !errors.Is(err, ErrNoVolumeKey) {
 		t.Fatalf("seal: err = %v, want ErrNoVolumeKey", err)
 	}
 }
@@ -154,7 +154,7 @@ func TestTurningOffSignsOutSlackOnlyAccountsNotAdmins(t *testing.T) {
 		t.Fatalf("clear: %d, %v", signedOut, err)
 	}
 	got, _ := db.LoginProvider(p.ID)
-	if got.HasCredentials || got.ClientID != "" || got.VerifiedAt != nil || len(got.Tenants) != 0 {
+	if got.HasCredentials || got.ClientID != "" || got.VerifiedAt != nil || len(got.Tenants) != 1 {
 		t.Fatalf("after clear = %+v", got)
 	}
 }
@@ -304,5 +304,32 @@ func TestProviderSettings(t *testing.T) {
 		if !errors.Is(err, ErrNoSuchProvider) {
 			t.Fatalf("err = %v, want ErrNoSuchProvider", err)
 		}
+	}
+}
+
+func TestClearedProviderKeepsItsWorkspace(t *testing.T) {
+	db := openTest(t)
+	p := provisioned(t, db)
+	bindIdentity(t, db, p.ID, "alice", true)
+	if _, err := db.ClearProviderCredentials(p.ID); err != nil {
+		t.Fatal(err)
+	}
+	s := ProviderSecrets{ClientSecret: "s", RosterToken: "r"}
+	if err := db.SetProviderCredentials(p.ID, "c", "L", "", []LoginTenant{{ID: "T9", Label: "x"}}, s, loginNow); !errors.Is(err, ErrTenantMismatch) {
+		t.Fatalf("different team: err = %v, want ErrTenantMismatch", err)
+	}
+	if err := db.SetProviderCredentials(p.ID, "c", "L", "", []LoginTenant{{ID: "T1", Label: "x"}}, s, loginNow); err != nil {
+		t.Fatalf("same team: %v", err)
+	}
+	if err := db.SetProviderCredentials(p.ID, "c", "L", "", nil, s, loginNow); err == nil {
+		t.Fatal("an empty tenant set was accepted")
+	}
+}
+
+func TestProviderWithoutCredentialsCannotBeTurnedOn(t *testing.T) {
+	db := openTest(t)
+	p := newProvider(t, db)
+	if _, err := db.SetProviderEnabled(p.ID, true); !errors.Is(err, ErrProviderNotReady) {
+		t.Fatalf("err = %v, want ErrProviderNotReady", err)
 	}
 }

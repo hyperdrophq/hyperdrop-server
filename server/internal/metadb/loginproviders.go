@@ -12,9 +12,10 @@ import (
 	"hyperdrop/server/internal/volsecret"
 )
 
-// Company-login providers. Release 1 holds at most one. A provider's
-// credentials (client id, client secret, roster token) are sealed under
-// loginKey with the provider id as associated data.
+// Company-login providers. At most one provider is stored. The client id is
+// stored in plain text; the client secret, the roster token and the pending
+// credentials are sealed under loginKey with the provider id as associated
+// data.
 
 var (
 	// ErrProviderExists is a second provider created while one exists.
@@ -26,6 +27,9 @@ var (
 	// ErrLoginExpired is a setup link that is unknown, spent or past its
 	// seven days.
 	ErrLoginExpired = errors.New("the setup link is no longer valid")
+	// ErrProviderNotReady is a provider turned on while it holds no
+	// credentials.
+	ErrProviderNotReady = errors.New("the company login has no credentials")
 	// ErrTenantMismatch is new credentials for a different team or
 	// organization while identities of the stored one exist.
 	ErrTenantMismatch = errors.New("the credentials belong to a different workspace than the accounts bound to this login")
@@ -58,7 +62,8 @@ type LoginProvider struct {
 type ProviderSecrets struct{ ClientSecret, RosterToken string }
 
 // PendingCredentials are the three values an invited person pasted through a
-// setup link, held until an administrator accepts them.
+// setup link, held until an administrator accepts them. StorePendingCredentials
+// sets At to the time it stores them and ignores the value passed in.
 type PendingCredentials struct {
 	ClientID, ClientSecret, RosterToken string
 	At                                  time.Time
@@ -207,9 +212,13 @@ func (db *DB) ProviderSecrets(id string) (ProviderSecrets, error) {
 
 // SetProviderCredentials stores credentials the caller has verified: it seals
 // the secrets, replaces the tenants, stamps verified_at and drops any pending
-// credentials. With identities bound it refuses ErrTenantMismatch when the
-// enterprise id differs or the new tenants share no id with the stored ones.
+// credentials. An empty tenant set is refused. With identities bound it
+// refuses ErrTenantMismatch when the enterprise id differs or the new tenants
+// share no id with the stored ones (or none are stored).
 func (db *DB) SetProviderCredentials(id, clientID, label, enterpriseID string, tenants []LoginTenant, s ProviderSecrets, now time.Time) error {
+	if len(tenants) == 0 {
+		return errors.New("metadb: a company login needs at least one tenant")
+	}
 	secret, err := sealLogin(db.loginKey, id, []byte(s.ClientSecret))
 	if err != nil {
 		return err
@@ -252,9 +261,6 @@ func tenantsMismatch(cur LoginProvider, enterpriseID string, tenants []LoginTena
 	if cur.EnterpriseID != enterpriseID {
 		return true
 	}
-	if len(cur.Tenants) == 0 {
-		return false
-	}
 	have := map[string]bool{}
 	for _, t := range cur.Tenants {
 		have[t.ID] = true
@@ -292,7 +298,8 @@ func signOutProviderOnly(tx *sql.Tx, id string) (int, error) {
 }
 
 // ClearProviderCredentials removes the client id, both sealed secrets, the
-// tenants and verified_at, and signs out every provider-only account of the
+// pending credentials and verified_at, keeping the tenants and enterprise id
+// that record which workspace the bound identities belong to, and signs out every provider-only account of the
 // provider (never an administrator), answering how many.
 func (db *DB) ClearProviderCredentials(id string) (signedOut int, err error) {
 	err = db.write(func(tx *sql.Tx) error {
@@ -302,11 +309,8 @@ func (db *DB) ClearProviderCredentials(id string) (signedOut int, err error) {
 		if signedOut, err = signOutProviderOnly(tx, id); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE login_providers SET client_id = NULL, client_secret_sealed = NULL,
-			roster_token_sealed = NULL, verified_at = NULL WHERE id = ?`, id); err != nil {
-			return err
-		}
-		_, err := tx.Exec(`DELETE FROM login_provider_tenants WHERE provider_id = ?`, id)
+		_, err = tx.Exec(`UPDATE login_providers SET client_id = NULL, client_secret_sealed = NULL,
+			roster_token_sealed = NULL, pending_credentials_sealed = NULL, verified_at = NULL WHERE id = ?`, id)
 		return err
 	})
 	return signedOut, err
@@ -321,17 +325,23 @@ func (db *DB) SetProviderAdmission(id string, autoCreate bool, quota int64) erro
 
 // SetProviderEnabled turns the login on or off. Turning it off signs out every
 // provider-only account (never an administrator) and answers how many.
+// Turning it on is refused with ErrProviderNotReady while it holds no
+// credentials.
 func (db *DB) SetProviderEnabled(id string, on bool) (signedOut int, err error) {
 	err = db.write(func(tx *sql.Tx) error {
-		if _, err := loadProvider(tx, id); err != nil {
+		cur, err := loadProvider(tx, id)
+		if err != nil {
 			return err
+		}
+		if on && !cur.HasCredentials {
+			return ErrProviderNotReady
 		}
 		if !on {
 			if signedOut, err = signOutProviderOnly(tx, id); err != nil {
 				return err
 			}
 		}
-		_, err := tx.Exec(`UPDATE login_providers SET enabled = ? WHERE id = ?`, on, id)
+		_, err = tx.Exec(`UPDATE login_providers SET enabled = ? WHERE id = ?`, on, id)
 		return err
 	})
 	return signedOut, err
