@@ -65,17 +65,21 @@ func touch(tx *sql.Tx, id string, now time.Time) error {
 	return err
 }
 
-// finishShareWrite ends a share mutation: it stamps modified_at, inserts the
-// changes row every mutation owes, and reads the share back with at most
+// changeRecorder writes a mutation's journal rows: recordChange, or
+// recordOwnerChange for a change only the owner sees.
+type changeRecorder func(tx *sql.Tx, owner, id string, deleted bool, now time.Time) error
+
+// finishShareWrite ends a share mutation: it stamps modified_at, writes the
+// journal rows every mutation owes through record, and reads the share back with at most
 // maxFiles file entries, every one when maxFiles <= 0. A content change
 // (files, folders, moves) answers with every entry, which the route sends
 // back; a settings edit answers with editWindow of them.
-func finishShareWrite(tx *sql.Tx, h shareHead, id string, maxFiles int) (Share, error) {
+func finishShareWrite(tx *sql.Tx, h shareHead, id string, maxFiles int, record changeRecorder) (Share, error) {
 	now := time.Now()
 	if err := touch(tx, id, now); err != nil {
 		return Share{}, err
 	}
-	if err := recordChange(tx, h.owner, id, false, now); err != nil {
+	if err := record(tx, h.owner, id, false, now); err != nil {
 		return Share{}, err
 	}
 	return scanShare(tx, id, maxFiles)

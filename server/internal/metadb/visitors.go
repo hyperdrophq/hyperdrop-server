@@ -51,7 +51,7 @@ func (db *DB) RecordVisits(visits []Visit) error {
 			if err != nil {
 				return err
 			}
-			if err := recordChange(tx, owner, id, false, now); err != nil {
+			if err := recordOwnerChange(tx, owner, id, false, now); err != nil {
 				return err
 			}
 		}

@@ -343,6 +343,17 @@ func (db *DB) write(fn func(tx *sql.Tx) error) error {
 // share read back with at most maxFiles file entries, every one for 0 or less. An
 // error from fn rolls the whole write back.
 func (db *DB) editShare(id string, maxFiles int, fn func(tx *sql.Tx, h shareHead) error) (d Share, err error) {
+	return db.editShareWith(recordChange, id, maxFiles, fn)
+}
+
+// editOwnShare is editShare for a change only the share's owner sees: its
+// journal row is recordOwnerChange's.
+func (db *DB) editOwnShare(id string, maxFiles int, fn func(tx *sql.Tx, h shareHead) error) (d Share, err error) {
+	return db.editShareWith(recordOwnerChange, id, maxFiles, fn)
+}
+
+// editShareWith is editShare recording the change with record.
+func (db *DB) editShareWith(record changeRecorder, id string, maxFiles int, fn func(tx *sql.Tx, h shareHead) error) (d Share, err error) {
 	err = db.commit(func(tx *sql.Tx) error {
 		h, err := readHead(tx, id)
 		if err != nil {
@@ -351,7 +362,7 @@ func (db *DB) editShare(id string, maxFiles int, fn func(tx *sql.Tx, h shareHead
 		if err := fn(tx, h); err != nil {
 			return err
 		}
-		d, err = finishShareWrite(tx, h, id, maxFiles)
+		d, err = finishShareWrite(tx, h, id, maxFiles, record)
 		return err
 	})
 	return

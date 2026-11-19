@@ -459,6 +459,16 @@ func (o UpdateOptions) editsFields() bool {
 		o.SetClosed || o.SetNote || o.SetMaxBytes || o.SetMaxFiles || o.SetNotify || o.SetFolder
 }
 
+// seenByGrantees reports whether o carries a field the people the share is
+// shared with see: its name, note, expiry, what it opens as, whether it is
+// a folder, its caps, whether it is closed, and whether its links are on.
+// The password, the notification switch, the seen mark and the pin are the
+// owner's alone.
+func (o UpdateOptions) seenByGrantees() bool {
+	return o.SetName || o.SetNote || o.SetExpiry || o.SetEntry || o.SetMedia || o.SetListing || o.SetFolder ||
+		o.SetMaxBytes || o.SetMaxFiles || o.SetClosed || o.SetLinksOff
+}
+
 // applyUpdate writes o onto the row inside tx. The opens-as CHECK constraint
 // enforces one View answer on the resulting state; its failure is reported
 // as ErrBadRequest. h is the share's head, read in the same transaction.
@@ -609,7 +619,11 @@ func updateShare(tx *sql.Tx, id string, o UpdateOptions, now time.Time) (Share, 
 	if err := applyUpdate(tx, id, h, o, now); err != nil {
 		return Share{}, err
 	}
-	if err := recordChange(tx, h.owner, id, false, now); err != nil {
+	record := recordOwnerChange
+	if o.seenByGrantees() {
+		record = recordChange
+	}
+	if err := record(tx, h.owner, id, false, now); err != nil {
 		return Share{}, err
 	}
 	return scanShare(tx, id, editWindow)

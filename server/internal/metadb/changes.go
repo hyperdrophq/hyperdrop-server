@@ -23,16 +23,27 @@ type Change struct {
 // candidate, which keeps the order between shares intact, and a reader
 // whose cursor sat on the replaced row re-reads that share once. A share
 // someone is shared with also gets a content row in the grantee journal
-// (recordContentChange), coalesced the same way.
+// (recordContentChange), coalesced the same way: recordChange is for a
+// change the people a share is shared with can see, recordOwnerChange for
+// one only its owner sees.
 func recordChange(tx *sql.Tx, owner, id string, deleted bool, now time.Time) error {
+	if err := recordOwnerChange(tx, owner, id, deleted, now); err != nil {
+		return err
+	}
+	return recordContentChange(tx, id, now)
+}
+
+// recordOwnerChange appends the owner's journal row alone (recordChange),
+// for a change nobody else the share is shared with can see: a visit count,
+// a pin, a seen mark, the notification switch, the password, a scheduled
+// change still pending.
+func recordOwnerChange(tx *sql.Tx, owner, id string, deleted bool, now time.Time) error {
 	if _, err := tx.Exec(`DELETE FROM changes WHERE seq = (SELECT max(seq) FROM changes)
 		AND owner = ? AND share_id = ? AND deleted = ?`, owner, id, deleted); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`INSERT INTO changes(owner, share_id, deleted, at) VALUES(?, ?, ?, ?)`, owner, id, deleted, toNS(now)); err != nil {
-		return err
-	}
-	return recordContentChange(tx, id, now)
+	_, err := tx.Exec(`INSERT INTO changes(owner, share_id, deleted, at) VALUES(?, ?, ?, ?)`, owner, id, deleted, toNS(now))
+	return err
 }
 
 // commit runs a mutation and wakes subscribers once it is durable.

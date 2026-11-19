@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"hyperdrop/server/internal/shareid"
 )
 
 // DefaultSharedLimit is the page SharedWithMe answers when asked for none.
@@ -24,7 +26,8 @@ type SharedRow struct {
 // SharedQuery asks for one page of Grantee's Shared with me. After is the
 // previous page's next cursor; Limit <= 0 is DefaultSharedLimit, capped at
 // MaxListLimit; MaxFiles is each share's files window, <= 0 being
-// DefaultMaxFilesPerShare.
+// DefaultMaxFilesPerShare, and a page holds at most DefaultMaxFilesPerPage
+// files in all, as a List page does.
 type SharedQuery struct {
 	Grantee, After  string
 	Limit, MaxFiles int
@@ -60,7 +63,10 @@ var sharedWhere = teamsLive + ` AND ` + sharedCond("?", "b.share_id")
 // grant first, then by id, and the cursor of the next page, "" after the
 // last. Each row carries the union of the grants' switches (none on a
 // linked share) and the newest grant's time and granter. With Teams off it
-// answers nothing. An After that is no cursor is ErrBadRequest.
+// answers nothing. An After that is no cursor is ErrBadRequest. A share
+// leaves the list the moment it or its owner expires; its grantees' feeds
+// learn of that from the share's next row or a reset, since an expiry that
+// simply passes writes nothing.
 func (db *DB) SharedWithMe(q SharedQuery) (rows []SharedRow, next string, err error) {
 	if q.Limit <= 0 {
 		q.Limit = DefaultSharedLimit
@@ -109,7 +115,7 @@ func (db *DB) SharedWithMe(q SharedQuery) (rows []SharedRow, next string, err er
 		if err != nil || len(rows) == 0 {
 			return err
 		}
-		shares, err := fetchPage(tx, ids, q.MaxFiles, q.MaxFiles*len(ids))
+		shares, err := fetchPage(tx, ids, q.MaxFiles, DefaultMaxFilesPerPage)
 		if err != nil {
 			return err
 		}
@@ -135,7 +141,7 @@ func (db *DB) SharedWithMe(q SharedQuery) (rows []SharedRow, next string, err er
 // parseSharedCursor reads a Shared with me cursor, "<granted_at>.<id>".
 func parseSharedCursor(c string) (at int64, id string, err error) {
 	ns, id, ok := strings.Cut(c, ".")
-	if !ok || id == "" {
+	if !ok || !shareid.ValidID(id) {
 		return 0, "", fmt.Errorf("%w: cursor", ErrBadRequest)
 	}
 	at, err = strconv.ParseInt(ns, 10, 64)

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -199,11 +200,23 @@ func TestAPrunedGrantCursorResets(t *testing.T) {
 	if b := grantSince(t, db, strconv.FormatInt(head+5, 10), "bob"); !b.Reset || b.Next != strconv.FormatInt(head, 10) {
 		t.Fatalf("a cursor past the head: %+v, want Reset to the head", b)
 	}
-	// The share journal keeps its own watermark.
-	if c, _ := db.Cursor(); c == "" {
-		t.Fatal("no share cursor")
-	} else if b, err := db.Since(c, "alice", 10); err != nil || b.Reset {
-		t.Fatalf("the share journal after a grant prune: %+v, %v", b, err)
+	// The share journal keeps its own watermark: a share cursor below the
+	// grantee journal's watermark, and within the share journal's head,
+	// still continues.
+	watermark, err := strconv.ParseInt(mid, 10, 64)
+	if err != nil || watermark < 1 {
+		t.Fatalf("grantee watermark = %q, want a seq of 1 or more", mid)
+	}
+	shareHead, err := db.Cursor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	below := strconv.FormatInt(watermark-1, 10)
+	if h, _ := strconv.ParseInt(shareHead, 10, 64); h < watermark-1 {
+		t.Fatalf("share head %d is below the cursor %s the check needs", h, below)
+	}
+	if b, err := db.Since(below, "alice", 10); err != nil || b.Reset {
+		t.Fatalf("a share cursor below the grantee watermark: %+v, %v", b, err)
 	}
 }
 
@@ -279,8 +292,10 @@ func TestSharedWithMeIsNewestGrantFirst(t *testing.T) {
 	if n := sharedCount(t, db, "bob"); n != 3 {
 		t.Fatalf("SharedCount = %d, want 3", n)
 	}
-	if _, _, err := db.SharedWithMe(SharedQuery{Grantee: "bob", After: "nonsense"}); !errors.Is(err, ErrBadRequest) {
-		t.Fatalf("a bad cursor: %v, want ErrBadRequest", err)
+	for _, bad := range []string{"nonsense", "12.", "12.../etc", "x." + s1.ID} {
+		if _, _, err := db.SharedWithMe(SharedQuery{Grantee: "bob", After: bad}); !errors.Is(err, ErrBadRequest) {
+			t.Fatalf("cursor %q: %v, want ErrBadRequest", bad, err)
+		}
 	}
 }
 
@@ -299,11 +314,12 @@ func TestSharedWithMeHidesASuspendedOwnersShares(t *testing.T) {
 	if rows, _ := sharedWith(t, db, SharedQuery{Grantee: "bob"}); len(rows) != 0 || sharedCount(t, db, "bob") != 0 {
 		t.Fatalf("a suspended owner's share is listed: %v", sharedIDs(rows))
 	}
-	// A row about it now reads Removed, as the list no longer holds it.
+	// The suspension resets bob's feed, and a row about the share now reads
+	// Removed, as the list no longer holds it.
 	if _, err := db.UpdateGrant(s.ID, GrantUser, "bob", Rights{Add: true}, "carol", at); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := feedLines(grantSince(t, db, cursor, "bob")), []string{s.ID + " removed"}; !slices.Equal(got, want) {
+	if got, want := feedLines(grantSince(t, db, cursor, "bob")), []string{"reset", s.ID + " removed"}; !slices.Equal(got, want) {
 		t.Fatalf("bob's feed = %v, want %v", got, want)
 	}
 	if _, err := db.UpdateUser("carol", Settings{Disabled: &no}); err != nil {
@@ -358,5 +374,175 @@ func TestARestoreInvalidatesEveryOldGrantCursor(t *testing.T) {
 	commit(t, db, s.ID, "notes.txt", 1)
 	if b := grantSince(t, db, head, "bob"); b.Reset || !slices.Equal(feedLines(b), []string{s.ID}) {
 		t.Fatalf("since the restored head: %+v", b)
+	}
+}
+
+func TestSharedWithMePagesThroughATieOnce(t *testing.T) {
+	db := teamsServer(t, true)
+	var ids []string
+	for i := 0; i < 3; i++ {
+		s := mustShare(t, db, CreateOptions{Name: "same", Owner: "alice"})
+		put(t, db, s.ID, GrantOpts{By: "alice", Now: at}, person("bob", Rights{}))
+		ids = append(ids, s.ID)
+	}
+	var seen []string
+	after := ""
+	for page := 0; page < 5; page++ {
+		rows, next := sharedWith(t, db, SharedQuery{Grantee: "bob", Limit: 2, After: after})
+		seen = append(seen, sharedIDs(rows)...)
+		if next == "" {
+			break
+		}
+		after = next
+	}
+	slices.Sort(ids)
+	slices.Reverse(ids)
+	if !slices.Equal(seen, ids) {
+		t.Fatalf("pages = %v, want each of %v once, newest id first", seen, ids)
+	}
+}
+
+// resetRows is the grantees of the reset rows written after head, sorted.
+func resetRows(t *testing.T, db *DB, head int) []string {
+	t.Helper()
+	var out []string
+	for _, l := range journal(t, db, head) {
+		if f := strings.Fields(l); len(f) == 2 && f[1] == "reset" {
+			out = append(out, f[0])
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func TestAnOwnersSuspensionResetsTheFeedsOfThePeopleTheirSharesReach(t *testing.T) {
+	db := teamsServer(t, true)
+	mustUser(t, db, "dave") // owns a share nobody is shared with
+	mustShare(t, db, CreateOptions{Name: "alone", Owner: "dave"})
+	s1 := mustShare(t, db, CreateOptions{Name: "one", Owner: "carol"})
+	s2 := mustShare(t, db, CreateOptions{Name: "two", Owner: "carol"})
+	put(t, db, s1.ID, by("carol"), person("bob", Rights{}))
+	put(t, db, s2.ID, by("carol"), person("bob", Rights{}), toGroup(EveryoneID, Rights{}))
+	everyone := []string{"alice", "bob", "dave", "root"}
+	cursor := grantCursor(t, db)
+	yes, no := true, false
+
+	head := journalHead(t, db)
+	if _, err := db.UpdateUser("carol", Settings{Disabled: &yes}); err != nil {
+		t.Fatal(err)
+	}
+	if got := resetRows(t, db, head); !slices.Equal(got, everyone) {
+		t.Fatalf("resets after the suspension = %v, want one each for %v", got, everyone)
+	}
+	b := grantSince(t, db, cursor, "bob")
+	if got := feedLines(b); !slices.Equal(got, []string{"reset"}) {
+		t.Fatalf("bob's feed after the suspension = %v, want a reset", got)
+	}
+
+	head = journalHead(t, db)
+	if _, err := db.UpdateUser("carol", Settings{Disabled: &no}); err != nil {
+		t.Fatal(err)
+	}
+	if got := resetRows(t, db, head); !slices.Equal(got, everyone) {
+		t.Fatalf("resets after the return = %v, want %v", got, everyone)
+	}
+	if got := feedLines(grantSince(t, db, b.Next, "bob")); !slices.Equal(got, []string{"reset"}) {
+		t.Fatalf("bob's feed after the return = %v, want a reset", got)
+	}
+	rows, _ := sharedWith(t, db, SharedQuery{Grantee: "bob"})
+	if got := sharedIDs(rows); len(got) != 2 || !slices.Contains(got, s1.ID) || !slices.Contains(got, s2.ID) {
+		t.Fatalf("bob's Shared with me after the return = %v", got)
+	}
+
+	// Edits that leave the owner's standing as it was write nothing.
+	head = journalHead(t, db)
+	later := time.Now().Add(24 * time.Hour)
+	quota := int64(1 << 30)
+	for _, s := range []Settings{{Disabled: &no}, {AccountExpiresAt: &later}, {ClearAccountExpiry: true}, {QuotaBytes: &quota}} {
+		if _, err := db.UpdateUser("carol", s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := journal(t, db, head); len(got) != 0 {
+		t.Fatalf("journal after edits that keep carol standing = %v", got)
+	}
+
+	// An expiry moved across now resets, either way.
+	past := time.Now().Add(-time.Hour)
+	head = journalHead(t, db)
+	if _, err := db.UpdateUser("carol", Settings{AccountExpiresAt: &past}); err != nil {
+		t.Fatal(err)
+	}
+	if got := resetRows(t, db, head); !slices.Equal(got, everyone) {
+		t.Fatalf("resets after the expiry = %v, want %v", got, everyone)
+	}
+	head = journalHead(t, db)
+	if _, err := db.UpdateUser("carol", Settings{ClearAccountExpiry: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := resetRows(t, db, head); !slices.Equal(got, everyone) {
+		t.Fatalf("resets after the expiry was cleared = %v, want %v", got, everyone)
+	}
+
+	// An owner nobody is shared with writes none.
+	head = journalHead(t, db)
+	if _, err := db.UpdateUser("dave", Settings{Disabled: &yes}); err != nil {
+		t.Fatal(err)
+	}
+	if got := journal(t, db, head); len(got) != 0 {
+		t.Fatalf("journal after suspending dave = %v, want nothing", got)
+	}
+}
+
+func TestOwnerOnlyBookkeepingWakesNoGrantee(t *testing.T) {
+	db, s := sharingServer(t)
+	put(t, db, s.ID, by("alice"), person("bob", Rights{}))
+	ownerCursor, _ := db.Cursor()
+	head := journalHead(t, db)
+	if err := db.RecordVisits([]Visit{{s.ID, tok(1)}}); err != nil {
+		t.Fatal(err)
+	}
+	seen := time.Now()
+	for _, o := range []UpdateOptions{{SetPinned: true, Pinned: true}, {SeenAt: &seen}, {SetNotify: true, Notify: false},
+		{SetPassword: true, PasswordHash: "x"}} {
+		if _, err := db.UpdateShare(s.ID, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	future := time.Now().Add(time.Hour)
+	if _, err := db.Schedule(s.ID, Scheduled{Kind: ScheduledExpiry, ApplyAt: future, ExpiresAt: &future}); err != nil {
+		t.Fatal(err)
+	}
+	if got := journal(t, db, head); len(got) != 0 {
+		t.Fatalf("journal after owner-only bookkeeping = %v, want nothing", got)
+	}
+	if b, err := db.Since(ownerCursor, "alice", 10); err != nil || len(b.Changes) != 1 {
+		t.Fatalf("the owner's feed = %+v, %v; want the share", b, err)
+	}
+	if _, err := db.UpdateShare(s.ID, UpdateOptions{SetName: true, Name: "renamed"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := journal(t, db, head), []string{"* " + s.ID + " content"}; !slices.Equal(got, want) {
+		t.Fatalf("journal after a rename = %v, want %v", got, want)
+	}
+}
+
+func TestDeletingAnAccountTakesItsFeed(t *testing.T) {
+	db, s := sharingServer(t)
+	mustUser(t, db, "dave")
+	put(t, db, s.ID, by("alice"), person("dave", Rights{}))
+	if n := countRows(t, db, `SELECT count(*) FROM grant_changes WHERE grantee = 'dave'`); n == 0 {
+		t.Fatal("dave has no rows to lose")
+	}
+	cursor := "0"
+	if err := db.DeleteUser("dave"); err != nil {
+		t.Fatal(err)
+	}
+	if n := countRows(t, db, `SELECT count(*) FROM grant_changes WHERE grantee = 'dave'`); n != 0 {
+		t.Fatalf("%d rows of the deleted dave", n)
+	}
+	mustUser(t, db, "dave")
+	if got := feedLines(grantSince(t, db, cursor, "dave")); len(got) != 0 {
+		t.Fatalf("the new dave's feed = %v, want nothing", got)
 	}
 }

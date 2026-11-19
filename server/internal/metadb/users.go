@@ -294,8 +294,59 @@ func applySettings(tx *sql.Tx, name string, s Settings) error {
 // writeSettings writes the pointer fields of s onto the row. Suspending the
 // account, or setting an expiry already reached, adds 1 to the grant_gen of
 // every share it reaches (bumpGrantGensOf), as turning its sign-in off does.
-// Runs inside tx.
+// An edit that moves the account in or out of standing (not suspended and
+// not expired, judged now) writes a reset row for everyone its shares are
+// shared with (resetOwnersGrantees), since Shared with me lists an owner's
+// shares only while the owner stands. Runs inside tx.
 func writeSettings(tx *sql.Tx, name string, s Settings) error {
+	if s.Disabled == nil && s.AccountExpiresAt == nil && !s.ClearAccountExpiry {
+		return writeFields(tx, name, s)
+	}
+	now := time.Now()
+	before, err := standsTx(tx, name, now)
+	if err != nil {
+		return err
+	}
+	if err := writeFields(tx, name, s); err != nil {
+		return err
+	}
+	after, err := standsTx(tx, name, now)
+	if err != nil || before == after {
+		return err
+	}
+	return resetOwnersGrantees(tx, name, now)
+}
+
+// standsTx reports whether the account is neither suspended nor expired at
+// now, the standing Shared with me asks of a share's owner (sharedCond).
+func standsTx(tx *sql.Tx, name string, now time.Time) (ok bool, err error) {
+	err = tx.QueryRow(`SELECT disabled = 0 AND (account_expires_at IS NULL OR account_expires_at > ?)
+		FROM users WHERE username = ?`, toNS(now), name).Scan(&ok)
+	return ok, err
+}
+
+// resetOwnersGrantees writes one reset row for every account that views any
+// share the owner owns (grantViews), however many of them it views.
+func resetOwnersGrantees(tx *sql.Tx, owner string, now time.Time) error {
+	names, err := queryStrings(tx, `WITH p(o) AS (SELECT ?),
+		c(u, sid) AS (SELECT ug.username, s.id FROM p JOIN shares s ON s.owner = p.o
+				JOIN share_user_grants ug ON ug.share_id = s.id
+			UNION SELECT m.username, s.id FROM p JOIN shares s ON s.owner = p.o
+				JOIN share_group_grants gg ON gg.share_id = s.id JOIN group_members m ON m.group_id = gg.group_id)
+		SELECT DISTINCT c.u FROM c WHERE `+grantViews("c.u", "c.sid")+` ORDER BY c.u`, owner, teamsKey())
+	if err != nil {
+		return err
+	}
+	for _, u := range names {
+		if err := recordGrantChange(tx, u, "", grantChangeReset, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// writeFields is writeSettings' writes onto the row.
+func writeFields(tx *sql.Tx, name string, s Settings) error {
 	set := func(col string, v any) error {
 		_, err := tx.Exec(`UPDATE users SET `+col+` = ? WHERE username = ?`, v, name)
 		return err
@@ -489,7 +540,9 @@ func (db *DB) UpdateUser(name string, s Settings) (User, error) {
 // memberships and grants. An account that still owns shares answers
 // ErrConflict: the caller deletes the shares first, so an account can never
 // vanish under its content. The last admin answers ErrLastAdmin
-// (keepsAnAdmin). Every share the account reached has its grant_gen bumped.
+// (keepsAnAdmin). Every share the account reached has its grant_gen bumped,
+// and the account's own grantee journal rows go with it, so an account
+// later made under the same name reads none of them.
 func (db *DB) DeleteUser(name string) error {
 	return db.write(func(tx *sql.Tx) error {
 		if _, err := scanUser(tx, name); err != nil {
@@ -503,6 +556,9 @@ func (db *DB) DeleteUser(name string) error {
 			return fmt.Errorf("%w: %s still owns %d share(s)", ErrConflict, name, n)
 		}
 		if err := bumpGrantGensOf(tx, name); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM grant_changes WHERE grantee = ?`, name); err != nil {
 			return err
 		}
 		return keepsAnAdmin(tx, func() error {
