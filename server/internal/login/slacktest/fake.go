@@ -73,6 +73,7 @@ type Fake struct {
 	down       bool
 	slow       time.Duration
 	tamper     string
+	refuseMsg  string
 }
 
 // New starts a fake Slack with one workspace (Team, TeamName) and nobody in it. With t it is
@@ -177,6 +178,14 @@ func (f *Fake) Slow(d time.Duration) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.slow = d
+}
+
+// RefuseMessages makes chat.postMessage refuse every message with the error code while code is
+// not "", as Slack does for a person who blocked the app.
+func (f *Fake) RefuseMessages(code string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.refuseMsg = code
 }
 
 // NextSignIn names the user the authorize page signs in.
@@ -544,6 +553,10 @@ func (f *Fake) postMessage(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	to, text := r.Form.Get("channel"), r.Form.Get("text")
+	if f.refuseMsg != "" {
+		refuse(w, f.refuseMsg)
+		return
+	}
 	if _, ok := f.userLocked(to); !ok {
 		refuse(w, "channel_not_found")
 		return

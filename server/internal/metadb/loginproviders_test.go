@@ -133,6 +133,9 @@ func TestTurningOffSignsOutSlackOnlyAccountsNotAdmins(t *testing.T) {
 	if n, err := db.ProviderAccountCount(p.ID); err != nil || n != 1 {
 		t.Fatalf("count = %d, %v, want 1", n, err)
 	}
+	if err := db.TurnTeamsOn(false, nil, "boss", loginNow); err != nil {
+		t.Fatal(err)
+	}
 	if n, err := db.SetProviderEnabled(p.ID, true); err != nil || n != 0 {
 		t.Fatalf("on: %d, %v", n, err)
 	}
@@ -329,7 +332,96 @@ func TestClearedProviderKeepsItsWorkspace(t *testing.T) {
 func TestProviderWithoutCredentialsCannotBeTurnedOn(t *testing.T) {
 	db := openTest(t)
 	p := newProvider(t, db)
+	if err := db.TurnTeamsOn(false, nil, "admin", loginNow); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.SetProviderEnabled(p.ID, true); !errors.Is(err, ErrProviderNotReady) {
 		t.Fatalf("err = %v, want ErrProviderNotReady", err)
+	}
+}
+
+func TestAProviderNeedsTeamsToBeTurnedOn(t *testing.T) {
+	db := openTest(t)
+	p := provisioned(t, db)
+	if _, err := db.SetProviderEnabled(p.ID, true); !errors.Is(err, ErrTeamsOff) {
+		t.Fatalf("on while Teams is off: err = %v, want ErrTeamsOff", err)
+	}
+	if _, err := db.SetProviderEnabled(p.ID, false); err != nil {
+		t.Fatalf("off while Teams is off: %v", err)
+	}
+	if err := db.TurnTeamsOn(false, nil, "admin", loginNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SetProviderEnabled(p.ID, true); err != nil {
+		t.Fatalf("on with Teams on: %v", err)
+	}
+}
+
+func TestProviderRedirectAndMatchStep(t *testing.T) {
+	db := openTest(t)
+	p := newProvider(t, db)
+	if p.RedirectURL != "" || p.MatchDone {
+		t.Fatalf("new provider = %+v", p)
+	}
+	if err := db.SetProviderRedirectURL(p.ID, "https://x.test/login/"+p.ID+"/callback"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetProviderMatchDone(p.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := db.LoginProvider(p.ID)
+	if got.RedirectURL != "https://x.test/login/"+p.ID+"/callback" || !got.MatchDone {
+		t.Fatalf("provider = %+v", got)
+	}
+	if err := db.SetProviderMatchDone(p.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := db.LoginProvider(p.ID); got.MatchDone {
+		t.Fatal("match step still done")
+	}
+	for _, err := range []error{db.SetProviderRedirectURL("x", ""), db.SetProviderMatchDone("x", true)} {
+		if !errors.Is(err, ErrNoSuchProvider) {
+			t.Fatalf("err = %v, want ErrNoSuchProvider", err)
+		}
+	}
+}
+
+// The match step counts the non-administrators of the Everyone group that
+// no company login identity binds yet.
+func TestUnmatchedTeamAccounts(t *testing.T) {
+	db := openTest(t)
+	p := provisioned(t, db)
+	count := func() int {
+		t.Helper()
+		n, err := db.UnmatchedTeamAccounts()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := count(); n != 0 {
+		t.Fatalf("before Teams: %d, want 0", n)
+	}
+	mustUser(t, db, "alice")
+	mustUser(t, db, "carol")
+	mustUser(t, db, "dave")
+	boss := mustUser(t, db, "boss")
+	execRaw(t, db, `UPDATE users SET role = 'admin' WHERE username = ?`, boss.Username)
+	if err := db.TurnTeamsOn(false, []string{"alice", "carol"}, "boss", loginNow); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(); n != 2 {
+		t.Fatalf("two ticked accounts: %d, want 2", n)
+	}
+	execRaw(t, db, `INSERT INTO user_identities(provider_id, subject, username, bound_at) VALUES(?, 'sub-alice', 'alice', 1)`, p.ID)
+	if n := count(); n != 1 {
+		t.Fatalf("one of them bound: %d, want 1", n)
+	}
+	if n, err := db.ProviderIdentityCount(p.ID); err != nil || n != 1 {
+		t.Fatalf("identity count = %d, %v, want 1", n, err)
+	}
+	subjects, err := db.ProviderSubjects(p.ID)
+	if err != nil || len(subjects) != 1 || subjects["sub-alice"] != "alice" {
+		t.Fatalf("subjects = %v, %v", subjects, err)
 	}
 }

@@ -51,6 +51,10 @@ func TestRefusalOfMapsEverySentinelItOwns(t *testing.T) {
 		{metadb.ErrNoSuchProvider, http.StatusNotFound, "not-found"},
 		{metadb.ErrIdentityTaken, http.StatusConflict, "identity-taken"},
 		{metadb.ErrNoSuchIdentity, http.StatusNotFound, "not-found"},
+		{metadb.ErrProviderExists, http.StatusConflict, "provider-exists"},
+		{metadb.ErrProviderInUse, http.StatusConflict, "provider-in-use"},
+		{metadb.ErrTenantMismatch, http.StatusConflict, "tenant-mismatch"},
+		{metadb.ErrNoSuchPick, http.StatusNotFound, "not-found"},
 		{metadb.ErrBadRequest, http.StatusBadRequest, ""},
 		{errors.New("disk on fire"), http.StatusInternalServerError, ""},
 	} {

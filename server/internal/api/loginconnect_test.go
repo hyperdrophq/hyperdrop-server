@@ -665,9 +665,6 @@ func TestAPlainConnectOfAnAccountWithoutAPasswordIsRefused(t *testing.T) {
 	}
 }
 
-// A parked connect asks no password again, so it binds only for a session
-// signed in after the sign-in was parked: an older session spends the
-// parked sign-in and binds nothing.
 // A parked connect asks no password because the session that calls it was
 // just signed in with one: a browser a phone approved after the park, with
 // no password typed, spends the parked sign-in and binds nothing.
@@ -713,6 +710,9 @@ func TestAPasswordSessionListsNoMethod(t *testing.T) {
 	}
 }
 
+// A parked connect asks no password again, so it binds only for a session
+// signed in after the sign-in was parked: an older session spends the
+// parked sign-in and binds nothing.
 func TestAParkedConnectFromAnOlderSessionIsExpired(t *testing.T) {
 	s := newSlackFlow(t, true)
 	older := s.f.signIn(t, false)

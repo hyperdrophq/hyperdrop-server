@@ -2,8 +2,12 @@ package metadb
 
 import (
 	"database/sql"
+	"errors"
 	"time"
 )
+
+// ErrNoSuchPick names a person no pick of the provider holds.
+var ErrNoSuchPick = errors.New("this person is not picked")
 
 // Pick is a person an administrator gave access through a company login
 // before they have an account: their first sign-in creates it
@@ -30,29 +34,48 @@ func (db *DB) PutPick(p Pick) error {
 	})
 }
 
+const pickCols = `provider_id, subject, display_name, email, quota_bytes, picked_by, picked_at, messaged_at`
+
+func scanPick(row interface{ Scan(...any) error }) (Pick, error) {
+	var p Pick
+	var name, email sql.NullString
+	var picked int64
+	var messaged sql.NullInt64
+	if err := row.Scan(&p.ProviderID, &p.Subject, &name, &email, &p.QuotaBytes, &p.PickedBy, &picked, &messaged); err != nil {
+		return p, err
+	}
+	p.DisplayName, p.Email = name.String, email.String
+	p.PickedAt, p.MessagedAt = fromNS(picked), fromNSPtr(messaged)
+	return p, nil
+}
+
 // Picks answers the provider's picks, oldest first.
 func (db *DB) Picks(providerID string) (out []Pick, err error) {
 	err = db.read(func(tx *sql.Tx) error {
-		rows, err := tx.Query(`SELECT provider_id, subject, display_name, email, quota_bytes, picked_by, picked_at, messaged_at
-			FROM login_picks WHERE provider_id = ? ORDER BY picked_at, subject`, providerID)
+		rows, err := tx.Query(`SELECT `+pickCols+` FROM login_picks WHERE provider_id = ? ORDER BY picked_at, subject`, providerID)
 		if err != nil {
 			return err
 		}
 		return eachRow(rows, func() error {
-			var p Pick
-			var name, email sql.NullString
-			var picked int64
-			var messaged sql.NullInt64
-			if err := rows.Scan(&p.ProviderID, &p.Subject, &name, &email, &p.QuotaBytes, &p.PickedBy, &picked, &messaged); err != nil {
-				return err
-			}
-			p.DisplayName, p.Email = name.String, email.String
-			p.PickedAt, p.MessagedAt = fromNS(picked), fromNSPtr(messaged)
+			p, err := scanPick(rows)
 			out = append(out, p)
-			return nil
+			return err
 		})
 	})
 	return out, err
+}
+
+// PickOf answers the provider's pick of subject, or ErrNoSuchPick.
+func (db *DB) PickOf(providerID, subject string) (p Pick, err error) {
+	err = db.read(func(tx *sql.Tx) error {
+		p, err = scanPick(tx.QueryRow(`SELECT `+pickCols+` FROM login_picks WHERE provider_id = ? AND subject = ?`,
+			providerID, subject))
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNoSuchPick
+		}
+		return err
+	})
+	return p, err
 }
 
 // DeletePick removes a pick; an unknown one is not an error.

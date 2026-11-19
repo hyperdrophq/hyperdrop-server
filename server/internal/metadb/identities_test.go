@@ -156,11 +156,18 @@ func TestAPickIsListedMessagedAndDeleted(t *testing.T) {
 	if got != want {
 		t.Fatalf("pick = %+v, want %+v", got, want)
 	}
+	one, err := db.PickOf(p.ID, "U1")
+	if err != nil || one.MessagedAt == nil || one.Subject != "U1" || one.QuotaBytes != 7 {
+		t.Fatalf("PickOf = %+v, %v", one, err)
+	}
 	if err := db.DeletePick(p.ID, "U1"); err != nil {
 		t.Fatal(err)
 	}
 	if picks, _ := db.Picks(p.ID); len(picks) != 0 {
 		t.Fatalf("picks after delete = %v", picks)
+	}
+	if _, err := db.PickOf(p.ID, "U1"); !errors.Is(err, ErrNoSuchPick) {
+		t.Fatalf("PickOf after delete: err = %v, want ErrNoSuchPick", err)
 	}
 }
 

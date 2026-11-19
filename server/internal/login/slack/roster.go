@@ -63,27 +63,50 @@ func (s *Slack) status(u user) login.Status {
 	return login.StatusNotInTenant
 }
 
-// Check asks users.info about idn's user and applies the membership rule. A user Slack does not
-// find (user_not_found) is deactivated; any other failure, an answer about another user, and on a
-// plain workspace a user without a team_id, is StatusUnknown with the error.
+// Check asks users.info about idn's user and applies the membership rule (Person).
 func (s *Slack) Check(ctx context.Context, idn login.Identity) (login.Status, error) {
+	_, status, err := s.Person(ctx, idn.Subject)
+	return status, err
+}
+
+// Person asks users.info about the user subject and answers who the directory says they are, with
+// the membership rule's answer about them. A user Slack does not find (user_not_found) is
+// deactivated; any other failure, an answer about another user, and on a plain workspace a user
+// without a team_id, is StatusUnknown with the error.
+func (s *Slack) Person(ctx context.Context, subject string) (login.Member, login.Status, error) {
 	var out struct {
 		User user `json:"user"`
 	}
-	err := s.api.call(ctx, "users.info", url.Values{"user": {idn.Subject}}, &out)
+	err := s.api.call(ctx, "users.info", url.Values{"user": {subject}}, &out)
 	if apiErr := (*APIError)(nil); errors.As(err, &apiErr) && apiErr.Code == "user_not_found" {
-		return login.StatusDeactivated, nil
+		return login.Member{}, login.StatusDeactivated, nil
 	}
 	if err != nil {
-		return login.StatusUnknown, err
+		return login.Member{}, login.StatusUnknown, err
 	}
-	if out.User.ID == "" || out.User.ID != idn.Subject {
-		return login.StatusUnknown, errors.New("slack: users.info answered about another user")
+	if out.User.ID == "" || out.User.ID != subject {
+		return login.Member{}, login.StatusUnknown, errors.New("slack: users.info answered about another user")
 	}
 	if s.cfg.EnterpriseID == "" && out.User.TeamID == "" {
-		return login.StatusUnknown, errors.New("slack: users.info answered a user without a team_id")
+		return login.Member{}, login.StatusUnknown, errors.New("slack: users.info answered a user without a team_id")
 	}
-	return s.status(out.User), nil
+	return member(out.User, ""), s.status(out.User), nil
+}
+
+// member is u as a directory entry of tenant ("" for u's own team).
+func member(u user, tenant string) login.Member {
+	m := login.Member{Subject: u.ID, DisplayName: u.Profile.DisplayName, RealName: u.Profile.RealName,
+		Email: u.Profile.Email, Tenant: tenant}
+	if m.DisplayName == "" {
+		m.DisplayName = u.Name
+	}
+	if m.RealName == "" {
+		m.RealName = u.RealName
+	}
+	if m.Tenant == "" {
+		m.Tenant = u.TeamID
+	}
+	return m
 }
 
 // List reads one page of users.list (the workspace tenant's, on an Enterprise organisation) and
@@ -110,18 +133,7 @@ func (s *Slack) List(ctx context.Context, tenant, cursor string) ([]login.Member
 		if u.ID == "" || s.status(u) != login.StatusMember {
 			continue
 		}
-		m := login.Member{Subject: u.ID, DisplayName: u.Profile.DisplayName, RealName: u.Profile.RealName,
-			Email: u.Profile.Email, Tenant: tenant}
-		if m.DisplayName == "" {
-			m.DisplayName = u.Name
-		}
-		if m.RealName == "" {
-			m.RealName = u.RealName
-		}
-		if m.Tenant == "" {
-			m.Tenant = u.TeamID
-		}
-		out = append(out, m)
+		out = append(out, member(u, tenant))
 	}
 	return out, page.Meta.NextCursor, nil
 }

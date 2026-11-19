@@ -132,6 +132,16 @@ func refusalOf(err error) *refusal {
 		status, code = http.StatusNotFound, "not-found"
 	case errors.Is(err, metadb.ErrNoSuchProvider):
 		status, code = http.StatusNotFound, "not-found"
+	case errors.Is(err, metadb.ErrNoSuchPick):
+		status, code = http.StatusNotFound, "not-found"
+	case errors.Is(err, metadb.ErrProviderExists):
+		status, code, msg = http.StatusConflict, "provider-exists", "A company login is already set up on this server."
+	case errors.Is(err, metadb.ErrProviderInUse):
+		status, code, msg = http.StatusConflict, "provider-in-use",
+			"Accounts still sign in with this company login. Unlink them first."
+	case errors.Is(err, metadb.ErrTenantMismatch):
+		status, code, msg = http.StatusConflict, "tenant-mismatch",
+			"These details belong to another workspace than the one this server's accounts sign in with."
 	case errors.Is(err, metadb.ErrLastAdmin):
 		status, code = http.StatusConflict, "last-admin"
 	case errors.Is(err, metadb.ErrConflict):

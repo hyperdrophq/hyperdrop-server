@@ -56,6 +56,12 @@ type LoginProvider struct {
 	NeedsRedirect                                   string // "" = none
 	UnknownSince                                    *time.Time
 	Tenants                                         []LoginTenant
+	// RedirectURL is the redirect address the stored credentials were
+	// verified with; "" when none is recorded.
+	RedirectURL string
+	// MatchDone is set once an administrator has passed or skipped matching
+	// the existing accounts to their people at the provider.
+	MatchDone bool
 }
 
 // ProviderSecrets are a provider's two sealed values.
@@ -78,20 +84,21 @@ type pendingJSON struct {
 
 const providerCols = `id, kind, label, issuer, client_id, enterprise_id, auto_create, default_quota_bytes,
 	enabled, created_at, verified_at, client_secret_sealed IS NOT NULL, pending_credentials_sealed IS NOT NULL,
-	needs_redirect, unknown_since`
+	needs_redirect, unknown_since, redirect_url, match_done`
 
 func scanProvider(row interface{ Scan(...any) error }) (LoginProvider, error) {
 	var p LoginProvider
-	var clientID, enterprise, redirect sql.NullString
+	var clientID, enterprise, redirect, verifiedRedirect sql.NullString
 	var auto, enabled, hasCreds, hasPending int
 	var created int64
-	var verified, unknown sql.NullInt64
+	var verified, unknown, matchDone sql.NullInt64
 	err := row.Scan(&p.ID, &p.Kind, &p.Label, &p.Issuer, &clientID, &enterprise, &auto, &p.DefaultQuotaBytes,
-		&enabled, &created, &verified, &hasCreds, &hasPending, &redirect, &unknown)
+		&enabled, &created, &verified, &hasCreds, &hasPending, &redirect, &unknown, &verifiedRedirect, &matchDone)
 	if err != nil {
 		return p, err
 	}
 	p.ClientID, p.EnterpriseID, p.NeedsRedirect = clientID.String, enterprise.String, redirect.String
+	p.RedirectURL, p.MatchDone = verifiedRedirect.String, matchDone.Int64 != 0
 	p.AutoCreate, p.Enabled = auto != 0, enabled != 0
 	p.HasCredentials, p.HasPending = hasCreds != 0, hasPending != 0
 	p.CreatedAt = fromNS(created)
@@ -325,13 +332,23 @@ func (db *DB) SetProviderAdmission(id string, autoCreate bool, quota int64) erro
 
 // SetProviderEnabled turns the login on or off. Turning it off signs out every
 // provider-only account (never an administrator) and answers how many.
-// Turning it on is refused with ErrProviderNotReady while it holds no
-// credentials.
+// Turning it on is refused with ErrTeamsOff while the server's Teams switch
+// is off, and with ErrProviderNotReady while it holds no credentials.
 func (db *DB) SetProviderEnabled(id string, on bool) (signedOut int, err error) {
 	err = db.write(func(tx *sql.Tx) error {
 		cur, err := loadProvider(tx, id)
 		if err != nil {
 			return err
+		}
+		if on {
+			var teams string
+			err := tx.QueryRow(`SELECT value FROM meta WHERE key = ?`, settingPrefix+teamsSetting).Scan(&teams)
+			if errors.Is(err, sql.ErrNoRows) || (err == nil && teams != "1") {
+				return ErrTeamsOff
+			}
+			if err != nil {
+				return err
+			}
 		}
 		if on && !cur.HasCredentials {
 			return ErrProviderNotReady
@@ -485,6 +502,23 @@ func (db *DB) SetNeedsRedirect(id, url string) error {
 	return db.updateProvider(id, `UPDATE login_providers SET needs_redirect = ? WHERE id = ?`, nullIfEmpty(url), id)
 }
 
+// SetProviderRedirectURL records the redirect address the provider's
+// credentials were verified with; "" clears it.
+func (db *DB) SetProviderRedirectURL(id, url string) error {
+	return db.updateProvider(id, `UPDATE login_providers SET redirect_url = ? WHERE id = ?`, nullIfEmpty(url), id)
+}
+
+// SetProviderMatchDone records whether an administrator has passed or
+// skipped the step that matches existing accounts to their people at the
+// provider.
+func (db *DB) SetProviderMatchDone(id string, done bool) error {
+	var v any
+	if done {
+		v = 1
+	}
+	return db.updateProvider(id, `UPDATE login_providers SET match_done = ? WHERE id = ?`, v, id)
+}
+
 // SetProviderUnknownSince records when the provider's roster first could not
 // be read; nil clears it.
 func (db *DB) SetProviderUnknownSince(id string, t *time.Time) error {
@@ -498,6 +532,50 @@ func (db *DB) ProviderAccountCount(id string) (n int, err error) {
 		names, err := providerOnlyUsers(tx, id)
 		n = len(names)
 		return err
+	})
+	return n, err
+}
+
+// ProviderIdentityCount counts the identities bound to the provider: the
+// accounts that keep it from being deleted.
+func (db *DB) ProviderIdentityCount(id string) (n int, err error) {
+	err = db.read(func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT count(*) FROM user_identities WHERE provider_id = ?`, id).Scan(&n)
+	})
+	return n, err
+}
+
+// ProviderSubjects maps each subject bound at the provider to the account it
+// is bound to.
+func (db *DB) ProviderSubjects(id string) (map[string]string, error) {
+	out := map[string]string{}
+	err := db.read(func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT subject, username FROM user_identities WHERE provider_id = ?`, id)
+		if err != nil {
+			return err
+		}
+		return eachRow(rows, func() error {
+			var subject, name string
+			if err := rows.Scan(&subject, &name); err != nil {
+				return err
+			}
+			out[subject] = name
+			return nil
+		})
+	})
+	return out, err
+}
+
+// UnmatchedTeamAccounts counts the accounts of the Everyone group that are
+// not administrators and that no company login identity binds: the accounts
+// an administrator matches to their people before a login creates accounts
+// on its own.
+func (db *DB) UnmatchedTeamAccounts() (n int, err error) {
+	err = db.read(func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT count(*) FROM group_members m JOIN users u ON u.username = m.username
+			WHERE m.group_id = ? AND u.role <> ?
+			AND NOT EXISTS (SELECT 1 FROM user_identities i WHERE i.username = u.username)`,
+			EveryoneID, RoleAdmin).Scan(&n)
 	})
 	return n, err
 }

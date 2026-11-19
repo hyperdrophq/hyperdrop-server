@@ -171,6 +171,26 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("DELETE /api/me/identities/{provider}", h.teamsOn(h.admin(h.unlinkMe)))
 	mux.Handle("POST /api/users/{name}/identities", h.teamsOn(h.admin(h.linkUser)))
 	mux.Handle("DELETE /api/users/{name}/identities/{provider}", h.teamsOn(h.admin(h.unlinkUser)))
+	// Setting a company login up (loginadmin.go, loginsetup.go), on a Teams
+	// server only: an admin's routes, and the paste page through which
+	// someone else hands over the provider's app credentials, whose link is
+	// the credential. Literal segments under {id}, so no wildcard meets them.
+	mux.Handle("GET /api/login-providers", h.teamsOn(h.admin(h.listLoginProviders)))
+	mux.Handle("POST /api/login-providers", h.teamsOn(h.admin(h.createLoginProvider)))
+	mux.Handle("GET /api/login-providers/{id}", h.teamsOn(h.admin(h.getLoginProvider)))
+	mux.Handle("PATCH /api/login-providers/{id}", h.teamsOn(h.admin(h.patchLoginProvider)))
+	mux.Handle("DELETE /api/login-providers/{id}", h.teamsOn(h.admin(h.deleteLoginProvider)))
+	mux.Handle("POST /api/login-providers/{id}/credentials", h.teamsOn(h.admin(h.postProviderCredentials)))
+	mux.Handle("DELETE /api/login-providers/{id}/credentials", h.teamsOn(h.admin(h.deleteProviderCredentials)))
+	mux.Handle("POST /api/login-providers/{id}/setup-link", h.teamsOn(h.admin(h.postSetupLink)))
+	mux.Handle("GET /api/login-providers/{id}/members", h.teamsOn(h.admin(h.providerMembers)))
+	mux.Handle("GET /api/login-providers/{id}/picks", h.teamsOn(h.admin(h.listPicks)))
+	mux.Handle("POST /api/login-providers/{id}/picks", h.teamsOn(h.admin(h.addPicks)))
+	mux.Handle("POST /api/login-providers/{id}/picks/{subject}/message", h.teamsOn(h.admin(h.messagePick)))
+	mux.Handle("DELETE /api/login-providers/{id}/picks/{subject}", h.teamsOn(h.admin(h.removePick)))
+	mux.Handle("GET /api/login-providers/{id}/announcement", h.teamsOn(h.admin(h.providerAnnouncement)))
+	mux.Handle("GET /api/web/login-setup/{token}", h.teamsOn(h.webServed(h.loginSetupInfo)))
+	mux.Handle("POST /api/web/login-setup/{token}", h.teamsOn(h.webServed(h.loginSetupSubmit)))
 	// Signing a browser in with a phone (phonesignin.go): the browser's two
 	// routes are unauthenticated and refuse while the web client is not
 	// served; the phone claims, approves and denies with its device token.

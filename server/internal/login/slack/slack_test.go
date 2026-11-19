@@ -2,6 +2,7 @@ package slack_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -318,5 +319,20 @@ func TestAMessageReachesTheUser(t *testing.T) {
 	}
 	if err := s.Message(context.Background(), "U404", "hello"); err == nil {
 		t.Fatal("a message to nobody succeeded")
+	}
+}
+
+func TestTeamInfoNamesAWorkspaceTheTokenReaches(t *testing.T) {
+	f := slacktest.New(t)
+	f.SetTeam("E1", "Acme Org")
+	f.SetTeam("T2", "Acme Sales")
+	f.SetEnterprise("E1", "T1", "T2")
+	got, err := slack.TeamInfo(context.Background(), f.Endpoints(), slacktest.BotToken, "T2")
+	if err != nil || got != (slack.LoginTenantChoice{TeamID: "T2", Name: "Acme Sales"}) {
+		t.Fatalf("TeamInfo(T2) = %+v, %v", got, err)
+	}
+	var apiErr *slack.APIError
+	if _, err := slack.TeamInfo(context.Background(), f.Endpoints(), slacktest.BotToken, "T9"); !errors.As(err, &apiErr) {
+		t.Fatalf("TeamInfo(T9): err = %v, want the API's refusal", err)
 	}
 }

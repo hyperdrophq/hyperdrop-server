@@ -119,3 +119,26 @@ func TestListPagesAndFilters(t *testing.T) {
 		t.Errorf("member %+v, want %+v", seen["U000"], want)
 	}
 }
+
+// Person answers who the directory says the person is beside the membership
+// Check answers, so an administrator's pick can be named and messaged.
+func TestPersonNamesTheMember(t *testing.T) {
+	f := slacktest.New(t)
+	f.AddUser(anna)
+	f.AddUser(slacktest.User{ID: "UGUEST", TeamID: slacktest.Team, Name: "guest", IsRestricted: true})
+	s := provider(f, f.Endpoints())
+	m, status, err := s.Person(context.Background(), anna.ID)
+	if err != nil || status != login.StatusMember {
+		t.Fatalf("Person(anna) = %q, %v", status, err)
+	}
+	if m.Subject != anna.ID || m.DisplayName != anna.Name || m.RealName != anna.RealName || m.Email != anna.Email || m.Tenant != slacktest.Team {
+		t.Fatalf("Person(anna) = %+v", m)
+	}
+	if _, status, err := s.Person(context.Background(), "UGUEST"); err != nil || status != login.StatusGuest {
+		t.Fatalf("Person(guest) = %q, %v", status, err)
+	}
+	f.Down(true)
+	if _, status, err := s.Person(context.Background(), anna.ID); err == nil || status != login.StatusUnknown {
+		t.Fatalf("Person while down = %q, %v", status, err)
+	}
+}

@@ -265,6 +265,25 @@ func Verify(ctx context.Context, e Endpoints, botToken string) (Workspace, []Log
 	return ws, []LoginTenantChoice{{TeamID: t.ID, Name: t.Name}}, nil
 }
 
+// TeamInfo asks team.info, with botToken, about the workspace teamID and answers its name: a
+// workspace the token cannot reach is the API's refusal (*APIError).
+func TeamInfo(ctx context.Context, e Endpoints, botToken, teamID string) (LoginTenantChoice, error) {
+	api := webAPI{base: e.APIBase, client: e.client(), token: botToken}
+	var info struct {
+		Team struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"team"`
+	}
+	if err := api.call(ctx, "team.info", url.Values{"team": {teamID}}, &info); err != nil {
+		return LoginTenantChoice{}, err
+	}
+	if info.Team.ID != teamID {
+		return LoginTenantChoice{}, errors.New("slack: team.info answered about another workspace")
+	}
+	return LoginTenantChoice{TeamID: teamID, Name: info.Team.Name}, nil
+}
+
 // maxTeamPages bounds how many pages of auth.teams.list are read.
 const maxTeamPages = 100
 

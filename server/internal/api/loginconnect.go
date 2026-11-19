@@ -177,11 +177,11 @@ func (h *handler) providerBound(name string) error {
 // account's password signed in (metadb.SignInMethodPassword: never a
 // browser a device approved, a company login's or any other) at or after the
 // second the start was parked (an "I already have an account" answer, then
-// the password sign-in); any other session is 410 login-expired. Sign-in times are kept to the second, so the park time is
-// compared at the second. The start must be this route's login (400
-// login-mismatch) and the login must still be ready; then bindConnect binds
-// the person to the caller. Every answer drops the sign-in cookie; success
-// is 204.
+// the password sign-in); any other session is 410 login-expired. Sign-in
+// times are kept to the second, so the park time is compared at the second.
+// The start must be this route's login (400 login-mismatch) and the login
+// must still be ready; then bindConnect binds the person to the caller.
+// Every answer drops the sign-in cookie; success is 204.
 func (h *handler) connectParked(w http.ResponseWriter, r *http.Request, u metadb.User, now time.Time) {
 	raw := loginCookieValue(r)
 	if raw == "" {

@@ -301,6 +301,41 @@ the account is already bound to changes nothing and answers success.
 | `POST /api/users/{name}/identities` `{"provider","subject","currentPassword","totp"}` | Admin (a web session elevated), with the caller's step-up. Binds the account to the person `subject` at the login. In order: `provider` and `subject` (at most 256 bytes) → `400 invalid`; no such account → `404 user-not-found`; an account suspended, expired or signed off → `403 no-access` with the reason; the login not on → `409 provider-not-ready` (unknown → `404 not-found`); the person bound to another account → `409 identity-taken`; no `currentPassword` → `403 step-up-required`; the login's directory must call the person a member now (`403 not-a-member`; no answer → `503 provider-unavailable`); then the step-up is checked, so a refusal the request would get anyway spends no code. A non-administrator's password gives way; an administrator's stays. The account bound to another person at the login → `409 identity-taken`. → `204`. |
 | `DELETE /api/users/{name}/identities/{provider}` | Admin (a web session elevated). Removes the account's identity at the login → `204`; no such account → `404 user-not-found`, not bound there → `404 not-found`. Its tokens stay; an administrator keeps the password, and a non-administrator has no way to sign in until an administrator sets a password or sends an invite. |
 
+### Setting up a company login
+
+An administrator sets a company login (Slack) up on a Teams server: creates it, gives it the
+credentials of the provider's app (typed, or pasted by someone else through a one-use link and then
+confirmed), ticks an organisation's workspaces, decides who signs in, and turns it on. Each route
+exists only on a Teams server and answers `404 teams-off` while Teams is off. Every `/api/login-providers`
+route is an administrator's; a write from a web session needs the session elevated
+(`403 web-elevation-required`). The routes marked *step-up* also take the caller's
+`currentPassword` (and `totp` when the account has a second factor; an elevated web session is asked
+the password alone), checked after every refusal the request would get anyway, so a refusal spends
+no code. No answer ever carries a secret, a token or a paste link other than the one just made. The
+setup needs the server's domain and its web client: without either, the setup routes answer
+`409 provider-not-ready` with `"reason":"domain"` or `"reason":"web"`, and a login's record answers
+`notReady` with the same word instead of its addresses. Every call to the provider is bounded; a
+provider that does not answer is `503 provider-unavailable` and nothing is stored.
+
+| Call | Behaviour |
+|---|---|
+| `GET /api/login-providers` | → `200 {"providers":[<login>]}`. A login is `{"id","kind","name","label","issuer","clientId","enterpriseId","autoCreate","enabled","defaultQuotaBytes","createdAt","verifiedAt","hasCredentials","hasPending","needsRedirect","unknownSince","tenants":[{"id","label"}],"verifiedRedirectURL","matchDone","accounts","redirectURL","manifest","createAppURL","notReady"}`: every stored field but the secrets; `accounts` counts the accounts that sign in with the login alone (the ones turning it off signs out); `redirectURL` is the callback address `https://<domain>/login/{id}/callback`, `manifest` the Slack app manifest (YAML) naming it and `createAppURL` `https://api.slack.com/apps?new_app=1&manifest_yaml=<the manifest>`, the three present while the server can host the login. The manifest names the app `HyperDrop (<domain>)` (`HyperDrop` alone past Slack's 35 characters), a bot `HyperDrop` whose messages tab takes no replies, the one redirect address, the user scopes `openid`, `email`, `profile` and the bot scopes `users:read`, `users:read.email`, `chat:write`, and `org_deploy_enabled: true`; it never turns PKCE on. |
+| `POST /api/login-providers` `{"kind":"slack","defaultQuotaBytes":n}` | A kind the server names and a quota of at least 0 (0 for no limit), else `400 invalid`; the server without a domain or its web client → `409 provider-not-ready` with the reason. Stores the login off and without credentials → `201 <login>`. One login per server: a second → `409 provider-exists`. |
+| `GET /api/login-providers/{id}` | → `200 <login>`; an unknown login → `404 not-found`. |
+| `PATCH /api/login-providers/{id}` `{"autoCreate","defaultQuotaBytes","matchDone","enabled","currentPassword","totp"}` | Any of the first four (`400 invalid` for none, or a quota below 0). `autoCreate:true` makes an account for a member who signs in and has none; it is refused `409 match-first` while the match step is not done (`matchDone`, stored or sent in the same request) and an account of the Everyone group that is no administrator has no identity at a login: those accounts are matched to their people first (`POST /api/users/{name}/identities`), or the step skipped with `"matchDone":true`. `enabled` takes the step-up; `enabled:true` is refused `409 teams-off` while Teams is off and `409 provider-not-ready` without verified credentials or with the server unable to host the login. Turning the login off signs out every account that signs in with it alone, never an administrator. → `200 <login>`, with `"signedOut":n` when `enabled:false` was sent. |
+| `DELETE /api/login-providers/{id}` `{"currentPassword","totp"}` | *Step-up.* A login accounts are bound to → `409 provider-in-use` (before the step-up). → `204`; its picks and paste link go with it. |
+| `POST /api/login-providers/{id}/credentials` `{"clientId","clientSecret","rosterToken"}` or `{"confirmPending":true}` or `{"tenants":[...]}` | *Step-up.* The typed values (each at most 512 bytes), the values a paste link brought (none waiting → `404 not-found`), or the stored ones (none → `409 provider-not-ready`), each with an optional `"tenants"` (at most 500 workspace ids). The bot token is verified with the provider first: refused → `400 credentials-refused`. A workspace install admits its one workspace. An install across an Enterprise organisation answers, without a tick, `200 {"saved":false,"workspace":{...},"choices":[{"id","label"}]}` and stores nothing; each ticked workspace must be one of the choices and answer the provider (`400 invalid`). Then the step-up, and the credentials, the ticked workspaces, the workspace's name as the login's `label` and the redirect address they were verified with are stored, any pending ones dropped → `200 {"saved":true,"workspace":{"teamId","name","enterpriseId","enterpriseName"},"choices":[...],"provider":<login>}`. Cleared credentials keep the workspace the bound accounts belong to: another workspace's while accounts are bound → `409 tenant-mismatch`. |
+| `DELETE /api/login-providers/{id}/credentials` `{"currentPassword","totp"}` | *Step-up.* Drops the credentials, the pending ones and the verified redirect address, keeps the workspaces, and signs out every account that signs in with the login alone → `200 {"signedOut":n}`. |
+| `POST /api/login-providers/{id}/setup-link` `{"currentPassword","totp"}` | *Step-up.* A paste link for whoever creates the provider's app, valid 7 days, one use, replacing the previous one → `200 {"url":"https://<domain>/app/login-setup/<link>","request":"<the text to send them>"}`, `Cache-Control: no-store`. The link is answered here alone; the server keeps its hash. |
+| `GET /api/login-providers/{id}/members` `?q=&cursor=&tenant=` | One page of the directory of a workspace the login admits (its first when `tenant` is not named; another → `400 invalid`), from `cursor`, holding only the people the membership rule admits (no guests, bots, invites or deactivated people), narrowed to those whose name or email contains `q` → `200 {"members":[{"subject","displayName","realName","email","tenant","state","account"}],"nextCursor"}`; `state` is `account` (with the account's name), `picked` or `none`. A login without credentials → `409 provider-not-ready`. |
+| `GET /api/login-providers/{id}/picks` | → `200 {"picks":[{"subject","displayName","email","quotaBytes","pickedBy","pickedAt","messagedAt"}]}`, oldest first. |
+| `POST /api/login-providers/{id}/picks` `{"subjects":[...],"quotaBytes":n}` | One to 50 people, one quota for all of them (`400 invalid` otherwise). Each is answered `has-account` (with `account`) when an account is bound to them, `not-a-member` when the directory does not call them a member now, and `picked` otherwise; the directory not answering → `503 provider-unavailable`, nobody picked. Each picked person is sent the sign-in link `https://<domain>/app/sign-in` as a message from the app; `messaged` says whether it went, and a pick whose message failed stays → `200 {"results":[{"subject","result","account","messaged"}],"notMessaged":[subjects],"signInURL"}`. A picked person's first sign-in makes their account with the pick's quota. |
+| `POST /api/login-providers/{id}/picks/{subject}/message` | Sends the picked person the sign-in link again → `200 {"messaged":true}`. Not picked → `404 not-found`; within a minute of the last message to them → `429 rate-limited` with `Retry-After`; not sent → `503 provider-unavailable`. |
+| `DELETE /api/login-providers/{id}/picks/{subject}` | Removes the pick → `204`, also for someone not picked. |
+| `GET /api/login-providers/{id}/announcement` | → `200 {"text"}`: what to post to the company when the login makes accounts on its own, naming the server and its sign-in page `https://<domain>/app/sign-in`. |
+| `GET /api/web/login-setup/{token}` | No auth; the web client served. The paste page's read → `200 {"server","name","workspaceHint"}`, `Cache-Control: no-store`. A link that is unknown, spent or expired → `410 login-expired`, the same answer for each, counted as a wrong guess on the address's **paste-page lockout**, a key of its own beside the address's password sign-in key with the same limit and block (10 wrong in an hour block it for 12 hours, `429 locked-out`, every paste-page request from the address refused meanwhile). |
+| `POST /api/web/login-setup/{token}` `{"clientId","clientSecret","rosterToken"}` | No auth; the same link refusals. Each value set and at most 512 bytes (`400 invalid`); the bot token is verified with the provider (`400 credentials-refused`, `503 provider-unavailable`), and the values are stored, sealed, as the login's pending credentials, which spends the link → `200 {"workspace":"<name>"}`. An administrator confirms them (`{"confirmPending":true}` above) before they are used; a refused paste leaves the link unspent. |
+
 ### Signing a computer in with a phone
 
 A desktop app signs in to an account with a phone already signed in to it, the browser's flow
@@ -1800,6 +1835,7 @@ same store condition answers with the same status and code on every route that m
 | `closed` | 403 | Upload into a Receive Inbox that is closed. |
 | `conflict` | 409 | A write lost a race with another (the inbox closed while the upload ran, say), or a publish's commit is still landing: staging into it, committing or aborting it, or moving a path it names. |
 | `copy-in-progress` | 409 | A duplicate is still copying: deleting its original (alone or in a bulk delete), or deleting, moving, uploading or replacing a file of the original or of the copy, or opening a publish on either. The copy itself can still be deleted. |
+| `credentials-refused` | 400 | The provider refused the bot token a company login's credentials or a paste carried (the provider's own code in the message): nothing is stored. |
 | `ddns-unavailable` | 503 | The server runs no address updater, so the connectivity routes do not exist on it. |
 | `desktop-sign-in-admin` | 403 | A computer's sign-in by phone for an administrator's account, refused at the claim and at the mint. |
 | `desktop-sign-in-attempts` | 429 | A phone-first expect (contract 1.6) from an account holding 8 sign-in codes it burned that are still burned: it waits until they are forgotten. |
@@ -1821,9 +1857,10 @@ same store condition answers with the same status and code on every route that m
 | `live-share-ended` | 404 | Resuming a live share that ended or is not the caller's. |
 | `live-share-resume-mismatch` | 409 | Resuming a live share with a manifest that differs. |
 | `locked-out` | 429 | Too many wrong passwords or codes from this address, a wait on an account's lane, or too many correct passwords on one account; `Retry-After` says when to try again. |
-| `login-expired` | 410 | A company login's sign-in that is unknown, past its 10 minutes or already used: start again. Arrives on the sign-in page as `?login=login-expired`. |
+| `login-expired` | 410 | A company login's sign-in that is unknown, past its 10 minutes or already used: start again. Arrives on the sign-in page as `?login=login-expired`. A company login's paste link that is unknown, spent or past its 7 days. |
 | `login-mismatch` | 400 | A company login's callback that does not belong to the sign-in this browser started: another state, another login, not the provider's navigation, or a proof that does not hold. Arrives on the sign-in page as `?login=`. |
 | `manifest-too-big` | 413 | A creation manifest over 10,000 files (100,000 for a live share). |
+| `match-first` | 409 | A company login's auto-create turned on while accounts of the Everyone group are not matched to their people yet: match them, or skip the step with `"matchDone":true`. |
 | `name-permanent` | 409 | `PUT /api/ddns`: another free name is connected; disconnect it first or send `replace`. |
 | `no-access` | 403 | A person a company login vouched for has no way in: not picked with auto-create off (`reason` `not-picked`), the account suspended or expired (`suspended`), its sign-in off (`signed-off`), or no longer bound to them (no reason). |
 | `no-expected-sign-in` | 404 | A computer arriving to sign in phone first (contract 1.6) that this server cannot match: no live request expects its key, or its proof does not verify. One answer for every reason, counted on the sign-in lockout. |
@@ -1841,7 +1878,9 @@ same store condition answers with the same status and code on every route that m
 | `password-too-short` | 400 | A chosen password, a share's included, under 8 bytes. |
 | `path-taken` | 400 | A file or folder already stands at the destination, or a linked source lists that name. |
 | `provider-bound` | 409 | The account signs in through a company login, so a password, an invite or a promotion without a password is refused. |
-| `provider-not-ready` | 409 | The company login cannot take a sign-in now: off, without verified credentials, owing its provider a new redirect address, or the server serving no domain or no web client. |
+| `provider-exists` | 409 | A second company login created while one exists. |
+| `provider-in-use` | 409 | A company login deleted while accounts are bound to it. |
+| `provider-not-ready` | 409 | The company login cannot take a sign-in now: off, without verified credentials, owing its provider a new redirect address, or the server serving no domain or no web client. A setup route the server cannot host names what is missing in `"reason"`: `domain` or `web`. |
 | `provider-on` | 409 | `POST /api/server/teams` `{"on":false}` while a company login is enabled. |
 | `provider-unavailable` | 503 | The company login's provider did not answer in time, or answered something unreadable. |
 | `publish-conflict` | 409 | An atomic publish's commit whose `base` hash no longer matches, or whose `delete` path is not a stored file; the answer lists the paths under `conflicts` and nothing changed. |
@@ -1851,7 +1890,7 @@ same store condition answers with the same status and code on every route that m
 | `push-off` | 409 | Push notifications are off on this server. |
 | `quota` | 507 | The write would pass the owner's storage quota or its file count (one file per 4 KiB of quota, at least 1,000). |
 | `quota-required` | 400 | Creating a `user` account without `quotaBytes`. |
-| `rate-limited` | 429 | The share-creation rate limit, or no free slot for an anonymous inbox upload; `Retry-After` says when. |
+| `rate-limited` | 429 | The share-creation rate limit, no free slot for an anonymous inbox upload, or a picked person sent the sign-in link again within a minute; `Retry-After` says when. |
 | `receive` | 409 | A Receive Inbox's files cannot be moved and it holds no folders. |
 | `receive-full` | 413 | A Receive Inbox's byte or file cap is reached, or a name was taken too many times. |
 | `relay-mismatch` | 409 | A push registration names another relay than the server's. |
@@ -1870,7 +1909,8 @@ same store condition answers with the same status and code on every route that m
 | `source-too-big-to-fix` | 400 | Fixing a source whose walk passes 10,000 entries. |
 | `speedtest-busy` | 429 | Another upload probe is running. |
 | `step-up-required` | 403 | The call needs the caller's current password (and code). |
-| `teams-off` | 404 | A route that exists only on a Teams server, asked while Teams is off. |
+| `teams-off` | 404 | A route that exists only on a Teams server, asked while Teams is off; `409` for a company login turned on while Teams is off. |
+| `tenant-mismatch` | 409 | A company login's credentials for another workspace than the one the accounts bound to it belong to. |
 | `text-share` | 409 | A text share takes no second file, delete, folder, move, page, gallery, listing or server folder. |
 | `text-not-utf8` | 409 | `GET /api/shares/{id}/text`: the text share's file is not UTF-8. |
 | `text-too-large` | 413 | `GET /api/shares/{id}/text`: the text share's file is over 256 KiB. |
@@ -1940,6 +1980,22 @@ administrator.
 | `DELETE /api/me/identities/{provider}` | admin | [Connecting an account to a company login](#connecting-an-account-to-a-company-login) |
 | `POST /api/users/{name}/identities` | admin | [Connecting an account to a company login](#connecting-an-account-to-a-company-login) |
 | `DELETE /api/users/{name}/identities/{provider}` | admin | [Connecting an account to a company login](#connecting-an-account-to-a-company-login) |
+| `GET /api/login-providers` | admin | [Setting up a company login](#setting-up-a-company-login) |
+| `POST /api/login-providers` | admin | [Setting up a company login](#setting-up-a-company-login) |
+| `GET /api/login-providers/{id}` | admin | [Setting up a company login](#setting-up-a-company-login) |
+| `PATCH /api/login-providers/{id}` | admin | [Setting up a company login](#setting-up-a-company-login) |
+| `DELETE /api/login-providers/{id}` | admin | [Setting up a company login](#setting-up-a-company-login) |
+| `POST /api/login-providers/{id}/credentials` | admin | [Setting up a company login](#setting-up-a-company-login) |
+| `DELETE /api/login-providers/{id}/credentials` | admin | [Setting up a company login](#setting-up-a-company-login) |
+| `POST /api/login-providers/{id}/setup-link` | admin | [Setting up a company login](#setting-up-a-company-login) |
+| `GET /api/login-providers/{id}/members` | admin | [Setting up a company login](#setting-up-a-company-login) |
+| `GET /api/login-providers/{id}/picks` | admin | [Setting up a company login](#setting-up-a-company-login) |
+| `POST /api/login-providers/{id}/picks` | admin | [Setting up a company login](#setting-up-a-company-login) |
+| `POST /api/login-providers/{id}/picks/{subject}/message` | admin | [Setting up a company login](#setting-up-a-company-login) |
+| `DELETE /api/login-providers/{id}/picks/{subject}` | admin | [Setting up a company login](#setting-up-a-company-login) |
+| `GET /api/login-providers/{id}/announcement` | admin | [Setting up a company login](#setting-up-a-company-login) |
+| `GET /api/web/login-setup/{token}` | none | [Setting up a company login](#setting-up-a-company-login) |
+| `POST /api/web/login-setup/{token}` | none | [Setting up a company login](#setting-up-a-company-login) |
 | `POST /api/me/web-sign-ins/claim` | token | [Signing a browser in with a phone](#signing-a-browser-in-with-a-phone) |
 | `POST /api/me/web-sign-ins/{id}/approve` | token | [Signing a browser in with a phone](#signing-a-browser-in-with-a-phone) |
 | `POST /api/me/web-sign-ins/{id}/deny` | token | [Signing a browser in with a phone](#signing-a-browser-in-with-a-phone) |
