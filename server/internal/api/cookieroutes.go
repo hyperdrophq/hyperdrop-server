@@ -162,6 +162,8 @@ var cookieRoutes = map[string]cookieClass{
 	"POST /api/shares/{id}/open":                cookieJSON,
 	"DELETE /api/shares/{id}":                   cookieJSON,
 
+	"GET /api/shared-with-me":                      cookieJSON,
+	"GET /api/shared-with-me/changes":              cookieJSON,
 	"GET /api/people":                              cookieJSON,
 	"GET /api/shares/{id}/people":                  cookieJSON,
 	"POST /api/shares/{id}/people":                 cookieJSON,

@@ -234,6 +234,31 @@ func (db *DB) SharesByID(ids []string, maxFiles int) (shares []Share, err error)
 	return
 }
 
+// SharesByIDPage is SharesByID with the page's file budget given: no more
+// than pageFiles files in all (<= 0 being DefaultMaxFilesPerPage), as a List
+// page holds.
+func (db *DB) SharesByIDPage(ids []string, maxFiles, pageFiles int) (shares []Share, err error) {
+	if maxFiles <= 0 {
+		maxFiles = DefaultMaxFilesPerShare
+	}
+	if pageFiles <= 0 {
+		pageFiles = DefaultMaxFilesPerPage
+	}
+	seen := make(map[string]bool, len(ids))
+	unique := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if shareid.ValidID(id) && !seen[id] {
+			seen[id] = true
+			unique = append(unique, id)
+		}
+	}
+	err = db.read(func(tx *sql.Tx) error {
+		shares, err = fetchPage(tx, unique, maxFiles, pageFiles)
+		return err
+	})
+	return
+}
+
 func validateCreate(o CreateOptions) error {
 	if o.Owner == "" {
 		return fmt.Errorf("%w: owner is required", ErrBadRequest)

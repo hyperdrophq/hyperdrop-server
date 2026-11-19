@@ -333,6 +333,8 @@ func (h *handler) routes() http.Handler {
 	// Sharing with people (people.go), on a Teams server only: whom the
 	// caller may pick, a share's people, and its history. Literal segments
 	// under {id}, so no wildcard meets them.
+	mux.Handle("GET /api/shared-with-me", h.teamsOn(h.read(h.sharedWithMe)))
+	mux.Handle("GET /api/shared-with-me/changes", h.teamsOn(h.read(h.sharedWithMeChanges)))
 	mux.Handle("GET /api/people", h.teamsOn(h.read(h.searchPeople)))
 	mux.Handle("GET /api/shares/{id}/people", h.teamsOn(h.read(h.sharePeople)))
 	mux.Handle("POST /api/shares/{id}/people", h.teamsOn(h.auth(h.addPeople)))

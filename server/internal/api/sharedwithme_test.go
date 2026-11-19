@@ -1,0 +1,332 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"testing"
+	"time"
+
+	"hyperdrop/server/internal/metadb"
+)
+
+// swmList is GET /api/shared-with-me as who, decoded loosely.
+func (p *peopleFix) swmList(t *testing.T, who, query string) map[string]any {
+	t.Helper()
+	rec := p.do(t, "GET", "/api/shared-with-me"+query, who, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("shared-with-me as %s = %d %s", who, rec.Code, rec.Body)
+	}
+	var out map[string]any
+	unmarshal(t, rec, &out)
+	return out
+}
+
+type swmChanges struct {
+	Reset   bool `json:"reset"`
+	Changes []struct {
+		Share   map[string]any `json:"share"`
+		Removed string         `json:"removed"`
+	} `json:"changes"`
+	Cursor string `json:"cursor"`
+	More   bool   `json:"more"`
+}
+
+func (p *peopleFix) swmChanges(t *testing.T, who, since string, extra string) swmChanges {
+	t.Helper()
+	rec := p.do(t, "GET", "/api/shared-with-me/changes?since="+url.QueryEscape(since)+extra, who, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("changes as %s = %d %s", who, rec.Code, rec.Body)
+	}
+	var out swmChanges
+	unmarshal(t, rec, &out)
+	return out
+}
+
+func idsOf(t *testing.T, list map[string]any) []string {
+	t.Helper()
+	var ids []string
+	for _, s := range list["shares"].([]any) {
+		ids = append(ids, s.(map[string]any)["id"].(string))
+	}
+	return ids
+}
+
+func TestSharedWithMeListsWhatWasGiven(t *testing.T) {
+	p := newPeopleFix(t)
+	second := p.newShare(t, "alice", "Roadmap")
+	if rec := p.do(t, "PATCH", "/api/shares/"+second, "alice", `{"password":"s3cret-pw"}`); rec.Code != http.StatusOK {
+		t.Fatalf("set password = %d %s", rec.Code, rec.Body)
+	}
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob","edit":true}]}`)
+	if rec := p.do(t, "POST", "/api/shares/"+second+"/people", "alice", `{"people":[{"kind":"user","name":"bob"}]}`); rec.Code != http.StatusOK {
+		t.Fatalf("add on the second = %d %s", rec.Code, rec.Body)
+	}
+
+	list := p.swmList(t, "bob", "")
+	if ids := idsOf(t, list); !slices.Equal(ids, []string{second, p.share}) {
+		t.Fatalf("ids = %v, want the newest grant first: %v", ids, []string{second, p.share})
+	}
+	if list["cursor"] == "" || list["nextCursor"] != nil {
+		t.Fatalf("cursor %v nextCursor %v", list["cursor"], list["nextCursor"])
+	}
+	rows := list["shares"].([]any)
+	first := rows[1].(map[string]any)
+	if first["owner"] != "alice" || first["grantedBy"] != "alice" || first["grantedAt"] == nil {
+		t.Fatalf("row = %v, want owner, grantedBy and grantedAt", first)
+	}
+	if r := first["rights"].(map[string]any); r["edit"] != true || r["add"] != false || r["delete"] != false || r["share"] != false {
+		t.Fatalf("rights = %v, want edit alone", r)
+	}
+	for _, row := range rows {
+		m := row.(map[string]any)
+		for _, hidden := range []string{"password", "hasPassword", "pending", "pinnedAt", "notify", "seenAt", "incoming", "source", "sources", "linked", "visitors"} {
+			if _, ok := m[hidden]; ok {
+				t.Fatalf("row carries %q: %v", hidden, m)
+			}
+		}
+	}
+	if list := p.swmList(t, "erin", ""); len(idsOf(t, list)) != 0 {
+		t.Fatalf("erin, granted nothing, lists %v", list["shares"])
+	}
+}
+
+func TestSharedWithMePagesNewestFirst(t *testing.T) {
+	p := newPeopleFix(t)
+	ids := []string{p.share}
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob"}]}`)
+	for _, name := range []string{"B", "C", "D"} {
+		id := p.newShare(t, "alice", name)
+		ids = append(ids, id)
+		if rec := p.do(t, "POST", "/api/shares/"+id+"/people", "alice", `{"people":[{"kind":"user","name":"bob"}]}`); rec.Code != http.StatusOK {
+			t.Fatalf("add = %d %s", rec.Code, rec.Body)
+		}
+	}
+	slices.Reverse(ids)
+	var got []string
+	after := ""
+	for pages := 0; pages < 5; pages++ {
+		q := "?limit=3"
+		if after != "" {
+			q += "&after=" + url.QueryEscape(after)
+		}
+		list := p.swmList(t, "bob", q)
+		got = append(got, idsOf(t, list)...)
+		next, _ := list["nextCursor"].(string)
+		if next == "" {
+			break
+		}
+		after = next
+	}
+	if !slices.Equal(got, ids) {
+		t.Fatalf("paged ids = %v, want %v", got, ids)
+	}
+	if rec := p.do(t, "GET", "/api/shared-with-me?after=junk", "bob", ""); rec.Code != http.StatusBadRequest {
+		t.Fatalf("a bad cursor = %d %s, want 400", rec.Code, rec.Body)
+	}
+}
+
+func TestSharedWithMeChangesFollowContentAndRemoval(t *testing.T) {
+	p := newPeopleFix(t)
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob"}]}`)
+	cursor := p.swmList(t, "bob", "")["cursor"].(string)
+	if ch := p.swmChanges(t, "bob", cursor, ""); ch.Reset || len(ch.Changes) != 0 || ch.More {
+		t.Fatalf("nothing happened yet, got %+v", ch)
+	}
+
+	if rec := p.do(t, "PATCH", "/api/shares/"+p.share, "alice", `{"name":"Q3 final"}`); rec.Code != http.StatusOK {
+		t.Fatalf("rename = %d %s", rec.Code, rec.Body)
+	}
+	ch := p.swmChanges(t, "bob", cursor, "")
+	if len(ch.Changes) != 1 || ch.Changes[0].Share == nil || ch.Changes[0].Share["name"] != "Q3 final" || ch.Changes[0].Share["ownerName"] == nil && ch.Changes[0].Share["owner"] != "alice" {
+		t.Fatalf("after a rename: %+v", ch)
+	}
+	if _, ok := ch.Changes[0].Share["password"]; ok {
+		t.Fatalf("a change row carries the password: %v", ch.Changes[0].Share)
+	}
+	// Edits that bob cannot see leave carol and erin out of it entirely.
+	if ch := p.swmChanges(t, "carol", cursor, ""); len(ch.Changes) != 0 {
+		t.Fatalf("carol, granted nothing, is told of %+v", ch)
+	}
+
+	cursor = ch.Cursor
+	if rec := p.do(t, "DELETE", "/api/shares/"+p.share+"/people/user/bob", "alice", ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("remove = %d %s", rec.Code, rec.Body)
+	}
+	ch = p.swmChanges(t, "bob", cursor, "")
+	if len(ch.Changes) != 1 || ch.Changes[0].Removed != p.share || ch.Changes[0].Share != nil {
+		t.Fatalf("after the grant went: %+v, want removed %s", ch, p.share)
+	}
+}
+
+// A content row of a share the caller no longer views never becomes a share
+// object: the batch names its id as removed.
+func TestSharedWithMeChangesNeverCarryWhatTheCallerCannotView(t *testing.T) {
+	p := newPeopleFix(t)
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob"}]}`)
+	cursor := p.swmList(t, "bob", "")["cursor"].(string)
+	if rec := p.do(t, "PATCH", "/api/shares/"+p.share, "alice", `{"name":"after"}`); rec.Code != http.StatusOK {
+		t.Fatalf("rename = %d %s", rec.Code, rec.Body)
+	}
+	if rec := p.do(t, "DELETE", "/api/shares/"+p.share+"/people/user/bob", "alice", ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("remove = %d", rec.Code)
+	}
+	ch := p.swmChanges(t, "bob", cursor, "")
+	for _, c := range ch.Changes {
+		if c.Share != nil {
+			t.Fatalf("a share object after the grant went: %+v", c.Share)
+		}
+	}
+	if len(ch.Changes) != 1 || ch.Changes[0].Removed != p.share {
+		t.Fatalf("changes = %+v, want the id removed", ch)
+	}
+
+	// An owner who is suspended takes the list with them: the next feed
+	// read tells bob to walk it again.
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob"}]}`)
+	cursor = p.swmList(t, "bob", "")["cursor"].(string)
+	disabled := true
+	if _, err := p.f.db.UpdateUser("alice", metadb.Settings{Disabled: &disabled}); err != nil {
+		t.Fatal(err)
+	}
+	if ch := p.swmChanges(t, "bob", cursor, ""); !ch.Reset {
+		t.Fatalf("after the owner was suspended: %+v, want reset", ch)
+	}
+	if list := p.swmList(t, "bob", ""); len(idsOf(t, list)) != 0 {
+		t.Fatalf("a suspended owner's share is listed: %v", list["shares"])
+	}
+}
+
+func TestSharedWithMeChangesResetForAnUnusableCursor(t *testing.T) {
+	p := newPeopleFix(t)
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob"}]}`)
+	head := p.swmList(t, "bob", "")["cursor"].(string)
+	n, _ := strconv.Atoi(head)
+	for _, since := range []string{"", "junk", "-3", strconv.Itoa(n + 1000)} {
+		ch := p.swmChanges(t, "bob", since, "")
+		if !ch.Reset || ch.Cursor != head {
+			t.Fatalf("since %q = %+v, want reset with cursor %s", since, ch, head)
+		}
+	}
+}
+
+func TestSharedWithMeChangesPage(t *testing.T) {
+	p := newPeopleFix(t)
+	cursor := p.swmList(t, "bob", "")["cursor"].(string)
+	var ids []string
+	for _, name := range []string{"B", "C", "D"} {
+		id := p.newShare(t, "alice", name)
+		ids = append(ids, id)
+		if rec := p.do(t, "POST", "/api/shares/"+id+"/people", "alice", `{"people":[{"kind":"user","name":"bob"}]}`); rec.Code != http.StatusOK {
+			t.Fatalf("add = %d %s", rec.Code, rec.Body)
+		}
+	}
+	var got []string
+	for i := 0; i < 5; i++ {
+		ch := p.swmChanges(t, "bob", cursor, "&limit=2")
+		if ch.Reset {
+			t.Fatalf("reset mid-page")
+		}
+		for _, c := range ch.Changes {
+			got = append(got, c.Share["id"].(string))
+		}
+		cursor = ch.Cursor
+		if !ch.More {
+			break
+		}
+	}
+	if !slices.Equal(got, ids) {
+		t.Fatalf("paged changes = %v, want %v", got, ids)
+	}
+}
+
+func TestSharedWithMeOmitsInboxesAndOwnShares(t *testing.T) {
+	p := newPeopleFix(t)
+	own := p.newShare(t, "bob", "Bob's own")
+	if rec := p.do(t, "POST", "/api/shares/"+own+"/people", "bob", `{"people":[{"kind":"group","name":"`+p.design.ID+`"}]}`); rec.Code != http.StatusOK {
+		t.Fatalf("bob shares his own with Design = %d %s", rec.Code, rec.Body)
+	}
+	rec := p.do(t, "POST", "/api/shares", "alice", `{"name":"drop","receive":true}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("inbox = %d %s", rec.Code, rec.Body)
+	}
+	var made struct{ ID string }
+	unmarshal(t, rec, &made)
+	// The storage refuses to grant an inbox through the API or not; either
+	// way it never lists.
+	_, _, _, _ = p.f.db.PutGrants(made.ID, []metadb.GrantInput{{Kind: "user", Name: "bob"}}, metadb.GrantOpts{By: "alice"})
+	if got := statuses(p.add(t, "alice", `{"people":[{"kind":"group","name":"`+p.design.ID+`"}]}`)); !slices.Equal(got, []string{p.design.ID + " added"}) {
+		t.Fatalf("group add = %v", got)
+	}
+
+	list := p.swmList(t, "bob", "")
+	if ids := idsOf(t, list); !slices.Equal(ids, []string{p.share}) {
+		t.Fatalf("bob lists %v, want only alice's share %s (no inbox, not his own)", ids, p.share)
+	}
+	// dave is in Design too and sees bob's share and alice's.
+	if ids := idsOf(t, p.swmList(t, "dave", "")); len(ids) != 2 {
+		t.Fatalf("dave lists %v, want both shares", ids)
+	}
+	me := p.do(t, "GET", "/api/me", "bob", "")
+	var out map[string]any
+	unmarshal(t, me, &out)
+	if out["sharedWithMe"] != float64(1) {
+		t.Fatalf("/api/me sharedWithMe = %v, want 1", out["sharedWithMe"])
+	}
+}
+
+func TestASoloServerSaysNoPeopleSharing(t *testing.T) {
+	h, b := newTestAPIBackend(t)
+	user := seedUser(t, b.DB, "alice")
+	seedUser(t, b.DB, "bob")
+	if rec := postTeamsAsAdmin(t, h, true, `,"everyone":false,"team":["alice","bob"]`); rec.Code != http.StatusOK {
+		t.Fatalf("turning Teams on = %d %s", rec.Code, rec.Body)
+	}
+	me := func(tok string) map[string]any {
+		var out map[string]any
+		unmarshal(t, doReq(t, h, "GET", "/api/me", tok, ""), &out)
+		return out
+	}
+	// An administrator sees every account, so the server is not solo to
+	// them; the account that sees nobody is told nothing.
+	if out := me(testToken); out["peopleSharing"] != true {
+		t.Fatalf("an administrator's /api/me = %v, want peopleSharing", out)
+	}
+	for _, tok := range []string{user} {
+		out := me(tok)
+		if _, ok := out["peopleSharing"]; ok {
+			t.Fatalf("a solo server's /api/me says peopleSharing: %v", out)
+		}
+		if _, ok := out["sharedWithMe"]; ok {
+			t.Fatalf("a solo server's /api/me carries sharedWithMe: %v", out)
+		}
+	}
+	if err := b.DB.SetEveryoneEnabled(true, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for _, tok := range []string{user, testToken} {
+		if out := me(tok); out["peopleSharing"] != true {
+			t.Fatalf("with Everyone on /api/me = %v, want peopleSharing", out)
+		}
+	}
+}
+
+func TestSharedWithMeIsOffOnASimpleServer(t *testing.T) {
+	h, b := newTestAPIBackend(t)
+	user := seedUser(t, b.DB, "alice")
+	for _, path := range []string{"/api/shared-with-me", "/api/shared-with-me/changes"} {
+		rec := doReq(t, h, "GET", path, user, "")
+		if rec.Code != http.StatusNotFound || errCode(t, rec.Body.String()) != "teams-off" {
+			t.Fatalf("%s = %d %s, want 404 teams-off", path, rec.Code, rec.Body)
+		}
+	}
+	var out map[string]json.RawMessage
+	unmarshal(t, doReq(t, h, "GET", "/api/me", user, ""), &out)
+	for _, k := range []string{"sharedWithMe", "peopleSharing"} {
+		if _, ok := out[k]; ok {
+			t.Fatalf("/api/me carries %s on a simple server: %v", k, out)
+		}
+	}
+}

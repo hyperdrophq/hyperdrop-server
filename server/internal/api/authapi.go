@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"log"
 	"net/http"
 	"slices"
 	"strings"
@@ -45,6 +46,12 @@ type userOut struct {
 	// Identities are the company logins the account signs in with, earliest
 	// bound first. Only the admin account routes fill it.
 	Identities []identityOut `json:"identities,omitempty"`
+	// SharedWithMe is how many shares others have shared with the account
+	// that its Shared with me lists, and PeopleSharing says the account sees
+	// someone to share with. Only GET /api/me on a Teams server sets them,
+	// each absent when zero or false.
+	SharedWithMe  int  `json:"sharedWithMe,omitempty"`
+	PeopleSharing bool `json:"peopleSharing,omitempty"`
 }
 
 // identityOut is a company login an account signs in with, as the admin
@@ -405,7 +412,26 @@ func (h *handler) me(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
 	out := h.toUserOut(u)
 	out.TwoFactorRequired = h.twoFactorRestricted(u, h.callerToken(r))
+	if h.teamsOnNow() {
+		h.fillSharing(&out, u)
+	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// fillSharing sets the two sharing fields of the caller's own account, one
+// indexed statement each. A statement that fails is logged and leaves its
+// field off, since both are decoration on the account answer.
+func (h *handler) fillSharing(out *userOut, u metadb.User) {
+	n, err := h.db.SharedCount(u.Username)
+	if err != nil {
+		log.Printf("me: counting what is shared with %s: %v", u.Username, err)
+	}
+	out.SharedWithMe = n
+	sees, err := h.db.SeesAnyone(u)
+	if err != nil {
+		log.Printf("me: reading whether %s sees anyone: %v", u.Username, err)
+	}
+	out.PeopleSharing = sees
 }
 
 // listMyTokens shows the calling USER's device tokens - id, label, dates,
