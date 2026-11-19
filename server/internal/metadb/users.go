@@ -291,7 +291,10 @@ func applySettings(tx *sql.Tx, name string, s Settings) error {
 	return keepsAnAdmin(tx, func() error { return writeSettings(tx, name, s) })
 }
 
-// writeSettings writes the pointer fields of s onto the row. Runs inside tx.
+// writeSettings writes the pointer fields of s onto the row. Suspending the
+// account, or setting an expiry already reached, adds 1 to the grant_gen of
+// every share it reaches (bumpGrantGensOf), as turning its sign-in off does.
+// Runs inside tx.
 func writeSettings(tx *sql.Tx, name string, s Settings) error {
 	set := func(col string, v any) error {
 		_, err := tx.Exec(`UPDATE users SET `+col+` = ? WHERE username = ?`, v, name)
@@ -322,6 +325,11 @@ func writeSettings(tx *sql.Tx, name string, s Settings) error {
 	}
 	if s.NoEmbed != nil {
 		if err := set("no_embed", *s.NoEmbed); err != nil {
+			return err
+		}
+	}
+	if (s.Disabled != nil && *s.Disabled) || (s.AccountExpiresAt != nil && !secs(*s.AccountExpiresAt).After(time.Now())) {
+		if err := bumpGrantGensOf(tx, name); err != nil {
 			return err
 		}
 	}

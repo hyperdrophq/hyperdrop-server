@@ -68,6 +68,7 @@ type Share struct {
 	PasswordSealed        []byte     // the owner's readable copy (sealpw), bound to PasswordHash; nil = none
 	LinksOffAt            *time.Time // nil = links on; when the owner turned them off
 	CopyingFrom           string     // the original's id while a duplicate copies; "" = not a copy in progress
+	GrantGen              int        // the generation named-access cookies are bound to; NULL reads as 0
 	CreatedAt             time.Time
 	ModifiedAt, ExpiresAt *time.Time
 	Bytes                 int64
@@ -120,7 +121,7 @@ func newSlug() string { return shareid.NewSlug() }
 
 const shareCols = `id, owner, name, folder, entry, media, listing, inbox, note, closed, max_bytes, max_files,
 	notify_off, seen_at, pinned_at, password_hash, password_gen, created_at, modified_at, expires_at, bytes, committed, files, visitors, text, password_sealed,
-	links_off_at, copying_from`
+	links_off_at, copying_from, grant_gen`
 
 // rowScanner is what *sql.Row and *sql.Rows have in common, so one column
 // mapping serves a single-row read and a batched one.
@@ -130,14 +131,14 @@ type rowScanner interface{ Scan(dest ...any) error }
 // The child rows (files, folders, scheduled, sources) are the caller's.
 func scanShareRow(sc rowScanner) (Share, error) {
 	var d Share
-	var seen, pinned, modified, expires, linksOff sql.NullInt64
+	var seen, pinned, modified, expires, linksOff, grantGen sql.NullInt64
 	var pw, copying sql.NullString
 	var created int64
 	if err := sc.Scan(
 		&d.ID, &d.Owner, &d.Name, &d.Folder, &d.Entry, &d.Media, &d.Listing, &d.Inbox, &d.Note, &d.Closed,
 		&d.MaxBytes, &d.MaxFiles, &d.NotifyOff, &seen, &pinned, &pw, &d.PasswordGen, &created, &modified, &expires,
 		&d.Bytes, &d.Committed, &d.FileCount, &d.Visitors, &d.Text, &d.PasswordSealed,
-		&linksOff, &copying); err != nil {
+		&linksOff, &copying, &grantGen); err != nil {
 		return Share{}, err
 	}
 	d.SeenAt, d.PinnedAt = fromNSPtr(seen), fromNSPtr(pinned)
@@ -145,6 +146,7 @@ func scanShareRow(sc rowScanner) (Share, error) {
 	d.PasswordHash = pw.String
 	d.LinksOffAt, d.CopyingFrom = fromNSPtr(linksOff), copying.String
 	d.CreatedAt = fromNS(created)
+	d.GrantGen = int(grantGen.Int64)
 	return d, nil
 }
 

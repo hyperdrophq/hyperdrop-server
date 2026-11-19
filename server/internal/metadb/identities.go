@@ -194,8 +194,9 @@ func (db *DB) UnbindIdentity(username string) error {
 
 // RecordCheck stores the provider's answer about the subject's membership,
 // stamped now, or answers ErrNoSuchIdentity. With revoke it also deletes every
-// token and web session of the bound account in the same transaction; the
-// account stays active, so its share links keep serving.
+// token and web session of the bound account and adds 1 to the grant_gen of
+// every share the account reaches, in the same transaction; the account stays
+// active, so its share links keep serving and its grants stay.
 func (db *DB) RecordCheck(providerID, subject, status string, revoke bool, now time.Time) error {
 	return db.write(func(tx *sql.Tx) error {
 		id, err := identityWhere(tx, `provider_id = ? AND subject = ?`, providerID, subject)
@@ -208,6 +209,9 @@ func (db *DB) RecordCheck(providerID, subject, status string, revoke bool, now t
 		}
 		if !revoke {
 			return nil
+		}
+		if err := bumpGrantGensOf(tx, id.Username); err != nil {
+			return err
 		}
 		_, err = tx.Exec(`DELETE FROM tokens WHERE username = ?`, id.Username)
 		return err

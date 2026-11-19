@@ -97,11 +97,15 @@ func (db *DB) Sees(viewer User, other string) (ok bool, err error) {
 // granting to it needs: an administrator any group, anyone else an enabled
 // group they belong to.
 func (db *DB) SeesGroup(viewer User, groupID string) (ok bool, err error) {
-	err = db.read(func(tx *sql.Tx) error {
-		return tx.QueryRow(`SELECT `+teamsLive+` AND EXISTS (SELECT 1 FROM groups g WHERE g.id = ?
-			AND (? OR (g.enabled = 1 AND EXISTS (SELECT 1 FROM group_members m WHERE m.group_id = g.id AND m.username = ?))))`,
-			teamsKey(), groupID, viewer.IsAdmin(), viewer.Username).Scan(&ok)
-	})
+	err = db.read(func(tx *sql.Tx) error { ok, err = seesGroupTx(tx, viewer, groupID); return err })
+	return ok, err
+}
+
+// seesGroupTx is SeesGroup inside the caller's transaction.
+func seesGroupTx(tx *sql.Tx, viewer User, groupID string) (ok bool, err error) {
+	err = tx.QueryRow(`SELECT `+teamsLive+` AND EXISTS (SELECT 1 FROM groups g WHERE g.id = ?
+		AND (? OR (g.enabled = 1 AND EXISTS (SELECT 1 FROM group_members m WHERE m.group_id = g.id AND m.username = ?))))`,
+		teamsKey(), groupID, viewer.IsAdmin(), viewer.Username).Scan(&ok)
 	return ok, err
 }
 
@@ -111,14 +115,20 @@ func (db *DB) SeesGroup(viewer User, groupID string) (ok bool, err error) {
 // that is no account and an account viewer does not see do the same work
 // and both answer the same ErrNotFound.
 func (db *DB) VisiblePerson(viewer User, name string) (p Person, err error) {
+	err = db.read(func(tx *sql.Tx) error { p, err = visiblePersonTx(tx, viewer, name, time.Now()); return err })
+	return p, err
+}
+
+// visiblePersonTx is VisiblePerson inside the caller's transaction, judging
+// whether the account can sign in at now.
+func visiblePersonTx(tx *sql.Tx, viewer User, name string, now time.Time) (Person, error) {
+	var p Person
 	var seen bool
 	var username sql.NullString
-	err = db.read(func(tx *sql.Tx) error {
-		return tx.QueryRow(`SELECT v.seen, u.username, `+displayNameOf+`
-			FROM (SELECT `+teamsLive+` AND (? OR `+seenOf("?")+`) AS seen) v
-			LEFT JOIN users u ON u.username = ? AND `+activeCond,
-			teamsKey(), viewer.IsAdmin(), viewer.Username, name, name, toNS(time.Now())).Scan(&seen, &username, &p.DisplayName)
-	})
+	err := tx.QueryRow(`SELECT v.seen, u.username, `+displayNameOf+`
+		FROM (SELECT `+teamsLive+` AND (? OR `+seenOf("?")+`) AS seen) v
+		LEFT JOIN users u ON u.username = ? AND `+activeCond,
+		teamsKey(), viewer.IsAdmin(), viewer.Username, name, name, toNS(now)).Scan(&seen, &username, &p.DisplayName)
 	if err != nil {
 		return Person{}, err
 	}

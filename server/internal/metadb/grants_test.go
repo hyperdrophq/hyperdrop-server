@@ -1,0 +1,432 @@
+package metadb
+
+import (
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func grantCount(t *testing.T, db *DB, shareID string) int {
+	t.Helper()
+	return countRows(t, db, `SELECT (SELECT count(*) FROM share_user_grants WHERE share_id = ?1)
+		+ (SELECT count(*) FROM share_group_grants WHERE share_id = ?1)`, shareID)
+}
+
+func outcomes(res []GrantResult) []string {
+	out := make([]string, len(res))
+	for i, r := range res {
+		out[i] = r.Name + " " + r.Outcome
+	}
+	return out
+}
+
+func eventLines(t *testing.T, db *DB, shareID string) []string {
+	t.Helper()
+	evs, err := db.ShareEvents(shareID, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for i := len(evs) - 1; i >= 0; i-- {
+		out = append(out, evs[i].Actor+" "+evs[i].Action+" "+evs[i].Detail)
+	}
+	return out
+}
+
+func noticeLines(t *testing.T, db *DB) []string {
+	t.Helper()
+	ns, err := db.OwedNotices(100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, n := range ns {
+		line := n.Username + " " + n.Kind + " by " + n.Actor + " on " + n.ShareName
+		if n.Slack {
+			line += " slack"
+		}
+		out = append(out, line)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func TestPutGrantsAnswersEachEntry(t *testing.T) {
+	db, s := sharingServer(t)
+	mustUser(t, db, "dave") // joins Everyone, the default group
+	head := journalHead(t, db)
+	added, updated, res, err := db.PutGrants(s.ID, []GrantInput{
+		person("bob", Rights{Add: true}),
+		person("alice", Rights{}),
+		person("nobody", Rights{}),
+		toGroup("no-such-group", Rights{}),
+		toGroup(EveryoneID, Rights{}),
+	}, by("alice"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"bob added", "alice owner", "nobody not-found", "no-such-group not-found", EveryoneID + " added"}
+	if got := outcomes(res); !slices.Equal(got, want) {
+		t.Fatalf("results = %v, want %v", got, want)
+	}
+	if len(added) != 2 || len(updated) != 0 {
+		t.Fatalf("added %v, updated %v", added, updated)
+	}
+	// A grant row for bob, then one per Everyone member but the owner; bob's
+	// second row coalesces with his first.
+	wantJournal := []string{"bob " + s.ID + " grant", "carol " + s.ID + " grant", "dave " + s.ID + " grant", "root " + s.ID + " grant"}
+	got := journal(t, db, head)
+	slices.Sort(got)
+	if !slices.Equal(got, wantJournal) {
+		t.Fatalf("journal = %v, want %v", got, wantJournal)
+	}
+	if got, want := eventLines(t, db, s.ID), []string{"alice grant bob", "alice grant Everyone"}; !slices.Equal(got, want) {
+		t.Fatalf("events = %v, want %v", got, want)
+	}
+	// Putting bob again updates his grant and keeps who added it.
+	put(t, db, s.ID, by("alice"), person("bob", Rights{Share: true}))
+	_, _, _, err = db.PutGrants(s.ID, []GrantInput{person("carol", Rights{}), toGroup(EveryoneID, Rights{})}, by("bob"))
+	if !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("bob putting a grant alice added: %v, want ErrNotAllowed", err)
+	}
+	if n := countRows(t, db, `SELECT count(*) FROM share_user_grants WHERE share_id = ? AND username = 'carol'`, s.ID); n != 0 {
+		t.Fatal("a refused call granted carol")
+	}
+	res = put(t, db, s.ID, by("bob"), person("bob", Rights{}), person("carol", Rights{}))
+	if got, want := outcomes(res), []string{"bob self", "carol added"}; !slices.Equal(got, want) {
+		t.Fatalf("results = %v, want %v", got, want)
+	}
+	gs, err := db.Grants(s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range gs {
+		if g.Kind == GrantUser && g.Name == "bob" && (g.GrantedBy != "alice" || g.Rights != (Rights{Share: true})) {
+			t.Fatalf("bob's grant = %+v, want alice's with Share", g)
+		}
+		if g.Kind == GrantUser && g.Name == "carol" && g.GrantedBy != "bob" {
+			t.Fatalf("carol's grant = %+v, want bob's", g)
+		}
+		if g.Kind == GrantGroup && g.DisplayName != "Everyone" {
+			t.Fatalf("group grant = %+v, want the group's name", g)
+		}
+	}
+	if _, _, _, err := db.PutGrants(s.ID, []GrantInput{{Kind: "team", Name: "bob"}}, by("alice")); err == nil || errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("an unknown kind: %v, want a plain refusal", err)
+	}
+}
+
+func TestAGranteeGrantsNoWiderThanTheirOwn(t *testing.T) {
+	db, s := sharingServer(t)
+	put(t, db, s.ID, by("alice"), person("bob", Rights{Add: true, Share: true}))
+	put(t, db, s.ID, by("bob"), person("carol", Rights{Add: true}))
+	if _, _, _, err := db.PutGrants(s.ID, []GrantInput{person("root", Rights{Edit: true})}, by("bob")); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("bob granting Edit: %v, want ErrNotAllowed", err)
+	}
+	if _, err := db.UpdateGrant(s.ID, GrantUser, "carol", Rights{Add: true, Delete: true}, "bob", at); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("bob widening carol: %v, want ErrNotAllowed", err)
+	}
+	if g, err := db.UpdateGrant(s.ID, GrantUser, "carol", Rights{Share: true}, "bob", at); err != nil || g.Rights != (Rights{Share: true}) {
+		t.Fatalf("bob changing carol within his own: %+v, %v", g, err)
+	}
+	if got := accessOf(t, db, s.ID, "carol").Rights; got != (Rights{Share: true}) {
+		t.Fatalf("carol = %+v, want Share", got)
+	}
+	if err := db.RemoveGrant(s.ID, GrantUser, "carol", "alice", at); err != nil {
+		t.Fatal(err)
+	}
+	put(t, db, s.ID, by("alice"), person("bob", Rights{Add: true}))
+	if _, _, _, err := db.PutGrants(s.ID, []GrantInput{person("carol", Rights{})}, by("bob")); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("bob without Share granting: %v, want ErrNotAllowed", err)
+	}
+	if n := countRows(t, db, `SELECT count(*) FROM share_user_grants WHERE share_id = ? AND username IN ('carol', 'root')`, s.ID); n != 0 {
+		t.Fatalf("%d grants written by refused calls", n)
+	}
+}
+
+func TestAGranteeRemovesOnlyGrantsTheyAdded(t *testing.T) {
+	db, s := sharingServer(t)
+	mustUser(t, db, "dave")
+	put(t, db, s.ID, by("alice"), person("bob", Rights{Share: true}), person("carol", Rights{}))
+	put(t, db, s.ID, by("bob"), person("dave", Rights{}))
+	if err := db.RemoveGrant(s.ID, GrantUser, "carol", "bob", at); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("bob removing alice's grant: %v, want ErrNotAllowed", err)
+	}
+	if _, err := db.UpdateGrant(s.ID, GrantUser, "carol", Rights{}, "bob", at); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("bob changing alice's grant: %v, want ErrNotAllowed", err)
+	}
+	if _, err := db.UpdateGrant(s.ID, GrantUser, "bob", Rights{}, "alice", at); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.RemoveGrant(s.ID, GrantUser, "dave", "bob", at); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("bob without Share removing his own grant: %v, want ErrNotAllowed", err)
+	}
+	if _, err := db.UpdateGrant(s.ID, GrantUser, "bob", Rights{Share: true}, "alice", at); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.RemoveGrant(s.ID, GrantUser, "dave", "bob", at); err != nil {
+		t.Fatalf("bob removing his own grant: %v", err)
+	}
+	if err := db.RemoveGrant(s.ID, GrantUser, "dave", "bob", at); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("removing a grant that is gone: %v, want ErrNotFound", err)
+	}
+	if err := db.RemoveGrant(s.ID, GrantUser, "carol", "alice", at); err != nil {
+		t.Fatalf("the owner removing any grant: %v", err)
+	}
+	if got := eventLines(t, db, s.ID); !slices.Equal(got[len(got)-2:], []string{"bob remove dave", "alice remove carol"}) {
+		t.Fatalf("events = %v", got)
+	}
+}
+
+func TestAGroupGrantNeedsMembership(t *testing.T) {
+	db := teamsServer(t, false)
+	s := mustShare(t, db, CreateOptions{Name: "report", Owner: "alice"})
+	design := mustGroup(t, db, "Design", "alice", "bob", "root")
+	ops := mustGroup(t, db, "Ops", "alice", "carol")
+	put(t, db, s.ID, by("alice"), person("bob", Rights{Share: true}))
+	res := put(t, db, s.ID, by("bob"), toGroup(ops.ID, Rights{}), person("carol", Rights{}), toGroup(design.ID, Rights{}))
+	if got, want := outcomes(res), []string{ops.ID + " not-found", "carol not-found", design.ID + " added"}; !slices.Equal(got, want) {
+		t.Fatalf("results = %v, want %v", got, want)
+	}
+	if n := countRows(t, db, `SELECT count(*) FROM share_group_grants WHERE share_id = ? AND group_id = ?`, s.ID, ops.ID); n != 0 {
+		t.Fatal("a group bob is not in was granted")
+	}
+	// An admin grants to any group and any account.
+	put(t, db, s.ID, by("alice"), person("root", Rights{Share: true}))
+	res = put(t, db, s.ID, by("root"), toGroup(ops.ID, Rights{}))
+	if got, want := outcomes(res), []string{ops.ID + " added"}; !slices.Equal(got, want) {
+		t.Fatalf("admin results = %v, want %v", got, want)
+	}
+}
+
+func TestALinkedShareStoresViewOnly(t *testing.T) {
+	db := teamsServer(t, true)
+	s := mustShare(t, db, CreateOptions{Name: "nas", Owner: "alice", Sources: []string{"photos"}})
+	all := Rights{Add: true, Edit: true, Delete: true, Share: true}
+	_, _, res, err := db.PutGrants(s.ID, []GrantInput{person("bob", all), toGroup(EveryoneID, all)}, by("alice"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range res {
+		if r.Rights != (Rights{}) {
+			t.Fatalf("result %+v, want no switch on", r)
+		}
+	}
+	if n := countRows(t, db, `SELECT (SELECT coalesce(sum(can_add + can_edit + can_delete + can_share), 0) FROM share_user_grants WHERE share_id = ?1)
+		+ (SELECT coalesce(sum(can_add + can_edit + can_delete + can_share), 0) FROM share_group_grants WHERE share_id = ?1)`, s.ID); n != 0 {
+		t.Fatalf("%d switches stored on a linked share", n)
+	}
+	if got := accessOf(t, db, s.ID, "bob"); got != (Access{View: true}) {
+		t.Fatalf("bob = %+v, want View alone", got)
+	}
+	if g, err := db.UpdateGrant(s.ID, GrantUser, "bob", all, "alice", at); err != nil || g.Rights != (Rights{}) {
+		t.Fatalf("update on a linked share = %+v, %v; want no switch on", g, err)
+	}
+	// A share that gains a source after a grant answers View alone too.
+	plain := mustShare(t, db, CreateOptions{Name: "plain", Owner: "alice"})
+	put(t, db, plain.ID, by("alice"), person("bob", all))
+	execRaw(t, db, `INSERT INTO share_sources(share_id, source, position, fixed) VALUES(?, 'docs', 0, 0)`, plain.ID)
+	if got := accessOf(t, db, plain.ID, "bob"); got != (Access{View: true}) {
+		t.Fatalf("bob on a share that became linked = %+v, want View alone", got)
+	}
+	gs, err := db.Grants(plain.ID)
+	if err != nil || len(gs) != 1 || gs[0].Rights != (Rights{}) {
+		t.Fatalf("grants of a share that became linked = %+v, %v", gs, err)
+	}
+}
+
+func TestAnInboxTakesNoGrant(t *testing.T) {
+	db := teamsServer(t, true)
+	in := mustShare(t, db, CreateOptions{Name: "in", Owner: "alice", Inbox: true})
+	_, _, _, err := db.PutGrants(in.ID, []GrantInput{person("bob", Rights{})}, by("alice"))
+	if !errors.Is(err, ErrGrantInbox) || !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("granting on an inbox: %v, want ErrGrantInbox", err)
+	}
+	if err.Error() != "A Receive Inbox can't be shared with people." {
+		t.Fatalf("message = %q", err.Error())
+	}
+	if _, _, _, err := db.PutGrants(in.ID, []GrantInput{person("carol", Rights{})}, by("bob")); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a non-owner granting on an inbox: %v, want ErrNotFound", err)
+	}
+	if n := grantCount(t, db, in.ID); n != 0 {
+		t.Fatalf("%d grants on an inbox", n)
+	}
+	if _, _, _, err := db.PutGrants("0123456789abcdef0123456789abcdef", []GrantInput{person("bob", Rights{})}, by("alice")); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("granting on no share: %v, want ErrNotFound", err)
+	}
+}
+
+func TestRemovingAGrantBumpsTheGeneration(t *testing.T) {
+	type setup struct {
+		db *DB
+		s  Share
+		g  Group
+	}
+	fresh := func(t *testing.T) setup {
+		db, s := sharingServer(t)
+		g := mustGroup(t, db, "Design", "alice", "carol")
+		put(t, db, s.ID, by("alice"), person("bob", Rights{Add: true}), toGroup(g.ID, Rights{}))
+		return setup{db, s, g}
+	}
+	cases := []struct {
+		name string
+		do   func(t *testing.T, x setup) error
+		// lost is the grantee whose remove row the change writes, "" for none.
+		lost string
+	}{
+		{"a user grant removed", func(t *testing.T, x setup) error {
+			return x.db.RemoveGrant(x.s.ID, GrantUser, "bob", "alice", at)
+		}, "bob"},
+		{"a group grant removed", func(t *testing.T, x setup) error {
+			return x.db.RemoveGrant(x.s.ID, GrantGroup, x.g.ID, "alice", at)
+		}, "carol"},
+		{"a grant narrowed", func(t *testing.T, x setup) error {
+			_, err := x.db.UpdateGrant(x.s.ID, GrantUser, "bob", Rights{}, "alice", at)
+			return err
+		}, ""},
+		{"a member leaving the group", func(t *testing.T, x setup) error {
+			return x.db.RemoveGroupMember(x.g.ID, "carol", at)
+		}, ""},
+		{"the group deleted", func(t *testing.T, x setup) error {
+			return x.db.DeleteGroup(x.g.ID, at)
+		}, ""},
+		{"a group disabled", func(t *testing.T, x setup) error {
+			return x.db.SetEveryoneEnabled(false, at)
+		}, ""},
+		{"the grantee suspended", func(t *testing.T, x setup) error {
+			yes := true
+			_, err := x.db.UpdateUser("bob", Settings{Disabled: &yes})
+			return err
+		}, ""},
+		{"the grantee expired", func(t *testing.T, x setup) error {
+			past := time.Now().Add(-time.Hour)
+			_, err := x.db.UpdateUser("bob", Settings{AccountExpiresAt: &past})
+			return err
+		}, ""},
+		{"the grantee's sign-in turned off", func(t *testing.T, x setup) error {
+			return x.db.SetSignInOff("bob", true, at)
+		}, ""},
+		{"the grantee's sign-in turned off with an edit", func(t *testing.T, x setup) error {
+			yes := true
+			_, err := x.db.UpdateUser("bob", Settings{SignInOff: &yes})
+			return err
+		}, ""},
+		{"the grantee revoked by the company login", func(t *testing.T, x setup) error {
+			p := newProvider(t, x.db)
+			execRaw(t, x.db, `INSERT INTO user_identities(provider_id, subject, username, bound_at) VALUES(?, 'U-bob', 'bob', 1)`, p.ID)
+			return x.db.RecordCheck(p.ID, "U-bob", "deactivated", true, at)
+		}, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			x := fresh(t)
+			if c.name == "a group disabled" {
+				put(t, x.db, x.s.ID, by("alice"), toGroup(EveryoneID, Rights{}))
+			}
+			before := grantGen(t, x.db, x.s.ID)
+			head := journalHead(t, x.db)
+			if err := c.do(t, x); err != nil {
+				t.Fatal(err)
+			}
+			if got := grantGen(t, x.db, x.s.ID); got != before+1 {
+				t.Fatalf("grant_gen = %d, want %d", got, before+1)
+			}
+			if d, err := x.db.Share(x.s.ID); err != nil || d.GrantGen != before+1 {
+				t.Fatalf("Share.GrantGen = %d, %v; want %d", d.GrantGen, err, before+1)
+			}
+			if c.lost != "" {
+				want := c.lost + " " + x.s.ID + " remove"
+				if got := journal(t, x.db, head); !slices.Contains(got, want) {
+					t.Fatalf("journal = %v, want %q", got, want)
+				}
+			}
+		})
+	}
+	t.Run("a grant widened", func(t *testing.T) {
+		x := fresh(t)
+		before := grantGen(t, x.db, x.s.ID)
+		if _, err := x.db.UpdateGrant(x.s.ID, GrantUser, "bob", Rights{Add: true, Edit: true}, "alice", at); err != nil {
+			t.Fatal(err)
+		}
+		if got := grantGen(t, x.db, x.s.ID); got != before {
+			t.Fatalf("grant_gen = %d after a widening, want %d", got, before)
+		}
+	})
+	t.Run("a suspended grantee keeps the grant", func(t *testing.T) {
+		x := fresh(t)
+		yes := true
+		if _, err := x.db.UpdateUser("bob", Settings{Disabled: &yes}); err != nil {
+			t.Fatal(err)
+		}
+		if n := countRows(t, x.db, `SELECT count(*) FROM share_user_grants WHERE share_id = ? AND username = 'bob'`, x.s.ID); n != 1 {
+			t.Fatalf("bob holds %d grants after a suspension, want 1", n)
+		}
+	})
+	t.Run("bob still viewing through Everyone keeps it", func(t *testing.T) {
+		x := fresh(t)
+		put(t, x.db, x.s.ID, by("alice"), toGroup(EveryoneID, Rights{}))
+		head := journalHead(t, x.db)
+		if err := x.db.RemoveGrant(x.s.ID, GrantUser, "bob", "alice", at); err != nil {
+			t.Fatal(err)
+		}
+		for _, l := range journal(t, x.db, head) {
+			if strings.HasSuffix(l, " remove") {
+				t.Fatalf("journal = %v, want no remove row: bob still views it", journal(t, x.db, head))
+			}
+		}
+	})
+}
+
+func TestAGroupGrantOwesEachMemberANotice(t *testing.T) {
+	db, s := sharingServer(t)
+	mustUser(t, db, "dave")
+	put(t, db, s.ID, by("alice"), person("bob", Rights{Share: true}), person("carol", Rights{}))
+	if got := noticeLines(t, db); len(got) != 0 {
+		t.Fatalf("notices without Notify = %v, want none", got)
+	}
+	put(t, db, s.ID, notifying("bob", true), toGroup(EveryoneID, Rights{}))
+	// Not bob (the granter), not alice (the owner), not carol (who already
+	// views it); root and dave are reached for the first time.
+	want := []string{"dave added by bob on report slack", "root added by bob on report slack"}
+	if got := noticeLines(t, db); !slices.Equal(got, want) {
+		t.Fatalf("notices = %v, want %v", got, want)
+	}
+	if err := db.DropNotice(s.ID, "root", NoticeAdded); err != nil {
+		t.Fatal(err)
+	}
+	if got := noticeLines(t, db); !slices.Equal(got, want[:1]) {
+		t.Fatalf("after a drop = %v, want %v", got, want[:1])
+	}
+	// A grantee who loses View before the notice went out is owed nothing.
+	if err := db.RemoveGrant(s.ID, GrantGroup, EveryoneID, "bob", at); err != nil {
+		t.Fatal(err)
+	}
+	if got := noticeLines(t, db); len(got) != 0 {
+		t.Fatalf("notices after the grant went = %v, want none", got)
+	}
+	if got := eventLines(t, db, s.ID); got[len(got)-1] != "bob remove Everyone" {
+		t.Fatalf("events = %v, want the group named last", got)
+	}
+	put(t, db, s.ID, notifying("alice", false), person("dave", Rights{}))
+	if got, want := noticeLines(t, db), []string{"dave added by alice on report"}; !slices.Equal(got, want) {
+		t.Fatalf("a person's notice = %v, want %v", got, want)
+	}
+}
+
+func TestDeletingAShareTakesItsGrantsEventsAndNotices(t *testing.T) {
+	db, s := sharingServer(t)
+	put(t, db, s.ID, notifying("alice", false), person("bob", Rights{}), toGroup(EveryoneID, Rights{}))
+	if err := db.RecordShareEvent(s.ID, "bob", "upload", "a.txt", at); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.DeleteShare(s.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"share_user_grants", "share_group_grants", "share_events", "share_notices"} {
+		if n := countRows(t, db, `SELECT count(*) FROM `+table+` WHERE share_id = ?`, s.ID); n != 0 {
+			t.Fatalf("%s holds %d rows of a deleted share", table, n)
+		}
+	}
+}

@@ -138,6 +138,10 @@ type Result struct {
 	// swept metadb.SignInEventsFor after they were written.
 	SignInEvents    int
 	SignInEventsErr error
+	// ShareEvents counts the lines of share histories swept
+	// metadb.ShareEventsRetention after they were written.
+	ShareEvents    int
+	ShareEventsErr error
 	// ActivitySpans counts the spans of a computer in use swept
 	// metadb.ActivitySpansFor after they ended.
 	ActivitySpans    int
@@ -225,6 +229,7 @@ func (r Result) Lines() []string {
 	add(r.FileLinks, r.FileLinksErr, "removed keys of deleted files:", "file links")
 	add(r.WebSessions, r.WebSessionsErr, "removed expired sessions:", "web sessions")
 	add(r.SignInEvents, r.SignInEventsErr, "removed old records:", "sign-in records")
+	add(r.ShareEvents, r.ShareEventsErr, "removed old events:", "share history")
 	add(r.ActivitySpans, r.ActivitySpansErr, "removed old spans:", "activity spans")
 	add(r.LoginStarts, r.LoginStartsErr, "removed expired ones:", "company sign-ins in flight")
 	if r.OptimizeErr != nil {
@@ -316,6 +321,7 @@ func (p *Pass) Run(ctx context.Context) Result {
 		r.FileLinks, r.FileLinksErr = p.DB.PruneOrphanFileLinks()
 		r.WebSessions, r.WebSessionsErr = p.DB.PruneWebSessions(now)
 		r.SignInEvents, r.SignInEventsErr = p.DB.PruneSignInEvents(now.Add(-metadb.SignInEventsFor))
+		r.ShareEvents, r.ShareEventsErr = p.DB.PruneShareEvents(now.Add(-metadb.ShareEventsRetention))
 		r.ActivitySpans, r.ActivitySpansErr = p.DB.PruneActivitySpans(now.Add(-metadb.ActivitySpansFor))
 		r.LoginStarts, r.LoginStartsErr = p.DB.SweepLoginStarts(now)
 	})

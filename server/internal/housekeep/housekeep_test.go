@@ -635,6 +635,25 @@ func TestThePassPrunesOldSignInEvents(t *testing.T) {
 	}
 }
 
+func TestThePassPrunesOldShareEvents(t *testing.T) {
+	x := setup(t)
+	// An inbox, which the empty sweep leaves standing however old it is.
+	sh := x.share(t, metadb.CreateOptions{Name: "in", Inbox: true})
+	if err := x.db.RecordShareEvent(sh.ID, "alice", metadb.ShareEventUpload, "a.txt", x.now); err != nil {
+		t.Fatal(err)
+	}
+	if res := x.pass(x.now.Add(metadb.ShareEventsRetention - time.Hour)); res.ShareEvents != 0 || res.ShareEventsErr != nil {
+		t.Fatalf("within the 180 days: %+v", res)
+	}
+	res := x.pass(x.now.Add(metadb.ShareEventsRetention + time.Minute))
+	if res.ShareEvents != 1 || res.ShareEventsErr != nil {
+		t.Fatalf("past the 180 days: %+v", res)
+	}
+	if !slices.ContainsFunc(res.Lines(), func(l string) bool { return strings.Contains(l, "share history") && strings.Contains(l, "1") }) {
+		t.Fatalf("lines %q name no share history", res.Lines())
+	}
+}
+
 func TestThePassPrunesOldActivitySpans(t *testing.T) {
 	x := setup(t)
 	if _, err := x.db.MintToken("alice", "Mac"); err != nil {

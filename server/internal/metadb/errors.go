@@ -68,6 +68,14 @@ var (
 	ErrBuiltinGroup = errors.New("the Everyone group cannot be renamed or deleted")
 )
 
+// ErrNotAllowed is an action on a share the caller views but holds no right
+// for: a switch they lack, a grant wider than their own, a grant someone
+// else added. ErrGrantInbox is a grant asked on a Receive Inbox.
+var (
+	ErrNotAllowed       = errors.New("not allowed")
+	ErrGrantInbox error = &namedError{msg: "A Receive Inbox can't be shared with people.", is: ErrNotAllowed}
+)
+
 // ErrDeviceLinkInvalid is a device link that is unknown, expired, burned,
 // spent, or claimed a second time: one answer, so a guess learns nothing.
 // ErrDeviceLinkWrongNumber is the approval that burned its link.
