@@ -35,7 +35,9 @@ type Token struct {
 	ElevatedUntil time.Time // admin changes are allowed until this instant; zero = never
 	Keep          bool      // kept on the signer's own computer: 30 days, sliding
 	// SignInMethod is SignInMethodPhone for a computer a signed-in phone
-	// approved (desktopsignin.go) and "" for any other sign-in.
+	// approved (desktopsignin.go), SignInMethodApproved for a browser or a
+	// phone another device approved, SignInMethodPassword for a web session
+	// the password signed in, and "" for any other sign-in.
 	// ApprovedByLabel is the approving device's label at the approval; it
 	// stays after that device goes, unlike ViaToken.
 	SignInMethod    string

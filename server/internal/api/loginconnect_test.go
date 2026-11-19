@@ -387,6 +387,39 @@ func TestAdminLinkNeedsStepUp(t *testing.T) {
 	}
 }
 
+// An account that cannot sign in is refused before the step-up, so the
+// refusal spends no code.
+func TestAdminLinkOfAnAccountThatCannotSignInSpendsNoCode(t *testing.T) {
+	s := newSlackFlow(t, false)
+	off := true
+	if _, err := s.f.db.UpdateUser("alice", metadb.Settings{Disabled: &off}); err != nil {
+		t.Fatal(err)
+	}
+	code := seededAdminCode(t)
+	link := `{"provider":"` + s.id + `","subject":"` + anna.ID + `","currentPassword":"` + testAdminPassword + `","totp":"` + code + `"}`
+	rec := doReq(t, s.f.h, "POST", "/api/users/alice/identities", testToken, link)
+	if rec.Code != http.StatusForbidden || errCode(t, rec.Body.String()) != "no-access" || !strings.Contains(rec.Body.String(), `"reason":"suspended"`) {
+		t.Fatalf("linking a suspended account = %d %s, want 403 no-access, reason suspended", rec.Code, rec.Body)
+	}
+	seedUser(t, s.f.db, "bob")
+	if err := s.f.db.SetSignInOff("bob", true, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	rec = doReq(t, s.f.h, "POST", "/api/users/bob/identities", testToken,
+		`{"provider":"`+s.id+`","subject":"`+bob.ID+`","currentPassword":"`+testAdminPassword+`","totp":"`+code+`"}`)
+	if rec.Code != http.StatusForbidden || errCode(t, rec.Body.String()) != "no-access" || !strings.Contains(rec.Body.String(), `"reason":"signed-off"`) {
+		t.Fatalf("linking a signed-off account = %d %s, want 403 no-access, reason signed-off", rec.Code, rec.Body)
+	}
+	seedUser(t, s.f.db, "carol")
+	rec = doReq(t, s.f.h, "POST", "/api/users/carol/identities", testToken,
+		`{"provider":"`+s.id+`","subject":"`+bob.ID+`","currentPassword":"`+testAdminPassword+`","totp":"`+code+`"}`)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("a link with the code the refusals were sent = %d %s, want 204: the refusals spent it", rec.Code, rec.Body)
+	}
+	s.unbound(t, "alice")
+	s.unbound(t, "bob")
+}
+
 func TestAdminLinkRefusesAGuest(t *testing.T) {
 	s := newSlackFlow(t, false)
 	for _, who := range []slacktest.User{guest, {ID: "U404"}} {
@@ -635,6 +668,51 @@ func TestAPlainConnectOfAnAccountWithoutAPasswordIsRefused(t *testing.T) {
 // A parked connect asks no password again, so it binds only for a session
 // signed in after the sign-in was parked: an older session spends the
 // parked sign-in and binds nothing.
+// A parked connect asks no password because the session that calls it was
+// just signed in with one: a browser a phone approved after the park, with
+// no password typed, spends the parked sign-in and binds nothing.
+func TestAParkedConnectFromAPhoneApprovedSessionIsExpired(t *testing.T) {
+	s := newSlackFlow(t, true)
+	f := s.f
+	rec, cookie := s.signIn(t, anna.ID, false)
+	landsOn(t, rec, "/app/sign-in?step=choose")
+	s.post(t, "/api/web/login/choose", cookie, `{"create":false}`)
+	req := newWebSignIn(t, f, browserAddr)
+	claim := claimWebSignIn(t, f, f.aliceDevice, req.Code)
+	_, out, _ := pollWebSignIn(t, f, req)
+	if rec := approveWebSignIn(t, f, f.aliceDevice, claim.ID, out.Number, ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("approve = %d %s", rec.Code, rec.Body)
+	}
+	code, _, approved := pollWebSignIn(t, f, req)
+	if code != http.StatusOK || approved == "" {
+		t.Fatalf("the phone-approved sign-in = %d", code)
+	}
+	parked := `{"dropPassword":true,"parked":true}`
+	rec = f.req(t, "POST", connectPath(s.id), approved, parked, withCookie(loginCookie, cookie))
+	if rec.Code != http.StatusGone || errCode(t, rec.Body.String()) != "login-expired" || !clearsCookie(rec, loginCookie) {
+		t.Fatalf("a parked connect from a phone-approved session = %d %s, want 410 login-expired clearing the cookie", rec.Code, rec.Body)
+	}
+	rec = f.req(t, "POST", connectPath(s.id), f.signIn(t, false), parked, withCookie(loginCookie, cookie))
+	if rec.Code != http.StatusGone || errCode(t, rec.Body.String()) != "login-expired" {
+		t.Fatalf("the parked connect after the refusal = %d %s, want 410 login-expired", rec.Code, rec.Body)
+	}
+	s.unbound(t, "alice")
+	if !s.passwordSignsIn(t) {
+		t.Fatal("a refused parked connect took alice's password")
+	}
+}
+
+// The token list names how a device was approved; a password sign-in is no
+// approval and lists no method.
+func TestAPasswordSessionListsNoMethod(t *testing.T) {
+	f := newWebFixture(t, true)
+	session := f.signIn(t, false)
+	rec := f.req(t, "GET", "/api/me/tokens", session, "")
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"method"`) {
+		t.Fatalf("the token list = %d %s, want no method", rec.Code, rec.Body)
+	}
+}
+
 func TestAParkedConnectFromAnOlderSessionIsExpired(t *testing.T) {
 	s := newSlackFlow(t, true)
 	older := s.f.signIn(t, false)
@@ -705,7 +783,6 @@ func TestAPhoneApprovedSignInChecksMembership(t *testing.T) {
 		t.Fatalf("the poll after the directory did not answer = %d, want 410", code)
 	}
 
-	s.fake.Down(false)
 	if rec := poll(approved()); rec.Code != http.StatusOK || !setsNamedCookie(rec, webCookie) {
 		t.Fatalf("the poll for a member = %d %s, want 200 with a session", rec.Code, rec.Body)
 	}

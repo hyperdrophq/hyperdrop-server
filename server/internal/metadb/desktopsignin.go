@@ -26,6 +26,10 @@ const SignInMethodPhone = "phone"
 // which a phone added this way may.
 const SignInMethodApproved = "approved"
 
+// SignInMethodPassword is the sign_in_method of a web session the account's
+// password signed in (MintWebSessionIfPasswordIs).
+const SignInMethodPassword = "password"
+
 const (
 	// DesktopSignInsPerDay is how many computers one approving device may
 	// sign in within DesktopSignInWindow.

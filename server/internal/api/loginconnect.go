@@ -173,10 +173,11 @@ func (h *handler) providerBound(name string) error {
 // connectParked binds the person parked at "connect" under the request's
 // sign-in cookie to the caller u (connectIdentity with parked). The start is
 // spent first (one use; none, unknown or expired: 410 login-expired). It
-// asks no password again, so the caller's web session must have been signed
-// in at or after the second the start was parked (an "I already have an
-// account" answer, then the password sign-in): an older session is 410
-// login-expired. Sign-in times are kept to the second, so the park time is
+// asks no password again, so the caller's web session must be one the
+// account's password signed in (metadb.SignInMethodPassword: never a
+// browser a device approved, a company login's or any other) at or after the
+// second the start was parked (an "I already have an account" answer, then
+// the password sign-in); any other session is 410 login-expired. Sign-in times are kept to the second, so the park time is
 // compared at the second. The start must be this route's login (400
 // login-mismatch) and the login must still be ready; then bindConnect binds
 // the person to the caller. Every answer drops the sign-in cookie; success
@@ -196,7 +197,8 @@ func (h *handler) connectParked(w http.ResponseWriter, r *http.Request, u metadb
 		h.endLogin(w, "", errLoginMismatch)
 		return
 	}
-	if h.callerToken(r).CreatedAt.Before(st.StoredAt().Truncate(time.Second)) {
+	if tok := h.callerToken(r); tok.SignInMethod != metadb.SignInMethodPassword ||
+		tok.CreatedAt.Before(st.StoredAt().Truncate(time.Second)) {
 		h.endLogin(w, "", metadb.ErrLoginExpired)
 		return
 	}
@@ -221,17 +223,17 @@ func (h *handler) connectParked(w http.ResponseWriter, r *http.Request, u metadb
 // "currentPassword", "totp"}, an admin binding the account name to the
 // person subject at the login provider. In order: both fields named and the
 // subject at most linkSubjectMax bytes (400 invalid); the account exists
-// (404 user-not-found); the login takes a sign-in now (provider-not-ready;
-// an unknown one is 404); the person is not bound to another account
-// (409 identity-taken); the caller's step-up is sent (403
+// (404 user-not-found) and can sign in (403 no-access, with the reason
+// suspended or signed-off); the login takes a sign-in now
+// (provider-not-ready; an unknown one is 404); the person is not bound to
+// another account (409 identity-taken); the caller's step-up is sent (403
 // step-up-required); the login's directory calls the person a member now
 // (memberNow); and then the step-up is checked
 // (requireCurrentPasswordAndCode), so a refusal the request would get
-// anyway spends no code. An account suspended, expired or signed off when
-// the binding is written is 403 no-access with its reason. The binding
-// drops a non-administrator's password
-// (the marker) and keeps an administrator's; the account's tokens stay.
-// → 204.
+// anyway spends no code. The binding's own transaction refuses the account
+// again when it was suspended or signed off meanwhile (403 no-access). The
+// binding drops a non-administrator's password (the marker) and keeps an
+// administrator's; the account's tokens stay. → 204.
 func (h *handler) linkUser(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Provider string `json:"provider"`
@@ -250,6 +252,10 @@ func (h *handler) linkUser(w http.ResponseWriter, r *http.Request) {
 	target, err := h.db.User(name)
 	if err != nil {
 		writeRefusal(w, err)
+		return
+	}
+	if rf := signInRefusal(target, time.Now()); rf != nil {
+		writeRefusal(w, rf)
 		return
 	}
 	_, roster, p, err := h.readyLogin(req.Provider)

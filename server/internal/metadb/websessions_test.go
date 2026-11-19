@@ -130,6 +130,30 @@ func TestMintWebSessionIfPasswordIs(t *testing.T) {
 	}
 }
 
+// A session the password signed in is marked so; one minted any other way
+// is not.
+func TestAPasswordSessionIsMarked(t *testing.T) {
+	db, _ := webTestDB(t)
+	u, err := db.Authenticate("alice", "pw-alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := db.MintWebSessionIfPasswordIs("alice", "l", u.PasswordHash, "", false, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tok, ok := webRow(t, db, raw); !ok || tok.SignInMethod != SignInMethodPassword {
+		t.Fatalf("a password session's method = %q, want %q", tok.SignInMethod, SignInMethodPassword)
+	}
+	other, err := db.MintWebSession("alice", "l", false, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tok, ok := webRow(t, db, other); !ok || tok.SignInMethod != "" {
+		t.Fatalf("another session's method = %q, want none", tok.SignInMethod)
+	}
+}
+
 func TestUserByWebSessionExpiresIdle(t *testing.T) {
 	db, _ := webTestDB(t)
 	raw, err := db.MintWebSession("alice", "l", false, at)

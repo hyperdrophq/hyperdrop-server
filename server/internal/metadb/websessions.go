@@ -94,10 +94,15 @@ func (db *DB) MintWebSession(name, label string, keep bool, now time.Time) (raw 
 
 // MintWebSessionIfPasswordIs is MintTokenIfPasswordIs for a web session: the
 // password hash and the second factor are checked in the transaction that
-// mints it.
+// mints it, and the session is marked SignInMethodPassword.
 func (db *DB) MintWebSessionIfPasswordIs(name, label, passwordHash, code string, keep bool, now time.Time) (string, error) {
 	return db.mintIfPasswordIs(name, passwordHash, code, now, func(tx *sql.Tx) (string, error) {
-		return mintWebSessionTx(tx, name, label, keep, now, now)
+		raw, err := mintWebSessionTx(tx, name, label, keep, now, now)
+		if err != nil {
+			return "", err
+		}
+		_, err = tx.Exec(`UPDATE tokens SET sign_in_method = ? WHERE sha256 = ?`, SignInMethodPassword, WebSessionHash(raw))
+		return raw, err
 	})
 }
 
