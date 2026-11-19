@@ -545,9 +545,10 @@ func (db *DB) EnsureAdmin(name, password string) error {
 	})
 }
 
-// ResetAdmin sets an admin's password, revoking its tokens, or creates the
-// admin when the name is new. With no name it picks the only admin, or the
-// default name on an empty volume, and refuses to guess between several.
+// ResetAdmin sets an admin's password, revoking its tokens and turning its
+// sign-in back on when it is off (rescuePassword), or creates the admin when
+// the name is new. With no name it picks the only admin, or the default name
+// on an empty volume, and refuses to guess between several.
 func (db *DB) ResetAdmin(name, password string) (chosen string, err error) {
 	if password == "" {
 		return "", errors.New("HYPERDROP_ADMIN_PASSWORD is not set")
@@ -584,7 +585,7 @@ func (db *DB) ResetAdmin(name, password string) (chosen string, err error) {
 			return fmt.Errorf("%s is not an admin account; set HYPERDROP_ADMIN_USER to an admin or a new name", name)
 		}
 		chosen = name
-		return setPassword(tx, name, password, true)
+		return rescuePassword(tx, name, password)
 	})
 	return
 }

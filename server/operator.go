@@ -8,8 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
+	"unicode"
 
 	"hyperdrop/server/dsmpage"
 	"hyperdrop/server/internal/logfile"
@@ -165,14 +168,17 @@ func runResetAdmin(dataDir, name, seed string) int {
 // install then abandons must leave nothing behind. With --standing each
 // line is the name, a tab and whether the account can sign in: "active",
 // "suspended" or "expired" (the DSM page's admin rescue labels the last two).
+// --long, with --standing, adds the two fields longFields prints.
 func runAdmins(dataDir string, args []string) int {
-	withStanding := false
+	withStanding, long := false, false
 	switch {
 	case len(args) == 0:
 	case len(args) == 1 && args[0] == "--standing":
 		withStanding = true
+	case len(args) == 2 && slices.Contains(args, "--standing") && slices.Contains(args, "--long"):
+		withStanding, long = true, true
 	default:
-		fmt.Fprintln(os.Stderr, "admins: usage: hyperdrop-server admins [--standing]")
+		fmt.Fprintln(os.Stderr, "admins: usage: hyperdrop-server admins [--standing [--long]]")
 		return 2
 	}
 	db, exit := openExistingVolume("admins", dataDir)
@@ -185,6 +191,13 @@ func runAdmins(dataDir string, args []string) int {
 		fmt.Fprintf(os.Stderr, "admins: %v\n", err)
 		return 1
 	}
+	var identities map[string][]metadb.AccountIdentity
+	if long {
+		if identities, err = db.AccountIdentities(names...); err != nil {
+			fmt.Fprintf(os.Stderr, "admins: %v\n", err)
+			return 1
+		}
+	}
 	now := time.Now()
 	for _, n := range names {
 		if !withStanding {
@@ -196,9 +209,49 @@ func runAdmins(dataDir string, args []string) int {
 			fmt.Fprintf(os.Stderr, "admins: %v\n", err)
 			return 1
 		}
+		if long {
+			fmt.Printf("%s\t%s\t%s\n", n, standing(u, now), longFields(u, identities[n]))
+			continue
+		}
 		fmt.Printf("%s\t%s\n", n, standing(u, now))
 	}
 	return 0
+}
+
+// longFields is what --long adds to an account's line, tab-separated:
+// whether its sign-in is "on" or "off" (an administrator turned it off; the
+// account's links keep working), and the company login it signs in with as
+// the login's label and the person's email (or the login's own id for them
+// when it gave none), several joined by ", ", or "-" for none.
+func longFields(u metadb.User, ids []metadb.AccountIdentity) string {
+	signIn := "on"
+	if u.SignInOffAt != nil {
+		signIn = "off"
+	}
+	identity := "-"
+	if len(ids) > 0 {
+		parts := make([]string, len(ids))
+		for i, id := range ids {
+			who := id.Email
+			if who == "" {
+				who = id.Subject
+			}
+			parts[i] = oneField(strings.TrimSpace(id.Label + " " + who))
+		}
+		identity = strings.Join(parts, ", ")
+	}
+	return signIn + "\t" + identity
+}
+
+// oneField keeps a provider-given value on one field of one line: a tab or
+// any other control character becomes a space.
+func oneField(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
 }
 
 // standing is whether an account can sign in, as the operator subcommands
@@ -216,11 +269,14 @@ func standing(u metadb.User, now time.Time) string {
 // runAccounts powers the `accounts` subcommand Server Management's account
 // rescue runs over SSH: one line per account, sorted by name, holding the
 // name, the role, the standing (standing) and whether a second factor is on
-// ("on" or "off"), separated by tabs. Like `admins` it never creates a
-// database and only reads one, so it runs beside a serving process.
+// ("on" or "off"), separated by tabs. --long adds the two fields longFields
+// prints; without it a line keeps its four fields, which Server Management's
+// rescue counts. Like `admins` it never creates a database and only reads
+// one, so it runs beside a serving process.
 func runAccounts(dataDir string, args []string) int {
-	if len(args) != 0 {
-		fmt.Fprintln(os.Stderr, "accounts: usage: hyperdrop-server accounts")
+	long := len(args) == 1 && args[0] == "--long"
+	if len(args) != 0 && !long {
+		fmt.Fprintln(os.Stderr, "accounts: usage: hyperdrop-server accounts [--long]")
 		return 2
 	}
 	db, exit := openExistingVolume("accounts", dataDir)
@@ -233,13 +289,24 @@ func runAccounts(dataDir string, args []string) int {
 		fmt.Fprintf(os.Stderr, "accounts: %v\n", err)
 		return 1
 	}
+	var identities map[string][]metadb.AccountIdentity
+	if long {
+		if identities, err = db.AccountIdentities(); err != nil {
+			fmt.Fprintf(os.Stderr, "accounts: %v\n", err)
+			return 1
+		}
+	}
 	now := time.Now()
 	for _, u := range users {
 		twoFactor := "off"
 		if u.TwoFactorEnabled() {
 			twoFactor = "on"
 		}
-		fmt.Printf("%s\t%s\t%s\t%s\n", u.Username, u.Role, standing(u, now), twoFactor)
+		line := fmt.Sprintf("%s\t%s\t%s\t%s", u.Username, u.Role, standing(u, now), twoFactor)
+		if long {
+			line += "\t" + longFields(u, identities[u.Username])
+		}
+		fmt.Println(line)
 	}
 	return 0
 }
@@ -261,9 +328,13 @@ func passwordRefusalCode(err error) string {
 // removes the file once read, whatever the outcome, so the password never
 // passes through an argv or an environment. It never creates an account
 // (exit 4 for a name the volume does not hold) and refuses a password the
-// server's own rule refuses (exit 5, the code on stderr). Every device token
-// and live device link of the account is revoked with the change, as a
-// password change through the API does. It prints SETPASSWORD-DONE.
+// server's own rule refuses (exit 5, the code on stderr). An administrator
+// whose sign-in is off has it turned back on with the password; an account
+// that signs in with a company login alone, and any other account whose
+// sign-in is off, is refused (exit 1, the code and a sentence on stderr).
+// Every device token and live device link of the account is revoked with the
+// change, as a password change through the API does. It prints
+// SETPASSWORD-DONE.
 func runSetPassword(dataDir string, args []string, seed string) int {
 	b, exit := takeSeed("setpassword", "HYPERDROP_PASSWORD_FILE", seed, true)
 	if exit != 0 {
@@ -287,10 +358,21 @@ func runSetPassword(dataDir string, args []string, seed string) int {
 		return exit
 	}
 	defer db.Close()
-	switch err := db.SetPassword(account, password); {
+	var bound *metadb.ProviderBoundError
+	switch err := db.RescuePassword(account, password); {
 	case errors.Is(err, metadb.ErrUserNotFound):
 		fmt.Fprintf(os.Stderr, "setpassword: no account %s\n", account)
 		return 4
+	case errors.As(err, &bound):
+		login := bound.Label
+		if login == "" {
+			login = "a company login"
+		}
+		fmt.Fprintf(os.Stderr, "setpassword: provider-bound: This account signs in with %s.\n", login)
+		return 1
+	case errors.Is(err, metadb.ErrSignInOff):
+		fmt.Fprintln(os.Stderr, "setpassword: sign-in-off: Sign-in is off for this account. Turn it back on first.")
+		return 1
 	case err != nil:
 		fmt.Fprintf(os.Stderr, "setpassword: %v\n", err)
 		return 1
@@ -350,6 +432,34 @@ func runAutoUpdate(dataDir string, args []string) int {
 	if official != "true" {
 		fmt.Println("unavailable:", notOfficialUpdates)
 	}
+	return 0
+}
+
+// runCompanyLogin powers `company-login sign-out-all`: it ends every browser
+// and app sign-in of every account with a company identity
+// (metadb.SignOutCompanyAccounts) and prints how many. It is the step before
+// installing a release older than company logins, which neither checks who
+// is still in the company nor knows a sign-in that is turned off. It never
+// creates a database, and runs beside a serving process or without one.
+func runCompanyLogin(dataDir string, args []string) int {
+	if len(args) != 1 || args[0] != "sign-out-all" {
+		fmt.Fprintln(os.Stderr, "company-login: usage: hyperdrop-server company-login sign-out-all")
+		return 2
+	}
+	db, exit := openExistingVolume("company-login", dataDir)
+	if exit != 0 {
+		return exit
+	}
+	n := 0
+	if db != nil {
+		defer db.Close()
+		var err error
+		if n, err = db.SignOutCompanyAccounts(); err != nil {
+			fmt.Fprintf(os.Stderr, "company-login: %v\n", err)
+			return 1
+		}
+	}
+	fmt.Printf("ended %d sign-ins of accounts with a company login\n", n)
 	return 0
 }
 
@@ -418,7 +528,8 @@ func operatorCommand(dataDir string, args []string) (exit int, serve bool) {
 		// follows bounces. Whoever runs this already has root on the box
 		// over SSH, which is strictly more authority than the admin
 		// account it resets, so it grants nothing new. It deliberately
-		// keeps every share: only the password changes.
+		// keeps every share: only the password changes, and an admin whose
+		// sign-in is off has it turned back on.
 		return runResetAdmin(dataDir, os.Getenv("HYPERDROP_ADMIN_USER"), os.Getenv("HYPERDROP_ADMIN_PASSWORD_FILE")), false
 	case "admins":
 		// Prints the username of every administrator on the data volume,
@@ -443,6 +554,11 @@ func operatorCommand(dataDir string, args []string) (exit int, serve bool) {
 		// Management's account rescue reads it over SSH beside the
 		// running server.
 		return runAccounts(dataDir, rest), false
+	case "company-login":
+		// company-login sign-out-all: ends every browser and app sign-in of
+		// every account with a company identity, for an operator going
+		// back to a release without company logins.
+		return runCompanyLogin(dataDir, rest), false
 	case "setpassword":
 		// setpassword <account>: sets an existing account's password from
 		// the seed file HYPERDROP_PASSWORD_FILE names, and removes the

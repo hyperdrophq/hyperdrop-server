@@ -90,7 +90,7 @@ func (h *handler) toUserOut(u metadb.User) userOut {
 		SourceRoots:      u.SourceRoots,
 		TwoFactorEnabled: u.TwoFactorEnabled(),
 		UsedBytes:        usage.Bytes + h.fs.SidecarBytes(u.Username), ShareCount: usage.Shares,
-		SignInOff:        u.SignInOffAt != nil,
+		SignInOff: u.SignInOffAt != nil,
 	}
 	if tok, ok := u.LatestClient(); ok {
 		out.LatestClient = &clientOut{Version: tok.ClientVersion, Platform: tok.ClientPlatform, LastUsedAt: tok.LastUsedAt}

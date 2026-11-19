@@ -86,7 +86,8 @@ type AccountIdentity struct {
 // AccountIdentities answers the identities of the named accounts, or of
 // every account when none is named, with their providers' kinds and labels,
 // keyed by username, each account's earliest bound first. It reads them in
-// one query, so a list of accounts costs one read for all of them.
+// one query, so a list of accounts costs one read for all of them. A volume
+// opened as is that predates the identities table answers none.
 func (db *DB) AccountIdentities(names ...string) (out map[string][]AccountIdentity, err error) {
 	query := `SELECT ` + qualified("i", identityCols) + `, p.kind, p.label
 		FROM user_identities i JOIN login_providers p ON p.id = i.provider_id`
@@ -100,6 +101,9 @@ func (db *DB) AccountIdentities(names ...string) (out map[string][]AccountIdenti
 	query += ` ORDER BY i.username, i.bound_at, i.provider_id`
 	out = map[string][]AccountIdentity{}
 	err = db.read(func(tx *sql.Tx) error {
+		if has, err := tableExists(tx, "user_identities"); err != nil || !has {
+			return err
+		}
 		rows, err := tx.Query(query, args...)
 		if err != nil {
 			return err
