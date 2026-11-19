@@ -45,6 +45,13 @@ func (h *handler) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 	// submits too, so the kind rule cannot apply here. Every question the
 	// form asks is a column of the row, so the row is all it reads.
 	sh, o := h.visibleShareAnyVia(r, h.viewMeta)
+	if o == gateVisible && sh.LinksOff() {
+		// A grant cookie opened the share past its links: the form still
+		// answers as the links-off page, since a password cookie would open
+		// nothing while the links are off and would take the grant
+		// cookie's place.
+		o = gateLinksOff
+	}
 	if o != gateVisible {
 		// A links-off share answers its page before the password is
 		// looked at, so a right password sets no cookie.
@@ -382,7 +389,7 @@ func (h *handler) visibleShareAnyVia(r *http.Request, read func(string) (shareVi
 
 // withGrant is the grant cookie's part of the gate, for a share the gate
 // found (not gateMissing) that needs it: one whose links are off or that has
-// a password, and never an inbox. A grant cookie that holds now
+// a password, never an inbox, and never one grantCanOpen keeps closed. A grant cookie that holds now
 // (grantAccessValid) is recorded on the view, which enforceAccess and the
 // routes that check a password themselves read, and turns gateLinksOff into
 // gateVisible: a valid grant cookie is, with a signed-in bearer or ticket on
@@ -391,7 +398,7 @@ func (h *handler) visibleShareAnyVia(r *http.Request, read func(string) (shareVi
 // visibleShareAnyID read no request and so no cookie: a file link resolves
 // through them.
 func (h *handler) withGrant(r *http.Request, v shareView, o gateOutcome) (shareView, gateOutcome) {
-	if o == gateMissing || v.Inbox || (o != gateLinksOff && v.PasswordHash == "") {
+	if o == gateMissing || v.Inbox || (o != gateLinksOff && v.PasswordHash == "") || !grantCanOpen(v) {
 		return v, o
 	}
 	p, ok := h.grantAccessValid(r, v)

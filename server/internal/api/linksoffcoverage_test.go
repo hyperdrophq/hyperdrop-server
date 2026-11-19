@@ -311,7 +311,8 @@ func grantCookieFor(t *testing.T, hd *handler, id, name string) *http.Cookie {
 // signed-in bearer: a grant cookie of someone the share is shared with. The
 // walk is the one above, over the same routeExposure table, so a new public
 // route is walked here too. With a viewer's grant cookie every hidden route
-// of the share serves it again, except the two that must not: the file
+// of the share answers the 2xx or 3xx it answers with the links on, except
+// the two that must not: the file
 // link's routes, whose cookie is never the share's, and the link card's
 // poster, a public answer every cache may keep. The same cookie minted for
 // an account the share is not shared with is answered exactly as no cookie
@@ -350,6 +351,16 @@ func TestAGrantCookieOpensALinksOffShareOnlyForAViewer(t *testing.T) {
 		if rec := doReq(t, h, "PATCH", "/api/shares/"+p.id, testToken, `{"name":"`+linksOffName+`"}`); rec.Code != 200 {
 			t.Fatalf("rename = %d %s", rec.Code, rec.Body)
 		}
+		// Each hidden route's answer with the links on and no cookie: what a
+		// viewer's grant cookie must get back with them off.
+		onCode := map[string]int{}
+		for key, exposure := range routeExposure {
+			if exposure != hidden {
+				continue
+			}
+			method, pattern, _ := strings.Cut(key, " ")
+			onCode[key] = doReq(t, h, method, inboxPath(pattern, p.id, p.slug, p.key), "", "").Code
+		}
 		setLinksOff(t, h, p.id, true)
 		viewer := grantCookieFor(t, hd, p.id, "alice")
 		stranger := grantCookieFor(t, hd, p.id, "bob")
@@ -376,8 +387,8 @@ func TestAGrantCookieOpensALinksOffShareOnlyForAViewer(t *testing.T) {
 			switch {
 			case strings.HasPrefix(pattern, "/f/"), key == "GET /card/{id}/poster.jpg":
 				refused(what+" with a viewer's grant cookie", key, rec)
-			case rec.Code == 404 || rec.Code == 503:
-				t.Errorf("%s with a viewer's grant cookie = %d, want it served", what, rec.Code)
+			case rec.Code < 200 || rec.Code >= 400 || rec.Code != onCode[key]:
+				t.Errorf("%s with a viewer's grant cookie = %d, want %d, as with the links on", what, rec.Code, onCode[key])
 			}
 			refused(what+" with a stranger's grant cookie", key, doReqCookies(t, h, method, path, "", []*http.Cookie{stranger}))
 			tested++

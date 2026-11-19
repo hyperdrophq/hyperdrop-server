@@ -8,8 +8,8 @@ import (
 )
 
 // Every page that says the file came through HyperDrop links the name to the
-// site, and a page that carries the brand without the link is a page someone
-// forgot: the check walks the templates rather than a list of them.
+// site, and a page that carries the brand line without the link is a page
+// someone forgot: the check walks the templates rather than a list of them.
 func TestEveryBrandLineLinksToTheSite(t *testing.T) {
 	const site = `href="https://gethyperdrop.com"`
 	files, err := filepath.Glob("pages/*.html")
@@ -23,7 +23,10 @@ func TestEveryBrandLineLinksToTheSite(t *testing.T) {
 			t.Fatal(err)
 		}
 		s := string(data)
-		if !strings.Contains(s, "Powered by") && !strings.Contains(s, "Shared with <strong>") {
+		// A brand line is told by its markup, whatever its words: the
+		// brand-link class every brand line's link carries, or the footer
+		// the pages put it in.
+		if !strings.Contains(s, `class="brand-link"`) && !strings.Contains(s, "<footer") {
 			continue
 		}
 		seen++

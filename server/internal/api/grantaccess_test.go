@@ -715,3 +715,138 @@ func TestAPasswordCookieIsUnaffectedByGrantRemoval(t *testing.T) {
 	wantOK(t, "the password cookie after the removal", g.sharePage(t, appPassword), "a.txt")
 	wantOK(t, "the file password cookie after the removal", g.download(t, filePassword), "alpha bytes")
 }
+
+// sitePage makes one of the admin's shares that opens as a page
+// (entry index.html, which loads style.css), with password ("" for none),
+// shared with alice, and answers its id.
+func (g grantFix) sitePage(t *testing.T, password string) string {
+	t.Helper()
+	body := `{"name":"Site","entry":"index.html"}`
+	if password != "" {
+		body = `{"name":"Site","entry":"index.html","password":"` + password + `"}`
+	}
+	rec := doReq(t, g.h, "POST", "/api/shares", testToken, body)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create = %d %s", rec.Code, rec.Body)
+	}
+	var made struct{ ID string }
+	unmarshal(t, rec, &made)
+	uploadGetSlug(t, g.h, made.ID, "index.html", `<html><link rel="stylesheet" href="style.css">site page</html>`)
+	uploadGetSlug(t, g.h, made.ID, "style.css", "body{color:red}")
+	g.grant(t, made.ID, metadb.GrantInput{Kind: metadb.GrantUser, Name: "alice"})
+	return made.ID
+}
+
+// asset is a sandboxed page's stylesheet load: cross-site, no cookie.
+func asset(t *testing.T, h http.Handler, target string) *httptest.ResponseRecorder {
+	t.Helper()
+	r := httptest.NewRequest("GET", target, nil)
+	r.Host = hopFile
+	r.Header.Set("Sec-Fetch-Dest", "style")
+	r.Header.Set("Sec-Fetch-Mode", "no-cors")
+	r.Header.Set("Sec-Fetch-Site", "cross-site")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+	return rec
+}
+
+// A share that opens as a page, with its links on and no password, needs
+// no grant: the web client's open answers its page and sets nothing, and
+// the page and its stylesheet are served as to anyone.
+func TestAPageShareWithItsLinksOnOpensAsForAnyone(t *testing.T) {
+	g := newGrantFix(t, "", false)
+	id := g.sitePage(t, "")
+	addr, app := g.open(t, id, g.session)
+	if addr != "/share/"+id || app != nil {
+		t.Fatalf("open = %q, cookie %v; want the page and no cookie", addr, app)
+	}
+	wantOK(t, "the page", browse(t, g.h, "GET", hopFile, "/site/"+id+"/index.html", ""), "site page")
+	wantOK(t, "its stylesheet", asset(t, g.h, "/site/"+id+"/style.css"), "color:red")
+}
+
+// A share that opens as a page, with its links on and a password: the grant
+// cookie opens the page, which is sent to a granted address as for a right
+// password, and the page's stylesheet is served on that site grant with no
+// cookie at all.
+func TestAPageShareWithAPasswordOpensThroughTheSiteGrant(t *testing.T) {
+	g := newGrantFix(t, "", false)
+	id := g.sitePage(t, "s3cret-site")
+	addr, app := g.open(t, id, g.session)
+	if app == nil {
+		t.Fatalf("open = %q set no cookie", addr)
+	}
+	file, _ := g.hop(t, id, addr)
+	plain := browse(t, g.h, "GET", hopFile, "/site/"+id+"/index.html", "", file)
+	granted, err := url.Parse(plain.Header().Get("Location"))
+	if plain.Code != http.StatusFound || err != nil || !strings.HasPrefix(granted.Path, "/site/"+id+"/") ||
+		!strings.HasSuffix(granted.Path, "/index.html") || granted.Path == "/site/"+id+"/index.html" {
+		t.Fatalf("the page with the grant cookie = %d %q, want 302 to a granted address", plain.Code, plain.Header().Get("Location"))
+	}
+	wantOK(t, "the granted page", browse(t, g.h, "GET", hopFile, granted.Path, "", file), "site page")
+	css := strings.TrimSuffix(granted.Path, "index.html") + "style.css"
+	wantOK(t, "its stylesheet on the site grant", asset(t, g.h, css), "color:red")
+	wantPasswordForm(t, "the page without the cookie", browse(t, g.h, "GET", hopFile, "/site/"+id+"/index.html?"+reaccessMark+"=1", ""))
+}
+
+// A share that opens as a page and whose links are off stays closed to the
+// people it is shared with: its sandboxed subresources could carry no proof,
+// so the page would open broken. The open route refuses it in words, a
+// signed-in navigation gets the links-off page, no grant cookie is minted,
+// and one minted while its links were on opens nothing once they are off.
+func TestAPageShareWithItsLinksOffStaysClosed(t *testing.T) {
+	g := newGrantFix(t, "", false)
+	id := g.sitePage(t, "s3cret-site")
+	addr, app := g.open(t, id, g.session)
+	file, _ := g.hop(t, id, addr)
+	setLinksOff(t, g.h, id, true)
+
+	rec := g.req(t, "POST", "/api/shares/"+id+"/open", g.session, "")
+	wantRefusal(t, "open of a links-off page share", rec, http.StatusConflict, "not-allowed")
+	if !strings.Contains(rec.Body.String(), "This share opens as a page, and its links are off. Ask its owner to turn links on.") {
+		t.Errorf("open refusal = %s", rec.Body)
+	}
+	setsNoAccessCookie(t, "open of a links-off page share", rec, id)
+
+	nav := signedNav(t, g.h, hopApp, "/share/"+id, g.session, "none")
+	wantLinksOffPage(t, "a signed-in navigation", nav)
+	reNav := signedNav(t, g.h, hopApp, "/reaccess/"+id+"?next=/site/"+id+"/index.html", g.session, "none")
+	wantLinksOffPage(t, "a signed-in re-access", reNav)
+
+	wantLinksOffPage(t, "the page with a grant cookie", browse(t, g.h, "GET", hopApp, "/share/"+id, "", app))
+	wantLinksOffPage(t, "the site with a grant cookie", browse(t, g.h, "GET", hopFile, "/site/"+id+"/index.html", "", file))
+	wantLinksOffPage(t, "a file with a grant cookie", browse(t, g.h, "GET", hopFile, "/zip/"+id, "", file))
+
+	// The hop token of an open made before the links went off.
+	setLinksOff(t, g.h, id, false)
+	addr, _ = g.open(t, id, g.session)
+	setLinksOff(t, g.h, id, true)
+	u, _ := url.Parse(addr)
+	hop := browse(t, g.h, "GET", hopFile, u.RequestURI(), "")
+	wantLinksOffPage(t, "a grant hop token", hop)
+}
+
+// The password form of a share whose links are off answers the links-off
+// page whatever grant cookie the request carries: a right password there
+// would set password cookies that open nothing and take the grant cookie's
+// place.
+func TestAGrantCookieDoesNotUnlockALinksOffShare(t *testing.T) {
+	g := newGrantFix(t, "s3cret-share", true)
+	app, _ := g.opened(t)
+	rec := browse(t, g.h, "POST", hopApp, "/unlock/"+g.id, "password=s3cret-share&next=/share/"+g.id, app)
+	wantLinksOffPage(t, "a right password with a grant cookie", rec)
+	setsNoAccessCookie(t, "a right password with a grant cookie", rec, g.id)
+	wantOK(t, "the grant cookie still", g.sharePage(t, app), "a.txt")
+}
+
+// An expired share has no page to open: the owner's open of one is 404 and
+// mints nothing.
+func TestOpenOfAnExpiredShareMintsNothing(t *testing.T) {
+	g := newGrantFix(t, "s3cret-share", true)
+	execRaw(t, g.dir, `UPDATE shares SET expires_at = ? WHERE id = ?`, time.Now().Add(-time.Hour).UnixNano(), g.id)
+	admin := g.signInAs(t, metadb.DefaultAdminName, testAdminPassword)
+	rec := g.req(t, "POST", "/api/shares/"+g.id+"/open", admin, "")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("the owner's open of an expired share = %d %s, want 404", rec.Code, rec.Body)
+	}
+	setsNoAccessCookie(t, "an expired share's open", rec, g.id)
+}

@@ -186,6 +186,17 @@ func (h *handler) grantViews(v shareView, name string) bool {
 	return ok && (!owner || h.teamsOnNow())
 }
 
+// grantCanOpen reports whether a grant cookie may open v at all. A share that
+// opens as a page in the share (Entry) and whose links are off cannot: its
+// pages run sandboxed, their subresources carry no cookie, and the site
+// grant that proves them serves a share with a password only, so its pages
+// would open broken. It stays closed to the people it is shared with, as to
+// anyone, until its owner turns its links on: no grant cookie is minted for
+// it and none opens it.
+func grantCanOpen(v shareView) bool {
+	return !(v.LinksOff() && v.Entry != "")
+}
+
 // grantExpiry is when a grant cookie minted at now from session sess ends:
 // grantAccessTTL on, or the session's own end when that comes first (a
 // public session's idle limit included), to the second.
@@ -210,8 +221,10 @@ func (h *handler) setGrantAccessCookie(w http.ResponseWriter, r *http.Request, v
 
 // grantNeeded reports whether the request needs a grant cookie to open v:
 // its links are off, or it has a password and no access cookie of the
-// request's opens it. A grant cookie is never set where a password cookie
-// opens the share, since it would take that cookie's place in the browser.
+// request's opens it. Minting replaces any hd_<id> cookie of the share in
+// that browser, a still-valid password cookie included (one for a share
+// whose links are off, which opens nothing while they are); it is skipped
+// only where a password cookie opens the share now.
 func (h *handler) grantNeeded(r *http.Request, v shareView) bool {
 	return v.LinksOff() || v.PasswordHash != "" && !h.validAccess(r, v.ID, v.PasswordGen)
 }
@@ -329,9 +342,10 @@ func (h *handler) grantNavigation(w http.ResponseWriter, r *http.Request, v shar
 }
 
 // navigationGrantee answers navigationUser's session when its account views
-// v (grantViews). An inbox and a live share answer nothing.
+// v (grantViews). An inbox, a live share and a share no grant cookie may
+// open (grantCanOpen) answer nothing.
 func (h *handler) navigationGrantee(r *http.Request, v shareView) (metadb.Token, bool) {
-	if v.Inbox || v.LiveShare {
+	if v.Inbox || v.LiveShare || !grantCanOpen(v) {
 		return metadb.Token{}, false
 	}
 	u, sess, ok := h.navigationUser(r)
@@ -348,15 +362,22 @@ func (h *handler) navigationGrantee(r *http.Request, v shareView) (metadb.Token,
 // session, and the url is the file origin's access hop with a grant hop
 // token forwarding to /share/{id} on a split server, /share/{id} itself
 // otherwise; any other share's url is /share/{id}. The owner is answered as
-// anyone who views the share is. An inbox has no share page: 404.
+// anyone who views the share is. An inbox has no share page, and an expired
+// or live share no cookie that could verify: 404. A share no grant cookie
+// may open (grantCanOpen) is 409 not-allowed.
 func (h *handler) openShare(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	v, _, ok := h.shareForReq(w, r, rightView, h.viewMeta)
 	if !ok {
 		return
 	}
-	if v.Inbox {
+	if v.Inbox || v.LiveShare || v.Expired() {
 		writeRefusal(w, metadb.ErrNotFound)
+		return
+	}
+	if !grantCanOpen(v) {
+		writeErrorCode(w, http.StatusConflict, "not-allowed",
+			"This share opens as a page, and its links are off. Ask its owner to turn links on.")
 		return
 	}
 	page := "/share/" + v.ID

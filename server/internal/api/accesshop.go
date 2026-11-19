@@ -71,7 +71,7 @@ func (h *handler) accessHop(w http.ResponseWriter, r *http.Request) {
 	var grant grantProof
 	v, ok := h.hopShare(w, r, func(v shareView) bool {
 		grant, _ = h.grantHopValid(token, v)
-		return grant.ok()
+		return grant.ok() && grantCanOpen(v)
 	})
 	if !ok {
 		return
@@ -82,7 +82,7 @@ func (h *handler) accessHop(w http.ResponseWriter, r *http.Request) {
 		if !grant.ok() {
 			grant, _ = h.grantHopValid(token, v)
 		}
-		if grant.ok() && h.grantNeeded(r, v) {
+		if grant.ok() && grantCanOpen(v) && h.grantNeeded(r, v) {
 			h.setGrantAccessCookie(w, r, v, grant.session, grant.exp)
 		}
 	}
