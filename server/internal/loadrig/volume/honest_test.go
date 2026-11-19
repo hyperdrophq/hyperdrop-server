@@ -151,7 +151,8 @@ var shareTables = map[string]tableRule{
 	"shares": {
 		exact: []string{"id", "owner", "name", "name_lower", "folder", "entry", "media", "listing", "inbox", "text",
 			"note", "closed", "max_bytes", "max_files", "notify_off", "seen_at", "pinned_at", "password_gen",
-			"created_at", "expires_at", "bytes", "committed", "files", "visitors", "links_off_at", "copying_from"},
+			"created_at", "expires_at", "bytes", "committed", "files", "visitors", "links_off_at", "copying_from",
+			"grant_gen"},
 		norm: map[string]normaliser{
 			"modified_at": func(_ volumeDB, row map[string]any) any {
 				m, ok := row["modified_at"].(int64)
@@ -206,7 +207,20 @@ var shareTables = map[string]tableRule{
 	"gallery":       {empty: true},
 	"visitors":      {empty: true},
 	"file_links":    {empty: true},
+	// A generated volume models a simple server: Teams off, so no share is
+	// shared with people or groups and none of these holds a row.
+	"share_user_grants":  {empty: true},
+	"share_group_grants": {empty: true},
+	"share_events":       {empty: true},
+	"grant_changes":      {empty: true},
+	"share_notices":      {empty: true},
 }
+
+// teamsTables are the tables of Teams and of a company login that hold no
+// share's rows. A generated volume models a simple server, Teams off and no
+// company login, so each is empty in it as in the volume the API makes.
+var teamsTables = []string{"login_providers", "login_provider_tenants", "user_identities", "login_picks",
+	"login_starts", "groups", "group_members"}
 
 // ownerStats is how an owner's owner_stats row is compared, under the same
 // rule as the share tables: every column named.
@@ -485,6 +499,16 @@ func TestGeneratedSharesMatchAPICreatedOnes(t *testing.T) {
 		}
 		if ta, tb := tree(t, ref, s.ID), tree(t, gen, s.ID); !slices.Equal(ta, tb) {
 			t.Errorf("%v share %s: directories differ\n api: %v\n gen: %v", s.Kind, s.ID, ta, tb)
+		}
+	}
+	for _, table := range teamsTables {
+		for name, v := range map[string]volumeDB{"api": a, "gen": b} {
+			var n int
+			if err := v.db.QueryRow(`SELECT count(*) FROM ` + table).Scan(&n); err != nil {
+				t.Errorf("%s volume: %s: %v", name, table, err)
+			} else if n != 0 {
+				t.Errorf("%s volume: %s holds %d rows, want none", name, table, n)
+			}
 		}
 	}
 	checkRuleColumns(t, "owner_stats", ownerStats, columnsOf(t, a.db, "owner_stats"))

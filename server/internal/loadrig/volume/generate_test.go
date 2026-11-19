@@ -196,7 +196,8 @@ func TestEveryAccountSignsInAndHoldsItsToken(t *testing.T) {
 	cols := columnsOf(t, v.db, "users")
 	rule := tableRule{
 		exact: []string{"password_hash", "role", "disabled", "account_expires_at", "quota_bytes", "no_embed",
-			"totp_secret", "totp_confirmed_at", "totp_last_step", "invite_hash", "invite_expires_at", "totp_pending"},
+			"totp_secret", "totp_confirmed_at", "totp_last_step", "invite_hash", "invite_expires_at", "totp_pending",
+			"sign_in_off_at"},
 		norm: map[string]normaliser{"username": present("username"), "created_at": present("created_at")},
 	}
 	checkRuleColumns(t, "users", rule, cols)
