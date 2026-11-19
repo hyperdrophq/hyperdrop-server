@@ -3,6 +3,8 @@ package metadb
 import (
 	"database/sql"
 	"time"
+
+	"hyperdrop/server/internal/shareid"
 )
 
 // The kinds of an owed notice: added tells a person a share is now shared
@@ -59,8 +61,12 @@ func (db *DB) OwedNotices(limit int) (out []Notice, err error) {
 	return out, err
 }
 
-// DropNotice deletes one owed notice; one already gone is no error.
+// DropNotice deletes one owed notice; one already gone, or an id naming no
+// share, is no error.
 func (db *DB) DropNotice(shareID, username, kind string) error {
+	if !shareid.ValidID(shareID) {
+		return nil
+	}
 	_, err := db.execCount(`DELETE FROM share_notices WHERE share_id = ? AND username = ? AND kind = ?`, shareID, username, kind)
 	return err
 }

@@ -3,6 +3,8 @@ package metadb
 import (
 	"database/sql"
 	"time"
+
+	"hyperdrop/server/internal/shareid"
 )
 
 // ShareEventsRetention is how long a share's history keeps an event.
@@ -58,13 +60,17 @@ func (db *DB) RecordShareEvent(shareID, actor, action, detail string, now time.T
 }
 
 // ShareEvents answers up to limit of the share's events, newest first, those
-// before beforeSeq when it is above 0. A limit outside 1 to 200 reads 200.
+// before beforeSeq when it is above 0, and nothing for an id naming no
+// share. A limit outside 1 to 200 reads 200.
 func (db *DB) ShareEvents(shareID string, beforeSeq int64, limit int) (out []ShareEvent, err error) {
 	if limit <= 0 || limit > shareEventsLimit {
 		limit = shareEventsLimit
 	}
 	if beforeSeq <= 0 {
 		beforeSeq = 1 << 62
+	}
+	if !shareid.ValidID(shareID) {
+		return nil, nil
 	}
 	err = db.read(func(tx *sql.Tx) error {
 		rows, err := tx.Query(`SELECT seq, at, actor, action, detail FROM share_events

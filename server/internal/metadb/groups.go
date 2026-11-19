@@ -411,14 +411,14 @@ func joinGroup(tx *sql.Tx, groupID, username, by string, now time.Time) (bool, e
 }
 
 // announceGroupShares writes the account a grant row for every share the
-// group is granted that the account does not own, when the group is
-// enabled: a client synced before the account joined learns of them on its
-// next read of the journal.
+// group is granted that the account does not own and whose grant another
+// account made (grantsReaching), when the group is enabled: a client synced
+// before the account joined learns of them on its next read of the journal.
 func announceGroupShares(tx *sql.Tx, groupID, username string, now time.Time) error {
 	ids, err := queryStrings(tx, `SELECT gg.share_id FROM share_group_grants gg
 		JOIN groups g ON g.id = gg.group_id AND g.enabled = 1
 		JOIN shares s ON s.id = gg.share_id
-		WHERE gg.group_id = ? AND s.owner <> ? ORDER BY gg.share_id`, groupID, username)
+		WHERE gg.group_id = ? AND s.owner <> ? AND gg.granted_by <> ? ORDER BY gg.share_id`, groupID, username, username)
 	if err != nil {
 		return err
 	}

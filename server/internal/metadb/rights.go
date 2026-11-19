@@ -3,6 +3,8 @@ package metadb
 import (
 	"database/sql"
 	"errors"
+
+	"hyperdrop/server/internal/shareid"
 )
 
 // Rights are the switches a grant carries beyond View, which every grant
@@ -24,12 +26,36 @@ type Access struct {
 	Rights      Rights
 }
 
+// grantsReaching is the SQL selecting every grant that reaches the account
+// user, as rows (share_id, a, e, d, s, granted_by, granted_at): the
+// account's own grant, and the grant of every enabled group it belongs to
+// that another account made, since a group grant gives the account that
+// made it nothing. share narrows it to one share; "" selects every share.
+// user and share are SQL expressions; a placeholder is bound once per use,
+// in the order user, share, user, share (share's only when given). It is
+// the one definition of who a grant reaches that AccessOf, the grantee
+// journal and Shared with me read.
+func grantsReaching(user, share string) string {
+	own := `SELECT ug.share_id, ug.can_add AS a, ug.can_edit AS e, ug.can_delete AS d, ug.can_share AS s,
+			ug.granted_by, ug.granted_at
+		FROM share_user_grants ug WHERE ug.username = ` + user
+	group := `SELECT gg.share_id, gg.can_add, gg.can_edit, gg.can_delete, gg.can_share, gg.granted_by, gg.granted_at
+		FROM group_members m JOIN groups gr ON gr.id = m.group_id AND gr.enabled = 1
+		JOIN share_group_grants gg ON gg.group_id = m.group_id AND gg.granted_by <> m.username
+		WHERE m.username = ` + user
+	if share != "" {
+		own += ` AND ug.share_id = ` + share
+		group += ` AND gg.share_id = ` + share
+	}
+	return own + "\n\t\tUNION ALL\n\t\t" + group
+}
+
 // AccessOf answers the account's access to the share, ErrNotFound for an id
 // naming no share. The owner holds every right. Anyone else holds the union
-// of their own grant and the grants of every enabled group they belong to,
-// and only while Teams is on; an administrator holds nothing on another
-// account's share. On a share with a server folder (a linked share) every
-// switch of a grantee answers false: such a share is View only.
+// of the grants that reach them (grantsReaching), and only while Teams is
+// on; an administrator holds nothing on another account's share. On a share
+// with a server folder (a linked share) every switch of a grantee answers
+// false: such a share is View only.
 func (db *DB) AccessOf(shareID, username string) (a Access, err error) {
 	err = db.read(func(tx *sql.Tx) error { a, err = accessOfTx(tx, shareID, username); return err })
 	return a, err
@@ -37,23 +63,20 @@ func (db *DB) AccessOf(shareID, username string) (a Access, err error) {
 
 // accessOfTx is AccessOf inside the caller's transaction: one statement that
 // reads the owner, the Teams switch, whether the share is linked and the
-// account's own grant and its enabled groups' grants together.
+// grants that reach the account together.
 func accessOfTx(tx *sql.Tx, shareID, username string) (Access, error) {
+	if !shareid.ValidID(shareID) {
+		return Access{}, ErrNotFound
+	}
 	var owner, live, linked bool
 	var grants int
 	var r Rights
-	err := tx.QueryRow(`WITH g(a, e, d, s) AS (
-			SELECT can_add, can_edit, can_delete, can_share FROM share_user_grants WHERE share_id = ? AND username = ?
-			UNION ALL
-			SELECT gg.can_add, gg.can_edit, gg.can_delete, gg.can_share FROM share_group_grants gg
-			JOIN group_members m ON m.group_id = gg.group_id AND m.username = ?
-			JOIN groups gr ON gr.id = gg.group_id AND gr.enabled = 1
-			WHERE gg.share_id = ?)
+	err := tx.QueryRow(`WITH g AS (`+grantsReaching("?", "?")+`)
 		SELECT sh.owner = ?, `+teamsLive+`, EXISTS (SELECT 1 FROM share_sources src WHERE src.share_id = sh.id),
 			(SELECT count(*) FROM g), coalesce((SELECT max(a) FROM g), 0), coalesce((SELECT max(e) FROM g), 0),
 			coalesce((SELECT max(d) FROM g), 0), coalesce((SELECT max(s) FROM g), 0)
 		FROM shares sh WHERE sh.id = ?`,
-		shareID, username, username, shareID, username, teamsKey(), shareID).
+		username, shareID, username, shareID, username, teamsKey(), shareID).
 		Scan(&owner, &live, &linked, &grants, &r.Add, &r.Edit, &r.Delete, &r.Share)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Access{}, ErrNotFound
@@ -61,13 +84,20 @@ func accessOfTx(tx *sql.Tx, shareID, username string) (Access, error) {
 	if err != nil {
 		return Access{}, err
 	}
+	return accessFrom(owner, live, linked, grants, r), nil
+}
+
+// accessFrom is the access an account holds on a share it owns or not, with
+// Teams live or not, the share linked or not, and grants grants reaching it
+// whose union is r.
+func accessFrom(owner, live, linked bool, grants int, r Rights) Access {
 	switch {
 	case owner:
-		return Access{Owner: true, View: true, Rights: allRights}, nil
+		return Access{Owner: true, View: true, Rights: allRights}
 	case !live || grants == 0:
-		return Access{}, nil
+		return Access{}
 	case linked:
-		return Access{View: true}, nil
+		return Access{View: true}
 	}
-	return Access{View: true, Rights: r}, nil
+	return Access{View: true, Rights: r}
 }

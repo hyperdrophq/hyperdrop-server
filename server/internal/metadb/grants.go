@@ -133,17 +133,25 @@ func readGrant(tx *sql.Tx, shareID, kind, name string) (r Rights, grantedBy stri
 	return r, grantedBy, err == nil, err
 }
 
-// reachedBy answers the accounts a grant gives access to, never the
-// share's owner: the account itself, or the members of an enabled group.
-func reachedBy(tx *sql.Tx, s grantShare, kind, name string) ([]string, error) {
-	if kind == GrantUser {
-		if name == s.owner {
-			return nil, nil
-		}
-		return []string{name}, nil
+// reachedBy answers the accounts a grant made by grantedBy gives access to,
+// by username, never the share's owner: the account itself, or the members
+// of an enabled group but grantedBy, whom a group grant gives nothing
+// (grantsReaching). With signInAt set it answers only the accounts that can
+// sign in at that time.
+func reachedBy(tx *sql.Tx, s grantShare, kind, name, grantedBy string, signInAt *time.Time) ([]string, error) {
+	q := `SELECT u.username FROM users u WHERE u.username = ? AND u.username <> ?`
+	args := []any{name, s.owner}
+	if kind == GrantGroup {
+		q = `SELECT u.username FROM group_members m JOIN groups g ON g.id = m.group_id AND g.enabled = 1
+			JOIN users u ON u.username = m.username
+			WHERE m.group_id = ? AND u.username <> ? AND u.username <> ?`
+		args = append(args, grantedBy)
 	}
-	return queryStrings(tx, `SELECT m.username FROM group_members m JOIN groups g ON g.id = m.group_id AND g.enabled = 1
-		WHERE m.group_id = ? AND m.username <> ? ORDER BY m.username`, name, s.owner)
+	if signInAt != nil {
+		q += ` AND ` + activeCond
+		args = append(args, toNS(*signInAt))
+	}
+	return queryStrings(tx, q+` ORDER BY u.username`, args...)
 }
 
 // grantLabel is how the share's history names a grantee: the username, or
@@ -184,11 +192,11 @@ func setGrantRights(tx *sql.Tx, shareID, kind, name string, r Rights) error {
 	return err
 }
 
-// changeGrant moves an existing grant from old to r inside tx. A change that
-// takes a switch away adds 1 to the share's grant_gen; every change writes a
-// grant row for each account the grant reaches and a change event. The same
-// switches write nothing.
-func changeGrant(tx *sql.Tx, s grantShare, kind, name string, old, r Rights, by string, now time.Time) error {
+// changeGrant moves an existing grant, made by grantedBy, from old to r
+// inside tx. A change that takes a switch away adds 1 to the share's
+// grant_gen; every change writes a grant row for each account the grant
+// reaches and a change event. The same switches write nothing.
+func changeGrant(tx *sql.Tx, s grantShare, kind, name, grantedBy string, old, r Rights, by string, now time.Time) error {
 	if old == r {
 		return nil
 	}
@@ -200,7 +208,7 @@ func changeGrant(tx *sql.Tx, s grantShare, kind, name string, old, r Rights, by 
 			return err
 		}
 	}
-	reach, err := reachedBy(tx, s, kind, name)
+	reach, err := reachedBy(tx, s, kind, name, grantedBy, nil)
 	if err != nil {
 		return err
 	}
@@ -218,20 +226,24 @@ func changeGrant(tx *sql.Tx, s grantShare, kind, name string, old, r Rights, by 
 
 // addGrant writes a new grant inside tx, added by o.By: a grant row for each
 // account it reaches, a grant event, and with o.Notify an added notice for
-// each account it reaches that did not view the share before (never the
-// granter, who must view it to grant).
+// each account it reaches that can sign in and did not view the share
+// before (never the granter, who must view it to grant).
 func addGrant(tx *sql.Tx, s grantShare, kind, name, label string, r Rights, o GrantOpts, now time.Time) error {
 	table, col, err := grantTable(kind)
 	if err != nil {
 		return err
 	}
-	reach, err := reachedBy(tx, s, kind, name)
+	reach, err := reachedBy(tx, s, kind, name, o.By, nil)
 	if err != nil {
 		return err
 	}
 	var fresh []string
 	if o.Notify {
-		for _, u := range reach {
+		owed, err := reachedBy(tx, s, kind, name, o.By, &now)
+		if err != nil {
+			return err
+		}
+		for _, u := range owed {
 			a, err := accessOfTx(tx, s.id, u)
 			if err != nil {
 				return err
@@ -349,7 +361,7 @@ func (db *DB) PutGrants(shareID string, in []GrantInput, o GrantOpts) (added, up
 				if !a.Owner && oldBy != o.By {
 					return ErrNotAllowed
 				}
-				if err := changeGrant(tx, s, e.Kind, res.Name, old, res.Rights, o.By, now); err != nil {
+				if err := changeGrant(tx, s, e.Kind, res.Name, oldBy, old, res.Rights, o.By, now); err != nil {
 					return err
 				}
 				res.Outcome = GrantUpdated
@@ -375,31 +387,48 @@ func (db *DB) PutGrants(shareID string, in []GrantInput, o GrantOpts) (added, up
 	return added, updated, results, nil
 }
 
-// editableGrantTx reads an existing grant that by may change or remove: the
-// owner any, anyone else holding Share only one they added (ErrNotAllowed).
-// A share by does not view, or a grant that does not exist, is ErrNotFound.
-func editableGrantTx(tx *sql.Tx, shareID, kind, name, by string) (grantShare, Access, Rights, error) {
+// editableGrantTx reads an existing grant that by may change or remove, and
+// who added it: the owner any, anyone else holding Share only one they
+// added (ErrNotAllowed). A share by does not view, a grant that does not
+// exist, and for anyone but the owner a grantee by does not see (a person
+// by does not see, a group by may not name) are ErrNotFound, whether or not
+// such a grant exists.
+func editableGrantTx(tx *sql.Tx, shareID, kind, name, by string) (grantShare, Access, Rights, string, error) {
 	if _, _, err := grantTable(kind); err != nil {
-		return grantShare{}, Access{}, Rights{}, err
+		return grantShare{}, Access{}, Rights{}, "", err
 	}
-	s, a, _, err := granterTx(tx, shareID, by)
+	s, a, granter, err := granterTx(tx, shareID, by)
 	if err != nil {
-		return grantShare{}, Access{}, Rights{}, err
+		return grantShare{}, Access{}, Rights{}, "", err
 	}
-	if !a.Owner && !a.Rights.Share {
-		return grantShare{}, Access{}, Rights{}, ErrNotAllowed
+	if !a.Owner {
+		var seen bool
+		if kind == GrantUser {
+			seen, err = seesTx(tx, granter, name)
+		} else {
+			seen, err = seesGroupTx(tx, granter, name)
+		}
+		if err != nil {
+			return grantShare{}, Access{}, Rights{}, "", err
+		}
+		if !seen {
+			return grantShare{}, Access{}, Rights{}, "", notFound("grant")
+		}
+		if !a.Rights.Share {
+			return grantShare{}, Access{}, Rights{}, "", ErrNotAllowed
+		}
 	}
 	old, grantedBy, found, err := readGrant(tx, shareID, kind, name)
 	if err != nil {
-		return grantShare{}, Access{}, Rights{}, err
+		return grantShare{}, Access{}, Rights{}, "", err
 	}
 	if !found {
-		return grantShare{}, Access{}, Rights{}, notFound("grant")
+		return grantShare{}, Access{}, Rights{}, "", notFound("grant")
 	}
 	if !a.Owner && grantedBy != by {
-		return grantShare{}, Access{}, Rights{}, ErrNotAllowed
+		return grantShare{}, Access{}, Rights{}, "", ErrNotAllowed
 	}
-	return s, a, old, nil
+	return s, a, old, grantedBy, nil
 }
 
 // UpdateGrant sets an existing grant's switches (changeGrant) and answers
@@ -407,14 +436,14 @@ func editableGrantTx(tx *sql.Tx, shareID, kind, name, by string) (grantShare, Ac
 // grant they added and set no switch beyond their own (ErrNotAllowed).
 func (db *DB) UpdateGrant(shareID, kind, name string, r Rights, by string, now time.Time) (g Grant, err error) {
 	err = db.commit(func(tx *sql.Tx) error {
-		s, a, old, err := editableGrantTx(tx, shareID, kind, name, by)
+		s, a, old, grantedBy, err := editableGrantTx(tx, shareID, kind, name, by)
 		if err != nil {
 			return err
 		}
 		if !a.Owner && !r.Within(a.Rights) {
 			return ErrNotAllowed
 		}
-		if err := changeGrant(tx, s, kind, name, old, s.storeRights(r), by, now); err != nil {
+		if err := changeGrant(tx, s, kind, name, grantedBy, old, s.storeRights(r), by, now); err != nil {
 			return err
 		}
 		gs, err := grantsTx(tx, s)
@@ -434,16 +463,17 @@ func (db *DB) UpdateGrant(shareID, kind, name string, r Rights, by string, now t
 
 // RemoveGrant deletes an existing grant, which a granter other than the
 // owner may do only to one they added (ErrNotAllowed). In the same
-// transaction it adds 1 to the share's grant_gen, writes a remove row for
-// each account the grant reached that no longer views the share, drops the
-// added notice still owed to each of them, and records a remove event.
+// transaction it adds 1 to the share's grant_gen, writes for each account
+// the grant reached a grant row when it still views the share (its switches
+// may be fewer) and otherwise a remove row and drops the added notice still
+// owed to it, and records a remove event.
 func (db *DB) RemoveGrant(shareID, kind, name, by string, now time.Time) error {
 	return db.commit(func(tx *sql.Tx) error {
-		s, _, _, err := editableGrantTx(tx, shareID, kind, name, by)
+		s, _, _, grantedBy, err := editableGrantTx(tx, shareID, kind, name, by)
 		if err != nil {
 			return err
 		}
-		reach, err := reachedBy(tx, s, kind, name)
+		reach, err := reachedBy(tx, s, kind, name, grantedBy, nil)
 		if err != nil {
 			return err
 		}
@@ -464,6 +494,9 @@ func (db *DB) RemoveGrant(shareID, kind, name, by string, now time.Time) error {
 				return err
 			}
 			if a.View {
+				if err := recordGrantChange(tx, u, shareID, grantChangeGrant, now); err != nil {
+					return err
+				}
 				continue
 			}
 			if err := recordGrantChange(tx, u, shareID, grantChangeRemove, now); err != nil {

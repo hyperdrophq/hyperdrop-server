@@ -34,12 +34,12 @@ func mustGroup(t *testing.T, db *DB, name string, members ...string) Group {
 	return g
 }
 
-// grantToGroup stores a group grant on the share the way a granting
-// transaction leaves it, without the journal rows.
+// grantToGroup stores a group grant made by the share's owner the way a
+// granting transaction leaves it, without the journal rows.
 func grantToGroup(t *testing.T, db *DB, shareID, groupID string) {
 	t.Helper()
 	execRaw(t, db, `INSERT INTO share_group_grants(share_id, group_id, can_add, can_edit, can_delete, can_share, granted_by, granted_at)
-		VALUES(?, ?, 0, 0, 0, 0, 'root', 1)`, shareID, groupID)
+		VALUES(?1, ?2, 0, 0, 0, 0, (SELECT owner FROM shares WHERE id = ?1), 1)`, shareID, groupID)
 }
 
 func grantGen(t *testing.T, db *DB, shareID string) int {

@@ -86,10 +86,14 @@ func queryPeople(tx *sql.Tx, query string, args ...any) ([]Person, error) {
 // any name; a caller deciding whom a person may grant to uses
 // VisiblePerson.
 func (db *DB) Sees(viewer User, other string) (ok bool, err error) {
-	err = db.read(func(tx *sql.Tx) error {
-		return tx.QueryRow(`SELECT `+teamsLive+` AND (? OR `+seenOf("?")+`)`,
-			teamsKey(), viewer.IsAdmin(), viewer.Username, other).Scan(&ok)
-	})
+	err = db.read(func(tx *sql.Tx) error { ok, err = seesTx(tx, viewer, other); return err })
+	return ok, err
+}
+
+// seesTx is Sees inside the caller's transaction.
+func seesTx(tx *sql.Tx, viewer User, other string) (ok bool, err error) {
+	err = tx.QueryRow(`SELECT `+teamsLive+` AND (? OR `+seenOf("?")+`)`,
+		teamsKey(), viewer.IsAdmin(), viewer.Username, other).Scan(&ok)
 	return ok, err
 }
 
