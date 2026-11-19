@@ -204,6 +204,7 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 		prep:   newPrepTracker(),
 		logins: newLoginRegistry(b.DB, dep.Slack),
 	}
+	h.recheckGap = recheckGap
 	if upd != nil {
 		upd.ServerID = b.FS.ServerID
 	}

@@ -566,8 +566,8 @@ func TestAPhoneApprovedComputerChecksMembership(t *testing.T) {
 	}
 }
 
-// The loop starts with the server and stops with it, without waiting for
-// its first pass.
+// Stopping the loop returns without waiting for its first pass, and
+// stopping it again does nothing.
 func TestTheRecheckLoopStopsWithTheServer(t *testing.T) {
 	s := newSlackFlow(t, false)
 	s.f.hd.startRechecks()
@@ -584,26 +584,185 @@ func TestTheRecheckLoopStopsWithTheServer(t *testing.T) {
 	s.f.hd.stopRechecks()
 }
 
-func TestWhenNotFoundReadsAsAWrongCredential(t *testing.T) {
-	gone := recheckAnswer{status: "deactivated", notFound: true}
-	deleted := recheckAnswer{status: "deactivated"}
-	member := recheckAnswer{status: "member"}
-	for _, c := range []struct {
-		name       string
-		answers    []recheckAnswer
-		asked, due int
-		want       bool
-	}{
-		{"three asked, none found", []recheckAnswer{gone, gone, gone}, 3, 3, true},
-		{"three asked, two not found and one unanswered", []recheckAnswer{gone, gone}, 3, 3, true},
-		{"a pass cut short with none found", []recheckAnswer{gone, gone}, 2, 50, true},
-		{"two due, neither found", []recheckAnswer{gone, gone}, 2, 2, false},
-		{"one found deleted", []recheckAnswer{gone, gone, deleted}, 3, 3, false},
-		{"one member", []recheckAnswer{gone, gone, member}, 3, 3, false},
-		{"no answer at all", nil, 3, 3, false},
-	} {
-		if got := wrongCredential(c.answers, c.asked, c.due); got != c.want {
-			t.Errorf("%s: wrongCredential = %v, want %v", c.name, got, c.want)
+// checkedAt fails unless the person subject's last check at the login id
+// is status at at, or, with status "", unless none was recorded.
+func checkedAt(t *testing.T, f webFixture, id, subject, status string, at time.Time) {
+	t.Helper()
+	idn := identityOf(t, f, id, subject)
+	if status == "" {
+		if idn.LastCheckAt != nil {
+			t.Fatalf("a check of %s was recorded: %q at %v", subject, idn.LastCheck, idn.LastCheckAt)
 		}
+		return
+	}
+	if idn.LastCheck != status || idn.LastCheckAt == nil || !idn.LastCheckAt.Equal(at) {
+		t.Fatalf("the check of %s = %q at %v, want %q at %v", subject, idn.LastCheck, idn.LastCheckAt, status, at)
+	}
+}
+
+// One person due, and a token Slack finds nobody with: the pass asks about
+// up to three other bound people, none is found, and nobody is signed out.
+func TestOnePersonNotFoundWithAProbeFindingNobodySignsNobodyOut(t *testing.T) {
+	s := newSlackFlow(t, false)
+	f := s.f
+	bindTo(t, f, s.id, "alice", anna.ID)
+	now := time.Now()
+	for i, name := range []string{"bobby", "carol", "dave", "erin"} {
+		seedUser(t, f.db, name)
+		subject := []string{bob.ID, boss.ID, "U7", "U8"}[i]
+		bindTo(t, f, s.id, name, subject)
+		if err := f.db.RecordCheck(s.id, subject, "member", false, now.Add(-time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.fake.Blind(true)
+	if checked, revoked := f.hd.recheckDue(context.Background(), now); checked != 0 || revoked != 0 {
+		t.Fatalf("recheck = %d checked, %d revoked; want none", checked, revoked)
+	}
+	if code := meCode(t, f, f.aliceDevice); code != http.StatusOK {
+		t.Fatalf("alice's device token = %d, want 200", code)
+	}
+	checkedAt(t, f, s.id, anna.ID, "", now)
+	if since := unknownSince(t, f, s.id); since == nil || !since.Equal(now) {
+		t.Fatalf("unknownSince = %v, want %v", since, now)
+	}
+	if asked := s.fake.InfoAsked(); len(asked) != 4 || asked[0] != anna.ID {
+		t.Fatalf("users.info was asked about %v, want alice's person and three probes", asked)
+	}
+}
+
+// One person due and truly gone, another bound person a member: the probe
+// finds the member, which proves the token, and the person gone is signed
+// out.
+func TestAProbeThatFindsAMemberProvesTheToken(t *testing.T) {
+	s := newSlackFlow(t, false)
+	f := s.f
+	bindTo(t, f, s.id, "alice", "UGONE")
+	seedUser(t, f.db, "bobby")
+	bindTo(t, f, s.id, "bobby", bob.ID)
+	now := time.Now()
+	if err := f.db.RecordCheck(s.id, bob.ID, "member", false, now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if checked, revoked := f.hd.recheckDue(context.Background(), now); checked != 1 || revoked != 1 {
+		t.Fatalf("recheck = %d checked, %d revoked; want 1 and 1", checked, revoked)
+	}
+	if code := meCode(t, f, f.aliceDevice); code != http.StatusUnauthorized {
+		t.Fatalf("alice's device token = %d, want 401", code)
+	}
+	checkedAt(t, f, s.id, "UGONE", "deactivated", now)
+	checkedAt(t, f, s.id, bob.ID, "member", now)
+}
+
+// Deleted people are people Slack found: three due and all deleted are all
+// signed out with no probe.
+func TestDeletedPeopleAreSignedOutWithoutAProbe(t *testing.T) {
+	s := newSlackFlow(t, false)
+	f := s.f
+	toks := map[string]string{"alice": f.aliceDevice}
+	for i, name := range []string{"alice", "bobby", "carol"} {
+		if name != "alice" {
+			toks[name] = seedUser(t, f.db, name)
+		}
+		u := slacktest.User{ID: []string{"UD1", "UD2", "UD3"}[i], TeamID: slacktest.Team, Name: name, Deleted: true}
+		s.fake.AddUser(u)
+		bindTo(t, f, s.id, name, u.ID)
+	}
+	if checked, revoked := f.hd.recheckDue(context.Background(), time.Now()); checked != 3 || revoked != 3 {
+		t.Fatalf("recheck = %d checked, %d revoked; want 3 and 3", checked, revoked)
+	}
+	for name, tok := range toks {
+		if code := meCode(t, f, tok); code != http.StatusUnauthorized {
+			t.Fatalf("%s's device token = %d, want 401", name, code)
+		}
+	}
+	if asked := s.fake.InfoAsked(); len(asked) != 3 {
+		t.Fatalf("users.info was asked about %v, want the three due alone", asked)
+	}
+}
+
+// Two due, both not found, and nobody else bound to prove the token: nobody
+// is signed out.
+func TestTwoNotFoundWithNobodyToProbeSignNobodyOut(t *testing.T) {
+	s := newSlackFlow(t, false)
+	f := s.f
+	bobTok := seedUser(t, f.db, "bobby")
+	bindTo(t, f, s.id, "alice", "UGONE1")
+	bindTo(t, f, s.id, "bobby", "UGONE2")
+	now := time.Now()
+	if checked, revoked := f.hd.recheckDue(context.Background(), now); checked != 0 || revoked != 0 {
+		t.Fatalf("recheck = %d checked, %d revoked; want none", checked, revoked)
+	}
+	if meCode(t, f, f.aliceDevice) != http.StatusOK || meCode(t, f, bobTok) != http.StatusOK {
+		t.Fatal("someone was signed out with nothing proving the token")
+	}
+	checkedAt(t, f, s.id, "UGONE1", "", now)
+	if since := unknownSince(t, f, s.id); since == nil || !since.Equal(now) {
+		t.Fatalf("unknownSince = %v, want %v", since, now)
+	}
+}
+
+// With nobody due, a login marked silent asks about one bound person, so
+// the mark goes once the directory answers and never outlives the outage;
+// a login with nobody bound drops the mark.
+func TestAStaleUnknownMarkIsCheckedWhenNobodyIsDue(t *testing.T) {
+	s := newSlackFlow(t, false)
+	f := s.f
+	now := time.Now()
+	earlier := now.Add(-time.Hour)
+	if err := f.db.SetProviderUnknownSince(s.id, &earlier); err != nil {
+		t.Fatal(err)
+	}
+	f.hd.recheckDue(context.Background(), now)
+	if since := unknownSince(t, f, s.id); since != nil {
+		t.Fatalf("unknownSince with nobody bound = %v, want cleared", since)
+	}
+
+	bindTo(t, f, s.id, "alice", anna.ID)
+	if err := f.db.RecordCheck(s.id, anna.ID, "member", false, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.SetProviderUnknownSince(s.id, &earlier); err != nil {
+		t.Fatal(err)
+	}
+	s.fake.Down(true)
+	f.hd.recheckDue(context.Background(), now.Add(time.Minute))
+	if since := unknownSince(t, f, s.id); since == nil || !since.Equal(earlier) {
+		t.Fatalf("unknownSince while Slack is down = %v, want %v kept", since, earlier)
+	}
+	s.fake.Down(false)
+	f.hd.recheckDue(context.Background(), now.Add(2*time.Minute))
+	if since := unknownSince(t, f, s.id); since != nil {
+		t.Fatalf("unknownSince once Slack answers = %v, want cleared", since)
+	}
+	checkedAt(t, f, s.id, anna.ID, "member", now.Add(2*time.Minute))
+}
+
+// A pass waits its gap between two calls to the directory, and a context
+// that ends cuts the wait short with no answer.
+func TestTheRecheckWaitsBetweenCallsUntilItsContextEnds(t *testing.T) {
+	s := newSlackFlow(t, false)
+	_, roster, _, err := s.f.hd.logins.provider(s.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	asker := &rosterAsker{ctx: ctx, roster: roster, gap: time.Hour}
+	if status, _, _ := asker.ask(anna.ID); status != "member" {
+		t.Fatalf("the first call = %q, want member at once", status)
+	}
+	cancel()
+	began := time.Now()
+	if status, _, err := asker.ask(bob.ID); status != "unknown" || err == nil {
+		t.Fatalf("a call while the gap runs out its ended context = %q, %v; want unknown with the context's error", status, err)
+	}
+	if took := time.Since(began); took > 5*time.Second {
+		t.Fatalf("the wait took %v after its context ended", took)
+	}
+	if asked := s.fake.InfoAsked(); len(asked) != 1 {
+		t.Fatalf("users.info was asked about %v, want the first person alone", asked)
+	}
+	if s.f.hd.recheckGap != 0 || newHandler(testBackend(t), "2.0.0", testDomain(t), nil, Deployment{}).recheckGap != recheckGap {
+		t.Fatal("a serving handler does not wait recheckGap between calls")
 	}
 }

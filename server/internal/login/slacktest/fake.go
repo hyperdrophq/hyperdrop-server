@@ -74,6 +74,8 @@ type Fake struct {
 	slow       time.Duration
 	tamper     string
 	refuseMsg  string
+	blind      bool
+	infoAsked  []string
 }
 
 // New starts a fake Slack with one workspace (Team, TeamName) and nobody in it. With t it is
@@ -178,6 +180,21 @@ func (f *Fake) Slow(d time.Duration) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.slow = d
+}
+
+// Blind makes users.info answer user_not_found about everyone while blind is true, as Slack
+// answers a bot token of another workspace.
+func (f *Fake) Blind(blind bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.blind = blind
+}
+
+// InfoAsked answers the users users.info was asked about so far, in order.
+func (f *Fake) InfoAsked() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.infoAsked)
 }
 
 // RefuseMessages makes chat.postMessage refuse every message with the error code while code is
@@ -431,8 +448,9 @@ func (f *Fake) userObject(u User) map[string]any {
 func (f *Fake) usersInfo(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.infoAsked = append(f.infoAsked, r.Form.Get("user"))
 	u, ok := f.userLocked(r.Form.Get("user"))
-	if !ok {
+	if !ok || f.blind {
 		refuse(w, "user_not_found")
 		return
 	}

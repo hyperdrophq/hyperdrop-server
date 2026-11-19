@@ -220,11 +220,13 @@ func TestHealthReportsTheInstallChannel(t *testing.T) {
 	}
 	h := NewServer(testBackend(t), "1.19.0", dom, nil,
 		Deployment{DataDir: t.TempDir(), Channel: "synology"})
+	t.Cleanup(h.Drain)
 	if got := healthField(t, h, "channel"); got != "synology" {
 		t.Fatalf("channel = %v, want synology", got)
 	}
 
 	plain := NewServer(testBackend(t), "1.19.0", dom, nil, Deployment{DataDir: t.TempDir()})
+	t.Cleanup(plain.Drain)
 	if got := healthField(t, plain, "channel"); got != nil {
 		t.Fatalf("channel must be absent on a normal install, got %v", got)
 	}
@@ -240,6 +242,7 @@ func TestHealthReportsTheDSMPlatform(t *testing.T) {
 	for _, platform := range []string{"dsm7", "dsm6"} {
 		h := NewServer(testBackend(t), "1.46.0", dom, nil,
 			Deployment{DataDir: t.TempDir(), Channel: "synology", Platform: platform})
+		t.Cleanup(h.Drain)
 		if got := healthField(t, h, "platform"); got != platform {
 			t.Fatalf("platform = %v, want %s", got, platform)
 		}
@@ -253,6 +256,7 @@ func TestHealthOmitsUnknownPlatform(t *testing.T) {
 	}
 	h := NewServer(testBackend(t), "1.46.0", dom, nil,
 		Deployment{DataDir: t.TempDir(), Channel: "synology", Platform: "something-else"})
+	t.Cleanup(h.Drain)
 	if got := healthField(t, h, "platform"); got != nil {
 		t.Fatalf("unknown platform must be absent, got %v", got)
 	}

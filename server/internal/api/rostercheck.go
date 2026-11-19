@@ -19,7 +19,10 @@ import (
 // answers what cannot be read, says nothing about anyone: nobody is signed
 // out, nothing is recorded as a check, and the login records when its
 // directory stopped answering (unknown_since), which the first answer
-// clears; a day of that is told to the admins (pushlogin.go).
+// clears; a day of that is told to the admins (pushlogin.go). A person the
+// directory does not find at all is signed out only once the same pass has
+// proved the directory's credentials see the workspace (some answer found a
+// person), since a credential of another tenant finds nobody.
 
 const (
 	// recheckAge is how old a person's last answer may be before they are
@@ -40,13 +43,17 @@ const (
 	// unanswered before a login's pass stops: the directory is down, and the
 	// next pass tries again.
 	recheckSilentRun = 3
-	// recheckNotFoundFloor is how many people a pass must have asked about
-	// before the directory finding none of them reads as a credential of
-	// another tenant rather than as everyone gone (wrongCredential).
-	recheckNotFoundFloor = 3
+	// recheckProbes is how many other bound people a pass asks about, at
+	// most, to prove the directory's credentials see the workspace when the
+	// people due were all not found (probeRoster).
+	recheckProbes = 3
+	// recheckGap is the wait between two calls to a directory in one pass:
+	// recheckBatch calls fit recheckPassLimit without a burst.
+	recheckGap = 600 * time.Millisecond
 )
 
-// errFoundNobody is why a pass that wrongCredential judges answers nothing.
+// errFoundNobody is why a pass whose answers were all people the directory
+// does not find, with nothing proving its credentials, signs nobody out.
 var errFoundNobody = errors.New("the directory finds none of the people asked about, " +
 	"so its credentials may belong to another workspace; nobody was signed out")
 
@@ -138,12 +145,52 @@ type recheckAnswer struct {
 	notFound bool
 }
 
-// recheckLogin is recheckDue's pass over the login stored as stored.
+// rosterAsker asks one login's directory about people within a pass, gap
+// apart, and ends its wait with ctx.
+type rosterAsker struct {
+	ctx    context.Context
+	roster companylogin.Roster
+	gap    time.Duration
+	asked  int
+}
+
+// ask answers what the directory says about subject, whether that is a
+// person it does not find at all (login.ErrNotFound), and the error that
+// kept it from answering. Anything but a status is companylogin.StatusUnknown.
+func (a *rosterAsker) ask(subject string) (status companylogin.Status, notFound bool, err error) {
+	if a.asked > 0 && a.gap > 0 {
+		t := time.NewTimer(a.gap)
+		select {
+		case <-a.ctx.Done():
+			t.Stop()
+			return companylogin.StatusUnknown, false, a.ctx.Err()
+		case <-t.C:
+		}
+	}
+	a.asked++
+	status, err = a.roster.Check(a.ctx, companylogin.Identity{Subject: subject})
+	if status == "" {
+		status = companylogin.StatusUnknown
+	}
+	return status, status == companylogin.StatusDeactivated && errors.Is(err, companylogin.ErrNotFound), err
+}
+
+// found reports whether an answer is about a person the directory found:
+// any status but unknown, from a person it does not find at all.
+func found(status companylogin.Status, notFound bool) bool {
+	return status != companylogin.StatusUnknown && !notFound
+}
+
+// recheckLogin is recheckDue's pass over the login stored as stored. A pass
+// whose people due all came back not found, or that found nobody it asked
+// about, proves the credentials with probeRoster; without that proof it
+// signs nobody out, records nothing as a check and marks the directory
+// silent. A pass with nobody due and the directory marked silent asks about
+// one bound person, so the mark does not outlive the outage.
 func (h *handler) recheckLogin(ctx context.Context, stored metadb.LoginProvider, now time.Time) (checked, revoked int) {
 	defer func() {
 		if v := recover(); v != nil {
 			log.Printf("company login %s: the recheck stopped: %v", stored.ID, v)
-			checked, revoked = 0, 0
 		}
 	}()
 	_, roster, p, err := h.logins.provider(stored.ID)
@@ -166,7 +213,7 @@ func (h *handler) recheckLogin(ctx context.Context, stored metadb.LoginProvider,
 		log.Printf("company login %s: more than %d people are due a recheck; the next passes ask about the rest", p.ID, recheckBatch)
 		due = due[:recheckBatch]
 	}
-	if len(due) == 0 {
+	if len(due) == 0 && p.UnknownSince == nil {
 		return 0, 0
 	}
 	budget := h.recheckBudget
@@ -175,60 +222,92 @@ func (h *handler) recheckLogin(ctx context.Context, stored metadb.LoginProvider,
 	}
 	pctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
+	asker := &rosterAsker{ctx: pctx, roster: roster, gap: h.recheckGap}
+	if len(due) == 0 {
+		// Nobody is due, and the directory is marked silent: one bound
+		// person tells whether it answers now.
+		proved, none := h.probeRoster(asker, p, nil, 1, now)
+		if (proved || none) && ctx.Err() == nil {
+			h.setUnknownSince(p.ID, nil)
+		}
+		return 0, 0
+	}
 	var answers []recheckAnswer
 	var silence error
-	silent, asked := 0, 0
+	silent, proved := 0, false
+	skip := make([]string, 0, len(due))
+	for _, id := range due {
+		skip = append(skip, id.Subject)
+	}
 	for _, id := range due {
 		if pctx.Err() != nil || silent >= recheckSilentRun {
 			break
 		}
-		asked++
-		status, err := roster.Check(pctx, companylogin.Identity{Subject: id.Subject})
-		if status == companylogin.StatusUnknown || status == "" {
+		status, notFound, err := asker.ask(id.Subject)
+		if status == companylogin.StatusUnknown {
 			silent++
 			silence = err
 			continue
 		}
 		silent = 0
-		answers = append(answers, recheckAnswer{id.Subject, status, errors.Is(err, companylogin.ErrNotFound)})
+		answers = append(answers, recheckAnswer{id.Subject, status, notFound})
+		proved = proved || found(status, notFound)
+	}
+	if len(answers) > 0 && !proved {
+		proved, _ = h.probeRoster(asker, p, skip, recheckProbes, now)
 	}
 	if ctx.Err() != nil {
-		// The server is stopping: a pass cut short records nothing, since
-		// the answers it has may be too few to judge together, and the
+		// The server is stopping: a pass cut short records nothing, and the
 		// next process asks again.
 		return 0, 0
 	}
-	if wrongCredential(answers, asked, len(due)) {
+	switch {
+	case len(answers) == 0:
+		h.markUnknown(p, now, silence)
+		return 0, 0
+	case !proved:
 		h.markUnknown(p, now, errFoundNobody)
 		return 0, 0
 	}
 	checked, revoked = h.recordAnswers(p, answers, now)
-	switch {
-	case len(answers) > 0 && p.UnknownSince != nil:
+	if p.UnknownSince != nil {
 		h.setUnknownSince(p.ID, nil)
 		log.Printf("company login %s: the directory answers again", p.ID)
-	case len(answers) == 0:
-		h.markUnknown(p, now, silence)
 	}
 	return checked, revoked
 }
 
-// wrongCredential reports whether the answers a pass got, after asking
-// about asked of the due people it read, read as a directory credential of
-// another tenant: every answer is a person the directory does not find at
-// all, and the pass asked about at least recheckNotFoundFloor people or
-// stopped before asking about every one due. Only a pass that asked about
-// every one of fewer people than that signs out the people it does not find.
-func wrongCredential(answers []recheckAnswer, asked, due int) bool {
-	if len(answers) == 0 || (asked < recheckNotFoundFloor && asked == due) {
-		return false
+// probeRoster asks the login p's directory about up to limit bound people
+// outside skip, the ones last answered a member first and most recently
+// checked first (metadb.ProbeCandidates), until one is found, and answers
+// whether one was (proved: the directory's credentials see the workspace)
+// and whether there was nobody to ask. A member found is recorded as
+// checked at now; an answer of unknown, or a person not found, proves
+// nothing.
+func (h *handler) probeRoster(asker *rosterAsker, p metadb.LoginProvider, skip []string, limit int,
+	now time.Time) (proved, none bool) {
+	people, err := h.db.ProbeCandidates(p.ID, skip, limit)
+	if err != nil {
+		log.Printf("company login %s: the recheck could not read whom to ask: %v", p.ID, err)
+		return false, false
 	}
-	for _, a := range answers {
-		if !a.notFound {
-			return false
+	for _, id := range people {
+		if asker.ctx.Err() != nil {
+			break
 		}
+		status, notFound, _ := asker.ask(id.Subject)
+		if !found(status, notFound) {
+			continue
+		}
+		if status == companylogin.StatusMember {
+			if err := h.db.RecordCheck(p.ID, id.Subject, string(status), false, now); err != nil &&
+				!errors.Is(err, metadb.ErrNoSuchIdentity) {
+				log.Printf("company login %s: recording a recheck: %v", p.ID, err)
+			}
+		}
+		return true, false
 	}
-	return true
+	return false, len(people) == 0
 }
 
 // recordAnswers records each answer at now and signs out each person it

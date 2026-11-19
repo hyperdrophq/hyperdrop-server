@@ -90,16 +90,16 @@ func (h *handler) finishConnect(st metadb.LoginStart, p metadb.LoginProvider, id
 // password a non-administrator signs in with, so it asks what changing the
 // password asks: an account holding the marker has none to give
 // (provider-bound); then the caller's current password, and its code when
-// the account has a second factor (requireCurrentPasswordAndCode, after
-// the login is known to take a sign-in now, so that refusal spends no
-// code: provider-not-ready, or 404 for an unknown login; an administrator's
+// the account has a second factor (requireCurrentPasswordAndCode, after the
+// login is known to take a sign-in now, so that refusal spends no code:
+// provider-not-ready, or 404 for an unknown login; an administrator's
 // connect also goes on while the login owes its provider a new redirect
 // address, since that round trip is how the new address is proved,
-// readyLoginOwing). Only then is a
-// start of purpose connect naming the caller's account stored, capped as a
-// sign-in's (beginLogin), the sign-in cookie set to its state, answered
-// {"url": "<the provider's page>"} for the browser to go to. The callback
-// then binds the person (finishConnect) and lands on the account page.
+// readyLoginOwing). Only then is a start of purpose connect naming the
+// caller's account stored, capped as a sign-in's (beginLogin), the sign-in
+// cookie set to its state, answered {"url": "<the provider's page>"} for
+// the browser to go to. The callback then binds the person (finishConnect)
+// and lands on the account page.
 //
 // With parked it binds, with no second trip to the provider, the person a
 // sign-in parked at "connect" under the request's sign-in cookie
@@ -345,12 +345,11 @@ func (h *handler) unlink(w http.ResponseWriter, name, providerID string) {
 
 // boundMemberNow is the membership check a sign-in that no provider page
 // vouched for (a browser or a computer a phone approves) runs for the
-// account name: nil
-// for an account bound to no login, or bound to a login that vouches for
-// nobody now (off or without verified credentials: turning a login off
-// signs its accounts without a password out, and the others sign in with
-// their password); otherwise the login's directory must call the person a
-// member now (memberNow).
+// account name: nil for an account bound to no login, or bound to a login
+// that vouches for nobody now (off or without verified credentials: turning
+// a login off signs its accounts without a password out, and the others
+// sign in with their password); otherwise the login's directory must call
+// the person a member now (memberNow).
 func (h *handler) boundMemberNow(ctx context.Context, name string) error {
 	id, err := h.db.IdentityOf(name)
 	if errors.Is(err, metadb.ErrNoSuchIdentity) {

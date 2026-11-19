@@ -2,6 +2,7 @@ package metadb
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -632,5 +633,48 @@ func TestAccountIdentitiesCarryTheirProvider(t *testing.T) {
 	some, err := db.AccountIdentities("bob", "carol")
 	if err != nil || len(some) != 1 || len(some["bob"]) != 1 {
 		t.Fatalf("bob's and carol's identities = %+v, %v; want bob's alone", some, err)
+	}
+}
+
+// The people a recheck probes: the provider's bound people outside the ones
+// it skips, those last answered a member first, most recently checked first,
+// then the rest; another provider's never.
+func TestProbeCandidatesPutRecentMembersFirst(t *testing.T) {
+	db := openTest(t)
+	p := provisioned(t, db)
+	for _, name := range []string{"ann", "ben", "cat", "dan", "eve"} {
+		bindIdentity(t, db, p.ID, name, true)
+	}
+	for _, c := range []struct {
+		name, status string
+		at           time.Duration
+	}{{"ann", "member", time.Hour}, {"ben", "member", 3 * time.Hour}, {"cat", "deactivated", 4 * time.Hour}} {
+		if err := db.RecordCheck(p.ID, "sub-"+c.name, c.status, false, loginNow.Add(c.at)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	names := func(skip []string, limit int) []string {
+		t.Helper()
+		ids, err := db.ProbeCandidates(p.ID, skip, limit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := []string{}
+		for _, id := range ids {
+			out = append(out, id.Username)
+		}
+		return out
+	}
+	if got := names(nil, 3); !slices.Equal(got, []string{"ben", "ann", "cat"}) {
+		t.Fatalf("probes = %v, want ben, ann, cat", got)
+	}
+	if got := names([]string{"sub-ben", "sub-cat"}, 3); !slices.Equal(got, []string{"ann", "dan", "eve"}) {
+		t.Fatalf("probes skipping ben and cat = %v, want ann, dan, eve", got)
+	}
+	if got := names(nil, 1); !slices.Equal(got, []string{"ben"}) {
+		t.Fatalf("one probe = %v, want ben", got)
+	}
+	if got, err := db.ProbeCandidates("other", nil, 3); err != nil || len(got) != 0 {
+		t.Fatalf("another provider's probes = %v, %v", got, err)
 	}
 }

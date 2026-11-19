@@ -283,8 +283,12 @@ workspace) is signed out of every device and browser; the account, its shares an
 A directory that does not answer, answers too slowly or answers what cannot be read says nothing
 about anyone: nobody is signed out, and the login's `unknownSince` records when it stopped
 answering until it answers again; a day of that is pushed to every administrator
-(`loginChecksFailing`). A pass in which the directory found none of at least 3 people it was asked
-about (what a bot token of another workspace gets) signs nobody out and counts as no answer. A
+(`loginChecksFailing`). A person the directory does not find at all (what a bot token of another
+workspace gets for everyone) is signed out only when the same pass found someone: when every
+answer is "not found", up to 3 other people signed in through the login are asked about, and if
+none of them is found either, nobody is signed out and the pass counts as no answer. With nobody
+due while the login is marked as not answering, one person is asked about so the mark goes once
+the directory answers. A
 computer or a browser a phone approves for a bound account is asked about when it collects its
 sign-in.
 

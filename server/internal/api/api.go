@@ -139,6 +139,10 @@ type handler struct {
 	// recheckBudget bounds one login's recheck pass; zero is
 	// recheckPassLimit.
 	recheckBudget time.Duration
+	// recheckGap is the wait between two calls to a directory in one recheck
+	// pass, recheckGap (the constant) for a serving handler; zero waits
+	// none.
+	recheckGap time.Duration
 }
 
 func (h *handler) routes() http.Handler {

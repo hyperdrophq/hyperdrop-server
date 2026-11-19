@@ -41,6 +41,7 @@ func setUpSlack(t *testing.T, f webFixture, autoCreate bool) (*slacktest.Fake, s
 		fake.AddUser(u)
 	}
 	f.hd.logins = newLoginRegistry(f.db, fake.Endpoints())
+	f.hd.recheckGap = 0
 	now := time.Now()
 	if err := f.db.TurnTeamsOn(false, nil, metadb.DefaultAdminName, now); err != nil {
 		t.Fatal(err)

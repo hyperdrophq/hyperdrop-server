@@ -238,6 +238,40 @@ func (db *DB) DueForCheck(providerID string, olderThan time.Time, limit int) (ou
 	return out, err
 }
 
+// ProbeCandidates answers up to limit of the provider's identities whose
+// subject is not in skip: the ones whose last answer was a member first,
+// most recently checked first, then the rest, most recently checked first
+// and never-checked last. A recheck asks about them to tell whether the
+// provider's directory finds anyone at all.
+func (db *DB) ProbeCandidates(providerID string, skip []string, limit int) (out []Identity, err error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	skipped := make(map[string]bool, len(skip))
+	for _, s := range skip {
+		skipped[s] = true
+	}
+	err = db.read(func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT `+identityCols+` FROM user_identities WHERE provider_id = ?
+			ORDER BY coalesce(last_check = 'member', 0) DESC, last_check_at IS NULL, last_check_at DESC, subject
+			LIMIT ?`, providerID, limit+len(skipped))
+		if err != nil {
+			return err
+		}
+		return eachRow(rows, func() error {
+			id, err := scanIdentity(rows)
+			if err != nil {
+				return err
+			}
+			if !skipped[id.Subject] && len(out) < limit {
+				out = append(out, id)
+			}
+			return nil
+		})
+	})
+	return out, err
+}
+
 // IdentitySignIn is a sign-in a company login vouched for, finishing on the
 // account the provider's subject is bound to.
 type IdentitySignIn struct {
