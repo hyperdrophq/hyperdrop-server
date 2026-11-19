@@ -2,6 +2,7 @@ package slack_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -50,7 +51,7 @@ func TestCheckAppliesTheMembershipRule(t *testing.T) {
 		{"guest", plain, "UGUEST", false, login.StatusGuest, false},
 		{"single-channel guest", plain, "USINGLE", false, login.StatusGuest, false},
 		{"deactivated", plain, "UGONE", false, login.StatusDeactivated, false},
-		{"no such user", plain, "UNOBODY", false, login.StatusDeactivated, false},
+		{"no such user", plain, "UNOBODY", false, login.StatusDeactivated, true},
 		{"invited", plain, "UINVITED", false, login.StatusNotInTenant, false},
 		{"bot", plain, "UBOT", false, login.StatusNotInTenant, false},
 		{"Slack Connect user", plain, "UCONNECT", false, login.StatusNotInTenant, false},
@@ -67,6 +68,11 @@ func TestCheckAppliesTheMembershipRule(t *testing.T) {
 			got, err := c.s.Check(context.Background(), login.Identity{Subject: c.subject})
 			if got != c.want || (err != nil) != c.err {
 				t.Fatalf("Check(%s) = %q, %v; want %q, error %v", c.subject, got, err, c.want, c.err)
+			}
+			// Only a person the directory does not find at all carries
+			// login.ErrNotFound beside its deactivated answer.
+			if notFound := errors.Is(err, login.ErrNotFound); notFound != (c.subject == "UNOBODY") {
+				t.Fatalf("Check(%s): error %v, want login.ErrNotFound only for a person Slack does not find", c.subject, err)
 			}
 		})
 	}

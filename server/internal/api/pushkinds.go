@@ -12,6 +12,12 @@ const (
 	// pushKindDomainChanged is the server's address changing, told to every
 	// admin (pushdomainchange.go): never muted and never left to a computer.
 	pushKindDomainChanged = "domainChanged"
+	// pushKindLoginFailing is a company login whose directory has not
+	// answered for a day, and pushKindLoginAddress one whose provider's app
+	// owes the server's new redirect address, each told to every admin
+	// (pushlogin.go): never muted and never left to a computer.
+	pushKindLoginFailing = "loginChecksFailing"
+	pushKindLoginAddress = "loginNeedsAddress"
 	// pushKindDeviceSignedIn is a computer a phone signed in
 	// (pushsignin.go): sent to every other registered device of the
 	// account whatever any computer's activity, and never muted.

@@ -92,7 +92,10 @@ func (h *handler) finishConnect(st metadb.LoginStart, p metadb.LoginProvider, id
 // (provider-bound); then the caller's current password, and its code when
 // the account has a second factor (requireCurrentPasswordAndCode, after
 // the login is known to take a sign-in now, so that refusal spends no
-// code: provider-not-ready, or 404 for an unknown login). Only then is a
+// code: provider-not-ready, or 404 for an unknown login; an administrator's
+// connect also goes on while the login owes its provider a new redirect
+// address, since that round trip is how the new address is proved,
+// readyLoginOwing). Only then is a
 // start of purpose connect naming the caller's account stored, capped as a
 // sign-in's (beginLogin), the sign-in cookie set to its state, answered
 // {"url": "<the provider's page>"} for the browser to go to. The callback
@@ -131,7 +134,7 @@ func (h *handler) connectIdentity(w http.ResponseWriter, r *http.Request) {
 		writeStepUpRequired(w)
 		return
 	}
-	prov, _, p, err := h.readyLogin(r.PathValue("provider"))
+	prov, _, p, err := h.readyLoginOwing(r.PathValue("provider"), u.IsAdmin())
 	if err != nil {
 		writeRefusal(w, err)
 		return
@@ -341,7 +344,8 @@ func (h *handler) unlink(w http.ResponseWriter, name, providerID string) {
 }
 
 // boundMemberNow is the membership check a sign-in that no provider page
-// vouched for (a browser a phone approves) runs for the account name: nil
+// vouched for (a browser or a computer a phone approves) runs for the
+// account name: nil
 // for an account bound to no login, or bound to a login that vouches for
 // nobody now (off or without verified credentials: turning a login off
 // signs its accounts without a password out, and the others sign in with

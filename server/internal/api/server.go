@@ -35,12 +35,14 @@ type Server struct {
 
 // Drain releases every parked long-poll (the share watch and the stream job
 // polls) and makes later ones answer immediately. It also stops the pusher,
-// after any send in flight, writes every visit still pending, so a
-// shutdown loses none, and stops the duplicates' copies (duplicate.go).
+// after any send in flight, and the membership recheck, ending its calls to
+// a directory, writes every visit still pending, so a shutdown loses none,
+// and stops the duplicates' copies (duplicate.go).
 func (s *Server) Drain() {
 	if s.h.push != nil {
 		s.h.push.stop()
 	}
+	s.h.stopRechecks()
 	s.drainOnce.Do(func() { close(s.h.watch.drain) })
 	s.h.liveShareReg.Drain()
 	s.h.visits.close()
@@ -145,12 +147,14 @@ type Deployment struct {
 }
 
 // NewServer is New plus the install-side settings dep carries. It starts the
-// visit-flusher goroutine and, with push on, the pusher, so it is the
-// constructor for a server a client actually reaches.
+// visit-flusher goroutine, the company logins' membership recheck
+// (rostercheck.go) and, with push on, the pusher, so it is the constructor
+// for a server a client actually reaches.
 func NewServer(b Backend, version string, dom *domain.Manager, upd *ddns.Updater, dep Deployment) *Server {
 	h := newHandler(b, version, dom, upd, dep)
 	go h.visits.run(visitFlushInterval)
 	h.updates.Start()
+	h.startRechecks()
 	if h.push != nil {
 		h.push.start()
 	}
@@ -240,6 +244,7 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 			h.push.domain = func() (domainconn.Facts, string) { return ddnsFacts(upd) }
 		}
 		h.push.updates = func() []updatenotice.Notice { return h.updates.Facts().Notices }
+		h.push.logins = h.loginFacts
 		h.push.domainChanges = func() []domainconn.ChangeNotice {
 			list, err := h.db.DomainChanges(time.Now())
 			if err != nil {

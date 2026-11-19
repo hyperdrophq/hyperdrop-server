@@ -38,8 +38,10 @@ type tenantOut struct {
 }
 
 // providerOut is a company login as the admin screens read it: every stored
-// field but the secrets, how many accounts sign in with it alone
-// (accounts, the ones turning it off signs out), and, while the server can
+// field but the secrets, with needsRedirect the redirect address its
+// provider's app must be given before it takes a sign-in again
+// (newRedirect, worked out at each read), how many accounts sign in with it
+// alone (accounts, the ones turning it off signs out), and, while the server can
 // host the setup, its redirect address, its app's manifest and the link that
 // creates the app (notReady names what is missing otherwise). While pasted
 // credentials wait for the administrator, pendingWorkspace names the
@@ -86,7 +88,7 @@ func (h *handler) providerOut(p metadb.LoginProvider) (providerOut, error) {
 	out := providerOut{ID: p.ID, Kind: p.Kind, Name: providerKindNames[p.Kind], Label: p.Label, Issuer: p.Issuer,
 		ClientID: p.ClientID, EnterpriseID: p.EnterpriseID, AutoCreate: p.AutoCreate, Enabled: p.Enabled,
 		DefaultQuotaBytes: p.DefaultQuotaBytes, CreatedAt: p.CreatedAt, VerifiedAt: p.VerifiedAt,
-		HasCredentials: p.HasCredentials, HasPending: p.HasPending, NeedsRedirect: p.NeedsRedirect,
+		HasCredentials: p.HasCredentials, HasPending: p.HasPending, NeedsRedirect: h.newRedirect(p),
 		UnknownSince: p.UnknownSince, Tenants: []tenantOut{}, VerifiedRedirectURL: p.RedirectURL, MatchDone: p.MatchDone}
 	for _, t := range p.Tenants {
 		out.Tenants = append(out.Tenants, tenantOut{t.ID, t.Label})
@@ -206,36 +208,45 @@ func (h *handler) createLoginProvider(w http.ResponseWriter, r *http.Request) {
 }
 
 // patchLoginProvider is PATCH /api/login-providers/{id} {"autoCreate",
-// "defaultQuotaBytes", "matchDone", "enabled", "currentPassword", "totp"},
-// any of the first four. In order: a quota below 0 or nothing to change is
-// 400 invalid; an unknown login 404; auto-create turned on while the match
-// step is not done (matchDone, stored or sent) and an account of the
-// Everyone group that is no administrator has no identity is 409
-// match-first; "enabled": true is refused 409 teams-off while Teams is off
-// and provider-not-ready without verified credentials or with the server
-// unable to host the login (setupBase). A change of "enabled" then takes the
+// "defaultQuotaBytes", "matchDone", "enabled", "redirectDone",
+// "currentPassword", "totp"}, any of the first five. In order: a quota below
+// 0, "redirectDone" sent false or nothing to change is 400 invalid; an
+// unknown login 404; auto-create turned on while the match step is not done
+// (matchDone, stored or sent) and an account of the Everyone group that is
+// no administrator has no identity is 409 match-first; "enabled": true is
+// refused 409 teams-off while Teams is off and provider-not-ready without
+// verified credentials or with the server unable to host the login
+// (setupBase); "redirectDone" while the login owes its provider a new
+// redirect address (newRedirect) that no administrator's connect has come
+// back through since (proveRedirect) is provider-not-ready with the reason
+// "untested". A change of "enabled" or "redirectDone" then takes the
 // step-up. Turning the login off signs out every account that signs in with
 // it alone (never an administrator); turning it on, once that is stored,
 // sends the sign-in link to every pick not yet sent it
-// (messageWaitingPicks; a failed message never undoes it). The answer is
-// providerOut, with "signedOut" (how many) when "enabled" was sent false,
-// and "messaged" (how many) and "notMessaged" (the subjects the link did
-// not reach) when it was sent true.
+// (messageWaitingPicks; a failed message never undoes it). "redirectDone"
+// records the proved address as the one the provider's app takes, which
+// shows the login again, and clears the address told to the admins; with
+// nothing owed it changes nothing. The answer is providerOut, with
+// "signedOut" (how many) when "enabled" was sent false, and "messaged" (how
+// many) and "notMessaged" (the subjects the link did not reach) when it was
+// sent true.
 func (h *handler) patchLoginProvider(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		AutoCreate        *bool  `json:"autoCreate"`
 		DefaultQuotaBytes *int64 `json:"defaultQuotaBytes"`
 		MatchDone         *bool  `json:"matchDone"`
 		Enabled           *bool  `json:"enabled"`
+		RedirectDone      *bool  `json:"redirectDone"`
 		stepUpCreds
 	}
 	if !decodeJSONBody(w, r, 64<<10, &req) {
 		return
 	}
-	if (req.AutoCreate == nil && req.DefaultQuotaBytes == nil && req.MatchDone == nil && req.Enabled == nil) ||
-		(req.DefaultQuotaBytes != nil && *req.DefaultQuotaBytes < 0) {
+	if (req.AutoCreate == nil && req.DefaultQuotaBytes == nil && req.MatchDone == nil && req.Enabled == nil &&
+		req.RedirectDone == nil) || (req.DefaultQuotaBytes != nil && *req.DefaultQuotaBytes < 0) ||
+		(req.RedirectDone != nil && !*req.RedirectDone) {
 		writeErrorCode(w, http.StatusBadRequest, "invalid",
-			`expected any of {"autoCreate": bool, "defaultQuotaBytes": <bytes>, "matchDone": bool, "enabled": bool}`)
+			`expected any of {"autoCreate": bool, "defaultQuotaBytes": <bytes>, "matchDone": bool, "enabled": bool, "redirectDone": true}`)
 		return
 	}
 	id := r.PathValue("id")
@@ -273,10 +284,24 @@ func (h *handler) patchLoginProvider(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if req.Enabled != nil && !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
+	owed := ""
+	if req.RedirectDone != nil {
+		if owed = h.newRedirect(p); owed != "" && h.logins.provedRedirect(id) != owed {
+			writeRefusal(w, redirectUntested(p.Label))
+			return
+		}
+	}
+	if (req.Enabled != nil || req.RedirectDone != nil) && !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
 	defer h.logins.forget(id)
+	if req.RedirectDone != nil && owed != "" {
+		if err := h.db.SetProviderRedirect(id, owed); err != nil {
+			writeRefusal(w, err)
+			return
+		}
+		h.logins.dropProof(id)
+	}
 	if req.MatchDone != nil {
 		if err := h.db.SetProviderMatchDone(id, *req.MatchDone); err != nil {
 			writeRefusal(w, err)

@@ -229,14 +229,20 @@ func TestLoginOptionsListsOnlyAReadyProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := s.f.db.SetNeedsRedirect(s.id, "https://new.example/login/"+s.id+"/callback"); err != nil {
+	// Credentials verified with another redirect address than the server's
+	// owe the provider the new one.
+	if err := s.f.db.SetProviderCredentials(s.id, slacktest.ClientID, providerLabel, "",
+		[]metadb.LoginTenant{{ID: slacktest.Team, Label: slacktest.TeamName}},
+		metadb.ProviderSecrets{ClientSecret: slacktest.ClientSecret, RosterToken: slacktest.BotToken},
+		"https://old.example/login/"+s.id+"/callback", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if got := options(); len(got) != 0 {
 		t.Fatalf("a provider that needs its redirect address is listed: %v", got)
 	}
-	if err := s.f.db.SetNeedsRedirect(s.id, ""); err != nil {
-		t.Fatal(err)
+	verified(t, s)
+	if got := options(); len(got) != 1 {
+		t.Fatalf("a provider verified with the server's redirect address is not listed: %v", got)
 	}
 
 	if _, err := s.f.db.ClearProviderCredentials(s.id); err != nil {

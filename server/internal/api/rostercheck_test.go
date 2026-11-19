@@ -1,0 +1,609 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"hyperdrop/server/internal/housekeep"
+	"hyperdrop/server/internal/login/slacktest"
+	"hyperdrop/server/internal/metadb"
+	"hyperdrop/server/internal/pushrelay"
+)
+
+// The membership recheck, the notices a company login sends its admins, and
+// what a change of the server's address does to a company login.
+
+// bindTo binds the account name to subject at the login id, the way a
+// sign-in binds a non-administrator: the password gives way to the marker.
+func bindTo(t *testing.T, f webFixture, id, name, subject string) {
+	t.Helper()
+	if err := f.db.BindIdentity(metadb.Identity{ProviderID: id, Subject: subject, Username: name}, true, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// meCode is what GET /api/me answers the device token tok.
+func meCode(t *testing.T, f webFixture, tok string) int {
+	t.Helper()
+	return doReq(t, f.h, "GET", "/api/me", tok, "").Code
+}
+
+// identityOf is the identity the person subject is bound as at the login id.
+func identityOf(t *testing.T, f webFixture, id, subject string) metadb.Identity {
+	t.Helper()
+	idn, err := f.db.IdentityBySubject(id, subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return idn
+}
+
+// unknownSince is when the login id's directory stopped answering, nil
+// while it answers.
+func unknownSince(t *testing.T, f webFixture, id string) *time.Time {
+	t.Helper()
+	p, err := f.db.LoginProvider(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p.UnknownSince
+}
+
+func TestRecheckSignsOutALeaver(t *testing.T) {
+	s := newSlackFlow(t, false)
+	f := s.f
+	bindTo(t, f, s.id, "alice", anna.ID)
+	now := time.Now()
+	_, session, err := f.db.MintWebSessionForIdentity(metadb.IdentitySignIn{ProviderID: s.id, Subject: anna.ID,
+		Username: "alice", Label: webSignInLabelPrefix + "test"}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := doReq(t, f.h, "POST", "/api/shares", f.aliceDevice, `{"name":"report"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("alice's share = %d %s", rec.Code, rec.Body)
+	}
+	var share struct{ ID string }
+	unmarshal(t, rec, &share)
+	slug := uploadGetSlugAs(t, f.h, f.aliceDevice, share.ID, "a.txt", "hello")
+	if rec := f.req(t, "GET", "/api/me", session, ""); rec.Code != http.StatusOK {
+		t.Fatalf("alice's web session before the recheck = %d %s", rec.Code, rec.Body)
+	}
+
+	gone := anna
+	gone.Deleted = true
+	s.fake.AddUser(gone)
+	if checked, revoked := f.hd.recheckDue(context.Background(), now); checked != 1 || revoked != 1 {
+		t.Fatalf("recheck = %d checked, %d revoked; want 1 and 1", checked, revoked)
+	}
+	if code := meCode(t, f, f.aliceDevice); code != http.StatusUnauthorized {
+		t.Fatalf("alice's device token after the recheck = %d, want 401", code)
+	}
+	if rec := f.req(t, "GET", "/api/me", session, ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("alice's web session after the recheck = %d, want 401", rec.Code)
+	}
+	if idn := identityOf(t, f, s.id, anna.ID); idn.LastCheck != "deactivated" || idn.LastCheckAt == nil || !idn.LastCheckAt.Equal(now) {
+		t.Fatalf("the recorded check = %q at %v, want deactivated at %v", idn.LastCheck, idn.LastCheckAt, now)
+	}
+	// The account and its links stay.
+	if u, err := f.db.User("alice"); err != nil || !u.Active(time.Now()) {
+		t.Fatalf("alice after the recheck: %+v, %v", u, err)
+	}
+	r := httptest.NewRequest("GET", "/download/"+share.ID+"/"+slug, nil)
+	r.Host = ShareHost(webAppHost)
+	pub := httptest.NewRecorder()
+	f.h.ServeHTTP(pub, r)
+	if pub.Code != http.StatusOK || pub.Body.String() != "hello" {
+		t.Fatalf("alice's public link after the recheck = %d %q, want 200", pub.Code, pub.Body)
+	}
+}
+
+// Slack down, too slow or answering junk is no answer about anyone: nobody
+// is signed out and nothing is recorded as a check, the login records when
+// its directory stopped answering, and the first answer clears that.
+func TestRecheckKeepsPeopleWhenSlackIsDown(t *testing.T) {
+	s := newSlackFlow(t, false)
+	f := s.f
+	bindTo(t, f, s.id, "alice", anna.ID)
+	// Even a person who left is kept while the directory says nothing.
+	gone := anna
+	gone.Deleted = true
+	s.fake.AddUser(gone)
+	junk := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"ok":true,"user":{"id":"` + anna.ID + `","deleted":"maybe"}}`))
+	}))
+	t.Cleanup(junk.Close)
+	junkAt := s.fake.Endpoints()
+	junkAt.APIBase = junk.URL + "/"
+	start := time.Now()
+	for i, c := range []struct {
+		name        string
+		break_, fix func()
+	}{
+		{"down", func() { s.fake.Down(true) }, func() { s.fake.Down(false) }},
+		{"slow", func() { s.fake.Slow(time.Minute); f.hd.recheckBudget = 300 * time.Millisecond },
+			func() { s.fake.Slow(0); f.hd.recheckBudget = 0 }},
+		{"junk", func() { f.hd.logins = newLoginRegistry(f.db, junkAt) },
+			func() { f.hd.logins = newLoginRegistry(f.db, s.fake.Endpoints()) }},
+	} {
+		c.break_()
+		began := time.Now()
+		checked, revoked := f.hd.recheckDue(context.Background(), start.Add(time.Duration(i)*time.Minute))
+		c.fix()
+		if checked != 0 || revoked != 0 {
+			t.Fatalf("%s: recheck = %d checked, %d revoked; want none", c.name, checked, revoked)
+		}
+		if took := time.Since(began); took > 10*time.Second {
+			t.Fatalf("%s: the recheck took %v", c.name, took)
+		}
+		if code := meCode(t, f, f.aliceDevice); code != http.StatusOK {
+			t.Fatalf("%s: alice's device token = %d, want 200", c.name, code)
+		}
+		if idn := identityOf(t, f, s.id, anna.ID); idn.LastCheckAt != nil {
+			t.Fatalf("%s: a check was recorded: %q at %v", c.name, idn.LastCheck, idn.LastCheckAt)
+		}
+		// The login keeps the moment its directory first stopped answering.
+		if since := unknownSince(t, f, s.id); since == nil || !since.Equal(start) {
+			t.Fatalf("%s: unknownSince = %v, want %v", c.name, since, start)
+		}
+	}
+
+	s.fake.AddUser(anna)
+	if checked, revoked := f.hd.recheckDue(context.Background(), start.Add(time.Hour)); checked != 1 || revoked != 0 {
+		t.Fatalf("recheck once Slack answers = %d checked, %d revoked; want 1 and 0", checked, revoked)
+	}
+	if since := unknownSince(t, f, s.id); since != nil {
+		t.Fatalf("unknownSince after an answer = %v, want cleared", since)
+	}
+}
+
+// Slack answers user_not_found for a person a bot token of another
+// workspace cannot see, so a pass in which every person checked comes back
+// not found signs nobody out: the token reads as wrong, not the people as
+// gone.
+func TestRecheckWithAWrongTokenSignsNobodyOut(t *testing.T) {
+	s := newSlackFlow(t, false)
+	f := s.f
+	bindTo(t, f, s.id, "alice", anna.ID)
+	bobTok, carolTok := seedUser(t, f.db, "bobby"), seedUser(t, f.db, "carol")
+	bindTo(t, f, s.id, "bobby", bob.ID)
+	bindTo(t, f, s.id, "carol", "U7")
+	// Another workspace's directory: it finds nobody.
+	other := slacktest.New(t)
+	f.hd.logins = newLoginRegistry(f.db, other.Endpoints())
+	now := time.Now()
+	if checked, revoked := f.hd.recheckDue(context.Background(), now); checked != 0 || revoked != 0 {
+		t.Fatalf("recheck with a token that sees nobody = %d checked, %d revoked; want none", checked, revoked)
+	}
+	for name, tok := range map[string]string{"alice": f.aliceDevice, "bobby": bobTok, "carol": carolTok} {
+		if code := meCode(t, f, tok); code != http.StatusOK {
+			t.Fatalf("%s's device token = %d, want 200", name, code)
+		}
+	}
+	for _, subject := range []string{anna.ID, bob.ID, "U7"} {
+		if idn := identityOf(t, f, s.id, subject); idn.LastCheckAt != nil {
+			t.Fatalf("a check of %s was recorded: %q", subject, idn.LastCheck)
+		}
+	}
+	if since := unknownSince(t, f, s.id); since == nil || !since.Equal(now) {
+		t.Fatalf("unknownSince = %v, want %v", since, now)
+	}
+
+	// Once one person answers as a member, the token sees the workspace, and
+	// the people it does not find are gone.
+	other.AddUser(anna)
+	if checked, revoked := f.hd.recheckDue(context.Background(), now.Add(time.Minute)); checked != 3 || revoked != 2 {
+		t.Fatalf("recheck with one member answering = %d checked, %d revoked; want 3 and 2", checked, revoked)
+	}
+	if meCode(t, f, f.aliceDevice) != http.StatusOK || meCode(t, f, bobTok) != http.StatusUnauthorized ||
+		meCode(t, f, carolTok) != http.StatusUnauthorized {
+		t.Fatal("not only the people Slack does not find were signed out")
+	}
+	if since := unknownSince(t, f, s.id); since != nil {
+		t.Fatalf("unknownSince after an answer = %v, want cleared", since)
+	}
+}
+
+func TestRecheckSkipsFreshChecks(t *testing.T) {
+	s := newSlackFlow(t, false)
+	f := s.f
+	bindTo(t, f, s.id, "alice", anna.ID)
+	now := time.Now()
+	if err := f.db.RecordCheck(s.id, anna.ID, "member", false, now); err != nil {
+		t.Fatal(err)
+	}
+	gone := anna
+	gone.Deleted = true
+	s.fake.AddUser(gone)
+	if checked, revoked := f.hd.recheckDue(context.Background(), now.Add(4*time.Hour-time.Minute)); checked != 0 || revoked != 0 {
+		t.Fatalf("recheck of a check younger than 4 hours = %d checked, %d revoked; want none", checked, revoked)
+	}
+	if code := meCode(t, f, f.aliceDevice); code != http.StatusOK {
+		t.Fatalf("alice's device token = %d, want 200", code)
+	}
+	if checked, revoked := f.hd.recheckDue(context.Background(), now.Add(4*time.Hour+time.Minute)); checked != 1 || revoked != 1 {
+		t.Fatalf("recheck of a check older than 4 hours = %d checked, %d revoked; want 1 and 1", checked, revoked)
+	}
+	if code := meCode(t, f, f.aliceDevice); code != http.StatusUnauthorized {
+		t.Fatalf("alice's device token after the recheck = %d, want 401", code)
+	}
+}
+
+// pushLogin is a Teams server on webAppHost with push on and a company
+// login reaching a fake Slack: the seeded admin's device registered as
+// entry-a, alice's as entry-1.
+func pushLogin(t *testing.T) (*pushRig, slackFlow) {
+	t.Helper()
+	f := newWebFixtureWith(t, webAppHost, nil, testRelay)
+	fake, id := setUpSlack(t, f, false)
+	r := &pushRig{t: t, hd: f.hd, relay: &fakeRelay{}, tok: f.aliceDevice}
+	r.adopt(f.hd.push)
+	r.phone, _ = phoneKey(t)
+	r.register(f.aliceDevice, "entry-1")
+	r.register(testToken, "entry-a")
+	return r, slackFlow{f: f, fake: fake, id: id}
+}
+
+// ofKind is the messages of sent whose kind is kind.
+func ofKind(r *pushRig, sent []pushrelay.Message, kind string) []pushrelay.Message {
+	var out []pushrelay.Message
+	for _, m := range sent {
+		if r.open(m).Kind == kind {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func TestTwentyFourHoursOfUnknownPushesAdminsOnce(t *testing.T) {
+	r, s := pushLogin(t)
+	bindTo(t, s.f, s.id, "alice", anna.ID)
+	r.pass()
+	s.fake.Down(true)
+	start := time.Now()
+	s.f.hd.recheckDue(context.Background(), start)
+	r.ahead = 23 * time.Hour
+	if sent := ofKind(r, r.pass(), pushKindLoginFailing); len(sent) != 0 {
+		t.Fatalf("pushed %d after 23 hours, want none before a day", len(sent))
+	}
+	r.ahead = 24*time.Hour + time.Minute
+	sent := ofKind(r, r.pass(), pushKindLoginFailing)
+	if len(sent) != 1 || r.open(sent[0]).Tag != "entry-a" {
+		t.Fatalf("pushed %d, want one to the admin's device alone", len(sent))
+	}
+	m := r.open(sent[0])
+	if !strings.Contains(m.Title, providerLabel) || !strings.Contains(m.Body, providerLabel) || strings.Contains(m.Title+m.Body, "Slack") ||
+		m.Thread != "company-login" || !strings.HasPrefix(sent[0].CollapseID, "cl-") {
+		t.Fatalf("message %+v collapse %q", m, sent[0].CollapseID)
+	}
+	if again := r.pass(); len(again) != 0 {
+		t.Fatalf("the notice was pushed again: %d", len(again))
+	}
+
+	// An answer ends the outage; the next outage is told again a day after
+	// it starts.
+	s.fake.Down(false)
+	s.f.hd.recheckDue(context.Background(), start.Add(25*time.Hour))
+	if since := unknownSince(t, s.f, s.id); since != nil {
+		t.Fatalf("unknownSince after an answer = %v", since)
+	}
+	s.fake.Down(true)
+	s.f.hd.recheckDue(context.Background(), start.Add(30*time.Hour))
+	r.ahead = 54*time.Hour + time.Minute
+	if sent := ofKind(r, r.pass(), pushKindLoginFailing); len(sent) != 1 {
+		t.Fatalf("a new outage pushed %d, want one", len(sent))
+	}
+	if again := r.pass(); len(again) != 0 {
+		t.Fatalf("the new outage's notice was pushed again: %d", len(again))
+	}
+}
+
+// verified records the server's current redirect address as the one the
+// login id's credentials were verified with, as saving them over the API
+// does, and answers it.
+func verified(t *testing.T, s slackFlow) string {
+	t.Helper()
+	redirect, err := s.f.hd.redirectURL(s.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.f.db.SetProviderCredentials(s.id, slacktest.ClientID, providerLabel, "",
+		[]metadb.LoginTenant{{ID: slacktest.Team, Label: slacktest.TeamName}},
+		metadb.ProviderSecrets{ClientSecret: slacktest.ClientSecret, RosterToken: slacktest.BotToken}, redirect, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	return redirect
+}
+
+// at is s with every request the web app makes sent to host instead.
+func (s slackFlow) at(host string) slackFlow {
+	s.f.appHost = host
+	return s
+}
+
+// loginOptionIDs is the ids GET /api/web/login-options lists.
+func (s slackFlow) loginOptionIDs(t *testing.T) []string {
+	t.Helper()
+	rec := s.f.req(t, "GET", "/api/web/login-options", "", "")
+	var out struct {
+		Providers []struct{ ID string } `json:"providers"`
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &out) != nil {
+		t.Fatalf("login options = %d %s", rec.Code, rec.Body)
+	}
+	ids := []string{}
+	for _, p := range out.Providers {
+		ids = append(ids, p.ID)
+	}
+	return ids
+}
+
+// adminView is the login as the admin screens read it.
+func (s slackFlow) adminView(t *testing.T) providerOut {
+	t.Helper()
+	rec := doReq(t, s.f.h, "GET", providerPath(s.id, ""), testToken, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("the admin's view = %d %s", rec.Code, rec.Body)
+	}
+	var p providerOut
+	unmarshal(t, rec, &p)
+	return p
+}
+
+const movedHost = "moved.example.com"
+
+func TestAnAddressChangeHidesTheButton(t *testing.T) {
+	r, s := pushLogin(t)
+	old := verified(t, s)
+	r.pass()
+	if ids := s.loginOptionIDs(t); len(ids) != 1 {
+		t.Fatalf("login options before the move = %v", ids)
+	}
+	s.f.hd.dom.Lookup = func(context.Context, string) ([]net.IP, error) { return []net.IP{net.ParseIP("203.0.113.7")}, nil }
+	if rec := doReq(t, s.f.h, "PUT", "/api/domain", testToken,
+		`{"domain":"`+movedHost+`","currentPassword":"`+testAdminPassword+`"`+seededAdminTOTP(t)+`}`); rec.Code != http.StatusOK {
+		t.Fatalf("moving the server = %d %s", rec.Code, rec.Body)
+	}
+	moved := s.at(movedHost)
+	want := "https://" + movedHost + "/login/" + s.id + "/callback"
+	if ids := moved.loginOptionIDs(t); len(ids) != 0 {
+		t.Fatalf("login options after the move = %v, want none", ids)
+	}
+	rec, _ := moved.start(t, false)
+	landsOn(t, rec, "/app/sign-in?login=provider-not-ready")
+	if p := moved.adminView(t); p.NeedsRedirect != want || p.VerifiedRedirectURL != old || p.RedirectURL != want {
+		t.Fatalf("the admin's view: needsRedirect %q, verified %q, redirect %q; want %q, %q, %q",
+			p.NeedsRedirect, p.VerifiedRedirectURL, p.RedirectURL, want, old, want)
+	}
+
+	sent := ofKind(r, r.pass(), pushKindLoginAddress)
+	if len(sent) != 1 || r.open(sent[0]).Tag != "entry-a" {
+		t.Fatalf("pushed %d, want one to the admin's device alone", len(sent))
+	}
+	if m := r.open(sent[0]); !strings.Contains(m.Body, want) || !strings.Contains(m.Title, providerLabel) {
+		t.Fatalf("message %+v", m)
+	}
+	// The mark: the address the admins were told.
+	if p, err := s.f.db.LoginProvider(s.id); err != nil || p.NeedsRedirect != want {
+		t.Fatalf("the mark = %q, %v; want %q", p.NeedsRedirect, err, want)
+	}
+	if again := r.pass(); len(again) != 0 {
+		t.Fatalf("the notice was pushed again: %d", len(again))
+	}
+}
+
+// An address that changed without the address routes (the server's boot,
+// a change asked from DSM) needs the new redirect address all the same, and
+// a sign-in already on its way at the provider is refused when it comes
+// back. Moving back to the verified address takes the need away; moving off
+// it again is a new notice.
+func TestAnAddressChangedOutsideTheApiNeedsRedirect(t *testing.T) {
+	r, s := pushLogin(t)
+	verified(t, s)
+	r.pass()
+	startRec, cookie := s.start(t, false)
+	back := s.atSlack(t, startRec, anna.ID)
+	if err := s.f.hd.dom.Adopt(movedHost); err != nil {
+		t.Fatal(err)
+	}
+	moved := s.at(movedHost)
+	landsOn(t, moved.callback(t, back, cookie), "/app/sign-in?login=provider-not-ready")
+	if ids := moved.loginOptionIDs(t); len(ids) != 0 {
+		t.Fatalf("login options after the move = %v, want none", ids)
+	}
+	want := "https://" + movedHost + "/login/" + s.id + "/callback"
+	if p := moved.adminView(t); p.NeedsRedirect != want {
+		t.Fatalf("needsRedirect = %q, want %q", p.NeedsRedirect, want)
+	}
+	if sent := ofKind(r, r.pass(), pushKindLoginAddress); len(sent) != 1 {
+		t.Fatalf("pushed %d, want one", len(sent))
+	}
+
+	if err := s.f.hd.dom.Adopt(webAppHost); err != nil {
+		t.Fatal(err)
+	}
+	if ids := s.loginOptionIDs(t); len(ids) != 1 {
+		t.Fatalf("login options back at the verified address = %v", ids)
+	}
+	if sent := r.pass(); len(sent) != 0 {
+		t.Fatalf("pushed %d on the way back", len(sent))
+	}
+	if p, _ := s.f.db.LoginProvider(s.id); p.NeedsRedirect != "" {
+		t.Fatalf("the mark back at the verified address = %q", p.NeedsRedirect)
+	}
+	if err := s.f.hd.dom.Adopt(movedHost); err != nil {
+		t.Fatal(err)
+	}
+	if sent := ofKind(r, r.pass(), pushKindLoginAddress); len(sent) != 1 {
+		t.Fatalf("moving off again pushed %d, want one", len(sent))
+	}
+}
+
+// Done, test it: the admin's own connect still runs through the new
+// address while the login is hidden, and only after it does the PATCH
+// record the new address as the verified one.
+func TestDoneClearsTheMark(t *testing.T) {
+	r, s := pushLogin(t)
+	verified(t, s)
+	if err := s.f.hd.dom.Adopt(movedHost); err != nil {
+		t.Fatal(err)
+	}
+	r.pass()
+	moved := s.at(movedHost)
+	want := "https://" + movedHost + "/login/" + s.id + "/callback"
+	done := func() *httptest.ResponseRecorder {
+		return doReq(t, s.f.h, "PATCH", providerPath(s.id, ""), testToken, `{"redirectDone":true,`+stepUpOnly(t)+`}`)
+	}
+	if rec := done(); rec.Code != http.StatusConflict || errCode(t, rec.Body.String()) != "provider-not-ready" ||
+		!strings.Contains(rec.Body.String(), `"reason":"untested"`) {
+		t.Fatalf("done before the test = %d %s, want 409 provider-not-ready, untested", rec.Code, rec.Body)
+	}
+	// Anyone else's connect is refused while the login is hidden.
+	if rec := moved.f.req(t, "POST", connectPath(s.id), moved.f.signIn(t, false), aliceConnect); rec.Code != http.StatusConflict ||
+		errCode(t, rec.Body.String()) != "provider-not-ready" {
+		t.Fatalf("alice's connect while the login is hidden = %d %s, want 409 provider-not-ready", rec.Code, rec.Body)
+	}
+	session := moved.f.signInAs(t, metadb.DefaultAdminName, testAdminPassword)
+	landsOn(t, moved.connect(t, session, adminConnect(t, false), boss.ID), "/app/account?connected="+s.id)
+
+	rec := done()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("done = %d %s", rec.Code, rec.Body)
+	}
+	var p providerOut
+	unmarshal(t, rec, &p)
+	if p.NeedsRedirect != "" || p.VerifiedRedirectURL != want {
+		t.Fatalf("after done: needsRedirect %q, verified %q; want none and %q", p.NeedsRedirect, p.VerifiedRedirectURL, want)
+	}
+	if stored, _ := s.f.db.LoginProvider(s.id); stored.NeedsRedirect != "" || stored.RedirectURL != want {
+		t.Fatalf("stored after done: mark %q, verified %q", stored.NeedsRedirect, stored.RedirectURL)
+	}
+	if ids := moved.loginOptionIDs(t); len(ids) != 1 {
+		t.Fatalf("login options after done = %v", ids)
+	}
+	if sent := r.pass(); len(sent) != 0 {
+		t.Fatalf("pushed %d after done", len(sent))
+	}
+	// Done with nothing owed changes nothing.
+	if rec := done(); rec.Code != http.StatusOK {
+		t.Fatalf("done again = %d %s", rec.Code, rec.Body)
+	}
+}
+
+// A login whose credentials were saved with no redirect address recorded
+// has nothing to compare with, so it stays listed wherever the server moves.
+func TestALoginWithoutARecordedRedirectStaysListed(t *testing.T) {
+	s := newSlackFlow(t, false)
+	if err := s.f.hd.dom.Adopt(movedHost); err != nil {
+		t.Fatal(err)
+	}
+	moved := s.at(movedHost)
+	if ids := moved.loginOptionIDs(t); len(ids) != 1 || ids[0] != s.id {
+		t.Fatalf("login options = %v, want the login", ids)
+	}
+	if p := moved.adminView(t); p.NeedsRedirect != "" {
+		t.Fatalf("needsRedirect = %q, want none", p.NeedsRedirect)
+	}
+}
+
+func TestExpiredStartsAreSwept(t *testing.T) {
+	s := newSlackFlow(t, false)
+	s.start(t, false)
+	if n := loginStartRows(t, s.f.dir); n != 1 {
+		t.Fatalf("%d sign-ins in flight, want 1", n)
+	}
+	pass := housekeep.Pass{DB: s.f.db, FS: s.f.hd.fs, Now: func() time.Time { return time.Now().Add(time.Minute) }}
+	if res := pass.Run(context.Background()); res.LoginStarts != 0 || res.LoginStartsErr != nil {
+		t.Fatalf("a pass swept %d live sign-ins (%v)", res.LoginStarts, res.LoginStartsErr)
+	}
+	pass.Now = func() time.Time { return time.Now().Add(metadb.LoginStartTTL + time.Minute) }
+	if res := pass.Run(context.Background()); res.LoginStarts != 1 || res.LoginStartsErr != nil {
+		t.Fatalf("a pass past the expiry swept %d (%v), want 1", res.LoginStarts, res.LoginStartsErr)
+	}
+	if n := loginStartRows(t, s.f.dir); n != 0 {
+		t.Fatalf("%d sign-ins in flight after the sweep, want none", n)
+	}
+}
+
+// A computer a phone approves for an account bound to a company login gets
+// its token only while the login's directory calls the person a member.
+func TestAPhoneApprovedComputerChecksMembership(t *testing.T) {
+	s := newSlackFlow(t, false)
+	f := s.f
+	bindTo(t, f, s.id, "alice", anna.ID)
+
+	gone := anna
+	gone.Deleted = true
+	s.fake.AddUser(gone)
+	req := approvedDesktop(t, f)
+	rec, out := pollDesktop(t, f, req)
+	if rec.Code != http.StatusForbidden || errCode(t, rec.Body.String()) != "not-a-member" || out.Token != "" {
+		t.Fatalf("the poll for a deactivated person = %d %s, want 403 not-a-member and no token", rec.Code, rec.Body)
+	}
+	rec, _ = pollDesktop(t, f, req)
+	wantDesktopExpired(t, "the poll after the refusal", rec)
+
+	s.fake.AddUser(anna)
+	s.fake.Down(true)
+	req = approvedDesktop(t, f)
+	rec, _ = pollDesktop(t, f, req)
+	if rec.Code != http.StatusServiceUnavailable || errCode(t, rec.Body.String()) != "provider-unavailable" {
+		t.Fatalf("the poll while the directory is down = %d %s, want 503 provider-unavailable", rec.Code, rec.Body)
+	}
+	s.fake.Down(false)
+	rec, _ = pollDesktop(t, f, req)
+	wantDesktopExpired(t, "the poll after the directory did not answer", rec)
+
+	if rec, out := pollDesktop(t, f, approvedDesktop(t, f)); rec.Code != http.StatusOK || out.Token == "" {
+		t.Fatalf("the poll for a member = %d %s, want 200 with a token", rec.Code, rec.Body)
+	}
+}
+
+// The loop starts with the server and stops with it, without waiting for
+// its first pass.
+func TestTheRecheckLoopStopsWithTheServer(t *testing.T) {
+	s := newSlackFlow(t, false)
+	s.f.hd.startRechecks()
+	stopped := make(chan struct{})
+	go func() {
+		s.f.hd.stopRechecks()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the recheck loop did not stop")
+	}
+	s.f.hd.stopRechecks()
+}
+
+func TestWhenNotFoundReadsAsAWrongCredential(t *testing.T) {
+	gone := recheckAnswer{status: "deactivated", notFound: true}
+	deleted := recheckAnswer{status: "deactivated"}
+	member := recheckAnswer{status: "member"}
+	for _, c := range []struct {
+		name       string
+		answers    []recheckAnswer
+		asked, due int
+		want       bool
+	}{
+		{"three asked, none found", []recheckAnswer{gone, gone, gone}, 3, 3, true},
+		{"three asked, two not found and one unanswered", []recheckAnswer{gone, gone}, 3, 3, true},
+		{"a pass cut short with none found", []recheckAnswer{gone, gone}, 2, 50, true},
+		{"two due, neither found", []recheckAnswer{gone, gone}, 2, 2, false},
+		{"one found deleted", []recheckAnswer{gone, gone, deleted}, 3, 3, false},
+		{"one member", []recheckAnswer{gone, gone, member}, 3, 3, false},
+		{"no answer at all", nil, 3, 3, false},
+	} {
+		if got := wrongCredential(c.answers, c.asked, c.due); got != c.want {
+			t.Errorf("%s: wrongCredential = %v, want %v", c.name, got, c.want)
+		}
+	}
+}

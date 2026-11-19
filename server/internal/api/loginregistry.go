@@ -21,6 +21,10 @@ type loginRegistry struct {
 
 	mu    sync.Mutex
 	built map[string]builtLogin
+	// proved holds, per login, the redirect address an administrator's own
+	// connect last came back through while the login owed its provider that
+	// address (proveRedirect), in memory only.
+	proved map[string]string
 }
 
 type builtLogin struct {
@@ -35,7 +39,7 @@ func newLoginRegistry(db *metadb.DB, e slack.Endpoints) *loginRegistry {
 	if e == (slack.Endpoints{}) {
 		e = slack.Production()
 	}
-	return &loginRegistry{db: db, endpoints: e, built: map[string]builtLogin{}}
+	return &loginRegistry{db: db, endpoints: e, built: map[string]builtLogin{}, proved: map[string]string{}}
 }
 
 // provider answers the company login id as a provider and a roster, with
@@ -103,4 +107,48 @@ func (h *handler) redirectURL(providerID string) (string, error) {
 		base = "https://" + d
 	}
 	return base + "/login/" + url.PathEscape(providerID) + "/callback", nil
+}
+
+// proveRedirect records that a round trip through the provider of the login
+// id came back through the redirect address url: the provider's app takes
+// it.
+func (r *loginRegistry) proveRedirect(id, url string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.proved[id] = url
+}
+
+// provedRedirect answers the redirect address a round trip last proved for
+// the login id, "" for none.
+func (r *loginRegistry) provedRedirect(id string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.proved[id]
+}
+
+// dropProof forgets the address proved for the login id.
+func (r *loginRegistry) dropProof(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.proved, id)
+}
+
+// newRedirect answers the redirect address the provider's app must be given
+// before the login p takes a sign-in again: the server's redirect address
+// now (redirectURL), when p's credentials were verified with another one.
+// It is "" when they were verified with this one, when they were saved
+// with no address recorded (nothing to compare with until they are saved
+// again), and when the server has no redirect address now, which hides the
+// login on its own. It is worked out wherever a login is read, so every
+// way the address changes is covered, whether or not it went through the
+// address routes.
+func (h *handler) newRedirect(p metadb.LoginProvider) string {
+	if p.RedirectURL == "" {
+		return ""
+	}
+	cur, err := h.redirectURL(p.ID)
+	if err != nil || cur == p.RedirectURL {
+		return ""
+	}
+	return cur
 }

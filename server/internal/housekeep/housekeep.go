@@ -142,9 +142,13 @@ type Result struct {
 	// metadb.ActivitySpansFor after they ended.
 	ActivitySpans    int
 	ActivitySpansErr error
-	OptimizeErr      error
-	BackedUp         bool
-	BackupErr        error
+	// LoginStarts counts the company sign-ins in flight swept past their
+	// expiry.
+	LoginStarts    int
+	LoginStartsErr error
+	OptimizeErr    error
+	BackedUp       bool
+	BackupErr      error
 
 	// Steps is how long each step that ran took, in run order; Took is the
 	// whole pass. First is set on the process's first pass.
@@ -222,6 +226,7 @@ func (r Result) Lines() []string {
 	add(r.WebSessions, r.WebSessionsErr, "removed expired sessions:", "web sessions")
 	add(r.SignInEvents, r.SignInEventsErr, "removed old records:", "sign-in records")
 	add(r.ActivitySpans, r.ActivitySpansErr, "removed old spans:", "activity spans")
+	add(r.LoginStarts, r.LoginStartsErr, "removed expired ones:", "company sign-ins in flight")
 	if r.OptimizeErr != nil {
 		out = append(out, fmt.Sprintf("optimize: %v", r.OptimizeErr))
 	}
@@ -312,6 +317,7 @@ func (p *Pass) Run(ctx context.Context) Result {
 		r.WebSessions, r.WebSessionsErr = p.DB.PruneWebSessions(now)
 		r.SignInEvents, r.SignInEventsErr = p.DB.PruneSignInEvents(now.Add(-metadb.SignInEventsFor))
 		r.ActivitySpans, r.ActivitySpansErr = p.DB.PruneActivitySpans(now.Add(-metadb.ActivitySpansFor))
+		r.LoginStarts, r.LoginStartsErr = p.DB.SweepLoginStarts(now)
 	})
 	step("optimize", func() { r.OptimizeErr = p.DB.Optimize() })
 	if p.DataDir != "" {

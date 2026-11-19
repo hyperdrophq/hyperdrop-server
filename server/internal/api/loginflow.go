@@ -294,11 +294,16 @@ func toLoginPage(w http.ResponseWriter, r *http.Request, page string, err error)
 	toWebClient(w, r, page+"?"+q.Encode())
 }
 
-// loginReady reports whether p takes a sign-in from the browser: on, with
-// verified credentials, no new redirect address owed to the provider, and a
-// kind this server names.
-func loginReady(p metadb.LoginProvider) bool {
-	return p.Enabled && p.HasCredentials && p.VerifiedAt != nil && p.NeedsRedirect == "" && providerKindNames[p.Kind] != ""
+// loginOn reports whether p is on, with verified credentials, and of a kind
+// this server names.
+func loginOn(p metadb.LoginProvider) bool {
+	return p.Enabled && p.HasCredentials && p.VerifiedAt != nil && providerKindNames[p.Kind] != ""
+}
+
+// loginReady reports whether p takes a sign-in from the browser: on
+// (loginOn), owing its provider no new redirect address (newRedirect).
+func (h *handler) loginReady(p metadb.LoginProvider) bool {
+	return loginOn(p) && h.newRedirect(p) == ""
 }
 
 // loginOption is one company login the sign-in page offers.
@@ -320,7 +325,7 @@ func (h *handler) loginOptions(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []loginOption{}
 	for _, p := range providers {
-		if !loginReady(p) {
+		if !h.loginReady(p) {
 			continue
 		}
 		if _, err := h.redirectURL(p.ID); err != nil {
@@ -377,11 +382,31 @@ func (h *handler) loginStart(w http.ResponseWriter, r *http.Request) {
 // kind this server does not name is the provider-not-ready refusal naming
 // its label.
 func (h *handler) readyLogin(id string) (companylogin.Provider, companylogin.Roster, metadb.LoginProvider, error) {
+	return h.readyLoginOwing(id, false)
+}
+
+// readyLoginOwing is readyLogin, except that with owing it also answers a
+// login that owes its provider a new redirect address: an administrator's
+// own connect, the round trip that proves the provider's app takes the new
+// address.
+func (h *handler) readyLoginOwing(id string, owing bool) (companylogin.Provider, companylogin.Roster, metadb.LoginProvider, error) {
 	prov, roster, p, err := h.logins.provider(id)
-	if errors.Is(err, metadb.ErrProviderNotReady) || (err == nil && !loginReady(p)) {
+	if errors.Is(err, metadb.ErrProviderNotReady) || (err == nil && !loginOn(p)) ||
+		(err == nil && !owing && h.newRedirect(p) != "") {
 		return nil, nil, p, providerNotReady(p.Label)
 	}
 	return prov, roster, p, err
+}
+
+// adminConnect reports whether the start st is a connect of an
+// administrator's account: the one start the callback takes while its login
+// owes the provider a new redirect address.
+func (h *handler) adminConnect(st metadb.LoginStart) bool {
+	if st.Purpose != purposeConnect {
+		return false
+	}
+	u, err := h.db.User(st.Username)
+	return err == nil && u.IsAdmin()
 }
 
 // loginStartHeld is a start the caps refused: full when the server holds as
@@ -460,7 +485,11 @@ func fromTheProvider(r *http.Request) bool {
 // login-mismatch); the start the sign-in cookie names is consumed (none,
 // unknown or expired: login-expired) and must carry the query's state, name
 // this route's provider and be a sign-in or a connect (login-mismatch); the
-// provider finishes the sign-in (a cancel lands as "cancelled", a bad proof
+// login must take a sign-in now (provider-not-ready), and while it owes its
+// provider a new redirect address (newRedirect) only an administrator's
+// connect goes on, which, once it binds, records the address as proved
+// (proveRedirect) for PATCH {"redirectDone"}; the provider finishes the
+// sign-in (a cancel lands as "cancelled", a bad proof
 // is login-mismatch, no answer provider-unavailable) and its directory must
 // call the person a member (memberNow). finishSignIn then decides for a
 // sign-in, and finishConnect for a connect. Every answer lands on the web
@@ -521,6 +550,11 @@ func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 		land(providerNotReady(p.Label))
 		return
 	}
+	owed := h.newRedirect(p) != ""
+	if owed && !h.adminConnect(st) {
+		land(providerNotReady(p.Label))
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), loginFinishTimeout)
 	defer cancel()
 	idn, result := prov.Finish(ctx, companylogin.Start{State: raw, Nonce: st.Nonce, PKCEVerifier: st.PKCEVerifier,
@@ -546,6 +580,9 @@ func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 		if err := h.finishConnect(st, p, idn, now); err != nil {
 			land(err)
 			return
+		}
+		if owed {
+			h.logins.proveRedirect(p.ID, redirect)
 		}
 		clearLoginCookie(w)
 		toWebClient(w, r, accountPage+"?"+url.Values{"connected": {p.ID}}.Encode())

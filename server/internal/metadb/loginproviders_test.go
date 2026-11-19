@@ -311,6 +311,45 @@ func TestProviderSettings(t *testing.T) {
 	}
 }
 
+// The mark of the address last told to the admins goes whenever the
+// verified redirect address is written: a new one, credentials saved, or
+// credentials cleared.
+func TestWritingTheVerifiedRedirectClearsTheMark(t *testing.T) {
+	db := openTest(t)
+	p := provisioned(t, db)
+	mark := func() {
+		t.Helper()
+		if err := db.SetNeedsRedirect(p.ID, "https://new.test/cb"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mark()
+	if err := db.SetProviderRedirect(p.ID, "https://new.test/cb"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := db.LoginProvider(p.ID); got.RedirectURL != "https://new.test/cb" || got.NeedsRedirect != "" {
+		t.Fatalf("after SetProviderRedirect: verified %q, mark %q", got.RedirectURL, got.NeedsRedirect)
+	}
+	mark()
+	if err := db.SetProviderCredentials(p.ID, "c", "L", "", []LoginTenant{{ID: "T1", Label: "x"}},
+		ProviderSecrets{ClientSecret: "s"}, "https://other.test/cb", loginNow); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := db.LoginProvider(p.ID); got.RedirectURL != "https://other.test/cb" || got.NeedsRedirect != "" {
+		t.Fatalf("after SetProviderCredentials: verified %q, mark %q", got.RedirectURL, got.NeedsRedirect)
+	}
+	mark()
+	if _, err := db.ClearProviderCredentials(p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := db.LoginProvider(p.ID); got.RedirectURL != "" || got.NeedsRedirect != "" {
+		t.Fatalf("after ClearProviderCredentials: verified %q, mark %q", got.RedirectURL, got.NeedsRedirect)
+	}
+	if err := db.SetProviderRedirect("x", "https://new.test/cb"); !errors.Is(err, ErrNoSuchProvider) {
+		t.Fatalf("an unknown provider: %v, want ErrNoSuchProvider", err)
+	}
+}
+
 func TestClearedProviderKeepsItsWorkspace(t *testing.T) {
 	db := openTest(t)
 	p := provisioned(t, db)

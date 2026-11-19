@@ -232,7 +232,8 @@ func (db *DB) ProviderSecrets(id string) (ProviderSecrets, error) {
 
 // SetProviderCredentials stores credentials the caller has verified with the
 // redirect address redirectURL: it seals the secrets, replaces the tenants,
-// records the redirect address, stamps verified_at and drops any pending
+// records the redirect address, clears the address told to the
+// administrators (SetNeedsRedirect), stamps verified_at and drops any pending
 // credentials. An empty tenant set is refused. With identities bound it
 // refuses ErrTenantMismatch when the enterprise id differs or the new tenants
 // share no id with the stored ones (or none are stored), TenantsMismatch.
@@ -263,7 +264,7 @@ func (db *DB) SetProviderCredentials(id, clientID, label, enterpriseID string, t
 		}
 		if _, err := tx.Exec(`UPDATE login_providers SET client_id = ?, label = ?, enterprise_id = ?,
 			client_secret_sealed = ?, roster_token_sealed = ?, verified_at = ?, pending_credentials_sealed = NULL,
-			redirect_url = ? WHERE id = ?`, clientID, label, nullIfEmpty(enterpriseID), secret, roster, toNS(now),
+			redirect_url = ?, needs_redirect = NULL WHERE id = ?`, clientID, label, nullIfEmpty(enterpriseID), secret, roster, toNS(now),
 			nullIfEmpty(redirectURL), id); err != nil {
 			return err
 		}
@@ -324,7 +325,8 @@ func signOutProviderOnly(tx *sql.Tx, id string) (int, error) {
 }
 
 // ClearProviderCredentials removes the client id, both sealed secrets, the
-// pending credentials, the verified redirect address and verified_at,
+// pending credentials, the verified redirect address, the address told to the
+// administrators and verified_at,
 // keeping the tenants and enterprise id that record which workspace the
 // bound identities belong to, and signs out every provider-only account of
 // the provider (never an administrator), answering how many.
@@ -337,8 +339,8 @@ func (db *DB) ClearProviderCredentials(id string) (signedOut int, err error) {
 			return err
 		}
 		_, err = tx.Exec(`UPDATE login_providers SET client_id = NULL, client_secret_sealed = NULL,
-			roster_token_sealed = NULL, pending_credentials_sealed = NULL, verified_at = NULL, redirect_url = NULL
-			WHERE id = ?`, id)
+			roster_token_sealed = NULL, pending_credentials_sealed = NULL, verified_at = NULL, redirect_url = NULL,
+			needs_redirect = NULL WHERE id = ?`, id)
 		return err
 	})
 	return signedOut, err
@@ -520,10 +522,17 @@ func (db *DB) DropPendingCredentials(id string) error {
 	return db.updateProvider(id, `UPDATE login_providers SET pending_credentials_sealed = NULL WHERE id = ?`, id)
 }
 
-// SetNeedsRedirect records the redirect address the provider's app must be
-// configured with; "" clears it.
+// SetNeedsRedirect records the redirect address the administrators were
+// told the provider's app must be given; "" clears it.
 func (db *DB) SetNeedsRedirect(id, url string) error {
 	return db.updateProvider(id, `UPDATE login_providers SET needs_redirect = ? WHERE id = ?`, nullIfEmpty(url), id)
+}
+
+// SetProviderRedirect records url as the redirect address the provider's
+// app is known to take, and clears the address told to the administrators.
+func (db *DB) SetProviderRedirect(id, url string) error {
+	return db.updateProvider(id, `UPDATE login_providers SET redirect_url = ?, needs_redirect = NULL WHERE id = ?`,
+		nullIfEmpty(url), id)
 }
 
 // SetProviderMatchDone records whether an administrator has passed or

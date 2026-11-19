@@ -43,10 +43,13 @@ const (
 	slackAppNameMax = 35
 )
 
-// The reasons a setup is refused for, beside provider-not-ready.
+// The reasons a setup is refused for, beside provider-not-ready: no domain,
+// the web client not served, and a new redirect address no administrator's
+// connect has come back through yet (redirectUntested).
 const (
-	notReadyDomain = "domain"
-	notReadyWeb    = "web"
+	notReadyDomain   = "domain"
+	notReadyWeb      = "web"
+	notReadyUntested = "untested"
 )
 
 // setupNotReady refuses a setup the server cannot host now, naming what is
@@ -58,6 +61,15 @@ func setupNotReady(reason string) error {
 		msg = "Turn the web client on first: people sign in with the company login there."
 	}
 	return &refusal{status: http.StatusConflict, code: "provider-not-ready", msg: msg, extra: map[string]any{"reason": reason}}
+}
+
+// redirectUntested refuses recording the new redirect address of the login
+// labelled label before an administrator's own connect has come back
+// through it.
+func redirectUntested(label string) error {
+	return &refusal{status: http.StatusConflict, code: "provider-not-ready",
+		msg:   "Connect your own " + label + " account first: that tests the new address.",
+		extra: map[string]any{"reason": notReadyUntested}}
 }
 
 // setupBase answers the origin the setup's addresses are built on:

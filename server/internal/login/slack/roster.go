@@ -71,15 +71,15 @@ func (s *Slack) Check(ctx context.Context, idn login.Identity) (login.Status, er
 
 // Person asks users.info about the user subject and answers who the directory says they are, with
 // the membership rule's answer about them. A user Slack does not find (user_not_found) is
-// deactivated; any other failure, an answer about another user, and on a plain workspace a user
-// without a team_id, is StatusUnknown with the error.
+// deactivated, with login.ErrNotFound; any other failure, an answer about another user, and on a
+// plain workspace a user without a team_id, is StatusUnknown with the error.
 func (s *Slack) Person(ctx context.Context, subject string) (login.Member, login.Status, error) {
 	var out struct {
 		User user `json:"user"`
 	}
 	err := s.api.call(ctx, "users.info", url.Values{"user": {subject}}, &out)
 	if apiErr := (*APIError)(nil); errors.As(err, &apiErr) && apiErr.Code == "user_not_found" {
-		return login.Member{}, login.StatusDeactivated, nil
+		return login.Member{}, login.StatusDeactivated, login.ErrNotFound
 	}
 	if err != nil {
 		return login.Member{}, login.StatusUnknown, err

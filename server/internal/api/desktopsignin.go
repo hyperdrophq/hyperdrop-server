@@ -244,7 +244,10 @@ func (h *handler) createDesktopSignIn(w http.ResponseWriter, r *http.Request) {
 // state (and the number to show once a phone claimed it), then, once
 // approved, the device token and the account, answered as a login answers
 // them. The poll spends the request before the mint, and the mint asks
-// again of the approving token and the account everything the claim asked.
+// again of the approving token and the account everything the claim asked;
+// for an account bound to a company login, the login's directory must call
+// the person a member first (boundMemberNow: 403 not-a-member, 503
+// provider-unavailable).
 // A minted sign-in is announced to the account's other devices
 // (announceDeviceSignedIn), which never holds up or fails the answer.
 func (h *handler) pollDesktopSignIn(w http.ResponseWriter, r *http.Request) {
@@ -271,6 +274,12 @@ func (h *handler) pollDesktopSignIn(w http.ResponseWriter, r *http.Request) {
 		return
 	case p.state == webSignInClaimed:
 		writeJSON(w, http.StatusAccepted, map[string]any{"state": "claimed", "number": p.number})
+		return
+	}
+	// An account bound to a company login gets a token only while the
+	// login's directory calls the person a member.
+	if err := h.boundMemberNow(r.Context(), p.user); err != nil {
+		writeRefusal(w, err)
 		return
 	}
 	u, raw, err := h.db.MintDesktopSignIn(p.user, p.tokenID, desktopSignInLabelPrefix+p.label, p.platform, p.addrMark, time.Now())

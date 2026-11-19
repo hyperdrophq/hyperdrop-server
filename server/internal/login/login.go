@@ -5,6 +5,7 @@ package login
 
 import (
 	"context"
+	"errors"
 	"net/url"
 )
 
@@ -65,6 +66,11 @@ const (
 	StatusUnknown Status = "unknown"
 )
 
+// ErrNotFound comes with StatusDeactivated when the directory does not find the person at all,
+// rather than finding them deactivated. A directory read with a credential of another tenant finds
+// nobody, so a caller that weighs many answers together can tell that apart from people who left.
+var ErrNotFound = errors.New("login: the directory does not find the person")
+
 // Member is one person a directory lists as a member of a tenant.
 type Member struct {
 	Subject, DisplayName, RealName, Email, Tenant string
@@ -82,7 +88,8 @@ type Provider interface {
 // Roster reads the provider's directory.
 type Roster interface {
 	// Check answers what the directory says about idn now; StatusUnknown comes with the error
-	// that kept it from answering.
+	// that kept it from answering, and StatusDeactivated with ErrNotFound when the directory
+	// does not find idn at all.
 	Check(ctx context.Context, idn Identity) (Status, error)
 	// List answers one page of a tenant's members from cursor ("" for the first) and the cursor
 	// of the next page ("" after the last).

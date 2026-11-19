@@ -134,6 +134,11 @@ type handler struct {
 	// loginStarts holds which address made each company sign-in in flight
 	// (loginflow.go), in memory only.
 	loginStarts loginStartBook
+	// rechecks is the membership recheck's loop (rostercheck.go).
+	rechecks recheckLoop
+	// recheckBudget bounds one login's recheck pass; zero is
+	// recheckPassLimit.
+	recheckBudget time.Duration
 }
 
 func (h *handler) routes() http.Handler {
