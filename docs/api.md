@@ -613,8 +613,8 @@ the right it names:
 | Edit | `PUT` and `DELETE …/poster`, `PUT …/gallery`, `POST …/move` |
 | Delete | `DELETE …/files/{relpath…}`, `DELETE …/folders/{relpath…}` |
 | Add | `POST …/folders`, `PUT …/preparing/{relpath…}` |
-| Add or Edit | `PUT …/thumbs/{slug}`, `POST …/thumbs`, `GET …/uploads/{relpath…}`, a staged upload or batch (`?publish=`), `POST …/publishes` |
-| By path | `PUT …/files/{relpath…}` and each entry of `POST …/batch`: Edit for a path holding a committed file, Add for a new or pending one; `?replaces=` also takes Edit, `?replaceAll=1` Edit and Delete. A publish's commit: Add for every new path, Edit for every replaced one, Delete for any delete |
+| Add or Edit | `PUT …/thumbs/{slug}` and `POST …/thumbs` (replacing a tile the file already has takes Edit: the `PUT` answers `403 not-allowed`, the batch skips the entry), `GET …/uploads/{relpath…}`, `POST …/publishes`, `DELETE …/publishes/{pid}`, `POST …/publishes/{pid}/commit` |
+| By path | `PUT …/files/{relpath…}` and each entry of `POST …/batch`, staged (`?publish=`) or not: Edit for a path holding a committed file, Add for a new or pending one; `?replaces=` also takes Edit, `?replaceAll=1` Edit and Delete. A publish's commit: Add for every new path, Edit for every replaced one, Delete for any delete |
 | The owner alone | `PATCH` and `DELETE /api/shares/{id}`, `POST /api/shares/delete` and `/edit`, `…/duplicate`, the file links |
 
 A share the caller may not view answers the `404 not-found` an unknown share answers: an
@@ -625,9 +625,12 @@ answers `403 not-allowed`, and in a bulk call that id's failure. A linked share 
 View alone. A path's right is decided again in the transaction that commits it, so a file landing
 first never turns an Add into a replace, and a publish's commit missing one right is refused whole
 with nothing applied. A publish is named (staged into, asked about, committed, aborted) by whoever
-opened it and by the share's owner; anyone else gets `404 no-such-publish`. Every quota, file-limit
-and disk check of a grantee's write, every byte it stores and every publish it holds open count
-against the share's owner, never the grantee. Each upload, edit and delete a grantee makes is added
+opened it and by the share's owner; anyone else gets `404 no-such-publish`. Each person holds at
+most 8 open publishes they opened, on anyone's shares. Every quota, file-limit and disk check of a
+grantee's write and every byte it stores or stages count against the share's owner, never the
+grantee; a grantee's `507 quota` says only that the owner has no room, naming none of the owner's
+numbers. The upload-status route shows a committed upload's `session` only to the share's owner
+and to a caller who asked with that session. Each upload, edit and delete a grantee makes is added
 to the share's history once it has happened (an upload, batch, publish or new folder as `upload`
 with its path, or `N files` for several); the owner's own are not.
 
@@ -926,7 +929,8 @@ route; a `400`, `401`, `404`, `413`, `507` and a coded `409` are not.
 2. its own commit: `{"offset":<size>,"complete":true,"size","slug","sha256","viewable","session"}`;
 3. another session's staged part: `{"offset":0,"complete":false}` (another writer's progress is
    not this session's resume state);
-4. anyone's commit: the shape of 2, with `session` naming the session that committed it;
+4. anyone's commit: the shape of 2, with `session` naming the session that committed it to the
+   share's owner only (anyone else the share is shared with reads no `session`);
 5. otherwise `{"offset":0,"complete":false}`.
 
 The resume loop: ask; if `complete` and `size` matches and `session` is yours, you are done; if
@@ -981,8 +985,8 @@ web session is refused.
 | `POST /api/shares/{id}/publishes/{pid}/commit` | `{"files":[relpath…],"delete":[relpath…],"base":{relpath:sha256…}}` | `200` with the share as `GET /api/shares/{id}` answers it, plus `"published":{"files":N,"deleted":N}` |
 | `DELETE /api/shares/{id}/publishes/{pid}` | none | `204`; everything staged is removed |
 
-- The publish id is 22 base58 characters, minted by the server. An owner's shares hold at most 8
-  open publishes, whoever opened them. A Receive Inbox and a text share take none.
+- The publish id is 22 base58 characters, minted by the server. Each person holds at most 8 open
+  publishes they opened, on anyone's shares. A Receive Inbox and a text share take none.
 - A staged upload is the ranged PUT or a batch entry under the relpath the client sends; it
   declares no entry, mints no slug and commits nothing. Admission is an upload's, with what the
   owner's open publishes hold counted against the quota beside the committed files (each staged
@@ -1019,7 +1023,7 @@ Refusals:
 | `404` | `no-such-publish` | The publish is not open on this share: committed, aborted, removed after 3 hours with nothing written to it or 24 hours after it opened, never opened, or the share is an inbox; or the caller neither opened it nor owns the share. Every route that names a publish. |
 | `409` | `publish-inbox` | `POST …/publishes` on a Receive Inbox: what it holds is what strangers sent. |
 | `409` | `text-share` | A publish on a text share. |
-| `409` | `publish-limit` | `POST …/publishes` while the share's owner already has 8 open, whoever opened them, or a staged upload of a new path into a publish already holding 20,000. |
+| `409` | `publish-limit` | `POST …/publishes` while the caller already has 8 open that they opened, or a staged upload of a new path into a publish already holding 20,000. |
 | `409` | `publish-incomplete` | A path in `files` has no finished staged upload; the answer lists them under `missing`. |
 | `409` | `publish-conflict` | A `base` hash no longer matches the stored file, or a path in `delete` is not a stored file of the share (gone, still uploading, or a linked entry); the answer lists the paths under `conflicts`. |
 | `400` | `path-taken` | A path to publish collides with a linked entry, a folder record, another stored file's folder, or another path of the same commit on a volume that folds case. |
@@ -1954,7 +1958,7 @@ same store condition answers with the same status and code on every route that m
 | `publish-conflict` | 409 | An atomic publish's commit whose `base` hash no longer matches, or whose `delete` path is not a stored file; the answer lists the paths under `conflicts` and nothing changed. |
 | `publish-inbox` | 409 | `POST /api/shares/{id}/publishes` on a Receive Inbox. |
 | `publish-incomplete` | 409 | An atomic publish's commit naming a path with no finished staged upload; the answer lists them under `missing` and nothing changed. |
-| `publish-limit` | 409 | `POST /api/shares/{id}/publishes` while the share's owner already holds 8 open publishes, whoever opened them, or a staged upload of a new path into a publish already holding 20,000. |
+| `publish-limit` | 409 | `POST /api/shares/{id}/publishes` while the caller already holds 8 open publishes they opened, or a staged upload of a new path into a publish already holding 20,000. |
 | `push-off` | 409 | Push notifications are off on this server. |
 | `quota` | 507 | The write would pass the owner's storage quota or its file count (one file per 4 KiB of quota, at least 1,000). |
 | `quota-required` | 400 | Creating a `user` account without `quotaBytes`. |

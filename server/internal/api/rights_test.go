@@ -21,6 +21,8 @@ const (
 	callerHolder   = "holder"
 	callerOther    = "other"
 	callerStranger = "stranger"
+	// callerEditor is the holder (hank) carrying Edit alone on a Write row.
+	callerEditor = "holder with Edit"
 )
 
 var rightsCallers = map[string]string{
@@ -323,8 +325,9 @@ func ownPublish(t *testing.T, f *rightsFix, id, tok string) (pid, opener string)
 // Every share route names the right it needs: its owner passes, an account
 // the share is not shared with gets the 404 an unknown share gets, a grantee
 // holding View alone is refused 403 not-allowed on anything beyond View, and
-// a grantee holding the row's switch passes, and one holding only another
-// switch is refused 403 not-allowed; on an owner-only route no switch
+// a grantee holding the row's switch passes (on a Write row, Add alone and
+// Edit alone), and one holding only another switch is refused 403
+// not-allowed; on an owner-only route no switch
 // reaches.
 func TestEveryShareRouteNamesItsRight(t *testing.T) {
 	rows := shareRouteRows(t)
@@ -338,13 +341,22 @@ func TestEveryShareRouteNamesItsRight(t *testing.T) {
 			if hasOther {
 				callers = append(callers, callerOther)
 			}
+			// A Write row passes Edit alone as well as Add alone; the
+			// commit's request publishes a new path, which is Add's.
+			if row.right == rightWrite && row.route != "POST /api/shares/{id}/publishes/{pid}/commit" {
+				callers = append(callers, callerEditor)
+			}
 			for _, caller := range callers {
 				t.Run(caller, func(t *testing.T) {
-					f := newRightsFix(t, holderRights(row.right))
+					holder, tok := holderRights(row.right), caller
+					if caller == callerEditor {
+						holder, tok = metadb.Rights{Edit: true}, callerHolder
+					}
+					f := newRightsFix(t, holder)
 					if hasOther {
 						f.other = &other
 					}
-					got := row.run(t, f, f.tok[caller])
+					got := row.run(t, f, f.tok[tok])
 					switch {
 					case caller == callerOwner:
 						if !got.ok() {

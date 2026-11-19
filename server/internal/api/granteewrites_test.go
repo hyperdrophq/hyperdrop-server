@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -47,10 +48,34 @@ func noFile(t *testing.T, db *metadb.DB, id, rel string) {
 	}
 }
 
+// postBatchTo posts a batch staged into publish pid.
+func postBatchTo(t *testing.T, h http.Handler, id, pid, token string, body []byte) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest("POST", "/api/shares/"+id+"/batch?publish="+pid, bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/x-tar")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+// ownerFull fails unless a quota refusal says the share's owner has no room
+// and names none of the owner's numbers.
+func ownerFull(t *testing.T, what string, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	var e struct {
+		Error string `json:"error"`
+	}
+	unmarshal(t, rec, &e)
+	if !strings.Contains(e.Error, "the share's owner has no room for this upload") || strings.ContainsAny(e.Error, "0123456789") {
+		t.Fatalf("%s: %s, want the owner-has-no-room message with no numbers", what, rec.Body)
+	}
+}
+
 // A colleague holding Add uploads into the owner's room: an upload that does
 // not fit the owner's quota is refused before a byte lands, whatever the
 // colleague's own quota, and one that fits grows the owner's usage and
-// never the colleague's.
+// never the colleague's. Its refusal names none of the owner's numbers.
 func TestAGranteesUploadCountsAgainstTheOwner(t *testing.T) {
 	f := newRightsFix(t, metadb.Rights{Add: true})
 	id, _ := f.share(t, `{"name":"Trip","folder":true}`, "held.bin", strings.Repeat("a", 9<<10))
@@ -60,18 +85,27 @@ func TestAGranteesUploadCountsAgainstTheOwner(t *testing.T) {
 	hank := f.tok[callerHolder]
 	big := strings.Repeat("b", 2<<10)
 
-	wantRefusal(t, "hank's 2 KB upload", f.do(t, "PUT", "/api/shares/"+id+"/files/big.bin", hank, big),
-		http.StatusInsufficientStorage, "quota")
+	rec := f.do(t, "PUT", "/api/shares/"+id+"/files/big.bin", hank, big)
+	wantRefusal(t, "hank's 2 KB upload", rec, http.StatusInsufficientStorage, "quota")
+	ownerFull(t, "hank's 2 KB upload", rec)
 	noFile(t, f.b.DB, id, "big.bin")
 	if n, err := f.b.FS.PartSize(id, "big.bin"); err != nil || n != 0 {
 		t.Fatalf("the refused upload staged %d bytes (%v)", n, err)
 	}
-	wantRefusal(t, "hank's 2 KB batch", postBatch(t, f.h, id, hank, tarOf(t, map[string]string{"big.bin": big}, nil), ""),
-		http.StatusInsufficientStorage, "quota")
+	rec = postBatch(t, f.h, id, hank, tarOf(t, map[string]string{"big.bin": big}, nil), "")
+	wantRefusal(t, "hank's 2 KB batch", rec, http.StatusInsufficientStorage, "quota")
+	ownerFull(t, "hank's 2 KB batch", rec)
 	noFile(t, f.b.DB, id, "big.bin")
 	pid := openPublish(t, f.h, hank, id)
-	wantRefusal(t, "hank's 2 KB staged upload", f.do(t, "PUT", "/api/shares/"+id+"/files/big.bin?publish="+pid, hank, big),
-		http.StatusInsufficientStorage, "quota")
+	rec = f.do(t, "PUT", "/api/shares/"+id+"/files/big.bin?publish="+pid, hank, big)
+	wantRefusal(t, "hank's 2 KB staged upload", rec, http.StatusInsufficientStorage, "quota")
+	ownerFull(t, "hank's 2 KB staged upload", rec)
+	// The owner's own refusal still names the account's numbers.
+	rec = f.do(t, "PUT", "/api/shares/"+id+"/files/big.bin", f.tok[callerOwner], big)
+	wantRefusal(t, "alice's 2 KB upload", rec, http.StatusInsufficientStorage, "quota")
+	if !strings.Contains(rec.Body.String(), "this account holds") {
+		t.Fatalf("alice's own quota refusal lost its numbers: %s", rec.Body)
+	}
 	if rec := f.do(t, "DELETE", "/api/shares/"+id+"/publishes/"+pid, hank, ""); rec.Code != http.StatusNoContent {
 		t.Fatalf("hank's abort = %d %s", rec.Code, rec.Body)
 	}
@@ -178,7 +212,14 @@ func TestAGranteesPublishNeedsEachRight(t *testing.T) {
 		hank := f.tok[callerHolder]
 		sum, _ := fileSum(t, f.b.DB, id, "a.jpg")
 		pid := openPublish(t, f.h, hank, id)
-		stage(t, f, hank, id, pid, "new.txt", "new", "a.jpg", "changed!")
+		stage(t, f, hank, id, pid, "new.txt", "new")
+		wantRefusal(t, "hank's staging over a.jpg", f.do(t, "PUT", "/api/shares/"+id+"/files/a.jpg?publish="+pid, hank, "changed!"),
+			http.StatusForbidden, "not-allowed")
+		wantRefusal(t, "hank's staged batch over a.jpg", postBatchTo(t, f.h, id, pid, hank, tarOf(t, map[string]string{"a.jpg": "changed!"}, nil)),
+			http.StatusForbidden, "not-allowed")
+		// The owner may stage into any publish on the share; the commit
+		// still holds hank's switches.
+		stage(t, f, f.tok[callerOwner], id, pid, "a.jpg", "changed!")
 		wantRefusal(t, "the commit", commit(t, f, hank, id, pid, `{"files":["new.txt","a.jpg"]}`), http.StatusForbidden, "not-allowed")
 		noFile(t, f.b.DB, id, "new.txt")
 		if s, _ := fileSum(t, f.b.DB, id, "a.jpg"); s != sum {
@@ -211,7 +252,12 @@ func TestAGranteesPublishNeedsEachRight(t *testing.T) {
 		id, _ := f.trip(t)
 		hank := f.tok[callerHolder]
 		pid := openPublish(t, f.h, hank, id)
-		stage(t, f, hank, id, pid, "c.txt", "charlie", "a.jpg", "changed!")
+		stage(t, f, hank, id, pid, "a.jpg", "changed!")
+		wantRefusal(t, "hank's staging of c.txt", f.do(t, "PUT", "/api/shares/"+id+"/files/c.txt?publish="+pid, hank, "charlie"),
+			http.StatusForbidden, "not-allowed")
+		wantRefusal(t, "hank's staged batch of c.txt", postBatchTo(t, f.h, id, pid, hank, tarOf(t, map[string]string{"c.txt": "charlie"}, nil)),
+			http.StatusForbidden, "not-allowed")
+		stage(t, f, f.tok[callerOwner], id, pid, "c.txt", "charlie")
 		wantRefusal(t, "the commit", commit(t, f, hank, id, pid, `{"files":["c.txt","a.jpg"],"delete":["dir/b.txt"]}`),
 			http.StatusForbidden, "not-allowed")
 		noFile(t, f.b.DB, id, "c.txt")
@@ -317,5 +363,151 @@ func TestGranteeUploadsAreInTheHistory(t *testing.T) {
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("history:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// A gallery tile strangers see is changed only with Edit: Add alone sets a
+// tile for a file that has none, one at a time or in a batch, and is refused
+// over a tile that exists; Edit replaces it.
+func TestATileThatExistsNeedsEdit(t *testing.T) {
+	small, big := aJPEG(t, 8, 6), aJPEG(t, 16, 12)
+	put := func(f *rightsFix, tok, id, slug string, data []byte) *httptest.ResponseRecorder {
+		return f.do(t, "PUT", "/api/shares/"+id+"/thumbs/"+slug, tok, string(data))
+	}
+	tile := func(f *rightsFix, id, slug string) []byte {
+		t.Helper()
+		data, err := f.b.FS.Thumb(id, slug)
+		if err != nil {
+			t.Fatalf("tile %s: %v", slug, err)
+		}
+		return data
+	}
+
+	f := newRightsFix(t, metadb.Rights{Add: true})
+	id, a := f.trip(t)
+	_, b := fileSum(t, f.b.DB, id, "dir/b.txt")
+	hank := f.tok[callerHolder]
+	if rec := put(f, f.tok[callerOwner], id, a, small); rec.Code != http.StatusNoContent {
+		t.Fatalf("alice's tile = %d %s", rec.Code, rec.Body)
+	}
+	wantRefusal(t, "hank's tile over alice's", put(f, hank, id, a, big), http.StatusForbidden, "not-allowed")
+	if !bytes.Equal(tile(f, id, a), small) {
+		t.Fatal("hank's refused tile replaced alice's")
+	}
+	if rec := put(f, hank, id, b, small); rec.Code != http.StatusNoContent {
+		t.Fatalf("hank's tile where none is = %d %s", rec.Code, rec.Body)
+	}
+	uploadFile(t, f.h, hank, id, "c.txt", "charlie")
+	_, c := fileSum(t, f.b.DB, id, "c.txt")
+	rec := f.do(t, "POST", "/api/shares/"+id+"/thumbs", hank,
+		thumbTar(t, [][2]any{{a + ".jpg", big}, {b + ".jpg", big}, {c + ".jpg", small}}))
+	var res sidecarBatchResult
+	unmarshal(t, rec, &res)
+	if rec.Code != http.StatusOK || res.Stored != 1 || len(res.Skipped) != 2 {
+		t.Fatalf("hank's batch = %d %s, want c stored and a, b skipped", rec.Code, rec.Body)
+	}
+	if !bytes.Equal(tile(f, id, a), small) || !bytes.Equal(tile(f, id, b), small) || !bytes.Equal(tile(f, id, c), small) {
+		t.Fatal("hank's batch replaced a tile")
+	}
+
+	e := newRightsFix(t, metadb.Rights{Edit: true})
+	id, a = e.trip(t)
+	if rec := put(e, e.tok[callerOwner], id, a, small); rec.Code != http.StatusNoContent {
+		t.Fatalf("alice's tile = %d %s", rec.Code, rec.Body)
+	}
+	if rec := put(e, e.tok[callerHolder], id, a, big); rec.Code != http.StatusNoContent {
+		t.Fatalf("an Edit holder's tile over alice's = %d %s", rec.Code, rec.Body)
+	}
+	if !bytes.Equal(tile(e, id, a), big) {
+		t.Fatal("the Edit holder's tile did not land")
+	}
+}
+
+// An upload's session is shown only to the share's owner and to a caller
+// who names it: a grantee asking about a committed file, or a part still
+// arriving, under another session reads none.
+func TestAStatusShowsASessionOnlyToWhoNamedIt(t *testing.T) {
+	f := newRightsFix(t, metadb.Rights{Add: true, Edit: true})
+	id, _ := f.trip(t)
+	alice, hank := f.tok[callerOwner], f.tok[callerHolder]
+	status := func(tok, rel, session string) map[string]any {
+		t.Helper()
+		rec := f.do(t, "GET", "/api/shares/"+id+"/uploads/"+rel+"?session="+session, tok, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d %s", rec.Code, rec.Body)
+		}
+		var out map[string]any
+		unmarshal(t, rec, &out)
+		return out
+	}
+	// a.jpg was committed by alice's upload under "test-session".
+	for _, session := range []string{"hank-session", "guessed-one"} {
+		if got := status(hank, "a.jpg", session); got["complete"] != true || got["session"] != nil {
+			t.Fatalf("hank's status under %s = %v, want complete with no session", session, got)
+		}
+	}
+	if got := status(hank, "a.jpg", "test-session"); got["session"] != "test-session" {
+		t.Fatalf("hank's status naming the session = %v", got)
+	}
+	if got := status(alice, "a.jpg", "other-session"); got["session"] != "test-session" {
+		t.Fatalf("alice's status = %v, want the session that committed it", got)
+	}
+
+	data := []byte("alice's own bytes")
+	if rec := putRange(t, f.h, alice, id, "p.txt", "alice-session", 0, 5, len(data), data[0:5]); rec.Code != http.StatusAccepted {
+		t.Fatalf("alice's first range = %d %s", rec.Code, rec.Body)
+	}
+	if got := status(hank, "p.txt", "hank-session"); got["complete"] != false || got["session"] != nil || got["missing"] != nil {
+		t.Fatalf("hank's status of alice's part = %v, want offset 0 and nothing of hers", got)
+	}
+}
+
+// A grantee who does not hold another person's upload session cannot write
+// into the part that session is staging: their range starts the part over
+// under their own session, and the other person's upload, resumed, commits
+// their bytes alone.
+func TestAGranteeCannotWriteIntoAnotherSessionsPart(t *testing.T) {
+	f := newRightsFix(t, metadb.Rights{Add: true})
+	id, _ := f.trip(t)
+	alice, hank := f.tok[callerOwner], f.tok[callerHolder]
+	data := []byte("alice's own bytes")
+	if rec := putRange(t, f.h, alice, id, "p.txt", "alice-session", 0, 5, len(data), data[0:5]); rec.Code != http.StatusAccepted {
+		t.Fatalf("alice's first range = %d %s", rec.Code, rec.Body)
+	}
+	theirs := []byte("hank's spliced in!")[:len(data)]
+	if rec := putRange(t, f.h, hank, id, "p.txt", "hank-session", 5, len(data), len(theirs), theirs[5:len(data)]); rec.Code != http.StatusAccepted {
+		t.Fatalf("hank's range = %d %s", rec.Code, rec.Body)
+	}
+	rec := f.do(t, "GET", "/api/shares/"+id+"/uploads/p.txt?session=alice-session", alice, "")
+	var st map[string]any
+	unmarshal(t, rec, &st)
+	if st["complete"] != false || st["offset"] != float64(0) {
+		t.Fatalf("alice's status after hank's range = %s, want her upload to start over", rec.Body)
+	}
+	if rec := putRange(t, f.h, alice, id, "p.txt", "alice-session", 0, len(data), len(data), data[0:len(data)]); rec.Code != http.StatusCreated {
+		t.Fatalf("alice's whole upload = %d %s", rec.Code, rec.Body)
+	}
+	if got, _ := fileSum(t, f.b.DB, id, "p.txt"); got != hexSum(data) {
+		t.Fatal("p.txt holds bytes other than alice's")
+	}
+}
+
+// The open-publish limit is each opener's own: a grantee holding the most
+// leaves the owner able to open one on the same share, and only the
+// grantee's next is refused.
+func TestThePublishLimitIsEachOpenersOwn(t *testing.T) {
+	f := newRightsFix(t, metadb.Rights{Add: true})
+	id, _ := f.trip(t)
+	hank := f.tok[callerHolder]
+	for i := 0; i < publishMaxOpen; i++ {
+		openPublish(t, f.h, hank, id)
+	}
+	wantRefusal(t, "hank's ninth", f.do(t, "POST", "/api/shares/"+id+"/publishes", hank, `{}`), http.StatusConflict, "publish-limit")
+	openPublish(t, f.h, f.tok[callerOwner], id)
+	if n := f.b.FS.OpenPublishes("hank"); n != publishMaxOpen {
+		t.Fatalf("hank holds %d open publishes, want %d", n, publishMaxOpen)
+	}
+	if n := f.b.FS.OpenPublishes("alice"); n != 1 {
+		t.Fatalf("alice holds %d open publishes, want 1", n)
 	}
 }

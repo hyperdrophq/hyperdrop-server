@@ -65,14 +65,15 @@ type stageOwner struct {
 	Created time.Time `json:"created"`
 }
 
-// stageState is an open publish as the FS keeps it in memory: its owner,
-// when it opened, and the bytes each staged path declared, by part name
-// (a whole write's size, a ranged upload's total), which the quota counts
-// until the stage goes.
+// stageState is an open publish as the FS keeps it in memory: its owner
+// (whose quota its bytes spend), who opened it (whose count of open
+// publishes it is), when it opened, and the bytes each staged path
+// declared, by part name (a whole write's size, a ranged upload's total),
+// which the quota counts until the stage goes.
 type stageState struct {
-	owner    string
-	created  time.Time
-	declared map[string]int64
+	owner, opener string
+	created       time.Time
+	declared      map[string]int64
 }
 
 // stagedRecord is the content of a finished part's .path sidecar.
@@ -126,7 +127,7 @@ func (f *FS) OpenStage(id, pid, owner, opener string) error {
 		return f.mapDiskErr(err)
 	}
 	syncDir(root, stageDirName)
-	f.noteStage(id, pid, &stageState{owner: owner, created: time.Now(), declared: map[string]int64{}})
+	f.noteStage(id, pid, &stageState{owner: owner, opener: o.opener(), created: time.Now(), declared: map[string]int64{}})
 	return nil
 }
 
@@ -142,10 +143,15 @@ func (f *FS) StageOwner(id, pid string) (string, error) {
 // publish is not open there.
 func (f *FS) StageOpener(id, pid string) (string, error) {
 	o, err := f.stageOwnerFile(id, pid)
-	if err != nil || o.Opener == "" {
-		return o.Owner, err
+	return o.opener(), err
+}
+
+// opener is who opened the publish: Opener, else Owner.
+func (o stageOwner) opener() string {
+	if o.Opener == "" {
+		return o.Owner
 	}
-	return o.Opener, nil
+	return o.Opener
 }
 
 // stageOwnerFile reads publish pid's owner file; ErrNoStage when the

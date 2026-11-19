@@ -59,10 +59,10 @@ func TestABrokenJournalIsAnError(t *testing.T) {
 	}
 }
 
-// The open publishes are counted per owner across every share: opened,
+// The open publishes are counted per opener across every share: opened,
 // removed with RemoveStage, RetireStageLocked or the share, and found again
 // by the boot pass.
-func TestOpenPublishesAreCountedPerOwner(t *testing.T) {
+func TestOpenPublishesAreCountedPerOpener(t *testing.T) {
 	dir := t.TempDir()
 	f, err := Open(dir)
 	if err != nil {

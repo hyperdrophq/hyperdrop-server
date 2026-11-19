@@ -25,6 +25,11 @@ type uploadPut struct {
 	body                       io.Reader
 }
 
+// refuse writes err as the caller may read it (quotaFor).
+func (p uploadPut) refuse(w http.ResponseWriter, err error) {
+	writeRefusal(w, quotaFor(p.acc, err))
+}
+
 // errCommittedBySession refuses a fresh part for a session whose upload of
 // the path is committed or being committed.
 var errCommittedBySession = errors.New("this upload is committed")
@@ -136,7 +141,7 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p uploadP
 		}
 		entry, err := h.applyReplaces(p.id, p.rel, replaces, p.replaceAll, f)
 		if err != nil {
-			writeRefusal(w, err)
+			p.refuse(w, err)
 			return
 		}
 		h.writeUploadDone(w, entry)
@@ -160,23 +165,23 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p uploadP
 			return
 		}
 		if err != nil {
-			writeRefusal(w, err)
+			p.refuse(w, err)
 			return
 		}
 		h.noteGranteeEvent(p.acc, p.id, metadb.ShareEventUpload, entry.Path)
 		entry, err = h.applyReplaces(p.id, p.rel, p.replaces, p.replaceAll, entry)
 		if err != nil {
-			writeRefusal(w, err)
+			p.refuse(w, err)
 			return
 		}
 		h.writeUploadDone(w, entry)
 	}
 	if err := h.pathRefusal(p.acc, p.id, p.rel); err != nil {
-		writeRefusal(w, err)
+		p.refuse(w, err)
 		return
 	}
 	if err := h.fileRoom(p.u, p.id, p.rel); err != nil {
-		writeRefusal(w, err)
+		p.refuse(w, err)
 		return
 	}
 	if total == 0 {
@@ -184,7 +189,7 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p uploadP
 		// disk's admission like any other.
 		hold, err := h.fs.AdmitWrite(p.id, p.u.Username, 0)
 		if err != nil {
-			writeRefusal(w, err)
+			p.refuse(w, err)
 			return
 		}
 		defer hold.Release()
@@ -194,7 +199,7 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p uploadP
 			return
 		}
 		if _, err := h.fs.Write(p.id, p.rel, p.body); err != nil {
-			writeRefusal(w, err)
+			p.refuse(w, err)
 			return
 		}
 		finish(func(record sharefs.Record) (sharefs.Committed, error) { return h.fs.Commit(p.id, p.rel, 0, record) })
@@ -203,12 +208,12 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p uploadP
 	// Every chunk re-admits the declared total against the quota, and its
 	// own bytes against the disk, drawing on the share's reservation first.
 	if err := h.ownerRoom(p.u, p.id, p.rel, total); err != nil {
-		writeRefusal(w, err)
+		p.refuse(w, err)
 		return
 	}
 	hold, err := h.fs.AdmitWrite(p.id, p.u.Username, rg.Len())
 	if err != nil {
-		writeRefusal(w, err)
+		p.refuse(w, err)
 		return
 	}
 	defer hold.Release()
@@ -247,7 +252,7 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p uploadP
 		// chunk may be landing beside them, and the client resumes from
 		// what the status route reports once there is room. An upload
 		// nobody resumes is the stalled sweep's, part and pending row.
-		writeRefusal(w, err)
+		p.refuse(w, err)
 	case st.Complete:
 		finish(func(record sharefs.Record) (sharefs.Committed, error) {
 			return h.fs.CommitRanged(p.id, p.rel, total, p.session, record)

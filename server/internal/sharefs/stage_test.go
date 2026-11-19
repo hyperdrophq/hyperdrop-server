@@ -636,8 +636,9 @@ func TestARetiredStageIsPurgedApart(t *testing.T) {
 }
 
 // A publish opened by someone the share is shared with records them beside
-// the owner its bytes count against; a fresh process reads both back, and an
-// owner file that names no opener reads as opened by the owner.
+// the owner its bytes count against, and counts among the opener's open
+// publishes; a fresh process reads both back, and an owner file that names
+// no opener reads as opened by the owner.
 func TestTheStagesOpenerSurvivesARestart(t *testing.T) {
 	dir := t.TempDir()
 	f, err := Open(dir)
@@ -650,6 +651,10 @@ func TestTheStagesOpenerSurvivesARestart(t *testing.T) {
 	}
 	if err := f.OpenStage(testID, mine, "alice", "alice"); err != nil {
 		t.Fatal(err)
+	}
+	// Each publish counts for whoever opened it.
+	if n, m := f.OpenPublishes("alice"), f.OpenPublishes("hank"); n != 1 || m != 1 {
+		t.Fatalf("open publishes: alice %d, hank %d, want 1 and 1", n, m)
 	}
 	data, err := os.ReadFile(filepath.Join(shareDir(f, testID), stageDirName, mine, stageOwnerName))
 	if err != nil {
@@ -682,11 +687,8 @@ func TestTheStagesOpenerSurvivesARestart(t *testing.T) {
 			t.Fatalf("StageOwner(%s) = %q %v, want alice", c.pid, got, err)
 		}
 	}
-	if n := g.OpenPublishes("alice"); n != 3 {
-		t.Fatalf("alice has %d open publishes after the restart, want 3", n)
-	}
-	if n := g.OpenPublishes("hank"); n != 0 {
-		t.Fatalf("hank's publish counts as his own: %d", n)
+	if n, m := g.OpenPublishes("alice"), g.OpenPublishes("hank"); n != 2 || m != 1 {
+		t.Fatalf("open publishes after the restart: alice %d, hank %d, want 2 and 1", n, m)
 	}
 	if _, err := g.StageOpener(testID, shareid.NewPublishID()); !errors.Is(err, ErrNoStage) {
 		t.Fatalf("StageOpener of no publish: %v", err)

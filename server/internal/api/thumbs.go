@@ -31,7 +31,8 @@ const galleryMetaMaxBytes = 4 << 20
 // setThumb stores one file's gallery thumbnail:
 // PUT /api/shares/{id}/thumbs/{slug} with the raw JPEG as the body, by the
 // share's owner or a grantee holding Add or Edit; its bytes count against
-// the owner's quota.
+// the owner's quota. Replacing a tile the file already has takes Edit: Add
+// alone sets a tile only where there is none (403 not-allowed otherwise).
 //
 // The slug must name a file this share actually holds, which is what bounds
 // the number of thumbnails a share can accumulate: without it a client could
@@ -41,7 +42,7 @@ const galleryMetaMaxBytes = 4 << 20
 // bytes it will later serve to strangers, and "it is a JPEG because the route
 // says so" is not a check.
 func (h *handler) setThumb(w http.ResponseWriter, r *http.Request) {
-	v, _, ok := h.shareForReq(w, r, rightWrite, h.viewCapped)
+	v, a, ok := h.shareForReq(w, r, rightWrite, h.viewCapped)
 	if !ok {
 		return
 	}
@@ -56,7 +57,13 @@ func (h *handler) setThumb(w http.ResponseWriter, r *http.Request) {
 	// body is a check the other two skip, and asks whether the slug names a
 	// file of the share under the lock a delete's tile removal takes.
 	slug := r.PathValue("slug")
-	switch err := h.fs.SetThumb(v.ID, v.Owner, slug, data, func() (int64, bool) { return h.shareFileSize(v, slug) }); {
+	set := h.fs.SetThumb
+	if !a.has(rightEdit) {
+		set = h.fs.SetNewThumb
+	}
+	switch err := set(v.ID, v.Owner, slug, data, func() (int64, bool) { return h.shareFileSize(v, slug) }); {
+	case errors.Is(err, sharefs.ErrThumbExists):
+		writeRefusal(w, metadb.ErrNotAllowed)
 	case errors.Is(err, sharefs.ErrTooLarge):
 		writeErrorCode(w, http.StatusRequestEntityTooLarge, "thumb-too-large", err.Error())
 	case errors.Is(err, sharefs.ErrNotFound):
@@ -64,7 +71,7 @@ func (h *handler) setThumb(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, sharefs.ErrBadRequest):
 		writeError(w, http.StatusBadRequest, "a thumbnail must be a non-empty JPEG")
 	case err != nil:
-		writeRefusal(w, err)
+		writeRefusal(w, quotaFor(a, err))
 	default:
 		w.WriteHeader(http.StatusNoContent)
 	}
@@ -312,9 +319,11 @@ type sidecarBatchResult struct {
 // and the size of each: without it a client could mint slugs forever. `owner` is
 // the account whose quota each tile spends and whose room
 // above the disk reserve each tile is admitted against.
-// A free function taking the file layer rather than a handler method: the
-// file layer is all it needs.
-func readSidecarTar(fs *sharefs.FS, w http.ResponseWriter, r *http.Request, shareID, owner string,
+// set is the file layer's write of one tile (sharefs.SetThumb, or
+// SetNewThumb for a caller who may not replace a tile). A free function
+// rather than a handler method: the file layer is all it needs.
+func readSidecarTar(set func(id, owner, slug string, data []byte, holds func() (int64, bool)) error,
+	w http.ResponseWriter, r *http.Request, shareID, owner string,
 	holds func(slug string) (int64, bool), slug func(hdr *tar.Header) string) {
 	body, cleanup, _, err := decodeBody(w, r)
 	if err != nil {
@@ -389,7 +398,7 @@ func readSidecarTar(fs *sharefs.FS, w http.ResponseWriter, r *http.Request, shar
 		}
 		name := slug(hdr)
 		if name == "" || int64(entry.Len()) > thumbMaxBytes ||
-			fs.SetThumb(shareID, owner, name, entry.Bytes(), func() (int64, bool) { return holds(name) }) != nil {
+			set(shareID, owner, name, entry.Bytes(), func() (int64, bool) { return holds(name) }) != nil {
 			res.Skipped = append(res.Skipped, hdr.Name)
 			continue
 		}
@@ -400,12 +409,17 @@ func readSidecarTar(fs *sharefs.FS, w http.ResponseWriter, r *http.Request, shar
 
 // setThumbBatch takes a tar of <slug>.jpg entries, from the share's owner or
 // a grantee holding Add or Edit; their bytes count against the owner's
-// quota.
+// quota. Without Edit an entry for a file that already has a tile is
+// skipped, as setThumb refuses it.
 func (h *handler) setThumbBatch(w http.ResponseWriter, r *http.Request) {
-	v, _, ok := h.shareForReq(w, r, rightWrite, h.viewCapped)
+	v, a, ok := h.shareForReq(w, r, rightWrite, h.viewCapped)
 	if !ok {
 		return
 	}
-	readSidecarTar(h.fs, w, r, v.ID, v.Owner, func(slug string) (int64, bool) { return h.shareFileSize(v, slug) },
+	set := h.fs.SetThumb
+	if !a.has(rightEdit) {
+		set = h.fs.SetNewThumb
+	}
+	readSidecarTar(set, w, r, v.ID, v.Owner, func(slug string) (int64, bool) { return h.shareFileSize(v, slug) },
 		func(hdr *tar.Header) string { return strings.TrimSuffix(path.Base(hdr.Name), ".jpg") })
 }

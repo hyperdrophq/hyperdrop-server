@@ -129,6 +129,14 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 			writeRefusal(w, err)
 			return
 		}
+		// What the staged path needs is the commit's to decide; this spares
+		// staging bytes it will refuse.
+		if a.pathDecides() {
+			if err := h.pathRefusal(a, id, h.spelled(id, rel, "")); err != nil {
+				writeRefusal(w, err)
+				return
+			}
+		}
 		if q := r.URL.Query(); q.Has("replaces") || q.Has("replaceAll") {
 			writeError(w, http.StatusBadRequest, "a staged upload takes no replaces or replaceAll: the commit names what it deletes")
 			return
@@ -204,7 +212,7 @@ func replaceRefusal(a shareAccess, replaces string, replaceAll bool) error {
 // versus create (metadb.CommitInput.Rights); this spares the upload. It
 // reads nothing for the owner or for a grantee holding both switches.
 func (h *handler) pathRefusal(a shareAccess, id, rel string) error {
-	if a.Owner || (a.Rights.Add && a.Rights.Edit) {
+	if !a.pathDecides() {
 		return nil
 	}
 	f, err := h.db.File(id, rel)
@@ -219,6 +227,12 @@ func (h *handler) pathRefusal(a shareAccess, id, rel string) error {
 		return metadb.ErrNotAllowed
 	}
 	return nil
+}
+
+// pathDecides reports whether a path's state decides what the caller may
+// write there: for a grantee holding Add or Edit but not both.
+func (a shareAccess) pathDecides() bool {
+	return !a.Owner && !(a.Rights.Add && a.Rights.Edit)
 }
 
 // applyReplaces runs the ?replaces= slug transfer (or the ?replaceAll=1
@@ -349,7 +363,7 @@ func (h *handler) uploadStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if held && !f.Pending && f.UploadSession == session {
-		writeJSON(w, http.StatusOK, completeStatus(f))
+		writeJSON(w, http.StatusOK, completeStatus(f, true))
 		return
 	}
 	if pending > 0 {
@@ -359,7 +373,7 @@ func (h *handler) uploadStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if held && !f.Pending {
-		writeJSON(w, http.StatusOK, completeStatus(f))
+		writeJSON(w, http.StatusOK, completeStatus(f, a.Owner))
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"offset": 0, "complete": false})
@@ -385,9 +399,18 @@ func (h *handler) statusFile(v shareView, id, rel string) (fileView, bool, error
 // completeStatus answers a committed file: its size, slug and hash, and the
 // session that committed it, so a client whose commit answer was lost can
 // tell its own commit from another device's same-size one.
-func completeStatus(f fileView) map[string]any {
-	return map[string]any{"offset": f.Size, "complete": true, "size": f.Size, "slug": f.Slug,
-		"sha256": f.SHA256, "viewable": mimetype.Viewable(f.Mime), "session": f.UploadSession}
+//
+// The session is shown only to the share's owner and to a caller who named
+// it: a client derives it from the file it sends, so re-sending the same
+// file reuses it, and anyone who learned it could stage ranges under it for
+// that client's next upload of the file to complete and commit.
+func completeStatus(f fileView, showSession bool) map[string]any {
+	out := map[string]any{"offset": f.Size, "complete": true, "size": f.Size, "slug": f.Slug,
+		"sha256": f.SHA256, "viewable": mimetype.Viewable(f.Mime)}
+	if showSession {
+		out["session"] = f.UploadSession
+	}
+	return out
 }
 
 // validUploadSession bounds the required client-minted upload-session identity.

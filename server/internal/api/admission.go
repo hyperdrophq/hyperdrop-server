@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"math"
 
@@ -136,4 +137,18 @@ func (h *handler) fileRoom(u metadb.User, shareID, rel string) error {
 		return nil
 	}
 	return fmt.Errorf("%w: this account holds %d files, the most its quota allows", metadb.ErrQuota, usage.Committed)
+}
+
+// errOwnerFull is a quota refusal as someone the share is shared with reads
+// it: the owner's usage and quota across their account are theirs alone.
+var errOwnerFull = fmt.Errorf("%w: the share's owner has no room for this upload", metadb.ErrQuota)
+
+// quotaFor is err as the caller a share route resolved may read it: a quota
+// refusal, which names the owner's account-wide usage and quota, reads as
+// errOwnerFull to anyone but the owner; every other error is unchanged.
+func quotaFor(a shareAccess, err error) error {
+	if !a.Owner && errors.Is(err, metadb.ErrQuota) {
+		return errOwnerFull
+	}
+	return err
 }

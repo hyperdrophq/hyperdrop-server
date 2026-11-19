@@ -202,3 +202,22 @@ func TestSetThumbRespectsTheDiskReserve(t *testing.T) {
 		t.Fatalf("a tile landed on a full disk: %v", err)
 	}
 }
+
+// SetNewThumb writes a tile only for a slug that has none, and leaves one
+// that exists as it is.
+func TestSetNewThumbNeverReplacesATile(t *testing.T) {
+	f := openTest(t)
+	pic := jpegBytes(t)
+	if err := f.SetNewThumb(testID, "alice", slugA, pic, nil); err != nil {
+		t.Fatalf("a first tile: %v", err)
+	}
+	if err := f.SetNewThumb(testID, "alice", slugA, pic, nil); !errors.Is(err, ErrThumbExists) {
+		t.Fatalf("over a tile: %v, want ErrThumbExists", err)
+	}
+	if err := f.SetThumb(testID, "alice", slugA, pic, nil); err != nil {
+		t.Fatalf("SetThumb over a tile: %v", err)
+	}
+	if err := f.SetNewThumb(testID, "alice", slugB, pic, nil); err != nil {
+		t.Fatalf("another slug: %v", err)
+	}
+}

@@ -2,14 +2,15 @@ package sharefs
 
 import "time"
 
-// OpenPublishes counts the publishes owner has open across every share.
-func (f *FS) OpenPublishes(owner string) int {
+// OpenPublishes counts the publishes opener opened that are open across
+// every share, whoever's share each is.
+func (f *FS) OpenPublishes(opener string) int {
 	f.stagesMu.Lock()
 	defer f.stagesMu.Unlock()
 	n := 0
 	for _, pids := range f.stages {
 		for _, st := range pids {
-			if st.owner == owner {
+			if st.opener == opener {
 				n++
 			}
 		}

@@ -40,6 +40,21 @@ func thumbRel(slug string) string { return filepath.Join(thumbsDirName, slug+".j
 // file the share still holds, so durability across a power loss buys
 // nothing worth an fsync per tile of a 1,500-photo gallery.
 func (f *FS) SetThumb(id, owner, slug string, data []byte, holds func() (int64, bool)) error {
+	return f.setThumb(id, owner, slug, data, holds, false)
+}
+
+// ErrThumbExists refuses SetNewThumb a slug that already has a tile.
+var ErrThumbExists = errors.New("this file already has a tile")
+
+// SetNewThumb is SetThumb for a slug with no tile yet: one that has a tile
+// is ErrThumbExists, decided under the tile's lock, so a tile written
+// meanwhile is never replaced.
+func (f *FS) SetNewThumb(id, owner, slug string, data []byte, holds func() (int64, bool)) error {
+	return f.setThumb(id, owner, slug, data, holds, true)
+}
+
+// setThumb is SetThumb, refusing a slug that has a tile when onlyNew.
+func (f *FS) setThumb(id, owner, slug string, data []byte, holds func() (int64, bool), onlyNew bool) error {
 	if !ValidSlug(slug) {
 		return ErrNotFound
 	}
@@ -61,6 +76,18 @@ func (f *FS) SetThumb(id, owner, slug string, data []byte, holds func() (int64, 
 		}
 		if int64(len(data)) > max(size, MinThumbCap) {
 			return ErrTooLarge
+		}
+	}
+	if onlyNew {
+		if root, err := f.root(id); err == nil {
+			_, serr := root.Lstat(thumbRel(slug))
+			root.Close()
+			switch {
+			case serr == nil:
+				return ErrThumbExists
+			case !errors.Is(serr, fs.ErrNotExist):
+				return serr
+			}
 		}
 	}
 	hold, err := f.AdmitWrite(id, owner, int64(len(data)))

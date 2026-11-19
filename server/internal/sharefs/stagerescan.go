@@ -12,8 +12,8 @@ import (
 // directory named like a publish id that holds its owner file. A publish
 // directory without one is an OpenStage a crash interrupted; any other
 // name (a retired stage, a stray file) is nobody's. It answers the
-// publishes it keeps, by id, with their owners, opening times and the
-// bytes each part declared (its size, or its ranged total when larger).
+// publishes it keeps, by id, with their owners, openers, opening times and
+// the bytes each part declared (its size, or its ranged total when larger).
 // It runs at boot, when nothing writes.
 func cleanStages(r *os.Root) map[string]*stageState {
 	d, err := r.Open(stageDirName)
@@ -29,7 +29,8 @@ func cleanStages(r *os.Root) map[string]*stageState {
 	for _, e := range entries {
 		if e.IsDir() && shareid.ValidPublishID(e.Name()) {
 			if o, ok := readStageOwner(r, e.Name()); ok {
-				kept[e.Name()] = &stageState{owner: o.Owner, created: o.Created, declared: stagedDeclarations(r, e.Name())}
+				kept[e.Name()] = &stageState{owner: o.Owner, opener: o.opener(), created: o.Created,
+					declared: stagedDeclarations(r, e.Name())}
 				continue
 			}
 		}

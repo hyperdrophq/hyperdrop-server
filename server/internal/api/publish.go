@@ -38,8 +38,8 @@ const (
 	// publishMaxFiles bounds the files one commit makes live, and the files
 	// it deletes, each: the client's per-share cap (core/api.ShareMaxFiles).
 	publishMaxFiles = 20000
-	// publishMaxOpen bounds the publishes open across one owner's shares,
-	// whoever opened them (sharefs.OpenPublishes counts them).
+	// publishMaxOpen bounds the publishes one person has opened and holds
+	// open, whoever's shares they are on (sharefs.OpenPublishes counts them).
 	publishMaxOpen = 8
 	// publishCommitMaxBody bounds the commit's JSON body: 20,000 relpaths to
 	// make live and as many to delete, each with its base hash.
@@ -183,8 +183,9 @@ func (p *publishLocks) lock(id, pid string) func() {
 // publishOpen answers POST /api/shares/{id}/publishes: a new publish on the
 // share, opened by its owner or a grantee holding Add or Edit and counted
 // against the owner, 201 {"publish":"<pid>"}. The body is {} or empty. An
-// inbox is refused publish-inbox, a text share text-share, and a share whose
-// owner already holds publishMaxOpen open publishes publish-limit.
+// inbox is refused publish-inbox, a text share text-share, and a caller who
+// already holds publishMaxOpen publishes they opened, on any share,
+// publish-limit.
 func (h *handler) publishOpen(w http.ResponseWriter, r *http.Request) {
 	v, a, ok := h.shareForReq(w, r, rightWrite, h.viewMeta)
 	if !ok {
@@ -210,13 +211,9 @@ func (h *handler) publishOpen(w http.ResponseWriter, r *http.Request) {
 	// One open at a time, so two cannot both pass the count.
 	h.publishOpenMu.Lock()
 	defer h.publishOpenMu.Unlock()
-	if h.fs.OpenPublishes(owner) >= publishMaxOpen {
-		who := "this account already has "
-		if !a.Owner {
-			who = "this share's owner already has "
-		}
+	if h.fs.OpenPublishes(a.Caller.Username) >= publishMaxOpen {
 		writeErrorCode(w, http.StatusConflict, "publish-limit",
-			who+strconv.Itoa(publishMaxOpen)+" publishes open: commit or abort one first")
+			"this account already has "+strconv.Itoa(publishMaxOpen)+" publishes open: commit or abort one first")
 		return
 	}
 	pid := shareid.NewPublishID()
@@ -408,7 +405,7 @@ func (h *handler) publishCommit(w http.ResponseWriter, r *http.Request) {
 		h.prep.forgetFile(v.ID, f.Path)
 	}
 	if err != nil {
-		writeRefusal(w, err)
+		writeRefusal(w, quotaFor(a, err))
 		return
 	}
 	// Tiles take path locks of their own, so they go after WithSwap: a
@@ -543,19 +540,19 @@ func (h *handler) uploadStaged(w http.ResponseWriter, r *http.Request, p uploadP
 		}
 		s, err := h.fs.WriteStaged(p.id, pid, p.rel, p.body)
 		if err != nil {
-			writeRefusal(w, h.stagedRefusal(p.id, pid, err))
+			p.refuse(w, h.stagedRefusal(p.id, pid, err))
 			return
 		}
 		writeJSON(w, http.StatusCreated, toStagedOut(s))
 		return
 	}
 	if err := h.stagedRoom(p.u, p.id, pid, p.rel, total); err != nil {
-		writeRefusal(w, err)
+		p.refuse(w, err)
 		return
 	}
 	hold, err := h.fs.AdmitWrite(p.id, p.u.Username, rg.Len())
 	if err != nil {
-		writeRefusal(w, err)
+		p.refuse(w, err)
 		return
 	}
 	defer hold.Release()
@@ -564,14 +561,14 @@ func (h *handler) uploadStaged(w http.ResponseWriter, r *http.Request, p uploadP
 	case errors.Is(err, sharefs.ErrPartChanged):
 		writeError(w, http.StatusConflict, err.Error())
 	case err != nil:
-		writeRefusal(w, h.stagedRefusal(p.id, pid, err))
+		p.refuse(w, h.stagedRefusal(p.id, pid, err))
 	case st.Complete:
 		s, err := h.fs.FinishStaged(p.id, pid, p.rel, p.session, total)
 		switch {
 		case errors.Is(err, sharefs.ErrNotFound):
 			writeError(w, http.StatusConflict, "the upload is no longer staged; ask for the missing ranges")
 		case err != nil:
-			writeRefusal(w, h.stagedRefusal(p.id, pid, err))
+			p.refuse(w, h.stagedRefusal(p.id, pid, err))
 		default:
 			writeJSON(w, http.StatusCreated, toStagedOut(s))
 		}
