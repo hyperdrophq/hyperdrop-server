@@ -275,7 +275,7 @@ func writeSettings(tx *sql.Tx, name string, s Settings) error {
 			return fmt.Errorf("%w: role %q", ErrBadRequest, *s.Role)
 		}
 		if *s.Role == RoleAdmin && s.Password == nil {
-			if err := refuseBound(tx, name); err != nil {
+			if err := refuseMarkerPromotion(tx, name); err != nil {
 				return err
 			}
 		}

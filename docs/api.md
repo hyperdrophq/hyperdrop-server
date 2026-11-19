@@ -1775,7 +1775,6 @@ same store condition answers with the same status and code on every route that m
 | `invite-invalid` | 404 | An invite that is unknown, spent or expired. |
 | `invite-needs-code` | 403 | An invite for an account with a second factor: sign in with the password and a code. |
 | `last-admin` | 409 | The change would leave the server without an active, or a never-expiring, administrator. |
-| `provider-bound` | 409 | The account signs in through a company login, so a password, an invite or a promotion without a password is refused. |
 | `linked-filter-too-big` | 413 | A linked share's filters would hold more than 20,000 paths. |
 | `live-share-ended` | 404 | Resuming a live share that ended or is not the caller's. |
 | `live-share-resume-mismatch` | 409 | Resuming a live share with a manifest that differs. |
@@ -1795,6 +1794,7 @@ same store condition answers with the same status and code on every route that m
 | `password-too-long` | 400 | A chosen password, a share's included, over 72 bytes. |
 | `password-too-short` | 400 | A chosen password, a share's included, under 8 bytes. |
 | `path-taken` | 400 | A file or folder already stands at the destination, or a linked source lists that name. |
+| `provider-bound` | 409 | The account signs in through a company login, so a password, an invite or a promotion without a password is refused. |
 | `publish-conflict` | 409 | An atomic publish's commit whose `base` hash no longer matches, or whose `delete` path is not a stored file; the answer lists the paths under `conflicts` and nothing changed. |
 | `publish-inbox` | 409 | `POST /api/shares/{id}/publishes` on a Receive Inbox. |
 | `publish-incomplete` | 409 | An atomic publish's commit naming a path with no finished staged upload; the answer lists them under `missing` and nothing changed. |

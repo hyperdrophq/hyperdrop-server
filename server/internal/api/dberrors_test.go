@@ -111,3 +111,13 @@ func TestProviderBoundNamesTheProviderLabel(t *testing.T) {
 		t.Fatalf("refusal = %+v", *r)
 	}
 }
+
+func TestProviderBoundWithoutALabelNamesACompanyLogin(t *testing.T) {
+	r := refusalOf(&metadb.ProviderBoundError{})
+	if r.status != http.StatusConflict || r.code != "provider-bound" || r.msg != "This account signs in with a company login." {
+		t.Fatalf("refusal = %+v", *r)
+	}
+	if r := refusalOf(metadb.ErrProviderBound); r.msg != "This account signs in with a company login." {
+		t.Fatalf("bare sentinel msg = %q", r.msg)
+	}
+}

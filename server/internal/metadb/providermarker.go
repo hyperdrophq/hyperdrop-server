@@ -53,6 +53,8 @@ func refuseBound(tx *sql.Tx, name string) error {
 	return refuseBoundRow(tx, name, hash, role)
 }
 
+// refuseBoundRow is refuseBound for an account whose hash and role the caller
+// has already read.
 func refuseBoundRow(tx *sql.Tx, name, hash, role string) error {
 	if hash != ProviderPasswordMarker || role == RoleAdmin {
 		return nil
@@ -68,4 +70,26 @@ func refuseBoundRow(tx *sql.Tx, name, hash, role string) error {
 		return err
 	}
 	return &ProviderBoundError{Label: label}
+}
+
+// refuseMarkerPromotion refuses making name an administrator while it holds
+// the marker and no password arrives with the role: an administrator always
+// has a password of its own. The refusal carries the provider's label when
+// the account is bound, and is the bare ErrProviderBound otherwise.
+func refuseMarkerPromotion(tx *sql.Tx, name string) error {
+	var hash string
+	err := tx.QueryRow(`SELECT password_hash FROM users WHERE username = ?`, name).Scan(&hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if hash != ProviderPasswordMarker {
+		return nil
+	}
+	if err := refuseBoundRow(tx, name, hash, RoleUser); err != nil {
+		return err
+	}
+	return ErrProviderBound
 }

@@ -74,7 +74,6 @@ func TestABoundAccountRefusesEveryPasswordPath(t *testing.T) {
 	execRaw(t, db, `INSERT INTO user_identities(provider_id, subject, username, bound_at) VALUES('p1', 's', 'alice', 1)`)
 
 	admin := RoleAdmin
-	pw := "a-fine-password"
 	for name, err := range map[string]error{
 		"SetPassword":              db.SetPassword("alice", "a-fine-password"),
 		"SetPasswordKeepingTokens": db.SetPasswordKeepingTokens("alice", "a-fine-password"),
@@ -82,10 +81,13 @@ func TestABoundAccountRefusesEveryPasswordPath(t *testing.T) {
 			_, e := db.SetPasswordMintingToken("alice", "a-fine-password", "l", time.Now())
 			return e
 		}(),
-		"MintInvite":                func() error { _, e := db.MintInvite("alice"); return e }(),
-		"SpendInvite":               func() error { _, _, e := db.SpendInvite(raw, "l", time.Now()); return e }(),
-		"UpdateUser role":           func() error { _, e := db.UpdateUser("alice", Settings{Role: &admin}); return e }(),
-		"UpdateUser password alone": func() error { _, e := db.UpdateUser("alice", Settings{Password: &pw}); return e }(),
+		"MintInvite":      func() error { _, e := db.MintInvite("alice"); return e }(),
+		"SpendInvite":     func() error { _, _, e := db.SpendInvite(raw, "l", time.Now()); return e }(),
+		"UpdateUser role": func() error { _, e := db.UpdateUser("alice", Settings{Role: &admin}); return e }(),
+		"SetPasswordMintingWebSession": func() error {
+			_, e := db.SetPasswordMintingWebSession("alice", "a-fine-password", "web", false, time.Now(), time.Now())
+			return e
+		}(),
 	} {
 		var pb *ProviderBoundError
 		if !errors.Is(err, ErrProviderBound) || !errors.As(err, &pb) || pb.Label != "Example ID" {
@@ -133,5 +135,21 @@ func TestAPasswordAloneOnABoundAccountIsRefused(t *testing.T) {
 func TestTheMarkerIsNeverABcryptHash(t *testing.T) {
 	if _, err := bcrypt.Cost([]byte(ProviderPasswordMarker)); err == nil {
 		t.Fatal("the marker parses as a bcrypt hash")
+	}
+}
+
+func TestAnUnboundMarkerAccountIsPromotedOnlyWithAPassword(t *testing.T) {
+	db := openTest(t)
+	markerUser(t, db, "alice", false)
+	admin, pw := RoleAdmin, "a-fine-password"
+	if _, err := db.UpdateUser("alice", Settings{Role: &admin}); !errors.Is(err, ErrProviderBound) {
+		t.Fatalf("role alone: err = %v, want ErrProviderBound", err)
+	}
+	if u, _ := db.User("alice"); u.Role != RoleUser || !u.SlackOnly() {
+		t.Fatalf("a refused promotion moved the account: %+v", u)
+	}
+	u, err := db.UpdateUser("alice", Settings{Role: &admin, Password: &pw})
+	if err != nil || u.Role != RoleAdmin || u.SlackOnly() {
+		t.Fatalf("role with a password: %+v, %v", u, err)
 	}
 }
