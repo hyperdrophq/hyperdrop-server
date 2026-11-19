@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -20,6 +21,8 @@ import (
 
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
+	"hyperdrop/server/internal/login/slack"
+	"hyperdrop/server/internal/login/slacktest"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/metadb/prevrelease"
 	"hyperdrop/server/internal/selfupdate"
@@ -1369,5 +1372,127 @@ func TestAnUnknownCommandExitsInsteadOfServing(t *testing.T) {
 	out, _ := captureOutput(t, func() { exit, serve = operatorCommand(dir, []string{"version"}) })
 	if serve || exit != 0 || strings.TrimSpace(out) != version {
 		t.Fatalf("version: exit %d, serve %v, stdout %q", exit, serve, out)
+	}
+}
+
+// The company login's test hook: HYPERDROP_SLACK_ENDPOINTS places every Slack
+// endpoint and the ID tokens' issuer under one base URL, with
+// HYPERDROP_SLACK_REDIRECT_BASE and HYPERDROP_ROSTER_RECHECK_EVERY beside it.
+
+// A server started with the override says so at startup, naming the base.
+func TestSlackEndpointsOverrideIsLogged(t *testing.T) {
+	bc := resolveDev(t, map[string]string{"HYPERDROP_SLACK_ENDPOINTS": "http://fake-slack:18086/", "HYPERDROP_DATA": t.TempDir()})
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	prepareServices(bc)
+	if !strings.Contains(logged.String(), "Slack endpoints overridden for testing: http://fake-slack:18086\n") {
+		t.Fatalf("the startup log does not name the override:\n%s", logged.String())
+	}
+
+	bc = resolveDev(t, map[string]string{"HYPERDROP_DATA": t.TempDir()})
+	logged.Reset()
+	prepareServices(bc)
+	if strings.Contains(logged.String(), "Slack") {
+		t.Fatalf("a server without the override logs about Slack:\n%s", logged.String())
+	}
+}
+
+// Every endpoint is the fake's own path under the base, and the issuer is the
+// base itself; the base's trailing slash is dropped. Without the variable the
+// server reaches Slack itself (the zero Endpoints, which the API reads as
+// slack.Production()).
+func TestSlackEndpointsOverridePointsEveryEndpointUnderTheBase(t *testing.T) {
+	bc := resolveDev(t, map[string]string{
+		"HYPERDROP_SLACK_ENDPOINTS":      "http://fake-slack:18086/",
+		"HYPERDROP_SLACK_REDIRECT_BASE":  "http://localhost:18085",
+		"HYPERDROP_ROSTER_RECHECK_EVERY": "2s",
+	})
+	want := slack.Endpoints{
+		AuthURL:  "http://fake-slack:18086/openid/connect/authorize",
+		TokenURL: "http://fake-slack:18086/api/openid.connect.token",
+		JWKSURL:  "http://fake-slack:18086/openid/connect/keys",
+		Issuer:   "http://fake-slack:18086",
+		APIBase:  "http://fake-slack:18086/api/",
+	}
+	if got := bc.Slack.Endpoints(); got != want {
+		t.Fatalf("endpoints %+v, want %+v", got, want)
+	}
+	if bc.Slack.RedirectBase != "http://localhost:18085" || bc.Slack.RecheckEvery != 2*time.Second {
+		t.Fatalf("redirect base %q, recheck every %v", bc.Slack.RedirectBase, bc.Slack.RecheckEvery)
+	}
+	if got := resolveDev(t, nil).Slack; got != (slackHook{}) || got.Endpoints() != (slack.Endpoints{}) {
+		t.Fatalf("unset, the hook is %+v", got)
+	}
+}
+
+// The endpoints the override names are the ones the fake serves: the bot
+// token check of the setup answers the fake's workspace through them.
+func TestSlackEndpointsOverrideReachesTheFake(t *testing.T) {
+	f := slacktest.New(t)
+	bc := resolveDev(t, map[string]string{"HYPERDROP_SLACK_ENDPOINTS": f.URL()})
+	ws, _, err := slack.Verify(context.Background(), bc.Slack.Endpoints(), slacktest.BotToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ws.TeamID != slacktest.Team || ws.Name != slacktest.TeamName {
+		t.Fatalf("verified %+v", ws)
+	}
+}
+
+// The override points the company login at a Slack of the caller's choosing,
+// so it is refused, naming both variables, on a server without the
+// development switch.
+func TestSlackEndpointsNeedTheDevelopmentSwitch(t *testing.T) {
+	_, err := resolveBoot(lookupIn(map[string]string{
+		"HYPERDROP_DOMAIN": "hd.example.com", "HYPERDROP_IP": "203.0.113.7",
+		"HYPERDROP_SLACK_ENDPOINTS": "http://fake-slack:18086",
+	}))
+	if err == nil || !strings.Contains(err.Error(), "HYPERDROP_SLACK_ENDPOINTS") || !strings.Contains(err.Error(), "HYPERDROP_ALLOW_PRIVATE=1") {
+		t.Fatalf("the override without HYPERDROP_ALLOW_PRIVATE: %v", err)
+	}
+	_, err = resolveBoot(lookupIn(map[string]string{
+		"HYPERDROP_DOMAIN": "hd.example.com", "HYPERDROP_IP": "203.0.113.7",
+	}))
+	if err != nil {
+		t.Fatalf("a public server without the override: %v", err)
+	}
+}
+
+// The recheck interval and the redirect base are parts of the hook: either
+// one without HYPERDROP_SLACK_ENDPOINTS is refused, naming both variables,
+// with or without the development switch.
+func TestSlackEndpointsAreNeededByTheRedirectBaseAndTheRosterRecheck(t *testing.T) {
+	for _, name := range []string{"HYPERDROP_ROSTER_RECHECK_EVERY", "HYPERDROP_SLACK_REDIRECT_BASE"} {
+		value := map[string]string{"HYPERDROP_ROSTER_RECHECK_EVERY": "2s", "HYPERDROP_SLACK_REDIRECT_BASE": "http://localhost:18085"}[name]
+		for _, env := range []map[string]string{
+			{"HYPERDROP_ALLOW_PRIVATE": "1", name: value},
+			{"HYPERDROP_DOMAIN": "hd.example.com", "HYPERDROP_IP": "203.0.113.7", name: value},
+		} {
+			_, err := resolveBoot(lookupIn(env))
+			if err == nil || !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), "HYPERDROP_SLACK_ENDPOINTS") {
+				t.Errorf("%v: %v", env, err)
+			}
+		}
+	}
+}
+
+// A value the hook cannot use is refused rather than ignored: a test that
+// set it would otherwise run against something else.
+func TestSlackEndpointsHookRefusesMalformedValues(t *testing.T) {
+	for _, env := range []map[string]string{
+		{"HYPERDROP_SLACK_ENDPOINTS": "fake-slack:18086"},
+		{"HYPERDROP_SLACK_ENDPOINTS": "ftp://fake-slack"},
+		{"HYPERDROP_SLACK_ENDPOINTS": "http://fake-slack/?x=1"},
+		{"HYPERDROP_SLACK_ENDPOINTS": "http://user@fake-slack"},
+		{"HYPERDROP_SLACK_ENDPOINTS": "http://fake-slack", "HYPERDROP_SLACK_REDIRECT_BASE": "localhost:18085"},
+		{"HYPERDROP_SLACK_ENDPOINTS": "http://fake-slack", "HYPERDROP_SLACK_REDIRECT_BASE": "http://localhost:18085/app"},
+		{"HYPERDROP_SLACK_ENDPOINTS": "http://fake-slack", "HYPERDROP_ROSTER_RECHECK_EVERY": "soon"},
+		{"HYPERDROP_SLACK_ENDPOINTS": "http://fake-slack", "HYPERDROP_ROSTER_RECHECK_EVERY": "0s"},
+		{"HYPERDROP_SLACK_ENDPOINTS": "http://fake-slack", "HYPERDROP_ROSTER_RECHECK_EVERY": "-2s"},
+	} {
+		if _, err := resolveBoot(devEnv(env)); err == nil {
+			t.Errorf("%v resolved", env)
+		}
 	}
 }

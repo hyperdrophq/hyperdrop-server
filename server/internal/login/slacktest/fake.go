@@ -1,6 +1,8 @@
 // Package slacktest is a fake Slack for tests and local runs: Sign in with Slack (authorize,
 // token, signing keys) and the Web API methods the slack package calls, over an httptest.Server.
-// Its paths are Slack's own under one base URL, which is also the ID tokens' issuer.
+// Its paths are Slack's own under one base URL, which is also the ID tokens' issuer. New starts
+// one on a loopback port of its own; Serve starts one on a listener, under the URL its callers
+// reach it at (cmd/hyperdrop-fakeslack, the fake as a process).
 package slacktest
 
 import (
@@ -10,6 +12,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -57,7 +60,10 @@ type grant struct {
 
 // Fake is a fake Slack serving on an httptest.Server.
 type Fake struct {
-	srv    *httptest.Server
+	srv *httptest.Server
+	// base is the fake's base URL as its callers reach it, the issuer of its ID tokens.
+	base   string
+	mux    *http.ServeMux
 	key    *rsa.PrivateKey
 	forged *rsa.PrivateKey
 
@@ -82,26 +88,54 @@ type Fake struct {
 // closed when the test ends and a failure to start fails the test; t may be nil, and then the
 // caller closes it and a failure to start panics.
 func New(t testing.TB) *Fake {
-	fail := func(err error) {
+	f, err := build()
+	if err != nil {
 		if t == nil {
 			panic(err)
 		}
 		t.Helper()
 		t.Fatal(err)
 	}
+	f.srv = httptest.NewServer(f.gate(f.mux))
+	f.base = f.srv.URL
+	if t != nil {
+		t.Cleanup(f.Close)
+	}
+	return f
+}
+
+// Serve starts a fake Slack like New(nil), serving on l until the caller's Close, which closes l
+// too. url is its base URL as its callers reach l (a container's name, say, rather than the
+// address it listens on), and so the issuer of its ID tokens; "" is "http://" and l's address.
+func Serve(l net.Listener, url string) (*Fake, error) {
+	f, err := build()
+	if err != nil {
+		l.Close()
+		return nil, err
+	}
+	f.srv = &httptest.Server{Listener: l, Config: &http.Server{Handler: f.gate(f.mux)}}
+	f.srv.Start()
+	f.base = strings.TrimSuffix(url, "/")
+	if f.base == "" {
+		f.base = f.srv.URL
+	}
+	return f, nil
+}
+
+// build makes a fake Slack and its routes, not yet serving.
+func build() (*Fake, error) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
-		fail(err)
+		return nil, err
 	}
 	forged, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
-		fail(err)
+		return nil, err
 	}
-	f := &Fake{key: key, forged: forged, names: map[string]string{Team: TeamName}, team: Team, codes: map[string]grant{}}
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /openid/connect/authorize", f.authorize)
-	mux.HandleFunc("POST /api/openid.connect.token", f.token)
-	mux.HandleFunc("GET /openid/connect/keys", f.keys)
+	f := &Fake{mux: http.NewServeMux(), key: key, forged: forged, names: map[string]string{Team: TeamName}, team: Team, codes: map[string]grant{}}
+	f.mux.HandleFunc("GET /openid/connect/authorize", f.authorize)
+	f.mux.HandleFunc("POST /api/openid.connect.token", f.token)
+	f.mux.HandleFunc("GET /openid/connect/keys", f.keys)
 	for method, h := range map[string]func(http.ResponseWriter, *http.Request){
 		"users.info":       f.usersInfo,
 		"users.list":       f.usersList,
@@ -110,29 +144,29 @@ func New(t testing.TB) *Fake {
 		"team.info":        f.teamInfo,
 		"chat.postMessage": f.postMessage,
 	} {
-		mux.HandleFunc("/api/"+method, f.bot(h))
+		f.mux.HandleFunc("/api/"+method, f.bot(h))
 	}
-	f.srv = httptest.NewServer(f.gate(mux))
-	if t != nil {
-		t.Cleanup(f.Close)
-	}
-	return f
+	return f, nil
 }
+
+// Handle serves h at pattern (an http.ServeMux pattern) beside the fake's own routes, under
+// Down and Slow like them.
+func (f *Fake) Handle(pattern string, h http.Handler) { f.mux.Handle(pattern, h) }
 
 // Close stops the fake.
 func (f *Fake) Close() { f.srv.Close() }
 
 // URL is the fake's base URL, the issuer of its ID tokens.
-func (f *Fake) URL() string { return f.srv.URL }
+func (f *Fake) URL() string { return f.base }
 
 // Endpoints answers the fake's endpoints for the slack package.
 func (f *Fake) Endpoints() slack.Endpoints {
 	return slack.Endpoints{
-		AuthURL:    f.srv.URL + "/openid/connect/authorize",
-		TokenURL:   f.srv.URL + "/api/openid.connect.token",
-		JWKSURL:    f.srv.URL + "/openid/connect/keys",
-		Issuer:     f.srv.URL,
-		APIBase:    f.srv.URL + "/api/",
+		AuthURL:    f.base + "/openid/connect/authorize",
+		TokenURL:   f.base + "/api/openid.connect.token",
+		JWKSURL:    f.base + "/openid/connect/keys",
+		Issuer:     f.base,
+		APIBase:    f.base + "/api/",
 		HTTPClient: f.srv.Client(),
 	}
 }
@@ -360,7 +394,7 @@ func (f *Fake) token(w http.ResponseWriter, r *http.Request) {
 		name = u.Name
 	}
 	claims := map[string]any{
-		"iss": f.srv.URL, "sub": u.ID, "aud": ClientID,
+		"iss": f.base, "sub": u.ID, "aud": ClientID,
 		"exp": now.Add(5 * time.Minute).Unix(), "iat": now.Unix(), "auth_time": now.Unix(),
 		"nonce": g.nonce, "email": u.Email, "email_verified": u.Email != "", "name": name,
 		"https://slack.com/user_id": u.ID, "https://slack.com/team_id": g.team,

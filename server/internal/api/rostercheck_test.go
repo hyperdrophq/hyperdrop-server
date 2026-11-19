@@ -236,6 +236,53 @@ func TestRecheckSkipsFreshChecks(t *testing.T) {
 	}
 }
 
+// Deployment.RosterRecheckEvery stands for the 4 hours a person's last
+// answer is kept: a check older than it is asked again.
+func TestARecheckIntervalSetsTheStaleness(t *testing.T) {
+	s := newSlackFlow(t, false)
+	f := s.f
+	f.hd.dep.RosterRecheckEvery = 2 * time.Second
+	bindTo(t, f, s.id, "alice", anna.ID)
+	now := time.Now()
+	if err := f.db.RecordCheck(s.id, anna.ID, "member", false, now); err != nil {
+		t.Fatal(err)
+	}
+	gone := anna
+	gone.Deleted = true
+	s.fake.AddUser(gone)
+	if checked, revoked := f.hd.recheckDue(context.Background(), now.Add(time.Second)); checked != 0 || revoked != 0 {
+		t.Fatalf("recheck of a check younger than the interval = %d checked, %d revoked; want none", checked, revoked)
+	}
+	if checked, revoked := f.hd.recheckDue(context.Background(), now.Add(3*time.Second)); checked != 1 || revoked != 1 {
+		t.Fatalf("recheck of a check older than the interval = %d checked, %d revoked; want 1 and 1", checked, revoked)
+	}
+}
+
+// Deployment.RosterRecheckEvery is also how often the loop runs, its first
+// pass included: a person who left is signed out within a few intervals of
+// the start, not after the 30 seconds the first pass otherwise waits.
+func TestARecheckIntervalRunsTheLoop(t *testing.T) {
+	s := newSlackFlow(t, false)
+	f := s.f
+	f.hd.dep.RosterRecheckEvery = 50 * time.Millisecond
+	bindTo(t, f, s.id, "alice", anna.ID)
+	if err := f.db.RecordCheck(s.id, anna.ID, "member", false, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	gone := anna
+	gone.Deleted = true
+	s.fake.AddUser(gone)
+	f.hd.startRechecks()
+	t.Cleanup(f.hd.stopRechecks)
+	deadline := time.Now().Add(5 * time.Second)
+	for meCode(t, f, f.aliceDevice) != http.StatusUnauthorized {
+		if time.Now().After(deadline) {
+			t.Fatal("the loop did not sign out the person who left within 5 seconds")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 // pushLogin is a Teams server on webAppHost with push on and a company
 // login reaching a fake Slack: the seeded admin's device registered as
 // entry-a, alice's as entry-1.

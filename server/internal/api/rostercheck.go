@@ -57,6 +57,17 @@ const (
 var errFoundNobody = errors.New("the directory finds none of the people asked about, " +
 	"so its credentials may belong to another workspace; nobody was signed out")
 
+// recheckTimes answers when the loop's first pass runs after the start,
+// how often it runs after that, and how old a person's last answer may be:
+// the constants above, or Deployment.RosterRecheckEvery for all three when
+// it is set.
+func (h *handler) recheckTimes() (first, every, age time.Duration) {
+	if d := h.dep.RosterRecheckEvery; d > 0 {
+		return d, d, d
+	}
+	return recheckFirst, recheckEvery, recheckAge
+}
+
 // recheckLoop is the running loop: stop cancels it and waits for its pass.
 type recheckLoop struct {
 	mu     sync.Mutex
@@ -67,8 +78,8 @@ type recheckLoop struct {
 }
 
 // startRechecks starts the loop: a pass recheckFirst after the start, then
-// one every recheckEvery, until stopRechecks. Starting it again while it
-// runs does nothing.
+// one every recheckEvery (recheckTimes), until stopRechecks. Starting it
+// again while it runs does nothing.
 func (h *handler) startRechecks() {
 	l := &h.rechecks
 	l.mu.Lock()
@@ -79,9 +90,10 @@ func (h *handler) startRechecks() {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	l.cancel, l.done = cancel, done
+	first, every, _ := h.recheckTimes()
 	go func() {
 		defer close(done)
-		timer := time.NewTimer(recheckFirst)
+		timer := time.NewTimer(first)
 		defer timer.Stop()
 		for {
 			select {
@@ -91,7 +103,7 @@ func (h *handler) startRechecks() {
 				if checked, revoked := h.recheckDue(ctx, time.Now()); revoked > 0 {
 					log.Printf("company login: rechecked %d people, signed out %d who left", checked, revoked)
 				}
-				timer.Reset(recheckEvery)
+				timer.Reset(every)
 			}
 		}
 	}()
@@ -204,7 +216,8 @@ func (h *handler) recheckLogin(ctx context.Context, stored metadb.LoginProvider,
 		log.Printf("company login %s: the recheck could not build the login: %v", stored.ID, err)
 		return 0, 0
 	}
-	due, err := h.db.DueForCheck(p.ID, now.Add(-recheckAge), recheckBatch+1)
+	_, _, age := h.recheckTimes()
+	due, err := h.db.DueForCheck(p.ID, now.Add(-age), recheckBatch+1)
 	if err != nil {
 		log.Printf("company login %s: the recheck could not read who is due: %v", p.ID, err)
 		return 0, 0

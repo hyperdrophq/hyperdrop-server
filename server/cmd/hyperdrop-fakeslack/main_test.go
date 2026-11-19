@@ -1,0 +1,171 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"hyperdrop/server/internal/login"
+	"hyperdrop/server/internal/login/slack"
+	"hyperdrop/server/internal/login/slacktest"
+)
+
+// start runs the fake with args on a loopback port of its own and answers
+// its base URL; it stops when the test ends.
+func start(t *testing.T, args ...string) string {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	ready := make(chan *slacktest.Fake, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- run(ctx, append([]string{"-listen", "127.0.0.1:0"}, args...), io.Discard, func(f *slacktest.Fake) { ready <- f })
+	}()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	select {
+	case f := <-ready:
+		return f.URL()
+	case err := <-done:
+		t.Fatalf("run: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the fake did not start")
+	}
+	return ""
+}
+
+func get[T any](t *testing.T, url string) T {
+	t.Helper()
+	resp, err := http.Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET %s = %d", url, resp.StatusCode)
+	}
+	var v T
+	if err := json.NewDecoder(resp.Body).Decode(&v); err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+func post(t *testing.T, url, body string) int {
+	t.Helper()
+	resp, err := http.Post(url, "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	return resp.StatusCode
+}
+
+func TestTheFlagsSeedTheDirectory(t *testing.T) {
+	base := start(t, "-user", "U0001,anna.park,Anna Park,anna@fake.example", "-user", "U0002,chris.lee,Chris Lee,chris@fake.example")
+	users := get[[]userView](t, base+"/fake/users")
+	want := []userView{
+		{ID: "U0001", Name: "anna.park", RealName: "Anna Park", Email: "anna@fake.example"},
+		{ID: "U0002", Name: "chris.lee", RealName: "Chris Lee", Email: "chris@fake.example"},
+	}
+	if len(users) != 2 || users[0] != want[0] || users[1] != want[1] {
+		t.Fatalf("users %+v, want %+v", users, want)
+	}
+	app := get[map[string]string](t, base+"/fake/app")
+	if app["clientId"] != slacktest.ClientID || app["clientSecret"] != slacktest.ClientSecret || app["botToken"] != slacktest.BotToken ||
+		app["team"] != slacktest.Team || app["teamName"] != slacktest.TeamName {
+		t.Fatalf("app %v", app)
+	}
+	// The directory is Slack's too: users.list answers the seeded people.
+	e := slack.Endpoints{APIBase: base + "/api/"}
+	ws, _, err := slack.Verify(context.Background(), e, slacktest.BotToken)
+	if err != nil || ws.Name != slacktest.TeamName {
+		t.Fatalf("verify: %+v, %v", ws, err)
+	}
+}
+
+func TestAMalformedUserIsRefused(t *testing.T) {
+	for _, v := range []string{"U1,anna", "U1,anna,Anna,", "U1,anna,Anna,a@x,extra"} {
+		if _, err := parseFlags([]string{"-user", v}, io.Discard); err == nil {
+			t.Errorf("-user %q parsed", v)
+		}
+	}
+	if _, err := parseFlags([]string{"stray"}, io.Discard); err == nil {
+		t.Error("a stray argument parsed")
+	}
+}
+
+// The URL flag names the fake as its callers reach it: the issuer of its ID
+// tokens and the base of its endpoints, whatever it listens on.
+func TestTheURLFlagNamesTheFake(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ready := make(chan *slacktest.Fake, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- run(ctx, []string{"-listen", "127.0.0.1:0", "-url", "http://fake-slack:18086/"}, io.Discard, func(f *slacktest.Fake) { ready <- f })
+	}()
+	select {
+	case f := <-ready:
+		if f.URL() != "http://fake-slack:18086" || f.Endpoints().Issuer != "http://fake-slack:18086" {
+			t.Fatalf("URL %q, issuer %q", f.URL(), f.Endpoints().Issuer)
+		}
+	case err := <-done:
+		t.Fatalf("run: %v", err)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNextSignInDeactivateAndMessages(t *testing.T) {
+	base := start(t, "-user", "U0001,anna.park,Anna Park,anna@fake.example")
+	if code := post(t, base+"/fake/next-sign-in", `{"user":"U0001"}`); code != http.StatusNoContent {
+		t.Fatalf("next-sign-in = %d", code)
+	}
+	if code := post(t, base+"/fake/next-sign-in", `{"user":"U9"}`); code != http.StatusNotFound {
+		t.Fatalf("next-sign-in of nobody = %d", code)
+	}
+	// The authorize page signs in the person named.
+	c := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := c.Get(base + "/openid/connect/authorize?client_id=" + slacktest.ClientID + "&response_type=code&redirect_uri=https%3A%2F%2Fhd.example.com%2Fcb&state=s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusFound || !strings.HasPrefix(resp.Header.Get("Location"), "https://hd.example.com/cb?") {
+		t.Fatalf("authorize = %d %q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+
+	if code := post(t, base+"/fake/users/U0001/deactivate", ""); code != http.StatusNoContent {
+		t.Fatalf("deactivate = %d", code)
+	}
+	if code := post(t, base+"/fake/users/U9/deactivate", ""); code != http.StatusNotFound {
+		t.Fatalf("deactivate nobody = %d", code)
+	}
+	if users := get[[]userView](t, base+"/fake/users"); !users[0].Deleted {
+		t.Fatalf("users after the deactivation %+v", users)
+	}
+	// Slack's own answer about the person says so.
+	s := slack.New(slack.Config{ClientID: slacktest.ClientID, ClientSecret: slacktest.ClientSecret, RosterToken: slacktest.BotToken,
+		Tenants: []string{slacktest.Team}, Endpoints: slack.Endpoints{APIBase: base + "/api/"}})
+	if status, _ := s.Check(context.Background(), login.Identity{Subject: "U0001"}); status != login.StatusDeactivated {
+		t.Fatalf("the directory calls the person %q", status)
+	}
+	// What the app posts is listed.
+	if err := s.Message(context.Background(), "U0001", "hello"); err != nil {
+		t.Fatal(err)
+	}
+	msgs := get[[]messageView](t, base+"/fake/messages")
+	if len(msgs) != 1 || msgs[0] != (messageView{To: "U0001", Text: "hello"}) {
+		t.Fatalf("messages %+v", msgs)
+	}
+}

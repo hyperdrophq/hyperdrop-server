@@ -553,7 +553,8 @@ type webClient struct {
 }
 
 // prepareServices logs the push relay and the self-updater's release
-// directory when either is malformed, and opens the web client's store.
+// directory when either is malformed, and the company login's test hook
+// when it is set, and opens the web client's store.
 func prepareServices(bc bootConfig) webClient {
 	// Unset is the HyperDrop relay; set and empty turns push off. A malformed
 	// value turns push off with a log line rather than refusing to boot: a
@@ -567,6 +568,7 @@ func prepareServices(bc bootConfig) webClient {
 	if bc.ReleasesErr != nil {
 		log.Printf("HYPERDROP_SERVER_RELEASES: %v; this server will not check for updates", bc.ReleasesErr)
 	}
+	bc.Slack.announce()
 	// The web client's installs under the data directory, and the fetch that
 	// keeps them current from the web release manifest. A store that cannot
 	// be opened leaves /app saying the web version is not installed rather
@@ -634,6 +636,10 @@ func startAPI(ctx context.Context, bc bootConfig, vol api.Backend, up upkeep, ad
 		Web:            web.store,
 		WebFailed:      web.failed,
 		WebFetcher:     web.fetcher,
+
+		Slack:              bc.Slack.Endpoints(),
+		LoginRedirectBase:  bc.Slack.RedirectBase,
+		RosterRecheckEvery: bc.Slack.RecheckEvery,
 	})
 	if web.fetcher != nil {
 		web.fetcher.Start(ctx)

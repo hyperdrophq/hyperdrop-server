@@ -32,6 +32,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -50,6 +51,7 @@ import (
 	"hyperdrop/server/internal/housekeep"
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/logfile"
+	"hyperdrop/server/internal/login/slack"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/selfupdate"
 	"hyperdrop/server/internal/sharefs"
@@ -169,6 +171,9 @@ type bootConfig struct {
 	ACMETrustedRoots *x509.CertPool
 	// Web is the web client's configuration (resolveWeb).
 	Web webConfig
+	// Slack is the company login's test hook (resolveSlackHook); the zero
+	// value on every server but a test one.
+	Slack slackHook
 
 	// The fields below each hold the error of a value resolveBoot could not
 	// parse, which a later boot phase refuses or logs where it first uses the
@@ -203,9 +208,10 @@ func positiveDuration(v string) time.Duration {
 // REQUIRED (two structural reasons: the files.<domain> origin split, and
 // links that survive a move, see the comment at the call site), and with a
 // domain there must be either a public HYPERDROP_IP or HYPERDROP_BEHIND_NAT=1.
-// The web client's variables are judged last (resolveWeb), so a server with
-// both kinds of error reports the domain's first. DataDir and Channel are set
-// even when it answers an error.
+// The web client's variables are judged after the domain's (resolveWeb), so
+// a server with both kinds of error reports the domain's first, and the
+// company login's test hook last (resolveSlackHook). DataDir and Channel are
+// set even when it answers an error.
 func resolveBoot(lookup func(string) (string, bool)) (bootConfig, error) {
 	getenv := func(k string) string {
 		v, _ := lookup(k)
@@ -314,7 +320,119 @@ func resolveBoot(lookup func(string) (string, bool)) (bootConfig, error) {
 	if bc.Web, err = resolveWeb(lookup, bc.AllowPrivate); err != nil {
 		return bc, err
 	}
+	if bc.Slack, err = resolveSlackHook(lookup, bc.AllowPrivate); err != nil {
+		return bc, err
+	}
 	return bc, nil
+}
+
+// slackHook points the company login at a fake Slack, for a test server.
+type slackHook struct {
+	// Base (HYPERDROP_SLACK_ENDPOINTS) is the base URL every Slack endpoint
+	// and the ID tokens' issuer are placed under, without a trailing slash;
+	// "" reaches Slack itself.
+	Base string
+	// RedirectBase (HYPERDROP_SLACK_REDIRECT_BASE) is the origin the login's
+	// callback address is built on (api.Deployment.LoginRedirectBase); ""
+	// builds it on the served domain.
+	RedirectBase string
+	// RecheckEvery (HYPERDROP_ROSTER_RECHECK_EVERY) is how often the
+	// membership recheck runs and how old a last answer may be
+	// (api.Deployment.RosterRecheckEvery); 0 keeps the recheck's own times.
+	RecheckEvery time.Duration
+}
+
+// Endpoints answers the Slack endpoints under Base, the paths Slack serves
+// them at, with Base as the issuer; the zero Endpoints, which the API reads
+// as slack.Production(), when Base is "".
+func (s slackHook) Endpoints() slack.Endpoints {
+	if s.Base == "" {
+		return slack.Endpoints{}
+	}
+	return slack.Endpoints{
+		AuthURL:  s.Base + "/openid/connect/authorize",
+		TokenURL: s.Base + "/api/openid.connect.token",
+		JWKSURL:  s.Base + "/openid/connect/keys",
+		Issuer:   s.Base,
+		APIBase:  s.Base + "/api/",
+	}
+}
+
+// announce logs each part of the hook that is set, so a server pointed at a
+// fake Slack says so at startup.
+func (s slackHook) announce() {
+	if s.Base == "" {
+		return
+	}
+	log.Printf("Slack endpoints overridden for testing: %s", s.Base)
+	if s.RedirectBase != "" {
+		log.Printf("company login callback addresses built on %s for testing (HYPERDROP_SLACK_REDIRECT_BASE)", s.RedirectBase)
+	}
+	if s.RecheckEvery > 0 {
+		log.Printf("company login membership rechecked every %s for testing (HYPERDROP_ROSTER_RECHECK_EVERY)", s.RecheckEvery)
+	}
+}
+
+// resolveSlackHook reads the company login's test hook through lookup. It
+// sends a server's sign-ins and directory reads to a Slack of the caller's
+// choosing, so HYPERDROP_SLACK_ENDPOINTS set without allowPrivate
+// (HYPERDROP_ALLOW_PRIVATE=1) is an error, and HYPERDROP_SLACK_REDIRECT_BASE
+// or HYPERDROP_ROSTER_RECHECK_EVERY set without HYPERDROP_SLACK_ENDPOINTS is
+// one too. A value the hook cannot use is an error rather than ignored: the
+// base and the redirect base must be http or https URLs with a host and no
+// user, query or fragment (the redirect base an origin, with no path), and
+// the interval a positive Go duration.
+func resolveSlackHook(lookup func(string) (string, bool), allowPrivate bool) (slackHook, error) {
+	get := func(k string) string {
+		v, _ := lookup(k)
+		return v
+	}
+	base, redirect, every := get("HYPERDROP_SLACK_ENDPOINTS"), get("HYPERDROP_SLACK_REDIRECT_BASE"), get("HYPERDROP_ROSTER_RECHECK_EVERY")
+	if base == "" {
+		for name, v := range map[string]string{"HYPERDROP_SLACK_REDIRECT_BASE": redirect, "HYPERDROP_ROSTER_RECHECK_EVERY": every} {
+			if v != "" {
+				return slackHook{}, fmt.Errorf("%s is a test hook honoured only together with HYPERDROP_SLACK_ENDPOINTS: "+
+					"set both on a development server or unset it", name)
+			}
+		}
+		return slackHook{}, nil
+	}
+	if !allowPrivate {
+		return slackHook{}, errors.New("HYPERDROP_SLACK_ENDPOINTS points the company login at a Slack of the caller's choosing, " +
+			"so it is honoured only on a development server: set HYPERDROP_ALLOW_PRIVATE=1 or unset it")
+	}
+	var h slackHook
+	var err error
+	if h.Base, err = hookURL("HYPERDROP_SLACK_ENDPOINTS", base, false); err != nil {
+		return slackHook{}, err
+	}
+	if redirect != "" {
+		if h.RedirectBase, err = hookURL("HYPERDROP_SLACK_REDIRECT_BASE", redirect, true); err != nil {
+			return slackHook{}, err
+		}
+	}
+	if every != "" {
+		if h.RecheckEvery, err = time.ParseDuration(every); err != nil || h.RecheckEvery <= 0 {
+			return slackHook{}, fmt.Errorf("HYPERDROP_ROSTER_RECHECK_EVERY=%q is not a positive duration such as 2s", every)
+		}
+	}
+	return h, nil
+}
+
+// hookURL checks the test hook's URL raw, named name, and answers it without
+// a trailing slash: http or https, a host, and no user, query or fragment;
+// with origin, no path either.
+func hookURL(name, raw string, origin bool) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
+		u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (origin && strings.Trim(u.Path, "/") != "") {
+		what := "an http or https URL with no user, query or fragment"
+		if origin {
+			what = "an http or https origin such as http://localhost:18085"
+		}
+		return "", fmt.Errorf("%s=%q is not %s", name, raw, what)
+	}
+	return strings.TrimSuffix(raw, "/"), nil
 }
 
 func main() {

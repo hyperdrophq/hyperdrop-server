@@ -144,6 +144,12 @@ type Deployment struct {
 	// callback address is built on in place of https://<served domain>, for
 	// a test server reached at an address of its own.
 	LoginRedirectBase string
+	// RosterRecheckEvery, when above 0, is how often the membership recheck
+	// runs, its first pass included, and how old a person's last answer may
+	// be before they are asked again, in place of recheckEvery, recheckFirst
+	// and recheckAge (rostercheck.go), for a test server whose directory
+	// changes within seconds.
+	RosterRecheckEvery time.Duration
 }
 
 // NewServer is New plus the install-side settings dep carries. It starts the
