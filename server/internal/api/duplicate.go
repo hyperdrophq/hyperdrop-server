@@ -85,7 +85,7 @@ var errDuplicateUnsupported = refuse(http.StatusConflict, "duplicate-unsupported
 
 // errShareBusy answers a share still uploading.
 var errShareBusy = refuse(http.StatusConflict, "share-busy",
-	"the share is still uploading: duplicate it once every file is in")
+	"This share is still uploading. Duplicate it once every file has arrived.")
 
 func (h *handler) duplicateShare(w http.ResponseWriter, r *http.Request) {
 	var req struct {

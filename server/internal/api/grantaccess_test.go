@@ -818,6 +818,13 @@ func TestAPageShareWithItsLinksOffStaysClosed(t *testing.T) {
 		t.Errorf("open refusal = %s", rec.Body)
 	}
 	setsNoAccessCookie(t, "open of a links-off page share", rec, id)
+	// The owner is told to turn the links on, never to ask the owner.
+	owner := g.signInAs(t, metadb.DefaultAdminName, testAdminPassword)
+	rec = g.req(t, "POST", "/api/shares/"+id+"/open", owner, "")
+	wantRefusal(t, "the owner's open of a links-off page share", rec, http.StatusConflict, "not-allowed")
+	if !strings.Contains(rec.Body.String(), "This share opens as a page, and its links are off. Turn links on to open it this way.") {
+		t.Errorf("the owner's open refusal = %s", rec.Body)
+	}
 
 	nav := signedNav(t, g.h, hopApp, "/share/"+id, g.session, "none")
 	wantLinksOffPage(t, "a signed-in navigation", nav)

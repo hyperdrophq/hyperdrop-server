@@ -364,10 +364,11 @@ func (h *handler) navigationGrantee(r *http.Request, v shareView) (metadb.Token,
 // otherwise; any other share's url is /share/{id}. The owner is answered as
 // anyone who views the share is. An inbox has no share page, and an expired
 // or live share no cookie that could verify: 404. A share no grant cookie
-// may open (grantCanOpen) is 409 not-allowed.
+// may open (grantCanOpen) is 409 not-allowed, worded for the caller: its
+// owner turns the links on, anyone else asks the owner to.
 func (h *handler) openShare(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	v, _, ok := h.shareForReq(w, r, rightView, h.viewMeta)
+	v, a, ok := h.shareForReq(w, r, rightView, h.viewMeta)
 	if !ok {
 		return
 	}
@@ -376,8 +377,11 @@ func (h *handler) openShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !grantCanOpen(v) {
-		writeErrorCode(w, http.StatusConflict, "not-allowed",
-			"This share opens as a page, and its links are off. Ask its owner to turn links on.")
+		msg := "This share opens as a page, and its links are off. Ask its owner to turn links on."
+		if a.Owner {
+			msg = "This share opens as a page, and its links are off. Turn links on to open it this way."
+		}
+		writeErrorCode(w, http.StatusConflict, "not-allowed", msg)
 		return
 	}
 	page := "/share/" + v.ID
