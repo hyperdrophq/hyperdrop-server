@@ -135,7 +135,7 @@ func (h *handler) duplicateShare(w http.ResponseWriter, r *http.Request) {
 	}
 	newID := shareid.NewID()
 	d, err := h.db.DuplicateShare(v.ID, metadb.DuplicateOptions{NewID: newID, Name: req.Name,
-		LinksOff: req.LinksOff, Reseal: h.resealFor(v.ID, newID)})
+		LinksOff: req.LinksOff, Owner: owner.Username, Reseal: h.resealFor(v.ID, newID)})
 	if err != nil {
 		h.copies.unreserve(slot)
 		writeRefusal(w, duplicateRefusalOf(err))

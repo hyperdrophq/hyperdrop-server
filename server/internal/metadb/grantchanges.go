@@ -57,11 +57,7 @@ func recordContentChange(tx *sql.Tx, shareID string, now time.Time) error {
 // share before its rows go: the grants go with the share, so afterwards
 // nothing names who viewed it.
 func recordShareGone(tx *sql.Tx, shareID string, now time.Time) error {
-	names, err := queryStrings(tx, `WITH p(id) AS (SELECT ?),
-		c(u) AS (SELECT ug.username FROM p JOIN share_user_grants ug ON ug.share_id = p.id
-			UNION SELECT m.username FROM p JOIN share_group_grants gg ON gg.share_id = p.id
-			JOIN group_members m ON m.group_id = gg.group_id)
-		SELECT c.u FROM c, p WHERE `+grantViews("c.u", "p.id")+` ORDER BY c.u`, shareID, teamsKey())
+	names, err := granteesOf(tx, shareID)
 	if err != nil {
 		return err
 	}
@@ -71,6 +67,17 @@ func recordShareGone(tx *sql.Tx, shareID string, now time.Time) error {
 		}
 	}
 	return nil
+}
+
+// granteesOf answers every account that views the share as a grantee now
+// (grantViews), by username: among the accounts holding a grant of their own
+// on it and the members of the groups granted it.
+func granteesOf(tx *sql.Tx, shareID string) ([]string, error) {
+	return queryStrings(tx, `WITH p(id) AS (SELECT ?),
+		c(u) AS (SELECT ug.username FROM p JOIN share_user_grants ug ON ug.share_id = p.id
+			UNION SELECT m.username FROM p JOIN share_group_grants gg ON gg.share_id = p.id
+			JOIN group_members m ON m.group_id = gg.group_id)
+		SELECT c.u FROM c, p WHERE `+grantViews("c.u", "p.id")+` ORDER BY c.u`, shareID, teamsKey())
 }
 
 // GrantChange is one entry of a grantee's feed: the share it names is

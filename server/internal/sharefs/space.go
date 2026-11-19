@@ -220,6 +220,8 @@ func (f *FS) anonHeldLocked() int64 {
 // resMu hold: as separate steps, two creations racing into the last usable
 // bytes each sum "nothing promised yet" and are both admitted. The disk
 // probe stays outside the lock; a syscall's answer does not change with it.
+// A share whose idle hold is held, or that owner no longer owns, is refused
+// ErrShareBusy (busyFor) under that same hold.
 func (f *FS) Reserve(shareID, owner string, bytes int64) error {
 	if bytes <= 0 {
 		return nil
@@ -233,6 +235,9 @@ func (f *FS) Reserve(shareID, owner string, bytes int64) error {
 	}
 	f.resMu.Lock()
 	defer f.resMu.Unlock()
+	if err := f.busyFor(shareID, owner); err != nil {
+		return err
+	}
 	usableDisk := free - f.systemReserve(total)
 	promised := f.promisedLocked(shareID)
 	usable := usableDisk - promised
@@ -260,8 +265,7 @@ func (f *FS) Reserve(shareID, owner string, bytes int64) error {
 // disk. The free-space probe already reflects the bytes it has written, so
 // covered and then the window shrink by them as they pass through Reader,
 // and the next window is admitted against a fresh probe when both are
-// spent. A nil hold (a write no check applied to) is valid and holds
-// nothing.
+// spent. A nil hold is valid and holds nothing.
 type WriteHold struct {
 	f       *FS
 	shareID string
@@ -290,7 +294,11 @@ type WriteHold struct {
 // read (nextWindow), refused there with ErrNoSpace. The sums and the
 // recording happen under one resMu hold, so parallel writes cannot each pass
 // on a free space the others are about to fill. A negative size means
-// unknown and skips the check; a failing probe never blocks.
+// unknown and skips the check; a failing probe never blocks. Either way the
+// write is still recorded, promising nothing, so the share is not idle
+// (HoldIdle) while it lands. A share whose idle hold is held, or that owner
+// no longer owns, is refused ErrShareBusy (busyFor) under the same resMu
+// hold that records the write.
 func (f *FS) AdmitWrite(shareID, owner string, bytes int64) (*WriteHold, error) {
 	return f.admitWrite(shareID, owner, bytes, false)
 }
@@ -306,11 +314,11 @@ func (f *FS) AdmitAnonymousWrite(shareID string, bytes int64) (*WriteHold, error
 
 func (f *FS) admitWrite(shareID, owner string, bytes int64, anon bool) (*WriteHold, error) {
 	if bytes < 0 || f.DiskSpace == nil {
-		return nil, nil
+		return f.admitUnmeasured(shareID, owner, anon)
 	}
 	free, total, err := f.DiskSpace(f.dataDir)
 	if err != nil {
-		return nil, nil
+		return f.admitUnmeasured(shareID, owner, anon)
 	}
 	var note string
 	defer func() {
@@ -323,6 +331,9 @@ func (f *FS) admitWrite(shareID, owner string, bytes int64, anon bool) (*WriteHo
 	}
 	f.resMu.Lock()
 	defer f.resMu.Unlock()
+	if err := f.busyFor(shareID, owner); err != nil {
+		return nil, err
+	}
 	usable := free - f.systemReserve(total)
 	if bytes > usable-f.promisedLocked(shareID) {
 		return nil, f.diskFullErr()
@@ -353,6 +364,20 @@ func (f *FS) admitWrite(shareID, owner string, bytes int64, anon bool) (*WriteHo
 		f.reservations[shareID] = r
 	}
 	h.held = window
+	f.holds[h] = struct{}{}
+	return h, nil
+}
+
+// admitUnmeasured records a write no disk check applies to (an unknown size, a
+// probe that fails): it promises nothing and Reader passes its bytes through,
+// but it is there while it lands.
+func (f *FS) admitUnmeasured(shareID, owner string, anon bool) (*WriteHold, error) {
+	f.resMu.Lock()
+	defer f.resMu.Unlock()
+	if err := f.busyFor(shareID, owner); err != nil {
+		return nil, err
+	}
+	h := &WriteHold{f: f, shareID: shareID, owner: owner, anon: anon}
 	f.holds[h] = struct{}{}
 	return h, nil
 }

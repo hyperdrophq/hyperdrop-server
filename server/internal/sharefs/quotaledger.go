@@ -87,14 +87,19 @@ func (f *FS) QuotaHeld(owner, except string) int64 {
 // owner's quota, replacing what the path's earlier part was charged. An
 // anonymous upload is never charged: it stages through Write, its bytes
 // discarded with a body that ends early, so a stalled stranger reserves nothing
-// of the owner's quota.
-func (f *FS) ChargePart(id, rel, owner string, total int64) {
+// of the owner's quota. A share whose idle hold is held, or that owner no
+// longer owns, is refused ErrShareBusy (busyFor) and nothing is charged.
+func (f *FS) ChargePart(id, rel, owner string, total int64) error {
 	f.stagesMu.Lock()
 	defer f.stagesMu.Unlock()
+	if err := f.busyFor(id, owner); err != nil {
+		return err
+	}
 	if f.parts == nil {
 		f.parts = map[partKey]partCharge{}
 	}
 	f.parts[partKey{id, partName(rel)}] = partCharge{owner: owner, total: total, touched: time.Now()}
+	return nil
 }
 
 // PartCharge answers what rel's plain ranged part is charged, 0 when it is not.
@@ -185,7 +190,8 @@ func (f *FS) stageExpired(id, pid string) bool {
 	return st != nil && time.Since(st.created) > f.stageLifetime()
 }
 
-// noteStage records publish pid open on share id.
+// noteStage records publish pid open on share id, as the boot pass keeps it
+// (OpenStage records one through admitStage).
 func (f *FS) noteStage(id, pid string, st *stageState) {
 	f.stagesMu.Lock()
 	defer f.stagesMu.Unlock()
@@ -196,6 +202,26 @@ func (f *FS) noteStage(id, pid string, st *stageState) {
 		f.stages[id] = map[string]*stageState{}
 	}
 	f.stages[id][pid] = st
+}
+
+// admitStage records publish pid open on share id, as noteStage does, unless
+// the share's idle hold is held or st's owner no longer owns it
+// (ErrShareBusy): the refusal and the record are one stagesMu hold, which
+// HoldIdle reads the open publishes under.
+func (f *FS) admitStage(id, pid string, st *stageState) error {
+	f.stagesMu.Lock()
+	defer f.stagesMu.Unlock()
+	if err := f.busyFor(id, st.owner); err != nil {
+		return err
+	}
+	if f.stages == nil {
+		f.stages = map[string]map[string]*stageState{}
+	}
+	if f.stages[id] == nil {
+		f.stages[id] = map[string]*stageState{}
+	}
+	f.stages[id][pid] = st
+	return nil
 }
 
 // forgetStage drops publish pid of share id from the open publishes. Every

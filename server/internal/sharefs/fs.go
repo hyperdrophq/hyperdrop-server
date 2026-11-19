@@ -156,6 +156,13 @@ type FS struct {
 	sidecarMu sync.Mutex
 	sidecars  map[string]sidecarCount
 
+	// idleMu guards idleHeld, the shares whose idle hold is held, and
+	// owners, each share's owner noted since its owner changed (idle.go).
+	// It is taken last, inside resMu or stagesMu, and never around them.
+	idleMu   sync.Mutex
+	idleHeld map[string]bool
+	owners   map[string]string
+
 	// foldsCase is whether the volume under shares/ matches names
 	// case-insensitively (probeFoldsCase), read once at Open; simulated is
 	// a test's SetFoldsCase, which compares names by key (SameName).

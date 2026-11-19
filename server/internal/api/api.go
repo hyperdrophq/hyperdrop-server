@@ -341,6 +341,11 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("PATCH /api/shares/{id}/people/{kind}/{name}", h.teamsOn(h.auth(h.changePerson)))
 	mux.Handle("DELETE /api/shares/{id}/people/{kind}/{name}", h.teamsOn(h.auth(h.removePerson)))
 	mux.Handle("GET /api/shares/{id}/history", h.teamsOn(h.read(h.shareHistory)))
+	// Changing a share's owner (changeowner.go): its owner, or an
+	// administrator from an elevated web session; and an administrator's
+	// list of one account's shares, to hand them over one by one.
+	mux.Handle("POST /api/shares/{id}/owner", h.teamsOn(h.auth(h.changeOwner)))
+	mux.Handle("GET /api/users/{name}/shares", h.teamsOn(h.adminRead(h.userShares)))
 	mux.Handle("DELETE /api/shares/{id}", h.auth(h.deleteShare))
 	// Live Shares (server/internal/liveshare): relay-only, nothing lands on disk.
 	mux.Handle("POST /api/live-share", h.auth(h.createLiveShare))

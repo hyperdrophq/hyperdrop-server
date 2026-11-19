@@ -231,8 +231,7 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p uploadP
 		if _, err := h.db.DeclareFile(p.id, p.rel, total); err != nil {
 			return err
 		}
-		h.fs.ChargePart(p.id, p.rel, p.u.Username, total)
-		return nil
+		return h.fs.ChargePart(p.id, p.rel, p.u.Username, total)
 	}
 	st, err := h.fs.WriteRange(p.id, p.rel, hold.Reader(p.body), rg, total, p.session, declare)
 	switch {

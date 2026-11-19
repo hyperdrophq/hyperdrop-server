@@ -520,3 +520,53 @@ func (h *handler) deleteUserShares(name string) error {
 	}
 	return nil
 }
+
+// userShareOut is one row of an account's shares as an administrator lists
+// them to hand them to someone else.
+type userShareOut struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Bytes   int64  `json:"bytes"`
+	Receive bool   `json:"receive"`
+	Linked  bool   `json:"linked"`
+}
+
+// userShares is GET /api/users/{name}/shares?limit=&after=, an
+// administrator's read on a Teams server: a page of the account's shares,
+// Receive Inboxes included, newest first, each its id, name, committed bytes
+// and whether it is an inbox or shows a server folder, which is what
+// handing them to someone else needs (POST /api/shares/{id}/owner, one call
+// per share). limit is the owner's listing's (default 500, at most 2,000;
+// an unusable value is ignored), after the previous page's nextCursor (400
+// invalid cursor for anything else). An account that does not exist is 404
+// user-not-found.
+func (h *handler) userShares(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if _, err := h.db.User(name); err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	query := r.URL.Query()
+	limit := 0
+	if v, err := strconv.Atoi(query.Get("limit")); err == nil && v > 0 {
+		limit = v
+	}
+	shares, next, err := h.db.OwnedShares(name, query.Get("after"), limit)
+	if errors.Is(err, metadb.ErrBadRequest) {
+		writeError(w, http.StatusBadRequest, "invalid cursor")
+		return
+	}
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	out := make([]userShareOut, 0, len(shares))
+	for _, s := range shares {
+		out = append(out, userShareOut{ID: s.ID, Name: s.Name, Bytes: s.Bytes, Receive: s.Inbox, Linked: s.Linked})
+	}
+	resp := map[string]any{"shares": out}
+	if next != "" {
+		resp["nextCursor"] = next
+	}
+	writeJSON(w, http.StatusOK, resp)
+}

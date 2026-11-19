@@ -30,9 +30,15 @@ func (f *FS) SidecarBytes(owner string) int64 {
 	return n
 }
 
-// RecountSidecars sets what share id's tiles and poster occupy from the disk. A
-// share with no directory holds none.
+// RecountSidecars sets what share id's tiles and poster occupy from the disk,
+// charged to owner, or to the share's noted owner when it has one
+// (NoteOwner): a recount that read the share's owner before a change of
+// owner does not hand the count back to the account that owned it. A share
+// with no directory holds none.
 func (f *FS) RecountSidecars(id, owner string) {
+	if noted := f.notedOwner(id); noted != "" {
+		owner = noted
+	}
 	n := f.ShareSidecarBytes(id)
 	f.sidecarMu.Lock()
 	defer f.sidecarMu.Unlock()

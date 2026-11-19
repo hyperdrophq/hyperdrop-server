@@ -35,6 +35,10 @@ type DuplicateOptions struct {
 	// creates nothing. A nil Reseal leaves the copy without readable
 	// passwords: the hashes still verify, so the same password opens it.
 	Reseal func(hash string, sealed []byte) ([]byte, error)
+	// Owner is the original's owner as the caller read it: an original that
+	// belongs to anyone else by the time the copy is made answers
+	// ErrNotFound. "" checks nothing.
+	Owner string
 }
 
 // copyPage is how many rows DuplicateShare reads at a time, so a share of any
@@ -89,7 +93,8 @@ func copyName(name string) string {
 // time, and the work they leave is read back with CopyJobs, so nothing holds
 // a whole share's entries in memory.
 //
-// It refuses an inbox (ErrDuplicateUnsupported), a share with a pending file
+// It refuses an original that is no longer o.Owner's (ErrNotFound), an inbox
+// (ErrDuplicateUnsupported), a share with a pending file
 // or itself still copying (ErrShareBusy) and a share with a revoked source
 // (ErrSourceRevoked). Whether each source is still inside the owner's
 // allowlist, an open publish, the quota and the share-count limit are the
@@ -107,7 +112,7 @@ func (db *DB) DuplicateShare(srcID string, o DuplicateOptions) (d Share, err err
 	}
 	err = db.commit(func(tx *sql.Tx) error {
 		src, err := scanShareRow(tx.QueryRow(`SELECT `+shareCols+` FROM shares WHERE id = ?`, srcID))
-		if errors.Is(err, sql.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) || err == nil && o.Owner != "" && src.Owner != o.Owner {
 			return ErrNotFound
 		} else if err != nil {
 			return err

@@ -132,10 +132,7 @@ func (h *handler) admin(next http.HandlerFunc) http.Handler {
 			writeError(w, http.StatusForbidden, "admin only")
 			return
 		}
-		if tok := h.callerToken(r); r.Method != http.MethodGet && r.Method != http.MethodHead &&
-			tok.Kind == metadb.TokenKindWeb && !tok.ElevatedUntil.After(time.Now()) {
-			writeErrorCode(w, http.StatusForbidden, "web-elevation-required",
-				"confirm your password to make admin changes from the web")
+		if !h.adminElevated(w, r) {
 			return
 		}
 		if r.PathValue("name") == u.Username {
@@ -144,6 +141,21 @@ func (h *handler) admin(next http.HandlerFunc) http.Handler {
 		}
 		next(w, r.WithContext(context.WithValue(r.Context(), adminRouteKey, true)))
 	})
+}
+
+// adminElevated reports whether the request, made by an administrator, may
+// make an admin change: a GET or HEAD, a device token, or a web session
+// elevated now. Otherwise it writes 403 web-elevation-required and reports
+// false. h.admin asks it of every admin route; a route open to others that
+// lets an administrator act on someone else's behalf asks it on that path.
+func (h *handler) adminElevated(w http.ResponseWriter, r *http.Request) bool {
+	if tok := h.callerToken(r); r.Method != http.MethodGet && r.Method != http.MethodHead &&
+		tok.Kind == metadb.TokenKindWeb && !tok.ElevatedUntil.After(time.Now()) {
+		writeErrorCode(w, http.StatusForbidden, "web-elevation-required",
+			"confirm your password to make admin changes from the web")
+		return false
+	}
+	return true
 }
 
 func bearerToken(r *http.Request) string {

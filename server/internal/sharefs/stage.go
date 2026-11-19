@@ -92,13 +92,19 @@ func stageOpen(root *os.Root, pid string) bool {
 // OpenStage opens publish pid on the share for opener: stage/<pid>/ and its
 // owner file, holding owner (the account its bytes count against), opener
 // when it is not owner, and the time, written durably last, so a directory
-// without one is an interrupted open the boot pass removes.
+// without one is an interrupted open the boot pass removes. A share whose
+// idle hold is held, or that owner no longer owns, is refused ErrShareBusy
+// (busyFor), decided under the lock that records the publish open, and a
+// refused publish leaves no directory.
 func (f *FS) OpenStage(id, pid, owner, opener string) error {
 	if !shareid.ValidPublishID(pid) {
 		return ErrBadPath
 	}
 	if owner == "" {
 		return fmt.Errorf("%w: a publish needs an owner", ErrBadRequest)
+	}
+	if err := f.busyFor(id, owner); err != nil {
+		return err
 	}
 	release := f.rlockShare(id)
 	defer release()
@@ -127,7 +133,11 @@ func (f *FS) OpenStage(id, pid, owner, opener string) error {
 		return f.mapDiskErr(err)
 	}
 	syncDir(root, stageDirName)
-	f.noteStage(id, pid, &stageState{owner: owner, opener: o.opener(), created: time.Now(), declared: map[string]int64{}})
+	if err := f.admitStage(id, pid, &stageState{owner: owner, opener: o.opener(), created: time.Now(), declared: map[string]int64{}}); err != nil {
+		root.RemoveAll(dir)
+		syncDir(root, stageDirName)
+		return err
+	}
 	return nil
 }
 
