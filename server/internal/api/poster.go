@@ -144,7 +144,7 @@ func (h *handler) setPoster(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, sharefs.ErrBadRequest):
 		writeError(w, http.StatusBadRequest, "a poster must be a JPEG")
 	case err != nil:
-		writeRefusal(w, err)
+		writeRefusal(w, quotaFor(a, err))
 	default:
 		h.noteGranteeEvent(a, v.ID, metadb.ShareEventEdit, "poster")
 		w.WriteHeader(http.StatusNoContent)
@@ -277,9 +277,11 @@ func (h *handler) posterImage(w http.ResponseWriter, r *http.Request) {
 	// outlive the link it previews. The META read, for the reason thumbImage
 	// takes it: the image is a sidecar, so no file list and no source walk is
 	// needed to answer. visibleShareVia rather than loadPublicShareVia, because a
-	// protected share is REFUSED here rather than shown the password form.
+	// protected share is REFUSED here rather than shown the password form. A
+	// share whose links are off is refused too when a grant cookie opened it:
+	// this answer is public and cached.
 	v, o := h.visibleShareVia(r, h.viewMeta)
-	if o != gateVisible || v.PasswordHash != "" {
+	if o != gateVisible || v.PasswordHash != "" || v.LinksOff() {
 		http.NotFound(w, r)
 		return
 	}

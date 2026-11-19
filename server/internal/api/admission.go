@@ -143,12 +143,22 @@ func (h *handler) fileRoom(u metadb.User, shareID, rel string) error {
 // it: the owner's usage and quota across their account are theirs alone.
 var errOwnerFull = fmt.Errorf("%w: the share's owner has no room for this upload", metadb.ErrQuota)
 
+// errOwnerHeld is sharefs.ErrAccountHeld as someone the share is shared with
+// reads it: the account whose uploads hold the space is the owner's.
+var errOwnerHeld = fmt.Errorf("%w: the share's owner's uploads in progress already hold as much of the server's free space as one account may; try again once they land", sharefs.ErrNoSpace)
+
 // quotaFor is err as the caller a share route resolved may read it: a quota
 // refusal, which names the owner's account-wide usage and quota, reads as
-// errOwnerFull to anyone but the owner; every other error is unchanged.
+// errOwnerFull to anyone but the owner, and the account's held space as
+// errOwnerHeld; every other error is unchanged.
 func quotaFor(a shareAccess, err error) error {
-	if !a.Owner && errors.Is(err, metadb.ErrQuota) {
+	switch {
+	case a.Owner:
+		return err
+	case errors.Is(err, metadb.ErrQuota):
 		return errOwnerFull
+	case errors.Is(err, sharefs.ErrAccountHeld):
+		return errOwnerHeld
 	}
 	return err
 }

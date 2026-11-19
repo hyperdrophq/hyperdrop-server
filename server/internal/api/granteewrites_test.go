@@ -3,12 +3,14 @@ package api
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"hyperdrop/server/internal/metadb"
+	"hyperdrop/server/internal/sharefs"
 )
 
 // committedBytes answers the committed bytes the account named holds.
@@ -509,5 +511,39 @@ func TestThePublishLimitIsEachOpenersOwn(t *testing.T) {
 	}
 	if n := f.b.FS.OpenPublishes("alice"); n != 1 {
 		t.Fatalf("alice holds %d open publishes, want 1", n)
+	}
+}
+
+// A poster an Edit holder sets is the owner's bytes, so the owner's full
+// quota refuses it in the words every grantee's quota refusal uses, naming
+// none of the owner's numbers; the owner's own refusal keeps them.
+func TestAGranteesPosterRefusalNamesNoOwnerNumbers(t *testing.T) {
+	f := newRightsFix(t, metadb.Rights{Edit: true})
+	id, _ := f.trip(t)
+	setQuota(t, f.b.DB, "alice", committedBytes(t, f.b.DB, "alice")+10)
+	poster := string(aJPEG(t, 16, 12))
+
+	rec := f.do(t, "PUT", "/api/shares/"+id+"/poster", f.tok[callerHolder], poster)
+	wantRefusal(t, "hank's poster", rec, http.StatusInsufficientStorage, "quota")
+	ownerFull(t, "hank's poster", rec)
+	rec = f.do(t, "PUT", "/api/shares/"+id+"/poster", f.tok[callerOwner], poster)
+	wantRefusal(t, "alice's poster", rec, http.StatusInsufficientStorage, "quota")
+	if !strings.ContainsAny(rec.Body.String(), "0123456789") {
+		t.Fatalf("alice's own poster refusal lost its numbers: %s", rec.Body)
+	}
+}
+
+// The account's held space is the owner's account on someone else's upload:
+// a grantee reads it as the owner's, still a no-space refusal; the owner
+// reads it unchanged.
+func TestAHeldRefusalNamesTheOwnerToAGrantee(t *testing.T) {
+	held := fmt.Errorf("window: %w", sharefs.ErrAccountHeld)
+	got := quotaFor(shareAccess{Access: metadb.Access{View: true}}, held)
+	if !errors.Is(got, sharefs.ErrNoSpace) || strings.Contains(got.Error(), "this account") ||
+		!strings.Contains(got.Error(), "the share's owner's uploads") {
+		t.Fatalf("a grantee reads %q, want the owner's held space as no-space", got)
+	}
+	if got := quotaFor(shareAccess{Access: ownerAccess}, held); got != held {
+		t.Fatalf("the owner reads %q, want %q", got, held)
 	}
 }

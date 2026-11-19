@@ -16,7 +16,8 @@ import (
 )
 
 // A publish is a staging area inside one share, opened by its owner or by a
-// grantee holding Add or Edit and counted against the owner: uploads sent with
+// grantee holding Add or Edit and counted against the opener's own publishes,
+// its bytes against the owner's room: uploads sent with
 // ?publish=<pid> land in the share's stage/<pid>/ and declare no row, so
 // the listing, the file count, the site and the change feed never see them;
 // one commit then makes every named file live and deletes the named files
@@ -222,7 +223,7 @@ func (h *handler) publishOpen(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A share deleted while the stage was made has no rows to commit into:
-	// its stage goes, or it would hold one of the owner's publishes.
+	// its stage goes, or it would hold one of the opener's publishes.
 	if _, err := h.db.ShareCapped(v.ID, 1); err != nil {
 		_ = h.fs.RemoveStage(v.ID, pid)
 		writeRefusal(w, err)

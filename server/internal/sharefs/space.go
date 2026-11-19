@@ -128,8 +128,10 @@ func (f *FS) systemReserve(total int64) int64 {
 // read it; the figures go to the server log (refusalNote).
 var errHeld = fmt.Errorf("%w: other uploads in progress hold the space this upload needs next; try again in a while", ErrNoSpace)
 
-// errAccountHeld refuses a signed-in window past the account's half.
-var errAccountHeld = fmt.Errorf("%w: this account's uploads in progress already hold as much of the server's free space as one account may; try again once they land", ErrNoSpace)
+// ErrAccountHeld refuses a signed-in window past the account's half. It
+// speaks of "this account", which is the uploading share's owner: a caller
+// that answers someone else uploading into that share words it for them.
+var ErrAccountHeld = fmt.Errorf("%w: this account's uploads in progress already hold as much of the server's free space as one account may; try again once they land", ErrNoSpace)
 
 // errAnonHeld refuses a stranger's window past the anonymous half.
 var errAnonHeld = fmt.Errorf("%w: uploads to inboxes in progress hold as much of the server's free space as they may; try again in a while", ErrNoSpace)
@@ -396,7 +398,7 @@ func (h *WriteHold) windowLocked(usable int64) (int64, error) {
 	if want <= 0 {
 		return 0, nil
 	}
-	room, refusal := half(usable)-f.ledgerLocked(h.owner, ""), errAccountHeld
+	room, refusal := half(usable)-f.ledgerLocked(h.owner, ""), ErrAccountHeld
 	if h.anon {
 		room, refusal = half(usable)-f.anonHeldLocked(), errAnonHeld
 	}

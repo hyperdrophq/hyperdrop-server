@@ -728,7 +728,7 @@ func TestAZeroReserveKeepsTheAccountHalf(t *testing.T) {
 		defer h.Release()
 	}
 	h, err := f.AdmitWrite("abcdefghjm", "alice", 10)
-	if !errors.Is(err, errAccountHeld) {
+	if !errors.Is(err, ErrAccountHeld) {
 		h.Release()
 		t.Fatalf("a window past the account's half: %v", err)
 	}
