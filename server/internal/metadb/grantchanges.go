@@ -107,7 +107,8 @@ func (db *DB) GrantCursor() (c string, err error) {
 // most limit (500 when 0 or less). An entry reads Removed when its row is a
 // remove row or Shared with me no longer lists the share to the grantee
 // (sharedCond), whatever its row says. The cursor is judged as Since judges
-// one, against this journal's watermark. With Teams off it answers an empty
+// one, against this journal's watermark. With Teams off, or for the grantee
+// "" (no account: a deleted account's rows carry it), it answers an empty
 // batch continuing from the head.
 func (db *DB) GrantSince(cursor, grantee string, limit int) (b GrantBatch, err error) {
 	if limit <= 0 {
@@ -123,7 +124,7 @@ func (db *DB) GrantSince(cursor, grantee string, limit int) (b GrantBatch, err e
 		if err != nil {
 			return err
 		}
-		if !live {
+		if !live || grantee == "" {
 			b = GrantBatch{Next: strconv.FormatInt(head, 10)}
 			return nil
 		}

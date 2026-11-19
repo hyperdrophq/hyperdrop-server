@@ -540,9 +540,12 @@ func (db *DB) UpdateUser(name string, s Settings) (User, error) {
 // memberships and grants. An account that still owns shares answers
 // ErrConflict: the caller deletes the shares first, so an account can never
 // vanish under its content. The last admin answers ErrLastAdmin
-// (keepsAnAdmin). Every share the account reached has its grant_gen bumped,
-// and the account's own grantee journal rows go with it, so an account
-// later made under the same name reads none of them.
+// (keepsAnAdmin). Every share the account reached has its grant_gen bumped.
+// The account's own grantee journal rows are retagged to the grantee "",
+// which names no account, so an account later made under the same name
+// reads none of them; they stay in the journal, since deleting the newest
+// rows would move its head below cursors other people's clients hold and
+// every such cursor would answer Reset. The prune removes them in time.
 func (db *DB) DeleteUser(name string) error {
 	return db.write(func(tx *sql.Tx) error {
 		if _, err := scanUser(tx, name); err != nil {
@@ -558,7 +561,7 @@ func (db *DB) DeleteUser(name string) error {
 		if err := bumpGrantGensOf(tx, name); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`DELETE FROM grant_changes WHERE grantee = ?`, name); err != nil {
+		if _, err := tx.Exec(`UPDATE grant_changes SET grantee = '' WHERE grantee = ?`, name); err != nil {
 			return err
 		}
 		return keepsAnAdmin(tx, func() error {

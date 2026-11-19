@@ -545,4 +545,45 @@ func TestDeletingAnAccountTakesItsFeed(t *testing.T) {
 	if got := feedLines(grantSince(t, db, cursor, "dave")); len(got) != 0 {
 		t.Fatalf("the new dave's feed = %v, want nothing", got)
 	}
+	if n := countRows(t, db, `SELECT count(*) FROM grant_changes WHERE grantee = ''`); n == 0 {
+		t.Fatal("the deleted dave's rows left the journal")
+	}
+	if got := feedLines(grantSince(t, db, cursor, "")); len(got) != 0 {
+		t.Fatalf("the feed of no account = %v, want nothing", got)
+	}
+}
+
+func TestDeletingAnAccountKeepsOtherPeoplesCursors(t *testing.T) {
+	t.Run("the deleted account's rows are the newest", func(t *testing.T) {
+		db, s := sharingServer(t)
+		mustUser(t, db, "dave")
+		put(t, db, s.ID, by("alice"), person("bob", Rights{}))
+		other := mustShare(t, db, CreateOptions{Name: "other", Owner: "alice"})
+		put(t, db, other.ID, by("alice"), person("dave", Rights{}))
+		synced := grantSince(t, db, "0", "bob")
+		if synced.Reset || synced.Next != grantCursor(t, db) {
+			t.Fatalf("bob's sync = %+v, want his rows up to the head", synced)
+		}
+		if err := db.DeleteUser("dave"); err != nil {
+			t.Fatal(err)
+		}
+		if b := grantSince(t, db, synced.Next, "bob"); b.Reset || len(b.Changes) != 0 || b.Next != synced.Next {
+			t.Fatalf("bob's feed after dave was deleted = %+v, want an empty batch at %s", b, synced.Next)
+		}
+	})
+	t.Run("the journal holds only the deleted account's rows", func(t *testing.T) {
+		db, s := sharingServer(t)
+		mustUser(t, db, "dave")
+		put(t, db, s.ID, by("alice"), person("dave", Rights{}))
+		if n := countRows(t, db, `SELECT count(*) FROM grant_changes WHERE grantee <> 'dave'`); n != 0 {
+			t.Fatalf("the journal holds %d rows of others", n)
+		}
+		cursor := grantCursor(t, db)
+		if err := db.DeleteUser("dave"); err != nil {
+			t.Fatal(err)
+		}
+		if b := grantSince(t, db, cursor, "bob"); b.Reset || len(b.Changes) != 0 || b.Next != cursor {
+			t.Fatalf("bob's feed after dave was deleted = %+v, want an empty batch at %s", b, cursor)
+		}
+	})
 }
