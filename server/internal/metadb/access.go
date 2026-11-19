@@ -23,7 +23,7 @@ type SourceAccess struct {
 // share does not have) fails the whole transaction rather than journal under
 // the wrong owner or mutate a share name does not own. Every flipped share is
 // touched and journaled so the owner's clients wake, and subscribers are
-// woken only when something flipped.
+// woken only when something flipped or the account's groups were set.
 // UpdateUserAccess applies s and the source access changes to the account
 // name in one transaction. notAdmin says the edit was decided without the
 // caller's step-up and so must not land on an administrator: a password set
@@ -79,7 +79,7 @@ func (db *DB) UpdateUserAccess(name string, s Settings, access []SourceAccess, n
 		u, err = scanUser(tx, name)
 		return err
 	}
-	if len(access) == 0 {
+	if len(access) == 0 && s.Groups == nil {
 		err = db.write(fn)
 	} else {
 		err = db.commit(fn)

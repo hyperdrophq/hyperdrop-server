@@ -166,8 +166,9 @@ func (db *DB) RenameGroup(id, name string) error {
 	})
 }
 
-// DeleteGroup deletes a group with its memberships and grants. Every member
-// leaves first, as RemoveGroupMember leaves (leaveGroup). The Everyone group
+// DeleteGroup deletes a group with its memberships and grants, and takes it
+// out of every list of default groups. Every member leaves first, as
+// RemoveGroupMember leaves (leaveGroup). The Everyone group
 // is refused with ErrBuiltinGroup, an unknown id with ErrNotFound.
 func (db *DB) DeleteGroup(id string, now time.Time) error {
 	return db.commit(func(tx *sql.Tx) error {
@@ -185,9 +186,70 @@ func (db *DB) DeleteGroup(id string, now time.Time) error {
 		if _, err := leaveGroup(tx, g, members, now); err != nil {
 			return err
 		}
+		if err := dropDefaultGroup(tx, id); err != nil {
+			return err
+		}
 		_, err = tx.Exec(`DELETE FROM groups WHERE id = ?`, id)
 		return err
 	})
+}
+
+// dropDefaultGroup removes the group id from the server's default groups
+// and from every login's, where each is stored. Runs inside tx.
+func dropDefaultGroup(tx *sql.Tx, id string) error {
+	without := func(raw string) (string, bool, error) {
+		ids, err := parseGroupIDs(raw, true)
+		if err != nil || !slices.Contains(ids, id) {
+			return "", false, err
+		}
+		out, err := encodeGroupIDs(slices.DeleteFunc(ids, func(g string) bool { return g == id }))
+		return out, true, err
+	}
+	var raw string
+	err := tx.QueryRow(`SELECT value FROM meta WHERE key = ?`, settingPrefix+defaultGroupsSetting).Scan(&raw)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err == nil {
+		out, changed, err := without(raw)
+		if err != nil {
+			return err
+		}
+		if changed {
+			if err := setMeta(tx, settingPrefix+defaultGroupsSetting, out); err != nil {
+				return err
+			}
+		}
+	}
+	type stored struct{ id, raw string }
+	var providers []stored
+	rows, err := tx.Query(`SELECT id, default_groups FROM login_providers WHERE default_groups IS NOT NULL`)
+	if err != nil {
+		return err
+	}
+	if err := eachRow(rows, func() error {
+		var s stored
+		if err := rows.Scan(&s.id, &s.raw); err != nil {
+			return err
+		}
+		providers = append(providers, s)
+		return nil
+	}); err != nil {
+		return err
+	}
+	for _, p := range providers {
+		out, changed, err := without(p.raw)
+		if err != nil {
+			return err
+		}
+		if !changed {
+			continue
+		}
+		if _, err := tx.Exec(`UPDATE login_providers SET default_groups = ? WHERE id = ?`, out, p.id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // SetEveryoneEnabled turns the Everyone group on or off, or answers

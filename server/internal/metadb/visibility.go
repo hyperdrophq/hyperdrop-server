@@ -3,7 +3,6 @@ package metadb
 import (
 	"database/sql"
 	"database/sql/driver"
-	"errors"
 	"strings"
 	"time"
 
@@ -82,7 +81,10 @@ func queryPeople(tx *sql.Tx, query string, args ...any) ([]Person, error) {
 }
 
 // Sees reports whether viewer sees the account other: viewer is an
-// administrator, or the two share an enabled group.
+// administrator, or the two share an enabled group. It checks neither that
+// other is an account nor that it can sign in, so an administrator "sees"
+// any name; a caller deciding whom a person may grant to uses
+// VisiblePerson.
 func (db *DB) Sees(viewer User, other string) (ok bool, err error) {
 	err = db.read(func(tx *sql.Tx) error {
 		return tx.QueryRow(`SELECT `+teamsLive+` AND (? OR `+seenOf("?")+`)`,
@@ -104,19 +106,27 @@ func (db *DB) SeesGroup(viewer User, groupID string) (ok bool, err error) {
 }
 
 // VisiblePerson answers the account name as viewer sees it, when it can
-// sign in and viewer sees it. A name that is no account and an account
-// viewer does not see both answer the same ErrNotFound from the same one
-// statement.
+// sign in and viewer sees it. It is one statement whose visibility test
+// runs on the name as given, whether or not an account holds it, so a name
+// that is no account and an account viewer does not see do the same work
+// and both answer the same ErrNotFound.
 func (db *DB) VisiblePerson(viewer User, name string) (p Person, err error) {
+	var seen bool
+	var username sql.NullString
 	err = db.read(func(tx *sql.Tx) error {
-		return tx.QueryRow(`SELECT u.username, `+displayNameOf+` FROM users u
-			WHERE u.username = ? AND `+activeCond+` AND `+teamsLive+` AND (? OR `+seenOf("u.username")+`)`,
-			name, toNS(time.Now()), teamsKey(), viewer.IsAdmin(), viewer.Username).Scan(&p.Username, &p.DisplayName)
+		return tx.QueryRow(`SELECT v.seen, u.username, `+displayNameOf+`
+			FROM (SELECT `+teamsLive+` AND (? OR `+seenOf("?")+`) AS seen) v
+			LEFT JOIN users u ON u.username = ? AND `+activeCond,
+			teamsKey(), viewer.IsAdmin(), viewer.Username, name, name, toNS(time.Now())).Scan(&seen, &username, &p.DisplayName)
 	})
-	if errors.Is(err, sql.ErrNoRows) {
+	if err != nil {
+		return Person{}, err
+	}
+	if !seen || !username.Valid {
 		return Person{}, errNoPerson
 	}
-	return p, err
+	p.Username = username.String
+	return p, nil
 }
 
 // People answers what viewer may pick whose username, display name or group

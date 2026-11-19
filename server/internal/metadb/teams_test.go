@@ -254,3 +254,56 @@ func TestTurningTeamsOffWhenAlreadyOffChangesNothing(t *testing.T) {
 		t.Fatal("turning off an off server rewrote a share")
 	}
 }
+
+func TestTheTeamsSwitchResetsTheFeedsOfThePeopleItTouches(t *testing.T) {
+	db := teamsFixture(t)
+	if err := db.TurnTeamsOn(true, []string{"alice"}, "root", at); err != nil {
+		t.Fatal(err)
+	}
+	s := mustShare(t, db, CreateOptions{Name: "plans", Owner: "root"})
+	direct := mustShare(t, db, CreateOptions{Name: "direct", Owner: "alice"})
+	grantToGroup(t, db, s.ID, EveryoneID)
+	execRaw(t, db, `INSERT INTO share_user_grants(share_id, username, can_add, can_edit, can_delete, can_share, granted_by, granted_at)
+		VALUES(?, 'carol', 0, 0, 0, 0, 'alice', 1)`, direct.ID)
+
+	head := journalHead(t, db)
+	if err := db.TurnTeamsOn(true, []string{"bob"}, "root", at); err != nil {
+		t.Fatal(err)
+	}
+	if got := journal(t, db, head); !slices.Equal(got, []string{"bob " + s.ID + " grant"}) {
+		t.Fatalf("journal after bob joined through the switch = %q", got)
+	}
+
+	head = journalHead(t, db)
+	if err := db.TurnTeamsOff(at); err != nil {
+		t.Fatal(err)
+	}
+	resets := []string{"alice  reset", "bob  reset", "carol  reset", "root  reset"}
+	if got := journal(t, db, head); !slices.Equal(got, resets) {
+		t.Fatalf("journal after Teams off = %q, want %q", got, resets)
+	}
+
+	head = journalHead(t, db)
+	if err := db.TurnTeamsOn(true, nil, "root", at); err != nil {
+		t.Fatal(err)
+	}
+	if got := journal(t, db, head); !slices.Equal(got, resets) {
+		t.Fatalf("journal after Teams on again = %q, want %q", got, resets)
+	}
+}
+
+func TestJoiningADisabledEveryoneThroughTheSwitchAnnouncesNothing(t *testing.T) {
+	db := teamsFixture(t)
+	if err := db.TurnTeamsOn(false, []string{"alice"}, "root", at); err != nil {
+		t.Fatal(err)
+	}
+	s := mustShare(t, db, CreateOptions{Name: "plans", Owner: "root"})
+	grantToGroup(t, db, s.ID, EveryoneID)
+	head := journalHead(t, db)
+	if err := db.TurnTeamsOn(false, []string{"bob"}, "root", at); err != nil {
+		t.Fatal(err)
+	}
+	if got := journal(t, db, head); len(got) != 0 {
+		t.Fatalf("joining a disabled Everyone wrote %q", got)
+	}
+}

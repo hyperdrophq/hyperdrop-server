@@ -307,14 +307,72 @@ func TestEnablingAProviderLeavesEveryoneAlone(t *testing.T) {
 }
 
 func TestNoGroupIsJoinedWhileTeamsIsOff(t *testing.T) {
-	db := openTest(t)
-	mustUser(t, db, "alice")
+	db := teamsServer(t, true)
+	g1 := mustGroup(t, db, "g1")
 	p := newProvider(t, db)
-	if _, _, err := db.CreateBoundAccount(NewBoundAccount{ProviderID: p.ID, Identity: Identity{Subject: "U1", DisplayName: "Anna"}}, loginNow); err != nil {
+	defaults := []string{g1.ID, EveryoneID}
+	if err := db.SetDefaultGroups(defaults); err != nil {
 		t.Fatal(err)
 	}
-	if n := countRows(t, db, `SELECT count(*) FROM group_members`); n != 0 {
-		t.Fatalf("%d memberships with Teams off", n)
+	if err := db.SetProviderDefaultGroups(p.ID, defaults); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.TurnTeamsOff(at); err != nil {
+		t.Fatal(err)
+	}
+	mustUser(t, db, "dave")
+	u, _, err := db.CreateBoundAccount(NewBoundAccount{ProviderID: p.ID, Identity: Identity{Subject: "U1", DisplayName: "Anna"}}, loginNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"dave", u.Username} {
+		if n := countRows(t, db, `SELECT count(*) FROM group_members WHERE username = ?`, name); n != 0 {
+			t.Fatalf("%s joined %d groups with Teams off", name, n)
+		}
+	}
+}
+
+func TestSettingAnAccountsGroupsWakesSubscribers(t *testing.T) {
+	db := teamsServer(t, true)
+	g := mustGroup(t, db, "Design")
+	wake, cancel := db.Subscribe()
+	defer cancel()
+	only := []string{g.ID}
+	if _, err := db.UpdateUser("bob", Settings{Groups: &only}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-wake:
+	default:
+		t.Fatal("setting an account's groups woke no subscriber")
+	}
+}
+
+func TestDeletingAGroupTakesItOutOfTheDefaults(t *testing.T) {
+	db := teamsServer(t, true)
+	g := mustGroup(t, db, "Design")
+	keep := mustGroup(t, db, "Sales")
+	p := newProvider(t, db)
+	if err := db.SetDefaultGroups([]string{g.ID, keep.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetProviderDefaultGroups(p.ID, []string{EveryoneID, g.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.DeleteGroup(g.ID, at); err != nil {
+		t.Fatal(err)
+	}
+	if ids, err := db.DefaultGroups(); err != nil || !slices.Equal(ids, []string{keep.ID}) {
+		t.Fatalf("DefaultGroups = %v, %v", ids, err)
+	}
+	if got, err := db.LoginProvider(p.ID); err != nil || !slices.Equal(got.DefaultGroups, []string{EveryoneID}) {
+		t.Fatalf("the login's default groups = %v, %v", got.DefaultGroups, err)
+	}
+	if err := db.DeleteGroup(keep.ID, at); err != nil {
+		t.Fatal(err)
+	}
+	if ids, err := db.DefaultGroups(); err != nil || len(ids) != 0 {
+		t.Fatalf("DefaultGroups after deleting the last = %v, %v", ids, err)
 	}
 }
 
