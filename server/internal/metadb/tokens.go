@@ -68,6 +68,9 @@ func insertTokenCreatedAt(tx *sql.Tx, name, label string, createdAt time.Time, k
 // its raw credential and its id. It never trims the account: a caller that
 // must not sign another device out (MintDesktopSignIn) uses it directly.
 func insertTokenRow(tx *sql.Tx, name, label string, createdAt time.Time) (raw, id string, err error) {
+	if err := refuseSignInOff(tx, name); err != nil {
+		return "", "", err
+	}
 	raw, id = "hd_u_"+randomHex(32), randomHex(8)
 	if _, err := tx.Exec(`INSERT INTO tokens(id, username, sha256, label, created_at) VALUES(?, ?, ?, ?, ?)`,
 		id, name, TokenHash(raw), clampLabel(label), toNS(createdAt)); err != nil {

@@ -53,6 +53,9 @@ func (db *DB) MintInvite(name string) (raw string, err error) {
 		if err := refuseBound(tx, name); err != nil {
 			return err
 		}
+		if err := refuseSignInOff(tx, name); err != nil {
+			return err
+		}
 		raw, err = mintInvite(tx, name, time.Now())
 		return err
 	})
@@ -63,7 +66,7 @@ func (db *DB) MintInvite(name string) (raw string, err error) {
 // is cleared in the same transaction that mints the token, so two devices
 // presenting it at once cannot both sign in. Refused for an account that
 // signs in through a company login (ErrProviderBound), for an account with a
-// confirmed second factor, for one that is disabled or expired, and for an
+// confirmed second factor, for one whose sign-in is off (ErrSignInOff), for one that is disabled or expired, and for an
 // invite that is unknown, spent or past its expiry.
 func (db *DB) SpendInvite(raw, label string, now time.Time) (u User, token string, err error) {
 	err = db.write(func(tx *sql.Tx) error {
@@ -82,6 +85,9 @@ func (db *DB) SpendInvite(raw, label string, now time.Time) (u User, token strin
 		}
 		if err := refuseBoundRow(tx, name, u.PasswordHash, u.Role); err != nil {
 			return err
+		}
+		if u.SignInOffAt != nil {
+			return ErrSignInOff
 		}
 		if u.TwoFactorEnabled() {
 			return ErrInviteNeedsSecondFactor

@@ -48,9 +48,13 @@ func CheckChosenPassword(pw string) error {
 func GeneratePassword() string { return shareid.RandomBase58(16) }
 
 // setPassword sets name's password, refused with ErrProviderBound for a
-// bound non-admin account that holds the marker.
+// bound non-admin account that holds the marker and with ErrSignInOff for an
+// account whose sign-in is off.
 func setPassword(tx *sql.Tx, name, password string, revokeTokens bool) error {
 	if err := refuseBound(tx, name); err != nil {
+		return err
+	}
+	if err := refuseSignInOff(tx, name); err != nil {
 		return err
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), BcryptCost)

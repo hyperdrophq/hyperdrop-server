@@ -39,6 +39,10 @@ var (
 	ErrStepUpRequired     = errors.New("the account is an administrator: the edit needs the caller's own password and code")
 )
 
+// ErrSignInOff is a sign-in, token or session mint refused because an
+// administrator turned this account's sign-in off.
+var ErrSignInOff = errors.New("sign-in is off for this account")
+
 // ErrDeviceLinkInvalid is a device link that is unknown, expired, burned,
 // spent, or claimed a second time: one answer, so a guess learns nothing.
 // ErrDeviceLinkWrongNumber is the approval that burned its link.

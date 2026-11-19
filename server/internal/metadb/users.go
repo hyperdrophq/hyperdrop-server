@@ -58,6 +58,7 @@ type User struct {
 	NoEmbed           bool
 	SourceRoots       []string
 	Tokens            []Token
+	SignInOffAt       *time.Time // when an administrator turned sign-in off; nil = on (CanSignIn)
 	TOTPStored        string     // the secret as the row holds it, sealed (totpseal.go); "" = off
 	TOTPConfirmedAt   *time.Time // nil while enrolment is unfinished
 	TOTPLastStep      int64
@@ -171,6 +172,9 @@ func scanUser(tx *sql.Tx, name string) (User, error) {
 	u.AccountExpiresAt = fromNSPtr(expires)
 	u.TOTPStored = secret.String
 	u.TOTPConfirmedAt = fromNSPtr(confirmed)
+	if u.SignInOffAt, err = signInOffAtTx(tx, name); err != nil {
+		return User{}, err
+	}
 	if u.SourceRoots, err = queryStrings(tx, `SELECT root FROM user_source_roots WHERE username = ? ORDER BY root`, name); err != nil {
 		return User{}, err
 	}
@@ -210,11 +214,16 @@ func scanUser(tx *sql.Tx, name string) (User, error) {
 var ErrLastAdmin = errors.New("this would leave the server without an active administrator")
 
 // adminStanding counts the admins other than except that are active at now
-// and, of those, the ones whose access never expires.
+// and able to sign in (their sign-in is not off) and, of those, the ones
+// whose access never expires.
 func adminStanding(tx *sql.Tx, now time.Time, except string) (c adminCount, err error) {
-	err = tx.QueryRow(`SELECT count(*), coalesce(sum(account_expires_at IS NULL), 0) FROM users
-		WHERE role = ? AND disabled = 0 AND (account_expires_at IS NULL OR account_expires_at > ?) AND username <> ?`,
-		RoleAdmin, toNS(now), except).Scan(&c.active, &c.lasting)
+	const query = `SELECT count(*), coalesce(sum(account_expires_at IS NULL), 0) FROM users
+		WHERE role = ? AND disabled = 0 AND (account_expires_at IS NULL OR account_expires_at > ?) AND username <> ?`
+	args := []any{RoleAdmin, toNS(now), except}
+	err = tx.QueryRow(query+` AND sign_in_off_at IS NULL`, args...).Scan(&c.active, &c.lasting)
+	if noSuchColumn(err) {
+		err = tx.QueryRow(query, args...).Scan(&c.active, &c.lasting)
+	}
 	return
 }
 

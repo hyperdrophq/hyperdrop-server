@@ -60,6 +60,9 @@ func WebSessionHash(raw string) string {
 // the only moment it exists. Runs inside tx; the account's trim
 // (trimTokens) counts it like any device.
 func mintWebSessionTx(tx *sql.Tx, name, label string, keep bool, signedIn, now time.Time) (string, error) {
+	if err := refuseSignInOff(tx, name); err != nil {
+		return "", err
+	}
 	idle, absolute := WebSessionLimits(keep)
 	// A kept session's limit slides with its use; a public one counts from its
 	// sign-in, which a replacement session (a password change) carries over.
