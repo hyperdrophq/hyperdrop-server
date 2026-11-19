@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"hyperdrop/server/internal/metadb"
 )
 
 // The hd_<id> access cookie is host-only: each origin that reads it holds its
@@ -57,17 +59,32 @@ func (h *handler) unlockedRedirect(w http.ResponseWriter, r *http.Request, v sha
 
 // accessHop is GET /access/{id} on the file origin. A token that verifies for
 // this share sets the access cookie here, of the kind the token was signed
-// for; any other token sets nothing. Either way the answer is a 303 onward,
-// so a stale or refused hop meets the gate of the address the visitor asked
-// for (askPassword on the file origin).
+// for; a grant hop token that verifies (grantHopValid) sets the grant cookie
+// it carries, with its session and expiry, whatever the share's password or
+// links, where a grant cookie is needed (grantNeeded); any other token sets
+// nothing. Either way the answer is a 303 onward, so a stale or refused hop
+// meets the gate of the address the visitor asked for (askPassword on the
+// file origin).
 func (h *handler) accessHop(w http.ResponseWriter, r *http.Request) {
-	v, ok := h.hopShare(w, r)
+	q := r.URL.Query()
+	token := q.Get("token")
+	var grant grantProof
+	v, ok := h.hopShare(w, r, func(v shareView) bool {
+		grant, _ = h.grantHopValid(token, v)
+		return grant.ok()
+	})
 	if !ok {
 		return
 	}
-	q := r.URL.Query()
-	if keep, ok := h.accessHopValid(q.Get("token"), v.ID, v.PasswordGen); ok && v.PasswordHash != "" {
+	if keep, ok := h.accessHopValid(token, v.ID, v.PasswordGen); ok && v.PasswordHash != "" {
 		h.setAccessCookie(w, r, v.ID, v.PasswordGen, keep)
+	} else {
+		if !grant.ok() {
+			grant, _ = h.grantHopValid(token, v)
+		}
+		if grant.ok() && h.grantNeeded(r, v) {
+			h.setGrantAccessCookie(w, r, v, grant.session, grant.exp)
+		}
 	}
 	next := unlockNext(q.Get("next"), v.ID, "/share/"+v.ID)
 	http.Redirect(w, r, h.onward(r, next), http.StatusSeeOther)
@@ -78,9 +95,14 @@ func (h *handler) accessHop(w http.ResponseWriter, r *http.Request) {
 // false: 404 for a share not visible (an inbox included), the links-off page
 // for a share whose links are off, and the unavailable page for a revoked
 // linked share. Only a composed linked share says whether its source can be
-// read.
-func (h *handler) hopShare(w http.ResponseWriter, r *http.Request) (shareView, bool) {
+// read. A share whose links are off goes on when the request carries a grant
+// cookie that holds (the gate) or when linksOff, the route's own grant
+// check, passes it.
+func (h *handler) hopShare(w http.ResponseWriter, r *http.Request, linksOff func(shareView) bool) (shareView, bool) {
 	v, o := h.visibleShareVia(r, h.viewMeta)
+	if o == gateLinksOff && linksOff(v) {
+		o = gateVisible
+	}
 	if o != gateVisible {
 		h.refuseGate(w, r, o, true)
 		return shareView{}, false
@@ -92,6 +114,7 @@ func (h *handler) hopShare(w http.ResponseWriter, r *http.Request) (shareView, b
 			return shareView{}, false
 		}
 		if full.v.SourceMissing {
+			full.v.grant = v.grant
 			h.renderUnavailable(w, r, full.v)
 			return shareView{}, false
 		}
@@ -126,13 +149,17 @@ const reaccessPrefix = "/reaccess/"
 const reaccessMark = "hd_reaccess"
 
 // askPassword answers a request for a protected share that no cookie and no
-// ?pw= admitted: the re-access bounce when it applies (reaccessBounce), the
-// password form otherwise.
+// ?pw= admitted: a signed-in navigation's grant cookie when it applies
+// (grantNavigation), the re-access bounce when it applies (reaccessBounce),
+// the password form otherwise.
 func (h *handler) askPassword(w http.ResponseWriter, r *http.Request, v shareView) {
 	// A browser takes a 200 to its Range, a download resuming with its cookie lapsed,
 	// for the whole new file and would save the form as that file.
 	if r.Header.Get("Range") != "" {
 		h.renderPasswordForm(w, r, v, r.URL.RequestURI(), "", http.StatusUnauthorized)
+		return
+	}
+	if h.grantNavigation(w, r, v, unlockNext(r.URL.RequestURI(), v.ID, "/share/"+v.ID)) {
 		return
 	}
 	if h.reaccessBounce(w, r, v) {
@@ -179,20 +206,41 @@ func reaccessNext(raw, id string) string {
 // the access hop does (an inbox answers 404, a revoked linked share the
 // unavailable page). An open share is sent on to next. A protected one that
 // the app origin's cookie admits is sent through the hop with that cookie's
-// kind; any other request gets the password form here, whose unlock carries
-// the visitor on to next.
+// kind. A share the app origin's grant cookie opens is sent through the hop
+// with that cookie's session and expiry, and one a signed-in navigation's
+// account views gets a fresh grant cookie and the same hop
+// (grantNavigation), links off or not. Any other request gets the password
+// form here, whose unlock carries the visitor on to next.
 func (h *handler) reaccess(w http.ResponseWriter, r *http.Request) {
-	v, ok := h.hopShare(w, r)
+	var sess metadb.Token
+	var signedIn bool
+	v, ok := h.hopShare(w, r, func(v shareView) bool {
+		sess, signedIn = h.navigationGrantee(r, v)
+		return signedIn
+	})
 	if !ok {
 		return
 	}
 	next := reaccessNext(r.URL.Query().Get("next"), v.ID)
-	if v.PasswordHash == "" {
+	if signedIn {
+		h.grantUnlock(w, r, v, sess, next)
+		return
+	}
+	if v.PasswordHash == "" && !v.LinksOff() {
 		http.Redirect(w, r, h.onward(r, next), http.StatusSeeOther)
 		return
 	}
-	if p, ok := h.admitAccessProof(w, r, v.ID, v.PasswordGen); ok {
-		h.unlockedRedirect(w, r, v, next, p.keep)
+	if !v.LinksOff() {
+		if p, ok := h.admitAccessProof(w, r, v.ID, v.PasswordGen); ok {
+			h.unlockedRedirect(w, r, v, next, p.keep)
+			return
+		}
+	}
+	if v.grant.ok() {
+		h.grantRedirect(w, r, v, v.grant, next)
+		return
+	}
+	if h.grantNavigation(w, r, v, next) {
 		return
 	}
 	h.renderPasswordForm(w, r, v, next, "", http.StatusOK)

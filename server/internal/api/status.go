@@ -22,7 +22,7 @@ func (h *handler) shareStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "share not found")
 		return
 	}
-	if sh.PasswordHash != "" && !h.validAccess(r, sh.ID, sh.PasswordGen) {
+	if sh.PasswordHash != "" && !h.validAccess(r, sh.ID, sh.PasswordGen) && !sh.grant.ok() {
 		writeError(w, http.StatusUnauthorized, "password required")
 		return
 	}

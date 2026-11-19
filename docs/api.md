@@ -609,7 +609,7 @@ the right it names:
 
 | Right | Routes |
 |---|---|
-| View (every grant) | `GET /api/shares/{id}`, `…/text`, `…/poster`, `…/thumbs/{slug}`, `POST …/download-ticket` |
+| View (every grant) | `GET /api/shares/{id}`, `…/text`, `…/poster`, `…/thumbs/{slug}`, `POST …/download-ticket`, `POST …/open` |
 | Edit | `PUT` and `DELETE …/poster`, `PUT …/gallery`, `POST …/move` |
 | Delete | `DELETE …/files/{relpath…}`, `DELETE …/folders/{relpath…}` |
 | Add | `POST …/folders`, `PUT …/preparing/{relpath…}` |
@@ -1132,7 +1132,8 @@ them renders from the full-size files as square tiles in name order.
 | `POST /api/shares/{id}/thumbs` | Many tiles in one request: a tar of `<slug>.jpg` entries (`zstd` accepted), at most 2,000 entries and 256 MiB. An entry over 512 KiB, naming a slug the share does not hold, or not a JPEG is skipped → `200 {"stored":N,"skipped":[names]}`. Past a cap → `413` and a broken stream → `400`, both of the same shape, `stored` counting the tiles already written. |
 | `GET /api/shares/{id}/thumbs/{slug}` | One tile as `image/jpeg`, for anyone who views the share, protected shares included. No tile → `404 not-found`. |
 | `PUT /api/shares/{id}/gallery` `{"items":[{"slug","w","h","durationMs","takenAt"}]}` | Records gallery metadata, merged by slug: a slug the request names takes the request's values whole, every other row stays. A width or height outside 1-131,072 or a duration outside 1 ms-24 h is stored as unknown. Items naming a slug the share does not hold are dropped → `200 {"items":N,"dropped":M}`. At most 4 MiB (`413 body-too-large`). A row goes when its file leaves the share. |
-| `POST /api/shares/{id}/download-ticket` `{"slug"}` | A single-use URL for one file of the caller's own share, for a client whose credential does not reach the files origin (the web client's session cookie) → `200 {"url"}`: `https://files.<domain>/download/<id>/<slug>?t=<ticket>` (the request's own origin when the server has no split origins). The ticket is 32 random bytes kept in memory only, valid 2 minutes, spent by its first use, and bound to the account, the share, the slug and the token that asked for it (the web session or the device token): it is honoured only while that token is still signed in (a web session inside its limits and while the web client is on), so a sign-out, a revoke, a password change or the switch leaves an unspent ticket dead. At most 64 live tickets an account and 4,096 a server, past either `429 too-many-tickets` with `Retry-After: 5`. `/download` honours it exactly where it honours the owner's bearer (an inbox's files and a password-protected share included); every other route ignores `t`. Another account's share (an admin's too), an unknown share or a slug the share does not hold → `404 not-found`; a file still uploading → `409 file-pending`. A HEAD with the ticket honours it without spending it. |
+| `POST /api/shares/{id}/open` | Contract 1.9, a Teams server (`404 teams-off` otherwise), a web session only (`400 web-session-only` for a bearer), View: the web client's way into a share it views → `200 {"url"}`, `Cache-Control: no-store`. A share with a password the request holds no access cookie for, or whose links are off, gets the page origin's [grant cookie](#the-access-gate) for the calling session, and `url` is `GET /access/{id}` on `files.<domain>` with a grant hop token and `next=/share/{id}` (`/share/{id}` without a domain); any other share gets `/share/{id}` and no cookie. A share the caller does not view, an unknown share or a Receive Inbox → `404 not-found`. |
+| `POST /api/shares/{id}/download-ticket` `{"slug"}` | A single-use URL for one file of a share the caller views (its owner, or anyone it is shared with), for a client whose credential does not reach the files origin (the web client's session cookie) → `200 {"url"}`: `https://files.<domain>/download/<id>/<slug>?t=<ticket>` (the request's own origin when the server has no split origins). The ticket is 32 random bytes kept in memory only, valid 2 minutes, spent by its first use, and bound to the account, the share, the slug and the token that asked for it (the web session or the device token): it is honoured only while that token is still signed in (a web session inside its limits and while the web client is on) and its account still views the share, so a sign-out, a revoke, a password change, the switch or losing the share leaves an unspent ticket dead. At most 64 live tickets an account and 4,096 a server, past either `429 too-many-tickets` with `Retry-After: 5`. `/download` honours it exactly where it honours a signed-in bearer (a password-protected share and one whose links are off included, and an inbox's files for the owner's ticket alone); every other route ignores `t`. Only the owner's ticket goes uncounted as a download. Another account's share (an admin's too), an unknown share or a slug the share does not hold → `404 not-found`; a file still uploading → `409 file-pending`. A HEAD with the ticket honours it without spending it. |
 
 The public side of previews is described in [§ Link previews](#link-previews).
 
@@ -1705,8 +1706,8 @@ page, every payload response, the tiles and the poster carry `X-Robots-Tag: noin
 | `GET /thumb/{id}/{slug}` | One gallery tile (`image/jpeg`). Gated like `/view`: a protected share asks for its password, and the tile is then `Cache-Control: private, no-cache`; an open share's is `no-cache`, with an `ETag` for a `304`. No tile → `404`. |
 | `GET /share/{id}/status` | Upload progress for the waiting page: see [§ Early links](#early-links). |
 | `POST /unlock/{id}` | The password form's target. Form fields `password`, `keep` (`1` when **This is my computer** is ticked, read from the body only) and `next` (where to go afterwards: an address of this share's own public routes, with no scheme, host, backslash, dot segment or control character, else `/share/{id}`, or `/receive/{id}` for an inbox). A correct password sets the access cookie and `303`s to `next` (through `GET /access/{id}` when the server has a domain, below); a wrong one renders the form again with `401`. A share with no password → `404`; a body over 64 KiB or not a form → `400`. |
-| `GET /access/{id}?token=<t>&next=<address>` | The access hop, on `files.<domain>`, for browsers only. A correct password on the page origin (`POST /unlock/{id}`, or `?pw=` on a top-level navigation there) sets that origin's access cookie and `303`s here with a one-minute `token` signed for the cookie's kind; this route sets the files origin's own access cookie, of that kind, and `303`s onward to `next`, relative for a files-origin address and `https://<domain>…` for a page. A token for another share, expired, tampered, issued under an older password, or an access cookie or site grant value sets nothing, and the `303` onward to `next` then meets that address's own gate: a files-origin navigation with no valid cookie goes through `GET /reaccess/{id}` (below), an address already flagged `hd_reaccess` gets the password form, and a page-origin address is admitted or refused by that origin's own cookie. `next` passes the same filter as `/unlock`'s, else `/share/{id}`. `Cache-Control: no-store`, `Referrer-Policy: no-referrer`. A Receive Inbox → `404`; a linked share with a revoked source → the unavailable page. Without a domain there is no hop. |
-| `GET /reaccess/{id}?next=<address>` | On `<domain>`, for browsers only. A person's navigation on `files.<domain>` that no valid access cookie admits (no `pw`, no `hd_reaccess` flag) is sent here with `next` = the address it asked for. `next` must be one of this share's own files-origin addresses (else `/share/{id}`) and gains `hd_reaccess=1`. When the page origin's access cookie admits, the answer is the `303` a correct password gives, through `GET /access/{id}` with that cookie's kind, so the files origin gets a fresh copy; otherwise the password form renders here. The files origin answers a flagged address with the password form, never another bounce. An open share `303`s to `next`. `Cache-Control: no-store`, `Referrer-Policy: no-referrer`. A Receive Inbox → `404`; a linked share with a revoked source → the unavailable page. |
+| `GET /access/{id}?token=<t>&next=<address>` | The access hop, on `files.<domain>`, for browsers only. A correct password on the page origin (`POST /unlock/{id}`, or `?pw=` on a top-level navigation there) sets that origin's access cookie and `303`s here with a one-minute `token` signed for the cookie's kind; this route sets the files origin's own access cookie, of that kind, and `303`s onward to `next`, relative for a files-origin address and `https://<domain>…` for a page. A grant hop token ([the grant cookie](#the-access-gate)) sets the files origin's grant cookie with the page origin's session and expiry, whether or not the share has a password or its links are on, unless an access cookie of the request already opens the share. A token for another share, expired, tampered, issued under an older password, or an access cookie or site grant value sets nothing, and the `303` onward to `next` then meets that address's own gate: a files-origin navigation with no valid cookie goes through `GET /reaccess/{id}` (below), an address already flagged `hd_reaccess` gets the password form, and a page-origin address is admitted or refused by that origin's own cookie. `next` passes the same filter as `/unlock`'s, else `/share/{id}`. `Cache-Control: no-store`, `Referrer-Policy: no-referrer`. A Receive Inbox → `404`; a linked share with a revoked source → the unavailable page. Without a domain there is no hop. |
+| `GET /reaccess/{id}?next=<address>` | On `<domain>`, for browsers only. A person's navigation on `files.<domain>` that no valid access cookie admits (no `pw`, no `hd_reaccess` flag) is sent here with `next` = the address it asked for. `next` must be one of this share's own files-origin addresses (else `/share/{id}`) and gains `hd_reaccess=1`. When the page origin's access cookie admits, the answer is the `303` a correct password gives, through `GET /access/{id}` with that cookie's kind, so the files origin gets a fresh copy; when its grant cookie opens the share, or a signed-in navigation's account views it (links off or not), the same `303` carries a grant hop token; otherwise the password form renders here. The files origin answers a flagged address with the password form, never another bounce. An open share `303`s to `next`. `Cache-Control: no-store`, `Referrer-Policy: no-referrer`. A Receive Inbox → `404`; a linked share with a revoked source → the unavailable page. |
 | `GET /access/clear` | On `files.<domain>`: the files-origin half of a web sign-out, at the `accessClear` address `DELETE /api/web/session` answered. It clears only for that sign-out's pair: `t`, `<expiry>.<hex HMAC-SHA256>` over `access-clear|<nonce>|<expiry>|0`, valid one minute, and the `hd_clear` cookie holding that nonce (16 random bytes per sign-out). With the pair it clears every access cookie (`hd_<share id>`) the request carries there, with the attributes the hop set, and `hd_clear`; without it (no token, an expired, tampered or other-scope token, no cookie, another sign-out's token or cookie) it clears nothing. Either way a 1×1 `image/gif`, `Cache-Control: no-store`; it reads no share. A cross-site page cannot trigger the clear: anyone can get a token by signing out, but not put the nonce cookie in the visitor's browser. A host under the same registrable domain that can set cookies there can force it: another `*.hyperdrop.link` server (that zone is not a public suffix) can mint a pair through this server's sign-out, set `hd_clear` with `Domain=hyperdrop.link` and load the clear. The cost is only that the visitor unlocks the share again; the clear opens nothing. |
 | `GET /f/{fileKey}`, `GET /f/{fileKey}/download` | A file link (contract 1.4), on `files.<domain>`: one file of one share, by the key [`POST /api/shares/{id}/file-links`](#direct-links-to-one-file) mints. View is served as `/view` serves (inline when a browser renders the type, the sandbox for documents), Download as `/download` does (an attachment, byte for byte, ranges), each named by the file's base name alone. No answer names the share, its other files or the file's folders, and every one carries `Referrer-Policy: no-referrer`. The share's expiry, owner, password and the owner's no-embed setting apply (an explicitly cross-site embed → `403` with no body); what the share opens as does not. No bearer bypass and no download ticket. Every refusal before the password (a bad key, a stopped key, an expired share, a suspended owner, a Receive Inbox) is the same not-found page, and so is a file the share no longer holds. |
 | `GET /f/{fileKey}/status` | A file link's waiting-page poll: `{"complete":bool,"file":{"size","bytes","complete"[,"preparing"]}}`, `Cache-Control: no-store`, or `{"unavailable":true}` for a linked share whose source cannot be read. It takes the file link's cookie only, never `?pw=`: without it, `401`. Every refusal → a JSON `404`. |
@@ -1733,8 +1734,12 @@ Every public read of a share passes the same gate:
   included, answers `503` with one page, "Link temporarily disabled", that names nothing (no id,
   share name or file name), with `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, no
   link-preview card and no visit counted; the picture and status routes (`/thumb`, the card
-  poster, both status polls) answer `404`. The owner's own token on `/download` still reads the
-  share; the owner's `/view` and `/zip` get the page like anyone's.
+  poster, both status polls) answer `404`. The token (or download ticket) of the owner or of
+  someone the share is shared with still reads it on `/download`, and a **grant cookie** (below)
+  reads it on every route of that share but the card poster; without one, the owner's `/view`
+  and `/zip` get the page like anyone's. On a Teams server serving the web client, a share's own
+  page and its password form (never a file link's) add one line, "Shared with you? Open it in
+  HyperDrop", linking `https://<domain>/app/shared/<id>`.
 - **No password**: served.
 - **Password**: the request needs one of
   - a valid **access cookie** `hd_<id>` (below);
@@ -1746,8 +1751,9 @@ Every public read of a share passes the same gate:
     (`200`; nothing of the file, listing or zip is sent) that posts to `POST /unlock/{id}`, with
     a **This is my computer** checkbox, unticked by default; a request with `Range` gets the form
     in a `401`.
-- Every response a protected share admits carries `Cache-Control: private` (or something
-  stricter), so no shared cache answers the next visitor.
+  - or a valid **grant cookie** (below), which needs no password.
+- Every response a protected share admits, and every one a grant cookie admits, carries
+  `Cache-Control: private` (or something stricter), so no shared cache answers the next visitor.
 
 **Share-password guessing** is counted per client address (an IPv6 address by its /64) and share,
 across both `POST /unlock/{id}` and `?pw=` (a Receive Inbox's page included): 10 wrong guesses at
@@ -1778,6 +1784,31 @@ origin sets that origin's copy alone. It opens only the share it was issued for.
 `<expiry>.<hex HMAC-SHA256>` over `access-hop|<id>|<expiry>|<password generation>` (`access-hop-keep|…`
 for a kept unlock), valid one minute. The password generation moves on every password change or
 removal, so cookies of both kinds issued under an old password stop working at once.
+
+**The grant cookie** (contract 1.9, a Teams server) lets a person a share is shared with, signed
+in to the web client, open the share's public pages with no password and whether or not its links
+are on. It is an `hd_<id>` with the access cookie's attributes (so a web sign-out clears it on both
+origins), valued `<session id>.<expiry Unix seconds>.<hex HMAC-SHA256>` over
+`access-grant|<grant generation>|<id>|<expiry>|<password generation>|<session id>`: the session is
+the web session that minted it, and the grant generation moves whenever someone loses access to
+the share through a grant, a group or losing sign-in. It lives 12 hours, or until that session's
+own end (a public session's 30-minute idle limit included) when that comes first, and is never
+renewed. Only the page origin mints it, for a live web session whose account views the share:
+through `POST /api/shares/{id}/open`, and through a top-level navigation to `/share/{id}` or
+`/reaccess/{id}` carrying the web session cookie with `Sec-Fetch-Site: none` or `same-origin`
+(never `same-site`, never missing) that would otherwise get the links-off page or the password
+form, answered `303` through `GET /access/{id}` with a **grant hop token**,
+`<session id>.<cookie expiry>.<hop expiry>.<hex HMAC-SHA256>` over
+`access-hop-grant|<grant generation>|<id>|<hop expiry>|<password generation>|<session id>|<cookie expiry>`,
+valid one minute, which sets the files origin's copy with the same session and expiry. It is
+never set over an access cookie that already opens the share. Every request that presents it is
+checked against the present: the signature at the share's current generations, the session still
+live (inside its limits, its account active, the web client on, no second factor owed), and that
+account still viewing the share by the [rule every share route applies](#who-may-call-a-share-route)
+(the owner too needs Teams on). So removing the person, or the group that gave them the share,
+stops both origins' copies on the next request, and so do Teams turned off, an account expiring,
+a sign-out, a revoke or the session's own end. It opens one share and nothing else: never a
+Receive Inbox, a file link or the card poster.
 
 **How long it lives.** An unticked form unlock, and every `?pw=` unlock, sets a cookie that lives
 24 hours; ticking **This is my computer** sets one that lives 400 days, the longest a browser keeps
@@ -2133,6 +2164,7 @@ administrator.
 | `PUT /api/shares/{id}/thumbs/{slug}` | token | [Previews and gallery records](#previews-and-gallery-records) |
 | `PUT /api/shares/{id}/gallery` | token | [Previews and gallery records](#previews-and-gallery-records) |
 | `POST /api/shares/{id}/download-ticket` | token | [Previews and gallery records](#previews-and-gallery-records) |
+| `POST /api/shares/{id}/open` | web session | [Previews and gallery records](#previews-and-gallery-records) |
 | `GET /api/downloads` | token | [Editing a share](#editing-a-share) |
 | `DELETE /api/shares/{id}/poster` | token | [Previews and gallery records](#previews-and-gallery-records) |
 | `GET /api/shares/{id}/poster` | token | [Previews and gallery records](#previews-and-gallery-records) |

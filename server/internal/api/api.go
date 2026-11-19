@@ -320,6 +320,9 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("PUT /api/shares/{id}/preparing/{path...}", h.auth(h.reportPreparing))
 	mux.Handle("PATCH /api/shares/{id}", h.auth(h.updateShare))
 	mux.Handle("POST /api/shares/{id}/download-ticket", h.auth(h.downloadTicket))
+	// The web client's way into a share it views: the grant cookie and the
+	// address to open (grantaccess.go).
+	mux.Handle("POST /api/shares/{id}/open", h.teamsOn(h.webAuth(h.openShare)))
 	mux.Handle("DELETE /api/shares/{id}", h.auth(h.deleteShare))
 	// Live Shares (server/internal/liveshare): relay-only, nothing lands on disk.
 	mux.Handle("POST /api/live-share", h.auth(h.createLiveShare))

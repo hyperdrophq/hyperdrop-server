@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"hyperdrop/server/internal/linked"
+	"hyperdrop/server/internal/metadb"
 )
 
 // What a share whose links are OFF owes each public route. The owner turned
@@ -276,5 +277,127 @@ func TestALinksOffShareCountsNoVisit(t *testing.T) {
 	}
 	if n := visitorsOf(t, h, mux, id); n != 0 {
 		t.Fatalf("a links-off share counted %d visitors, want 0", n)
+	}
+}
+
+// grantCookieFor is the grant cookie a web session of the account name
+// would be handed for share id at its current generations, minted on a
+// fresh session of that account.
+func grantCookieFor(t *testing.T, hd *handler, id, name string) *http.Cookie {
+	t.Helper()
+	raw, err := hd.db.MintWebSession(name, "Web browser · test", false, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := hd.db.User(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sess metadb.Token
+	for _, tok := range u.Tokens {
+		if tok.SHA256 == metadb.WebSessionHash(raw) {
+			sess = tok
+		}
+	}
+	v, err := hd.viewMeta(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &http.Cookie{Name: "hd_" + id,
+		Value: hd.signGrantAccess(id, sess.ID, v.PasswordGen, v.GrantGen, grantExpiry(sess, time.Now()))}
+}
+
+// The one exception a links-off share has on its public routes besides the
+// signed-in bearer: a grant cookie of someone the share is shared with. The
+// walk is the one above, over the same routeExposure table, so a new public
+// route is walked here too. With a viewer's grant cookie every hidden route
+// of the share serves it again, except the two that must not: the file
+// link's routes, whose cookie is never the share's, and the link card's
+// poster, a public answer every cache may keep. The same cookie minted for
+// an account the share is not shared with is answered exactly as no cookie
+// is, and so is the viewer's once Teams is off.
+func TestAGrantCookieOpensALinksOffShareOnlyForAViewer(t *testing.T) {
+	vol := seedLinkedVolume(t)
+	roots, err := linked.NewRoots(nil, []string{vol}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := testBackendAt(t, t.TempDir())
+	b.Roots = roots
+	hd := newHandler(b, "2.0.0", testDomain(t), nil, Deployment{})
+	h := hd.routes()
+	seedUser(t, b.DB, "alice")
+	seedUser(t, b.DB, "bob")
+	if err := b.DB.TurnTeamsOn(true, []string{"alice", "bob"}, metadb.DefaultAdminName, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	type probe struct {
+		kind, id, slug, key string
+	}
+	ordinary, ordinarySlug := publicProbeShare(t, h, false)
+	linkedID, linkedSlug := publicProbeLinkedShare(t, h)
+	probes := []probe{
+		{"ordinary", ordinary, ordinarySlug, mintFileKey(t, h, testToken, ordinary, ordinarySlug)},
+		{"linked", linkedID, linkedSlug, mintFileKey(t, h, testToken, linkedID, linkedSlug)},
+	}
+	tested := 0
+	for _, p := range probes {
+		if _, _, _, err := b.DB.PutGrants(p.id, []metadb.GrantInput{{Kind: metadb.GrantUser, Name: "alice"}},
+			metadb.GrantOpts{By: metadb.DefaultAdminName}); err != nil {
+			t.Fatal(err)
+		}
+		if rec := doReq(t, h, "PATCH", "/api/shares/"+p.id, testToken, `{"name":"`+linksOffName+`"}`); rec.Code != 200 {
+			t.Fatalf("rename = %d %s", rec.Code, rec.Body)
+		}
+		setLinksOff(t, h, p.id, true)
+		viewer := grantCookieFor(t, hd, p.id, "alice")
+		stranger := grantCookieFor(t, hd, p.id, "bob")
+		words := []string{p.id, linksOffName, probeFileName, p.slug, p.key}
+		refused := func(what, key string, rec *httptest.ResponseRecorder) {
+			t.Helper()
+			if linksOffMachineRoutes[key] {
+				if rec.Code != 404 {
+					t.Errorf("%s = %d, want 404 for a links-off share", what, rec.Code)
+				}
+			} else {
+				wantLinksOffPage(t, what, rec)
+			}
+			namesNothing(t, what, rec, words...)
+		}
+		for key, exposure := range routeExposure {
+			if exposure != hidden {
+				continue
+			}
+			method, pattern, _ := strings.Cut(key, " ")
+			path := inboxPath(pattern, p.id, p.slug, p.key)
+			what := p.kind + " " + method + " " + path
+			rec := doReqCookies(t, h, method, path, "", []*http.Cookie{viewer})
+			switch {
+			case strings.HasPrefix(pattern, "/f/"), key == "GET /card/{id}/poster.jpg":
+				refused(what+" with a viewer's grant cookie", key, rec)
+			case rec.Code == 404 || rec.Code == 503:
+				t.Errorf("%s with a viewer's grant cookie = %d, want it served", what, rec.Code)
+			}
+			refused(what+" with a stranger's grant cookie", key, doReqCookies(t, h, method, path, "", []*http.Cookie{stranger}))
+			tested++
+		}
+		if err := b.DB.TurnTeamsOff(time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		for key, exposure := range routeExposure {
+			if exposure != hidden {
+				continue
+			}
+			method, pattern, _ := strings.Cut(key, " ")
+			path := inboxPath(pattern, p.id, p.slug, p.key)
+			refused(p.kind+" "+method+" "+path+" with Teams off", key, doReqCookies(t, h, method, path, "", []*http.Cookie{viewer}))
+		}
+		if err := b.DB.TurnTeamsOn(true, []string{"alice", "bob"}, metadb.DefaultAdminName, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if tested == 0 {
+		t.Fatal("no routes were exercised: the table has drifted from the mux")
 	}
 }

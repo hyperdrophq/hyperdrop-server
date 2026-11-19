@@ -29,6 +29,10 @@ type shareView struct {
 	// ownerNoEmbed is the owner's no-embed setting as the public gate read
 	// it (visibleShareAnyVia); false on a view the gate did not produce.
 	ownerNoEmbed bool
+	// grant is the grant cookie that opened the share for this request, as
+	// the public gate verified it (visibleShareVia); zero on a view the gate
+	// did not produce, and on a request no grant cookie opened.
+	grant grantProof
 	// whole is the whole share's count and bytes on a view whose Files is
 	// one page of it (publicShare); nil on every other view.
 	whole *shareTotals

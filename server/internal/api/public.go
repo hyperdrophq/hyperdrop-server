@@ -259,19 +259,9 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 		return
 	}
 	noEmbed := rt.noEmbed && v.ownerNoEmbed && !(rt.siteExempt && v.Entry != "")
-	ownerFetch := h.bearerOwnsOnce(r, v)
-	if rt.allowBearer {
-		// A download ticket (the web client's single-use stand-in for a
-		// bearer on this origin) opens exactly what the owner's bearer does.
-		bearer := ownerFetch
-		var done, owns bool
-		ownerFetch = func() bool {
-			if !done {
-				owns, done = bearer() || h.ticketOwns(r, v), true
-			}
-			return owns
-		}
-	}
+	fetch := h.clientFetchOnce(r, v, rt.allowBearer)
+	ownerFetch := func() bool { return fetch().owner }
+	readerFetch := func() bool { return rt.allowBearer && fetch().reads }
 	// An inbox is invisible on every public read. The ONE exception
 	// is its owner's own bearer fetch on the download route (Quick Look,
 	// `hyperdrop fetch`): that read is authenticated, not public, and without
@@ -281,10 +271,12 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 		return
 	}
 	// A share whose links are off is the links-off page on every public
-	// read, with the same ONE exception and for the same reason: the owner's
-	// own bearer (or download ticket) on the download route. Ahead of every
-	// other gate, the password and a /site grant included.
-	if o == gateLinksOff && !(rt.allowBearer && ownerFetch()) {
+	// read, with one exception of the same kind: the bearer (or download
+	// ticket) of its owner or of someone it is shared with, on the download
+	// route. A grant cookie that holds has already turned the gate's answer
+	// into gateVisible (withGrant). Ahead of every other gate, the password
+	// and a /site grant included.
+	if o == gateLinksOff && !readerFetch() {
 		h.refuseGate(w, r, o, true)
 		return
 	}
@@ -295,15 +287,16 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 			return
 		}
 	}
-	// The owner's own client may fetch through the password gate on the
-	// DOWNLOAD route only (`hyperdrop fetch`, the Finder mount): no cookie is
-	// minted, /view stays exactly as public as it was, and an uploaded sandboxed
-	// page cannot ride this, since it never holds a token.
-	if !proven && !(rt.allowBearer && v.PasswordHash != "" && ownerFetch()) {
-		// A refused ticket is the owner's download, not a visitor's, so it
+	// The client of the owner or of someone the share is shared with may
+	// fetch through the password gate on the DOWNLOAD route only (`hyperdrop
+	// fetch`, the Finder mount): no cookie is minted, /view stays exactly as
+	// public as it was, and an uploaded sandboxed page cannot ride this, since
+	// it never holds a token.
+	if !proven && !(v.PasswordHash != "" && readerFetch()) {
+		// A refused ticket is a signed-in download, not a visitor's, so it
 		// gets the ticket's refusal rather than the password form; a share
-		// access cookie still opens the file.
-		if rt.allowBearer && v.PasswordHash != "" && hasTicket(r) && !h.validAccess(r, v.ID, v.PasswordGen) {
+		// access cookie or a grant cookie still opens the file.
+		if rt.allowBearer && v.PasswordHash != "" && hasTicket(r) && !h.validAccess(r, v.ID, v.PasswordGen) && !v.grant.ok() {
 			http.NotFound(w, r)
 			return
 		}
@@ -317,12 +310,15 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 		http.NotFound(w, r)
 		return
 	}
+	// A linked share's lookup holds a freshly composed view, which the
+	// gate's verdict on a grant cookie is not part of.
+	files.v.grant = v.grant
 	v = files.v
 	if v.SourceMissing {
-		// The owner's own client gets an ERROR, never the page: a bearer
-		// fetch saves what it is handed, so an HTML page answered with 200
-		// would land on their disk under the file's own name.
-		if rt.allowBearer && ownerFetch() {
+		// A signed-in client gets an ERROR, never the page: a bearer fetch
+		// saves what it is handed, so an HTML page answered with 200 would
+		// land on their disk under the file's own name.
+		if readerFetch() {
 			writeErrorCode(w, http.StatusNotFound, "source-missing", "the folder behind this share is not available")
 			return
 		}
@@ -393,8 +389,9 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 	// Bytes are about to move for this share: count the request while it runs,
 	// so its owner can be told someone is pulling it right now. Counted here
 	// rather than at the top of the route, because a refusal, a redirect and
-	// the waiting page are not downloads, and the owner's own fetch is not a
-	// stranger pulling their share.
+	// the waiting page are not downloads, and the owner's own fetch is not
+	// someone else pulling their share; the fetch of someone it is shared
+	// with is, and counts.
 	if !ownerFetch() {
 		defer h.dl.begin(v.ID, v.Owner)()
 		// A live share whose sharer is offline answers 503 below, which is a
@@ -472,44 +469,83 @@ func (h *handler) embeddedByOwnPage(r *http.Request) bool {
 	return err == nil && ref.Scheme == "https" && strings.EqualFold(ref.Hostname(), o.App)
 }
 
+// bearerUser answers the account of the request's bearer token: the
+// authenticated client fetching bytes (the Finder mount, Quick Look, a drag
+// out of the app's own list, `hyperdrop fetch`). A missing or invalid token,
+// and one that owes a second factor (twoFactorRestricted), as on every route
+// h.auth refuses it, are simply "no": the request then walks the ordinary
+// anonymous path. A web session is never a bearer here: its value is no
+// bearer token (UserByToken never matches it), and these routes read no
+// session cookie.
+func (h *handler) bearerUser(r *http.Request) (metadb.User, bool) {
+	tok := bearerToken(r)
+	if tok == "" {
+		return metadb.User{}, false
+	}
+	u, err := h.db.UserByToken(tok, metadb.ClientInfo{})
+	if err != nil || h.twoFactorRestricted(u, tokenNamed(u, metadb.TokenHash(tok))) {
+		return metadb.User{}, false
+	}
+	return u, true
+}
+
 // bearerOwns reports whether the request carries a bearer token for the
-// share's owner: the authenticated client fetching its own bytes (the
-// Finder mount, Quick Look, a drag out of the app's own list, `hyperdrop
-// fetch`). A missing or invalid token is simply "no": the request then walks
-// the ordinary anonymous path.
+// share's owner (bearerUser).
 //
 // The owner's own reads are not counted as downloads or visits, or a client
 // warns an owner about themselves the moment they go to delete what they
 // just previewed. Any other bearer counts like an anonymous visitor: the
 // question the count answers is "is anyone pulling this right now", and no
-// token but the owner's is the owner. An admin's token unlocks no other
-// account's protected share, so it reaches only what any visitor reaches.
-// A web session is never an owner here: its value is no bearer token
-// (UserByToken never matches it), and these routes read no session cookie,
-// since the web client reads no bytes with one. A bearer that owes a second
-// factor (twoFactorRestricted) is no owner either, so it reaches only what
-// any visitor reaches, as on every route h.auth refuses it.
+// token but the owner's is the owner.
 func (h *handler) bearerOwns(r *http.Request, v shareView) bool {
-	tok := bearerToken(r)
-	if tok == "" {
-		return false
-	}
-	u, err := h.db.UserByToken(tok, metadb.ClientInfo{})
-	if err != nil || u.Username != v.Owner {
-		return false
-	}
-	return !h.twoFactorRestricted(u, tokenNamed(u, metadb.TokenHash(tok)))
+	u, ok := h.bearerUser(r)
+	return ok && u.Username == v.Owner
 }
 
-// bearerOwnsOnce is bearerOwns resolved lazily and at most once, for a
-// handler that asks the question from several branches.
-func (h *handler) bearerOwnsOnce(r *http.Request, v shareView) func() bool {
-	var done, owns bool
-	return func() bool {
-		if !done {
-			owns, done = h.bearerOwns(r, v), true
+// bearerReads reports whether the request's bearer token may read the share
+// as a signed-in client, and whether as its owner: the owner, or an account
+// that views it by the rule every share route applies (views). An admin's
+// token reads another account's share only through a grant, like anyone's.
+func (h *handler) bearerReads(r *http.Request, v shareView) (reads, owner bool) {
+	u, ok := h.bearerUser(r)
+	if !ok {
+		return false, false
+	}
+	owner, reads = h.views(v, u.Username)
+	return reads, owner
+}
+
+// clientFetch is who a request's client credential reads a share as.
+type clientFetch struct {
+	// reads: the owner's or a viewer's bearer, or download ticket, on a
+	// route that takes one.
+	reads bool
+	// owner: the owner's own read, which no count records.
+	owner bool
+}
+
+// clientFetchOnce resolves the request's client credential lazily and at
+// most once, for a handler that asks from several branches. A route that
+// takes a bearer (allowBearer, /download) asks bearerReads, then a download
+// ticket (ticketReads, the web client's single-use stand-in for a bearer on
+// that origin, spent only when no bearer reads); any other route asks only
+// whether the bearer is the owner's, for the count.
+func (h *handler) clientFetchOnce(r *http.Request, v shareView, allowBearer bool) func() clientFetch {
+	var done bool
+	var f clientFetch
+	return func() clientFetch {
+		if done {
+			return f
 		}
-		return owns
+		done = true
+		if !allowBearer {
+			f.owner = h.bearerOwns(r, v)
+			return f
+		}
+		if f.reads, f.owner = h.bearerReads(r, v); !f.reads {
+			f.reads, f.owner = h.ticketReads(r, v)
+		}
+		return f
 	}
 }
 

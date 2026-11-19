@@ -509,14 +509,20 @@ func (h *handler) passwordFormAction(r *http.Request, id string) string {
 
 // renderPasswordForm is also what a link unfurler sees for a protected
 // share, so it carries the deliberately blank "Password-protected" card:
-// the share's name stays behind the password.
+// the share's name stays behind the password. A share's form, never an
+// inbox's, carries the "Shared with you?" line where sharedWithYouURL
+// answers one.
 func (h *handler) renderPasswordForm(w http.ResponseWriter, r *http.Request, sh shareView, next, errMsg string, code int) {
 	// The form is a page response: the browser that answers it carries the
 	// cookie onto the page it unlocks.
 	h.mintVisitor(w, r)
+	open := ""
+	if !sh.Inbox {
+		open = h.sharedWithYouURL(sh.ID)
+	}
 	h.renderPage(w, unframed, code, false, passwordFormTmpl, map[string]any{
 		"ID": sh.ID, "Next": next, "Error": errMsg, "OG": h.protectedCard(r, sh).tags(),
-		"Action": h.passwordFormAction(r, sh.ID),
+		"Action": h.passwordFormAction(r, sh.ID), "Open": open,
 	})
 }
 

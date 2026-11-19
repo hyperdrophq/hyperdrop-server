@@ -544,3 +544,33 @@ func TestTokenLive(t *testing.T) {
 		t.Fatal("a suspended account's token is live")
 	}
 }
+
+// TokenHolder names the account a live token belongs to, by the token's id
+// alone, and answers nothing for a session past its limits or an unknown id.
+func TestTokenHolder(t *testing.T) {
+	db, _ := webTestDB(t)
+	web, err := db.MintWebSession("alice", "Web browser · Chrome on Windows", false, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := db.User("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var webID string
+	for _, tok := range u.Tokens {
+		if tok.SHA256 == WebSessionHash(web) {
+			webID = tok.ID
+		}
+	}
+	name, kind, live, err := db.TokenHolder(webID, at.Add(time.Minute))
+	if err != nil || !live || name != "alice" || kind != TokenKindWeb {
+		t.Fatalf("a live session = %q %q %v %v, want alice's web session", name, kind, live, err)
+	}
+	if name, _, live, err := db.TokenHolder(webID, at.Add(31*time.Minute)); err != nil || live || name != "" {
+		t.Fatalf("a session past its idle limit = %q %v %v, want nothing", name, live, err)
+	}
+	if name, _, live, err := db.TokenHolder("nope", at); err != nil || live || name != "" {
+		t.Fatalf("an unknown id = %q %v %v, want nothing", name, live, err)
+	}
+}

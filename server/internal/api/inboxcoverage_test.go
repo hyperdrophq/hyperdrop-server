@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"hyperdrop/server/internal/linked"
+	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/shareid"
 )
 
@@ -435,4 +436,59 @@ func inboxPath(pattern, id, slug, fileKey string) string {
 		"{path...}", wildcard,
 		"{name}", probeFileName,
 	).Replace(pattern)
+}
+
+// A grant cookie never opens an inbox: the inbox owner's own, minted for the
+// inbox's id on a live web session, is answered 404 on every hidden route,
+// as no cookie is, and does not stand in for a protected inbox's password
+// on its upload page. The same owner's cookie for an ordinary share whose
+// links are off serves it on those routes, so the refusal is the inbox
+// rule's and not a cookie that opens nothing.
+func TestAGrantCookieNeverOpensAnInbox(t *testing.T) {
+	dir := t.TempDir()
+	hd := newHandler(testBackendAt(t, dir), "2.0.0", testDomain(t), nil, Deployment{})
+	h := hd.routes()
+	if err := hd.db.TurnTeamsOn(true, nil, metadb.DefaultAdminName, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	ordinary, ordinarySlug := publicProbeShare(t, h, false)
+	ordinaryKey := mintFileKey(t, h, testToken, ordinary, ordinarySlug)
+	setLinksOff(t, h, ordinary, true)
+	inbox, inboxSlug := publicProbeShare(t, h, true)
+	inboxKey := shareid.NewFileKey()
+	execRaw(t, dir, `INSERT INTO file_links(file_key, share_id, slug, created_at) VALUES(?, ?, ?, ?)`,
+		inboxKey, inbox, inboxSlug, time.Now().UnixNano())
+	ordinaryCookie := grantCookieFor(t, hd, ordinary, metadb.DefaultAdminName)
+	inboxCookie := grantCookieFor(t, hd, inbox, metadb.DefaultAdminName)
+
+	tested := 0
+	for key, exposure := range routeExposure {
+		if exposure != hidden {
+			continue
+		}
+		method, pattern, _ := strings.Cut(key, " ")
+		if !strings.HasPrefix(pattern, "/f/") && key != "GET /card/{id}/poster.jpg" {
+			path := inboxPath(pattern, ordinary, ordinarySlug, ordinaryKey)
+			if rec := doReqCookies(t, h, method, path, "", []*http.Cookie{ordinaryCookie}); rec.Code == 404 || rec.Code == 503 {
+				t.Errorf("%s with the owner's grant cookie = %d for a links-off ORDINARY share: this probe "+
+					"cannot tell a refused inbox from a cookie that opens nothing", path, rec.Code)
+				continue
+			}
+		}
+		path := inboxPath(pattern, inbox, inboxSlug, inboxKey)
+		if rec := doReqCookies(t, h, method, path, "", []*http.Cookie{inboxCookie}); rec.Code != 404 {
+			t.Errorf("%s %s with the owner's grant cookie = %d, want 404: a grant cookie opens an inbox",
+				method, path, rec.Code)
+		}
+		tested++
+	}
+	if tested == 0 {
+		t.Fatal("no routes were exercised: the table has drifted from the mux")
+	}
+
+	protected := createInbox(t, h, `{"name":"probe","receive":true,"password":"inbox-pw"}`)
+	rec := doReqCookies(t, h, "GET", "/receive/"+protected, "", []*http.Cookie{grantCookieFor(t, hd, protected, metadb.DefaultAdminName)})
+	if !strings.Contains(rec.Body.String(), `type="password"`) {
+		t.Fatalf("a protected inbox's page with the owner's grant cookie = %d %.300s, want the password form", rec.Code, rec.Body)
+	}
 }

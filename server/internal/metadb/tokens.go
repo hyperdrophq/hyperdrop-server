@@ -356,17 +356,27 @@ func (db *DB) RevokeTokenCascade(name, tokenID string, alsoLinked []string) (rev
 }
 
 // TokenLive reports whether tokenID is still one of account name's tokens
-// at now, and its kind: a device token while its row exists, a web session
-// while it is also inside its idle and absolute limits, and either only
-// while the account is active. One lookup by the tokens table's key; it
-// writes nothing.
+// at now, and its kind, as TokenHolder judges it. It writes nothing.
 func (db *DB) TokenLive(name, tokenID string, now time.Time) (kind string, live bool, err error) {
+	holder, kind, live, err := db.TokenHolder(tokenID, now)
+	if err != nil || !live || holder != name {
+		return "", false, err
+	}
+	return kind, true, nil
+}
+
+// TokenHolder reports whether tokenID is a live token at now, the account
+// it belongs to and its kind: a device token while its row exists, a web
+// session while it is also inside its idle and absolute limits, and either
+// only while the account is active. One lookup by the tokens table's key;
+// it writes nothing.
+func (db *DB) TokenHolder(tokenID string, now time.Time) (name, kind string, live bool, err error) {
 	err = db.read(func(tx *sql.Tx) error {
 		var idle, expires, accountExpires sql.NullInt64
 		var disabled bool
-		err := tx.QueryRow(`SELECT coalesce(t.kind, ''), t.idle_until, t.expires_at, u.disabled, u.account_expires_at
-			FROM tokens t JOIN users u ON u.username = t.username WHERE t.id = ? AND t.username = ?`, tokenID, name).
-			Scan(&kind, &idle, &expires, &disabled, &accountExpires)
+		err := tx.QueryRow(`SELECT t.username, coalesce(t.kind, ''), t.idle_until, t.expires_at, u.disabled, u.account_expires_at
+			FROM tokens t JOIN users u ON u.username = t.username WHERE t.id = ?`, tokenID).
+			Scan(&name, &kind, &idle, &expires, &disabled, &accountExpires)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -381,9 +391,9 @@ func (db *DB) TokenLive(name, tokenID string, now time.Time) (kind string, live 
 		return nil
 	})
 	if err != nil || !live {
-		return "", false, err
+		return "", "", false, err
 	}
-	return kind, true, nil
+	return name, kind, true, nil
 }
 
 // tokenLineageHops bounds the chain TokenLineageRoot follows: a device

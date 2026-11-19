@@ -23,7 +23,7 @@ func TestEveryBrandLineLinksToTheSite(t *testing.T) {
 			t.Fatal(err)
 		}
 		s := string(data)
-		if !strings.Contains(s, "Powered by") && !strings.Contains(s, "Shared with") {
+		if !strings.Contains(s, "Powered by") && !strings.Contains(s, "Shared with <strong>") {
 			continue
 		}
 		seen++

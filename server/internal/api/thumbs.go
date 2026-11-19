@@ -240,9 +240,10 @@ func (h *handler) thumbImage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "image/jpeg")
 	noIndex(w)
 	// A tile is revalidated like every payload answer, so a password added
-	// later meets the gate; a protected share's is also private, so no
-	// shared cache answers the next request without the cookie.
-	if v.PasswordHash != "" {
+	// later meets the gate; a protected share's, and one a grant cookie
+	// opened, is also private, so no shared cache answers the next request
+	// without the cookie.
+	if v.protected() {
 		w.Header().Set("Cache-Control", "private, no-cache")
 	} else {
 		w.Header().Set("Cache-Control", "no-cache")

@@ -159,6 +159,7 @@ var cookieRoutes = map[string]cookieClass{
 	"PUT /api/shares/{id}/preparing/{path...}":  cookieJSON,
 	"PATCH /api/shares/{id}":                    cookieJSON,
 	"POST /api/shares/{id}/download-ticket":     cookieJSON,
+	"POST /api/shares/{id}/open":                cookieJSON,
 	"DELETE /api/shares/{id}":                   cookieJSON,
 
 	// An atomic publish is how a client pushes a build: the owner's bearer

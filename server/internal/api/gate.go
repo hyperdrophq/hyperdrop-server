@@ -310,22 +310,27 @@ const (
 	// gateMissing: missing, expired, an inactive owner's, or (on the
 	// kind-refusing gates) an inbox. Every caller answers it 404.
 	gateMissing gateOutcome = iota
-	// gateVisible: the share exists for the outside world.
+	// gateVisible: the share exists for the outside world, or its links are
+	// off and the request's grant cookie opens it (withGrant).
 	gateVisible
 	// gateLinksOff: the share exists, but its owner turned its links off.
 	// A page route answers the links-off page (refuseGate), a machine route
-	// 404, and only the owner's bearer /download reads past it (serveFile).
-	// The view comes back with it for that one check; no other caller may
+	// 404, and only the bearer or download ticket of its owner or of someone
+	// it is shared with reads past it on /download (serveFile). The view
+	// comes back with it for that check and for a signed-in navigation's
+	// (grantNavigation, the access hop's grant token); no other caller may
 	// use it.
 	gateLinksOff
 )
 
 // refuseGate answers a refused outcome: the links-off page on a page route,
 // a plain 404 for everything else (gateMissing, and every refusal of a route
-// that answers a picture or JSON, page=false).
+// that answers a picture or JSON, page=false). The links-off page of a
+// route that names its share by id carries the "Shared with you?" line
+// (sharedWithYouURL); a file link's names no share and carries none.
 func (h *handler) refuseGate(w http.ResponseWriter, r *http.Request, o gateOutcome, page bool) {
 	if o == gateLinksOff && page {
-		h.renderLinksOff(w)
+		h.renderLinksOff(w, h.sharedWithYouURL(r.PathValue("id")))
 		return
 	}
 	http.NotFound(w, r)
@@ -354,7 +359,8 @@ func (h *handler) refuseGate(w http.ResponseWriter, r *http.Request, o gateOutco
 // It reads the id from the request path; visibleShareID is the same gate for
 // a route whose path names no share (a file link resolves its key first).
 func (h *handler) visibleShareVia(r *http.Request, read func(string) (shareView, error)) (shareView, gateOutcome) {
-	return h.visibleShareID(r.PathValue("id"), read)
+	v, o := h.visibleShareID(r.PathValue("id"), read)
+	return h.withGrant(r, v, o)
 }
 
 // visibleShareID is visibleShareVia for a share id the caller already holds.
@@ -370,7 +376,30 @@ func (h *handler) visibleShareID(id string, read func(string) (shareView, error)
 // visibleShareAnyVia is visibleShareVia without the kind rule: exists, not expired,
 // owner active, links on. The /receive handlers and /unlock build on it.
 func (h *handler) visibleShareAnyVia(r *http.Request, read func(string) (shareView, error)) (shareView, gateOutcome) {
-	return h.visibleShareAnyID(r.PathValue("id"), read)
+	v, o := h.visibleShareAnyID(r.PathValue("id"), read)
+	return h.withGrant(r, v, o)
+}
+
+// withGrant is the grant cookie's part of the gate, for a share the gate
+// found (not gateMissing) that needs it: one whose links are off or that has
+// a password, and never an inbox. A grant cookie that holds now
+// (grantAccessValid) is recorded on the view, which enforceAccess and the
+// routes that check a password themselves read, and turns gateLinksOff into
+// gateVisible: a valid grant cookie is, with a signed-in bearer or ticket on
+// /download (serveFile), what reads past links that are off. Any other
+// request is answered as the gate found it, at no cost. visibleShareID and
+// visibleShareAnyID read no request and so no cookie: a file link resolves
+// through them.
+func (h *handler) withGrant(r *http.Request, v shareView, o gateOutcome) (shareView, gateOutcome) {
+	if o == gateMissing || v.Inbox || (o != gateLinksOff && v.PasswordHash == "") {
+		return v, o
+	}
+	p, ok := h.grantAccessValid(r, v)
+	if !ok {
+		return v, o
+	}
+	v.grant = p
+	return v, gateVisible
 }
 
 // visibleShareAnyID is visibleShareAnyVia for a share
@@ -431,6 +460,9 @@ func (h *handler) visibleInbox(r *http.Request) (shareView, bool) {
 func (h *handler) loadPublicShareVia(w http.ResponseWriter, r *http.Request,
 	read func(string) (shareView, error), page bool) (shareView, bool) {
 	v, o := h.visibleShareVia(r, read)
+	if o == gateLinksOff && page && h.grantNavigation(w, r, v, unlockNext(r.URL.RequestURI(), v.ID, "/share/"+v.ID)) {
+		return shareView{}, false
+	}
 	if o != gateVisible {
 		h.refuseGate(w, r, o, page)
 		return shareView{}, false
@@ -447,28 +479,41 @@ func (h *handler) loadPublicShareVia(w http.ResponseWriter, r *http.Request,
 	return v, true
 }
 
-// privateIfProtected marks a response a password stands in front of as one
-// no shared cache may keep: a proxy or CDN between the server and its
-// visitors would otherwise answer the next request for the same URL itself,
-// cookie or not. A route that sets its own Cache-Control afterwards (no-store
-// on a page that changes under it, a thumbnail's lifetime) keeps it private
-// itself.
+// privateIfProtected marks a response a password or a grant cookie stands in
+// front of as one no shared cache may keep: a proxy or CDN between the
+// server and its visitors would otherwise answer the next request for the
+// same URL itself, cookie or not. A route that sets its own Cache-Control
+// afterwards (no-store on a page that changes under it, a thumbnail's
+// lifetime) keeps it private itself (protected).
 func privateIfProtected(w http.ResponseWriter, v shareView) {
-	if v.PasswordHash != "" {
+	if v.protected() {
 		w.Header().Set("Cache-Control", "private")
 	}
+}
+
+// protected reports whether this request reads v past a password or by a
+// grant cookie, so its answer is the visitor's own.
+func (v shareView) protected() bool {
+	return v.PasswordHash != "" || v.grant.ok()
 }
 
 // enforceAccess is loadPublicShareVia's second half, split out for callers
 // that already hold the share: serveFile loads it to check the owner-bearer
 // bypass before it knows whether the password gate applies. It is where a
 // visitor is admitted by the access cookie on either origin, so it is where
-// the cookie is renewed (admitAccess).
+// the cookie is renewed (admitAccess). A grant cookie the gate verified
+// (v.grant, grantAccessValid) admits too, renewed by nothing.
 func (h *handler) enforceAccess(w http.ResponseWriter, r *http.Request, v shareView) (shareView, bool) {
 	if v.PasswordHash == "" {
 		return v, true
 	}
 	if h.admitAccess(w, r, v.ID, v.PasswordGen) {
+		return v, true
+	}
+	if v.grant.ok() {
+		if w.Header().Get("Cache-Control") == "" {
+			w.Header().Set("Cache-Control", "private")
+		}
 		return v, true
 	}
 	// ?pw= burns the same guess budget as the form (the share's lane, and
