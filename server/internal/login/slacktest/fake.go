@@ -1,0 +1,557 @@
+// Package slacktest is a fake Slack for tests and local runs: Sign in with Slack (authorize,
+// token, signing keys) and the Web API methods the slack package calls, over an httptest.Server.
+// Its paths are Slack's own under one base URL, which is also the ID tokens' issuer.
+package slacktest
+
+import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/go-jose/go-jose/v4"
+
+	"hyperdrop/server/internal/login/slack"
+)
+
+// The fake's app credentials and its first workspace.
+const (
+	ClientID     = "1000000000.2000000000"
+	ClientSecret = "fake-client-secret"
+	BotToken     = "xoxb-fake-bot-token"
+	Team         = "T1"
+	TeamName     = "Fake Workspace"
+)
+
+// keyID names the fake's one signing key in its key set and in every ID token header.
+const keyID = "fake-slack-key"
+
+// User is a person in the fake's directory, with the fields users.info answers about them.
+// EnterpriseTeams, when set, is the enterprise_user.teams of a user of the fake's organisation.
+type User struct {
+	ID, TeamID, Name, RealName, Email                                          string
+	Deleted, IsBot, IsRestricted, IsUltraRestricted, IsInvitedUser, IsStranger bool
+	EnterpriseTeams                                                            []string
+}
+
+// Message is one chat.postMessage the fake received: To is its channel, a user ID.
+type Message struct {
+	To, Text string
+}
+
+// grant is a code the authorize page issued, waiting for the token exchange.
+type grant struct {
+	user, team, nonce, redirectURI, challenge string
+}
+
+// Fake is a fake Slack serving on an httptest.Server.
+type Fake struct {
+	srv    *httptest.Server
+	key    *rsa.PrivateKey
+	forged *rsa.PrivateKey
+
+	mu         sync.Mutex
+	users      []User
+	names      map[string]string
+	team       string
+	enterprise string
+	orgTeams   []string
+	next       string
+	codes      map[string]grant
+	messages   []Message
+	down       bool
+	slow       time.Duration
+	tamper     string
+}
+
+// New starts a fake Slack with one workspace (Team, TeamName) and nobody in it. With t it is
+// closed when the test ends and a failure to start fails the test; t may be nil, and then the
+// caller closes it and a failure to start panics.
+func New(t testing.TB) *Fake {
+	fail := func(err error) {
+		if t == nil {
+			panic(err)
+		}
+		t.Helper()
+		t.Fatal(err)
+	}
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		fail(err)
+	}
+	forged, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		fail(err)
+	}
+	f := &Fake{key: key, forged: forged, names: map[string]string{Team: TeamName}, team: Team, codes: map[string]grant{}}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /openid/connect/authorize", f.authorize)
+	mux.HandleFunc("POST /api/openid.connect.token", f.token)
+	mux.HandleFunc("GET /openid/connect/keys", f.keys)
+	for method, h := range map[string]func(http.ResponseWriter, *http.Request){
+		"users.info":       f.usersInfo,
+		"users.list":       f.usersList,
+		"auth.test":        f.authTest,
+		"auth.teams.list":  f.authTeamsList,
+		"team.info":        f.teamInfo,
+		"chat.postMessage": f.postMessage,
+	} {
+		mux.HandleFunc("/api/"+method, f.bot(h))
+	}
+	f.srv = httptest.NewServer(f.gate(mux))
+	if t != nil {
+		t.Cleanup(f.Close)
+	}
+	return f
+}
+
+// Close stops the fake.
+func (f *Fake) Close() { f.srv.Close() }
+
+// URL is the fake's base URL, the issuer of its ID tokens.
+func (f *Fake) URL() string { return f.srv.URL }
+
+// Endpoints answers the fake's endpoints for the slack package.
+func (f *Fake) Endpoints() slack.Endpoints {
+	return slack.Endpoints{
+		AuthURL:    f.srv.URL + "/openid/connect/authorize",
+		TokenURL:   f.srv.URL + "/api/openid.connect.token",
+		JWKSURL:    f.srv.URL + "/openid/connect/keys",
+		Issuer:     f.srv.URL,
+		APIBase:    f.srv.URL + "/api/",
+		HTTPClient: f.srv.Client(),
+	}
+}
+
+// AddUser adds u to the directory, or replaces the user with u's ID.
+func (f *Fake) AddUser(u User) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := range f.users {
+		if f.users[i].ID == u.ID {
+			f.users[i] = u
+			return
+		}
+	}
+	f.users = append(f.users, u)
+}
+
+// SetTeam names a workspace (or, by its id, the organisation) and makes the workspace the one a
+// plain install is in.
+func (f *Fake) SetTeam(id, name string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.names[id] = name
+	f.team = id
+}
+
+// SetEnterprise makes the install one across the organisation id, added to the workspaces whose
+// IDs teams holds.
+func (f *Fake) SetEnterprise(id string, teams ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.enterprise = id
+	f.orgTeams = slices.Clone(teams)
+}
+
+// Down makes every endpoint answer 503 with an HTML page while down is true.
+func (f *Fake) Down(down bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.down = down
+}
+
+// Slow makes every endpoint wait d before it answers (or until the request is abandoned).
+func (f *Fake) Slow(d time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.slow = d
+}
+
+// NextSignIn names the user the authorize page signs in.
+func (f *Fake) NextSignIn(subject string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.next = subject
+}
+
+// Messages answers every message posted so far.
+func (f *Fake) Messages() []Message {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.messages)
+}
+
+// Tamper makes every ID token the fake issues from now on wrong in one way: "sig" (signed by
+// another key under the real key's id), "aud" (another client), "iss" (another issuer), "exp"
+// (expired), "nonce" (another nonce), "team" (a workspace nobody configured). "" issues them
+// right again.
+func (f *Fake) Tamper(kind string) {
+	switch kind {
+	case "", "sig", "aud", "iss", "exp", "nonce", "team":
+	default:
+		panic("slacktest: no tamper kind " + strconv.Quote(kind))
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.tamper = kind
+}
+
+// gate holds every request to Down and Slow.
+func (f *Fake) gate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		down, slow := f.down, f.slow
+		f.mu.Unlock()
+		if slow > 0 {
+			// The server notices a caller that gave up only once the request body is read.
+			r.ParseForm()
+			select {
+			case <-time.After(slow):
+			case <-r.Context().Done():
+				return
+			}
+		}
+		if down {
+			w.Header().Set("Content-Type", "text/html")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			w.Write([]byte("<html><body>Slack is down</body></html>"))
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func answer(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	json.NewEncoder(w).Encode(v)
+}
+
+func refuse(w http.ResponseWriter, code string) {
+	answer(w, map[string]any{"ok": false, "error": code})
+}
+
+func random() string {
+	b := make([]byte, 16)
+	rand.Read(b)
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+func (f *Fake) userLocked(id string) (User, bool) {
+	for _, u := range f.users {
+		if u.ID == id {
+			return u, true
+		}
+	}
+	return User{}, false
+}
+
+// authorize signs in the NextSignIn user at once and sends the browser back to redirect_uri with
+// a code and the state, as Slack does once the person approves.
+func (f *Fake) authorize(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	back, err := url.Parse(q.Get("redirect_uri"))
+	if q.Get("client_id") != ClientID || q.Get("response_type") != "code" || err != nil || !back.IsAbs() {
+		http.Error(w, "bad authorize request", http.StatusBadRequest)
+		return
+	}
+	f.mu.Lock()
+	u, ok := f.userLocked(f.next)
+	if !ok {
+		f.mu.Unlock()
+		http.Error(w, "nobody to sign in", http.StatusBadRequest)
+		return
+	}
+	team := u.TeamID
+	if t := q.Get("team"); t != "" && slices.Contains(u.EnterpriseTeams, t) {
+		team = t
+	}
+	code := random()
+	f.codes[code] = grant{user: u.ID, team: team, nonce: q.Get("nonce"), redirectURI: q.Get("redirect_uri"), challenge: q.Get("code_challenge")}
+	f.mu.Unlock()
+	values := back.Query()
+	values.Set("code", code)
+	values.Set("state", q.Get("state"))
+	back.RawQuery = values.Encode()
+	http.Redirect(w, r, back.String(), http.StatusFound)
+}
+
+// token exchanges a code once, for the app's client id and secret and the redirect_uri it was
+// issued for, and answers an ID token signed with the fake's key carrying the authorize nonce.
+func (f *Fake) token(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		refuse(w, "invalid_arguments")
+		return
+	}
+	id, secret := r.PostForm.Get("client_id"), r.PostForm.Get("client_secret")
+	if u, p, ok := r.BasicAuth(); ok {
+		id, secret = u, p
+	}
+	if id != ClientID {
+		refuse(w, "invalid_client_id")
+		return
+	}
+	if secret != ClientSecret {
+		refuse(w, "bad_client_secret")
+		return
+	}
+	f.mu.Lock()
+	g, ok := f.codes[r.PostForm.Get("code")]
+	delete(f.codes, r.PostForm.Get("code"))
+	u, known := f.userLocked(g.user)
+	tamper := f.tamper
+	f.mu.Unlock()
+	if !ok || !known {
+		refuse(w, "invalid_code")
+		return
+	}
+	if r.PostForm.Get("redirect_uri") != g.redirectURI {
+		refuse(w, "bad_redirect_uri")
+		return
+	}
+	if g.challenge != "" {
+		sum := sha256.Sum256([]byte(r.PostForm.Get("code_verifier")))
+		if base64.RawURLEncoding.EncodeToString(sum[:]) != g.challenge {
+			refuse(w, "invalid_code_verifier")
+			return
+		}
+	}
+
+	now := time.Now()
+	name := u.RealName
+	if name == "" {
+		name = u.Name
+	}
+	claims := map[string]any{
+		"iss": f.srv.URL, "sub": u.ID, "aud": ClientID,
+		"exp": now.Add(5 * time.Minute).Unix(), "iat": now.Unix(), "auth_time": now.Unix(),
+		"nonce": g.nonce, "email": u.Email, "email_verified": u.Email != "", "name": name,
+		"https://slack.com/user_id": u.ID, "https://slack.com/team_id": g.team,
+	}
+	key := f.key
+	switch tamper {
+	case "sig":
+		key = f.forged
+	case "aud":
+		claims["aud"] = "another-client"
+	case "iss":
+		claims["iss"] = "https://issuer.invalid"
+	case "exp":
+		claims["exp"] = now.Add(-time.Minute).Unix()
+	case "nonce":
+		claims["nonce"] = "another-nonce"
+	case "team":
+		claims["https://slack.com/team_id"] = "T-FORGED"
+	}
+	signed, err := sign(key, claims)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	answer(w, map[string]any{"ok": true, "access_token": "xoxp-fake-" + random(), "token_type": "Bearer", "id_token": signed})
+}
+
+func sign(key *rsa.PrivateKey, claims map[string]any) (string, error) {
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: key},
+		(&jose.SignerOptions{}).WithType("JWT").WithHeader(jose.HeaderKey("kid"), keyID))
+	if err != nil {
+		return "", err
+	}
+	payload, err := json.Marshal(claims)
+	if err != nil {
+		return "", err
+	}
+	jws, err := signer.Sign(payload)
+	if err != nil {
+		return "", err
+	}
+	return jws.CompactSerialize()
+}
+
+// keys answers the fake's key set: its one public key.
+func (f *Fake) keys(w http.ResponseWriter, r *http.Request) {
+	answer(w, jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &f.key.PublicKey, KeyID: keyID, Algorithm: string(jose.RS256), Use: "sig"}}})
+}
+
+// bot holds a Web API method to the fake's bot token.
+func (f *Fake) bot(h func(http.ResponseWriter, *http.Request)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+BotToken {
+			refuse(w, "invalid_auth")
+			return
+		}
+		if err := r.ParseForm(); err != nil {
+			refuse(w, "invalid_arguments")
+			return
+		}
+		h(w, r)
+	}
+}
+
+// userObject is u as users.info and users.list answer it.
+func (f *Fake) userObject(u User) map[string]any {
+	o := map[string]any{
+		"id": u.ID, "team_id": u.TeamID, "name": u.Name, "real_name": u.RealName,
+		"deleted": u.Deleted, "is_bot": u.IsBot, "is_restricted": u.IsRestricted,
+		"is_ultra_restricted": u.IsUltraRestricted,
+		"profile":             map[string]any{"display_name": u.Name, "real_name": u.RealName, "email": u.Email},
+	}
+	if u.IsInvitedUser {
+		o["is_invited_user"] = true
+	}
+	if u.IsStranger {
+		o["is_stranger"] = true
+	}
+	if len(u.EnterpriseTeams) > 0 {
+		o["enterprise_user"] = map[string]any{"id": u.ID, "enterprise_id": f.enterprise, "teams": u.EnterpriseTeams}
+	}
+	return o
+}
+
+func (f *Fake) usersInfo(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.userLocked(r.Form.Get("user"))
+	if !ok {
+		refuse(w, "user_not_found")
+		return
+	}
+	answer(w, map[string]any{"ok": true, "user": f.userObject(u)})
+}
+
+// usersList answers up to limit users (at most 200) a page, from the offset the cursor carries.
+// On an organisation install it needs team_id and lists that workspace's users.
+func (f *Fake) usersList(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	limit, err := strconv.Atoi(r.Form.Get("limit"))
+	if err != nil || limit <= 0 || limit > 200 {
+		limit = 200
+	}
+	var users []User
+	if team := r.Form.Get("team_id"); f.enterprise != "" {
+		if team == "" {
+			refuse(w, "missing_argument")
+			return
+		}
+		for _, u := range f.users {
+			if u.TeamID == team || slices.Contains(u.EnterpriseTeams, team) {
+				users = append(users, u)
+			}
+		}
+	} else {
+		users = f.users
+	}
+	from := 0
+	if c := r.Form.Get("cursor"); c != "" {
+		if from, err = strconv.Atoi(strings.TrimPrefix(c, "offset:")); err != nil || from < 0 || from > len(users) {
+			refuse(w, "invalid_cursor")
+			return
+		}
+	}
+	to := min(from+limit, len(users))
+	members := []map[string]any{}
+	for _, u := range users[from:to] {
+		members = append(members, f.userObject(u))
+	}
+	next := ""
+	if to < len(users) {
+		next = "offset:" + strconv.Itoa(to)
+	}
+	answer(w, map[string]any{"ok": true, "members": members, "response_metadata": map[string]any{"next_cursor": next}})
+}
+
+func (f *Fake) authTest(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.enterprise != "" {
+		answer(w, map[string]any{"ok": true, "url": "https://fake.enterprise.slack.com/", "team": f.names[f.enterprise],
+			"user": "hyperdrop", "team_id": "", "user_id": "UBOT", "bot_id": "BBOT",
+			"enterprise_id": f.enterprise, "is_enterprise_install": true})
+		return
+	}
+	answer(w, map[string]any{"ok": true, "url": "https://fake.slack.com/", "team": f.names[f.team],
+		"user": "hyperdrop", "team_id": f.team, "user_id": "UBOT", "bot_id": "BBOT", "is_enterprise_install": false})
+}
+
+func (f *Fake) teamInfo(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	id := f.team
+	if f.enterprise != "" {
+		id = f.enterprise
+	}
+	if t := r.Form.Get("team"); t != "" {
+		id = t
+	}
+	name, ok := f.names[id]
+	if !ok {
+		refuse(w, "team_not_found")
+		return
+	}
+	team := map[string]any{"id": id, "name": name, "domain": strings.ToLower(strings.ReplaceAll(name, " ", "-"))}
+	if f.enterprise != "" {
+		team["enterprise_id"] = f.enterprise
+		team["enterprise_name"] = f.names[f.enterprise]
+	}
+	answer(w, map[string]any{"ok": true, "team": team})
+}
+
+// authTeamsList answers the workspaces an organisation install has been added to, one a page.
+func (f *Fake) authTeamsList(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.enterprise == "" {
+		refuse(w, "not_an_enterprise")
+		return
+	}
+	from := 0
+	if c := r.Form.Get("cursor"); c != "" {
+		var err error
+		if from, err = strconv.Atoi(strings.TrimPrefix(c, "offset:")); err != nil || from < 0 || from >= len(f.orgTeams) {
+			refuse(w, "invalid_cursor")
+			return
+		}
+	}
+	teams := []map[string]any{}
+	if from < len(f.orgTeams) {
+		id := f.orgTeams[from]
+		name := f.names[id]
+		if name == "" {
+			name = id
+		}
+		teams = append(teams, map[string]any{"id": id, "name": name})
+	}
+	next := ""
+	if from+1 < len(f.orgTeams) {
+		next = "offset:" + strconv.Itoa(from+1)
+	}
+	answer(w, map[string]any{"ok": true, "teams": teams, "response_metadata": map[string]any{"next_cursor": next}})
+}
+
+func (f *Fake) postMessage(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	to, text := r.Form.Get("channel"), r.Form.Get("text")
+	if _, ok := f.userLocked(to); !ok {
+		refuse(w, "channel_not_found")
+		return
+	}
+	if text == "" {
+		refuse(w, "no_text")
+		return
+	}
+	f.messages = append(f.messages, Message{To: to, Text: text})
+	answer(w, map[string]any{"ok": true, "channel": "D" + to, "ts": fmt.Sprintf("%d.000100", time.Now().Unix())})
+}

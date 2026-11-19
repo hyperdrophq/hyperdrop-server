@@ -1,0 +1,124 @@
+package slack
+
+import (
+	"context"
+	"errors"
+	"net/url"
+	"slices"
+
+	"hyperdrop/server/internal/login"
+)
+
+// user is the part of a Web API user object (users.info, users.list) the membership rule reads.
+// A field of the wrong type fails the decode, so the answer reads as unknown.
+type user struct {
+	ID                string `json:"id"`
+	TeamID            string `json:"team_id"`
+	Name              string `json:"name"`
+	RealName          string `json:"real_name"`
+	Deleted           bool   `json:"deleted"`
+	IsBot             bool   `json:"is_bot"`
+	IsRestricted      bool   `json:"is_restricted"`
+	IsUltraRestricted bool   `json:"is_ultra_restricted"`
+	IsInvitedUser     bool   `json:"is_invited_user"`
+	Profile           struct {
+		DisplayName string `json:"display_name"`
+		RealName    string `json:"real_name"`
+		Email       string `json:"email"`
+	} `json:"profile"`
+	EnterpriseUser *struct {
+		EnterpriseID string   `json:"enterprise_id"`
+		Teams        []string `json:"teams"`
+	} `json:"enterprise_user"`
+}
+
+// status applies the membership rule to u: a member is not deleted, not a bot, not a guest of
+// either kind, not an invite still unaccepted, and in a tenant. On a plain workspace the tenant is
+// u's team_id; on an Enterprise organisation it is one of the workspaces enterprise_user.teams
+// names. is_stranger is never read: false does not prove a member.
+func (s *Slack) status(u user) login.Status {
+	switch {
+	case u.Deleted:
+		return login.StatusDeactivated
+	case u.IsBot, u.IsInvitedUser:
+		return login.StatusNotInTenant
+	case u.IsRestricted, u.IsUltraRestricted:
+		return login.StatusGuest
+	}
+	if s.cfg.EnterpriseID == "" {
+		if slices.Contains(s.cfg.Tenants, u.TeamID) {
+			return login.StatusMember
+		}
+		return login.StatusNotInTenant
+	}
+	eu := u.EnterpriseUser
+	if eu == nil || (eu.EnterpriseID != "" && eu.EnterpriseID != s.cfg.EnterpriseID) {
+		return login.StatusNotInTenant
+	}
+	for _, t := range eu.Teams {
+		if slices.Contains(s.cfg.Tenants, t) {
+			return login.StatusMember
+		}
+	}
+	return login.StatusNotInTenant
+}
+
+// Check asks users.info about idn's user and applies the membership rule. A user Slack does not
+// find (user_not_found) is deactivated; any other failure, and an answer about another user, is
+// StatusUnknown with the error.
+func (s *Slack) Check(ctx context.Context, idn login.Identity) (login.Status, error) {
+	var out struct {
+		User user `json:"user"`
+	}
+	err := s.api.call(ctx, "users.info", url.Values{"user": {idn.Subject}}, &out)
+	if apiErr := (*APIError)(nil); errors.As(err, &apiErr) && apiErr.Code == "user_not_found" {
+		return login.StatusDeactivated, nil
+	}
+	if err != nil {
+		return login.StatusUnknown, err
+	}
+	if out.User.ID == "" || out.User.ID != idn.Subject {
+		return login.StatusUnknown, errors.New("slack: users.info answered about another user")
+	}
+	return s.status(out.User), nil
+}
+
+// List reads one page of users.list (the workspace tenant's, on an Enterprise organisation) and
+// answers the members on it, with the cursor of the next page.
+func (s *Slack) List(ctx context.Context, tenant, cursor string) ([]login.Member, string, error) {
+	params := url.Values{"limit": {"200"}}
+	if cursor != "" {
+		params.Set("cursor", cursor)
+	}
+	if s.cfg.EnterpriseID != "" {
+		params.Set("team_id", tenant)
+	}
+	var page struct {
+		Members []user `json:"members"`
+		Meta    struct {
+			NextCursor string `json:"next_cursor"`
+		} `json:"response_metadata"`
+	}
+	if err := s.api.call(ctx, "users.list", params, &page); err != nil {
+		return nil, "", err
+	}
+	var out []login.Member
+	for _, u := range page.Members {
+		if u.ID == "" || s.status(u) != login.StatusMember {
+			continue
+		}
+		m := login.Member{Subject: u.ID, DisplayName: u.Profile.DisplayName, RealName: u.Profile.RealName,
+			Email: u.Profile.Email, Tenant: tenant}
+		if m.DisplayName == "" {
+			m.DisplayName = u.Name
+		}
+		if m.RealName == "" {
+			m.RealName = u.RealName
+		}
+		if m.Tenant == "" {
+			m.Tenant = u.TeamID
+		}
+		out = append(out, m)
+	}
+	return out, page.Meta.NextCursor, nil
+}
