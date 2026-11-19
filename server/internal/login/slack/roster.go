@@ -64,8 +64,8 @@ func (s *Slack) status(u user) login.Status {
 }
 
 // Check asks users.info about idn's user and applies the membership rule. A user Slack does not
-// find (user_not_found) is deactivated; any other failure, and an answer about another user, is
-// StatusUnknown with the error.
+// find (user_not_found) is deactivated; any other failure, an answer about another user, and on a
+// plain workspace a user without a team_id, is StatusUnknown with the error.
 func (s *Slack) Check(ctx context.Context, idn login.Identity) (login.Status, error) {
 	var out struct {
 		User user `json:"user"`
@@ -79,6 +79,9 @@ func (s *Slack) Check(ctx context.Context, idn login.Identity) (login.Status, er
 	}
 	if out.User.ID == "" || out.User.ID != idn.Subject {
 		return login.StatusUnknown, errors.New("slack: users.info answered about another user")
+	}
+	if s.cfg.EnterpriseID == "" && out.User.TeamID == "" {
+		return login.StatusUnknown, errors.New("slack: users.info answered a user without a team_id")
 	}
 	return s.status(out.User), nil
 }

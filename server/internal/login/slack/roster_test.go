@@ -24,6 +24,7 @@ func TestCheckAppliesTheMembershipRule(t *testing.T) {
 		{ID: "UCONNECT", TeamID: "T-OTHER", Name: "connect", IsStranger: false},
 		{ID: "WUNTICKED", TeamID: "T2", Name: "unticked", EnterpriseTeams: []string{"T2"}},
 		{ID: "WTICKED", TeamID: "T2", Name: "ticked", EnterpriseTeams: []string{"T2", "T1"}},
+		{ID: "UNOTEAM", Name: "noteam"},
 	} {
 		f.AddUser(u)
 	}
@@ -55,6 +56,7 @@ func TestCheckAppliesTheMembershipRule(t *testing.T) {
 		{"Slack Connect user", plain, "UCONNECT", false, login.StatusNotInTenant, false},
 		{"Enterprise user of an unticked workspace", enterprise, "WUNTICKED", false, login.StatusNotInTenant, false},
 		{"Enterprise user of a ticked workspace", enterprise, "WTICKED", false, login.StatusMember, false},
+		{"a user without a team_id", plain, "UNOTEAM", false, login.StatusUnknown, true},
 		{"Slack down", plain, "UMEMBER", true, login.StatusUnknown, true},
 		{"junk JSON", provider(f, junkJSON), "UMEMBER", false, login.StatusUnknown, true},
 		{"fields of the wrong type", provider(f, badFields), "UMEMBER", false, login.StatusUnknown, true},

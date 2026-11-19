@@ -216,6 +216,49 @@ func TestAJunkTokenAnswerIsUnknown(t *testing.T) {
 	}
 }
 
+// finishAgainst signs in with the token endpoint replaced by one answering status and body.
+func finishAgainst(t *testing.T, status int, body string) login.Result {
+	t.Helper()
+	f, _ := setUp(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(status)
+		w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	e := f.Endpoints()
+	e.TokenURL = srv.URL
+	s := provider(f, e)
+	_, res := s.Finish(context.Background(), start(), atSlack(t, f, s.Begin(start())))
+	return res
+}
+
+func TestARateLimitedExchangeIsUnknown(t *testing.T) {
+	if res := finishAgainst(t, http.StatusTooManyRequests, `{"ok":false,"error":"ratelimited"}`); res != login.ResultUnknown {
+		t.Fatalf("result %v", res)
+	}
+}
+
+func TestAnInternalErrorAtTheExchangeIsUnknown(t *testing.T) {
+	if res := finishAgainst(t, http.StatusOK, `{"ok":false,"error":"internal_error"}`); res != login.ResultUnknown {
+		t.Fatalf("result %v", res)
+	}
+}
+
+func TestARefusedCodeIsBadProof(t *testing.T) {
+	if res := finishAgainst(t, http.StatusOK, `{"ok":false,"error":"invalid_code"}`); res != login.ResultBadProof {
+		t.Fatalf("result %v", res)
+	}
+}
+
+func TestAWrongClientSecretIsUnknown(t *testing.T) {
+	f, _ := setUp(t)
+	s := slack.New(slack.Config{ClientID: slacktest.ClientID, ClientSecret: "not-the-secret", Tenants: []string{slacktest.Team}, Endpoints: f.Endpoints()})
+	if _, res := s.Finish(context.Background(), start(), atSlack(t, f, s.Begin(start()))); res != login.ResultUnknown {
+		t.Fatalf("result %v", res)
+	}
+}
+
 func TestJunkSigningKeysAreUnknown(t *testing.T) {
 	f, _ := setUp(t)
 	e := f.Endpoints()

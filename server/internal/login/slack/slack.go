@@ -90,8 +90,10 @@ func (s *Slack) Begin(st login.Start) string {
 // Finish exchanges the code Slack sent back for an ID token and answers the person it proves.
 // The callback's state must be st's, the token must verify against Slack's signing keys, issuer
 // and the app's client id, carry st's nonce, and name one of st's tenants; otherwise
-// ResultBadProof. A cancel at Slack is ResultDenied. Slack unreachable, slow past callTimeout on a
-// request, or answering something unreadable is ResultUnknown.
+// ResultBadProof, as is the token endpoint refusing the code (refusesTheCode). A cancel at Slack
+// is ResultDenied. Slack unreachable, slow past callTimeout on a request, limiting the rate,
+// failing on its side, refusing the app's credentials, or answering something unreadable is
+// ResultUnknown.
 func (s *Slack) Finish(ctx context.Context, st login.Start, callback url.Values) (login.Identity, login.Result) {
 	if e := callback.Get("error"); e != "" {
 		if e == "access_denied" {
@@ -111,10 +113,8 @@ func (s *Slack) Finish(ctx context.Context, st login.Start, callback url.Values)
 	}
 	tok, err := s.oauth(st.RedirectURL).Exchange(xctx, callback.Get("code"), opts...)
 	if err != nil {
-		// Slack refuses a code with a JSON error ("ok": false); anything else (no answer, a
-		// timeout, an answer that is not JSON) leaves the sign-in unknown.
 		var re *oauth2.RetrieveError
-		if errors.As(err, &re) && re.ErrorCode != "" {
+		if errors.As(err, &re) && refusesTheCode(re) {
 			return login.Identity{}, login.ResultBadProof
 		}
 		return login.Identity{}, login.ResultUnknown
@@ -154,6 +154,24 @@ func (s *Slack) Finish(ctx context.Context, st login.Start, callback url.Values)
 
 func same(a, b string) bool { return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1 }
 
+// notARefusal holds the token endpoint's error codes that say nothing about the code: Slack
+// failing or limiting the rate (transient), or the app's credentials being wrong (a fault of the
+// provider's configuration, not of the sign-in).
+var notARefusal = map[string]bool{
+	"ratelimited": true, "internal_error": true, "fatal_error": true, "service_unavailable": true,
+	"request_timeout": true, "bad_client_secret": true, "invalid_client_id": true,
+}
+
+// refusesTheCode reports whether the token endpoint's error answer refuses this code: an error
+// code under a status below 500 other than 429, and not one of notARefusal.
+func refusesTheCode(re *oauth2.RetrieveError) bool {
+	if re.ErrorCode == "" || re.Response == nil || notARefusal[re.ErrorCode] {
+		return false
+	}
+	status := re.Response.StatusCode
+	return status < 500 && status != http.StatusTooManyRequests
+}
+
 // watchedKeys is the provider's key set, noting whether a verification failed because the keys
 // could not be fetched rather than because the signature is wrong.
 type watchedKeys struct {
@@ -163,12 +181,20 @@ type watchedKeys struct {
 
 func (k *watchedKeys) VerifySignature(ctx context.Context, jwt string) ([]byte, error) {
 	payload, err := k.remote.VerifySignature(ctx, jwt)
-	// RemoteKeySet prefixes a failed fetch of the keys (no answer, a timeout, not HTTP 200, not
-	// a key set) with "fetching keys"; a signature no key verifies is any other error.
-	if err != nil && strings.HasPrefix(err.Error(), "fetching keys") {
+	if err != nil && fetchFailed(err) {
 		k.unreachable = true
 	}
 	return payload, err
+}
+
+// fetchFailed reports whether a key set error is a failure to fetch the keys (no answer, a
+// timeout, an answer past maxBody, not HTTP 200, not a key set) rather than a signature no key
+// verifies. RemoteKeySet prefixes every fetch failure with "fetching keys"; a network error, a
+// deadline and the body cap are also recognised by the error chain.
+func fetchFailed(err error) bool {
+	var ue *url.Error
+	return strings.HasPrefix(err.Error(), "fetching keys") || errors.As(err, &ue) ||
+		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errTooLarge)
 }
 
 // LoginTenantChoice is one workspace whose members may be allowed to sign in.
