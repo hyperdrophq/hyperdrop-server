@@ -1,0 +1,493 @@
+package metadb
+
+import (
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"hyperdrop/server/internal/volsecret"
+)
+
+// Company-login providers. Release 1 holds at most one. A provider's
+// credentials (client id, client secret, roster token) are sealed under
+// loginKey with the provider id as associated data.
+
+var (
+	// ErrProviderExists is a second provider created while one exists.
+	ErrProviderExists = errors.New("a company login is already set up")
+	// ErrNoSuchProvider names a provider id that is not stored.
+	ErrNoSuchProvider = errors.New("no such company login")
+	// ErrProviderInUse is a provider deleted while accounts are bound to it.
+	ErrProviderInUse = errors.New("accounts still sign in with this company login")
+	// ErrLoginExpired is a setup link that is unknown, spent or past its
+	// seven days.
+	ErrLoginExpired = errors.New("the setup link is no longer valid")
+	// ErrTenantMismatch is new credentials for a different team or
+	// organization while identities of the stored one exist.
+	ErrTenantMismatch = errors.New("the credentials belong to a different workspace than the accounts bound to this login")
+)
+
+// providerIssuers maps a provider kind to the issuer its tokens carry.
+var providerIssuers = map[string]string{"slack": "https://slack.com"}
+
+// setupLinkTTL is how long a setup link works.
+const setupLinkTTL = 7 * 24 * time.Hour
+
+// LoginTenant is one team (or organization member team) a provider admits.
+type LoginTenant struct{ ID, Label string }
+
+// LoginProvider is a stored company login. The secrets are read separately
+// (ProviderSecrets).
+type LoginProvider struct {
+	ID, Kind, Label, Issuer, ClientID, EnterpriseID string
+	AutoCreate, Enabled                             bool
+	DefaultQuotaBytes                               int64
+	CreatedAt                                       time.Time
+	VerifiedAt                                      *time.Time
+	HasCredentials, HasPending                      bool
+	NeedsRedirect                                   string // "" = none
+	UnknownSince                                    *time.Time
+	Tenants                                         []LoginTenant
+}
+
+// ProviderSecrets are a provider's two sealed values.
+type ProviderSecrets struct{ ClientSecret, RosterToken string }
+
+// PendingCredentials are the three values an invited person pasted through a
+// setup link, held until an administrator accepts them.
+type PendingCredentials struct {
+	ClientID, ClientSecret, RosterToken string
+	At                                  time.Time
+}
+
+type pendingJSON struct {
+	ClientID     string `json:"clientId"`
+	ClientSecret string `json:"clientSecret"`
+	RosterToken  string `json:"rosterToken"`
+	At           int64  `json:"at"`
+}
+
+const providerCols = `id, kind, label, issuer, client_id, enterprise_id, auto_create, default_quota_bytes,
+	enabled, created_at, verified_at, client_secret_sealed IS NOT NULL, pending_credentials_sealed IS NOT NULL,
+	needs_redirect, unknown_since`
+
+func scanProvider(row interface{ Scan(...any) error }) (LoginProvider, error) {
+	var p LoginProvider
+	var clientID, enterprise, redirect sql.NullString
+	var auto, enabled, hasCreds, hasPending int
+	var created int64
+	var verified, unknown sql.NullInt64
+	err := row.Scan(&p.ID, &p.Kind, &p.Label, &p.Issuer, &clientID, &enterprise, &auto, &p.DefaultQuotaBytes,
+		&enabled, &created, &verified, &hasCreds, &hasPending, &redirect, &unknown)
+	if err != nil {
+		return p, err
+	}
+	p.ClientID, p.EnterpriseID, p.NeedsRedirect = clientID.String, enterprise.String, redirect.String
+	p.AutoCreate, p.Enabled = auto != 0, enabled != 0
+	p.HasCredentials, p.HasPending = hasCreds != 0, hasPending != 0
+	p.CreatedAt = fromNS(created)
+	p.VerifiedAt, p.UnknownSince = fromNSPtr(verified), fromNSPtr(unknown)
+	return p, nil
+}
+
+func loadProvider(tx *sql.Tx, id string) (LoginProvider, error) {
+	p, err := scanProvider(tx.QueryRow(`SELECT `+providerCols+` FROM login_providers WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return p, ErrNoSuchProvider
+	}
+	if err != nil {
+		return p, err
+	}
+	rows, err := tx.Query(`SELECT tenant, label FROM login_provider_tenants WHERE provider_id = ? ORDER BY tenant`, id)
+	if err != nil {
+		return p, err
+	}
+	err = eachRow(rows, func() error {
+		var t LoginTenant
+		if err := rows.Scan(&t.ID, &t.Label); err != nil {
+			return err
+		}
+		p.Tenants = append(p.Tenants, t)
+		return nil
+	})
+	return p, err
+}
+
+// CreateLoginProvider stores an unconfigured provider of the kind with an
+// empty label, disabled, and answers ErrProviderExists when one exists.
+func (db *DB) CreateLoginProvider(kind string, quota int64, now time.Time) (LoginProvider, error) {
+	issuer, ok := providerIssuers[kind]
+	if !ok {
+		return LoginProvider{}, fmt.Errorf("metadb: unknown login provider kind %q", kind)
+	}
+	var p LoginProvider
+	err := db.write(func(tx *sql.Tx) error {
+		var n int
+		if err := tx.QueryRow(`SELECT count(*) FROM login_providers`).Scan(&n); err != nil {
+			return err
+		}
+		if n > 0 {
+			return ErrProviderExists
+		}
+		id := randomHex(8)
+		if _, err := tx.Exec(`INSERT INTO login_providers(id, kind, label, issuer, default_quota_bytes, created_at)
+			VALUES(?, ?, '', ?, ?, ?)`, id, kind, issuer, quota, toNS(now)); err != nil {
+			return err
+		}
+		var err error
+		p, err = loadProvider(tx, id)
+		return err
+	})
+	return p, err
+}
+
+// LoginProvider answers one provider, or ErrNoSuchProvider.
+func (db *DB) LoginProvider(id string) (p LoginProvider, err error) {
+	err = db.read(func(tx *sql.Tx) error {
+		p, err = loadProvider(tx, id)
+		return err
+	})
+	return p, err
+}
+
+// LoginProviders answers every provider, oldest first.
+func (db *DB) LoginProviders() (out []LoginProvider, err error) {
+	err = db.read(func(tx *sql.Tx) error {
+		ids, err := queryStrings(tx, `SELECT id FROM login_providers ORDER BY created_at, id`)
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			p, err := loadProvider(tx, id)
+			if err != nil {
+				return err
+			}
+			out = append(out, p)
+		}
+		return nil
+	})
+	return out, err
+}
+
+// ProviderSecrets opens the provider's sealed secrets; a provider with none
+// answers empty values. A seal that does not open is volsecret.ErrUnreadable.
+func (db *DB) ProviderSecrets(id string) (ProviderSecrets, error) {
+	var secret, roster []byte
+	err := db.read(func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT client_secret_sealed, roster_token_sealed FROM login_providers WHERE id = ?`, id).
+			Scan(&secret, &roster)
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return ProviderSecrets{}, ErrNoSuchProvider
+	}
+	if err != nil {
+		return ProviderSecrets{}, err
+	}
+	var s ProviderSecrets
+	if secret != nil {
+		b, err := openLogin(db.loginKey, id, secret)
+		if err != nil {
+			return ProviderSecrets{}, err
+		}
+		s.ClientSecret = string(b)
+	}
+	if roster != nil {
+		b, err := openLogin(db.loginKey, id, roster)
+		if err != nil {
+			return ProviderSecrets{}, err
+		}
+		s.RosterToken = string(b)
+	}
+	return s, nil
+}
+
+// SetProviderCredentials stores credentials the caller has verified: it seals
+// the secrets, replaces the tenants, stamps verified_at and drops any pending
+// credentials. With identities bound it refuses ErrTenantMismatch when the
+// enterprise id differs or the new tenants share no id with the stored ones.
+func (db *DB) SetProviderCredentials(id, clientID, label, enterpriseID string, tenants []LoginTenant, s ProviderSecrets, now time.Time) error {
+	secret, err := sealLogin(db.loginKey, id, []byte(s.ClientSecret))
+	if err != nil {
+		return err
+	}
+	roster, err := sealLogin(db.loginKey, id, []byte(s.RosterToken))
+	if err != nil {
+		return err
+	}
+	return db.write(func(tx *sql.Tx) error {
+		cur, err := loadProvider(tx, id)
+		if err != nil {
+			return err
+		}
+		var identities int
+		if err := tx.QueryRow(`SELECT count(*) FROM user_identities WHERE provider_id = ?`, id).Scan(&identities); err != nil {
+			return err
+		}
+		if identities > 0 && tenantsMismatch(cur, enterpriseID, tenants) {
+			return ErrTenantMismatch
+		}
+		if _, err := tx.Exec(`UPDATE login_providers SET client_id = ?, label = ?, enterprise_id = ?,
+			client_secret_sealed = ?, roster_token_sealed = ?, verified_at = ?, pending_credentials_sealed = NULL
+			WHERE id = ?`, clientID, label, nullIfEmpty(enterpriseID), secret, roster, toNS(now), id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM login_provider_tenants WHERE provider_id = ?`, id); err != nil {
+			return err
+		}
+		for _, t := range tenants {
+			if _, err := tx.Exec(`INSERT OR REPLACE INTO login_provider_tenants(provider_id, tenant, label) VALUES(?, ?, ?)`,
+				id, t.ID, t.Label); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func tenantsMismatch(cur LoginProvider, enterpriseID string, tenants []LoginTenant) bool {
+	if cur.EnterpriseID != enterpriseID {
+		return true
+	}
+	if len(cur.Tenants) == 0 {
+		return false
+	}
+	have := map[string]bool{}
+	for _, t := range cur.Tenants {
+		have[t.ID] = true
+	}
+	for _, t := range tenants {
+		if have[t.ID] {
+			return false
+		}
+	}
+	return true
+}
+
+// providerOnlyUsers lists the accounts bound to the provider that hold the
+// password marker and are not administrators.
+func providerOnlyUsers(tx *sql.Tx, id string) ([]string, error) {
+	return queryStrings(tx, `SELECT DISTINCT u.username FROM users u
+		JOIN user_identities i ON i.username = u.username
+		WHERE i.provider_id = ? AND u.password_hash = ? AND u.role <> ? ORDER BY u.username`,
+		id, ProviderPasswordMarker, RoleAdmin)
+}
+
+// signOutProviderOnly deletes every token of the provider-only accounts and
+// answers how many accounts there were.
+func signOutProviderOnly(tx *sql.Tx, id string) (int, error) {
+	names, err := providerOnlyUsers(tx, id)
+	if err != nil {
+		return 0, err
+	}
+	for _, n := range names {
+		if _, err := tx.Exec(`DELETE FROM tokens WHERE username = ?`, n); err != nil {
+			return 0, err
+		}
+	}
+	return len(names), nil
+}
+
+// ClearProviderCredentials removes the client id, both sealed secrets, the
+// tenants and verified_at, and signs out every provider-only account of the
+// provider (never an administrator), answering how many.
+func (db *DB) ClearProviderCredentials(id string) (signedOut int, err error) {
+	err = db.write(func(tx *sql.Tx) error {
+		if _, err := loadProvider(tx, id); err != nil {
+			return err
+		}
+		if signedOut, err = signOutProviderOnly(tx, id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE login_providers SET client_id = NULL, client_secret_sealed = NULL,
+			roster_token_sealed = NULL, verified_at = NULL WHERE id = ?`, id); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`DELETE FROM login_provider_tenants WHERE provider_id = ?`, id)
+		return err
+	})
+	return signedOut, err
+}
+
+// SetProviderAdmission sets whether an unknown member gets an account and the
+// quota it starts with.
+func (db *DB) SetProviderAdmission(id string, autoCreate bool, quota int64) error {
+	return db.updateProvider(id, `UPDATE login_providers SET auto_create = ?, default_quota_bytes = ? WHERE id = ?`,
+		autoCreate, quota, id)
+}
+
+// SetProviderEnabled turns the login on or off. Turning it off signs out every
+// provider-only account (never an administrator) and answers how many.
+func (db *DB) SetProviderEnabled(id string, on bool) (signedOut int, err error) {
+	err = db.write(func(tx *sql.Tx) error {
+		if _, err := loadProvider(tx, id); err != nil {
+			return err
+		}
+		if !on {
+			if signedOut, err = signOutProviderOnly(tx, id); err != nil {
+				return err
+			}
+		}
+		_, err := tx.Exec(`UPDATE login_providers SET enabled = ? WHERE id = ?`, on, id)
+		return err
+	})
+	return signedOut, err
+}
+
+// DeleteLoginProvider removes the provider, refused with ErrProviderInUse
+// while identities are bound to it.
+func (db *DB) DeleteLoginProvider(id string) error {
+	return db.write(func(tx *sql.Tx) error {
+		if _, err := loadProvider(tx, id); err != nil {
+			return err
+		}
+		var n int
+		if err := tx.QueryRow(`SELECT count(*) FROM user_identities WHERE provider_id = ?`, id).Scan(&n); err != nil {
+			return err
+		}
+		if n > 0 {
+			return ErrProviderInUse
+		}
+		_, err := tx.Exec(`DELETE FROM login_providers WHERE id = ?`, id)
+		return err
+	})
+}
+
+// setupLinkHash is what the database keeps of a setup link.
+func setupLinkHash(raw string) string {
+	sum := sha256.Sum256([]byte("hyperdrop-login-setup\n" + raw))
+	return hex.EncodeToString(sum[:])
+}
+
+// MintSetupLink answers a new setup link's raw value, the only moment it
+// exists, valid for seven days and replacing the provider's previous one.
+func (db *DB) MintSetupLink(id string, now time.Time) (raw string, err error) {
+	raw = randomSecret()
+	err = db.updateProvider(id, `UPDATE login_providers SET setup_link_hash = ?, setup_link_expires_at = ? WHERE id = ?`,
+		setupLinkHash(raw), toNS(now.Add(setupLinkTTL)), id)
+	if err != nil {
+		return "", err
+	}
+	return raw, nil
+}
+
+// updateProvider runs one UPDATE naming the provider id as its last argument
+// and answers ErrNoSuchProvider when no row matched.
+func (db *DB) updateProvider(id, query string, args ...any) error {
+	return db.write(func(tx *sql.Tx) error {
+		res, err := tx.Exec(query, args...)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			return ErrNoSuchProvider
+		}
+		return nil
+	})
+}
+
+// linkProviderID answers the id of the provider the unspent, unexpired setup
+// link raw belongs to, or ErrLoginExpired.
+func linkProviderID(tx *sql.Tx, raw string, now time.Time) (string, error) {
+	var id string
+	err := tx.QueryRow(`SELECT id FROM login_providers WHERE setup_link_hash = ? AND setup_link_expires_at > ?`,
+		setupLinkHash(raw), toNS(now)).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrLoginExpired
+	}
+	return id, err
+}
+
+// SetupLinkProvider answers the provider a setup link opens, without spending
+// it, or ErrLoginExpired.
+func (db *DB) SetupLinkProvider(raw string, now time.Time) (p LoginProvider, err error) {
+	err = db.read(func(tx *sql.Tx) error {
+		id, err := linkProviderID(tx, raw, now)
+		if err != nil {
+			return err
+		}
+		p, err = loadProvider(tx, id)
+		return err
+	})
+	return p, err
+}
+
+// StorePendingCredentials seals the pasted values for the provider the link
+// opens, replacing any pending ones, and spends the link.
+func (db *DB) StorePendingCredentials(raw string, p PendingCredentials, now time.Time) error {
+	body, err := json.Marshal(pendingJSON{p.ClientID, p.ClientSecret, p.RosterToken, toNS(now)})
+	if err != nil {
+		return err
+	}
+	return db.write(func(tx *sql.Tx) error {
+		id, err := linkProviderID(tx, raw, now)
+		if err != nil {
+			return err
+		}
+		sealed, err := sealLogin(db.loginKey, id, body)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(`UPDATE login_providers SET pending_credentials_sealed = ?,
+			setup_link_hash = NULL, setup_link_expires_at = NULL WHERE id = ?`, sealed, id)
+		return err
+	})
+}
+
+// PendingCredentials opens the credentials waiting for the administrator; a
+// provider with none answers the zero value.
+func (db *DB) PendingCredentials(id string) (PendingCredentials, error) {
+	var sealed []byte
+	err := db.read(func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT pending_credentials_sealed FROM login_providers WHERE id = ?`, id).Scan(&sealed)
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return PendingCredentials{}, ErrNoSuchProvider
+	}
+	if err != nil || sealed == nil {
+		return PendingCredentials{}, err
+	}
+	body, err := openLogin(db.loginKey, id, sealed)
+	if err != nil {
+		return PendingCredentials{}, err
+	}
+	var j pendingJSON
+	if err := json.Unmarshal(body, &j); err != nil {
+		return PendingCredentials{}, volsecret.ErrUnreadable
+	}
+	return PendingCredentials{j.ClientID, j.ClientSecret, j.RosterToken, fromNS(j.At)}, nil
+}
+
+// DropPendingCredentials discards the credentials waiting for the
+// administrator.
+func (db *DB) DropPendingCredentials(id string) error {
+	return db.updateProvider(id, `UPDATE login_providers SET pending_credentials_sealed = NULL WHERE id = ?`, id)
+}
+
+// SetNeedsRedirect records the redirect address the provider's app must be
+// configured with; "" clears it.
+func (db *DB) SetNeedsRedirect(id, url string) error {
+	return db.updateProvider(id, `UPDATE login_providers SET needs_redirect = ? WHERE id = ?`, nullIfEmpty(url), id)
+}
+
+// SetProviderUnknownSince records when the provider's roster first could not
+// be read; nil clears it.
+func (db *DB) SetProviderUnknownSince(id string, t *time.Time) error {
+	return db.updateProvider(id, `UPDATE login_providers SET unknown_since = ? WHERE id = ?`, toNSPtr(t), id)
+}
+
+// ProviderAccountCount counts the provider-only accounts bound to the
+// provider: the ones turning it off or clearing it signs out.
+func (db *DB) ProviderAccountCount(id string) (n int, err error) {
+	err = db.read(func(tx *sql.Tx) error {
+		names, err := providerOnlyUsers(tx, id)
+		n = len(names)
+		return err
+	})
+	return n, err
+}

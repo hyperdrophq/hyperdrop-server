@@ -34,6 +34,10 @@ type DB struct {
 	totpKey     *volsecret.Key
 	recoveryKey []byte
 
+	// loginKey seals and opens company-login provider secrets
+	// (loginseal.go); nil on a database opened as is.
+	loginKey *volsecret.Key
+
 	// writes counts the write transactions opened, so a test can prove a
 	// read path takes the write lock only when it has something to write.
 	writes atomic.Int64
@@ -118,9 +122,10 @@ func open(dataDir string, serving bool) (*DB, error) {
 	}
 	var totpKey *volsecret.Key
 	var recoveryKey []byte
+	var loginKey *volsecret.Key
 	if serving {
 		var err error
-		if totpKey, recoveryKey, err = volumeKeys(dataDir); err != nil {
+		if totpKey, recoveryKey, loginKey, err = volumeKeys(dataDir); err != nil {
 			return nil, err
 		}
 	}
@@ -134,7 +139,7 @@ func open(dataDir string, serving bool) (*DB, error) {
 		stats.Trusted = stats.Distrust == ""
 	}
 	if stats.Trusted {
-		db, err := openHandles(dataDir, serving, totpKey, recoveryKey, stats, false)
+		db, err := openHandles(dataDir, serving, totpKey, recoveryKey, loginKey, stats, false)
 		if err == nil || !isCorruptionError(err) {
 			return db, err
 		}
@@ -166,7 +171,7 @@ func open(dataDir string, serving bool) (*DB, error) {
 			recovered = true
 		}
 	}
-	return openHandles(dataDir, serving, totpKey, recoveryKey, stats, recovered)
+	return openHandles(dataDir, serving, totpKey, recoveryKey, loginKey, stats, recovered)
 }
 
 // openHandles opens the write connection and the read pool over the
@@ -174,7 +179,7 @@ func open(dataDir string, serving bool) (*DB, error) {
 // no boot repair), then logs what the serving steps sealed and keyed. After
 // a restore it empties the change journal (forgetJournal). An error closes
 // both handles.
-func openHandles(dataDir string, serving bool, totpKey *volsecret.Key, recoveryKey []byte, stats OpenStats, recovered bool) (*DB, error) {
+func openHandles(dataDir string, serving bool, totpKey *volsecret.Key, recoveryKey []byte, loginKey *volsecret.Key, stats OpenStats, recovered bool) (*DB, error) {
 	path := filepath.Join(dataDir, FileName)
 	if err := createOwnerOnly(path); err != nil {
 		return nil, err
@@ -194,7 +199,7 @@ func openHandles(dataDir string, serving bool, totpKey *volsecret.Key, recoveryK
 	// again.
 	r.SetMaxOpenConns(8)
 	r.SetMaxIdleConns(8)
-	db := &DB{w: w, r: r, totpKey: totpKey, recoveryKey: recoveryKey, subs: map[chan struct{}]struct{}{}, stats: stats, dataDir: dataDir}
+	db := &DB{w: w, r: r, totpKey: totpKey, recoveryKey: recoveryKey, loginKey: loginKey, subs: map[chan struct{}]struct{}{}, stats: stats, dataDir: dataDir}
 	sealed, keyed, err := db.ensureSchema(serving, stats.Trusted)
 	if err != nil {
 		_ = db.Close() // the schema's error is the one the caller needs

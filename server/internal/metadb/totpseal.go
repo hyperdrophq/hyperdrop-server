@@ -41,22 +41,26 @@ const sealedTOTPPrefix = "sealed:"
 var ErrNoVolumeKey = errors.New("metadb: the database was opened without the volume key")
 
 // volumeKeys reads the volume secret, creating it on a fresh volume, and
-// derives the second factor's two keys: the TOTP seal's and the recovery
-// codes' HMAC key.
-func volumeKeys(dataDir string) (*volsecret.Key, []byte, error) {
+// derives the second factor's two keys, the TOTP seal's and the recovery
+// codes' HMAC key, and the company-login seal's.
+func volumeKeys(dataDir string) (*volsecret.Key, []byte, *volsecret.Key, error) {
 	secret, err := volsecret.LoadOrCreate(dataDir)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	k, err := volsecret.NewKey(secret, totpInfo)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	recovery, err := volsecret.Subkey(secret, recoveryCodeInfo)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return &k, recovery, nil
+	login, err := volsecret.NewKey(secret, loginInfo)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return &k, recovery, &login, nil
 }
 
 func sealTOTP(key *volsecret.Key, name, secret string) (string, error) {

@@ -1,0 +1,308 @@
+package metadb
+
+import (
+	"bytes"
+	"errors"
+	"testing"
+	"time"
+
+	"hyperdrop/server/internal/volsecret"
+)
+
+var loginNow = time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
+
+func newProvider(t *testing.T, db *DB) LoginProvider {
+	t.Helper()
+	p, err := db.CreateLoginProvider("slack", 1<<30, loginNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func provisioned(t *testing.T, db *DB) LoginProvider {
+	t.Helper()
+	p := newProvider(t, db)
+	err := db.SetProviderCredentials(p.ID, "client-1", "Example", "", []LoginTenant{{ID: "T1", Label: "Example"}},
+		ProviderSecrets{ClientSecret: "the-client-secret", RosterToken: "the-roster-token"}, loginNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// bindIdentity gives name an identity at the provider; markerOnly also sets
+// the password marker.
+func bindIdentity(t *testing.T, db *DB, providerID, name string, markerOnly bool) {
+	t.Helper()
+	mustUser(t, db, name)
+	if markerOnly {
+		execRaw(t, db, `UPDATE users SET password_hash = ? WHERE username = ?`, ProviderPasswordMarker, name)
+	}
+	execRaw(t, db, `INSERT INTO user_identities(provider_id, subject, username, bound_at) VALUES(?, ?, ?, 1)`,
+		providerID, "sub-"+name, name)
+}
+
+func providerTokenCount(t *testing.T, db *DB, name string) int {
+	t.Helper()
+	var n int
+	if err := db.r.QueryRow(`SELECT count(*) FROM tokens WHERE username = ?`, name).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func TestProviderSecretsAreSealedAndBound(t *testing.T) {
+	db := openTest(t)
+	p := provisioned(t, db)
+	var secretCol, rosterCol []byte
+	if err := db.r.QueryRow(`SELECT client_secret_sealed, roster_token_sealed FROM login_providers WHERE id = ?`, p.ID).
+		Scan(&secretCol, &rosterCol); err != nil {
+		t.Fatal(err)
+	}
+	if len(secretCol) == 0 || bytes.Contains(secretCol, []byte("the-client-secret")) || bytes.Contains(rosterCol, []byte("the-roster-token")) {
+		t.Fatal("the stored columns are not sealed")
+	}
+	got, err := db.ProviderSecrets(p.ID)
+	if err != nil || got.ClientSecret != "the-client-secret" || got.RosterToken != "the-roster-token" {
+		t.Fatalf("secrets = %+v, %v", got, err)
+	}
+	other := "other-provider"
+	execRaw(t, db, `INSERT INTO login_providers(id, kind, label, issuer, default_quota_bytes, created_at, client_secret_sealed, roster_token_sealed)
+		VALUES(?, 'slack', '', 'https://slack.com', 0, 1, ?, ?)`, other, secretCol, rosterCol)
+	if _, err := db.ProviderSecrets(other); !errors.Is(err, volsecret.ErrUnreadable) {
+		t.Fatalf("copied seal: err = %v, want ErrUnreadable", err)
+	}
+}
+
+func TestProviderSealsNeedTheVolumeKey(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := provisioned(t, db)
+	db.Close()
+	as, err := OpenAsIs(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer as.Close()
+	if _, err := as.ProviderSecrets(p.ID); !errors.Is(err, ErrNoVolumeKey) {
+		t.Fatalf("err = %v, want ErrNoVolumeKey", err)
+	}
+	if err := as.SetProviderCredentials(p.ID, "c", "l", "", nil, ProviderSecrets{ClientSecret: "x"}, loginNow); !errors.Is(err, ErrNoVolumeKey) {
+		t.Fatalf("seal: err = %v, want ErrNoVolumeKey", err)
+	}
+}
+
+func TestOneProviderInReleaseOne(t *testing.T) {
+	db := openTest(t)
+	p := newProvider(t, db)
+	if p.Kind != "slack" || p.Issuer != "https://slack.com" || p.Label != "" || p.Enabled || p.HasCredentials {
+		t.Fatalf("new provider = %+v", p)
+	}
+	if _, err := db.CreateLoginProvider("slack", 0, loginNow); !errors.Is(err, ErrProviderExists) {
+		t.Fatalf("second: err = %v, want ErrProviderExists", err)
+	}
+	if _, err := db.LoginProvider("missing"); !errors.Is(err, ErrNoSuchProvider) {
+		t.Fatalf("err = %v, want ErrNoSuchProvider", err)
+	}
+	list, err := db.LoginProviders()
+	if err != nil || len(list) != 1 || list[0].ID != p.ID {
+		t.Fatalf("list = %+v, %v", list, err)
+	}
+	db2 := openTest(t)
+	if _, err := db2.CreateLoginProvider("other", 0, loginNow); err == nil {
+		t.Fatal("an unknown kind was accepted")
+	}
+}
+
+func TestTurningOffSignsOutSlackOnlyAccountsNotAdmins(t *testing.T) {
+	db := openTest(t)
+	p := provisioned(t, db)
+	bindIdentity(t, db, p.ID, "alice", true)
+	bindIdentity(t, db, p.ID, "carol", false)
+	bindIdentity(t, db, p.ID, "boss", true)
+	execRaw(t, db, `UPDATE users SET role = 'admin' WHERE username = 'boss'`)
+	for _, n := range []string{"alice", "carol", "boss"} {
+		if _, err := db.MintToken(n, "dev"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := db.ProviderAccountCount(p.ID); err != nil || n != 1 {
+		t.Fatalf("count = %d, %v, want 1", n, err)
+	}
+	if n, err := db.SetProviderEnabled(p.ID, true); err != nil || n != 0 {
+		t.Fatalf("on: %d, %v", n, err)
+	}
+	n, err := db.SetProviderEnabled(p.ID, false)
+	if err != nil || n != 1 {
+		t.Fatalf("off: %d, %v, want 1", n, err)
+	}
+	if providerTokenCount(t, db, "alice") != 0 || providerTokenCount(t, db, "carol") != 1 || providerTokenCount(t, db, "boss") != 1 {
+		t.Fatal("tokens after turning off: want only the slack-only account signed out")
+	}
+	if got, _ := db.LoginProvider(p.ID); got.Enabled {
+		t.Fatal("still enabled")
+	}
+	if _, err := db.MintToken("alice", "dev"); err != nil {
+		t.Fatal(err)
+	}
+	signedOut, err := db.ClearProviderCredentials(p.ID)
+	if err != nil || signedOut != 1 || providerTokenCount(t, db, "alice") != 0 || providerTokenCount(t, db, "boss") != 1 {
+		t.Fatalf("clear: %d, %v", signedOut, err)
+	}
+	got, _ := db.LoginProvider(p.ID)
+	if got.HasCredentials || got.ClientID != "" || got.VerifiedAt != nil || len(got.Tenants) != 0 {
+		t.Fatalf("after clear = %+v", got)
+	}
+}
+
+func TestDifferentWorkspaceRefusedWhileIdentitiesExist(t *testing.T) {
+	db := openTest(t)
+	p := provisioned(t, db)
+	s := ProviderSecrets{ClientSecret: "s", RosterToken: "r"}
+	same := []LoginTenant{{ID: "T1", Label: "Renamed"}, {ID: "T2", Label: "Second"}}
+	if err := db.SetProviderCredentials(p.ID, "c2", "L", "", same, s, loginNow); err != nil {
+		t.Fatalf("no identities, overlapping: %v", err)
+	}
+	if err := db.SetProviderCredentials(p.ID, "c2", "L", "", []LoginTenant{{ID: "T9", Label: "x"}}, s, loginNow); err != nil {
+		t.Fatalf("no identities, different: %v", err)
+	}
+	bindIdentity(t, db, p.ID, "alice", true)
+	if err := db.SetProviderCredentials(p.ID, "c3", "L", "", []LoginTenant{{ID: "T1", Label: "x"}}, s, loginNow); !errors.Is(err, ErrTenantMismatch) {
+		t.Fatalf("different team: err = %v, want ErrTenantMismatch", err)
+	}
+	if err := db.SetProviderCredentials(p.ID, "c3", "L", "", []LoginTenant{{ID: "T9", Label: "x"}, {ID: "T5", Label: "y"}}, s, loginNow); err != nil {
+		t.Fatalf("shared tenant: %v", err)
+	}
+	if err := db.SetProviderCredentials(p.ID, "c3", "L", "E1", []LoginTenant{{ID: "T9", Label: "x"}}, s, loginNow); !errors.Is(err, ErrTenantMismatch) {
+		t.Fatalf("different enterprise: err = %v, want ErrTenantMismatch", err)
+	}
+}
+
+func TestDeleteRefusedWhileIdentitiesExist(t *testing.T) {
+	db := openTest(t)
+	p := provisioned(t, db)
+	bindIdentity(t, db, p.ID, "alice", true)
+	if err := db.DeleteLoginProvider(p.ID); !errors.Is(err, ErrProviderInUse) {
+		t.Fatalf("err = %v, want ErrProviderInUse", err)
+	}
+	execRaw(t, db, `DELETE FROM user_identities`)
+	if err := db.DeleteLoginProvider(p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.LoginProvider(p.ID); !errors.Is(err, ErrNoSuchProvider) {
+		t.Fatalf("err = %v", err)
+	}
+	if err := db.DeleteLoginProvider(p.ID); !errors.Is(err, ErrNoSuchProvider) {
+		t.Fatalf("again: err = %v", err)
+	}
+}
+
+func TestSetupLinkIsOneUseAndExpiresAfterSevenDays(t *testing.T) {
+	db := openTest(t)
+	p := newProvider(t, db)
+	raw, err := db.MintSetupLink(p.ID, loginNow)
+	if err != nil || raw == "" {
+		t.Fatal(raw, err)
+	}
+	var hash string
+	if err := db.r.QueryRow(`SELECT setup_link_hash FROM login_providers WHERE id = ?`, p.ID).Scan(&hash); err != nil || hash == raw {
+		t.Fatalf("the raw link is stored: %q, %v", hash, err)
+	}
+	week := 7 * 24 * time.Hour
+	if got, err := db.SetupLinkProvider(raw, loginNow.Add(week-time.Second)); err != nil || got.ID != p.ID {
+		t.Fatalf("before expiry: %+v, %v", got, err)
+	}
+	if _, err := db.SetupLinkProvider(raw, loginNow.Add(week)); !errors.Is(err, ErrLoginExpired) {
+		t.Fatalf("at expiry: err = %v", err)
+	}
+	if _, err := db.SetupLinkProvider("nonsense", loginNow); !errors.Is(err, ErrLoginExpired) {
+		t.Fatalf("unknown link: err = %v", err)
+	}
+	raw2, err := db.MintSetupLink(p.ID, loginNow)
+	if err != nil || raw2 == raw {
+		t.Fatal(err)
+	}
+	if _, err := db.SetupLinkProvider(raw, loginNow); !errors.Is(err, ErrLoginExpired) {
+		t.Fatalf("replaced link: err = %v", err)
+	}
+	if err := db.StorePendingCredentials(raw2, PendingCredentials{ClientID: "c", ClientSecret: "s", RosterToken: "r"}, loginNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SetupLinkProvider(raw2, loginNow); !errors.Is(err, ErrLoginExpired) {
+		t.Fatalf("spent link: err = %v", err)
+	}
+	if err := db.StorePendingCredentials(raw2, PendingCredentials{}, loginNow); !errors.Is(err, ErrLoginExpired) {
+		t.Fatalf("spent link stores again: err = %v", err)
+	}
+}
+
+func TestPendingCredentialsWaitForTheAdmin(t *testing.T) {
+	db := openTest(t)
+	p := newProvider(t, db)
+	raw, _ := db.MintSetupLink(p.ID, loginNow)
+	if err := db.StorePendingCredentials(raw, PendingCredentials{ClientID: "c", ClientSecret: "s", RosterToken: "r"}, loginNow); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.LoginProvider(p.ID)
+	if err != nil || !got.HasPending || got.HasCredentials {
+		t.Fatalf("provider = %+v, %v", got, err)
+	}
+	if s, err := db.ProviderSecrets(p.ID); err != nil || s != (ProviderSecrets{}) {
+		t.Fatalf("secrets = %+v, %v", s, err)
+	}
+	pc, err := db.PendingCredentials(p.ID)
+	if err != nil || pc.ClientID != "c" || pc.ClientSecret != "s" || pc.RosterToken != "r" || !pc.At.Equal(loginNow) {
+		t.Fatalf("pending = %+v, %v", pc, err)
+	}
+	if err := db.DropPendingCredentials(p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := db.LoginProvider(p.ID); got.HasPending {
+		t.Fatal("still pending")
+	}
+	raw, _ = db.MintSetupLink(p.ID, loginNow)
+	if err := db.StorePendingCredentials(raw, PendingCredentials{ClientID: "c"}, loginNow); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetProviderCredentials(p.ID, "c", "L", "", []LoginTenant{{ID: "T1", Label: "x"}}, ProviderSecrets{ClientSecret: "s"}, loginNow); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = db.LoginProvider(p.ID)
+	if got.HasPending || !got.HasCredentials || got.VerifiedAt == nil || got.Label != "L" || len(got.Tenants) != 1 {
+		t.Fatalf("after set = %+v", got)
+	}
+}
+
+func TestProviderSettings(t *testing.T) {
+	db := openTest(t)
+	p := newProvider(t, db)
+	if err := db.SetProviderAdmission(p.ID, true, 42); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetNeedsRedirect(p.ID, "https://x.test/cb"); err != nil {
+		t.Fatal(err)
+	}
+	at := loginNow.Add(time.Hour)
+	if err := db.SetProviderUnknownSince(p.ID, &at); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := db.LoginProvider(p.ID)
+	if !got.AutoCreate || got.DefaultQuotaBytes != 42 || got.NeedsRedirect != "https://x.test/cb" || got.UnknownSince == nil || !got.UnknownSince.Equal(at) {
+		t.Fatalf("provider = %+v", got)
+	}
+	_ = db.SetNeedsRedirect(p.ID, "")
+	_ = db.SetProviderUnknownSince(p.ID, nil)
+	got, _ = db.LoginProvider(p.ID)
+	if got.NeedsRedirect != "" || got.UnknownSince != nil {
+		t.Fatalf("not cleared: %+v", got)
+	}
+	for _, err := range []error{db.SetProviderAdmission("x", true, 1), db.SetNeedsRedirect("x", ""), db.SetProviderUnknownSince("x", nil)} {
+		if !errors.Is(err, ErrNoSuchProvider) {
+			t.Fatalf("err = %v, want ErrNoSuchProvider", err)
+		}
+	}
+}
