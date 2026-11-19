@@ -69,6 +69,20 @@ func (s slackFlow) passwordSignsIn(t *testing.T) bool {
 	return s.f.req(t, "POST", "/api/web/session", "", `{"username":"alice","password":"alice-pw"}`).Code == http.StatusOK
 }
 
+// aliceConnect is alice's plain connect: the confirmation and her password.
+const aliceConnect = `{"dropPassword":true,"currentPassword":"alice-pw"}`
+
+// adminConnect is the seeded admin's plain connect, with drop as the
+// confirmation, the password and a code.
+func adminConnect(t *testing.T, drop bool) string {
+	t.Helper()
+	d := "false"
+	if drop {
+		d = "true"
+	}
+	return `{"dropPassword":` + d + adminStepUp(t) + `}`
+}
+
 // adminStepUp is the seeded admin's step-up as body fields to append after
 // a JSON object's last member.
 func adminStepUp(t *testing.T) string {
@@ -79,7 +93,7 @@ func adminStepUp(t *testing.T) string {
 func TestConnectBindsAndDropsTheNonAdminPassword(t *testing.T) {
 	s := newSlackFlow(t, false)
 	session := s.f.signIn(t, false)
-	rec := s.connect(t, session, `{"dropPassword":true}`, anna.ID)
+	rec := s.connect(t, session, aliceConnect, anna.ID)
 	landsOn(t, rec, "/app/account?connected="+s.id)
 	if !clearsCookie(rec, loginCookie) || setsNamedCookie(rec, webCookie) {
 		t.Fatalf("the connect's callback set %v", rec.Header().Values("Set-Cookie"))
@@ -109,7 +123,7 @@ func TestConnectBindsAndDropsTheNonAdminPassword(t *testing.T) {
 func TestConnectKeepsTheAdminPassword(t *testing.T) {
 	s := newSlackFlow(t, false)
 	session := s.f.signInAs(t, metadb.DefaultAdminName, testAdminPassword)
-	landsOn(t, s.connect(t, session, `{"dropPassword":false}`, boss.ID), "/app/account?connected="+s.id)
+	landsOn(t, s.connect(t, session, adminConnect(t, false), boss.ID), "/app/account?connected="+s.id)
 	s.boundTo(t, metadb.DefaultAdminName, boss.ID)
 	if u, err := s.f.db.User(metadb.DefaultAdminName); err != nil || u.SlackOnly() {
 		t.Fatalf("the admin after the connect: slack-only %v, %v", u.SlackOnly(), err)
@@ -118,7 +132,7 @@ func TestConnectKeepsTheAdminPassword(t *testing.T) {
 	// A confirmation sent anyway leaves an admin's password too.
 	s2 := newSlackFlow(t, false)
 	session = s2.f.signInAs(t, metadb.DefaultAdminName, testAdminPassword)
-	landsOn(t, s2.connect(t, session, `{"dropPassword":true}`, boss.ID), "/app/account?connected="+s2.id)
+	landsOn(t, s2.connect(t, session, adminConnect(t, true), boss.ID), "/app/account?connected="+s2.id)
 	if u, err := s2.f.db.User(metadb.DefaultAdminName); err != nil || u.SlackOnly() {
 		t.Fatalf("the admin after a connect confirming the drop: slack-only %v, %v", u.SlackOnly(), err)
 	}
@@ -131,7 +145,7 @@ func TestConnectRefusesASlackAccountBoundElsewhere(t *testing.T) {
 		t.Fatal(err)
 	}
 	session := s.f.signIn(t, false)
-	rec := s.connect(t, session, `{"dropPassword":true}`, anna.ID)
+	rec := s.connect(t, session, aliceConnect, anna.ID)
 	landsOn(t, rec, "/app/account?login=identity-taken")
 	if !clearsCookie(rec, loginCookie) {
 		t.Fatalf("the refusal set %v, want the sign-in cookie cleared", rec.Header().Values("Set-Cookie"))
@@ -145,17 +159,19 @@ func TestConnectRefusesASlackAccountBoundElsewhere(t *testing.T) {
 
 // An account already bound to another person at the login is refused the
 // same way, and connecting the person it is bound to again changes nothing.
+// An administrator keeps the password a connect asks for, so it connects
+// again.
 func TestConnectOfABoundAccount(t *testing.T) {
 	s := newSlackFlow(t, false)
-	session := s.f.signIn(t, false)
-	landsOn(t, s.connect(t, session, `{"dropPassword":true}`, anna.ID), "/app/account?connected="+s.id)
-	before, _ := s.f.db.IdentityOf("alice")
-	landsOn(t, s.connect(t, session, `{"dropPassword":true}`, anna.ID), "/app/account?connected="+s.id)
-	if after, _ := s.f.db.IdentityOf("alice"); !after.BoundAt.Equal(before.BoundAt) {
+	session := s.f.signInAs(t, metadb.DefaultAdminName, testAdminPassword)
+	landsOn(t, s.connect(t, session, adminConnect(t, false), boss.ID), "/app/account?connected="+s.id)
+	before, _ := s.f.db.IdentityOf(metadb.DefaultAdminName)
+	landsOn(t, s.connect(t, session, adminConnect(t, false), boss.ID), "/app/account?connected="+s.id)
+	if after, _ := s.f.db.IdentityOf(metadb.DefaultAdminName); !after.BoundAt.Equal(before.BoundAt) {
 		t.Fatalf("connecting the same person again rebound the identity: %v then %v", before.BoundAt, after.BoundAt)
 	}
-	landsOn(t, s.connect(t, session, `{"dropPassword":true}`, bob.ID), "/app/account?login=identity-taken")
-	s.boundTo(t, "alice", anna.ID)
+	landsOn(t, s.connect(t, session, adminConnect(t, false), bob.ID), "/app/account?login=identity-taken")
+	s.boundTo(t, metadb.DefaultAdminName, boss.ID)
 	if _, err := s.f.db.IdentityBySubject(s.id, bob.ID); err == nil {
 		t.Fatal("bob's Slack account was bound")
 	}
@@ -183,13 +199,13 @@ func TestConnectNeedsAWebSessionAndAReadyLogin(t *testing.T) {
 		t.Fatalf("connect from a device token = %d %s, want 400 web-session-only", rec.Code, rec.Body)
 	}
 	session := s.f.signIn(t, false)
-	if rec := s.f.req(t, "POST", connectPath("nope"), session, `{"dropPassword":true}`); rec.Code != http.StatusNotFound {
+	if rec := s.f.req(t, "POST", connectPath("nope"), session, aliceConnect); rec.Code != http.StatusNotFound {
 		t.Fatalf("connect at no such login = %d %s, want 404", rec.Code, rec.Body)
 	}
 	if _, err := s.f.db.SetProviderEnabled(s.id, false); err != nil {
 		t.Fatal(err)
 	}
-	rec := s.f.req(t, "POST", connectPath(s.id), session, `{"dropPassword":true}`)
+	rec := s.f.req(t, "POST", connectPath(s.id), session, aliceConnect)
 	if rec.Code != http.StatusConflict || errCode(t, rec.Body.String()) != "provider-not-ready" ||
 		!strings.Contains(rec.Body.String(), providerLabel) {
 		t.Fatalf("connect at a login turned off = %d %s, want 409 provider-not-ready naming the label", rec.Code, rec.Body)
@@ -206,7 +222,7 @@ func TestConnectStartsShareTheAddressCap(t *testing.T) {
 			t.Fatalf("start %d = %d %s", i+1, rec.Code, rec.Body)
 		}
 	}
-	rec := s.f.req(t, "POST", connectPath(s.id), session, `{"dropPassword":true}`, addr)
+	rec := s.f.req(t, "POST", connectPath(s.id), session, aliceConnect, addr)
 	if rec.Code != http.StatusTooManyRequests || errCode(t, rec.Body.String()) != "locked-out" || rec.Header().Get("Retry-After") == "" {
 		t.Fatalf("connect past the address's cap = %d %s, want 429 locked-out with Retry-After", rec.Code, rec.Body)
 	}
@@ -218,7 +234,7 @@ func TestConnectStartsShareTheAddressCap(t *testing.T) {
 func TestAConnectFinishesOnlyForAnAccountThatCanSignIn(t *testing.T) {
 	s := newSlackFlow(t, false)
 	session := s.f.signIn(t, false)
-	authURL, cookie := s.connectStart(t, session, `{"dropPassword":true}`)
+	authURL, cookie := s.connectStart(t, session, aliceConnect)
 	off, on := true, false
 	if _, err := s.f.db.UpdateUser("alice", metadb.Settings{Disabled: &off}); err != nil {
 		t.Fatal(err)
@@ -233,7 +249,7 @@ func TestAConnectFinishesOnlyForAnAccountThatCanSignIn(t *testing.T) {
 	}
 
 	session = s.f.signIn(t, false)
-	authURL, cookie = s.connectStart(t, session, `{"dropPassword":true}`)
+	authURL, cookie = s.connectStart(t, session, aliceConnect)
 	if err := s.f.db.SetSignInOff("alice", true, time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +261,7 @@ func TestAConnectFinishesOnlyForAnAccountThatCanSignIn(t *testing.T) {
 func TestAConnectOfAGuestIsRefused(t *testing.T) {
 	s := newSlackFlow(t, false)
 	session := s.f.signIn(t, false)
-	landsOn(t, s.connect(t, session, `{"dropPassword":true}`, guest.ID), "/app/account?login=not-a-member")
+	landsOn(t, s.connect(t, session, aliceConnect, guest.ID), "/app/account?login=not-a-member")
 	s.unbound(t, "alice")
 }
 
@@ -292,13 +308,14 @@ func TestAParkedConnectIsTheLoginsOwn(t *testing.T) {
 		}
 		return cookie
 	}
-	session := s.f.signIn(t, false)
 	cookie := park()
+	session := s.f.signIn(t, false)
 	rec := s.f.req(t, "POST", connectPath("another"), session, `{"dropPassword":true,"parked":true}`, withCookie(loginCookie, cookie))
 	if rec.Code != http.StatusBadRequest || errCode(t, rec.Body.String()) != "login-mismatch" {
 		t.Fatalf("a parked connect at another login = %d %s, want 400 login-mismatch", rec.Code, rec.Body)
 	}
 	cookie = park()
+	session = s.f.signIn(t, false)
 	rec = s.f.req(t, "POST", connectPath(s.id), session, `{"parked":true}`, withCookie(loginCookie, cookie))
 	if rec.Code != http.StatusBadRequest || errCode(t, rec.Body.String()) != "invalid" {
 		t.Fatalf("a parked connect without the confirmation = %d %s, want 400 invalid", rec.Code, rec.Body)
@@ -423,6 +440,9 @@ func TestUnlinkLeavesANonAdminWithoutAWayIn(t *testing.T) {
 		t.Fatalf("unlink = %d %s, want 204", rec.Code, rec.Body)
 	}
 	s.unbound(t, "alice")
+	if rec := doReq(t, s.f.h, "GET", "/api/me", s.f.aliceDevice, ""); rec.Code != http.StatusOK {
+		t.Fatalf("alice's device token after the unlink = %d %s, want 200", rec.Code, rec.Body)
+	}
 	if rec := doReq(t, s.f.h, "DELETE", "/api/users/alice/identities/"+s.id, testToken, ""); rec.Code != http.StatusNotFound {
 		t.Fatalf("a second unlink = %d %s, want 404", rec.Code, rec.Body)
 	}
@@ -474,14 +494,14 @@ func TestUnlinkFromTheWebNeedsElevation(t *testing.T) {
 func TestUnlinkMeIsForAdmins(t *testing.T) {
 	s := newSlackFlow(t, false)
 	session := s.f.signIn(t, false)
-	landsOn(t, s.connect(t, session, `{"dropPassword":true}`, anna.ID), "/app/account?connected="+s.id)
+	landsOn(t, s.connect(t, session, aliceConnect, anna.ID), "/app/account?connected="+s.id)
 	if rec := s.f.req(t, "DELETE", "/api/me/identities/"+s.id, session, ""); rec.Code != http.StatusForbidden {
 		t.Fatalf("a non-admin's own unlink = %d %s, want 403", rec.Code, rec.Body)
 	}
 	s.boundTo(t, "alice", anna.ID)
 
 	admin := s.f.signInAs(t, metadb.DefaultAdminName, testAdminPassword)
-	landsOn(t, s.connect(t, admin, `{"dropPassword":false}`, boss.ID), "/app/account?connected="+s.id)
+	landsOn(t, s.connect(t, admin, adminConnect(t, false), boss.ID), "/app/account?connected="+s.id)
 	rec := s.f.req(t, "DELETE", "/api/me/identities/"+s.id, admin, "")
 	if rec.Code != http.StatusForbidden || errCode(t, rec.Body.String()) != "web-elevation-required" {
 		t.Fatalf("the admin's own unlink unelevated = %d %s, want 403 web-elevation-required", rec.Code, rec.Body)
@@ -529,11 +549,12 @@ func TestARestrictedNonAdminConnects(t *testing.T) {
 	if rec := s.f.req(t, "POST", "/api/shares", session, `{"name":"x"}`); !setupRequired(rec) {
 		t.Fatalf("alice's new session is not restricted: %d %s", rec.Code, rec.Body)
 	}
-	s.connectStart(t, session, `{"dropPassword":true}`)
+	s.connectStart(t, session, aliceConnect)
 
 	rec, cookie := s.signIn(t, anna.ID, false)
 	landsOn(t, rec, "/app/sign-in?step=choose")
 	s.post(t, "/api/web/login/choose", cookie, `{"create":false}`)
+	session = s.f.signIn(t, false)
 	rec = s.f.req(t, "POST", connectPath(s.id), session, `{"dropPassword":true,"parked":true}`, withCookie(loginCookie, cookie))
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("a restricted non-admin's parked connect = %d %s, want 204", rec.Code, rec.Body)
@@ -541,7 +562,101 @@ func TestARestrictedNonAdminConnects(t *testing.T) {
 
 	clearSeededAdminTOTP(t, s.f.db)
 	admin := s.f.signInAs(t, metadb.DefaultAdminName, testAdminPassword)
-	wantSetupRequired(t, "a restricted admin's connect", s.f.req(t, "POST", connectPath(s.id), admin, `{"dropPassword":false}`))
+	wantSetupRequired(t, "a restricted admin's connect", s.f.req(t, "POST", connectPath(s.id), admin,
+		`{"dropPassword":false,"currentPassword":"`+testAdminPassword+`"}`))
+}
+
+// A plain connect replaces the password, so it asks for it as the
+// password change does: none is step-up-required and stores no start, a
+// wrong one counts as a wrong password does, and an administrator gives its
+// code too.
+func TestAPlainConnectAsksForThePassword(t *testing.T) {
+	s := newSlackFlow(t, false)
+	session := s.f.signIn(t, false)
+	rec := s.f.req(t, "POST", connectPath(s.id), session, `{"dropPassword":true}`)
+	if rec.Code != http.StatusForbidden || errCode(t, rec.Body.String()) != "step-up-required" || loginCookieOf(rec) != "" {
+		t.Fatalf("a connect without the password = %d %s, want 403 step-up-required and no sign-in cookie", rec.Code, rec.Body)
+	}
+	if n := loginStartRows(t, s.f.dir); n != 0 {
+		t.Fatalf("stored starts = %d, want none", n)
+	}
+	s.connectStart(t, session, aliceConnect)
+
+	addr := from("198.51.100.90:5000")
+	wrong := `{"dropPassword":true,"currentPassword":"wrong-pw"}`
+	for i := 1; i < pwFailLimit; i++ {
+		if rec := s.f.req(t, "POST", connectPath(s.id), session, wrong, addr); rec.Code != http.StatusUnauthorized ||
+			errCode(t, rec.Body.String()) != "wrong-password" {
+			t.Fatalf("wrong password %d = %d %s, want 401 wrong-password", i, rec.Code, rec.Body)
+		}
+	}
+	if rec := s.f.req(t, "POST", connectPath(s.id), session, wrong, addr); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("wrong password %d = %d %s, want 429", pwFailLimit, rec.Code, rec.Body)
+	}
+	if rec := s.f.req(t, "POST", connectPath(s.id), session, aliceConnect, addr); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("the right password while locked out = %d %s, want 429", rec.Code, rec.Body)
+	}
+	if n := loginStartRows(t, s.f.dir); n != 1 {
+		t.Fatalf("stored starts = %d, want the one the right password made", n)
+	}
+
+	admin := s.f.signInAs(t, metadb.DefaultAdminName, testAdminPassword)
+	rec = s.f.req(t, "POST", connectPath(s.id), admin, `{"dropPassword":false,"currentPassword":"`+testAdminPassword+`"}`)
+	if rec.Code != http.StatusUnauthorized || errCode(t, rec.Body.String()) != "totp-required" {
+		t.Fatalf("an admin's connect without the code = %d %s, want 401 totp-required", rec.Code, rec.Body)
+	}
+	s.connectStart(t, admin, adminConnect(t, false))
+}
+
+// An account with no password to give cannot start a plain connect.
+func TestAPlainConnectOfAnAccountWithoutAPasswordIsRefused(t *testing.T) {
+	s := newSlackFlow(t, false)
+	session := s.f.signIn(t, false)
+	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: anna.ID, Username: "alice"}, true, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	rec := s.f.req(t, "POST", connectPath(s.id), session, aliceConnect)
+	if rec.Code != http.StatusConflict || errCode(t, rec.Body.String()) != "provider-bound" ||
+		!strings.Contains(rec.Body.String(), "This account signs in with "+providerLabel+".") {
+		t.Fatalf("a connect of a bound account without a password = %d %s, want 409 provider-bound naming the label", rec.Code, rec.Body)
+	}
+	if err := s.f.db.UnbindIdentity("alice"); err != nil {
+		t.Fatal(err)
+	}
+	rec = s.f.req(t, "POST", connectPath(s.id), session, aliceConnect)
+	if rec.Code != http.StatusConflict || errCode(t, rec.Body.String()) != "provider-bound" {
+		t.Fatalf("a connect of an unbound account without a password = %d %s, want 409 provider-bound", rec.Code, rec.Body)
+	}
+	if n := loginStartRows(t, s.f.dir); n != 0 {
+		t.Fatalf("stored starts = %d, want none", n)
+	}
+}
+
+// A parked connect asks no password again, so it binds only for a session
+// signed in after the sign-in was parked: an older session spends the
+// parked sign-in and binds nothing.
+func TestAParkedConnectFromAnOlderSessionIsExpired(t *testing.T) {
+	s := newSlackFlow(t, true)
+	older := s.f.signIn(t, false)
+	// Sign-in times are kept to the second; the park comes a second later.
+	execRaw(t, s.f.dir, `UPDATE tokens SET created_at = created_at - ? WHERE kind = 'web'`, (2 * time.Second).Nanoseconds())
+	rec, cookie := s.signIn(t, anna.ID, false)
+	landsOn(t, rec, "/app/sign-in?step=choose")
+	s.post(t, "/api/web/login/choose", cookie, `{"create":false}`)
+	parked := `{"dropPassword":true,"parked":true}`
+	rec = s.f.req(t, "POST", connectPath(s.id), older, parked, withCookie(loginCookie, cookie))
+	if rec.Code != http.StatusGone || errCode(t, rec.Body.String()) != "login-expired" || !clearsCookie(rec, loginCookie) {
+		t.Fatalf("a parked connect from an older session = %d %s, want 410 login-expired clearing the cookie", rec.Code, rec.Body)
+	}
+	fresh := s.f.signIn(t, false)
+	rec = s.f.req(t, "POST", connectPath(s.id), fresh, parked, withCookie(loginCookie, cookie))
+	if rec.Code != http.StatusGone || errCode(t, rec.Body.String()) != "login-expired" {
+		t.Fatalf("the parked connect after the refusal = %d %s, want 410 login-expired", rec.Code, rec.Body)
+	}
+	s.unbound(t, "alice")
+	if !s.passwordSignsIn(t) {
+		t.Fatal("a refused parked connect took alice's password")
+	}
 }
 
 // A browser a phone approves for an account bound to a company login gets
@@ -580,9 +695,14 @@ func TestAPhoneApprovedSignInChecksMembership(t *testing.T) {
 
 	s.fake.AddUser(anna)
 	s.fake.Down(true)
-	rec = poll(approved())
+	req = approved()
+	rec = poll(req)
 	if rec.Code != http.StatusServiceUnavailable || errCode(t, rec.Body.String()) != "provider-unavailable" || setsNamedCookie(rec, webCookie) {
 		t.Fatalf("the poll while the directory is down = %d %s, want 503 provider-unavailable", rec.Code, rec.Body)
+	}
+	s.fake.Down(false)
+	if code, _, cookie := pollWebSignIn(t, f, req); code != http.StatusGone || cookie != "" {
+		t.Fatalf("the poll after the directory did not answer = %d, want 410", code)
 	}
 
 	s.fake.Down(false)

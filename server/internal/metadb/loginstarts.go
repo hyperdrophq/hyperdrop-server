@@ -40,10 +40,15 @@ type LoginStart struct {
 	NextStep                                     string
 	ExpiresAt                                    time.Time
 
-	// stateHash and createdAt carry the consumed row to ParkLoginStart.
+	// stateHash carries the consumed row to ParkLoginStart; createdAt is
+	// when the row was stored, or last parked (StoredAt).
 	stateHash string
 	createdAt time.Time
 }
+
+// StoredAt is when the start was stored or, for a parked start, when it was
+// last parked.
+func (s LoginStart) StoredAt() time.Time { return s.createdAt }
 
 const loginStartCols = `id, provider_id, state_hash, nonce, pkce_verifier_sealed, purpose, username, keep,
 	verified_subject, verified_email, verified_name, next_step, created_at, expires_at`
@@ -168,13 +173,14 @@ var parkSteps = map[string]bool{"choose": true, "code": true, "connect": true}
 // ParkLoginStart stores a start ConsumeLoginStart or TakeParkedStart answered
 // again, under the same state and expiry, with its verified fields and the
 // next step ("choose", "code" or "connect"), where only TakeParkedStart at
-// that step finds it. A start that cannot be stored (its account or
-// provider is gone, or it is parked already) answers ErrLoginExpired.
-func (db *DB) ParkLoginStart(s LoginStart, next string) error {
+// that step finds it, stamped parked at now (StoredAt). A start that cannot
+// be stored (its account or provider is gone, or it is parked already)
+// answers ErrLoginExpired.
+func (db *DB) ParkLoginStart(s LoginStart, next string, now time.Time) error {
 	if !parkSteps[next] || s.stateHash == "" {
 		return fmt.Errorf("%w: only a consumed login start parks, at choose, code or connect", ErrBadRequest)
 	}
-	s.NextStep = next
+	s.NextStep, s.createdAt = next, now
 	err := db.write(func(tx *sql.Tx) error { return db.insertLoginStart(tx, s) })
 	if sqliteCode(err)&0xff == sqlite3.SQLITE_CONSTRAINT {
 		return ErrLoginExpired

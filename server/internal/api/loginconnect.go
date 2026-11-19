@@ -42,7 +42,8 @@ func (h *handler) identityTaken(p metadb.LoginProvider, subject, username string
 
 // bindConnect binds the person id names to the account username at the
 // login p, for a connect: refused no-access (with its reason) when the
-// account is gone or cannot sign in now (signInRefusal), and identity-taken
+// account is gone or cannot sign in now (signInRefusal, and again inside
+// the binding's transaction, metadb.BindIdentity), and identity-taken
 // when the person is bound to another account or the account to another
 // person at p. Binding the person the account is already bound to changes
 // nothing. The password gives way to the marker unless the account is an
@@ -64,6 +65,8 @@ func (h *handler) bindConnect(username string, p metadb.LoginProvider, id metadb
 	switch err := h.db.BindIdentity(id, true, now); {
 	case errors.Is(err, metadb.ErrIdentityTaken):
 		return h.identityTaken(p, id.Subject, u.Username)
+	case errors.Is(err, metadb.ErrInactive), errors.Is(err, metadb.ErrSignInOff):
+		return mintRefusal(err)
 	case errors.Is(err, metadb.ErrUserNotFound):
 		return noAccess("")
 	default:
@@ -78,30 +81,33 @@ func (h *handler) finishConnect(st metadb.LoginStart, p metadb.LoginProvider, id
 }
 
 // connectIdentity is POST /api/me/identities/{provider}/connect
-// {"dropPassword": bool, "parked": bool}, from a web session. A
-// non-administrator must send dropPassword true, the confirmation that the
-// password stops working (400 invalid otherwise); an administrator keeps the
-// password either way.
+// {"dropPassword": bool, "parked": bool, "currentPassword", "totp"}, from a
+// web session. A non-administrator must send dropPassword true, the
+// confirmation that the password stops working (400 invalid otherwise); an
+// administrator keeps the password either way.
 //
-// Without parked it starts a connect at the login: a start of purpose
-// connect naming the caller's account, capped and stored as a sign-in's
-// (beginLogin), the sign-in cookie set to its state, answered
+// Without parked it starts a connect at the login. A connect replaces the
+// password a non-administrator signs in with, so it asks what changing the
+// password asks: an account holding the marker has none to give
+// (provider-bound); then the caller's current password, and its code when
+// the account has a second factor (requireCurrentPasswordAndCode, after
+// the login is known to take a sign-in now, so that refusal spends no
+// code: provider-not-ready, or 404 for an unknown login). Only then is a
+// start of purpose connect naming the caller's account stored, capped as a
+// sign-in's (beginLogin), the sign-in cookie set to its state, answered
 // {"url": "<the provider's page>"} for the browser to go to. The callback
-// then binds the person (finishConnect) and lands on the account page. The
-// login must take a sign-in now (provider-not-ready otherwise; an unknown
-// one is 404).
+// then binds the person (finishConnect) and lands on the account page.
 //
 // With parked it binds, with no second trip to the provider, the person a
-// sign-in parked at "connect" under the request's sign-in cookie: the start
-// is spent first (one use; none, unknown or expired: 410 login-expired),
-// must be this route's login (400 login-mismatch) and the login must still
-// be ready; then bindConnect binds it to the caller. Every answer from the
-// spent start on drops the sign-in cookie; success is 204.
+// sign-in parked at "connect" under the request's sign-in cookie
+// (connectParked); it asks no password, since that flow has just signed in
+// with it.
 func (h *handler) connectIdentity(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	var req struct {
 		DropPassword bool `json:"dropPassword"`
 		Parked       bool `json:"parked"`
+		stepUpCreds
 	}
 	if !decodeJSONBody(w, r, 64<<10, &req) {
 		return
@@ -117,9 +123,20 @@ func (h *handler) connectIdentity(w http.ResponseWriter, r *http.Request) {
 		h.connectParked(w, r, u, now)
 		return
 	}
+	if u.SlackOnly() {
+		writeRefusal(w, h.providerBound(u.Username))
+		return
+	}
+	if req.CurrentPassword == "" {
+		writeStepUpRequired(w)
+		return
+	}
 	prov, _, p, err := h.readyLogin(r.PathValue("provider"))
 	if err != nil {
 		writeRefusal(w, err)
+		return
+	}
+	if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
 	authURL, state, err := h.beginLogin(r, prov, p, metadb.LoginStart{Purpose: purposeConnect, Username: u.Username}, now)
@@ -135,8 +152,35 @@ func (h *handler) connectIdentity(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"url": authURL})
 }
 
+// providerBound is the refusal of a plain connect for the account name,
+// which holds the marker: the bound login's label when it is bound, the bare
+// metadb.ErrProviderBound otherwise.
+func (h *handler) providerBound(name string) error {
+	id, err := h.db.IdentityOf(name)
+	if errors.Is(err, metadb.ErrNoSuchIdentity) {
+		return metadb.ErrProviderBound
+	}
+	if err != nil {
+		return err
+	}
+	p, err := h.db.LoginProvider(id.ProviderID)
+	if err != nil {
+		return err
+	}
+	return &metadb.ProviderBoundError{Label: p.Label}
+}
+
 // connectParked binds the person parked at "connect" under the request's
-// sign-in cookie to the caller u (connectIdentity with parked).
+// sign-in cookie to the caller u (connectIdentity with parked). The start is
+// spent first (one use; none, unknown or expired: 410 login-expired). It
+// asks no password again, so the caller's web session must have been signed
+// in at or after the second the start was parked (an "I already have an
+// account" answer, then the password sign-in): an older session is 410
+// login-expired. Sign-in times are kept to the second, so the park time is
+// compared at the second. The start must be this route's login (400
+// login-mismatch) and the login must still be ready; then bindConnect binds
+// the person to the caller. Every answer drops the sign-in cookie; success
+// is 204.
 func (h *handler) connectParked(w http.ResponseWriter, r *http.Request, u metadb.User, now time.Time) {
 	raw := loginCookieValue(r)
 	if raw == "" {
@@ -150,6 +194,10 @@ func (h *handler) connectParked(w http.ResponseWriter, r *http.Request, u metadb
 	}
 	if st.ProviderID != r.PathValue("provider") {
 		h.endLogin(w, "", errLoginMismatch)
+		return
+	}
+	if h.callerToken(r).CreatedAt.Before(st.StoredAt().Truncate(time.Second)) {
+		h.endLogin(w, "", metadb.ErrLoginExpired)
 		return
 	}
 	_, _, p, err := h.readyLogin(st.ProviderID)
@@ -179,7 +227,9 @@ func (h *handler) connectParked(w http.ResponseWriter, r *http.Request, u metadb
 // step-up-required); the login's directory calls the person a member now
 // (memberNow); and then the step-up is checked
 // (requireCurrentPasswordAndCode), so a refusal the request would get
-// anyway spends no code. The binding drops a non-administrator's password
+// anyway spends no code. An account suspended, expired or signed off when
+// the binding is written is 403 no-access with its reason. The binding
+// drops a non-administrator's password
 // (the marker) and keeps an administrator's; the account's tokens stay.
 // → 204.
 func (h *handler) linkUser(w http.ResponseWriter, r *http.Request) {
@@ -229,8 +279,11 @@ func (h *handler) linkUser(w http.ResponseWriter, r *http.Request) {
 	}
 	err = h.db.BindIdentity(metadb.Identity{ProviderID: p.ID, Subject: req.Subject, Username: target.Username},
 		!target.IsAdmin(), time.Now())
-	if errors.Is(err, metadb.ErrIdentityTaken) {
+	switch {
+	case errors.Is(err, metadb.ErrIdentityTaken):
 		err = h.identityTaken(p, req.Subject, target.Username)
+	case errors.Is(err, metadb.ErrInactive), errors.Is(err, metadb.ErrSignInOff):
+		err = mintRefusal(err)
 	}
 	if err != nil {
 		writeRefusal(w, err)

@@ -63,8 +63,10 @@ func (db *DB) IdentityOf(username string) (id Identity, err error) {
 	return id, err
 }
 
-// BindIdentity binds an existing account (ErrUserNotFound) to the subject at
-// the provider (ErrNoSuchProvider), stamped now. It answers ErrIdentityTaken
+// BindIdentity binds an existing account (ErrUserNotFound) that can sign in
+// at now (ErrInactive when it is suspended or expired, ErrSignInOff when its
+// sign-in is off, read in the binding transaction) to the subject at the
+// provider (ErrNoSuchProvider), stamped now. It answers ErrIdentityTaken
 // when the subject is bound to another account or the account is bound to
 // another subject of the provider; binding the same subject to the same
 // account again changes nothing. With dropPassword a non-administrator's
@@ -75,6 +77,12 @@ func (db *DB) BindIdentity(id Identity, dropPassword bool, now time.Time) error 
 		u, err := scanUser(tx, id.Username)
 		if err != nil {
 			return err
+		}
+		if !u.Active(now) {
+			return ErrInactive
+		}
+		if u.SignInOffAt != nil {
+			return ErrSignInOff
 		}
 		if err := providerExists(tx, id.ProviderID); err != nil {
 			return err

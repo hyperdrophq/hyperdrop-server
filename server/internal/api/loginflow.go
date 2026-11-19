@@ -625,7 +625,7 @@ func (h *handler) finishSignIn(w http.ResponseWriter, r *http.Request, st metadb
 		return noAccess(reasonNotPicked)
 	}
 	st.VerifiedSubject, st.VerifiedEmail, st.VerifiedName = idn.Subject, idn.Email, idn.DisplayName
-	if err := h.db.ParkLoginStart(st, "choose"); err != nil {
+	if err := h.db.ParkLoginStart(st, "choose", now); err != nil {
 		return err
 	}
 	toWebClient(w, r, "/sign-in?step=choose")
@@ -651,7 +651,7 @@ func (h *handler) signInBound(w http.ResponseWriter, r *http.Request, st metadb.
 	name := u.Username
 	park := func() error {
 		st.Username, st.VerifiedSubject = name, id.Subject
-		if err := h.db.ParkLoginStart(st, "code"); err != nil {
+		if err := h.db.ParkLoginStart(st, "code", now); err != nil {
 			return err
 		}
 		toWebClient(w, r, "/sign-in?step=code")
@@ -751,7 +751,7 @@ func (h *handler) loginChoose(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !*req.Create {
-		if err := h.db.ParkLoginStart(st, "connect"); err != nil {
+		if err := h.db.ParkLoginStart(st, "connect", now); err != nil {
 			h.endLogin(w, "", err)
 			return
 		}

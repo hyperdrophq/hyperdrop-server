@@ -46,7 +46,7 @@ func TestAStartIsOneUse(t *testing.T) {
 		t.Fatal(err)
 	}
 	consumed.VerifiedSubject, consumed.VerifiedEmail, consumed.VerifiedName = "U1", "anna@example.test", "Anna"
-	if err := db.ParkLoginStart(consumed, "code"); err != nil {
+	if err := db.ParkLoginStart(consumed, "code", loginNow.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.ConsumeLoginStart("state-3", loginNow.Add(2*time.Minute)); !errors.Is(err, ErrLoginExpired) {
@@ -78,7 +78,7 @@ func TestAParkedStartAtChoiceIsTakenOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.ParkLoginStart(s, "choose"); err != nil {
+	if err := db.ParkLoginStart(s, "choose", loginNow.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.TakeParkedStart("state-1", "code", loginNow); !errors.Is(err, ErrLoginExpired) {
@@ -148,7 +148,7 @@ func TestAStartParksOnlyAtANamedStep(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, next := range []string{"", "sign-in", "Code", "anything"} {
-		if err := db.ParkLoginStart(s, next); !errors.Is(err, ErrBadRequest) {
+		if err := db.ParkLoginStart(s, next, loginNow.Add(time.Minute)); !errors.Is(err, ErrBadRequest) {
 			t.Errorf("park at %q: err = %v, want ErrBadRequest", next, err)
 		}
 	}
@@ -158,7 +158,7 @@ func TestAStartParksOnlyAtANamedStep(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := db.ParkLoginStart(s, next); err != nil {
+		if err := db.ParkLoginStart(s, next, loginNow.Add(time.Minute)); err != nil {
 			t.Errorf("park at %q: %v", next, err)
 		}
 	}
@@ -180,7 +180,7 @@ func TestParkingAStartThatCannotBeStoredIsExpired(t *testing.T) {
 	if err := db.DeleteUser("anna"); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.ParkLoginStart(s, "code"); !errors.Is(err, ErrLoginExpired) {
+	if err := db.ParkLoginStart(s, "code", loginNow.Add(time.Minute)); !errors.Is(err, ErrLoginExpired) {
 		t.Fatalf("park for a deleted account: err = %v, want ErrLoginExpired", err)
 	}
 
@@ -189,10 +189,10 @@ func TestParkingAStartThatCannotBeStoredIsExpired(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.ParkLoginStart(s, "choose"); err != nil {
+	if err := db.ParkLoginStart(s, "choose", loginNow.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.ParkLoginStart(s, "connect"); !errors.Is(err, ErrLoginExpired) {
+	if err := db.ParkLoginStart(s, "connect", loginNow.Add(time.Minute)); !errors.Is(err, ErrLoginExpired) {
 		t.Fatalf("park a parked start again: err = %v, want ErrLoginExpired", err)
 	}
 
@@ -204,7 +204,7 @@ func TestParkingAStartThatCannotBeStoredIsExpired(t *testing.T) {
 	if err := db.DeleteLoginProvider(p.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.ParkLoginStart(s, "choose"); !errors.Is(err, ErrLoginExpired) {
+	if err := db.ParkLoginStart(s, "choose", loginNow.Add(time.Minute)); !errors.Is(err, ErrLoginExpired) {
 		t.Fatalf("park for a deleted provider: err = %v, want ErrLoginExpired", err)
 	}
 }
@@ -253,5 +253,30 @@ func TestTheLiveStartsAreCapped(t *testing.T) {
 	if _, err := db.CreateLoginStart(LoginStart{ProviderID: p.ID, Nonce: "n", Purpose: "sign-in"}, "state-y",
 		loginNow.Add(LoginStartTTL)); err != nil {
 		t.Fatalf("a start once the others expired: %v", err)
+	}
+}
+
+// A parked start is stamped with when it was parked, and keeps its expiry.
+func TestParkingStampsTheParkTime(t *testing.T) {
+	db := openTest(t)
+	p := newProvider(t, db)
+	created := newStart(t, db, p.ID, "state-1")
+	if !created.StoredAt().Equal(loginNow) {
+		t.Fatalf("a new start was stored at %v, want %v", created.StoredAt(), loginNow)
+	}
+	s, err := db.ConsumeLoginStart("state-1", loginNow.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	parkedAt := loginNow.Add(3 * time.Minute)
+	if err := db.ParkLoginStart(s, "connect", parkedAt); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.TakeParkedStart("state-1", "connect", loginNow.Add(4*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.StoredAt().Equal(parkedAt) || !got.ExpiresAt.Equal(created.ExpiresAt) {
+		t.Fatalf("the parked start: stored at %v expiring %v, want %v and %v", got.StoredAt(), got.ExpiresAt, parkedAt, created.ExpiresAt)
 	}
 }

@@ -423,7 +423,7 @@ func TestAnIdentitySignInSpendsItsParkedStartOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Username, s.VerifiedSubject = "alice", "U1"
-	if err := db.ParkLoginStart(s, "code"); err != nil {
+	if err := db.ParkLoginStart(s, "code", loginNow.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	in := IdentitySignIn{ProviderID: p.ID, Subject: "U1", Username: "alice", StartID: s.ID, Label: "web"}
@@ -454,5 +454,35 @@ func TestAnIdentitySignInSpendsItsParkedStartOnce(t *testing.T) {
 	}
 	if len(u.Tokens) != 1 {
 		t.Fatalf("alice holds %d sessions, want 1", len(u.Tokens))
+	}
+}
+
+// A bind reads in its own transaction whether the account can sign in, so a
+// suspension or a sign-in turned off just before it refuses the bind.
+func TestBindRefusesAnAccountThatCannotSignIn(t *testing.T) {
+	db := openTest(t)
+	p := newProvider(t, db)
+	mustUser(t, db, "alice")
+	mustUser(t, db, "bob")
+	off := true
+	if _, err := db.UpdateUser("alice", Settings{Disabled: &off}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "alice"}, true, loginNow); !errors.Is(err, ErrInactive) {
+		t.Fatalf("bind to a suspended account: err = %v, want ErrInactive", err)
+	}
+	if err := db.SetSignInOff("bob", true, loginNow); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U2", Username: "bob"}, true, loginNow); !errors.Is(err, ErrSignInOff) {
+		t.Fatalf("bind to an account signed off: err = %v, want ErrSignInOff", err)
+	}
+	for _, name := range []string{"alice", "bob"} {
+		if _, err := db.IdentityOf(name); !errors.Is(err, ErrNoSuchIdentity) {
+			t.Fatalf("%s is bound after a refused bind: %v", name, err)
+		}
+	}
+	if u, _ := db.User("alice"); u.SlackOnly() {
+		t.Fatal("a refused bind dropped the password")
 	}
 }
