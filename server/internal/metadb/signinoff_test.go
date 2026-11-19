@@ -55,12 +55,10 @@ func TestSignInOffDeletesTokensAndKeepsLinks(t *testing.T) {
 func TestSignInOffRefusesEveryMint(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
-	tok, err := db.MintToken("alice", "phone")
-	if err != nil {
+	if _, err := db.MintToken("alice", "phone"); err != nil {
 		t.Fatal(err)
 	}
 	approver := tokenByLabel(t, db, "phone")
-	_ = tok
 	invite, err := db.MintInvite("alice")
 	if err != nil {
 		t.Fatal(err)
@@ -124,24 +122,60 @@ func TestSignInOffRefusesEveryMint(t *testing.T) {
 	}
 }
 
-func TestSignInOffRefusesAnInviteAndAnApprovalAlreadyInTheRow(t *testing.T) {
+func TestSignInOffRefusesWhatARowAlreadyInPlaceWouldMint(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
 	if err := db.SetSignInOff("alice", true, at); err != nil {
 		t.Fatal(err)
 	}
+	// The rows below stand for state left in place after sign-in went off.
 	execRaw(t, db, `UPDATE users SET invite_hash = ?, invite_expires_at = ? WHERE username = 'alice'`,
 		TokenHash("hd_i_planted"), toNS(at.Add(time.Hour)))
+	execRaw(t, db, `INSERT INTO tokens(id, username, sha256, label, created_at) VALUES('apv', 'alice', 'h-apv', 'phone', 1)`)
+
 	if _, _, err := db.SpendInvite("hd_i_planted", "x", at); !errors.Is(err, ErrSignInOff) {
 		t.Fatalf("SpendInvite: err = %v, want ErrSignInOff", err)
 	}
-	mustUser(t, db, "bob")
-	approver := mintedToken(t, db, "bob")
-	if err := db.SetSignInOff("bob", true, at); err != nil {
+	if _, _, err := db.MintWebSessionApprovedBy("alice", "apv", "x", at); !errors.Is(err, ErrSignInOff) {
+		t.Fatalf("MintWebSessionApprovedBy: err = %v, want ErrSignInOff", err)
+	}
+	if _, _, err := db.MintDesktopSignIn("alice", "apv", "Mac", "macos", "m", at); !errors.Is(err, ErrSignInOff) {
+		t.Fatalf("MintDesktopSignIn: err = %v, want ErrSignInOff", err)
+	}
+	execRaw(t, db, `INSERT INTO device_links(id, username, minted_by_token, secret_hash, minted_addr, state, expires_at,
+		window_ends_at, created_at, claim_id, claim_poll_hash, claim_label, claim_platform)
+		VALUES('lnk', 'alice', 'apv', 's-hash', 'm', 'approved', ?, ?, 1, 'clm', ?, 'Pixel', 'android')`,
+		toNS(at.Add(time.Hour)), toNS(at.Add(time.Hour)), TokenHash("poll"))
+	if _, _, _, err := db.SpendDeviceLink("clm", "poll", at); !errors.Is(err, ErrSignInOff) {
+		t.Fatalf("SpendDeviceLink: err = %v, want ErrSignInOff", err)
+	}
+	if n := tokenRows(t, db, "alice"); n != 1 {
+		t.Fatalf("a refused mint left %d tokens besides the planted one", n-1)
+	}
+}
+
+func TestAnAdminWithoutAPasswordDoesNotCountAsAbleToSignIn(t *testing.T) {
+	db := openTest(t)
+	for _, n := range []string{"boss", "deputy"} {
+		if _, err := db.CreateUser(n, "a-fine-password", RoleAdmin, Settings{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.SetSignInOff("boss", true, at); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := db.MintWebSessionApprovedBy("bob", approver, "x", at); !errors.Is(err, ErrNoSuchToken) && !errors.Is(err, ErrSignInOff) {
-		t.Fatalf("MintWebSessionApprovedBy: err = %v", err)
+	if err := db.SetSignInOff("boss", false, at); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetSignInOff("deputy", true, at); !errors.Is(err, ErrLastAdmin) {
+		t.Fatalf("boss holds only the marker: err = %v, want ErrLastAdmin", err)
+	}
+	pw := "another-password"
+	if _, err := db.UpdateUser("boss", Settings{Password: &pw}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetSignInOff("deputy", true, at); err != nil {
+		t.Fatalf("boss has a password again: %v", err)
 	}
 }
 

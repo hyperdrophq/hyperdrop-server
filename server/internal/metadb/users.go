@@ -179,7 +179,7 @@ func scanUser(tx *sql.Tx, name string) (User, error) {
 		return User{}, err
 	}
 	rows, err := tx.Query(`SELECT `+strings.Join(tokenCols, ", ")+tokensOf, name)
-	if err != nil && strings.Contains(err.Error(), "no such column") {
+	if noSuchColumn(err) {
 		// A volume opened as is may predate the additive token columns
 		// (asIsTokenCols). The serving path never meets this, so it pays
 		// for no schema probe.
@@ -214,12 +214,14 @@ func scanUser(tx *sql.Tx, name string) (User, error) {
 var ErrLastAdmin = errors.New("this would leave the server without an active administrator")
 
 // adminStanding counts the admins other than except that are active at now
-// and able to sign in (their sign-in is not off) and, of those, the ones
-// whose access never expires.
+// and able to sign in (their sign-in is not off and they hold a password of
+// their own, not the marker) and, of those, the ones whose access never
+// expires.
 func adminStanding(tx *sql.Tx, now time.Time, except string) (c adminCount, err error) {
 	const query = `SELECT count(*), coalesce(sum(account_expires_at IS NULL), 0) FROM users
-		WHERE role = ? AND disabled = 0 AND (account_expires_at IS NULL OR account_expires_at > ?) AND username <> ?`
-	args := []any{RoleAdmin, toNS(now), except}
+		WHERE role = ? AND disabled = 0 AND (account_expires_at IS NULL OR account_expires_at > ?) AND username <> ?
+		AND password_hash <> ?`
+	args := []any{RoleAdmin, toNS(now), except, ProviderPasswordMarker}
 	err = tx.QueryRow(query+` AND sign_in_off_at IS NULL`, args...).Scan(&c.active, &c.lasting)
 	if noSuchColumn(err) {
 		err = tx.QueryRow(query, args...).Scan(&c.active, &c.lasting)
