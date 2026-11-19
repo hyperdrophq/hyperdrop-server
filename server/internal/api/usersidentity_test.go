@@ -261,11 +261,15 @@ func TestRequireTwoFactorSkipsABoundUser(t *testing.T) {
 		t.Fatal("a bound account holding a password does not owe a second factor")
 	}
 
-	// A bound administrator without a second factor: held.
+	// A bound administrator, which always holds a password, without a
+	// second factor: held.
 	clearSeededAdminTOTP(t, s.f.db)
 	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: boss.ID, Username: metadb.DefaultAdminName},
 		false, time.Now()); err != nil {
 		t.Fatal(err)
+	}
+	if u, err := s.f.db.User(metadb.DefaultAdminName); err != nil || u.SlackOnly() {
+		t.Fatalf("the bound admin = marker %v, %v; want a password", u.SlackOnly(), err)
 	}
 	wantSetupRequired(t, "a bound admin's share", doReq(t, s.f.h, "POST", "/api/shares", testToken, `{"name":"z"}`))
 }
@@ -337,5 +341,119 @@ func TestDemotingABoundAdminDropsThePassword(t *testing.T) {
 	}
 	if u, err := s.f.db.User("plain"); err != nil || u.SlackOnly() {
 		t.Fatalf("plain = marker %v, %v; want the password kept", u.SlackOnly(), err)
+	}
+}
+
+// turnOff turns name's sign-in off as the seeded admin, with a step-up.
+func turnOff(t *testing.T, h http.Handler, name string) {
+	t.Helper()
+	if rec := doReq(t, h, "PATCH", "/api/users/"+name, testToken, signInOffBody(t, true)); rec.Code != http.StatusOK {
+		t.Fatalf("turning %s's sign-in off = %d %s", name, rec.Code, rec.Body)
+	}
+}
+
+// wantBackOnNeedsAPassword turns name, an administrator whose sign-in is
+// off, back on: without a password the edit is refused 409 provider-bound
+// with message, before the step-up (the code sent is not spent) and with
+// it; with a password in the same edit it goes through, and the password
+// signs the account in.
+func wantBackOnNeedsAPassword(t *testing.T, h http.Handler, name, message string) {
+	t.Helper()
+	stepUp := adminStepUp(t)
+	for _, body := range []string{`{"signInOff":false}`, `{"signInOff":false` + stepUp + `}`} {
+		rec := doReq(t, h, "PATCH", "/api/users/"+name, testToken, body)
+		if rec.Code != http.StatusConflict || errCode(t, rec.Body.String()) != "provider-bound" ||
+			!strings.Contains(rec.Body.String(), message) {
+			t.Fatalf("an admin back on without a password (%s) = %d %s, want 409 provider-bound saying %q", body, rec.Code, rec.Body, message)
+		}
+	}
+	rec := doReq(t, h, "PATCH", "/api/users/"+name, testToken, `{"signInOff":false,"password":"`+name+`-new-pw"`+stepUp+`}`)
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"signInOff"`) {
+		t.Fatalf("an admin back on with a password, on the code the refusals left unspent = %d %s", rec.Code, rec.Body)
+	}
+	if _, code := login(t, h, name, name+"-new-pw"); code != http.StatusOK {
+		t.Fatalf("the admin's new password = %d, want 200", code)
+	}
+}
+
+func TestTurningAnAdminBackOnNeedsAPassword(t *testing.T) {
+	h, db, _ := newMultiUserAPI(t)
+	if _, err := db.CreateUser("boss", "boss-long-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	turnOff(t, h, "boss")
+	wantBackOnNeedsAPassword(t, h, "boss", "This account signs in with a company login.")
+	u, err := db.User("boss")
+	if err != nil || !u.IsAdmin() || u.SlackOnly() || u.SignInOffAt != nil {
+		t.Fatalf("boss = role %q marker %v off %v, %v", u.Role, u.SlackOnly(), u.SignInOffAt, err)
+	}
+	// boss counts as an admin able to sign in again: the seeded admin's
+	// sign-in can go.
+	if err := db.SetSignInOff(metadb.DefaultAdminName, true, time.Now()); err != nil {
+		t.Fatalf("turning the other admin off once boss is back: %v", err)
+	}
+}
+
+// A bound administrator turned back on gets a password too: the company
+// login is not its only way in.
+func TestTurningABoundAdminBackOnNeedsAPassword(t *testing.T) {
+	s := newSlackFlow(t, false)
+	if _, err := s.f.db.CreateUser("boss", "boss-long-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: boss.ID, Username: "boss"}, false, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	turnOff(t, s.f.h, "boss")
+	wantBackOnNeedsAPassword(t, s.f.h, "boss", "This account signs in with "+providerLabel+".")
+	if u, err := s.f.db.User("boss"); err != nil || !u.IsAdmin() || u.SlackOnly() {
+		t.Fatalf("boss = role %q marker %v, %v; want an admin with a password", u.Role, u.SlackOnly(), err)
+	}
+}
+
+// Asking for the state an account is already in changes nothing and asks
+// for no step-up.
+func TestSignInOffOfAnAccountAlreadyOffChangesNothing(t *testing.T) {
+	h, db, _ := newMultiUserAPI(t)
+	seedUser(t, db, "alice")
+	at := time.Now().Add(-time.Hour).Truncate(time.Second)
+	if err := db.SetSignInOff("alice", true, at); err != nil {
+		t.Fatal(err)
+	}
+	rec := doReq(t, h, "PATCH", "/api/users/alice", testToken, `{"signInOff":true}`)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"signInOff":true`) {
+		t.Fatalf("sign-in off of an account already off = %d %s, want 200", rec.Code, rec.Body)
+	}
+	if u, err := db.User("alice"); err != nil || u.SignInOffAt == nil || !u.SignInOffAt.Equal(at) {
+		t.Fatalf("alice = off %v, %v; want off since %v", u.SignInOffAt, err, at)
+	}
+}
+
+func TestCreatingAnAccountRefusesSignInOff(t *testing.T) {
+	h := newTestAPI(t)
+	rec := doReq(t, h, "POST", "/api/users", testToken, `{"username":"dave","quotaBytes":0,"signInOff":true`+adminStepUp(t)+`}`)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "signInOff") {
+		t.Fatalf("a create naming signInOff = %d %s, want 400 naming the field", rec.Code, rec.Body)
+	}
+}
+
+// An invite redeemed for an account whose sign-in is off is refused
+// sign-in-off. Turning sign-in off clears the account's invite, so the row
+// is written directly to hold both.
+func TestAnInviteOfAnAccountWhoseSignInIsOffIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	h := New(testBackendAt(t, dir), "2.0.0", testDomain(t), nil)
+	rec := doReq(t, h, "POST", "/api/users", testToken, `{"username":"dave","quotaBytes":0`+adminStepUp(t)+`}`)
+	var out struct {
+		InviteToken string `json:"inviteToken"`
+	}
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create = %d %s", rec.Code, rec.Body)
+	}
+	unmarshal(t, rec, &out)
+	execRaw(t, dir, `UPDATE users SET sign_in_off_at = ? WHERE username = 'dave'`, time.Now().UnixNano())
+	rec = doReq(t, h, "POST", "/api/auth/invite", "", `{"token":"`+out.InviteToken+`"}`)
+	if rec.Code != http.StatusConflict || errCode(t, rec.Body.String()) != "sign-in-off" {
+		t.Fatalf("an invite of an account whose sign-in is off = %d %s, want 409 sign-in-off", rec.Code, rec.Body)
 	}
 }

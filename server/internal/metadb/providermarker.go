@@ -72,11 +72,13 @@ func refuseBoundRow(tx *sql.Tx, name, hash, role string) error {
 	return &ProviderBoundError{Label: label}
 }
 
-// refuseMarkerPromotion refuses making name an administrator while it holds
-// the marker and no password arrives with the role: an administrator always
-// has a password of its own. The refusal carries the provider's label when
-// the account is bound, and is the bare ErrProviderBound otherwise.
-func refuseMarkerPromotion(tx *sql.Tx, name string) error {
+// refuseMarkerAdmin refuses a write that leaves name an administrator able
+// to sign in while it holds the marker and no password arrives in the same
+// write (a promotion, or its sign-in turned back on): an administrator
+// always has a password of its own. The refusal carries the provider's
+// label when the account is bound, and is the bare ErrProviderBound
+// otherwise.
+func refuseMarkerAdmin(tx *sql.Tx, name string) error {
 	var hash string
 	err := tx.QueryRow(`SELECT password_hash FROM users WHERE username = ?`, name).Scan(&hash)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -122,11 +124,12 @@ func dropDemotedPassword(tx *sql.Tx, name string) error {
 	return clearInvite(tx, name)
 }
 
-// PromotionRefusal answers what making name an administrator without a
-// password would be refused for (refuseMarkerPromotion), so a caller can
-// ask before spending anything; nil when it would not be.
-func (db *DB) PromotionRefusal(name string) error {
-	return db.read(func(tx *sql.Tx) error { return refuseMarkerPromotion(tx, name) })
+// MarkerAdminRefusal answers what leaving name an administrator able to
+// sign in without giving it a password would be refused for
+// (refuseMarkerAdmin), so a caller can ask before spending anything; nil
+// when it would not be.
+func (db *DB) MarkerAdminRefusal(name string) error {
+	return db.read(func(tx *sql.Tx) error { return refuseMarkerAdmin(tx, name) })
 }
 
 // HasIdentity reports whether the account has an identity at a company

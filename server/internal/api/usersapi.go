@@ -377,6 +377,9 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 		s.Password = &password
 	}
 	s.SignInOff = req.SignInOff
+	// A sign-in state judged unchanged, in an edit that checked no step-up,
+	// is refused by the write if the row has moved since.
+	s.SignInOffUnstepped = req.SignInOff != nil && !stepUp && !setsPassword
 	// A password set or a lock-out that needed no step-up was decided on a
 	// role read before this write; the write refuses it when the row is an
 	// admin by then (a promotion landing in between).
@@ -423,10 +426,11 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 // knownEditRefusal answers what an edit of current would be refused for
 // in its write whatever the caller's step-up: turning off the sign-in of an
 // administrator whose standing the server needs (409 last-admin, the
-// question a delete asks), promoting an account that holds the password
-// marker without giving it a password (409 provider-bound), and a password
-// for an account whose sign-in is off and stays off (409 sign-in-off). The
-// write asks each again.
+// question a delete asks), leaving an account holding the password marker
+// an administrator able to sign in without giving it a password (a
+// promotion, or an administrator's sign-in turned back on: 409
+// provider-bound), and a password for an account whose sign-in is off and
+// stays off (409 sign-in-off). The write asks each again.
 func (h *handler) knownEditRefusal(current metadb.User, role *string, signInOff *bool, setsPassword bool) error {
 	off := current.SignInOffAt != nil
 	if signInOff != nil && *signInOff && !off && current.IsAdmin() {
@@ -434,8 +438,11 @@ func (h *handler) knownEditRefusal(current metadb.User, role *string, signInOff 
 			return err
 		}
 	}
-	if role != nil && *role == metadb.RoleAdmin && !current.IsAdmin() && !setsPassword && current.SlackOnly() {
-		if err := h.db.PromotionRefusal(current.Username); err != nil {
+	promotes := role != nil && *role == metadb.RoleAdmin && !current.IsAdmin()
+	stays := current.IsAdmin() && (role == nil || *role == metadb.RoleAdmin)
+	turnsOn := off && signInOff != nil && !*signInOff
+	if (promotes || (stays && turnsOn)) && !setsPassword && current.SlackOnly() {
+		if err := h.db.MarkerAdminRefusal(current.Username); err != nil {
 			return err
 		}
 	}

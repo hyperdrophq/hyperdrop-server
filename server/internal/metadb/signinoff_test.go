@@ -164,18 +164,53 @@ func TestAnAdminWithoutAPasswordDoesNotCountAsAbleToSignIn(t *testing.T) {
 	if err := db.SetSignInOff("boss", true, at); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.SetSignInOff("boss", false, at); err != nil {
-		t.Fatal(err)
-	}
 	if err := db.SetSignInOff("deputy", true, at); !errors.Is(err, ErrLastAdmin) {
 		t.Fatalf("boss holds only the marker: err = %v, want ErrLastAdmin", err)
 	}
-	pw := "another-password"
-	if _, err := db.UpdateUser("boss", Settings{Password: &pw}); err != nil {
-		t.Fatal(err)
+	// Turned back on without a password, boss would be an administrator with
+	// none: refused, and boss stays off.
+	if err := db.SetSignInOff("boss", false, at); !errors.Is(err, ErrProviderBound) {
+		t.Fatalf("boss back on without a password: err = %v, want ErrProviderBound", err)
+	}
+	if u, err := db.User("boss"); err != nil || u.SignInOffAt == nil {
+		t.Fatalf("boss = off %v, %v; want still off", u.SignInOffAt, err)
+	}
+	on, pw := false, "another-password"
+	if _, err := db.UpdateUser("boss", Settings{SignInOff: &on, Password: &pw}); err != nil {
+		t.Fatalf("boss back on with a password: %v", err)
 	}
 	if err := db.SetSignInOff("deputy", true, at); err != nil {
 		t.Fatalf("boss has a password again: %v", err)
+	}
+
+	// An administrator whose row holds the marker with its sign-in on does
+	// not count either.
+	if _, err := db.CreateUser("third", "a-fine-password", RoleAdmin, Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	execRaw(t, db, `UPDATE users SET password_hash = ? WHERE username = 'boss'`, ProviderPasswordMarker)
+	if err := db.SetSignInOff("third", true, at); !errors.Is(err, ErrLastAdmin) {
+		t.Fatalf("boss holds only the marker again: err = %v, want ErrLastAdmin", err)
+	}
+}
+
+// A sign-in state an edit judged unchanged is refused ErrStepUpRequired
+// when the row has moved by the write, and applies when it has not.
+func TestAnUnsteppedSignInStateMustBeTheRows(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	off := true
+	if _, err := db.UpdateUser("alice", Settings{SignInOff: &off, SignInOffUnstepped: true}); !errors.Is(err, ErrStepUpRequired) {
+		t.Fatalf("an unstepped turn-off of an account that is on: err = %v, want ErrStepUpRequired", err)
+	}
+	if u, _ := db.User("alice"); u.SignInOffAt != nil {
+		t.Fatal("the refused edit turned alice off")
+	}
+	if err := db.SetSignInOff("alice", true, at); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.UpdateUser("alice", Settings{SignInOff: &off, SignInOffUnstepped: true}); err != nil {
+		t.Fatalf("an unstepped turn-off of an account already off: %v", err)
 	}
 }
 

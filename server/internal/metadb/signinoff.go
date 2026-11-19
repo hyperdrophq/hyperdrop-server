@@ -50,13 +50,16 @@ func refuseSignInOff(tx *sql.Tx, name string) error {
 	return nil
 }
 
-// SetSignInOff turns an account's sign-in off or back on (setSignInOff).
+// SetSignInOff turns an account's sign-in off or back on (setSignInOff),
+// with no password: an administrator holding the marker is turned back on
+// with one, through an edit setting Settings.SignInOff and Settings.Password
+// together.
 func (db *DB) SetSignInOff(name string, off bool, now time.Time) error {
 	return db.write(func(tx *sql.Tx) error {
 		if _, err := scanUser(tx, name); err != nil {
 			return err
 		}
-		return setSignInOff(tx, name, off, now)
+		return setSignInOff(tx, name, off, false, now)
 	})
 }
 
@@ -71,10 +74,23 @@ func (db *DB) SetSignInOff(name string, off bool, now time.Time) error {
 // administrator able to sign in. The account stays active, so its share
 // links keep serving.
 //
-// On clears the column and nothing else: the account holds the marker until
-// an invite or a password gives it a way in.
-func setSignInOff(tx *sql.Tx, name string, off bool, now time.Time) error {
+// On clears the column and nothing else: a non-administrator holds the
+// marker until an invite or a password gives it a way in, or signs in with
+// its company login. An administrator holding the marker is turned on only
+// when withPassword says a password is set in the same transaction, and is
+// refused ErrProviderBound otherwise (refuseMarkerAdmin), since an
+// administrator always has a password of its own.
+func setSignInOff(tx *sql.Tx, name string, off, withPassword bool, now time.Time) error {
 	if !off {
+		var role string
+		if err := tx.QueryRow(`SELECT role FROM users WHERE username = ?`, name).Scan(&role); err != nil {
+			return err
+		}
+		if role == RoleAdmin && !withPassword {
+			if err := refuseMarkerAdmin(tx, name); err != nil {
+				return err
+			}
+		}
 		_, err := tx.Exec(`UPDATE users SET sign_in_off_at = NULL WHERE username = ?`, name)
 		return err
 	}

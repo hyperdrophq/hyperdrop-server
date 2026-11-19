@@ -83,9 +83,15 @@ type Settings struct {
 	SourceRoots        *[]string
 	Role               *string
 	// SignInOff turns the account's sign-in off or back on (setSignInOff),
-	// before Password is set, so one edit can turn it on and give the
-	// account a password.
+	// in the transaction that sets Password, so one edit can turn it on and
+	// give the account a password; an administrator holding the marker is
+	// turned on only with one.
 	SignInOff *bool
+	// SignInOffUnstepped says SignInOff was judged to change nothing, so it
+	// was decided without the caller's step-up: a SignInOff that would
+	// change the row's state when the write runs is refused
+	// ErrStepUpRequired.
+	SignInOffUnstepped bool
 	// Password sets a new password, which signs out every device and clears
 	// the account's invite (setPassword), in the transaction that applies
 	// the rest, so an edit that cannot set it changes nothing.
@@ -292,7 +298,7 @@ func writeSettings(tx *sql.Tx, name string, s Settings) error {
 			return fmt.Errorf("%w: role %q", ErrBadRequest, *s.Role)
 		}
 		if *s.Role == RoleAdmin && s.Password == nil {
-			if err := refuseMarkerPromotion(tx, name); err != nil {
+			if err := refuseMarkerAdmin(tx, name); err != nil {
 				return err
 			}
 		}
@@ -341,7 +347,16 @@ func writeSettings(tx *sql.Tx, name string, s Settings) error {
 		}
 	}
 	if s.SignInOff != nil {
-		if err := setSignInOff(tx, name, *s.SignInOff, time.Now()); err != nil {
+		if s.SignInOffUnstepped {
+			off, err := signInOffAtTx(tx, name)
+			if err != nil {
+				return err
+			}
+			if *s.SignInOff != (off != nil) {
+				return ErrStepUpRequired
+			}
+		}
+		if err := setSignInOff(tx, name, *s.SignInOff, s.Password != nil, time.Now()); err != nil {
 			return err
 		}
 	}
