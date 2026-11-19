@@ -93,7 +93,7 @@ func TestTwoFinishesOfOnePickMakeOneAccount(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			_, _, errs[i] = db.CreateBoundAccount(NewBoundAccount{ProviderID: p.ID, PickKey: "U1", QuotaBytes: 1 << 20,
-				Identity: Identity{Subject: "U1", DisplayName: "Anna Smith"}, Session: &NewWebSession{Label: "Safari"}}, time.Now())
+				Identity: Identity{Subject: "U1", DisplayName: "Anna Smith"}, Session: &NewWebSession{Label: "Safari"}}, loginNow.Add(time.Minute))
 		}(i)
 	}
 	wg.Wait()
@@ -262,7 +262,7 @@ func TestNotAMemberRevokes(t *testing.T) {
 	if _, err := db.MintToken("alice", "Mac"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.MintWebSession("alice", "Safari", false, time.Now()); err != nil {
+	if _, err := db.MintWebSession("alice", "Safari", false, loginNow.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	share := mustShare(t, db, CreateOptions{Name: "report", Owner: "alice"})
@@ -276,7 +276,7 @@ func TestNotAMemberRevokes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !u.Active(time.Now()) {
+	if !u.Active(loginNow.Add(time.Hour)) {
 		t.Fatal("the account is no longer active")
 	}
 	if _, err := db.Share(share.ID); err != nil {
@@ -343,8 +343,9 @@ func TestDueForCheckSkipsAccountsWithoutSessions(t *testing.T) {
 }
 
 // boundAlice is alice bound to subject U1 at a provider, keeping her
-// password, with a confirmed second factor when withFactor; it answers the
-// provider, the factor's secret and its recovery codes.
+// password, with a confirmed second factor when withFactor (confirmed at
+// loginNow); it answers the provider, the factor's secret and its recovery
+// codes.
 func boundAlice(t *testing.T, db *DB, withFactor bool) (LoginProvider, string, []string) {
 	t.Helper()
 	p := newProvider(t, db)
@@ -359,8 +360,7 @@ func boundAlice(t *testing.T, db *DB, withFactor bool) (LoginProvider, string, [
 	if err != nil {
 		t.Fatal(err)
 	}
-	now := time.Now()
-	codes, err := db.ConfirmTOTP("alice", codeAt(t, secret, now), now)
+	codes, err := db.ConfirmTOTP("alice", codeAt(t, secret, loginNow), loginNow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -426,7 +426,7 @@ func TestAnIdentitySignInSpendsItsParkedStartOnce(t *testing.T) {
 	db := openTest(t)
 	p, secret, codes := boundAlice(t, db, true)
 	newStart(t, db, p.ID, "state-1")
-	s, err := db.ConsumeLoginStart("state-1", time.Now())
+	s, err := db.ConsumeLoginStart("state-1", loginNow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -435,25 +435,25 @@ func TestAnIdentitySignInSpendsItsParkedStartOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	in := IdentitySignIn{ProviderID: p.ID, Subject: "U1", Username: "alice", StartID: s.ID, Label: "web"}
-	if _, _, err := db.MintWebSessionForIdentity(in, time.Now()); !errors.Is(err, ErrTOTPRequired) {
+	if _, _, err := db.MintWebSessionForIdentity(in, loginNow.Add(time.Minute)); !errors.Is(err, ErrTOTPRequired) {
 		t.Fatalf("no code: err = %v, want ErrTOTPRequired", err)
 	}
 	in.Code = "000000"
-	if _, _, err := db.MintWebSessionForIdentity(in, time.Now()); !errors.Is(err, ErrTOTPInvalid) {
+	if _, _, err := db.MintWebSessionForIdentity(in, loginNow.Add(time.Minute)); !errors.Is(err, ErrTOTPInvalid) {
 		t.Fatalf("a wrong code: err = %v, want ErrTOTPInvalid", err)
 	}
-	if _, err := db.TakeParkedStart("state-1", "code", time.Now()); err != nil {
+	if _, err := db.TakeParkedStart("state-1", "code", loginNow.Add(time.Minute)); err != nil {
 		t.Fatalf("the start after a wrong code: %v", err)
 	}
-	in.Code = codeAt(t, secret, time.Now().Add(30*time.Second))
-	if _, raw, err := db.MintWebSessionForIdentity(in, time.Now()); err != nil || raw == "" {
+	in.Code = codeAt(t, secret, loginNow.Add(time.Minute))
+	if _, raw, err := db.MintWebSessionForIdentity(in, loginNow.Add(time.Minute)); err != nil || raw == "" {
 		t.Fatalf("the right code: %q, %v", raw, err)
 	}
 	in.Code = codes[0]
-	if _, _, err := db.MintWebSessionForIdentity(in, time.Now()); !errors.Is(err, ErrLoginExpired) {
+	if _, _, err := db.MintWebSessionForIdentity(in, loginNow.Add(time.Minute)); !errors.Is(err, ErrLoginExpired) {
 		t.Fatalf("a second right code: err = %v, want ErrLoginExpired", err)
 	}
-	if err := db.VerifySecondFactor("alice", codes[0], time.Now()); err != nil {
+	if err := db.VerifySecondFactor("alice", codes[0], loginNow.Add(time.Minute)); err != nil {
 		t.Fatalf("the recovery code the refused sign-in sent is spent: %v", err)
 	}
 	u, err := db.User("alice")

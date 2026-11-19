@@ -88,7 +88,9 @@ func (db *DB) RemovePending(shareID, path string) error {
 	})
 }
 
-// Check runs SQLite's integrity check and reports anything but "ok". When
+// Check runs SQLite's integrity check and reports anything but "ok", its
+// error always naming integrity_check: the check reports most damage as
+// lines, and damage to a table's root page as an error of its own. When
 // the check finds the file damaged (a verdict other than "ok", or SQLite's
 // own corruption codes) it also leaves CheckOwedFile, as a damaged backup
 // copy does, so the next serving open checks the file rather than trust a
@@ -104,7 +106,7 @@ func (db *DB) Check() error {
 		if isCorruptionError(err) {
 			db.markCheckOwed(time.Now(), err)
 		}
-		return err
+		return fmt.Errorf("integrity_check: %w", err)
 	}
 	if len(lines) != 1 || lines[0] != "ok" {
 		err := fmt.Errorf("integrity_check: %s", strings.Join(lines, "; "))
