@@ -567,3 +567,44 @@ func TestDeletingAnAccountBumpsTheSharesItReached(t *testing.T) {
 		t.Fatalf("%d rows of the deleted account remain", n)
 	}
 }
+
+// A page of a group's members follows the cursor by username, and every
+// account's group ids come back sorted.
+func TestGroupMembersPageAndMembershipsByAccount(t *testing.T) {
+	db := teamsServer(t, true)
+	g := mustGroup(t, db, "Design", "carol", "alice", "bob")
+	page, err := db.GroupMembersPage(g.ID, "", 2)
+	if err != nil || len(page) != 2 || page[0].Username != "alice" || page[1].Username != "bob" {
+		t.Fatalf("the first page = %v, %v", page, err)
+	}
+	page, err = db.GroupMembersPage(g.ID, "bob", 2)
+	if err != nil || len(page) != 1 || page[0].Username != "carol" {
+		t.Fatalf("the page after bob = %v, %v", page, err)
+	}
+	if _, err := db.GroupMembersPage("nope", "", 2); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("an unknown group's page = %v, want ErrNotFound", err)
+	}
+	by, err := db.GroupIDsByAccount()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{EveryoneID, g.ID}
+	slices.Sort(want)
+	if !slices.Equal(by["alice"], want) {
+		t.Fatalf("alice's groups = %v, want %v (Everyone and Design, sorted)", by["alice"], want)
+	}
+}
+
+// An edit's memberships record who added them.
+func TestSettingsGroupsRecordWhoAdded(t *testing.T) {
+	db := teamsServer(t, true)
+	g := mustGroup(t, db, "Ops")
+	ids := []string{g.ID}
+	if _, err := db.UpdateUser("alice", Settings{Groups: &ids, GroupsBy: "root"}); err != nil {
+		t.Fatal(err)
+	}
+	var by string
+	if err := db.w.QueryRow(`SELECT added_by FROM group_members WHERE group_id = ? AND username = 'alice'`, g.ID).Scan(&by); err != nil || by != "root" {
+		t.Fatalf("added_by = %q, %v; want root", by, err)
+	}
+}

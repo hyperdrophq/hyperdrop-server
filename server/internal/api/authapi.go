@@ -46,6 +46,9 @@ type userOut struct {
 	// Identities are the company logins the account signs in with, earliest
 	// bound first. Only the admin account routes fill it.
 	Identities []identityOut `json:"identities,omitempty"`
+	// Groups are the ids of the groups the account belongs to. Only the
+	// admin account routes of a Teams server fill it.
+	Groups []string `json:"groups,omitempty"`
 	// SharedWithMe is how many shares others have shared with the account
 	// that its Shared with me lists, and PeopleSharing says the account sees
 	// someone to share with. Only GET /api/me on a Teams server sets them,

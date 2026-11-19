@@ -47,31 +47,34 @@ type tenantOut struct {
 // credentials wait for the administrator, pendingWorkspace names the
 // workspace they were verified to reach.
 type providerOut struct {
-	ID                  string               `json:"id"`
-	Kind                string               `json:"kind"`
-	Name                string               `json:"name"`
-	Label               string               `json:"label"`
-	Issuer              string               `json:"issuer"`
-	ClientID            string               `json:"clientId"`
-	EnterpriseID        string               `json:"enterpriseId"`
-	AutoCreate          bool                 `json:"autoCreate"`
-	Enabled             bool                 `json:"enabled"`
-	DefaultQuotaBytes   int64                `json:"defaultQuotaBytes"`
-	CreatedAt           time.Time            `json:"createdAt"`
-	VerifiedAt          *time.Time           `json:"verifiedAt"`
-	HasCredentials      bool                 `json:"hasCredentials"`
-	HasPending          bool                 `json:"hasPending"`
-	NeedsRedirect       string               `json:"needsRedirect"`
-	UnknownSince        *time.Time           `json:"unknownSince"`
-	Tenants             []tenantOut          `json:"tenants"`
-	VerifiedRedirectURL string               `json:"verifiedRedirectURL"`
-	MatchDone           bool                 `json:"matchDone"`
-	Accounts            int                  `json:"accounts"`
-	RedirectURL         string               `json:"redirectURL,omitempty"`
-	Manifest            string               `json:"manifest,omitempty"`
-	CreateAppURL        string               `json:"createAppURL,omitempty"`
-	NotReady            string               `json:"notReady,omitempty"`
-	PendingWorkspace    *pendingWorkspaceOut `json:"pendingWorkspace,omitempty"`
+	ID                  string      `json:"id"`
+	Kind                string      `json:"kind"`
+	Name                string      `json:"name"`
+	Label               string      `json:"label"`
+	Issuer              string      `json:"issuer"`
+	ClientID            string      `json:"clientId"`
+	EnterpriseID        string      `json:"enterpriseId"`
+	AutoCreate          bool        `json:"autoCreate"`
+	Enabled             bool        `json:"enabled"`
+	DefaultQuotaBytes   int64       `json:"defaultQuotaBytes"`
+	CreatedAt           time.Time   `json:"createdAt"`
+	VerifiedAt          *time.Time  `json:"verifiedAt"`
+	HasCredentials      bool        `json:"hasCredentials"`
+	HasPending          bool        `json:"hasPending"`
+	NeedsRedirect       string      `json:"needsRedirect"`
+	UnknownSince        *time.Time  `json:"unknownSince"`
+	Tenants             []tenantOut `json:"tenants"`
+	VerifiedRedirectURL string      `json:"verifiedRedirectURL"`
+	MatchDone           bool        `json:"matchDone"`
+	Accounts            int         `json:"accounts"`
+	RedirectURL         string      `json:"redirectURL,omitempty"`
+	Manifest            string      `json:"manifest,omitempty"`
+	CreateAppURL        string      `json:"createAppURL,omitempty"`
+	NotReady            string      `json:"notReady,omitempty"`
+	// DefaultGroups are the ids of the groups an account this login creates
+	// joins; an empty list means none.
+	DefaultGroups    *[]string            `json:"defaultGroups,omitempty"`
+	PendingWorkspace *pendingWorkspaceOut `json:"pendingWorkspace,omitempty"`
 }
 
 // pendingWorkspaceOut is the workspace pending credentials reach: a workspace (id,
@@ -93,6 +96,11 @@ func (h *handler) providerOut(p metadb.LoginProvider) (providerOut, error) {
 	for _, t := range p.Tenants {
 		out.Tenants = append(out.Tenants, tenantOut{t.ID, t.Label})
 	}
+	groups := p.DefaultGroups
+	if groups == nil {
+		groups = []string{}
+	}
+	out.DefaultGroups = &groups
 	n, err := h.db.ProviderAccountCount(p.ID)
 	if err != nil {
 		return out, err
@@ -209,9 +217,11 @@ func (h *handler) createLoginProvider(w http.ResponseWriter, r *http.Request) {
 
 // patchLoginProvider is PATCH /api/login-providers/{id} {"autoCreate",
 // "defaultQuotaBytes", "matchDone", "enabled", "redirectDone",
-// "currentPassword", "totp"}, any of the first five. In order: a quota below
-// 0, "redirectDone" sent false or nothing to change is 400 invalid; an
-// unknown login 404; auto-create turned on while the match step is not done
+// "defaultGroups", "currentPassword", "totp"}, any of the first six. In
+// order: a quota below 0, "redirectDone" sent false or nothing to change is
+// 400 invalid; an unknown login 404; "defaultGroups" (the ids of the groups
+// an account the login creates joins) naming a group that does not exist is
+// 404 not-found; auto-create turned on while the match step is not done
 // (matchDone, stored or sent) and an account of the Everyone group that is
 // no administrator has no identity is 409 match-first; "enabled": true is
 // refused 409 teams-off while Teams is off and provider-not-ready without
@@ -237,16 +247,18 @@ func (h *handler) patchLoginProvider(w http.ResponseWriter, r *http.Request) {
 		MatchDone         *bool  `json:"matchDone"`
 		Enabled           *bool  `json:"enabled"`
 		RedirectDone      *bool  `json:"redirectDone"`
+		// DefaultGroups are the group ids an account this login creates joins.
+		DefaultGroups *[]string `json:"defaultGroups"`
 		stepUpCreds
 	}
 	if !decodeJSONBody(w, r, 64<<10, &req) {
 		return
 	}
 	if (req.AutoCreate == nil && req.DefaultQuotaBytes == nil && req.MatchDone == nil && req.Enabled == nil &&
-		req.RedirectDone == nil) || (req.DefaultQuotaBytes != nil && *req.DefaultQuotaBytes < 0) ||
+		req.RedirectDone == nil && req.DefaultGroups == nil) || (req.DefaultQuotaBytes != nil && *req.DefaultQuotaBytes < 0) ||
 		(req.RedirectDone != nil && !*req.RedirectDone) {
 		writeErrorCode(w, http.StatusBadRequest, "invalid",
-			`expected any of {"autoCreate": bool, "defaultQuotaBytes": <bytes>, "matchDone": bool, "enabled": bool, "redirectDone": true}`)
+			`expected any of {"autoCreate": bool, "defaultQuotaBytes": <bytes>, "matchDone": bool, "enabled": bool, "redirectDone": true, "defaultGroups": ["<group id>", ...]}`)
 		return
 	}
 	id := r.PathValue("id")
@@ -284,6 +296,13 @@ func (h *handler) patchLoginProvider(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var defaults []string
+	if req.DefaultGroups != nil {
+		if defaults, err = h.groupIDs(*req.DefaultGroups); err != nil {
+			writeRefusal(w, err)
+			return
+		}
+	}
 	owed := ""
 	if req.RedirectDone != nil {
 		if owed = h.newRedirect(p); owed != "" && h.logins.provedRedirect(id) != owed {
@@ -295,6 +314,12 @@ func (h *handler) patchLoginProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer h.logins.forget(id)
+	if req.DefaultGroups != nil {
+		if err := h.db.SetProviderDefaultGroups(id, defaults); err != nil {
+			writeRefusal(w, err)
+			return
+		}
+	}
 	if req.RedirectDone != nil && owed != "" {
 		if err := h.db.SetProviderRedirect(id, owed); err != nil {
 			writeRefusal(w, err)

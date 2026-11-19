@@ -41,10 +41,18 @@ func (h *handler) listUsers(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	var groups map[string][]string
+	if h.teamsOnNow() {
+		if groups, err = h.db.GroupIDsByAccount(); err != nil {
+			writeRefusal(w, err)
+			return
+		}
+	}
 	out := make([]userOut, 0, len(list))
 	for _, u := range list {
 		o := h.toUserOut(u)
 		o.Identities = identitiesOut(ids[u.Username])
+		o.Groups = groups[u.Username]
 		out = append(out, o)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"users": out})
@@ -59,7 +67,7 @@ func (h *handler) adminUserOut(u metadb.User) (userOut, error) {
 	}
 	out := h.toUserOut(u)
 	out.Identities = identitiesOut(ids[u.Username])
-	return out, nil
+	return out, h.withGroups(&out)
 }
 
 // userSettingsReq is the shared settings body for create and PATCH. Pointer
@@ -78,6 +86,9 @@ type userSettingsReq struct {
 	// causes on the account's existing linked shares; without it such an
 	// edit is refused 409 revokes-shares with the list of what would be lost.
 	ConfirmRevoke bool `json:"confirmRevoke"`
+	// Groups sets the account's groups to exactly these ids; on a create it
+	// replaces the default groups. Refused 409 teams-off on a simple server.
+	Groups *[]string `json:"groups"`
 }
 
 // errBadRole is the 400 a role outside the two known ones earns.
@@ -225,6 +236,10 @@ func (h *handler) createUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Role = nil
+	if err := h.accountGroups(&s, req.Groups, reqUser(r).Username, ""); err != nil {
+		writeRefusal(w, err)
+		return
+	}
 	// Refused before the step-up, which spends the caller's code.
 	if err := h.db.NewNameRefusal(req.Username); err != nil {
 		writeRefusal(w, err)
@@ -242,7 +257,11 @@ func (h *handler) createUser(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	out := map[string]any{"user": h.toUserOut(u)}
+	user := h.toUserOut(u)
+	if err := h.withGroups(&user); err != nil {
+		log.Printf("users: %s: reading the account's groups: %v", u.Username, err)
+	}
+	out := map[string]any{"user": user}
 	if generated {
 		out["password"] = password
 	}
@@ -321,6 +340,10 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	if name == reqUser(r).Username && (locksOutCaller(req.userSettingsReq) || turnsOff) {
 		writeSelfTarget(w)
+		return
+	}
+	if err := h.accountGroups(&s, req.Groups, reqUser(r).Username, name); err != nil {
+		writeRefusal(w, err)
 		return
 	}
 	current, err := h.db.User(name)

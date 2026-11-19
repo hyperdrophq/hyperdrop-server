@@ -344,6 +344,14 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("PATCH /api/shares/{id}/people/{kind}/{name}", h.teamsOn(h.auth(h.changePerson)))
 	mux.Handle("DELETE /api/shares/{id}/people/{kind}/{name}", h.teamsOn(h.auth(h.removePerson)))
 	mux.Handle("GET /api/shares/{id}/history", h.teamsOn(h.read(h.shareHistory)))
+	// Groups (groupsapi.go), for administrators of a Teams server.
+	mux.Handle("GET /api/groups", h.teamsOn(h.adminRead(h.listGroups)))
+	mux.Handle("POST /api/groups", h.teamsOn(h.admin(h.createGroup)))
+	mux.Handle("GET /api/groups/{id}", h.teamsOn(h.adminRead(h.getGroup)))
+	mux.Handle("PATCH /api/groups/{id}", h.teamsOn(h.admin(h.patchGroup)))
+	mux.Handle("DELETE /api/groups/{id}", h.teamsOn(h.admin(h.deleteGroup)))
+	mux.Handle("PUT /api/groups/{id}/members/{name}", h.teamsOn(h.admin(h.putGroupMember)))
+	mux.Handle("DELETE /api/groups/{id}/members/{name}", h.teamsOn(h.admin(h.deleteGroupMember)))
 	// Changing a share's owner (changeowner.go): its owner, or an
 	// administrator from an elevated web session; and an administrator's
 	// list of one account's shares, to hand them over one by one.

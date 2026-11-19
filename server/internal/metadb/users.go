@@ -100,6 +100,9 @@ type Settings struct {
 	// an id that is no group refuses the edit with ErrNotFound. On a new
 	// account it replaces the default groups.
 	Groups *[]string
+	// GroupsBy is who is recorded as having added the memberships Groups
+	// creates; empty records no one.
+	GroupsBy string
 }
 
 var nameRe = regexp.MustCompile(`^[a-z0-9._-]{3,32}$`)
@@ -424,7 +427,7 @@ func writeFields(tx *sql.Tx, name string, s Settings) error {
 		}
 	}
 	if s.Groups != nil {
-		if err := setMemberships(tx, name, *s.Groups, "", time.Now()); err != nil {
+		if err := setMemberships(tx, name, *s.Groups, s.GroupsBy, time.Now()); err != nil {
 			return err
 		}
 	}

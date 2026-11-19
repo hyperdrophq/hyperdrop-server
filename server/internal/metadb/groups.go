@@ -303,6 +303,44 @@ func (db *DB) GroupMembers(id string) (out []Person, err error) {
 	return out, err
 }
 
+// GroupMembersPage answers up to limit of the group's accounts whose
+// username sorts after the cursor ("" for the first page), by username, or
+// ErrNotFound for an unknown group. Callers pass limit of at most 1 beyond
+// the page they show to learn whether more remain.
+func (db *DB) GroupMembersPage(id, after string, limit int) (out []Person, err error) {
+	err = db.read(func(tx *sql.Tx) error {
+		if _, err := loadGroup(tx, id); err != nil {
+			return err
+		}
+		out, err = queryPeople(tx, `SELECT u.username, `+displayNameOf+` FROM group_members m
+			JOIN users u ON u.username = m.username WHERE m.group_id = ? AND u.username > ? ORDER BY u.username LIMIT ?`,
+			id, after, limit)
+		return err
+	})
+	return out, err
+}
+
+// GroupIDsByAccount answers every account's group ids, sorted, for the
+// accounts that belong to any group.
+func (db *DB) GroupIDsByAccount() (out map[string][]string, err error) {
+	out = map[string][]string{}
+	err = db.read(func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT username, group_id FROM group_members ORDER BY username, group_id`)
+		if err != nil {
+			return err
+		}
+		return eachRow(rows, func() error {
+			var u, g string
+			if err := rows.Scan(&u, &g); err != nil {
+				return err
+			}
+			out[u] = append(out[u], g)
+			return nil
+		})
+	})
+	return out, err
+}
+
 func memberNamesTx(tx *sql.Tx, id string) ([]string, error) {
 	return queryStrings(tx, `SELECT username FROM group_members WHERE group_id = ? ORDER BY username`, id)
 }
