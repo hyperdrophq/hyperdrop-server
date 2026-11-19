@@ -481,13 +481,70 @@ func TestAlsoThroughNamesTheGroupGrantsThatReachAPerson(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b := got["bob"]; !slices.Equal(b, []string{"Design"}) {
+	if b := got["bob"]; !slices.Equal(b, []GroupRef{{design.ID, "Design"}}) {
 		t.Fatalf("bob also through %v, want [Design]", b)
 	}
-	if c := got["carol"]; !slices.Equal(c, []string{"Design", "Ops"}) {
+	if c := got["carol"]; !slices.Equal(c, []GroupRef{{design.ID, "Design"}, {ops.ID, "Ops"}}) {
 		t.Fatalf("carol also through %v, want [Design Ops]", c)
 	}
 	if _, ok := got["alice"]; ok || len(got) != 2 {
 		t.Fatalf("also through = %v, want bob and carol alone", got)
+	}
+}
+
+func TestAGranterKeepsTheGrantsTheyAddedAfterLosingSightOfThePerson(t *testing.T) {
+	db := teamsServer(t, false)
+	s := mustShare(t, db, CreateOptions{Name: "report", Owner: "alice"})
+	design := mustGroup(t, db, "Design", "alice", "bob", "carol")
+	mustUser(t, db, "dave")
+	mustGroup(t, db, "Ops", "alice", "dave")
+	put(t, db, s.ID, by("alice"), person("bob", Rights{Share: true, Add: true}), person("dave", Rights{Share: true}))
+	put(t, db, s.ID, by("bob"), person("carol", Rights{Add: true}))
+	if err := db.RemoveGroupMember(design.ID, "carol", at); err != nil {
+		t.Fatal(err)
+	}
+	// bob no longer sees carol, and still changes and removes the grant he made.
+	if _, err := db.PatchGrant(s.ID, GrantUser, "carol", RightsPatch{Add: new(bool)}, "bob", at); err != nil {
+		t.Fatalf("bob changing his own grant to carol: %v", err)
+	}
+	// dave never saw carol: her grant is not found for him, as no grant is.
+	if _, err := db.PatchGrant(s.ID, GrantUser, "carol", RightsPatch{}, "dave", at); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("dave changing carol's grant: %v, want ErrNotFound", err)
+	}
+	if err := db.RemoveGrant(s.ID, GrantUser, "carol", "dave", at); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("dave removing carol's grant: %v, want ErrNotFound", err)
+	}
+	if err := db.RemoveGrant(s.ID, GrantUser, "carol", "bob", at); err != nil {
+		t.Fatalf("bob removing his own grant to carol: %v", err)
+	}
+	if err := db.RemoveGrant(s.ID, GrantUser, "carol", "dave", at); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("dave removing a grant that is gone: %v, want ErrNotFound", err)
+	}
+}
+
+func TestAGranterNarrowsAGrantAfterTheirOwnSwitchesNarrowed(t *testing.T) {
+	db, s := sharingServer(t)
+	mustUser(t, db, "dave")
+	on, off := true, false
+	put(t, db, s.ID, by("alice"), person("bob", Rights{Share: true, Add: true, Edit: true}))
+	put(t, db, s.ID, by("bob"), person("carol", Rights{Add: true, Edit: true}))
+	if _, err := db.UpdateGrant(s.ID, GrantUser, "bob", Rights{Share: true}, "alice", at); err != nil {
+		t.Fatal(err)
+	}
+	if g, err := db.PatchGrant(s.ID, GrantUser, "carol", RightsPatch{Edit: &off}, "bob", at); err != nil || g.Rights != (Rights{Add: true}) {
+		t.Fatalf("bob narrowing carol = %+v, %v; want Add alone", g.Rights, err)
+	}
+	if _, err := db.PatchGrant(s.ID, GrantUser, "carol", RightsPatch{Add: &off, Delete: &on}, "bob", at); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("bob widening carol past his own: %v, want ErrNotAllowed", err)
+	}
+}
+
+func TestAnAddSaysWhetherItIsThePersonsFirstWayIn(t *testing.T) {
+	db, s := sharingServer(t)
+	design := mustGroup(t, db, "Design", "alice", "bob")
+	put(t, db, s.ID, by("alice"), toGroup(design.ID, Rights{}))
+	res := put(t, db, s.ID, by("alice"), person("bob", Rights{}), person("carol", Rights{}))
+	if res[0].FirstView || !res[1].FirstView {
+		t.Fatalf("first view: bob %v (views through Design), carol %v", res[0].FirstView, res[1].FirstView)
 	}
 }

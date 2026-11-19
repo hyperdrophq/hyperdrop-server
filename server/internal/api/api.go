@@ -128,9 +128,13 @@ type handler struct {
 	// volume secret's subkey for knownKeyInfo; empty only when the handler
 	// has no file store, which mints no cookie and holds none.
 	knownKey []byte
-	// shareMessages holds when each person was last sent each share's link
-	// through a company login, in memory only (people.go).
-	shareMessages shareMessageBook
+	// shareMessagesSent holds when each person was last sent each share's
+	// link through a company login, and the messages each account asked for
+	// in the last hour, in memory only (sharemessage.go).
+	shareMessagesSent shareMessageBook
+	// messagesPerAdd and messagesPerHour, when above 0, replace
+	// shareMessagesMax and shareMessagesHourly (messageLimits).
+	messagesPerAdd, messagesPerHour int
 	// logins holds the company logins' providers built from their stored
 	// secrets (loginflow.go).
 	logins *loginRegistry

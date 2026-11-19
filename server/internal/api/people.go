@@ -1,21 +1,16 @@
 package api
 
 import (
-	"context"
 	"errors"
 	"io"
 	"log"
 	"net/http"
-	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
-	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
-	"hyperdrop/server/internal/login/slack"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/shareid"
 )
@@ -27,12 +22,14 @@ import (
 // picker answers only those they see (metadb.People); an add names an
 // unseen person or group exactly as one that does not exist, "not-found"
 // after the same statement (metadb.PutGrants resolves every entry through
-// VisiblePerson or SeesGroup); and a change or removal of an unseen grantee
-// answers the same 404 body as a name that is no account
-// (errNoSuchGrantee), after the same statements (metadb's
-// editableGrantTx). The one place a caller sees names outside their groups
-// is the people list of a share they view, which names whoever holds a
-// grant on it: a grant outlives the two people sharing a group.
+// VisiblePerson or SeesGroup); a change or removal of an unseen grantee on
+// a grant someone else added answers the same 404 body as a name that is
+// no account (errNoSuchGrantee), after the same statements (metadb's
+// editableGrantTx); and a share's people list names to anyone but its owner
+// only the grants the caller could name anyway, counting the rest
+// (personRows).
+// The owner is told of every grant on their share: a grant outlives the two
+// people sharing a group.
 
 const (
 	// peopleQueryMax is the most characters the picker's q holds.
@@ -42,25 +39,6 @@ const (
 	// historyPageMax is the most events, and the default number, one
 	// history page answers.
 	historyPageMax = 100
-	// shareMessageEvery is how soon the same person may be sent the same
-	// share's link again.
-	shareMessageEvery = time.Minute
-	// shareMessagesMax is the most messages one add sends.
-	shareMessagesMax = 20
-	// shareMessagesTimeout bounds the messages one add sends together.
-	shareMessagesTimeout = 20 * time.Second
-)
-
-// The outcomes of the company login's message to a person added, as an add
-// answers them: sent, the login refused or did not answer (or no login can
-// send one), the person has no identity at the login, and not sent because
-// the add reached its count or time limit first or the person was sent this
-// share's link within shareMessageEvery.
-const (
-	messageSent       = "sent"
-	messageFailed     = "failed"
-	messageNoIdentity = "no-identity"
-	messageNotSent    = "not-sent"
 )
 
 // groupIDRe is the shape of every group id but Everyone's.
@@ -142,12 +120,7 @@ type ownerOut struct {
 	DisplayName string `json:"displayName"`
 }
 
-// personRow is one grant in a share's people list: the kind, the username or
-// group id and the display name (the account's company login name, "" for
-// none, or the group's name) for everyone who views the share; the
-// switches, who added the grant and when, whether the caller may change it,
-// a group's member count and the groups whose grants reach the same person
-// too only for the owner and a person holding Share with others.
+// personRow is one grant in a share's people list (personRows).
 type personRow struct {
 	Kind        string     `json:"kind"`
 	Name        string     `json:"name"`
@@ -163,24 +136,61 @@ type personRow struct {
 	AlsoThrough []string   `json:"alsoThrough,omitempty"`
 }
 
-// personRows answers grants on v as the caller holding a sees them
-// (personRow): a person with View alone sees who has the share; its owner,
-// and a person holding Share with others, see each grant whole, with
-// canChange true where the caller is the owner or added the grant.
-func (h *handler) personRows(v shareView, a shareAccess, grants []metadb.Grant) ([]personRow, error) {
-	rows := make([]personRow, 0, len(grants))
+// personRows answers the grants on v the caller holding a may be told of,
+// as they may see them, and how many others there are.
+//
+// The owner is told of every grant, each whole. Anyone else is told of a
+// grant only when it names them, names a person they see or a group they
+// may name (metadb.SeenAmong: the picker's rule, an administrator seeing
+// everyone and every group), or was added by them; every other grant is
+// only counted. A row carries the kind, the username or group id and the
+// display name (the account's company login name, "" for none, or the
+// group's name). For the owner and a person holding Share with others it
+// also carries the switches, when the grant was added and by whom (the
+// granter named only when they are the caller, the owner or a person the
+// caller sees), canChange (the caller is the owner or added the grant,
+// which is what the change and remove routes allow), a group's member
+// count, and a person's alsoThrough: the share's group grants that reach
+// them too, for anyone but the owner only the groups the caller may name.
+func (h *handler) personRows(v shareView, a shareAccess, grants []metadb.Grant) (rows []personRow, others int, err error) {
+	rows = make([]personRow, 0, len(grants))
+	me := a.Caller.Username
 	manage := a.has(rightShare)
-	var also map[string][]string
+	var seenUser, seenGroup map[string]bool
+	if !a.Owner && len(grants) > 0 {
+		var users, groups []string
+		for _, g := range grants {
+			if g.Kind == metadb.GrantGroup {
+				groups = append(groups, g.Name)
+			} else {
+				users = append(users, g.Name)
+			}
+			users = append(users, g.GrantedBy)
+		}
+		slices.Sort(users)
+		if seenUser, seenGroup, err = h.db.SeenAmong(a.Caller, slices.Compact(users), groups); err != nil {
+			return nil, 0, err
+		}
+	}
+	named := func(g metadb.Grant) bool {
+		switch {
+		case a.Owner, g.GrantedBy == me:
+			return true
+		case g.Kind == metadb.GrantGroup:
+			return seenGroup[g.Name]
+		}
+		return g.Name == me || seenUser[g.Name]
+	}
+	var also map[string][]metadb.GroupRef
 	var members map[string]int
 	if manage && len(grants) > 0 {
-		var err error
 		if also, err = h.db.AlsoThrough(v.ID); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		if slices.ContainsFunc(grants, func(g metadb.Grant) bool { return g.Kind == metadb.GrantGroup }) {
 			all, err := h.db.Groups()
 			if err != nil {
-				return nil, err
+				return nil, 0, err
 			}
 			members = make(map[string]int, len(all))
 			for _, x := range all {
@@ -189,23 +199,33 @@ func (h *handler) personRows(v shareView, a shareAccess, grants []metadb.Grant) 
 		}
 	}
 	for _, g := range grants {
+		if !named(g) {
+			others++
+			continue
+		}
 		row := personRow{Kind: g.Kind, Name: g.Name, DisplayName: g.DisplayName}
 		if manage {
 			r := g.Rights
 			at := g.GrantedAt
-			change := a.Owner || g.GrantedBy == a.Caller.Username
+			change := a.Owner || g.GrantedBy == me
 			row.Add, row.Edit, row.Delete, row.Share = &r.Add, &r.Edit, &r.Delete, &r.Share
-			row.GrantedBy, row.GrantedAt, row.CanChange = g.GrantedBy, &at, &change
+			row.GrantedAt, row.CanChange = &at, &change
+			if a.Owner || g.GrantedBy == me || g.GrantedBy == v.Owner || seenUser[g.GrantedBy] {
+				row.GrantedBy = g.GrantedBy
+			}
 			if g.Kind == metadb.GrantGroup {
 				n := members[g.Name]
 				row.Members = &n
-			} else {
-				row.AlsoThrough = also[g.Name]
+			}
+			for _, x := range also[g.Name] {
+				if g.Kind == metadb.GrantUser && (a.Owner || seenGroup[x.ID]) {
+					row.AlsoThrough = append(row.AlsoThrough, x.Name)
+				}
 			}
 		}
 		rows = append(rows, row)
 	}
-	return rows, nil
+	return rows, others, nil
 }
 
 // displayNameOf is the display name of the account's company login
@@ -221,11 +241,13 @@ func (h *handler) displayNameOf(username string) string {
 	return id.DisplayName
 }
 
-// sharePeople is GET /api/shares/{id}/people (View): the share's owner and
-// every grant on it, oldest first, as the caller sees them (personRows),
-// and for its owner or a person holding Share with others, the label of the
+// sharePeople is GET /api/shares/{id}/people (View): the share's owner,
+// shown to anyone who views the share, the grants on it the caller may be
+// told of, oldest first, and how many others there are (personRows), and
+// for its owner or a person holding Share with others, the label of the
 // company login an add can send the link through (shareMessenger), when one
-// can → {"owner": {"username", "displayName"}, "people": [...], "messageVia"?}.
+// can → {"owner": {"username", "displayName"}, "people": [...], "others"?,
+// "messageVia"?}.
 func (h *handler) sharePeople(w http.ResponseWriter, r *http.Request) {
 	v, a, ok := h.shareForReq(w, r, rightView, h.viewMeta)
 	if !ok {
@@ -236,7 +258,7 @@ func (h *handler) sharePeople(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	rows, err := h.personRows(v, a, grants)
+	rows, others, err := h.personRows(v, a, grants)
 	if err != nil {
 		writeRefusal(w, err)
 		return
@@ -244,6 +266,9 @@ func (h *handler) sharePeople(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{
 		"owner":  ownerOut{Username: v.Owner, DisplayName: h.displayNameOf(v.Owner)},
 		"people": rows,
+	}
+	if others > 0 {
+		out["others"] = others
 	}
 	if a.has(rightShare) {
 		if m, ok := h.shareMessenger(); ok {
@@ -261,6 +286,8 @@ type addResult struct {
 	Name    string `json:"name"`
 	Status  string `json:"status"`
 	Message string `json:"message,omitempty"`
+	// firstView is metadb.GrantResult's FirstView.
+	firstView bool
 }
 
 // addPeople is POST /api/shares/{id}/people (Share with others):
@@ -325,202 +352,12 @@ func (h *handler) addPeople(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]addResult, len(results))
 	for i, res := range results {
-		out[i] = addResult{Kind: res.Kind, Name: res.Name, Status: res.Outcome}
+		out[i] = addResult{Kind: res.Kind, Name: res.Name, Status: res.Outcome, firstView: res.FirstView}
 	}
 	if req.Slack {
 		h.messageAdded(r.Context(), v, a.Caller, out)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"results": out})
-}
-
-// shareMessenger is the company login that sends a person added to a share
-// its link: its record, its client, and the web client's origin the link
-// is on.
-type shareMessenger struct {
-	login  metadb.LoginProvider
-	client *slack.Slack
-	base   string
-}
-
-// shareMessenger answers the first company login of kind slack that is on
-// and ready (loginRegistry.provider), with the web client's origin
-// (setupBase), or false when there is none or the web client is not served.
-func (h *handler) shareMessenger() (shareMessenger, bool) {
-	list, err := h.db.LoginProviders()
-	if err != nil {
-		log.Printf("people: reading the company logins: %v", err)
-		return shareMessenger{}, false
-	}
-	for _, p := range list {
-		if p.Kind != "slack" || !p.Enabled {
-			continue
-		}
-		prov, _, rec, err := h.logins.provider(p.ID)
-		if err != nil {
-			continue
-		}
-		s, ok := prov.(*slack.Slack)
-		if !ok {
-			continue
-		}
-		base, err := h.setupBase()
-		if err != nil {
-			return shareMessenger{}, false
-		}
-		return shareMessenger{login: rec, client: s, base: base}, true
-	}
-	return shareMessenger{}, false
-}
-
-// messageable answers, for each of the accounts names that the share
-// messenger can reach, its subject at the messenger's login; nil when no
-// login can send a message.
-func (h *handler) messageable(names []string) map[string]string {
-	if len(names) == 0 {
-		return nil
-	}
-	m, ok := h.shareMessenger()
-	if !ok {
-		return nil
-	}
-	return h.subjectsAt(m.login.ID, names)
-}
-
-// subjectsAt answers the subject of each of the accounts names at the
-// company login id, for those bound to it; an identity that cannot be
-// read reaches nobody.
-func (h *handler) subjectsAt(id string, names []string) map[string]string {
-	ids, err := h.db.AccountIdentities(names...)
-	if err != nil {
-		log.Printf("people: reading identities: %v", err)
-		return nil
-	}
-	out := map[string]string{}
-	for name, list := range ids {
-		for _, x := range list {
-			if x.ProviderID == id {
-				out[name] = x.Subject
-				break
-			}
-		}
-	}
-	return out
-}
-
-// sharedMessage is the message a person added to a share is sent:
-// `<actor> shared “<share name>” with you: <link>`, the actor's and the
-// share's names escaped so the login reads neither as markup.
-func sharedMessage(actor, share, link string) string {
-	return messageEscape(actor) + " shared “" + messageEscape(share) + "” with you: " + link
-}
-
-// messageEscape escapes the three characters the company login reads as
-// markup in a message's text.
-func messageEscape(s string) string {
-	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(s)
-}
-
-// messageAdded sends each person out names as added the share's link
-// through the share messenger and answers in their result how it went
-// (the message* outcomes): a group's members are not messaged. The sends
-// run after the grants are stored and whether or not the caller is still
-// there, one after another within shareMessagesTimeout, at most
-// shareMessagesMax of them; a person sent this share's link within
-// shareMessageEvery is not sent it again; nothing is retried.
-func (h *handler) messageAdded(ctx context.Context, v shareView, actor metadb.User, out []addResult) {
-	var names []string
-	for _, res := range out {
-		if res.Kind == metadb.GrantUser && res.Status == metadb.GrantAdded {
-			names = append(names, res.Name)
-		}
-	}
-	if len(names) == 0 {
-		return
-	}
-	m, ok := h.shareMessenger()
-	var subjects map[string]string
-	var text string
-	if ok {
-		subjects = h.subjectsAt(m.login.ID, names)
-		ok = subjects != nil
-		actorName := h.displayNameOf(actor.Username)
-		if actorName == "" {
-			actorName = actor.Username
-		}
-		text = sharedMessage(actorName, v.Name, m.base+"/app/shared/"+url.PathEscape(v.ID))
-	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shareMessagesTimeout)
-	defer cancel()
-	sent := 0
-	for i, res := range out {
-		if res.Kind != metadb.GrantUser || res.Status != metadb.GrantAdded {
-			continue
-		}
-		if !ok {
-			out[i].Message = messageFailed
-			continue
-		}
-		subject := subjects[res.Name]
-		if subject == "" {
-			out[i].Message = messageNoIdentity
-			continue
-		}
-		if sent >= shareMessagesMax || ctx.Err() != nil {
-			out[i].Message = messageNotSent
-			continue
-		}
-		key, now := v.ID+"/"+res.Name, time.Now()
-		if !h.shareMessages.claim(key, now) {
-			out[i].Message = messageNotSent
-			continue
-		}
-		sent++
-		if err := m.client.Message(ctx, subject, text); err != nil {
-			log.Printf("share %s: the company login's message to a person added was not sent: %v", v.ID, err)
-			h.shareMessages.release(key, now)
-			out[i].Message = messageFailed
-			continue
-		}
-		out[i].Message = messageSent
-	}
-}
-
-// shareMessageBook remembers, in memory, when each person was last sent
-// each share's link (key "<share id>/<username>"), so that within
-// shareMessageEvery they are not sent it again. Its zero value is ready.
-type shareMessageBook struct {
-	mu sync.Mutex
-	at map[string]time.Time
-}
-
-// claim reports whether key may be sent at now and, when it may, records
-// the send; entries older than shareMessageEvery are dropped as it goes.
-func (b *shareMessageBook) claim(key string, now time.Time) bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.at == nil {
-		b.at = map[string]time.Time{}
-	}
-	for k, at := range b.at {
-		if now.Sub(at) >= shareMessageEvery {
-			delete(b.at, k)
-		}
-	}
-	if _, held := b.at[key]; held {
-		return false
-	}
-	b.at[key] = now
-	return true
-}
-
-// release gives back the claim claim recorded for key at at, for a send
-// that did not go.
-func (b *shareMessageBook) release(key string, at time.Time) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.at[key].Equal(at) {
-		delete(b.at, key)
-	}
 }
 
 // granteeOf answers the {kind} and {name} of a people route, refusing a
@@ -547,10 +384,12 @@ func grantRefusal(w http.ResponseWriter, err error) {
 // changePerson is PATCH /api/shares/{id}/people/{kind}/{name} (Share with
 // others): {"add", "edit", "delete", "share"}, each optional, sets the
 // switches named on the grant and keeps the others (metadb.PatchGrant). A
-// caller other than the owner changes only a grant they added and leaves no
-// switch beyond their own (403 not-allowed). A grant the caller cannot name
-// is errNoSuchGrantee; a name that could not be an account or group is
-// answered so before any query names it → the grant's personRow.
+// caller other than the owner changes only a grant they added, whether or
+// not they still see its grantee (403 not-allowed for someone else's), and
+// leaves no switch beyond their own unless the change only narrows the
+// grant. A grant the caller cannot name is errNoSuchGrantee; a name that
+// could not be an account or group is answered so before any query names
+// it → the grant's personRow.
 func (h *handler) changePerson(w http.ResponseWriter, r *http.Request) {
 	kind, name, ok := granteeOf(w, r)
 	if !ok {
@@ -584,9 +423,15 @@ func (h *handler) changePerson(w http.ResponseWriter, r *http.Request) {
 		grantRefusal(w, err)
 		return
 	}
-	rows, err := h.personRows(v, a, []metadb.Grant{g})
+	rows, _, err := h.personRows(v, a, []metadb.Grant{g})
 	if err != nil {
 		writeRefusal(w, err)
+		return
+	}
+	if len(rows) == 0 {
+		// The owner and the grant's granter, the only callers a change
+		// admits, are both told of it.
+		writeRefusal(w, errNoSuchGrantee)
 		return
 	}
 	writeJSON(w, http.StatusOK, rows[0])
@@ -594,8 +439,9 @@ func (h *handler) changePerson(w http.ResponseWriter, r *http.Request) {
 
 // removePerson is DELETE /api/shares/{id}/people/{kind}/{name} (Share with
 // others): the grant is gone (metadb.RemoveGrant). A caller other than the
-// owner removes only a grant they added (403 not-allowed); a grant the
-// caller cannot name is errNoSuchGrantee, as for changePerson → 204.
+// owner removes only a grant they added, whether or not they still see its
+// grantee (403 not-allowed for someone else's); a grant the caller cannot
+// name is errNoSuchGrantee, as for changePerson → 204.
 func (h *handler) removePerson(w http.ResponseWriter, r *http.Request) {
 	kind, name, ok := granteeOf(w, r)
 	if !ok {

@@ -54,10 +54,13 @@ type GrantOpts struct {
 }
 
 // GrantResult is what PutGrants did with one entry: Name is the resolved
-// username or group id, Rights the switches stored.
+// username or group id, Rights the switches stored. FirstView, on a person
+// added, says the grant is the first that lets them view the share: no
+// grant of theirs or of a group of theirs reached it before.
 type GrantResult struct {
 	Kind, Name, DisplayName, Outcome string
 	Rights                           Rights
+	FirstView                        bool
 }
 
 // grantTable answers the table and the grantee column of a grant kind.
@@ -371,6 +374,13 @@ func (db *DB) PutGrants(shareID string, in []GrantInput, o GrantOpts) (added, up
 				if e.Kind == GrantGroup {
 					label = res.DisplayName
 				}
+				if e.Kind == GrantUser {
+					before, err := accessOfTx(tx, s.id, res.Name)
+					if err != nil {
+						return err
+					}
+					res.FirstView = !before.View
+				}
 				if err := addGrant(tx, s, e.Kind, res.Name, label, res.Rights, o, now); err != nil {
 					return err
 				}
@@ -389,12 +399,13 @@ func (db *DB) PutGrants(shareID string, in []GrantInput, o GrantOpts) (added, up
 
 // editableGrantTx reads an existing grant that by may change or remove, and
 // who added it: the owner any, anyone else holding Share only one they
-// added (ErrNotAllowed). A share by does not view, a grant that does not
-// exist, and for anyone but the owner a grantee by does not see (a person
-// by does not see, a group by may not name) are ErrNotFound, whether or not
-// such a grant exists. The grant is read whether or not by sees the
-// grantee, so a grantee by does not see costs the statements one they see
-// does.
+// added (ErrNotAllowed). A share by does not view and a grant that does not
+// exist are ErrNotFound. A grant by added stays theirs to change or remove
+// whether or not they still see its grantee; for anyone but the owner, a
+// grantee by does not see (a person by does not see, a group by may not
+// name) on a grant someone else added is ErrNotFound, as a grant that does
+// not exist is. Visibility and the grant are both read whatever the
+// outcome, so every such answer costs the same statements.
 func editableGrantTx(tx *sql.Tx, shareID, kind, name, by string) (grantShare, Access, Rights, string, error) {
 	if _, _, err := grantTable(kind); err != nil {
 		return grantShare{}, Access{}, Rights{}, "", err
@@ -418,7 +429,7 @@ func editableGrantTx(tx *sql.Tx, shareID, kind, name, by string) (grantShare, Ac
 	if err != nil {
 		return grantShare{}, Access{}, Rights{}, "", err
 	}
-	if !seen {
+	if !seen && !(found && grantedBy == by) {
 		return grantShare{}, Access{}, Rights{}, "", notFound("grant")
 	}
 	if !a.Owner && !a.Rights.Share {
@@ -458,8 +469,10 @@ func (db *DB) UpdateGrant(shareID, kind, name string, r Rights, by string, now t
 }
 
 // PatchGrant is UpdateGrant for the switches p names, the others kept as
-// the grant holds them, read and written in one transaction. The switches
-// that result are what a granter other than the owner must hold.
+// the grant holds them, read and written in one transaction. For a granter
+// other than the owner, switches that only narrow the grant (within the
+// ones it holds) pass whatever the granter holds now; any other result must
+// be within the granter's own switches.
 func (db *DB) PatchGrant(shareID, kind, name string, p RightsPatch, by string, now time.Time) (g Grant, err error) {
 	err = db.commit(func(tx *sql.Tx) error {
 		s, a, old, grantedBy, err := editableGrantTx(tx, shareID, kind, name, by)
@@ -467,7 +480,7 @@ func (db *DB) PatchGrant(shareID, kind, name string, p RightsPatch, by string, n
 			return err
 		}
 		r := p.apply(old)
-		if !a.Owner && !r.Within(a.Rights) {
+		if !a.Owner && !r.Within(a.Rights) && !r.Within(old) {
 			return ErrNotAllowed
 		}
 		if err := changeGrant(tx, s, kind, name, grantedBy, old, s.storeRights(r), by, now); err != nil {
@@ -538,17 +551,20 @@ func (db *DB) RemoveGrant(shareID, kind, name, by string, now time.Time) error {
 	})
 }
 
+// GroupRef names one group: its id and its name.
+type GroupRef struct{ ID, Name string }
+
 // AlsoThrough answers, for each account holding a grant of its own on the
-// share, the names of the share's group grants that reach it too, by name:
-// each enabled group it belongs to whose grant another account made
-// (grantsReaching). An account no group grant reaches is not in the map.
-func (db *DB) AlsoThrough(shareID string) (out map[string][]string, err error) {
+// share, the share's group grants that reach it too, by name: each enabled
+// group it belongs to whose grant another account made (grantsReaching).
+// An account no group grant reaches is not in the map.
+func (db *DB) AlsoThrough(shareID string) (out map[string][]GroupRef, err error) {
 	if !shareid.ValidID(shareID) {
 		return nil, ErrNotFound
 	}
-	out = map[string][]string{}
+	out = map[string][]GroupRef{}
 	err = db.read(func(tx *sql.Tx) error {
-		rows, err := tx.Query(`SELECT ug.username, g.name FROM share_user_grants ug
+		rows, err := tx.Query(`SELECT ug.username, g.id, g.name FROM share_user_grants ug
 			JOIN group_members m ON m.username = ug.username
 			JOIN groups g ON g.id = m.group_id AND g.enabled = 1
 			JOIN share_group_grants gg ON gg.share_id = ug.share_id AND gg.group_id = m.group_id AND gg.granted_by <> m.username
@@ -557,11 +573,12 @@ func (db *DB) AlsoThrough(shareID string) (out map[string][]string, err error) {
 			return err
 		}
 		return eachRow(rows, func() error {
-			var user, group string
-			if err := rows.Scan(&user, &group); err != nil {
+			var user string
+			var g GroupRef
+			if err := rows.Scan(&user, &g.ID, &g.Name); err != nil {
 				return err
 			}
-			out[user] = append(out[user], group)
+			out[user] = append(out[user], g)
 			return nil
 		})
 	})

@@ -113,6 +113,34 @@ func seesGroupTx(tx *sql.Tx, viewer User, groupID string) (ok bool, err error) {
 	return ok, err
 }
 
+// SeenAmong answers which of the accounts users viewer sees (Sees) and which
+// of the groups viewer may name (SeesGroup), read in one transaction with
+// the statements those two run.
+func (db *DB) SeenAmong(viewer User, users, groups []string) (seenUsers, seenGroups map[string]bool, err error) {
+	seenUsers, seenGroups = map[string]bool{}, map[string]bool{}
+	err = db.read(func(tx *sql.Tx) error {
+		for _, u := range users {
+			ok, err := seesTx(tx, viewer, u)
+			if err != nil {
+				return err
+			}
+			seenUsers[u] = ok
+		}
+		for _, g := range groups {
+			ok, err := seesGroupTx(tx, viewer, g)
+			if err != nil {
+				return err
+			}
+			seenGroups[g] = ok
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return seenUsers, seenGroups, nil
+}
+
 // VisiblePerson answers the account name as viewer sees it, when it can
 // sign in and viewer sees it. It is one statement whose visibility test
 // runs on the name as given, whether or not an account holds it, so a name

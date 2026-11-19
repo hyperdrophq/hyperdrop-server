@@ -206,7 +206,8 @@ func TestAnUnseenPersonIsNotFoundLikeAnUnknownName(t *testing.T) {
 			if method == "PATCH" {
 				body = `{"add":false}`
 			}
-			// Neither sees the account named here, and it holds no grant.
+			// alice does not see the admin, who holds no grant; bob does not
+			// see carol, who holds the grant alice made.
 			name := metadb.DefaultAdminName
 			if who == "bob" {
 				name = "carol"
@@ -280,6 +281,21 @@ func TestPeopleSearchesNamesAndGroups(t *testing.T) {
 	got = search("admin", "")
 	if len(got.People) != 5 || len(got.Groups) != 3 {
 		t.Fatalf("the admin's search = %+v", got)
+	}
+	// A suspended account and one whose sign-in is off are not offered.
+	off := true
+	if _, err := p.f.db.UpdateUser("dave", metadb.Settings{Disabled: &off}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.f.db.SetSignInOff("erin", true, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	names = nil
+	for _, x := range search("alice", "").People {
+		names = append(names, x.Username)
+	}
+	if !slices.Equal(names, []string{"bob"}) {
+		t.Fatalf("with dave suspended and erin's sign-in off = %v, want bob alone", names)
 	}
 	wantRefusal(t, "a search past its length", p.do(t, "GET", "/api/people?q="+strings.Repeat("a", 65), "alice", ""),
 		http.StatusBadRequest, "invalid")
@@ -391,8 +407,12 @@ func TestRemovingSomeoneElsesGrantIsNotAllowed(t *testing.T) {
 
 // "Also message them" sends one message to each person added who has an
 // identity at the company login, with the exact text and the share's link
-// in the web app; someone without one is answered no-identity; a login that
-// does not answer is failed, and the grant stays either way.
+// in the web app; someone without one is answered no-identity, someone who
+// already views the share through a group already-viewing, a group's
+// members nobody; adding a person again messages nobody, and neither does
+// adding them again within the minute after a removal. A login that does
+// not answer, or is off, is failed, and the grant stays either way. Without
+// the box no message field is answered.
 func TestAlsoSendInSlackMessagesThePerson(t *testing.T) {
 	p := newPeopleFix(t)
 	if err := p.f.db.BindIdentity(metadb.Identity{ProviderID: p.login, Subject: boss.ID, Username: "alice", DisplayName: "Anna"},
@@ -410,25 +430,35 @@ func TestAlsoSendInSlackMessagesThePerson(t *testing.T) {
 	if msgs := p.fake.Messages(); len(msgs) != 1 || msgs[0].To != bob.ID || msgs[0].Text != want {
 		t.Fatalf("messages = %+v, want one to %s: %q", msgs, bob.ID, want)
 	}
-	// Adding bob again updates his grant and messages nobody; without the
-	// box nobody is messaged and no message field is answered.
+	// erin views the share through Design already: it is not shared with
+	// her anew.
+	if got := statuses(p.add(t, "alice", `{"people":[{"kind":"user","name":"erin"}],"slack":true}`)); !slices.Equal(got, []string{"erin added already-viewing"}) {
+		t.Fatalf("someone who views it already = %v", got)
+	}
+	// Adding bob again updates his grant and messages nobody.
 	if got := statuses(p.add(t, "alice", `{"people":[{"kind":"user","name":"bob"}],"slack":true}`)); !slices.Equal(got, []string{"bob updated"}) {
 		t.Fatalf("again = %v", got)
 	}
-	// Removed and added again within the minute: not messaged twice.
+	if n := len(p.fake.Messages()); n != 1 {
+		t.Fatalf("%d messages, want 1", n)
+	}
+
+	// On a share no group reaches him through: removed and added again
+	// within the minute, bob is not messaged twice.
+	p.share = p.newShare(t, "alice", "Roadmap")
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob"}],"slack":true}`)
 	if rec := p.do(t, "DELETE", "/api/shares/"+p.share+"/people/user/bob", "alice", ""); rec.Code != http.StatusNoContent {
 		t.Fatal(rec.Code)
 	}
 	if got := statuses(p.add(t, "alice", `{"people":[{"kind":"user","name":"bob"}],"slack":true}`)); !slices.Equal(got, []string{"bob added not-sent"}) {
 		t.Fatalf("within the minute = %v", got)
 	}
-	if n := len(p.fake.Messages()); n != 1 {
-		t.Fatalf("%d messages, want 1", n)
+	if n := len(p.fake.Messages()); n != 2 {
+		t.Fatalf("%d messages, want 2", n)
 	}
 
 	// The login down: the grant is made, the message failed.
-	second := p.newShare(t, "alice", "Budget")
-	p.share = second
+	p.share = p.newShare(t, "alice", "Budget")
 	p.fake.Down(true)
 	if got := statuses(p.add(t, "alice", `{"people":[{"kind":"user","name":"bob"}],"slack":true}`)); !slices.Equal(got, []string{"bob added failed"}) {
 		t.Fatalf("with the login down = %v", got)
@@ -437,7 +467,7 @@ func TestAlsoSendInSlackMessagesThePerson(t *testing.T) {
 		t.Fatalf("%d grant rows after a failed message, want 1", n)
 	}
 	p.fake.Down(false)
-	if got := statuses(p.add(t, "alice", `{"people":[{"kind":"user","name":"erin"}]}`)); !slices.Equal(got, []string{"erin added"}) {
+	if got := statuses(p.add(t, "alice", `{"people":[{"kind":"user","name":"dave"}]}`)); !slices.Equal(got, []string{"dave added"}) {
 		t.Fatalf("without the box = %v", got)
 	}
 	// With the login off there is nothing to message through.
@@ -450,6 +480,60 @@ func TestAlsoSendInSlackMessagesThePerson(t *testing.T) {
 	p.share = p.newShare(t, "alice", "Plan")
 	if got := statuses(p.add(t, "alice", `{"people":[{"kind":"user","name":"bob"}],"slack":true}`)); !slices.Equal(got, []string{"bob added failed"}) {
 		t.Fatalf("with the login off = %v", got)
+	}
+}
+
+// The message's names are escaped as the login's markup asks, and the
+// text is otherwise exactly the share's line.
+func TestTheMessageEscapesItsNames(t *testing.T) {
+	if got, want := messageEscape(`R&D <draft> & "notes"`), `R&amp;D &lt;draft&gt; &amp; "notes"`; got != want {
+		t.Fatalf("messageEscape = %q, want %q", got, want)
+	}
+	p := newPeopleFix(t)
+	if err := p.f.db.BindIdentity(metadb.Identity{ProviderID: p.login, Subject: boss.ID, Username: "alice", DisplayName: "A<b>&c"},
+		false, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	p.share = p.newShare(t, "alice", "R&D <draft>")
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob"}],"slack":true}`)
+	want := "A&lt;b&gt;&amp;c shared “R&amp;D &lt;draft&gt;” with you: https://" + webAppHost + "/app/shared/" + p.share
+	if msgs := p.fake.Messages(); len(msgs) != 1 || msgs[0].Text != want {
+		t.Fatalf("messages = %+v, want %q", msgs, want)
+	}
+}
+
+// One add sends at most its count of messages, and one account's adds at
+// most theirs in an hour; past either, the grants are stored and those
+// people are answered not messaged.
+func TestMessagesAreCappedPerAddAndPerHour(t *testing.T) {
+	p := newPeopleFix(t)
+	if err := p.f.db.BindIdentity(metadb.Identity{ProviderID: p.login, Subject: guest.ID, Username: "erin", DisplayName: guest.RealName},
+		false, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	p.f.hd.messagesPerAdd = 1
+	got := statuses(p.add(t, "alice", `{"people":[{"kind":"user","name":"bob"},{"kind":"user","name":"erin"}],"slack":true}`))
+	if !slices.Equal(got, []string{"bob added sent", "erin added not-sent"}) {
+		t.Fatalf("past the count per add = %v", got)
+	}
+	p.f.hd.messagesPerAdd = 0
+	p.f.hd.messagesPerHour = 2
+	p.share = p.newShare(t, "alice", "Budget")
+	got = statuses(p.add(t, "alice", `{"people":[{"kind":"user","name":"bob"},{"kind":"user","name":"erin"}],"slack":true}`))
+	if !slices.Equal(got, []string{"bob added sent", "erin added not-sent"}) {
+		t.Fatalf("past the count per hour = %v", got)
+	}
+	if n := p.grantRows(t); n != 2 {
+		t.Fatalf("%d grant rows, want 2", n)
+	}
+	if n := len(p.fake.Messages()); n != 2 {
+		t.Fatalf("%d messages, want 2", n)
+	}
+	// The hour is the account's: another granter still sends.
+	p.share = p.newShare(t, "alice", "Plan")
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"dave","share":true}]}`)
+	if got := statuses(p.add(t, "dave", `{"people":[{"kind":"user","name":"bob"}],"slack":true}`)); !slices.Equal(got, []string{"bob added sent"}) {
+		t.Fatalf("another account's hour = %v", got)
 	}
 }
 
@@ -483,6 +567,7 @@ func TestHistoryIsForTheOwnerAndAdmins(t *testing.T) {
 		unmarshal(t, rec, &out)
 		return out
 	}
+	// The admin holds no grant on alice's share and reads its history.
 	for _, who := range []string{"alice", "admin"} {
 		all := read(who, "")
 		var lines []string
@@ -537,18 +622,43 @@ func TestUnknownFieldsAreRefused(t *testing.T) {
 		http.StatusBadRequest, "invalid")
 }
 
-// The owner sees every grant with its switches, who added it and where else
-// a person's access comes from; a holder of Share sees the same, each row
-// saying whether they may change it; a viewer sees who else has it and
-// nothing more; no row carries an email, an identity or its checks.
+// The owner is told of every grant, each whole. Anyone else is told of a
+// grant only when it names them, a person they see, a group they are in, or
+// was added by them, and is given a count of the others: a person outside
+// their groups is named nowhere in the answer. A holder of Share sees the
+// switches, who added a grant (when they may know them) and whether they
+// may change it, and the other groups that reach a person only among their
+// own; a viewer sees the three fields alone. No row carries an email, an
+// identity or its checks.
 func TestTheShareListOfPeopleShowsEachCallerItsFields(t *testing.T) {
 	p := newPeopleFix(t)
-	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob","share":true,"add":true},{"kind":"user","name":"dave"},{"kind":"group","name":"`+p.design.ID+`"}]}`)
+	if err := p.f.db.AddGroupMember(p.ops.ID, "alice", metadb.DefaultAdminName, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob","share":true,"add":true},{"kind":"user","name":"dave"},{"kind":"user","name":"carol"},`+
+		`{"kind":"group","name":"`+p.design.ID+`"},{"kind":"group","name":"`+p.ops.ID+`"}]}`)
 	p.add(t, "bob", `{"people":[{"kind":"user","name":"erin"}]}`)
+	named := func(list map[string]any) []string {
+		var out []string
+		rows, _ := list["people"].([]any)
+		for _, r := range rows {
+			out = append(out, r.(map[string]any)["name"].(string))
+		}
+		slices.Sort(out)
+		return out
+	}
+	sorted := func(xs ...string) []string { slices.Sort(xs); return xs }
+	others := func(list map[string]any) float64 { n, _ := list["others"].(float64); return n }
 
 	owner := p.list(t, "alice")
 	if o := owner["owner"].(map[string]any); o["username"] != "alice" {
 		t.Fatalf("owner = %v", o)
+	}
+	if got := named(owner); !slices.Equal(got, sorted("bob", "dave", "carol", "erin", p.design.ID, p.ops.ID)) || others(owner) != 0 {
+		t.Fatalf("the owner is told of %v and %v others", got, others(owner))
+	}
+	if _, ok := owner["others"]; ok {
+		t.Fatal("others answered with nothing to count")
 	}
 	full := []string{"add", "alsoThrough", "canChange", "delete", "displayName", "edit", "grantedAt", "grantedBy", "kind", "name", "share"}
 	if got := fieldNames(rowOf(t, owner, "bob")); !slices.Equal(got, full) {
@@ -559,27 +669,40 @@ func TestTheShareListOfPeopleShowsEachCallerItsFields(t *testing.T) {
 		bobRow["canChange"] != true || !slices.Equal(toStrings(bobRow["alsoThrough"]), []string{"Design"}) {
 		t.Fatalf("the owner's row for bob = %v", bobRow)
 	}
+	if got := toStrings(rowOf(t, owner, "dave")["alsoThrough"]); !slices.Equal(got, []string{"Design", "Ops"}) {
+		t.Fatalf("the owner's alsoThrough for dave = %v", got)
+	}
 	if rowOf(t, owner, "erin")["canChange"] != true {
 		t.Fatal("the owner may not change a grant bob added")
 	}
-	groupRow := rowOf(t, owner, p.design.ID)
-	if got := fieldNames(groupRow); !slices.Equal(got, []string{"add", "canChange", "delete", "displayName", "edit", "grantedAt", "grantedBy", "kind", "members", "name", "share"}) {
+	if got := fieldNames(rowOf(t, owner, p.design.ID)); !slices.Equal(got, []string{"add", "canChange", "delete", "displayName", "edit", "grantedAt", "grantedBy", "kind", "members", "name", "share"}) {
 		t.Fatalf("the owner's group row carries %v", got)
 	}
 
+	// bob (Share, in Design) does not see carol and is not in Ops.
 	holder := p.list(t, "bob")
+	if got := named(holder); !slices.Equal(got, sorted("bob", "dave", "erin", p.design.ID)) || others(holder) != 2 {
+		t.Fatalf("bob is told of %v and %v others", got, others(holder))
+	}
 	if rowOf(t, holder, "erin")["canChange"] != true || rowOf(t, holder, "dave")["canChange"] != false {
 		t.Fatalf("bob's rows = %v", holder["people"])
 	}
-	if got := fieldNames(rowOf(t, holder, "dave")); !slices.Equal(got, []string{"add", "alsoThrough", "canChange", "delete", "displayName", "edit", "grantedAt", "grantedBy", "kind", "name", "share"}) {
+	if got := toStrings(rowOf(t, holder, "dave")["alsoThrough"]); !slices.Equal(got, []string{"Design"}) {
+		t.Fatalf("bob's alsoThrough for dave = %v, want Design alone", got)
+	}
+	if got := fieldNames(rowOf(t, holder, "dave")); !slices.Equal(got, full) {
 		t.Fatalf("bob's row for dave carries %v", got)
 	}
 	if holder["messageVia"] != providerLabel {
 		t.Fatalf("a holder of Share is not offered the message: %v", holder["messageVia"])
 	}
 
-	viewer := p.list(t, "dave")
-	for _, name := range []string{"bob", "erin", "dave", p.design.ID} {
+	// erin (View, in Design) sees bob and dave; carol and Ops are counted.
+	viewer := p.list(t, "erin")
+	if got := named(viewer); !slices.Equal(got, sorted("bob", "dave", "erin", p.design.ID)) || others(viewer) != 2 {
+		t.Fatalf("erin is told of %v and %v others", got, others(viewer))
+	}
+	for _, name := range named(viewer) {
 		if got := fieldNames(rowOf(t, viewer, name)); !slices.Equal(got, []string{"displayName", "kind", "name"}) {
 			t.Fatalf("a viewer's row for %s carries %v", name, got)
 		}
@@ -587,7 +710,27 @@ func TestTheShareListOfPeopleShowsEachCallerItsFields(t *testing.T) {
 	if _, ok := viewer["messageVia"]; ok {
 		t.Fatal("a viewer is offered the message")
 	}
-	for _, list := range []map[string]any{owner, holder, viewer} {
+	// carol (View, in Ops) sees dave alone.
+	outsider := p.list(t, "carol")
+	if got := named(outsider); !slices.Equal(got, sorted("carol", "dave", p.ops.ID)) || others(outsider) != 3 {
+		t.Fatalf("carol is told of %v and %v others", got, others(outsider))
+	}
+	for who, list := range map[string]map[string]any{"erin": viewer, "carol": outsider, "bob": holder} {
+		raw, _ := json.Marshal(list)
+		var hidden []string
+		switch who {
+		case "erin", "bob":
+			hidden = []string{`"carol"`, "Anna Smith", p.ops.ID, `"Ops"`}
+		case "carol":
+			hidden = []string{`"bob"`, "Bob Jones", `"erin"`, p.design.ID, `"Design"`}
+		}
+		for _, x := range hidden {
+			if strings.Contains(string(raw), x) {
+				t.Fatalf("%s's list names %s: %s", who, x, raw)
+			}
+		}
+	}
+	for _, list := range []map[string]any{owner, holder, viewer, outsider} {
 		raw, _ := json.Marshal(list)
 		for _, private := range []string{"@example.test", bob.ID, "lastCheck", "email", "subject"} {
 			if strings.Contains(string(raw), private) {
@@ -595,9 +738,77 @@ func TestTheShareListOfPeopleShowsEachCallerItsFields(t *testing.T) {
 			}
 		}
 	}
-	wantRefusal(t, "a stranger's list", p.do(t, "GET", "/api/shares/"+p.share+"/people", "carol", ""), http.StatusNotFound, "not-found")
 	wantRefusal(t, "an admin's list of another account's share", p.do(t, "GET", "/api/shares/"+p.share+"/people", "admin", ""),
 		http.StatusNotFound, "not-found")
+	// An administrator the share is shared with sees everyone and every group.
+	if err := p.f.db.AddGroupMember(p.design.ID, metadb.DefaultAdminName, metadb.DefaultAdminName, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"admin"}]}`)
+	admin := p.list(t, "admin")
+	if got := named(admin); len(got) != 7 || others(admin) != 0 {
+		t.Fatalf("the admin is told of %v and %v others", got, others(admin))
+	}
+	// A stranger to the share is told nothing.
+	p.share = p.newShare(t, "alice", "Other")
+	wantRefusal(t, "a stranger's list", p.do(t, "GET", "/api/shares/"+p.share+"/people", "carol", ""), http.StatusNotFound, "not-found")
+}
+
+// A granter changes and removes the grants they added after they stop
+// sharing a group with the person; a holder of Share who never saw that
+// person gets not-found for them, as for a name that is no account,
+// whether or not the grant exists.
+func TestAGranterTakesBackWhatTheyGaveAfterLosingSight(t *testing.T) {
+	p := newPeopleFix(t)
+	if err := p.f.db.AddGroupMember(p.ops.ID, "alice", metadb.DefaultAdminName, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob","share":true,"add":true},{"kind":"user","name":"carol","share":true}]}`)
+	p.add(t, "bob", `{"people":[{"kind":"user","name":"erin","add":true}]}`)
+	if err := p.f.db.RemoveGroupMember(p.design.ID, "erin", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if row := rowOf(t, p.list(t, "bob"), "erin"); row["canChange"] != true {
+		t.Fatalf("bob's row for erin = %v", row)
+	}
+	// carol never saw erin: the same body whether erin holds a grant or not.
+	unknown := p.do(t, "DELETE", "/api/shares/"+p.share+"/people/user/nobody-here", "carol", "")
+	for _, method := range []string{"PATCH", "DELETE"} {
+		rec := p.do(t, method, "/api/shares/"+p.share+"/people/user/erin", "carol", map[string]string{"PATCH": `{"add":false}`}[method])
+		if rec.Code != http.StatusNotFound || rec.Body.String() != unknown.Body.String() {
+			t.Fatalf("carol's %s of erin = %d %s, want %s", method, rec.Code, rec.Body, unknown.Body)
+		}
+	}
+	rec := p.do(t, "PATCH", "/api/shares/"+p.share+"/people/user/erin", "bob", `{"add":false}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bob's change of erin = %d %s", rec.Code, rec.Body)
+	}
+	if rec := p.do(t, "DELETE", "/api/shares/"+p.share+"/people/user/erin", "bob", ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("bob's removal of erin = %d %s", rec.Code, rec.Body)
+	}
+	if rec := p.do(t, "DELETE", "/api/shares/"+p.share+"/people/user/erin", "carol", ""); rec.Code != http.StatusNotFound || rec.Body.String() != unknown.Body.String() {
+		t.Fatalf("carol's removal of no grant = %d %s", rec.Code, rec.Body)
+	}
+}
+
+// A change that only narrows a grant goes through after the granter's own
+// switches were narrowed; one that widens must fit within their own.
+func TestAChangeThatOnlyNarrowsIsAccepted(t *testing.T) {
+	p := newPeopleFix(t)
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob","share":true,"add":true,"edit":true}]}`)
+	p.add(t, "bob", `{"people":[{"kind":"user","name":"erin","add":true,"edit":true}]}`)
+	if rec := p.do(t, "PATCH", "/api/shares/"+p.share+"/people/user/bob", "alice", `{"add":false,"edit":false}`); rec.Code != http.StatusOK {
+		t.Fatalf("narrowing bob = %d %s", rec.Code, rec.Body)
+	}
+	rec := p.do(t, "PATCH", "/api/shares/"+p.share+"/people/user/erin", "bob", `{"edit":false}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bob narrowing erin = %d %s", rec.Code, rec.Body)
+	}
+	if row := rowOf(t, p.list(t, "alice"), "erin"); row["add"] != true || row["edit"] != false {
+		t.Fatalf("erin = %v, want Add alone", row)
+	}
+	wantRefusal(t, "bob widening erin", p.do(t, "PATCH", "/api/shares/"+p.share+"/people/user/erin", "bob", `{"edit":true}`),
+		http.StatusForbidden, "not-allowed")
 }
 
 func toStrings(v any) []string {
@@ -631,6 +842,19 @@ func TestAddingPeopleWhereAShareTakesNone(t *testing.T) {
 	for _, sw := range []string{"add", "edit", "delete", "share"} {
 		if row[sw] != false {
 			t.Fatalf("a linked share's %s = %v, want false", sw, row[sw])
+		}
+	}
+	rec = p.do(t, "PATCH", "/api/shares/"+p.share+"/people/user/bob", "alice", `{"add":true,"edit":true,"delete":true,"share":true}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("a change on a linked share = %d %s", rec.Code, rec.Body)
+	}
+	var changed map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &changed); err != nil {
+		t.Fatal(err)
+	}
+	for _, sw := range []string{"add", "edit", "delete", "share"} {
+		if changed[sw] != false {
+			t.Fatalf("a change on a linked share answered %s = %v, want false", sw, changed[sw])
 		}
 	}
 
