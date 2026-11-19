@@ -236,8 +236,8 @@ func TestPeopleSearchesNamesAndGroups(t *testing.T) {
 			Messageable           bool
 		}
 		Groups []struct {
-			ID, Name string
-			Members  int
+			ID, Name    string
+			MemberCount int
 		}
 	}
 	search := func(who, q string) answer {
@@ -262,7 +262,7 @@ func TestPeopleSearchesNamesAndGroups(t *testing.T) {
 		t.Fatalf("da = %+v", got)
 	}
 	if got = search("alice", "DES"); len(got.People) != 0 || len(got.Groups) != 1 ||
-		got.Groups[0].ID != p.design.ID || got.Groups[0].Name != "Design" || got.Groups[0].Members != 4 {
+		got.Groups[0].ID != p.design.ID || got.Groups[0].Name != "Design" || got.Groups[0].MemberCount != 4 {
 		t.Fatalf("DES = %+v", got)
 	}
 	if got = search("alice", "ops"); len(got.Groups) != 0 {
@@ -356,7 +356,7 @@ func TestAddingAGroupAsANonMemberIsNotFound(t *testing.T) {
 	}
 	list := p.list(t, "alice")
 	row := rowOf(t, list, p.design.ID)
-	if row["kind"] != "group" || row["displayName"] != "Design" || row["members"] != float64(4) {
+	if row["kind"] != "group" || row["displayName"] != "Design" || row["memberCount"] != float64(4) {
 		t.Fatalf("the group's row = %v", row)
 	}
 	if rec := p.do(t, "DELETE", "/api/shares/"+p.share+"/people/group/"+p.design.ID, "alice", ""); rec.Code != http.StatusNoContent {
@@ -681,7 +681,7 @@ func TestTheShareListOfPeopleShowsEachCallerItsFields(t *testing.T) {
 	if rowOf(t, owner, "erin")["canChange"] != true {
 		t.Fatal("the owner may not change a grant bob added")
 	}
-	if got := fieldNames(rowOf(t, owner, p.design.ID)); !slices.Equal(got, []string{"add", "canChange", "delete", "displayName", "edit", "grantedAt", "grantedBy", "kind", "members", "name", "share"}) {
+	if got := fieldNames(rowOf(t, owner, p.design.ID)); !slices.Equal(got, []string{"add", "canChange", "delete", "displayName", "edit", "grantedAt", "grantedBy", "kind", "memberCount", "name", "share"}) {
 		t.Fatalf("the owner's group row carries %v", got)
 	}
 

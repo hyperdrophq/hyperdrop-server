@@ -2,7 +2,6 @@ package api
 
 import (
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"hyperdrop/server/internal/metadb"
 )
@@ -35,16 +35,17 @@ func grantGenOf(t *testing.T, dir, share string) int {
 	return gen
 }
 
-// groupJSON is a group as the routes answer it; Members is its count in a
-// list and a creation, and the single read's list is groupDetailJSON's.
+// groupJSON is a group as the routes answer it; MemberCount is how many
+// accounts it holds in every answer, and only the single read adds the page
+// of members (groupDetailJSON).
 type groupJSON struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Builtin    string `json:"builtin"`
-	Enabled    bool   `json:"enabled"`
-	Members    int    `json:"members"`
-	ProviderID string `json:"providerId"`
-	ExternalID string `json:"externalId"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Builtin     string `json:"builtin"`
+	Enabled     bool   `json:"enabled"`
+	MemberCount int    `json:"memberCount"`
+	ProviderID  string `json:"providerId"`
+	ExternalID  string `json:"externalId"`
 }
 
 type groupDetailJSON struct {
@@ -53,24 +54,7 @@ type groupDetailJSON struct {
 		Username    string `json:"username"`
 		DisplayName string `json:"displayName"`
 	} `json:"members"`
-	MemberCount int    `json:"memberCount"`
-	NextCursor  string `json:"nextCursor"`
-}
-
-func (g *groupDetailJSON) UnmarshalJSON(b []byte) error {
-	var head struct {
-		groupJSON
-		Members json.RawMessage `json:"members"`
-		Count   int             `json:"memberCount"`
-		Next    string          `json:"nextCursor"`
-	}
-	if err := json.Unmarshal(b, &head); err != nil {
-		return err
-	}
-	g.groupJSON = head.groupJSON
-	g.groupJSON.Members = 0
-	g.MemberCount, g.NextCursor = head.Count, head.Next
-	return json.Unmarshal(head.Members, &g.Members)
+	NextCursor string `json:"nextCursor"`
 }
 
 func (g groupDetailJSON) names() []string {
@@ -166,7 +150,7 @@ func TestCreateRenameDelete(t *testing.T) {
 	}
 	var made groupJSON
 	unmarshal(t, rec, &made)
-	if made.Name != "Sales" || !made.Enabled || made.Builtin != "" || made.Members != 0 || len(made.ID) != 16 {
+	if made.Name != "Sales" || !made.Enabled || made.Builtin != "" || made.MemberCount != 0 || len(made.ID) != 16 {
 		t.Fatalf("the created group = %+v", made)
 	}
 	wantCode(t, "a name held in another case", p.do(t, "POST", "/api/groups", "admin", `{"name":"sALES"}`), http.StatusConflict, "group-exists")
@@ -178,7 +162,7 @@ func TestCreateRenameDelete(t *testing.T) {
 	counts := map[string]int{}
 	for _, g := range listGroups(t, p) {
 		names = append(names, g.Name)
-		counts[g.Name] = g.Members
+		counts[g.Name] = g.MemberCount
 	}
 	if !slices.Equal(names, []string{"Everyone", "Design", "Ops", "Sales"}) || counts["Design"] != 4 || counts["Ops"] != 2 || counts["Sales"] != 0 {
 		t.Fatalf("the list = %v counts %v", names, counts)
@@ -205,6 +189,35 @@ func TestCreateRenameDelete(t *testing.T) {
 		wantCode(t, "the id "+id, p.do(t, "GET", "/api/groups/"+id, "admin", ""), http.StatusNotFound, "not-found")
 		wantCode(t, "the id "+id+" renamed", p.do(t, "PATCH", "/api/groups/"+id, "admin", `{"name":"x"}`), http.StatusNotFound, "not-found")
 		wantCode(t, "the id "+id+" deleted", p.do(t, "DELETE", "/api/groups/"+id, "admin", ""), http.StatusNotFound, "not-found")
+	}
+}
+
+// Every answer that carries a group names its member count memberCount, and
+// "members" is only the page of people on the single read.
+func TestEveryGroupAnswerNamesTheCountMemberCount(t *testing.T) {
+	p := newPeopleFix(t)
+	created := p.do(t, "POST", "/api/groups", "admin", `{"name":"Sales"}`)
+	var made groupJSON
+	unmarshal(t, created, &made)
+	for _, c := range []struct {
+		what        string
+		method, url string
+		body        string
+		wantMembers bool
+	}{
+		{"the list", "GET", "/api/groups", "", false},
+		{"a rename", "PATCH", "/api/groups/" + made.ID, `{"name":"Sales team"}`, false},
+		{"the Everyone switch", "PATCH", "/api/groups/everyone", `{"enabled":true}`, false},
+		{"the single read", "GET", "/api/groups/" + p.ops.ID, "", true},
+	} {
+		rec := p.do(t, c.method, c.url, "admin", c.body)
+		body := rec.Body.String()
+		if rec.Code != http.StatusOK || !strings.Contains(body, `"memberCount":`) || strings.Contains(body, `"members":`) != c.wantMembers {
+			t.Errorf("%s = %d %s; want memberCount, and members only on the single read", c.what, rec.Code, body)
+		}
+	}
+	if body := created.Body.String(); !strings.Contains(body, `"memberCount":0`) || strings.Contains(body, `"members"`) {
+		t.Errorf("the creation = %s; want memberCount and no members", body)
 	}
 }
 
@@ -515,8 +528,15 @@ func TestDefaultGroupsSetting(t *testing.T) {
 	if rec := p.do(t, "DELETE", "/api/groups/"+g1, "admin", ""); rec.Code != http.StatusNoContent {
 		t.Fatalf("delete = %d %s", rec.Code, rec.Body)
 	}
-	p.do(t, "PATCH", "/api/server/settings", "admin", `{"defaultGroups":["`+p.ops.ID+`"]}`)
-	p.do(t, "DELETE", "/api/groups/"+p.ops.ID, "admin", "")
+	if rec := p.do(t, "PATCH", "/api/server/settings", "admin", `{"defaultGroups":["`+p.ops.ID+`"]}`); rec.Code != http.StatusOK {
+		t.Fatalf("setting Ops as the default = %d %s", rec.Code, rec.Body)
+	}
+	if got := settings(); !slices.Equal(got, []string{p.ops.ID}) {
+		t.Fatalf("the default before Ops is deleted = %v", got)
+	}
+	if rec := p.do(t, "DELETE", "/api/groups/"+p.ops.ID, "admin", ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("deleting Ops = %d %s", rec.Code, rec.Body)
+	}
 	if got := settings(); len(got) != 0 {
 		t.Fatalf("the default after its group was deleted = %v", got)
 	}
@@ -561,6 +581,20 @@ func TestProviderDefaultGroups(t *testing.T) {
 	if got := read(); len(got) != 2 {
 		t.Fatalf("the provider's defaults = %v", got)
 	}
+	if _, err := p.f.db.PutPick(metadb.Pick{ProviderID: p.login, Subject: boss.ID, DisplayName: boss.RealName,
+		QuotaBytes: 1 << 20, PickedBy: metadb.DefaultAdminName, PickedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	flow := slackFlow{f: p.f, fake: p.fake, id: p.login}
+	rec, _ := flow.signIn(t, boss.ID, false)
+	landsOn(t, rec, "/app/")
+	made, err := p.f.db.IdentityBySubject(p.login, boss.ID)
+	if err != nil {
+		t.Fatalf("the account the sign-in made: %v", err)
+	}
+	if got := userGroups(t, p, made.Username); len(got) != 2 || !slices.Contains(got, p.design.ID) || !slices.Contains(got, p.ops.ID) {
+		t.Fatalf("an account the login created joined %v, want Design and Ops", got)
+	}
 	wantCode(t, "a change naming nothing", p.do(t, "PATCH", path, "admin", `{}`), http.StatusBadRequest, "invalid")
 	p.do(t, "DELETE", "/api/groups/"+p.ops.ID, "admin", "")
 	if got := read(); !slices.Equal(got, []string{p.design.ID}) {
@@ -568,5 +602,38 @@ func TestProviderDefaultGroups(t *testing.T) {
 	}
 	if rec := p.do(t, "PATCH", path, "admin", `{"defaultGroups":[]}`); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"defaultGroups":[]`) {
 		t.Fatalf("setting none = %d %s", rec.Code, rec.Body)
+	}
+}
+
+// With Teams off a company login's default groups are neither shown nor
+// accepted, as the server's own setting is not: the provider routes answer
+// teams-off, and the provider answer and its PATCH hold the same rule
+// themselves.
+func TestProviderDefaultGroupsNeedTeams(t *testing.T) {
+	p := newPeopleFix(t)
+	if _, err := p.f.db.SetProviderEnabled(p.login, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.f.db.TurnTeamsOff(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/login-providers/" + p.login
+	wantCode(t, "the provider with Teams off", p.do(t, "GET", path, "admin", ""), http.StatusNotFound, "teams-off")
+	wantCode(t, "default groups with Teams off", p.do(t, "PATCH", path, "admin", `{"defaultGroups":[]}`), http.StatusNotFound, "teams-off")
+
+	call := func(method, body string, handle func(http.ResponseWriter, *http.Request)) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.SetPathValue("id", p.login)
+		rec := httptest.NewRecorder()
+		handle(rec, req)
+		return rec
+	}
+	if rec := call("GET", "", p.f.hd.getLoginProvider); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "defaultGroups") {
+		t.Fatalf("the provider answer with Teams off = %d %s; want no defaultGroups", rec.Code, rec.Body)
+	}
+	wantCode(t, "the PATCH handler with Teams off", call("PATCH", `{"defaultGroups":[]}`, p.f.hd.patchLoginProvider), http.StatusConflict, "teams-off")
+	if got, err := p.f.db.LoginProvider(p.login); err != nil || !slices.Equal(got.DefaultGroups, []string{metadb.EveryoneID}) {
+		t.Fatalf("the refused change stored %v, %v", got.DefaultGroups, err)
 	}
 }

@@ -72,7 +72,7 @@ type providerOut struct {
 	CreateAppURL        string      `json:"createAppURL,omitempty"`
 	NotReady            string      `json:"notReady,omitempty"`
 	// DefaultGroups are the ids of the groups an account this login creates
-	// joins; an empty list means none.
+	// joins; an empty list means none. Present only while Teams is on.
 	DefaultGroups    *[]string            `json:"defaultGroups,omitempty"`
 	PendingWorkspace *pendingWorkspaceOut `json:"pendingWorkspace,omitempty"`
 }
@@ -96,11 +96,13 @@ func (h *handler) providerOut(p metadb.LoginProvider) (providerOut, error) {
 	for _, t := range p.Tenants {
 		out.Tenants = append(out.Tenants, tenantOut{t.ID, t.Label})
 	}
-	groups := p.DefaultGroups
-	if groups == nil {
-		groups = []string{}
+	if h.teamsOnNow() {
+		groups := p.DefaultGroups
+		if groups == nil {
+			groups = []string{}
+		}
+		out.DefaultGroups = &groups
 	}
-	out.DefaultGroups = &groups
 	n, err := h.db.ProviderAccountCount(p.ID)
 	if err != nil {
 		return out, err
@@ -220,8 +222,8 @@ func (h *handler) createLoginProvider(w http.ResponseWriter, r *http.Request) {
 // "defaultGroups", "currentPassword", "totp"}, any of the first six. In
 // order: a quota below 0, "redirectDone" sent false or nothing to change is
 // 400 invalid; an unknown login 404; "defaultGroups" (the ids of the groups
-// an account the login creates joins) naming a group that does not exist is
-// 404 not-found; auto-create turned on while the match step is not done
+// an account the login creates joins) is 409 teams-off while Teams is off,
+// and naming a group that does not exist is 404 not-found; auto-create turned on while the match step is not done
 // (matchDone, stored or sent) and an account of the Everyone group that is
 // no administrator has no identity is 409 match-first; "enabled": true is
 // refused 409 teams-off while Teams is off and provider-not-ready without
@@ -298,6 +300,10 @@ func (h *handler) patchLoginProvider(w http.ResponseWriter, r *http.Request) {
 	}
 	var defaults []string
 	if req.DefaultGroups != nil {
+		if !h.teamsOnNow() {
+			writeRefusal(w, errTeamsOffGroups)
+			return
+		}
 		if defaults, err = h.groupIDs(*req.DefaultGroups); err != nil {
 			writeRefusal(w, err)
 			return

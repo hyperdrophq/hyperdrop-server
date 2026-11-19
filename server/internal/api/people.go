@@ -74,9 +74,9 @@ type personOut struct {
 
 // groupOut is one group the picker offers, with its member count.
 type groupOut struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Members int    `json:"members"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	MemberCount int    `json:"memberCount"`
 }
 
 // searchPeople is GET /api/people?q=: the accounts the caller sees that can
@@ -84,7 +84,7 @@ type groupOut struct {
 // and the groups they may share with whose name does, ignoring case; at
 // most 50 of each (metadb.People). An empty q answers the first 50 of each;
 // a q past peopleQueryMax characters is 400 invalid →
-// {"people": [{"username", "displayName", "messageable"?}], "groups": [{"id", "name", "members"}]}.
+// {"people": [{"username", "displayName", "messageable"?}], "groups": [{"id", "name", "memberCount"}]}.
 func (h *handler) searchPeople(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query().Get("q")
 	if utf8.RuneCountInString(q) > peopleQueryMax {
@@ -109,7 +109,7 @@ func (h *handler) searchPeople(w http.ResponseWriter, r *http.Request) {
 		out.People = append(out.People, personOut{Username: p.Username, DisplayName: p.DisplayName, Messageable: reach[p.Username] != ""})
 	}
 	for _, g := range groups {
-		out.Groups = append(out.Groups, groupOut{ID: g.ID, Name: g.Name, Members: g.Members})
+		out.Groups = append(out.Groups, groupOut{ID: g.ID, Name: g.Name, MemberCount: g.Members})
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -125,7 +125,7 @@ type personRow struct {
 	Kind        string     `json:"kind"`
 	Name        string     `json:"name"`
 	DisplayName string     `json:"displayName"`
-	Members     *int       `json:"members,omitempty"`
+	MemberCount *int       `json:"memberCount,omitempty"`
 	Add         *bool      `json:"add,omitempty"`
 	Edit        *bool      `json:"edit,omitempty"`
 	Delete      *bool      `json:"delete,omitempty"`
@@ -219,7 +219,7 @@ func (h *handler) personRows(v shareView, a shareAccess, grants []metadb.Grant) 
 			}
 			if g.Kind == metadb.GrantGroup {
 				n := members[g.Name]
-				row.Members = &n
+				row.MemberCount = &n
 			}
 			for _, x := range also[g.Name] {
 				if g.Kind == metadb.GrantUser && (a.Owner || seenGroup[x.ID]) {

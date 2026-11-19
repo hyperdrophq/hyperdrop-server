@@ -45,9 +45,9 @@ type OwnerChange struct {
 // tells the grantee feed, in a grant row, every account that views the share
 // as a grantee afterwards that its row changed, and in a remove row every
 // account that did before and no longer does (c.To, when a grant reached
-// them), dropping the added notice still owed to them; drops a notice of being made owner still owed to
-// c.From; records an owner event, "From → To", by c.By; and with Notify owes
-// c.To an owner notice from c.By.
+// them), dropping the added notice still owed to them; drops a notice of
+// being made owner still owed to c.From; records an owner event, "From →
+// To", by c.By; and with Notify owes c.To an owner notice from c.By.
 func (db *DB) ChangeOwner(c OwnerChange) error {
 	if !shareid.ValidID(c.ShareID) {
 		return ErrNotFound

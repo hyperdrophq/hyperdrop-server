@@ -61,20 +61,20 @@ func validGroupID(id string) bool {
 	return true
 }
 
-// adminGroupOut is a group as the list and the writes answer it: members is how
-// many accounts it holds.
+// adminGroupOut is a group as the list and the writes answer it: memberCount
+// is how many accounts it holds.
 type adminGroupOut struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Builtin    string `json:"builtin,omitempty"`
-	Enabled    bool   `json:"enabled"`
-	Members    int    `json:"members"`
-	ProviderID string `json:"providerId,omitempty"`
-	ExternalID string `json:"externalId,omitempty"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Builtin     string `json:"builtin,omitempty"`
+	Enabled     bool   `json:"enabled"`
+	MemberCount int    `json:"memberCount"`
+	ProviderID  string `json:"providerId,omitempty"`
+	ExternalID  string `json:"externalId,omitempty"`
 }
 
 func toAdminGroupOut(g metadb.Group) adminGroupOut {
-	return adminGroupOut{ID: g.ID, Name: g.Name, Builtin: g.Builtin, Enabled: g.Enabled, Members: g.Members,
+	return adminGroupOut{ID: g.ID, Name: g.Name, Builtin: g.Builtin, Enabled: g.Enabled, MemberCount: g.Members,
 		ProviderID: g.ProviderID, ExternalID: g.ExternalID}
 }
 

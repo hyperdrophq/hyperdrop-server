@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -638,9 +637,11 @@ func TestAChangeRefusedAfterItsHoldLeavesTheShareOpen(t *testing.T) {
 func TestAPanicInAChangeReleasesTheHold(t *testing.T) {
 	p := newPeopleFix(t)
 	p.f.hd.ownerHeld = func(string) { panic("a change that dies while it holds the share") }
+	prev := log.Writer()
+	t.Cleanup(func() { log.SetOutput(prev) })
 	log.SetOutput(io.Discard)
 	rec := p.giveTo(t, "alice", p.share, "dave")
-	log.SetOutput(os.Stderr)
+	log.SetOutput(prev)
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("the change that panicked = %d %s", rec.Code, rec.Body)
 	}
