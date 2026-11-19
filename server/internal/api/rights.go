@@ -113,16 +113,21 @@ func (h *handler) shareFor(id string, u metadb.User, need shareRight,
 // Inbox, or when its owner's account is suspended, expired or gone. Every
 // door a grantee comes through asks it: the share routes (shareFor), and a
 // grantee's bearer, download ticket and grant cookie on the public routes
-// (views).
+// (views), and the shareAdded push before it names the share (granteeAccessIn).
 func (h *handler) granteeAccess(v shareView, name string) (metadb.Access, metadb.User, error) {
-	a, err := h.db.AccessOf(v.ID, name)
+	return granteeAccessIn(h.db, v, name)
+}
+
+// granteeAccessIn is granteeAccess read from db.
+func granteeAccessIn(db *metadb.DB, v shareView, name string) (metadb.Access, metadb.User, error) {
+	a, err := db.AccessOf(v.ID, name)
 	switch {
 	case err != nil:
 		return metadb.Access{}, metadb.User{}, err
 	case !a.View || v.Inbox || v.Expired():
 		return metadb.Access{}, metadb.User{}, metadb.ErrNotFound
 	}
-	owner, err := h.db.User(v.Owner)
+	owner, err := db.User(v.Owner)
 	switch {
 	case errors.Is(err, metadb.ErrUserNotFound):
 		return metadb.Access{}, metadb.User{}, metadb.ErrNotFound

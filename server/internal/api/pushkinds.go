@@ -9,6 +9,9 @@ const (
 	pushKindAccessRevoked = "accessRevoked"
 	pushKindDomain        = "domain"
 	pushKindServerUpdate  = "serverUpdate"
+	// pushKindShareAdded is a share given to the account: shared with it,
+	// or made its own (pushshareadded.go). A device can mute it.
+	pushKindShareAdded = "shareAdded"
 	// pushKindDomainChanged is the server's address changing, told to every
 	// admin (pushdomainchange.go): never muted and never left to a computer.
 	pushKindDomainChanged = "domainChanged"

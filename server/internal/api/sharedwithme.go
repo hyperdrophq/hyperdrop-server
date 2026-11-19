@@ -118,10 +118,15 @@ func (h *handler) sharedWithMeChanges(w http.ResponseWriter, r *http.Request) {
 }
 
 // sharedChange is one entry of the grantee feed: the share as the caller
-// reads it, or the bare id of one they no longer view.
+// reads it, or the bare id of one they no longer view. Seq is the journal
+// row it was read from; Notify, on a share, says a grant made with Notify on
+// gave it to the caller since the cursor read from, which a desktop app
+// tells its owner of once per Seq.
 type sharedChange struct {
 	Share   *shareOut `json:"share,omitempty"`
 	Removed string    `json:"removed,omitempty"`
+	Seq     int64     `json:"seq,omitempty"`
+	Notify  bool      `json:"notify,omitempty"`
 }
 
 // sharedChangeEntries builds the entries for changes from the shares as
@@ -148,7 +153,7 @@ func (h *handler) sharedChangeEntries(u metadb.User, changes []metadb.GrantChang
 	for _, c := range changes {
 		d, ok := byID[c.ShareID]
 		if c.Removed || !ok {
-			out = append(out, sharedChange{Removed: c.ShareID})
+			out = append(out, sharedChange{Removed: c.ShareID, Seq: c.Seq})
 			continue
 		}
 		a, _, err := h.granteeAccess(viewOf(d), u.Username)
@@ -156,11 +161,11 @@ func (h *handler) sharedChangeEntries(u metadb.User, changes []metadb.GrantChang
 			if !errors.Is(err, metadb.ErrNotFound) {
 				log.Printf("shared with me: reading %s's access to %s: %v", u.Username, c.ShareID, err)
 			}
-			out = append(out, sharedChange{Removed: c.ShareID})
+			out = append(out, sharedChange{Removed: c.ShareID, Seq: c.Seq})
 			continue
 		}
 		so := h.granteeRow(h.viewFrom(d), shareAccess{Access: a, Caller: u})
-		out = append(out, sharedChange{Share: &so})
+		out = append(out, sharedChange{Share: &so, Seq: c.Seq, Notify: c.Notify})
 	}
 	return out, nil
 }

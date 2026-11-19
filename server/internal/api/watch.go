@@ -40,7 +40,8 @@ const (
 
 // watchShares blocks until the caller's share listing changes, or, for a
 // caller following upload progress, until the uploads into its inboxes
-// move. A listing change is a NOTIFICATION, not data: clients re-read
+// move, or, for a caller following Shared with me, until that feed moves.
+// A listing change is a NOTIFICATION, not data: clients re-read
 // GET /api/shares (or the change feed), so the listing shape has no second
 // place to drift. Upload progress is the one thing the watch answers as
 // data, because it is never journaled and so has no other place to be
@@ -51,6 +52,15 @@ const (
 // `progress`, the cursor to send next, and when that differs from the one
 // sent, `uploads`: EVERY inbox of the caller's with an upload in flight, so
 // an inbox missing from it has none.
+//
+// A caller follows Shared with me by sending `shared`, the cursor of
+// GET /api/shared-with-me/changes its last answer carried, or "" for the
+// feed's head. The wait then also ends when that feed holds something for
+// the caller past it, and the answer carries `shared`, the feed's cursor to
+// send next, only when it moved (or was asked for with ""); the caller reads
+// the changes from its own cursor. It is followed only while Teams is on: one
+// setting read per request, none per wake, and nothing held per waiter but
+// the cursor.
 func (h *handler) watchShares(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
 	// The key is the authenticated account, never request input: it keys a
@@ -66,7 +76,19 @@ func (h *handler) watchShares(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	since, progress := q.Get("since"), q.Get("progress")
 	follow := since == "" || q.Has("progress")
-	cursor, changed, err := h.waitForChange(r.Context(), since, owner, progress, follow)
+	var grants *grantFollow
+	if q.Has("shared") && h.teamsOnNow() {
+		grants = &grantFollow{since: q.Get("shared")}
+		if grants.since == "" {
+			head, err := h.db.GrantCursor()
+			if err != nil {
+				writeRefusal(w, err)
+				return
+			}
+			grants.since, grants.moved, grants.seed = head, head, true
+		}
+	}
+	cursor, changed, err := h.waitForChange(r.Context(), since, owner, progress, follow, grants)
 	if err != nil {
 		writeRefusal(w, err)
 		return
@@ -79,7 +101,43 @@ func (h *handler) watchShares(w http.ResponseWriter, r *http.Request) {
 			out["uploads"] = uploads
 		}
 	}
+	if grants != nil && grants.moved != "" {
+		out["shared"] = grants.moved
+	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// grantFollow is one watch following the caller's Shared with me feed:
+// since is the cursor it watches from, and moved, once set, the cursor the
+// answer carries. A seed is a caller that sent no cursor: it is answered the
+// feed's head and its wait does not end for the feed.
+type grantFollow struct {
+	since, moved string
+	seed         bool
+}
+
+// woke reports whether the feed ended the wait.
+func (g *grantFollow) woke() bool { return g != nil && !g.seed && g.moved != "" }
+
+// grantsMoved sets g.moved to the feed's head once the feed holds something
+// for owner past g.since: a row of theirs, a content row of a share they
+// view, or a reset (metadb.GrantSince). The head is read after the check, so
+// every row at or below it exists by the time the caller reads the feed, and
+// a row past it wakes the next watch.
+func (h *handler) grantsMoved(g *grantFollow, owner string) error {
+	if g == nil || g.seed || g.moved != "" {
+		return nil
+	}
+	b, err := h.db.GrantSince(g.since, owner, 1)
+	if err != nil || !(b.Reset || len(b.Changes) > 0) {
+		return err
+	}
+	head, err := h.db.GrantCursor()
+	if err != nil {
+		return err
+	}
+	g.moved = head
+	return nil
 }
 
 // waitForChange parks until something of the caller's changed since the
@@ -88,8 +146,9 @@ func (h *handler) watchShares(w http.ResponseWriter, r *http.Request) {
 // cursor is answered at once with the current one, so it can start
 // watching without a first re-walk. With follow set, owner's upload
 // progress moving past the progress cursor ends the wait too, the journal
-// cursor unchanged.
-func (h *handler) waitForChange(ctx context.Context, since, owner, progress string, follow bool) (cursor string, changed bool, err error) {
+// cursor unchanged; with grants set, so does the Shared with me feed moving
+// (grantsMoved), which it records in grants.
+func (h *handler) waitForChange(ctx context.Context, since, owner, progress string, follow bool, grants *grantFollow) (cursor string, changed bool, err error) {
 	if since == "" {
 		cursor, err = h.db.Cursor()
 		return cursor, false, err
@@ -109,12 +168,15 @@ func (h *handler) waitForChange(ctx context.Context, since, owner, progress stri
 		if err != nil {
 			return "", false, err
 		}
+		if err := h.grantsMoved(grants, owner); err != nil {
+			return "", false, err
+		}
 		if b.Reset || len(b.Changes) > 0 {
 			return b.Next, true, nil
 		}
 		return since, false, nil
 	}
-	if cursor, changed, err = changedSince(); err != nil || changed {
+	if cursor, changed, err = changedSince(); err != nil || changed || grants.woke() {
 		return cursor, changed, err
 	}
 	if follow && h.claims.progressMoved(owner, progress) {
@@ -129,7 +191,7 @@ func (h *handler) waitForChange(ctx context.Context, since, owner, progress stri
 	for {
 		select {
 		case <-wake:
-			if cursor, changed, err = changedSince(); err != nil || changed {
+			if cursor, changed, err = changedSince(); err != nil || changed || grants.woke() {
 				return cursor, changed, err
 			}
 		case <-moved:

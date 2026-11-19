@@ -537,7 +537,7 @@ func TestGrantChangesCoalesceTheNewestRow(t *testing.T) {
 	db := teamsServer(t, true)
 	head := journalHead(t, db)
 	for _, r := range [][3]string{{"bob", "s1", "grant"}, {"bob", "s1", "grant"}, {"bob", "s1", "remove"}, {"carol", "s1", "remove"}, {"bob", "s1", "remove"}} {
-		if err := db.write(func(tx *sql.Tx) error { return recordGrantChange(tx, r[0], r[1], r[2], at) }); err != nil {
+		if err := db.write(func(tx *sql.Tx) error { return recordGrantChange(tx, r[0], r[1], r[2], false, at) }); err != nil {
 			t.Fatal(err)
 		}
 	}

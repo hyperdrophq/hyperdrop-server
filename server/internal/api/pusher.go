@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"hyperdrop/core/domainconn"
@@ -103,14 +104,22 @@ type pusher struct {
 	amnesia  bool
 	recorded map[string]bool
 
-	// logged is when each recurring failure was last logged (logEvery).
-	logged map[string]time.Time
+	// logged is when each recurring failure was last logged (logEvery),
+	// under loggedMu: the shareAdded pass logs from its own goroutine.
+	loggedMu sync.Mutex
+	logged   map[string]time.Time
 
 	// signInMu serialises recording phone sign-ins: a read and a write of
 	// one owner's push_state row (pushsignin.go), and signInSending, the
 	// token ids of the sign-ins being sent now.
 	signInMu      sync.Mutex
 	signInSending map[string]bool
+
+	// shareAdding is set while a shareAdded pass runs (pushshareadded.go),
+	// and noticeAnswered, read and written only by that pass, holds per owed
+	// notice the devices the relay already answered about.
+	shareAdding    atomic.Bool
+	noticeAnswered map[string][]string
 
 	// sends are the deliveries running on their own goroutine (sendSoon),
 	// under sendsCtx; stop cancels it and waits for them, after which
@@ -220,7 +229,8 @@ func (p *pusher) resume() {
 
 // sweep is the slow pass: it forgets accounts with no registered device,
 // evaluates every account, sends the phone sign-ins whose next try is due
-// (pushsignin.go), and writes the heartbeat. While some owner is
+// (pushsignin.go), starts the shareAdded pass (pushshareadded.go), and
+// writes the heartbeat. While some owner is
 // still unrecorded after an absence the heartbeat is not written, so a
 // restart in that time distrusts the memory again instead of trusting an
 // owner's state from before the absence.
@@ -233,6 +243,7 @@ func (p *pusher) sweep(ctx context.Context) {
 		return
 	}
 	p.sendOwedSignIns()
+	p.startShareAdded()
 	if p.amnesia {
 		return
 	}
@@ -296,6 +307,8 @@ func (p *pusher) settled(owner string, done bool, complete *bool) {
 // logEvery logs a recurring failure at most once per pushLogEvery for key.
 // Nothing secret goes in: callers pass a kind and a username at most.
 func (p *pusher) logEvery(key, format string, args ...any) {
+	p.loggedMu.Lock()
+	defer p.loggedMu.Unlock()
 	now := p.now()
 	if at, ok := p.logged[key]; ok && now.Sub(at) < pushLogEvery {
 		return

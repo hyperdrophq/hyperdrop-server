@@ -431,3 +431,115 @@ func TestSharedChangeEntriesJudgeAccessAtReadTime(t *testing.T) {
 		t.Fatalf("for an expired share: %+v %v, want its id only", got, err)
 	}
 }
+
+// rawChanges is GET /api/shared-with-me/changes as who, each entry as sent.
+func (p *peopleFix) rawChanges(t *testing.T, who, since string) []map[string]any {
+	t.Helper()
+	rec := p.do(t, "GET", "/api/shared-with-me/changes?since="+url.QueryEscape(since), who, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("changes as %s = %d %s", who, rec.Code, rec.Body)
+	}
+	var out struct {
+		Changes []map[string]any `json:"changes"`
+	}
+	unmarshal(t, rec, &out)
+	return out.Changes
+}
+
+// A grant made with Notify on marks the entry it brings with notify:true
+// and its journal seq, which a later change of the same share does not
+// wash out; one made with Notify off carries seq and no flag.
+func TestAGrantMadeWithoutNotifyCarriesNoFlag(t *testing.T) {
+	p := newPeopleFix(t)
+	cursor := p.swmList(t, "bob", "")["cursor"].(string)
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob"}],"notify":true}`)
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"erin"}],"notify":false}`)
+	if rec := p.do(t, "PUT", "/api/shares/"+p.share+"/files/later.txt", "alice", "x"); rec.Code != http.StatusCreated {
+		t.Fatalf("upload = %d %s", rec.Code, rec.Body)
+	}
+	bob := p.rawChanges(t, "bob", cursor)
+	if len(bob) != 1 || bob[0]["notify"] != true || bob[0]["share"] == nil {
+		t.Fatalf("bob's entries = %v, want the share with notify", bob)
+	}
+	if seq, ok := bob[0]["seq"].(float64); !ok || seq <= 0 {
+		t.Fatalf("bob's entry carries seq %v", bob[0]["seq"])
+	}
+	erin := p.rawChanges(t, "erin", cursor)
+	if len(erin) != 1 || erin[0]["seq"] == nil {
+		t.Fatalf("erin's entries = %v", erin)
+	}
+	if _, ok := erin[0]["notify"]; ok {
+		t.Fatalf("a grant made without Notify carries the flag: %v", erin[0])
+	}
+	if later := p.rawChanges(t, "bob", strconv.FormatInt(int64(bob[0]["seq"].(float64)), 10)); len(later) != 0 {
+		t.Fatalf("read from the entry's own seq, bob is told again: %v", later)
+	}
+}
+
+// sharedWatch is GET /api/shares/watch as who with since and, unless it is
+// "-", the Shared with me cursor shared, each answer as sent.
+func (p *peopleFix) sharedWatch(t *testing.T, who, since, shared string) map[string]any {
+	t.Helper()
+	path := "/api/shares/watch?since=" + url.QueryEscape(since)
+	if shared != "-" {
+		path += "&shared=" + url.QueryEscape(shared)
+	}
+	rec := p.do(t, "GET", path, who, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("watch as %s = %d %s", who, rec.Code, rec.Body)
+	}
+	var out map[string]any
+	unmarshal(t, rec, &out)
+	return out
+}
+
+// A watch following Shared with me wakes when the account is given a share,
+// though its own listing did not change, and answers the feed's new cursor.
+func TestWatchWakesForAGrantee(t *testing.T) {
+	p := newPeopleFix(t)
+	p.f.hd.watch.watchTimeout = 10 * time.Second
+	since := p.sharedWatch(t, "bob", "", "-")["cursor"].(string)
+	shared := p.swmList(t, "bob", "")["cursor"].(string)
+	done := make(chan map[string]any, 1)
+	start := time.Now()
+	go func() { done <- p.sharedWatch(t, "bob", since, shared) }()
+	time.Sleep(200 * time.Millisecond)
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob"}],"notify":true}`)
+	select {
+	case got := <-done:
+		if got["changed"] != false || got["shared"] == nil || got["shared"] == shared || time.Since(start) > 5*time.Second {
+			t.Fatalf("the watch answered %v after %s", got, time.Since(start))
+		}
+		if ch := p.rawChanges(t, "bob", shared); len(ch) != 1 || ch[0]["notify"] != true {
+			t.Fatalf("the feed from the old cursor = %v", ch)
+		}
+	case <-time.After(8 * time.Second):
+		t.Fatal("the watch did not wake for the grant")
+	}
+}
+
+// The answer names the Shared with me cursor only when it moved: a watch
+// whose feed did not move, a watch that does not follow the feed, and any
+// watch on a server with Teams off answer without it. A watch asking with an
+// empty cursor is answered the feed's head.
+func TestTheWatchAnswerOmitsSharedWhenUnmoved(t *testing.T) {
+	p := newPeopleFix(t)
+	p.f.hd.watch.watchTimeout = 300 * time.Millisecond
+	since := p.sharedWatch(t, "bob", "", "-")["cursor"].(string)
+	shared := p.swmList(t, "bob", "")["cursor"].(string)
+	if got := p.sharedWatch(t, "bob", since, shared); got["shared"] != nil {
+		t.Fatalf("an unmoved feed answered %v", got)
+	}
+	if got := p.sharedWatch(t, "bob", since, "-"); got["shared"] != nil {
+		t.Fatalf("a watch not following the feed answered %v", got)
+	}
+	if got := p.sharedWatch(t, "bob", since, ""); got["shared"] != shared {
+		t.Fatalf("a watch with no cursor answered %v, want the head %s", got, shared)
+	}
+	h, _ := newTestWatchAPI(t, 300*time.Millisecond)
+	_, first := getWatch(t, h, testToken, "")
+	rec := doReq(t, h, "GET", "/api/shares/watch?since="+first.Cursor+"&shared=", testToken, "")
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"shared"`) {
+		t.Fatalf("with Teams off = %d %s", rec.Code, rec.Body)
+	}
+}

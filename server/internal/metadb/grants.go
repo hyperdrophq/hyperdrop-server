@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -216,7 +217,7 @@ func changeGrant(tx *sql.Tx, s grantShare, kind, name, grantedBy string, old, r 
 		return err
 	}
 	for _, u := range reach {
-		if err := recordGrantChange(tx, u, s.id, grantChangeGrant, now); err != nil {
+		if err := recordGrantChange(tx, u, s.id, grantChangeGrant, false, now); err != nil {
 			return err
 		}
 	}
@@ -230,7 +231,8 @@ func changeGrant(tx *sql.Tx, s grantShare, kind, name, grantedBy string, old, r 
 // addGrant writes a new grant inside tx, added by o.By: a grant row for each
 // account it reaches, a grant event, and with o.Notify an added notice for
 // each account it reaches that can sign in and did not view the share
-// before (never the granter, who must view it to grant).
+// before (never the granter, who must view it to grant), whose grant row is
+// marked notify.
 func addGrant(tx *sql.Tx, s grantShare, kind, name, label string, r Rights, o GrantOpts, now time.Time) error {
 	table, col, err := grantTable(kind)
 	if err != nil {
@@ -261,7 +263,7 @@ func addGrant(tx *sql.Tx, s grantShare, kind, name, label string, r Rights, o Gr
 		return err
 	}
 	for _, u := range reach {
-		if err := recordGrantChange(tx, u, s.id, grantChangeGrant, now); err != nil {
+		if err := recordGrantChange(tx, u, s.id, grantChangeGrant, slices.Contains(fresh, u), now); err != nil {
 			return err
 		}
 	}
@@ -534,12 +536,12 @@ func (db *DB) RemoveGrant(shareID, kind, name, by string, now time.Time) error {
 				return err
 			}
 			if a.View {
-				if err := recordGrantChange(tx, u, shareID, grantChangeGrant, now); err != nil {
+				if err := recordGrantChange(tx, u, shareID, grantChangeGrant, false, now); err != nil {
 					return err
 				}
 				continue
 			}
-			if err := recordGrantChange(tx, u, shareID, grantChangeRemove, now); err != nil {
+			if err := recordGrantChange(tx, u, shareID, grantChangeRemove, false, now); err != nil {
 				return err
 			}
 			if _, err := tx.Exec(`DELETE FROM share_notices WHERE share_id = ? AND username = ? AND kind = ?`,

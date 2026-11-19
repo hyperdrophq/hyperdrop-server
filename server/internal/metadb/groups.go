@@ -461,7 +461,7 @@ func announceGroupShares(tx *sql.Tx, groupID, username string, now time.Time) er
 		return err
 	}
 	for _, id := range ids {
-		if err := recordGrantChange(tx, username, id, grantChangeGrant, now); err != nil {
+		if err := recordGrantChange(tx, username, id, grantChangeGrant, false, now); err != nil {
 			return err
 		}
 	}
@@ -514,7 +514,7 @@ func resetMembers(tx *sql.Tx, g Group, usernames []string, now time.Time) error 
 		return err
 	}
 	for _, u := range usernames {
-		if err := recordGrantChange(tx, u, "", grantChangeReset, now); err != nil {
+		if err := recordGrantChange(tx, u, "", grantChangeReset, false, now); err != nil {
 			return err
 		}
 	}

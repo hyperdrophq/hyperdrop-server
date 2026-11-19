@@ -25,15 +25,20 @@ const grantAnyone = "*"
 const grantPrunedKey = "grant_changes_pruned_through"
 
 // recordGrantChange appends one row to the grantee journal inside the
-// caller's transaction. When the newest row of the whole table is the same
-// grantee, share and kind it is replaced, as recordChange coalesces, so a
-// burst of one change is one row and the order between rows stays intact.
-func recordGrantChange(tx *sql.Tx, grantee, shareID, kind string, now time.Time) error {
+// caller's transaction; notify marks a grant row written for a grant made
+// with Notify on that owes the grantee a notice, the desktop apps' signal.
+// When the newest row of the whole table is the same grantee, share, kind
+// and mark it is replaced, as recordChange coalesces, so a burst of one
+// change is one row and the order between rows stays intact. A marked row
+// is never replaced by an unmarked one: a reader that has not seen it is
+// still told (GrantSince), and one that has is not told twice.
+func recordGrantChange(tx *sql.Tx, grantee, shareID, kind string, notify bool, now time.Time) error {
 	if _, err := tx.Exec(`DELETE FROM grant_changes WHERE seq = (SELECT max(seq) FROM grant_changes)
-		AND grantee = ? AND share_id = ? AND kind = ?`, grantee, shareID, kind); err != nil {
+		AND grantee = ? AND share_id = ? AND kind = ? AND notify = ?`, grantee, shareID, kind, notify); err != nil {
 		return err
 	}
-	_, err := tx.Exec(`INSERT INTO grant_changes(grantee, share_id, kind, at) VALUES(?, ?, ?, ?)`, grantee, shareID, kind, toNS(now))
+	_, err := tx.Exec(`INSERT INTO grant_changes(grantee, share_id, kind, at, notify) VALUES(?, ?, ?, ?, ?)`,
+		grantee, shareID, kind, toNS(now), notify)
 	return err
 }
 
@@ -49,7 +54,7 @@ func recordContentChange(tx *sql.Tx, shareID string, now time.Time) error {
 	if !shared {
 		return nil
 	}
-	return recordGrantChange(tx, grantAnyone, shareID, grantChangeContent, now)
+	return recordGrantChange(tx, grantAnyone, shareID, grantChangeContent, false, now)
 }
 
 // recordShareGone writes a remove row for every account that views the
@@ -62,7 +67,7 @@ func recordShareGone(tx *sql.Tx, shareID string, now time.Time) error {
 		return err
 	}
 	for _, u := range names {
-		if err := recordGrantChange(tx, u, shareID, grantChangeRemove, now); err != nil {
+		if err := recordGrantChange(tx, u, shareID, grantChangeRemove, false, now); err != nil {
 			return err
 		}
 	}
@@ -82,11 +87,14 @@ func granteesOf(tx *sql.Tx, shareID string) ([]string, error) {
 
 // GrantChange is one entry of a grantee's feed: the share it names is
 // shared with them (neither flag), no longer is (Removed), or their whole
-// list must be walked again (Reset, with no share).
+// list must be walked again (Reset, with no share). Seq is the journal row
+// the entry is read from. Notify, on an entry neither Removed nor Reset,
+// says a grant made with Notify on gave the grantee the share inside the
+// window the entry covers: after the cursor read from, up to Seq.
 type GrantChange struct {
-	Seq            int64
-	ShareID        string
-	Removed, Reset bool
+	Seq                    int64
+	ShareID                string
+	Removed, Reset, Notify bool
 }
 
 // GrantBatch is one page of a grantee's feed.
@@ -151,23 +159,26 @@ func (db *DB) GrantSince(cursor, grantee string, limit int) (b GrantBatch, err e
 		rows, err := tx.Query(`WITH p(u) AS (SELECT ?),
 			w AS (SELECT c.seq, c.share_id, c.kind, c.grantee, `+grantViews("p.u", "c.share_id")+` AS views
 				FROM p JOIN grant_changes c ON c.grantee IN (p.u, '*') WHERE c.seq > ?)
-			SELECT w.seq, w.share_id, w.kind, w.views AND `+sharedCond("p.u", "w.share_id")+`
+			SELECT w.seq, w.share_id, w.kind, w.views AND `+sharedCond("p.u", "w.share_id")+`,
+				EXISTS (SELECT 1 FROM grant_changes m WHERE m.grantee = p.u AND m.share_id = w.share_id
+					AND m.kind = 'grant' AND m.notify = 1 AND m.seq > ? AND m.seq <= w.seq)
 			FROM w, p WHERE (w.grantee = p.u OR w.views)
 			AND NOT EXISTS (SELECT 1 FROM grant_changes n WHERE n.share_id = w.share_id AND n.seq > w.seq
 				AND (n.grantee = p.u OR (n.grantee = '*' AND w.views)))
-			ORDER BY w.seq LIMIT ?`, grantee, teamsKey(), since, now, now, limit+1)
+			ORDER BY w.seq LIMIT ?`, grantee, teamsKey(), since, now, now, since, limit+1)
 		if err != nil {
 			return err
 		}
 		err = eachRow(rows, func() error {
 			var c GrantChange
 			var kind string
-			var listed bool
-			if err := rows.Scan(&c.Seq, &c.ShareID, &kind, &listed); err != nil {
+			var listed, notify bool
+			if err := rows.Scan(&c.Seq, &c.ShareID, &kind, &listed, &notify); err != nil {
 				return err
 			}
 			c.Reset = kind == grantChangeReset
 			c.Removed = !c.Reset && (kind == grantChangeRemove || !listed)
+			c.Notify = notify && !c.Reset && !c.Removed
 			b.Changes = append(b.Changes, c)
 			return nil
 		})

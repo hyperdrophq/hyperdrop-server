@@ -90,7 +90,7 @@ func resetGrantees(tx *sql.Tx, now time.Time) error {
 		return err
 	}
 	for _, u := range names {
-		if err := recordGrantChange(tx, u, "", grantChangeReset, now); err != nil {
+		if err := recordGrantChange(tx, u, "", grantChangeReset, false, now); err != nil {
 			return err
 		}
 	}

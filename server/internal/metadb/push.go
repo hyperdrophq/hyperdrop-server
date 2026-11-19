@@ -30,7 +30,7 @@ func (r PushRegistration) Mutes(kind string) bool { return slices.Contains(r.Mut
 // PushKinds are the notification kinds a device can mute, named as every
 // client names them. Muted holds only these, so the comma-joined column
 // always splits back into the list that was stored.
-var PushKinds = []string{"inboxReceived", "accessRevoked", "domain", "serverUpdate"}
+var PushKinds = []string{"inboxReceived", "accessRevoked", "shareAdded", "domain", "serverUpdate"}
 
 // ErrBadPush refuses a registration that could not be pushed to: no relay,
 // no handle, a public key that is not 32 bytes, or a muted kind outside

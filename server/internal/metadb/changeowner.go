@@ -138,7 +138,7 @@ func (db *DB) ChangeOwner(c OwnerChange) error {
 			return err
 		}
 		for _, u := range after {
-			if err := recordGrantChange(tx, u, c.ShareID, grantChangeGrant, now); err != nil {
+			if err := recordGrantChange(tx, u, c.ShareID, grantChangeGrant, false, now); err != nil {
 				return err
 			}
 		}
@@ -146,7 +146,7 @@ func (db *DB) ChangeOwner(c OwnerChange) error {
 			if slices.Contains(after, u) {
 				continue
 			}
-			if err := recordGrantChange(tx, u, c.ShareID, grantChangeRemove, now); err != nil {
+			if err := recordGrantChange(tx, u, c.ShareID, grantChangeRemove, false, now); err != nil {
 				return err
 			}
 			if _, err := tx.Exec(`DELETE FROM share_notices WHERE share_id = ? AND username = ? AND kind = ?`,

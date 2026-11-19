@@ -49,11 +49,12 @@ type pushRegistrationIn struct {
 	Muted     []string `json:"muted"`
 }
 
-// getPush answers the calling device's registration and the relay this
-// server sends through ("" = push is off), which is where a phone registers.
-// A registration made with another relay is never pushed to, so it reads as
-// unregistered and the phone registers again. The handle is a capability and
-// is never answered.
+// getPush answers the calling device's registration, the relay this server
+// sends through ("" = push is off), which is where a phone registers, and
+// "mutable", the kinds PUT takes in muted (metadb.PushKinds), so a client
+// never sends a kind this server would refuse. A registration made with
+// another relay is never pushed to, so it reads as unregistered and the
+// phone registers again. The handle is a capability and is never answered.
 func (h *handler) getPush(w http.ResponseWriter, r *http.Request) {
 	reg, ok, err := h.db.PushOf(h.callerToken(r).SHA256)
 	if err != nil {
@@ -67,7 +68,8 @@ func (h *handler) getPush(w http.ResponseWriter, r *http.Request) {
 	if muted == nil {
 		muted = []string{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"relay": h.pushRelay, "registered": ok, "tag": reg.Tag, "muted": muted})
+	writeJSON(w, http.StatusOK, map[string]any{"relay": h.pushRelay, "registered": ok, "tag": reg.Tag, "muted": muted,
+		"mutable": metadb.PushKinds})
 }
 
 // putPush attaches a push registration to the calling device's token row.

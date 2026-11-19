@@ -237,7 +237,7 @@ func TestTheRelaySettingIsAnHTTPSOrigin(t *testing.T) {
 // pusher's passes send under; deviceSignedIn is sent outside them and is
 // never muted (TestDeviceSignedInCannotBeMuted).
 func TestThePushKindsAreThePushersKinds(t *testing.T) {
-	if want := []string{pushKindInboxReceived, pushKindAccessRevoked, pushKindDomain, pushKindServerUpdate}; !slices.Equal(metadb.PushKinds, want) {
+	if want := []string{pushKindInboxReceived, pushKindAccessRevoked, pushKindShareAdded, pushKindDomain, pushKindServerUpdate}; !slices.Equal(metadb.PushKinds, want) {
 		t.Fatalf("metadb.PushKinds = %v, the pusher sends %v", metadb.PushKinds, want)
 	}
 }
