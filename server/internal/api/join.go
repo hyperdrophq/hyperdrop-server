@@ -25,6 +25,7 @@ import (
 var joinTmpl = page("join", "join.html")
 
 type joinPageData struct {
+	pageScript
 	// The join steps (/join) rather than the front page (/).
 	Join bool
 	// The server's canonical origin (canonicalBase), what the Join step
@@ -44,7 +45,7 @@ func (h *handler) joinPage(w http.ResponseWriter, r *http.Request) {
 		tmpl = nil
 	}
 	server := h.canonicalBase(r)
-	h.renderPage(w, unframed, 0, true, tmpl, joinPageData{
+	h.renderPage(w, unframed, 0, true, tmpl, &joinPageData{
 		Join:       r.URL.Path == "/join",
 		Server:     server,
 		ServerLink: template.URL(serverJoinLink(server)), // #nosec G203 -- a fixed hyperdrop: prefix and a query-escaped origin

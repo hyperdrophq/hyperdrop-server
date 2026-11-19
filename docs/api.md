@@ -1537,10 +1537,14 @@ includes `allow-same-origin` or `allow-popups-to-escape-sandbox`. In practice a 
 relative stylesheets, images, classic scripts and links between pages work; `fetch()` of its own
 files, module scripts, local `@font-face` and `localStorage` do not.
 
-**The server's own pages carry a page policy:** `Content-Security-Policy: base-uri 'none';
-object-src 'none'; form-action 'self' https://<domain> https://files.<domain>` (`form-action
-'self'` alone without a domain). It refuses only what none of these pages does: a `<base>`, plugin
-content, and a form posting anywhere else. The password form, `/` and `/join` also refuse every
+**The server's own pages carry a page policy:** `Content-Security-Policy: default-src 'none';
+script-src 'nonce-<nonce>'; style-src 'unsafe-inline'; img-src <served>; media-src <served>;
+connect-src 'self'; base-uri 'none'; form-action <served>`, where `<served>` is `'self'
+https://<domain> https://files.<domain>` (`'self'` alone without a domain). Script runs only from
+an inline block carrying the response's nonce, minted per answer; a page that has no script (the
+listing, the password form, the 404 and the rest) sends no `script-src` and runs none. So markup
+that reached a page through an escaping mistake does not run. Pictures and media load only from
+this server, and a form posts only to it. The password form, `/` and `/join` also refuse every
 frame (`frame-ancestors 'none'` and `X-Frame-Options: DENY`), since a framed password form is what
 clickjacking wants; the listing, the gallery and the Receive Inbox page can be embedded. Every
 page, every payload response, the tiles and the poster carry `X-Robots-Tag: noindex`.

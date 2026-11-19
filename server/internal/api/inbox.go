@@ -161,7 +161,7 @@ func (h *handler) inboxPage(w http.ResponseWriter, r *http.Request) {
 	_ = h.visitorSession(w, r, v.ID)
 	h.recordVisit(v, h.mintVisitor(w, r))
 	maxFiles := inboxFileLimit(v.MaxFiles, v.Committed)
-	h.renderPage(w, framable, 0, false, inboxTmpl, inboxData{ID: v.ID, Name: v.Name,
+	h.renderPage(w, framable, 0, false, inboxTmpl, &inboxData{ID: v.ID, Name: v.Name,
 		Note: v.Note, Closed: v.Closed, Full: !v.Closed && inboxFull(v.MaxFiles, v.Committed),
 		MaxBytes: v.MaxBytes, MaxFiles: maxFiles,
 		Limits: inboxLimits(maxFiles, v.MaxBytes)})

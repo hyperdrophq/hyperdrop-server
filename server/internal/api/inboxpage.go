@@ -11,6 +11,7 @@ import (
 // never the inbox's content. The uploader sees their own session's
 // progress and nothing anyone else sent (blind share).
 type inboxData struct {
+	pageScript
 	ID     string
 	Name   string
 	Note   string

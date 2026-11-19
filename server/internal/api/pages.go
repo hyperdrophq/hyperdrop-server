@@ -1,7 +1,9 @@
 package api
 
 import (
+	"crypto/rand"
 	"embed"
+	"encoding/hex"
 	"errors"
 	"html/template"
 	"log"
@@ -79,26 +81,68 @@ const (
 	unframed pageFraming = false
 )
 
+// pageScript is embedded by the data of every page that runs inline script.
+// renderPage fills Nonce, and the page's <script nonce="{{.Nonce}}"> is then
+// the one script its policy lets run.
+type pageScript struct {
+	Nonce string
+}
+
+func (p *pageScript) setScriptNonce(n string) { p.Nonce = n }
+
+// scriptedPage is the data of a page that runs inline script: a pointer to a
+// struct embedding pageScript.
+type scriptedPage interface {
+	setScriptNonce(string)
+}
+
+// newScriptNonce mints the nonce of one response: 128 random bits in hex,
+// which an HTML attribute carries without escaping.
+func newScriptNonce() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic("script nonce: " + err.Error())
+	}
+	return hex.EncodeToString(b[:])
+}
+
 // pageCSP is the Content-Security-Policy of every page this server renders.
 //
-// It restricts what a page needs no part of, so it changes nothing a page
-// does: no <base> (base-uri), no plugin content (object-src), and forms
-// that post only to this server. The one form, the password form, renders
-// on either origin and always posts to the app origin (passwordFormAction).
-// The unlock's 303 and the redirects after it can end on files.<domain>: a
-// single-file share's /share/{id} goes on to its /view, which originRouter's
-// 308 carries there. Chrome checks form-action on every hop of that chain
-// and refuses the submit when one leaves the list, so both origins are
-// named whichever one the form rendered on. Without the split there is one
-// origin, 'self'.
+// Everything is refused (default-src 'none') and each kind of content a
+// page loads is named:
 //
-// Script and style sources are not restricted: every page runs inline
-// script and style.
-func pageCSP(o Origins, f pageFraming) string {
-	csp := "base-uri 'none'; object-src 'none'; form-action 'self'"
+//   - Script runs only from an inline block carrying this response's nonce.
+//     A page whose data is no scriptedPage has nonce "" and runs none, so
+//     markup that reached a page through an escaping mistake does not run.
+//   - Style is the pages' own inline <style> and the style attributes the
+//     gallery writes on its tiles, hence 'unsafe-inline'.
+//   - Pictures and media are the icons, thumbnails and files this server
+//     serves. A gallery on the app origin names them by path and
+//     originRouter's 308 carries each to files.<domain>, so both origins are
+//     listed: a browser checks a redirect's target against the policy too.
+//   - A page's script talks only to the origin that served it: the waiting
+//     page's status poll and the Receive Inbox upload.
+//   - No <base> (base-uri), and forms post only to this server. The one
+//     form, the password form, renders on either origin and always posts to
+//     the app origin (passwordFormAction). The unlock's 303 and the
+//     redirects after it can end on files.<domain>: a single-file share's
+//     /share/{id} goes on to its /view, which originRouter's 308 carries
+//     there. Chrome checks form-action on every hop of that chain and
+//     refuses the submit when one leaves the list, so both origins are
+//     named whichever one the form rendered on.
+//
+// Without the split there is one origin, 'self'.
+func pageCSP(o Origins, f pageFraming, nonce string) string {
+	served := "'self'"
 	if o.Split() {
-		csp += " https://" + o.App + " https://" + o.File
+		served += " https://" + o.App + " https://" + o.File
 	}
+	csp := "default-src 'none'"
+	if nonce != "" {
+		csp += "; script-src 'nonce-" + nonce + "'"
+	}
+	csp += "; style-src 'unsafe-inline'; img-src " + served + "; media-src " + served +
+		"; connect-src 'self'; base-uri 'none'; form-action " + served
 	if f == unframed {
 		csp += "; frame-ancestors 'none'"
 	}
@@ -119,7 +163,12 @@ func pageCSP(o Origins, f pageFraming) string {
 func (h *handler) renderPage(w http.ResponseWriter, f pageFraming, status int, noStore bool, tmpl *template.Template, data any) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	noIndex(w)
-	w.Header().Set("Content-Security-Policy", pageCSP(h.origins(), f))
+	nonce := ""
+	if p, ok := data.(scriptedPage); ok {
+		nonce = newScriptNonce()
+		p.setScriptNonce(nonce)
+	}
+	w.Header().Set("Content-Security-Policy", pageCSP(h.origins(), f, nonce))
 	if f == unframed {
 		w.Header().Set("X-Frame-Options", "DENY")
 	}
