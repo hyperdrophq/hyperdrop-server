@@ -408,7 +408,9 @@ func TestRemovingSomeoneElsesGrantIsNotAllowed(t *testing.T) {
 // "Also message them" sends one message to each person added who has an
 // identity at the company login, with the exact text and the share's link
 // in the web app; someone without one is answered no-identity, someone who
-// already views the share through a group already-viewing, a group's
+// already views the share through a group not-sent (the answer does not
+// say why, since that group's grant may be one the caller is not told
+// of), a group's
 // members nobody; adding a person again messages nobody, and neither does
 // adding them again within the minute after a removal. A login that does
 // not answer, or is off, is failed, and the grant stays either way. Without
@@ -431,8 +433,12 @@ func TestAlsoSendInSlackMessagesThePerson(t *testing.T) {
 		t.Fatalf("messages = %+v, want one to %s: %q", msgs, bob.ID, want)
 	}
 	// erin views the share through Design already: it is not shared with
-	// her anew.
-	if got := statuses(p.add(t, "alice", `{"people":[{"kind":"user","name":"erin"}],"slack":true}`)); !slices.Equal(got, []string{"erin added already-viewing"}) {
+	// her anew, and she is answered as any person not messaged.
+	if err := p.f.db.BindIdentity(metadb.Identity{ProviderID: p.login, Subject: guest.ID, Username: "erin", DisplayName: guest.RealName},
+		false, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got := statuses(p.add(t, "alice", `{"people":[{"kind":"user","name":"erin"}],"slack":true}`)); !slices.Equal(got, []string{"erin added not-sent"}) {
 		t.Fatalf("someone who views it already = %v", got)
 	}
 	// Adding bob again updates his grant and messages nobody.
@@ -888,5 +894,78 @@ func TestPeopleRoutesAreOffOnASimpleServer(t *testing.T) {
 		for _, who := range []string{"alice", "admin"} {
 			wantRefusal(t, r.method+" "+r.path+" as "+who, p.do(t, r.method, r.path, who, r.body), http.StatusNotFound, "teams-off")
 		}
+	}
+}
+
+// Only a message that will be sent counts toward the account's hour: one
+// held back as a repeat within the minute spends nothing, and a failed send
+// gives its place back.
+func TestOnlyASentMessageCountsTowardTheHour(t *testing.T) {
+	p := newPeopleFix(t)
+	if err := p.f.db.BindIdentity(metadb.Identity{ProviderID: p.login, Subject: guest.ID, Username: "erin", DisplayName: guest.RealName},
+		false, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	p.f.hd.messagesPerHour = 2
+	if got := statuses(p.add(t, "alice", `{"people":[{"kind":"user","name":"bob"}],"slack":true}`)); !slices.Equal(got, []string{"bob added sent"}) {
+		t.Fatalf("first = %v", got)
+	}
+	if rec := p.do(t, "DELETE", "/api/shares/"+p.share+"/people/user/bob", "alice", ""); rec.Code != http.StatusNoContent {
+		t.Fatal(rec.Code)
+	}
+	if got := statuses(p.add(t, "alice", `{"people":[{"kind":"user","name":"bob"}],"slack":true}`)); !slices.Equal(got, []string{"bob added not-sent"}) {
+		t.Fatalf("a repeat within the minute = %v", got)
+	}
+	p.share = p.newShare(t, "alice", "Budget")
+	p.fake.Down(true)
+	if got := statuses(p.add(t, "alice", `{"people":[{"kind":"user","name":"erin"}],"slack":true}`)); !slices.Equal(got, []string{"erin added failed"}) {
+		t.Fatalf("with the login down = %v", got)
+	}
+	p.fake.Down(false)
+	// One message counted so far: the repeat and the failure gave theirs back.
+	p.share = p.newShare(t, "alice", "Plan")
+	if got := statuses(p.add(t, "alice", `{"people":[{"kind":"user","name":"erin"}],"slack":true}`)); !slices.Equal(got, []string{"erin added sent"}) {
+		t.Fatalf("the second of the hour = %v", got)
+	}
+	p.share = p.newShare(t, "alice", "Notes")
+	if got := statuses(p.add(t, "alice", `{"people":[{"kind":"user","name":"bob"}],"slack":true}`)); !slices.Equal(got, []string{"bob added not-sent"}) {
+		t.Fatalf("past the hour = %v", got)
+	}
+}
+
+// The list and the change and remove routes name a person by the group
+// they share with the caller, whether or not that account can sign in; the
+// picker leaves out accounts that cannot. A suspended grantee is named to a
+// viewer in their group and stays removable by whoever added them; a
+// holder of Share in no group with them gets not-found, grant or no grant.
+func TestASuspendedGranteeIsNamedToTheirGroupAndRemovable(t *testing.T) {
+	p := newPeopleFix(t)
+	if err := p.f.db.AddGroupMember(p.ops.ID, "alice", metadb.DefaultAdminName, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob","share":true},{"kind":"user","name":"dave"},{"kind":"user","name":"carol","share":true}]}`)
+	p.add(t, "bob", `{"people":[{"kind":"user","name":"erin"}]}`)
+	off := true
+	if _, err := p.f.db.UpdateUser("erin", metadb.Settings{Disabled: &off}); err != nil {
+		t.Fatal(err)
+	}
+	// dave (View, in Design with erin) is told of her; his picker is not.
+	if row := rowOf(t, p.list(t, "dave"), "erin"); row["kind"] != "user" {
+		t.Fatalf("dave's row for erin = %v", row)
+	}
+	rec := p.do(t, "GET", "/api/people?q=erin", "dave", "")
+	if rec.Code != http.StatusOK || rec.Body.String() != `{"people":[],"groups":[]}`+"\n" {
+		t.Fatalf("dave's picker for a suspended erin = %d %s", rec.Code, rec.Body)
+	}
+	// carol (Share, in Ops) shares no group with erin.
+	unknown := p.do(t, "DELETE", "/api/shares/"+p.share+"/people/user/nobody-here", "carol", "")
+	if got := p.do(t, "DELETE", "/api/shares/"+p.share+"/people/user/erin", "carol", ""); got.Code != http.StatusNotFound || got.Body.String() != unknown.Body.String() {
+		t.Fatalf("carol removing erin = %d %s, want %s", got.Code, got.Body, unknown.Body)
+	}
+	if got := p.do(t, "DELETE", "/api/shares/"+p.share+"/people/user/erin", "bob", ""); got.Code != http.StatusNoContent {
+		t.Fatalf("bob removing the suspended erin = %d %s", got.Code, got.Body)
+	}
+	if got := p.do(t, "DELETE", "/api/shares/"+p.share+"/people/user/erin", "carol", ""); got.Code != http.StatusNotFound || got.Body.String() != unknown.Body.String() {
+		t.Fatalf("carol removing erin's gone grant = %d %s, want %s", got.Code, got.Body, unknown.Body)
 	}
 }

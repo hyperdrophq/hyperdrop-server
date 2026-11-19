@@ -115,7 +115,10 @@ func seesGroupTx(tx *sql.Tx, viewer User, groupID string) (ok bool, err error) {
 
 // SeenAmong answers which of the accounts users viewer sees (Sees) and which
 // of the groups viewer may name (SeesGroup), read in one transaction with
-// the statements those two run.
+// the statements those two run. An account is seen when it shares an
+// enabled group with viewer (an administrator sees anyone), whether or not
+// it can sign in; the picker (People, VisiblePerson) additionally leaves
+// out accounts that cannot sign in.
 func (db *DB) SeenAmong(viewer User, users, groups []string) (seenUsers, seenGroups map[string]bool, err error) {
 	seenUsers, seenGroups = map[string]bool{}, map[string]bool{}
 	err = db.read(func(tx *sql.Tx) error {

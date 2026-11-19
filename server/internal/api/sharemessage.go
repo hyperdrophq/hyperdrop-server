@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -32,17 +33,16 @@ const (
 
 // The outcomes of the company login's message to a person added, as an add
 // answers them: sent; the login refused or did not answer, or no login can
-// send one; the person has no identity at the login; the person already
-// viewed the share before this grant, so nothing new is shared with them;
-// and not sent because the add reached its count or time limit, the caller
-// reached their hourly limit, or the person was sent this share's link
-// within shareMessageEvery.
+// send one; the person has no identity at the login; and not sent, for any
+// other reason: the person already viewed the share before this grant (a
+// grant the caller may not be told of), the add reached its count or time
+// limit, the caller reached their hourly limit, or the person was sent this
+// share's link within shareMessageEvery. The answer does not say which.
 const (
-	messageSent           = "sent"
-	messageFailed         = "failed"
-	messageNoIdentity     = "no-identity"
-	messageAlreadyViewing = "already-viewing"
-	messageNotSent        = "not-sent"
+	messageSent       = "sent"
+	messageFailed     = "failed"
+	messageNoIdentity = "no-identity"
+	messageNotSent    = "not-sent"
 )
 
 // shareMessenger is the company login that sends a person added to a share
@@ -155,11 +155,13 @@ func (h *handler) messageLimits() (perAdd, perHour int) {
 // whether or not the caller is still there, one after another within
 // shareMessagesTimeout, at most messageLimits' count per add and per
 // account per hour; a person sent this share's link within
-// shareMessageEvery is not sent it again; nothing is retried.
+// shareMessageEvery is not sent it again, and only a message that will be
+// sent counts toward the hour; a send that fails gives back its place in
+// both; nothing is retried.
 func (h *handler) messageAdded(ctx context.Context, v shareView, actor metadb.User, out []addResult) {
 	var names []string
 	for _, res := range out {
-		if res.Kind == metadb.GrantUser && res.Status == metadb.GrantAdded && res.firstView {
+		if res.Kind == metadb.GrantUser && res.Status == metadb.GrantAdded {
 			names = append(names, res.Name)
 		}
 	}
@@ -180,13 +182,10 @@ func (h *handler) messageAdded(ctx context.Context, v shareView, actor metadb.Us
 	defer cancel()
 	sent := 0
 	for i, res := range out {
-		switch {
-		case res.Kind != metadb.GrantUser || res.Status != metadb.GrantAdded:
+		if res.Kind != metadb.GrantUser || res.Status != metadb.GrantAdded {
 			continue
-		case !res.firstView:
-			out[i].Message = messageAlreadyViewing
-			continue
-		case !ok:
+		}
+		if !ok {
 			out[i].Message = messageFailed
 			continue
 		}
@@ -195,17 +194,18 @@ func (h *handler) messageAdded(ctx context.Context, v shareView, actor metadb.Us
 			out[i].Message = messageNoIdentity
 			continue
 		}
-		if sent >= perAdd || ctx.Err() != nil {
+		if !res.firstView || sent >= perAdd || ctx.Err() != nil {
 			out[i].Message = messageNotSent
 			continue
 		}
 		now := time.Now()
-		if !h.shareMessagesSent.claimHour(actor.Username, now, perHour) {
+		key := v.ID + "/" + res.Name
+		if !h.shareMessagesSent.claim(key, now) {
 			out[i].Message = messageNotSent
 			continue
 		}
-		key := v.ID + "/" + res.Name
-		if !h.shareMessagesSent.claim(key, now) {
+		if !h.shareMessagesSent.claimHour(actor.Username, now, perHour) {
+			h.shareMessagesSent.release(key, now)
 			out[i].Message = messageNotSent
 			continue
 		}
@@ -213,6 +213,7 @@ func (h *handler) messageAdded(ctx context.Context, v shareView, actor metadb.Us
 		if err := m.client.Message(ctx, subject, text); err != nil {
 			log.Printf("share %s: the company login's message to a person added was not sent: %v", v.ID, err)
 			h.shareMessagesSent.release(key, now)
+			h.shareMessagesSent.releaseHour(actor.Username, now)
 			out[i].Message = messageFailed
 			continue
 		}
@@ -278,9 +279,8 @@ func (b *shareMessageBook) release(key string, at time.Time) {
 	}
 }
 
-// claimHour reports whether the account may ask for another message at
-// now, at most limit in an hour, and when it may, counts it. A message that
-// does not go still counts.
+// claimHour reports whether the account may send another message at now,
+// at most limit in an hour, and when it may, counts it.
 func (b *shareMessageBook) claimHour(account string, now time.Time, limit int) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -293,4 +293,15 @@ func (b *shareMessageBook) claimHour(account string, now time.Time, limit int) b
 	}
 	b.asked[account] = append(b.asked[account], now)
 	return true
+}
+
+// releaseHour gives back the count claimHour recorded for the account at
+// at, for a send that did not go.
+func (b *shareMessageBook) releaseHour(account string, at time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	list := b.asked[account]
+	if i := slices.IndexFunc(list, func(t time.Time) bool { return t.Equal(at) }); i >= 0 {
+		b.asked[account] = slices.Delete(list, i, i+1)
+	}
 }
