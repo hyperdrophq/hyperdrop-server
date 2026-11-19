@@ -280,19 +280,29 @@ func recordActivitySpan(tx *sql.Tx, tokenID string, start, end time.Time) error 
 	return err
 }
 
+// inUseSpans is the FROM and WHERE of the spans that put a computer of an
+// account in use at an instant: a span of a token of a desktopPlatforms
+// client of that account, from its start until ActiveIdleLimit after its
+// end. inUseArgs supplies its four parameters.
+const inUseSpans = `activity_spans s JOIN tokens t ON t.id = s.token_id
+	WHERE t.username = ? AND t.client_platform IN (SELECT value FROM json_each(?))
+	AND s.start_at <= ? AND s.end_at >= ?`
+
+// inUseArgs are inUseSpans' parameters for username's computers at at.
+func inUseArgs(username string, at time.Time) []any {
+	return []any{username, idSet(desktopPlatforms), toNS(at), toNS(at) - int64(ActiveIdleLimit)}
+}
+
 // PresenceAt answers whose computer of the account was in use at the
 // instant at, as the token callerToken (an id) sees it. A computer is a
 // token of a desktopPlatforms client, so a phone's or a browser's spans
 // never count; a span counts from its start until ActiveIdleLimit after its
-// end.
+// end (inUseSpans).
 func (db *DB) PresenceAt(username, callerToken string, at time.Time) (p Presence, err error) {
 	err = db.read(func(tx *sql.Tx) error {
 		var mine, inUse int
-		err := tx.QueryRow(`SELECT COALESCE(max(s.token_id = ?), 0), count(*) FROM activity_spans s
-			JOIN tokens t ON t.id = s.token_id
-			WHERE t.username = ? AND t.client_platform IN (SELECT value FROM json_each(?))
-			AND s.start_at <= ? AND s.end_at >= ?`, callerToken, username, idSet(desktopPlatforms),
-			toNS(at), toNS(at)-int64(ActiveIdleLimit)).Scan(&mine, &inUse)
+		err := tx.QueryRow(`SELECT COALESCE(max(s.token_id = ?), 0), count(*) FROM `+inUseSpans,
+			append([]any{callerToken}, inUseArgs(username, at)...)...).Scan(&mine, &inUse)
 		switch {
 		case mine > 0:
 			p = PresenceSelf
@@ -313,11 +323,8 @@ func (db *DB) PresenceAt(username, callerToken string, at time.Time) (p Presence
 // use for it.
 func (db *DB) PresenceAtFrom(username, callerToken string, at time.Time, minContract string) (p Presence, err error) {
 	err = db.read(func(tx *sql.Tx) error {
-		rows, err := tx.Query(`SELECT DISTINCT s.token_id, t.client_version FROM activity_spans s
-			JOIN tokens t ON t.id = s.token_id
-			WHERE t.username = ? AND t.client_platform IN (SELECT value FROM json_each(?))
-			AND s.start_at <= ? AND s.end_at >= ?`, username, idSet(desktopPlatforms),
-			toNS(at), toNS(at)-int64(ActiveIdleLimit))
+		rows, err := tx.Query(`SELECT DISTINCT s.token_id, t.client_version FROM `+inUseSpans,
+			inUseArgs(username, at)...)
 		if err != nil {
 			return err
 		}
