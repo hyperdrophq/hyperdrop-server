@@ -39,7 +39,7 @@ const galleryMetaMaxBytes = 4 << 20
 // bytes it will later serve to strangers, and "it is a JPEG because the route
 // says so" is not a check.
 func (h *handler) setThumb(w http.ResponseWriter, r *http.Request) {
-	v, _, ok := h.ownedShareMeta(w, r)
+	v, _, ok := h.shareForReq(w, r, rightOwner, h.viewCapped)
 	if !ok {
 		return
 	}
@@ -106,9 +106,10 @@ type galleryMetaIn struct {
 // refused, and the response reports how many: a client that uploads metadata
 // for a file whose upload failed should not lose the metadata for every file
 // that worked. Nothing the client sent is stored verbatim; the map is rebuilt
-// from validated fields, because the gallery page renders it.
+// from validated fields, because the gallery page renders it. The owner, or a
+// grantee holding Edit.
 func (h *handler) setGallery(w http.ResponseWriter, r *http.Request) {
-	v, _, ok := h.ownedShare(w, r)
+	v, a, ok := h.shareForReq(w, r, rightEdit, h.view)
 	if !ok {
 		return
 	}
@@ -147,6 +148,7 @@ func (h *handler) setGallery(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	h.noteGranteeEvent(a, v.ID, metadb.ShareEventEdit, "gallery order")
 	writeJSON(w, http.StatusOK, map[string]int{"items": len(items), "dropped": dropped})
 }
 
@@ -173,12 +175,13 @@ func clampDuration(v int) int {
 	return v
 }
 
-// thumbForOwner serves one gallery tile to the share's owner:
-// GET /api/shares/{id}/thumbs/{slug}. Authenticated and owner-scoped, so a
-// protected gallery's tiles reach the owner's other devices without the
-// password, while the public /thumb keeps its gate.
+// thumbForOwner serves one gallery tile to the share's owner and anyone it
+// is shared with: GET /api/shares/{id}/thumbs/{slug}. Authenticated, so a
+// protected gallery's tiles reach the owner's other devices and the people
+// it is shared with without the password, while the public /thumb keeps its
+// gate.
 func (h *handler) thumbForOwner(w http.ResponseWriter, r *http.Request) {
-	v, _, ok := h.ownedShareMeta(w, r)
+	v, _, ok := h.shareForReq(w, r, rightView, h.viewCapped)
 	if !ok {
 		return
 	}
@@ -395,7 +398,7 @@ func readSidecarTar(fs *sharefs.FS, w http.ResponseWriter, r *http.Request, shar
 
 // setThumbBatch takes a tar of <slug>.jpg entries.
 func (h *handler) setThumbBatch(w http.ResponseWriter, r *http.Request) {
-	v, _, ok := h.ownedShareMeta(w, r)
+	v, _, ok := h.shareForReq(w, r, rightOwner, h.viewCapped)
 	if !ok {
 		return
 	}

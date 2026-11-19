@@ -3,16 +3,18 @@ package api
 import (
 	"net/http"
 
+	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/shareid"
 )
 
-// deleteFile removes ONE file entry from a share the caller owns:
-// DELETE /api/shares/{id}/files/{path...}. The file's slug dies with it
-// (its links answer 404), the share's other links keep working, and when
-// the removed entry was the share's entry page the link falls back to the
-// file listing. Responds with the updated sanitized share.
+// deleteFile removes ONE file entry from a share, by its owner or a grantee
+// holding Delete: DELETE /api/shares/{id}/files/{path...}. The file's slug
+// dies with it (its links answer 404), the share's other links keep working,
+// and when the removed entry was the share's entry page the link falls back
+// to the file listing. Responds with the updated sanitized share as the
+// caller reads it (rowFor).
 func (h *handler) deleteFile(w http.ResponseWriter, r *http.Request) {
-	v, _, ok := h.ownedShareMeta(w, r)
+	v, a, ok := h.shareForReq(w, r, rightDelete, h.viewCapped)
 	if !ok {
 		return
 	}
@@ -40,5 +42,6 @@ func (h *handler) deleteFile(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, h.resolvedRow(h.viewFrom(out)))
+	h.noteGranteeEvent(a, v.ID, metadb.ShareEventDelete, rel)
+	writeJSON(w, http.StatusOK, h.rowFor(h.viewFrom(out), a))
 }

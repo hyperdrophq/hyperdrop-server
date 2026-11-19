@@ -14,16 +14,16 @@ import (
 )
 
 // moveFile relocates ONE stored file, or every stored entry beneath one
-// folder, within a share the caller owns: POST /api/shares/{id}/move
-// {"from","to"}. Every moved entry keeps its slug, so the links already sent
-// keep working; only the listing changes. Responds with the updated
-// sanitized share.
+// folder, within a share: POST /api/shares/{id}/move {"from","to"}, by its
+// owner or a grantee holding Edit. Every moved entry keeps its slug, so the
+// links already sent keep working; only the listing changes. Responds with
+// the updated sanitized share as the caller reads it (rowFor).
 //
 // A linked entry (served live from a server folder) is the folder's, not
 // the share's, so it neither moves nor gets moved onto; a destination the
 // source already lists is refused exactly as an upload there would be.
 func (h *handler) moveFile(w http.ResponseWriter, r *http.Request) {
-	v, _, ok := h.ownedShare(w, r)
+	v, a, ok := h.shareForReq(w, r, rightEdit, h.view)
 	if !ok {
 		return
 	}
@@ -105,7 +105,8 @@ func (h *handler) moveFile(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, h.resolvedRow(h.viewFrom(out)))
+	h.noteGranteeEvent(a, v.ID, metadb.ShareEventEdit, from+" → "+to)
+	writeJSON(w, http.StatusOK, h.rowFor(h.viewFrom(out), a))
 }
 
 // movedTooDeep reports whether a move would leave any moved entry (a file or

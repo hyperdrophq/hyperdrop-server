@@ -100,6 +100,13 @@ type shareOut struct {
 	// hd_visitor cookie, or per address and User-Agent for a request without
 	// one. Never windowed and never the owner's own bearer reads.
 	Visitors int `json:"visitors"`
+	// Owner, OwnerName and Rights are set on a share as someone it is shared
+	// with reads it (granteeRow): the owner's username, their name at a
+	// company login when they have one, and the switches the reader holds
+	// beyond View. Absent on the owner's own answers.
+	Owner     string     `json:"owner,omitempty"`
+	OwnerName string     `json:"ownerName,omitempty"`
+	Rights    *rightsOut `json:"rights,omitempty"`
 }
 
 type pendingOut struct {
@@ -178,15 +185,24 @@ func toFileOut(f fileView) fileOut {
 		CommittedAt: f.CommittedAt, AddedAt: f.AddedAt}
 }
 
-// resolvedRow is a share as the authed read routes answer it: the sanitized
-// DTO plus the two per-row file-layer lookups toShareOut deliberately leaves
-// out so it stays a pure mapper. HasPoster costs one os.Stat per row,
-// bounded by the caller's page limit.
+// resolvedRow is a share as the authed read routes answer its owner: the
+// sanitized DTO plus the per-row lookups toShareOut deliberately leaves out
+// so it stays a pure mapper (contentRow's, an inbox's uploads in flight and
+// each file's direct-link key).
 func (h *handler) resolvedRow(v shareView) shareOut {
-	so := toShareOut(v)
-	so.HasPoster = h.fs.HasPoster(v.ID)
+	so := h.contentRow(v)
 	so.Incoming = h.incomingFor(v)
 	h.fillFileKeys(&so)
+	return so
+}
+
+// contentRow is toShareOut plus the file-layer lookups of what the share
+// shows: whether a poster is stored, and on a gallery which files a current
+// tile stands for. HasPoster costs one os.Stat per row, bounded by the
+// caller's page limit.
+func (h *handler) contentRow(v shareView) shareOut {
+	so := toShareOut(v)
+	so.HasPoster = h.fs.HasPoster(v.ID)
 	if v.Media {
 		// One directory read per share view, never per file, the way the
 		// gallery page reads its tiles.

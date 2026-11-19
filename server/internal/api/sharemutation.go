@@ -765,7 +765,7 @@ func (u shareUpdate) options(name, passwordHash string,
 // be offline). Editing an already-expired-but-unswept share is allowed and
 // can rescue it by setting a new expiry.
 func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
-	v, caller, ok := h.ownedShare(w, r)
+	v, a, ok := h.shareForReq(w, r, rightOwner, h.view)
 	if !ok {
 		return
 	}
@@ -779,7 +779,7 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	edited, err := h.applyEdit(v, caller, req, hash)
+	edited, err := h.applyEdit(v, a.OwnerUser, req, hash)
 	if err != nil {
 		writeRefusal(w, err)
 		return

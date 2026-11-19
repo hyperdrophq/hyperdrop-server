@@ -7,6 +7,7 @@ import (
 	"path"
 	"strings"
 
+	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/mimetype"
 	"hyperdrop/server/internal/sharefs"
 )
@@ -106,13 +107,14 @@ func isVideoExt(name string) bool {
 }
 
 // setPoster stores the share's link-preview image: PUT /api/shares/{id}/poster
-// with the raw JPEG as the body. Owner-scoped like every other share write.
+// with the raw JPEG as the body. The owner, or a grantee holding Edit; its
+// bytes count against the owner's quota.
 //
 // A separate route rather than a file upload, because the poster is not one of
 // the user's files: it takes no slug, never appears in a listing or a zip, and
 // is not counted against the quota.
 func (h *handler) setPoster(w http.ResponseWriter, r *http.Request) {
-	v, _, ok := h.ownedShareMeta(w, r)
+	v, a, ok := h.shareForReq(w, r, rightEdit, h.viewCapped)
 	if !ok {
 		return
 	}
@@ -145,16 +147,17 @@ func (h *handler) setPoster(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		writeRefusal(w, err)
 	default:
+		h.noteGranteeEvent(a, v.ID, metadb.ShareEventEdit, "poster")
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
 
 // clearPoster removes the share's link-preview image: DELETE
-// /api/shares/{id}/poster. Owner-scoped, and 204 whether or not a poster was
-// stored. The public card reads the file, so it falls back to its brand or
-// generic image at once.
+// /api/shares/{id}/poster. The owner, or a grantee holding Edit; 204 whether
+// or not a poster was stored. The public card reads the file, so it falls
+// back to its brand or generic image at once.
 func (h *handler) clearPoster(w http.ResponseWriter, r *http.Request) {
-	v, _, ok := h.ownedShareMeta(w, r)
+	v, a, ok := h.shareForReq(w, r, rightEdit, h.viewCapped)
 	if !ok {
 		return
 	}
@@ -162,6 +165,7 @@ func (h *handler) clearPoster(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	h.noteGranteeEvent(a, v.ID, metadb.ShareEventEdit, "poster")
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -236,12 +240,13 @@ func (h *handler) shownPoster(v shareView) ([]byte, error) {
 }
 
 // posterForOwner serves the share's stored preview to its authenticated
-// owner: GET /api/shares/{id}/poster. Unlike the public card route below, a
-// password on the share does not withhold the image here: the caller has
-// proven they own the share, and this is the thumbnail their own app shows
-// beside it. Cache-Control is private so no shared cache ever holds it.
+// owner and anyone it is shared with: GET /api/shares/{id}/poster. Unlike
+// the public card route below, a password on the share does not withhold
+// the image here: the caller has proven they own or view the share, and
+// this is the thumbnail their own app shows beside it. Cache-Control is
+// private so no shared cache ever holds it.
 func (h *handler) posterForOwner(w http.ResponseWriter, r *http.Request) {
-	v, _, ok := h.ownedShareMeta(w, r)
+	v, _, ok := h.shareForReq(w, r, rightView, h.viewCapped)
 	if !ok {
 		return
 	}

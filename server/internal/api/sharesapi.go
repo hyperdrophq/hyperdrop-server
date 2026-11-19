@@ -394,12 +394,17 @@ func (h *handler) admitCreated(u metadb.User, d metadb.Share, req *createShareRe
 
 // getShare returns one share by ID, the single-share read the client uses
 // after a replace/edit, so it doesn't fetch the whole listing for one entry.
-// It is the one route that answers `password`, to the owner's bearer only
-// (ownedShare refuses anyone else, an admin included) and under no-store; a
-// copy that does not open leaves it out and the share reads as set.
+// Anyone the share is shared with reads it too, as granteeRow answers it;
+// shareFor refuses everyone else, an admin included. It is the one route
+// that answers `password`, to the owner alone and under no-store; a copy
+// that does not open leaves it out and the share reads as set.
 func (h *handler) getShare(w http.ResponseWriter, r *http.Request) {
-	v, _, ok := h.ownedShare(w, r)
+	v, a, ok := h.shareForReq(w, r, rightView, h.view)
 	if !ok {
+		return
+	}
+	if !a.Owner {
+		writeJSON(w, http.StatusOK, h.granteeRow(v, a))
 		return
 	}
 	out := h.resolvedRow(v)
@@ -482,7 +487,7 @@ func (h *handler) listShares(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) deleteShare(w http.ResponseWriter, r *http.Request) {
-	if _, _, ok := h.ownedShareMeta(w, r); !ok {
+	if _, _, ok := h.shareForReq(w, r, rightOwner, h.viewCapped); !ok {
 		return
 	}
 	if err := h.copySourceRefusal(r.PathValue("id")); err != nil {

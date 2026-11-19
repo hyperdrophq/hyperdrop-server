@@ -586,9 +586,10 @@ Rules on those edits:
 ## Shares
 
 A **share** is a set of files behind one link. Every `/api/shares…` route is owner-scoped for
-every role, an administrator included: an account sees and changes only its own shares, and
-another account's share id answers `404 not-found`, indistinguishable from one that does not
-exist. No share view names its owner.
+every role, an administrator included: an account sees and changes its own shares, and the
+shares people share with it on a Teams server as [§ Who may call a share route](#who-may-call-a-share-route)
+describes; any other share id answers `404 not-found`, indistinguishable from one that does not
+exist. A share view names its owner only to someone it is shared with.
 
 A share's links are composed by the client from the server's domain:
 
@@ -599,6 +600,27 @@ A share's links are composed by the client from the server's domain:
 
 A payload link naming `<domain>` costs its recipient one `308` to `files.<domain>`; that redirect
 is part of the contract, so either spelling may be handed out.
+
+### Who may call a share route
+
+On a Teams server (contract 1.9) a share's owner may call every route on it, and anyone the share
+is shared with (a grant to them, or to an enabled group they are in) may call a route only with
+the right it names:
+
+| Right | Routes |
+|---|---|
+| View (every grant) | `GET /api/shares/{id}`, `…/text`, `…/poster`, `…/thumbs/{slug}`, `POST …/download-ticket` |
+| Edit | `PUT` and `DELETE …/poster`, `PUT …/gallery`, `POST …/move` |
+| Delete | `DELETE …/files/{relpath…}`, `DELETE …/folders/{relpath…}` |
+| The owner alone | `PATCH` and `DELETE /api/shares/{id}`, `POST /api/shares/delete` and `/edit`, `…/duplicate`, the file links, and the uploads, folders, thumbnails, preparation reports and publishes |
+
+A share the caller may not view answers the `404 not-found` an unknown share answers: an
+administrator holds nothing on another account's share without a grant, and a grant opens nothing
+while Teams is off, while its share has expired or while its owner's account is suspended or
+expired; a Receive Inbox is never shared. A share the caller views without the right asked for
+answers `403 not-allowed`, and in a bulk call that id's failure. A linked share gives a grantee
+View alone. Each edit and delete a grantee makes is added to the share's history once it has
+happened; the owner's own are not.
 
 ### The share view
 
@@ -643,6 +665,7 @@ empty*:
 | `filesTruncated` | `files` is a window onto the share (in a listing or the change feed); `fileCount` and `totalSize` still describe the whole share. |
 | `receive`, `note`, `closed`, `maxBytes`, `maxFiles`, `notify`, `seenAt`, `incoming` | A Receive Inbox ([§ Receive Inboxes](#receive-inboxes)). |
 | `source`, `sources`, `sourceMissing`, `linked` | A linked share ([§ Linked shares](#linked-shares)). |
+| `owner`, `ownerName`, `rights` | (1.9): on a share as someone it is shared with reads it, never on the owner's own answers: the owner's username, their name at a company login (absent when they have none), and the switches the reader holds beyond View, `{"add","edit","delete","share"}`, all four always written. Such a read leaves out `hasPassword`, `password`, `pending`, `pinnedAt`, the inbox fields, `source`, `sources`, `linked` and each file's `fileKey`, and its `visitors` reads `0`. |
 
 `visitors` counts the distinct visitors who read the share ([§ Who visited](#who-visited)).
 `totalSize` sums every file the share lists; on a truncated row it is the committed bytes plus the
@@ -708,7 +731,8 @@ are about to upload into it. Creating counts on the share-creation rate limit
 ### Reading one share
 
 `GET /api/shares/{id}` → *compressed* share view, never windowed: this is how a client recovers the
-paths a listing truncated. For the owner it adds `password` when the share has one and the server
+paths a listing truncated. Someone the share is shared with reads it as the share view's
+`owner` row describes. For the owner it adds `password` when the share has one and the server
 holds a readable copy, with `Cache-Control: no-store`. The password is kept as a copy sealed under
 the volume secret beside its bcrypt hash ([`docs/security.md`](security.md#sealed-values)); a copy
 that no longer opens (the volume moved without its secret, or a different server version changed
@@ -1904,6 +1928,7 @@ same store condition answers with the same status and code on every route that m
 | `not-a-member` | 403 | The company login's directory does not call the person a member: a guest, deactivated, invited, or in another workspace. |
 | `not-a-server-binary` | 400 | `POST /api/server/update`: the body is not a Linux executable. |
 | `not-a-source` | 400 | A `linked` edit names a source the share does not have. |
+| `not-allowed` | 403 | A share the caller views through a grant without the right the route names, a route only its owner may call included ([§ Who may call a share route](#who-may-call-a-share-route)). `409` for a grant asked on a Receive Inbox. |
 | `not-empty` | 409 | Deleting a folder that still holds files. |
 | `not-found` | 404 | The share (or the file, folder, token, tile or poster the route names) does not exist for this account. To a client mid-upload, the share was deleted or expired meanwhile. An unknown company login, or an unlink of an account not bound at the login. |
 | `not-gallery-playable` | 400 | `media:true` on a share holding a file browsers cannot play. |

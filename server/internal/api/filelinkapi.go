@@ -32,10 +32,10 @@ func (h *handler) fillFileKeys(so *shareOut) {
 // mintFileLinks answers POST /api/shares/{id}/file-links {"slugs":[...]}:
 // the direct-link key of each named file the share holds, minted when the
 // file has none. A slug the share does not hold is left out of the answer.
-// The share is composed through ownedShare first, which gives a linked
-// entry its slug.
+// Owner only. The share is composed through the full read first, which gives
+// a linked entry its slug.
 func (h *handler) mintFileLinks(w http.ResponseWriter, r *http.Request) {
-	v, _, ok := h.ownedShare(w, r)
+	v, _, ok := h.shareForReq(w, r, rightOwner, h.view)
 	if !ok {
 		return
 	}
@@ -74,9 +74,10 @@ func (h *handler) mintFileLinks(w http.ResponseWriter, r *http.Request) {
 }
 
 // stopFileLink answers DELETE /api/shares/{id}/file-links/{slug}: the file's
-// key is deleted, and the answer is 204 whether or not it had one.
+// key is deleted, and the answer is 204 whether or not it had one. Owner
+// only.
 func (h *handler) stopFileLink(w http.ResponseWriter, r *http.Request) {
-	v, _, ok := h.ownedShareMeta(w, r)
+	v, _, ok := h.shareForReq(w, r, rightOwner, h.viewCapped)
 	if !ok {
 		return
 	}

@@ -9,9 +9,6 @@ import (
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
-
-	"hyperdrop/server/internal/metadb"
-	"hyperdrop/server/internal/shareid"
 )
 
 // bcryptSem caps concurrent bcrypt compares. Each costs ~100 ms of pure CPU
@@ -511,47 +508,4 @@ func (h *handler) enforceAccess(w http.ResponseWriter, r *http.Request, v shareV
 func documentNavigation(r *http.Request) bool {
 	return r.Method == http.MethodGet && r.Header.Get("Sec-Fetch-Mode") == "navigate" &&
 		r.Header.Get("Sec-Fetch-Dest") == "document"
-}
-
-// ownedShare loads a share for an authenticated share route and enforces
-// ownership: every role, an admin included, only ever sees their own shares,
-// anything else is a plain 404 indistinguishable from a share that does not
-// exist. ok=false means the response has been written.
-func (h *handler) ownedShare(w http.ResponseWriter, r *http.Request) (shareView, metadb.User, bool) {
-	return h.ownedShareVia(w, r, h.view)
-}
-
-// ownedShareMeta is ownedShare over the windowed read, for routes that never
-// walk the file list (upload, batch, thumbs).
-func (h *handler) ownedShareMeta(w http.ResponseWriter, r *http.Request) (shareView, metadb.User, bool) {
-	return h.ownedShareVia(w, r, h.viewCapped)
-}
-
-func (h *handler) ownedShareVia(w http.ResponseWriter, r *http.Request,
-	read func(string) (shareView, error)) (shareView, metadb.User, bool) {
-	u := reqUser(r)
-	v, err := h.ownedView(r.PathValue("id"), u, read)
-	if err != nil {
-		writeRefusal(w, err)
-		return shareView{}, u, false
-	}
-	return v, u, true
-}
-
-// ownedView reads share id through read for the account u and writes no
-// response, since a batch cannot abort the whole request on one missing id. A
-// share of another account answers ErrNotFound, indistinguishable from one
-// that does not exist.
-func (h *handler) ownedView(id string, u metadb.User, read func(string) (shareView, error)) (shareView, error) {
-	if !shareid.ValidID(id) {
-		return shareView{}, metadb.ErrNotFound
-	}
-	v, err := read(id)
-	if err != nil {
-		return shareView{}, err
-	}
-	if v.Owner != u.Username {
-		return shareView{}, metadb.ErrNotFound
-	}
-	return v, nil
 }

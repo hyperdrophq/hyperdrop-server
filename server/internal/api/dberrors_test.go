@@ -56,12 +56,27 @@ func TestRefusalOfMapsEverySentinelItOwns(t *testing.T) {
 		{metadb.ErrTenantMismatch, http.StatusConflict, "tenant-mismatch"},
 		{metadb.ErrNoSuchPick, http.StatusNotFound, "not-found"},
 		{metadb.ErrSignInOff, http.StatusConflict, "sign-in-off"},
+		{metadb.ErrNotAllowed, http.StatusForbidden, "not-allowed"},
+		{metadb.ErrGrantInbox, http.StatusConflict, "not-allowed"},
 		{metadb.ErrBadRequest, http.StatusBadRequest, ""},
 		{errors.New("disk on fire"), http.StatusInternalServerError, ""},
 	} {
 		r := refusalOf(fmt.Errorf("wrapped: %w", tc.err))
 		if r.status != tc.status || r.code != tc.code {
 			t.Errorf("%v = %d %q, want %d %q", tc.err, r.status, r.code, tc.status, tc.code)
+		}
+	}
+}
+
+// A right the caller lacks on a share they view, and a grant asked on a
+// Receive Inbox, each say so in a sentence a client can show as it is.
+func TestNotAllowedSaysWhy(t *testing.T) {
+	for err, msg := range map[error]string{
+		metadb.ErrNotAllowed: "You don't have permission to do that on this share.",
+		metadb.ErrGrantInbox: "A Receive Inbox can't be shared with people.",
+	} {
+		if r := refusalOf(err); r.msg != msg {
+			t.Errorf("%v answers %q, want %q", err, r.msg, msg)
 		}
 	}
 }

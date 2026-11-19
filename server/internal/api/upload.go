@@ -103,10 +103,11 @@ func (h *handler) declareOwn(id, rel string, size int64) (withdraw func(), err e
 func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	rel := relPathParam(r)
-	v, u, ok := h.ownedShareMeta(w, r)
+	v, a, ok := h.shareForReq(w, r, rightOwner, h.viewCapped)
 	if !ok {
 		return
 	}
+	u := a.Caller
 	if err := h.copyRefusal(v); err != nil {
 		writeRefusal(w, err)
 		return
@@ -270,10 +271,11 @@ func (h *handler) writeUploadDone(w http.ResponseWriter, f metadb.File) {
 func (h *handler) uploadStatus(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	rel := relPathParam(r)
-	v, u, ok := h.ownedShareMeta(w, r)
+	v, a, ok := h.shareForReq(w, r, rightOwner, h.viewCapped)
 	if !ok {
 		return
 	}
+	u := a.Caller
 	// ?publish=<pid> asks inside an open publish (stagedStatus).
 	pid, staged := publishParam(r)
 	if staged {

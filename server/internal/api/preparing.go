@@ -131,7 +131,7 @@ type prepOut struct {
 // takes a report, because a committed file has nothing left to prepare and a
 // report on one is a client bug rather than a state to record.
 func (h *handler) reportPreparing(w http.ResponseWriter, r *http.Request) {
-	v, _, ok := h.ownedShareMeta(w, r)
+	v, _, ok := h.shareForReq(w, r, rightOwner, h.viewCapped)
 	if !ok {
 		return
 	}

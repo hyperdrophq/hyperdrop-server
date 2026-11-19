@@ -105,7 +105,7 @@ func (h *handler) duplicateShare(w http.ResponseWriter, r *http.Request) {
 	}
 	u := reqUser(r)
 	id := r.PathValue("id")
-	v, err := h.ownedView(id, u, h.viewMeta)
+	v, a, err := h.shareFor(id, u, rightOwner, h.viewMeta)
 	if err != nil {
 		// A live share is never in the database; its owner is told why it
 		// cannot be copied, anyone else gets the plain 404.
@@ -117,14 +117,16 @@ func (h *handler) duplicateShare(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	if err := h.duplicateRefusal(v, u); err != nil {
+	// The copy is the owner's: every check below names their account.
+	owner := a.OwnerUser
+	if err := h.duplicateRefusal(v, owner); err != nil {
 		writeRefusal(w, err)
 		return
 	}
-	if !h.allowCreate(w, u) {
+	if !h.allowCreate(w, owner) {
 		return
 	}
-	slot, err := h.copies.reserve(u.Username, v.ID, v.FileCount)
+	slot, err := h.copies.reserve(owner.Username, v.ID, v.FileCount)
 	if err != nil {
 		w.Header().Set("Retry-After", busyRetryAfter)
 		writeErrorCode(w, http.StatusServiceUnavailable, "busy",
@@ -141,7 +143,7 @@ func (h *handler) duplicateShare(w http.ResponseWriter, r *http.Request) {
 	}
 	// Asked again now the copy exists, as a create asks: an allowlist
 	// narrowed in between refuses it.
-	if lost, err := h.ungranted(u.Username, sourcePaths(v.Sources)); err != nil || len(lost) > 0 {
+	if lost, err := h.ungranted(owner.Username, sourcePaths(v.Sources)); err != nil || len(lost) > 0 {
 		h.copies.unreserve(slot)
 		_ = h.removeShare(d.ID)
 		if err == nil {
@@ -150,13 +152,13 @@ func (h *handler) duplicateShare(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	if err := h.fs.Reserve(d.ID, u.Username, v.Bytes); err != nil {
+	if err := h.fs.Reserve(d.ID, owner.Username, v.Bytes); err != nil {
 		h.copies.unreserve(slot)
 		_ = h.removeShare(d.ID)
-		writeErrorCode(w, http.StatusInsufficientStorage, "no-space", spaceMessage(err, u.IsAdmin()))
+		writeErrorCode(w, http.StatusInsufficientStorage, "no-space", spaceMessage(err, owner.IsAdmin()))
 		return
 	}
-	h.copies.submit(slot, copyTask{src: v.ID, dst: d.ID, owner: u.Username}, h.runCopy)
+	h.copies.submit(slot, copyTask{src: v.ID, dst: d.ID, owner: owner.Username}, h.runCopy)
 	writeJSON(w, http.StatusCreated, h.resolvedRow(h.viewFrom(d)))
 }
 

@@ -183,10 +183,11 @@ func (p *publishLocks) lock(id, pid string) func() {
 // inbox is refused publish-inbox, a text share text-share, and an owner
 // already holding publishMaxOpen open publishes publish-limit.
 func (h *handler) publishOpen(w http.ResponseWriter, r *http.Request) {
-	v, u, ok := h.ownedShareVia(w, r, h.viewMeta)
+	v, a, ok := h.shareForReq(w, r, rightOwner, h.viewMeta)
 	if !ok {
 		return
 	}
+	u := a.Caller
 	var in struct{}
 	if !decodeOptionalJSONBody(w, r, 1<<10, &in) {
 		return
@@ -231,10 +232,11 @@ func (h *handler) publishOpen(w http.ResponseWriter, r *http.Request) {
 // journal remains (its rows committed, its renames stopped by an error) is
 // not removed: the housekeeping or boot pass finishes it.
 func (h *handler) publishAbort(w http.ResponseWriter, r *http.Request) {
-	v, u, ok := h.ownedShareVia(w, r, h.viewMeta)
+	v, a, ok := h.shareForReq(w, r, rightOwner, h.viewMeta)
 	if !ok {
 		return
 	}
+	u := a.Caller
 	pid := r.PathValue("pid")
 	if err := h.publishOf(v, u, pid); err != nil {
 		writeRefusal(w, err)
@@ -284,10 +286,11 @@ type publishCommitIn struct {
 // the rows keeps the journal and the stage for the housekeeping pass (or
 // the boot pass) to finish.
 func (h *handler) publishCommit(w http.ResponseWriter, r *http.Request) {
-	v, u, ok := h.ownedShareVia(w, r, h.viewMeta)
+	v, a, ok := h.shareForReq(w, r, rightOwner, h.viewMeta)
 	if !ok {
 		return
 	}
+	u := a.Caller
 	pid := r.PathValue("pid")
 	if err := h.publishOf(v, u, pid); err != nil {
 		writeRefusal(w, err)

@@ -145,6 +145,10 @@ func refusalOf(err error) *refusal {
 	case errors.Is(err, metadb.ErrSignInOff):
 		status, code, msg = http.StatusConflict, "sign-in-off",
 			"Sign-in is off for this account. Turn it back on first."
+	case errors.Is(err, metadb.ErrGrantInbox):
+		status, code = http.StatusConflict, "not-allowed"
+	case errors.Is(err, metadb.ErrNotAllowed):
+		status, code, msg = http.StatusForbidden, "not-allowed", "You don't have permission to do that on this share."
 	case errors.Is(err, metadb.ErrLastAdmin):
 		status, code = http.StatusConflict, "last-admin"
 	case errors.Is(err, metadb.ErrConflict):

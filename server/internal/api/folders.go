@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 
+	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/shareid"
 )
 
@@ -11,7 +12,7 @@ import (
 // sanitized share. A name the share's source lists is refused exactly as an
 // upload there would be.
 func (h *handler) createFolder(w http.ResponseWriter, r *http.Request) {
-	v, _, ok := h.ownedShareMeta(w, r)
+	v, _, ok := h.shareForReq(w, r, rightOwner, h.viewCapped)
 	if !ok {
 		return
 	}
@@ -49,10 +50,12 @@ func (h *handler) createFolder(w http.ResponseWriter, r *http.Request) {
 }
 
 // deleteFolder removes the explicit folder records at a path and beneath
-// it: DELETE /api/shares/{id}/folders/{path...}. Refused while a stored
-// file sits inside; nothing here deletes files.
+// it: DELETE /api/shares/{id}/folders/{path...}, by the share's owner or a
+// grantee holding Delete. Refused while a stored file sits inside; nothing
+// here deletes files. Responds with the updated sanitized share as the
+// caller reads it (rowFor).
 func (h *handler) deleteFolder(w http.ResponseWriter, r *http.Request) {
-	v, _, ok := h.ownedShareMeta(w, r)
+	v, a, ok := h.shareForReq(w, r, rightDelete, h.viewCapped)
 	if !ok {
 		return
 	}
@@ -70,5 +73,6 @@ func (h *handler) deleteFolder(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, h.resolvedRow(h.viewFrom(out)))
+	h.noteGranteeEvent(a, v.ID, metadb.ShareEventDelete, rel)
+	writeJSON(w, http.StatusOK, h.rowFor(h.viewFrom(out), a))
 }

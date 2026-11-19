@@ -92,9 +92,10 @@ func (h *handler) deleteShares(w http.ResponseWriter, r *http.Request) {
 }
 
 // deleteOwned gates on the view without a source walk: a delete has no use for
-// what the share holds.
+// what the share holds. A share u does not view is its not-found failure, one
+// u views without owning its not-allowed.
 func (h *handler) deleteOwned(id string, u metadb.User) error {
-	if _, err := h.ownedView(id, u, h.viewMeta); err != nil {
+	if _, _, err := h.shareFor(id, u, rightOwner, h.viewMeta); err != nil {
 		return err
 	}
 	if err := h.copySourceRefusal(id); err != nil {
@@ -161,14 +162,14 @@ func (h *handler) editShares(w http.ResponseWriter, r *http.Request) {
 // editOwned applies one batch row's change through the shared edit, so a
 // bulk pane and a single PATCH refuse the same things in the same words.
 func (h *handler) editOwned(id string, u metadb.User, req editSharesReq, hash string, pinAt time.Time) (any, *batchFail) {
-	v, err := h.ownedView(id, u, h.viewCapped)
+	v, a, err := h.shareFor(id, u, rightOwner, h.viewCapped)
 	if err != nil {
 		fail := failErr(id, err)
 		return nil, &fail
 	}
 	edit := shareUpdate{Password: req.Password, ExpiresInSeconds: req.ExpiresInSeconds, Pinned: req.Pinned,
 		LinksOff: req.LinksOff, pinAt: pinAt}
-	edited, err := h.applyEdit(v, u, edit, hash)
+	edited, err := h.applyEdit(v, a.OwnerUser, edit, hash)
 	if err != nil {
 		fail := failErr(id, err)
 		return nil, &fail

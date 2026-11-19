@@ -42,10 +42,11 @@ const (
 // hashing, dedup, slug minting, quota re-check). With ?publish=<pid> each
 // entry is staged into that open publish instead (uploadBatchStaged).
 func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
-	v, u, ok := h.ownedShareMeta(w, r)
+	v, a, ok := h.shareForReq(w, r, rightOwner, h.viewCapped)
 	if !ok {
 		return
 	}
+	u := a.Caller
 	if err := h.copyRefusal(v); err != nil {
 		writeRefusal(w, err)
 		return

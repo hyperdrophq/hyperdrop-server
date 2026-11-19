@@ -154,12 +154,15 @@ func (h *handler) ticketOwns(r *http.Request, v shareView) bool {
 }
 
 // downloadTicket answers POST /api/shares/{id}/download-ticket: a URL on
-// the files origin that downloads one file of the caller's own share once.
+// the files origin that downloads one file of a share the caller views
+// once. The ticket is the caller's: issued to them and counted against
+// their own live tickets.
 func (h *handler) downloadTicket(w http.ResponseWriter, r *http.Request) {
-	v, u, ok := h.ownedShareMeta(w, r)
+	v, a, ok := h.shareForReq(w, r, rightView, h.viewCapped)
 	if !ok {
 		return
 	}
+	u := a.Caller
 	caller := h.callerToken(r)
 	if caller.ID == "" {
 		writeNoCallerToken(w)

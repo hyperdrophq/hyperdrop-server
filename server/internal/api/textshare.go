@@ -58,17 +58,18 @@ func textShareReplacing(v shareView, replaces string, replaceAll bool) bool {
 // 256 KiB), so a note the editor can open is a note this route reads.
 const textReadMaxBytes int64 = 256 * 1024
 
-// shareText answers GET /api/shares/{id}/text: the owner's text share's one
-// file as {"name","text"}, name being the file's relpath, so the web client's
-// note editor opens with the current words. The text is wrapped in JSON
-// rather than served as the file: on the app origin it is data the page
-// reads, never a document the browser renders. Owner only (anyone else, an
-// admin included, gets the 404 an unknown share gets); a share that is not
+// shareText answers GET /api/shares/{id}/text: a text share's one file as
+// {"name","text"}, name being the file's relpath, so the web client's note
+// editor opens with the current words. The text is wrapped in JSON rather
+// than served as the file: on the app origin it is data the page reads,
+// never a document the browser renders. Its owner and anyone it is shared
+// with read it (anyone else, an admin included, gets the 404 an unknown
+// share gets); a share that is not
 // a text share is 409 not-text-share, a text share holding no file yet 404,
 // its file still uploading 409 file-pending, over textReadMaxBytes 413
 // text-too-large, and bytes that are not UTF-8 409 text-not-utf8.
 func (h *handler) shareText(w http.ResponseWriter, r *http.Request) {
-	v, _, ok := h.ownedShare(w, r)
+	v, _, ok := h.shareForReq(w, r, rightView, h.view)
 	if !ok {
 		return
 	}
