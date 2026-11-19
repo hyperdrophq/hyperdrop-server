@@ -607,7 +607,9 @@ is part of the contract, so either spelling may be handed out.
 ### Who may call a share route
 
 On a Teams server (contract 1.9) a share's owner may call every route on it, and anyone the share
-is shared with (a grant to them, or to an enabled group they are in) may call a route only with
+is shared with (a grant to them, or to an enabled group they are in that someone else granted: a
+group grant gives the person who made it nothing, so a person the owner narrowed cannot widen
+their own switches again through a group they belong to) may call a route only with
 the right it names:
 
 | Right | Routes |
@@ -1655,7 +1657,11 @@ last month; a server back from a long absence (about four minutes without its he
 previous release ran meanwhile) records everything and pushes nothing but a change of its address
 made within those minutes, which is news rather than backlog. Each announcement is
 recorded before it is sent and sent only once the record is durable, so a crash loses a
-notification rather than repeating it.
+notification rather than repeating it. `shareAdded` is the exception: its owed notice is
+recorded first, but it is dropped only after the relay has answered about every device, and
+which devices were already told is kept in memory alone, so a crash or a restart between the
+send and the drop sends it again. Both sends carry one collapse id, so a phone that receives it
+twice shows one notification.
 
 ### The message
 
@@ -2041,7 +2047,7 @@ same store condition answers with the same status and code on every route that m
 | `not-a-member` | 403 | The company login's directory does not call the person a member: a guest, deactivated, invited, or in another workspace. |
 | `not-a-server-binary` | 400 | `POST /api/server/update`: the body is not a Linux executable. |
 | `not-a-source` | 400 | A `linked` edit names a source the share does not have. |
-| `not-allowed` | 403 | A share the caller views through a grant without the right the route names, a route only its owner may call included ([§ Who may call a share route](#who-may-call-a-share-route)). `409` for a grant asked on a Receive Inbox, and for `POST /api/shares/{id}/open` on a share that opens as a page and whose links are off. |
+| `not-allowed` | 403 | A share the caller views through a grant without the right the route names, a route only its owner may call included ([§ Who may call a share route](#who-may-call-a-share-route)). `409` for a grant asked on a Receive Inbox; for `POST /api/shares/{id}/open` on a share that opens as a page and whose links are off; for `POST /api/shares/{id}/owner` on a share that shows a server folder the new owner may not use or, for a caller who is no administrator, one taken away from them; and for a change of the members of a group that follows a company login's user group (`PUT` or `DELETE /api/groups/{id}/members/{name}`, or `groups` on `POST /api/users` and `PATCH /api/users/{name}`). Each 409 names its reason in its message. |
 | `not-empty` | 409 | Deleting a folder that still holds files. |
 | `not-found` | 404 | The share (or the file, folder, token, tile or poster the route names) does not exist for this account. To a client mid-upload, the share was deleted or expired meanwhile. An unknown company login, or an unlink of an account not bound at the login. A grant a change or removal names that does not exist or whose person or group the caller does not see, one answer for both ([§ Sharing with people](#sharing-with-people)). |
 | `not-gallery-playable` | 400 | `media:true` on a share holding a file browsers cannot play. |
@@ -2082,7 +2088,7 @@ same store condition answers with the same status and code on every route that m
 | `source-too-big-to-fix` | 400 | Fixing a source whose walk passes 10,000 entries. |
 | `speedtest-busy` | 429 | Another upload probe is running. |
 | `step-up-required` | 403 | The call needs the caller's current password (and code). |
-| `teams-off` | 404 | A route that exists only on a Teams server, asked while Teams is off; `409` for a company login turned on while Teams is off. |
+| `teams-off` | 404 | A route that exists only on a Teams server, asked while Teams is off; `409` for a company login turned on while Teams is off, and for `groups` on `POST /api/users` or `PATCH /api/users/{name}` and `defaultGroups` on `PATCH /api/server/settings` or `PATCH /api/login-providers/{id}` while it is off. |
 | `tenant-mismatch` | 409 | A company login's credentials for another workspace than the one the accounts bound to it belong to; refused before the step-up. |
 | `text-share` | 409 | A text share takes no second file, delete, folder, move, page, gallery, listing or server folder. |
 | `text-not-utf8` | 409 | `GET /api/shares/{id}/text`: the text share's file is not UTF-8. |
