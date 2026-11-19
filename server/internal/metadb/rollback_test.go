@@ -1126,3 +1126,100 @@ func TestThePreviousReleaseServesAVolumeWithLoginTables(t *testing.T) {
 		t.Fatalf("foreign_key_check: %d dangling, %v", dangling, err)
 	}
 }
+
+// A volume holding sharing rows is served by the previous release: it lists
+// the owner's share and none for the other account, and deleting an account
+// or a share cascades its grant, membership, notice and event rows.
+func TestThePreviousReleaseServesAVolumeWithSharingTables(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"alice", "bob"} {
+		if _, err := db.CreateUser(n, "pw-"+n, RoleUser, Settings{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	share, err := db.CreateShare(CreateOptions{Name: "Notes", Owner: "alice",
+		Files: []PendingFile{{Path: "notes.txt", Size: 2}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`INSERT INTO groups (id, name, name_fold, builtin, enabled, provider_id, external_id, created_by, created_at)
+			VALUES ('g1', 'Team', 'team', NULL, 1, NULL, 'ext1', 'alice', 1700000000000000000)`,
+		`INSERT INTO group_members (group_id, username, added_at, added_by) VALUES ('g1', 'alice', 1700000000000000001, 'alice'), ('g1', 'bob', 1700000000000000002, 'alice')`,
+		`INSERT INTO share_user_grants (share_id, username, can_add, can_edit, can_delete, can_share, granted_by, granted_at)
+			VALUES ('` + share.ID + `', 'bob', 1, 0, 1, 0, 'alice', 1700000000000000003)`,
+		`INSERT INTO share_group_grants (share_id, group_id, can_add, can_edit, can_delete, can_share, granted_by, granted_at)
+			VALUES ('` + share.ID + `', 'g1', 1, 1, 0, 0, 'alice', 1700000000000000004)`,
+		`INSERT INTO share_events (share_id, seq, at, actor, action, detail) VALUES ('` + share.ID + `', 1, 1700000000000000005, 'alice', 'grant', '{}')`,
+		`INSERT INTO grant_changes (grantee, share_id, kind, at, notify) VALUES ('bob', '` + share.ID + `', 'grant', 1700000000000000006, 1)`,
+		`INSERT INTO share_notices (share_id, username, kind, actor, slack, at) VALUES ('` + share.ID + `', 'bob', 'added', 'alice', 1, 1700000000000000007)`,
+		`UPDATE shares SET grant_gen = 3 WHERE id = '` + share.ID + `'`,
+	} {
+		if _, err := db.w.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	prev, err := prevrelease.Open(dir)
+	if err != nil {
+		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+	}
+	if page, err := prev.List(prevrelease.ListQuery{Owner: "bob"}); err != nil || len(page.Shares) != 0 {
+		t.Fatalf("server %s lists %d shares for the grantee: %v", prevrelease.Version, len(page.Shares), err)
+	}
+	if page, err := prev.List(prevrelease.ListQuery{Owner: "alice"}); err != nil || len(page.Shares) != 1 {
+		t.Fatalf("server %s lists %d shares for the owner: %v", prevrelease.Version, len(page.Shares), err)
+	}
+	if err := prev.DeleteUser("bob"); err != nil {
+		t.Fatalf("server %s deletes the grantee: %v", prevrelease.Version, err)
+	}
+	if err := prev.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatalf("this tree reopens the volume server %s served: %v", prevrelease.Version, err)
+	}
+	for table, want := range map[string]int{"group_members": 1, "share_user_grants": 0, "share_notices": 0, "share_group_grants": 1, "share_events": 1, "grant_changes": 1} {
+		if n := countRows(t, db, `SELECT count(*) FROM `+table); n != want {
+			t.Fatalf("after deleting the grantee %s holds %d rows, want %d", table, n, want)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	prev, err = prevrelease.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := prev.DeleteShare(share.ID); err != nil {
+		t.Fatalf("server %s deletes the share: %v", prevrelease.Version, err)
+	}
+	if err := prev.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for table, want := range map[string]int{"group_members": 1, "share_group_grants": 0, "share_events": 0, "grant_changes": 1} {
+		if n := countRows(t, db, `SELECT count(*) FROM `+table); n != want {
+			t.Fatalf("after deleting the share %s holds %d rows, want %d", table, n, want)
+		}
+	}
+	if n := countRows(t, db, `SELECT count(*) FROM groups WHERE id = 'g1'`); n != 1 {
+		t.Fatalf("the group is gone")
+	}
+	if n := countRows(t, db, `SELECT count(*) FROM pragma_foreign_key_check`); n != 0 {
+		t.Fatalf("foreign_key_check: %d dangling", n)
+	}
+}

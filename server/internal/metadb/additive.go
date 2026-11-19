@@ -46,6 +46,7 @@ var additiveColumns = []struct{ table, column, decl string }{
 	{"folders", "fold_key", "TEXT"},
 	{"files", "zip_crc", "TEXT"},
 	{"users", "sign_in_off_at", "INTEGER"},
+	{"shares", "grant_gen", "INTEGER"},
 }
 
 // retiredObjects are objects the base schema does not hold and no statement
@@ -149,6 +150,54 @@ var additiveObjects = []string{
   purpose TEXT NOT NULL, username TEXT REFERENCES users ON DELETE CASCADE,
   keep INTEGER NOT NULL, verified_subject TEXT, verified_email TEXT, verified_name TEXT,
   next_step TEXT, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL
+) STRICT, WITHOUT ROWID`,
+	`CREATE TABLE IF NOT EXISTS groups (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, name_fold TEXT NOT NULL UNIQUE,
+  builtin TEXT, enabled INTEGER NOT NULL DEFAULT 1,
+  provider_id TEXT REFERENCES login_providers ON DELETE SET NULL, external_id TEXT,
+  created_by TEXT NOT NULL, created_at INTEGER NOT NULL,
+  CHECK (builtin IS NULL OR builtin = 'everyone'), CHECK (builtin IS NOT NULL OR enabled = 1)
+) STRICT, WITHOUT ROWID`,
+	`CREATE TABLE IF NOT EXISTS group_members (
+  group_id TEXT NOT NULL REFERENCES groups ON DELETE CASCADE,
+  username TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
+  added_at INTEGER NOT NULL, added_by TEXT NOT NULL, PRIMARY KEY (group_id, username)
+) STRICT, WITHOUT ROWID`,
+	`CREATE INDEX IF NOT EXISTS group_members_user ON group_members(username, group_id)`,
+	`CREATE TABLE IF NOT EXISTS share_user_grants (
+  share_id TEXT NOT NULL REFERENCES shares ON DELETE CASCADE,
+  username TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
+  can_add INTEGER NOT NULL, can_edit INTEGER NOT NULL, can_delete INTEGER NOT NULL,
+  can_share INTEGER NOT NULL, granted_by TEXT NOT NULL, granted_at INTEGER NOT NULL,
+  PRIMARY KEY (share_id, username)
+) STRICT, WITHOUT ROWID`,
+	`CREATE INDEX IF NOT EXISTS share_user_grants_user ON share_user_grants(username, granted_at)`,
+	`CREATE TABLE IF NOT EXISTS share_group_grants (
+  share_id TEXT NOT NULL REFERENCES shares ON DELETE CASCADE,
+  group_id TEXT NOT NULL REFERENCES groups ON DELETE CASCADE,
+  can_add INTEGER NOT NULL, can_edit INTEGER NOT NULL, can_delete INTEGER NOT NULL,
+  can_share INTEGER NOT NULL, granted_by TEXT NOT NULL, granted_at INTEGER NOT NULL,
+  PRIMARY KEY (share_id, group_id)
+) STRICT, WITHOUT ROWID`,
+	`CREATE INDEX IF NOT EXISTS share_group_grants_group ON share_group_grants(group_id, granted_at)`,
+	`CREATE TABLE IF NOT EXISTS share_events (
+  share_id TEXT NOT NULL REFERENCES shares ON DELETE CASCADE, seq INTEGER NOT NULL,
+  at INTEGER NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL,
+  PRIMARY KEY (share_id, seq)
+) STRICT, WITHOUT ROWID`,
+	`CREATE INDEX IF NOT EXISTS share_events_at ON share_events(at)`,
+	`CREATE TABLE IF NOT EXISTS grant_changes (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT, grantee TEXT NOT NULL, share_id TEXT NOT NULL,
+  kind TEXT NOT NULL, at INTEGER NOT NULL,
+  notify INTEGER NOT NULL DEFAULT 0
+) STRICT`,
+	`CREATE INDEX IF NOT EXISTS grant_changes_grantee ON grant_changes(grantee, seq)`,
+	`CREATE INDEX IF NOT EXISTS grant_changes_share ON grant_changes(share_id, seq)`,
+	`CREATE TABLE IF NOT EXISTS share_notices (
+  share_id TEXT NOT NULL REFERENCES shares ON DELETE CASCADE,
+  username TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
+  kind TEXT NOT NULL, actor TEXT NOT NULL, slack INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL,
+  PRIMARY KEY (share_id, username, kind)
 ) STRICT, WITHOUT ROWID`,
 }
 

@@ -93,6 +93,7 @@ CREATE TABLE shares (
   password_sealed BLOB,                          -- the owner's readable copy (sealpw), bound to password_hash; NULL = none; ADDITIVE at stamp 1 (additive.go)
   links_off_at  INTEGER,                         -- NULL = links on; when the owner turned them off, never an edit; ADDITIVE at stamp 1 (additive.go)
   copying_from  TEXT,                            -- NULL = not a copy in progress; the original's id while a duplicate copies; ADDITIVE at stamp 1 (additive.go)
+  grant_gen     INTEGER,                         -- bumps when grants change; NULL reads as 0; ADDITIVE at stamp 1 (additive.go)
   CHECK ((entry <> '') + media + listing <= 1),  -- one View answer, enforced by the database
   CHECK (text + inbox <= 1),                     -- a text share is never an inbox
   CHECK (text = 0 OR (entry = '' AND media = 0 AND listing = 0))  -- a text share opens as its file
@@ -344,5 +345,56 @@ CREATE TABLE login_starts (
   purpose TEXT NOT NULL, username TEXT REFERENCES users ON DELETE CASCADE,
   keep INTEGER NOT NULL, verified_subject TEXT, verified_email TEXT, verified_name TEXT,
   next_step TEXT, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+
+-- Sharing with people: groups, grants, events, change feed and notices. ADDITIVE at stamp 1 (additive.go).
+-- grant_changes.notify is 1 on a grant row made with Notify on: the desktop apps' signal.
+CREATE TABLE groups (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, name_fold TEXT NOT NULL UNIQUE,
+  builtin TEXT, enabled INTEGER NOT NULL DEFAULT 1,
+  provider_id TEXT REFERENCES login_providers ON DELETE SET NULL, external_id TEXT,
+  created_by TEXT NOT NULL, created_at INTEGER NOT NULL,
+  CHECK (builtin IS NULL OR builtin = 'everyone'), CHECK (builtin IS NOT NULL OR enabled = 1)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE group_members (
+  group_id TEXT NOT NULL REFERENCES groups ON DELETE CASCADE,
+  username TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
+  added_at INTEGER NOT NULL, added_by TEXT NOT NULL, PRIMARY KEY (group_id, username)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX group_members_user ON group_members(username, group_id);
+CREATE TABLE share_user_grants (
+  share_id TEXT NOT NULL REFERENCES shares ON DELETE CASCADE,
+  username TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
+  can_add INTEGER NOT NULL, can_edit INTEGER NOT NULL, can_delete INTEGER NOT NULL,
+  can_share INTEGER NOT NULL, granted_by TEXT NOT NULL, granted_at INTEGER NOT NULL,
+  PRIMARY KEY (share_id, username)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX share_user_grants_user ON share_user_grants(username, granted_at);
+CREATE TABLE share_group_grants (
+  share_id TEXT NOT NULL REFERENCES shares ON DELETE CASCADE,
+  group_id TEXT NOT NULL REFERENCES groups ON DELETE CASCADE,
+  can_add INTEGER NOT NULL, can_edit INTEGER NOT NULL, can_delete INTEGER NOT NULL,
+  can_share INTEGER NOT NULL, granted_by TEXT NOT NULL, granted_at INTEGER NOT NULL,
+  PRIMARY KEY (share_id, group_id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX share_group_grants_group ON share_group_grants(group_id, granted_at);
+CREATE TABLE share_events (
+  share_id TEXT NOT NULL REFERENCES shares ON DELETE CASCADE, seq INTEGER NOT NULL,
+  at INTEGER NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL,
+  PRIMARY KEY (share_id, seq)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX share_events_at ON share_events(at);
+CREATE TABLE grant_changes (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT, grantee TEXT NOT NULL, share_id TEXT NOT NULL,
+  kind TEXT NOT NULL, at INTEGER NOT NULL,
+  notify INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE INDEX grant_changes_grantee ON grant_changes(grantee, seq);
+CREATE INDEX grant_changes_share ON grant_changes(share_id, seq);
+CREATE TABLE share_notices (
+  share_id TEXT NOT NULL REFERENCES shares ON DELETE CASCADE,
+  username TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
+  kind TEXT NOT NULL, actor TEXT NOT NULL, slack INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL,
+  PRIMARY KEY (share_id, username, kind)
 ) STRICT, WITHOUT ROWID;
 `
