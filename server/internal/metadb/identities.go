@@ -172,6 +172,68 @@ func (db *DB) DueForCheck(providerID string, olderThan time.Time, limit int) (ou
 	return out, err
 }
 
+// IdentitySignIn is a sign-in a company login vouched for, finishing on the
+// account the provider's subject is bound to.
+type IdentitySignIn struct {
+	ProviderID, Subject, Username string
+	// StartID names the start parked at "code" this sign-in spends; "" for
+	// none.
+	StartID string
+	// Code is the account's second factor: an authenticator code or a
+	// recovery code; "" when the sign-in carries none.
+	Code  string
+	Label string
+	Keep  bool
+}
+
+// MintWebSessionForIdentity mints a web session for s and answers the
+// account and the session's raw value, in one write transaction that
+// checks, in order: the subject is still bound to s.Username at the
+// provider (ErrNoAccess); the account can sign in (ErrInactive when it is
+// suspended or expired, ErrSignInOff when its sign-in is off); its second
+// factor, when it has one, accepts s.Code (ErrTOTPRequired, ErrTOTPInvalid);
+// and, with s.StartID set, that start still exists, deleted here before the
+// session is minted (ErrLoginExpired). Any refusal leaves everything as it
+// was, so a wrong code keeps the start for another try and a recovery code
+// sent with a start already spent stays unspent.
+func (db *DB) MintWebSessionForIdentity(s IdentitySignIn, now time.Time) (u User, raw string, err error) {
+	err = db.write(func(tx *sql.Tx) error {
+		id, err := identityWhere(tx, `provider_id = ? AND subject = ?`, s.ProviderID, s.Subject)
+		if errors.Is(err, ErrNoSuchIdentity) || (err == nil && id.Username != s.Username) {
+			return ErrNoAccess
+		}
+		if err != nil {
+			return err
+		}
+		if u, err = scanUser(tx, s.Username); err != nil {
+			return err
+		}
+		if !u.Active(now) {
+			return ErrInactive
+		}
+		if u.SignInOffAt != nil {
+			return ErrSignInOff
+		}
+		if err := db.checkSecondFactor(tx, &u, s.Code, now); err != nil {
+			return err
+		}
+		if s.StartID != "" {
+			if err := deleteLoginStart(tx, s.StartID); err != nil {
+				return err
+			}
+		}
+		if raw, err = mintWebSessionTx(tx, s.Username, s.Label, s.Keep, now, now); err != nil {
+			return err
+		}
+		u, err = scanUser(tx, s.Username)
+		return err
+	})
+	if err != nil {
+		return User{}, "", err
+	}
+	return u, raw, nil
+}
+
 // NewBoundAccount is an account CreateBoundAccount makes for a person a
 // company login vouched for.
 type NewBoundAccount struct {

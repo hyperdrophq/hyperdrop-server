@@ -136,9 +136,11 @@ func isPagePath(path string) bool {
 	// page reads a sign-in out of its fragment, which must never render
 	// where an uploaded page could be served as the same origin. /app is
 	// the web client, whose session cookie is host-only on the app origin.
+	// /login/ is a company login's start and callback, which set and read
+	// the host-only sign-in cookie and the session cookie.
 	return strings.HasPrefix(path, "/share/") || path == "/share" ||
 		strings.HasPrefix(path, "/unlock/") || strings.HasPrefix(path, reaccessPrefix) ||
-		strings.HasPrefix(path, "/receive/") ||
+		strings.HasPrefix(path, "/receive/") || strings.HasPrefix(path, "/login/") ||
 		path == "/" || path == "/join" || path == "/app" || strings.HasPrefix(path, "/app/")
 }
 

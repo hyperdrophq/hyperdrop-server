@@ -7,6 +7,7 @@ import (
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
 	"hyperdrop/server/internal/liveshare"
+	"hyperdrop/server/internal/login/slack"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/pushrelay"
 	"hyperdrop/server/internal/selfupdate"
@@ -134,6 +135,13 @@ type Deployment struct {
 	// release manifest; nil when nothing fetches. The handler sets its
 	// policy (webFetchPolicy), and an administrator's act nudges it.
 	WebFetcher *webapp.Fetcher
+	// Slack is where the company login reaches Slack; the zero value is
+	// slack.Production().
+	Slack slack.Endpoints
+	// LoginRedirectBase, when set, is the origin the company login's
+	// callback address is built on in place of https://<served domain>, for
+	// a test server reached at an address of its own.
+	LoginRedirectBase string
 }
 
 // NewServer is New plus the install-side settings dep carries. It starts the
@@ -190,6 +198,7 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 		}),
 		visits: newVisitTracker(b.DB),
 		prep:   newPrepTracker(),
+		logins: newLoginRegistry(b.DB, dep.Slack),
 	}
 	if upd != nil {
 		upd.ServerID = b.FS.ServerID

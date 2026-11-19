@@ -45,6 +45,10 @@ func TestRefusalOfMapsEverySentinelItOwns(t *testing.T) {
 		{metadb.ErrProviderBound, http.StatusConflict, "provider-bound"},
 		{metadb.ErrTeamsOff, http.StatusNotFound, "teams-off"},
 		{metadb.ErrProviderOn, http.StatusConflict, "provider-on"},
+		{metadb.ErrLoginExpired, http.StatusGone, "login-expired"},
+		{metadb.ErrProviderNotReady, http.StatusConflict, "provider-not-ready"},
+		{metadb.ErrNoAccess, http.StatusForbidden, "no-access"},
+		{metadb.ErrNoSuchProvider, http.StatusNotFound, "not-found"},
 		{metadb.ErrBadRequest, http.StatusBadRequest, ""},
 		{errors.New("disk on fire"), http.StatusInternalServerError, ""},
 	} {

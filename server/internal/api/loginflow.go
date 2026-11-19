@@ -1,0 +1,753 @@
+package api
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"errors"
+	"log"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	companylogin "hyperdrop/server/internal/login"
+	"hyperdrop/server/internal/login/slack"
+	"hyperdrop/server/internal/metadb"
+	"hyperdrop/server/internal/webapp"
+)
+
+// Signing in to the web client with a company login. The browser leaves
+// from GET /login/{id}/start for the provider's page and comes back to
+// GET /login/{id}/callback; a sign-in that needs one more answer (whether
+// to create an account, or an admin's authenticator code) is parked under
+// the same state and finished by POST /api/web/login/choose or
+// POST /api/web/login/code. The raw state lives only in the browser's
+// loginCookie; the database keeps its hash (metadb/loginstarts.go). Every
+// address the server sends the browser to inside the web client is built by
+// webPath from fixed paths: nothing a request carries is ever a redirect
+// target. No state, code or token is ever logged.
+
+const (
+	// loginCookie carries the raw state of the browser's sign-in in flight:
+	// host-only on the app origin, Secure, HttpOnly, and SameSite=Lax so the
+	// provider's top-level GET back to the callback carries it.
+	loginCookie = "__Host-hd_login"
+	// purposeSignIn is a start that signs a browser in.
+	purposeSignIn = "sign-in"
+	// loginFinishTimeout bounds the callback's calls to the provider: the
+	// code exchange and the signing keys at Finish, and the directory at
+	// Check, each held to its own 5 s by the provider package.
+	loginFinishTimeout = 20 * time.Second
+	// loginRefusalTarget is what a refused callback counts as a wrong guess
+	// at on the address's lockout.
+	loginRefusalTarget = "company-login"
+)
+
+// The reasons a no-access refusal names once the provider has confirmed
+// who the person is.
+const (
+	reasonNotPicked = "not-picked"
+	reasonSuspended = "suspended"
+	reasonSignedOff = "signed-off"
+)
+
+// providerKindNames is each provider kind's own name, which clients word
+// their buttons with ("Continue with <name>").
+var providerKindNames = map[string]string{"slack": "Slack"}
+
+var (
+	errLoginMismatch = refuse(http.StatusBadRequest, "login-mismatch",
+		"This sign-in does not match the one this browser started. Start again.")
+	errNotAMember = refuse(http.StatusForbidden, "not-a-member",
+		"This account is not a member of the company this server admits.")
+	errProviderUnavailable = refuse(http.StatusServiceUnavailable, "provider-unavailable",
+		"The company login could not be reached. Try again in a moment.")
+	errTooManySignIns = refuse(http.StatusTooManyRequests, "locked-out",
+		"too many sign-ins for this account, try again later")
+)
+
+// noAccess is the refusal of a person the provider vouched for who has no
+// way in here, naming reason ("" for none) beside the code.
+func noAccess(reason string) error {
+	msg := "This sign-in no longer reaches an account on this server."
+	switch reason {
+	case reasonNotPicked:
+		msg = "Your HyperDrop admin hasn't given you access yet."
+	case reasonSuspended:
+		msg = "This account is suspended."
+	case reasonSignedOff:
+		msg = "Sign-in is turned off for this account."
+	}
+	r := &refusal{status: http.StatusForbidden, code: "no-access", msg: msg}
+	if reason != "" {
+		r.extra = map[string]any{"reason": reason}
+	}
+	return r
+}
+
+// providerNotReady refuses a sign-in through a login that cannot take one
+// now, naming it by its label.
+func providerNotReady(label string) error {
+	if label == "" {
+		return metadb.ErrProviderNotReady
+	}
+	return refuse(http.StatusConflict, "provider-not-ready", "Sign-in with "+label+" is not available on this server right now.")
+}
+
+// signInRefusal is the refusal of a sign-in to u at now: the account
+// suspended or expired, or its sign-in turned off; nil when it can sign in.
+func signInRefusal(u metadb.User, now time.Time) error {
+	switch {
+	case !u.Active(now):
+		return noAccess(reasonSuspended)
+	case u.SignInOffAt != nil:
+		return noAccess(reasonSignedOff)
+	}
+	return nil
+}
+
+// mintRefusal is the refusal of a mint that found the account no longer
+// reachable through the identity.
+func mintRefusal(err error) error {
+	switch {
+	case errors.Is(err, metadb.ErrNoAccess):
+		return noAccess("")
+	case errors.Is(err, metadb.ErrInactive):
+		return noAccess(reasonSuspended)
+	case errors.Is(err, metadb.ErrSignInOff):
+		return noAccess(reasonSignedOff)
+	}
+	return err
+}
+
+// webPath is the address of the web client's page p, a fixed path with its
+// query: the client is served under /app.
+func webPath(p string) string { return "/app" + p }
+
+// toWebClient sends the browser to the web client's page p with a 303.
+func toWebClient(w http.ResponseWriter, r *http.Request, p string) {
+	http.Redirect(w, r, webPath(p), http.StatusSeeOther)
+}
+
+// setLoginCookie and clearLoginCookie set and drop the sign-in cookie, with
+// the attributes every Set-Cookie of it carries.
+func setLoginCookie(w http.ResponseWriter, raw string) {
+	http.SetCookie(w, &http.Cookie{Name: loginCookie, Value: raw, Path: "/", MaxAge: int(metadb.LoginStartTTL / time.Second),
+		HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
+}
+
+func clearLoginCookie(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{Name: loginCookie, Path: "/", MaxAge: -1, HttpOnly: true, Secure: true,
+		SameSite: http.SameSiteLaxMode})
+}
+
+// loginCookieValue is the raw state r's sign-in cookie carries, "" for none.
+func loginCookieValue(r *http.Request) string {
+	if c, err := r.Cookie(loginCookie); err == nil {
+		return c.Value
+	}
+	return ""
+}
+
+// toSignIn ends a sign-in the browser is navigating through: it drops the
+// sign-in cookie and sends the browser to the web client's sign-in page
+// with err's code, and with the reason a no-access refusal names. An error
+// without a code (a fault of this server, logged by refusalOf) lands as
+// "error".
+func toSignIn(w http.ResponseWriter, r *http.Request, err error) {
+	clearLoginCookie(w)
+	rf := refusalOf(err)
+	q := url.Values{"login": {rf.code}}
+	if rf.code == "" {
+		q.Set("login", "error")
+	}
+	if reason, ok := rf.extra["reason"].(string); ok {
+		q.Set("reason", reason)
+	}
+	toWebClient(w, r, "/sign-in?"+q.Encode())
+}
+
+// loginRegistry builds each company login's provider from its stored
+// secrets and keeps it while the provider's credentials stay the ones it
+// was built from (its client id and when they were verified).
+type loginRegistry struct {
+	db        *metadb.DB
+	endpoints slack.Endpoints
+
+	mu    sync.Mutex
+	built map[string]builtLogin
+}
+
+type builtLogin struct {
+	clientID   string
+	verifiedAt time.Time
+	slack      *slack.Slack
+}
+
+// newLoginRegistry answers a registry over db reaching Slack at e, or at
+// slack.Production() when e is the zero value.
+func newLoginRegistry(db *metadb.DB, e slack.Endpoints) *loginRegistry {
+	if e == (slack.Endpoints{}) {
+		e = slack.Production()
+	}
+	return &loginRegistry{db: db, endpoints: e, built: map[string]builtLogin{}}
+}
+
+// provider answers the company login id as a provider and a roster, with
+// its stored record. A login that is off, holds no verified credentials or
+// is of a kind this server cannot run answers its record and
+// metadb.ErrProviderNotReady; an unknown id, metadb.ErrNoSuchProvider.
+func (r *loginRegistry) provider(id string) (companylogin.Provider, companylogin.Roster, metadb.LoginProvider, error) {
+	p, err := r.db.LoginProvider(id)
+	if err != nil {
+		return nil, nil, p, err
+	}
+	if !p.Enabled || !p.HasCredentials || p.VerifiedAt == nil || p.Kind != "slack" {
+		return nil, nil, p, metadb.ErrProviderNotReady
+	}
+	r.mu.Lock()
+	b, ok := r.built[id]
+	r.mu.Unlock()
+	if ok && b.clientID == p.ClientID && b.verifiedAt.Equal(*p.VerifiedAt) {
+		return b.slack, b.slack, p, nil
+	}
+	secrets, err := r.db.ProviderSecrets(id)
+	if err != nil {
+		return nil, nil, p, err
+	}
+	s := slack.New(slack.Config{ClientID: p.ClientID, ClientSecret: secrets.ClientSecret, RosterToken: secrets.RosterToken,
+		EnterpriseID: p.EnterpriseID, Tenants: tenantIDs(p), Endpoints: r.endpoints})
+	r.mu.Lock()
+	r.built[id] = builtLogin{clientID: p.ClientID, verifiedAt: *p.VerifiedAt, slack: s}
+	r.mu.Unlock()
+	return s, s, p, nil
+}
+
+// forget drops the provider built for id, so the next sign-in builds it
+// from what is stored, for a write to the provider to call.
+func (r *loginRegistry) forget(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.built, id)
+}
+
+// tenantIDs are the ids of the tenants p admits.
+func tenantIDs(p metadb.LoginProvider) []string {
+	out := make([]string, 0, len(p.Tenants))
+	for _, t := range p.Tenants {
+		out = append(out, t.ID)
+	}
+	return out
+}
+
+// redirectURL is the address the provider sends the browser back to for
+// the company login providerID: https://<served domain>/login/<id>/callback,
+// or under Deployment.LoginRedirectBase when it is set. It answers
+// metadb.ErrProviderNotReady while the web client is not served or the
+// server serves no domain, since the browser would come back to nothing.
+func (h *handler) redirectURL(providerID string) (string, error) {
+	if h.webState() != webapp.StateOn {
+		return "", metadb.ErrProviderNotReady
+	}
+	base := strings.TrimSuffix(h.dep.LoginRedirectBase, "/")
+	if base == "" {
+		d := h.advertisedDomain()
+		if d == "" {
+			return "", metadb.ErrProviderNotReady
+		}
+		base = "https://" + d
+	}
+	return base + "/login/" + url.PathEscape(providerID) + "/callback", nil
+}
+
+// loginReady reports whether p takes a sign-in from the browser: on, with
+// verified credentials, no new redirect address owed to the provider, and a
+// kind this server names.
+func loginReady(p metadb.LoginProvider) bool {
+	return p.Enabled && p.HasCredentials && p.VerifiedAt != nil && p.NeedsRedirect == "" && providerKindNames[p.Kind] != ""
+}
+
+// loginOption is one company login the sign-in page offers.
+type loginOption struct {
+	ID    string `json:"id"`
+	Kind  string `json:"kind"`
+	Name  string `json:"name"`
+	Label string `json:"label"`
+}
+
+// loginOptions is GET /api/web/login-options: the company logins a browser
+// can sign in with now, {"providers": [...]}, empty when there are none.
+func (h *handler) loginOptions(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	providers, err := h.db.LoginProviders()
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	out := []loginOption{}
+	for _, p := range providers {
+		if !loginReady(p) {
+			continue
+		}
+		if _, err := h.redirectURL(p.ID); err != nil {
+			continue
+		}
+		out = append(out, loginOption{ID: p.ID, Kind: p.Kind, Name: providerKindNames[p.Kind], Label: p.Label})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"providers": out})
+}
+
+// loginStart is GET /login/{id}/start?keep=0|1&purpose=sign-in, a
+// top-level navigation from the sign-in page: it stores a sign-in in
+// flight under a new random state, sets the sign-in cookie to it and sends
+// the browser to the provider's page with that state and a nonce. keep=1
+// asks for a kept session. A login that cannot take a sign-in now lands on
+// the sign-in page with provider-not-ready.
+func (h *handler) loginStart(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	q := r.URL.Query()
+	if p := q.Get("purpose"); p != "" && p != purposeSignIn {
+		toSignIn(w, r, errLoginMismatch)
+		return
+	}
+	id := r.PathValue("id")
+	prov, _, p, err := h.logins.provider(id)
+	if errors.Is(err, metadb.ErrNoSuchProvider) || errors.Is(err, metadb.ErrProviderNotReady) || (err == nil && !loginReady(p)) {
+		toSignIn(w, r, providerNotReady(p.Label))
+		return
+	}
+	if err != nil {
+		toSignIn(w, r, err)
+		return
+	}
+	redirect, err := h.redirectURL(id)
+	if err != nil {
+		toSignIn(w, r, providerNotReady(p.Label))
+		return
+	}
+	// Slack takes no PKCE: its PKCE turns the app into a public client for
+	// good, so a Slack start carries no verifier and the server stays a
+	// confidential client with its secret.
+	state, nonce := rand.Text(), rand.Text()
+	if _, err := h.db.CreateLoginStart(metadb.LoginStart{ProviderID: id, Nonce: nonce, Purpose: purposeSignIn, Keep: q.Get("keep") == "1"},
+		state, time.Now()); err != nil {
+		toSignIn(w, r, err)
+		return
+	}
+	setLoginCookie(w, state)
+	http.Redirect(w, r, prov.Begin(companylogin.Start{State: state, Nonce: nonce, RedirectURL: redirect, Tenants: tenantIDs(p)}), http.StatusFound)
+}
+
+// fromTheProvider reports whether a request to the callback is the
+// top-level navigation the provider sends the browser back with: its
+// Sec-Fetch-Site, when present, is cross-site or same-site.
+func fromTheProvider(r *http.Request) bool {
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "", "cross-site", "same-site":
+		return true
+	}
+	return false
+}
+
+// loginCallback is GET /login/{id}/callback, where the provider sends the
+// browser back. In order: the caller's address must not be held back by the
+// login lockout (else login-expired, the provider never asked); the request
+// must come from the provider (fromTheProvider; login-mismatch); the start
+// the sign-in cookie names is consumed (none, unknown or expired:
+// login-expired) and must carry the query's state, name this route's
+// provider and be a sign-in (login-mismatch); the provider finishes the
+// sign-in (a cancel lands as "cancelled", a bad proof is login-mismatch,
+// no answer provider-unavailable) and its directory must call the person a
+// member (unknown: provider-unavailable; anything else: not-a-member).
+// finishSignIn then decides. Every refusal counts on the address's lockout
+// and lands on the sign-in page (toSignIn).
+func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	now := time.Now()
+	att, _, ok := h.limits.login.admit(now, addrKey(clientIP(r)))
+	if !ok {
+		toSignIn(w, r, metadb.ErrLoginExpired)
+		return
+	}
+	defer att.abandon()
+	refused := func(err error) {
+		att.failed(loginRefusalTarget)
+		toSignIn(w, r, err)
+	}
+	if !fromTheProvider(r) {
+		refused(errLoginMismatch)
+		return
+	}
+	raw := loginCookieValue(r)
+	if raw == "" {
+		refused(metadb.ErrLoginExpired)
+		return
+	}
+	st, err := h.db.ConsumeLoginStart(raw, now)
+	if err != nil {
+		refused(err)
+		return
+	}
+	if subtle.ConstantTimeCompare([]byte(raw), []byte(r.URL.Query().Get("state"))) != 1 ||
+		st.ProviderID != r.PathValue("id") || st.Purpose != purposeSignIn {
+		refused(errLoginMismatch)
+		return
+	}
+	prov, roster, p, err := h.logins.provider(st.ProviderID)
+	if err != nil {
+		if errors.Is(err, metadb.ErrNoSuchProvider) || errors.Is(err, metadb.ErrProviderNotReady) {
+			err = providerNotReady(p.Label)
+		}
+		refused(err)
+		return
+	}
+	redirect, err := h.redirectURL(st.ProviderID)
+	if err != nil {
+		refused(providerNotReady(p.Label))
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), loginFinishTimeout)
+	defer cancel()
+	idn, result := prov.Finish(ctx, companylogin.Start{State: raw, Nonce: st.Nonce, PKCEVerifier: st.PKCEVerifier,
+		RedirectURL: redirect, Tenants: tenantIDs(p)}, r.URL.Query())
+	switch result {
+	case companylogin.ResultOK:
+	case companylogin.ResultDenied:
+		clearLoginCookie(w)
+		toWebClient(w, r, "/sign-in?login=cancelled")
+		return
+	case companylogin.ResultBadProof:
+		refused(errLoginMismatch)
+		return
+	default:
+		refused(errProviderUnavailable)
+		return
+	}
+	status, err := roster.Check(ctx, idn)
+	switch {
+	case status == companylogin.StatusUnknown:
+		log.Printf("company login %s: the directory did not answer at sign-in: %v", p.ID, err)
+		refused(errProviderUnavailable)
+		return
+	case status != companylogin.StatusMember:
+		refused(errNotAMember)
+		return
+	}
+	if err := h.finishSignIn(w, r, st, p, idn, now); err != nil {
+		refused(err)
+	}
+}
+
+// finishSignIn signs in the member idn the provider p vouched for, on the
+// consumed start st, and answers the refusal it ends with, if any:
+//
+//   - an identity bound to an account signs in to that account
+//     (signInBound);
+//   - a person an admin picked gets an account made from the pick, signed
+//     in;
+//   - with auto-create on, the start is parked at "choose" and the browser
+//     asked whether to create an account;
+//   - anyone else is refused no-access, not-picked.
+func (h *handler) finishSignIn(w http.ResponseWriter, r *http.Request, st metadb.LoginStart, p metadb.LoginProvider,
+	idn companylogin.Identity, now time.Time) error {
+	bound, err := h.db.IdentityBySubject(p.ID, idn.Subject)
+	if err == nil {
+		return h.signInBound(w, r, st, p, bound, now)
+	}
+	if !errors.Is(err, metadb.ErrNoSuchIdentity) {
+		return err
+	}
+	picks, err := h.db.Picks(p.ID)
+	if err != nil {
+		return err
+	}
+	if i := slices.IndexFunc(picks, func(k metadb.Pick) bool { return k.Subject == idn.Subject }); i >= 0 {
+		u, raw, err := h.db.CreateBoundAccount(metadb.NewBoundAccount{ProviderID: p.ID,
+			Identity:   metadb.Identity{Subject: idn.Subject, Email: idn.Email, DisplayName: idn.DisplayName},
+			QuotaBytes: picks[i].QuotaBytes, PickKey: idn.Subject,
+			Session: &metadb.NewWebSession{Label: webSignInLabelPrefix + uaSummary(r.UserAgent()), Keep: st.Keep}}, now)
+		switch {
+		case errors.Is(err, metadb.ErrIdentityTaken):
+			// Another finish of this person bound them first: sign in to
+			// that account.
+			if bound, err = h.db.IdentityBySubject(p.ID, idn.Subject); err != nil {
+				return err
+			}
+			return h.signInBound(w, r, st, p, bound, now)
+		case errors.Is(err, metadb.ErrNoAccess):
+			// The pick was taken back meanwhile; the person is judged
+			// without it.
+		case err != nil:
+			return err
+		default:
+			h.signInMeter.spend(u.Username)
+			clearLoginCookie(w)
+			h.setWebSession(w, u, raw, st.Keep, now)
+			toWebClient(w, r, "/")
+			return nil
+		}
+	}
+	if !p.AutoCreate {
+		return noAccess(reasonNotPicked)
+	}
+	st.VerifiedSubject, st.VerifiedEmail, st.VerifiedName = idn.Subject, idn.Email, idn.DisplayName
+	if err := h.db.ParkLoginStart(st, "choose"); err != nil {
+		return err
+	}
+	toWebClient(w, r, "/sign-in?step=choose")
+	return nil
+}
+
+// signInBound signs in to the account the identity id binds: refused when
+// the account cannot sign in (no-access, suspended or signed-off), parked at
+// "code" when it has a second factor, and otherwise signed in as
+// POST /api/web/session signs in, counted on the account's sign-in meter.
+func (h *handler) signInBound(w http.ResponseWriter, r *http.Request, st metadb.LoginStart, p metadb.LoginProvider,
+	id metadb.Identity, now time.Time) error {
+	u, err := h.db.User(id.Username)
+	if errors.Is(err, metadb.ErrUserNotFound) {
+		return noAccess("")
+	}
+	if err != nil {
+		return err
+	}
+	if rf := signInRefusal(u, now); rf != nil {
+		return rf
+	}
+	name := u.Username
+	park := func() error {
+		st.Username, st.VerifiedSubject = name, id.Subject
+		if err := h.db.ParkLoginStart(st, "code"); err != nil {
+			return err
+		}
+		toWebClient(w, r, "/sign-in?step=code")
+		return nil
+	}
+	if u.TwoFactorEnabled() {
+		return park()
+	}
+	if _, over := h.signInMeter.over(name); over {
+		return errTooManySignIns
+	}
+	// A second factor turned on since the account was read parks the
+	// sign-in at the code step after all.
+	u, raw, err := h.db.MintWebSessionForIdentity(metadb.IdentitySignIn{ProviderID: p.ID, Subject: id.Subject,
+		Username: name, Label: webSignInLabelPrefix + uaSummary(r.UserAgent()), Keep: st.Keep}, now)
+	if errors.Is(err, metadb.ErrTOTPRequired) {
+		return park()
+	}
+	if err != nil {
+		return mintRefusal(err)
+	}
+	h.signInMeter.spend(name)
+	clearLoginCookie(w)
+	h.setWebSession(w, u, raw, st.Keep, now)
+	toWebClient(w, r, "/")
+	return nil
+}
+
+// loginStepAccepted reports whether a request to a step after the callback
+// is the web app's own, as the password sign-in requires of its request
+// (webCookieAccepted), and answers the refusal itself otherwise.
+func (h *handler) loginStepAccepted(w http.ResponseWriter, r *http.Request) bool {
+	client := metadb.ParseClientHeader(r.Header.Get("X-HyperDrop-Client"))
+	if h.refuseClientOutsideWindow(w, r, client.Version) {
+		return false
+	}
+	if !h.webCookieAccepted(r) {
+		writeErrorCode(w, http.StatusForbidden, "web-session-refused", "sign in from the web client on this server's own address")
+		return false
+	}
+	return true
+}
+
+// endLogin answers err for a sign-in that cannot go on: the start id
+// (when set) is deleted and the sign-in cookie dropped.
+func (h *handler) endLogin(w http.ResponseWriter, id string, err error) {
+	if id != "" {
+		if derr := h.db.DeleteLoginStart(id); derr != nil && !errors.Is(derr, metadb.ErrLoginExpired) {
+			log.Printf("company login: dropping a sign-in in flight: %v", derr)
+		}
+	}
+	clearLoginCookie(w)
+	writeRefusal(w, err)
+}
+
+// loginChoose is POST /api/web/login/choose {"create": bool}, the answer to
+// the question a sign-in parked at "choose" asks. create: true makes the
+// account (a user, with the login's default quota) bound to the person and
+// signs it in, answering as POST /api/web/session does; it is refused
+// no-access when the login no longer creates accounts. create: false parks
+// the sign-in again at "connect", under the same state and expiry, and
+// answers {"continue": "password"}: the password sign-in that follows binds
+// it. A sign-in that is unknown, expired or already answered is 410
+// login-expired.
+func (h *handler) loginChoose(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !h.loginStepAccepted(w, r) {
+		return
+	}
+	var req struct {
+		Create *bool `json:"create"`
+	}
+	if !decodeJSONBody(w, r, 64<<10, &req) {
+		return
+	}
+	if req.Create == nil {
+		writeErrorCode(w, http.StatusBadRequest, "invalid", `expected {"create": true or false}`)
+		return
+	}
+	raw := loginCookieValue(r)
+	if raw == "" {
+		h.endLogin(w, "", metadb.ErrLoginExpired)
+		return
+	}
+	now := time.Now()
+	st, err := h.db.TakeParkedStart(raw, "choose", now)
+	if err != nil {
+		h.endLogin(w, "", err)
+		return
+	}
+	_, _, p, err := h.logins.provider(st.ProviderID)
+	if err != nil {
+		if errors.Is(err, metadb.ErrNoSuchProvider) || errors.Is(err, metadb.ErrProviderNotReady) {
+			err = providerNotReady(p.Label)
+		}
+		h.endLogin(w, "", err)
+		return
+	}
+	if !*req.Create {
+		if err := h.db.ParkLoginStart(st, "connect"); err != nil {
+			h.endLogin(w, "", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"continue": "password"})
+		return
+	}
+	if !p.AutoCreate {
+		h.endLogin(w, "", noAccess(reasonNotPicked))
+		return
+	}
+	u, session, err := h.db.CreateBoundAccount(metadb.NewBoundAccount{ProviderID: p.ID,
+		Identity:   metadb.Identity{Subject: st.VerifiedSubject, Email: st.VerifiedEmail, DisplayName: st.VerifiedName},
+		QuotaBytes: p.DefaultQuotaBytes,
+		Session:    &metadb.NewWebSession{Label: webSignInLabelPrefix + uaSummary(r.UserAgent()), Keep: st.Keep}}, now)
+	if errors.Is(err, metadb.ErrIdentityTaken) {
+		// The person's account exists already; the next sign-in reaches it.
+		err = metadb.ErrLoginExpired
+	}
+	if err != nil {
+		h.endLogin(w, "", err)
+		return
+	}
+	h.signInMeter.spend(u.Username)
+	clearLoginCookie(w)
+	h.writeWebSession(w, u, session, st.Keep, now)
+}
+
+// loginCode is POST /api/web/login/code {"totp"}, the second factor of a
+// sign-in parked at "code". The account must still be bound to the person
+// and able to sign in (403 no-access, with the reason, otherwise, which
+// ends the sign-in). The code, or a recovery code, is checked as the
+// password sign-in checks it: the caller's address and the account's codes
+// (totpLoginKey) on the login lockout, with the same answers (totp-required
+// uncounted, totp-invalid, locked-out). The right code spends the parked
+// start before the session is minted, so two right codes mint one session
+// (the other is 410 login-expired), and the answer is POST /api/web/session's.
+func (h *handler) loginCode(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !h.loginStepAccepted(w, r) {
+		return
+	}
+	now := time.Now()
+	att, ok := h.admitLogin(w, r, now)
+	if !ok {
+		return
+	}
+	defer att.abandon()
+	var req struct {
+		TOTP string `json:"totp"`
+	}
+	if !decodeJSONBody(w, r, 64<<10, &req) {
+		return
+	}
+	raw := loginCookieValue(r)
+	if raw == "" {
+		h.endLogin(w, "", metadb.ErrLoginExpired)
+		return
+	}
+	st, err := h.db.TakeParkedStart(raw, "code", now)
+	if err != nil {
+		h.endLogin(w, "", err)
+		return
+	}
+	_, _, p, err := h.logins.provider(st.ProviderID)
+	if err != nil {
+		if errors.Is(err, metadb.ErrNoSuchProvider) || errors.Is(err, metadb.ErrProviderNotReady) {
+			err = providerNotReady(p.Label)
+		}
+		h.endLogin(w, st.ID, err)
+		return
+	}
+	u, err := h.db.User(st.Username)
+	if errors.Is(err, metadb.ErrUserNotFound) {
+		h.endLogin(w, st.ID, noAccess(""))
+		return
+	}
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	if rf := signInRefusal(u, now); rf != nil {
+		h.endLogin(w, st.ID, rf)
+		return
+	}
+	if id, err := h.db.IdentityBySubject(p.ID, st.VerifiedSubject); errors.Is(err, metadb.ErrNoSuchIdentity) ||
+		(err == nil && id.Username != u.Username) {
+		h.endLogin(w, st.ID, noAccess(""))
+		return
+	} else if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	if req.TOTP == "" {
+		writeRefusal(w, metadb.ErrTOTPRequired)
+		return
+	}
+	name := u.Username
+	lockedOut := h.codeLockout(r, totpLoginKey(name))
+	if until, ok := att.extend(totpLoginKey(name)); !ok {
+		lockedOut(w, until, now)
+		return
+	}
+	if until, over := h.signInMeter.over(name); over {
+		writeLockedOut(w, until, now, errTooManySignIns.Error())
+		return
+	}
+	u, session, err := h.db.MintWebSessionForIdentity(metadb.IdentitySignIn{ProviderID: p.ID, Subject: st.VerifiedSubject,
+		Username: name, StartID: st.ID, Code: req.TOTP, Label: webSignInLabelPrefix + uaSummary(r.UserAgent()),
+		Keep: st.Keep}, now)
+	switch {
+	case errors.Is(err, metadb.ErrTOTPInvalid):
+		if !lockedOutBy(w, att, name, lockedOut) {
+			writeRefusal(w, err)
+		}
+		return
+	case errors.Is(err, metadb.ErrLoginExpired):
+		h.endLogin(w, "", err)
+		return
+	case errors.Is(err, metadb.ErrNoAccess), errors.Is(err, metadb.ErrInactive), errors.Is(err, metadb.ErrSignInOff):
+		h.endLogin(w, st.ID, mintRefusal(err))
+		return
+	case err != nil:
+		writeRefusal(w, err)
+		return
+	}
+	att.succeeded(name)
+	h.signInMeter.spend(name)
+	clearLoginCookie(w)
+	h.writeWebSession(w, u, session, st.Keep, now)
+}

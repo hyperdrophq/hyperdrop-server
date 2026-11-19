@@ -80,6 +80,8 @@ var routeOrigins = map[string]originClass{
 	"/f/{fileKey}/unlock":          onFile,
 	"/receive/{id}":                onApp,
 	"/receive/{id}/files/{name}":   onApp,
+	"/login/{id}/start":            onApp,
+	"/login/{id}/callback":         onApp,
 }
 
 func registeredPatterns(t *testing.T) []string {

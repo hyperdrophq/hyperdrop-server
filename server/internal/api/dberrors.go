@@ -119,6 +119,14 @@ func refusalOf(err error) *refusal {
 		status, code, msg = http.StatusNotFound, "teams-off", "This server is not set up for Teams."
 	case errors.Is(err, metadb.ErrProviderOn):
 		status, code, msg = http.StatusConflict, "provider-on", "A company login is on. Turn it off before turning Teams off."
+	case errors.Is(err, metadb.ErrLoginExpired):
+		status, code, msg = http.StatusGone, "login-expired", "This has expired or was already used. Start again."
+	case errors.Is(err, metadb.ErrProviderNotReady):
+		status, code, msg = http.StatusConflict, "provider-not-ready", "The company login is not ready on this server."
+	case errors.Is(err, metadb.ErrNoAccess):
+		status, code = http.StatusForbidden, "no-access"
+	case errors.Is(err, metadb.ErrNoSuchProvider):
+		status, code = http.StatusNotFound, "not-found"
 	case errors.Is(err, metadb.ErrLastAdmin):
 		status, code = http.StatusConflict, "last-admin"
 	case errors.Is(err, metadb.ErrConflict):

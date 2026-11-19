@@ -31,7 +31,8 @@ func always(*handler, *http.Request) bool { return true }
 // twoFactorSetupRoutes is keyed by the matched mux pattern
 // ("METHOD /pattern", r.Pattern), like cookieRoutes, so a HEAD on a GET
 // route reads the GET route's entry. The unauthenticated routes (sign-in,
-// the web sign-out, /api/health) never reach the check and are not listed.
+// the company login's sign-in and its steps, the web sign-out, /api/health)
+// never reach the check and are not listed.
 var twoFactorSetupRoutes = map[string]setupRule{
 	"GET /api/me":                       always,
 	"GET /api/me/totp":                  always,

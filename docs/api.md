@@ -264,6 +264,25 @@ signed in to before it sends the secret anywhere.
 A device token a phone signed in ([below](#signing-a-computer-in-with-a-phone)) approves no
 browser: its claim → `403 desktop-sign-in-refused`.
 
+### Signing a browser in with a company login
+
+On a Teams server with a company login set up (Slack), the web client's sign-in page offers it
+beside the password. The browser leaves for the provider's page and comes back to this server,
+which signs it in to the account bound to the person, makes one, or asks one more question first.
+A sign-in in flight is stored under a hash of a random state for 10 minutes; the browser holds the
+state alone, in the cookie `__Host-hd_login` (`HttpOnly; Secure; SameSite=Lax; Path=/;
+Max-Age=600`, no `Domain`). Each route here exists only on a Teams server and answers `404
+teams-off` while Teams is off. The two `/login/` pages answer on the app origin only, and every
+address they send the browser to is under the web client, `/app/`.
+
+| Call | Behaviour |
+|---|---|
+| `GET /api/web/login-options` | No auth; the web client served (`403 web-off`, `503 web-unavailable`). → `200 {"providers":[{"id","kind","name","label"}]}`, `Cache-Control: no-store`: each company login that is on, holds verified credentials, owes its provider no new redirect address, and that the provider can send the browser back for (the server serves a domain and the web client). `name` is the kind's own name (`Slack`), `label` the workspace's. An empty list when there is none. |
+| `GET /login/{id}/start` `?keep=0\|1&purpose=sign-in` | A top-level navigation. Stores the sign-in, sets `__Host-hd_login` and answers `302` to the provider's authorize page with the state, a nonce and the callback address `https://<domain>/login/{id}/callback`; a Slack start carries no PKCE. `keep=1` asks for a kept session. A login that cannot take a sign-in now (off, unverified, owing a redirect address, no domain, the web client not served) → `303` to `/app/sign-in?login=provider-not-ready`; a `purpose` other than `sign-in` → `?login=login-mismatch`. |
+| `GET /login/{id}/callback` | Where the provider sends the browser back. Every answer is a `303` into the web client, and every one but a parked sign-in drops `__Host-hd_login`: signed in → `/app/`, with the session cookie set as `POST /api/web/session` sets it (and `__Host-hd_known` on a kept one); parked → `/app/sign-in?step=choose` or `/app/sign-in?step=code`; refused → `/app/sign-in?login=<code>`, with `&reason=<reason>` for `no-access`; cancelled at the provider → `?login=cancelled`; a fault of this server → `?login=error`. In order: an address the login lockout holds back → `login-expired`, the provider never asked; a `Sec-Fetch-Site` other than `cross-site` or `same-site`, when present → `login-mismatch`; no cookie, or a sign-in that is unknown, expired or already used → `login-expired`; a query `state` other than the cookie's, another login's route, or a start of another purpose → `login-mismatch`, the sign-in spent. Then the provider: a cancel → `cancelled`; a proof that does not hold (state, code, signature, issuer, audience, expiry, nonce, workspace) → `login-mismatch`; no answer → `provider-unavailable`. Then its directory: no answer → `provider-unavailable`; a guest, deactivated, invited or other-workspace person → `not-a-member`. Then a person bound to an account signs in to it: suspended or expired → `no-access`, `reason=suspended`; sign-in off → `reason=signed-off`; an account with a second factor parks at `code` and gets no session yet. A person an admin picked gets a `user` account with the pick's quota and is signed in. With auto-create on, the sign-in parks at `choose`, nothing created yet. Anyone else → `no-access`, `reason=not-picked`. A `reason` is named only once the provider has confirmed who the person is. Every refusal counts as a wrong guess on the address's login lockout ([§ Lockouts and rate limits](#lockouts-and-rate-limits)). |
+| `POST /api/web/login/choose` `{"create":bool}` | No auth; the cookie's conditions ([§ Web sessions](#web-sessions); `403 web-session-refused` otherwise), the web client served, and `__Host-hd_login` naming a sign-in parked at `choose`, one use (`410 login-expired` otherwise). `create:true` makes a `user` account with the login's default quota, named from the person's name or email, bound to them, and answers as `POST /api/web/session` does; a login no longer making accounts → `403 no-access` (`"reason":"not-picked"`). `create:false` parks the sign-in at `connect` for the rest of its 10 minutes → `200 {"continue":"password"}`; the password sign-in that follows connects it. The login turned off meanwhile → `409 provider-not-ready`. |
+| `POST /api/web/login/code` `{"totp"}` | No auth; the same conditions, and `__Host-hd_login` naming a sign-in parked at `code` (`410 login-expired` otherwise). The account must still be bound to the person (`403 no-access`), active (`"reason":"suspended"`) and not signed off (`"reason":"signed-off"`); a refusal here ends the sign-in. Then the code, or a recovery code, is checked as `POST /api/web/session` checks it, on the same lockout keys and with the same answers (`401 totp-required`, uncounted; `401 totp-invalid`; `429 locked-out`), and the login turned off meanwhile → `409 provider-not-ready`. The right code spends the sign-in before the session is minted, so a second right code → `410 login-expired`. → `200` as `POST /api/web/session` answers. |
+
 ### Signing a computer in with a phone
 
 A desktop app signs in to an account with a phone already signed in to it, the browser's flow
@@ -1566,6 +1585,7 @@ page, every payload response, the tiles and the poster carry `X-Robots-Tag: noin
 | `GET /f/{fileKey}/status` | A file link's waiting-page poll: `{"complete":bool,"file":{"size","bytes","complete"[,"preparing"]}}`, `Cache-Control: no-store`, or `{"unavailable":true}` for a linked share whose source cannot be read. It takes the file link's cookie only, never `?pw=`: without it, `401`. Every refusal → a JSON `404`. |
 | `POST /f/{fileKey}/unlock` | A file link's password form's target, on `files.<domain>`. Form fields `password`, `keep` (`1` for **This is my computer**, body only) and `next` (exactly `/f/{fileKey}` or `/f/{fileKey}/download`, else `/f/{fileKey}`). A correct password sets the link's own cookie `hdf_<fileKey>` (host-only, `Path=/f/<fileKey>`, `HttpOnly`, `SameSite=Lax`, 24 hours, or 400 days with `keep=1`, `<expiry>.<hex HMAC-SHA256>` over `file-link|<fileKey>|<expiry>|<password generation>`, or `file-link-keep|…` when kept; it renews as the access cookie does, below) and `303`s to `next`; a wrong one renders the form again with `401`; the share-password lockout counts it. The share's `hd_<id>` never opens a file link and is never set by one, and `hdf_<fileKey>` opens nothing else. A share with no password `303`s to `next` while it holds the file. |
 | `GET /receive/{id}`, `PUT /receive/{id}/files/{name}` | A Receive Inbox's upload page and its anonymous upload: [§ Receive Inboxes](#receive-inboxes). |
+| `GET /login/{id}/start`, `GET /login/{id}/callback` | A company login's sign-in, on `<domain>` only, on a Teams server: [§ Signing a browser in with a company login](#signing-a-browser-in-with-a-company-login). |
 | `GET /card.png`, `GET /card-video.png` | The static preview images (1200×630): the brand card and a play tile. |
 | `GET /card/{id}/poster.jpg` | The share's poster frame for link previews. Never for a password-protected share, a share whose poster's entry was deleted or hidden, or one with a revoked source (`404`). |
 | `GET /favicon.ico`, `GET /icon.svg`, `GET /apple-touch-icon.png` | The tab icon and the 512 px app icon every page links (`<link rel="apple-touch-icon" sizes="512x512">`, which iOS takes for a home-screen icon and for the lock screen's artwork while a page plays sound): static, `Cache-Control: public, max-age=604800`, with an ETag. |
@@ -1780,12 +1800,16 @@ same store condition answers with the same status and code on every route that m
 | `live-share-ended` | 404 | Resuming a live share that ended or is not the caller's. |
 | `live-share-resume-mismatch` | 409 | Resuming a live share with a manifest that differs. |
 | `locked-out` | 429 | Too many wrong passwords or codes from this address, a wait on an account's lane, or too many correct passwords on one account; `Retry-After` says when to try again. |
+| `login-expired` | 410 | A company login's sign-in that is unknown, past its 10 minutes or already used: start again. Arrives on the sign-in page as `?login=login-expired`. |
+| `login-mismatch` | 400 | A company login's callback that does not belong to the sign-in this browser started: another state, another login, not the provider's navigation, or a proof that does not hold. Arrives on the sign-in page as `?login=`. |
 | `manifest-too-big` | 413 | A creation manifest over 10,000 files (100,000 for a live share). |
 | `name-permanent` | 409 | `PUT /api/ddns`: another free name is connected; disconnect it first or send `replace`. |
+| `no-access` | 403 | A person a company login vouched for has no way in: not picked with auto-create off (`reason` `not-picked`), the account suspended or expired (`suspended`), its sign-in off (`signed-off`), or no longer bound to them (no reason). |
 | `no-expected-sign-in` | 404 | A computer arriving to sign in phone first (contract 1.6) that this server cannot match: no live request expects its key, or its proof does not verify. One answer for every reason, counted on the sign-in lockout. |
 | `no-pictures` | 400 | `media:true` on a share with nothing a gallery shows. |
 | `no-such-publish` | 404 | The publish a route names is not open on that share: committed, aborted, swept, never opened, or the share is an inbox. |
 | `no-space` | 507 | The write would dip into the server's free-disk reserve, the disk is full, or only 5% of the filesystem's inodes are left. |
+| `not-a-member` | 403 | The company login's directory does not call the person a member: a guest, deactivated, invited, or in another workspace. |
 | `not-a-server-binary` | 400 | `POST /api/server/update`: the body is not a Linux executable. |
 | `not-a-source` | 400 | A `linked` edit names a source the share does not have. |
 | `not-empty` | 409 | Deleting a folder that still holds files. |
@@ -1796,7 +1820,9 @@ same store condition answers with the same status and code on every route that m
 | `password-too-short` | 400 | A chosen password, a share's included, under 8 bytes. |
 | `path-taken` | 400 | A file or folder already stands at the destination, or a linked source lists that name. |
 | `provider-bound` | 409 | The account signs in through a company login, so a password, an invite or a promotion without a password is refused. |
+| `provider-not-ready` | 409 | The company login cannot take a sign-in now: off, without verified credentials, owing its provider a new redirect address, or the server serving no domain or no web client. |
 | `provider-on` | 409 | `POST /api/server/teams` `{"on":false}` while a company login is enabled. |
+| `provider-unavailable` | 503 | The company login's provider did not answer in time, or answered something unreadable. |
 | `publish-conflict` | 409 | An atomic publish's commit whose `base` hash no longer matches, or whose `delete` path is not a stored file; the answer lists the paths under `conflicts` and nothing changed. |
 | `publish-inbox` | 409 | `POST /api/shares/{id}/publishes` on a Receive Inbox. |
 | `publish-incomplete` | 409 | An atomic publish's commit naming a path with no finished staged upload; the answer lists them under `missing` and nothing changed. |
@@ -1884,6 +1910,11 @@ administrator.
 | `POST /api/web/session/elevate` | web session | [Web sessions](#web-sessions) |
 | `POST /api/web/phone-sign-in` | none | [Signing a browser in with a phone](#signing-a-browser-in-with-a-phone) |
 | `POST /api/web/phone-sign-in/poll` | none | [Signing a browser in with a phone](#signing-a-browser-in-with-a-phone) |
+| `GET /api/web/login-options` | none | [Signing a browser in with a company login](#signing-a-browser-in-with-a-company-login) |
+| `GET /login/{id}/start` | none | [Signing a browser in with a company login](#signing-a-browser-in-with-a-company-login) |
+| `GET /login/{id}/callback` | none | [Signing a browser in with a company login](#signing-a-browser-in-with-a-company-login) |
+| `POST /api/web/login/choose` | none | [Signing a browser in with a company login](#signing-a-browser-in-with-a-company-login) |
+| `POST /api/web/login/code` | none | [Signing a browser in with a company login](#signing-a-browser-in-with-a-company-login) |
 | `POST /api/me/web-sign-ins/claim` | token | [Signing a browser in with a phone](#signing-a-browser-in-with-a-phone) |
 | `POST /api/me/web-sign-ins/{id}/approve` | token | [Signing a browser in with a phone](#signing-a-browser-in-with-a-phone) |
 | `POST /api/me/web-sign-ins/{id}/deny` | token | [Signing a browser in with a phone](#signing-a-browser-in-with-a-phone) |

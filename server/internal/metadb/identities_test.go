@@ -333,3 +333,126 @@ func TestDueForCheckSkipsAccountsWithoutSessions(t *testing.T) {
 		t.Fatalf("limit 1: %v, %v", due, err)
 	}
 }
+
+// boundAlice is alice bound to subject U1 at a provider, keeping her
+// password, with a confirmed second factor when withFactor; it answers the
+// provider, the factor's secret and its recovery codes.
+func boundAlice(t *testing.T, db *DB, withFactor bool) (LoginProvider, string, []string) {
+	t.Helper()
+	p := newProvider(t, db)
+	mustUser(t, db, "alice")
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "alice"}, false, loginNow); err != nil {
+		t.Fatal(err)
+	}
+	if !withFactor {
+		return p, "", nil
+	}
+	secret, err := db.StartTOTP("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	codes, err := db.ConfirmTOTP("alice", codeAt(t, secret, now), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p, secret, codes
+}
+
+func TestAnIdentitySignInNeedsTheBindingAndAnAccountThatSignsIn(t *testing.T) {
+	db := openTest(t)
+	p, _, _ := boundAlice(t, db, false)
+	mustUser(t, db, "bob")
+	in := IdentitySignIn{ProviderID: p.ID, Subject: "U1", Username: "alice", Label: "Web browser · Safari", Keep: true}
+	u, raw, err := db.MintWebSessionForIdentity(in, time.Now())
+	if err != nil || u.Username != "alice" || !strings.HasPrefix(raw, WebTokenPrefix) {
+		t.Fatalf("mint = %q %q, %v", u.Username, raw, err)
+	}
+	if got, tok, err := db.UserByWebSession(raw, ClientInfo{}, time.Now(), false); err != nil || got.Username != "alice" || !tok.Keep {
+		t.Fatalf("UserByWebSession = %q keep %v, %v", got.Username, tok.Keep, err)
+	}
+
+	other := in
+	other.Username = "bob"
+	if _, _, err := db.MintWebSessionForIdentity(other, time.Now()); !errors.Is(err, ErrNoAccess) {
+		t.Fatalf("the identity bound to another account: err = %v, want ErrNoAccess", err)
+	}
+	other = in
+	other.ProviderID = "another"
+	if _, _, err := db.MintWebSessionForIdentity(other, time.Now()); !errors.Is(err, ErrNoAccess) {
+		t.Fatalf("another provider: err = %v, want ErrNoAccess", err)
+	}
+
+	off := true
+	if _, err := db.UpdateUser("alice", Settings{Disabled: &off}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := db.MintWebSessionForIdentity(in, time.Now()); !errors.Is(err, ErrInactive) {
+		t.Fatalf("a suspended account: err = %v, want ErrInactive", err)
+	}
+	on := false
+	if _, err := db.UpdateUser("alice", Settings{Disabled: &on}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetSignInOff("alice", true, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := db.MintWebSessionForIdentity(in, time.Now()); !errors.Is(err, ErrSignInOff) {
+		t.Fatalf("an account signed off: err = %v, want ErrSignInOff", err)
+	}
+	if err := db.SetSignInOff("alice", false, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UnbindIdentity("alice"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := db.MintWebSessionForIdentity(in, time.Now()); !errors.Is(err, ErrNoAccess) {
+		t.Fatalf("an unbound account: err = %v, want ErrNoAccess", err)
+	}
+}
+
+// The code step's mint: a wrong code leaves the parked start for another
+// try, the right one spends it, and a second right code finds it spent and
+// spends nothing of its own.
+func TestAnIdentitySignInSpendsItsParkedStartOnce(t *testing.T) {
+	db := openTest(t)
+	p, secret, codes := boundAlice(t, db, true)
+	newStart(t, db, p.ID, "state-1")
+	s, err := db.ConsumeLoginStart("state-1", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Username, s.VerifiedSubject = "alice", "U1"
+	if err := db.ParkLoginStart(s, "code"); err != nil {
+		t.Fatal(err)
+	}
+	in := IdentitySignIn{ProviderID: p.ID, Subject: "U1", Username: "alice", StartID: s.ID, Label: "web"}
+	if _, _, err := db.MintWebSessionForIdentity(in, time.Now()); !errors.Is(err, ErrTOTPRequired) {
+		t.Fatalf("no code: err = %v, want ErrTOTPRequired", err)
+	}
+	in.Code = "000000"
+	if _, _, err := db.MintWebSessionForIdentity(in, time.Now()); !errors.Is(err, ErrTOTPInvalid) {
+		t.Fatalf("a wrong code: err = %v, want ErrTOTPInvalid", err)
+	}
+	if _, err := db.TakeParkedStart("state-1", "code", time.Now()); err != nil {
+		t.Fatalf("the start after a wrong code: %v", err)
+	}
+	in.Code = codeAt(t, secret, time.Now().Add(30*time.Second))
+	if _, raw, err := db.MintWebSessionForIdentity(in, time.Now()); err != nil || raw == "" {
+		t.Fatalf("the right code: %q, %v", raw, err)
+	}
+	in.Code = codes[0]
+	if _, _, err := db.MintWebSessionForIdentity(in, time.Now()); !errors.Is(err, ErrLoginExpired) {
+		t.Fatalf("a second right code: err = %v, want ErrLoginExpired", err)
+	}
+	if err := db.VerifySecondFactor("alice", codes[0], time.Now()); err != nil {
+		t.Fatalf("the recovery code the refused sign-in sent is spent: %v", err)
+	}
+	u, err := db.User("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(u.Tokens) != 1 {
+		t.Fatalf("alice holds %d sessions, want 1", len(u.Tokens))
+	}
+}

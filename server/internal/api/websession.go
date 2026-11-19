@@ -127,19 +127,7 @@ func (h *handler) webSignIn(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, 64<<10, &req) {
 		return
 	}
-	// A guess that blocks the codes guessed with the account's right password
-	// (totpLoginKey), and not the caller's address, is answered as the
-	// account's wait.
-	addr := addrKey(clientIP(r))
-	codes := totpLoginKey(loginTarget(req.Username))
-	lockedOut := func(w http.ResponseWriter, until, now time.Time) {
-		l := h.limits.login
-		if !l.blocked(addr, now) && l.blocked(codes, now) {
-			writeAccountLockedOut(w, until, now)
-			return
-		}
-		writeLoginLockedOut(w, until, now)
-	}
+	lockedOut := h.codeLockout(r, totpLoginKey(loginTarget(req.Username)))
 	// A browser holding a known-browser cookie that holds for this account
 	// counts on its own lane; every other sign-in, a stranger's, on the
 	// account name's.
@@ -154,13 +142,43 @@ func (h *handler) webSignIn(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	idle, absolute := metadb.WebSessionLimits(req.Keep)
-	setWebCookie(w, raw, req.Keep)
-	if req.Keep {
+	h.writeWebSession(w, u, raw, req.Keep, now)
+}
+
+// codeLockout answers the lockout of a sign-in whose second-factor codes
+// count under codes (totpLoginKey): a guess that blocks the codes guessed
+// with the account's right password, and not the caller's address, is
+// answered as the account's wait, and any other as the address's.
+func (h *handler) codeLockout(r *http.Request, codes string) func(http.ResponseWriter, time.Time, time.Time) {
+	addr := addrKey(clientIP(r))
+	return func(w http.ResponseWriter, until, now time.Time) {
+		l := h.limits.login
+		if !l.blocked(addr, now) && l.blocked(codes, now) {
+			writeAccountLockedOut(w, until, now)
+			return
+		}
+		writeLoginLockedOut(w, until, now)
+	}
+}
+
+// setWebSession sets the cookies of a web session a browser signed in to
+// at now: the session cookie, and on a kept session a fresh known-browser
+// cookie for u (mintKnownCookie).
+func (h *handler) setWebSession(w http.ResponseWriter, u metadb.User, raw string, keep bool, now time.Time) {
+	setWebCookie(w, raw, keep)
+	if keep {
 		h.mintKnownCookie(w, u, now)
 	}
+}
+
+// writeWebSession is a web sign-in's answer: the cookies (setWebSession)
+// and 200 {"user", "session": {"keep", "expiresAt", "idleSeconds"}}, never
+// the session's value or any token.
+func (h *handler) writeWebSession(w http.ResponseWriter, u metadb.User, raw string, keep bool, now time.Time) {
+	idle, absolute := metadb.WebSessionLimits(keep)
+	h.setWebSession(w, u, raw, keep, now)
 	writeJSON(w, http.StatusOK, map[string]any{"user": h.toUserOut(u), "session": map[string]any{
-		"keep": req.Keep, "expiresAt": now.Add(absolute), "idleSeconds": int(idle / time.Second),
+		"keep": keep, "expiresAt": now.Add(absolute), "idleSeconds": int(idle / time.Second),
 	}})
 }
 

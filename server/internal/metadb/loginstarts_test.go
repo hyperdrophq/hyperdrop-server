@@ -126,3 +126,85 @@ func TestSweepLoginStartsDeletesTheExpired(t *testing.T) {
 		t.Fatalf("the unexpired start: %v", err)
 	}
 }
+
+func TestDeletingAStartTwiceIsExpired(t *testing.T) {
+	db := openTest(t)
+	p := newProvider(t, db)
+	s := newStart(t, db, p.ID, "state-1")
+	if err := db.DeleteLoginStart(s.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.DeleteLoginStart(s.ID); !errors.Is(err, ErrLoginExpired) {
+		t.Fatalf("second delete: err = %v, want ErrLoginExpired", err)
+	}
+}
+
+func TestAStartParksOnlyAtANamedStep(t *testing.T) {
+	db := openTest(t)
+	p := newProvider(t, db)
+	newStart(t, db, p.ID, "state-1")
+	s, err := db.ConsumeLoginStart("state-1", loginNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, next := range []string{"", "sign-in", "Code", "anything"} {
+		if err := db.ParkLoginStart(s, next); !errors.Is(err, ErrBadRequest) {
+			t.Errorf("park at %q: err = %v, want ErrBadRequest", next, err)
+		}
+	}
+	for _, next := range []string{"choose", "code", "connect"} {
+		newStart(t, db, p.ID, "state-"+next)
+		s, err := db.ConsumeLoginStart("state-"+next, loginNow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.ParkLoginStart(s, next); err != nil {
+			t.Errorf("park at %q: %v", next, err)
+		}
+	}
+}
+
+// A start whose account or provider went away, or that is parked already,
+// does not park again: it reads as a sign-in that is no longer valid.
+func TestParkingAStartThatCannotBeStoredIsExpired(t *testing.T) {
+	db := openTest(t)
+	p := newProvider(t, db)
+	mustUser(t, db, "anna")
+
+	newStart(t, db, p.ID, "state-1")
+	s, err := db.ConsumeLoginStart("state-1", loginNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Username = "anna"
+	if err := db.DeleteUser("anna"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ParkLoginStart(s, "code"); !errors.Is(err, ErrLoginExpired) {
+		t.Fatalf("park for a deleted account: err = %v, want ErrLoginExpired", err)
+	}
+
+	newStart(t, db, p.ID, "state-2")
+	s, err = db.ConsumeLoginStart("state-2", loginNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ParkLoginStart(s, "choose"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ParkLoginStart(s, "connect"); !errors.Is(err, ErrLoginExpired) {
+		t.Fatalf("park a parked start again: err = %v, want ErrLoginExpired", err)
+	}
+
+	newStart(t, db, p.ID, "state-3")
+	s, err = db.ConsumeLoginStart("state-3", loginNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.DeleteLoginProvider(p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ParkLoginStart(s, "choose"); !errors.Is(err, ErrLoginExpired) {
+		t.Fatalf("park for a deleted provider: err = %v, want ErrLoginExpired", err)
+	}
+}

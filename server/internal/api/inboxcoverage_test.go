@@ -100,6 +100,9 @@ var routeExposure = map[string]inboxExposure{
 	"GET /f/{fileKey}/download": hidden,
 	"GET /f/{fileKey}/status":   hidden,
 	"POST /f/{fileKey}/unlock":  hidden,
+	// A company login's pages: the {id} is the login's, never a share's.
+	"GET /login/{id}/start":    notShareScoped,
+	"GET /login/{id}/callback": notShareScoped,
 }
 
 // Every registered public route is classified, and every classification is a

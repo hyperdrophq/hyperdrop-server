@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // A login start is one company sign-in in flight, from the redirect to the
@@ -16,8 +18,8 @@ import (
 // that step (ParkLoginStart), where only TakeParkedStart finds it, so a
 // replayed callback finds nothing.
 
-// loginStartTTL is how long a sign-in in flight lasts.
-const loginStartTTL = 10 * time.Minute
+// LoginStartTTL is how long a sign-in in flight lasts.
+const LoginStartTTL = 10 * time.Minute
 
 // LoginStart is one sign-in in flight. Purpose is "sign-in" or "connect" (an
 // existing account binding its identity); NextStep is "" until the callback
@@ -39,14 +41,14 @@ const loginStartCols = `id, provider_id, state_hash, nonce, pkce_verifier_sealed
 	verified_subject, verified_email, verified_name, next_step, created_at, expires_at`
 
 // CreateLoginStart stores a sign-in in flight for the raw state, expiring
-// loginStartTTL after now, and answers it with its id and expiry. The
+// LoginStartTTL after now, and answers it with its id and expiry. The
 // provider must exist (ErrNoSuchProvider).
 func (db *DB) CreateLoginStart(s LoginStart, rawState string, now time.Time) (LoginStart, error) {
 	if s.Purpose == "" || rawState == "" {
 		return LoginStart{}, fmt.Errorf("%w: a login start needs a purpose and a state", ErrBadRequest)
 	}
 	s.ID = randomHex(16)
-	s.ExpiresAt = now.Add(loginStartTTL)
+	s.ExpiresAt = now.Add(LoginStartTTL)
 	s.NextStep, s.VerifiedSubject, s.VerifiedEmail, s.VerifiedName = "", "", "", ""
 	s.stateHash, s.createdAt = setupLinkHash(rawState), now
 	err := db.write(func(tx *sql.Tx) error {
@@ -112,9 +114,19 @@ func (db *DB) loadLoginStart(tx *sql.Tx, rawState, step string, now time.Time) (
 	return s, nil
 }
 
+// deleteLoginStart deletes the start with the id, or answers ErrLoginExpired
+// when no row has it.
 func deleteLoginStart(tx *sql.Tx, id string) error {
-	_, err := tx.Exec(`DELETE FROM login_starts WHERE id = ?`, id)
-	return err
+	res, err := tx.Exec(`DELETE FROM login_starts WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return ErrLoginExpired
+	}
+	return nil
 }
 
 // ConsumeLoginStart answers the unparked start the raw state names and
@@ -130,21 +142,32 @@ func (db *DB) ConsumeLoginStart(rawState string, now time.Time) (s LoginStart, e
 	return s, err
 }
 
-// ParkLoginStart stores a start ConsumeLoginStart answered again, under the
-// same state and expiry, with its verified fields and the next step, where
-// only TakeParkedStart at that step finds it.
+// parkSteps are the steps a start parks at.
+var parkSteps = map[string]bool{"choose": true, "code": true, "connect": true}
+
+// ParkLoginStart stores a start ConsumeLoginStart or TakeParkedStart answered
+// again, under the same state and expiry, with its verified fields and the
+// next step ("choose", "code" or "connect"), where only TakeParkedStart at
+// that step finds it. A start that cannot be stored (its account or
+// provider is gone, or it is parked already) answers ErrLoginExpired.
 func (db *DB) ParkLoginStart(s LoginStart, next string) error {
-	if next == "" || s.stateHash == "" {
-		return fmt.Errorf("%w: only a consumed login start parks, at a named step", ErrBadRequest)
+	if !parkSteps[next] || s.stateHash == "" {
+		return fmt.Errorf("%w: only a consumed login start parks, at choose, code or connect", ErrBadRequest)
 	}
 	s.NextStep = next
-	return db.write(func(tx *sql.Tx) error { return db.insertLoginStart(tx, s) })
+	err := db.write(func(tx *sql.Tx) error { return db.insertLoginStart(tx, s) })
+	if sqliteCode(err)&0xff == sqlite3.SQLITE_CONSTRAINT {
+		return ErrLoginExpired
+	}
+	return err
 }
 
 // TakeParkedStart answers the start the raw state names parked at step, or
 // ErrLoginExpired. At "code" the row stays, so a mistyped code can be tried
-// again until the start expires and the caller deletes it after the right
-// one (DeleteLoginStart); at any other step taking it deletes it.
+// again until the start expires; the right code spends it
+// (MintWebSessionForIdentity with its StartID), and a refusal that ends the
+// sign-in deletes it (DeleteLoginStart). At any other step taking it
+// deletes it.
 func (db *DB) TakeParkedStart(rawState, step string, now time.Time) (s LoginStart, err error) {
 	if step == "" {
 		return LoginStart{}, ErrLoginExpired
@@ -161,7 +184,9 @@ func (db *DB) TakeParkedStart(rawState, step string, now time.Time) (s LoginStar
 	return s, err
 }
 
-// DeleteLoginStart removes a start by its id; an unknown id is not an error.
+// DeleteLoginStart removes a start by its id, or answers ErrLoginExpired
+// when no start has it: two callers deleting one start learn which of them
+// spent it.
 func (db *DB) DeleteLoginStart(id string) error {
 	return db.write(func(tx *sql.Tx) error { return deleteLoginStart(tx, id) })
 }

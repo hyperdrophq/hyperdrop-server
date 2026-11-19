@@ -51,6 +51,10 @@ var cookieRoutes = map[string]cookieClass{
 	"DELETE /api/web/session":       cookieJSON,
 	"POST /api/web/session/elevate": cookieJSON,
 
+	"GET /api/web/login-options": cookieJSON,
+	"POST /api/web/login/choose": cookieJSON,
+	"POST /api/web/login/code":   cookieJSON,
+
 	"POST /api/web/phone-sign-in":            cookieJSON,
 	"POST /api/web/phone-sign-in/poll":       cookieJSON,
 	"POST /api/me/web-sign-ins/claim":        cookieNever,

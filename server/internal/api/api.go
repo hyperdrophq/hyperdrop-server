@@ -128,6 +128,9 @@ type handler struct {
 	// volume secret's subkey for knownKeyInfo; empty only when the handler
 	// has no file store, which mints no cookie and holds none.
 	knownKey []byte
+	// logins holds the company logins' providers built from their stored
+	// secrets (loginflow.go).
+	logins *loginRegistry
 }
 
 func (h *handler) routes() http.Handler {
@@ -151,6 +154,12 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("GET /api/web/session", h.webAuth(h.webServed(h.webSessionInfo)))
 	mux.HandleFunc("DELETE /api/web/session", h.webSignOut)
 	mux.Handle("POST /api/web/session/elevate", h.webAuth(h.webServed(h.webElevate)))
+	// Signing a browser in with a company login (loginflow.go), on a Teams
+	// server only: the logins the sign-in page offers, and the two steps a
+	// sign-in parked after the callback finishes with.
+	mux.Handle("GET /api/web/login-options", h.teamsOn(h.webServed(h.loginOptions)))
+	mux.Handle("POST /api/web/login/choose", h.teamsOn(h.webServed(h.loginChoose)))
+	mux.Handle("POST /api/web/login/code", h.teamsOn(h.webServed(h.loginCode)))
 	// Signing a browser in with a phone (phonesignin.go): the browser's two
 	// routes are unauthenticated and refuse while the web client is not
 	// served; the phone claims, approves and denies with its device token.
@@ -340,6 +349,10 @@ func (h *handler) routes() http.Handler {
 	// handler.
 	mux.HandleFunc("GET /receive/{id}", compressText(h.brandedNotFound(h.inboxPage)))
 	mux.HandleFunc("PUT /receive/{id}/files/{name}", h.inboxUpload)
+	// A company login's two pages (loginflow.go): the start sends the
+	// browser to the provider, which sends it back to the callback.
+	mux.Handle("GET /login/{id}/start", h.teamsOn(http.HandlerFunc(h.loginStart)))
+	mux.Handle("GET /login/{id}/callback", h.teamsOn(http.HandlerFunc(h.loginCallback)))
 	// The front page: how to join this server (join.go). The root pattern
 	// with {$} matches "/" alone, so the fallback below keeps every other
 	// unknown path.
