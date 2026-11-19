@@ -43,8 +43,13 @@ type userOut struct {
 	// off: it holds no device or session and cannot sign in, and its links
 	// keep serving.
 	SignInOff bool `json:"signInOff,omitempty"`
+	// Passwordless reports that the account holds the password marker: it
+	// has no password of its own (it signs in with a company login alone,
+	// or its sign-in is off).
+	Passwordless bool `json:"passwordless,omitempty"`
 	// Identities are the company logins the account signs in with, earliest
-	// bound first. Only the admin account routes fill it.
+	// bound first. The admin account routes fill it, and GET /api/me on a
+	// Teams server fills the caller's own.
 	Identities []identityOut `json:"identities,omitempty"`
 	// Groups are the ids of the groups the account belongs to. Only the
 	// admin account routes of a Teams server fill it.
@@ -100,7 +105,7 @@ func (h *handler) toUserOut(u metadb.User) userOut {
 		SourceRoots:      u.SourceRoots,
 		TwoFactorEnabled: u.TwoFactorEnabled(),
 		UsedBytes:        usage.Bytes + h.fs.SidecarBytes(u.Username), ShareCount: usage.Shares,
-		SignInOff: u.SignInOffAt != nil,
+		SignInOff: u.SignInOffAt != nil, Passwordless: u.SlackOnly(),
 	}
 	if tok, ok := u.LatestClient(); ok {
 		out.LatestClient = &clientOut{Version: tok.ClientVersion, Platform: tok.ClientPlatform, LastUsedAt: tok.LastUsedAt}
@@ -411,14 +416,31 @@ func (h *handler) logout(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// me is GET /api/me, the caller's own account. On a Teams server it also
+// carries the sharing fields and the company logins the caller signs in
+// with (fillSharing, fillOwnIdentities).
 func (h *handler) me(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
 	out := h.toUserOut(u)
 	out.TwoFactorRequired = h.twoFactorRestricted(u, h.callerToken(r))
 	if h.teamsOnNow() {
 		h.fillSharing(&out, u)
+		h.fillOwnIdentities(&out, u)
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// fillOwnIdentities sets the company logins the caller's own account signs
+// in with. A read that fails is logged and leaves the field off, as the
+// sharing fields are: Passwordless, read from the account row, still says
+// whether the account has a password.
+func (h *handler) fillOwnIdentities(out *userOut, u metadb.User) {
+	ids, err := h.db.AccountIdentities(u.Username)
+	if err != nil {
+		log.Printf("me: reading the company logins of %s: %v", u.Username, err)
+		return
+	}
+	out.Identities = identitiesOut(ids[u.Username])
 }
 
 // fillSharing sets the two sharing fields of the caller's own account, one

@@ -457,3 +457,111 @@ func TestAnInviteOfAnAccountWhoseSignInIsOffIsRefused(t *testing.T) {
 		t.Fatalf("an invite of an account whose sign-in is off = %d %s, want 409 sign-in-off", rec.Code, rec.Body)
 	}
 }
+
+// meView is GET /api/me as the account's own page reads how it signs in.
+type meView struct {
+	Passwordless bool `json:"passwordless"`
+	Identities   []struct {
+		Provider    string `json:"provider"`
+		Name        string `json:"name"`
+		Label       string `json:"label"`
+		DisplayName string `json:"displayName"`
+	} `json:"identities"`
+}
+
+// meOf answers GET /api/me for the web session, with its raw body.
+func meOf(t *testing.T, f webFixture, session string) (meView, string) {
+	t.Helper()
+	rec := f.req(t, "GET", "/api/me", session, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/me = %d %s", rec.Code, rec.Body)
+	}
+	var me meView
+	unmarshal(t, rec, &me)
+	return me, rec.Body.String()
+}
+
+// An account's own page reads how it signs in: GET /api/me carries the
+// caller's company identities on a Teams server, and every user view says
+// "passwordless" while the account holds the password marker.
+func TestMeSaysHowTheAccountSignsIn(t *testing.T) {
+	s := newSlackFlow(t, false)
+
+	// A password account: neither field.
+	_, body := meOf(t, s.f, s.f.signIn(t, false))
+	if strings.Contains(body, `"identities"`) || strings.Contains(body, `"passwordless"`) {
+		t.Fatalf("a password account's me = %s, want no identities and no passwordless", body)
+	}
+
+	// Connected, keeping its password: the identity, and no passwordless.
+	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: anna.ID, Username: "alice",
+		DisplayName: anna.RealName}, false, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	alice := s.f.signIn(t, false)
+	me, body := meOf(t, s.f, alice)
+	if me.Passwordless || strings.Contains(body, `"passwordless"`) || len(me.Identities) != 1 {
+		t.Fatalf("a connected account keeping its password: me = %s", body)
+	}
+	if id := me.Identities[0]; id.Provider != s.id || id.Name != "Slack" || id.Label != providerLabel || id.DisplayName != anna.RealName {
+		t.Fatalf("alice's identity = %+v", id)
+	}
+
+	// Slack-only: the identity and passwordless.
+	if _, err := s.f.db.PutPick(metadb.Pick{ProviderID: s.id, Subject: bob.ID, DisplayName: bob.RealName,
+		PickedBy: metadb.DefaultAdminName, PickedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	rec, _ := s.signIn(t, bob.ID, false)
+	landsOn(t, rec, "/app/")
+	if me, body := meOf(t, s.f, webCookieOf(t, rec)); !me.Passwordless || len(me.Identities) != 1 || me.Identities[0].Provider != s.id {
+		t.Fatalf("a Slack-only account's me = %s, want passwordless with the identity", body)
+	}
+
+	// Teams off (the login off first): no identities on me.
+	if _, err := s.f.db.SetProviderEnabled(s.id, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.f.db.TurnTeamsOff(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, body := meOf(t, s.f, alice); strings.Contains(body, `"identities"`) || strings.Contains(body, `"passwordless"`) {
+		t.Fatalf("with Teams off, alice's me = %s, want no identities", body)
+	}
+}
+
+// The admin's rows say passwordless for an account holding the marker and
+// not for one keeping a password, a bound admin demoted with a password in
+// the same edit included.
+func TestUserRowsSayPasswordless(t *testing.T) {
+	s := newSlackFlow(t, false)
+	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: anna.ID, Username: "alice"}, true, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.f.db.CreateUser("chief", "chief-long-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: bob.ID, Username: "chief"}, false, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"role":"user","password":"chief-new-pw"` + adminStepUp(t) + `}`
+	if rec := doReq(t, s.f.h, "PATCH", "/api/users/chief", testToken, body); rec.Code != http.StatusOK ||
+		strings.Contains(rec.Body.String(), `"passwordless"`) {
+		t.Fatalf("demoting chief with a password = %d %s, want 200 without passwordless", rec.Code, rec.Body)
+	}
+	var row struct {
+		Passwordless bool `json:"passwordless"`
+	}
+	rec := doReq(t, s.f.h, "GET", "/api/users/alice", testToken, "")
+	unmarshal(t, rec, &row)
+	if rec.Code != http.StatusOK || !row.Passwordless {
+		t.Fatalf("GET /api/users/alice = %d %s, want passwordless", rec.Code, rec.Body)
+	}
+	rec = doReq(t, s.f.h, "GET", "/api/users", testToken, "")
+	if got := strings.Count(rec.Body.String(), `"passwordless":true`); got != 1 {
+		t.Fatalf("GET /api/users = %s, want passwordless on alice alone", rec.Body)
+	}
+	if rec := doReq(t, s.f.h, "GET", "/api/users/chief", testToken, ""); strings.Contains(rec.Body.String(), `"passwordless"`) {
+		t.Fatalf("GET /api/users/chief = %s, want no passwordless", rec.Body)
+	}
+}
