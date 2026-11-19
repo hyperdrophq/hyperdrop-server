@@ -115,16 +115,16 @@ func (h *handler) shareFor(id string, u metadb.User, need shareRight,
 // grantee's bearer, download ticket and grant cookie on the public routes
 // (views), and the shareAdded push before it names the share (granteeAccessIn).
 func (h *handler) granteeAccess(v shareView, name string) (metadb.Access, metadb.User, error) {
-	return granteeAccessIn(h.db, v, name)
+	return granteeAccessIn(h.db, v, name, time.Now())
 }
 
-// granteeAccessIn is granteeAccess read from db.
-func granteeAccessIn(db *metadb.DB, v shareView, name string) (metadb.Access, metadb.User, error) {
+// granteeAccessIn is granteeAccess read from db and judged at now.
+func granteeAccessIn(db *metadb.DB, v shareView, name string, now time.Time) (metadb.Access, metadb.User, error) {
 	a, err := db.AccessOf(v.ID, name)
 	switch {
 	case err != nil:
 		return metadb.Access{}, metadb.User{}, err
-	case !a.View || v.Inbox || v.Expired():
+	case !a.View || v.Inbox || v.ExpiredAt(now):
 		return metadb.Access{}, metadb.User{}, metadb.ErrNotFound
 	}
 	owner, err := db.User(v.Owner)
@@ -133,7 +133,7 @@ func granteeAccessIn(db *metadb.DB, v shareView, name string) (metadb.Access, me
 		return metadb.Access{}, metadb.User{}, metadb.ErrNotFound
 	case err != nil:
 		return metadb.Access{}, metadb.User{}, err
-	case !owner.Active(time.Now()):
+	case !owner.Active(now):
 		return metadb.Access{}, metadb.User{}, metadb.ErrNotFound
 	}
 	return a, owner, nil

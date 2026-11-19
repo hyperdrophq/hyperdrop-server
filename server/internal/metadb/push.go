@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"hyperdrop/core/compatwindow"
 	"hyperdrop/core/inboxannounce"
 )
 
@@ -301,6 +302,40 @@ func (db *DB) PresenceAt(username, callerToken string, at time.Time) (p Presence
 			p = PresenceNone
 		}
 		return err
+	})
+	return p, err
+}
+
+// PresenceAtFrom is PresenceAt counting only the computers whose app last
+// spoke contract minContract or newer (tokens.client_version, the version
+// of X-HyperDrop-Client, compared by MAJOR.MINOR, compatwindow.AtLeast); a
+// computer with an older app, or one whose version does not read, is not in
+// use for it.
+func (db *DB) PresenceAtFrom(username, callerToken string, at time.Time, minContract string) (p Presence, err error) {
+	err = db.read(func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT DISTINCT s.token_id, t.client_version FROM activity_spans s
+			JOIN tokens t ON t.id = s.token_id
+			WHERE t.username = ? AND t.client_platform IN (SELECT value FROM json_each(?))
+			AND s.start_at <= ? AND s.end_at >= ?`, username, idSet(desktopPlatforms),
+			toNS(at), toNS(at)-int64(ActiveIdleLimit))
+		if err != nil {
+			return err
+		}
+		p = PresenceNone
+		return eachRow(rows, func() error {
+			var id, version string
+			if err := rows.Scan(&id, &version); err != nil {
+				return err
+			}
+			switch {
+			case !compatwindow.AtLeast(version, minContract):
+			case id == callerToken:
+				p = PresenceSelf
+			case p != PresenceSelf:
+				p = PresenceOther
+			}
+			return nil
+		})
 	})
 	return p, err
 }

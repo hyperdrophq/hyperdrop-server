@@ -51,6 +51,16 @@ func atLeast(major, minor int, floor string) bool {
 	return major > fMaj || (major == fMaj && minor >= fMin)
 }
 
+// AtLeast says whether version's MAJOR.MINOR is at or above floor's,
+// compared as numbers. A version or floor that does not read is not.
+func AtLeast(version, floor string) bool {
+	major, minor, ok := majorMinor(version)
+	if _, _, fok := majorMinor(floor); !ok || !fok {
+		return false
+	}
+	return atLeast(major, minor, floor)
+}
+
 // WidthOf is how many minors either side of its own a build of contract
 // works with: LegacyWindowMinors below WidenedAt, WindowMinors from it on.
 // A contract that does not read is given LegacyWindowMinors.

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -102,6 +103,30 @@ func (r *shareRig) byTag(sent []pushrelay.Message) map[string][]openedPush {
 
 type openedPush struct{ kind, title, body, ref, thread, collapse string }
 
+// collapse is the collapse id of a notice of kind about the rig's share for
+// username.
+func (r *shareRig) collapse(username, kind string) string {
+	return r.hd.push.shareAddedCollapse(metadb.Notice{ShareID: r.share, Username: username, Kind: kind})
+}
+
+// desktop mints a computer token for name whose app speaks version, and
+// reports its owner at it at each of times.
+func (r *shareRig) desktop(name, version string, times ...time.Time) {
+	r.t.Helper()
+	tok, err := r.hd.db.MintToken(name, "desktop")
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if _, err := r.hd.db.UserByToken(tok, metadb.ClientInfo{Version: version, Platform: "macos"}); err != nil {
+		r.t.Fatal(err)
+	}
+	for _, at := range times {
+		if err := r.hd.db.ReportConsoleActivity(metadb.TokenHash(tok), &at); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+}
+
 // A person added with Notify on is pushed once, on every phone: the share's
 // name as the title, the exact sentence naming who shared it, and the share
 // it opens. The notice is then dropped, so no later pass sends it again.
@@ -109,7 +134,7 @@ func TestAShareGrantPushesTheGrantee(t *testing.T) {
 	r := newShareRig(t)
 	r.grant("alice", true, grantTo("bob", metadb.Rights{}))
 	got := r.byTag(r.passShared())
-	want := openedPush{"shareAdded", "Q3 report", "Anna shared “Q3 report” with you", r.share, "shared", shareAddedCollapse(r.share, metadb.NoticeAdded)}
+	want := openedPush{"shareAdded", "Q3 report", "Anna shared “Q3 report” with you", r.share, "shared", r.collapse("bob", metadb.NoticeAdded)}
 	if len(got) != 1 || len(got["entry-bob"]) != 1 || got["entry-bob"][0] != want {
 		t.Fatalf("sent %+v, want bob alone told %+v", got, want)
 	}
@@ -173,7 +198,7 @@ func TestChangeOwnerPushesTheNewOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := r.byTag(r.passShared())
-	want := openedPush{"shareAdded", "Q3 report", "Anna made you the owner of “Q3 report”", r.share, "shared", shareAddedCollapse(r.share, metadb.NoticeOwner)}
+	want := openedPush{"shareAdded", "Q3 report", "Anna made you the owner of “Q3 report”", r.share, "shared", r.collapse("bob", metadb.NoticeOwner)}
 	if len(got) != 1 || len(got["entry-bob"]) != 1 || got["entry-bob"][0] != want {
 		t.Fatalf("sent %+v, want bob told %+v", got, want)
 	}
@@ -290,17 +315,7 @@ func TestAStaleNoticeIsDroppedUnsent(t *testing.T) {
 // no such signal and is pushed whatever the computer.
 func TestAComputerInUseAnnouncesAShareGivenButNotAnOwnership(t *testing.T) {
 	r := newShareRig(t)
-	mac, err := r.hd.db.MintToken("bob", "mac")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.hd.db.UserByToken(mac, metadb.ClientInfo{Version: "1.9.0", Platform: "macos"}); err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now()
-	if err := r.hd.db.ReportConsoleActivity(metadb.TokenHash(mac), &now); err != nil {
-		t.Fatal(err)
-	}
+	r.desktop("bob", "1.9.0", time.Now())
 	r.grant("alice", true, grantTo("bob", metadb.Rights{}))
 	if sent := r.passShared(); len(sent) != 0 || r.owed() != 0 {
 		t.Fatalf("with bob's computer in use: sent %d, owed %d", len(sent), r.owed())
@@ -310,6 +325,91 @@ func TestAComputerInUseAnnouncesAShareGivenButNotAnOwnership(t *testing.T) {
 	}
 	if got := r.byTag(r.passShared()); len(got["entry-bob"]) != 1 {
 		t.Fatalf("being made the owner was not pushed: %+v", got)
+	}
+}
+
+// Only a computer whose app reads the Shared with me feed holds a share's
+// notice back: an app of an older contract, or one whose version does not
+// read, never announces it, so the phone is pushed.
+func TestAnOlderDesktopAppNeverHoldsAShareBack(t *testing.T) {
+	for _, c := range []struct {
+		version string
+		pushed  bool
+	}{{"1.8.3", true}, {"beta", true}, {"1.9.0", false}, {"1.10.0", false}} {
+		r := newShareRig(t)
+		r.desktop("bob", c.version, time.Now())
+		r.grant("alice", true, grantTo("bob", metadb.Rights{}))
+		got := r.byTag(r.passShared())
+		if (len(got["entry-bob"]) == 1) != c.pushed || r.owed() != 0 {
+			t.Errorf("a %s desktop in use: sent %+v, owed %d; want pushed %v", c.version, got, r.owed(), c.pushed)
+		}
+	}
+}
+
+// Who announces is decided at the notice's own time, not the pass's: a
+// computer in use only before or after it holds nothing back, one in use
+// at it holds the notice back though it is idle when the pass runs.
+func TestWhoAnnouncesIsDecidedAtTheNoticesTime(t *testing.T) {
+	later := 10 * time.Minute
+	r := newShareRig(t)
+	now := time.Now()
+	r.desktop("bob", "1.9.0", now.Add(-10*time.Minute), now.Add(later))
+	r.grant("alice", true, grantTo("bob", metadb.Rights{}))
+	r.ahead = later
+	if got := r.byTag(r.passShared()); len(got["entry-bob"]) != 1 {
+		t.Fatalf("a computer idle at the notice's time but in use at the pass held it back: %+v", got)
+	}
+
+	r = newShareRig(t)
+	r.desktop("bob", "1.9.0", time.Now())
+	r.grant("alice", true, grantTo("bob", metadb.Rights{}))
+	r.ahead = later
+	if sent := r.passShared(); len(sent) != 0 || r.owed() != 0 {
+		t.Fatalf("a computer in use at the notice's time but idle at the pass: sent %d, owed %d", len(sent), r.owed())
+	}
+}
+
+// A drop that fails keeps the notice owed but remembers every device told,
+// so the next pass sends nothing and drops it.
+func TestAFailedDropSendsNothingAgain(t *testing.T) {
+	r := newShareRig(t)
+	failed := false
+	drop := r.hd.push.dropNotice
+	r.hd.push.dropNotice = func(shareID, username, kind string) error {
+		if !failed {
+			failed = true
+			return errors.New("disk full")
+		}
+		return drop(shareID, username, kind)
+	}
+	r.grant("alice", true, grantTo("bob", metadb.Rights{}))
+	if sent := r.passShared(); len(sent) != 1 || r.owed() != 1 {
+		t.Fatalf("the first pass: sent %d, owed %d", len(sent), r.owed())
+	}
+	if sent := r.passShared(); len(sent) != 0 {
+		t.Fatalf("the pass after a failed drop sent %d again", len(sent))
+	}
+	if r.owed() != 0 || len(r.hd.push.noticeAnswered) != 0 {
+		t.Fatalf("after the drop: owed %d, remembered %v", r.owed(), r.hd.push.noticeAnswered)
+	}
+}
+
+// The collapse id is one per person and notice: two people told of one share
+// get two ids, and one person told again gets the same one.
+func TestTheCollapseIdIsPerRecipient(t *testing.T) {
+	r := newShareRig(t)
+	r.grant("alice", true, metadb.GrantInput{Kind: metadb.GrantGroup, Name: r.design})
+	got := r.byTag(r.passShared())
+	bob, carol := got["entry-bob"], got["entry-carol"]
+	if len(bob) != 1 || len(carol) != 1 || bob[0].collapse == carol[0].collapse {
+		t.Fatalf("bob %+v, carol %+v: want one each, with different collapse ids", bob, carol)
+	}
+	if bob[0].collapse != r.collapse("bob", metadb.NoticeAdded) || r.collapse("bob", metadb.NoticeAdded) == r.collapse("bob", metadb.NoticeOwner) {
+		t.Fatal("one person's notice does not keep one collapse id")
+	}
+	other := newShareRig(t)
+	if other.hd.push.shareAddedCollapse(metadb.Notice{ShareID: r.share, Username: "bob", Kind: metadb.NoticeAdded}) == bob[0].collapse {
+		t.Fatal("the collapse id does not depend on the volume secret")
 	}
 }
 

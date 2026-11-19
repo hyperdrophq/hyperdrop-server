@@ -233,7 +233,11 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 		dep.WebFetcher.SetPolicy(webFetchPolicy{h})
 	}
 	if dep.PushRelay != "" {
-		h.push = newPusher(b.DB, pushrelay.New(dep.PushRelay, "hyperdrop-server/"+version), dep.PushRelay)
+		var collapseKey []byte
+		if b.FS != nil {
+			collapseKey, _ = volsecret.Subkey(b.FS.Secret(), shareAddedKeyInfo)
+		}
+		h.push = newPusher(b.DB, pushrelay.New(dep.PushRelay, "hyperdrop-server/"+version), dep.PushRelay, collapseKey)
 		h.push.incoming = func(id string) []inboxannounce.Claim {
 			var out []inboxannounce.Claim
 			for _, c := range h.claims.incoming(id) {

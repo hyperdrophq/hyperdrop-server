@@ -1644,7 +1644,9 @@ exceptions are `deviceSignedIn`, which is sent whatever any computer's activity,
 signed in by someone else cannot silence the notice about itself, and `domainChanged`,
 `loginChecksFailing` and `loginNeedsAddress`, which no computer in use silences; no device can mute
 any of them (`muted` refuses them). A `shareAdded` for a share given is left to a computer in use
-when it was given, which learns of it from the `notify` mark of `GET /api/shared-with-me/changes`;
+when it was given, which learns of it from the `notify` mark of `GET /api/shared-with-me/changes`,
+provided its app last spoke contract 1.9 or newer (the version in its `X-HyperDrop-Client`,
+compared by MAJOR.MINOR; an older app, or a version that does not read, never holds it back);
 being made a share's owner carries no such mark and is pushed whatever the computers do. An app that does not know a kind shows the message's own title
 and body. A suspended or
 expired account is not pushed to. A device's muted kinds are never sent to it. The first
@@ -1683,8 +1685,9 @@ The server sends `POST <relay>/v1/push/send` with
 and `collapseId` lets the phone's push service replace an older notification of the same thing
 (`in-<24 hex>`, a SHA-256 of the inbox id, the sender and the first file, so the inbox's id, its
 anonymous upload link, never travels in the clear; `rv-<time>`; `dm-<state>`; `su-<key>`;
-`si-<24 hex>`, a SHA-256 of the computer's token id; `sa-<24 hex>`, a SHA-256 of the share's id
-and the notice's kind, so the share's id never travels in the clear). A send
+`si-<24 hex>`, a SHA-256 of the computer's token id; `sa-<24 hex>`, an HMAC keyed from the server's
+volume secret over the share's id, the recipient and the notice's kind, so the relay can neither
+link two people told about one share nor check a share id against it). A send
 has 10 seconds and follows no redirect. A `410` from the relay removes that handle from its token
 row; any other failure keeps the registration and loses that one notification, logged with the
 kind, the account and the relay's status, never the handle or the ciphertext.

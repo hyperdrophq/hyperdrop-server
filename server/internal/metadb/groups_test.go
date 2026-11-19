@@ -608,3 +608,51 @@ func TestSettingsGroupsRecordWhoAdded(t *testing.T) {
 		t.Fatalf("added_by = %q, %v; want root", by, err)
 	}
 }
+
+// Suspending an owner writes a reset row for everyone their shares are
+// shared with, and deleting an account retags its feed: both wake the
+// watchers at once.
+func TestASuspensionAndADeletionWakeSubscribers(t *testing.T) {
+	db, s := sharingServer(t)
+	put(t, db, s.ID, by("alice"), person("bob", Rights{}))
+	wake, cancel := db.Subscribe()
+	defer cancel()
+	drain := func() {
+		select {
+		case <-wake:
+		default:
+		}
+	}
+	drain()
+	head := grantHead(t, db)
+	off := true
+	if _, err := db.UpdateUser("alice", Settings{Disabled: &off}); err != nil {
+		t.Fatal(err)
+	}
+	if grantHead(t, db) == head {
+		t.Fatal("suspending alice wrote no reset row")
+	}
+	select {
+	case <-wake:
+	default:
+		t.Fatal("suspending an owner woke no subscriber")
+	}
+	if err := db.DeleteUser("bob"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-wake:
+	default:
+		t.Fatal("deleting an account woke no subscriber")
+	}
+}
+
+// grantHead is the grantee journal's cursor.
+func grantHead(t *testing.T, db *DB) string {
+	t.Helper()
+	c, err := db.GrantCursor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}

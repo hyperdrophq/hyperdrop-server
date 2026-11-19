@@ -549,8 +549,9 @@ func (db *DB) UpdateUser(name string, s Settings) (User, error) {
 // reads none of them; they stay in the journal, since deleting the newest
 // rows would move its head below cursors other people's clients hold and
 // every such cursor would answer Reset. The prune removes them in time.
+// Subscribers are woken, so a watch following that journal learns of it.
 func (db *DB) DeleteUser(name string) error {
-	return db.write(func(tx *sql.Tx) error {
+	return db.commit(func(tx *sql.Tx) error {
 		if _, err := scanUser(tx, name); err != nil {
 			return err
 		}

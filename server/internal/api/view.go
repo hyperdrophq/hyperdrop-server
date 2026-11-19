@@ -100,8 +100,11 @@ func (f fileView) MimeOrGuess() string {
 	return f.Mime
 }
 
-func (v shareView) Expired() bool {
-	return v.ExpiresAt != nil && !time.Now().Before(*v.ExpiresAt)
+func (v shareView) Expired() bool { return v.ExpiredAt(time.Now()) }
+
+// ExpiredAt reports whether the share's expiry is reached at now.
+func (v shareView) ExpiredAt(now time.Time) bool {
+	return v.ExpiresAt != nil && !now.Before(*v.ExpiresAt)
 }
 
 func (v shareView) AnyPending() bool {

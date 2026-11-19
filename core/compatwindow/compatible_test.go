@@ -123,3 +123,20 @@ func TestAHugeVersionDoesNotRead(t *testing.T) {
 		t.Error("a minor of exactly MaxVersionNumber reads")
 	}
 }
+
+// AtLeast compares MAJOR.MINOR as numbers, never as strings, and a version
+// that does not read is never at least anything.
+func TestAtLeastComparesTheContractAsNumbers(t *testing.T) {
+	for _, c := range []struct {
+		version, floor string
+		want           bool
+	}{
+		{"1.9.0", "1.9", true}, {"1.9", "1.9", true}, {"1.10.0", "1.9", true}, {"2.0.0", "1.9", true},
+		{"1.8.3", "1.9", false}, {"0.99.0", "1.9", false}, {"", "1.9", false}, {"garbage", "1.9", false},
+		{"1.9.0", "", false},
+	} {
+		if got := AtLeast(c.version, c.floor); got != c.want {
+			t.Errorf("AtLeast(%q, %q) = %v, want %v", c.version, c.floor, got, c.want)
+		}
+	}
+}

@@ -74,7 +74,7 @@ func (r *pushRig) adopt(p *pusher) {
 // restart is a new pusher on the same volume, the way a new process starts
 // one: it reads the heartbeat first.
 func (r *pushRig) restart() *pusher {
-	p := newPusher(r.hd.db, r.relay, testRelay)
+	p := newPusher(r.hd.db, r.relay, testRelay, r.hd.push.secret)
 	r.adopt(p)
 	p.resume()
 	return p

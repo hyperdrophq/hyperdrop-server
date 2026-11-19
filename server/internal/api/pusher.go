@@ -91,6 +91,11 @@ type pusher struct {
 	unseenOf   func(owner string) (int, error)
 	adminNames func() ([]string, error)
 	tokenLive  func(owner, tokenID string, now time.Time) (kind string, live bool, err error)
+	// dropNotice settles an owed share notice (pushshareadded.go).
+	dropNotice func(shareID, username, kind string) error
+	// secret keys the shareAdded collapse id: the volume secret's subkey for
+	// shareAddedKeyInfo.
+	secret []byte
 
 	mu      sync.Mutex
 	pending bool
@@ -134,9 +139,9 @@ type pusher struct {
 	done   chan struct{}
 }
 
-func newPusher(db *metadb.DB, relay pushrelay.Sender, relayURL string) *pusher {
+func newPusher(db *metadb.DB, relay pushrelay.Sender, relayURL string, secret []byte) *pusher {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &pusher{db: db, relay: relay, relayURL: relayURL, now: time.Now,
+	return &pusher{db: db, relay: relay, relayURL: relayURL, secret: secret, dropNotice: db.DropNotice, now: time.Now,
 		incoming: func(string) []inboxannounce.Claim { return nil },
 		setState: db.SetPushState, unseenOf: db.UnseenInboxFiles, adminNames: db.AdminNames, tokenLive: db.TokenLive,
 		revoked: db.RevokedSources, sendsCtx: ctx, sendsCancel: cancel}
