@@ -214,7 +214,7 @@ func (h *handler) personRows(v shareView, a shareAccess, grants []metadb.Grant) 
 			change := a.Owner || g.GrantedBy == me
 			row.Add, row.Edit, row.Delete, row.Share = &r.Add, &r.Edit, &r.Delete, &r.Share
 			row.GrantedAt, row.CanChange = &at, &change
-			if a.Owner || g.GrantedBy == me || g.GrantedBy == v.Owner || seenUser[g.GrantedBy] {
+			if granterNamed(g.GrantedBy, me, v.Owner, seenUser) {
 				row.GrantedBy = g.GrantedBy
 			}
 			if g.Kind == metadb.GrantGroup {
@@ -230,6 +230,15 @@ func (h *handler) personRows(v shareView, a shareAccess, grants []metadb.Grant) 
 		rows = append(rows, row)
 	}
 	return rows, others, nil
+}
+
+// granterNamed reports whether the caller may be told that granter added a
+// grant on a share owner owns: always when the caller is the owner, else
+// when the granter is the caller, the owner, or a person the caller sees
+// (seen, metadb.SeenAmong's answer for the caller). The people list and
+// Shared with me both name a granter by it.
+func granterNamed(granter, caller, owner string, seen map[string]bool) bool {
+	return caller == owner || granter == caller || granter == owner || seen[granter]
 }
 
 // displayNameOf is the display name of the account's company login

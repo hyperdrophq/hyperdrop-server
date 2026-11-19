@@ -13,7 +13,9 @@ import (
 
 // sharedOut is one row of Shared with me: the share as the person it is
 // shared with reads it (granteeRow), when the newest grant reaching them was
-// made and by whom, the granter named only as grantedByShown allows.
+// made and by whom. The granter is named only when it is the caller, the
+// share's owner or a person the caller sees (granterNamed), and omitted
+// otherwise.
 type sharedOut struct {
 	shareOut
 	GrantedAt time.Time `json:"grantedAt"`
@@ -60,10 +62,8 @@ func (h *handler) sharedWithMe(w http.ResponseWriter, r *http.Request) {
 	for _, row := range rows {
 		a := shareAccess{Access: row.Access, Caller: u}
 		so := sharedOut{shareOut: h.granteeRow(h.viewFrom(row.Share), a), GrantedAt: row.GrantedAt}
-		// Who granted is told by the people list's rule: the caller, the
-		// share's owner, or a person the caller sees.
-		if g := row.GrantedBy; g == u.Username || g == row.Share.Owner || seen[g] {
-			so.GrantedBy = g
+		if granterNamed(row.GrantedBy, u.Username, row.Share.Owner, seen) {
+			so.GrantedBy = row.GrantedBy
 		}
 		out = append(out, so)
 	}
