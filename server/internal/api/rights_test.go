@@ -9,32 +9,35 @@ import (
 	"time"
 
 	"hyperdrop/server/internal/metadb"
+	"hyperdrop/server/internal/shareid"
 )
 
-// The four callers of a share route: its owner, a grantee holding View
-// alone, a grantee holding the switches the route asks for, and an account
-// that sees the others but holds no grant.
+// The callers of a share route: its owner, a grantee holding View alone, a
+// grantee holding the switches the route asks for, a grantee holding only a
+// different switch, and an account that sees the others but holds no grant.
 const (
 	callerOwner    = "owner"
 	callerViewer   = "viewer"
 	callerHolder   = "holder"
+	callerOther    = "other"
 	callerStranger = "stranger"
 )
 
 var rightsCallers = map[string]string{
-	callerOwner: "alice", callerViewer: "vera", callerHolder: "hank", callerStranger: "sam",
+	callerOwner: "alice", callerViewer: "vera", callerHolder: "hank", callerOther: "olga", callerStranger: "sam",
 }
 
 // rightsFix is a Teams server where alice owns every share a test makes
-// (share), vera holds View on each and hank the switches holder; sam is in
-// Everyone and holds nothing. With off, Teams is turned off once each share
-// is granted.
+// (share), vera holds View on each and hank the switches holder; olga holds
+// the switches other when it is set; sam is in Everyone and holds nothing.
+// With off, Teams is turned off once each share is granted.
 type rightsFix struct {
 	h      http.Handler
 	b      Backend
 	dir    string
 	tok    map[string]string
 	holder metadb.Rights
+	other  *metadb.Rights
 	off    bool
 }
 
@@ -90,7 +93,8 @@ func (f *rightsFix) trip(t *testing.T) (string, string) {
 	return id, slugs["a.jpg"]
 }
 
-// grant gives vera View and hank the holder's switches on id.
+// grant gives vera View, hank the holder's switches and, when other is set,
+// olga the other switches on id.
 func (f *rightsFix) grant(t *testing.T, id string) {
 	t.Helper()
 	if f.off {
@@ -98,10 +102,14 @@ func (f *rightsFix) grant(t *testing.T, id string) {
 			t.Fatal(err)
 		}
 	}
-	_, _, res, err := f.b.DB.PutGrants(id, []metadb.GrantInput{
+	in := []metadb.GrantInput{
 		{Kind: metadb.GrantUser, Name: rightsCallers[callerViewer]},
 		{Kind: metadb.GrantUser, Name: rightsCallers[callerHolder], Rights: f.holder},
-	}, metadb.GrantOpts{By: rightsCallers[callerOwner]})
+	}
+	if f.other != nil {
+		in = append(in, metadb.GrantInput{Kind: metadb.GrantUser, Name: rightsCallers[callerOther], Rights: *f.other})
+	}
+	_, _, res, err := f.b.DB.PutGrants(id, in, metadb.GrantOpts{By: rightsCallers[callerOwner]})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,13 +160,10 @@ func batchAnswered(rec *httptest.ResponseRecorder) outcome {
 
 func (o outcome) ok() bool { return o.status >= 200 && o.status < 300 }
 
-// rightsRow is one share route and the right it names. later marks a route
-// whose grantee half (the switch holder's request going through) is the
-// grantee writes'; the other three callers' answers hold already.
+// rightsRow is one share route and the right the request it sends needs.
 type rightsRow struct {
 	route string
 	right shareRight
-	later bool
 	run   func(t *testing.T, f *rightsFix, tok string) outcome
 }
 
@@ -179,6 +184,22 @@ func holderRights(r shareRight) metadb.Rights {
 		return metadb.Rights{Add: true, Edit: true, Delete: true, Share: true}
 	}
 	return metadb.Rights{}
+}
+
+// otherRights is a switch other than the one a row's request needs, which
+// does not reach it: Edit where Add is needed and Add where Edit is, Edit
+// where Delete is, Delete where Add or Edit is. A row needing View, Share or
+// the owner has none.
+func otherRights(r shareRight) (metadb.Rights, bool) {
+	switch r {
+	case rightAdd, rightDelete:
+		return metadb.Rights{Edit: true}, true
+	case rightEdit:
+		return metadb.Rights{Add: true}, true
+	case rightWrite:
+		return metadb.Rights{Delete: true}, true
+	}
+	return metadb.Rights{}, false
 }
 
 func shareRouteRows(t *testing.T) []rightsRow {
@@ -213,12 +234,12 @@ func shareRouteRows(t *testing.T) []rightsRow {
 		return rec
 	}
 	return []rightsRow{
-		{"GET /api/shares/{id}", rightView, false, simple("GET", "", "")},
-		{"DELETE /api/shares/{id}", rightOwner, false, simple("DELETE", "", "")},
-		{"PATCH /api/shares/{id}", rightOwner, false, simple("PATCH", "", `{"pinned":true}`)},
-		{"POST /api/shares/delete", rightOwner, false, batch("/api/shares/delete", `{"ids":["{id}"]}`)},
-		{"POST /api/shares/edit", rightOwner, false, batch("/api/shares/edit", `{"ids":["{id}"],"pinned":true}`)},
-		{"POST /api/shares/{id}/duplicate", rightOwner, false, func(t *testing.T, f *rightsFix, tok string) outcome {
+		{"GET /api/shares/{id}", rightView, simple("GET", "", "")},
+		{"DELETE /api/shares/{id}", rightOwner, simple("DELETE", "", "")},
+		{"PATCH /api/shares/{id}", rightOwner, simple("PATCH", "", `{"pinned":true}`)},
+		{"POST /api/shares/delete", rightOwner, batch("/api/shares/delete", `{"ids":["{id}"]}`)},
+		{"POST /api/shares/edit", rightOwner, batch("/api/shares/edit", `{"ids":["{id}"],"pinned":true}`)},
+		{"POST /api/shares/{id}/duplicate", rightOwner, func(t *testing.T, f *rightsFix, tok string) outcome {
 			id, _ := f.trip(t)
 			rec := f.do(t, "POST", "/api/shares/"+id+"/duplicate", tok, `{}`)
 			if rec.Code == http.StatusCreated {
@@ -228,64 +249,83 @@ func shareRouteRows(t *testing.T) []rightsRow {
 			}
 			return answered(rec)
 		}},
-		{"POST /api/shares/{id}/file-links", rightOwner, false, simple("POST", "/file-links", `{"slugs":["{slug}"]}`)},
-		{"DELETE /api/shares/{id}/file-links/{slug}", rightOwner, false, simple("DELETE", "/file-links/{slug}", "")},
-		{"GET /api/shares/{id}/text", rightView, false, func(t *testing.T, f *rightsFix, tok string) outcome {
+		{"POST /api/shares/{id}/file-links", rightOwner, simple("POST", "/file-links", `{"slugs":["{slug}"]}`)},
+		{"DELETE /api/shares/{id}/file-links/{slug}", rightOwner, simple("DELETE", "/file-links/{slug}", "")},
+		{"GET /api/shares/{id}/text", rightView, func(t *testing.T, f *rightsFix, tok string) outcome {
 			id, _ := f.share(t, `{"name":"Note","text":true}`, "note.txt", "hello")
 			return answered(f.do(t, "GET", "/api/shares/"+id+"/text", tok, ""))
 		}},
-		{"GET /api/shares/{id}/poster", rightView, false, ownerFirst(func(t *testing.T, f *rightsFix, id, _ string) {
+		{"GET /api/shares/{id}/poster", rightView, ownerFirst(func(t *testing.T, f *rightsFix, id, _ string) {
 			mustOwner(t, f, "PUT", "/api/shares/"+id+"/poster", jpeg, http.StatusNoContent)
 		}, "GET", "/poster")},
-		{"GET /api/shares/{id}/thumbs/{slug}", rightView, false, ownerFirst(func(t *testing.T, f *rightsFix, id, slug string) {
+		{"GET /api/shares/{id}/thumbs/{slug}", rightView, ownerFirst(func(t *testing.T, f *rightsFix, id, slug string) {
 			mustOwner(t, f, "PUT", "/api/shares/"+id+"/thumbs/"+slug, jpeg, http.StatusNoContent)
 		}, "GET", "/thumbs/{slug}")},
-		{"POST /api/shares/{id}/download-ticket", rightView, false, simple("POST", "/download-ticket", `{"slug":"{slug}"}`)},
-		{"PUT /api/shares/{id}/poster", rightEdit, false, simple("PUT", "/poster", jpeg)},
-		{"DELETE /api/shares/{id}/poster", rightEdit, false, ownerFirst(func(t *testing.T, f *rightsFix, id, _ string) {
+		{"POST /api/shares/{id}/download-ticket", rightView, simple("POST", "/download-ticket", `{"slug":"{slug}"}`)},
+		{"PUT /api/shares/{id}/poster", rightEdit, simple("PUT", "/poster", jpeg)},
+		{"DELETE /api/shares/{id}/poster", rightEdit, ownerFirst(func(t *testing.T, f *rightsFix, id, _ string) {
 			mustOwner(t, f, "PUT", "/api/shares/"+id+"/poster", jpeg, http.StatusNoContent)
 		}, "DELETE", "/poster")},
-		{"PUT /api/shares/{id}/gallery", rightEdit, false, simple("PUT", "/gallery", `{"items":[{"slug":"{slug}","w":8,"h":6}]}`)},
-		{"POST /api/shares/{id}/move", rightEdit, false, simple("POST", "/move", `{"from":"a.jpg","to":"c.jpg"}`)},
-		{"DELETE /api/shares/{id}/files/{path}", rightDelete, false, simple("DELETE", "/files/a.jpg", "")},
-		{"DELETE /api/shares/{id}/folders/{path}", rightDelete, false, simple("DELETE", "/folders/empty", "")},
-		{"PUT /api/shares/{id}/thumbs/{slug}", rightWrite, true, simple("PUT", "/thumbs/{slug}", jpeg)},
-		{"POST /api/shares/{id}/thumbs", rightWrite, true, func(t *testing.T, f *rightsFix, tok string) outcome {
+		{"PUT /api/shares/{id}/gallery", rightEdit, simple("PUT", "/gallery", `{"items":[{"slug":"{slug}","w":8,"h":6}]}`)},
+		{"POST /api/shares/{id}/move", rightEdit, simple("POST", "/move", `{"from":"a.jpg","to":"c.jpg"}`)},
+		{"DELETE /api/shares/{id}/files/{path}", rightDelete, simple("DELETE", "/files/a.jpg", "")},
+		{"DELETE /api/shares/{id}/folders/{path}", rightDelete, simple("DELETE", "/folders/empty", "")},
+		{"PUT /api/shares/{id}/thumbs/{slug}", rightWrite, simple("PUT", "/thumbs/{slug}", jpeg)},
+		{"POST /api/shares/{id}/thumbs", rightWrite, func(t *testing.T, f *rightsFix, tok string) outcome {
 			id, slug := f.trip(t)
 			body := thumbTar(t, [][2]any{{slug + ".jpg", []byte(jpeg)}})
 			return answered(f.do(t, "POST", "/api/shares/"+id+"/thumbs", tok, body))
 		}},
-		{"POST /api/shares/{id}/folders", rightAdd, true, simple("POST", "/folders", `{"path":"new"}`)},
-		{"PUT /api/shares/{id}/preparing/{path}", rightAdd, true, func(t *testing.T, f *rightsFix, tok string) outcome {
+		{"POST /api/shares/{id}/folders", rightAdd, simple("POST", "/folders", `{"path":"new"}`)},
+		{"PUT /api/shares/{id}/preparing/{path}", rightAdd, func(t *testing.T, f *rightsFix, tok string) outcome {
 			id, _ := f.share(t, `{"name":"clip","files":[{"path":"a.mp4","size":10}]}`)
 			return answered(f.do(t, "PUT", "/api/shares/"+id+"/preparing/a.mp4", tok, `{"fraction":0.5,"stage":"encoding"}`))
 		}},
-		{"PUT /api/shares/{id}/files/{path}", rightAdd, true, simple("PUT", "/files/new.txt", "new")},
-		{"GET /api/shares/{id}/uploads/{path}", rightWrite, true, simple("GET", "/uploads/new.txt?session=rights-session", "")},
-		{"POST /api/shares/{id}/batch", rightAdd, true, func(t *testing.T, f *rightsFix, tok string) outcome {
+		{"PUT /api/shares/{id}/files/{path}", rightAdd, simple("PUT", "/files/new.txt", "new")},
+		{"GET /api/shares/{id}/uploads/{path}", rightWrite, simple("GET", "/uploads/new.txt?session=rights-session", "")},
+		{"POST /api/shares/{id}/batch", rightAdd, func(t *testing.T, f *rightsFix, tok string) outcome {
 			id, _ := f.trip(t)
 			return answered(postBatch(t, f.h, id, tok, tarOf(t, map[string]string{"new.txt": "new"}, nil), ""))
 		}},
-		{"POST /api/shares/{id}/publishes", rightAdd, true, simple("POST", "/publishes", `{}`)},
-		{"DELETE /api/shares/{id}/publishes/{pid}", rightAdd, true, func(t *testing.T, f *rightsFix, tok string) outcome {
+		{"POST /api/shares/{id}/publishes", rightWrite, simple("POST", "/publishes", `{}`)},
+		{"DELETE /api/shares/{id}/publishes/{pid}", rightWrite, func(t *testing.T, f *rightsFix, tok string) outcome {
 			id, _ := f.trip(t)
-			pid := openPublish(t, f.h, f.tok[callerOwner], id)
+			pid, _ := ownPublish(t, f, id, tok)
 			return answered(f.do(t, "DELETE", "/api/shares/"+id+"/publishes/"+pid, tok, ""))
 		}},
-		{"POST /api/shares/{id}/publishes/{pid}/commit", rightAdd, true, func(t *testing.T, f *rightsFix, tok string) outcome {
+		{"POST /api/shares/{id}/publishes/{pid}/commit", rightWrite, func(t *testing.T, f *rightsFix, tok string) outcome {
 			id, _ := f.trip(t)
-			pid := openPublish(t, f.h, f.tok[callerOwner], id)
-			mustOwner(t, f, "PUT", "/api/shares/"+id+"/files/new.txt?publish="+pid, "new", http.StatusCreated)
+			pid, opener := ownPublish(t, f, id, tok)
+			if rec := f.do(t, "PUT", "/api/shares/"+id+"/files/new.txt?publish="+pid, opener, "new"); rec.Code != http.StatusCreated {
+				t.Fatalf("staging new.txt = %d %s", rec.Code, rec.Body)
+			}
 			return answered(f.do(t, "POST", "/api/shares/"+id+"/publishes/"+pid+"/commit", tok, `{"files":["new.txt"]}`))
 		}},
 	}
 }
 
+// ownPublish opens a publish on share id as tok when tok may open one, and
+// as the share's owner otherwise, and answers it with the token of whoever
+// opened it: a publish is named only by its opener and the share's owner.
+func ownPublish(t *testing.T, f *rightsFix, id, tok string) (pid, opener string) {
+	t.Helper()
+	rec := f.do(t, "POST", "/api/shares/"+id+"/publishes", tok, `{}`)
+	if rec.Code != http.StatusCreated {
+		return openPublish(t, f.h, f.tok[callerOwner], id), f.tok[callerOwner]
+	}
+	var out struct {
+		Publish string `json:"publish"`
+	}
+	unmarshal(t, rec, &out)
+	return out.Publish, tok
+}
+
 // Every share route names the right it needs: its owner passes, an account
 // the share is not shared with gets the 404 an unknown share gets, a grantee
 // holding View alone is refused 403 not-allowed on anything beyond View, and
-// a grantee holding the row's switch passes; on an owner-only route no
-// switch reaches.
+// a grantee holding the row's switch passes, and one holding only another
+// switch is refused 403 not-allowed; on an owner-only route no switch
+// reaches.
 func TestEveryShareRouteNamesItsRight(t *testing.T) {
 	rows := shareRouteRows(t)
 	if len(rows) != 28 {
@@ -293,12 +333,17 @@ func TestEveryShareRouteNamesItsRight(t *testing.T) {
 	}
 	for _, row := range rows {
 		t.Run(row.route, func(t *testing.T) {
-			for _, caller := range []string{callerOwner, callerViewer, callerHolder, callerStranger} {
+			other, hasOther := otherRights(row.right)
+			callers := []string{callerOwner, callerViewer, callerHolder, callerStranger}
+			if hasOther {
+				callers = append(callers, callerOther)
+			}
+			for _, caller := range callers {
 				t.Run(caller, func(t *testing.T) {
-					if caller == callerHolder && row.later {
-						t.Skip("grantee writes: the next task")
-					}
 					f := newRightsFix(t, holderRights(row.right))
+					if hasOther {
+						f.other = &other
+					}
 					got := row.run(t, f, f.tok[caller])
 					switch {
 					case caller == callerOwner:
@@ -313,7 +358,7 @@ func TestEveryShareRouteNamesItsRight(t *testing.T) {
 						if !got.ok() {
 							t.Fatalf("View alone on a View route = %d %s, want 2xx", got.status, got.body)
 						}
-					case caller == callerViewer, caller == callerHolder && row.right == rightOwner:
+					case caller == callerViewer, caller == callerOther, caller == callerHolder && row.right == rightOwner:
 						if got.status != http.StatusForbidden || got.code != "not-allowed" {
 							t.Fatalf("%s = %d %s, want 403 not-allowed", caller, got.status, got.body)
 						}
@@ -351,9 +396,9 @@ func TestTeamsOffLeavesEveryShareRouteToItsOwner(t *testing.T) {
 
 // A grantee reads the share's content with its owner and their own
 // switches, and none of what is the owner's alone: the password and whether
-// one is set, a scheduled change, the pin, a linked share's server folders,
-// each file's direct-link key and the visitor count. The answer of an edit
-// they make is the same row.
+// one is set, a scheduled change, the pin, a linked share's server folders
+// and whether they can be read, each file's direct-link key and the visitor
+// count. The answer of an edit they make is the same row.
 func TestAGranteeReadOfAShareHidesOwnerFields(t *testing.T) {
 	f := newRightsFix(t, metadb.Rights{Edit: true})
 	execRaw(t, f.dir, `INSERT INTO login_providers (id, kind, label, issuer, default_quota_bytes, enabled, created_at)
@@ -406,7 +451,8 @@ func TestAGranteeReadOfAShareHidesOwnerFields(t *testing.T) {
 		}
 		return n
 	}
-	ownerFields := []string{"password", "hasPassword", "pending", "pinnedAt"}
+	ownerFields := []string{"password", "hasPassword", "pending", "pinnedAt", "visitors"}
+	linkedFields := []string{"source", "sources", "sourceMissing"}
 
 	mine := read(owner, id)
 	for _, k := range ownerFields {
@@ -422,25 +468,31 @@ func TestAGranteeReadOfAShareHidesOwnerFields(t *testing.T) {
 			t.Fatalf("the owner's read carries %s: %s", k, mine[k])
 		}
 	}
-	if m := read(owner, linked.ID); m["source"] == nil || m["sources"] == nil {
-		t.Fatalf("the owner's read of the linked share lacks its sources: %v", m)
+	myLinked := read(owner, linked.ID)
+	for _, k := range linkedFields {
+		if _, ok := myLinked[k]; !ok {
+			t.Fatalf("the owner's read of the linked share lacks %s, so the test proves nothing: %v", k, myLinked)
+		}
 	}
 
-	check := func(what string, got row) {
+	// absent fails on each field the owner's own read of the share was
+	// shown to carry above.
+	absent := func(what string, got row, fields []string) {
 		t.Helper()
-		for _, k := range append(ownerFields, "source", "sources", "linked", "notify", "seenAt", "incoming") {
+		for _, k := range fields {
 			if _, ok := got[k]; ok {
 				t.Fatalf("%s carries %s: %s", what, k, got[k])
 			}
 		}
-		if n := fileKeys(got); n != 0 {
-			t.Fatalf("%s carries %d file keys", what, n)
-		}
-		if string(got["visitors"]) != "0" {
-			t.Fatalf("%s: visitors %s, want 0", what, got["visitors"])
-		}
 		if string(got["owner"]) != `"alice"` || string(got["ownerName"]) != `"Alice Liddell"` {
 			t.Fatalf("%s: owner %s ownerName %s", what, got["owner"], got["ownerName"])
+		}
+	}
+	check := func(what string, got row) {
+		t.Helper()
+		absent(what, got, ownerFields)
+		if n := fileKeys(got); n != 0 {
+			t.Fatalf("%s carries %d file keys", what, n)
 		}
 	}
 	theirs := read(f.tok[callerViewer], id)
@@ -448,7 +500,7 @@ func TestAGranteeReadOfAShareHidesOwnerFields(t *testing.T) {
 	if string(theirs["rights"]) != `{"add":false,"edit":false,"delete":false,"share":false}` {
 		t.Fatalf("vera's rights %s", theirs["rights"])
 	}
-	check("vera's read of the linked share", read(f.tok[callerViewer], linked.ID))
+	absent("vera's read of the linked share", read(f.tok[callerViewer], linked.ID), linkedFields)
 	if r := read(f.tok[callerHolder], linked.ID); string(r["rights"]) != `{"add":false,"edit":false,"delete":false,"share":false}` {
 		t.Fatalf("a linked share gives hank switches: %s", r["rights"])
 	}
@@ -474,6 +526,11 @@ func TestAnAdminWithoutAGrantGets404OnSomeoneElsesShare(t *testing.T) {
 	if unknown.Code != http.StatusNotFound {
 		t.Fatalf("an unknown share = %d %s", unknown.Code, unknown.Body)
 	}
+	// A well-formed id naming no share is read from the database before it
+	// is refused; its answer is the malformed id's.
+	if none := f.do(t, "GET", "/api/shares/"+shareid.NewID(), testToken, ""); none.Code != http.StatusNotFound || none.Body.String() != unknown.Body.String() {
+		t.Fatalf("a well-formed id naming no share = %d %s, want %s", none.Code, none.Body, unknown.Body)
+	}
 	for _, c := range []struct{ method, suffix, body string }{
 		{"GET", "", ""},
 		{"GET", "/text", ""},
@@ -497,9 +554,9 @@ func TestAnAdminWithoutAGrantGets404OnSomeoneElsesShare(t *testing.T) {
 	}
 }
 
-// A grantee reaches a share only while its owner's account is active and
-// the share has not expired; a Receive Inbox is never theirs to read, even
-// with a grant row on it.
+// A grantee reaches a share only while its owner's account is active
+// (neither suspended nor expired) and the share has not expired; a Receive
+// Inbox is never theirs to read, even with a grant row on it.
 func TestASuspendedOwnersShareIs404ToGrantees(t *testing.T) {
 	f := newRightsFix(t, metadb.Rights{Edit: true})
 	id, _ := f.trip(t)
@@ -525,6 +582,25 @@ func TestASuspendedOwnersShareIs404ToGrantees(t *testing.T) {
 	}
 	if rec := f.do(t, "GET", "/api/shares/"+id, viewer, ""); rec.Code != http.StatusOK {
 		t.Fatalf("vera's read once alice is back = %d %s", rec.Code, rec.Body)
+	}
+	lapsed := time.Now().Add(-time.Minute)
+	if _, err := f.b.DB.UpdateUser("alice", metadb.Settings{AccountExpiresAt: &lapsed}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ tok, method, suffix, body string }{
+		{viewer, "GET", "", ""},
+		{f.tok[callerHolder], "POST", "/move", `{"from":"a.jpg","to":"c.jpg"}`},
+	} {
+		rec := f.do(t, c.method, "/api/shares/"+id+c.suffix, c.tok, c.body)
+		if rec.Code != http.StatusNotFound || errCode(t, rec.Body.String()) != "not-found" {
+			t.Fatalf("%s %s with the owner's account expired = %d %s, want 404 not-found", c.method, c.suffix, rec.Code, rec.Body)
+		}
+	}
+	if _, err := f.b.DB.UpdateUser("alice", metadb.Settings{ClearAccountExpiry: true}); err != nil {
+		t.Fatal(err)
+	}
+	if rec := f.do(t, "GET", "/api/shares/"+id, viewer, ""); rec.Code != http.StatusOK {
+		t.Fatalf("vera's read once alice's account no longer expires = %d %s", rec.Code, rec.Body)
 	}
 
 	execRaw(t, f.dir, `UPDATE shares SET expires_at = ? WHERE id = ?`, time.Now().Add(-time.Minute).UnixNano(), id)

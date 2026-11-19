@@ -39,21 +39,23 @@ const (
 
 // uploadBatch unpacks a tar stream into the share, committing each entry
 // exactly as a single-file PUT would (same staging and commit path → same
-// hashing, dedup, slug minting, quota re-check). With ?publish=<pid> each
-// entry is staged into that open publish instead (uploadBatchStaged).
+// hashing, dedup, slug minting, quota re-check, and for a grantee the same
+// path rule). With ?publish=<pid> each entry is staged into that open
+// publish instead (uploadBatchStaged). Every room and admission names the
+// share's owner.
 func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
-	v, a, ok := h.shareForReq(w, r, rightOwner, h.viewCapped)
+	v, a, ok := h.shareForReq(w, r, rightWrite, h.viewCapped)
 	if !ok {
 		return
 	}
-	u := a.Caller
+	u := a.OwnerUser
 	if err := h.copyRefusal(v); err != nil {
 		writeRefusal(w, err)
 		return
 	}
 	pid, staged := publishParam(r)
 	if staged {
-		if err := h.stageableRefusal(v, u, pid); err != nil {
+		if err := h.stageableRefusal(v, a.Caller, pid); err != nil {
 			writeRefusal(w, err)
 			return
 		}
@@ -71,6 +73,16 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	committed := make([]fileOut, 0, 16)
+	// answer records what a grantee's batch committed in the share's
+	// history, a failure partway included, then writes the batch's result.
+	answer := func(err error) {
+		first := ""
+		if len(committed) > 0 {
+			first = committed[0].Path
+		}
+		h.noteGranteeFiles(a, v.ID, metadb.ShareEventUpload, len(committed), first)
+		writeBatchResult(w, committed, err)
+	}
 	var total int64
 	batch := batchReader{tr: tr, meter: meter}
 	spell := func(name string) string { return h.spelled(v.ID, relPath(name), "") }
@@ -79,7 +91,7 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			// A truncated stream (client died mid-batch) lands here too:
 			// report what landed so the caller knows what not to resend.
-			writeBatchResult(w, committed, err)
+			answer(err)
 			return
 		}
 		if hdr == nil {
@@ -89,11 +101,15 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 		// PUT does: a name the source already serves is refused, and the
 		// files before it stay committed.
 		if err := h.sourceNameRefusal(v, hdr.Name); err != nil {
-			writeBatchResult(w, committed, entryRefusal(hdr.Name, err))
+			answer(entryRefusal(hdr.Name, err))
 			return
 		}
 		if err := textShareRefusal(v, hdr.Name, false); err != nil {
-			writeBatchResult(w, committed, entryRefusal(hdr.Name, err))
+			answer(entryRefusal(hdr.Name, err))
+			return
+		}
+		if err := h.pathRefusal(a, v.ID, hdr.Name); err != nil {
+			answer(entryRefusal(hdr.Name, err))
 			return
 		}
 		// The same admission, staging and commit the single-file PUT makes,
@@ -102,7 +118,7 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 		// commit.
 		hold, err := h.admitBytes(u, v.ID, hdr.Name, hdr.Size)
 		if err != nil {
-			writeBatchResult(w, committed, entryRefusal(hdr.Name, err))
+			answer(entryRefusal(hdr.Name, err))
 			return
 		}
 		// A row this entry declares is this entry's to withdraw if its
@@ -111,7 +127,7 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 		withdraw, err := h.declareOwn(v.ID, hdr.Name, hdr.Size)
 		if err != nil {
 			hold.Release()
-			writeBatchResult(w, committed, entryRefusal(hdr.Name, err))
+			answer(entryRefusal(hdr.Name, err))
 			return
 		}
 		// The hold ends once the bytes have landed: the commit only renames.
@@ -120,20 +136,20 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 		if err == nil && n != hdr.Size {
 			h.fs.Discard(v.ID, hdr.Name)
 			withdraw()
-			writeBatchResult(w, committed, refuse(http.StatusBadRequest, "",
+			answer(refuse(http.StatusBadRequest, "",
 				hdr.Name+": batch entry shorter than its header"))
 			return
 		}
 		if err != nil {
 			withdraw()
-			writeBatchResult(w, committed, entryRefusal(hdr.Name, err))
+			answer(entryRefusal(hdr.Name, err))
 			return
 		}
-		f, err := h.commitUpload(metadb.CommitInput{ShareID: v.ID, Path: hdr.Name}, hdr.Size)
+		f, err := h.commitUpload(metadb.CommitInput{ShareID: v.ID, Path: hdr.Name, Rights: a.commitRights()}, hdr.Size)
 		if err != nil {
 			h.fs.Discard(v.ID, hdr.Name)
 			withdraw()
-			writeBatchResult(w, committed, entryRefusal(hdr.Name, err))
+			answer(entryRefusal(hdr.Name, err))
 			return
 		}
 		total += f.Size
@@ -151,13 +167,14 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 	// One line per batch (not per file): low volume, and it's the only way an
 	// operator can tell batched uploads from per-file ones in the logs.
 	log.Printf("batch: share %s committed %d files, %d bytes", v.ID, len(committed), total)
-	writeBatchResult(w, committed, nil)
+	answer(nil)
 }
 
 // uploadBatchStaged stages each regular entry of tr into publish pid as the
 // staged single-file PUT does, under the batch's caps and with a plain
-// batch's admission and name refusals; no row is declared and nothing
-// commits. The answer lists every staged entry with "staged":true.
+// batch's admission (u is the share's owner) and name refusals; no row is
+// declared and nothing commits, so what each path needs is the commit's to
+// decide. The answer lists every staged entry with "staged":true.
 func (h *handler) uploadBatchStaged(w http.ResponseWriter, tr *tar.Reader, meter *tarMeter, v shareView, u metadb.User, pid string) {
 	stagedFiles := make([]stagedOut, 0, 16)
 	var total int64

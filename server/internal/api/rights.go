@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"strconv"
 	"time"
 
 	"hyperdrop/server/internal/metadb"
@@ -62,6 +63,16 @@ func (a shareAccess) has(need shareRight) bool {
 		return r.Add || r.Edit
 	}
 	return false
+}
+
+// commitRights is what a commit of the caller's upload is held to: nil for
+// the owner, the grant's switches for anyone else (metadb.CommitInput.Rights).
+func (a shareAccess) commitRights() *metadb.Rights {
+	if a.Owner {
+		return nil
+	}
+	r := a.Rights
+	return &r
 }
 
 // shareFor reads share id through read for the account u and answers what
@@ -123,47 +134,6 @@ func (h *handler) shareForReq(w http.ResponseWriter, r *http.Request, need share
 	return v, a, true
 }
 
-// rightsOut is the switches a share's reader holds beyond View; every one is
-// always written inside the object.
-type rightsOut struct {
-	Add    bool `json:"add"`
-	Edit   bool `json:"edit"`
-	Delete bool `json:"delete"`
-	Share  bool `json:"share"`
-}
-
-// rowFor is the share as the caller a route resolved reads it: the owner's
-// full row (resolvedRow), or a grantee's (granteeRow).
-func (h *handler) rowFor(v shareView, a shareAccess) shareOut {
-	if a.Owner {
-		return h.resolvedRow(v)
-	}
-	return h.granteeRow(v, a)
-}
-
-// granteeRow is a share as someone it is shared with reads it: the files,
-// folders and how the share opens (contentRow, which carries no file's
-// direct-link key: a key opens its file on the public /f/ route), with its
-// owner and the caller's switches, and none of what is the owner's alone.
-// The password and whether one is set, every scheduled change, the pin, an
-// inbox's fields, the server folders a linked share serves and the visitor
-// count are left out: an owner-only edit writes nothing to a grantee's feed,
-// so a copy of them would go stale there.
-func (h *handler) granteeRow(v shareView, a shareAccess) shareOut {
-	so := h.contentRow(v)
-	so.HasPassword, so.Password = false, ""
-	so.Pending, so.PinnedAt = nil, nil
-	so.Notify, so.SeenAt, so.Incoming = nil, nil, nil
-	so.Source, so.Sources, so.Linked = "", nil, nil
-	so.Visitors = 0
-	so.Owner = v.Owner
-	if id, err := h.db.IdentityOf(v.Owner); err == nil {
-		so.OwnerName = id.DisplayName
-	}
-	so.Rights = &rightsOut{Add: a.Rights.Add, Edit: a.Rights.Edit, Delete: a.Rights.Delete, Share: a.Rights.Share}
-	return so
-}
-
 // noteGranteeEvent appends a grantee's action to the share's history once
 // the action has happened; the owner's own actions are not recorded. A
 // history that cannot be written is logged: the action stands.
@@ -173,5 +143,17 @@ func (h *handler) noteGranteeEvent(a shareAccess, shareID, action, detail string
 	}
 	if err := h.db.RecordShareEvent(shareID, a.Caller.Username, action, detail, time.Now()); err != nil {
 		log.Printf("share %s: recording %s by %s: %v", shareID, action, a.Caller.Username, err)
+	}
+}
+
+// noteGranteeFiles records that a grantee's upload, batch or publish
+// committed n files (action upload) or deleted n (action delete): the path
+// when n is one, else "N files". Nothing is recorded for none.
+func (h *handler) noteGranteeFiles(a shareAccess, shareID, action string, n int, first string) {
+	switch {
+	case n == 1:
+		h.noteGranteeEvent(a, shareID, action, first)
+	case n > 1:
+		h.noteGranteeEvent(a, shareID, action, strconv.Itoa(n)+" files")
 	}
 }

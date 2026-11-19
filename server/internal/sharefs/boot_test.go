@@ -606,7 +606,7 @@ func TestTheBootScanVisitsManySharesAtOnce(t *testing.T) {
 		}
 		withRow = append(withRow, id)
 		backdate(t, filepath.Join(shareDir(f, id), partRel("a.bin")), 2*DefaultAbandonedUpload)
-		if err := f.OpenStage(id, shareid.NewPublishID(), "owner-"+id); err != nil {
+		if err := f.OpenStage(id, shareid.NewPublishID(), "owner-"+id, "owner-"+id); err != nil {
 			t.Fatal(err)
 		}
 	}

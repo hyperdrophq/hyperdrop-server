@@ -25,6 +25,10 @@ type CommitInput struct {
 	Anonymous     bool
 	Replaces      string
 	ReplaceAll    bool
+	// Rights holds the commit to the switches of someone the share is
+	// shared with: a path holding a committed file needs Edit, a new or
+	// pending one Add, else ErrNotAllowed. nil for the share's owner.
+	Rights *Rights
 }
 
 // shareHead is the part of a share the write paths consult before touching files.
@@ -362,6 +366,12 @@ func (db *DB) CommitFile(in CommitInput) (f File, err error) {
 		newPath := errors.Is(err, ErrNotFound)
 		if err != nil && !newPath {
 			return err
+		}
+		// Whether this commit creates or replaces is decided here, under
+		// the transaction that writes the row, so a grantee's Add can never
+		// become a replace by a file landing first.
+		if create := newPath || old.Pending; in.Rights != nil && !in.Rights.allowsWrite(create) {
+			return ErrNotAllowed
 		}
 		var oldSize int64
 		if !newPath && !old.Pending {

@@ -25,7 +25,7 @@ func TestACommitWrongTwiceAnswersItsFirstRefusal(t *testing.T) {
 	// No route opens a publish on a text share; the commit still refuses one.
 	text := createShareBody(t, h, `{"name":"Note","text":true}`)
 	textPid := shareid.NewPublishID()
-	if err := b.FS.OpenStage(text, textPid, metadb.DefaultAdminName); err != nil {
+	if err := b.FS.OpenStage(text, textPid, metadb.DefaultAdminName, metadb.DefaultAdminName); err != nil {
 		t.Fatal(err)
 	}
 

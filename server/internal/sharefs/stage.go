@@ -56,9 +56,12 @@ func stageRel(pid string) string { return filepath.Join(stageDirName, pid) }
 // stagedPartRel is where a relpath's bytes stage inside a publish.
 func stagedPartRel(pid, rel string) string { return filepath.Join(stageDirName, pid, partName(rel)) }
 
-// stageOwner is the content of stage/<pid>/owner.
+// stageOwner is the content of stage/<pid>/owner: the account the publish's
+// bytes count against (the share's owner), the account that opened it when
+// that is someone else, and when it opened.
 type stageOwner struct {
 	Owner   string    `json:"owner"`
+	Opener  string    `json:"opener,omitempty"`
 	Created time.Time `json:"created"`
 }
 
@@ -85,10 +88,11 @@ func stageOpen(root *os.Root, pid string) bool {
 	return err == nil && fi.Mode().IsRegular()
 }
 
-// OpenStage opens publish pid on the share: stage/<pid>/ and its owner
-// file, holding owner and the time, written durably last, so a directory
+// OpenStage opens publish pid on the share for opener: stage/<pid>/ and its
+// owner file, holding owner (the account its bytes count against), opener
+// when it is not owner, and the time, written durably last, so a directory
 // without one is an interrupted open the boot pass removes.
-func (f *FS) OpenStage(id, pid, owner string) error {
+func (f *FS) OpenStage(id, pid, owner, opener string) error {
 	if !shareid.ValidPublishID(pid) {
 		return ErrBadPath
 	}
@@ -109,7 +113,11 @@ func (f *FS) OpenStage(id, pid, owner string) error {
 	if err := root.Mkdir(dir, 0o700); err != nil {
 		return f.mapDiskErr(err)
 	}
-	data, err := json.Marshal(stageOwner{Owner: owner, Created: time.Now().UTC()})
+	o := stageOwner{Owner: owner, Created: time.Now().UTC()}
+	if opener != owner {
+		o.Opener = opener
+	}
+	data, err := json.Marshal(o)
 	if err == nil {
 		err = replaceFile(root, filepath.Join(dir, stageOwnerName), data, true)
 	}
@@ -122,22 +130,40 @@ func (f *FS) OpenStage(id, pid, owner string) error {
 	return nil
 }
 
-// StageOwner answers the username that opened publish pid on the share,
+// StageOwner answers the username publish pid on the share counts against,
 // read from its owner file. ErrNoStage when the publish is not open there.
 func (f *FS) StageOwner(id, pid string) (string, error) {
+	o, err := f.stageOwnerFile(id, pid)
+	return o.Owner, err
+}
+
+// StageOpener answers the username that opened publish pid on the share:
+// the opener its owner file records, else its owner. ErrNoStage when the
+// publish is not open there.
+func (f *FS) StageOpener(id, pid string) (string, error) {
+	o, err := f.stageOwnerFile(id, pid)
+	if err != nil || o.Opener == "" {
+		return o.Owner, err
+	}
+	return o.Opener, nil
+}
+
+// stageOwnerFile reads publish pid's owner file; ErrNoStage when the
+// publish is not open on the share.
+func (f *FS) stageOwnerFile(id, pid string) (stageOwner, error) {
 	if !shareid.ValidPublishID(pid) {
-		return "", ErrNoStage
+		return stageOwner{}, ErrNoStage
 	}
 	root, err := f.root(id)
 	if err != nil {
-		return "", ErrNoStage
+		return stageOwner{}, ErrNoStage
 	}
 	defer root.Close()
 	o, ok := readStageOwner(root, pid)
 	if !ok {
-		return "", ErrNoStage
+		return stageOwner{}, ErrNoStage
 	}
-	return o.Owner, nil
+	return o, nil
 }
 
 // readStageOwner reads publish pid's owner file: false unless it is a

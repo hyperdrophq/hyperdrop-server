@@ -612,15 +612,24 @@ the right it names:
 | View (every grant) | `GET /api/shares/{id}`, `…/text`, `…/poster`, `…/thumbs/{slug}`, `POST …/download-ticket` |
 | Edit | `PUT` and `DELETE …/poster`, `PUT …/gallery`, `POST …/move` |
 | Delete | `DELETE …/files/{relpath…}`, `DELETE …/folders/{relpath…}` |
-| The owner alone | `PATCH` and `DELETE /api/shares/{id}`, `POST /api/shares/delete` and `/edit`, `…/duplicate`, the file links, and the uploads, folders, thumbnails, preparation reports and publishes |
+| Add | `POST …/folders`, `PUT …/preparing/{relpath…}` |
+| Add or Edit | `PUT …/thumbs/{slug}`, `POST …/thumbs`, `GET …/uploads/{relpath…}`, a staged upload or batch (`?publish=`), `POST …/publishes` |
+| By path | `PUT …/files/{relpath…}` and each entry of `POST …/batch`: Edit for a path holding a committed file, Add for a new or pending one; `?replaces=` also takes Edit, `?replaceAll=1` Edit and Delete. A publish's commit: Add for every new path, Edit for every replaced one, Delete for any delete |
+| The owner alone | `PATCH` and `DELETE /api/shares/{id}`, `POST /api/shares/delete` and `/edit`, `…/duplicate`, the file links |
 
 A share the caller may not view answers the `404 not-found` an unknown share answers: an
 administrator holds nothing on another account's share without a grant, and a grant opens nothing
 while Teams is off, while its share has expired or while its owner's account is suspended or
 expired; a Receive Inbox is never shared. A share the caller views without the right asked for
 answers `403 not-allowed`, and in a bulk call that id's failure. A linked share gives a grantee
-View alone. Each edit and delete a grantee makes is added to the share's history once it has
-happened; the owner's own are not.
+View alone. A path's right is decided again in the transaction that commits it, so a file landing
+first never turns an Add into a replace, and a publish's commit missing one right is refused whole
+with nothing applied. A publish is named (staged into, asked about, committed, aborted) by whoever
+opened it and by the share's owner; anyone else gets `404 no-such-publish`. Every quota, file-limit
+and disk check of a grantee's write, every byte it stores and every publish it holds open count
+against the share's owner, never the grantee. Each upload, edit and delete a grantee makes is added
+to the share's history once it has happened (an upload, batch, publish or new folder as `upload`
+with its path, or `N files` for several); the owner's own are not.
 
 ### The share view
 
@@ -644,8 +653,8 @@ changes) answers this object:
 ```
 
 Always present: `id`, `name` (`""` for a share created without one), `createdAt`, `files` (an
-array, never `null`), `fileCount`, `totalSize`, `visitors`. Every other field is *omitted when
-empty*:
+array, never `null`), `fileCount`, `totalSize`, and on the owner's own answers `visitors`. Every
+other field is *omitted when empty*:
 
 | Field | Meaning |
 |---|---|
@@ -665,7 +674,7 @@ empty*:
 | `filesTruncated` | `files` is a window onto the share (in a listing or the change feed); `fileCount` and `totalSize` still describe the whole share. |
 | `receive`, `note`, `closed`, `maxBytes`, `maxFiles`, `notify`, `seenAt`, `incoming` | A Receive Inbox ([§ Receive Inboxes](#receive-inboxes)). |
 | `source`, `sources`, `sourceMissing`, `linked` | A linked share ([§ Linked shares](#linked-shares)). |
-| `owner`, `ownerName`, `rights` | (1.9): on a share as someone it is shared with reads it, never on the owner's own answers: the owner's username, their name at a company login (absent when they have none), and the switches the reader holds beyond View, `{"add","edit","delete","share"}`, all four always written. Such a read leaves out `hasPassword`, `password`, `pending`, `pinnedAt`, the inbox fields, `source`, `sources`, `linked` and each file's `fileKey`, and its `visitors` reads `0`. |
+| `owner`, `ownerName`, `rights` | (1.9): on a share as someone it is shared with reads it, never on the owner's own answers: the owner's username, their name at a company login (absent when they have none), and the switches the reader holds beyond View, `{"add","edit","delete","share"}`, all four always written. Such a read leaves out `hasPassword`, `password`, `pending`, `pinnedAt`, the inbox fields, `source`, `sources`, `sourceMissing`, `linked`, each file's `fileKey` and `visitors`. |
 
 `visitors` counts the distinct visitors who read the share ([§ Who visited](#who-visited)).
 `totalSize` sums every file the share lists; on a truncated row it is the committed bytes plus the
@@ -842,7 +851,7 @@ uploading `409 file-pending`; a file over 256 KiB, the apps' in-place edit limit
 A file reaches a share through one of two routes: the **ranged PUT**, which is resumable and
 takes a large file in parallel chunks, and the **batch**, one tar stream that commits many small
 files in one request. Either can instead stage into an **atomic publish** (`?publish=<pid>`,
-[below](#atomic-publishes)), which commits many files and deletions in one step. Both are owner-only: another account's share answers `404 not-found`. A file
+[below](#atomic-publishes)), which commits many files and deletions in one step. Both are the owner's and, on a Teams server, a grantee's by the path's right ([§ Who may call a share route](#who-may-call-a-share-route)); a share the caller may not view answers `404 not-found`. A file
 committed at a path the share already holds replaces it and keeps its slug, so links already sent
 keep working; a path the share has never held simply joins it.
 
@@ -972,8 +981,8 @@ web session is refused.
 | `POST /api/shares/{id}/publishes/{pid}/commit` | `{"files":[relpath…],"delete":[relpath…],"base":{relpath:sha256…}}` | `200` with the share as `GET /api/shares/{id}` answers it, plus `"published":{"files":N,"deleted":N}` |
 | `DELETE /api/shares/{id}/publishes/{pid}` | none | `204`; everything staged is removed |
 
-- The publish id is 22 base58 characters, minted by the server. An owner holds at most 8 open
-  publishes across their shares. A Receive Inbox and a text share take none.
+- The publish id is 22 base58 characters, minted by the server. An owner's shares hold at most 8
+  open publishes, whoever opened them. A Receive Inbox and a text share take none.
 - A staged upload is the ranged PUT or a batch entry under the relpath the client sends; it
   declares no entry, mints no slug and commits nothing. Admission is an upload's, with what the
   owner's open publishes hold counted against the quota beside the committed files (each staged
@@ -1007,10 +1016,10 @@ Refusals:
 | Status | Code | When |
 |---|---|---|
 | `404` | `not-found` | Unknown share, or another account's. |
-| `404` | `no-such-publish` | The publish is not open on this share: committed, aborted, removed after 3 hours with nothing written to it or 24 hours after it opened, never opened, or the share is an inbox. Every route that names a publish. |
+| `404` | `no-such-publish` | The publish is not open on this share: committed, aborted, removed after 3 hours with nothing written to it or 24 hours after it opened, never opened, or the share is an inbox; or the caller neither opened it nor owns the share. Every route that names a publish. |
 | `409` | `publish-inbox` | `POST …/publishes` on a Receive Inbox: what it holds is what strangers sent. |
 | `409` | `text-share` | A publish on a text share. |
-| `409` | `publish-limit` | `POST …/publishes` while the owner already has 8 open, or a staged upload of a new path into a publish already holding 20,000. |
+| `409` | `publish-limit` | `POST …/publishes` while the share's owner already has 8 open, whoever opened them, or a staged upload of a new path into a publish already holding 20,000. |
 | `409` | `publish-incomplete` | A path in `files` has no finished staged upload; the answer lists them under `missing`. |
 | `409` | `publish-conflict` | A `base` hash no longer matches the stored file, or a path in `delete` is not a stored file of the share (gone, still uploading, or a linked entry); the answer lists the paths under `conflicts`. |
 | `400` | `path-taken` | A path to publish collides with a linked entry, a folder record, another stored file's folder, or another path of the same commit on a volume that folds case. |
@@ -1113,11 +1122,11 @@ them renders from the full-size files as square tiles in name order.
 | Call | Behaviour |
 |---|---|
 | `PUT /api/shares/{id}/poster` | Stores the share's poster: a raw JPEG body, at most 4 MiB → `204`. Empty or larger → `413` (no code); a body that does not decode as a JPEG → `400`, since the public card route serves it as `image/jpeg`. Stored while the share holds one entry, the poster records that entry, and the public card stops showing it once the entry is deleted or hidden. |
-| `DELETE /api/shares/{id}/poster` | Removes the poster → `204` whether or not one was stored; another account's share → `404`. The public card then answers `404` and `og:image` falls back to the brand or generic tile. |
-| `GET /api/shares/{id}/poster` | The poster as `image/jpeg` (`Cache-Control: private, max-age=3600`), for the owner's own thumbnails, protected shares included. None → `404 not-found`. |
+| `DELETE /api/shares/{id}/poster` | Removes the poster → `204` whether or not one was stored; a share the caller may not view → `404`. The public card then answers `404` and `og:image` falls back to the brand or generic tile. |
+| `GET /api/shares/{id}/poster` | The poster as `image/jpeg` (`Cache-Control: private, max-age=3600`), for the thumbnails of anyone who views the share, protected shares included. None → `404 not-found`. |
 | `PUT /api/shares/{id}/thumbs/{slug}` | Stores one file's gallery tile: a raw JPEG, at most max(the file's size, 64 KiB) and within 512 KiB (`413 thumb-too-large`), admitted against the disk reserve like any write → `204`. A slug the share does not hold → `404 not-found`; a body that is not a JPEG → `400`. |
 | `POST /api/shares/{id}/thumbs` | Many tiles in one request: a tar of `<slug>.jpg` entries (`zstd` accepted), at most 2,000 entries and 256 MiB. An entry over 512 KiB, naming a slug the share does not hold, or not a JPEG is skipped → `200 {"stored":N,"skipped":[names]}`. Past a cap → `413` and a broken stream → `400`, both of the same shape, `stored` counting the tiles already written. |
-| `GET /api/shares/{id}/thumbs/{slug}` | One tile as `image/jpeg`, for the owner, protected shares included. No tile → `404 not-found`. |
+| `GET /api/shares/{id}/thumbs/{slug}` | One tile as `image/jpeg`, for anyone who views the share, protected shares included. No tile → `404 not-found`. |
 | `PUT /api/shares/{id}/gallery` `{"items":[{"slug","w","h","durationMs","takenAt"}]}` | Records gallery metadata, merged by slug: a slug the request names takes the request's values whole, every other row stays. A width or height outside 1-131,072 or a duration outside 1 ms-24 h is stored as unknown. Items naming a slug the share does not hold are dropped → `200 {"items":N,"dropped":M}`. At most 4 MiB (`413 body-too-large`). A row goes when its file leaves the share. |
 | `POST /api/shares/{id}/download-ticket` `{"slug"}` | A single-use URL for one file of the caller's own share, for a client whose credential does not reach the files origin (the web client's session cookie) → `200 {"url"}`: `https://files.<domain>/download/<id>/<slug>?t=<ticket>` (the request's own origin when the server has no split origins). The ticket is 32 random bytes kept in memory only, valid 2 minutes, spent by its first use, and bound to the account, the share, the slug and the token that asked for it (the web session or the device token): it is honoured only while that token is still signed in (a web session inside its limits and while the web client is on), so a sign-out, a revoke, a password change or the switch leaves an unspent ticket dead. At most 64 live tickets an account and 4,096 a server, past either `429 too-many-tickets` with `Retry-After: 5`. `/download` honours it exactly where it honours the owner's bearer (an inbox's files and a password-protected share included); every other route ignores `t`. Another account's share (an admin's too), an unknown share or a slug the share does not hold → `404 not-found`; a file still uploading → `409 file-pending`. A HEAD with the ticket honours it without spending it. |
 
@@ -1923,7 +1932,7 @@ same store condition answers with the same status and code on every route that m
 | `no-access` | 403 | A person a company login vouched for has no way in: not picked with auto-create off (`reason` `not-picked`), the account suspended or expired (`suspended`), its sign-in off (`signed-off`), or no longer bound to them (no reason). |
 | `no-expected-sign-in` | 404 | A computer arriving to sign in phone first (contract 1.6) that this server cannot match: no live request expects its key, or its proof does not verify. One answer for every reason, counted on the sign-in lockout. |
 | `no-pictures` | 400 | `media:true` on a share with nothing a gallery shows. |
-| `no-such-publish` | 404 | The publish a route names is not open on that share: committed, aborted, swept, never opened, or the share is an inbox. |
+| `no-such-publish` | 404 | The publish a route names is not open on that share: committed, aborted, swept, never opened, or the share is an inbox; or the caller neither opened it nor owns the share. |
 | `no-space` | 507 | The write would dip into the server's free-disk reserve, the disk is full, or only 5% of the filesystem's inodes are left. |
 | `not-a-member` | 403 | The company login's directory does not call the person a member: a guest, deactivated, invited, or in another workspace. |
 | `not-a-server-binary` | 400 | `POST /api/server/update`: the body is not a Linux executable. |
@@ -1945,7 +1954,7 @@ same store condition answers with the same status and code on every route that m
 | `publish-conflict` | 409 | An atomic publish's commit whose `base` hash no longer matches, or whose `delete` path is not a stored file; the answer lists the paths under `conflicts` and nothing changed. |
 | `publish-inbox` | 409 | `POST /api/shares/{id}/publishes` on a Receive Inbox. |
 | `publish-incomplete` | 409 | An atomic publish's commit naming a path with no finished staged upload; the answer lists them under `missing` and nothing changed. |
-| `publish-limit` | 409 | `POST /api/shares/{id}/publishes` while the owner already holds 8 open publishes, or a staged upload of a new path into a publish already holding 20,000. |
+| `publish-limit` | 409 | `POST /api/shares/{id}/publishes` while the share's owner already holds 8 open publishes, whoever opened them, or a staged upload of a new path into a publish already holding 20,000. |
 | `push-off` | 409 | Push notifications are off on this server. |
 | `quota` | 507 | The write would pass the owner's storage quota or its file count (one file per 4 KiB of quota, at least 1,000). |
 | `quota-required` | 400 | Creating a `user` account without `quotaBytes`. |

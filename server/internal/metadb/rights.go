@@ -112,3 +112,12 @@ func accessFrom(owner, live, linked bool, grants int, r Rights) Access {
 	}
 	return Access{View: true, Rights: r}
 }
+
+// allowsWrite reports whether r lets its holder write a path: one with no
+// committed file needs Add (create), one holding a committed file Edit.
+func (r Rights) allowsWrite(create bool) bool {
+	if create {
+		return r.Add
+	}
+	return r.Edit
+}

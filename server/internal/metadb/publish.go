@@ -52,7 +52,17 @@ func (e *ErrPublishConflict) Error() string {
 // sent, is a conflict, while a row the path reaches only by folding its
 // case is replaced. The caller moves the bytes only after this returns without
 // error.
-func (db *DB) PublishFiles(shareID string, commits []PublishCommit, deletes []string, base map[string]string) (res PublishResult, err error) {
+func (db *DB) PublishFiles(shareID string, commits []PublishCommit, deletes []string, base map[string]string) (PublishResult, error) {
+	return db.PublishFilesAs(shareID, commits, deletes, base, nil)
+}
+
+// PublishFilesAs is PublishFiles held to rights, the switches of someone
+// the share is shared with (nil for its owner): once the rows are read,
+// every commit path holding a committed file needs Edit, every other commit
+// path Add and every delete Delete, or the whole publish is refused
+// ErrNotAllowed, before its conflicts are answered and before anything is
+// written.
+func (db *DB) PublishFilesAs(shareID string, commits []PublishCommit, deletes []string, base map[string]string, rights *Rights) (res PublishResult, err error) {
 	if len(commits) == 0 && len(deletes) == 0 {
 		return PublishResult{}, fmt.Errorf("%w: a publish with nothing in it", ErrBadRequest)
 	}
@@ -79,7 +89,7 @@ func (db *DB) PublishFiles(shareID string, commits []PublishCommit, deletes []st
 		if err != nil {
 			return err
 		}
-		if err := p.decide(tx, base); err != nil {
+		if err := p.decide(tx, base, rights); err != nil {
 			return err
 		}
 		if err := p.checkPaths(tx); err != nil {
@@ -173,10 +183,15 @@ func (db *DB) spellPublish(tx *sql.Tx, shareID string, commits []PublishCommit, 
 // there, or when its row is pending or holds another hash; a commit path the
 // client expects new ("") conflicts when a row stands at it exactly as sent;
 // a delete path conflicts when no committed row is there, or when its base
-// names another hash. It refuses every conflict at once with an
-// ErrPublishConflict naming them sorted, and otherwise fills in old and the
-// byte counts.
-func (p *publishPlan) decide(tx *sql.Tx, base map[string]string) error {
+// names another hash. It refuses a path rights do not reach with
+// ErrNotAllowed (rights nil reaches every path), then every conflict at once
+// with an ErrPublishConflict naming them sorted, and otherwise fills in old
+// and the byte counts.
+func (p *publishPlan) decide(tx *sql.Tx, base map[string]string, rights *Rights) error {
+	if rights != nil && len(p.dels) > 0 && !rights.Delete {
+		return ErrNotAllowed
+	}
+	allowed := true
 	var conflicts []string
 	baseOf := func(orig, spelledPath string) (string, bool) {
 		if v, ok := base[spelledPath]; ok {
@@ -188,14 +203,17 @@ func (p *publishPlan) decide(tx *sql.Tx, base map[string]string) error {
 	for i, c := range p.commits {
 		p.newBytes += c.Size
 		f, err := scanFile(tx, p.shareID, p.spelled[i])
-		if errors.Is(err, ErrNotFound) {
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		if rights != nil && !rights.allowsWrite(err != nil || f.Pending) {
+			allowed = false
+		}
+		if err != nil {
 			if want, ok := baseOf(c.Path, p.spelled[i]); ok && want != "" {
 				conflicts = append(conflicts, p.spelled[i])
 			}
 			continue
-		}
-		if err != nil {
-			return err
 		}
 		p.old[p.spelled[i]] = f
 		if want, ok := baseOf(c.Path, p.spelled[i]); ok {
@@ -229,6 +247,9 @@ func (p *publishPlan) decide(tx *sql.Tx, base map[string]string) error {
 		}
 		p.old[d] = f
 		p.deletedBytes += f.Size
+	}
+	if !allowed {
+		return ErrNotAllowed
 	}
 	if len(conflicts) > 0 {
 		sort.Strings(conflicts)

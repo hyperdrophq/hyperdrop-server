@@ -111,8 +111,7 @@ func isVideoExt(name string) bool {
 // bytes count against the owner's quota.
 //
 // A separate route rather than a file upload, because the poster is not one of
-// the user's files: it takes no slug, never appears in a listing or a zip, and
-// is not counted against the quota.
+// the user's files: it takes no slug and never appears in a listing or a zip.
 func (h *handler) setPoster(w http.ResponseWriter, r *http.Request) {
 	v, a, ok := h.shareForReq(w, r, rightEdit, h.viewCapped)
 	if !ok {

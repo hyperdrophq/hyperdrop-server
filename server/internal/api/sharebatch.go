@@ -71,8 +71,9 @@ func uniqueIDs(ids []string) []string {
 }
 
 // deleteShares removes many shares the caller owns in one request. Per-id
-// failures stay in "failed"; the rest still delete. A missing or foreign id
-// is not-found, the same as DELETE /api/shares/{id}.
+// failures stay in "failed"; the rest still delete. A missing id, or one the
+// caller may not view, is not-found, and one they view without owning it
+// not-allowed, the same as DELETE /api/shares/{id}.
 func (h *handler) deleteShares(w http.ResponseWriter, r *http.Request) {
 	ids, ok := readShareIDs(w, r)
 	if !ok {

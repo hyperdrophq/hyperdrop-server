@@ -14,12 +14,14 @@ import (
 )
 
 // uploadPut is one upload PUT after uploadFile's shared checks: the share,
-// the path, the session, the replace it asks for, the account and the
-// decoded body.
+// the path, the session, the replace it asks for, the share's owner (u, the
+// account every room, admission and charge names), what the caller may do
+// on the share, and the decoded body.
 type uploadPut struct {
 	id, rel, session, replaces string
 	replaceAll                 bool
 	u                          metadb.User
+	acc                        shareAccess
 	body                       io.Reader
 }
 
@@ -146,7 +148,7 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p uploadP
 			// mark set and every later chunk of this upload refused.
 			defer h.committing.begin(p.id, p.rel, p.session)()
 			return h.commitWith(metadb.CommitInput{ShareID: p.id, Path: p.rel, UploadSession: p.session,
-				Replaces: p.replaces, ReplaceAll: p.replaceAll}, commit)
+				Replaces: p.replaces, ReplaceAll: p.replaceAll, Rights: p.acc.commitRights()}, commit)
 		}()
 		if errors.Is(err, sharefs.ErrNotFound) {
 			// A sibling chunk committed first: its commit answers this one.
@@ -161,12 +163,17 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p uploadP
 			writeRefusal(w, err)
 			return
 		}
+		h.noteGranteeEvent(p.acc, p.id, metadb.ShareEventUpload, entry.Path)
 		entry, err = h.applyReplaces(p.id, p.rel, p.replaces, p.replaceAll, entry)
 		if err != nil {
 			writeRefusal(w, err)
 			return
 		}
 		h.writeUploadDone(w, entry)
+	}
+	if err := h.pathRefusal(p.acc, p.id, p.rel); err != nil {
+		writeRefusal(w, err)
+		return
 	}
 	if err := h.fileRoom(p.u, p.id, p.rel); err != nil {
 		writeRefusal(w, err)

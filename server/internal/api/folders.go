@@ -7,12 +7,13 @@ import (
 	"hyperdrop/server/internal/shareid"
 )
 
-// createFolder records one explicit folder in a share the caller owns:
-// POST /api/shares/{id}/folders {"path"}. Responds with the updated
-// sanitized share. A name the share's source lists is refused exactly as an
-// upload there would be.
+// createFolder records one explicit folder in a share: POST
+// /api/shares/{id}/folders {"path"}, by the share's owner or a grantee
+// holding Add. Responds with the updated sanitized share as the caller
+// reads it (rowFor). A name the share's source lists is refused exactly as
+// an upload there would be.
 func (h *handler) createFolder(w http.ResponseWriter, r *http.Request) {
-	v, _, ok := h.shareForReq(w, r, rightOwner, h.viewCapped)
+	v, a, ok := h.shareForReq(w, r, rightAdd, h.viewCapped)
 	if !ok {
 		return
 	}
@@ -46,7 +47,8 @@ func (h *handler) createFolder(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, h.resolvedRow(h.viewFrom(out)))
+	h.noteGranteeEvent(a, v.ID, metadb.ShareEventUpload, rel)
+	writeJSON(w, http.StatusOK, h.rowFor(h.viewFrom(out), a))
 }
 
 // deleteFolder removes the explicit folder records at a path and beneath

@@ -98,8 +98,10 @@ type shareOut struct {
 	TotalSize      int64 `json:"totalSize"`
 	// Visitors is how many distinct visitors have read the share: one per
 	// hd_visitor cookie, or per address and User-Agent for a request without
-	// one. Never windowed and never the owner's own bearer reads.
-	Visitors int `json:"visitors"`
+	// one. Never windowed and never the owner's own bearer reads. Always
+	// present on the owner's answers, 0 included; absent on a grantee's
+	// (granteeRow).
+	Visitors *int `json:"visitors,omitempty"`
 	// Owner, OwnerName and Rights are set on a share as someone it is shared
 	// with reads it (granteeRow): the owner's username, their name at a
 	// company login when they have one, and the switches the reader holds
@@ -196,6 +198,47 @@ func (h *handler) resolvedRow(v shareView) shareOut {
 	return so
 }
 
+// rightsOut is the switches a share's reader holds beyond View; every one is
+// always written inside the object.
+type rightsOut struct {
+	Add    bool `json:"add"`
+	Edit   bool `json:"edit"`
+	Delete bool `json:"delete"`
+	Share  bool `json:"share"`
+}
+
+// rowFor is the share as the caller a route resolved reads it: the owner's
+// full row (resolvedRow), or a grantee's (granteeRow).
+func (h *handler) rowFor(v shareView, a shareAccess) shareOut {
+	if a.Owner {
+		return h.resolvedRow(v)
+	}
+	return h.granteeRow(v, a)
+}
+
+// granteeRow is a share as someone it is shared with reads it: the files,
+// folders and how the share opens (contentRow, which carries no file's
+// direct-link key: a key opens its file on the public /f/ route), with its
+// owner and the caller's switches, and none of what is the owner's alone.
+// The password and whether one is set, every scheduled change, the pin, an
+// inbox's fields, the server folders a linked share serves and whether they
+// can be read, and the visitor count are left out: an owner-only edit writes
+// nothing to a grantee's feed, so a copy of them would go stale there.
+func (h *handler) granteeRow(v shareView, a shareAccess) shareOut {
+	so := h.contentRow(v)
+	so.HasPassword, so.Password = false, ""
+	so.Pending, so.PinnedAt = nil, nil
+	so.Notify, so.SeenAt, so.Incoming = nil, nil, nil
+	so.Source, so.Sources, so.Linked, so.SourceMissing = "", nil, nil, false
+	so.Visitors = nil
+	so.Owner = v.Owner
+	if id, err := h.db.IdentityOf(v.Owner); err == nil {
+		so.OwnerName = id.DisplayName
+	}
+	so.Rights = &rightsOut{Add: a.Rights.Add, Edit: a.Rights.Edit, Delete: a.Rights.Delete, Share: a.Rights.Share}
+	return so
+}
+
 // contentRow is toShareOut plus the file-layer lookups of what the share
 // shows: whether a poster is stored, and on a gallery which files a current
 // tile stands for. HasPoster costs one os.Stat per row, bounded by the
@@ -248,6 +291,7 @@ func toShareOut(v shareView) shareOut {
 	// Totals describes the whole share whether or not Files is a window, so
 	// a truncated listing row still reports real figures.
 	count, total := v.Totals()
+	visitors := v.Visitors
 	out := shareOut{
 		ID: v.ID, Name: v.Name, Folder: v.Folder, Entry: v.Entry,
 		CreatedAt: v.CreatedAt, ModifiedAt: v.ModifiedAt,
@@ -262,7 +306,7 @@ func toShareOut(v shareView) shareOut {
 		Linked:  v.LinkedState,
 		Pending: pending, Files: files, Folders: v.Folders,
 		FileCount: count, FilesTruncated: v.Truncated, TotalSize: total,
-		Visitors: v.Visitors, PinnedAt: v.PinnedAt,
+		Visitors: &visitors, PinnedAt: v.PinnedAt,
 	}
 	if v.Inbox {
 		notify := !v.NotifyOff

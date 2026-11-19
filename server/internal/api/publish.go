@@ -15,7 +15,8 @@ import (
 	"hyperdrop/server/internal/shareid"
 )
 
-// A publish is the owner's staging area inside one share: uploads sent with
+// A publish is a staging area inside one share, opened by its owner or by a
+// grantee holding Add or Edit and counted against the owner: uploads sent with
 // ?publish=<pid> land in the share's stage/<pid>/ and declare no row, so
 // the listing, the file count, the site and the change feed never see them;
 // one commit then makes every named file live and deletes the named files
@@ -37,8 +38,8 @@ const (
 	// publishMaxFiles bounds the files one commit makes live, and the files
 	// it deletes, each: the client's per-share cap (core/api.ShareMaxFiles).
 	publishMaxFiles = 20000
-	// publishMaxOpen bounds the publishes one owner holds open across
-	// their shares (sharefs.OpenPublishes counts them).
+	// publishMaxOpen bounds the publishes open across one owner's shares,
+	// whoever opened them (sharefs.OpenPublishes counts them).
 	publishMaxOpen = 8
 	// publishCommitMaxBody bounds the commit's JSON body: 20,000 relpaths to
 	// make live and as many to delete, each with its base hash.
@@ -75,38 +76,39 @@ func publishParam(r *http.Request) (string, bool) {
 	return q.Get("publish"), true
 }
 
-// publishOf refuses (no-such-publish) unless pid is a publish u opened on
-// share v and still open. An inbox never holds one.
-func (h *handler) publishOf(v shareView, u metadb.User, pid string) error {
+// publishOf refuses (no-such-publish) unless pid is a publish still open on
+// share v that caller opened, or caller is v's owner: a publish is named by
+// those two alone. An inbox never holds one.
+func (h *handler) publishOf(v shareView, caller metadb.User, pid string) error {
 	if v.Inbox || !shareid.ValidPublishID(pid) {
 		return errNoSuchPublish
 	}
-	owner, err := h.fs.StageOwner(v.ID, pid)
-	if err != nil || owner != u.Username {
+	opener, err := h.fs.StageOpener(v.ID, pid)
+	if err != nil || (opener != caller.Username && caller.Username != v.Owner) {
 		return errNoSuchPublish
 	}
 	return nil
 }
 
-// stagingRefusal is what a staged upload of rel into publish pid is refused
-// before its first byte: the publish itself, one whose commit journal
-// remains, a text share, and a name a linked source of the share already
-// lists.
-func (h *handler) stagingRefusal(v shareView, u metadb.User, pid, rel string) error {
-	if err := h.stageableRefusal(v, u, pid); err != nil {
+// stagingRefusal is what caller's staged upload of rel into publish pid is
+// refused before its first byte: the publish itself (publishOf), one whose
+// commit journal remains, a text share, and a name a linked source of the
+// share already lists.
+func (h *handler) stagingRefusal(v shareView, caller metadb.User, pid, rel string) error {
+	if err := h.stageableRefusal(v, caller, pid); err != nil {
 		return err
 	}
 	return h.sourceNameRefusal(v, rel)
 }
 
-// stageableRefusal is what any staged upload into publish pid is refused:
-// the publish itself, one whose commit journal remains (its rows may
-// already name what is staged, so 409 conflict until the housekeeping or
-// boot pass finishes it, as its commit and abort answer), and a text
-// share. The file layer re-checks the journal under each part's lock
-// (sharefs.ErrStageCommitting).
-func (h *handler) stageableRefusal(v shareView, u metadb.User, pid string) error {
-	if err := h.publishOf(v, u, pid); err != nil {
+// stageableRefusal is what any staged upload by caller into publish pid is
+// refused: the publish itself (publishOf), one whose commit journal remains
+// (its rows may already name what is staged, so 409 conflict until the
+// housekeeping or boot pass finishes it, as its commit and abort answer),
+// and a text share. The file layer re-checks the journal under each part's
+// lock (sharefs.ErrStageCommitting).
+func (h *handler) stageableRefusal(v shareView, caller metadb.User, pid string) error {
+	if err := h.publishOf(v, caller, pid); err != nil {
 		return err
 	}
 	if _, held, err := h.fs.ReadJournal(v.ID, pid); held || err != nil {
@@ -179,15 +181,16 @@ func (p *publishLocks) lock(id, pid string) func() {
 }
 
 // publishOpen answers POST /api/shares/{id}/publishes: a new publish on the
-// caller's share, 201 {"publish":"<pid>"}. The body is {} or empty. An
-// inbox is refused publish-inbox, a text share text-share, and an owner
-// already holding publishMaxOpen open publishes publish-limit.
+// share, opened by its owner or a grantee holding Add or Edit and counted
+// against the owner, 201 {"publish":"<pid>"}. The body is {} or empty. An
+// inbox is refused publish-inbox, a text share text-share, and a share whose
+// owner already holds publishMaxOpen open publishes publish-limit.
 func (h *handler) publishOpen(w http.ResponseWriter, r *http.Request) {
-	v, a, ok := h.shareForReq(w, r, rightOwner, h.viewMeta)
+	v, a, ok := h.shareForReq(w, r, rightWrite, h.viewMeta)
 	if !ok {
 		return
 	}
-	u := a.Caller
+	owner := a.OwnerUser.Username
 	var in struct{}
 	if !decodeOptionalJSONBody(w, r, 1<<10, &in) {
 		return
@@ -207,13 +210,17 @@ func (h *handler) publishOpen(w http.ResponseWriter, r *http.Request) {
 	// One open at a time, so two cannot both pass the count.
 	h.publishOpenMu.Lock()
 	defer h.publishOpenMu.Unlock()
-	if h.fs.OpenPublishes(u.Username) >= publishMaxOpen {
+	if h.fs.OpenPublishes(owner) >= publishMaxOpen {
+		who := "this account already has "
+		if !a.Owner {
+			who = "this share's owner already has "
+		}
 		writeErrorCode(w, http.StatusConflict, "publish-limit",
-			"this account already has "+strconv.Itoa(publishMaxOpen)+" publishes open: commit or abort one first")
+			who+strconv.Itoa(publishMaxOpen)+" publishes open: commit or abort one first")
 		return
 	}
 	pid := shareid.NewPublishID()
-	if err := h.fs.OpenStage(v.ID, pid, u.Username); err != nil {
+	if err := h.fs.OpenStage(v.ID, pid, owner, a.Caller.Username); err != nil {
 		writeRefusal(w, err)
 		return
 	}
@@ -227,18 +234,18 @@ func (h *handler) publishOpen(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]string{"publish": pid})
 }
 
-// publishAbort answers DELETE /api/shares/{id}/publishes/{pid}: 204 once
-// everything staged in the publish is removed. A publish whose commit
-// journal remains (its rows committed, its renames stopped by an error) is
-// not removed: the housekeeping or boot pass finishes it.
+// publishAbort answers DELETE /api/shares/{id}/publishes/{pid}, by the
+// publish's opener or the share's owner: 204 once everything staged in the
+// publish is removed. A publish whose commit journal remains (its rows
+// committed, its renames stopped by an error) is not removed: the
+// housekeeping or boot pass finishes it.
 func (h *handler) publishAbort(w http.ResponseWriter, r *http.Request) {
-	v, a, ok := h.shareForReq(w, r, rightOwner, h.viewMeta)
+	v, a, ok := h.shareForReq(w, r, rightWrite, h.viewMeta)
 	if !ok {
 		return
 	}
-	u := a.Caller
 	pid := r.PathValue("pid")
-	if err := h.publishOf(v, u, pid); err != nil {
+	if err := h.publishOf(v, a.Caller, pid); err != nil {
 		writeRefusal(w, err)
 		return
 	}
@@ -285,19 +292,28 @@ type publishCommitIn struct {
 // leaves the publish open to be committed again. A rename that fails after
 // the rows keeps the journal and the stage for the housekeeping pass (or
 // the boot pass) to finish.
+//
+// The publish's opener or the share's owner commits it. A grantee's commit
+// is held to their switches as a whole: a delete without Delete is refused
+// before anything else, and the transaction refuses a path to make live that
+// holds a committed file without Edit, and any other without Add
+// (metadb.PublishFilesAs), all 403 not-allowed with nothing applied.
 func (h *handler) publishCommit(w http.ResponseWriter, r *http.Request) {
-	v, a, ok := h.shareForReq(w, r, rightOwner, h.viewMeta)
+	v, a, ok := h.shareForReq(w, r, rightWrite, h.viewMeta)
 	if !ok {
 		return
 	}
-	u := a.Caller
 	pid := r.PathValue("pid")
-	if err := h.publishOf(v, u, pid); err != nil {
+	if err := h.publishOf(v, a.Caller, pid); err != nil {
 		writeRefusal(w, err)
 		return
 	}
 	var in publishCommitIn
 	if !decodeJSONBody(w, r, publishCommitMaxBody, &in) {
+		return
+	}
+	if len(in.Delete) > 0 && !a.has(rightDelete) {
+		writeRefusal(w, metadb.ErrNotAllowed)
 		return
 	}
 	plan, err := h.planCommit(v, in)
@@ -343,7 +359,7 @@ func (h *handler) publishCommit(w http.ResponseWriter, r *http.Request) {
 	}
 	swap := func() error {
 		var err error
-		res, err = h.db.PublishFiles(v.ID, commits, deletes, base)
+		res, err = h.db.PublishFilesAs(v.ID, commits, deletes, base, a.commitRights())
 		if err != nil {
 			if rerr := h.fs.RemoveJournal(v.ID, pid); rerr != nil {
 				log.Printf("publish %s/%s: removing the journal of a refused commit: %v", v.ID, pid, rerr)
@@ -400,15 +416,28 @@ func (h *handler) publishCommit(w http.ResponseWriter, r *http.Request) {
 	for _, f := range res.Deleted {
 		h.fs.RemoveThumb(v.ID, f.Slug)
 	}
+	if !a.Owner {
+		first := func(fs []metadb.File) string {
+			if len(fs) == 0 {
+				return ""
+			}
+			return fs[0].Path
+		}
+		h.noteGranteeFiles(a, v.ID, metadb.ShareEventUpload, len(res.Files), first(res.Files))
+		h.noteGranteeFiles(a, v.ID, metadb.ShareEventDelete, len(res.Deleted), first(res.Deleted))
+	}
 	full, err := h.view(v.ID)
 	if err != nil {
 		writeRefusal(w, err)
 		return
 	}
-	out := h.resolvedRow(full)
-	if pw := h.readablePassword(full.Share); pw != "" {
-		out.Password = pw
-		w.Header().Set("Cache-Control", "no-store")
+	// The password is the owner's alone, as on GET /api/shares/{id}.
+	out := h.rowFor(full, a)
+	if a.Owner {
+		if pw := h.readablePassword(full.Share); pw != "" {
+			out.Password = pw
+			w.Header().Set("Cache-Control", "no-store")
+		}
 	}
 	type published struct {
 		Files   int `json:"files"`
@@ -492,8 +521,9 @@ func (h *handler) planCommit(v shareView, in publishCommitIn) (commitPlan, error
 }
 
 // uploadStaged stages one chunk of a ranged upload into publish pid, or a
-// whole empty file. Admission is a plain upload's, with every byte the
-// owner's open publishes hold charged beside the committed ones: the quota
+// whole empty file. Admission is a plain upload's against the share's owner
+// (p.u), with every byte the owner's open publishes hold charged beside the
+// committed ones: the quota
 // as an advisory check per chunk (stagedRoom), the disk per chunk. A new
 // path past the publish's file cap is refused 409 publish-limit. The chunk
 // that fills the last gap records the file's digest and type

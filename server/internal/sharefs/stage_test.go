@@ -26,7 +26,7 @@ func store(t *testing.T, f *FS, rel, body string) {
 func openStage(t *testing.T, f *FS) string {
 	t.Helper()
 	pid := shareid.NewPublishID()
-	if err := f.OpenStage(testID, pid, "alice"); err != nil {
+	if err := f.OpenStage(testID, pid, "alice", "alice"); err != nil {
 		t.Fatalf("OpenStage: %v", err)
 	}
 	return pid
@@ -217,7 +217,7 @@ func TestAStagedWriteNeedsAnOpenStage(t *testing.T) {
 		if f.StageExists(testID, bad) {
 			t.Fatalf("StageExists(%q)", bad)
 		}
-		if err := f.OpenStage(testID, bad, "alice"); !errors.Is(err, ErrBadPath) {
+		if err := f.OpenStage(testID, bad, "alice", "alice"); !errors.Is(err, ErrBadPath) {
 			t.Fatalf("OpenStage(%q) = %v, want ErrBadPath", bad, err)
 		}
 	}
@@ -632,5 +632,63 @@ func TestARetiredStageIsPurgedApart(t *testing.T) {
 	}
 	if exists(filepath.Join(shareDir(f, testID), retiredStageRel(again))) {
 		t.Fatal("the boot pass left a retired stage")
+	}
+}
+
+// A publish opened by someone the share is shared with records them beside
+// the owner its bytes count against; a fresh process reads both back, and an
+// owner file that names no opener reads as opened by the owner.
+func TestTheStagesOpenerSurvivesARestart(t *testing.T) {
+	dir := t.TempDir()
+	f, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	theirs, mine := shareid.NewPublishID(), shareid.NewPublishID()
+	if err := f.OpenStage(testID, theirs, "alice", "hank"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.OpenStage(testID, mine, "alice", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(shareDir(f, testID), stageDirName, mine, stageOwnerName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "opener") {
+		t.Fatalf("the owner's own publish records an opener: %s", data)
+	}
+	older := shareid.NewPublishID()
+	if err := os.MkdirAll(filepath.Join(shareDir(f, testID), stageDirName, older), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(shareDir(f, testID), stageDirName, older, stageOwnerName),
+		[]byte(`{"owner":"alice","created":"2026-11-19T10:00:00Z"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	g, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.Orphans(func(string) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ pid, opener string }{{theirs, "hank"}, {mine, "alice"}, {older, "alice"}} {
+		if got, err := g.StageOpener(testID, c.pid); err != nil || got != c.opener {
+			t.Fatalf("StageOpener(%s) = %q %v, want %q", c.pid, got, err, c.opener)
+		}
+		if got, err := g.StageOwner(testID, c.pid); err != nil || got != "alice" {
+			t.Fatalf("StageOwner(%s) = %q %v, want alice", c.pid, got, err)
+		}
+	}
+	if n := g.OpenPublishes("alice"); n != 3 {
+		t.Fatalf("alice has %d open publishes after the restart, want 3", n)
+	}
+	if n := g.OpenPublishes("hank"); n != 0 {
+		t.Fatalf("hank's publish counts as his own: %d", n)
+	}
+	if _, err := g.StageOpener(testID, shareid.NewPublishID()); !errors.Is(err, ErrNoStage) {
+		t.Fatalf("StageOpener of no publish: %v", err)
 	}
 }

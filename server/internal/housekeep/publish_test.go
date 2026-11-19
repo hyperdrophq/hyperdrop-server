@@ -31,7 +31,7 @@ func setupPublish(t *testing.T) *publishFixture {
 	x.upload(t, d.ID, "a.txt", "old a")
 	x.upload(t, d.ID, "b.txt", "old b")
 	pid := shareid.NewPublishID()
-	if err := x.fs.OpenStage(d.ID, pid, "alice"); err != nil {
+	if err := x.fs.OpenStage(d.ID, pid, "alice", "alice"); err != nil {
 		t.Fatal(err)
 	}
 	staged := map[string]sharefs.Staged{}
@@ -264,7 +264,7 @@ func TestTheEmptySweepSparesAShareBuiltByAPublish(t *testing.T) {
 	x := setup(t)
 	d := x.share(t, metadb.CreateOptions{})
 	pid := shareid.NewPublishID()
-	if err := x.fs.OpenStage(d.ID, pid, "alice"); err != nil {
+	if err := x.fs.OpenStage(d.ID, pid, "alice", "alice"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := x.fs.WriteStaged(d.ID, pid, "index.html", strings.NewReader("<p>")); err != nil {

@@ -71,7 +71,7 @@ func TestOpenPublishesAreCountedPerOwner(t *testing.T) {
 	const other = "mnpqrstuvw"
 	a1, a2, b1 := shareid.NewPublishID(), shareid.NewPublishID(), shareid.NewPublishID()
 	for _, s := range []struct{ id, pid, owner string }{{testID, a1, "alice"}, {other, a2, "alice"}, {testID, b1, "bob"}} {
-		if err := f.OpenStage(s.id, s.pid, s.owner); err != nil {
+		if err := f.OpenStage(s.id, s.pid, s.owner, s.owner); err != nil {
 			t.Fatal(err)
 		}
 	}

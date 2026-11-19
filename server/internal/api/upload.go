@@ -100,14 +100,16 @@ func (h *handler) declareOwn(id, rel string, size int64) (withdraw func(), err e
 	}, nil
 }
 
+// uploadFile answers PUT /api/shares/{id}/files/{path...}: the share's owner,
+// or a grantee holding Add or Edit, the path deciding which (pathRefusal).
+// Every room, admission and charge names the share's owner.
 func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	rel := relPathParam(r)
-	v, a, ok := h.shareForReq(w, r, rightOwner, h.viewCapped)
+	v, a, ok := h.shareForReq(w, r, rightWrite, h.viewCapped)
 	if !ok {
 		return
 	}
-	u := a.Caller
 	if err := h.copyRefusal(v); err != nil {
 		writeRefusal(w, err)
 		return
@@ -123,7 +125,7 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 	var replaces string
 	var replaceAll bool
 	if staged {
-		if err := h.stagingRefusal(v, u, pid, rel); err != nil {
+		if err := h.stagingRefusal(v, a.Caller, pid, rel); err != nil {
 			writeRefusal(w, err)
 			return
 		}
@@ -146,6 +148,10 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 		replaceAll = r.URL.Query().Get("replaceAll") == "1"
 		if replaces != "" && replaceAll {
 			writeError(w, http.StatusBadRequest, "replaces and replaceAll are mutually exclusive")
+			return
+		}
+		if err := replaceRefusal(a, replaces, replaceAll); err != nil {
+			writeRefusal(w, err)
 			return
 		}
 		if err := textShareRefusal(v, rel, textShareReplacing(v, replaces, replaceAll)); err != nil {
@@ -174,12 +180,45 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := uploadPut{id: id, rel: rel, session: session, replaces: replaces,
-		replaceAll: replaceAll, u: u, body: body}
+		replaceAll: replaceAll, u: a.OwnerUser, acc: a, body: body}
 	if staged {
 		h.uploadStaged(w, r, p, pid)
 		return
 	}
 	h.uploadRanged(w, r, p)
+}
+
+// replaceRefusal is what a grantee's upload is refused for the replace it
+// carries: ?replaces= removes the file it names, which Edit allows, and
+// ?replaceAll=1 every other file as well, which takes Edit and Delete.
+func replaceRefusal(a shareAccess, replaces string, replaceAll bool) error {
+	if (replaces != "" && !a.has(rightEdit)) || (replaceAll && !(a.has(rightEdit) && a.has(rightDelete))) {
+		return metadb.ErrNotAllowed
+	}
+	return nil
+}
+
+// pathRefusal is the check before a grantee's bytes for rel land in share
+// id: a path holding a committed file needs Edit, a new or pending one Add.
+// The commit decides it again in the transaction that decides overwrite
+// versus create (metadb.CommitInput.Rights); this spares the upload. It
+// reads nothing for the owner or for a grantee holding both switches.
+func (h *handler) pathRefusal(a shareAccess, id, rel string) error {
+	if a.Owner || (a.Rights.Add && a.Rights.Edit) {
+		return nil
+	}
+	f, err := h.db.File(id, rel)
+	if err != nil && !errors.Is(err, metadb.ErrNotFound) {
+		return err
+	}
+	need := rightEdit
+	if err != nil || f.Pending {
+		need = rightAdd
+	}
+	if !a.has(need) {
+		return metadb.ErrNotAllowed
+	}
+	return nil
 }
 
 // applyReplaces runs the ?replaces= slug transfer (or the ?replaceAll=1
@@ -271,15 +310,14 @@ func (h *handler) writeUploadDone(w http.ResponseWriter, f metadb.File) {
 func (h *handler) uploadStatus(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	rel := relPathParam(r)
-	v, a, ok := h.shareForReq(w, r, rightOwner, h.viewCapped)
+	v, a, ok := h.shareForReq(w, r, rightWrite, h.viewCapped)
 	if !ok {
 		return
 	}
-	u := a.Caller
 	// ?publish=<pid> asks inside an open publish (stagedStatus).
 	pid, staged := publishParam(r)
 	if staged {
-		if err := h.publishOf(v, u, pid); err != nil {
+		if err := h.publishOf(v, a.Caller, pid); err != nil {
 			writeRefusal(w, err)
 			return
 		}

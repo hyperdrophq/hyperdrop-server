@@ -40,7 +40,7 @@ func openFoldingVolume(t *testing.T, stored map[string]string) *foldingVolume {
 		v.upload(rel, body)
 	}
 	v.pid = shareid.NewPublishID()
-	if err := v.fs.OpenStage(v.id, v.pid, "alice"); err != nil {
+	if err := v.fs.OpenStage(v.id, v.pid, "alice", "alice"); err != nil {
 		t.Fatal(err)
 	}
 	return v

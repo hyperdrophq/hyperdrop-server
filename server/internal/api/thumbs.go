@@ -29,7 +29,9 @@ const thumbMaxBytes = 512 << 10
 const galleryMetaMaxBytes = 4 << 20
 
 // setThumb stores one file's gallery thumbnail:
-// PUT /api/shares/{id}/thumbs/{slug} with the raw JPEG as the body.
+// PUT /api/shares/{id}/thumbs/{slug} with the raw JPEG as the body, by the
+// share's owner or a grantee holding Add or Edit; its bytes count against
+// the owner's quota.
 //
 // The slug must name a file this share actually holds, which is what bounds
 // the number of thumbnails a share can accumulate: without it a client could
@@ -39,7 +41,7 @@ const galleryMetaMaxBytes = 4 << 20
 // bytes it will later serve to strangers, and "it is a JPEG because the route
 // says so" is not a check.
 func (h *handler) setThumb(w http.ResponseWriter, r *http.Request) {
-	v, _, ok := h.shareForReq(w, r, rightOwner, h.viewCapped)
+	v, _, ok := h.shareForReq(w, r, rightWrite, h.viewCapped)
 	if !ok {
 		return
 	}
@@ -396,9 +398,11 @@ func readSidecarTar(fs *sharefs.FS, w http.ResponseWriter, r *http.Request, shar
 	writeJSON(w, http.StatusOK, res)
 }
 
-// setThumbBatch takes a tar of <slug>.jpg entries.
+// setThumbBatch takes a tar of <slug>.jpg entries, from the share's owner or
+// a grantee holding Add or Edit; their bytes count against the owner's
+// quota.
 func (h *handler) setThumbBatch(w http.ResponseWriter, r *http.Request) {
-	v, _, ok := h.shareForReq(w, r, rightOwner, h.viewCapped)
+	v, _, ok := h.shareForReq(w, r, rightWrite, h.viewCapped)
 	if !ok {
 		return
 	}
