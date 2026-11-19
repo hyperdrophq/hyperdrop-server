@@ -1,0 +1,71 @@
+package metadb
+
+import (
+	"database/sql"
+	"errors"
+)
+
+// ProviderPasswordMarker is the password hash of an account that signs in
+// only through a company login. It is not a bcrypt hash, so no password
+// matches it (Authenticate answers ErrBadCredentials after the same work a
+// wrong password costs).
+const ProviderPasswordMarker = "!provider"
+
+// ErrProviderBound is a password, invite or role change refused because the
+// account signs in through a company login.
+var ErrProviderBound = errors.New("account signs in with a company login")
+
+// ProviderBoundError is ErrProviderBound carrying the label of the provider
+// the account is bound to, so a route can name it. errors.Is matches
+// ErrProviderBound.
+type ProviderBoundError struct{ Label string }
+
+func (e *ProviderBoundError) Error() string        { return ErrProviderBound.Error() }
+func (e *ProviderBoundError) Is(target error) bool { return target == ErrProviderBound }
+
+// SlackOnly reports whether the account's password hash is the marker: the
+// account has no password of its own. The name is the first provider's; it
+// means provider-only.
+func (u User) SlackOnly() bool { return u.PasswordHash == ProviderPasswordMarker }
+
+// boundTx reports whether the account has an identity at a company login.
+func boundTx(tx *sql.Tx, name string) (bool, error) {
+	var one int
+	err := tx.QueryRow(`SELECT 1 FROM user_identities WHERE username = ? LIMIT 1`, name).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// refuseBound answers a *ProviderBoundError when name is a bound,
+// non-admin account holding the marker, and nil otherwise (an unknown name
+// included: the caller's own lookup answers that).
+func refuseBound(tx *sql.Tx, name string) error {
+	var hash, role string
+	err := tx.QueryRow(`SELECT password_hash, role FROM users WHERE username = ?`, name).Scan(&hash, &role)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return refuseBoundRow(tx, name, hash, role)
+}
+
+func refuseBoundRow(tx *sql.Tx, name, hash, role string) error {
+	if hash != ProviderPasswordMarker || role == RoleAdmin {
+		return nil
+	}
+	bound, err := boundTx(tx, name)
+	if err != nil || !bound {
+		return err
+	}
+	var label string
+	err = tx.QueryRow(`SELECT p.label FROM user_identities i JOIN login_providers p ON p.id = i.provider_id
+		WHERE i.username = ? ORDER BY i.bound_at LIMIT 1`, name).Scan(&label)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	return &ProviderBoundError{Label: label}
+}

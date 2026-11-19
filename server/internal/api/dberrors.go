@@ -113,6 +113,8 @@ func refusalOf(err error) *refusal {
 		status, code = http.StatusNotFound, "device-link-invalid"
 	case errors.Is(err, metadb.ErrDeviceLinkWrongNumber):
 		status, code = http.StatusConflict, "device-link-wrong-number"
+	case errors.Is(err, metadb.ErrProviderBound):
+		status, code, msg = http.StatusConflict, "provider-bound", providerBoundMessage(err)
 	case errors.Is(err, metadb.ErrLastAdmin):
 		status, code = http.StatusConflict, "last-admin"
 	case errors.Is(err, metadb.ErrConflict):
@@ -125,6 +127,16 @@ func refusalOf(err error) *refusal {
 		return internalError(err)
 	}
 	return &refusal{status: status, code: code, msg: msg, extra: extra}
+}
+
+// providerBoundMessage names the provider the account signs in with, as the
+// error carries its label.
+func providerBoundMessage(err error) string {
+	var pb *metadb.ProviderBoundError
+	if errors.As(err, &pb) && pb.Label != "" {
+		return "This account signs in with " + pb.Label + "."
+	}
+	return "This account signs in with a company login."
 }
 
 // internalError is the 500 for an error no row above names. Its text can

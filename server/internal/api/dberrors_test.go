@@ -42,6 +42,7 @@ func TestRefusalOfMapsEverySentinelItOwns(t *testing.T) {
 		{metadb.ErrTOTPNotPending, http.StatusConflict, "totp-not-pending"},
 		{metadb.ErrTOTPAlreadyOn, http.StatusConflict, "totp-already-on"},
 		{metadb.ErrTOTPOff, http.StatusConflict, "totp-off"},
+		{metadb.ErrProviderBound, http.StatusConflict, "provider-bound"},
 		{metadb.ErrBadRequest, http.StatusBadRequest, ""},
 		{errors.New("disk on fire"), http.StatusInternalServerError, ""},
 	} {
@@ -101,5 +102,12 @@ func TestAnUnmappedErrorAnswersAReferenceNotItsText(t *testing.T) {
 	}
 	if !strings.Contains(logged.String(), "ref="+ref[1]+": constraint failed") {
 		t.Fatalf("the log does not hold the error under its reference: %q", logged.String())
+	}
+}
+
+func TestProviderBoundNamesTheProviderLabel(t *testing.T) {
+	r := refusalOf(fmt.Errorf("wrapped: %w", &metadb.ProviderBoundError{Label: "Example ID"}))
+	if r.status != http.StatusConflict || r.code != "provider-bound" || r.msg != "This account signs in with Example ID." {
+		t.Fatalf("refusal = %+v", *r)
 	}
 }

@@ -1775,6 +1775,7 @@ same store condition answers with the same status and code on every route that m
 | `invite-invalid` | 404 | An invite that is unknown, spent or expired. |
 | `invite-needs-code` | 403 | An invite for an account with a second factor: sign in with the password and a code. |
 | `last-admin` | 409 | The change would leave the server without an active, or a never-expiring, administrator. |
+| `provider-bound` | 409 | The account signs in through a company login, so a password, an invite or a promotion without a password is refused. |
 | `linked-filter-too-big` | 413 | A linked share's filters would hold more than 20,000 paths. |
 | `live-share-ended` | 404 | Resuming a live share that ended or is not the caller's. |
 | `live-share-resume-mismatch` | 409 | Resuming a live share with a manifest that differs. |

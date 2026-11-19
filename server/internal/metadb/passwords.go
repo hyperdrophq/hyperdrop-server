@@ -47,7 +47,12 @@ func CheckChosenPassword(pw string) error {
 // GeneratePassword returns 16 random base58 characters.
 func GeneratePassword() string { return shareid.RandomBase58(16) }
 
+// setPassword sets name's password, refused with ErrProviderBound for a
+// bound non-admin account that holds the marker.
 func setPassword(tx *sql.Tx, name, password string, revokeTokens bool) error {
+	if err := refuseBound(tx, name); err != nil {
+		return err
+	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), BcryptCost)
 	if err != nil {
 		return err
@@ -122,6 +127,10 @@ func (db *DB) Authenticate(name, password string) (User, error) {
 	}
 	if err != nil {
 		return User{}, err
+	}
+	if u.SlackOnly() {
+		dummyCompare(BcryptCost, password)
+		return User{}, ErrBadCredentials
 	}
 	if bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(password)) != nil {
 		if cost, err := bcrypt.Cost([]byte(u.PasswordHash)); err == nil {

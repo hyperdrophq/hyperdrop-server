@@ -274,6 +274,11 @@ func writeSettings(tx *sql.Tx, name string, s Settings) error {
 		if !ValidRole(*s.Role) {
 			return fmt.Errorf("%w: role %q", ErrBadRequest, *s.Role)
 		}
+		if *s.Role == RoleAdmin && s.Password == nil {
+			if err := refuseBound(tx, name); err != nil {
+				return err
+			}
+		}
 		if err := set("role", *s.Role); err != nil {
 			return err
 		}
