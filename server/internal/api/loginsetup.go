@@ -164,7 +164,7 @@ func pickMessage(name, server, provider, signIn string) string {
 // login creates accounts on its own.
 func announcementText(server, provider, signIn string) string {
 	return "Our HyperDrop server " + server + " now works with " + provider + ". Open " + signIn +
-		" and choose Sign in with " + provider + ". Already have a HyperDrop account? Choose I already have an account."
+		" and choose Continue with " + provider + ". Already have a HyperDrop account? Choose I already have an account."
 }
 
 // setupRequest is the text an administrator sends whoever creates the
