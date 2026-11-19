@@ -43,6 +43,8 @@ func TestRefusalOfMapsEverySentinelItOwns(t *testing.T) {
 		{metadb.ErrTOTPAlreadyOn, http.StatusConflict, "totp-already-on"},
 		{metadb.ErrTOTPOff, http.StatusConflict, "totp-off"},
 		{metadb.ErrProviderBound, http.StatusConflict, "provider-bound"},
+		{metadb.ErrTeamsOff, http.StatusNotFound, "teams-off"},
+		{metadb.ErrProviderOn, http.StatusConflict, "provider-on"},
 		{metadb.ErrBadRequest, http.StatusBadRequest, ""},
 		{errors.New("disk on fire"), http.StatusInternalServerError, ""},
 	} {

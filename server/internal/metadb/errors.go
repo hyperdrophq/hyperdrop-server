@@ -53,6 +53,13 @@ var (
 	ErrNoAccess       = errors.New("this person has no access to this server")
 )
 
+// ErrTeamsOff is a Teams-only action asked of a server whose Teams switch is
+// off. ErrProviderOn is Teams turned off while a company login is enabled.
+var (
+	ErrTeamsOff   = errors.New("this server is not set up for Teams")
+	ErrProviderOn = errors.New("a company login is on: turn it off before turning Teams off")
+)
+
 // ErrDeviceLinkInvalid is a device link that is unknown, expired, burned,
 // spent, or claimed a second time: one answer, so a guess learns nothing.
 // ErrDeviceLinkWrongNumber is the approval that burned its link.

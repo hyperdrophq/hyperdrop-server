@@ -224,6 +224,7 @@ func (h *handler) routes() http.Handler {
 	// binary verifies.
 	mux.Handle("GET /api/server/settings", h.admin(h.serverSettings))
 	mux.Handle("PATCH /api/server/settings", h.admin(h.patchServerSettings))
+	mux.Handle("POST /api/server/teams", h.admin(h.postTeams))
 	// Installing the web client's bundle by hand (webswitch.go), for a box
 	// that cannot reach the web manifest: the archive is the body, verified
 	// against the web release keys like a fetched one.

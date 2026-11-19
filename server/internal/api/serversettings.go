@@ -26,6 +26,8 @@ type serverSettingsOut struct {
 	// DesktopSignIn is whether a computer may sign in with a phone
 	// (desktopsignin.go).
 	DesktopSignIn bool `json:"desktopSignIn"`
+	// Teams is whether this server is set up for Teams (teams.go).
+	Teams bool `json:"teams"`
 	// RequireTwoFactor is whether every account signing in owes a second
 	// factor (requiretwofactor.go); absent while it is off.
 	RequireTwoFactor bool `json:"requireTwoFactor,omitempty"`
@@ -64,6 +66,7 @@ func (h *handler) settings() serverSettingsOut {
 	out := settingsOut(h.updates.Facts())
 	out.WebApp = h.webAppSettings()
 	out.DesktopSignIn = h.desktopSignInOn()
+	out.Teams = h.teamsOnNow()
 	_, out.RequireTwoFactor = h.requireTwoFactorSince()
 	if changes, err := h.db.DomainChanges(time.Now()); err == nil {
 		for _, c := range changes {

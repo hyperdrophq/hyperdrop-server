@@ -1146,7 +1146,13 @@ func TestThePreviousReleaseServesAVolumeWithSharingTables(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	kept, err := db.CreateShare(CreateOptions{Name: "Kept", Owner: "alice",
+		Files: []PendingFile{{Path: "kept.txt", Size: 2}}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, q := range []string{
+		`UPDATE shares SET grant_gen = 5 WHERE id = '` + kept.ID + `'`,
 		`INSERT INTO groups (id, name, name_fold, builtin, enabled, provider_id, external_id, created_by, created_at)
 			VALUES ('g1', 'Team', 'team', NULL, 1, NULL, 'ext1', 'alice', 1700000000000000000)`,
 		`INSERT INTO group_members (group_id, username, added_at, added_by) VALUES ('g1', 'alice', 1700000000000000001, 'alice'), ('g1', 'bob', 1700000000000000002, 'alice')`,
@@ -1174,7 +1180,7 @@ func TestThePreviousReleaseServesAVolumeWithSharingTables(t *testing.T) {
 	if page, err := prev.List(prevrelease.ListQuery{Owner: "bob"}); err != nil || len(page.Shares) != 0 {
 		t.Fatalf("server %s lists %d shares for the grantee: %v", prevrelease.Version, len(page.Shares), err)
 	}
-	if page, err := prev.List(prevrelease.ListQuery{Owner: "alice"}); err != nil || len(page.Shares) != 1 {
+	if page, err := prev.List(prevrelease.ListQuery{Owner: "alice"}); err != nil || len(page.Shares) != 2 {
 		t.Fatalf("server %s lists %d shares for the owner: %v", prevrelease.Version, len(page.Shares), err)
 	}
 	if err := prev.DeleteUser("bob"); err != nil {
@@ -1203,6 +1209,10 @@ func TestThePreviousReleaseServesAVolumeWithSharingTables(t *testing.T) {
 	if err := prev.DeleteShare(share.ID); err != nil {
 		t.Fatalf("server %s deletes the share: %v", prevrelease.Version, err)
 	}
+	if _, err := prev.CreateShare(prevrelease.CreateOptions{Name: "Written", Owner: "alice",
+		Files: []prevrelease.PendingFile{{Path: "w.txt", Size: 2}}}); err != nil {
+		t.Fatalf("server %s creates a share: %v", prevrelease.Version, err)
+	}
 	if err := prev.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -1218,6 +1228,12 @@ func TestThePreviousReleaseServesAVolumeWithSharingTables(t *testing.T) {
 	}
 	if n := countRows(t, db, `SELECT count(*) FROM groups WHERE id = 'g1'`); n != 1 {
 		t.Fatalf("the group is gone")
+	}
+	if n := countRows(t, db, `SELECT grant_gen FROM shares WHERE id = ?`, kept.ID); n != 5 {
+		t.Fatalf("grant_gen of a share server %s kept = %d, want 5", prevrelease.Version, n)
+	}
+	if n := countRows(t, db, `SELECT count(*) FROM shares WHERE name = 'Written' AND COALESCE(grant_gen, 0) = 0`); n != 1 {
+		t.Fatalf("a share server %s wrote does not read grant_gen 0", prevrelease.Version)
 	}
 	if n := countRows(t, db, `SELECT count(*) FROM pragma_foreign_key_check`); n != 0 {
 		t.Fatalf("foreign_key_check: %d dangling", n)

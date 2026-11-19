@@ -1,0 +1,68 @@
+package metadb
+
+import (
+	"database/sql"
+	"time"
+)
+
+// teamsSetting is the meta setting holding the Teams switch; absent or any
+// value but "1" reads as off, so a volume that never heard of Teams is a
+// simple server.
+const teamsSetting = "teams"
+
+// TeamsOn reports whether this server is set up for Teams.
+func (db *DB) TeamsOn() (bool, error) {
+	v, ok, err := db.Setting(teamsSetting)
+	return ok && v == "1", err
+}
+
+// TurnTeamsOn switches Teams on in one transaction: it creates the Everyone
+// group (enabled per everyone) when absent and adds every listed account and
+// every admin to it, as added by `by`. A listed name that is no account
+// refuses the whole call with ErrUserNotFound and writes nothing. Turning on
+// again adds the listed accounts and removes nobody; Everyone keeps its
+// enabled state.
+func (db *DB) TurnTeamsOn(everyone bool, team []string, by string, now time.Time) error {
+	return db.write(func(tx *sql.Tx) error {
+		members := append([]string(nil), team...)
+		for _, u := range team {
+			var n int
+			if err := tx.QueryRow(`SELECT count(*) FROM users WHERE username = ?`, u).Scan(&n); err != nil {
+				return err
+			}
+			if n == 0 {
+				return ErrUserNotFound
+			}
+		}
+		admins, err := queryStrings(tx, `SELECT username FROM users WHERE role = ?`, RoleAdmin)
+		if err != nil {
+			return err
+		}
+		members = append(members, admins...)
+		if err := setMeta(tx, settingPrefix+teamsSetting, "1"); err != nil {
+			return err
+		}
+		return seedEveryone(tx, everyone, members, by, now)
+	})
+}
+
+// TurnTeamsOff switches Teams off in one transaction and adds 1 to every
+// share's grant_gen, which ends the access named grants gave. It is refused
+// with ErrProviderOn while any company login is enabled. Accounts, groups,
+// members and grants stay as they are.
+func (db *DB) TurnTeamsOff(now time.Time) error {
+	return db.write(func(tx *sql.Tx) error {
+		var on int
+		if err := tx.QueryRow(`SELECT count(*) FROM login_providers WHERE enabled = 1`).Scan(&on); err != nil {
+			return err
+		}
+		if on > 0 {
+			return ErrProviderOn
+		}
+		if _, err := tx.Exec(`DELETE FROM meta WHERE key = ?`, settingPrefix+teamsSetting); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`UPDATE shares SET grant_gen = COALESCE(grant_gen, 0) + 1`)
+		return err
+	})
+}

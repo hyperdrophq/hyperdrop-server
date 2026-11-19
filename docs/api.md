@@ -1333,6 +1333,7 @@ shares.
 |---|---|
 | `GET /api/server/settings` | Admin. `{"autoUpdate","selfUpdate","updateAvailable","desktopSignIn"}` (plus `"requireTwoFactor":true` while that switch is on), plus when known `latest` (the newest released version), `checkedAt`, `failed:{"version","reason","at"}`, `lastAutoUpdate:{"from","to","at"}` (for 14 days) and `notices:[{"key","title","body"}]`, the update reminders due now. `selfUpdate` is what the server will do: `on` (it installs releases itself), `off` (an administrator turned that off), `failed` (the newest release failed to install), `manual` (it cannot install on its own: no root updater, the release check is off, or the build is not official) or `nas` (Package Center updates it). `webApp` is the [web client](#the-web-client): `{"enabled","installed"}`, plus when known `version` and `build` (the installed bundle), `latest` (the version the last read of the web manifest picked, or the current install's when that is newer and still served), `checkedAt` and `failed` (why the last fetch failed). `desktopSignIn` is whether a computer may [sign in with a phone](#signing-a-computer-in-with-a-phone): `true` unless an administrator turned it off. `domainChanges` (omitted when empty) lists the moves of the server's address in the last 7 days, at most 8, oldest first, each `{"key","title","body","at"}`. |
 | `PATCH /api/server/settings` `{"autoUpdate":bool,"webApp":bool,"desktopSignIn":bool,"requireTwoFactor":bool}` | Admin. `requireTwoFactor` turns on the rule that any account without a confirmed second factor that signs in after the switch is turned on must enrol first (devices signed in earlier keep working; off lifts it at once). The body carries the caller's own `currentPassword` and `totp` (headers `X-HyperDrop-Password` and `X-HyperDrop-TOTP` on the web route), required; a refusal the request would get anyway comes first and spends no code. Any field may be left out, not all of them. → the `GET` document. Turning `autoUpdate` on clears a recorded failure and checks at once. Turning `webApp` off signs every web session out; turning it on fetches the web manifest at once. Turning `desktopSignIn` off drops every computer's sign-in request waiting. A body that names none or is otherwise malformed → `400 invalid`; `autoUpdate` on a Synology package, a server that cannot install on its own, or a build that is not official → `409 self-update-unavailable`, and then no switch moves. `webApp` and `desktopSignIn` switch on every server. |
+| `POST /api/server/teams` `{"on":bool,"everyone":bool,"team":["<username>",…]}` | Admin, with the caller's own `currentPassword` and `totp`. The one switch between a simple server and Teams. On creates the Everyone group when absent (enabled per `everyone`) and adds the listed accounts and every admin to it, in one transaction; an unknown name is `404 user-not-found` and nothing is written. Off is `409 provider-on` while a company login is enabled, else it clears the switch and ends the access named grants gave, deleting no account, group, member or grant. Answers the `GET /api/server/settings` document, which carries `teams`. |
 | `POST /api/server/update` | Admin, never judged against the version window (it is how a server that is too old is fixed). The body is the new server binary, uncompressed, at most 256 MiB. Headers: `X-HyperDrop-Password` and `X-HyperDrop-TOTP` (the step-up, carried in headers because the body is the binary), `X-HyperDrop-Signature` (the release signature file, standard base64), and optionally `X-HyperDrop-Arch`. → `202 {"staged":true,"bytes","startedAt"}`; the swap, the restart and the health check happen after the response, so watch `GET /api/health` for the new `version`. |
 
 `POST /api/server/update` refuses, in this order: no update directory here →
@@ -1795,6 +1796,7 @@ same store condition answers with the same status and code on every route that m
 | `password-too-short` | 400 | A chosen password, a share's included, under 8 bytes. |
 | `path-taken` | 400 | A file or folder already stands at the destination, or a linked source lists that name. |
 | `provider-bound` | 409 | The account signs in through a company login, so a password, an invite or a promotion without a password is refused. |
+| `provider-on` | 409 | `POST /api/server/teams` `{"on":false}` while a company login is enabled. |
 | `publish-conflict` | 409 | An atomic publish's commit whose `base` hash no longer matches, or whose `delete` path is not a stored file; the answer lists the paths under `conflicts` and nothing changed. |
 | `publish-inbox` | 409 | `POST /api/shares/{id}/publishes` on a Receive Inbox. |
 | `publish-incomplete` | 409 | An atomic publish's commit naming a path with no finished staged upload; the answer lists them under `missing` and nothing changed. |
@@ -1821,6 +1823,7 @@ same store condition answers with the same status and code on every route that m
 | `source-too-big-to-fix` | 400 | Fixing a source whose walk passes 10,000 entries. |
 | `speedtest-busy` | 429 | Another upload probe is running. |
 | `step-up-required` | 403 | The call needs the caller's current password (and code). |
+| `teams-off` | 404 | A route that exists only on a Teams server, asked while Teams is off. |
 | `text-share` | 409 | A text share takes no second file, delete, folder, move, page, gallery, listing or server folder. |
 | `text-not-utf8` | 409 | `GET /api/shares/{id}/text`: the text share's file is not UTF-8. |
 | `text-too-large` | 413 | `GET /api/shares/{id}/text`: the text share's file is over 256 KiB. |
@@ -1919,6 +1922,7 @@ administrator.
 | `POST /api/server/update/latest` | admin | [Updating the server](#updating-the-server) |
 | `GET /api/server/settings` | admin | [Updating the server](#updating-the-server) |
 | `PATCH /api/server/settings` | admin | [Updating the server](#updating-the-server) |
+| `POST /api/server/teams` | admin | [Updating the server](#updating-the-server) |
 | `PUT /api/server/web` | admin | [The web client](#the-web-client) |
 | `POST /api/shares` | token | [Creating a share](#creating-a-share) |
 | `GET /api/shares` | token | [Listing shares](#listing-shares) |

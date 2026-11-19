@@ -17,13 +17,13 @@ func seedEveryone(tx *sql.Tx, enabled bool, members []string, by string, now tim
 	if enabled {
 		on = 1
 	}
-	if _, err := tx.Exec(`INSERT OR IGNORE INTO groups (id, name, name_fold, builtin, enabled, created_by, created_at)
-		VALUES (?, 'Everyone', 'everyone', 'everyone', ?, ?, ?)`, EveryoneID, on, by, toNS(now)); err != nil {
+	if _, err := tx.Exec(`INSERT INTO groups (id, name, name_fold, builtin, enabled, created_by, created_at)
+		VALUES (?, 'Everyone', 'everyone', 'everyone', ?, ?, ?) ON CONFLICT(id) DO NOTHING`, EveryoneID, on, by, toNS(now)); err != nil {
 		return err
 	}
 	for _, u := range members {
-		if _, err := tx.Exec(`INSERT OR IGNORE INTO group_members (group_id, username, added_at, added_by)
-			VALUES (?, ?, ?, ?)`, EveryoneID, u, toNS(now), by); err != nil {
+		if _, err := tx.Exec(`INSERT INTO group_members (group_id, username, added_at, added_by)
+			VALUES (?, ?, ?, ?) ON CONFLICT(group_id, username) DO NOTHING`, EveryoneID, u, toNS(now), by); err != nil {
 			return err
 		}
 	}

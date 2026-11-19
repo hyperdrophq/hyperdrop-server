@@ -115,6 +115,10 @@ func refusalOf(err error) *refusal {
 		status, code = http.StatusConflict, "device-link-wrong-number"
 	case errors.Is(err, metadb.ErrProviderBound):
 		status, code, msg = http.StatusConflict, "provider-bound", providerBoundMessage(err)
+	case errors.Is(err, metadb.ErrTeamsOff):
+		status, code, msg = http.StatusNotFound, "teams-off", "This server is not set up for Teams."
+	case errors.Is(err, metadb.ErrProviderOn):
+		status, code, msg = http.StatusConflict, "provider-on", "A company login is on. Turn it off before turning Teams off."
 	case errors.Is(err, metadb.ErrLastAdmin):
 		status, code = http.StatusConflict, "last-admin"
 	case errors.Is(err, metadb.ErrConflict):
