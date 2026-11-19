@@ -96,6 +96,10 @@ func DecodeComputerKey(text string) (ComputerKey, error) {
 	if !ok {
 		return ComputerKey{}, fmt.Errorf("%w: not a computer's sign-in code", ErrInvalid)
 	}
+	// The decoder skips line breaks, which the alphabet does not hold.
+	if strings.ContainsAny(body, "\r\n") {
+		return ComputerKey{}, fmt.Errorf("%w: the code is not base64url", ErrInvalid)
+	}
 	raw, err := base64.RawURLEncoding.Strict().DecodeString(body)
 	if err != nil {
 		return ComputerKey{}, fmt.Errorf("%w: the code is not base64url", ErrInvalid)
