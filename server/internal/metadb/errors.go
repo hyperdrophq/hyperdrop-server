@@ -60,6 +60,14 @@ var (
 	ErrProviderOn = errors.New("a company login is on: turn it off before turning Teams off")
 )
 
+// The refusals of group management. ErrGroupExists is a name another group
+// holds, compared case-folded; ErrBuiltinGroup is a rename or delete of the
+// built-in Everyone group.
+var (
+	ErrGroupExists  = errors.New("a group with this name already exists")
+	ErrBuiltinGroup = errors.New("the Everyone group cannot be renamed or deleted")
+)
+
 // ErrDeviceLinkInvalid is a device link that is unknown, expired, burned,
 // spent, or claimed a second time: one answer, so a guess learns nothing.
 // ErrDeviceLinkWrongNumber is the approval that burned its link.

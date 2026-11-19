@@ -1,0 +1,511 @@
+package metadb
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// teamsServer is teamsFixture with Teams on: root (admin), alice, bob and
+// carol all in Everyone, which is enabled per everyone.
+func teamsServer(t *testing.T, everyone bool) *DB {
+	t.Helper()
+	db := teamsFixture(t)
+	if err := db.TurnTeamsOn(everyone, []string{"alice", "bob", "carol"}, "root", at); err != nil {
+		t.Fatal(err)
+	}
+	return db
+}
+
+func mustGroup(t *testing.T, db *DB, name string, members ...string) Group {
+	t.Helper()
+	g, err := db.CreateGroup(name, "root", at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range members {
+		if err := db.AddGroupMember(g.ID, m, "root", at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return g
+}
+
+// grantToGroup stores a group grant on the share the way a granting
+// transaction leaves it, without the journal rows.
+func grantToGroup(t *testing.T, db *DB, shareID, groupID string) {
+	t.Helper()
+	execRaw(t, db, `INSERT INTO share_group_grants(share_id, group_id, can_add, can_edit, can_delete, can_share, granted_by, granted_at)
+		VALUES(?, ?, 0, 0, 0, 0, 'root', 1)`, shareID, groupID)
+}
+
+func grantGen(t *testing.T, db *DB, shareID string) int {
+	t.Helper()
+	return countRows(t, db, `SELECT coalesce(grant_gen, 0) FROM shares WHERE id = ?`, shareID)
+}
+
+// journal is every grant_changes row after seq, as "grantee share kind".
+func journal(t *testing.T, db *DB, after int) []string {
+	t.Helper()
+	rows, err := db.w.Query(`SELECT grantee, share_id, kind FROM grant_changes WHERE seq > ? ORDER BY seq`, after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var g, s, k string
+		if err := rows.Scan(&g, &s, &k); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, fmt.Sprintf("%s %s %s", g, s, k))
+	}
+	return out
+}
+
+func journalHead(t *testing.T, db *DB) int {
+	t.Helper()
+	return countRows(t, db, `SELECT coalesce(max(seq), 0) FROM grant_changes`)
+}
+
+func groupIDs(gs []Group) []string {
+	out := make([]string, len(gs))
+	for i, g := range gs {
+		out[i] = g.ID
+	}
+	return out
+}
+
+func memberNames(t *testing.T, db *DB, id string) []string {
+	t.Helper()
+	ps, err := db.GroupMembers(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make([]string, len(ps))
+	for i, p := range ps {
+		out[i] = p.Username
+	}
+	return out
+}
+
+func TestGroupNamesAreUniqueIgnoringCase(t *testing.T) {
+	db := teamsServer(t, true)
+	g, err := db.CreateGroup("  Design ", "root", at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.Name != "Design" || g.Builtin != "" || !g.Enabled || g.CreatedBy != "root" || !g.CreatedAt.Equal(at) || g.Members != 0 {
+		t.Fatalf("created %+v", g)
+	}
+	for _, name := range []string{"design", "DESIGN ", "everyone", "EveryOne"} {
+		if _, err := db.CreateGroup(name, "root", at); !errors.Is(err, ErrGroupExists) {
+			t.Fatalf("CreateGroup(%q) = %v, want ErrGroupExists", name, err)
+		}
+	}
+	for _, name := range []string{"", "   ", strings.Repeat("é", 65)} {
+		if _, err := db.CreateGroup(name, "root", at); !errors.Is(err, ErrBadName) {
+			t.Fatalf("CreateGroup(%q) = %v, want ErrBadName", name, err)
+		}
+	}
+	if _, err := db.CreateGroup(strings.Repeat("é", 64), "root", at); err != nil {
+		t.Fatalf("a 64-character name: %v", err)
+	}
+	other := mustGroup(t, db, "Sales")
+	if err := db.RenameGroup(other.ID, "dEsIgN"); !errors.Is(err, ErrGroupExists) {
+		t.Fatalf("renaming onto another group's name = %v, want ErrGroupExists", err)
+	}
+	if err := db.RenameGroup(g.ID, "DESIGN"); err != nil {
+		t.Fatalf("renaming a group to its own name in other case: %v", err)
+	}
+	if err := db.RenameGroup(g.ID, " "); !errors.Is(err, ErrBadName) {
+		t.Fatalf("renaming to blank = %v, want ErrBadName", err)
+	}
+	if err := db.RenameGroup("nope", "Other"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("renaming an unknown group = %v, want ErrNotFound", err)
+	}
+	got, err := db.Group(g.ID)
+	if err != nil || got.Name != "DESIGN" {
+		t.Fatalf("Group = %+v, %v", got, err)
+	}
+	if _, err := db.Group("nope"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Group(unknown) = %v, want ErrNotFound", err)
+	}
+}
+
+func TestGroupsListEveryoneFirstThenByName(t *testing.T) {
+	db := teamsServer(t, true)
+	b := mustGroup(t, db, "beta", "alice")
+	a := mustGroup(t, db, "Alpha", "alice", "bob")
+	gs, err := db.Groups()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := groupIDs(gs); !slices.Equal(got, []string{EveryoneID, a.ID, b.ID}) {
+		t.Fatalf("Groups = %v", got)
+	}
+	if gs[0].Name != "Everyone" || gs[0].Builtin != "everyone" || gs[0].Members != 4 || gs[1].Members != 2 || gs[2].Members != 1 {
+		t.Fatalf("Groups = %+v", gs)
+	}
+	mine, err := db.GroupsOf("bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := groupIDs(mine); !slices.Equal(got, []string{EveryoneID, a.ID}) {
+		t.Fatalf("GroupsOf(bob) = %v", got)
+	}
+}
+
+func TestEveryoneCannotBeRenamedOrDeleted(t *testing.T) {
+	db := teamsServer(t, true)
+	if err := db.RenameGroup(EveryoneID, "All"); !errors.Is(err, ErrBuiltinGroup) {
+		t.Fatalf("rename = %v, want ErrBuiltinGroup", err)
+	}
+	if err := db.DeleteGroup(EveryoneID, at); !errors.Is(err, ErrBuiltinGroup) {
+		t.Fatalf("delete = %v, want ErrBuiltinGroup", err)
+	}
+	g, err := db.Group(EveryoneID)
+	if err != nil || g.Name != "Everyone" || g.Members != 4 {
+		t.Fatalf("Everyone = %+v, %v", g, err)
+	}
+	if err := db.DeleteGroup("nope", at); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("deleting an unknown group = %v, want ErrNotFound", err)
+	}
+}
+
+func TestOnlyEveryoneCanBeTurnedOff(t *testing.T) {
+	db := teamsServer(t, true)
+	g := mustGroup(t, db, "Design", "alice")
+	if _, err := db.w.Exec(`UPDATE groups SET enabled = 0 WHERE id = ?`, g.ID); err == nil {
+		t.Fatal("a raw update turned an admin-made group off")
+	}
+	if err := db.SetEveryoneEnabled(false, at); err != nil {
+		t.Fatal(err)
+	}
+	if e, err := db.Group(EveryoneID); err != nil || e.Enabled {
+		t.Fatalf("Everyone = %+v, %v", e, err)
+	}
+	if got, err := db.Group(g.ID); err != nil || !got.Enabled {
+		t.Fatalf("Design = %+v, %v", got, err)
+	}
+}
+
+func TestTurningEveryoneOffBumpsItsSharesAndResetsItsMembers(t *testing.T) {
+	db := teamsServer(t, true)
+	s := mustShare(t, db, CreateOptions{Name: "plans", Owner: "alice"})
+	grantToGroup(t, db, s.ID, EveryoneID)
+	head := journalHead(t, db)
+	if err := db.SetEveryoneEnabled(true, at); err != nil {
+		t.Fatal(err)
+	}
+	if grantGen(t, db, s.ID) != 0 || len(journal(t, db, head)) != 0 {
+		t.Fatal("turning Everyone on while on changed something")
+	}
+	if err := db.SetEveryoneEnabled(false, at); err != nil {
+		t.Fatal(err)
+	}
+	if n := grantGen(t, db, s.ID); n != 1 {
+		t.Fatalf("grant_gen = %d, want 1", n)
+	}
+	want := []string{"alice  reset", "bob  reset", "carol  reset", "root  reset"}
+	if got := journal(t, db, head); !slices.Equal(got, want) {
+		t.Fatalf("journal = %q, want %q", got, want)
+	}
+	head = journalHead(t, db)
+	if err := db.SetEveryoneEnabled(true, at); err != nil {
+		t.Fatal(err)
+	}
+	want = []string{"bob " + s.ID + " grant", "carol " + s.ID + " grant", "root " + s.ID + " grant"}
+	if got := journal(t, db, head); !slices.Equal(got, want) {
+		t.Fatalf("journal after turning on = %q, want %q", got, want)
+	}
+}
+
+func TestNewAccountsJoinTheDefaultGroups(t *testing.T) {
+	db := teamsServer(t, true)
+	ids, err := db.DefaultGroups()
+	if err != nil || !slices.Equal(ids, []string{EveryoneID}) {
+		t.Fatalf("DefaultGroups with none set = %v, %v", ids, err)
+	}
+	mustUser(t, db, "dave")
+	if got, err := db.GroupsOf("dave"); err != nil || !slices.Equal(groupIDs(got), []string{EveryoneID}) {
+		t.Fatalf("dave's groups = %v, %v", groupIDs(got), err)
+	}
+	g1 := mustGroup(t, db, "g1")
+	if err := db.SetDefaultGroups([]string{g1.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if ids, err := db.DefaultGroups(); err != nil || !slices.Equal(ids, []string{g1.ID}) {
+		t.Fatalf("DefaultGroups = %v, %v", ids, err)
+	}
+	mustUser(t, db, "erin")
+	if got, err := db.GroupsOf("erin"); err != nil || !slices.Equal(groupIDs(got), []string{g1.ID}) {
+		t.Fatalf("erin's groups = %v, %v", groupIDs(got), err)
+	}
+	if err := db.SetDefaultGroups([]string{g1.ID, "nope"}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("an unknown default group = %v, want ErrNotFound", err)
+	}
+	if ids, err := db.DefaultGroups(); err != nil || !slices.Equal(ids, []string{g1.ID}) {
+		t.Fatalf("a refused SetDefaultGroups changed them: %v, %v", ids, err)
+	}
+	if err := db.SetDefaultGroups(nil); err != nil {
+		t.Fatal(err)
+	}
+	mustUser(t, db, "fred")
+	if got, err := db.GroupsOf("fred"); err != nil || len(got) != 0 {
+		t.Fatalf("fred joined %v with no default groups, %v", groupIDs(got), err)
+	}
+}
+
+func TestAProviderAccountJoinsTheProvidersGroups(t *testing.T) {
+	db := teamsServer(t, true)
+	p := newProvider(t, db)
+	if got, err := db.LoginProvider(p.ID); err != nil || !slices.Equal(got.DefaultGroups, []string{EveryoneID}) {
+		t.Fatalf("a provider with no default groups set = %v, %v", got.DefaultGroups, err)
+	}
+	g1 := mustGroup(t, db, "g1")
+	if err := db.SetProviderDefaultGroups(p.ID, []string{"nope"}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("an unknown group = %v, want ErrNotFound", err)
+	}
+	if err := db.SetProviderDefaultGroups("nope", []string{g1.ID}); !errors.Is(err, ErrNoSuchProvider) {
+		t.Fatalf("an unknown provider = %v, want ErrNoSuchProvider", err)
+	}
+	if err := db.SetProviderDefaultGroups(p.ID, []string{g1.ID, EveryoneID}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := db.LoginProvider(p.ID); err != nil || !slices.Equal(got.DefaultGroups, []string{g1.ID, EveryoneID}) {
+		t.Fatalf("DefaultGroups = %v, %v", got.DefaultGroups, err)
+	}
+	s := mustShare(t, db, CreateOptions{Name: "plans", Owner: "alice"})
+	grantToGroup(t, db, s.ID, g1.ID)
+	head := journalHead(t, db)
+	u, _, err := db.CreateBoundAccount(NewBoundAccount{ProviderID: p.ID, Identity: Identity{Subject: "U1", DisplayName: "Anna"}}, loginNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.GroupsOf(u.Username)
+	if err != nil || !slices.Equal(groupIDs(got), []string{EveryoneID, g1.ID}) {
+		t.Fatalf("%s joined %v, %v", u.Username, groupIDs(got), err)
+	}
+	if got := journal(t, db, head); !slices.Equal(got, []string{u.Username + " " + s.ID + " grant"}) {
+		t.Fatalf("journal = %q", got)
+	}
+}
+
+func TestEnablingAProviderLeavesEveryoneAlone(t *testing.T) {
+	db := teamsServer(t, false)
+	p := provisioned(t, db)
+	if _, err := db.SetProviderEnabled(p.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if g, err := db.Group(EveryoneID); err != nil || g.Enabled {
+		t.Fatalf("Everyone after enabling the provider = %+v, %v", g, err)
+	}
+}
+
+func TestNoGroupIsJoinedWhileTeamsIsOff(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	p := newProvider(t, db)
+	if _, _, err := db.CreateBoundAccount(NewBoundAccount{ProviderID: p.ID, Identity: Identity{Subject: "U1", DisplayName: "Anna"}}, loginNow); err != nil {
+		t.Fatal(err)
+	}
+	if n := countRows(t, db, `SELECT count(*) FROM group_members`); n != 0 {
+		t.Fatalf("%d memberships with Teams off", n)
+	}
+}
+
+func TestJoiningAGroupShowsItsSharesToAnExistingCursor(t *testing.T) {
+	db := teamsServer(t, true)
+	g := mustGroup(t, db, "Design", "alice")
+	s := mustShare(t, db, CreateOptions{Name: "plans", Owner: "alice"})
+	own := mustShare(t, db, CreateOptions{Name: "mine", Owner: "bob"})
+	grantToGroup(t, db, s.ID, g.ID)
+	grantToGroup(t, db, own.ID, g.ID)
+	cursor := journalHead(t, db)
+	if err := db.AddGroupMember(g.ID, "bob", "root", at); err != nil {
+		t.Fatal(err)
+	}
+	if got := journal(t, db, cursor); !slices.Equal(got, []string{"bob " + s.ID + " grant"}) {
+		t.Fatalf("journal after the join = %q", got)
+	}
+	cursor = journalHead(t, db)
+	if err := db.AddGroupMember(g.ID, "bob", "root", at); err != nil {
+		t.Fatal(err)
+	}
+	if got := journal(t, db, cursor); len(got) != 0 {
+		t.Fatalf("joining again wrote %q", got)
+	}
+	if err := db.AddGroupMember(g.ID, "nobody", "root", at); !errors.Is(err, ErrUserNotFound) {
+		t.Fatalf("adding an unknown account = %v, want ErrUserNotFound", err)
+	}
+	if err := db.AddGroupMember("nope", "bob", "root", at); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("adding to an unknown group = %v, want ErrNotFound", err)
+	}
+}
+
+func TestLeavingAGroupBumpsItsSharesAndResetsTheMember(t *testing.T) {
+	db := teamsServer(t, true)
+	g := mustGroup(t, db, "Design", "alice", "bob")
+	quiet := mustGroup(t, db, "Quiet", "alice", "bob")
+	s := mustShare(t, db, CreateOptions{Name: "plans", Owner: "alice"})
+	other := mustShare(t, db, CreateOptions{Name: "other", Owner: "alice"})
+	grantToGroup(t, db, s.ID, g.ID)
+	head := journalHead(t, db)
+	if err := db.RemoveGroupMember(quiet.ID, "bob", at); err != nil {
+		t.Fatal(err)
+	}
+	if grantGen(t, db, s.ID) != 0 || len(journal(t, db, head)) != 0 {
+		t.Fatal("leaving a group that holds no grant bumped or journaled")
+	}
+	if err := db.RemoveGroupMember(g.ID, "bob", at); err != nil {
+		t.Fatal(err)
+	}
+	if got := memberNames(t, db, g.ID); !slices.Equal(got, []string{"alice"}) {
+		t.Fatalf("members = %v", got)
+	}
+	if grantGen(t, db, s.ID) != 1 || grantGen(t, db, other.ID) != 0 {
+		t.Fatalf("grant_gen = %d and %d, want 1 and 0", grantGen(t, db, s.ID), grantGen(t, db, other.ID))
+	}
+	if got := journal(t, db, head); !slices.Equal(got, []string{"bob  reset"}) {
+		t.Fatalf("journal = %q", got)
+	}
+	if err := db.RemoveGroupMember(g.ID, "bob", at); err != nil {
+		t.Fatalf("removing a non-member: %v", err)
+	}
+	if grantGen(t, db, s.ID) != 1 {
+		t.Fatal("removing a non-member bumped")
+	}
+}
+
+func TestDeletingAGroupBumpsItsSharesAndResetsItsMembers(t *testing.T) {
+	db := teamsServer(t, true)
+	g := mustGroup(t, db, "Design", "alice", "bob")
+	s := mustShare(t, db, CreateOptions{Name: "plans", Owner: "alice"})
+	grantToGroup(t, db, s.ID, g.ID)
+	head := journalHead(t, db)
+	if err := db.DeleteGroup(g.ID, at); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Group(g.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Group after delete = %v", err)
+	}
+	if n := countRows(t, db, `SELECT count(*) FROM group_members WHERE group_id = ?`, g.ID) +
+		countRows(t, db, `SELECT count(*) FROM share_group_grants WHERE group_id = ?`, g.ID); n != 0 {
+		t.Fatalf("%d rows of the deleted group remain", n)
+	}
+	if n := grantGen(t, db, s.ID); n != 1 {
+		t.Fatalf("grant_gen = %d, want 1", n)
+	}
+	if got := journal(t, db, head); !slices.Equal(got, []string{"alice  reset", "bob  reset"}) {
+		t.Fatalf("journal = %q", got)
+	}
+}
+
+func TestSetGroupMembersReplacesTheSet(t *testing.T) {
+	db := teamsServer(t, true)
+	g := mustGroup(t, db, "Design", "alice", "bob")
+	s := mustShare(t, db, CreateOptions{Name: "plans", Owner: "root"})
+	grantToGroup(t, db, s.ID, g.ID)
+	head := journalHead(t, db)
+	if _, _, err := db.SetGroupMembers(g.ID, []string{"bob", "nobody"}, "root", at); !errors.Is(err, ErrUserNotFound) {
+		t.Fatalf("an unknown account = %v, want ErrUserNotFound", err)
+	}
+	if got := memberNames(t, db, g.ID); !slices.Equal(got, []string{"alice", "bob"}) || grantGen(t, db, s.ID) != 0 {
+		t.Fatalf("a refused call changed the members to %v", got)
+	}
+	added, removed, err := db.SetGroupMembers(g.ID, []string{"carol", "bob", "carol"}, "root", at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if added != 1 || removed != 1 {
+		t.Fatalf("added %d removed %d, want 1 and 1", added, removed)
+	}
+	if got := memberNames(t, db, g.ID); !slices.Equal(got, []string{"bob", "carol"}) {
+		t.Fatalf("members = %v", got)
+	}
+	if n := grantGen(t, db, s.ID); n != 1 {
+		t.Fatalf("grant_gen = %d, want 1", n)
+	}
+	got := journal(t, db, head)
+	slices.Sort(got)
+	if want := []string{"alice  reset", "carol " + s.ID + " grant"}; !slices.Equal(got, want) {
+		t.Fatalf("journal = %q, want %q", got, want)
+	}
+	if _, _, err := db.SetGroupMembers("nope", nil, "root", at); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("an unknown group = %v, want ErrNotFound", err)
+	}
+}
+
+func TestAnAccountsGroupsAreSetExactly(t *testing.T) {
+	db := teamsServer(t, true)
+	g := mustGroup(t, db, "Design", "alice")
+	s := mustShare(t, db, CreateOptions{Name: "plans", Owner: "root"})
+	grantToGroup(t, db, s.ID, EveryoneID)
+	head := journalHead(t, db)
+	only := []string{g.ID}
+	if _, err := db.UpdateUser("bob", Settings{Groups: &only}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := db.GroupsOf("bob"); err != nil || !slices.Equal(groupIDs(got), []string{g.ID}) {
+		t.Fatalf("bob's groups = %v, %v", groupIDs(got), err)
+	}
+	if grantGen(t, db, s.ID) != 1 {
+		t.Fatal("leaving Everyone, which holds a grant, did not bump")
+	}
+	if got := journal(t, db, head); !slices.Equal(got, []string{"bob  reset"}) {
+		t.Fatalf("journal = %q", got)
+	}
+	bad, yes := []string{g.ID, "nope"}, true
+	if _, err := db.UpdateUser("bob", Settings{Groups: &bad, NoEmbed: &yes}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("an unknown group = %v, want ErrNotFound", err)
+	}
+	if u, err := db.User("bob"); err != nil || u.NoEmbed {
+		t.Fatalf("a refused edit wrote the rest: %+v, %v", u, err)
+	}
+	none := []string{}
+	if _, err := db.UpdateUser("bob", Settings{Groups: &none}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := db.GroupsOf("bob"); err != nil || len(got) != 0 {
+		t.Fatalf("bob's groups = %v, %v", groupIDs(got), err)
+	}
+}
+
+func TestGrantChangesCoalesceTheNewestRow(t *testing.T) {
+	db := teamsServer(t, true)
+	head := journalHead(t, db)
+	for _, r := range [][3]string{{"bob", "s1", "grant"}, {"bob", "s1", "grant"}, {"bob", "s1", "remove"}, {"carol", "s1", "remove"}, {"bob", "s1", "remove"}} {
+		if err := db.write(func(tx *sql.Tx) error { return recordGrantChange(tx, r[0], r[1], r[2], at) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []string{"bob s1 grant", "bob s1 remove", "carol s1 remove", "bob s1 remove"}
+	if got := journal(t, db, head); !slices.Equal(got, want) {
+		t.Fatalf("journal = %q, want %q", got, want)
+	}
+}
+
+func TestDeletingAnAccountBumpsTheSharesItReached(t *testing.T) {
+	db := teamsServer(t, true)
+	g := mustGroup(t, db, "Design", "bob")
+	viaGroup := mustShare(t, db, CreateOptions{Name: "group", Owner: "alice"})
+	viaUser := mustShare(t, db, CreateOptions{Name: "user", Owner: "alice"})
+	other := mustShare(t, db, CreateOptions{Name: "other", Owner: "alice"})
+	grantToGroup(t, db, viaGroup.ID, g.ID)
+	execRaw(t, db, `INSERT INTO share_user_grants(share_id, username, can_add, can_edit, can_delete, can_share, granted_by, granted_at)
+		VALUES(?, 'bob', 0, 0, 0, 0, 'alice', 1)`, viaUser.ID)
+	if err := db.DeleteUser("bob"); err != nil {
+		t.Fatal(err)
+	}
+	if a, b, c := grantGen(t, db, viaGroup.ID), grantGen(t, db, viaUser.ID), grantGen(t, db, other.ID); a != 1 || b != 1 || c != 0 {
+		t.Fatalf("grant_gen = %d %d %d, want 1 1 0", a, b, c)
+	}
+	if n := countRows(t, db, `SELECT count(*) FROM group_members WHERE username = 'bob'`) +
+		countRows(t, db, `SELECT count(*) FROM share_user_grants WHERE username = 'bob'`); n != 0 {
+		t.Fatalf("%d rows of the deleted account remain", n)
+	}
+}

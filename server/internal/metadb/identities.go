@@ -365,6 +365,7 @@ type NewWebSession struct {
 //     "-3"… appended to the first free one (the base cut so the whole stays
 //     within 32 characters);
 //   - the account is a user with the quota, holding ProviderPasswordMarker;
+//   - the account joins the provider's default groups (joinDefaultGroups);
 //   - with Session set, a web session is minted and its raw value answered
 //     ("" otherwise).
 //
@@ -402,6 +403,13 @@ func (db *DB) CreateBoundAccount(a NewBoundAccount, now time.Time) (u User, rawS
 		id := a.Identity
 		id.ProviderID, id.Username = a.ProviderID, name
 		if err := insertIdentity(tx, id, now); err != nil {
+			return err
+		}
+		groups, err := providerDefaultGroupsTx(tx, a.ProviderID)
+		if err != nil {
+			return err
+		}
+		if err := joinDefaultGroups(tx, name, groups, now); err != nil {
 			return err
 		}
 		if a.Session != nil {

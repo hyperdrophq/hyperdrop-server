@@ -96,6 +96,10 @@ type Settings struct {
 	// the account's invite (setPassword), in the transaction that applies
 	// the rest, so an edit that cannot set it changes nothing.
 	Password *string
+	// Groups sets the account's groups to exactly these ids (setMemberships):
+	// an id that is no group refuses the edit with ErrNotFound. On a new
+	// account it replaces the default groups.
+	Groups *[]string
 }
 
 var nameRe = regexp.MustCompile(`^[a-z0-9._-]{3,32}$`)
@@ -360,6 +364,11 @@ func writeSettings(tx *sql.Tx, name string, s Settings) error {
 			return err
 		}
 	}
+	if s.Groups != nil {
+		if err := setMemberships(tx, name, *s.Groups, "", time.Now()); err != nil {
+			return err
+		}
+	}
 	if s.Password != nil {
 		return setPassword(tx, name, *s.Password, true)
 	}
@@ -384,6 +393,9 @@ func newNameRefusal(tx *sql.Tx, name string) error {
 	return nil
 }
 
+// createUser creates an account under the name and role rules and applies s;
+// unless s sets Groups, the account joins the default groups
+// (joinDefaultGroups). Runs inside tx.
 func createUser(tx *sql.Tx, name, password, role string, s Settings) (User, error) {
 	if !ValidRole(role) {
 		return User{}, fmt.Errorf("%w: role %q", ErrBadRequest, role)
@@ -395,7 +407,15 @@ func createUser(tx *sql.Tx, name, password, role string, s Settings) (User, erro
 	if err != nil {
 		return User{}, err
 	}
-	return insertUser(tx, name, string(hash), role, s)
+	u, err := insertUser(tx, name, string(hash), role, s)
+	if err != nil || s.Groups != nil {
+		return u, err
+	}
+	ids, err := defaultGroupsTx(tx)
+	if err != nil {
+		return User{}, err
+	}
+	return u, joinDefaultGroups(tx, name, ids, time.Now())
 }
 
 // insertUser writes a new account's row with the password hash as given and
@@ -457,10 +477,11 @@ func (db *DB) UpdateUser(name string, s Settings) (User, error) {
 	return db.UpdateUserAccess(name, s, nil, false)
 }
 
-// DeleteUser removes an account and its tokens, roots and recovery codes.
-// An account that still owns shares answers ErrConflict: the caller deletes
-// the shares first, so an account can never vanish under its content. The
-// last admin answers ErrLastAdmin (keepsAnAdmin).
+// DeleteUser removes an account and its tokens, roots, recovery codes,
+// memberships and grants. An account that still owns shares answers
+// ErrConflict: the caller deletes the shares first, so an account can never
+// vanish under its content. The last admin answers ErrLastAdmin
+// (keepsAnAdmin). Every share the account reached has its grant_gen bumped.
 func (db *DB) DeleteUser(name string) error {
 	return db.write(func(tx *sql.Tx) error {
 		if _, err := scanUser(tx, name); err != nil {
@@ -472,6 +493,9 @@ func (db *DB) DeleteUser(name string) error {
 		}
 		if n > 0 {
 			return fmt.Errorf("%w: %s still owns %d share(s)", ErrConflict, name, n)
+		}
+		if err := bumpGrantGensOf(tx, name); err != nil {
+			return err
 		}
 		return keepsAnAdmin(tx, func() error {
 			_, err := tx.Exec(`DELETE FROM users WHERE username = ?`, name)

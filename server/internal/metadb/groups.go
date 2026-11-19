@@ -1,0 +1,550 @@
+package metadb
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+// Group is one group of accounts. Builtin is "everyone" for the Everyone
+// group and "" otherwise; ProviderID and ExternalID name the company-login
+// group it follows, "" for none. Members counts its accounts.
+type Group struct {
+	ID, Name, Builtin, ProviderID, ExternalID, CreatedBy string
+	Enabled                                              bool
+	CreatedAt                                            time.Time
+	Members                                              int
+}
+
+// groupNameMax is the longest group name, in characters.
+const groupNameMax = 64
+
+// defaultGroupsSetting is the server setting holding the JSON array of group
+// ids an account an administrator creates joins; absent reads as Everyone.
+const defaultGroupsSetting = "default_groups"
+
+const groupCols = `g.id, g.name, coalesce(g.builtin, ''), coalesce(g.provider_id, ''), coalesce(g.external_id, ''),
+	g.created_by, g.enabled, g.created_at, (SELECT count(*) FROM group_members m WHERE m.group_id = g.id)`
+
+// groupOrder lists Everyone first, then by folded name.
+const groupOrder = ` ORDER BY g.builtin IS NULL, g.name_fold, g.id`
+
+func scanGroup(row interface{ Scan(...any) error }) (Group, error) {
+	var g Group
+	var created int64
+	if err := row.Scan(&g.ID, &g.Name, &g.Builtin, &g.ProviderID, &g.ExternalID, &g.CreatedBy, &g.Enabled, &created, &g.Members); err != nil {
+		return Group{}, err
+	}
+	g.CreatedAt = fromNS(created)
+	return g, nil
+}
+
+func queryGroups(tx *sql.Tx, query string, args ...any) ([]Group, error) {
+	rows, err := tx.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	var out []Group
+	err = eachRow(rows, func() error {
+		g, err := scanGroup(rows)
+		if err != nil {
+			return err
+		}
+		out = append(out, g)
+		return nil
+	})
+	return out, err
+}
+
+func loadGroup(tx *sql.Tx, id string) (Group, error) {
+	g, err := scanGroup(tx.QueryRow(`SELECT `+groupCols+` FROM groups g WHERE g.id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Group{}, notFound("group " + id)
+	}
+	return g, err
+}
+
+// groupName answers the stored name and its fold, trimmed, or ErrBadName
+// when it is empty or longer than groupNameMax characters.
+func groupName(name string) (string, string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || utf8.RuneCountInString(name) > groupNameMax {
+		return "", "", &namedError{msg: "a group name is 1 to 64 characters", is: ErrBadName}
+	}
+	return name, strings.ToLower(name), nil
+}
+
+// nameHeld refuses ErrGroupExists when a group other than except holds the
+// fold. The Everyone group's name is held whether or not its row exists yet,
+// so turning Teams on never meets a group already named that way.
+func nameHeld(tx *sql.Tx, fold, except string) error {
+	if fold == "everyone" {
+		return ErrGroupExists
+	}
+	var n int
+	if err := tx.QueryRow(`SELECT count(*) FROM groups WHERE name_fold = ? AND id <> ?`, fold, except).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return ErrGroupExists
+	}
+	return nil
+}
+
+// CreateGroup creates an enabled group named name (trimmed, 1 to 64
+// characters, ErrBadName), refused with ErrGroupExists when another group's
+// name is the same ignoring case.
+func (db *DB) CreateGroup(name, by string, now time.Time) (g Group, err error) {
+	name, fold, err := groupName(name)
+	if err != nil {
+		return Group{}, err
+	}
+	err = db.write(func(tx *sql.Tx) error {
+		if err := nameHeld(tx, fold, ""); err != nil {
+			return err
+		}
+		id := randomHex(8)
+		if _, err := tx.Exec(`INSERT INTO groups(id, name, name_fold, enabled, created_by, created_at) VALUES(?, ?, ?, 1, ?, ?)`,
+			id, name, fold, by, toNS(now)); err != nil {
+			return err
+		}
+		g, err = loadGroup(tx, id)
+		return err
+	})
+	return g, err
+}
+
+// Group answers one group, or ErrNotFound.
+func (db *DB) Group(id string) (g Group, err error) {
+	err = db.read(func(tx *sql.Tx) error { g, err = loadGroup(tx, id); return err })
+	return g, err
+}
+
+// Groups answers every group, Everyone first, then by name ignoring case.
+func (db *DB) Groups() (out []Group, err error) {
+	err = db.read(func(tx *sql.Tx) error {
+		out, err = queryGroups(tx, `SELECT `+groupCols+` FROM groups g`+groupOrder)
+		return err
+	})
+	return out, err
+}
+
+// GroupsOf answers the groups the account belongs to, in Groups' order.
+func (db *DB) GroupsOf(username string) (out []Group, err error) {
+	err = db.read(func(tx *sql.Tx) error {
+		out, err = queryGroups(tx, `SELECT `+groupCols+` FROM groups g
+			WHERE EXISTS (SELECT 1 FROM group_members m WHERE m.group_id = g.id AND m.username = ?)`+groupOrder, username)
+		return err
+	})
+	return out, err
+}
+
+// RenameGroup renames a group under CreateGroup's name rules. The Everyone
+// group is refused with ErrBuiltinGroup, an unknown id with ErrNotFound.
+func (db *DB) RenameGroup(id, name string) error {
+	return db.write(func(tx *sql.Tx) error {
+		g, err := loadGroup(tx, id)
+		if err != nil {
+			return err
+		}
+		if g.Builtin != "" {
+			return ErrBuiltinGroup
+		}
+		name, fold, err := groupName(name)
+		if err != nil {
+			return err
+		}
+		if err := nameHeld(tx, fold, id); err != nil {
+			return err
+		}
+		_, err = tx.Exec(`UPDATE groups SET name = ?, name_fold = ? WHERE id = ?`, name, fold, id)
+		return err
+	})
+}
+
+// DeleteGroup deletes a group with its memberships and grants. Every member
+// leaves first, as RemoveGroupMember leaves (leaveGroup). The Everyone group
+// is refused with ErrBuiltinGroup, an unknown id with ErrNotFound.
+func (db *DB) DeleteGroup(id string, now time.Time) error {
+	return db.commit(func(tx *sql.Tx) error {
+		g, err := loadGroup(tx, id)
+		if err != nil {
+			return err
+		}
+		if g.Builtin != "" {
+			return ErrBuiltinGroup
+		}
+		members, err := memberNamesTx(tx, id)
+		if err != nil {
+			return err
+		}
+		if _, err := leaveGroup(tx, g, members, now); err != nil {
+			return err
+		}
+		_, err = tx.Exec(`DELETE FROM groups WHERE id = ?`, id)
+		return err
+	})
+}
+
+// SetEveryoneEnabled turns the Everyone group on or off, or answers
+// ErrNotFound while it does not exist. Setting the state it already has
+// changes nothing. Turning it off, when it holds grants, adds 1 to the
+// grant_gen of its shares and writes a reset row for each member; turning
+// it on writes each member a grant row per share it holds, as a join does.
+func (db *DB) SetEveryoneEnabled(on bool, now time.Time) error {
+	return db.commit(func(tx *sql.Tx) error {
+		g, err := loadGroup(tx, EveryoneID)
+		if err != nil {
+			return err
+		}
+		if g.Enabled == on {
+			return nil
+		}
+		members, err := memberNamesTx(tx, EveryoneID)
+		if err != nil {
+			return err
+		}
+		if !on {
+			if err := resetMembers(tx, g, members, now); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(`UPDATE groups SET enabled = ? WHERE id = ?`, on, EveryoneID); err != nil {
+			return err
+		}
+		if !on {
+			return nil
+		}
+		for _, u := range members {
+			if err := announceGroupShares(tx, EveryoneID, u, now); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// GroupMembers answers the group's accounts by username, or ErrNotFound.
+func (db *DB) GroupMembers(id string) (out []Person, err error) {
+	err = db.read(func(tx *sql.Tx) error {
+		if _, err := loadGroup(tx, id); err != nil {
+			return err
+		}
+		out, err = queryPeople(tx, `SELECT u.username, `+displayNameOf+` FROM group_members m
+			JOIN users u ON u.username = m.username WHERE m.group_id = ? ORDER BY u.username`, id)
+		return err
+	})
+	return out, err
+}
+
+func memberNamesTx(tx *sql.Tx, id string) ([]string, error) {
+	return queryStrings(tx, `SELECT username FROM group_members WHERE group_id = ? ORDER BY username`, id)
+}
+
+// AddGroupMember adds the account to the group (ErrNotFound for an unknown
+// group, ErrUserNotFound for an unknown account); adding a member again
+// changes nothing. A new member of an enabled group gets a grant row for
+// every share the group holds that it does not own.
+func (db *DB) AddGroupMember(id, username, by string, now time.Time) error {
+	return db.commit(func(tx *sql.Tx) error {
+		if _, err := loadGroup(tx, id); err != nil {
+			return err
+		}
+		_, err := joinGroup(tx, id, username, by, now)
+		return err
+	})
+}
+
+// RemoveGroupMember removes the account from the group (ErrNotFound for an
+// unknown group); removing a non-member changes nothing. The leave is
+// leaveGroup's.
+func (db *DB) RemoveGroupMember(id, username string, now time.Time) error {
+	return db.commit(func(tx *sql.Tx) error {
+		g, err := loadGroup(tx, id)
+		if err != nil {
+			return err
+		}
+		_, err = leaveGroup(tx, g, []string{username}, now)
+		return err
+	})
+}
+
+// SetGroupMembers makes the group's members exactly usernames, in one
+// transaction: an unknown group is ErrNotFound and an unknown account
+// ErrUserNotFound, with nothing written. Accounts that join do so as
+// AddGroupMember, accounts that leave as RemoveGroupMember; it answers how
+// many of each.
+func (db *DB) SetGroupMembers(id string, usernames []string, by string, now time.Time) (added, removed int, err error) {
+	err = db.commit(func(tx *sql.Tx) error {
+		g, err := loadGroup(tx, id)
+		if err != nil {
+			return err
+		}
+		want := unique(usernames)
+		have, err := memberNamesTx(tx, id)
+		if err != nil {
+			return err
+		}
+		var leaving []string
+		for _, u := range have {
+			if !slices.Contains(want, u) {
+				leaving = append(leaving, u)
+			}
+		}
+		if removed, err = leaveGroup(tx, g, leaving, now); err != nil {
+			return err
+		}
+		for _, u := range want {
+			joined, err := joinGroup(tx, id, u, by, now)
+			if err != nil {
+				return err
+			}
+			if joined {
+				added++
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, 0, err
+	}
+	return added, removed, nil
+}
+
+// unique answers ids without repeats, in their first order.
+func unique(ids []string) []string {
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// joinGroup adds the account to the existing group and answers whether it
+// was not a member before; an unknown account is ErrUserNotFound. A new
+// member of an enabled group gets its shares announced (announceGroupShares).
+func joinGroup(tx *sql.Tx, groupID, username, by string, now time.Time) (bool, error) {
+	var n int
+	if err := tx.QueryRow(`SELECT count(*) FROM users WHERE username = ?`, username).Scan(&n); err != nil {
+		return false, err
+	}
+	if n == 0 {
+		return false, ErrUserNotFound
+	}
+	res, err := tx.Exec(`INSERT INTO group_members(group_id, username, added_at, added_by) VALUES(?, ?, ?, ?)
+		ON CONFLICT(group_id, username) DO NOTHING`, groupID, username, toNS(now), by)
+	if err != nil {
+		return false, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return false, err
+	}
+	return true, announceGroupShares(tx, groupID, username, now)
+}
+
+// announceGroupShares writes the account a grant row for every share the
+// group is granted that the account does not own, when the group is
+// enabled: a client synced before the account joined learns of them on its
+// next read of the journal.
+func announceGroupShares(tx *sql.Tx, groupID, username string, now time.Time) error {
+	ids, err := queryStrings(tx, `SELECT gg.share_id FROM share_group_grants gg
+		JOIN groups g ON g.id = gg.group_id AND g.enabled = 1
+		JOIN shares s ON s.id = gg.share_id
+		WHERE gg.group_id = ? AND s.owner <> ? ORDER BY gg.share_id`, groupID, username)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := recordGrantChange(tx, username, id, grantChangeGrant, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// leaveGroup removes the accounts from the group and answers how many were
+// members. When any was, resetMembers runs for those first.
+func leaveGroup(tx *sql.Tx, g Group, usernames []string, now time.Time) (int, error) {
+	var leaving []string
+	for _, u := range unique(usernames) {
+		var n int
+		if err := tx.QueryRow(`SELECT count(*) FROM group_members WHERE group_id = ? AND username = ?`, g.ID, u).Scan(&n); err != nil {
+			return 0, err
+		}
+		if n > 0 {
+			leaving = append(leaving, u)
+		}
+	}
+	if len(leaving) == 0 {
+		return 0, nil
+	}
+	if err := resetMembers(tx, g, leaving, now); err != nil {
+		return 0, err
+	}
+	for _, u := range leaving {
+		if _, err := tx.Exec(`DELETE FROM group_members WHERE group_id = ? AND username = ?`, g.ID, u); err != nil {
+			return 0, err
+		}
+	}
+	return len(leaving), nil
+}
+
+// resetMembers is what losing the group's access costs, for the accounts
+// named: when the group is enabled and holds grants, the grant_gen of its
+// shares goes up by 1 and each account gets a reset row. A disabled group,
+// or one holding no grant, gave no access, so nothing is written.
+func resetMembers(tx *sql.Tx, g Group, usernames []string, now time.Time) error {
+	if !g.Enabled || len(usernames) == 0 {
+		return nil
+	}
+	var holds bool
+	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM share_group_grants WHERE group_id = ?)`, g.ID).Scan(&holds); err != nil {
+		return err
+	}
+	if !holds {
+		return nil
+	}
+	if err := bumpGrantGenForGroup(tx, g.ID); err != nil {
+		return err
+	}
+	for _, u := range usernames {
+		if err := recordGrantChange(tx, u, "", grantChangeReset, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkGroups answers ids without repeats, or ErrNotFound naming the first
+// that is no group.
+func checkGroups(tx *sql.Tx, ids []string) ([]string, error) {
+	ids = unique(ids)
+	for _, id := range ids {
+		if _, err := loadGroup(tx, id); err != nil {
+			return nil, err
+		}
+	}
+	return ids, nil
+}
+
+// setMemberships makes the account's groups exactly ids (ErrNotFound for an
+// id that is no group), joining and leaving as AddGroupMember and
+// RemoveGroupMember do. Runs inside tx.
+func setMemberships(tx *sql.Tx, username string, ids []string, by string, now time.Time) error {
+	want, err := checkGroups(tx, ids)
+	if err != nil {
+		return err
+	}
+	have, err := queryStrings(tx, `SELECT group_id FROM group_members WHERE username = ? ORDER BY group_id`, username)
+	if err != nil {
+		return err
+	}
+	for _, id := range have {
+		if slices.Contains(want, id) {
+			continue
+		}
+		g, err := loadGroup(tx, id)
+		if err != nil {
+			return err
+		}
+		if _, err := leaveGroup(tx, g, []string{username}, now); err != nil {
+			return err
+		}
+	}
+	for _, id := range want {
+		if _, err := joinGroup(tx, id, username, by, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// joinDefaultGroups adds a new account to each of ids that names a group,
+// skipping any that does not, while Teams is on; with Teams off it joins
+// nothing. added_by is empty: no person chose these joins.
+func joinDefaultGroups(tx *sql.Tx, username string, ids []string, now time.Time) error {
+	on, err := teamsOnTx(tx)
+	if err != nil || !on {
+		return err
+	}
+	for _, id := range unique(ids) {
+		var n int
+		if err := tx.QueryRow(`SELECT count(*) FROM groups WHERE id = ?`, id).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			continue
+		}
+		if _, err := joinGroup(tx, id, username, "", now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// parseGroupIDs reads a stored JSON array of group ids; NULL or absent
+// (ok false) reads as Everyone alone.
+func parseGroupIDs(raw string, ok bool) ([]string, error) {
+	if !ok {
+		return []string{EveryoneID}, nil
+	}
+	var ids []string
+	if err := json.Unmarshal([]byte(raw), &ids); err != nil {
+		return nil, err
+	}
+	if ids == nil {
+		ids = []string{}
+	}
+	return ids, nil
+}
+
+// encodeGroupIDs is the stored JSON array of ids; none is "[]".
+func encodeGroupIDs(ids []string) (string, error) {
+	if ids == nil {
+		ids = []string{}
+	}
+	b, err := json.Marshal(ids)
+	return string(b), err
+}
+
+func defaultGroupsTx(tx *sql.Tx) ([]string, error) {
+	var raw string
+	err := tx.QueryRow(`SELECT value FROM meta WHERE key = ?`, settingPrefix+defaultGroupsSetting).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return parseGroupIDs("", false)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return parseGroupIDs(raw, true)
+}
+
+// DefaultGroups answers the group ids an account an administrator creates
+// joins: the stored setting, or Everyone alone when none is stored.
+func (db *DB) DefaultGroups() (ids []string, err error) {
+	err = db.read(func(tx *sql.Tx) error { ids, err = defaultGroupsTx(tx); return err })
+	return ids, err
+}
+
+// SetDefaultGroups stores the group ids an account an administrator creates
+// joins, without repeats; an id that is no group refuses the whole call
+// with ErrNotFound. An empty list is stored as none.
+func (db *DB) SetDefaultGroups(ids []string) error {
+	return db.write(func(tx *sql.Tx) error {
+		ids, err := checkGroups(tx, ids)
+		if err != nil {
+			return err
+		}
+		raw, err := encodeGroupIDs(ids)
+		if err != nil {
+			return err
+		}
+		return setMeta(tx, settingPrefix+defaultGroupsSetting, raw)
+	})
+}

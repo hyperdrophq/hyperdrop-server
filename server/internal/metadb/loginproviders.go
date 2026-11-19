@@ -62,6 +62,9 @@ type LoginProvider struct {
 	// MatchDone is set once an administrator has passed or skipped matching
 	// the existing accounts to their people at the provider.
 	MatchDone bool
+	// DefaultGroups are the group ids an account the login creates joins;
+	// Everyone alone when none are stored.
+	DefaultGroups []string
 }
 
 // ProviderSecrets are a provider's two sealed values.
@@ -97,17 +100,20 @@ type pendingJSON struct {
 
 const providerCols = `id, kind, label, issuer, client_id, enterprise_id, auto_create, default_quota_bytes,
 	enabled, created_at, verified_at, client_secret_sealed IS NOT NULL, pending_credentials_sealed IS NOT NULL,
-	needs_redirect, unknown_since, redirect_url, match_done`
+	needs_redirect, unknown_since, redirect_url, match_done, default_groups`
 
 func scanProvider(row interface{ Scan(...any) error }) (LoginProvider, error) {
 	var p LoginProvider
-	var clientID, enterprise, redirect, verifiedRedirect sql.NullString
+	var clientID, enterprise, redirect, verifiedRedirect, groups sql.NullString
 	var auto, enabled, hasCreds, hasPending int
 	var created int64
 	var verified, unknown, matchDone sql.NullInt64
 	err := row.Scan(&p.ID, &p.Kind, &p.Label, &p.Issuer, &clientID, &enterprise, &auto, &p.DefaultQuotaBytes,
-		&enabled, &created, &verified, &hasCreds, &hasPending, &redirect, &unknown, &verifiedRedirect, &matchDone)
+		&enabled, &created, &verified, &hasCreds, &hasPending, &redirect, &unknown, &verifiedRedirect, &matchDone, &groups)
 	if err != nil {
+		return p, err
+	}
+	if p.DefaultGroups, err = parseGroupIDs(groups.String, groups.Valid); err != nil {
 		return p, err
 	}
 	p.ClientID, p.EnterpriseID, p.NeedsRedirect = clientID.String, enterprise.String, redirect.String
@@ -351,6 +357,39 @@ func (db *DB) ClearProviderCredentials(id string) (signedOut int, err error) {
 func (db *DB) SetProviderAdmission(id string, autoCreate bool, quota int64) error {
 	return db.updateProvider(id, `UPDATE login_providers SET auto_create = ?, default_quota_bytes = ? WHERE id = ?`,
 		autoCreate, quota, id)
+}
+
+// SetProviderDefaultGroups stores the group ids an account the login creates
+// joins, without repeats: ErrNoSuchProvider for an unknown provider,
+// ErrNotFound for an id that is no group, with nothing written.
+func (db *DB) SetProviderDefaultGroups(id string, ids []string) error {
+	return db.write(func(tx *sql.Tx) error {
+		if err := providerExists(tx, id); err != nil {
+			return err
+		}
+		ids, err := checkGroups(tx, ids)
+		if err != nil {
+			return err
+		}
+		raw, err := encodeGroupIDs(ids)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(`UPDATE login_providers SET default_groups = ? WHERE id = ?`, raw, id)
+		return err
+	})
+}
+
+// providerDefaultGroupsTx answers the provider's default group ids inside tx.
+func providerDefaultGroupsTx(tx *sql.Tx, id string) ([]string, error) {
+	var raw sql.NullString
+	if err := tx.QueryRow(`SELECT default_groups FROM login_providers WHERE id = ?`, id).Scan(&raw); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNoSuchProvider
+		}
+		return nil, err
+	}
+	return parseGroupIDs(raw.String, raw.Valid)
 }
 
 // SetProviderEnabled turns the login on or off. Turning it off signs out every

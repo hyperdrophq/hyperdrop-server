@@ -2,6 +2,7 @@ package metadb
 
 import (
 	"database/sql"
+	"errors"
 	"time"
 )
 
@@ -14,6 +15,16 @@ const teamsSetting = "teams"
 func (db *DB) TeamsOn() (bool, error) {
 	v, ok, err := db.Setting(teamsSetting)
 	return ok && v == "1", err
+}
+
+// teamsOnTx is TeamsOn inside the caller's transaction.
+func teamsOnTx(tx *sql.Tx) (bool, error) {
+	var v string
+	err := tx.QueryRow(`SELECT value FROM meta WHERE key = ?`, settingPrefix+teamsSetting).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil && v == "1", err
 }
 
 // TurnTeamsOn switches Teams on in one transaction: it creates the Everyone
