@@ -208,3 +208,50 @@ func TestParkingAStartThatCannotBeStoredIsExpired(t *testing.T) {
 		t.Fatalf("park for a deleted provider: err = %v, want ErrLoginExpired", err)
 	}
 }
+
+func loginStartRows(t *testing.T, db *DB) int {
+	t.Helper()
+	var n int
+	if err := db.r.QueryRow(`SELECT count(*) FROM login_starts`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// A new start deletes the expired ones in the write that stores it.
+func TestANewStartPrunesTheExpired(t *testing.T) {
+	db := openTest(t)
+	p := newProvider(t, db)
+	newStart(t, db, p.ID, "state-1")
+	newStart(t, db, p.ID, "state-2")
+	if _, err := db.CreateLoginStart(LoginStart{ProviderID: p.ID, Nonce: "n", Purpose: "sign-in"}, "state-3",
+		loginNow.Add(LoginStartTTL)); err != nil {
+		t.Fatal(err)
+	}
+	if n := loginStartRows(t, db); n != 1 {
+		t.Fatalf("rows after a start at the others' expiry = %d, want 1", n)
+	}
+}
+
+// The server holds at most LoginStartsMax live starts; past it a new one is
+// refused and nothing is stored, until one expires.
+func TestTheLiveStartsAreCapped(t *testing.T) {
+	db := openTest(t)
+	p := newProvider(t, db)
+	defer func(n int) { LoginStartsMax = n }(LoginStartsMax)
+	LoginStartsMax = 3
+	for i := range 3 {
+		newStart(t, db, p.ID, "state-"+string(rune('a'+i)))
+	}
+	if _, err := db.CreateLoginStart(LoginStart{ProviderID: p.ID, Nonce: "n", Purpose: "sign-in"}, "state-x",
+		loginNow.Add(time.Minute)); !errors.Is(err, ErrLoginStartsFull) {
+		t.Fatalf("a start past the cap: err = %v, want ErrLoginStartsFull", err)
+	}
+	if n := loginStartRows(t, db); n != 3 {
+		t.Fatalf("rows = %d, want 3", n)
+	}
+	if _, err := db.CreateLoginStart(LoginStart{ProviderID: p.ID, Nonce: "n", Purpose: "sign-in"}, "state-y",
+		loginNow.Add(LoginStartTTL)); err != nil {
+		t.Fatalf("a start once the others expired: %v", err)
+	}
+}

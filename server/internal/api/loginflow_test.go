@@ -1,10 +1,12 @@
 package api
 
 import (
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -594,23 +596,44 @@ func TestTwoRightCodesMintOneSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	codes := []string{nextCode(t, secret), recovery[0]}
-	answers := make(chan int, len(codes))
-	for _, c := range codes {
-		go func() { answers <- s.post(t, "/api/web/login/code", cookie, `{"totp":"`+c+`"}`).Code }()
+	// The requests are built here and only served in the goroutines, which
+	// touch no t.
+	var requests []*http.Request
+	for _, c := range []string{nextCode(t, secret), recovery[0]} {
+		r := httptest.NewRequest("POST", "/api/web/login/code", strings.NewReader(`{"totp":"`+c+`"}`))
+		r.Host = s.f.host()
+		r.Header.Set("X-HyperDrop-Client", "2.0.0 web")
+		r.Header.Set("Origin", s.f.origin())
+		r.Header.Set("Sec-Fetch-Site", "same-origin")
+		r.Header.Set("Content-Type", "application/json")
+		r.AddCookie(&http.Cookie{Name: loginCookie, Value: cookie})
+		requests = append(requests, r)
 	}
-	ok := 0
-	for range codes {
-		if <-answers == http.StatusOK {
-			ok++
+	answers := make(chan *httptest.ResponseRecorder, len(requests))
+	for _, r := range requests {
+		go func() {
+			rec := httptest.NewRecorder()
+			s.f.h.ServeHTTP(rec, r)
+			answers <- rec
+		}()
+	}
+	var won, lost []*httptest.ResponseRecorder
+	for range requests {
+		if rec := <-answers; rec.Code == http.StatusOK {
+			won = append(won, rec)
+		} else {
+			lost = append(lost, rec)
 		}
 	}
 	after, err := s.f.db.User(metadb.DefaultAdminName)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ok != 1 || len(after.Tokens) != len(before.Tokens)+1 {
-		t.Fatalf("%d sign-ins succeeded and %d sessions were minted, want one of each", ok, len(after.Tokens)-len(before.Tokens))
+	if len(won) != 1 || len(after.Tokens) != len(before.Tokens)+1 {
+		t.Fatalf("%d sign-ins succeeded and %d sessions were minted, want one of each", len(won), len(after.Tokens)-len(before.Tokens))
+	}
+	if rec := lost[0]; rec.Code != http.StatusGone || errCode(t, rec.Body.String()) != "login-expired" {
+		t.Fatalf("the other code = %d %s, want 410 login-expired", rec.Code, rec.Body)
 	}
 }
 
@@ -823,4 +846,122 @@ func TestLoginAnswersNameTheProviderByItsLabel(t *testing.T) {
 		!strings.Contains(rec.Body.String(), providerLabel) || strings.Contains(rec.Body.String(), "Slack") {
 		t.Fatalf("the code step with the login off = %d %s, want 409 provider-not-ready naming %q", rec.Code, rec.Body, providerLabel)
 	}
+}
+
+// loginStartRows counts the stored sign-ins in flight.
+func loginStartRows(t *testing.T, dir string) int {
+	t.Helper()
+	raw, err := sql.Open("sqlite", "file:"+filepath.Join(dir, metadb.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	var n int
+	if err := raw.QueryRow(`SELECT count(*) FROM login_starts`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// One address holds a bounded number of sign-ins in flight, answered as the
+// phone sign-in answers its own cap, and the stored starts do not grow past
+// it; another address still starts.
+func TestAStartFloodFromOneAddressIsCapped(t *testing.T) {
+	s := newSlackFlow(t, true)
+	addr := from("198.51.100.30:5000")
+	for i := 0; i < loginStartsPerAddress; i++ {
+		if rec, _ := s.start(t, false, addr); rec.Code != http.StatusFound {
+			t.Fatalf("start %d = %d %s", i+1, rec.Code, rec.Body)
+		}
+	}
+	for i := 0; i < 5; i++ {
+		rec, cookie := s.start(t, false, addr)
+		if rec.Code != http.StatusTooManyRequests || errCode(t, rec.Body.String()) != "locked-out" ||
+			rec.Header().Get("Retry-After") == "" || cookie != "" {
+			t.Fatalf("a start past the address's cap = %d %s, want 429 locked-out with Retry-After", rec.Code, rec.Body)
+		}
+	}
+	if n := loginStartRows(t, s.f.dir); n != loginStartsPerAddress {
+		t.Fatalf("stored starts = %d, want %d", n, loginStartsPerAddress)
+	}
+	if rec, _ := s.start(t, false, from("198.51.100.31:5000")); rec.Code != http.StatusFound {
+		t.Fatalf("another address = %d %s, want 302", rec.Code, rec.Body)
+	}
+	// A finished sign-in frees its place.
+	rec, cookie := s.start(t, false, from("198.51.100.32:5000"))
+	for i := 1; i < loginStartsPerAddress; i++ {
+		s.start(t, false, from("198.51.100.32:5000"))
+	}
+	landsOn(t, s.callback(t, s.atSlack(t, rec, anna.ID), cookie, from("198.51.100.32:5000")), "/app/sign-in?step=choose")
+	if rec, _ := s.start(t, false, from("198.51.100.32:5000")); rec.Code != http.StatusFound {
+		t.Fatalf("a start after a finished one = %d %s, want 302", rec.Code, rec.Body)
+	}
+}
+
+// Past the server's own cap a start is 503 and nothing is stored.
+func TestTheServerCapsItsStartsInFlight(t *testing.T) {
+	s := newSlackFlow(t, true)
+	defer func(n int) { metadb.LoginStartsMax = n }(metadb.LoginStartsMax)
+	metadb.LoginStartsMax = 4
+	for i := 0; i < 4; i++ {
+		if rec, _ := s.start(t, false, from("198.51.100."+strconv.Itoa(40+i)+":5000")); rec.Code != http.StatusFound {
+			t.Fatalf("start %d = %d %s", i+1, rec.Code, rec.Body)
+		}
+	}
+	rec, cookie := s.start(t, false, from("198.51.100.50:5000"))
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "" || cookie != "" {
+		t.Fatalf("a start past the server's cap = %d %s, want 503 with Retry-After", rec.Code, rec.Body)
+	}
+	if n := loginStartRows(t, s.f.dir); n != 4 {
+		t.Fatalf("stored starts = %d, want 4", n)
+	}
+}
+
+// signsInWithAPassword fails unless alice's password sign-in from addr
+// works.
+func signsInWithAPassword(t *testing.T, s slackFlow, addr func(*http.Request), what string) {
+	t.Helper()
+	rec := s.f.req(t, "POST", "/api/web/session", "", `{"username":"alice","password":"alice-pw"}`, addr)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("%s: alice's password sign-in from the address = %d %s, want 200", what, rec.Code, rec.Body)
+	}
+}
+
+// Refusals about the person or the provider are no guesses: a whole office
+// refused for who they are, or a provider outage, locks the office's
+// address out of nothing.
+func TestRefusalsThatAreNoGuessesLockNothing(t *testing.T) {
+	s := newSlackFlow(t, true)
+	addr := from("198.51.100.60:5000")
+	for i := 0; i < pwFailLimit; i++ {
+		rec, _ := s.signIn(t, guest.ID, false, addr)
+		landsOn(t, rec, "/app/sign-in?login=not-a-member")
+	}
+	for i := 0; i < pwFailLimit; i++ {
+		rec, cookie := s.start(t, false, addr)
+		back := s.atSlack(t, rec, anna.ID)
+		s.fake.Down(true)
+		landsOn(t, s.callback(t, back, cookie, addr), "/app/sign-in?login=provider-unavailable")
+		s.fake.Down(false)
+	}
+	signsInWithAPassword(t, s, addr, "after twenty refusals that are no guesses")
+	rec, _ := s.signIn(t, anna.ID, false, addr)
+	landsOn(t, rec, "/app/sign-in?step=choose")
+}
+
+// Guessed callbacks block the address's company sign-in, without the
+// provider being asked, and leave its password sign-in alone.
+func TestGuessedCallbacksBlockOnlyTheCallbackLane(t *testing.T) {
+	s := newSlackFlow(t, true)
+	addr := from("198.51.100.70:5000")
+	back := &url.URL{Path: "/login/" + s.id + "/callback", RawQuery: "code=c&state=s"}
+	for i := 0; i < pwFailLimit; i++ {
+		landsOn(t, s.callback(t, back, "forged-state", addr), "/app/sign-in?login=login-expired")
+	}
+	rec, cookie := s.start(t, false, addr)
+	back = s.atSlack(t, rec, anna.ID)
+	s.fake.Down(true)
+	landsOn(t, s.callback(t, back, cookie, addr), "/app/sign-in?login=login-expired")
+	s.fake.Down(false)
+	signsInWithAPassword(t, s, addr, "with the callback lane blocked")
 }

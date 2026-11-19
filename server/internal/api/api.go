@@ -131,6 +131,9 @@ type handler struct {
 	// logins holds the company logins' providers built from their stored
 	// secrets (loginflow.go).
 	logins *loginRegistry
+	// loginStarts holds which address made each company sign-in in flight
+	// (loginflow.go), in memory only.
+	loginStarts loginStartBook
 }
 
 func (h *handler) routes() http.Handler {

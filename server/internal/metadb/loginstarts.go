@@ -21,6 +21,14 @@ import (
 // LoginStartTTL is how long a sign-in in flight lasts.
 const LoginStartTTL = 10 * time.Minute
 
+// LoginStartsMax bounds the live sign-ins in flight the server stores. A
+// variable so a test can lower it.
+var LoginStartsMax = 4096
+
+// ErrLoginStartsFull is a new sign-in while LoginStartsMax live ones are
+// stored.
+var ErrLoginStartsFull = errors.New("the server holds too many sign-ins in flight")
+
 // LoginStart is one sign-in in flight. Purpose is "sign-in" or "connect" (an
 // existing account binding its identity); NextStep is "" until the callback
 // parks it at "choose", "code" or "connect".
@@ -42,7 +50,9 @@ const loginStartCols = `id, provider_id, state_hash, nonce, pkce_verifier_sealed
 
 // CreateLoginStart stores a sign-in in flight for the raw state, expiring
 // LoginStartTTL after now, and answers it with its id and expiry. The
-// provider must exist (ErrNoSuchProvider).
+// provider must exist (ErrNoSuchProvider). The same write deletes every
+// start expired at now and refuses ErrLoginStartsFull, storing nothing,
+// while LoginStartsMax live starts remain.
 func (db *DB) CreateLoginStart(s LoginStart, rawState string, now time.Time) (LoginStart, error) {
 	if s.Purpose == "" || rawState == "" {
 		return LoginStart{}, fmt.Errorf("%w: a login start needs a purpose and a state", ErrBadRequest)
@@ -54,6 +64,16 @@ func (db *DB) CreateLoginStart(s LoginStart, rawState string, now time.Time) (Lo
 	err := db.write(func(tx *sql.Tx) error {
 		if err := providerExists(tx, s.ProviderID); err != nil {
 			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM login_starts WHERE expires_at <= ?`, toNS(now)); err != nil {
+			return err
+		}
+		var live int
+		if err := tx.QueryRow(`SELECT count(*) FROM login_starts`).Scan(&live); err != nil {
+			return err
+		}
+		if live >= LoginStartsMax {
+			return ErrLoginStartsFull
 		}
 		return db.insertLoginStart(tx, s)
 	})
