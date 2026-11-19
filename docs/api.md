@@ -285,8 +285,10 @@ about anyone: nobody is signed out, and the login's `unknownSince` records when 
 answering until it answers again; a day of that is pushed to every administrator
 (`loginChecksFailing`). A person the directory does not find at all (what a bot token of another
 workspace gets for everyone) is signed out only when the same pass found someone: when every
-answer is "not found", up to 3 other people signed in through the login are asked about, and if
-none of them is found either, nobody is signed out and the pass counts as no answer. With nobody
+answer is "not found", up to 3 other people bound to the login who are not in this pass's batch,
+signed in or not, are asked about, and if none of them is found either, nobody is signed out and
+the pass counts as no answer. A pass cut short by the server stopping signs nobody out and records
+none of its answers, though a member one of those questions found may already be recorded. With nobody
 due while the login is marked as not answering, one person is asked about so the mark goes once
 the directory answers. A
 computer or a browser a phone approves for a bound account is asked about when it collects its

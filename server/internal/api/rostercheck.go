@@ -175,8 +175,8 @@ func (a *rosterAsker) ask(subject string) (status companylogin.Status, notFound 
 	return status, status == companylogin.StatusDeactivated && errors.Is(err, companylogin.ErrNotFound), err
 }
 
-// found reports whether an answer is about a person the directory found:
-// any status but unknown, from a person it does not find at all.
+// found reports whether the directory found the person an answer is about:
+// the answer is any status except unknown, and it is not a not-found.
 func found(status companylogin.Status, notFound bool) bool {
 	return status != companylogin.StatusUnknown && !notFound
 }
@@ -257,7 +257,8 @@ func (h *handler) recheckLogin(ctx context.Context, stored metadb.LoginProvider,
 		proved, _ = h.probeRoster(asker, p, skip, recheckProbes, now)
 	}
 	if ctx.Err() != nil {
-		// The server is stopping: a pass cut short records nothing, and the
+		// The server is stopping: a pass cut short records none of its
+		// answers (a member a probe found may already be recorded), and the
 		// next process asks again.
 		return 0, 0
 	}
