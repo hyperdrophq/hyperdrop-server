@@ -121,12 +121,18 @@ func (h *handler) sharedWithMeChanges(w http.ResponseWriter, r *http.Request) {
 // reads it, or the bare id of one they no longer view. Seq is the journal
 // row it was read from; Notify, on a share, says a grant made with Notify on
 // gave it to the caller since the cursor read from, which a desktop app
-// tells its owner of once per Seq.
+// tells its owner of once per Seq. At and Actor ride a Notify entry: when
+// that grant was made, the instant who announces it is decided at (the
+// shareAdded push judges presence at the same instant), and the person who
+// made it as the push names them (noticeActor), omitted where the push
+// names nobody.
 type sharedChange struct {
-	Share   *shareOut `json:"share,omitempty"`
-	Removed string    `json:"removed,omitempty"`
-	Seq     int64     `json:"seq,omitempty"`
-	Notify  bool      `json:"notify,omitempty"`
+	Share   *shareOut  `json:"share,omitempty"`
+	Removed string     `json:"removed,omitempty"`
+	Seq     int64      `json:"seq,omitempty"`
+	Notify  bool       `json:"notify,omitempty"`
+	At      *time.Time `json:"at,omitempty"`
+	Actor   string     `json:"actor,omitempty"`
 }
 
 // sharedChangeEntries builds the entries for changes from the shares as
@@ -165,7 +171,17 @@ func (h *handler) sharedChangeEntries(u metadb.User, changes []metadb.GrantChang
 			continue
 		}
 		so := h.granteeRow(h.viewFrom(d), shareAccess{Access: a, Caller: u})
-		out = append(out, sharedChange{Share: &so, Seq: c.Seq, Notify: c.Notify})
+		entry := sharedChange{Share: &so, Seq: c.Seq, Notify: c.Notify}
+		if c.Notify {
+			at := c.At
+			entry.At = &at
+			actor, err := noticeActor(h.db, u, metadb.Notice{Kind: metadb.NoticeAdded, Actor: c.Actor}, d.Owner)
+			if err != nil {
+				return nil, err
+			}
+			entry.Actor = actor
+		}
+		out = append(out, entry)
 	}
 	return out, nil
 }

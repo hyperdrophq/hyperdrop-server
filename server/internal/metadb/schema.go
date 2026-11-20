@@ -361,6 +361,7 @@ CREATE TABLE login_starts (
 
 -- Sharing with people: groups, grants, events, change feed and notices. ADDITIVE at stamp 1 (additive.go).
 -- grant_changes.notify is 1 on a grant row made with Notify on: the desktop apps' signal.
+-- grant_changes.actor names, on such a row, the person whose grant owes the notice.
 CREATE TABLE groups (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, name_fold TEXT NOT NULL UNIQUE,
   builtin TEXT, enabled INTEGER NOT NULL DEFAULT 1,
@@ -400,7 +401,7 @@ CREATE INDEX share_events_at ON share_events(at);
 CREATE TABLE grant_changes (
   seq INTEGER PRIMARY KEY AUTOINCREMENT, grantee TEXT NOT NULL, share_id TEXT NOT NULL,
   kind TEXT NOT NULL, at INTEGER NOT NULL,
-  notify INTEGER NOT NULL DEFAULT 0
+  notify INTEGER NOT NULL DEFAULT 0, actor TEXT
 ) STRICT;
 CREATE INDEX grant_changes_grantee ON grant_changes(grantee, seq);
 CREATE INDEX grant_changes_share ON grant_changes(share_id, seq);

@@ -52,6 +52,7 @@ var additiveColumns = []struct{ table, column, decl string }{
 	{"groups", "external_label", "TEXT"},
 	{"groups", "synced_at", "INTEGER"},
 	{"groups", "sync_error", "TEXT"},
+	{"grant_changes", "actor", "TEXT"},
 }
 
 // retiredObjects are objects the base schema does not hold and no statement
@@ -204,7 +205,7 @@ var additiveObjects = []string{
 	`CREATE TABLE IF NOT EXISTS grant_changes (
   seq INTEGER PRIMARY KEY AUTOINCREMENT, grantee TEXT NOT NULL, share_id TEXT NOT NULL,
   kind TEXT NOT NULL, at INTEGER NOT NULL,
-  notify INTEGER NOT NULL DEFAULT 0
+  notify INTEGER NOT NULL DEFAULT 0, actor TEXT
 ) STRICT`,
 	`CREATE INDEX IF NOT EXISTS grant_changes_grantee ON grant_changes(grantee, seq)`,
 	`CREATE INDEX IF NOT EXISTS grant_changes_share ON grant_changes(share_id, seq)`,

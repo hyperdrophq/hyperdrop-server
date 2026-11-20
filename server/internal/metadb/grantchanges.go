@@ -33,12 +33,23 @@ const grantPrunedKey = "grant_changes_pruned_through"
 // is never replaced by an unmarked one: a reader that has not seen it is
 // still told (GrantSince), and one that has is not told twice.
 func recordGrantChange(tx *sql.Tx, grantee, shareID, kind string, notify bool, now time.Time) error {
+	return recordGrantChangeBy(tx, grantee, shareID, kind, notify, "", now)
+}
+
+// recordGrantChangeBy is recordGrantChange naming, on a marked row, the
+// person whose grant owes the notice (actor), whom the feed names as the
+// shareAdded push names them. An unmarked row names nobody.
+func recordGrantChangeBy(tx *sql.Tx, grantee, shareID, kind string, notify bool, actor string, now time.Time) error {
 	if _, err := tx.Exec(`DELETE FROM grant_changes WHERE seq = (SELECT max(seq) FROM grant_changes)
 		AND grantee = ? AND share_id = ? AND kind = ? AND notify = ?`, grantee, shareID, kind, notify); err != nil {
 		return err
 	}
-	_, err := tx.Exec(`INSERT INTO grant_changes(grantee, share_id, kind, at, notify) VALUES(?, ?, ?, ?, ?)`,
-		grantee, shareID, kind, toNS(now), notify)
+	var by any
+	if notify && actor != "" {
+		by = actor
+	}
+	_, err := tx.Exec(`INSERT INTO grant_changes(grantee, share_id, kind, at, notify, actor) VALUES(?, ?, ?, ?, ?, ?)`,
+		grantee, shareID, kind, toNS(now), notify, by)
 	return err
 }
 
@@ -90,11 +101,16 @@ func granteesOf(tx *sql.Tx, shareID string) ([]string, error) {
 // list must be walked again (Reset, with no share). Seq is the journal row
 // the entry is read from. Notify, on an entry neither Removed nor Reset,
 // says a grant made with Notify on gave the grantee the share inside the
-// window the entry covers: after the cursor read from, up to Seq.
+// window the entry covers: after the cursor read from, up to Seq. At and
+// Actor, on a Notify entry, are the newest such grant's: when it was made,
+// which is the instant its notice is owed from, and who made it ("" when
+// the row names nobody).
 type GrantChange struct {
 	Seq                    int64
 	ShareID                string
 	Removed, Reset, Notify bool
+	At                     time.Time
+	Actor                  string
 }
 
 // GrantBatch is one page of a grantee's feed.
@@ -160,9 +176,10 @@ func (db *DB) GrantSince(cursor, grantee string, limit int) (b GrantBatch, err e
 			w AS (SELECT c.seq, c.share_id, c.kind, c.grantee, `+grantViews("p.u", "c.share_id")+` AS views
 				FROM p JOIN grant_changes c ON c.grantee IN (p.u, '*') WHERE c.seq > ?)
 			SELECT w.seq, w.share_id, w.kind, w.views AND `+sharedCond("p.u", "w.share_id")+`,
-				EXISTS (SELECT 1 FROM grant_changes m WHERE m.grantee = p.u AND m.share_id = w.share_id
-					AND m.kind = 'grant' AND m.notify = 1 AND m.seq > ? AND m.seq <= w.seq)
-			FROM w, p WHERE (w.grantee = p.u OR w.views)
+				m.at, coalesce(m.actor, '')
+			FROM w CROSS JOIN p LEFT JOIN grant_changes m ON m.seq = (SELECT max(n.seq) FROM grant_changes n
+				WHERE n.grantee = p.u AND n.share_id = w.share_id AND n.kind = 'grant' AND n.notify = 1
+				AND n.seq > ? AND n.seq <= w.seq) WHERE (w.grantee = p.u OR w.views)
 			AND NOT EXISTS (SELECT 1 FROM grant_changes n WHERE n.share_id = w.share_id AND n.seq > w.seq
 				AND (n.grantee = p.u OR (n.grantee = '*' AND w.views)))
 			ORDER BY w.seq LIMIT ?`, grantee, teamsKey(), since, now, now, since, limit+1)
@@ -172,13 +189,18 @@ func (db *DB) GrantSince(cursor, grantee string, limit int) (b GrantBatch, err e
 		err = eachRow(rows, func() error {
 			var c GrantChange
 			var kind string
-			var listed, notify bool
-			if err := rows.Scan(&c.Seq, &c.ShareID, &kind, &listed, &notify); err != nil {
+			var listed bool
+			var notifyAt sql.NullInt64
+			var actor string
+			if err := rows.Scan(&c.Seq, &c.ShareID, &kind, &listed, &notifyAt, &actor); err != nil {
 				return err
 			}
 			c.Reset = kind == grantChangeReset
 			c.Removed = !c.Reset && (kind == grantChangeRemove || !listed)
-			c.Notify = notify && !c.Reset && !c.Removed
+			c.Notify = notifyAt.Valid && !c.Reset && !c.Removed
+			if c.Notify {
+				c.At, c.Actor = fromNS(notifyAt.Int64), actor
+			}
 			b.Changes = append(b.Changes, c)
 			return nil
 		})

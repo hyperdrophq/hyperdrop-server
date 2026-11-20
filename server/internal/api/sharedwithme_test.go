@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -473,6 +474,32 @@ func TestAGrantMadeWithoutNotifyCarriesNoFlag(t *testing.T) {
 	}
 	if later := p.rawChanges(t, "bob", strconv.FormatInt(int64(bob[0]["seq"].(float64)), 10)); len(later) != 0 {
 		t.Fatalf("read from the entry's own seq, bob is told again: %v", later)
+	}
+}
+
+// A notify entry carries when its grant was made, the instant the push
+// judges presence at, and who made it as the push names them; an entry
+// without Notify carries neither.
+func TestANotifyEntryCarriesItsTimeAndActor(t *testing.T) {
+	p := newPeopleFix(t)
+	cursor := p.swmList(t, "bob", "")["cursor"].(string)
+	before := time.Now().Add(-time.Second)
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob"}],"notify":true}`)
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"erin"}],"notify":false}`)
+	bob := p.rawChanges(t, "bob", cursor)
+	if len(bob) != 1 || bob[0]["actor"] != "alice" {
+		t.Fatalf("bob's entry = %v, want actor alice", bob)
+	}
+	at, err := time.Parse(time.RFC3339Nano, fmt.Sprint(bob[0]["at"]))
+	if err != nil || at.Before(before) || at.After(time.Now().Add(time.Second)) {
+		t.Fatalf("bob's entry at = %v (%v)", bob[0]["at"], err)
+	}
+	erin := p.rawChanges(t, "erin", cursor)
+	if _, ok := erin[0]["at"]; ok {
+		t.Fatalf("an entry without Notify carries at: %v", erin[0])
+	}
+	if _, ok := erin[0]["actor"]; ok {
+		t.Fatalf("an entry without Notify carries actor: %v", erin[0])
 	}
 }
 

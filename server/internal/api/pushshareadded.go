@@ -160,7 +160,7 @@ func (p *pusher) shareAddedMessage(n metadb.Notice, now time.Time) (m pushseal.M
 			return m, false, nil
 		}
 	}
-	actor, err := p.actorFor(u, n, v.Owner)
+	actor, err := noticeActor(p.db, u, n, v.Owner)
 	if err != nil {
 		return m, false, err
 	}
@@ -168,12 +168,16 @@ func (p *pusher) shareAddedMessage(n metadb.Notice, now time.Time) (m pushseal.M
 		Thread: shareAddedThread}, true, nil
 }
 
-// actorFor is how n names the person who acted, as recipient may be told:
-// their display name, else their username, when recipient sees them (an
-// administrator sees anyone; the owner of the share is always named to a
-// grantee), and "" otherwise.
-func (p *pusher) actorFor(recipient metadb.User, n metadb.Notice, owner string) (string, error) {
-	seen, _, err := p.db.SeenAmong(recipient, []string{n.Actor}, nil)
+// noticeActor is how n names the person who acted, as recipient may be
+// told: their display name, else their username, when recipient sees them
+// (an administrator sees anyone; the owner of the share is always named to
+// a grantee), and "" otherwise. The push and the Shared with me feed's
+// notify entries both name the person through it.
+func noticeActor(db *metadb.DB, recipient metadb.User, n metadb.Notice, owner string) (string, error) {
+	if n.Actor == "" {
+		return "", nil
+	}
+	seen, _, err := db.SeenAmong(recipient, []string{n.Actor}, nil)
 	if err != nil {
 		return "", err
 	}
@@ -184,7 +188,7 @@ func (p *pusher) actorFor(recipient metadb.User, n metadb.Notice, owner string) 
 	if !named {
 		return "", nil
 	}
-	id, err := p.db.IdentityOf(n.Actor)
+	id, err := db.IdentityOf(n.Actor)
 	switch {
 	case err == nil && id.DisplayName != "":
 		return id.DisplayName, nil

@@ -263,7 +263,7 @@ func addGrant(tx *sql.Tx, s grantShare, kind, name, label string, r Rights, o Gr
 		return err
 	}
 	for _, u := range reach {
-		if err := recordGrantChange(tx, u, s.id, grantChangeGrant, slices.Contains(fresh, u), now); err != nil {
+		if err := recordGrantChangeBy(tx, u, s.id, grantChangeGrant, slices.Contains(fresh, u), o.By, now); err != nil {
 			return err
 		}
 	}
