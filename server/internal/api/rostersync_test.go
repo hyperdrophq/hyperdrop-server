@@ -851,3 +851,114 @@ func TestTheSyncKeepsAnAdministratorsPasswordSessions(t *testing.T) {
 		t.Fatalf("the next run %+v signed the administrator's password session out", again)
 	}
 }
+
+// The mass-leaver guard is judged among the people who are signed in and
+// last known as members: it trips when they are at least ten and the
+// listing calls more than half of them gone; people signed in nowhere are
+// always recorded.
+func TestTheGuardIsJudgedAmongTheSignedIn(t *testing.T) {
+	for _, c := range []struct {
+		name                  string
+		known, signedIn, gone int // people 0..gone-1 are gone; 0..signedIn-1 are signed in
+		trips                 bool
+		signedOut             int
+	}{
+		{"10 of 30 signed in, all 10 dropped", 30, 10, 10, true, 0},
+		{"10 of 30 signed in, 5 of them gone", 30, 10, 5, false, 5},
+		{"9 of 30 signed in, all 9 dropped", 30, 9, 9, false, 9},
+		{"12 signed in, 7 gone", 12, 12, 7, true, 0},
+		{"16 of 30 gone, none signed in", 30, 0, 16, false, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, _ := syncFlow(t)
+			f := s.f
+			long := time.Now().Add(-48 * time.Hour)
+			toks := map[string]string{}
+			for i := range c.known {
+				subject := fmt.Sprintf("UG%02d", i)
+				name := fmt.Sprintf("g%02d", i)
+				s.fake.AddUser(slacktest.User{ID: subject, TeamID: slacktest.Team, Name: name, Deleted: i < c.gone})
+				toks[subject] = person(t, f, s.id, name, subject, i < c.signedIn)
+				if err := f.db.RecordCheck(s.id, subject, "member", false, long); err != nil {
+					t.Fatal(err)
+				}
+			}
+			now := time.Now()
+			run := s.sync(t, now)
+			want := ""
+			if c.trips {
+				want = syncErrTooManyLeavers
+			}
+			wantRun(t, run, true, want)
+			if run.SignedOut != c.signedOut {
+				t.Fatalf("signed out %d, want %d", run.SignedOut, c.signedOut)
+			}
+			for i := range c.known {
+				subject := fmt.Sprintf("UG%02d", i)
+				gone, in := i < c.gone, i < c.signedIn
+				switch {
+				case gone && in && c.trips:
+					checkedAt(t, f, s.id, subject, "member", long)
+					if meCode(t, f, toks[subject]) != http.StatusOK {
+						t.Fatalf("%s was signed out by a tripped guard", subject)
+					}
+				case gone:
+					checkedAt(t, f, s.id, subject, "deactivated", now)
+					if in && meCode(t, f, toks[subject]) != http.StatusUnauthorized {
+						t.Fatalf("%s left and is still signed in", subject)
+					}
+				default:
+					checkedAt(t, f, s.id, subject, "member", now)
+				}
+			}
+		})
+	}
+}
+
+// staleDirectory is a directory that, while it is read, lets the person
+// subject sign in (a member's answer recorded after the read began, and a
+// device), then lists everyone but them.
+type staleDirectory struct {
+	t       *testing.T
+	f       webFixture
+	id      string
+	subject string
+	at      time.Time
+	tok     *string
+}
+
+func (d staleDirectory) Sweep(context.Context) companylogin.SweepResult {
+	if err := d.f.db.RecordCheck(d.id, d.subject, "member", false, d.at); err != nil {
+		d.t.Error(err)
+	}
+	tok, err := d.f.db.MintToken("dave", "test")
+	if err != nil {
+		d.t.Error(err)
+	}
+	*d.tok = tok
+	return companylogin.SweepResult{
+		People:  []companylogin.Seen{{Subject: anna.ID, Status: companylogin.StatusMember}},
+		Tenants: []companylogin.TenantCount{{Tenant: slacktest.Team, Pages: 1, Listed: 1, Members: 1, Complete: true}},
+	}
+}
+
+// Someone who signs in while the sync reads the directory was just found a
+// member by their own sign-in: the listing, older, neither records them
+// gone nor ends the sign-in.
+func TestASignInDuringTheReadOutlivesTheListing(t *testing.T) {
+	s, _ := syncFlow(t)
+	f := s.f
+	person(t, f, s.id, "dave", "U7", false)
+	p, err := f.db.LoginProvider(s.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	var tok string
+	run := f.hd.syncDirectory(context.Background(), p, staleDirectory{t, f, s.id, "U7", now.Add(time.Second), &tok}, now)
+	wantRun(t, run, true, "")
+	if run.SignedOut != 0 || meCode(t, f, tok) != http.StatusOK {
+		t.Fatalf("run %+v ended the sign-in made during the read", run)
+	}
+	checkedAt(t, f, s.id, "U7", "member", now.Add(time.Second))
+}

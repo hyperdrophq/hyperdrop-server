@@ -152,10 +152,13 @@ func (db *DB) IdentitiesOf(providerID string) (out []Identity, err error) {
 	return out, err
 }
 
-// RecordChecks records each answer as RecordCheck does, stamped now, in
-// transactions of at most checkBatch answers, and answers how many accounts
-// it signed out. An answer whose status checkRevokes does not know changes
-// nothing, and one for a subject no longer bound at the provider is skipped.
+// RecordChecks records each answer as RecordCheck does, stamped now (when
+// the answers were read), in transactions of at most checkBatch answers,
+// and answers how many accounts it signed out. An answer whose status
+// checkRevokes does not know changes nothing, one for a subject no longer
+// bound at the provider is skipped, and so is one for a subject whose
+// recorded answer is newer than now: that answer (a sign-in that asked the
+// directory after these were read) stands, with the sign-in it let in.
 // A member is recorded; any other known status is recorded and signs the
 // account out (recordCheckTx with revoke), counted only when that ended
 // something, so a leaver signed out on an earlier run is recorded again and
@@ -170,6 +173,16 @@ func (db *DB) RecordChecks(providerID string, rs []CheckResult, now time.Time) (
 			for _, r := range batch {
 				revoke, known := checkRevokes[r.Status]
 				if !known {
+					continue
+				}
+				id, err := identityWhere(tx, `provider_id = ? AND subject = ?`, providerID, r.Subject)
+				if errors.Is(err, ErrNoSuchIdentity) {
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				if id.LastCheckAt != nil && id.LastCheckAt.After(now) {
 					continue
 				}
 				ended, err := recordCheckTx(tx, providerID, r.Subject, r.Status, revoke, now)

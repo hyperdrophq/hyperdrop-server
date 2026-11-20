@@ -308,12 +308,13 @@ people out meanwhile) or `stopped` (the server stopped). With a complete listing
 person is what the listing says (a member in any ticked workspace is a member; someone no ticked
 workspace lists is not one). Nothing is written when a ticked workspace, or the whole listing,
 holds no member (`no-members-listed`: fix the workspace's install or untick it). The mass-leaver
-guard protects sign-ins: when the people the listing would sign out (those who hold a device or
-browser it would end and whom it calls non-members) are more than half of the people last known
-as members, and those are at least 10, the signed-in ones are left alone, every other answer is
-still recorded and the run records `too-many-leavers` (check the workspace and who left; those
-people stay signed in until a later run finds fewer of them or the recheck asks about each). A
-server with fewer than 10 people last known as members has only the no-member guard. Otherwise
+guard protects sign-ins and is judged among the people who hold a device or browser a non-member
+answer would end and are last known as members: when they are at least 10 and the listing calls
+more than half of them non-members, the ones it calls non-members are left alone, every other
+answer is still recorded and the run records `too-many-leavers` (check the workspace and who
+left; those people stay signed in until a later run finds fewer of them or the recheck asks about
+each). People signed in nowhere are always recorded, since that ends nothing. With fewer than 10
+signed-in people last known as members only the no-member guard applies. Otherwise
 everyone who is no longer a member is signed out as the recheck signs them out, whether or not
 they are signed in anywhere the recheck would ask about; hand-picked people who left are marked,
 and those back are cleared. A storage error or a crash records `failed` (the server's log says

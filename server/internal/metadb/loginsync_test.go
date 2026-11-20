@@ -602,3 +602,34 @@ func TestSignedInSubjectsFollowsTheRevocationRule(t *testing.T) {
 		t.Fatalf("signed in after the answers = %q, want none", got)
 	}
 }
+
+// A batch read before a newer answer was recorded (a sign-in that asked the
+// directory while a sync was reading it) leaves that answer and the
+// sign-in it let in alone.
+func TestRecordChecksSkipsAnAnswerOlderThanTheRecordedOne(t *testing.T) {
+	db := teamsServer(t, true)
+	p := newProvider(t, db)
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U-bob", Username: "bob"}, true, loginNow); err != nil {
+		t.Fatal(err)
+	}
+	listed := loginNow.Add(time.Hour)
+	signedInAt := listed.Add(time.Minute)
+	if err := db.RecordCheck(p.ID, "U-bob", "member", false, signedInAt); err != nil {
+		t.Fatal(err)
+	}
+	signedIn(t, db, "bob")
+	revoked, err := db.RecordChecks(p.ID, []CheckResult{{Subject: "U-bob", Status: "deactivated"}}, listed)
+	if err != nil || revoked != 0 {
+		t.Fatalf("RecordChecks = %d, %v; want the newer answer kept", revoked, err)
+	}
+	if id, err := db.IdentityOf("bob"); err != nil || id.LastCheck != "member" || !id.LastCheckAt.Equal(signedInAt) {
+		t.Fatalf("bob's check = %+v, %v; want the member answer at the sign-in", id, err)
+	}
+	if n := len(methods(t, db, "bob")); n != 2 {
+		t.Fatalf("bob holds %d tokens, want both kept", n)
+	}
+	// An answer as new as the recorded one, or newer, is recorded.
+	if revoked, err := db.RecordChecks(p.ID, []CheckResult{{Subject: "U-bob", Status: "deactivated"}}, signedInAt); err != nil || revoked != 1 {
+		t.Fatalf("RecordChecks at the recorded moment = %d, %v; want bob signed out", revoked, err)
+	}
+}
