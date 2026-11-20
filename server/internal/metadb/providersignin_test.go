@@ -287,3 +287,127 @@ func TestNoSessionAccountMintsNothing(t *testing.T) {
 		t.Fatalf("picks = %v, %v; want none", picks, err)
 	}
 }
+
+// An account with a confirmed second factor gets an app token only when the
+// browser flow passed that factor: the plain mint refuses it and writes
+// nothing, the mint past the factor admits it.
+func TestProviderMintNeedsThePassedFactor(t *testing.T) {
+	db, p := readyLogin(t)
+	secret, err := db.StartTOTP("anna")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ConfirmTOTP("anna", codeAt(t, secret, loginNow), loginNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := db.MintProviderSignIn("anna", p.ID, "U1", "MacBook", "macos", loginNow); !errors.Is(err, ErrTOTPRequired) {
+		t.Fatalf("a mint the factor was not passed for: err = %v, want ErrTOTPRequired", err)
+	}
+	if n := tokenRows(t, db, "anna"); n != 0 {
+		t.Fatalf("anna holds %d tokens after the refusal", n)
+	}
+	u, raw, err := db.MintProviderSignInPastFactor("anna", p.ID, "U1", "MacBook", "macos", loginNow)
+	if err != nil || raw == "" || u.Username != "anna" {
+		t.Fatalf("the mint past the factor = %q %q, %v", u.Username, raw, err)
+	}
+	if _, method, _ := tokenRow(t, db, raw); method != SignInMethodProvider {
+		t.Fatalf("method = %q", method)
+	}
+	// The factor passed admits an account without one as well.
+	mustUser(t, db, "bob")
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U2", Username: "bob"}, false, loginNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := db.MintProviderSignInPastFactor("bob", p.ID, "U2", "MacBook", "macos", loginNow); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// parkedDeviceCode parks a start of purpose for alice (bound to U1) at
+// "code" under the state raw and answers it.
+func parkedDeviceCode(t *testing.T, db *DB, providerID, purpose, raw string) LoginStart {
+	t.Helper()
+	if _, err := db.CreateLoginStart(LoginStart{ProviderID: providerID, Nonce: "n-1", Purpose: purpose, DeviceRequest: "r1"},
+		raw, loginNow); err != nil {
+		t.Fatal(err)
+	}
+	s, err := db.ConsumeLoginStart(raw, loginNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Username, s.VerifiedSubject = "alice", "U1"
+	if err := db.ParkLoginStart(s, "code", loginNow.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// The code step of an app's sign-in: the account's second factor is checked
+// as a web sign-in's is, and the right code moves the device start on to
+// "device" in the same transaction, minting nothing. A wrong code, or an
+// account that can no longer sign in, leaves the start at "code"; a start
+// that is not an app's, or one already moved, spends no code.
+func TestADeviceCodeMovesTheStartOn(t *testing.T) {
+	db := openTest(t)
+	p, secret, codes := boundAlice(t, db, true)
+	s := parkedDeviceCode(t, db, p.ID, "device", "state-1")
+	at := loginNow.Add(time.Minute)
+	in := IdentitySignIn{ProviderID: p.ID, Subject: "U1", Username: "alice", StartID: s.ID}
+	if _, err := db.PassDeviceCode(in, at); !errors.Is(err, ErrTOTPRequired) {
+		t.Fatalf("no code: err = %v, want ErrTOTPRequired", err)
+	}
+	in.Code = "000000"
+	if _, err := db.PassDeviceCode(in, at); !errors.Is(err, ErrTOTPInvalid) {
+		t.Fatalf("a wrong code: err = %v, want ErrTOTPInvalid", err)
+	}
+	if err := db.SetSignInOff("alice", true, at); err != nil {
+		t.Fatal(err)
+	}
+	in.Code = codes[0]
+	if _, err := db.PassDeviceCode(in, at); !errors.Is(err, ErrSignInOff) {
+		t.Fatalf("an account signed off: err = %v, want ErrSignInOff", err)
+	}
+	if err := db.SetSignInOff("alice", false, at); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ParkedStart("state-1", "code", at); err != nil {
+		t.Fatalf("the start after the refusals: %v", err)
+	}
+
+	in.Code = codeAt(t, secret, at)
+	moved := at.Add(time.Second)
+	u, err := db.PassDeviceCode(in, moved)
+	if err != nil || u.Username != "alice" {
+		t.Fatalf("the right code = %q, %v", u.Username, err)
+	}
+	got, err := db.ParkedStart("state-1", "device", moved)
+	if err != nil || got.Username != "alice" || got.DeviceRequest != "r1" || got.VerifiedSubject != "U1" ||
+		!got.StoredAt().Equal(moved) {
+		t.Fatalf("the moved start = %+v, %v", got, err)
+	}
+	if _, err := db.ParkedStart("state-1", "code", moved); !errors.Is(err, ErrLoginExpired) {
+		t.Fatalf("the start still at code: err = %v", err)
+	}
+	if len(u.Tokens) != 0 {
+		t.Fatalf("the code step minted %d tokens", len(u.Tokens))
+	}
+	in.Code = codes[1]
+	if _, err := db.PassDeviceCode(in, moved); !errors.Is(err, ErrLoginExpired) {
+		t.Fatalf("a second right code: err = %v, want ErrLoginExpired", err)
+	}
+	if err := db.VerifySecondFactor("alice", codes[1], moved); err != nil {
+		t.Fatalf("the recovery code the refused step sent is spent: %v", err)
+	}
+
+	web := parkedDeviceCode(t, db, p.ID, "sign-in", "state-2")
+	in.StartID, in.Code = web.ID, codes[2]
+	if _, err := db.PassDeviceCode(in, moved); !errors.Is(err, ErrLoginExpired) {
+		t.Fatalf("a web sign-in's start: err = %v, want ErrLoginExpired", err)
+	}
+	if err := db.VerifySecondFactor("alice", codes[2], moved); err != nil {
+		t.Fatalf("the recovery code a web start's refusal sent is spent: %v", err)
+	}
+	if _, err := db.ParkedStart("state-2", "code", moved); err != nil {
+		t.Fatalf("the web start after the refusal: %v", err)
+	}
+}

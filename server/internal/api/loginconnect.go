@@ -184,7 +184,11 @@ func (h *handler) providerBound(name string) error {
 // times are kept to the second, so the park time is compared at the second.
 // The start must be this route's login (400 login-mismatch) and the login
 // must still be ready; then bindConnect binds the person to the caller.
-// Every answer drops the sign-in cookie; success is 204.
+// Every answer drops the sign-in cookie; success is 204. A start of an app's
+// sign-in (purpose device) is parked again at "device" for the caller once
+// bound, keeping the sign-in cookie, and answers {"next": "device"}, the
+// confirm page; the caller's password session passed the account's second
+// factor when it has one, which is recorded on the app's request.
 func (h *handler) connectParked(w http.ResponseWriter, r *http.Request, u metadb.User, now time.Time) {
 	raw := loginCookieValue(r)
 	if raw == "" {
@@ -216,6 +220,18 @@ func (h *handler) connectParked(w http.ResponseWriter, r *http.Request, u metadb
 	if err := h.bindConnect(u.Username, p, metadb.Identity{Subject: st.VerifiedSubject, Email: st.VerifiedEmail,
 		DisplayName: st.VerifiedName}, now); err != nil {
 		h.endLogin(w, "", err)
+		return
+	}
+	if st.Purpose == purposeDevice {
+		st.Username = u.Username
+		if err := h.db.ParkLoginStart(st, "device", now); err != nil {
+			h.endLogin(w, "", err)
+			return
+		}
+		if u.TwoFactorEnabled() {
+			h.browserSignIns.passSecondFactor(st.DeviceRequest, p.ID, u.Username, h.browserSignIns.now())
+		}
+		writeNextDevice(w)
 		return
 	}
 	clearLoginCookie(w)

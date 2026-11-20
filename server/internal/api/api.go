@@ -185,6 +185,10 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("GET /api/web/login-options", h.teamsOn(h.webServed(h.loginOptions)))
 	mux.Handle("POST /api/web/login/choose", h.teamsOn(h.webServed(h.loginChoose)))
 	mux.Handle("POST /api/web/login/code", h.teamsOn(h.webServed(h.loginCode)))
+	// The confirm page of an app signing in through the browser
+	// (browserdevice.go).
+	mux.Handle("GET /api/web/login/device", h.teamsOn(h.webServed(h.deviceRequest)))
+	mux.Handle("POST /api/web/login/device-confirm", h.teamsOn(h.webServed(h.confirmDevice)))
 	// Connecting an account to a company login (loginconnect.go), on a
 	// Teams server only: the account's own connect from its web session,
 	// an administrator's own disconnect, and an admin's link and unlink of

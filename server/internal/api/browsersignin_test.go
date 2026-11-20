@@ -584,17 +584,17 @@ func TestADeniedRequestIsExpired(t *testing.T) {
 	s := boundSlackFlow(t)
 	req := newBrowserSignIn(t, s, loopbackReturn)
 	b := &s.f.hd.browserSignIns
-	if !b.deny(req.ID, b.now()) {
+	if !b.deny(req.ID, s.id, b.now()) {
 		t.Fatal("deny found no request")
 	}
 	rec, _ := pollBrowser(t, s.f, req, "")
 	wantBrowserExpired(t, "a denied request", rec)
-	if b.deny(req.ID, b.now()) {
+	if b.deny(req.ID, s.id, b.now()) {
 		t.Fatal("a denied request was denied again")
 	}
 	approved := newBrowserSignIn(t, s, loopbackReturn)
 	proof := proofIn(t, approveAs(t, s, approved, "alice", anna.ID), approved.ID)
-	if !b.deny(approved.ID, b.now()) {
+	if !b.deny(approved.ID, s.id, b.now()) {
 		t.Fatal("deny found no approved request")
 	}
 	rec, _ = pollBrowser(t, s.f, approved, proof)
@@ -713,6 +713,12 @@ func TestAnAdminSignsInThroughTheBrowserLane(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := newBrowserSignIn(t, s, loopbackReturn)
+	// The seeded admin has a second factor, which the code step records as
+	// passed before the yes.
+	b := &s.f.hd.browserSignIns
+	if !b.passSecondFactor(req.ID, s.id, metadb.DefaultAdminName, b.now()) {
+		t.Fatal("no request to record the factor on")
+	}
 	proof := proofIn(t, approveAs(t, s, req, metadb.DefaultAdminName, boss.ID), req.ID)
 	rec, out := pollBrowser(t, s.f, req, proof)
 	if rec.Code != http.StatusOK || out.User.Username != metadb.DefaultAdminName {

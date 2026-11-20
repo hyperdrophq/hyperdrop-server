@@ -23,11 +23,16 @@ import (
 // the same state and finished by POST /api/web/login/choose or
 // POST /api/web/login/code. A signed-in account connecting its identity
 // (loginconnect.go) starts from its own route and comes back to the same
-// callback. The raw state lives only in the browser's loginCookie; the
-// database keeps its hash (metadb/loginstarts.go). Every address the server
-// sends the browser to inside the web client is built by webPath from fixed
-// paths: nothing a request carries is ever a redirect target. No state,
-// code or token is ever logged.
+// callback. A start of purpose device signs an app in rather than the
+// browser (browserdevice.go): it runs the same steps, and wherever a sign-in
+// would mint a web session it parks at "device" for the account instead,
+// for the confirm page to approve the app's request; no web session or
+// known-browser cookie is ever set for it. The raw state lives only in the
+// browser's loginCookie; the database keeps its hash
+// (metadb/loginstarts.go). Every address the server sends the browser to
+// inside the web client is built by webPath from fixed paths: nothing a
+// request carries is ever a redirect target. No state, code or token is
+// ever logged.
 
 const (
 	// loginCookie carries the raw state of the browser's sign-in in flight:
@@ -35,9 +40,12 @@ const (
 	// provider's top-level GET back to the callback carries it.
 	loginCookie = "__Host-hd_login"
 	// purposeSignIn is a start that signs a browser in; purposeConnect one
-	// that binds the account the start names to the person (loginconnect.go).
+	// that binds the account the start names to the person (loginconnect.go);
+	// purposeDevice one that signs in the app whose request the start names
+	// (browserdevice.go).
 	purposeSignIn  = "sign-in"
 	purposeConnect = "connect"
+	purposeDevice  = "device"
 	// loginFinishTimeout bounds the callback's calls to the provider: the
 	// code exchange and the signing keys at Finish, and the directory at
 	// Check, each held to its own 5 s by the provider package.
@@ -155,6 +163,12 @@ const (
 	reasonNotPicked = "not-picked"
 	reasonSuspended = "suspended"
 	reasonSignedOff = "signed-off"
+	// reasonNotAMember is a person the login's directory no longer calls a
+	// member when they say yes to an app's sign-in (browserdevice.go).
+	reasonNotAMember = "not-a-member"
+	// reasonAdminNeedsPassword is an administrator saying yes to an app's
+	// sign-in by typed code, which never signs an administrator in.
+	reasonAdminNeedsPassword = "admin-needs-password"
 )
 
 // providerKindNames is each provider kind's own name, which clients word
@@ -183,6 +197,10 @@ func noAccess(reason string) error {
 		msg = "This account is suspended."
 	case reasonSignedOff:
 		msg = "Sign-in is turned off for this account."
+	case reasonNotAMember:
+		msg = "This account is not a member of the company this server admits."
+	case reasonAdminNeedsPassword:
+		msg = "Admins sign in a device without a browser with their username and password."
 	}
 	r := &refusal{status: http.StatusForbidden, code: "no-access", msg: msg}
 	if reason != "" {
@@ -351,16 +369,28 @@ func (h *handler) readyProviders() ([]loginOption, error) {
 // loginStart is GET /login/{id}/start?keep=0|1&purpose=sign-in, a
 // top-level navigation from the sign-in page: it stores a sign-in in
 // flight (beginLogin), sets the sign-in cookie to its state and sends the
-// browser to the provider's page. keep=1 asks for a kept session. A login
-// that cannot take a sign-in now lands on the sign-in page with
-// provider-not-ready, and a browser past its address's cap with locked-out;
-// past the server's cap the answer is 503 (writeLoginStartHeld).
+// browser to the provider's page. keep=1 asks for a kept session. With
+// device=<request> it is the address an app opened the browser at: the
+// start is of purpose device for that request, which must be an app's
+// request waiting for this login (login-expired otherwise), and keep is
+// ignored. A login that cannot take a sign-in now lands on the sign-in page
+// with provider-not-ready, and a browser past its address's cap with
+// locked-out; past the server's cap the answer is 503 (writeLoginStartHeld).
 func (h *handler) loginStart(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	q := r.URL.Query()
 	if p := q.Get("purpose"); p != "" && p != purposeSignIn {
 		toSignIn(w, r, errLoginMismatch)
 		return
+	}
+	st := metadb.LoginStart{Purpose: purposeSignIn, Keep: q.Get("keep") == "1"}
+	if q.Has("device") {
+		rid := q.Get("device")
+		if _, ok := h.browserSignIns.waiting(rid, r.PathValue("id"), h.browserSignIns.now()); !ok {
+			toSignIn(w, r, metadb.ErrLoginExpired)
+			return
+		}
+		st = metadb.LoginStart{Purpose: purposeDevice, DeviceRequest: rid}
 	}
 	prov, _, p, err := h.readyLogin(r.PathValue("id"))
 	if errors.Is(err, metadb.ErrNoSuchProvider) {
@@ -371,7 +401,7 @@ func (h *handler) loginStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now()
-	authURL, state, err := h.beginLogin(r, prov, p, metadb.LoginStart{Purpose: purposeSignIn, Keep: q.Get("keep") == "1"}, now)
+	authURL, state, err := h.beginLogin(r, prov, p, st, now)
 	var held *loginStartHeld
 	switch {
 	case errors.As(err, &held) && held.full:
@@ -501,7 +531,8 @@ func fromTheProvider(r *http.Request) bool {
 // asked); the request must not be one this server's own pages make
 // (fromTheProvider; login-mismatch); the start the sign-in cookie names is consumed (none,
 // unknown or expired: login-expired) and must carry the query's state, name
-// this route's provider and be a sign-in or a connect (login-mismatch); the
+// this route's provider and be a sign-in, a connect or an app's sign-in
+// (login-mismatch); the
 // login must take a sign-in now (provider-not-ready), and while it owes its
 // provider a new redirect address (newRedirect) only an administrator's
 // connect goes on, which, once it binds, records the address as proved
@@ -509,9 +540,9 @@ func fromTheProvider(r *http.Request) bool {
 // sign-in (a cancel lands as "cancelled", a bad proof
 // is login-mismatch, no answer provider-unavailable) and its directory must
 // call the person a member (memberNow). finishSignIn then decides for a
-// sign-in, and finishConnect for a connect. Every answer lands on the web
-// client: on the sign-in page until the start is consumed, and then on its
-// purpose's page (landingPage). Only login-expired and login-mismatch count
+// sign-in and an app's sign-in, and finishConnect for a connect. Every
+// answer lands on the web client: on the sign-in page until the start is
+// consumed, and then on its purpose's page (landingPage). Only login-expired and login-mismatch count
 // on the callback lockout: they are guesses at a sign-in, and every other
 // refusal is about the person, the provider or this server.
 func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
@@ -550,7 +581,8 @@ func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	page = landingPage(st.Purpose)
 	if subtle.ConstantTimeCompare([]byte(raw), []byte(r.URL.Query().Get("state"))) != 1 ||
-		st.ProviderID != r.PathValue("id") || (st.Purpose != purposeSignIn && st.Purpose != purposeConnect) {
+		st.ProviderID != r.PathValue("id") ||
+		(st.Purpose != purposeSignIn && st.Purpose != purposeConnect && st.Purpose != purposeDevice) {
 		guessed(errLoginMismatch)
 		return
 	}
@@ -636,8 +668,16 @@ func memberNow(ctx context.Context, roster companylogin.Roster, p metadb.LoginPr
 //   - with auto-create on, the start is parked at "choose" and the browser
 //     asked whether to create an account;
 //   - anyone else is refused no-access, not-picked.
+//
+// For an app's sign-in (purpose device) the start keeps who the provider
+// vouched for, and where a browser would be signed in, it is parked at
+// "device" for the account instead (parkDevice), with no web session.
 func (h *handler) finishSignIn(w http.ResponseWriter, r *http.Request, st metadb.LoginStart, p metadb.LoginProvider,
 	idn companylogin.Identity, now time.Time) error {
+	device := st.Purpose == purposeDevice
+	if device {
+		st.VerifiedSubject, st.VerifiedEmail, st.VerifiedName = idn.Subject, idn.Email, idn.DisplayName
+	}
 	bound, err := h.db.IdentityBySubject(p.ID, idn.Subject)
 	if err == nil {
 		return h.signInBound(w, r, st, p, bound, now)
@@ -650,10 +690,13 @@ func (h *handler) finishSignIn(w http.ResponseWriter, r *http.Request, st metadb
 		return err
 	}
 	if i := slices.IndexFunc(picks, func(k metadb.Pick) bool { return k.Subject == idn.Subject }); i >= 0 {
+		var session *metadb.NewWebSession
+		if !device {
+			session = &metadb.NewWebSession{Label: webSignInLabelPrefix + uaSummary(r.UserAgent()), Keep: st.Keep}
+		}
 		u, raw, err := h.db.CreateBoundAccount(metadb.NewBoundAccount{ProviderID: p.ID,
 			Identity:   metadb.Identity{Subject: idn.Subject, Email: idn.Email, DisplayName: idn.DisplayName},
-			QuotaBytes: picks[i].QuotaBytes, PickKey: idn.Subject,
-			Session: &metadb.NewWebSession{Label: webSignInLabelPrefix + uaSummary(r.UserAgent()), Keep: st.Keep}}, now)
+			QuotaBytes: picks[i].QuotaBytes, PickKey: idn.Subject, Session: session}, now)
 		switch {
 		case errors.Is(err, metadb.ErrIdentityTaken):
 			// Another finish of this person bound them first: sign in to
@@ -667,6 +710,8 @@ func (h *handler) finishSignIn(w http.ResponseWriter, r *http.Request, st metadb
 			// without it.
 		case err != nil:
 			return err
+		case device:
+			return h.parkDevice(w, r, st, u.Username, now)
 		default:
 			h.signInMeter.spend(u.Username)
 			clearLoginCookie(w)
@@ -688,8 +733,10 @@ func (h *handler) finishSignIn(w http.ResponseWriter, r *http.Request, st metadb
 
 // signInBound signs in to the account the identity id binds: refused when
 // the account cannot sign in (no-access, suspended or signed-off), parked at
-// "code" when it has a second factor, and otherwise signed in as
-// POST /api/web/session signs in, counted on the account's sign-in meter.
+// "code" when it has a second factor, refused locked-out past the account's
+// sign-in meter, and otherwise signed in as POST /api/web/session signs in,
+// counted on the meter. An app's sign-in is parked at "device" for the
+// account instead (parkDevice); its yes counts on the meter.
 func (h *handler) signInBound(w http.ResponseWriter, r *http.Request, st metadb.LoginStart, p metadb.LoginProvider,
 	id metadb.Identity, now time.Time) error {
 	u, err := h.db.User(id.Username)
@@ -716,6 +763,10 @@ func (h *handler) signInBound(w http.ResponseWriter, r *http.Request, st metadb.
 	}
 	if _, over := h.signInMeter.over(name); over {
 		return errTooManySignIns
+	}
+	if st.Purpose == purposeDevice {
+		st.VerifiedSubject = id.Subject
+		return h.parkDevice(w, r, st, name, now)
 	}
 	// A second factor turned on since the account was read parks the
 	// sign-in at the code step after all.
@@ -765,7 +816,10 @@ func (h *handler) endLogin(w http.ResponseWriter, id string, err error) {
 // the question a sign-in parked at "choose" asks. create: true makes the
 // account (a user, with the login's default quota) bound to the person and
 // signs it in, answering as POST /api/web/session does; it is refused
-// no-access when the login no longer creates accounts. create: false parks
+// no-access when the login no longer creates accounts. For an app's sign-in
+// it mints no web session: the start is parked at "device" for the new
+// account, under the same state and expiry, and the answer is
+// {"next": "device"}, the confirm page. create: false parks
 // the sign-in again at "connect", under the same state and expiry, and
 // answers {"continue": "password"}: the password sign-in that follows binds
 // it. A sign-in that is unknown, expired or already answered is 410
@@ -816,16 +870,29 @@ func (h *handler) loginChoose(w http.ResponseWriter, r *http.Request) {
 		h.endLogin(w, "", noAccess(reasonNotPicked))
 		return
 	}
+	device := st.Purpose == purposeDevice
+	var newSession *metadb.NewWebSession
+	if !device {
+		newSession = &metadb.NewWebSession{Label: webSignInLabelPrefix + uaSummary(r.UserAgent()), Keep: st.Keep}
+	}
 	u, session, err := h.db.CreateBoundAccount(metadb.NewBoundAccount{ProviderID: p.ID,
 		Identity:   metadb.Identity{Subject: st.VerifiedSubject, Email: st.VerifiedEmail, DisplayName: st.VerifiedName},
-		QuotaBytes: p.DefaultQuotaBytes,
-		Session:    &metadb.NewWebSession{Label: webSignInLabelPrefix + uaSummary(r.UserAgent()), Keep: st.Keep}}, now)
+		QuotaBytes: p.DefaultQuotaBytes, Session: newSession}, now)
 	if errors.Is(err, metadb.ErrIdentityTaken) {
 		// The person's account exists already; the next sign-in reaches it.
 		err = metadb.ErrLoginExpired
 	}
 	if err != nil {
 		h.endLogin(w, "", err)
+		return
+	}
+	if device {
+		st.Username = u.Username
+		if err := h.db.ParkLoginStart(st, "device", now); err != nil {
+			h.endLogin(w, "", err)
+			return
+		}
+		writeNextDevice(w)
 		return
 	}
 	h.signInMeter.spend(u.Username)
@@ -842,6 +909,10 @@ func (h *handler) loginChoose(w http.ResponseWriter, r *http.Request) {
 // uncounted, totp-invalid, locked-out). The right code spends the parked
 // start before the session is minted, so two right codes mint one session
 // (the other is 410 login-expired), and the answer is POST /api/web/session's.
+// For an app's sign-in the right code mints nothing: it moves the start on
+// to "device" in the same transaction (metadb.PassDeviceCode), records on
+// the app's request that the account passed its second factor, and answers
+// {"next": "device"}, the confirm page.
 func (h *handler) loginCode(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !h.loginStepAccepted(w, r) {
@@ -910,6 +981,10 @@ func (h *handler) loginCode(w http.ResponseWriter, r *http.Request) {
 	}
 	if until, over := h.signInMeter.over(name); over {
 		writeLockedOut(w, until, now, errTooManySignIns.Error())
+		return
+	}
+	if st.Purpose == purposeDevice {
+		h.passDeviceCode(w, att, st, p, name, req.TOTP, lockedOut, now)
 		return
 	}
 	u, session, err := h.db.MintWebSessionForIdentity(metadb.IdentitySignIn{ProviderID: p.ID, Subject: st.VerifiedSubject,

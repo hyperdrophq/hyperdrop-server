@@ -342,6 +342,57 @@ func (db *DB) MintWebSessionForIdentity(s IdentitySignIn, now time.Time) (u User
 	return u, raw, nil
 }
 
+// PassDeviceCode is the second factor of an app's sign-in parked at "code":
+// it checks s as MintWebSessionForIdentity checks a sign-in, in the same
+// order and with the same answers (the binding, ErrNoAccess; the account,
+// ErrInactive and ErrSignInOff; its second factor, ErrTOTPRequired and
+// ErrTOTPInvalid), and instead of minting a session moves the start
+// s.StartID on to "device" for s.Username, stamped parked at now and keeping
+// its state and expiry, in the same transaction. Only a start of purpose
+// "device" parked at "code" and live at now moves (ErrLoginExpired
+// otherwise). Any refusal leaves everything as it was: a wrong code keeps
+// the start at "code", and a code sent for a start that does not move stays
+// unspent. It answers the account; nothing is minted.
+func (db *DB) PassDeviceCode(s IdentitySignIn, now time.Time) (u User, err error) {
+	err = db.write(func(tx *sql.Tx) error {
+		id, err := identityWhere(tx, `provider_id = ? AND subject = ?`, s.ProviderID, s.Subject)
+		if errors.Is(err, ErrNoSuchIdentity) || (err == nil && id.Username != s.Username) {
+			return ErrNoAccess
+		}
+		if err != nil {
+			return err
+		}
+		if u, err = scanUser(tx, s.Username); err != nil {
+			return err
+		}
+		if !u.Active(now) {
+			return ErrInactive
+		}
+		if u.SignInOffAt != nil {
+			return ErrSignInOff
+		}
+		if err := db.checkSecondFactor(tx, &u, s.Code, now); err != nil {
+			return err
+		}
+		res, err := tx.Exec(`UPDATE login_starts SET next_step = 'device', username = ?, created_at = ?
+			WHERE id = ? AND purpose = 'device' AND next_step = 'code' AND expires_at > ?`,
+			s.Username, toNS(now), s.StartID, toNS(now))
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			return ErrLoginExpired
+		}
+		return nil
+	})
+	if err != nil {
+		return User{}, err
+	}
+	return u, nil
+}
+
 // NewBoundAccount is an account CreateBoundAccount makes for a person a
 // company login vouched for.
 type NewBoundAccount struct {

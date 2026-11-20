@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"hyperdrop/core/signinannounce"
 	"hyperdrop/server/internal/metadb"
 )
 
@@ -101,7 +102,10 @@ type browserSignIn struct {
 	// at the login.
 	approved      bool
 	user, subject string
-	until         time.Time
+	// factorUser is the account that passed its second factor in the
+	// browser flow signing this request in (passSecondFactor), "" for none.
+	factorUser string
+	until      time.Time
 }
 
 // browserSignIns holds the live requests by id. Every call first drops the
@@ -214,7 +218,7 @@ func (b *browserSignIns) create(req browserSignIn, now time.Time) (id, pollSecre
 	until = now.Add(browserSignInFor)
 	s := req
 	s.pollHash, s.codeHash, s.codeTries, s.proofHash = metadb.TokenHash(pollSecret), "", 0, ""
-	s.approved, s.user, s.subject, s.until = false, "", "", until
+	s.approved, s.user, s.subject, s.factorUser, s.until = false, "", "", "", until
 	if s.kind == returnCode {
 		code = newBrowserSignInCode()
 		s.codeHash = codeKey(code)
@@ -277,6 +281,27 @@ func (b *browserSignIns) approve(id, provider, user, subject, typedCode string, 
 	return returnTo, true, nil
 }
 
+// passSecondFactor records that the account user passed its second factor
+// in the browser flow that signs request id, waiting for the login provider,
+// in, and reports whether there was such a request. The poll mints for an
+// account with a confirmed second factor only when the request's approval
+// is for the account recorded here (factorPassed).
+func (b *browserSignIns) passSecondFactor(id, provider, user string, now time.Time) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sweep(now)
+	s, ok := b.m[id]
+	if !ok || s.approved || s.provider != provider {
+		return false
+	}
+	s.factorUser = user
+	return true
+}
+
+// factorPassed reports whether the account a request was approved for
+// passed its second factor in the browser flow that approved it.
+func (s browserSignIn) factorPassed() bool { return s.factorUser != "" && s.factorUser == s.user }
+
 // browserReturnTo is where the browser is sent after a yes to request id of
 // kind (loopback on port, or app), carrying proof: one of the two fixed
 // templates, nothing else.
@@ -288,13 +313,14 @@ func browserReturnTo(kind string, port int, id, proof string) string {
 	return "http://127.0.0.1:" + strconv.Itoa(port) + "/hyperdrop/signed-in?" + q
 }
 
-// deny is the person's no to request id: it is burned, approved or not. It
-// reports whether there was such a request.
-func (b *browserSignIns) deny(id string, now time.Time) bool {
+// deny is the person's no to request id for the company login provider:
+// it is burned, approved or not. It reports whether there was such a
+// request; one of another login is left as it is.
+func (b *browserSignIns) deny(id, provider string, now time.Time) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.sweep(now)
-	if _, ok := b.m[id]; !ok {
+	if s, ok := b.m[id]; !ok || s.provider != provider {
 		return false
 	}
 	delete(b.m, id)
@@ -336,8 +362,8 @@ const (
 // A proof that is not the approval's burns the request (a proof sent before
 // any approval is never right); an approved request polled without one
 // stays waiting. A code request needs no proof and ignores one. The poll
-// that finds the request approved and proved spends it and answers what it
-// carries.
+// that finds the request approved and proved spends it. A request waiting
+// or spent is answered with what it carries, its secrets' hashes left out.
 func (b *browserSignIns) poll(id, pollSecret, proof string, now time.Time) (browserSignIn, pollState) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -352,12 +378,12 @@ func (b *browserSignIns) poll(id, pollSecret, proof string, now time.Time) (brow
 			return browserSignIn{}, pollGone
 		}
 	}
-	if !s.approved || (s.kind != returnCode && proof == "") {
-		return browserSignIn{}, pollWaiting
-	}
-	delete(b.m, id)
 	c := *s
 	c.pollHash, c.codeHash, c.proofHash = "", "", ""
+	if !s.approved || (s.kind != returnCode && proof == "") {
+		return c, pollWaiting
+	}
+	delete(b.m, id)
 	return c, pollApproved
 }
 
@@ -555,11 +581,20 @@ func (h *handler) cancelBrowserSignIn(w http.ResponseWriter, r *http.Request) {
 
 // pollBrowserSignIn is POST /api/auth/browser-sign-in/poll, the app waiting
 // for its request: 202 {"state":"waiting"} until it is approved and proved,
-// then 200 {"token","user"} as a login answers them. The poll that finds it
-// approved spends it before the mint; the login must still take a sign-in
-// (providerReady, which also sees a new redirect address the store cannot)
-// and the mint asks the store again of the login, the person's binding,
-// the account and its device limit (metadb.MintProviderSignIn).
+// then 200 {"token","user"} as a login answers them. A kind-code request
+// while the administrator's typed-code switch is off is burned (410
+// browser-sign-in-expired). The poll that finds it approved spends it before
+// the mint; the login must still take a sign-in (providerReady, which also
+// sees a new redirect address the store cannot) and the mint asks the store
+// again of the login, the person's binding, the account, its second factor
+// and its device limit (metadb.MintProviderSignIn): an account with a
+// confirmed second factor is minted for only when the browser flow passed
+// it (factorPassed), and otherwise refused as the web lane refuses a
+// missing code (401 totp-required). A device signed in by a typed code is
+// announced to the account's other devices (announceDeviceSignedIn): the
+// person said yes in one place for a device elsewhere. A loopback or app
+// return comes back to the device the browser said yes on and announces
+// nothing.
 func (h *handler) pollBrowserSignIn(w http.ResponseWriter, r *http.Request) {
 	now := h.browserSignIns.now()
 	att, _, refused := h.browserSignInRequestRefused(w, r, now)
@@ -576,11 +611,16 @@ func (h *handler) pollBrowserSignIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s, state := h.browserSignIns.poll(req.ID, req.PollSecret, req.Proof, now)
-	switch state {
-	case pollGone:
+	if state == pollGone {
 		writeBrowserSignInExpired(w)
 		return
-	case pollWaiting:
+	}
+	if s.kind == returnCode && !h.codeSignInOn() {
+		h.browserSignIns.deny(req.ID, s.provider, now)
+		writeBrowserSignInExpired(w)
+		return
+	}
+	if state == pollWaiting {
 		writeJSON(w, http.StatusAccepted, map[string]any{"state": "waiting"})
 		return
 	}
@@ -591,7 +631,11 @@ func (h *handler) pollBrowserSignIn(w http.ResponseWriter, r *http.Request) {
 		writeBrowserSignInExpired(w)
 		return
 	}
-	u, raw, err := h.db.MintProviderSignIn(s.user, s.provider, s.subject, s.label, s.platform, time.Now())
+	mint := h.db.MintProviderSignIn
+	if s.factorPassed() {
+		mint = h.db.MintProviderSignInPastFactor
+	}
+	u, raw, err := mint(s.user, s.provider, s.subject, s.label, s.platform, time.Now())
 	switch {
 	case errors.Is(err, metadb.ErrNoSuchIdentity), errors.Is(err, metadb.ErrProviderNotReady):
 		writeBrowserSignInExpired(w)
@@ -601,8 +645,14 @@ func (h *handler) pollBrowserSignIn(w http.ResponseWriter, r *http.Request) {
 			"this account is signed in on as many devices as it may be; sign one out, then try again")
 		return
 	case err != nil:
+		// metadb.ErrTOTPRequired passes through as the web lane answers it.
 		writeRefusal(w, mintRefusal(err))
 		return
+	}
+	if s.kind == returnCode {
+		tok := tokenNamed(u, metadb.TokenHash(raw))
+		h.announceDeviceSignedIn(u, tok.ID, signinannounce.SignIn{Label: s.label, Platform: tok.ClientPlatform,
+			ApprovedBy: typedCodeApprover, At: tok.CreatedAt})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"token": raw, "user": h.toUserOut(u)})
 }

@@ -17,8 +17,23 @@ const SignInMethodProvider = "provider"
 
 // MintProviderSignIn mints the device token of an app signed in through the
 // browser for the account name, which the company login providerID vouched
-// for as subject, answering the account and the token's raw value.
-// Everything is read and written in one transaction, in this order:
+// for as subject, answering the account and the token's raw value, for a
+// browser flow that did not pass the account's second factor: an account
+// with a confirmed second factor is refused (ErrTOTPRequired), so a factor
+// confirmed after the person said yes is never skipped.
+// MintProviderSignInPastFactor is the mint for a flow that passed it.
+func (db *DB) MintProviderSignIn(name, providerID, subject, label, platform string, now time.Time) (u User, raw string, err error) {
+	return db.mintProviderSignIn(name, providerID, subject, label, platform, false, now)
+}
+
+// MintProviderSignInPastFactor is MintProviderSignIn for a browser flow in
+// which the account passed its second factor: it admits an account with one.
+func (db *DB) MintProviderSignInPastFactor(name, providerID, subject, label, platform string, now time.Time) (u User, raw string, err error) {
+	return db.mintProviderSignIn(name, providerID, subject, label, platform, true, now)
+}
+
+// mintProviderSignIn is both mints. Everything is read and written in one
+// transaction, in this order:
 //   - the provider is stored, enabled, holds credentials verified at some
 //     point and has no redirect address recorded as owed to it
 //     (needs_redirect) (ErrProviderNotReady otherwise). A new redirect
@@ -29,6 +44,8 @@ const SignInMethodProvider = "provider"
 //   - the account can sign in at now (ErrInactive when it is suspended or
 //     expired, ErrSignInOff when its sign-in is off). An administrator is
 //     admitted;
+//   - an account with a confirmed second factor is admitted only past it
+//     (factorPassed; ErrTOTPRequired otherwise);
 //   - the account holds fewer than MaxTokensPerAccount tokens
 //     (ErrTooManyDevices): this mint never trims, so it cannot push another
 //     device out.
@@ -37,7 +54,8 @@ const SignInMethodProvider = "provider"
 // SignInMethodProvider and carries platform when it is a well-formed client
 // platform ("" otherwise). A refusal writes nothing. The account is answered
 // as the transaction leaves it, holding the new token.
-func (db *DB) MintProviderSignIn(name, providerID, subject, label, platform string, now time.Time) (u User, raw string, err error) {
+func (db *DB) mintProviderSignIn(name, providerID, subject, label, platform string, factorPassed bool,
+	now time.Time) (u User, raw string, err error) {
 	err = db.write(func(tx *sql.Tx) error {
 		if err := providerReady(tx, providerID); err != nil {
 			return err
@@ -57,6 +75,9 @@ func (db *DB) MintProviderSignIn(name, providerID, subject, label, platform stri
 		}
 		if u.SignInOffAt != nil {
 			return ErrSignInOff
+		}
+		if u.TwoFactorEnabled() && !factorPassed {
+			return ErrTOTPRequired
 		}
 		if len(u.Tokens) >= MaxTokensPerAccount {
 			return ErrTooManyDevices

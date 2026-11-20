@@ -1,0 +1,351 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"log"
+	"net/http"
+	"time"
+
+	"hyperdrop/core/signinannounce"
+	companylogin "hyperdrop/server/internal/login"
+	"hyperdrop/server/internal/metadb"
+)
+
+// The browser's half of signing an app in with a company login
+// (browsersignin.go is the app's). The app opens the system browser at
+// GET /login/{id}/start?device=<request>, and the company login's web flow
+// runs with purpose device (loginflow.go): the provider's page, then for
+// some people the choose step, the parked connect after a password sign-in,
+// or an administrator's code step. Wherever that flow would mint a web
+// session it parks the start at "device" for the account instead, and the
+// web client's confirm page names the app and the account
+// (GET /api/web/login/device) and asks the person (POST
+// /api/web/login/device-confirm). Yes approves the app's request, and for a
+// loopback or app return answers the address the page sends the browser to,
+// carrying the proof the app must present; no burns the request. No web
+// session or known-browser cookie is ever set on this path, and neither
+// route ever answers the typed code, a proof but the one returnTo carries,
+// or a poll secret. returnTo is built by the request book alone
+// (browserReturnTo); nothing the browser sends is a redirect target.
+//
+// The parked start lives in the database and the request in memory: after
+// a restart the confirm page finds the start and no request, and answers
+// browser-sign-in-expired, the app's sign-in that ran out.
+
+// typedCodeApprover is who a device signed in by a typed code was approved
+// by, as the announcement to the account's other devices words it.
+const typedCodeApprover = "a browser with a typed code"
+
+// deviceRecheckAge is how old the person's last membership answer may be
+// at the yes before the login's directory is asked again.
+const deviceRecheckAge = 60 * time.Second
+
+// parkDevice parks the consumed start st of an app's sign-in at "device"
+// for the account name and sends the browser to the confirm page. The start
+// carries who the provider vouched for.
+func (h *handler) parkDevice(w http.ResponseWriter, r *http.Request, st metadb.LoginStart, name string, now time.Time) error {
+	st.Username = name
+	if err := h.db.ParkLoginStart(st, "device", now); err != nil {
+		return err
+	}
+	toWebClient(w, r, "/sign-in?step=device")
+	return nil
+}
+
+// writeNextDevice answers a step of an app's sign-in that leads to the
+// confirm page.
+func writeNextDevice(w http.ResponseWriter) {
+	writeJSON(w, http.StatusOK, map[string]string{"next": "device"})
+}
+
+// passDeviceCode is the code step of an app's sign-in for the account name,
+// after loginCode's conditions: the code is checked and the start st moved
+// on to "device" in one transaction (metadb.PassDeviceCode), with the code
+// step's answers for a wrong code and a refusal, and the app's request
+// records that the account passed its second factor. → 200 {"next":
+// "device"}, the sign-in cookie kept.
+func (h *handler) passDeviceCode(w http.ResponseWriter, att *pwAttempt, st metadb.LoginStart, p metadb.LoginProvider,
+	name, code string, lockedOut func(http.ResponseWriter, time.Time, time.Time), now time.Time) {
+	_, err := h.db.PassDeviceCode(metadb.IdentitySignIn{ProviderID: p.ID, Subject: st.VerifiedSubject, Username: name,
+		StartID: st.ID, Code: code}, now)
+	switch {
+	case errors.Is(err, metadb.ErrTOTPInvalid):
+		if !lockedOutBy(w, att, name, lockedOut) {
+			writeRefusal(w, err)
+		}
+		return
+	case errors.Is(err, metadb.ErrLoginExpired):
+		h.endLogin(w, "", err)
+		return
+	case errors.Is(err, metadb.ErrNoAccess), errors.Is(err, metadb.ErrInactive), errors.Is(err, metadb.ErrSignInOff):
+		h.endLogin(w, st.ID, mintRefusal(err))
+		return
+	case err != nil:
+		writeRefusal(w, err)
+		return
+	}
+	att.succeeded(name)
+	h.browserSignIns.passSecondFactor(st.DeviceRequest, p.ID, name, h.browserSignIns.now())
+	writeNextDevice(w)
+}
+
+// deviceRequestOut is what the confirm page shows: the app's label and
+// system, the request's return kind, the account, and when the sign-in runs
+// out. otherAddress is the address the app asked from, set only when it is
+// not this browser's.
+type deviceRequestOut struct {
+	Label        string    `json:"label"`
+	Platform     string    `json:"platform"`
+	PlatformName string    `json:"platformName"`
+	Kind         string    `json:"kind"`
+	Username     string    `json:"username"`
+	DisplayName  string    `json:"displayName"`
+	OtherAddress string    `json:"otherAddress,omitempty"`
+	ExpiresAt    time.Time `json:"expiresAt"`
+}
+
+// parkedDeviceStart answers the start the request's sign-in cookie names
+// parked at "device", reading it without taking it.
+func (h *handler) parkedDeviceStart(r *http.Request, now time.Time) (metadb.LoginStart, error) {
+	raw := loginCookieValue(r)
+	if raw == "" {
+		return metadb.LoginStart{}, metadb.ErrLoginExpired
+	}
+	return h.db.ParkedStart(raw, "device", now)
+}
+
+// waitingRequest answers the app's request the start st names while it
+// waits for st's login. A kind-code request while the administrator's
+// typed-code switch is off is not answered, and codeOff reports it.
+func (h *handler) waitingRequest(st metadb.LoginStart) (s browserSignIn, ok, codeOff bool) {
+	s, ok = h.browserSignIns.waiting(st.DeviceRequest, st.ProviderID, h.browserSignIns.now())
+	if ok && s.kind == returnCode && !h.codeSignInOn() {
+		return browserSignIn{}, false, true
+	}
+	return s, ok, false
+}
+
+// deviceRequest is GET /api/web/login/device, the confirm page reading what
+// it asks about, from the web app's own request (loginStepAccepted). It
+// changes nothing. A sign-in cookie naming no start parked at "device" is
+// 410 login-expired; a start whose app request is gone (lapsed, cancelled,
+// answered, forgotten by a restart, or of kind code while sign-in by typed
+// code is off) is 410 browser-sign-in-expired. → 200 deviceRequestOut,
+// expiresAt the earlier of the start's expiry and the request's.
+func (h *handler) deviceRequest(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !h.loginStepAccepted(w, r) {
+		return
+	}
+	st, err := h.parkedDeviceStart(r, time.Now())
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	s, ok, _ := h.waitingRequest(st)
+	if !ok {
+		writeBrowserSignInExpired(w)
+		return
+	}
+	out := deviceRequestOut{Label: s.label, Platform: s.platform, PlatformName: signinannounce.PlatformName(s.platform),
+		Kind: s.kind, Username: st.Username, DisplayName: st.VerifiedName, ExpiresAt: s.until}
+	if st.ExpiresAt.Before(out.ExpiresAt) {
+		out.ExpiresAt = st.ExpiresAt
+	}
+	if s.addrMark != h.linkAddrMark(r) {
+		out.OtherAddress = s.addr
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+var (
+	// errTypeTheCode is a yes to a kind-code request that carries no code.
+	errTypeTheCode = refuse(http.StatusBadRequest, "invalid", "Type the code your terminal shows.")
+	// errNotTheCode is a yes whose code is not the request's.
+	errNotTheCode = refuse(http.StatusBadRequest, "invalid", "That is not the code your terminal shows. Check it and type it again.")
+)
+
+// membershipUnknown is the refusal of a yes whose membership check found the
+// login p's directory silent.
+func membershipUnknown(p metadb.LoginProvider) error {
+	label := p.Label
+	if label == "" {
+		label = "the company login"
+	}
+	return refuse(http.StatusServiceUnavailable, "provider-unavailable", "Couldn't reach "+label+" to check your membership. Try again.")
+}
+
+// memberAtYes is the membership check of a yes for the person id at the
+// login p: nothing is asked when the last answer about them is a member's,
+// less than deviceRecheckAge old; otherwise the directory is asked now. A
+// member's answer is recorded (metadb.RecordCheck) and answers nil; a
+// directory that does not answer is membershipUnknown with silent set
+// (logged), and anyone else no-access, not-a-member.
+func (h *handler) memberAtYes(ctx context.Context, roster companylogin.Roster, p metadb.LoginProvider, id metadb.Identity,
+	now time.Time) (silent bool, err error) {
+	if id.LastCheckAt != nil && id.LastCheck == string(companylogin.StatusMember) && now.Sub(*id.LastCheckAt) < deviceRecheckAge {
+		return false, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, loginFinishTimeout)
+	defer cancel()
+	status, err := roster.Check(ctx, companylogin.Identity{Subject: id.Subject})
+	switch status {
+	case companylogin.StatusMember:
+		if err := h.db.RecordCheck(p.ID, id.Subject, string(status), false, now); err != nil && !errors.Is(err, metadb.ErrNoSuchIdentity) {
+			log.Printf("company login %s: recording the membership checked at an app's sign-in: %v", p.ID, err)
+		}
+		return false, nil
+	case companylogin.StatusUnknown, "":
+		log.Printf("company login %s: the directory did not answer at an app's sign-in: %v", p.ID, err)
+		return true, membershipUnknown(p)
+	}
+	return false, noAccess(reasonNotAMember)
+}
+
+// confirmDevice is POST /api/web/login/device-confirm {"approve": bool,
+// "code"?: string}, the person's answer on the confirm page, from the web
+// app's own request (loginStepAccepted: same-origin, the web client's
+// header). In order:
+//
+//   - a body that does not decode strictly, or without approve (400);
+//   - the start the sign-in cookie names parked at "device" is taken, one
+//     use (none, unknown or expired: 410 login-expired);
+//   - its app request must still wait for this login, and a kind-code one
+//     only while sign-in by typed code is on (410 browser-sign-in-expired;
+//     a code request found while the switch is off is burned, and a request
+//     another browser approved is left for the app to collect);
+//   - no burns the request (deny) → 200 {"approved": false};
+//   - the login must still take a sign-in (provider-not-ready); the account
+//     must still be able to sign in and the person still be bound to it
+//     (no-access, with the reason suspended or signed-off, or none); kind
+//     code never signs in an administrator (no-access,
+//     admin-needs-password); the account must not be past its sign-in
+//     meter (429 locked-out);
+//   - a kind-code request needs the code (400 invalid);
+//   - the membership check (memberAtYes): a silent directory is 503
+//     provider-unavailable, and anyone but a member no-access, not-a-member;
+//   - approve: a wrong code is 400 invalid, and the third burns the request
+//     (410 browser-sign-in-expired); a request answered meanwhile is 410
+//     browser-sign-in-expired.
+//
+// Yes → 200 {"approved": true}, with "returnTo" for a loopback or app
+// return, counted on the account's sign-in meter. The refusals a person
+// can retry (no code, a wrong code, a silent directory) park the start at
+// "device" again under the same state and expiry and keep the sign-in
+// cookie; every other answer drops it, and an answer that ends the
+// sign-in for the person leaves the app's request waiting until it lapses
+// or the app cancels it.
+func (h *handler) confirmDevice(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !h.loginStepAccepted(w, r) {
+		return
+	}
+	var req struct {
+		Approve *bool  `json:"approve"`
+		Code    string `json:"code"`
+	}
+	if !decodeJSONBody(w, r, 4<<10, &req) {
+		return
+	}
+	if req.Approve == nil {
+		writeErrorCode(w, http.StatusBadRequest, "invalid", `expected {"approve": true or false}`)
+		return
+	}
+	raw := loginCookieValue(r)
+	if raw == "" {
+		h.endLogin(w, "", metadb.ErrLoginExpired)
+		return
+	}
+	now := time.Now()
+	st, err := h.db.TakeParkedStart(raw, "device", now)
+	if err != nil {
+		h.endLogin(w, "", err)
+		return
+	}
+	b := &h.browserSignIns
+	s, ok, codeOff := h.waitingRequest(st)
+	if codeOff {
+		b.deny(st.DeviceRequest, st.ProviderID, b.now())
+	}
+	if !ok {
+		h.endLogin(w, "", errBrowserSignInExpired)
+		return
+	}
+	if !*req.Approve {
+		b.deny(st.DeviceRequest, st.ProviderID, b.now())
+		clearLoginCookie(w)
+		writeJSON(w, http.StatusOK, map[string]bool{"approved": false})
+		return
+	}
+	// retry answers a refusal the person can try again after: the start is
+	// parked at "device" again and the sign-in cookie kept.
+	retry := func(rf error) {
+		if err := h.db.ParkLoginStart(st, "device", now); err != nil {
+			h.endLogin(w, "", err)
+			return
+		}
+		writeRefusal(w, rf)
+	}
+	_, roster, p, err := h.readyLogin(st.ProviderID)
+	if errors.Is(err, metadb.ErrNoSuchProvider) {
+		err = providerNotReady("")
+	}
+	if err != nil {
+		h.endLogin(w, "", err)
+		return
+	}
+	u, err := h.db.User(st.Username)
+	if errors.Is(err, metadb.ErrUserNotFound) {
+		err = noAccess("")
+	} else if err == nil {
+		err = signInRefusal(u, now)
+	}
+	if err != nil {
+		h.endLogin(w, "", err)
+		return
+	}
+	id, err := h.db.IdentityBySubject(p.ID, st.VerifiedSubject)
+	if errors.Is(err, metadb.ErrNoSuchIdentity) || (err == nil && id.Username != u.Username) {
+		err = noAccess("")
+	}
+	if err != nil {
+		h.endLogin(w, "", err)
+		return
+	}
+	if s.kind == returnCode && u.IsAdmin() {
+		h.endLogin(w, "", noAccess(reasonAdminNeedsPassword))
+		return
+	}
+	if _, over := h.signInMeter.over(u.Username); over {
+		h.endLogin(w, "", errTooManySignIns)
+		return
+	}
+	if s.kind == returnCode && req.Code == "" {
+		retry(errTypeTheCode)
+		return
+	}
+	if silent, err := h.memberAtYes(r.Context(), roster, p, id, now); silent {
+		retry(err)
+		return
+	} else if err != nil {
+		h.endLogin(w, "", err)
+		return
+	}
+	returnTo, ok, err := b.approve(st.DeviceRequest, p.ID, u.Username, id.Subject, req.Code, b.now())
+	switch {
+	case errors.Is(err, errWrongCode) && ok:
+		retry(errNotTheCode)
+		return
+	case !ok:
+		h.endLogin(w, "", errBrowserSignInExpired)
+		return
+	}
+	h.signInMeter.spend(u.Username)
+	clearLoginCookie(w)
+	out := map[string]any{"approved": true}
+	if returnTo != "" {
+		out["returnTo"] = returnTo
+	}
+	writeJSON(w, http.StatusOK, out)
+}
