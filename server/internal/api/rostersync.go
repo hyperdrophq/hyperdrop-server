@@ -424,8 +424,10 @@ func noMembers(r companylogin.SweepResult, members int) (where string, ok bool) 
 
 // syncProviderGroups is the step of a complete run, after every answer is
 // recorded, that brings the groups following one of the login p's user
-// groups in line with its directory. This build syncs no group.
-func (h *handler) syncProviderGroups(ctx context.Context, p metadb.LoginProvider, now time.Time) {}
+// groups in line with its directory (syncLoginGroups, groupfollow.go).
+func (h *handler) syncProviderGroups(ctx context.Context, p metadb.LoginProvider, now time.Time) {
+	h.syncLoginGroups(ctx, p, now)
+}
 
 // syncErrorOf is what a run stores for a sweep that stopped with err, the
 // run's own context having ended with ctxErr (nil while it runs): the run's

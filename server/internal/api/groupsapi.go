@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strconv"
@@ -26,7 +27,8 @@ var (
 	// for Teams.
 	errTeamsOffGroups = refuse(http.StatusConflict, "teams-off", "Turn Teams on before choosing groups.")
 	// errFollowedGroup refuses a manual change of a group's members when the
-	// group follows a company login's user group.
+	// group follows a company login's user group, where the login's label
+	// cannot be read (followedRefusal names it otherwise).
 	errFollowedGroup = refuse(http.StatusConflict, "not-allowed",
 		"This group follows a company login's user group. Change it there.")
 	// errTooManyGroups refuses a list of group ids longer than any account
@@ -64,18 +66,19 @@ func validGroupID(id string) bool {
 // adminGroupOut is a group as the list and the writes answer it: memberCount
 // is how many accounts it holds.
 type adminGroupOut struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Builtin     string `json:"builtin,omitempty"`
-	Enabled     bool   `json:"enabled"`
-	MemberCount int    `json:"memberCount"`
-	ProviderID  string `json:"providerId,omitempty"`
-	ExternalID  string `json:"externalId,omitempty"`
+	ID          string      `json:"id"`
+	Name        string      `json:"name"`
+	Builtin     string      `json:"builtin,omitempty"`
+	Enabled     bool        `json:"enabled"`
+	MemberCount int         `json:"memberCount"`
+	ProviderID  string      `json:"providerId,omitempty"`
+	ExternalID  string      `json:"externalId,omitempty"`
+	Follows     *followsOut `json:"follows,omitempty"`
 }
 
 func toAdminGroupOut(g metadb.Group) adminGroupOut {
 	return adminGroupOut{ID: g.ID, Name: g.Name, Builtin: g.Builtin, Enabled: g.Enabled, MemberCount: g.Members,
-		ProviderID: g.ProviderID, ExternalID: g.ExternalID}
+		ProviderID: g.ProviderID, ExternalID: g.ExternalID, Follows: followsOf(g)}
 }
 
 // groupMemberOut is one account of a group.
@@ -93,6 +96,7 @@ type groupDetailOut struct {
 	Enabled     bool             `json:"enabled"`
 	ProviderID  string           `json:"providerId,omitempty"`
 	ExternalID  string           `json:"externalId,omitempty"`
+	Follows     *followsOut      `json:"follows,omitempty"`
 	MemberCount int              `json:"memberCount"`
 	Members     []groupMemberOut `json:"members"`
 	NextCursor  string           `json:"nextCursor,omitempty"`
@@ -157,7 +161,7 @@ func (h *handler) getGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := groupDetailOut{ID: g.ID, Name: g.Name, Builtin: g.Builtin, Enabled: g.Enabled, ProviderID: g.ProviderID,
-		ExternalID: g.ExternalID, MemberCount: g.Members, Members: []groupMemberOut{}}
+		ExternalID: g.ExternalID, Follows: followsOf(g), MemberCount: g.Members, Members: []groupMemberOut{}}
 	if len(page) > limit {
 		page = page[:limit]
 		out.NextCursor = page[limit-1].Username
@@ -168,20 +172,31 @@ func (h *handler) getGroup(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// patchGroup is PATCH /api/groups/{id} {"name"?, "enabled"?} → the group.
-// At least one is named; "enabled" is the Everyone switch and is 400 invalid
-// on any other group, and renaming Everyone is 409 builtin-group, both
-// refused before anything is written.
+// patchGroup is PATCH /api/groups/{id} {"name"?, "enabled"?, "follows"?}
+// → the group. At least one is named; "enabled" is the Everyone switch and
+// is 400 invalid on any other group, and renaming Everyone is 409
+// builtin-group. "follows" {"provider","userGroup"} makes the group follow
+// that user group of the company login (Everyone 409 builtin-group), which
+// replaces its members, hand-added ones included, by the user group's at
+// once; the answer then carries "sync" (groupSyncOut). "follows": null
+// stops following and keeps the members. Every refusal, the directory's
+// included (planFollow), comes before anything is written.
 func (h *handler) patchGroup(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Name    *string `json:"name"`
-		Enabled *bool   `json:"enabled"`
+		Name    *string      `json:"name"`
+		Enabled *bool        `json:"enabled"`
+		Follows followsField `json:"follows"`
 	}
 	if !decodeJSONBody(w, r, 4<<10, &req) {
 		return
 	}
-	if req.Name == nil && req.Enabled == nil {
-		writeErrorCode(w, http.StatusBadRequest, "invalid", `expected {"name": "<name>"} or {"enabled": true or false} (Everyone only)`)
+	if req.Name == nil && req.Enabled == nil && !req.Follows.set {
+		writeErrorCode(w, http.StatusBadRequest, "invalid",
+			`expected {"name": "<name>"}, {"enabled": true or false} (Everyone only) or {"follows": {"provider", "userGroup"} or null}`)
+		return
+	}
+	if req.Follows.v != nil && !req.Follows.v.valid() {
+		writeErrorCode(w, http.StatusBadRequest, "invalid", `expected "follows": {"provider": "<login id>", "userGroup": "<user group id>"}`)
 		return
 	}
 	id := r.PathValue("id")
@@ -202,6 +217,26 @@ func (h *handler) patchGroup(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, metadb.ErrBuiltinGroup)
 		return
 	}
+	var plan followPlan
+	ctx := r.Context()
+	if req.Follows.v != nil {
+		if g.Builtin != "" {
+			writeRefusal(w, metadb.ErrNotFollowable)
+			return
+		}
+		if !h.syncs.claim(groupClaim(id)) {
+			writeRefusal(w, errGroupSyncing)
+			return
+		}
+		defer h.syncs.release(groupClaim(id))
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, h.groupCallTimeout())
+		defer cancel()
+		var ok bool
+		if plan, ok = h.planFollow(ctx, w, g, *req.Follows.v); !ok {
+			return
+		}
+	}
 	if req.Name != nil {
 		if err := h.db.RenameGroup(id, *req.Name); err != nil {
 			writeRefusal(w, err)
@@ -214,12 +249,37 @@ func (h *handler) patchGroup(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var synced *groupSyncOut
+	switch {
+	case req.Follows.v != nil:
+		res, err := h.followGroup(ctx, g, plan, time.Now())
+		if err == nil {
+			err = res.err
+		}
+		if err != nil {
+			writeRefusal(w, err)
+			return
+		}
+		synced = &res.out
+	case req.Follows.set:
+		if err := h.db.UnfollowUserGroup(id); err != nil {
+			writeRefusal(w, err)
+			return
+		}
+	}
 	g, err = h.db.Group(id)
 	if err != nil {
 		writeRefusal(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toAdminGroupOut(g))
+	writeJSON(w, http.StatusOK, patchedGroupOut{adminGroupOut: toAdminGroupOut(g), Sync: synced})
+}
+
+// patchedGroupOut is a PATCH's answer: the group, and what following a user
+// group did to its members when the PATCH made it follow one.
+type patchedGroupOut struct {
+	adminGroupOut
+	Sync *groupSyncOut `json:"sync,omitempty"`
 }
 
 // deleteGroup is DELETE /api/groups/{id} → 204: the group, its memberships
@@ -254,7 +314,7 @@ func (h *handler) groupMember(w http.ResponseWriter, r *http.Request) (id, name 
 		return "", "", false
 	}
 	if g.ProviderID != "" {
-		writeRefusal(w, errFollowedGroup)
+		writeRefusal(w, h.followedRefusal(g))
 		return "", "", false
 	}
 	if !metadb.ValidUsername(name) {
@@ -357,7 +417,7 @@ func (h *handler) accountGroups(s *metadb.Settings, groups *[]string, actor, use
 	}
 	for _, g := range have {
 		if g.ProviderID != "" && !containsID(ids, g.ID) {
-			return errFollowedGroup
+			return h.followedRefusal(g)
 		}
 	}
 	for _, id := range ids {
@@ -373,7 +433,7 @@ func (h *handler) accountGroups(s *metadb.Settings, groups *[]string, actor, use
 			member = member || m.ID == id
 		}
 		if !member {
-			return errFollowedGroup
+			return h.followedRefusal(g)
 		}
 	}
 	s.Groups, s.GroupsBy = &ids, actor

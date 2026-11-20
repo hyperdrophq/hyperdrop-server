@@ -76,6 +76,7 @@ var cookieRoutes = map[string]cookieClass{
 	"POST /api/login-providers/{id}/picks/{subject}/message": cookieJSON,
 	"DELETE /api/login-providers/{id}/picks/{subject}":       cookieJSON,
 	"GET /api/login-providers/{id}/announcement":             cookieJSON,
+	"GET /api/login-providers/{id}/usergroups":               cookieJSON,
 	"GET /api/web/login-setup/{token}":                       cookieJSON,
 	"POST /api/web/login-setup/{token}":                      cookieJSON,
 
@@ -184,6 +185,7 @@ var cookieRoutes = map[string]cookieClass{
 	"DELETE /api/groups/{id}":                      cookieJSON,
 	"PUT /api/groups/{id}/members/{name}":          cookieJSON,
 	"DELETE /api/groups/{id}/members/{name}":       cookieJSON,
+	"POST /api/groups/{id}/sync":                   cookieJSON,
 	"GET /api/users/{name}/shares":                 cookieJSON,
 
 	// An atomic publish is how a client pushes a build: the owner's bearer

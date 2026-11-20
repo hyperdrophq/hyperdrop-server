@@ -162,6 +162,13 @@ type handler struct {
 	// syncBudget bounds one run of a login's daily sync; zero is
 	// syncRunLimit.
 	syncBudget time.Duration
+	// groupCallBudget bounds what an admin request about user groups asks
+	// the directory (groupfollow.go); zero is groupCallLimit.
+	groupCallBudget time.Duration
+	// beforeGroupWrite, when set, runs before each write of a followed
+	// group's members: a test's seam into the moment between reading who is
+	// bound and writing.
+	beforeGroupWrite func()
 }
 
 func (h *handler) routes() http.Handler {
@@ -221,6 +228,7 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("POST /api/login-providers/{id}/picks/{subject}/message", h.teamsOn(h.admin(h.messagePick)))
 	mux.Handle("DELETE /api/login-providers/{id}/picks/{subject}", h.teamsOn(h.admin(h.removePick)))
 	mux.Handle("GET /api/login-providers/{id}/announcement", h.teamsOn(h.admin(h.providerAnnouncement)))
+	mux.Handle("GET /api/login-providers/{id}/usergroups", h.teamsOn(h.admin(h.listUserGroups)))
 	mux.Handle("GET /api/web/login-setup/{token}", h.teamsOn(h.webServed(h.loginSetupInfo)))
 	mux.Handle("POST /api/web/login-setup/{token}", h.teamsOn(h.webServed(h.loginSetupSubmit)))
 	// Signing a browser in with a phone (phonesignin.go): the browser's two
@@ -371,6 +379,7 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("DELETE /api/groups/{id}", h.teamsOn(h.admin(h.deleteGroup)))
 	mux.Handle("PUT /api/groups/{id}/members/{name}", h.teamsOn(h.admin(h.putGroupMember)))
 	mux.Handle("DELETE /api/groups/{id}/members/{name}", h.teamsOn(h.admin(h.deleteGroupMember)))
+	mux.Handle("POST /api/groups/{id}/sync", h.teamsOn(h.admin(h.syncGroupNow)))
 	// Changing a share's owner (changeowner.go): its owner, or an
 	// administrator from an elevated web session; and an administrator's
 	// list of one account's shares, to hand them over one by one.
