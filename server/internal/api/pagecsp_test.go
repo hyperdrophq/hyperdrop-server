@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -11,12 +12,47 @@ import (
 const (
 	cspDomain = "share.example.com"
 	cspFiles  = "files." + cspDomain
-	// The policy of a page an owner may frame, on a split server.
-	framablePageCSP = "base-uri 'none'; object-src 'none'; form-action 'self' https://" +
-		cspDomain + " https://" + cspFiles
-	// The policy of the password form and the join page there.
+	cspServed = "'self' https://" + cspDomain + " https://" + cspFiles
+	// What every page's policy says after its script source, on a split
+	// server.
+	pageCSPRest = "; style-src 'unsafe-inline'; img-src " + cspServed + "; media-src " + cspServed +
+		"; connect-src 'self'; base-uri 'none'; form-action " + cspServed
+	// The policy of a page with no script that an owner may frame.
+	framablePageCSP = "default-src 'none'" + pageCSPRest
+	// The policy of the password form there.
 	unframedPageCSP = framablePageCSP + "; frame-ancestors 'none'"
+	// The same two for a page that runs script, its nonce spelled N.
+	framableScriptCSP = "default-src 'none'; script-src 'nonce-N'" + pageCSPRest
+	unframedScriptCSP = framableScriptCSP + "; frame-ancestors 'none'"
 )
+
+var (
+	cspNonce = regexp.MustCompile(`'nonce-([0-9a-f]{32})'`)
+	// A <script> that runs: any but a JSON data block.
+	runningScript = regexp.MustCompile(`<script(?:\s[^>]*)?>`)
+)
+
+// wantScriptsNonced checks a page's body against its policy: every script
+// that runs carries the policy's nonce, and a policy with no nonce comes
+// with no script. It answers the policy with the nonce spelled N.
+func wantScriptsNonced(t *testing.T, what string, rec *httptest.ResponseRecorder) string {
+	t.Helper()
+	csp := rec.Header().Get("Content-Security-Policy")
+	nonce := ""
+	if m := cspNonce.FindStringSubmatch(csp); m != nil {
+		nonce = m[1]
+		csp = strings.Replace(csp, m[0], "'nonce-N'", 1)
+	}
+	for _, tag := range runningScript.FindAllString(rec.Body.String(), -1) {
+		if strings.Contains(tag, `type="application/json"`) {
+			continue
+		}
+		if nonce == "" || !strings.Contains(tag, `nonce="`+nonce+`"`) {
+			t.Errorf("%s: %s would not run under %q", what, tag, csp)
+		}
+	}
+	return csp
+}
 
 // pageReq sends one browser request to host, with a client address and a
 // User-Agent the test controls.
@@ -41,7 +77,7 @@ func wantPagePolicy(t *testing.T, what string, rec *httptest.ResponseRecorder, w
 	if rec.Code != wantCode {
 		t.Fatalf("%s = %d, want %d: %.200s", what, rec.Code, wantCode, rec.Body)
 	}
-	if got := rec.Header().Get("Content-Security-Policy"); got != csp {
+	if got := wantScriptsNonced(t, what, rec); got != csp {
 		t.Errorf("%s CSP = %q\nwant %q", what, got, csp)
 	}
 	xfo := rec.Header().Get("X-Frame-Options")
@@ -53,9 +89,11 @@ func wantPagePolicy(t *testing.T, what string, rec *httptest.ResponseRecorder, w
 	}
 }
 
-// Every page of ours carries the page policy: no <base>, no plugin content,
-// forms posting only to this server's two origins. Only the password form
-// and the join page refuse to be framed; a listing, a gallery, a Receive
+// Every page of ours carries the page policy: nothing loads but this
+// server's own pictures and media, script runs only under the response's
+// nonce and not at all on a page that has none, no <base>, forms posting
+// only to this server's two origins. Only the password form and the join
+// page refuse to be framed; a listing, a gallery, a Receive
 // Inbox and the pages they reach stay embeddable.
 func TestEveryPageCarriesThePagePolicy(t *testing.T) {
 	h := domainAPI(t, cspDomain)
@@ -82,23 +120,70 @@ func TestEveryPageCarriesThePagePolicy(t *testing.T) {
 	for _, tc := range []struct {
 		what, host, path, ua string
 		code                 int
+		csp                  string
 	}{
-		{"listing", cspDomain, "/share/" + listing, "", 200},
-		{"gallery", cspDomain, "/share/" + gallery, "", 200},
-		{"receive inbox", cspDomain, "/receive/" + inbox, "", 200},
-		{"link-preview card", cspDomain, "/share/" + listing, "Slackbot-LinkExpanding 1.0", 200},
-		{"waiting page", cspFiles, "/view/" + pending.ID + "/" + pending.Files[0].Slug, "", 200},
-		{"404 on the app origin", cspDomain, "/no-such-page", "", 404},
-		{"404 on the files origin", cspFiles, "/view/nosuchshare1/x", "", 404},
+		{"listing", cspDomain, "/share/" + listing, "", 200, framablePageCSP},
+		{"gallery", cspDomain, "/share/" + gallery, "", 200, framableScriptCSP},
+		{"receive inbox", cspDomain, "/receive/" + inbox, "", 200, framableScriptCSP},
+		{"link-preview card", cspDomain, "/share/" + listing, "Slackbot-LinkExpanding 1.0", 200, framablePageCSP},
+		{"waiting page", cspFiles, "/view/" + pending.ID + "/" + pending.Files[0].Slug, "", 200, framableScriptCSP},
+		{"404 on the app origin", cspDomain, "/no-such-page", "", 404, framablePageCSP},
+		{"404 on the files origin", cspFiles, "/view/nosuchshare1/x", "", 404, framablePageCSP},
 	} {
-		wantPagePolicy(t, tc.what, pageReq(h, "GET", tc.host, tc.path, "", tc.ua), tc.code, framablePageCSP, false)
+		wantPagePolicy(t, tc.what, pageReq(h, "GET", tc.host, tc.path, "", tc.ua), tc.code, tc.csp, false)
 	}
 
 	for _, tc := range []struct{ what, path string }{
 		{"front page", "/"}, {"join page", "/join"},
 	} {
-		wantPagePolicy(t, tc.what, pageReq(h, "GET", cspDomain, tc.path, "", ""), 200, unframedPageCSP, true)
-		wantPagePolicy(t, tc.what+" HEAD", pageReq(h, "HEAD", cspDomain, tc.path, "", ""), 200, unframedPageCSP, true)
+		wantPagePolicy(t, tc.what, pageReq(h, "GET", cspDomain, tc.path, "", ""), 200, unframedScriptCSP, true)
+		wantPagePolicy(t, tc.what+" HEAD", pageReq(h, "HEAD", cspDomain, tc.path, "", ""), 200, unframedScriptCSP, true)
+	}
+}
+
+// Two answers never share a nonce: one read off a page opens no other.
+func TestEveryResponseMintsItsOwnScriptNonce(t *testing.T) {
+	h := domainAPI(t, cspDomain)
+	seen := map[string]bool{}
+	for i := 0; i < 3; i++ {
+		m := cspNonce.FindStringSubmatch(pageReq(h, "GET", cspDomain, "/join", "", "").Header().Get("Content-Security-Policy"))
+		if m == nil || seen[m[1]] {
+			t.Fatalf("join page nonce %q: missing or repeated", m)
+		}
+		seen[m[1]] = true
+	}
+}
+
+// The policy lets a page run one kind of script, an inline block carrying
+// the nonce. So no page file may hold another kind: a <script> without the
+// nonce (a JSON data block aside), a script loaded by address, an inline
+// event handler or a javascript: address would each be dead markup in a
+// browser and pass every Go test.
+func TestNoPageHoldsScriptItsPolicyRefuses(t *testing.T) {
+	files, err := pageFS.ReadDir("pages")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("pages: %v (%d files)", err, len(files))
+	}
+	handler := regexp.MustCompile(`(?i)<[a-z][^>]*\son[a-z]+\s*=`)
+	for _, f := range files {
+		src, err := pageFS.ReadFile("pages/" + f.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tag := range runningScript.FindAllString(string(src), -1) {
+			if strings.Contains(tag, `type="application/json"`) {
+				continue
+			}
+			if tag != `<script nonce="{{.Nonce}}">` {
+				t.Errorf("%s: %s, want <script nonce=\"{{.Nonce}}\">", f.Name(), tag)
+			}
+		}
+		if m := handler.FindString(string(src)); m != "" {
+			t.Errorf("%s: inline event handler in %q", f.Name(), m)
+		}
+		if strings.Contains(strings.ToLower(string(src)), "javascript:") {
+			t.Errorf("%s: a javascript: address", f.Name())
+		}
 	}
 }
 
@@ -228,12 +313,14 @@ func TestAnUploadedPageKeepsTheSandbox(t *testing.T) {
 	}
 }
 
-// Without a domain there is one origin, and 'self' is the whole form-action.
+// Without a domain there is one origin, and 'self' is every source.
 func TestWithoutADomainThePagePolicyNamesSelf(t *testing.T) {
+	const selfPageCSP = "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; media-src 'self'" +
+		"; connect-src 'self'; base-uri 'none'; form-action 'self'"
 	h := newTestAPI(t)
 	id := createProtectedShare(t, h, "s3cret-share")
 	wantPagePolicy(t, "form without a domain", doReq(t, h, "GET", "/share/"+id, "", ""), 200,
-		"base-uri 'none'; object-src 'none'; form-action 'self'; frame-ancestors 'none'", true)
+		selfPageCSP+"; frame-ancestors 'none'", true)
 	wantPagePolicy(t, "404 without a domain", doReq(t, h, "GET", "/no-such-page", "", ""), 404,
-		"base-uri 'none'; object-src 'none'; form-action 'self'", false)
+		selfPageCSP, false)
 }

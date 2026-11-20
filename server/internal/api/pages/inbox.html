@@ -58,7 +58,7 @@ footer a:hover { text-decoration:underline; }
 <footer>Powered by <strong><a class="brand-link" href="https://gethyperdrop.com" rel="noopener">HyperDrop</a></strong>. Files go directly to the person who sent this link.</footer>
 </main>
 {{if not (or .Closed .Full)}}
-<script>
+<script nonce="{{.Nonce}}">
 "use strict";
 var REQ = "{{.ID}}";
 var MAX_BYTES = {{.MaxBytes}};

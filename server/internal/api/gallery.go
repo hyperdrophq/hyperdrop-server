@@ -132,6 +132,7 @@ var galleryTmpl = page("gallery", "gallery.html")
 
 // galleryData is what the gallery template renders.
 type galleryData struct {
+	pageScript
 	ID        string
 	Title     string
 	Count     int
@@ -178,7 +179,7 @@ func (h *handler) galleryPage(w http.ResponseWriter, r *http.Request, p *publicS
 		next = "/share/" + v.ID + "?" + url.Values{"after": {files[len(files)-1].Path}}.Encode()
 	}
 	count, total := v.Totals()
-	h.renderPage(w, framable, 0, false, galleryTmpl, galleryData{
+	h.renderPage(w, framable, 0, false, galleryTmpl, &galleryData{
 		ID: v.ID, Title: shareTitle(v), Count: count, TotalSize: humanSize(total),
 		Items:    template.JS(data), // #nosec G203 -- json.Marshal escapes <, > and &, see Items
 		ZipURL:   h.payloadURL("/zip/" + v.ID),

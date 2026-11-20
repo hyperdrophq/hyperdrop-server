@@ -14,6 +14,7 @@ import (
 var waitingTmpl = page("waiting", "waiting.html")
 
 type waitingData struct {
+	pageScript
 	ID    string
 	Slug  string // "" = whole-share mode (/zip), and on a file link
 	Title string
@@ -61,7 +62,7 @@ func (h *handler) renderWaiting(w http.ResponseWriter, v shareView, f *fileView,
 			d.Title = "Files"
 		}
 	}
-	h.renderPage(w, framable, 0, true, waitingTmpl, d)
+	h.renderPage(w, framable, 0, true, waitingTmpl, &d)
 }
 
 // The waiting page's one-file sentences, on a share's /view and /download and
@@ -84,5 +85,5 @@ func (h *handler) renderFileLinkWaiting(w http.ResponseWriter, key string, f fil
 	if willView {
 		d.Waiting = waitingFileView
 	}
-	h.renderPage(w, framable, 0, true, waitingTmpl, d)
+	h.renderPage(w, framable, 0, true, waitingTmpl, &d)
 }

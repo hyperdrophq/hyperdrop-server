@@ -46,7 +46,7 @@
 <div class="bar"><div id="fill"></div></div>
 <div class="pct" id="pct">waiting for the first bytes…</div>
 <footer>{{template "mark" 14}}<span>Shared with <strong><a class="brand-link" href="https://gethyperdrop.com" rel="noopener">HyperDrop</a></strong></span></footer>
-<script>
+<script nonce="{{.Nonce}}">
 const shareID = {{.ID}};
 const slug = {{.Slug}};
 // statusURL is the poll the server names (a file link's own status), else

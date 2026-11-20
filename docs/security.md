@@ -69,7 +69,10 @@ through a new window) are never added. `X-Content-Type-Options: nosniff` is on e
 browser never second-guesses a declared type into HTML.
 
 **The page policy.** Every page the server renders carries
-`Content-Security-Policy: base-uri 'none'; object-src 'none'; form-action 'self' https://<domain> https://files.<domain>`.
+`Content-Security-Policy: default-src 'none'; script-src 'nonce-<nonce>'; style-src 'unsafe-inline'; img-src <served>; media-src <served>; connect-src 'self'; base-uri 'none'; form-action <served>`,
+where `<served>` is `'self' https://<domain> https://files.<domain>`. Script runs only from an inline
+block carrying a nonce minted for that response, and a page with no script of its own runs none: a
+second barrier behind the templates' escaping, on the origin the web client shares.
 The password form and the front page also refuse to be framed (`frame-ancestors 'none'`,
 `X-Frame-Options: DENY`) against clickjacking.
 

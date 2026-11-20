@@ -273,7 +273,7 @@ html.lbopen,html.lbopen body{overflow:hidden}
 </div>
 
 <script type="application/json" id="data" data-share="{{.ID}}">{{.Items}}</script>
-<script>
+<script nonce="{{.Nonce}}">
 (function(){
 "use strict";
 var dataEl = document.getElementById("data");
