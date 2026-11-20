@@ -1025,3 +1025,17 @@ func TestTheOwnersShareReadCountsItsPeople(t *testing.T) {
 		t.Fatalf("with Teams off the owner's read answers people = %v", got)
 	}
 }
+
+// A people count the database cannot answer leaves the count out of the
+// owner's read, never the read itself.
+func TestAFailingPeopleCountDoesNotFailTheShareRead(t *testing.T) {
+	p := newPeopleFix(t)
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob"}]}`)
+	if _, err := groupsRaw(t, p.f.dir).Exec(`DROP TABLE share_group_grants`); err != nil {
+		t.Fatal(err)
+	}
+	out := p.shareRead(t, "/api/shares/"+p.share, "alice")
+	if got, ok := out["people"]; ok || out["id"] != p.share {
+		t.Fatalf("the owner's read with no count = %v (people %v)", out, got)
+	}
+}

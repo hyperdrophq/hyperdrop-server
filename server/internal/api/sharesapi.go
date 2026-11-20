@@ -6,6 +6,7 @@ import (
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/shareid"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -410,10 +411,12 @@ func (h *handler) getShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := h.resolvedRow(v)
-	var err error
-	if out.People, err = h.db.GrantCount(v.ID); err != nil {
-		writeRefusal(w, err)
-		return
+	// The count is decoration on the read: one that fails is logged and
+	// left out, as GET /api/me treats its sharing fields.
+	if n, err := h.db.GrantCount(v.ID); err != nil {
+		log.Printf("share %s: counting its people: %v", v.ID, err)
+	} else {
+		out.People = n
 	}
 	if pw := h.readablePassword(v.Share); pw != "" {
 		out.Password = pw
