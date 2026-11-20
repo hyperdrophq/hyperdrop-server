@@ -151,6 +151,9 @@ type pickOut struct {
 	PickedBy    string     `json:"pickedBy"`
 	PickedAt    time.Time  `json:"pickedAt"`
 	MessagedAt  *time.Time `json:"messagedAt"`
+	// LeftAt is when the daily sync found the person gone from the
+	// directory; absent while they are a member.
+	LeftAt *time.Time `json:"leftAt,omitempty"`
 }
 
 // listPicks is GET /api/login-providers/{id}/picks → {"picks": [...]},
@@ -168,7 +171,7 @@ func (h *handler) listPicks(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []pickOut{}
 	for _, k := range picks {
-		out = append(out, pickOut{k.Subject, k.DisplayName, k.Email, k.QuotaBytes, k.PickedBy, k.PickedAt, k.MessagedAt})
+		out = append(out, pickOut{k.Subject, k.DisplayName, k.Email, k.QuotaBytes, k.PickedBy, k.PickedAt, k.MessagedAt, k.LeftAt})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"picks": out})
 }

@@ -1051,3 +1051,39 @@ func TestAFailedSendIsSentByTheNextTurnOn(t *testing.T) {
 		t.Fatalf("messages = %+v, want one to bob", msgs)
 	}
 }
+
+// A pick the daily sync found gone from the directory lists leftAt with the
+// stored time; one that has not left, or has come back, has no such key.
+func TestAPickListsWhenThePersonLeft(t *testing.T) {
+	s := newSetupFixture(t)
+	id := s.enabled(t)
+	s.pick(t, id, `"`+anna.ID+`","`+bob.ID+`"`)
+	left := time.Date(2026, 11, 3, 9, 30, 0, 0, time.UTC)
+	if err := s.f.db.MarkPicks(id, []string{bob.ID}, nil, left); err != nil {
+		t.Fatal(err)
+	}
+	list := func() map[string]map[string]any {
+		var body struct {
+			Picks []map[string]any `json:"picks"`
+		}
+		unmarshal(t, s.admin(t, "GET", providerPath(id, "/picks"), ""), &body)
+		out := map[string]map[string]any{}
+		for _, p := range body.Picks {
+			out[p["subject"].(string)] = p
+		}
+		return out
+	}
+	got := list()
+	if v, ok := got[bob.ID]["leftAt"].(string); !ok || v != "2026-11-03T09:30:00Z" {
+		t.Fatalf("bob's pick = %+v, want leftAt 2026-11-03T09:30:00Z", got[bob.ID])
+	}
+	if _, ok := got[anna.ID]["leftAt"]; ok {
+		t.Fatalf("anna's pick = %+v, want no leftAt", got[anna.ID])
+	}
+	if err := s.f.db.MarkPicks(id, nil, []string{bob.ID}, left); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := list()[bob.ID]["leftAt"]; ok {
+		t.Fatalf("bob's pick after coming back = %+v, want no leftAt", list()[bob.ID])
+	}
+}
