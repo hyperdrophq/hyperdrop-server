@@ -164,14 +164,14 @@ func TestEveryoneCannotBeRenamedOrDeleted(t *testing.T) {
 	if err := db.RenameGroup(EveryoneID, "All"); !errors.Is(err, ErrBuiltinGroup) {
 		t.Fatalf("rename = %v, want ErrBuiltinGroup", err)
 	}
-	if err := db.DeleteGroup(EveryoneID, at); !errors.Is(err, ErrBuiltinGroup) {
+	if err := db.DeleteGroup(EveryoneID, "root", at); !errors.Is(err, ErrBuiltinGroup) {
 		t.Fatalf("delete = %v, want ErrBuiltinGroup", err)
 	}
 	g, err := db.Group(EveryoneID)
 	if err != nil || g.Name != "Everyone" || g.Members != 4 {
 		t.Fatalf("Everyone = %+v, %v", g, err)
 	}
-	if err := db.DeleteGroup("nope", at); !errors.Is(err, ErrNotFound) {
+	if err := db.DeleteGroup("nope", "root", at); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("deleting an unknown group = %v, want ErrNotFound", err)
 	}
 }
@@ -359,7 +359,7 @@ func TestDeletingAGroupTakesItOutOfTheDefaults(t *testing.T) {
 	if err := db.SetProviderDefaultGroups(p.ID, []string{EveryoneID, g.ID}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.DeleteGroup(g.ID, at); err != nil {
+	if err := db.DeleteGroup(g.ID, "root", at); err != nil {
 		t.Fatal(err)
 	}
 	if ids, err := db.DefaultGroups(); err != nil || !slices.Equal(ids, []string{keep.ID}) {
@@ -368,7 +368,7 @@ func TestDeletingAGroupTakesItOutOfTheDefaults(t *testing.T) {
 	if got, err := db.LoginProvider(p.ID); err != nil || !slices.Equal(got.DefaultGroups, []string{EveryoneID}) {
 		t.Fatalf("the login's default groups = %v, %v", got.DefaultGroups, err)
 	}
-	if err := db.DeleteGroup(keep.ID, at); err != nil {
+	if err := db.DeleteGroup(keep.ID, "root", at); err != nil {
 		t.Fatal(err)
 	}
 	if ids, err := db.DefaultGroups(); err != nil || len(ids) != 0 {
@@ -445,7 +445,7 @@ func TestDeletingAGroupBumpsItsSharesAndResetsItsMembers(t *testing.T) {
 	s := mustShare(t, db, CreateOptions{Name: "plans", Owner: "alice"})
 	grantToGroup(t, db, s.ID, g.ID)
 	head := journalHead(t, db)
-	if err := db.DeleteGroup(g.ID, at); err != nil {
+	if err := db.DeleteGroup(g.ID, "root", at); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Group(g.ID); !errors.Is(err, ErrNotFound) {
@@ -655,4 +655,76 @@ func grantHead(t *testing.T, db *DB) string {
 		t.Fatal(err)
 	}
 	return c
+}
+
+// Deleting a group records, on every share it was granted, that the group
+// was removed, by whom.
+func TestDeletingAGroupIsInEachSharesHistory(t *testing.T) {
+	db, s := sharingServer(t)
+	other := mustShare(t, db, CreateOptions{Name: "plans", Owner: "alice"})
+	design := mustGroup(t, db, "Design", "alice", "carol")
+	put(t, db, s.ID, by("alice"), toGroup(design.ID, Rights{}))
+	put(t, db, other.ID, by("alice"), toGroup(design.ID, Rights{Edit: true}))
+	if err := db.DeleteGroup(design.ID, "root", at); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{s.ID, other.ID} {
+		got := eventLines(t, db, id)
+		if len(got) != 2 || got[1] != "root remove Design" {
+			t.Fatalf("history of %s = %v, want the grant then root removing Design", id, got)
+		}
+	}
+}
+
+// A deleted account leaves no standing behind: the grants it added are its
+// shares' owners' from then on and the members it added name nobody, so an
+// account later made under the same name inherits none of them.
+func TestADeletedAccountLeavesNoStanding(t *testing.T) {
+	db, s := sharingServer(t)
+	design := mustGroup(t, db, "Design", "alice", "bob")
+	put(t, db, s.ID, by("alice"), person("bob", Rights{Share: true}))
+	put(t, db, s.ID, by("bob"), person("carol", Rights{}), toGroup(design.ID, Rights{}))
+	if err := db.AddGroupMember(design.ID, "carol", "bob", at); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.DeleteUser("bob"); err != nil {
+		t.Fatal(err)
+	}
+	gs, err := db.Grants(s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for _, g := range gs {
+		name := g.Name
+		if g.Kind == GrantGroup {
+			name = g.DisplayName
+		}
+		lines = append(lines, name+" by "+g.GrantedBy)
+	}
+	slices.Sort(lines)
+	if want := []string{"Design by alice", "carol by alice"}; !slices.Equal(lines, want) {
+		t.Fatalf("grants after bob's deletion = %v, want %v", lines, want)
+	}
+	if n := countRows(t, db, `SELECT count(*) FROM group_members WHERE added_by = 'bob'`); n != 0 {
+		t.Fatalf("%d members are still recorded as added by bob", n)
+	}
+}
+
+// A group's name holds no control or format character (Unicode Cc, Cf): a
+// zero-width space or a direction override would make two names look alike.
+func TestAGroupNameRefusesControlAndFormatCharacters(t *testing.T) {
+	db := teamsServer(t, false)
+	ops := mustGroup(t, db, "Ops")
+	for _, name := range []string{"Ops\u200b", "Ops\x07", "De\u202esign", "Tab\tbed", "\ufeffOps"} {
+		if _, err := db.CreateGroup(name, "root", at); !errors.Is(err, ErrBadName) {
+			t.Errorf("CreateGroup(%q): err = %v, want ErrBadName", name, err)
+		}
+		if err := db.RenameGroup(ops.ID, name); !errors.Is(err, ErrBadName) {
+			t.Errorf("RenameGroup(%q): err = %v, want ErrBadName", name, err)
+		}
+	}
+	if _, err := db.CreateGroup("Café ops ✓", "root", at); err != nil {
+		t.Fatalf("a name of letters, marks and symbols: %v", err)
+	}
 }

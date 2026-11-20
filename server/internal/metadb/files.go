@@ -26,8 +26,9 @@ type CommitInput struct {
 	Replaces      string
 	ReplaceAll    bool
 	// Rights holds the commit to the switches of someone the share is
-	// shared with: a path holding a committed file needs Edit, a new or
-	// pending one Add, else ErrNotAllowed. nil for the share's owner.
+	// shared with, by the state of the path and of the file Replaces names
+	// (WriteNeeds; a ReplaceAll is judged by the path alone), else
+	// ErrNotAllowed. nil for the share's owner.
 	Rights *Rights
 }
 
@@ -350,9 +351,17 @@ func writeFileRow(tx *sql.Tx, r fileRow) error {
 // both. On a volume that folds case the path takes the share's own spelling
 // first (Spelling): the bytes landed in the file it folds onto. The caller
 // has already renamed the staged part into files/.
-func (db *DB) CommitFile(in CommitInput) (f File, err error) {
+func (db *DB) CommitFile(in CommitInput) (File, error) {
+	f, _, err := db.CommitUpload(in)
+	return f, err
+}
+
+// CommitUpload is CommitFile answering also whether the commit created the
+// path (it held no committed file before), as its transaction decided: what
+// a grantee's replace that follows is held to (ReplaceEntryAs).
+func (db *DB) CommitUpload(in CommitInput) (f File, created bool, err error) {
 	if !shareid.ValidRelPath(in.Path) || in.Size < 0 {
-		return File{}, fmt.Errorf("%w: commit %q", ErrBadRequest, in.Path)
+		return File{}, false, fmt.Errorf("%w: commit %q", ErrBadRequest, in.Path)
 	}
 	err = db.commit(func(tx *sql.Tx) error {
 		h, err := readHead(tx, in.ShareID)
@@ -367,11 +376,21 @@ func (db *DB) CommitFile(in CommitInput) (f File, err error) {
 		if err != nil && !newPath {
 			return err
 		}
-		// Whether this commit creates or replaces is decided here, under
-		// the transaction that writes the row, so a grantee's Add can never
-		// become a replace by a file landing first.
-		if create := newPath || old.Pending; in.Rights != nil && !in.Rights.allowsWrite(create) {
-			return ErrNotAllowed
+		// Whether this commit creates or replaces, and what the file it
+		// replaces is, are decided here, under the transaction that writes
+		// the row, so a grantee's Add can never become a replace by a file
+		// landing first.
+		created = newPath || old.Pending
+		if in.Rights != nil {
+			replacing := ReplacingNothing
+			if !in.ReplaceAll {
+				if replacing, err = replacingTx(tx, in.ShareID, in.Path, in.Replaces); err != nil {
+					return err
+				}
+			}
+			if !WriteNeeds(created, replacing).Within(*in.Rights) {
+				return ErrNotAllowed
+			}
 		}
 		var oldSize int64
 		if !newPath && !old.Pending {
@@ -426,7 +445,10 @@ func (db *DB) CommitFile(in CommitInput) (f File, err error) {
 		f, err = scanFile(tx, in.ShareID, in.Path)
 		return err
 	})
-	return
+	if err != nil {
+		return File{}, false, err
+	}
+	return f, created, nil
 }
 
 // RemoveFiles deletes rows; the caller removes the bytes afterwards. Every
@@ -469,6 +491,16 @@ func (db *DB) RemoveFiles(shareID string, paths []string) (d Share, slugs []stri
 // would hand the new file's link the old one's measurements. The app re-sends
 // the new bytes' metadata through PUT /api/shares/{id}/gallery.
 func (db *DB) ReplaceEntry(shareID, newPath, oldPath string) (d Share, err error) {
+	return db.ReplaceEntryAs(shareID, newPath, oldPath, nil, false)
+}
+
+// ReplaceEntryAs is ReplaceEntry held, for someone the share is shared
+// with, to the switches rights (nil for the owner): the row oldPath names
+// leaves the share, which takes Edit, and Delete as well unless the commit
+// before it created newPath (created, CommitUpload), read in the
+// replace's own transaction (ErrNotAllowed, nothing changed). A missing
+// oldPath is ErrNotFound first, as for the owner.
+func (db *DB) ReplaceEntryAs(shareID, newPath, oldPath string, rights *Rights, created bool) (d Share, err error) {
 	if !shareid.ValidRelPath(newPath) || !shareid.ValidRelPath(oldPath) {
 		return Share{}, fmt.Errorf("%w: replace", ErrBadRequest)
 	}
@@ -479,6 +511,9 @@ func (db *DB) ReplaceEntry(shareID, newPath, oldPath string) (d Share, err error
 		old, err := scanFile(tx, shareID, oldPath)
 		if err != nil {
 			return err
+		}
+		if rights != nil && !WriteNeeds(created, ReplacingFile).Within(*rights) {
+			return ErrNotAllowed
 		}
 		if _, err := scanFile(tx, shareID, newPath); err != nil {
 			return err

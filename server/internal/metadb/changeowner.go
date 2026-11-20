@@ -42,6 +42,8 @@ type OwnerChange struct {
 // share that is no inbox, gives c.From a grant with every switch (a linked
 // share stores View only), recorded as added by c.To, the share's owner from
 // then on, so the old owner's Shared with me reads it as shared by them;
+// records every group grant c.From made as made by c.To, so it reaches
+// c.From as any member;
 // tells the grantee feed, in a grant row, every account that views the share
 // as a grantee afterwards that its row changed, and in a remove row every
 // account that did before and no longer does (c.To, when a grant reached
@@ -132,6 +134,13 @@ func (db *DB) ChangeOwner(c OwnerChange) error {
 				c.ShareID, c.From, r.Add, r.Edit, r.Delete, r.Share, c.To, toNS(now)); err != nil {
 				return err
 			}
+		}
+		// A group grant gives the person who made it nothing, so one the old
+		// owner made would shut them out of their own group's grant; it is
+		// the new owner's from now on.
+		if _, err := tx.Exec(`UPDATE share_group_grants SET granted_by = ? WHERE share_id = ? AND granted_by = ?`,
+			c.To, c.ShareID, c.From); err != nil {
+			return err
 		}
 		after, err := granteesOf(tx, c.ShareID)
 		if err != nil {

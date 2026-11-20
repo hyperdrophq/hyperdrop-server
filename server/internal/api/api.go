@@ -170,6 +170,10 @@ type handler struct {
 	// claims a group it listed, and "write", between reading who is bound
 	// and writing the members.
 	groupSyncHook func(step string)
+	// changesHook, when set, is called by GET /api/shares/changes between
+	// reading the journal and reading the shares it names, a test's seam
+	// into that gap.
+	changesHook func()
 }
 
 func (h *handler) routes() http.Handler {

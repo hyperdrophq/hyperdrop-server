@@ -1161,7 +1161,7 @@ func TestThePreviousReleaseServesAVolumeWithSharingTables(t *testing.T) {
 		`INSERT INTO share_group_grants (share_id, group_id, can_add, can_edit, can_delete, can_share, granted_by, granted_at)
 			VALUES ('` + share.ID + `', 'g1', 1, 1, 0, 0, 'alice', 1700000000000000004)`,
 		`INSERT INTO share_events (share_id, seq, at, actor, action, detail) VALUES ('` + share.ID + `', 1, 1700000000000000005, 'alice', 'grant', '{}')`,
-		`INSERT INTO grant_changes (grantee, share_id, kind, at, notify) VALUES ('bob', '` + share.ID + `', 'grant', 1700000000000000006, 1)`,
+		`INSERT INTO grant_changes (grantee, share_id, kind, at, notify, actor) VALUES ('bob', '` + share.ID + `', 'grant', 1700000000000000006, 1, 'alice')`,
 		`INSERT INTO share_notices (share_id, username, kind, actor, slack, at) VALUES ('` + share.ID + `', 'bob', 'added', 'alice', 1, 1700000000000000007)`,
 		`UPDATE shares SET grant_gen = 3 WHERE id = '` + share.ID + `'`,
 	} {
@@ -1197,6 +1197,9 @@ func TestThePreviousReleaseServesAVolumeWithSharingTables(t *testing.T) {
 		if n := countRows(t, db, `SELECT count(*) FROM `+table); n != want {
 			t.Fatalf("after deleting the grantee %s holds %d rows, want %d", table, n, want)
 		}
+	}
+	if n := countRows(t, db, `SELECT count(*) FROM grant_changes WHERE actor = 'alice'`); n != 1 {
+		t.Fatalf("the grant row's actor after server %s served the volume: %d rows name alice, want 1", prevrelease.Version, n)
 	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)

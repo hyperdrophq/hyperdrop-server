@@ -290,7 +290,7 @@ func TestRemovingAGrantBumpsTheGeneration(t *testing.T) {
 			return x.db.RemoveGroupMember(x.g.ID, "carol", at)
 		}, ""},
 		{"the group deleted", func(t *testing.T, x setup) error {
-			return x.db.DeleteGroup(x.g.ID, at)
+			return x.db.DeleteGroup(x.g.ID, "root", at)
 		}, ""},
 		{"a group disabled", func(t *testing.T, x setup) error {
 			return x.db.SetEveryoneEnabled(false, at)

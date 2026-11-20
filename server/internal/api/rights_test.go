@@ -279,7 +279,7 @@ func shareRouteRows(t *testing.T) []rightsRow {
 			return answered(f.do(t, "POST", "/api/shares/"+id+"/thumbs", tok, body))
 		}},
 		{"POST /api/shares/{id}/folders", rightAdd, simple("POST", "/folders", `{"path":"new"}`)},
-		{"PUT /api/shares/{id}/preparing/{path}", rightAdd, func(t *testing.T, f *rightsFix, tok string) outcome {
+		{"PUT /api/shares/{id}/preparing/{path}", rightWrite, func(t *testing.T, f *rightsFix, tok string) outcome {
 			id, _ := f.share(t, `{"name":"clip","files":[{"path":"a.mp4","size":10}]}`)
 			return answered(f.do(t, "PUT", "/api/shares/"+id+"/preparing/a.mp4", tok, `{"fraction":0.5,"stage":"encoding"}`))
 		}},

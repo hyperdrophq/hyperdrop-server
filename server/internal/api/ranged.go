@@ -139,7 +139,10 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p uploadP
 				replaces = "" // applied by the commit or an earlier retry
 			}
 		}
-		entry, err := h.applyReplaces(p.id, p.rel, replaces, p.replaceAll, f)
+		// Whether the first commit created the path is not known here, so a
+		// grantee's replace that still runs is held to a path that held a
+		// committed file (Edit and Delete).
+		entry, err := h.applyReplaces(p.id, p.rel, replaces, p.replaceAll, f, p.acc.commitRights(), false)
 		if err != nil {
 			p.refuse(w, err)
 			return
@@ -148,11 +151,11 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p uploadP
 		return
 	}
 	finish := func(commit func(sharefs.Record) (sharefs.Committed, error)) {
-		entry, err := func() (metadb.File, error) {
+		entry, created, err := func() (metadb.File, bool, error) {
 			// Deferred, so a panic recovered by net/http never leaves the
 			// mark set and every later chunk of this upload refused.
 			defer h.committing.begin(p.id, p.rel, p.session)()
-			return h.commitWith(metadb.CommitInput{ShareID: p.id, Path: p.rel, UploadSession: p.session,
+			return h.commitReporting(metadb.CommitInput{ShareID: p.id, Path: p.rel, UploadSession: p.session,
 				Replaces: p.replaces, ReplaceAll: p.replaceAll, Rights: p.acc.commitRights()}, commit)
 		}()
 		if errors.Is(err, sharefs.ErrNotFound) {
@@ -169,14 +172,14 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p uploadP
 			return
 		}
 		h.noteGranteeEvent(p.acc, p.id, metadb.ShareEventUpload, entry.Path)
-		entry, err = h.applyReplaces(p.id, p.rel, p.replaces, p.replaceAll, entry)
+		entry, err = h.applyReplaces(p.id, p.rel, p.replaces, p.replaceAll, entry, p.acc.commitRights(), created)
 		if err != nil {
 			p.refuse(w, err)
 			return
 		}
 		h.writeUploadDone(w, entry)
 	}
-	if err := h.pathRefusal(p.acc, p.id, p.rel); err != nil {
+	if err := h.uploadRefusal(p.acc, p.id, p.rel, p.replaces); err != nil {
 		p.refuse(w, err)
 		return
 	}

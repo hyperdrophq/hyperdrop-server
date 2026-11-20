@@ -283,7 +283,8 @@ type patchedGroupOut struct {
 }
 
 // deleteGroup is DELETE /api/groups/{id} → 204: the group, its memberships
-// and its grants go, and every share it was granted loses it. Everyone is
+// and its grants go, and every share it was granted loses it, recorded in
+// that share's history as removed by the caller. Everyone is
 // 409 builtin-group.
 func (h *handler) deleteGroup(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -291,7 +292,7 @@ func (h *handler) deleteGroup(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, errNoGroup)
 		return
 	}
-	if err := h.db.DeleteGroup(id, time.Now()); err != nil {
+	if err := h.db.DeleteGroup(id, reqUser(r).Username, time.Now()); err != nil {
 		writeRefusal(w, err)
 		return
 	}

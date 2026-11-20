@@ -693,3 +693,21 @@ func TestASourceAddedDuringAChangeIsJudged(t *testing.T) {
 		t.Fatalf("the sources after the change (path: revoked) = %v; want public-share revoked and photo/2024 not", revoked)
 	}
 }
+
+// A share whose owner changes between the change feed's journal read and
+// its read of the shares is answered to the old owner as deleted, never as
+// a row of theirs: the share is no longer theirs.
+func TestAChangeOfOwnerDuringTheFeedAnswersDeleted(t *testing.T) {
+	p := newPeopleFix(t)
+	since := ownerCursor(t, p, "alice")
+	commitFile(t, Backend{DB: p.f.db, FS: p.f.hd.fs}, p.share, "q3.txt", "numbers")
+	p.f.hd.changesHook = func() {
+		p.f.hd.changesHook = nil
+		if err := p.f.db.ChangeOwner(metadb.OwnerChange{ShareID: p.share, From: "alice", To: "bob", By: "alice"}); err != nil {
+			t.Error(err)
+		}
+	}
+	if got := ownerFeed(t, p, "alice", since); !slices.Equal(got, []string{p.share + " deleted"}) {
+		t.Fatalf("alice's feed across the change = %v, want the share deleted", got)
+	}
+}

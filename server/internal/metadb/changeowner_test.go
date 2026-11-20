@@ -398,3 +398,28 @@ func TestADuplicateOfAShareThatChangedOwnerIsRefused(t *testing.T) {
 	}
 	statsExact(t, db)
 }
+
+// A group grant the old owner made goes on reaching its members after a
+// change of owner, the old owner included: it is restamped as made by the
+// new owner, so the old owner's own group lets them in once their kept
+// grant goes, or when none is kept.
+func TestTheOldOwnersGroupGrantsPassToTheNewOwner(t *testing.T) {
+	db, s := sharingServer(t)
+	design := mustGroup(t, db, "Design", "alice", "carol")
+	put(t, db, s.ID, by("alice"), toGroup(design.ID, Rights{Edit: true}))
+
+	changeOwner(t, db, OwnerChange{ShareID: s.ID, From: "alice", To: "bob", By: "alice"})
+	gs, err := db.Grants(s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gs) != 1 || gs[0].GrantedBy != "bob" {
+		t.Fatalf("grants after the change = %+v, want Design's, made by bob", gs)
+	}
+	if a := accessOf(t, db, s.ID, "alice"); a.Owner || !a.View || a.Rights != (Rights{Edit: true}) {
+		t.Fatalf("alice's access through Design = %+v, want View and Edit", a)
+	}
+	if a := accessOf(t, db, s.ID, "carol"); !a.View || a.Rights != (Rights{Edit: true}) {
+		t.Fatalf("carol's access through Design = %+v", a)
+	}
+}

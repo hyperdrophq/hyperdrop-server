@@ -49,13 +49,22 @@ func (h *handler) commitUpload(in metadb.CommitInput, size int64) (metadb.File, 
 // version served as it was. in names the path and who is committing; the
 // staged part fills in what the bytes are.
 func (h *handler) commitWith(in metadb.CommitInput, commit func(sharefs.Record) (sharefs.Committed, error)) (metadb.File, error) {
+	f, _, err := h.commitReporting(in, commit)
+	return f, err
+}
+
+// commitReporting is commitWith answering also whether the commit created
+// the path (metadb.CommitUpload), which a grantee's replace after it is held
+// to (applyReplaces).
+func (h *handler) commitReporting(in metadb.CommitInput, commit func(sharefs.Record) (sharefs.Committed, error)) (metadb.File, bool, error) {
 	id, rel := in.ShareID, in.Path
 	var f metadb.File
+	var created bool
 	refused := false
 	_, err := commit(func(c sharefs.Committed) error {
 		in.Size, in.SHA256, in.Mime = c.Size, c.SHA256, c.Mime
 		var err error
-		f, err = h.db.CommitFile(in)
+		f, created, err = h.db.CommitUpload(in)
 		refused = err != nil
 		return err
 	})
@@ -69,17 +78,17 @@ func (h *handler) commitWith(in metadb.CommitInput, commit func(sharefs.Record) 
 				_, _, _ = h.db.RemoveFiles(id, []string{rel})
 			}
 		}
-		return metadb.File{}, err
+		return metadb.File{}, false, err
 	case err != nil:
 		// A path the filesystem refuses can never commit, so its part is
 		// not resume state.
 		if errors.Is(err, sharefs.ErrBadPath) {
 			h.fs.Discard(id, rel)
 		}
-		return metadb.File{}, err
+		return metadb.File{}, false, err
 	}
 	h.prep.forgetFile(id, rel)
-	return f, nil
+	return f, created, nil
 }
 
 // declareOwn declares rel's pending row before a batch entry's first byte
@@ -101,7 +110,8 @@ func (h *handler) declareOwn(id, rel string, size int64) (withdraw func(), err e
 }
 
 // uploadFile answers PUT /api/shares/{id}/files/{path...}: the share's owner,
-// or a grantee holding Add or Edit, the path deciding which (pathRefusal).
+// or a grantee holding Add or Edit, the path and what it replaces deciding
+// which (uploadRefusal).
 // Every room, admission and charge names the share's owner.
 func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -131,7 +141,7 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 		}
 		// What the staged path needs is the commit's to decide; this spares
 		// staging bytes it will refuse.
-		if a.pathDecides() {
+		if a.pathDecides(false) {
 			if err := h.pathRefusal(a, id, h.spelled(id, rel, "")); err != nil {
 				writeRefusal(w, err)
 				return
@@ -158,7 +168,7 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "replaces and replaceAll are mutually exclusive")
 			return
 		}
-		if err := replaceRefusal(a, replaces, replaceAll); err != nil {
+		if err := replaceAllRefusal(a, replaceAll); err != nil {
 			writeRefusal(w, err)
 			return
 		}
@@ -196,50 +206,75 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 	h.uploadRanged(w, r, p)
 }
 
-// replaceRefusal is what a grantee's upload is refused for the replace it
-// carries: ?replaces= removes the file it names, which Edit allows, and
-// ?replaceAll=1 every other file as well, which takes Edit and Delete.
-func replaceRefusal(a shareAccess, replaces string, replaceAll bool) error {
-	if (replaces != "" && !a.has(rightEdit)) || (replaceAll && !(a.has(rightEdit) && a.has(rightDelete))) {
+// replaceAllRefusal is what a grantee's upload is refused for a
+// ?replaceAll=1, which removes every other file: Edit and Delete. What a
+// ?replaces= needs is the path's to decide with it (uploadRefusal).
+func replaceAllRefusal(a shareAccess, replaceAll bool) error {
+	if replaceAll && !(a.has(rightEdit) && a.has(rightDelete)) {
 		return metadb.ErrNotAllowed
 	}
 	return nil
 }
 
-// pathRefusal is the check before a grantee's bytes for rel land in share
-// id: a path holding a committed file needs Edit, a new or pending one Add.
-// The commit decides it again in the transaction that decides overwrite
-// versus create (metadb.CommitInput.Rights); this spares the upload. It
-// reads nothing for the owner or for a grantee holding both switches.
+// pathRefusal is uploadRefusal for an upload that replaces nothing else.
 func (h *handler) pathRefusal(a shareAccess, id, rel string) error {
-	if !a.pathDecides() {
+	return h.uploadRefusal(a, id, rel, "")
+}
+
+// uploadRefusal is the check before a grantee's bytes for rel land in share
+// id, replacing what replaces names ("" for nothing): the switches
+// metadb.WriteNeeds asks by the state of rel (new or pending, or holding a
+// committed file) and of replaces (rel itself, a committed file, or no
+// committed file). The commit decides it again in the transaction that
+// decides overwrite versus create (metadb.CommitInput.Rights); this spares
+// the upload. It reads nothing for the owner or for a grantee holding every
+// switch the upload could need.
+func (h *handler) uploadRefusal(a shareAccess, id, rel, replaces string) error {
+	if !a.pathDecides(replaces != "" && replaces != rel) {
 		return nil
 	}
 	f, err := h.db.File(id, rel)
 	if err != nil && !errors.Is(err, metadb.ErrNotFound) {
 		return err
 	}
-	need := rightEdit
-	if err != nil || f.Pending {
-		need = rightAdd
+	create := err != nil || f.Pending
+	replacing := metadb.ReplacingNothing
+	if replaces != "" && replaces != rel {
+		replacing = metadb.ReplacingNoFile
+		r, err := h.db.File(id, replaces)
+		switch {
+		case err == nil && !r.Pending:
+			replacing = metadb.ReplacingFile
+		case err != nil && !errors.Is(err, metadb.ErrNotFound):
+			return err
+		}
 	}
-	if !a.has(need) {
+	if !metadb.WriteNeeds(create, replacing).Within(a.Rights) {
 		return metadb.ErrNotAllowed
 	}
 	return nil
 }
 
-// pathDecides reports whether a path's state decides what the caller may
-// write there: for a grantee holding Add or Edit but not both.
-func (a shareAccess) pathDecides() bool {
-	return !a.Owner && !(a.Rights.Add && a.Rights.Edit)
+// pathDecides reports whether the state of an upload's path, and of the
+// file it replaces when replacing, decides what the caller may write
+// there: for a grantee holding Add or Edit but not both, or, replacing,
+// not Add, Edit and Delete all three.
+func (a shareAccess) pathDecides(replacing bool) bool {
+	if a.Owner {
+		return false
+	}
+	r := a.Rights
+	return !(r.Add && r.Edit && (r.Delete || !replacing))
 }
 
 // applyReplaces runs the ?replaces= slug transfer (or the ?replaceAll=1
 // whole-share collapse) after a committed upload, returning the entry with
 // its final (inherited) slug and removing the bytes and tiles of what it
-// replaced.
-func (h *handler) applyReplaces(id, rel, replaces string, replaceAll bool, entry metadb.File) (metadb.File, error) {
+// replaced. A grantee's ?replaces= is held to their switches in the
+// replace's own transaction (rights, nil for the owner; created, whether
+// the commit created rel: metadb.ReplaceEntryAs).
+func (h *handler) applyReplaces(id, rel, replaces string, replaceAll bool, entry metadb.File, rights *metadb.Rights,
+	created bool) (metadb.File, error) {
 	if replaces == "" && !replaceAll {
 		return entry, nil
 	}
@@ -268,7 +303,7 @@ func (h *handler) applyReplaces(id, rel, replaces string, replaceAll bool, entry
 	if replaceAll {
 		d, err = h.db.ReplaceAll(id, rel)
 	} else {
-		d, err = h.db.ReplaceEntry(id, rel, replaces)
+		d, err = h.db.ReplaceEntryAs(id, rel, replaces, rights, created)
 	}
 	// A replace naming nothing the share holds is the request's mistake,
 	// not a missing share: the upload itself has committed.

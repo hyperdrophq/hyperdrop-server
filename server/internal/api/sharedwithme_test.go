@@ -570,3 +570,32 @@ func TestTheWatchAnswerOmitsSharedWhenUnmoved(t *testing.T) {
 		t.Fatalf("with Teams off = %d %s", rec.Code, rec.Body)
 	}
 }
+
+// A wake that finds nothing of the caller's in the feed moves the wait's own
+// cursor to the head it judged, so the next wake of the same wait reads only
+// the rows written after it; the answer still names no cursor until the
+// feed moves for the caller.
+func TestAQuietWakeReadsTheFeedOnFromWhereItLooked(t *testing.T) {
+	p := newPeopleFix(t)
+	shared := p.swmList(t, "bob", "")["cursor"].(string)
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"dave"}]}`)
+	g := &grantFollow{since: shared}
+	if err := p.f.hd.grantsMoved(g, "bob"); err != nil {
+		t.Fatal(err)
+	}
+	head, err := p.f.db.GrantCursor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.moved != "" || g.since != head || head == shared {
+		t.Fatalf("after a wake with nothing of bob's: since %q, moved %q; want since at the head %q (from %q) and not moved",
+			g.since, g.moved, head, shared)
+	}
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob"}]}`)
+	if err := p.f.hd.grantsMoved(g, "bob"); err != nil {
+		t.Fatal(err)
+	}
+	if now, _ := p.f.db.GrantCursor(); g.moved != now {
+		t.Fatalf("after a grant to bob: moved %q, want the head %q", g.moved, now)
+	}
+}

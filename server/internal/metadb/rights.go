@@ -113,11 +113,63 @@ func accessFrom(owner, live, linked bool, grants int, r Rights) Access {
 	return Access{View: true, Rights: r}
 }
 
-// allowsWrite reports whether r lets its holder write a path: one with no
-// committed file needs Add (create), one holding a committed file Edit.
+// allowsWrite reports whether r lets its holder write a path that replaces
+// nothing else: one with no committed file needs Add (create), one holding
+// a committed file Edit (WriteNeeds).
 func (r Rights) allowsWrite(create bool) bool {
-	if create {
-		return r.Add
+	return WriteNeeds(create, ReplacingNothing).Within(r)
+}
+
+// Replacing is what an upload's ?replaces= names beside the upload's own
+// path, as WriteNeeds judges it.
+type Replacing int
+
+const (
+	// ReplacingNothing is no ?replaces=, or one naming the upload's own path.
+	ReplacingNothing Replacing = iota
+	// ReplacingFile is another path holding a committed file, which leaves
+	// the share and gives the upload its link.
+	ReplacingFile
+	// ReplacingNoFile is another path holding no committed file: none, or
+	// one still uploading. Nothing committed leaves the share.
+	ReplacingNoFile
+)
+
+// WriteNeeds is the switches someone a share is shared with needs for an
+// upload to a path holding no committed file (create: new or pending) or
+// holding one, replacing what r names:
+//
+//	path \ replaces   nothing   a committed file   no committed file
+//	new or pending     Add       Edit               Add
+//	committed          Edit      Edit and Delete    Edit
+//
+// Replacing a committed file with a new path keeps the share's count of
+// files, so it is Edit's (rename, move and replace) and needs no Add; over a
+// committed path it leaves one file fewer, which is Delete's too.
+func WriteNeeds(create bool, r Replacing) Rights {
+	switch {
+	case r == ReplacingFile && create:
+		return Rights{Edit: true}
+	case r == ReplacingFile:
+		return Rights{Edit: true, Delete: true}
+	case create:
+		return Rights{Add: true}
 	}
-	return r.Edit
+	return Rights{Edit: true}
+}
+
+// replacingTx is what replaces names beside path in share id, read inside
+// tx (WriteNeeds).
+func replacingTx(tx *sql.Tx, id, path, replaces string) (Replacing, error) {
+	if replaces == "" || replaces == path {
+		return ReplacingNothing, nil
+	}
+	f, err := scanFile(tx, id, replaces)
+	switch {
+	case err == nil && !f.Pending:
+		return ReplacingFile, nil
+	case err == nil, errors.Is(err, ErrNotFound):
+		return ReplacingNoFile, nil
+	}
+	return ReplacingNothing, err
 }

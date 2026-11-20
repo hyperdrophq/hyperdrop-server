@@ -45,6 +45,9 @@ func (h *handler) shareChanges(w http.ResponseWriter, r *http.Request) {
 			ids = append(ids, c.ShareID)
 		}
 	}
+	if h.changesHook != nil {
+		h.changesHook()
+	}
 	shares, err := h.db.SharesByID(ids, listMaxFilesPerShare)
 	if err != nil {
 		writeRefusal(w, err)
@@ -60,9 +63,10 @@ func (h *handler) shareChanges(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		d, ok := byID[c.ShareID]
-		if c.Deleted || !ok {
+		if c.Deleted || !ok || d.Owner != u.Username {
 			// A share the read did not find was deleted between the journal
-			// read and this one. Absence is the truth either way.
+			// read and this one, and one owned by someone else now changed
+			// owner in that gap. Absence is the truth either way.
 			out = append(out, changeOut{Deleted: c.ShareID})
 			continue
 		}

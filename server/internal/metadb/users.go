@@ -552,6 +552,10 @@ func (db *DB) UpdateUser(name string, s Settings) (User, error) {
 // reads none of them; they stay in the journal, since deleting the newest
 // rows would move its head below cursors other people's clients hold and
 // every such cursor would answer Reset. The prune removes them in time.
+// Every grant the account added is recorded as added by its share's owner,
+// and every group member it added as added by "" (no account), so the
+// account leaves no standing an account later made under its name could
+// take up. The share histories keep naming it as the actor of what it did.
 // Subscribers are woken, so a watch following that journal learns of it.
 func (db *DB) DeleteUser(name string) error {
 	return db.commit(func(tx *sql.Tx) error {
@@ -569,6 +573,15 @@ func (db *DB) DeleteUser(name string) error {
 			return err
 		}
 		if _, err := tx.Exec(`UPDATE grant_changes SET grantee = '' WHERE grantee = ?`, name); err != nil {
+			return err
+		}
+		for _, table := range []string{"share_user_grants", "share_group_grants"} {
+			if _, err := tx.Exec(`UPDATE `+table+` SET granted_by = (SELECT owner FROM shares WHERE shares.id = `+table+`.share_id)
+				WHERE granted_by = ?`, name); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(`UPDATE group_members SET added_by = '' WHERE added_by = ?`, name); err != nil {
 			return err
 		}
 		return keepsAnAdmin(tx, func() error {

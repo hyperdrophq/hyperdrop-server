@@ -505,3 +505,66 @@ func TestDeclaredRowsCountAgainstTheFileLimit(t *testing.T) {
 		t.Fatalf("an account without a quota declaring past 1,000: %v", err)
 	}
 }
+
+// A grantee's commit is judged by its path and the file Replaces names
+// (WriteNeeds), in the commit's transaction, and the replace after it by
+// whether that commit created the path: Edit alone moves a committed file's
+// link onto a new path, and nothing leaves the share without Delete.
+func TestAGranteesCommitAndReplaceAskTheRightsTheyUse(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	d := mustShare(t, db, CreateOptions{Name: "x", Owner: "alice", Folder: true})
+	a := commit(t, db, d.ID, "a.jpg", 3)
+	commit(t, db, d.ID, "b.txt", 4)
+	edit := &Rights{Edit: true}
+
+	// Over a committed path, replacing a.jpg needs Delete too.
+	in := CommitInput{ShareID: d.ID, Path: "b.txt", Size: 5, Replaces: "a.jpg", Rights: edit}
+	if _, _, err := db.CommitUpload(in); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("Edit's commit over b.txt replacing a.jpg: err = %v, want ErrNotAllowed", err)
+	}
+	in.Rights = &Rights{Edit: true, Delete: true}
+	if _, created, err := db.CommitUpload(in); err != nil || created {
+		t.Fatalf("Edit and Delete's commit over b.txt = created %v, %v", created, err)
+	}
+
+	// A new path replacing a committed file needs Edit and no Add.
+	in = CommitInput{ShareID: d.ID, Path: "c.jpg", Size: 5, Replaces: "a.jpg", Rights: &Rights{Add: true}}
+	if _, _, err := db.CommitUpload(in); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("Add's commit of c.jpg replacing a.jpg: err = %v, want ErrNotAllowed", err)
+	}
+	in.Rights = edit
+	_, created, err := db.CommitUpload(in)
+	if err != nil || !created {
+		t.Fatalf("Edit's commit of c.jpg replacing a.jpg = created %v, %v", created, err)
+	}
+	// The replace after a commit that did not create its path needs Delete.
+	if _, err := db.ReplaceEntryAs(d.ID, "c.jpg", "a.jpg", edit, false); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("Edit's replace over a path it did not create: err = %v, want ErrNotAllowed", err)
+	}
+	if _, err := db.File(d.ID, "a.jpg"); err != nil {
+		t.Fatalf("a.jpg after a refused replace: %v", err)
+	}
+	got, err := db.ReplaceEntryAs(d.ID, "c.jpg", "a.jpg", edit, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.File(d.ID, "a.jpg"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a.jpg after the replace: %v, want gone", err)
+	}
+	c, err := db.File(d.ID, "c.jpg")
+	if err != nil || c.Slug != a.Slug || got.Committed != 2 {
+		t.Fatalf("c.jpg = %+v, %v (share %d files), want a.jpg's slug %s and two files", c, err, got.Committed, a.Slug)
+	}
+
+	// A name holding no committed file replaces nothing: the path's own
+	// state decides.
+	in = CommitInput{ShareID: d.ID, Path: "d.txt", Size: 1, Replaces: "gone.txt", Rights: edit}
+	if _, _, err := db.CommitUpload(in); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("Edit's commit of a new d.txt replacing nothing: err = %v, want ErrNotAllowed", err)
+	}
+	in.Rights = &Rights{Add: true}
+	if _, created, err := db.CommitUpload(in); err != nil || !created {
+		t.Fatalf("Add's commit of a new d.txt replacing nothing = created %v, %v", created, err)
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -77,11 +78,16 @@ func loadGroup(tx *sql.Tx, id string) (Group, error) {
 }
 
 // groupName answers the stored name and its fold, trimmed, or ErrBadName
-// when it is empty or longer than groupNameMax characters.
+// when it is empty, longer than groupNameMax characters, or holds a control
+// or format character (Unicode Cc or Cf: a tab, a zero-width space, a
+// direction override), which would let two names look alike.
 func groupName(name string) (string, string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" || utf8.RuneCountInString(name) > groupNameMax {
 		return "", "", &namedError{msg: "a group name is 1 to 64 characters", is: ErrBadName}
+	}
+	if strings.ContainsFunc(name, func(r rune) bool { return unicode.In(r, unicode.Cc, unicode.Cf) }) {
+		return "", "", &namedError{msg: "a group name holds no control or invisible formatting characters", is: ErrBadName}
 	}
 	return name, strings.ToLower(name), nil
 }
@@ -176,9 +182,10 @@ func (db *DB) RenameGroup(id, name string) error {
 
 // DeleteGroup deletes a group with its memberships and grants, and takes it
 // out of every list of default groups. Every member leaves first, as
-// RemoveGroupMember leaves (leaveGroup). The Everyone group
+// RemoveGroupMember leaves (leaveGroup), and every share it was granted
+// records the group's removal by by in its history. The Everyone group
 // is refused with ErrBuiltinGroup, an unknown id with ErrNotFound.
-func (db *DB) DeleteGroup(id string, now time.Time) error {
+func (db *DB) DeleteGroup(id, by string, now time.Time) error {
 	return db.commit(func(tx *sql.Tx) error {
 		g, err := loadGroup(tx, id)
 		if err != nil {
@@ -196,6 +203,24 @@ func (db *DB) DeleteGroup(id string, now time.Time) error {
 		}
 		if err := dropDefaultGroup(tx, id); err != nil {
 			return err
+		}
+		var shares []string
+		rows, err := tx.Query(`SELECT share_id FROM share_group_grants WHERE group_id = ? ORDER BY share_id`, id)
+		if err != nil {
+			return err
+		}
+		if err := eachRow(rows, func() error {
+			var s string
+			err := rows.Scan(&s)
+			shares = append(shares, s)
+			return err
+		}); err != nil {
+			return err
+		}
+		for _, s := range shares {
+			if err := recordEvent(tx, s, by, ShareEventRemove, g.Name, now); err != nil {
+				return err
+			}
 		}
 		_, err = tx.Exec(`DELETE FROM groups WHERE id = ?`, id)
 		return err

@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/http"
@@ -545,5 +546,119 @@ func TestAHeldRefusalNamesTheOwnerToAGrantee(t *testing.T) {
 	}
 	if got := quotaFor(shareAccess{Access: ownerAccess}, held); got != held {
 		t.Fatalf("the owner reads %q, want %q", got, held)
+	}
+}
+
+// An upload carrying ?replaces= asks for the rights it uses, judged by the
+// state of its own path and of the file it names: a new or pending path
+// takes Add, a committed one Edit; replacing another committed file needs
+// Edit, and over a committed path Delete as well, since a file leaves the
+// share; a name holding no committed file replaces nothing. The table runs
+// every switch set over every state, the owner's row as the reference that
+// is always allowed, and checks the answer and what the rows and the disk
+// hold after.
+func TestAGranteesReplaceNeedsTheRightsItUses(t *testing.T) {
+	type state struct{ path, replaces string }
+	A, E, D := metadb.Rights{Add: true}, metadb.Rights{Edit: true}, metadb.Rights{Edit: true, Delete: true}
+	need := map[state]metadb.Rights{
+		{"new", "absent"}: A, {"new", "same"}: A, {"new", "committed"}: E, {"new", "missing"}: A,
+		{"pending", "absent"}: A, {"pending", "same"}: A, {"pending", "committed"}: E, {"pending", "missing"}: A,
+		{"committed", "absent"}: E, {"committed", "same"}: E, {"committed", "committed"}: D, {"committed", "missing"}: E,
+	}
+	sets := []struct {
+		name  string
+		owner bool
+		r     metadb.Rights
+	}{
+		{"owner", true, metadb.Rights{}},
+		{"Add", false, metadb.Rights{Add: true}},
+		{"Edit", false, metadb.Rights{Edit: true}},
+		{"Delete", false, metadb.Rights{Delete: true}},
+		{"Add+Edit", false, metadb.Rights{Add: true, Edit: true}},
+		{"Add+Delete", false, metadb.Rights{Add: true, Delete: true}},
+		{"Edit+Delete", false, metadb.Rights{Edit: true, Delete: true}},
+		{"Add+Edit+Delete", false, metadb.Rights{Add: true, Edit: true, Delete: true}},
+	}
+	const body = "the new bytes"
+	sum := fmt.Sprintf("%x", sha256.Sum256([]byte(body)))
+	for _, set := range sets {
+		t.Run(set.name, func(t *testing.T) {
+			f := newRightsFix(t, set.r)
+			tok := f.tok[callerHolder]
+			if set.owner {
+				tok = f.tok[callerOwner]
+			}
+			for st, needs := range need {
+				id, _ := f.share(t, `{"name":"Trip","folder":true}`, "a.jpg", "photo a", "b.txt", "bravo")
+				aSum, aSlug := fileSum(t, f.b.DB, id, "a.jpg")
+				rel := "n.txt"
+				switch st.path {
+				case "pending":
+					if _, err := f.b.DB.DeclareFile(id, rel, int64(len(body))); err != nil {
+						t.Fatal(err)
+					}
+				case "committed":
+					rel = "b.txt"
+				}
+				bSum, bSlug := fileSum(t, f.b.DB, id, "b.txt")
+				q := map[string]string{"absent": "", "same": "?replaces=" + rel, "committed": "?replaces=a.jpg",
+					"missing": "?replaces=gone.txt"}[st.replaces]
+				what := fmt.Sprintf("%s: a %s path, replaces %s", set.name, st.path, st.replaces)
+				rec := f.do(t, "PUT", "/api/shares/"+id+"/files/"+rel+q, tok, body)
+				allowed := set.owner || needs.Within(set.r)
+				aKept := func() {
+					t.Helper()
+					if s, sl := fileSum(t, f.b.DB, id, "a.jpg"); s != aSum || sl != aSlug {
+						t.Fatalf("%s: a.jpg is %s %s, want it as it was", what, s, sl)
+					}
+					if _, err := f.b.FS.Stat(id, "a.jpg"); err != nil {
+						t.Fatalf("%s: a.jpg's bytes: %v", what, err)
+					}
+				}
+				if !allowed {
+					wantRefusal(t, what, rec, http.StatusForbidden, "not-allowed")
+					aKept()
+					if s, sl := fileSum(t, f.b.DB, id, "b.txt"); s != bSum || sl != bSlug {
+						t.Fatalf("%s: b.txt changed: %s %s", what, s, sl)
+					}
+					switch st.path {
+					case "new":
+						noFile(t, f.b.DB, id, rel)
+					case "pending":
+						if got, err := f.b.DB.File(id, rel); err != nil || !got.Pending {
+							t.Fatalf("%s: the declared path = %+v, %v, want it still pending", what, got, err)
+						}
+					}
+					continue
+				}
+				wantCode := http.StatusCreated
+				if st.replaces == "missing" {
+					wantCode = http.StatusBadRequest
+				}
+				if rec.Code != wantCode {
+					t.Fatalf("%s = %d %s, want %d", what, rec.Code, rec.Body, wantCode)
+				}
+				got, gotSlug := fileSum(t, f.b.DB, id, rel)
+				if got != sum {
+					t.Fatalf("%s: %s holds %s, want the new bytes", what, rel, got)
+				}
+				if st.replaces == "committed" {
+					noFile(t, f.b.DB, id, "a.jpg")
+					if _, err := f.b.FS.Stat(id, "a.jpg"); !errors.Is(err, sharefs.ErrNotFound) {
+						t.Fatalf("%s: a.jpg's bytes after the replace: %v, want gone", what, err)
+					}
+					if gotSlug != aSlug {
+						t.Fatalf("%s: %s's slug %s, want a.jpg's %s", what, rel, gotSlug, aSlug)
+					}
+				} else {
+					aKept()
+				}
+				if rel != "b.txt" {
+					if s, sl := fileSum(t, f.b.DB, id, "b.txt"); s != bSum || sl != bSlug {
+						t.Fatalf("%s: b.txt changed: %s %s", what, s, sl)
+					}
+				}
+			}
+		})
 	}
 }

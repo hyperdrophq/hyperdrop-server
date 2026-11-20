@@ -123,14 +123,21 @@ func (g *grantFollow) woke() bool { return g != nil && !g.seed && g.moved != "" 
 // for owner past g.since: a row of theirs, a content row of a share they
 // view, or a reset (metadb.GrantSince). The head is read after the check, so
 // every row at or below it exists by the time the caller reads the feed, and
-// a row past it wakes the next watch.
+// a row past it wakes the next watch. A check that finds nothing moves
+// g.since to the head that check judged (the batch's Next, read in the same
+// snapshot), so the next wake of the same wait reads only the rows written
+// after it; the answer still names the cursor only once the feed moved.
 func (h *handler) grantsMoved(g *grantFollow, owner string) error {
 	if g == nil || g.seed || g.moved != "" {
 		return nil
 	}
 	b, err := h.db.GrantSince(g.since, owner, 1)
-	if err != nil || !(b.Reset || len(b.Changes) > 0) {
+	if err != nil {
 		return err
+	}
+	if !(b.Reset || len(b.Changes) > 0) {
+		g.since = b.Next
+		return nil
 	}
 	head, err := h.db.GrantCursor()
 	if err != nil {
