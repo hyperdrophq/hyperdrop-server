@@ -69,6 +69,31 @@ func (s *Slack) status(u user) login.Status {
 	return login.StatusNotInTenant
 }
 
+// Home asks auth.test where the bot token is installed: nil for an install across the
+// provider's Enterprise organisation or in one of its tenants, login.ErrForeignCredentials for
+// one anywhere else. A token of another workspace can still see some of this workspace's people
+// through a shared channel, so finding a person proves nothing about the token's home.
+func (s *Slack) Home(ctx context.Context) error {
+	var auth struct {
+		TeamID              string `json:"team_id"`
+		EnterpriseID        string `json:"enterprise_id"`
+		IsEnterpriseInstall bool   `json:"is_enterprise_install"`
+	}
+	if err := s.api.call(ctx, "auth.test", nil, &auth); err != nil {
+		return err
+	}
+	if auth.IsEnterpriseInstall {
+		if auth.EnterpriseID != "" && auth.EnterpriseID == s.cfg.EnterpriseID {
+			return nil
+		}
+		return login.ErrForeignCredentials
+	}
+	if auth.TeamID != "" && slices.Contains(s.cfg.Tenants, auth.TeamID) {
+		return nil
+	}
+	return login.ErrForeignCredentials
+}
+
 // Check asks users.info about idn's user and applies the membership rule (Person).
 func (s *Slack) Check(ctx context.Context, idn login.Identity) (login.Status, error) {
 	_, status, err := s.Person(ctx, idn.Subject)

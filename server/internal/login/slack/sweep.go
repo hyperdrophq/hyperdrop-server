@@ -73,11 +73,16 @@ func (s *Slack) paced(ctx context.Context, method string, params url.Values, out
 // Enterprise organisation), paced, and classifies each person with the rule Check applies. The
 // first page that cannot be read ends the sweep, and it then reports nobody: Slack failing or
 // answering something unreadable, a rate limit paced does not wait out, ctx ending, or a listing
-// past maxSweepPages.
+// past maxSweepPages. A bot token installed outside the provider's tenants (Home) reads no page
+// and reports nobody.
 func (s *Slack) Sweep(ctx context.Context) login.SweepResult {
 	var r login.SweepResult
 	if len(s.cfg.Tenants) == 0 {
 		r.Incomplete = login.ErrNoTenants
+		return r
+	}
+	if err := s.Home(ctx); err != nil {
+		r.Incomplete = err
 		return r
 	}
 	at := map[string]int{}

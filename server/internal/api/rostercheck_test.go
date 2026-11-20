@@ -681,6 +681,34 @@ func TestOnePersonNotFoundWithAProbeFindingNobodySignsNobodyOut(t *testing.T) {
 // One person due and truly gone, another bound person a member: the probe
 // finds the member, which proves the token, and the person gone is signed
 // out.
+// A token installed in another workspace can see some of the company's
+// people through a shared channel: finding them proves nothing, and the
+// people it does not find stay signed in.
+func TestATokenOfAnotherWorkspaceThatSeesAMemberSignsNobodyOut(t *testing.T) {
+	s := newSlackFlow(t, false)
+	f := s.f
+	bindTo(t, f, s.id, "alice", anna.ID)
+	bobTok := seedUser(t, f.db, "bobby")
+	bindTo(t, f, s.id, "bobby", bob.ID)
+	other := slacktest.New(t)
+	other.SetTeam("T-OTHER", "Other")
+	other.AddUser(anna)
+	f.hd.logins = newLoginRegistry(f.db, other.Endpoints())
+	now := time.Now()
+	if checked, revoked := f.hd.recheckDue(context.Background(), now); checked != 0 || revoked != 0 {
+		t.Fatalf("recheck with another workspace's token = %d checked, %d revoked; want none", checked, revoked)
+	}
+	if meCode(t, f, f.aliceDevice) != http.StatusOK || meCode(t, f, bobTok) != http.StatusOK {
+		t.Fatal("another workspace's token signed someone out")
+	}
+	if idn := identityOf(t, f, s.id, bob.ID); idn.LastCheckAt != nil {
+		t.Fatalf("a check of the person not found was recorded: %q", idn.LastCheck)
+	}
+	if since := unknownSince(t, f, s.id); since == nil || !since.Equal(now) {
+		t.Fatalf("unknownSince = %v, want %v", since, now)
+	}
+}
+
 func TestAProbeThatFindsAMemberProvesTheToken(t *testing.T) {
 	s := newSlackFlow(t, false)
 	f := s.f

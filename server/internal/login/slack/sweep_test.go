@@ -454,3 +454,41 @@ func TestRateLimitIsReported(t *testing.T) {
 		t.Fatalf("UserGroups = %v, want RateLimited{30s}", err)
 	}
 }
+
+// A bot token installed in another workspace is not at home, whoever it
+// finds: its sweep reads no page and reports nobody.
+func TestATokenOfAnotherWorkspaceIsNotAtHome(t *testing.T) {
+	f := slacktest.New(t)
+	f.AddUser(slacktest.User{ID: "U1", TeamID: slacktest.Team, Name: "anna"})
+	s := clocked(f, newClock())
+	if err := s.Home(context.Background()); err != nil {
+		t.Fatalf("Home in the provider's workspace: %v", err)
+	}
+	f.SetTeam("T-OTHER", "Other")
+	if err := s.Home(context.Background()); !errors.Is(err, login.ErrForeignCredentials) {
+		t.Fatalf("Home in another workspace: err = %v, want ErrForeignCredentials", err)
+	}
+	if status, err := s.Check(context.Background(), login.Identity{Subject: "U1"}); status != login.StatusMember || err != nil {
+		t.Fatalf("the foreign token's answer about a person it sees = %q, %v; want member", status, err)
+	}
+	r := s.Sweep(context.Background())
+	if !errors.Is(r.Incomplete, login.ErrForeignCredentials) || r.People != nil {
+		t.Fatalf("a foreign token's sweep = %+v, want it incomplete with nobody", r)
+	}
+	f.Down(true)
+	if err := s.Home(context.Background()); err == nil || errors.Is(err, login.ErrForeignCredentials) {
+		t.Fatalf("Home while Slack is down: err = %v, want Slack's failure", err)
+	}
+}
+
+func TestAnOrganisationInstallIsAtHomeInItsOrganisation(t *testing.T) {
+	f := slacktest.New(t)
+	f.SetEnterprise("E1", "T1")
+	if err := enterpriseOn(f, newClock(), "T1").Home(context.Background()); err != nil {
+		t.Fatalf("Home in the provider's organisation: %v", err)
+	}
+	f.SetEnterprise("E2", "T1")
+	if err := enterpriseOn(f, newClock(), "T1").Home(context.Background()); !errors.Is(err, login.ErrForeignCredentials) {
+		t.Fatalf("Home in another organisation: err = %v, want ErrForeignCredentials", err)
+	}
+}

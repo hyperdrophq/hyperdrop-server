@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"slices"
 	"sync"
 	"time"
 
@@ -24,7 +25,9 @@ import (
 // clears; a day of that is told to the admins (pushlogin.go). A person the
 // directory does not find at all is signed out only once the same pass has
 // proved the directory's credentials see the workspace (some answer found a
-// person), since a credential of another tenant finds nobody.
+// person) and are installed in it (companylogin.Homed), since a credential
+// of another tenant finds nobody, or only the people a shared channel shows
+// it.
 
 const (
 	// recheckAge is how old a person's last answer may be before they are
@@ -273,6 +276,16 @@ func (h *handler) recheckLogin(ctx context.Context, stored metadb.LoginProvider,
 	if len(answers) > 0 && !proved {
 		proved, _ = h.probeRoster(asker, p, skip, recheckProbes, now)
 	}
+	unproved := errFoundNobody
+	if proved && slices.ContainsFunc(answers, func(a recheckAnswer) bool { return a.notFound }) {
+		// A person not found is signed out only by credentials installed
+		// in the login's own workspace.
+		if homed, ok := roster.(companylogin.Homed); ok {
+			if err := homed.Home(pctx); err != nil {
+				proved, unproved = false, err
+			}
+		}
+	}
 	if ctx.Err() != nil {
 		// The server is stopping: a pass cut short records none of its
 		// answers (a member a probe found may already be recorded), and the
@@ -284,7 +297,7 @@ func (h *handler) recheckLogin(ctx context.Context, stored metadb.LoginProvider,
 		h.markUnknown(p, now, silence)
 		return 0, 0
 	case !proved:
-		h.markUnknown(p, now, errFoundNobody)
+		h.markUnknown(p, now, unproved)
 		return 0, 0
 	}
 	checked, revoked = h.recordAnswers(p, answers, now)

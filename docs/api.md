@@ -290,7 +290,10 @@ answering until it answers again; a day of that is pushed to every administrator
 workspace gets for everyone) is signed out only when the same pass found someone: when every
 answer is "not found", up to 3 other people bound to the login who are not in this pass's batch,
 signed in or not, are asked about, and if none of them is found either, nobody is signed out and
-the pass counts as no answer. A pass cut short by the server stopping signs nobody out and records
+the pass counts as no answer. Nobody is signed out as not found, either, unless Slack names the
+login's own workspace (or organisation) as where the bot token is installed: a token of another
+workspace can find the people a shared channel shows it. The daily sync asks the same before it
+reads a page. A pass cut short by the server stopping signs nobody out and records
 none of its answers, though a member one of those questions found may already be recorded. With nobody
 due while the login is marked as not answering, one person is asked about so the mark goes once
 the directory answers. A

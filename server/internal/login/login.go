@@ -153,6 +153,18 @@ func (r SweepResult) Members() int {
 // would mean anything.
 var ErrNoTenants = errors.New("login: the login admits no tenant")
 
+// ErrForeignCredentials is a provider's credentials installed somewhere other than the tenants
+// the provider admits: what they do not find says nothing about who left.
+var ErrForeignCredentials = errors.New("login: the credentials belong to another workspace")
+
+// Homed is a Roster that can tell where its own credentials are installed.
+type Homed interface {
+	// Home answers nil when the roster's credentials are installed in the tenants the provider
+	// admits, ErrForeignCredentials when they are installed elsewhere, and otherwise the error
+	// that kept the provider from answering.
+	Home(ctx context.Context) error
+}
+
 // Directory reads a provider's whole directory at once, for a daily sync.
 type Directory interface {
 	// Sweep reads every page of every tenant the provider admits, keeping to the provider's
