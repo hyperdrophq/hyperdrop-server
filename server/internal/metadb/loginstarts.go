@@ -15,8 +15,9 @@ import (
 // The PKCE verifier is sealed under loginKey with the start's id as
 // associated data. The callback consumes the row (ConsumeLoginStart); a
 // sign-in that needs another step parks it again under the same state with
-// that step (ParkLoginStart), where only TakeParkedStart finds it, so a
-// replayed callback finds nothing.
+// that step (ParkLoginStart), where only TakeParkedStart and ParkedStart
+// find it, so a replayed callback finds nothing; MoveLoginStart moves a
+// parked start on to its next step.
 
 // LoginStartTTL is how long a sign-in in flight lasts.
 const LoginStartTTL = 10 * time.Minute
@@ -29,9 +30,10 @@ var LoginStartsMax = 4096
 // stored.
 var ErrLoginStartsFull = errors.New("the server holds too many sign-ins in flight")
 
-// LoginStart is one sign-in in flight. Purpose is "sign-in" or "connect" (an
-// existing account binding its identity); NextStep is "" until the callback
-// parks it at "choose", "code" or "connect".
+// LoginStart is one sign-in in flight. Purpose is "sign-in", "connect" (an
+// existing account binding its identity) or "device" (an app signing in
+// through the browser, whose request DeviceRequest names); NextStep is ""
+// until the callback parks it at "choose", "code", "connect" or "device".
 type LoginStart struct {
 	ID, ProviderID, Nonce, Purpose, Username     string
 	PKCEVerifier                                 string
@@ -39,6 +41,7 @@ type LoginStart struct {
 	VerifiedSubject, VerifiedEmail, VerifiedName string
 	NextStep                                     string
 	ExpiresAt                                    time.Time
+	DeviceRequest                                string // "" for a start of no app
 
 	// stateHash carries the consumed row to ParkLoginStart; createdAt is
 	// when the row was stored, or last parked (StoredAt).
@@ -51,7 +54,7 @@ type LoginStart struct {
 func (s LoginStart) StoredAt() time.Time { return s.createdAt }
 
 const loginStartCols = `id, provider_id, state_hash, nonce, pkce_verifier_sealed, purpose, username, keep,
-	verified_subject, verified_email, verified_name, next_step, created_at, expires_at`
+	verified_subject, verified_email, verified_name, next_step, created_at, expires_at, device_request`
 
 // CreateLoginStart stores a sign-in in flight for the raw state, expiring
 // LoginStartTTL after now, and answers it with its id and expiry. The
@@ -98,10 +101,10 @@ func (db *DB) insertLoginStart(tx *sql.Tx, s LoginStart) error {
 		}
 		sealed = b
 	}
-	_, err := tx.Exec(`INSERT INTO login_starts(`+loginStartCols+`) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err := tx.Exec(`INSERT INTO login_starts(`+loginStartCols+`) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		s.ID, s.ProviderID, s.stateHash, s.Nonce, sealed, s.Purpose, nullIfEmpty(s.Username), s.Keep,
 		nullIfEmpty(s.VerifiedSubject), nullIfEmpty(s.VerifiedEmail), nullIfEmpty(s.VerifiedName), nullIfEmpty(s.NextStep),
-		toNS(s.createdAt), toNS(s.ExpiresAt))
+		toNS(s.createdAt), toNS(s.ExpiresAt), nullIfEmpty(s.DeviceRequest))
 	return err
 }
 
@@ -112,19 +115,19 @@ func (db *DB) insertLoginStart(tx *sql.Tx, s LoginStart) error {
 func (db *DB) loadLoginStart(tx *sql.Tx, rawState, step string, now time.Time) (LoginStart, error) {
 	var s LoginStart
 	var sealed []byte
-	var username, subject, email, name, next sql.NullString
+	var username, subject, email, name, next, request sql.NullString
 	var created, expires int64
 	err := tx.QueryRow(`SELECT `+loginStartCols+` FROM login_starts WHERE state_hash = ? AND coalesce(next_step, '') = ?`,
 		setupLinkHash(rawState), step).Scan(&s.ID, &s.ProviderID, &s.stateHash, &s.Nonce, &sealed, &s.Purpose, &username,
-		&s.Keep, &subject, &email, &name, &next, &created, &expires)
+		&s.Keep, &subject, &email, &name, &next, &created, &expires, &request)
 	if errors.Is(err, sql.ErrNoRows) {
 		return LoginStart{}, ErrLoginExpired
 	}
 	if err != nil {
 		return LoginStart{}, err
 	}
-	s.Username, s.VerifiedSubject, s.VerifiedEmail, s.VerifiedName, s.NextStep =
-		username.String, subject.String, email.String, name.String, next.String
+	s.Username, s.VerifiedSubject, s.VerifiedEmail, s.VerifiedName, s.NextStep, s.DeviceRequest =
+		username.String, subject.String, email.String, name.String, next.String, request.String
 	s.createdAt, s.ExpiresAt = fromNS(created), fromNS(expires)
 	if !now.Before(s.ExpiresAt) {
 		return LoginStart{}, ErrLoginExpired
@@ -168,17 +171,17 @@ func (db *DB) ConsumeLoginStart(rawState string, now time.Time) (s LoginStart, e
 }
 
 // parkSteps are the steps a start parks at.
-var parkSteps = map[string]bool{"choose": true, "code": true, "connect": true}
+var parkSteps = map[string]bool{"choose": true, "code": true, "connect": true, "device": true}
 
 // ParkLoginStart stores a start ConsumeLoginStart or TakeParkedStart answered
 // again, under the same state and expiry, with its verified fields and the
-// next step ("choose", "code" or "connect"), where only TakeParkedStart at
-// that step finds it, stamped parked at now (StoredAt). A start that cannot
-// be stored (its account or provider is gone, or it is parked already)
-// answers ErrLoginExpired.
+// next step ("choose", "code", "connect" or "device"), where only
+// TakeParkedStart and ParkedStart at that step find it, stamped parked at
+// now (StoredAt). A start that cannot be stored (its account or provider is
+// gone, or it is parked already) answers ErrLoginExpired.
 func (db *DB) ParkLoginStart(s LoginStart, next string, now time.Time) error {
 	if !parkSteps[next] || s.stateHash == "" {
-		return fmt.Errorf("%w: only a consumed login start parks, at choose, code or connect", ErrBadRequest)
+		return fmt.Errorf("%w: only a consumed login start parks, at choose, code, connect or device", ErrBadRequest)
 	}
 	s.NextStep, s.createdAt = next, now
 	err := db.write(func(tx *sql.Tx) error { return db.insertLoginStart(tx, s) })
@@ -208,6 +211,50 @@ func (db *DB) TakeParkedStart(rawState, step string, now time.Time) (s LoginStar
 		return deleteLoginStart(tx, s.ID)
 	})
 	return s, err
+}
+
+// ParkedStart answers the start the raw state names parked at step, as
+// TakeParkedStart does, and never deletes it: a page that shows what the
+// start is about to do reads it as often as it is asked. An unknown state, a
+// start at another step and an expired start are ErrLoginExpired.
+func (db *DB) ParkedStart(rawState, step string, now time.Time) (s LoginStart, err error) {
+	if step == "" {
+		return LoginStart{}, ErrLoginExpired
+	}
+	err = db.read(func(tx *sql.Tx) error {
+		s, err = db.loadLoginStart(tx, rawState, step, now)
+		return err
+	})
+	return s, err
+}
+
+// MoveLoginStart moves the start with the id from the step it is parked at
+// to the step to, for the account username, stamped parked at now (StoredAt)
+// and keeping its state and expiry: the code step's right answer moves a
+// device start from "code" to "device". A start that is not parked at from,
+// is expired at now, or whose account is gone answers ErrLoginExpired; to
+// must be a step a start parks at (ErrBadRequest).
+func (db *DB) MoveLoginStart(id, from, to, username string, now time.Time) error {
+	if !parkSteps[to] {
+		return fmt.Errorf("%w: a login start moves only to choose, code, connect or device", ErrBadRequest)
+	}
+	var moved int64
+	err := db.write(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE login_starts SET next_step = ?, username = ?, created_at = ?
+			WHERE id = ? AND next_step = ? AND expires_at > ?`, to, nullIfEmpty(username), toNS(now), id, from, toNS(now))
+		if err != nil {
+			return err
+		}
+		moved, err = res.RowsAffected()
+		return err
+	})
+	if sqliteCode(err)&0xff == sqlite3.SQLITE_CONSTRAINT {
+		return ErrLoginExpired
+	}
+	if err == nil && moved == 0 {
+		return ErrLoginExpired
+	}
+	return err
 }
 
 // DeleteLoginStart removes a start by its id, or answers ErrLoginExpired

@@ -37,7 +37,8 @@ type Token struct {
 	// SignInMethod is SignInMethodPhone for a computer a signed-in phone
 	// approved (desktopsignin.go), SignInMethodApproved for a browser or a
 	// phone another device approved, SignInMethodPassword for a web session
-	// the password signed in, and "" for any other sign-in.
+	// the password signed in, SignInMethodProvider for an app a company login
+	// signed in through the browser, and "" for any other sign-in.
 	// ApprovedByLabel is the approving device's label at the approval; it
 	// stays after that device goes, unlike ViaToken.
 	SignInMethod    string

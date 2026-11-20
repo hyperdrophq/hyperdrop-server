@@ -1242,3 +1242,139 @@ func TestThePreviousReleaseServesAVolumeWithSharingTables(t *testing.T) {
 		t.Fatalf("foreign_key_check: %d dangling", n)
 	}
 }
+
+// A device token a company login signed in, and a device start parked with
+// the app's request, are served by the previous release: it authenticates
+// the token as a device token, lists it among the account's devices and
+// revokes another of them, and this tree reads both rows back unchanged.
+func TestThePreviousReleaseServesProviderSignIns(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.CreateUser("root", "pw-root", RoleAdmin, Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.CreateUser("anna", "pw-anna", RoleUser, Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.TurnTeamsOn(true, []string{"anna"}, "root", loginNow); err != nil {
+		t.Fatal(err)
+	}
+	p, err := db.CreateLoginProvider("slack", 1<<30, loginNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetProviderCredentials(p.ID, "client-1", "Example", "", []LoginTenant{{ID: "T1", Label: "Example"}},
+		ProviderSecrets{ClientSecret: "s", RosterToken: "r"}, "", loginNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SetProviderEnabled(p.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "anna"}, false, loginNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.MintToken("anna", "phone"); err != nil {
+		t.Fatal(err)
+	}
+	_, raw, err := db.MintProviderSignIn("anna", p.ID, "U1", "Anna's MacBook", "macos", loginNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.CreateLoginStart(LoginStart{ProviderID: p.ID, Nonce: "n-1", Purpose: "device", DeviceRequest: "r1"},
+		"state-1", loginNow); err != nil {
+		t.Fatal(err)
+	}
+	s, err := db.ConsumeLoginStart("state-1", loginNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Username = "anna"
+	if err := db.ParkLoginStart(s, "device", loginNow); err != nil {
+		t.Fatal(err)
+	}
+	var providerID, phoneID string
+	u, err := db.User("anna")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tok := range u.Tokens {
+		if tok.SignInMethod == SignInMethodProvider {
+			providerID = tok.ID
+		} else {
+			phoneID = tok.ID
+		}
+	}
+	rows := func(db *DB) []string {
+		t.Helper()
+		var out []string
+		for _, q := range []string{
+			`SELECT quote(id)||quote(username)||quote(sha256)||quote(label)||quote(created_at)||quote(sign_in_method)||quote(client_platform)||quote(kind)||quote(via_token) FROM tokens WHERE id = '` + providerID + `'`,
+			`SELECT quote(id)||quote(provider_id)||quote(state_hash)||quote(nonce)||quote(pkce_verifier_sealed)||quote(purpose)||quote(username)||quote(keep)||quote(next_step)||quote(created_at)||quote(expires_at)||quote(device_request) FROM login_starts`,
+		} {
+			r, err := db.w.Query(q)
+			if err != nil {
+				t.Fatalf("%s: %v", q, err)
+			}
+			for r.Next() {
+				var s string
+				if err := r.Scan(&s); err != nil {
+					t.Fatal(err)
+				}
+				out = append(out, s)
+			}
+			r.Close()
+		}
+		if len(out) != 2 {
+			t.Fatalf("read %d rows, want the token and the start", len(out))
+		}
+		return out
+	}
+	before := rows(db)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	prev, err := prevrelease.Open(dir)
+	if err != nil {
+		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+	}
+	got, err := prev.UserByToken(raw, prevrelease.ClientInfo{})
+	if err != nil || got.Username != "anna" {
+		t.Fatalf("server %s authenticates the provider token as %q: %v", prevrelease.Version, got.Username, err)
+	}
+	if tok := prevToken(t, got, providerID); tok.Kind != "" || tok.SignInMethod != "provider" || tok.ClientPlatform != "macos" {
+		t.Fatalf("server %s reads the provider token as %+v", prevrelease.Version, tok)
+	}
+	listed, err := prev.User("anna")
+	if err != nil || len(listed.Tokens) != 2 {
+		t.Fatalf("server %s lists %d devices: %v", prevrelease.Version, len(listed.Tokens), err)
+	}
+	prevToken(t, listed, providerID)
+	if err := prev.RevokeToken("anna", phoneID); err != nil {
+		t.Fatalf("server %s revokes the other device: %v", prevrelease.Version, err)
+	}
+	if err := prev.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatalf("this tree reopens the volume server %s served: %v", prevrelease.Version, err)
+	}
+	defer db.Close()
+	if after := rows(db); !slices.Equal(before, after) {
+		t.Fatalf("rows changed across the rollback:\n before %q\n after  %q", before, after)
+	}
+	if n := countRows(t, db, `SELECT count(*) FROM tokens WHERE username = 'anna'`); n != 1 {
+		t.Fatalf("anna holds %d tokens after the revoke, want the provider token alone", n)
+	}
+	if st, err := db.ParkedStart("state-1", "device", loginNow); err != nil || st.DeviceRequest != "r1" || st.Username != "anna" {
+		t.Fatalf("the parked device start after the rollback = %+v, %v", st, err)
+	}
+	if got, err := db.UserByToken(raw, ClientInfo{}); err != nil || got.Username != "anna" {
+		t.Fatalf("this tree authenticates the provider token as %q: %v", got.Username, err)
+	}
+}

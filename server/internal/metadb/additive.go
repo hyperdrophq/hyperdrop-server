@@ -47,6 +47,7 @@ var additiveColumns = []struct{ table, column, decl string }{
 	{"files", "zip_crc", "TEXT"},
 	{"users", "sign_in_off_at", "INTEGER"},
 	{"shares", "grant_gen", "INTEGER"},
+	{"login_starts", "device_request", "TEXT"},
 }
 
 // retiredObjects are objects the base schema does not hold and no statement
@@ -149,7 +150,8 @@ var additiveObjects = []string{
   state_hash TEXT NOT NULL UNIQUE, nonce TEXT NOT NULL, pkce_verifier_sealed BLOB,
   purpose TEXT NOT NULL, username TEXT REFERENCES users ON DELETE CASCADE,
   keep INTEGER NOT NULL, verified_subject TEXT, verified_email TEXT, verified_name TEXT,
-  next_step TEXT, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL
+  next_step TEXT, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+  device_request TEXT
 ) STRICT, WITHOUT ROWID`,
 	`CREATE TABLE IF NOT EXISTS groups (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, name_fold TEXT NOT NULL UNIQUE,
