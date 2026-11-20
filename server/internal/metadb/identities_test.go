@@ -252,6 +252,59 @@ func TestASubjectBindsOnce(t *testing.T) {
 	}
 }
 
+func TestUnbindSignsAPasswordlessAccountOut(t *testing.T) {
+	db := openTest(t)
+	p := newProvider(t, db)
+	mustUser(t, db, "alice")
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "alice"}, true, loginNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.MintToken("alice", "Mac"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.MintWebSession("alice", "Safari", false, loginNow.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	share := mustShare(t, db, CreateOptions{Name: "report", Owner: "alice"})
+	if err := db.UnbindIdentity("alice"); err != nil {
+		t.Fatal(err)
+	}
+	if n := providerTokenCount(t, db, "alice"); n != 0 {
+		t.Fatalf("tokens left after the unbind = %d, want 0", n)
+	}
+	if _, err := db.Share(share.ID); err != nil {
+		t.Fatalf("the share: %v", err)
+	}
+}
+
+func TestUnbindEndsOnlyTheLoginsSignInsOfAnAccountWithAPassword(t *testing.T) {
+	db := openTest(t)
+	p := newProvider(t, db)
+	if _, err := db.CreateUser("root", "a-long-password", RoleAdmin, Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	mustUser(t, db, "bob")
+	for _, name := range []string{"root", "bob"} {
+		if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U-" + name, Username: name}, false, loginNow); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.MintToken(name, "Mac"); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := db.MintWebSession(name, "Safari", false, loginNow.Add(time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		execRaw(t, db, `UPDATE tokens SET sign_in_method = ? WHERE sha256 = ?`, SignInMethodProvider, WebSessionHash(raw))
+		if err := db.UnbindIdentity(name); err != nil {
+			t.Fatal(err)
+		}
+		if n := providerTokenCount(t, db, name); n != 1 {
+			t.Fatalf("%s: tokens left after the unbind = %d, want the password sign-in alone", name, n)
+		}
+	}
+}
+
 func TestNotAMemberRevokes(t *testing.T) {
 	db := openTest(t)
 	p := newProvider(t, db)

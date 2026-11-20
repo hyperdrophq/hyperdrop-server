@@ -201,15 +201,37 @@ func insertIdentity(tx *sql.Tx, id Identity, now time.Time) error {
 	return err
 }
 
-// UnbindIdentity removes the account's identities and nothing else, or
-// answers ErrNoSuchIdentity. A non-administrator holding the marker then has
-// no way to sign in until an administrator invites it.
+// UnbindIdentity removes the account's identities and signs out what the
+// login signed in, in one transaction, or answers ErrNoSuchIdentity. An
+// account holding the marker loses every token and web session; an account
+// with a password of its own loses only the sign-ins the company login made
+// (sign_in_method 'provider'). When a token ends, every share the account
+// reaches through a grant has its grant generation bumped. A non-administrator holding the marker then
+// has no way to sign in until an administrator invites it.
 func (db *DB) UnbindIdentity(username string) error {
-	n, err := db.execCount(`DELETE FROM user_identities WHERE username = ?`, username)
-	if err == nil && n == 0 {
-		return ErrNoSuchIdentity
-	}
-	return err
+	return db.write(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`DELETE FROM user_identities WHERE username = ?`, username)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			return ErrNoSuchIdentity
+		}
+		const ends = `username = ?1 AND (sign_in_method IS ?2
+			OR EXISTS (SELECT 1 FROM users u WHERE u.username = ?1 AND u.password_hash = ?3))`
+		var held bool
+		if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM tokens WHERE `+ends+`)`, username, SignInMethodProvider,
+			ProviderPasswordMarker).Scan(&held); err != nil || !held {
+			return err
+		}
+		if err := bumpGrantGensOf(tx, username); err != nil {
+			return err
+		}
+		_, err = tx.Exec(`DELETE FROM tokens WHERE `+ends, username, SignInMethodProvider, ProviderPasswordMarker)
+		return err
+	})
 }
 
 // RecordCheck stores the provider's answer about the subject's membership,

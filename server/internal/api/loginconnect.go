@@ -381,8 +381,10 @@ func (h *handler) unlinkUser(w http.ResponseWriter, r *http.Request) {
 }
 
 // unlink removes the identity of the account name, which must be bound at
-// the login providerID (404 not-found otherwise), and nothing else: the
-// account's tokens stay, an administrator keeps the password, and a
+// the login providerID (404 not-found otherwise), and signs out what the
+// login signed in (metadb.UnbindIdentity): every token of an account
+// holding the marker, and of an account with a password only the sign-ins
+// the login made. An administrator keeps the password, and a
 // non-administrator holding the marker has no way to sign in until an
 // administrator sets a password or sends an invite. → 204.
 func (h *handler) unlink(w http.ResponseWriter, name, providerID string) {

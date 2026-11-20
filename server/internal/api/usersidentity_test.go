@@ -244,9 +244,9 @@ func TestRequireTwoFactorSkipsABoundUser(t *testing.T) {
 		t.Fatalf("a Slack-only session's share = %d %s, want 201", rec.Code, rec.Body)
 	}
 
-	if err := s.f.db.UnbindIdentity("bob-jones"); err != nil {
-		t.Fatal(err)
-	}
+	// The account bound to nothing while it still holds the marker and a
+	// session, which an unlink itself never leaves behind.
+	execRaw(t, s.f.dir, `DELETE FROM user_identities WHERE username = ?`, "bob-jones")
 	if !meRequiresTwoFactor(t, s.f, session) {
 		t.Fatal("the unlinked account's session does not owe a second factor")
 	}

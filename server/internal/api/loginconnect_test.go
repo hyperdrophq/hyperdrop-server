@@ -552,8 +552,8 @@ func TestUnlinkLeavesANonAdminWithoutAWayIn(t *testing.T) {
 		t.Fatalf("unlink = %d %s, want 204", rec.Code, rec.Body)
 	}
 	s.unbound(t, "alice")
-	if rec := doReq(t, s.f.h, "GET", "/api/me", s.f.aliceDevice, ""); rec.Code != http.StatusOK {
-		t.Fatalf("alice's device token after the unlink = %d %s, want 200", rec.Code, rec.Body)
+	if rec := doReq(t, s.f.h, "GET", "/api/me", s.f.aliceDevice, ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("alice's device token after the unlink = %d %s, want 401", rec.Code, rec.Body)
 	}
 	if rec := doReq(t, s.f.h, "DELETE", "/api/users/alice/identities/"+s.id, testToken, ""); rec.Code != http.StatusNotFound {
 		t.Fatalf("a second unlink = %d %s, want 404", rec.Code, rec.Body)
@@ -740,9 +740,9 @@ func TestAPlainConnectOfAnAccountWithoutAPasswordIsRefused(t *testing.T) {
 		!strings.Contains(rec.Body.String(), "This account signs in with "+providerLabel+".") {
 		t.Fatalf("a connect of a bound account without a password = %d %s, want 409 provider-bound naming the label", rec.Code, rec.Body)
 	}
-	if err := s.f.db.UnbindIdentity("alice"); err != nil {
-		t.Fatal(err)
-	}
+	// The account bound to nothing while it still holds the marker and a
+	// session, which an unlink itself never leaves behind.
+	execRaw(t, s.f.dir, `DELETE FROM user_identities WHERE username = ?`, "alice")
 	rec = s.f.req(t, "POST", connectPath(s.id), session, aliceConnect)
 	if rec.Code != http.StatusConflict || errCode(t, rec.Body.String()) != "provider-bound" {
 		t.Fatalf("a connect of an unbound account without a password = %d %s, want 409 provider-bound", rec.Code, rec.Body)
