@@ -82,21 +82,24 @@ func unlinkProviderGroups(tx *sql.Tx, providerID string) error {
 	return err
 }
 
-// RecordGroupSync records a sync of the group's user group at at: with
+// RecordGroupSync records a sync of the group's user group at at, while the
+// group still follows the user group externalID of providerID: with
 // syncErr "" it stamps synced_at and clears the error, otherwise it records
-// syncErr and keeps the last sync that worked. A group that follows nothing
-// is left as it is; an unknown group is ErrNotFound.
-func (db *DB) RecordGroupSync(groupID string, at time.Time, syncErr string) error {
+// syncErr and keeps the last sync that worked. A group that follows nothing,
+// or another user group (a link replaced or removed while the sync read the
+// directory), is left as it is; an unknown group is ErrNotFound.
+func (db *DB) RecordGroupSync(groupID, providerID, externalID string, at time.Time, syncErr string) error {
 	return db.write(func(tx *sql.Tx) error {
 		if _, err := loadGroup(tx, groupID); err != nil {
 			return err
 		}
 		var err error
 		if syncErr == "" {
-			_, err = tx.Exec(`UPDATE groups SET synced_at = ?, sync_error = NULL WHERE id = ? AND provider_id IS NOT NULL`,
-				toNS(at), groupID)
+			_, err = tx.Exec(`UPDATE groups SET synced_at = ?, sync_error = NULL WHERE id = ? AND provider_id = ? AND external_id = ?`,
+				toNS(at), groupID, providerID, externalID)
 		} else {
-			_, err = tx.Exec(`UPDATE groups SET sync_error = ? WHERE id = ? AND provider_id IS NOT NULL`, syncErr, groupID)
+			_, err = tx.Exec(`UPDATE groups SET sync_error = ? WHERE id = ? AND provider_id = ? AND external_id = ?`,
+				syncErr, groupID, providerID, externalID)
 		}
 		return err
 	})

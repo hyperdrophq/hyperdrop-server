@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	companylogin "hyperdrop/server/internal/login"
 	"hyperdrop/server/internal/login/slacktest"
 	"hyperdrop/server/internal/metadb"
 )
@@ -464,7 +466,10 @@ func TestAVanishedAccountDoesNotFailTheGroup(t *testing.T) {
 	}
 	p.fake.AddUserGroup(slacktest.Team, "S1", "eng", "Engineering", bob.ID, boss.ID)
 	writes := 0
-	p.f.hd.beforeGroupWrite = func() {
+	p.f.hd.groupSyncHook = func(step string) {
+		if step != "write" {
+			return
+		}
 		if writes++; writes == 1 {
 			if err := p.f.db.DeleteUser("dave"); err != nil {
 				t.Error(err)
@@ -529,5 +534,182 @@ func TestRemovingAMemberEndsTheirGroupAccess(t *testing.T) {
 	}
 	if rec := p.do(t, "GET", share, "carol", ""); rec.Code != http.StatusOK {
 		t.Fatalf("carol's open = %d %s", rec.Code, rec.Body)
+	}
+}
+
+// stubGroups is a directory's user groups as a test sets them: the people
+// of every user group asked about.
+type stubGroups struct{ people []string }
+
+func (s stubGroups) UserGroups(context.Context, []string) ([]companylogin.UserGroup, error) {
+	return nil, nil
+}
+
+func (s stubGroups) UserGroupMembers(context.Context, string, string) ([]string, error) {
+	return s.people, nil
+}
+
+// No people for a user group the listing counts members in is doubted, not
+// written; no people for one the listing counts none in is believed.
+func TestAnEmptyAnswerIsBelievedOnlyWhenTheListingCountsNone(t *testing.T) {
+	p, eng := newFollowFix(t)
+	p.follow(t, eng.ID, "T1/S1")
+	login, err := p.f.db.LoginProvider(p.login)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := p.f.db.Group(eng.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := func(members int) []companylogin.UserGroup {
+		return []companylogin.UserGroup{{ID: "S1", Tenant: slacktest.Team, Handle: "eng", Members: members}}
+	}
+	res := p.f.hd.syncFollowed(context.Background(), login, stubGroups{people: []string{}}, listed(3), nil, g, time.Now())
+	if res.err != nil || res.out.SyncError != groupSyncUnavailable {
+		t.Fatalf("an empty answer for a counted user group = %+v", res)
+	}
+	if got := p.membersOf(t, eng.ID); !slices.Equal(got, []string{"bob", "carol"}) {
+		t.Fatalf("members = %v", got)
+	}
+	if f := p.readFollows(t, eng.ID); f == nil || f.SyncError != groupSyncUnavailable {
+		t.Fatalf("follows = %+v", f)
+	}
+	res = p.f.hd.syncFollowed(context.Background(), login, stubGroups{people: []string{}}, listed(0), nil, g, time.Now())
+	if res.err != nil || res.out.SyncError != "" || !slices.Equal(res.out.Removed, []string{"bob", "carol"}) {
+		t.Fatalf("an empty answer for an empty user group = %+v", res)
+	}
+	if got := p.membersOf(t, eng.ID); len(got) != 0 {
+		t.Fatalf("members = %v", got)
+	}
+}
+
+// A daily run that read part of the directory, or that a guard stopped,
+// syncs no group: the members, the last sync and its error stay as they
+// were.
+func TestAGuardedOrIncompleteRunSyncsNoGroup(t *testing.T) {
+	for _, c := range []struct {
+		what, runErr string
+		setUp        func(*testing.T, *peopleFix)
+	}{
+		{"a failed page", syncErrUnreachable, func(t *testing.T, p *peopleFix) { p.fake.FailPage("users.list", 1) }},
+		{"too many leavers", syncErrTooManyLeavers, func(t *testing.T, p *peopleFix) {
+			for i := range 10 {
+				person(t, p.f, p.login, fmt.Sprintf("gone%d", i), fmt.Sprintf("UX%d", i), true)
+			}
+		}},
+		{"no member listed", syncErrNoMembers, func(t *testing.T, p *peopleFix) {
+			other := slacktest.New(t)
+			other.AddUserGroup(slacktest.Team, "S1", "eng", "Engineering", anna.ID)
+			clock := p.f.hd.logins.clock
+			p.f.hd.logins = newLoginRegistry(p.f.db, other.Endpoints())
+			p.f.hd.logins.clock = clock
+		}},
+	} {
+		t.Run(c.what, func(t *testing.T) {
+			p, eng := newFollowFix(t)
+			p.follow(t, eng.ID, "T1/S1")
+			before := p.readFollows(t, eng.ID)
+			p.fake.AddUserGroup(slacktest.Team, "S1", "eng", "Engineering", anna.ID)
+			c.setUp(t, p)
+			run := p.f.hd.syncProvider(context.Background(), p.login, time.Now().Add(time.Hour))
+			if run.Error != c.runErr {
+				t.Fatalf("run = %+v, want error %q", run, c.runErr)
+			}
+			if got := p.membersOf(t, eng.ID); !slices.Equal(got, []string{"bob", "carol"}) {
+				t.Fatalf("members = %v", got)
+			}
+			if after := p.readFollows(t, eng.ID); !reflect.DeepEqual(after, before) {
+				t.Fatalf("follows %+v became %+v", before, after)
+			}
+		})
+	}
+}
+
+// A group listed by the daily sync and followed to another user group
+// before its turn is skipped: nothing the old link's answer says is
+// written on it.
+func TestAStaleSnapshotWritesNothingOnARelinkedGroup(t *testing.T) {
+	p, eng := newFollowFix(t)
+	p.fake.AddUserGroup(slacktest.Team, "S2", "ops", "Operations", bob.ID)
+	p.follow(t, eng.ID, "T1/S1")
+	p.fake.RemoveUserGroup("S1")
+	relinked := false
+	p.f.hd.groupSyncHook = func(step string) {
+		if step == "claim" && !relinked {
+			relinked = true
+			if err := p.f.db.FollowUserGroup(eng.ID, p.login, "T1/S2", "@ops"); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	run := p.f.hd.syncProvider(context.Background(), p.login, time.Now().Add(time.Hour))
+	if !run.Complete || run.Error != "" || !relinked {
+		t.Fatalf("run = %+v, relinked %v", run, relinked)
+	}
+	if f := p.readFollows(t, eng.ID); f == nil || f.UserGroup != "T1/S2" || f.SyncError != "" || f.SyncedAt != nil {
+		t.Fatalf("follows = %+v, want the new link untouched", f)
+	}
+	if got := p.membersOf(t, eng.ID); !slices.Equal(got, []string{"bob", "carol"}) {
+		t.Fatalf("members = %v", got)
+	}
+}
+
+// A person bound at another company login under the same user id is not
+// the user group's person at this one.
+func TestASubjectBoundAtAnotherLoginIsNotAMember(t *testing.T) {
+	p, eng := newFollowFix(t)
+	raw := groupsRaw(t, p.f.dir)
+	if _, err := raw.Exec(`INSERT INTO login_providers(id, kind, label, issuer, default_quota_bytes, created_at)
+		VALUES('0123456789abcdef', 'slack', 'Other', 'https://slack.com', 0, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO user_identities(provider_id, subject, username, bound_at) VALUES('0123456789abcdef', ?, 'dave', 1)`,
+		guest.ID); err != nil {
+		t.Fatal(err)
+	}
+	out := p.follow(t, eng.ID, "T1/S1")
+	if out.Sync == nil || !slices.Equal(out.Sync.Added, []string{"bob", "carol"}) {
+		t.Fatalf("the follow's sync = %+v", out.Sync)
+	}
+}
+
+// A follow or a Sync now while a sync of the group runs is refused, and
+// changes nothing.
+func TestASyncAlreadyRunningIsRefused(t *testing.T) {
+	p, eng := newFollowFix(t)
+	p.follow(t, eng.ID, "T1/S1")
+	p.fake.AddUserGroup(slacktest.Team, "S1", "eng", "Engineering", bob.ID)
+	if !p.f.hd.syncs.claim(groupClaim(eng.ID)) {
+		t.Fatal("the group is claimed already")
+	}
+	rec := p.syncNow(t, eng.ID)
+	wantCode(t, "sync now during a sync", rec, http.StatusConflict, "conflict")
+	if errMessage(t, rec.Body.String()) != "This group is being synced right now. Try again in a moment." {
+		t.Fatalf("sync now during a sync = %s", rec.Body)
+	}
+	wantCode(t, "a follow during a sync", p.do(t, "PATCH", "/api/groups/"+eng.ID, "admin", p.followBody("T1/S1")), http.StatusConflict, "conflict")
+	if got := p.membersOf(t, eng.ID); !slices.Equal(got, []string{"bob", "carol"}) {
+		t.Fatalf("members = %v", got)
+	}
+	p.f.hd.syncs.release(groupClaim(eng.ID))
+	wantSync(t, "sync now after", p.syncNow(t, eng.ID), []string{}, []string{"carol"}, 1)
+}
+
+// A web session follows and syncs only once elevated; the list, a read,
+// needs no elevation.
+func TestFollowingAndSyncNowNeedAnElevatedSession(t *testing.T) {
+	p, eng := newFollowFix(t)
+	web := p.f.signInAs(t, metadb.DefaultAdminName, testAdminPassword)
+	wantCode(t, "an unelevated follow", p.f.req(t, "PATCH", "/api/groups/"+eng.ID, web, p.followBody("T1/S1")),
+		http.StatusForbidden, "web-elevation-required")
+	if p.readFollows(t, eng.ID) != nil {
+		t.Fatal("an unelevated follow linked the group")
+	}
+	p.follow(t, eng.ID, "T1/S1")
+	wantCode(t, "an unelevated sync now", p.f.req(t, "POST", "/api/groups/"+eng.ID+"/sync", web, ""),
+		http.StatusForbidden, "web-elevation-required")
+	if rec := p.f.req(t, "GET", "/api/login-providers/"+p.login+"/usergroups", web, ""); rec.Code != http.StatusOK {
+		t.Fatalf("the list from an unelevated session = %d %s", rec.Code, rec.Body)
 	}
 }

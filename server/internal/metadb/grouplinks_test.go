@@ -239,7 +239,7 @@ func TestTheBuiltinGroupCannotFollow(t *testing.T) {
 func TestFollowingAnotherUserGroupReplacesTheLink(t *testing.T) {
 	db, p, g := followed(t)
 	synced := at.Add(time.Hour)
-	if err := db.RecordGroupSync(g.ID, synced, ""); err != nil {
+	if err := db.RecordGroupSync(g.ID, p.ID, "T1/S1", synced, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.FollowUserGroup(g.ID, p.ID, "T1/S1", "@design-team"); err != nil {
@@ -248,7 +248,7 @@ func TestFollowingAnotherUserGroupReplacesTheLink(t *testing.T) {
 	if got := mustGroupRow(t, db, g.ID); got.ExternalLabel != "@design-team" || got.SyncedAt == nil || !got.SyncedAt.Equal(synced) {
 		t.Fatalf("following the same user group again = %+v, want the new label and the sync kept", got)
 	}
-	if err := db.RecordGroupSync(g.ID, synced, "boom"); err != nil {
+	if err := db.RecordGroupSync(g.ID, p.ID, "T1/S1", synced, "boom"); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.FollowUserGroup(g.ID, p.ID, "T1/S2", "@ops"); err != nil {
@@ -264,31 +264,31 @@ func TestFollowingAnotherUserGroupReplacesTheLink(t *testing.T) {
 }
 
 func TestRecordGroupSyncStampsOrRecordsTheError(t *testing.T) {
-	db, _, g := followed(t)
+	db, p, g := followed(t)
 	t1, t2 := at.Add(time.Hour), at.Add(2*time.Hour)
-	if err := db.RecordGroupSync(g.ID, t1, ""); err != nil {
+	if err := db.RecordGroupSync(g.ID, p.ID, "T1/S1", t1, ""); err != nil {
 		t.Fatal(err)
 	}
 	if got := mustGroupRow(t, db, g.ID); got.SyncedAt == nil || !got.SyncedAt.Equal(t1) || got.SyncError != "" {
 		t.Fatalf("after a sync = %+v", got)
 	}
-	if err := db.RecordGroupSync(g.ID, t2, "the user group is gone"); err != nil {
+	if err := db.RecordGroupSync(g.ID, p.ID, "T1/S1", t2, "the user group is gone"); err != nil {
 		t.Fatal(err)
 	}
 	if got := mustGroupRow(t, db, g.ID); got.SyncedAt == nil || !got.SyncedAt.Equal(t1) || got.SyncError != "the user group is gone" {
 		t.Fatalf("after a failed sync = %+v, want the last good sync and the error", got)
 	}
-	if err := db.RecordGroupSync(g.ID, t2, ""); err != nil {
+	if err := db.RecordGroupSync(g.ID, p.ID, "T1/S1", t2, ""); err != nil {
 		t.Fatal(err)
 	}
 	if got := mustGroupRow(t, db, g.ID); got.SyncedAt == nil || !got.SyncedAt.Equal(t2) || got.SyncError != "" {
 		t.Fatalf("after a sync that worked again = %+v", got)
 	}
-	if err := db.RecordGroupSync("nope", t2, ""); !errors.Is(err, ErrNotFound) {
+	if err := db.RecordGroupSync("nope", p.ID, "T1/S1", t2, ""); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("an unknown group = %v, want ErrNotFound", err)
 	}
 	plain := mustGroup(t, db, "Plain")
-	if err := db.RecordGroupSync(plain.ID, t2, ""); err != nil {
+	if err := db.RecordGroupSync(plain.ID, p.ID, "T1/S1", t2, ""); err != nil {
 		t.Fatal(err)
 	}
 	if got := mustGroupRow(t, db, plain.ID); got.SyncedAt != nil {
@@ -296,9 +296,41 @@ func TestRecordGroupSyncStampsOrRecordsTheError(t *testing.T) {
 	}
 }
 
+// A sync's record is for the link it read: once the group follows another
+// user group, or nothing, a late record of the old link writes nothing.
+func TestRecordGroupSyncWritesOnlyTheLinkItWasFor(t *testing.T) {
+	db, p, g := followed(t)
+	if err := db.FollowUserGroup(g.ID, p.ID, "T1/S2", "@ops"); err != nil {
+		t.Fatal(err)
+	}
+	for _, syncErr := range []string{"", "gone"} {
+		if err := db.RecordGroupSync(g.ID, p.ID, "T1/S1", at.Add(time.Hour), syncErr); err != nil {
+			t.Fatal(err)
+		}
+		if got := mustGroupRow(t, db, g.ID); got.SyncedAt != nil || got.SyncError != "" {
+			t.Fatalf("a record %q of the old link wrote on the new one: %+v", syncErr, got)
+		}
+	}
+	if err := db.RecordGroupSync(g.ID, p.ID, "T1/S2", at.Add(time.Hour), "gone"); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustGroupRow(t, db, g.ID); got.SyncError != "gone" {
+		t.Fatalf("a record of the current link = %+v", got)
+	}
+	if err := db.UnfollowUserGroup(g.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.RecordGroupSync(g.ID, p.ID, "T1/S2", at.Add(2*time.Hour), ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustGroupRow(t, db, g.ID); got.SyncedAt != nil || got.SyncError != "" {
+		t.Fatalf("a record after unfollowing wrote: %+v", got)
+	}
+}
+
 func TestUnfollowKeepsMembers(t *testing.T) {
 	db, p, g := followed(t)
-	if err := db.RecordGroupSync(g.ID, at, "boom"); err != nil {
+	if err := db.RecordGroupSync(g.ID, p.ID, "T1/S1", at, "boom"); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.UnfollowUserGroup(g.ID); err != nil {
@@ -324,7 +356,7 @@ func TestUnfollowKeepsMembers(t *testing.T) {
 
 func TestDeletingAProviderUnlinksItsGroups(t *testing.T) {
 	db, p, g := followed(t)
-	if err := db.RecordGroupSync(g.ID, at, ""); err != nil {
+	if err := db.RecordGroupSync(g.ID, p.ID, "T1/S1", at, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.StartSync(p.ID, at); err != nil {

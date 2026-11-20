@@ -355,6 +355,13 @@ func (h *handler) syncGroupNow(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, errNoGroup)
 		return
 	}
+	if !h.syncs.claim(groupClaim(id)) {
+		writeRefusal(w, errGroupSyncing)
+		return
+	}
+	defer h.syncs.release(groupClaim(id))
+	// The group is read once the claim is held, so the link synced is the
+	// one the group follows now.
 	g, err := h.db.Group(id)
 	if err != nil {
 		writeRefusal(w, err)
@@ -369,11 +376,6 @@ func (h *handler) syncGroupNow(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	if !h.syncs.claim(groupClaim(id)) {
-		writeRefusal(w, errGroupSyncing)
-		return
-	}
-	defer h.syncs.release(groupClaim(id))
 	ctx, cancel := context.WithTimeout(r.Context(), h.groupCallTimeout())
 	defer cancel()
 	listing, lerr := ug.UserGroups(ctx, tenantIDs(p))
@@ -394,9 +396,11 @@ func (h *handler) syncGroupNow(w http.ResponseWriter, r *http.Request) {
 // in the listing by the user group's own id and its members asked of the
 // workspace that lists it now. Only a user group in the listing and its
 // people make a write: the members become the accounts bound to those
-// people (people without one are left out), an empty list included; the
-// sync then stamps synced_at. Any other answer keeps the members and
-// records the error (groupSyncErrorOf), unless ctx was cancelled (the
+// people (people without one are left out). No people is believed only
+// when the listing counts none either; no people for a user group the
+// listing counts members in is unavailable. The sync then stamps
+// synced_at. Any other answer keeps the members and records the error
+// (groupSyncErrorOf) for g's link only, unless ctx was cancelled (the
 // server stopping, or the caller gone), which records nothing.
 func (h *handler) syncFollowed(ctx context.Context, p metadb.LoginProvider, ug companylogin.UserGroups,
 	listing []companylogin.UserGroup, listErr error, g metadb.Group, now time.Time) groupSync {
@@ -405,8 +409,8 @@ func (h *handler) syncFollowed(ctx context.Context, p metadb.LoginProvider, ug c
 	if err == nil {
 		if found, ok := findUserGroup(listing, g.ExternalID); !ok {
 			err = fmt.Errorf("the user group %s is not in the listing: %w", g.ExternalID, companylogin.ErrGroupGone)
-		} else {
-			people, err = ug.UserGroupMembers(ctx, found.Tenant, found.ID)
+		} else if people, err = ug.UserGroupMembers(ctx, found.Tenant, found.ID); err == nil && len(people) == 0 && found.Members > 0 {
+			err = fmt.Errorf("the user group %s answered no people while the listing counts %d", g.ExternalID, found.Members)
 		}
 	}
 	if err != nil {
@@ -417,7 +421,7 @@ func (h *handler) syncFollowed(ctx context.Context, p metadb.LoginProvider, ug c
 		if why == groupSyncUnavailable {
 			log.Printf("company login %s: syncing group %s: %v", p.ID, g.ID, err)
 		}
-		if rerr := h.db.RecordGroupSync(g.ID, now, why); rerr != nil {
+		if rerr := h.db.RecordGroupSync(g.ID, p.ID, g.ExternalID, now, why); rerr != nil {
 			return groupSync{err: rerr}
 		}
 		return groupSync{out: groupSyncOut{Added: []string{}, Removed: []string{}, Members: g.Members, SyncError: why},
@@ -447,8 +451,8 @@ func (h *handler) writeFollowed(p metadb.LoginProvider, g metadb.Group, subjects
 		for _, m := range members {
 			before = append(before, m.Username)
 		}
-		if h.beforeGroupWrite != nil {
-			h.beforeGroupWrite()
+		if h.groupSyncHook != nil {
+			h.groupSyncHook("write")
 		}
 		_, _, err = h.db.SyncGroupMembers(g.ID, p.ID, g.ExternalID, names, now)
 		if errors.Is(err, metadb.ErrUserNotFound) && attempt == 0 {
@@ -462,17 +466,23 @@ func (h *handler) writeFollowed(p metadb.LoginProvider, g metadb.Group, subjects
 		}
 		break
 	}
-	if err := h.db.RecordGroupSync(g.ID, now, ""); err != nil {
+	if err := h.db.RecordGroupSync(g.ID, p.ID, g.ExternalID, now, ""); err != nil {
 		return groupSync{err: err}
 	}
 	out := groupSyncOut{Added: []string{}, Removed: []string{}, Members: len(names)}
+	had := make(map[string]bool, len(before))
+	for _, n := range before {
+		had[n] = true
+	}
+	has := make(map[string]bool, len(names))
 	for _, n := range names {
-		if !slices.Contains(before, n) {
+		has[n] = true
+		if !had[n] {
 			out.Added = append(out.Added, n)
 		}
 	}
 	for _, n := range before {
-		if !slices.Contains(names, n) {
+		if !has[n] {
 			out.Removed = append(out.Removed, n)
 		}
 	}
@@ -488,8 +498,10 @@ func boundNames(bound []metadb.Identity, subjects []string) []string {
 		by[id.Subject] = id.Username
 	}
 	var out []string
+	seen := make(map[string]bool, len(subjects))
 	for _, s := range subjects {
-		if name, ok := by[s]; ok && !slices.Contains(out, name) {
+		if name, ok := by[s]; ok && !seen[name] {
+			seen[name] = true
 			out = append(out, name)
 		}
 	}
@@ -500,7 +512,9 @@ func boundNames(bound []metadb.Identity, subjects []string) []string {
 // syncLoginGroups is the daily sync's step for the groups following a user
 // group of the login p: it reads the login's list of user groups once,
 // paced as the sweep is, and syncs each group (syncFollowed) that no Sync
-// now is syncing, until ctx ends.
+// now is syncing, until ctx ends. Each group is read again once its claim
+// is held and skipped unless it still follows the user group it followed
+// when the list of groups was read.
 func (h *handler) syncLoginGroups(ctx context.Context, p metadb.LoginProvider, now time.Time) {
 	groups, err := h.db.FollowingGroups(p.ID)
 	if err != nil {
@@ -510,21 +524,29 @@ func (h *handler) syncLoginGroups(ctx context.Context, p metadb.LoginProvider, n
 	if len(groups) == 0 {
 		return
 	}
-	p, ug, err := h.userGroupsOf(p.ID)
+	login, ug, err := h.userGroupsOf(p.ID)
 	if err != nil {
 		log.Printf("company login %s: the daily sync syncs no group: %v", p.ID, err)
 		return
 	}
 	ctx = companylogin.Paced(ctx)
-	listing, lerr := ug.UserGroups(ctx, tenantIDs(p))
-	for _, g := range groups {
+	listing, lerr := ug.UserGroups(ctx, tenantIDs(login))
+	for _, snap := range groups {
 		if ctx.Err() != nil {
 			return
 		}
-		if !h.syncs.claim(groupClaim(g.ID)) {
+		if h.groupSyncHook != nil {
+			h.groupSyncHook("claim")
+		}
+		if !h.syncs.claim(groupClaim(snap.ID)) {
 			continue
 		}
-		res := h.syncFollowed(ctx, p, ug, listing, lerr, g, now)
+		g, err := h.db.Group(snap.ID)
+		if err != nil || g.ProviderID != login.ID || g.ExternalID != snap.ExternalID {
+			h.syncs.release(groupClaim(snap.ID))
+			continue
+		}
+		res := h.syncFollowed(ctx, login, ug, listing, lerr, g, now)
 		h.syncs.release(groupClaim(g.ID))
 		switch {
 		case res.err != nil && !errors.Is(res.err, metadb.ErrNotFollowing):

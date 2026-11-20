@@ -165,10 +165,11 @@ type handler struct {
 	// groupCallBudget bounds what an admin request about user groups asks
 	// the directory (groupfollow.go); zero is groupCallLimit.
 	groupCallBudget time.Duration
-	// beforeGroupWrite, when set, runs before each write of a followed
-	// group's members: a test's seam into the moment between reading who is
-	// bound and writing.
-	beforeGroupWrite func()
+	// groupSyncHook, when set, is called at two moments of a followed
+	// group's sync, a test's seam into them: "claim", before the daily sync
+	// claims a group it listed, and "write", between reading who is bound
+	// and writing the members.
+	groupSyncHook func(step string)
 }
 
 func (h *handler) routes() http.Handler {

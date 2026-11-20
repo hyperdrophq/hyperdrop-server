@@ -1421,10 +1421,10 @@ func TestThePreviousReleaseServesSyncState(t *testing.T) {
 	if err := db.FollowUserGroup(g.ID, p.ID, "T1/S1", "@design"); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.RecordGroupSync(g.ID, loginNow.Add(time.Hour), ""); err != nil {
+	if err := db.RecordGroupSync(g.ID, p.ID, "T1/S1", loginNow.Add(time.Hour), ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.RecordGroupSync(g.ID, loginNow.Add(2*time.Hour), "the user group is gone"); err != nil {
+	if err := db.RecordGroupSync(g.ID, p.ID, "T1/S1", loginNow.Add(2*time.Hour), "the user group is gone"); err != nil {
 		t.Fatal(err)
 	}
 	run, err := db.StartSync(p.ID, loginNow.Add(time.Hour))
