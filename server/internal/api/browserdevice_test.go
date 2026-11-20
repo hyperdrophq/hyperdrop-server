@@ -1149,3 +1149,79 @@ func TestAnAdminsRefusalEndsTheAppsWait(t *testing.T) {
 	wantNoAccessReason(t, "yes for an account signed off", s.confirm(t, cookie, `{"approve":true}`), "signed-off")
 	wantStillWaiting(t, "the request after an ordinary refusal", s.f, ordinary)
 }
+
+// startedAgo moves every stored sign-in in flight back by ago, as if each
+// had started, and come back from the provider, ago earlier.
+func startedAgo(t *testing.T, f webFixture, ago time.Duration) {
+	t.Helper()
+	execRaw(t, f.dir, `UPDATE login_starts SET created_at = created_at - ?, expires_at = expires_at - ?`,
+		int64(ago), int64(ago))
+}
+
+// wantAnsweredBy fails unless subject's binding at the login carries a
+// member's answer no later than by.
+func wantAnsweredBy(t *testing.T, s slackFlow, subject string, by time.Time) {
+	t.Helper()
+	id := identityOf(t, s.f, s.id, subject)
+	if id.LastCheck != "member" || id.LastCheckAt == nil || id.LastCheckAt.After(by) {
+		t.Fatalf("%s's binding answered %q at %v, want a member's answer no later than the callback at %v",
+			subject, id.LastCheck, id.LastCheckAt, by)
+	}
+}
+
+// A binding made at a step after the callback (choose's create, the parked
+// connect) carries the directory's answer at the callback, never a fresh
+// one: an app's yes more than a minute after the callback asks the
+// directory again, and a person who left meanwhile is refused.
+func TestABindingAfterTheCallbackCarriesTheCallbacksAnswer(t *testing.T) {
+	left := anna
+	left.Deleted = true
+
+	t.Run("choose create", func(t *testing.T) {
+		s := newSlackFlow(t, true)
+		req := newBrowserSignIn(t, s, loopbackReturn)
+		rec, cookie := s.deviceSignIn(t, req, anna.ID)
+		landsOn(t, rec, "/app/sign-in?step=choose")
+		startedAgo(t, s.f, 2*time.Minute)
+		callback := time.Now().Add(-2 * time.Minute)
+		if rec := s.post(t, "/api/web/login/choose", cookie, `{"create":true}`, onTheAppsDevice); rec.Code != http.StatusOK {
+			t.Fatalf("choose create = %d %s", rec.Code, rec.Body)
+		}
+		wantAnsweredBy(t, s, anna.ID, callback)
+		s.fake.AddUser(left)
+		wantNoAccessReason(t, "yes for a person who left after the callback", s.confirm(t, cookie, `{"approve":true}`), "not-a-member")
+		wantStillWaiting(t, "the request after the refusal", s.f, req)
+
+		// The web lane's create carries the callback's answer too.
+		web, webCookie := s.signIn(t, bob.ID, false)
+		landsOn(t, web, "/app/sign-in?step=choose")
+		startedAgo(t, s.f, 2*time.Minute)
+		callback = time.Now().Add(-2 * time.Minute)
+		if rec := s.post(t, "/api/web/login/choose", webCookie, `{"create":true}`); rec.Code != http.StatusOK {
+			t.Fatalf("a web sign-in's choose create = %d %s", rec.Code, rec.Body)
+		}
+		wantAnsweredBy(t, s, bob.ID, callback)
+	})
+
+	t.Run("parked connect", func(t *testing.T) {
+		s := newSlackFlow(t, true)
+		req := newBrowserSignIn(t, s, loopbackReturn)
+		rec, cookie := s.deviceSignIn(t, req, anna.ID)
+		landsOn(t, rec, "/app/sign-in?step=choose")
+		if rec := s.post(t, "/api/web/login/choose", cookie, `{"create":false}`, onTheAppsDevice); rec.Code != http.StatusOK {
+			t.Fatalf("choose not create = %d %s", rec.Code, rec.Body)
+		}
+		startedAgo(t, s.f, 2*time.Minute)
+		callback := time.Now().Add(-2 * time.Minute)
+		session := s.f.signIn(t, false)
+		rec = s.f.req(t, "POST", connectPath(s.id), session, `{"dropPassword":true,"parked":true}`,
+			withCookie(loginCookie, cookie), onTheAppsDevice)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("the parked connect = %d %s", rec.Code, rec.Body)
+		}
+		s.boundTo(t, "alice", anna.ID)
+		wantAnsweredBy(t, s, anna.ID, callback)
+		s.fake.AddUser(left)
+		wantNoAccessReason(t, "yes for a person who left after the callback", s.confirm(t, cookie, `{"approve":true}`), "not-a-member")
+	})
+}

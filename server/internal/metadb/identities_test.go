@@ -678,3 +678,75 @@ func TestProbeCandidatesPutRecentMembersFirst(t *testing.T) {
 		t.Fatalf("another provider's probes = %v, %v", got, err)
 	}
 }
+
+// A person bound by any route holds no pick: binding them (an admin's link,
+// a connect) and creating their account without the pick (auto-create)
+// each delete it in the binding's own transaction, so an unlink later finds
+// no pick to re-admit them with.
+func TestABindingDeletesThePersonsPick(t *testing.T) {
+	db := openTest(t)
+	p := newProvider(t, db)
+	mustUser(t, db, "anna")
+	for _, subject := range []string{"U1", "U2"} {
+		if _, err := db.PutPick(Pick{ProviderID: p.ID, Subject: subject, DisplayName: subject, PickedBy: "admin",
+			QuotaBytes: 1 << 20, PickedAt: loginNow}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "anna"}, true, loginNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.PickOf(p.ID, "U1"); !errors.Is(err, ErrNoSuchPick) {
+		t.Fatalf("U1's pick after the binding: err = %v, want ErrNoSuchPick", err)
+	}
+	if err := db.UnbindIdentity("anna"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.PickOf(p.ID, "U1"); !errors.Is(err, ErrNoSuchPick) {
+		t.Fatalf("U1's pick after the unlink: err = %v, want ErrNoSuchPick", err)
+	}
+
+	if _, _, err := db.CreateBoundAccount(NewBoundAccount{ProviderID: p.ID,
+		Identity: Identity{Subject: "U2", DisplayName: "Bob"}}, loginNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.PickOf(p.ID, "U2"); !errors.Is(err, ErrNoSuchPick) {
+		t.Fatalf("U2's pick after an account made without it: err = %v, want ErrNoSuchPick", err)
+	}
+
+	// A refused binding keeps the pick.
+	if _, err := db.PutPick(Pick{ProviderID: p.ID, Subject: "U3", DisplayName: "U3", PickedBy: "admin", PickedAt: loginNow}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U3", Username: "nobody"}, true, loginNow); !errors.Is(err, ErrUserNotFound) {
+		t.Fatalf("binding to no account: err = %v", err)
+	}
+	if _, err := db.PickOf(p.ID, "U3"); err != nil {
+		t.Fatalf("U3's pick after a refused binding: %v", err)
+	}
+}
+
+// A pick marked left is refused a message claim, and one back again is
+// claimed.
+func TestAPickWhoLeftClaimsNoMessage(t *testing.T) {
+	db := openTest(t)
+	p := newProvider(t, db)
+	if _, err := db.PutPick(Pick{ProviderID: p.ID, Subject: "U1", PickedBy: "admin", PickedAt: loginNow}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.MarkPicks(p.ID, []string{"U1"}, nil, loginNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, claimed, err := db.ClaimPickMessage(p.ID, "U1", nil, loginNow); claimed || !errors.Is(err, ErrPickLeft) {
+		t.Fatalf("a claim for a pick who left = %v, %v; want ErrPickLeft", claimed, err)
+	}
+	if k, err := db.PickOf(p.ID, "U1"); err != nil || k.MessagedAt != nil {
+		t.Fatalf("the pick after the refused claim = %+v, %v", k, err)
+	}
+	if err := db.MarkPicks(p.ID, nil, []string{"U1"}, loginNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, claimed, err := db.ClaimPickMessage(p.ID, "U1", nil, loginNow); !claimed || err != nil {
+		t.Fatalf("a claim for a pick back again = %v, %v", claimed, err)
+	}
+}

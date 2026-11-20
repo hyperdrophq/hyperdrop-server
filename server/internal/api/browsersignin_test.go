@@ -676,7 +676,7 @@ func TestThePollAsksTheLoginIsStillReady(t *testing.T) {
 		t.Fatalf("alice holds %d tokens a company login signed in", n)
 	}
 	// The store alone would have minted.
-	if _, _, err := s.f.db.MintProviderSignIn("alice", s.id, anna.ID, "Work Mac", "macos", time.Now()); err != nil {
+	if _, _, err := s.f.db.MintProviderSignInAs(metadb.ProviderSignIn{Username: "alice", ProviderID: s.id, Subject: anna.ID, Label: "Work Mac", Platform: "macos"}, time.Now()); err != nil {
 		t.Fatalf("the store refuses too (%v): the test does not reach the api's own readiness", err)
 	}
 	verified(t, s)
@@ -690,6 +690,23 @@ func TestThePollAsksTheLoginIsStillReady(t *testing.T) {
 	wantBrowserExpired(t, "a server with the web client off", rec)
 	if n := providerTokens(t, s.f, "alice"); n != 1 {
 		t.Fatalf("alice holds %d tokens a company login signed in, want only the store's own", n)
+	}
+}
+
+// A poll that cannot read whether the login still signs people in keeps
+// the approved request: the next poll collects it.
+func TestAFailedReadinessReadKeepsTheApproval(t *testing.T) {
+	s := boundSlackFlow(t)
+	req := newBrowserSignIn(t, s, loopbackReturn)
+	proof := proofIn(t, approveAs(t, s, req, "alice", anna.ID), req.ID)
+	execRaw(t, s.f.dir, `ALTER TABLE login_providers RENAME TO login_providers_away`)
+	rec, out := pollBrowser(t, s.f, req, proof)
+	execRaw(t, s.f.dir, `ALTER TABLE login_providers_away RENAME TO login_providers`)
+	if rec.Code != http.StatusInternalServerError || out.Token != "" {
+		t.Fatalf("a poll whose readiness read fails = %d %s, want 500 and no token", rec.Code, rec.Body)
+	}
+	if rec, out := pollBrowser(t, s.f, req, proof); rec.Code != http.StatusOK || out.Token == "" {
+		t.Fatalf("the poll after the failed read = %d %s, want the token", rec.Code, rec.Body)
 	}
 }
 

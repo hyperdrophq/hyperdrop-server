@@ -1279,7 +1279,7 @@ func TestThePreviousReleaseServesProviderSignIns(t *testing.T) {
 	if _, err := db.MintToken("anna", "phone"); err != nil {
 		t.Fatal(err)
 	}
-	_, raw, err := db.MintProviderSignIn("anna", p.ID, "U1", "Anna's MacBook", "macos", loginNow)
+	_, raw, err := db.MintProviderSignInAs(ProviderSignIn{Username: "anna", ProviderID: p.ID, Subject: "U1", Label: "Anna's MacBook", Platform: "macos"}, loginNow)
 	if err != nil {
 		t.Fatal(err)
 	}

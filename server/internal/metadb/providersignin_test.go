@@ -41,7 +41,7 @@ func tokenRow(t *testing.T, db *DB, raw string) (label, method, platform string)
 
 func TestProviderMintStampsTheMethod(t *testing.T) {
 	db, p := readyLogin(t)
-	u, raw, err := db.MintProviderSignIn("anna", p.ID, "U1", "Anna's MacBook", "macos", loginNow)
+	u, raw, err := db.MintProviderSignInAs(ProviderSignIn{Username: "anna", ProviderID: p.ID, Subject: "U1", Label: "Anna's MacBook", Platform: "macos"}, loginNow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func TestProviderMintStampsTheMethod(t *testing.T) {
 		t.Fatalf("answered token = %+v", u.Tokens[0])
 	}
 
-	_, raw, err = db.MintProviderSignIn("anna", p.ID, "U1", "Linux box", "bad platform", loginNow)
+	_, raw, err = db.MintProviderSignInAs(ProviderSignIn{Username: "anna", ProviderID: p.ID, Subject: "U1", Label: "Linux box", Platform: "bad platform"}, loginNow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +127,7 @@ func TestProviderMintRefusesAChangedAccount(t *testing.T) {
 			}
 			c.change(t, db, p)
 			before := providerTokenCount(t, db, "anna")
-			if _, _, err := db.MintProviderSignIn("anna", p.ID, "U1", "MacBook", "macos", loginNow); !errors.Is(err, c.want) {
+			if _, _, err := db.MintProviderSignInAs(ProviderSignIn{Username: "anna", ProviderID: p.ID, Subject: "U1", Label: "MacBook", Platform: "macos"}, loginNow); !errors.Is(err, c.want) {
 				t.Fatalf("err = %v, want %v", err, c.want)
 			}
 			if after := providerTokenCount(t, db, "anna"); after != before {
@@ -154,7 +154,7 @@ func TestProviderMintNeverTrims(t *testing.T) {
 	for _, tok := range u.Tokens {
 		ids = append(ids, tok.ID)
 	}
-	if _, _, err := db.MintProviderSignIn("anna", p.ID, "U1", "MacBook", "macos", loginNow); !errors.Is(err, ErrTooManyDevices) {
+	if _, _, err := db.MintProviderSignInAs(ProviderSignIn{Username: "anna", ProviderID: p.ID, Subject: "U1", Label: "MacBook", Platform: "macos"}, loginNow); !errors.Is(err, ErrTooManyDevices) {
 		t.Fatalf("err = %v, want ErrTooManyDevices", err)
 	}
 	u, err = db.User("anna")
@@ -176,7 +176,7 @@ func TestProviderMintAdmitsAnAdmin(t *testing.T) {
 	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U9", Username: "root"}, true, loginNow); err != nil {
 		t.Fatal(err)
 	}
-	u, raw, err := db.MintProviderSignIn("root", p.ID, "U9", "Admin's Mac", "macos", loginNow)
+	u, raw, err := db.MintProviderSignInAs(ProviderSignIn{Username: "root", ProviderID: p.ID, Subject: "U9", Label: "Admin's Mac", Platform: "macos"}, loginNow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +188,7 @@ func TestProviderMintAdmitsAnAdmin(t *testing.T) {
 	}
 }
 
-func TestADeviceStartMovesThroughItsSteps(t *testing.T) {
+func TestADeviceStartParksAndIsRead(t *testing.T) {
 	db := openTest(t)
 	p := newProvider(t, db)
 	mustUser(t, db, "anna")
@@ -204,63 +204,35 @@ func TestADeviceStartMovesThroughItsSteps(t *testing.T) {
 	if s.Purpose != "device" || s.DeviceRequest != "r1" {
 		t.Fatalf("consumed start = %+v", s)
 	}
-	if err := db.ParkLoginStart(s, "code", loginNow.Add(time.Minute)); err != nil {
+	parked := loginNow.Add(2 * time.Minute)
+	s.Username = "anna"
+	if err := db.ParkLoginStart(s, "device", parked); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.MoveLoginStart(s.ID, "choose", "device", "anna", loginNow.Add(2*time.Minute)); !errors.Is(err, ErrLoginExpired) {
-		t.Fatalf("a move from the wrong step: err = %v, want ErrLoginExpired", err)
-	}
-	moved := loginNow.Add(2 * time.Minute)
-	if err := db.MoveLoginStart(s.ID, "code", "device", "anna", moved); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.ParkedStart("state-1", "code", moved); !errors.Is(err, ErrLoginExpired) {
-		t.Fatalf("the start still reads at code: err = %v", err)
+	if _, err := db.ParkedStart("state-1", "code", parked); !errors.Is(err, ErrLoginExpired) {
+		t.Fatalf("the start reads at code: err = %v", err)
 	}
 	for i := 0; i < 2; i++ {
-		got, err := db.ParkedStart("state-1", "device", moved)
+		got, err := db.ParkedStart("state-1", "device", parked)
 		if err != nil {
 			t.Fatalf("read %d: %v", i+1, err)
 		}
 		if got.ID != created.ID || got.DeviceRequest != "r1" || got.Username != "anna" || got.NextStep != "device" ||
-			got.Purpose != "device" || !got.ExpiresAt.Equal(created.ExpiresAt) || !got.StoredAt().Equal(moved) {
-			t.Fatalf("read %d = %+v stored at %v", i+1, got, got.StoredAt())
+			got.Purpose != "device" || !got.ExpiresAt.Equal(created.ExpiresAt) || !got.StoredAt().Equal(parked) ||
+			!got.StartedAt().Equal(loginNow) {
+			t.Fatalf("read %d = %+v stored at %v, started at %v", i+1, got, got.StoredAt(), got.StartedAt())
 		}
 	}
 	if _, err := db.ParkedStart("state-1", "device", created.ExpiresAt); !errors.Is(err, ErrLoginExpired) {
 		t.Fatalf("read at the expiry: err = %v, want ErrLoginExpired", err)
 	}
-	if _, err := db.TakeParkedStart("state-1", "device", moved); err != nil {
+	if _, err := db.TakeParkedStart("state-1", "device", parked); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ParkedStart("state-1", "device", moved); !errors.Is(err, ErrLoginExpired) {
+	if _, err := db.ParkedStart("state-1", "device", parked); !errors.Is(err, ErrLoginExpired) {
 		t.Fatalf("read after the take: err = %v, want ErrLoginExpired", err)
 	}
-	if err := db.MoveLoginStart(s.ID, "device", "code", "anna", moved); !errors.Is(err, ErrLoginExpired) {
-		t.Fatalf("a move of a taken start: err = %v, want ErrLoginExpired", err)
-	}
-
-	// The callback parks a device start at device itself, and an expired
-	// start does not move.
-	if _, err := db.CreateLoginStart(LoginStart{ProviderID: p.ID, Nonce: "n-2", Purpose: "device", DeviceRequest: "r2"},
-		"state-2", loginNow); err != nil {
-		t.Fatal(err)
-	}
-	s2, err := db.ConsumeLoginStart("state-2", loginNow)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s2.Username = "anna"
-	if err := db.ParkLoginStart(s2, "device", loginNow); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := db.ParkedStart("state-2", "device", loginNow); err != nil || got.DeviceRequest != "r2" {
-		t.Fatalf("the parked device start = %+v, %v", got, err)
-	}
-	if err := db.MoveLoginStart(s2.ID, "device", "code", "anna", s2.ExpiresAt); !errors.Is(err, ErrLoginExpired) {
-		t.Fatalf("a move at the expiry: err = %v, want ErrLoginExpired", err)
-	}
-	if _, err := db.ParkedStart("state-2", "", loginNow); !errors.Is(err, ErrLoginExpired) {
+	if _, err := db.ParkedStart("state-1", "", loginNow); !errors.Is(err, ErrLoginExpired) {
 		t.Fatalf("a read of no step: err = %v, want ErrLoginExpired", err)
 	}
 }
@@ -300,7 +272,7 @@ func TestProviderMintNeedsThePassedFactor(t *testing.T) {
 	if _, err := db.ConfirmTOTP("anna", codeAt(t, secret, loginNow), loginNow); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := db.MintProviderSignIn("anna", p.ID, "U1", "MacBook", "macos", loginNow); !errors.Is(err, ErrTOTPRequired) {
+	if _, _, err := db.MintProviderSignInAs(ProviderSignIn{Username: "anna", ProviderID: p.ID, Subject: "U1", Label: "MacBook", Platform: "macos"}, loginNow); !errors.Is(err, ErrTOTPRequired) {
 		t.Fatalf("a mint the factor was not passed for: err = %v, want ErrTOTPRequired", err)
 	}
 	if n := tokenRows(t, db, "anna"); n != 0 {
@@ -423,7 +395,7 @@ func TestProviderMintStampsItsApprover(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, plain, err := db.MintProviderSignIn("anna", p.ID, "U1", "MacBook", "macos", loginNow)
+	_, plain, err := db.MintProviderSignInAs(ProviderSignIn{Username: "anna", ProviderID: p.ID, Subject: "U1", Label: "MacBook", Platform: "macos"}, loginNow)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -16,8 +16,7 @@ import (
 // associated data. The callback consumes the row (ConsumeLoginStart); a
 // sign-in that needs another step parks it again under the same state with
 // that step (ParkLoginStart), where only TakeParkedStart and ParkedStart
-// find it, so a replayed callback finds nothing; MoveLoginStart moves a
-// parked start on to its next step.
+// find it, so a replayed callback finds nothing.
 
 // LoginStartTTL is how long a sign-in in flight lasts.
 const LoginStartTTL = 10 * time.Minute
@@ -52,6 +51,10 @@ type LoginStart struct {
 // StoredAt is when the start was stored or, for a parked start, when it was
 // last parked.
 func (s LoginStart) StoredAt() time.Time { return s.createdAt }
+
+// StartedAt is when the start was first stored: its expiry less
+// LoginStartTTL, which every park keeps. Its callback came later.
+func (s LoginStart) StartedAt() time.Time { return s.ExpiresAt.Add(-LoginStartTTL) }
 
 const loginStartCols = `id, provider_id, state_hash, nonce, pkce_verifier_sealed, purpose, username, keep,
 	verified_subject, verified_email, verified_name, next_step, created_at, expires_at, device_request`
@@ -226,35 +229,6 @@ func (db *DB) ParkedStart(rawState, step string, now time.Time) (s LoginStart, e
 		return err
 	})
 	return s, err
-}
-
-// MoveLoginStart moves the start with the id from the step it is parked at
-// to the step to, for the account username, stamped parked at now (StoredAt)
-// and keeping its state and expiry: the code step's right answer moves a
-// device start from "code" to "device". A start that is not parked at from,
-// is expired at now, or whose account is gone answers ErrLoginExpired; to
-// must be a step a start parks at (ErrBadRequest).
-func (db *DB) MoveLoginStart(id, from, to, username string, now time.Time) error {
-	if !parkSteps[to] {
-		return fmt.Errorf("%w: a login start moves only to choose, code, connect or device", ErrBadRequest)
-	}
-	var moved int64
-	err := db.write(func(tx *sql.Tx) error {
-		res, err := tx.Exec(`UPDATE login_starts SET next_step = ?, username = ?, created_at = ?
-			WHERE id = ? AND next_step = ? AND expires_at > ?`, to, nullIfEmpty(username), toNS(now), id, from, toNS(now))
-		if err != nil {
-			return err
-		}
-		moved, err = res.RowsAffected()
-		return err
-	})
-	if sqliteCode(err)&0xff == sqlite3.SQLITE_CONSTRAINT {
-		return ErrLoginExpired
-	}
-	if err == nil && moved == 0 {
-		return ErrLoginExpired
-	}
-	return err
 }
 
 // DeleteLoginStart removes a start by its id, or answers ErrLoginExpired

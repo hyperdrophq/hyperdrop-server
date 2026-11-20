@@ -17,19 +17,6 @@ import (
 // CreateBoundAccount).
 const SignInMethodProvider = "provider"
 
-// MintProviderSignIn mints the device token of an app signed in through the
-// browser for the account name, which the company login providerID vouched
-// for as subject, answering the account and the token's raw value, for a
-// browser flow that did not pass the account's second factor: an account
-// with a confirmed second factor is refused (ErrTOTPRequired), so a factor
-// confirmed after the person said yes is never skipped, and no approver is
-// named on the token. MintProviderSignInAs is the mint for a flow that
-// passed the factor, or whose approver the token names.
-func (db *DB) MintProviderSignIn(name, providerID, subject, label, platform string, now time.Time) (u User, raw string, err error) {
-	return db.MintProviderSignInAs(ProviderSignIn{Username: name, ProviderID: providerID, Subject: subject, Label: label,
-		Platform: platform}, now)
-}
-
 // ProviderSignIn is an app's sign-in a company login vouched for in the
 // browser: the account, the login and the person's subject at it, the
 // app's label and client platform, whether the browser flow passed the

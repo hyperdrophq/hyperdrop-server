@@ -446,20 +446,42 @@ func TestAFewSignedInLeaversAreSignedOut(t *testing.T) {
 	}
 }
 
-// A listing whose only member is Slack's own bot holds no person who is a
-// member, though the workspace's own count calls the bot one.
+// A listing whose only person is Slack's own bot holds no member.
 func TestAListingOfSlackbotAloneHasNoMember(t *testing.T) {
 	s, c := syncFlow(t)
 	f := s.f
 	tok := person(t, f, s.id, "dave", "U7", true)
 	other := emptyDirectory(t, s, c)
-	other.AddUser(slacktest.User{ID: slackbotID, TeamID: slacktest.Team, Name: "slackbot"})
+	other.AddUser(slacktest.User{ID: "USLACKBOT", TeamID: slacktest.Team, Name: "slackbot"})
 	run := s.sync(t, time.Now())
 	wantRun(t, run, true, syncErrNoMembers)
 	if run.Members != 0 || meCode(t, f, tok) != http.StatusOK {
 		t.Fatalf("run %+v signed someone out, or counted the bot", run)
 	}
 	checkedAt(t, f, s.id, "U7", "", time.Time{})
+}
+
+// Of two ticked workspaces, one listing Slack's own bot alone has no
+// member: the run believes none of the listing and signs nobody out.
+func TestAWorkspaceOfSlackbotAloneChangesNothing(t *testing.T) {
+	s, _ := syncFlow(t)
+	f := s.f
+	s.fake.SetEnterprise("E1", "T1", "T2")
+	if err := f.db.SetProviderCredentials(s.id, slacktest.ClientID, providerLabel, "E1",
+		[]metadb.LoginTenant{{ID: "T1", Label: "One"}, {ID: "T2", Label: "Two"}},
+		metadb.ProviderSecrets{ClientSecret: slacktest.ClientSecret, RosterToken: slacktest.BotToken}, "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	f.hd.logins.forget(s.id)
+	s.fake.AddUser(slacktest.User{ID: "W1", TeamID: "T1", Name: "ann", EnterpriseTeams: []string{"T1"}})
+	s.fake.AddUser(slacktest.User{ID: "USLACKBOT", TeamID: "T2", Name: "slackbot", EnterpriseTeams: []string{"T2"}})
+	tok := person(t, f, s.id, "dave", "W7", true)
+	run := s.sync(t, time.Now())
+	wantRun(t, run, true, syncErrNoMembers)
+	if meCode(t, f, tok) != http.StatusOK || run.SignedOut != 0 {
+		t.Fatalf("run %+v signed someone out", run)
+	}
+	checkedAt(t, f, s.id, "W7", "", time.Time{})
 }
 
 // A complete listing in which a ticked workspace has no member at all is

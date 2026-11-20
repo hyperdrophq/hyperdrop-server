@@ -134,7 +134,9 @@ func (db *DB) AccountIdentities(names ...string) (out map[string][]AccountIdenti
 // account again changes nothing. With dropPassword a non-administrator's
 // password hash becomes ProviderPasswordMarker; an administrator keeps its
 // password. The account's tokens stay. An id carrying a membership answer
-// (LastCheckAt set) is bound with it.
+// (LastCheckAt set) is bound with it. The person's pick at the provider, if
+// any, is deleted in the same transaction (deletePick): a bound person is
+// nobody's pick.
 func (db *DB) BindIdentity(id Identity, dropPassword bool, now time.Time) error {
 	return db.write(func(tx *sql.Tx) error {
 		u, err := scanUser(tx, id.Username)
@@ -153,7 +155,7 @@ func (db *DB) BindIdentity(id Identity, dropPassword bool, now time.Time) error 
 		held, err := identityWhere(tx, `provider_id = ? AND subject = ?`, id.ProviderID, id.Subject)
 		switch {
 		case err == nil && held.Username == id.Username:
-			return nil
+			return deletePick(tx, id.ProviderID, id.Subject)
 		case err == nil:
 			return ErrIdentityTaken
 		case !errors.Is(err, ErrNoSuchIdentity):
@@ -167,12 +169,22 @@ func (db *DB) BindIdentity(id Identity, dropPassword bool, now time.Time) error 
 		if err := insertIdentity(tx, id, now); err != nil {
 			return err
 		}
+		if err := deletePick(tx, id.ProviderID, id.Subject); err != nil {
+			return err
+		}
 		if !dropPassword || u.IsAdmin() {
 			return nil
 		}
 		_, err = tx.Exec(`UPDATE users SET password_hash = ? WHERE username = ?`, ProviderPasswordMarker, id.Username)
 		return err
 	})
+}
+
+// deletePick deletes the pick of subject at the provider, if any. Runs
+// inside tx.
+func deletePick(tx *sql.Tx, providerID, subject string) error {
+	_, err := tx.Exec(`DELETE FROM login_picks WHERE provider_id = ? AND subject = ?`, providerID, subject)
+	return err
 }
 
 // insertIdentity stores the identity id bound at now, with its membership
@@ -487,8 +499,8 @@ type NewWebSession struct {
 //
 //   - the identity must not exist yet (ErrIdentityTaken, which the caller
 //     answers by signing in to the account it is bound to);
-//   - with PickKey set, that pick must still exist (ErrNoAccess) and is
-//     deleted;
+//   - with PickKey set, that pick must still exist (ErrNoAccess); either
+//     way the person's pick, if any, is deleted (deletePick);
 //   - the username is UsernameFrom the identity's name and email, with "-2",
 //     "-3"… appended to the first free one (the base cut so the whole stays
 //     within 32 characters);
@@ -519,6 +531,9 @@ func (db *DB) CreateBoundAccount(a NewBoundAccount, now time.Time) (u User, rawS
 			} else if n == 0 {
 				return ErrNoAccess
 			}
+		}
+		if err := deletePick(tx, a.ProviderID, a.Identity.Subject); err != nil {
+			return err
 		}
 		name, err := freeUsername(tx, UsernameFrom(a.Identity.DisplayName, a.Identity.Email))
 		if err != nil {

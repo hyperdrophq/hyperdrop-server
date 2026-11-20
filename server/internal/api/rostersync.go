@@ -48,9 +48,6 @@ const (
 	// guardLeast is the fewest people last known as members whose loss in
 	// one run the mass-leaver guard weighs (tooManyLeavers).
 	guardLeast = 10
-	// slackbotID is Slack's own bot, which users.list lists as a member of
-	// every workspace; the members figure leaves it out.
-	slackbotID = "USLACKBOT"
 )
 
 // What a run stores as its error: why it read less than the whole
@@ -408,8 +405,7 @@ func (h *handler) applySweep(ctx context.Context, run *metadb.SyncRun, p metadb.
 // noMembers reports where a complete listing r holds no member, members
 // being the people it lists as members (listedMembers): the first ticked
 // workspace whose count of members is 0, else the whole listing when
-// members is 0 (a listing of Slack's own bot alone, which the provider's
-// per-workspace count calls a member).
+// members is 0.
 func noMembers(r companylogin.SweepResult, members int) (where string, ok bool) {
 	for _, t := range r.Tenants {
 		if t.Members == 0 {
@@ -447,12 +443,11 @@ func syncErrorOf(err, ctxErr error) string {
 	return syncErrUnreachable
 }
 
-// listedMembers counts the people a complete listing calls members, Slack's
-// own bot left out (bots are not members already).
+// listedMembers counts the people a complete listing calls members.
 func listedMembers(people []companylogin.Seen) int {
 	n := 0
 	for _, s := range people {
-		if s.Status == companylogin.StatusMember && s.Subject != slackbotID {
+		if s.Status == companylogin.StatusMember {
 			n++
 		}
 	}

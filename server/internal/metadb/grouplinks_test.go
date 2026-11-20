@@ -394,3 +394,24 @@ func TestClearingCredentialsKeepsTheLink(t *testing.T) {
 		t.Fatalf("the group after the login's credentials were cleared = %+v", got)
 	}
 }
+
+// A relabel writes the handle only while the group follows that user group
+// of that login.
+func TestARelabelWritesOnlyTheLinkItWasFor(t *testing.T) {
+	db, p, g := followed(t)
+	if err := db.RelabelFollowedGroup(g.ID, p.ID, "T1/S9", "@other"); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustGroupRow(t, db, g.ID).ExternalLabel; got != "@design" {
+		t.Fatalf("a relabel of another user group wrote %q", got)
+	}
+	if err := db.RelabelFollowedGroup(g.ID, p.ID, "T1/S1", "@designers"); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustGroupRow(t, db, g.ID); got.ExternalLabel != "@designers" || got.ExternalID != "T1/S1" {
+		t.Fatalf("after the relabel the group = %+v", got)
+	}
+	if err := db.RelabelFollowedGroup("0123456789abcdef", p.ID, "T1/S1", "@x"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a relabel of no group: err = %v, want ErrNotFound", err)
+	}
+}

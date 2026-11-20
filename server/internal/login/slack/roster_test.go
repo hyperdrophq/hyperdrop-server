@@ -22,6 +22,7 @@ func TestCheckAppliesTheMembershipRule(t *testing.T) {
 		{ID: "UGONE", TeamID: t1, Name: "gone", Deleted: true},
 		{ID: "UINVITED", TeamID: t1, Name: "invited", IsInvitedUser: true},
 		{ID: "UBOT", TeamID: t1, Name: "bot", IsBot: true},
+		{ID: "USLACKBOT", TeamID: t1, Name: "slackbot"},
 		{ID: "UCONNECT", TeamID: "T-OTHER", Name: "connect", IsStranger: false},
 		{ID: "WUNTICKED", TeamID: "T2", Name: "unticked", EnterpriseTeams: []string{"T2"}},
 		{ID: "WTICKED", TeamID: "T2", Name: "ticked", EnterpriseTeams: []string{"T2", "T1"}},
@@ -54,6 +55,7 @@ func TestCheckAppliesTheMembershipRule(t *testing.T) {
 		{"no such user", plain, "UNOBODY", false, login.StatusDeactivated, true},
 		{"invited", plain, "UINVITED", false, login.StatusNotInTenant, false},
 		{"bot", plain, "UBOT", false, login.StatusNotInTenant, false},
+		{"Slackbot, which Slack does not mark a bot", plain, "USLACKBOT", false, login.StatusNotInTenant, false},
 		{"Slack Connect user", plain, "UCONNECT", false, login.StatusNotInTenant, false},
 		{"Enterprise user of an unticked workspace", enterprise, "WUNTICKED", false, login.StatusNotInTenant, false},
 		{"Enterprise user of a ticked workspace", enterprise, "WTICKED", false, login.StatusMember, false},
@@ -91,6 +93,7 @@ func TestListPagesAndFilters(t *testing.T) {
 		}
 		f.AddUser(u)
 	}
+	f.AddUser(slacktest.User{ID: "USLACKBOT", TeamID: slacktest.Team, Name: "slackbot"})
 	s := provider(f, f.Endpoints())
 	seen := map[string]login.Member{}
 	pages, cursor := 0, ""
@@ -119,6 +122,9 @@ func TestListPagesAndFilters(t *testing.T) {
 	}
 	if _, ok := seen["U002"]; ok {
 		t.Error("a guest is listed")
+	}
+	if _, ok := seen["USLACKBOT"]; ok {
+		t.Error("Slackbot is listed")
 	}
 	want := login.Member{Subject: "U000", DisplayName: "person0", RealName: "Person 0", Email: "person0@example.com", Tenant: slacktest.Team}
 	if seen["U000"] != want {

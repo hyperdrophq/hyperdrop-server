@@ -382,7 +382,7 @@ func TestALeaverAdminLosesOnlyWhatTheLoginSignedIn(t *testing.T) {
 	if _, _, err := db.MintWebSessionForIdentity(IdentitySignIn{ProviderID: p.ID, Subject: "U-root", Username: "root", Label: "Firefox"}, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := db.MintProviderSignIn("root", p.ID, "U-root", "Laptop", "macos", now); err != nil {
+	if _, _, err := db.MintProviderSignInAs(ProviderSignIn{Username: "root", ProviderID: p.ID, Subject: "U-root", Label: "Laptop", Platform: "macos"}, now); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := methods(t, db, "root"), []string{"/", "/provider", "web/password", "web/provider"}; !slices.Equal(got, want) {

@@ -393,8 +393,9 @@ func (h *handler) syncGroupNow(w http.ResponseWriter, r *http.Request) {
 // syncFollowed brings the members of g, a group following a user group of
 // the login p, in line with the directory at now. listing (or listErr) is
 // the directory's current list of user groups. The stored follow is found
-// in the listing by the user group's own id and its members asked of the
-// workspace that lists it now. Only a user group in the listing and its
+// in the listing by the user group's own id, its handle taken on when the
+// listing names another (metadb.RelabelFollowedGroup), and its members
+// asked of the workspace that lists it now. Only a user group in the listing and its
 // people make a write: the members become the accounts bound to those
 // people (people without one are left out). No people is believed only
 // when the listing counts none either; no people for a user group the
@@ -407,10 +408,19 @@ func (h *handler) syncFollowed(ctx context.Context, p metadb.LoginProvider, ug c
 	var people []string
 	err := listErr
 	if err == nil {
-		if found, ok := findUserGroup(listing, g.ExternalID); !ok {
+		found, ok := findUserGroup(listing, g.ExternalID)
+		switch {
+		case !ok:
 			err = fmt.Errorf("the user group %s is not in the listing: %w", g.ExternalID, companylogin.ErrGroupGone)
-		} else if people, err = ug.UserGroupMembers(ctx, found.Tenant, found.ID); err == nil && len(people) == 0 && found.Members > 0 {
-			err = fmt.Errorf("the user group %s answered no people while the listing counts %d", g.ExternalID, found.Members)
+		case found.Label() != g.ExternalLabel:
+			if rerr := h.db.RelabelFollowedGroup(g.ID, p.ID, g.ExternalID, found.Label()); rerr != nil {
+				return groupSync{err: rerr}
+			}
+		}
+		if ok {
+			if people, err = ug.UserGroupMembers(ctx, found.Tenant, found.ID); err == nil && len(people) == 0 && found.Members > 0 {
+				err = fmt.Errorf("the user group %s answered no people while the listing counts %d", g.ExternalID, found.Members)
+			}
 		}
 	}
 	if err != nil {

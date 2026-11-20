@@ -105,6 +105,22 @@ func (db *DB) RecordGroupSync(groupID, providerID, externalID string, at time.Ti
 	})
 }
 
+// RelabelFollowedGroup records label as the handle of the user group the
+// group follows, while it still follows the user group externalID of
+// providerID: a sync that found the user group renamed in the directory. A
+// group that follows nothing, or another user group, is left as it is; an
+// unknown group is ErrNotFound.
+func (db *DB) RelabelFollowedGroup(groupID, providerID, externalID, label string) error {
+	return db.write(func(tx *sql.Tx) error {
+		if _, err := loadGroup(tx, groupID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`UPDATE groups SET external_label = ? WHERE id = ? AND provider_id = ? AND external_id = ?`,
+			nullIfEmpty(label), groupID, providerID, externalID)
+		return err
+	})
+}
+
 // FollowingGroups answers the groups that follow a user group of the
 // provider, in Groups' order.
 func (db *DB) FollowingGroups(providerID string) (out []Group, err error) {

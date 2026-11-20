@@ -47,7 +47,8 @@ const (
 	recheckSilentRun = 3
 	// recheckProbes is how many other bound people a pass asks about, at
 	// most, to prove the directory's credentials see the workspace when the
-	// people due were all not found (probeRoster).
+	// people due were all not found, or with nobody due to clear the mark of
+	// a silent directory (probeRoster).
 	recheckProbes = 3
 	// recheckGap is the wait between two calls to a directory in one pass:
 	// recheckBatch calls fit recheckPassLimit without a burst.
@@ -200,7 +201,8 @@ func found(status companylogin.Status, notFound bool) bool {
 // about, proves the credentials with probeRoster; without that proof it
 // signs nobody out, records nothing as a check and marks the directory
 // silent. A pass with nobody due and the directory marked silent asks about
-// one bound person, so the mark does not outlive the outage.
+// up to recheckProbes bound people until one is found, so the mark does not
+// outlive the outage.
 func (h *handler) recheckLogin(ctx context.Context, stored metadb.LoginProvider, now time.Time) (checked, revoked int) {
 	defer func() {
 		if v := recover(); v != nil {
@@ -239,9 +241,9 @@ func (h *handler) recheckLogin(ctx context.Context, stored metadb.LoginProvider,
 	defer cancel()
 	asker := &rosterAsker{ctx: pctx, roster: roster, gap: h.recheckGap}
 	if len(due) == 0 {
-		// Nobody is due, and the directory is marked silent: one bound
-		// person tells whether it answers now.
-		proved, none := h.probeRoster(asker, p, nil, 1, now)
+		// Nobody is due, and the directory is marked silent: the first
+		// bound person it finds tells that it answers now.
+		proved, none := h.probeRoster(asker, p, nil, recheckProbes, now)
 		if (proved || none) && ctx.Err() == nil {
 			h.setUnknownSince(p.ID, nil)
 		}

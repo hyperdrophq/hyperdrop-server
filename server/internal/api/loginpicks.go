@@ -354,6 +354,11 @@ func (h *handler) addPicks(w http.ResponseWriter, r *http.Request) {
 // errPickClaimed is a send whose claim another sender holds.
 var errPickClaimed = errors.New("the pick's message is claimed by another send")
 
+// errPickLeft is a send to a pick the daily sync found gone from the
+// directory.
+var errPickLeft = refuse(http.StatusConflict, "conflict",
+	"This person is no longer in the workspace, so they can't sign in. Remove the pick, or wait for them to come back.")
+
 // sendPickMessage sends the picked person k the sign-in link once it has
 // claimed the send in the database (metadb.ClaimPickMessage with
 // olderThan): a claim another send holds sends nothing and answers claimed
@@ -361,10 +366,15 @@ var errPickClaimed = errors.New("the pick's message is claimed by another send")
 // claimed false with its error. A message that does not go gives the claim
 // back (metadb.ReleasePickMessage), so a pick never sent word waits for a
 // later turn-on or resend and a resend's pick keeps the time of the send
-// before it; the failure is logged and answered with claimed true.
+// before it; the failure is logged and answered with claimed true. A pick
+// marked left is sent nothing and answers claimed false with
+// metadb.ErrPickLeft.
 func (h *handler) sendPickMessage(ctx context.Context, s *slack.Slack, p metadb.LoginProvider, k metadb.Pick, server, signIn string,
 	olderThan *time.Time) (claimed bool, err error) {
 	claim, claimed, err := h.db.ClaimPickMessage(p.ID, k.Subject, olderThan, time.Now())
+	if errors.Is(err, metadb.ErrPickLeft) {
+		return false, err
+	}
 	if err != nil {
 		log.Printf("company login %s: claiming a picked person's message: %v", p.ID, err)
 		return false, err
@@ -383,11 +393,12 @@ func (h *handler) sendPickMessage(ctx context.Context, s *slack.Slack, p metadb.
 }
 
 // messageWaitingPicks sends the sign-in link to every pick of the login p
-// not yet sent it, as turning the login on does, within
+// not yet sent it and not marked left, as turning the login on does, within
 // pickMessagesTimeout, and answers how many went and the subjects that did
 // not. Each send is claimed first (sendPickMessage), so two turn-ons at
-// once send each pick one message; a pick another send holds is neither
-// counted nor named. A login whose directory cannot be built sends nothing.
+// once send each pick one message; a pick another send holds, or one marked
+// left meanwhile, is neither counted nor named. A login whose directory
+// cannot be built sends nothing.
 func (h *handler) messageWaitingPicks(ctx context.Context, p metadb.LoginProvider) (sent int, failed []string) {
 	failed = []string{}
 	picks, err := h.db.Picks(p.ID)
@@ -397,7 +408,7 @@ func (h *handler) messageWaitingPicks(ctx context.Context, p metadb.LoginProvide
 	}
 	var waiting []metadb.Pick
 	for _, k := range picks {
-		if k.MessagedAt == nil {
+		if k.MessagedAt == nil && k.LeftAt == nil {
 			waiting = append(waiting, k)
 		}
 	}
@@ -420,7 +431,7 @@ func (h *handler) messageWaitingPicks(ctx context.Context, p metadb.LoginProvide
 		switch {
 		case err == nil:
 			sent++
-		case claimed || !errors.Is(err, errPickClaimed):
+		case claimed || !(errors.Is(err, errPickClaimed) || errors.Is(err, metadb.ErrPickLeft)):
 			failed = append(failed, k.Subject)
 		}
 	}
@@ -430,7 +441,8 @@ func (h *handler) messageWaitingPicks(ctx context.Context, p metadb.LoginProvide
 // messagePick is POST /api/login-providers/{id}/picks/{subject}/message: the
 // picked person is sent the sign-in link again. Someone not picked is 404
 // not-found; a login that is off provider-not-ready (turning it on sends
-// the link); the send is claimed only when no message went to them within
+// the link); a pick the daily sync found gone from the directory (LeftAt,
+// read again when the send is claimed) 409 conflict; the send is claimed only when no message went to them within
 // pickMessageEvery and no other send holds it (429 rate-limited with
 // Retry-After otherwise); a message that does not go gives the claim back
 // and is 503 provider-unavailable → {"messaged": true}.
@@ -449,6 +461,10 @@ func (h *handler) messagePick(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, providerNotReady(p.Label))
 		return
 	}
+	if k.LeftAt != nil {
+		writeRefusal(w, errPickLeft)
+		return
+	}
 	s, err := h.setupSlack(p)
 	if err != nil {
 		writeRefusal(w, err)
@@ -463,6 +479,9 @@ func (h *handler) messagePick(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	olderThan := time.Now().Add(-pickMessageEvery)
 	switch _, err := h.sendPickMessage(ctx, s, p, k, serverName(base), signInURL(base), &olderThan); {
+	case errors.Is(err, metadb.ErrPickLeft):
+		writeRefusal(w, errPickLeft)
+		return
 	case errors.Is(err, errPickClaimed):
 		wait := pickMessageEvery
 		if cur, err := h.db.PickOf(p.ID, k.Subject); err == nil && cur.MessagedAt != nil {

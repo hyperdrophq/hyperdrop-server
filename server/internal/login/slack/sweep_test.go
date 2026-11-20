@@ -167,6 +167,23 @@ func TestAnEmptyWorkspaceIsACompleteSweep(t *testing.T) {
 	}
 }
 
+// Slackbot, which users.list lists in every workspace without marking it a
+// bot, is no member: a workspace listing it alone counts no member.
+func TestSlackbotIsNoMemberOfAWorkspace(t *testing.T) {
+	f := slacktest.New(t)
+	f.AddUser(slacktest.User{ID: "USLACKBOT", TeamID: slacktest.Team, Name: "slackbot"})
+	r := clocked(f, newClock()).Sweep(context.Background())
+	if !r.Complete() || r.Members() != 0 {
+		t.Fatalf("sweep %+v, want complete with no member", r)
+	}
+	if want := []login.TenantCount{{Tenant: slacktest.Team, Pages: 1, Listed: 1, Complete: true}}; !slices.Equal(r.Tenants, want) {
+		t.Fatalf("tenants %+v, want %+v", r.Tenants, want)
+	}
+	if got := statuses(r)["USLACKBOT"]; got != login.StatusNotInTenant {
+		t.Fatalf("Slackbot's status = %q, want %q", got, login.StatusNotInTenant)
+	}
+}
+
 func TestASweepOfNoTenantIsIncomplete(t *testing.T) {
 	f := slacktest.New(t)
 	f.AddUser(anna)

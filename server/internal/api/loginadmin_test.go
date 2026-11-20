@@ -873,6 +873,35 @@ func TestAPickWhileOffWaitsForTheLoginToBeOn(t *testing.T) {
 	}
 }
 
+// A pick the daily sync found gone from the directory is sent nothing:
+// turning the login on skips it, neither messaged nor named as not
+// reached, and sending again is 409 conflict.
+func TestAPickWhoLeftIsNotMessaged(t *testing.T) {
+	s := newSetupFixture(t)
+	id := s.configured(t)
+	if rec := s.admin(t, "POST", providerPath(id, "/picks"), `{"subjects":["`+anna.ID+`","`+bob.ID+`"],"quotaBytes":0}`); rec.Code != http.StatusOK {
+		t.Fatalf("picking while off = %d %s", rec.Code, rec.Body)
+	}
+	if err := s.f.db.MarkPicks(id, []string{bob.ID}, nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	rec := s.admin(t, "PATCH", providerPath(id, ""), `{"enabled":true,`+stepUpOnly(t)+`}`)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"messaged":1`) || strings.Contains(rec.Body.String(), "notMessaged") {
+		t.Fatalf("turning on = %d %s, want anna messaged and nobody not reached", rec.Code, rec.Body)
+	}
+	if msgs := s.fake.Messages(); len(msgs) != 1 || msgs[0].To != anna.ID {
+		t.Fatalf("messages = %+v, want one to anna", msgs)
+	}
+	wantRefusal(t, "sending to a pick who left", s.admin(t, "POST", providerPath(id, "/picks/"+bob.ID+"/message"), ""),
+		http.StatusConflict, "conflict")
+	if n := len(s.fake.Messages()); n != 1 {
+		t.Fatalf("messages after sending to a pick who left = %d, want 1", n)
+	}
+	if k, err := s.f.db.PickOf(id, bob.ID); err != nil || k.MessagedAt != nil {
+		t.Fatalf("bob's pick = %+v, %v, want no message recorded", k, err)
+	}
+}
+
 // A failed message while turning the login on leaves it on and names who
 // was not reached.
 func TestTurningOnWithAFailedMessageStaysOn(t *testing.T) {

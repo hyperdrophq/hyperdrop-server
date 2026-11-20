@@ -9,6 +9,11 @@ import (
 // ErrNoSuchPick names a person no pick of the provider holds.
 var ErrNoSuchPick = errors.New("this person is not picked")
 
+// ErrPickLeft is a message to a picked person the daily sync found gone
+// from the provider's directory (LeftAt set): nobody is sent word who
+// cannot sign in.
+var ErrPickLeft = errors.New("this picked person has left the directory")
+
 // Pick is a person an administrator gave access through a company login
 // before they have an account: their first sign-in creates it
 // (CreateBoundAccount with the pick's subject as PickKey) with QuotaBytes.
@@ -108,17 +113,21 @@ type PickClaim struct {
 // call made it. With olderThan nil only a pick never sent word is claimed
 // (a first send); otherwise also one last sent word before olderThan (a
 // resend). Of two claims at once one wins, so word goes once. An unknown
-// pick claims nothing.
+// pick claims nothing; a pick marked left is refused ErrPickLeft, read in
+// the claim's transaction.
 func (db *DB) ClaimPickMessage(providerID, subject string, olderThan *time.Time, now time.Time) (c PickClaim, claimed bool, err error) {
 	err = db.write(func(tx *sql.Tx) error {
-		var prev sql.NullInt64
-		err := tx.QueryRow(`SELECT messaged_at FROM login_picks WHERE provider_id = ? AND subject = ?`,
-			providerID, subject).Scan(&prev)
+		var prev, left sql.NullInt64
+		err := tx.QueryRow(`SELECT messaged_at, left_at FROM login_picks WHERE provider_id = ? AND subject = ?`,
+			providerID, subject).Scan(&prev, &left)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
+		}
+		if left.Valid {
+			return ErrPickLeft
 		}
 		if prev.Valid && (olderThan == nil || prev.Int64 >= toNS(*olderThan)) {
 			return nil

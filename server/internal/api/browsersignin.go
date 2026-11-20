@@ -24,7 +24,7 @@ import (
 // at the provider and says yes on the server's confirm page (approve). The
 // app proves it is on the device where the browser said yes before it
 // collects an ordinary device token by polling (POST
-// /api/auth/browser-sign-in/poll, metadb.MintProviderSignIn).
+// /api/auth/browser-sign-in/poll, metadb.MintProviderSignInAs).
 //
 // The proof depends on the request's return kind, chosen at create:
 //   - loopback (a desktop app, the command line): the yes mints a proof
@@ -392,9 +392,12 @@ const (
 // request (a proof sent before
 // any approval is never right); an approved request polled without one
 // stays waiting. A code request needs no proof and ignores one. The poll
-// that finds the request approved and proved spends it. A request waiting
-// or spent is answered with what it carries, its secrets' hashes left out.
-func (b *browserSignIns) poll(id, pollSecret, proof string, now time.Time) (browserSignIn, pollState) {
+// that finds the request approved and proved spends it when its login is
+// checked, the login checked (checkedLogin) found before the poll; an
+// approved request of another login stays waiting, for the next poll to
+// check its login first. A request waiting or spent is answered with what
+// it carries, its secrets' hashes left out.
+func (b *browserSignIns) poll(id, pollSecret, proof, checked string, now time.Time) (browserSignIn, pollState) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.sweep(now)
@@ -414,11 +417,25 @@ func (b *browserSignIns) poll(id, pollSecret, proof string, now time.Time) (brow
 	}
 	c := *s
 	c.pollHash, c.codeHash, c.proofHash = "", "", ""
-	if !s.approved || (s.kind != returnCode && proof == "") {
+	if !s.approved || (s.kind != returnCode && proof == "") || s.provider != checked {
 		return c, pollWaiting
 	}
 	delete(b.m, id)
 	return c, pollApproved
+}
+
+// checkedLogin answers the login of request id when its poll secret is
+// right and it is approved, and changes nothing: the poll reads whether
+// that login still signs people in before a poll may spend the request.
+func (b *browserSignIns) checkedLogin(id, pollSecret string, now time.Time) (provider string, approved bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sweep(now)
+	s, ok := b.m[id]
+	if !ok || !sameHash(s.pollHash, metadb.TokenHash(pollSecret)) || !s.approved || s.refused != "" {
+		return "", false
+	}
+	return s.provider, true
 }
 
 // writeBrowserSignInExpired answers an app's request that is unknown, ran
@@ -619,9 +636,12 @@ func (h *handler) cancelBrowserSignIn(w http.ResponseWriter, r *http.Request) {
 // flow ended with a refusal (refuse) answers that refusal once, 403
 // no-access with its reason, as the browser was answered, and is spent. A
 // kind-code request while the administrator's typed-code switch is off is
-// burned (410 browser-sign-in-expired). The poll that finds it approved spends it before
-// the mint; the login must still take a sign-in (providerReady, which also
-// sees a new redirect address the store cannot) and the mint asks the store
+// burned (410 browser-sign-in-expired). A poll of an approved request
+// first reads whether its login still takes a sign-in (providerReady, which
+// also sees a new redirect address the store cannot): a read that fails
+// answers its error and keeps the request for the next poll. The poll that
+// finds it approved then spends it before the mint; a login that no longer
+// takes a sign-in is 410 browser-sign-in-expired, and the mint asks the store
 // again of the login, the person's binding, the account, its second factor
 // and its device limit (metadb.MintProviderSignInAs): an account with a
 // confirmed second factor is minted for only when the browser flow passed
@@ -647,7 +667,16 @@ func (h *handler) pollBrowserSignIn(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, 4<<10, &req) {
 		return
 	}
-	s, state := h.browserSignIns.poll(req.ID, req.PollSecret, req.Proof, now)
+	checked, ready := "", false
+	if provider, approved := h.browserSignIns.checkedLogin(req.ID, req.PollSecret, now); approved {
+		var err error
+		if ready, _, err = h.providerReady(provider); err != nil {
+			writeRefusal(w, err)
+			return
+		}
+		checked = provider
+	}
+	s, state := h.browserSignIns.poll(req.ID, req.PollSecret, req.Proof, checked, now)
 	if state == pollGone {
 		writeBrowserSignInExpired(w)
 		return
@@ -665,10 +694,7 @@ func (h *handler) pollBrowserSignIn(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusAccepted, map[string]any{"state": "waiting"})
 		return
 	}
-	if ready, _, err := h.providerReady(s.provider); err != nil {
-		writeRefusal(w, err)
-		return
-	} else if !ready {
+	if !ready {
 		writeBrowserSignInExpired(w)
 		return
 	}

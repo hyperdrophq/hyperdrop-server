@@ -33,15 +33,20 @@ type user struct {
 	} `json:"enterprise_user"`
 }
 
-// status applies the membership rule to u: a member is not deleted, not a bot, not a guest of
-// either kind, not an invite still unaccepted, and in a tenant. On a plain workspace the tenant is
-// u's team_id; on an Enterprise organisation it is one of the workspaces enterprise_user.teams
-// names. is_stranger is never read: false does not prove a member.
+// slackbotID is Slack's own bot, which users.list lists in every workspace with is_bot false and
+// the workspace's team_id.
+const slackbotID = "USLACKBOT"
+
+// status applies the membership rule to u: a member is not deleted, not a bot (Slackbot
+// included), not a guest of either kind, not an invite still unaccepted, and in a tenant. On a
+// plain workspace the tenant is u's team_id; on an Enterprise organisation it is one of the
+// workspaces enterprise_user.teams names. is_stranger is never read: false does not prove a
+// member.
 func (s *Slack) status(u user) login.Status {
 	switch {
 	case u.Deleted:
 		return login.StatusDeactivated
-	case u.IsBot, u.IsInvitedUser:
+	case u.IsBot, u.ID == slackbotID, u.IsInvitedUser:
 		return login.StatusNotInTenant
 	case u.IsRestricted, u.IsUltraRestricted:
 		return login.StatusGuest

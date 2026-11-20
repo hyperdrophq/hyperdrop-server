@@ -387,6 +387,20 @@ func TestAdminLinkNeedsStepUp(t *testing.T) {
 	}
 }
 
+// An admin's link stores who the directory says the person is, as a
+// sign-in's binding does: their name and email.
+func TestAdminLinkStoresTheNameAndEmail(t *testing.T) {
+	s := newSlackFlow(t, false)
+	link := `{"provider":"` + s.id + `","subject":"` + anna.ID + `"` + adminStepUp(t) + `}`
+	if rec := doReq(t, s.f.h, "POST", "/api/users/alice/identities", testToken, link); rec.Code != http.StatusNoContent {
+		t.Fatalf("the link = %d %s, want 204", rec.Code, rec.Body)
+	}
+	id := identityOf(t, s.f, s.id, anna.ID)
+	if id.DisplayName != anna.RealName || id.Email != anna.Email {
+		t.Fatalf("the linked identity = %+v, want %q <%s>", id, anna.RealName, anna.Email)
+	}
+}
+
 // An admin links an account while the login is off, the setup's match step:
 // verified credentials are what the link needs, and without them it is
 // provider-not-ready.

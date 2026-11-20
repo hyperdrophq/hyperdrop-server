@@ -239,6 +239,21 @@ func TestSyncNowAddsAndRemoves(t *testing.T) {
 	wantCode(t, "sync now of no group", p.syncNow(t, "0123456789abcdef"), http.StatusNotFound, "not-found")
 }
 
+// A user group renamed in the directory keeps its group's follow, and the
+// sync takes on its new handle.
+func TestASyncTakesTheUserGroupsNewHandle(t *testing.T) {
+	p, eng := newFollowFix(t)
+	p.follow(t, eng.ID, "T1/S1")
+	if got := p.readFollows(t, eng.ID).Label; got != "@eng" {
+		t.Fatalf("the label after following = %q, want @eng", got)
+	}
+	p.fake.AddUserGroup(slacktest.Team, "S1", "engineering", "Engineering", anna.ID, bob.ID, guest.ID)
+	wantSync(t, "sync now after the rename", p.syncNow(t, eng.ID), []string{}, []string{}, 2)
+	if got := p.readFollows(t, eng.ID).Label; got != "@engineering" {
+		t.Fatalf("the label after the rename's sync = %q, want @engineering", got)
+	}
+}
+
 func TestMembersWithoutAnAccountAreLeftOut(t *testing.T) {
 	p, eng := newFollowFix(t)
 	p.fake.AddUserGroup(slacktest.Team, "S1", "eng", "Engineering", "U7", guest.ID, bob.ID, boss.ID)

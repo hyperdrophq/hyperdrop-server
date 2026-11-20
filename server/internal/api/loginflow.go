@@ -676,10 +676,14 @@ func (h *handler) recordMember(id, subject string, now time.Time) {
 	}
 }
 
-// memberAnswer is id carrying a member's answer at now, for a binding made
-// right after the directory called the person a member.
-func memberAnswer(id metadb.Identity, now time.Time) metadb.Identity {
-	id.LastCheck, id.LastCheckAt = string(companylogin.StatusMember), &now
+// memberAnswer is id carrying a member's answer given at answered, for a
+// binding made after the directory called the person a member. A binding at
+// the callback passes its own time; one at a later step (choose, the parked
+// connect) passes the start's StartedAt, which is no later than the
+// callback that asked the directory, so the answer is never read as fresher
+// than it is.
+func memberAnswer(id metadb.Identity, answered time.Time) metadb.Identity {
+	id.LastCheck, id.LastCheckAt = string(companylogin.StatusMember), &answered
 	return id
 }
 
@@ -844,8 +848,9 @@ func (h *handler) endLogin(w http.ResponseWriter, id string, err error) {
 
 // loginChoose is POST /api/web/login/choose {"create": bool}, the answer to
 // the question a sign-in parked at "choose" asks. create: true makes the
-// account (a user, with the login's default quota) bound to the person and
-// signs it in, answering as POST /api/web/session does; it is refused
+// account (a user, with the login's default quota) bound to the person,
+// carrying the directory's answer of the callback stamped at the start's
+// StartedAt, and signs it in, answering as POST /api/web/session does; it is refused
 // no-access when the login no longer creates accounts. For an app's sign-in
 // it mints no web session: the start is parked at "device" for the new
 // account, under the same state and expiry, and the answer is
@@ -912,7 +917,8 @@ func (h *handler) loginChoose(w http.ResponseWriter, r *http.Request) {
 		newSession = &metadb.NewWebSession{Label: webSignInLabelPrefix + uaSummary(r.UserAgent()), Keep: st.Keep}
 	}
 	u, session, err := h.db.CreateBoundAccount(metadb.NewBoundAccount{ProviderID: p.ID,
-		Identity:   memberAnswer(metadb.Identity{Subject: st.VerifiedSubject, Email: st.VerifiedEmail, DisplayName: st.VerifiedName}, now),
+		Identity: memberAnswer(metadb.Identity{Subject: st.VerifiedSubject, Email: st.VerifiedEmail, DisplayName: st.VerifiedName},
+			st.StartedAt()),
 		QuotaBytes: p.DefaultQuotaBytes, Session: newSession}, now)
 	if errors.Is(err, metadb.ErrIdentityTaken) {
 		// The person's account exists already; the next sign-in reaches it.

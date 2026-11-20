@@ -749,8 +749,8 @@ func TestTwoNotFoundWithNobodyToProbeSignNobodyOut(t *testing.T) {
 	}
 }
 
-// With nobody due, a login marked silent asks about one bound person, so
-// the mark goes once the directory answers and never outlives the outage;
+// With nobody due, a login marked silent asks about a bound person, so the
+// mark goes once the directory answers and never outlives the outage;
 // a login with nobody bound drops the mark.
 func TestAStaleUnknownMarkIsCheckedWhenNobodyIsDue(t *testing.T) {
 	s := newSlackFlow(t, false)
@@ -783,6 +783,38 @@ func TestAStaleUnknownMarkIsCheckedWhenNobodyIsDue(t *testing.T) {
 		t.Fatalf("unknownSince once Slack answers = %v, want cleared", since)
 	}
 	checkedAt(t, f, s.id, anna.ID, "member", now.Add(2*time.Minute))
+}
+
+// With nobody due and the login marked silent, a first probe the directory
+// does not find proves nothing, and the pass asks the next bound person: one
+// found clears the mark.
+func TestASilentMarkProbesPastAPersonNotFound(t *testing.T) {
+	s := newSlackFlow(t, false)
+	f := s.f
+	now := time.Now()
+	bindTo(t, f, s.id, "alice", "UGONE")
+	seedUser(t, f.db, "bobby")
+	bindTo(t, f, s.id, "bobby", bob.ID)
+	if err := f.db.RecordCheck(s.id, "UGONE", "member", false, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.RecordCheck(s.id, bob.ID, "member", false, now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	earlier := now.Add(-time.Hour)
+	if err := f.db.SetProviderUnknownSince(s.id, &earlier); err != nil {
+		t.Fatal(err)
+	}
+	f.hd.recheckDue(context.Background(), now.Add(time.Minute))
+	if since := unknownSince(t, f, s.id); since != nil {
+		t.Fatalf("unknownSince after a probe found bob = %v, want cleared", since)
+	}
+	if asked := s.fake.InfoAsked(); len(asked) != 2 || asked[0] != "UGONE" || asked[1] != bob.ID {
+		t.Fatalf("users.info was asked about %v, want the person not found, then bob", asked)
+	}
+	if code := meCode(t, f, f.aliceDevice); code != http.StatusOK {
+		t.Fatalf("alice's device token = %d, want 200: a probe signs nobody out", code)
+	}
 }
 
 // A pass waits its gap between two calls to the directory, and a context
