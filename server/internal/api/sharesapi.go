@@ -397,7 +397,9 @@ func (h *handler) admitCreated(u metadb.User, d metadb.Share, req *createShareRe
 // Anyone the share is shared with reads it too, as granteeRow answers it;
 // shareFor refuses everyone else, an admin included. It is the one route
 // that answers `password`, to the owner alone and under no-store; a copy
-// that does not open leaves it out and the share reads as set.
+// that does not open leaves it out and the share reads as set. The owner's
+// answer also counts the people and groups the share is shared with
+// (people), one indexed statement.
 func (h *handler) getShare(w http.ResponseWriter, r *http.Request) {
 	v, a, ok := h.shareForReq(w, r, rightView, h.view)
 	if !ok {
@@ -408,6 +410,11 @@ func (h *handler) getShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := h.resolvedRow(v)
+	var err error
+	if out.People, err = h.db.GrantCount(v.ID); err != nil {
+		writeRefusal(w, err)
+		return
+	}
 	if pw := h.readablePassword(v.Share); pw != "" {
 		out.Password = pw
 		w.Header().Set("Cache-Control", "no-store")

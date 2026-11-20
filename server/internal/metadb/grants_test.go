@@ -548,3 +548,28 @@ func TestAnAddSaysWhetherItIsThePersonsFirstWayIn(t *testing.T) {
 		t.Fatalf("first view: bob %v (views through Design), carol %v", res[0].FirstView, res[1].FirstView)
 	}
 }
+
+func TestGrantCountCountsEveryRowWhileTeamsIsOn(t *testing.T) {
+	db, s := sharingServer(t)
+	count := func() int {
+		t.Helper()
+		n, err := db.GrantCount(s.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := count(); n != 0 {
+		t.Fatalf("a share with no grant counts %d", n)
+	}
+	put(t, db, s.ID, by("alice"), person("bob", Rights{}), person("carol", Rights{Add: true}), toGroup(EveryoneID, Rights{}))
+	if n := count(); n != 3 {
+		t.Fatalf("two people and a group count %d, want 3", n)
+	}
+	if err := db.TurnTeamsOff(at); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(); n != 0 || grantCount(t, db, s.ID) != 3 {
+		t.Fatalf("with Teams off the count is %d over %d rows, want 0 over 3", n, grantCount(t, db, s.ID))
+	}
+}

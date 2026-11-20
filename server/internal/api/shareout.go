@@ -109,6 +109,11 @@ type shareOut struct {
 	Owner     string     `json:"owner,omitempty"`
 	OwnerName string     `json:"ownerName,omitempty"`
 	Rights    *rightsOut `json:"rights,omitempty"`
+	// People is how many people and groups the share is shared with, set
+	// by getShare alone, for the owner, while Teams is on (metadb.
+	// GrantCount); absent when none. Never on a listing, the change feed,
+	// the watch or a grantee's row.
+	People int `json:"people,omitempty"`
 }
 
 type pendingOut struct {

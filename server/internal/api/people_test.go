@@ -969,3 +969,59 @@ func TestASuspendedGranteeIsNamedToTheirGroupAndRemovable(t *testing.T) {
 		t.Fatalf("carol removing erin's gone grant = %d %s, want %s", got.Code, got.Body, unknown.Body)
 	}
 }
+
+// shareRead is GET path as who, decoded loosely so a test sees which keys
+// the answer carries.
+func (p *peopleFix) shareRead(t *testing.T, path, who string) map[string]any {
+	t.Helper()
+	rec := p.do(t, "GET", path, who, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET %s as %s = %d %s", path, who, rec.Code, rec.Body)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// The owner's single-share read counts the share's people and groups, a
+// suspended person's grant included; nobody else's read, and no list row,
+// carries the count, and with Teams off it is absent.
+func TestTheOwnersShareReadCountsItsPeople(t *testing.T) {
+	p := newPeopleFix(t)
+	path := "/api/shares/" + p.share
+	if got, ok := p.shareRead(t, path, "alice")["people"]; ok {
+		t.Fatalf("a share with nobody on it answers people = %v", got)
+	}
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob"},{"kind":"user","name":"erin"},{"kind":"group","name":"`+p.design.ID+`"}]}`)
+	off := true
+	if _, err := p.f.db.UpdateUser("erin", metadb.Settings{Disabled: &off}); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.shareRead(t, path, "alice")["people"]; got != float64(3) {
+		t.Fatalf("the owner's read answers people = %v, want 3", got)
+	}
+	if got, ok := p.shareRead(t, path, "bob")["people"]; ok {
+		t.Fatalf("bob's read answers people = %v", got)
+	}
+	list := p.shareRead(t, "/api/shares", "alice")
+	rows, _ := list["shares"].([]any)
+	if len(rows) == 0 {
+		t.Fatalf("alice's list = %v", list)
+	}
+	for _, r := range rows {
+		if got, ok := r.(map[string]any)["people"]; ok {
+			t.Fatalf("a list row answers people = %v", got)
+		}
+	}
+	if _, err := p.f.db.SetProviderEnabled(p.login, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.f.db.TurnTeamsOff(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := p.shareRead(t, path, "alice")["people"]; ok {
+		t.Fatalf("with Teams off the owner's read answers people = %v", got)
+	}
+}
