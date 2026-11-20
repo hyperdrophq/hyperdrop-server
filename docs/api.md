@@ -1917,14 +1917,14 @@ Every public read of a share passes the same gate:
 - **Links off** (1.8, the share's `linksOff`): decided after the share is known to exist and not
   to have expired (an expired share stays a `404`) and before the password, so a protected share
   never shows its form and a right password sets no cookie. Every page route, file links
-  included, answers `503` with one page, "Link temporarily disabled", that names nothing (no id,
+  included, answers `503` with one page, "Public link temporarily disabled", that names nothing (no id,
   share name or file name), with `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, no
   link-preview card and no visit counted; the picture and status routes (`/thumb`, the card
   poster, both status polls) answer `404`. The token (or download ticket) of the owner or of
   someone the share is shared with still reads it on `/download`, and a **grant cookie** (below)
   reads it on every route of that share but the card poster; without one, the owner's `/view`
   and `/zip` get the page like anyone's. On a Teams server serving the web client, a share's own
-  page and its password form (never a file link's) add one line, "Shared with you? Open it in
+  page and its password form (never a file link's) add one line, "Shared with you in your team? Open it in
   HyperDrop", linking `https://<domain>/app/shared/<id>`.
 - **No password**: served.
 - **Password**: the request needs one of

@@ -402,7 +402,7 @@ func (h *handler) openShare(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"url": page})
 }
 
-// sharedWithYouURL is the address the "Shared with you?" line of the
+// sharedWithYouURL is the address the "Shared with you in your team?" line of the
 // password form and the links-off page links to, /app/shared/<id> on the
 // app origin, or "" when the line is not shown: Teams is off, the web
 // client is not served, or the page answers for no share id of its own (a

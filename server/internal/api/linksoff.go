@@ -11,7 +11,7 @@ var linksOffTmpl = page("links-off", "linksoff.html")
 // names nothing (no name, no file, no Open Graph card), so it is the same for
 // a share's own routes and its file links, open or protected, and a stranger
 // holding a link learns only that the link is off. On a Teams server serving
-// the web client, a share's own routes add one line, "Shared with you? Open
+// the web client, a share's own routes add one line, "Shared with you in your team? Open
 // it in HyperDrop", linking open (sharedWithYouURL): the share's id the
 // visitor's address already holds, on the web client's page that opens it
 // for a person it is shared with; open is "" for no line. 503 rather than

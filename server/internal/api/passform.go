@@ -510,7 +510,7 @@ func (h *handler) passwordFormAction(r *http.Request, id string) string {
 // renderPasswordForm is also what a link unfurler sees for a protected
 // share, so it carries the deliberately blank "Password-protected" card:
 // the share's name stays behind the password. A share's form, never an
-// inbox's, carries the "Shared with you?" line where sharedWithYouURL
+// inbox's, carries the "Shared with you in your team?" line where sharedWithYouURL
 // answers one.
 func (h *handler) renderPasswordForm(w http.ResponseWriter, r *http.Request, sh shareView, next, errMsg string, code int) {
 	// The form is a page response: the browser that answers it carries the

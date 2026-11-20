@@ -333,7 +333,7 @@ const (
 // refuseGate answers a refused outcome: the links-off page on a page route,
 // a plain 404 for everything else (gateMissing, and every refusal of a route
 // that answers a picture or JSON, page=false). The links-off page of a
-// route that names its share by id carries the "Shared with you?" line
+// route that names its share by id carries the "Shared with you in your team?" line
 // (sharedWithYouURL); a file link's names no share and carries none.
 func (h *handler) refuseGate(w http.ResponseWriter, r *http.Request, o gateOutcome, page bool) {
 	if o == gateLinksOff && page {

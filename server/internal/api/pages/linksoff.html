@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 {{template "favicon"}}
-<title>Link temporarily disabled</title>
+<title>Public link temporarily disabled</title>
 <meta name="robots" content="noindex">
 <style>
   :root {
@@ -32,10 +32,10 @@
 <body>
 <main class="card">
   {{template "mark" 44}}
-  <h1>Link temporarily disabled</h1>
-  <p class="note">The owner has temporarily disabled this link. Nothing has been deleted: check back later, or ask the person who sent you the link.</p>
+  <h1>Public link temporarily disabled</h1>
+  <p class="note">The owner has temporarily disabled this public link. Nothing has been deleted: check back later, or ask the person who sent you the link.</p>
 {{- if .Open}}
-  <p class="note">Shared with you? <a href="{{.Open}}">Open it in HyperDrop</a></p>
+  <p class="note">Shared with you in your team? <a href="{{.Open}}">Open it in HyperDrop</a></p>
 {{- end}}
 </main>
 <footer>{{template "mark" 14}}<span>Shared with <strong><a class="brand-link" href="https://gethyperdrop.com" rel="noopener">HyperDrop</a></strong></span></footer>

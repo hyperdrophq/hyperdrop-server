@@ -313,7 +313,7 @@ func TestTheOwnerOpensTheirOwnLinksOffShare(t *testing.T) {
 
 // With Teams off there is no sharing with people: the open route answers
 // teams-off, and a signed-in navigation, the owner's own included, gets
-// exactly what anyone gets, with no "Shared with you?" line.
+// exactly what anyone gets, with no "Shared with you in your team?" line.
 func TestOpenIsOffOnASimpleServer(t *testing.T) {
 	g := newGrantFix(t, "s3cret-share", false)
 	app, file := g.opened(t)
