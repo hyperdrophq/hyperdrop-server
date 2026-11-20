@@ -938,7 +938,7 @@ func TestTheAnnouncementNamesTheSignInPage(t *testing.T) {
 	unmarshal(t, s.admin(t, "GET", providerPath(id, "/announcement"), ""), &out)
 	for _, want := range []string{webAppHost, "https://" + webAppHost + "/app/sign-in",
 		// The two buttons the sign-in page shows, named as the page names them.
-		"choose Continue with " + providerLabel + ".",
+		"now works with Slack.", "choose Continue with Slack.",
 		"Already have a HyperDrop account? Choose I already have an account."} {
 		if !strings.Contains(out.Text, want) {
 			t.Fatalf("the announcement %q lacks %q", out.Text, want)

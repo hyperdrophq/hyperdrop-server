@@ -151,21 +151,31 @@ func providerName(p metadb.LoginProvider) string {
 	return providerKindNames[p.Kind]
 }
 
-// pickMessage is the message a picked person is sent.
-func pickMessage(name, server, provider, signIn string) string {
+// pickMessage is the message a picked person is sent: the sign-in link, the
+// account it takes named by the workspace's label and the login's kind
+// ("your Acme Slack account", or "your Slack account" for a login without a
+// label), and how the apps sign in, by the button they show.
+func pickMessage(name, server string, p metadb.LoginProvider, signIn string) string {
 	greeting := "Hi"
 	if name != "" {
 		greeting += " " + name
 	}
-	return greeting + ", you can now sign in to " + server + " with your " + provider + " account: " + signIn +
-		"\nTo use HyperDrop on your phone too, sign in on a computer first and choose Sign In a Phone."
+	kind := providerKindNames[p.Kind]
+	account := kind
+	if p.Label != "" && p.Label != kind {
+		account = p.Label + " " + kind
+	}
+	return greeting + ", you can now sign in to " + server + " with your " + account + " account: " + signIn +
+		"\nIn the HyperDrop app on your phone or computer, enter " + server +
+		" as the server address and choose Continue with " + kind + "."
 }
 
 // announcementText is what an administrator posts to the company when the
-// login creates accounts on its own.
-func announcementText(server, provider, signIn string) string {
-	return "Our HyperDrop server " + server + " now works with " + provider + ". Open " + signIn +
-		" and choose Continue with " + provider + ". Already have a HyperDrop account? Choose I already have an account."
+// login creates accounts on its own, naming the login by its kind as the
+// sign-in button does.
+func announcementText(server, kind, signIn string) string {
+	return "Our HyperDrop server " + server + " now works with " + kind + ". Open " + signIn +
+		" and choose Continue with " + kind + ". Already have a HyperDrop account? Choose I already have an account."
 }
 
 // setupRequest is the text an administrator sends whoever creates the

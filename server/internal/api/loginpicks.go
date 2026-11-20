@@ -382,7 +382,7 @@ func (h *handler) sendPickMessage(ctx context.Context, s *slack.Slack, p metadb.
 	if !claimed {
 		return false, errPickClaimed
 	}
-	if err := s.Message(ctx, k.Subject, pickMessage(k.DisplayName, server, providerName(p), signIn)); err != nil {
+	if err := s.Message(ctx, k.Subject, pickMessage(k.DisplayName, server, p, signIn)); err != nil {
 		log.Printf("company login %s: the sign-in message to a picked person was not sent: %v", p.ID, err)
 		if rerr := h.db.ReleasePickMessage(p.ID, k.Subject, claim); rerr != nil {
 			log.Printf("company login %s: giving back a message claim: %v", p.ID, rerr)
@@ -529,5 +529,5 @@ func (h *handler) providerAnnouncement(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"text": announcementText(serverName(base), providerName(p), signInURL(base))})
+	writeJSON(w, http.StatusOK, map[string]string{"text": announcementText(serverName(base), providerKindNames[p.Kind], signInURL(base))})
 }
