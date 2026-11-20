@@ -12,7 +12,9 @@ import (
 // sign_in_method is 'provider'.
 
 // SignInMethodProvider is the sign_in_method of a device token an app
-// collected after the person signed in with a company login in the browser.
+// collected after the person signed in with a company login in the browser,
+// and of a web session a company login signed in (MintWebSessionForIdentity,
+// CreateBoundAccount).
 const SignInMethodProvider = "provider"
 
 // MintProviderSignIn mints the device token of an app signed in through the

@@ -193,34 +193,63 @@ func (db *DB) UnbindIdentity(username string) error {
 }
 
 // RecordCheck stores the provider's answer about the subject's membership,
-// stamped now, or answers ErrNoSuchIdentity. With revoke it also deletes every
-// token and web session of the bound account and adds 1 to the grant_gen of
-// every share the account reaches, in the same transaction; the account stays
-// active, so its share links keep serving and its grants stay.
+// stamped now, or answers ErrNoSuchIdentity. With revoke it also signs the
+// bound account out as recordCheckTx does, in the same transaction; the
+// account stays active, so its share links keep serving and its grants stay.
 func (db *DB) RecordCheck(providerID, subject, status string, revoke bool, now time.Time) error {
-	return db.write(func(tx *sql.Tx) error { return recordCheckTx(tx, providerID, subject, status, revoke, now) })
+	return db.write(func(tx *sql.Tx) error {
+		_, err := recordCheckTx(tx, providerID, subject, status, revoke, now)
+		return err
+	})
 }
 
 // recordCheckTx is RecordCheck inside the caller's transaction, the one
 // place a membership answer is stored and a leaver signed out: RecordCheck
-// and RecordChecks both run it. Passwords, roles, shares and grants are left
-// as they are, an administrator's included.
-func recordCheckTx(tx *sql.Tx, providerID, subject, status string, revoke bool, now time.Time) error {
+// and RecordChecks both run it. The answer is always stored. With revoke it
+// ends what the login gave the account: every token and web session of an
+// ordinary account, and of an administrator only those the company login
+// signed in (sign_in_method 'provider'), since an administrator keeps a
+// password to get in without the login; a device or browser another device
+// approved stays, as only a token's own method decides. When there is any
+// such row it deletes them, adds 1 to the grant_gen of every share the
+// account reaches, and answers true; with none there is nothing to end, so
+// nothing more is written and it answers false (a grant cookie dies with
+// its session, so no cookie is left to end either). Passwords, roles,
+// shares and grants are left as they are.
+func recordCheckTx(tx *sql.Tx, providerID, subject, status string, revoke bool, now time.Time) (ended bool, err error) {
 	id, err := identityWhere(tx, `provider_id = ? AND subject = ?`, providerID, subject)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if _, err := tx.Exec(`UPDATE user_identities SET last_check = ?, last_check_at = ? WHERE provider_id = ? AND subject = ?`,
 		status, toNS(now), providerID, subject); err != nil {
-		return err
+		return false, err
 	}
 	if !revoke {
-		return nil
+		return false, nil
+	}
+	ends := `username = ?1 AND (NOT EXISTS (SELECT 1 FROM users WHERE username = ?1 AND role = ?2) OR sign_in_method IS ?3)`
+	var held bool
+	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM tokens WHERE `+ends+`)`, id.Username, RoleAdmin,
+		SignInMethodProvider).Scan(&held); err != nil {
+		return false, err
+	}
+	if !held {
+		return false, nil
 	}
 	if err := bumpGrantGensOf(tx, id.Username); err != nil {
-		return err
+		return false, err
 	}
-	_, err = tx.Exec(`DELETE FROM tokens WHERE username = ?`, id.Username)
+	if _, err := tx.Exec(`DELETE FROM tokens WHERE `+ends, id.Username, RoleAdmin, SignInMethodProvider); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// stampProviderSession marks the web session raw as one the company login
+// signed in. Runs inside tx.
+func stampProviderSession(tx *sql.Tx, raw string) error {
+	_, err := tx.Exec(`UPDATE tokens SET sign_in_method = ? WHERE sha256 = ?`, SignInMethodProvider, WebSessionHash(raw))
 	return err
 }
 
@@ -309,7 +338,8 @@ type IdentitySignIn struct {
 // and, with s.StartID set, that start still exists, deleted here before the
 // session is minted (ErrLoginExpired). Any refusal leaves everything as it
 // was, so a wrong code keeps the start for another try and a recovery code
-// sent with a start already spent stays unspent.
+// sent with a start already spent stays unspent. The session's
+// sign_in_method is SignInMethodProvider.
 func (db *DB) MintWebSessionForIdentity(s IdentitySignIn, now time.Time) (u User, raw string, err error) {
 	err = db.write(func(tx *sql.Tx) error {
 		id, err := identityWhere(tx, `provider_id = ? AND subject = ?`, s.ProviderID, s.Subject)
@@ -337,6 +367,9 @@ func (db *DB) MintWebSessionForIdentity(s IdentitySignIn, now time.Time) (u User
 			}
 		}
 		if raw, err = mintWebSessionTx(tx, s.Username, s.Label, s.Keep, now, now); err != nil {
+			return err
+		}
+		if err := stampProviderSession(tx, raw); err != nil {
 			return err
 		}
 		u, err = scanUser(tx, s.Username)
@@ -427,8 +460,8 @@ type NewWebSession struct {
 //     within 32 characters);
 //   - the account is a user with the quota, holding ProviderPasswordMarker;
 //   - the account joins the provider's default groups (joinDefaultGroups);
-//   - with Session set, a web session is minted and its raw value answered
-//     ("" otherwise).
+//   - with Session set, a web session marked SignInMethodProvider is minted
+//     and its raw value answered ("" otherwise).
 //
 // Two finishes of one sign-in serialize on the write transaction, so exactly
 // one creates the account.
@@ -475,6 +508,9 @@ func (db *DB) CreateBoundAccount(a NewBoundAccount, now time.Time) (u User, rawS
 		}
 		if a.Session != nil {
 			if rawSession, err = mintWebSessionTx(tx, name, a.Session.Label, a.Session.Keep, now, now); err != nil {
+				return err
+			}
+			if err := stampProviderSession(tx, rawSession); err != nil {
 				return err
 			}
 		}

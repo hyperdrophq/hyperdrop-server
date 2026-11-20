@@ -1381,9 +1381,11 @@ func TestThePreviousReleaseServesProviderSignIns(t *testing.T) {
 
 // A volume holding the daily sync's state (runs in login_syncs, a pick
 // marked left, a group following a user group with its last sync and error)
-// is served by the previous release: it lists the accounts, creates and
-// renames a share and deletes a member of the following group, and this tree
-// reads every sync row back unchanged and syncs the group again.
+// and a web session the company login signed in (sign_in_method 'provider')
+// is served by the previous release: it lists the accounts, authenticates
+// and lists that session, creates and renames a share and deletes a member
+// of the following group, and this tree reads every sync row and the
+// session's row back unchanged and syncs the group again.
 func TestThePreviousReleaseServesSyncState(t *testing.T) {
 	dir := t.TempDir()
 	db, err := Open(dir)
@@ -1437,6 +1439,15 @@ func TestThePreviousReleaseServesSyncState(t *testing.T) {
 	if _, err := db.StartSync(p.ID, loginNow.Add(2*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U-alice", Username: "alice"}, false, loginNow); err != nil {
+		t.Fatal(err)
+	}
+	signedIn := time.Now()
+	_, rawWeb, err := db.MintWebSessionForIdentity(IdentitySignIn{ProviderID: p.ID, Subject: "U-alice", Username: "alice",
+		Label: "Firefox"}, signedIn)
+	if err != nil {
+		t.Fatal(err)
+	}
 	rows := func(db *DB) []string {
 		t.Helper()
 		var out []string
@@ -1444,6 +1455,7 @@ func TestThePreviousReleaseServesSyncState(t *testing.T) {
 			`SELECT quote(provider_id)||quote(started_at)||quote(finished_at)||quote(complete)||quote(members)||quote(signed_out)||quote(picks_left)||quote(error) FROM login_syncs ORDER BY started_at`,
 			`SELECT quote(provider_id)||quote(subject)||quote(picked_at)||quote(messaged_at)||quote(left_at) FROM login_picks ORDER BY subject`,
 			`SELECT quote(id)||quote(name)||quote(provider_id)||quote(external_id)||quote(external_label)||quote(synced_at)||quote(sync_error) FROM groups ORDER BY id`,
+			`SELECT quote(id)||quote(username)||quote(sha256)||quote(label)||quote(created_at)||quote(kind)||quote(sign_in_method)||quote(expires_at) FROM tokens WHERE username = 'alice'`,
 		} {
 			r, err := db.w.Query(q)
 			if err != nil {
@@ -1458,8 +1470,8 @@ func TestThePreviousReleaseServesSyncState(t *testing.T) {
 			}
 			r.Close()
 		}
-		if len(out) != 5 {
-			t.Fatalf("read %d rows, want two runs, two picks and the group", len(out))
+		if len(out) != 6 {
+			t.Fatalf("read %d rows, want two runs, two picks, the group and alice's session", len(out))
 		}
 		return out
 	}
@@ -1474,6 +1486,13 @@ func TestThePreviousReleaseServesSyncState(t *testing.T) {
 	}
 	if users, err := prev.Users(); err != nil || len(users) != 3 {
 		t.Fatalf("server %s lists %d accounts: %v", prevrelease.Version, len(users), err)
+	}
+	got, tok, err := prev.UserByWebSession(rawWeb, prevrelease.ClientInfo{}, signedIn.Add(time.Minute), false)
+	if err != nil || got.Username != "alice" || tok.Kind != prevrelease.TokenKindWeb || tok.SignInMethod != "provider" {
+		t.Fatalf("server %s authenticates the company login's web session as %q, %+v: %v", prevrelease.Version, got.Username, tok, err)
+	}
+	if listed, err := prev.User("alice"); err != nil || len(listed.Tokens) != 1 || listed.Tokens[0].SignInMethod != "provider" {
+		t.Fatalf("server %s lists alice's sessions as %+v: %v", prevrelease.Version, listed.Tokens, err)
 	}
 	share, err := prev.CreateShare(prevrelease.CreateOptions{Name: "Notes", Owner: "alice",
 		Files: []prevrelease.PendingFile{{Path: "notes.txt", Size: 2}}})
@@ -1501,11 +1520,14 @@ func TestThePreviousReleaseServesSyncState(t *testing.T) {
 	if n := countRows(t, db, `SELECT count(*) FROM pragma_foreign_key_check`); n != 0 {
 		t.Fatalf("foreign_key_check: %d dangling", n)
 	}
-	got, err := db.Group(g.ID)
+	if u, _, err := db.UserByWebSession(rawWeb, ClientInfo{}, signedIn.Add(2*time.Minute), false); err != nil || u.Username != "alice" {
+		t.Fatalf("this tree authenticates the session after the rollback as %q: %v", u.Username, err)
+	}
+	grp, err := db.Group(g.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.ProviderID != p.ID || got.ExternalID != "T1/S1" || got.ExternalLabel != "@design" || got.SyncedAt == nil ||
+	if got := grp; got.ProviderID != p.ID || got.ExternalID != "T1/S1" || got.ExternalLabel != "@design" || got.SyncedAt == nil ||
 		!got.SyncedAt.Equal(loginNow.Add(time.Hour)) || got.SyncError != "the user group is gone" || got.Members != 1 {
 		t.Fatalf("the following group after the rollback = %+v", got)
 	}

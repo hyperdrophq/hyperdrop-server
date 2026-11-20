@@ -316,6 +316,10 @@ func TestRemovingAGrantBumpsTheGeneration(t *testing.T) {
 		{"the grantee revoked by the company login", func(t *testing.T, x setup) error {
 			p := newProvider(t, x.db)
 			execRaw(t, x.db, `INSERT INTO user_identities(provider_id, subject, username, bound_at) VALUES(?, 'U-bob', 'bob', 1)`, p.ID)
+			// A revoke ends something only when the account is signed in somewhere.
+			if _, err := x.db.MintWebSession("bob", "Safari", false, time.Now()); err != nil {
+				return err
+			}
 			return x.db.RecordCheck(p.ID, "U-bob", "deactivated", true, at)
 		}, ""},
 	}

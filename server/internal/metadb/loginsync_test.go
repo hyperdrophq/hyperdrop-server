@@ -104,15 +104,15 @@ func TestRecordChecksLeavesAdminPasswords(t *testing.T) {
 	}
 	revoked, err := db.RecordChecks(p.ID, []CheckResult{{Subject: "U-root", Status: "guest"}, {Subject: "U-anna", Status: "guest"}},
 		loginNow.Add(time.Hour))
-	if err != nil || revoked != 2 {
-		t.Fatalf("RecordChecks = %d, %v", revoked, err)
+	if err != nil || revoked != 1 {
+		t.Fatalf("RecordChecks = %d, %v; want anna alone signed out", revoked, err)
 	}
 	u, err := db.User("root")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if u.PasswordHash != admin.PasswordHash || !u.IsAdmin() || len(u.Tokens) != 0 {
-		t.Fatalf("the administrator after the check: password kept %v, admin %v, %d tokens",
+	if u.PasswordHash != admin.PasswordHash || !u.IsAdmin() || len(u.Tokens) != 2 {
+		t.Fatalf("the administrator after the check: password kept %v, admin %v, %d tokens; want both sessions the login did not sign in kept",
 			u.PasswordHash == admin.PasswordHash, u.IsAdmin(), len(u.Tokens))
 	}
 	if u, err := db.User("anna"); err != nil || !u.SlackOnly() || len(u.Tokens) != 0 {
@@ -283,5 +283,191 @@ func TestSyncHistoryKeepsSixty(t *testing.T) {
 	}
 	if err := db.FinishSync(SyncRun{ProviderID: p.ID, StartedAt: loginNow.Add(-time.Hour)}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("finishing a run that was never started = %v, want ErrNotFound", err)
+	}
+}
+
+func TestALeaverIsSignedOutOnce(t *testing.T) {
+	db := teamsServer(t, true)
+	p := newProvider(t, db)
+	for _, n := range []string{"bob", "carol"} {
+		if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U-" + n, Username: n}, true, loginNow); err != nil {
+			t.Fatal(err)
+		}
+	}
+	signedIn(t, db, "bob")
+	s := mustShare(t, db, CreateOptions{Name: "plans", Owner: "root"})
+	grantToGroup(t, db, s.ID, EveryoneID)
+	gone := []CheckResult{{Subject: "U-bob", Status: "deactivated"}, {Subject: "U-carol", Status: "deactivated"}}
+
+	first := loginNow.Add(time.Hour)
+	revoked, err := db.RecordChecks(p.ID, gone, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if revoked != 1 || grantGen(t, db, s.ID) != 1 || providerTokenCount(t, db, "bob") != 0 {
+		t.Fatalf("first run: revoked %d, grant_gen %d, bob holds %d; want bob alone signed out, carol (signed in nowhere) not counted",
+			revoked, grantGen(t, db, s.ID), providerTokenCount(t, db, "bob"))
+	}
+	if id, err := db.IdentityOf("carol"); err != nil || id.LastCheck != "deactivated" || id.LastCheckAt == nil || !id.LastCheckAt.Equal(first) {
+		t.Fatalf("the leaver signed in nowhere is not recorded: %+v, %v", id, err)
+	}
+
+	second := loginNow.Add(25 * time.Hour)
+	revoked, err = db.RecordChecks(p.ID, gone, second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if revoked != 0 || grantGen(t, db, s.ID) != 1 {
+		t.Fatalf("second run: revoked %d, grant_gen %d; want nothing ended again", revoked, grantGen(t, db, s.ID))
+	}
+	for _, n := range []string{"bob", "carol"} {
+		if id, err := db.IdentityOf(n); err != nil || id.LastCheckAt == nil || !id.LastCheckAt.Equal(second) {
+			t.Fatalf("%s's check did not move on the second run: %+v, %v", n, id, err)
+		}
+	}
+}
+
+func TestAnUnfinishedRunCountsTowardTheSixty(t *testing.T) {
+	db := openTest(t)
+	p := newProvider(t, db)
+	for i := range 70 {
+		if _, err := db.StartSync(p.ID, loginNow.Add(time.Duration(i)*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := countRows(t, db, `SELECT count(*) FROM login_syncs`); n != 60 {
+		t.Fatalf("%d runs kept after 70 that never finished, want 60", n)
+	}
+	runs, err := db.SyncRuns(p.ID, 0)
+	if err != nil || len(runs) != 60 || !runs[59].StartedAt.Equal(loginNow.Add(10*time.Hour)) {
+		t.Fatalf("SyncRuns = %d runs, %v", len(runs), err)
+	}
+}
+
+// methods maps each of name's tokens to "<kind>/<sign_in_method>".
+func methods(t *testing.T, db *DB, name string) []string {
+	t.Helper()
+	u, err := db.User(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, tok := range u.Tokens {
+		out = append(out, tok.Kind+"/"+tok.SignInMethod)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func TestALeaverAdminLosesOnlyWhatTheLoginSignedIn(t *testing.T) {
+	db := teamsServer(t, true)
+	p := provisioned(t, db)
+	if _, err := db.SetProviderEnabled(p.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	root, err := db.User("root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U-root", Username: "root"}, true, loginNow); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if _, err := db.MintWebSessionIfPasswordIs("root", "Safari", root.PasswordHash, "", false, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.MintToken("root", "Mac"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := db.MintWebSessionForIdentity(IdentitySignIn{ProviderID: p.ID, Subject: "U-root", Username: "root", Label: "Firefox"}, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := db.MintProviderSignIn("root", p.ID, "U-root", "Laptop", "macos", now); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := methods(t, db, "root"), []string{"/", "/provider", "web/password", "web/provider"}; !slices.Equal(got, want) {
+		t.Fatalf("root's tokens = %q, want %q", got, want)
+	}
+	g := mustGroup(t, db, "Admins", "root")
+	s := mustShare(t, db, CreateOptions{Name: "plans", Owner: "alice"})
+	grantToGroup(t, db, s.ID, g.ID)
+
+	revoked, err := db.RecordChecks(p.ID, []CheckResult{{Subject: "U-root", Status: "deactivated"}}, loginNow.Add(time.Hour))
+	if err != nil || revoked != 1 {
+		t.Fatalf("RecordChecks = %d, %v; want the administrator counted once", revoked, err)
+	}
+	if got, want := methods(t, db, "root"), []string{"/", "web/password"}; !slices.Equal(got, want) {
+		t.Fatalf("root's tokens after the check = %q, want the password ones %q", got, want)
+	}
+	if n := grantGen(t, db, s.ID); n != 1 {
+		t.Fatalf("grant_gen = %d, want 1", n)
+	}
+	if u, err := db.User("root"); err != nil || u.PasswordHash != root.PasswordHash || !u.IsAdmin() {
+		t.Fatalf("the administrator's password or role changed: %v", err)
+	}
+}
+
+func TestALeaverAdminWithOnlyPasswordSessionsKeepsThem(t *testing.T) {
+	db := teamsServer(t, true)
+	p := newProvider(t, db)
+	root, err := db.User("root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U-root", Username: "root"}, true, loginNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.MintWebSessionIfPasswordIs("root", "Safari", root.PasswordHash, "", false, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.MintToken("root", "Mac"); err != nil {
+		t.Fatal(err)
+	}
+	g := mustGroup(t, db, "Admins", "root")
+	s := mustShare(t, db, CreateOptions{Name: "plans", Owner: "alice"})
+	grantToGroup(t, db, s.ID, g.ID)
+	when := loginNow.Add(time.Hour)
+	revoked, err := db.RecordChecks(p.ID, []CheckResult{{Subject: "U-root", Status: "deactivated"}}, when)
+	if err != nil || revoked != 0 {
+		t.Fatalf("RecordChecks = %d, %v; want nothing ended", revoked, err)
+	}
+	if got := methods(t, db, "root"); len(got) != 2 || grantGen(t, db, s.ID) != 0 {
+		t.Fatalf("root's tokens = %q, grant_gen %d; want both kept and no bump", got, grantGen(t, db, s.ID))
+	}
+	if id, err := db.IdentityOf("root"); err != nil || id.LastCheck != "deactivated" || id.LastCheckAt == nil || !id.LastCheckAt.Equal(when) {
+		t.Fatalf("the administrator's check is not recorded: %+v, %v", id, err)
+	}
+}
+
+func TestACompanyLoginWebSessionIsStampedAndEnds(t *testing.T) {
+	db := teamsServer(t, true)
+	p := newProvider(t, db)
+	u, raw, err := db.CreateBoundAccount(NewBoundAccount{ProviderID: p.ID,
+		Identity: Identity{Subject: "U-new", DisplayName: "Nina New"}, Session: &NewWebSession{Label: "Safari"}}, time.Now())
+	if err != nil || raw == "" {
+		t.Fatalf("CreateBoundAccount = %v, session %q", err, raw)
+	}
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U-bob", Username: "bob"}, true, loginNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := db.MintWebSessionForIdentity(IdentitySignIn{ProviderID: p.ID, Subject: "U-bob", Username: "bob", Label: "Firefox"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.MintToken("bob", "Mac"); err != nil {
+		t.Fatal(err)
+	}
+	if got := methods(t, db, u.Username); !slices.Equal(got, []string{"web/provider"}) {
+		t.Fatalf("the new account's session = %q, want web/provider", got)
+	}
+	if got := methods(t, db, "bob"); !slices.Equal(got, []string{"/", "web/provider"}) {
+		t.Fatalf("bob's tokens = %q", got)
+	}
+	revoked, err := db.RecordChecks(p.ID, []CheckResult{{Subject: "U-new", Status: "deactivated"}, {Subject: "U-bob", Status: "guest"}},
+		loginNow.Add(time.Hour))
+	if err != nil || revoked != 2 {
+		t.Fatalf("RecordChecks = %d, %v", revoked, err)
+	}
+	if n := providerTokenCount(t, db, u.Username) + providerTokenCount(t, db, "bob"); n != 0 {
+		t.Fatalf("%d tokens left; an ordinary account loses every one", n)
 	}
 }

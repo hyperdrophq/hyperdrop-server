@@ -44,8 +44,10 @@ var checkRevokes = map[string]bool{
 }
 
 // StartSync records a run of the provider's sync started at now and answers
-// it: ErrNoSuchProvider for an unknown provider, ErrConflict when a run of
-// the provider already started at that same instant.
+// it, keeping only the provider's newest syncRunsKept runs by start (runs
+// that never finished count): ErrNoSuchProvider for an unknown provider,
+// ErrConflict when a run of the provider already started at that same
+// instant.
 func (db *DB) StartSync(providerID string, now time.Time) (SyncRun, error) {
 	run := SyncRun{ProviderID: providerID, StartedAt: fromNS(toNS(now))}
 	err := db.write(func(tx *sql.Tx) error {
@@ -62,7 +64,7 @@ func (db *DB) StartSync(providerID string, now time.Time) (SyncRun, error) {
 		} else if n == 0 {
 			return ErrConflict
 		}
-		return nil
+		return pruneSyncRuns(tx, providerID)
 	})
 	if err != nil {
 		return SyncRun{}, err
@@ -71,8 +73,9 @@ func (db *DB) StartSync(providerID string, now time.Time) (SyncRun, error) {
 }
 
 // FinishSync stores the outcome of the run its ProviderID and StartedAt name
-// (ErrNotFound when no such run is kept, as after its login was deleted), and
-// keeps only the provider's newest syncRunsKept runs by start.
+// (ErrNotFound when no such run is kept: its login was deleted, or newer runs
+// pushed it out), and keeps only the provider's newest syncRunsKept runs by
+// start.
 func (db *DB) FinishSync(run SyncRun) error {
 	return db.write(func(tx *sql.Tx) error {
 		res, err := tx.Exec(`UPDATE login_syncs SET finished_at = ?, complete = ?, members = ?, signed_out = ?,
@@ -87,15 +90,22 @@ func (db *DB) FinishSync(run SyncRun) error {
 		} else if n == 0 {
 			return notFound("sync run")
 		}
-		_, err = tx.Exec(`DELETE FROM login_syncs WHERE provider_id = ?1 AND started_at NOT IN
-			(SELECT started_at FROM login_syncs WHERE provider_id = ?1 ORDER BY started_at DESC LIMIT ?2)`,
-			run.ProviderID, syncRunsKept)
-		return err
+		return pruneSyncRuns(tx, run.ProviderID)
 	})
 }
 
-// SyncRuns answers up to limit of the provider's kept runs, newest first;
-// limit 0 or less answers every kept run. An unknown provider has none.
+// pruneSyncRuns deletes the provider's runs beyond its newest syncRunsKept
+// by start. Runs inside tx.
+func pruneSyncRuns(tx *sql.Tx, providerID string) error {
+	_, err := tx.Exec(`DELETE FROM login_syncs WHERE provider_id = ?1 AND started_at NOT IN
+		(SELECT started_at FROM login_syncs WHERE provider_id = ?1 ORDER BY started_at DESC LIMIT ?2)`,
+		providerID, syncRunsKept)
+	return err
+}
+
+// SyncRuns answers up to limit of the provider's kept runs, finished or not,
+// newest first by start; limit 0 or less answers every kept run, at most
+// syncRunsKept. An unknown provider has none.
 func (db *DB) SyncRuns(providerID string, limit int) (out []SyncRun, err error) {
 	if limit <= 0 {
 		limit = syncRunsKept
@@ -143,12 +153,14 @@ func (db *DB) IdentitiesOf(providerID string) (out []Identity, err error) {
 }
 
 // RecordChecks records each answer as RecordCheck does, stamped now, in
-// transactions of at most checkBatch answers, and answers how many signed
-// someone out. An answer whose status checkRevokes does not know changes
+// transactions of at most checkBatch answers, and answers how many accounts
+// it signed out. An answer whose status checkRevokes does not know changes
 // nothing, and one for a subject no longer bound at the provider is skipped.
 // A member is recorded; any other known status is recorded and signs the
-// account out (RecordCheck with revoke). When a transaction fails, the
-// batches before it stay written and revoked counts them.
+// account out (recordCheckTx with revoke), counted only when that ended
+// something, so a leaver signed out on an earlier run is recorded again and
+// not counted. When a transaction fails, the batches before it stay written
+// and revoked counts them.
 func (db *DB) RecordChecks(providerID string, rs []CheckResult, now time.Time) (revoked int, err error) {
 	for start := 0; start < len(rs); start += checkBatch {
 		batch := rs[start:min(start+checkBatch, len(rs))]
@@ -160,14 +172,14 @@ func (db *DB) RecordChecks(providerID string, rs []CheckResult, now time.Time) (
 				if !known {
 					continue
 				}
-				err := recordCheckTx(tx, providerID, r.Subject, r.Status, revoke, now)
+				ended, err := recordCheckTx(tx, providerID, r.Subject, r.Status, revoke, now)
 				if errors.Is(err, ErrNoSuchIdentity) {
 					continue
 				}
 				if err != nil {
 					return err
 				}
-				if revoke {
+				if ended {
 					n++
 				}
 			}

@@ -50,7 +50,7 @@ CREATE TABLE tokens (                            -- device tokens; the raw token
   expires_at      INTEGER,                       -- a web session ends at this instant whatever its use; NULL on a device token; ADDITIVE at stamp 1 (additive.go)
   elevated_until  INTEGER,                       -- a web session may make admin changes until this instant; NULL = never; ADDITIVE at stamp 1 (additive.go)
   keep            INTEGER,                       -- 1 = a web session kept on the signer's own computer, sliding; ADDITIVE at stamp 1 (additive.go)
-  sign_in_method  TEXT,                          -- 'phone' = a computer a signed-in phone approved (desktopsignin.go); 'approved' = a browser or phone another device approved; 'password' = a web session the password signed in; 'provider' = an app a company login signed in through the browser (providersignin.go); NULL = any other sign-in; ADDITIVE at stamp 1 (additive.go)
+  sign_in_method  TEXT,                          -- 'phone' = a computer a signed-in phone approved (desktopsignin.go); 'approved' = a browser or phone another device approved; 'password' = a web session the password signed in; 'provider' = a device token or web session the company login signed in (providersignin.go, identities.go); NULL = any other sign-in; ADDITIVE at stamp 1 (additive.go)
   approved_by_label TEXT                         -- the approving device's label at the approval, or for an app a company login signed in by a typed code who approved it (MintProviderSignInAs); kept after that device goes; NULL = none; ADDITIVE at stamp 1 (additive.go)
 ) STRICT, WITHOUT ROWID;
 
