@@ -962,3 +962,121 @@ func TestASignInDuringTheReadOutlivesTheListing(t *testing.T) {
 	}
 	checkedAt(t, f, s.id, "U7", "member", now.Add(time.Second))
 }
+
+// funcDirectory is a directory whose sweep runs during before answering
+// listing.
+type funcDirectory struct {
+	during  func()
+	listing companylogin.SweepResult
+}
+
+func (d funcDirectory) Sweep(context.Context) companylogin.SweepResult {
+	d.during()
+	return d.listing
+}
+
+// A web sign-in through the company login while a sync reads the directory
+// records the member answer it got, so the sync's older listing, which
+// lacks that person, signs nothing of theirs out.
+func TestAWebSignInDuringASweepKeepsItsSession(t *testing.T) {
+	s := boundSlackFlow(t)
+	f := s.f
+	p, err := f.db.LoginProvider(s.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now().Add(-time.Millisecond)
+	var session string
+	dir := funcDirectory{
+		during: func() {
+			rec, _ := s.signIn(t, anna.ID, false)
+			landsOn(t, rec, "/app/")
+			session = webCookieOf(t, rec)
+		},
+		listing: companylogin.SweepResult{
+			People:  []companylogin.Seen{{Subject: bob.ID, Status: companylogin.StatusMember}},
+			Tenants: []companylogin.TenantCount{{Tenant: slacktest.Team, Pages: 1, Listed: 1, Members: 1, Complete: true}},
+		},
+	}
+	run := f.hd.syncDirectory(context.Background(), p, dir, start)
+	wantRun(t, run, true, "")
+	if run.SignedOut != 0 {
+		t.Fatalf("run %+v signed someone out", run)
+	}
+	if rec := f.req(t, "GET", "/api/web/session", session, ""); rec.Code != http.StatusOK {
+		t.Fatalf("the session made during the sweep = %d %s", rec.Code, rec.Body)
+	}
+	if idn := identityOf(t, f, s.id, anna.ID); idn.LastCheck != "member" || idn.LastCheckAt == nil || !idn.LastCheckAt.After(start) {
+		t.Fatalf("anna's check = %q at %v, want the sign-in's member answer", idn.LastCheck, idn.LastCheckAt)
+	}
+}
+
+// The callback of an app's sign-in records the member answer it got, so the
+// confirm's Yes within deviceRecheckAge does not ask the directory again.
+func TestTheConfirmDoesNotAskAgainRightAfterTheCallback(t *testing.T) {
+	s := boundSlackFlow(t)
+	req := newBrowserSignIn(t, s, loopbackReturn)
+	cookie := s.atConfirm(t, req, anna.ID)
+	asked := len(s.fake.InfoAsked())
+	s.yes(t, cookie, `{"approve":true}`)
+	if n := len(s.fake.InfoAsked()) - asked; n != 0 {
+		t.Fatalf("the Yes asked the directory %d times right after the callback", n)
+	}
+}
+
+// A sign-in the directory refuses records nothing and ends nothing.
+func TestARefusedSignInRecordsNothing(t *testing.T) {
+	s := newSlackFlow(t, false)
+	f := s.f
+	tok := person(t, f, s.id, "gus", guest.ID, true)
+	rec, _ := s.signIn(t, guest.ID, false)
+	landsOn(t, rec, "/app/sign-in?login=not-a-member")
+	checkedAt(t, f, s.id, guest.ID, "", time.Time{})
+	if meCode(t, f, tok) != http.StatusOK {
+		t.Fatal("a refused sign-in signed the person out")
+	}
+	bindTo(t, f, s.id, "alice", anna.ID)
+	rec, cookie := s.start(t, false)
+	back := s.atSlack(t, rec, anna.ID)
+	s.fake.Down(true)
+	landsOn(t, s.callback(t, back, cookie), "/app/sign-in?login=provider-unavailable")
+	checkedAt(t, f, s.id, anna.ID, "", time.Time{})
+}
+
+// A sign-in that makes the identity (a pick's first sign-in, an account
+// made by choice, a connect) records the member answer with it.
+func TestASignInThatBindsRecordsTheAnswer(t *testing.T) {
+	member := func(t *testing.T, s slackFlow, subject string, since time.Time) {
+		t.Helper()
+		idn := identityOf(t, s.f, s.id, subject)
+		if idn.LastCheck != "member" || idn.LastCheckAt == nil || idn.LastCheckAt.Before(since) {
+			t.Fatalf("%s's check = %q at %v, want a member answer from the sign-in", subject, idn.LastCheck, idn.LastCheckAt)
+		}
+	}
+	t.Run("pick", func(t *testing.T) {
+		s := newSlackFlow(t, false)
+		if _, err := s.f.db.PutPick(metadb.Pick{ProviderID: s.id, Subject: bob.ID, PickedBy: metadb.DefaultAdminName, PickedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		since := time.Now()
+		rec, _ := s.signIn(t, bob.ID, false)
+		landsOn(t, rec, "/app/")
+		member(t, s, bob.ID, since)
+	})
+	t.Run("create", func(t *testing.T) {
+		s := newSlackFlow(t, true)
+		since := time.Now()
+		_, cookie := s.signIn(t, anna.ID, false)
+		if rec := s.post(t, "/api/web/login/choose", cookie, `{"create":true}`); rec.Code != http.StatusOK {
+			t.Fatalf("choose create = %d %s", rec.Code, rec.Body)
+		}
+		member(t, s, anna.ID, since)
+	})
+	t.Run("connect", func(t *testing.T) {
+		s := newSlackFlow(t, false)
+		session := s.f.signIn(t, false)
+		since := time.Now()
+		landsOn(t, s.connect(t, session, aliceConnect, anna.ID), "/app/account?connected="+s.id)
+		member(t, s, anna.ID, since)
+	})
+}

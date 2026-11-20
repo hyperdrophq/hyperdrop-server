@@ -133,7 +133,8 @@ func (db *DB) AccountIdentities(names ...string) (out map[string][]AccountIdenti
 // another subject of the provider; binding the same subject to the same
 // account again changes nothing. With dropPassword a non-administrator's
 // password hash becomes ProviderPasswordMarker; an administrator keeps its
-// password. The account's tokens stay.
+// password. The account's tokens stay. An id carrying a membership answer
+// (LastCheckAt set) is bound with it.
 func (db *DB) BindIdentity(id Identity, dropPassword bool, now time.Time) error {
 	return db.write(func(tx *sql.Tx) error {
 		u, err := scanUser(tx, id.Username)
@@ -174,10 +175,17 @@ func (db *DB) BindIdentity(id Identity, dropPassword bool, now time.Time) error 
 	})
 }
 
+// insertIdentity stores the identity id bound at now, with its membership
+// answer when id carries one (LastCheckAt set): a sign-in that asked the
+// directory records the member answer in the binding's transaction.
 func insertIdentity(tx *sql.Tx, id Identity, now time.Time) error {
-	_, err := tx.Exec(`INSERT INTO user_identities(provider_id, subject, username, email, display_name, bound_at)
-		VALUES(?, ?, ?, ?, ?, ?)`, id.ProviderID, id.Subject, id.Username, nullIfEmpty(id.Email), nullIfEmpty(id.DisplayName),
-		toNS(now))
+	var check any
+	if id.LastCheckAt != nil {
+		check = id.LastCheck
+	}
+	_, err := tx.Exec(`INSERT INTO user_identities(provider_id, subject, username, email, display_name, bound_at,
+		last_check_at, last_check) VALUES(?, ?, ?, ?, ?, ?, ?, ?)`, id.ProviderID, id.Subject, id.Username,
+		nullIfEmpty(id.Email), nullIfEmpty(id.DisplayName), toNS(now), toNSPtr(id.LastCheckAt), check)
 	return err
 }
 

@@ -621,7 +621,7 @@ func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 		land(errProviderUnavailable)
 		return
 	}
-	if err := memberNow(ctx, roster, p, idn, st.Purpose); err != nil {
+	if err := h.memberNow(ctx, roster, p, idn, st.Purpose, now); err != nil {
 		land(err)
 		return
 	}
@@ -645,8 +645,15 @@ func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 // memberNow asks the directory of the login p about idn now, for what (a
 // start's purpose, or another word for the log): nil for a member,
 // provider-unavailable when the directory does not answer (logged), and
-// not-a-member for anyone else.
-func memberNow(ctx context.Context, roster companylogin.Roster, p metadb.LoginProvider, idn companylogin.Identity, what string) error {
+// not-a-member for anyone else. A member's answer is recorded at now when
+// idn is bound at p (recordMember), so a daily sync reading the directory
+// meanwhile leaves the person alone (metadb.RecordChecks) and the confirm of
+// an app's sign-in does not ask again (memberAtYes); a person bound later
+// in the sign-in gets the answer with the binding (memberAnswer). Nothing
+// is recorded for any other answer: the sign-in is refused and nothing
+// ends.
+func (h *handler) memberNow(ctx context.Context, roster companylogin.Roster, p metadb.LoginProvider, idn companylogin.Identity,
+	what string, now time.Time) error {
 	status, err := roster.Check(ctx, idn)
 	switch {
 	case status == companylogin.StatusUnknown:
@@ -655,7 +662,25 @@ func memberNow(ctx context.Context, roster companylogin.Roster, p metadb.LoginPr
 	case status != companylogin.StatusMember:
 		return errNotAMember
 	}
+	h.recordMember(p.ID, idn.Subject, now)
 	return nil
+}
+
+// recordMember records a member's answer about subject at the login id,
+// stamped now, when the subject is bound there; a failure is logged, since
+// the sign-in it belongs to stands either way.
+func (h *handler) recordMember(id, subject string, now time.Time) {
+	err := h.db.RecordCheck(id, subject, string(companylogin.StatusMember), false, now)
+	if err != nil && !errors.Is(err, metadb.ErrNoSuchIdentity) {
+		log.Printf("company login %s: recording the membership checked at a sign-in: %v", id, err)
+	}
+}
+
+// memberAnswer is id carrying a member's answer at now, for a binding made
+// right after the directory called the person a member.
+func memberAnswer(id metadb.Identity, now time.Time) metadb.Identity {
+	id.LastCheck, id.LastCheckAt = string(companylogin.StatusMember), &now
+	return id
 }
 
 // finishSignIn signs in the member idn the provider p vouched for, on the
@@ -695,7 +720,7 @@ func (h *handler) finishSignIn(w http.ResponseWriter, r *http.Request, st metadb
 			session = &metadb.NewWebSession{Label: webSignInLabelPrefix + uaSummary(r.UserAgent()), Keep: st.Keep}
 		}
 		u, raw, err := h.db.CreateBoundAccount(metadb.NewBoundAccount{ProviderID: p.ID,
-			Identity:   metadb.Identity{Subject: idn.Subject, Email: idn.Email, DisplayName: idn.DisplayName},
+			Identity:   memberAnswer(metadb.Identity{Subject: idn.Subject, Email: idn.Email, DisplayName: idn.DisplayName}, now),
 			QuotaBytes: picks[i].QuotaBytes, PickKey: idn.Subject, Session: session}, now)
 		switch {
 		case errors.Is(err, metadb.ErrIdentityTaken):
@@ -887,7 +912,7 @@ func (h *handler) loginChoose(w http.ResponseWriter, r *http.Request) {
 		newSession = &metadb.NewWebSession{Label: webSignInLabelPrefix + uaSummary(r.UserAgent()), Keep: st.Keep}
 	}
 	u, session, err := h.db.CreateBoundAccount(metadb.NewBoundAccount{ProviderID: p.ID,
-		Identity:   metadb.Identity{Subject: st.VerifiedSubject, Email: st.VerifiedEmail, DisplayName: st.VerifiedName},
+		Identity:   memberAnswer(metadb.Identity{Subject: st.VerifiedSubject, Email: st.VerifiedEmail, DisplayName: st.VerifiedName}, now),
 		QuotaBytes: p.DefaultQuotaBytes, Session: newSession}, now)
 	if errors.Is(err, metadb.ErrIdentityTaken) {
 		// The person's account exists already; the next sign-in reaches it.

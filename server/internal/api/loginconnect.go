@@ -49,7 +49,8 @@ func (h *handler) identityTaken(p metadb.LoginProvider, subject, username string
 // nothing. The password gives way to the marker unless the account is an
 // administrator (metadb.BindIdentity), since a non-administrator bound to a
 // login never keeps a password; the connect's route had the person confirm
-// it.
+// it. Every connect follows the directory calling the person a member, so a
+// new binding carries that answer at now (memberAnswer).
 func (h *handler) bindConnect(username string, p metadb.LoginProvider, id metadb.Identity, now time.Time) error {
 	u, err := h.db.User(username)
 	if errors.Is(err, metadb.ErrUserNotFound) {
@@ -62,7 +63,7 @@ func (h *handler) bindConnect(username string, p metadb.LoginProvider, id metadb
 		return rf
 	}
 	id.ProviderID, id.Username = p.ID, u.Username
-	switch err := h.db.BindIdentity(id, true, now); {
+	switch err := h.db.BindIdentity(memberAnswer(id, now), true, now); {
 	case errors.Is(err, metadb.ErrIdentityTaken):
 		return h.identityTaken(p, id.Subject, u.Username)
 	case errors.Is(err, metadb.ErrInactive), errors.Is(err, metadb.ErrSignInOff):
@@ -307,15 +308,15 @@ func (h *handler) linkUser(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), loginFinishTimeout)
 	defer cancel()
-	if err := memberNow(ctx, roster, p, companylogin.Identity{Subject: req.Subject}, "an admin's link"); err != nil {
+	if err := h.memberNow(ctx, roster, p, companylogin.Identity{Subject: req.Subject}, "an admin's link", time.Now()); err != nil {
 		writeRefusal(w, err)
 		return
 	}
 	if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
-	err = h.db.BindIdentity(metadb.Identity{ProviderID: p.ID, Subject: req.Subject, Username: target.Username},
-		!target.IsAdmin(), time.Now())
+	err = h.db.BindIdentity(memberAnswer(metadb.Identity{ProviderID: p.ID, Subject: req.Subject, Username: target.Username},
+		time.Now()), !target.IsAdmin(), time.Now())
 	switch {
 	case errors.Is(err, metadb.ErrIdentityTaken):
 		err = h.identityTaken(p, req.Subject, target.Username)
@@ -395,5 +396,5 @@ func (h *handler) boundMemberNow(ctx context.Context, name string) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, loginFinishTimeout)
 	defer cancel()
-	return memberNow(ctx, roster, p, companylogin.Identity{Subject: id.Subject}, "a phone-approved sign-in")
+	return h.memberNow(ctx, roster, p, companylogin.Identity{Subject: id.Subject}, "a phone-approved sign-in", time.Now())
 }
