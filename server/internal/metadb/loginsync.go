@@ -193,6 +193,31 @@ func (db *DB) RecordChecks(providerID string, rs []CheckResult, now time.Time) (
 	return revoked, nil
 }
 
+// SignedInSubjects answers, in one read, the subjects bound at the provider
+// whose account holds a token row a non-member answer would end
+// (endedByAnswer, recordCheckTx's rule), each mapped to true; a subject
+// missing from the map holds nothing an answer would end.
+func (db *DB) SignedInSubjects(providerID string) (out map[string]bool, err error) {
+	out = map[string]bool{}
+	err = db.read(func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT i.subject FROM user_identities i WHERE i.provider_id = ? AND EXISTS
+			(SELECT 1 FROM tokens WHERE tokens.username = i.username AND `+endedByAnswer("i.username", "?", "?")+`)`,
+			providerID, RoleAdmin, SignInMethodProvider)
+		if err != nil {
+			return err
+		}
+		return eachRow(rows, func() error {
+			var s string
+			if err := rows.Scan(&s); err != nil {
+				return err
+			}
+			out[s] = true
+			return nil
+		})
+	})
+	return out, err
+}
+
 // MarkPicks marks the provider's picks of the subjects in left as gone at
 // now, keeping the earlier moment for a pick already marked, and clears the
 // mark of the subjects in back, in one transaction; a subject in both ends

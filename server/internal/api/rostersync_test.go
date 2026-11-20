@@ -283,8 +283,10 @@ func TestALongRetryAfterEndsTheRun(t *testing.T) {
 }
 
 // Review Focus 4: a workspace answering an empty listing (the app removed
-// from it, another workspace's id) would sign everyone out. Nothing is
-// written and the administrator sees why.
+// from it, another workspace's id) would sign everyone out: nothing is
+// written and the administrator sees why. A listing that does hold members
+// but would end the sign-ins of most of the people last known as members
+// leaves those people signed in and unrecorded.
 func TestTooManyLeaversChangesNothing(t *testing.T) {
 	s, c := syncFlow(t)
 	f := s.f
@@ -296,21 +298,168 @@ func TestTooManyLeaversChangesNothing(t *testing.T) {
 	if _, err := f.db.PutPick(metadb.Pick{ProviderID: s.id, Subject: "U8", PickedBy: metadb.DefaultAdminName, PickedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
+	signedIn := func() {
+		t.Helper()
+		for name, tok := range toks {
+			if meCode(t, f, tok) != http.StatusOK {
+				t.Fatalf("%s was signed out", name)
+			}
+		}
+		for i := range 12 {
+			checkedAt(t, f, s.id, fmt.Sprintf("UP%02d", i), "", time.Time{})
+		}
+		if p, err := f.db.PickOf(s.id, "U8"); err != nil || p.LeftAt != nil {
+			t.Fatalf("the pick: %+v, %v", p, err)
+		}
+	}
+
+	// The workspace lists nobody.
+	fake := s.fake
 	emptyDirectory(t, s, c)
 	run := s.sync(t, time.Now())
-	wantRun(t, run, true, syncErrTooManyLeavers)
+	wantRun(t, run, true, syncErrNoMembers)
 	if run.SignedOut != 0 || run.PicksLeft != 0 || run.Members != 0 {
 		t.Fatalf("run %+v", run)
 	}
-	for name, tok := range toks {
-		if meCode(t, f, tok) != http.StatusOK {
-			t.Fatalf("%s was signed out", name)
+	signedIn()
+
+	// The workspace lists its members (anna, bob, the admin's own account)
+	// and none of the twelve, every one of whom is signed in.
+	f.hd.logins = newLoginRegistry(f.db, fake.Endpoints())
+	f.hd.logins.clock = c
+	for day := range 2 {
+		run = s.sync(t, time.Now().Add(time.Duration(day+1)*24*time.Hour))
+		wantRun(t, run, true, syncErrTooManyLeavers)
+		if run.SignedOut != 0 || run.PicksLeft != 0 || run.Members != 3 {
+			t.Fatalf("day %d: run %+v", day+1, run)
+		}
+		signedIn()
+	}
+}
+
+// When the guard trips, only the signed-in people the listing calls gone
+// are left alone: everyone else's answer is recorded, so people who are
+// simply gone stop counting, and the guard trips again the next day only
+// for the signed-in ones.
+func TestATrippedGuardRecordsWhatEndsNothing(t *testing.T) {
+	s, _ := syncFlow(t)
+	f := s.f
+	toks := map[string]string{}
+	for i := range 12 {
+		subject := fmt.Sprintf("UM%02d", i)
+		name := fmt.Sprintf("m%02d", i)
+		// 0-7 gone and signed in, 8-9 gone and signed in nowhere, 10-11 members and signed in.
+		s.fake.AddUser(slacktest.User{ID: subject, TeamID: slacktest.Team, Name: name, Deleted: i < 10})
+		toks[subject] = person(t, f, s.id, name, subject, i < 8 || i >= 10)
+	}
+	now := time.Now()
+	for day := range 2 {
+		at := now.Add(time.Duration(day) * 24 * time.Hour)
+		run := s.sync(t, at)
+		wantRun(t, run, true, syncErrTooManyLeavers)
+		if run.SignedOut != 0 || run.PicksLeft != 0 {
+			t.Fatalf("day %d: run %+v", day+1, run)
+		}
+		for i := range 12 {
+			subject := fmt.Sprintf("UM%02d", i)
+			switch {
+			case i < 8:
+				checkedAt(t, f, s.id, subject, "", time.Time{})
+				if meCode(t, f, toks[subject]) != http.StatusOK {
+					t.Fatalf("day %d: %s was signed out", day+1, subject)
+				}
+			case i < 10:
+				checkedAt(t, f, s.id, subject, "deactivated", at)
+			default:
+				checkedAt(t, f, s.id, subject, "member", at)
+			}
 		}
 	}
-	checkedAt(t, f, s.id, "UP00", "", time.Time{})
-	if p, err := f.db.PickOf(s.id, "U8"); err != nil || p.LeftAt != nil {
-		t.Fatalf("the pick: %+v, %v", p, err)
+}
+
+// Thirty people last known as members, sixteen of them gone and signed in
+// nowhere: the listing ends nothing, so the guard has nothing to weigh, and
+// the sixteen are recorded gone.
+func TestSessionlessLeaversNeverTripTheGuard(t *testing.T) {
+	s, _ := syncFlow(t)
+	f := s.f
+	long := time.Now().Add(-48 * time.Hour)
+	for i := range 30 {
+		subject := fmt.Sprintf("US%02d", i)
+		name := fmt.Sprintf("s%02d", i)
+		s.fake.AddUser(slacktest.User{ID: subject, TeamID: slacktest.Team, Name: name, Deleted: i < 16})
+		person(t, f, s.id, name, subject, i >= 16)
+		if err := f.db.RecordCheck(s.id, subject, "member", false, long); err != nil {
+			t.Fatal(err)
+		}
 	}
+	now := time.Now()
+	run := s.sync(t, now)
+	wantRun(t, run, true, "")
+	if run.SignedOut != 0 {
+		t.Fatalf("run %+v: want nothing ended", run)
+	}
+	for i := range 30 {
+		want := "member"
+		if i < 16 {
+			want = "deactivated"
+		}
+		checkedAt(t, f, s.id, fmt.Sprintf("US%02d", i), want, now)
+	}
+}
+
+// Twelve people last known as members, seven gone, two of those signed in:
+// two is not more than half of twelve, so the five are recorded and the two
+// signed out.
+func TestAFewSignedInLeaversAreSignedOut(t *testing.T) {
+	s, _ := syncFlow(t)
+	f := s.f
+	toks := map[string]string{}
+	for i := range 12 {
+		subject := fmt.Sprintf("UF%02d", i)
+		name := fmt.Sprintf("f%02d", i)
+		s.fake.AddUser(slacktest.User{ID: subject, TeamID: slacktest.Team, Name: name, Deleted: i < 7})
+		toks[subject] = person(t, f, s.id, name, subject, i < 2 || i >= 7)
+	}
+	now := time.Now()
+	run := s.sync(t, now)
+	wantRun(t, run, true, "")
+	if run.SignedOut != 2 {
+		t.Fatalf("signed out %d, want the two signed-in leavers", run.SignedOut)
+	}
+	for i := range 12 {
+		subject := fmt.Sprintf("UF%02d", i)
+		if i < 7 {
+			checkedAt(t, f, s.id, subject, "deactivated", now)
+		} else {
+			checkedAt(t, f, s.id, subject, "member", now)
+		}
+		if tok := toks[subject]; tok != "" {
+			want := http.StatusOK
+			if i < 2 {
+				want = http.StatusUnauthorized
+			}
+			if code := meCode(t, f, tok); code != want {
+				t.Fatalf("%s's device = %d, want %d", subject, code, want)
+			}
+		}
+	}
+}
+
+// A listing whose only member is Slack's own bot holds no person who is a
+// member, though the workspace's own count calls the bot one.
+func TestAListingOfSlackbotAloneHasNoMember(t *testing.T) {
+	s, c := syncFlow(t)
+	f := s.f
+	tok := person(t, f, s.id, "dave", "U7", true)
+	other := emptyDirectory(t, s, c)
+	other.AddUser(slacktest.User{ID: slackbotID, TeamID: slacktest.Team, Name: "slackbot"})
+	run := s.sync(t, time.Now())
+	wantRun(t, run, true, syncErrNoMembers)
+	if run.Members != 0 || meCode(t, f, tok) != http.StatusOK {
+		t.Fatalf("run %+v signed someone out, or counted the bot", run)
+	}
+	checkedAt(t, f, s.id, "U7", "", time.Time{})
 }
 
 // A complete listing in which a ticked workspace has no member at all is

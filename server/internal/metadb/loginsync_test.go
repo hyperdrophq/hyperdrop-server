@@ -540,3 +540,65 @@ func TestAnAdministratorIsDueOnlyWithACompanyLoginSession(t *testing.T) {
 		t.Fatalf("due with the administrator signed in by the login = %q, want [bob root]", got)
 	}
 }
+
+// SignedInSubjects names the bound people a non-member answer would end
+// something for, by RecordCheck's own rule: any token of an ordinary
+// account, and of an administrator only a company-login one.
+func TestSignedInSubjectsFollowsTheRevocationRule(t *testing.T) {
+	db := teamsServer(t, true)
+	p := provisioned(t, db)
+	if _, err := db.SetProviderEnabled(p.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	root, err := db.User("root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, subject := range map[string]string{"root": "U-root", "bob": "U-bob", "carol": "U-carol"} {
+		if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: subject, Username: name}, name != "root", loginNow); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now()
+	if _, err := db.MintWebSessionIfPasswordIs("root", "Safari", root.PasswordHash, "", false, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.MintToken("bob", "Mac"); err != nil {
+		t.Fatal(err)
+	}
+	held := func() []string {
+		t.Helper()
+		m, err := db.SignedInSubjects(p.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for s, ok := range m {
+			if ok {
+				out = append(out, s)
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+	if got := held(); !slices.Equal(got, []string{"U-bob"}) {
+		t.Fatalf("signed in = %q, want [U-bob] (the administrator holds a password session alone, carol nothing)", got)
+	}
+	if _, _, err := db.MintProviderSignInAs(ProviderSignIn{Username: "root", ProviderID: p.ID, Subject: "U-root",
+		Label: "Laptop", Platform: "macos", FactorPassed: true}, now); err != nil {
+		t.Fatal(err)
+	}
+	if got := held(); !slices.Equal(got, []string{"U-bob", "U-root"}) {
+		t.Fatalf("signed in = %q, want [U-bob U-root]", got)
+	}
+	// What it names is exactly what a non-member answer ends.
+	for _, s := range []string{"U-bob", "U-root", "U-carol"} {
+		ended, err := db.RecordCheckEnded(p.ID, s, "deactivated", true, now)
+		if err != nil || ended != (s != "U-carol") {
+			t.Fatalf("%s: ended = %v, %v", s, ended, err)
+		}
+	}
+	if got := held(); len(got) != 0 {
+		t.Fatalf("signed in after the answers = %q, want none", got)
+	}
+}

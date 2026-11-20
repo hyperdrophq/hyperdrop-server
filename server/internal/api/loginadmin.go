@@ -84,8 +84,11 @@ type providerOut struct {
 
 // dailyCheckOut is a finished run of a login's daily sync as the admin
 // screens show it: when it finished, whether it read the whole directory,
-// the members it read (Slack's own bot left out), the people it signed out,
-// the picked people it found gone, and its error ("" for none).
+// the members it read (of a complete listing each member once, Slack's own
+// bot left out; of an incomplete one the sum of its workspaces' members on
+// the pages read), the people whose sign-ins that run ended, the picked
+// people that listing found gone (a standing count, 0 when the run wrote
+// nothing), and its error ("" for none).
 type dailyCheckOut struct {
 	At        time.Time `json:"at"`
 	Complete  bool      `json:"complete"`

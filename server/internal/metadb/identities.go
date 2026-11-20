@@ -237,7 +237,7 @@ func recordCheckTx(tx *sql.Tx, providerID, subject, status string, revoke bool, 
 	if !revoke {
 		return false, nil
 	}
-	ends := `username = ?1 AND (NOT EXISTS (SELECT 1 FROM users WHERE username = ?1 AND role = ?2) OR sign_in_method IS ?3)`
+	ends := `username = ?1 AND ` + endedByAnswer("?1", "?2", "?3")
 	var held bool
 	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM tokens WHERE `+ends+`)`, id.Username, RoleAdmin,
 		SignInMethodProvider).Scan(&held); err != nil {
@@ -255,6 +255,18 @@ func recordCheckTx(tx *sql.Tx, providerID, subject, status string, revoke bool, 
 	return true, nil
 }
 
+// endedByAnswer is the condition a tokens row (its columns unqualified)
+// meets when a non-member answer about its account ends it: every row of an
+// ordinary account, and of an administrator only one the company login
+// signed in. user is the SQL expression naming the account, admin and
+// provider the parameters bound to RoleAdmin and SignInMethodProvider.
+// recordCheckTx deletes by it, and SignedInSubjects and DueForCheck read
+// by it, so the three never disagree.
+func endedByAnswer(user, admin, provider string) string {
+	return `(NOT EXISTS (SELECT 1 FROM users u WHERE u.username = ` + user + ` AND u.role = ` + admin +
+		`) OR sign_in_method IS ` + provider + `)`
+}
+
 // stampProviderSession marks the web session raw as one the company login
 // signed in. Runs inside tx.
 func stampProviderSession(tx *sql.Tx, raw string) error {
@@ -264,12 +276,12 @@ func stampProviderSession(tx *sql.Tx, raw string) error {
 
 // DueForCheck answers up to limit of the provider's identities never checked
 // or last checked before olderThan, never checked first and then oldest
-// check first, of accounts holding, at the time of the call, a sign-in a
-// non-member answer would end (recordCheckTx): a device token or a web
-// session inside its limits, and for an administrator only one the company
-// login signed in (sign_in_method 'provider'). An account signed in nowhere,
-// or an administrator signed in by password alone, is not checked: it has
-// nothing to revoke.
+// check first, of accounts holding, at the time of the call, a token row a
+// non-member answer would end (endedByAnswer: any row of an ordinary
+// account, an administrator's only with sign_in_method 'provider') that
+// still lets someone in: a device token, or a web session before its idle
+// and absolute limits. An account holding no such row, an administrator
+// signed in by password alone included, is not checked.
 func (db *DB) DueForCheck(providerID string, olderThan time.Time, limit int) (out []Identity, err error) {
 	now := toNS(time.Now())
 	err = db.read(func(tx *sql.Tx) error {
@@ -277,10 +289,9 @@ func (db *DB) DueForCheck(providerID string, olderThan time.Time, limit int) (ou
 			WHERE provider_id = ? AND (last_check_at IS NULL OR last_check_at < ?)
 			AND EXISTS (SELECT 1 FROM tokens t WHERE t.username = i.username
 				AND (coalesce(t.kind, '') <> ? OR (t.idle_until > ? AND t.expires_at > ?))
-				AND (t.sign_in_method IS ? OR NOT EXISTS
-					(SELECT 1 FROM users u WHERE u.username = i.username AND u.role = ?)))
+				AND `+endedByAnswer("i.username", "?", "?")+`)
 			ORDER BY last_check_at, subject LIMIT ?`, providerID, toNS(olderThan), TokenKindWeb, now, now,
-			SignInMethodProvider, RoleAdmin, limit)
+			RoleAdmin, SignInMethodProvider, limit)
 		if err != nil {
 			return err
 		}

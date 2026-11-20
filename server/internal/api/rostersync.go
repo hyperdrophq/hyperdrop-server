@@ -18,11 +18,13 @@ import (
 // longer calls a member, signed in or not, and marks each hand-picked person
 // who left. Only a complete listing judges anyone: a run that could not read
 // every page of every ticked workspace writes nothing and is retried an hour
-// later. A complete listing that cannot be right writes nothing either: one
-// that would take more than half of the people last known as members away
-// (when that is at least guardLeast people), or one in which a ticked
-// workspace lists no member at all. The 4-hourly recheck (rostercheck.go)
-// keeps judging people one by one whatever the sync answers.
+// later. A complete listing in which a ticked workspace, or the whole
+// listing, holds no member writes nothing either. The mass-leaver guard
+// protects sign-ins: a listing that would end the sign-ins of more than half
+// as many people as are last known as members (when those are at least
+// guardLeast) leaves those people untouched and records only the answers
+// that end nothing. The 4-hourly recheck (rostercheck.go) keeps judging
+// people one by one whatever the sync answers.
 
 const (
 	// syncFirst is when the loop's first pass runs after the server starts,
@@ -321,12 +323,23 @@ func logSync(id string, run metadb.SyncRun) {
 
 // applySweep acts on what the sweep r of the login p read, into run, at
 // now. An incomplete listing writes nothing: run takes the members its
-// workspaces read and why it stopped (syncErrorOf). A complete one judges
-// every bound person and every pick (judgeSweep); when the guard refuses it
-// (too many leavers, or a ticked workspace listing no member) it writes
-// nothing and run takes the refusal; otherwise it records every answer
-// (RecordChecks: a leaver's sign-ins end and are counted), marks the picks
-// who left and clears those who came back, then syncs the login's groups.
+// workspaces' pages read and why it stopped (syncErrorOf). A complete one:
+//   - in which a ticked workspace, or the listing as a whole, holds no
+//     member (noMembers) writes nothing and run takes no-members-listed;
+//   - is judged person by person (judgeSweep) against who holds a sign-in
+//     an answer would end (metadb.SignedInSubjects, the storage rule's own
+//     predicate);
+//   - when the mass-leaver guard trips (tooManyLeavers over the people last
+//     known as members and the signed-in people it calls gone), records
+//     every answer but those of the signed-in people it calls gone, which
+//     stay untouched, marks no pick, syncs no group and run takes
+//     too-many-leavers: an answer about someone holding nothing to end
+//     changes no access, and recording it keeps people who are simply gone
+//     from tripping the guard again;
+//   - otherwise records every answer (RecordChecks: a leaver's sign-ins
+//     end and are counted), marks the picks who left and clears those who
+//     came back, then syncs the login's groups.
+//
 // A storage failure ends the run as failed.
 func (h *handler) applySweep(ctx context.Context, run *metadb.SyncRun, p metadb.LoginProvider, r companylogin.SweepResult, now time.Time) {
 	if !r.Complete() {
@@ -339,6 +352,11 @@ func (h *handler) applySweep(ctx context.Context, run *metadb.SyncRun, p metadb.
 	}
 	run.Complete = true
 	run.Members = listedMembers(r.People)
+	if where, ok := noMembers(r, run.Members); ok {
+		log.Printf("company login %s: %s lists no member; nobody was signed out", p.ID, where)
+		run.Error = syncErrNoMembers
+		return
+	}
 	fail := func(what string, err error) {
 		log.Printf("company login %s: the daily sync could not %s: %v", p.ID, what, err)
 		run.Complete, run.Error = false, syncErrFailed
@@ -348,29 +366,32 @@ func (h *handler) applySweep(ctx context.Context, run *metadb.SyncRun, p metadb.
 		fail("read who is bound", err)
 		return
 	}
+	held, err := h.db.SignedInSubjects(p.ID)
+	if err != nil {
+		fail("read who is signed in", err)
+		return
+	}
 	picks, err := h.db.Picks(p.ID)
 	if err != nil {
 		fail("read the picks", err)
 		return
 	}
-	v := judgeSweep(r.People, bound, picks)
-	if tooManyLeavers(v.current, v.leaving) {
-		log.Printf("company login %s: the directory's listing would sign out %d of the %d people last known as members; "+
-			"nobody was signed out", p.ID, v.leaving, v.current)
-		run.Error = syncErrTooManyLeavers
-		return
+	v := judgeSweep(r.People, bound, held, picks)
+	tripped := tooManyLeavers(v.current, v.ending)
+	checks := v.checks
+	if tripped {
+		checks = v.spared
 	}
-	for _, t := range r.Tenants {
-		if t.Members == 0 {
-			log.Printf("company login %s: workspace %s lists no member; nobody was signed out", p.ID, t.Tenant)
-			run.Error = syncErrNoMembers
-			return
-		}
-	}
-	n, err := h.db.RecordChecks(p.ID, v.checks, now)
+	n, err := h.db.RecordChecks(p.ID, checks, now)
 	run.SignedOut = n
 	if err != nil {
 		fail("record the answers", err)
+		return
+	}
+	if tripped {
+		log.Printf("company login %s: the directory's listing would sign out %d of the %d people last known as members; "+
+			"they were left signed in", p.ID, v.ending, v.current)
+		run.Error = syncErrTooManyLeavers
 		return
 	}
 	if err := h.db.MarkPicks(p.ID, v.left, v.back, now); err != nil {
@@ -379,6 +400,23 @@ func (h *handler) applySweep(ctx context.Context, run *metadb.SyncRun, p metadb.
 	}
 	run.PicksLeft = len(v.left)
 	h.syncProviderGroups(ctx, p, now)
+}
+
+// noMembers reports where a complete listing r holds no member, members
+// being the people it lists as members (listedMembers): the first ticked
+// workspace whose count of members is 0, else the whole listing when
+// members is 0 (a listing of Slack's own bot alone, which the provider's
+// per-workspace count calls a member).
+func noMembers(r companylogin.SweepResult, members int) (where string, ok bool) {
+	for _, t := range r.Tenants {
+		if t.Members == 0 {
+			return "workspace " + t.Tenant, true
+		}
+	}
+	if members == 0 {
+		return "the directory", true
+	}
+	return "", false
 }
 
 // syncProviderGroups is the step of a complete run, after every answer is
@@ -417,20 +455,23 @@ func listedMembers(people []companylogin.Seen) int {
 }
 
 // sweepVerdict is what a complete listing says about a login's people: an
-// answer for every bound person it can judge, how many of them were last
-// known as members (current) and how many of those it calls non-members now
-// (leaving), and the picks who left and who are members.
+// answer for every bound person it can judge (checks), the same without the
+// signed-in people it calls non-members (spared), how many bound people
+// were last known as members (current) and how many signed-in people it
+// calls non-members (ending: the people whose sign-ins it would end), and
+// the picks who left and who are members.
 type sweepVerdict struct {
-	checks           []metadb.CheckResult
-	current, leaving int
-	left, back       []string
+	checks, spared  []metadb.CheckResult
+	current, ending int
+	left, back      []string
 }
 
 // judgeSweep judges the bound people and the picks of a login by the
-// complete listing people: a person listed has the status they were read
-// with, a person not listed is not in any ticked workspace, and a person
-// listed in a shape the rule cannot judge (unknown) is left alone.
-func judgeSweep(people []companylogin.Seen, bound []metadb.Identity, picks []metadb.Pick) sweepVerdict {
+// complete listing people, held naming the bound subjects who hold a
+// sign-in an answer would end: a person listed has the status they were
+// read with, a person not listed is not in any ticked workspace, and a
+// person listed in a shape the rule cannot judge (unknown) is left alone.
+func judgeSweep(people []companylogin.Seen, bound []metadb.Identity, held map[string]bool, picks []metadb.Pick) sweepVerdict {
 	seen := make(map[string]companylogin.Status, len(people))
 	for _, s := range people {
 		seen[s.Subject] = s.Status
@@ -447,13 +488,16 @@ func judgeSweep(people []companylogin.Seen, bound []metadb.Identity, picks []met
 		if st == companylogin.StatusUnknown {
 			continue
 		}
-		v.checks = append(v.checks, metadb.CheckResult{Subject: id.Subject, Status: string(st)})
+		c := metadb.CheckResult{Subject: id.Subject, Status: string(st)}
+		v.checks = append(v.checks, c)
 		if lastKnownMember(id) {
 			v.current++
-			if st != companylogin.StatusMember {
-				v.leaving++
-			}
 		}
+		if st != companylogin.StatusMember && held[id.Subject] {
+			v.ending++
+			continue
+		}
+		v.spared = append(v.spared, c)
 	}
 	for _, pk := range picks {
 		switch statusOf(pk.Subject) {
@@ -469,7 +513,7 @@ func judgeSweep(people []companylogin.Seen, bound []metadb.Identity, picks []met
 
 // lastKnownMember reports whether a bound person's last recorded answer
 // leaves them a member: a member, or never asked. Someone recorded as gone
-// stays bound, and a run's answer about them ends nothing new.
+// stays bound and is no longer part of the guard's base.
 func lastKnownMember(id metadb.Identity) bool {
 	switch companylogin.Status(id.LastCheck) {
 	case companylogin.StatusGuest, companylogin.StatusDeactivated, companylogin.StatusNotInTenant:
@@ -478,9 +522,11 @@ func lastKnownMember(id metadb.Identity) bool {
 	return true
 }
 
-// tooManyLeavers is the mass-leaver guard: a run that would call more than
-// half of the current people last known as members non-members, when they
-// are at least guardLeast, is not believed.
-func tooManyLeavers(current, leaving int) bool {
-	return current >= guardLeast && 2*leaving > current
+// tooManyLeavers is the mass-leaver guard: a run that would end the
+// sign-ins of more than half as many people as are last known as members
+// (current), when those are at least guardLeast, is not believed. With
+// fewer than guardLeast people last known as members only the no-member
+// guard (noMembers) applies.
+func tooManyLeavers(current, ending int) bool {
+	return current >= guardLeast && 2*ending > current
 }

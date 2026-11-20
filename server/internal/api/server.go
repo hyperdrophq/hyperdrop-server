@@ -36,8 +36,8 @@ type Server struct {
 // Drain releases every parked long-poll (the share watch and the stream job
 // polls) and makes later ones answer immediately. It also stops the pusher,
 // after any send in flight, the membership recheck and the daily sync,
-// ending their calls to a directory, writes every visit still pending, so a shutdown loses none,
-// and stops the duplicates' copies (duplicate.go).
+// ending their calls to a directory, writes every visit still pending, so a
+// shutdown loses none, and stops the duplicates' copies (duplicate.go).
 func (s *Server) Drain() {
 	if s.h.push != nil {
 		s.h.push.stop()
@@ -157,8 +157,8 @@ type Deployment struct {
 
 // NewServer is New plus the install-side settings dep carries. It starts the
 // visit-flusher goroutine, the company logins' membership recheck
-// (rostercheck.go) and daily sync (rostersync.go) and, with push on, the pusher, so it is the constructor
-// for a server a client actually reaches.
+// (rostercheck.go) and daily sync (rostersync.go) and, with push on, the
+// pusher, so it is the constructor for a server a client actually reaches.
 func NewServer(b Backend, version string, dom *domain.Manager, upd *ddns.Updater, dep Deployment) *Server {
 	h := newHandler(b, version, dom, upd, dep)
 	go h.visits.run(visitFlushInterval)
