@@ -193,6 +193,16 @@ func (h *handler) setupSlack(p metadb.LoginProvider) (*slack.Slack, error) {
 		EnterpriseID: p.EnterpriseID, Tenants: tenantIDs(p), Endpoints: h.logins.endpoints}), nil
 }
 
+// verifiedSlack is setupSlack for a login whose credentials were verified,
+// on or off: provider-not-ready while it holds none or holds them
+// unverified.
+func (h *handler) verifiedSlack(p metadb.LoginProvider) (*slack.Slack, error) {
+	if p.VerifiedAt == nil {
+		return nil, providerNotReady(p.Label)
+	}
+	return h.setupSlack(p)
+}
+
 // providerFault is how a route answers a call to the provider that failed:
 // the provider refusing (a *slack.APIError) is refused, with the provider's
 // own code in the message; anything else is logged with what and answered

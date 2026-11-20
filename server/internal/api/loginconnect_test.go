@@ -387,6 +387,40 @@ func TestAdminLinkNeedsStepUp(t *testing.T) {
 	}
 }
 
+// An admin links an account while the login is off, the setup's match step:
+// verified credentials are what the link needs, and without them it is
+// provider-not-ready.
+func TestAdminLinkWorksWhileTheLoginIsOff(t *testing.T) {
+	s := newSlackFlow(t, false)
+	if _, err := s.f.db.SetProviderEnabled(s.id, false); err != nil {
+		t.Fatal(err)
+	}
+	link := `{"provider":"` + s.id + `","subject":"` + anna.ID + `"`
+	if rec := doReq(t, s.f.h, "POST", "/api/users/alice/identities", testToken, link+adminStepUp(t)+`}`); rec.Code != http.StatusNoContent {
+		t.Fatalf("a link while the login is off = %d %s, want 204", rec.Code, rec.Body)
+	}
+	s.boundTo(t, "alice", anna.ID)
+	if u, err := s.f.db.User("alice"); err != nil || !u.SlackOnly() {
+		t.Fatalf("alice after the link: slack-only %v, %v", u.SlackOnly(), err)
+	}
+
+	if _, err := s.f.db.ClearProviderCredentials(s.id); err != nil {
+		t.Fatal(err)
+	}
+	seedUser(t, s.f.db, "carol")
+	rec := doReq(t, s.f.h, "POST", "/api/users/carol/identities", testToken,
+		`{"provider":"`+s.id+`","subject":"`+bob.ID+`"`+adminStepUp(t)+`}`)
+	if rec.Code != http.StatusConflict || errCode(t, rec.Body.String()) != "provider-not-ready" {
+		t.Fatalf("a link to a login without credentials = %d %s, want 409 provider-not-ready", rec.Code, rec.Body)
+	}
+	s.unbound(t, "carol")
+	rec = doReq(t, s.f.h, "POST", "/api/users/carol/identities", testToken,
+		`{"provider":"nosuch","subject":"`+bob.ID+`"`+adminStepUp(t)+`}`)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("a link to no such login = %d %s, want 404", rec.Code, rec.Body)
+	}
+}
+
 // An account that cannot sign in is refused before the step-up, so the
 // refusal spends no code.
 func TestAdminLinkOfAnAccountThatCannotSignInSpendsNoCode(t *testing.T) {

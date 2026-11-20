@@ -227,11 +227,12 @@ func (h *handler) connectParked(w http.ResponseWriter, r *http.Request, u metadb
 // person subject at the login provider. In order: both fields named and the
 // subject at most linkSubjectMax bytes (400 invalid); the account exists
 // (404 user-not-found) and can sign in (403 no-access, with the reason
-// suspended or signed-off); the login takes a sign-in now
-// (provider-not-ready; an unknown one is 404); the person is not bound to
-// another account (409 identity-taken); the caller's step-up is sent (403
-// step-up-required); the login's directory calls the person a member now
-// (memberNow); and then the step-up is checked
+// suspended or signed-off); the login holds verified credentials, whether
+// it is on or off, so an administrator matches accounts before turning it
+// on (verifiedSlack: provider-not-ready; an unknown one is 404); the person
+// is not bound to another account (409 identity-taken); the caller's
+// step-up is sent (403 step-up-required); the login's directory calls the
+// person a member now (memberNow); and then the step-up is checked
 // (requireCurrentPasswordAndCode), so a refusal the request would get
 // anyway spends no code. The binding's own transaction refuses the account
 // again when it was suspended or signed off meanwhile (403 no-access). The
@@ -261,7 +262,12 @@ func (h *handler) linkUser(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, rf)
 		return
 	}
-	_, roster, p, err := h.readyLogin(req.Provider)
+	p, err := h.db.LoginProvider(req.Provider)
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	roster, err := h.verifiedSlack(p)
 	if err != nil {
 		writeRefusal(w, err)
 		return
