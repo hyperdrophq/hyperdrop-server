@@ -32,6 +32,9 @@ type handler struct {
 	// desktopSignIns holds the computers' phone sign-in requests
 	// (desktopsignin.go), a book of their own, in memory only.
 	desktopSignIns webSignIns
+	// browserSignIns holds the apps' company sign-in requests
+	// (browsersignin.go), in memory only.
+	browserSignIns browserSignIns
 	// db holds the rows, fs the bytes, roots the server folders a linked
 	// share may point at (nil disables linked shares).
 	db      *metadb.DB
@@ -232,6 +235,12 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("POST /api/me/desktop-sign-ins/expect", h.auth(h.expectDesktopSignIn))
 	mux.Handle("GET /api/me/desktop-sign-ins/{id}", h.auth(h.desktopSignInArrival))
 	mux.HandleFunc("POST /api/auth/desktop-sign-in/arrive", h.arriveDesktopSignIn)
+	// Signing an app in with a company login (browsersignin.go), on a Teams
+	// server only: unauthenticated, for installed apps alone; the poll
+	// secret and the return proof are the credentials.
+	mux.Handle("POST /api/auth/browser-sign-in", h.teamsOn(http.HandlerFunc(h.createBrowserSignIn)))
+	mux.Handle("POST /api/auth/browser-sign-in/cancel", h.teamsOn(http.HandlerFunc(h.cancelBrowserSignIn)))
+	mux.Handle("POST /api/auth/browser-sign-in/poll", h.teamsOn(http.HandlerFunc(h.pollBrowserSignIn)))
 	mux.Handle("GET /api/me", h.read(h.me))
 	// Device-token management, self-scope only: tokens never expire, so
 	// "sign out the lost laptop" must exist without nuking every device the

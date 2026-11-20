@@ -138,6 +138,9 @@ func TestCookieSessionRefusedOnNeverRoutes(t *testing.T) {
 		"POST /api/auth/desktop-sign-in":        true,
 		"POST /api/auth/desktop-sign-in/poll":   true,
 		"POST /api/auth/desktop-sign-in/arrive": true,
+		"POST /api/auth/browser-sign-in":        true,
+		"POST /api/auth/browser-sign-in/cancel": true,
+		"POST /api/auth/browser-sign-in/poll":   true,
 	}
 	for _, key := range []string{
 		"POST /api/me/device-links",

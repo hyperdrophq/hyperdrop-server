@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"iter"
 	"net/http"
 	"net/netip"
 	"sync"
@@ -198,6 +199,49 @@ func webSignInFrom(ip, addrMark string) webSignIn {
 		addr: ip, addrMark: addrMark}
 }
 
+// signInAddr is where a sign-in request was made from, as the caps count
+// it: the lockout address key, the IPv6 /48 and the IPv6 /32 ("" for an
+// IPv4 address, whose key is the address itself).
+type signInAddr struct{ addrKey, netKey, wideKey string }
+
+// addressCapped reports whether a new request from a is past a cap over the
+// live requests held, each with where it was made from and when it runs
+// out: webSignInPerAddress for a's addrKey, webSignInPerNetwork for its
+// netKey or webSignInPerWideNetwork for its wideKey, judged in that order.
+// When it is, until is when the oldest of the capped ones runs out.
+func addressCapped(a signInAddr, held iter.Seq2[signInAddr, time.Time]) (until time.Time, capped bool) {
+	inAddr, inNet, inWide := 0, 0, 0
+	var free, netFree, wideFree time.Time
+	earliest := func(t *time.Time, u time.Time) {
+		if t.IsZero() || u.Before(*t) {
+			*t = u
+		}
+	}
+	for s, u := range held {
+		if s.addrKey == a.addrKey {
+			inAddr++
+			earliest(&free, u)
+		}
+		if a.netKey != "" && s.netKey == a.netKey {
+			inNet++
+			earliest(&netFree, u)
+		}
+		if a.wideKey != "" && s.wideKey == a.wideKey {
+			inWide++
+			earliest(&wideFree, u)
+		}
+	}
+	switch {
+	case inAddr >= webSignInPerAddress:
+		return free, true
+	case inNet >= webSignInPerNetwork:
+		return netFree, true
+	case inWide >= webSignInPerWideNetwork:
+		return wideFree, true
+	}
+	return time.Time{}, false
+}
+
 // create starts request req, whose address fields webSignInFrom filled and
 // whose secrets, state and lifetime create sets. Past webSignInPerAddress
 // live requests for its addrKey, webSignInPerNetwork for its netKey or
@@ -207,34 +251,15 @@ func (b *webSignIns) create(req webSignIn, now time.Time) (id, secret, pollSecre
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.sweep(now)
-	held, inNet, inWide := 0, 0, 0
-	var free, netFree, wideFree time.Time
-	earliest := func(t *time.Time, u time.Time) {
-		if t.IsZero() || u.Before(*t) {
-			*t = u
+	live := func(yield func(signInAddr, time.Time) bool) {
+		for _, s := range b.m {
+			if !yield(signInAddr{s.addrKey, s.netKey, s.wideKey}, s.until) {
+				return
+			}
 		}
 	}
-	for _, s := range b.m {
-		if s.addrKey == req.addrKey {
-			held++
-			earliest(&free, s.until)
-		}
-		if req.netKey != "" && s.netKey == req.netKey {
-			inNet++
-			earliest(&netFree, s.until)
-		}
-		if req.wideKey != "" && s.wideKey == req.wideKey {
-			inWide++
-			earliest(&wideFree, s.until)
-		}
-	}
-	switch {
-	case held >= webSignInPerAddress:
+	if free, capped := addressCapped(signInAddr{req.addrKey, req.netKey, req.wideKey}, live); capped {
 		return "", "", "", free, false, nil
-	case inNet >= webSignInPerNetwork:
-		return "", "", "", netFree, false, nil
-	case inWide >= webSignInPerWideNetwork:
-		return "", "", "", wideFree, false, nil
 	}
 	if len(b.m) >= webSignInMax {
 		return "", "", "", time.Time{}, false, errWebSignInsFull

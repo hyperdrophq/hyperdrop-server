@@ -302,6 +302,15 @@ func (h *handler) health(w http.ResponseWriter, r *http.Request) {
 	if h.webState() == webapp.StateOn {
 		out["web"] = true
 	}
+	// The company logins an app can sign in with now, the list the web's
+	// sign-in page offers (readyProviders), on a Teams server only: a
+	// simple server answers as one that has never heard of them. Absent
+	// when there is none, and when the list cannot be read.
+	if h.teamsOnNow() {
+		if ready, err := h.readyProviders(); err == nil && len(ready) > 0 {
+			out["loginProviders"] = ready
+		}
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 

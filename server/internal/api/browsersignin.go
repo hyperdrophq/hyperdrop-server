@@ -1,0 +1,608 @@
+package api
+
+import (
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"errors"
+	"log"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"hyperdrop/server/internal/metadb"
+)
+
+// Signing an app in with a company login. An installed app (a desktop app,
+// the command line, a phone) asks for a request (POST
+// /api/auth/browser-sign-in), opens the system browser at the request's
+// url, the server's own start of the company login, and the person signs in
+// at the provider and says yes on the server's confirm page (approve). The
+// app proves it is on the device where the browser said yes before it
+// collects an ordinary device token by polling (POST
+// /api/auth/browser-sign-in/poll, metadb.MintProviderSignIn).
+//
+// The proof depends on the request's return kind, chosen at create:
+//   - loopback (a desktop app, the command line): the yes mints a proof
+//     and the browser is sent to http://127.0.0.1:<port>/hyperdrop/signed-in
+//     with the request's id and the proof, where only a program on that
+//     device listens;
+//   - app (a phone): the same, to hyperdrop://signed-in, which the phone's
+//     sign-in sheet hands back to the app alone;
+//   - code (a device with no browser): the app shows a code and the person
+//     types it on the confirm page. An administrator allows it with the
+//     code_sign_in setting; it is off until then.
+//
+// The poll mints only for an approved request with the right proof (kind
+// code: none); a wrong proof burns the request, and the poll that mints
+// spends it first. Every address the browser is sent to is built here from
+// the two fixed templates: nothing a caller sends is a redirect target.
+//
+// Requests live in memory only (browserSignIns), never in the database, so
+// a restart forgets every one and the app starts again. The routes exist
+// only on a Teams server and answer installed apps alone: they refuse
+// anything a browser sends (an Origin, a Sec-Fetch-Site, the web client's
+// header). The id, the poll secret and the proof are 32 random bytes each;
+// the poll secret, the proof and the code are kept as their hashes and
+// compared in constant time, and none of them is ever logged.
+
+const (
+	// browserSignInFor is how long a request lives from its create.
+	browserSignInFor = 10 * time.Minute
+	// browserSignInCollectFor is how long an approved request stays
+	// collectable at least, counted from the approval.
+	browserSignInCollectFor = 2 * time.Minute
+	// browserSignInCodeTries is the wrong codes that burn a kind-code
+	// request.
+	browserSignInCodeTries = 3
+)
+
+// The return kinds a request names.
+const (
+	returnLoopback = "loopback"
+	returnApp      = "app"
+	returnCode     = "code"
+)
+
+// browserSignInCodeAlphabet is what a kind-code request's code is drawn
+// from: capital letters and digits without the ones read as another (I, L,
+// O, 0, 1).
+const browserSignInCodeAlphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+
+// browserSignInCodeLen is the characters a code holds; an app shows it as
+// two groups of four.
+const browserSignInCodeLen = 8
+
+// browserSignIn is one app's request. The secrets are kept as their hashes.
+type browserSignIn struct {
+	pollHash string
+	// addrKey is the requester's lockout address key, netKey its IPv6 /48
+	// and wideKey its IPv6 /32 ("" for an IPv4 address); addr is the
+	// address itself and addrMark its keyed mark, for the confirm page.
+	addrKey, netKey, wideKey, addr, addrMark string
+	// provider is the company login's id; label and platform are what the
+	// app calls itself and its system.
+	provider, label, platform string
+	// kind is the return kind (returnLoopback, returnApp, returnCode), and
+	// port the loopback port the app listens on (loopback only).
+	kind string
+	port int
+	// codeHash is the hash of a kind-code request's code ("" otherwise),
+	// codeTries the wrong codes typed so far.
+	codeHash  string
+	codeTries int
+	// proofHash is the hash of the proof the approval minted (loopback and
+	// app).
+	proofHash string
+	// approved is set by approve, with the account and the person's subject
+	// at the login.
+	approved      bool
+	user, subject string
+	until         time.Time
+}
+
+// browserSignIns holds the live requests by id. Every call first drops the
+// requests that ran out; a burned, denied, cancelled or spent request is
+// dropped at once, so a request yields at most one token.
+type browserSignIns struct {
+	mu sync.Mutex
+	m  map[string]*browserSignIn
+	// clock is the book's time, time.Now when nil.
+	clock func() time.Time
+}
+
+func (b *browserSignIns) now() time.Time {
+	if b.clock != nil {
+		return b.clock()
+	}
+	return time.Now()
+}
+
+// sweep drops every request that ran out; b.mu is held.
+func (b *browserSignIns) sweep(now time.Time) {
+	for id, s := range b.m {
+		if !now.Before(s.until) {
+			delete(b.m, id)
+		}
+	}
+}
+
+// errWrongCode is a kind-code approval whose typed code is not the request's.
+var errWrongCode = errors.New("that is not the code the app shows")
+
+// hexSecret is 32 random bytes, hex.
+func hexSecret() string {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		panic("browser sign-in: " + err.Error())
+	}
+	return hex.EncodeToString(b)
+}
+
+// newBrowserSignInCode draws a code of browserSignInCodeLen characters of
+// browserSignInCodeAlphabet, each uniformly.
+func newBrowserSignInCode() string {
+	const n = len(browserSignInCodeAlphabet)
+	// limit is the largest multiple of n a byte holds; a byte at or past it
+	// is drawn again, so every character is equally likely.
+	const limit = 256 - 256%n
+	out := make([]byte, 0, browserSignInCodeLen)
+	var buf [16]byte
+	for len(out) < browserSignInCodeLen {
+		if _, err := rand.Read(buf[:]); err != nil {
+			panic("browser sign-in: " + err.Error())
+		}
+		for _, c := range buf {
+			if int(c) < limit && len(out) < browserSignInCodeLen {
+				out = append(out, browserSignInCodeAlphabet[int(c)%n])
+			}
+		}
+	}
+	return string(out)
+}
+
+// codeKey is the hash a typed or drawn code is compared by: its letters
+// upper-cased, every dash and space removed.
+func codeKey(code string) string {
+	code = strings.Map(func(r rune) rune {
+		switch {
+		case r == '-' || r == ' ':
+			return -1
+		case 'a' <= r && r <= 'z':
+			return r - 'a' + 'A'
+		}
+		return r
+	}, code)
+	return metadb.TokenHash("browser-sign-in-code\n" + code)
+}
+
+// sameHash reports in constant time whether two hashes are one.
+func sameHash(a, b string) bool {
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
+// create starts request req, whose address, provider, label, platform,
+// kind and port the caller filled, for browserSignInFor. It answers the
+// request's id, its poll secret, the code a kind-code request shows ("" for
+// the other kinds) and when it runs out. Past the address caps
+// (addressCapped) it answers ok false and when the oldest of the caller's
+// runs out; past webSignInMax live requests, errWebSignInsFull.
+func (b *browserSignIns) create(req browserSignIn, now time.Time) (id, pollSecret, code string, until time.Time, ok bool, err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sweep(now)
+	live := func(yield func(signInAddr, time.Time) bool) {
+		for _, s := range b.m {
+			if !yield(signInAddr{s.addrKey, s.netKey, s.wideKey}, s.until) {
+				return
+			}
+		}
+	}
+	if free, capped := addressCapped(signInAddr{req.addrKey, req.netKey, req.wideKey}, live); capped {
+		return "", "", "", free, false, nil
+	}
+	if len(b.m) >= webSignInMax {
+		return "", "", "", time.Time{}, false, errWebSignInsFull
+	}
+	if b.m == nil {
+		b.m = map[string]*browserSignIn{}
+	}
+	id, pollSecret = webSecret(), hexSecret()
+	until = now.Add(browserSignInFor)
+	s := req
+	s.pollHash, s.codeHash, s.codeTries, s.proofHash = metadb.TokenHash(pollSecret), "", 0, ""
+	s.approved, s.user, s.subject, s.until = false, "", "", until
+	if s.kind == returnCode {
+		code = newBrowserSignInCode()
+		s.codeHash = codeKey(code)
+	}
+	b.m[id] = &s
+	return id, pollSecret, code, until, true, nil
+}
+
+// waiting answers request id while it is live, not yet approved, and for
+// the company login provider: what the confirm page shows. Its secrets'
+// hashes are left out of the copy.
+func (b *browserSignIns) waiting(id, provider string, now time.Time) (browserSignIn, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sweep(now)
+	s, ok := b.m[id]
+	if !ok || s.approved || s.provider != provider {
+		return browserSignIn{}, false
+	}
+	c := *s
+	c.pollHash, c.codeHash, c.proofHash = "", "", ""
+	return c, true
+}
+
+// approve is the person's yes to request id, waiting for the login
+// provider, as account user, the person subject at the login. A loopback
+// or app request mints its proof and answers the address the browser is
+// sent to (browserReturnTo); a code request answers "" once typedCode is
+// its code. ok is false when there is no such waiting request. A wrong code
+// answers errWrongCode: ok stays true while the request is kept, and the
+// browserSignInCodeTries-th burns it, answering ok false. An approved
+// request lives at least browserSignInCollectFor longer, so the app can
+// collect it.
+func (b *browserSignIns) approve(id, provider, user, subject, typedCode string, now time.Time) (returnTo string, ok bool, err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sweep(now)
+	s, found := b.m[id]
+	if !found || s.approved || s.provider != provider {
+		return "", false, nil
+	}
+	if s.kind == returnCode {
+		if !sameHash(codeKey(typedCode), s.codeHash) {
+			s.codeTries++
+			if s.codeTries >= browserSignInCodeTries {
+				delete(b.m, id)
+				return "", false, errWrongCode
+			}
+			return "", true, errWrongCode
+		}
+	} else {
+		proof := hexSecret()
+		s.proofHash = metadb.TokenHash(proof)
+		returnTo = browserReturnTo(s.kind, s.port, id, proof)
+	}
+	s.approved, s.user, s.subject = true, user, subject
+	if collect := now.Add(browserSignInCollectFor); collect.After(s.until) {
+		s.until = collect
+	}
+	return returnTo, true, nil
+}
+
+// browserReturnTo is where the browser is sent after a yes to request id of
+// kind (loopback on port, or app), carrying proof: one of the two fixed
+// templates, nothing else.
+func browserReturnTo(kind string, port int, id, proof string) string {
+	q := "id=" + url.QueryEscape(id) + "&proof=" + url.QueryEscape(proof)
+	if kind == returnApp {
+		return "hyperdrop://signed-in?" + q
+	}
+	return "http://127.0.0.1:" + strconv.Itoa(port) + "/hyperdrop/signed-in?" + q
+}
+
+// deny is the person's no to request id: it is burned, approved or not. It
+// reports whether there was such a request.
+func (b *browserSignIns) deny(id string, now time.Time) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sweep(now)
+	if _, ok := b.m[id]; !ok {
+		return false
+	}
+	delete(b.m, id)
+	return true
+}
+
+// cancel drops request id for the app holding its poll secret, freeing its
+// place under the caps, and reports whether it did. A wrong poll secret
+// changes nothing.
+func (b *browserSignIns) cancel(id, pollSecret string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sweep(b.now())
+	s, ok := b.m[id]
+	if !ok || !sameHash(s.pollHash, metadb.TokenHash(pollSecret)) {
+		return false
+	}
+	delete(b.m, id)
+	return true
+}
+
+// pollState is what a poll finds.
+type pollState int
+
+const (
+	// pollWaiting: not approved yet, or approved and polled without the
+	// proof.
+	pollWaiting pollState = iota
+	// pollApproved: approved and proved; the poll spent the request.
+	pollApproved
+	// pollGone: unknown, lapsed, denied, burned, spent, or a wrong poll
+	// secret.
+	pollGone
+)
+
+// poll reads request id with its poll secret and, for a loopback or app
+// request, the proof its approval sent the browser to the device with. A
+// wrong poll secret is answered as an unknown request and changes nothing.
+// A proof that is not the approval's burns the request (a proof sent before
+// any approval is never right); an approved request polled without one
+// stays waiting. A code request needs no proof and ignores one. The poll
+// that finds the request approved and proved spends it and answers what it
+// carries.
+func (b *browserSignIns) poll(id, pollSecret, proof string, now time.Time) (browserSignIn, pollState) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sweep(now)
+	s, ok := b.m[id]
+	if !ok || !sameHash(s.pollHash, metadb.TokenHash(pollSecret)) {
+		return browserSignIn{}, pollGone
+	}
+	if s.kind != returnCode && proof != "" {
+		if !s.approved || !sameHash(s.proofHash, metadb.TokenHash(proof)) {
+			delete(b.m, id)
+			return browserSignIn{}, pollGone
+		}
+	}
+	if !s.approved || (s.kind != returnCode && proof == "") {
+		return browserSignIn{}, pollWaiting
+	}
+	delete(b.m, id)
+	c := *s
+	c.pollHash, c.codeHash, c.proofHash = "", "", ""
+	return c, pollApproved
+}
+
+// writeBrowserSignInExpired answers an app's request that is unknown, ran
+// out, was denied, cancelled, burned or spent, or whose company login can no
+// longer sign anyone in: one answer for all, and the cue for the app to say
+// the sign-in ended.
+func writeBrowserSignInExpired(w http.ResponseWriter) {
+	writeRefusal(w, errBrowserSignInExpired)
+}
+
+var (
+	errBrowserSignInExpired = refuse(http.StatusGone, "browser-sign-in-expired",
+		"This sign-in ran out of time, or was cancelled in the browser. Start it again.")
+	errCodeSignInOff = refuse(http.StatusForbidden, "code-sign-in-off",
+		"This server doesn't allow signing in by typed code. Ask your admin to turn it on in Teams, or sign in on a machine with a browser.")
+	errTeamsOffCodeSignIn = refuse(http.StatusConflict, "teams-off", "Turn Teams on before allowing sign-in by typed code.")
+)
+
+// codeSignInOn reports whether the administrator allows sign-in by typed
+// code. A setting that cannot be read is logged and reads as off.
+func (h *handler) codeSignInOn() bool {
+	on, err := h.db.CodeSignInOn()
+	if err != nil {
+		log.Printf("browser sign-in: reading the typed-code switch: %v; sign-in by typed code reads as off", err)
+		return false
+	}
+	return on
+}
+
+// browserSignInRequestRefused answers an app's request its conditions
+// refuse, in this order, and reports whether it did: no client header
+// (400 client-required), a browser's request (403 client-required), the
+// version window, the sign-in lockout. Otherwise it answers the client the
+// header names and the admitted attempt, which the caller settles.
+func (h *handler) browserSignInRequestRefused(w http.ResponseWriter, r *http.Request, now time.Time) (*pwAttempt, metadb.ClientInfo, bool) {
+	w.Header().Set("Cache-Control", "no-store")
+	client, ok := requireClientHeader(w, r)
+	if !ok {
+		return nil, client, true
+	}
+	if len(r.Header.Values("Origin")) > 0 || len(r.Header.Values("Sec-Fetch-Site")) > 0 || client.Platform == "web" {
+		writeErrorCode(w, http.StatusForbidden, "client-required", "this sign-in is for the HyperDrop apps, never a web page")
+		return nil, client, true
+	}
+	if h.refuseClientOutsideWindow(w, r, client.Version) {
+		return nil, client, true
+	}
+	att, ok := h.admitLogin(w, r, now)
+	return att, client, !ok
+}
+
+// browserReturn is the return a create names.
+type browserReturn struct {
+	Kind string `json:"kind"`
+	Port *int   `json:"port"`
+}
+
+// returnRefusal is the 400 bad-request for a return that is missing, of an
+// unknown kind, a loopback without a port from 1024 to 65535, a port on
+// another kind, or an app return from a system other than a phone; nil for
+// a good one.
+func returnRefusal(ret *browserReturn, platform string) error {
+	bad := func(msg string) error { return refuse(http.StatusBadRequest, "bad-request", msg) }
+	if ret == nil {
+		return bad(`return: expected {"kind": "loopback", "port": 1024 to 65535}, {"kind": "app"} or {"kind": "code"}`)
+	}
+	switch ret.Kind {
+	case returnLoopback:
+		if ret.Port == nil || *ret.Port < 1024 || *ret.Port > 65535 {
+			return bad("return.port: a loopback return names the port it listens on, 1024 to 65535")
+		}
+		return nil
+	case returnApp, returnCode:
+		if ret.Port != nil {
+			return bad("return.port: only a loopback return names a port")
+		}
+		if ret.Kind == returnApp && platform != "ios" && platform != "android" {
+			return bad("return.kind: an app return is for the phone apps")
+		}
+		return nil
+	}
+	return bad(`return.kind: expected "loopback", "app" or "code"`)
+}
+
+// browserSignInOut answers a created request: its id and poll secret, the
+// address the app opens in the browser, when it runs out, and a kind-code
+// request's code.
+type browserSignInOut struct {
+	ID         string    `json:"id"`
+	PollSecret string    `json:"pollSecret"`
+	URL        string    `json:"url"`
+	ExpiresAt  time.Time `json:"expiresAt"`
+	Code       string    `json:"code,omitempty"`
+}
+
+// createBrowserSignIn is POST /api/auth/browser-sign-in, an app asking for
+// a request through the company login provider, naming itself (label) and
+// its return. After the request's conditions
+// (browserSignInRequestRefused), in this order: a body that does not
+// decode strictly (400), a bad return (400 bad-request), a login that
+// cannot sign anyone in now (409 provider-not-ready), a code return while
+// the administrator's switch is off (403 code-sign-in-off), and the caps
+// (refuseSignInCreate).
+func (h *handler) createBrowserSignIn(w http.ResponseWriter, r *http.Request) {
+	now := h.browserSignIns.now()
+	att, client, refused := h.browserSignInRequestRefused(w, r, now)
+	if refused {
+		return
+	}
+	defer att.abandon()
+	var req struct {
+		Provider string         `json:"provider"`
+		Label    string         `json:"label"`
+		Return   *browserReturn `json:"return"`
+	}
+	if !decodeJSONBody(w, r, 4<<10, &req) {
+		return
+	}
+	if err := returnRefusal(req.Return, client.Platform); err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	ready, label, err := h.providerReady(req.Provider)
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	if !ready {
+		writeRefusal(w, providerNotReady(label))
+		return
+	}
+	if req.Return.Kind == returnCode && !h.codeSignInOn() {
+		writeRefusal(w, errCodeSignInOff)
+		return
+	}
+	origin, err := h.loginOrigin()
+	if err != nil {
+		writeRefusal(w, providerNotReady(""))
+		return
+	}
+	ip := clientIP(r)
+	s := browserSignIn{addrKey: addrKey(ip), netKey: webSignInNetKey(ip, 48), wideKey: webSignInNetKey(ip, 32),
+		addr: ip, addrMark: h.linkAddrMark(r), provider: req.Provider, label: sanitizeSignInLabel(req.Label),
+		platform: client.Platform, kind: req.Return.Kind}
+	if req.Return.Port != nil {
+		s.port = *req.Return.Port
+	}
+	id, pollSecret, code, until, ok, err := h.browserSignIns.create(s, now)
+	if refuseSignInCreate(w, ok, err, until, now) {
+		return
+	}
+	start := origin + "/login/" + url.PathEscape(req.Provider) + "/start?device=" + url.QueryEscape(id)
+	writeJSON(w, http.StatusCreated, browserSignInOut{ID: id, PollSecret: pollSecret, URL: start, ExpiresAt: until, Code: code})
+}
+
+// providerReady reports whether the company login id takes a sign-in now
+// (readyProviders), and otherwise answers its label, "" for an unknown id.
+func (h *handler) providerReady(id string) (ready bool, label string, err error) {
+	list, err := h.readyProviders()
+	if err != nil {
+		return false, "", err
+	}
+	for _, o := range list {
+		if o.ID == id {
+			return true, "", nil
+		}
+	}
+	p, err := h.db.LoginProvider(id)
+	if errors.Is(err, metadb.ErrNoSuchProvider) {
+		return false, "", nil
+	}
+	return false, p.Label, err
+}
+
+// cancelBrowserSignIn is POST /api/auth/browser-sign-in/cancel, the app
+// giving up its request: 204 whether or not the id and poll secret named
+// one, and a wrong poll secret changes nothing.
+func (h *handler) cancelBrowserSignIn(w http.ResponseWriter, r *http.Request) {
+	att, _, refused := h.browserSignInRequestRefused(w, r, h.browserSignIns.now())
+	if refused {
+		return
+	}
+	defer att.abandon()
+	var req struct {
+		ID         string `json:"id"`
+		PollSecret string `json:"pollSecret"`
+	}
+	if !decodeJSONBody(w, r, 4<<10, &req) {
+		return
+	}
+	h.browserSignIns.cancel(req.ID, req.PollSecret)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// pollBrowserSignIn is POST /api/auth/browser-sign-in/poll, the app waiting
+// for its request: 202 {"state":"waiting"} until it is approved and proved,
+// then 200 {"token","user"} as a login answers them. The poll that finds it
+// approved spends it before the mint; the login must still take a sign-in
+// (providerReady, which also sees a new redirect address the store cannot)
+// and the mint asks the store again of the login, the person's binding,
+// the account and its device limit (metadb.MintProviderSignIn).
+func (h *handler) pollBrowserSignIn(w http.ResponseWriter, r *http.Request) {
+	now := h.browserSignIns.now()
+	att, _, refused := h.browserSignInRequestRefused(w, r, now)
+	if refused {
+		return
+	}
+	defer att.abandon()
+	var req struct {
+		ID         string `json:"id"`
+		PollSecret string `json:"pollSecret"`
+		Proof      string `json:"proof"`
+	}
+	if !decodeJSONBody(w, r, 4<<10, &req) {
+		return
+	}
+	s, state := h.browserSignIns.poll(req.ID, req.PollSecret, req.Proof, now)
+	switch state {
+	case pollGone:
+		writeBrowserSignInExpired(w)
+		return
+	case pollWaiting:
+		writeJSON(w, http.StatusAccepted, map[string]any{"state": "waiting"})
+		return
+	}
+	if ready, _, err := h.providerReady(s.provider); err != nil {
+		writeRefusal(w, err)
+		return
+	} else if !ready {
+		writeBrowserSignInExpired(w)
+		return
+	}
+	u, raw, err := h.db.MintProviderSignIn(s.user, s.provider, s.subject, s.label, s.platform, time.Now())
+	switch {
+	case errors.Is(err, metadb.ErrNoSuchIdentity), errors.Is(err, metadb.ErrProviderNotReady):
+		writeBrowserSignInExpired(w)
+		return
+	case errors.Is(err, metadb.ErrTooManyDevices):
+		writeErrorCode(w, http.StatusConflict, "too-many-devices",
+			"this account is signed in on as many devices as it may be; sign one out, then try again")
+		return
+	case err != nil:
+		writeRefusal(w, mintRefusal(err))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"token": raw, "user": h.toUserOut(u)})
+}

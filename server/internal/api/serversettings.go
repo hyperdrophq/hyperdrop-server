@@ -35,6 +35,10 @@ type serverSettingsOut struct {
 	// creates joins; present on a Teams server only, an empty list meaning
 	// none.
 	DefaultGroups *[]string `json:"defaultGroups,omitempty"`
+	// CodeSignIn is whether an app with no browser may sign in with the
+	// company login by a typed code (browsersignin.go); present on a Teams
+	// server only.
+	CodeSignIn *bool `json:"codeSignIn,omitempty"`
 	// DomainChanges is the last week's moves of this server's address,
 	// oldest first, worded for an administrator.
 	DomainChanges []domainconn.ChangeNotice `json:"domainChanges,omitempty"`
@@ -75,6 +79,8 @@ func (h *handler) settings() serverSettingsOut {
 		if ids, err := h.db.DefaultGroups(); err == nil {
 			out.DefaultGroups = &ids
 		}
+		code := h.codeSignInOn()
+		out.CodeSignIn = &code
 	}
 	_, out.RequireTwoFactor = h.requireTwoFactorSince()
 	if changes, err := h.db.DomainChanges(time.Now()); err == nil {
@@ -91,15 +97,16 @@ func (h *handler) serverSettings(w http.ResponseWriter, r *http.Request) {
 
 // patchServerSettings turns automatic updates, the web client, signing
 // computers in by phone and requiring a second factor of every account on
-// or off, and chooses the default groups of new accounts on a Teams server;
-// at least one is named. Every request takes the caller's step-up
-// (currentPassword, and totp when the account has a second factor), which
-// must verify as the caller's own before any switch moves: without it the
-// answer is 403 step-up-required. Automatic updates are refused where the
-// box cannot install on its own (Unsupported), and default groups on a server
-// not set up for Teams (409 teams-off) or naming a group that does not exist
-// (404 not-found), before the step-up is checked, so the refusal spends no
-// code; the other switches move on every box.
+// or off, and on a Teams server chooses the default groups of new accounts
+// and turns sign-in by typed code on or off; at least one is named. Every
+// request takes the caller's step-up (currentPassword, and totp when the
+// account has a second factor), which must verify as the caller's own
+// before any switch moves: without it the answer is 403 step-up-required.
+// Automatic updates are refused where the box cannot install on its own
+// (Unsupported), default groups and sign-in by typed code on a server not
+// set up for Teams (409 teams-off), and default groups naming a group that
+// does not exist (404 not-found), before the step-up is checked, so the
+// refusal spends no code; the other switches move on every box.
 func (h *handler) patchServerSettings(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		AutoUpdate       *bool `json:"autoUpdate"`
@@ -107,17 +114,20 @@ func (h *handler) patchServerSettings(w http.ResponseWriter, r *http.Request) {
 		DesktopSignIn    *bool `json:"desktopSignIn"`
 		RequireTwoFactor *bool `json:"requireTwoFactor"`
 		// DefaultGroups are the group ids a new account joins.
-		DefaultGroups   *[]string `json:"defaultGroups"`
-		CurrentPassword string    `json:"currentPassword"`
-		TOTP            string    `json:"totp"`
+		DefaultGroups *[]string `json:"defaultGroups"`
+		// CodeSignIn allows an app with no browser to sign in by a typed
+		// code.
+		CodeSignIn      *bool  `json:"codeSignIn"`
+		CurrentPassword string `json:"currentPassword"`
+		TOTP            string `json:"totp"`
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<10))
 	if err == nil {
 		err = decodeRequest(body, &in)
 	}
 	if err != nil || (in.AutoUpdate == nil && in.WebApp == nil && in.DesktopSignIn == nil && in.RequireTwoFactor == nil &&
-		in.DefaultGroups == nil) {
-		msg := `expected {"autoUpdate": true or false, "webApp": true or false, "desktopSignIn": true or false, "requireTwoFactor": true or false, "defaultGroups": ["<group id>", ...]}, at least one of them`
+		in.DefaultGroups == nil && in.CodeSignIn == nil) {
+		msg := `expected {"autoUpdate": true or false, "webApp": true or false, "desktopSignIn": true or false, "requireTwoFactor": true or false, "defaultGroups": ["<group id>", ...], "codeSignIn": true or false}, at least one of them`
 		if err != nil {
 			if named := badJSONMessage(err); named != "invalid JSON" {
 				msg = named
@@ -142,6 +152,10 @@ func (h *handler) patchServerSettings(w http.ResponseWriter, r *http.Request) {
 			writeRefusal(w, err)
 			return
 		}
+	}
+	if in.CodeSignIn != nil && !h.teamsOnNow() {
+		writeRefusal(w, errTeamsOffCodeSignIn)
+		return
 	}
 	if !h.requireCurrentPasswordAndCode(w, r, in.CurrentPassword, in.TOTP) {
 		return
@@ -175,6 +189,12 @@ func (h *handler) patchServerSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.DefaultGroups != nil {
 		if err := h.db.SetDefaultGroups(defaults); err != nil {
+			writeRefusal(w, err)
+			return
+		}
+	}
+	if in.CodeSignIn != nil {
+		if err := h.db.SetCodeSignIn(*in.CodeSignIn); err != nil {
 			writeRefusal(w, err)
 			return
 		}

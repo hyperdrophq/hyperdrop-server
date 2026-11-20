@@ -318,10 +318,22 @@ type loginOption struct {
 // can sign in with now, {"providers": [...]}, empty when there are none.
 func (h *handler) loginOptions(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	providers, err := h.db.LoginProviders()
+	out, err := h.readyProviders()
 	if err != nil {
 		writeRefusal(w, err)
 		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"providers": out})
+}
+
+// readyProviders answers the company logins that take a sign-in now, an
+// empty list when none does: each one ready (loginReady) that the provider
+// can send the browser back for (redirectURL). The web's sign-in page, the
+// apps' browser sign-in and GET /api/health all read this one list.
+func (h *handler) readyProviders() ([]loginOption, error) {
+	providers, err := h.db.LoginProviders()
+	if err != nil {
+		return nil, err
 	}
 	out := []loginOption{}
 	for _, p := range providers {
@@ -333,7 +345,7 @@ func (h *handler) loginOptions(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, loginOption{ID: p.ID, Kind: p.Kind, Name: providerKindNames[p.Kind], Label: p.Label})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"providers": out})
+	return out, nil
 }
 
 // loginStart is GET /login/{id}/start?keep=0|1&purpose=sign-in, a

@@ -90,11 +90,21 @@ func tenantIDs(p metadb.LoginProvider) []string {
 }
 
 // redirectURL is the address the provider sends the browser back to for
-// the company login providerID: https://<served domain>/login/<id>/callback,
-// or under Deployment.LoginRedirectBase when it is set. It answers
-// metadb.ErrProviderNotReady while the web client is not served or the
-// server serves no domain, since the browser would come back to nothing.
+// the company login providerID: <loginOrigin>/login/<id>/callback.
 func (h *handler) redirectURL(providerID string) (string, error) {
+	base, err := h.loginOrigin()
+	if err != nil {
+		return "", err
+	}
+	return base + "/login/" + url.PathEscape(providerID) + "/callback", nil
+}
+
+// loginOrigin is the origin a company login's start and callback are
+// served on: https://<served domain>, or Deployment.LoginRedirectBase when
+// it is set. It answers metadb.ErrProviderNotReady while the web client is
+// not served or the server serves no domain, since the browser would come
+// back to nothing.
+func (h *handler) loginOrigin() (string, error) {
 	if h.webState() != webapp.StateOn {
 		return "", metadb.ErrProviderNotReady
 	}
@@ -106,7 +116,7 @@ func (h *handler) redirectURL(providerID string) (string, error) {
 		}
 		base = "https://" + d
 	}
-	return base + "/login/" + url.PathEscape(providerID) + "/callback", nil
+	return base, nil
 }
 
 // proveRedirect records that a round trip through the provider of the login

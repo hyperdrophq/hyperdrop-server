@@ -477,3 +477,56 @@ func TestUsageReportsAMissingCertificate(t *testing.T) {
 		t.Fatalf("usage: %s", body)
 	}
 }
+
+// healthLoginProviders is the loginProviders list f's GET /api/health
+// answers, nil when the field is absent.
+func healthLoginProviders(t *testing.T, f webFixture) []map[string]any {
+	t.Helper()
+	rec := doReq(t, f.h, "GET", "/api/health", "", "")
+	var out struct {
+		LoginProviders []map[string]any `json:"loginProviders"`
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &out) != nil {
+		t.Fatalf("health = %d %s", rec.Code, rec.Body)
+	}
+	if strings.Contains(rec.Body.String(), `"loginProviders"`) && out.LoginProviders == nil {
+		t.Fatalf("health names loginProviders without a list: %s", rec.Body)
+	}
+	return out.LoginProviders
+}
+
+// An app learns from the open health route which company logins it can
+// offer: the ones the web's sign-in page offers, on a Teams server only.
+func TestHealthListsReadyLoginProviders(t *testing.T) {
+	simple := newWebFixture(t, true)
+	if got := healthLoginProviders(t, simple); got != nil {
+		t.Fatalf("a simple server lists %v", got)
+	}
+	teams := newWebFixture(t, true)
+	if err := teams.db.TurnTeamsOn(false, nil, metadb.DefaultAdminName, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got := healthLoginProviders(t, teams); got != nil {
+		t.Fatalf("a Teams server with no login lists %v", got)
+	}
+
+	s := newSlackFlow(t, false)
+	got := healthLoginProviders(t, s.f)
+	if len(got) != 1 || got[0]["id"] != s.id || got[0]["kind"] != "slack" || got[0]["name"] != "Slack" ||
+		got[0]["label"] != providerLabel || len(got[0]) != 4 {
+		t.Fatalf("a ready login: %v", got)
+	}
+	// The field follows the Teams switch itself, whatever the login's
+	// state: a store that reads Teams as off answers as a simple server.
+	execRaw(t, s.f.dir, `UPDATE meta SET value = '0' WHERE key = 'setting:teams'`)
+	if got := healthLoginProviders(t, s.f); got != nil {
+		t.Fatalf("a Teams-off server lists %v", got)
+	}
+	execRaw(t, s.f.dir, `UPDATE meta SET value = '1' WHERE key = 'setting:teams'`)
+	if _, err := s.f.db.SetProviderEnabled(s.id, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := healthLoginProviders(t, s.f); got != nil {
+		t.Fatalf("a disabled login is listed: %v", got)
+	}
+}

@@ -92,6 +92,10 @@ var cookieRoutes = map[string]cookieClass{
 	"GET /api/me/desktop-sign-ins/{id}":          cookieNever,
 	"POST /api/auth/desktop-sign-in/arrive":      cookieNever,
 
+	"POST /api/auth/browser-sign-in":        cookieNever,
+	"POST /api/auth/browser-sign-in/cancel": cookieNever,
+	"POST /api/auth/browser-sign-in/poll":   cookieNever,
+
 	"GET /api/me":                cookieJSON,
 	"GET /api/local-addresses":   cookieNever,
 	"GET /api/me/tokens":         cookieJSON,
