@@ -48,6 +48,10 @@ var additiveColumns = []struct{ table, column, decl string }{
 	{"users", "sign_in_off_at", "INTEGER"},
 	{"shares", "grant_gen", "INTEGER"},
 	{"login_starts", "device_request", "TEXT"},
+	{"login_picks", "left_at", "INTEGER"},
+	{"groups", "external_label", "TEXT"},
+	{"groups", "synced_at", "INTEGER"},
+	{"groups", "sync_error", "TEXT"},
 }
 
 // retiredObjects are objects the base schema does not hold and no statement
@@ -142,7 +146,15 @@ var additiveObjects = []string{
   provider_id TEXT NOT NULL REFERENCES login_providers ON DELETE CASCADE,
   subject TEXT NOT NULL, display_name TEXT, email TEXT, quota_bytes INTEGER NOT NULL,
   picked_by TEXT NOT NULL, picked_at INTEGER NOT NULL, messaged_at INTEGER,
+  left_at INTEGER,
   PRIMARY KEY (provider_id, subject)
+) STRICT, WITHOUT ROWID`,
+	`CREATE TABLE IF NOT EXISTS login_syncs (
+  provider_id TEXT NOT NULL REFERENCES login_providers ON DELETE CASCADE,
+  started_at INTEGER NOT NULL, finished_at INTEGER, complete INTEGER NOT NULL DEFAULT 0,
+  members INTEGER NOT NULL DEFAULT 0, signed_out INTEGER NOT NULL DEFAULT 0,
+  picks_left INTEGER NOT NULL DEFAULT 0, error TEXT,
+  PRIMARY KEY (provider_id, started_at)
 ) STRICT, WITHOUT ROWID`,
 	`CREATE TABLE IF NOT EXISTS login_starts (
   id TEXT PRIMARY KEY,
@@ -158,6 +170,7 @@ var additiveObjects = []string{
   builtin TEXT, enabled INTEGER NOT NULL DEFAULT 1,
   provider_id TEXT REFERENCES login_providers ON DELETE SET NULL, external_id TEXT,
   created_by TEXT NOT NULL, created_at INTEGER NOT NULL,
+  external_label TEXT, synced_at INTEGER, sync_error TEXT,
   CHECK (builtin IS NULL OR builtin = 'everyone'), CHECK (builtin IS NOT NULL OR enabled = 1)
 ) STRICT, WITHOUT ROWID`,
 	`CREATE TABLE IF NOT EXISTS group_members (

@@ -12,11 +12,16 @@ import (
 
 // Group is one group of accounts. Builtin is "everyone" for the Everyone
 // group and "" otherwise; ProviderID and ExternalID name the company-login
-// group it follows, "" for none. Members counts its accounts.
+// user group it follows, "" for none (grouplinks.go), ExternalLabel is that
+// user group's handle, SyncedAt the end of its last sync that worked (nil =
+// none yet) and SyncError what kept the last sync from working ("" = it
+// worked). Members counts its accounts.
 type Group struct {
 	ID, Name, Builtin, ProviderID, ExternalID, CreatedBy string
+	ExternalLabel, SyncError                             string
 	Enabled                                              bool
 	CreatedAt                                            time.Time
+	SyncedAt                                             *time.Time
 	Members                                              int
 }
 
@@ -28,7 +33,8 @@ const groupNameMax = 64
 const defaultGroupsSetting = "default_groups"
 
 const groupCols = `g.id, g.name, coalesce(g.builtin, ''), coalesce(g.provider_id, ''), coalesce(g.external_id, ''),
-	g.created_by, g.enabled, g.created_at, (SELECT count(*) FROM group_members m WHERE m.group_id = g.id)`
+	g.created_by, g.enabled, g.created_at, (SELECT count(*) FROM group_members m WHERE m.group_id = g.id),
+	coalesce(g.external_label, ''), g.synced_at, coalesce(g.sync_error, '')`
 
 // groupOrder lists Everyone first, then by folded name.
 const groupOrder = ` ORDER BY g.builtin IS NULL, g.name_fold, g.id`
@@ -36,10 +42,12 @@ const groupOrder = ` ORDER BY g.builtin IS NULL, g.name_fold, g.id`
 func scanGroup(row interface{ Scan(...any) error }) (Group, error) {
 	var g Group
 	var created int64
-	if err := row.Scan(&g.ID, &g.Name, &g.Builtin, &g.ProviderID, &g.ExternalID, &g.CreatedBy, &g.Enabled, &created, &g.Members); err != nil {
+	var synced sql.NullInt64
+	if err := row.Scan(&g.ID, &g.Name, &g.Builtin, &g.ProviderID, &g.ExternalID, &g.CreatedBy, &g.Enabled, &created, &g.Members,
+		&g.ExternalLabel, &synced, &g.SyncError); err != nil {
 		return Group{}, err
 	}
-	g.CreatedAt = fromNS(created)
+	g.CreatedAt, g.SyncedAt = fromNS(created), fromNSPtr(synced)
 	return g, nil
 }
 
@@ -346,26 +354,34 @@ func memberNamesTx(tx *sql.Tx, id string) ([]string, error) {
 }
 
 // AddGroupMember adds the account to the group (ErrNotFound for an unknown
-// group, ErrUserNotFound for an unknown account); adding a member again
-// changes nothing. A new member of an enabled group gets a grant row for
-// every share the group holds that it does not own.
+// group, ErrUserNotFound for an unknown account, ErrGroupFollows for a group
+// that follows a user group); adding a member again changes nothing. A new
+// member of an enabled group gets a grant row for every share the group
+// holds that it does not own.
 func (db *DB) AddGroupMember(id, username, by string, now time.Time) error {
 	return db.commit(func(tx *sql.Tx) error {
-		if _, err := loadGroup(tx, id); err != nil {
+		g, err := loadGroup(tx, id)
+		if err != nil {
 			return err
 		}
-		_, err := joinGroup(tx, id, username, by, now)
+		if err := refuseFollowed(g); err != nil {
+			return err
+		}
+		_, err = joinGroup(tx, id, username, by, now)
 		return err
 	})
 }
 
 // RemoveGroupMember removes the account from the group (ErrNotFound for an
-// unknown group); removing a non-member changes nothing. The leave is
-// leaveGroup's.
+// unknown group, ErrGroupFollows for a group that follows a user group);
+// removing a non-member changes nothing. The leave is leaveGroup's.
 func (db *DB) RemoveGroupMember(id, username string, now time.Time) error {
 	return db.commit(func(tx *sql.Tx) error {
 		g, err := loadGroup(tx, id)
 		if err != nil {
+			return err
+		}
+		if err := refuseFollowed(g); err != nil {
 			return err
 		}
 		_, err = leaveGroup(tx, g, []string{username}, now)
@@ -374,8 +390,9 @@ func (db *DB) RemoveGroupMember(id, username string, now time.Time) error {
 }
 
 // SetGroupMembers makes the group's members exactly usernames, in one
-// transaction: an unknown group is ErrNotFound and an unknown account
-// ErrUserNotFound, with nothing written. Accounts that join do so as
+// transaction: an unknown group is ErrNotFound, a group that follows a user
+// group ErrGroupFollows (its writer is SyncGroupMembers) and an unknown
+// account ErrUserNotFound, with nothing written. Accounts that join do so as
 // AddGroupMember, accounts that leave as RemoveGroupMember; it answers how
 // many of each.
 func (db *DB) SetGroupMembers(id string, usernames []string, by string, now time.Time) (added, removed int, err error) {
@@ -384,33 +401,45 @@ func (db *DB) SetGroupMembers(id string, usernames []string, by string, now time
 		if err != nil {
 			return err
 		}
-		want := unique(usernames)
-		have, err := memberNamesTx(tx, id)
-		if err != nil {
+		if err := refuseFollowed(g); err != nil {
 			return err
 		}
-		var leaving []string
-		for _, u := range have {
-			if !slices.Contains(want, u) {
-				leaving = append(leaving, u)
-			}
-		}
-		if removed, err = leaveGroup(tx, g, leaving, now); err != nil {
-			return err
-		}
-		for _, u := range want {
-			joined, err := joinGroup(tx, id, u, by, now)
-			if err != nil {
-				return err
-			}
-			if joined {
-				added++
-			}
-		}
-		return nil
+		added, removed, err = replaceMembers(tx, g, usernames, by, now)
+		return err
 	})
 	if err != nil {
 		return 0, 0, err
+	}
+	return added, removed, nil
+}
+
+// replaceMembers makes the existing group's members exactly usernames,
+// writing only the difference: accounts that leave do so through leaveGroup,
+// accounts that join through joinGroup. It answers how many joined and left.
+// Runs inside tx.
+func replaceMembers(tx *sql.Tx, g Group, usernames []string, by string, now time.Time) (added, removed int, err error) {
+	want := unique(usernames)
+	have, err := memberNamesTx(tx, g.ID)
+	if err != nil {
+		return 0, 0, err
+	}
+	var leaving []string
+	for _, u := range have {
+		if !slices.Contains(want, u) {
+			leaving = append(leaving, u)
+		}
+	}
+	if removed, err = leaveGroup(tx, g, leaving, now); err != nil {
+		return 0, 0, err
+	}
+	for _, u := range want {
+		joined, err := joinGroup(tx, g.ID, u, by, now)
+		if err != nil {
+			return 0, 0, err
+		}
+		if joined {
+			added++
+		}
 	}
 	return added, removed, nil
 }
@@ -535,7 +564,8 @@ func checkGroups(tx *sql.Tx, ids []string) ([]string, error) {
 
 // setMemberships makes the account's groups exactly ids (ErrNotFound for an
 // id that is no group), joining and leaving as AddGroupMember and
-// RemoveGroupMember do. Runs inside tx.
+// RemoveGroupMember do: a change that would join or leave a group that
+// follows a user group is ErrGroupFollows. Runs inside tx.
 func setMemberships(tx *sql.Tx, username string, ids []string, by string, now time.Time) error {
 	want, err := checkGroups(tx, ids)
 	if err != nil {
@@ -545,6 +575,7 @@ func setMemberships(tx *sql.Tx, username string, ids []string, by string, now ti
 	if err != nil {
 		return err
 	}
+	var leaving []Group
 	for _, id := range have {
 		if slices.Contains(want, id) {
 			continue
@@ -553,6 +584,24 @@ func setMemberships(tx *sql.Tx, username string, ids []string, by string, now ti
 		if err != nil {
 			return err
 		}
+		if err := refuseFollowed(g); err != nil {
+			return err
+		}
+		leaving = append(leaving, g)
+	}
+	for _, id := range want {
+		if slices.Contains(have, id) {
+			continue
+		}
+		g, err := loadGroup(tx, id)
+		if err != nil {
+			return err
+		}
+		if err := refuseFollowed(g); err != nil {
+			return err
+		}
+	}
+	for _, g := range leaving {
 		if _, err := leaveGroup(tx, g, []string{username}, now); err != nil {
 			return err
 		}
@@ -634,10 +683,11 @@ func (db *DB) DefaultGroups() (ids []string, err error) {
 
 // SetDefaultGroups stores the group ids an account an administrator creates
 // joins, without repeats; an id that is no group refuses the whole call
-// with ErrNotFound. An empty list is stored as none.
+// with ErrNotFound, and a group that follows a user group with
+// ErrGroupFollows. An empty list is stored as none.
 func (db *DB) SetDefaultGroups(ids []string) error {
 	return db.write(func(tx *sql.Tx) error {
-		ids, err := checkGroups(tx, ids)
+		ids, err := checkDefaultGroups(tx, ids)
 		if err != nil {
 			return err
 		}

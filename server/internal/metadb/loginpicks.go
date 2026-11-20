@@ -12,16 +12,20 @@ var ErrNoSuchPick = errors.New("this person is not picked")
 // Pick is a person an administrator gave access through a company login
 // before they have an account: their first sign-in creates it
 // (CreateBoundAccount with the pick's subject as PickKey) with QuotaBytes.
+// LeftAt is when the daily sync first found the person gone from the
+// provider's directory (MarkPicks); nil while they are a member.
 type Pick struct {
 	ProviderID, Subject, DisplayName, Email, PickedBy string
 	QuotaBytes                                        int64
 	PickedAt                                          time.Time
 	MessagedAt                                        *time.Time // when the person was sent word of it; nil = not yet
+	LeftAt                                            *time.Time
 }
 
 // PutPick stores the pick unless the person is already picked, and
 // answers whether it stored it: an existing pick is kept as it is. The
-// provider must exist (ErrNoSuchProvider).
+// provider must exist (ErrNoSuchProvider). A new pick has not left; LeftAt
+// is ignored.
 func (db *DB) PutPick(p Pick) (inserted bool, err error) {
 	err = db.write(func(tx *sql.Tx) error {
 		if err := providerExists(tx, p.ProviderID); err != nil {
@@ -42,18 +46,18 @@ func (db *DB) PutPick(p Pick) (inserted bool, err error) {
 	return inserted, err
 }
 
-const pickCols = `provider_id, subject, display_name, email, quota_bytes, picked_by, picked_at, messaged_at`
+const pickCols = `provider_id, subject, display_name, email, quota_bytes, picked_by, picked_at, messaged_at, left_at`
 
 func scanPick(row interface{ Scan(...any) error }) (Pick, error) {
 	var p Pick
 	var name, email sql.NullString
 	var picked int64
-	var messaged sql.NullInt64
-	if err := row.Scan(&p.ProviderID, &p.Subject, &name, &email, &p.QuotaBytes, &p.PickedBy, &picked, &messaged); err != nil {
+	var messaged, left sql.NullInt64
+	if err := row.Scan(&p.ProviderID, &p.Subject, &name, &email, &p.QuotaBytes, &p.PickedBy, &picked, &messaged, &left); err != nil {
 		return p, err
 	}
 	p.DisplayName, p.Email = name.String, email.String
-	p.PickedAt, p.MessagedAt = fromNS(picked), fromNSPtr(messaged)
+	p.PickedAt, p.MessagedAt, p.LeftAt = fromNS(picked), fromNSPtr(messaged), fromNSPtr(left)
 	return p, nil
 }
 

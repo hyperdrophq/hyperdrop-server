@@ -1378,3 +1378,146 @@ func TestThePreviousReleaseServesProviderSignIns(t *testing.T) {
 		t.Fatalf("this tree authenticates the provider token as %q: %v", got.Username, err)
 	}
 }
+
+// A volume holding the daily sync's state (runs in login_syncs, a pick
+// marked left, a group following a user group with its last sync and error)
+// is served by the previous release: it lists the accounts, creates and
+// renames a share and deletes a member of the following group, and this tree
+// reads every sync row back unchanged and syncs the group again.
+func TestThePreviousReleaseServesSyncState(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"alice", "bob", "carol"} {
+		if _, err := db.CreateUser(n, "pw-"+n, RoleUser, Settings{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, err := db.CreateLoginProvider("slack", 1<<30, loginNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"U1", "U2"} {
+		if _, err := db.PutPick(Pick{ProviderID: p.ID, Subject: s, PickedBy: "alice", PickedAt: loginNow}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.MarkPicks(p.ID, []string{"U2"}, nil, loginNow.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	g, err := db.CreateGroup("Design", "alice", loginNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"alice", "bob"} {
+		if err := db.AddGroupMember(g.ID, n, "alice", loginNow); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.FollowUserGroup(g.ID, p.ID, "T1/S1", "@design"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.RecordGroupSync(g.ID, loginNow.Add(time.Hour), ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.RecordGroupSync(g.ID, loginNow.Add(2*time.Hour), "the user group is gone"); err != nil {
+		t.Fatal(err)
+	}
+	run, err := db.StartSync(p.ID, loginNow.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	end := run.StartedAt.Add(time.Minute)
+	run.FinishedAt, run.Complete, run.Members, run.SignedOut, run.PicksLeft, run.Error = &end, true, 40, 2, 1, "partial"
+	if err := db.FinishSync(run); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.StartSync(p.ID, loginNow.Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	rows := func(db *DB) []string {
+		t.Helper()
+		var out []string
+		for _, q := range []string{
+			`SELECT quote(provider_id)||quote(started_at)||quote(finished_at)||quote(complete)||quote(members)||quote(signed_out)||quote(picks_left)||quote(error) FROM login_syncs ORDER BY started_at`,
+			`SELECT quote(provider_id)||quote(subject)||quote(picked_at)||quote(messaged_at)||quote(left_at) FROM login_picks ORDER BY subject`,
+			`SELECT quote(id)||quote(name)||quote(provider_id)||quote(external_id)||quote(external_label)||quote(synced_at)||quote(sync_error) FROM groups ORDER BY id`,
+		} {
+			r, err := db.w.Query(q)
+			if err != nil {
+				t.Fatalf("%s: %v", q, err)
+			}
+			for r.Next() {
+				var s string
+				if err := r.Scan(&s); err != nil {
+					t.Fatal(err)
+				}
+				out = append(out, s)
+			}
+			r.Close()
+		}
+		if len(out) != 5 {
+			t.Fatalf("read %d rows, want two runs, two picks and the group", len(out))
+		}
+		return out
+	}
+	before := rows(db)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	prev, err := prevrelease.Open(dir)
+	if err != nil {
+		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+	}
+	if users, err := prev.Users(); err != nil || len(users) != 3 {
+		t.Fatalf("server %s lists %d accounts: %v", prevrelease.Version, len(users), err)
+	}
+	share, err := prev.CreateShare(prevrelease.CreateOptions{Name: "Notes", Owner: "alice",
+		Files: []prevrelease.PendingFile{{Path: "notes.txt", Size: 2}}})
+	if err != nil {
+		t.Fatalf("server %s creates a share: %v", prevrelease.Version, err)
+	}
+	if _, err := prev.UpdateShare(share.ID, prevrelease.UpdateOptions{SetName: true, Name: "Notes, renamed"}); err != nil {
+		t.Fatalf("server %s edits a share: %v", prevrelease.Version, err)
+	}
+	if err := prev.DeleteUser("bob"); err != nil {
+		t.Fatalf("server %s deletes a member of the following group: %v", prevrelease.Version, err)
+	}
+	if err := prev.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatalf("this tree reopens the volume server %s served: %v", prevrelease.Version, err)
+	}
+	defer db.Close()
+	if after := rows(db); !slices.Equal(before, after) {
+		t.Fatalf("rows changed across the rollback:\n before %q\n after  %q", before, after)
+	}
+	if n := countRows(t, db, `SELECT count(*) FROM pragma_foreign_key_check`); n != 0 {
+		t.Fatalf("foreign_key_check: %d dangling", n)
+	}
+	got, err := db.Group(g.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ProviderID != p.ID || got.ExternalID != "T1/S1" || got.ExternalLabel != "@design" || got.SyncedAt == nil ||
+		!got.SyncedAt.Equal(loginNow.Add(time.Hour)) || got.SyncError != "the user group is gone" || got.Members != 1 {
+		t.Fatalf("the following group after the rollback = %+v", got)
+	}
+	if pk, err := db.PickOf(p.ID, "U2"); err != nil || pk.LeftAt == nil || !pk.LeftAt.Equal(loginNow.Add(time.Hour)) {
+		t.Fatalf("the pick that left after the rollback = %+v, %v", pk, err)
+	}
+	runs, err := db.SyncRuns(p.ID, 0)
+	if err != nil || len(runs) != 2 || runs[1].Members != 40 || runs[1].Error != "partial" || runs[0].FinishedAt != nil {
+		t.Fatalf("the sync runs after the rollback = %+v, %v", runs, err)
+	}
+	if added, removed, err := db.SyncGroupMembers(g.ID, p.ID, "T1/S1", []string{"alice", "carol"}, loginNow.Add(3*time.Hour)); err != nil ||
+		added != 1 || removed != 0 {
+		t.Fatalf("syncing the group after the rollback = %d, %d, %v", added, removed, err)
+	}
+}

@@ -361,13 +361,14 @@ func (db *DB) SetProviderAdmission(id string, autoCreate bool, quota int64) erro
 
 // SetProviderDefaultGroups stores the group ids an account the login creates
 // joins, without repeats: ErrNoSuchProvider for an unknown provider,
-// ErrNotFound for an id that is no group, with nothing written.
+// ErrNotFound for an id that is no group, ErrGroupFollows for a group that
+// follows a user group, with nothing written.
 func (db *DB) SetProviderDefaultGroups(id string, ids []string) error {
 	return db.write(func(tx *sql.Tx) error {
 		if err := providerExists(tx, id); err != nil {
 			return err
 		}
-		ids, err := checkGroups(tx, ids)
+		ids, err := checkDefaultGroups(tx, ids)
 		if err != nil {
 			return err
 		}
@@ -426,8 +427,10 @@ func (db *DB) SetProviderEnabled(id string, on bool) (signedOut int, err error) 
 	return signedOut, err
 }
 
-// DeleteLoginProvider removes the provider, refused with ErrProviderInUse
-// while identities are bound to it.
+// DeleteLoginProvider removes the provider with its sync runs, refused with
+// ErrProviderInUse while identities are bound to it. Every group following a
+// user group of the provider is left following nothing, its members kept
+// (unlinkProviderGroups).
 func (db *DB) DeleteLoginProvider(id string) error {
 	return db.write(func(tx *sql.Tx) error {
 		if _, err := loadProvider(tx, id); err != nil {
@@ -439,6 +442,9 @@ func (db *DB) DeleteLoginProvider(id string) error {
 		}
 		if n > 0 {
 			return ErrProviderInUse
+		}
+		if err := unlinkProviderGroups(tx, id); err != nil {
+			return err
 		}
 		_, err := tx.Exec(`DELETE FROM login_providers WHERE id = ?`, id)
 		return err

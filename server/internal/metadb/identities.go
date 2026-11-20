@@ -198,24 +198,30 @@ func (db *DB) UnbindIdentity(username string) error {
 // every share the account reaches, in the same transaction; the account stays
 // active, so its share links keep serving and its grants stay.
 func (db *DB) RecordCheck(providerID, subject, status string, revoke bool, now time.Time) error {
-	return db.write(func(tx *sql.Tx) error {
-		id, err := identityWhere(tx, `provider_id = ? AND subject = ?`, providerID, subject)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`UPDATE user_identities SET last_check = ?, last_check_at = ? WHERE provider_id = ? AND subject = ?`,
-			status, toNS(now), providerID, subject); err != nil {
-			return err
-		}
-		if !revoke {
-			return nil
-		}
-		if err := bumpGrantGensOf(tx, id.Username); err != nil {
-			return err
-		}
-		_, err = tx.Exec(`DELETE FROM tokens WHERE username = ?`, id.Username)
+	return db.write(func(tx *sql.Tx) error { return recordCheckTx(tx, providerID, subject, status, revoke, now) })
+}
+
+// recordCheckTx is RecordCheck inside the caller's transaction, the one
+// place a membership answer is stored and a leaver signed out: RecordCheck
+// and RecordChecks both run it. Passwords, roles, shares and grants are left
+// as they are, an administrator's included.
+func recordCheckTx(tx *sql.Tx, providerID, subject, status string, revoke bool, now time.Time) error {
+	id, err := identityWhere(tx, `provider_id = ? AND subject = ?`, providerID, subject)
+	if err != nil {
 		return err
-	})
+	}
+	if _, err := tx.Exec(`UPDATE user_identities SET last_check = ?, last_check_at = ? WHERE provider_id = ? AND subject = ?`,
+		status, toNS(now), providerID, subject); err != nil {
+		return err
+	}
+	if !revoke {
+		return nil
+	}
+	if err := bumpGrantGensOf(tx, id.Username); err != nil {
+		return err
+	}
+	_, err = tx.Exec(`DELETE FROM tokens WHERE username = ?`, id.Username)
+	return err
 }
 
 // DueForCheck answers up to limit of the provider's identities never checked
