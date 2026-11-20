@@ -394,7 +394,8 @@ func (h *handler) syncGroupNow(w http.ResponseWriter, r *http.Request) {
 // the login p, in line with the directory at now. listing (or listErr) is
 // the directory's current list of user groups. The stored follow is found
 // in the listing by the user group's own id, its handle taken on when the
-// listing names another (metadb.RelabelFollowedGroup), and its members
+// listing names another (metadb.RelabelFollowedGroup; a failure to write it
+// is recorded as unavailable and answered as the error), and its members
 // asked of the workspace that lists it now. Only a user group in the listing and its
 // people make a write: the members become the accounts bound to those
 // people (people without one are left out). No people is believed only
@@ -414,6 +415,10 @@ func (h *handler) syncFollowed(ctx context.Context, p metadb.LoginProvider, ug c
 			err = fmt.Errorf("the user group %s is not in the listing: %w", g.ExternalID, companylogin.ErrGroupGone)
 		case found.Label() != g.ExternalLabel:
 			if rerr := h.db.RelabelFollowedGroup(g.ID, p.ID, g.ExternalID, found.Label()); rerr != nil {
+				log.Printf("company login %s: syncing group %s: recording the user group's handle: %v", p.ID, g.ID, rerr)
+				if werr := h.db.RecordGroupSync(g.ID, p.ID, g.ExternalID, now, groupSyncUnavailable); werr != nil {
+					log.Printf("company login %s: syncing group %s: recording the failed sync: %v", p.ID, g.ID, werr)
+				}
 				return groupSync{err: rerr}
 			}
 		}

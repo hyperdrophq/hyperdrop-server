@@ -550,20 +550,24 @@ func TestAHeldRefusalNamesTheOwnerToAGrantee(t *testing.T) {
 }
 
 // An upload carrying ?replaces= asks for the rights it uses, judged by the
-// state of its own path and of the file it names: a new or pending path
+// state of its own path and of the row it names: a new or pending path
 // takes Add, a committed one Edit; replacing another committed file needs
 // Edit, and over a committed path Delete as well, since a file leaves the
-// share; a name holding no committed file replaces nothing. The table runs
-// every switch set over every state, the owner's row as the reference that
-// is always allowed, and checks the answer and what the rows and the disk
-// hold after.
+// share; replacing a row still pending (a declared slot, or another
+// upload in flight, whose slug may already be in links) takes it away from
+// whoever was filling it, so it needs Edit and Delete; a name holding no
+// row replaces nothing. The table runs every switch set over every state,
+// the owner's row as the reference that is always allowed (the owner fills
+// a declared slot this way), and checks the answer and what the rows and
+// the disk hold after.
 func TestAGranteesReplaceNeedsTheRightsItUses(t *testing.T) {
 	type state struct{ path, replaces string }
 	A, E, D := metadb.Rights{Add: true}, metadb.Rights{Edit: true}, metadb.Rights{Edit: true, Delete: true}
 	need := map[state]metadb.Rights{
-		{"new", "absent"}: A, {"new", "same"}: A, {"new", "committed"}: E, {"new", "missing"}: A,
-		{"pending", "absent"}: A, {"pending", "same"}: A, {"pending", "committed"}: E, {"pending", "missing"}: A,
-		{"committed", "absent"}: E, {"committed", "same"}: E, {"committed", "committed"}: D, {"committed", "missing"}: E,
+		{"new", "absent"}: A, {"new", "same"}: A, {"new", "committed"}: E, {"new", "pending"}: D, {"new", "missing"}: A,
+		{"pending", "absent"}: A, {"pending", "same"}: A, {"pending", "committed"}: E, {"pending", "pending"}: D, {"pending", "missing"}: A,
+		{"committed", "absent"}: E, {"committed", "same"}: E, {"committed", "committed"}: D, {"committed", "pending"}: D,
+		{"committed", "missing"}: E,
 	}
 	sets := []struct {
 		name  string
@@ -601,9 +605,19 @@ func TestAGranteesReplaceNeedsTheRightsItUses(t *testing.T) {
 					rel = "b.txt"
 				}
 				bSum, bSlug := fileSum(t, f.b.DB, id, "b.txt")
-				q := map[string]string{"absent": "", "same": "?replaces=" + rel, "committed": "?replaces=a.jpg",
-					"missing": "?replaces=gone.txt"}[st.replaces]
 				what := fmt.Sprintf("%s: a %s path, replaces %s", set.name, st.path, st.replaces)
+				slot, err := f.b.DB.DeclareFile(id, "slot.mp4", 99)
+				if err != nil {
+					t.Fatal(err)
+				}
+				slotKept := func() {
+					t.Helper()
+					if got, err := f.b.DB.File(id, "slot.mp4"); err != nil || !got.Pending || got.Slug != slot.Slug {
+						t.Fatalf("%s: the declared slot = %+v, %v, want it pending under slug %s", what, got, err, slot.Slug)
+					}
+				}
+				q := map[string]string{"absent": "", "same": "?replaces=" + rel, "committed": "?replaces=a.jpg",
+					"pending": "?replaces=slot.mp4", "missing": "?replaces=gone.txt"}[st.replaces]
 				rec := f.do(t, "PUT", "/api/shares/"+id+"/files/"+rel+q, tok, body)
 				allowed := set.owner || needs.Within(set.r)
 				aKept := func() {
@@ -618,6 +632,7 @@ func TestAGranteesReplaceNeedsTheRightsItUses(t *testing.T) {
 				if !allowed {
 					wantRefusal(t, what, rec, http.StatusForbidden, "not-allowed")
 					aKept()
+					slotKept()
 					if s, sl := fileSum(t, f.b.DB, id, "b.txt"); s != bSum || sl != bSlug {
 						t.Fatalf("%s: b.txt changed: %s %s", what, s, sl)
 					}
@@ -642,7 +657,8 @@ func TestAGranteesReplaceNeedsTheRightsItUses(t *testing.T) {
 				if got != sum {
 					t.Fatalf("%s: %s holds %s, want the new bytes", what, rel, got)
 				}
-				if st.replaces == "committed" {
+				switch st.replaces {
+				case "committed":
 					noFile(t, f.b.DB, id, "a.jpg")
 					if _, err := f.b.FS.Stat(id, "a.jpg"); !errors.Is(err, sharefs.ErrNotFound) {
 						t.Fatalf("%s: a.jpg's bytes after the replace: %v, want gone", what, err)
@@ -650,8 +666,16 @@ func TestAGranteesReplaceNeedsTheRightsItUses(t *testing.T) {
 					if gotSlug != aSlug {
 						t.Fatalf("%s: %s's slug %s, want a.jpg's %s", what, rel, gotSlug, aSlug)
 					}
-				} else {
+					slotKept()
+				case "pending":
 					aKept()
+					noFile(t, f.b.DB, id, "slot.mp4")
+					if gotSlug != slot.Slug {
+						t.Fatalf("%s: %s's slug %s, want the declared slot's %s", what, rel, gotSlug, slot.Slug)
+					}
+				default:
+					aKept()
+					slotKept()
 				}
 				if rel != "b.txt" {
 					if s, sl := fileSum(t, f.b.DB, id, "b.txt"); s != bSum || sl != bSlug {

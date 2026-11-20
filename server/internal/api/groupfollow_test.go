@@ -254,6 +254,22 @@ func TestASyncTakesTheUserGroupsNewHandle(t *testing.T) {
 	}
 }
 
+// A sync that cannot record the user group's new handle records that it
+// did not work before it answers.
+func TestAFailedRelabelIsRecordedOnTheGroup(t *testing.T) {
+	p, eng := newFollowFix(t)
+	p.follow(t, eng.ID, "T1/S1")
+	execRaw(t, p.f.dir, `CREATE TRIGGER no_relabel BEFORE UPDATE OF external_label ON groups
+		BEGIN SELECT RAISE(ABORT, 'no relabel'); END`)
+	p.fake.AddUserGroup(slacktest.Team, "S1", "engineering", "Engineering", anna.ID, bob.ID, guest.ID)
+	if rec := p.syncNow(t, eng.ID); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("sync now with the relabel failing = %d %s, want 500", rec.Code, rec.Body)
+	}
+	if got := p.readFollows(t, eng.ID); got.SyncError != groupSyncUnavailable || got.Label != "@eng" {
+		t.Fatalf("follows after the failed relabel = %+v, want syncError %q and the old label", got, groupSyncUnavailable)
+	}
+}
+
 func TestMembersWithoutAnAccountAreLeftOut(t *testing.T) {
 	p, eng := newFollowFix(t)
 	p.fake.AddUserGroup(slacktest.Team, "S1", "eng", "Engineering", "U7", guest.ID, bob.ID, boss.ID)

@@ -224,8 +224,8 @@ func (h *handler) pathRefusal(a shareAccess, id, rel string) error {
 // uploadRefusal is the check before a grantee's bytes for rel land in share
 // id, replacing what replaces names ("" for nothing): the switches
 // metadb.WriteNeeds asks by the state of rel (new or pending, or holding a
-// committed file) and of replaces (rel itself, a committed file, or no
-// committed file). The commit decides it again in the transaction that
+// committed file) and of replaces (rel itself, a committed file, a pending
+// row, or no row). The commit decides it again in the transaction that
 // decides overwrite versus create (metadb.CommitInput.Rights); this spares
 // the upload. It reads nothing for the owner or for a grantee holding every
 // switch the upload could need.
@@ -240,12 +240,7 @@ func (h *handler) uploadRefusal(a shareAccess, id, rel, replaces string) error {
 	create := err != nil || f.Pending
 	replacing := metadb.ReplacingNothing
 	if replaces != "" && replaces != rel {
-		replacing = metadb.ReplacingNoFile
-		r, err := h.db.File(id, replaces)
-		switch {
-		case err == nil && !r.Pending:
-			replacing = metadb.ReplacingFile
-		case err != nil && !errors.Is(err, metadb.ErrNotFound):
+		if replacing, err = metadb.ReplacingOf(h.db.File(id, replaces)); err != nil {
 			return err
 		}
 	}

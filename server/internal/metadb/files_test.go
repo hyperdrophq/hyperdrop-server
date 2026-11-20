@@ -557,8 +557,31 @@ func TestAGranteesCommitAndReplaceAskTheRightsTheyUse(t *testing.T) {
 		t.Fatalf("c.jpg = %+v, %v (share %d files), want a.jpg's slug %s and two files", c, err, got.Committed, a.Slug)
 	}
 
-	// A name holding no committed file replaces nothing: the path's own
-	// state decides.
+	// A pending row (a declared slot) takes Edit and Delete to replace, in
+	// the commit and in the replace after it.
+	slot, err := db.DeclareFile(d.ID, "slot.mp4", 9)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in = CommitInput{ShareID: d.ID, Path: "e.mov", Size: 2, Replaces: "slot.mp4", Rights: edit}
+	if _, _, err := db.CommitUpload(in); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("Edit's commit replacing a pending row: err = %v, want ErrNotAllowed", err)
+	}
+	if _, err := db.ReplaceEntryAs(d.ID, "c.jpg", "slot.mp4", &Rights{Add: true, Edit: true}, true); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("Add and Edit's replace of a pending row: err = %v, want ErrNotAllowed", err)
+	}
+	in.Rights = &Rights{Edit: true, Delete: true}
+	if _, _, err := db.CommitUpload(in); err != nil {
+		t.Fatalf("Edit and Delete's commit replacing a pending row: %v", err)
+	}
+	if _, err := db.ReplaceEntryAs(d.ID, "e.mov", "slot.mp4", in.Rights, true); err != nil {
+		t.Fatal(err)
+	}
+	if e, err := db.File(d.ID, "e.mov"); err != nil || e.Slug != slot.Slug {
+		t.Fatalf("e.mov = %+v, %v, want the slot's slug %s", e, err, slot.Slug)
+	}
+
+	// A name holding no row replaces nothing: the path's own state decides.
 	in = CommitInput{ShareID: d.ID, Path: "d.txt", Size: 1, Replaces: "gone.txt", Rights: edit}
 	if _, _, err := db.CommitUpload(in); !errors.Is(err, ErrNotAllowed) {
 		t.Fatalf("Edit's commit of a new d.txt replacing nothing: err = %v, want ErrNotAllowed", err)

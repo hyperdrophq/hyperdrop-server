@@ -130,8 +130,14 @@ const (
 	// ReplacingFile is another path holding a committed file, which leaves
 	// the share and gives the upload its link.
 	ReplacingFile
-	// ReplacingNoFile is another path holding no committed file: none, or
-	// one still uploading. Nothing committed leaves the share.
+	// ReplacingPending is another path whose row is still pending: a slot a
+	// declared share holds for a file to come (whose slug may already be in
+	// links), or another upload in flight. Its row goes and gives the upload
+	// its link, taken from whoever was filling it.
+	ReplacingPending
+	// ReplacingNoFile is another path holding no row at all: nothing is
+	// replaced, and the upload answers 400 once committed, as the owner's
+	// does.
 	ReplacingNoFile
 )
 
@@ -139,15 +145,21 @@ const (
 // upload to a path holding no committed file (create: new or pending) or
 // holding one, replacing what r names:
 //
-//	path \ replaces   nothing   a committed file   no committed file
-//	new or pending     Add       Edit               Add
-//	committed          Edit      Edit and Delete    Edit
+//	path \ replaces   nothing   a committed file   a pending row     no row
+//	new or pending     Add       Edit               Edit and Delete   Add
+//	committed          Edit      Edit and Delete    Edit and Delete   Edit
 //
 // Replacing a committed file with a new path keeps the share's count of
 // files, so it is Edit's (rename, move and replace) and needs no Add; over a
-// committed path it leaves one file fewer, which is Delete's too.
+// committed path it leaves one file fewer, which is Delete's too. Replacing
+// a pending row ends someone else's upload or takes a declared slot, a
+// delete of what they were filling, so it takes Delete beside Edit
+// whatever the path holds. The share's owner, who declares slots and fills
+// them this way, needs nothing.
 func WriteNeeds(create bool, r Replacing) Rights {
 	switch {
+	case r == ReplacingPending:
+		return Rights{Edit: true, Delete: true}
 	case r == ReplacingFile && create:
 		return Rights{Edit: true}
 	case r == ReplacingFile:
@@ -165,10 +177,23 @@ func replacingTx(tx *sql.Tx, id, path, replaces string) (Replacing, error) {
 		return ReplacingNothing, nil
 	}
 	f, err := scanFile(tx, id, replaces)
+	return replacingOf(f, err)
+}
+
+// ReplacingOf classifies the row a ?replaces= names from what reading it
+// answered (WriteNeeds): a committed file, a pending row, or none
+// (ErrNotFound). Any other error is passed on.
+func ReplacingOf(f File, err error) (Replacing, error) {
+	return replacingOf(f, err)
+}
+
+func replacingOf(f File, err error) (Replacing, error) {
 	switch {
-	case err == nil && !f.Pending:
+	case err == nil && f.Pending:
+		return ReplacingPending, nil
+	case err == nil:
 		return ReplacingFile, nil
-	case err == nil, errors.Is(err, ErrNotFound):
+	case errors.Is(err, ErrNotFound):
 		return ReplacingNoFile, nil
 	}
 	return ReplacingNothing, err
