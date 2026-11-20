@@ -765,7 +765,7 @@ func TestATypedCodeSignInIsAnnounced(t *testing.T) {
 	m := r.open(sent[0])
 	if m.Kind != pushKindDeviceSignedIn || m.Title != signinannounce.Title || m.TokenID != app.ID || m.Label != "Work Mac" ||
 		m.Platform != "macos" || m.ApprovedBy != typedCodeApprover ||
-		m.Body != `"Work Mac" (macOS) signed in to alice, approved by a browser with a typed code. If this wasn't you, sign it out.` {
+		m.Body != `"Work Mac" (macOS) signed in to alice with a code typed in a browser. If this wasn't you, sign it out.` {
 		t.Fatalf("message %+v", m)
 	}
 }

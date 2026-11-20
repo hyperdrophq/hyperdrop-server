@@ -35,7 +35,7 @@ import (
 
 // typedCodeApprover is who a device signed in by a typed code was approved
 // by, as the announcement to the account's other devices words it.
-const typedCodeApprover = "a browser with a typed code"
+const typedCodeApprover = signinannounce.TypedCodeApprover
 
 // deviceRecheckAge is how old the person's last membership answer may be
 // at the yes before the login's directory is asked again.

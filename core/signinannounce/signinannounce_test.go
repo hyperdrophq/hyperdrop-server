@@ -141,3 +141,10 @@ func TestDueIsTheSameInstantInEveryLocation(t *testing.T) {
 		}
 	}
 }
+
+func TestWordsOfASignInByATypedCodeNameNoApprover(t *testing.T) {
+	_, body := Words(SignIn{TokenID: "t1", Label: "Work Mac", Platform: "macos", ApprovedBy: TypedCodeApprover, Username: "alice"})
+	if want := `"Work Mac" (macOS) signed in to alice with a code typed in a browser. If this wasn't you, sign it out.`; body != want {
+		t.Fatalf("body\n got %q\nwant %q", body, want)
+	}
+}

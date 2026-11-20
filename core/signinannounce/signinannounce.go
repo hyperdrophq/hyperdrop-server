@@ -71,9 +71,14 @@ var quoteMarks = strings.NewReplacer(`"`, "'", "“", "'", "”", "'", "„", "'
 // close them and continue in the notification's own voice.
 func SafeLabel(label string) string { return quoteMarks.Replace(label) }
 
+// TypedCodeApprover is the ApprovedBy of a device a company login signed in
+// by a code typed into a browser: no device approved it.
+const TypedCodeApprover = "a browser with a typed code"
+
 // Words is the notification for s. It states what happened and who
-// approved it, and never reassures: nothing in it reads as a sign that the
-// sign-in is safe. The label is quoted through SafeLabel.
+// approved it (for TypedCodeApprover, how it was signed in), and never
+// reassures: nothing in it reads as a sign that the sign-in is safe. The
+// label is quoted through SafeLabel.
 func Words(s SignIn) (title, body string) {
 	who := `"` + SafeLabel(s.Label) + `"`
 	if p := PlatformName(s.Platform); p != "" {
@@ -82,6 +87,9 @@ func Words(s SignIn) (title, body string) {
 	approver := strings.TrimSpace(s.ApprovedBy)
 	if approver == "" {
 		approver = "another device"
+	}
+	if approver == TypedCodeApprover {
+		return Title, who + " signed in to " + s.Username + " with a code typed in a browser. If this wasn't you, sign it out."
 	}
 	return Title, who + " signed in to " + s.Username + ", approved by " + approver + ". If this wasn't you, sign it out."
 }
