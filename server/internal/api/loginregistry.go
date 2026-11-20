@@ -18,6 +18,9 @@ import (
 type loginRegistry struct {
 	db        *metadb.DB
 	endpoints slack.Endpoints
+	// clock is the time a provider's paced directory reads (the daily
+	// sync's sweep) read and wait on; nil is the real time.
+	clock companylogin.Clock
 
 	mu    sync.Mutex
 	built map[string]builtLogin
@@ -65,7 +68,7 @@ func (r *loginRegistry) provider(id string) (companylogin.Provider, companylogin
 		return nil, nil, p, err
 	}
 	s := slack.New(slack.Config{ClientID: p.ClientID, ClientSecret: secrets.ClientSecret, RosterToken: secrets.RosterToken,
-		EnterpriseID: p.EnterpriseID, Tenants: tenantIDs(p), Endpoints: r.endpoints})
+		EnterpriseID: p.EnterpriseID, Tenants: tenantIDs(p), Endpoints: r.endpoints, Clock: r.clock})
 	r.mu.Lock()
 	r.built[id] = builtLogin{clientID: p.ClientID, verifiedAt: *p.VerifiedAt, slack: s}
 	r.mu.Unlock()

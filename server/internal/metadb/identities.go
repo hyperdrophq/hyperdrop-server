@@ -197,10 +197,19 @@ func (db *DB) UnbindIdentity(username string) error {
 // bound account out as recordCheckTx does, in the same transaction; the
 // account stays active, so its share links keep serving and its grants stay.
 func (db *DB) RecordCheck(providerID, subject, status string, revoke bool, now time.Time) error {
-	return db.write(func(tx *sql.Tx) error {
-		_, err := recordCheckTx(tx, providerID, subject, status, revoke, now)
+	_, err := db.RecordCheckEnded(providerID, subject, status, revoke, now)
+	return err
+}
+
+// RecordCheckEnded is RecordCheck answering also whether the answer ended
+// anything (recordCheckTx's ended), so a caller counts the people it signed
+// out rather than every leaver it was told about.
+func (db *DB) RecordCheckEnded(providerID, subject, status string, revoke bool, now time.Time) (ended bool, err error) {
+	err = db.write(func(tx *sql.Tx) error {
+		ended, err = recordCheckTx(tx, providerID, subject, status, revoke, now)
 		return err
 	})
+	return ended, err
 }
 
 // recordCheckTx is RecordCheck inside the caller's transaction, the one
@@ -255,17 +264,23 @@ func stampProviderSession(tx *sql.Tx, raw string) error {
 
 // DueForCheck answers up to limit of the provider's identities never checked
 // or last checked before olderThan, never checked first and then oldest
-// check first, of accounts holding a device token or a web session inside
-// its limits at the time of the call. An account signed in nowhere is not
-// checked: it has nothing to revoke.
+// check first, of accounts holding, at the time of the call, a sign-in a
+// non-member answer would end (recordCheckTx): a device token or a web
+// session inside its limits, and for an administrator only one the company
+// login signed in (sign_in_method 'provider'). An account signed in nowhere,
+// or an administrator signed in by password alone, is not checked: it has
+// nothing to revoke.
 func (db *DB) DueForCheck(providerID string, olderThan time.Time, limit int) (out []Identity, err error) {
 	now := toNS(time.Now())
 	err = db.read(func(tx *sql.Tx) error {
 		rows, err := tx.Query(`SELECT `+identityCols+` FROM user_identities i
 			WHERE provider_id = ? AND (last_check_at IS NULL OR last_check_at < ?)
 			AND EXISTS (SELECT 1 FROM tokens t WHERE t.username = i.username
-				AND (coalesce(t.kind, '') <> ? OR (t.idle_until > ? AND t.expires_at > ?)))
-			ORDER BY last_check_at, subject LIMIT ?`, providerID, toNS(olderThan), TokenKindWeb, now, now, limit)
+				AND (coalesce(t.kind, '') <> ? OR (t.idle_until > ? AND t.expires_at > ?))
+				AND (t.sign_in_method IS ? OR NOT EXISTS
+					(SELECT 1 FROM users u WHERE u.username = i.username AND u.role = ?)))
+			ORDER BY last_check_at, subject LIMIT ?`, providerID, toNS(olderThan), TokenKindWeb, now, now,
+			SignInMethodProvider, RoleAdmin, limit)
 		if err != nil {
 			return err
 		}

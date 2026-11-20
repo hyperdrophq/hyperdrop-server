@@ -337,8 +337,9 @@ type slackHook struct {
 	// builds it on the served domain.
 	RedirectBase string
 	// RecheckEvery (HYPERDROP_ROSTER_RECHECK_EVERY) is how often the
-	// membership recheck runs and how old a last answer may be
-	// (api.Deployment.RosterRecheckEvery); 0 keeps the recheck's own times.
+	// membership recheck runs and how old a last answer may be, and how
+	// often the daily sync runs, once in each such interval
+	// (api.Deployment.RosterRecheckEvery); 0 keeps their own times.
 	RecheckEvery time.Duration
 }
 
@@ -369,7 +370,7 @@ func (s slackHook) announce() {
 		log.Printf("company login callback addresses built on %s for testing (HYPERDROP_SLACK_REDIRECT_BASE)", s.RedirectBase)
 	}
 	if s.RecheckEvery > 0 {
-		log.Printf("company login membership rechecked every %s for testing (HYPERDROP_ROSTER_RECHECK_EVERY)", s.RecheckEvery)
+		log.Printf("company login membership rechecked and synced every %s for testing (HYPERDROP_ROSTER_RECHECK_EVERY)", s.RecheckEvery)
 	}
 }
 

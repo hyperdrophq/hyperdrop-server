@@ -75,6 +75,36 @@ type providerOut struct {
 	// joins; an empty list means none. Present only while Teams is on.
 	DefaultGroups    *[]string            `json:"defaultGroups,omitempty"`
 	PendingWorkspace *pendingWorkspaceOut `json:"pendingWorkspace,omitempty"`
+	// DailyCheck is the newest finished run of the login's daily sync and
+	// Syncs its newest syncHistoryShown runs, finished or not, newest
+	// first (rostersync.go); both absent before the first run.
+	DailyCheck *dailyCheckOut `json:"dailyCheck,omitempty"`
+	Syncs      []syncRunOut   `json:"syncs,omitempty"`
+}
+
+// dailyCheckOut is a finished run of a login's daily sync as the admin
+// screens show it: when it finished, whether it read the whole directory,
+// the members it read (Slack's own bot left out), the people it signed out,
+// the picked people it found gone, and its error ("" for none).
+type dailyCheckOut struct {
+	At        time.Time `json:"at"`
+	Complete  bool      `json:"complete"`
+	Members   int       `json:"members"`
+	SignedOut int       `json:"signedOut"`
+	PicksLeft int       `json:"picksLeft"`
+	Error     string    `json:"error"`
+}
+
+// syncRunOut is one run of a login's daily sync in its history: finishedAt
+// is null while it runs, or when it never finished.
+type syncRunOut struct {
+	StartedAt  time.Time  `json:"startedAt"`
+	FinishedAt *time.Time `json:"finishedAt"`
+	Complete   bool       `json:"complete"`
+	Members    int        `json:"members"`
+	SignedOut  int        `json:"signedOut"`
+	PicksLeft  int        `json:"picksLeft"`
+	Error      string     `json:"error"`
 }
 
 // pendingWorkspaceOut is the workspace pending credentials reach: a workspace (id,
@@ -108,6 +138,17 @@ func (h *handler) providerOut(p metadb.LoginProvider) (providerOut, error) {
 		return out, err
 	}
 	out.Accounts = n
+	runs, err := h.db.SyncRuns(p.ID, syncHistoryShown)
+	if err != nil {
+		return out, err
+	}
+	for _, r := range runs {
+		out.Syncs = append(out.Syncs, syncRunOut{r.StartedAt, r.FinishedAt, r.Complete, r.Members, r.SignedOut,
+			r.PicksLeft, r.Error})
+		if out.DailyCheck == nil && r.FinishedAt != nil {
+			out.DailyCheck = &dailyCheckOut{*r.FinishedAt, r.Complete, r.Members, r.SignedOut, r.PicksLeft, r.Error}
+		}
+	}
 	if p.HasPending {
 		pc, err := h.db.PendingCredentials(p.ID)
 		if err != nil {

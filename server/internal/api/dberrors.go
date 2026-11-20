@@ -123,6 +123,12 @@ func refusalOf(err error) *refusal {
 		status, code = http.StatusConflict, "group-exists"
 	case errors.Is(err, metadb.ErrBuiltinGroup):
 		status, code = http.StatusConflict, "builtin-group"
+	case errors.Is(err, metadb.ErrGroupFollows):
+		status, code, msg = http.StatusConflict, "not-allowed", errFollowedGroup.Error()
+	case errors.Is(err, metadb.ErrNotFollowable):
+		status, code, msg = http.StatusConflict, "builtin-group", "The Everyone group can't follow a user group."
+	case errors.Is(err, metadb.ErrNotFollowing):
+		status, code, msg = http.StatusConflict, "conflict", "This group no longer follows that user group."
 	case errors.Is(err, metadb.ErrProviderOn):
 		status, code, msg = http.StatusConflict, "provider-on", "A company login is on. Turn it off before turning Teams off."
 	case errors.Is(err, metadb.ErrLoginExpired):

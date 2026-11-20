@@ -156,6 +156,12 @@ type handler struct {
 	// pass, recheckGap (the constant) for a serving handler; zero waits
 	// none.
 	recheckGap time.Duration
+	// syncs is the daily sync's loop and the logins a run holds
+	// (rostersync.go).
+	syncs syncLoop
+	// syncBudget bounds one run of a login's daily sync; zero is
+	// syncRunLimit.
+	syncBudget time.Duration
 }
 
 func (h *handler) routes() http.Handler {

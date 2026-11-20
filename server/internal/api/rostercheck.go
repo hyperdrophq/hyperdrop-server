@@ -13,9 +13,11 @@ import (
 
 // The membership recheck: every few minutes the server asks each company
 // login's directory about the people signed in through it whose last answer
-// is older than recheckAge, and signs out (every device token and web
-// session; the account, its shares and its links stay) each one the
-// directory no longer calls a member. A directory that does not answer, or
+// is older than recheckAge (an administrator only while the login signed
+// them in somewhere: metadb.DueForCheck), and signs out each one the
+// directory no longer calls a member (every device token and web session,
+// and of an administrator only those the login signed in; the account, its
+// shares and its links stay). A directory that does not answer, or
 // answers what cannot be read, says nothing about anyone: nobody is signed
 // out, nothing is recorded as a check, and the login records when its
 // directory stopped answering (unknown_since), which the first answer
@@ -325,11 +327,13 @@ func (h *handler) probeRoster(asker *rosterAsker, p metadb.LoginProvider, skip [
 }
 
 // recordAnswers records each answer at now and signs out each person it
-// does not call a member, answering how many it recorded and signed out.
+// does not call a member, answering how many answers it recorded and how
+// many people it signed out: a leaver whose sign-ins were already gone (an
+// administrator's password sessions stay) is recorded and not counted.
 func (h *handler) recordAnswers(p metadb.LoginProvider, answers []recheckAnswer, now time.Time) (checked, revoked int) {
 	for _, a := range answers {
 		leaver := a.status != companylogin.StatusMember
-		err := h.db.RecordCheck(p.ID, a.subject, string(a.status), leaver, now)
+		ended, err := h.db.RecordCheckEnded(p.ID, a.subject, string(a.status), leaver, now)
 		if errors.Is(err, metadb.ErrNoSuchIdentity) {
 			continue
 		}
@@ -338,7 +342,7 @@ func (h *handler) recordAnswers(p metadb.LoginProvider, answers []recheckAnswer,
 			continue
 		}
 		checked++
-		if leaver {
+		if ended {
 			revoked++
 		}
 	}

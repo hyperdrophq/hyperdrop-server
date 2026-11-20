@@ -471,3 +471,72 @@ func TestACompanyLoginWebSessionIsStampedAndEnds(t *testing.T) {
 		t.Fatalf("%d tokens left; an ordinary account loses every one", n)
 	}
 }
+
+// RecordCheckEnded says whether the answer ended anything: a leaver who
+// holds a token is signed out and counted, and the same answer again finds
+// nothing to end.
+func TestRecordCheckEndedSaysWhatItEnded(t *testing.T) {
+	db := teamsServer(t, true)
+	p := newProvider(t, db)
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U-bob", Username: "bob"}, true, loginNow); err != nil {
+		t.Fatal(err)
+	}
+	signedIn(t, db, "bob")
+	for i, want := range []bool{true, false} {
+		ended, err := db.RecordCheckEnded(p.ID, "U-bob", "deactivated", true, loginNow.Add(time.Duration(i+1)*time.Hour))
+		if err != nil || ended != want {
+			t.Fatalf("answer %d: ended = %v, %v; want %v", i+1, ended, err, want)
+		}
+	}
+	if ended, err := db.RecordCheckEnded(p.ID, "U-nobody", "deactivated", true, loginNow); !errors.Is(err, ErrNoSuchIdentity) || ended {
+		t.Fatalf("an unbound subject = %v, %v; want ErrNoSuchIdentity", ended, err)
+	}
+}
+
+// An administrator is due a membership check only while the company login
+// signed them in somewhere: a password session ends at no check, so asking
+// about it would ask for ever. Anyone else is due with any sign-in.
+func TestAnAdministratorIsDueOnlyWithACompanyLoginSession(t *testing.T) {
+	db := teamsServer(t, true)
+	p := newProvider(t, db)
+	root, err := db.User("root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, subject := range map[string]string{"root": "U-root", "bob": "U-bob"} {
+		if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: subject, Username: name}, name != "root", loginNow); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now()
+	if _, err := db.MintWebSessionIfPasswordIs("root", "Safari", root.PasswordHash, "", false, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.MintToken("root", "Mac"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.MintToken("bob", "Mac"); err != nil {
+		t.Fatal(err)
+	}
+	dueNames := func() []string {
+		t.Helper()
+		due, err := db.DueForCheck(p.ID, now, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, id := range due {
+			out = append(out, id.Username)
+		}
+		return out
+	}
+	if got := dueNames(); !slices.Equal(got, []string{"bob"}) {
+		t.Fatalf("due with the administrator signed in by password = %q, want [bob]", got)
+	}
+	if _, _, err := db.MintWebSessionForIdentity(IdentitySignIn{ProviderID: p.ID, Subject: "U-root", Username: "root", Label: "Firefox"}, now); err != nil {
+		t.Fatal(err)
+	}
+	if got := dueNames(); !slices.Equal(got, []string{"bob", "root"}) {
+		t.Fatalf("due with the administrator signed in by the login = %q, want [bob root]", got)
+	}
+}

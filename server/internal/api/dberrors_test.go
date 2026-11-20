@@ -58,6 +58,9 @@ func TestRefusalOfMapsEverySentinelItOwns(t *testing.T) {
 		{metadb.ErrSignInOff, http.StatusConflict, "sign-in-off"},
 		{metadb.ErrNotAllowed, http.StatusForbidden, "not-allowed"},
 		{metadb.ErrGrantInbox, http.StatusConflict, "not-allowed"},
+		{metadb.ErrGroupFollows, http.StatusConflict, "not-allowed"},
+		{metadb.ErrNotFollowable, http.StatusConflict, "builtin-group"},
+		{metadb.ErrNotFollowing, http.StatusConflict, "conflict"},
 		{metadb.ErrBadRequest, http.StatusBadRequest, ""},
 		{errors.New("disk on fire"), http.StatusInternalServerError, ""},
 	} {
@@ -76,6 +79,20 @@ func TestNotAllowedSaysWhy(t *testing.T) {
 		metadb.ErrGrantInbox: "A Receive Inbox can't be shared with people.",
 	} {
 		if r := refusalOf(err); r.msg != msg {
+			t.Errorf("%v answers %q, want %q", err, r.msg, msg)
+		}
+	}
+}
+
+// The refusals of a group that follows a company login's user group each
+// say what happened in a sentence a client can show as it is.
+func TestAFollowedGroupsRefusalsSayWhy(t *testing.T) {
+	for err, msg := range map[error]string{
+		metadb.ErrGroupFollows:  "This group follows a company login's user group. Change it there.",
+		metadb.ErrNotFollowable: "The Everyone group can't follow a user group.",
+		metadb.ErrNotFollowing:  "This group no longer follows that user group.",
+	} {
+		if r := refusalOf(fmt.Errorf("wrapped: %w", err)); r.msg != msg {
 			t.Errorf("%v answers %q, want %q", err, r.msg, msg)
 		}
 	}
