@@ -874,3 +874,33 @@ func TestAPhoneApprovedSignInChecksMembership(t *testing.T) {
 		t.Fatalf("the poll for a member = %d %s, want 200 with a session", rec.Code, rec.Body)
 	}
 }
+
+// An administrator keeps a password, so a browser its phone approves is
+// signed in whatever the login's directory says, or while it says nothing.
+func TestAPhoneApprovedSignInAsksNoDirectoryAboutAnAdministrator(t *testing.T) {
+	s := newSlackFlow(t, false)
+	f := s.f
+	if err := f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: boss.ID, Username: metadb.DefaultAdminName}, false, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	poll := func() *httptest.ResponseRecorder {
+		t.Helper()
+		req := newWebSignIn(t, f, browserAddr)
+		claim := claimWebSignIn(t, f, testToken, req.Code)
+		_, out, _ := pollWebSignIn(t, f, req)
+		if rec := approveWebSignIn(t, f, testToken, claim.ID, out.Number, seededAdminCode(t)); rec.Code != http.StatusNoContent {
+			t.Fatalf("approve = %d %s", rec.Code, rec.Body)
+		}
+		return f.req(t, "POST", "/api/web/phone-sign-in/poll", "", `{"id":"`+req.ID+`","pollSecret":"`+req.PollSecret+`"}`, from(browserAddr))
+	}
+	gone := boss
+	gone.Deleted = true
+	s.fake.AddUser(gone)
+	if rec := poll(); rec.Code != http.StatusOK || !setsNamedCookie(rec, webCookie) {
+		t.Fatalf("the poll for an administrator who left = %d %s, want 200 with a session", rec.Code, rec.Body)
+	}
+	s.fake.Down(true)
+	if rec := poll(); rec.Code != http.StatusOK || !setsNamedCookie(rec, webCookie) {
+		t.Fatalf("the poll for an administrator while the directory is down = %d %s, want 200 with a session", rec.Code, rec.Body)
+	}
+}

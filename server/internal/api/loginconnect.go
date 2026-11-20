@@ -406,11 +406,13 @@ func (h *handler) unlink(w http.ResponseWriter, name, providerID string) {
 
 // boundMemberNow is the membership check a sign-in that no provider page
 // vouched for (a browser or a computer a phone approves) runs for the
-// account name: nil for an account bound to no login, or bound to a login
-// that vouches for nobody now (off or without verified credentials: turning
-// a login off signs its accounts without a password out, and the others
-// sign in with their password); otherwise the login's directory must call
-// the person a member now (memberNow).
+// account name: nil for an account bound to no login, for an administrator
+// (who keeps a password, so the directory decides nothing about its
+// sign-ins), or for one bound to a login that vouches for nobody now (off
+// or without verified credentials: turning a login off signs its accounts
+// without a password out, and the others sign in with their password);
+// otherwise the login's directory must call the person a member now
+// (memberNow).
 func (h *handler) boundMemberNow(ctx context.Context, name string) error {
 	id, err := h.db.IdentityOf(name)
 	if errors.Is(err, metadb.ErrNoSuchIdentity) {
@@ -418,6 +420,13 @@ func (h *handler) boundMemberNow(ctx context.Context, name string) error {
 	}
 	if err != nil {
 		return err
+	}
+	u, err := h.db.User(name)
+	if err != nil {
+		return err
+	}
+	if u.IsAdmin() {
+		return nil
 	}
 	_, roster, p, err := h.logins.provider(id.ProviderID)
 	if errors.Is(err, metadb.ErrProviderNotReady) {
