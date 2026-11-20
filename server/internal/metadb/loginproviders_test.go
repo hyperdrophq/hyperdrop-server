@@ -369,6 +369,34 @@ func TestClearedProviderKeepsItsWorkspace(t *testing.T) {
 	}
 }
 
+func TestClearingTheCredentialsTurnsTheLoginOff(t *testing.T) {
+	db := openTest(t)
+	p := provisioned(t, db)
+	if err := db.TurnTeamsOn(false, nil, "admin", loginNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SetProviderEnabled(p.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ClearProviderCredentials(p.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.LoginProvider(p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Enabled || got.HasCredentials {
+		t.Fatalf("after the clear: enabled = %v, credentials = %v, want neither", got.Enabled, got.HasCredentials)
+	}
+	s := ProviderSecrets{ClientSecret: "s", RosterToken: "r"}
+	if err := db.SetProviderCredentials(p.ID, "c", "L", "", []LoginTenant{{ID: "T1", Label: "x"}}, s, "", loginNow); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := db.LoginProvider(p.ID); got.Enabled {
+		t.Fatal("new credentials turned the login on by themselves")
+	}
+}
+
 func TestProviderWithoutCredentialsCannotBeTurnedOn(t *testing.T) {
 	db := openTest(t)
 	p := newProvider(t, db)

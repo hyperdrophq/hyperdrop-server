@@ -665,9 +665,10 @@ func (h *handler) tickedTenants(ctx context.Context, ws slack.Workspace, choices
 
 // deleteProviderCredentials is DELETE /api/login-providers/{id}/credentials
 // {"currentPassword", "totp"}: after the step-up the login's credentials,
-// pending ones and verified redirect address are dropped, keeping the
-// workspaces its accounts belong to, and every account that signs in with
-// it alone (never an administrator) is signed out → {"signedOut": n}.
+// pending ones and verified redirect address are dropped and the login is
+// turned off, keeping the workspaces its accounts belong to, and every
+// account that signs in with it alone (never an administrator) is signed
+// out → {"signedOut": n}.
 func (h *handler) deleteProviderCredentials(w http.ResponseWriter, r *http.Request) {
 	var req stepUpCreds
 	if !decodeOptionalJSONBody(w, r, 64<<10, &req) {

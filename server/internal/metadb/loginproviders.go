@@ -332,10 +332,11 @@ func signOutProviderOnly(tx *sql.Tx, id string) (int, error) {
 
 // ClearProviderCredentials removes the client id, both sealed secrets, the
 // pending credentials, the verified redirect address, the address told to the
-// administrators and verified_at,
-// keeping the tenants and enterprise id that record which workspace the
-// bound identities belong to, and signs out every provider-only account of
-// the provider (never an administrator), answering how many.
+// administrators and verified_at, and turns the login off, so new
+// credentials admit nobody until an administrator turns it on. It keeps the
+// tenants and enterprise id that record which workspace the bound
+// identities belong to, and signs out every provider-only account of the
+// provider (never an administrator), answering how many.
 func (db *DB) ClearProviderCredentials(id string) (signedOut int, err error) {
 	err = db.write(func(tx *sql.Tx) error {
 		if _, err := loadProvider(tx, id); err != nil {
@@ -346,7 +347,7 @@ func (db *DB) ClearProviderCredentials(id string) (signedOut int, err error) {
 		}
 		_, err = tx.Exec(`UPDATE login_providers SET client_id = NULL, client_secret_sealed = NULL,
 			roster_token_sealed = NULL, pending_credentials_sealed = NULL, verified_at = NULL, redirect_url = NULL,
-			needs_redirect = NULL WHERE id = ?`, id)
+			needs_redirect = NULL, enabled = 0 WHERE id = ?`, id)
 		return err
 	})
 	return signedOut, err
