@@ -83,7 +83,7 @@ func TestFreePlanHasNoUserGroups(t *testing.T) {
 }
 
 // Slack answers a group call ok while the token's scopes, in the x-oauth-scopes header, lack
-// usergroups:read: the app was installed before HyperDrop asked for it.
+// usergroups:read: the app was installed without the scope.
 func TestMissingScopeFromTheHeader(t *testing.T) {
 	f := slacktest.New(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -116,7 +116,7 @@ func TestMissingScopeFromTheError(t *testing.T) {
 	}
 }
 
-// An app installed before HyperDrop asked for usergroups:read signs people in, checks them and
+// An app installed without usergroups:read signs people in, checks them and
 // sweeps the workspace; only the user groups say the scope is missing.
 func TestAnAppWithoutTheGroupScopeKeepsWorking(t *testing.T) {
 	f, _ := setUp(t)
@@ -137,6 +137,14 @@ func TestAnAppWithoutTheGroupScopeKeepsWorking(t *testing.T) {
 	}
 	if _, err := s.UserGroupMembers(context.Background(), slacktest.Team, "S1"); !errors.Is(err, login.ErrGroupsScope) {
 		t.Fatalf("UserGroupMembers = %v", err)
+	}
+}
+
+func TestUserGroupsOfNoTenant(t *testing.T) {
+	f := slacktest.New(t)
+	f.AddUserGroup(slacktest.Team, "S1", "design", "Design", "U1")
+	if got, err := clocked(f, newClock()).UserGroups(context.Background(), nil); !errors.Is(err, login.ErrNoTenants) || got != nil {
+		t.Fatalf("UserGroups(nil) = %v, %v", got, err)
 	}
 }
 

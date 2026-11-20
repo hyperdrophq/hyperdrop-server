@@ -18,6 +18,8 @@
 //	GET  /fake/messages              every message the app posted: [{"to","text"}]
 //	POST /fake/user-groups           {"team","id","handle","name","members":["<id>"]}: adds or replaces a user group ("team" defaults to the workspace)
 //	DELETE /fake/user-groups/{id}    the user group is gone (no_such_subteam)
+//	POST /fake/user-groups/{id}/disable the user group is disabled: usergroups.list leaves it out
+//	POST /fake/users/{id}/guest-in   {"teams":["<team id>"]}: the person is a guest in those workspaces ([] makes them a member again)
 //	POST /fake/plan                  {"plan":"free"}: the user group methods answer plan_upgrade_required ("" restores a paid plan)
 //	POST /fake/scopes                {"scopes":["<scope>"]}: the bot token's scopes, in x-oauth-scopes and missing_scope
 //	POST /fake/rate-limit            {"method","times","retryAfterSeconds"}: the method's next calls answer HTTP 429
@@ -148,6 +150,8 @@ func (c *control) register(f *slacktest.Fake) {
 	f.Handle("GET /fake/messages", http.HandlerFunc(c.messages))
 	f.Handle("POST /fake/user-groups", http.HandlerFunc(c.addUserGroup))
 	f.Handle("DELETE /fake/user-groups/{id}", http.HandlerFunc(c.removeUserGroup))
+	f.Handle("POST /fake/user-groups/{id}/disable", http.HandlerFunc(c.disableUserGroup))
+	f.Handle("POST /fake/users/{id}/guest-in", http.HandlerFunc(c.guestIn))
 	f.Handle("POST /fake/plan", http.HandlerFunc(c.setPlan))
 	f.Handle("POST /fake/scopes", http.HandlerFunc(c.setScopes))
 	f.Handle("POST /fake/rate-limit", http.HandlerFunc(c.rateLimit))
@@ -191,6 +195,33 @@ func (c *control) addUserGroup(w http.ResponseWriter, r *http.Request) {
 
 func (c *control) removeUserGroup(w http.ResponseWriter, r *http.Request) {
 	c.f.RemoveUserGroup(r.PathValue("id"))
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (c *control) disableUserGroup(w http.ResponseWriter, r *http.Request) {
+	if !c.f.DisableUserGroup(r.PathValue("id")) {
+		http.Error(w, "no user group with that id", http.StatusNotFound)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (c *control) guestIn(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Teams []string `json:"teams"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	i := c.find(r.PathValue("id"))
+	if i < 0 {
+		http.Error(w, "nobody with that id", http.StatusNotFound)
+		return
+	}
+	c.users[i].GuestIn = slices.Clone(body.Teams)
+	c.f.AddUser(c.users[i])
 	w.WriteHeader(http.StatusNoContent)
 }
 

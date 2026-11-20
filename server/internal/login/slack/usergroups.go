@@ -68,8 +68,12 @@ func (c *userCount) UnmarshalJSON(b []byte) error {
 
 // UserGroups asks usergroups.list, without disabled groups, of each tenant in turn (with team_id
 // on an Enterprise organisation) and answers each group once, under the first tenant that lists
-// it, sorted by handle. The first tenant that cannot be read fails the whole answer.
+// it, sorted by handle. The first tenant that cannot be read fails the whole answer; no tenant at
+// all is login.ErrNoTenants.
 func (s *Slack) UserGroups(ctx context.Context, tenants []string) ([]login.UserGroup, error) {
+	if len(tenants) == 0 {
+		return nil, login.ErrNoTenants
+	}
 	var out []login.UserGroup
 	seen := map[string]bool{}
 	for _, tenant := range tenants {

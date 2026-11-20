@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -192,14 +194,61 @@ func TestAFailedPageMakesTheSweepIncomplete(t *testing.T) {
 	if errors.As(r.Incomplete, &rl) || errors.Is(r.Incomplete, context.Canceled) {
 		t.Fatalf("the failure reads as %v", r.Incomplete)
 	}
-	if len(r.People) != 200 {
-		t.Fatalf("%d people read, want the first page's 200", len(r.People))
+	// What the first page read is counted, but nobody is judged from it.
+	if r.People != nil {
+		t.Fatalf("an incomplete sweep reports %d people", len(r.People))
 	}
 	if want := []login.TenantCount{{Tenant: slacktest.Team, Pages: 1, Listed: 200, Members: 200}}; !slices.Equal(r.Tenants, want) {
 		t.Fatalf("tenants %+v, want %+v", r.Tenants, want)
 	}
 	if strings.Contains(r.Incomplete.Error(), slacktest.BotToken) {
 		t.Fatalf("the error names the token: %v", r.Incomplete)
+	}
+}
+
+// A guest in the first workspace may be a member of a second the sweep never finished, so an
+// unfinished sweep of two workspaces reports nobody; finished, it reports the member.
+func TestAnUnfinishedSweepOfTwoWorkspacesJudgesNobody(t *testing.T) {
+	f := slacktest.New(t)
+	f.SetEnterprise("E1", "T1", "T2")
+	// T2 lists 200 people before pat, so pat is on T2's second page, the one that fails; T1
+	// lists pat alone, as a guest.
+	for i := range 200 {
+		f.AddUser(slacktest.User{ID: fmt.Sprintf("W%03d", i), TeamID: "T2", Name: fmt.Sprintf("person%d", i), EnterpriseTeams: []string{"T2"}})
+	}
+	f.AddUser(slacktest.User{ID: "WPAT", TeamID: "T1", Name: "pat", EnterpriseTeams: []string{"T1", "T2"}, GuestIn: []string{"T1"}})
+	f.FailPage("users.list", 2)
+	r := enterpriseOn(f, newClock(), "T1", "T2").Sweep(context.Background())
+	if r.Complete() || r.People != nil {
+		t.Fatalf("sweep %+v", r)
+	}
+	want := []login.TenantCount{
+		{Tenant: "T1", Pages: 1, Listed: 1, Complete: true},
+		{Tenant: "T2", Pages: 1, Listed: 200, Members: 200},
+	}
+	if !slices.Equal(r.Tenants, want) {
+		t.Fatalf("tenants %+v, want %+v", r.Tenants, want)
+	}
+	f.FailPage("users.list", 0)
+	r = enterpriseOn(f, newClock(), "T1", "T2").Sweep(context.Background())
+	if got := statuses(r); !r.Complete() || len(got) != 201 || got["WPAT"] != login.StatusMember {
+		t.Fatalf("sweep complete %v, %d people, pat %q", r.Complete(), len(got), got["WPAT"])
+	}
+}
+
+// An answer without a members list is not an empty page.
+func TestAPageWithoutMembersIsMalformed(t *testing.T) {
+	f := slacktest.New(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Write([]byte(`{"ok":true,"response_metadata":{"next_cursor":""}}`))
+	}))
+	t.Cleanup(srv.Close)
+	e := f.Endpoints()
+	e.APIBase = srv.URL + "/"
+	s := slack.New(slack.Config{RosterToken: slacktest.BotToken, Tenants: []string{slacktest.Team}, Endpoints: e, Clock: newClock()})
+	if r := s.Sweep(context.Background()); r.Complete() || r.People != nil {
+		t.Fatalf("sweep %+v", r)
 	}
 }
 
@@ -295,6 +344,54 @@ func TestASweepEndsWhenCancelledDuringAWait(t *testing.T) {
 			case <-time.After(10 * time.Second):
 				t.Fatal("the cancelled sweep did not end")
 			}
+		})
+	}
+}
+
+// A one-person check made while a sweep waits, between pages or out a rate limit, answers at
+// once.
+func TestACheckDuringASweepDoesNotWait(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		wait time.Duration
+		set  func(f *slacktest.Fake)
+	}{
+		{"between pages", 3 * time.Second, func(f *slacktest.Fake) { fill(f, 450) }},
+		{"out a rate limit", 100 * time.Second, func(f *slacktest.Fake) { fill(f, 10); f.RateLimit("users.list", 1, 100*time.Second) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := slacktest.New(t)
+			c.set(f)
+			clock := newClock()
+			held := clock.Hold(c.wait)
+			s := clocked(f, clock)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan login.SweepResult, 1)
+			go func() { done <- s.Sweep(ctx) }()
+			select {
+			case <-held:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the sweep never waited")
+			}
+			checked := make(chan error, 1)
+			go func() {
+				status, err := s.Check(context.Background(), login.Identity{Subject: "U001"})
+				if err == nil && status != login.StatusMember {
+					err = fmt.Errorf("Check = %q", status)
+				}
+				checked <- err
+			}()
+			select {
+			case err := <-checked:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the check waited for the sweep")
+			}
+			cancel()
+			<-done
 		})
 	}
 }

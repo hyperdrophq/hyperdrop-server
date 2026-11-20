@@ -71,8 +71,9 @@ func (s *Slack) paced(ctx context.Context, method string, params url.Values, out
 
 // Sweep reads every page of users.list for each of the provider's tenants (with team_id on an
 // Enterprise organisation), paced, and classifies each person with the rule Check applies. The
-// first page that cannot be read ends the sweep: Slack failing or answering something unreadable,
-// a rate limit paced does not wait out, ctx ending, or a listing past maxSweepPages.
+// first page that cannot be read ends the sweep, and it then reports nobody: Slack failing or
+// answering something unreadable, a rate limit paced does not wait out, ctx ending, or a listing
+// past maxSweepPages.
 func (s *Slack) Sweep(ctx context.Context) login.SweepResult {
 	var r login.SweepResult
 	if len(s.cfg.Tenants) == 0 {
@@ -84,7 +85,7 @@ func (s *Slack) Sweep(ctx context.Context) login.SweepResult {
 		count, err := s.sweepTenant(ctx, tenant, &r.People, at)
 		r.Tenants = append(r.Tenants, count)
 		if err != nil {
-			r.Incomplete = err
+			r.People, r.Incomplete = nil, err
 			return r
 		}
 	}
@@ -105,7 +106,7 @@ func (s *Slack) sweepTenant(ctx context.Context, tenant string, people *[]login.
 			params.Set("team_id", tenant)
 		}
 		var answer struct {
-			Members []user `json:"members"`
+			Members *[]user `json:"members"`
 			Meta    struct {
 				NextCursor string `json:"next_cursor"`
 			} `json:"response_metadata"`
@@ -113,13 +114,16 @@ func (s *Slack) sweepTenant(ctx context.Context, tenant string, people *[]login.
 		if _, err := s.paced(ctx, "users.list", params, &answer); err != nil {
 			return count, fmt.Errorf("slack: reading %s, page %d: %w", tenant, page, err)
 		}
-		for _, u := range answer.Members {
+		if answer.Members == nil {
+			return count, fmt.Errorf("slack: reading %s, page %d: users.list answered no members list", tenant, page)
+		}
+		for _, u := range *answer.Members {
 			if u.ID == "" {
 				return count, fmt.Errorf("slack: reading %s, page %d: users.list names a user without an id", tenant, page)
 			}
 		}
 		count.Pages++
-		for _, u := range answer.Members {
+		for _, u := range *answer.Members {
 			status, _ := s.classify(u)
 			count.Listed++
 			if status == login.StatusMember {

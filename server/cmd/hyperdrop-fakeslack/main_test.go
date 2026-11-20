@@ -201,6 +201,45 @@ func TestTheControlRoutesShapeTheSync(t *testing.T) {
 	}
 }
 
+// The control API disables a user group and makes a person a guest of a workspace.
+func TestTheControlRoutesDisableAGroupAndMakeAGuest(t *testing.T) {
+	base := start(t, "-user", "U0001,anna.park,Anna Park,anna@fake.example")
+	s := slack.New(slack.Config{ClientID: slacktest.ClientID, ClientSecret: slacktest.ClientSecret, RosterToken: slacktest.BotToken,
+		Tenants: []string{slacktest.Team}, Endpoints: slack.Endpoints{APIBase: base + "/api/"}, Clock: slacktest.NewClock(time.Now())})
+	ctx := context.Background()
+
+	post(t, base+"/fake/user-groups", `{"id":"S1","handle":"design","name":"Design","members":["U0001"]}`)
+	if code := post(t, base+"/fake/user-groups/S1/disable", ""); code != http.StatusNoContent {
+		t.Fatalf("disable = %d", code)
+	}
+	if code := post(t, base+"/fake/user-groups/S9/disable", ""); code != http.StatusNotFound {
+		t.Fatalf("disable of no group = %d", code)
+	}
+	if groups, err := s.UserGroups(ctx, []string{slacktest.Team}); err != nil || len(groups) != 0 {
+		t.Fatalf("user groups after the disable %+v, %v", groups, err)
+	}
+
+	if code := post(t, base+"/fake/users/U0001/guest-in", `{"teams":["`+slacktest.Team+`"]}`); code != http.StatusNoContent {
+		t.Fatalf("guest-in = %d", code)
+	}
+	if code := post(t, base+"/fake/users/U9/guest-in", `{"teams":["`+slacktest.Team+`"]}`); code != http.StatusNotFound {
+		t.Fatalf("guest-in of nobody = %d", code)
+	}
+	if code := post(t, base+"/fake/users/U0001/guest-in", `{"teams":"T1"}`); code != http.StatusBadRequest {
+		t.Fatalf("a malformed guest-in = %d", code)
+	}
+	if status, _ := s.Check(ctx, login.Identity{Subject: "U0001"}); status != login.StatusGuest {
+		t.Fatalf("Check of the guest = %q", status)
+	}
+	if r := s.Sweep(ctx); !r.Complete() || r.People[0].Status != login.StatusGuest {
+		t.Fatalf("sweep %+v", r)
+	}
+	post(t, base+"/fake/users/U0001/guest-in", `{"teams":[]}`)
+	if status, _ := s.Check(ctx, login.Identity{Subject: "U0001"}); status != login.StatusMember {
+		t.Fatalf("Check after the guest-in is cleared = %q", status)
+	}
+}
+
 func del(t *testing.T, url string) int {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodDelete, url, nil)

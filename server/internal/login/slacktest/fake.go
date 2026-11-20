@@ -42,8 +42,9 @@ const keyID = "fake-slack-key"
 
 // User is a person in the fake's directory, with the fields users.info answers about them.
 // EnterpriseTeams, when set, is the enterprise_user.teams of a user of the fake's organisation.
-// GuestIn names the organisation's workspaces where the user is a guest: users.list with one of
-// them as team_id answers them restricted.
+// GuestIn names the workspaces where the user is a guest: on an organisation install a users.list
+// with one of them as team_id answers them restricted; on a plain install, GuestIn naming the
+// install's workspace makes users.info and users.list answer them restricted.
 type User struct {
 	ID, TeamID, Name, RealName, Email                                          string
 	Deleted, IsBot, IsRestricted, IsUltraRestricted, IsInvitedUser, IsStranger bool
@@ -300,15 +301,18 @@ func (f *Fake) RemoveUserGroup(id string) {
 	f.groups = slices.DeleteFunc(f.groups, func(g userGroup) bool { return g.id == id })
 }
 
-// DisableUserGroup disables the user group id: usergroups.list leaves it out.
-func (f *Fake) DisableUserGroup(id string) {
+// DisableUserGroup disables the user group id, so usergroups.list leaves it out, and reports
+// whether there is such a group.
+func (f *Fake) DisableUserGroup(id string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for i := range f.groups {
 		if f.groups[i].id == id {
 			f.groups[i].disabled = true
+			return true
 		}
 	}
+	return false
 }
 
 // SetPlan sets the workspace's plan: on "free" the user group methods answer
@@ -622,9 +626,13 @@ func failed(w http.ResponseWriter) {
 	json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "internal_error"})
 }
 
-// userObject is u as users.info and users.list answer it: listed, for a users.list of the
-// organisation's workspace listedIn, as that workspace sees them.
+// userObject is u as users.info and users.list answer it: as the workspace listedIn sees them,
+// the install's own workspace on a plain install and the team_id asked for on an organisation
+// install ("" for none).
 func (f *Fake) userObject(u User, listedIn string) map[string]any {
+	if f.enterprise == "" {
+		listedIn = f.team
+	}
 	restricted := u.IsRestricted || (listedIn != "" && slices.Contains(u.GuestIn, listedIn))
 	o := map[string]any{
 		"id": u.ID, "team_id": u.TeamID, "name": u.Name, "real_name": u.RealName,

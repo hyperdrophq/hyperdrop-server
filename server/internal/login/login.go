@@ -118,15 +118,16 @@ type TenantCount struct {
 	Complete               bool
 }
 
-// SweepResult is what a directory sweep read across the provider's tenants. People holds each
-// person once: a member in any tenant is a member, otherwise the first status the sweep read
-// for them that is not StatusUnknown, otherwise StatusUnknown. Tenants holds one count per
-// tenant the sweep started, in the order it read them.
+// SweepResult is what a directory sweep read across the provider's tenants. Only a complete
+// listing judges anyone: a person read as a non-member in one tenant may be a member in a page
+// or tenant an unfinished sweep never reached.
 //
-// Incomplete is nil only when every page of every tenant was read; otherwise it is why the sweep
+// Incomplete is nil only when every page of every tenant was read. People is then each person
+// once: a member in any tenant is a member, otherwise the first status the sweep read for them
+// that is not StatusUnknown, otherwise StatusUnknown. When Incomplete is set it is why the sweep
 // stopped (a *RateLimited, the context's error, ErrNoTenants, or the provider's failure), and
-// People holds only what was read before it: a person read as a non-member there may be a member
-// in a page or tenant the sweep never reached, and a person not in People was not read at all.
+// People is nil. Tenants always holds one count per tenant the sweep started, in the order it
+// read them, so what was read and where it stopped can be shown.
 type SweepResult struct {
 	People     []Seen
 	Tenants    []TenantCount
@@ -147,11 +148,12 @@ func (r SweepResult) Members() int {
 	return n
 }
 
-// ErrNoTenants is a sweep's Incomplete when the provider admits no tenant: there is no listing
-// whose absence of a person would mean anything.
+// ErrNoTenants is a sweep's Incomplete when the provider admits no tenant, and a UserGroups
+// answer when it is asked about none: there is no listing whose absence of a person or group
+// would mean anything.
 var ErrNoTenants = errors.New("login: the login admits no tenant")
 
-// Directory is a Roster that can read its whole directory at once, for a daily sync.
+// Directory reads a provider's whole directory at once, for a daily sync.
 type Directory interface {
 	// Sweep reads every page of every tenant the provider admits, keeping to the provider's
 	// rate limits: it spaces its calls, waits out a rate limit the provider names when the wait
@@ -196,7 +198,8 @@ var (
 
 // UserGroups reads a provider's user groups.
 type UserGroups interface {
-	// UserGroups answers the enabled user groups of tenants, each once, sorted by handle.
+	// UserGroups answers the enabled user groups of tenants, each once, sorted by handle; no
+	// tenant at all is ErrNoTenants.
 	UserGroups(ctx context.Context, tenants []string) ([]UserGroup, error)
 	// UserGroupMembers answers the subjects of the people in the user group id of tenant.
 	UserGroupMembers(ctx context.Context, tenant, id string) ([]string, error)
