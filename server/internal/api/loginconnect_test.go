@@ -403,7 +403,8 @@ func TestAdminLinkStoresTheNameAndEmail(t *testing.T) {
 
 // An admin links an account while the login is off, the setup's match step:
 // verified credentials are what the link needs, and without them it is
-// provider-not-ready.
+// provider-not-ready. The account keeps its password until the login is
+// turned on.
 func TestAdminLinkWorksWhileTheLoginIsOff(t *testing.T) {
 	s := newSlackFlow(t, false)
 	if _, err := s.f.db.SetProviderEnabled(s.id, false); err != nil {
@@ -414,11 +415,29 @@ func TestAdminLinkWorksWhileTheLoginIsOff(t *testing.T) {
 		t.Fatalf("a link while the login is off = %d %s, want 204", rec.Code, rec.Body)
 	}
 	s.boundTo(t, "alice", anna.ID)
-	if u, err := s.f.db.User("alice"); err != nil || !u.SlackOnly() {
-		t.Fatalf("alice after the link: slack-only %v, %v", u.SlackOnly(), err)
+	if u, err := s.f.db.User("alice"); err != nil || u.SlackOnly() {
+		t.Fatalf("alice after a link while the login is off: slack-only %v, %v", u.SlackOnly(), err)
+	}
+	if !s.passwordSignsIn(t) {
+		t.Fatal("alice's password stopped working at a link made while the login is off")
 	}
 	if rec := doReq(t, s.f.h, "GET", "/api/me", s.f.aliceDevice, ""); rec.Code != http.StatusOK {
 		t.Fatalf("alice's device token after a link while the login is off = %d %s, want 200", rec.Code, rec.Body)
+	}
+	if _, err := s.f.db.SetProviderEnabled(s.id, true); err != nil {
+		t.Fatal(err)
+	}
+	if u, err := s.f.db.User("alice"); err != nil || !u.SlackOnly() {
+		t.Fatalf("alice once the login is on: slack-only %v, %v", u.SlackOnly(), err)
+	}
+	if s.passwordSignsIn(t) {
+		t.Fatal("alice's password still signs in once the login is on")
+	}
+	if rec := doReq(t, s.f.h, "GET", "/api/me", s.f.aliceDevice, ""); rec.Code != http.StatusOK {
+		t.Fatalf("alice's device token once the login is on = %d %s, want 200", rec.Code, rec.Body)
+	}
+	if _, err := s.f.db.SetProviderEnabled(s.id, false); err != nil {
+		t.Fatal(err)
 	}
 
 	// A new address owed to the provider does not stop a link: no browser goes through it.

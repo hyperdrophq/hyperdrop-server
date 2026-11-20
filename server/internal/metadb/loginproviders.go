@@ -397,7 +397,10 @@ func providerDefaultGroupsTx(tx *sql.Tx, id string) ([]string, error) {
 // SetProviderEnabled turns the login on or off. Turning it off signs out every
 // provider-only account (never an administrator) and answers how many.
 // Turning it on is refused with ErrTeamsOff while the server's Teams switch
-// is off, and with ErrProviderNotReady while it holds no credentials.
+// is off, and with ErrProviderNotReady while it holds no credentials; it
+// replaces the password of every account bound to the login that is not an
+// administrator's with ProviderPasswordMarker (an account linked while the
+// login was off kept its password until now), their tokens staying.
 func (db *DB) SetProviderEnabled(id string, on bool) (signedOut int, err error) {
 	err = db.write(func(tx *sql.Tx) error {
 		cur, err := loadProvider(tx, id)
@@ -419,6 +422,13 @@ func (db *DB) SetProviderEnabled(id string, on bool) (signedOut int, err error) 
 		}
 		if !on {
 			if signedOut, err = signOutProviderOnly(tx, id); err != nil {
+				return err
+			}
+		}
+		if on {
+			if _, err := tx.Exec(`UPDATE users SET password_hash = ?1 WHERE role <> ?2 AND password_hash <> ?1
+				AND username IN (SELECT username FROM user_identities WHERE provider_id = ?3)`,
+				ProviderPasswordMarker, RoleAdmin, id); err != nil {
 				return err
 			}
 		}
@@ -605,6 +615,19 @@ func (db *DB) ProviderAccountCount(id string) (n int, err error) {
 		names, err := providerOnlyUsers(tx, id)
 		n = len(names)
 		return err
+	})
+	return n, err
+}
+
+// ProviderPasswordCount counts the accounts bound to the provider that are
+// not administrators' and hold a password of their own: the ones turning
+// the login on leaves signing in with it alone.
+func (db *DB) ProviderPasswordCount(id string) (n int, err error) {
+	err = db.read(func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT count(DISTINCT u.username) FROM users u
+			JOIN user_identities i ON i.username = u.username
+			WHERE i.provider_id = ? AND u.password_hash <> ? AND u.role <> ?`,
+			id, ProviderPasswordMarker, RoleAdmin).Scan(&n)
 	})
 	return n, err
 }

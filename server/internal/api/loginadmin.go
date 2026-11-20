@@ -67,6 +67,7 @@ type providerOut struct {
 	VerifiedRedirectURL string      `json:"verifiedRedirectURL"`
 	MatchDone           bool        `json:"matchDone"`
 	Accounts            int         `json:"accounts"`
+	LinkedWithPassword  int         `json:"linkedWithPassword"`
 	RedirectURL         string      `json:"redirectURL,omitempty"`
 	Manifest            string      `json:"manifest,omitempty"`
 	CreateAppURL        string      `json:"createAppURL,omitempty"`
@@ -141,6 +142,9 @@ func (h *handler) providerOut(p metadb.LoginProvider) (providerOut, error) {
 		return out, err
 	}
 	out.Accounts = n
+	if out.LinkedWithPassword, err = h.db.ProviderPasswordCount(p.ID); err != nil {
+		return out, err
+	}
 	runs, err := h.db.SyncRuns(p.ID, syncHistoryShown)
 	if err != nil {
 		return out, err

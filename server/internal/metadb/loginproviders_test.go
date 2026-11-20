@@ -123,7 +123,7 @@ func TestTurningOffSignsOutSlackOnlyAccountsNotAdmins(t *testing.T) {
 	p := provisioned(t, db)
 	bindIdentity(t, db, p.ID, "alice", true)
 	bindIdentity(t, db, p.ID, "carol", false)
-	bindIdentity(t, db, p.ID, "boss", true)
+	bindIdentity(t, db, p.ID, "boss", false)
 	execRaw(t, db, `UPDATE users SET role = 'admin' WHERE username = 'boss'`)
 	for _, n := range []string{"alice", "carol", "boss"} {
 		if _, err := db.MintToken(n, "dev"); err != nil {
@@ -133,18 +133,35 @@ func TestTurningOffSignsOutSlackOnlyAccountsNotAdmins(t *testing.T) {
 	if n, err := db.ProviderAccountCount(p.ID); err != nil || n != 1 {
 		t.Fatalf("count = %d, %v, want 1", n, err)
 	}
+	if n, err := db.ProviderPasswordCount(p.ID); err != nil || n != 1 {
+		t.Fatalf("bound accounts with a password = %d, %v, want carol alone", n, err)
+	}
 	if err := db.TurnTeamsOn(false, nil, "boss", loginNow); err != nil {
 		t.Fatal(err)
 	}
+	// Turning the login on takes the password of carol, linked while it was
+	// off, and signs nobody out; an administrator keeps the password.
 	if n, err := db.SetProviderEnabled(p.ID, true); err != nil || n != 0 {
 		t.Fatalf("on: %d, %v", n, err)
 	}
-	n, err := db.SetProviderEnabled(p.ID, false)
-	if err != nil || n != 1 {
-		t.Fatalf("off: %d, %v, want 1", n, err)
+	if u, _ := db.User("carol"); !u.SlackOnly() {
+		t.Fatal("turning the login on left a bound account its password")
 	}
-	if providerTokenCount(t, db, "alice") != 0 || providerTokenCount(t, db, "carol") != 1 || providerTokenCount(t, db, "boss") != 1 {
-		t.Fatal("tokens after turning off: want only the slack-only account signed out")
+	if u, _ := db.User("boss"); u.SlackOnly() {
+		t.Fatal("turning the login on took an administrator's password")
+	}
+	if n, err := db.ProviderPasswordCount(p.ID); err != nil || n != 0 {
+		t.Fatalf("bound accounts with a password once it is on = %d, %v, want 0", n, err)
+	}
+	if providerTokenCount(t, db, "carol") != 1 {
+		t.Fatal("turning the login on signed a linked account out")
+	}
+	n, err := db.SetProviderEnabled(p.ID, false)
+	if err != nil || n != 2 {
+		t.Fatalf("off: %d, %v, want 2", n, err)
+	}
+	if providerTokenCount(t, db, "alice") != 0 || providerTokenCount(t, db, "carol") != 0 || providerTokenCount(t, db, "boss") != 1 {
+		t.Fatal("tokens after turning off: want only the slack-only accounts signed out")
 	}
 	if got, _ := db.LoginProvider(p.ID); got.Enabled {
 		t.Fatal("still enabled")
@@ -153,7 +170,7 @@ func TestTurningOffSignsOutSlackOnlyAccountsNotAdmins(t *testing.T) {
 		t.Fatal(err)
 	}
 	signedOut, err := db.ClearProviderCredentials(p.ID)
-	if err != nil || signedOut != 1 || providerTokenCount(t, db, "alice") != 0 || providerTokenCount(t, db, "boss") != 1 {
+	if err != nil || signedOut != 2 || providerTokenCount(t, db, "alice") != 0 || providerTokenCount(t, db, "boss") != 1 {
 		t.Fatalf("clear: %d, %v", signedOut, err)
 	}
 	got, _ := db.LoginProvider(p.ID)

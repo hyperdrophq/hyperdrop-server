@@ -264,9 +264,10 @@ func (h *handler) connectParked(w http.ResponseWriter, r *http.Request, u metadb
 // (requireCurrentPasswordAndCode), so a refusal the request would get
 // anyway spends no code. The binding's own transaction refuses the account
 // again when it was suspended or signed off meanwhile (403 no-access). The
-// binding stores the name and email the directory answered, drops a
-// non-administrator's password (the marker) and keeps an administrator's;
-// the account's tokens stay. → 204.
+// binding stores the name and email the directory answered and keeps an
+// administrator's password; a non-administrator's is dropped (the marker)
+// when the login is on, and kept while it is off, until turning the login
+// on drops it (metadb.SetProviderEnabled). The account's tokens stay. → 204.
 func (h *handler) linkUser(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Provider string `json:"provider"`
@@ -327,7 +328,7 @@ func (h *handler) linkUser(w http.ResponseWriter, r *http.Request) {
 		called = m.DisplayName
 	}
 	err = h.db.BindIdentity(memberAnswer(metadb.Identity{ProviderID: p.ID, Subject: req.Subject, Username: target.Username,
-		Email: m.Email, DisplayName: called}, time.Now()), !target.IsAdmin(), time.Now())
+		Email: m.Email, DisplayName: called}, time.Now()), p.Enabled, time.Now())
 	switch {
 	case errors.Is(err, metadb.ErrIdentityTaken):
 		err = h.identityTaken(p, req.Subject, target.Username)
