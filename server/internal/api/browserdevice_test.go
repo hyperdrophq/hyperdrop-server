@@ -539,7 +539,8 @@ func TestACodeRequestNeedsTheTypedCode(t *testing.T) {
 // Kind code never signs in an administrator. A bound administrator is
 // refused at the callback, before any second factor is asked, so no code is
 // spent; an account made an administrator after reaching the confirm page is
-// refused at the yes.
+// refused at the yes. Either refusal ends the app's request: its next poll
+// answers the same refusal, and the one after it is expired.
 func TestACodeRequestNeverSignsInAnAdmin(t *testing.T) {
 	s := newSlackFlow(t, false)
 	codeSignInOn(t, s)
@@ -552,7 +553,7 @@ func TestACodeRequestNeverSignsInAnAdmin(t *testing.T) {
 	rec, _ := s.deviceSignIn(t, req, boss.ID)
 	landsOn(t, rec, "/app/sign-in?login=no-access&reason=admin-needs-password")
 	wantNoSession(t, "the admin's callback", rec)
-	wantStillWaiting(t, "the request after the refusal", s.f, req)
+	wantRefusedOnce(t, "the request after the callback's refusal", s.f, req)
 	after, err := s.f.db.User(metadb.DefaultAdminName)
 	if err != nil {
 		t.Fatal(err)
@@ -580,7 +581,7 @@ func TestACodeRequestNeverSignsInAnAdmin(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "Admins sign in a device without a browser with their username and password.") {
 		t.Fatalf("the refusal says %s", rec.Body)
 	}
-	wantStillWaiting(t, "the request after the yes refusal", s.f, req)
+	wantRefusedOnce(t, "the request after the yes refusal", s.f, req)
 	if n := providerTokens(t, s.f, "alice"); n != 0 {
 		t.Fatalf("alice holds %d app tokens", n)
 	}
@@ -1091,4 +1092,60 @@ func TestATypedCodeTokenNamesItsApprover(t *testing.T) {
 	if r := rows[loopID]; r == nil || r["method"] != "provider" || r["approvedBy"] != nil {
 		t.Fatalf("the loopback token lists as %v", r)
 	}
+}
+
+// wantRefusedOnce asserts the app's poll of req answers the browser's
+// refusal of an administrator, exactly as the browser was answered, and
+// then that the request is spent.
+func wantRefusedOnce(t *testing.T, what string, f webFixture, req browserSignInWire) {
+	t.Helper()
+	rec, out := pollBrowser(t, f, req, "")
+	if strings.TrimSpace(rec.Body.String()) !=
+		`{"code":"no-access","error":"Admins sign in a device without a browser with their username and password.","reason":"admin-needs-password"}` {
+		t.Fatalf("%s: the poll = %d %s", what, rec.Code, rec.Body)
+	}
+	wantNoAccessReason(t, what+": the poll", rec, "admin-needs-password")
+	if out.Token != "" {
+		t.Fatalf("%s: a token", what)
+	}
+	rec, _ = pollBrowser(t, f, req, "")
+	wantBrowserExpired(t, what+": the poll after the refusal", rec)
+}
+
+// Only the administrator's refusal ends the app's request: a wrong poll
+// secret learns nothing of it, it frees its place under the address cap at
+// once, and an ordinary refusal of the person leaves the request waiting.
+func TestAnAdminsRefusalEndsTheAppsWait(t *testing.T) {
+	s := newSlackFlow(t, false)
+	codeSignInOn(t, s)
+	adminBound(t, s)
+	bindTo(t, s.f, s.id, "alice", anna.ID)
+	refused := newBrowserSignIn(t, s, codeReturn)
+	ordinary := newBrowserSignIn(t, s, loopbackReturn)
+	newBrowserSignIn(t, s, loopbackReturn)
+	if rec := appReq(t, s.f, "/api/auth/browser-sign-in", createBody(s.id, loopbackReturn)); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("a fourth request from the address = %d %s, want 429", rec.Code, rec.Body)
+	}
+
+	rec, _ := s.deviceSignIn(t, refused, boss.ID)
+	landsOn(t, rec, "/app/sign-in?login=no-access&reason=admin-needs-password")
+	// The refused request no longer holds its place.
+	newBrowserSignIn(t, s, loopbackReturn)
+	wrong := refused
+	wrong.PollSecret = strings.Repeat("0", 64)
+	rec, _ = pollBrowser(t, s.f, wrong, "")
+	wantBrowserExpired(t, "a wrong poll secret", rec)
+	// The flow cannot go on with it either.
+	_, cookie := s.deviceStart(t, s.id, refused.ID)
+	if cookie != "" {
+		t.Fatal("a refused request started a sign-in")
+	}
+	wantRefusedOnce(t, "the refused request", s.f, refused)
+
+	cookie = s.atConfirm(t, ordinary, anna.ID)
+	if err := s.f.db.SetSignInOff("alice", true, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	wantNoAccessReason(t, "yes for an account signed off", s.confirm(t, cookie, `{"approve":true}`), "signed-off")
+	wantStillWaiting(t, "the request after an ordinary refusal", s.f, ordinary)
 }

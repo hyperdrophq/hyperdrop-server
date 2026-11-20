@@ -105,7 +105,11 @@ type browserSignIn struct {
 	// factorUser is the account that passed its second factor in the
 	// browser flow signing this request in (passSecondFactor), "" for none.
 	factorUser string
-	until      time.Time
+	// refused is the no-access reason that ended the request in the
+	// browser (refuse), "" while it has not; a refused request waits only
+	// for the app's next poll, which answers the refusal and spends it.
+	refused string
+	until   time.Time
 }
 
 // browserSignIns holds the live requests by id. Every call first drops the
@@ -200,6 +204,9 @@ func (b *browserSignIns) create(req browserSignIn, now time.Time) (id, pollSecre
 	b.sweep(now)
 	live := func(yield func(signInAddr, time.Time) bool) {
 		for _, s := range b.m {
+			if s.refused != "" {
+				continue
+			}
 			if !yield(signInAddr{s.addrKey, s.netKey, s.wideKey}, s.until) {
 				return
 			}
@@ -218,7 +225,7 @@ func (b *browserSignIns) create(req browserSignIn, now time.Time) (id, pollSecre
 	until = now.Add(browserSignInFor)
 	s := req
 	s.pollHash, s.codeHash, s.codeTries, s.proofHash = metadb.TokenHash(pollSecret), "", 0, ""
-	s.approved, s.user, s.subject, s.factorUser, s.until = false, "", "", "", until
+	s.approved, s.user, s.subject, s.factorUser, s.refused, s.until = false, "", "", "", "", until
 	if s.kind == returnCode {
 		code = newBrowserSignInCode()
 		s.codeHash = codeKey(code)
@@ -235,7 +242,7 @@ func (b *browserSignIns) waiting(id, provider string, now time.Time) (browserSig
 	defer b.mu.Unlock()
 	b.sweep(now)
 	s, ok := b.m[id]
-	if !ok || s.approved || s.provider != provider {
+	if !ok || s.approved || s.refused != "" || s.provider != provider {
 		return browserSignIn{}, false
 	}
 	c := *s
@@ -257,7 +264,7 @@ func (b *browserSignIns) approve(id, provider, user, subject, typedCode string, 
 	defer b.mu.Unlock()
 	b.sweep(now)
 	s, found := b.m[id]
-	if !found || s.approved || s.provider != provider {
+	if !found || s.approved || s.refused != "" || s.provider != provider {
 		return "", false, nil
 	}
 	if s.kind == returnCode {
@@ -291,10 +298,28 @@ func (b *browserSignIns) passSecondFactor(id, provider, user string, now time.Ti
 	defer b.mu.Unlock()
 	b.sweep(now)
 	s, ok := b.m[id]
-	if !ok || s.approved || s.provider != provider {
+	if !ok || s.approved || s.refused != "" || s.provider != provider {
 		return false
 	}
 	s.factorUser = user
+	return true
+}
+
+// refuse ends request id, waiting for the login provider, with the
+// no-access reason the browser flow refused the person with, and reports
+// whether there was such a request. Only the flow that holds the request's
+// start refuses it, as only it can approve it. The request no longer counts
+// under the address caps and is no longer waiting: the app's next poll
+// answers the refusal (pollRefused) and spends it.
+func (b *browserSignIns) refuse(id, provider, reason string, now time.Time) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sweep(now)
+	s, ok := b.m[id]
+	if !ok || s.approved || s.refused != "" || s.provider != provider || reason == "" {
+		return false
+	}
+	s.refused = reason
 	return true
 }
 
@@ -354,12 +379,17 @@ const (
 	// pollGone: unknown, lapsed, denied, burned, spent, or a wrong poll
 	// secret.
 	pollGone
+	// pollRefused: ended in the browser with a no-access reason (refuse);
+	// the poll spent it.
+	pollRefused
 )
 
 // poll reads request id with its poll secret and, for a loopback or app
 // request, the proof its approval sent the browser to the device with. A
 // wrong poll secret is answered as an unknown request and changes nothing.
-// A proof that is not the approval's burns the request (a proof sent before
+// A request the browser refused is answered with its reason and spent,
+// whatever proof is sent. A proof that is not the approval's burns the
+// request (a proof sent before
 // any approval is never right); an approved request polled without one
 // stays waiting. A code request needs no proof and ignores one. The poll
 // that finds the request approved and proved spends it. A request waiting
@@ -371,6 +401,10 @@ func (b *browserSignIns) poll(id, pollSecret, proof string, now time.Time) (brow
 	s, ok := b.m[id]
 	if !ok || !sameHash(s.pollHash, metadb.TokenHash(pollSecret)) {
 		return browserSignIn{}, pollGone
+	}
+	if s.refused != "" {
+		delete(b.m, id)
+		return browserSignIn{refused: s.refused}, pollRefused
 	}
 	if s.kind != returnCode && proof != "" {
 		if !s.approved || !sameHash(s.proofHash, metadb.TokenHash(proof)) {
@@ -581,9 +615,11 @@ func (h *handler) cancelBrowserSignIn(w http.ResponseWriter, r *http.Request) {
 
 // pollBrowserSignIn is POST /api/auth/browser-sign-in/poll, the app waiting
 // for its request: 202 {"state":"waiting"} until it is approved and proved,
-// then 200 {"token","user"} as a login answers them. A kind-code request
-// while the administrator's typed-code switch is off is burned (410
-// browser-sign-in-expired). The poll that finds it approved spends it before
+// then 200 {"token","user"} as a login answers them. A request the browser
+// flow ended with a refusal (refuse) answers that refusal once, 403
+// no-access with its reason, as the browser was answered, and is spent. A
+// kind-code request while the administrator's typed-code switch is off is
+// burned (410 browser-sign-in-expired). The poll that finds it approved spends it before
 // the mint; the login must still take a sign-in (providerReady, which also
 // sees a new redirect address the store cannot) and the mint asks the store
 // again of the login, the person's binding, the account, its second factor
@@ -614,6 +650,10 @@ func (h *handler) pollBrowserSignIn(w http.ResponseWriter, r *http.Request) {
 	s, state := h.browserSignIns.poll(req.ID, req.PollSecret, req.Proof, now)
 	if state == pollGone {
 		writeBrowserSignInExpired(w)
+		return
+	}
+	if state == pollRefused {
+		writeRefusal(w, noAccess(s.refused))
 		return
 	}
 	if s.kind == returnCode && !h.codeSignInOn() {

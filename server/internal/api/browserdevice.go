@@ -231,7 +231,8 @@ func (h *handler) memberAtYes(ctx context.Context, roster companylogin.Roster, p
 //     must still be able to sign in and the person still be bound to it
 //     (no-access, with the reason suspended or signed-off, or none); kind
 //     code never signs in an administrator (no-access,
-//     admin-needs-password); the account must not be past its sign-in
+//     admin-needs-password, which also ends the app's request:
+//     adminOnTypedCode); the account must not be past its sign-in
 //     meter (429 locked-out);
 //   - a kind-code request needs the code (400 invalid);
 //   - the membership check (memberAtYes): a silent directory is 503
@@ -246,7 +247,7 @@ func (h *handler) memberAtYes(ctx context.Context, roster companylogin.Roster, p
 // "device" again under the same state and expiry and keep the sign-in
 // cookie; every other answer drops it, and an answer that ends the
 // sign-in for the person leaves the app's request waiting until it lapses
-// or the app cancels it.
+// or the app cancels it, except admin-needs-password, which ends it.
 func (h *handler) confirmDevice(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !h.loginStepAccepted(w, r) {
@@ -324,8 +325,8 @@ func (h *handler) confirmDevice(w http.ResponseWriter, r *http.Request) {
 		h.endLogin(w, "", err)
 		return
 	}
-	if s.kind == returnCode && u.IsAdmin() {
-		h.endLogin(w, "", noAccess(reasonAdminNeedsPassword))
+	if rf := h.adminOnTypedCode(st, u); rf != nil {
+		h.endLogin(w, "", rf)
 		return
 	}
 	if _, over := h.signInMeter.over(u.Username); over {
@@ -366,13 +367,19 @@ func (h *handler) confirmDevice(w http.ResponseWriter, r *http.Request) {
 // other start or account. It is asked as soon as the account is known (the
 // callback, before a second factor is asked; the code step; the parked
 // connect) and again at the yes, so an administrator never spends a code on
-// a sign-in that cannot finish. The app's request is left waiting, as every
-// refusal of the person leaves it.
+// a sign-in that cannot finish. Unlike every other refusal of the person,
+// which leaves the app's request waiting for another try, this one can never
+// finish, so it also ends the request with its reason (browserSignIns.refuse):
+// the app's next poll answers the same refusal instead of waiting it out.
+// The caller holds the start that names the request, so only the flow that
+// could approve the request ends it.
 func (h *handler) adminOnTypedCode(st metadb.LoginStart, u metadb.User) error {
 	if st.Purpose != purposeDevice || !u.IsAdmin() {
 		return nil
 	}
-	if s, ok := h.browserSignIns.waiting(st.DeviceRequest, st.ProviderID, h.browserSignIns.now()); ok && s.kind == returnCode {
+	b := &h.browserSignIns
+	if s, ok := b.waiting(st.DeviceRequest, st.ProviderID, b.now()); ok && s.kind == returnCode {
+		b.refuse(st.DeviceRequest, st.ProviderID, reasonAdminNeedsPassword, b.now())
 		return noAccess(reasonAdminNeedsPassword)
 	}
 	return nil
