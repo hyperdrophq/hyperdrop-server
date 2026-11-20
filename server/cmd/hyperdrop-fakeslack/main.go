@@ -16,6 +16,15 @@
 //	POST /fake/next-sign-in          {"user":"<id>"}: the person the authorize page signs in next
 //	POST /fake/users/{id}/deactivate the person leaves the workspace (deleted, as Slack answers it)
 //	GET  /fake/messages              every message the app posted: [{"to","text"}]
+//	POST /fake/user-groups           {"team","id","handle","name","members":["<id>"]}: adds or replaces a user group ("team" defaults to the workspace)
+//	DELETE /fake/user-groups/{id}    the user group is gone (no_such_subteam)
+//	POST /fake/plan                  {"plan":"free"}: the user group methods answer plan_upgrade_required ("" restores a paid plan)
+//	POST /fake/scopes                {"scopes":["<scope>"]}: the bot token's scopes, in x-oauth-scopes and missing_scope
+//	POST /fake/rate-limit            {"method","times","retryAfterSeconds"}: the method's next calls answer HTTP 429
+//	POST /fake/fail-page             {"method","page"}: the method fails that page (from 1; 0 clears)
+//	POST /fake/refuse                {"method","code"}: the method answers "ok": false with code ("" clears)
+//
+// Every POST body is JSON with no field but the ones named; anything else is 400.
 package main
 
 import (
@@ -34,6 +43,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"hyperdrop/server/internal/login/slacktest"
 )
@@ -136,6 +146,123 @@ func (c *control) register(f *slacktest.Fake) {
 	f.Handle("POST /fake/next-sign-in", http.HandlerFunc(c.nextSignIn))
 	f.Handle("POST /fake/users/{id}/deactivate", http.HandlerFunc(c.deactivate))
 	f.Handle("GET /fake/messages", http.HandlerFunc(c.messages))
+	f.Handle("POST /fake/user-groups", http.HandlerFunc(c.addUserGroup))
+	f.Handle("DELETE /fake/user-groups/{id}", http.HandlerFunc(c.removeUserGroup))
+	f.Handle("POST /fake/plan", http.HandlerFunc(c.setPlan))
+	f.Handle("POST /fake/scopes", http.HandlerFunc(c.setScopes))
+	f.Handle("POST /fake/rate-limit", http.HandlerFunc(c.rateLimit))
+	f.Handle("POST /fake/fail-page", http.HandlerFunc(c.failPage))
+	f.Handle("POST /fake/refuse", http.HandlerFunc(c.refuse))
+}
+
+// decode reads r's body into v, refusing a body that is not one JSON object of v's fields with
+// 400; it reports whether it read one.
+func decode(w http.ResponseWriter, r *http.Request, v any) bool {
+	d := json.NewDecoder(r.Body)
+	d.DisallowUnknownFields()
+	if err := d.Decode(v); err != nil || d.More() {
+		http.Error(w, "the body is not the JSON object this route reads", http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
+func (c *control) addUserGroup(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Team    string   `json:"team"`
+		ID      string   `json:"id"`
+		Handle  string   `json:"handle"`
+		Name    string   `json:"name"`
+		Members []string `json:"members"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	if body.ID == "" || body.Handle == "" {
+		http.Error(w, "a user group needs an id and a handle", http.StatusBadRequest)
+		return
+	}
+	if body.Team == "" {
+		body.Team = slacktest.Team
+	}
+	c.f.AddUserGroup(body.Team, body.ID, body.Handle, body.Name, body.Members...)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (c *control) removeUserGroup(w http.ResponseWriter, r *http.Request) {
+	c.f.RemoveUserGroup(r.PathValue("id"))
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (c *control) setPlan(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Plan string `json:"plan"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	c.f.SetPlan(body.Plan)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (c *control) setScopes(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Scopes []string `json:"scopes"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	c.f.SetScopes(body.Scopes...)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (c *control) rateLimit(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Method            string `json:"method"`
+		Times             int    `json:"times"`
+		RetryAfterSeconds int    `json:"retryAfterSeconds"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	if body.Method == "" || body.Times < 0 || body.RetryAfterSeconds < 0 {
+		http.Error(w, "a rate limit needs a method and no negative number", http.StatusBadRequest)
+		return
+	}
+	c.f.RateLimit(body.Method, body.Times, time.Duration(body.RetryAfterSeconds)*time.Second)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (c *control) failPage(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Method string `json:"method"`
+		Page   int    `json:"page"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	if body.Method == "" || body.Page < 0 {
+		http.Error(w, "a failing page needs a method and a page from 0", http.StatusBadRequest)
+		return
+	}
+	c.f.FailPage(body.Method, body.Page)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (c *control) refuse(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Method string `json:"method"`
+		Code   string `json:"code"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	if body.Method == "" {
+		http.Error(w, "a refusal needs a method", http.StatusBadRequest)
+		return
+	}
+	c.f.Refuse(body.Method, body.Code)
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func answer(w http.ResponseWriter, v any) {

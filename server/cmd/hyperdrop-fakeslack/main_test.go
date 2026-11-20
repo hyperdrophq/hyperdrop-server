@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -124,6 +125,94 @@ func TestTheURLFlagNamesTheFake(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
+}
+
+// The control API shapes what the daily sync meets: user groups, the plan, the token's scopes,
+// rate limits and a failing page.
+func TestTheControlRoutesShapeTheSync(t *testing.T) {
+	base := start(t, "-user", "U0001,anna.park,Anna Park,anna@fake.example", "-user", "U0002,chris.lee,Chris Lee,chris@fake.example")
+	s := slack.New(slack.Config{ClientID: slacktest.ClientID, ClientSecret: slacktest.ClientSecret, RosterToken: slacktest.BotToken,
+		Tenants: []string{slacktest.Team}, Endpoints: slack.Endpoints{APIBase: base + "/api/"}, Clock: slacktest.NewClock(time.Now())})
+	ctx := context.Background()
+
+	if code := post(t, base+"/fake/user-groups", `{"id":"S1","handle":"design","name":"Design","members":["U0001","U0002"]}`); code != http.StatusNoContent {
+		t.Fatalf("user-groups = %d", code)
+	}
+	groups, err := s.UserGroups(ctx, []string{slacktest.Team})
+	if err != nil || len(groups) != 1 || groups[0] != (login.UserGroup{ID: "S1", Tenant: slacktest.Team, Handle: "design", Name: "Design", Members: 2}) {
+		t.Fatalf("user groups %+v, %v", groups, err)
+	}
+	if members, err := s.UserGroupMembers(ctx, slacktest.Team, "S1"); err != nil || len(members) != 2 {
+		t.Fatalf("members %v, %v", members, err)
+	}
+	if code := post(t, base+"/fake/user-groups", `{"id":"S1","handle":"design","bogus":1}`); code != http.StatusBadRequest {
+		t.Fatalf("a malformed user group = %d", code)
+	}
+	if code := del(t, base+"/fake/user-groups/S1"); code != http.StatusNoContent {
+		t.Fatalf("delete user group = %d", code)
+	}
+	if _, err := s.UserGroupMembers(ctx, slacktest.Team, "S1"); !errors.Is(err, login.ErrGroupGone) {
+		t.Fatalf("a deleted group's members = %v", err)
+	}
+
+	if code := post(t, base+"/fake/plan", `{"plan":"free"}`); code != http.StatusNoContent {
+		t.Fatalf("plan = %d", code)
+	}
+	if _, err := s.UserGroups(ctx, []string{slacktest.Team}); !errors.Is(err, login.ErrGroupsPlan) {
+		t.Fatalf("user groups on a free plan = %v", err)
+	}
+	post(t, base+"/fake/plan", `{"plan":""}`)
+
+	if code := post(t, base+"/fake/scopes", `{"scopes":["users:read","users:read.email","chat:write"]}`); code != http.StatusNoContent {
+		t.Fatalf("scopes = %d", code)
+	}
+	if _, err := s.UserGroups(ctx, []string{slacktest.Team}); !errors.Is(err, login.ErrGroupsScope) {
+		t.Fatalf("user groups without the scope = %v", err)
+	}
+	post(t, base+"/fake/scopes", `{"scopes":["users:read","users:read.email","chat:write","usergroups:read"]}`)
+
+	if code := post(t, base+"/fake/rate-limit", `{"method":"usergroups.list","times":1,"retryAfterSeconds":7}`); code != http.StatusNoContent {
+		t.Fatalf("rate-limit = %d", code)
+	}
+	var rl *login.RateLimited
+	if _, err := s.UserGroups(ctx, []string{slacktest.Team}); !errors.As(err, &rl) || rl.RetryAfter != 7*time.Second {
+		t.Fatalf("a rate-limited call = %v", err)
+	}
+	if _, err := s.UserGroups(ctx, []string{slacktest.Team}); err != nil {
+		t.Fatalf("the call after the rate limit = %v", err)
+	}
+
+	if code := post(t, base+"/fake/fail-page", `{"method":"users.list","page":1}`); code != http.StatusNoContent {
+		t.Fatalf("fail-page = %d", code)
+	}
+	if r := s.Sweep(ctx); r.Complete() {
+		t.Fatal("a sweep over a failing page is complete")
+	}
+	post(t, base+"/fake/fail-page", `{"method":"users.list","page":0}`)
+	if r := s.Sweep(ctx); !r.Complete() || r.Members() != 2 {
+		t.Fatalf("sweep %+v", r)
+	}
+
+	if code := post(t, base+"/fake/refuse", `{"method":"usergroups.list","code":"paid_teams_only"}`); code != http.StatusNoContent {
+		t.Fatalf("refuse = %d", code)
+	}
+	if _, err := s.UserGroups(ctx, []string{slacktest.Team}); !errors.Is(err, login.ErrGroupsPlan) {
+		t.Fatalf("a refused call = %v", err)
+	}
+}
+
+func del(t *testing.T, url string) int {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodDelete, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	return resp.StatusCode
 }
 
 func TestNextSignInDeactivateAndMessages(t *testing.T) {

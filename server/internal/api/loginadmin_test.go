@@ -181,6 +181,18 @@ func TestTheManifestNamesTheRedirectURL(t *testing.T) {
 	}
 }
 
+// The bot reads the workspace's user groups, so a group can follow one.
+func TestTheManifestAsksForUserGroups(t *testing.T) {
+	m := slackManifest(webAppHost, "https://"+webAppHost+"/login/p1/callback")
+	const bot = "    bot:\n      - users:read\n      - users:read.email\n      - chat:write\n      - usergroups:read\n"
+	if !strings.Contains(m, bot) {
+		t.Fatalf("the manifest's bot scopes are not %q:\n%s", bot, m)
+	}
+	if strings.Count(m, "usergroups:read") != 1 {
+		t.Fatalf("the manifest names usergroups:read other than once:\n%s", m)
+	}
+}
+
 // Slack's PKCE turns the app into a public client for good, so the
 // manifest never asks for it.
 func TestManifestLeavesPKCEOff(t *testing.T) {

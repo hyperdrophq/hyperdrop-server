@@ -117,7 +117,8 @@ func signInURL(base string) string { return base + webPath(signInPage) }
 // slackManifest is the Slack app manifest (YAML) a company login on server
 // is created with: its name, a bot named HyperDrop whose messages tab takes
 // no replies, the one redirect address, the sign-in's user scopes and the
-// directory's bot scopes, and installable across an organisation. It never
+// directory's bot scopes (the members, their emails, the app's messages
+// and the user groups), and installable across an organisation. It never
 // turns PKCE on: Slack's PKCE makes the app a public client for good. A
 // name past Slack's limit is HyperDrop alone.
 func slackManifest(server, redirect string) string {
@@ -131,7 +132,7 @@ func slackManifest(server, redirect string) string {
 	b.WriteString("  bot_user:\n    display_name: HyperDrop\n")
 	b.WriteString("oauth_config:\n  redirect_urls:\n    - " + strconv.Quote(redirect) + "\n")
 	b.WriteString("  scopes:\n    user:\n      - openid\n      - email\n      - profile\n")
-	b.WriteString("    bot:\n      - users:read\n      - users:read.email\n      - chat:write\n")
+	b.WriteString("    bot:\n      - users:read\n      - users:read.email\n      - chat:write\n      - usergroups:read\n")
 	b.WriteString("settings:\n  org_deploy_enabled: true\n")
 	return b.String()
 }

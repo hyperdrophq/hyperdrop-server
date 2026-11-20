@@ -8,8 +8,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
+
+	"hyperdrop/server/internal/login"
 )
 
 // callTimeout bounds every request to Slack: the token exchange, the signing keys and each Web
@@ -106,46 +110,99 @@ type webAPI struct {
 	token  string
 }
 
+// defaultRetryAfter is the wait a rate-limited answer without a readable Retry-After asks for.
+const defaultRetryAfter = 30 * time.Second
+
+// maxRetryAfterRead bounds the Retry-After an answer can name.
+const maxRetryAfterRead = 24 * time.Hour
+
+// scopes is what an answer's x-oauth-scopes header says the token may do: present is false when
+// the answer carries no such header.
+type scopes struct {
+	granted []string
+	present bool
+}
+
+// lacks reports whether the header is present and does not grant scope.
+func (s scopes) lacks(scope string) bool { return s.present && !slices.Contains(s.granted, scope) }
+
+func readScopes(h http.Header) scopes {
+	v, ok := h["X-Oauth-Scopes"]
+	if !ok {
+		return scopes{}
+	}
+	out := scopes{present: true}
+	for _, part := range strings.Split(strings.Join(v, ","), ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			out.granted = append(out.granted, p)
+		}
+	}
+	return out
+}
+
+// retryAfter reads a Retry-After of whole seconds, defaultRetryAfter when there is none or it is
+// not a number of seconds.
+func retryAfter(h http.Header) time.Duration {
+	n, err := strconv.ParseInt(strings.TrimSpace(h.Get("Retry-After")), 10, 64)
+	if err != nil || n < 0 {
+		return defaultRetryAfter
+	}
+	if n > int64(maxRetryAfterRead/time.Second) {
+		return maxRetryAfterRead
+	}
+	return time.Duration(n) * time.Second
+}
+
 // call posts params to the Web API method as a form, with the token as a bearer, and decodes the
-// answer into out. An answer with "ok": false is an *APIError; an answer that is not JSON of
-// out's shape, or not HTTP 200, is an error of its own.
+// answer into out. HTTP 429 is a *login.RateLimited; an answer with "ok": false is an *APIError;
+// an answer that is not JSON of out's shape, or not HTTP 200, is an error of its own.
 func (a webAPI) call(ctx context.Context, method string, params url.Values, out any) error {
+	_, err := a.callScoped(ctx, method, params, out)
+	return err
+}
+
+// callScoped is call, also answering the scopes the answer's header grants.
+func (a webAPI) callScoped(ctx context.Context, method string, params url.Values, out any) (scopes, error) {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.base+method, strings.NewReader(params.Encode()))
 	if err != nil {
-		return err
+		return scopes{}, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Authorization", "Bearer "+a.token)
 	resp, err := a.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("slack: %s: %w", method, err)
+		return scopes{}, fmt.Errorf("slack: %s: %w", method, err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return scopes{}, fmt.Errorf("slack: %s: %w", method, &login.RateLimited{RetryAfter: retryAfter(resp.Header)})
+	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return fmt.Errorf("slack: %s: %w", method, err)
+		return scopes{}, fmt.Errorf("slack: %s: %w", method, err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("slack: %s: HTTP %d", method, resp.StatusCode)
+		return scopes{}, fmt.Errorf("slack: %s: HTTP %d", method, resp.StatusCode)
 	}
+	granted := readScopes(resp.Header)
 	var head struct {
 		OK    *bool  `json:"ok"`
 		Error string `json:"error"`
 	}
 	if err := json.Unmarshal(body, &head); err != nil || head.OK == nil {
-		return fmt.Errorf("slack: %s: the answer is not a Web API answer", method)
+		return granted, fmt.Errorf("slack: %s: the answer is not a Web API answer", method)
 	}
 	if !*head.OK {
 		code := head.Error
 		if code == "" {
 			code = "unknown_error"
 		}
-		return &APIError{Method: method, Code: code}
+		return granted, &APIError{Method: method, Code: code}
 	}
 	if err := json.Unmarshal(body, out); err != nil {
-		return fmt.Errorf("slack: %s: %w", method, err)
+		return granted, fmt.Errorf("slack: %s: %w", method, err)
 	}
-	return nil
+	return granted, nil
 }

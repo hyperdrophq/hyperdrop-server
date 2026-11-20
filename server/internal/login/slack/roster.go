@@ -3,6 +3,7 @@ package slack
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"slices"
 
@@ -87,10 +88,25 @@ func (s *Slack) Person(ctx context.Context, subject string) (login.Member, login
 	if out.User.ID == "" || out.User.ID != subject {
 		return login.Member{}, login.StatusUnknown, errors.New("slack: users.info answered about another user")
 	}
-	if s.cfg.EnterpriseID == "" && out.User.TeamID == "" {
-		return login.Member{}, login.StatusUnknown, errors.New("slack: users.info answered a user without a team_id")
+	status, err := s.classify(out.User)
+	if err != nil {
+		return login.Member{}, status, fmt.Errorf("slack: users.info: %w", err)
 	}
-	return member(out.User, ""), s.status(out.User), nil
+	return member(out.User, ""), status, nil
+}
+
+// errNoTeam is a user object of a plain workspace without a team_id, which the membership rule
+// cannot place in a tenant.
+var errNoTeam = errors.New("the answer names a user without a team_id")
+
+// classify is the membership rule as Person and Sweep apply it to a user object Slack answered:
+// on a plain workspace a user without a team_id is StatusUnknown with errNoTeam; anyone else is
+// what status says.
+func (s *Slack) classify(u user) (login.Status, error) {
+	if s.cfg.EnterpriseID == "" && u.TeamID == "" {
+		return login.StatusUnknown, errNoTeam
+	}
+	return s.status(u), nil
 }
 
 // member is u as a directory entry of tenant ("" for u's own team).

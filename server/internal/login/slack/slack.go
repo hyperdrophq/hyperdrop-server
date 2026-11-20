@@ -19,25 +19,31 @@ import (
 
 // Config is one Slack provider: the app's client id and secret (the sign-in), its bot token (the
 // directory), the Enterprise organisation it is installed in ("" for a plain workspace), the
-// team IDs whose members count, and where Slack is.
+// team IDs whose members count, and where Slack is. Clock is the time a sweep's paced calls read
+// and wait on; nil is login.SystemClock.
 type Config struct {
 	ClientID, ClientSecret, RosterToken, EnterpriseID string
 	Tenants                                           []string
 	Endpoints                                         Endpoints
+	Clock                                             login.Clock
 }
 
-// Slack signs people in with Slack and reads its directory. It is a login.Provider and a
-// login.Roster.
+// Slack signs people in with Slack and reads its directory and user groups. It is a
+// login.Provider, a login.Roster, a login.Directory and a login.UserGroups.
 type Slack struct {
 	cfg    Config
 	client *http.Client
 	keys   *oidc.RemoteKeySet
 	api    webAPI
+	clock  login.Clock
+	pace   pacer
 }
 
 var (
-	_ login.Provider = (*Slack)(nil)
-	_ login.Roster   = (*Slack)(nil)
+	_ login.Provider   = (*Slack)(nil)
+	_ login.Roster     = (*Slack)(nil)
+	_ login.Directory  = (*Slack)(nil)
+	_ login.UserGroups = (*Slack)(nil)
 )
 
 // The claims of Slack's ID token that name the person's workspace and user.
@@ -50,11 +56,16 @@ const (
 // them and kept for the provider's life.
 func New(c Config) *Slack {
 	client := c.Endpoints.client()
+	clock := c.Clock
+	if clock == nil {
+		clock = login.SystemClock
+	}
 	return &Slack{
 		cfg:    c,
 		client: client,
 		keys:   oidc.NewRemoteKeySet(oidc.ClientContext(context.Background(), client), c.Endpoints.JWKSURL),
 		api:    webAPI{base: c.Endpoints.APIBase, client: client, token: c.RosterToken},
+		clock:  clock,
 	}
 }
 

@@ -1,12 +1,17 @@
 // Package login names what a company login provider does for the server: it signs a person in
 // through the provider's own page (Provider) and answers whether that person still belongs to the
-// company (Roster). Each kind of provider lives in a package of its own beside this one.
+// company (Roster). A provider may also read its whole directory for a daily sync (Directory) and
+// its user groups (UserGroups). Each kind of provider lives in a package of its own beside this
+// one.
 package login
 
 import (
 	"context"
 	"errors"
 	"net/url"
+	"strconv"
+	"strings"
+	"time"
 )
 
 // Start is one sign-in in flight as the server stored it when it sent the browser away: the state
@@ -94,4 +99,154 @@ type Roster interface {
 	// List answers one page of a tenant's members from cursor ("" for the first) and the cursor
 	// of the next page ("" after the last).
 	List(ctx context.Context, tenant, cursor string) ([]Member, string, error)
+}
+
+// Seen is one person a directory sweep read, with the status the membership rule Check applies
+// gives them. StatusUnknown is a person the directory listed in a shape the rule cannot judge.
+type Seen struct {
+	Subject string
+	Status  Status
+}
+
+// TenantCount is what a sweep read of one tenant: the pages it read, the people they listed, the
+// members among them, and whether it read the tenant's last page. A tenant that lists nobody is
+// read completely with Listed 0: the provider reports it, and whoever acts on the sweep judges
+// whether a listing that small is believable.
+type TenantCount struct {
+	Tenant                 string
+	Pages, Listed, Members int
+	Complete               bool
+}
+
+// SweepResult is what a directory sweep read across the provider's tenants. People holds each
+// person once: a member in any tenant is a member, otherwise the first status the sweep read
+// for them that is not StatusUnknown, otherwise StatusUnknown. Tenants holds one count per
+// tenant the sweep started, in the order it read them.
+//
+// Incomplete is nil only when every page of every tenant was read; otherwise it is why the sweep
+// stopped (a *RateLimited, the context's error, ErrNoTenants, or the provider's failure), and
+// People holds only what was read before it: a person read as a non-member there may be a member
+// in a page or tenant the sweep never reached, and a person not in People was not read at all.
+type SweepResult struct {
+	People     []Seen
+	Tenants    []TenantCount
+	Incomplete error
+}
+
+// Complete reports whether the sweep read every page of every tenant.
+func (r SweepResult) Complete() bool { return r.Incomplete == nil }
+
+// Members counts the people the sweep read as members.
+func (r SweepResult) Members() int {
+	n := 0
+	for _, p := range r.People {
+		if p.Status == StatusMember {
+			n++
+		}
+	}
+	return n
+}
+
+// ErrNoTenants is a sweep's Incomplete when the provider admits no tenant: there is no listing
+// whose absence of a person would mean anything.
+var ErrNoTenants = errors.New("login: the login admits no tenant")
+
+// Directory is a Roster that can read its whole directory at once, for a daily sync.
+type Directory interface {
+	// Sweep reads every page of every tenant the provider admits, keeping to the provider's
+	// rate limits: it spaces its calls, waits out a rate limit the provider names when the wait
+	// is short, and stops waiting when ctx ends.
+	Sweep(ctx context.Context) SweepResult
+}
+
+// UserGroup is one user group a provider's directory holds: its id, the tenant it was listed in
+// (the first of the tenants asked that lists it), its handle and name, and how many people it
+// holds.
+type UserGroup struct {
+	ID, Tenant, Handle, Name string
+	Members                  int
+}
+
+// ExternalID is how the server names g for good: "<tenant>/<id>".
+func (g UserGroup) ExternalID() string { return g.Tenant + "/" + g.ID }
+
+// Label is how g is shown: "@<handle>".
+func (g UserGroup) Label() string { return "@" + g.Handle }
+
+// SplitUserGroupID answers the tenant and id of the external id "<tenant>/<id>", with false for
+// anything else.
+func SplitUserGroupID(externalID string) (tenant, id string, ok bool) {
+	tenant, id, ok = strings.Cut(externalID, "/")
+	if !ok || tenant == "" || id == "" || strings.Contains(id, "/") {
+		return "", "", false
+	}
+	return tenant, id, true
+}
+
+// The refusals a UserGroups call answers, each wrapped with the provider's own error code.
+var (
+	// ErrGroupsPlan: the tenant's plan has no user groups.
+	ErrGroupsPlan = errors.New("this plan has no user groups")
+	// ErrGroupsScope: the provider's app may not read user groups; it was installed without the
+	// permission and must be installed again.
+	ErrGroupsScope = errors.New("the app may not read user groups")
+	// ErrGroupGone: the user group asked about no longer exists in that tenant.
+	ErrGroupGone = errors.New("the user group no longer exists")
+)
+
+// UserGroups reads a provider's user groups.
+type UserGroups interface {
+	// UserGroups answers the enabled user groups of tenants, each once, sorted by handle.
+	UserGroups(ctx context.Context, tenants []string) ([]UserGroup, error)
+	// UserGroupMembers answers the subjects of the people in the user group id of tenant.
+	UserGroupMembers(ctx context.Context, tenant, id string) ([]string, error)
+}
+
+// RateLimited is a provider's answer that it takes no more calls for now: RetryAfter is how long
+// it asks the caller to wait.
+type RateLimited struct {
+	RetryAfter time.Duration
+}
+
+func (e *RateLimited) Error() string {
+	return "login: the provider limits the rate; retry after " + strconv.FormatInt(int64(e.RetryAfter/time.Second), 10) + " s"
+}
+
+// pacedKey marks a context as a background sync's.
+type pacedKey struct{}
+
+// Paced answers ctx marked as a background sync's: a UserGroups call under it keeps the pace a
+// Sweep keeps and waits out a short rate limit, rather than answering a *RateLimited at once.
+// The membership Check a sign-in makes ignores the mark.
+func Paced(ctx context.Context) context.Context { return context.WithValue(ctx, pacedKey{}, true) }
+
+// IsPaced reports whether ctx carries Paced's mark.
+func IsPaced(ctx context.Context) bool { v, _ := ctx.Value(pacedKey{}).(bool); return v }
+
+// Clock is the time a provider's paced calls read and wait on.
+type Clock interface {
+	Now() time.Time
+	// Sleep waits d, or until ctx ends and then answers ctx's error.
+	Sleep(ctx context.Context, d time.Duration) error
+}
+
+// SystemClock is the real time.
+var SystemClock Clock = systemClock{}
+
+type systemClock struct{}
+
+func (systemClock) Now() time.Time { return time.Now() }
+
+func (systemClock) Sleep(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }

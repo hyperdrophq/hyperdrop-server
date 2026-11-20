@@ -42,10 +42,40 @@ const keyID = "fake-slack-key"
 
 // User is a person in the fake's directory, with the fields users.info answers about them.
 // EnterpriseTeams, when set, is the enterprise_user.teams of a user of the fake's organisation.
+// GuestIn names the organisation's workspaces where the user is a guest: users.list with one of
+// them as team_id answers them restricted.
 type User struct {
 	ID, TeamID, Name, RealName, Email                                          string
 	Deleted, IsBot, IsRestricted, IsUltraRestricted, IsInvitedUser, IsStranger bool
-	EnterpriseTeams                                                            []string
+	EnterpriseTeams, GuestIn                                                   []string
+}
+
+// DefaultScopes are the bot scopes the fake's token holds until SetScopes: the ones HyperDrop's
+// app manifest asks for.
+var DefaultScopes = []string{"users:read", "users:read.email", "chat:write", "usergroups:read"}
+
+// methodScopes names the bot scope each Web API method of the fake needs; a method missing here
+// needs none.
+var methodScopes = map[string]string{
+	"users.info":            "users:read",
+	"users.list":            "users:read",
+	"chat.postMessage":      "chat:write",
+	"usergroups.list":       "usergroups:read",
+	"usergroups.users.list": "usergroups:read",
+}
+
+// userGroup is a user group in the fake's directory: team is its workspace, or the organisation's
+// id for a group every workspace of the organisation lists.
+type userGroup struct {
+	team, id, handle, name string
+	members                []string
+	disabled               bool
+}
+
+// limit is a run of rate-limited answers a method has still to give.
+type limit struct {
+	times      int
+	retryAfter time.Duration
 }
 
 // Message is one chat.postMessage the fake received: To is its channel, a user ID.
@@ -82,6 +112,12 @@ type Fake struct {
 	refuseMsg  string
 	blind      bool
 	infoAsked  []string
+	groups     []userGroup
+	plan       string
+	scopes     []string
+	limits     map[string]limit
+	failPages  map[string]int
+	refusals   map[string]string
 }
 
 // New starts a fake Slack with one workspace (Team, TeamName) and nobody in it. With t it is
@@ -132,19 +168,22 @@ func build() (*Fake, error) {
 	if err != nil {
 		return nil, err
 	}
-	f := &Fake{mux: http.NewServeMux(), key: key, forged: forged, names: map[string]string{Team: TeamName}, team: Team, codes: map[string]grant{}}
+	f := &Fake{mux: http.NewServeMux(), key: key, forged: forged, names: map[string]string{Team: TeamName}, team: Team, codes: map[string]grant{},
+		scopes: slices.Clone(DefaultScopes), limits: map[string]limit{}, failPages: map[string]int{}, refusals: map[string]string{}}
 	f.mux.HandleFunc("GET /openid/connect/authorize", f.authorize)
 	f.mux.HandleFunc("POST /api/openid.connect.token", f.token)
 	f.mux.HandleFunc("GET /openid/connect/keys", f.keys)
 	for method, h := range map[string]func(http.ResponseWriter, *http.Request){
-		"users.info":       f.usersInfo,
-		"users.list":       f.usersList,
-		"auth.test":        f.authTest,
-		"auth.teams.list":  f.authTeamsList,
-		"team.info":        f.teamInfo,
-		"chat.postMessage": f.postMessage,
+		"users.info":            f.usersInfo,
+		"users.list":            f.usersList,
+		"auth.test":             f.authTest,
+		"auth.teams.list":       f.authTeamsList,
+		"team.info":             f.teamInfo,
+		"chat.postMessage":      f.postMessage,
+		"usergroups.list":       f.userGroupsList,
+		"usergroups.users.list": f.userGroupsUsersList,
 	} {
-		f.mux.HandleFunc("/api/"+method, f.bot(h))
+		f.mux.HandleFunc("/api/"+method, f.bot(method, h))
 	}
 	return f, nil
 }
@@ -237,6 +276,90 @@ func (f *Fake) RefuseMessages(code string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.refuseMsg = code
+}
+
+// AddUserGroup adds the user group id of team (a workspace, or the organisation's id for a group
+// every workspace of the organisation lists) holding members, or replaces the group with that id.
+func (f *Fake) AddUserGroup(team, id, handle, name string, members ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	g := userGroup{team: team, id: id, handle: handle, name: name, members: slices.Clone(members)}
+	for i := range f.groups {
+		if f.groups[i].id == id {
+			f.groups[i] = g
+			return
+		}
+	}
+	f.groups = append(f.groups, g)
+}
+
+// RemoveUserGroup deletes the user group id: Slack answers no_such_subteam about it from now on.
+func (f *Fake) RemoveUserGroup(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.groups = slices.DeleteFunc(f.groups, func(g userGroup) bool { return g.id == id })
+}
+
+// DisableUserGroup disables the user group id: usergroups.list leaves it out.
+func (f *Fake) DisableUserGroup(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := range f.groups {
+		if f.groups[i].id == id {
+			f.groups[i].disabled = true
+		}
+	}
+}
+
+// SetPlan sets the workspace's plan: on "free" the user group methods answer
+// plan_upgrade_required; any other plan has user groups.
+func (f *Fake) SetPlan(plan string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.plan = plan
+}
+
+// SetScopes sets the bot token's scopes: every answer's x-oauth-scopes header lists them, and a
+// method whose scope is not among them answers missing_scope.
+func (f *Fake) SetScopes(scopes ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.scopes = slices.Clone(scopes)
+}
+
+// RateLimit makes the next times calls of the Web API method answer HTTP 429 with a Retry-After
+// of retryAfter in whole seconds (none for 0), as Slack does past a method's rate.
+func (f *Fake) RateLimit(method string, times int, retryAfter time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if times <= 0 {
+		delete(f.limits, method)
+		return
+	}
+	f.limits[method] = limit{times: times, retryAfter: retryAfter}
+}
+
+// FailPage makes the Web API method fail with HTTP 500 whenever it is asked for its page'th page
+// (counting from 1; a method that does not page has only page 1), until FailPage(method, 0).
+func (f *Fake) FailPage(method string, page int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if page <= 0 {
+		delete(f.failPages, method)
+		return
+	}
+	f.failPages[method] = page
+}
+
+// Refuse makes the Web API method answer "ok": false with the error code while code is not "".
+func (f *Fake) Refuse(method, code string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if code == "" {
+		delete(f.refusals, method)
+		return
+	}
+	f.refusals[method] = code
 }
 
 // NextSignIn names the user the authorize page signs in.
@@ -444,8 +567,9 @@ func (f *Fake) keys(w http.ResponseWriter, r *http.Request) {
 	answer(w, jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &f.key.PublicKey, KeyID: keyID, Algorithm: string(jose.RS256), Use: "sig"}}})
 }
 
-// bot holds a Web API method to the fake's bot token.
-func (f *Fake) bot(h func(http.ResponseWriter, *http.Request)) http.HandlerFunc {
+// bot holds the Web API method to the fake's bot token, then to RateLimit, SetScopes and Refuse:
+// every answer it lets through lists the token's scopes in x-oauth-scopes.
+func (f *Fake) bot(method string, h func(http.ResponseWriter, *http.Request)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+BotToken {
 			refuse(w, "invalid_auth")
@@ -455,15 +579,56 @@ func (f *Fake) bot(h func(http.ResponseWriter, *http.Request)) http.HandlerFunc 
 			refuse(w, "invalid_arguments")
 			return
 		}
+		f.mu.Lock()
+		l, limited := f.limits[method]
+		if limited {
+			if l.times--; l.times > 0 {
+				f.limits[method] = l
+			} else {
+				delete(f.limits, method)
+			}
+		}
+		granted := slices.Clone(f.scopes)
+		refusal := f.refusals[method]
+		f.mu.Unlock()
+		if limited {
+			if l.retryAfter > 0 {
+				w.Header().Set("Retry-After", strconv.Itoa(int(l.retryAfter/time.Second)))
+			}
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusTooManyRequests)
+			json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "ratelimited"})
+			return
+		}
+		w.Header().Set("X-OAuth-Scopes", strings.Join(granted, ","))
+		if need, ok := methodScopes[method]; ok && !slices.Contains(granted, need) {
+			answer(w, map[string]any{"ok": false, "error": "missing_scope", "needed": need, "provided": strings.Join(granted, ",")})
+			return
+		}
+		if refusal != "" {
+			refuse(w, refusal)
+			return
+		}
 		h(w, r)
 	}
 }
 
-// userObject is u as users.info and users.list answer it.
-func (f *Fake) userObject(u User) map[string]any {
+// failsPage reports whether the method is set to fail its page'th page; the caller holds f.mu.
+func (f *Fake) failsPage(method string, page int) bool { return f.failPages[method] == page }
+
+func failed(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusInternalServerError)
+	json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "internal_error"})
+}
+
+// userObject is u as users.info and users.list answer it: listed, for a users.list of the
+// organisation's workspace listedIn, as that workspace sees them.
+func (f *Fake) userObject(u User, listedIn string) map[string]any {
+	restricted := u.IsRestricted || (listedIn != "" && slices.Contains(u.GuestIn, listedIn))
 	o := map[string]any{
 		"id": u.ID, "team_id": u.TeamID, "name": u.Name, "real_name": u.RealName,
-		"deleted": u.Deleted, "is_bot": u.IsBot, "is_restricted": u.IsRestricted,
+		"deleted": u.Deleted, "is_bot": u.IsBot, "is_restricted": restricted,
 		"is_ultra_restricted": u.IsUltraRestricted,
 		"profile":             map[string]any{"display_name": u.Name, "real_name": u.RealName, "email": u.Email},
 	}
@@ -488,11 +653,12 @@ func (f *Fake) usersInfo(w http.ResponseWriter, r *http.Request) {
 		refuse(w, "user_not_found")
 		return
 	}
-	answer(w, map[string]any{"ok": true, "user": f.userObject(u)})
+	answer(w, map[string]any{"ok": true, "user": f.userObject(u, "")})
 }
 
 // usersList answers up to limit users (at most 200) a page, from the offset the cursor carries.
-// On an organisation install it needs team_id and lists that workspace's users.
+// On an organisation install it needs team_id and lists that workspace's users. FailPage fails
+// the page the offset falls in.
 func (f *Fake) usersList(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -501,7 +667,8 @@ func (f *Fake) usersList(w http.ResponseWriter, r *http.Request) {
 		limit = 200
 	}
 	var users []User
-	if team := r.Form.Get("team_id"); f.enterprise != "" {
+	team := r.Form.Get("team_id")
+	if f.enterprise != "" {
 		if team == "" {
 			refuse(w, "missing_argument")
 			return
@@ -521,10 +688,14 @@ func (f *Fake) usersList(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if f.failsPage("users.list", from/limit+1) {
+		failed(w)
+		return
+	}
 	to := min(from+limit, len(users))
 	members := []map[string]any{}
 	for _, u := range users[from:to] {
-		members = append(members, f.userObject(u))
+		members = append(members, f.userObject(u, team))
 	}
 	next := ""
 	if to < len(users) {
@@ -599,6 +770,71 @@ func (f *Fake) authTeamsList(w http.ResponseWriter, r *http.Request) {
 		next = "offset:" + strconv.Itoa(from+1)
 	}
 	answer(w, map[string]any{"ok": true, "teams": teams, "response_metadata": map[string]any{"next_cursor": next}})
+}
+
+// groupsRefusedLocked answers the refusal a user group method gives before it looks at any
+// group: a free plan, a failing page, or an organisation install without team_id. The caller
+// holds f.mu.
+func (f *Fake) groupsRefusedLocked(w http.ResponseWriter, r *http.Request, method string) bool {
+	switch {
+	case f.plan == "free":
+		refuse(w, "plan_upgrade_required")
+	case f.failsPage(method, 1):
+		failed(w)
+	case f.enterprise != "" && r.Form.Get("team_id") == "":
+		refuse(w, "missing_argument")
+	default:
+		return false
+	}
+	return true
+}
+
+// sees reports whether a user group call for the workspace team_id (the install's own workspace
+// on a plain install) reaches g.
+func (f *Fake) sees(g userGroup, team string) bool {
+	if f.enterprise == "" {
+		return g.team == f.team
+	}
+	return g.team == team || g.team == f.enterprise
+}
+
+// userGroupsList answers the enabled user groups the workspace sees, with their user_count when
+// include_count is true.
+func (f *Fake) userGroupsList(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.groupsRefusedLocked(w, r, "usergroups.list") {
+		return
+	}
+	withDisabled := r.Form.Get("include_disabled") == "true"
+	groups := []map[string]any{}
+	for _, g := range f.groups {
+		if !f.sees(g, r.Form.Get("team_id")) || (g.disabled && !withDisabled) {
+			continue
+		}
+		o := map[string]any{"id": g.id, "team_id": g.team, "handle": g.handle, "name": g.name, "is_usergroup": true}
+		if r.Form.Get("include_count") == "true" {
+			o["user_count"] = len(g.members)
+		}
+		groups = append(groups, o)
+	}
+	answer(w, map[string]any{"ok": true, "usergroups": groups})
+}
+
+// userGroupsUsersList answers the user IDs of the user group the workspace sees, no_such_subteam
+// for one it does not.
+func (f *Fake) userGroupsUsersList(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.groupsRefusedLocked(w, r, "usergroups.users.list") {
+		return
+	}
+	i := slices.IndexFunc(f.groups, func(g userGroup) bool { return g.id == r.Form.Get("usergroup") })
+	if i < 0 || !f.sees(f.groups[i], r.Form.Get("team_id")) {
+		refuse(w, "no_such_subteam")
+		return
+	}
+	answer(w, map[string]any{"ok": true, "users": append([]string{}, f.groups[i].members...)})
 }
 
 func (f *Fake) postMessage(w http.ResponseWriter, r *http.Request) {

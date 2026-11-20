@@ -1,0 +1,342 @@
+package slack_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"hyperdrop/server/internal/login"
+	"hyperdrop/server/internal/login/slack"
+	"hyperdrop/server/internal/login/slacktest"
+)
+
+// clocked is the provider of the fake's one workspace on the test clock c.
+func clocked(f *slacktest.Fake, c *slacktest.Clock) *slack.Slack {
+	return slack.New(slack.Config{
+		ClientID: slacktest.ClientID, ClientSecret: slacktest.ClientSecret, RosterToken: slacktest.BotToken,
+		Tenants: []string{slacktest.Team}, Endpoints: f.Endpoints(), Clock: c,
+	})
+}
+
+// enterpriseOn is the provider of the fake's organisation E1 admitting tenants, on the clock c.
+func enterpriseOn(f *slacktest.Fake, c *slacktest.Clock, tenants ...string) *slack.Slack {
+	return slack.New(slack.Config{
+		ClientID: slacktest.ClientID, ClientSecret: slacktest.ClientSecret, RosterToken: slacktest.BotToken,
+		EnterpriseID: "E1", Tenants: tenants, Endpoints: f.Endpoints(), Clock: c,
+	})
+}
+
+func newClock() *slacktest.Clock {
+	return slacktest.NewClock(time.Date(2026, 11, 20, 2, 30, 0, 0, time.UTC))
+}
+
+func statuses(r login.SweepResult) map[string]login.Status {
+	out := map[string]login.Status{}
+	for _, p := range r.People {
+		if _, dup := out[p.Subject]; dup {
+			panic("a person is listed twice: " + p.Subject)
+		}
+		out[p.Subject] = p.Status
+	}
+	return out
+}
+
+func TestSweepPagesAndClassifies(t *testing.T) {
+	f := slacktest.New(t)
+	special := []slacktest.User{
+		{ID: "UGONE", TeamID: slacktest.Team, Name: "gone", Deleted: true},
+		{ID: "UGUEST", TeamID: slacktest.Team, Name: "guest", IsRestricted: true},
+		{ID: "USINGLE", TeamID: slacktest.Team, Name: "single", IsRestricted: true, IsUltraRestricted: true},
+		{ID: "UINVITED", TeamID: slacktest.Team, Name: "invited", IsInvitedUser: true},
+		{ID: "UBOT", TeamID: slacktest.Team, Name: "bot", IsBot: true},
+		{ID: "UOTHER", TeamID: "T-OTHER", Name: "other"},
+	}
+	// The special people sit on each of the three pages: one on the first, one on the second,
+	// the rest at the end.
+	for i := range 444 {
+		f.AddUser(slacktest.User{ID: fmt.Sprintf("U%03d", i), TeamID: slacktest.Team, Name: fmt.Sprintf("person%d", i)})
+		switch i {
+		case 10:
+			f.AddUser(special[0])
+		case 250:
+			f.AddUser(special[1])
+		}
+	}
+	for _, u := range special[2:] {
+		f.AddUser(u)
+	}
+	c := newClock()
+	s := clocked(f, c)
+	r := s.Sweep(context.Background())
+	if !r.Complete() {
+		t.Fatalf("the sweep is incomplete: %v", r.Incomplete)
+	}
+	got := statuses(r)
+	if len(got) != 450 {
+		t.Fatalf("%d people read, want 450", len(got))
+	}
+	if r.Members() != 444 {
+		t.Fatalf("%d members, want 444", r.Members())
+	}
+	want := []login.TenantCount{{Tenant: slacktest.Team, Pages: 3, Listed: 450, Members: 444, Complete: true}}
+	if !slices.Equal(r.Tenants, want) {
+		t.Fatalf("tenants %+v, want %+v", r.Tenants, want)
+	}
+	// Each person's status is the one the one-person check gives them.
+	for _, id := range []string{"U000", "U443", "UGONE", "UGUEST", "USINGLE", "UINVITED", "UBOT", "UOTHER"} {
+		check, err := s.Check(context.Background(), login.Identity{Subject: id})
+		if err != nil {
+			t.Fatalf("Check(%s): %v", id, err)
+		}
+		if got[id] != check {
+			t.Errorf("the sweep calls %s %q, Check calls them %q", id, got[id], check)
+		}
+	}
+	if got["UGUEST"] != login.StatusGuest || got["UGONE"] != login.StatusDeactivated || got["UBOT"] != login.StatusNotInTenant {
+		t.Fatalf("statuses %v", got)
+	}
+	// Three calls, three seconds apart.
+	if slept := c.Slept(); !slices.Equal(slept, []time.Duration{3 * time.Second, 3 * time.Second}) {
+		t.Fatalf("the sweep waited %v", slept)
+	}
+}
+
+func TestSweepSendsTeamIDOnEnterprise(t *testing.T) {
+	f := slacktest.New(t)
+	f.SetEnterprise("E1", "T1", "T2")
+	f.AddUser(slacktest.User{ID: "W1", TeamID: "T1", Name: "one", EnterpriseTeams: []string{"T1"}})
+	f.AddUser(slacktest.User{ID: "W2", TeamID: "T2", Name: "two", EnterpriseTeams: []string{"T2"}})
+	f.AddUser(slacktest.User{ID: "W3", TeamID: "T1", Name: "both", EnterpriseTeams: []string{"T1", "T2"}})
+	f.AddUser(slacktest.User{ID: "W4", TeamID: "T3", Name: "unticked", EnterpriseTeams: []string{"T3"}})
+	r := enterpriseOn(f, newClock(), "T1", "T2").Sweep(context.Background())
+	if !r.Complete() {
+		t.Fatalf("the sweep is incomplete: %v", r.Incomplete)
+	}
+	want := []login.TenantCount{
+		{Tenant: "T1", Pages: 1, Listed: 2, Members: 2, Complete: true},
+		{Tenant: "T2", Pages: 1, Listed: 2, Members: 2, Complete: true},
+	}
+	if !slices.Equal(r.Tenants, want) {
+		t.Fatalf("tenants %+v, want %+v", r.Tenants, want)
+	}
+	got := statuses(r)
+	if len(got) != 3 || got["W1"] != login.StatusMember || got["W2"] != login.StatusMember || got["W3"] != login.StatusMember {
+		t.Fatalf("statuses %v", got)
+	}
+}
+
+// One person seen in two ticked workspaces, a guest in one and a member in the other, is a
+// member whichever workspace is read first.
+func TestSweepMemberWinsAcrossWorkspaces(t *testing.T) {
+	for _, guestIn := range []string{"T1", "T2"} {
+		t.Run("guest in "+guestIn, func(t *testing.T) {
+			f := slacktest.New(t)
+			f.SetEnterprise("E1", "T1", "T2")
+			f.AddUser(slacktest.User{ID: "W1", TeamID: "T1", Name: "pat", EnterpriseTeams: []string{"T1", "T2"}, GuestIn: []string{guestIn}})
+			f.AddUser(slacktest.User{ID: "W2", TeamID: "T1", Name: "guest", EnterpriseTeams: []string{"T1", "T2"}, GuestIn: []string{"T1", "T2"}})
+			r := enterpriseOn(f, newClock(), "T1", "T2").Sweep(context.Background())
+			if !r.Complete() {
+				t.Fatalf("the sweep is incomplete: %v", r.Incomplete)
+			}
+			got := statuses(r)
+			if got["W1"] != login.StatusMember || got["W2"] != login.StatusGuest {
+				t.Fatalf("statuses %v", got)
+			}
+			if r.Members() != 1 {
+				t.Fatalf("%d members, want 1", r.Members())
+			}
+		})
+	}
+}
+
+// A workspace that lists nobody is a complete answer, and its counts say so.
+func TestAnEmptyWorkspaceIsACompleteSweep(t *testing.T) {
+	f := slacktest.New(t)
+	r := clocked(f, newClock()).Sweep(context.Background())
+	if !r.Complete() || len(r.People) != 0 {
+		t.Fatalf("sweep %+v", r)
+	}
+	if want := []login.TenantCount{{Tenant: slacktest.Team, Pages: 1, Complete: true}}; !slices.Equal(r.Tenants, want) {
+		t.Fatalf("tenants %+v, want %+v", r.Tenants, want)
+	}
+}
+
+func TestASweepOfNoTenantIsIncomplete(t *testing.T) {
+	f := slacktest.New(t)
+	f.AddUser(anna)
+	s := slack.New(slack.Config{RosterToken: slacktest.BotToken, Endpoints: f.Endpoints(), Clock: newClock()})
+	if r := s.Sweep(context.Background()); r.Complete() || !errors.Is(r.Incomplete, login.ErrNoTenants) {
+		t.Fatalf("sweep %+v", r)
+	}
+}
+
+func fill(f *slacktest.Fake, n int) {
+	for i := range n {
+		f.AddUser(slacktest.User{ID: fmt.Sprintf("U%03d", i), TeamID: slacktest.Team, Name: fmt.Sprintf("person%d", i)})
+	}
+}
+
+func TestAFailedPageMakesTheSweepIncomplete(t *testing.T) {
+	f := slacktest.New(t)
+	fill(f, 450)
+	f.FailPage("users.list", 2)
+	r := clocked(f, newClock()).Sweep(context.Background())
+	if r.Complete() {
+		t.Fatal("a sweep with a failed page is complete")
+	}
+	var rl *login.RateLimited
+	if errors.As(r.Incomplete, &rl) || errors.Is(r.Incomplete, context.Canceled) {
+		t.Fatalf("the failure reads as %v", r.Incomplete)
+	}
+	if len(r.People) != 200 {
+		t.Fatalf("%d people read, want the first page's 200", len(r.People))
+	}
+	if want := []login.TenantCount{{Tenant: slacktest.Team, Pages: 1, Listed: 200, Members: 200}}; !slices.Equal(r.Tenants, want) {
+		t.Fatalf("tenants %+v, want %+v", r.Tenants, want)
+	}
+	if strings.Contains(r.Incomplete.Error(), slacktest.BotToken) {
+		t.Fatalf("the error names the token: %v", r.Incomplete)
+	}
+}
+
+func TestSweepWaitsOutARateLimit(t *testing.T) {
+	f := slacktest.New(t)
+	fill(f, 10)
+	f.RateLimit("users.list", 2, 7*time.Second)
+	c := newClock()
+	r := clocked(f, c).Sweep(context.Background())
+	if !r.Complete() || len(r.People) != 10 {
+		t.Fatalf("sweep %+v", r)
+	}
+	if slept := c.Slept(); !slices.Equal(slept, []time.Duration{7 * time.Second, 7 * time.Second}) {
+		t.Fatalf("the sweep waited %v", slept)
+	}
+}
+
+func TestSweepStopsAfterThreeRateLimits(t *testing.T) {
+	f := slacktest.New(t)
+	fill(f, 10)
+	f.RateLimit("users.list", 3, 7*time.Second)
+	c := newClock()
+	r := clocked(f, c).Sweep(context.Background())
+	var rl *login.RateLimited
+	if r.Complete() || !errors.As(r.Incomplete, &rl) || rl.RetryAfter != 7*time.Second {
+		t.Fatalf("sweep %+v", r)
+	}
+	if slept := c.Slept(); !slices.Equal(slept, []time.Duration{7 * time.Second, 7 * time.Second}) {
+		t.Fatalf("the sweep waited %v", slept)
+	}
+	if len(r.People) != 0 || r.Tenants[0].Complete {
+		t.Fatalf("sweep %+v", r)
+	}
+}
+
+// A Retry-After of up to 120 seconds is waited out; a longer one ends the sweep at once.
+func TestSweepStopsAtALongRetryAfter(t *testing.T) {
+	f := slacktest.New(t)
+	fill(f, 10)
+	f.RateLimit("users.list", 1, 120*time.Second)
+	c := newClock()
+	if r := clocked(f, c).Sweep(context.Background()); !r.Complete() {
+		t.Fatalf("a 120 s Retry-After ended the sweep: %v", r.Incomplete)
+	}
+	if slept := c.Slept(); !slices.Equal(slept, []time.Duration{120 * time.Second}) {
+		t.Fatalf("the sweep waited %v", slept)
+	}
+
+	f.RateLimit("users.list", 1, 200*time.Second)
+	c = newClock()
+	r := clocked(f, c).Sweep(context.Background())
+	var rl *login.RateLimited
+	if r.Complete() || !errors.As(r.Incomplete, &rl) || rl.RetryAfter != 200*time.Second {
+		t.Fatalf("sweep %+v", r)
+	}
+	if slept := c.Slept(); len(slept) != 0 {
+		t.Fatalf("the sweep waited %v", slept)
+	}
+}
+
+// A sweep cancelled while it waits, for a rate limit or for its pace, ends at once.
+func TestASweepEndsWhenCancelledDuringAWait(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		wait time.Duration
+		set  func(f *slacktest.Fake)
+	}{
+		{"during a Retry-After", 100 * time.Second, func(f *slacktest.Fake) { fill(f, 10); f.RateLimit("users.list", 1, 100*time.Second) }},
+		{"during the pace between pages", 3 * time.Second, func(f *slacktest.Fake) { fill(f, 450) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := slacktest.New(t)
+			c.set(f)
+			clock := newClock()
+			held := clock.Hold(c.wait)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan login.SweepResult, 1)
+			go func() { done <- clocked(f, clock).Sweep(ctx) }()
+			select {
+			case <-held:
+			case r := <-done:
+				t.Fatalf("the sweep ended without waiting: %+v", r)
+			case <-time.After(10 * time.Second):
+				t.Fatal("the sweep never waited")
+			}
+			cancel()
+			select {
+			case r := <-done:
+				if r.Complete() || !errors.Is(r.Incomplete, context.Canceled) {
+					t.Fatalf("sweep %+v", r)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the cancelled sweep did not end")
+			}
+		})
+	}
+}
+
+// The one-person check a sign-in makes is never paced, retried or held back by a sweep.
+func TestTheSignInCheckIsNotPaced(t *testing.T) {
+	f := slacktest.New(t)
+	fill(f, 450)
+	c := newClock()
+	s := clocked(f, c)
+	if r := s.Sweep(context.Background()); !r.Complete() {
+		t.Fatal(r.Incomplete)
+	}
+	before := len(c.Slept())
+	for range 3 {
+		if status, err := s.Check(context.Background(), login.Identity{Subject: "U001"}); err != nil || status != login.StatusMember {
+			t.Fatalf("Check = %q, %v", status, err)
+		}
+	}
+	f.RateLimit("users.info", 1, 7*time.Second)
+	status, err := s.Check(context.Background(), login.Identity{Subject: "U001"})
+	var rl *login.RateLimited
+	if status != login.StatusUnknown || !errors.As(err, &rl) || rl.RetryAfter != 7*time.Second {
+		t.Fatalf("a rate-limited Check = %q, %v", status, err)
+	}
+	if after := len(c.Slept()); after != before {
+		t.Fatalf("Check waited: %v", c.Slept()[before:])
+	}
+}
+
+func TestRateLimitIsReported(t *testing.T) {
+	f := slacktest.New(t)
+	s := clocked(f, newClock())
+	f.RateLimit("usergroups.list", 1, 7*time.Second)
+	_, err := s.UserGroups(context.Background(), []string{slacktest.Team})
+	var rl *login.RateLimited
+	if !errors.As(err, &rl) || rl.RetryAfter != 7*time.Second {
+		t.Fatalf("UserGroups = %v, want RateLimited{7s}", err)
+	}
+	// A 429 without Retry-After asks for 30 seconds.
+	f.RateLimit("usergroups.list", 1, 0)
+	if _, err := s.UserGroups(context.Background(), []string{slacktest.Team}); !errors.As(err, &rl) || rl.RetryAfter != 30*time.Second {
+		t.Fatalf("UserGroups = %v, want RateLimited{30s}", err)
+	}
+}
