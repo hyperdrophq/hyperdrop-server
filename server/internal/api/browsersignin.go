@@ -587,14 +587,15 @@ func (h *handler) cancelBrowserSignIn(w http.ResponseWriter, r *http.Request) {
 // the mint; the login must still take a sign-in (providerReady, which also
 // sees a new redirect address the store cannot) and the mint asks the store
 // again of the login, the person's binding, the account, its second factor
-// and its device limit (metadb.MintProviderSignIn): an account with a
+// and its device limit (metadb.MintProviderSignInAs): an account with a
 // confirmed second factor is minted for only when the browser flow passed
 // it (factorPassed), and otherwise refused as the web lane refuses a
-// missing code (401 totp-required). A device signed in by a typed code is
-// announced to the account's other devices (announceDeviceSignedIn): the
-// person said yes in one place for a device elsewhere. A loopback or app
-// return comes back to the device the browser said yes on and announces
-// nothing.
+// missing code (401 totp-required). A device signed in by a typed code
+// names its approver on its token (typedCodeApprover, listed as approvedBy)
+// and is announced to the account's other devices (announceDeviceSignedIn):
+// the person said yes in one place for a device elsewhere. A loopback or
+// app return comes back to the device the browser said yes on, names no
+// approver and announces nothing.
 func (h *handler) pollBrowserSignIn(w http.ResponseWriter, r *http.Request) {
 	now := h.browserSignIns.now()
 	att, _, refused := h.browserSignInRequestRefused(w, r, now)
@@ -631,11 +632,12 @@ func (h *handler) pollBrowserSignIn(w http.ResponseWriter, r *http.Request) {
 		writeBrowserSignInExpired(w)
 		return
 	}
-	mint := h.db.MintProviderSignIn
-	if s.factorPassed() {
-		mint = h.db.MintProviderSignInPastFactor
+	in := metadb.ProviderSignIn{Username: s.user, ProviderID: s.provider, Subject: s.subject, Label: s.label,
+		Platform: s.platform, FactorPassed: s.factorPassed()}
+	if s.kind == returnCode {
+		in.ApprovedBy = typedCodeApprover
 	}
-	u, raw, err := mint(s.user, s.provider, s.subject, s.label, s.platform, time.Now())
+	u, raw, err := h.db.MintProviderSignInAs(in, time.Now())
 	switch {
 	case errors.Is(err, metadb.ErrNoSuchIdentity), errors.Is(err, metadb.ErrProviderNotReady):
 		writeBrowserSignInExpired(w)
@@ -652,7 +654,7 @@ func (h *handler) pollBrowserSignIn(w http.ResponseWriter, r *http.Request) {
 	if s.kind == returnCode {
 		tok := tokenNamed(u, metadb.TokenHash(raw))
 		h.announceDeviceSignedIn(u, tok.ID, signinannounce.SignIn{Label: s.label, Platform: tok.ClientPlatform,
-			ApprovedBy: typedCodeApprover, At: tok.CreatedAt})
+			ApprovedBy: tok.ApprovedByLabel, At: tok.CreatedAt})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"token": raw, "user": h.toUserOut(u)})
 }

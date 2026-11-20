@@ -39,8 +39,10 @@ type Token struct {
 	// phone another device approved, SignInMethodPassword for a web session
 	// the password signed in, SignInMethodProvider for an app a company login
 	// signed in through the browser, and "" for any other sign-in.
-	// ApprovedByLabel is the approving device's label at the approval; it
-	// stays after that device goes, unlike ViaToken.
+	// ApprovedByLabel is the approving device's label at the approval, or
+	// for an app a company login signed in by a typed code who approved it
+	// ("a browser with a typed code"); it stays after that device goes,
+	// unlike ViaToken.
 	SignInMethod    string
 	ApprovedByLabel string
 	// Slid is set on the Token UserByWebSession answers when that lookup

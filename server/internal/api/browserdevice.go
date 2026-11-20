@@ -106,13 +106,23 @@ type deviceRequestOut struct {
 }
 
 // parkedDeviceStart answers the start the request's sign-in cookie names
-// parked at "device", reading it without taking it.
+// parked at "device", reading it without taking it (deviceStart).
 func (h *handler) parkedDeviceStart(r *http.Request, now time.Time) (metadb.LoginStart, error) {
 	raw := loginCookieValue(r)
 	if raw == "" {
 		return metadb.LoginStart{}, metadb.ErrLoginExpired
 	}
-	return h.db.ParkedStart(raw, "device", now)
+	return deviceStart(h.db.ParkedStart(raw, "device", now))
+}
+
+// deviceStart answers a start read at "device" only when it is an app's
+// sign-in (purpose device), and ErrLoginExpired for any other: the confirm
+// routes approve nothing for a start that some other flow parked there.
+func deviceStart(st metadb.LoginStart, err error) (metadb.LoginStart, error) {
+	if err == nil && st.Purpose != purposeDevice {
+		return metadb.LoginStart{}, metadb.ErrLoginExpired
+	}
+	return st, err
 }
 
 // waitingRequest answers the app's request the start st names while it
@@ -128,8 +138,8 @@ func (h *handler) waitingRequest(st metadb.LoginStart) (s browserSignIn, ok, cod
 
 // deviceRequest is GET /api/web/login/device, the confirm page reading what
 // it asks about, from the web app's own request (loginStepAccepted). It
-// changes nothing. A sign-in cookie naming no start parked at "device" is
-// 410 login-expired; a start whose app request is gone (lapsed, cancelled,
+// changes nothing. A sign-in cookie naming no start of an app's sign-in
+// parked at "device" is 410 login-expired; a start whose app request is gone (lapsed, cancelled,
 // answered, forgotten by a restart, or of kind code while sign-in by typed
 // code is off) is 410 browser-sign-in-expired. → 200 deviceRequestOut,
 // expiresAt the earlier of the start's expiry and the request's.
@@ -210,7 +220,8 @@ func (h *handler) memberAtYes(ctx context.Context, roster companylogin.Roster, p
 //
 //   - a body that does not decode strictly, or without approve (400);
 //   - the start the sign-in cookie names parked at "device" is taken, one
-//     use (none, unknown or expired: 410 login-expired);
+//     use (none, unknown, expired, or not an app's sign-in: 410
+//     login-expired);
 //   - its app request must still wait for this login, and a kind-code one
 //     only while sign-in by typed code is on (410 browser-sign-in-expired;
 //     a code request found while the switch is off is burned, and a request
@@ -258,7 +269,7 @@ func (h *handler) confirmDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now()
-	st, err := h.db.TakeParkedStart(raw, "device", now)
+	st, err := deviceStart(h.db.TakeParkedStart(raw, "device", now))
 	if err != nil {
 		h.endLogin(w, "", err)
 		return
@@ -348,4 +359,30 @@ func (h *handler) confirmDevice(w http.ResponseWriter, r *http.Request) {
 		out["returnTo"] = returnTo
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// adminOnTypedCode is the refusal of an app's sign-in by typed code for an
+// administrator's account u (no-access, admin-needs-password), nil for any
+// other start or account. It is asked as soon as the account is known (the
+// callback, before a second factor is asked; the code step; the parked
+// connect) and again at the yes, so an administrator never spends a code on
+// a sign-in that cannot finish. The app's request is left waiting, as every
+// refusal of the person leaves it.
+func (h *handler) adminOnTypedCode(st metadb.LoginStart, u metadb.User) error {
+	if st.Purpose != purposeDevice || !u.IsAdmin() {
+		return nil
+	}
+	if s, ok := h.browserSignIns.waiting(st.DeviceRequest, st.ProviderID, h.browserSignIns.now()); ok && s.kind == returnCode {
+		return noAccess(reasonAdminNeedsPassword)
+	}
+	return nil
+}
+
+// passedFactor reports whether the password session tok passed the second
+// factor of the account u: the account has a confirmed factor, confirmed
+// before the second the session was signed in (sign-in times are kept to the
+// second), so the sign-in asked for it. A factor confirmed in that second or
+// later passes nothing.
+func passedFactor(u metadb.User, tok metadb.Token) bool {
+	return u.TwoFactorEnabled() && u.TOTPConfirmedAt.Before(tok.CreatedAt)
 }

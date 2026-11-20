@@ -306,7 +306,8 @@ func TestProviderMintNeedsThePassedFactor(t *testing.T) {
 	if n := tokenRows(t, db, "anna"); n != 0 {
 		t.Fatalf("anna holds %d tokens after the refusal", n)
 	}
-	u, raw, err := db.MintProviderSignInPastFactor("anna", p.ID, "U1", "MacBook", "macos", loginNow)
+	u, raw, err := db.MintProviderSignInAs(ProviderSignIn{Username: "anna", ProviderID: p.ID, Subject: "U1", Label: "MacBook",
+		Platform: "macos", FactorPassed: true}, loginNow)
 	if err != nil || raw == "" || u.Username != "anna" {
 		t.Fatalf("the mint past the factor = %q %q, %v", u.Username, raw, err)
 	}
@@ -318,7 +319,8 @@ func TestProviderMintNeedsThePassedFactor(t *testing.T) {
 	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U2", Username: "bob"}, false, loginNow); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := db.MintProviderSignInPastFactor("bob", p.ID, "U2", "MacBook", "macos", loginNow); err != nil {
+	if _, _, err := db.MintProviderSignInAs(ProviderSignIn{Username: "bob", ProviderID: p.ID, Subject: "U2", Label: "MacBook",
+		Platform: "macos", FactorPassed: true}, loginNow); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -409,5 +411,39 @@ func TestADeviceCodeMovesTheStartOn(t *testing.T) {
 	}
 	if _, err := db.ParkedStart("state-2", "code", moved); err != nil {
 		t.Fatalf("the web start after the refusal: %v", err)
+	}
+}
+
+// A mint naming its approver stamps it on the token as a phone-approved
+// sign-in's approver is stamped; one naming none leaves it empty.
+func TestProviderMintStampsItsApprover(t *testing.T) {
+	db, p := readyLogin(t)
+	_, raw, err := db.MintProviderSignInAs(ProviderSignIn{Username: "anna", ProviderID: p.ID, Subject: "U1", Label: "Pi",
+		Platform: "linux", ApprovedBy: "a browser with a typed code"}, loginNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, plain, err := db.MintProviderSignIn("anna", p.ID, "U1", "MacBook", "macos", loginNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := db.User("anna")
+	if err != nil {
+		t.Fatal(err)
+	}
+	approvers := map[string]string{}
+	for _, tok := range u.Tokens {
+		approvers[tok.Label] = tok.ApprovedByLabel
+	}
+	if approvers["Pi"] != "a browser with a typed code" || approvers["MacBook"] != "" {
+		t.Fatalf("approvers = %v", approvers)
+	}
+	var stored any
+	if err := db.r.QueryRow(`SELECT approved_by_label FROM tokens WHERE sha256 = ?`, TokenHash(plain)).Scan(&stored); err != nil ||
+		stored != nil {
+		t.Fatalf("a mint naming no approver stored %v, %v; want NULL", stored, err)
+	}
+	if _, method, _ := tokenRow(t, db, raw); method != SignInMethodProvider {
+		t.Fatalf("method = %q", method)
 	}
 }

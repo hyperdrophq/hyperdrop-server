@@ -20,20 +20,28 @@ const SignInMethodProvider = "provider"
 // for as subject, answering the account and the token's raw value, for a
 // browser flow that did not pass the account's second factor: an account
 // with a confirmed second factor is refused (ErrTOTPRequired), so a factor
-// confirmed after the person said yes is never skipped.
-// MintProviderSignInPastFactor is the mint for a flow that passed it.
+// confirmed after the person said yes is never skipped, and no approver is
+// named on the token. MintProviderSignInAs is the mint for a flow that
+// passed the factor, or whose approver the token names.
 func (db *DB) MintProviderSignIn(name, providerID, subject, label, platform string, now time.Time) (u User, raw string, err error) {
-	return db.mintProviderSignIn(name, providerID, subject, label, platform, false, now)
+	return db.MintProviderSignInAs(ProviderSignIn{Username: name, ProviderID: providerID, Subject: subject, Label: label,
+		Platform: platform}, now)
 }
 
-// MintProviderSignInPastFactor is MintProviderSignIn for a browser flow in
-// which the account passed its second factor: it admits an account with one.
-func (db *DB) MintProviderSignInPastFactor(name, providerID, subject, label, platform string, now time.Time) (u User, raw string, err error) {
-	return db.mintProviderSignIn(name, providerID, subject, label, platform, true, now)
+// ProviderSignIn is an app's sign-in a company login vouched for in the
+// browser: the account, the login and the person's subject at it, the
+// app's label and client platform, whether the browser flow passed the
+// account's second factor, and who approved it when the approval is to be
+// named on the token ("" for none).
+type ProviderSignIn struct {
+	Username, ProviderID, Subject string
+	Label, Platform               string
+	FactorPassed                  bool
+	ApprovedBy                    string
 }
 
-// mintProviderSignIn is both mints. Everything is read and written in one
-// transaction, in this order:
+// MintProviderSignInAs mints the device token of the app's sign-in s.
+// Everything is read and written in one transaction, in this order:
 //   - the provider is stored, enabled, holds credentials verified at some
 //     point and has no redirect address recorded as owed to it
 //     (needs_redirect) (ErrProviderNotReady otherwise). A new redirect
@@ -44,18 +52,20 @@ func (db *DB) MintProviderSignInPastFactor(name, providerID, subject, label, pla
 //   - the account can sign in at now (ErrInactive when it is suspended or
 //     expired, ErrSignInOff when its sign-in is off). An administrator is
 //     admitted;
-//   - an account with a confirmed second factor is admitted only past it
-//     (factorPassed; ErrTOTPRequired otherwise);
+//   - an account with a confirmed second factor is admitted only when the
+//     browser flow passed it (FactorPassed; ErrTOTPRequired otherwise);
 //   - the account holds fewer than MaxTokensPerAccount tokens
 //     (ErrTooManyDevices): this mint never trims, so it cannot push another
 //     device out.
 //
 // The token is labelled label, created at now to the second, marked
 // SignInMethodProvider and carries platform when it is a well-formed client
-// platform ("" otherwise). A refusal writes nothing. The account is answered
-// as the transaction leaves it, holding the new token.
-func (db *DB) mintProviderSignIn(name, providerID, subject, label, platform string, factorPassed bool,
-	now time.Time) (u User, raw string, err error) {
+// platform ("" otherwise), and carries ApprovedBy as its approved_by_label
+// (NULL when ""), which GET /api/me/tokens lists as approvedBy. A refusal
+// writes nothing. The account is answered as the transaction leaves it,
+// holding the new token.
+func (db *DB) MintProviderSignInAs(s ProviderSignIn, now time.Time) (u User, raw string, err error) {
+	name, providerID, subject, label, platform := s.Username, s.ProviderID, s.Subject, s.Label, s.Platform
 	err = db.write(func(tx *sql.Tx) error {
 		if err := providerReady(tx, providerID); err != nil {
 			return err
@@ -76,7 +86,7 @@ func (db *DB) mintProviderSignIn(name, providerID, subject, label, platform stri
 		if u.SignInOffAt != nil {
 			return ErrSignInOff
 		}
-		if u.TwoFactorEnabled() && !factorPassed {
+		if u.TwoFactorEnabled() && !s.FactorPassed {
 			return ErrTOTPRequired
 		}
 		if len(u.Tokens) >= MaxTokensPerAccount {
@@ -89,8 +99,8 @@ func (db *DB) mintProviderSignIn(name, providerID, subject, label, platform stri
 		if !clientPlatformShape.MatchString(platform) {
 			platform = ""
 		}
-		if _, err := tx.Exec(`UPDATE tokens SET sign_in_method = ?, client_platform = ? WHERE id = ?`,
-			SignInMethodProvider, platform, tokenID); err != nil {
+		if _, err := tx.Exec(`UPDATE tokens SET sign_in_method = ?, client_platform = ?, approved_by_label = ? WHERE id = ?`,
+			SignInMethodProvider, platform, nullIfEmpty(s.ApprovedBy), tokenID); err != nil {
 			return err
 		}
 		u, err = scanUser(tx, name)

@@ -187,8 +187,10 @@ func (h *handler) providerBound(name string) error {
 // Every answer drops the sign-in cookie; success is 204. A start of an app's
 // sign-in (purpose device) is parked again at "device" for the caller once
 // bound, keeping the sign-in cookie, and answers {"next": "device"}, the
-// confirm page; the caller's password session passed the account's second
-// factor when it has one, which is recorded on the app's request.
+// confirm page; when the caller's password session passed the account's
+// second factor (passedFactor) that is recorded on the app's request. An
+// administrator's account is refused for an app's sign-in by typed code
+// before it binds (adminOnTypedCode).
 func (h *handler) connectParked(w http.ResponseWriter, r *http.Request, u metadb.User, now time.Time) {
 	raw := loginCookieValue(r)
 	if raw == "" {
@@ -217,6 +219,10 @@ func (h *handler) connectParked(w http.ResponseWriter, r *http.Request, u metadb
 		h.endLogin(w, "", err)
 		return
 	}
+	if rf := h.adminOnTypedCode(st, u); rf != nil {
+		h.endLogin(w, "", rf)
+		return
+	}
 	if err := h.bindConnect(u.Username, p, metadb.Identity{Subject: st.VerifiedSubject, Email: st.VerifiedEmail,
 		DisplayName: st.VerifiedName}, now); err != nil {
 		h.endLogin(w, "", err)
@@ -228,7 +234,7 @@ func (h *handler) connectParked(w http.ResponseWriter, r *http.Request, u metadb
 			h.endLogin(w, "", err)
 			return
 		}
-		if u.TwoFactorEnabled() {
+		if passedFactor(u, h.callerToken(r)) {
 			h.browserSignIns.passSecondFactor(st.DeviceRequest, p.ID, u.Username, h.browserSignIns.now())
 		}
 		writeNextDevice(w)

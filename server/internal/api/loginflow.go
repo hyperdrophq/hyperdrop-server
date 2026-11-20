@@ -732,7 +732,9 @@ func (h *handler) finishSignIn(w http.ResponseWriter, r *http.Request, st metadb
 }
 
 // signInBound signs in to the account the identity id binds: refused when
-// the account cannot sign in (no-access, suspended or signed-off), parked at
+// the account cannot sign in (no-access, suspended or signed-off), or when it
+// is an administrator's and the start is an app's sign-in by typed code
+// (adminOnTypedCode, before any code is asked), parked at
 // "code" when it has a second factor, refused locked-out past the account's
 // sign-in meter, and otherwise signed in as POST /api/web/session signs in,
 // counted on the meter. An app's sign-in is parked at "device" for the
@@ -747,6 +749,9 @@ func (h *handler) signInBound(w http.ResponseWriter, r *http.Request, st metadb.
 		return err
 	}
 	if rf := signInRefusal(u, now); rf != nil {
+		return rf
+	}
+	if rf := h.adminOnTypedCode(st, u); rf != nil {
 		return rf
 	}
 	name := u.Username
@@ -822,8 +827,10 @@ func (h *handler) endLogin(w http.ResponseWriter, id string, err error) {
 // {"next": "device"}, the confirm page. create: false parks
 // the sign-in again at "connect", under the same state and expiry, and
 // answers {"continue": "password"}: the password sign-in that follows binds
-// it. A sign-in that is unknown, expired or already answered is 410
-// login-expired.
+// it. For an app's sign-in that answer also carries "next": "device", so the
+// page knows from this step on that the sign-in ends on the confirm page and
+// not in the web client. A sign-in that is unknown, expired or already
+// answered is 410 login-expired.
 func (h *handler) loginChoose(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !h.loginStepAccepted(w, r) {
@@ -863,7 +870,11 @@ func (h *handler) loginChoose(w http.ResponseWriter, r *http.Request) {
 			h.endLogin(w, "", err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]string{"continue": "password"})
+		out := map[string]string{"continue": "password"}
+		if st.Purpose == purposeDevice {
+			out["next"] = "device"
+		}
+		writeJSON(w, http.StatusOK, out)
 		return
 	}
 	if !p.AutoCreate {
@@ -984,6 +995,10 @@ func (h *handler) loginCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if st.Purpose == purposeDevice {
+		if rf := h.adminOnTypedCode(st, u); rf != nil {
+			h.endLogin(w, st.ID, rf)
+			return
+		}
 		h.passDeviceCode(w, att, st, p, name, req.TOTP, lockedOut, now)
 		return
 	}

@@ -5,11 +5,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"hyperdrop/core/signinannounce"
+	"hyperdrop/server/internal/login/slacktest"
 	"hyperdrop/server/internal/metadb"
 )
 
@@ -360,8 +362,19 @@ func TestIAlreadyHaveAnAccountThenConfirms(t *testing.T) {
 	rec, cookie := s.deviceSignIn(t, req, anna.ID)
 	landsOn(t, rec, "/app/sign-in?step=choose")
 	rec = s.post(t, "/api/web/login/choose", cookie, `{"create":false}`, onTheAppsDevice)
-	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"continue":"password"}` {
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"continue":"password","next":"device"}` {
 		t.Fatalf("choose not create = %d %s", rec.Code, rec.Body)
+	}
+	wantNoSession(t, "choose not create", rec)
+	if _, err := s.f.db.ParkedStart(cookie, "connect", time.Now()); err != nil {
+		t.Fatalf("the start parked for the connect: %v", err)
+	}
+	// The web lane's own answer to the same step names no next step.
+	web, webCookie := s.signIn(t, anna.ID, false)
+	landsOn(t, web, "/app/sign-in?step=choose")
+	web = s.post(t, "/api/web/login/choose", webCookie, `{"create":false}`)
+	if web.Code != http.StatusOK || strings.TrimSpace(web.Body.String()) != `{"continue":"password"}` {
+		t.Fatalf("a web sign-in's choose not create = %d %s", web.Code, web.Body)
 	}
 	session := s.f.signIn(t, false)
 	rec = s.f.req(t, "POST", connectPath(s.id), session, `{"dropPassword":true,"parked":true}`,
@@ -523,24 +536,53 @@ func TestACodeRequestNeedsTheTypedCode(t *testing.T) {
 		http.StatusGone, "login-expired")
 }
 
+// Kind code never signs in an administrator. A bound administrator is
+// refused at the callback, before any second factor is asked, so no code is
+// spent; an account made an administrator after reaching the confirm page is
+// refused at the yes.
 func TestACodeRequestNeverSignsInAnAdmin(t *testing.T) {
 	s := newSlackFlow(t, false)
 	codeSignInOn(t, s)
-	secret, _ := adminBound(t, s)
+	_, recovery := adminBound(t, s)
+	before, err := s.f.db.User(metadb.DefaultAdminName)
+	if err != nil {
+		t.Fatal(err)
+	}
 	req := newBrowserSignIn(t, s, codeReturn)
-	rec, cookie := s.deviceSignIn(t, req, boss.ID)
-	landsOn(t, rec, "/app/sign-in?step=code")
-	if rec := s.post(t, "/api/web/login/code", cookie, `{"totp":"`+nextCode(t, secret)+`"}`, onTheAppsDevice); rec.Code != http.StatusOK {
-		t.Fatalf("the code step = %d %s", rec.Code, rec.Body)
+	rec, _ := s.deviceSignIn(t, req, boss.ID)
+	landsOn(t, rec, "/app/sign-in?login=no-access&reason=admin-needs-password")
+	wantNoSession(t, "the admin's callback", rec)
+	wantStillWaiting(t, "the request after the refusal", s.f, req)
+	after, err := s.f.db.User(metadb.DefaultAdminName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.TOTPLastStep != before.TOTPLastStep || after.RecoveryCodesLeft != before.RecoveryCodesLeft {
+		t.Fatalf("the refusal spent a code: last step %d → %d, recovery codes %d → %d", before.TOTPLastStep, after.TOTPLastStep,
+			before.RecoveryCodesLeft, after.RecoveryCodesLeft)
+	}
+	if err := s.f.db.VerifySecondFactor(metadb.DefaultAdminName, recovery[0], time.Now()); err != nil {
+		t.Fatalf("the admin's recovery code after the refusal: %v", err)
+	}
+
+	// alice keeps her password, so she can be made an administrator.
+	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: anna.ID, Username: "alice"}, false, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	req = newBrowserSignIn(t, s, codeReturn)
+	cookie := s.atConfirm(t, req, anna.ID)
+	admin := metadb.RoleAdmin
+	if _, err := s.f.db.UpdateUser("alice", metadb.Settings{Role: &admin}); err != nil {
+		t.Fatal(err)
 	}
 	rec = s.confirm(t, cookie, `{"approve":true,"code":"`+*req.Code+`"}`)
 	wantNoAccessReason(t, "an admin's yes to a typed code", rec, "admin-needs-password")
 	if !strings.Contains(rec.Body.String(), "Admins sign in a device without a browser with their username and password.") {
 		t.Fatalf("the refusal says %s", rec.Body)
 	}
-	wantStillWaiting(t, "the request after the refusal", s.f, req)
-	if n := providerTokens(t, s.f, metadb.DefaultAdminName); n != 0 {
-		t.Fatalf("the admin holds %d app tokens", n)
+	wantStillWaiting(t, "the request after the yes refusal", s.f, req)
+	if n := providerTokens(t, s.f, "alice"); n != 0 {
+		t.Fatalf("alice holds %d app tokens", n)
 	}
 }
 
@@ -744,4 +786,309 @@ func TestTheDeviceLaneCountsOnTheSignInMeter(t *testing.T) {
 	req = newBrowserSignIn(t, s, loopbackReturn)
 	rec, _ := s.deviceSignIn(t, req, anna.ID)
 	landsOn(t, rec, "/app/sign-in?login=locked-out")
+}
+
+// The confirm routes act only on an app's sign-in: a web sign-in parked at
+// code or choose, and a web sign-in parked at device (as no flow parks one),
+// are expired there and approve nothing.
+func TestTheConfirmRoutesActOnlyOnAnAppsSignIn(t *testing.T) {
+	s := newSlackFlow(t, true)
+	adminBound(t, s)
+	bindTo(t, s.f, s.id, "alice", bob.ID)
+	rec, choose := s.signIn(t, anna.ID, false)
+	landsOn(t, rec, "/app/sign-in?step=choose")
+	rec, code := s.signIn(t, boss.ID, false)
+	landsOn(t, rec, "/app/sign-in?step=code")
+
+	req := newBrowserSignIn(t, s, loopbackReturn)
+	now := time.Now()
+	if _, err := s.f.db.CreateLoginStart(metadb.LoginStart{ProviderID: s.id, Nonce: "n-1", Purpose: purposeSignIn,
+		DeviceRequest: req.ID}, "web-at-device", now); err != nil {
+		t.Fatal(err)
+	}
+	st, err := s.f.db.ConsumeLoginStart("web-at-device", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Username, st.VerifiedSubject = "alice", bob.ID
+	if err := s.f.db.ParkLoginStart(st, "device", now); err != nil {
+		t.Fatal(err)
+	}
+	for name, cookie := range map[string]string{"parked at choose": choose, "parked at code": code, "parked at device": "web-at-device"} {
+		wantRefusal(t, name+": the read", s.deviceInfo(t, cookie), http.StatusGone, "login-expired")
+		rec := s.confirm(t, cookie, `{"approve":true}`)
+		wantRefusal(t, name+": yes", rec, http.StatusGone, "login-expired")
+		wantNoSession(t, name+": yes", rec)
+	}
+	wantStillWaiting(t, "the request a web sign-in named", s.f, req)
+	if n := providerTokens(t, s.f, "alice"); n != 0 {
+		t.Fatalf("alice holds %d app tokens", n)
+	}
+}
+
+// webSessionRows answers the web sessions the server holds, each by its
+// account and sign-in method.
+func webSessionRows(t *testing.T, f webFixture) []string {
+	t.Helper()
+	users, err := f.db.Users()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, u := range users {
+		for _, tok := range u.Tokens {
+			if tok.Kind == metadb.TokenKindWeb {
+				out = append(out, u.Username+":"+tok.SignInMethod)
+			}
+		}
+	}
+	return out
+}
+
+// No answer of an app's sign-in, along any path a person takes and at any
+// refusal, sets a web session or a known-browser cookie, and none mints a
+// web session row: the one row the walk ever holds is the password sign-in
+// "I already have an account" asks for, the web lane's own, which signing
+// that account off removes, leaving none.
+func TestNoAnswerOfAnAppsSignInSetsASession(t *testing.T) {
+	s := newSlackFlow(t, true)
+	codeSignInOn(t, s)
+	secret, _ := adminBound(t, s)
+	if _, err := s.f.db.PutPick(metadb.Pick{ProviderID: s.id, Subject: bob.ID, PickedBy: metadb.DefaultAdminName,
+		PickedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	cat := slacktest.User{ID: "U5", TeamID: slacktest.Team, Name: "cat", RealName: "Cat Lee", Email: "cat@example.test"}
+	s.fake.AddUser(cat)
+	var answers []*httptest.ResponseRecorder
+	keep := func(rec *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+		answers = append(answers, rec)
+		return rec
+	}
+	n := 0
+	request := func(ret string) browserSignInWire {
+		n++
+		return newBrowserSignIn(t, s, ret, from("198.51.100."+strconv.Itoa(100+n)+":5000"))
+	}
+	signIn := func(req browserSignInWire, subject, want string) string {
+		t.Helper()
+		rec, cookie := s.deviceStart(t, s.id, req.ID)
+		keep(rec)
+		rec = keep(s.callback(t, s.atSlack(t, rec, subject), cookie, onTheAppsDevice))
+		landsOn(t, rec, want)
+		return cookie
+	}
+	post := func(path, cookie, body string, want int) {
+		t.Helper()
+		if rec := keep(s.post(t, path, cookie, body, onTheAppsDevice)); rec.Code != want {
+			t.Fatalf("%s %s = %d %s, want %d", path, body, rec.Code, rec.Body, want)
+		}
+	}
+
+	// A picked person, refused once from another site, then yes.
+	picked := request(loopbackReturn)
+	cookie := signIn(picked, bob.ID, "/app/sign-in?step=device")
+	keep(s.deviceInfo(t, cookie))
+	keep(s.confirm(t, cookie, `{"approve":true}`, header("Sec-Fetch-Site", "cross-site")))
+	post("/api/web/login/device-confirm", cookie, `{"approve":true}`, http.StatusOK)
+
+	// "I already have an account": choose, the password sign-in, the parked
+	// connect, then no.
+	connect := request(loopbackReturn)
+	cookie = signIn(connect, anna.ID, "/app/sign-in?step=choose")
+	post("/api/web/login/choose", cookie, `{"create":false}`, http.StatusOK)
+	session := s.f.signIn(t, false)
+	rec := keep(s.f.req(t, "POST", connectPath(s.id), session, `{"dropPassword":true,"parked":true}`,
+		withCookie(loginCookie, cookie), onTheAppsDevice))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("the parked connect = %d %s", rec.Code, rec.Body)
+	}
+	post("/api/web/login/device-confirm", cookie, `{"approve":false}`, http.StatusOK)
+
+	// Auto-create, then a typed code: none, then a wrong one, then the
+	// right one.
+	created := request(codeReturn)
+	cookie = signIn(created, cat.ID, "/app/sign-in?step=choose")
+	post("/api/web/login/choose", cookie, `{"create":true}`, http.StatusOK)
+	post("/api/web/login/device-confirm", cookie, `{"approve":true}`, http.StatusBadRequest)
+	post("/api/web/login/device-confirm", cookie, `{"approve":true,"code":"AAAA-AAAA"}`, http.StatusBadRequest)
+	post("/api/web/login/device-confirm", cookie, `{"approve":true,"code":"`+*created.Code+`"}`, http.StatusOK)
+
+	// A bound member, signed off before the yes.
+	bound := request(loopbackReturn)
+	cookie = signIn(bound, anna.ID, "/app/sign-in?step=device")
+	if got := webSessionRows(t, s.f); len(got) != 1 || got[0] != "alice:"+metadb.SignInMethodPassword {
+		t.Fatalf("web sessions before the sign-off = %v, want only alice's password sign-in", got)
+	}
+	if err := s.f.db.SetSignInOff("alice", true, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	post("/api/web/login/device-confirm", cookie, `{"approve":true}`, http.StatusForbidden)
+	if err := s.f.db.SetSignInOff("alice", false, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	// An admin with a factor: a wrong code, the right one, yes; and the
+	// admin refused a typed-code sign-in at the callback.
+	adminReq := newBrowserSignIn(t, s, appReturn, fromAPhone, from("198.51.100.200:5000"))
+	cookie = signIn(adminReq, boss.ID, "/app/sign-in?step=code")
+	post("/api/web/login/code", cookie, `{"totp":"000000"}`, http.StatusUnauthorized)
+	post("/api/web/login/code", cookie, `{"totp":"`+nextCode(t, secret)+`"}`, http.StatusOK)
+	post("/api/web/login/device-confirm", cookie, `{"approve":true}`, http.StatusOK)
+	signIn(request(codeReturn), boss.ID, "/app/sign-in?login=no-access&reason=admin-needs-password")
+
+	if len(answers) < 25 {
+		t.Fatalf("walked %d answers, want every step", len(answers))
+	}
+	for i, rec := range answers {
+		wantNoSession(t, "answer "+strconv.Itoa(i)+" ("+strconv.Itoa(rec.Code)+")", rec)
+	}
+	if got := webSessionRows(t, s.f); len(got) != 0 {
+		t.Fatalf("web sessions at the end = %v, want none", got)
+	}
+}
+
+// "I already have an account" for an account with a second factor: the
+// password sign-in asks for it, the parked connect records that it was
+// passed, and the app collects.
+func TestIAlreadyHaveAnAccountWithAFactorThenConfirms(t *testing.T) {
+	s := newSlackFlow(t, true)
+	secret, _ := enableTOTP(t, s.f.h, s.f.aliceDevice, "alice-pw")
+	// The factor was confirmed before this second, as an account's is long
+	// before it signs in.
+	execRaw(t, s.f.dir, `UPDATE users SET totp_confirmed_at = ? WHERE username = 'alice'`, time.Now().Add(-time.Minute).UnixNano())
+	req := newBrowserSignIn(t, s, loopbackReturn)
+	rec, cookie := s.deviceSignIn(t, req, anna.ID)
+	landsOn(t, rec, "/app/sign-in?step=choose")
+	if rec := s.post(t, "/api/web/login/choose", cookie, `{"create":false}`, onTheAppsDevice); rec.Code != http.StatusOK {
+		t.Fatalf("choose not create = %d %s", rec.Code, rec.Body)
+	}
+	wantRefusal(t, "the password sign-in without its code",
+		s.f.req(t, "POST", "/api/web/session", "", `{"username":"alice","password":"alice-pw"}`), http.StatusUnauthorized, "totp-required")
+	rec = s.f.req(t, "POST", "/api/web/session", "", `{"username":"alice","password":"alice-pw","totp":"`+nextCode(t, secret)+`"}`)
+	session := webCookieOf(t, rec)
+	rec = s.f.req(t, "POST", connectPath(s.id), session, `{"dropPassword":true,"parked":true}`, withCookie(loginCookie, cookie),
+		onTheAppsDevice)
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"next":"device"}` {
+		t.Fatalf("the parked connect = %d %s", rec.Code, rec.Body)
+	}
+	// Signing the web session out before the yes leaves the app's sign-in as
+	// it was: the confirm reads only the sign-in cookie and the parked start,
+	// and the factor's pass is already on the request.
+	rec = s.f.req(t, "DELETE", "/api/web/session", session, "")
+	if rec.Code >= 300 || clearsCookie(rec, loginCookie) || !clearsCookie(rec, webCookie) {
+		t.Fatalf("the web sign-out = %d %v", rec.Code, rec.Header().Values("Set-Cookie"))
+	}
+	if got := webSessionRows(t, s.f); len(got) != 0 {
+		t.Fatalf("web sessions after the sign-out = %v", got)
+	}
+	returnTo := s.yes(t, cookie, `{"approve":true}`)
+	collect(t, s.f, req, proofIn(t, returnTo, req.ID), "alice")
+}
+
+// An administrator who owes a second factor is refused the parked connect
+// of an app's sign-in, as every route outside first setup refuses it (403
+// two-factor-setup-required); the start stays parked for the connect and
+// the app's request waits.
+func TestAnAdminOwingASecondFactorCannotConnectAnAppsSignIn(t *testing.T) {
+	s := newSlackFlow(t, true)
+	if _, err := s.f.db.CreateUser("chief", "chief-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	req := newBrowserSignIn(t, s, loopbackReturn)
+	rec, cookie := s.deviceSignIn(t, req, anna.ID)
+	landsOn(t, rec, "/app/sign-in?step=choose")
+	if rec := s.post(t, "/api/web/login/choose", cookie, `{"create":false}`, onTheAppsDevice); rec.Code != http.StatusOK {
+		t.Fatalf("choose not create = %d %s", rec.Code, rec.Body)
+	}
+	session := webCookieOf(t, s.f.req(t, "POST", "/api/web/session", "", `{"username":"chief","password":"chief-pw"}`))
+	rec = s.f.req(t, "POST", connectPath(s.id), session, `{"dropPassword":true,"parked":true}`, withCookie(loginCookie, cookie),
+		onTheAppsDevice)
+	wantRefusal(t, "the owing admin's parked connect", rec, http.StatusForbidden, "two-factor-setup-required")
+	if clearsCookie(rec, loginCookie) {
+		t.Fatal("the refusal dropped the sign-in cookie")
+	}
+	if _, err := s.f.db.ParkedStart(cookie, "connect", time.Now()); err != nil {
+		t.Fatalf("the start after the refusal: %v", err)
+	}
+	wantStillWaiting(t, "the request after the refusal", s.f, req)
+	s.unbound(t, "chief")
+}
+
+// The same account whose password sign-in came before its factor passed no
+// factor: the parked connect records nothing, and the poll mints nothing.
+func TestAFactorEnrolledAfterThePasswordSignInMintsNothing(t *testing.T) {
+	s := newSlackFlow(t, true)
+	req := newBrowserSignIn(t, s, loopbackReturn)
+	rec, cookie := s.deviceSignIn(t, req, anna.ID)
+	landsOn(t, rec, "/app/sign-in?step=choose")
+	if rec := s.post(t, "/api/web/login/choose", cookie, `{"create":false}`, onTheAppsDevice); rec.Code != http.StatusOK {
+		t.Fatalf("choose not create = %d %s", rec.Code, rec.Body)
+	}
+	session := s.f.signIn(t, false)
+	enableTOTP(t, s.f.h, s.f.aliceDevice, "alice-pw")
+	rec = s.f.req(t, "POST", connectPath(s.id), session, `{"dropPassword":true,"parked":true}`, withCookie(loginCookie, cookie),
+		onTheAppsDevice)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("the parked connect = %d %s", rec.Code, rec.Body)
+	}
+	returnTo := s.yes(t, cookie, `{"approve":true}`)
+	rec, out := pollBrowser(t, s.f, req, proofIn(t, returnTo, req.ID))
+	wantRefusal(t, "the poll", rec, http.StatusUnauthorized, "totp-required")
+	if out.Token != "" || providerTokens(t, s.f, "alice") != 0 {
+		t.Fatal("a token was minted")
+	}
+}
+
+// The other-address line compares IPv6 addresses by their /64, as every
+// address key does.
+func TestTheConfirmNamesAnotherIPv6Network(t *testing.T) {
+	s := boundSlackFlow(t)
+	req := newBrowserSignIn(t, s, loopbackReturn, from("[2001:db8:1:2::10]:5000"))
+	cookie := s.atConfirm(t, req, anna.ID)
+	var out deviceInfoWire
+	unmarshal(t, s.deviceInfo(t, cookie, from("[2001:db8:1:2::99]:4000")), &out)
+	if out.OtherAddress != nil {
+		t.Fatalf("otherAddress from the same /64 = %q", *out.OtherAddress)
+	}
+	out = deviceInfoWire{}
+	unmarshal(t, s.deviceInfo(t, cookie, from("[2001:db8:1:3::10]:4000")), &out)
+	if out.OtherAddress == nil || *out.OtherAddress != "2001:db8:1:2::10" {
+		t.Fatalf("otherAddress from another /64 = %v", out.OtherAddress)
+	}
+}
+
+// A device signed in by a typed code names its approver on its token, as a
+// computer a phone signed in does, so the token list shows it; a loopback or
+// app return names none.
+func TestATypedCodeTokenNamesItsApprover(t *testing.T) {
+	s := boundSlackFlow(t)
+	codeSignInOn(t, s)
+	typed := newBrowserSignIn(t, s, codeReturn)
+	s.yes(t, s.atConfirm(t, typed, anna.ID), `{"approve":true,"code":"`+*typed.Code+`"}`)
+	typedTok := collect(t, s.f, typed, "", "alice")
+	loop := newBrowserSignIn(t, s, loopbackReturn)
+	returnTo := s.yes(t, s.atConfirm(t, loop, anna.ID), `{"approve":true}`)
+	loopTok := collect(t, s.f, loop, proofIn(t, returnTo, loop.ID), "alice")
+
+	u, err := s.f.db.User("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	typedID, loopID := tokenNamed(u, metadb.TokenHash(typedTok)).ID, tokenNamed(u, metadb.TokenHash(loopTok)).ID
+	rec := doReq(t, s.f.h, "GET", "/api/me/tokens", typedTok, "")
+	var list struct {
+		Tokens []map[string]any `json:"tokens"`
+	}
+	unmarshal(t, rec, &list)
+	rows := map[string]map[string]any{}
+	for _, row := range list.Tokens {
+		rows[row["id"].(string)] = row
+	}
+	if r := rows[typedID]; r == nil || r["method"] != "provider" || r["approvedBy"] != typedCodeApprover {
+		t.Fatalf("the typed-code token lists as %v", r)
+	}
+	if r := rows[loopID]; r == nil || r["method"] != "provider" || r["approvedBy"] != nil {
+		t.Fatalf("the loopback token lists as %v", r)
+	}
 }
