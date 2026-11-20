@@ -403,12 +403,43 @@ func TestAdminLinkWorksWhileTheLoginIsOff(t *testing.T) {
 	if u, err := s.f.db.User("alice"); err != nil || !u.SlackOnly() {
 		t.Fatalf("alice after the link: slack-only %v, %v", u.SlackOnly(), err)
 	}
+	if rec := doReq(t, s.f.h, "GET", "/api/me", s.f.aliceDevice, ""); rec.Code != http.StatusOK {
+		t.Fatalf("alice's device token after a link while the login is off = %d %s, want 200", rec.Code, rec.Body)
+	}
+
+	// A new address owed to the provider does not stop a link: no browser goes through it.
+	if err := s.f.db.SetProviderRedirect(s.id, "https://old.example.com/login/"+s.id+"/callback"); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.f.db.LoginProvider(s.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.f.hd.newRedirect(p) == "" {
+		t.Fatal("the login owes no new address; the case tests nothing")
+	}
+	seedUser(t, s.f.db, "bob")
+	if rec := doReq(t, s.f.h, "POST", "/api/users/bob/identities", testToken,
+		`{"provider":"`+s.id+`","subject":"`+bob.ID+`"`+adminStepUp(t)+`}`); rec.Code != http.StatusNoContent {
+		t.Fatalf("a link while a new address is owed = %d %s, want 204", rec.Code, rec.Body)
+	}
+	s.boundTo(t, "bob", bob.ID)
+
+	// Details stored but never verified are not enough.
+	execRaw(t, s.f.dir, `UPDATE login_providers SET verified_at = NULL WHERE id = ?`, s.id)
+	seedUser(t, s.f.db, "dave")
+	rec := doReq(t, s.f.h, "POST", "/api/users/dave/identities", testToken,
+		`{"provider":"`+s.id+`","subject":"`+boss.ID+`"`+adminStepUp(t)+`}`)
+	if rec.Code != http.StatusConflict || errCode(t, rec.Body.String()) != "provider-not-ready" {
+		t.Fatalf("a link to a login whose details were never verified = %d %s, want 409 provider-not-ready", rec.Code, rec.Body)
+	}
+	s.unbound(t, "dave")
 
 	if _, err := s.f.db.ClearProviderCredentials(s.id); err != nil {
 		t.Fatal(err)
 	}
 	seedUser(t, s.f.db, "carol")
-	rec := doReq(t, s.f.h, "POST", "/api/users/carol/identities", testToken,
+	rec = doReq(t, s.f.h, "POST", "/api/users/carol/identities", testToken,
 		`{"provider":"`+s.id+`","subject":"`+bob.ID+`"`+adminStepUp(t)+`}`)
 	if rec.Code != http.StatusConflict || errCode(t, rec.Body.String()) != "provider-not-ready" {
 		t.Fatalf("a link to a login without credentials = %d %s, want 409 provider-not-ready", rec.Code, rec.Body)
