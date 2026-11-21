@@ -312,8 +312,26 @@ func grantServes(mimeType string) bool {
 //     carries a live grant, and redirected to a freshly granted address
 //     otherwise, since a page's relative references resolve against its own
 //     address and that is where their proof has to be.
+//   - A share whose links are off reaches this gate only on a grant cookie
+//     that holds (withGrant), which admits its pages. Its address carries a
+//     named site grant (signNamedSiteGrant) for the page's subresources: an
+//     address that already does is served in place, any other is redirected
+//     to one, a /site grant of the share's password included, which opens
+//     nothing while the links are off.
 func (h *handler) siteGate(w http.ResponseWriter, r *http.Request, v shareView) (sc siteCtx, proven, done bool) {
 	grant, rest := splitGrant(r.PathValue("path"))
+	if v.LinksOff() {
+		if !v.grant.ok() {
+			h.refuseGate(w, r, gateLinksOff, true)
+			return sc, false, true
+		}
+		if grant != "" && h.namedSiteGrantValid(grant, v) {
+			w.Header().Set("Referrer-Policy", "no-referrer")
+			return siteCtx{rel: rest, base: siteBase(v.ID, grant)}, false, false
+		}
+		http.Redirect(w, r, siteRedirect(v.ID, h.namedSiteGrantFor(v, v.grant), rest, r.URL.RawQuery), http.StatusFound)
+		return sc, false, true
+	}
 	if v.PasswordHash == "" {
 		if grant != "" {
 			http.Redirect(w, r, sitePath(v.ID, rest), http.StatusMovedPermanently)
@@ -338,6 +356,22 @@ func (h *handler) siteGate(w http.ResponseWriter, r *http.Request, v shareView) 
 	}
 	http.Redirect(w, r, siteRedirect(v.ID, h.grantFor(v), rest, r.URL.RawQuery), http.StatusFound)
 	return sc, false, true
+}
+
+// siteNamedAsset is /site's proof for a share whose links are off and whose
+// request carries no grant cookie that holds: a named site grant in the
+// path, on a subresource destination, which is all a sandboxed page's
+// stylesheet, script, font or picture can carry. It answers the request's
+// site context. The proof covers non-page files only: serveFile answers the
+// links-off page for a file that fails grantServes, whatever Sec-Fetch-Dest
+// the request claimed.
+func (h *handler) siteNamedAsset(w http.ResponseWriter, r *http.Request, v shareView) (siteCtx, bool) {
+	grant, rest := splitGrant(r.PathValue("path"))
+	if grant == "" || !siteGrantDest(r.Header.Get("Sec-Fetch-Dest")) || !h.namedSiteGrantValid(grant, v) {
+		return siteCtx{}, false
+	}
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	return siteCtx{rel: rest, base: siteBase(v.ID, grant)}, true
 }
 
 func siteAssetDest(dest string) bool {
@@ -418,6 +452,10 @@ func (h *handler) siteFile(w http.ResponseWriter, r *http.Request) {
 		gate: func(w http.ResponseWriter, r *http.Request, v shareView) (proven, done bool) {
 			sc, proven, done = h.siteGate(w, r, v)
 			return proven, done
+		},
+		linksOffProof: func(w http.ResponseWriter, r *http.Request, v shareView) (proven bool) {
+			sc, proven = h.siteNamedAsset(w, r, v)
+			return proven
 		},
 		resolve:  func(_ *http.Request, files fileLookup) resolution { return siteResolve(files, sc) },
 		iconAddr: func(_ shareView, icon fileView) string { return siteAddr(sc.base, icon.Path) },

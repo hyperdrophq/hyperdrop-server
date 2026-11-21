@@ -384,6 +384,11 @@ func TestAGrantCookieOpensALinksOffShareOnlyForAViewer(t *testing.T) {
 			path := inboxPath(pattern, p.id, p.slug, p.key)
 			what := p.kind + " " + method + " " + path
 			rec := doReqCookies(t, h, method, path, "", []*http.Cookie{viewer})
+			// /site sends a viewer to an address carrying a named site grant,
+			// which the page's subresources need, and serves it there.
+			if strings.HasPrefix(pattern, "/site/{id}/") && rec.Code == http.StatusFound {
+				rec = doReqCookies(t, h, method, rec.Header().Get("Location"), "", []*http.Cookie{viewer})
+			}
 			switch {
 			case strings.HasPrefix(pattern, "/f/"), key == "GET /card/{id}/poster.jpg":
 				refused(what+" with a viewer's grant cookie", key, rec)

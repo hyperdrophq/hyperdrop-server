@@ -33,6 +33,10 @@ type shareView struct {
 	// the public gate verified it (visibleShareVia); zero on a view the gate
 	// did not produce, and on a request no grant cookie opened.
 	grant grantProof
+	// namedAsset says this request reads a file of a share whose links are
+	// off on a named site grant alone (siteNamedAsset): its answer is the
+	// reader's own, as one a grant cookie opened is.
+	namedAsset bool
 	// whole is the whole share's count and bytes on a view whose Files is
 	// one page of it (publicShare); nil on every other view.
 	whole *shareTotals

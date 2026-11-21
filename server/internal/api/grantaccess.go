@@ -186,15 +186,44 @@ func (h *handler) grantViews(v shareView, name string) bool {
 	return ok && (!owner || h.teamsOnNow())
 }
 
-// grantCanOpen reports whether a grant cookie may open v at all. A share that
-// opens as a page in the share (Entry) and whose links are off cannot: its
-// pages run sandboxed, their subresources carry no cookie, and the site
-// grant that proves them serves a share with a password only, so its pages
-// would open broken. It stays closed to the people it is shared with, as to
-// anyone, until its owner turns its links on: no grant cookie is minted for
-// it and none opens it.
-func grantCanOpen(v shareView) bool {
-	return !(v.LinksOff() && v.Entry != "")
+// namedSiteScope prefixes the message a named site grant is signed over, so
+// it verifies as no grant cookie, hop token, access cookie or /site grant.
+const namedSiteScope = "site-named-grant|"
+
+// signNamedSiteGrant returns a named site grant, "<expUnix>.<hexMAC>", the
+// MAC over "site-named-grant|<grantGen>|<id>|<expUnix>|<passwordGen>": the
+// /site grant's shape, for a share whose links are off. It is the proof a
+// sandboxed page's subresources carry in their address when the page was
+// opened by a grant cookie, since they bring no cookie themselves. It is
+// bound to the share's grant generation, so taking named access away from
+// anyone ends it, and it opens non-page files only (siteNamedAsset).
+func (h *handler) signNamedSiteGrant(v shareView, exp time.Time) string {
+	e := strconv.FormatInt(exp.Unix(), 10)
+	return e + "." + h.grantMAC(namedSiteScope, v.GrantGen, v.ID, e, strconv.Itoa(v.PasswordGen))
+}
+
+// namedSiteGrantValid verifies a /site path segment as a named site grant
+// for v at its current generations, unexpired.
+func (h *handler) namedSiteGrantValid(value string, v shareView) bool {
+	e, mac, ok := strings.Cut(value, ".")
+	if !ok {
+		return false
+	}
+	if _, ok := unexpiredUnix(e); !ok {
+		return false
+	}
+	want := h.grantMAC(namedSiteScope, v.GrantGen, v.ID, e, strconv.Itoa(v.PasswordGen))
+	return hmac.Equal([]byte(mac), []byte(want))
+}
+
+// namedSiteGrantFor mints a named site grant for the request whose grant
+// cookie proved p: grantTTL long, and never longer than the cookie.
+func (h *handler) namedSiteGrantFor(v shareView, p grantProof) string {
+	exp := time.Now().Add(grantTTL)
+	if p.exp.Before(exp) {
+		exp = p.exp
+	}
+	return h.signNamedSiteGrant(v, exp)
 }
 
 // grantExpiry is when a grant cookie minted at now from session sess ends:
@@ -342,10 +371,9 @@ func (h *handler) grantNavigation(w http.ResponseWriter, r *http.Request, v shar
 }
 
 // navigationGrantee answers navigationUser's session when its account views
-// v (grantViews). An inbox, a live share and a share no grant cookie may
-// open (grantCanOpen) answer nothing.
+// v (grantViews). An inbox and a live share answer nothing.
 func (h *handler) navigationGrantee(r *http.Request, v shareView) (metadb.Token, bool) {
-	if v.Inbox || v.LiveShare || !grantCanOpen(v) {
+	if v.Inbox || v.LiveShare {
 		return metadb.Token{}, false
 	}
 	u, sess, ok := h.navigationUser(r)
@@ -363,25 +391,15 @@ func (h *handler) navigationGrantee(r *http.Request, v shareView) (metadb.Token,
 // token forwarding to /share/{id} on a split server, /share/{id} itself
 // otherwise; any other share's url is /share/{id}. The owner is answered as
 // anyone who views the share is. An inbox has no share page, and an expired
-// or live share no cookie that could verify: 404. A share no grant cookie
-// may open (grantCanOpen) is 409 not-allowed, worded for the caller: its
-// owner turns the links on, anyone else asks the owner to.
+// or live share no cookie that could verify: 404.
 func (h *handler) openShare(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	v, a, ok := h.shareForReq(w, r, rightView, h.viewMeta)
+	v, _, ok := h.shareForReq(w, r, rightView, h.viewMeta)
 	if !ok {
 		return
 	}
 	if v.Inbox || v.LiveShare || v.Expired() {
 		writeRefusal(w, metadb.ErrNotFound)
-		return
-	}
-	if !grantCanOpen(v) {
-		msg := "This share opens as a page, and its links are off. Ask its owner to turn links on."
-		if a.Owner {
-			msg = "This share opens as a page, and its links are off. Turn links on to open it this way."
-		}
-		writeErrorCode(w, http.StatusConflict, "not-allowed", msg)
 		return
 	}
 	page := "/share/" + v.ID

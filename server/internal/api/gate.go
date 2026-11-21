@@ -389,7 +389,7 @@ func (h *handler) visibleShareAnyVia(r *http.Request, read func(string) (shareVi
 
 // withGrant is the grant cookie's part of the gate, for a share the gate
 // found (not gateMissing) that needs it: one whose links are off or that has
-// a password, never an inbox, and never one grantCanOpen keeps closed. A grant cookie that holds now
+// a password, never an inbox. A grant cookie that holds now
 // (grantAccessValid) is recorded on the view, which enforceAccess and the
 // routes that check a password themselves read, and turns gateLinksOff into
 // gateVisible: a valid grant cookie is, with a signed-in bearer or ticket on
@@ -398,7 +398,7 @@ func (h *handler) visibleShareAnyVia(r *http.Request, read func(string) (shareVi
 // visibleShareAnyID read no request and so no cookie: a file link resolves
 // through them.
 func (h *handler) withGrant(r *http.Request, v shareView, o gateOutcome) (shareView, gateOutcome) {
-	if o == gateMissing || v.Inbox || (o != gateLinksOff && v.PasswordHash == "") || !grantCanOpen(v) {
+	if o == gateMissing || v.Inbox || (o != gateLinksOff && v.PasswordHash == "") {
 		return v, o
 	}
 	p, ok := h.grantAccessValid(r, v)
@@ -498,10 +498,10 @@ func privateIfProtected(w http.ResponseWriter, v shareView) {
 	}
 }
 
-// protected reports whether this request reads v past a password or by a
-// grant cookie, so its answer is the visitor's own.
+// protected reports whether this request reads v past a password, by a
+// grant cookie or on a named site grant, so its answer is the visitor's own.
 func (v shareView) protected() bool {
-	return v.PasswordHash != "" || v.grant.ok()
+	return v.PasswordHash != "" || v.grant.ok() || v.namedAsset
 }
 
 // enforceAccess is loadPublicShareVia's second half, split out for callers

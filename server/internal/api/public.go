@@ -130,8 +130,14 @@ type fileRoute struct {
 	// Proven covers non-page files only (grantServes): serveFile sends a
 	// page, and the whole-share waiting page, through the cookie gate
 	// regardless.
-	gate    func(w http.ResponseWriter, r *http.Request, v shareView) (proven, done bool)
-	resolve func(*http.Request, fileLookup) resolution
+	gate func(w http.ResponseWriter, r *http.Request, v shareView) (proven, done bool)
+	// linksOffProof, when set, is asked of a share whose links are off and
+	// that no grant cookie, bearer or ticket of the request opens: /site
+	// takes it (siteNamedAsset) for the subresources of a page a grant
+	// cookie opened. Proven covers non-page files only, as gate's does, and
+	// a page gets the links-off page.
+	linksOffProof func(w http.ResponseWriter, r *http.Request, v shareView) (proven bool)
+	resolve       func(*http.Request, fileLookup) resolution
 	// iconAddr addresses a share's icon file through this route, for the
 	// links a page that names no icon of its own is given (pageicon.go).
 	// Unset on a route that serves no page.
@@ -274,14 +280,17 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 	// read, with one exception of the same kind: the bearer (or download
 	// ticket) of its owner or of someone it is shared with, on the download
 	// route. A grant cookie that holds has already turned the gate's answer
-	// into gateVisible (withGrant). Ahead of every other gate, the password
-	// and a /site grant included.
-	if o == gateLinksOff && !readerFetch() {
-		h.refuseGate(w, r, o, true)
-		return
-	}
+	// into gateVisible (withGrant), and a route's own proof (linksOffProof)
+	// opens non-page files. Ahead of every other gate, the password and a
+	// /site grant included.
 	proven := false
-	if rt.gate != nil {
+	if o == gateLinksOff && !readerFetch() {
+		if rt.linksOffProof == nil || !rt.linksOffProof(w, r, v) {
+			h.refuseGate(w, r, o, true)
+			return
+		}
+		proven, v.namedAsset = true, true
+	} else if rt.gate != nil {
 		var done bool
 		if proven, done = rt.gate(w, r, v); done {
 			return
@@ -312,7 +321,7 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 	}
 	// A linked share's lookup holds a freshly composed view, which the
 	// gate's verdict on a grant cookie is not part of.
-	files.v.grant = v.grant
+	files.v.grant, files.v.namedAsset = v.grant, v.namedAsset
 	v = files.v
 	if v.SourceMissing {
 		// A signed-in client gets an ERROR, never the page: a bearer fetch
@@ -329,8 +338,14 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 	// A gate's proof (a /site grant) opens assets, never a page. The file's
 	// own type decides, not the request's Sec-Fetch-Dest, which any client
 	// can write: a page, or the waiting page standing in for the whole
-	// share, goes through the cookie gate like any other request.
+	// share, goes through the cookie gate like any other request, and for a
+	// share whose links are off, which that gate has already refused, it is
+	// the links-off page.
 	if proven && (res.waitForAll || res.ok && !grantServes(res.file.MimeOrGuess())) {
+		if o == gateLinksOff {
+			h.refuseGate(w, r, o, true)
+			return
+		}
 		if _, ok := h.enforceAccess(w, r, v); !ok {
 			return
 		}

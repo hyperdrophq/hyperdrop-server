@@ -788,61 +788,132 @@ func TestAPageShareWithAPasswordOpensThroughTheSiteGrant(t *testing.T) {
 	wantPasswordForm(t, "the page without the cookie", browse(t, g.h, "GET", hopFile, "/site/"+id+"/index.html?"+reaccessMark+"=1", ""))
 }
 
-// A share that opens as a page and whose links are off stays closed to the
-// people it is shared with: its sandboxed subresources could carry no proof,
-// so the page would open broken. The open route refuses it in words, a
-// signed-in navigation gets the links-off page, no grant cookie is minted,
-// and one minted while its links were on opens nothing once they are off,
-// nor does a site grant's address it led to.
-func TestAPageShareWithItsLinksOffStaysClosed(t *testing.T) {
+// A share that opens as a page and whose links are off opens for the people
+// it is shared with and for its owner: the grant cookie opens the page at an
+// address carrying a named site grant, and the page's stylesheet, which
+// brings no cookie, is served on that grant. The grant opens no page, the
+// share's password grant opens nothing while the links are off, and taking
+// the person's access away ends the grant with the cookie.
+func TestAPageShareWithItsLinksOffOpensForThePeopleItIsSharedWith(t *testing.T) {
 	g := newGrantFix(t, "", false)
 	id := g.sitePage(t, "s3cret-site")
-	addr, app := g.open(t, id, g.session)
+	addr, _ := g.open(t, id, g.session)
 	file, _ := g.hop(t, id, addr)
 	plain := browse(t, g.h, "GET", hopFile, "/site/"+id+"/index.html", "", file)
-	granted, err := url.Parse(plain.Header().Get("Location"))
-	if plain.Code != http.StatusFound || err != nil || !strings.HasSuffix(granted.Path, "/index.html") {
+	passGrant, err := url.Parse(plain.Header().Get("Location"))
+	if plain.Code != http.StatusFound || err != nil || !strings.HasSuffix(passGrant.Path, "/index.html") {
 		t.Fatalf("the page with the grant cookie = %d %q, want 302 to a granted address", plain.Code, plain.Header().Get("Location"))
 	}
-	css := strings.TrimSuffix(granted.Path, "index.html") + "style.css"
-	wantOK(t, "its stylesheet on the site grant while the links are on", asset(t, g.h, css), "color:red")
+	passCSS := strings.TrimSuffix(passGrant.Path, "index.html") + "style.css"
+	wantOK(t, "its stylesheet on the site grant while the links are on", asset(t, g.h, passCSS), "color:red")
 	setLinksOff(t, g.h, id, true)
 
-	if rec := asset(t, g.h, css); rec.Code == http.StatusOK || strings.Contains(rec.Body.String(), "color:red") {
-		t.Errorf("the site grant's stylesheet once the links are off = %d %.200s, want it refused", rec.Code, rec.Body)
+	// The password's site grant opens nothing while the links are off, and
+	// a stranger gets the links-off page.
+	if rec := asset(t, g.h, passCSS); rec.Code == http.StatusOK || strings.Contains(rec.Body.String(), "color:red") {
+		t.Errorf("the password's site grant once the links are off = %d %.200s, want it refused", rec.Code, rec.Body)
+	}
+	wantLinksOffPage(t, "the page with no cookie", browse(t, g.h, "GET", hopFile, "/site/"+id+"/index.html", ""))
+
+	// The web client's open mints the cookie, and the page is sent to an
+	// address with a named site grant and served there.
+	addr, app := g.open(t, id, g.session)
+	if app == nil {
+		t.Fatalf("open of a links-off page share = %q set no cookie", addr)
+	}
+	file, _ = g.hop(t, id, addr)
+	plain = browse(t, g.h, "GET", hopFile, "/site/"+id+"/index.html", "", file)
+	named, err := url.Parse(plain.Header().Get("Location"))
+	if plain.Code != http.StatusFound || err != nil || !strings.HasPrefix(named.Path, "/site/"+id+"/") ||
+		!strings.HasSuffix(named.Path, "/index.html") || named.Path == passGrant.Path {
+		t.Fatalf("the page with the grant cookie = %d %q, want 302 to a named grant's address", plain.Code, plain.Header().Get("Location"))
+	}
+	page := browse(t, g.h, "GET", hopFile, named.Path, "", file)
+	wantOK(t, "the page at the named grant's address", page, "site page")
+	if cc := page.Header().Get("Cache-Control"); !strings.Contains(cc, "private") && !strings.Contains(cc, "no-store") {
+		t.Errorf("the page's Cache-Control = %q, want it kept out of shared caches", cc)
+	}
+	// A password grant's address is sent on to a named one, never served.
+	if rec := browse(t, g.h, "GET", hopFile, passGrant.Path, "", file); rec.Code != http.StatusFound ||
+		!strings.HasSuffix(rec.Header().Get("Location"), "/index.html") || rec.Header().Get("Location") == passGrant.Path {
+		t.Errorf("the password grant's address with the grant cookie = %d %q, want 302 to a named grant's address", rec.Code, rec.Header().Get("Location"))
 	}
 
-	rec := g.req(t, "POST", "/api/shares/"+id+"/open", g.session, "")
-	wantRefusal(t, "open of a links-off page share", rec, http.StatusConflict, "not-allowed")
-	if !strings.Contains(rec.Body.String(), "This share opens as a page, and its links are off. Ask its owner to turn links on.") {
-		t.Errorf("open refusal = %s", rec.Body)
+	css := strings.TrimSuffix(named.Path, "index.html") + "style.css"
+	sheet := asset(t, g.h, css)
+	wantOK(t, "its stylesheet on the named grant, with no cookie", sheet, "color:red")
+	if cc := sheet.Header().Get("Cache-Control"); !strings.Contains(cc, "private") && !strings.Contains(cc, "no-store") {
+		t.Errorf("the stylesheet's Cache-Control = %q, want it kept out of shared caches", cc)
 	}
-	setsNoAccessCookie(t, "open of a links-off page share", rec, id)
-	// The owner is told to turn the links on, never to ask the owner.
+	if rp := sheet.Header().Get("Referrer-Policy"); rp != "no-referrer" {
+		t.Errorf("the stylesheet's Referrer-Policy = %q, want no-referrer", rp)
+	}
+
+	// The named grant opens no page: not as a navigation, and not under a
+	// subresource destination a client wrote itself.
+	wantLinksOffPage(t, "the page on the named grant alone", browse(t, g.h, "GET", hopFile, named.Path, ""))
+	wantLinksOffPage(t, "the page on the named grant under a claimed stylesheet load", asset(t, g.h, named.Path))
+	// Nor any other route.
+	wantLinksOffPage(t, "the share page on nothing", browse(t, g.h, "GET", hopApp, "/share/"+id, ""))
+
+	// The owner opens it the same way.
 	owner := g.signInAs(t, metadb.DefaultAdminName, testAdminPassword)
-	rec = g.req(t, "POST", "/api/shares/"+id+"/open", owner, "")
-	wantRefusal(t, "the owner's open of a links-off page share", rec, http.StatusConflict, "not-allowed")
-	if !strings.Contains(rec.Body.String(), "This share opens as a page, and its links are off. Turn links on to open it this way.") {
-		t.Errorf("the owner's open refusal = %s", rec.Body)
+	ownerAddr, ownerApp := g.open(t, id, owner)
+	if ownerApp == nil {
+		t.Fatalf("the owner's open of a links-off page share = %q set no cookie", ownerAddr)
 	}
 
-	nav := signedNav(t, g.h, hopApp, "/share/"+id, g.session, "none")
-	wantLinksOffPage(t, "a signed-in navigation", nav)
-	reNav := signedNav(t, g.h, hopApp, "/reaccess/"+id+"?next=/site/"+id+"/index.html", g.session, "none")
-	wantLinksOffPage(t, "a signed-in re-access", reNav)
+	// A signed-in navigation is carried in as for any links-off share.
+	if nav := signedNav(t, g.h, hopApp, "/share/"+id, g.session, "none"); nav.Code >= 400 {
+		t.Errorf("a signed-in navigation = %d %.200s, want it carried on", nav.Code, nav.Body)
+	}
 
-	wantLinksOffPage(t, "the page with a grant cookie", browse(t, g.h, "GET", hopApp, "/share/"+id, "", app))
-	wantLinksOffPage(t, "the site with a grant cookie", browse(t, g.h, "GET", hopFile, "/site/"+id+"/index.html", "", file))
-	wantLinksOffPage(t, "a file with a grant cookie", browse(t, g.h, "GET", hopFile, "/zip/"+id, "", file))
+	// Taking alice's access away ends the cookie and the named grant.
+	if err := g.db.RemoveGrant(id, metadb.GrantUser, "alice", metadb.DefaultAdminName, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if rec := asset(t, g.h, css); rec.Code == http.StatusOK || strings.Contains(rec.Body.String(), "color:red") {
+		t.Errorf("the named grant after the person's access was removed = %d %.200s, want it refused", rec.Code, rec.Body)
+	}
+	wantLinksOffPage(t, "the page with the cookie after the removal", browse(t, g.h, "GET", hopFile, named.Path, "", file))
+}
 
-	// The hop token of an open made before the links went off.
-	setLinksOff(t, g.h, id, false)
-	addr, _ = g.open(t, id, g.session)
-	setLinksOff(t, g.h, id, true)
-	u, _ := url.Parse(addr)
-	hop := browse(t, g.h, "GET", hopFile, u.RequestURI(), "")
-	wantLinksOffPage(t, "a grant hop token", hop)
-	setsNoAccessCookie(t, "a grant hop token", hop, id)
+// A named site grant is bound to its share and its message: another share's
+// grant, a grant cookie's value and a password's site grant verify as none.
+func TestANamedSiteGrantVerifiesOnlyAsItself(t *testing.T) {
+	g := newGrantFix(t, "", false)
+	id := g.sitePage(t, "")
+	other := g.sitePage(t, "")
+	exp := time.Now().Add(time.Hour)
+	v, err := g.hd.viewMeta(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, err := g.hd.viewMeta(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	named := g.hd.signNamedSiteGrant(v, exp)
+	if !g.hd.namedSiteGrantValid(named, v) {
+		t.Fatal("a named site grant does not verify for its own share")
+	}
+	if g.hd.namedSiteGrantValid(named, o) {
+		t.Error("a named site grant verifies for another share")
+	}
+	if g.hd.grantValid(named, v.ID, v.PasswordGen) {
+		t.Error("a named site grant verifies as a password's site grant")
+	}
+	if g.hd.namedSiteGrantValid(g.hd.signGrant(v.ID, v.PasswordGen, exp), v) {
+		t.Error("a password's site grant verifies as a named site grant")
+	}
+	if g.hd.namedSiteGrantValid(g.hd.signNamedSiteGrant(v, time.Now().Add(-time.Minute)), v) {
+		t.Error("an expired named site grant verifies")
+	}
+	bumped := v
+	bumped.GrantGen++
+	if g.hd.namedSiteGrantValid(named, bumped) {
+		t.Error("a named site grant verifies past the share's grant generation")
+	}
 }
 
 // The password form of a share whose links are off answers the links-off
