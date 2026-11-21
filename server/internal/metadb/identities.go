@@ -132,8 +132,10 @@ func (db *DB) AccountIdentities(names ...string) (out map[string][]AccountIdenti
 // when the subject is bound to another account or the account is bound to
 // another subject of the provider; binding the same subject to the same
 // account again changes nothing. With dropPassword a non-administrator's
-// password hash becomes ProviderPasswordMarker; an administrator keeps its
-// password. The account's tokens stay. An id carrying a membership answer
+// password hash becomes ProviderPasswordMarker when the provider is on, read
+// in the binding's transaction: bound while it is off, the account keeps the
+// password until turning the provider on drops it (SetProviderEnabled). An
+// administrator keeps its password. The account's tokens stay. An id carrying a membership answer
 // (LastCheckAt set) is bound with it. The person's pick at the provider, if
 // any, is deleted in the same transaction (deletePick): a bound person is
 // nobody's pick.
@@ -174,6 +176,10 @@ func (db *DB) BindIdentity(id Identity, dropPassword bool, now time.Time) error 
 		}
 		if !dropPassword || u.IsAdmin() {
 			return nil
+		}
+		var on bool
+		if err := tx.QueryRow(`SELECT enabled FROM login_providers WHERE id = ?`, id.ProviderID).Scan(&on); err != nil || !on {
+			return err
 		}
 		_, err = tx.Exec(`UPDATE users SET password_hash = ? WHERE username = ?`, ProviderPasswordMarker, id.Username)
 		return err

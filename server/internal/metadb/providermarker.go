@@ -99,9 +99,12 @@ func refuseMarkerAdmin(tx *sql.Tx, name string) error {
 // dropDemotedPassword replaces the password of an administrator bound to a
 // company login with the marker, as its demotion to a user is written: a
 // bound non-administrator signs in with the company login alone. An
-// unbound account, one that is not an administrator and one already
-// holding the marker are left as they are. Its tokens stay, and an unspent
-// invite is cleared. Runs inside tx.
+// unbound account, one that is not an administrator, one already holding
+// the marker and one bound only to a login that is off are left as they
+// are: while its login is off the account keeps the password, as an account
+// linked then does, until turning the login on drops it
+// (SetProviderEnabled). Its tokens stay, and an unspent invite is cleared.
+// Runs inside tx.
 func dropDemotedPassword(tx *sql.Tx, name string) error {
 	var hash, role string
 	err := tx.QueryRow(`SELECT password_hash, role FROM users WHERE username = ?`, name).Scan(&hash, &role)
@@ -114,8 +117,9 @@ func dropDemotedPassword(tx *sql.Tx, name string) error {
 	if role != RoleAdmin || hash == ProviderPasswordMarker {
 		return nil
 	}
-	bound, err := boundTx(tx, name)
-	if err != nil || !bound {
+	var on bool
+	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM user_identities i JOIN login_providers p ON p.id = i.provider_id
+		WHERE i.username = ? AND p.enabled)`, name).Scan(&on); err != nil || !on {
 		return err
 	}
 	if _, err := tx.Exec(`UPDATE users SET password_hash = ? WHERE username = ?`, ProviderPasswordMarker, name); err != nil {

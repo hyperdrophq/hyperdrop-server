@@ -175,6 +175,7 @@ func TestAPickIsListedMessagedAndDeleted(t *testing.T) {
 func TestBindDropsTheNonAdminPassword(t *testing.T) {
 	db := openTest(t)
 	p := newProvider(t, db)
+	execRaw(t, db, `UPDATE login_providers SET enabled = 1 WHERE id = ?`, p.ID)
 	mustUser(t, db, "bob")
 	if _, err := db.MintToken("bob", "Mac"); err != nil {
 		t.Fatal(err)
@@ -255,6 +256,7 @@ func TestASubjectBindsOnce(t *testing.T) {
 func TestUnbindSignsAPasswordlessAccountOut(t *testing.T) {
 	db := openTest(t)
 	p := newProvider(t, db)
+	execRaw(t, db, `UPDATE login_providers SET enabled = 1 WHERE id = ?`, p.ID)
 	mustUser(t, db, "alice")
 	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "alice"}, true, loginNow); err != nil {
 		t.Fatal(err)
@@ -308,6 +310,7 @@ func TestUnbindEndsOnlyTheLoginsSignInsOfAnAccountWithAPassword(t *testing.T) {
 func TestNotAMemberRevokes(t *testing.T) {
 	db := openTest(t)
 	p := newProvider(t, db)
+	execRaw(t, db, `UPDATE login_providers SET enabled = 1 WHERE id = ?`, p.ID)
 	mustUser(t, db, "alice")
 	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "alice"}, true, loginNow); err != nil {
 		t.Fatal(err)

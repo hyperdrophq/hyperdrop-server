@@ -565,3 +565,33 @@ func TestUserRowsSayPasswordless(t *testing.T) {
 		t.Fatalf("GET /api/users/chief = %s, want no passwordless", rec.Body)
 	}
 }
+
+// While its login is off, a bound administrator who is demoted keeps the
+// password, as an account linked then does: turning the login on drops it.
+func TestDemotingABoundAdminWhileTheLoginIsOffKeepsThePassword(t *testing.T) {
+	s := newSlackFlow(t, false)
+	if _, err := s.f.db.CreateUser("boss", "boss-long-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: boss.ID, Username: "boss"}, false, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.f.db.SetProviderEnabled(s.id, false); err != nil {
+		t.Fatal(err)
+	}
+	if rec := doReq(t, s.f.h, "PATCH", "/api/users/boss", testToken, `{"role":"user"`+adminStepUp(t)+`}`); rec.Code != http.StatusOK {
+		t.Fatalf("demoting boss = %d %s", rec.Code, rec.Body)
+	}
+	if u, err := s.f.db.User("boss"); err != nil || u.IsAdmin() || u.SlackOnly() {
+		t.Fatalf("boss = role %q marker %v, %v; want a user keeping the password while the login is off", u.Role, u.SlackOnly(), err)
+	}
+	if _, code := login(t, s.f.h, "boss", "boss-long-pw"); code != http.StatusOK {
+		t.Fatalf("the demoted account's password while the login is off = %d, want 200", code)
+	}
+	if _, err := s.f.db.SetProviderEnabled(s.id, true); err != nil {
+		t.Fatal(err)
+	}
+	if u, _ := s.f.db.User("boss"); !u.SlackOnly() {
+		t.Fatal("turning the login on left the demoted account its password")
+	}
+}

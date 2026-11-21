@@ -873,3 +873,28 @@ func TestTheRecheckWaitsBetweenCallsUntilItsContextEnds(t *testing.T) {
 		t.Fatal("a serving handler does not wait recheckGap between calls")
 	}
 }
+
+// When the directory finds one person gone and does not find another, and
+// then does not say where its credentials are installed, the person it
+// found gone is signed out and the one not found is asked about again.
+func TestAHomeCheckThatDoesNotAnswerKeepsWhatTheDirectoryFound(t *testing.T) {
+	s := newSlackFlow(t, false)
+	f := s.f
+	bindTo(t, f, s.id, "alice", anna.ID)
+	bobTok := seedUser(t, f.db, "bobby")
+	bindTo(t, f, s.id, "bobby", "UNOWHERE")
+	gone := anna
+	gone.Deleted = true
+	s.fake.AddUser(gone)
+	s.fake.Refuse("auth.test", "internal_error")
+	now := time.Now()
+	if checked, revoked := f.hd.recheckDue(context.Background(), now); checked != 1 || revoked != 1 {
+		t.Fatalf("recheck = %d checked, %d revoked; want the deactivated person alone", checked, revoked)
+	}
+	if meCode(t, f, f.aliceDevice) != http.StatusUnauthorized || meCode(t, f, bobTok) != http.StatusOK {
+		t.Fatal("want the person found gone signed out and the person not found left signed in")
+	}
+	if idn := identityOf(t, f, s.id, "UNOWHERE"); idn.LastCheckAt != nil {
+		t.Fatalf("a check of the person not found was recorded: %q", idn.LastCheck)
+	}
+}

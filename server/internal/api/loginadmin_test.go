@@ -747,7 +747,7 @@ func TestDeletingALoginNeedsTheStepUpAndNoAccounts(t *testing.T) {
 // another workspace's are refused while accounts are bound.
 func TestAnotherWorkspaceIsRefusedWhileAccountsAreBound(t *testing.T) {
 	s := newSetupFixture(t)
-	id := s.configured(t)
+	id := s.enabled(t)
 	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: id, Subject: anna.ID, Username: "alice"}, true, time.Now()); err != nil {
 		t.Fatal(err)
 	}

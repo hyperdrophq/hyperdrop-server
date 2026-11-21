@@ -281,8 +281,17 @@ func (h *handler) recheckLogin(ctx context.Context, stored metadb.LoginProvider,
 		// A person not found is signed out only by credentials installed
 		// in the login's own workspace.
 		if homed, ok := roster.(companylogin.Homed); ok {
-			if err := homed.Home(pctx); err != nil {
+			switch err := homed.Home(pctx); {
+			case errors.Is(err, companylogin.ErrForeignCredentials):
 				proved, unproved = false, err
+			case err != nil:
+				// The directory did not say where its credentials are
+				// installed: the people it found are recorded, and the
+				// ones it did not find are asked about again.
+				answers = slices.DeleteFunc(answers, func(a recheckAnswer) bool { return a.notFound })
+				if len(answers) == 0 {
+					proved, unproved = false, err
+				}
 			}
 		}
 	}

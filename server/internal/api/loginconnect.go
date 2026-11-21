@@ -21,8 +21,8 @@ import (
 // connect binds is always the one its start names, or the caller of the
 // parked connect: the browser coming back from the provider carries no
 // session cookie on that navigation, so the stored start, not a cookie, says
-// who is connecting. A non-administrator bound to a login holds the password
-// marker; an administrator keeps the password. Binding keeps the account's
+// who is connecting. A non-administrator bound to a login that is on holds
+// the password marker; an administrator keeps the password. Binding keeps the account's
 // tokens and sessions. No state, code or token is ever logged.
 
 // linkSubjectMax bounds the subject an admin names for a link.
@@ -49,9 +49,8 @@ func (h *handler) identityTaken(p metadb.LoginProvider, subject, username string
 // when the person is bound to another account or the account to another
 // person at p. Binding the person the account is already bound to changes
 // nothing. The password gives way to the marker unless the account is an
-// administrator (metadb.BindIdentity), since a non-administrator bound to a
-// login never keeps a password; the connect's route had the person confirm
-// it. Every connect follows the directory calling the person a member, so a
+// administrator or the login is off (metadb.BindIdentity); the connect's
+// route had the person confirm it. Every connect follows the directory calling the person a member, so a
 // new binding carries that answer, given at answered (memberAnswer).
 func (h *handler) bindConnect(username string, p metadb.LoginProvider, id metadb.Identity, answered, now time.Time) error {
 	u, err := h.db.User(username)
@@ -266,8 +265,8 @@ func (h *handler) connectParked(w http.ResponseWriter, r *http.Request, u metadb
 // again when it was suspended or signed off meanwhile (403 no-access). The
 // binding stores the name and email the directory answered and keeps an
 // administrator's password; a non-administrator's is dropped (the marker)
-// when the login is on, and kept while it is off, until turning the login
-// on drops it (metadb.SetProviderEnabled). The account's tokens stay. → 204.
+// when the login is on as the binding is written, and kept while it is
+// off, until turning the login on drops it (metadb.SetProviderEnabled). The account's tokens stay. → 204.
 func (h *handler) linkUser(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Provider string `json:"provider"`
@@ -328,7 +327,7 @@ func (h *handler) linkUser(w http.ResponseWriter, r *http.Request) {
 		called = m.DisplayName
 	}
 	err = h.db.BindIdentity(memberAnswer(metadb.Identity{ProviderID: p.ID, Subject: req.Subject, Username: target.Username,
-		Email: m.Email, DisplayName: called}, time.Now()), p.Enabled, time.Now())
+		Email: m.Email, DisplayName: called}, time.Now()), true, time.Now())
 	switch {
 	case errors.Is(err, metadb.ErrIdentityTaken):
 		err = h.identityTaken(p, req.Subject, target.Username)
