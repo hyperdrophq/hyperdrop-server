@@ -98,7 +98,8 @@ func refuseMarkerAdmin(tx *sql.Tx, name string) error {
 
 // dropDemotedPassword replaces the password of an administrator bound to a
 // company login with the marker, as its demotion to a user is written: a
-// bound non-administrator signs in with the company login alone. An
+// bound non-administrator signs in with the company login alone (an edit
+// that also sets a password is refused, refuseDemotedPassword). An
 // unbound account, one that is not an administrator, one already holding
 // the marker and one bound only to a login that is off are left as they
 // are: while its login is off the account keeps the password, as an account
@@ -126,6 +127,41 @@ func dropDemotedPassword(tx *sql.Tx, name string) error {
 		return err
 	}
 	return clearInvite(tx, name)
+}
+
+// refuseDemotedPassword refuses a demotion that sets a password for an
+// administrator bound to a company login that is on: a bound
+// non-administrator signs in with the company login alone, so the edit
+// cannot both demote the account and give it a password. The refusal
+// carries that login's label. An unbound account, one that is not an
+// administrator and one bound only to a login that is off are not refused.
+// Runs inside tx.
+func refuseDemotedPassword(tx *sql.Tx, name string) error {
+	var role string
+	err := tx.QueryRow(`SELECT role FROM users WHERE username = ?`, name).Scan(&role)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && role != RoleAdmin) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var label string
+	err = tx.QueryRow(`SELECT p.label FROM user_identities i JOIN login_providers p ON p.id = i.provider_id
+		WHERE i.username = ? AND p.enabled ORDER BY i.bound_at LIMIT 1`, name).Scan(&label)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return &ProviderBoundError{Label: label}
+}
+
+// DemotedPasswordRefusal answers what demoting name in an edit that also
+// sets its password would be refused for (refuseDemotedPassword), so a
+// caller can ask before spending anything; nil when it would not be.
+func (db *DB) DemotedPasswordRefusal(name string) error {
+	return db.read(func(tx *sql.Tx) error { return refuseDemotedPassword(tx, name) })
 }
 
 // MarkerAdminRefusal answers what leaving name an administrator able to

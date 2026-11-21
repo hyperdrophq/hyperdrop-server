@@ -371,6 +371,11 @@ func writeFields(tx *sql.Tx, name string, s Settings) error {
 				return err
 			}
 		}
+		if *s.Role == RoleUser && s.Password != nil {
+			if err := refuseDemotedPassword(tx, name); err != nil {
+				return err
+			}
+		}
 		if err := set("role", *s.Role); err != nil {
 			return err
 		}

@@ -295,8 +295,8 @@ func TestPromotingASlackOnlyAccountIsRefused(t *testing.T) {
 }
 
 // A bound non-administrator signs in with the company login alone, so
-// demoting a bound administrator drops its password in the same write,
-// unless the edit sets one.
+// demoting a bound administrator drops its password in the same write, and
+// a demotion that sets one is refused.
 func TestDemotingABoundAdminDropsThePassword(t *testing.T) {
 	s := newSlackFlow(t, false)
 	for _, name := range []string{"boss", "chief"} {
@@ -321,15 +321,20 @@ func TestDemotingABoundAdminDropsThePassword(t *testing.T) {
 		t.Fatal("the demoted bound account still signs in with its password")
 	}
 
-	body := `{"role":"user","password":"chief-new-pw"` + adminStepUp(t) + `}`
-	if rec := doReq(t, s.f.h, "PATCH", "/api/users/chief", testToken, body); rec.Code != http.StatusOK {
-		t.Fatalf("demoting chief with a password = %d %s", rec.Code, rec.Body)
+	// The edit cannot both demote the account and give it a password, and
+	// the refusal spends no step-up.
+	for _, sets := range []string{`"password":"chief-new-pw"`, `"resetPassword":true`} {
+		rec := doReq(t, s.f.h, "PATCH", "/api/users/chief", testToken, `{"role":"user",`+sets+`}`)
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"code":"provider-bound"`) ||
+			!strings.Contains(rec.Body.String(), "This account signs in with Example ID.") {
+			t.Fatalf("demoting chief with %s = %d %s, want 409 provider-bound", sets, rec.Code, rec.Body)
+		}
 	}
-	if u, err := s.f.db.User("chief"); err != nil || u.IsAdmin() || u.SlackOnly() {
-		t.Fatalf("chief = role %q marker %v, %v; want a user keeping the password sent", u.Role, u.SlackOnly(), err)
+	if u, err := s.f.db.User("chief"); err != nil || !u.IsAdmin() || u.SlackOnly() {
+		t.Fatalf("chief = role %q marker %v, %v; want the administrator unchanged", u.Role, u.SlackOnly(), err)
 	}
-	if _, code := login(t, s.f.h, "chief", "chief-new-pw"); code != http.StatusOK {
-		t.Fatalf("chief's new password = %d, want 200", code)
+	if _, code := login(t, s.f.h, "chief", "chief-long-pw"); code != http.StatusOK {
+		t.Fatalf("chief's own password = %d, want 200", code)
 	}
 
 	// An unbound administrator keeps its password through a demotion.
@@ -531,8 +536,7 @@ func TestMeSaysHowTheAccountSignsIn(t *testing.T) {
 }
 
 // The admin's rows say passwordless for an account holding the marker and
-// not for one keeping a password, a bound admin demoted with a password in
-// the same edit included.
+// not for one keeping a password, a bound administrator included.
 func TestUserRowsSayPasswordless(t *testing.T) {
 	s := newSlackFlow(t, false)
 	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: anna.ID, Username: "alice"}, true, time.Now()); err != nil {
@@ -543,11 +547,6 @@ func TestUserRowsSayPasswordless(t *testing.T) {
 	}
 	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: bob.ID, Username: "chief"}, false, time.Now()); err != nil {
 		t.Fatal(err)
-	}
-	body := `{"role":"user","password":"chief-new-pw"` + adminStepUp(t) + `}`
-	if rec := doReq(t, s.f.h, "PATCH", "/api/users/chief", testToken, body); rec.Code != http.StatusOK ||
-		strings.Contains(rec.Body.String(), `"passwordless"`) {
-		t.Fatalf("demoting chief with a password = %d %s, want 200 without passwordless", rec.Code, rec.Body)
 	}
 	var row struct {
 		Passwordless bool `json:"passwordless"`

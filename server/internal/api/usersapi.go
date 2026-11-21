@@ -452,8 +452,10 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 // question a delete asks), leaving an account holding the password marker
 // an administrator able to sign in without giving it a password (a
 // promotion, or an administrator's sign-in turned back on: 409
-// provider-bound), and a password for an account whose sign-in is off and
-// stays off (409 sign-in-off). The write asks each again.
+// provider-bound), demoting an administrator bound to a company login that
+// is on while giving it a password (409 provider-bound), and a password for
+// an account whose sign-in is off and stays off (409 sign-in-off). The write
+// asks each again.
 func (h *handler) knownEditRefusal(current metadb.User, role *string, signInOff *bool, setsPassword bool) error {
 	off := current.SignInOffAt != nil
 	if signInOff != nil && *signInOff && !off && current.IsAdmin() {
@@ -466,6 +468,11 @@ func (h *handler) knownEditRefusal(current metadb.User, role *string, signInOff 
 	turnsOn := off && signInOff != nil && !*signInOff
 	if (promotes || (stays && turnsOn)) && !setsPassword && current.SlackOnly() {
 		if err := h.db.MarkerAdminRefusal(current.Username); err != nil {
+			return err
+		}
+	}
+	if current.IsAdmin() && role != nil && *role == metadb.RoleUser && setsPassword {
+		if err := h.db.DemotedPasswordRefusal(current.Username); err != nil {
 			return err
 		}
 	}
