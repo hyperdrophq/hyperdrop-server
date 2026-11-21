@@ -60,6 +60,9 @@ const (
 	syncErrTooManyLeavers = "too-many-leavers"
 	syncErrNoMembers      = "no-members-listed"
 	syncErrFailed         = "failed"
+	// syncErrWrongWorkspace: the login's credentials are installed
+	// somewhere other than the workspace it admits, so the run read nothing.
+	syncErrWrongWorkspace = "wrong-workspace"
 )
 
 // syncLoop is the running loop and the logins a run holds: stop cancels the
@@ -428,7 +431,8 @@ func (h *handler) syncProviderGroups(ctx context.Context, p metadb.LoginProvider
 // syncErrorOf is what a run stores for a sweep that stopped with err, the
 // run's own context having ended with ctxErr (nil while it runs): the run's
 // budget spent is timed-out, the server stopping is stopped, a rate limit
-// the sweep would not wait out is rate-limited, and anything else, a single
+// the sweep would not wait out is rate-limited, credentials installed
+// outside the login's workspace are wrong-workspace, and anything else, a single
 // call's own time limit included, is provider-unreachable.
 func syncErrorOf(err, ctxErr error) string {
 	var limited *companylogin.RateLimited
@@ -439,6 +443,8 @@ func syncErrorOf(err, ctxErr error) string {
 		return syncErrStopped
 	case errors.As(err, &limited):
 		return syncErrRateLimited
+	case errors.Is(err, companylogin.ErrForeignCredentials):
+		return syncErrWrongWorkspace
 	}
 	return syncErrUnreachable
 }

@@ -306,7 +306,8 @@ every `users.list` page of every ticked workspace, at most one call every 3 seco
 `Retry-After` of at most 120 seconds, 3 tries a page, within 50 minutes. Only a complete listing
 judges anyone. A run that stopped part way changes nothing and is tried again an hour later, up to
 the next day's slot; it records why: `provider-unreachable` or `rate-limited` (nothing to do; it
-retries), `timed-out` (the directory is too large to read in 50 minutes; the recheck alone signs
+retries), `wrong-workspace` (the bot token is installed in another workspace than the login's:
+replace the details), `timed-out` (the directory is too large to read in 50 minutes; the recheck alone signs
 people out meanwhile) or `stopped` (the server stopped). With a complete listing, each bound
 person is what the listing says (a member in any ticked workspace is a member; someone no ticked
 workspace lists is not one). Nothing is written when a ticked workspace, or the whole listing,

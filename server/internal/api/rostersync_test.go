@@ -699,6 +699,8 @@ func TestTheSyncErrorNamesWhyAListingStopped(t *testing.T) {
 	}{
 		{limited, nil, syncErrRateLimited},
 		{errors.New("slack: users.list: HTTP 500"), nil, syncErrUnreachable},
+		{companylogin.ErrForeignCredentials, nil, syncErrWrongWorkspace},
+		{fmt.Errorf("slack: %w", companylogin.ErrForeignCredentials), nil, syncErrWrongWorkspace},
 		{companylogin.ErrNoTenants, nil, syncErrUnreachable},
 		{fmt.Errorf("slack: users.list: %w", context.DeadlineExceeded), nil, syncErrUnreachable},
 		{fmt.Errorf("slack: users.list: %w", context.DeadlineExceeded), context.DeadlineExceeded, syncErrTimedOut},
