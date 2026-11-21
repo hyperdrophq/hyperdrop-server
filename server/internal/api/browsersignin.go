@@ -79,6 +79,9 @@ const browserSignInCodeLen = 8
 
 // browserSignIn is one app's request. The secrets are kept as their hashes.
 type browserSignIn struct {
+	// spent is, on the copy a poll answers as approved, the request it took
+	// out of the table, for putBack.
+	spent    *browserSignIn
 	pollHash string
 	// addrKey is the requester's lockout address key, netKey its IPv6 /48
 	// and wideKey its IPv6 /32 ("" for an IPv4 address); addr is the
@@ -421,7 +424,22 @@ func (b *browserSignIns) poll(id, pollSecret, proof, checked string, now time.Ti
 		return c, pollWaiting
 	}
 	delete(b.m, id)
+	c.spent = s
 	return c, pollApproved
+}
+
+// putBack gives a request its place back after a poll spent it and the mint
+// was refused for a reason the person can lift (the account's device limit):
+// the same poll then answers again until the request runs out.
+func (b *browserSignIns) putBack(id string, s browserSignIn) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if s.spent == nil {
+		return
+	}
+	if _, taken := b.m[id]; !taken {
+		b.m[id] = s.spent
+	}
 }
 
 // checkedLogin answers the login of request id when its poll secret is
@@ -709,6 +727,8 @@ func (h *handler) pollBrowserSignIn(w http.ResponseWriter, r *http.Request) {
 		writeBrowserSignInExpired(w)
 		return
 	case errors.Is(err, metadb.ErrTooManyDevices):
+		// Signing a device out lifts this: the approval is kept for it.
+		h.browserSignIns.putBack(req.ID, s)
 		writeErrorCode(w, http.StatusConflict, "too-many-devices",
 			"this account is signed in on as many devices as it may be; sign one out, then try again")
 		return

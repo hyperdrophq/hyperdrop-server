@@ -722,6 +722,15 @@ func TestAPollAtTheDeviceLimitIsTooManyDevices(t *testing.T) {
 	if code := meCode(t, s.f, s.f.aliceDevice); code != http.StatusOK {
 		t.Fatalf("alice's own device after the refusal = %d, want it kept", code)
 	}
+	// The approval is kept: with room for one more device the same poll
+	// answers the token, once.
+	metadb.MaxTokensPerAccount = was
+	if rec, out := pollBrowser(t, s.f, req, proof); rec.Code != http.StatusOK || out.Token == "" {
+		t.Fatalf("the poll once there is room = %d %s, want the token", rec.Code, rec.Body)
+	}
+	if rec, _ := pollBrowser(t, s.f, req, proof); rec.Code != http.StatusGone {
+		t.Fatalf("a second poll after the token = %d, want 410", rec.Code)
+	}
 }
 
 func TestAnAdminSignsInThroughTheBrowserLane(t *testing.T) {
