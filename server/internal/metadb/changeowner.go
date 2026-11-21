@@ -21,6 +21,13 @@ type OwnerChange struct {
 	ShareID, From, To, By string
 	KeepGrant, Notify     bool
 	Now                   time.Time
+	// MayUse, when set, is asked inside the transaction of every server
+	// folder the share still shows (a source not revoked), with c.To's role
+	// and folder allowlist as stored then: a folder it answers false for is
+	// revoked in the same write that moves the share (its entries recorded
+	// as not counted), so the share is never c.To's with a folder c.To may
+	// not use still served.
+	MayUse func(isAdmin bool, roots []string, source string) bool
 }
 
 // ChangeOwner gives the share to c.To, in one transaction.
@@ -105,6 +112,26 @@ func (db *DB) ChangeOwner(c OwnerChange) error {
 		if _, err := tx.Exec(`UPDATE shares SET owner = ?, grant_gen = coalesce(grant_gen, 0) + 1, pinned_at = NULL
 			WHERE id = ?`, c.To, c.ShareID); err != nil {
 			return err
+		}
+		if c.MayUse != nil && s.linked {
+			to, err := scanUser(tx, c.To)
+			if err != nil {
+				return err
+			}
+			sources, err := queryStrings(tx, `SELECT source FROM share_sources WHERE share_id = ? AND revoked_at IS NULL
+				ORDER BY source`, c.ShareID)
+			if err != nil {
+				return err
+			}
+			for _, src := range sources {
+				if c.MayUse(to.IsAdmin(), to.SourceRoots, src) {
+					continue
+				}
+				if _, err := tx.Exec(`UPDATE share_sources SET revoked_at = ?, revoked_files = NULL
+					WHERE share_id = ? AND source = ?`, toNS(now), c.ShareID, src); err != nil {
+					return err
+				}
+			}
 		}
 		if _, err := tx.Exec(`UPDATE owner_stats SET shares = shares - 1, bytes = bytes - ?, committed = committed - ?
 			WHERE owner = ?`, bytes, committed, c.From); err != nil {

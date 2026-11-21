@@ -423,3 +423,40 @@ func TestTheOldOwnersGroupGrantsPassToTheNewOwner(t *testing.T) {
 		t.Fatalf("carol's access through Design = %+v", a)
 	}
 }
+
+// A folder the new owner may not use is revoked in the transaction that
+// moves the share, from the new owner's roots as stored then; a folder they
+// may use, and one already revoked, are left as they are.
+func TestChangeOwnerRevokesTheFoldersTheNewOwnerMayNotUse(t *testing.T) {
+	db := teamsServer(t, true)
+	s := mustShare(t, db, CreateOptions{Name: "nas", Owner: "alice", Sources: []string{"photos", "docs", "old"}})
+	execRaw(t, db, `UPDATE share_sources SET revoked_at = 7 WHERE share_id = ? AND source = 'old'`, s.ID)
+	roots := []string{"photos"}
+	if _, err := db.UpdateUser("bob", Settings{SourceRoots: &roots}); err != nil {
+		t.Fatal(err)
+	}
+	under := func(isAdmin bool, roots []string, source string) bool {
+		return isAdmin || slices.Contains(roots, source)
+	}
+	changeOwner(t, db, OwnerChange{ShareID: s.ID, From: "alice", To: "bob", By: "root", KeepGrant: true, MayUse: under})
+	got := map[string]bool{}
+	rows, err := db.r.Query(`SELECT source, revoked_at IS NOT NULL FROM share_sources WHERE share_id = ?`, s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var src string
+		var revoked bool
+		if err := rows.Scan(&src, &revoked); err != nil {
+			t.Fatal(err)
+		}
+		got[src] = revoked
+	}
+	if len(got) != 3 || got["photos"] || !got["docs"] || !got["old"] {
+		t.Fatalf("sources after the change (source: revoked) = %v; want docs and old revoked, photos not", got)
+	}
+	if sh, _ := db.Share(s.ID); sh.Owner != "bob" {
+		t.Fatalf("the share's owner = %s, want bob", sh.Owner)
+	}
+}

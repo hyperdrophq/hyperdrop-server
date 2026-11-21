@@ -126,7 +126,7 @@ func (h *handler) changeOwner(w http.ResponseWriter, r *http.Request) {
 		h.ownerHeld(v.ID)
 	}
 	err = h.db.ChangeOwner(metadb.OwnerChange{ShareID: v.ID, From: v.Owner, To: to.Username, By: caller.Username,
-		KeepGrant: !v.Inbox, Notify: caller.Username != to.Username, Now: time.Now()})
+		KeepGrant: !v.Inbox, Notify: caller.Username != to.Username, Now: time.Now(), MayUse: linked.Granted})
 	if err != nil {
 		release()
 		switch {
