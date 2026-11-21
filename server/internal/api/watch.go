@@ -58,7 +58,11 @@ const (
 // feed's head. The wait then also ends when that feed holds something for
 // the caller past it, and the answer carries `shared`, the feed's cursor to
 // send next, only when it moved (or was asked for with ""); the caller reads
-// the changes from its own cursor. It is followed only while Teams is on: one
+// the changes from its own cursor. A wait that ended with nothing of the
+// caller's in the feed answers `sharedSeen` instead when it looked past the
+// cursor sent: the cursor up to which the feed holds nothing for the caller,
+// which it sends as `shared` next, so the next wait reads only the rows
+// written after it. It is followed only while Teams is on: one
 // setting read per request, none per wake, and nothing held per waiter but
 // the cursor.
 func (h *handler) watchShares(w http.ResponseWriter, r *http.Request) {
@@ -101,8 +105,12 @@ func (h *handler) watchShares(w http.ResponseWriter, r *http.Request) {
 			out["uploads"] = uploads
 		}
 	}
-	if grants != nil && grants.moved != "" {
+	switch {
+	case grants == nil:
+	case grants.moved != "":
 		out["shared"] = grants.moved
+	case grants.since != q.Get("shared"):
+		out["sharedSeen"] = grants.since
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -126,7 +134,7 @@ func (g *grantFollow) woke() bool { return g != nil && !g.seed && g.moved != "" 
 // a row past it wakes the next watch. A check that finds nothing moves
 // g.since to the head that check judged (the batch's Next, read in the same
 // snapshot), so the next wake of the same wait reads only the rows written
-// after it; the answer still names the cursor only once the feed moved.
+// after it, and the answer of a wait that ends so carries it as sharedSeen.
 func (h *handler) grantsMoved(g *grantFollow, owner string) error {
 	if g == nil || g.seed || g.moved != "" {
 		return nil

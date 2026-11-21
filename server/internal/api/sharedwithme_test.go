@@ -599,3 +599,33 @@ func TestAQuietWakeReadsTheFeedOnFromWhereItLooked(t *testing.T) {
 		t.Fatalf("after a grant to bob: moved %q, want the head %q", g.moved, now)
 	}
 }
+
+// A wait that ends with nothing of the caller's in the feed, though other
+// people's rows were written, answers how far it looked as sharedSeen and
+// never as shared; a watch from that cursor answers neither while the feed
+// stays as it is, and the caller's own feed read from it loses nothing.
+func TestAQuietWaitAnswersHowFarItLooked(t *testing.T) {
+	p := newPeopleFix(t)
+	p.f.hd.watch.watchTimeout = 300 * time.Millisecond
+	since := p.sharedWatch(t, "bob", "", "-")["cursor"].(string)
+	shared := p.swmList(t, "bob", "")["cursor"].(string)
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"dave"}]}`)
+	head, err := p.f.db.GrantCursor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := p.sharedWatch(t, "bob", since, shared)
+	if got["shared"] != nil || got["sharedSeen"] != head || head == shared {
+		t.Fatalf("a quiet wait past other people's rows answered %v, want sharedSeen %q and no shared", got, head)
+	}
+	if got := p.sharedWatch(t, "bob", since, head); got["shared"] != nil || got["sharedSeen"] != nil {
+		t.Fatalf("a quiet wait from the cursor it was given answered %v, want neither cursor", got)
+	}
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob"}]}`)
+	if got := p.sharedWatch(t, "bob", since, head); got["shared"] == nil || got["sharedSeen"] != nil {
+		t.Fatalf("a watch after a grant to bob answered %v, want shared alone", got)
+	}
+	if ch := p.rawChanges(t, "bob", head); len(ch) != 1 {
+		t.Fatalf("bob's feed from the cursor a quiet wait answered = %v, want his one grant", ch)
+	}
+}
