@@ -21,6 +21,7 @@ func identityCount(t *testing.T, db *DB) int {
 func TestCollisionGetsASuffix(t *testing.T) {
 	db := openTest(t)
 	p := newProvider(t, db)
+	readyProvider(t, db, p.ID)
 	mustUser(t, db, "anna-smith")
 	mustUser(t, db, "anna-smith-2")
 	u, raw, err := db.CreateBoundAccount(NewBoundAccount{ProviderID: p.ID,
@@ -58,6 +59,7 @@ func TestCollisionGetsASuffix(t *testing.T) {
 func TestCreateBoundAccountMintsTheSession(t *testing.T) {
 	db := openTest(t)
 	p := newProvider(t, db)
+	readyProvider(t, db, p.ID)
 	u, raw, err := db.CreateBoundAccount(NewBoundAccount{ProviderID: p.ID, Identity: Identity{Subject: "U1", DisplayName: "Anna"},
 		Session: &NewWebSession{Label: "Safari", Keep: true}}, time.Now())
 	if err != nil {
@@ -78,6 +80,7 @@ func TestCreateBoundAccountMintsTheSession(t *testing.T) {
 func TestTwoFinishesOfOnePickMakeOneAccount(t *testing.T) {
 	db := openTest(t)
 	p := newProvider(t, db)
+	readyProvider(t, db, p.ID)
 	if _, err := db.PutPick(Pick{ProviderID: p.ID, Subject: "U1", DisplayName: "Anna Smith", PickedBy: "admin",
 		QuotaBytes: 1 << 20, PickedAt: loginNow}); err != nil {
 		t.Fatal(err)
@@ -125,6 +128,7 @@ func TestTwoFinishesOfOnePickMakeOneAccount(t *testing.T) {
 func TestAMissingPickGivesNoAccess(t *testing.T) {
 	db := openTest(t)
 	p := newProvider(t, db)
+	readyProvider(t, db, p.ID)
 	if _, _, err := db.CreateBoundAccount(NewBoundAccount{ProviderID: p.ID, PickKey: "U1",
 		Identity: Identity{Subject: "U1", DisplayName: "Anna"}}, loginNow); !errors.Is(err, ErrNoAccess) {
 		t.Fatalf("err = %v, want ErrNoAccess", err)
@@ -426,6 +430,7 @@ func boundAlice(t *testing.T, db *DB, withFactor bool) (LoginProvider, string, [
 func TestAnIdentitySignInNeedsTheBindingAndAnAccountThatSignsIn(t *testing.T) {
 	db := openTest(t)
 	p, _, _ := boundAlice(t, db, false)
+	readyProvider(t, db, p.ID)
 	mustUser(t, db, "bob")
 	in := IdentitySignIn{ProviderID: p.ID, Subject: "U1", Username: "alice", Label: "Web browser · Safari", Keep: true}
 	u, raw, err := db.MintWebSessionForIdentity(in, time.Now())
@@ -443,9 +448,19 @@ func TestAnIdentitySignInNeedsTheBindingAndAnAccountThatSignsIn(t *testing.T) {
 	}
 	other = in
 	other.ProviderID = "another"
-	if _, _, err := db.MintWebSessionForIdentity(other, time.Now()); !errors.Is(err, ErrNoAccess) {
-		t.Fatalf("another provider: err = %v, want ErrNoAccess", err)
+	if _, _, err := db.MintWebSessionForIdentity(other, time.Now()); !errors.Is(err, ErrProviderNotReady) {
+		t.Fatalf("another provider: err = %v, want ErrProviderNotReady", err)
 	}
+	// A login turned off while the sign-in was under way signs nobody in.
+	execRaw(t, db, `UPDATE login_providers SET enabled = 0 WHERE id = ?`, p.ID)
+	if _, _, err := db.MintWebSessionForIdentity(in, time.Now()); !errors.Is(err, ErrProviderNotReady) {
+		t.Fatalf("a login turned off: err = %v, want ErrProviderNotReady", err)
+	}
+	if _, _, err := db.CreateBoundAccount(NewBoundAccount{ProviderID: p.ID, Identity: Identity{Subject: "U9"},
+		Session: &NewWebSession{Label: "x"}}, time.Now()); !errors.Is(err, ErrProviderNotReady) {
+		t.Fatalf("an account made through a login turned off: err = %v, want ErrProviderNotReady", err)
+	}
+	readyProvider(t, db, p.ID)
 
 	off := true
 	if _, err := db.UpdateUser("alice", Settings{Disabled: &off}); err != nil {
@@ -481,6 +496,7 @@ func TestAnIdentitySignInNeedsTheBindingAndAnAccountThatSignsIn(t *testing.T) {
 func TestAnIdentitySignInSpendsItsParkedStartOnce(t *testing.T) {
 	db := openTest(t)
 	p, secret, codes := boundAlice(t, db, true)
+	readyProvider(t, db, p.ID)
 	newStart(t, db, p.ID, "state-1")
 	s, err := db.ConsumeLoginStart("state-1", loginNow)
 	if err != nil {
@@ -742,6 +758,7 @@ func TestProbeCandidatesPutRecentMembersFirst(t *testing.T) {
 func TestABindingDeletesThePersonsPick(t *testing.T) {
 	db := openTest(t)
 	p := newProvider(t, db)
+	readyProvider(t, db, p.ID)
 	mustUser(t, db, "anna")
 	for _, subject := range []string{"U1", "U2"} {
 		if _, err := db.PutPick(Pick{ProviderID: p.ID, Subject: subject, DisplayName: subject, PickedBy: "admin",

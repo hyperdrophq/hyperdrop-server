@@ -443,6 +443,7 @@ func TestALeaverAdminWithOnlyPasswordSessionsKeepsThem(t *testing.T) {
 func TestACompanyLoginWebSessionIsStampedAndEnds(t *testing.T) {
 	db := teamsServer(t, true)
 	p := newProvider(t, db)
+	readyProvider(t, db, p.ID)
 	u, raw, err := db.CreateBoundAccount(NewBoundAccount{ProviderID: p.ID,
 		Identity: Identity{Subject: "U-new", DisplayName: "Nina New"}, Session: &NewWebSession{Label: "Safari"}}, time.Now())
 	if err != nil || raw == "" {
@@ -500,6 +501,7 @@ func TestRecordCheckEndedSaysWhatItEnded(t *testing.T) {
 func TestAnAdministratorIsDueOnlyWithACompanyLoginSession(t *testing.T) {
 	db := teamsServer(t, true)
 	p := newProvider(t, db)
+	readyProvider(t, db, p.ID)
 	root, err := db.User("root")
 	if err != nil {
 		t.Fatal(err)

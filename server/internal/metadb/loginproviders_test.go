@@ -516,3 +516,11 @@ func TestUnmatchedTeamAccounts(t *testing.T) {
 		t.Fatalf("subjects = %v, %v", subjects, err)
 	}
 }
+
+// readyProvider turns the provider on with credentials and a verified
+// stamp, as a login that signs people in is.
+func readyProvider(t *testing.T, db *DB, id string) {
+	t.Helper()
+	execRaw(t, db, `UPDATE login_providers SET enabled = 1, client_secret_sealed = coalesce(client_secret_sealed, x'00'),
+		verified_at = coalesce(verified_at, 1), needs_redirect = NULL WHERE id = ?`, id)
+}

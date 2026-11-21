@@ -405,8 +405,10 @@ type IdentitySignIn struct {
 
 // MintWebSessionForIdentity mints a web session for s and answers the
 // account and the session's raw value, in one write transaction that
-// checks, in order: the subject is still bound to s.Username at the
-// provider (ErrNoAccess); the account can sign in (ErrInactive when it is
+// checks, in order: the provider is on and ready (providerReady:
+// ErrProviderNotReady, so a login turned off while a sign-in was under way
+// signs nobody in after it signed its accounts out); the subject is still
+// bound to s.Username at the provider (ErrNoAccess); the account can sign in (ErrInactive when it is
 // suspended or expired, ErrSignInOff when its sign-in is off); its second
 // factor, when it has one, accepts s.Code (ErrTOTPRequired, ErrTOTPInvalid);
 // and, with s.StartID set, that start still exists, deleted here before the
@@ -416,6 +418,9 @@ type IdentitySignIn struct {
 // sign_in_method is SignInMethodProvider.
 func (db *DB) MintWebSessionForIdentity(s IdentitySignIn, now time.Time) (u User, raw string, err error) {
 	err = db.write(func(tx *sql.Tx) error {
+		if err := providerReady(tx, s.ProviderID); err != nil {
+			return err
+		}
 		id, err := identityWhere(tx, `provider_id = ? AND subject = ?`, s.ProviderID, s.Subject)
 		if errors.Is(err, ErrNoSuchIdentity) || (err == nil && id.Username != s.Username) {
 			return ErrNoAccess
@@ -525,6 +530,8 @@ type NewWebSession struct {
 // CreateBoundAccount creates an account for a person the provider vouched
 // for, bound to their identity, in one write transaction:
 //
+//   - the provider is on and ready (providerReady: ErrNoSuchProvider for
+//     one that is not stored, ErrProviderNotReady otherwise);
 //   - the identity must not exist yet (ErrIdentityTaken, which the caller
 //     answers by signing in to the account it is bound to);
 //   - with PickKey set, that pick must still exist (ErrNoAccess); either
@@ -542,6 +549,9 @@ type NewWebSession struct {
 func (db *DB) CreateBoundAccount(a NewBoundAccount, now time.Time) (u User, rawSession string, err error) {
 	err = db.write(func(tx *sql.Tx) error {
 		if err := providerExists(tx, a.ProviderID); err != nil {
+			return err
+		}
+		if err := providerReady(tx, a.ProviderID); err != nil {
 			return err
 		}
 		if _, err := identityWhere(tx, `provider_id = ? AND subject = ?`, a.ProviderID, a.Identity.Subject); err == nil {

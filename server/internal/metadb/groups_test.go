@@ -263,6 +263,7 @@ func TestNewAccountsJoinTheDefaultGroups(t *testing.T) {
 func TestAProviderAccountJoinsTheProvidersGroups(t *testing.T) {
 	db := teamsServer(t, true)
 	p := newProvider(t, db)
+	readyProvider(t, db, p.ID)
 	if got, err := db.LoginProvider(p.ID); err != nil || !slices.Equal(got.DefaultGroups, []string{EveryoneID}) {
 		t.Fatalf("a provider with no default groups set = %v, %v", got.DefaultGroups, err)
 	}
@@ -320,6 +321,9 @@ func TestNoGroupIsJoinedWhileTeamsIsOff(t *testing.T) {
 	if err := db.TurnTeamsOff(at); err != nil {
 		t.Fatal(err)
 	}
+	// A login left on past Teams' own switch, which the server never
+	// stores: the account it makes joins nothing all the same.
+	readyProvider(t, db, p.ID)
 	mustUser(t, db, "dave")
 	u, _, err := db.CreateBoundAccount(NewBoundAccount{ProviderID: p.ID, Identity: Identity{Subject: "U1", DisplayName: "Anna"}}, loginNow)
 	if err != nil {

@@ -1404,6 +1404,7 @@ func TestThePreviousReleaseServesSyncState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	readyProvider(t, db, p.ID)
 	for _, s := range []string{"U1", "U2"} {
 		if _, err := db.PutPick(Pick{ProviderID: p.ID, Subject: s, PickedBy: "alice", PickedAt: loginNow}); err != nil {
 			t.Fatal(err)

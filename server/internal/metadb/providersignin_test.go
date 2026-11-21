@@ -240,6 +240,7 @@ func TestADeviceStartParksAndIsRead(t *testing.T) {
 func TestNoSessionAccountMintsNothing(t *testing.T) {
 	db := openTest(t)
 	p := newProvider(t, db)
+	readyProvider(t, db, p.ID)
 	if _, err := db.PutPick(Pick{ProviderID: p.ID, Subject: "U1", DisplayName: "Anna Smith", PickedBy: "admin",
 		QuotaBytes: 1 << 20, PickedAt: loginNow}); err != nil {
 		t.Fatal(err)
