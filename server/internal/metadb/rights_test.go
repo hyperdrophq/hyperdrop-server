@@ -126,3 +126,45 @@ func TestAnAdminHasNoRightOnAnotherAccountsShare(t *testing.T) {
 		t.Fatalf("carol holds %d grants after a refused call", n)
 	}
 }
+
+// A write held to rights that name their holder reads what the holder holds
+// in its own transaction: a grant narrowed or removed after the request
+// read it, while the bytes were arriving, writes nothing.
+func TestAWriteReadsItsHoldersRightsAgain(t *testing.T) {
+	db, s := sharingServer(t)
+	all := Rights{Add: true, Edit: true, Delete: true}
+	put(t, db, s.ID, by("alice"), person("bob", all))
+	captured := all.HeldBy("bob")
+
+	if _, _, err := db.CommitUpload(CommitInput{ShareID: s.ID, Path: "a.txt", Size: 1, Rights: &captured}); err != nil {
+		t.Fatalf("a commit while the grant holds: %v", err)
+	}
+	// Narrowed to View: the captured switches no longer write.
+	put(t, db, s.ID, by("alice"), person("bob", Rights{}))
+	if _, _, err := db.CommitUpload(CommitInput{ShareID: s.ID, Path: "b.txt", Size: 1, Rights: &captured}); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("a commit after the grant was narrowed: err = %v, want ErrNotAllowed", err)
+	}
+	if _, err := db.PublishFilesAs(s.ID, []PublishCommit{pc("c.txt", 1, "c")}, nil, nil, &captured); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("a publish after the grant was narrowed: err = %v, want ErrNotAllowed", err)
+	}
+	// Removed: the same.
+	if err := db.RemoveGrant(s.ID, GrantUser, "bob", "alice", at); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := db.CommitUpload(CommitInput{ShareID: s.ID, Path: "b.txt", Size: 1, Rights: &captured}); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("a commit after the grant was removed: err = %v, want ErrNotAllowed", err)
+	}
+	if _, err := db.File(s.ID, "b.txt"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("the refused commit left a row: %v", err)
+	}
+	// Rights naming nobody stand as given, and the owner's nil reaches all.
+	if _, _, err := db.CommitUpload(CommitInput{ShareID: s.ID, Path: "d.txt", Size: 1, Rights: &all}); err != nil {
+		t.Fatalf("a commit held to rights naming nobody: %v", err)
+	}
+	// A wider grant than the one captured widens the write too.
+	put(t, db, s.ID, by("alice"), person("bob", all))
+	narrow := Rights{}.HeldBy("bob")
+	if _, _, err := db.CommitUpload(CommitInput{ShareID: s.ID, Path: "e.txt", Size: 1, Rights: &narrow}); err != nil {
+		t.Fatalf("a commit after the grant was widened: %v", err)
+	}
+}

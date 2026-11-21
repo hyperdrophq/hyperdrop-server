@@ -8,8 +8,40 @@ import (
 )
 
 // Rights are the switches a grant carries beyond View, which every grant
-// implies.
-type Rights struct{ Add, Edit, Delete, Share bool }
+// implies. Rights a write is held to may name their holder (HeldBy): the
+// write then reads what that account holds now, in its own transaction.
+type Rights struct {
+	Add, Edit, Delete, Share bool
+	holder                   string
+}
+
+// HeldBy is r naming username as the account that holds it.
+func (r Rights) HeldBy(username string) Rights {
+	r.holder = username
+	return r
+}
+
+// heldNow is what a write held to rights is held to inside tx: nil for nil
+// (the owner). Rights naming their holder are read again, so access taken
+// away while the bytes were arriving is taken from the write too: the
+// holder who owns the share by now is held to nothing, one no grant
+// reaches is ErrNotAllowed, and anyone else gets the switches they hold
+// now. Rights naming nobody stand as given.
+func heldNow(tx *sql.Tx, shareID string, rights *Rights) (*Rights, error) {
+	if rights == nil || rights.holder == "" {
+		return rights, nil
+	}
+	a, err := accessOfTx(tx, shareID, rights.holder)
+	switch {
+	case err != nil:
+		return nil, err
+	case a.Owner:
+		return nil, nil
+	case !a.View:
+		return nil, ErrNotAllowed
+	}
+	return &a.Rights, nil
+}
 
 // Within reports whether every switch r sets, of sets too.
 func (r Rights) Within(of Rights) bool {

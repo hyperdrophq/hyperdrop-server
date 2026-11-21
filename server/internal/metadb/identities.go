@@ -278,6 +278,12 @@ func recordCheckTx(tx *sql.Tx, providerID, subject, status string, revoke bool, 
 	if err != nil {
 		return false, err
 	}
+	// An answer read before the one recorded changes nothing: the newer
+	// one (a sign-in that asked the directory meanwhile) stands, with the
+	// sign-in it let in.
+	if id.LastCheckAt != nil && id.LastCheckAt.After(now) {
+		return false, nil
+	}
 	if _, err := tx.Exec(`UPDATE user_identities SET last_check = ?, last_check_at = ? WHERE provider_id = ? AND subject = ?`,
 		status, toNS(now), providerID, subject); err != nil {
 		return false, err

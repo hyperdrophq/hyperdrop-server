@@ -66,12 +66,15 @@ func (a shareAccess) has(need shareRight) bool {
 }
 
 // commitRights is what a commit of the caller's upload is held to: nil for
-// the owner, the grant's switches for anyone else (metadb.CommitInput.Rights).
+// the owner, and for anyone else the grant's switches naming the caller
+// (metadb.CommitInput.Rights), so the commit's own transaction reads what
+// the caller holds by then and a grant removed while the bytes arrived
+// writes nothing.
 func (a shareAccess) commitRights() *metadb.Rights {
 	if a.Owner {
 		return nil
 	}
-	r := a.Rights
+	r := a.Rights.HeldBy(a.Caller.Username)
 	return &r
 }
 

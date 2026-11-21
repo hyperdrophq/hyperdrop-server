@@ -89,7 +89,11 @@ func (db *DB) PublishFilesAs(shareID string, commits []PublishCommit, deletes []
 		if err != nil {
 			return err
 		}
-		if err := p.decide(tx, base, rights); err != nil {
+		held, err := heldNow(tx, shareID, rights)
+		if err != nil {
+			return err
+		}
+		if err := p.decide(tx, base, held); err != nil {
 			return err
 		}
 		if err := p.checkPaths(tx); err != nil {

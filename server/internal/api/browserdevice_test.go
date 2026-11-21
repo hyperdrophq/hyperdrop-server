@@ -607,9 +607,9 @@ func TestTheConfirmNamesAnotherAddress(t *testing.T) {
 // now.
 func checkedAgo(t *testing.T, s slackFlow, ago time.Duration) {
 	t.Helper()
-	if err := s.f.db.RecordCheck(s.id, anna.ID, "member", false, time.Now().Add(-ago)); err != nil {
-		t.Fatal(err)
-	}
+	// Written past RecordCheck, which keeps a newer answer over an older one.
+	execRaw(t, s.f.dir, `UPDATE user_identities SET last_check = 'member', last_check_at = ? WHERE provider_id = ? AND subject = ?`,
+		time.Now().Add(-ago).UnixNano(), s.id, anna.ID)
 }
 
 func TestYesRechecksAStaleMembership(t *testing.T) {

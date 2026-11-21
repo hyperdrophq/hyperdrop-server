@@ -823,3 +823,36 @@ func TestAPickWhoLeftClaimsNoMessage(t *testing.T) {
 		t.Fatalf("a claim for a pick back again = %v, %v", claimed, err)
 	}
 }
+
+// An answer read before the one recorded changes nothing: a leaver's answer
+// from a pass that began before the person signed in again neither replaces
+// the newer member answer nor ends the session that sign-in made.
+func TestAnOlderAnswerDoesNotUndoANewerOne(t *testing.T) {
+	db := openTest(t)
+	p := newProvider(t, db)
+	readyProvider(t, db, p.ID)
+	mustUser(t, db, "alice")
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "alice"}, true, loginNow); err != nil {
+		t.Fatal(err)
+	}
+	passBegan, signedIn := loginNow.Add(time.Hour), loginNow.Add(time.Hour+time.Minute)
+	if err := db.RecordCheck(p.ID, "U1", "member", false, signedIn); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.MintToken("alice", "Mac"); err != nil {
+		t.Fatal(err)
+	}
+	ended, err := db.RecordCheckEnded(p.ID, "U1", "deactivated", true, passBegan)
+	if err != nil || ended {
+		t.Fatalf("an older leaver's answer: ended %v, %v; want nothing ended", ended, err)
+	}
+	if n := providerTokenCount(t, db, "alice"); n != 1 {
+		t.Fatalf("tokens after the older answer = %d, want the session kept", n)
+	}
+	if id, _ := db.IdentityOf("alice"); id.LastCheck != "member" || !id.LastCheckAt.Equal(signedIn) {
+		t.Fatalf("the recorded answer = %q at %v, want the newer member answer", id.LastCheck, id.LastCheckAt)
+	}
+	if ended, err := db.RecordCheckEnded(p.ID, "U1", "deactivated", true, signedIn.Add(time.Minute)); err != nil || !ended {
+		t.Fatalf("a newer leaver's answer: ended %v, %v; want the session ended", ended, err)
+	}
+}

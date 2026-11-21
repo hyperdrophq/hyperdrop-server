@@ -381,14 +381,18 @@ func (db *DB) CommitUpload(in CommitInput) (f File, created bool, err error) {
 		// the row, so a grantee's Add can never become a replace by a file
 		// landing first.
 		created = newPath || old.Pending
-		if in.Rights != nil {
+		rights, err := heldNow(tx, in.ShareID, in.Rights)
+		if err != nil {
+			return err
+		}
+		if rights != nil {
 			replacing := ReplacingNothing
 			if !in.ReplaceAll {
 				if replacing, err = replacingTx(tx, in.ShareID, in.Path, in.Replaces); err != nil {
 					return err
 				}
 			}
-			if !WriteNeeds(created, replacing).Within(*in.Rights) {
+			if !WriteNeeds(created, replacing).Within(*rights) {
 				return ErrNotAllowed
 			}
 		}
@@ -510,6 +514,10 @@ func (db *DB) ReplaceEntryAs(shareID, newPath, oldPath string, rights *Rights, c
 	}
 	d, err = db.editShare(shareID, 0, func(tx *sql.Tx, _ shareHead) error {
 		old, err := scanFile(tx, shareID, oldPath)
+		if err != nil {
+			return err
+		}
+		rights, err := heldNow(tx, shareID, rights)
 		if err != nil {
 			return err
 		}
