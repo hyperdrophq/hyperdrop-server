@@ -2004,10 +2004,11 @@ Receive Inbox, a file link or the card poster. `POST /unlock/{id}` on a share wh
 answers the links-off page whatever grant cookie it carries. A page of a share runs
 sandboxed and its stylesheets, scripts and pictures carry no cookie, so for a share whose links
 are off `/site` sends a request whose grant cookie holds to an address carrying a named site
-grant (the site grant's shape, signed over its own message with the share's grant generation,
-living 12 hours and never longer than the cookie) and serves the page's subresources on that
-grant alone. It opens non-page files only: a page on it gets the links-off page. It ends when
-anyone's named access to the share is taken away. With its links on, a page share without a
+grant (signed over its own message with the share's grant generation and the web session whose
+cookie it came from, living 12 hours and never longer than the cookie) and serves the page's
+subresources on that grant alone. It holds exactly while that session's grant cookie would, and
+opens a finished non-page file's bytes only: a page on it, a file still uploading and an
+unfurler's card request get the links-off page. With its links on, a page share without a
 password opens as for anyone, and one with a password opens through the grant cookie and then
 the site grant.
 

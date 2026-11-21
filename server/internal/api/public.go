@@ -355,6 +355,9 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 		return
 	}
 	if res.redirect != "" {
+		if v.protected() {
+			w.Header().Set("Cache-Control", "no-store")
+		}
 		http.Redirect(w, r, res.redirect, http.StatusMovedPermanently)
 		return
 	}
@@ -363,6 +366,13 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 		return
 	}
 	f := res.file
+	// A named site grant opens a finished file's bytes and no page of the
+	// server's own: neither the link card an unfurler is answered nor the
+	// waiting page of a file still uploading, each of which names the share.
+	if v.namedAsset && (f.Pending || isUnfurler(r.UserAgent())) {
+		h.refuseGate(w, r, gateLinksOff, true)
+		return
+	}
 	// A link unfurler gets a metadata card instead of the bytes: it wants a
 	// preview, not the file. Ahead of the pending branch so early links
 	// preview from the moment they exist, and ahead of applyNoEmbed, which
@@ -432,6 +442,10 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 		admit = func(opened fileView) bool {
 			if grantServes(opened.MimeOrGuess()) {
 				return true
+			}
+			if o == gateLinksOff {
+				h.refuseGate(w, r, o, true)
+				return false
 			}
 			_, ok := h.enforceAccess(w, r, v)
 			return ok

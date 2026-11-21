@@ -878,8 +878,9 @@ func TestAPageShareWithItsLinksOffOpensForThePeopleItIsSharedWith(t *testing.T) 
 	wantLinksOffPage(t, "the page with the cookie after the removal", browse(t, g.h, "GET", hopFile, named.Path, "", file))
 }
 
-// A named site grant is bound to its share and its message: another share's
-// grant, a grant cookie's value and a password's site grant verify as none.
+// A named site grant is bound to its share, its session and its message:
+// another share's grant, another session's, a grant cookie's value and a
+// password's site grant verify as none.
 func TestANamedSiteGrantVerifiesOnlyAsItself(t *testing.T) {
 	g := newGrantFix(t, "", false)
 	id := g.sitePage(t, "")
@@ -893,26 +894,96 @@ func TestANamedSiteGrantVerifiesOnlyAsItself(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	named := g.hd.signNamedSiteGrant(v, exp)
-	if !g.hd.namedSiteGrantValid(named, v) {
-		t.Fatal("a named site grant does not verify for its own share")
+	named := g.hd.signNamedSiteGrant(v, "ab12", exp)
+	if !isGrantShaped(named) {
+		t.Fatalf("a named site grant %q is not a grant-shaped segment", named)
 	}
-	if g.hd.namedSiteGrantValid(named, o) {
+	if session, ok := g.hd.namedSiteGrantSigned(named, v); !ok || session != "ab12" {
+		t.Fatalf("a named site grant verifies as (%q, %v) for its own share, want its session", session, ok)
+	}
+	if _, ok := g.hd.namedSiteGrantSigned(named, o); ok {
 		t.Error("a named site grant verifies for another share")
+	}
+	if _, ok := g.hd.namedSiteGrantSigned(strings.Replace(named, "sab12.", "sab13.", 1), v); ok {
+		t.Error("a named site grant verifies for another session")
 	}
 	if g.hd.grantValid(named, v.ID, v.PasswordGen) {
 		t.Error("a named site grant verifies as a password's site grant")
 	}
-	if g.hd.namedSiteGrantValid(g.hd.signGrant(v.ID, v.PasswordGen, exp), v) {
+	if _, ok := g.hd.namedSiteGrantSigned(g.hd.signGrant(v.ID, v.PasswordGen, exp), v); ok {
 		t.Error("a password's site grant verifies as a named site grant")
 	}
-	if g.hd.namedSiteGrantValid(g.hd.signNamedSiteGrant(v, time.Now().Add(-time.Minute)), v) {
+	if _, ok := g.hd.namedSiteGrantSigned(g.hd.signNamedSiteGrant(v, "ab12", time.Now().Add(-time.Minute)), v); ok {
 		t.Error("an expired named site grant verifies")
 	}
 	bumped := v
 	bumped.GrantGen++
-	if g.hd.namedSiteGrantValid(named, bumped) {
+	if _, ok := g.hd.namedSiteGrantSigned(named, bumped); ok {
 		t.Error("a named site grant verifies past the share's grant generation")
+	}
+	if g.hd.namedSiteGrantValid(named, v) {
+		t.Error("a named site grant of a session that does not exist holds")
+	}
+}
+
+// What a named site grant alone is answered: a finished file's bytes, and no
+// page of the server's own. An unfurler gets no link card and a file still
+// uploading no waiting page, each of which would name the share; the
+// redirect that hands the grant out is kept out of every cache; and the
+// grant ends with the session whose cookie it came from.
+func TestANamedSiteGrantOpensBytesAndNothingElse(t *testing.T) {
+	g := newGrantFix(t, "", false)
+	id := g.sitePage(t, "")
+	// namedBase opens the share's page with alice's grant cookie and answers
+	// the redirect and the granted address's folder.
+	namedBase := func(id string) (*httptest.ResponseRecorder, string) {
+		t.Helper()
+		setLinksOff(t, g.h, id, true)
+		addr, _ := g.open(t, id, g.session)
+		file, _ := g.hop(t, id, addr)
+		plain := browse(t, g.h, "GET", hopFile, "/site/"+id+"/index.html", "", file)
+		named, err := url.Parse(plain.Header().Get("Location"))
+		if plain.Code != http.StatusFound || err != nil || !strings.HasSuffix(named.Path, "/index.html") {
+			t.Fatalf("the page with the grant cookie = %d %q, want 302 to a named grant's address", plain.Code, plain.Header().Get("Location"))
+		}
+		return plain, strings.TrimSuffix(named.Path, "index.html")
+	}
+	plain, base := namedBase(id)
+	if cc, rp := plain.Header().Get("Cache-Control"), plain.Header().Get("Referrer-Policy"); cc != "no-store" || rp != "no-referrer" {
+		t.Errorf("the redirect that hands the grant out: Cache-Control %q, Referrer-Policy %q; want no-store and no-referrer", cc, rp)
+	}
+	wantOK(t, "a stylesheet on the grant", asset(t, g.h, base+"style.css"), "color:red")
+
+	// The share's id is the request's own, and the page's line for the
+	// people it is shared with links it; nothing else of the share is named.
+	words := []string{"Site", "style.css", "later.css"}
+	bot := httptest.NewRequest("GET", base+"style.css", nil)
+	bot.Host = hopFile
+	bot.Header.Set("Sec-Fetch-Dest", "image")
+	bot.Header.Set("User-Agent", "Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)")
+	card := httptest.NewRecorder()
+	g.h.ServeHTTP(card, bot)
+	wantLinksOffPage(t, "an unfurler on the grant", card)
+	namesNothing(t, "an unfurler on the grant", card, words...)
+
+	// A share with a file still uploading, a page share's whole-share wait
+	// included.
+	waiting := g.sitePage(t, "")
+	if _, err := g.db.DeclareFile(waiting, "later.css", 9); err != nil {
+		t.Fatal(err)
+	}
+	_, waitingBase := namedBase(waiting)
+	for _, name := range []string{"later.css", "style.css"} {
+		pending := asset(t, g.h, waitingBase+name)
+		wantLinksOffPage(t, name+" of a share still uploading, on the grant", pending)
+		namesNothing(t, name+" of a share still uploading, on the grant", pending, words...)
+	}
+
+	if rec := g.req(t, "DELETE", "/api/web/session", g.session, ""); rec.Code >= 300 {
+		t.Fatalf("sign-out = %d %s", rec.Code, rec.Body)
+	}
+	if rec := asset(t, g.h, base+"style.css"); rec.Code == http.StatusOK || strings.Contains(rec.Body.String(), "color:red") {
+		t.Errorf("the grant after its session signed out = %d %.200s, want it refused", rec.Code, rec.Body)
 	}
 }
 

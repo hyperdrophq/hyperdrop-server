@@ -371,8 +371,9 @@ func TestAnOldGrantOnAnOpenShareRedirectsToThePlainPath(t *testing.T) {
 		t.Fatalf("remove password = %d %s", rec.Code, rec.Body)
 	}
 	rec := fileGet(t, h, old)
-	if rec.Code != 301 || rec.Header().Get("Location") != "/site/"+id+"/index.html" {
-		t.Fatalf("old grant on an open share = %d %q, want 301 to the plain path", rec.Code, rec.Header().Get("Location"))
+	if rec.Code != 302 || rec.Header().Get("Location") != "/site/"+id+"/index.html" || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("old grant on an open share = %d %q (Cache-Control %q), want an uncached 302 to the plain path",
+			rec.Code, rec.Header().Get("Location"), rec.Header().Get("Cache-Control"))
 	}
 }
 

@@ -190,40 +190,66 @@ func (h *handler) grantViews(v shareView, name string) bool {
 // it verifies as no grant cookie, hop token, access cookie or /site grant.
 const namedSiteScope = "site-named-grant|"
 
-// signNamedSiteGrant returns a named site grant, "<expUnix>.<hexMAC>", the
-// MAC over "site-named-grant|<grantGen>|<id>|<expUnix>|<passwordGen>": the
-// /site grant's shape, for a share whose links are off. It is the proof a
-// sandboxed page's subresources carry in their address when the page was
-// opened by a grant cookie, since they bring no cookie themselves. It is
-// bound to the share's grant generation, so taking named access away from
-// anyone ends it, and it opens non-page files only (siteNamedAsset).
-func (h *handler) signNamedSiteGrant(v shareView, exp time.Time) string {
+// namedSiteMark separates the expiry from the session id in a named site
+// grant: a letter no decimal number and no lowercase hex string holds.
+const namedSiteMark = "s"
+
+// signNamedSiteGrant returns a named site grant,
+// "<expUnix>s<sessionID>.<hexMAC>", the MAC over
+// "site-named-grant|<grantGen>|<id>|<expUnix>|<passwordGen>|<sessionID>",
+// for a share whose links are off. It is the proof a sandboxed page's
+// subresources carry in their address when the page was opened by the grant
+// cookie of web session sessionID, since they bring no cookie themselves.
+// It is bound to the share's grant generation and to that session, so it
+// ends when the cookie would (namedSiteGrantValid), and it opens non-page
+// files only (siteNamedAsset).
+func (h *handler) signNamedSiteGrant(v shareView, sessionID string, exp time.Time) string {
 	e := strconv.FormatInt(exp.Unix(), 10)
-	return e + "." + h.grantMAC(namedSiteScope, v.GrantGen, v.ID, e, strconv.Itoa(v.PasswordGen))
+	return e + namedSiteMark + sessionID + "." +
+		h.grantMAC(namedSiteScope, v.GrantGen, v.ID, e, strconv.Itoa(v.PasswordGen), sessionID)
 }
 
-// namedSiteGrantValid verifies a /site path segment as a named site grant
-// for v at its current generations, unexpired.
-func (h *handler) namedSiteGrantValid(value string, v shareView) bool {
-	e, mac, ok := strings.Cut(value, ".")
-	if !ok {
-		return false
+// namedSiteGrantSigned verifies a /site path segment as a named site grant
+// for v at its current generations, unexpired, by its signature alone, and
+// answers the session it names. It reads nothing.
+func (h *handler) namedSiteGrantSigned(value string, v shareView) (sessionID string, ok bool) {
+	head, mac, found := strings.Cut(value, ".")
+	if !found {
+		return "", false
+	}
+	e, session, found := strings.Cut(head, namedSiteMark)
+	if !found || !validSessionID(session) {
+		return "", false
 	}
 	if _, ok := unexpiredUnix(e); !ok {
-		return false
+		return "", false
 	}
-	want := h.grantMAC(namedSiteScope, v.GrantGen, v.ID, e, strconv.Itoa(v.PasswordGen))
-	return hmac.Equal([]byte(mac), []byte(want))
+	want := h.grantMAC(namedSiteScope, v.GrantGen, v.ID, e, strconv.Itoa(v.PasswordGen), session)
+	if !hmac.Equal([]byte(mac), []byte(want)) {
+		return "", false
+	}
+	return session, true
+}
+
+// namedSiteGrantValid reports whether a /site path segment is a named site
+// grant that holds now: one that verifies for v (namedSiteGrantSigned) and
+// whose session would still open v with its grant cookie (grantHolderViews:
+// the session live, the web client's switch on, its account viewing v). A
+// segment that does not verify costs no query.
+func (h *handler) namedSiteGrantValid(value string, v shareView) bool {
+	session, ok := h.namedSiteGrantSigned(value, v)
+	return ok && h.grantHolderViews(session, v)
 }
 
 // namedSiteGrantFor mints a named site grant for the request whose grant
-// cookie proved p: grantTTL long, and never longer than the cookie.
+// cookie proved p: for p's session, grantTTL long, and never longer than
+// the cookie.
 func (h *handler) namedSiteGrantFor(v shareView, p grantProof) string {
 	exp := time.Now().Add(grantTTL)
 	if p.exp.Before(exp) {
 		exp = p.exp
 	}
-	return h.signNamedSiteGrant(v, exp)
+	return h.signNamedSiteGrant(v, p.session, exp)
 }
 
 // grantExpiry is when a grant cookie minted at now from session sess ends:

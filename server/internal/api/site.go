@@ -242,13 +242,18 @@ func splitGrant(path string) (grant, rest string) {
 }
 
 // isGrantShaped reports whether seg is "<digits>.<64 hex>", the shape
-// signGrant emits.
+// signGrant emits, or "<digits>s<hex>.<64 hex>", the shape
+// signNamedSiteGrant emits.
 func isGrantShaped(seg string) bool {
 	dot := strings.IndexByte(seg, '.')
 	if dot < 1 || len(seg)-dot-1 != 64 {
 		return false
 	}
-	for _, c := range seg[:dot] {
+	exp, session, named := strings.Cut(seg[:dot], namedSiteMark)
+	if exp == "" || named && !validSessionID(session) {
+		return false
+	}
+	for _, c := range exp {
 		if c < '0' || c > '9' {
 			return false
 		}
@@ -329,12 +334,18 @@ func (h *handler) siteGate(w http.ResponseWriter, r *http.Request, v shareView) 
 			w.Header().Set("Referrer-Policy", "no-referrer")
 			return siteCtx{rel: rest, base: siteBase(v.ID, grant)}, false, false
 		}
+		// The answer is this reader's own, and its Location is a proof.
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
 		http.Redirect(w, r, siteRedirect(v.ID, h.namedSiteGrantFor(v, v.grant), rest, r.URL.RawQuery), http.StatusFound)
 		return sc, false, true
 	}
 	if v.PasswordHash == "" {
 		if grant != "" {
-			http.Redirect(w, r, sitePath(v.ID, rest), http.StatusMovedPermanently)
+			// Not a permanent move: the same address is served again once
+			// the share has a password or its links are off.
+			w.Header().Set("Cache-Control", "no-store")
+			http.Redirect(w, r, sitePath(v.ID, rest), http.StatusFound)
 			return sc, false, true
 		}
 		return siteCtx{rel: rest, base: siteBase(v.ID, "")}, false, false
