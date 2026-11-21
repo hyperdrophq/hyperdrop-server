@@ -37,6 +37,13 @@ func companyVolume(t *testing.T) (string, *metadb.DB) {
 	if _, err := db.CreateUser("anna", "anna-first-pw", metadb.RoleUser, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
+	// The login is on, so the account bound to it holds no password.
+	if err := db.TurnTeamsOn(true, nil, "dana", now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SetProviderEnabled(p.ID, true); err != nil {
+		t.Fatal(err)
+	}
 	if err := db.BindIdentity(metadb.Identity{ProviderID: p.ID, Subject: "U1", Username: "anna", Email: "anna@example.com"}, true, now); err != nil {
 		t.Fatal(err)
 	}
