@@ -316,11 +316,11 @@ func TestTwentyFourHoursOfUnknownPushesAdminsOnce(t *testing.T) {
 	s.fake.Down(true)
 	start := time.Now()
 	s.f.hd.recheckDue(context.Background(), start)
-	r.ahead = 23 * time.Hour
+	r.ahead.Store(int64(23 * time.Hour))
 	if sent := ofKind(r, r.pass(), pushKindLoginFailing); len(sent) != 0 {
 		t.Fatalf("pushed %d after 23 hours, want none before a day", len(sent))
 	}
-	r.ahead = 24*time.Hour + time.Minute
+	r.ahead.Store(int64(24*time.Hour + time.Minute))
 	sent := ofKind(r, r.pass(), pushKindLoginFailing)
 	if len(sent) != 1 || r.open(sent[0]).Tag != "entry-a" {
 		t.Fatalf("pushed %d, want one to the admin's device alone", len(sent))
@@ -343,7 +343,7 @@ func TestTwentyFourHoursOfUnknownPushesAdminsOnce(t *testing.T) {
 	}
 	s.fake.Down(true)
 	s.f.hd.recheckDue(context.Background(), start.Add(30*time.Hour))
-	r.ahead = 54*time.Hour + time.Minute
+	r.ahead.Store(int64(54*time.Hour + time.Minute))
 	if sent := ofKind(r, r.pass(), pushKindLoginFailing); len(sent) != 1 {
 		t.Fatalf("a new outage pushed %d, want one", len(sent))
 	}

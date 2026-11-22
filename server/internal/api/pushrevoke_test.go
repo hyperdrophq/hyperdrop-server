@@ -103,7 +103,7 @@ func TestARevokeWhileTheMacIsInUseIsRecordedNotPushed(t *testing.T) {
 	if err := r.hd.db.SetConsoleActivity(metadb.TokenHash(mac), nil); err != nil {
 		t.Fatal(err)
 	}
-	r.ahead = time.Hour
+	r.ahead.Store(int64(time.Hour))
 	if sent := r.pass(); len(sent) != 0 {
 		t.Fatal("the revoke the Mac announced was pushed once the Mac went idle")
 	}
@@ -207,7 +207,7 @@ func TestAnAbsenceReplaysNoRevokeAndNoDomainChange(t *testing.T) {
 	r.hd.push.sweep(context.Background())
 	revoked = []metadb.RevokedSource{{ShareID: "d1", ShareName: "Holiday", Source: "video", At: time.Now()}}
 	facts.LastError = "write DNS: budget"
-	r.ahead = pushAbsence + time.Minute
+	r.ahead.Store(int64(pushAbsence + time.Minute))
 	back := r.restart()
 	seams(back)
 	if sent := r.passOf(back); len(sent) != 0 {
@@ -228,7 +228,7 @@ func TestAnUnrecordedDomainKeepsTheAbsence(t *testing.T) {
 	r := newPushRig(t)
 	facts := domainconn.Facts{Configured: true, LastUpdate: time.Now().Unix()}
 	r.hd.push.sweep(context.Background())
-	r.ahead = pushAbsence + time.Minute
+	r.ahead.Store(int64(pushAbsence + time.Minute))
 	back := r.restart()
 	back.domain = func() (domainconn.Facts, string) { return facts, "" }
 	write := back.setState
@@ -255,7 +255,7 @@ func TestTheHeartbeatWaitsForEveryOwnerAfterAnAbsence(t *testing.T) {
 	r := newPushRig(t)
 	r.hd.push.sweep(context.Background())
 	before, _, _ := r.hd.db.PushState(pushStateServer, pushStateAlive)
-	r.ahead = pushAbsence + time.Minute
+	r.ahead.Store(int64(pushAbsence + time.Minute))
 	back := r.restart()
 	back.revoked = func(string) ([]metadb.RevokedSource, error) { return nil, errInjected }
 	back.sweep(context.Background())
@@ -280,12 +280,12 @@ func TestARecurringFailureIsLoggedOncePerInterval(t *testing.T) {
 	p := r.hd.push
 	p.logEvery("k", "push: test %d", 1)
 	first := p.logged["k"]
-	r.ahead = pushLogEvery / 2
+	r.ahead.Store(int64(pushLogEvery / 2))
 	p.logEvery("k", "push: test %d", 2)
 	if p.logged["k"] != first {
 		t.Fatal("logged again inside the interval")
 	}
-	r.ahead = pushLogEvery + time.Second
+	r.ahead.Store(int64(pushLogEvery + time.Second))
 	p.logEvery("k", "push: test %d", 3)
 	if p.logged["k"] == first {
 		t.Fatal("not logged again after the interval")

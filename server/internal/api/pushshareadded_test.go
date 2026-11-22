@@ -304,7 +304,7 @@ func TestANoticeForAShareNoLongerViewedIsDropped(t *testing.T) {
 func TestAStaleNoticeIsDroppedUnsent(t *testing.T) {
 	r := newShareRig(t)
 	r.grant("alice", true, grantTo("bob", metadb.Rights{}))
-	r.ahead = shareNoticeMaxAge + time.Minute
+	r.ahead.Store(int64(shareNoticeMaxAge + time.Minute))
 	if sent := r.passShared(); len(sent) != 0 || r.owed() != 0 {
 		t.Fatalf("a stale notice: sent %d, owed %d", len(sent), r.owed())
 	}
@@ -355,7 +355,7 @@ func TestWhoAnnouncesIsDecidedAtTheNoticesTime(t *testing.T) {
 	now := time.Now()
 	r.desktop("bob", "1.9.0", now.Add(-10*time.Minute), now.Add(later))
 	r.grant("alice", true, grantTo("bob", metadb.Rights{}))
-	r.ahead = later
+	r.ahead.Store(int64(later))
 	if got := r.byTag(r.passShared()); len(got["entry-bob"]) != 1 {
 		t.Fatalf("a computer idle at the notice's time but in use at the pass held it back: %+v", got)
 	}
@@ -363,7 +363,7 @@ func TestWhoAnnouncesIsDecidedAtTheNoticesTime(t *testing.T) {
 	r = newShareRig(t)
 	r.desktop("bob", "1.9.0", time.Now())
 	r.grant("alice", true, grantTo("bob", metadb.Rights{}))
-	r.ahead = later
+	r.ahead.Store(int64(later))
 	if sent := r.passShared(); len(sent) != 0 || r.owed() != 0 {
 		t.Fatalf("a computer in use at the notice's time but idle at the pass: sent %d, owed %d", len(sent), r.owed())
 	}

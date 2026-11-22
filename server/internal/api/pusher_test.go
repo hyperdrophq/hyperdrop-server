@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -48,8 +49,8 @@ type pushRig struct {
 	hd     *handler
 	relay  *fakeRelay
 	phone  *ecdh.PrivateKey
-	tok    string // alice's phone token
-	ahead  time.Duration
+	tok    string       // alice's phone token
+	ahead  atomic.Int64 // nanoseconds; push passes read it while a test moves it
 	claims []inboxannounce.Claim
 }
 
@@ -67,7 +68,7 @@ func newPushRig(t *testing.T) *pushRig {
 // adopt points p at the rig's relay, clock and claims.
 func (r *pushRig) adopt(p *pusher) {
 	p.relay = r.relay
-	p.now = func() time.Time { return time.Now().Add(r.ahead) }
+	p.now = func() time.Time { return time.Now().Add(time.Duration(r.ahead.Load())) }
 	p.incoming = func(string) []inboxannounce.Claim { return r.claims }
 }
 
@@ -146,7 +147,7 @@ func TestADeliveryIsPushedOnceAfterTheQuietWindow(t *testing.T) {
 	if !r.hd.push.waiting() {
 		t.Fatal("a delivery inside its quiet window is not waiting on the clock")
 	}
-	r.ahead = inboxannounce.QuietWindow + time.Second
+	r.ahead.Store(int64(inboxannounce.QuietWindow + time.Second))
 	sent := r.pass()
 	if len(sent) != 1 {
 		t.Fatalf("sent %d, want 1", len(sent))
@@ -175,7 +176,7 @@ func TestOneFileIsNamedAndTwoSendersAreTwoPushes(t *testing.T) {
 	r.pass()
 	r.arrive(id, "brief-v2.docx", "s1")
 	r.arrive(id, "scan.pdf", "s2")
-	r.ahead = inboxannounce.QuietWindow + time.Second
+	r.ahead.Store(int64(inboxannounce.QuietWindow + time.Second))
 	sent := r.pass()
 	if len(sent) != 2 {
 		t.Fatalf("sent %d, want one per sender", len(sent))
@@ -213,14 +214,14 @@ func TestAFirstRegistrationReplaysNothing(t *testing.T) {
 	}
 	id := r.inbox("Box")
 	r.arrive(id, "old.pdf", "s1")
-	r.ahead = time.Hour
+	r.ahead.Store(int64(time.Hour))
 	r.pass() // nobody registered: nothing evaluated, nothing remembered
 	r.register(r.tok, "entry-1")
 	if sent := r.pass(); len(sent) != 0 {
 		t.Fatalf("a phone registering later received %d old deliveries", len(sent))
 	}
 	r.arrive(id, "new.pdf", "s2")
-	r.ahead = time.Hour + inboxannounce.QuietWindow
+	r.ahead.Store(int64(time.Hour + inboxannounce.QuietWindow))
 	if sent := r.pass(); len(sent) != 1 || r.open(sent[0]).Body != "Received new.pdf" {
 		t.Fatalf("the first new delivery after registering: %d", len(sent))
 	}
@@ -245,7 +246,7 @@ func TestASuspendedOrExpiredOwnerIsPushedNothing(t *testing.T) {
 				t.Fatal(err)
 			}
 			r.arrive(id, "while-off.pdf", "s1")
-			r.ahead = inboxannounce.QuietWindow + time.Second
+			r.ahead.Store(int64(inboxannounce.QuietWindow + time.Second))
 			if sent := r.pass(); len(sent) != 0 {
 				t.Fatalf("pushed %d to an account that is %s", len(sent), c.name)
 			}
@@ -256,7 +257,7 @@ func TestASuspendedOrExpiredOwnerIsPushedNothing(t *testing.T) {
 				t.Fatalf("re-enabling replayed %d deliveries made while %s", len(sent), c.name)
 			}
 			r.arrive(id, "after.pdf", "s2")
-			r.ahead = 2 * (inboxannounce.QuietWindow + time.Second)
+			r.ahead.Store(int64(2 * (inboxannounce.QuietWindow + time.Second)))
 			if sent := r.pass(); len(sent) != 1 || r.open(sent[0]).Body != "Received after.pdf" {
 				t.Fatalf("after re-enabling: %d", len(sent))
 			}
@@ -279,7 +280,7 @@ func TestAnAccountThatUnregistersIsForgottenAtOnce(t *testing.T) {
 		t.Fatal("an account with no device kept its memory past the next pass")
 	}
 	r.arrive(id, "while-off.pdf", "s1")
-	r.ahead = time.Hour
+	r.ahead.Store(int64(time.Hour))
 	r.pass()
 	r.register(r.tok, "entry-1")
 	if sent := r.pass(); len(sent) != 0 {
@@ -292,7 +293,7 @@ func TestARestartPushesNothingTwice(t *testing.T) {
 	id := r.inbox("Box")
 	r.hd.push.sweep(context.Background())
 	r.arrive(id, "a.pdf", "s1")
-	r.ahead = inboxannounce.QuietWindow + time.Second
+	r.ahead.Store(int64(inboxannounce.QuietWindow + time.Second))
 	if sent := r.pass(); len(sent) != 1 {
 		t.Fatalf("sent %d", len(sent))
 	}
@@ -311,7 +312,7 @@ func TestAShortRestartStillAnnouncesWhatArrivedMeanwhile(t *testing.T) {
 	id := r.inbox("Box")
 	r.hd.push.sweep(context.Background())
 	r.arrive(id, "a.pdf", "s1") // lands while the process is down
-	r.ahead = pushSweep
+	r.ahead.Store(int64(pushSweep))
 	restarted := r.restart()
 	if sent := r.passOf(restarted); len(sent) != 1 || r.open(sent[0]).Body != "Received a.pdf" {
 		t.Fatalf("after a short restart: %d", len(sent))
@@ -326,13 +327,13 @@ func TestAPusherBackFromALongAbsenceReplaysNothing(t *testing.T) {
 	// arrivals land that this pusher never saw.
 	r.arrive(id, "while-away-1.pdf", "s1")
 	r.arrive(id, "while-away-2.pdf", "s2")
-	r.ahead = pushAbsence + time.Minute
+	r.ahead.Store(int64(pushAbsence + time.Minute))
 	back := r.restart()
 	if sent := r.passOf(back); len(sent) != 0 {
 		t.Fatalf("back from a long absence, pushed %d old deliveries", len(sent))
 	}
 	r.arrive(id, "new.pdf", "s3")
-	r.ahead += inboxannounce.QuietWindow + time.Second
+	r.ahead.Add(int64(inboxannounce.QuietWindow + time.Second))
 	if sent := r.passOf(back); len(sent) != 1 || r.open(sent[0]).Body != "Received new.pdf" {
 		t.Fatalf("the first delivery after coming back: %d", len(sent))
 	}
@@ -351,13 +352,13 @@ func TestAnUploadInFlightHoldsItsSendersDelivery(t *testing.T) {
 	r.pass()
 	r.arrive(id, "a.pdf", "s1")
 	r.claims = []inboxannounce.Claim{{Name: "b.pdf", By: "s1"}}
-	r.ahead = inboxannounce.QuietWindow + time.Second
+	r.ahead.Store(int64(inboxannounce.QuietWindow + time.Second))
 	if sent := r.pass(); len(sent) != 0 {
 		t.Fatal("pushed while the sender was still uploading")
 	}
 	r.claims = nil
 	r.arrive(id, "b.pdf", "s1")
-	r.ahead = 2*inboxannounce.QuietWindow + time.Second
+	r.ahead.Store(int64(2*inboxannounce.QuietWindow + time.Second))
 	if sent := r.pass(); len(sent) != 1 || r.open(sent[0]).Body != "Received 2 files" {
 		t.Fatalf("after the upload: %d", len(sent))
 	}
@@ -374,7 +375,7 @@ func TestAMutedKindIsNeverSentToThatDevice(t *testing.T) {
 	id := r.inbox("Box")
 	r.pass()
 	r.arrive(id, "a.pdf", "s1")
-	r.ahead = inboxannounce.QuietWindow + time.Second
+	r.ahead.Store(int64(inboxannounce.QuietWindow + time.Second))
 	sent := r.pass()
 	if len(sent) != 1 || r.open(sent[0]).Tag != "entry-2" {
 		t.Fatalf("sent %d (want only the unmuted device)", len(sent))
@@ -393,7 +394,7 @@ func TestEveryRegisteredDeviceIsSentTo(t *testing.T) {
 	id := r.inbox("Box")
 	r.pass()
 	r.arrive(id, "a.pdf", "s1")
-	r.ahead = inboxannounce.QuietWindow + time.Second
+	r.ahead.Store(int64(inboxannounce.QuietWindow + time.Second))
 	tags := map[string]bool{}
 	for _, m := range r.pass() {
 		tags[r.open(m).Tag] = true
@@ -411,7 +412,7 @@ func TestAnInboxThatDoesNotNotifyStaysQuiet(t *testing.T) {
 	}
 	r.pass()
 	r.arrive(id, "a.pdf", "s1")
-	r.ahead = inboxannounce.QuietWindow + time.Second
+	r.ahead.Store(int64(inboxannounce.QuietWindow + time.Second))
 	if sent := r.pass(); len(sent) != 0 {
 		t.Fatal("a muted inbox pushed")
 	}
@@ -434,14 +435,14 @@ func TestADeliveryWhileTheMacIsInUseIsSettledNotHeld(t *testing.T) {
 	id := r.inbox("Box")
 	r.pass()
 	r.arrive(id, "a.pdf", "s1")
-	r.ahead = inboxannounce.QuietWindow + time.Second
+	r.ahead.Store(int64(inboxannounce.QuietWindow + time.Second))
 	if sent := r.pass(); len(sent) != 0 {
 		t.Fatal("pushed while the Mac was in use")
 	}
 	if err := r.hd.db.SetConsoleActivity(h, nil); err != nil {
 		t.Fatal(err)
 	}
-	r.ahead = time.Hour
+	r.ahead.Store(int64(time.Hour))
 	if sent := r.pass(); len(sent) != 0 {
 		t.Fatal("the delivery the Mac announced was pushed once the Mac went idle")
 	}
@@ -453,7 +454,7 @@ func TestARelayOutageKeepsTheRegistration(t *testing.T) {
 	id := r.inbox("Box")
 	r.pass()
 	r.arrive(id, "a.pdf", "s1")
-	r.ahead = inboxannounce.QuietWindow + time.Second
+	r.ahead.Store(int64(inboxannounce.QuietWindow + time.Second))
 	if sent := r.pass(); len(sent) != 1 {
 		t.Fatalf("sent %d", len(sent))
 	}
@@ -468,7 +469,7 @@ func TestAGoneHandleIsDropped(t *testing.T) {
 	id := r.inbox("Box")
 	r.pass()
 	r.arrive(id, "a.pdf", "s1")
-	r.ahead = inboxannounce.QuietWindow + time.Second
+	r.ahead.Store(int64(inboxannounce.QuietWindow + time.Second))
 	r.pass()
 	if _, ok, _ := r.hd.db.PushOf(metadb.TokenHash(r.tok)); ok {
 		t.Fatal("a handle the relay called gone is still registered")
@@ -484,7 +485,7 @@ func TestARegistrationWithAnotherRelayIsSkipped(t *testing.T) {
 	id := r.inbox("Box")
 	r.pass()
 	r.arrive(id, "a.pdf", "s1")
-	r.ahead = inboxannounce.QuietWindow + time.Second
+	r.ahead.Store(int64(inboxannounce.QuietWindow + time.Second))
 	if sent := r.pass(); len(sent) != 0 {
 		t.Fatal("sent through a registration made with another relay")
 	}
@@ -530,7 +531,7 @@ func TestAFailedStateWriteSendsNothingAndNeverRepeats(t *testing.T) {
 	id := r.inbox("Box")
 	r.pass()
 	r.arrive(id, "a.pdf", "s1")
-	r.ahead = inboxannounce.QuietWindow + time.Second
+	r.ahead.Store(int64(inboxannounce.QuietWindow + time.Second))
 	write := r.hd.push.setState
 	r.hd.push.setState = func(string, string, string) error { return errInjected }
 	for i := range 3 {
@@ -552,7 +553,7 @@ func TestAnUnreadableCountHoldsTheDeliveryRatherThanSendingZero(t *testing.T) {
 	id := r.inbox("Box")
 	r.pass()
 	r.arrive(id, "a.pdf", "s1")
-	r.ahead = inboxannounce.QuietWindow + time.Second
+	r.ahead.Store(int64(inboxannounce.QuietWindow + time.Second))
 	count := r.hd.push.unseenOf
 	r.hd.push.unseenOf = func(string) (int, error) { return 0, errInjected }
 	if sent := r.pass(); len(sent) != 0 {
@@ -580,7 +581,7 @@ func TestAnOwnerNotRecordedAfterAnAbsenceStaysUnknown(t *testing.T) {
 	r.hd.push.sweep(context.Background())
 	r.arrive(box, "away-a.pdf", "s1")
 	r.arrive(bobBox.ID, "away-b.pdf", "s1")
-	r.ahead = pushAbsence + time.Minute
+	r.ahead.Store(int64(pushAbsence + time.Minute))
 	back := r.restart()
 	write := back.setState
 	back.setState = func(owner, kind, value string) error {
@@ -604,7 +605,7 @@ func TestAnOwnerNotRecordedAfterAnAbsenceStaysUnknown(t *testing.T) {
 	}
 	r.arrive(box, "new-a.pdf", "s2")
 	r.arrive(bobBox.ID, "new-b.pdf", "s2")
-	r.ahead += inboxannounce.QuietWindow + time.Second
+	r.ahead.Add(int64(inboxannounce.QuietWindow + time.Second))
 	bodies := map[string]bool{}
 	for _, m := range r.passOf(back) {
 		bodies[r.open(m).Body] = true

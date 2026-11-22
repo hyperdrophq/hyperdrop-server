@@ -250,7 +250,7 @@ func TestASignInTheRelayRefusedIsNotSentAgain(t *testing.T) {
 		t.Fatalf("sent %d", len(sent))
 	}
 	r.relay.answer = nil
-	r.ahead += signInRetryMost
+	r.ahead.Add(int64(signInRetryMost))
 	if sent := r.sweep(); len(sent) != 0 {
 		t.Fatalf("the sweep sent a refused sign-in again: %d", len(sent))
 	}
@@ -292,12 +292,12 @@ func TestASignInTheRelayDidNotAnswerIsSentAgainOnTheSweep(t *testing.T) {
 			if sent := r.sweep(); len(sent) != 0 {
 				t.Fatalf("the sweep sent %d before the wait passed", len(sent))
 			}
-			r.ahead += signInRetryFirst
+			r.ahead.Add(int64(signInRetryFirst))
 			sent := r.sweep()
 			if len(sent) != 1 || r.open(sent[0]).TokenID != s.TokenID {
 				t.Fatalf("the sweep after the wait sent %d, want the owed sign-in once", len(sent))
 			}
-			r.ahead += signInRetryMost
+			r.ahead.Add(int64(signInRetryMost))
 			if sent := r.sweep(); len(sent) != 0 {
 				t.Fatalf("a sign-in the relay took was sent again: %d", len(sent))
 			}
@@ -317,19 +317,19 @@ func TestOwedSignInsBackOffWithinTheWindow(t *testing.T) {
 	r.relay.answer = func(pushrelay.Message) error { return &pushrelay.Error{Status: 503} }
 	u, _, s := r.signedInComputer("Office PC")
 	r.announce(u, s)
-	r.ahead += signInRetryFirst
+	r.ahead.Add(int64(signInRetryFirst))
 	if sent := r.sweep(); len(sent) != 1 {
 		t.Fatalf("second try sent %d", len(sent))
 	}
-	r.ahead += signInRetryFirst
+	r.ahead.Add(int64(signInRetryFirst))
 	if sent := r.sweep(); len(sent) != 0 {
 		t.Fatalf("the third try came %v after the second, before its doubled wait", signInRetryFirst)
 	}
-	r.ahead += signInRetryFirst
+	r.ahead.Add(int64(signInRetryFirst))
 	if sent := r.sweep(); len(sent) != 1 {
 		t.Fatalf("third try sent %d", len(sent))
 	}
-	r.ahead += signinannounce.Window
+	r.ahead.Add(int64(signinannounce.Window))
 	if sent := r.sweep(); len(sent) != 0 {
 		t.Fatalf("a sign-in past the window was sent: %d", len(sent))
 	}
@@ -358,7 +358,7 @@ func TestASignInRetryGoesOnlyToTheUnansweredDevices(t *testing.T) {
 		t.Fatalf("first send reached %d devices, want 2", len(sent))
 	}
 	r.relay.answer = nil
-	r.ahead += signInRetryFirst
+	r.ahead.Add(int64(signInRetryFirst))
 	sent := r.sweep()
 	if len(sent) != 1 || r.open(sent[0]).Tag != "entry-2" {
 		t.Fatalf("the retry sent %d, want the tablet alone", len(sent))
@@ -383,7 +383,7 @@ func TestASignInToAGoneDeviceIsFinished(t *testing.T) {
 	}
 	r.relay.answer = nil
 	r.register(r.tok, "entry-1")
-	r.ahead += signInRetryMost
+	r.ahead.Add(int64(signInRetryMost))
 	if sent := r.sweep(); len(sent) != 0 {
 		t.Fatalf("a sign-in to a gone device was sent again: %d", len(sent))
 	}
