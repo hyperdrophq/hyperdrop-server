@@ -564,12 +564,6 @@ func (db *DB) PendingCredentials(id string) (PendingCredentials, error) {
 		PendingWorkspace{j.TeamID, j.TeamName, j.EnterpriseID, j.EnterpriseName}, fromNS(j.At)}, nil
 }
 
-// DropPendingCredentials discards the credentials waiting for the
-// administrator.
-func (db *DB) DropPendingCredentials(id string) error {
-	return db.updateProvider(id, `UPDATE login_providers SET pending_credentials_sealed = NULL WHERE id = ?`, id)
-}
-
 // SetNeedsRedirect records the redirect address the administrators were
 // told the provider's app must be given; "" clears it.
 func (db *DB) SetNeedsRedirect(id, url string) error {

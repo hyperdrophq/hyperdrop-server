@@ -189,9 +189,11 @@ func membershipUnknown(p metadb.LoginProvider) error {
 // memberAtYes is the membership check of a yes for the person id at the
 // login p: nothing is asked when the last answer about them is a member's,
 // less than deviceRecheckAge old; otherwise the directory is asked now. A
-// member's answer is recorded (metadb.RecordCheck) and answers nil; a
-// directory that does not answer is membershipUnknown with silent set
-// (logged), and anyone else no-access, not-a-member.
+// member's answer is recorded (recordMember) and answers nil; a directory
+// that does not answer, or answers no status, is membershipUnknown with
+// silent set (logged), and anyone else no-access, not-a-member. memberNow
+// asks the same directory at the other steps of a sign-in and reads no
+// status as not a member.
 func (h *handler) memberAtYes(ctx context.Context, roster companylogin.Roster, p metadb.LoginProvider, id metadb.Identity,
 	now time.Time) (silent bool, err error) {
 	if id.LastCheckAt != nil && id.LastCheck == string(companylogin.StatusMember) && now.Sub(*id.LastCheckAt) < deviceRecheckAge {
@@ -202,9 +204,7 @@ func (h *handler) memberAtYes(ctx context.Context, roster companylogin.Roster, p
 	status, err := roster.Check(ctx, companylogin.Identity{Subject: id.Subject})
 	switch status {
 	case companylogin.StatusMember:
-		if err := h.db.RecordCheck(p.ID, id.Subject, string(status), false, now); err != nil && !errors.Is(err, metadb.ErrNoSuchIdentity) {
-			log.Printf("company login %s: recording the membership checked at an app's sign-in: %v", p.ID, err)
-		}
+		h.recordMember(p.ID, id.Subject, now)
 		return false, nil
 	case companylogin.StatusUnknown, "":
 		log.Printf("company login %s: the directory did not answer at an app's sign-in: %v", p.ID, err)

@@ -5,7 +5,6 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
-	"log"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -483,11 +482,12 @@ var (
 )
 
 // codeSignInOn reports whether the administrator allows sign-in by typed
-// code. A setting that cannot be read is logged and reads as off.
+// code. A setting that cannot be read reads as off, and is logged as
+// readSwitch logs it.
 func (h *handler) codeSignInOn() bool {
 	on, err := h.db.CodeSignInOn()
-	if err != nil {
-		log.Printf("browser sign-in: reading the typed-code switch: %v; sign-in by typed code reads as off", err)
+	if noteSwitchRead(err, &h.codeSignInUnread, "browser sign-in", "the typed-code switch",
+		"sign-in by typed code reads as off") != nil {
 		return false
 	}
 	return on

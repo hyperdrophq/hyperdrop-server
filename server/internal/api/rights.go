@@ -95,48 +95,53 @@ func (h *handler) shareFor(id string, u metadb.User, need shareRight,
 	if v.Owner == u.Username {
 		return v, shareAccess{Access: ownerAccess, Caller: u, OwnerUser: u}, nil
 	}
-	a, owner, err := h.granteeAccess(v, u.Username)
+	a, err := h.granteeAccess(v, u.Username)
 	if err != nil {
 		return shareView{}, shareAccess{}, err
 	}
-	acc := shareAccess{Access: a, Caller: u, OwnerUser: owner}
+	acc := shareAccess{Access: a, Caller: u}
 	if !acc.has(need) {
 		return shareView{}, shareAccess{}, metadb.ErrNotAllowed
 	}
+	owner, err := h.db.User(v.Owner)
+	if errors.Is(err, metadb.ErrUserNotFound) {
+		return shareView{}, shareAccess{}, metadb.ErrNotFound
+	}
+	if err != nil {
+		return shareView{}, shareAccess{}, err
+	}
+	acc.OwnerUser = owner
 	return v, acc, nil
 }
 
 // granteeAccess is the one rule for what account name, who is not v's
-// owner, holds on v, and the owner's account: the union of the grants that
-// reach name while Teams is on (metadb.AccessOf), and nothing (ErrNotFound)
-// when no grant gives View, when the share has expired or is a Receive
-// Inbox, or when its owner's account is suspended, expired or gone. Every
-// door a grantee comes through asks it: the share routes (shareFor), and a
-// grantee's bearer, download ticket and grant cookie on the public routes
-// (views), and the shareAdded push before it names the share (granteeAccessIn).
-func (h *handler) granteeAccess(v shareView, name string) (metadb.Access, metadb.User, error) {
+// owner, holds on v: the union of the grants that reach name while Teams is
+// on (metadb.AccessStanding), and nothing (ErrNotFound) when no grant gives
+// View, when the share has expired or is a Receive Inbox, or when its
+// owner's account is suspended, expired or gone. Every door a grantee comes
+// through asks it: the share routes (shareFor), a grantee's bearer,
+// download ticket and grant cookie on the public routes (views), the
+// shareAdded push before it names the share (granteeAccessIn), and the
+// grantee feed for each share it answers (grantAllows).
+func (h *handler) granteeAccess(v shareView, name string) (metadb.Access, error) {
 	return granteeAccessIn(h.db, v, name, time.Now())
 }
 
 // granteeAccessIn is granteeAccess read from db and judged at now.
-func granteeAccessIn(db *metadb.DB, v shareView, name string, now time.Time) (metadb.Access, metadb.User, error) {
-	a, err := db.AccessOf(v.ID, name)
-	switch {
-	case err != nil:
-		return metadb.Access{}, metadb.User{}, err
-	case !a.View || v.Inbox || v.ExpiredAt(now):
-		return metadb.Access{}, metadb.User{}, metadb.ErrNotFound
+func granteeAccessIn(db *metadb.DB, v shareView, name string, now time.Time) (metadb.Access, error) {
+	a, err := db.AccessStanding(v.ID, name, now)
+	if err != nil {
+		return metadb.Access{}, err
 	}
-	owner, err := db.User(v.Owner)
-	switch {
-	case errors.Is(err, metadb.ErrUserNotFound):
-		return metadb.Access{}, metadb.User{}, metadb.ErrNotFound
-	case err != nil:
-		return metadb.Access{}, metadb.User{}, err
-	case !owner.Active(now):
-		return metadb.Access{}, metadb.User{}, metadb.ErrNotFound
+	return grantAllows(v, a, now)
+}
+
+// grantAllows is granteeAccess's judgement of a, read for v at now.
+func grantAllows(v shareView, a metadb.GranteeAccess, now time.Time) (metadb.Access, error) {
+	if !a.View || v.Inbox || v.ExpiredAt(now) || !a.OwnerStands {
+		return metadb.Access{}, metadb.ErrNotFound
 	}
-	return a, owner, nil
+	return a.Access, nil
 }
 
 // views reports whether account name may view share v, and whether as its
@@ -146,7 +151,7 @@ func (h *handler) views(v shareView, name string) (owner, ok bool) {
 	if v.Owner == name {
 		return true, true
 	}
-	if _, _, err := h.granteeAccess(v, name); err != nil {
+	if _, err := h.granteeAccess(v, name); err != nil {
 		if !errors.Is(err, metadb.ErrNotFound) {
 			log.Printf("share %s: reading %s's access: %v", v.ID, name, err)
 		}

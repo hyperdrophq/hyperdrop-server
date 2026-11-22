@@ -80,61 +80,53 @@ func queryPeople(tx *sql.Tx, query string, args ...any) ([]Person, error) {
 	return out, err
 }
 
-// Sees reports whether viewer sees the account other: viewer is an
-// administrator, or the two share an enabled group. It checks neither that
-// other is an account nor that it can sign in, so an administrator "sees"
-// any name; a caller deciding whom a person may grant to uses
-// VisiblePerson.
-func (db *DB) Sees(viewer User, other string) (ok bool, err error) {
-	err = db.read(func(tx *sql.Tx) error { ok, err = seesTx(tx, viewer, other); return err })
-	return ok, err
-}
-
-// seesTx is Sees inside the caller's transaction.
+// seesTx reports whether viewer sees the account other inside the caller's
+// transaction: viewer is an administrator, or the two share an enabled
+// group. It checks neither that other is an account nor that it can sign
+// in, so an administrator "sees" any name; a caller deciding whom a person
+// may grant to uses VisiblePerson.
 func seesTx(tx *sql.Tx, viewer User, other string) (ok bool, err error) {
 	err = tx.QueryRow(`SELECT `+teamsLive+` AND (? OR `+seenOf("?")+`)`,
 		teamsKey(), viewer.IsAdmin(), viewer.Username, other).Scan(&ok)
 	return ok, err
 }
 
-// SeesGroup reports whether viewer may name the group, which is what
-// granting to it needs: an administrator any group, anyone else an enabled
-// group they belong to.
-func (db *DB) SeesGroup(viewer User, groupID string) (ok bool, err error) {
-	err = db.read(func(tx *sql.Tx) error { ok, err = seesGroupTx(tx, viewer, groupID); return err })
-	return ok, err
-}
-
-// seesGroupTx is SeesGroup inside the caller's transaction.
+// seesGroupTx reports whether viewer may name the group inside the caller's
+// transaction, which is what granting to it needs: an administrator any
+// group, anyone else an enabled group they belong to.
 func seesGroupTx(tx *sql.Tx, viewer User, groupID string) (ok bool, err error) {
-	err = tx.QueryRow(`SELECT `+teamsLive+` AND EXISTS (SELECT 1 FROM groups g WHERE g.id = ?
-		AND (? OR (g.enabled = 1 AND EXISTS (SELECT 1 FROM group_members m WHERE m.group_id = g.id AND m.username = ?))))`,
+	err = tx.QueryRow(`SELECT `+teamsLive+` AND `+seesGroupCond("?"),
 		teamsKey(), groupID, viewer.IsAdmin(), viewer.Username).Scan(&ok)
 	return ok, err
 }
 
-// SeenAmong answers which of the accounts users viewer sees (Sees) and which
-// of the groups viewer may name (SeesGroup), read in one transaction with
-// the statements those two run. An account is seen when it shares an
-// enabled group with viewer (an administrator sees anyone), whether or not
-// it can sign in; the picker (People, VisiblePerson) additionally leaves
-// out accounts that cannot sign in.
+// seesGroupCond is seesGroupTx's condition for the group id the SQL
+// expression group names; its placeholders are the group (when group is
+// one), whether the viewer is an administrator, and the viewer.
+func seesGroupCond(group string) string {
+	return `EXISTS (SELECT 1 FROM groups g WHERE g.id = ` + group + `
+		AND (? OR (g.enabled = 1 AND EXISTS (SELECT 1 FROM group_members m WHERE m.group_id = g.id AND m.username = ?))))`
+}
+
+// SeenAmong answers which of the accounts users viewer sees (seesTx) and
+// which of the groups viewer may name (seesGroupTx), read in one
+// transaction, one statement for the accounts and one for the groups. An
+// account is seen when it shares an enabled group with viewer (an
+// administrator sees anyone), whether or not it can sign in; the picker
+// (People, VisiblePerson) additionally leaves out accounts that cannot sign
+// in.
 func (db *DB) SeenAmong(viewer User, users, groups []string) (seenUsers, seenGroups map[string]bool, err error) {
 	seenUsers, seenGroups = map[string]bool{}, map[string]bool{}
 	err = db.read(func(tx *sql.Tx) error {
-		for _, u := range users {
-			ok, err := seesTx(tx, viewer, u)
-			if err != nil {
+		if len(users) > 0 {
+			if err := scanSeen(tx, seenUsers, `SELECT j.value, `+teamsLive+` AND (? OR `+seenOf("j.value")+`)
+				FROM json_each(?) j`, teamsKey(), viewer.IsAdmin(), viewer.Username, idSet(users)); err != nil {
 				return err
 			}
-			seenUsers[u] = ok
 		}
-		for _, g := range groups {
-			ok, err := seesGroupTx(tx, viewer, g)
-			if err != nil {
-				return err
-			}
-			seenGroups[g] = ok
+		if len(groups) > 0 {
+			return scanSeen(tx, seenGroups, `SELECT j.value, `+teamsLive+` AND `+seesGroupCond("j.value")+`
+				FROM json_each(?) j`, teamsKey(), viewer.IsAdmin(), viewer.Username, idSet(groups))
 		}
 		return nil
 	})
@@ -142,6 +134,23 @@ func (db *DB) SeenAmong(viewer User, users, groups []string) (seenUsers, seenGro
 		return nil, nil, err
 	}
 	return seenUsers, seenGroups, nil
+}
+
+// scanSeen runs query, whose rows are (name, seen), into into.
+func scanSeen(tx *sql.Tx, into map[string]bool, query string, args ...any) error {
+	rows, err := tx.Query(query, args...)
+	if err != nil {
+		return err
+	}
+	return eachRow(rows, func() error {
+		var name string
+		var ok bool
+		if err := rows.Scan(&name, &ok); err != nil {
+			return err
+		}
+		into[name] = ok
+		return nil
+	})
 }
 
 // VisiblePerson answers the account name as viewer sees it, when it can
@@ -177,7 +186,7 @@ func visiblePersonTx(tx *sql.Tx, viewer User, name string, now time.Time) (Perso
 // People answers what viewer may pick whose username, display name or group
 // name starts with q, ignoring case: the accounts viewer sees that can sign
 // in, never viewer itself, by username, and the groups viewer may grant to
-// (SeesGroup), Everyone first then by name; at most limit of each, and never
+// (seesGroupTx), Everyone first then by name; at most limit of each, and never
 // more than 50.
 func (db *DB) People(viewer User, q string, limit int) (people []Person, groups []Group, err error) {
 	if limit <= 0 || limit > peopleLimit {

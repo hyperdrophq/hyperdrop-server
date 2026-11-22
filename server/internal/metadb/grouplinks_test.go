@@ -61,8 +61,8 @@ func TestSetGroupMembersAnswersTheDifference(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if added != 1 || removed != 1 {
-		t.Fatalf("added %d removed %d, want 1 and 1", added, removed)
+	if !slices.Equal(added, []string{"carol"}) || !slices.Equal(removed, []string{"alice"}) {
+		t.Fatalf("added %v removed %v, want carol and alice", added, removed)
 	}
 	if got := memberNames(t, db, g.ID); !slices.Equal(got, []string{"bob", "carol"}) {
 		t.Fatalf("members = %v", got)
@@ -91,8 +91,8 @@ func TestSetGroupMembersAnswersTheDifference(t *testing.T) {
 
 	head = journalHead(t, db)
 	added, removed, err = db.SyncGroupMembers(g.ID, p.ID, "T1/S1", []string{"carol", "bob"}, later.Add(time.Hour))
-	if err != nil || added != 0 || removed != 0 {
-		t.Fatalf("the same members again = %d, %d, %v; want nothing written", added, removed, err)
+	if err != nil || len(added) != 0 || len(removed) != 0 {
+		t.Fatalf("the same members again = %v, %v, %v; want nothing written", added, removed, err)
 	}
 	if grantGen(t, db, s.ID) != 1 || len(journal(t, db, head)) != 0 {
 		t.Fatal("syncing the same members bumped or journaled")

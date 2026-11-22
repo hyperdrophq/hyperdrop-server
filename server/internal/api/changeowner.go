@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"sync"
 	"time"
@@ -120,7 +121,8 @@ func (h *handler) changeOwner(w http.ResponseWriter, r *http.Request) {
 		h.ownerHeld(v.ID)
 	}
 	err = h.db.ChangeOwner(metadb.OwnerChange{ShareID: v.ID, From: v.Owner, To: to.Username, By: caller.Username,
-		KeepGrant: !v.Inbox, Notify: caller.Username != to.Username, Now: time.Now(), MayUse: linked.Granted})
+		KeepGrant: !v.Inbox, Notify: caller.Username != to.Username, Now: time.Now(), MayUse: linked.Granted,
+		Held: func() int64 { return h.heldByNewOwner(v.ID, to.Username) }})
 	if err != nil {
 		release()
 		switch {
@@ -220,6 +222,18 @@ func (h *handler) ownerChangeRefusal(caller metadb.User, v shareView, to metadb.
 		return err
 	}
 	return nil
+}
+
+// heldByNewOwner is what owner's quota charges beyond committed bytes once
+// share id is theirs: what their account holds (sharefs.QuotaHeld, as
+// copyRoom's ownerRoom counts it) and the share's own tiles and poster. The
+// sum saturates.
+func (h *handler) heldByNewOwner(id, owner string) int64 {
+	held, own := h.fs.QuotaHeld(owner, ""), h.fs.ShareSidecarBytes(id)
+	if own > math.MaxInt64-held {
+		return math.MaxInt64
+	}
+	return held + own
 }
 
 // noRoomFor is the quota refusal of a change of owner, naming the new owner

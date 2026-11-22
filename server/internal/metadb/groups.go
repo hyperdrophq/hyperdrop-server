@@ -198,7 +198,7 @@ func (db *DB) DeleteGroup(id, by string, now time.Time) error {
 		if err != nil {
 			return err
 		}
-		if _, err := leaveGroup(tx, g, members, now); err != nil {
+		if err := removeMembers(tx, g, members, now); err != nil {
 			return err
 		}
 		if err := dropDefaultGroup(tx, id); err != nil {
@@ -313,12 +313,7 @@ func (db *DB) SetEveryoneEnabled(on bool, now time.Time) error {
 		if !on {
 			return nil
 		}
-		for _, u := range members {
-			if err := announceGroupShares(tx, EveryoneID, u, now); err != nil {
-				return err
-			}
-		}
-		return nil
+		return announceGroupShares(tx, EveryoneID, members, now)
 	})
 }
 
@@ -413,54 +408,30 @@ func (db *DB) RemoveGroupMember(id, username string, now time.Time) error {
 	})
 }
 
-// SetGroupMembers makes the group's members exactly usernames, in one
-// transaction: an unknown group is ErrNotFound, a group that follows a user
-// group ErrGroupFollows (its writer is SyncGroupMembers) and an unknown
-// account ErrUserNotFound, with nothing written. Accounts that join do so as
-// AddGroupMember, accounts that leave as RemoveGroupMember; it answers how
-// many of each.
-func (db *DB) SetGroupMembers(id string, usernames []string, by string, now time.Time) (added, removed int, err error) {
-	err = db.commit(func(tx *sql.Tx) error {
-		g, err := loadGroup(tx, id)
-		if err != nil {
-			return err
-		}
-		if err := refuseFollowed(g); err != nil {
-			return err
-		}
-		added, removed, err = replaceMembers(tx, g, usernames, by, now)
-		return err
-	})
-	if err != nil {
-		return 0, 0, err
-	}
-	return added, removed, nil
-}
-
 // replaceMembers makes the existing group's members exactly usernames,
-// writing only the difference: accounts that leave do so through leaveGroup,
-// accounts that join through joinGroup. It answers how many joined and left.
-// Runs inside tx.
-func replaceMembers(tx *sql.Tx, g Group, usernames []string, by string, now time.Time) (added, removed int, err error) {
+// writing only the difference: accounts that leave do so as leaveGroup
+// removes a member, accounts that join as joinGroup adds one. It answers
+// the accounts that joined, in usernames' order, and those that left, in
+// the order the members are listed (memberNamesTx). Runs inside tx.
+func replaceMembers(tx *sql.Tx, g Group, usernames []string, by string, now time.Time) (joined, leaving []string, err error) {
 	want := unique(usernames)
 	have, err := memberNamesTx(tx, g.ID)
 	if err != nil {
-		return 0, 0, err
+		return nil, nil, err
 	}
 	wanted := make(map[string]bool, len(want))
 	for _, u := range want {
 		wanted[u] = true
 	}
 	member := make(map[string]bool, len(have))
-	var leaving []string
 	for _, u := range have {
 		member[u] = true
 		if !wanted[u] {
 			leaving = append(leaving, u)
 		}
 	}
-	if removed, err = leaveGroup(tx, g, leaving, now); err != nil {
-		return 0, 0, err
+	if err := removeMembers(tx, g, leaving, now); err != nil {
+		return nil, nil, err
 	}
 	// A member who stays is no join: its row stands, and its account
 	// exists, since a deleted account takes its memberships with it.
@@ -468,15 +439,18 @@ func replaceMembers(tx *sql.Tx, g Group, usernames []string, by string, now time
 		if member[u] {
 			continue
 		}
-		joined, err := joinGroup(tx, g.ID, u, by, now)
+		ok, err := insertMember(tx, g.ID, u, by, now)
 		if err != nil {
-			return 0, 0, err
+			return nil, nil, err
 		}
-		if joined {
-			added++
+		if ok {
+			joined = append(joined, u)
 		}
 	}
-	return added, removed, nil
+	if err := announceGroupShares(tx, g.ID, joined, now); err != nil {
+		return nil, nil, err
+	}
+	return joined, leaving, nil
 }
 
 // unique answers ids without repeats, in their first order.
@@ -496,6 +470,17 @@ func unique(ids []string) []string {
 // was not a member before; an unknown account is ErrUserNotFound. A new
 // member of an enabled group gets its shares announced (announceGroupShares).
 func joinGroup(tx *sql.Tx, groupID, username, by string, now time.Time) (bool, error) {
+	joined, err := insertMember(tx, groupID, username, by, now)
+	if err != nil || !joined {
+		return false, err
+	}
+	return true, announceGroupShares(tx, groupID, []string{username}, now)
+}
+
+// insertMember is joinGroup without the announcement: it adds the account
+// to the existing group and answers whether it was not a member before; an
+// unknown account is ErrUserNotFound.
+func insertMember(tx *sql.Tx, groupID, username, by string, now time.Time) (bool, error) {
 	var n int
 	if err := tx.QueryRow(`SELECT count(*) FROM users WHERE username = ?`, username).Scan(&n); err != nil {
 		return false, err
@@ -511,31 +496,53 @@ func joinGroup(tx *sql.Tx, groupID, username, by string, now time.Time) (bool, e
 	if n, err := res.RowsAffected(); err != nil || n == 0 {
 		return false, err
 	}
-	return true, announceGroupShares(tx, groupID, username, now)
+	return true, nil
 }
 
-// announceGroupShares writes the account a grant row for every share the
-// group is granted that the account does not own and whose grant another
-// account made (grantsReaching), when the group is enabled: a client synced
-// before the account joined learns of them on its next read of the journal.
-func announceGroupShares(tx *sql.Tx, groupID, username string, now time.Time) error {
-	ids, err := queryStrings(tx, `SELECT gg.share_id FROM share_group_grants gg
+// announceGroupShares writes each account of usernames a grant row for
+// every share the group is granted that the account does not own and whose
+// grant another account made (grantsReaching), when the group is enabled: a
+// client synced before the account joined learns of them on its next read
+// of the journal. The group's grants are read once for all the accounts;
+// the rows are written account by account, each account's by share id.
+func announceGroupShares(tx *sql.Tx, groupID string, usernames []string, now time.Time) error {
+	if len(usernames) == 0 {
+		return nil
+	}
+	rows, err := tx.Query(`SELECT gg.share_id, s.owner, gg.granted_by FROM share_group_grants gg
 		JOIN groups g ON g.id = gg.group_id AND g.enabled = 1
 		JOIN shares s ON s.id = gg.share_id
-		WHERE gg.group_id = ? AND s.owner <> ? AND gg.granted_by <> ? ORDER BY gg.share_id`, groupID, username, username)
+		WHERE gg.group_id = ? ORDER BY gg.share_id`, groupID)
 	if err != nil {
 		return err
 	}
-	for _, id := range ids {
-		if err := recordGrantChange(tx, username, id, grantChangeGrant, false, now); err != nil {
+	type granted struct{ id, owner, by string }
+	var shares []granted
+	if err := eachRow(rows, func() error {
+		var x granted
+		if err := rows.Scan(&x.id, &x.owner, &x.by); err != nil {
 			return err
+		}
+		shares = append(shares, x)
+		return nil
+	}); err != nil {
+		return err
+	}
+	for _, u := range usernames {
+		for _, x := range shares {
+			if x.owner == u || x.by == u {
+				continue
+			}
+			if err := recordGrantChange(tx, u, x.id, grantChangeGrant, false, now); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
 }
 
 // leaveGroup removes the accounts from the group and answers how many were
-// members. When any was, resetMembers runs for those first.
+// members (removeMembers).
 func leaveGroup(tx *sql.Tx, g Group, usernames []string, now time.Time) (int, error) {
 	var leaving []string
 	for _, u := range unique(usernames) {
@@ -547,18 +554,24 @@ func leaveGroup(tx *sql.Tx, g Group, usernames []string, now time.Time) (int, er
 			leaving = append(leaving, u)
 		}
 	}
-	if len(leaving) == 0 {
-		return 0, nil
+	return len(leaving), removeMembers(tx, g, leaving, now)
+}
+
+// removeMembers removes members, each a member of the group without
+// repeats, from it; when there is any, resetMembers runs for them first.
+func removeMembers(tx *sql.Tx, g Group, members []string, now time.Time) error {
+	if len(members) == 0 {
+		return nil
 	}
-	if err := resetMembers(tx, g, leaving, now); err != nil {
-		return 0, err
+	if err := resetMembers(tx, g, members, now); err != nil {
+		return err
 	}
-	for _, u := range leaving {
+	for _, u := range members {
 		if _, err := tx.Exec(`DELETE FROM group_members WHERE group_id = ? AND username = ?`, g.ID, u); err != nil {
-			return 0, err
+			return err
 		}
 	}
-	return len(leaving), nil
+	return nil
 }
 
 // resetMembers is what losing the group's access costs, for the accounts

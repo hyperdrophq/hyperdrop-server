@@ -224,3 +224,39 @@ func TestASimpleServerShowsNobody(t *testing.T) {
 		t.Fatalf("an account made with Teams off joined %v, %v", groupIDs(got), err)
 	}
 }
+
+// SeenAmong answers, for every name it is asked, what seesTx and
+// seesGroupTx answer for it alone.
+func TestSeenAmongAgreesWithEachNameAlone(t *testing.T) {
+	db := teamsServer(t, false)
+	g := mustGroup(t, db, "Design", "alice", "carol")
+	users := []string{"alice", "bob", "carol", "root", "nobody", "carol"}
+	groups := []string{g.ID, EveryoneID, "nope"}
+	for _, viewer := range []string{"alice", "bob", "root"} {
+		v := mustUserRow(t, db, viewer)
+		seenUsers, seenGroups, err := db.SeenAmong(v, users, groups)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(seenUsers) != 5 || len(seenGroups) != 3 {
+			t.Fatalf("%s: %d users and %d groups answered", viewer, len(seenUsers), len(seenGroups))
+		}
+		for _, u := range users {
+			if want := sees(t, db, viewer, u); seenUsers[u] != want {
+				t.Fatalf("%s sees %s = %v among others, %v alone", viewer, u, seenUsers[u], want)
+			}
+		}
+		for _, id := range groups {
+			want, err := db.SeesGroup(v, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if seenGroups[id] != want {
+				t.Fatalf("%s sees group %s = %v among others, %v alone", viewer, id, seenGroups[id], want)
+			}
+		}
+	}
+	if u, g, err := db.SeenAmong(mustUserRow(t, db, "alice"), nil, nil); err != nil || len(u) != 0 || len(g) != 0 {
+		t.Fatalf("SeenAmong of nothing = %v %v %v", u, g, err)
+	}
+}

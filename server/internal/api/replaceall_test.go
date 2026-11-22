@@ -101,3 +101,42 @@ func TestReplaceAllRejectsCombinedWithReplaces(t *testing.T) {
 		t.Fatalf("replaceAll+replaces = %d, want 400", rec.Code)
 	}
 }
+
+// A whole-share replace by someone the share is shared with, holding Edit,
+// replaces the file and leaves the share's name, which only its owner
+// changes, as it was; the owner's own replace renames a share named after
+// its sole file.
+func TestReplaceAllByAGranteeKeepsTheSharesName(t *testing.T) {
+	p := newPeopleFix(t)
+	id := p.newShare(t, "alice", "report.pdf")
+	if rec := doReq(t, p.f.h, "PUT", "/api/shares/"+id+"/files/report.pdf", p.tok["alice"], "v1"); rec.Code != 201 {
+		t.Fatalf("alice's upload = %d %s", rec.Code, rec.Body)
+	}
+	p.share = id
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob","add":true,"edit":true}]}`)
+	if rec := doReq(t, p.f.h, "PUT", "/api/shares/"+id+"/files/draft.pdf?replaceAll=1", p.tok["bob"], "v2"); rec.Code != 201 {
+		t.Fatalf("bob's replace = %d %s", rec.Code, rec.Body)
+	}
+	name := func() string {
+		d, err := p.f.db.Share(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(d.Files) != 1 {
+			t.Fatalf("files = %+v, want one", d.Files)
+		}
+		return d.Name + " holds " + d.Files[0].Path
+	}
+	if got := name(); got != "report.pdf holds draft.pdf" {
+		t.Fatalf("after bob's replace the share is %q", got)
+	}
+	if rec := doReq(t, p.f.h, "PUT", "/api/shares/"+id+"/files/report.pdf?replaceAll=1", p.tok["alice"], "v3"); rec.Code != 201 {
+		t.Fatalf("alice's replace = %d %s", rec.Code, rec.Body)
+	}
+	if rec := doReq(t, p.f.h, "PUT", "/api/shares/"+id+"/files/final.pdf?replaceAll=1", p.tok["alice"], "v4"); rec.Code != 201 {
+		t.Fatalf("alice's second replace = %d %s", rec.Code, rec.Body)
+	}
+	if got := name(); got != "final.pdf holds final.pdf" {
+		t.Fatalf("after alice's replace the share is %q", got)
+	}
+}

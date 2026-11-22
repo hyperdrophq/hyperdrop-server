@@ -629,3 +629,98 @@ func TestAQuietWaitAnswersHowFarItLooked(t *testing.T) {
 		t.Fatalf("bob's feed from the cursor a quiet wait answered = %v, want his one grant", ch)
 	}
 }
+
+// referenceChangeEntries builds the grantee feed's entries one share at a
+// time through the single-share rules (granteeAccess, granteeRow,
+// noticeActor): the batched sharedChangeEntries answers exactly this.
+func referenceChangeEntries(t *testing.T, h *handler, u metadb.User, changes []metadb.GrantChange) []sharedChange {
+	t.Helper()
+	out := make([]sharedChange, 0, len(changes))
+	for _, c := range changes {
+		d, err := h.db.Share(c.ShareID)
+		if c.Removed || err != nil {
+			out = append(out, sharedChange{Removed: c.ShareID, Seq: c.Seq})
+			continue
+		}
+		a, err := h.granteeAccess(viewOf(d), u.Username)
+		if err != nil {
+			out = append(out, sharedChange{Removed: c.ShareID, Seq: c.Seq})
+			continue
+		}
+		so := h.granteeRow(h.viewFrom(d), shareAccess{Access: a, Caller: u})
+		entry := sharedChange{Share: &so, Seq: c.Seq, Notify: c.Notify}
+		if c.Notify {
+			at := c.At
+			entry.At = &at
+			if entry.Actor, err = noticeActor(h.db, u, metadb.Notice{Kind: metadb.NoticeAdded, Actor: c.Actor}, d.Owner); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+// A feed page of several shares from the same owners, given by people the
+// caller sees and by one they do not, a share they no longer view among
+// them, answers what each entry answers built on its own.
+func TestSharedChangeEntriesOfOneOwnerMatchEachBuiltAlone(t *testing.T) {
+	p := newPeopleFix(t)
+	cursor := p.swmList(t, "bob", "")["cursor"].(string)
+	// Everyone lets carol, alice, bob and erin grant to one another; once it
+	// is off again, bob and erin no longer see carol.
+	if err := p.f.db.SetEveryoneEnabled(true, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	grant := func(who, id, body string) {
+		t.Helper()
+		rec := p.do(t, "POST", "/api/shares/"+id+"/people", who, body)
+		if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "not-found") {
+			t.Fatalf("grant by %s on %s = %d %s", who, id, rec.Code, rec.Body)
+		}
+	}
+	var carols []string
+	for _, name := range []string{"C1", "C2", "C3"} {
+		id := p.newShare(t, "carol", name)
+		carols = append(carols, id)
+		grant("carol", id, `{"people":[{"kind":"user","name":"bob","edit":true}],"notify":true}`)
+	}
+	grant("carol", carols[2], `{"people":[{"kind":"user","name":"dave","share":true}]}`)
+	grant("dave", carols[2], `{"people":[{"kind":"user","name":"erin"}],"notify":true}`)
+	daves := p.newShare(t, "dave", "D1")
+	grant("dave", daves, `{"people":[{"kind":"user","name":"carol","share":true}]}`)
+	grant("carol", daves, `{"people":[{"kind":"user","name":"erin"},{"kind":"user","name":"bob"}],"notify":true}`)
+	grant("alice", p.share, `{"people":[{"kind":"user","name":"bob"}],"notify":true}`)
+	if rec := p.do(t, "DELETE", "/api/shares/"+carols[1]+"/people/user/bob", "carol", ""); rec.Code != http.StatusOK && rec.Code != http.StatusNoContent {
+		t.Fatalf("remove bob = %d %s", rec.Code, rec.Body)
+	}
+	if err := p.f.db.SetEveryoneEnabled(false, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for _, who := range []string{"bob", "erin"} {
+		u, err := p.f.db.User(who)
+		if err != nil {
+			t.Fatal(err)
+		}
+		batch, err := p.f.db.GrantSince(cursor, who, changesMaxLimit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(batch.Changes) < 2 {
+			t.Fatalf("%s's feed holds %d changes", who, len(batch.Changes))
+		}
+		got, err := p.f.hd.sharedChangeEntries(u, batch.Changes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotJSON, _ := json.Marshal(got)
+		wantJSON, _ := json.Marshal(referenceChangeEntries(t, p.f.hd, u, batch.Changes))
+		if string(gotJSON) != string(wantJSON) {
+			t.Fatalf("%s's entries\n got %s\nwant %s", who, gotJSON, wantJSON)
+		}
+		if who == "bob" && (strings.Count(string(gotJSON), `"ownerName":"Anna Smith"`) != 2 ||
+			strings.Count(string(gotJSON), `"actor":"Anna Smith"`) != 2 || !strings.Contains(string(gotJSON), `"removed":"`+carols[1]+`"`)) {
+			t.Fatalf("bob's entries do not name carol on her two shares or keep the one he lost: %s", gotJSON)
+		}
+	}
+}

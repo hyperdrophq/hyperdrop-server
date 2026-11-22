@@ -37,7 +37,12 @@ type Grant struct {
 	Rights      Rights
 	GrantedBy   string
 	GrantedAt   time.Time
+	members     int
 }
+
+// Members is how many members a group grant's group has, as read with the
+// grant (Grants); 0 for a person's grant.
+func (g Grant) Members() int { return g.members }
 
 // GrantInput is one grant asked for.
 type GrantInput struct {
@@ -287,7 +292,7 @@ func addGrant(tx *sql.Tx, s grantShare, kind, name, label string, r Rights, o Gr
 // whole call with ErrBadRequest.
 //
 // A person is resolved as VisiblePerson resolves one for the granter and a
-// group as SeesGroup decides, so an unknown name and an unseen one are both
+// group as seesGroupTx decides, so an unknown name and an unseen one are both
 // GrantNotFound after the same statement; the owner is GrantOwner and the
 // granter GrantSelf, and nothing is written for any of those. Edit stores
 // Add with it (Leveled), and a linked share stores every switch off. An
@@ -464,22 +469,15 @@ func (p RightsPatch) apply(r Rights) Rights {
 	return r
 }
 
-// UpdateGrant sets an existing grant's switches (changeGrant) and answers
-// the grant as stored. A granter other than the owner may change only a
-// grant they added and set no switch beyond their own (ErrNotAllowed). Edit
-// without Add is ErrEditWithoutAdd.
-func (db *DB) UpdateGrant(shareID, kind, name string, r Rights, by string, now time.Time) (Grant, error) {
-	return db.PatchGrant(shareID, kind, name, RightsPatch{Add: &r.Add, Edit: &r.Edit, Share: &r.Share}, by, now)
-}
-
-// PatchGrant is UpdateGrant for the switches p names, the others kept as
-// the grant holds them, read and written in one transaction. A result
+// PatchGrant sets the switches p names on an existing grant (changeGrant),
+// the others kept as the grant holds them, read and written in one
+// transaction, and answers the grant as stored. A granter other than the
+// owner may change only a grant they added (ErrNotAllowed). A result
 // holding Edit without Add is ErrEditWithoutAdd, nothing written, since
 // Edit includes Add; a change setting Edit off leaves Add as it is. For a
-// granter other than the
-// owner, switches that only narrow the grant (within the ones it holds)
-// pass whatever the granter holds now; any other result must be within the
-// granter's own switches.
+// granter other than the owner, switches that only narrow the grant (within
+// the ones it holds) pass whatever the granter holds now; any other result
+// must be within the granter's own switches (ErrNotAllowed).
 func (db *DB) PatchGrant(shareID, kind, name string, p RightsPatch, by string, now time.Time) (g Grant, err error) {
 	err = db.commit(func(tx *sql.Tx) error {
 		s, a, old, grantedBy, err := editableGrantTx(tx, shareID, kind, name, by)
@@ -635,10 +633,11 @@ func (db *DB) Grants(shareID string) (out []Grant, err error) {
 // grantsTx reads the share's grants inside tx.
 func grantsTx(tx *sql.Tx, s grantShare) ([]Grant, error) {
 	rows, err := tx.Query(`SELECT 'user', u.username, `+displayNameOf+`, u.can_add, u.can_edit, u.can_share,
-			u.granted_by, u.granted_at
+			u.granted_by, u.granted_at, 0
 		FROM share_user_grants u WHERE u.share_id = ?
 		UNION ALL
-		SELECT 'group', gg.group_id, g.name, gg.can_add, gg.can_edit, gg.can_share, gg.granted_by, gg.granted_at
+		SELECT 'group', gg.group_id, g.name, gg.can_add, gg.can_edit, gg.can_share, gg.granted_by, gg.granted_at,
+			(SELECT count(*) FROM group_members m WHERE m.group_id = gg.group_id)
 		FROM share_group_grants gg JOIN groups g ON g.id = gg.group_id WHERE gg.share_id = ?
 		ORDER BY 8, 1, 2`, s.id, s.id)
 	if err != nil {
@@ -649,7 +648,7 @@ func grantsTx(tx *sql.Tx, s grantShare) ([]Grant, error) {
 		var g Grant
 		var when int64
 		if err := rows.Scan(&g.Kind, &g.Name, &g.DisplayName, &g.Rights.Add, &g.Rights.Edit, &g.Rights.Share,
-			&g.GrantedBy, &when); err != nil {
+			&g.GrantedBy, &when, &g.members); err != nil {
 			return err
 		}
 		g.Rights = s.storeRights(g.Rights)

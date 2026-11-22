@@ -453,27 +453,19 @@ func (h *handler) syncFollowed(ctx context.Context, p metadb.LoginProvider, ug c
 // bound at the login p to subjects, and stamps the sync. Who is bound is
 // read just before the write; an account deleted between the two makes the
 // write refuse the whole set, and the mapping is read and written once
-// more.
+// more. The answer names the accounts the write added and removed.
 func (h *handler) writeFollowed(p metadb.LoginProvider, g metadb.Group, subjects []string, now time.Time) groupSync {
-	var names, before []string
+	var names, joined, left []string
 	for attempt := 0; ; attempt++ {
 		bound, err := h.db.IdentitiesOf(p.ID)
 		if err != nil {
 			return groupSync{err: err}
 		}
 		names = boundNames(bound, subjects)
-		members, err := h.db.GroupMembers(g.ID)
-		if err != nil {
-			return groupSync{err: err}
-		}
-		before = before[:0]
-		for _, m := range members {
-			before = append(before, m.Username)
-		}
 		if h.groupSyncHook != nil {
 			h.groupSyncHook("write")
 		}
-		_, _, err = h.db.SyncGroupMembers(g.ID, p.ID, g.ExternalID, names, now)
+		joined, left, err = h.db.SyncGroupMembers(g.ID, p.ID, g.ExternalID, names, now)
 		if errors.Is(err, metadb.ErrUserNotFound) && attempt == 0 {
 			continue
 		}
@@ -488,24 +480,7 @@ func (h *handler) writeFollowed(p metadb.LoginProvider, g metadb.Group, subjects
 	if err := h.db.RecordGroupSync(g.ID, p.ID, g.ExternalID, now, ""); err != nil {
 		return groupSync{err: err}
 	}
-	out := groupSyncOut{Added: []string{}, Removed: []string{}, Members: len(names)}
-	had := make(map[string]bool, len(before))
-	for _, n := range before {
-		had[n] = true
-	}
-	has := make(map[string]bool, len(names))
-	for _, n := range names {
-		has[n] = true
-		if !had[n] {
-			out.Added = append(out.Added, n)
-		}
-	}
-	for _, n := range before {
-		if !has[n] {
-			out.Removed = append(out.Removed, n)
-		}
-	}
-	slices.Sort(out.Removed)
+	out := groupSyncOut{Added: append([]string{}, joined...), Removed: append([]string{}, left...), Members: len(names)}
 	return groupSync{out: out}
 }
 

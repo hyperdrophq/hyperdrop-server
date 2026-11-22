@@ -21,7 +21,7 @@ import (
 // picker answers only those they see (metadb.People); an add names an
 // unseen person or group exactly as one that does not exist, "not-found"
 // after the same statement (metadb.PutGrants resolves every entry through
-// VisiblePerson or SeesGroup); a change or removal of an unseen grantee on
+// VisiblePerson or seesGroupTx); a change or removal of an unseen grantee on
 // a grant someone else added answers the same 404 body as a name that is
 // no account (errNoSuchGrantee), after the same statements (metadb's
 // editableGrantTx); and a share's people list names to anyone but its owner
@@ -181,20 +181,9 @@ func (h *handler) personRows(v shareView, a shareAccess, grants []metadb.Grant) 
 		return g.Name == me || seenUser[g.Name]
 	}
 	var also map[string][]metadb.GroupRef
-	var members map[string]int
 	if manage && len(grants) > 0 {
 		if also, err = h.db.AlsoThrough(v.ID); err != nil {
 			return nil, 0, err
-		}
-		if slices.ContainsFunc(grants, func(g metadb.Grant) bool { return g.Kind == metadb.GrantGroup }) {
-			all, err := h.db.Groups()
-			if err != nil {
-				return nil, 0, err
-			}
-			members = make(map[string]int, len(all))
-			for _, x := range all {
-				members[x.ID] = x.Members
-			}
 		}
 	}
 	for _, g := range grants {
@@ -213,7 +202,7 @@ func (h *handler) personRows(v shareView, a shareAccess, grants []metadb.Grant) 
 				row.GrantedBy = g.GrantedBy
 			}
 			if g.Kind == metadb.GrantGroup {
-				n := members[g.Name]
+				n := g.Members()
 				row.MemberCount = &n
 			}
 			for _, x := range also[g.Name] {

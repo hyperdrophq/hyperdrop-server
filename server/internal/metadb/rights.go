@@ -3,6 +3,7 @@ package metadb
 import (
 	"database/sql"
 	"errors"
+	"time"
 
 	"hyperdrop/server/internal/shareid"
 )
@@ -115,30 +116,103 @@ func (db *DB) AccessOf(shareID, username string) (a Access, err error) {
 	return a, err
 }
 
-// accessOfTx is AccessOf inside the caller's transaction: one statement that
-// reads the owner, the Teams switch, whether the share is linked and the
-// grants that reach the account together.
+// accessOfTx is AccessOf inside the caller's transaction (accessStandingTx).
 func accessOfTx(tx *sql.Tx, shareID, username string) (Access, error) {
+	a, _, err := accessStandingTx(tx, shareID, username, time.Now())
+	return a, err
+}
+
+// ownerStands is the SQL condition true while the owner of the share sh is an
+// account neither suspended nor expired at now (standsTx); its one
+// placeholder is the time now.
+const ownerStands = `EXISTS (SELECT 1 FROM users o WHERE o.username = sh.owner AND o.disabled = 0
+	AND (o.account_expires_at IS NULL OR o.account_expires_at > ?))`
+
+// accessStandingTx is AccessOf inside the caller's transaction, with whether
+// the share's owner stands at now (ownerStands): one statement that reads
+// the owner, the Teams switch, whether the share is linked, the grants that
+// reach the account and the owner's standing together.
+func accessStandingTx(tx *sql.Tx, shareID, username string, now time.Time) (Access, bool, error) {
 	if !shareid.ValidID(shareID) {
-		return Access{}, ErrNotFound
+		return Access{}, false, ErrNotFound
 	}
-	var owner, live, linked bool
+	var owner, live, linked, stands bool
 	var grants int
 	var r Rights
 	err := tx.QueryRow(`WITH g AS (`+grantsReaching("?", "?")+`)
 		SELECT sh.owner = ?, `+teamsLive+`, EXISTS (SELECT 1 FROM share_sources src WHERE src.share_id = sh.id),
 			(SELECT count(*) FROM g), coalesce((SELECT max(a) FROM g), 0), coalesce((SELECT max(e) FROM g), 0),
-			coalesce((SELECT max(s) FROM g), 0)
+			coalesce((SELECT max(s) FROM g), 0), `+ownerStands+`
 		FROM shares sh WHERE sh.id = ?`,
-		username, shareID, username, shareID, username, teamsKey(), shareID).
-		Scan(&owner, &live, &linked, &grants, &r.Add, &r.Edit, &r.Share)
+		username, shareID, username, shareID, username, teamsKey(), toNS(now), shareID).
+		Scan(&owner, &live, &linked, &grants, &r.Add, &r.Edit, &r.Share, &stands)
 	if errors.Is(err, sql.ErrNoRows) {
-		return Access{}, ErrNotFound
+		return Access{}, false, ErrNotFound
 	}
 	if err != nil {
-		return Access{}, err
+		return Access{}, false, err
 	}
-	return accessFrom(owner, live, linked, grants, r), nil
+	return accessFrom(owner, live, linked, grants, r), stands, nil
+}
+
+// GranteeAccess is what an account holds on a share (Access) and whether
+// the share's owner stands: is an account neither suspended nor expired.
+type GranteeAccess struct {
+	Access
+	OwnerStands bool
+}
+
+// AccessStanding is AccessOf with whether the share's owner stands at now,
+// read in the same statement.
+func (db *DB) AccessStanding(shareID, username string, now time.Time) (a GranteeAccess, err error) {
+	err = db.read(func(tx *sql.Tx) error {
+		a.Access, a.OwnerStands, err = accessStandingTx(tx, shareID, username, now)
+		return err
+	})
+	return a, err
+}
+
+// AccessesStanding is AccessStanding for every share ids names, in one
+// statement, keyed by share id; an id naming no share is absent.
+func (db *DB) AccessesStanding(ids []string, username string, now time.Time) (out map[string]GranteeAccess, err error) {
+	out = map[string]GranteeAccess{}
+	var valid []string
+	for _, id := range ids {
+		if shareid.ValidID(id) {
+			valid = append(valid, id)
+		}
+	}
+	if len(valid) == 0 {
+		return out, nil
+	}
+	err = db.read(func(tx *sql.Tx) error {
+		rows, err := tx.Query(`WITH ids(id) AS (SELECT DISTINCT value FROM json_each(?)),
+			g AS (`+grantsReaching("?", "")+`),
+			b AS (SELECT share_id, count(*) AS n, max(a) AS a, max(e) AS e, max(s) AS s FROM g
+				WHERE share_id IN (SELECT id FROM ids) GROUP BY share_id)
+			SELECT sh.id, sh.owner = ?, `+teamsLive+`, EXISTS (SELECT 1 FROM share_sources src WHERE src.share_id = sh.id),
+				coalesce(b.n, 0), coalesce(b.a, 0), coalesce(b.e, 0), coalesce(b.s, 0), `+ownerStands+`
+			FROM ids JOIN shares sh ON sh.id = ids.id LEFT JOIN b ON b.share_id = sh.id`,
+			idSet(valid), username, username, username, teamsKey(), toNS(now))
+		if err != nil {
+			return err
+		}
+		return eachRow(rows, func() error {
+			var id string
+			var owner, live, linked, stands bool
+			var grants int
+			var r Rights
+			if err := rows.Scan(&id, &owner, &live, &linked, &grants, &r.Add, &r.Edit, &r.Share, &stands); err != nil {
+				return err
+			}
+			out[id] = GranteeAccess{Access: accessFrom(owner, live, linked, grants, r), OwnerStands: stands}
+			return nil
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // accessFrom is the access an account holds on a share it owns or not, with

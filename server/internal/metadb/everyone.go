@@ -27,6 +27,7 @@ func seedEveryone(tx *sql.Tx, enabled bool, members []string, by string, now tim
 	if err := tx.QueryRow(`SELECT enabled = 1 FROM groups WHERE id = ?`, EveryoneID).Scan(&live); err != nil {
 		return err
 	}
+	var joined []string
 	for _, u := range members {
 		res, err := tx.Exec(`INSERT INTO group_members (group_id, username, added_at, added_by)
 			VALUES (?, ?, ?, ?) ON CONFLICT(group_id, username) DO NOTHING`, EveryoneID, u, toNS(now), by)
@@ -38,10 +39,8 @@ func seedEveryone(tx *sql.Tx, enabled bool, members []string, by string, now tim
 			return err
 		}
 		if n > 0 && live {
-			if err := announceGroupShares(tx, EveryoneID, u, now); err != nil {
-				return err
-			}
+			joined = append(joined, u)
 		}
 	}
-	return nil
+	return announceGroupShares(tx, EveryoneID, joined, now)
 }

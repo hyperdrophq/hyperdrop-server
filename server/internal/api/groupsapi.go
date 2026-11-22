@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"slices"
 	"time"
 
 	"hyperdrop/server/internal/metadb"
@@ -361,24 +360,35 @@ func (h *handler) deleteGroupMember(w http.ResponseWriter, r *http.Request) {
 // groupIDsMax, each of a group's shape and naming a group that exists, else
 // the ordinary not-found. It answers the ids without repeats.
 func (h *handler) groupIDs(ids []string) ([]string, error) {
+	out, _, err := h.groupsNamed(ids)
+	return out, err
+}
+
+// groupsNamed is groupIDs with each group as read, keyed by id: each group
+// is read once, however often ids names it.
+func (h *handler) groupsNamed(ids []string) ([]string, map[string]metadb.Group, error) {
 	if len(ids) > groupIDsMax {
-		return nil, errTooManyGroups
+		return nil, nil, errTooManyGroups
 	}
 	out := make([]string, 0, len(ids))
+	byID := make(map[string]metadb.Group, len(ids))
 	for _, id := range ids {
 		if !validGroupID(id) {
-			return nil, errNoGroup
+			return nil, nil, errNoGroup
 		}
-		if _, err := h.db.Group(id); errors.Is(err, metadb.ErrNotFound) {
-			return nil, errNoGroup
+		if _, read := byID[id]; read {
+			continue
+		}
+		g, err := h.db.Group(id)
+		if errors.Is(err, metadb.ErrNotFound) {
+			return nil, nil, errNoGroup
 		} else if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		if !slices.Contains(out, id) {
-			out = append(out, id)
-		}
+		byID[id] = g
+		out = append(out, id)
 	}
-	return out, nil
+	return out, byID, nil
 }
 
 // accountGroups validates the "groups" an account create or edit names
@@ -394,7 +404,7 @@ func (h *handler) accountGroups(s *metadb.Settings, groups *[]string, actor, use
 	if !h.teamsOnNow() {
 		return errTeamsOffGroups
 	}
-	ids, err := h.groupIDs(*groups)
+	ids, named, err := h.groupsNamed(*groups)
 	if err != nil {
 		return err
 	}
@@ -404,24 +414,15 @@ func (h *handler) accountGroups(s *metadb.Settings, groups *[]string, actor, use
 			return err
 		}
 	}
+	member := make(map[string]bool, len(have))
 	for _, g := range have {
-		if g.ProviderID != "" && !slices.Contains(ids, g.ID) {
+		member[g.ID] = true
+		if _, kept := named[g.ID]; g.ProviderID != "" && !kept {
 			return h.followedRefusal(g)
 		}
 	}
 	for _, id := range ids {
-		g, err := h.db.Group(id)
-		if err != nil {
-			return err
-		}
-		if g.ProviderID == "" {
-			continue
-		}
-		member := false
-		for _, m := range have {
-			member = member || m.ID == id
-		}
-		if !member {
+		if g := named[id]; g.ProviderID != "" && !member[id] {
 			return h.followedRefusal(g)
 		}
 	}

@@ -28,6 +28,12 @@ type OwnerChange struct {
 	// as not counted), so the share is never c.To's with a folder c.To may
 	// not use still served.
 	MayUse func(isAdmin bool, roots []string, source string) bool
+	// Held, when set, is asked inside the transaction, when c.To has a
+	// quota, for every byte that quota charges beyond committed bytes once
+	// the share is c.To's (c.To's tiles, posters and uploads, and the
+	// share's own tiles and poster), so the check counts the charges the
+	// advisory one before the transaction counts.
+	Held func() int64
 }
 
 // ChangeOwner gives the share to c.To, in one transaction.
@@ -37,8 +43,9 @@ type OwnerChange struct {
 // with a file still uploading or that is itself a copy still being made
 // (ErrShareBusy); a new owner that is no account or cannot sign in now
 // (ErrUserNotFound); and, when the new owner has a quota, a share whose
-// committed bytes or files would take them past it (ErrQuota, the bytes as
-// CommitFile counts them, the files by checkFileLimit).
+// committed bytes, with what c.Held answers, or whose files would take them
+// past it (ErrQuota, the committed bytes as CommitFile counts them, the files
+// by checkFileLimit).
 //
 // Otherwise it moves the share's row to c.To with its grant_gen up by one and
 // its pin cleared (the old owner's own ordering); moves the share, its
@@ -98,7 +105,11 @@ func (db *DB) ChangeOwner(c OwnerChange) error {
 			if err := tx.QueryRow(`SELECT coalesce((SELECT bytes FROM owner_stats WHERE owner = ?), 0)`, c.To).Scan(&used); err != nil {
 				return err
 			}
-			if used+bytes > quota {
+			var held int64
+			if c.Held != nil {
+				held = max(c.Held(), 0)
+			}
+			if used+bytes > quota || held > quota-used-bytes {
 				return fmt.Errorf("%w: the account's quota is %d bytes", ErrQuota, quota)
 			}
 			if err := checkFileLimit(tx, c.To, quota, committed); err != nil {

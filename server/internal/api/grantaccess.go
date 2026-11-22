@@ -86,6 +86,15 @@ func (h *handler) grantMAC(scope string, grantGen int, parts ...string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
+// grantMACMatches reports, comparing in constant time, whether mac is the
+// grantMAC of scope over v at its current generations, its id, exp, its
+// password generation and then rest: what each grant token's signature
+// covers.
+func (h *handler) grantMACMatches(mac, scope string, v shareView, exp string, rest ...string) bool {
+	parts := append([]string{v.ID, exp, strconv.Itoa(v.PasswordGen)}, rest...)
+	return hmac.Equal([]byte(mac), []byte(h.grantMAC(scope, v.GrantGen, parts...)))
+}
+
 // signGrantAccess returns a grant cookie's value,
 // "<sessionID>.<expUnix>.<hexMAC>", the MAC over
 // "access-grant|<grantGen>|<id>|<expUnix>|<passwordGen>|<sessionID>". exp
@@ -107,8 +116,7 @@ func (h *handler) grantAccessValue(value string, v shareView) (grantProof, bool)
 	if !ok {
 		return grantProof{}, false
 	}
-	want := h.grantMAC(grantAccessScope, v.GrantGen, v.ID, parts[1], strconv.Itoa(v.PasswordGen), parts[0])
-	if !hmac.Equal([]byte(parts[2]), []byte(want)) {
+	if !h.grantMACMatches(parts[2], grantAccessScope, v, parts[1], parts[0]) {
 		return grantProof{}, false
 	}
 	return grantProof{session: parts[0], exp: exp}, true
@@ -224,8 +232,7 @@ func (h *handler) namedSiteGrantSigned(value string, v shareView) (sessionID str
 	if _, ok := unexpiredUnix(e); !ok {
 		return "", false
 	}
-	want := h.grantMAC(namedSiteScope, v.GrantGen, v.ID, e, strconv.Itoa(v.PasswordGen), session)
-	if !hmac.Equal([]byte(mac), []byte(want)) {
+	if !h.grantMACMatches(mac, namedSiteScope, v, e, session) {
 		return "", false
 	}
 	return session, true
@@ -309,8 +316,7 @@ func (h *handler) grantHopValid(value string, v shareView) (grantProof, bool) {
 	if _, ok := unexpiredUnix(parts[2]); !ok {
 		return grantProof{}, false
 	}
-	want := h.grantMAC(grantHopScope, v.GrantGen, v.ID, parts[2], strconv.Itoa(v.PasswordGen), parts[0], parts[1])
-	if !hmac.Equal([]byte(parts[3]), []byte(want)) {
+	if !h.grantMACMatches(parts[3], grantHopScope, v, parts[2], parts[0], parts[1]) {
 		return grantProof{}, false
 	}
 	return grantProof{session: parts[0], exp: exp}, true

@@ -1543,8 +1543,8 @@ func TestThePreviousReleaseServesSyncState(t *testing.T) {
 		t.Fatalf("the sync runs after the rollback = %+v, %v", runs, err)
 	}
 	if added, removed, err := db.SyncGroupMembers(g.ID, p.ID, "T1/S1", []string{"alice", "carol"}, loginNow.Add(3*time.Hour)); err != nil ||
-		added != 1 || removed != 0 {
-		t.Fatalf("syncing the group after the rollback = %d, %d, %v", added, removed, err)
+		len(added) != 1 || len(removed) != 0 {
+		t.Fatalf("syncing the group after the rollback = %v, %v, %v", added, removed, err)
 	}
 }
 

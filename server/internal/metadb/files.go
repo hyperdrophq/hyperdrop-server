@@ -584,6 +584,13 @@ func (db *DB) ReplaceEntryAs(shareID, newPath, oldPath string, rights *Rights, c
 // the same way ReplaceEntry prunes one. If the share's name equalled its single removed file's base
 // name, the share is renamed to newPath's base name.
 func (db *DB) ReplaceAll(shareID, newPath string) (d Share, err error) {
+	return db.ReplaceAllAs(shareID, newPath, true)
+}
+
+// ReplaceAllAs is ReplaceAll made by the share's owner (byOwner) or by
+// someone the share is shared with, for whom the share's name, which only its
+// owner changes, stays as it is.
+func (db *DB) ReplaceAllAs(shareID, newPath string, byOwner bool) (d Share, err error) {
 	if !shareid.ValidRelPath(newPath) {
 		return Share{}, fmt.Errorf("%w: replace-all", ErrBadRequest)
 	}
@@ -637,7 +644,7 @@ func (db *DB) ReplaceAll(shareID, newPath string) (d Share, err error) {
 		if err := clearDanglingEntry(tx, shareID); err != nil {
 			return err
 		}
-		if len(removed) == 1 && cur.Name == path.Base(removed[0].Path) {
+		if byOwner && len(removed) == 1 && cur.Name == path.Base(removed[0].Path) {
 			if err := setName(tx, shareID, path.Base(newPath)); err != nil {
 				return err
 			}

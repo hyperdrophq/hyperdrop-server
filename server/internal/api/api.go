@@ -127,6 +127,11 @@ type handler struct {
 	// requireTwoFactorUnread is the same for the require-two-factor switch
 	// (requireTwoFactorSince).
 	requireTwoFactorUnread atomic.Bool
+	// teamsSwitchUnread is the same for the Teams switch (teamsOnNow).
+	teamsSwitchUnread atomic.Bool
+	// codeSignInUnread is the same for the typed-code sign-in's switch
+	// (codeSignInOn).
+	codeSignInUnread atomic.Bool
 	// requireTwoFactorUnparsed is true while the require-two-factor switch
 	// holds a value that is no time, so the log says so once.
 	requireTwoFactorUnparsed atomic.Bool

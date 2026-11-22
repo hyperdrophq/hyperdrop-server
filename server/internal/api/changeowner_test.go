@@ -442,6 +442,27 @@ func TestChangeOwnerRefusesWithoutRoomForTheNewOwner(t *testing.T) {
 	ownerIs(t, p.f.db, p.share, "alice")
 }
 
+// The change's own transaction counts every charge the advisory check
+// counts: bytes the new owner's uploads come to hold after that check, and
+// before the change commits, still refuse a share they leave no room for.
+func TestChangeOwnerCountsChargesMadeAfterTheAdvisoryCheck(t *testing.T) {
+	p := newPeopleFix(t)
+	commitFile(t, Backend{DB: p.f.db, FS: p.f.hd.fs}, p.share, "q3.txt", "0123456789")
+	quota := int64(20)
+	if _, err := p.f.db.UpdateUser("bob", metadb.Settings{QuotaBytes: &quota}); err != nil {
+		t.Fatal(err)
+	}
+	bobs := p.newShare(t, "bob", "Bob's")
+	p.f.hd.ownerHeld = func(string) {
+		if err := p.f.hd.fs.ChargePart(bobs, "big.bin", "bob", 15); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { p.f.hd.ownerHeld = nil })
+	wantCode(t, "past bob's quota with his upload", p.giveTo(t, "alice", p.share, "bob"), http.StatusInsufficientStorage, "quota")
+	ownerIs(t, p.f.db, p.share, "alice")
+}
+
 // Changing an owner is a Teams route: on a simple server it does not exist,
 // for the owner and the admin alike, and nor does an account's share list.
 func TestChangeOwnerIsOffOnASimpleServer(t *testing.T) {

@@ -3,19 +3,18 @@ package api
 import (
 	"errors"
 	"io"
-	"log"
 	"net/http"
 	"time"
 
 	"hyperdrop/server/internal/metadb"
 )
 
-// teamsOnNow reports whether Teams is on. A setting that cannot be read is
-// logged and reads as off, so a gate built on it fails closed.
+// teamsOnNow reports whether Teams is on. A setting that cannot be read
+// reads as off, so a gate built on it fails closed, and is logged as
+// readSwitch logs it.
 func (h *handler) teamsOnNow() bool {
 	on, err := h.db.TeamsOn()
-	if err != nil {
-		log.Printf("teams: reading the switch: %v; Teams reads as off", err)
+	if noteSwitchRead(err, &h.teamsSwitchUnread, "teams", "the switch", "Teams reads as off") != nil {
 		return false
 	}
 	return on

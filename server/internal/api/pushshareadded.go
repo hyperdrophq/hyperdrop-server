@@ -145,7 +145,7 @@ func (p *pusher) shareAddedMessage(n metadb.Notice, now time.Time) (m pushseal.M
 			return m, false, nil
 		}
 	} else {
-		_, _, err := granteeAccessIn(p.db, v, n.Username, now)
+		_, err := granteeAccessIn(p.db, v, n.Username, now)
 		switch {
 		case errors.Is(err, metadb.ErrNotFound):
 			return m, false, nil
@@ -181,11 +181,7 @@ func noticeActor(db *metadb.DB, recipient metadb.User, n metadb.Notice, owner st
 	if err != nil {
 		return "", err
 	}
-	named := seen[n.Actor]
-	if n.Kind != metadb.NoticeOwner {
-		named = granterNamed(n.Actor, recipient.Username, owner, seen)
-	}
-	if !named {
+	if !actorNamed(recipient, n, owner, seen) {
 		return "", nil
 	}
 	id, err := db.IdentityOf(n.Actor)
@@ -196,6 +192,19 @@ func noticeActor(db *metadb.DB, recipient metadb.User, n metadb.Notice, owner st
 		log.Printf("push: reading %s's display name: %v", n.Actor, err)
 	}
 	return n.Actor, nil
+}
+
+// actorNamed reports whether n names the person who acted to recipient, as
+// noticeActor decides it from seen, what recipient sees among the actors
+// (SeenAmong).
+func actorNamed(recipient metadb.User, n metadb.Notice, owner string, seen map[string]bool) bool {
+	if n.Actor == "" {
+		return false
+	}
+	if n.Kind != metadb.NoticeOwner {
+		return granterNamed(n.Actor, recipient.Username, owner, seen)
+	}
+	return seen[n.Actor]
 }
 
 // forgetAnsweredBut drops the devices remembered for every notice but those

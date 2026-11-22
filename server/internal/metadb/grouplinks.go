@@ -132,13 +132,14 @@ func (db *DB) FollowingGroups(providerID string) (out []Group, err error) {
 }
 
 // SyncGroupMembers is every sync's writer of a followed group's members:
-// it makes them exactly usernames as SetGroupMembers does, recorded as added
-// by "provider:<providerID>", and answers how many joined and left. The group
+// it makes them exactly usernames (replaceMembers), recorded as added by
+// "provider:<providerID>", and answers the accounts that joined, in
+// usernames' order, and those that left, by username. The group
 // must follow the user group externalID of providerID (ErrNotFollowing, so a
 // link replaced or removed while the sync read the directory is not
 // overwritten); an unknown group is ErrNotFound and an unknown account
 // ErrUserNotFound, with nothing written.
-func (db *DB) SyncGroupMembers(id, providerID, externalID string, usernames []string, now time.Time) (added, removed int, err error) {
+func (db *DB) SyncGroupMembers(id, providerID, externalID string, usernames []string, now time.Time) (joined, left []string, err error) {
 	err = db.commit(func(tx *sql.Tx) error {
 		g, err := loadGroup(tx, id)
 		if err != nil {
@@ -147,13 +148,13 @@ func (db *DB) SyncGroupMembers(id, providerID, externalID string, usernames []st
 		if g.ProviderID == "" || g.ProviderID != providerID || g.ExternalID != externalID {
 			return ErrNotFollowing
 		}
-		added, removed, err = replaceMembers(tx, g, usernames, "provider:"+providerID, now)
+		joined, left, err = replaceMembers(tx, g, usernames, "provider:"+providerID, now)
 		return err
 	})
 	if err != nil {
-		return 0, 0, err
+		return nil, nil, err
 	}
-	return added, removed, nil
+	return joined, left, nil
 }
 
 // refuseFollowed answers ErrGroupFollows when the group follows a user
