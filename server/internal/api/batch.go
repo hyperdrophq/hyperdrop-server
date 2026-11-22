@@ -194,7 +194,7 @@ func (h *handler) uploadBatchStaged(w http.ResponseWriter, tr *tar.Reader, meter
 			writeBatchResult(w, stagedFiles, entryRefusal(name, quotaFor(a, err)))
 			return
 		}
-		if a.pathDecides(false) {
+		if a.pathDecides() {
 			if err := h.pathRefusal(a, v.ID, h.spelled(v.ID, name, "")); err != nil {
 				writeBatchResult(w, stagedFiles, entryRefusal(name, err))
 				return

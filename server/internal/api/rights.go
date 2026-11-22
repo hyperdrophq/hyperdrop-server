@@ -12,16 +12,15 @@ import (
 )
 
 // shareRight is what a share route needs of its caller. View is every
-// grant's; Add, Edit, Delete and Share are a grant's switches; Write is Add
-// or Edit; Owner is the share's owner alone, whatever switches a grant
-// carries.
+// grant's; Add and Edit are a grant's levels beyond View (Edit includes Add)
+// and Share its switch; Write is Add or Edit; Owner is the share's owner
+// alone, whatever switches a grant carries.
 type shareRight int
 
 const (
 	rightView shareRight = iota
 	rightAdd
 	rightEdit
-	rightDelete
 	rightShare
 	rightWrite
 	rightOwner
@@ -37,7 +36,7 @@ type shareAccess struct {
 
 // ownerAccess is what a share's owner holds on it.
 var ownerAccess = metadb.Access{Owner: true, View: true,
-	Rights: metadb.Rights{Add: true, Edit: true, Delete: true, Share: true}}
+	Rights: metadb.Rights{Add: true, Edit: true, Share: true}}
 
 // has reports whether the access covers need.
 func (a shareAccess) has(need shareRight) bool {
@@ -55,8 +54,6 @@ func (a shareAccess) has(need shareRight) bool {
 		return r.Add
 	case rightEdit:
 		return r.Edit
-	case rightDelete:
-		return r.Delete
 	case rightShare:
 		return r.Share
 	case rightWrite:

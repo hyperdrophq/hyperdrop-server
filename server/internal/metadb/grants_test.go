@@ -125,7 +125,7 @@ func TestAGranteeGrantsNoWiderThanTheirOwn(t *testing.T) {
 	if _, _, _, err := db.PutGrants(s.ID, []GrantInput{person("root", Rights{Edit: true})}, by("bob")); !errors.Is(err, ErrNotAllowed) {
 		t.Fatalf("bob granting Edit: %v, want ErrNotAllowed", err)
 	}
-	if _, err := db.UpdateGrant(s.ID, GrantUser, "carol", Rights{Add: true, Delete: true}, "bob", at); !errors.Is(err, ErrNotAllowed) {
+	if _, err := db.UpdateGrant(s.ID, GrantUser, "carol", Rights{Add: true, Edit: true}, "bob", at); !errors.Is(err, ErrNotAllowed) {
 		t.Fatalf("bob widening carol: %v, want ErrNotAllowed", err)
 	}
 	if g, err := db.UpdateGrant(s.ID, GrantUser, "carol", Rights{Share: true}, "bob", at); err != nil || g.Rights != (Rights{Share: true}) {
@@ -204,7 +204,7 @@ func TestAGroupGrantNeedsMembership(t *testing.T) {
 func TestALinkedShareStoresViewOnly(t *testing.T) {
 	db := teamsServer(t, true)
 	s := mustShare(t, db, CreateOptions{Name: "nas", Owner: "alice", Sources: []string{"photos"}})
-	all := Rights{Add: true, Edit: true, Delete: true, Share: true}
+	all := Rights{Add: true, Edit: true, Share: true}
 	_, _, res, err := db.PutGrants(s.ID, []GrantInput{person("bob", all), toGroup(EveryoneID, all)}, by("alice"))
 	if err != nil {
 		t.Fatal(err)
@@ -214,8 +214,8 @@ func TestALinkedShareStoresViewOnly(t *testing.T) {
 			t.Fatalf("result %+v, want no switch on", r)
 		}
 	}
-	if n := countRows(t, db, `SELECT (SELECT coalesce(sum(can_add + can_edit + can_delete + can_share), 0) FROM share_user_grants WHERE share_id = ?1)
-		+ (SELECT coalesce(sum(can_add + can_edit + can_delete + can_share), 0) FROM share_group_grants WHERE share_id = ?1)`, s.ID); n != 0 {
+	if n := countRows(t, db, `SELECT (SELECT coalesce(sum(can_add + can_edit + can_share), 0) FROM share_user_grants WHERE share_id = ?1)
+		+ (SELECT coalesce(sum(can_add + can_edit + can_share), 0) FROM share_group_grants WHERE share_id = ?1)`, s.ID); n != 0 {
 		t.Fatalf("%d switches stored on a linked share", n)
 	}
 	if got := accessOf(t, db, s.ID, "bob"); got != (Access{View: true}) {
@@ -439,14 +439,14 @@ func TestAPatchChangesOnlyTheSwitchesItNames(t *testing.T) {
 	db, s := sharingServer(t)
 	put(t, db, s.ID, by("alice"), person("bob", Rights{Add: true, Edit: true}))
 	off, on := false, true
-	g, err := db.PatchGrant(s.ID, GrantUser, "bob", RightsPatch{Edit: &off, Delete: &on}, "alice", at)
+	g, err := db.PatchGrant(s.ID, GrantUser, "bob", RightsPatch{Edit: &off, Share: &on}, "alice", at)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (Rights{Add: true, Delete: true}); g.Rights != want {
+	if want := (Rights{Add: true, Share: true}); g.Rights != want {
 		t.Fatalf("patched = %+v, want %+v", g.Rights, want)
 	}
-	if g, err = db.PatchGrant(s.ID, GrantUser, "bob", RightsPatch{}, "alice", at); err != nil || g.Rights != (Rights{Add: true, Delete: true}) {
+	if g, err = db.PatchGrant(s.ID, GrantUser, "bob", RightsPatch{}, "alice", at); err != nil || g.Rights != (Rights{Add: true, Share: true}) {
 		t.Fatalf("an empty patch = %+v, %v; want the grant as it was", g.Rights, err)
 	}
 	// A granter other than the owner sets nothing beyond their own.
@@ -526,6 +526,52 @@ func TestAGranterKeepsTheGrantsTheyAddedAfterLosingSightOfThePerson(t *testing.T
 	}
 }
 
+// Edit includes Add: a grant asked with Edit stores Add with it, a change
+// that would leave Edit without Add is refused with nothing written, and
+// taking Edit away leaves Add as it is.
+func TestEditIncludesAdd(t *testing.T) {
+	db, s := sharingServer(t)
+	_, _, res, err := db.PutGrants(s.ID, []GrantInput{person("bob", Rights{Edit: true}), toGroup(EveryoneID, Rights{Edit: true, Share: true})}, by("alice"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res[0].Rights != (Rights{Add: true, Edit: true}) || res[1].Rights != (Rights{Add: true, Edit: true, Share: true}) {
+		t.Fatalf("stored = %+v, %+v; want Add with every Edit", res[0].Rights, res[1].Rights)
+	}
+	gs, err := db.Grants(s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range gs {
+		if !g.Rights.Add || !g.Rights.Edit {
+			t.Fatalf("grant %s %s = %+v, want Add and Edit", g.Kind, g.Name, g.Rights)
+		}
+	}
+	on, off := true, false
+	if _, err := db.PatchGrant(s.ID, GrantUser, "bob", RightsPatch{Add: &off}, "alice", at); !errors.Is(err, ErrEditWithoutAdd) || !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("taking Add from an Edit grant: %v, want ErrEditWithoutAdd", err)
+	}
+	if got := accessOf(t, db, s.ID, "bob").Rights; got != (Rights{Add: true, Edit: true, Share: true}) {
+		t.Fatalf("bob after a refused change = %+v", got)
+	}
+	g, err := db.PatchGrant(s.ID, GrantUser, "bob", RightsPatch{Edit: &off}, "alice", at)
+	if err != nil || g.Rights != (Rights{Add: true}) {
+		t.Fatalf("taking Edit away = %+v, %v; want Add kept", g.Rights, err)
+	}
+	if _, err := db.PatchGrant(s.ID, GrantUser, "bob", RightsPatch{Add: &off, Edit: &on}, "alice", at); !errors.Is(err, ErrEditWithoutAdd) {
+		t.Fatalf("Edit without Add: %v, want ErrEditWithoutAdd", err)
+	}
+	if g, err := db.PatchGrant(s.ID, GrantUser, "bob", RightsPatch{Add: &off}, "alice", at); err != nil || g.Rights != (Rights{}) {
+		t.Fatalf("down to View = %+v, %v", g.Rights, err)
+	}
+	if _, err := db.PatchGrant(s.ID, GrantUser, "bob", RightsPatch{Edit: &on}, "alice", at); !errors.Is(err, ErrEditWithoutAdd) {
+		t.Fatalf("Edit alone on a View grant: %v, want ErrEditWithoutAdd", err)
+	}
+	if g, err := db.PatchGrant(s.ID, GrantUser, "bob", RightsPatch{Add: &on, Edit: &on}, "alice", at); err != nil || g.Rights != (Rights{Add: true, Edit: true}) {
+		t.Fatalf("up to Edit = %+v, %v", g.Rights, err)
+	}
+}
+
 func TestAGranterNarrowsAGrantAfterTheirOwnSwitchesNarrowed(t *testing.T) {
 	db, s := sharingServer(t)
 	mustUser(t, db, "dave")
@@ -538,7 +584,7 @@ func TestAGranterNarrowsAGrantAfterTheirOwnSwitchesNarrowed(t *testing.T) {
 	if g, err := db.PatchGrant(s.ID, GrantUser, "carol", RightsPatch{Edit: &off}, "bob", at); err != nil || g.Rights != (Rights{Add: true}) {
 		t.Fatalf("bob narrowing carol = %+v, %v; want Add alone", g.Rights, err)
 	}
-	if _, err := db.PatchGrant(s.ID, GrantUser, "carol", RightsPatch{Add: &off, Delete: &on}, "bob", at); !errors.Is(err, ErrNotAllowed) {
+	if _, err := db.PatchGrant(s.ID, GrantUser, "carol", RightsPatch{Edit: &on}, "bob", at); !errors.Is(err, ErrNotAllowed) {
 		t.Fatalf("bob widening carol past his own: %v, want ErrNotAllowed", err)
 	}
 }

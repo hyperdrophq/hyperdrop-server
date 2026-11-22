@@ -502,9 +502,8 @@ func (db *DB) ReplaceEntry(shareID, newPath, oldPath string) (d Share, err error
 // with, to the switches rights (nil for the owner): the row oldPath names
 // leaves the share, which WriteNeeds judges as the commit before it did,
 // in the replace's own transaction (ErrNotAllowed, nothing changed): a
-// committed file takes Edit, and Delete as well unless that commit created
-// newPath (created, CommitUpload); a pending row Edit and Delete. A missing
-// oldPath is ErrNotFound first, as for the owner.
+// committed file or a pending row takes Edit. A missing oldPath is
+// ErrNotFound first, as for the owner.
 func (db *DB) ReplaceEntryAs(shareID, newPath, oldPath string, rights *Rights, created bool) (d Share, err error) {
 	if !shareid.ValidRelPath(newPath) || !shareid.ValidRelPath(oldPath) {
 		return Share{}, fmt.Errorf("%w: replace", ErrBadRequest)

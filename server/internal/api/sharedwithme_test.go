@@ -82,8 +82,8 @@ func TestSharedWithMeListsWhatWasGiven(t *testing.T) {
 	if first["owner"] != "alice" || first["grantedBy"] != "alice" || first["grantedAt"] == nil {
 		t.Fatalf("row = %v, want owner, grantedBy and grantedAt", first)
 	}
-	if r := first["rights"].(map[string]any); r["edit"] != true || r["add"] != false || r["delete"] != false || r["share"] != false {
-		t.Fatalf("rights = %v, want edit alone", r)
+	if r := first["rights"].(map[string]any); r["edit"] != true || r["add"] != true || r["share"] != false || len(r) != 3 {
+		t.Fatalf("rights = %v, want edit with the add it includes", r)
 	}
 	for _, row := range rows {
 		m := row.(map[string]any)

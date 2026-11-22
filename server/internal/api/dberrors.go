@@ -165,6 +165,8 @@ func refusalOf(err error) *refusal {
 		status, code = http.StatusConflict, "last-admin"
 	case errors.Is(err, metadb.ErrConflict):
 		status, code = http.StatusConflict, "conflict"
+	case errors.Is(err, metadb.ErrEditWithoutAdd):
+		status, code = http.StatusBadRequest, "invalid"
 	case errors.Is(err, metadb.ErrBadRequest), errors.Is(err, sharefs.ErrBadRequest):
 		status = http.StatusBadRequest
 	case errors.Is(err, sharefs.ErrDiskFull), errors.Is(err, sharefs.ErrNoSpace):

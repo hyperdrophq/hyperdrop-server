@@ -141,7 +141,7 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 		}
 		// What the staged path needs is the commit's to decide; this spares
 		// staging bytes it will refuse.
-		if a.pathDecides(false) {
+		if a.pathDecides() {
 			if err := h.pathRefusal(a, id, h.spelled(id, rel, "")); err != nil {
 				writeRefusal(w, err)
 				return
@@ -207,10 +207,10 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 }
 
 // replaceAllRefusal is what a grantee's upload is refused for a
-// ?replaceAll=1, which removes every other file: Edit and Delete. What a
-// ?replaces= needs is the path's to decide with it (uploadRefusal).
+// ?replaceAll=1, which removes every other file: Edit. What a ?replaces=
+// needs is the path's to decide with it (uploadRefusal).
 func replaceAllRefusal(a shareAccess, replaceAll bool) error {
-	if replaceAll && !(a.has(rightEdit) && a.has(rightDelete)) {
+	if replaceAll && !a.has(rightEdit) {
 		return metadb.ErrNotAllowed
 	}
 	return nil
@@ -230,7 +230,7 @@ func (h *handler) pathRefusal(a shareAccess, id, rel string) error {
 // the upload. It reads nothing for the owner or for a grantee holding every
 // switch the upload could need.
 func (h *handler) uploadRefusal(a shareAccess, id, rel, replaces string) error {
-	if !a.pathDecides(replaces != "" && replaces != rel) {
+	if !a.pathDecides() {
 		return nil
 	}
 	f, err := h.db.File(id, rel)
@@ -251,15 +251,11 @@ func (h *handler) uploadRefusal(a shareAccess, id, rel, replaces string) error {
 }
 
 // pathDecides reports whether the state of an upload's path, and of the
-// file it replaces when replacing, decides what the caller may write
-// there: for a grantee holding Add or Edit but not both, or, replacing,
-// not Add, Edit and Delete all three.
-func (a shareAccess) pathDecides(replacing bool) bool {
-	if a.Owner {
-		return false
-	}
-	r := a.Rights
-	return !(r.Add && r.Edit && (r.Delete || !replacing))
+// file it replaces, decides what the caller may write there: for a grantee
+// not holding Edit with the Add it includes, which together cover every
+// write (WriteNeeds).
+func (a shareAccess) pathDecides() bool {
+	return !a.Owner && !(a.Rights.Add && a.Rights.Edit)
 }
 
 // applyReplaces runs the ?replaces= slug transfer (or the ?replaceAll=1

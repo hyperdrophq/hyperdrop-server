@@ -292,7 +292,7 @@ type publishCommitIn struct {
 // the boot pass) to finish.
 //
 // The publish's opener or the share's owner commits it. A grantee's commit
-// is held to their switches as a whole: a delete without Delete is refused
+// is held to their switches as a whole: a delete without Edit is refused
 // before anything else, and the transaction refuses a path to make live that
 // holds a committed file without Edit, and any other without Add
 // (metadb.PublishFilesAs), all 403 not-allowed with nothing applied.
@@ -310,7 +310,7 @@ func (h *handler) publishCommit(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, publishCommitMaxBody, &in) {
 		return
 	}
-	if len(in.Delete) > 0 && !a.has(rightDelete) {
+	if len(in.Delete) > 0 && !a.has(rightEdit) {
 		writeRefusal(w, metadb.ErrNotAllowed)
 		return
 	}

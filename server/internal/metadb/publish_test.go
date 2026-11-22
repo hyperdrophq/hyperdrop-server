@@ -407,7 +407,7 @@ func TestPublishFilesTakesAnEmptyBaseAsTheExactPathOnAFoldingVolume(t *testing.T
 
 // A grantee's commit and publish are held to their switches in the
 // transaction that reads the rows: a path holding a committed file needs
-// Edit, a new or pending one Add, a delete Delete; a refusal is
+// Edit, a new or pending one Add, a delete Edit; a refusal is
 // ErrNotAllowed, comes before a conflict, and changes nothing.
 func TestAGranteesWriteIsDecidedInItsTransaction(t *testing.T) {
 	db := openTest(t)
@@ -441,7 +441,7 @@ func TestAGranteesWriteIsDecidedInItsTransaction(t *testing.T) {
 		{[]PublishCommit{pc("held.txt", 1, "h2")}, nil, map[string]string{"held.txt": "stale"}, add},
 		{[]PublishCommit{pc("new.txt", 1, "n")}, nil, nil, edit},
 		{[]PublishCommit{pc("pending.txt", 1, "p")}, nil, nil, edit},
-		{nil, []string{"held.txt"}, nil, &Rights{Add: true, Edit: true}},
+		{nil, []string{"held.txt"}, nil, add},
 	} {
 		if _, err := db.PublishFilesAs(sh.ID, c.commits, c.deletes, c.base, c.r); !errors.Is(err, ErrNotAllowed) {
 			t.Fatalf("publish %+v %v with %+v = %v, want ErrNotAllowed", c.commits, c.deletes, *c.r, err)
@@ -459,7 +459,7 @@ func TestAGranteesWriteIsDecidedInItsTransaction(t *testing.T) {
 		t.Fatalf("Add's commit of a pending path: %v", err)
 	}
 	if _, err := db.PublishFilesAs(sh.ID, []PublishCommit{pc("new.txt", 1, "n")}, []string{"held.txt"}, nil,
-		&Rights{Add: true, Delete: true}); err != nil {
-		t.Fatalf("Add and Delete's publish: %v", err)
+		&Rights{Add: true, Edit: true}); err != nil {
+		t.Fatalf("Edit's publish with a delete: %v", err)
 	}
 }

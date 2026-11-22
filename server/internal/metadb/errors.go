@@ -76,6 +76,10 @@ var (
 	ErrGrantInbox error = &namedError{msg: "A Receive Inbox can't be shared with people.", is: ErrNotAllowed}
 )
 
+// ErrEditWithoutAdd is a change of a grant that would leave it Edit without
+// Add, which no grant holds.
+var ErrEditWithoutAdd error = &namedError{msg: "Edit includes Add.", is: ErrBadRequest}
+
 // ErrDeviceLinkInvalid is a device link that is unknown, expired, burned,
 // spent, or claimed a second time: one answer, so a guess learns nothing.
 // ErrDeviceLinkWrongNumber is the approval that burned its link.

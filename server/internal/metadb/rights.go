@@ -8,11 +8,22 @@ import (
 )
 
 // Rights are the switches a grant carries beyond View, which every grant
-// implies. Rights a write is held to may name their holder (HeldBy): the
-// write then reads what that account holds now, in its own transaction.
+// implies: its level (View alone, Add, or Edit, which includes Add and is
+// renaming, moving, replacing and removing files) and Share with others.
+// Rights a write is held to may name their holder (HeldBy): the write then
+// reads what that account holds now, in its own transaction.
 type Rights struct {
-	Add, Edit, Delete, Share bool
-	holder                   string
+	Add, Edit, Share bool
+	holder           string
+}
+
+// Leveled is r with Add set wherever Edit is: Edit includes Add, so a grant
+// stores no Edit without it.
+func (r Rights) Leveled() Rights {
+	if r.Edit {
+		r.Add = true
+	}
+	return r
 }
 
 // HeldBy is r naming username as the account that holds it.
@@ -45,11 +56,11 @@ func heldNow(tx *sql.Tx, shareID string, rights *Rights) (*Rights, error) {
 
 // Within reports whether every switch r sets, of sets too.
 func (r Rights) Within(of Rights) bool {
-	return (!r.Add || of.Add) && (!r.Edit || of.Edit) && (!r.Delete || of.Delete) && (!r.Share || of.Share)
+	return (!r.Add || of.Add) && (!r.Edit || of.Edit) && (!r.Share || of.Share)
 }
 
 // allRights is what a share's owner holds.
-var allRights = Rights{Add: true, Edit: true, Delete: true, Share: true}
+var allRights = Rights{Add: true, Edit: true, Share: true}
 
 // Access is what one account may do on one share: Owner for its owner, View
 // for the owner or anyone a grant reaches, and the switches.
@@ -59,7 +70,7 @@ type Access struct {
 }
 
 // grantsReaching is the SQL selecting every grant that reaches the account
-// user, as rows (share_id, a, e, d, s, granted_by, granted_at): the
+// user, as rows (share_id, a, e, s, granted_by, granted_at): the
 // account's own grant, and the grant of every enabled group it belongs to
 // that another account made, since a group grant gives the account that
 // made it nothing. share narrows it to one share; "" selects every share.
@@ -68,10 +79,10 @@ type Access struct {
 // the one definition of who a grant reaches that AccessOf, the grantee
 // journal and Shared with me read.
 func grantsReaching(user, share string) string {
-	own := `SELECT ug.share_id, ug.can_add AS a, ug.can_edit AS e, ug.can_delete AS d, ug.can_share AS s,
+	own := `SELECT ug.share_id, ug.can_add AS a, ug.can_edit AS e, ug.can_share AS s,
 			ug.granted_by, ug.granted_at
 		FROM share_user_grants ug WHERE ug.username = ` + user
-	group := `SELECT gg.share_id, gg.can_add, gg.can_edit, gg.can_delete, gg.can_share, gg.granted_by, gg.granted_at
+	group := `SELECT gg.share_id, gg.can_add, gg.can_edit, gg.can_share, gg.granted_by, gg.granted_at
 		FROM group_members m JOIN groups gr ON gr.id = m.group_id AND gr.enabled = 1
 		JOIN share_group_grants gg ON gg.group_id = m.group_id AND gg.granted_by <> m.username
 		WHERE m.username = ` + user
@@ -117,10 +128,10 @@ func accessOfTx(tx *sql.Tx, shareID, username string) (Access, error) {
 	err := tx.QueryRow(`WITH g AS (`+grantsReaching("?", "?")+`)
 		SELECT sh.owner = ?, `+teamsLive+`, EXISTS (SELECT 1 FROM share_sources src WHERE src.share_id = sh.id),
 			(SELECT count(*) FROM g), coalesce((SELECT max(a) FROM g), 0), coalesce((SELECT max(e) FROM g), 0),
-			coalesce((SELECT max(d) FROM g), 0), coalesce((SELECT max(s) FROM g), 0)
+			coalesce((SELECT max(s) FROM g), 0)
 		FROM shares sh WHERE sh.id = ?`,
 		username, shareID, username, shareID, username, teamsKey(), shareID).
-		Scan(&owner, &live, &linked, &grants, &r.Add, &r.Edit, &r.Delete, &r.Share)
+		Scan(&owner, &live, &linked, &grants, &r.Add, &r.Edit, &r.Share)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Access{}, ErrNotFound
 	}
@@ -177,26 +188,18 @@ const (
 // upload to a path holding no committed file (create: new or pending) or
 // holding one, replacing what r names:
 //
-//	path \ replaces   nothing   a committed file   a pending row     no row
-//	new or pending     Add       Edit               Edit and Delete   Add
-//	committed          Edit      Edit and Delete    Edit and Delete   Edit
+//	path \ replaces   nothing   a committed file   a pending row   no row
+//	new or pending     Add       Edit               Edit            Add
+//	committed          Edit      Edit               Edit            Edit
 //
-// Replacing a committed file with a new path keeps the share's count of
-// files, so it is Edit's (rename, move and replace) and needs no Add; over a
-// committed path it leaves one file fewer, which is Delete's too. Replacing
-// a pending row ends someone else's upload or takes a declared slot, a
-// delete of what they were filling, so it takes Delete beside Edit
-// whatever the path holds. The share's owner, who declares slots and fills
-// them this way, needs nothing.
+// Only a write that leaves every file the share holds as it is (a new path,
+// replacing nothing) is Add's. Changing a committed file, replacing one
+// under another path, and replacing a pending row (ending someone else's
+// upload or taking a declared slot, a removal of what they were filling)
+// are Edit's. The share's owner, who declares slots and fills them this
+// way, needs nothing.
 func WriteNeeds(create bool, r Replacing) Rights {
-	switch {
-	case r == ReplacingPending:
-		return Rights{Edit: true, Delete: true}
-	case r == ReplacingFile && create:
-		return Rights{Edit: true}
-	case r == ReplacingFile:
-		return Rights{Edit: true, Delete: true}
-	case create:
+	if create && (r == ReplacingNothing || r == ReplacingNoFile) {
 		return Rights{Add: true}
 	}
 	return Rights{Edit: true}

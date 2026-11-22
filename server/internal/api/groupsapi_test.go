@@ -277,8 +277,8 @@ func TestMembersAddAndRemove(t *testing.T) {
 	wantCode(t, "an unknown group on removal", p.do(t, "DELETE", "/api/groups/abcdef0123456789/members/bob", "admin", ""), http.StatusNotFound, "not-found")
 
 	// Ops holds a grant on alice's share; carol leaves and the generation moves.
-	if _, err := groupsRaw(t, p.f.dir).Exec(`INSERT INTO share_group_grants(share_id, group_id, can_add, can_edit, can_delete, can_share, granted_by, granted_at)
-		VALUES(?, ?, 0, 0, 0, 0, 'alice', 1)`, p.share, g); err != nil {
+	if _, err := groupsRaw(t, p.f.dir).Exec(`INSERT INTO share_group_grants(share_id, group_id, can_add, can_edit, can_share, granted_by, granted_at)
+		VALUES(?, ?, 0, 0, 0, 'alice', 1)`, p.share, g); err != nil {
 		t.Fatal(err)
 	}
 	before := grantGenOf(t, p.f.dir, p.share)

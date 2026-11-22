@@ -379,16 +379,16 @@ CREATE INDEX group_members_user ON group_members(username, group_id);
 CREATE TABLE share_user_grants (
   share_id TEXT NOT NULL REFERENCES shares ON DELETE CASCADE,
   username TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
-  can_add INTEGER NOT NULL, can_edit INTEGER NOT NULL, can_delete INTEGER NOT NULL,
-  can_share INTEGER NOT NULL, granted_by TEXT NOT NULL, granted_at INTEGER NOT NULL,
+  can_add INTEGER NOT NULL, can_edit INTEGER NOT NULL, can_share INTEGER NOT NULL,
+  granted_by TEXT NOT NULL, granted_at INTEGER NOT NULL,
   PRIMARY KEY (share_id, username)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX share_user_grants_user ON share_user_grants(username, granted_at);
 CREATE TABLE share_group_grants (
   share_id TEXT NOT NULL REFERENCES shares ON DELETE CASCADE,
   group_id TEXT NOT NULL REFERENCES groups ON DELETE CASCADE,
-  can_add INTEGER NOT NULL, can_edit INTEGER NOT NULL, can_delete INTEGER NOT NULL,
-  can_share INTEGER NOT NULL, granted_by TEXT NOT NULL, granted_at INTEGER NOT NULL,
+  can_add INTEGER NOT NULL, can_edit INTEGER NOT NULL, can_share INTEGER NOT NULL,
+  granted_by TEXT NOT NULL, granted_at INTEGER NOT NULL,
   PRIMARY KEY (share_id, group_id)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX share_group_grants_group ON share_group_grants(group_id, granted_at);

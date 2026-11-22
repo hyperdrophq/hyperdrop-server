@@ -44,7 +44,7 @@ func accessOf(t *testing.T, db *DB, shareID, name string) Access {
 }
 
 func TestRightsWithin(t *testing.T) {
-	all := Rights{Add: true, Edit: true, Delete: true, Share: true}
+	all := Rights{Add: true, Edit: true, Share: true}
 	cases := []struct {
 		r, of Rights
 		want  bool
@@ -53,7 +53,7 @@ func TestRightsWithin(t *testing.T) {
 		{Rights{Add: true}, Rights{Add: true, Share: true}, true},
 		{Rights{Edit: true}, Rights{Add: true, Share: true}, false},
 		{all, all, true},
-		{all, Rights{Add: true, Edit: true, Delete: true}, false},
+		{all, Rights{Add: true, Edit: true}, false},
 	}
 	for _, c := range cases {
 		if got := c.r.Within(c.of); got != c.want {
@@ -64,11 +64,11 @@ func TestRightsWithin(t *testing.T) {
 
 func TestRightsAreTheUnionOfPersonAndGroups(t *testing.T) {
 	db, s := sharingServer(t)
-	put(t, db, s.ID, by("alice"), person("bob", Rights{Add: true}), toGroup(EveryoneID, Rights{Delete: true}))
-	if got, want := accessOf(t, db, s.ID, "bob"), (Access{View: true, Rights: Rights{Add: true, Delete: true}}); got != want {
+	put(t, db, s.ID, by("alice"), person("bob", Rights{Add: true}), toGroup(EveryoneID, Rights{Share: true}))
+	if got, want := accessOf(t, db, s.ID, "bob"), (Access{View: true, Rights: Rights{Add: true, Share: true}}); got != want {
 		t.Fatalf("bob = %+v, want %+v", got, want)
 	}
-	if got, want := accessOf(t, db, s.ID, "carol"), (Access{View: true, Rights: Rights{Delete: true}}); got != want {
+	if got, want := accessOf(t, db, s.ID, "carol"), (Access{View: true, Rights: Rights{Share: true}}); got != want {
 		t.Fatalf("carol = %+v, want %+v", got, want)
 	}
 	if err := db.SetEveryoneEnabled(false, at); err != nil {
@@ -80,7 +80,7 @@ func TestRightsAreTheUnionOfPersonAndGroups(t *testing.T) {
 	if got := accessOf(t, db, s.ID, "carol"); got != (Access{}) {
 		t.Fatalf("carol with Everyone off = %+v, want nothing", got)
 	}
-	all := Rights{Add: true, Edit: true, Delete: true, Share: true}
+	all := Rights{Add: true, Edit: true, Share: true}
 	if got := accessOf(t, db, s.ID, "alice"); got != (Access{Owner: true, View: true, Rights: all}) {
 		t.Fatalf("owner = %+v, want every right", got)
 	}
@@ -132,7 +132,7 @@ func TestAnAdminHasNoRightOnAnotherAccountsShare(t *testing.T) {
 // read it, while the bytes were arriving, writes nothing.
 func TestAWriteReadsItsHoldersRightsAgain(t *testing.T) {
 	db, s := sharingServer(t)
-	all := Rights{Add: true, Edit: true, Delete: true}
+	all := Rights{Add: true, Edit: true}
 	put(t, db, s.ID, by("alice"), person("bob", all))
 	captured := all.HeldBy("bob")
 

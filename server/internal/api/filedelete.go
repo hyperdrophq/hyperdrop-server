@@ -8,13 +8,13 @@ import (
 )
 
 // deleteFile removes ONE file entry from a share, by its owner or a grantee
-// holding Delete: DELETE /api/shares/{id}/files/{path...}. The file's slug
+// holding Edit: DELETE /api/shares/{id}/files/{path...}. The file's slug
 // dies with it (its links answer 404), the share's other links keep working,
 // and when the removed entry was the share's entry page the link falls back
 // to the file listing. Responds with the updated sanitized share as the
 // caller reads it (rowFor).
 func (h *handler) deleteFile(w http.ResponseWriter, r *http.Request) {
-	v, a, ok := h.shareForReq(w, r, rightDelete, h.viewCapped)
+	v, a, ok := h.shareForReq(w, r, rightEdit, h.viewCapped)
 	if !ok {
 		return
 	}

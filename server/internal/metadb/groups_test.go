@@ -38,8 +38,8 @@ func mustGroup(t *testing.T, db *DB, name string, members ...string) Group {
 // granting transaction leaves it, without the journal rows.
 func grantToGroup(t *testing.T, db *DB, shareID, groupID string) {
 	t.Helper()
-	execRaw(t, db, `INSERT INTO share_group_grants(share_id, group_id, can_add, can_edit, can_delete, can_share, granted_by, granted_at)
-		VALUES(?1, ?2, 0, 0, 0, 0, (SELECT owner FROM shares WHERE id = ?1), 1)`, shareID, groupID)
+	execRaw(t, db, `INSERT INTO share_group_grants(share_id, group_id, can_add, can_edit, can_share, granted_by, granted_at)
+		VALUES(?1, ?2, 0, 0, 0, (SELECT owner FROM shares WHERE id = ?1), 1)`, shareID, groupID)
 }
 
 func grantGen(t *testing.T, db *DB, shareID string) int {
@@ -558,8 +558,8 @@ func TestDeletingAnAccountBumpsTheSharesItReached(t *testing.T) {
 	viaUser := mustShare(t, db, CreateOptions{Name: "user", Owner: "alice"})
 	other := mustShare(t, db, CreateOptions{Name: "other", Owner: "alice"})
 	grantToGroup(t, db, viaGroup.ID, g.ID)
-	execRaw(t, db, `INSERT INTO share_user_grants(share_id, username, can_add, can_edit, can_delete, can_share, granted_by, granted_at)
-		VALUES(?, 'bob', 0, 0, 0, 0, 'alice', 1)`, viaUser.ID)
+	execRaw(t, db, `INSERT INTO share_user_grants(share_id, username, can_add, can_edit, can_share, granted_by, granted_at)
+		VALUES(?, 'bob', 0, 0, 0, 'alice', 1)`, viaUser.ID)
 	if err := db.DeleteUser("bob"); err != nil {
 		t.Fatal(err)
 	}

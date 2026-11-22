@@ -206,10 +206,9 @@ func (h *handler) resolvedRow(v shareView) shareOut {
 // rightsOut is the switches a share's reader holds beyond View; every one is
 // always written inside the object.
 type rightsOut struct {
-	Add    bool `json:"add"`
-	Edit   bool `json:"edit"`
-	Delete bool `json:"delete"`
-	Share  bool `json:"share"`
+	Add   bool `json:"add"`
+	Edit  bool `json:"edit"`
+	Share bool `json:"share"`
 }
 
 // rowFor is the share as the caller a route resolved reads it: the owner's
@@ -240,7 +239,7 @@ func (h *handler) granteeRow(v shareView, a shareAccess) shareOut {
 	if id, err := h.db.IdentityOf(v.Owner); err == nil {
 		so.OwnerName = id.DisplayName
 	}
-	so.Rights = &rightsOut{Add: a.Rights.Add, Edit: a.Rights.Edit, Delete: a.Rights.Delete, Share: a.Rights.Share}
+	so.Rights = &rightsOut{Add: a.Rights.Add, Edit: a.Rights.Edit, Share: a.Rights.Share}
 	return so
 }
 

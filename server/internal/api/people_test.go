@@ -381,16 +381,16 @@ func TestRemovingSomeoneElsesGrantIsNotAllowed(t *testing.T) {
 		t.Fatalf("bob's change = %d %s", rec.Code, rec.Body)
 	}
 	var row struct {
-		Kind, Name               string
-		Add, Edit, Delete, Share bool
-		GrantedBy                string
-		CanChange                bool
+		Kind, Name       string
+		Add, Edit, Share bool
+		GrantedBy        string
+		CanChange        bool
 	}
 	unmarshal(t, rec, &row)
 	if row.Kind != "user" || row.Name != "erin" || !row.Add || row.Edit || row.GrantedBy != "bob" || !row.CanChange {
 		t.Fatalf("bob's change answered %+v", row)
 	}
-	wantRefusal(t, "bob widening past his own", p.do(t, "PATCH", "/api/shares/"+p.share+"/people/user/erin", "bob", `{"delete":true}`),
+	wantRefusal(t, "bob widening past his own", p.do(t, "PATCH", "/api/shares/"+p.share+"/people/user/erin", "bob", `{"edit":true}`),
 		http.StatusForbidden, "not-allowed")
 	if rec := p.do(t, "DELETE", "/api/shares/"+p.share+"/people/user/erin", "bob", ""); rec.Code != http.StatusNoContent {
 		t.Fatalf("bob removing his own = %d %s", rec.Code, rec.Body)
@@ -666,7 +666,7 @@ func TestTheShareListOfPeopleShowsEachCallerItsFields(t *testing.T) {
 	if _, ok := owner["others"]; ok {
 		t.Fatal("others answered with nothing to count")
 	}
-	full := []string{"add", "alsoThrough", "canChange", "delete", "displayName", "edit", "grantedAt", "grantedBy", "kind", "name", "share"}
+	full := []string{"add", "alsoThrough", "canChange", "displayName", "edit", "grantedAt", "grantedBy", "kind", "name", "share"}
 	if got := fieldNames(rowOf(t, owner, "bob")); !slices.Equal(got, full) {
 		t.Fatalf("the owner's row for bob carries %v, want %v", got, full)
 	}
@@ -681,7 +681,7 @@ func TestTheShareListOfPeopleShowsEachCallerItsFields(t *testing.T) {
 	if rowOf(t, owner, "erin")["canChange"] != true {
 		t.Fatal("the owner may not change a grant bob added")
 	}
-	if got := fieldNames(rowOf(t, owner, p.design.ID)); !slices.Equal(got, []string{"add", "canChange", "delete", "displayName", "edit", "grantedAt", "grantedBy", "kind", "memberCount", "name", "share"}) {
+	if got := fieldNames(rowOf(t, owner, p.design.ID)); !slices.Equal(got, []string{"add", "canChange", "displayName", "edit", "grantedAt", "grantedBy", "kind", "memberCount", "name", "share"}) {
 		t.Fatalf("the owner's group row carries %v", got)
 	}
 
@@ -843,14 +843,14 @@ func TestAddingPeopleWhereAShareTakesNone(t *testing.T) {
 	}
 
 	execRaw(t, p.f.dir, `INSERT INTO share_sources(share_id, source, position, fixed) VALUES(?, 'docs', 0, 0)`, p.share)
-	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob","add":true,"edit":true,"delete":true,"share":true}]}`)
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob","add":true,"edit":true,"share":true}]}`)
 	row := rowOf(t, p.list(t, "alice"), "bob")
-	for _, sw := range []string{"add", "edit", "delete", "share"} {
+	for _, sw := range []string{"add", "edit", "share"} {
 		if row[sw] != false {
 			t.Fatalf("a linked share's %s = %v, want false", sw, row[sw])
 		}
 	}
-	rec = p.do(t, "PATCH", "/api/shares/"+p.share+"/people/user/bob", "alice", `{"add":true,"edit":true,"delete":true,"share":true}`)
+	rec = p.do(t, "PATCH", "/api/shares/"+p.share+"/people/user/bob", "alice", `{"add":true,"edit":true,"share":true}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("a change on a linked share = %d %s", rec.Code, rec.Body)
 	}
@@ -858,7 +858,7 @@ func TestAddingPeopleWhereAShareTakesNone(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &changed); err != nil {
 		t.Fatal(err)
 	}
-	for _, sw := range []string{"add", "edit", "delete", "share"} {
+	for _, sw := range []string{"add", "edit", "share"} {
 		if changed[sw] != false {
 			t.Fatalf("a change on a linked share answered %s = %v, want false", sw, changed[sw])
 		}
@@ -1037,5 +1037,67 @@ func TestAFailingPeopleCountDoesNotFailTheShareRead(t *testing.T) {
 	out := p.shareRead(t, "/api/shares/"+p.share, "alice")
 	if got, ok := out["people"]; ok || out["id"] != p.share {
 		t.Fatalf("the owner's read with no count = %v (people %v)", out, got)
+	}
+}
+
+// A grant is one of three levels and the Share switch: Edit includes Add,
+// so an add asking Edit stores Add with it, a change that would leave Edit
+// without Add is 400 invalid with nothing written, and taking Edit away
+// keeps Add. A body naming a switch the routes do not take is refused.
+func TestEditIncludesAddOnTheWire(t *testing.T) {
+	p := newPeopleFix(t)
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob","edit":true}]}`)
+	if row := rowOf(t, p.list(t, "alice"), "bob"); row["add"] != true || row["edit"] != true || row["share"] != false {
+		t.Fatalf("bob after an add asking Edit = %v, want add and edit", row)
+	}
+	path := "/api/shares/" + p.share + "/people/user/bob"
+	rec := p.do(t, "PATCH", path, "alice", `{"add":false}`)
+	wantRefusal(t, "taking Add from an Edit grant", rec, http.StatusBadRequest, "invalid")
+	if !strings.Contains(rec.Body.String(), "Edit includes Add.") {
+		t.Fatalf("the refusal = %s", rec.Body)
+	}
+	if row := rowOf(t, p.list(t, "alice"), "bob"); row["add"] != true || row["edit"] != true {
+		t.Fatalf("bob after a refused change = %v", row)
+	}
+	rec = p.do(t, "PATCH", path, "alice", `{"edit":false}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("taking Edit away = %d %s", rec.Code, rec.Body)
+	}
+	var row map[string]any
+	unmarshal(t, rec, &row)
+	if row["add"] != true || row["edit"] != false {
+		t.Fatalf("bob after taking Edit away = %v, want add kept", row)
+	}
+	wantRefusal(t, "Edit without Add", p.do(t, "PATCH", path, "alice", `{"add":false,"edit":true}`),
+		http.StatusBadRequest, "invalid")
+	wantRefusal(t, "an add naming delete", p.do(t, "POST", "/api/shares/"+p.share+"/people", "alice",
+		`{"people":[{"kind":"user","name":"dave","delete":true}]}`), http.StatusBadRequest, "invalid")
+	wantRefusal(t, "a change naming delete", p.do(t, "PATCH", path, "alice", `{"delete":true}`),
+		http.StatusBadRequest, "invalid")
+}
+
+// Removing a file takes Edit: a person holding Add alone is refused and the
+// file stays; once the grant is Edit the removal goes through.
+func TestRemovingAFileTakesEdit(t *testing.T) {
+	p := newPeopleFix(t)
+	for _, name := range []string{"a.txt", "b.txt"} {
+		if rec := p.do(t, "PUT", "/api/shares/"+p.share+"/files/"+name, "alice", "alpha"); rec.Code != http.StatusCreated {
+			t.Fatalf("alice's upload of %s = %d %s", name, rec.Code, rec.Body)
+		}
+	}
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob","add":true}]}`)
+	wantRefusal(t, "bob's removal with Add", p.do(t, "DELETE", "/api/shares/"+p.share+"/files/a.txt", "bob", ""),
+		http.StatusForbidden, "not-allowed")
+	if _, err := p.f.db.File(p.share, "a.txt"); err != nil {
+		t.Fatalf("a.txt after a refused removal: %v", err)
+	}
+	if rec := p.do(t, "PATCH", "/api/shares/"+p.share+"/people/user/bob", "alice", `{"edit":true}`); rec.Code != http.StatusOK {
+		t.Fatalf("alice raising bob to Edit = %d %s", rec.Code, rec.Body)
+	}
+	if rec := p.do(t, "DELETE", "/api/shares/"+p.share+"/files/a.txt", "bob", ""); rec.Code != http.StatusOK {
+		t.Fatalf("bob's removal with Edit = %d %s", rec.Code, rec.Body)
+	}
+	if _, err := p.f.db.File(p.share, "a.txt"); err == nil {
+		t.Fatal("a.txt is still in the share")
 	}
 }

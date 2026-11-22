@@ -162,8 +162,8 @@ func TestAddCannotReplaceAnExistingFile(t *testing.T) {
 	}
 }
 
-// Edit replaces a file the share holds, keeping its link, and adds nothing:
-// a new path and a declared one still pending are Add's.
+// Edit replaces a file the share holds, keeping its link, and, since it
+// includes Add, adds new paths and fills a declared one still pending.
 func TestEditCanReplace(t *testing.T) {
 	f := newRightsFix(t, metadb.Rights{Edit: true})
 	id, _ := f.trip(t)
@@ -179,19 +179,21 @@ func TestEditCanReplace(t *testing.T) {
 	if rec := postBatch(t, f.h, id, hank, tarOf(t, map[string]string{"dir/b.txt": "bravo two"}, nil), ""); rec.Code != http.StatusOK {
 		t.Fatalf("hank's batch replace = %d %s", rec.Code, rec.Body)
 	}
-	wantRefusal(t, "hank's new file", f.do(t, "PUT", "/api/shares/"+id+"/files/new.txt", hank, "new"),
-		http.StatusForbidden, "not-allowed")
-	noFile(t, f.b.DB, id, "new.txt")
-	wantRefusal(t, "hank's new file in a batch", postBatch(t, f.h, id, hank, tarOf(t, map[string]string{"new.txt": "new"}, nil), ""),
-		http.StatusForbidden, "not-allowed")
-	noFile(t, f.b.DB, id, "new.txt")
+	if rec := f.do(t, "PUT", "/api/shares/"+id+"/files/new.txt", hank, "new"); rec.Code != http.StatusCreated {
+		t.Fatalf("hank's new file = %d %s", rec.Code, rec.Body)
+	}
+	if rec := postBatch(t, f.h, id, hank, tarOf(t, map[string]string{"new2.txt": "new"}, nil), ""); rec.Code != http.StatusOK {
+		t.Fatalf("hank's new file in a batch = %d %s", rec.Code, rec.Body)
+	}
+	fileSum(t, f.b.DB, id, "new2.txt")
 	declared, _ := f.share(t, `{"name":"clip","files":[{"path":"p.txt","size":3}]}`)
-	wantRefusal(t, "hank's upload of a declared path", f.do(t, "PUT", "/api/shares/"+declared+"/files/p.txt", hank, "pal"),
-		http.StatusForbidden, "not-allowed")
+	if rec := f.do(t, "PUT", "/api/shares/"+declared+"/files/p.txt", hank, "pal"); rec.Code != http.StatusCreated {
+		t.Fatalf("hank's upload of a declared path = %d %s", rec.Code, rec.Body)
+	}
 }
 
 // A publish's commit holds every path to the switch it needs, a new path
-// Add, a replaced one Edit and a deleted one Delete, and refuses the whole
+// Add, a replaced or deleted one Edit, and refuses the whole
 // commit when one is missing: nothing goes live, nothing goes, and the
 // publish stays open to be committed without it.
 func TestAGranteesPublishNeedsEachRight(t *testing.T) {
@@ -234,40 +236,32 @@ func TestAGranteesPublishNeedsEachRight(t *testing.T) {
 		fileSum(t, f.b.DB, id, "new.txt")
 	})
 
-	t.Run("delete without Delete", func(t *testing.T) {
-		f := newRightsFix(t, metadb.Rights{Add: true, Edit: true})
+	t.Run("delete without Edit", func(t *testing.T) {
+		f := newRightsFix(t, metadb.Rights{Add: true})
 		id, _ := f.trip(t)
 		hank := f.tok[callerHolder]
 		pid := openPublish(t, f.h, hank, id)
-		stage(t, f, hank, id, pid, "c.txt", "charlie", "a.jpg", "changed!")
-		wantRefusal(t, "the commit", commit(t, f, hank, id, pid, `{"files":["c.txt","a.jpg"],"delete":["dir/b.txt"]}`),
+		stage(t, f, hank, id, pid, "c.txt", "charlie")
+		wantRefusal(t, "the commit", commit(t, f, hank, id, pid, `{"files":["c.txt"],"delete":["dir/b.txt"]}`),
 			http.StatusForbidden, "not-allowed")
 		noFile(t, f.b.DB, id, "c.txt")
 		fileSum(t, f.b.DB, id, "dir/b.txt")
-		if rec := commit(t, f, hank, id, pid, `{"files":["c.txt","a.jpg"]}`); rec.Code != http.StatusOK {
+		if rec := commit(t, f, hank, id, pid, `{"files":["c.txt"]}`); rec.Code != http.StatusOK {
 			t.Fatalf("the commit without the delete = %d %s", rec.Code, rec.Body)
 		}
 		fileSum(t, f.b.DB, id, "c.txt")
 	})
 
-	t.Run("new without Add", func(t *testing.T) {
-		f := newRightsFix(t, metadb.Rights{Edit: true, Delete: true})
+	t.Run("Edit adds, replaces and deletes", func(t *testing.T) {
+		f := newRightsFix(t, metadb.Rights{Edit: true})
 		id, _ := f.trip(t)
 		hank := f.tok[callerHolder]
 		pid := openPublish(t, f.h, hank, id)
-		stage(t, f, hank, id, pid, "a.jpg", "changed!")
-		wantRefusal(t, "hank's staging of c.txt", f.do(t, "PUT", "/api/shares/"+id+"/files/c.txt?publish="+pid, hank, "charlie"),
-			http.StatusForbidden, "not-allowed")
-		wantRefusal(t, "hank's staged batch of c.txt", postBatchTo(t, f.h, id, pid, hank, tarOf(t, map[string]string{"c.txt": "charlie"}, nil)),
-			http.StatusForbidden, "not-allowed")
-		stage(t, f, f.tok[callerOwner], id, pid, "c.txt", "charlie")
-		wantRefusal(t, "the commit", commit(t, f, hank, id, pid, `{"files":["c.txt","a.jpg"],"delete":["dir/b.txt"]}`),
-			http.StatusForbidden, "not-allowed")
-		noFile(t, f.b.DB, id, "c.txt")
-		fileSum(t, f.b.DB, id, "dir/b.txt")
-		if rec := commit(t, f, hank, id, pid, `{"files":["a.jpg"],"delete":["dir/b.txt"]}`); rec.Code != http.StatusOK {
-			t.Fatalf("the replace and delete = %d %s", rec.Code, rec.Body)
+		stage(t, f, hank, id, pid, "c.txt", "charlie", "a.jpg", "changed!")
+		if rec := commit(t, f, hank, id, pid, `{"files":["c.txt","a.jpg"],"delete":["dir/b.txt"]}`); rec.Code != http.StatusOK {
+			t.Fatalf("the add, replace and delete = %d %s", rec.Code, rec.Body)
 		}
+		fileSum(t, f.b.DB, id, "c.txt")
 		noFile(t, f.b.DB, id, "dir/b.txt")
 	})
 }
@@ -317,7 +311,7 @@ func TestAGranteeAbortsOnlyTheirOwnPublish(t *testing.T) {
 // share's history once, naming them, with the path or the number of files;
 // the owner's own make none.
 func TestGranteeUploadsAreInTheHistory(t *testing.T) {
-	f := newRightsFix(t, metadb.Rights{Add: true, Edit: true, Delete: true})
+	f := newRightsFix(t, metadb.Rights{Add: true, Edit: true})
 	id, _ := f.trip(t)
 	alice, hank := f.tok[callerOwner], f.tok[callerHolder]
 	base := "/api/shares/" + id
@@ -551,22 +545,21 @@ func TestAHeldRefusalNamesTheOwnerToAGrantee(t *testing.T) {
 
 // An upload carrying ?replaces= asks for the rights it uses, judged by the
 // state of its own path and of the row it names: a new or pending path
-// takes Add, a committed one Edit; replacing another committed file needs
-// Edit, and over a committed path Delete as well, since a file leaves the
-// share; replacing a row still pending (a declared slot, or another
-// upload in flight, whose slug may already be in links) takes it away from
-// whoever was filling it, so it needs Edit and Delete; a name holding no
-// row replaces nothing. The table runs every switch set over every state,
-// the owner's row as the reference that is always allowed (the owner fills
-// a declared slot this way), and checks the answer and what the rows and
-// the disk hold after.
+// replacing nothing takes Add, a committed one Edit; replacing another
+// committed file takes Edit, and so does replacing a row still pending (a
+// declared slot, or another upload in flight, whose slug may already be in
+// links), which takes it away from whoever was filling it; a name holding
+// no row replaces nothing. The table runs every level over every state, the
+// owner's row as the reference that is always allowed (the owner fills a
+// declared slot this way), and checks the answer and what the rows and the
+// disk hold after.
 func TestAGranteesReplaceNeedsTheRightsItUses(t *testing.T) {
 	type state struct{ path, replaces string }
-	A, E, D := metadb.Rights{Add: true}, metadb.Rights{Edit: true}, metadb.Rights{Edit: true, Delete: true}
+	A, E := metadb.Rights{Add: true}, metadb.Rights{Add: true, Edit: true}
 	need := map[state]metadb.Rights{
-		{"new", "absent"}: A, {"new", "same"}: A, {"new", "committed"}: E, {"new", "pending"}: D, {"new", "missing"}: A,
-		{"pending", "absent"}: A, {"pending", "same"}: A, {"pending", "committed"}: E, {"pending", "pending"}: D, {"pending", "missing"}: A,
-		{"committed", "absent"}: E, {"committed", "same"}: E, {"committed", "committed"}: D, {"committed", "pending"}: D,
+		{"new", "absent"}: A, {"new", "same"}: A, {"new", "committed"}: E, {"new", "pending"}: E, {"new", "missing"}: A,
+		{"pending", "absent"}: A, {"pending", "same"}: A, {"pending", "committed"}: E, {"pending", "pending"}: E, {"pending", "missing"}: A,
+		{"committed", "absent"}: E, {"committed", "same"}: E, {"committed", "committed"}: E, {"committed", "pending"}: E,
 		{"committed", "missing"}: E,
 	}
 	sets := []struct {
@@ -575,13 +568,10 @@ func TestAGranteesReplaceNeedsTheRightsItUses(t *testing.T) {
 		r     metadb.Rights
 	}{
 		{"owner", true, metadb.Rights{}},
+		{"View", false, metadb.Rights{}},
+		{"View+Share", false, metadb.Rights{Share: true}},
 		{"Add", false, metadb.Rights{Add: true}},
-		{"Edit", false, metadb.Rights{Edit: true}},
-		{"Delete", false, metadb.Rights{Delete: true}},
-		{"Add+Edit", false, metadb.Rights{Add: true, Edit: true}},
-		{"Add+Delete", false, metadb.Rights{Add: true, Delete: true}},
-		{"Edit+Delete", false, metadb.Rights{Edit: true, Delete: true}},
-		{"Add+Edit+Delete", false, metadb.Rights{Add: true, Edit: true, Delete: true}},
+		{"Edit", false, metadb.Rights{Add: true, Edit: true}},
 	}
 	const body = "the new bytes"
 	sum := fmt.Sprintf("%x", sha256.Sum256([]byte(body)))

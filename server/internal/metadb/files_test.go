@@ -507,29 +507,30 @@ func TestDeclaredRowsCountAgainstTheFileLimit(t *testing.T) {
 }
 
 // A grantee's commit is judged by its path and the file Replaces names
-// (WriteNeeds), in the commit's transaction, and the replace after it by
-// whether that commit created the path: Edit alone moves a committed file's
-// link onto a new path, and nothing leaves the share without Delete.
+// (WriteNeeds), in the commit's transaction, and the replace after it again:
+// a write over a committed file or replacing another row takes Edit, and
+// Add alone writes only new paths.
 func TestAGranteesCommitAndReplaceAskTheRightsTheyUse(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
 	d := mustShare(t, db, CreateOptions{Name: "x", Owner: "alice", Folder: true})
 	a := commit(t, db, d.ID, "a.jpg", 3)
 	commit(t, db, d.ID, "b.txt", 4)
-	edit := &Rights{Edit: true}
+	add := &Rights{Add: true}
+	edit := &Rights{Add: true, Edit: true}
 
-	// Over a committed path, replacing a.jpg needs Delete too.
-	in := CommitInput{ShareID: d.ID, Path: "b.txt", Size: 5, Replaces: "a.jpg", Rights: edit}
+	// Over a committed path, replacing a.jpg takes Edit.
+	in := CommitInput{ShareID: d.ID, Path: "b.txt", Size: 5, Replaces: "a.jpg", Rights: add}
 	if _, _, err := db.CommitUpload(in); !errors.Is(err, ErrNotAllowed) {
-		t.Fatalf("Edit's commit over b.txt replacing a.jpg: err = %v, want ErrNotAllowed", err)
+		t.Fatalf("Add's commit over b.txt replacing a.jpg: err = %v, want ErrNotAllowed", err)
 	}
-	in.Rights = &Rights{Edit: true, Delete: true}
+	in.Rights = edit
 	if _, created, err := db.CommitUpload(in); err != nil || created {
-		t.Fatalf("Edit and Delete's commit over b.txt = created %v, %v", created, err)
+		t.Fatalf("Edit's commit over b.txt = created %v, %v", created, err)
 	}
 
-	// A new path replacing a committed file needs Edit and no Add.
-	in = CommitInput{ShareID: d.ID, Path: "c.jpg", Size: 5, Replaces: "a.jpg", Rights: &Rights{Add: true}}
+	// A new path replacing a committed file takes Edit too.
+	in = CommitInput{ShareID: d.ID, Path: "c.jpg", Size: 5, Replaces: "a.jpg", Rights: add}
 	if _, _, err := db.CommitUpload(in); !errors.Is(err, ErrNotAllowed) {
 		t.Fatalf("Add's commit of c.jpg replacing a.jpg: err = %v, want ErrNotAllowed", err)
 	}
@@ -538,14 +539,14 @@ func TestAGranteesCommitAndReplaceAskTheRightsTheyUse(t *testing.T) {
 	if err != nil || !created {
 		t.Fatalf("Edit's commit of c.jpg replacing a.jpg = created %v, %v", created, err)
 	}
-	// The replace after a commit that did not create its path needs Delete.
-	if _, err := db.ReplaceEntryAs(d.ID, "c.jpg", "a.jpg", edit, false); !errors.Is(err, ErrNotAllowed) {
-		t.Fatalf("Edit's replace over a path it did not create: err = %v, want ErrNotAllowed", err)
+	// The replace after it asks again: Add alone moves no link.
+	if _, err := db.ReplaceEntryAs(d.ID, "c.jpg", "a.jpg", add, true); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("Add's replace: err = %v, want ErrNotAllowed", err)
 	}
 	if _, err := db.File(d.ID, "a.jpg"); err != nil {
 		t.Fatalf("a.jpg after a refused replace: %v", err)
 	}
-	got, err := db.ReplaceEntryAs(d.ID, "c.jpg", "a.jpg", edit, true)
+	got, err := db.ReplaceEntryAs(d.ID, "c.jpg", "a.jpg", edit, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -557,22 +558,22 @@ func TestAGranteesCommitAndReplaceAskTheRightsTheyUse(t *testing.T) {
 		t.Fatalf("c.jpg = %+v, %v (share %d files), want a.jpg's slug %s and two files", c, err, got.Committed, a.Slug)
 	}
 
-	// A pending row (a declared slot) takes Edit and Delete to replace, in
-	// the commit and in the replace after it.
+	// A pending row (a declared slot) takes Edit to replace, in the commit
+	// and in the replace after it.
 	slot, err := db.DeclareFile(d.ID, "slot.mp4", 9)
 	if err != nil {
 		t.Fatal(err)
 	}
-	in = CommitInput{ShareID: d.ID, Path: "e.mov", Size: 2, Replaces: "slot.mp4", Rights: edit}
+	in = CommitInput{ShareID: d.ID, Path: "e.mov", Size: 2, Replaces: "slot.mp4", Rights: add}
 	if _, _, err := db.CommitUpload(in); !errors.Is(err, ErrNotAllowed) {
-		t.Fatalf("Edit's commit replacing a pending row: err = %v, want ErrNotAllowed", err)
+		t.Fatalf("Add's commit replacing a pending row: err = %v, want ErrNotAllowed", err)
 	}
-	if _, err := db.ReplaceEntryAs(d.ID, "c.jpg", "slot.mp4", &Rights{Add: true, Edit: true}, true); !errors.Is(err, ErrNotAllowed) {
-		t.Fatalf("Add and Edit's replace of a pending row: err = %v, want ErrNotAllowed", err)
+	if _, err := db.ReplaceEntryAs(d.ID, "c.jpg", "slot.mp4", add, true); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("Add's replace of a pending row: err = %v, want ErrNotAllowed", err)
 	}
-	in.Rights = &Rights{Edit: true, Delete: true}
+	in.Rights = edit
 	if _, _, err := db.CommitUpload(in); err != nil {
-		t.Fatalf("Edit and Delete's commit replacing a pending row: %v", err)
+		t.Fatalf("Edit's commit replacing a pending row: %v", err)
 	}
 	if _, err := db.ReplaceEntryAs(d.ID, "e.mov", "slot.mp4", in.Rights, true); err != nil {
 		t.Fatal(err)
@@ -582,11 +583,11 @@ func TestAGranteesCommitAndReplaceAskTheRightsTheyUse(t *testing.T) {
 	}
 
 	// A name holding no row replaces nothing: the path's own state decides.
-	in = CommitInput{ShareID: d.ID, Path: "d.txt", Size: 1, Replaces: "gone.txt", Rights: edit}
+	in = CommitInput{ShareID: d.ID, Path: "d.txt", Size: 1, Replaces: "gone.txt", Rights: &Rights{Share: true}}
 	if _, _, err := db.CommitUpload(in); !errors.Is(err, ErrNotAllowed) {
-		t.Fatalf("Edit's commit of a new d.txt replacing nothing: err = %v, want ErrNotAllowed", err)
+		t.Fatalf("View's commit of a new d.txt replacing nothing: err = %v, want ErrNotAllowed", err)
 	}
-	in.Rights = &Rights{Add: true}
+	in.Rights = add
 	if _, created, err := db.CommitUpload(in); err != nil || !created {
 		t.Fatalf("Add's commit of a new d.txt replacing nothing = created %v, %v", created, err)
 	}

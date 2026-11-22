@@ -50,7 +50,7 @@ func sharedCond(user, share string) string {
 // per share they reach with the newest grant's time and the union of their
 // switches. Its two placeholders are the account.
 const sharedSet = `WITH r AS (%s),
-	best AS (SELECT share_id, max(granted_at) AS at, max(a) AS a, max(e) AS e, max(d) AS d, max(s) AS s
+	best AS (SELECT share_id, max(granted_at) AS at, max(a) AS a, max(e) AS e, max(s) AS s
 		FROM r GROUP BY share_id)`
 
 // sharedWhere is the condition on best b that Shared with me lists: Teams
@@ -91,7 +91,7 @@ func (db *DB) SharedWithMe(q SharedQuery) (rows []SharedRow, next string, err er
 		res, err := tx.Query(fmt.Sprintf(sharedSet, grantsReaching("?", ""))+`
 			SELECT b.share_id, b.at,
 				(SELECT r.granted_by FROM r WHERE r.share_id = b.share_id ORDER BY r.granted_at DESC, r.granted_by LIMIT 1),
-				b.a, b.e, b.d, b.s, EXISTS (SELECT 1 FROM share_sources src WHERE src.share_id = b.share_id)
+				b.a, b.e, b.s, EXISTS (SELECT 1 FROM share_sources src WHERE src.share_id = b.share_id)
 			FROM best b WHERE `+sharedWhere+after+`
 			ORDER BY b.at DESC, b.share_id DESC LIMIT ?`, args...)
 		if err != nil {
@@ -103,7 +103,7 @@ func (db *DB) SharedWithMe(q SharedQuery) (rows []SharedRow, next string, err er
 			var when int64
 			var r Rights
 			var linked bool
-			if err := res.Scan(&row.Share.ID, &when, &row.GrantedBy, &r.Add, &r.Edit, &r.Delete, &r.Share, &linked); err != nil {
+			if err := res.Scan(&row.Share.ID, &when, &row.GrantedBy, &r.Add, &r.Edit, &r.Share, &linked); err != nil {
 				return err
 			}
 			row.GrantedAt = fromNS(when)

@@ -1156,10 +1156,10 @@ func TestThePreviousReleaseServesAVolumeWithSharingTables(t *testing.T) {
 		`INSERT INTO groups (id, name, name_fold, builtin, enabled, provider_id, external_id, created_by, created_at)
 			VALUES ('g1', 'Team', 'team', NULL, 1, NULL, 'ext1', 'alice', 1700000000000000000)`,
 		`INSERT INTO group_members (group_id, username, added_at, added_by) VALUES ('g1', 'alice', 1700000000000000001, 'alice'), ('g1', 'bob', 1700000000000000002, 'alice')`,
-		`INSERT INTO share_user_grants (share_id, username, can_add, can_edit, can_delete, can_share, granted_by, granted_at)
-			VALUES ('` + share.ID + `', 'bob', 1, 0, 1, 0, 'alice', 1700000000000000003)`,
-		`INSERT INTO share_group_grants (share_id, group_id, can_add, can_edit, can_delete, can_share, granted_by, granted_at)
-			VALUES ('` + share.ID + `', 'g1', 1, 1, 0, 0, 'alice', 1700000000000000004)`,
+		`INSERT INTO share_user_grants (share_id, username, can_add, can_edit, can_share, granted_by, granted_at)
+			VALUES ('` + share.ID + `', 'bob', 1, 0, 0, 'alice', 1700000000000000003)`,
+		`INSERT INTO share_group_grants (share_id, group_id, can_add, can_edit, can_share, granted_by, granted_at)
+			VALUES ('` + share.ID + `', 'g1', 1, 1, 0, 'alice', 1700000000000000004)`,
 		`INSERT INTO share_events (share_id, seq, at, actor, action, detail) VALUES ('` + share.ID + `', 1, 1700000000000000005, 'alice', 'grant', '{}')`,
 		`INSERT INTO grant_changes (grantee, share_id, kind, at, notify, actor) VALUES ('bob', '` + share.ID + `', 'grant', 1700000000000000006, 1, 'alice')`,
 		`INSERT INTO share_notices (share_id, username, kind, actor, slack, at) VALUES ('` + share.ID + `', 'bob', 'added', 'alice', 1, 1700000000000000007)`,

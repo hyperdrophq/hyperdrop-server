@@ -9,13 +9,13 @@ import (
 func TestAGroupGrantGivesNothingToThePersonWhoMadeIt(t *testing.T) {
 	db, s := sharingServer(t)
 	g := mustGroup(t, db, "Design", "bob", "carol")
-	put(t, db, s.ID, by("alice"), person("bob", Rights{Share: true, Delete: true}))
+	put(t, db, s.ID, by("alice"), person("bob", Rights{Share: true, Add: true}))
 	head := journalHead(t, db)
-	put(t, db, s.ID, by("bob"), toGroup(g.ID, Rights{Delete: true}))
+	put(t, db, s.ID, by("bob"), toGroup(g.ID, Rights{Add: true}))
 	if got, want := journal(t, db, head), []string{"carol " + s.ID + " grant"}; !slices.Equal(got, want) {
 		t.Fatalf("journal of bob's group grant = %v, want %v", got, want)
 	}
-	if got, want := accessOf(t, db, s.ID, "bob"), (Access{View: true, Rights: Rights{Share: true, Delete: true}}); got != want {
+	if got, want := accessOf(t, db, s.ID, "bob"), (Access{View: true, Rights: Rights{Share: true, Add: true}}); got != want {
 		t.Fatalf("bob = %+v, want %+v", got, want)
 	}
 	head = journalHead(t, db)
@@ -28,7 +28,7 @@ func TestAGroupGrantGivesNothingToThePersonWhoMadeIt(t *testing.T) {
 	if got, want := journal(t, db, head), []string{"bob " + s.ID + " remove"}; !slices.Equal(got, want) {
 		t.Fatalf("journal = %v, want %v", got, want)
 	}
-	if got, want := accessOf(t, db, s.ID, "carol"), (Access{View: true, Rights: Rights{Delete: true}}); got != want {
+	if got, want := accessOf(t, db, s.ID, "carol"), (Access{View: true, Rights: Rights{Add: true}}); got != want {
 		t.Fatalf("carol = %+v, want %+v", got, want)
 	}
 	// Joining the group again announces nothing to bob: his grant gives him nothing.
@@ -172,7 +172,7 @@ func TestTheOwnerReputtingAGrantKeepsWhoAddedIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, g := range gs {
-		if g.Name == "carol" && (g.GrantedBy != "bob" || g.Rights != (Rights{Edit: true})) {
+		if g.Name == "carol" && (g.GrantedBy != "bob" || g.Rights != (Rights{Add: true, Edit: true})) {
 			t.Fatalf("carol's grant = %+v, want bob's with Edit", g)
 		}
 	}

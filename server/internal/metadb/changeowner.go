@@ -153,12 +153,12 @@ func (db *DB) ChangeOwner(c OwnerChange) error {
 		}
 		if c.KeepGrant && !s.inbox {
 			r := grantShare{linked: s.linked}.storeRights(allRights)
-			if _, err := tx.Exec(`INSERT INTO share_user_grants(share_id, username, can_add, can_edit, can_delete, can_share, granted_by, granted_at)
-				VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+			if _, err := tx.Exec(`INSERT INTO share_user_grants(share_id, username, can_add, can_edit, can_share, granted_by, granted_at)
+				VALUES(?, ?, ?, ?, ?, ?, ?)
 				ON CONFLICT(share_id, username) DO UPDATE SET can_add = excluded.can_add, can_edit = excluded.can_edit,
-					can_delete = excluded.can_delete, can_share = excluded.can_share,
+					can_share = excluded.can_share,
 					granted_by = excluded.granted_by, granted_at = excluded.granted_at`,
-				c.ShareID, c.From, r.Add, r.Edit, r.Delete, r.Share, c.To, toNS(now)); err != nil {
+				c.ShareID, c.From, r.Add, r.Edit, r.Share, c.To, toNS(now)); err != nil {
 				return err
 			}
 		}

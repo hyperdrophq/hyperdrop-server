@@ -258,12 +258,12 @@ func TestSharedWithMeIsNewestGrantFirst(t *testing.T) {
 	t1, t2, t3 := at, at.Add(time.Minute), at.Add(2*time.Minute)
 	put(t, db, s1.ID, GrantOpts{By: "alice", Now: t1}, person("bob", Rights{Edit: true}))
 	put(t, db, s2.ID, GrantOpts{By: "alice", Now: t2}, toGroup(design.ID, Rights{Add: true}))
-	put(t, db, s3.ID, GrantOpts{By: "carol", Now: t3}, person("bob", Rights{Delete: true}))
+	put(t, db, s3.ID, GrantOpts{By: "carol", Now: t3}, person("bob", Rights{Share: true}))
 	put(t, db, own.ID, GrantOpts{By: "bob", Now: t3}, toGroup(EveryoneID, Rights{}))
 	put(t, db, gone.ID, GrantOpts{By: "alice", Now: t3}, person("bob", Rights{}))
 	// An inbox takes no grant; one stored by hand is still never listed.
-	execRaw(t, db, `INSERT INTO share_user_grants(share_id, username, can_add, can_edit, can_delete, can_share, granted_by, granted_at)
-		VALUES(?, 'bob', 0, 0, 0, 0, 'alice', ?)`, inbox.ID, toNS(t3))
+	execRaw(t, db, `INSERT INTO share_user_grants(share_id, username, can_add, can_edit, can_share, granted_by, granted_at)
+		VALUES(?, 'bob', 0, 0, 0, 'alice', ?)`, inbox.ID, toNS(t3))
 	// A later grant reaching bob moves s1 up: Everyone, by alice, at t3 + 1m.
 	t4 := at.Add(3 * time.Minute)
 	put(t, db, s1.ID, GrantOpts{By: "alice", Now: t4}, toGroup(EveryoneID, Rights{Share: true}))
@@ -276,10 +276,10 @@ func TestSharedWithMeIsNewestGrantFirst(t *testing.T) {
 		t.Fatal("a full page names no next cursor")
 	}
 	r := first[0]
-	if r.GrantedBy != "alice" || !r.GrantedAt.Equal(t4) || r.Access != (Access{View: true, Rights: Rights{Edit: true, Share: true}}) || r.Share.Owner != "alice" {
+	if r.GrantedBy != "alice" || !r.GrantedAt.Equal(t4) || r.Access != (Access{View: true, Rights: Rights{Add: true, Edit: true, Share: true}}) || r.Share.Owner != "alice" {
 		t.Fatalf("s1's row = %+v", r)
 	}
-	if r := first[1]; r.GrantedBy != "carol" || !r.GrantedAt.Equal(t3) || r.Access != (Access{View: true, Rights: Rights{Delete: true}}) {
+	if r := first[1]; r.GrantedBy != "carol" || !r.GrantedAt.Equal(t3) || r.Access != (Access{View: true, Rights: Rights{Share: true}}) {
 		t.Fatalf("s3's row = %+v", r)
 	}
 	second, last := sharedWith(t, db, SharedQuery{Grantee: "bob", Limit: 2, After: next})

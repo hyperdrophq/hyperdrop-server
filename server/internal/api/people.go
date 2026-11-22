@@ -128,7 +128,6 @@ type personRow struct {
 	MemberCount *int       `json:"memberCount,omitempty"`
 	Add         *bool      `json:"add,omitempty"`
 	Edit        *bool      `json:"edit,omitempty"`
-	Delete      *bool      `json:"delete,omitempty"`
 	Share       *bool      `json:"share,omitempty"`
 	GrantedBy   string     `json:"grantedBy,omitempty"`
 	GrantedAt   *time.Time `json:"grantedAt,omitempty"`
@@ -212,7 +211,7 @@ func (h *handler) personRows(v shareView, a shareAccess, grants []metadb.Grant) 
 			r := g.Rights
 			at := g.GrantedAt
 			change := a.Owner || g.GrantedBy == me
-			row.Add, row.Edit, row.Delete, row.Share = &r.Add, &r.Edit, &r.Delete, &r.Share
+			row.Add, row.Edit, row.Share = &r.Add, &r.Edit, &r.Share
 			row.GrantedAt, row.CanChange = &at, &change
 			if granterNamed(g.GrantedBy, me, v.Owner, seenUser) {
 				row.GrantedBy = g.GrantedBy
@@ -304,12 +303,12 @@ type addResult struct {
 }
 
 // addPeople is POST /api/shares/{id}/people (Share with others):
-// {"people": [{"kind", "name", "add", "edit", "delete", "share"}], "notify",
+// {"people": [{"kind", "name", "add", "edit", "share"}], "notify",
 // "slack"} adds or updates each entry's grant in one transaction
 // (metadb.PutGrants): 1 to 50 entries, each kind "user" or "group" (400
-// invalid otherwise), switches no wider than the caller's own unless they
-// own the share, and only grants they added for anyone but the owner (403
-// not-allowed, nothing written). "notify" (absent: true) owes each person
+// invalid otherwise), "edit" storing "add" with it, switches no wider than
+// the caller's own unless they own the share, and only grants they added
+// for anyone but the owner (403 not-allowed, nothing written). "notify" (absent: true) owes each person
 // the grant newly reaches a notice in their HyperDrop apps. With "slack",
 // once the grants are stored, each person added is sent the share's link
 // through the company login (messageAdded); a message that does not go
@@ -320,12 +319,11 @@ type addResult struct {
 func (h *handler) addPeople(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		People []struct {
-			Kind   string `json:"kind"`
-			Name   string `json:"name"`
-			Add    bool   `json:"add"`
-			Edit   bool   `json:"edit"`
-			Delete bool   `json:"delete"`
-			Share  bool   `json:"share"`
+			Kind  string `json:"kind"`
+			Name  string `json:"name"`
+			Add   bool   `json:"add"`
+			Edit  bool   `json:"edit"`
+			Share bool   `json:"share"`
 		} `json:"people"`
 		Notify *bool `json:"notify"`
 		Slack  bool  `json:"slack"`
@@ -339,7 +337,7 @@ func (h *handler) addPeople(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(req.People) == 0 || len(req.People) > peopleAddMax {
-		writeErrorCode(w, http.StatusBadRequest, "invalid", `expected {"people": [{"kind": "user" or "group", "name", "add", "edit", "delete", "share"}, ...], "notify", "slack"}, 1 to `+
+		writeErrorCode(w, http.StatusBadRequest, "invalid", `expected {"people": [{"kind": "user" or "group", "name", "add", "edit", "share"}, ...], "notify", "slack"}, 1 to `+
 			strconv.Itoa(peopleAddMax)+` people`)
 		return
 	}
@@ -350,7 +348,7 @@ func (h *handler) addPeople(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		in[i] = metadb.GrantInput{Kind: e.Kind, Name: e.Name,
-			Rights: metadb.Rights{Add: e.Add, Edit: e.Edit, Delete: e.Delete, Share: e.Share}}
+			Rights: metadb.Rights{Add: e.Add, Edit: e.Edit, Share: e.Share}}
 	}
 	v, a, ok := h.shareForReq(w, r, rightShare, h.viewMeta)
 	if !ok {
@@ -395,12 +393,13 @@ func grantRefusal(w http.ResponseWriter, err error) {
 }
 
 // changePerson is PATCH /api/shares/{id}/people/{kind}/{name} (Share with
-// others): {"add", "edit", "delete", "share"}, each optional, sets the
+// others): {"add", "edit", "share"}, each optional, sets the
 // switches named on the grant and keeps the others (metadb.PatchGrant). A
 // caller other than the owner changes only a grant they added, whether or
 // not they still see its grantee (403 not-allowed for someone else's), and
 // leaves no switch beyond their own unless the change only narrows the
-// grant. A grant the caller cannot name is errNoSuchGrantee; a name that
+// grant. A result holding Edit without Add is 400 invalid ("Edit includes
+// Add."), nothing written. A grant the caller cannot name is errNoSuchGrantee; a name that
 // could not be an account or group is answered so before any query names
 // it → the grant's personRow.
 func (h *handler) changePerson(w http.ResponseWriter, r *http.Request) {
@@ -409,10 +408,9 @@ func (h *handler) changePerson(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Add    *bool `json:"add"`
-		Edit   *bool `json:"edit"`
-		Delete *bool `json:"delete"`
-		Share  *bool `json:"share"`
+		Add   *bool `json:"add"`
+		Edit  *bool `json:"edit"`
+		Share *bool `json:"share"`
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<10))
 	if err == nil {
@@ -431,7 +429,7 @@ func (h *handler) changePerson(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g, err := h.db.PatchGrant(v.ID, kind, name,
-		metadb.RightsPatch{Add: req.Add, Edit: req.Edit, Delete: req.Delete, Share: req.Share}, a.Caller.Username, time.Now())
+		metadb.RightsPatch{Add: req.Add, Edit: req.Edit, Share: req.Share}, a.Caller.Username, time.Now())
 	if err != nil {
 		grantRefusal(w, err)
 		return

@@ -263,8 +263,8 @@ func TestTheTeamsSwitchResetsTheFeedsOfThePeopleItTouches(t *testing.T) {
 	s := mustShare(t, db, CreateOptions{Name: "plans", Owner: "root"})
 	direct := mustShare(t, db, CreateOptions{Name: "direct", Owner: "alice"})
 	grantToGroup(t, db, s.ID, EveryoneID)
-	execRaw(t, db, `INSERT INTO share_user_grants(share_id, username, can_add, can_edit, can_delete, can_share, granted_by, granted_at)
-		VALUES(?, 'carol', 0, 0, 0, 0, 'alice', 1)`, direct.ID)
+	execRaw(t, db, `INSERT INTO share_user_grants(share_id, username, can_add, can_edit, can_share, granted_by, granted_at)
+		VALUES(?, 'carol', 0, 0, 0, 'alice', 1)`, direct.ID)
 
 	head := journalHead(t, db)
 	if err := db.TurnTeamsOn(true, []string{"bob"}, "root", at); err != nil {

@@ -181,7 +181,7 @@ func TestAnAdminChangesOwnerWithElevation(t *testing.T) {
 // switches; someone it is not shared with is told it does not exist.
 func TestAGranteeCannotChangeOwner(t *testing.T) {
 	p := newPeopleFix(t)
-	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob","add":true,"edit":true,"delete":true,"share":true}]}`)
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob","add":true,"edit":true,"share":true}]}`)
 	wantCode(t, "a grantee holding every switch", p.giveTo(t, "bob", p.share, "dave"), http.StatusForbidden, "not-allowed")
 	wantCode(t, "a grantee giving it to themselves", p.giveTo(t, "bob", p.share, "bob"), http.StatusForbidden, "not-allowed")
 	wantCode(t, "someone it is not shared with", p.giveTo(t, "carol", p.share, "dave"), http.StatusNotFound, "not-found")
@@ -250,7 +250,7 @@ func TestTheNewOwnerIsToldAndTheOldFeedSaysDeleted(t *testing.T) {
 		t.Fatalf("alice's Shared with me = %v", ids)
 	}
 	row := p.swmList(t, "alice", "")["shares"].([]any)[0].(map[string]any)
-	if rights, _ := row["rights"].(map[string]any); rights["add"] != true || rights["edit"] != true || rights["delete"] != true || rights["share"] != true {
+	if rights, _ := row["rights"].(map[string]any); rights["add"] != true || rights["edit"] != true || rights["share"] != true {
 		t.Fatalf("alice's switches = %v", row["rights"])
 	}
 	if row["grantedBy"] != "bob" {

@@ -273,7 +273,7 @@ func TestTheOldOwnerKeepsEverySwitch(t *testing.T) {
 	var lines []string
 	for _, g := range gs {
 		lines = append(lines, g.Name+" by "+g.GrantedBy)
-		if g.Name == "alice" && g.Rights != (Rights{Add: true, Edit: true, Delete: true, Share: true}) {
+		if g.Name == "alice" && g.Rights != (Rights{Add: true, Edit: true, Share: true}) {
 			t.Fatalf("alice's grant = %+v, want every switch", g.Rights)
 		}
 	}
@@ -416,10 +416,10 @@ func TestTheOldOwnersGroupGrantsPassToTheNewOwner(t *testing.T) {
 	if len(gs) != 1 || gs[0].GrantedBy != "bob" {
 		t.Fatalf("grants after the change = %+v, want Design's, made by bob", gs)
 	}
-	if a := accessOf(t, db, s.ID, "alice"); a.Owner || !a.View || a.Rights != (Rights{Edit: true}) {
+	if a := accessOf(t, db, s.ID, "alice"); a.Owner || !a.View || a.Rights != (Rights{Add: true, Edit: true}) {
 		t.Fatalf("alice's access through Design = %+v, want View and Edit", a)
 	}
-	if a := accessOf(t, db, s.ID, "carol"); !a.View || a.Rights != (Rights{Edit: true}) {
+	if a := accessOf(t, db, s.ID, "carol"); !a.View || a.Rights != (Rights{Add: true, Edit: true}) {
 		t.Fatalf("carol's access through Design = %+v", a)
 	}
 }

@@ -53,11 +53,11 @@ func (h *handler) createFolder(w http.ResponseWriter, r *http.Request) {
 
 // deleteFolder removes the explicit folder records at a path and beneath
 // it: DELETE /api/shares/{id}/folders/{path...}, by the share's owner or a
-// grantee holding Delete. Refused while a stored file sits inside; nothing
+// grantee holding Edit. Refused while a stored file sits inside; nothing
 // here deletes files. Responds with the updated sanitized share as the
 // caller reads it (rowFor).
 func (h *handler) deleteFolder(w http.ResponseWriter, r *http.Request) {
-	v, a, ok := h.shareForReq(w, r, rightDelete, h.viewCapped)
+	v, a, ok := h.shareForReq(w, r, rightEdit, h.viewCapped)
 	if !ok {
 		return
 	}

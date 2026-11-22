@@ -59,7 +59,7 @@ func (db *DB) PublishFiles(shareID string, commits []PublishCommit, deletes []st
 // PublishFilesAs is PublishFiles held to rights, the switches of someone
 // the share is shared with (nil for its owner): once the rows are read,
 // every commit path holding a committed file needs Edit, every other commit
-// path Add and every delete Delete, or the whole publish is refused
+// path Add and every delete Edit, or the whole publish is refused
 // ErrNotAllowed, before its conflicts are answered and before anything is
 // written.
 func (db *DB) PublishFilesAs(shareID string, commits []PublishCommit, deletes []string, base map[string]string, rights *Rights) (res PublishResult, err error) {
@@ -192,7 +192,7 @@ func (db *DB) spellPublish(tx *sql.Tx, shareID string, commits []PublishCommit, 
 // with an ErrPublishConflict naming them sorted, and otherwise fills in old
 // and the byte counts.
 func (p *publishPlan) decide(tx *sql.Tx, base map[string]string, rights *Rights) error {
-	if rights != nil && len(p.dels) > 0 && !rights.Delete {
+	if rights != nil && len(p.dels) > 0 && !rights.Edit {
 		return ErrNotAllowed
 	}
 	allowed := true

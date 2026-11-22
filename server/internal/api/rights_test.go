@@ -170,36 +170,31 @@ type rightsRow struct {
 }
 
 // holderRights is the switches the holder carries for a row: the one the
-// row names, or every switch for an owner-only row, which none of them
-// reaches.
+// row names (Edit with the Add it includes), or every switch for an
+// owner-only row, which none of them reaches.
 func holderRights(r shareRight) metadb.Rights {
 	switch r {
 	case rightAdd, rightWrite:
 		return metadb.Rights{Add: true}
 	case rightEdit:
-		return metadb.Rights{Edit: true}
-	case rightDelete:
-		return metadb.Rights{Delete: true}
+		return metadb.Rights{Add: true, Edit: true}
 	case rightShare:
 		return metadb.Rights{Share: true}
 	case rightOwner:
-		return metadb.Rights{Add: true, Edit: true, Delete: true, Share: true}
+		return metadb.Rights{Add: true, Edit: true, Share: true}
 	}
 	return metadb.Rights{}
 }
 
-// otherRights is a switch other than the one a row's request needs, which
-// does not reach it: Edit where Add is needed and Add where Edit is, Edit
-// where Delete is, Delete where Add or Edit is. A row needing View, Share or
-// the owner has none.
+// otherRights is a grant short of the level a row's request needs, which
+// does not reach it: Add where Edit is needed, and Share alone where Add or
+// Write is. A row needing View, Share or the owner has none.
 func otherRights(r shareRight) (metadb.Rights, bool) {
 	switch r {
-	case rightAdd, rightDelete:
-		return metadb.Rights{Edit: true}, true
+	case rightAdd, rightWrite:
+		return metadb.Rights{Share: true}, true
 	case rightEdit:
 		return metadb.Rights{Add: true}, true
-	case rightWrite:
-		return metadb.Rights{Delete: true}, true
 	}
 	return metadb.Rights{}, false
 }
@@ -270,8 +265,8 @@ func shareRouteRows(t *testing.T) []rightsRow {
 		}, "DELETE", "/poster")},
 		{"PUT /api/shares/{id}/gallery", rightEdit, simple("PUT", "/gallery", `{"items":[{"slug":"{slug}","w":8,"h":6}]}`)},
 		{"POST /api/shares/{id}/move", rightEdit, simple("POST", "/move", `{"from":"a.jpg","to":"c.jpg"}`)},
-		{"DELETE /api/shares/{id}/files/{path}", rightDelete, simple("DELETE", "/files/a.jpg", "")},
-		{"DELETE /api/shares/{id}/folders/{path}", rightDelete, simple("DELETE", "/folders/empty", "")},
+		{"DELETE /api/shares/{id}/files/{path}", rightEdit, simple("DELETE", "/files/a.jpg", "")},
+		{"DELETE /api/shares/{id}/folders/{path}", rightEdit, simple("DELETE", "/folders/empty", "")},
 		{"PUT /api/shares/{id}/thumbs/{slug}", rightWrite, simple("PUT", "/thumbs/{slug}", jpeg)},
 		{"POST /api/shares/{id}/thumbs", rightWrite, func(t *testing.T, f *rightsFix, tok string) outcome {
 			id, slug := f.trip(t)
@@ -509,11 +504,11 @@ func TestAGranteeReadOfAShareHidesOwnerFields(t *testing.T) {
 	}
 	theirs := read(f.tok[callerViewer], id)
 	check("vera's read", theirs)
-	if string(theirs["rights"]) != `{"add":false,"edit":false,"delete":false,"share":false}` {
+	if string(theirs["rights"]) != `{"add":false,"edit":false,"share":false}` {
 		t.Fatalf("vera's rights %s", theirs["rights"])
 	}
 	absent("vera's read of the linked share", read(f.tok[callerViewer], linked.ID), linkedFields)
-	if r := read(f.tok[callerHolder], linked.ID); string(r["rights"]) != `{"add":false,"edit":false,"delete":false,"share":false}` {
+	if r := read(f.tok[callerHolder], linked.ID); string(r["rights"]) != `{"add":false,"edit":false,"share":false}` {
 		t.Fatalf("a linked share gives hank switches: %s", r["rights"])
 	}
 
@@ -524,7 +519,7 @@ func TestAGranteeReadOfAShareHidesOwnerFields(t *testing.T) {
 	var moved row
 	unmarshal(t, rec, &moved)
 	check("hank's move answer", moved)
-	if string(moved["rights"]) != `{"add":false,"edit":true,"delete":false,"share":false}` {
+	if string(moved["rights"]) != `{"add":true,"edit":true,"share":false}` {
 		t.Fatalf("hank's rights %s", moved["rights"])
 	}
 }
@@ -626,8 +621,8 @@ func TestASuspendedOwnersShareIs404ToGrantees(t *testing.T) {
 	}
 	var inbox struct{ ID string }
 	unmarshal(t, rec, &inbox)
-	execRaw(t, f.dir, `INSERT INTO share_user_grants (share_id, username, can_add, can_edit, can_delete, can_share, granted_by, granted_at)
-		VALUES (?, 'vera', 1, 1, 1, 1, 'alice', 1)`, inbox.ID)
+	execRaw(t, f.dir, `INSERT INTO share_user_grants (share_id, username, can_add, can_edit, can_share, granted_by, granted_at)
+		VALUES (?, 'vera', 1, 1, 1, 'alice', 1)`, inbox.ID)
 	if rec := f.do(t, "GET", "/api/shares/"+inbox.ID, viewer, ""); rec.Code != http.StatusNotFound {
 		t.Fatalf("vera's read of an inbox = %d %s, want 404", rec.Code, rec.Body)
 	}
@@ -636,7 +631,7 @@ func TestASuspendedOwnersShareIs404ToGrantees(t *testing.T) {
 // Each edit and delete a grantee makes lands in the share's history once it
 // has happened, naming them; the owner's own make none.
 func TestGranteeEditsAreInTheHistory(t *testing.T) {
-	f := newRightsFix(t, metadb.Rights{Edit: true, Delete: true})
+	f := newRightsFix(t, metadb.Rights{Add: true, Edit: true})
 	id, slug := f.trip(t)
 	jpeg := string(aJPEG(t, 8, 6))
 	hank, alice := f.tok[callerHolder], f.tok[callerOwner]
