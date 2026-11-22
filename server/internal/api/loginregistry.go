@@ -111,15 +111,24 @@ func (h *handler) loginOrigin() (string, error) {
 	if h.webState() != webapp.StateOn {
 		return "", metadb.ErrProviderNotReady
 	}
-	base := strings.TrimSuffix(h.dep.LoginRedirectBase, "/")
+	base := h.loginBase()
 	if base == "" {
-		d := h.advertisedDomain()
-		if d == "" {
-			return "", metadb.ErrProviderNotReady
-		}
-		base = "https://" + d
+		return "", metadb.ErrProviderNotReady
 	}
 	return base, nil
+}
+
+// loginBase is the origin company login addresses are built on:
+// Deployment.LoginRedirectBase when it is set, else https://<served domain>,
+// "" when the server serves no domain.
+func (h *handler) loginBase() string {
+	if base := strings.TrimSuffix(h.dep.LoginRedirectBase, "/"); base != "" {
+		return base
+	}
+	if d := h.advertisedDomain(); d != "" {
+		return "https://" + d
+	}
+	return ""
 }
 
 // proveRedirect records that a round trip through the provider of the login

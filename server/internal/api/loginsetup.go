@@ -77,13 +77,9 @@ func redirectUntested(label string) error {
 // Without a domain, or with the web client not served, it is the
 // provider-not-ready refusal naming which (setupNotReady).
 func (h *handler) setupBase() (string, error) {
-	base := strings.TrimSuffix(h.dep.LoginRedirectBase, "/")
+	base := h.loginBase()
 	if base == "" {
-		d := h.advertisedDomain()
-		if d == "" {
-			return "", setupNotReady(notReadyDomain)
-		}
-		base = "https://" + d
+		return "", setupNotReady(notReadyDomain)
 	}
 	if h.webState() != webapp.StateOn {
 		return "", setupNotReady(notReadyWeb)
