@@ -447,16 +447,27 @@ func replaceMembers(tx *sql.Tx, g Group, usernames []string, by string, now time
 	if err != nil {
 		return 0, 0, err
 	}
+	wanted := make(map[string]bool, len(want))
+	for _, u := range want {
+		wanted[u] = true
+	}
+	member := make(map[string]bool, len(have))
 	var leaving []string
 	for _, u := range have {
-		if !slices.Contains(want, u) {
+		member[u] = true
+		if !wanted[u] {
 			leaving = append(leaving, u)
 		}
 	}
 	if removed, err = leaveGroup(tx, g, leaving, now); err != nil {
 		return 0, 0, err
 	}
+	// A member who stays is no join: its row stands, and its account
+	// exists, since a deleted account takes its memberships with it.
 	for _, u := range want {
+		if member[u] {
+			continue
+		}
 		joined, err := joinGroup(tx, g.ID, u, by, now)
 		if err != nil {
 			return 0, 0, err
@@ -470,9 +481,11 @@ func replaceMembers(tx *sql.Tx, g Group, usernames []string, by string, now time
 
 // unique answers ids without repeats, in their first order.
 func unique(ids []string) []string {
+	seen := make(map[string]bool, len(ids))
 	out := make([]string, 0, len(ids))
 	for _, id := range ids {
-		if !slices.Contains(out, id) {
+		if !seen[id] {
+			seen[id] = true
 			out = append(out, id)
 		}
 	}
