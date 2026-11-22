@@ -243,14 +243,28 @@ func (b *browserSignIns) create(req browserSignIn, now time.Time) (id, pollSecre
 func (b *browserSignIns) waiting(id, provider string, now time.Time) (browserSignIn, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	s := b.waitingLocked(id, provider, now)
+	if s == nil {
+		return browserSignIn{}, false
+	}
+	return s.redacted(), true
+}
+
+// waitingLocked answers request id while it is live, not yet approved or
+// refused, and for the company login provider, nil otherwise. b.mu is held.
+func (b *browserSignIns) waitingLocked(id, provider string, now time.Time) *browserSignIn {
 	b.sweep(now)
 	s, ok := b.m[id]
 	if !ok || s.approved || s.refused != "" || s.provider != provider {
-		return browserSignIn{}, false
+		return nil
 	}
-	c := *s
-	c.pollHash, c.codeHash, c.proofHash = "", "", ""
-	return c, true
+	return s
+}
+
+// redacted is a copy of s without its secrets' hashes.
+func (s browserSignIn) redacted() browserSignIn {
+	s.pollHash, s.codeHash, s.proofHash = "", "", ""
+	return s
 }
 
 // approve is the person's yes to request id, waiting for the login
@@ -265,9 +279,8 @@ func (b *browserSignIns) waiting(id, provider string, now time.Time) (browserSig
 func (b *browserSignIns) approve(id, provider, user, subject, typedCode string, now time.Time) (returnTo string, ok bool, err error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.sweep(now)
-	s, found := b.m[id]
-	if !found || s.approved || s.refused != "" || s.provider != provider {
+	s := b.waitingLocked(id, provider, now)
+	if s == nil {
 		return "", false, nil
 	}
 	if s.kind == returnCode {
@@ -299,9 +312,8 @@ func (b *browserSignIns) approve(id, provider, user, subject, typedCode string, 
 func (b *browserSignIns) passSecondFactor(id, provider, user string, now time.Time) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.sweep(now)
-	s, ok := b.m[id]
-	if !ok || s.approved || s.refused != "" || s.provider != provider {
+	s := b.waitingLocked(id, provider, now)
+	if s == nil {
 		return false
 	}
 	s.factorUser = user
@@ -317,9 +329,8 @@ func (b *browserSignIns) passSecondFactor(id, provider, user string, now time.Ti
 func (b *browserSignIns) refuse(id, provider, reason string, now time.Time) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.sweep(now)
-	s, ok := b.m[id]
-	if !ok || s.approved || s.refused != "" || s.provider != provider || reason == "" {
+	s := b.waitingLocked(id, provider, now)
+	if s == nil || reason == "" {
 		return false
 	}
 	s.refused = reason
@@ -418,8 +429,7 @@ func (b *browserSignIns) poll(id, pollSecret, proof, checked string, now time.Ti
 			return browserSignIn{}, pollGone
 		}
 	}
-	c := *s
-	c.pollHash, c.codeHash, c.proofHash = "", "", ""
+	c := s.redacted()
 	if !s.approved || (s.kind != returnCode && proof == "") || s.provider != checked {
 		return c, pollWaiting
 	}
