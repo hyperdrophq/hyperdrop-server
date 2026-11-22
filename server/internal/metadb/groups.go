@@ -238,12 +238,11 @@ func dropDefaultGroup(tx *sql.Tx, id string) error {
 		out, err := encodeGroupIDs(slices.DeleteFunc(ids, func(g string) bool { return g == id }))
 		return out, true, err
 	}
-	var raw string
-	err := tx.QueryRow(`SELECT value FROM meta WHERE key = ?`, settingPrefix+defaultGroupsSetting).Scan(&raw)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	raw, held, err := settingTx(tx, defaultGroupsSetting)
+	if err != nil {
 		return err
 	}
-	if err == nil {
+	if held {
 		out, changed, err := without(raw)
 		if err != nil {
 			return err
@@ -688,15 +687,11 @@ func encodeGroupIDs(ids []string) (string, error) {
 }
 
 func defaultGroupsTx(tx *sql.Tx) ([]string, error) {
-	var raw string
-	err := tx.QueryRow(`SELECT value FROM meta WHERE key = ?`, settingPrefix+defaultGroupsSetting).Scan(&raw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return parseGroupIDs("", false)
-	}
+	raw, stored, err := settingTx(tx, defaultGroupsSetting)
 	if err != nil {
 		return nil, err
 	}
-	return parseGroupIDs(raw, true)
+	return parseGroupIDs(raw, stored)
 }
 
 // DefaultGroups answers the group ids an account an administrator creates

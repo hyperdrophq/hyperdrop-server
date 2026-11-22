@@ -13,17 +13,22 @@ const settingPrefix = "setting:"
 // setting is not share state: none of these writes wakes Subscribe.
 func (db *DB) Setting(key string) (value string, ok bool, err error) {
 	err = db.read(func(tx *sql.Tx) error {
-		err := tx.QueryRow(`SELECT value FROM meta WHERE key = ?`, settingPrefix+key).Scan(&value)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		ok = true
-		return nil
+		value, ok, err = settingTx(tx, key)
+		return err
 	})
 	return value, ok, err
+}
+
+// settingTx is Setting inside the caller's transaction.
+func settingTx(tx *sql.Tx, key string) (value string, ok bool, err error) {
+	err = tx.QueryRow(`SELECT value FROM meta WHERE key = ?`, settingPrefix+key).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return value, true, nil
 }
 
 // SetSetting stores a server setting.

@@ -408,13 +408,12 @@ func (db *DB) SetProviderEnabled(id string, on bool) (signedOut int, err error) 
 			return err
 		}
 		if on {
-			var teams string
-			err := tx.QueryRow(`SELECT value FROM meta WHERE key = ?`, settingPrefix+teamsSetting).Scan(&teams)
-			if errors.Is(err, sql.ErrNoRows) || (err == nil && teams != "1") {
-				return ErrTeamsOff
-			}
+			teams, err := teamsOnTx(tx)
 			if err != nil {
 				return err
+			}
+			if !teams {
+				return ErrTeamsOff
 			}
 		}
 		if on && !cur.HasCredentials {
