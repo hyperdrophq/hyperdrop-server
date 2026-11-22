@@ -68,11 +68,7 @@ const (
 // syncLoop is the running loop and the logins a run holds: stop cancels the
 // loop and waits for its pass.
 type syncLoop struct {
-	mu     sync.Mutex
-	cancel context.CancelFunc
-	done   chan struct{}
-	// running is held for the length of a pass, so two never overlap.
-	running sync.Mutex
+	passLoop
 
 	busyMu sync.Mutex
 	// busy holds each login a run is reading, so one login never runs twice
@@ -115,46 +111,14 @@ func (h *handler) syncTimes() (first, every time.Duration) {
 // every syncEvery (syncTimes), until stopSyncs. Starting it again while it
 // runs does nothing.
 func (h *handler) startSyncs() {
-	l := &h.syncs
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.cancel != nil {
-		return
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	l.cancel, l.done = cancel, done
 	first, every := h.syncTimes()
-	go func() {
-		defer close(done)
-		timer := time.NewTimer(first)
-		defer timer.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-timer.C:
-				h.syncDuePass(ctx, time.Now())
-				timer.Reset(every)
-			}
-		}
-	}()
+	h.syncs.start(first, every, func(ctx context.Context) { h.syncDuePass(ctx, time.Now()) })
 }
 
 // stopSyncs ends the loop and waits for a pass in flight, whose run ends
 // with the loop's context and is recorded as stopped. Calling it again, or
 // on a loop never started, is fine.
-func (h *handler) stopSyncs() {
-	l := &h.syncs
-	l.mu.Lock()
-	cancel, done := l.cancel, l.done
-	l.mu.Unlock()
-	if cancel == nil {
-		return
-	}
-	cancel()
-	<-done
-}
+func (h *handler) stopSyncs() { h.syncs.stop() }
 
 // syncSlot is the server serverID's daily slot on day's date, in day's
 // location: syncSlotHour plus fnv32a(serverID) % syncSlotMinutes minutes,
@@ -354,7 +318,7 @@ func (h *handler) applySweep(ctx context.Context, run *metadb.SyncRun, p metadb.
 		return
 	}
 	run.Complete = true
-	run.Members = listedMembers(r.People)
+	run.Members = r.Members()
 	if where, ok := noMembers(r, run.Members); ok {
 		log.Printf("company login %s: %s lists no member; nobody was signed out", p.ID, where)
 		run.Error = syncErrNoMembers
@@ -402,11 +366,13 @@ func (h *handler) applySweep(ctx context.Context, run *metadb.SyncRun, p metadb.
 		return
 	}
 	run.PicksLeft = len(v.left)
-	h.syncProviderGroups(ctx, p, now)
+	// Every answer is recorded: the groups following one of the login's user
+	// groups come in line with its directory (groupfollow.go).
+	h.syncLoginGroups(ctx, p, now)
 }
 
 // noMembers reports where a complete listing r holds no member, members
-// being the people it lists as members (listedMembers): the first ticked
+// being the people it lists as members (SweepResult.Members): the first ticked
 // workspace whose count of members is 0, else the whole listing when
 // members is 0.
 func noMembers(r companylogin.SweepResult, members int) (where string, ok bool) {
@@ -419,13 +385,6 @@ func noMembers(r companylogin.SweepResult, members int) (where string, ok bool) 
 		return "the directory", true
 	}
 	return "", false
-}
-
-// syncProviderGroups is the step of a complete run, after every answer is
-// recorded, that brings the groups following one of the login p's user
-// groups in line with its directory (syncLoginGroups, groupfollow.go).
-func (h *handler) syncProviderGroups(ctx context.Context, p metadb.LoginProvider, now time.Time) {
-	h.syncLoginGroups(ctx, p, now)
 }
 
 // syncErrorOf is what a run stores for a sweep that stopped with err, the
@@ -447,17 +406,6 @@ func syncErrorOf(err, ctxErr error) string {
 		return syncErrWrongWorkspace
 	}
 	return syncErrUnreachable
-}
-
-// listedMembers counts the people a complete listing calls members.
-func listedMembers(people []companylogin.Seen) int {
-	n := 0
-	for _, s := range people {
-		if s.Status == companylogin.StatusMember {
-			n++
-		}
-	}
-	return n
 }
 
 // sweepVerdict is what a complete listing says about a login's people: an

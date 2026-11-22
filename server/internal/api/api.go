@@ -148,7 +148,7 @@ type handler struct {
 	// (loginflow.go), in memory only.
 	loginStarts loginStartBook
 	// rechecks is the membership recheck's loop (rostercheck.go).
-	rechecks recheckLoop
+	rechecks passLoop
 	// recheckBudget bounds one login's recheck pass; zero is
 	// recheckPassLimit.
 	recheckBudget time.Duration

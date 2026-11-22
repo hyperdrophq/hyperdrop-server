@@ -74,8 +74,9 @@ func (h *handler) recheckTimes() (first, every, age time.Duration) {
 	return recheckFirst, recheckEvery, recheckAge
 }
 
-// recheckLoop is the running loop: stop cancels it and waits for its pass.
-type recheckLoop struct {
+// passLoop is a background loop of passes, the recheck's and the daily
+// sync's: stop cancels it and waits for its pass.
+type passLoop struct {
 	mu     sync.Mutex
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -83,11 +84,9 @@ type recheckLoop struct {
 	running sync.Mutex
 }
 
-// startRechecks starts the loop: a pass recheckFirst after the start, then
-// one every recheckEvery (recheckTimes), until stopRechecks. Starting it
-// again while it runs does nothing.
-func (h *handler) startRechecks() {
-	l := &h.rechecks
+// start runs pass first after the start, then every every, until stop.
+// Starting it again while it runs does nothing.
+func (l *passLoop) start(first, every time.Duration, pass func(context.Context)) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.cancel != nil {
@@ -96,7 +95,6 @@ func (h *handler) startRechecks() {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	l.cancel, l.done = cancel, done
-	first, every, _ := h.recheckTimes()
 	go func() {
 		defer close(done)
 		timer := time.NewTimer(first)
@@ -106,20 +104,16 @@ func (h *handler) startRechecks() {
 			case <-ctx.Done():
 				return
 			case <-timer.C:
-				if checked, revoked := h.recheckDue(ctx, time.Now()); revoked > 0 {
-					log.Printf("company login: rechecked %d people, signed out %d who left", checked, revoked)
-				}
+				pass(ctx)
 				timer.Reset(every)
 			}
 		}
 	}()
 }
 
-// stopRechecks ends the loop and waits for a pass in flight, whose calls to
-// a directory end with the loop's context. Calling it again, or on a loop
-// never started, is fine.
-func (h *handler) stopRechecks() {
-	l := &h.rechecks
+// stop ends the loop and waits for a pass in flight, which ends with the
+// loop's context. Calling it again, or on a loop never started, is fine.
+func (l *passLoop) stop() {
 	l.mu.Lock()
 	cancel, done := l.cancel, l.done
 	l.mu.Unlock()
@@ -129,6 +123,22 @@ func (h *handler) stopRechecks() {
 	cancel()
 	<-done
 }
+
+// startRechecks starts the recheck loop: a pass recheckFirst after the
+// start, then one every recheckEvery (recheckTimes), until stopRechecks.
+// Starting it again while it runs does nothing.
+func (h *handler) startRechecks() {
+	first, every, _ := h.recheckTimes()
+	h.rechecks.start(first, every, func(ctx context.Context) {
+		if checked, revoked := h.recheckDue(ctx, time.Now()); revoked > 0 {
+			log.Printf("company login: rechecked %d people, signed out %d who left", checked, revoked)
+		}
+	})
+}
+
+// stopRechecks ends the recheck loop and waits for a pass in flight, whose
+// calls to a directory end with the loop's context.
+func (h *handler) stopRechecks() { h.rechecks.stop() }
 
 // recheckDue runs one pass at now over every company login and answers how
 // many people it recorded an answer about and how many of them it signed
