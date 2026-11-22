@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"time"
 
 	"hyperdrop/server/internal/metadb"
@@ -373,20 +374,11 @@ func (h *handler) groupIDs(ids []string) ([]string, error) {
 		} else if err != nil {
 			return nil, err
 		}
-		if !containsID(out, id) {
+		if !slices.Contains(out, id) {
 			out = append(out, id)
 		}
 	}
 	return out, nil
-}
-
-func containsID(ids []string, id string) bool {
-	for _, have := range ids {
-		if have == id {
-			return true
-		}
-	}
-	return false
 }
 
 // accountGroups validates the "groups" an account create or edit names
@@ -413,7 +405,7 @@ func (h *handler) accountGroups(s *metadb.Settings, groups *[]string, actor, use
 		}
 	}
 	for _, g := range have {
-		if g.ProviderID != "" && !containsID(ids, g.ID) {
+		if g.ProviderID != "" && !slices.Contains(ids, g.ID) {
 			return h.followedRefusal(g)
 		}
 	}

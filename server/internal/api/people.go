@@ -5,7 +5,6 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"regexp"
 	"slices"
 	"strconv"
 	"time"
@@ -41,9 +40,6 @@ const (
 	historyPageMax = 100
 )
 
-// groupIDRe is the shape of every group id but Everyone's.
-var groupIDRe = regexp.MustCompile(`^[0-9a-f]{16}$`)
-
 // errNoSuchGrantee is the one answer for a grantee a change or removal
 // cannot name: no grant, a person or group the caller does not see, a name
 // that is no account or group, and a name no account or group could hold.
@@ -61,7 +57,7 @@ func validGrantee(kind, name string) bool {
 	if kind == metadb.GrantUser {
 		return metadb.ValidUsername(name)
 	}
-	return name == metadb.EveryoneID || groupIDRe.MatchString(name)
+	return validGroupID(name)
 }
 
 // personOut is one person the picker offers. Messageable says the company

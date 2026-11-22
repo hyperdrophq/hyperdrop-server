@@ -257,11 +257,10 @@ func (h *handler) scopedValueExp(scope, value, id string, gen int) (time.Time, b
 	if dot < 0 {
 		return time.Time{}, false
 	}
-	expUnix, err := strconv.ParseInt(value[:dot], 10, 64)
-	if err != nil || time.Now().Unix() > expUnix {
+	exp, ok := unexpiredUnix(value[:dot])
+	if !ok {
 		return time.Time{}, false
 	}
-	exp := time.Unix(expUnix, 0)
 	want := h.signScoped(scope, id, gen, exp)
 	if !hmac.Equal([]byte(value), []byte(want)) {
 		return time.Time{}, false
