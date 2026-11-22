@@ -482,18 +482,11 @@ func (db *DB) MintSetupLink(id string, now time.Time) (raw string, err error) {
 // updateProvider runs one UPDATE naming the provider id as its last argument
 // and answers ErrNoSuchProvider when no row matched.
 func (db *DB) updateProvider(id, query string, args ...any) error {
-	return db.write(func(tx *sql.Tx) error {
-		res, err := tx.Exec(query, args...)
-		if err != nil {
-			return err
-		}
-		if n, err := res.RowsAffected(); err != nil {
-			return err
-		} else if n == 0 {
-			return ErrNoSuchProvider
-		}
-		return nil
-	})
+	n, err := db.execCount(query, args...)
+	if err == nil && n == 0 {
+		err = ErrNoSuchProvider
+	}
+	return err
 }
 
 // linkProviderID answers the id of the provider the unspent, unexpired setup
