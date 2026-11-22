@@ -427,23 +427,7 @@ func (db *DB) MintWebSessionForIdentity(s IdentitySignIn, now time.Time) (u User
 		if err := providerReady(tx, s.ProviderID); err != nil {
 			return err
 		}
-		id, err := identityWhere(tx, `provider_id = ? AND subject = ?`, s.ProviderID, s.Subject)
-		if errors.Is(err, ErrNoSuchIdentity) || (err == nil && id.Username != s.Username) {
-			return ErrNoAccess
-		}
-		if err != nil {
-			return err
-		}
-		if u, err = scanUser(tx, s.Username); err != nil {
-			return err
-		}
-		if !u.Active(now) {
-			return ErrInactive
-		}
-		if u.SignInOffAt != nil {
-			return ErrSignInOff
-		}
-		if err := db.checkSecondFactor(tx, &u, s.Code, now); err != nil {
+		if _, err := db.identitySignInTx(tx, s, now); err != nil {
 			return err
 		}
 		if s.StartID != "" {
@@ -466,6 +450,34 @@ func (db *DB) MintWebSessionForIdentity(s IdentitySignIn, now time.Time) (u User
 	return u, raw, nil
 }
 
+// identitySignInTx checks s inside tx and answers the account: the subject
+// is still bound to s.Username at the provider (ErrNoAccess), the account
+// can sign in (ErrInactive, ErrSignInOff), and its second factor, when it
+// has one, accepts s.Code (ErrTOTPRequired, ErrTOTPInvalid), in that order.
+func (db *DB) identitySignInTx(tx *sql.Tx, s IdentitySignIn, now time.Time) (User, error) {
+	id, err := identityWhere(tx, `provider_id = ? AND subject = ?`, s.ProviderID, s.Subject)
+	if errors.Is(err, ErrNoSuchIdentity) || (err == nil && id.Username != s.Username) {
+		return User{}, ErrNoAccess
+	}
+	if err != nil {
+		return User{}, err
+	}
+	u, err := scanUser(tx, s.Username)
+	if err != nil {
+		return User{}, err
+	}
+	if !u.Active(now) {
+		return User{}, ErrInactive
+	}
+	if u.SignInOffAt != nil {
+		return User{}, ErrSignInOff
+	}
+	if err := db.checkSecondFactor(tx, &u, s.Code, now); err != nil {
+		return User{}, err
+	}
+	return u, nil
+}
+
 // PassDeviceCode is the second factor of an app's sign-in parked at "code":
 // it checks s as MintWebSessionForIdentity checks a sign-in, in the same
 // order and with the same answers (the binding, ErrNoAccess; the account,
@@ -479,23 +491,7 @@ func (db *DB) MintWebSessionForIdentity(s IdentitySignIn, now time.Time) (u User
 // unspent. It answers the account; nothing is minted.
 func (db *DB) PassDeviceCode(s IdentitySignIn, now time.Time) (u User, err error) {
 	err = db.write(func(tx *sql.Tx) error {
-		id, err := identityWhere(tx, `provider_id = ? AND subject = ?`, s.ProviderID, s.Subject)
-		if errors.Is(err, ErrNoSuchIdentity) || (err == nil && id.Username != s.Username) {
-			return ErrNoAccess
-		}
-		if err != nil {
-			return err
-		}
-		if u, err = scanUser(tx, s.Username); err != nil {
-			return err
-		}
-		if !u.Active(now) {
-			return ErrInactive
-		}
-		if u.SignInOffAt != nil {
-			return ErrSignInOff
-		}
-		if err := db.checkSecondFactor(tx, &u, s.Code, now); err != nil {
+		if u, err = db.identitySignInTx(tx, s, now); err != nil {
 			return err
 		}
 		res, err := tx.Exec(`UPDATE login_starts SET next_step = 'device', username = ?, created_at = ?
