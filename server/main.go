@@ -338,8 +338,8 @@ type slackHook struct {
 	RedirectBase string
 	// RecheckEvery (HYPERDROP_ROSTER_RECHECK_EVERY) is how often the
 	// membership recheck runs and how old a last answer may be, and how
-	// often the daily sync runs, once in each such interval
-	// (api.Deployment.RosterRecheckEvery); 0 keeps their own times.
+	// often the daily sync runs, once in each such interval, and the group
+	// pass (api.Deployment.RosterRecheckEvery); 0 keeps their own times.
 	RecheckEvery time.Duration
 }
 

@@ -15,8 +15,9 @@ import (
 
 // A group can follow a user group of the company login: its members are
 // then the people in the user group who have an account here, taken from
-// the directory when it starts to follow, by the daily sync and by Sync now,
-// and no hand edit changes them while it follows. Every sync writes through
+// the directory when it starts to follow, by the group pass every 15
+// minutes (grouppass.go), by the daily sync and by Sync now, and no hand
+// edit changes them while it follows. Every sync writes through
 // metadb.SyncGroupMembers alone, and only on a positive answer: a user group
 // the directory still lists, and the people it holds (none included). Any
 // other answer (the plan has no user groups, the app may not read them, the
@@ -96,12 +97,14 @@ type groupSyncOut struct {
 }
 
 // groupSync is the outcome of one sync of a followed group: what it changed
-// (groupSyncOut), how long the directory asked to be left alone when it
-// limited the rate, and err for a sync that did not run to an answer (a
-// storage failure, or metadb.ErrNotFollowing when the group's link changed
-// while the directory was read), which records nothing.
+// (groupSyncOut), whether the directory limited the rate and how long it
+// asked to be left alone (0 when it named no time), and err for a sync
+// that did not run to an answer (a storage failure, or
+// metadb.ErrNotFollowing when the group's link changed while the directory
+// was read), which records nothing.
 type groupSync struct {
 	out        groupSyncOut
+	limited    bool
 	retryAfter time.Duration
 	err        error
 }
@@ -439,8 +442,9 @@ func (h *handler) syncFollowed(ctx context.Context, p metadb.LoginProvider, ug c
 		if rerr := h.db.RecordGroupSync(g.ID, p.ID, g.ExternalID, now, why); rerr != nil {
 			return groupSync{err: rerr}
 		}
+		var limited *companylogin.RateLimited
 		return groupSync{out: groupSyncOut{Added: []string{}, Removed: []string{}, Members: g.Members, SyncError: why},
-			retryAfter: retryAfterOf(err)}
+			limited: errors.As(err, &limited), retryAfter: retryAfterOf(err)}
 	}
 	return h.writeFollowed(p, g, people, now)
 }
@@ -526,10 +530,8 @@ func boundNames(bound []metadb.Identity, subjects []string) []string {
 
 // syncLoginGroups is the daily sync's step for the groups following a user
 // group of the login p: it reads the login's list of user groups once,
-// paced as the sweep is, and syncs each group (syncFollowed) that no Sync
-// now is syncing, until ctx ends. Each group is read again once its claim
-// is held and skipped unless it still follows the user group it followed
-// when the list of groups was read.
+// paced as the sweep is, and syncs each group (syncListedGroup) that no
+// other sync is syncing, until ctx ends.
 func (h *handler) syncLoginGroups(ctx context.Context, p metadb.LoginProvider, now time.Time) {
 	groups, err := h.db.FollowingGroups(p.ID)
 	if err != nil {
@@ -550,26 +552,39 @@ func (h *handler) syncLoginGroups(ctx context.Context, p metadb.LoginProvider, n
 		if ctx.Err() != nil {
 			return
 		}
-		if h.groupSyncHook != nil {
-			h.groupSyncHook("claim")
-		}
-		if !h.syncs.claim(groupClaim(snap.ID)) {
+		res, ok := h.syncListedGroup(ctx, login, ug, listing, lerr, snap, now)
+		if !ok {
 			continue
 		}
-		g, err := h.db.Group(snap.ID)
-		if err != nil || g.ProviderID != login.ID || g.ExternalID != snap.ExternalID {
-			h.syncs.release(groupClaim(snap.ID))
-			continue
-		}
-		res := h.syncFollowed(ctx, login, ug, listing, lerr, g, now)
-		h.syncs.release(groupClaim(g.ID))
 		switch {
 		case res.err != nil && !errors.Is(res.err, metadb.ErrNotFollowing):
-			log.Printf("company login %s: the daily sync could not sync group %s: %v", p.ID, g.ID, res.err)
+			log.Printf("company login %s: the daily sync could not sync group %s: %v", p.ID, snap.ID, res.err)
 		case res.out.SyncError != "":
-			log.Printf("company login %s: group %s was not synced: %s", p.ID, g.ID, res.out.SyncError)
+			log.Printf("company login %s: group %s was not synced: %s", p.ID, snap.ID, res.out.SyncError)
 		case len(res.out.Added) > 0 || len(res.out.Removed) > 0:
-			log.Printf("company login %s: group %s gained %d and lost %d members", p.ID, g.ID, len(res.out.Added), len(res.out.Removed))
+			log.Printf("company login %s: group %s gained %d and lost %d members", p.ID, snap.ID, len(res.out.Added), len(res.out.Removed))
 		}
 	}
+}
+
+// syncListedGroup syncs snap, a group read among the login's following
+// groups, from the login's listing (or listErr) at now (syncFollowed): it
+// claims the group, reads it again and syncs it only while it still
+// follows the user group it followed when it was read. ok is false, and
+// nothing is synced, for a group another sync holds or that follows
+// something else by then.
+func (h *handler) syncListedGroup(ctx context.Context, login metadb.LoginProvider, ug companylogin.UserGroups,
+	listing []companylogin.UserGroup, listErr error, snap metadb.Group, now time.Time) (res groupSync, ok bool) {
+	if h.groupSyncHook != nil {
+		h.groupSyncHook("claim")
+	}
+	if !h.syncs.claim(groupClaim(snap.ID)) {
+		return groupSync{}, false
+	}
+	defer h.syncs.release(groupClaim(snap.ID))
+	g, err := h.db.Group(snap.ID)
+	if err != nil || g.ProviderID != login.ID || g.ExternalID != snap.ExternalID {
+		return groupSync{}, false
+	}
+	return h.syncFollowed(ctx, login, ug, listing, listErr, g, now), true
 }

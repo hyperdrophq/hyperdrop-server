@@ -119,6 +119,7 @@ type Fake struct {
 	limits     map[string]limit
 	failPages  map[string]int
 	refusals   map[string]string
+	calls      map[string]int
 }
 
 // New starts a fake Slack with one workspace (Team, TeamName) and nobody in it. With t it is
@@ -170,7 +171,8 @@ func build() (*Fake, error) {
 		return nil, err
 	}
 	f := &Fake{mux: http.NewServeMux(), key: key, forged: forged, names: map[string]string{Team: TeamName}, team: Team, codes: map[string]grant{},
-		scopes: slices.Clone(DefaultScopes), limits: map[string]limit{}, failPages: map[string]int{}, refusals: map[string]string{}}
+		scopes: slices.Clone(DefaultScopes), limits: map[string]limit{}, failPages: map[string]int{}, refusals: map[string]string{},
+		calls: map[string]int{}}
 	f.mux.HandleFunc("GET /openid/connect/authorize", f.authorize)
 	f.mux.HandleFunc("POST /api/openid.connect.token", f.token)
 	f.mux.HandleFunc("GET /openid/connect/keys", f.keys)
@@ -269,6 +271,14 @@ func (f *Fake) InfoAsked() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.infoAsked)
+}
+
+// Calls answers how many calls of the Web API method with the bot token the fake has taken so
+// far, the ones it limited or refused included.
+func (f *Fake) Calls(method string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls[method]
 }
 
 // RefuseMessages makes chat.postMessage refuse every message with the error code while code is
@@ -584,6 +594,7 @@ func (f *Fake) bot(method string, h func(http.ResponseWriter, *http.Request)) ht
 			return
 		}
 		f.mu.Lock()
+		f.calls[method]++
 		l, limited := f.limits[method]
 		if limited {
 			if l.times--; l.times > 0 {

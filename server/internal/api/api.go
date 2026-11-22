@@ -162,12 +162,16 @@ type handler struct {
 	// syncBudget bounds one run of a login's daily sync; zero is
 	// syncRunLimit.
 	syncBudget time.Duration
+	// groupPasses is the group pass's loop (grouppass.go).
+	groupPasses passLoop
+	// groupPassBudget bounds one group pass; zero is groupPassLimit.
+	groupPassBudget time.Duration
 	// groupCallBudget bounds what an admin request about user groups asks
 	// the directory (groupfollow.go); zero is groupCallLimit.
 	groupCallBudget time.Duration
 	// groupSyncHook, when set, is called at two moments of a followed
 	// group's sync, a test's seam into them: "claim", before the daily sync
-	// claims a group it listed, and "write", between reading who is bound
+	// or the group pass claims a group it listed, and "write", between reading who is bound
 	// and writing the members.
 	groupSyncHook func(step string)
 	// changesHook, when set, is called by GET /api/shares/changes between

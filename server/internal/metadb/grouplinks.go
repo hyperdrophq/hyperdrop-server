@@ -7,9 +7,9 @@ import (
 )
 
 // A group can follow a user group of a company login (provider_id,
-// external_id: "<team id>/<user group id>"): the login's daily sync then
-// writes its members (SyncGroupMembers), and no hand edit may. Following is
-// a link only; it moves no member until the next sync.
+// external_id: "<team id>/<user group id>"): the login's syncs then write
+// its members (SyncGroupMembers), and no hand edit may. Following is a link
+// only; it moves no member until the next sync.
 
 var (
 	// ErrGroupFollows is a hand edit of the members of a group that follows
@@ -131,7 +131,7 @@ func (db *DB) FollowingGroups(providerID string) (out []Group, err error) {
 	return out, err
 }
 
-// SyncGroupMembers is the daily sync's writer of a followed group's members:
+// SyncGroupMembers is every sync's writer of a followed group's members:
 // it makes them exactly usernames as SetGroupMembers does, recorded as added
 // by "provider:<providerID>", and answers how many joined and left. The group
 // must follow the user group externalID of providerID (ErrNotFollowing, so a
