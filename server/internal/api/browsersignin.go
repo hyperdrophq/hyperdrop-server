@@ -215,7 +215,7 @@ func (b *browserSignIns) create(req browserSignIn, now time.Time) (id, pollSecre
 			}
 		}
 	}
-	if free, capped := addressCapped(signInAddr{req.addrKey, req.netKey, req.wideKey}, live); capped {
+	if free, capped := addressCapped(signInAddr{req.addrKey, req.netKey, req.wideKey}, live, webSignInCaps); capped {
 		return "", "", "", free, false, nil
 	}
 	if len(b.m) >= webSignInMax {

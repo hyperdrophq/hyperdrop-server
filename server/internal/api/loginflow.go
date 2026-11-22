@@ -76,6 +76,8 @@ const (
 	loginStartsHeldMax        = 4096
 )
 
+var loginStartsCaps = signInCaps{loginStartsPerAddress, loginStartsPerNetwork, loginStartsPerWideNetwork}
+
 // errLoginStartsHeld is a start while the book holds loginStartsHeldMax.
 var errLoginStartsHeld = errors.New("the server holds too many sign-ins in flight")
 
@@ -90,8 +92,8 @@ type loginStartBook struct {
 }
 
 type loginStartHold struct {
-	addrKey, netKey, wideKey string
-	until                    time.Time
+	signInAddr
+	until time.Time
 }
 
 // loginStartKey is what the book keys a start by: a hash of its raw state.
@@ -109,37 +111,18 @@ func (b *loginStartBook) hold(raw, ip string, now time.Time) (until time.Time, o
 			delete(b.m, k)
 		}
 	}
-	req := loginStartHold{addrKey: addrKey(ip), netKey: webSignInNetKey(ip, 48), wideKey: webSignInNetKey(ip, 32),
-		until: now.Add(metadb.LoginStartTTL)}
-	held, inNet, inWide := 0, 0, 0
-	var free, netFree, wideFree time.Time
-	earliest := func(t *time.Time, u time.Time) {
-		if t.IsZero() || u.Before(*t) {
-			*t = u
+	req := loginStartHold{signInAddr: signInAddrOf(ip), until: now.Add(metadb.LoginStartTTL)}
+	live := func(yield func(signInAddr, time.Time) bool) {
+		for _, s := range b.m {
+			if !yield(s.signInAddr, s.until) {
+				return
+			}
 		}
 	}
-	for _, s := range b.m {
-		if s.addrKey == req.addrKey {
-			held++
-			earliest(&free, s.until)
-		}
-		if req.netKey != "" && s.netKey == req.netKey {
-			inNet++
-			earliest(&netFree, s.until)
-		}
-		if req.wideKey != "" && s.wideKey == req.wideKey {
-			inWide++
-			earliest(&wideFree, s.until)
-		}
-	}
-	switch {
-	case held >= loginStartsPerAddress:
+	if free, capped := addressCapped(req.signInAddr, live, loginStartsCaps); capped {
 		return free, false, nil
-	case inNet >= loginStartsPerNetwork:
-		return netFree, false, nil
-	case inWide >= loginStartsPerWideNetwork:
-		return wideFree, false, nil
-	case len(b.m) >= loginStartsHeldMax:
+	}
+	if len(b.m) >= loginStartsHeldMax {
 		return time.Time{}, false, errLoginStartsHeld
 	}
 	if b.m == nil {

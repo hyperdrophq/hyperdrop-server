@@ -204,12 +204,24 @@ func webSignInFrom(ip, addrMark string) webSignIn {
 // IPv4 address, whose key is the address itself).
 type signInAddr struct{ addrKey, netKey, wideKey string }
 
+// signInAddrOf is where a request from ip was made from.
+func signInAddrOf(ip string) signInAddr {
+	return signInAddr{addrKey(ip), webSignInNetKey(ip, 48), webSignInNetKey(ip, 32)}
+}
+
+// signInCaps are the most live requests one address key, one IPv6 /48 and
+// one IPv6 /32 may hold.
+type signInCaps struct{ perAddress, perNetwork, perWideNetwork int }
+
+// webSignInCaps are the sign-in requests' caps.
+var webSignInCaps = signInCaps{webSignInPerAddress, webSignInPerNetwork, webSignInPerWideNetwork}
+
 // addressCapped reports whether a new request from a is past a cap over the
 // live requests held, each with where it was made from and when it runs
-// out: webSignInPerAddress for a's addrKey, webSignInPerNetwork for its
-// netKey or webSignInPerWideNetwork for its wideKey, judged in that order.
-// When it is, until is when the oldest of the capped ones runs out.
-func addressCapped(a signInAddr, held iter.Seq2[signInAddr, time.Time]) (until time.Time, capped bool) {
+// out: caps.perAddress for a's addrKey, caps.perNetwork for its netKey or
+// caps.perWideNetwork for its wideKey, judged in that order. When it is,
+// until is when the oldest of the capped ones runs out.
+func addressCapped(a signInAddr, held iter.Seq2[signInAddr, time.Time], caps signInCaps) (until time.Time, capped bool) {
 	inAddr, inNet, inWide := 0, 0, 0
 	var free, netFree, wideFree time.Time
 	earliest := func(t *time.Time, u time.Time) {
@@ -232,11 +244,11 @@ func addressCapped(a signInAddr, held iter.Seq2[signInAddr, time.Time]) (until t
 		}
 	}
 	switch {
-	case inAddr >= webSignInPerAddress:
+	case inAddr >= caps.perAddress:
 		return free, true
-	case inNet >= webSignInPerNetwork:
+	case inNet >= caps.perNetwork:
 		return netFree, true
-	case inWide >= webSignInPerWideNetwork:
+	case inWide >= caps.perWideNetwork:
 		return wideFree, true
 	}
 	return time.Time{}, false
@@ -258,7 +270,7 @@ func (b *webSignIns) create(req webSignIn, now time.Time) (id, secret, pollSecre
 			}
 		}
 	}
-	if free, capped := addressCapped(signInAddr{req.addrKey, req.netKey, req.wideKey}, live); capped {
+	if free, capped := addressCapped(signInAddr{req.addrKey, req.netKey, req.wideKey}, live, webSignInCaps); capped {
 		return "", "", "", free, false, nil
 	}
 	if len(b.m) >= webSignInMax {
