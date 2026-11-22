@@ -219,6 +219,19 @@ func badJSONMessage(err error) string {
 	return "invalid JSON"
 }
 
+// writeInvalidBody answers 400 invalid for a body that did not decode (err)
+// or decoded without the shape the route needs (err nil): the field
+// badJSONMessage names when it names one, expected otherwise.
+func writeInvalidBody(w http.ResponseWriter, err error, expected string) {
+	msg := expected
+	if err != nil {
+		if named := badJSONMessage(err); named != "invalid JSON" {
+			msg = named
+		}
+	}
+	writeErrorCode(w, http.StatusBadRequest, "invalid", msg)
+}
+
 // zstdDecoders pools stream decoders across compressed PUTs: building one
 // per request is expensive; klauspost's documented reuse is Reset per stream.
 // Pooled decoders are never Closed.

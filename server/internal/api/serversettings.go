@@ -127,13 +127,7 @@ func (h *handler) patchServerSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil || (in.AutoUpdate == nil && in.WebApp == nil && in.DesktopSignIn == nil && in.RequireTwoFactor == nil &&
 		in.DefaultGroups == nil && in.CodeSignIn == nil) {
-		msg := `expected {"autoUpdate": true or false, "webApp": true or false, "desktopSignIn": true or false, "requireTwoFactor": true or false, "defaultGroups": ["<group id>", ...], "codeSignIn": true or false}, at least one of them`
-		if err != nil {
-			if named := badJSONMessage(err); named != "invalid JSON" {
-				msg = named
-			}
-		}
-		writeErrorCode(w, http.StatusBadRequest, "invalid", msg)
+		writeInvalidBody(w, err, `expected {"autoUpdate": true or false, "webApp": true or false, "desktopSignIn": true or false, "requireTwoFactor": true or false, "defaultGroups": ["<group id>", ...], "codeSignIn": true or false}, at least one of them`)
 		return
 	}
 	if in.AutoUpdate != nil {

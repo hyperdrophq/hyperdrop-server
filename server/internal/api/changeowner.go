@@ -70,13 +70,7 @@ func (h *handler) changeOwner(w http.ResponseWriter, r *http.Request) {
 		err = decodeRequest(body, &req)
 	}
 	if err != nil || req.Username == "" {
-		msg := `expected {"username": "<account>"}`
-		if err != nil {
-			if named := badJSONMessage(err); named != "invalid JSON" {
-				msg = named
-			}
-		}
-		writeErrorCode(w, http.StatusBadRequest, "invalid", msg)
+		writeInvalidBody(w, err, `expected {"username": "<account>"}`)
 		return
 	}
 	caller := reqUser(r)

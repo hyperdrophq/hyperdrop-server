@@ -57,13 +57,7 @@ func (h *handler) postTeams(w http.ResponseWriter, r *http.Request) {
 		err = decodeRequest(body, &in)
 	}
 	if err != nil || in.On == nil || (!*in.On && (in.Everyone || len(in.Team) > 0)) {
-		msg := `expected {"on": true, "everyone": true or false, "team": ["<username>", ...]} or {"on": false}`
-		if err != nil {
-			if named := badJSONMessage(err); named != "invalid JSON" {
-				msg = named
-			}
-		}
-		writeErrorCode(w, http.StatusBadRequest, "invalid", msg)
+		writeInvalidBody(w, err, `expected {"on": true, "everyone": true or false, "team": ["<username>", ...]} or {"on": false}`)
 		return
 	}
 	// A refusal the request would get anyway comes before the step-up, so it
