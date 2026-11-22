@@ -521,7 +521,7 @@ func (db *DB) ReplaceEntryAs(shareID, newPath, oldPath string, rights *Rights, c
 			return err
 		}
 		if rights != nil {
-			replacing, err := replacingOf(old, nil)
+			replacing, err := ReplacingOf(old, nil)
 			if err != nil {
 				return err
 			}

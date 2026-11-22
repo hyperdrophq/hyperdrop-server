@@ -212,17 +212,13 @@ func replacingTx(tx *sql.Tx, id, path, replaces string) (Replacing, error) {
 		return ReplacingNothing, nil
 	}
 	f, err := scanFile(tx, id, replaces)
-	return replacingOf(f, err)
+	return ReplacingOf(f, err)
 }
 
 // ReplacingOf classifies the row a ?replaces= names from what reading it
 // answered (WriteNeeds): a committed file, a pending row, or none
 // (ErrNotFound). Any other error is passed on.
 func ReplacingOf(f File, err error) (Replacing, error) {
-	return replacingOf(f, err)
-}
-
-func replacingOf(f File, err error) (Replacing, error) {
 	switch {
 	case err == nil && f.Pending:
 		return ReplacingPending, nil

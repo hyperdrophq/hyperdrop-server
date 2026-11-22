@@ -46,12 +46,6 @@ var (
 	_ login.UserGroups = (*Slack)(nil)
 )
 
-// The claims of Slack's ID token that name the person's workspace and user.
-const (
-	claimTeamID = "https://slack.com/team_id"
-	claimUserID = "https://slack.com/user_id"
-)
-
 // New answers the provider c describes. Its signing keys are fetched when a sign-in first needs
 // them and kept for the provider's life.
 func New(c Config) *Slack {
