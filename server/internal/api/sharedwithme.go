@@ -5,7 +5,6 @@ import (
 	"log"
 	"net/http"
 	"slices"
-	"strconv"
 	"time"
 
 	"hyperdrop/server/internal/metadb"
@@ -31,10 +30,8 @@ func (h *handler) sharedWithMe(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
 	query := r.URL.Query()
 	q := metadb.SharedQuery{Grantee: u.Username, After: query.Get("after"),
-		Limit: metadb.DefaultSharedLimit, MaxFiles: listMaxFilesPerShare}
-	if v, err := strconv.Atoi(query.Get("limit")); err == nil && v > 0 {
-		q.Limit = min(v, metadb.MaxListLimit)
-	}
+		Limit:    limitParam(query, metadb.DefaultSharedLimit, metadb.MaxListLimit),
+		MaxFiles: listMaxFilesPerShare}
 	cursor, err := h.db.GrantCursor()
 	if err != nil {
 		writeRefusal(w, err)
@@ -84,10 +81,7 @@ func (h *handler) sharedWithMe(w http.ResponseWriter, r *http.Request) {
 // GET /api/shared-with-me. The limits are the owner feed's.
 func (h *handler) sharedWithMeChanges(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
-	limit := changesDefaultLimit
-	if v, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && v > 0 {
-		limit = min(v, changesMaxLimit)
-	}
+	limit := limitParam(r.URL.Query(), changesDefaultLimit, changesMaxLimit)
 	batch, err := h.db.GrantSince(r.URL.Query().Get("since"), u.Username, limit)
 	if err != nil {
 		writeRefusal(w, err)

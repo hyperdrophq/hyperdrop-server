@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strconv"
 	"time"
 
 	"hyperdrop/server/internal/metadb"
@@ -151,10 +150,7 @@ func (h *handler) getGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := r.URL.Query()
-	limit := groupMembersDefault
-	if v, err := strconv.Atoi(query.Get("limit")); err == nil && v > 0 {
-		limit = min(v, groupMembersMax)
-	}
+	limit := limitParam(query, groupMembersDefault, groupMembersMax)
 	page, err := h.db.GroupMembersPage(id, query.Get("after"), limit+1)
 	if err != nil {
 		writeRefusal(w, err)

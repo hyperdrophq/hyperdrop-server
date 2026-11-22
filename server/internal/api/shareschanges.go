@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"net/url"
 	"strconv"
 
 	"hyperdrop/server/internal/metadb"
@@ -14,16 +15,22 @@ const (
 	changesMaxLimit     = 2000
 )
 
+// limitParam is a page's ?limit=: a positive integer, capped at max, or def
+// when the parameter is absent or anything else.
+func limitParam(q url.Values, def, max int) int {
+	if v, err := strconv.Atoi(q.Get("limit")); err == nil && v > 0 {
+		return min(v, max)
+	}
+	return def
+}
+
 // shareChanges answers which shares changed since the caller's cursor: full
 // listing rows for upserts, bare ids for deletions. A cursor the journal
 // cannot honour (unparseable, or older than the rows the prune has already
 // removed) answers reset:true, and the client re-walks GET /api/shares.
 func (h *handler) shareChanges(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
-	limit := changesDefaultLimit
-	if v, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && v > 0 {
-		limit = min(v, changesMaxLimit)
-	}
+	limit := limitParam(r.URL.Query(), changesDefaultLimit, changesMaxLimit)
 	batch, err := h.db.Since(r.URL.Query().Get("since"), u.Username, limit)
 	if err != nil {
 		writeRefusal(w, err)

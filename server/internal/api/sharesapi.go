@@ -471,9 +471,7 @@ func (h *handler) listShares(w http.ResponseWriter, r *http.Request) {
 	if v, err := strconv.Atoi(query.Get("offset")); err == nil && v > 0 {
 		q.Offset = v
 	}
-	if v, err := strconv.Atoi(query.Get("limit")); err == nil && v > 0 {
-		q.Limit = min(v, metadb.MaxListLimit)
-	}
+	q.Limit = limitParam(query, q.Limit, metadb.MaxListLimit)
 	page, err := h.db.List(q)
 	if errors.Is(err, metadb.ErrBadRequest) {
 		writeError(w, http.StatusBadRequest, "invalid cursor")
