@@ -21,6 +21,10 @@ type File struct {
 	UploadSession        string
 	// zipCRC is the column as stored; CRC32 reads it.
 	zipCRC string
+	// declaredBy is the account someone the share is shared with that
+	// declared a pending row, "" for the share's owner and for a row naming
+	// nobody (PendingDeclaredBy).
+	declaredBy string
 }
 
 // Scheduled is one scheduled change; Kind is "password" or "expiry".

@@ -1547,3 +1547,65 @@ func TestThePreviousReleaseServesSyncState(t *testing.T) {
 		t.Fatalf("syncing the group after the rollback = %d, %d, %v", added, removed, err)
 	}
 }
+
+// A pending row's declarer survives the previous release: it declares and
+// commits rows beside one this tree recorded a grantee's declarer on, and
+// afterwards a row it declared names nobody, so a grantee holding Add takes
+// neither it nor the row it committed, while the declarer's own pending row
+// is still theirs to fill.
+func TestThePreviousReleaseWritesPendingRowsBesideADeclarer(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.CreateUser("root", "pw-root", RoleAdmin, Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	seedUsers(t, db, "alice", "bob")
+	if err := db.TurnTeamsOn(true, []string{"alice", "bob"}, "root", at); err != nil {
+		t.Fatal(err)
+	}
+	s := mustShare(t, db, CreateOptions{Name: "report", Owner: "alice"})
+	put(t, db, s.ID, by("alice"), person("bob", Rights{Add: true}))
+	bob := Rights{Add: true}.HeldBy("bob")
+	for _, p := range []string{"bobs.txt", "committed.txt"} {
+		if _, err := db.DeclareFileAs(s.ID, p, 1, &bob); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	prev, err := prevrelease.Open(dir)
+	if err != nil {
+		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+	}
+	if _, err := prev.CommitFile(prevrelease.CommitInput{ShareID: s.ID, Path: "committed.txt", Size: 1, SHA256: "x", Mime: "text/plain"}); err != nil {
+		t.Fatalf("server %s commits a row this tree declared for a grantee: %v", prevrelease.Version, err)
+	}
+	if _, err := prev.DeclareFile(s.ID, "prev.txt", 1); err != nil {
+		t.Fatalf("server %s declares a row: %v", prevrelease.Version, err)
+	}
+	if err := prev.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if n := countRows(t, db, `SELECT count(*) FROM files WHERE share_id = ? AND path = 'prev.txt' AND pending = 1 AND declared_by IS NULL`, s.ID); n != 1 {
+		t.Fatalf("the row server %s declared names a declarer", prevrelease.Version)
+	}
+	for _, p := range []string{"prev.txt", "committed.txt"} {
+		if _, err := db.DeclareFileAs(s.ID, p, 1, &bob); !errors.Is(err, ErrNotAllowed) {
+			t.Fatalf("bob with Add declaring %s after server %s wrote it: %v, want ErrNotAllowed", p, prevrelease.Version, err)
+		}
+	}
+	if _, _, err := db.CommitUpload(CommitInput{ShareID: s.ID, Path: "bobs.txt", Size: 1, SHA256: "x", Mime: "text/plain", Rights: &bob}); err != nil {
+		t.Fatalf("bob committing his own pending row after server %s served the volume: %v", prevrelease.Version, err)
+	}
+}

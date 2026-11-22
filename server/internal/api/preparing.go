@@ -128,9 +128,10 @@ type prepOut struct {
 
 // reportPreparing is PUT /api/shares/{id}/preparing/{path...}: the owner,
 // or a grantee holding Add or Edit, reports how far a pending file's
-// preparation has come. A pending path is Add's to upload, or Edit's when
-// the upload replaces a committed file under that new name
-// (metadb.WriteNeeds), so either switch reports on it. Only a PENDING row
+// preparation has come. A report writes nothing the row holds and only
+// keeps it on the status poll, so either switch reports on any pending row,
+// whoever declared it (who may upload into it is metadb.WriteNeeds'
+// question, asked by the upload itself). Only a PENDING row
 // takes a report, because a committed file has nothing left to prepare and
 // a report on one is a client bug rather than a state to record.
 func (h *handler) reportPreparing(w http.ResponseWriter, r *http.Request) {

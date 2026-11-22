@@ -231,7 +231,7 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p uploadP
 		if f, err := h.db.File(p.id, p.rel); err == nil && committedBy(f, p.session, total) {
 			return errCommittedBySession
 		}
-		if _, err := h.db.DeclareFile(p.id, p.rel, total); err != nil {
+		if _, err := h.db.DeclareFileAs(p.id, p.rel, total, p.acc.commitRights()); err != nil {
 			return err
 		}
 		return h.fs.ChargePart(p.id, p.rel, p.u.Username, total)

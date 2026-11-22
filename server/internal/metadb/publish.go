@@ -58,8 +58,9 @@ func (db *DB) PublishFiles(shareID string, commits []PublishCommit, deletes []st
 
 // PublishFilesAs is PublishFiles held to rights, the switches of someone
 // the share is shared with (nil for its owner): once the rows are read,
-// every commit path holding a committed file needs Edit, every other commit
-// path Add and every delete Edit, or the whole publish is refused
+// every commit path new or holding a pending row the holder declared needs
+// Add, every other commit path (a committed file, or a pending row someone
+// else declared) Edit and every delete Edit, or the whole publish is refused
 // ErrNotAllowed, before its conflicts are answered and before anything is
 // written.
 func (db *DB) PublishFilesAs(shareID string, commits []PublishCommit, deletes []string, base map[string]string, rights *Rights) (res PublishResult, err error) {
@@ -93,7 +94,7 @@ func (db *DB) PublishFilesAs(shareID string, commits []PublishCommit, deletes []
 		if err != nil {
 			return err
 		}
-		if err := p.decide(tx, base, held); err != nil {
+		if err := p.decide(tx, base, held, holderOf(rights)); err != nil {
 			return err
 		}
 		if err := p.checkPaths(tx); err != nil {
@@ -187,11 +188,11 @@ func (db *DB) spellPublish(tx *sql.Tx, shareID string, commits []PublishCommit, 
 // there, or when its row is pending or holds another hash; a commit path the
 // client expects new ("") conflicts when a row stands at it exactly as sent;
 // a delete path conflicts when no committed row is there, or when its base
-// names another hash. It refuses a path rights do not reach with
-// ErrNotAllowed (rights nil reaches every path), then every conflict at once
-// with an ErrPublishConflict naming them sorted, and otherwise fills in old
-// and the byte counts.
-func (p *publishPlan) decide(tx *sql.Tx, base map[string]string, rights *Rights) error {
+// names another hash. It refuses a path rights, held by the account holder,
+// do not reach with ErrNotAllowed (rights nil reaches every path), then
+// every conflict at once with an ErrPublishConflict naming them sorted, and
+// otherwise fills in old and the byte counts.
+func (p *publishPlan) decide(tx *sql.Tx, base map[string]string, rights *Rights, holder string) error {
 	if rights != nil && len(p.dels) > 0 && !rights.Edit {
 		return ErrNotAllowed
 	}
@@ -210,7 +211,7 @@ func (p *publishPlan) decide(tx *sql.Tx, base map[string]string, rights *Rights)
 		if err != nil && !errors.Is(err, ErrNotFound) {
 			return err
 		}
-		if rights != nil && !rights.allowsWrite(err != nil || f.Pending) {
+		if rights != nil && !rights.allowsWrite(err != nil || f.PendingDeclaredBy(holder)) {
 			allowed = false
 		}
 		if err != nil {

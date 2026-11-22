@@ -47,8 +47,10 @@ var beforeRecord func() error
 // session or another total discards whatever is staged and starts the part
 // again, whole-file last-writer-wins; so does a part Write staged, which has
 // no ranges sidecar. onCreate runs once
-// for a fresh part, before its first byte, under the meta lock: the caller
-// declares the file's row there, so a row always precedes the bytes.
+// for a fresh part, before its first byte and before anything staged is
+// discarded, under the meta lock: the caller declares the file's row there,
+// so a row always precedes the bytes, and an error it returns leaves what
+// was staged in place.
 //
 // A range is recorded only after its bytes are synced. A body that ends
 // early records what landed; a body longer than its range records nothing
@@ -150,12 +152,14 @@ func (f *FS) openRangedPart(l *pathLock, id string, p partAt, total int64, sessi
 	st, ranged := readRanges(root, p.path)
 	_, statErr := root.Stat(p.path)
 	if statErr != nil || !ranged || st.Total != total || readPartSession(root, p.path) != session {
-		removePart(root, p.path)
+		// onCreate decides before anything staged goes, so a refused
+		// declaration leaves another writer's part as it was.
 		if onCreate != nil {
 			if err := onCreate(); err != nil {
 				return fail(err)
 			}
 		}
+		removePart(root, p.path)
 		if p.stage == "" {
 			if err := root.MkdirAll(partsDirName, 0o700); err != nil {
 				return fail(err)

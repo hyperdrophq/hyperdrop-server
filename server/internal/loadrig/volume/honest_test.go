@@ -180,7 +180,7 @@ var shareTables = map[string]tableRule{
 		},
 	},
 	"files": {
-		exact: []string{"share_id", "path", "size", "sha256", "mime", "pending", "upload_session", "fold_key", "zip_crc"},
+		exact: []string{"share_id", "path", "size", "sha256", "mime", "pending", "upload_session", "fold_key", "zip_crc", "declared_by"},
 		norm: map[string]normaliser{
 			"slug": func(_ volumeDB, row map[string]any) any {
 				s, _ := row["slug"].(string)

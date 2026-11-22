@@ -124,7 +124,7 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 		// A row this entry declares is this entry's to withdraw if its
 		// bytes never land: a stream that dies must leave no entry nothing
 		// will ever fill. Its one-shot part goes with it.
-		withdraw, err := h.declareOwn(v.ID, hdr.Name, hdr.Size)
+		withdraw, err := h.declareOwn(v.ID, hdr.Name, hdr.Size, a.commitRights())
 		if err != nil {
 			hold.Release()
 			answer(entryRefusal(hdr.Name, quotaFor(a, err)))

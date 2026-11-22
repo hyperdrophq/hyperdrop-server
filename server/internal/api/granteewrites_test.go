@@ -126,9 +126,9 @@ func TestAGranteesUploadCountsAgainstTheOwner(t *testing.T) {
 	}
 }
 
-// Add puts new files and folders in a share, a path declared and still
-// pending included, and never replaces a file the share holds: not by its
-// path, not through ?replaces= and not inside a batch.
+// Add puts new files and folders in a share and never replaces a file the
+// share holds: not by its path, not through ?replaces= and not inside a
+// batch. A slot the owner declared, still pending, counts as held.
 func TestAddCannotReplaceAnExistingFile(t *testing.T) {
 	f := newRightsFix(t, metadb.Rights{Add: true})
 	id, _ := f.trip(t)
@@ -157,8 +157,68 @@ func TestAddCannotReplaceAnExistingFile(t *testing.T) {
 		t.Fatalf("hank's new folder = %d %s", rec.Code, rec.Body)
 	}
 	declared, _ := f.share(t, `{"name":"clip","files":[{"path":"p.txt","size":3}]}`)
-	if rec := f.do(t, "PUT", "/api/shares/"+declared+"/files/p.txt", hank, "pal"); rec.Code != http.StatusCreated {
-		t.Fatalf("hank's upload of a declared path = %d %s", rec.Code, rec.Body)
+	slot, err := f.b.DB.File(declared, "p.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRefusal(t, "hank's upload of the owner's declared path", f.do(t, "PUT", "/api/shares/"+declared+"/files/p.txt", hank, "pal"),
+		http.StatusForbidden, "not-allowed")
+	rec = postBatch(t, f.h, declared, hank, tarOf(t, map[string]string{"p.txt": "pal"}, nil), "")
+	wantRefusal(t, "hank's batch over the owner's declared path", rec, http.StatusForbidden, "not-allowed")
+	if got, err := f.b.DB.File(declared, "p.txt"); err != nil || !got.Pending || got.Slug != slot.Slug {
+		t.Fatalf("the owner's slot after hank's refusals = %+v, %v, want it pending under slug %s", got, err, slot.Slug)
+	}
+}
+
+// A pending row someone the share is shared with declared, their upload in
+// flight, is theirs to go on filling with Add: another grantee holding Add
+// is refused it by a chunk, a whole PUT and a batch, before anything staged
+// is discarded, while one holding Edit takes it as they would a committed
+// file. The declarer's next chunk lands and commits.
+func TestAddTakesNoUploadSomeoneElseDeclared(t *testing.T) {
+	f := newRightsFix(t, metadb.Rights{Add: true})
+	f.other = &metadb.Rights{Add: true}
+	id, _ := f.trip(t)
+	hank, olga := f.tok[callerHolder], f.tok[callerOther]
+	data := rangedBytes(8)
+
+	if rec := putRange(t, f.h, hank, id, "clip.mp4", "sess-hank", 0, 4, 8, data[:4]); rec.Code != http.StatusAccepted {
+		t.Fatalf("hank's first chunk = %d %s", rec.Code, rec.Body)
+	}
+	row, err := f.b.DB.File(id, "clip.mp4")
+	if err != nil || !row.PendingDeclaredBy(rightsCallers[callerHolder]) {
+		t.Fatalf("clip.mp4 = %+v, %v, want hank's pending row", row, err)
+	}
+	wantRefusal(t, "olga's chunk over hank's upload", putRange(t, f.h, olga, id, "clip.mp4", "sess-olga", 0, 4, 8, data[:4]),
+		http.StatusForbidden, "not-allowed")
+	wantRefusal(t, "olga's PUT over hank's upload", f.do(t, "PUT", "/api/shares/"+id+"/files/clip.mp4", olga, "olga's"),
+		http.StatusForbidden, "not-allowed")
+	rec := postBatch(t, f.h, id, olga, tarOf(t, map[string]string{"clip.mp4": "olga's"}, nil), "")
+	wantRefusal(t, "olga's batch over hank's upload", rec, http.StatusForbidden, "not-allowed")
+	rec = f.do(t, "GET", "/api/shares/"+id+"/uploads/clip.mp4?session=sess-hank", hank, "")
+	var st uploadStatusOut
+	unmarshal(t, rec, &st)
+	if rec.Code != http.StatusOK || st.Offset != 4 || st.Complete {
+		t.Fatalf("hank's upload after olga's refusals = %d %+v, want its first 4 bytes", rec.Code, st)
+	}
+	rec = putRange(t, f.h, hank, id, "clip.mp4", "sess-hank", 4, 8, 8, data[4:])
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("hank's last chunk = %d %s", rec.Code, rec.Body)
+	}
+	if sum, slug := fileSum(t, f.b.DB, id, "clip.mp4"); sum != hexSum(data) || slug != row.Slug {
+		t.Fatalf("clip.mp4 = %s %s, want hank's bytes under slug %s", sum, slug, row.Slug)
+	}
+
+	f.other = &metadb.Rights{Add: true, Edit: true}
+	id, _ = f.trip(t)
+	if rec := putRange(t, f.h, hank, id, "clip.mp4", "sess-hank", 0, 4, 8, data[:4]); rec.Code != http.StatusAccepted {
+		t.Fatalf("hank's first chunk = %d %s", rec.Code, rec.Body)
+	}
+	if rec := f.do(t, "PUT", "/api/shares/"+id+"/files/clip.mp4", olga, "olga's"); rec.Code != http.StatusCreated {
+		t.Fatalf("olga with Edit over hank's upload = %d %s", rec.Code, rec.Body)
+	}
+	if sum, _ := fileSum(t, f.b.DB, id, "clip.mp4"); sum != hexSum([]byte("olga's")) {
+		t.Fatalf("clip.mp4 holds %s, want olga's bytes", sum)
 	}
 }
 
@@ -460,32 +520,48 @@ func TestAStatusShowsASessionOnlyToWhoNamedIt(t *testing.T) {
 }
 
 // A grantee who does not hold another person's upload session cannot write
-// into the part that session is staging: their range starts the part over
-// under their own session, and the other person's upload, resumed, commits
-// their bytes alone.
+// into the part that session is staging: holding Add, their range is
+// refused and the part stays as staged; holding Edit, it starts the part
+// over under their own session. Either way the other person's upload,
+// resumed, commits their bytes alone.
 func TestAGranteeCannotWriteIntoAnotherSessionsPart(t *testing.T) {
-	f := newRightsFix(t, metadb.Rights{Add: true})
-	id, _ := f.trip(t)
-	alice, hank := f.tok[callerOwner], f.tok[callerHolder]
-	data := []byte("alice's own bytes")
-	if rec := putRange(t, f.h, alice, id, "p.txt", "alice-session", 0, 5, len(data), data[0:5]); rec.Code != http.StatusAccepted {
-		t.Fatalf("alice's first range = %d %s", rec.Code, rec.Body)
-	}
-	theirs := []byte("hank's spliced in!")[:len(data)]
-	if rec := putRange(t, f.h, hank, id, "p.txt", "hank-session", 5, len(data), len(theirs), theirs[5:len(data)]); rec.Code != http.StatusAccepted {
-		t.Fatalf("hank's range = %d %s", rec.Code, rec.Body)
-	}
-	rec := f.do(t, "GET", "/api/shares/"+id+"/uploads/p.txt?session=alice-session", alice, "")
-	var st map[string]any
-	unmarshal(t, rec, &st)
-	if st["complete"] != false || st["offset"] != float64(0) {
-		t.Fatalf("alice's status after hank's range = %s, want her upload to start over", rec.Body)
-	}
-	if rec := putRange(t, f.h, alice, id, "p.txt", "alice-session", 0, len(data), len(data), data[0:len(data)]); rec.Code != http.StatusCreated {
-		t.Fatalf("alice's whole upload = %d %s", rec.Code, rec.Body)
-	}
-	if got, _ := fileSum(t, f.b.DB, id, "p.txt"); got != hexSum(data) {
-		t.Fatal("p.txt holds bytes other than alice's")
+	for _, c := range []struct {
+		name   string
+		r      metadb.Rights
+		offset float64
+	}{
+		{"Add", metadb.Rights{Add: true}, 5},
+		{"Edit", metadb.Rights{Add: true, Edit: true}, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newRightsFix(t, c.r)
+			id, _ := f.trip(t)
+			alice, hank := f.tok[callerOwner], f.tok[callerHolder]
+			data := []byte("alice's own bytes")
+			if rec := putRange(t, f.h, alice, id, "p.txt", "alice-session", 0, 5, len(data), data[0:5]); rec.Code != http.StatusAccepted {
+				t.Fatalf("alice's first range = %d %s", rec.Code, rec.Body)
+			}
+			theirs := []byte("hank's spliced in!")[:len(data)]
+			rec := putRange(t, f.h, hank, id, "p.txt", "hank-session", 5, len(data), len(theirs), theirs[5:len(data)])
+			if c.r.Edit && rec.Code != http.StatusAccepted {
+				t.Fatalf("hank's range = %d %s", rec.Code, rec.Body)
+			}
+			if !c.r.Edit {
+				wantRefusal(t, "hank's range over alice's upload", rec, http.StatusForbidden, "not-allowed")
+			}
+			rec = f.do(t, "GET", "/api/shares/"+id+"/uploads/p.txt?session=alice-session", alice, "")
+			var st map[string]any
+			unmarshal(t, rec, &st)
+			if st["complete"] != false || st["offset"] != c.offset {
+				t.Fatalf("alice's status after hank's range = %s, want offset %v", rec.Body, c.offset)
+			}
+			if rec := putRange(t, f.h, alice, id, "p.txt", "alice-session", 0, len(data), len(data), data[0:len(data)]); rec.Code != http.StatusCreated {
+				t.Fatalf("alice's whole upload = %d %s", rec.Code, rec.Body)
+			}
+			if got, _ := fileSum(t, f.b.DB, id, "p.txt"); got != hexSum(data) {
+				t.Fatal("p.txt holds bytes other than alice's")
+			}
+		})
 	}
 }
 
@@ -544,21 +620,23 @@ func TestAHeldRefusalNamesTheOwnerToAGrantee(t *testing.T) {
 }
 
 // An upload carrying ?replaces= asks for the rights it uses, judged by the
-// state of its own path and of the row it names: a new or pending path
-// replacing nothing takes Add, a committed one Edit; replacing another
-// committed file takes Edit, and so does replacing a row still pending (a
-// declared slot, or another upload in flight, whose slug may already be in
-// links), which takes it away from whoever was filling it; a name holding
-// no row replaces nothing. The table runs every level over every state, the
-// owner's row as the reference that is always allowed (the owner fills a
-// declared slot this way), and checks the answer and what the rows and the
-// disk hold after.
+// state of its own path and of the row it names: a new path, or a pending
+// row the caller declared ("own"), replacing nothing takes Add; a committed
+// one, or a pending row the owner declared ("pending"), Edit; replacing
+// another committed file takes Edit, and so does replacing a row still
+// pending (a declared slot, or another upload in flight, whose slug may
+// already be in links), which takes it away from whoever was filling it; a
+// name holding no row replaces nothing. The table runs every level over
+// every state, the owner's row as the reference that is always allowed (the
+// owner fills a declared slot this way), and checks the answer and what the
+// rows and the disk hold after.
 func TestAGranteesReplaceNeedsTheRightsItUses(t *testing.T) {
 	type state struct{ path, replaces string }
 	A, E := metadb.Rights{Add: true}, metadb.Rights{Add: true, Edit: true}
 	need := map[state]metadb.Rights{
 		{"new", "absent"}: A, {"new", "same"}: A, {"new", "committed"}: E, {"new", "pending"}: E, {"new", "missing"}: A,
-		{"pending", "absent"}: A, {"pending", "same"}: A, {"pending", "committed"}: E, {"pending", "pending"}: E, {"pending", "missing"}: A,
+		{"own", "absent"}: A, {"own", "same"}: A, {"own", "committed"}: E, {"own", "pending"}: E, {"own", "missing"}: A,
+		{"pending", "absent"}: E, {"pending", "same"}: E, {"pending", "committed"}: E, {"pending", "pending"}: E, {"pending", "missing"}: E,
 		{"committed", "absent"}: E, {"committed", "same"}: E, {"committed", "committed"}: E, {"committed", "pending"}: E,
 		{"committed", "missing"}: E,
 	}
@@ -589,6 +667,21 @@ func TestAGranteesReplaceNeedsTheRightsItUses(t *testing.T) {
 				switch st.path {
 				case "pending":
 					if _, err := f.b.DB.DeclareFile(id, rel, int64(len(body))); err != nil {
+						t.Fatal(err)
+					}
+				case "own":
+					// The caller's own upload in flight, which only a caller
+					// who may add a file can have declared.
+					var as *metadb.Rights
+					if !set.owner {
+						r := set.r.HeldBy(rightsCallers[callerHolder])
+						as = &r
+					}
+					_, err := f.b.DB.DeclareFileAs(id, rel, int64(len(body)), as)
+					if errors.Is(err, metadb.ErrNotAllowed) && !set.r.Add {
+						continue
+					}
+					if err != nil {
 						t.Fatal(err)
 					}
 				case "committed":
@@ -629,7 +722,7 @@ func TestAGranteesReplaceNeedsTheRightsItUses(t *testing.T) {
 					switch st.path {
 					case "new":
 						noFile(t, f.b.DB, id, rel)
-					case "pending":
+					case "pending", "own":
 						if got, err := f.b.DB.File(id, rel); err != nil || !got.Pending {
 							t.Fatalf("%s: the declared path = %+v, %v, want it still pending", what, got, err)
 						}

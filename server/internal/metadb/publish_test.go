@@ -406,9 +406,10 @@ func TestPublishFilesTakesAnEmptyBaseAsTheExactPathOnAFoldingVolume(t *testing.T
 }
 
 // A grantee's commit and publish are held to their switches in the
-// transaction that reads the rows: a path holding a committed file needs
-// Edit, a new or pending one Add, a delete Edit; a refusal is
-// ErrNotAllowed, comes before a conflict, and changes nothing.
+// transaction that reads the rows: a path holding a committed file, or a
+// pending row someone else declared, needs Edit, a new one Add, a delete
+// Edit; a refusal is ErrNotAllowed, comes before a conflict, and changes
+// nothing.
 func TestAGranteesWriteIsDecidedInItsTransaction(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
@@ -426,7 +427,7 @@ func TestAGranteesWriteIsDecidedInItsTransaction(t *testing.T) {
 	for _, c := range []struct {
 		path string
 		r    *Rights
-	}{{"held.txt", add}, {"new.txt", edit}, {"pending.txt", edit}} {
+	}{{"held.txt", add}, {"new.txt", edit}, {"pending.txt", add}} {
 		if err := commit(c.path, c.r); !errors.Is(err, ErrNotAllowed) {
 			t.Fatalf("commit of %s with %+v = %v, want ErrNotAllowed", c.path, *c.r, err)
 		}
@@ -440,7 +441,7 @@ func TestAGranteesWriteIsDecidedInItsTransaction(t *testing.T) {
 		{[]PublishCommit{pc("new.txt", 1, "n"), pc("held.txt", 1, "h2")}, nil, nil, add},
 		{[]PublishCommit{pc("held.txt", 1, "h2")}, nil, map[string]string{"held.txt": "stale"}, add},
 		{[]PublishCommit{pc("new.txt", 1, "n")}, nil, nil, edit},
-		{[]PublishCommit{pc("pending.txt", 1, "p")}, nil, nil, edit},
+		{[]PublishCommit{pc("pending.txt", 1, "p")}, nil, nil, add},
 		{nil, []string{"held.txt"}, nil, add},
 	} {
 		if _, err := db.PublishFilesAs(sh.ID, c.commits, c.deletes, c.base, c.r); !errors.Is(err, ErrNotAllowed) {
@@ -455,8 +456,8 @@ func TestAGranteesWriteIsDecidedInItsTransaction(t *testing.T) {
 	if err := commit("held.txt", edit); err != nil {
 		t.Fatalf("Edit's replace: %v", err)
 	}
-	if err := commit("pending.txt", add); err != nil {
-		t.Fatalf("Add's commit of a pending path: %v", err)
+	if err := commit("pending.txt", edit); err != nil {
+		t.Fatalf("Edit's commit of a path the owner declared: %v", err)
 	}
 	if _, err := db.PublishFilesAs(sh.ID, []PublishCommit{pc("new.txt", 1, "n")}, []string{"held.txt"}, nil,
 		&Rights{Add: true, Edit: true}); err != nil {

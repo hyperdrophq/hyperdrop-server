@@ -168,3 +168,71 @@ func TestAWriteReadsItsHoldersRightsAgain(t *testing.T) {
 		t.Fatalf("a commit after the grant was widened: %v", err)
 	}
 }
+
+// A pending row is its declarer's to go on filling with Add: anyone else
+// the share is shared with needs Edit to write it, by declaring, committing
+// or publishing it, as for a committed file, and a row naming no declarer
+// (the owner's) is nobody's but the owner's. A refused declaration writes
+// nothing, and the commit clears the declarer.
+func TestAPendingRowIsItsDeclarersToFillWithAdd(t *testing.T) {
+	db, s := sharingServer(t)
+	put(t, db, s.ID, by("alice"), person("bob", Rights{Add: true}), person("carol", Rights{Add: true}))
+	bob, carol := Rights{Add: true}.HeldBy("bob"), Rights{Add: true}.HeldBy("carol")
+	commit := func(path string, r *Rights) error {
+		_, _, err := db.CommitUpload(CommitInput{ShareID: s.ID, Path: path, Size: 1, SHA256: "x", Mime: "text/plain", Rights: r})
+		return err
+	}
+
+	if _, err := db.DeclareFileAs(s.ID, "b.txt", 1, &bob); err != nil {
+		t.Fatalf("bob declaring a new path: %v", err)
+	}
+	if n := countRows(t, db, `SELECT count(*) FROM files WHERE share_id = ? AND path = 'b.txt' AND declared_by = 'bob'`, s.ID); n != 1 {
+		t.Fatalf("b.txt does not name bob as its declarer")
+	}
+	if _, err := db.DeclareFileAs(s.ID, "b.txt", 1, &carol); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("carol declaring bob's pending row: %v, want ErrNotAllowed", err)
+	}
+	if err := commit("b.txt", &carol); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("carol committing bob's pending row: %v, want ErrNotAllowed", err)
+	}
+	if _, err := db.PublishFilesAs(s.ID, []PublishCommit{pc("b.txt", 1, "c")}, nil, nil, &carol); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("carol publishing over bob's pending row: %v, want ErrNotAllowed", err)
+	}
+	if f, err := db.File(s.ID, "b.txt"); err != nil || !f.PendingDeclaredBy("bob") {
+		t.Fatalf("after carol's refusals b.txt = %+v, %v; want bob's pending row", f, err)
+	}
+	if _, err := db.DeclareFileAs(s.ID, "b.txt", 1, &bob); err != nil {
+		t.Fatalf("bob declaring his own pending row again: %v", err)
+	}
+	if err := commit("b.txt", &bob); err != nil {
+		t.Fatalf("bob committing his own pending row: %v", err)
+	}
+	if n := countRows(t, db, `SELECT count(*) FROM files WHERE share_id = ? AND path = 'b.txt' AND declared_by IS NULL AND pending = 0`, s.ID); n != 1 {
+		t.Fatalf("the committed b.txt still names a declarer")
+	}
+
+	// The owner's declared slot, which names nobody.
+	if _, err := db.DeclareFile(s.ID, "slot.txt", 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.DeclareFileAs(s.ID, "slot.txt", 1, &bob); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("bob declaring the owner's slot: %v, want ErrNotAllowed", err)
+	}
+	if err := commit("slot.txt", &bob); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("bob committing the owner's slot: %v, want ErrNotAllowed", err)
+	}
+	put(t, db, s.ID, by("alice"), person("carol", Rights{Add: true, Edit: true}))
+	carolEdit := Rights{Add: true, Edit: true}.HeldBy("carol")
+	if _, err := db.DeclareFileAs(s.ID, "slot.txt", 1, &carolEdit); err != nil {
+		t.Fatalf("carol with Edit declaring the owner's slot: %v", err)
+	}
+	if err := commit("slot.txt", &carolEdit); err != nil {
+		t.Fatalf("carol with Edit committing the owner's slot: %v", err)
+	}
+	if _, err := db.DeclareFile(s.ID, "owner.txt", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := commit("owner.txt", nil); err != nil {
+		t.Fatalf("the owner filling her own slot: %v", err)
+	}
+}

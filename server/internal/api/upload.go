@@ -95,11 +95,13 @@ func (h *handler) commitReporting(in metadb.CommitInput, commit func(sharefs.Rec
 // and answers the func that withdraws it when the entry fails, so a lost
 // connection leaves no entry nothing will ever fill. Only a row this request
 // created is withdrawn: one the creation manifest declared keeps its slug
-// for the retry.
-func (h *handler) declareOwn(id, rel string, size int64) (withdraw func(), err error) {
+// for the retry. rights (nil for the owner) hold the declaration to what
+// the caller may write there (metadb.DeclareFileAs), before any byte is
+// staged over what the path holds.
+func (h *handler) declareOwn(id, rel string, size int64, rights *metadb.Rights) (withdraw func(), err error) {
 	_, heldErr := h.db.File(id, rel)
 	ours := errors.Is(heldErr, metadb.ErrNotFound)
-	if _, err := h.db.DeclareFile(id, rel, size); err != nil {
+	if _, err := h.db.DeclareFileAs(id, rel, size, rights); err != nil {
 		return nil, err
 	}
 	return func() {
@@ -223,12 +225,13 @@ func (h *handler) pathRefusal(a shareAccess, id, rel string) error {
 
 // uploadRefusal is the check before a grantee's bytes for rel land in share
 // id, replacing what replaces names ("" for nothing): the switches
-// metadb.WriteNeeds asks by the state of rel (new or pending, or holding a
-// committed file) and of replaces (rel itself, a committed file, a pending
-// row, or no row). The commit decides it again in the transaction that
-// decides overwrite versus create (metadb.CommitInput.Rights); this spares
-// the upload. It reads nothing for the owner or for a grantee holding every
-// switch the upload could need.
+// metadb.WriteNeeds asks by the state of rel (new or a pending row the
+// caller declared, or holding a committed file or someone else's pending
+// row) and of replaces (rel itself, a committed file, a pending row, or no
+// row). The declaration before the first byte and the commit decide it
+// again in their own transactions (metadb.DeclareFileAs,
+// metadb.CommitInput.Rights); this spares the upload. It reads nothing for
+// the owner or for a grantee holding every switch the upload could need.
 func (h *handler) uploadRefusal(a shareAccess, id, rel, replaces string) error {
 	if !a.pathDecides() {
 		return nil
@@ -237,7 +240,7 @@ func (h *handler) uploadRefusal(a shareAccess, id, rel, replaces string) error {
 	if err != nil && !errors.Is(err, metadb.ErrNotFound) {
 		return err
 	}
-	create := err != nil || f.Pending
+	create := err != nil || f.PendingDeclaredBy(a.Caller.Username)
 	replacing := metadb.ReplacingNothing
 	if replaces != "" && replaces != rel {
 		if replacing, err = metadb.ReplacingOf(h.db.File(id, replaces)); err != nil {

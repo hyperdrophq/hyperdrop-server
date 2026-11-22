@@ -157,10 +157,47 @@ func accessFrom(owner, live, linked bool, grants int, r Rights) Access {
 }
 
 // allowsWrite reports whether r lets its holder write a path that replaces
-// nothing else: one with no committed file needs Add (create), one holding
-// a committed file Edit (WriteNeeds).
+// nothing else: a new path, or a pending row the holder declared, needs Add
+// (create), any other path Edit (WriteNeeds).
 func (r Rights) allowsWrite(create bool) bool {
 	return WriteNeeds(create, ReplacingNothing).Within(r)
+}
+
+// PendingDeclaredBy reports whether f is a pending row the account user
+// declared: the one existing row an upload by someone the share is shared
+// with creates rather than replaces (WriteNeeds), so a holder of Add goes
+// on filling their own upload. A row the share's owner declared, a
+// stranger's inbox upload, a copy's and one recording no declarer name
+// nobody, and each of them is written as a committed file is.
+//
+// Only a pending row is ever asked, and every pending row is born by an
+// INSERT: no statement of this release or of the previous one turns a
+// committed row pending again, the previous release's INSERT names no
+// declared_by (so a row it declares after a rollback names nobody, the
+// owner's), and none of its statements changes the column. A declarer on a
+// pending row is therefore always the account whose request inserted that
+// row here.
+func (f File) PendingDeclaredBy(user string) bool {
+	return f.Pending && user != "" && f.declaredBy == user
+}
+
+// recordDeclarer records user as the declarer of the pending row at path,
+// which tx has just inserted; "" records nobody.
+func recordDeclarer(tx *sql.Tx, shareID, path, user string) error {
+	if user == "" {
+		return nil
+	}
+	_, err := tx.Exec(`UPDATE files SET declared_by = ? WHERE share_id = ? AND path = ? AND pending = 1`, user, shareID, path)
+	return err
+}
+
+// holderOf is the account rights name as their holder, "" for nil (the
+// owner) and for rights naming nobody.
+func holderOf(rights *Rights) string {
+	if rights == nil {
+		return ""
+	}
+	return rights.holder
 }
 
 // Replacing is what an upload's ?replaces= names beside the upload's own
@@ -185,19 +222,22 @@ const (
 )
 
 // WriteNeeds is the switches someone a share is shared with needs for an
-// upload to a path holding no committed file (create: new or pending) or
-// holding one, replacing what r names:
+// upload to a path it creates (create: a new path, or a pending row the
+// writer declared, PendingDeclaredBy) or to any other (a committed file, or
+// a pending row someone else declared), replacing what r names:
 //
-//	path \ replaces   nothing   a committed file   a pending row   no row
-//	new or pending     Add       Edit               Edit            Add
-//	committed          Edit      Edit               Edit            Edit
+//	path \ replaces           nothing   a committed file   a pending row   no row
+//	new, or pending and own   Add       Edit               Edit            Add
+//	any other                 Edit      Edit               Edit            Edit
 //
 // Only a write that leaves every file the share holds as it is (a new path,
-// replacing nothing) is Add's. Changing a committed file, replacing one
-// under another path, and replacing a pending row (ending someone else's
-// upload or taking a declared slot, a removal of what they were filling)
-// are Edit's. The share's owner, who declares slots and fills them this
-// way, needs nothing.
+// or the writer's own upload resumed, replacing nothing) is Add's. Changing
+// a committed file, replacing one under another path, writing a pending row
+// someone else declared (a new upload session discards what they staged,
+// and the commit keeps the slug the owner's links may already carry) and
+// replacing a pending row under another path (ending someone else's upload
+// or taking a declared slot) are Edit's. The share's owner, who declares
+// slots and fills them this way, needs nothing.
 func WriteNeeds(create bool, r Replacing) Rights {
 	if create && (r == ReplacingNothing || r == ReplacingNoFile) {
 		return Rights{Add: true}

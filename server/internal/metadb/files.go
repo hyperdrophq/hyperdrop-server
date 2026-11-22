@@ -98,19 +98,19 @@ func finishShareWrite(tx *sql.Tx, h shareHead, id string, maxFiles int, record c
 // answers from its own read after the edit commits.
 const editWindow = DefaultMaxFilesPerShare
 
-const fileCols = `path, slug, size, sha256, mime, pending, committed_at, added_at, upload_session, zip_crc`
+const fileCols = `path, slug, size, sha256, mime, pending, committed_at, added_at, upload_session, zip_crc, declared_by`
 
 // scanFileRow maps one files row selected in fileCols order onto a File.
 // extra receives any columns the query selects after them.
 func scanFileRow(sc rowScanner, extra ...any) (File, error) {
 	var f File
-	var sha, crc sql.NullString
+	var sha, crc, by sql.NullString
 	var ca, aa sql.NullInt64
-	dest := append([]any{&f.Path, &f.Slug, &f.Size, &sha, &f.Mime, &f.Pending, &ca, &aa, &f.UploadSession, &crc}, extra...)
+	dest := append([]any{&f.Path, &f.Slug, &f.Size, &sha, &f.Mime, &f.Pending, &ca, &aa, &f.UploadSession, &crc, &by}, extra...)
 	if err := sc.Scan(dest...); err != nil {
 		return File{}, err
 	}
-	f.SHA256, f.zipCRC = sha.String, crc.String
+	f.SHA256, f.zipCRC, f.declaredBy = sha.String, crc.String, by.String
 	f.CommittedAt, f.AddedAt = fromNSPtr(ca), fromNSPtr(aa)
 	return f, nil
 }
@@ -162,7 +162,17 @@ func pathsWithPrefix(tx *sql.Tx, shareID, prefix string) (map[string]bool, error
 // path that already exists keeps its slug and its bytes; only a missing path
 // gets a row. On a volume that folds case the path takes the share's own
 // spelling first (Spelling), so a path folding onto a file is that file.
-func (db *DB) DeclareFile(shareID, path string, size int64) (f File, err error) {
+func (db *DB) DeclareFile(shareID, path string, size int64) (File, error) {
+	return db.DeclareFileAs(shareID, path, size, nil)
+}
+
+// DeclareFileAs is DeclareFile for a write held to rights (nil for the
+// share's owner and for a stranger's inbox upload). Rights naming their
+// holder record that account as the new row's declarer, and in the same
+// transaction refuse a path the holder may not write (WriteNeeds, the path
+// alone, ErrNotAllowed with nothing written), so an upload never stages
+// over a row its writer may not take.
+func (db *DB) DeclareFileAs(shareID, path string, size int64, rights *Rights) (f File, err error) {
 	if !shareid.ValidRelPath(path) || size < 0 {
 		return File{}, fmt.Errorf("%w: declare %q", ErrBadRequest, path)
 	}
@@ -174,10 +184,19 @@ func (db *DB) DeclareFile(shareID, path string, size int64) (f File, err error) 
 		if path, err = db.spell(tx, shareID, path, ""); err != nil {
 			return err
 		}
-		if f, err = scanFile(tx, shareID, path); err == nil {
-			return nil
-		} else if !errors.Is(err, ErrNotFound) {
+		held, err := heldNow(tx, shareID, rights)
+		if err != nil {
 			return err
+		}
+		f, err = scanFile(tx, shareID, path)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		if held != nil && !WriteNeeds(err != nil || f.PendingDeclaredBy(holderOf(rights)), ReplacingNothing).Within(*held) {
+			return ErrNotAllowed
+		}
+		if err == nil {
+			return nil
 		}
 		if err := checkPendingLimit(tx, h.owner, 1); err != nil {
 			return err
@@ -185,6 +204,11 @@ func (db *DB) DeclareFile(shareID, path string, size int64) (f File, err error) 
 		now := time.Now()
 		if err := insertPending(tx, shareID, path, size, now); err != nil {
 			return err
+		}
+		if held != nil {
+			if err := recordDeclarer(tx, shareID, path, holderOf(rights)); err != nil {
+				return err
+			}
 		}
 		if err := recordChange(tx, h.owner, shareID, false, now); err != nil {
 			return err
@@ -341,8 +365,8 @@ func writeFileRow(tx *sql.Tx, r fileRow) error {
 	if added == nil {
 		added = ns
 	}
-	_, err := tx.Exec(`UPDATE files SET size = ?, sha256 = ?, mime = ?, pending = 0, committed_at = ?, added_at = ?, upload_session = ?
-		WHERE share_id = ? AND path = ?`, r.Size, sha, r.Mime, ns, added, r.UploadSession, r.ShareID, r.Path)
+	_, err := tx.Exec(`UPDATE files SET size = ?, sha256 = ?, mime = ?, pending = 0, committed_at = ?, added_at = ?, upload_session = ?,
+		declared_by = NULL WHERE share_id = ? AND path = ?`, r.Size, sha, r.Mime, ns, added, r.UploadSession, r.ShareID, r.Path)
 	return err
 }
 
@@ -379,8 +403,9 @@ func (db *DB) CommitUpload(in CommitInput) (f File, created bool, err error) {
 		// Whether this commit creates or replaces, and what the file it
 		// replaces is, are decided here, under the transaction that writes
 		// the row, so a grantee's Add can never become a replace by a file
-		// landing first.
-		created = newPath || old.Pending
+		// landing first. For someone the share is shared with, a pending
+		// row another account declared is replaced as a committed file is.
+		created = newPath || old.Pending && (in.Rights == nil || old.PendingDeclaredBy(holderOf(in.Rights)))
 		rights, err := heldNow(tx, in.ShareID, in.Rights)
 		if err != nil {
 			return err
