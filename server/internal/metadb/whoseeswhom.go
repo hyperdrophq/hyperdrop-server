@@ -75,6 +75,26 @@ func (db *DB) SetWhoSeesWhom(mode WhoSeesWhom, now time.Time) error {
 	})
 }
 
+// AnswerWhoSeesWhom is the question's Yes: in one transaction it sets who
+// sees whom to WhoEveryone, with SetWhoSeesWhom's reset rows, only while the
+// setting still reads WhoNobody, and reports whether it did. A mode someone
+// chose after the question is left as it is (changed false).
+func (db *DB) AnswerWhoSeesWhom(now time.Time) (changed bool, err error) {
+	err = db.commit(func(tx *sql.Tx) error {
+		changed = false
+		mode, _, err := whoSeesWhomTx(tx)
+		if err != nil || mode != WhoNobody {
+			return err
+		}
+		if err := setMeta(tx, settingPrefix+whoSeesWhomSetting, string(WhoEveryone)); err != nil {
+			return err
+		}
+		changed = true
+		return resetGrantees(tx, now)
+	})
+	return changed && err == nil, err
+}
+
 // askWhoSeesWhomTx is the question's mark, run by a create after it inserted
 // its account: when the setting is absent and the server now holds exactly
 // two accounts, it writes WhoNobody and answers true, so the admin is asked

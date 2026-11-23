@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -201,4 +202,27 @@ func TestTheAnswerBookExpiresAndIsBounded(t *testing.T) {
 	if _, err := b.issue("someone-new", "t", now.Add(whoAnswerFor)); err != nil {
 		t.Fatalf("issue once every answer ran out = %v, want the expired swept", err)
 	}
+}
+
+// The Yes applies only while who sees whom still reads nobody: a mode an
+// administrator chose after the create stands, the answer is refused 409
+// who-sees-whom-changed and is spent all the same.
+func TestTheAnswerDoesNotOverwriteALaterChoice(t *testing.T) {
+	h, _ := newTestAPIParts(t)
+	answer, _ := createAs(t, h, testToken, "ann")["whoSeesWhomAnswer"].(string)
+	if rec := doReq(t, h, "PATCH", "/api/server/settings", testToken, `{"whoSeesWhom":"group"}`); rec.Code != http.StatusOK {
+		t.Fatalf("who sees whom group = %d %s", rec.Code, rec.Body)
+	}
+	rec := answerWith(t, h, testToken, answer)
+	wantRefusal(t, "the answer after a later choice", rec, http.StatusConflict, "who-sees-whom-changed")
+	if !strings.Contains(rec.Body.String(), "Who sees whom was changed after this person was added. Change it in Team settings.") {
+		t.Errorf("the refusal's words = %s", rec.Body)
+	}
+	if got := settingsMap(t, h)["whoSeesWhom"]; got != "group" {
+		t.Fatalf("whoSeesWhom = %v after the refused answer, want group", got)
+	}
+	if rec := doReq(t, h, "PATCH", "/api/server/settings", testToken, `{"whoSeesWhom":"nobody"}`); rec.Code != http.StatusOK {
+		t.Fatalf("who sees whom nobody = %d %s", rec.Code, rec.Body)
+	}
+	wantRefusal(t, "the refused answer again", answerWith(t, h, testToken, answer), http.StatusNotFound, "not-found")
 }

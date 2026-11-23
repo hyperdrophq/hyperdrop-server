@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"hyperdrop/server/internal/metadb/prevrelease"
 )
@@ -360,5 +361,32 @@ func TestEveryoneCannotBeLeftOrSwitched(t *testing.T) {
 	}
 	if !members(t, db)["ann"] {
 		t.Fatal("ann left Everyone")
+	}
+}
+
+// The question's Yes writes everyone only while the setting still reads
+// nobody: a mode someone chose after the question stays as they chose it.
+func TestTheAnswerAppliesOnlyWhileNobody(t *testing.T) {
+	db := openTest(t)
+	now := time.Now()
+	if err := db.SetWhoSeesWhom(WhoNobody, now); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := db.AnswerWhoSeesWhom(now); err != nil || !changed {
+		t.Fatalf("the answer over nobody: changed %v, %v", changed, err)
+	}
+	if mode, _ := modeOf(t, db); mode != WhoEveryone {
+		t.Fatalf("after the answer the mode is %q, want everyone", mode)
+	}
+	for _, mode := range []WhoSeesWhom{WhoGroup, WhoEveryone} {
+		if err := db.SetWhoSeesWhom(mode, now); err != nil {
+			t.Fatal(err)
+		}
+		if changed, err := db.AnswerWhoSeesWhom(now); err != nil || changed {
+			t.Fatalf("the answer over %s: changed %v, %v, want unchanged", mode, changed, err)
+		}
+		if got, _ := modeOf(t, db); got != mode {
+			t.Fatalf("the answer over %s left %q", mode, got)
+		}
 	}
 }

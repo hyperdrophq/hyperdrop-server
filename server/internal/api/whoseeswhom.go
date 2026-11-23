@@ -124,7 +124,9 @@ func (h *handler) offerWhoAnswer(out map[string]any, r *http.Request) {
 // Yes, which sets who sees whom to everyone with the answer the create
 // carried in place of a step-up, and answers the settings document. An
 // answer that is spent, expired, forgotten by a restart or presented by any
-// other token is 404 not-found.
+// other token is 404 not-found. The answer applies only while the setting
+// still reads nobody (metadb.AnswerWhoSeesWhom): a mode chosen after the
+// create is 409 who-sees-whom-changed, and the answer is spent either way.
 func (h *handler) answerWhoSeesWhom(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Answer   string `json:"answer"`
@@ -144,8 +146,14 @@ func (h *handler) answerWhoSeesWhom(w http.ResponseWriter, r *http.Request) {
 			"this answer is spent, expired or not this device's: set who sees whom in the server's settings")
 		return
 	}
-	if err := h.db.SetWhoSeesWhom(metadb.WhoEveryone, now); err != nil {
+	changed, err := h.db.AnswerWhoSeesWhom(now)
+	if err != nil {
 		writeRefusal(w, err)
+		return
+	}
+	if !changed {
+		writeErrorCode(w, http.StatusConflict, "who-sees-whom-changed",
+			"Who sees whom was changed after this person was added. Change it in Team settings.")
 		return
 	}
 	writeJSON(w, http.StatusOK, h.settings())
