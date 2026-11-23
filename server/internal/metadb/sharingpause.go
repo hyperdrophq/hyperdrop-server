@@ -26,10 +26,11 @@ func sharingPausedTx(tx *sql.Tx) (bool, error) {
 }
 
 // PauseSharing pauses sharing with people in one transaction: it sets the
-// pause, adds 1 to every share's grant_gen, which ends the access named
-// grants gave, and writes a reset row for every account that access reached
-// (resetGrantees). Accounts, groups, members and grants stay as they are.
-// Pausing a paused server changes nothing.
+// pause, adds 1 to the grant_gen of every share granted to a person or a
+// group, which ends the access those grants gave (a share with no grant has
+// no named-access cookie to end), and writes a reset row for every account
+// that access reached (resetGrantees). Accounts, groups, members and grants
+// stay as they are. Pausing a paused server changes nothing.
 func (db *DB) PauseSharing(now time.Time) error {
 	return db.commit(func(tx *sql.Tx) error {
 		paused, err := sharingPausedTx(tx)
@@ -39,7 +40,8 @@ func (db *DB) PauseSharing(now time.Time) error {
 		if err := setMeta(tx, settingPrefix+sharingPausedSetting, "1"); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE shares SET grant_gen = COALESCE(grant_gen, 0) + 1`); err != nil {
+		if _, err := tx.Exec(`UPDATE shares SET grant_gen = COALESCE(grant_gen, 0) + 1
+			WHERE id IN (SELECT share_id FROM share_user_grants UNION SELECT share_id FROM share_group_grants)`); err != nil {
 			return err
 		}
 		return resetGrantees(tx, now)
@@ -48,7 +50,8 @@ func (db *DB) PauseSharing(now time.Time) error {
 
 // ResumeSharing ends the pause in one transaction and writes a reset row for
 // every account named access reaches (resetGrantees), since that access
-// returns. Resuming a server that is not paused changes nothing.
+// returns; it changes no grant_gen. Resuming a server that is not paused
+// changes nothing.
 func (db *DB) ResumeSharing(now time.Time) error {
 	return db.commit(func(tx *sql.Tx) error {
 		res, err := tx.Exec(`DELETE FROM meta WHERE key = ? AND value = '1'`, settingPrefix+sharingPausedSetting)

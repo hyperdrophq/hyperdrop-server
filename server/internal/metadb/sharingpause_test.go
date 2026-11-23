@@ -78,6 +78,30 @@ func TestPauseStopsEveryGrantAndResumeBringsItBack(t *testing.T) {
 	}
 }
 
+// Pause bumps the grant_gen of a share granted to a person or to a group,
+// and leaves a share with no grant as it is; Resume bumps none.
+func TestPauseBumpsOnlyTheSharesWithAGrant(t *testing.T) {
+	db, personal := pausedShare(t, Rights{})
+	ops := mustGroup(t, db, "Ops", "alice", "carol")
+	grouped := mustShare(t, db, CreateOptions{Name: "plan", Owner: "alice"})
+	put(t, db, grouped.ID, by("alice"), toGroup(ops.ID, Rights{}))
+	if gs, err := db.Grants(grouped.ID); err != nil || len(gs) != 1 {
+		t.Fatalf("Grants of the group's share = %v, %v", gs, err)
+	}
+	plain := mustShare(t, db, CreateOptions{Name: "notes", Owner: "alice"})
+	before := map[string]int{}
+	for _, id := range []string{personal.ID, grouped.ID, plain.ID} {
+		before[id] = grantGen(t, db, id)
+	}
+	pause(t, db)
+	resume(t, db)
+	for id, want := range map[string]int{personal.ID: before[personal.ID] + 1, grouped.ID: before[grouped.ID] + 1, plain.ID: before[plain.ID]} {
+		if got := grantGen(t, db, id); got != want {
+			t.Errorf("share %s: grant_gen %d -> %d across a pause and a resume, want %d", id, before[id], got, want)
+		}
+	}
+}
+
 func TestPauseRefusesAddingAndWideningButNotNarrowing(t *testing.T) {
 	db, s := sharingServer(t)
 	put(t, db, s.ID, by("alice"), person("bob", Rights{}))
