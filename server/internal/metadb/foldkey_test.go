@@ -302,7 +302,7 @@ func foldBenchRows(b *testing.B, dir string, n int) string {
 		b.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.CreateUser("alice", "pw-alice", RoleUser, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("alice", "pw-alice", RoleUser, Settings{}); err != nil {
 		b.Fatal(err)
 	}
 	d, err := db.CreateShare(CreateOptions{Name: "s", Owner: "alice"})

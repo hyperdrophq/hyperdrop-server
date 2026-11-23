@@ -94,7 +94,7 @@ func groupName(name string) (string, string, error) {
 
 // nameHeld refuses ErrGroupExists when a group other than except holds the
 // fold. The Everyone group's name is held whether or not its row exists yet,
-// so turning Teams on never meets a group already named that way.
+// so creating Everyone never meets a group already named that way.
 func nameHeld(tx *sql.Tx, fold, except string) error {
 	if fold == "everyone" {
 		return ErrGroupExists
@@ -284,39 +284,6 @@ func dropDefaultGroup(tx *sql.Tx, id string) error {
 	return nil
 }
 
-// SetEveryoneEnabled turns the Everyone group on or off, or answers
-// ErrNotFound while it does not exist. Setting the state it already has
-// changes nothing. Turning it off, when it holds grants, adds 1 to the
-// grant_gen of its shares and writes a reset row for each member; turning
-// it on writes each member a grant row per share it holds, as a join does.
-func (db *DB) SetEveryoneEnabled(on bool, now time.Time) error {
-	return db.commit(func(tx *sql.Tx) error {
-		g, err := loadGroup(tx, EveryoneID)
-		if err != nil {
-			return err
-		}
-		if g.Enabled == on {
-			return nil
-		}
-		members, err := memberNamesTx(tx, EveryoneID)
-		if err != nil {
-			return err
-		}
-		if !on {
-			if err := resetMembers(tx, g, members, now); err != nil {
-				return err
-			}
-		}
-		if _, err := tx.Exec(`UPDATE groups SET enabled = ? WHERE id = ?`, on, EveryoneID); err != nil {
-			return err
-		}
-		if !on {
-			return nil
-		}
-		return announceGroupShares(tx, EveryoneID, members, now)
-	})
-}
-
 // GroupMembers answers the group's accounts by username, or ErrNotFound.
 func (db *DB) GroupMembers(id string) (out []Person, err error) {
 	err = db.read(func(tx *sql.Tx) error {
@@ -392,13 +359,17 @@ func (db *DB) AddGroupMember(id, username, by string, now time.Time) error {
 }
 
 // RemoveGroupMember removes the account from the group (ErrNotFound for an
-// unknown group, ErrGroupFollows for a group that follows a user group);
-// removing a non-member changes nothing. The leave is leaveGroup's.
+// unknown group, ErrBuiltinGroup for Everyone, which holds every account,
+// ErrGroupFollows for a group that follows a user group); removing a
+// non-member changes nothing. The leave is leaveGroup's.
 func (db *DB) RemoveGroupMember(id, username string, now time.Time) error {
 	return db.commit(func(tx *sql.Tx) error {
 		g, err := loadGroup(tx, id)
 		if err != nil {
 			return err
+		}
+		if g.Builtin != "" {
+			return ErrBuiltinGroup
 		}
 		if err := refuseFollowed(g); err != nil {
 			return err
@@ -615,7 +586,8 @@ func checkGroups(tx *sql.Tx, ids []string) ([]string, error) {
 // setMemberships makes the account's groups exactly ids (ErrNotFound for an
 // id that is no group), joining and leaving as AddGroupMember and
 // RemoveGroupMember do: a change that would join or leave a group that
-// follows a user group is ErrGroupFollows. Runs inside tx.
+// follows a user group is ErrGroupFollows. Everyone is kept whether or not
+// ids names it. Runs inside tx.
 func setMemberships(tx *sql.Tx, username string, ids []string, by string, now time.Time) error {
 	want, err := checkGroups(tx, ids)
 	if err != nil {
@@ -627,7 +599,7 @@ func setMemberships(tx *sql.Tx, username string, ids []string, by string, now ti
 	}
 	var leaving []Group
 	for _, id := range have {
-		if slices.Contains(want, id) {
+		if id == EveryoneID || slices.Contains(want, id) {
 			continue
 		}
 		g, err := loadGroup(tx, id)
@@ -665,13 +637,9 @@ func setMemberships(tx *sql.Tx, username string, ids []string, by string, now ti
 }
 
 // joinDefaultGroups adds a new account to each of ids that names a group,
-// skipping any that does not, while Teams is on; with Teams off it joins
-// nothing. added_by is empty: no person chose these joins.
+// skipping any that does not. added_by is empty: no person chose these
+// joins.
 func joinDefaultGroups(tx *sql.Tx, username string, ids []string, now time.Time) error {
-	on, err := teamsOnTx(tx)
-	if err != nil || !on {
-		return err
-	}
 	for _, id := range unique(ids) {
 		var n int
 		if err := tx.QueryRow(`SELECT count(*) FROM groups WHERE id = ?`, id).Scan(&n); err != nil {
@@ -688,10 +656,10 @@ func joinDefaultGroups(tx *sql.Tx, username string, ids []string, now time.Time)
 }
 
 // parseGroupIDs reads a stored JSON array of group ids; NULL or absent
-// (ok false) reads as Everyone alone.
+// (ok false) reads as none. Every account is in Everyone without naming it.
 func parseGroupIDs(raw string, ok bool) ([]string, error) {
 	if !ok {
-		return []string{EveryoneID}, nil
+		return []string{}, nil
 	}
 	var ids []string
 	if err := json.Unmarshal([]byte(raw), &ids); err != nil {

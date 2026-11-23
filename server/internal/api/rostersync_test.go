@@ -34,7 +34,7 @@ func syncFlow(t *testing.T) (slackFlow, *slacktest.Clock) {
 // none).
 func person(t *testing.T, f webFixture, id, name, subject string, signedIn bool) string {
 	t.Helper()
-	if _, err := f.db.CreateUser(name, name+"-pw", metadb.RoleUser, metadb.Settings{}); err != nil {
+	if _, _, err := f.db.CreateUser(name, name+"-pw", metadb.RoleUser, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	bindTo(t, f, id, name, subject)

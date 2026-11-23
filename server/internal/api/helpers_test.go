@@ -58,7 +58,7 @@ func testBackendAt(t testing.TB, dir string) Backend {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.CreateUser(metadb.DefaultAdminName, testAdminPassword, metadb.RoleAdmin, metadb.Settings{}); err != nil {
+	if _, _, err := db.CreateUser(metadb.DefaultAdminName, testAdminPassword, metadb.RoleAdmin, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	execRaw(t, dir, `INSERT INTO tokens(id, username, sha256, label, created_at) VALUES('seeded', ?, ?, '', ?)`,
@@ -98,7 +98,7 @@ func testBackendWithRoots(t *testing.T, roots *linked.Roots) Backend {
 // token for them.
 func seedUser(t *testing.T, db *metadb.DB, name string) string {
 	t.Helper()
-	if _, err := db.CreateUser(name, name+"-pw", metadb.RoleUser, metadb.Settings{}); err != nil {
+	if _, _, err := db.CreateUser(name, name+"-pw", metadb.RoleUser, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	tok, err := db.MintToken(name, "test")

@@ -28,7 +28,7 @@ func TestAFileLimitFollowsTheQuota(t *testing.T) {
 func TestACommitPastTheFileLimitIsRefused(t *testing.T) {
 	db := openTest(t)
 	quota := int64(1 << 20)
-	if _, err := db.CreateUser("bob", "bob-password-1", RoleUser, Settings{QuotaBytes: &quota}); err != nil {
+	if _, _, err := db.CreateUser("bob", "bob-password-1", RoleUser, Settings{QuotaBytes: &quota}); err != nil {
 		t.Fatal(err)
 	}
 	d, err := db.CreateShare(CreateOptions{Owner: "bob", Name: "many"})

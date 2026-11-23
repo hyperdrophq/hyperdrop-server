@@ -8,7 +8,7 @@ import (
 func TestQuotaOfReadsTheAccountsQuota(t *testing.T) {
 	db := openTest(t)
 	quota := int64(1 << 20)
-	if _, err := db.CreateUser("bob", "a-long-password", RoleUser, Settings{QuotaBytes: &quota}); err != nil {
+	if _, _, err := db.CreateUser("bob", "a-long-password", RoleUser, Settings{QuotaBytes: &quota}); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := db.QuotaOf("bob"); err != nil || got != quota {

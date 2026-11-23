@@ -27,7 +27,7 @@ func integrityVolume(t *testing.T) (string, api.Backend) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.CreateUser("alice", "pw", metadb.RoleUser, metadb.Settings{}); err != nil {
+	if _, _, err := db.CreateUser("alice", "pw", metadb.RoleUser, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	d, err := db.CreateShare(metadb.CreateOptions{Owner: "alice", Name: "d"})

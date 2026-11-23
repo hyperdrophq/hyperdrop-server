@@ -61,7 +61,7 @@ func TestARefusedPasswordLeavesTheRestOfTheEditUnapplied(t *testing.T) {
 // the account signs in and changes it as before.
 func TestAShortPasswordSetBeforeTheRuleStillSignsIn(t *testing.T) {
 	h, db, _ := newMultiUserAPI(t)
-	if _, err := db.CreateUser("oldie", "abc", metadb.RoleUser, metadb.Settings{}); err != nil {
+	if _, _, err := db.CreateUser("oldie", "abc", metadb.RoleUser, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	rec := tryLogin(t, h, "oldie", "abc", "")

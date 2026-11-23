@@ -12,7 +12,7 @@ import (
 // pushUser makes an account with one token and answers that token's hash.
 func pushUser(t *testing.T, db *DB, name string) string {
 	t.Helper()
-	if _, err := db.CreateUser(name, "pw", RoleUser, Settings{}); err != nil {
+	if _, _, err := db.CreateUser(name, "pw", RoleUser, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := db.MintToken(name, "phone")

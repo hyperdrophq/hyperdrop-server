@@ -15,7 +15,7 @@ func ptr[T any](v T) *T { return &v }
 func TestCreateUserStoresSettingsAndRejectsBadNames(t *testing.T) {
 	db := openTest(t)
 	exp := at.Add(48 * time.Hour)
-	u, err := db.CreateUser("alice", "pw", RoleUser, Settings{
+	u, _, err := db.CreateUser("alice", "pw", RoleUser, Settings{
 		QuotaBytes: ptr(int64(100)), NoEmbed: ptr(true), AccountExpiresAt: &exp, SourceRoots: ptr([]string{"photos", "docs"}),
 	})
 	if err != nil {
@@ -31,11 +31,11 @@ func TestCreateUserStoresSettingsAndRejectsBadNames(t *testing.T) {
 	if err != nil || got.QuotaBytes != 100 || len(got.SourceRoots) != 2 || got.SourceRoots[0] != "docs" {
 		t.Fatalf("User() = %+v, %v (roots come back sorted)", got, err)
 	}
-	if _, err := db.CreateUser("alice", "pw", RoleUser, Settings{}); !errors.Is(err, ErrExists) {
+	if _, _, err := db.CreateUser("alice", "pw", RoleUser, Settings{}); !errors.Is(err, ErrExists) {
 		t.Fatalf("duplicate: err = %v, want ErrExists", err)
 	}
 	for _, bad := range []string{"ab", "Alice", "a b", "toolongtoolongtoolongtoolongtoolong"} {
-		if _, err := db.CreateUser(bad, "pw", RoleUser, Settings{}); !errors.Is(err, ErrBadName) {
+		if _, _, err := db.CreateUser(bad, "pw", RoleUser, Settings{}); !errors.Is(err, ErrBadName) {
 			t.Errorf("%q: err = %v, want ErrBadName", bad, err)
 		}
 	}
@@ -47,7 +47,7 @@ func TestCreateUserStoresSettingsAndRejectsBadNames(t *testing.T) {
 func TestUpdateUserAppliesOnlyPointersAndClearsExpiry(t *testing.T) {
 	db := openTest(t)
 	exp := at.Add(time.Hour)
-	if _, err := db.CreateUser("alice", "pw", RoleUser, Settings{QuotaBytes: ptr(int64(5)), AccountExpiresAt: &exp}); err != nil {
+	if _, _, err := db.CreateUser("alice", "pw", RoleUser, Settings{QuotaBytes: ptr(int64(5)), AccountExpiresAt: &exp}); err != nil {
 		t.Fatal(err)
 	}
 	u, err := db.UpdateUser("alice", Settings{Role: ptr(RoleAdmin), Disabled: ptr(true)})
@@ -68,7 +68,7 @@ func TestUpdateUserAppliesOnlyPointersAndClearsExpiry(t *testing.T) {
 func TestUsersAreSortedAndDeleteIsRefusedWhileSharesExist(t *testing.T) {
 	db := openTest(t)
 	for _, n := range []string{"carol", "alice", "bob"} {
-		if _, err := db.CreateUser(n, "pw", RoleUser, Settings{}); err != nil {
+		if _, _, err := db.CreateUser(n, "pw", RoleUser, Settings{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -119,7 +119,7 @@ func TestEnsureAdminCreatesOnceAndResetAdminFollowsTheRules(t *testing.T) {
 	if _, err := db.Authenticate(DefaultAdminName, "newpw"); err != nil {
 		t.Fatalf("new password rejected: %v", err)
 	}
-	if _, err := db.CreateUser("bob", "pw", RoleUser, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("bob", "pw", RoleUser, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.ResetAdmin("bob", "x"); err == nil {
@@ -139,7 +139,7 @@ func TestEnsureAdminCreatesOnceAndResetAdminFollowsTheRules(t *testing.T) {
 // rather than the device being signed out under a password it changed.
 func TestAPasswordChangeAndItsNewTokenAreOneWrite(t *testing.T) {
 	db := openTest(t)
-	if _, err := db.CreateUser("alice", "old-password", RoleUser, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("alice", "old-password", RoleUser, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	old, err := db.MintToken("alice", "mac")
@@ -178,7 +178,7 @@ func TestAPasswordChangeAndItsNewTokenAreOneWrite(t *testing.T) {
 
 func TestAuthenticateAndPasswordChangeRevokesTokens(t *testing.T) {
 	db := openTest(t)
-	if _, err := db.CreateUser("alice", "pw", RoleUser, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("alice", "pw", RoleUser, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Authenticate("alice", "wrong"); !errors.Is(err, ErrBadCredentials) {
@@ -223,7 +223,7 @@ func TestAuthenticateAndPasswordChangeRevokesTokens(t *testing.T) {
 
 func TestTokensRevokeIndividuallyAndRecordLastUse(t *testing.T) {
 	db := openTest(t)
-	if _, err := db.CreateUser("alice", "pw", RoleUser, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("alice", "pw", RoleUser, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	a, _ := db.MintToken("alice", "a")
@@ -266,7 +266,7 @@ func TestTokensRevokeIndividuallyAndRecordLastUse(t *testing.T) {
 
 func TestAReplacementTokenKeepsTheDevicesSignInTime(t *testing.T) {
 	db := openTest(t)
-	if _, err := db.CreateUser("alice", "pw", RoleUser, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("alice", "pw", RoleUser, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	signedIn := at.Add(-72 * time.Hour)
@@ -322,7 +322,7 @@ func TestASignInRehashesACheaperPassword(t *testing.T) {
 	db := openTest(t)
 	defer func(c int) { BcryptCost = c }(BcryptCost)
 	BcryptCost = bcrypt.MinCost
-	if _, err := db.CreateUser("alice", "pw", RoleUser, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("alice", "pw", RoleUser, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := db.MintToken("alice", "mac")

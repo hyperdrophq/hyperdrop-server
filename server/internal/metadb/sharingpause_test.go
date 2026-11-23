@@ -56,9 +56,6 @@ func TestPauseStopsEveryGrantAndResumeBringsItBack(t *testing.T) {
 	if n, err := db.SharedCount("bob"); err != nil || n != 0 {
 		t.Fatalf("SharedCount = %d, %v while paused", n, err)
 	}
-	if n, err := db.GrantCount(s.ID); err != nil || n != 0 {
-		t.Fatalf("GrantCount = %d, %v while paused", n, err)
-	}
 	if !views(t, db, s.ID, "alice") {
 		t.Fatal("the owner lost her own share")
 	}
@@ -200,5 +197,18 @@ func TestPauseAndResumeAreIdempotent(t *testing.T) {
 	}
 	if got := grantGen(t, db, s.ID); got != gen+1 {
 		t.Fatalf("grant_gen after resuming twice = %d, want %d", got, gen+1)
+	}
+}
+
+func TestTheOwnerStillCountsPeopleWhilePaused(t *testing.T) {
+	db, s := pausedShare(t, Rights{})
+	put(t, db, s.ID, by("alice"), toGroup(EveryoneID, Rights{}))
+	pause(t, db)
+	if n, err := db.GrantCount(s.ID); err != nil || n != 2 {
+		t.Fatalf("GrantCount while paused = %d, %v; want bob and Everyone", n, err)
+	}
+	resume(t, db)
+	if n, err := db.GrantCount(s.ID); err != nil || n != 2 {
+		t.Fatalf("GrantCount after Resume = %d, %v", n, err)
 	}
 }

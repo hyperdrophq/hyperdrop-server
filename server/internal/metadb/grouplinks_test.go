@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// followed is a Teams server with a login and the group Design (alice and
+// followed is teamsServer with a login and the group Design (alice and
 // bob) following its user group T1/S1.
 func followed(t *testing.T) (*DB, LoginProvider, Group) {
 	t.Helper()

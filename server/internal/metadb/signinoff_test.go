@@ -157,7 +157,7 @@ func TestSignInOffRefusesWhatARowAlreadyInPlaceWouldMint(t *testing.T) {
 func TestAnAdminWithoutAPasswordDoesNotCountAsAbleToSignIn(t *testing.T) {
 	db := openTest(t)
 	for _, n := range []string{"boss", "deputy"} {
-		if _, err := db.CreateUser(n, "a-fine-password", RoleAdmin, Settings{}); err != nil {
+		if _, _, err := db.CreateUser(n, "a-fine-password", RoleAdmin, Settings{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -185,7 +185,7 @@ func TestAnAdminWithoutAPasswordDoesNotCountAsAbleToSignIn(t *testing.T) {
 
 	// An administrator whose row holds the marker with its sign-in on does
 	// not count either.
-	if _, err := db.CreateUser("third", "a-fine-password", RoleAdmin, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("third", "a-fine-password", RoleAdmin, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	execRaw(t, db, `UPDATE users SET password_hash = ? WHERE username = 'boss'`, ProviderPasswordMarker)
@@ -228,7 +228,7 @@ func mintedToken(t *testing.T, db *DB, name string) string {
 
 func TestSignInOffKeepsALastAdmin(t *testing.T) {
 	db := openTest(t)
-	if _, err := db.CreateUser("boss", "a-fine-password", RoleAdmin, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("boss", "a-fine-password", RoleAdmin, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.SetSignInOff("boss", true, at); !errors.Is(err, ErrLastAdmin) {
@@ -238,7 +238,7 @@ func TestSignInOffKeepsALastAdmin(t *testing.T) {
 	if u.SignInOffAt != nil || u.SlackOnly() {
 		t.Fatalf("a refused change moved the account: %+v", u)
 	}
-	if _, err := db.CreateUser("deputy", "a-fine-password", RoleAdmin, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("deputy", "a-fine-password", RoleAdmin, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.SetSignInOff("boss", true, at); err != nil {

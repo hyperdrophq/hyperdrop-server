@@ -315,7 +315,7 @@ func TestARefusedOverwriteKeepsThePreviousVersion(t *testing.T) {
 func TestAnOverwriteRefusedByAParallelUploadKeepsThePreviousVersion(t *testing.T) {
 	h, db, b := newMultiUserAPI(t)
 	quota := int64(100)
-	if _, err := db.CreateUser("guest", "guest-pw", metadb.RoleUser, metadb.Settings{QuotaBytes: &quota}); err != nil {
+	if _, _, err := db.CreateUser("guest", "guest-pw", metadb.RoleUser, metadb.Settings{QuotaBytes: &quota}); err != nil {
 		t.Fatal(err)
 	}
 	tok, err := db.MintToken("guest", "t")

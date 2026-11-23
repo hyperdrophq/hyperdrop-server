@@ -13,7 +13,7 @@ import (
 // lasting admin is refused before it removes the account's shares.
 func TestTwoAdminsCannotLeaveTheServerWithoutOne(t *testing.T) {
 	h, db, _ := newMultiUserAPI(t)
-	if _, err := db.CreateUser("boris", "boris-password", metadb.RoleAdmin, metadb.Settings{}); err != nil {
+	if _, _, err := db.CreateUser("boris", "boris-password", metadb.RoleAdmin, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	_, borisRecovery := confirmTOTPInStore(t, db, "boris")

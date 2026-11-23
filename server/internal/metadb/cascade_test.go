@@ -147,7 +147,7 @@ func TestRevokeCascadeSurvivesACycle(t *testing.T) {
 // account's token, and an unknown or foreign root is ErrNoSuchToken.
 func TestRevokeCascadeStaysInTheAccount(t *testing.T) {
 	db, ids := cascadeAccount(t)
-	if _, err := db.CreateUser("bob", "pw-bob", RoleUser, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("bob", "pw-bob", RoleUser, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	bobs := mintedID(t, db, "bob", "bob's Mac")

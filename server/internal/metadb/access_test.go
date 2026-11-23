@@ -173,7 +173,7 @@ func TestAPasswordSetOnAUserNeedsNoStepUp(t *testing.T) {
 func TestAnUnsteppedLockoutOfAnAdminIsRefusedInTheWrite(t *testing.T) {
 	db := openTest(t)
 	for _, name := range []string{"boss", "other-admin"} {
-		if _, err := db.CreateUser(name, name+"-password", RoleAdmin, Settings{}); err != nil {
+		if _, _, err := db.CreateUser(name, name+"-password", RoleAdmin, Settings{}); err != nil {
 			t.Fatal(err)
 		}
 	}

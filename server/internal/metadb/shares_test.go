@@ -13,7 +13,7 @@ import (
 
 func mustUser(t *testing.T, db *DB, name string) User {
 	t.Helper()
-	u, err := db.CreateUser(name, "pw", RoleUser, Settings{})
+	u, _, err := db.CreateUser(name, "pw", RoleUser, Settings{})
 	if err != nil {
 		t.Fatal(err)
 	}

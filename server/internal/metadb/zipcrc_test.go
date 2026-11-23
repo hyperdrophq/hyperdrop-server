@@ -84,7 +84,7 @@ func TestAReplaceByThePreviousReleaseInvalidatesTheCRC(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.CreateUser("alice", "pw-alice", RoleUser, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("alice", "pw-alice", RoleUser, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	d, err := db.CreateShare(CreateOptions{Name: "x", Owner: "alice", Files: []PendingFile{{Path: "a.txt", Size: 5}}})

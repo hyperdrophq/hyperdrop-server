@@ -189,7 +189,7 @@ func TestRunAdminsListsAdminsAndIsSilentWithoutADatabase(t *testing.T) {
 	if err := db.EnsureAdmin("dana", "pw"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.CreateUser("bob", "pw", metadb.RoleUser, metadb.Settings{}); err != nil {
+	if _, _, err := db.CreateUser("bob", "pw", metadb.RoleUser, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {
@@ -205,7 +205,7 @@ func TestRunAdminsListsAdminsAndIsSilentWithoutADatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.CreateUser("carol", "pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
+	if _, _, err := db.CreateUser("carol", "pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {
@@ -234,11 +234,11 @@ func TestRunAdminsStandingNamesAdminsThatCannotSignIn(t *testing.T) {
 		"erin":  {AccountExpiresAt: &past},
 		"frank": {Disabled: &yes, AccountExpiresAt: &past},
 	} {
-		if _, err := db.CreateUser(name, "pw", metadb.RoleAdmin, s); err != nil {
+		if _, _, err := db.CreateUser(name, "pw", metadb.RoleAdmin, s); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := db.CreateUser("bob", "pw", metadb.RoleUser, metadb.Settings{}); err != nil {
+	if _, _, err := db.CreateUser("bob", "pw", metadb.RoleUser, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {
@@ -1107,7 +1107,7 @@ func TestRunAccountsListsEveryAccount(t *testing.T) {
 		"carol": {Disabled: &yes},
 		"erin":  {AccountExpiresAt: &past},
 	} {
-		if _, err := db.CreateUser(name, "pw", metadb.RoleUser, s); err != nil {
+		if _, _, err := db.CreateUser(name, "pw", metadb.RoleUser, s); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1156,7 +1156,7 @@ func TestRunSetPasswordSetsAnyAccountsPasswordAndSignsItOut(t *testing.T) {
 	if err := db.EnsureAdmin("dana", "first-password"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.CreateUser("bob", "first-password", metadb.RoleUser, metadb.Settings{}); err != nil {
+	if _, _, err := db.CreateUser("bob", "first-password", metadb.RoleUser, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := db.MintToken("bob", "laptop")
@@ -1249,7 +1249,7 @@ func TestRunSetPasswordRefusesWhatTheServerRefuses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.CreateUser("bob", "first-password", metadb.RoleUser, metadb.Settings{}); err != nil {
+	if _, _, err := db.CreateUser("bob", "first-password", metadb.RoleUser, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {

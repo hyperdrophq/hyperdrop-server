@@ -52,7 +52,7 @@ func TestBothCommitPathsWriteTheSameRow(t *testing.T) {
 	for _, side := range sides {
 		t.Run(side.name, func(t *testing.T) {
 			db := openTest(t)
-			if _, err := db.CreateUser("alice", "alice-password-1", RoleUser, Settings{}); err != nil {
+			if _, _, err := db.CreateUser("alice", "alice-password-1", RoleUser, Settings{}); err != nil {
 				t.Fatal(err)
 			}
 			sh := mustShare(t, db, CreateOptions{Owner: "alice", Name: "s", Files: []PendingFile{{Path: "Pend.txt", Size: 4}}})

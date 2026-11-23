@@ -13,7 +13,7 @@ import (
 // fileLinkShare is a share of alice's holding committed a.txt and b.txt.
 func fileLinkShare(t *testing.T, db *DB) Share {
 	t.Helper()
-	if _, err := db.CreateUser("alice", "pw-alice", RoleUser, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("alice", "pw-alice", RoleUser, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	files := []PendingFile{{Path: "a.txt", Size: 1}, {Path: "b.txt", Size: 1}}
@@ -89,7 +89,7 @@ func TestMintFileKeysRefusesAnInbox(t *testing.T) {
 func TestMintFileKeysCoversPendingAndLinkedEntries(t *testing.T) {
 	db := openTest(t)
 	sh := fileLinkShare(t, db)
-	if _, err := db.CreateUser("bob", "pw-bob", RoleUser, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("bob", "pw-bob", RoleUser, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	pend := mustShare(t, db, CreateOptions{Name: "p", Owner: "bob", Folder: true, Files: []PendingFile{{Path: "p.txt", Size: 1}}})

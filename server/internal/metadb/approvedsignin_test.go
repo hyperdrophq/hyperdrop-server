@@ -21,7 +21,7 @@ func approvedTokenIn(t *testing.T, u User, hash string) Token {
 // holds the new row, or the alarm has no token to name.
 func TestABrowserAPhoneApprovedIsMarked(t *testing.T) {
 	db := openTest(t)
-	if _, err := db.CreateUser("bob", "bob-password-1", RoleUser, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("bob", "bob-password-1", RoleUser, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.MintToken("bob", "Pixel 9"); err != nil {
@@ -45,7 +45,7 @@ func TestABrowserAPhoneApprovedIsMarked(t *testing.T) {
 // signed in, which may never approve another device: the new phone may.
 func TestAPhoneAddedByLinkIsMarkedAndMayStillApprove(t *testing.T) {
 	db := openTest(t)
-	if _, err := db.CreateUser("bob", "bob-password-1", RoleUser, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("bob", "bob-password-1", RoleUser, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.MintToken("bob", "MacBook"); err != nil {

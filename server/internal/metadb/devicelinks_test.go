@@ -22,7 +22,7 @@ func setViaToken(t *testing.T, db *DB, id, via string) {
 func viaTokenPair(t *testing.T) (db *DB, a, b Token) {
 	t.Helper()
 	db = openTest(t)
-	if _, err := db.CreateUser("alice", "pw-alice", RoleUser, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("alice", "pw-alice", RoleUser, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	for _, label := range []string{"desktop", "phone"} {
@@ -71,7 +71,7 @@ func TestRevokingATokenNullsTheTokensItApproved(t *testing.T) {
 func linkAccount(t *testing.T) (db *DB, desktop, laptop Token) {
 	t.Helper()
 	db = openTest(t)
-	if _, err := db.CreateUser("alice", "pw-alice", RoleUser, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("alice", "pw-alice", RoleUser, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	for _, label := range []string{"desktop", "laptop"} {
@@ -423,7 +423,7 @@ func TestAWrongPollSecretIsRefused(t *testing.T) {
 
 func TestPruneRemovesLinksOlderThanADay(t *testing.T) {
 	db, desktop, _ := linkAccount(t)
-	if _, err := db.CreateUser("bob", "pw-bob", RoleUser, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("bob", "pw-bob", RoleUser, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.MintToken("bob", "desktop"); err != nil {

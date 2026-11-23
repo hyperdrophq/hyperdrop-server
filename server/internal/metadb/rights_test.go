@@ -71,14 +71,14 @@ func TestRightsAreTheUnionOfPersonAndGroups(t *testing.T) {
 	if got, want := accessOf(t, db, s.ID, "carol"), (Access{View: true, Rights: Rights{Share: true}}); got != want {
 		t.Fatalf("carol = %+v, want %+v", got, want)
 	}
-	if err := db.SetEveryoneEnabled(false, at); err != nil {
+	if err := db.RemoveGrant(s.ID, GrantGroup, EveryoneID, "alice", at); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := accessOf(t, db, s.ID, "bob"), (Access{View: true, Rights: Rights{Add: true}}); got != want {
-		t.Fatalf("bob with Everyone off = %+v, want %+v", got, want)
+		t.Fatalf("bob without the Everyone grant = %+v, want %+v", got, want)
 	}
 	if got := accessOf(t, db, s.ID, "carol"); got != (Access{}) {
-		t.Fatalf("carol with Everyone off = %+v, want nothing", got)
+		t.Fatalf("carol without the Everyone grant = %+v, want nothing", got)
 	}
 	all := Rights{Add: true, Edit: true, Share: true}
 	if got := accessOf(t, db, s.ID, "alice"); got != (Access{Owner: true, View: true, Rights: all}) {

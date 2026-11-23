@@ -35,7 +35,7 @@ func TestActiveAdminHasSecondFactor(t *testing.T) {
 	db := openTest(t)
 	wantEnrolledAdmin(t, db, "no accounts", false)
 	for _, c := range []struct{ name, role string }{{"anna", RoleAdmin}, {"boris", RoleAdmin}, {"carl", RoleUser}} {
-		if _, err := db.CreateUser(c.name, "password", c.role, Settings{}); err != nil {
+		if _, _, err := db.CreateUser(c.name, "password", c.role, Settings{}); err != nil {
 			t.Fatal(err)
 		}
 	}

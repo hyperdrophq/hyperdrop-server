@@ -19,7 +19,7 @@ func webTestDB(t *testing.T) (*DB, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	if _, err := db.CreateUser("alice", "pw-alice", RoleUser, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("alice", "pw-alice", RoleUser, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	return db, dir
@@ -259,7 +259,7 @@ func TestPasswordChangeRevokesWebSessions(t *testing.T) {
 
 func TestRevokeWebSessionsLeavesDeviceTokens(t *testing.T) {
 	db, _ := webTestDB(t)
-	if _, err := db.CreateUser("bob", "pw-bob", RoleUser, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("bob", "pw-bob", RoleUser, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	dev, err := db.MintToken("alice", "mac")

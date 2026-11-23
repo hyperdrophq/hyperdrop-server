@@ -92,10 +92,10 @@ func newRescueRig(t *testing.T) *rescueRig {
 	if err := db.EnsureAdmin("admin", oldPassword); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.CreateUser("alice", oldPassword, metadb.RoleAdmin, metadb.Settings{}); err != nil {
+	if _, _, err := db.CreateUser("alice", oldPassword, metadb.RoleAdmin, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.CreateUser("bob", oldPassword, metadb.RoleUser, metadb.Settings{}); err != nil {
+	if _, _, err := db.CreateUser("bob", oldPassword, metadb.RoleUser, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	secret, err := db.StartTOTP("alice")
@@ -210,7 +210,7 @@ func TestRescueListsTheAdministrators(t *testing.T) {
 		t.Fatal(err)
 	}
 	yes := true
-	if _, err := db.CreateUser("carol", oldPassword, metadb.RoleAdmin, metadb.Settings{Disabled: &yes}); err != nil {
+	if _, _, err := db.CreateUser("carol", oldPassword, metadb.RoleAdmin, metadb.Settings{Disabled: &yes}); err != nil {
 		t.Fatal(err)
 	}
 	db.Close()

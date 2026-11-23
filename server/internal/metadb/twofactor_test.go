@@ -23,7 +23,7 @@ func codeAt(t *testing.T, secret string, now time.Time) string {
 
 func TestTOTPEnrolmentConfirmsOnceAndGatesTokenMinting(t *testing.T) {
 	db := openTest(t)
-	if _, err := db.CreateUser("alice", "pw", RoleUser, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("alice", "pw", RoleUser, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.ConfirmTOTP("alice", "000000", at); !errors.Is(err, ErrTOTPNotPending) {
@@ -65,7 +65,7 @@ func TestTOTPEnrolmentConfirmsOnceAndGatesTokenMinting(t *testing.T) {
 
 func TestRecoveryCodesAreSingleUseAndResettable(t *testing.T) {
 	db := openTest(t)
-	if _, err := db.CreateUser("alice", "pw", RoleUser, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("alice", "pw", RoleUser, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	secret, _ := db.StartTOTP("alice")
@@ -135,7 +135,7 @@ func enrolAt(t *testing.T, db *DB, name string, now time.Time) string {
 // started, and the pending row names the sealed secret it replaces.
 func TestTOTPReplaceStartsOverAConfirmedFactorOnly(t *testing.T) {
 	db := openTest(t)
-	if _, err := db.CreateUser("alice", "pw", RoleUser, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("alice", "pw", RoleUser, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.StartTOTPReplace("alice"); !errors.Is(err, ErrTOTPOff) {
@@ -194,7 +194,7 @@ func TestDisableAndResetClearThePending(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.CreateUser("alice", "pw", RoleUser, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("alice", "pw", RoleUser, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	startPending := func(now time.Time) {

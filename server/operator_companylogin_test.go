@@ -34,7 +34,7 @@ func companyVolume(t *testing.T) (string, *metadb.DB) {
 		metadb.ProviderSecrets{ClientSecret: "s", RosterToken: "r"}, "", now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.CreateUser("anna", "anna-first-pw", metadb.RoleUser, metadb.Settings{}); err != nil {
+	if _, _, err := db.CreateUser("anna", "anna-first-pw", metadb.RoleUser, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	// The login is on, so the account bound to it holds no password.
@@ -125,7 +125,7 @@ func TestSignOutAllEndsEveryBoundSignIn(t *testing.T) {
 // An account without a company identity keeps every sign-in.
 func TestSignOutAllLeavesPasswordAccounts(t *testing.T) {
 	dir, db := companyVolume(t)
-	if _, err := db.CreateUser("bob", "bob-first-pw", metadb.RoleUser, metadb.Settings{}); err != nil {
+	if _, _, err := db.CreateUser("bob", "bob-first-pw", metadb.RoleUser, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	bobToken, bobSession := signIns(t, db, "bob")
@@ -187,7 +187,7 @@ func signOff(t *testing.T, db *metadb.DB, name string) {
 // it sets the password and turns the sign-in back on in one edit.
 func TestResetAdminWorksOnASignedOffAdmin(t *testing.T) {
 	dir, db := companyVolume(t)
-	if _, err := db.CreateUser("chief", "chief-first-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
+	if _, _, err := db.CreateUser("chief", "chief-first-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	signOff(t, db, "chief")
@@ -209,7 +209,7 @@ func TestResetAdminWorksOnASignedOffAdmin(t *testing.T) {
 // turns the sign-in back on, as resetadmin does.
 func TestSetPasswordTurnsASignedOffAdminBackOn(t *testing.T) {
 	dir, db := companyVolume(t)
-	if _, err := db.CreateUser("chief", "chief-first-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
+	if _, _, err := db.CreateUser("chief", "chief-first-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	signOff(t, db, "chief")
@@ -244,7 +244,7 @@ func TestSetPasswordRefusesAPasswordlessAccount(t *testing.T) {
 // administrator turns it back on first.
 func TestSetPasswordRefusesASignedOffUser(t *testing.T) {
 	dir, db := companyVolume(t)
-	if _, err := db.CreateUser("bob", "bob-first-pw", metadb.RoleUser, metadb.Settings{}); err != nil {
+	if _, _, err := db.CreateUser("bob", "bob-first-pw", metadb.RoleUser, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	signOff(t, db, "bob")
@@ -261,7 +261,7 @@ func TestSetPasswordRefusesASignedOffUser(t *testing.T) {
 func TestAccountsAndAdminsLongShowSignInAndIdentity(t *testing.T) {
 	dir, db := companyVolume(t)
 	bindAdmin(t, db, "dana", "U2")
-	if _, err := db.CreateUser("chief", "chief-first-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
+	if _, _, err := db.CreateUser("chief", "chief-first-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	signOff(t, db, "chief")

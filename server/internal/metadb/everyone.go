@@ -5,42 +5,62 @@ import (
 	"time"
 )
 
-// EveryoneID is the id of the built-in Everyone group.
+// EveryoneID is the id of the built-in Everyone group. It exists on every
+// volume, is always enabled and holds every account: a share granted to it
+// reaches every account whatever who sees whom says.
 const EveryoneID = "everyone"
 
-// seedEveryone creates the Everyone group when it does not exist, with the
-// given enabled state, and adds each listed account to it as a member added
-// by `by`. An existing group keeps its enabled state, an account already in
-// it keeps its row, and no member is ever removed. While the group is
-// enabled, each account it newly holds gets the grant rows a join writes
-// (announceGroupShares).
-func seedEveryone(tx *sql.Tx, enabled bool, members []string, by string, now time.Time) error {
-	on := 0
-	if enabled {
-		on = 1
-	}
+// everyoneGroupTx creates the Everyone group, enabled, when it does not
+// exist, and enables it when it is not; an enabled group it already is
+// stays as it is. Enabling it announces its shares to its members, as a
+// join does.
+func everyoneGroupTx(tx *sql.Tx, now time.Time) error {
 	if _, err := tx.Exec(`INSERT INTO groups (id, name, name_fold, builtin, enabled, created_by, created_at)
-		VALUES (?, 'Everyone', 'everyone', 'everyone', ?, ?, ?) ON CONFLICT(id) DO NOTHING`, EveryoneID, on, by, toNS(now)); err != nil {
+		VALUES (?, 'Everyone', 'everyone', 'everyone', 1, '', ?) ON CONFLICT(id) DO NOTHING`, EveryoneID, toNS(now)); err != nil {
 		return err
 	}
-	var live bool
-	if err := tx.QueryRow(`SELECT enabled = 1 FROM groups WHERE id = ?`, EveryoneID).Scan(&live); err != nil {
+	res, err := tx.Exec(`UPDATE groups SET enabled = 1 WHERE id = ? AND enabled = 0`, EveryoneID)
+	if err != nil {
 		return err
 	}
-	var joined []string
-	for _, u := range members {
-		res, err := tx.Exec(`INSERT INTO group_members (group_id, username, added_at, added_by)
-			VALUES (?, ?, ?, ?) ON CONFLICT(group_id, username) DO NOTHING`, EveryoneID, u, toNS(now), by)
-		if err != nil {
-			return err
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if n > 0 && live {
-			joined = append(joined, u)
-		}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return err
 	}
-	return announceGroupShares(tx, EveryoneID, joined, now)
+	members, err := memberNamesTx(tx, EveryoneID)
+	if err != nil {
+		return err
+	}
+	return announceGroupShares(tx, EveryoneID, members, now)
+}
+
+// ensureEveryone makes the volume hold an enabled Everyone group
+// (everyoneGroupTx) with every account in it: each account lacking a member
+// row gets one, added by no one, and the group's shares are announced to
+// those accounts in one pass (announceGroupShares). The serving open runs
+// it, so an account a release that never heard of Everyone created joins it
+// there; on a volume already in that shape it changes nothing.
+func ensureEveryone(tx *sql.Tx, now time.Time) error {
+	if err := everyoneGroupTx(tx, now); err != nil {
+		return err
+	}
+	missing, err := queryStrings(tx, `SELECT username FROM users u WHERE NOT EXISTS
+		(SELECT 1 FROM group_members m WHERE m.group_id = ? AND m.username = u.username) ORDER BY username`, EveryoneID)
+	if err != nil || len(missing) == 0 {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO group_members(group_id, username, added_at, added_by)
+		SELECT ?, j.value, ?, '' FROM json_each(?) j`, EveryoneID, toNS(now), idSet(missing)); err != nil {
+		return err
+	}
+	return announceGroupShares(tx, EveryoneID, missing, now)
+}
+
+// joinEveryone puts the new account username in Everyone, creating the group
+// when the volume has none (everyoneGroupTx). Runs inside the create's tx.
+func joinEveryone(tx *sql.Tx, username string, now time.Time) error {
+	if err := everyoneGroupTx(tx, now); err != nil {
+		return err
+	}
+	_, err := joinGroup(tx, EveryoneID, username, "", now)
+	return err
 }

@@ -92,7 +92,7 @@ func TestRecordChecksLeavesAdminPasswords(t *testing.T) {
 	db := openTest(t)
 	p := newProvider(t, db)
 	execRaw(t, db, `UPDATE login_providers SET enabled = 1 WHERE id = ?`, p.ID)
-	admin, err := db.CreateUser("root", "a-long-password", RoleAdmin, Settings{})
+	admin, _, err := db.CreateUser("root", "a-long-password", RoleAdmin, Settings{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -993,7 +993,7 @@ func TestIAlreadyHaveAnAccountWithAFactorThenConfirms(t *testing.T) {
 // the app's request waits.
 func TestAnAdminOwingASecondFactorCannotConnectAnAppsSignIn(t *testing.T) {
 	s := newSlackFlow(t, true)
-	if _, err := s.f.db.CreateUser("chief", "chief-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
+	if _, _, err := s.f.db.CreateUser("chief", "chief-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	req := newBrowserSignIn(t, s, loopbackReturn)

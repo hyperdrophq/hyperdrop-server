@@ -616,16 +616,15 @@ func (db *DB) AlsoThrough(shareID string) (out map[string][]GroupRef, err error)
 }
 
 // GrantCount answers how many people and groups the share is shared with,
-// every grant row counted whether or not it reaches anyone now, and 0 while
-// sharing with people is paused. One statement, two counts each served by
-// its table's primary key, (share_id, username) and (share_id, group_id). An
-// id naming no share answers 0.
+// every grant row counted whether or not it reaches anyone now, a pause on
+// sharing included: the owner keeps the grants and may narrow or remove
+// them. One statement, two counts each served by its table's primary key,
+// (share_id, username) and (share_id, group_id). An id naming no share
+// answers 0.
 func (db *DB) GrantCount(shareID string) (n int, err error) {
 	err = db.read(func(tx *sql.Tx) error {
-		return tx.QueryRow(`SELECT CASE WHEN `+sharingLive+` THEN
-				(SELECT count(*) FROM share_user_grants WHERE share_id = ?) +
-				(SELECT count(*) FROM share_group_grants WHERE share_id = ?)
-			ELSE 0 END`, shareID, shareID).Scan(&n)
+		return tx.QueryRow(`SELECT (SELECT count(*) FROM share_user_grants WHERE share_id = ?) +
+			(SELECT count(*) FROM share_group_grants WHERE share_id = ?)`, shareID, shareID).Scan(&n)
 	})
 	return n, err
 }

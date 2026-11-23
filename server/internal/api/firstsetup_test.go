@@ -51,7 +51,7 @@ func claimCountingDDNS(t *testing.T) (*ddns.Updater, *atomic.Int32) {
 // seeded admin and returns its bearer token.
 func restrictedSecondAdmin(t *testing.T, db *metadb.DB) string {
 	t.Helper()
-	if _, err := db.CreateUser("bob", "bob-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
+	if _, _, err := db.CreateUser("bob", "bob-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	tok, err := db.MintToken("bob", "test")

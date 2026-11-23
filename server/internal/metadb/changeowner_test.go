@@ -334,7 +334,7 @@ func TestAPreviousReleaseReadsAChangedOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, n := range []string{"alice", "bob"} {
-		if _, err := db.CreateUser(n, "pw-"+n, RoleUser, Settings{}); err != nil {
+		if _, _, err := db.CreateUser(n, "pw-"+n, RoleUser, Settings{}); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -136,9 +136,6 @@ func TestTurningOffSignsOutSlackOnlyAccountsNotAdmins(t *testing.T) {
 	if n, err := db.ProviderPasswordCount(p.ID); err != nil || n != 1 {
 		t.Fatalf("bound accounts with a password = %d, %v, want carol alone", n, err)
 	}
-	if err := db.TurnTeamsOn(false, nil, "boss", loginNow); err != nil {
-		t.Fatal(err)
-	}
 	// Turning the login on takes the password of carol, linked while it was
 	// off, and signs nobody out; an administrator keeps the password.
 	if n, err := db.SetProviderEnabled(p.ID, true); err != nil || n != 0 {
@@ -389,9 +386,6 @@ func TestClearedProviderKeepsItsWorkspace(t *testing.T) {
 func TestClearingTheCredentialsTurnsTheLoginOff(t *testing.T) {
 	db := openTest(t)
 	p := provisioned(t, db)
-	if err := db.TurnTeamsOn(false, nil, "admin", loginNow); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := db.SetProviderEnabled(p.ID, true); err != nil {
 		t.Fatal(err)
 	}
@@ -417,28 +411,24 @@ func TestClearingTheCredentialsTurnsTheLoginOff(t *testing.T) {
 func TestProviderWithoutCredentialsCannotBeTurnedOn(t *testing.T) {
 	db := openTest(t)
 	p := newProvider(t, db)
-	if err := db.TurnTeamsOn(false, nil, "admin", loginNow); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := db.SetProviderEnabled(p.ID, true); !errors.Is(err, ErrProviderNotReady) {
 		t.Fatalf("err = %v, want ErrProviderNotReady", err)
 	}
 }
 
-func TestAProviderNeedsTeamsToBeTurnedOn(t *testing.T) {
+func TestAProviderTurnsOnWhateverWhoSeesWhomSays(t *testing.T) {
 	db := openTest(t)
 	p := provisioned(t, db)
-	if _, err := db.SetProviderEnabled(p.ID, true); !errors.Is(err, ErrTeamsOff) {
-		t.Fatalf("on while Teams is off: err = %v, want ErrTeamsOff", err)
-	}
-	if _, err := db.SetProviderEnabled(p.ID, false); err != nil {
-		t.Fatalf("off while Teams is off: %v", err)
-	}
-	if err := db.TurnTeamsOn(false, nil, "admin", loginNow); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.SetProviderEnabled(p.ID, true); err != nil {
-		t.Fatalf("on with Teams on: %v", err)
+	for _, mode := range []WhoSeesWhom{WhoNobody, WhoGroup, WhoEveryone} {
+		if err := db.SetWhoSeesWhom(mode, loginNow); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.SetProviderEnabled(p.ID, true); err != nil {
+			t.Fatalf("on under %s: %v", mode, err)
+		}
+		if _, err := db.SetProviderEnabled(p.ID, false); err != nil {
+			t.Fatalf("off under %s: %v", mode, err)
+		}
 	}
 }
 
@@ -491,18 +481,14 @@ func TestUnmatchedTeamAccounts(t *testing.T) {
 		return n
 	}
 	if n := count(); n != 0 {
-		t.Fatalf("before Teams: %d, want 0", n)
+		t.Fatalf("with no account: %d, want 0", n)
 	}
 	mustUser(t, db, "alice")
 	mustUser(t, db, "carol")
-	mustUser(t, db, "dave")
 	boss := mustUser(t, db, "boss")
 	execRaw(t, db, `UPDATE users SET role = 'admin' WHERE username = ?`, boss.Username)
-	if err := db.TurnTeamsOn(false, []string{"alice", "carol"}, "boss", loginNow); err != nil {
-		t.Fatal(err)
-	}
 	if n := count(); n != 2 {
-		t.Fatalf("two ticked accounts: %d, want 2", n)
+		t.Fatalf("two accounts and an admin: %d, want 2", n)
 	}
 	execRaw(t, db, `INSERT INTO user_identities(provider_id, subject, username, bound_at) VALUES(?, 'sub-alice', 'alice', 1)`, p.ID)
 	if n := count(); n != 1 {

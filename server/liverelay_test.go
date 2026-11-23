@@ -47,7 +47,7 @@ func newLiveRelay(t *testing.T) *liveRelay {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.CreateUser(metadb.DefaultAdminName, "relay-test-password", metadb.RoleAdmin, metadb.Settings{}); err != nil {
+	if _, _, err := db.CreateUser(metadb.DefaultAdminName, "relay-test-password", metadb.RoleAdmin, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	// An admin reaches the share routes only with a confirmed second factor.

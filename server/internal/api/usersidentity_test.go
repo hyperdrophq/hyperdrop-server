@@ -162,7 +162,7 @@ func TestSignInOffKeepsLinksUp(t *testing.T) {
 // in is refused last-admin, before the step-up and with it, and stays on.
 func TestSignInOffOfTheLastAdminIsRefused(t *testing.T) {
 	h, db, _ := newMultiUserAPI(t)
-	if _, err := db.CreateUser("boss", "boss-long-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
+	if _, _, err := db.CreateUser("boss", "boss-long-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	// The caller's access ends, so boss is the last admin whose access never
@@ -194,7 +194,7 @@ func ptrTo[T any](v T) *T { return &v }
 
 func TestSignInOffOfSelfIsRefused(t *testing.T) {
 	h, db, _ := newMultiUserAPI(t)
-	if _, err := db.CreateUser("boss", "boss-long-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
+	if _, _, err := db.CreateUser("boss", "boss-long-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	for _, body := range []string{`{"signInOff":true}`, signInOffBody(t, true)} {
@@ -300,7 +300,7 @@ func TestPromotingASlackOnlyAccountIsRefused(t *testing.T) {
 func TestDemotingABoundAdminDropsThePassword(t *testing.T) {
 	s := newSlackFlow(t, false)
 	for _, name := range []string{"boss", "chief"} {
-		if _, err := s.f.db.CreateUser(name, name+"-long-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
+		if _, _, err := s.f.db.CreateUser(name, name+"-long-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -338,7 +338,7 @@ func TestDemotingABoundAdminDropsThePassword(t *testing.T) {
 	}
 
 	// An unbound administrator keeps its password through a demotion.
-	if _, err := s.f.db.CreateUser("plain", "plain-long-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
+	if _, _, err := s.f.db.CreateUser("plain", "plain-long-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	if rec := doReq(t, s.f.h, "PATCH", "/api/users/plain", testToken, `{"role":"user"`+adminStepUp(t)+`}`); rec.Code != http.StatusOK {
@@ -383,7 +383,7 @@ func wantBackOnNeedsAPassword(t *testing.T, h http.Handler, name, message string
 
 func TestTurningAnAdminBackOnNeedsAPassword(t *testing.T) {
 	h, db, _ := newMultiUserAPI(t)
-	if _, err := db.CreateUser("boss", "boss-long-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
+	if _, _, err := db.CreateUser("boss", "boss-long-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	turnOff(t, h, "boss")
@@ -403,7 +403,7 @@ func TestTurningAnAdminBackOnNeedsAPassword(t *testing.T) {
 // login is not its only way in.
 func TestTurningABoundAdminBackOnNeedsAPassword(t *testing.T) {
 	s := newSlackFlow(t, false)
-	if _, err := s.f.db.CreateUser("boss", "boss-long-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
+	if _, _, err := s.f.db.CreateUser("boss", "boss-long-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: boss.ID, Username: "boss"}, false, time.Now()); err != nil {
@@ -542,7 +542,7 @@ func TestUserRowsSayPasswordless(t *testing.T) {
 	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: anna.ID, Username: "alice"}, true, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.f.db.CreateUser("chief", "chief-long-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
+	if _, _, err := s.f.db.CreateUser("chief", "chief-long-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: bob.ID, Username: "chief"}, false, time.Now()); err != nil {
@@ -569,7 +569,7 @@ func TestUserRowsSayPasswordless(t *testing.T) {
 // password, as an account linked then does: turning the login on drops it.
 func TestDemotingABoundAdminWhileTheLoginIsOffKeepsThePassword(t *testing.T) {
 	s := newSlackFlow(t, false)
-	if _, err := s.f.db.CreateUser("boss", "boss-long-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
+	if _, _, err := s.f.db.CreateUser("boss", "boss-long-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: boss.ID, Username: "boss"}, false, time.Now()); err != nil {

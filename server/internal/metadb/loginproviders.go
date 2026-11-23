@@ -396,25 +396,16 @@ func providerDefaultGroupsTx(tx *sql.Tx, id string) ([]string, error) {
 
 // SetProviderEnabled turns the login on or off. Turning it off signs out every
 // provider-only account (never an administrator) and answers how many.
-// Turning it on is refused with ErrTeamsOff while the server's Teams switch
-// is off, and with ErrProviderNotReady while it holds no credentials; it
-// replaces the password of every account bound to the login that is not an
-// administrator's with ProviderPasswordMarker (an account linked while the
-// login was off kept its password until now), their tokens staying.
+// Turning it on is refused with ErrProviderNotReady while it holds no
+// credentials; it replaces the password of every account bound to the login
+// that is not an administrator's with ProviderPasswordMarker (an account
+// linked while the login was off kept its password until now), their tokens
+// staying.
 func (db *DB) SetProviderEnabled(id string, on bool) (signedOut int, err error) {
 	err = db.write(func(tx *sql.Tx) error {
 		cur, err := loadProvider(tx, id)
 		if err != nil {
 			return err
-		}
-		if on {
-			teams, err := teamsOnTx(tx)
-			if err != nil {
-				return err
-			}
-			if !teams {
-				return ErrTeamsOff
-			}
 		}
 		if on && !cur.HasCredentials {
 			return ErrProviderNotReady

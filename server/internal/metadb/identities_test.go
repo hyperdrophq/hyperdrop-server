@@ -199,7 +199,7 @@ func TestBindDropsTheNonAdminPassword(t *testing.T) {
 func TestBindKeepsTheAdminPassword(t *testing.T) {
 	db := openTest(t)
 	p := newProvider(t, db)
-	before, err := db.CreateUser("root", "a-long-password", RoleAdmin, Settings{})
+	before, _, err := db.CreateUser("root", "a-long-password", RoleAdmin, Settings{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -286,7 +286,7 @@ func TestUnbindSignsAPasswordlessAccountOut(t *testing.T) {
 func TestUnbindEndsOnlyTheLoginsSignInsOfAnAccountWithAPassword(t *testing.T) {
 	db := openTest(t)
 	p := newProvider(t, db)
-	if _, err := db.CreateUser("root", "a-long-password", RoleAdmin, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("root", "a-long-password", RoleAdmin, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	mustUser(t, db, "bob")

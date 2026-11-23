@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // additiveColumns and additiveObjects are the columns and objects a stamp-1
@@ -222,7 +223,9 @@ var additiveObjects = []string{
 // inside the caller's transaction, so a crash leaves all of them or none;
 // one already there is left alone, which makes it safe on every boot. A
 // column of a table the volume lacks is skipped: that table is itself an
-// additive object, created afterwards with the column already in it.
+// additive object, created afterwards with the column already in it. Last,
+// it puts every account in an enabled Everyone (ensureEveryone), since a
+// release that never heard of Everyone may have created accounts.
 func ensureAdditive(tx *sql.Tx) error {
 	for _, c := range additiveColumns {
 		var tables, n int
@@ -248,7 +251,7 @@ func ensureAdditive(tx *sql.Tx) error {
 			return fmt.Errorf("add object: %w", err)
 		}
 	}
-	return nil
+	return ensureEveryone(tx, time.Now())
 }
 
 // DropRetired drops each retired object the volume still holds, in one

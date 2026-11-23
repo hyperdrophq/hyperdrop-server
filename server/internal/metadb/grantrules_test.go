@@ -178,10 +178,10 @@ func TestTheOwnerReputtingAGrantKeepsWhoAddedIt(t *testing.T) {
 	}
 }
 
-func TestWithTeamsOffTheOwnerFindsNobodyToGrant(t *testing.T) {
+func TestUnderNobodyTheOwnerFindsNobodyToGrant(t *testing.T) {
 	db, s := sharingServer(t)
 	g := mustGroup(t, db, "Design", "alice", "bob")
-	if err := db.TurnTeamsOff(at); err != nil {
+	if err := db.SetWhoSeesWhom(WhoNobody, at); err != nil {
 		t.Fatal(err)
 	}
 	res := put(t, db, s.ID, by("alice"), person("bob", Rights{}), person("root", Rights{}), toGroup(EveryoneID, Rights{}), toGroup(g.ID, Rights{}))
@@ -190,6 +190,6 @@ func TestWithTeamsOffTheOwnerFindsNobodyToGrant(t *testing.T) {
 		t.Fatalf("results = %v, want %v", got, want)
 	}
 	if n := grantCount(t, db, s.ID); n != 0 {
-		t.Fatalf("%d grants stored with Teams off", n)
+		t.Fatalf("%d grants stored under Nobody", n)
 	}
 }

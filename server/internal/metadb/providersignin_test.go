@@ -7,18 +7,15 @@ import (
 	"time"
 )
 
-// readyLogin is a server with Teams on and an enabled, verified provider,
-// with anna bound to it as subject U1 and keeping her password.
+// readyLogin is a server with an enabled, verified provider, with anna
+// bound to it as subject U1 and keeping her password.
 func readyLogin(t *testing.T) (*DB, LoginProvider) {
 	t.Helper()
 	db := openTest(t)
-	if _, err := db.CreateUser("root", "pw-root", RoleAdmin, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("root", "pw-root", RoleAdmin, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	mustUser(t, db, "anna")
-	if err := db.TurnTeamsOn(true, []string{"anna"}, "root", loginNow); err != nil {
-		t.Fatal(err)
-	}
 	p := provisioned(t, db)
 	if _, err := db.SetProviderEnabled(p.ID, true); err != nil {
 		t.Fatal(err)

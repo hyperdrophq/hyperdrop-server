@@ -49,7 +49,7 @@ func TestATOTPSecretIsStoredOnlySealedAndStillSignsIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.CreateUser("alice", "pw", RoleUser, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("alice", "pw", RoleUser, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	secret, err := db.StartTOTP("alice")
@@ -102,7 +102,7 @@ func TestASealedSecretMovedToAnotherAccountDoesNotOpen(t *testing.T) {
 	}
 	defer db.Close()
 	for _, n := range []string{"alice", "bob"} {
-		if _, err := db.CreateUser(n, "pw", RoleUser, Settings{}); err != nil {
+		if _, _, err := db.CreateUser(n, "pw", RoleUser, Settings{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -160,7 +160,7 @@ func TestTheServingOpenSealsPlaintextSecrets(t *testing.T) {
 	secrets := map[string]string{}
 	for i := range enrolled {
 		name := fmt.Sprintf("user%03d", i)
-		if _, err := db0.CreateUser(name, "pw", RoleUser, Settings{}); err != nil {
+		if _, _, err := db0.CreateUser(name, "pw", RoleUser, Settings{}); err != nil {
 			t.Fatal(err)
 		}
 		s, err := db0.StartTOTP(name)
@@ -172,7 +172,7 @@ func TestTheServingOpenSealsPlaintextSecrets(t *testing.T) {
 		}
 		secrets[name] = s
 	}
-	if _, err := db0.CreateUser("pending", "pw", RoleUser, Settings{}); err != nil {
+	if _, _, err := db0.CreateUser("pending", "pw", RoleUser, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	pending, err := db0.StartTOTP("pending")
@@ -262,7 +262,7 @@ func TestABackupAloneOpensNoSecret(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.CreateUser("alice", "pw", RoleUser, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("alice", "pw", RoleUser, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	secret, err := db.StartTOTP("alice")

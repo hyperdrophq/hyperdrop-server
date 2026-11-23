@@ -347,7 +347,7 @@ func TestAnAdminCannotLockThemselvesOut(t *testing.T) {
 
 func TestAnotherAdminCanBeDeleted(t *testing.T) {
 	h, um, _ := newMultiUserAPI(t)
-	if _, err := um.CreateUser("bob", "bob-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
+	if _, _, err := um.CreateUser("bob", "bob-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	if rec := doReq(t, h, "DELETE", "/api/users/bob", testToken, ""); rec.Code != 204 {
@@ -377,7 +377,7 @@ func TestResettingAPlainUsersPasswordNeedsTheStepUp(t *testing.T) {
 // alone must not be able to lock every other admin out.
 func TestLockingAnotherAdminOutNeedsTheStepUp(t *testing.T) {
 	h, um, _ := newMultiUserAPI(t)
-	if _, err := um.CreateUser("bob", "bob-pw-long", metadb.RoleAdmin, metadb.Settings{}); err != nil {
+	if _, _, err := um.CreateUser("bob", "bob-pw-long", metadb.RoleAdmin, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	for _, body := range []string{`{"role":"user"}`, `{"disabled":true}`, `{"accountExpiresAt":"2099-01-01T00:00:00Z"}`} {

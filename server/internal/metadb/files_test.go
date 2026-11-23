@@ -55,7 +55,7 @@ func TestCommitFileUpsertsAndKeepsTheSlugOfAPendingEntry(t *testing.T) {
 
 func TestCommitFileEnforcesTheOwnerQuotaInsideTheTransaction(t *testing.T) {
 	db := openTest(t)
-	if _, err := db.CreateUser("alice", "pw", RoleUser, Settings{QuotaBytes: ptr(int64(100))}); err != nil {
+	if _, _, err := db.CreateUser("alice", "pw", RoleUser, Settings{QuotaBytes: ptr(int64(100))}); err != nil {
 		t.Fatal(err)
 	}
 	a := mustShare(t, db, CreateOptions{Name: "a", Owner: "alice"})
@@ -480,7 +480,7 @@ func TestUploadProgressAnswersTheWholeShareFromAWindow(t *testing.T) {
 func TestDeclaredRowsCountAgainstTheFileLimit(t *testing.T) {
 	db := openTest(t)
 	quota := int64(1 << 20) // FileLimit's floor of 1,000 files
-	if _, err := db.CreateUser("guest", "pw", RoleUser, Settings{QuotaBytes: &quota}); err != nil {
+	if _, _, err := db.CreateUser("guest", "pw", RoleUser, Settings{QuotaBytes: &quota}); err != nil {
 		t.Fatal(err)
 	}
 	limit := int(FileLimit(quota))

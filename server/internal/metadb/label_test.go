@@ -30,7 +30,7 @@ func TestALabelKeepsNoControlOrFormatCharacter(t *testing.T) {
 // way included: the replacement session inherits the limit and does not move it.
 func TestAPublicSessionKeepsItsLimitAcrossAPasswordChange(t *testing.T) {
 	db := openTest(t)
-	if _, err := db.CreateUser("bob", "bob-password-1", RoleUser, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("bob", "bob-password-1", RoleUser, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now()

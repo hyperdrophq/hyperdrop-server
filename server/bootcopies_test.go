@@ -26,7 +26,7 @@ func TestTheBootPassRemovesADuplicateStillCopying(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.CreateUser("alice", "pw", metadb.RoleUser, metadb.Settings{}); err != nil {
+	if _, _, err := db.CreateUser("alice", "pw", metadb.RoleUser, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	src, err := db.CreateShare(metadb.CreateOptions{Owner: "alice", Name: "d"})

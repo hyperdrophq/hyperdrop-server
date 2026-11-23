@@ -18,7 +18,7 @@ func domainChangeRig(t *testing.T) *pushRig {
 	t.Helper()
 	r := newPushRig(t)
 	r.register(testToken, "entry-a")
-	if _, err := r.hd.db.CreateUser("root2", "root2-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
+	if _, _, err := r.hd.db.CreateUser("root2", "root2-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	tok, err := r.hd.db.MintToken("root2", "test")

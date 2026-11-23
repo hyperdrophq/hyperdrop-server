@@ -240,7 +240,7 @@ func TestMeSaysTwoFactorRequired(t *testing.T) {
 
 func TestOnlyMeSaysTwoFactorRequired(t *testing.T) {
 	h, db := restrictedAdminAPI(t)
-	if _, err := db.CreateUser("root2", "root2-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
+	if _, _, err := db.CreateUser("root2", "root2-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	enableTOTP(t, h, testToken, testAdminPassword)
@@ -432,7 +432,7 @@ func TestAReleasedFreeNameStaysClosedOnceAnAdminEnrolled(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := New(b, "2.0.0", dom, upd)
-	if _, err := b.DB.CreateUser("ops", "ops-pw-123456", metadb.RoleAdmin, metadb.Settings{}); err != nil {
+	if _, _, err := b.DB.CreateUser("ops", "ops-pw-123456", metadb.RoleAdmin, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	ops, err := b.DB.MintToken("ops", "test")

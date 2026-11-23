@@ -10,7 +10,7 @@ func twoAdmins(t *testing.T) *DB {
 	t.Helper()
 	db := openTest(t)
 	for _, n := range []string{"anna", "boris"} {
-		if _, err := db.CreateUser(n, "password", RoleAdmin, Settings{}); err != nil {
+		if _, _, err := db.CreateUser(n, "password", RoleAdmin, Settings{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -81,7 +81,7 @@ func TestTheLastAdminCannotBeDeleted(t *testing.T) {
 // admin's factor takes.
 func TestANonAdminResetRefusesAnAccountPromotedSince(t *testing.T) {
 	db := openTest(t)
-	if _, err := db.CreateUser("alice", "password", RoleUser, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("alice", "password", RoleUser, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.UpdateUser("alice", Settings{Role: ptr(RoleAdmin)}); err != nil {

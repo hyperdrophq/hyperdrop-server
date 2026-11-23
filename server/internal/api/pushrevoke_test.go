@@ -149,7 +149,7 @@ func TestTheDomainSkipsASuspendedOrDemotedAdmin(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newPushRig(t)
-			if _, err := r.hd.db.CreateUser("bob", "bob-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
+			if _, _, err := r.hd.db.CreateUser("bob", "bob-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
 				t.Fatal(err)
 			}
 			bob, err := r.hd.db.MintToken("bob", "phone")

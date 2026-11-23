@@ -13,7 +13,7 @@ import (
 // token and on a phone's claim alike.
 func TestALongDeviceLabelIsCut(t *testing.T) {
 	db := openTest(t)
-	if _, err := db.CreateUser("guest", "guest-password", RoleUser, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("guest", "guest-password", RoleUser, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	long := strings.Repeat("é", 40<<10)
@@ -37,7 +37,7 @@ func TestAMintPastTheCapSignsOutTheLeastRecentlyUsed(t *testing.T) {
 	old := MaxTokensPerAccount
 	MaxTokensPerAccount = 5
 	t.Cleanup(func() { MaxTokensPerAccount = old })
-	if _, err := db.CreateUser("guest", "guest-password", RoleUser, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("guest", "guest-password", RoleUser, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	var raws []string
@@ -90,7 +90,7 @@ func TestTheTrimKeepsATokenWithPhoneOrWebDependents(t *testing.T) {
 			old := MaxTokensPerAccount
 			MaxTokensPerAccount = 4
 			t.Cleanup(func() { MaxTokensPerAccount = old })
-			if _, err := db.CreateUser("guest", "guest-password", RoleUser, Settings{}); err != nil {
+			if _, _, err := db.CreateUser("guest", "guest-password", RoleUser, Settings{}); err != nil {
 				t.Fatal(err)
 			}
 			var ids []string
@@ -122,7 +122,7 @@ func TestTheTrimKeepsATokenWithPhoneOrWebDependents(t *testing.T) {
 		old := MaxTokensPerAccount
 		MaxTokensPerAccount = 4
 		t.Cleanup(func() { MaxTokensPerAccount = old })
-		if _, err := db.CreateUser("guest", "guest-password", RoleUser, Settings{}); err != nil {
+		if _, _, err := db.CreateUser("guest", "guest-password", RoleUser, Settings{}); err != nil {
 			t.Fatal(err)
 		}
 		var ids []string

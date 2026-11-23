@@ -464,8 +464,8 @@ func newNameRefusal(tx *sql.Tx, name string) error {
 }
 
 // createUser creates an account under the name and role rules and applies s;
-// unless s sets Groups, the account joins the default groups
-// (joinDefaultGroups). Runs inside tx.
+// the account is in Everyone (insertUser) and, unless s sets Groups, joins
+// the default groups (joinDefaultGroups). Runs inside tx.
 func createUser(tx *sql.Tx, name, password, role string, s Settings) (User, error) {
 	if !ValidRole(role) {
 		return User{}, fmt.Errorf("%w: role %q", ErrBadRequest, role)
@@ -488,12 +488,17 @@ func createUser(tx *sql.Tx, name, password, role string, s Settings) (User, erro
 	return u, joinDefaultGroups(tx, name, ids, time.Now())
 }
 
-// insertUser writes a new account's row with the password hash as given and
-// applies s, answering the account read back. The caller has validated the
-// role and the name (newNameRefusal). Runs inside tx.
+// insertUser writes a new account's row with the password hash as given,
+// puts it in Everyone (joinEveryone) and applies s, answering the account
+// read back. The caller has validated the role and the name
+// (newNameRefusal). Runs inside tx.
 func insertUser(tx *sql.Tx, name, hash, role string, s Settings) (User, error) {
+	now := time.Now()
 	if _, err := tx.Exec(`INSERT INTO users(username, password_hash, role, created_at) VALUES(?, ?, ?, ?)`,
-		name, hash, role, toNS(secs(time.Now()))); err != nil {
+		name, hash, role, toNS(secs(now))); err != nil {
+		return User{}, err
+	}
+	if err := joinEveryone(tx, name, now); err != nil {
 		return User{}, err
 	}
 	if err := writeSettings(tx, name, s); err != nil {
@@ -502,9 +507,22 @@ func insertUser(tx *sql.Tx, name, hash, role string, s Settings) (User, error) {
 	return scanUser(tx, name)
 }
 
-func (db *DB) CreateUser(name, password, role string, s Settings) (u User, err error) {
-	err = db.write(func(tx *sql.Tx) error { u, err = createUser(tx, name, password, role, s); return err })
-	return
+// CreateUser creates an account (createUser) in one write transaction. asked
+// is true when that create took the server from one account to two while
+// who sees whom was never written; the same transaction then writes WhoNobody
+// (askWhoSeesWhomTx), so the server asks its admin once.
+func (db *DB) CreateUser(name, password, role string, s Settings) (u User, asked bool, err error) {
+	err = db.write(func(tx *sql.Tx) error {
+		if u, err = createUser(tx, name, password, role, s); err != nil {
+			return err
+		}
+		asked, err = askWhoSeesWhomTx(tx)
+		return err
+	})
+	if err != nil {
+		return User{}, false, err
+	}
+	return u, asked, nil
 }
 
 func (db *DB) User(name string) (u User, err error) {

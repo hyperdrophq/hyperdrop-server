@@ -286,7 +286,7 @@ func TestAKnownBrowserCookieDiesWithItsAccount(t *testing.T) {
 	// An account's creation time is kept to the second, so the new alice is
 	// made in a later second than the old one.
 	time.Sleep(time.Until(old.CreatedAt.Add(time.Second)))
-	if _, err := f.db.CreateUser("alice", "alice-pw", metadb.RoleUser, metadb.Settings{}); err != nil {
+	if _, _, err := f.db.CreateUser("alice", "alice-pw", metadb.RoleUser, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	if rec := f.req(t, "POST", "/api/web/session", "", `{"username":"alice","password":"wrong-share"}`, from(next()), withKnown(known)); rec.Code != 401 {

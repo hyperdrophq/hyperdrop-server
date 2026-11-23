@@ -241,7 +241,7 @@ func openBulk(dir string) (*sql.DB, error) {
 func (w *writer) accounts() ([]Account, error) {
 	n := w.plan.Accounts
 	for i := 0; i < min(n, signedInAccounts); i++ {
-		if _, err := w.db.CreateUser(w.plan.Account(i), Password, metadb.RoleUser, metadb.Settings{}); err != nil {
+		if _, _, err := w.db.CreateUser(w.plan.Account(i), Password, metadb.RoleUser, metadb.Settings{}); err != nil {
 			return nil, err
 		}
 	}

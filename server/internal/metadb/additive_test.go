@@ -83,7 +83,7 @@ func olderVolume(t *testing.T) (dir, id string) {
 	if err := db.EnsureAdmin("root", "pw-root"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.CreateUser("alice", "pw-alice", RoleUser, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("alice", "pw-alice", RoleUser, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	d, err := db.CreateShare(CreateOptions{Name: "x", Owner: "alice", PasswordHash: "h1"})
@@ -415,7 +415,7 @@ func TestAVolumeThisTreeMadeReopensUnchanged(t *testing.T) {
 	if err := db.EnsureAdmin("root", "pw-root"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.CreateUser("alice", "pw-alice", RoleUser, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("alice", "pw-alice", RoleUser, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	d, err := db.CreateShare(CreateOptions{Name: "x", Owner: "alice", PasswordHash: "h1"})

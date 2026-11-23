@@ -292,9 +292,6 @@ func TestRemovingAGrantBumpsTheGeneration(t *testing.T) {
 		{"the group deleted", func(t *testing.T, x setup) error {
 			return x.db.DeleteGroup(x.g.ID, "root", at)
 		}, ""},
-		{"a group disabled", func(t *testing.T, x setup) error {
-			return x.db.SetEveryoneEnabled(false, at)
-		}, ""},
 		{"the grantee suspended", func(t *testing.T, x setup) error {
 			yes := true
 			_, err := x.db.UpdateUser("bob", Settings{Disabled: &yes})
@@ -466,19 +463,7 @@ func TestAlsoThroughNamesTheGroupGrantsThatReachAPerson(t *testing.T) {
 	s := mustShare(t, db, CreateOptions{Name: "report", Owner: "alice"})
 	design := mustGroup(t, db, "Design", "alice", "bob", "carol")
 	ops := mustGroup(t, db, "Ops", "alice", "bob", "carol")
-	// Everyone, which holds all three, is turned off once granted: its grant
-	// reaches nobody.
-	if err := db.SetEveryoneEnabled(true, at); err != nil {
-		t.Fatal(err)
-	}
-	res := put(t, db, s.ID, by("alice"), person("bob", Rights{Share: true}), person("carol", Rights{}),
-		toGroup(design.ID, Rights{}), toGroup(EveryoneID, Rights{}))
-	if got := outcomes(res); got[3] != EveryoneID+" added" {
-		t.Fatalf("results = %v", got)
-	}
-	if err := db.SetEveryoneEnabled(false, at); err != nil {
-		t.Fatal(err)
-	}
+	put(t, db, s.ID, by("alice"), person("bob", Rights{Share: true}), person("carol", Rights{}), toGroup(design.ID, Rights{}))
 	// A group grant bob made gives bob nothing, so it is not a way in for him.
 	put(t, db, s.ID, by("bob"), toGroup(ops.ID, Rights{}))
 	got, err := db.AlsoThrough(s.ID)
@@ -599,7 +584,7 @@ func TestAnAddSaysWhetherItIsThePersonsFirstWayIn(t *testing.T) {
 	}
 }
 
-func TestGrantCountCountsEveryRowWhileSharingIsLive(t *testing.T) {
+func TestGrantCountCountsEveryRow(t *testing.T) {
 	db, s := sharingServer(t)
 	count := func() int {
 		t.Helper()
@@ -615,11 +600,5 @@ func TestGrantCountCountsEveryRowWhileSharingIsLive(t *testing.T) {
 	put(t, db, s.ID, by("alice"), person("bob", Rights{}), person("carol", Rights{Add: true}), toGroup(EveryoneID, Rights{}))
 	if n := count(); n != 3 {
 		t.Fatalf("two people and a group count %d, want 3", n)
-	}
-	if err := db.PauseSharing(at); err != nil {
-		t.Fatal(err)
-	}
-	if n := count(); n != 0 || grantCount(t, db, s.ID) != 3 {
-		t.Fatalf("while paused the count is %d over %d rows, want 0 over 3", n, grantCount(t, db, s.ID))
 	}
 }

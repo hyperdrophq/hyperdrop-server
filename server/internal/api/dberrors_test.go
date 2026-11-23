@@ -110,7 +110,7 @@ func TestRefusalOfPassesARefusalThrough(t *testing.T) {
 // metadb names what is missing, and the message a client shows says which.
 func TestWriteRefusalRelaysWhatIsMissing(t *testing.T) {
 	db := testBackend(t).DB
-	if _, err := db.CreateUser("bob", "a-long-password", metadb.RoleUser, metadb.Settings{}); err != nil {
+	if _, _, err := db.CreateUser("bob", "a-long-password", metadb.RoleUser, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	d, err := db.CreateShare(metadb.CreateOptions{Name: "x", Owner: "bob"})

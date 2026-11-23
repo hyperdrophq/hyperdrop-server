@@ -92,7 +92,7 @@ func TestPublishFilesCommitsEveryRowInOneTransaction(t *testing.T) {
 
 func TestPublishFilesChecksTheNetQuota(t *testing.T) {
 	db := openTest(t)
-	if _, err := db.CreateUser("alice", "pw", RoleUser, Settings{QuotaBytes: ptr(int64(100))}); err != nil {
+	if _, _, err := db.CreateUser("alice", "pw", RoleUser, Settings{QuotaBytes: ptr(int64(100))}); err != nil {
 		t.Fatal(err)
 	}
 	sh := mustShare(t, db, CreateOptions{Name: "s", Owner: "alice"})
@@ -113,7 +113,7 @@ func TestPublishFilesChecksTheNetQuota(t *testing.T) {
 
 func TestPublishFilesRefusalChangesNothing(t *testing.T) {
 	db := openTest(t)
-	if _, err := db.CreateUser("alice", "pw", RoleUser, Settings{QuotaBytes: ptr(int64(100))}); err != nil {
+	if _, _, err := db.CreateUser("alice", "pw", RoleUser, Settings{QuotaBytes: ptr(int64(100))}); err != nil {
 		t.Fatal(err)
 	}
 	sh := mustShare(t, db, CreateOptions{Name: "s", Owner: "alice"})
@@ -190,7 +190,7 @@ func TestPublishFilesRefusalChangesNothing(t *testing.T) {
 // then the file limit. Each case names its error by its exact text.
 func TestPublishFilesRefusesASeveralFaultPublishAtItsFirstCheck(t *testing.T) {
 	db := openTest(t)
-	if _, err := db.CreateUser("alice", "pw", RoleUser, Settings{QuotaBytes: ptr(int64(100))}); err != nil {
+	if _, _, err := db.CreateUser("alice", "pw", RoleUser, Settings{QuotaBytes: ptr(int64(100))}); err != nil {
 		t.Fatal(err)
 	}
 	sh := mustShare(t, db, CreateOptions{Name: "s", Owner: "alice"})

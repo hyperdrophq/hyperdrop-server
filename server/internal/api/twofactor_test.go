@@ -269,7 +269,7 @@ func TestTheTurnOffRefusalSpendsNoCode(t *testing.T) {
 
 func TestAnAdminCanStillResetAnotherAdminsFactor(t *testing.T) {
 	h, um, _ := newMultiUserAPI(t)
-	if _, err := um.CreateUser("boss", "boss-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
+	if _, _, err := um.CreateUser("boss", "boss-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	tok, err := um.MintToken("boss", "test")

@@ -53,23 +53,16 @@ var (
 	ErrNoAccess       = errors.New("this person has no access to this server")
 )
 
-// ErrTeamsOff is a Teams-only action asked of a server whose Teams switch is
-// off. ErrProviderOn is Teams turned off while a company login is enabled.
-var (
-	ErrTeamsOff   = errors.New("this server is not set up for Teams")
-	ErrProviderOn = errors.New("a company login is on: turn it off before turning Teams off")
-)
-
 // ErrSharingPaused is a grant added or widened while sharing with people is
 // paused.
 var ErrSharingPaused = errors.New("sharing with people is paused")
 
 // The refusals of group management. ErrGroupExists is a name another group
-// holds, compared case-folded; ErrBuiltinGroup is a rename or delete of the
-// built-in Everyone group.
+// holds, compared case-folded; ErrBuiltinGroup is a rename, a delete or a
+// member's removal of the built-in Everyone group.
 var (
 	ErrGroupExists  = errors.New("a group with this name already exists")
-	ErrBuiltinGroup = errors.New("the Everyone group cannot be renamed or deleted")
+	ErrBuiltinGroup = errors.New("the Everyone group cannot be renamed, deleted or left")
 )
 
 // ErrNotAllowed is an action on a share the caller views but holds no right

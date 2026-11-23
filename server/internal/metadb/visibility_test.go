@@ -35,7 +35,7 @@ func personNames(ps []Person) []string {
 func TestTwoAccountsSeeEachOtherThroughAnEnabledGroup(t *testing.T) {
 	db := teamsServer(t, false)
 	if sees(t, db, "alice", "bob") {
-		t.Fatal("alice sees bob through a disabled Everyone")
+		t.Fatal("alice sees bob through Everyone in Same group")
 	}
 	g := mustGroup(t, db, "Design", "alice", "carol")
 	if !sees(t, db, "alice", "carol") || !sees(t, db, "carol", "alice") {
@@ -54,7 +54,7 @@ func TestTwoAccountsSeeEachOtherThroughAnEnabledGroup(t *testing.T) {
 		t.Fatalf("a member does not see her group: %v %v", ok, err)
 	}
 	if ok, err := db.SeesGroup(alice, EveryoneID); err != nil || ok {
-		t.Fatalf("a member sees a disabled Everyone: %v %v", ok, err)
+		t.Fatalf("a member may name Everyone in Same group: %v %v", ok, err)
 	}
 	if ok, err := db.SeesGroup(mustUserRow(t, db, "bob"), g.ID); err != nil || ok {
 		t.Fatalf("bob sees a group he is not in: %v %v", ok, err)
@@ -68,11 +68,11 @@ func TestTwoAccountsSeeEachOtherThroughAnEnabledGroup(t *testing.T) {
 	if ok, err := db.SeesGroup(root, "nope"); err != nil || ok {
 		t.Fatalf("the admin sees an unknown group: %v %v", ok, err)
 	}
-	if err := db.SetEveryoneEnabled(true, at); err != nil {
+	if err := db.SetWhoSeesWhom(WhoEveryone, at); err != nil {
 		t.Fatal(err)
 	}
 	if !sees(t, db, "alice", "bob") {
-		t.Fatal("alice does not see bob through an enabled Everyone")
+		t.Fatal("alice does not see bob in Everyone mode")
 	}
 }
 
@@ -184,44 +184,11 @@ func TestSeesAnyoneNeedsAnotherActiveAccountInView(t *testing.T) {
 	check("alice", false)
 
 	solo := openTest(t)
-	if _, err := solo.CreateUser("root", "pw-root", RoleAdmin, Settings{}); err != nil {
-		t.Fatal(err)
-	}
-	if err := solo.TurnTeamsOn(true, nil, "root", at); err != nil {
+	if _, _, err := solo.CreateUser("root", "pw-root", RoleAdmin, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	if ok, err := solo.SeesAnyone(mustUserRow(t, solo, "root")); err != nil || ok {
 		t.Fatalf("an admin alone sees anyone: %v, %v", ok, err)
-	}
-}
-
-func TestASimpleServerShowsNobody(t *testing.T) {
-	db := teamsServer(t, true)
-	g := mustGroup(t, db, "Design", "alice", "bob")
-	if err := db.TurnTeamsOff(at); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"root", "alice"} {
-		u := mustUserRow(t, db, name)
-		if ok, err := db.Sees(u, "bob"); err != nil || ok {
-			t.Fatalf("%s sees bob with Teams off: %v %v", name, ok, err)
-		}
-		if ok, err := db.SeesGroup(u, g.ID); err != nil || ok {
-			t.Fatalf("%s sees a group with Teams off: %v %v", name, ok, err)
-		}
-		if _, err := db.VisiblePerson(u, "bob"); !errors.Is(err, ErrNotFound) {
-			t.Fatalf("%s's VisiblePerson with Teams off = %v", name, err)
-		}
-		if people, groups, err := db.People(u, "", 50); err != nil || len(people) != 0 || len(groups) != 0 {
-			t.Fatalf("%s's People with Teams off = %v %v, %v", name, personNames(people), groupIDs(groups), err)
-		}
-		if ok, err := db.SeesAnyone(u); err != nil || ok {
-			t.Fatalf("%s sees anyone with Teams off: %v %v", name, ok, err)
-		}
-	}
-	mustUser(t, db, "dave")
-	if got, err := db.GroupsOf("dave"); err != nil || len(got) != 0 {
-		t.Fatalf("an account made with Teams off joined %v, %v", groupIDs(got), err)
 	}
 }
 

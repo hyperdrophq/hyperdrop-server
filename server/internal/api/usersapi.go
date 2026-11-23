@@ -252,7 +252,7 @@ func (h *handler) createUser(w http.ResponseWriter, r *http.Request) {
 	if password == "" {
 		password, generated = metadb.GeneratePassword(), true
 	}
-	u, err := h.db.CreateUser(req.Username, password, role, s)
+	u, _, err := h.db.CreateUser(req.Username, password, role, s)
 	if err != nil {
 		writeRefusal(w, err)
 		return

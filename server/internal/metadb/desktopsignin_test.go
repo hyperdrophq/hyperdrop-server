@@ -15,7 +15,7 @@ import (
 func desktopTestDB(t *testing.T) (*DB, string) {
 	t.Helper()
 	db := openTest(t)
-	if _, err := db.CreateUser("alice", "pw-alice", RoleUser, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("alice", "pw-alice", RoleUser, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	return db, mintedID(t, db, "alice", "iPhone")
@@ -216,7 +216,7 @@ func TestMintDesktopSignInRefusesAfterAPasswordChange(t *testing.T) {
 
 func TestMintDesktopSignInRefusesAnotherAccountsApprover(t *testing.T) {
 	db, _ := desktopTestDB(t)
-	if _, err := db.CreateUser("bob", "pw-bob-bob", RoleUser, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("bob", "pw-bob-bob", RoleUser, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	bobs := mintedID(t, db, "bob", "bob's phone")
@@ -303,7 +303,7 @@ func TestMintDesktopSignInNeverTrims(t *testing.T) {
 
 func TestSignInEventsKeepTheNewest100(t *testing.T) {
 	db, approver := desktopTestDB(t)
-	if _, err := db.CreateUser("bob", "pw-bob-bob", RoleUser, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("bob", "pw-bob-bob", RoleUser, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	insertSignInEvents(t, db, "alice", SignInEventsKept, at.Add(-48*time.Hour))

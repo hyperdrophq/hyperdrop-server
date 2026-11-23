@@ -28,7 +28,7 @@ func openFoldingVolume(t *testing.T, stored map[string]string) *foldingVolume {
 	t.Helper()
 	v := &foldingVolume{t: t, dir: t.TempDir()}
 	v.open()
-	if _, err := v.db.CreateUser("alice", "pw", metadb.RoleUser, metadb.Settings{}); err != nil {
+	if _, _, err := v.db.CreateUser("alice", "pw", metadb.RoleUser, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	d, err := v.db.CreateShare(metadb.CreateOptions{Name: "site", Owner: "alice"})

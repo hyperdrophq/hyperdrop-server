@@ -53,7 +53,7 @@ func writeReleaseVolume(t *testing.T, dataDir string, now time.Time) rollbackVol
 	}
 	defer db.Close()
 	for _, u := range []struct{ name, role string }{{"owner", RoleAdmin}, {"alice", RoleUser}, {"bob", RoleUser}} {
-		if _, err := db.CreateUser(u.name, "pw-"+u.name, u.role, Settings{}); err != nil {
+		if _, _, err := db.CreateUser(u.name, "pw-"+u.name, u.role, Settings{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -511,7 +511,7 @@ func TestThePreviousReleaseRestoresACopyThisTreeWrote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.CreateUser("owner", "pw-owner", RoleAdmin, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("owner", "pw-owner", RoleAdmin, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	share, err := db.CreateShare(CreateOptions{Name: "kept", Owner: "owner"})
@@ -551,7 +551,7 @@ func TestTheSettingRollsBackUnread(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.CreateUser("owner", "pw-owner", RoleAdmin, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("owner", "pw-owner", RoleAdmin, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	c := domainconn.Change{From: "old.example.com", To: "new.example.com", At: now}
@@ -593,7 +593,7 @@ func TestTheRollbackReleaseIgnoresTheIntegrityRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.CreateUser("owner", "pw-owner", RoleAdmin, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("owner", "pw-owner", RoleAdmin, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	scan := IntegrityScan{At: time.Unix(0, time.Now().UnixNano()), Files: 58, Missing: 3}
@@ -697,7 +697,7 @@ func TestTheRollbackReleaseServesAVolumeWithSpans(t *testing.T) {
 		if name == "owner" {
 			role = RoleAdmin
 		}
-		if _, err := db.CreateUser(name, "pw-"+name, role, Settings{}); err != nil {
+		if _, _, err := db.CreateUser(name, "pw-"+name, role, Settings{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -793,7 +793,7 @@ func TestAStalePendingReplaceCannotConfirm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.CreateUser("alice", "pw-alice", RoleUser, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("alice", "pw-alice", RoleUser, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	enrolAt(t, db, "alice", now.Add(-time.Minute))
@@ -847,7 +847,7 @@ func TestTheRollbackReleaseSignsInWithAPendingRowPresent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.CreateUser("alice", "pw-alice", RoleUser, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("alice", "pw-alice", RoleUser, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	old := enrolAt(t, db, "alice", now.Add(-2*time.Minute))
@@ -1037,10 +1037,10 @@ func TestThePreviousReleaseServesAVolumeWithLoginTables(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.CreateUser("alice", "pw-alice", RoleUser, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("alice", "pw-alice", RoleUser, Settings{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.CreateUser("carol", "pw-carol", RoleUser, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("carol", "pw-carol", RoleUser, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	for _, q := range []string{
@@ -1137,7 +1137,7 @@ func TestThePreviousReleaseServesAVolumeWithSharingTables(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, n := range []string{"alice", "bob"} {
-		if _, err := db.CreateUser(n, "pw-"+n, RoleUser, Settings{}); err != nil {
+		if _, _, err := db.CreateUser(n, "pw-"+n, RoleUser, Settings{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1193,7 +1193,8 @@ func TestThePreviousReleaseServesAVolumeWithSharingTables(t *testing.T) {
 	if err != nil {
 		t.Fatalf("this tree reopens the volume server %s served: %v", prevrelease.Version, err)
 	}
-	for table, want := range map[string]int{"group_members": 1, "share_user_grants": 0, "share_notices": 0, "share_group_grants": 1, "share_events": 1, "grant_changes": 1} {
+	// alice's memberships of g1 and of Everyone stay.
+	for table, want := range map[string]int{"group_members": 2, "share_user_grants": 0, "share_notices": 0, "share_group_grants": 1, "share_events": 1, "grant_changes": 1} {
 		if n := countRows(t, db, `SELECT count(*) FROM `+table); n != want {
 			t.Fatalf("after deleting the grantee %s holds %d rows, want %d", table, n, want)
 		}
@@ -1227,7 +1228,7 @@ func TestThePreviousReleaseServesAVolumeWithSharingTables(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	for table, want := range map[string]int{"group_members": 1, "share_group_grants": 0, "share_events": 0, "grant_changes": 1} {
+	for table, want := range map[string]int{"group_members": 2, "share_group_grants": 0, "share_events": 0, "grant_changes": 1} {
 		if n := countRows(t, db, `SELECT count(*) FROM `+table); n != want {
 			t.Fatalf("after deleting the share %s holds %d rows, want %d", table, n, want)
 		}
@@ -1256,13 +1257,10 @@ func TestThePreviousReleaseServesProviderSignIns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.CreateUser("root", "pw-root", RoleAdmin, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("root", "pw-root", RoleAdmin, Settings{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.CreateUser("anna", "pw-anna", RoleUser, Settings{}); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.TurnTeamsOn(true, []string{"anna"}, "root", loginNow); err != nil {
+	if _, _, err := db.CreateUser("anna", "pw-anna", RoleUser, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	p, err := db.CreateLoginProvider("slack", 1<<30, loginNow)
@@ -1396,7 +1394,7 @@ func TestThePreviousReleaseServesSyncState(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, n := range []string{"alice", "bob", "carol"} {
-		if _, err := db.CreateUser(n, "pw-"+n, RoleUser, Settings{}); err != nil {
+		if _, _, err := db.CreateUser(n, "pw-"+n, RoleUser, Settings{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1474,8 +1472,8 @@ func TestThePreviousReleaseServesSyncState(t *testing.T) {
 			}
 			r.Close()
 		}
-		if len(out) != 6 {
-			t.Fatalf("read %d rows, want two runs, two picks, the group and alice's session", len(out))
+		if len(out) != 7 {
+			t.Fatalf("read %d rows, want two runs, two picks, the group, Everyone and alice's session", len(out))
 		}
 		return out
 	}
@@ -1559,11 +1557,11 @@ func TestThePreviousReleaseWritesPendingRowsBesideADeclarer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.CreateUser("root", "pw-root", RoleAdmin, Settings{}); err != nil {
+	if _, _, err := db.CreateUser("root", "pw-root", RoleAdmin, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	seedUsers(t, db, "alice", "bob")
-	if err := db.TurnTeamsOn(true, []string{"alice", "bob"}, "root", at); err != nil {
+	if err := db.SetWhoSeesWhom(WhoEveryone, at); err != nil {
 		t.Fatal(err)
 	}
 	s := mustShare(t, db, CreateOptions{Name: "report", Owner: "alice"})

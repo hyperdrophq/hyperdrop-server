@@ -207,8 +207,8 @@ var shareTables = map[string]tableRule{
 	"gallery":       {empty: true},
 	"visitors":      {empty: true},
 	"file_links":    {empty: true},
-	// A generated volume models a simple server: Teams off, so no share is
-	// shared with people or groups and none of these holds a row.
+	// A generated volume models a simple server: no share is shared with
+	// people or groups, so none of these holds a row.
 	"share_user_grants":  {empty: true},
 	"share_group_grants": {empty: true},
 	"share_events":       {empty: true},
@@ -216,11 +216,13 @@ var shareTables = map[string]tableRule{
 	"share_notices":      {empty: true},
 }
 
-// teamsTables are the tables of Teams and of a company login that hold no
-// share's rows. A generated volume models a simple server, Teams off and no
-// company login, so each is empty in it as in the volume the API makes.
+// teamsTables are the tables of groups and of a company login that hold no
+// share's rows. A generated volume models a simple server, no group but
+// Everyone and no company login, so each is empty in it as in the volume the
+// API makes; Everyone, which every volume holds with every account in it, is
+// checked on its own.
 var teamsTables = []string{"login_providers", "login_provider_tenants", "user_identities", "login_picks",
-	"login_starts", "groups", "group_members"}
+	"login_starts"}
 
 // ownerStats is how an owner's owner_stats row is compared, under the same
 // rule as the share tables: every column named.
@@ -423,7 +425,7 @@ func TestGeneratedSharesMatchAPICreatedOnes(t *testing.T) {
 		db.SetFoldCase(store.SamePath)
 	}
 	for o := range owners {
-		if _, err := db.CreateUser(o, Password, metadb.RoleUser, metadb.Settings{}); err != nil {
+		if _, _, err := db.CreateUser(o, Password, metadb.RoleUser, metadb.Settings{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -501,6 +503,17 @@ func TestGeneratedSharesMatchAPICreatedOnes(t *testing.T) {
 			t.Errorf("%v share %s: directories differ\n api: %v\n gen: %v", s.Kind, s.ID, ta, tb)
 		}
 	}
+	for name, v := range map[string]volumeDB{"api": a, "gen": b} {
+		var groups, outside int
+		if err := v.db.QueryRow(`SELECT (SELECT count(*) FROM groups WHERE id <> 'everyone'),
+			(SELECT count(*) FROM users u WHERE NOT EXISTS (SELECT 1 FROM group_members m
+				WHERE m.group_id = 'everyone' AND m.username = u.username))
+				+ (SELECT count(*) FROM group_members WHERE group_id <> 'everyone')`).Scan(&groups, &outside); err != nil {
+			t.Errorf("%s volume: groups: %v", name, err)
+		} else if groups != 0 || outside != 0 {
+			t.Errorf("%s volume: %d groups besides Everyone and %d memberships off Everyone's one per account", name, groups, outside)
+		}
+	}
 	for _, table := range teamsTables {
 		for name, v := range map[string]volumeDB{"api": a, "gen": b} {
 			var n int
@@ -539,7 +552,7 @@ func TestTheJournalCoalescesAsTheServerDoes(t *testing.T) {
 	}
 	defer db.Close()
 	for _, o := range slices.Compact([]string{x.Owner, y.Owner}) {
-		if _, err := db.CreateUser(o, Password, metadb.RoleUser, metadb.Settings{}); err != nil {
+		if _, _, err := db.CreateUser(o, Password, metadb.RoleUser, metadb.Settings{}); err != nil {
 			t.Fatal(err)
 		}
 	}

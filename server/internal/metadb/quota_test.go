@@ -11,7 +11,7 @@ import (
 func quotaShare(t *testing.T, quota *int64) (*DB, string) {
 	t.Helper()
 	db := openTest(t)
-	if _, err := db.CreateUser("bob", "bob-password-1", RoleUser, Settings{QuotaBytes: quota}); err != nil {
+	if _, _, err := db.CreateUser("bob", "bob-password-1", RoleUser, Settings{QuotaBytes: quota}); err != nil {
 		t.Fatal(err)
 	}
 	return db, mustShare(t, db, CreateOptions{Owner: "bob", Name: "s"}).ID

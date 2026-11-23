@@ -59,7 +59,7 @@ func TestTheStepUpAsksForTheCallersCode(t *testing.T) {
 func TestPromotingAndRecredentialingAnAdminNeedTheStepUp(t *testing.T) {
 	h, um, _ := newMultiUserAPI(t)
 	seedUser(t, um, "alice")
-	if _, err := um.CreateUser("bob", "bob-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
+	if _, _, err := um.CreateUser("bob", "bob-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range []struct{ path, body string }{
@@ -104,7 +104,7 @@ func TestPromotingAndRecredentialingAnAdminNeedTheStepUp(t *testing.T) {
 func TestClearingAnAdminsFactorNeedsTheStepUp(t *testing.T) {
 	h, um, _ := newMultiUserAPI(t)
 	alice := seedUser(t, um, "alice")
-	if _, err := um.CreateUser("bob", "bob-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
+	if _, _, err := um.CreateUser("bob", "bob-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	bob, code := login(t, h, "bob", "bob-pw")

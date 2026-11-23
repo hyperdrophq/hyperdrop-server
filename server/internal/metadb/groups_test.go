@@ -9,12 +9,21 @@ import (
 	"testing"
 )
 
-// teamsServer is teamsFixture with Teams on: root (admin), alice, bob and
-// carol all in Everyone, which is enabled per everyone.
+// teamsServer is root (admin), alice, bob and carol, all in Everyone, with
+// who sees whom stored as everyone when everyone is true and as group
+// otherwise, written straight to the setting so the journal holds no row.
 func teamsServer(t *testing.T, everyone bool) *DB {
 	t.Helper()
-	db := teamsFixture(t)
-	if err := db.TurnTeamsOn(everyone, []string{"alice", "bob", "carol"}, "root", at); err != nil {
+	db := openTest(t)
+	if _, _, err := db.CreateUser("root", "pw-root", RoleAdmin, Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	seedUsers(t, db, "alice", "bob", "carol")
+	mode := WhoGroup
+	if everyone {
+		mode = WhoEveryone
+	}
+	if err := db.SetSetting(whoSeesWhomSetting, string(mode)); err != nil {
 		t.Fatal(err)
 	}
 	return db
@@ -176,58 +185,23 @@ func TestEveryoneCannotBeRenamedOrDeleted(t *testing.T) {
 	}
 }
 
-func TestOnlyEveryoneCanBeTurnedOff(t *testing.T) {
+func TestEveryGroupIsEnabled(t *testing.T) {
 	db := teamsServer(t, true)
 	g := mustGroup(t, db, "Design", "alice")
 	if _, err := db.w.Exec(`UPDATE groups SET enabled = 0 WHERE id = ?`, g.ID); err == nil {
 		t.Fatal("a raw update turned an admin-made group off")
 	}
-	if err := db.SetEveryoneEnabled(false, at); err != nil {
-		t.Fatal(err)
-	}
-	if e, err := db.Group(EveryoneID); err != nil || e.Enabled {
-		t.Fatalf("Everyone = %+v, %v", e, err)
-	}
-	if got, err := db.Group(g.ID); err != nil || !got.Enabled {
-		t.Fatalf("Design = %+v, %v", got, err)
-	}
-}
-
-func TestTurningEveryoneOffBumpsItsSharesAndResetsItsMembers(t *testing.T) {
-	db := teamsServer(t, true)
-	s := mustShare(t, db, CreateOptions{Name: "plans", Owner: "alice"})
-	grantToGroup(t, db, s.ID, EveryoneID)
-	head := journalHead(t, db)
-	if err := db.SetEveryoneEnabled(true, at); err != nil {
-		t.Fatal(err)
-	}
-	if grantGen(t, db, s.ID) != 0 || len(journal(t, db, head)) != 0 {
-		t.Fatal("turning Everyone on while on changed something")
-	}
-	if err := db.SetEveryoneEnabled(false, at); err != nil {
-		t.Fatal(err)
-	}
-	if n := grantGen(t, db, s.ID); n != 1 {
-		t.Fatalf("grant_gen = %d, want 1", n)
-	}
-	want := []string{"alice  reset", "bob  reset", "carol  reset", "root  reset"}
-	if got := journal(t, db, head); !slices.Equal(got, want) {
-		t.Fatalf("journal = %q, want %q", got, want)
-	}
-	head = journalHead(t, db)
-	if err := db.SetEveryoneEnabled(true, at); err != nil {
-		t.Fatal(err)
-	}
-	want = []string{"bob " + s.ID + " grant", "carol " + s.ID + " grant", "root " + s.ID + " grant"}
-	if got := journal(t, db, head); !slices.Equal(got, want) {
-		t.Fatalf("journal after turning on = %q, want %q", got, want)
+	for _, id := range []string{EveryoneID, g.ID} {
+		if got, err := db.Group(id); err != nil || !got.Enabled {
+			t.Fatalf("group %s = %+v, %v", id, got, err)
+		}
 	}
 }
 
 func TestNewAccountsJoinTheDefaultGroups(t *testing.T) {
 	db := teamsServer(t, true)
 	ids, err := db.DefaultGroups()
-	if err != nil || !slices.Equal(ids, []string{EveryoneID}) {
+	if err != nil || len(ids) != 0 {
 		t.Fatalf("DefaultGroups with none set = %v, %v", ids, err)
 	}
 	mustUser(t, db, "dave")
@@ -242,7 +216,7 @@ func TestNewAccountsJoinTheDefaultGroups(t *testing.T) {
 		t.Fatalf("DefaultGroups = %v, %v", ids, err)
 	}
 	mustUser(t, db, "erin")
-	if got, err := db.GroupsOf("erin"); err != nil || !slices.Equal(groupIDs(got), []string{g1.ID}) {
+	if got, err := db.GroupsOf("erin"); err != nil || !slices.Equal(groupIDs(got), []string{EveryoneID, g1.ID}) {
 		t.Fatalf("erin's groups = %v, %v", groupIDs(got), err)
 	}
 	if err := db.SetDefaultGroups([]string{g1.ID, "nope"}); !errors.Is(err, ErrNotFound) {
@@ -255,7 +229,7 @@ func TestNewAccountsJoinTheDefaultGroups(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustUser(t, db, "fred")
-	if got, err := db.GroupsOf("fred"); err != nil || len(got) != 0 {
+	if got, err := db.GroupsOf("fred"); err != nil || !slices.Equal(groupIDs(got), []string{EveryoneID}) {
 		t.Fatalf("fred joined %v with no default groups, %v", groupIDs(got), err)
 	}
 }
@@ -264,7 +238,7 @@ func TestAProviderAccountJoinsTheProvidersGroups(t *testing.T) {
 	db := teamsServer(t, true)
 	p := newProvider(t, db)
 	readyProvider(t, db, p.ID)
-	if got, err := db.LoginProvider(p.ID); err != nil || !slices.Equal(got.DefaultGroups, []string{EveryoneID}) {
+	if got, err := db.LoginProvider(p.ID); err != nil || len(got.DefaultGroups) != 0 {
 		t.Fatalf("a provider with no default groups set = %v, %v", got.DefaultGroups, err)
 	}
 	g1 := mustGroup(t, db, "g1")
@@ -296,18 +270,7 @@ func TestAProviderAccountJoinsTheProvidersGroups(t *testing.T) {
 	}
 }
 
-func TestEnablingAProviderLeavesEveryoneAlone(t *testing.T) {
-	db := teamsServer(t, false)
-	p := provisioned(t, db)
-	if _, err := db.SetProviderEnabled(p.ID, true); err != nil {
-		t.Fatal(err)
-	}
-	if g, err := db.Group(EveryoneID); err != nil || g.Enabled {
-		t.Fatalf("Everyone after enabling the provider = %+v, %v", g, err)
-	}
-}
-
-func TestNoGroupIsJoinedWhileTeamsIsOff(t *testing.T) {
+func TestNewAccountsJoinTheirGroupsWhateverTheMode(t *testing.T) {
 	db := teamsServer(t, true)
 	g1 := mustGroup(t, db, "g1")
 	p := newProvider(t, db)
@@ -318,11 +281,12 @@ func TestNoGroupIsJoinedWhileTeamsIsOff(t *testing.T) {
 	if err := db.SetProviderDefaultGroups(p.ID, defaults); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.TurnTeamsOff(at); err != nil {
+	if err := db.SetWhoSeesWhom(WhoNobody, at); err != nil {
 		t.Fatal(err)
 	}
-	// A login left on past Teams' own switch, which the server never
-	// stores: the account it makes joins nothing all the same.
+	if err := db.PauseSharing(at); err != nil {
+		t.Fatal(err)
+	}
 	readyProvider(t, db, p.ID)
 	mustUser(t, db, "dave")
 	u, _, err := db.CreateBoundAccount(NewBoundAccount{ProviderID: p.ID, Identity: Identity{Subject: "U1", DisplayName: "Anna"}}, loginNow)
@@ -330,8 +294,8 @@ func TestNoGroupIsJoinedWhileTeamsIsOff(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"dave", u.Username} {
-		if n := countRows(t, db, `SELECT count(*) FROM group_members WHERE username = ?`, name); n != 0 {
-			t.Fatalf("%s joined %d groups with Teams off", name, n)
+		if got, err := db.GroupsOf(name); err != nil || !slices.Equal(groupIDs(got), []string{EveryoneID, g1.ID}) {
+			t.Fatalf("%s joined %v under Nobody while paused, %v", name, groupIDs(got), err)
 		}
 	}
 }
@@ -504,19 +468,20 @@ func TestSetGroupMembersReplacesTheSet(t *testing.T) {
 
 func TestAnAccountsGroupsAreSetExactly(t *testing.T) {
 	db := teamsServer(t, true)
-	g := mustGroup(t, db, "Design", "alice")
+	g := mustGroup(t, db, "Design", "alice", "bob")
+	sales := mustGroup(t, db, "Sales")
 	s := mustShare(t, db, CreateOptions{Name: "plans", Owner: "root"})
-	grantToGroup(t, db, s.ID, EveryoneID)
+	grantToGroup(t, db, s.ID, g.ID)
 	head := journalHead(t, db)
-	only := []string{g.ID}
+	only := []string{sales.ID}
 	if _, err := db.UpdateUser("bob", Settings{Groups: &only}); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := db.GroupsOf("bob"); err != nil || !slices.Equal(groupIDs(got), []string{g.ID}) {
+	if got, err := db.GroupsOf("bob"); err != nil || !slices.Equal(groupIDs(got), []string{EveryoneID, sales.ID}) {
 		t.Fatalf("bob's groups = %v, %v", groupIDs(got), err)
 	}
 	if grantGen(t, db, s.ID) != 1 {
-		t.Fatal("leaving Everyone, which holds a grant, did not bump")
+		t.Fatal("leaving Design, which holds a grant, did not bump")
 	}
 	if got := journal(t, db, head); !slices.Equal(got, []string{"bob  reset"}) {
 		t.Fatalf("journal = %q", got)
@@ -532,8 +497,8 @@ func TestAnAccountsGroupsAreSetExactly(t *testing.T) {
 	if _, err := db.UpdateUser("bob", Settings{Groups: &none}); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := db.GroupsOf("bob"); err != nil || len(got) != 0 {
-		t.Fatalf("bob's groups = %v, %v", groupIDs(got), err)
+	if got, err := db.GroupsOf("bob"); err != nil || !slices.Equal(groupIDs(got), []string{EveryoneID}) {
+		t.Fatalf("bob's groups = %v, %v; Everyone stays", groupIDs(got), err)
 	}
 }
 
