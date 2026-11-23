@@ -38,8 +38,8 @@ type serverSettingsOut struct {
 	// company login by a typed code (browsersignin.go).
 	CodeSignIn *bool `json:"codeSignIn,omitempty"`
 	// WhoSeesWhom is which accounts a person sees and may share with
-	// (nobody, group or everyone); absent while it was never written, which
-	// reads as nobody, and when it cannot be read.
+	// (nobody, group or everyone): nobody while it was never written, and
+	// absent only when it cannot be read.
 	WhoSeesWhom string `json:"whoSeesWhom,omitempty"`
 	// SharingPaused is whether sharing with people is paused
 	// (sharingpause.go); absent while it is not.
@@ -85,7 +85,7 @@ func (h *handler) settings() serverSettingsOut {
 	code := h.codeSignInOn()
 	out.CodeSignIn = &code
 	_, out.RequireTwoFactor = h.requireTwoFactorSince()
-	if mode, asked, err := h.db.WhoSeesWhomSetting(); err == nil && asked {
+	if mode, _, err := h.db.WhoSeesWhomSetting(); err == nil {
 		out.WhoSeesWhom = string(mode)
 	}
 	out.SharingPaused = h.sharingPausedNow()

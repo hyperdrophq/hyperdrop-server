@@ -27,21 +27,22 @@ func settingsMap(t *testing.T, h http.Handler) map[string]any {
 	return out
 }
 
-// The settings carry who sees whom once it is written and the pause while
-// it holds; who sees whom is set through PATCH with the route's step-up,
-// and a value that is no mode is refused.
+// The settings always carry who sees whom, nobody while it was never
+// written, and the pause while it holds; who sees whom is set through PATCH
+// with the route's step-up, and a value that is no mode is refused.
 func TestSettingsCarryWhoSeesWhomAndPause(t *testing.T) {
-	h, _ := newTestAPIParts(t)
+	h, hd := newTestAPIParts(t)
 	s := settingsMap(t, h)
-	for _, k := range []string{"whoSeesWhom", "sharingPaused"} {
-		if _, ok := s[k]; ok {
-			t.Errorf("a fresh server's settings carry %s: %v", k, s)
-		}
+	if s["whoSeesWhom"] != "nobody" {
+		t.Errorf("a fresh server's settings carry whoSeesWhom %v, want nobody: %v", s["whoSeesWhom"], s)
+	}
+	if _, ok := s["sharingPaused"]; ok {
+		t.Errorf("a fresh server's settings carry sharingPaused: %v", s)
 	}
 	rec := doReqBare(t, h, "PATCH", "/api/server/settings", testToken, `{"whoSeesWhom":"group"}`)
 	wantStepUpRequired(t, "who sees whom without the step-up", rec)
-	if _, ok := settingsMap(t, h)["whoSeesWhom"]; ok {
-		t.Fatal("a refused step-up wrote who sees whom")
+	if _, asked, err := hd.db.WhoSeesWhomSetting(); err != nil || asked {
+		t.Fatalf("a refused step-up wrote who sees whom (asked %v, %v)", asked, err)
 	}
 	rec = doReqBare(t, h, "PATCH", "/api/server/settings", testToken, `{"whoSeesWhom":"all","currentPassword":"`+testAdminPassword+`"}`)
 	wantRefusal(t, "who sees whom all", rec, http.StatusBadRequest, "invalid")
