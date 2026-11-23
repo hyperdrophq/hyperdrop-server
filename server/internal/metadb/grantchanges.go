@@ -93,7 +93,7 @@ func granteesOf(tx *sql.Tx, shareID string) ([]string, error) {
 		c(u) AS (SELECT ug.username FROM p JOIN share_user_grants ug ON ug.share_id = p.id
 			UNION SELECT m.username FROM p JOIN share_group_grants gg ON gg.share_id = p.id
 			JOIN group_members m ON m.group_id = gg.group_id)
-		SELECT c.u FROM c, p WHERE `+grantViews("c.u", "p.id")+` ORDER BY c.u`, shareID, teamsKey())
+		SELECT c.u FROM c, p WHERE `+grantViews("c.u", "p.id")+` ORDER BY c.u`, shareID)
 }
 
 // GrantChange is one entry of a grantee's feed: the share it names is
@@ -138,9 +138,11 @@ func (db *DB) GrantCursor() (c string, err error) {
 // most limit (500 when 0 or less). An entry reads Removed when its row is a
 // remove row or Shared with me no longer lists the share to the grantee
 // (sharedCond), whatever its row says. The cursor is judged as Since judges
-// one, against this journal's watermark. With Teams off, or for the grantee
-// "" (no account: a deleted account's rows carry it), it answers an empty
-// batch continuing from the head.
+// one, against this journal's watermark. While sharing with people is
+// paused the grantee views no share, so only the rows written for the
+// grantee are read: the reset rows of the pause and of the resume among
+// them. For the grantee "" (no account: a deleted account's rows carry it)
+// it answers an empty batch continuing from the head.
 func (db *DB) GrantSince(cursor, grantee string, limit int) (b GrantBatch, err error) {
 	if limit <= 0 {
 		limit = 500
@@ -151,11 +153,7 @@ func (db *DB) GrantSince(cursor, grantee string, limit int) (b GrantBatch, err e
 		if err != nil {
 			return err
 		}
-		live, err := teamsOnTx(tx)
-		if err != nil {
-			return err
-		}
-		if !live || grantee == "" {
+		if grantee == "" {
 			b = GrantBatch{Next: strconv.FormatInt(head, 10)}
 			return nil
 		}
@@ -182,7 +180,7 @@ func (db *DB) GrantSince(cursor, grantee string, limit int) (b GrantBatch, err e
 				AND n.seq > ? AND n.seq <= w.seq) WHERE (w.grantee = p.u OR w.views)
 			AND NOT EXISTS (SELECT 1 FROM grant_changes n WHERE n.share_id = w.share_id AND n.seq > w.seq
 				AND (n.grantee = p.u OR (n.grantee = '*' AND w.views)))
-			ORDER BY w.seq LIMIT ?`, grantee, teamsKey(), since, now, now, since, limit+1)
+			ORDER BY w.seq LIMIT ?`, grantee, since, now, now, since, limit+1)
 		if err != nil {
 			return err
 		}

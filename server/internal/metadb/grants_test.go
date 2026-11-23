@@ -599,7 +599,7 @@ func TestAnAddSaysWhetherItIsThePersonsFirstWayIn(t *testing.T) {
 	}
 }
 
-func TestGrantCountCountsEveryRowWhileTeamsIsOn(t *testing.T) {
+func TestGrantCountCountsEveryRowWhileSharingIsLive(t *testing.T) {
 	db, s := sharingServer(t)
 	count := func() int {
 		t.Helper()
@@ -616,10 +616,10 @@ func TestGrantCountCountsEveryRowWhileTeamsIsOn(t *testing.T) {
 	if n := count(); n != 3 {
 		t.Fatalf("two people and a group count %d, want 3", n)
 	}
-	if err := db.TurnTeamsOff(at); err != nil {
+	if err := db.PauseSharing(at); err != nil {
 		t.Fatal(err)
 	}
 	if n := count(); n != 0 || grantCount(t, db, s.ID) != 3 {
-		t.Fatalf("with Teams off the count is %d over %d rows, want 0 over 3", n, grantCount(t, db, s.ID))
+		t.Fatalf("while paused the count is %d over %d rows, want 0 over 3", n, grantCount(t, db, s.ID))
 	}
 }

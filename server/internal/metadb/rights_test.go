@@ -86,20 +86,20 @@ func TestRightsAreTheUnionOfPersonAndGroups(t *testing.T) {
 	}
 }
 
-func TestTeamsOffLeavesTheOwnerAlone(t *testing.T) {
+func TestPauseLeavesTheOwnerAlone(t *testing.T) {
 	db, s := sharingServer(t)
 	put(t, db, s.ID, by("alice"), person("bob", Rights{Add: true, Share: true}))
-	if err := db.TurnTeamsOff(at); err != nil {
+	if err := db.PauseSharing(at); err != nil {
 		t.Fatal(err)
 	}
 	if got := accessOf(t, db, s.ID, "bob"); got != (Access{}) {
-		t.Fatalf("bob with Teams off = %+v, want nothing", got)
+		t.Fatalf("bob while paused = %+v, want nothing", got)
 	}
 	if got := accessOf(t, db, s.ID, "alice"); !got.Owner || !got.View || !got.Rights.Share {
-		t.Fatalf("owner with Teams off = %+v, want every right", got)
+		t.Fatalf("owner while paused = %+v, want every right", got)
 	}
 	if _, _, _, err := db.PutGrants(s.ID, []GrantInput{person("carol", Rights{})}, by("bob")); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("bob granting with Teams off: %v, want ErrNotFound", err)
+		t.Fatalf("bob granting while paused: %v, want ErrNotFound", err)
 	}
 }
 

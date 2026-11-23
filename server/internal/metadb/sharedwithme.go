@@ -53,20 +53,20 @@ const sharedSet = `WITH r AS (%s),
 	best AS (SELECT share_id, max(granted_at) AS at, max(a) AS a, max(e) AS e, max(s) AS s
 		FROM r GROUP BY share_id)`
 
-// sharedWhere is the condition on best b that Shared with me lists: Teams
-// is on and sharedCond holds. Its placeholders are the Teams switch's key,
-// the account, and the time now twice.
-var sharedWhere = teamsLive + ` AND ` + sharedCond("?", "b.share_id")
+// sharedWhere is the condition on best b that Shared with me lists:
+// sharing with people is not paused (sharingLive) and sharedCond holds. Its
+// placeholders are the account and the time now twice.
+var sharedWhere = sharingLive + ` AND ` + sharedCond("?", "b.share_id")
 
 // SharedWithMe answers one page of the shares Grantee views without owning
 // them (grantsReaching) that Shared with me lists (sharedCond), newest
 // grant first, then by id, and the cursor of the next page, "" after the
 // last. Each row carries the union of the grants' switches (none on a
-// linked share) and the newest grant's time and granter. With Teams off it
-// answers nothing. An After that is no cursor is ErrBadRequest. A share
-// leaves the list the moment it or its owner expires; its grantees' feeds
-// learn of that from the share's next row or a reset, since an expiry that
-// simply passes writes nothing.
+// linked share) and the newest grant's time and granter. While sharing
+// with people is paused it answers nothing. An After that is no cursor is
+// ErrBadRequest. A share leaves the list the moment it or its owner
+// expires; its grantees' feeds learn of that from the share's next row or a
+// reset, since an expiry that simply passes writes nothing.
 func (db *DB) SharedWithMe(q SharedQuery) (rows []SharedRow, next string, err error) {
 	if q.Limit <= 0 {
 		q.Limit = DefaultSharedLimit
@@ -76,7 +76,7 @@ func (db *DB) SharedWithMe(q SharedQuery) (rows []SharedRow, next string, err er
 		q.MaxFiles = DefaultMaxFilesPerShare
 	}
 	now := toNS(time.Now())
-	args := []any{q.Grantee, q.Grantee, teamsKey(), q.Grantee, now, now}
+	args := []any{q.Grantee, q.Grantee, q.Grantee, now, now}
 	after := ""
 	if q.After != "" {
 		at, id, err := parseSharedCursor(q.After)
@@ -152,13 +152,13 @@ func parseSharedCursor(c string) (at int64, id string, err error) {
 }
 
 // SharedCount answers how many shares Grantee's Shared with me lists, 0
-// with Teams off.
+// while sharing with people is paused.
 func (db *DB) SharedCount(grantee string) (n int, err error) {
 	now := toNS(time.Now())
 	err = db.read(func(tx *sql.Tx) error {
 		return tx.QueryRow(fmt.Sprintf(sharedSet, grantsReaching("?", ""))+`
 			SELECT count(*) FROM best b WHERE `+sharedWhere,
-			grantee, grantee, teamsKey(), grantee, now, now).Scan(&n)
+			grantee, grantee, grantee, now, now).Scan(&n)
 	})
 	return n, err
 }

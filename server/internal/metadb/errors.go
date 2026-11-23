@@ -60,6 +60,10 @@ var (
 	ErrProviderOn = errors.New("a company login is on: turn it off before turning Teams off")
 )
 
+// ErrSharingPaused is a grant added or widened while sharing with people is
+// paused.
+var ErrSharingPaused = errors.New("sharing with people is paused")
+
 // The refusals of group management. ErrGroupExists is a name another group
 // holds, compared case-folded; ErrBuiltinGroup is a rename or delete of the
 // built-in Everyone group.

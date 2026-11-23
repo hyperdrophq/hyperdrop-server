@@ -76,22 +76,6 @@ func (db *DB) ProviderEnabled() (on bool, err error) {
 	return on, err
 }
 
-// resetGrantees writes a reset row for every account that belongs to a
-// group or holds a grant of its own: the accounts whose named access a
-// change of the Teams switch ends or brings back. Runs inside tx.
-func resetGrantees(tx *sql.Tx, now time.Time) error {
-	names, err := queryStrings(tx, `SELECT username FROM group_members UNION SELECT username FROM share_user_grants ORDER BY 1`)
-	if err != nil {
-		return err
-	}
-	for _, u := range names {
-		if err := recordGrantChange(tx, u, "", grantChangeReset, false, now); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // TurnTeamsOff switches Teams off in one transaction, adds 1 to every
 // share's grant_gen, which ends the access named grants gave, and writes a
 // reset row for every account that access reached (resetGrantees). It is

@@ -339,7 +339,7 @@ func resetOwnersGrantees(tx *sql.Tx, owner string, now time.Time) error {
 				JOIN share_user_grants ug ON ug.share_id = s.id
 			UNION SELECT m.username, s.id FROM p JOIN shares s ON s.owner = p.o
 				JOIN share_group_grants gg ON gg.share_id = s.id JOIN group_members m ON m.group_id = gg.group_id)
-		SELECT DISTINCT c.u FROM c WHERE `+grantViews("c.u", "c.sid")+` ORDER BY c.u`, owner, teamsKey())
+		SELECT DISTINCT c.u FROM c WHERE `+grantViews("c.u", "c.sid")+` ORDER BY c.u`, owner)
 	if err != nil {
 		return err
 	}

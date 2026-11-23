@@ -337,24 +337,22 @@ func TestSharedWithMeHidesASuspendedOwnersShares(t *testing.T) {
 	}
 }
 
-func TestWithTeamsOffNothingIsSharedWithAnyone(t *testing.T) {
+func TestWhilePausedNothingIsSharedWithAnyone(t *testing.T) {
 	db, s := sharingServer(t)
 	put(t, db, s.ID, by("alice"), person("bob", Rights{}))
-	cursor := grantCursor(t, db)
-	commit(t, db, s.ID, "notes.txt", 1)
-	if err := db.TurnTeamsOff(at); err != nil {
+	if err := db.PauseSharing(at); err != nil {
 		t.Fatal(err)
 	}
+	cursor := grantCursor(t, db)
+	commit(t, db, s.ID, "notes.txt", 1)
 	if rows, _ := sharedWith(t, db, SharedQuery{Grantee: "bob"}); len(rows) != 0 {
-		t.Fatalf("Shared with me with Teams off = %v", sharedIDs(rows))
+		t.Fatalf("Shared with me while paused = %v", sharedIDs(rows))
 	}
 	if n := sharedCount(t, db, "bob"); n != 0 {
-		t.Fatalf("SharedCount with Teams off = %d", n)
+		t.Fatalf("SharedCount while paused = %d", n)
 	}
-	for _, c := range []string{cursor, "garbage"} {
-		if b := grantSince(t, db, c, "bob"); len(b.Changes) != 0 || b.Reset || b.More || b.Next == "" {
-			t.Fatalf("GrantSince(%q) with Teams off = %+v, want an empty batch", c, b)
-		}
+	if b := grantSince(t, db, cursor, "bob"); len(b.Changes) != 0 || b.Reset || b.More || b.Next == "" {
+		t.Fatalf("GrantSince while paused = %+v, want an empty batch", b)
 	}
 }
 

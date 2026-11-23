@@ -289,7 +289,10 @@ func addGrant(tx *sql.Tx, s grantShare, kind, name, label string, r Rights, o Gr
 // ErrGrantInbox. A granter other than the owner needs the Share switch, may
 // ask no switch beyond their own and may update only grants they added
 // (ErrNotAllowed, nothing written). An entry of an unknown kind refuses the
-// whole call with ErrBadRequest.
+// whole call with ErrBadRequest. While sharing with people is paused an
+// entry that would add a grant, or give an existing one a switch it does not
+// hold, refuses the whole call with ErrSharingPaused; an update that keeps
+// or narrows a grant passes.
 //
 // A person is resolved as VisiblePerson resolves one for the granter and a
 // group as seesGroupTx decides, so an unknown name and an unseen one are both
@@ -316,6 +319,10 @@ func (db *DB) PutGrants(shareID string, in []GrantInput, o GrantOpts) (added, up
 		}
 		if s.inbox {
 			return ErrGrantInbox
+		}
+		paused, err := sharingPausedTx(tx)
+		if err != nil {
+			return err
 		}
 		if !a.Owner {
 			if !a.Rights.Share {
@@ -367,6 +374,9 @@ func (db *DB) PutGrants(shareID string, in []GrantInput, o GrantOpts) (added, up
 			old, oldBy, found, err := readGrant(tx, s.id, e.Kind, res.Name)
 			if err != nil {
 				return err
+			}
+			if paused && !(found && res.Rights.Within(old)) {
+				return ErrSharingPaused
 			}
 			if found {
 				if !a.Owner && oldBy != o.By {
@@ -477,7 +487,9 @@ func (p RightsPatch) apply(r Rights) Rights {
 // Edit includes Add; a change setting Edit off leaves Add as it is. For a
 // granter other than the owner, switches that only narrow the grant (within
 // the ones it holds) pass whatever the granter holds now; any other result
-// must be within the granter's own switches (ErrNotAllowed).
+// must be within the granter's own switches (ErrNotAllowed). While sharing
+// with people is paused a result holding a switch the grant does not hold is
+// ErrSharingPaused, nothing written; one that keeps or narrows it passes.
 func (db *DB) PatchGrant(shareID, kind, name string, p RightsPatch, by string, now time.Time) (g Grant, err error) {
 	err = db.commit(func(tx *sql.Tx) error {
 		s, a, old, grantedBy, err := editableGrantTx(tx, shareID, kind, name, by)
@@ -491,7 +503,17 @@ func (db *DB) PatchGrant(shareID, kind, name string, p RightsPatch, by string, n
 		if !a.Owner && !r.Within(a.Rights) && !r.Within(old) {
 			return ErrNotAllowed
 		}
-		if err := changeGrant(tx, s, kind, name, grantedBy, old, s.storeRights(r), by, now); err != nil {
+		stored := s.storeRights(r)
+		if !stored.Within(old) {
+			paused, err := sharingPausedTx(tx)
+			if err != nil {
+				return err
+			}
+			if paused {
+				return ErrSharingPaused
+			}
+		}
+		if err := changeGrant(tx, s, kind, name, grantedBy, old, stored, by, now); err != nil {
 			return err
 		}
 		gs, err := grantsTx(tx, s)
@@ -595,15 +617,15 @@ func (db *DB) AlsoThrough(shareID string) (out map[string][]GroupRef, err error)
 
 // GrantCount answers how many people and groups the share is shared with,
 // every grant row counted whether or not it reaches anyone now, and 0 while
-// Teams is off. One statement, two counts each served by its table's
-// primary key, (share_id, username) and (share_id, group_id). An id naming
-// no share answers 0.
+// sharing with people is paused. One statement, two counts each served by
+// its table's primary key, (share_id, username) and (share_id, group_id). An
+// id naming no share answers 0.
 func (db *DB) GrantCount(shareID string) (n int, err error) {
 	err = db.read(func(tx *sql.Tx) error {
-		return tx.QueryRow(`SELECT CASE WHEN `+teamsLive+` THEN
+		return tx.QueryRow(`SELECT CASE WHEN `+sharingLive+` THEN
 				(SELECT count(*) FROM share_user_grants WHERE share_id = ?) +
 				(SELECT count(*) FROM share_group_grants WHERE share_id = ?)
-			ELSE 0 END`, teamsKey(), shareID, shareID).Scan(&n)
+			ELSE 0 END`, shareID, shareID).Scan(&n)
 	})
 	return n, err
 }

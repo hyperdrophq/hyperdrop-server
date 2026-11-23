@@ -95,22 +95,22 @@ func grantsReaching(user, share string) string {
 }
 
 // grantViews is the SQL condition true while the account user views the
-// share share without owning it: Teams is on, a grant reaches it
-// (grantsReaching) and it is not the share's owner, which is AccessOf's
-// View for anyone but the owner. user and share are SQL expressions read
-// more than once, so neither is a placeholder; its one placeholder is the
-// Teams switch's key.
+// share share without owning it: sharing with people is not paused
+// (sharingLive), a grant reaches it (grantsReaching) and it is not the
+// share's owner, which is AccessOf's View for anyone but the owner. user and
+// share are SQL expressions read more than once, so neither is a
+// placeholder, and it binds nothing.
 func grantViews(user, share string) string {
-	return teamsLive + ` AND EXISTS (` + grantsReaching(user, share) + `)
+	return sharingLive + ` AND EXISTS (` + grantsReaching(user, share) + `)
 		AND NOT EXISTS (SELECT 1 FROM shares so WHERE so.id = ` + share + ` AND so.owner = ` + user + `)`
 }
 
 // AccessOf answers the account's access to the share, ErrNotFound for an id
 // naming no share. The owner holds every right. Anyone else holds the union
-// of the grants that reach them (grantsReaching), and only while Teams is
-// on; an administrator holds nothing on another account's share. On a share
-// with a server folder (a linked share) every switch of a grantee answers
-// false: such a share is View only.
+// of the grants that reach them (grantsReaching), and only while sharing
+// with people is not paused; an administrator holds nothing on another
+// account's share. On a share with a server folder (a linked share) every
+// switch of a grantee answers false: such a share is View only.
 func (db *DB) AccessOf(shareID, username string) (a Access, err error) {
 	err = db.read(func(tx *sql.Tx) error { a, err = accessOfTx(tx, shareID, username); return err })
 	return a, err
@@ -130,8 +130,9 @@ const ownerStands = `EXISTS (SELECT 1 FROM users o WHERE o.username = sh.owner A
 
 // accessStandingTx is AccessOf inside the caller's transaction, with whether
 // the share's owner stands at now (ownerStands): one statement that reads
-// the owner, the Teams switch, whether the share is linked, the grants that
-// reach the account and the owner's standing together.
+// the owner, whether sharing is live (sharingLive), whether the share is
+// linked, the grants that reach the account and the owner's standing
+// together.
 func accessStandingTx(tx *sql.Tx, shareID, username string, now time.Time) (Access, bool, error) {
 	if !shareid.ValidID(shareID) {
 		return Access{}, false, ErrNotFound
@@ -140,11 +141,11 @@ func accessStandingTx(tx *sql.Tx, shareID, username string, now time.Time) (Acce
 	var grants int
 	var r Rights
 	err := tx.QueryRow(`WITH g AS (`+grantsReaching("?", "?")+`)
-		SELECT sh.owner = ?, `+teamsLive+`, EXISTS (SELECT 1 FROM share_sources src WHERE src.share_id = sh.id),
+		SELECT sh.owner = ?, `+sharingLive+`, EXISTS (SELECT 1 FROM share_sources src WHERE src.share_id = sh.id),
 			(SELECT count(*) FROM g), coalesce((SELECT max(a) FROM g), 0), coalesce((SELECT max(e) FROM g), 0),
 			coalesce((SELECT max(s) FROM g), 0), `+ownerStands+`
 		FROM shares sh WHERE sh.id = ?`,
-		username, shareID, username, shareID, username, teamsKey(), toNS(now), shareID).
+		username, shareID, username, shareID, username, toNS(now), shareID).
 		Scan(&owner, &live, &linked, &grants, &r.Add, &r.Edit, &r.Share, &stands)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Access{}, false, ErrNotFound
@@ -190,10 +191,10 @@ func (db *DB) AccessesStanding(ids []string, username string, now time.Time) (ou
 			g AS (`+grantsReaching("?", "")+`),
 			b AS (SELECT share_id, count(*) AS n, max(a) AS a, max(e) AS e, max(s) AS s FROM g
 				WHERE share_id IN (SELECT id FROM ids) GROUP BY share_id)
-			SELECT sh.id, sh.owner = ?, `+teamsLive+`, EXISTS (SELECT 1 FROM share_sources src WHERE src.share_id = sh.id),
+			SELECT sh.id, sh.owner = ?, `+sharingLive+`, EXISTS (SELECT 1 FROM share_sources src WHERE src.share_id = sh.id),
 				coalesce(b.n, 0), coalesce(b.a, 0), coalesce(b.e, 0), coalesce(b.s, 0), `+ownerStands+`
 			FROM ids JOIN shares sh ON sh.id = ids.id LEFT JOIN b ON b.share_id = sh.id`,
-			idSet(valid), username, username, username, teamsKey(), toNS(now))
+			idSet(valid), username, username, username, toNS(now))
 		if err != nil {
 			return err
 		}
@@ -216,8 +217,8 @@ func (db *DB) AccessesStanding(ids []string, username string, now time.Time) (ou
 }
 
 // accessFrom is the access an account holds on a share it owns or not, with
-// Teams live or not, the share linked or not, and grants grants reaching it
-// whose union is r.
+// sharing with people live (not paused) or not, the share linked or not,
+// and grants grants reaching it whose union is r.
 func accessFrom(owner, live, linked bool, grants int, r Rights) Access {
 	switch {
 	case owner:
