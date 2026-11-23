@@ -207,7 +207,7 @@ var shareTables = map[string]tableRule{
 	"gallery":       {empty: true},
 	"visitors":      {empty: true},
 	"file_links":    {empty: true},
-	// A generated volume models a simple server: no share is shared with
+	// A generated volume models a server where no share is shared with
 	// people or groups, so none of these holds a row.
 	"share_user_grants":  {empty: true},
 	"share_group_grants": {empty: true},
@@ -217,7 +217,7 @@ var shareTables = map[string]tableRule{
 }
 
 // teamsTables are the tables of groups and of a company login that hold no
-// share's rows. A generated volume models a simple server, no group but
+// share's rows. A generated volume models a server with no group but
 // Everyone and no company login, so each is empty in it as in the volume the
 // API makes; Everyone, which every volume holds with every account in it, is
 // checked on its own.

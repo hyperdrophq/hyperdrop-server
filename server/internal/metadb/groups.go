@@ -689,7 +689,7 @@ func defaultGroupsTx(tx *sql.Tx) ([]string, error) {
 }
 
 // DefaultGroups answers the group ids an account an administrator creates
-// joins: the stored setting, or Everyone alone when none is stored.
+// joins besides Everyone: the stored setting, or none when none is stored.
 func (db *DB) DefaultGroups() (ids []string, err error) {
 	err = db.read(func(tx *sql.Tx) error { ids, err = defaultGroupsTx(tx); return err })
 	return ids, err

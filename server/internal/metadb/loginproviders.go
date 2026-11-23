@@ -62,8 +62,8 @@ type LoginProvider struct {
 	// MatchDone is set once an administrator has passed or skipped matching
 	// the existing accounts to their people at the provider.
 	MatchDone bool
-	// DefaultGroups are the group ids an account the login creates joins;
-	// Everyone alone when none are stored.
+	// DefaultGroups are the group ids an account the login creates joins
+	// besides Everyone; none when none are stored.
 	DefaultGroups []string
 }
 
