@@ -42,7 +42,6 @@ type groupJSON struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
 	Builtin     string `json:"builtin"`
-	Enabled     bool   `json:"enabled"`
 	MemberCount int    `json:"memberCount"`
 	ProviderID  string `json:"providerId"`
 	ExternalID  string `json:"externalId"`
@@ -131,7 +130,7 @@ func TestCreateRenameDelete(t *testing.T) {
 	}
 	var made groupJSON
 	unmarshal(t, rec, &made)
-	if made.Name != "Sales" || !made.Enabled || made.Builtin != "" || made.MemberCount != 0 || len(made.ID) != 16 {
+	if made.Name != "Sales" || made.Builtin != "" || made.MemberCount != 0 || len(made.ID) != 16 {
 		t.Fatalf("the created group = %+v", made)
 	}
 	wantCode(t, "a name held in another case", p.do(t, "POST", "/api/groups", "admin", `{"name":"sALES"}`), http.StatusConflict, "group-exists")
@@ -202,8 +201,9 @@ func TestEveryGroupAnswerNamesTheCountMemberCount(t *testing.T) {
 }
 
 // Everyone has no switch: a PATCH naming "enabled" is 400 invalid naming the
-// field, on Everyone and on any other group. Everyone is on, holds every
-// account, and can be neither renamed, deleted nor left.
+// field, on Everyone and on any other group, and no group answer carries
+// one. Everyone holds every account, and can be neither renamed, deleted
+// nor left.
 func TestEveryoneHasNoSwitch(t *testing.T) {
 	p := newPeopleFix(t)
 	for _, id := range []string{"everyone", p.design.ID} {
@@ -218,8 +218,13 @@ func TestEveryoneHasNoSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	every := readGroup(t, p, "everyone", "")
-	if every.Builtin != "everyone" || every.Name != "Everyone" || !every.Enabled || every.MemberCount != len(accounts) {
-		t.Fatalf("Everyone reads %+v, want on with all %d accounts", every.groupJSON, len(accounts))
+	if every.Builtin != "everyone" || every.Name != "Everyone" || every.MemberCount != len(accounts) {
+		t.Fatalf("Everyone reads %+v, want all %d accounts", every.groupJSON, len(accounts))
+	}
+	for _, path := range []string{"/api/groups", "/api/groups/everyone", "/api/groups/" + p.design.ID} {
+		if rec := p.do(t, "GET", path, "admin", ""); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"enabled"`) {
+			t.Errorf("GET %s = %d %s, want 200 with no enabled", path, rec.Code, rec.Body)
+		}
 	}
 	wantCode(t, "renaming Everyone", p.do(t, "PATCH", "/api/groups/everyone", "admin", `{"name":"All"}`), http.StatusConflict, "builtin-group")
 	if g, _ := p.f.db.Group("everyone"); !g.Enabled || g.Name != "Everyone" {

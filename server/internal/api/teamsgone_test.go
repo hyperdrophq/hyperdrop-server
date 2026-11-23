@@ -79,6 +79,16 @@ func TestNoRouteAnswersTeamsOff(t *testing.T) {
 			if rec.Code == http.StatusNotFound && strings.Contains(rec.Body.String(), "teams-off") {
 				t.Errorf("%s = %d %s, want anything but 404 teams-off", route, rec.Code, rec.Body)
 			}
+			// A route that is served answers otherwise than a path never
+			// registered under the same prefix does.
+			never := "/api/no-such-route"
+			if !strings.HasPrefix(pattern, "/api/") {
+				never = "/login/no-such-route/x"
+			}
+			unknown := doReqBare(t, h, method, never, tok, body)
+			if rec.Code == unknown.Code && rec.Body.String() == unknown.Body.String() {
+				t.Errorf("%s = %d %s, the answer of a path never registered", route, rec.Code, rec.Body)
+			}
 		}
 	}
 	// No route takes a POST there: it answers as a path never registered.

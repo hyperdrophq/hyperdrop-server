@@ -27,6 +27,9 @@ type handler struct {
 	// tickets holds the download tickets the web client trades its session
 	// for, in memory only.
 	tickets ticketBook
+	// whoAnswers holds the one-time answers to the question the second
+	// account's create asks (whoseeswhom.go), in memory only.
+	whoAnswers whoAnswerBook
 	// signIns holds the browsers' phone sign-in requests, in memory only.
 	signIns webSignIns
 	// desktopSignIns holds the computers' phone sign-in requests
@@ -147,6 +150,9 @@ type handler struct {
 	// messagesPerAdd and messagesPerHour, when above 0, replace
 	// shareMessagesMax and shareMessagesHourly (messageLimits).
 	messagesPerAdd, messagesPerHour int
+	// beforeShareMessage, when set, runs in messageAdded just before each
+	// send reads the pause: the tests' seam.
+	beforeShareMessage func()
 	// logins holds the company logins' providers built from their stored
 	// secrets (loginflow.go).
 	logins *loginRegistry
@@ -324,6 +330,11 @@ func (h *handler) routes() http.Handler {
 	// binary verifies.
 	mux.Handle("GET /api/server/settings", h.admin(h.serverSettings))
 	mux.Handle("PATCH /api/server/settings", h.admin(h.patchServerSettings))
+	// Pausing sharing with people, and the question's Yes, which spends the
+	// one-time answer the second account's create carried in place of a
+	// step-up (whoseeswhom.go).
+	mux.Handle("POST /api/server/sharing-pause", h.admin(h.postSharingPause))
+	mux.Handle("POST /api/server/who-sees-whom/answer", h.admin(h.answerWhoSeesWhom))
 	// Installing the web client's bundle by hand (webswitch.go), for a box
 	// that cannot reach the web manifest: the archive is the body, verified
 	// against the web release keys like a fetched one.

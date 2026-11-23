@@ -38,11 +38,12 @@ func doReq(t *testing.T, h http.Handler, method, path, token, body string) *http
 
 // stepUpRoutes are the routes that require the caller's own step-up.
 var stepUpRoutes = map[string]bool{
-	"POST /api/users":            true,
-	"PUT /api/domain":            true,
-	"PUT /api/ddns":              true,
-	"DELETE /api/ddns":           true,
-	"PATCH /api/server/settings": true,
+	"POST /api/users":                true,
+	"PUT /api/domain":                true,
+	"PUT /api/ddns":                  true,
+	"DELETE /api/ddns":               true,
+	"PATCH /api/server/settings":     true,
+	"POST /api/server/sharing-pause": true,
 }
 
 // resetsAnAccount reports whether a request sets another account's password or

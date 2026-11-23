@@ -60,6 +60,10 @@ type userOut struct {
 	// zero or false.
 	SharedWithMe  int  `json:"sharedWithMe,omitempty"`
 	PeopleSharing bool `json:"peopleSharing,omitempty"`
+	// SharingPaused reports that sharing with people is paused on this
+	// server (sharingpause.go). Only GET /api/me sets it, absent while it
+	// is not.
+	SharingPaused bool `json:"sharingPaused,omitempty"`
 }
 
 // identityOut is a company login an account signs in with, as the admin
@@ -416,14 +420,15 @@ func (h *handler) logout(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// me is GET /api/me, the caller's own account, with the sharing fields and
-// the company logins the caller signs in with (fillSharing,
-// fillOwnIdentities).
+// me is GET /api/me, the caller's own account, with the sharing fields,
+// whether sharing with people is paused, and the company logins the caller
+// signs in with (fillSharing, fillOwnIdentities).
 func (h *handler) me(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
 	out := h.toUserOut(u)
 	out.TwoFactorRequired = h.twoFactorRestricted(u, h.callerToken(r))
 	h.fillSharing(&out, u)
+	out.SharingPaused = h.sharingPausedNow()
 	h.fillOwnIdentities(&out, u)
 	writeJSON(w, http.StatusOK, out)
 }

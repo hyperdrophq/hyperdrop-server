@@ -250,7 +250,7 @@ func (h *handler) createUser(w http.ResponseWriter, r *http.Request) {
 	if password == "" {
 		password, generated = metadb.GeneratePassword(), true
 	}
-	u, _, err := h.db.CreateUser(req.Username, password, role, s)
+	u, asked, err := h.db.CreateUser(req.Username, password, role, s)
 	if err != nil {
 		writeRefusal(w, err)
 		return
@@ -266,6 +266,9 @@ func (h *handler) createUser(w http.ResponseWriter, r *http.Request) {
 	if err := h.mintInviteInto(out, u.Username); err != nil {
 		writeRefusal(w, err)
 		return
+	}
+	if asked {
+		h.offerWhoAnswer(out, r)
 	}
 	writeJSON(w, http.StatusCreated, out)
 }

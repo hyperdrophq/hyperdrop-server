@@ -157,7 +157,8 @@ func (h *handler) messageLimits() (perAdd, perHour int) {
 // account per hour; a person sent this share's link within
 // shareMessageEvery is not sent it again, and only a message that will be
 // sent counts toward the hour; a send that fails gives back its place in
-// both; nothing is retried.
+// both; nothing is retried. Each send reads the pause on sharing with
+// people just before it and, while paused, sends nothing (not-sent).
 func (h *handler) messageAdded(ctx context.Context, v shareView, actor metadb.User, out []addResult) {
 	var names []string
 	for _, res := range out {
@@ -195,6 +196,13 @@ func (h *handler) messageAdded(ctx context.Context, v shareView, actor metadb.Us
 			continue
 		}
 		if !res.firstView || sent >= perAdd || ctx.Err() != nil {
+			out[i].Message = messageNotSent
+			continue
+		}
+		if h.beforeShareMessage != nil {
+			h.beforeShareMessage()
+		}
+		if h.sharingPausedNow() {
 			out[i].Message = messageNotSent
 			continue
 		}

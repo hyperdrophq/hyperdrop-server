@@ -7,6 +7,7 @@ import (
 
 	"hyperdrop/core/domainconn"
 	"hyperdrop/core/updatenotice"
+	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/selfupdate"
 )
 
@@ -36,6 +37,13 @@ type serverSettingsOut struct {
 	// CodeSignIn is whether an app with no browser may sign in with the
 	// company login by a typed code (browsersignin.go).
 	CodeSignIn *bool `json:"codeSignIn,omitempty"`
+	// WhoSeesWhom is which accounts a person sees and may share with
+	// (nobody, group or everyone); absent while it was never written, which
+	// reads as nobody, and when it cannot be read.
+	WhoSeesWhom string `json:"whoSeesWhom,omitempty"`
+	// SharingPaused is whether sharing with people is paused
+	// (sharingpause.go); absent while it is not.
+	SharingPaused bool `json:"sharingPaused,omitempty"`
 	// DomainChanges is the last week's moves of this server's address,
 	// oldest first, worded for an administrator.
 	DomainChanges []domainconn.ChangeNotice `json:"domainChanges,omitempty"`
@@ -77,6 +85,10 @@ func (h *handler) settings() serverSettingsOut {
 	code := h.codeSignInOn()
 	out.CodeSignIn = &code
 	_, out.RequireTwoFactor = h.requireTwoFactorSince()
+	if mode, asked, err := h.db.WhoSeesWhomSetting(); err == nil && asked {
+		out.WhoSeesWhom = string(mode)
+	}
+	out.SharingPaused = h.sharingPausedNow()
 	if changes, err := h.db.DomainChanges(time.Now()); err == nil {
 		for _, c := range changes {
 			out.DomainChanges = append(out.DomainChanges, domainconn.NoticeOf(c))
@@ -91,15 +103,16 @@ func (h *handler) serverSettings(w http.ResponseWriter, r *http.Request) {
 
 // patchServerSettings turns automatic updates, the web client, signing
 // computers in by phone and requiring a second factor of every account on
-// or off, chooses the default groups of new accounts and turns sign-in by
-// typed code on or off; at least one is named. Every
+// or off, chooses the default groups of new accounts, turns sign-in by
+// typed code on or off and sets who sees whom; at least one is named. Every
 // request takes the caller's step-up (currentPassword, and totp when the
 // account has a second factor), which must verify as the caller's own
 // before any switch moves: without it the answer is 403 step-up-required.
 // Automatic updates are refused where the box cannot install on its own
-// (Unsupported), and default groups naming a group that does not exist
-// (404 not-found), before the step-up is checked, so the refusal spends no
-// code; the other switches move on every box.
+// (Unsupported), default groups naming a group that does not exist (404
+// not-found) and a who sees whom that is no mode (400 invalid), before the
+// step-up is checked, so the refusal spends no code; the other switches
+// move on every box.
 func (h *handler) patchServerSettings(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		AutoUpdate       *bool `json:"autoUpdate"`
@@ -110,17 +123,20 @@ func (h *handler) patchServerSettings(w http.ResponseWriter, r *http.Request) {
 		DefaultGroups *[]string `json:"defaultGroups"`
 		// CodeSignIn allows an app with no browser to sign in by a typed
 		// code.
-		CodeSignIn      *bool  `json:"codeSignIn"`
-		CurrentPassword string `json:"currentPassword"`
-		TOTP            string `json:"totp"`
+		CodeSignIn *bool `json:"codeSignIn"`
+		// WhoSeesWhom is nobody, group or everyone.
+		WhoSeesWhom     *string `json:"whoSeesWhom"`
+		CurrentPassword string  `json:"currentPassword"`
+		TOTP            string  `json:"totp"`
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<10))
 	if err == nil {
 		err = decodeRequest(body, &in)
 	}
 	if err != nil || (in.AutoUpdate == nil && in.WebApp == nil && in.DesktopSignIn == nil && in.RequireTwoFactor == nil &&
-		in.DefaultGroups == nil && in.CodeSignIn == nil) {
-		writeInvalidBody(w, err, `expected {"autoUpdate": true or false, "webApp": true or false, "desktopSignIn": true or false, "requireTwoFactor": true or false, "defaultGroups": ["<group id>", ...], "codeSignIn": true or false}, at least one of them`)
+		in.DefaultGroups == nil && in.CodeSignIn == nil && in.WhoSeesWhom == nil) ||
+		(in.WhoSeesWhom != nil && !validWhoSeesWhom(*in.WhoSeesWhom)) {
+		writeInvalidBody(w, err, `expected {"autoUpdate": true or false, "webApp": true or false, "desktopSignIn": true or false, "requireTwoFactor": true or false, "defaultGroups": ["<group id>", ...], "codeSignIn": true or false, "whoSeesWhom": "nobody", "group" or "everyone"}, at least one of them`)
 		return
 	}
 	if in.AutoUpdate != nil {
@@ -174,6 +190,12 @@ func (h *handler) patchServerSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.CodeSignIn != nil {
 		if err := h.db.SetCodeSignIn(*in.CodeSignIn); err != nil {
+			writeRefusal(w, err)
+			return
+		}
+	}
+	if in.WhoSeesWhom != nil {
+		if err := h.db.SetWhoSeesWhom(metadb.WhoSeesWhom(*in.WhoSeesWhom), time.Now()); err != nil {
 			writeRefusal(w, err)
 			return
 		}

@@ -141,7 +141,8 @@ func unexpiredUnix(s string) (time.Time, bool) {
 // such cookie, or one whose signature does not verify, costs no query; one
 // whose cookie verifies costs the session's lookup, the web switch, the
 // account's read and its second-factor rule, and the access rule's two reads
-// (granteeAccess), which the owner's cookie replaces with the pause's read.
+// (granteeAccess), which the owner's cookie skips; a grantee's adds the
+// pause's read.
 func (h *handler) grantAccessValid(r *http.Request, v shareView) (grantProof, bool) {
 	if v.Inbox || v.LiveShare || !h.cookieHonoured(r) {
 		return grantProof{}, false

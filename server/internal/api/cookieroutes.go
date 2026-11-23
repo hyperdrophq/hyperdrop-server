@@ -126,11 +126,13 @@ var cookieRoutes = map[string]cookieClass{
 	"POST /api/me/totp/replace/confirm": cookieJSON,
 	"DELETE /api/users/{name}/totp":     cookieJSON,
 
-	"POST /api/server/update":        cookieNever,
-	"POST /api/server/update/latest": cookieJSON,
-	"GET /api/server/settings":       cookieJSON,
-	"PATCH /api/server/settings":     cookieJSON,
-	"PUT /api/server/web":            cookieNever,
+	"POST /api/server/update":               cookieNever,
+	"POST /api/server/update/latest":        cookieJSON,
+	"GET /api/server/settings":              cookieJSON,
+	"PATCH /api/server/settings":            cookieJSON,
+	"POST /api/server/sharing-pause":        cookieJSON,
+	"POST /api/server/who-sees-whom/answer": cookieJSON,
+	"PUT /api/server/web":                   cookieNever,
 
 	"POST /api/shares":        cookieJSON,
 	"GET /api/shares":         cookieJSON,

@@ -65,7 +65,6 @@ type adminGroupOut struct {
 	ID          string      `json:"id"`
 	Name        string      `json:"name"`
 	Builtin     string      `json:"builtin,omitempty"`
-	Enabled     bool        `json:"enabled"`
 	MemberCount int         `json:"memberCount"`
 	ProviderID  string      `json:"providerId,omitempty"`
 	ExternalID  string      `json:"externalId,omitempty"`
@@ -73,7 +72,7 @@ type adminGroupOut struct {
 }
 
 func toAdminGroupOut(g metadb.Group) adminGroupOut {
-	return adminGroupOut{ID: g.ID, Name: g.Name, Builtin: g.Builtin, Enabled: g.Enabled, MemberCount: g.Members,
+	return adminGroupOut{ID: g.ID, Name: g.Name, Builtin: g.Builtin, MemberCount: g.Members,
 		ProviderID: g.ProviderID, ExternalID: g.ExternalID, Follows: followsOf(g)}
 }
 
@@ -89,7 +88,6 @@ type groupDetailOut struct {
 	ID          string           `json:"id"`
 	Name        string           `json:"name"`
 	Builtin     string           `json:"builtin,omitempty"`
-	Enabled     bool             `json:"enabled"`
 	ProviderID  string           `json:"providerId,omitempty"`
 	ExternalID  string           `json:"externalId,omitempty"`
 	Follows     *followsOut      `json:"follows,omitempty"`
@@ -153,7 +151,7 @@ func (h *handler) getGroup(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	out := groupDetailOut{ID: g.ID, Name: g.Name, Builtin: g.Builtin, Enabled: g.Enabled, ProviderID: g.ProviderID,
+	out := groupDetailOut{ID: g.ID, Name: g.Name, Builtin: g.Builtin, ProviderID: g.ProviderID,
 		ExternalID: g.ExternalID, Follows: followsOf(g), MemberCount: g.Members, Members: []groupMemberOut{}}
 	if len(page) > limit {
 		page = page[:limit]
