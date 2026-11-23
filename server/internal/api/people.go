@@ -135,12 +135,12 @@ type personRow struct {
 // as they may see them, and how many others there are.
 //
 // The owner is told of every grant, each whole. Anyone else is told of a
-// grant only when it names them, names a person they share an enabled group
-// with or a group they are in (metadb.SeenAmong; an administrator: anyone
-// and any group), or was added by them; every other grant is only counted.
-// A person is named whether or not their account can sign in: co-members
-// already know each other, and a suspended co-member's grant is one an
-// owner or a sharer needs to see and take away. The picker differs on
+// grant only when it names them, names a person they see or a group they
+// may name by who sees whom (metadb.SeenAmong; an administrator: anyone and
+// any group), or was added by them; every other grant is only counted.
+// A person is named whether or not their account can sign in: people who
+// see each other already know each other, and a suspended person's grant is
+// one an owner or a sharer needs to see and take away. The picker differs on
 // purpose and leaves out accounts that cannot sign in, since nothing can be
 // granted to them. A row carries the kind, the username or group id and the
 // display name (the account's company login name, "" for none, or the

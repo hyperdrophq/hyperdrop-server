@@ -704,7 +704,7 @@ is part of the contract, so either spelling may be handed out.
 ### Who may call a share route
 
 A share's owner may call every route on it (contract 1.9), and anyone the share
-is shared with (a grant to them, or to an enabled group they are in that someone else granted: a
+is shared with (a grant to them, or to a group they are in that someone else granted: a
 group grant gives the person who made it nothing, so a person the owner narrowed cannot widen
 their own switches again through a group they belong to) may call a route only with
 the right it names:
@@ -1252,9 +1252,9 @@ the grants they added.
 **Nobody learns of a person or group they do not see.** Who sees whom is a server setting
 (`whoSeesWhom` in [`GET /api/server/settings`](#updating-the-server)): under `nobody`, also what
 a server that never set it reads, a person sees no one and may name no group; under `group` two
-accounts see each other while they share an enabled group other than Everyone, and a person may
+accounts see each other while they share a group other than Everyone, and a person may
 name such a group they are in; under `everyone` every account that can sign in sees every other,
-and a person may name Everyone and any enabled group they are in. An administrator sees every
+and a person may name Everyone and any group they are in. An administrator sees every
 account and every group in every mode. The picker answers only those the caller
 sees; an add names a person the caller does not see, and a group they are not in, exactly as a
 name that is no account: `not-found`, after the same statement. A change or removal of a grantee
