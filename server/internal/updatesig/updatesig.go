@@ -105,7 +105,9 @@ func parse(sig []byte) (Statement, []byte, []byte, error) {
 	if !ok {
 		return Statement{}, nil, nil, bad
 	}
-	signature, err := base64.StdEncoding.DecodeString(b64)
+	// Strict: one signature has one spelling, so a file whose last base64
+	// character carries stray bits is not the file the release key signed.
+	signature, err := base64.StdEncoding.Strict().DecodeString(b64)
 	if err != nil || len(signature) != ed25519.SignatureSize {
 		return Statement{}, nil, nil, bad
 	}
