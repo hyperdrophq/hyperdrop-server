@@ -381,7 +381,7 @@ func TestEveryShareRouteNamesItsRight(t *testing.T) {
 
 // While sharing with people is paused a grant gives nothing: every share
 // route answers the grantee holding the row's switch the 404 an unknown share
-// gets, and its owner as ever.
+// gets, and answers its owner as it does while sharing is on.
 func TestAPauseLeavesEveryShareRouteToItsOwner(t *testing.T) {
 	for _, row := range shareRouteRows(t) {
 		t.Run(row.route, func(t *testing.T) {

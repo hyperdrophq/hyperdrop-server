@@ -14,7 +14,8 @@ import (
 func TestNoRouteAnswersTeamsOff(t *testing.T) {
 	h, hd := newTestAPIParts(t)
 	bob := seedUser(t, hd.db, "bob")
-	// Every route the Teams switch once gated, by its registered pattern.
+	// Every people, groups, Shared with me, change of owner and company
+	// login route, by its registered pattern.
 	fill := strings.NewReplacer("{id}", "aaaaaaaaaaaaaaaaaaaaaa", "{provider}", "p1", "{name}", "bob",
 		"{subject}", "U1", "{token}", "x", "{kind}", "user")
 	for _, route := range []string{
