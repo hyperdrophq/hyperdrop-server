@@ -29,10 +29,10 @@ var (
 	boss  = slacktest.User{ID: "U9", TeamID: slacktest.Team, Name: "boss", RealName: "The Admin"}
 )
 
-// setUpSlack turns Teams on on f's server and sets up a company login
-// against a new fake Slack: labelled providerLabel, verified, enabled,
-// admitting the fake's workspace, auto-creating accounts when autoCreate,
-// with a default quota of 1 GiB. The fake knows anna, bob, the guest and
+// setUpSlack has people in one group see each other on f's server and sets
+// up a company login against a new fake Slack: labelled providerLabel,
+// verified, enabled, admitting the fake's workspace, auto-creating accounts
+// when autoCreate, with a default quota of 1 GiB. The fake knows anna, bob, the guest and
 // boss. It answers the fake and the provider's id.
 func setUpSlack(t *testing.T, f webFixture, autoCreate bool) (*slacktest.Fake, string) {
 	t.Helper()
@@ -43,7 +43,7 @@ func setUpSlack(t *testing.T, f webFixture, autoCreate bool) (*slacktest.Fake, s
 	f.hd.logins = newLoginRegistry(f.db, fake.Endpoints())
 	f.hd.recheckGap = 0
 	now := time.Now()
-	if err := f.db.TurnTeamsOn(false, nil, metadb.DefaultAdminName, now); err != nil {
+	if err := f.db.SetWhoSeesWhom(metadb.WhoGroup, now); err != nil {
 		t.Fatal(err)
 	}
 	p, err := f.db.CreateLoginProvider("slack", 1<<30, now)
@@ -260,22 +260,6 @@ func TestLoginOptionsListsOnlyAReadyProvider(t *testing.T) {
 	rec := bare.req(t, "GET", "/api/web/login-options", "", "")
 	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"providers":[]}` {
 		t.Fatalf("login options without a domain = %d %s, want an empty list", rec.Code, rec.Body)
-	}
-}
-
-func TestLoginRoutesAnswerTeamsOffOnASimpleServer(t *testing.T) {
-	f := newWebFixture(t, true)
-	for _, c := range []struct{ method, path, body string }{
-		{"GET", "/api/web/login-options", ""},
-		{"GET", "/login/p1/start?keep=0&purpose=sign-in", ""},
-		{"GET", "/login/p1/callback?code=c&state=s", ""},
-		{"POST", "/api/web/login/choose", `{"create":true}`},
-		{"POST", "/api/web/login/code", `{"totp":"123456"}`},
-	} {
-		rec := f.req(t, c.method, c.path, "", c.body)
-		if rec.Code != http.StatusNotFound || errCode(t, rec.Body.String()) != "teams-off" {
-			t.Errorf("%s %s on a simple server = %d %s, want 404 teams-off", c.method, c.path, rec.Code, rec.Body)
-		}
 	}
 }
 

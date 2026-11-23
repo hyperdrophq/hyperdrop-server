@@ -283,7 +283,7 @@ func TestARecheckIntervalRunsTheLoop(t *testing.T) {
 	}
 }
 
-// pushLogin is a Teams server on webAppHost with push on and a company
+// pushLogin is a server on webAppHost with push on and a company
 // login reaching a fake Slack: the seeded admin's device registered as
 // entry-a, alice's as entry-1.
 func pushLogin(t *testing.T) (*pushRig, slackFlow) {

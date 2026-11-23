@@ -19,7 +19,7 @@ import (
 // whole listing, the guard against a listing that cannot be right, and what
 // the administrator sees of it.
 
-// syncFlow is a Teams server with a company login reaching a fake Slack
+// syncFlow is a server with a company login reaching a fake Slack
 // whose paced reads run on a clock that never sleeps.
 func syncFlow(t *testing.T) (slackFlow, *slacktest.Clock) {
 	t.Helper()

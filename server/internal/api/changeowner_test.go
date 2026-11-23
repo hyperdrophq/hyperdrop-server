@@ -353,7 +353,7 @@ func TestALinkedShareNeedsTheNewOwnersFolders(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := b.DB.TurnTeamsOn(true, []string{"bob", "carol", "dave"}, metadb.DefaultAdminName, time.Now()); err != nil {
+	if err := b.DB.SetWhoSeesWhom(metadb.WhoEveryone, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	id := linkedShare(t, b, "photo/2024")
@@ -463,19 +463,20 @@ func TestChangeOwnerCountsChargesMadeAfterTheAdvisoryCheck(t *testing.T) {
 	ownerIs(t, p.f.db, p.share, "alice")
 }
 
-// Changing an owner is a Teams route: on a simple server it does not exist,
-// for the owner and the admin alike, and nor does an account's share list.
-func TestChangeOwnerIsOffOnASimpleServer(t *testing.T) {
+// Changing an owner is served on every server: on a fresh one with nothing
+// set, the owner hands a share to another account, and the admin lists that
+// account's shares.
+func TestChangeOwnerIsServedOnAFreshServer(t *testing.T) {
 	h, b := newTestAPIBackend(t)
 	seedUser(t, b.DB, "bob")
 	id := createShare(t, h, "mine")
-	rec := doReq(t, h, "POST", "/api/shares/"+id+"/owner", testToken, `{"username":"bob"}`)
-	if rec.Code != http.StatusNotFound || errCode(t, rec.Body.String()) != "teams-off" {
-		t.Fatalf("change on a simple server = %d %s", rec.Code, rec.Body)
+	if rec := doReq(t, h, "POST", "/api/shares/"+id+"/owner", testToken, `{"username":"bob"}`); rec.Code != http.StatusOK {
+		t.Fatalf("change on a fresh server = %d %s", rec.Code, rec.Body)
 	}
-	rec = doReq(t, h, "GET", "/api/users/bob/shares", testToken, "")
-	if rec.Code != http.StatusNotFound || errCode(t, rec.Body.String()) != "teams-off" {
-		t.Fatalf("an account's shares on a simple server = %d %s", rec.Code, rec.Body)
+	ownerIs(t, b.DB, id, "bob")
+	rec := doReq(t, h, "GET", "/api/users/bob/shares", testToken, "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), id) {
+		t.Fatalf("bob's shares on a fresh server = %d %s", rec.Code, rec.Body)
 	}
 }
 
@@ -690,7 +691,7 @@ func TestASourceAddedDuringAChangeIsJudged(t *testing.T) {
 	if _, err := b.DB.UpdateUser("dave", metadb.Settings{SourceRoots: &photo}); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.DB.TurnTeamsOn(true, []string{"dave"}, metadb.DefaultAdminName, time.Now()); err != nil {
+	if err := b.DB.SetWhoSeesWhom(metadb.WhoEveryone, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	id := linkedShare(t, b, "photo/2024")

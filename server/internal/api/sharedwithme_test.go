@@ -295,9 +295,6 @@ func TestASoloServerSaysNoPeopleSharing(t *testing.T) {
 	h, b := newTestAPIBackend(t)
 	user := seedUser(t, b.DB, "alice")
 	seedUser(t, b.DB, "bob")
-	if rec := postTeamsAsAdmin(t, h, true, `,"everyone":false,"team":["alice","bob"]`); rec.Code != http.StatusOK {
-		t.Fatalf("turning Teams on = %d %s", rec.Code, rec.Body)
-	}
 	me := func(tok string) map[string]any {
 		var out map[string]any
 		unmarshal(t, doReq(t, h, "GET", "/api/me", tok, ""), &out)
@@ -317,30 +314,31 @@ func TestASoloServerSaysNoPeopleSharing(t *testing.T) {
 			t.Fatalf("a solo server's /api/me carries sharedWithMe: %v", out)
 		}
 	}
-	if err := b.DB.SetEveryoneEnabled(true, time.Now()); err != nil {
+	if err := b.DB.SetWhoSeesWhom(metadb.WhoEveryone, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	for _, tok := range []string{user, testToken} {
 		if out := me(tok); out["peopleSharing"] != true {
-			t.Fatalf("with Everyone on /api/me = %v, want peopleSharing", out)
+			t.Fatalf("with everyone seeing everyone /api/me = %v, want peopleSharing", out)
 		}
 	}
 }
 
-func TestSharedWithMeIsOffOnASimpleServer(t *testing.T) {
+// Shared with me is served on a fresh server with nothing set: the list and
+// its feed answer, and /api/me counts nothing while nothing is shared.
+func TestSharedWithMeIsServedOnAFreshServer(t *testing.T) {
 	h, b := newTestAPIBackend(t)
 	user := seedUser(t, b.DB, "alice")
 	for _, path := range []string{"/api/shared-with-me", "/api/shared-with-me/changes"} {
-		rec := doReq(t, h, "GET", path, user, "")
-		if rec.Code != http.StatusNotFound || errCode(t, rec.Body.String()) != "teams-off" {
-			t.Fatalf("%s = %d %s, want 404 teams-off", path, rec.Code, rec.Body)
+		if rec := doReq(t, h, "GET", path, user, ""); rec.Code != http.StatusOK {
+			t.Fatalf("%s = %d %s, want 200", path, rec.Code, rec.Body)
 		}
 	}
 	var out map[string]json.RawMessage
 	unmarshal(t, doReq(t, h, "GET", "/api/me", user, ""), &out)
 	for _, k := range []string{"sharedWithMe", "peopleSharing"} {
 		if _, ok := out[k]; ok {
-			t.Fatalf("/api/me carries %s on a simple server: %v", k, out)
+			t.Fatalf("/api/me carries %s with nothing shared and nobody seen: %v", k, out)
 		}
 	}
 }
@@ -546,9 +544,9 @@ func TestWatchWakesForAGrantee(t *testing.T) {
 }
 
 // The answer names the Shared with me cursor only when it moved: a watch
-// whose feed did not move, a watch that does not follow the feed, and any
-// watch on a server with Teams off answer without it. A watch asking with an
-// empty cursor is answered the feed's head.
+// whose feed did not move and a watch that does not follow the feed answer
+// without it. A watch asking with an empty cursor is answered the feed's
+// head.
 func TestTheWatchAnswerOmitsSharedWhenUnmoved(t *testing.T) {
 	p := newPeopleFix(t)
 	p.f.hd.watch.watchTimeout = 300 * time.Millisecond
@@ -562,12 +560,6 @@ func TestTheWatchAnswerOmitsSharedWhenUnmoved(t *testing.T) {
 	}
 	if got := p.sharedWatch(t, "bob", since, ""); got["shared"] != shared {
 		t.Fatalf("a watch with no cursor answered %v, want the head %s", got, shared)
-	}
-	h, _ := newTestWatchAPI(t, 300*time.Millisecond)
-	_, first := getWatch(t, h, testToken, "")
-	rec := doReq(t, h, "GET", "/api/shares/watch?since="+first.Cursor+"&shared=", testToken, "")
-	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"shared"`) {
-		t.Fatalf("with Teams off = %d %s", rec.Code, rec.Body)
 	}
 }
 
@@ -669,7 +661,7 @@ func TestSharedChangeEntriesOfOneOwnerMatchEachBuiltAlone(t *testing.T) {
 	cursor := p.swmList(t, "bob", "")["cursor"].(string)
 	// Everyone lets carol, alice, bob and erin grant to one another; once it
 	// is off again, bob and erin no longer see carol.
-	if err := p.f.db.SetEveryoneEnabled(true, time.Now()); err != nil {
+	if err := p.f.db.SetWhoSeesWhom(metadb.WhoEveryone, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	grant := func(who, id, body string) {
@@ -694,7 +686,7 @@ func TestSharedChangeEntriesOfOneOwnerMatchEachBuiltAlone(t *testing.T) {
 	if rec := p.do(t, "DELETE", "/api/shares/"+carols[1]+"/people/user/bob", "carol", ""); rec.Code != http.StatusOK && rec.Code != http.StatusNoContent {
 		t.Fatalf("remove bob = %d %s", rec.Code, rec.Body)
 	}
-	if err := p.f.db.SetEveryoneEnabled(false, time.Now()); err != nil {
+	if err := p.f.db.SetWhoSeesWhom(metadb.WhoGroup, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	for _, who := range []string{"bob", "erin"} {

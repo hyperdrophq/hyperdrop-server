@@ -677,3 +677,34 @@ func TestFinishRefusesALogItCouldNotEmpty(t *testing.T) {
 		t.Fatalf("finish with a reader holding the log = %v, want the checkpoint's refusal", err)
 	}
 }
+
+// TestBulkAccountsJoinEveryone holds the accounts the generator writes past
+// the first signedInAccounts, row by row in one transaction, to the API's
+// rule: every account is a member of Everyone.
+func TestBulkAccountsJoinEveryone(t *testing.T) {
+	p := NewPlan(5000, 1)
+	if p.Accounts <= signedInAccounts {
+		t.Fatalf("the plan holds %d accounts, want more than %d", p.Accounts, signedInAccounts)
+	}
+	dir := filepath.Join(t.TempDir(), "gen")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	w, err := openWriter(dir, p, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.close()
+	if _, err := w.accounts(); err != nil {
+		t.Fatal(err)
+	}
+	var users, outside int
+	if err := openCompared(t, dir).db.QueryRow(`SELECT (SELECT count(*) FROM users),
+		(SELECT count(*) FROM users u WHERE NOT EXISTS (SELECT 1 FROM group_members m
+			WHERE m.group_id = 'everyone' AND m.username = u.username))`).Scan(&users, &outside); err != nil {
+		t.Fatal(err)
+	}
+	if users != p.Accounts || outside != 0 {
+		t.Fatalf("%d accounts, %d of them outside Everyone; want %d, none outside", users, outside, p.Accounts)
+	}
+}

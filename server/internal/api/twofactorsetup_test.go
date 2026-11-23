@@ -8,21 +8,16 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/metadb"
 )
 
-// restrictedAdminAPI is a handler on a Teams server, so every route is
-// served, whose seeded admin (testToken) has no second factor, and the
-// store behind it.
+// restrictedAdminAPI is a handler whose seeded admin (testToken) has no
+// second factor, and the store behind it.
 func restrictedAdminAPI(t *testing.T) (http.Handler, *metadb.DB) {
 	t.Helper()
 	h, hd := newTestAPIParts(t)
-	if err := hd.db.TurnTeamsOn(false, nil, metadb.DefaultAdminName, time.Now()); err != nil {
-		t.Fatal(err)
-	}
 	clearSeededAdminTOTP(t, hd.db)
 	if u, err := hd.db.User(metadb.DefaultAdminName); err != nil || u.TwoFactorEnabled() {
 		t.Fatalf("seeded admin: err %v, second factor %v, want an admin with none", err, u.TwoFactorEnabled())

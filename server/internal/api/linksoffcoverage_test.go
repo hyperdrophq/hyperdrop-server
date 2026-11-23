@@ -316,7 +316,8 @@ func grantCookieFor(t *testing.T, hd *handler, id, name string) *http.Cookie {
 // link's routes, whose cookie is never the share's, and the link card's
 // poster, a public answer every cache may keep. The same cookie minted for
 // an account the share is not shared with is answered exactly as no cookie
-// is, and so is the viewer's once Teams is off.
+// is, and so is the viewer's while sharing with people is paused. The server
+// keeps who sees whom's default, nobody, which closes no grant.
 func TestAGrantCookieOpensALinksOffShareOnlyForAViewer(t *testing.T) {
 	vol := seedLinkedVolume(t)
 	roots, err := linked.NewRoots(nil, []string{vol}, nil)
@@ -329,9 +330,6 @@ func TestAGrantCookieOpensALinksOffShareOnlyForAViewer(t *testing.T) {
 	h := hd.routes()
 	seedUser(t, b.DB, "alice")
 	seedUser(t, b.DB, "bob")
-	if err := b.DB.TurnTeamsOn(true, []string{"alice", "bob"}, metadb.DefaultAdminName, time.Now()); err != nil {
-		t.Fatal(err)
-	}
 
 	type probe struct {
 		kind, id, slug, key string
@@ -398,7 +396,7 @@ func TestAGrantCookieOpensALinksOffShareOnlyForAViewer(t *testing.T) {
 			refused(what+" with a stranger's grant cookie", key, doReqCookies(t, h, method, path, "", []*http.Cookie{stranger}))
 			tested++
 		}
-		if err := b.DB.TurnTeamsOff(time.Now()); err != nil {
+		if err := b.DB.PauseSharing(time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		for key, exposure := range routeExposure {
@@ -407,9 +405,9 @@ func TestAGrantCookieOpensALinksOffShareOnlyForAViewer(t *testing.T) {
 			}
 			method, pattern, _ := strings.Cut(key, " ")
 			path := inboxPath(pattern, p.id, p.slug, p.key)
-			refused(p.kind+" "+method+" "+path+" with Teams off", key, doReqCookies(t, h, method, path, "", []*http.Cookie{viewer}))
+			refused(p.kind+" "+method+" "+path+" while sharing is paused", key, doReqCookies(t, h, method, path, "", []*http.Cookie{viewer}))
 		}
-		if err := b.DB.TurnTeamsOn(true, []string{"alice", "bob"}, metadb.DefaultAdminName, time.Now()); err != nil {
+		if err := b.DB.ResumeSharing(time.Now()); err != nil {
 			t.Fatal(err)
 		}
 	}

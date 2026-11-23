@@ -11,16 +11,16 @@ import (
 	"hyperdrop/server/internal/metadb"
 )
 
-// The admin routes that set a company login up (/api/login-providers):
-// create it, give it credentials (typed, or pasted by someone else through a
-// one-use link and confirmed), tick an organisation's workspaces, decide who
-// signs in (accounts created on their own, or people picked), and turn it on
-// or off. Every route is an admin's on a Teams server; a write from the web
-// needs the session elevated, and the ones that change who can sign in or
-// hand out a way to configure the login take the caller's step-up, checked
-// after every refusal the request would get anyway, so a refusal spends no
-// code. Every write to a login forgets the provider the registry built from
-// it (loginRegistry.forget). No answer carries a secret or a token.
+// The admin routes that set a company login up (/api/login-providers): create
+// it, give it credentials (typed, or pasted by someone else through a one-use
+// link and confirmed), tick an organisation's workspaces, decide who signs in
+// (accounts created on their own, or people picked), and turn it on or off.
+// Every route is an admin's; a write from the web needs the session elevated,
+// and the ones that change who can sign in or hand out a way to configure the
+// login take the caller's step-up, checked after every refusal the request
+// would get anyway, so a refusal spends no code. Every write to a login
+// forgets the provider the registry built from it (loginRegistry.forget). No
+// answer carries a secret or a token.
 
 // tenantsMax bounds the workspaces one request ticks.
 const tenantsMax = 500
@@ -28,7 +28,6 @@ const tenantsMax = 500
 var (
 	errMatchFirst = refuse(http.StatusConflict, "match-first",
 		"Match the accounts this server already has to their people first, or skip that step.")
-	errTeamsOffToEnable = refuse(http.StatusConflict, "teams-off", "Turn Teams on before turning a company login on.")
 )
 
 // tenantOut is one workspace a login admits, or one it could.
@@ -73,7 +72,7 @@ type providerOut struct {
 	CreateAppURL        string      `json:"createAppURL,omitempty"`
 	NotReady            string      `json:"notReady,omitempty"`
 	// DefaultGroups are the ids of the groups an account this login creates
-	// joins; an empty list means none. Present only while Teams is on.
+	// joins besides Everyone; an empty list means none.
 	DefaultGroups    *[]string            `json:"defaultGroups,omitempty"`
 	PendingWorkspace *pendingWorkspaceOut `json:"pendingWorkspace,omitempty"`
 	// DailyCheck is the newest finished run of the login's daily sync and
@@ -130,13 +129,11 @@ func (h *handler) providerOut(p metadb.LoginProvider) (providerOut, error) {
 	for _, t := range p.Tenants {
 		out.Tenants = append(out.Tenants, tenantOut{t.ID, t.Label})
 	}
-	if h.teamsOnNow() {
-		groups := p.DefaultGroups
-		if groups == nil {
-			groups = []string{}
-		}
-		out.DefaultGroups = &groups
+	groups := p.DefaultGroups
+	if groups == nil {
+		groups = []string{}
 	}
+	out.DefaultGroups = &groups
 	n, err := h.db.ProviderAccountCount(p.ID)
 	if err != nil {
 		return out, err
@@ -270,12 +267,12 @@ func (h *handler) createLoginProvider(w http.ResponseWriter, r *http.Request) {
 // "defaultGroups", "currentPassword", "totp"}, any of the first six. In
 // order: a quota below 0, "redirectDone" sent false or nothing to change is
 // 400 invalid; an unknown login 404; "defaultGroups" (the ids of the groups
-// an account the login creates joins) is 409 teams-off while Teams is off,
-// and naming a group that does not exist is 404 not-found; auto-create turned on while the match step is not done
-// (matchDone, stored or sent) and an account of the Everyone group that is
-// no administrator has no identity is 409 match-first; "enabled": true is
-// refused 409 teams-off while Teams is off and provider-not-ready without
-// verified credentials or with the server unable to host the login
+// an account the login creates joins) naming a group that does not exist is
+// 404 not-found; auto-create turned on while the match step is not done
+// (matchDone, stored or sent) and an account that is no administrator has
+// no identity is 409 match-first; "enabled": true is refused
+// provider-not-ready without verified credentials or with the server unable
+// to host the login
 // (setupBase); "redirectDone" while the login owes its provider a new
 // redirect address (newRedirect) that no administrator's connect has come
 // back through since (proveRedirect) is provider-not-ready with the reason
@@ -333,10 +330,6 @@ func (h *handler) patchLoginProvider(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if req.Enabled != nil && *req.Enabled {
-		if !h.teamsOnNow() {
-			writeRefusal(w, errTeamsOffToEnable)
-			return
-		}
 		if !p.HasCredentials || p.VerifiedAt == nil {
 			writeRefusal(w, providerNotReady(p.Label))
 			return
@@ -348,10 +341,6 @@ func (h *handler) patchLoginProvider(w http.ResponseWriter, r *http.Request) {
 	}
 	var defaults []string
 	if req.DefaultGroups != nil {
-		if !h.teamsOnNow() {
-			writeRefusal(w, errTeamsOffGroups)
-			return
-		}
 		if defaults, err = h.groupIDs(*req.DefaultGroups); err != nil {
 			writeRefusal(w, err)
 			return
@@ -403,10 +392,7 @@ func (h *handler) patchLoginProvider(w http.ResponseWriter, r *http.Request) {
 	var extra providerAnswer
 	if req.Enabled != nil {
 		signedOut, err := h.db.SetProviderEnabled(id, *req.Enabled)
-		switch {
-		case errors.Is(err, metadb.ErrTeamsOff):
-			err = errTeamsOffToEnable
-		case errors.Is(err, metadb.ErrProviderNotReady):
+		if errors.Is(err, metadb.ErrProviderNotReady) {
 			err = providerNotReady(p.Label)
 		}
 		if err != nil {

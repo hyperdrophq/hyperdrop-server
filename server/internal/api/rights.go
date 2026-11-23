@@ -115,8 +115,8 @@ func (h *handler) shareFor(id string, u metadb.User, need shareRight,
 }
 
 // granteeAccess is the one rule for what account name, who is not v's
-// owner, holds on v: the union of the grants that reach name while Teams is
-// on (metadb.AccessStanding), and nothing (ErrNotFound) when no grant gives
+// owner, holds on v: the union of the grants that reach name while sharing
+// with people is not paused (metadb.AccessStanding), and nothing (ErrNotFound) when no grant gives
 // View, when the share has expired or is a Receive Inbox, or when its
 // owner's account is suspended, expired or gone. Every door a grantee comes
 // through asks it: the share routes (shareFor), a grantee's bearer,

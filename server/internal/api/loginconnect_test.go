@@ -650,26 +650,6 @@ func TestUnlinkMeIsForAdmins(t *testing.T) {
 	s.f.signInAs(t, metadb.DefaultAdminName, testAdminPassword)
 }
 
-func TestTheConnectRoutesAnswerTeamsOffOnASimpleServer(t *testing.T) {
-	f := newWebFixture(t, true)
-	session := f.signIn(t, false)
-	for _, c := range []struct{ method, path, body string }{
-		{"POST", "/api/me/identities/p1/connect", `{"dropPassword":true}`},
-		{"DELETE", "/api/me/identities/p1", ""},
-		{"POST", "/api/users/alice/identities", `{"provider":"p1","subject":"U1"}`},
-		{"DELETE", "/api/users/alice/identities/p1", ""},
-	} {
-		for _, rec := range []*httptest.ResponseRecorder{
-			f.req(t, c.method, c.path, session, c.body),
-			doReq(t, f.h, c.method, c.path, testToken, c.body),
-		} {
-			if rec.Code != http.StatusNotFound || errCode(t, rec.Body.String()) != "teams-off" {
-				t.Errorf("%s %s on a simple server = %d %s, want 404 teams-off", c.method, c.path, rec.Code, rec.Body)
-			}
-		}
-	}
-}
-
 // Under "require two-factor for every account", a non-admin who owes a
 // second factor may still connect, since the login then vouches for them;
 // an admin who owes one enrols first.

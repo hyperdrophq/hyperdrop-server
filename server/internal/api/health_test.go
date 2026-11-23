@@ -496,18 +496,10 @@ func healthLoginProviders(t *testing.T, f webFixture) []map[string]any {
 }
 
 // An app learns from the open health route which company logins it can
-// offer: the ones the web's sign-in page offers, on a Teams server only.
+// offer: the ones the web's sign-in page offers.
 func TestHealthListsReadyLoginProviders(t *testing.T) {
-	simple := newWebFixture(t, true)
-	if got := healthLoginProviders(t, simple); got != nil {
-		t.Fatalf("a simple server lists %v", got)
-	}
-	teams := newWebFixture(t, true)
-	if err := teams.db.TurnTeamsOn(false, nil, metadb.DefaultAdminName, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if got := healthLoginProviders(t, teams); got != nil {
-		t.Fatalf("a Teams server with no login lists %v", got)
+	if got := healthLoginProviders(t, newWebFixture(t, true)); got != nil {
+		t.Fatalf("a server with no login lists %v", got)
 	}
 
 	s := newSlackFlow(t, false)
@@ -516,13 +508,13 @@ func TestHealthListsReadyLoginProviders(t *testing.T) {
 		got[0]["label"] != providerLabel || len(got[0]) != 4 {
 		t.Fatalf("a ready login: %v", got)
 	}
-	// The field follows the Teams switch itself, whatever the login's
-	// state: a store that reads Teams as off answers as a simple server.
-	execRaw(t, s.f.dir, `UPDATE meta SET value = '0' WHERE key = 'setting:teams'`)
-	if got := healthLoginProviders(t, s.f); got != nil {
-		t.Fatalf("a Teams-off server lists %v", got)
+	// A pause on sharing with people leaves sign-in alone.
+	if err := s.f.db.PauseSharing(time.Now()); err != nil {
+		t.Fatal(err)
 	}
-	execRaw(t, s.f.dir, `UPDATE meta SET value = '1' WHERE key = 'setting:teams'`)
+	if got := healthLoginProviders(t, s.f); len(got) != 1 {
+		t.Fatalf("a paused server lists %v", got)
+	}
 	if _, err := s.f.db.SetProviderEnabled(s.id, false); err != nil {
 		t.Fatal(err)
 	}

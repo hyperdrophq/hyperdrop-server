@@ -141,7 +141,7 @@ func unexpiredUnix(s string) (time.Time, bool) {
 // such cookie, or one whose signature does not verify, costs no query; one
 // whose cookie verifies costs the session's lookup, the web switch, the
 // account's read and its second-factor rule, and the access rule's two reads
-// (granteeAccess), which the owner's cookie replaces with the Teams switch.
+// (granteeAccess), which the owner's cookie replaces with the pause's read.
 func (h *handler) grantAccessValid(r *http.Request, v shareView) (grantProof, bool) {
 	if v.Inbox || v.LiveShare || !h.cookieHonoured(r) {
 		return grantProof{}, false
@@ -187,11 +187,12 @@ func (h *handler) grantHolderViews(sessionID string, v shareView) bool {
 }
 
 // grantViews is views for the signed-in doors of the public routes (the
-// grant cookie, its minting): the owner and anyone a grant gives View, and
-// only while Teams is on, which AccessOf already requires of a grantee.
+// grant cookie, its minting): the owner, and anyone a grant gives View while
+// sharing with people is not paused, which AccessOf already requires of a
+// grantee.
 func (h *handler) grantViews(v shareView, name string) bool {
 	owner, ok := h.views(v, name)
-	return ok && (!owner || h.teamsOnNow())
+	return ok && (owner || !h.sharingPausedNow())
 }
 
 // namedSiteScope prefixes the message a named site grant is signed over, so
@@ -454,11 +455,11 @@ func (h *handler) openShare(w http.ResponseWriter, r *http.Request) {
 
 // sharedWithYouURL is the address the "Shared with you in your team?" line of the
 // password form and the links-off page links to, /app/shared/<id> on the
-// app origin, or "" when the line is not shown: Teams is off, the web
-// client is not served, or the page answers for no share id of its own (a
-// file link, whose pages never name their share).
+// app origin, or "" when the line is not shown: the web client is not
+// served, or the page answers for no share id of its own (a file link, whose
+// pages never name their share).
 func (h *handler) sharedWithYouURL(id string) string {
-	if id == "" || !h.teamsOnNow() || h.webState() != webapp.StateOn {
+	if id == "" || h.webState() != webapp.StateOn {
 		return ""
 	}
 	rel := "/app/shared/" + url.PathEscape(id)

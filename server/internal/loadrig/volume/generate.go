@@ -236,8 +236,8 @@ func openBulk(dir string) (*sql.DB, error) {
 	return db, nil
 }
 
-// accounts creates the plan's accounts, every one a user, and mints one
-// token for each through metadb.
+// accounts creates the plan's accounts, every one a user in Everyone, and
+// mints one token for each through metadb.
 func (w *writer) accounts() ([]Account, error) {
 	n := w.plan.Accounts
 	for i := 0; i < min(n, signedInAccounts); i++ {
@@ -257,8 +257,16 @@ func (w *writer) accounts() ([]Account, error) {
 				return err
 			}
 			defer ins.Close()
+			join, err := tx.Prepare(`INSERT INTO group_members(group_id, username, added_at, added_by) VALUES(?, ?, ?, '')`)
+			if err != nil {
+				return err
+			}
+			defer join.Close()
 			for i := signedInAccounts; i < n; i++ {
 				if _, err := ins.Exec(w.plan.Account(i), u.PasswordHash, metadb.RoleUser, created); err != nil {
+					return err
+				}
+				if _, err := join.Exec(metadb.EveryoneID, w.plan.Account(i), created); err != nil {
 					return err
 				}
 			}

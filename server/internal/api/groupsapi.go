@@ -3,18 +3,18 @@ package api
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"time"
 
 	"hyperdrop/server/internal/metadb"
 )
 
-// Groups, on a Teams server, for administrators: GET|POST /api/groups,
-// GET|PATCH|DELETE /api/groups/{id} and PUT|DELETE
-// /api/groups/{id}/members/{name}. Every one is registered
-// h.teamsOn(h.admin(x)) (a read h.adminRead): with Teams off each answers
-// 404 teams-off, and a caller who is not an administrator is refused 403, so
-// no one else reads a group, its members or its list. Every write goes
+// Groups, for administrators: GET|POST /api/groups, GET|PATCH|DELETE
+// /api/groups/{id} and PUT|DELETE /api/groups/{id}/members/{name}. Every one
+// is registered h.admin(x) (a read h.adminRead): a caller who is not an
+// administrator is refused 403, so no one else reads a group, its members or
+// its list. Every write goes
 // through the metadb group functions, which bump the generations and write
 // the feed rows a lost or gained access owes.
 
@@ -22,9 +22,6 @@ var (
 	// errNoGroup is the one answer for an id that names no group, including
 	// one that cannot be a group's.
 	errNoGroup = refuse(http.StatusNotFound, "not-found", "There is no group with that id.")
-	// errTeamsOffGroups refuses a group field on a server that is not set up
-	// for Teams.
-	errTeamsOffGroups = refuse(http.StatusConflict, "teams-off", "Turn Teams on before choosing groups.")
 	// errFollowedGroup refuses a manual change of a group's members when the
 	// group follows a company login's user group, where the login's label
 	// cannot be read (followedRefusal names it otherwise).
@@ -168,27 +165,25 @@ func (h *handler) getGroup(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// patchGroup is PATCH /api/groups/{id} {"name"?, "enabled"?, "follows"?}
-// → the group. At least one is named; "enabled" is the Everyone switch and
-// is 400 invalid on any other group, and renaming Everyone is 409
-// builtin-group. "follows" {"provider","userGroup"} makes the group follow
-// that user group of the company login (Everyone 409 builtin-group), which
-// replaces its members, hand-added ones included, by the user group's at
-// once; the answer then carries "sync" (groupSyncOut). "follows": null
-// stops following and keeps the members. Every refusal, the directory's
-// included (planFollow), comes before anything is written.
+// patchGroup is PATCH /api/groups/{id} {"name"?, "follows"?} → the group.
+// At least one is named, and renaming Everyone is 409 builtin-group.
+// "follows" {"provider","userGroup"} makes the group follow that user group
+// of the company login (Everyone 409 builtin-group), which replaces its
+// members, hand-added ones included, by the user group's at once; the answer
+// then carries "sync" (groupSyncOut). "follows": null stops following and
+// keeps the members. Every refusal, the directory's included (planFollow),
+// comes before anything is written.
 func (h *handler) patchGroup(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name    *string      `json:"name"`
-		Enabled *bool        `json:"enabled"`
 		Follows followsField `json:"follows"`
 	}
-	if !decodeJSONBody(w, r, 4<<10, &req) {
-		return
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<10))
+	if err == nil {
+		err = decodeRequest(body, &req)
 	}
-	if req.Name == nil && req.Enabled == nil && !req.Follows.set {
-		writeErrorCode(w, http.StatusBadRequest, "invalid",
-			`expected {"name": "<name>"}, {"enabled": true or false} (Everyone only) or {"follows": {"provider", "userGroup"} or null}`)
+	if err != nil || (req.Name == nil && !req.Follows.set) {
+		writeInvalidBody(w, err, `expected {"name": "<name>"} or {"follows": {"provider", "userGroup"} or null}`)
 		return
 	}
 	if req.Follows.v != nil && !req.Follows.v.valid() {
@@ -203,10 +198,6 @@ func (h *handler) patchGroup(w http.ResponseWriter, r *http.Request) {
 	g, err := h.db.Group(id)
 	if err != nil {
 		writeRefusal(w, err)
-		return
-	}
-	if req.Enabled != nil && g.Builtin == "" {
-		writeErrorCode(w, http.StatusBadRequest, "invalid", `"enabled" is the switch of the Everyone group only`)
 		return
 	}
 	if req.Name != nil && g.Builtin != "" {
@@ -235,12 +226,6 @@ func (h *handler) patchGroup(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Name != nil {
 		if err := h.db.RenameGroup(id, *req.Name); err != nil {
-			writeRefusal(w, err)
-			return
-		}
-	}
-	if req.Enabled != nil {
-		if err := h.db.SetEveryoneEnabled(*req.Enabled, time.Now()); err != nil {
 			writeRefusal(w, err)
 			return
 		}
@@ -392,17 +377,15 @@ func (h *handler) groupsNamed(ids []string) ([]string, map[string]metadb.Group, 
 }
 
 // accountGroups validates the "groups" an account create or edit names
-// (username is "" for a create): refused 409 teams-off while Teams is off,
-// 404 not-found for an id that names no group, and 409 not-allowed when the
-// change would add the account to, or take it out of, a group that follows a
-// company login's user group. It sets s to apply the groups, recording actor
-// as the one who added each membership. A nil list asks nothing.
+// (username is "" for a create): 404 not-found for an id that names no
+// group, and 409 not-allowed when the change would add the account to, or
+// take it out of, a group that follows a company login's user group. It sets
+// s to apply the groups, recording actor as the one who added each
+// membership; the account stays in Everyone whatever the list names. A nil
+// list asks nothing.
 func (h *handler) accountGroups(s *metadb.Settings, groups *[]string, actor, username string) error {
 	if groups == nil {
 		return nil
-	}
-	if !h.teamsOnNow() {
-		return errTeamsOffGroups
 	}
 	ids, named, err := h.groupsNamed(*groups)
 	if err != nil {
@@ -430,12 +413,8 @@ func (h *handler) accountGroups(s *metadb.Settings, groups *[]string, actor, use
 	return nil
 }
 
-// withGroups adds the account's group ids to out when the server is set up
-// for Teams.
+// withGroups adds the account's group ids to out.
 func (h *handler) withGroups(out *userOut) error {
-	if !h.teamsOnNow() {
-		return nil
-	}
 	gs, err := h.db.GroupsOf(out.Username)
 	if err != nil {
 		return err

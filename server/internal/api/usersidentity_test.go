@@ -487,7 +487,7 @@ func meOf(t *testing.T, f webFixture, session string) (meView, string) {
 }
 
 // An account's own page reads how it signs in: GET /api/me carries the
-// caller's company identities on a Teams server, and every user view says
+// caller's company identities, and every user view says
 // "passwordless" while the account holds the password marker.
 func TestMeSaysHowTheAccountSignsIn(t *testing.T) {
 	s := newSlackFlow(t, false)
@@ -523,15 +523,13 @@ func TestMeSaysHowTheAccountSignsIn(t *testing.T) {
 		t.Fatalf("a Slack-only account's me = %s, want passwordless with the identity", body)
 	}
 
-	// Teams off (the login off first): no identities on me.
-	if _, err := s.f.db.SetProviderEnabled(s.id, false); err != nil {
+	// A pause on sharing with people leaves sign-in alone: the identity
+	// stays on me.
+	if err := s.f.db.PauseSharing(time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.f.db.TurnTeamsOff(time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if _, body := meOf(t, s.f, alice); strings.Contains(body, `"identities"`) || strings.Contains(body, `"passwordless"`) {
-		t.Fatalf("with Teams off, alice's me = %s, want no identities", body)
+	if me, body := meOf(t, s.f, alice); len(me.Identities) != 1 || me.Identities[0].Provider != s.id {
+		t.Fatalf("while sharing is paused, alice's me = %s, want the identity", body)
 	}
 }
 

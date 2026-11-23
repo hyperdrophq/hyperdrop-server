@@ -24,8 +24,8 @@ import (
 // user group is gone or left the listing, the directory did not answer)
 // keeps the members and records why on the group.
 //
-// The routes, each an admin's on a Teams server (h.teamsOn(h.admin(x)), a
-// write from the web needing the session's elevation):
+// The routes, each an admin's (h.admin(x), a write from the web needing the
+// session's elevation):
 //   - GET /api/login-providers/{id}/usergroups, the picker's list;
 //   - PATCH /api/groups/{id} with "follows" (groupsapi.go's patchGroup), to
 //     follow a user group or stop;

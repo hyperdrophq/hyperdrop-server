@@ -117,20 +117,18 @@ func refusalOf(err error) *refusal {
 		status, code = http.StatusConflict, "device-link-wrong-number"
 	case errors.Is(err, metadb.ErrProviderBound):
 		status, code, msg = http.StatusConflict, "provider-bound", providerBoundMessage(err)
-	case errors.Is(err, metadb.ErrTeamsOff):
-		status, code, msg = http.StatusNotFound, "teams-off", "This server is not set up for Teams."
+	case errors.Is(err, metadb.ErrSharingPaused):
+		status, code, msg = http.StatusConflict, "sharing-paused", "Sharing with people is paused on this server."
 	case errors.Is(err, metadb.ErrGroupExists):
 		status, code = http.StatusConflict, "group-exists"
 	case errors.Is(err, metadb.ErrBuiltinGroup):
-		status, code = http.StatusConflict, "builtin-group"
+		status, code, msg = http.StatusConflict, "builtin-group", "The Everyone group holds every account: it can't be renamed, deleted or left."
 	case errors.Is(err, metadb.ErrGroupFollows):
 		status, code, msg = http.StatusConflict, "not-allowed", errFollowedGroup.Error()
 	case errors.Is(err, metadb.ErrNotFollowable):
 		status, code, msg = http.StatusConflict, "builtin-group", "The Everyone group can't follow a user group."
 	case errors.Is(err, metadb.ErrNotFollowing):
 		status, code, msg = http.StatusConflict, "conflict", "This group no longer follows that user group."
-	case errors.Is(err, metadb.ErrProviderOn):
-		status, code, msg = http.StatusConflict, "provider-on", "A company login is on. Turn it off before turning Teams off."
 	case errors.Is(err, metadb.ErrLoginExpired):
 		status, code, msg = http.StatusGone, "login-expired", "This has expired or was already used. Start again."
 	case errors.Is(err, metadb.ErrProviderNotReady):

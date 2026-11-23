@@ -13,9 +13,9 @@ import (
 	"hyperdrop/server/internal/metadb"
 )
 
-// peopleFix is a Teams server with a company login (setUpSlack: Everyone
-// off) where alice, bob, dave and erin share the group Design and carol and
-// dave the group Ops, so alice does not see carol. bob is bound to the
+// peopleFix is a server with a company login where people in one group see
+// each other (setUpSlack): alice, bob, dave and erin share the group Design
+// and carol and dave the group Ops, so alice does not see carol. bob is bound to the
 // login as the fake's bob, carol as anna. alice owns the share "Q3 report".
 type peopleFix struct {
 	f      webFixture
@@ -874,29 +874,6 @@ func TestAddingPeopleWhereAShareTakesNone(t *testing.T) {
 		http.StatusNotFound, "not-found")
 }
 
-// On a simple server none of the people routes exists.
-func TestPeopleRoutesAreOffOnASimpleServer(t *testing.T) {
-	p := newPeopleFix(t)
-	if _, err := p.f.db.SetProviderEnabled(p.login, false); err != nil {
-		t.Fatal(err)
-	}
-	if err := p.f.db.TurnTeamsOff(time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	for _, r := range []struct{ method, path, body string }{
-		{"GET", "/api/people?q=b", ""},
-		{"GET", "/api/shares/" + p.share + "/people", ""},
-		{"POST", "/api/shares/" + p.share + "/people", `{"people":[{"kind":"user","name":"bob"}]}`},
-		{"PATCH", "/api/shares/" + p.share + "/people/user/bob", `{}`},
-		{"DELETE", "/api/shares/" + p.share + "/people/user/bob", ""},
-		{"GET", "/api/shares/" + p.share + "/history", ""},
-	} {
-		for _, who := range []string{"alice", "admin"} {
-			wantRefusal(t, r.method+" "+r.path+" as "+who, p.do(t, r.method, r.path, who, r.body), http.StatusNotFound, "teams-off")
-		}
-	}
-}
-
 // Only a message that will be sent counts toward the account's hour: one
 // held back as a repeat within the minute spends nothing, and a failed send
 // gives its place back.
@@ -986,8 +963,8 @@ func (p *peopleFix) shareRead(t *testing.T, path, who string) map[string]any {
 }
 
 // The owner's single-share read counts the share's people and groups, a
-// suspended person's grant included; nobody else's read, and no list row,
-// carries the count, and with Teams off it is absent.
+// suspended person's grant included, and keeps the count while sharing with
+// people is paused; nobody else's read, and no list row, carries it.
 func TestTheOwnersShareReadCountsItsPeople(t *testing.T) {
 	p := newPeopleFix(t)
 	path := "/api/shares/" + p.share
@@ -1015,14 +992,11 @@ func TestTheOwnersShareReadCountsItsPeople(t *testing.T) {
 			t.Fatalf("a list row answers people = %v", got)
 		}
 	}
-	if _, err := p.f.db.SetProviderEnabled(p.login, false); err != nil {
+	if err := p.f.db.PauseSharing(time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.f.db.TurnTeamsOff(time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if got, ok := p.shareRead(t, path, "alice")["people"]; ok {
-		t.Fatalf("with Teams off the owner's read answers people = %v", got)
+	if got := p.shareRead(t, path, "alice")["people"]; got != float64(3) {
+		t.Fatalf("while sharing is paused the owner's read answers people = %v, want 3", got)
 	}
 }
 

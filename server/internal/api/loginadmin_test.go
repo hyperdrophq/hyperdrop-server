@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -15,7 +14,7 @@ import (
 	"hyperdrop/server/internal/metadb"
 )
 
-// setupFixture is a Teams server on webAppHost serving the web client, its
+// setupFixture is a server on webAppHost serving the web client, its
 // company logins reaching a fake Slack whose workspace is labelled
 // providerLabel and knows anna, bob, the guest, a bot and boss.
 type setupFixture struct {
@@ -38,7 +37,7 @@ func newSetupFixtureOn(t *testing.T, f webFixture) setupFixture {
 		fake.AddUser(u)
 	}
 	f.hd.logins = newLoginRegistry(f.db, fake.Endpoints())
-	if err := f.db.TurnTeamsOn(false, nil, metadb.DefaultAdminName, time.Now()); err != nil {
+	if err := f.db.SetWhoSeesWhom(metadb.WhoGroup, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	return setupFixture{f: f, fake: fake}
@@ -649,9 +648,9 @@ func TestTurningOffAnswersHowManyAreSignedOut(t *testing.T) {
 	}
 }
 
-// Enabling needs Teams and verified credentials, each refused before the
-// step-up.
-func TestAProviderNeedsTeams(t *testing.T) {
+// Enabling needs verified credentials, refused before the step-up, so the
+// code the refusal was sent turns the login on once they are there.
+func TestAProviderNeedsVerifiedCredentials(t *testing.T) {
 	s := newSetupFixture(t)
 	id := s.create(t).ID
 	code := seededAdminCode(t)
@@ -662,33 +661,14 @@ func TestAProviderNeedsTeams(t *testing.T) {
 		metadb.ProviderSecrets{ClientSecret: slacktest.ClientSecret, RosterToken: slacktest.BotToken}, "", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	// A caller that reaches the route while Teams is off (the gate read it
-	// on a moment before) is refused 409 teams-off.
-	if err := s.f.db.TurnTeamsOff(time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	r := httptest.NewRequest("PATCH", providerPath(id, ""), strings.NewReader(on))
-	r.SetPathValue("id", id)
-	admin, err := s.f.db.User(metadb.DefaultAdminName)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r = r.WithContext(context.WithValue(context.WithValue(r.Context(), userKey, admin), adminRouteKey, true))
-	rec := httptest.NewRecorder()
-	s.f.hd.patchLoginProvider(rec, r)
-	wantRefusal(t, "turning on while Teams is off", rec, http.StatusConflict, "teams-off")
-	wantRefusal(t, "the route on a simple server", s.admin(t, "PATCH", providerPath(id, ""), on), http.StatusNotFound, "teams-off")
-	if err := s.f.db.TurnTeamsOn(false, nil, metadb.DefaultAdminName, time.Now()); err != nil {
-		t.Fatal(err)
-	}
 	if rec := s.admin(t, "PATCH", providerPath(id, ""), on); rec.Code != http.StatusOK {
-		t.Fatalf("turning on with the code the refusals were sent = %d %s, want 200", rec.Code, rec.Body)
+		t.Fatalf("turning on with the code the refusal was sent = %d %s, want 200", rec.Code, rec.Body)
 	}
 }
 
 func TestAutoCreateWaitsForTheMatchStep(t *testing.T) {
 	s := newSetupFixture(t)
-	if err := s.f.db.TurnTeamsOn(false, []string{"alice"}, metadb.DefaultAdminName, time.Now()); err != nil {
+	if err := s.f.db.SetWhoSeesWhom(metadb.WhoGroup, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	id := s.configured(t)
@@ -707,9 +687,9 @@ func TestAutoCreateWaitsForTheMatchStep(t *testing.T) {
 		t.Fatalf("stored = %+v", p)
 	}
 
-	// With every ticked account matched, auto-create needs no match step.
+	// With every account matched, auto-create needs no match step.
 	other := newSetupFixture(t)
-	if err := other.f.db.TurnTeamsOn(false, []string{"alice"}, metadb.DefaultAdminName, time.Now()); err != nil {
+	if err := other.f.db.SetWhoSeesWhom(metadb.WhoGroup, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	oid := other.configured(t)
@@ -942,32 +922,6 @@ func TestTheAnnouncementNamesTheSignInPage(t *testing.T) {
 		"Already have a HyperDrop account? Choose I already have an account."} {
 		if !strings.Contains(out.Text, want) {
 			t.Fatalf("the announcement %q lacks %q", out.Text, want)
-		}
-	}
-}
-
-func TestTheSetupRoutesAnswerTeamsOffOnASimpleServer(t *testing.T) {
-	f := newWebFixture(t, true)
-	for _, c := range []struct{ method, path string }{
-		{"GET", "/api/login-providers"},
-		{"POST", "/api/login-providers"},
-		{"GET", "/api/login-providers/p1"},
-		{"PATCH", "/api/login-providers/p1"},
-		{"DELETE", "/api/login-providers/p1"},
-		{"POST", "/api/login-providers/p1/credentials"},
-		{"DELETE", "/api/login-providers/p1/credentials"},
-		{"POST", "/api/login-providers/p1/setup-link"},
-		{"GET", "/api/login-providers/p1/members"},
-		{"GET", "/api/login-providers/p1/picks"},
-		{"POST", "/api/login-providers/p1/picks"},
-		{"POST", "/api/login-providers/p1/picks/U1/message"},
-		{"DELETE", "/api/login-providers/p1/picks/U1"},
-		{"GET", "/api/login-providers/p1/announcement"},
-		{"GET", "/api/web/login-setup/raw"},
-		{"POST", "/api/web/login-setup/raw"},
-	} {
-		if rec := doReq(t, f.h, c.method, c.path, testToken, `{}`); rec.Code != http.StatusNotFound || errCode(t, rec.Body.String()) != "teams-off" {
-			t.Errorf("%s %s on a simple server = %d %s, want 404 teams-off", c.method, c.path, rec.Code, rec.Body)
 		}
 	}
 }

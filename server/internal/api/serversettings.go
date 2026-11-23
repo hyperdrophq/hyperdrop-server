@@ -26,18 +26,15 @@ type serverSettingsOut struct {
 	// DesktopSignIn is whether a computer may sign in with a phone
 	// (desktopsignin.go).
 	DesktopSignIn bool `json:"desktopSignIn"`
-	// Teams is whether this server is set up for Teams (teams.go).
-	Teams bool `json:"teams"`
 	// RequireTwoFactor is whether every account signing in owes a second
 	// factor (requiretwofactor.go); absent while it is off.
 	RequireTwoFactor bool `json:"requireTwoFactor,omitempty"`
 	// DefaultGroups are the ids of the groups an account an administrator
-	// creates joins; present on a Teams server only, an empty list meaning
-	// none.
+	// creates joins besides Everyone, an empty list meaning none; absent
+	// when the list cannot be read.
 	DefaultGroups *[]string `json:"defaultGroups,omitempty"`
 	// CodeSignIn is whether an app with no browser may sign in with the
-	// company login by a typed code (browsersignin.go); present on a Teams
-	// server only.
+	// company login by a typed code (browsersignin.go).
 	CodeSignIn *bool `json:"codeSignIn,omitempty"`
 	// DomainChanges is the last week's moves of this server's address,
 	// oldest first, worded for an administrator.
@@ -74,14 +71,11 @@ func (h *handler) settings() serverSettingsOut {
 	out := settingsOut(h.updates.Facts())
 	out.WebApp = h.webAppSettings()
 	out.DesktopSignIn = h.desktopSignInOn()
-	out.Teams = h.teamsOnNow()
-	if out.Teams {
-		if ids, err := h.db.DefaultGroups(); err == nil {
-			out.DefaultGroups = &ids
-		}
-		code := h.codeSignInOn()
-		out.CodeSignIn = &code
+	if ids, err := h.db.DefaultGroups(); err == nil {
+		out.DefaultGroups = &ids
 	}
+	code := h.codeSignInOn()
+	out.CodeSignIn = &code
 	_, out.RequireTwoFactor = h.requireTwoFactorSince()
 	if changes, err := h.db.DomainChanges(time.Now()); err == nil {
 		for _, c := range changes {
@@ -97,16 +91,15 @@ func (h *handler) serverSettings(w http.ResponseWriter, r *http.Request) {
 
 // patchServerSettings turns automatic updates, the web client, signing
 // computers in by phone and requiring a second factor of every account on
-// or off, and on a Teams server chooses the default groups of new accounts
-// and turns sign-in by typed code on or off; at least one is named. Every
+// or off, chooses the default groups of new accounts and turns sign-in by
+// typed code on or off; at least one is named. Every
 // request takes the caller's step-up (currentPassword, and totp when the
 // account has a second factor), which must verify as the caller's own
 // before any switch moves: without it the answer is 403 step-up-required.
 // Automatic updates are refused where the box cannot install on its own
-// (Unsupported), default groups and sign-in by typed code on a server not
-// set up for Teams (409 teams-off), and default groups naming a group that
-// does not exist (404 not-found), before the step-up is checked, so the
-// refusal spends no code; the other switches move on every box.
+// (Unsupported), and default groups naming a group that does not exist
+// (404 not-found), before the step-up is checked, so the refusal spends no
+// code; the other switches move on every box.
 func (h *handler) patchServerSettings(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		AutoUpdate       *bool `json:"autoUpdate"`
@@ -138,18 +131,10 @@ func (h *handler) patchServerSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	var defaults []string
 	if in.DefaultGroups != nil {
-		if !h.teamsOnNow() {
-			writeRefusal(w, errTeamsOffGroups)
-			return
-		}
 		if defaults, err = h.groupIDs(*in.DefaultGroups); err != nil {
 			writeRefusal(w, err)
 			return
 		}
-	}
-	if in.CodeSignIn != nil && !h.teamsOnNow() {
-		writeRefusal(w, errTeamsOffCodeSignIn)
-		return
 	}
 	if !h.requireCurrentPasswordAndCode(w, r, in.CurrentPassword, in.TOTP) {
 		return

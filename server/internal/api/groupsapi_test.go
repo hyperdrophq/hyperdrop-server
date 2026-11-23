@@ -119,25 +119,6 @@ func TestGroupsAreAdminOnly(t *testing.T) {
 	}
 }
 
-// On a simple server none of the group routes exists, whoever asks.
-func TestGroupRoutesAreOffOnASimpleServer(t *testing.T) {
-	h, b := newTestAPIBackend(t)
-	alice := seedUser(t, b.DB, "alice")
-	for _, c := range []struct{ method, path, body string }{
-		{"GET", "/api/groups", ""},
-		{"POST", "/api/groups", `{"name":"Sales"}`},
-		{"GET", "/api/groups/abcdef0123456789", ""},
-		{"PATCH", "/api/groups/abcdef0123456789", `{"name":"Sales"}`},
-		{"DELETE", "/api/groups/abcdef0123456789", ""},
-		{"PUT", "/api/groups/everyone/members/alice", ""},
-		{"DELETE", "/api/groups/everyone/members/alice", ""},
-	} {
-		for who, tok := range map[string]string{"an admin": testToken, "a user": alice} {
-			wantCode(t, c.method+" "+c.path+" by "+who, doReq(t, h, c.method, c.path, tok, c.body), http.StatusNotFound, "teams-off")
-		}
-	}
-}
-
 // An administrator creates a group (a name another group holds, ignoring
 // case, is refused), reads the list with member counts and one group with
 // its members, renames it and deletes it; an id that cannot be a group's is
@@ -207,7 +188,6 @@ func TestEveryGroupAnswerNamesTheCountMemberCount(t *testing.T) {
 	}{
 		{"the list", "GET", "/api/groups", "", false},
 		{"a rename", "PATCH", "/api/groups/" + made.ID, `{"name":"Sales team"}`, false},
-		{"the Everyone switch", "PATCH", "/api/groups/everyone", `{"enabled":true}`, false},
 		{"the single read", "GET", "/api/groups/" + p.ops.ID, "", true},
 	} {
 		rec := p.do(t, c.method, c.url, "admin", c.body)
@@ -221,32 +201,36 @@ func TestEveryGroupAnswerNamesTheCountMemberCount(t *testing.T) {
 	}
 }
 
-// The switch is only on Everyone, which can be neither renamed nor deleted.
-func TestEveryoneSwitchOnlyOnEveryone(t *testing.T) {
+// Everyone has no switch: a PATCH naming "enabled" is 400 invalid naming the
+// field, on Everyone and on any other group. Everyone is on, holds every
+// account, and can be neither renamed, deleted nor left.
+func TestEveryoneHasNoSwitch(t *testing.T) {
 	p := newPeopleFix(t)
-	wantCode(t, "a switch on a made group", p.do(t, "PATCH", "/api/groups/"+p.design.ID, "admin", `{"enabled":false}`), http.StatusBadRequest, "invalid")
-	if g := readGroup(t, p, p.design.ID, ""); !g.Enabled {
-		t.Fatal("a refused switch turned the group off")
+	for _, id := range []string{"everyone", p.design.ID} {
+		rec := p.do(t, "PATCH", "/api/groups/"+id, "admin", `{"enabled":false}`)
+		wantCode(t, "a switch on "+id, rec, http.StatusBadRequest, "invalid")
+		if !strings.Contains(rec.Body.String(), `this server does not know the field \"enabled\"`) {
+			t.Fatalf("the refusal of a switch on %s: %s", id, rec.Body)
+		}
+	}
+	accounts, err := p.f.db.Users()
+	if err != nil {
+		t.Fatal(err)
 	}
 	every := readGroup(t, p, "everyone", "")
-	if every.Builtin != "everyone" || every.Name != "Everyone" || every.Enabled {
-		t.Fatalf("Everyone as a Teams server without it switched on reads %+v", every.groupJSON)
-	}
-	if rec := p.do(t, "PATCH", "/api/groups/everyone", "admin", `{"enabled":true}`); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"enabled":true`) {
-		t.Fatalf("switching Everyone on = %d %s", rec.Code, rec.Body)
-	}
-	if g, _ := p.f.db.Group("everyone"); !g.Enabled {
-		t.Fatal("Everyone is still off")
-	}
-	if rec := p.do(t, "PATCH", "/api/groups/everyone", "admin", `{"enabled":false}`); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"enabled":false`) {
-		t.Fatalf("switching Everyone off = %d %s", rec.Code, rec.Body)
+	if every.Builtin != "everyone" || every.Name != "Everyone" || !every.Enabled || every.MemberCount != len(accounts) {
+		t.Fatalf("Everyone reads %+v, want on with all %d accounts", every.groupJSON, len(accounts))
 	}
 	wantCode(t, "renaming Everyone", p.do(t, "PATCH", "/api/groups/everyone", "admin", `{"name":"All"}`), http.StatusConflict, "builtin-group")
-	wantCode(t, "renaming Everyone while switching it", p.do(t, "PATCH", "/api/groups/everyone", "admin", `{"name":"All","enabled":true}`), http.StatusConflict, "builtin-group")
-	if g, _ := p.f.db.Group("everyone"); g.Enabled || g.Name != "Everyone" {
+	if g, _ := p.f.db.Group("everyone"); !g.Enabled || g.Name != "Everyone" {
 		t.Fatalf("a refused rename changed Everyone: %+v", g)
 	}
 	wantCode(t, "deleting Everyone", p.do(t, "DELETE", "/api/groups/everyone", "admin", ""), http.StatusConflict, "builtin-group")
+	rec := p.do(t, "DELETE", "/api/groups/everyone/members/bob", "admin", "")
+	wantCode(t, "taking bob out of Everyone", rec, http.StatusConflict, "builtin-group")
+	if !strings.Contains(rec.Body.String(), "The Everyone group holds every account: it can't be renamed, deleted or left.") {
+		t.Fatalf("the refusal of a member's removal: %s", rec.Body)
+	}
 }
 
 // Members are added and removed by account name; unknown accounts are
@@ -369,10 +353,17 @@ func userGroups(t *testing.T, p *peopleFix, name string) []string {
 	return ids
 }
 
+// withEveryone is ids with Everyone, sorted as userGroups answers.
+func withEveryone(ids ...string) []string {
+	out := append(slices.Clone(ids), metadb.EveryoneID)
+	slices.Sort(out)
+	return out
+}
+
 // The users form picks groups: create and edit take "groups" (exactly the
-// account's groups, replacing the defaults), the admin's account answers
-// list them, a field naming no group is the ordinary not-found, and on a
-// simple server the field is refused.
+// account's groups besides Everyone, which it always keeps, replacing the
+// defaults), the admin's account answers list them, and a field naming no
+// group is the ordinary not-found.
 func TestAUserFormSetsGroups(t *testing.T) {
 	p := newPeopleFix(t)
 	rec := p.do(t, "POST", "/api/users", "admin", `{"username":"frank","quotaBytes":0,"groups":["`+p.ops.ID+`"]}`)
@@ -385,8 +376,9 @@ func TestAUserFormSetsGroups(t *testing.T) {
 		} `json:"user"`
 	}
 	unmarshal(t, rec, &made)
-	if !slices.Equal(made.User.Groups, []string{p.ops.ID}) || !slices.Equal(userGroups(t, p, "frank"), []string{p.ops.ID}) {
-		t.Fatalf("frank's groups = %v in the answer, %v stored; want Ops only, not Everyone", made.User.Groups, userGroups(t, p, "frank"))
+	slices.Sort(made.User.Groups)
+	if !slices.Equal(made.User.Groups, withEveryone(p.ops.ID)) || !slices.Equal(userGroups(t, p, "frank"), withEveryone(p.ops.ID)) {
+		t.Fatalf("frank's groups = %v in the answer, %v stored; want Ops and Everyone", made.User.Groups, userGroups(t, p, "frank"))
 	}
 	var by string
 	if err := groupsRaw(t, p.f.dir).QueryRow(`SELECT added_by FROM group_members WHERE group_id = ? AND username = 'frank'`, p.ops.ID).Scan(&by); err != nil || by != metadb.DefaultAdminName {
@@ -399,20 +391,20 @@ func TestAUserFormSetsGroups(t *testing.T) {
 	if rec := edit(`{"groups":["` + p.design.ID + `","` + p.design.ID + `","everyone"]}`); rec.Code != http.StatusOK {
 		t.Fatalf("edit = %d %s", rec.Code, rec.Body)
 	}
-	if got := userGroups(t, p, "frank"); !slices.Equal(got, []string{p.design.ID, "everyone"}) && !slices.Equal(got, []string{"everyone", p.design.ID}) {
+	if got := userGroups(t, p, "frank"); !slices.Equal(got, withEveryone(p.design.ID)) {
 		t.Fatalf("frank's groups after the edit = %v", got)
 	}
 	if err := groupsRaw(t, p.f.dir).QueryRow(`SELECT added_by FROM group_members WHERE group_id = ? AND username = 'frank'`, p.design.ID).Scan(&by); err != nil || by != metadb.DefaultAdminName {
 		t.Fatalf("frank's Design membership was added by %q, %v", by, err)
 	}
-	if rec := edit(`{"groups":[]}`); rec.Code != http.StatusOK || len(userGroups(t, p, "frank")) != 0 {
+	if rec := edit(`{"groups":[]}`); rec.Code != http.StatusOK || !slices.Equal(userGroups(t, p, "frank"), withEveryone()) {
 		t.Fatalf("emptying the groups = %d %s, groups %v", rec.Code, rec.Body, userGroups(t, p, "frank"))
 	}
 	if rec := edit(`{"noEmbed":true}`); rec.Code != http.StatusOK {
 		t.Fatalf("an edit without groups = %d %s", rec.Code, rec.Body)
 	}
 	edit(`{"groups":["` + p.ops.ID + `"]}`)
-	if rec := edit(`{"noEmbed":false}`); rec.Code != http.StatusOK || !slices.Equal(userGroups(t, p, "frank"), []string{p.ops.ID}) {
+	if rec := edit(`{"noEmbed":false}`); rec.Code != http.StatusOK || !slices.Equal(userGroups(t, p, "frank"), withEveryone(p.ops.ID)) {
 		t.Fatalf("an edit that names no groups moved them: %v", userGroups(t, p, "frank"))
 	}
 	var one struct {
@@ -423,7 +415,7 @@ func TestAUserFormSetsGroups(t *testing.T) {
 	} else {
 		unmarshal(t, rec, &one)
 	}
-	if !slices.Equal(one.Groups, []string{p.ops.ID}) {
+	if slices.Sort(one.Groups); !slices.Equal(one.Groups, withEveryone(p.ops.ID)) {
 		t.Fatalf("GET /api/users/frank groups = %v", one.Groups)
 	}
 	var list struct {
@@ -434,7 +426,8 @@ func TestAUserFormSetsGroups(t *testing.T) {
 	}
 	unmarshal(t, p.do(t, "GET", "/api/users", "admin", ""), &list)
 	for _, u := range list.Users {
-		if want := userGroups(t, p, u.Username); !slices.Equal(u.Groups, want) && !(len(u.Groups) == 0 && len(want) == 0) {
+		slices.Sort(u.Groups)
+		if want := userGroups(t, p, u.Username); !slices.Equal(u.Groups, want) {
 			t.Errorf("the list gives %s groups %v, stored %v", u.Username, u.Groups, want)
 		}
 	}
@@ -451,7 +444,7 @@ func TestAUserFormSetsGroups(t *testing.T) {
 	if _, err := p.f.db.User("gina"); err == nil {
 		t.Fatal("a refused create made the account")
 	}
-	if !slices.Equal(userGroups(t, p, "frank"), []string{p.ops.ID}) {
+	if !slices.Equal(userGroups(t, p, "frank"), withEveryone(p.ops.ID)) {
 		t.Fatalf("a refused edit changed frank's groups: %v", userGroups(t, p, "frank"))
 	}
 
@@ -467,26 +460,35 @@ func TestAUserFormSetsGroups(t *testing.T) {
 	}
 }
 
-// With Teams off the field is refused on create and edit, and the routes
-// themselves stay.
-func TestAUserFormRefusesGroupsOnASimpleServer(t *testing.T) {
+// On a fresh server a create and an edit take groups, and an account stays
+// in Everyone whatever list it is given; the user list names its groups.
+func TestAUserFormKeepsEveryoneWhateverTheGroups(t *testing.T) {
 	h, b := newTestAPIBackend(t)
 	seedUser(t, b.DB, "alice")
-	wantCode(t, "a create with groups", doReq(t, h, "POST", "/api/users", testToken, `{"username":"bob","quotaBytes":0,"groups":["everyone"]}`), http.StatusConflict, "teams-off")
-	wantCode(t, "an edit with groups", doReq(t, h, "PATCH", "/api/users/alice", testToken, `{"groups":[]}`), http.StatusConflict, "teams-off")
-	if _, err := b.DB.User("bob"); err == nil {
-		t.Fatal("a refused create made the account")
+	groupsOf := func(name string) []string {
+		t.Helper()
+		var out struct{ Groups []string }
+		unmarshal(t, doReq(t, h, "GET", "/api/users/"+name, testToken, ""), &out)
+		return out.Groups
 	}
-	if rec := doReq(t, h, "POST", "/api/users", testToken, `{"username":"bob","quotaBytes":0}`); rec.Code != http.StatusCreated || strings.Contains(rec.Body.String(), `"groups"`) {
-		t.Fatalf("a create without groups = %d %s", rec.Code, rec.Body)
+	if rec := doReq(t, h, "POST", "/api/users", testToken, `{"username":"bob","quotaBytes":0,"groups":[]}`); rec.Code != http.StatusCreated {
+		t.Fatalf("a create with no groups = %d %s", rec.Code, rec.Body)
 	}
-	if rec := doReq(t, h, "GET", "/api/users", testToken, ""); strings.Contains(rec.Body.String(), `"groups"`) {
-		t.Fatalf("the user list names groups on a simple server: %s", rec.Body)
+	if rec := doReq(t, h, "PATCH", "/api/users/alice", testToken, `{"groups":[]}`); rec.Code != http.StatusOK {
+		t.Fatalf("an edit to no groups = %d %s", rec.Code, rec.Body)
+	}
+	for _, name := range []string{"alice", "bob"} {
+		if got := groupsOf(name); !slices.Equal(got, []string{metadb.EveryoneID}) {
+			t.Fatalf("%s's groups = %v, want Everyone alone", name, got)
+		}
+	}
+	if rec := doReq(t, h, "GET", "/api/users", testToken, ""); !strings.Contains(rec.Body.String(), `"groups":["everyone"]`) {
+		t.Fatalf("the user list names no groups: %s", rec.Body)
 	}
 }
 
 // PATCH /api/server/settings takes the default groups of an account an
-// administrator creates; GET shows them on a Teams server.
+// administrator creates; GET shows them.
 func TestDefaultGroupsSetting(t *testing.T) {
 	p := newPeopleFix(t)
 	settings := func() []string {
@@ -501,12 +503,12 @@ func TestDefaultGroupsSetting(t *testing.T) {
 		}
 		return *out.DefaultGroups
 	}
-	if got := settings(); !slices.Equal(got, []string{"everyone"}) {
-		t.Fatalf("the default before any choice = %v", got)
+	if got := settings(); len(got) != 0 {
+		t.Fatalf("the default before any choice = %v, want none besides Everyone", got)
 	}
 	wantCode(t, "a group that does not exist", p.do(t, "PATCH", "/api/server/settings", "admin", `{"defaultGroups":["abcdef0123456789"]}`), http.StatusNotFound, "not-found")
 	wantCode(t, "an id that cannot be a group's", p.do(t, "PATCH", "/api/server/settings", "admin", `{"defaultGroups":["../x"]}`), http.StatusNotFound, "not-found")
-	if got := settings(); !slices.Equal(got, []string{"everyone"}) {
+	if got := settings(); len(got) != 0 {
 		t.Fatalf("a refused change moved the default to %v", got)
 	}
 	g1 := p.design.ID
@@ -516,8 +518,8 @@ func TestDefaultGroupsSetting(t *testing.T) {
 	if rec := p.do(t, "POST", "/api/users", "admin", `{"username":"frank","quotaBytes":0}`); rec.Code != http.StatusCreated {
 		t.Fatalf("create = %d %s", rec.Code, rec.Body)
 	}
-	if got := userGroups(t, p, "frank"); !slices.Equal(got, []string{g1}) {
-		t.Fatalf("a new account joined %v, want only the default %s", got, g1)
+	if got := userGroups(t, p, "frank"); !slices.Equal(got, withEveryone(g1)) {
+		t.Fatalf("a new account joined %v, want the default %s and Everyone", got, g1)
 	}
 	if rec := p.do(t, "PATCH", "/api/server/settings", "admin", `{"defaultGroups":[]}`); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"defaultGroups":[]`) {
 		t.Fatalf("setting no default = %d %s", rec.Code, rec.Body)
@@ -542,15 +544,6 @@ func TestDefaultGroupsSetting(t *testing.T) {
 	}
 }
 
-// On a simple server the setting is refused and not shown.
-func TestDefaultGroupsSettingOnASimpleServer(t *testing.T) {
-	h, _ := newTestAPIBackend(t)
-	wantCode(t, "the setting", doReq(t, h, "PATCH", "/api/server/settings", testToken, `{"defaultGroups":[]}`), http.StatusConflict, "teams-off")
-	if rec := doReq(t, h, "GET", "/api/server/settings", testToken, ""); strings.Contains(rec.Body.String(), "defaultGroups") {
-		t.Fatalf("the settings name default groups on a simple server: %s", rec.Body)
-	}
-}
-
 // A company login's own default groups: PATCH /api/login-providers/{id}
 // takes them, the provider answer names them, and an account the login
 // creates joins them.
@@ -569,8 +562,8 @@ func TestProviderDefaultGroups(t *testing.T) {
 		}
 		return *out.DefaultGroups
 	}
-	if got := read(); !slices.Equal(got, []string{"everyone"}) {
-		t.Fatalf("the default before any choice = %v", got)
+	if got := read(); len(got) != 0 {
+		t.Fatalf("the default before any choice = %v, want none besides Everyone", got)
 	}
 	wantCode(t, "a group that does not exist", p.do(t, "PATCH", path, "admin", `{"defaultGroups":["abcdef0123456789"]}`), http.StatusNotFound, "not-found")
 	wantCode(t, "an id that cannot be a group's", p.do(t, "PATCH", path, "admin", `{"defaultGroups":["a b"]}`), http.StatusNotFound, "not-found")
@@ -592,8 +585,8 @@ func TestProviderDefaultGroups(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the account the sign-in made: %v", err)
 	}
-	if got := userGroups(t, p, made.Username); len(got) != 2 || !slices.Contains(got, p.design.ID) || !slices.Contains(got, p.ops.ID) {
-		t.Fatalf("an account the login created joined %v, want Design and Ops", got)
+	if got := userGroups(t, p, made.Username); !slices.Equal(got, withEveryone(p.design.ID, p.ops.ID)) {
+		t.Fatalf("an account the login created joined %v, want Design, Ops and Everyone", got)
 	}
 	wantCode(t, "a change naming nothing", p.do(t, "PATCH", path, "admin", `{}`), http.StatusBadRequest, "invalid")
 	p.do(t, "DELETE", "/api/groups/"+p.ops.ID, "admin", "")
@@ -602,38 +595,5 @@ func TestProviderDefaultGroups(t *testing.T) {
 	}
 	if rec := p.do(t, "PATCH", path, "admin", `{"defaultGroups":[]}`); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"defaultGroups":[]`) {
 		t.Fatalf("setting none = %d %s", rec.Code, rec.Body)
-	}
-}
-
-// With Teams off a company login's default groups are neither shown nor
-// accepted, as the server's own setting is not: the provider routes answer
-// teams-off, and the provider answer and its PATCH hold the same rule
-// themselves.
-func TestProviderDefaultGroupsNeedTeams(t *testing.T) {
-	p := newPeopleFix(t)
-	if _, err := p.f.db.SetProviderEnabled(p.login, false); err != nil {
-		t.Fatal(err)
-	}
-	if err := p.f.db.TurnTeamsOff(time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	path := "/api/login-providers/" + p.login
-	wantCode(t, "the provider with Teams off", p.do(t, "GET", path, "admin", ""), http.StatusNotFound, "teams-off")
-	wantCode(t, "default groups with Teams off", p.do(t, "PATCH", path, "admin", `{"defaultGroups":[]}`), http.StatusNotFound, "teams-off")
-
-	call := func(method, body string, handle func(http.ResponseWriter, *http.Request)) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(method, path, strings.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		req.SetPathValue("id", p.login)
-		rec := httptest.NewRecorder()
-		handle(rec, req)
-		return rec
-	}
-	if rec := call("GET", "", p.f.hd.getLoginProvider); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "defaultGroups") {
-		t.Fatalf("the provider answer with Teams off = %d %s; want no defaultGroups", rec.Code, rec.Body)
-	}
-	wantCode(t, "the PATCH handler with Teams off", call("PATCH", `{"defaultGroups":[]}`, p.f.hd.patchLoginProvider), http.StatusConflict, "teams-off")
-	if got, err := p.f.db.LoginProvider(p.login); err != nil || !slices.Equal(got.DefaultGroups, []string{metadb.EveryoneID}) {
-		t.Fatalf("the refused change stored %v, %v", got.DefaultGroups, err)
 	}
 }

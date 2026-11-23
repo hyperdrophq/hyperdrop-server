@@ -42,10 +42,9 @@ import (
 // the two fixed templates: nothing a caller sends is a redirect target.
 //
 // Requests live in memory only (browserSignIns), never in the database, so
-// a restart forgets every one and the app starts again. The routes exist
-// only on a Teams server and answer installed apps alone: they refuse
-// anything a browser sends (an Origin, a Sec-Fetch-Site, the web client's
-// header). The id, the poll secret and the proof are 32 random bytes each;
+// a restart forgets every one and the app starts again. The routes answer
+// installed apps alone: they refuse anything a browser sends (an Origin, a
+// Sec-Fetch-Site, the web client's header). The id, the poll secret and the proof are 32 random bytes each;
 // the poll secret, the proof and the code are kept as their hashes and
 // compared in constant time, and none of them is ever logged.
 
@@ -478,7 +477,6 @@ var (
 		"This sign-in ran out of time, or was cancelled in the browser. Start it again.")
 	errCodeSignInOff = refuse(http.StatusForbidden, "code-sign-in-off",
 		"This server doesn't allow signing in by typed code. Ask your admin to turn it on in Teams, or sign in on a machine with a browser.")
-	errTeamsOffCodeSignIn = refuse(http.StatusConflict, "teams-off", "Turn Teams on before allowing sign-in by typed code.")
 )
 
 // codeSignInOn reports whether the administrator allows sign-in by typed

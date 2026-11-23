@@ -48,16 +48,16 @@ type userOut struct {
 	// or its sign-in is off).
 	Passwordless bool `json:"passwordless,omitempty"`
 	// Identities are the company logins the account signs in with, earliest
-	// bound first. The admin account routes fill it, and GET /api/me on a
-	// Teams server fills the caller's own.
+	// bound first. The admin account routes fill it, and GET /api/me fills
+	// the caller's own.
 	Identities []identityOut `json:"identities,omitempty"`
 	// Groups are the ids of the groups the account belongs to. Only the
-	// admin account routes of a Teams server fill it.
+	// admin account routes fill it.
 	Groups []string `json:"groups,omitempty"`
 	// SharedWithMe is how many shares others have shared with the account
 	// that its Shared with me lists, and PeopleSharing says the account sees
-	// someone to share with. Only GET /api/me on a Teams server sets them,
-	// each absent when zero or false.
+	// someone to share with. Only GET /api/me sets them, each absent when
+	// zero or false.
 	SharedWithMe  int  `json:"sharedWithMe,omitempty"`
 	PeopleSharing bool `json:"peopleSharing,omitempty"`
 }
@@ -416,17 +416,15 @@ func (h *handler) logout(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// me is GET /api/me, the caller's own account. On a Teams server it also
-// carries the sharing fields and the company logins the caller signs in
-// with (fillSharing, fillOwnIdentities).
+// me is GET /api/me, the caller's own account, with the sharing fields and
+// the company logins the caller signs in with (fillSharing,
+// fillOwnIdentities).
 func (h *handler) me(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
 	out := h.toUserOut(u)
 	out.TwoFactorRequired = h.twoFactorRestricted(u, h.callerToken(r))
-	if h.teamsOnNow() {
-		h.fillSharing(&out, u)
-		h.fillOwnIdentities(&out, u)
-	}
+	h.fillSharing(&out, u)
+	h.fillOwnIdentities(&out, u)
 	writeJSON(w, http.StatusOK, out)
 }
 

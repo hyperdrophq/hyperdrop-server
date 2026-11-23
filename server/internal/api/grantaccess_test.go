@@ -11,7 +11,7 @@ import (
 	"hyperdrop/server/internal/metadb"
 )
 
-// grantFix is a split Teams server where the admin owns one share holding
+// grantFix is a split server where the admin owns one share holding
 // a.txt and b.txt, shared with alice (View), and alice is signed in to the
 // web client (session).
 type grantFix struct {
@@ -25,7 +25,7 @@ type grantFix struct {
 func newGrantFix(t *testing.T, password string, linksOff bool) grantFix {
 	t.Helper()
 	f := newWebFixture(t, true)
-	if err := f.db.TurnTeamsOn(true, []string{"alice"}, metadb.DefaultAdminName, time.Now()); err != nil {
+	if err := f.db.SetWhoSeesWhom(metadb.WhoEveryone, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	g := grantFix{webFixture: f}
@@ -278,7 +278,7 @@ func TestOpenAnswersThePageWhenNothingIsNeeded(t *testing.T) {
 func TestOpenRefusesWhatItCannotOpen(t *testing.T) {
 	g := newGrantFix(t, "s3cret-share", true)
 	bob := seedUser(t, g.db, "bob")
-	if err := g.db.TurnTeamsOn(true, []string{"bob"}, metadb.DefaultAdminName, time.Now()); err != nil {
+	if err := g.db.SetWhoSeesWhom(metadb.WhoEveryone, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	bobSession := g.signInAs(t, "bob", "bob-pw")
@@ -311,33 +311,29 @@ func TestTheOwnerOpensTheirOwnLinksOffShare(t *testing.T) {
 	wantOK(t, "the owner's download", g.download(t, file), "alpha bytes")
 }
 
-// With Teams off there is no sharing with people: the open route answers
-// teams-off, and a signed-in navigation, the owner's own included, gets
-// exactly what anyone gets, with no "Shared with you in your team?" line.
-func TestOpenIsOffOnASimpleServer(t *testing.T) {
+// While sharing with people is paused a grant opens nothing: alice's open
+// is refused and her cookie meets the password form, while the owner still
+// opens their own share.
+func TestAPauseLeavesTheOpenToTheOwner(t *testing.T) {
 	g := newGrantFix(t, "s3cret-share", false)
 	app, file := g.opened(t)
-	if err := g.db.TurnTeamsOff(time.Now()); err != nil {
+	if err := g.db.PauseSharing(time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	rec := g.req(t, "POST", "/api/shares/"+g.id+"/open", g.session, "")
-	wantRefusal(t, "open on a simple server", rec, http.StatusNotFound, "teams-off")
+	wantRefusal(t, "alice's open while paused", rec, http.StatusNotFound, "not-found")
+	setsNoAccessCookie(t, "alice's open while paused", rec, g.id)
 	wantPasswordForm(t, "the share page with alice's cookie", g.sharePage(t, app))
 	wantPasswordForm(t, "the download with alice's cookie", g.download(t, file))
 
 	admin := g.signInAs(t, metadb.DefaultAdminName, testAdminPassword)
-	nav := signedNav(t, g.h, hopApp, "/share/"+g.id, admin, "none")
-	wantPasswordForm(t, "the owner's signed-in navigation", nav)
-	setsNoAccessCookie(t, "the owner's signed-in navigation", nav, g.id)
-	if strings.Contains(nav.Body.String(), "Open it in HyperDrop") {
-		t.Error("the password form on a simple server offers to open the share in HyperDrop")
+	addr, owner := g.open(t, g.id, admin)
+	if owner == nil {
+		t.Fatal("the owner's open while paused set no cookie")
 	}
-	setLinksOff(t, g.h, g.id, true)
-	off := signedNav(t, g.h, hopApp, "/share/"+g.id, admin, "none")
-	wantLinksOffPage(t, "a links-off share on a simple server", off)
-	if strings.Contains(off.Body.String(), "Open it in HyperDrop") {
-		t.Error("the links-off page on a simple server offers to open the share in HyperDrop")
-	}
+	ownerFile, _ := g.hop(t, g.id, addr)
+	wantOK(t, "the owner's page while paused", g.sharePage(t, owner), "a.txt")
+	wantOK(t, "the owner's download while paused", g.download(t, ownerFile), "alpha bytes")
 }
 
 // Review focus: a person removed from a share with it open in a browser is
@@ -384,22 +380,22 @@ func TestGroupExitStopsTheCookie(t *testing.T) {
 }
 
 // A grant cookie is checked against the present on each request, not only
-// its signature: Teams turned off ends it, and so do a grant that is gone
-// and the person's account expiring, though neither moved the share's
-// grant generation.
+// its signature: a pause on sharing with people ends it, and so do a grant
+// that is gone and the person's account expiring, though neither moved the
+// share's grant generation.
 func TestAGrantCookieIsCheckedAgainstThePresent(t *testing.T) {
 	g := newGrantFix(t, "", true)
 	app, file := g.opened(t)
-	if err := g.db.TurnTeamsOff(time.Now()); err != nil {
+	if err := g.db.PauseSharing(time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	wantLinksOffPage(t, "the page with Teams off", g.sharePage(t, app))
-	wantLinksOffPage(t, "the file with Teams off", g.download(t, file))
-	if err := g.db.TurnTeamsOn(true, []string{"alice"}, metadb.DefaultAdminName, time.Now()); err != nil {
+	wantLinksOffPage(t, "the page while paused", g.sharePage(t, app))
+	wantLinksOffPage(t, "the file while paused", g.download(t, file))
+	if err := g.db.ResumeSharing(time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	app, file = g.opened(t)
-	wantOK(t, "the page with Teams on again", g.sharePage(t, app), "a.txt")
+	wantOK(t, "the page after Resume", g.sharePage(t, app), "a.txt")
 
 	// A grant gone without the share's generation moving (a row deleted by
 	// hand) is met by the access rule itself.

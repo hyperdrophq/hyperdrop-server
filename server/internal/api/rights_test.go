@@ -29,10 +29,11 @@ var rightsCallers = map[string]string{
 	callerOwner: "alice", callerViewer: "vera", callerHolder: "hank", callerOther: "olga", callerStranger: "sam",
 }
 
-// rightsFix is a Teams server where alice owns every share a test makes
-// (share), vera holds View on each and hank the switches holder; olga holds
-// the switches other when it is set; sam is in Everyone and holds nothing.
-// With off, Teams is turned off once each share is granted.
+// rightsFix is a server where everyone sees everyone and alice owns every
+// share a test makes (share), vera holds View on each and hank the switches
+// holder; olga holds the switches other when it is set; sam is in Everyone
+// and holds nothing. With paused, sharing with people is paused once each
+// share is granted.
 type rightsFix struct {
 	h      http.Handler
 	b      Backend
@@ -40,7 +41,7 @@ type rightsFix struct {
 	tok    map[string]string
 	holder metadb.Rights
 	other  *metadb.Rights
-	off    bool
+	paused bool
 }
 
 func newRightsFix(t *testing.T, holder metadb.Rights) *rightsFix {
@@ -49,12 +50,10 @@ func newRightsFix(t *testing.T, holder metadb.Rights) *rightsFix {
 	b := testBackendAt(t, dir)
 	f := &rightsFix{h: New(b, "2.0.0", testDomain(t), nil), b: b, dir: dir,
 		tok: map[string]string{}, holder: holder}
-	var names []string
 	for caller, name := range rightsCallers {
 		f.tok[caller] = seedUser(t, b.DB, name)
-		names = append(names, name)
 	}
-	if err := b.DB.TurnTeamsOn(true, names, metadb.DefaultAdminName, time.Now()); err != nil {
+	if err := b.DB.SetWhoSeesWhom(metadb.WhoEveryone, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	return f
@@ -99,8 +98,8 @@ func (f *rightsFix) trip(t *testing.T) (string, string) {
 // olga the other switches on id.
 func (f *rightsFix) grant(t *testing.T, id string) {
 	t.Helper()
-	if f.off {
-		if err := f.b.DB.TurnTeamsOn(true, nil, metadb.DefaultAdminName, time.Now()); err != nil {
+	if f.paused {
+		if err := f.b.DB.ResumeSharing(time.Now()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -120,8 +119,8 @@ func (f *rightsFix) grant(t *testing.T, id string) {
 			t.Fatalf("grant %s on %s: %s", r.Name, id, r.Outcome)
 		}
 	}
-	if f.off {
-		if err := f.b.DB.TurnTeamsOff(time.Now()); err != nil {
+	if f.paused {
+		if err := f.b.DB.PauseSharing(time.Now()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -380,21 +379,21 @@ func TestEveryShareRouteNamesItsRight(t *testing.T) {
 	}
 }
 
-// With Teams off a grant gives nothing: every share route answers the
-// grantee holding the row's switch the 404 an unknown share gets, and its
-// owner as ever.
-func TestTeamsOffLeavesEveryShareRouteToItsOwner(t *testing.T) {
+// While sharing with people is paused a grant gives nothing: every share
+// route answers the grantee holding the row's switch the 404 an unknown share
+// gets, and its owner as ever.
+func TestAPauseLeavesEveryShareRouteToItsOwner(t *testing.T) {
 	for _, row := range shareRouteRows(t) {
 		t.Run(row.route, func(t *testing.T) {
 			for _, caller := range []string{callerOwner, callerHolder} {
 				f := newRightsFix(t, holderRights(row.right))
-				f.off = true
+				f.paused = true
 				got := row.run(t, f, f.tok[caller])
 				if caller == callerOwner && !got.ok() {
-					t.Fatalf("owner with Teams off = %d %s, want 2xx", got.status, got.body)
+					t.Fatalf("owner while paused = %d %s, want 2xx", got.status, got.body)
 				}
 				if caller == callerHolder && (got.status != http.StatusNotFound || got.code != "not-found") {
-					t.Fatalf("grantee with Teams off = %d %s, want 404 not-found", got.status, got.body)
+					t.Fatalf("grantee while paused = %d %s, want 404 not-found", got.status, got.body)
 				}
 			}
 		})

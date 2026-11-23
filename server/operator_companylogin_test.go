@@ -38,7 +38,7 @@ func companyVolume(t *testing.T) (string, *metadb.DB) {
 		t.Fatal(err)
 	}
 	// The login is on, so the account bound to it holds no password.
-	if err := db.TurnTeamsOn(true, nil, "dana", now); err != nil {
+	if err := db.SetWhoSeesWhom(metadb.WhoEveryone, now); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.SetProviderEnabled(p.ID, true); err != nil {

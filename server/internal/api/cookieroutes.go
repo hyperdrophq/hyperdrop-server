@@ -130,7 +130,6 @@ var cookieRoutes = map[string]cookieClass{
 	"POST /api/server/update/latest": cookieJSON,
 	"GET /api/server/settings":       cookieJSON,
 	"PATCH /api/server/settings":     cookieJSON,
-	"POST /api/server/teams":         cookieJSON,
 	"PUT /api/server/web":            cookieNever,
 
 	"POST /api/shares":        cookieJSON,

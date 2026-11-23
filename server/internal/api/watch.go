@@ -62,9 +62,7 @@ const (
 // caller's in the feed answers `sharedSeen` instead when it looked past the
 // cursor sent: the cursor up to which the feed holds nothing for the caller,
 // which it sends as `shared` next, so the next wait reads only the rows
-// written after it. It is followed only while Teams is on: one
-// setting read per request, none per wake, and nothing held per waiter but
-// the cursor.
+// written after it. Following it holds nothing per waiter but the cursor.
 func (h *handler) watchShares(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
 	// The key is the authenticated account, never request input: it keys a
@@ -81,7 +79,7 @@ func (h *handler) watchShares(w http.ResponseWriter, r *http.Request) {
 	since, progress := q.Get("since"), q.Get("progress")
 	follow := since == "" || q.Has("progress")
 	var grants *grantFollow
-	if q.Has("shared") && h.teamsOnNow() {
+	if q.Has("shared") {
 		grants = &grantFollow{since: q.Get("shared")}
 		if grants.since == "" {
 			head, err := h.db.GrantCursor()

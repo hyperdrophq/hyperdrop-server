@@ -41,12 +41,10 @@ func (h *handler) listUsers(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	var groups map[string][]string
-	if h.teamsOnNow() {
-		if groups, err = h.db.GroupIDsByAccount(); err != nil {
-			writeRefusal(w, err)
-			return
-		}
+	groups, err := h.db.GroupIDsByAccount()
+	if err != nil {
+		writeRefusal(w, err)
+		return
 	}
 	out := make([]userOut, 0, len(list))
 	for _, u := range list {
@@ -86,8 +84,8 @@ type userSettingsReq struct {
 	// causes on the account's existing linked shares; without it such an
 	// edit is refused 409 revokes-shares with the list of what would be lost.
 	ConfirmRevoke bool `json:"confirmRevoke"`
-	// Groups sets the account's groups to exactly these ids; on a create it
-	// replaces the default groups. Refused 409 teams-off on a simple server.
+	// Groups sets the account's groups to exactly these ids, Everyone kept;
+	// on a create it replaces the default groups.
 	Groups *[]string `json:"groups"`
 }
 
@@ -562,13 +560,13 @@ type userShareOut struct {
 }
 
 // userShares is GET /api/users/{name}/shares?limit=&after=, an
-// administrator's read on a Teams server: a page of the account's shares,
-// Receive Inboxes included, newest first, each its id, name, committed bytes
-// and whether it is an inbox or shows a server folder, which is what
-// handing them to someone else needs (POST /api/shares/{id}/owner, one call
-// per share). limit is the owner's listing's (default 500, at most 2,000;
-// an unusable value is ignored), after the previous page's nextCursor (400
-// invalid cursor for anything else). An account that does not exist is 404
+// administrator's read: a page of the account's shares, Receive Inboxes
+// included, newest first, each its id, name, committed bytes and whether it
+// is an inbox or shows a server folder, which is what handing them to someone
+// else needs (POST /api/shares/{id}/owner, one call per share). limit is the
+// owner's listing's (default 500, at most 2,000; an unusable value is
+// ignored), after the previous page's nextCursor (400 invalid cursor for
+// anything else). An account that does not exist is 404
 // user-not-found.
 func (h *handler) userShares(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")

@@ -14,8 +14,8 @@ import (
 	"hyperdrop/server/internal/shareid"
 )
 
-// Sharing with people, on a Teams server: whom a person may pick, who a
-// share is shared with and the changes to that, and the share's history.
+// Sharing with people: whom a person may pick, who a share is shared with
+// and the changes to that, and the share's history.
 //
 // Nothing here tells a caller about a person or group they do not see. The
 // picker answers only those they see (metadb.People); an add names an

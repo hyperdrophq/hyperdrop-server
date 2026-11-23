@@ -441,16 +441,6 @@ func TestTheConfirmNeedsSameOrigin(t *testing.T) {
 	s.yes(t, cookie, `{"approve":true}`)
 }
 
-func TestTheConfirmRoutesAnswerTeamsOffOnASimpleServer(t *testing.T) {
-	f := newWebFixture(t, true)
-	for _, c := range []struct{ method, path, body string }{
-		{"GET", "/api/web/login/device", ""},
-		{"POST", "/api/web/login/device-confirm", `{"approve":true}`},
-	} {
-		wantRefusal(t, c.method+" "+c.path, f.req(t, c.method, c.path, "", c.body), http.StatusNotFound, "teams-off")
-	}
-}
-
 func TestTheConfirmReadsItsBodyStrictly(t *testing.T) {
 	s := boundSlackFlow(t)
 	req := newBrowserSignIn(t, s, loopbackReturn)

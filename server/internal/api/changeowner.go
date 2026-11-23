@@ -29,10 +29,10 @@ var errNoNewOwner = refuse(http.StatusNotFound, "not-found", "There is no one by
 var errRevokedSource = refuse(http.StatusConflict, "not-allowed",
 	"This share points at a server folder that was taken away from you. Ask an admin to hand it over.")
 
-// changeOwner is POST /api/shares/{id}/owner {"username"}, on a Teams
-// server: the share's owner, or an administrator (a web session elevated),
-// gives the share to another account, which must be able to sign in and be
-// one the caller sees (an administrator sees every account).
+// changeOwner is POST /api/shares/{id}/owner {"username"}: the share's
+// owner, or an administrator (a web session elevated), gives the share to
+// another account, which must be able to sign in and be one the caller sees
+// (an administrator sees every account).
 //
 // The refusals, in order, each before anything is held: a body that is not
 // {"username"} (400 invalid); a share the caller does not view, or a live

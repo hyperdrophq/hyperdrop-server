@@ -97,9 +97,7 @@ func muxRegistrations(t *testing.T) []muxRegistration {
 }
 
 // gateOf is the gate a handler expression is wrapped in: the method name of
-// a call on h (h.auth, h.read). h.teamsOn(inner) is read through to inner, so
-// a Teams-only route keeps the gate of its own handler; a handler that is no
-// call on h has none.
+// a call on h (h.auth, h.read); a handler that is no call on h has none.
 func gateOf(e ast.Expr) string {
 	call, ok := e.(*ast.CallExpr)
 	if !ok {
@@ -112,9 +110,6 @@ func gateOf(e ast.Expr) string {
 	recv, ok := gs.X.(*ast.Ident)
 	if !ok || recv.Name != "h" {
 		return ""
-	}
-	if gs.Sel.Name == "teamsOn" && len(call.Args) == 1 {
-		return gateOf(call.Args[0])
 	}
 	return gs.Sel.Name
 }
@@ -151,27 +146,4 @@ func authenticatedRoutes(t *testing.T) []registeredRoute {
 
 func TestEveryRouteRegistrationIsReadable(t *testing.T) {
 	muxRegistrations(t)
-}
-
-func TestTheParserReadsThroughTheTeamsGate(t *testing.T) {
-	for src, want := range map[string]string{
-		`h.teamsOn(h.admin(h.x))`:           "admin",
-		`h.teamsOn(h.auth(h.x))`:            "auth",
-		`h.teamsOn(http.HandlerFunc(h.x))`:  "",
-		`h.admin(h.x)`:                      "admin",
-		`h.teamsOn(h.teamsOn(h.read(h.x)))`: "read",
-		`http.HandlerFunc(h.x)`:             "",
-	} {
-		e, err := parser.ParseExpr(src)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got := gateOf(e)
-		if got != want {
-			t.Errorf("gateOf(%s) = %q, want %q", src, got, want)
-		}
-		if isAuth := slices.Contains(authGates, got); isAuth != (want != "") {
-			t.Errorf("%s: authenticated = %v", src, isAuth)
-		}
-	}
 }

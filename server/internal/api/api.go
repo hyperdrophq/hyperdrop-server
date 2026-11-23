@@ -127,8 +127,9 @@ type handler struct {
 	// requireTwoFactorUnread is the same for the require-two-factor switch
 	// (requireTwoFactorSince).
 	requireTwoFactorUnread atomic.Bool
-	// teamsSwitchUnread is the same for the Teams switch (teamsOnNow).
-	teamsSwitchUnread atomic.Bool
+	// sharingPauseUnread is the same for the pause on sharing with people
+	// (sharingPausedNow).
+	sharingPauseUnread atomic.Bool
 	// codeSignInUnread is the same for the typed-code sign-in's switch
 	// (codeSignInOn).
 	codeSignInUnread atomic.Bool
@@ -206,45 +207,44 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("GET /api/web/session", h.webAuth(h.webServed(h.webSessionInfo)))
 	mux.HandleFunc("DELETE /api/web/session", h.webSignOut)
 	mux.Handle("POST /api/web/session/elevate", h.webAuth(h.webServed(h.webElevate)))
-	// Signing a browser in with a company login (loginflow.go), on a Teams
-	// server only: the logins the sign-in page offers, and the two steps a
-	// sign-in parked after the callback finishes with.
-	mux.Handle("GET /api/web/login-options", h.teamsOn(h.webServed(h.loginOptions)))
-	mux.Handle("POST /api/web/login/choose", h.teamsOn(h.webServed(h.loginChoose)))
-	mux.Handle("POST /api/web/login/code", h.teamsOn(h.webServed(h.loginCode)))
+	// Signing a browser in with a company login (loginflow.go): the logins
+	// the sign-in page offers, and the two steps a sign-in parked after the
+	// callback finishes with.
+	mux.Handle("GET /api/web/login-options", h.webServed(h.loginOptions))
+	mux.Handle("POST /api/web/login/choose", h.webServed(h.loginChoose))
+	mux.Handle("POST /api/web/login/code", h.webServed(h.loginCode))
 	// The confirm page of an app signing in through the browser
 	// (browserdevice.go).
-	mux.Handle("GET /api/web/login/device", h.teamsOn(h.webServed(h.deviceRequest)))
-	mux.Handle("POST /api/web/login/device-confirm", h.teamsOn(h.webServed(h.confirmDevice)))
-	// Connecting an account to a company login (loginconnect.go), on a
-	// Teams server only: the account's own connect from its web session,
-	// an administrator's own disconnect, and an admin's link and unlink of
-	// an account.
-	mux.Handle("POST /api/me/identities/{provider}/connect", h.teamsOn(h.webAuth(h.connectIdentity)))
-	mux.Handle("DELETE /api/me/identities/{provider}", h.teamsOn(h.admin(h.unlinkMe)))
-	mux.Handle("POST /api/users/{name}/identities", h.teamsOn(h.admin(h.linkUser)))
-	mux.Handle("DELETE /api/users/{name}/identities/{provider}", h.teamsOn(h.admin(h.unlinkUser)))
-	// Setting a company login up (loginadmin.go, loginsetup.go), on a Teams
-	// server only: an admin's routes, and the paste page through which
-	// someone else hands over the provider's app credentials, whose link is
-	// the credential. Literal segments under {id}, so no wildcard meets them.
-	mux.Handle("GET /api/login-providers", h.teamsOn(h.admin(h.listLoginProviders)))
-	mux.Handle("POST /api/login-providers", h.teamsOn(h.admin(h.createLoginProvider)))
-	mux.Handle("GET /api/login-providers/{id}", h.teamsOn(h.admin(h.getLoginProvider)))
-	mux.Handle("PATCH /api/login-providers/{id}", h.teamsOn(h.admin(h.patchLoginProvider)))
-	mux.Handle("DELETE /api/login-providers/{id}", h.teamsOn(h.admin(h.deleteLoginProvider)))
-	mux.Handle("POST /api/login-providers/{id}/credentials", h.teamsOn(h.admin(h.postProviderCredentials)))
-	mux.Handle("DELETE /api/login-providers/{id}/credentials", h.teamsOn(h.admin(h.deleteProviderCredentials)))
-	mux.Handle("POST /api/login-providers/{id}/setup-link", h.teamsOn(h.admin(h.postSetupLink)))
-	mux.Handle("GET /api/login-providers/{id}/members", h.teamsOn(h.admin(h.providerMembers)))
-	mux.Handle("GET /api/login-providers/{id}/picks", h.teamsOn(h.admin(h.listPicks)))
-	mux.Handle("POST /api/login-providers/{id}/picks", h.teamsOn(h.admin(h.addPicks)))
-	mux.Handle("POST /api/login-providers/{id}/picks/{subject}/message", h.teamsOn(h.admin(h.messagePick)))
-	mux.Handle("DELETE /api/login-providers/{id}/picks/{subject}", h.teamsOn(h.admin(h.removePick)))
-	mux.Handle("GET /api/login-providers/{id}/announcement", h.teamsOn(h.admin(h.providerAnnouncement)))
-	mux.Handle("GET /api/login-providers/{id}/usergroups", h.teamsOn(h.admin(h.listUserGroups)))
-	mux.Handle("GET /api/web/login-setup/{token}", h.teamsOn(h.webServed(h.loginSetupInfo)))
-	mux.Handle("POST /api/web/login-setup/{token}", h.teamsOn(h.webServed(h.loginSetupSubmit)))
+	mux.Handle("GET /api/web/login/device", h.webServed(h.deviceRequest))
+	mux.Handle("POST /api/web/login/device-confirm", h.webServed(h.confirmDevice))
+	// Connecting an account to a company login (loginconnect.go): the
+	// account's own connect from its web session, an administrator's own
+	// disconnect, and an admin's link and unlink of an account.
+	mux.Handle("POST /api/me/identities/{provider}/connect", h.webAuth(h.connectIdentity))
+	mux.Handle("DELETE /api/me/identities/{provider}", h.admin(h.unlinkMe))
+	mux.Handle("POST /api/users/{name}/identities", h.admin(h.linkUser))
+	mux.Handle("DELETE /api/users/{name}/identities/{provider}", h.admin(h.unlinkUser))
+	// Setting a company login up (loginadmin.go, loginsetup.go): an admin's
+	// routes, and the paste page through which someone else hands over the
+	// provider's app credentials, whose link is the credential. Literal
+	// segments under {id}, so no wildcard meets them.
+	mux.Handle("GET /api/login-providers", h.admin(h.listLoginProviders))
+	mux.Handle("POST /api/login-providers", h.admin(h.createLoginProvider))
+	mux.Handle("GET /api/login-providers/{id}", h.admin(h.getLoginProvider))
+	mux.Handle("PATCH /api/login-providers/{id}", h.admin(h.patchLoginProvider))
+	mux.Handle("DELETE /api/login-providers/{id}", h.admin(h.deleteLoginProvider))
+	mux.Handle("POST /api/login-providers/{id}/credentials", h.admin(h.postProviderCredentials))
+	mux.Handle("DELETE /api/login-providers/{id}/credentials", h.admin(h.deleteProviderCredentials))
+	mux.Handle("POST /api/login-providers/{id}/setup-link", h.admin(h.postSetupLink))
+	mux.Handle("GET /api/login-providers/{id}/members", h.admin(h.providerMembers))
+	mux.Handle("GET /api/login-providers/{id}/picks", h.admin(h.listPicks))
+	mux.Handle("POST /api/login-providers/{id}/picks", h.admin(h.addPicks))
+	mux.Handle("POST /api/login-providers/{id}/picks/{subject}/message", h.admin(h.messagePick))
+	mux.Handle("DELETE /api/login-providers/{id}/picks/{subject}", h.admin(h.removePick))
+	mux.Handle("GET /api/login-providers/{id}/announcement", h.admin(h.providerAnnouncement))
+	mux.Handle("GET /api/login-providers/{id}/usergroups", h.admin(h.listUserGroups))
+	mux.Handle("GET /api/web/login-setup/{token}", h.webServed(h.loginSetupInfo))
+	mux.Handle("POST /api/web/login-setup/{token}", h.webServed(h.loginSetupSubmit))
 	// Signing a browser in with a phone (phonesignin.go): the browser's two
 	// routes are unauthenticated and refuse while the web client is not
 	// served; the phone claims, approves and denies with its device token.
@@ -267,12 +267,12 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("POST /api/me/desktop-sign-ins/expect", h.auth(h.expectDesktopSignIn))
 	mux.Handle("GET /api/me/desktop-sign-ins/{id}", h.auth(h.desktopSignInArrival))
 	mux.HandleFunc("POST /api/auth/desktop-sign-in/arrive", h.arriveDesktopSignIn)
-	// Signing an app in with a company login (browsersignin.go), on a Teams
-	// server only: unauthenticated, for installed apps alone; the poll
-	// secret and the return proof are the credentials.
-	mux.Handle("POST /api/auth/browser-sign-in", h.teamsOn(http.HandlerFunc(h.createBrowserSignIn)))
-	mux.Handle("POST /api/auth/browser-sign-in/cancel", h.teamsOn(http.HandlerFunc(h.cancelBrowserSignIn)))
-	mux.Handle("POST /api/auth/browser-sign-in/poll", h.teamsOn(http.HandlerFunc(h.pollBrowserSignIn)))
+	// Signing an app in with a company login (browsersignin.go):
+	// unauthenticated, for installed apps alone; the poll secret and the
+	// return proof are the credentials.
+	mux.HandleFunc("POST /api/auth/browser-sign-in", h.createBrowserSignIn)
+	mux.HandleFunc("POST /api/auth/browser-sign-in/cancel", h.cancelBrowserSignIn)
+	mux.HandleFunc("POST /api/auth/browser-sign-in/poll", h.pollBrowserSignIn)
 	mux.Handle("GET /api/me", h.read(h.me))
 	// Device-token management, self-scope only: tokens never expire, so
 	// "sign out the lost laptop" must exist without nuking every device the
@@ -324,7 +324,6 @@ func (h *handler) routes() http.Handler {
 	// binary verifies.
 	mux.Handle("GET /api/server/settings", h.admin(h.serverSettings))
 	mux.Handle("PATCH /api/server/settings", h.admin(h.patchServerSettings))
-	mux.Handle("POST /api/server/teams", h.admin(h.postTeams))
 	// Installing the web client's bundle by hand (webswitch.go), for a box
 	// that cannot reach the web manifest: the archive is the body, verified
 	// against the web release keys like a fetched one.
@@ -373,32 +372,32 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("POST /api/shares/{id}/download-ticket", h.auth(h.downloadTicket))
 	// The web client's way into a share it views: the grant cookie and the
 	// address to open (grantaccess.go).
-	mux.Handle("POST /api/shares/{id}/open", h.teamsOn(h.webAuth(h.openShare)))
-	// Sharing with people (people.go), on a Teams server only: whom the
-	// caller may pick, a share's people, and its history. Literal segments
+	mux.Handle("POST /api/shares/{id}/open", h.webAuth(h.openShare))
+	// Sharing with people (people.go): whom the caller may pick, a share's
+	// people, and its history. Literal segments
 	// under {id}, so no wildcard meets them.
-	mux.Handle("GET /api/shared-with-me", h.teamsOn(h.read(h.sharedWithMe)))
-	mux.Handle("GET /api/shared-with-me/changes", h.teamsOn(h.read(h.sharedWithMeChanges)))
-	mux.Handle("GET /api/people", h.teamsOn(h.read(h.searchPeople)))
-	mux.Handle("GET /api/shares/{id}/people", h.teamsOn(h.read(h.sharePeople)))
-	mux.Handle("POST /api/shares/{id}/people", h.teamsOn(h.auth(h.addPeople)))
-	mux.Handle("PATCH /api/shares/{id}/people/{kind}/{name}", h.teamsOn(h.auth(h.changePerson)))
-	mux.Handle("DELETE /api/shares/{id}/people/{kind}/{name}", h.teamsOn(h.auth(h.removePerson)))
-	mux.Handle("GET /api/shares/{id}/history", h.teamsOn(h.read(h.shareHistory)))
-	// Groups (groupsapi.go), for administrators of a Teams server.
-	mux.Handle("GET /api/groups", h.teamsOn(h.adminRead(h.listGroups)))
-	mux.Handle("POST /api/groups", h.teamsOn(h.admin(h.createGroup)))
-	mux.Handle("GET /api/groups/{id}", h.teamsOn(h.adminRead(h.getGroup)))
-	mux.Handle("PATCH /api/groups/{id}", h.teamsOn(h.admin(h.patchGroup)))
-	mux.Handle("DELETE /api/groups/{id}", h.teamsOn(h.admin(h.deleteGroup)))
-	mux.Handle("PUT /api/groups/{id}/members/{name}", h.teamsOn(h.admin(h.putGroupMember)))
-	mux.Handle("DELETE /api/groups/{id}/members/{name}", h.teamsOn(h.admin(h.deleteGroupMember)))
-	mux.Handle("POST /api/groups/{id}/sync", h.teamsOn(h.admin(h.syncGroupNow)))
+	mux.Handle("GET /api/shared-with-me", h.read(h.sharedWithMe))
+	mux.Handle("GET /api/shared-with-me/changes", h.read(h.sharedWithMeChanges))
+	mux.Handle("GET /api/people", h.read(h.searchPeople))
+	mux.Handle("GET /api/shares/{id}/people", h.read(h.sharePeople))
+	mux.Handle("POST /api/shares/{id}/people", h.auth(h.addPeople))
+	mux.Handle("PATCH /api/shares/{id}/people/{kind}/{name}", h.auth(h.changePerson))
+	mux.Handle("DELETE /api/shares/{id}/people/{kind}/{name}", h.auth(h.removePerson))
+	mux.Handle("GET /api/shares/{id}/history", h.read(h.shareHistory))
+	// Groups (groupsapi.go), for administrators.
+	mux.Handle("GET /api/groups", h.adminRead(h.listGroups))
+	mux.Handle("POST /api/groups", h.admin(h.createGroup))
+	mux.Handle("GET /api/groups/{id}", h.adminRead(h.getGroup))
+	mux.Handle("PATCH /api/groups/{id}", h.admin(h.patchGroup))
+	mux.Handle("DELETE /api/groups/{id}", h.admin(h.deleteGroup))
+	mux.Handle("PUT /api/groups/{id}/members/{name}", h.admin(h.putGroupMember))
+	mux.Handle("DELETE /api/groups/{id}/members/{name}", h.admin(h.deleteGroupMember))
+	mux.Handle("POST /api/groups/{id}/sync", h.admin(h.syncGroupNow))
 	// Changing a share's owner (changeowner.go): its owner, or an
 	// administrator from an elevated web session; and an administrator's
 	// list of one account's shares, to hand them over one by one.
-	mux.Handle("POST /api/shares/{id}/owner", h.teamsOn(h.auth(h.changeOwner)))
-	mux.Handle("GET /api/users/{name}/shares", h.teamsOn(h.adminRead(h.userShares)))
+	mux.Handle("POST /api/shares/{id}/owner", h.auth(h.changeOwner))
+	mux.Handle("GET /api/users/{name}/shares", h.adminRead(h.userShares))
 	mux.Handle("DELETE /api/shares/{id}", h.auth(h.deleteShare))
 	// Live Shares (server/internal/liveshare): relay-only, nothing lands on disk.
 	mux.Handle("POST /api/live-share", h.auth(h.createLiveShare))
@@ -470,8 +469,8 @@ func (h *handler) routes() http.Handler {
 	mux.HandleFunc("PUT /receive/{id}/files/{name}", h.inboxUpload)
 	// A company login's two pages (loginflow.go): the start sends the
 	// browser to the provider, which sends it back to the callback.
-	mux.Handle("GET /login/{id}/start", h.teamsOn(http.HandlerFunc(h.loginStart)))
-	mux.Handle("GET /login/{id}/callback", h.teamsOn(http.HandlerFunc(h.loginCallback)))
+	mux.HandleFunc("GET /login/{id}/start", h.loginStart)
+	mux.HandleFunc("GET /login/{id}/callback", h.loginCallback)
 	// The front page: how to join this server (join.go). The root pattern
 	// with {$} matches "/" alone, so the fallback below keeps every other
 	// unknown path.

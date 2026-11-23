@@ -228,15 +228,6 @@ func TestBrowserSignInRefusesAClientOutsideTheWindow(t *testing.T) {
 	wantRefusal(t, "an old client", rec, http.StatusConflict, "client-outdated")
 }
 
-// With Teams off the routes answer as on a server that has none of this,
-// so an app shows its normal sign-in.
-func TestBrowserSignInNeedsTeams(t *testing.T) {
-	f := newWebFixture(t, true)
-	for _, path := range []string{"/api/auth/browser-sign-in", "/api/auth/browser-sign-in/poll", "/api/auth/browser-sign-in/cancel"} {
-		wantRefusal(t, path, appReq(t, f, path, createBody("x", loopbackReturn)), http.StatusNotFound, "teams-off")
-	}
-}
-
 func TestBrowserSignInNeedsAReadyProvider(t *testing.T) {
 	s := boundSlackFlow(t)
 	wantNotReady := func(what, provider string) {
@@ -360,7 +351,7 @@ func TestCodeKindNeedsTheSwitch(t *testing.T) {
 		return out
 	}
 	if got := settings()["codeSignIn"]; got != false {
-		t.Fatalf("codeSignIn = %v, want false on a Teams server with the switch off", got)
+		t.Fatalf("codeSignIn = %v, want false with the switch off", got)
 	}
 	if rec := doReq(t, s.f.h, "PATCH", "/api/server/settings", testToken, `{"codeSignIn":true}`); rec.Code != http.StatusOK {
 		t.Fatalf("turning it on: %d %s", rec.Code, rec.Body)
@@ -380,15 +371,19 @@ func TestCodeKindNeedsTheSwitch(t *testing.T) {
 		http.StatusForbidden, "code-sign-in-off")
 }
 
-// A simple server's settings carry no typed-code switch, and refuse one.
-func TestCodeSignInIsATeamsSetting(t *testing.T) {
+// A fresh server's settings carry the typed-code switch, off, and the
+// default groups, none; the switch moves there.
+func TestAFreshServersSettingsCarryTheCodeSwitch(t *testing.T) {
 	f := newWebFixture(t, true)
 	rec := doReq(t, f.h, "GET", "/api/server/settings", testToken, "")
-	if strings.Contains(rec.Body.String(), "codeSignIn") {
-		t.Fatalf("a simple server's settings: %s", rec.Body)
+	var out map[string]json.RawMessage
+	unmarshal(t, rec, &out)
+	if string(out["codeSignIn"]) != "false" || string(out["defaultGroups"]) != "[]" {
+		t.Fatalf("a fresh server's settings: %s", rec.Body)
 	}
-	wantCode(t, "turning it on with Teams off", doReq(t, f.h, "PATCH", "/api/server/settings", testToken, `{"codeSignIn":true}`),
-		http.StatusConflict, "teams-off")
+	if rec := doReq(t, f.h, "PATCH", "/api/server/settings", testToken, `{"codeSignIn":true}`); rec.Code != http.StatusOK {
+		t.Fatalf("turning it on: %d %s", rec.Code, rec.Body)
+	}
 }
 
 func TestAPollWithoutTheProofMintsNothing(t *testing.T) {

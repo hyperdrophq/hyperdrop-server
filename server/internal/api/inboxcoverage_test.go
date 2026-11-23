@@ -448,7 +448,7 @@ func TestAGrantCookieNeverOpensAnInbox(t *testing.T) {
 	dir := t.TempDir()
 	hd := newHandler(testBackendAt(t, dir), "2.0.0", testDomain(t), nil, Deployment{})
 	h := hd.routes()
-	if err := hd.db.TurnTeamsOn(true, nil, metadb.DefaultAdminName, time.Now()); err != nil {
+	if err := hd.db.SetWhoSeesWhom(metadb.WhoEveryone, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	ordinary, ordinarySlug := publicProbeShare(t, h, false)

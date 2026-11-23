@@ -14,7 +14,7 @@ import (
 	"hyperdrop/server/internal/pushrelay"
 )
 
-// shareRig is a push rig on a Teams server: alice (display name Anna)
+// shareRig is a push rig: alice (display name Anna)
 // owns "Q3 report"; bob and carol, each with a phone, share the Design
 // group with her; dave, with a phone, shares no group with anyone.
 type shareRig struct {
@@ -29,7 +29,7 @@ func newShareRig(t *testing.T) *shareRig {
 	r := &shareRig{pushRig: newPushRig(t), toks: map[string]string{}}
 	db := r.hd.db
 	now := time.Now()
-	if err := db.TurnTeamsOn(false, nil, metadb.DefaultAdminName, now); err != nil {
+	if err := db.SetWhoSeesWhom(metadb.WhoGroup, now); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"bob", "carol", "dave"} {
@@ -289,7 +289,7 @@ func TestAShareAddedNamesOnlySomeoneTheRecipientSees(t *testing.T) {
 func TestANoticeForAShareNoLongerViewedIsDropped(t *testing.T) {
 	r := newShareRig(t)
 	r.grant("alice", true, grantTo("bob", metadb.Rights{}))
-	if err := r.hd.db.TurnTeamsOff(time.Now()); err != nil {
+	if err := r.hd.db.PauseSharing(time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if sent := r.passShared(); len(sent) != 0 {
