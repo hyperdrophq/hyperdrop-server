@@ -9,31 +9,31 @@ Components
 
 SecLists common-password list 2d5dc7504a40962c53f932a6d9d5ece4b213dfc6 (MIT)
 Go 1.27 (BSD-3-Clause)
-github.com/caddyserver/certmagic v0.25.4 (Apache-2.0)
-github.com/caddyserver/zerossl v0.1.5 (MIT)
+github.com/caddyserver/certmagic v0.25.6 (Apache-2.0)
+github.com/caddyserver/zerossl v0.1.6 (MIT)
 github.com/dustin/go-humanize v1.1.0 (MIT)
 github.com/google/uuid v1.6.0 (BSD-3-Clause)
-github.com/huin/goupnp v1.3.0 (BSD-2-Clause)
-github.com/klauspost/compress v1.20.3 (BSD-3-Clause, Apache-2.0 and MIT, by directory)
-github.com/klauspost/cpuid/v2 v2.3.0 (MIT)
+github.com/huin/goupnp v1.3.1 (BSD-2-Clause)
+github.com/klauspost/compress v1.20.5 (BSD-3-Clause, Apache-2.0 and MIT, by directory)
+github.com/klauspost/cpuid/v2 v2.4.0 (MIT)
 github.com/libdns/libdns v1.1.1 (MIT)
-github.com/mholt/acmez/v3 v3.1.6 (Apache-2.0)
-github.com/miekg/dns v1.1.72 (BSD-3-Clause)
-github.com/pires/go-proxyproto v0.15.0 (Apache-2.0)
+github.com/mholt/acmez/v3 v3.1.7 (Apache-2.0)
+github.com/miekg/dns v1.1.73 (BSD-3-Clause)
+github.com/pires/go-proxyproto v0.16.0 (Apache-2.0)
 github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec (BSD-3-Clause)
 github.com/zeebo/blake3 v0.2.4 (CC0-1.0)
 go.uber.org/multierr v1.11.0 (MIT)
-go.uber.org/zap v1.27.1 (MIT)
+go.uber.org/zap v1.28.0 (MIT)
 go.uber.org/zap/exp v0.3.0 (MIT)
 golang.org/x/crypto v0.59.0 (BSD-3-Clause)
-golang.org/x/net v0.62.0 (BSD-3-Clause)
+golang.org/x/net v0.63.0 (BSD-3-Clause)
 golang.org/x/sync v0.25.0 (BSD-3-Clause)
 golang.org/x/sys v0.50.0 (BSD-3-Clause)
 golang.org/x/text v0.44.0 (BSD-3-Clause)
 modernc.org/libc v1.80.1 (BSD-3-Clause)
 modernc.org/mathutil v1.7.1 (BSD-3-Clause)
 modernc.org/memory v1.12.1 (BSD-3-Clause)
-modernc.org/sqlite v1.62.0 (BSD-3-Clause; SQLite itself is in the public domain)
+modernc.org/sqlite v1.63.0 (BSD-3-Clause; SQLite itself is in the public domain)
 
 ================================================================================
 SecLists common-password list 2d5dc7504a40962c53f932a6d9d5ece4b213dfc6
@@ -112,11 +112,11 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ================================================================================
-github.com/caddyserver/certmagic v0.25.4
+github.com/caddyserver/certmagic v0.25.6
 
 Licence: Apache-2.0
 What it is: compiled into the server for Linux
-From: the Go module github.com/caddyserver/certmagic v0.25.4
+From: the Go module github.com/caddyserver/certmagic v0.25.6
 
 Copyright {yyyy} {name of copyright owner}
 
@@ -327,11 +327,11 @@ Licence text, its LICENSE.txt
    limitations under the License.
 
 ================================================================================
-github.com/caddyserver/zerossl v0.1.5
+github.com/caddyserver/zerossl v0.1.6
 
 Licence: MIT
 What it is: compiled into the server for Linux
-From: the Go module github.com/caddyserver/zerossl v0.1.5
+From: the Go module github.com/caddyserver/zerossl v0.1.6
 
 Copyright (c) 2024 Matthew Holt
 
@@ -438,11 +438,11 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ================================================================================
-github.com/huin/goupnp v1.3.0
+github.com/huin/goupnp v1.3.1
 
 Licence: BSD-2-Clause
 What it is: compiled into the server for Linux
-From: the Go module github.com/huin/goupnp v1.3.0
+From: the Go module github.com/huin/goupnp v1.3.1
 
 Copyright (c) 2013, John Beisley <johnbeisleyuk@gmail.com>
 
@@ -475,11 +475,11 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ================================================================================
-github.com/klauspost/compress v1.20.3
+github.com/klauspost/compress v1.20.5
 
 Licence: BSD-3-Clause, Apache-2.0 and MIT, by directory
 What it is: compiled into the server for Linux
-From: the Go module github.com/klauspost/compress v1.20.3
+From: the Go module github.com/klauspost/compress v1.20.5
 
 Copyright (c) 2012 The Go Authors. All rights reserved.
 Copyright (c) 2019 Klaus Post. All rights reserved.
@@ -794,11 +794,11 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ================================================================================
-github.com/klauspost/cpuid/v2 v2.3.0
+github.com/klauspost/cpuid/v2 v2.4.0
 
 Licence: MIT
 What it is: compiled into the server for Linux
-From: the Go module github.com/klauspost/cpuid/v2 v2.3.0
+From: the Go module github.com/klauspost/cpuid/v2 v2.4.0
 
 Copyright (c) 2015 Klaus Post
 
@@ -864,11 +864,11 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ================================================================================
-github.com/mholt/acmez/v3 v3.1.6
+github.com/mholt/acmez/v3 v3.1.7
 
 Licence: Apache-2.0
 What it is: compiled into the server for Linux
-From: the Go module github.com/mholt/acmez/v3 v3.1.6
+From: the Go module github.com/mholt/acmez/v3 v3.1.7
 
 Copyright [yyyy] [name of copyright owner]
 
@@ -1079,11 +1079,11 @@ Licence text, its LICENSE
    limitations under the License.
 
 ================================================================================
-github.com/miekg/dns v1.1.72
+github.com/miekg/dns v1.1.73
 
 Licence: BSD-3-Clause
 What it is: compiled into the server for Linux
-From: the Go module github.com/miekg/dns v1.1.72
+From: the Go module github.com/miekg/dns v1.1.73
 
 Copyright (c) 2009, The Go Authors. Extensions copyright (c) 2011, Miek Gieben.
 
@@ -1122,11 +1122,11 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ================================================================================
-github.com/pires/go-proxyproto v0.15.0
+github.com/pires/go-proxyproto v0.16.0
 
 Licence: Apache-2.0
 What it is: compiled into the server for Linux
-From: the Go module github.com/pires/go-proxyproto v0.15.0
+From: the Go module github.com/pires/go-proxyproto v0.16.0
 
 Copyright 2016 Paulo Pires
 
@@ -1550,11 +1550,11 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ================================================================================
-go.uber.org/zap v1.27.1
+go.uber.org/zap v1.28.0
 
 Licence: MIT
 What it is: compiled into the server for Linux
-From: the Go module go.uber.org/zap v1.27.1
+From: the Go module go.uber.org/zap v1.28.0
 
 Copyright (c) 2016-2024 Uber Technologies, Inc.
 
@@ -1657,11 +1657,11 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ================================================================================
-golang.org/x/net v0.62.0
+golang.org/x/net v0.63.0
 
 Licence: BSD-3-Clause
 What it is: compiled into the server for Linux
-From: the Go module golang.org/x/net v0.62.0
+From: the Go module golang.org/x/net v0.63.0
 
 Copyright 2009 The Go Authors.
 
@@ -2315,11 +2315,11 @@ ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ================================================================================
-modernc.org/sqlite v1.62.0
+modernc.org/sqlite v1.63.0
 
 Licence: BSD-3-Clause; SQLite itself is in the public domain
 What it is: compiled into the server for Linux
-From: the Go module modernc.org/sqlite v1.62.0
+From: the Go module modernc.org/sqlite v1.63.0
 
 Copyright (c) 2017 The Sqlite Authors. All rights reserved.
 
