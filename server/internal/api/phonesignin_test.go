@@ -278,6 +278,25 @@ func TestPhoneSignInNeedsCodeOnTwoFactor(t *testing.T) {
 	}
 }
 
+// A fresh device on an account with a second factor claims at once, and the
+// approval still needs the code: the server asks it, whatever the client
+// sends.
+func TestPhoneSignInFreshDeviceWithASecondFactorApprovesWithItsCode(t *testing.T) {
+	withFreshDeviceRule(t)
+	f := newWebFixture(t, true)
+	secret, _ := enableTOTP(t, f.h, f.aliceDevice, "alice-pw")
+	s := newWebSignIn(t, f, browserAddr)
+	claim := claimWebSignIn(t, f, f.aliceDevice, s.Code)
+	_, out, _ := pollWebSignIn(t, f, s)
+	if rec := approveWebSignIn(t, f, f.aliceDevice, claim.ID, out.Number, ""); rec.Code != 401 ||
+		errCode(t, rec.Body.String()) != "totp-required" {
+		t.Fatalf("no code: %d %s, want 401 totp-required", rec.Code, rec.Body)
+	}
+	if rec := approveWebSignIn(t, f, f.aliceDevice, claim.ID, out.Number, nextCode(t, secret)); rec.Code != 204 {
+		t.Fatalf("number and code: %d %s", rec.Code, rec.Body)
+	}
+}
+
 func TestPhoneSignInFreshDeviceRefused(t *testing.T) {
 	withFreshDeviceRule(t)
 	f := newWebFixture(t, true)

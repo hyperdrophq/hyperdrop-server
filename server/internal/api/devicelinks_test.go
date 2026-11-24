@@ -60,23 +60,41 @@ func readDeviceLink(t *testing.T, h http.Handler, token, id string) linkStatus {
 	return st
 }
 
-func TestAFreshDeviceCannotMintALink(t *testing.T) {
+// A fresh device on an account without a second factor owes proof of its
+// owner: a mint without the password is refused and counts no lockout, the
+// password mints, and a wrong one is the step-up's refusal.
+func TestAFreshDeviceMintsALinkOnlyWithItsPassword(t *testing.T) {
 	withFreshDeviceRule(t)
-	h, hd := newTestAPIParts(t)
-	for _, body := range []string{
-		`{"currentPassword":"` + testAdminPassword + `"}`,
-		`{"currentPassword":"wrong"}`,
-	} {
-		rec := doReq(t, h, "POST", "/api/me/device-links", testToken, body)
-		if rec.Code != 403 || errCode(t, rec.Body.String()) != "device-too-new" {
-			t.Fatalf("%s: %d %s, want 403 device-too-new", body, rec.Code, rec.Body)
-		}
+	f := newWebFixture(t, true)
+	rec := doReq(t, f.h, "POST", "/api/me/device-links", f.aliceDevice, `{}`)
+	if rec.Code != 403 || errCode(t, rec.Body.String()) != "device-too-new" {
+		t.Fatalf("no password: %d %s, want 403 device-too-new", rec.Code, rec.Body)
 	}
-	hd.limits.login.mu.Lock()
-	counted := len(hd.limits.login.byKey) + len(hd.limits.login.accounts)
-	hd.limits.login.mu.Unlock()
+	f.hd.limits.login.mu.Lock()
+	counted := len(f.hd.limits.login.byKey) + len(f.hd.limits.login.accounts)
+	f.hd.limits.login.mu.Unlock()
 	if counted != 0 {
-		t.Fatalf("the refused mints counted %d lockout entries, want none", counted)
+		t.Fatalf("the refused mint counted %d lockout entries, want none", counted)
+	}
+	rec = doReq(t, f.h, "POST", "/api/me/device-links", f.aliceDevice, `{"currentPassword":"wrong"}`)
+	if rec.Code != 401 || errCode(t, rec.Body.String()) != "wrong-password" {
+		t.Fatalf("a wrong password: %d %s, want 401 wrong-password", rec.Code, rec.Body)
+	}
+	rec = doReq(t, f.h, "POST", "/api/me/device-links", f.aliceDevice, `{"currentPassword":"alice-pw"}`)
+	if rec.Code != 201 {
+		t.Fatalf("the password: %d %s, want 201", rec.Code, rec.Body)
+	}
+}
+
+// On an account with a second factor a fresh device mints at once: the
+// approval asks the code, which is the owner's proof.
+func TestAFreshDeviceWithASecondFactorMintsALink(t *testing.T) {
+	withFreshDeviceRule(t)
+	f := newWebFixture(t, true)
+	enableTOTP(t, f.h, f.aliceDevice, "alice-pw")
+	rec := doReq(t, f.h, "POST", "/api/me/device-links", f.aliceDevice, `{}`)
+	if rec.Code != 201 {
+		t.Fatalf("mint: %d %s, want 201", rec.Code, rec.Body)
 	}
 }
 
