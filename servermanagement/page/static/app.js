@@ -449,6 +449,16 @@
     }
   }
 
+  // renderPrompts draws the agent-ready screen's example requests, one row
+  // each with its own Copy, which copies the request exactly as shown.
+  function renderPrompts(s) {
+    const box = document.getElementById("prompts");
+    box.replaceChildren();
+    for (const prompt of s.prompts || []) {
+      box.appendChild(el("div", { class: "prompt-row" }, [el("span", { class: "prompt-text", text: prompt }), copyButton("Copy", prompt)]));
+    }
+  }
+
   // changeVerbs name what a planned change does with its display: the
   // command it runs, the link it opens or the file it edits.
   const changeVerbs = { cli: "Runs", link: "Opens", config: "Edit" };
@@ -617,6 +627,7 @@
     renderServers(s);
     renderReveal(s);
     renderAgents(s);
+    renderPrompts(s);
     renderChange(s);
     renderActions(null);
 

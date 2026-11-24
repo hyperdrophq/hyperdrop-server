@@ -204,6 +204,13 @@ td { padding: 4px 10px 4px 0; }
 .agent-detail-bad { color: var(--error); }
 .agent-row pre.code { margin: 8px 0 6px; }
 .agents-more { margin: 2px 0 0; }
+/* The example requests to ask an agent: one row each, its Copy at the end. */
+#prompts:empty { display: none; }
+#prompts { display: grid; gap: 6px; margin: 0 0 18px; }
+.prompt-row { display: flex; gap: 10px; align-items: center; padding: 9px 12px; border: 1px solid var(--line);
+  border-radius: 9px; background: var(--surface); min-width: 0; }
+.prompt-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.prompt-row button.copy { flex: none; }
 
 /* The sheet: the planned change over a veil, above everything. */
 .change.veil { position: fixed; inset: 0; z-index: 10; display: flex; justify-content: center; align-items: flex-start;

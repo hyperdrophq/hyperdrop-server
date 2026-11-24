@@ -40,6 +40,10 @@ func TestTheEmbeddedPage(t *testing.T) {
 			t.Fatalf("app.js lacks %q", want)
 		}
 	}
+	// The Ask your agent screen's example requests are drawn, each with Copy.
+	if !strings.Contains(string(js), "s.prompts") || !strings.Contains(string(html), `id="prompts"`) {
+		t.Fatal("the page does not draw the agent-ready screen's prompts")
+	}
 	// Screens are drawn with textContent only, and a reconnected event
 	// stream clears the disconnected banner.
 	if strings.Contains(string(js), "innerHTML") {
