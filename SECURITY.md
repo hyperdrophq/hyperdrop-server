@@ -21,6 +21,17 @@ check"), so a fix reaches a Linux server that installs its own updates within ab
 release; a Synology package is updated through Package Center, and a build of your own by
 whoever built it.
 
+## Third-party code and security fixes
+
+Before every release the libraries the server links are checked against the public vulnerability
+databases (govulncheck over the Go modules), and the SQLite inside `modernc.org/sqlite` must be
+SQLite's newest release, or the reason it is not is written down. A release is not built over a
+finding.
+
+A release that fixes a security bug, in the server's own code or in a library, says in its release
+notes whether the bug could be reached in HyperDrop, and when it could, what an attacker needed and
+what they gained. When that could not be established, the notes say so.
+
 ## How releases are trusted
 
 Every official server binary carries an Ed25519 signature over its version, architecture and
