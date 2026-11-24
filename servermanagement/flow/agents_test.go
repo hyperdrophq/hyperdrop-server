@@ -636,3 +636,116 @@ func TestTheFlowIsBusyWhileListingOrApplying(t *testing.T) {
 		t.Fatal("busy after the actions ended")
 	}
 }
+
+var wantPrompts = []string{
+	"Install HyperDrop on my VPS",
+	"Help me set up HyperDrop on my Synology NAS",
+	"Check my HyperDrop server",
+	"I can't sign in to my HyperDrop server, rescue my account",
+	"Turn off two-factor for an account on my HyperDrop server",
+	"Remove HyperDrop from my server",
+}
+
+// toAskScreen opens the agents screen and clicks I've connected it.
+func toAskScreen(t *testing.T, c *fakeConn, rec *recorder) *Flow {
+	t.Helper()
+	f := toAgents(t, c, rec)
+	f.Act(context.Background(), Input{Action: "agents-next"})
+	if s := rec.last(); s.Screen != "agent-ready" {
+		t.Fatalf("screen %q", s.Screen)
+	}
+	return f
+}
+
+func TestTheAgentsScreenOffersIveConnectedIt(t *testing.T) {
+	rec := &recorder{}
+	toAgents(t, connFake(), rec)
+	a, ok := action(rec.last(), "agents-next")
+	if !ok || !a.Primary || a.Label != "I've connected it" {
+		t.Fatalf("actions %+v", rec.last().Actions)
+	}
+}
+
+func TestTheConfirmSheetDoesNotOfferIveConnectedIt(t *testing.T) {
+	rec := &recorder{}
+	f := toAgents(t, connFake(), rec)
+	f.Act(context.Background(), Input{Action: "agent-connect:claude-desktop"})
+	if s := rec.last(); s.Screen != "agent-confirm" || hasAction(s, "agents-next") {
+		t.Fatalf("%q %+v", s.Screen, s.Actions)
+	}
+}
+
+func TestIveConnectedItShowsTheExamplePrompts(t *testing.T) {
+	rec := &recorder{}
+	toAskScreen(t, connFake(), rec)
+	s := rec.last()
+	if s.Title != "Ask your agent" || s.Sub != "Open your agent and ask in your own words, for example:" {
+		t.Fatalf("%q %q", s.Title, s.Sub)
+	}
+	if !reflect.DeepEqual(s.Prompts, wantPrompts) {
+		t.Fatalf("prompts %q", s.Prompts)
+	}
+	if len(s.Fields) != 1 || s.Fields[0].Kind != KindSafe ||
+		s.Fields[0].Value != "When a password is needed, a Server Management window opens for it. The agent never sees it." {
+		t.Fatalf("fields %+v", s.Fields)
+	}
+	if s.Panel.Title != agentsPanel.Title || s.Panel.Steps != nil || len(s.Agents) != 0 || s.Change != nil {
+		t.Fatalf("panel %+v agents %d", s.Panel, len(s.Agents))
+	}
+	if a, ok := action(s, "back"); !ok || a.Label != "Back to agents" || a.Primary {
+		t.Fatalf("actions %+v", s.Actions)
+	}
+	if a, ok := action(s, "done"); !ok || a.Label != "Done" || !a.Primary || len(s.Actions) != 2 {
+		t.Fatalf("actions %+v", s.Actions)
+	}
+}
+
+func TestTheAskScreenDoesNotAliasThePrompts(t *testing.T) {
+	rec := &recorder{}
+	f := toAskScreen(t, connFake(), rec)
+	rec.last().Prompts[0] = "changed"
+	f.Act(context.Background(), Input{Action: "nothing"})
+	f.show()
+	if p := rec.last().Prompts; len(p) == 0 || p[0] != wantPrompts[0] {
+		t.Fatalf("prompts %q", p)
+	}
+}
+
+func TestBackToAgentsListsThemAgain(t *testing.T) {
+	c := connFake()
+	rec := &recorder{}
+	f := toAskScreen(t, c, rec)
+	before := c.count("list")
+	f.Act(context.Background(), Input{Action: "back"})
+	if s := rec.last(); s.Screen != "agents" || len(s.Agents) != 2 || c.count("list") != before+1 {
+		t.Fatalf("%q agents %d lists %d->%d", s.Screen, len(s.Agents), before, c.count("list"))
+	}
+}
+
+func TestDoneOnTheAskScreenGoesHome(t *testing.T) {
+	rec := &recorder{}
+	f := toAskScreen(t, connFake(), rec)
+	f.Act(context.Background(), Input{Action: "done"})
+	if s := rec.last(); s.Screen != "choose" {
+		t.Fatalf("%q", s.Screen)
+	}
+}
+
+func TestTheAskScreenIgnoresActionsItDoesNotOffer(t *testing.T) {
+	c := connFake()
+	rec := &recorder{}
+	f := toAskScreen(t, c, rec)
+	f.Act(context.Background(), Input{Action: "agent-connect:claude-code"})
+	if s := rec.last(); s.Screen != "agent-ready" || c.count("plan") != 0 {
+		t.Fatalf("%q %v", s.Screen, c.calls)
+	}
+}
+
+func TestTheAskScreenOffersUpdateNow(t *testing.T) {
+	rec := &recorder{}
+	f := toAskScreen(t, connFake(), rec)
+	f.SetUpdate(UpdateNotice{Version: "0.4.0", URL: "https://d/"}, func(context.Context, func(string)) error { return nil })
+	if s := rec.last(); s.Screen != "agent-ready" || s.Update == nil || !s.Update.Install {
+		t.Fatalf("%q %+v", s.Screen, s.Update)
+	}
+}

@@ -71,6 +71,13 @@ func (f *Flow) agentsAct(ctx context.Context, in Input) {
 		f.listAgents(ctx)
 		f.show()
 		return
+	case "agents-next":
+		f.mu.Lock()
+		f.step = "agent-ready"
+		f.say("", "")
+		f.mu.Unlock()
+		f.show()
+		return
 	case "agents-show-all", "agents-show-found":
 		f.mu.Lock()
 		f.agentsAll = in.Action == "agents-show-all"
@@ -324,5 +331,45 @@ func (f *Flow) renderAgents(s *Screen) {
 		s.Actions = []Action{{ID: "cancel", Label: "Cancel"}, {ID: "confirm", Label: f.changeVerb, Primary: true}}
 		return
 	}
-	s.Actions = []Action{{ID: "back", Label: "Back"}, {ID: "refresh", Label: "Refresh"}}
+	s.Actions = []Action{{ID: "back", Label: "Back"}, {ID: "refresh", Label: "Refresh"},
+		{ID: "agents-next", Label: "I've connected it", Primary: true}}
+}
+
+// agentPrompts are the example requests the agent-ready screen offers to
+// copy: one per job the MCP tools run, each worded so it works pasted as it
+// is, the agent asking for the address or account it needs.
+var agentPrompts = []string{
+	"Install HyperDrop on my VPS",
+	"Help me set up HyperDrop on my Synology NAS",
+	"Check my HyperDrop server",
+	"I can't sign in to my HyperDrop server, rescue my account",
+	"Turn off two-factor for an account on my HyperDrop server",
+	"Remove HyperDrop from my server",
+}
+
+// agentReadyAct answers the agent-ready screen: back re-lists the agents,
+// so each row shows whether its agent has loaded since; done goes home.
+func (f *Flow) agentReadyAct(ctx context.Context, in Input) {
+	switch in.Action {
+	case "back":
+		f.mu.Lock()
+		f.step = "agents"
+		f.say("", "")
+		f.mu.Unlock()
+		f.listAgents(ctx)
+		f.show()
+	case "done":
+		f.goHome(ctx, "", "")
+	}
+}
+
+// renderAgentReady draws what to ask a connected agent: the example
+// requests, and where a password is typed.
+func (f *Flow) renderAgentReady(s *Screen) {
+	s.Title = "Ask your agent"
+	s.Sub = "Open your agent and ask in your own words, for example:"
+	s.Prompts = append([]string(nil), agentPrompts...)
+	s.Fields = []Field{{ID: "safe", Kind: KindSafe,
+		Value: "When a password is needed, a Server Management window opens for it. The agent never sees it."}}
+	s.Actions = []Action{{ID: "back", Label: "Back to agents"}, {ID: "done", Label: "Done", Primary: true}}
 }

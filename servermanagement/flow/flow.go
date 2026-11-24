@@ -385,7 +385,7 @@ func (f *Flow) SetUpdate(n UpdateNotice, install Installer) {
 // updateSteps are the screens outside a run, where nothing unsaved is on
 // screen and no sign-in is held: the only ones that offer Update now.
 var updateSteps = map[string]bool{
-	"choose": true, "servers": true, "agents": true, "agent-confirm": true,
+	"choose": true, "servers": true, "agents": true, "agent-confirm": true, "agent-ready": true,
 	"recover-done": true, "remove-done": true,
 }
 
@@ -516,6 +516,8 @@ func (f *Flow) Act(ctx context.Context, in Input) {
 		f.addAct(ctx, in)
 	case "agent-confirm":
 		f.agentConfirmAct(ctx, in)
+	case "agent-ready":
+		f.agentReadyAct(ctx, in)
 	case "connect":
 		if in.Action == "check" {
 			f.check(ctx, in.Values, "domain")
@@ -1068,7 +1070,7 @@ func (f *Flow) panel() Panel {
 		return clonePanel(checkPanel)
 	case "choose":
 		return clonePanel(welcomePanel)
-	case "agents", "agent-confirm":
+	case "agents", "agent-confirm", "agent-ready":
 		return clonePanel(agentsPanel)
 	case "add-connect":
 		return clonePanel(addPanel)
@@ -1109,6 +1111,8 @@ func (f *Flow) render() Screen {
 		f.renderAdd(&s)
 	case "agents", "agent-confirm":
 		f.renderAgents(&s)
+	case "agent-ready":
+		f.renderAgentReady(&s)
 	case "nas-domain", "nas-install", "nas-signin":
 		f.renderSynology(&s)
 	case "remove-connect", "remove-confirm", "remove-running", "remove-done":
