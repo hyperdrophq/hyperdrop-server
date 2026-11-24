@@ -8,9 +8,9 @@ const (
 	BundleID = "com.gethyperdrop.server-management"
 	// Scheme is the URL scheme the app and the website open doors with.
 	Scheme  = "hyperdrop-server-management"
-	Version = "1.7.0"
+	Version = "1.7.1"
 	// Build moves up by one per release, never back.
-	Build = 26
+	Build = 27
 	// ManifestURL is the release manifest the update notice reads.
 	ManifestURL  = "https://gethyperdrop.com/downloads/server-management/releases.json"
 	DownloadPage = "https://gethyperdrop.com/downloads/server-management/"
