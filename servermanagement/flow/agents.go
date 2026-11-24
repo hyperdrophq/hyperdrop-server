@@ -385,7 +385,7 @@ func (f *Flow) renderAgents(s *Screen) {
 }
 
 // agentPrompts are the example requests the agent-ready screen offers to
-// copy: one per job the MCP tools run, each worded so it works pasted as it
+// copy: one per thing the MCP tools do, each worded so it works pasted as it
 // is, the agent asking for the address or account it needs.
 var agentPrompts = []string{
 	"Install HyperDrop on my VPS",

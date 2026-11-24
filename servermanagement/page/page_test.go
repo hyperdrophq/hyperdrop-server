@@ -44,6 +44,10 @@ func TestTheEmbeddedPage(t *testing.T) {
 	if !strings.Contains(string(js), "s.prompts") || !strings.Contains(string(html), `id="prompts"`) {
 		t.Fatal("the page does not draw the agent-ready screen's prompts")
 	}
+	// Each prompt's Copy is named after its prompt, so a screen reader tells them apart.
+	if !strings.Contains(string(js), `"aria-label": "Copy " + prompt`) {
+		t.Fatal("the prompts' Copy buttons all share one accessible name")
+	}
 	// Screens are drawn with textContent only, and a reconnected event
 	// stream clears the disconnected banner.
 	if strings.Contains(string(js), "innerHTML") {

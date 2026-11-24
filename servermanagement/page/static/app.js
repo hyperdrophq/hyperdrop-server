@@ -450,12 +450,14 @@
   }
 
   // renderPrompts draws the agent-ready screen's example requests, one row
-  // each with its own Copy, which copies the request exactly as shown.
+  // each with its own Copy, which copies the request exactly as shown and
+  // whose accessible name carries the request.
   function renderPrompts(s) {
     const box = document.getElementById("prompts");
     box.replaceChildren();
     for (const prompt of s.prompts || []) {
-      box.appendChild(el("div", { class: "prompt-row" }, [el("span", { class: "prompt-text", text: prompt }), copyButton("Copy", prompt)]));
+      const copy = wireCopy(el("button", { type: "button", class: "copy", "aria-label": "Copy " + prompt, text: "Copy" }), "Copy", prompt);
+      box.appendChild(el("div", { class: "prompt-row" }, [el("span", { class: "prompt-text", text: prompt }), copy]));
     }
   }
 
