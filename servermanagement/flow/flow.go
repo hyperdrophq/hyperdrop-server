@@ -64,6 +64,10 @@ type Flow struct {
 	// a password.
 	QuestionTimeout time.Duration
 
+	// AgentsEvery is how often the agents list re-reads the agents while
+	// it is up; zero leaves it to the listing that opens it.
+	AgentsEvery time.Duration
+
 	// OpenLink hands a link to the system, which opens a hyperdrop:// link
 	// in the app; nil offers nothing to open.
 	OpenLink func(string) error
@@ -89,6 +93,9 @@ type Flow struct {
 	// probeGen numbers the list's probes: a probe's answer is drawn only
 	// while it is the newest one and the list is still up.
 	probeGen int
+	// agentsWatch numbers the agents flow's refresh loops: a loop whose
+	// number is no longer current ends.
+	agentsWatch int
 	// orphans are sign-ins a replaced run still held because their
 	// sign-out failed; Close tries them again.
 	orphans []Installed
@@ -215,12 +222,14 @@ type run struct {
 	// arriving meanwhile are ignored.
 	busyText string
 
-	// agents: agentRows is the last List, genericCmd and genericSnippet
+	// agents: agentRows is the last List and agentsListed counts the
+	// lists kept, genericCmd and genericSnippet
 	// connect any other agent, and change is the planned change the
 	// agent-confirm step shows and Confirm applies unchanged, changeVerb
 	// its "Connect", "Disconnect" or "Repair". agentsAll lists the agents
 	// neither found nor connected too.
 	agentRows      []agents.Status
+	agentsListed   int
 	agentsAll      bool
 	genericCmd     string
 	genericSnippet string
@@ -265,7 +274,7 @@ var firstStep = map[Kind]string{
 // context prefills nothing. Any kind but Servers and Choose is a door's,
 // which finishes at its last screen.
 func New(kind Kind, a Actions, emit func(Screen), launch map[string]string) *Flow {
-	f := &Flow{a: a, emit: emit, QuestionTimeout: 10 * time.Minute, now: time.Now}
+	f := &Flow{a: a, emit: emit, QuestionTimeout: 10 * time.Minute, AgentsEvery: 3 * time.Second, now: time.Now}
 	f.home, _ = os.UserHomeDir()
 	f.begin(kind, launch)
 	f.door = kind != Servers && kind != Choose

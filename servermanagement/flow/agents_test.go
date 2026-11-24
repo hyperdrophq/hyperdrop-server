@@ -133,11 +133,13 @@ func connFake() *fakeConn {
 	}
 }
 
-// toAgents opens the agents screen from the chooser.
+// toAgents opens the agents screen from the chooser, with the list's own
+// refresh off so every listing is the test's.
 func toAgents(t *testing.T, c *fakeConn, rec *recorder) *Flow {
 	t.Helper()
 	f := New(Choose, &fake{}, rec.emit, nil)
 	f.Connectors = c
+	f.AgentsEvery = 0
 	f.Start(context.Background())
 	f.Act(context.Background(), Input{Action: "choose-agents"})
 	if s := rec.last(); s.Screen != "agents" {
@@ -174,7 +176,7 @@ func TestTheChooserOffersConnectMyAgentOnlyWithConnectors(t *testing.T) {
 		s.Panel.Steps != nil || s.Busy != "" || len(s.Agents) != 2 || s.AgentsToggle != nil {
 		t.Fatalf("%+v", s)
 	}
-	if !hasAction(s, "back") || !hasAction(s, "refresh") {
+	if len(s.Actions) != 2 || !hasAction(s, "back") || !hasAction(s, "agents-next") {
 		t.Fatalf("actions %+v", s.Actions)
 	}
 	g := field(s, "generic")
@@ -204,20 +206,22 @@ func TestTheChooserOffersConnectMyAgent(t *testing.T) {
 	}
 }
 
-// Listing runs in the busy state, so the page shows it and ignores clicks.
-func TestListingAgentsIsBusy(t *testing.T) {
+// The first listing runs in the busy state, so the page shows it and
+// ignores clicks; a refresh while the list is up runs without it.
+func TestListingAgentsIsBusyAndRefreshingIsQuiet(t *testing.T) {
 	c := connFake()
 	rec := &recorder{}
 	c.seen = rec.last
 	f := toAgents(t, c, rec)
-	f.Act(context.Background(), Input{Action: "refresh"})
+	f.refreshAgents(context.Background())
 	if len(c.seenList) != 2 {
 		t.Fatalf("lists %d", len(c.seenList))
 	}
-	for _, s := range c.seenList {
-		if s.Screen != "agents" || s.Busy != "Checking your agents…" {
-			t.Fatalf("while listing: %q busy %q", s.Screen, s.Busy)
-		}
+	if s := c.seenList[0]; s.Screen != "agents" || s.Busy != "Checking your agents…" {
+		t.Fatalf("while listing: %q busy %q", s.Screen, s.Busy)
+	}
+	if s := c.seenList[1]; s.Screen != "agents" || s.Busy != "" || f.Busy() {
+		t.Fatalf("while refreshing: %q busy %q", s.Screen, s.Busy)
 	}
 	if s := rec.last(); s.Busy != "" || len(s.Agents) != 2 {
 		t.Fatalf("after: busy %q rows %d", s.Busy, len(s.Agents))
@@ -349,7 +353,7 @@ func TestShowAllAgentsLastsUntilHidden(t *testing.T) {
 	if c.count("list") != 1 {
 		t.Fatalf("the toggle listed again: %v", c.calls)
 	}
-	f.Act(context.Background(), Input{Action: "refresh"})
+	f.refreshAgents(context.Background())
 	if s := rec.last(); len(s.Agents) != 3 {
 		t.Fatalf("refresh hid them: %+v", s.Agents)
 	}
@@ -369,7 +373,7 @@ func TestShowAllAgentsLastsUntilHidden(t *testing.T) {
 	c.mu.Lock()
 	c.rows = c.rows[:2]
 	c.mu.Unlock()
-	f.Act(context.Background(), Input{Action: "refresh"})
+	f.refreshAgents(context.Background())
 	if s := rec.last(); s.AgentsToggle != nil {
 		t.Fatalf("toggle with nothing hidden: %+v", s.AgentsToggle)
 	}
@@ -626,11 +630,10 @@ func TestTheFlowIsBusyWhileListingOrApplying(t *testing.T) {
 	f := toAgents(t, c, rec)
 	var busy []bool
 	c.during = func() { busy = append(busy, f.Busy()) }
-	f.Act(context.Background(), Input{Action: "refresh"})
 	f.Act(context.Background(), Input{Action: "agent-connect:claude-code"})
 	f.Act(context.Background(), Input{Action: "confirm"})
-	if want := []bool{true, true, true}; !reflect.DeepEqual(busy, want) {
-		t.Fatalf("busy while list, apply, list: %v", busy)
+	if want := []bool{true, true}; !reflect.DeepEqual(busy, want) {
+		t.Fatalf("busy while apply, list: %v", busy)
 	}
 	if f.Busy() {
 		t.Fatal("busy after the actions ended")
@@ -747,5 +750,69 @@ func TestTheAskScreenOffersUpdateNow(t *testing.T) {
 	f.SetUpdate(UpdateNotice{Version: "0.4.0", URL: "https://d/"}, func(context.Context, func(string)) error { return nil })
 	if s := rec.last(); s.Screen != "agent-ready" || s.Update == nil || !s.Update.Install {
 		t.Fatalf("%q %+v", s.Screen, s.Update)
+	}
+}
+
+func TestTheAgentsListRefreshesItself(t *testing.T) {
+	c := connFake()
+	rec := &recorder{}
+	f := New(Choose, &fake{}, rec.emit, nil)
+	f.Connectors = c
+	f.AgentsEvery = 5 * time.Millisecond
+	f.Start(context.Background())
+	f.Act(context.Background(), Input{Action: "choose-agents"})
+	c.mu.Lock()
+	c.rows[0].State = "verified"
+	c.mu.Unlock()
+	waitFor(t, rec, func(s Screen) bool { return s.Screen == "agents" && agentRowOf(s, "claude-code").Status == "Verified" })
+	if s := rec.last(); s.Busy != "" {
+		t.Fatalf("a refresh showed the busy line: %q", s.Busy)
+	}
+}
+
+func TestARefreshRedrawsOnlyAChange(t *testing.T) {
+	c := connFake()
+	rec := &recorder{}
+	f := toAgents(t, c, rec)
+	rec.mu.Lock()
+	n := len(rec.screens)
+	rec.mu.Unlock()
+	f.refreshAgents(context.Background())
+	rec.mu.Lock()
+	after := len(rec.screens)
+	rec.mu.Unlock()
+	if c.count("list") != 2 || after != n {
+		t.Fatalf("lists %d, screens %d -> %d", c.count("list"), n, after)
+	}
+}
+
+func TestNoRefreshUnderTheSheetOrOnTheAskScreen(t *testing.T) {
+	c := connFake()
+	rec := &recorder{}
+	f := toAgents(t, c, rec)
+	f.Act(context.Background(), Input{Action: "agent-connect:claude-code"})
+	f.refreshAgents(context.Background())
+	f.Act(context.Background(), Input{Action: "cancel"})
+	f.Act(context.Background(), Input{Action: "agents-next"})
+	f.refreshAgents(context.Background())
+	if c.count("list") != 1 {
+		t.Fatalf("calls %v", c.calls)
+	}
+}
+
+func TestTheRefreshStopsOnceTheAgentsFlowEnds(t *testing.T) {
+	c := connFake()
+	rec := &recorder{}
+	f := New(Choose, &fake{}, rec.emit, nil)
+	f.Connectors = c
+	f.AgentsEvery = 2 * time.Millisecond
+	f.Start(context.Background())
+	f.Act(context.Background(), Input{Action: "choose-agents"})
+	f.Act(context.Background(), Input{Action: "back"})
+	time.Sleep(30 * time.Millisecond)
+	n := c.count("list")
+	time.Sleep(30 * time.Millisecond)
+	if c.count("list") != n {
+		t.Fatalf("listed after the flow ended: %d -> %d", n, c.count("list"))
 	}
 }
