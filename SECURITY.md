@@ -24,9 +24,8 @@ whoever built it.
 ## Third-party code and security fixes
 
 Before every release the libraries the server links are checked against the public vulnerability
-databases (govulncheck over the Go modules), and the SQLite inside `modernc.org/sqlite` must be
-SQLite's newest release, or the reason it is not is written down. A release is not built over a
-finding.
+databases (govulncheck over the Go modules, and the SQLite inside `modernc.org/sqlite` against
+SQLite's own releases and CVEs). A release is not built over a finding.
 
 A release that fixes a security bug, in the server's own code or in a library, says in its release
 notes whether the bug could be reached in HyperDrop, and when it could, what an attacker needed and
