@@ -371,5 +371,101 @@
   "value": "C:\\x",
   "valid": false,
   "honest": false
+ },
+ {
+  "kind": "token",
+  "value": "a1",
+  "valid": true,
+  "honest": true
+ },
+ {
+  "kind": "token",
+  "value": "sh1",
+  "valid": true,
+  "honest": true
+ },
+ {
+  "kind": "token",
+  "value": "sl-9",
+  "valid": true,
+  "honest": true
+ },
+ {
+  "kind": "token",
+  "value": "A_b-9",
+  "valid": true,
+  "honest": true
+ },
+ {
+  "kind": "token",
+  "value": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  "valid": true,
+  "honest": true
+ },
+ {
+  "kind": "token",
+  "value": "00000000-0000-0000-0000-000000000000",
+  "valid": true,
+  "honest": true
+ },
+ {
+  "kind": "token",
+  "value": "",
+  "valid": false,
+  "honest": false
+ },
+ {
+  "kind": "token",
+  "value": "a/b",
+  "valid": false,
+  "honest": false
+ },
+ {
+  "kind": "token",
+  "value": "*",
+  "valid": false,
+  "honest": false
+ },
+ {
+  "kind": "token",
+  "value": "../x",
+  "valid": false,
+  "honest": false
+ },
+ {
+  "kind": "token",
+  "value": "a.b",
+  "valid": false,
+  "honest": false
+ },
+ {
+  "kind": "token",
+  "value": "a b",
+  "valid": false,
+  "honest": false
+ },
+ {
+  "kind": "token",
+  "value": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  "valid": false,
+  "honest": false
+ },
+ {
+  "kind": "token",
+  "value": "é",
+  "valid": false,
+  "honest": false
+ },
+ {
+  "kind": "token",
+  "value": "a\\b",
+  "valid": false,
+  "honest": false
+ },
+ {
+  "kind": "token",
+  "value": "a\u0000b",
+  "valid": false,
+  "honest": false
  }
 ]

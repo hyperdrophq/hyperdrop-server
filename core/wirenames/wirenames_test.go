@@ -41,6 +41,8 @@ func judge(kind, v string) (bool, bool) {
 		return ValidFileKey(v), true
 	case "relPath":
 		return ValidRelPath(v), true
+	case "token":
+		return ValidToken(v), true
 	}
 	return false, false
 }

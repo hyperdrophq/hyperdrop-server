@@ -39,6 +39,25 @@ func ValidID(s string) bool {
 	return (len(s) == idLen || len(s) == shortIDLen) && inAlphabet(s)
 }
 
+// MaxTokenBytes bounds a token.
+const MaxTokenBytes = 64
+
+// ValidToken reports whether s is one safe token: 1 to 64 bytes of
+// [A-Za-z0-9_-]. Ids, slugs and file keys are judged by it on the client, so
+// no name an answer carries holds a separator, a dot or a wildcard.
+func ValidToken(s string) bool {
+	if len(s) == 0 || len(s) > MaxTokenBytes {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
 // ValidFileKey reports whether s is a file key: 22 base58 characters.
 func ValidFileKey(s string) bool {
 	return len(s) == fileKeyLen && inAlphabet(s)

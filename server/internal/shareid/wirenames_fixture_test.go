@@ -27,6 +27,9 @@ func TestShareidMatchesTheWireNamesFixture(t *testing.T) {
 	for _, r := range rows {
 		var got bool
 		switch r.Kind {
+		case "token":
+			// The client's own looser rule for ids, slugs and keys; the server has no such check.
+			continue
 		case "id":
 			got = ValidID(r.Value)
 		case "slug":
