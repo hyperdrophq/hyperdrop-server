@@ -264,9 +264,10 @@ func TestAPasswordChangeLeavesAFreshDeviceFresh(t *testing.T) {
 	withFreshDeviceRule(t)
 	h := newTestAPI(t)
 	tok := changePassword(t, h, testToken, testAdminPassword, "brand-new-pass")
-	rec := doReq(t, h, "POST", "/api/me/device-links", tok, `{"currentPassword":"brand-new-pass"}`)
+	loginWithPassword(t, h, "mac-b", "brand-new-pass")
+	rec := doReq(t, h, "DELETE", "/api/me/tokens/"+tokenID(t, h, tok, "mac-b"), tok, "")
 	if rec.Code != 403 || errCode(t, rec.Body.String()) != "device-too-new" {
-		t.Fatalf("a fresh device's replacement minting: %d %s, want 403 device-too-new", rec.Code, rec.Body)
+		t.Fatalf("a fresh device's replacement revoking another: %d %s, want 403 device-too-new", rec.Code, rec.Body)
 	}
 }
 

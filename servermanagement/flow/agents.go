@@ -3,6 +3,7 @@ package flow
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"time"
 
@@ -45,6 +46,61 @@ func (f *Flow) openAgents(ctx context.Context) {
 	f.mu.Unlock()
 	f.listAgents(ctx)
 	f.show()
+	f.watchAgents(ctx)
+}
+
+// watchAgents refreshes the agents list every AgentsEvery until the agents
+// flow ends or ctx does, so a row follows an agent installed, restarted or
+// connected outside this window.
+func (f *Flow) watchAgents(ctx context.Context) {
+	f.mu.Lock()
+	f.agentsWatch++
+	gen, every := f.agentsWatch, f.AgentsEvery
+	f.mu.Unlock()
+	if every <= 0 {
+		return
+	}
+	go func() {
+		t := time.NewTicker(every)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+			f.mu.Lock()
+			over := gen != f.agentsWatch || f.kind != Agents
+			f.mu.Unlock()
+			if over {
+				return
+			}
+			f.refreshAgents(ctx)
+		}
+	}()
+}
+
+// refreshAgents re-reads the agents while their list is up and nothing
+// runs, without the busy line, and redraws only when a row changed. A
+// listing kept or an action begun while it read is left to stand.
+func (f *Flow) refreshAgents(ctx context.Context) {
+	f.mu.Lock()
+	if f.step != "agents" || f.acting || f.busyText != "" {
+		f.mu.Unlock()
+		return
+	}
+	listed := f.agentsListed
+	f.mu.Unlock()
+	rows := f.Connectors.List(ctx)
+	f.mu.Lock()
+	if f.step != "agents" || f.acting || f.busyText != "" || f.agentsListed != listed || reflect.DeepEqual(rows, f.agentRows) {
+		f.mu.Unlock()
+		return
+	}
+	f.agentRows = rows
+	f.agentsListed++
+	f.mu.Unlock()
+	f.show()
 }
 
 // listAgents lists the agents under the busy line and keeps the rows; the
@@ -56,6 +112,7 @@ func (f *Flow) listAgents(ctx context.Context) {
 	f.mu.Lock()
 	f.busyText = ""
 	f.agentRows, f.genericCmd, f.genericSnippet = rows, command, snippet
+	f.agentsListed++
 	f.mu.Unlock()
 }
 
@@ -64,11 +121,11 @@ func (f *Flow) agentsAct(ctx context.Context, in Input) {
 	case "back":
 		f.goHome(ctx, "", "")
 		return
-	case "refresh":
+	case "agents-next":
 		f.mu.Lock()
+		f.step = "agent-ready"
 		f.say("", "")
 		f.mu.Unlock()
-		f.listAgents(ctx)
 		f.show()
 		return
 	case "agents-show-all", "agents-show-found":
@@ -324,5 +381,44 @@ func (f *Flow) renderAgents(s *Screen) {
 		s.Actions = []Action{{ID: "cancel", Label: "Cancel"}, {ID: "confirm", Label: f.changeVerb, Primary: true}}
 		return
 	}
-	s.Actions = []Action{{ID: "back", Label: "Back"}, {ID: "refresh", Label: "Refresh"}}
+	s.Actions = []Action{{ID: "back", Label: "Back"}, {ID: "agents-next", Label: "I've connected it", Primary: true}}
+}
+
+// agentPrompts are the example requests the agent-ready screen offers to
+// copy: one per thing the MCP tools do, each worded so it works pasted as it
+// is, the agent asking for the address or account it needs.
+var agentPrompts = []string{
+	"Install HyperDrop on my VPS",
+	"Help me set up HyperDrop on my Synology NAS",
+	"Check my HyperDrop server",
+	"I can't sign in to my HyperDrop server, rescue my account",
+	"Turn off two-factor for an account on my HyperDrop server",
+	"Remove HyperDrop from my server",
+}
+
+// agentReadyAct answers the agent-ready screen: back re-lists the agents,
+// so each row shows whether its agent has loaded since; done goes home.
+func (f *Flow) agentReadyAct(ctx context.Context, in Input) {
+	switch in.Action {
+	case "back":
+		f.mu.Lock()
+		f.step = "agents"
+		f.say("", "")
+		f.mu.Unlock()
+		f.listAgents(ctx)
+		f.show()
+	case "done":
+		f.goHome(ctx, "", "")
+	}
+}
+
+// renderAgentReady draws what to ask a connected agent: the example
+// requests, and where a password is typed.
+func (f *Flow) renderAgentReady(s *Screen) {
+	s.Title = "Ask your agent"
+	s.Sub = "Open your agent and ask in your own words, for example:"
+	s.Prompts = append([]string(nil), agentPrompts...)
+	s.Fields = []Field{{ID: "safe", Kind: KindSafe,
+		Value: "When a password is needed, a Server Management window opens for it. The agent never sees it."}}
+	s.Actions = []Action{{ID: "back", Label: "Back to agents"}, {ID: "done", Label: "Done", Primary: true}}
 }

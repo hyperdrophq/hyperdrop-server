@@ -25,9 +25,14 @@ import (
 // account, gets device-link-invalid.
 
 // freshDeviceAge is how long a device token must have been signed in before
-// it may revoke another token (DELETE /api/me/tokens/{id}) or mint a device
-// link. A password change that signs other devices out is outside the rule:
-// it proves the password and code, and it is the owner's recovery path.
+// it may revoke another token (DELETE /api/me/tokens/{id}), and before it
+// may approve a new sign-in or mint a device link without proof of the
+// owner. The proof is what a stolen token cannot give: on an account with a
+// second factor the code every approval asks for (stepUpCode), so the floor
+// does not apply there; on an account without one the password, which the
+// device-link mint takes as its step-up. A password change that signs other
+// devices out is outside the rule: it proves the password and code, and it
+// is the owner's recovery path.
 var freshDeviceAge = 24 * time.Hour
 
 // callerToken is the calling token's own row as auth found it, the device
@@ -51,11 +56,27 @@ func tooNew(tok metadb.Token) bool {
 	return time.Since(tok.CreatedAt) < freshDeviceAge
 }
 
-// approverToken is the calling token when it may approve a new sign-in or
-// mint a device link. It refuses, in this order and answering itself, a
-// request naming no token of the account, a computer a phone signed in
-// (refuseApproverByPhone) and a token signed in for less than freshDeviceAge.
+// approverToken is the calling token when it may claim a sign-in it will
+// approve. It refuses, in this order and answering itself, what
+// signInToken refuses and a token that owes proof of its owner
+// (owesOwnerProof), since these claims carry none.
 func (h *handler) approverToken(w http.ResponseWriter, r *http.Request) (metadb.Token, bool) {
+	tok, ok := h.signInToken(w, r)
+	if !ok {
+		return tok, false
+	}
+	if owesOwnerProof(tok, reqUser(r)) {
+		writeDeviceTooNew(w)
+		return tok, false
+	}
+	return tok, true
+}
+
+// signInToken is the calling token when its kind may start or approve a
+// sign-in at all. It refuses, in this order and answering itself, a request
+// naming no token of the account and a computer a phone signed in
+// (refuseApproverByPhone). The token's age is the caller's to judge.
+func (h *handler) signInToken(w http.ResponseWriter, r *http.Request) (metadb.Token, bool) {
 	tok := h.callerToken(r)
 	if tok.ID == "" {
 		writeNoCallerToken(w)
@@ -64,11 +85,14 @@ func (h *handler) approverToken(w http.ResponseWriter, r *http.Request) (metadb.
 	if h.refuseApproverByPhone(w, tok) {
 		return tok, false
 	}
-	if tooNew(tok) {
-		writeDeviceTooNew(w)
-		return tok, false
-	}
 	return tok, true
+}
+
+// owesOwnerProof reports whether tok, signed in for less than
+// freshDeviceAge, must prove its owner before it signs another device in:
+// true on an account without a second factor, whose approvals ask no code.
+func owesOwnerProof(tok metadb.Token, u metadb.User) bool {
+	return tooNew(tok) && !u.TwoFactorEnabled()
 }
 
 // decodeApproval reads an approval's body: the number the other side shows
@@ -185,10 +209,12 @@ type deviceLinkOut struct {
 // mintDeviceLink starts a link from the calling token, which must not be a
 // computer a phone signed in (refuseApproverByPhone). The token checks run
 // first, so a refused token is turned away without a password guess being
-// checked or counted. A body without a password mints at once; one with a
-// password is a step-up, checked with the code as every step-up is.
+// checked or counted. A body without a password mints at once, unless the
+// token owes proof of its owner (owesOwnerProof), which is refused
+// device-too-new; one with a password is a step-up, checked with the code
+// as every step-up is, and is that proof.
 func (h *handler) mintDeviceLink(w http.ResponseWriter, r *http.Request) {
-	tok, ok := h.approverToken(w, r)
+	tok, ok := h.signInToken(w, r)
 	if !ok {
 		return
 	}
@@ -200,6 +226,10 @@ func (h *handler) mintDeviceLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	steppedUp := req.CurrentPassword != ""
+	if !steppedUp && owesOwnerProof(tok, reqUser(r)) {
+		writeDeviceTooNew(w)
+		return
+	}
 	if steppedUp && !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}

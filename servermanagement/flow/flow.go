@@ -64,6 +64,10 @@ type Flow struct {
 	// a password.
 	QuestionTimeout time.Duration
 
+	// AgentsEvery is how often the agents list re-reads the agents while
+	// it is up; zero leaves it to the listing that opens it.
+	AgentsEvery time.Duration
+
 	// OpenLink hands a link to the system, which opens a hyperdrop:// link
 	// in the app; nil offers nothing to open.
 	OpenLink func(string) error
@@ -89,6 +93,9 @@ type Flow struct {
 	// probeGen numbers the list's probes: a probe's answer is drawn only
 	// while it is the newest one and the list is still up.
 	probeGen int
+	// agentsWatch numbers the agents flow's refresh loops: a loop whose
+	// number is no longer current ends.
+	agentsWatch int
 	// orphans are sign-ins a replaced run still held because their
 	// sign-out failed; Close tries them again.
 	orphans []Installed
@@ -215,12 +222,14 @@ type run struct {
 	// arriving meanwhile are ignored.
 	busyText string
 
-	// agents: agentRows is the last List, genericCmd and genericSnippet
+	// agents: agentRows is the last List and agentsListed counts the
+	// lists kept, genericCmd and genericSnippet
 	// connect any other agent, and change is the planned change the
 	// agent-confirm step shows and Confirm applies unchanged, changeVerb
 	// its "Connect", "Disconnect" or "Repair". agentsAll lists the agents
 	// neither found nor connected too.
 	agentRows      []agents.Status
+	agentsListed   int
 	agentsAll      bool
 	genericCmd     string
 	genericSnippet string
@@ -265,7 +274,7 @@ var firstStep = map[Kind]string{
 // context prefills nothing. Any kind but Servers and Choose is a door's,
 // which finishes at its last screen.
 func New(kind Kind, a Actions, emit func(Screen), launch map[string]string) *Flow {
-	f := &Flow{a: a, emit: emit, QuestionTimeout: 10 * time.Minute, now: time.Now}
+	f := &Flow{a: a, emit: emit, QuestionTimeout: 10 * time.Minute, AgentsEvery: 3 * time.Second, now: time.Now}
 	f.home, _ = os.UserHomeDir()
 	f.begin(kind, launch)
 	f.door = kind != Servers && kind != Choose
@@ -385,7 +394,7 @@ func (f *Flow) SetUpdate(n UpdateNotice, install Installer) {
 // updateSteps are the screens outside a run, where nothing unsaved is on
 // screen and no sign-in is held: the only ones that offer Update now.
 var updateSteps = map[string]bool{
-	"choose": true, "servers": true, "agents": true, "agent-confirm": true,
+	"choose": true, "servers": true, "agents": true, "agent-confirm": true, "agent-ready": true,
 	"recover-done": true, "remove-done": true,
 }
 
@@ -516,6 +525,8 @@ func (f *Flow) Act(ctx context.Context, in Input) {
 		f.addAct(ctx, in)
 	case "agent-confirm":
 		f.agentConfirmAct(ctx, in)
+	case "agent-ready":
+		f.agentReadyAct(ctx, in)
 	case "connect":
 		if in.Action == "check" {
 			f.check(ctx, in.Values, "domain")
@@ -1068,7 +1079,7 @@ func (f *Flow) panel() Panel {
 		return clonePanel(checkPanel)
 	case "choose":
 		return clonePanel(welcomePanel)
-	case "agents", "agent-confirm":
+	case "agents", "agent-confirm", "agent-ready":
 		return clonePanel(agentsPanel)
 	case "add-connect":
 		return clonePanel(addPanel)
@@ -1109,6 +1120,8 @@ func (f *Flow) render() Screen {
 		f.renderAdd(&s)
 	case "agents", "agent-confirm":
 		f.renderAgents(&s)
+	case "agent-ready":
+		f.renderAgentReady(&s)
 	case "nas-domain", "nas-install", "nas-signin":
 		f.renderSynology(&s)
 	case "remove-connect", "remove-confirm", "remove-running", "remove-done":

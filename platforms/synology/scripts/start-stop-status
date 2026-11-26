@@ -176,6 +176,10 @@ start)
     # The wizard's optional proxy address: empty, or absent from the conf,
     # leaves the PROXY protocol off.
     export HYPERDROP_TRUSTED_PROXIES
+    # Exported only when the conf sets it: HYPERDROP_SERVER_RELEASES= (empty)
+    # stops the daily check for a newer release and the web app's fetches,
+    # so the NAS asks gethyperdrop.com for nothing on its own.
+    [ -z "${HYPERDROP_SERVER_RELEASES+set}" ] || export HYPERDROP_SERVER_RELEASES
     # One-shot seeds: the server reads the password seed itself, so the
     # password never enters its environment, and removes it once the volume
     # has an administrator. The username seed is passed while the password

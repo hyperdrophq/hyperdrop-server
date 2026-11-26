@@ -187,6 +187,9 @@ type Screen struct {
 	// AgentsToggle is the link under the rows that lists the agents not
 	// found on this computer, or hides them again; nil while none is.
 	AgentsToggle *Action `json:"agentsToggle,omitempty"`
+	// Prompts are the example requests the agent-ready screen lists, each
+	// drawn with its own Copy button.
+	Prompts []string `json:"prompts,omitempty"`
 	// Change is the planned change the agent-confirm screen shows as a
 	// sheet over the rows, with the screen's actions as its buttons.
 	Change *ChangeView `json:"change,omitempty"`
