@@ -43,10 +43,11 @@ func ValidID(s string) bool {
 const MaxTokenBytes = 64
 
 // ValidToken reports whether s is one safe token: 1 to 64 bytes of
-// [A-Za-z0-9_-]. Ids, slugs and file keys are judged by it on the client, so
-// no name an answer carries holds a separator, a dot or a wildcard.
+// [A-Za-z0-9_-], the first not a dash. Ids, slugs and file keys are judged by
+// it on the client, so no name an answer carries holds a separator, a dot or
+// a wildcard, and none is read as a flag where an app passes it to the CLI.
 func ValidToken(s string) bool {
-	if len(s) == 0 || len(s) > MaxTokenBytes {
+	if len(s) == 0 || len(s) > MaxTokenBytes || s[0] == '-' {
 		return false
 	}
 	for i := 0; i < len(s); i++ {

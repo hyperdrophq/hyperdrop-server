@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"hyperdrop/core/judge"
 	"hyperdrop/core/retry"
 )
 
@@ -58,15 +59,18 @@ const (
 //
 // It deliberately does NOT adopt an existing path it does not own: adopting is
 // precisely how a squatter keeps ownership of a file the launcher later
-// executes as root. The directory is created first and checked afterwards, so
-// the check is made on the directory that will be used: only its owner or root
-// can change an existing directory's ownership, and a symlink there is refused
-// rather than followed. Once the directory is 0700 and ours, no other
-// unprivileged user can create, read or replace anything inside it.
+// executes as root. The directory is created first and judged from inside
+// it: the shell enters whatever the name leads to, and only a real directory
+// of that name, owned by this login, passes. A symlink lands somewhere else,
+// another user's directory is not ours, and nobody else can replace our own
+// entry in a sticky /tmp afterwards, so the directory checked is the one
+// used. Once it is 0700 and ours, no other unprivileged user can create, read
+// or replace anything inside it.
 func PrepareRemoteDirCommand() string {
 	return fmt.Sprintf(
 		`sh -c 'D=%s; `+
-			`if mkdir -p "$D" && [ ! -L "$D" ] && [ -d "$D" ] && [ -O "$D" ] && chmod 700 "$D"; `+
+			`if mkdir -p "$D" && P=$(cd "$(dirname "$D")" && pwd -P) && cd "$D" && `+
+			`[ "$(pwd -P)" = "$P/$(basename "$D")" ] && [ -O . ] && chmod 700 .; `+
 			`then echo READY; else echo UNSAFE; exit 1; fi'`, RemoteDir)
 }
 
@@ -447,7 +451,30 @@ func (p *Provisioner) uploadBinary(session Session, binary []byte, onEvent func(
 	return err
 }
 
+// ErrUnsafeRequest refuses a request whose values cannot be carried to the
+// target's shell as single-line assignments.
+var ErrUnsafeRequest = errors.New("the install request holds a value the server's shell cannot take")
+
+// checkRequest refuses, before anything is dialled, a request the run
+// wrapper cannot carry: every value becomes one single-quoted line of a shell
+// file, and a line break inside one would end the wrapper's here-document
+// and run what follows it as commands on the target.
+func checkRequest(req Request) error {
+	if req.AdminUser != "" && !judge.ValidUsername(req.AdminUser) {
+		return fmt.Errorf("%w: %s", ErrUnsafeRequest, judge.UsernameRule)
+	}
+	for _, v := range []string{req.AdminPassword, req.AdminUser, req.PublicAddress, req.Domain, req.AcmeCA, req.binarySHA256} {
+		if strings.ContainsAny(v, "\n\r\x00") {
+			return fmt.Errorf("%w: a line break", ErrUnsafeRequest)
+		}
+	}
+	return nil
+}
+
 func (p *Provisioner) Provision(req Request, onEvent func(Event)) error {
+	if err := checkRequest(req); err != nil {
+		return err
+	}
 	ctx := orBackground(p.Ctx)
 	port := req.Port
 	if port == 0 {

@@ -39,9 +39,8 @@ func TestPrepareRemoteDirCommandRefusesWhatItDoesNotOwn(t *testing.T) {
 	cmd := PrepareRemoteDirCommand()
 	for _, want := range []string{
 		RemoteDir,
-		"-L", // a symlink at that path is refused, not followed
-		"-O", // must be owned by the connecting user
-		"-d", // must be a directory
+		"pwd -P", // judged from inside: a symlink at that path lands elsewhere and is refused
+		"-O",     // must be owned by the connecting user
 		"700",
 	} {
 		if !strings.Contains(cmd, want) {

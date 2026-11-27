@@ -140,18 +140,17 @@ is_public_ipv4() {
 # The staging directory follows the provisioning contract: never adopt a
 # path someone else owns, never follow a symlink, 0700 once it is ours.
 prepare_stage() {
-    # The directory is created first and checked afterwards: only its owner or
-    # root can change an existing directory's ownership, so the check holds
-    # for the directory that is then used.
     mkdir -p "$STAGE_DIR" || die "$STAGE_DIR cannot be created; remove what is there and try again"
-    if [ -L "$STAGE_DIR" ]; then
-        die "$STAGE_DIR is a symlink; remove it and try again"
-    fi
+    # The directory is judged from inside it: the shell enters whatever the
+    # name leads to, and only a real directory of that name, owned by root,
+    # passes. A symlink lands somewhere else, another user's directory is not
+    # root's, and nobody but root can replace root's own entry in a sticky
+    # /tmp afterwards, so the directory checked is the one used.
+    stage_parent=$(cd "$(dirname "$STAGE_DIR")" && pwd -P) || die "$STAGE_DIR cannot be reached"
     # shellcheck disable=SC3067 # test -O is in dash, busybox sh and bash alike
-    if [ ! -d "$STAGE_DIR" ] || [ ! -O "$STAGE_DIR" ]; then
+    (cd "$STAGE_DIR" 2>/dev/null &&
+        [ "$(pwd -P)" = "$stage_parent/$(basename "$STAGE_DIR")" ] && [ -O . ] && chmod 700 .) ||
         die "$STAGE_DIR exists and is not a directory owned by root; remove it and try again"
-    fi
-    chmod 700 "$STAGE_DIR"
     trap 'rm -rf "$STAGE_DIR"' EXIT
 }
 

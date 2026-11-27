@@ -103,6 +103,8 @@ func runInstall(ctx context.Context, jobs Jobs, _ servers.Store, env Env, args [
 	form := flow.InstallForm{AdminUser: adminUser, ResetAdmin: resetAdmin, AutoUpdate: autoUpdate}
 	name := ""
 	switch {
+	case adminUser != "" && !flow.ValidUsername(adminUser):
+		return fail(env, jsonMode, "usage", usagef("%s", flow.UsernameRule))
 	case (domain == "") == (freeName == ""):
 		return fail(env, jsonMode, "usage", usagef("pass exactly one of --domain and --free-name"))
 	case domain != "":

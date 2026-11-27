@@ -114,3 +114,14 @@ func rowsForSeeds() []string {
 	}
 	return out
 }
+
+func TestATokenNeverStartsWithADash(t *testing.T) {
+	for _, v := range []string{"--account", "-x", "-"} {
+		if ValidToken(v) {
+			t.Errorf("ValidToken(%q) = true: an app would pass it to the CLI as a flag", v)
+		}
+	}
+	if !ValidToken("a-b_c") {
+		t.Error("a dash inside a token is refused")
+	}
+}
