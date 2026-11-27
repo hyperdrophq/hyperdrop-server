@@ -12,6 +12,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"hyperdrop/core/loopbackpeer"
 	"io"
 	"io/fs"
 	"net"
@@ -71,10 +72,12 @@ func randomToken() string {
 
 // Start binds a fresh loopback port and answers the URL the page opens.
 func (s *Server) Start() (string, error) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return "", err
 	}
+	// On Linux only this user's programs are answered (loopbackpeer).
+	ln = loopbackpeer.Listener(ln)
 	s.mu.Lock()
 	s.ln = ln
 	s.host = ln.Addr().String()

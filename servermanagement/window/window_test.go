@@ -27,19 +27,6 @@ func TestExternalRule(t *testing.T) {
 	}
 }
 
-func TestBrowserCommand(t *testing.T) {
-	name, args := browserCommand("darwin", "http://127.0.0.1:1/#t=x")
-	if name != "open" || args[0] != "http://127.0.0.1:1/#t=x" {
-		t.Fatalf("%s %v", name, args)
-	}
-	if name, _ := browserCommand("linux", "u"); name != "xdg-open" {
-		t.Fatal(name)
-	}
-	if name, args := browserCommand("windows", "u"); name != "rundll32" || args[0] != "url.dll,FileProtocolHandler" {
-		t.Fatalf("%s %v", name, args)
-	}
-}
-
 func TestCanOpenSchemeIsFalseForAnUnknownScheme(t *testing.T) {
 	if CanOpenScheme("no-such-scheme-hd-test") {
 		t.Fatal("nothing handles that scheme")

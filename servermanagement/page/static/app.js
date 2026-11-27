@@ -137,7 +137,7 @@
       if (field.label) wrap.appendChild(el("p", { class: "label", text: field.label }));
       wrap.appendChild(el("p", { class: "note", text: field.value }));
       if (field.help) {
-        const isLink = /^[a-z]+:\/\//.test(field.help);
+        const isLink = /^https:\/\//.test(field.help);
         wrap.appendChild(isLink
           ? el("a", { href: field.help, target: "_blank", rel: "noopener", text: field.help })
           : el("p", { class: "help", text: field.help }));

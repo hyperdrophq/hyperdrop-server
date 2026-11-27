@@ -237,8 +237,9 @@ func runWizard(ctx context.Context, opts wizardOptions) error {
 }
 
 // openExternal hands a link the window will not follow to the default
-// browser.
-func openExternal(target string) { window.OpenInBrowser(target) }
+// browser: an https page and nothing else, since a link in the window can
+// carry a server's answer.
+func openExternal(target string) { window.OpenWebPage(target) }
 
 // printedURL is the wizard URL as written to stderr: whole in browser mode
 // (asked for with --browser or chosen because no webview can start), where a

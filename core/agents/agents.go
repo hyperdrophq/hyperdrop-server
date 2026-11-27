@@ -96,11 +96,40 @@ func OpenerCommand(u string) *exec.Cmd { return openerCommand(runtime.GOOS, u) }
 func openerCommand(goos, u string) *exec.Cmd {
 	switch goos {
 	case "darwin":
-		return exec.Command("open", u)
+		return darwinOpener(u)
 	case "windows":
 		return exec.Command("rundll32", "url.dll,FileProtocolHandler", u)
 	}
 	return exec.Command("xdg-open", u)
+}
+
+// darwinOpener opens u on macOS with the address on the opener's standard
+// input, never on its command line: a link can carry a one-time secret (a
+// local page's address, a sign-in request), and every user of the Mac can
+// read another's command lines. AppleScript's "open location" hands the
+// address to the default browser. An address holding a control character
+// cannot stand in the script and goes to open(1) as it is.
+func darwinOpener(u string) *exec.Cmd {
+	for i := 0; i < len(u); i++ {
+		if u[i] < 0x20 || u[i] == 0x7f {
+			return exec.Command("open", u)
+		}
+	}
+	quoted := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(u)
+	cmd := exec.Command("/usr/bin/osascript")
+	script := "open location \"" + quoted + "\"\n"
+	// The script waits in a pipe before the command starts, so it is read
+	// whole even when this process ends the moment the opener has started.
+	// One too long for a pipe's buffer is fed while the command runs.
+	cmd.Stdin = strings.NewReader(script)
+	if len(script) < 8<<10 {
+		if r, w, err := os.Pipe(); err == nil {
+			w.WriteString(script)
+			w.Close()
+			cmd.Stdin = r
+		}
+	}
+	return cmd
 }
 
 // openURL hands a link to the platform's opener and reaps the opener in the
