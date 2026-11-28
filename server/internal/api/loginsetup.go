@@ -44,21 +44,26 @@ const (
 )
 
 // The reasons a setup is refused for, beside provider-not-ready: no domain,
-// the web client not served, and a new redirect address no administrator's
-// connect has come back through yet (redirectUntested).
+// the web client not served, a new redirect address no administrator's
+// connect has come back through yet (redirectUntested), and no unlock code
+// for the served domain (requireLoginUnlock).
 const (
 	notReadyDomain   = "domain"
 	notReadyWeb      = "web"
 	notReadyUntested = "untested"
+	notReadyCode     = "code"
 )
 
 // setupNotReady refuses a setup the server cannot host now, naming what is
-// missing: a domain to send the browser back to, or the web client it lands
-// in.
+// missing: a domain to send the browser back to, the web client it lands
+// in, or the unlock code a company login is started and widened with.
 func setupNotReady(reason string) error {
 	msg := "Give this server a domain first: the company login sends people back to it."
-	if reason == notReadyWeb {
+	switch reason {
+	case notReadyWeb:
 		msg = "Turn the web client on first: people sign in with the company login there."
+	case notReadyCode:
+		msg = "Sign in with Slack is by invitation: this server has no unlock code."
 	}
 	return &refusal{status: http.StatusConflict, code: "provider-not-ready", msg: msg, extra: map[string]any{"reason": reason}}
 }
@@ -275,7 +280,9 @@ func (h *handler) setupLinkProvider(att *pwAttempt, raw string, now time.Time) (
 // read: {"server", "name", "workspaceHint"}, the server's name, the
 // provider kind's name and the workspace the login already names ("" for
 // none). A link that is unknown, spent or expired is 410 login-expired,
-// counted on the address's paste-page lockout (setupGuessPrefix).
+// counted on the address's paste-page lockout (setupGuessPrefix). On a
+// locked server (loginUnlocked) a valid link answers the same refusal,
+// uncounted and unspent.
 func (h *handler) loginSetupInfo(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	now := time.Now()
@@ -287,6 +294,10 @@ func (h *handler) loginSetupInfo(w http.ResponseWriter, r *http.Request) {
 	p, err := h.setupLinkProvider(att, r.PathValue("token"), now)
 	if err != nil {
 		writeRefusal(w, err)
+		return
+	}
+	if !h.loginUnlocked() {
+		writeRefusal(w, metadb.ErrLoginExpired)
 		return
 	}
 	base, err := h.setupBase()
@@ -305,8 +316,10 @@ func (h *handler) loginSetupInfo(w http.ResponseWriter, r *http.Request) {
 // then stored as the login's pending credentials, with the workspace they
 // reach, which spends the link; an administrator sees that workspace and
 // confirms them before they are used → {"workspace": "<the verified
-// workspace's name>"}. The link's refusals are loginSetupInfo's, and a
-// refused or unverified paste leaves the link unspent.
+// workspace's name>"}. The link's refusals are loginSetupInfo's, a valid
+// link on a locked server is provider-not-ready with the reason "code"
+// (requireLoginUnlock), and a refused or unverified paste leaves the link
+// unspent.
 func (h *handler) loginSetupSubmit(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	now := time.Now()
@@ -330,6 +343,10 @@ func (h *handler) loginSetupSubmit(w http.ResponseWriter, r *http.Request) {
 	raw := r.PathValue("token")
 	p, err := h.setupLinkProvider(att, raw, now)
 	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	if err := h.requireLoginUnlock(); err != nil {
 		writeRefusal(w, err)
 		return
 	}

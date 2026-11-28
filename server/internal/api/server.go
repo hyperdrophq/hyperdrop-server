@@ -1,6 +1,7 @@
 package api
 
 import (
+	"crypto/ed25519"
 	"hyperdrop/core/domainconn"
 	"hyperdrop/core/inboxannounce"
 	"hyperdrop/core/updatenotice"
@@ -143,6 +144,10 @@ type Deployment struct {
 	// Slack is where the company login reaches Slack; the zero value is
 	// slack.Production().
 	Slack slack.Endpoints
+	// LoginUnlockKeys are the keys a company login unlock code may be
+	// signed by (loginunlock.TrustedKeys, plus a development server's own);
+	// with none the server is locked (loginUnlocked).
+	LoginUnlockKeys []ed25519.PublicKey
 	// LoginRedirectBase, when set, is the origin the company login's
 	// callback address is built on in place of https://<served domain>, for
 	// a test server reached at an address of its own.

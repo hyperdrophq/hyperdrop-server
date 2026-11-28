@@ -26,7 +26,9 @@ const webAppHost = "share.example.com"
 // (password alice-pw, a device token in aliceDevice), with the origin split
 // live on webAppHost when split, and one host (example.com, httptest's)
 // when not. Its web store serves a development directory, so the web
-// client is on.
+// client is on. A split fixture holds a company login unlock code for its
+// app host (unlockLogins), so it starts and widens company logins;
+// lockLogins takes the code away.
 type webFixture struct {
 	h           http.Handler
 	hd          *handler
@@ -77,9 +79,13 @@ func newWebFixtureWith(t *testing.T, appHost string, upd *ddns.Updater, relay st
 		t.Fatal(err)
 	}
 	web.UseDevDir(dev)
-	hd := newHandler(b, "2.0.0", dom, upd, Deployment{Web: web, PushRelay: relay})
-	return webFixture{h: hd.routes(), hd: hd, db: b.DB, dir: dir, split: split, appHost: appHost, web: web,
+	hd := newHandler(b, "2.0.0", dom, upd, Deployment{Web: web, PushRelay: relay, LoginUnlockKeys: testUnlockKeys()})
+	f := webFixture{h: hd.routes(), hd: hd, db: b.DB, dir: dir, split: split, appHost: appHost, web: web,
 		aliceDevice: seedUser(t, b.DB, "alice")}
+	if split {
+		f.unlockLogins(t, appHost)
+	}
+	return f
 }
 
 // host and origin are what the web app's own requests carry.

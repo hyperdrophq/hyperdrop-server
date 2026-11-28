@@ -87,7 +87,10 @@ func (h *handler) finishConnect(st metadb.LoginStart, p metadb.LoginProvider, id
 // {"dropPassword": bool, "parked": bool, "currentPassword", "totp"}, from a
 // web session. A non-administrator must send dropPassword true, the
 // confirmation that the password stops working (400 invalid otherwise); an
-// administrator keeps the password either way.
+// administrator keeps the password either way. On a locked server an
+// account not yet bound at this login is refused provider-not-ready with
+// the reason "code", parked or not (requireLoginUnlock; an account bound
+// there admits nobody new by connecting again, boundAt).
 //
 // Without parked it starts a connect at the login. A connect replaces the
 // password a non-administrator signs in with, so it asks what changing the
@@ -123,6 +126,12 @@ func (h *handler) connectIdentity(w http.ResponseWriter, r *http.Request) {
 		writeErrorCode(w, http.StatusBadRequest, "invalid",
 			`confirm that the password stops working: {"dropPassword": true}`)
 		return
+	}
+	if !h.boundAt(u.Username, r.PathValue("provider")) {
+		if err := h.requireLoginUnlock(); err != nil {
+			writeRefusal(w, err)
+			return
+		}
 	}
 	now := time.Now()
 	if req.Parked {
@@ -252,7 +261,9 @@ func (h *handler) connectParked(w http.ResponseWriter, r *http.Request, u metadb
 // linkUser is POST /api/users/{name}/identities {"provider", "subject",
 // "currentPassword", "totp"}, an admin binding the account name to the
 // person subject at the login provider. In order: both fields named and the
-// subject at most linkSubjectMax bytes (400 invalid); the account exists
+// subject at most linkSubjectMax bytes (400 invalid); the server is
+// unlocked (requireLoginUnlock: provider-not-ready with the reason "code");
+// the account exists
 // (404 user-not-found) and can sign in (403 no-access, with the reason
 // suspended or signed-off); the login holds verified credentials, whether
 // it is on or off, so an administrator matches accounts before turning it
@@ -279,6 +290,10 @@ func (h *handler) linkUser(w http.ResponseWriter, r *http.Request) {
 	if req.Provider == "" || req.Subject == "" || len(req.Subject) > linkSubjectMax {
 		writeErrorCode(w, http.StatusBadRequest, "invalid",
 			`expected {"provider": "<login id>", "subject": "<the person's id at the login>"}`)
+		return
+	}
+	if err := h.requireLoginUnlock(); err != nil {
+		writeRefusal(w, err)
 		return
 	}
 	name := r.PathValue("name")

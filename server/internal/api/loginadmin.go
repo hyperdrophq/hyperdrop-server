@@ -207,7 +207,9 @@ func (h *handler) writeProvider(w http.ResponseWriter, status int, id string, ex
 	writeJSON(w, status, extra)
 }
 
-// listLoginProviders is GET /api/login-providers → {"providers": [...]}.
+// listLoginProviders is GET /api/login-providers → {"providers": [...]},
+// with "locked": true beside it on a server that may not start or widen a
+// company login (loginUnlocked); an unlocked server leaves the field out.
 func (h *handler) listLoginProviders(w http.ResponseWriter, r *http.Request) {
 	list, err := h.db.LoginProviders()
 	if err != nil {
@@ -223,7 +225,10 @@ func (h *handler) listLoginProviders(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, o)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"providers": out})
+	writeJSON(w, http.StatusOK, struct {
+		Providers []providerOut `json:"providers"`
+		Locked    bool          `json:"locked,omitempty"`
+	}{out, !h.loginUnlocked()})
 }
 
 // getLoginProvider is GET /api/login-providers/{id} → providerOut.
@@ -233,7 +238,8 @@ func (h *handler) getLoginProvider(w http.ResponseWriter, r *http.Request) {
 
 // createLoginProvider is POST /api/login-providers {"kind",
 // "defaultQuotaBytes"}: a kind this server names and a quota of at least 0
-// (400 invalid otherwise). The server must be able to host the setup
+// (400 invalid otherwise). The server must be unlocked (requireLoginUnlock:
+// provider-not-ready with the reason "code") and able to host the setup
 // (setupBase: provider-not-ready naming the domain or the web client). The
 // login is stored off, without credentials (409 provider-exists while one
 // exists) → 201 providerOut.
@@ -247,6 +253,10 @@ func (h *handler) createLoginProvider(w http.ResponseWriter, r *http.Request) {
 	}
 	if providerKindNames[req.Kind] == "" || req.DefaultQuotaBytes == nil || *req.DefaultQuotaBytes < 0 {
 		writeErrorCode(w, http.StatusBadRequest, "invalid", `expected {"kind": "slack", "defaultQuotaBytes": <bytes, 0 for no limit>}`)
+		return
+	}
+	if err := h.requireLoginUnlock(); err != nil {
+		writeRefusal(w, err)
 		return
 	}
 	if _, err := h.setupBase(); err != nil {
@@ -266,7 +276,9 @@ func (h *handler) createLoginProvider(w http.ResponseWriter, r *http.Request) {
 // "defaultQuotaBytes", "matchDone", "enabled", "redirectDone",
 // "defaultGroups", "currentPassword", "totp"}, any of the first six. In
 // order: a quota below 0, "redirectDone" sent false or nothing to change is
-// 400 invalid; an unknown login 404; "defaultGroups" (the ids of the groups
+// 400 invalid; an unknown login 404; turning on a login that is off, or
+// auto-create on while it is off, on a locked server is provider-not-ready
+// with the reason "code" (requireLoginUnlock); "defaultGroups" (the ids of the groups
 // an account the login creates joins) naming a group that does not exist is
 // 404 not-found; auto-create turned on while the match step is not done
 // (matchDone, stored or sent) and an account that is no administrator has
@@ -313,6 +325,12 @@ func (h *handler) patchLoginProvider(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeRefusal(w, err)
 		return
+	}
+	if (req.Enabled != nil && *req.Enabled && !p.Enabled) || (req.AutoCreate != nil && *req.AutoCreate && !p.AutoCreate) {
+		if err := h.requireLoginUnlock(); err != nil {
+			writeRefusal(w, err)
+			return
+		}
 	}
 	matchDone := p.MatchDone
 	if req.MatchDone != nil {
@@ -471,7 +489,8 @@ type credentialsOut struct {
 // link brought {"confirmPending": true}, or the stored values, with
 // "tenants" alone. "tenants" ticks an organisation's workspaces; a
 // workspace install admits its one workspace. In order: a malformed
-// request is 400 invalid; an unknown login 404; the server unable to host
+// request is 400 invalid; a locked server provider-not-ready with the
+// reason "code" (requireLoginUnlock); an unknown login 404; the server unable to host
 // the login provider-not-ready (setupAddresses); nothing pending 404
 // not-found; nothing stored for "tenants" alone provider-not-ready. The bot
 // token is then verified with the provider (400 invalid when it refuses it,
@@ -503,6 +522,10 @@ func (h *handler) postProviderCredentials(w http.ResponseWriter, r *http.Request
 		(!typed && !req.ConfirmPending && len(req.Tenants) == 0) || !tenantsShaped(req.Tenants) {
 		writeErrorCode(w, http.StatusBadRequest, "invalid",
 			`expected {"clientId", "clientSecret", "rosterToken"}, {"confirmPending": true} or {"tenants": [...]}`)
+		return
+	}
+	if err := h.requireLoginUnlock(); err != nil {
+		writeRefusal(w, err)
 		return
 	}
 	id := r.PathValue("id")
@@ -682,8 +705,9 @@ func (h *handler) deleteProviderCredentials(w http.ResponseWriter, r *http.Reque
 }
 
 // postSetupLink is POST /api/login-providers/{id}/setup-link
-// {"currentPassword", "totp"}: with the server able to host the login
-// (setupAddresses) and after the step-up, a new paste link, valid 7 days and
+// {"currentPassword", "totp"}: with the server unlocked (requireLoginUnlock)
+// and able to host the login (setupAddresses) and after the step-up, a new
+// paste link, valid 7 days and
 // replacing the previous one → {"url":
 // "https://<domain>/app/login-setup/<link>", "request": "<the text to send
 // whoever creates the app>"}. The link is answered here alone.
@@ -691,6 +715,10 @@ func (h *handler) postSetupLink(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	var req stepUpCreds
 	if !decodeOptionalJSONBody(w, r, 64<<10, &req) {
+		return
+	}
+	if err := h.requireLoginUnlock(); err != nil {
+		writeRefusal(w, err)
 		return
 	}
 	id := r.PathValue("id")

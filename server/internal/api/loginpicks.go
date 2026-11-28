@@ -186,8 +186,10 @@ type pickResult struct {
 
 // addPicks is POST /api/login-providers/{id}/picks {"subjects": [...],
 // "quotaBytes"}: one to pickBatchMax people, each new pick made with the one
-// quota (at least 0; 400 invalid otherwise). The login needs credentials
-// (provider-not-ready) and the server its sign-in page (setupBase). Each
+// quota (at least 0; 400 invalid otherwise). The server must be unlocked
+// (requireLoginUnlock: provider-not-ready with the reason "code"), the
+// login needs credentials (provider-not-ready) and the server its sign-in
+// page (setupBase). Each
 // person is answered "has-account" when an account is bound to them;
 // "picked" when already picked, keeping that pick as it is (its quota, who
 // picked them and when, and whether they were sent the link) and sending
@@ -217,6 +219,10 @@ func (h *handler) addPicks(w http.ResponseWriter, r *http.Request) {
 		writeErrorCode(w, http.StatusBadRequest, "invalid",
 			`expected {"subjects": ["<the person's id at the login>", ...], "quotaBytes": <bytes, 0 for no limit>}, at most `+
 				strconv.Itoa(pickBatchMax)+` people`)
+		return
+	}
+	if err := h.requireLoginUnlock(); err != nil {
+		writeRefusal(w, err)
 		return
 	}
 	p, err := h.db.LoginProvider(r.PathValue("id"))

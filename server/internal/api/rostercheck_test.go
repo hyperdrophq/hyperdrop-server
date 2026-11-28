@@ -517,6 +517,9 @@ func TestDoneClearsTheMark(t *testing.T) {
 		errCode(t, rec.Body.String()) != "provider-not-ready" {
 		t.Fatalf("alice's connect while the login is hidden = %d %s, want 409 provider-not-ready", rec.Code, rec.Body)
 	}
+	// The administrator is not bound yet, so the connect needs the server
+	// unlocked for the address it moved to.
+	moved.f.unlockLogins(t, movedHost)
 	session := moved.f.signInAs(t, metadb.DefaultAdminName, testAdminPassword)
 	landsOn(t, moved.connect(t, session, adminConnect(t, false), boss.ID), "/app/account?connected="+s.id)
 

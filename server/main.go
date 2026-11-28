@@ -23,6 +23,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"crypto/ed25519"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -174,6 +175,9 @@ type bootConfig struct {
 	// Slack is the company login's test hook (resolveSlackHook); the zero
 	// value on every server but a test one.
 	Slack slackHook
+	// LoginUnlockKeys are the keys a company login unlock code may be signed
+	// by (loginUnlockKeys): the built-in ones, then a development server's.
+	LoginUnlockKeys []ed25519.PublicKey
 
 	// The fields below each hold the error of a value resolveBoot could not
 	// parse, which a later boot phase refuses or logs where it first uses the
@@ -209,8 +213,9 @@ func positiveDuration(v string) time.Duration {
 // links that survive a move, see the comment at the call site), and with a
 // domain there must be either a public HYPERDROP_IP or HYPERDROP_BEHIND_NAT=1.
 // The web client's variables are judged after the domain's (resolveWeb), so
-// a server with both kinds of error reports the domain's first, and the
-// company login's test hook last (resolveSlackHook). DataDir and Channel are
+// a server with both kinds of error reports the domain's first, then the
+// company login's test hook (resolveSlackHook) and last the unlock code's
+// development keys (loginUnlockKeys). DataDir and Channel are
 // set even when it answers an error.
 func resolveBoot(lookup func(string) (string, bool)) (bootConfig, error) {
 	getenv := func(k string) string {
@@ -321,6 +326,9 @@ func resolveBoot(lookup func(string) (string, bool)) (bootConfig, error) {
 		return bc, err
 	}
 	if bc.Slack, err = resolveSlackHook(lookup, bc.AllowPrivate); err != nil {
+		return bc, err
+	}
+	if bc.LoginUnlockKeys, err = loginUnlockKeys(getenv); err != nil {
 		return bc, err
 	}
 	return bc, nil

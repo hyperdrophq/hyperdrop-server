@@ -3,6 +3,8 @@ package main
 import (
 	"strings"
 	"testing"
+
+	"hyperdrop/core/loginunlock"
 )
 
 func envIn(m map[string]string) func(string) string {
@@ -45,5 +47,25 @@ func TestLoginUnlockConfigReadsDevelopmentKeys(t *testing.T) {
 	all, err := loginUnlockKeys(envIn(map[string]string{loginUnlockDevKeysEnv: a, "HYPERDROP_ALLOW_PRIVATE": "1"}))
 	if err != nil || len(all) < 1 || string(all[len(all)-1]) != string(keys[0]) {
 		t.Fatalf("the key list does not end with the development key: %v, %v", all, err)
+	}
+}
+
+// A server trusts the built-in keys alone, and the development keys only
+// with the development switch: set without it they refuse the start.
+func TestBootReadsTheUnlockKeys(t *testing.T) {
+	public := map[string]string{"HYPERDROP_DOMAIN": "hd.example.com", "HYPERDROP_IP": "203.0.113.7"}
+	bc, err := resolveBoot(lookupIn(public))
+	if err != nil || len(bc.LoginUnlockKeys) != len(loginunlock.TrustedKeys) {
+		t.Fatalf("a public server trusts %d keys, %v; want the %d built in", len(bc.LoginUnlockKeys), err, len(loginunlock.TrustedKeys))
+	}
+	public[loginUnlockDevKeysEnv] = devKey(t)
+	if _, err := resolveBoot(lookupIn(public)); err == nil || !strings.Contains(err.Error(), loginUnlockDevKeysEnv) ||
+		!strings.Contains(err.Error(), "HYPERDROP_ALLOW_PRIVATE=1") {
+		t.Fatalf("development keys on a public server: %v", err)
+	}
+	bc, err = resolveBoot(lookupIn(map[string]string{"HYPERDROP_ALLOW_PRIVATE": "1", "HYPERDROP_DATA": t.TempDir(),
+		loginUnlockDevKeysEnv: devKey(t)}))
+	if err != nil || len(bc.LoginUnlockKeys) != len(loginunlock.TrustedKeys)+1 {
+		t.Fatalf("a development server trusts %d keys, %v", len(bc.LoginUnlockKeys), err)
 	}
 }

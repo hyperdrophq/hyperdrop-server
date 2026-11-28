@@ -163,7 +163,9 @@ func (h *handler) getGroup(w http.ResponseWriter, r *http.Request) {
 // "follows" {"provider","userGroup"} makes the group follow that user group
 // of the company login (Everyone 409 builtin-group), which replaces its
 // members, hand-added ones included, by the user group's at once; the answer
-// then carries "sync" (groupSyncOut). "follows": null stops following and
+// then carries "sync" (groupSyncOut). On a locked server a user group the
+// group does not follow already is refused provider-not-ready with the
+// reason "code" (requireLoginUnlock). "follows": null stops following and
 // keeps the members. Every refusal, the directory's included (planFollow),
 // comes before anything is written.
 func (h *handler) patchGroup(w http.ResponseWriter, r *http.Request) {
@@ -203,6 +205,12 @@ func (h *handler) patchGroup(w http.ResponseWriter, r *http.Request) {
 		if g.Builtin != "" {
 			writeRefusal(w, metadb.ErrNotFollowable)
 			return
+		}
+		if !followsAlready(g, req.Follows.v.Provider, req.Follows.v.UserGroup) {
+			if err := h.requireLoginUnlock(); err != nil {
+				writeRefusal(w, err)
+				return
+			}
 		}
 		if !h.syncs.claim(groupClaim(id)) {
 			writeRefusal(w, errGroupSyncing)
