@@ -517,10 +517,19 @@ func TestDoneClearsTheMark(t *testing.T) {
 		errCode(t, rec.Body.String()) != "provider-not-ready" {
 		t.Fatalf("alice's connect while the login is hidden = %d %s, want 409 provider-not-ready", rec.Code, rec.Body)
 	}
-	// The administrator is not bound yet, so the connect needs the server
-	// unlocked for the address it moved to.
-	moved.f.unlockLogins(t, movedHost)
+	// The move left the server locked, with a code for the address it
+	// served. An administrator's own connect goes through that lock while
+	// the login owes the new address, bound at the login or not; a parked
+	// one does not.
+	if !listedLocked(t, moved.f) {
+		t.Fatal("the server is not locked after the move")
+	}
+	if _, err := s.f.db.IdentityOf(metadb.DefaultAdminName); err == nil {
+		t.Fatal("the administrator is bound already; the case tests nothing")
+	}
 	session := moved.f.signInAs(t, metadb.DefaultAdminName, testAdminPassword)
+	wantLocked(t, "an administrator's parked connect while the address is owed",
+		moved.f.req(t, "POST", connectPath(s.id), session, `{"parked":true}`))
 	landsOn(t, moved.connect(t, session, adminConnect(t, false), boss.ID), "/app/account?connected="+s.id)
 
 	rec := done()

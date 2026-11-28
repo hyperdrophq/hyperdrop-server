@@ -56,11 +56,18 @@ func (h *handler) requireLoginUnlock() error {
 
 // boundAt reports whether the account username is bound to a person at the
 // company login providerID. Such an account connecting again admits nobody
-// new, so the lock lets it through: that round trip is how an administrator
-// proves a new redirect address.
+// new, so the lock lets it through.
 func (h *handler) boundAt(username, providerID string) bool {
 	id, err := h.db.IdentityOf(username)
 	return err == nil && id.ProviderID == providerID
+}
+
+// owesRedirect reports whether the company login providerID owes its
+// provider a new redirect address (newRedirect). An unknown login owes
+// none.
+func (h *handler) owesRedirect(providerID string) bool {
+	p, err := h.db.LoginProvider(providerID)
+	return err == nil && h.newRedirect(p) != ""
 }
 
 // followsAlready reports whether the group g follows the user group

@@ -90,7 +90,11 @@ func (h *handler) finishConnect(st metadb.LoginStart, p metadb.LoginProvider, id
 // administrator keeps the password either way. On a locked server an
 // account not yet bound at this login is refused provider-not-ready with
 // the reason "code", parked or not (requireLoginUnlock; an account bound
-// there admits nobody new by connecting again, boundAt).
+// there admits nobody new by connecting again, boundAt). An administrator's
+// own connect without parked also goes through the lock while the login
+// owes its provider a new redirect address (owesRedirect): a changed domain
+// locks the server and hides the login at once, and that round trip is the
+// one way to bring the login back.
 //
 // Without parked it starts a connect at the login. A connect replaces the
 // password a non-administrator signs in with, so it asks what changing the
@@ -127,7 +131,8 @@ func (h *handler) connectIdentity(w http.ResponseWriter, r *http.Request) {
 			`confirm that the password stops working: {"dropPassword": true}`)
 		return
 	}
-	if !h.boundAt(u.Username, r.PathValue("provider")) {
+	provesRedirect := u.IsAdmin() && !req.Parked && h.owesRedirect(r.PathValue("provider"))
+	if !provesRedirect && !h.boundAt(u.Username, r.PathValue("provider")) {
 		if err := h.requireLoginUnlock(); err != nil {
 			writeRefusal(w, err)
 			return
