@@ -176,7 +176,8 @@ type bootConfig struct {
 	// value on every server but a test one.
 	Slack slackHook
 	// LoginUnlockKeys are the keys a company login unlock code may be signed
-	// by (loginUnlockKeys): the built-in ones, then a development server's.
+	// by (loginUnlockKeys): the built-in ones, then, on a build that is not
+	// official, a development server's.
 	LoginUnlockKeys []ed25519.PublicKey
 
 	// The fields below each hold the error of a value resolveBoot could not
@@ -328,7 +329,7 @@ func resolveBoot(lookup func(string) (string, bool)) (bootConfig, error) {
 	if bc.Slack, err = resolveSlackHook(lookup, bc.AllowPrivate); err != nil {
 		return bc, err
 	}
-	if bc.LoginUnlockKeys, err = loginUnlockKeys(getenv); err != nil {
+	if bc.LoginUnlockKeys, err = loginUnlockKeys(official == "true", getenv); err != nil {
 		return bc, err
 	}
 	return bc, nil

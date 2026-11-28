@@ -230,13 +230,13 @@ func TestCompanyLoginUnlockStoresAValidCode(t *testing.T) {
 	if exit, out, errOut := companyLogin(t, dir, "status"); exit != 0 || out != "locked\n" || errOut != "" {
 		t.Fatalf("status before: exit %d, stdout %q, stderr %q", exit, out, errOut)
 	}
-	if exit, out, errOut := companyLogin(t, dir, "unlock", code); exit != 0 || out != "unlocked for demo.example.com\n" || errOut != "" {
+	if exit, out, errOut := companyLogin(t, dir, "unlock", code); exit != 0 || out != "holds a code for demo.example.com\n" || errOut != "" {
 		t.Fatalf("unlock: exit %d, stdout %q, stderr %q", exit, out, errOut)
 	}
 	if got := storedUnlockCode(t, db); got != code {
 		t.Fatalf("stored %q, want the code", got)
 	}
-	if exit, out, errOut := companyLogin(t, dir, "status"); exit != 0 || out != "unlocked for demo.example.com\n" || errOut != "" {
+	if exit, out, errOut := companyLogin(t, dir, "status"); exit != 0 || out != "holds a code for demo.example.com\n" || errOut != "" {
 		t.Fatalf("status: exit %d, stdout %q, stderr %q", exit, out, errOut)
 	}
 }
@@ -244,7 +244,7 @@ func TestCompanyLoginUnlockStoresAValidCode(t *testing.T) {
 func TestCompanyLoginUnlockTrimsWhitespace(t *testing.T) {
 	dir, db := companyVolume(t)
 	code := unlockCode(t, unlockKey(t), "demo.example.com")
-	if exit, out, errOut := companyLogin(t, dir, "unlock", "  "+code+"\r\n"); exit != 0 || out != "unlocked for demo.example.com\n" || errOut != "" {
+	if exit, out, errOut := companyLogin(t, dir, "unlock", "  "+code+"\r\n"); exit != 0 || out != "holds a code for demo.example.com\n" || errOut != "" {
 		t.Fatalf("unlock: exit %d, stdout %q, stderr %q", exit, out, errOut)
 	}
 	if got := storedUnlockCode(t, db); got != code {
@@ -287,6 +287,31 @@ func TestCompanyLoginUnlockRefusesWhatIsNoCode(t *testing.T) {
 	}
 	if got := storedUnlockCode(t, db); got != "" {
 		t.Fatalf("a refused code was stored: %q", got)
+	}
+}
+
+// An official build's operator commands take no development keys: unlock
+// stores nothing and status answers no verdict, each saying why.
+func TestCompanyLoginOfAnOfficialBuildRefusesDevelopmentKeys(t *testing.T) {
+	dir, db := companyVolume(t)
+	code := unlockCode(t, unlockKey(t), "demo.example.com")
+	was := official
+	official = "true"
+	t.Cleanup(func() { official = was })
+	const why = "an official build takes no development unlock keys"
+	exit, out, errOut := companyLogin(t, dir, "unlock", code)
+	if exit != 1 || out != "" || !strings.Contains(errOut, why) {
+		t.Fatalf("unlock: exit %d, stdout %q, stderr %q", exit, out, errOut)
+	}
+	if got := storedUnlockCode(t, db); got != "" {
+		t.Fatalf("a refused code was stored: %q", got)
+	}
+	if err := db.SetLoginUnlockCode(code); err != nil {
+		t.Fatal(err)
+	}
+	exit, out, errOut = companyLogin(t, dir, "status")
+	if exit != 1 || out != "" || !strings.Contains(errOut, why) {
+		t.Fatalf("status: exit %d, stdout %q, stderr %q", exit, out, errOut)
 	}
 }
 

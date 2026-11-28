@@ -447,8 +447,8 @@ const companyLoginUsage = "company-login: usage: hyperdrop-server company-login 
 //   - unlock <code> stores the company login unlock code after checking it
 //     (runLoginUnlock).
 //   - lock forgets the stored code and prints "locked".
-//   - status prints "unlocked for <domain>" when the stored code is one a
-//     trusted key signed, naming the domain the code unlocks, else "locked".
+//   - status prints "holds a code for <domain>" when the stored code is one
+//     a trusted key signed, naming the domain the code names, else "locked".
 //
 // Any other argument list prints the usage line and exits 2.
 func runCompanyLogin(dataDir string, args []string) int {
@@ -512,9 +512,9 @@ func openLoginUnlock(code string) (loginunlock.Statement, int) {
 }
 
 // runLoginUnlock powers `company-login unlock <code>`: a code a trusted key
-// signed is stored, trimmed, and "unlocked for <domain>" names the domain it
-// unlocks; the server then starts and widens company logins while it serves
-// that domain. Any other code is refused (exit 1) and nothing is stored. It
+// signed is stored, trimmed, and "holds a code for <domain>" names the domain
+// the code names; the server starts and widens company logins while it
+// serves exactly that domain. Any other code is refused (exit 1) and nothing is stored. It
 // never creates a database: a volume without one is an error.
 func runLoginUnlock(dataDir, code string) int {
 	st, exit := openLoginUnlock(code)
@@ -534,7 +534,7 @@ func runLoginUnlock(dataDir, code string) int {
 		fmt.Fprintf(os.Stderr, "company-login: %v\n", err)
 		return 1
 	}
-	fmt.Println("unlocked for", st.Domain)
+	fmt.Println("holds a code for", st.Domain)
 	return 0
 }
 
@@ -557,10 +557,10 @@ func runLoginLock(dataDir string) int {
 	return 0
 }
 
-// runLoginUnlockStatus powers `company-login status`: "unlocked for
+// runLoginUnlockStatus powers `company-login status`: "holds a code for
 // <domain>" when the volume holds a code a trusted key signed, naming the
-// domain the code unlocks (the server is unlocked while it serves exactly
-// that domain), else "locked". It never creates a database.
+// domain of that code, else "locked". The command does not know the domain
+// the server serves: the server is unlocked only while that is the code's. It never creates a database.
 func runLoginUnlockStatus(dataDir string) int {
 	db, exit := openExistingVolume("company-login", dataDir)
 	if exit != 0 {
@@ -581,7 +581,7 @@ func runLoginUnlockStatus(dataDir string) int {
 		return 1
 	}
 	if st, err := loginunlock.Open(code, keys); err == nil {
-		fmt.Println("unlocked for", st.Domain)
+		fmt.Println("holds a code for", st.Domain)
 		return 0
 	}
 	fmt.Println("locked")
