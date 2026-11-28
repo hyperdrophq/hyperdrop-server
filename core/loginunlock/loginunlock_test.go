@@ -232,3 +232,14 @@ func TestTrustedKeysDecode(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A server that trusts no release key could never be unlocked.
+func TestTrustedKeysHoldAReleaseKey(t *testing.T) {
+	keys, err := Keys(TrustedKeys)
+	if err != nil {
+		t.Fatalf("Keys(TrustedKeys): %v", err)
+	}
+	if len(keys) == 0 {
+		t.Fatal("TrustedKeys is empty: no code could unlock a released server")
+	}
+}

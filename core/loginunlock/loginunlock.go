@@ -52,7 +52,9 @@ const (
 // ~/.config/hyperdrop/release/company-login-unlock-ed25519.key. A rotation
 // adds the new key and keeps the old one, since codes carry no expiry. A
 // development key never belongs here.
-var TrustedKeys = []string{}
+var TrustedKeys = []string{
+	"5THkMR/znwKsjJvimUYwXDnXItFxhu71yMbLmbeUKRs=",
+}
 
 var (
 	// ErrMalformed reports an input that is not a code, a statement that is
