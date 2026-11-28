@@ -1,11 +1,15 @@
 package main
 
 import (
+	"crypto/ed25519"
+	"encoding/base64"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"hyperdrop/core/loginunlock"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/metadb/prevrelease"
 )
@@ -166,12 +170,175 @@ func TestSignOutAllOnAVolumeWithoutCompanyLogins(t *testing.T) {
 }
 
 func TestCompanyLoginUsage(t *testing.T) {
-	for _, args := range [][]string{{"company-login"}, {"company-login", "nope"}, {"company-login", "sign-out-all", "extra"}} {
+	for _, args := range [][]string{
+		{"company-login"}, {"company-login", "nope"}, {"company-login", "sign-out-all", "extra"},
+		{"company-login", "unlock"}, {"company-login", "unlock", "a", "b"},
+		{"company-login", "lock", "extra"}, {"company-login", "status", "extra"},
+	} {
 		exit, serve := -1, true
 		out, errOut := captureOutput(t, func() { exit, serve = operatorCommand(t.TempDir(), args) })
-		if exit != 2 || serve || out != "" || !strings.Contains(errOut, "usage: hyperdrop-server company-login sign-out-all") {
+		if exit != 2 || serve || out != "" ||
+			errOut != "company-login: usage: hyperdrop-server company-login sign-out-all | unlock <code> | lock | status\n" {
 			t.Errorf("%v: exit %d, serve %v, stdout %q, stderr %q", args, exit, serve, out, errOut)
 		}
+	}
+}
+
+// unlockKey trusts a new development key for this test's operator commands
+// and answers its private half.
+func unlockKey(t *testing.T) ed25519.PrivateKey {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HYPERDROP_ALLOW_PRIVATE", "1")
+	t.Setenv(loginUnlockDevKeysEnv, base64.StdEncoding.EncodeToString(pub))
+	return priv
+}
+
+// unlockCode is a code priv signs for domain.
+func unlockCode(t *testing.T, priv ed25519.PrivateKey, domain string) string {
+	t.Helper()
+	code, err := loginunlock.Mint(priv, domain, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return code
+}
+
+// companyLogin runs `company-login args...` on the volume in dir.
+func companyLogin(t *testing.T, dir string, args ...string) (exit int, out, errOut string) {
+	t.Helper()
+	exit = -1
+	out, errOut = captureOutput(t, func() { exit, _ = operatorCommand(dir, append([]string{"company-login"}, args...)) })
+	return exit, out, errOut
+}
+
+func storedUnlockCode(t *testing.T, db *metadb.DB) string {
+	t.Helper()
+	code, err := db.LoginUnlockCode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return code
+}
+
+func TestCompanyLoginUnlockStoresAValidCode(t *testing.T) {
+	dir, db := companyVolume(t)
+	code := unlockCode(t, unlockKey(t), "Demo.Example.com.")
+	if exit, out, errOut := companyLogin(t, dir, "status"); exit != 0 || out != "locked\n" || errOut != "" {
+		t.Fatalf("status before: exit %d, stdout %q, stderr %q", exit, out, errOut)
+	}
+	if exit, out, errOut := companyLogin(t, dir, "unlock", code); exit != 0 || out != "unlocked for demo.example.com\n" || errOut != "" {
+		t.Fatalf("unlock: exit %d, stdout %q, stderr %q", exit, out, errOut)
+	}
+	if got := storedUnlockCode(t, db); got != code {
+		t.Fatalf("stored %q, want the code", got)
+	}
+	if exit, out, errOut := companyLogin(t, dir, "status"); exit != 0 || out != "unlocked for demo.example.com\n" || errOut != "" {
+		t.Fatalf("status: exit %d, stdout %q, stderr %q", exit, out, errOut)
+	}
+}
+
+func TestCompanyLoginUnlockTrimsWhitespace(t *testing.T) {
+	dir, db := companyVolume(t)
+	code := unlockCode(t, unlockKey(t), "demo.example.com")
+	if exit, out, errOut := companyLogin(t, dir, "unlock", "  "+code+"\r\n"); exit != 0 || out != "unlocked for demo.example.com\n" || errOut != "" {
+		t.Fatalf("unlock: exit %d, stdout %q, stderr %q", exit, out, errOut)
+	}
+	if got := storedUnlockCode(t, db); got != code {
+		t.Fatalf("stored %q, want the trimmed code", got)
+	}
+}
+
+// A code another key signed, and one this server's keys signed that a later
+// run no longer trusts, store nothing and read as locked.
+func TestCompanyLoginUnlockRefusesAForeignKey(t *testing.T) {
+	dir, db := companyVolume(t)
+	unlockKey(t)
+	_, foreign, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exit, out, errOut := companyLogin(t, dir, "unlock", unlockCode(t, foreign, "demo.example.com"))
+	if exit != 1 || out != "" || errOut != "company-login: this code was not signed by HyperDrop\n" {
+		t.Fatalf("exit %d, stdout %q, stderr %q", exit, out, errOut)
+	}
+	if got := storedUnlockCode(t, db); got != "" {
+		t.Fatalf("a refused code was stored: %q", got)
+	}
+	if err := db.SetLoginUnlockCode(unlockCode(t, foreign, "demo.example.com")); err != nil {
+		t.Fatal(err)
+	}
+	if exit, out, _ := companyLogin(t, dir, "status"); exit != 0 || out != "locked\n" {
+		t.Fatalf("status over a foreign code: exit %d, stdout %q", exit, out)
+	}
+}
+
+func TestCompanyLoginUnlockRefusesWhatIsNoCode(t *testing.T) {
+	dir, db := companyVolume(t)
+	code := unlockCode(t, unlockKey(t), "demo.example.com")
+	for _, arg := range []string{"", "hello", `"` + code + `"`, "'" + code + "'", code + " " + code, strings.Replace(code, "hdcl1.", "hdcl2.", 1)} {
+		exit, out, errOut := companyLogin(t, dir, "unlock", arg)
+		if exit != 1 || out != "" || errOut != "company-login: this code is not a HyperDrop unlock code\n" {
+			t.Errorf("%q: exit %d, stdout %q, stderr %q", arg, exit, out, errOut)
+		}
+	}
+	if got := storedUnlockCode(t, db); got != "" {
+		t.Fatalf("a refused code was stored: %q", got)
+	}
+}
+
+// Without HYPERDROP_ALLOW_PRIVATE=1 the development keys are refused, so a
+// code one of them signed unlocks nothing.
+func TestCompanyLoginUnlockRefusesDevelopmentKeysOnAPublicServer(t *testing.T) {
+	dir, db := companyVolume(t)
+	code := unlockCode(t, unlockKey(t), "demo.example.com")
+	t.Setenv("HYPERDROP_ALLOW_PRIVATE", "")
+	exit, out, errOut := companyLogin(t, dir, "unlock", code)
+	if exit != 1 || out != "" || !strings.Contains(errOut, "HYPERDROP_ALLOW_PRIVATE=1") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", exit, out, errOut)
+	}
+	if got := storedUnlockCode(t, db); got != "" {
+		t.Fatalf("a refused code was stored: %q", got)
+	}
+}
+
+func TestCompanyLoginLockClears(t *testing.T) {
+	dir, db := companyVolume(t)
+	code := unlockCode(t, unlockKey(t), "demo.example.com")
+	if exit, _, errOut := companyLogin(t, dir, "unlock", code); exit != 0 {
+		t.Fatalf("unlock: exit %d, stderr %q", exit, errOut)
+	}
+	for i := range 2 {
+		if exit, out, errOut := companyLogin(t, dir, "lock"); exit != 0 || out != "locked\n" || errOut != "" {
+			t.Fatalf("lock %d: exit %d, stdout %q, stderr %q", i+1, exit, out, errOut)
+		}
+	}
+	if got := storedUnlockCode(t, db); got != "" {
+		t.Fatalf("the code is still stored: %q", got)
+	}
+	if exit, out, _ := companyLogin(t, dir, "status"); exit != 0 || out != "locked\n" {
+		t.Fatalf("status: exit %d, stdout %q", exit, out)
+	}
+}
+
+// Without a database unlock stores nothing and says so; lock and status
+// answer locked; none of them creates one.
+func TestCompanyLoginUnlockOnNoDatabase(t *testing.T) {
+	dir := t.TempDir()
+	code := unlockCode(t, unlockKey(t), "demo.example.com")
+	if exit, out, errOut := companyLogin(t, dir, "unlock", code); exit != 1 || out != "" || !strings.Contains(errOut, "no HyperDrop database") {
+		t.Fatalf("unlock: exit %d, stdout %q, stderr %q", exit, out, errOut)
+	}
+	for _, verb := range []string{"lock", "status"} {
+		if exit, out, errOut := companyLogin(t, dir, verb); exit != 0 || out != "locked\n" || errOut != "" {
+			t.Fatalf("%s: exit %d, stdout %q, stderr %q", verb, exit, out, errOut)
+		}
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatalf("the directory holds %v, %v", entries, err)
 	}
 }
 

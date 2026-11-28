@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode"
 
+	"hyperdrop/core/loginunlock"
 	"hyperdrop/server/dsmpage"
 	"hyperdrop/server/internal/logfile"
 	"hyperdrop/server/internal/metadb"
@@ -435,17 +436,43 @@ func runAutoUpdate(dataDir string, args []string) int {
 	return 0
 }
 
-// runCompanyLogin powers `company-login sign-out-all`: it ends every browser
+// companyLoginUsage is the usage line of the company-login subcommand.
+const companyLoginUsage = "company-login: usage: hyperdrop-server company-login sign-out-all | unlock <code> | lock | status"
+
+// runCompanyLogin powers the company-login subcommand's four verbs, each of
+// which runs beside a serving process or without one:
+//
+//   - sign-out-all ends every browser and app sign-in of every account with
+//     a company identity (runSignOutAll).
+//   - unlock <code> stores the company login unlock code after checking it
+//     (runLoginUnlock).
+//   - lock forgets the stored code and prints "locked".
+//   - status prints "unlocked for <domain>" when the stored code is one a
+//     trusted key signed, naming the domain the code unlocks, else "locked".
+//
+// Any other argument list prints the usage line and exits 2.
+func runCompanyLogin(dataDir string, args []string) int {
+	switch {
+	case len(args) == 1 && args[0] == "sign-out-all":
+		return runSignOutAll(dataDir)
+	case len(args) == 2 && args[0] == "unlock":
+		return runLoginUnlock(dataDir, args[1])
+	case len(args) == 1 && args[0] == "lock":
+		return runLoginLock(dataDir)
+	case len(args) == 1 && args[0] == "status":
+		return runLoginUnlockStatus(dataDir)
+	}
+	fmt.Fprintln(os.Stderr, companyLoginUsage)
+	return 2
+}
+
+// runSignOutAll powers `company-login sign-out-all`: it ends every browser
 // and app sign-in of every account with a company identity
 // (metadb.SignOutCompanyAccounts) and prints how many. It is the step before
 // installing a release older than company logins, which neither checks who
 // is still in the company nor knows a sign-in that is turned off. It never
-// creates a database, and runs beside a serving process or without one.
-func runCompanyLogin(dataDir string, args []string) int {
-	if len(args) != 1 || args[0] != "sign-out-all" {
-		fmt.Fprintln(os.Stderr, "company-login: usage: hyperdrop-server company-login sign-out-all")
-		return 2
-	}
+// creates a database.
+func runSignOutAll(dataDir string) int {
 	db, exit := openExistingVolume("company-login", dataDir)
 	if exit != 0 {
 		return exit
@@ -460,6 +487,104 @@ func runCompanyLogin(dataDir string, args []string) int {
 		}
 	}
 	fmt.Printf("ended %d sign-ins of accounts with a company login\n", n)
+	return 0
+}
+
+// openLoginUnlock checks the company login unlock code (surrounding
+// whitespace trimmed) against the keys this server trusts and answers its
+// statement. A code that is none prints why and answers exit 1.
+func openLoginUnlock(code string) (loginunlock.Statement, int) {
+	keys, err := operatorUnlockKeys()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "company-login: %v\n", err)
+		return loginunlock.Statement{}, 1
+	}
+	st, err := loginunlock.Open(strings.TrimSpace(code), keys)
+	switch {
+	case errors.Is(err, loginunlock.ErrUntrusted):
+		fmt.Fprintln(os.Stderr, "company-login: this code was not signed by HyperDrop")
+		return st, 1
+	case err != nil:
+		fmt.Fprintln(os.Stderr, "company-login: this code is not a HyperDrop unlock code")
+		return st, 1
+	}
+	return st, 0
+}
+
+// runLoginUnlock powers `company-login unlock <code>`: a code a trusted key
+// signed is stored, trimmed, and "unlocked for <domain>" names the domain it
+// unlocks; the server then starts and widens company logins while it serves
+// that domain. Any other code is refused (exit 1) and nothing is stored. It
+// never creates a database: a volume without one is an error.
+func runLoginUnlock(dataDir, code string) int {
+	st, exit := openLoginUnlock(code)
+	if exit != 0 {
+		return exit
+	}
+	db, exit := openExistingVolume("company-login", dataDir)
+	if exit != 0 {
+		return exit
+	}
+	if db == nil {
+		fmt.Fprintf(os.Stderr, "company-login: no HyperDrop database in %s\n", dataDir)
+		return 1
+	}
+	defer db.Close()
+	if err := db.SetLoginUnlockCode(strings.TrimSpace(code)); err != nil {
+		fmt.Fprintf(os.Stderr, "company-login: %v\n", err)
+		return 1
+	}
+	fmt.Println("unlocked for", st.Domain)
+	return 0
+}
+
+// runLoginLock powers `company-login lock`: it forgets the stored code and
+// prints "locked". A login that exists keeps signing people in; it cannot
+// be turned on or widened. It never creates a database.
+func runLoginLock(dataDir string) int {
+	db, exit := openExistingVolume("company-login", dataDir)
+	if exit != 0 {
+		return exit
+	}
+	if db != nil {
+		defer db.Close()
+		if err := db.ClearLoginUnlockCode(); err != nil {
+			fmt.Fprintf(os.Stderr, "company-login: %v\n", err)
+			return 1
+		}
+	}
+	fmt.Println("locked")
+	return 0
+}
+
+// runLoginUnlockStatus powers `company-login status`: "unlocked for
+// <domain>" when the volume holds a code a trusted key signed, naming the
+// domain the code unlocks (the server is unlocked while it serves exactly
+// that domain), else "locked". It never creates a database.
+func runLoginUnlockStatus(dataDir string) int {
+	db, exit := openExistingVolume("company-login", dataDir)
+	if exit != 0 {
+		return exit
+	}
+	code := ""
+	if db != nil {
+		defer db.Close()
+		var err error
+		if code, err = db.LoginUnlockCode(); err != nil {
+			fmt.Fprintf(os.Stderr, "company-login: %v\n", err)
+			return 1
+		}
+	}
+	keys, err := operatorUnlockKeys()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "company-login: %v\n", err)
+		return 1
+	}
+	if st, err := loginunlock.Open(code, keys); err == nil {
+		fmt.Println("unlocked for", st.Domain)
+		return 0
+	}
+	fmt.Println("locked")
 	return 0
 }
 
@@ -555,9 +680,10 @@ func operatorCommand(dataDir string, args []string) (exit int, serve bool) {
 		// running server.
 		return runAccounts(dataDir, rest), false
 	case "company-login":
-		// company-login sign-out-all: ends every browser and app sign-in of
+		// company-login sign-out-all ends every browser and app sign-in of
 		// every account with a company identity, for an operator going
-		// back to a release without company logins.
+		// back to a release without company logins; unlock <code>, lock
+		// and status keep the company login unlock code.
 		return runCompanyLogin(dataDir, rest), false
 	case "setpassword":
 		// setpassword <account>: sets an existing account's password from

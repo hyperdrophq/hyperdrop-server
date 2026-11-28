@@ -27,6 +27,7 @@ var pureCore = map[string]bool{
 	"hyperdrop/core/webbundle":       true,
 	"hyperdrop/core/compatwindow":    true,
 	"hyperdrop/core/loginnotice":     true,
+	"hyperdrop/core/loginunlock":     true,
 	"hyperdrop/core/sharenotice":     true,
 }
 
