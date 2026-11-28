@@ -60,7 +60,7 @@ func (p *peopleFix) syncNow(t *testing.T, id string) *httptest.ResponseRecorder 
 // membersOf is the group id's members by username.
 func (p *peopleFix) membersOf(t *testing.T, id string) []string {
 	t.Helper()
-	people, err := p.f.db.GroupMembers(id)
+	_, people, err := p.f.db.GroupMembersPage(id, "", -1)
 	if err != nil {
 		t.Fatal(err)
 	}

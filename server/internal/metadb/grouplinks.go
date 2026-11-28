@@ -64,7 +64,7 @@ func (db *DB) FollowUserGroup(groupID, providerID, externalID, label string) err
 // unknown group is ErrNotFound.
 func (db *DB) UnfollowUserGroup(groupID string) error {
 	return db.write(func(tx *sql.Tx) error {
-		if _, err := loadGroup(tx, groupID); err != nil {
+		if err := groupExists(tx, groupID); err != nil {
 			return err
 		}
 		_, err := tx.Exec(`UPDATE groups SET `+unlinked+` WHERE id = ?`, groupID)
@@ -90,7 +90,7 @@ func unlinkProviderGroups(tx *sql.Tx, providerID string) error {
 // directory), is left as it is; an unknown group is ErrNotFound.
 func (db *DB) RecordGroupSync(groupID, providerID, externalID string, at time.Time, syncErr string) error {
 	return db.write(func(tx *sql.Tx) error {
-		if _, err := loadGroup(tx, groupID); err != nil {
+		if err := groupExists(tx, groupID); err != nil {
 			return err
 		}
 		var err error
@@ -112,7 +112,7 @@ func (db *DB) RecordGroupSync(groupID, providerID, externalID string, at time.Ti
 // unknown group is ErrNotFound.
 func (db *DB) RelabelFollowedGroup(groupID, providerID, externalID, label string) error {
 	return db.write(func(tx *sql.Tx) error {
-		if _, err := loadGroup(tx, groupID); err != nil {
+		if err := groupExists(tx, groupID); err != nil {
 			return err
 		}
 		_, err := tx.Exec(`UPDATE groups SET external_label = ? WHERE id = ? AND provider_id = ? AND external_id = ?`,

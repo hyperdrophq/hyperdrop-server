@@ -141,13 +141,6 @@ func (f *FS) OpenStage(id, pid, owner, opener string) error {
 	return nil
 }
 
-// StageOwner answers the username publish pid on the share counts against,
-// read from its owner file. ErrNoStage when the publish is not open there.
-func (f *FS) StageOwner(id, pid string) (string, error) {
-	o, err := f.stageOwnerFile(id, pid)
-	return o.Owner, err
-}
-
 // StageOpener answers the username that opened publish pid on the share:
 // the opener its owner file records, else its owner. ErrNoStage when the
 // publish is not open there.

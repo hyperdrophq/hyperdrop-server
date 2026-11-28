@@ -618,22 +618,22 @@ func (h *handler) createBrowserSignIn(w http.ResponseWriter, r *http.Request) {
 }
 
 // providerReady reports whether the company login id takes a sign-in now
-// (readyProviders), and otherwise answers its label, "" for an unknown id.
+// (readyProviders' test of one login), and otherwise answers its label, ""
+// for an unknown id.
 func (h *handler) providerReady(id string) (ready bool, label string, err error) {
-	list, err := h.readyProviders()
-	if err != nil {
-		return false, "", err
-	}
-	for _, o := range list {
-		if o.ID == id {
-			return true, "", nil
-		}
-	}
 	p, err := h.db.LoginProvider(id)
 	if errors.Is(err, metadb.ErrNoSuchProvider) {
 		return false, "", nil
 	}
-	return false, p.Label, err
+	if err != nil {
+		return false, "", err
+	}
+	if h.loginReady(p) {
+		if _, err := h.redirectURL(p.ID); err == nil {
+			return true, "", nil
+		}
+	}
+	return false, p.Label, nil
 }
 
 // cancelBrowserSignIn is POST /api/auth/browser-sign-in/cancel, the app

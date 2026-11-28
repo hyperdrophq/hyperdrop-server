@@ -601,8 +601,10 @@ func (db *DB) CreateBoundAccount(a NewBoundAccount, now time.Time) (u User, rawS
 				return ErrNoAccess
 			}
 		}
-		if err := deletePick(tx, a.ProviderID, a.Identity.Subject); err != nil {
-			return err
+		if a.PickKey != a.Identity.Subject {
+			if err := deletePick(tx, a.ProviderID, a.Identity.Subject); err != nil {
+				return err
+			}
 		}
 		name, err := freeUsername(tx, UsernameFrom(a.Identity.DisplayName, a.Identity.Email))
 		if err != nil {

@@ -54,25 +54,32 @@ func (r *loginRegistry) provider(id string) (companylogin.Provider, companylogin
 	if err != nil {
 		return nil, nil, p, err
 	}
+	prov, roster, err := r.providerFor(p)
+	return prov, roster, p, err
+}
+
+// providerFor is provider for the record p its caller has just read.
+func (r *loginRegistry) providerFor(p metadb.LoginProvider) (companylogin.Provider, companylogin.Roster, error) {
+	id := p.ID
 	if !p.Enabled || !p.HasCredentials || p.VerifiedAt == nil || p.Kind != "slack" {
-		return nil, nil, p, metadb.ErrProviderNotReady
+		return nil, nil, metadb.ErrProviderNotReady
 	}
 	r.mu.Lock()
 	b, ok := r.built[id]
 	r.mu.Unlock()
 	if ok && b.clientID == p.ClientID && b.verifiedAt.Equal(*p.VerifiedAt) {
-		return b.slack, b.slack, p, nil
+		return b.slack, b.slack, nil
 	}
 	secrets, err := r.db.ProviderSecrets(id)
 	if err != nil {
-		return nil, nil, p, err
+		return nil, nil, err
 	}
 	s := slack.New(slack.Config{ClientID: p.ClientID, ClientSecret: secrets.ClientSecret, RosterToken: secrets.RosterToken,
 		EnterpriseID: p.EnterpriseID, Tenants: tenantIDs(p), Endpoints: r.endpoints, Clock: r.clock})
 	r.mu.Lock()
 	r.built[id] = builtLogin{clientID: p.ClientID, verifiedAt: *p.VerifiedAt, slack: s}
 	r.mu.Unlock()
-	return s, s, p, nil
+	return s, s, nil
 }
 
 // forget drops the provider built for id, so the next sign-in builds it

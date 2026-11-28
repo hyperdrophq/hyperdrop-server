@@ -188,12 +188,11 @@ func (h *handler) grantHolderViews(sessionID string, v shareView) bool {
 }
 
 // grantViews is views for the signed-in doors of the public routes (the
-// grant cookie, its minting): the owner, and anyone a grant gives View while
-// sharing with people is not paused, which AccessOf already requires of a
-// grantee.
+// grant cookie, its minting): the owner, and anyone a grant gives View,
+// which granteeAccess answers only while sharing with people is not paused.
 func (h *handler) grantViews(v shareView, name string) bool {
-	owner, ok := h.views(v, name)
-	return ok && (owner || !h.sharingPausedNow())
+	_, ok := h.views(v, name)
+	return ok
 }
 
 // namedSiteScope prefixes the message a named site grant is signed over, so

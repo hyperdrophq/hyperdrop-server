@@ -542,15 +542,15 @@ func TestDeletingAnAccountBumpsTheSharesItReached(t *testing.T) {
 func TestGroupMembersPageAndMembershipsByAccount(t *testing.T) {
 	db := teamsServer(t, true)
 	g := mustGroup(t, db, "Design", "carol", "alice", "bob")
-	page, err := db.GroupMembersPage(g.ID, "", 2)
+	_, page, err := db.GroupMembersPage(g.ID, "", 2)
 	if err != nil || len(page) != 2 || page[0].Username != "alice" || page[1].Username != "bob" {
 		t.Fatalf("the first page = %v, %v", page, err)
 	}
-	page, err = db.GroupMembersPage(g.ID, "bob", 2)
+	_, page, err = db.GroupMembersPage(g.ID, "bob", 2)
 	if err != nil || len(page) != 1 || page[0].Username != "carol" {
 		t.Fatalf("the page after bob = %v, %v", page, err)
 	}
-	if _, err := db.GroupMembersPage("nope", "", 2); !errors.Is(err, ErrNotFound) {
+	if _, _, err := db.GroupMembersPage("nope", "", 2); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("an unknown group's page = %v, want ErrNotFound", err)
 	}
 	by, err := db.GroupIDsByAccount()

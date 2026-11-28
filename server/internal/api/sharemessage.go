@@ -55,7 +55,7 @@ type shareMessenger struct {
 }
 
 // shareMessenger answers the first company login of kind slack that is on
-// and ready (loginRegistry.provider), with the web client's origin
+// and ready (loginRegistry.providerFor), with the web client's origin
 // (setupBase), or false when there is none or the web client is not served.
 func (h *handler) shareMessenger() (shareMessenger, bool) {
 	list, err := h.db.LoginProviders()
@@ -67,7 +67,7 @@ func (h *handler) shareMessenger() (shareMessenger, bool) {
 		if p.Kind != "slack" || !p.Enabled {
 			continue
 		}
-		prov, _, rec, err := h.logins.provider(p.ID)
+		prov, _, err := h.logins.providerFor(p)
 		if err != nil {
 			continue
 		}
@@ -79,7 +79,7 @@ func (h *handler) shareMessenger() (shareMessenger, bool) {
 		if err != nil {
 			return shareMessenger{}, false
 		}
-		return shareMessenger{login: rec, client: s, base: base}, true
+		return shareMessenger{login: p, client: s, base: base}, true
 	}
 	return shareMessenger{}, false
 }
@@ -166,10 +166,13 @@ func (h *handler) messageAdded(ctx context.Context, v shareView, actor metadb.Us
 			names = append(names, res.Name)
 		}
 	}
+	if len(names) == 0 {
+		return
+	}
 	m, ok := h.shareMessenger()
 	var subjects map[string]string
 	var text string
-	if ok && len(names) > 0 {
+	if ok {
 		subjects = h.subjectsAt(m.login.ID, names)
 		ok = subjects != nil
 		actorName := h.displayNameOf(actor.Username)

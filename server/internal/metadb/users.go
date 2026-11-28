@@ -181,9 +181,17 @@ func scanUser(tx *sql.Tx, name string) (User, error) {
 	var created int64
 	var expires, confirmed sql.NullInt64
 	var secret sql.NullString
-	err := tx.QueryRow(`SELECT `+userCols+` FROM users WHERE username = ?`, name).Scan(
+	var off sql.NullInt64
+	err := tx.QueryRow(`SELECT `+userCols+`, sign_in_off_at FROM users WHERE username = ?`, name).Scan(
 		&u.Username, &u.PasswordHash, &u.Role, &created, &u.Disabled, &expires,
-		&u.QuotaBytes, &u.NoEmbed, &secret, &confirmed, &u.TOTPLastStep)
+		&u.QuotaBytes, &u.NoEmbed, &secret, &confirmed, &u.TOTPLastStep, &off)
+	if noSuchColumn(err) {
+		// A volume opened as is may predate sign_in_off_at, which then
+		// reads as on.
+		err = tx.QueryRow(`SELECT `+userCols+` FROM users WHERE username = ?`, name).Scan(
+			&u.Username, &u.PasswordHash, &u.Role, &created, &u.Disabled, &expires,
+			&u.QuotaBytes, &u.NoEmbed, &secret, &confirmed, &u.TOTPLastStep)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrUserNotFound
 	}
@@ -194,9 +202,7 @@ func scanUser(tx *sql.Tx, name string) (User, error) {
 	u.AccountExpiresAt = fromNSPtr(expires)
 	u.TOTPStored = secret.String
 	u.TOTPConfirmedAt = fromNSPtr(confirmed)
-	if u.SignInOffAt, err = signInOffAtTx(tx, name); err != nil {
-		return User{}, err
-	}
+	u.SignInOffAt = fromNSPtr(off)
 	if u.SourceRoots, err = queryStrings(tx, `SELECT root FROM user_source_roots WHERE username = ? ORDER BY root`, name); err != nil {
 		return User{}, err
 	}

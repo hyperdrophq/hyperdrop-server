@@ -229,11 +229,7 @@ func (h *handler) rowFor(v shareView, a shareAccess) shareOut {
 // can be read, and the visitor count are left out: an owner-only edit writes
 // nothing to a grantee's feed, so a copy of them would go stale there.
 func (h *handler) granteeRow(v shareView, a shareAccess) shareOut {
-	ownerName := ""
-	if id, err := h.db.IdentityOf(v.Owner); err == nil {
-		ownerName = id.DisplayName
-	}
-	return h.granteeRowNamed(v, a, ownerName)
+	return h.granteeRowNamed(v, a, h.displayNameOf(v.Owner))
 }
 
 // granteeRowNamed is granteeRow with the display name of the share's owner

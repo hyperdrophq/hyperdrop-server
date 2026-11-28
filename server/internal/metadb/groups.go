@@ -77,6 +77,16 @@ func loadGroup(tx *sql.Tx, id string) (Group, error) {
 	return g, err
 }
 
+// groupExists answers ErrNotFound unless id names a group. Runs inside tx.
+func groupExists(tx *sql.Tx, id string) error {
+	var one int
+	err := tx.QueryRow(`SELECT 1 FROM groups WHERE id = ?`, id).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return notFound("group " + id)
+	}
+	return err
+}
+
 // groupName answers the stored name and its fold, trimmed, or ErrBadName
 // when it is empty, longer than groupNameMax characters, or holds a control
 // or format character (Unicode Cc or Cf: a tab, a zero-width space, a
@@ -284,26 +294,13 @@ func dropDefaultGroup(tx *sql.Tx, id string) error {
 	return nil
 }
 
-// GroupMembers answers the group's accounts by username, or ErrNotFound.
-func (db *DB) GroupMembers(id string) (out []Person, err error) {
-	err = db.read(func(tx *sql.Tx) error {
-		if _, err := loadGroup(tx, id); err != nil {
-			return err
-		}
-		out, err = queryPeople(tx, `SELECT u.username, `+displayNameOf+` FROM group_members m
-			JOIN users u ON u.username = m.username WHERE m.group_id = ? ORDER BY u.username`, id)
-		return err
-	})
-	return out, err
-}
-
-// GroupMembersPage answers up to limit of the group's accounts whose
+// GroupMembersPage answers the group and up to limit of its accounts whose
 // username sorts after the cursor ("" for the first page), by username, or
 // ErrNotFound for an unknown group. Callers pass limit of at most 1 beyond
 // the page they show to learn whether more remain.
-func (db *DB) GroupMembersPage(id, after string, limit int) (out []Person, err error) {
+func (db *DB) GroupMembersPage(id, after string, limit int) (g Group, out []Person, err error) {
 	err = db.read(func(tx *sql.Tx) error {
-		if _, err := loadGroup(tx, id); err != nil {
+		if g, err = loadGroup(tx, id); err != nil {
 			return err
 		}
 		out, err = queryPeople(tx, `SELECT u.username, `+displayNameOf+` FROM group_members m
@@ -311,7 +308,10 @@ func (db *DB) GroupMembersPage(id, after string, limit int) (out []Person, err e
 			id, after, limit)
 		return err
 	})
-	return out, err
+	if err != nil {
+		return Group{}, nil, err
+	}
+	return g, out, nil
 }
 
 // GroupIDsByAccount answers every account's group ids, sorted, for the

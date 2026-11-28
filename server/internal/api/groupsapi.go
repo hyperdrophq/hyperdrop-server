@@ -139,14 +139,9 @@ func (h *handler) getGroup(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, errNoGroup)
 		return
 	}
-	g, err := h.db.Group(id)
-	if err != nil {
-		writeRefusal(w, err)
-		return
-	}
 	query := r.URL.Query()
 	limit := limitParam(query, groupMembersDefault, groupMembersMax)
-	page, err := h.db.GroupMembersPage(id, query.Get("after"), limit+1)
+	g, page, err := h.db.GroupMembersPage(id, query.Get("after"), limit+1)
 	if err != nil {
 		writeRefusal(w, err)
 		return

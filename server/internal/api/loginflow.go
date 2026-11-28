@@ -8,7 +8,6 @@ import (
 	"log"
 	"net/http"
 	"net/url"
-	"slices"
 	"sync"
 	"time"
 
@@ -697,18 +696,18 @@ func (h *handler) finishSignIn(w http.ResponseWriter, r *http.Request, st metadb
 	if !errors.Is(err, metadb.ErrNoSuchIdentity) {
 		return err
 	}
-	picks, err := h.db.Picks(p.ID)
-	if err != nil {
+	pick, err := h.db.PickOf(p.ID, idn.Subject)
+	if err != nil && !errors.Is(err, metadb.ErrNoSuchPick) {
 		return err
 	}
-	if i := slices.IndexFunc(picks, func(k metadb.Pick) bool { return k.Subject == idn.Subject }); i >= 0 {
+	if err == nil {
 		var session *metadb.NewWebSession
 		if !device {
 			session = &metadb.NewWebSession{Label: webSignInLabelPrefix + uaSummary(r.UserAgent()), Keep: st.Keep}
 		}
 		u, raw, err := h.db.CreateBoundAccount(metadb.NewBoundAccount{ProviderID: p.ID,
 			Identity:   memberAnswer(metadb.Identity{Subject: idn.Subject, Email: idn.Email, DisplayName: idn.DisplayName}, now),
-			QuotaBytes: picks[i].QuotaBytes, PickKey: idn.Subject, Session: session}, now)
+			QuotaBytes: pick.QuotaBytes, PickKey: idn.Subject, Session: session}, now)
 		switch {
 		case errors.Is(err, metadb.ErrIdentityTaken):
 			// Another finish of this person bound them first: sign in to

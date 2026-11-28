@@ -113,7 +113,7 @@ func TestGroupsAreAdminOnly(t *testing.T) {
 	if gs, _ := p.f.db.Groups(); len(gs) != 3 {
 		t.Fatalf("a refused call changed the groups: %d groups", len(gs))
 	}
-	if m, _ := p.f.db.GroupMembers(g); len(m) != 4 {
+	if _, m, _ := p.f.db.GroupMembersPage(g, "", -1); len(m) != 4 {
 		t.Fatalf("a refused call changed Design's members: %v", m)
 	}
 }

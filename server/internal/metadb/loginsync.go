@@ -175,16 +175,6 @@ func (db *DB) RecordChecks(providerID string, rs []CheckResult, now time.Time) (
 				if !known {
 					continue
 				}
-				id, err := identityWhere(tx, `provider_id = ? AND subject = ?`, providerID, r.Subject)
-				if errors.Is(err, ErrNoSuchIdentity) {
-					continue
-				}
-				if err != nil {
-					return err
-				}
-				if id.LastCheckAt != nil && id.LastCheckAt.After(now) {
-					continue
-				}
 				ended, err := recordCheckTx(tx, providerID, r.Subject, r.Status, revoke, now)
 				if errors.Is(err, ErrNoSuchIdentity) {
 					continue

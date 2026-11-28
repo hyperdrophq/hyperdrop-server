@@ -17,6 +17,12 @@ func (db *DB) SeesGroup(viewer User, groupID string) (ok bool, err error) {
 	return ok, err
 }
 
+// GroupMembers answers the group's accounts by username, or ErrNotFound.
+func (db *DB) GroupMembers(id string) ([]Person, error) {
+	_, out, err := db.GroupMembersPage(id, "", -1)
+	return out, err
+}
+
 // SetGroupMembers makes the group's members exactly usernames, in one
 // transaction (replaceMembers): an unknown group is ErrNotFound, a group
 // that follows a user group ErrGroupFollows and an unknown account
