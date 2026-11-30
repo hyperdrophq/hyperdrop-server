@@ -234,6 +234,7 @@ func (h *handler) routes() http.Handler {
 	// regardless of registration order (pinned by a test).
 	mux.Handle("GET /api/shares/watch", h.auth(h.watchShares))
 	mux.Handle("GET /api/shares/changes", h.read(h.shareChanges))
+	mux.Handle("GET /api/shares/files", h.read(h.shareFiles))
 	// Literal segments, same ServeMux rule as /watch: POST /api/shares/{id}
 	// does not exist, but a future one must not swallow these.
 	mux.Handle("POST /api/shares/delete", h.auth(h.deleteShares))

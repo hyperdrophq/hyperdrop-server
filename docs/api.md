@@ -616,6 +616,7 @@ listing, the change feed, an edit's answer or any public route.
 |---|---|
 | `GET /api/shares/watch?since=<cursor>&progress=<cursor>` | Long poll. Without `since` → at once `{"cursor","changed":false,"progress"}`, with `uploads` while any of the account's inboxes has an upload in flight (upload progress, below). With `since` → as soon as any of the account's shares changed past it `{"cursor","changed":true}`, otherwise after 50 seconds `{"cursor","changed":false}`. An unparseable or stale cursor answers `changed:true` at once. Loop with the returned cursor; re-read the list (or the change feed) on `changed`. At most 16 parked requests per account and 256 per server: past either, `429 too-many-watchers` with `Retry-After: 5`, and a client should fall back to polling. |
 | `GET /api/shares/changes?since=<cursor>&limit=N` | *Compressed.* The changes themselves: `{"changes":[{"share":<share>}|{"deleted":"<id>"}…],"cursor","more"}`, one entry per changed share, newest state only, rows windowed at 100 files. `limit` default 500, at most 2,000; `more:true` means call again with the returned cursor, which never skips an entry that did not fit. A missing, unparseable, pruned (the journal keeps 30 days) or unknown cursor → `{"reset":true,"cursor"}`: re-read the whole list, then follow from that cursor. |
+| `GET /api/shares/files?ids=<id>,<id>…` | *Compressed.* **Lean file lists** for a client completing its copy of an account (contract 1.10): for up to 100 of the caller's shares, `{"shares":[{"id","files":[{"path","size","slug","viewable"}…]}],"rest":["<id>"…]}`, each share's whole file list with `fileKey`, `linked` and `pending` only where set, and without the hash, the dates, `uploadedBy` and `hasThumb`, which stay with `GET /api/shares/{id}`. One answer carries about 100,000 files between its shares: the share that crosses that is answered whole and the ids after it come back in `rest`, to be asked again. An id that names no share of the caller's is in neither list. 400 without `ids` or with more than 100. |
 
 The cursor is opaque: compare it for equality only. The two routes share it, and it survives a
 restart. It is the server-wide sequence of the change journal, so it advances on any account's
@@ -1927,6 +1928,7 @@ administrator.
 | `GET /api/shares` | token | [Listing shares](#listing-shares) |
 | `GET /api/shares/watch` | token | [Watching for changes](#watching-for-changes) |
 | `GET /api/shares/changes` | token | [Watching for changes](#watching-for-changes) |
+| `GET /api/shares/files` | token | [Watching for changes](#watching-for-changes) |
 | `POST /api/shares/delete` | token | [Editing a share](#editing-a-share) |
 | `POST /api/shares/edit` | token | [Editing a share](#editing-a-share) |
 | `POST /api/shares/{id}/duplicate` | token | [Editing a share](#editing-a-share) |
