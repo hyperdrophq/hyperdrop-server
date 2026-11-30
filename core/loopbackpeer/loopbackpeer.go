@@ -1,8 +1,9 @@
 // Package loopbackpeer tells whose process is at the other end of a loopback
 // connection, so a listener on 127.0.0.1 answers this user's programs only.
-// An address a local page is opened at travels on the opener's command line,
-// which every user of a shared Linux machine can read; with the listener
-// closed to their connections, the address alone opens nothing for them.
+// An address a local page or preview is served at can travel on a command
+// line (an opener's on Linux, a converter's on Linux and macOS), which every
+// user of a shared machine can read; with the listener closed to their
+// connections, the address alone opens nothing for them.
 package loopbackpeer
 
 import (
@@ -12,8 +13,8 @@ import (
 )
 
 // Listener wraps ln so Accept hands back only connections whose other end
-// this user owns; any other is closed unread. Off Linux (see SameUser) every
-// connection is handed back.
+// this user owns; any other is closed unread. On Windows and the phones (see
+// SameUser) every connection is handed back.
 func Listener(ln net.Listener) net.Listener { return &listener{ln} }
 
 type listener struct{ net.Listener }
