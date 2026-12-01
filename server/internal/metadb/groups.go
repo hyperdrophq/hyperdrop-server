@@ -9,6 +9,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // Group is one group of accounts. Builtin is "everyone" for the Everyone
@@ -87,12 +89,14 @@ func groupExists(tx *sql.Tx, id string) error {
 	return err
 }
 
-// groupName answers the stored name and its fold, trimmed, or ErrBadName
+// groupName answers the stored name, in Unicode NFC, and its fold, trimmed, or ErrBadName
 // when it is empty, longer than groupNameMax characters, or holds a control
 // or format character (Unicode Cc or Cf: a tab, a zero-width space, a
 // direction override), which would let two names look alike.
 func groupName(name string) (string, string, error) {
-	name = strings.TrimSpace(name)
+	// One spelling a name: a composed and a decomposed "Café" are the same
+	// group, stored composed.
+	name = strings.TrimSpace(norm.NFC.String(name))
 	if name == "" || utf8.RuneCountInString(name) > groupNameMax {
 		return "", "", &namedError{msg: "a group name is 1 to 64 characters", is: ErrBadName}
 	}
