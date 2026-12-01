@@ -38,10 +38,13 @@ const (
 	// ResultDenied: the person cancelled at the provider.
 	ResultDenied
 	// ResultBadProof: the answer does not prove a sign-in of this start (state, code, nonce,
-	// signature, issuer, audience, expiry or tenant wrong).
+	// signature, issuer, audience or expiry wrong).
 	ResultBadProof
 	// ResultUnknown: the provider could not be reached or answered something unreadable.
 	ResultUnknown
+	// ResultOtherTenant: the provider proved the person, in a tenant the start does not admit:
+	// someone who chose another workspace at the provider's page. It is no forgery.
+	ResultOtherTenant
 )
 
 func (r Result) String() string {
@@ -54,6 +57,8 @@ func (r Result) String() string {
 		return "bad-proof"
 	case ResultUnknown:
 		return "unknown"
+	case ResultOtherTenant:
+		return "other-tenant"
 	}
 	return "none"
 }

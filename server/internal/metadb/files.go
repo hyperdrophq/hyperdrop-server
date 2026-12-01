@@ -27,7 +27,7 @@ type CommitInput struct {
 	ReplaceAll    bool
 	// Rights holds the commit to the switches of someone the share is
 	// shared with, by the state of the path and of the file Replaces names
-	// (WriteNeeds; a ReplaceAll is judged by the path alone), else
+	// (WriteNeeds; a ReplaceAll needs Edit besides), else
 	// ErrNotAllowed. nil for the share's owner.
 	Rights *Rights
 }
@@ -417,7 +417,9 @@ func (db *DB) CommitUpload(in CommitInput) (f File, created bool, err error) {
 					return err
 				}
 			}
-			if !WriteNeeds(created, replacing).Within(*rights) {
+			// A commit that goes on to remove every other file is an edit,
+			// whatever its own path creates or replaces.
+			if !WriteNeeds(created, replacing).Within(*rights) || in.ReplaceAll && !rights.Edit {
 				return ErrNotAllowed
 			}
 		}
@@ -584,17 +586,26 @@ func (db *DB) ReplaceEntryAs(shareID, newPath, oldPath string, rights *Rights, c
 // the same way ReplaceEntry prunes one. If the share's name equalled its single removed file's base
 // name, the share is renamed to newPath's base name.
 func (db *DB) ReplaceAll(shareID, newPath string) (d Share, err error) {
-	return db.ReplaceAllAs(shareID, newPath, true)
+	return db.ReplaceAllAs(shareID, newPath, nil)
 }
 
-// ReplaceAllAs is ReplaceAll made by the share's owner (byOwner) or by
-// someone the share is shared with, for whom the share's name, which only its
+// ReplaceAllAs is ReplaceAll made by the share's owner (rights nil) or by
+// someone the share is shared with, who must hold Edit when it runs
+// (ErrNotAllowed otherwise) and for whom the share's name, which only its
 // owner changes, stays as it is.
-func (db *DB) ReplaceAllAs(shareID, newPath string, byOwner bool) (d Share, err error) {
+func (db *DB) ReplaceAllAs(shareID, newPath string, rights *Rights) (d Share, err error) {
 	if !shareid.ValidRelPath(newPath) {
 		return Share{}, fmt.Errorf("%w: replace-all", ErrBadRequest)
 	}
 	d, err = db.editShare(shareID, 0, func(tx *sql.Tx, _ shareHead) error {
+		held, err := heldNow(tx, shareID, rights)
+		if err != nil {
+			return err
+		}
+		if held != nil && !held.Edit {
+			return ErrNotAllowed
+		}
+		byOwner := held == nil
 		if _, err := scanFile(tx, shareID, newPath); err != nil {
 			return err
 		}

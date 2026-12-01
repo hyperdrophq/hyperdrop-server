@@ -285,6 +285,11 @@ func (h *handler) setupLinkProvider(att *pwAttempt, raw string, now time.Time) (
 // uncounted and unspent.
 func (h *handler) loginSetupInfo(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	// The paste page is the web client's own: a request any other page
+	// makes a browser send is refused before it can count as a guess.
+	if !h.loginStepAccepted(w, r) {
+		return
+	}
 	now := time.Now()
 	att, ok := h.admitSetupGuess(w, r, now)
 	if !ok {
@@ -322,6 +327,11 @@ func (h *handler) loginSetupInfo(w http.ResponseWriter, r *http.Request) {
 // unspent.
 func (h *handler) loginSetupSubmit(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	// The paste page is the web client's own: a request any other page
+	// makes a browser send is refused before it can count as a guess.
+	if !h.loginStepAccepted(w, r) {
+		return
+	}
 	now := time.Now()
 	att, ok := h.admitSetupGuess(w, r, now)
 	if !ok {

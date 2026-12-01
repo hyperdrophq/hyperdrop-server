@@ -360,6 +360,9 @@ func (h *handler) readyProviders() ([]loginOption, error) {
 // locked-out; past the server's cap the answer is 503 (writeLoginStartHeld).
 func (h *handler) loginStart(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	if !aNavigation(w, r) {
+		return
+	}
 	q := r.URL.Query()
 	if p := q.Get("purpose"); p != "" && p != purposeSignIn {
 		toSignIn(w, r, errLoginMismatch)
@@ -507,6 +510,18 @@ func fromTheProvider(r *http.Request) bool {
 	return false
 }
 
+// aNavigation reports whether the request is a page being opened, and
+// answers 400 itself otherwise. A browser that says what a request is for
+// (Sec-Fetch-Dest) says "document" for one; an image or a frame on any page
+// that names a sign-in address is not one, and holds or counts nothing.
+func aNavigation(w http.ResponseWriter, r *http.Request) bool {
+	if dest := r.Header.Get("Sec-Fetch-Dest"); dest != "" && dest != "document" {
+		writeErrorCode(w, http.StatusBadRequest, "bad-request", "this address is opened as a page")
+		return false
+	}
+	return true
+}
+
 // loginCallback is GET /login/{id}/callback, where the provider sends the
 // browser back. In order: the caller's address must not be held back on its
 // callback lockout (loginGuessPrefix; else login-expired, the provider never
@@ -524,11 +539,17 @@ func fromTheProvider(r *http.Request) bool {
 // call the person a member (memberNow). finishSignIn then decides for a
 // sign-in and an app's sign-in, and finishConnect for a connect. Every
 // answer lands on the web client: on the sign-in page until the start is
-// consumed, and then on its purpose's page (landingPage). Only login-expired and login-mismatch count
-// on the callback lockout: they are guesses at a sign-in, and every other
-// refusal is about the person, the provider or this server.
+// consumed, and then on its purpose's page (landingPage). Only a start
+// that does not carry the callback's state or the provider's proof counts
+// on the callback lockout (login-mismatch): those are guesses at a sign-in.
+// A callback with no start to name (login-expired), a workspace the login
+// does not admit, and every other refusal are about the browser, the
+// person, the provider or this server, and count nothing.
 func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	if !aNavigation(w, r) {
+		return
+	}
 	now := time.Now()
 	att, _, ok := h.limits.login.admit(now, loginGuessPrefix+addrKey(clientIP(r)))
 	if !ok {
@@ -546,15 +567,24 @@ func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 		guessed(errLoginMismatch)
 		return
 	}
+	// A callback with no cookie, or with one that names no start, is no
+	// guess at a sign-in: the state is 256 random bits, nothing here asks
+	// the provider, and any page can send a browser to this address.
 	raw := loginCookieValue(r)
 	if raw == "" {
-		guessed(metadb.ErrLoginExpired)
+		land(metadb.ErrLoginExpired)
 		return
 	}
 	h.loginStarts.release(raw)
 	st, err := h.db.ConsumeLoginStart(raw, now)
 	if errors.Is(err, metadb.ErrLoginExpired) {
-		guessed(err)
+		// A sign-in waiting in this browser at its next page keeps its
+		// cookie: a navigation someone forced here does not end it.
+		if parked, perr := h.db.LoginStartParked(raw, now); perr == nil && parked {
+			toWebClient(w, r, signInPage+"?login="+refusalOf(err).code)
+			return
+		}
+		land(err)
 		return
 	}
 	if err != nil {
@@ -598,6 +628,11 @@ func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	case companylogin.ResultBadProof:
 		guessed(errLoginMismatch)
+		return
+	case companylogin.ResultOtherTenant:
+		// Proved by the provider, in a workspace this login does not admit:
+		// refused for who they are, which is no guess.
+		land(noAccess(reasonNotAMember))
 		return
 	default:
 		land(errProviderUnavailable)

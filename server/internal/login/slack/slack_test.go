@@ -135,14 +135,23 @@ func TestAnotherAudienceIsBadProof(t *testing.T)  { expectBadProof(t, "aud") }
 func TestAnotherIssuerIsBadProof(t *testing.T)    { expectBadProof(t, "iss") }
 func TestAnExpiredTokenIsBadProof(t *testing.T)   { expectBadProof(t, "exp") }
 func TestAnotherNonceIsBadProof(t *testing.T)     { expectBadProof(t, "nonce") }
-func TestAForgedTeamIsBadProof(t *testing.T)      { expectBadProof(t, "team") }
+
+// A token Slack signed for a workspace the start does not admit is its own
+// result, with no identity: the person is proved and is someone else's.
+func TestATokenOfAnotherTeamIsOtherTenant(t *testing.T) {
+	f, s := setUp(t)
+	f.Tamper("team")
+	if idn, res := signIn(t, f, s); res != login.ResultOtherTenant || idn != (login.Identity{}) {
+		t.Fatalf("a token naming another team: result %v, identity %+v", res, idn)
+	}
+}
 
 func TestAnotherTeamIsRefused(t *testing.T) {
 	f, s := setUp(t)
 	f.AddUser(slacktest.User{ID: "U9", TeamID: "T-OTHER", Name: "eve", Email: "eve@other.example"})
 	f.NextSignIn("U9")
-	if _, res := signIn(t, f, s); res != login.ResultBadProof {
-		t.Fatalf("result %v", res)
+	if idn, res := signIn(t, f, s); res != login.ResultOtherTenant || idn != (login.Identity{}) {
+		t.Fatalf("result %v, identity %+v", res, idn)
 	}
 }
 

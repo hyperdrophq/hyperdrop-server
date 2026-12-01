@@ -173,6 +173,19 @@ func (db *DB) ConsumeLoginStart(rawState string, now time.Time) (s LoginStart, e
 	return s, err
 }
 
+// LoginStartParked reports whether the raw state names a start parked at a
+// step and not yet expired: a sign-in waiting in that browser for its next
+// page.
+func (db *DB) LoginStartParked(rawState string, now time.Time) (bool, error) {
+	var parked bool
+	err := db.read(func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM login_starts
+			WHERE state_hash = ? AND coalesce(next_step, '') != '' AND expires_at > ?)`,
+			setupLinkHash(rawState), toNS(now)).Scan(&parked)
+	})
+	return parked, err
+}
+
 // parkSteps are the steps a start parks at.
 var parkSteps = map[string]bool{"choose": true, "code": true, "connect": true, "device": true}
 

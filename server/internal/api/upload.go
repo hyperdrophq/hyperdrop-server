@@ -296,7 +296,7 @@ func (h *handler) applyReplaces(id, rel, replaces string, replaceAll bool, entry
 	var d metadb.Share
 	var err error
 	if replaceAll {
-		d, err = h.db.ReplaceAllAs(id, rel, rights == nil)
+		d, err = h.db.ReplaceAllAs(id, rel, rights)
 	} else {
 		d, err = h.db.ReplaceEntryAs(id, rel, replaces, rights, created)
 	}

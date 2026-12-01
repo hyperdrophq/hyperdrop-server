@@ -513,17 +513,26 @@ func TestABrowserOpenedCallbackStillNeedsTheCookiesState(t *testing.T) {
 	landsOn(t, s.callback(t, back, cookie, navigation("none")), "/app/sign-in?step=choose")
 }
 
-// Refusals count on the caller's address, and an address the lockout holds
+// guessCallbacks makes the callbacks from addr that lock its company
+// sign-in: each under the cookie of a start of its own and carrying another
+// state, which is what a guess at a sign-in is.
+func guessCallbacks(t *testing.T, s slackFlow, addr func(*http.Request)) {
+	t.Helper()
+	for i := 0; i < pwFailLimit; i++ {
+		_, cookie := s.start(t, false, addr)
+		back := &url.URL{Path: "/login/" + s.id + "/callback", RawQuery: "code=c&state=not-this-start"}
+		landsOn(t, s.callback(t, back, cookie, addr), "/app/sign-in?login=login-mismatch")
+	}
+}
+
+// Guesses count on the caller's address, and an address the lockout holds
 // back is answered as expired without Slack being asked.
 func TestABlockedAddressIsExpiredWithoutAskingSlack(t *testing.T) {
 	s := newSlackFlow(t, true)
 	addr := from("198.51.100.20:5000")
-	back := &url.URL{Path: "/login/" + s.id + "/callback", RawQuery: "code=c&state=s"}
-	for i := 0; i < pwFailLimit; i++ {
-		landsOn(t, s.callback(t, back, "", addr), "/app/sign-in?login=login-expired")
-	}
+	guessCallbacks(t, s, addr)
 	rec, cookie := s.start(t, false, addr)
-	back = s.atSlack(t, rec, anna.ID)
+	back := s.atSlack(t, rec, anna.ID)
 	s.fake.Down(true)
 	landsOn(t, s.callback(t, back, cookie, addr), "/app/sign-in?login=login-expired")
 	s.fake.Down(false)
@@ -967,12 +976,18 @@ func TestRefusalsThatAreNoGuessesLockNothing(t *testing.T) {
 func TestGuessedCallbacksBlockOnlyTheCallbackLockout(t *testing.T) {
 	s := newSlackFlow(t, true)
 	addr := from("198.51.100.70:5000")
-	back := &url.URL{Path: "/login/" + s.id + "/callback", RawQuery: "code=c&state=s"}
-	for i := 0; i < pwFailLimit; i++ {
-		landsOn(t, s.callback(t, back, "forged-state", addr), "/app/sign-in?login=login-expired")
+	// A callback under no cookie, or under one that names no start, is no
+	// guess, however many arrive.
+	nothing := &url.URL{Path: "/login/" + s.id + "/callback", RawQuery: "code=c&state=s"}
+	for i := 0; i < 2*pwFailLimit; i++ {
+		landsOn(t, s.callback(t, nothing, "", addr), "/app/sign-in?login=login-expired")
+		landsOn(t, s.callback(t, nothing, "forged-state", addr), "/app/sign-in?login=login-expired")
 	}
 	rec, cookie := s.start(t, false, addr)
-	back = s.atSlack(t, rec, anna.ID)
+	landsOn(t, s.callback(t, s.atSlack(t, rec, anna.ID), cookie, addr), "/app/sign-in?step=choose")
+	guessCallbacks(t, s, addr)
+	rec, cookie = s.start(t, false, addr)
+	back := s.atSlack(t, rec, anna.ID)
 	s.fake.Down(true)
 	landsOn(t, s.callback(t, back, cookie, addr), "/app/sign-in?login=login-expired")
 	s.fake.Down(false)

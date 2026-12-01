@@ -27,8 +27,9 @@ type Pick struct {
 	LeftAt                                            *time.Time
 }
 
-// PutPick stores the pick unless the person is already picked, and
-// answers whether it stored it: an existing pick is kept as it is. The
+// PutPick stores the pick unless the person is already picked or an
+// account is bound to them, and answers whether it stored it: an existing
+// pick is kept as it is. The
 // provider must exist (ErrNoSuchProvider). A new pick has not left; LeftAt
 // is ignored.
 func (db *DB) PutPick(p Pick) (inserted bool, err error) {
@@ -36,11 +37,15 @@ func (db *DB) PutPick(p Pick) (inserted bool, err error) {
 		if err := providerExists(tx, p.ProviderID); err != nil {
 			return err
 		}
+		// A person an account is already bound to is nobody's pick: read
+		// under this write, so a binding made since the caller looked keeps
+		// the pick out.
 		res, err := tx.Exec(`INSERT INTO login_picks(provider_id, subject, display_name, email, quota_bytes,
-			picked_by, picked_at, messaged_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+			picked_by, picked_at, messaged_at) SELECT ?, ?, ?, ?, ?, ?, ?, ?
+			WHERE NOT EXISTS (SELECT 1 FROM user_identities WHERE provider_id = ? AND subject = ?)
 			ON CONFLICT(provider_id, subject) DO NOTHING`,
 			p.ProviderID, p.Subject, nullIfEmpty(p.DisplayName), nullIfEmpty(p.Email), p.QuotaBytes,
-			p.PickedBy, toNS(p.PickedAt), toNSPtr(p.MessagedAt))
+			p.PickedBy, toNS(p.PickedAt), toNSPtr(p.MessagedAt), p.ProviderID, p.Subject)
 		if err != nil {
 			return err
 		}

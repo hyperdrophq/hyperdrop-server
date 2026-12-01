@@ -152,7 +152,7 @@ func (s *Slack) Finish(ctx context.Context, st login.Start, callback url.Values)
 		return login.Identity{}, login.ResultBadProof
 	}
 	if !slices.Contains(st.Tenants, claims.TeamID) {
-		return login.Identity{}, login.ResultBadProof
+		return login.Identity{}, login.ResultOtherTenant
 	}
 	return login.Identity{Subject: claims.UserID, Tenant: claims.TeamID, Email: claims.Email, DisplayName: claims.Name}, login.ResultOK
 }

@@ -264,8 +264,8 @@ func shareRouteRows(t *testing.T) []rightsRow {
 		}, "DELETE", "/poster")},
 		{"PUT /api/shares/{id}/gallery", rightEdit, simple("PUT", "/gallery", `{"items":[{"slug":"{slug}","w":8,"h":6}]}`)},
 		{"POST /api/shares/{id}/move", rightEdit, simple("POST", "/move", `{"from":"a.jpg","to":"c.jpg"}`)},
-		{"DELETE /api/shares/{id}/files/{path}", rightEdit, simple("DELETE", "/files/a.jpg", "")},
-		{"DELETE /api/shares/{id}/folders/{path}", rightEdit, simple("DELETE", "/folders/empty", "")},
+		{"DELETE /api/shares/{id}/files/{path...}", rightEdit, simple("DELETE", "/files/a.jpg", "")},
+		{"DELETE /api/shares/{id}/folders/{path...}", rightEdit, simple("DELETE", "/folders/empty", "")},
 		{"PUT /api/shares/{id}/thumbs/{slug}", rightWrite, simple("PUT", "/thumbs/{slug}", jpeg)},
 		{"POST /api/shares/{id}/thumbs", rightWrite, func(t *testing.T, f *rightsFix, tok string) outcome {
 			id, slug := f.trip(t)
@@ -273,12 +273,12 @@ func shareRouteRows(t *testing.T) []rightsRow {
 			return answered(f.do(t, "POST", "/api/shares/"+id+"/thumbs", tok, body))
 		}},
 		{"POST /api/shares/{id}/folders", rightAdd, simple("POST", "/folders", `{"path":"new"}`)},
-		{"PUT /api/shares/{id}/preparing/{path}", rightWrite, func(t *testing.T, f *rightsFix, tok string) outcome {
+		{"PUT /api/shares/{id}/preparing/{path...}", rightWrite, func(t *testing.T, f *rightsFix, tok string) outcome {
 			id, _ := f.share(t, `{"name":"clip","files":[{"path":"a.mp4","size":10}]}`)
 			return answered(f.do(t, "PUT", "/api/shares/"+id+"/preparing/a.mp4", tok, `{"fraction":0.5,"stage":"encoding"}`))
 		}},
-		{"PUT /api/shares/{id}/files/{path}", rightAdd, simple("PUT", "/files/new.txt", "new")},
-		{"GET /api/shares/{id}/uploads/{path}", rightWrite, simple("GET", "/uploads/new.txt?session=rights-session", "")},
+		{"PUT /api/shares/{id}/files/{path...}", rightAdd, simple("PUT", "/files/new.txt", "new")},
+		{"GET /api/shares/{id}/uploads/{path...}", rightWrite, simple("GET", "/uploads/new.txt?session=rights-session", "")},
 		{"POST /api/shares/{id}/batch", rightAdd, func(t *testing.T, f *rightsFix, tok string) outcome {
 			id, _ := f.trip(t)
 			return answered(postBatch(t, f.h, id, tok, tarOf(t, map[string]string{"new.txt": "new"}, nil), ""))
@@ -316,6 +316,18 @@ func ownPublish(t *testing.T, f *rightsFix, id, tok string) (pid, opener string)
 	return out.Publish, tok
 }
 
+// shareRoutesTestedApart are the routes that name a share and whose right
+// is pinned by a test of their own, each with where.
+var shareRoutesTestedApart = map[string]string{
+	"POST /api/shares/{id}/open":                   "grantaccess_test.go: a web session's way in, by View",
+	"GET /api/shares/{id}/people":                  "people_test.go: who reads the people of a share",
+	"POST /api/shares/{id}/people":                 "people_test.go: Share, and never beyond what the caller holds",
+	"PATCH /api/shares/{id}/people/{kind}/{name}":  "people_test.go: Share, and only a grant the caller added",
+	"DELETE /api/shares/{id}/people/{kind}/{name}": "people_test.go: Share, and only a grant the caller added",
+	"GET /api/shares/{id}/history":                 "people_test.go: the owner or an administrator",
+	"POST /api/shares/{id}/owner":                  "changeowner_test.go: the owner or an administrator",
+}
+
 // Every share route names the right it needs: its owner passes, an account
 // the share is not shared with gets the 404 an unknown share gets, a grantee
 // holding View alone is refused 403 not-allowed on anything beyond View, and
@@ -325,8 +337,25 @@ func ownPublish(t *testing.T, f *rightsFix, id, tok string) (pid, opener string)
 // reaches.
 func TestEveryShareRouteNamesItsRight(t *testing.T) {
 	rows := shareRouteRows(t)
-	if len(rows) != 28 {
-		t.Fatalf("%d rows, want the 28 share routes that resolve a share", len(rows))
+	// Every route of the mux that names a share has a row here or is one of
+	// shareRoutesTestedApart, so a route added without its right fails.
+	listed := map[string]bool{}
+	for _, row := range rows {
+		listed[row.route] = true
+	}
+	for _, reg := range muxRegistrations(t) {
+		route := reg.Method + " " + reg.Pattern
+		if !strings.HasPrefix(reg.Pattern, "/api/shares/{id}") || listed[route] {
+			continue
+		}
+		if _, apart := shareRoutesTestedApart[route]; !apart {
+			t.Errorf("%s names a share and has no row saying which right it needs", route)
+		}
+	}
+	for route := range shareRoutesTestedApart {
+		if listed[route] {
+			t.Errorf("%s has a row and is also listed as tested apart", route)
+		}
 	}
 	for _, row := range rows {
 		t.Run(row.route, func(t *testing.T) {

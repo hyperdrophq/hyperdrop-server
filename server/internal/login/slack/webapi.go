@@ -57,6 +57,9 @@ func (e Endpoints) client() *http.Client {
 		base = http.DefaultTransport
 	}
 	c.Transport = capped{base}
+	// No answer of the provider is followed elsewhere: a redirect of the
+	// token call would send the app's secret to wherever it points.
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &c
 }
 
