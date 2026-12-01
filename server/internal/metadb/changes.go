@@ -181,7 +181,9 @@ func (db *DB) Since(cursor, owner string, limit int) (b Batch, err error) {
 // PruneChanges deletes the rows of both change journals (the owners' and
 // the grantees') older than the cutoff, answers how many, and remembers per
 // journal the highest seq it removed, which is what turns an old cursor
-// into a Reset.
+// into a Reset. A watermark already past that seq stays where it is
+// (restartGrantFeed sets one above rows the journal still holds), so a prune
+// never makes an ended cursor readable again.
 func (db *DB) PruneChanges(olderThan time.Time) (n int, err error) {
 	err = db.write(func(tx *sql.Tx) error {
 		n = 0
@@ -199,6 +201,13 @@ func (db *DB) PruneChanges(olderThan time.Time) (n int, err error) {
 			}
 			c, _ := res.RowsAffected()
 			n += int(c)
+			pruned, err := prunedThrough(tx, j.prunedKey)
+			if err != nil {
+				return err
+			}
+			if top.Int64 <= pruned {
+				continue
+			}
 			if err := setMeta(tx, j.prunedKey, strconv.FormatInt(top.Int64, 10)); err != nil {
 				return err
 			}

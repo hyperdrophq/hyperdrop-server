@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -1193,8 +1194,9 @@ func TestThePreviousReleaseServesAVolumeWithSharingTables(t *testing.T) {
 	if err != nil {
 		t.Fatalf("this tree reopens the volume server %s served: %v", prevrelease.Version, err)
 	}
-	// alice's memberships of g1 and of Everyone stay.
-	for table, want := range map[string]int{"group_members": 2, "share_user_grants": 0, "share_notices": 0, "share_group_grants": 1, "share_events": 1, "grant_changes": 1} {
+	// alice's memberships of g1 and of Everyone stay. The journal holds the
+	// grant row and the marker of this open (restartGrantFeed).
+	for table, want := range map[string]int{"group_members": 2, "share_user_grants": 0, "share_notices": 0, "share_group_grants": 1, "share_events": 1, "grant_changes": 2} {
 		if n := countRows(t, db, `SELECT count(*) FROM `+table); n != want {
 			t.Fatalf("after deleting the grantee %s holds %d rows, want %d", table, n, want)
 		}
@@ -1228,10 +1230,13 @@ func TestThePreviousReleaseServesAVolumeWithSharingTables(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	for table, want := range map[string]int{"group_members": 2, "share_group_grants": 0, "share_events": 0, "grant_changes": 1} {
+	for table, want := range map[string]int{"group_members": 2, "share_group_grants": 0, "share_events": 0, "grant_changes": 3} {
 		if n := countRows(t, db, `SELECT count(*) FROM `+table); n != want {
 			t.Fatalf("after deleting the share %s holds %d rows, want %d", table, n, want)
 		}
+	}
+	if n := countRows(t, db, `SELECT count(*) FROM grant_changes WHERE grantee <> ''`); n != 1 {
+		t.Fatalf("grant_changes holds %d rows beside the opens' markers, want the grant row", n)
 	}
 	if n := countRows(t, db, `SELECT count(*) FROM groups WHERE id = 'g1'`); n != 1 {
 		t.Fatalf("the group is gone")
@@ -1605,5 +1610,197 @@ func TestThePreviousReleaseWritesPendingRowsBesideADeclarer(t *testing.T) {
 	}
 	if _, _, err := db.CommitUpload(CommitInput{ShareID: s.ID, Path: "bobs.txt", Size: 1, SHA256: "x", Mime: "text/plain", Rights: &bob}); err != nil {
 		t.Fatalf("bob committing his own pending row after server %s served the volume: %v", prevrelease.Version, err)
+	}
+}
+
+// sharedVolume is a volume this tree wrote: alice's share "Notes" shared
+// with bob (Share) by a grant made with Notify on, with who sees whom
+// everyone, and carol.
+func sharedVolume(t *testing.T) (dir string, db *DB, share Share) {
+	t.Helper()
+	dir = t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"alice", "bob", "carol"} {
+		if _, _, err := db.CreateUser(n, "pw-"+n, RoleUser, Settings{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.SetWhoSeesWhom(WhoEveryone, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	share, err = db.CreateShare(CreateOptions{Name: "Notes", Owner: "alice", Files: []PendingFile{{Path: "notes.txt", Size: 2}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, res, err := db.PutGrants(share.ID, []GrantInput{{Kind: GrantUser, Name: "bob", Rights: Rights{Share: true}}},
+		GrantOpts{By: "alice", Notify: true}); err != nil || res[0].Outcome != GrantAdded {
+		t.Fatalf("PutGrants = %+v, %v", res, err)
+	}
+	return dir, db, share
+}
+
+// closeFor closes db, cleanly (with its record) when clean.
+func closeFor(t *testing.T, clean bool, closeClean func() (bool, error), closeDB func() error) {
+	t.Helper()
+	if !clean {
+		if err := closeDB(); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	if recorded, err := closeClean(); err != nil || !recorded {
+		t.Fatalf("CloseClean = %v, %v, want a record", recorded, err)
+	}
+}
+
+// The previous release deletes a share this tree shared: its cascade takes
+// the grants and it writes no row to the grantee journal, which it does not
+// know. When this tree serves the volume again, a grantee's cursor from
+// before answers a reset, whether the previous release closed cleanly (its
+// record is of an older repair generation) or not, and the walk that
+// follows no longer lists the share. A close and open of this tree alone
+// ends no cursor.
+func TestAShareThePreviousReleaseDeletedLeavesItsGranteesFeeds(t *testing.T) {
+	for _, clean := range []bool{false, true} {
+		dir, db, share := sharedVolume(t)
+		first := grantSince(t, db, "", "bob")
+		if rows, _ := sharedWith(t, db, SharedQuery{Grantee: "bob"}); !first.Reset || !slices.Equal(sharedIDs(rows), []string{share.ID}) {
+			t.Fatalf("bob's first read = %+v and walk = %v, want a reset and the share", first, sharedIDs(rows))
+		}
+		cursor := first.Next
+		if b := grantSince(t, db, cursor, "bob"); b.Reset || len(b.Changes) != 0 {
+			t.Fatalf("bob's feed from his cursor = %+v, want nothing new", b)
+		}
+		closeFor(t, clean, db.CloseClean, db.Close)
+
+		prev, err := prevrelease.Open(dir)
+		if err != nil {
+			t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+		}
+		if err := prev.DeleteShare(share.ID); err != nil {
+			t.Fatalf("server %s deletes the share: %v", prevrelease.Version, err)
+		}
+		closeFor(t, clean, prev.CloseClean, prev.Close)
+
+		db, err = Open(dir)
+		if err != nil {
+			t.Fatalf("this tree reopens the volume: %v", err)
+		}
+		if st := db.OpenStats(); st.Trusted || (clean && st.Distrust != fmt.Sprintf("generation %d, this build repairs to %d", prevrelease.RepairGeneration, RepairGeneration)) {
+			t.Fatalf("clean %v: OpenStats = %+v, want the previous release's close not trusted", clean, st)
+		}
+		after := grantSince(t, db, cursor, "bob")
+		if !after.Reset || len(after.Changes) != 0 {
+			t.Fatalf("clean %v: bob's feed from the cursor of before = %+v, want a reset", clean, after)
+		}
+		if rows, _ := sharedWith(t, db, SharedQuery{Grantee: "bob"}); len(rows) != 0 {
+			t.Fatalf("bob's walk still lists %v", sharedIDs(rows))
+		}
+		if b := grantSince(t, db, after.Next, "bob"); b.Reset || len(b.Changes) != 0 {
+			t.Fatalf("bob's feed after the walk = %+v, want nothing new", b)
+		}
+		// The feed goes on from there, and this tree's own clean close and
+		// open ends no cursor.
+		other, err := db.CreateShare(CreateOptions{Name: "Other", Owner: "alice"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, _, err := db.PutGrants(other.ID, []GrantInput{{Kind: GrantUser, Name: "bob"}}, GrantOpts{By: "alice"}); err != nil {
+			t.Fatal(err)
+		}
+		if recorded, err := db.CloseClean(); err != nil || !recorded {
+			t.Fatalf("CloseClean = %v, %v, want a record", recorded, err)
+		}
+		db, err = Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st := db.OpenStats(); !st.Trusted {
+			t.Fatalf("OpenStats = %+v, want this tree's own close trusted", st)
+		}
+		if b := grantSince(t, db, after.Next, "bob"); b.Reset || !slices.Equal(feedLines(b), []string{other.ID}) {
+			t.Fatalf("bob's feed across this tree's own restart = %+v, want the new share", b)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// The previous release deletes bob, whose rows in the grantee journal it
+// does not retag, and an account named bob is created again. When this tree
+// serves the volume again the new bob's feed holds none of the first bob's
+// rows, from the first bob's cursor or from the start, and his walk lists
+// nothing.
+func TestAnAccountThePreviousReleaseRecreatedReadsNoneOfTheOldRows(t *testing.T) {
+	dir, db, share := sharedVolume(t)
+	cursor := grantSince(t, db, "", "bob").Next
+	// A row after the first bob's cursor: carol's grant, which he made,
+	// changes nothing for him, so alice narrows his own.
+	no := false
+	if _, err := db.PatchGrant(share.ID, GrantUser, "bob", RightsPatch{Share: &no}, "alice", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if b := grantSince(t, db, cursor, "bob"); !slices.Equal(feedLines(b), []string{share.ID}) {
+		t.Fatalf("the first bob's feed = %+v, want his share", b)
+	}
+	last := grantCursor(t, db)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	prev, err := prevrelease.Open(dir)
+	if err != nil {
+		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+	}
+	if err := prev.DeleteUser("bob"); err != nil {
+		t.Fatalf("server %s deletes bob: %v", prevrelease.Version, err)
+	}
+	if _, err := prev.CreateUser("bob", "another-person", prevrelease.RoleUser, prevrelease.Settings{}); err != nil {
+		t.Fatalf("server %s creates bob again: %v", prevrelease.Version, err)
+	}
+	if err := prev.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatalf("this tree reopens the volume: %v", err)
+	}
+	defer db.Close()
+	if n := countRows(t, db, `SELECT count(*) FROM grant_changes WHERE grantee = 'bob' AND share_id = ?`, share.ID); n == 0 {
+		t.Fatal("the journal holds no row under the name: the scenario is not the one meant")
+	}
+	for _, c := range []string{cursor, last, "0", ""} {
+		if b := grantSince(t, db, c, "bob"); !b.Reset || len(b.Changes) != 0 {
+			t.Fatalf("the new bob's feed from %q = %+v, want a reset and no row", c, b)
+		}
+	}
+	head := grantCursor(t, db)
+	if b := grantSince(t, db, head, "bob"); b.Reset || len(b.Changes) != 0 {
+		t.Fatalf("the new bob's feed from the head = %+v, want nothing", b)
+	}
+	if rows, _ := sharedWith(t, db, SharedQuery{Grantee: "bob"}); len(rows) != 0 {
+		t.Fatalf("the new bob's walk lists %v", sharedIDs(rows))
+	}
+	if a := accessOf(t, db, share.ID, "bob"); a != (Access{}) {
+		t.Fatalf("the new bob on the first bob's share = %+v, want nothing", a)
+	}
+	// A prune that removes the rows before the marker and keeps the marker
+	// leaves the ended cursors ended.
+	execRaw(t, db, `UPDATE grant_changes SET at = 1 WHERE grantee <> ''`)
+	if n, err := db.PruneChanges(time.Now().Add(-time.Minute)); err != nil || n == 0 {
+		t.Fatalf("PruneChanges = %d, %v, want the old rows pruned", n, err)
+	}
+	if n := countRows(t, db, `SELECT count(*) FROM grant_changes`); n != 1 {
+		t.Fatalf("the journal holds %d rows after the prune, want the marker", n)
+	}
+	for _, c := range []string{cursor, last} {
+		if b := grantSince(t, db, c, "bob"); !b.Reset {
+			t.Fatalf("after a prune the first bob's cursor %s reads %+v, want a reset", c, b)
+		}
 	}
 }

@@ -55,6 +55,30 @@ func recordGrantChangeBy(tx *sql.Tx, grantee, shareID, kind string, notify bool,
 	return err
 }
 
+// restartGrantFeed makes every cursor of the grantee feed issued so far
+// answer Reset, inside the caller's transaction: it appends a marker row no
+// account reads (a reset row of the grantee "") and moves the journal's
+// pruned watermark to it, so no row before it is read again. The serving
+// open runs it unless a clean-close record it trusts says a build that keeps
+// this journal left the file as it is (ensureSchema). Any other writer may
+// have been a release that does not know the journal, serving the volume
+// after a rollback: it deletes a share or an account, or creates an account
+// under a name the journal's rows carry, and writes no row, so a grantee's
+// copy is right again only after a walk of Shared with me, and the rows
+// written for a name belong to whoever held it then.
+func restartGrantFeed(tx *sql.Tx, now time.Time) error {
+	res, err := tx.Exec(`INSERT INTO grant_changes(grantee, share_id, kind, at) VALUES('', '', ?, ?)`,
+		grantChangeReset, toNS(now))
+	if err != nil {
+		return err
+	}
+	seq, err := res.LastInsertId()
+	if err != nil {
+		return err
+	}
+	return setMeta(tx, grantPrunedKey, strconv.FormatInt(seq, 10))
+}
+
 // recordGrantChanges appends to the grantee journal, inside the caller's
 // transaction and in one statement, the rows sel selects: its columns are
 // (grantee, share_id, kind, notify, actor), its ORDER BY is the order the

@@ -24,18 +24,20 @@ import (
 const CleanCloseFile = "clean-close.json"
 
 // RepairGeneration names the set of repairs a trusted boot skips: the ones
-// the serving open runs (rekeyNames, rekeyFolds, sealPlainTOTP,
-// rekeyRecoveryCodes) and the sealed-password sweep the serving process
-// runs after it (api.SweepSealed, server/boot.go). A release that adds or
-// changes one, or changes the sealed-password scheme the sweep judges
-// copies by, raises it, so a record written by a build that did not run
-// that repair is not trusted.
-const RepairGeneration = 1
+// the serving open runs (restartGrantFeed, rekeyNames, rekeyFolds,
+// sealPlainTOTP, rekeyRecoveryCodes) and the sealed-password sweep the
+// serving process runs after it (api.SweepSealed, server/boot.go). A
+// release that adds or changes one, or changes the sealed-password scheme
+// the sweep judges copies by, raises it, so a record written by a build
+// that did not run that repair is not trusted. Generation 2 is the first
+// whose builds keep the grantee journal: a record of generation 1 is the
+// close of a release that writes no row to it.
+const RepairGeneration = 2
 
 // bootRepairs is the serving open's part of the list RepairGeneration
 // names, in the order ensureSchema runs them;
 // TestTheRepairGenerationNamesEveryBootRepair holds ensureSchema to it.
-var bootRepairs = [...]string{"rekeyNames", "rekeyFolds", "sealPlainTOTP", "rekeyRecoveryCodes"}
+var bootRepairs = [...]string{"restartGrantFeed", "rekeyNames", "rekeyFolds", "sealPlainTOTP", "rekeyRecoveryCodes"}
 
 // trustedBootSkips is the rest of the list RepairGeneration names: the boot
 // steps outside this package that a boot trusting a record skips, each with

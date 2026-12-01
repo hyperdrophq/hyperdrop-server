@@ -243,7 +243,8 @@ func createOwnerOnly(path string) error {
 // Everyone group (ensureEveryone) and accepts a database at SchemaVersion
 // and, when serving, adds the additive columns a volume made by an earlier
 // release of this stamp lacks and puts every account in Everyone
-// (additive.go), and re-keys the share names an earlier release keyed
+// (additive.go), ends every cursor of the grantee feed (restartGrantFeed),
+// re-keys the share names an earlier release keyed
 // (rekeyNames) and the file and folder rows whose fold_key is missing or
 // stale (rekeyFolds), seals the second-factor secrets a row holds in
 // plaintext (sealPlainTOTP) and keys the recovery codes a row holds as plain
@@ -279,6 +280,9 @@ func (db *DB) ensureSchema(serving, trusted bool) (sealed, keyed int, err error)
 			lap(&db.stats.Additive)
 			if trusted {
 				return nil
+			}
+			if err := restartGrantFeed(tx, time.Now()); err != nil {
+				return err
 			}
 			if err := rekeyNames(tx); err != nil {
 				return err

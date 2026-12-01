@@ -56,8 +56,10 @@ func TestEveryVolumeHoldsOneEnabledEveryone(t *testing.T) {
 	}
 	defer reopened.Close()
 	one(reopened, "a volume whose Everyone was off")
-	if got := journal(t, reopened, head); !slices.Equal(got, []string{"bob " + s.ID + " grant"}) {
-		t.Fatalf("enabling Everyone at open wrote %q, want bob's grant row", got)
+	// The open ends every cursor after it (restartGrantFeed): its marker
+	// row follows.
+	if got := journal(t, reopened, head); !slices.Equal(got, []string{"bob " + s.ID + " grant", "  reset"}) {
+		t.Fatalf("enabling Everyone at open wrote %q, want bob's grant row and the open's marker", got)
 	}
 }
 
