@@ -254,13 +254,13 @@ func TestChangeOwnerRefusesWithoutRoom(t *testing.T) {
 	changeOwner(t, db, OwnerChange{ShareID: s.ID, From: "alice", To: "bob", By: "alice", KeepGrant: true})
 }
 
-// The old owner keeps a grant of their own with every switch on, recorded
-// as added by the new owner whoever made the change; the new owner's grant
+// The old owner keeps a grant of their own of View alone, recorded as added
+// by the new owner whoever made the change; the new owner's grant
 // goes, since the share is now theirs; everyone else's grants stay. The
 // grantee feed tells the old owner the share is shared with them, the new
 // owner it no longer is, and every other person who views it that it
 // changed.
-func TestTheOldOwnerKeepsEverySwitch(t *testing.T) {
+func TestTheOldOwnerKeepsViewAlone(t *testing.T) {
 	db, s := sharingServer(t)
 	put(t, db, s.ID, by("alice"), person("bob", Rights{Add: true}), person("carol", Rights{}))
 	head := journalHead(t, db)
@@ -273,16 +273,16 @@ func TestTheOldOwnerKeepsEverySwitch(t *testing.T) {
 	var lines []string
 	for _, g := range gs {
 		lines = append(lines, g.Name+" by "+g.GrantedBy)
-		if g.Name == "alice" && g.Rights != (Rights{Add: true, Edit: true, Share: true}) {
-			t.Fatalf("alice's grant = %+v, want every switch", g.Rights)
+		if g.Name == "alice" && g.Rights != (Rights{}) {
+			t.Fatalf("alice's grant = %+v, want View alone", g.Rights)
 		}
 	}
 	slices.Sort(lines)
 	if want := []string{"alice by bob", "carol by alice"}; !slices.Equal(lines, want) {
 		t.Fatalf("grants = %v, want %v", lines, want)
 	}
-	if a := accessOf(t, db, s.ID, "alice"); a.Owner || !a.View || a.Rights != allRights {
-		t.Fatalf("alice's access = %+v", a)
+	if a := accessOf(t, db, s.ID, "alice"); a.Owner || !a.View || a.Rights.Add || a.Rights.Edit || a.Rights.Share {
+		t.Fatalf("alice's access = %+v, want View alone", a)
 	}
 	if a := accessOf(t, db, s.ID, "bob"); !a.Owner {
 		t.Fatalf("bob's access = %+v", a)
@@ -309,8 +309,8 @@ func TestTheOldOwnerKeepsEverySwitch(t *testing.T) {
 	if n := countRows(t, db, `SELECT count(*) FROM share_user_grants g JOIN shares s ON s.id = g.share_id AND s.owner = g.username`); n != 0 {
 		t.Fatalf("%d grant rows name their share's owner", n)
 	}
-	if a := accessOf(t, db, s.ID, "bob"); a.Owner || a.Rights != allRights {
-		t.Fatalf("bob's access after the change back = %+v", a)
+	if a := accessOf(t, db, s.ID, "bob"); a.Owner || !a.View || a.Rights.Add || a.Rights.Edit || a.Rights.Share {
+		t.Fatalf("bob's access after the change back = %+v, want View alone", a)
 	}
 	if gs, err := db.Grants(s.ID); err != nil || !slices.ContainsFunc(gs, func(g Grant) bool { return g.Name == "bob" && g.GrantedBy == "alice" }) {
 		t.Fatalf("bob's kept grant after he gave the share back = %+v, %v; want one added by alice", gs, err)

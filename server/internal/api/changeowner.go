@@ -59,7 +59,7 @@ var errRevokedSource = refuse(http.StatusConflict, "not-allowed",
 // allowlist does not grant is revoked (revokeUngrantedSources); a source
 // already revoked stays revoked: only an edit of the new owner's allowlist
 // restores it. The hold is also released if the change panics. The old owner
-// keeps a grant with every switch, unless the share is a Receive Inbox, and
+// keeps a grant of View alone, unless the share is a Receive Inbox, and
 // the new owner is owed a notice unless they made the change. The answer is
 // {"owner": "<username>"}.
 func (h *handler) changeOwner(w http.ResponseWriter, r *http.Request) {
@@ -100,6 +100,13 @@ func (h *handler) changeOwner(w http.ResponseWriter, r *http.Request) {
 	to, name, err := h.newOwner(caller, req.Username)
 	if err != nil {
 		writeRefusal(w, err)
+		return
+	}
+	// Storage is charged to a share's owner, so an owner held to a limit
+	// does not move a share onto an account that has none: only an
+	// administrator, who sets the limits, does that.
+	if !caller.IsAdmin() && caller.QuotaBytes != 0 && to.QuotaBytes == 0 {
+		writeRefusal(w, errNewOwnerUnlimited(name))
 		return
 	}
 	if err := h.ownerChangeRefusal(caller, v, to, name); err != nil {
@@ -238,6 +245,12 @@ func (h *handler) heldByNewOwner(id, owner string) int64 {
 
 // noRoomFor is the quota refusal of a change of owner, naming the new owner
 // and none of their figures.
+// errNewOwnerUnlimited refuses the hand-over of an owner with a storage
+// limit to an account with none.
+func errNewOwnerUnlimited(name string) error {
+	return refuse(http.StatusForbidden, "not-allowed", "Only an admin can give a share to "+name+".")
+}
+
 func noRoomFor(name string) error {
 	return refuse(http.StatusInsufficientStorage, "quota", name+" doesn't have room for this share.")
 }

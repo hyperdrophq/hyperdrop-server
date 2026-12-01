@@ -52,8 +52,8 @@ type OwnerChange struct {
 // c.To's (no trigger fires on the owner column, so nothing else moves them);
 // writes a deletion in c.From's change feed and an addition in c.To's;
 // deletes any grant of c.To's own on the share and, with KeepGrant on a
-// share that is no inbox, gives c.From a grant with every switch (a linked
-// share stores View only), recorded as added by c.To, the share's owner from
+// share that is no inbox, gives c.From a grant of View alone, recorded as
+// added by c.To, the share's owner from
 // then on, so the old owner's Shared with me reads it as shared by them;
 // records every group grant c.From made as made by c.To, so it reaches
 // c.From as any member;
@@ -162,7 +162,10 @@ func (db *DB) ChangeOwner(c OwnerChange) error {
 			return err
 		}
 		if c.KeepGrant && !s.inbox {
-			r := grantShare{linked: s.linked}.storeRights(allRights)
+			// View alone: what the old owner adds or changes from here on
+			// would be stored at the new owner's cost, so they hold a
+			// switch only once the new owner gives it.
+			var r Rights
 			if _, err := tx.Exec(`INSERT INTO share_user_grants(share_id, username, can_add, can_edit, can_share, granted_by, granted_at)
 				VALUES(?, ?, ?, ?, ?, ?, ?)
 				ON CONFLICT(share_id, username) DO UPDATE SET can_add = excluded.can_add, can_edit = excluded.can_edit,

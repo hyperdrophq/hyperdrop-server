@@ -117,9 +117,16 @@ func TestChangeOwnerWaitsForAnOpenUpload(t *testing.T) {
 	if u, err := p.f.db.Usage("alice"); err != nil || u != (metadb.OwnerUsage{}) {
 		t.Fatalf("alice's usage = %+v, %v", u, err)
 	}
-	// A write in the old owner's name is now a grantee's, charged to bob.
+	// The old owner views the share and writes nothing into it, until the
+	// new owner lets them add; what they then write is charged to bob.
+	if rec := doReq(t, p.f.h, "PUT", "/api/shares/"+p.share+"/files/more.txt", p.tok["alice"], "abc"); rec.Code != 403 {
+		t.Fatalf("the old owner's upload after the change = %d %s, want it refused", rec.Code, rec.Body)
+	}
+	if rec := p.do(t, "PATCH", "/api/shares/"+p.share+"/people/user/alice", "bob", `{"add":true}`); rec.Code != 200 {
+		t.Fatalf("bob letting alice add = %d %s", rec.Code, rec.Body)
+	}
 	if rec := doReq(t, p.f.h, "PUT", "/api/shares/"+p.share+"/files/more.txt", p.tok["alice"], "abc"); rec.Code != 201 {
-		t.Fatalf("the old owner's upload after the change = %d %s", rec.Code, rec.Body)
+		t.Fatalf("the old owner's upload once she may add = %d %s", rec.Code, rec.Body)
 	}
 	ownerStatsExact(t, p.f.dir)
 	if u, _ := p.f.db.Usage("bob"); u.Bytes != 3003 {
@@ -250,8 +257,8 @@ func TestTheNewOwnerIsToldAndTheOldFeedSaysDeleted(t *testing.T) {
 		t.Fatalf("alice's Shared with me = %v", ids)
 	}
 	row := p.swmList(t, "alice", "")["shares"].([]any)[0].(map[string]any)
-	if rights, _ := row["rights"].(map[string]any); rights["add"] != true || rights["edit"] != true || rights["share"] != true {
-		t.Fatalf("alice's switches = %v", row["rights"])
+	if rights, _ := row["rights"].(map[string]any); rights["add"] != false || rights["edit"] != false || rights["share"] != false {
+		t.Fatalf("alice's switches = %v, want View alone", row["rights"])
 	}
 	if row["grantedBy"] != "bob" {
 		t.Fatalf("alice's Shared with me names the granter %v, want the new owner", row["grantedBy"])
@@ -732,4 +739,26 @@ func TestAChangeOfOwnerDuringTheFeedAnswersDeleted(t *testing.T) {
 	if got := ownerFeed(t, p, "alice", since); !slices.Equal(got, []string{p.share + " deleted"}) {
 		t.Fatalf("alice's feed across the change = %v, want the share deleted", got)
 	}
+}
+
+// An owner held to a storage limit does not give a share to an account with
+// none: an administrator does, and an owner with no limit of their own may.
+func TestAnOwnerWithALimitGivesNoShareToAnAccountWithNone(t *testing.T) {
+	p := newPeopleFix(t)
+	limit := int64(1 << 20)
+	if _, err := p.f.db.UpdateUser("alice", metadb.Settings{QuotaBytes: &limit}); err != nil {
+		t.Fatal(err)
+	}
+	rec := p.giveTo(t, "alice", p.share, "bob")
+	if rec.Code != 403 || !strings.Contains(rec.Body.String(), `"not-allowed"`) || !strings.Contains(rec.Body.String(), "Only an admin") {
+		t.Fatalf("an owner with a limit giving to an account with none = %d %s", rec.Code, rec.Body)
+	}
+	ownerIs(t, p.f.db, p.share, "alice")
+	if _, err := p.f.db.UpdateUser("bob", metadb.Settings{QuotaBytes: &limit}); err != nil {
+		t.Fatal(err)
+	}
+	if rec := p.giveTo(t, "alice", p.share, "bob"); rec.Code != 200 {
+		t.Fatalf("giving to an account with a limit and room = %d %s", rec.Code, rec.Body)
+	}
+	ownerIs(t, p.f.db, p.share, "bob")
 }
