@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -173,6 +174,30 @@ func (db *DB) GrantCursor() (c string, err error) {
 	return
 }
 
+// grantFeed is GrantSince's statement: a row of the grantee's own, or a
+// content row of a share the grantee views; a newer row of the same share
+// hides it when it is one of those too, so a content row of a share the
+// grantee no longer views never hides the remove row before it. The rows
+// come from two searches of grant_changes_grantee, the grantee's and the
+// content rows', each from the cursor on and in seq order, merged, so a page
+// reads no other account's rows and stops at its limit. Its arguments are
+// numbered: the grantee, the cursor, the time now and the limit.
+var grantFeed = `WITH w AS (
+		SELECT c.seq, c.share_id, c.kind, c.grantee, ` + grantViews("?1", "c.share_id") + ` AS views
+			FROM grant_changes c WHERE c.grantee = ?1 AND c.seq > ?2
+		UNION ALL
+		SELECT c.seq, c.share_id, c.kind, c.grantee, ` + grantViews("?1", "c.share_id") + `
+			FROM grant_changes c WHERE c.grantee = '` + grantAnyone + `' AND c.seq > ?2 AND ?1 <> '` + grantAnyone + `')
+	SELECT w.seq, w.share_id, w.kind, w.views AND ` +
+	strings.NewReplacer("?", "?3", "@u", "?1").Replace(sharedCond("@u", "w.share_id")) + `,
+		m.at, coalesce(m.actor, '')
+	FROM w LEFT JOIN grant_changes m ON m.seq = (SELECT max(n.seq) FROM grant_changes n
+		WHERE n.grantee = ?1 AND n.share_id = w.share_id AND n.kind = 'grant' AND n.notify = 1
+		AND n.seq > ?2 AND n.seq <= w.seq) WHERE (w.grantee = ?1 OR w.views)
+	AND NOT EXISTS (SELECT 1 FROM grant_changes n WHERE n.share_id = w.share_id AND n.seq > w.seq
+		AND (n.grantee = ?1 OR (n.grantee = '*' AND w.views)))
+	ORDER BY w.seq LIMIT ?4`
+
 // GrantSince answers the grantee's feed after cursor: the rows written for
 // the grantee and the content rows of the shares the grantee views now
 // (grantViews), the newest of them per share only, in journal order, at
@@ -207,21 +232,7 @@ func (db *DB) GrantSince(cursor, grantee string, limit int) (b GrantBatch, err e
 			b = GrantBatch{Reset: true, Next: strconv.FormatInt(head, 10)}
 			return nil
 		}
-		// A row of the grantee's own, or a content row of a share the
-		// grantee views; a newer row of the same share hides it when it is
-		// one of those too, so a content row of a share the grantee no
-		// longer views never hides the remove row before it.
-		rows, err := tx.Query(`WITH p(u) AS (SELECT ?),
-			w AS (SELECT c.seq, c.share_id, c.kind, c.grantee, `+grantViews("p.u", "c.share_id")+` AS views
-				FROM p JOIN grant_changes c ON c.grantee IN (p.u, '*') WHERE c.seq > ?)
-			SELECT w.seq, w.share_id, w.kind, w.views AND `+sharedCond("p.u", "w.share_id")+`,
-				m.at, coalesce(m.actor, '')
-			FROM w CROSS JOIN p LEFT JOIN grant_changes m ON m.seq = (SELECT max(n.seq) FROM grant_changes n
-				WHERE n.grantee = p.u AND n.share_id = w.share_id AND n.kind = 'grant' AND n.notify = 1
-				AND n.seq > ? AND n.seq <= w.seq) WHERE (w.grantee = p.u OR w.views)
-			AND NOT EXISTS (SELECT 1 FROM grant_changes n WHERE n.share_id = w.share_id AND n.seq > w.seq
-				AND (n.grantee = p.u OR (n.grantee = '*' AND w.views)))
-			ORDER BY w.seq LIMIT ?`, grantee, since, now, now, since, limit+1)
+		rows, err := tx.Query(grantFeed, grantee, since, now, limit+1)
 		if err != nil {
 			return err
 		}
