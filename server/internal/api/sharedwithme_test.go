@@ -716,3 +716,41 @@ func TestSharedChangeEntriesOfOneOwnerMatchEachBuiltAlone(t *testing.T) {
 		}
 	}
 }
+
+// /api/me counts what is shared with the caller no further than
+// metadb.SharedCountCap, and says so with sharedWithMeCapped when the list
+// holds more; up to the cap the count is exact and the field absent.
+func TestMeSaysWhenTheSharedCountIsCapped(t *testing.T) {
+	h, b := newTestAPIBackend(t)
+	seedUser(t, b.DB, "alice")
+	bob := seedUser(t, b.DB, "bob")
+	if err := b.DB.SetWhoSeesWhom(metadb.WhoEveryone, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	share := func(n int) {
+		t.Helper()
+		for range n {
+			d, err := b.DB.CreateShare(metadb.CreateOptions{Name: "x", Owner: "alice"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, _, err := b.DB.PutGrants(d.ID, []metadb.GrantInput{{Kind: metadb.GrantUser, Name: "bob"}}, metadb.GrantOpts{By: "alice"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	me := func() map[string]any {
+		var out map[string]any
+		unmarshal(t, doReq(t, h, "GET", "/api/me", bob, ""), &out)
+		return out
+	}
+	share(metadb.SharedCountCap)
+	out := me()
+	if _, capped := out["sharedWithMeCapped"]; capped || out["sharedWithMe"] != float64(metadb.SharedCountCap) {
+		t.Fatalf("at the cap /api/me says sharedWithMe %v, sharedWithMeCapped %v", out["sharedWithMe"], out["sharedWithMeCapped"])
+	}
+	share(2)
+	if out := me(); out["sharedWithMe"] != float64(metadb.SharedCountCap) || out["sharedWithMeCapped"] != true {
+		t.Fatalf("past the cap /api/me says sharedWithMe %v, sharedWithMeCapped %v", out["sharedWithMe"], out["sharedWithMeCapped"])
+	}
+}

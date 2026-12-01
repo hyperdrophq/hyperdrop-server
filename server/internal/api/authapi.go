@@ -55,11 +55,13 @@ type userOut struct {
 	// admin account routes fill it.
 	Groups []string `json:"groups,omitempty"`
 	// SharedWithMe is how many shares others have shared with the account
-	// that its Shared with me lists, and PeopleSharing says the account sees
-	// someone to share with. Only GET /api/me sets them, each absent when
-	// zero or false.
-	SharedWithMe  int  `json:"sharedWithMe,omitempty"`
-	PeopleSharing bool `json:"peopleSharing,omitempty"`
+	// that its Shared with me lists, counted no further than
+	// metadb.SharedCountCap: SharedWithMeCapped says the list holds more than
+	// SharedWithMe. PeopleSharing says the account sees someone to share
+	// with. Only GET /api/me sets them, each absent when zero or false.
+	SharedWithMe       int  `json:"sharedWithMe,omitempty"`
+	SharedWithMeCapped bool `json:"sharedWithMeCapped,omitempty"`
+	PeopleSharing      bool `json:"peopleSharing,omitempty"`
 	// SharingPaused reports that sharing with people is paused on this
 	// server (sharingpause.go). Only GET /api/me sets it, absent while it
 	// is not.
@@ -450,11 +452,11 @@ func (h *handler) fillOwnIdentities(out *userOut, u metadb.User) {
 // indexed statement each. A statement that fails is logged and leaves its
 // field off, since both are decoration on the account answer.
 func (h *handler) fillSharing(out *userOut, u metadb.User) {
-	n, err := h.db.SharedCount(u.Username)
+	n, more, err := h.db.SharedCount(u.Username)
 	if err != nil {
 		log.Printf("me: counting what is shared with %s: %v", u.Username, err)
 	}
-	out.SharedWithMe = n
+	out.SharedWithMe, out.SharedWithMeCapped = n, more
 	sees, err := h.db.SeesAnyone(u)
 	if err != nil {
 		log.Printf("me: reading whether %s sees anyone: %v", u.Username, err)

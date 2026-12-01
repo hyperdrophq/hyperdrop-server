@@ -65,7 +65,7 @@ func sharedWith(t *testing.T, db *DB, q SharedQuery) ([]SharedRow, string) {
 
 func sharedCount(t *testing.T, db *DB, grantee string) int {
 	t.Helper()
-	n, err := db.SharedCount(grantee)
+	n, _, err := db.SharedCount(grantee)
 	if err != nil {
 		t.Fatal(err)
 	}

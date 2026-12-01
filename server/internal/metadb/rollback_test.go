@@ -1661,14 +1661,17 @@ func closeFor(t *testing.T, clean bool, closeClean func() (bool, error), closeDB
 // know. When this tree serves the volume again, a grantee's cursor from
 // before answers a reset, whether the previous release closed cleanly (its
 // record is of an older repair generation) or not, and the walk that
-// follows no longer lists the share. A close and open of this tree alone
-// ends no cursor.
+// follows no longer lists the share, which the count no longer counts. A
+// close and open of this tree alone ends no cursor.
 func TestAShareThePreviousReleaseDeletedLeavesItsGranteesFeeds(t *testing.T) {
 	for _, clean := range []bool{false, true} {
 		dir, db, share := sharedVolume(t)
 		first := grantSince(t, db, "", "bob")
 		if rows, _ := sharedWith(t, db, SharedQuery{Grantee: "bob"}); !first.Reset || !slices.Equal(sharedIDs(rows), []string{share.ID}) {
 			t.Fatalf("bob's first read = %+v and walk = %v, want a reset and the share", first, sharedIDs(rows))
+		}
+		if n := sharedCount(t, db, "bob"); n != 1 {
+			t.Fatalf("bob's count = %d, want the share", n)
 		}
 		cursor := first.Next
 		if b := grantSince(t, db, cursor, "bob"); b.Reset || len(b.Changes) != 0 {
@@ -1698,6 +1701,9 @@ func TestAShareThePreviousReleaseDeletedLeavesItsGranteesFeeds(t *testing.T) {
 		}
 		if rows, _ := sharedWith(t, db, SharedQuery{Grantee: "bob"}); len(rows) != 0 {
 			t.Fatalf("bob's walk still lists %v", sharedIDs(rows))
+		}
+		if n := sharedCount(t, db, "bob"); n != 0 {
+			t.Fatalf("bob's count still says %d", n)
 		}
 		if b := grantSince(t, db, after.Next, "bob"); b.Reset || len(b.Changes) != 0 {
 			t.Fatalf("bob's feed after the walk = %+v, want nothing new", b)

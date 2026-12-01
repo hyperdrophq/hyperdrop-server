@@ -53,7 +53,7 @@ func TestPauseStopsEveryGrantAndResumeBringsItBack(t *testing.T) {
 	if rows, _ := sharedWith(t, db, SharedQuery{Grantee: "bob"}); len(rows) != 0 {
 		t.Fatalf("Shared with me lists %d shares while paused", len(rows))
 	}
-	if n, err := db.SharedCount("bob"); err != nil || n != 0 {
+	if n, _, err := db.SharedCount("bob"); err != nil || n != 0 {
 		t.Fatalf("SharedCount = %d, %v while paused", n, err)
 	}
 	if !views(t, db, s.ID, "alice") {
