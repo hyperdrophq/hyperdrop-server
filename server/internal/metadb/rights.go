@@ -3,6 +3,7 @@ package metadb
 import (
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 
 	"hyperdrop/server/internal/shareid"
@@ -75,6 +76,10 @@ type Access struct {
 // account's own grant, and the grant of every enabled group it belongs to
 // that another account made, since a group grant gives the account that
 // made it nothing. share narrows it to one share; "" selects every share.
+// Narrowed, it reads the share's group grants and looks the account up in
+// each group, so its work grows with the grants on the share and not with
+// the groups the account belongs to; for every share it reads the
+// account's groups and each one's grants.
 // user and share are SQL expressions; a placeholder is bound once per use,
 // in the order user, share, user, share (share's only when given). It is
 // the one definition of who a grant reaches that AccessOf, the grantee
@@ -83,15 +88,18 @@ func grantsReaching(user, share string) string {
 	own := `SELECT ug.share_id, ug.can_add AS a, ug.can_edit AS e, ug.can_share AS s,
 			ug.granted_by, ug.granted_at
 		FROM share_user_grants ug WHERE ug.username = ` + user
-	group := `SELECT gg.share_id, gg.can_add, gg.can_edit, gg.can_share, gg.granted_by, gg.granted_at
+	const cols = `SELECT gg.share_id, gg.can_add, gg.can_edit, gg.can_share, gg.granted_by, gg.granted_at`
+	if share == "" {
+		return own + "\n\t\tUNION ALL\n\t\t" + cols + `
 		FROM group_members m JOIN groups gr ON gr.id = m.group_id AND gr.enabled = 1
 		JOIN share_group_grants gg ON gg.group_id = m.group_id AND gg.granted_by <> m.username
 		WHERE m.username = ` + user
-	if share != "" {
-		own += ` AND ug.share_id = ` + share
-		group += ` AND gg.share_id = ` + share
 	}
-	return own + "\n\t\tUNION ALL\n\t\t" + group
+	return own + ` AND ug.share_id = ` + share + "\n\t\tUNION ALL\n\t\t" + cols + `
+		FROM share_group_grants gg CROSS JOIN group_members m ON m.group_id = gg.group_id
+			AND m.username = ` + user + ` AND gg.granted_by <> m.username
+		JOIN groups gr ON gr.id = gg.group_id AND gr.enabled = 1
+		WHERE gg.share_id = ` + share
 }
 
 // grantViews is the SQL condition true while the account user views the
@@ -174,7 +182,9 @@ func (db *DB) AccessStanding(shareID, username string, now time.Time) (a Grantee
 }
 
 // AccessesStanding is AccessStanding for every share ids names, in one
-// statement, keyed by share id; an id naming no share is absent.
+// statement, keyed by share id; an id naming no share is absent. It reads
+// the grants reaching the account share by share, so its work grows with
+// ids and not with what is shared with the account.
 func (db *DB) AccessesStanding(ids []string, username string, now time.Time) (out map[string]GranteeAccess, err error) {
 	out = map[string]GranteeAccess{}
 	var valid []string
@@ -187,14 +197,13 @@ func (db *DB) AccessesStanding(ids []string, username string, now time.Time) (ou
 		return out, nil
 	}
 	err = db.read(func(tx *sql.Tx) error {
-		rows, err := tx.Query(`WITH ids(id) AS (SELECT DISTINCT value FROM json_each(?)),
-			g AS (`+grantsReaching("?", "")+`),
-			b AS (SELECT share_id, count(*) AS n, max(a) AS a, max(e) AS e, max(s) AS s FROM g
-				WHERE share_id IN (SELECT id FROM ids) GROUP BY share_id)
-			SELECT sh.id, sh.owner = ?, `+sharingLive+`, EXISTS (SELECT 1 FROM share_sources src WHERE src.share_id = sh.id),
-				coalesce(b.n, 0), coalesce(b.a, 0), coalesce(b.e, 0), coalesce(b.s, 0), `+ownerStands+`
-			FROM ids JOIN shares sh ON sh.id = ids.id LEFT JOIN b ON b.share_id = sh.id`,
-			idSet(valid), username, username, username, toNS(now))
+		g := ` FROM (` + grantsReaching("?2", "sh.id") + `) g)`
+		rows, err := tx.Query(`WITH ids(id) AS (SELECT DISTINCT value FROM json_each(?1))
+			SELECT sh.id, sh.owner = ?2, `+sharingLive+`, EXISTS (SELECT 1 FROM share_sources src WHERE src.share_id = sh.id),
+				(SELECT count(*)`+g+`, coalesce((SELECT max(g.a)`+g+`, 0), coalesce((SELECT max(g.e)`+g+`, 0),
+				coalesce((SELECT max(g.s)`+g+`, 0), `+strings.Replace(ownerStands, "?", "?3", 1)+`
+			FROM ids JOIN shares sh ON sh.id = ids.id`,
+			idSet(valid), username, toNS(now))
 		if err != nil {
 			return err
 		}
