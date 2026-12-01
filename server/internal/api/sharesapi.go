@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"fmt"
+	"hyperdrop/core/links"
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/shareid"
@@ -472,6 +473,12 @@ func (h *handler) listShares(w http.ResponseWriter, r *http.Request) {
 		q.Offset = v
 	}
 	q.Limit = limitParam(query, q.Limit, metadb.MaxListLimit)
+	// A search for a share's link, or for the link of one of its files,
+	// answers that share alone.
+	if link, ok := links.ParseShareLink(q.Name); ok {
+		writeJSON(w, http.StatusOK, h.listLinked(u, link, q))
+		return
+	}
 	page, err := h.db.List(q)
 	if errors.Is(err, metadb.ErrBadRequest) {
 		writeError(w, http.StatusBadRequest, "invalid cursor")
@@ -492,6 +499,30 @@ func (h *handler) listShares(w http.ResponseWriter, r *http.Request) {
 		resp["nextCursor"] = page.NextCursor
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// listLinked is a listing's answer for a query that is a link: the caller's
+// own share of the listed kind the link names, as a listing row, or no row.
+// A share that is someone else's, gone, or of the other kind answers as a
+// link that names nothing, and so does any page but the first.
+func (h *handler) listLinked(u metadb.User, link links.ShareLink, q metadb.ListQuery) map[string]any {
+	none := map[string]any{"shares": []shareOut{}, "total": 0, "offset": q.Offset, "totalBytes": 0}
+	if q.Offset > 0 || q.After != "" {
+		return none
+	}
+	id := link.ID
+	if link.FileKey != "" {
+		var err error
+		if id, _, err = h.db.ResolveFileKey(link.FileKey); err != nil {
+			return none
+		}
+	}
+	v, _, err := h.shareFor(id, u, rightOwner, h.viewCapped)
+	if err != nil || v.Inbox != (q.Kind == kindInbox) {
+		return none
+	}
+	row := h.resolvedRow(v)
+	return map[string]any{"shares": []shareOut{row}, "total": 1, "offset": 0, "totalBytes": row.TotalSize}
 }
 
 func (h *handler) deleteShare(w http.ResponseWriter, r *http.Request) {

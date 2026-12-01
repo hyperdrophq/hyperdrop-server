@@ -866,6 +866,11 @@ are about to upload into it. Creating counts on the share-creation rate limit
   `nextCursor` is present whenever a page is full. An unparseable cursor → `400`. `offset` still
   works, costs a skip per row, and is ignored when `after` is given.
 - `q`: a case-insensitive substring filter on names; `total` then counts the matches.
+  A `q` that is a link to a share or to one of its files (an `http` or `https` address, the scheme
+  optional, whose path is `/share/<id>`, `/view/<id>/…`, `/download/<id>/…`, `/zip/<id>`,
+  `/site/<id>/…`, `/receive/<id>`, `/f/<key>` or the web app's `/app/shares|shared|inboxes/<id>`;
+  the host is not compared) answers that share alone when it is the caller's and of the listed
+  kind, and no row otherwise.
 - `kind`: absent lists ordinary shares only; `receive` lists Receive Inboxes only; anything else
   → `400`. `total` and `totalBytes` (committed bytes) cover the rows the filters select.
 - **A page is bounded in files.** Each row carries at most 100 file entries (`filesTruncated`),

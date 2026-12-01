@@ -29,16 +29,19 @@ var pureCore = map[string]bool{
 	"hyperdrop/core/loginnotice":     true,
 	"hyperdrop/core/loginunlock":     true,
 	"hyperdrop/core/sharenotice":     true,
+	"hyperdrop/core/links":           true,
+	"hyperdrop/core/wirenames":       true,
 }
 
 // What a pure package may import beyond other pure core packages. Crypto is
 // I/O-free; crypto/rand reads the kernel's generator, which is not a file,
-// network or process, so it is allowed too.
+// network or process, so it is allowed too. net/url and path only take
+// text apart and put it together: neither dials nor opens anything.
 var pureStd = map[string]bool{
 	"bytes": true, "io": true, "crypto/ecdh": true, "crypto/ed25519": true, "crypto/hpke": true, "crypto/rand": true, "encoding/base64": true,
 	"crypto/sha256": true, "encoding/hex": true, "encoding/json": true, "errors": true, "fmt": true,
 	"slices": true, "sort": true, "strconv": true, "strings": true, "time": true, "unicode": true,
-	"unicode/utf8": true,
+	"unicode/utf8": true, "net/url": true, "path": true,
 }
 
 type goPackage struct {
