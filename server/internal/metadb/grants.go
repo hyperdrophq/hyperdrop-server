@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -142,25 +141,27 @@ func readGrant(tx *sql.Tx, shareID, kind, name string) (r Rights, grantedBy stri
 	return r, grantedBy, err == nil, err
 }
 
-// reachedBy answers the accounts a grant made by grantedBy gives access to,
-// by username, never the share's owner: the account itself, or the members
-// of an enabled group but grantedBy, whom a group grant gives nothing
-// (grantsReaching). With signInAt set it answers only the accounts that can
-// sign in at that time.
-func reachedBy(tx *sql.Tx, s grantShare, kind, name, grantedBy string, signInAt *time.Time) ([]string, error) {
-	q := `SELECT u.username FROM users u WHERE u.username = ? AND u.username <> ?`
-	args := []any{name, s.owner}
+// reached is the tables and WHERE of a statement over the accounts (u) a
+// grant made by grantedBy gives access to, never the share's owner, with its
+// arguments: the account itself, or the members of an enabled group but
+// grantedBy, whom a group grant gives nothing (grantsReaching).
+func reached(s grantShare, kind, name, grantedBy string) (string, []any) {
 	if kind == GrantGroup {
-		q = `SELECT u.username FROM group_members m JOIN groups g ON g.id = m.group_id AND g.enabled = 1
+		return `group_members m JOIN groups g ON g.id = m.group_id AND g.enabled = 1
 			JOIN users u ON u.username = m.username
-			WHERE m.group_id = ? AND u.username <> ? AND u.username <> ?`
-		args = append(args, grantedBy)
+			WHERE m.group_id = ? AND u.username <> ? AND u.username <> ?`, []any{name, s.owner, grantedBy}
 	}
-	if signInAt != nil {
-		q += ` AND ` + activeCond
-		args = append(args, toNS(*signInAt))
-	}
-	return queryStrings(tx, q+` ORDER BY u.username`, args...)
+	return `users u WHERE u.username = ? AND u.username <> ?`, []any{name, s.owner}
+}
+
+// dropAddedNotices drops the added notice still owed, for the share, to
+// each account the journal rows after seq tell it no longer views it (their
+// remove rows).
+func dropAddedNotices(tx *sql.Tx, shareID string, after int64) error {
+	_, err := tx.Exec(`DELETE FROM share_notices WHERE share_id = ? AND kind = ? AND username IN
+		(SELECT n.grantee FROM grant_changes n WHERE n.seq > ? AND n.kind = '`+grantChangeRemove+`')`,
+		shareID, NoticeAdded, after)
+	return err
 }
 
 // grantLabel is how the share's history names a grantee: the username, or
@@ -217,14 +218,10 @@ func changeGrant(tx *sql.Tx, s grantShare, kind, name, grantedBy string, old, r 
 			return err
 		}
 	}
-	reach, err := reachedBy(tx, s, kind, name, grantedBy, nil)
-	if err != nil {
+	from, args := reached(s, kind, name, grantedBy)
+	if _, err := recordGrantChanges(tx, now, `SELECT u.username, ?, '`+grantChangeGrant+`', 0, NULL FROM `+from+`
+		ORDER BY u.username`, append([]any{s.id}, args...)...); err != nil {
 		return err
-	}
-	for _, u := range reach {
-		if err := recordGrantChange(tx, u, s.id, grantChangeGrant, false, now); err != nil {
-			return err
-		}
 	}
 	label, err := grantLabel(tx, kind, name)
 	if err != nil {
@@ -243,39 +240,30 @@ func addGrant(tx *sql.Tx, s grantShare, kind, name, label string, r Rights, o Gr
 	if err != nil {
 		return err
 	}
-	reach, err := reachedBy(tx, s, kind, name, o.By, nil)
+	// The journal rows are written before the grant, while the share is
+	// still as each account viewed it or not: a row is marked when the
+	// account can sign in and no grant reached it yet.
+	from, args := reached(s, kind, name, o.By)
+	args = append(append([]any{s.id, o.Notify, toNS(now)}, args...), o.By, o.By)
+	after, err := recordGrantChanges(tx, now, `WITH p(sid) AS (SELECT ?),
+		r AS (SELECT u.username AS name, (? AND (`+activeCond+`) AND NOT (`+grantViews("u.username", "p.sid")+`)) AS fresh
+			FROM p CROSS JOIN `+from+`)
+		SELECT r.name, p.sid, '`+grantChangeGrant+`', r.fresh, CASE WHEN r.fresh AND ? <> '' THEN ? END
+		FROM r CROSS JOIN p ORDER BY r.name`, args...)
 	if err != nil {
 		return err
 	}
-	var fresh []string
 	if o.Notify {
-		owed, err := reachedBy(tx, s, kind, name, o.By, &now)
-		if err != nil {
+		if _, err := tx.Exec(`INSERT INTO share_notices(share_id, username, kind, actor, slack, at)
+			SELECT n.share_id, n.grantee, ?, ?, ?, n.at FROM grant_changes n WHERE n.seq > ? AND n.notify = 1
+			ON CONFLICT(share_id, username, kind) DO UPDATE SET actor = excluded.actor, slack = excluded.slack, at = excluded.at`,
+			NoticeAdded, o.By, o.Slack, after); err != nil {
 			return err
-		}
-		for _, u := range owed {
-			a, err := accessOfTx(tx, s.id, u)
-			if err != nil {
-				return err
-			}
-			if !a.View {
-				fresh = append(fresh, u)
-			}
 		}
 	}
 	if _, err := tx.Exec(`INSERT INTO `+table+`(share_id, `+col+`, can_add, can_edit, can_share, granted_by, granted_at)
 		VALUES(?, ?, ?, ?, ?, ?, ?)`, s.id, name, r.Add, r.Edit, r.Share, o.By, toNS(now)); err != nil {
 		return err
-	}
-	for _, u := range reach {
-		if err := recordGrantChangeBy(tx, u, s.id, grantChangeGrant, slices.Contains(fresh, u), o.By, now); err != nil {
-			return err
-		}
-	}
-	for _, u := range fresh {
-		if err := oweNotice(tx, s.id, u, NoticeAdded, o.By, o.Slack, now); err != nil {
-			return err
-		}
 	}
 	return recordEvent(tx, s.id, o.By, ShareEventGrant, label, now)
 }
@@ -543,10 +531,6 @@ func (db *DB) RemoveGrant(shareID, kind, name, by string, now time.Time) error {
 		if err != nil {
 			return err
 		}
-		reach, err := reachedBy(tx, s, kind, name, grantedBy, nil)
-		if err != nil {
-			return err
-		}
 		label, err := grantLabel(tx, kind, name)
 		if err != nil {
 			return err
@@ -558,24 +542,16 @@ func (db *DB) RemoveGrant(shareID, kind, name, by string, now time.Time) error {
 		if err := bumpGrantGen(tx, shareID); err != nil {
 			return err
 		}
-		for _, u := range reach {
-			a, err := accessOfTx(tx, shareID, u)
-			if err != nil {
-				return err
-			}
-			if a.View {
-				if err := recordGrantChange(tx, u, shareID, grantChangeGrant, false, now); err != nil {
-					return err
-				}
-				continue
-			}
-			if err := recordGrantChange(tx, u, shareID, grantChangeRemove, false, now); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(`DELETE FROM share_notices WHERE share_id = ? AND username = ? AND kind = ?`,
-				shareID, u, NoticeAdded); err != nil {
-				return err
-			}
+		from, args := reached(s, kind, name, grantedBy)
+		after, err := recordGrantChanges(tx, now, `WITH p(sid) AS (SELECT ?),
+			r AS (SELECT u.username AS name, (`+grantViews("u.username", "p.sid")+`) AS views FROM p CROSS JOIN `+from+`)
+			SELECT r.name, p.sid, CASE WHEN r.views THEN '`+grantChangeGrant+`' ELSE '`+grantChangeRemove+`' END, 0, NULL
+			FROM r CROSS JOIN p ORDER BY r.name`, append([]any{shareID}, args...)...)
+		if err != nil {
+			return err
+		}
+		if err := dropAddedNotices(tx, shareID, after); err != nil {
+			return err
 		}
 		return recordEvent(tx, shareID, by, ShareEventRemove, label, now)
 	})

@@ -2,6 +2,7 @@ package metadb
 
 import (
 	"database/sql"
+	"fmt"
 	"strconv"
 	"time"
 )
@@ -53,6 +54,44 @@ func recordGrantChangeBy(tx *sql.Tx, grantee, shareID, kind string, notify bool,
 	return err
 }
 
+// recordGrantChanges appends to the grantee journal, inside the caller's
+// transaction and in one statement, the rows sel selects: its columns are
+// (grantee, share_id, kind, notify, actor), its ORDER BY is the order the
+// rows are written in, and no row repeats the one before it. It is the one
+// way a change is recorded for everyone a grant reaches, and writes what
+// recordGrantChangeBy would for each row in turn: when the journal's newest
+// row before the write is the first new row's grantee, share, kind and mark,
+// it is replaced. It answers the journal's newest seq before the write (0
+// for an empty journal), so the rows written are the ones after it.
+func recordGrantChanges(tx *sql.Tx, now time.Time, sel string, args ...any) (after int64, err error) {
+	var head sql.NullInt64
+	if err := tx.QueryRow(`SELECT max(seq) FROM grant_changes`).Scan(&head); err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(`INSERT INTO grant_changes(at, grantee, share_id, kind, notify, actor)
+		SELECT ?, * FROM (`+sel+`)`, append([]any{toNS(now)}, args...)...); err != nil {
+		return 0, err
+	}
+	if !head.Valid {
+		return 0, nil
+	}
+	_, err = tx.Exec(`DELETE FROM grant_changes WHERE seq = ?1 AND (grantee, share_id, kind, notify) =
+		(SELECT f.grantee, f.share_id, f.kind, f.notify FROM grant_changes f WHERE f.seq > ?1 ORDER BY f.seq LIMIT 1)`,
+		head.Int64)
+	return head.Int64, err
+}
+
+// recordResets writes a reset row for each account of usernames, which
+// holds no name twice, in their order.
+func recordResets(tx *sql.Tx, usernames []string, now time.Time) error {
+	if len(usernames) == 0 {
+		return nil
+	}
+	_, err := recordGrantChanges(tx, now, `SELECT j.value, '', '`+grantChangeReset+`', 0, NULL FROM json_each(?) j ORDER BY j.key`,
+		idSet(usernames))
+	return err
+}
+
 // recordContentChange appends a content row for the share when anyone is
 // shared with it (a grant of either kind on it). A share nobody is shared
 // with costs one read and writes nothing here.
@@ -73,27 +112,29 @@ func recordContentChange(tx *sql.Tx, shareID string, now time.Time) error {
 // share before its rows go: the grants go with the share, so afterwards
 // nothing names who viewed it.
 func recordShareGone(tx *sql.Tx, shareID string, now time.Time) error {
-	names, err := granteesOf(tx, shareID)
-	if err != nil {
-		return err
-	}
-	for _, u := range names {
-		if err := recordGrantChange(tx, u, shareID, grantChangeRemove, false, now); err != nil {
-			return err
-		}
-	}
-	return nil
+	_, err := recordGrantChanges(tx, now, granteeRows(grantChangeRemove), shareID)
+	return err
 }
 
-// granteesOf answers every account that views the share as a grantee now
-// (grantViews), by username: among the accounts holding a grant of their own
-// on it and the members of the groups granted it.
+// grantees is the head and the FROM and WHERE of a statement over every
+// account (c.u) that views the share p.id, its one argument, as a grantee
+// now (grantViews): among the accounts holding a grant of their own on it
+// and the members of the groups granted it.
+var grantees = `WITH p(id) AS (SELECT ?),
+	c(u) AS (SELECT ug.username FROM p JOIN share_user_grants ug ON ug.share_id = p.id
+		UNION SELECT m.username FROM p JOIN share_group_grants gg ON gg.share_id = p.id
+		JOIN group_members m ON m.group_id = gg.group_id)
+	SELECT %s FROM c, p WHERE ` + grantViews("c.u", "p.id") + ` ORDER BY c.u`
+
+// granteeRows selects a journal row of the kind for each of the share's
+// grantees, by username (recordGrantChanges); its one argument is the share.
+func granteeRows(kind string) string {
+	return fmt.Sprintf(grantees, `c.u, p.id, '`+kind+`', 0, NULL`)
+}
+
+// granteesOf answers the share's grantees, by username.
 func granteesOf(tx *sql.Tx, shareID string) ([]string, error) {
-	return queryStrings(tx, `WITH p(id) AS (SELECT ?),
-		c(u) AS (SELECT ug.username FROM p JOIN share_user_grants ug ON ug.share_id = p.id
-			UNION SELECT m.username FROM p JOIN share_group_grants gg ON gg.share_id = p.id
-			JOIN group_members m ON m.group_id = gg.group_id)
-		SELECT c.u FROM c, p WHERE `+grantViews("c.u", "p.id")+` ORDER BY c.u`, shareID)
+	return queryStrings(tx, fmt.Sprintf(grantees, `c.u`), shareID)
 }
 
 // GrantChange is one entry of a grantee's feed: the share it names is

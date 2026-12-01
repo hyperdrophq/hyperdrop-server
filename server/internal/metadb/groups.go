@@ -470,46 +470,23 @@ func insertMember(tx *sql.Tx, groupID, username, by string, now time.Time) (bool
 	return true, nil
 }
 
-// announceGroupShares writes each account of usernames a grant row for
-// every share the group is granted that the account does not own and whose
-// grant another account made (grantsReaching), when the group is enabled: a
-// client synced before the account joined learns of them on its next read
-// of the journal. The group's grants are read once for all the accounts;
-// the rows are written account by account, each account's by share id.
+// announceGroupShares writes each account of usernames, which holds no
+// name twice, a grant row for every share the group is granted that the
+// account does not own and whose grant another account made
+// (grantsReaching), when the group is enabled: a client synced before the
+// account joined learns of them on its next read of the journal. The rows
+// are written account by account, each account's by share id.
 func announceGroupShares(tx *sql.Tx, groupID string, usernames []string, now time.Time) error {
 	if len(usernames) == 0 {
 		return nil
 	}
-	rows, err := tx.Query(`SELECT gg.share_id, s.owner, gg.granted_by FROM share_group_grants gg
+	_, err := recordGrantChanges(tx, now, `SELECT j.value, gg.share_id, '`+grantChangeGrant+`', 0, NULL
+		FROM json_each(?) j CROSS JOIN share_group_grants gg
 		JOIN groups g ON g.id = gg.group_id AND g.enabled = 1
 		JOIN shares s ON s.id = gg.share_id
-		WHERE gg.group_id = ? ORDER BY gg.share_id`, groupID)
-	if err != nil {
-		return err
-	}
-	type granted struct{ id, owner, by string }
-	var shares []granted
-	if err := eachRow(rows, func() error {
-		var x granted
-		if err := rows.Scan(&x.id, &x.owner, &x.by); err != nil {
-			return err
-		}
-		shares = append(shares, x)
-		return nil
-	}); err != nil {
-		return err
-	}
-	for _, u := range usernames {
-		for _, x := range shares {
-			if x.owner == u || x.by == u {
-				continue
-			}
-			if err := recordGrantChange(tx, u, x.id, grantChangeGrant, false, now); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+		WHERE gg.group_id = ? AND s.owner <> j.value AND gg.granted_by <> j.value
+		ORDER BY j.key, gg.share_id`, idSet(usernames), groupID)
+	return err
 }
 
 // leaveGroup removes the accounts from the group and answers how many were
@@ -563,12 +540,7 @@ func resetMembers(tx *sql.Tx, g Group, usernames []string, now time.Time) error 
 	if err := bumpGrantGenForGroup(tx, g.ID); err != nil {
 		return err
 	}
-	for _, u := range usernames {
-		if err := recordGrantChange(tx, u, "", grantChangeReset, false, now); err != nil {
-			return err
-		}
-	}
-	return nil
+	return recordResets(tx, usernames, now)
 }
 
 // checkGroups answers ids without repeats, or ErrNotFound naming the first

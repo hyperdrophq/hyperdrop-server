@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"time"
 
@@ -180,24 +179,20 @@ func (db *DB) ChangeOwner(c OwnerChange) error {
 			c.To, c.ShareID, c.From); err != nil {
 			return err
 		}
-		after, err := granteesOf(tx, c.ShareID)
+		// The grantees now, then those of before who are none of them: the
+		// rows after stays are the first, the rows after left the second.
+		stays, err := recordGrantChanges(tx, now, granteeRows(grantChangeGrant), c.ShareID)
 		if err != nil {
 			return err
 		}
-		for _, u := range after {
-			if err := recordGrantChange(tx, u, c.ShareID, grantChangeGrant, false, now); err != nil {
+		if len(before) > 0 {
+			left, err := recordGrantChanges(tx, now, `SELECT j.value, ?, '`+grantChangeRemove+`', 0, NULL FROM json_each(?) j
+				WHERE j.value NOT IN (SELECT n.grantee FROM grant_changes n WHERE n.seq > ?) ORDER BY j.key`,
+				c.ShareID, idSet(before), stays)
+			if err != nil {
 				return err
 			}
-		}
-		for _, u := range before {
-			if slices.Contains(after, u) {
-				continue
-			}
-			if err := recordGrantChange(tx, u, c.ShareID, grantChangeRemove, false, now); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(`DELETE FROM share_notices WHERE share_id = ? AND username = ? AND kind = ?`,
-				c.ShareID, u, NoticeAdded); err != nil {
+			if err := dropAddedNotices(tx, c.ShareID, left); err != nil {
 				return err
 			}
 		}

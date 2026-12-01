@@ -69,14 +69,7 @@ func (db *DB) ResumeSharing(now time.Time) error {
 // group or holds a grant of its own: the accounts whose named access a
 // pause ends or a resume brings back. Runs inside tx.
 func resetGrantees(tx *sql.Tx, now time.Time) error {
-	names, err := queryStrings(tx, `SELECT username FROM group_members UNION SELECT username FROM share_user_grants ORDER BY 1`)
-	if err != nil {
-		return err
-	}
-	for _, u := range names {
-		if err := recordGrantChange(tx, u, "", grantChangeReset, false, now); err != nil {
-			return err
-		}
-	}
-	return nil
+	_, err := recordGrantChanges(tx, now, `SELECT x.username, '', '`+grantChangeReset+`', 0, NULL
+		FROM (SELECT username FROM group_members UNION SELECT username FROM share_user_grants) x ORDER BY x.username`)
+	return err
 }

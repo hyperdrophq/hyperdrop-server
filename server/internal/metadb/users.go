@@ -340,21 +340,13 @@ func standsTx(tx *sql.Tx, name string, now time.Time) (ok bool, err error) {
 // resetOwnersGrantees writes one reset row for every account that views any
 // share the owner owns (grantViews), however many of them it views.
 func resetOwnersGrantees(tx *sql.Tx, owner string, now time.Time) error {
-	names, err := queryStrings(tx, `WITH p(o) AS (SELECT ?),
+	_, err := recordGrantChanges(tx, now, `WITH p(o) AS (SELECT ?),
 		c(u, sid) AS (SELECT ug.username, s.id FROM p JOIN shares s ON s.owner = p.o
 				JOIN share_user_grants ug ON ug.share_id = s.id
 			UNION SELECT m.username, s.id FROM p JOIN shares s ON s.owner = p.o
 				JOIN share_group_grants gg ON gg.share_id = s.id JOIN group_members m ON m.group_id = gg.group_id)
-		SELECT DISTINCT c.u FROM c WHERE `+grantViews("c.u", "c.sid")+` ORDER BY c.u`, owner)
-	if err != nil {
-		return err
-	}
-	for _, u := range names {
-		if err := recordGrantChange(tx, u, "", grantChangeReset, false, now); err != nil {
-			return err
-		}
-	}
-	return nil
+		SELECT DISTINCT c.u, '', '`+grantChangeReset+`', 0, NULL FROM c WHERE `+grantViews("c.u", "c.sid")+` ORDER BY c.u`, owner)
+	return err
 }
 
 // writeFields is writeSettings' writes onto the row.
