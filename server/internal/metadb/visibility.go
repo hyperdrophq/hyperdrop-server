@@ -11,9 +11,12 @@ import (
 
 // Who sees whom. An administrator sees every account and every group. Anyone
 // else sees what the server's who sees whom (whoseeswhom.go) gives: nobody,
-// the accounts sharing an enabled group other than Everyone, or everyone.
-// Each statement reads the setting itself, and a name the viewer does not see
-// and a name that is no account go through the same statements.
+// the accounts sharing an enabled group other than Everyone (groupMates), or
+// everyone. A statement asking about one name reads the setting itself, and
+// a name the viewer does not see and a name that is no account go through
+// the same statements; People and SeesAnyone, which list the accounts a
+// viewer sees, read the setting once in their transaction (seenScope) and
+// run the statement that fits it.
 
 // Person is an account as other people see it. DisplayName is the name its
 // earliest-bound company login identity carries, "" when it has none.
@@ -26,14 +29,26 @@ var errNoPerson = notFound("person")
 // peopleLimit is the most people, and the most groups, People answers.
 const peopleLimit = 50
 
+// matesGroups is the FROM of a statement over the groups (a.group_id)
+// through which a viewer sees other accounts while who sees whom is group:
+// the enabled groups other than Everyone the viewer (a.username) belongs to.
+const matesGroups = `group_members a
+	JOIN groups g ON g.id = a.group_id AND g.enabled = 1 AND g.builtin IS NOT 'everyone'`
+
+// groupMates is the FROM and WHERE of a statement over the accounts
+// (b.username) that share one of the viewer's matesGroups with the viewer,
+// its one argument: the one definition of whom a viewer sees while who sees
+// whom is group. An account sharing several groups with the viewer is a row
+// per group, and the viewer is among the rows.
+const groupMates = `FROM ` + matesGroups + `
+	JOIN group_members b ON b.group_id = a.group_id
+	WHERE a.username = ?`
+
 // seenCond is true when the viewer named by its one argument sees the
 // account %s names, the viewer not being an administrator: who sees whom is
-// everyone, or it is group and the two share an enabled group other than
-// Everyone.
-const seenCond = `(` + whoEveryoneLive + ` OR (` + whoGroupLive + ` AND EXISTS (SELECT 1 FROM group_members a
-	JOIN group_members b ON a.group_id = b.group_id
-	JOIN groups g ON g.id = a.group_id AND g.enabled = 1 AND g.builtin IS NOT 'everyone'
-	WHERE a.username = ? AND b.username = %s)))`
+// everyone, or it is group and the account is one of the viewer's
+// groupMates.
+const seenCond = `(` + whoEveryoneLive + ` OR (` + whoGroupLive + ` AND EXISTS (SELECT 1 ` + groupMates + ` AND b.username = %s)))`
 
 // groupNameable is true when the viewer may name the group g, which is what
 // granting to it needs; its arguments are whether the viewer is an
@@ -188,23 +203,111 @@ func visiblePersonTx(tx *sql.Tx, viewer User, name string, now time.Time) (Perso
 	return p, nil
 }
 
+// The accounts a viewer sees, as seenScope answers them.
+const (
+	seesNobody = iota
+	seesMates  // the viewer's groupMates
+	seesAll
+)
+
+// seenScope answers which accounts viewer sees, inside the caller's
+// transaction: all of them for an administrator and while who sees whom is
+// everyone, its groupMates while it is group, nobody otherwise. It is
+// seenCond's answer for every account at once.
+func seenScope(tx *sql.Tx, viewer User) (int, error) {
+	if viewer.IsAdmin() {
+		return seesAll, nil
+	}
+	mode, _, err := whoSeesWhomTx(tx)
+	switch {
+	case err != nil:
+		return seesNobody, err
+	case mode == WhoEveryone:
+		return seesAll, nil
+	case mode == WhoGroup:
+		return seesMates, nil
+	}
+	return seesNobody, nil
+}
+
+// prefixEnd answers the smallest string greater than every string that
+// starts with prefix, and false when there is none (an empty prefix, or
+// one of 0xFF bytes alone).
+func prefixEnd(prefix string) (string, bool) {
+	b := []byte(prefix)
+	for i := len(b) - 1; i >= 0; i-- {
+		if b[i] < 0xFF {
+			b[i]++
+			return string(b[:i+1]), true
+		}
+	}
+	return "", false
+}
+
+// matesNamed selects, as name, each once, a set of the viewer's groupMates
+// that holds the first limit, by username, of those that can sign in at now
+// and whose username or display name starts with q (lower case), and
+// answers the statement's arguments. By username it takes the first limit
+// such members of each of the viewer's groups, a range of the group's
+// members, so its work grows with the viewer's groups and not with their
+// sizes; by display name, when q is not empty, it reads every mate's
+// identities.
+func matesNamed(viewer, q string, now int64, limit int) (string, []any) {
+	first := `SELECT b.username AS n FROM group_members b CROSS JOIN users u ON u.username = b.username
+		WHERE b.group_id = a.group_id AND b.username <> ? AND ` + activeCond
+	args := []any{viewer, now}
+	if q != "" {
+		first += ` AND b.username >= ? AND substr(b.username, 1, length(?)) = ?`
+		args = append(args, q, q, q)
+		if end, ok := prefixEnd(q); ok {
+			first += ` AND b.username < ?`
+			args = append(args, end)
+		}
+	}
+	byName := ` j.value AS name FROM ` + matesGroups + `,
+		json_each((SELECT json_group_array(n) FROM (` + first + ` ORDER BY b.username LIMIT ?))) j
+		WHERE a.username = ?`
+	args = append(args, limit, viewer)
+	if q == "" {
+		return `SELECT DISTINCT` + byName, args
+	}
+	return `SELECT` + byName + ` UNION SELECT b.username ` + groupMates + ` AND EXISTS (SELECT 1 FROM user_identities i
+		WHERE i.username = b.username AND substr(hd_lower(i.display_name), 1, length(?)) = ?)`, append(args, viewer, q, q)
+}
+
 // People answers what viewer may pick whose username, display name or group
 // name starts with q, ignoring case: the accounts viewer sees that can sign
 // in, never viewer itself, by username, and the groups viewer may grant to
 // (seesGroupTx), Everyone first then by name; at most limit of each, and never
-// more than 50.
+// more than 50. The accounts are read as seenScope says: every account, the
+// viewer's groupMates alone (matesNamed), or none without a read.
 func (db *DB) People(viewer User, q string, limit int) (people []Person, groups []Group, err error) {
 	if limit <= 0 || limit > peopleLimit {
 		limit = peopleLimit
 	}
 	q = strings.ToLower(strings.TrimSpace(q))
+	// named is true for the account u whose username or display name starts
+	// with q; its arguments are q four times.
+	const named = `(substr(u.username, 1, length(?)) = ? OR EXISTS (SELECT 1 FROM user_identities i
+		WHERE i.username = u.username AND substr(hd_lower(i.display_name), 1, length(?)) = ?))`
 	err = db.read(func(tx *sql.Tx) error {
-		people, err = queryPeople(tx, `SELECT u.username, `+displayNameOf+` FROM users u
-			WHERE u.username <> ? AND `+activeCond+` AND (? OR `+seenOf("u.username")+`)
-			AND (substr(u.username, 1, length(?)) = ? OR EXISTS (SELECT 1 FROM user_identities i
-				WHERE i.username = u.username AND substr(hd_lower(i.display_name), 1, length(?)) = ?))
-			ORDER BY u.username LIMIT ?`,
-			viewer.Username, toNS(time.Now()), viewer.IsAdmin(), viewer.Username, q, q, q, q, limit)
+		scope, err := seenScope(tx, viewer)
+		if err != nil {
+			return err
+		}
+		now := toNS(time.Now())
+		switch scope {
+		case seesAll:
+			people, err = queryPeople(tx, `SELECT u.username, `+displayNameOf+` FROM users u
+				WHERE u.username <> ? AND `+activeCond+` AND `+named+`
+				ORDER BY u.username LIMIT ?`, viewer.Username, now, q, q, q, q, limit)
+		case seesMates:
+			mates, args := matesNamed(viewer.Username, q, now, limit)
+			people, err = queryPeople(tx, `SELECT u.username, `+displayNameOf+` FROM (`+mates+`) s
+				CROSS JOIN users u ON u.username = s.name
+				WHERE u.username <> ? AND `+activeCond+` AND `+named+`
+				ORDER BY s.name LIMIT ?`, append(args, viewer.Username, now, q, q, q, q, limit)...)
+		}
 		if err != nil {
 			return err
 		}
@@ -221,12 +324,26 @@ func (db *DB) People(viewer User, q string, limit int) (people []Person, groups 
 }
 
 // SeesAnyone reports whether viewer sees at least one other account that
-// can sign in: for an administrator, whether the server has one.
+// can sign in: for an administrator, whether the server has one. While
+// viewer sees nobody (seenScope) it reads no account; while viewer sees its
+// groupMates it reads them until the first that can sign in.
 func (db *DB) SeesAnyone(viewer User) (ok bool, err error) {
 	err = db.read(func(tx *sql.Tx) error {
-		return tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM users u
-			WHERE u.username <> ? AND `+activeCond+` AND (? OR `+seenOf("u.username")+`))`,
-			viewer.Username, toNS(time.Now()), viewer.IsAdmin(), viewer.Username).Scan(&ok)
+		scope, err := seenScope(tx, viewer)
+		if err != nil {
+			return err
+		}
+		now := toNS(time.Now())
+		switch scope {
+		case seesAll:
+			return tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM users u WHERE u.username <> ? AND `+activeCond+`)`,
+				viewer.Username, now).Scan(&ok)
+		case seesMates:
+			return tx.QueryRow(`SELECT EXISTS (SELECT 1 `+groupMates+` AND b.username <> ?
+				AND EXISTS (SELECT 1 FROM users u WHERE u.username = b.username AND `+activeCond+`))`,
+				viewer.Username, viewer.Username, now).Scan(&ok)
+		}
+		return nil
 	})
 	return ok, err
 }
