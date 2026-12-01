@@ -56,6 +56,7 @@ CREATE TABLE tokens (                            -- device tokens; the raw token
 
 CREATE INDEX tokens_push ON tokens(username) WHERE push_handle IS NOT NULL;  -- ADDITIVE at stamp 1 (additive.go)
 CREATE INDEX tokens_user ON tokens(username, created_at, id);  -- an account's tokens in order, read on every authenticated request; ADDITIVE at stamp 1 (additive.go)
+CREATE INDEX tokens_client ON tokens(client_version, username);  -- the distinct client versions and the accounts on one, for the accounts list's counts (userspage.go); ADDITIVE at stamp 1 (additive.go)
 
 CREATE TABLE recovery_codes (                    -- each unused code keyed with the volume secret (twofactor.go)
   username TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
@@ -334,6 +335,7 @@ CREATE TABLE user_identities (
   PRIMARY KEY (provider_id, subject), UNIQUE (provider_id, username)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX user_identities_user ON user_identities(username);
+CREATE INDEX user_identities_name ON user_identities(username, display_name);  -- every identity's display name in one index scan, for the accounts search (userspage.go)
 CREATE INDEX user_identities_due ON user_identities(provider_id, last_check_at);
 CREATE TABLE login_picks (
   provider_id TEXT NOT NULL REFERENCES login_providers ON DELETE CASCADE,

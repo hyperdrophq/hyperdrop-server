@@ -73,6 +73,7 @@ var additiveObjects = []string{
 	`CREATE INDEX IF NOT EXISTS shares_owner_search ON shares(owner, inbox, name_lower, created_at DESC, id DESC, bytes)`,
 	`CREATE INDEX IF NOT EXISTS tokens_push ON tokens(username) WHERE push_handle IS NOT NULL`,
 	`CREATE INDEX IF NOT EXISTS tokens_user ON tokens(username, created_at, id)`,
+	`CREATE INDEX IF NOT EXISTS tokens_client ON tokens(client_version, username)`,
 	`CREATE INDEX IF NOT EXISTS files_committed ON files(share_id, committed_at) WHERE pending = 0`,
 	`CREATE TABLE IF NOT EXISTS push_state (owner TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL,
   PRIMARY KEY (owner, kind)) STRICT, WITHOUT ROWID`,
@@ -144,6 +145,7 @@ var additiveObjects = []string{
   PRIMARY KEY (provider_id, subject), UNIQUE (provider_id, username)
 ) STRICT, WITHOUT ROWID`,
 	`CREATE INDEX IF NOT EXISTS user_identities_user ON user_identities(username)`,
+	`CREATE INDEX IF NOT EXISTS user_identities_name ON user_identities(username, display_name)`,
 	`CREATE INDEX IF NOT EXISTS user_identities_due ON user_identities(provider_id, last_check_at)`,
 	`CREATE TABLE IF NOT EXISTS login_picks (
   provider_id TEXT NOT NULL REFERENCES login_providers ON DELETE CASCADE,

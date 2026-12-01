@@ -118,13 +118,13 @@ func olderVolume(t *testing.T) (dir, id string) {
 
 // addedObjects are the additiveObjects by type and name, as sqlite_master
 // lists them.
-var addedObjects = [][2]string{{"index", "tokens_push"}, {"index", "tokens_user"}, {"index", "files_committed"}, {"table", "push_state"},
+var addedObjects = [][2]string{{"index", "tokens_push"}, {"index", "tokens_user"}, {"index", "tokens_client"}, {"index", "files_committed"}, {"table", "push_state"},
 	{"table", "device_links"}, {"index", "device_links_user"}, {"index", "files_fold"}, {"index", "folders_fold"},
 	{"table", "sign_in_events"}, {"index", "sign_in_events_approver"}, {"index", "sign_in_events_user"},
 	{"table", "file_links"}, {"index", "file_links_file"}, {"table", "activity_spans"}, {"index", "activity_spans_token_end"},
 	{"index", "shares_owner_search"},
 	{"table", "login_providers"}, {"table", "login_provider_tenants"}, {"table", "user_identities"},
-	{"index", "user_identities_user"}, {"index", "user_identities_due"}, {"table", "login_picks"}, {"table", "login_syncs"}, {"table", "login_starts"},
+	{"index", "user_identities_user"}, {"index", "user_identities_name"}, {"index", "user_identities_due"}, {"table", "login_picks"}, {"table", "login_syncs"}, {"table", "login_starts"},
 	{"table", "groups"}, {"table", "group_members"}, {"index", "group_members_user"}, {"table", "share_user_grants"}, {"index", "share_user_grants_user"}, {"table", "share_group_grants"}, {"index", "share_group_grants_group"}, {"table", "share_events"}, {"index", "share_events_at"}, {"table", "grant_changes"}, {"index", "grant_changes_grantee"}, {"index", "grant_changes_share"}, {"table", "share_notices"}, {"index", "share_notices_at"}}
 
 func hasObject(t *testing.T, dir, typ, name string) bool {
