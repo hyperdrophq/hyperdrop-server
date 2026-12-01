@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Window bounds how far back a device announces: a sign-in older than this
@@ -70,6 +71,20 @@ var quoteMarks = strings.NewReplacer(`"`, "'", "“", "'", "”", "'", "„", "'
 // turned into an apostrophe, so a label shown between double quotes cannot
 // close them and continue in the notification's own voice.
 func SafeLabel(label string) string { return quoteMarks.Replace(label) }
+
+// Printable is s with every character a terminal or a notification would
+// act on rather than show dropped: control characters (C0, DEL and C1, so
+// no escape sequence), format characters (Unicode Cf: bidirectional
+// controls, zero-width characters) and the line and paragraph separators.
+// Nothing else changes: a long name stays whole.
+func Printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
+			return -1
+		}
+		return r
+	}, s)
+}
 
 // TypedCodeApprover is the ApprovedBy of a device a company login signed in
 // by a code typed into a browser: no device approved it.

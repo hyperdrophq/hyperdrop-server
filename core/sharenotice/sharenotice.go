@@ -26,9 +26,10 @@ const (
 // reads as Added. A quotation mark in either name is shown as an apostrophe.
 func Body(kind, actor, share string) string {
 	// Both are other people's words: neither may close the quotation and
-	// go on in the notice's own voice.
-	actor = signinannounce.SafeLabel(actor)
-	quoted := "“" + signinannounce.SafeLabel(share) + "”"
+	// go on in the notice's own voice, nor carry a control or format
+	// character into the notification.
+	actor = signinannounce.SafeLabel(signinannounce.Printable(actor))
+	quoted := "“" + signinannounce.SafeLabel(signinannounce.Printable(share)) + "”"
 	switch {
 	case kind == Owner && actor != "":
 		return actor + " made you the owner of " + quoted

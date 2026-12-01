@@ -148,3 +148,27 @@ func TestWordsOfASignInByATypedCodeNameNoApprover(t *testing.T) {
 		t.Fatalf("body\n got %q\nwant %q", body, want)
 	}
 }
+
+// Printable keeps a server's words whole and drops what a terminal or a
+// notification would act on rather than show.
+func TestPrintableDropsControlAndFormatCharacters(t *testing.T) {
+	cases := map[string]string{
+		"Quarterly report":            "Quarterly report",
+		"café ünïcode 日本":             "café ünïcode 日本",
+		"a\x1b]8;;https://x\x07b":     "a]8;;https://xb",
+		"a\x1b[2Jb":                   "a[2Jb",
+		"a\u009b31mb":                 "a31mb",
+		"evil‮txt.exe":           "eviltxt.exe",
+		"zero​width":             "zerowidth",
+		"two\nlines\r  end": "twolinesend",
+	}
+	for in, want := range cases {
+		if got := Printable(in); got != want {
+			t.Errorf("Printable(%q) = %q, want %q", in, got, want)
+		}
+	}
+	long := strings.Repeat("x", 500)
+	if Printable(long) != long {
+		t.Error("Printable shortened a long name")
+	}
+}
