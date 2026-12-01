@@ -655,7 +655,8 @@ Push registration (`GET`/`PUT`/`DELETE /api/me/push`) and `PUT /api/me/activity`
 | `sourceRoots` | The server folders the account may create linked shares from (see [§ Linked shares](#linked-shares)); omitted when none. |
 | `twoFactorEnabled` | `true` when a second factor is confirmed. |
 | `twoFactorRequired` | `true` while the account owes a second factor and is held to the setup routes; omitted otherwise. |
-| `sharedWithMe` | How many shares Shared with me lists for the account; omitted when none. |
+| `sharedWithMe` | How many shares Shared with me lists for the account, counted no further than 1,000; omitted when none. |
+| `sharedWithMeCapped` | `true` when Shared with me lists more than the 1,000 `sharedWithMe` says; omitted otherwise, so its absence means the count is exact. |
 | `peopleSharing` | `true` while the account sees someone to share with (an administrator sees every other account); omitted otherwise. |
 | `sharingPaused` | Contract 1.9, every account: `true` while an administrator has paused [sharing with people](#sharing-with-people); omitted otherwise. |
 | `latestClient` | `{"version","platform","lastUsedAt"}`: the newest client version any of the account's tokens reported; omitted when none has. |
