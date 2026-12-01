@@ -412,4 +412,5 @@ CREATE TABLE share_notices (
   kind TEXT NOT NULL, actor TEXT NOT NULL, slack INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL,
   PRIMARY KEY (share_id, username, kind)
 ) STRICT, WITHOUT ROWID;
+CREATE INDEX share_notices_at ON share_notices(at, share_id, username, kind);
 `

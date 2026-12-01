@@ -2,6 +2,7 @@ package metadb
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -600,5 +601,55 @@ func TestGrantCountCountsEveryRow(t *testing.T) {
 	put(t, db, s.ID, by("alice"), person("bob", Rights{}), person("carol", Rights{Add: true}), toGroup(EveryoneID, Rights{}))
 	if n := count(); n != 3 {
 		t.Fatalf("two people and a group count %d, want 3", n)
+	}
+}
+
+// The pusher asks for the owed notices on every pass: the read takes the
+// oldest from the share_notices_at index, in its order, and neither reads
+// every notice nor sorts.
+func TestOwedNoticesReadsTheOldestFromTheirIndex(t *testing.T) {
+	db, s := sharingServer(t)
+	rows, err := db.r.Query(`EXPLAIN QUERY PLAN `+owedNotices, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plan []string
+	if err := eachRow(rows, func() error {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			return err
+		}
+		plan = append(plan, detail)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"SCAN n USING INDEX share_notices_at", "SEARCH s USING PRIMARY KEY (id=?)"}; !slices.Equal(plan, want) {
+		t.Fatalf("the plan of OwedNotices = %q, want %q", plan, want)
+	}
+	// Oldest first, then by account and kind, at most the limit.
+	other := mustShare(t, db, CreateOptions{Name: "second", Owner: "alice"})
+	execRaw(t, db, `INSERT INTO share_notices(share_id, username, kind, actor, slack, at) VALUES
+		(?1, 'carol', 'added', 'alice', 0, 30), (?1, 'bob', 'added', 'alice', 1, 30), (?2, 'bob', 'owner', 'root', 0, 20),
+		(?2, 'bob', 'added', 'alice', 0, 20), (?1, 'bob', 'owner', 'alice', 0, 10)`, s.ID, other.ID)
+	line := func(n Notice) string { return fmt.Sprintf("%d %s %s %s", toNS(n.At), n.ShareName, n.Username, n.Kind) }
+	want := []string{"10 report bob owner", "20 second bob added", "20 second bob owner", "30 report bob added", "30 report carol added"}
+	for _, limit := range []int{0, 3} {
+		got, err := db.OwedNotices(limit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var lines []string
+		for _, n := range got {
+			lines = append(lines, line(n))
+		}
+		w := want
+		if limit > 0 {
+			w = want[:limit]
+		}
+		if !slices.Equal(lines, w) {
+			t.Fatalf("OwedNotices(%d) = %q, want %q", limit, lines, w)
+		}
 	}
 }

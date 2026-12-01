@@ -34,16 +34,22 @@ func oweNotice(tx *sql.Tx, shareID, username, kind, actor string, slack bool, no
 	return err
 }
 
+// owedNotices is OwedNotices' statement: the notices in the order of
+// share_notices_at, which is its ORDER BY, each with its share's name. Its
+// one argument is the limit.
+const owedNotices = `SELECT n.share_id, s.name, n.username, n.kind, n.actor, n.slack, n.at
+	FROM share_notices n CROSS JOIN shares s ON s.id = n.share_id
+	ORDER BY n.at, n.share_id, n.username, n.kind LIMIT ?`
+
 // OwedNotices answers up to limit of the notices still owed, oldest first. A
-// limit outside 1 to 200 reads 200.
+// limit outside 1 to 200 reads 200. It reads the first limit rows of the
+// share_notices_at index, whatever the number owed.
 func (db *DB) OwedNotices(limit int) (out []Notice, err error) {
 	if limit <= 0 || limit > noticesLimit {
 		limit = noticesLimit
 	}
 	err = db.read(func(tx *sql.Tx) error {
-		rows, err := tx.Query(`SELECT n.share_id, s.name, n.username, n.kind, n.actor, n.slack, n.at
-			FROM share_notices n JOIN shares s ON s.id = n.share_id
-			ORDER BY n.at, n.share_id, n.username, n.kind LIMIT ?`, limit)
+		rows, err := tx.Query(owedNotices, limit)
 		if err != nil {
 			return err
 		}
