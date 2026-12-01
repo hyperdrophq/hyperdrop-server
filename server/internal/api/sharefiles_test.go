@@ -116,6 +116,47 @@ func TestLeanFileListsStopAtTheBudget(t *testing.T) {
 	}
 }
 
+// The answer is bounded by what its files weigh as well as by their number,
+// so long paths cannot carry it past what a client reads of one response.
+func TestLeanFileListsStopAtTheirWeight(t *testing.T) {
+	was := shareFilesBytes
+	shareFilesBytes = 2 * (leanFileOverhead + 40)
+	t.Cleanup(func() { shareFilesBytes = was })
+
+	h, um, _ := newMultiUserAPI(t)
+	alice := seedUser(t, um, "alice")
+	var ids []string
+	for i := 0; i < 3; i++ {
+		id := createShareAs(t, h, alice, fmt.Sprintf(`{"name":"s%d"}`, i))
+		uploadFile(t, h, alice, id, "a.txt", "a")
+		uploadFile(t, h, alice, id, "b.txt", "b")
+		ids = append(ids, id)
+	}
+	rec := doReq(t, h, "GET", "/api/shares/files?ids="+strings.Join(ids, ","), alice, "")
+	var out leanAnswer
+	unmarshal(t, rec, &out)
+	if len(out.Shares) != 1 || len(out.Shares[0].Files) != 2 {
+		t.Fatalf("want the one share that crosses the weight, whole, got %s", rec.Body)
+	}
+	if len(out.Rest) != 2 || out.Rest[0] != ids[1] {
+		t.Fatalf("rest = %v, want the second and third ids", out.Rest)
+	}
+}
+
+// A share named twice is answered once.
+func TestLeanFileListsReadANamedShareOnce(t *testing.T) {
+	h, um, _ := newMultiUserAPI(t)
+	alice := seedUser(t, um, "alice")
+	id := createShareAs(t, h, alice, `{"name":"s"}`)
+	uploadFile(t, h, alice, id, "a.txt", "a")
+	rec := doReq(t, h, "GET", "/api/shares/files?ids="+strings.Join([]string{id, id, id}, ","), alice, "")
+	var out leanAnswer
+	unmarshal(t, rec, &out)
+	if len(out.Shares) != 1 || len(out.Rest) != 0 {
+		t.Fatalf("want the share once, got %s", rec.Body)
+	}
+}
+
 func TestLeanFileListsRefuseABadQuestion(t *testing.T) {
 	h, um, _ := newMultiUserAPI(t)
 	alice := seedUser(t, um, "alice")

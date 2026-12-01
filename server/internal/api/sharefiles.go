@@ -20,10 +20,18 @@ const (
 )
 
 // shareFilesBudget is how many files one answer carries between its shares.
-// The share that crosses it is answered whole, and the ids after it come
+// The share that crosses it, or shareFilesBytes, is answered whole, and the ids after it come
 // back in rest for the client to ask again. A var only so a test can shrink
 // it; nothing on the request path writes it.
 var shareFilesBudget = 100000
+
+// shareFilesBytes bounds the same answer by what its files weigh, so it
+// stays well inside the 16 MB a client reads of one response whatever the
+// paths' length: a file is counted as its path, slug and key and
+// leanFileOverhead for the rest of its JSON. A var for the same reason.
+var shareFilesBytes = 8 << 20
+
+const leanFileOverhead = 96
 
 // leanShareFiles is one share's files in the lean shape.
 type leanShareFiles struct {
@@ -52,16 +60,27 @@ func (h *handler) shareFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := shareFilesOut{Shares: []leanShareFiles{}}
-	files := 0
+	files, weight := 0, 0
+	asked := make(map[string]bool, len(ids))
 	for i, id := range ids {
-		if files >= shareFilesBudget {
+		if files >= shareFilesBudget || weight >= shareFilesBytes {
 			out.Rest = ids[i:]
 			break
 		}
-		v, _, err := h.shareFor(id, u, rightOwner, h.view)
-		if err != nil {
+		// An id named twice is read once.
+		if asked[id] {
+			continue
+		}
+		asked[id] = true
+		// Whose it is comes from the share's row alone, so an id that is
+		// not the caller's costs no read of its files.
+		if _, _, err := h.shareFor(id, u, rightOwner, h.viewMeta); err != nil {
 			// Not the caller's, gone, or not an id: left out, as a listing
 			// leaves it out.
+			continue
+		}
+		v, err := h.view(id)
+		if err != nil {
 			continue
 		}
 		so := toShareOut(v)
@@ -70,6 +89,7 @@ func (h *handler) shareFiles(w http.ResponseWriter, r *http.Request) {
 		for j, f := range so.Files {
 			lean[j] = fileOut{Path: f.Path, Size: f.Size, Slug: f.Slug, Viewable: f.Viewable,
 				Pending: f.Pending, Linked: f.Linked, FileKey: f.FileKey}
+			weight += len(f.Path) + len(f.Slug) + len(f.FileKey) + leanFileOverhead
 		}
 		files += len(lean)
 		out.Shares = append(out.Shares, leanShareFiles{ID: v.ID, Files: lean})
