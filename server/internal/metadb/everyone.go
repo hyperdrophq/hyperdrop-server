@@ -57,10 +57,13 @@ func ensureEveryone(tx *sql.Tx, now time.Time) error {
 
 // joinEveryone puts the new account username in Everyone, creating the group
 // when the volume has none (everyoneGroupTx). Runs inside the create's tx.
+// The group's shares are not announced to it (insertMember): no client of an
+// account being created holds a cursor, and its first walk of Shared with
+// me lists every share the group gives it.
 func joinEveryone(tx *sql.Tx, username string, now time.Time) error {
 	if err := everyoneGroupTx(tx, now); err != nil {
 		return err
 	}
-	_, err := joinGroup(tx, EveryoneID, username, "", now)
+	_, err := insertMember(tx, EveryoneID, username, "", now)
 	return err
 }

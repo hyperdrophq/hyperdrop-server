@@ -610,7 +610,8 @@ func setMemberships(tx *sql.Tx, username string, ids []string, by string, now ti
 
 // joinDefaultGroups adds a new account to each of ids that names a group,
 // skipping any that does not. added_by is empty: no person chose these
-// joins.
+// joins. Like joinEveryone it announces nothing to the account being
+// created.
 func joinDefaultGroups(tx *sql.Tx, username string, ids []string, now time.Time) error {
 	for _, id := range unique(ids) {
 		var n int
@@ -620,7 +621,7 @@ func joinDefaultGroups(tx *sql.Tx, username string, ids []string, now time.Time)
 		if n == 0 {
 			continue
 		}
-		if _, err := joinGroup(tx, id, username, "", now); err != nil {
+		if _, err := insertMember(tx, id, username, "", now); err != nil {
 			return err
 		}
 	}

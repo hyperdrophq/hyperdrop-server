@@ -265,8 +265,11 @@ func TestAProviderAccountJoinsTheProvidersGroups(t *testing.T) {
 	if err != nil || !slices.Equal(groupIDs(got), []string{EveryoneID, g1.ID}) {
 		t.Fatalf("%s joined %v, %v", u.Username, groupIDs(got), err)
 	}
-	if got := journal(t, db, head); !slices.Equal(got, []string{u.Username + " " + s.ID + " grant"}) {
-		t.Fatalf("journal = %q", got)
+	if got := journal(t, db, head); len(got) != 0 {
+		t.Fatalf("creating the account wrote %q to the grantee journal", got)
+	}
+	if rows, _ := sharedWith(t, db, SharedQuery{Grantee: u.Username}); !slices.Equal(sharedIDs(rows), []string{s.ID}) {
+		t.Fatalf("the new account's Shared with me = %v, want the group's share", sharedIDs(rows))
 	}
 }
 
@@ -370,6 +373,61 @@ func TestJoiningAGroupShowsItsSharesToAnExistingCursor(t *testing.T) {
 	}
 	if err := db.AddGroupMember("nope", "bob", "root", at); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("adding to an unknown group = %v, want ErrNotFound", err)
+	}
+}
+
+func TestAnAccountBeingCreatedIsToldNothingAndItsFirstWalkListsEveryShare(t *testing.T) {
+	db := teamsServer(t, true)
+	design := mustGroup(t, db, "Design", "alice")
+	toAll := mustShare(t, db, CreateOptions{Name: "handbook", Owner: "alice"})
+	toDesign := mustShare(t, db, CreateOptions{Name: "plans", Owner: "alice"})
+	put(t, db, toAll.ID, by("alice"), toGroup(EveryoneID, Rights{}))
+	put(t, db, toDesign.ID, by("alice"), toGroup(design.ID, Rights{Add: true}))
+	if err := db.SetDefaultGroups([]string{design.ID}); err != nil {
+		t.Fatal(err)
+	}
+	head := journalHead(t, db)
+	mustUser(t, db, "dave")
+	if got := journal(t, db, head); len(got) != 0 {
+		t.Fatalf("creating an account wrote %q to the grantee journal", got)
+	}
+	if got := memberNames(t, db, design.ID); !slices.Equal(got, []string{"alice", "dave"}) {
+		t.Fatalf("Design = %v", got)
+	}
+	// A client's first read has no cursor: it is told to walk, and the walk
+	// lists what Everyone and the default group give the account.
+	first := grantSince(t, db, "", "dave")
+	if !first.Reset || len(first.Changes) != 0 || first.Next != fmt.Sprint(head) {
+		t.Fatalf("the first read = %+v, want a reset continuing from %d", first, head)
+	}
+	rows, _ := sharedWith(t, db, SharedQuery{Grantee: "dave"})
+	got := sharedIDs(rows)
+	slices.Sort(got)
+	want := []string{toAll.ID, toDesign.ID}
+	slices.Sort(want)
+	if !slices.Equal(got, want) || sharedCount(t, db, "dave") != 2 {
+		t.Fatalf("the first walk lists %v, want %v", got, want)
+	}
+	if a := accessOf(t, db, toDesign.ID, "dave"); a != (Access{View: true, Rights: Rights{Add: true}}) {
+		t.Fatalf("dave on the default group's share = %+v", a)
+	}
+	// From the cursor the walk continues from, every later change arrives.
+	if _, err := db.UpdateShare(toAll.ID, UpdateOptions{SetName: true, Name: "handbook 2"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := feedLines(grantSince(t, db, first.Next, "dave")); !slices.Equal(got, []string{toAll.ID}) {
+		t.Fatalf("the feed after the walk = %v", got)
+	}
+	// An existing account that joins a group is still told its shares.
+	ops := mustGroup(t, db, "Ops", "alice")
+	toOps := mustShare(t, db, CreateOptions{Name: "runbook", Owner: "alice"})
+	put(t, db, toOps.ID, by("alice"), toGroup(ops.ID, Rights{}))
+	head = journalHead(t, db)
+	if err := db.AddGroupMember(ops.ID, "dave", "root", at); err != nil {
+		t.Fatal(err)
+	}
+	if got := journal(t, db, head); !slices.Equal(got, []string{"dave " + toOps.ID + " grant"}) {
+		t.Fatalf("journal after an existing account joined = %q", got)
 	}
 }
 
