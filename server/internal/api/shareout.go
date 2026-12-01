@@ -235,15 +235,25 @@ func (h *handler) granteeRow(v shareView, a shareAccess) shareOut {
 // granteeRowNamed is granteeRow with the display name of the share's owner
 // already read ("" for none).
 func (h *handler) granteeRowNamed(v shareView, a shareAccess, ownerName string) shareOut {
-	so := h.contentRow(v)
-	so.HasPassword, so.Password = false, ""
-	so.Pending, so.PinnedAt = nil, nil
-	so.Notify, so.SeenAt, so.Incoming = nil, nil, nil
-	so.Source, so.Sources, so.Linked, so.SourceMissing = "", nil, nil, false
-	so.Visitors = nil
+	so := granteeFields(h.contentRow(v))
 	so.Owner, so.OwnerName = v.Owner, ownerName
 	so.Rights = &rightsOut{Add: a.Rights.Add, Edit: a.Rights.Edit, Share: a.Rights.Share}
 	return so
+}
+
+// granteeFields keeps of a share's row what someone it is shared with
+// reads. It copies the fields it names and no other, so a field added to
+// shareOut reaches a grantee only once it is added here;
+// TestEveryShareFieldIsTheOwnersOrAGrantees holds every field to one side.
+func granteeFields(so shareOut) shareOut {
+	return shareOut{
+		ID: so.ID, Name: so.Name, Folder: so.Folder, Entry: so.Entry,
+		CreatedAt: so.CreatedAt, ModifiedAt: so.ModifiedAt, ExpiresAt: so.ExpiresAt,
+		HasPoster: so.HasPoster, Media: so.Media, Listing: so.Listing, LinksOff: so.LinksOff,
+		Copying: so.Copying, Text: so.Text,
+		Files: so.Files, Folders: so.Folders,
+		FileCount: so.FileCount, FilesTruncated: so.FilesTruncated, TotalSize: so.TotalSize,
+	}
 }
 
 // contentRow is toShareOut plus the file-layer lookups of what the share
