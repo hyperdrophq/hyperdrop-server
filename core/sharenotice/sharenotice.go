@@ -9,6 +9,8 @@
 // notice without a name.
 package sharenotice
 
+import "hyperdrop/core/signinannounce"
+
 // The kinds of a notice: Added tells a person a share is now shared with
 // them, Owner that they were made its owner.
 const (
@@ -21,9 +23,12 @@ const (
 // be told who acted): `Anna shared “Q3 report” with you` and `Anna made you
 // the owner of “Q3 report”`, or without a name `“Q3 report” was shared with
 // you` and `You are now the owner of “Q3 report”`. A kind it does not know
-// reads as Added.
+// reads as Added. A quotation mark in either name is shown as an apostrophe.
 func Body(kind, actor, share string) string {
-	quoted := "“" + share + "”"
+	// Both are other people's words: neither may close the quotation and
+	// go on in the notice's own voice.
+	actor = signinannounce.SafeLabel(actor)
+	quoted := "“" + signinannounce.SafeLabel(share) + "”"
 	switch {
 	case kind == Owner && actor != "":
 		return actor + " made you the owner of " + quoted
