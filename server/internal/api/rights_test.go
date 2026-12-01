@@ -266,7 +266,16 @@ func shareRouteRows(t *testing.T) []rightsRow {
 		{"POST /api/shares/{id}/move", rightEdit, simple("POST", "/move", `{"from":"a.jpg","to":"c.jpg"}`)},
 		{"DELETE /api/shares/{id}/files/{path...}", rightEdit, simple("DELETE", "/files/a.jpg", "")},
 		{"DELETE /api/shares/{id}/folders/{path...}", rightEdit, simple("DELETE", "/folders/empty", "")},
-		{"PUT /api/shares/{id}/thumbs/{slug}", rightWrite, simple("PUT", "/thumbs/{slug}", jpeg)},
+		{"PUT /api/shares/{id}/thumbs/{slug}", rightWrite, func(t *testing.T, f *rightsFix, tok string) outcome {
+			// Without Edit a tile goes on a file the caller uploaded: one
+			// who may add uploads theirs first, anyone else names the
+			// owner's.
+			id, slug := f.trip(t)
+			if rec := f.do(t, "PUT", "/api/shares/"+id+"/files/mine.jpg", tok, jpeg); rec.Code == http.StatusCreated {
+				_, slug = fileSum(t, f.b.DB, id, "mine.jpg")
+			}
+			return answered(f.do(t, "PUT", "/api/shares/"+id+"/thumbs/"+slug, tok, jpeg))
+		}},
 		{"POST /api/shares/{id}/thumbs", rightWrite, func(t *testing.T, f *rightsFix, tok string) outcome {
 			id, slug := f.trip(t)
 			body := thumbTar(t, [][2]any{{slug + ".jpg", []byte(jpeg)}})

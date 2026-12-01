@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 
@@ -346,6 +347,9 @@ type fileRow struct {
 	UploadSession string
 	Existing      *File
 	At            time.Time
+	// By is the account the share is shared with whose upload this is, ""
+	// for the owner's.
+	By string
 }
 
 // writeFileRow writes r as a committed row. A new path gets a fresh slug and
@@ -356,9 +360,10 @@ func writeFileRow(tx *sql.Tx, r fileRow) error {
 	// A hash the caller does not have is NULL, the one value the sha index
 	// treats as absent.
 	sha := nullIfEmpty(r.SHA256)
+	by := committedByValue(ns, r.By)
 	if r.Existing == nil {
-		_, err := tx.Exec(`INSERT INTO files(share_id, path, slug, size, sha256, mime, pending, committed_at, added_at, upload_session, fold_key)
-			VALUES(?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`, r.ShareID, r.Path, newSlug(), r.Size, sha, r.Mime, ns, ns, r.UploadSession, foldKey(r.Path))
+		_, err := tx.Exec(`INSERT INTO files(share_id, path, slug, size, sha256, mime, pending, committed_at, added_at, upload_session, fold_key, committed_by)
+			VALUES(?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`, r.ShareID, r.Path, newSlug(), r.Size, sha, r.Mime, ns, ns, r.UploadSession, foldKey(r.Path), by)
 		return err
 	}
 	added := toNSPtr(r.Existing.AddedAt)
@@ -366,8 +371,46 @@ func writeFileRow(tx *sql.Tx, r fileRow) error {
 		added = ns
 	}
 	_, err := tx.Exec(`UPDATE files SET size = ?, sha256 = ?, mime = ?, pending = 0, committed_at = ?, added_at = ?, upload_session = ?,
-		declared_by = NULL WHERE share_id = ? AND path = ?`, r.Size, sha, r.Mime, ns, added, r.UploadSession, r.ShareID, r.Path)
+		declared_by = NULL, committed_by = ? WHERE share_id = ? AND path = ?`, r.Size, sha, r.Mime, ns, added, r.UploadSession, by, r.ShareID, r.Path)
 	return err
+}
+
+// committedByValue is what committed_by holds for a row committed at ns by
+// the grantee user: the commit time and the name, so a row a release that
+// does not know the column commits again (it writes committed_at and leaves
+// this value) no longer reads as that grantee's. NULL for the owner's.
+func committedByValue(ns int64, user string) any {
+	if user == "" {
+		return nil
+	}
+	return fmt.Sprintf("%d %s", ns, user)
+}
+
+// CommittedBy answers the account the share is shared with whose upload the
+// committed file at slug is: "" for the owner's, for a file a later commit
+// replaced under a release that does not record it, and for a slug that
+// names no committed file.
+func (db *DB) CommittedBy(shareID, slug string) (user string, err error) {
+	if !shareid.ValidID(shareID) {
+		return "", nil
+	}
+	err = db.read(func(tx *sql.Tx) error {
+		var at sql.NullInt64
+		var by sql.NullString
+		err := tx.QueryRow(`SELECT committed_at, committed_by FROM files WHERE share_id = ? AND slug = ? AND pending = 0`,
+			shareID, slug).Scan(&at, &by)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if name, ok := strings.CutPrefix(by.String, strconv.FormatInt(at.Int64, 10)+" "); ok && at.Valid {
+			user = name
+		}
+		return nil
+	})
+	return user, err
 }
 
 // CommitFile records that the bytes for one path are in place. An existing
@@ -460,7 +503,8 @@ func (db *DB) CommitUpload(in CommitInput) (f File, created bool, err error) {
 			}
 		}
 		now := time.Now()
-		row := fileRow{ShareID: in.ShareID, Path: in.Path, Size: in.Size, SHA256: in.SHA256, Mime: in.Mime, UploadSession: in.UploadSession, At: now}
+		row := fileRow{ShareID: in.ShareID, Path: in.Path, Size: in.Size, SHA256: in.SHA256, Mime: in.Mime, UploadSession: in.UploadSession, At: now,
+			By: holderOf(in.Rights)}
 		if !newPath {
 			row.Existing = &old
 		}

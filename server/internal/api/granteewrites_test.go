@@ -451,20 +451,37 @@ func TestATileThatExistsNeedsEdit(t *testing.T) {
 	if !bytes.Equal(tile(f, id, a), small) {
 		t.Fatal("hank's refused tile replaced alice's")
 	}
-	if rec := put(f, hank, id, b, small); rec.Code != http.StatusNoContent {
-		t.Fatalf("hank's tile where none is = %d %s", rec.Code, rec.Body)
+	// A file of alice's with no tile is not hank's to put one on; a file
+	// hank uploaded is, once.
+	wantRefusal(t, "hank's tile on alice's file that has none", put(f, hank, id, b, small), http.StatusForbidden, "not-allowed")
+	if _, err := f.b.FS.Thumb(id, b); err == nil {
+		t.Fatal("hank's refused tile landed on alice's file")
 	}
 	uploadFile(t, f.h, hank, id, "c.txt", "charlie")
 	_, c := fileSum(t, f.b.DB, id, "c.txt")
+	uploadFile(t, f.h, hank, id, "d.txt", "delta")
+	_, d := fileSum(t, f.b.DB, id, "d.txt")
+	if rec := put(f, hank, id, d, small); rec.Code != http.StatusNoContent {
+		t.Fatalf("hank's tile on his own upload = %d %s", rec.Code, rec.Body)
+	}
+	wantRefusal(t, "hank's second tile on his own upload", put(f, hank, id, d, big), http.StatusForbidden, "not-allowed")
 	rec := f.do(t, "POST", "/api/shares/"+id+"/thumbs", hank,
-		thumbTar(t, [][2]any{{a + ".jpg", big}, {b + ".jpg", big}, {c + ".jpg", small}}))
+		thumbTar(t, [][2]any{{a + ".jpg", big}, {b + ".jpg", big}, {c + ".jpg", small}, {d + ".jpg", big}}))
 	var res sidecarBatchResult
 	unmarshal(t, rec, &res)
-	if rec.Code != http.StatusOK || res.Stored != 1 || len(res.Skipped) != 2 {
-		t.Fatalf("hank's batch = %d %s, want c stored and a, b skipped", rec.Code, rec.Body)
+	if rec.Code != http.StatusOK || res.Stored != 1 || len(res.Skipped) != 3 {
+		t.Fatalf("hank's batch = %d %s, want c stored and a, b, d skipped", rec.Code, rec.Body)
 	}
-	if !bytes.Equal(tile(f, id, a), small) || !bytes.Equal(tile(f, id, b), small) || !bytes.Equal(tile(f, id, c), small) {
+	if !bytes.Equal(tile(f, id, a), small) || !bytes.Equal(tile(f, id, c), small) || !bytes.Equal(tile(f, id, d), small) {
 		t.Fatal("hank's batch replaced a tile")
+	}
+	if _, err := f.b.FS.Thumb(id, b); err == nil {
+		t.Fatal("hank's batch put a tile on alice's file")
+	}
+	// When alice uploads over hank's file it is hers again.
+	uploadFile(t, f.h, f.tok[callerOwner], id, "c.txt", "alice's now")
+	if by, err := f.b.DB.CommittedBy(id, c); err != nil || by != "" {
+		t.Fatalf("a file the owner uploaded over reads as %q's, %v", by, err)
 	}
 
 	e := newRightsFix(t, metadb.Rights{Edit: true})

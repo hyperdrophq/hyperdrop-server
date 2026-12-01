@@ -139,6 +139,9 @@ type publishPlan struct {
 	// newBytes is every commit's size; replacedBytes and deletedBytes are
 	// the stored bytes of the committed rows the publish replaces and deletes.
 	newBytes, replacedBytes, deletedBytes int64
+	// holder is the account the share is shared with that publishes, ""
+	// for the owner.
+	holder string
 }
 
 // spellPublish spells every path of a publish: a path folding onto a stored
@@ -193,6 +196,7 @@ func (db *DB) spellPublish(tx *sql.Tx, shareID string, commits []PublishCommit, 
 // every conflict at once with an ErrPublishConflict naming them sorted, and
 // otherwise fills in old and the byte counts.
 func (p *publishPlan) decide(tx *sql.Tx, base map[string]string, rights *Rights, holder string) error {
+	p.holder = holder
 	if rights != nil && len(p.dels) > 0 && !rights.Edit {
 		return ErrNotAllowed
 	}
@@ -319,7 +323,7 @@ func (p *publishPlan) checkQuota(tx *sql.Tx, owner string) error {
 // delete order.
 func (p *publishPlan) writeRows(tx *sql.Tx, now time.Time) ([]File, error) {
 	for i, c := range p.commits {
-		row := fileRow{ShareID: p.shareID, Path: p.spelled[i], Size: c.Size, SHA256: c.SHA256, Mime: c.Mime, At: now}
+		row := fileRow{ShareID: p.shareID, Path: p.spelled[i], Size: c.Size, SHA256: c.SHA256, Mime: c.Mime, At: now, By: p.holder}
 		if f, ok := p.old[p.spelled[i]]; ok {
 			row.Existing = &f
 		}

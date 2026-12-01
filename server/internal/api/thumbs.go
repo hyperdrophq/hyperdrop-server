@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"path"
 	"strings"
@@ -59,6 +60,13 @@ func (h *handler) setThumb(w http.ResponseWriter, r *http.Request) {
 	slug := r.PathValue("slug")
 	set := h.fs.SetThumb
 	if !a.has(rightEdit) {
+		// Without Edit a tile is set only where there is none, and only on
+		// a file the caller uploaded: someone else's file is not theirs to
+		// put a picture on.
+		if !h.uploadedBy(v.ID, slug, a.Caller.Username) {
+			writeRefusal(w, metadb.ErrNotAllowed)
+			return
+		}
 		set = h.fs.SetNewThumb
 	}
 	switch err := set(v.ID, v.Owner, slug, data, func() (int64, bool) { return h.shareFileSize(v, slug) }); {
@@ -90,6 +98,18 @@ func (h *handler) shareFileSize(v shareView, slug string) (int64, bool) {
 		return f.Size, true
 	}
 	return 0, false
+}
+
+// uploadedBy reports whether the committed file at slug is an upload of the
+// account name, someone the share is shared with. A read that fails is
+// logged and answers false.
+func (h *handler) uploadedBy(shareID, slug, name string) bool {
+	by, err := h.db.CommittedBy(shareID, slug)
+	if err != nil {
+		log.Printf("share %s: reading who uploaded %s: %v", shareID, slug, err)
+		return false
+	}
+	return by != "" && by == name
 }
 
 // galleryMetaIn is one item as a client sends it. Field names are spelled out
@@ -410,17 +430,26 @@ func readSidecarTar(set func(id, owner, slug string, data []byte, holds func() (
 
 // setThumbBatch takes a tar of <slug>.jpg entries, from the share's owner or
 // a grantee holding Add or Edit; their bytes count against the owner's
-// quota. Without Edit an entry for a file that already has a tile is
-// skipped, as setThumb refuses it.
+// quota. Without Edit an entry for a file that already has a tile, or for a
+// file the caller did not upload, is skipped, as setThumb refuses it.
 func (h *handler) setThumbBatch(w http.ResponseWriter, r *http.Request) {
 	v, a, ok := h.shareForReq(w, r, rightWrite, h.viewCapped)
 	if !ok {
 		return
 	}
 	set := h.fs.SetThumb
+	holds := func(slug string) (int64, bool) { return h.shareFileSize(v, slug) }
 	if !a.has(rightEdit) {
 		set = h.fs.SetNewThumb
+		// An entry for a file the caller did not upload is skipped as one
+		// that names no file is.
+		holds = func(slug string) (int64, bool) {
+			if !h.uploadedBy(v.ID, slug, a.Caller.Username) {
+				return 0, false
+			}
+			return h.shareFileSize(v, slug)
+		}
 	}
-	readSidecarTar(set, w, r, v.ID, v.Owner, func(slug string) (int64, bool) { return h.shareFileSize(v, slug) },
+	readSidecarTar(set, w, r, v.ID, v.Owner, holds,
 		func(hdr *tar.Header) string { return strings.TrimSuffix(path.Base(hdr.Name), ".jpg") })
 }
