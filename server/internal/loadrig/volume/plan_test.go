@@ -214,3 +214,24 @@ func TestFileNames(t *testing.T) {
 		t.Fatal("nothing checked")
 	}
 }
+
+// A one-account plan gives every share to the first account and keeps
+// everything else of the shared plan: names, kinds, files and dates.
+func TestAOneAccountPlanGivesEveryShareToTheFirstAccount(t *testing.T) {
+	shared := NewPlanAt(20000, 3, fixedEpoch)
+	solo := shared
+	solo.OneAccount = true
+	for i := 0; i < shared.Shares; i++ {
+		a, b := shared.Share(i), solo.Share(i)
+		if b.Owner != solo.Account(0) {
+			t.Fatalf("share %d belongs to %s", i, b.Owner)
+		}
+		b.Owner = a.Owner
+		if a != b {
+			t.Fatalf("share %d differs beyond its owner: %+v and %+v", i, a, b)
+		}
+	}
+	if owner, n := solo.Largest(); owner != solo.Account(0) || n != solo.Shares {
+		t.Fatalf("largest %s with %d shares", owner, n)
+	}
+}

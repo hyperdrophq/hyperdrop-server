@@ -28,7 +28,7 @@ import (
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 const usage = `usage:
-  hyperdrop-loadrig generate --dir <dir> --shares <n> [--seed 1] [--workers N]
+  hyperdrop-loadrig generate --dir <dir> --shares <n> [--one-account] [--seed 1] [--workers N]
   hyperdrop-loadrig project  --small <dir> --large <dir> --shares <n>
   hyperdrop-loadrig run      --dir <volume> [--server <binary>] [--url <base>] [--only a,b] [--scale 1] [--out <dir>]
   hyperdrop-loadrig compare  <before.json> <after.json>
@@ -94,6 +94,7 @@ func generate(args []string, stdout, stderr io.Writer) error {
 	fs := newFlags("generate", stderr)
 	dir := fs.String("dir", "", "directory to generate the volume into")
 	shares := fs.Int("shares", 0, "number of shares (10000, 100000 or 1000000)")
+	oneAccount := fs.Bool("one-account", false, "give every share to the first account")
 	seed := fs.Int64("seed", 1, "seed of the plan")
 	workers := fs.Int("workers", runtime.NumCPU(), "goroutines laying files on disk")
 	if err := parse(fs, args); err != nil {
@@ -103,6 +104,7 @@ func generate(args []string, stdout, stderr io.Writer) error {
 		return errors.New("generate needs --dir and --shares")
 	}
 	plan := volume.NewPlan(*shares, *seed)
+	plan.OneAccount = *oneAccount
 	files, byKind := plan.Totals()
 	estimate := volume.EstimateDisk(plan)
 	fmt.Fprintf(stdout, "Plan: %d shares, %d files, %d accounts\n", plan.Shares, files, plan.Accounts)

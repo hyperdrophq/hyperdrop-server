@@ -49,14 +49,17 @@ type ShareSpec struct {
 // Plan is the shape of one volume. Epoch is the UTC midnight the volume's
 // dates are measured from, the day it is generated: creation times spread
 // over the year before it, so a server started on the volume that day finds
-// the history a year of use leaves.
+// the history a year of use leaves. OneAccount gives every share to the
+// first account, the volume a client's own lists are measured on; the other
+// accounts still exist and own nothing.
 type Plan struct {
-	Seed     int64
-	Shares   int
-	Accounts int
-	FileCap  int
-	InboxCap int
-	Epoch    time.Time
+	Seed       int64
+	Shares     int
+	Accounts   int
+	FileCap    int
+	InboxCap   int
+	Epoch      time.Time
+	OneAccount bool `json:",omitempty"`
 }
 
 const (
@@ -204,6 +207,9 @@ func (p Plan) Share(i int) ShareSpec {
 		case Expiring:
 			s.ExpiresAt = p.Epoch.Add(time.Duration(400+h(8)%200) * day)
 		}
+	}
+	if p.OneAccount {
+		owner = 0
 	}
 	s.Owner = p.Account(owner)
 	return s
