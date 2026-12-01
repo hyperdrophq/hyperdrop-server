@@ -120,10 +120,13 @@ func (h *handler) subjectsAt(id string, names []string) map[string]string {
 }
 
 // sharedMessage is the message a person added to a share is sent:
-// `<actor> shared “<share name>” with you: <link>`, the actor's and the
-// share's names escaped so the login reads neither as markup.
+// "<actor> shared <share name> with you: <link>", the actor's and the
+// share's names escaped so the login reads neither as markup, and the share's
+// name, which its owner typed, set as inline code with any backtick in it
+// made an apostrophe, so no address in it becomes a link in a message the
+// company's own app sends.
 func sharedMessage(actor, share, link string) string {
-	return messageEscape(actor) + " shared “" + messageEscape(share) + "” with you: " + link
+	return messageEscape(actor) + " shared `" + messageEscape(strings.ReplaceAll(share, "`", "'")) + "` with you: " + link
 }
 
 // messageEscaper escapes the three characters the company login reads as

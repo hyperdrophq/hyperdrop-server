@@ -57,13 +57,20 @@ build_one() { # $1 = DSM major, $2 = filename/feed family, $3 = GOARCH, $4 = GOA
     done
     # The licences of what the binary links ride beside it.
     cp ../../server/THIRD-PARTY-NOTICES.txt "$work/payload/bin/"
+    # A release (HYPERDROP_LINUX_SERVER_DIR set) packs the official amd64 and
+    # arm64 builds and stamps the armv7 and i686 ones it builds here
+    # official too: an unstamped server honours the development unlock keys
+    # and never installs an update on its own, which no published package
+    # may do. A local package build stays unstamped.
     local prebuilt="${HYPERDROP_LINUX_SERVER_DIR:-}/hyperdrop-server-linux-$goarch"
+    local stamp=""
+    [ -n "${HYPERDROP_LINUX_SERVER_DIR:-}" ] && stamp=" -X main.official=true"
     if [ -n "${HYPERDROP_LINUX_SERVER_DIR:-}" ] && [ -z "$goarm" ] && [ -s "$prebuilt" ]; then
         cp "$prebuilt" "$work/payload/bin/hyperdrop-server"
     else
         (cd ../../server && env CGO_ENABLED=0 GOOS=linux "GOARCH=$goarch" \
             ${goarm:+"GOARM=$goarm"} \
-            go build -trimpath -ldflags='-s -w' \
+            go build -trimpath -buildvcs=false -ldflags="-s -w$stamp" \
             -o "$work/payload/bin/hyperdrop-server" .)
     fi
     # --no-xattrs: macOS tar otherwise records each file's extended

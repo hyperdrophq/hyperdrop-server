@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -341,7 +342,17 @@ func (h *handler) addPeople(w http.ResponseWriter, r *http.Request) {
 	}
 	// The route sends the company login's message itself (messageAdded),
 	// so the notices it owes ask for none.
-	_, _, results, err := h.db.PutGrants(v.ID, in, metadb.GrantOpts{By: a.Caller.Username, Notify: req.Notify == nil || *req.Notify})
+	// Past the account's hourly number of adds that owe notices, the add
+	// goes on and owes none.
+	notify := req.Notify == nil || *req.Notify
+	if notify {
+		limit := noticeAddsHourly
+		if h.noticeAddsPerHour > 0 {
+			limit = h.noticeAddsPerHour
+		}
+		notify = h.noticeAdds.claim(a.Caller.Username, time.Now(), limit)
+	}
+	_, _, results, err := h.db.PutGrants(v.ID, in, metadb.GrantOpts{By: a.Caller.Username, Notify: notify})
 	if err != nil {
 		writeRefusal(w, err)
 		return
@@ -524,4 +535,40 @@ func (h *handler) shareHistory(w http.ResponseWriter, r *http.Request) {
 		out.Events = append(out.Events, eventOut{At: e.At, Actor: e.Actor, Action: e.Action, Detail: e.Detail})
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// noticeAddsHourly is how many adds of people that owe notices one account
+// makes in an hour. An add past it still grants and owes no notice, so a
+// loop of adding and removing people, or of adding everyone, cannot flood
+// every account's notifications or hold back the notices other people owe.
+const noticeAddsHourly = 60
+
+// noticeBook remembers, in memory, when each account's adds that owed
+// notices were made over the last hour. Its zero value is ready.
+type noticeBook struct {
+	mu    sync.Mutex
+	asked map[string][]time.Time
+}
+
+// claim records an add by user at now and answers true while user's adds
+// over the hour before now number fewer than limit; past it, it records
+// nothing and answers false.
+func (b *noticeBook) claim(user string, now time.Time, limit int) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.asked == nil {
+		b.asked = map[string][]time.Time{}
+	}
+	recent := b.asked[user][:0]
+	for _, t := range b.asked[user] {
+		if now.Sub(t) < time.Hour {
+			recent = append(recent, t)
+		}
+	}
+	if len(recent) >= limit {
+		b.asked[user] = recent
+		return false
+	}
+	b.asked[user] = append(recent, now)
+	return true
 }

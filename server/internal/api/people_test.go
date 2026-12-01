@@ -428,7 +428,7 @@ func TestAlsoSendInSlackMessagesThePerson(t *testing.T) {
 	if !slices.Equal(got, []string{"bob added sent", "dave added no-identity", p.design.ID + " added"}) {
 		t.Fatalf("results = %v", got)
 	}
-	want := "Anna shared “Q3 report” with you: https://" + webAppHost + "/app/shared/" + p.share
+	want := "Anna shared `Q3 report` with you: https://" + webAppHost + "/app/shared/" + p.share
 	if msgs := p.fake.Messages(); len(msgs) != 1 || msgs[0].To != bob.ID || msgs[0].Text != want {
 		t.Fatalf("messages = %+v, want one to %s: %q", msgs, bob.ID, want)
 	}
@@ -502,7 +502,7 @@ func TestTheMessageEscapesItsNames(t *testing.T) {
 	}
 	p.share = p.newShare(t, "alice", "R&D <draft>")
 	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob"}],"slack":true}`)
-	want := "A&lt;b&gt;&amp;c shared “R&amp;D &lt;draft&gt;” with you: https://" + webAppHost + "/app/shared/" + p.share
+	want := "A&lt;b&gt;&amp;c shared `R&amp;D &lt;draft&gt;` with you: https://" + webAppHost + "/app/shared/" + p.share
 	if msgs := p.fake.Messages(); len(msgs) != 1 || msgs[0].Text != want {
 		t.Fatalf("messages = %+v, want %q", msgs, want)
 	}
@@ -1073,5 +1073,51 @@ func TestRemovingAFileTakesEdit(t *testing.T) {
 	}
 	if _, err := p.f.db.File(p.share, "a.txt"); err == nil {
 		t.Fatal("a.txt is still in the share")
+	}
+}
+
+// A share's name stays inline code in the message, a backtick in it
+// included, so an address typed into the name is never a link there.
+func TestTheMessageKeepsTheShareNameAsCode(t *testing.T) {
+	got := sharedMessage("Anna", "Verify at https://evil.example `now`", "https://drop.test/app/shared/x")
+	want := "Anna shared `Verify at https://evil.example 'now'` with you: https://drop.test/app/shared/x"
+	if got != want {
+		t.Fatalf("message = %q, want %q", got, want)
+	}
+}
+
+// Past its hourly number of adds that owe notices, an account's adds go on
+// granting and owe nobody a notice, so adding and removing people in a loop
+// cannot flood everyone's notifications; an add that asks for no notice
+// spends nothing.
+func TestAddsPastTheHourlyNoticeLimitOweNoNotice(t *testing.T) {
+	p := newPeopleFix(t)
+	p.f.hd.noticeAddsPerHour = 2
+	owed := func() int {
+		t.Helper()
+		n, err := p.f.db.OwedNotices(100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(n)
+	}
+	added := func(who, body string) {
+		t.Helper()
+		if res := p.add(t, "alice", body); len(res) != 1 || res[0].Status != "added" {
+			t.Fatalf("add %s = %+v, want added", who, res)
+		}
+	}
+	added("bob", `{"people":[{"kind":"user","name":"bob"}]}`)
+	added("dave", `{"people":[{"kind":"user","name":"dave"}],"notify":false}`)
+	added("erin", `{"people":[{"kind":"user","name":"erin"}]}`)
+	if got := owed(); got != 2 {
+		t.Fatalf("%d notices owed, want bob's and erin's", got)
+	}
+	if err := p.f.db.RemoveGrant(p.share, metadb.GrantUser, "erin", "alice", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	added("erin again", `{"people":[{"kind":"user","name":"erin"}]}`)
+	if got := owed(); got != 1 {
+		t.Fatalf("%d notices owed after an add past the limit, want bob's alone", got)
 	}
 }

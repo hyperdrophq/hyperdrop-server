@@ -150,6 +150,10 @@ type handler struct {
 	// messagesPerAdd and messagesPerHour, when above 0, replace
 	// shareMessagesMax and shareMessagesHourly (messageLimits).
 	messagesPerAdd, messagesPerHour int
+	// noticeAdds counts each account's adds of people that owe notices
+	// over the last hour (noticeAddsHourly, or noticeAddsPerHour when above 0).
+	noticeAdds        noticeBook
+	noticeAddsPerHour int
 	// beforeShareMessage, when set, runs in messageAdded just before each
 	// send reads the pause: the tests' seam.
 	beforeShareMessage func()

@@ -755,3 +755,43 @@ func TestAGroupNameRefusesControlAndFormatCharacters(t *testing.T) {
 		t.Fatalf("a name of letters, marks and symbols: %v", err)
 	}
 }
+
+// A deleted account's uploads into other people's shares read as the
+// owner's afterwards, and its pending rows as declared by nobody, so an
+// account later made under its name takes up none of them; another
+// account's marks stay.
+func TestADeletedAccountLeavesNoUploadStanding(t *testing.T) {
+	db, _ := sharingServer(t)
+	seedUsers(t, db, "bobby")
+	s := storedShare(t, db, "alice", "photos", 3, 4, 5)
+	if err := db.commit(func(tx *sql.Tx) error {
+		for _, row := range [][3]any{{"photos-a.bin", "11 bob", nil}, {"photos-b.bin", "12 bobby", nil}, {"photos-c.bin", nil, "bob"}} {
+			if _, err := tx.Exec(`UPDATE files SET committed_by = ?, declared_by = ? WHERE share_id = ? AND path = ?`,
+				row[1], row[2], s.ID, row[0]); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.DeleteUser("bob"); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][2]sql.NullString{
+		"photos-a.bin": {},
+		"photos-b.bin": {{String: "12 bobby", Valid: true}, {}},
+		"photos-c.bin": {},
+	}
+	for path, w := range want {
+		var by, declared sql.NullString
+		if err := db.read(func(tx *sql.Tx) error {
+			return tx.QueryRow(`SELECT committed_by, declared_by FROM files WHERE share_id = ? AND path = ?`, s.ID, path).Scan(&by, &declared)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if by != w[0] || declared != w[1] {
+			t.Errorf("%s: committed_by %v, declared_by %v, want %v", path, by, declared, w)
+		}
+	}
+}

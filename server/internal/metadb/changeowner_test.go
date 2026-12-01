@@ -399,28 +399,24 @@ func TestADuplicateOfAShareThatChangedOwnerIsRefused(t *testing.T) {
 	statsExact(t, db)
 }
 
-// A group grant the old owner made goes on reaching its members after a
-// change of owner, the old owner included: it is restamped as made by the
-// new owner, so the old owner's own group lets them in once their kept
-// grant goes, or when none is kept.
-func TestTheOldOwnersGroupGrantsPassToTheNewOwner(t *testing.T) {
-	db, s := sharingServer(t)
-	design := mustGroup(t, db, "Design", "alice", "carol")
-	put(t, db, s.ID, by("alice"), toGroup(design.ID, Rights{Edit: true}))
+// A group grant the old owner made goes on reaching its other members after
+// a change of owner and still names the old owner as its maker, so it gives
+// them nothing: they hold the View kept for them, never the group's Edit at
+// the new owner's cost, and nothing at all when no grant is kept.
+func TestTheOldOwnersGroupGrantGivesThemOnlyTheKeptView(t *testing.T) {
+	for _, keep := range []bool{true, false} {
+		db, s := sharingServer(t)
+		design := mustGroup(t, db, "Design", "alice", "carol")
+		put(t, db, s.ID, by("alice"), toGroup(design.ID, Rights{Add: true, Edit: true, Share: true}))
 
-	changeOwner(t, db, OwnerChange{ShareID: s.ID, From: "alice", To: "bob", By: "alice"})
-	gs, err := db.Grants(s.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(gs) != 1 || gs[0].GrantedBy != "bob" {
-		t.Fatalf("grants after the change = %+v, want Design's, made by bob", gs)
-	}
-	if a := accessOf(t, db, s.ID, "alice"); a.Owner || !a.View || a.Rights != (Rights{Add: true, Edit: true}) {
-		t.Fatalf("alice's access through Design = %+v, want View and Edit", a)
-	}
-	if a := accessOf(t, db, s.ID, "carol"); !a.View || a.Rights != (Rights{Add: true, Edit: true}) {
-		t.Fatalf("carol's access through Design = %+v", a)
+		changeOwner(t, db, OwnerChange{ShareID: s.ID, From: "alice", To: "bob", By: "alice", KeepGrant: keep})
+		a := accessOf(t, db, s.ID, "alice")
+		if a.Owner || a.Rights != (Rights{}) || a.View != keep {
+			t.Fatalf("keep %v: alice's access = %+v, want View %v and no switch", keep, a, keep)
+		}
+		if a := accessOf(t, db, s.ID, "carol"); !a.View || a.Rights != (Rights{Add: true, Edit: true, Share: true}) {
+			t.Fatalf("keep %v: carol's access through Design = %+v", keep, a)
+		}
 	}
 }
 

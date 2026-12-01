@@ -181,10 +181,6 @@ func rowsChangeOwner(tx *sql.Tx, s grantShare, c OwnerChange, now time.Time) err
 			return err
 		}
 	}
-	if _, err := tx.Exec(`UPDATE share_group_grants SET granted_by = ? WHERE share_id = ? AND granted_by = ?`,
-		c.To, c.ShareID, c.From); err != nil {
-		return err
-	}
 	after, err := rowsGranteesOf(tx, c.ShareID)
 	if err != nil {
 		return err

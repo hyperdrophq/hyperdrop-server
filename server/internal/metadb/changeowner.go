@@ -175,13 +175,11 @@ func (db *DB) ChangeOwner(c OwnerChange) error {
 				return err
 			}
 		}
-		// A group grant gives the person who made it nothing, so one the old
-		// owner made would shut them out of their own group's grant; it is
-		// the new owner's from now on.
-		if _, err := tx.Exec(`UPDATE share_group_grants SET granted_by = ? WHERE share_id = ? AND granted_by = ?`,
-			c.To, c.ShareID, c.From); err != nil {
-			return err
-		}
+		// A group grant the old owner made keeps them as its maker, and a
+		// grant gives the person who made it nothing: it goes on reaching the
+		// group's other members, while the old owner holds the View kept
+		// above and no more, whatever the group's grant gives, until the new
+		// owner gives them a switch.
 		// The grantees now, then those of before who are none of them: the
 		// rows after stays are the first, the rows after left the second.
 		stays, err := recordGrantChanges(tx, now, granteeRows(grantChangeGrant), c.ShareID)
