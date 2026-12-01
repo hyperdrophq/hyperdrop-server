@@ -87,12 +87,17 @@ func (h *handler) shareFiles(w http.ResponseWriter, r *http.Request) {
 		h.fillFileKeys(&so)
 		lean := make([]fileOut, len(so.Files))
 		for j, f := range so.Files {
-			lean[j] = fileOut{Path: f.Path, Size: f.Size, Slug: f.Slug, Viewable: f.Viewable,
-				Pending: f.Pending, Linked: f.Linked, FileKey: f.FileKey}
+			lean[j] = toLeanFileOut(f)
 			weight += len(f.Path) + len(f.Slug) + len(f.FileKey) + leanFileOverhead
 		}
 		files += len(lean)
 		out.Shares = append(out.Shares, leanShareFiles{ID: v.ID, Files: lean})
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// toLeanFileOut keeps of a file what the lean list carries.
+func toLeanFileOut(f fileOut) fileOut {
+	return fileOut{Path: f.Path, Size: f.Size, Slug: f.Slug, Viewable: f.Viewable,
+		Pending: f.Pending, Linked: f.Linked, FileKey: f.FileKey}
 }
