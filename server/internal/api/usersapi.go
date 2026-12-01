@@ -30,7 +30,14 @@ import (
 // because such an account passes the step-up on POST /api/server/update, and
 // that route grants root on the box.
 
+// listUsers is GET /api/users: every account by username →
+// {"users": [...]}, or, when the request names limit, after or q, one page
+// of them (listUsersPage).
 func (h *handler) listUsers(w http.ResponseWriter, r *http.Request) {
+	if query := r.URL.Query(); pagedUsers(query) {
+		h.listUsersPage(w, query)
+		return
+	}
 	list, err := h.db.Users()
 	if err != nil {
 		writeRefusal(w, err)

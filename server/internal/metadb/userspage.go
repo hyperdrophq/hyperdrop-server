@@ -136,10 +136,10 @@ type UsersSummary struct {
 // vouched for by a company login: bound to one, holding no password of
 // their own and no administrator. Its arguments are the admin role and the
 // password marker.
-const usersSummary = `SELECT count(*), coalesce(sum(u.role = ?1), 0),
-	coalesce(sum(NOT (u.totp_secret IS NOT NULL AND u.totp_secret <> '' AND u.totp_confirmed_at IS NOT NULL)
+const usersSummary = `SELECT count(*), count(*) FILTER (WHERE u.role = ?1),
+	count(*) FILTER (WHERE NOT (u.totp_secret IS NOT NULL AND u.totp_secret <> '' AND u.totp_confirmed_at IS NOT NULL)
 		AND NOT (u.password_hash = ?2 AND u.role <> ?1
-			AND EXISTS (SELECT 1 FROM user_identities i WHERE i.username = u.username))), 0)
+			AND EXISTS (SELECT 1 FROM user_identities i WHERE i.username = u.username)))
 	FROM users u`
 
 // UsersSummary answers the counts of the whole server in one pass over the
