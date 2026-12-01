@@ -153,7 +153,7 @@ func (h *handler) answerWhoSeesWhom(w http.ResponseWriter, r *http.Request) {
 	}
 	if !changed {
 		writeErrorCode(w, http.StatusConflict, "who-sees-whom-changed",
-			"Who sees whom was changed after this person was added. Change it in Team settings.")
+			"Who people can share with was changed after this person was added. Change it in Team settings.")
 		return
 	}
 	writeJSON(w, http.StatusOK, h.settings())

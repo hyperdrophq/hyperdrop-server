@@ -216,7 +216,7 @@ func TestTheAnswerDoesNotOverwriteALaterChoice(t *testing.T) {
 	}
 	rec := answerWith(t, h, testToken, answer)
 	wantRefusal(t, "the answer after a later choice", rec, http.StatusConflict, "who-sees-whom-changed")
-	if !strings.Contains(rec.Body.String(), "Who sees whom was changed after this person was added. Change it in Team settings.") {
+	if !strings.Contains(rec.Body.String(), "Who people can share with was changed after this person was added. Change it in Team settings.") {
 		t.Errorf("the refusal's words = %s", rec.Body)
 	}
 	if got := settingsMap(t, h)["whoSeesWhom"]; got != "group" {
