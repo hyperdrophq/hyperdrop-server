@@ -81,9 +81,10 @@ func (h *handler) commitReporting(in metadb.CommitInput, commit func(sharefs.Rec
 		return metadb.File{}, false, err
 	case err != nil:
 		// A path the filesystem refuses can never commit, so its part is
-		// not resume state.
+		// not resume state and its pending row is one nothing will fill.
 		if errors.Is(err, sharefs.ErrBadPath) {
 			h.fs.Discard(id, rel)
+			_ = h.db.RemovePending(id, rel)
 		}
 		return metadb.File{}, false, err
 	}

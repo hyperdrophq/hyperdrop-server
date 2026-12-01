@@ -219,7 +219,9 @@ func pathErr(err error) error {
 		return fmt.Errorf("%w: name too long for the server's filesystem", ErrBadPath)
 	}
 	if errors.Is(err, syscall.EISDIR) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, syscall.EEXIST) {
-		return fmt.Errorf("%w: %v", ErrBadPath, err)
+		// The system's own error names where the server keeps its files,
+		// which is no caller's to read.
+		return fmt.Errorf("%w: a file or a folder of that name is in the way", ErrBadPath)
 	}
 	return err
 }
