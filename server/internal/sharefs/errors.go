@@ -17,4 +17,8 @@ var (
 	// ErrClosing refuses a publish opened after CloseRecord: the server is
 	// stopping.
 	ErrClosing = errors.New("the server is stopping")
+	// ErrNotDurable refuses a commit's row because a sync its bytes needed
+	// failed: the bytes stand at their path under a row still pending,
+	// which the retry overwrites and the stalled sweep removes.
+	ErrNotDurable = errors.New("the stored file could not be made durable")
 )

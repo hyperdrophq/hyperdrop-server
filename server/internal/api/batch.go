@@ -192,7 +192,7 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 		written, err := h.fs.WriteUnsynced(v.ID, hdr.Name, hold.Reader(io.LimitReader(tarBody{tr}, hdr.Size)))
 		hold.Release()
 		if err == nil && written.Size != hdr.Size {
-			h.fs.Discard(v.ID, hdr.Name)
+			h.fs.DiscardWritten(v.ID, sharefs.RunEntry{Rel: hdr.Name, Written: written})
 			stop(refuse(http.StatusBadRequest, "", hdr.Name+": batch entry shorter than its header"))
 			return
 		}
@@ -244,12 +244,21 @@ func (h *handler) commitBatchEntry(u metadb.User, v shareView, a shareAccess, hd
 	}
 	f, err := h.commitUpload(metadb.CommitInput{ShareID: v.ID, Path: hdr.Name, Rights: a.commitRights()}, hdr.Size)
 	if err != nil {
-		h.fs.Discard(v.ID, hdr.Name)
-		withdraw()
+		// A commit whose sync failed left the file under its pending row,
+		// for the retry or the stalled sweep: withdrawing the row would
+		// leave a file no row names.
+		if !errors.Is(err, sharefs.ErrNotDurable) {
+			h.fs.Discard(v.ID, hdr.Name)
+			withdraw()
+		}
 		return metadb.File{}, entryRefusal(hdr.Name, quotaFor(a, err))
 	}
 	return f, nil
 }
+
+// beforeRunCommit and afterRunCommit, when set, run just before and just
+// after a run's sharefs.CommitRun: the gaps a test lands another upload in.
+var beforeRunCommit, afterRunCommit func()
 
 // batchRun is a batch's entries staged and not yet committed: paths new or
 // pending in the share, each part written whole and not yet synced, in the
@@ -284,12 +293,15 @@ func (r *batchRun) add(fs *sharefs.FS, rel string, w sharefs.Written) {
 
 // commitRun commits the run's entries into share id and empties the run:
 // their pending rows declared in one transaction (metadb.DeclareFiles),
-// their bytes synced and placed together (sharefs.CommitRun), then their
-// rows written in one transaction (metadb.CommitUploads). It answers the
-// files committed, the run's first ones, and when that is not every entry
-// the refusal of the first that did not commit, as the batch answers it.
-// Every entry after the committed ones loses its part, and the pending row
-// this run declared for it, as a single entry that fails does.
+// then their bytes synced and placed and their rows written in segments
+// (sharefs.CommitRun, rows through metadb.CommitUploads), a path another
+// upload committed meanwhile, as the share spells it now, in a segment of
+// its own. It answers the files committed, the run's first ones, and when
+// that is not every entry the refusal of the first that did not commit, as
+// the batch answers it. Every entry after the committed ones loses the part
+// this batch staged and the pending row this run declared, under its path's
+// lock, and nothing another upload staged or declared since; a sync that
+// fails leaves its segment's files under their pending rows instead.
 func (h *handler) commitRun(id string, a shareAccess, run *batchRun) ([]metadb.File, error) {
 	entries := run.entries
 	*run = batchRun{}
@@ -301,49 +313,76 @@ func (h *handler) commitRun(id string, a shareAccess, run *batchRun) ([]metadb.F
 	for i, e := range entries {
 		decl[i] = metadb.Declare{Path: e.Rel, Size: e.Expect}
 	}
-	created, err := h.db.DeclareFiles(id, decl, rights)
-	declared := entries[:len(created)]
-	var files []metadb.File
-	cs, cerr := h.fs.CommitRun(id, declared, func(cs []sharefs.Committed) (int, error) {
-		ins := make([]metadb.CommitInput, len(cs))
-		for i, c := range cs {
-			ins[i] = metadb.CommitInput{ShareID: id, Path: declared[i].Rel, Size: c.Size, SHA256: c.SHA256, Mime: c.Mime, Rights: rights}
+	declared, err := h.db.DeclareFiles(id, decl, rights)
+	for _, e := range entries[len(declared):] {
+		h.fs.DiscardWritten(id, e)
+	}
+	ours := map[string]string{} // the slugs of the rows this run inserted, by path
+	for i, d := range declared {
+		if d.Created {
+			ours[entries[i].Rel] = d.Slug
 		}
-		var err error
-		files, _, err = h.db.CommitUploads(ins)
-		return len(files), err
+	}
+	if beforeRunCommit != nil {
+		beforeRunCommit()
+	}
+	var files []metadb.File
+	cs, cerr := h.fs.CommitRun(id, entries[:len(declared)], sharefs.RunHooks{
+		Committed: func(es []sharefs.RunEntry) ([]bool, error) {
+			held := make([]bool, len(es))
+			for i, e := range es {
+				f, err := h.db.File(id, h.spelled(id, e.Rel, ""))
+				switch {
+				case err == nil:
+					held[i] = !f.Pending
+				case !errors.Is(err, metadb.ErrNotFound):
+					return nil, err
+				}
+			}
+			return held, nil
+		},
+		Record: func(es []sharefs.RunEntry, cs []sharefs.Committed) (int, error) {
+			ins := make([]metadb.CommitInput, len(cs))
+			for i, c := range cs {
+				ins[i] = metadb.CommitInput{ShareID: id, Path: es[i].Rel, Size: c.Size, SHA256: c.SHA256, Mime: c.Mime, Rights: rights}
+			}
+			written, _, err := h.db.CommitUploads(ins)
+			files = append(files, written...)
+			return len(written), err
+		},
+		Drop: func(e sharefs.RunEntry, own error) {
+			if slug, ok := ours[e.Rel]; ok {
+				_ = h.db.RemovePendingSlug(id, slug)
+			} else if errors.Is(own, sharefs.ErrBadPath) {
+				// A path the filesystem refuses can never commit, so its
+				// pending row is one nothing will fill, whoever declared it.
+				_ = h.db.RemovePending(id, e.Rel)
+			}
+			// A committed row whose bytes went with a refused commit goes
+			// too: a link must never serve a path whose file is gone.
+			if before, ferr := h.db.File(id, e.Rel); ferr == nil && !before.Pending {
+				if _, serr := h.fs.Stat(id, e.Rel); errors.Is(serr, sharefs.ErrNotFound) {
+					_, _, _ = h.db.RemoveFiles(id, []string{e.Rel})
+				}
+			}
+		},
 	})
+	if afterRunCommit != nil {
+		afterRunCommit()
+	}
 	n := len(cs)
 	files = files[:n]
 	for i := range files {
 		h.prep.forgetFile(id, entries[i].Rel)
 	}
-	if n < len(declared) {
-		err = cerr
-	}
 	if n == len(entries) {
 		return files, nil
 	}
+	if n < len(declared) {
+		err = cerr
+	}
 	if err == nil {
 		err = errors.New("the batch's files were not committed")
-	}
-	for i := n; i < len(entries); i++ {
-		rel := entries[i].Rel
-		h.fs.Discard(id, rel)
-		// A path the filesystem refuses can never commit, so its pending
-		// row is one nothing will fill, whoever declared it.
-		if i < len(created) && created[i] || i == n && errors.Is(err, sharefs.ErrBadPath) {
-			_ = h.db.RemovePending(id, rel)
-		}
-		// A committed row whose bytes went with a refused commit goes too:
-		// a link must never serve a path whose file is gone.
-		if i < len(declared) {
-			if before, ferr := h.db.File(id, rel); ferr == nil && !before.Pending {
-				if _, serr := h.fs.Stat(id, rel); errors.Is(serr, sharefs.ErrNotFound) {
-					_, _, _ = h.db.RemoveFiles(id, []string{rel})
-				}
-			}
-		}
 	}
 	return files, entryRefusal(entries[n].Rel, quotaFor(a, err))
 }

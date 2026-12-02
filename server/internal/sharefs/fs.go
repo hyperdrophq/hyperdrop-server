@@ -99,6 +99,11 @@ type FS struct {
 	// DiskSpace probes free and total bytes of the filesystem holding dir.
 	// Open sets the real Statfs probe; tests replace it.
 	DiskSpace func(dir string) (free, total int64, err error)
+	// DirSyncFault, when set, is asked before each directory a commit syncs
+	// (its path inside the share's root, or "shares" for the shares/
+	// directory itself), and an error it returns stands for that sync's
+	// failure. Tests set it; it is nil otherwise.
+	DirSyncFault func(dir string) error
 	// InodeSpace probes free and total inodes of that filesystem. Open sets the
 	// real Statfs probe; tests replace it.
 	InodeSpace func(dir string) (free, total int64, err error)
@@ -200,6 +205,10 @@ func Open(dataDir string) (*FS, error) {
 		stages: map[string]map[string]*stageState{}, stageShares: map[string]bool{}}
 	return f, nil
 }
+
+// DirSyncs reports whether commits sync directories on this system
+// (dirSyncs).
+func (f *FS) DirSyncs() bool { return dirSyncs }
 
 // DataDir is the directory Open was given.
 func (f *FS) DataDir() string { return f.dataDir }

@@ -382,7 +382,7 @@ func TestARunSyncsEveryPartAndDirectoryBeforeItsRows(t *testing.T) {
 	steps := watchRun(t)
 	entries := stageRun(t, f, [][2]string{{"a/one.txt", "1"}, {"a/two.txt", "22"}, {"b/c/three.txt", "333"}})
 	var atRecord []string
-	cs, err := f.CommitRun(testID, entries, func(cs []Committed) (int, error) {
+	cs, err := f.CommitRun(testID, entries, records(func(cs []Committed) (int, error) {
 		atRecord = steps()
 		for _, e := range entries {
 			if !exists(filepath.Join(shareDir(f, testID), fileRel(e.Rel))) {
@@ -393,7 +393,7 @@ func TestARunSyncsEveryPartAndDirectoryBeforeItsRows(t *testing.T) {
 			}
 		}
 		return len(cs), nil
-	})
+	}))
 	if err != nil || len(cs) != 3 || cs[2].SHA256 != sha256Hex("333") {
 		t.Fatalf("CommitRun = %+v, %v", cs, err)
 	}
@@ -445,10 +445,10 @@ func TestACrashBeforeARunsRowsLeavesFilesTheRetryOverwrites(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		f.CommitRun(testID, entries, func([]Committed) (int, error) {
+		f.CommitRun(testID, entries, records(func([]Committed) (int, error) {
 			runtime.Goexit() // the process dies before any row is written
 			return 0, nil
-		})
+		}))
 	}()
 	<-done
 	g := reopen(t, f)
@@ -458,7 +458,7 @@ func TestACrashBeforeARunsRowsLeavesFilesTheRetryOverwrites(t *testing.T) {
 		}
 	}
 	retry := stageRun(t, g, [][2]string{{"a.txt", "first"}, {"d/b.txt", "second"}})
-	cs, err := g.CommitRun(testID, retry, func(cs []Committed) (int, error) { return len(cs), nil })
+	cs, err := g.CommitRun(testID, retry, records(func(cs []Committed) (int, error) { return len(cs), nil }))
 	if err != nil || len(cs) != 2 {
 		t.Fatalf("the retry = %+v, %v", cs, err)
 	}
@@ -470,5 +470,67 @@ func TestACrashBeforeARunsRowsLeavesFilesTheRetryOverwrites(t *testing.T) {
 	}
 	if exists(filepath.Join(shareDir(g, testID), fileRel("a.txt"))) {
 		t.Fatal("the sweep's RemoveFile left the file")
+	}
+}
+
+// errSyncFailed stands for a directory sync that failed.
+var errSyncFailed = errors.New("directory sync failed")
+
+// Batch commit, a directory sync that fails: no row is written. The bytes
+// stand at their paths under rows still pending, which the retry overwrites
+// and the stalled sweep removes; a row written then could name a file that
+// never reached the disk.
+func TestARunWhoseDirectorySyncFailsWritesNoRow(t *testing.T) {
+	if !dirSyncs {
+		t.Skip("this system syncs no directory")
+	}
+	for _, failing := range []string{"files/a", "files", sharesDirName} {
+		f := openTest(t)
+		f.DirSyncFault = func(dir string) error {
+			if filepath.ToSlash(dir) == failing {
+				return errSyncFailed
+			}
+			return nil
+		}
+		entries := stageRun(t, f, [][2]string{{"a/one.txt", "1"}, {"b.txt", "2"}})
+		recorded := false
+		cs, err := f.CommitRun(testID, entries, records(func(cs []Committed) (int, error) {
+			recorded = true
+			return len(cs), nil
+		}))
+		if recorded || len(cs) != 0 || !errors.Is(err, ErrNotDurable) {
+			t.Fatalf("%s failing: recorded %v, %+v, %v", failing, recorded, cs, err)
+		}
+		for _, e := range entries {
+			if !exists(filepath.Join(shareDir(f, testID), fileRel(e.Rel))) {
+				t.Fatalf("%s failing: %s was taken out of files/, which leaves its pending row with no file", failing, e.Rel)
+			}
+		}
+	}
+}
+
+// Commit, a directory sync that fails: no row is written. A new path keeps
+// its file under its pending row; a path that held a file serves the file
+// it held, which its row still describes.
+func TestACommitWhoseDirectorySyncFailsWritesNoRow(t *testing.T) {
+	if !dirSyncs {
+		t.Skip("this system syncs no directory")
+	}
+	f := openTest(t)
+	store(t, f, "held.txt", "old")
+	f.DirSyncFault = func(string) error { return errSyncFailed }
+	stage(t, f, testID, "d/new.txt", "new")
+	stage(t, f, testID, "held.txt", "newer")
+	for _, rel := range []string{"d/new.txt", "held.txt"} {
+		recorded := false
+		if _, err := f.Commit(testID, rel, -1, func(Committed) error { recorded = true; return nil }); recorded || !errors.Is(err, ErrNotDurable) {
+			t.Fatalf("%s: recorded %v, %v", rel, recorded, err)
+		}
+	}
+	if got := storedBytes(t, f, "d/new.txt"); string(got) != "new" {
+		t.Fatalf("d/new.txt = %q", got)
+	}
+	if got := storedBytes(t, f, "held.txt"); string(got) != "old" {
+		t.Fatalf("held.txt = %q, want the file its row describes", got)
 	}
 }

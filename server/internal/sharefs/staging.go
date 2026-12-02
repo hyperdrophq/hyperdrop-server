@@ -175,6 +175,13 @@ func (f *FS) write(id, rel string, r io.Reader, durable bool) (Written, error) {
 	return st, nil
 }
 
+// is reports whether fi is the part w describes: the same file, of the
+// size and modification time it had when written. A part another upload
+// stages over it is a new file, written later.
+func (w Written) is(fi os.FileInfo) bool {
+	return w.part != nil && os.SameFile(fi, w.part) && fi.Size() == w.Size && fi.ModTime().Equal(w.part.ModTime())
+}
+
 // sniffLen is how much of a part's head its type is sniffed from
 // (mimetype.Detect reads no further).
 const sniffLen = 512

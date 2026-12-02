@@ -23,8 +23,12 @@ func TestDeclareFilesDeclaresARunUpToItsFirstRefusal(t *testing.T) {
 	}
 	d := mustShare(t, db, CreateOptions{Name: "big", Owner: "guest", Files: files})
 	before := db.writeCount()
-	created, err := db.DeclareFiles(d.ID, []Declare{{"f0000", 1}, {"new1", 1}, {"new2", 1}, {"new3", 1}, {"new4", 1}}, nil)
-	if !errors.Is(err, ErrQuota) || fmt.Sprint(created) != "[false true true]" {
+	declared, err := db.DeclareFiles(d.ID, []Declare{{"f0000", 1}, {"new1", 1}, {"new2", 1}, {"new3", 1}, {"new4", 1}}, nil)
+	var created []bool
+	for _, dc := range declared {
+		created = append(created, dc.Created)
+	}
+	if !errors.Is(err, ErrQuota) || fmt.Sprint(created) != "[false true true]" || declared[0].Slug != d.Files[0].Slug {
 		t.Fatalf("DeclareFiles = %v, %v; want the held path, two new rows, then the file limit", created, err)
 	}
 	if n := db.writeCount() - before; n != 1 {
@@ -38,8 +42,24 @@ func TestDeclareFilesDeclaresARunUpToItsFirstRefusal(t *testing.T) {
 	}
 	mustUser(t, db, "alice")
 	free := mustShare(t, db, CreateOptions{Name: "free", Owner: "alice"})
-	if created, err := db.DeclareFiles(free.ID, []Declare{{"ok", 1}, {"../bad", 1}}, nil); !errors.Is(err, ErrBadRequest) || fmt.Sprint(created) != "[true]" {
-		t.Fatalf("a path, then a bad one: %v, %v", created, err)
+	declared, err = db.DeclareFiles(free.ID, []Declare{{"ok", 1}, {"../bad", 1}}, nil)
+	if !errors.Is(err, ErrBadRequest) || len(declared) != 1 || !declared[0].Created {
+		t.Fatalf("a path, then a bad one: %v, %v", declared, err)
+	}
+	// The row is withdrawn by its slug alone: once declared again under
+	// another slug, the withdrawal of the first leaves it.
+	if err := db.RemovePendingSlug(free.ID, declared[0].Slug); err != nil {
+		t.Fatal(err)
+	}
+	again, err := db.DeclareFile(free.ID, "ok", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.RemovePendingSlug(free.ID, declared[0].Slug); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := db.File(free.ID, "ok"); err != nil || f.Slug != again.Slug {
+		t.Fatalf("the row declared again: %+v, %v", f, err)
 	}
 }
 

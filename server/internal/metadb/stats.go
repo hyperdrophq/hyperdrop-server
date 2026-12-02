@@ -88,6 +88,32 @@ func (db *DB) RemovePending(shareID, path string) error {
 	})
 }
 
+// RemovePendingSlug removes the pending row whose slug is slug, the row an
+// upload declared and is withdrawing: a row that committed meanwhile, or
+// one declared again since under another slug, is untouched.
+func (db *DB) RemovePendingSlug(shareID, slug string) error {
+	if !shareid.ValidID(shareID) {
+		return ErrNotFound
+	}
+	return db.commit(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`DELETE FROM files WHERE share_id = ? AND slug = ? AND pending = 1`, shareID, slug)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return nil
+		}
+		if err := clearDanglingEntry(tx, shareID); err != nil {
+			return err
+		}
+		h, err := readHead(tx, shareID)
+		if err != nil {
+			return err
+		}
+		return recordChange(tx, h.owner, shareID, false, time.Now())
+	})
+}
+
 // Check runs SQLite's integrity check and reports anything but "ok", its
 // error always naming integrity_check: the check reports most damage as
 // lines, and damage to a table's root page as an error of its own. When

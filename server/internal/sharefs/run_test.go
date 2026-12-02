@@ -2,6 +2,7 @@ package sharefs
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,12 +16,12 @@ func TestARunsRefusedRowsTakeTheirBytesBack(t *testing.T) {
 	store(t, f, "b.txt", "old b")
 	entries := stageRun(t, f, [][2]string{{"a.txt", "new a"}, {"b.txt", "new b"}, {"d/c.txt", "new c"}})
 	refused := errors.New("over quota")
-	cs, err := f.CommitRun(testID, entries, func(cs []Committed) (int, error) {
+	cs, err := f.CommitRun(testID, entries, records(func(cs []Committed) (int, error) {
 		if len(cs) != 3 {
 			t.Errorf("record was handed %d entries", len(cs))
 		}
 		return 1, refused
-	})
+	}))
 	if !errors.Is(err, refused) || len(cs) != 1 || cs[0].SHA256 != sha256Hex("new a") {
 		t.Fatalf("CommitRun = %+v, %v", cs, err)
 	}
@@ -43,22 +44,28 @@ func TestARunsRefusedRowsTakeTheirBytesBack(t *testing.T) {
 }
 
 // A step that refuses an entry stops the run there: the entries before it
-// commit, its error is the answer, and the entries from it on are left as
-// they were, a part not yet renamed still staged.
+// commit, its error is the answer, and the entries from it on lose the
+// parts the run staged and are told to Drop, the refused one with its error.
 func TestARunStopsAtTheFirstEntryAStepRefuses(t *testing.T) {
 	f := openTest(t)
 	entries := stageRun(t, f, [][2]string{{"a.txt", "a"}, {"c.txt", "c"}})
 	entries = []RunEntry{entries[0], {Rel: "missing.txt", Expect: 1}, entries[1]}
 	var recorded int
-	cs, err := f.CommitRun(testID, entries, func(cs []Committed) (int, error) {
+	dropped := map[string]error{}
+	hooks := records(func(cs []Committed) (int, error) {
 		recorded = len(cs)
 		return len(cs), nil
 	})
+	hooks.Drop = func(e RunEntry, own error) { dropped[e.Rel] = own }
+	cs, err := f.CommitRun(testID, entries, hooks)
 	if !errors.Is(err, ErrNotFound) || len(cs) != 1 || recorded != 1 {
 		t.Fatalf("CommitRun = %+v, %v (recorded %d)", cs, err, recorded)
 	}
-	if !exists(filepath.Join(shareDir(f, testID), partRel("c.txt"))) {
-		t.Fatal("the entry after the refusal lost its staged part")
+	if len(dropped) != 2 || !errors.Is(dropped["missing.txt"], ErrNotFound) || dropped["c.txt"] != nil {
+		t.Fatalf("dropped %v", dropped)
+	}
+	if exists(filepath.Join(shareDir(f, testID), partRel("c.txt"))) {
+		t.Fatal("the entry after the refusal kept the part the run staged")
 	}
 	if exists(filepath.Join(shareDir(f, testID), fileRel("c.txt"))) {
 		t.Fatal("the entry after the refusal was placed")
@@ -68,7 +75,7 @@ func TestARunStopsAtTheFirstEntryAStepRefuses(t *testing.T) {
 	// refuses it, after the file before it is placed.
 	g := openTest(t)
 	entries = stageRun(t, g, [][2]string{{"x", "file"}, {"x/y", "under a file"}})
-	cs, err = g.CommitRun(testID, entries, func(cs []Committed) (int, error) { return len(cs), nil })
+	cs, err = g.CommitRun(testID, entries, records(func(cs []Committed) (int, error) { return len(cs), nil }))
 	if !errors.Is(err, ErrBadPath) || len(cs) != 1 {
 		t.Fatalf("CommitRun = %+v, %v", cs, err)
 	}
@@ -80,11 +87,11 @@ func TestARunStopsAtTheFirstEntryAStepRefuses(t *testing.T) {
 	// same way.
 	h := openTest(t)
 	entries = stageRun(t, h, [][2]string{{"p.txt", "p"}, {"q.txt", "q"}})
-	cs, err = h.CommitRun(testID, []RunEntry{entries[0], entries[0], entries[1]}, func(cs []Committed) (int, error) { return len(cs), nil })
+	cs, err = h.CommitRun(testID, []RunEntry{entries[0], entries[0], entries[1]}, records(func(cs []Committed) (int, error) { return len(cs), nil }))
 	if !errors.Is(err, ErrBadRequest) || len(cs) != 1 {
 		t.Fatalf("a path twice: %+v, %v", cs, err)
 	}
-	cs, err = h.CommitRun(testID, []RunEntry{{Rel: "q.txt", Expect: 5}}, func(cs []Committed) (int, error) { return len(cs), nil })
+	cs, err = h.CommitRun(testID, []RunEntry{{Rel: "q.txt", Expect: 5}}, records(func(cs []Committed) (int, error) { return len(cs), nil }))
 	if !errors.Is(err, ErrBadRequest) || len(cs) != 0 {
 		t.Fatalf("a short part: %+v, %v", cs, err)
 	}
@@ -94,7 +101,7 @@ func TestARunStopsAtTheFirstEntryAStepRefuses(t *testing.T) {
 func TestARunReleasesEveryLock(t *testing.T) {
 	f := openTest(t)
 	entries := stageRun(t, f, [][2]string{{"a", "1"}, {"b", "2"}, {"c/d", "3"}})
-	if _, err := f.CommitRun(testID, entries, func(cs []Committed) (int, error) { return 1, errors.New("no") }); err == nil {
+	if _, err := f.CommitRun(testID, entries, records(func(cs []Committed) (int, error) { return 1, errors.New("no") })); err == nil {
 		t.Fatal("a refused run answered nil")
 	}
 	if n := f.pathLocks.len(); n != 0 {
@@ -105,23 +112,46 @@ func TestARunReleasesEveryLock(t *testing.T) {
 	}
 }
 
-// A part WriteUnsynced described is taken as described only while it is
-// still that file: one staged over it since is hashed and sniffed again,
-// and a run entry naming no description reads its part as Commit does.
-func TestARunReadsAPartThatIsNoLongerTheOneWritten(t *testing.T) {
+// A part staged over the one WriteUnsynced wrote, by another upload of the
+// same path, is not the run's to commit: the run stops at it with
+// ErrPartChanged, the entries before it commit, the other upload's part
+// stays staged as it wrote it, and the run's own later parts go.
+func TestARunRefusesAPartAnotherUploadStagedOverItsOwn(t *testing.T) {
 	f := openTest(t)
-	entries := stageRun(t, f, [][2]string{{"a.txt", "one"}, {"b.html", "<p>b</p>"}})
-	stage(t, f, testID, "a.txt", "two")
-	entries[1].Written = Written{}
-	cs, err := f.CommitRun(testID, entries, func(cs []Committed) (int, error) { return len(cs), nil })
-	if err != nil || len(cs) != 2 {
+	entries := stageRun(t, f, [][2]string{{"a.txt", "a"}, {"x.txt", "one"}, {"b.txt", "b"}})
+	stage(t, f, testID, "x.txt", "two")
+	var recorded []Committed
+	cs, err := f.CommitRun(testID, entries, records(func(cs []Committed) (int, error) {
+		recorded = append(recorded, cs...)
+		return len(cs), nil
+	}))
+	if !errors.Is(err, ErrPartChanged) || len(cs) != 1 || len(recorded) != 1 || recorded[0].SHA256 != sha256Hex("a") {
+		t.Fatalf("CommitRun = %+v, %v (recorded %+v)", cs, err, recorded)
+	}
+	if exists(filepath.Join(shareDir(f, testID), fileRel("x.txt"))) {
+		t.Fatal("x.txt was committed from another upload's part")
+	}
+	root, rerr := f.root(testID)
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	defer root.Close()
+	if c, err := checkPart(root, "x.txt", -1); err != nil || c.SHA256 != sha256Hex("two") {
+		t.Fatalf("the other upload's part: %+v, %v", c, err)
+	}
+	if exists(filepath.Join(shareDir(f, testID), partRel("b.txt"))) {
+		t.Fatal("the run left its own part for b.txt staged")
+	}
+}
+
+// A run entry naming no description reads its part as Commit does.
+func TestARunReadsAPartItHasNoDescriptionOf(t *testing.T) {
+	f := openTest(t)
+	entries := stageRun(t, f, [][2]string{{"b.html", "<p>b</p>"}})
+	entries[0].Written = Written{}
+	cs, err := f.CommitRun(testID, entries, records(func(cs []Committed) (int, error) { return len(cs), nil }))
+	if err != nil || len(cs) != 1 || cs[0].SHA256 != sha256Hex("<p>b</p>") || !strings.HasPrefix(cs[0].Mime, "text/html") {
 		t.Fatalf("CommitRun = %+v, %v", cs, err)
-	}
-	if cs[0].SHA256 != sha256Hex("two") || cs[1].SHA256 != sha256Hex("<p>b</p>") || !strings.HasPrefix(cs[1].Mime, "text/html") {
-		t.Fatalf("committed %+v", cs)
-	}
-	if got := storedBytes(t, f, "a.txt"); string(got) != "two" {
-		t.Fatalf("a.txt = %q", got)
 	}
 }
 
@@ -141,5 +171,47 @@ func TestWriteUnsyncedDescribesWhatItStaged(t *testing.T) {
 	c, err := checkPart(root, "d/data.json", -1)
 	if err != nil || c.Size != w.Size || c.SHA256 != w.SHA256 || c.Mime != w.Mime || w.part == nil {
 		t.Fatalf("WriteUnsynced described %+v, the part reads %+v (%v)", w, c, err)
+	}
+}
+
+// records is RunHooks writing rows with fn alone.
+func records(fn func(cs []Committed) (int, error)) RunHooks {
+	return RunHooks{Record: func(_ []RunEntry, cs []Committed) (int, error) { return fn(cs) }}
+}
+
+// An entry whose path holds a committed file when the run takes its locks
+// commits in a segment of its own: the entries before it have their rows
+// first, and the ones after it are synced and renamed only after its row.
+func TestARunCommitsAHeldPathOnItsOwn(t *testing.T) {
+	f := openTest(t)
+	store(t, f, "x.txt", "old")
+	entries := stageRun(t, f, [][2]string{{"a.txt", "a"}, {"b.txt", "b"}, {"x.txt", "new"}, {"c.txt", "c"}})
+	var rows [][]string
+	hooks := RunHooks{
+		Committed: func(es []RunEntry) ([]bool, error) {
+			out := make([]bool, len(es))
+			for i, e := range es {
+				out[i] = e.Rel == "x.txt"
+			}
+			return out, nil
+		},
+		Record: func(es []RunEntry, cs []Committed) (int, error) {
+			var names []string
+			for _, e := range es {
+				names = append(names, e.Rel)
+			}
+			rows = append(rows, names)
+			return len(cs), nil
+		},
+	}
+	cs, err := f.CommitRun(testID, entries, hooks)
+	if err != nil || len(cs) != 4 {
+		t.Fatalf("CommitRun = %+v, %v", cs, err)
+	}
+	if fmt.Sprint(rows) != "[[a.txt b.txt] [x.txt] [c.txt]]" {
+		t.Fatalf("rows written as %v", rows)
+	}
+	if got := storedBytes(t, f, "x.txt"); string(got) != "new" {
+		t.Fatalf("x.txt = %q", got)
 	}
 }

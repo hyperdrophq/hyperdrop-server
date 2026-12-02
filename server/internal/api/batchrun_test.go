@@ -4,8 +4,12 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"hyperdrop/server/internal/metadb"
 	"io"
 	"net/http"
 	"os"
@@ -221,3 +225,154 @@ func writeTarEntries(t *testing.T, w io.Writer, entries [][2]string) {
 		t.Fatal(err)
 	}
 }
+
+// committedUnder reports whether rel's row in share id (as the share spells
+// it) is committed, its
+// hash, and the hash of the bytes its file holds ("" for no file).
+func committedUnder(t *testing.T, b Backend, id, rel string) (committed bool, rowSHA, fileSHA string) {
+	t.Helper()
+	spelled, err := b.DB.Spelling(id, rel, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f, err := b.DB.File(id, spelled); err == nil && !f.Pending {
+		committed, rowSHA = true, f.SHA256
+	}
+	if fh, _, err := b.FS.Open(id, rel); err == nil {
+		data, _ := io.ReadAll(fh)
+		fh.Close()
+		sum := sha256.Sum256(data)
+		fileSHA = hex.EncodeToString(sum[:])
+	}
+	return
+}
+
+// A path another upload commits after the batch put it in a run, before the
+// run takes its locks, commits on its own, as an entry replacing a committed
+// file does: the entries before it are committed by then and the ones after
+// it not yet placed, so its new bytes never stand under the other upload's
+// row beside a run's worth of entries. Spelled another way on a volume that
+// folds case, it is the same file and goes the same way.
+func TestAPathCommittedBeforeTheRunLocksCommitsOnItsOwn(t *testing.T) {
+	for _, tc := range []struct{ batch, other string }{{"x.txt", "x.txt"}, {"X.txt", "x.txt"}} {
+		h, b := newTestAPIBackend(t)
+		if tc.batch != tc.other && !b.FS.FoldsCase() {
+			continue // the volume holds the two spellings apart
+		}
+		id := createShare(t, h, "raced")
+		// The other upload is one that stages elsewhere (a publish, a
+		// move): its bytes land at the path and its row commits, and the
+		// batch's part stays where the batch wrote it.
+		beforeRunCommit = func() {
+			beforeRunCommit = nil
+			p, err := b.FS.FilePath(id, tc.other)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte("the other upload"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := b.DB.CommitFile(metadb.CommitInput{ShareID: id, Path: tc.other, Size: 16,
+				SHA256: sum256("the other upload"), Mime: "text/plain"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Cleanup(func() { beforeRunCommit = nil; b.FS.DirSyncFault = nil })
+		checked := false
+		b.FS.DirSyncFault = func(string) error {
+			committed, row, file := committedUnder(t, b, id, tc.other)
+			if committed && file != "" && row != file {
+				checked = true
+				if a, _, _ := committedUnder(t, b, id, "a.txt"); !a {
+					t.Errorf("%s stands under the other upload's row while a.txt, before it, is not committed", tc.batch)
+				}
+				if _, _, after := committedUnder(t, b, id, "b.txt"); after != "" {
+					t.Errorf("%s stands under the other upload's row while b.txt, after it, is placed", tc.batch)
+				}
+			}
+			return nil
+		}
+		order := []string{"a.txt", tc.batch, "b.txt"}
+		files := map[string]string{"a.txt": "a", tc.batch: "the batch's", "b.txt": "b"}
+		rec := postBatch(t, h, id, testToken, tarOf(t, files, order), "")
+		var out batchOut
+		unmarshal(t, rec, &out)
+		if rec.Code != http.StatusOK || out.Committed != 3 {
+			t.Fatalf("%s: batch → %d %s", tc.batch, rec.Code, rec.Body)
+		}
+		if b.FS.DirSyncs() && !checked {
+			t.Fatalf("%s: the batch's bytes never stood under the other upload's row", tc.batch)
+		}
+		if committed, row, file := committedUnder(t, b, id, tc.other); !committed || row != file || row != sum256("the batch's") {
+			t.Fatalf("%s: row %s, file %s", tc.batch, row, file)
+		}
+	}
+}
+
+// A run's cleanup happens under its locks: an upload that stages the same
+// path, or declares its row again, once the run is done keeps its part and
+// its row.
+func TestARunCleansUpOnlyWhatItStillOwns(t *testing.T) {
+	h, b := newTestAPIBackend(t)
+	id := createShare(t, h, "cleanup")
+	var slug string
+	afterRunCommit = func() {
+		afterRunCommit = nil
+		if _, err := b.FS.Write(id, "z.txt", strings.NewReader("another upload's resume state")); err != nil {
+			t.Fatal(err)
+		}
+		f, err := b.DB.DeclareFile(id, "z.txt", 29)
+		if err != nil {
+			t.Fatal(err)
+		}
+		slug = f.Slug
+	}
+	t.Cleanup(func() { afterRunCommit = nil })
+	order := []string{"x", "x/y.txt", "z.txt"}
+	files := map[string]string{"x": "a file", "x/y.txt": "under a file", "z.txt": "z"}
+	rec := postBatch(t, h, id, testToken, tarOf(t, files, order), "")
+	var out batchOut
+	unmarshal(t, rec, &out)
+	if rec.Code != http.StatusBadRequest || out.Committed != 1 {
+		t.Fatalf("batch → %d %s", rec.Code, rec.Body)
+	}
+	if n, err := b.FS.PartSize(id, "z.txt"); err != nil || n != 29 {
+		t.Fatalf("the other upload's part: %d bytes, %v", n, err)
+	}
+	if f, err := b.DB.File(id, "z.txt"); err != nil || !f.Pending || f.Slug != slug {
+		t.Fatalf("the other upload's row: %+v, %v (slug %s)", f, err, slug)
+	}
+}
+
+// A batch whose directory sync fails commits nothing of its run and leaves
+// each entry's file under its pending row, for the retry to overwrite or the
+// stalled sweep to remove; it never withdraws a row and leaves the file.
+func TestABatchWhoseDirectorySyncFailsLeavesPendingRowsOverItsFiles(t *testing.T) {
+	h, b := newTestAPIBackend(t)
+	if !b.FS.DirSyncs() {
+		t.Skip("this system syncs no directory")
+	}
+	id := createShare(t, h, "unsynced")
+	b.FS.DirSyncFault = func(string) error { return errors.New("directory sync failed") }
+	t.Cleanup(func() { b.FS.DirSyncFault = nil })
+	rec := postBatch(t, h, id, testToken, tarOf(t, map[string]string{"a.txt": "a", "d/b.txt": "b"}, []string{"a.txt", "d/b.txt"}), "")
+	var out batchOut
+	unmarshal(t, rec, &out)
+	if rec.Code == http.StatusOK || out.Committed != 0 {
+		t.Fatalf("batch → %d %s", rec.Code, rec.Body)
+	}
+	for _, rel := range []string{"a.txt", "d/b.txt"} {
+		f, err := b.DB.File(id, rel)
+		if err != nil || !f.Pending {
+			t.Fatalf("%s: %+v, %v; want a pending row over its file", rel, f, err)
+		}
+		if _, err := b.FS.Stat(id, rel); err != nil {
+			t.Fatalf("%s: no file under its pending row: %v", rel, err)
+		}
+	}
+}
+
+func sum256(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }

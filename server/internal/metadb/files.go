@@ -203,16 +203,24 @@ type Declare struct {
 	Size int64
 }
 
+// Declared is one path DeclareFiles declared: the slug of its row, and
+// whether this call inserted it (a pending row of its own).
+type Declared struct {
+	Slug    string
+	Created bool
+}
+
 // DeclareFiles is DeclareFileAs for a run of paths in one transaction, each
-// decided in order as DeclareFileAs decides it alone. created holds, for each
-// path declared, whether this call inserted its pending row; a path refused
-// ends the run there, with err its refusal and the paths before it declared,
-// so len(created) < len(files) exactly when err is set. An error that is no
-// path's (the transaction failing) declares nothing: created is empty.
-func (db *DB) DeclareFiles(shareID string, files []Declare, rights *Rights) (created []bool, err error) {
+// decided in order as DeclareFileAs decides it alone. declared holds, for
+// each path declared, its row's slug and whether this call inserted it; a
+// path refused ends the run there, with err its refusal and the paths
+// before it declared, so len(declared) < len(files) exactly when err is
+// set. An error that is no path's (the transaction failing) declares
+// nothing: declared is empty.
+func (db *DB) DeclareFiles(shareID string, files []Declare, rights *Rights) (declared []Declared, err error) {
 	var refusal error
 	err = db.commit(func(tx *sql.Tx) error {
-		created, refusal = nil, nil
+		declared, refusal = nil, nil
 		h, err := readHead(tx, shareID)
 		if err != nil {
 			return err
@@ -229,9 +237,10 @@ func (db *DB) DeclareFiles(shareID string, files []Declare, rights *Rights) (cre
 				break
 			}
 			var inserted bool
+			var f File
 			err := savepoint(tx, func() error {
 				var err error
-				_, inserted, err = db.declareTx(tx, shareID, d.Path, d.Size, held, rights, room)
+				f, inserted, err = db.declareTx(tx, shareID, d.Path, d.Size, held, rights, room)
 				return err
 			})
 			if errors.Is(err, errSavepoint) {
@@ -241,7 +250,7 @@ func (db *DB) DeclareFiles(shareID string, files []Declare, rights *Rights) (cre
 				refusal = err
 				break
 			}
-			created = append(created, inserted)
+			declared = append(declared, Declared{Slug: f.Slug, Created: inserted})
 			wrote = wrote || inserted
 		}
 		if !wrote {
@@ -252,7 +261,7 @@ func (db *DB) DeclareFiles(shareID string, files []Declare, rights *Rights) (cre
 	if err != nil {
 		return nil, err
 	}
-	return created, refusal
+	return declared, refusal
 }
 
 // declareTx is one path's declaration inside tx: the path takes the share's

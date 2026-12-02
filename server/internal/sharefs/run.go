@@ -1,7 +1,9 @@
 package sharefs
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,73 +13,97 @@ import (
 	"hyperdrop/server/internal/shareid"
 )
 
-// RunEntry is one path of a run CommitRun commits: the part Write or
-// WriteUnsynced staged whole for Rel, and the size its writer promised
-// (Expect; negative skips the check, as Commit's expect does). Written is
-// what WriteUnsynced answered for it, its hash and type taken as they are
-// while the part is still that file; the zero value has the part read as
-// Commit reads it.
+// RunEntry is one path of a run CommitRun commits: the part WriteUnsynced
+// staged whole for Rel, the size its writer promised (Expect; negative
+// skips the check, as Commit's expect does), and what WriteUnsynced
+// answered for it (Written). The run commits that part and no other: a
+// part staged over it since, by another upload of the path, is refused
+// (ErrPartChanged) and left as that upload wrote it. The zero Written has
+// the part, whatever it is, read as Commit reads it.
 type RunEntry struct {
 	Rel     string
 	Expect  int64
 	Written Written
 }
 
-// RunRecord writes the rows of a run whose bytes are in place, one per
-// entry of cs, in order, as Record writes one. It answers how many it wrote,
-// always the first that many of cs, and when that is fewer than all, the
-// refusal of the next.
-type RunRecord func(cs []Committed) (int, error)
+// RunHooks is what CommitRun asks of its caller, each under the run's
+// locks.
+type RunHooks struct {
+	// Committed answers, before any rename, which entries' paths hold a
+	// committed file now. Such an entry commits in a run of its own, as
+	// Commit commits a part replacing a file, so its bytes never stand
+	// under that file's row beside other entries' renames. Nil answers none.
+	Committed func(entries []RunEntry) ([]bool, error)
+	// Record writes the rows of entries, whose bytes cs describe, in order:
+	// it answers how many it wrote, always the first that many, and when
+	// that is fewer than all, the refusal of the next.
+	Record func(entries []RunEntry, cs []Committed) (int, error)
+	// Drop is told each entry that did not commit and whose bytes the run
+	// took back (its own part removed, or its file taken out of files/),
+	// with own the error that stopped the run at that entry (nil for an
+	// entry after it): a pending row its caller declared for it is the
+	// caller's to remove. Nil drops nothing.
+	Drop func(e RunEntry, own error)
+}
 
 // CommitRun commits a run of staged parts into share id as Commit commits
-// each, with the syncs of the whole run done together and before any row:
-// under the locks of every path of the run (each folded on a volume that
+// each, with the syncs of the whole run done together and before any row.
+// Under the locks of every path of the run (each folded on a volume that
 // folds case, taken once per key in sorted order, as WithSwap takes them)
-// and the share's lock shared, it checks each part as Commit does (size,
-// hash, type), syncs every part, runSyncWorkers at a time, renames each into
-// files/ with its parents created and the bytes the path held kept aside,
-// syncs every directory a rename landed in and the parent of every
-// directory it created, then, on a system whose plain sync leaves the bytes
-// in the drive's cache, flushes the drive once (flushesDrive). Only then
-// does record write the rows. A committed row therefore never names bytes
-// that are not on disk; until record has written, the run's bytes are in
-// parts/ or at paths whose rows are pending, which nothing serves.
+// and the share's lock shared, it asks which paths hold a committed file
+// (hooks.Committed) and commits the run in segments, in order: an entry
+// whose path holds a committed file alone, the entries between such
+// entries together. A segment checks each part as Commit does (size, hash,
+// type) and that it is still the part WriteUnsynced wrote, syncs every part,
+// runSyncWorkers at a time, renames each into files/ with its parents
+// created and the bytes the path held kept aside, syncs every directory a
+// rename landed in and the parent of every directory it created, then, on a
+// system whose plain sync leaves the bytes in the drive's cache, flushes the
+// drive once (flushesDrive). Only then does hooks.Record write its rows. A
+// committed row therefore never names bytes that are not on disk; until the
+// rows are written, the bytes are in parts/ or at paths whose rows are
+// pending, which nothing serves.
 //
 // The run stops at the first entry a step refuses (a path named twice, a
-// part missing or of the wrong size, a sync or rename that fails): the
-// entries before it go on to their rows, and the entries from it on are
-// left as they were, a part not yet renamed still staged for the caller to
-// discard. A row record refuses takes its bytes back out, and the bytes
-// its path held back in, as Commit's refused row does, and so do the rows
-// after it, which record never wrote. CommitRun answers the Committed of the
-// entries recorded, in order, and the error of the first entry that did
-// not commit, nil when every one did.
-func (f *FS) CommitRun(id string, entries []RunEntry, record RunRecord) ([]Committed, error) {
+// part missing, of the wrong size or not the one written, a sync or rename
+// that fails): the entries before it keep their rows. A directory sync or
+// the drive's flush that fails writes no row of its segment and answers
+// ErrNotDurable: each of its files stays at its path under its pending row
+// (where the path held a file, that file is put back), and nothing of
+// theirs is dropped. Otherwise every entry that did not commit is taken
+// back while the locks are held, and told to hooks.Drop: a row Record
+// refused takes its bytes back out and the bytes its path held back in, as
+// Commit's refused row does, and an entry not renamed loses its part when
+// it is still the one WriteUnsynced wrote. CommitRun answers the Committed
+// of the entries recorded, in order, and the error of the first entry that
+// did not commit, nil when every one did.
+func (f *FS) CommitRun(id string, entries []RunEntry, hooks RunHooks) ([]Committed, error) {
 	if !shareid.ValidID(id) {
 		return nil, ErrNotFound
 	}
-	var stop error
-	cut := func(i int, err error) {
-		entries, stop = entries[:i], err
+	drop := func(e RunEntry, own error) {
+		if hooks.Drop != nil {
+			hooks.Drop(e, own)
+		}
 	}
+	valid := len(entries)
+	var stop error
 	keys := make([]string, 0, len(entries))
 	seen := make(map[string]bool, len(entries))
 	for i, e := range entries {
 		key := f.pathKey(e.Rel)
 		switch {
 		case !shareid.ValidNewRelPath(e.Rel):
-			cut(i, ErrBadPath)
+			stop = ErrBadPath
 		case seen[key]:
-			cut(i, fmt.Errorf("%w: a run names %q twice", ErrBadRequest, e.Rel))
+			stop = fmt.Errorf("%w: a run names %q twice", ErrBadRequest, e.Rel)
 		}
 		if stop != nil {
+			valid = i
 			break
 		}
 		seen[key] = true
 		keys = append(keys, key)
-	}
-	if len(entries) == 0 {
-		return nil, stop
 	}
 	slices.Sort(keys)
 	for _, k := range keys {
@@ -92,9 +118,68 @@ func (f *FS) CommitRun(id string, entries []RunEntry, record RunRecord) ([]Commi
 		return nil, err
 	}
 	defer root.Close()
+	// takeBack is the cleanup of the entries from i on, none of them
+	// renamed: each loses its own part, and own is the error of entry i.
+	takeBack := func(i int, own error) {
+		for k := i; k < len(entries); k++ {
+			if k < valid {
+				removeOwnPart(root, entries[k])
+			}
+			if k == i {
+				drop(entries[k], own)
+			} else {
+				drop(entries[k], nil)
+			}
+		}
+	}
 
-	cs := make([]Committed, 0, len(entries))
-	for i, e := range entries {
+	held := make([]bool, valid)
+	if hooks.Committed != nil && valid > 0 {
+		h, err := hooks.Committed(entries[:valid])
+		if err != nil {
+			takeBack(0, err)
+			return nil, err
+		}
+		copy(held, h)
+	}
+	var out []Committed
+	for i := 0; i < valid; {
+		j := i + 1
+		for !held[i] && j < valid && !held[j] {
+			j++
+		}
+		cs, err := f.commitSegment(root, entries[i:j], hooks, drop)
+		out = append(out, cs...)
+		if err != nil {
+			// commitSegment settled its own entries; the ones after it
+			// were never touched.
+			takeBack(j, nil)
+			return out, err
+		}
+		i = j
+	}
+	if valid < len(entries) {
+		takeBack(valid, stop)
+		return out, stop
+	}
+	return out, nil
+}
+
+// commitSegment is one segment of CommitRun, its locks held: it commits
+// seg as CommitRun describes and takes back, and tells drop, each of its
+// entries that did not commit, except the files a failed sync leaves at
+// their paths. It answers the Committed of the entries recorded and the
+// error of the first that was not.
+func (f *FS) commitSegment(root *os.Root, seg []RunEntry, hooks RunHooks, drop func(RunEntry, error)) ([]Committed, error) {
+	k := len(seg) // the entries before k go on
+	var stop error
+	cut := func(i int, err error) {
+		if i < k {
+			k, stop = i, err
+		}
+	}
+	cs := make([]Committed, 0, len(seg))
+	for i, e := range seg {
 		// A ranged part is CommitRanged's alone (CommitChecked).
 		if hasRangesSidecar(root, partRel(e.Rel)) {
 			cut(i, ErrNotFound)
@@ -107,26 +192,26 @@ func (f *FS) CommitRun(id string, entries []RunEntry, record RunRecord) ([]Commi
 		}
 		cs = append(cs, c)
 	}
-	if i, err := syncEach(len(entries), func(i int) error {
-		runStep("sync part", entries[i].Rel)
-		return syncWrittenAt(root, partRel(entries[i].Rel))
+	if i, err := syncEach(k, func(i int) error {
+		runStep("sync part", seg[i].Rel)
+		return syncWrittenAt(root, partRel(seg[i].Rel))
 	}); err != nil {
 		cut(i, f.mapDiskErr(err))
 	}
 
-	kept := make([]bool, 0, len(entries))
+	kept := make([]bool, 0, k)
 	var dirs, created []string
 	inDirs := map[string]bool{}
-	for i, e := range entries {
-		runStep("place", e.Rel)
-		made, k, err := f.placePart(root, e.Rel, true, inDirs)
+	for i := 0; i < k; i++ {
+		runStep("place", seg[i].Rel)
+		made, kp, err := f.placePart(root, seg[i].Rel, true, inDirs)
 		created = append(created, made...)
 		if err != nil {
 			cut(i, err)
 			break
 		}
-		kept = append(kept, k)
-		if d := filepath.Dir(fileRel(e.Rel)); !inDirs[d] {
+		kept = append(kept, kp)
+		if d := filepath.Dir(fileRel(seg[i].Rel)); !inDirs[d] {
 			inDirs[d] = true
 			dirs = append(dirs, d)
 		}
@@ -137,64 +222,124 @@ func (f *FS) CommitRun(id string, entries []RunEntry, record RunRecord) ([]Commi
 			dirs = append(dirs, d)
 		}
 	}
-	cs = cs[:len(entries)]
-	// A directory sync that fails leaves whole files either way, as
-	// syncDir's does, so it is not an error.
-	syncEach(len(dirs), func(i int) error {
-		runStep("sync dir", dirs[i])
-		f.syncParent(root, dirs[i], syncWritten)
-		return nil
-	})
-	if flushesDrive && len(entries) > 0 {
-		runStep("flush", "")
-		if err := flushAt(root, fileRel(entries[len(entries)-1].Rel)); err != nil {
-			for i, e := range entries {
-				unplacePart(root, e.Rel, kept[i])
+	cs = cs[:k]
+	notTaken := func(from int) {
+		for i := from; i < len(seg); i++ {
+			removeOwnPart(root, seg[i])
+			if i == from {
+				drop(seg[i], stop)
+			} else {
+				drop(seg[i], nil)
 			}
-			return nil, f.mapDiskErr(err)
 		}
+	}
+	durable := error(nil)
+	if dirSyncs && k > 0 {
+		if _, err := syncEach(len(dirs), func(i int) error {
+			runStep("sync dir", dirs[i])
+			return f.syncParent(root, dirs[i], syncWritten)
+		}); err != nil {
+			durable = err
+		}
+	}
+	if durable == nil && flushesDrive && k > 0 {
+		runStep("flush", "")
+		durable = flushAt(root, fileRel(seg[k-1].Rel))
+	}
+	if durable != nil {
+		// No row: each file stays at its path under its pending row, and
+		// a path that held a file serves that file again, which its row
+		// still describes.
+		for i := 0; i < k; i++ {
+			if kept[i] {
+				unplacePart(root, seg[i].Rel, true)
+			}
+		}
+		notTaken(k)
+		return nil, fmt.Errorf("%w: %w", ErrNotDurable, durable)
 	}
 
 	n := 0
 	var refused error
-	if len(entries) > 0 {
-		n, refused = record(cs)
-		n = max(0, min(n, len(entries)))
+	if k > 0 {
+		n, refused = hooks.Record(seg[:k], cs)
+		n = max(0, min(n, k))
 	}
-	for i, e := range entries {
-		if i < n {
+	for i := 0; i < k; i++ {
+		switch {
+		case i < n:
 			if kept[i] {
-				root.Remove(partRel(e.Rel) + partPrevExt)
+				root.Remove(partRel(seg[i].Rel) + partPrevExt)
 			}
-			continue
+		default:
+			unplacePart(root, seg[i].Rel, kept[i])
+			if i == n {
+				drop(seg[i], refused)
+			} else {
+				drop(seg[i], nil)
+			}
 		}
-		unplacePart(root, e.Rel, kept[i])
 	}
-	if n < len(entries) {
+	if n < k {
 		if refused == nil {
 			refused = fmt.Errorf("%w: the run's rows were not written", ErrBadRequest)
 		}
+		notTaken(k)
 		return cs[:n], refused
 	}
+	notTaken(k)
 	return cs, stop
 }
 
-// runPart is checkPart for a run's entry: a part WriteUnsynced described
-// that is still the same file of the same size is taken as described, with
-// no read of it; any other is read as checkPart reads it.
+// runPart is checkPart for a run's entry. A part WriteUnsynced described
+// that is still that file is taken as described, with no read of it; a part
+// staged over it since is another upload's and refused with ErrPartChanged.
+// An entry with no description has its part read as checkPart reads it.
 func runPart(root *os.Root, e RunEntry) (Committed, error) {
 	w := e.Written
 	if w.part == nil {
 		return checkPart(root, e.Rel, e.Expect)
 	}
 	fi, err := root.Stat(partRel(e.Rel))
-	if err != nil || !os.SameFile(fi, w.part) || fi.Size() != w.Size || !fi.ModTime().Equal(w.part.ModTime()) {
-		return checkPart(root, e.Rel, e.Expect)
+	if errors.Is(err, fs.ErrNotExist) || err == nil && !w.is(fi) {
+		return Committed{}, ErrPartChanged
+	}
+	if err != nil {
+		return Committed{}, err
 	}
 	if e.Expect >= 0 && w.Size != e.Expect {
 		return Committed{}, fmt.Errorf("%w: staged %d bytes, expected %d", ErrBadRequest, w.Size, e.Expect)
 	}
 	return Committed{Size: w.Size, SHA256: w.SHA256, Mime: w.Mime}, nil
+}
+
+// removeOwnPart removes e's staged part and its sidecars when the part is
+// still the one WriteUnsynced described (any part, for an entry with no
+// description), and leaves a part another upload staged over it.
+func removeOwnPart(root *os.Root, e RunEntry) {
+	part := partRel(e.Rel)
+	if e.Written.part != nil {
+		if fi, err := root.Stat(part); err != nil || !e.Written.is(fi) {
+			return
+		}
+	}
+	removePart(root, part)
+}
+
+// DiscardWritten removes the part WriteUnsynced staged for e.Rel, as
+// Discard does, unless another upload has staged over it since.
+func (f *FS) DiscardWritten(id string, e RunEntry) {
+	if !shareid.ValidRelPath(e.Rel) {
+		return
+	}
+	unlock := f.lockPath(id, e.Rel)
+	defer unlock()
+	root, err := f.root(id)
+	if err != nil {
+		return
+	}
+	defer root.Close()
+	removeOwnPart(root, e)
 }
 
 // onRunStep, when set, is told each step of a run as CommitRun takes it, by

@@ -63,6 +63,8 @@ func refusalOf(err error) *refusal {
 			"a publish holds at most "+strconv.Itoa(publishMaxFiles)+" files: commit this one and open another"
 	case errors.Is(err, sharefs.ErrStageCommitting):
 		status, code, msg = http.StatusConflict, "conflict", errPublishCommitted.Error()
+	case errors.Is(err, sharefs.ErrPartChanged):
+		status, code, msg = http.StatusConflict, "conflict", "another upload of this file replaced the bytes staged for it; send it again"
 	case errors.Is(err, sharefs.ErrShareBusy):
 		status, code, msg = http.StatusConflict, "share-busy", "This share is busy right now. Try again in a moment."
 	case errors.Is(err, metadb.ErrQuota):

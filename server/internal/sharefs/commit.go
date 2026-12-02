@@ -60,7 +60,11 @@ func sha256Of(r io.Reader) (string, error) {
 // until the row is written, so a refused row restores it rather than leaving
 // the path with no bytes. A crash between the rename and the row leaves a
 // pending row and a file nothing serves, which the client's retry
-// overwrites and the stalled sweep removes.
+// overwrites and the stalled sweep removes. The rename's directory, and the
+// parent of each directory the commit created, are synced before the row;
+// a sync that fails answers ErrNotDurable with no row written, the file
+// left under its pending row (or the file the path held put back), which
+// the caller must not withdraw.
 //
 // expect is the size the caller was promised, and a part that differs is
 // refused with ErrBadRequest and left staged for the caller to discard, so a
@@ -119,12 +123,16 @@ func (f *FS) commitPart(root *os.Root, rel string, expect int64, check func() er
 		return Committed{}, err
 	}
 	// The row is durable the moment it is written, so the rename must be
-	// first, or a power cut could leave a committed row naming nothing: the
-	// rename with its directory, and every directory the commit created
-	// with its parent.
-	syncDir(root, filepath.Dir(fileRel(rel)))
-	for _, d := range f.createdParents(created) {
-		f.syncParent(root, d, (*os.File).Sync)
+	// durable first, or a power cut could leave a committed row naming
+	// nothing: the rename with its directory, and every directory the
+	// commit created with its parent. A sync that fails writes no row: the
+	// file stays at its path under its pending row, or, where the path held
+	// a file, that file is put back, as its row still describes it.
+	if err := f.syncPlaced(root, rel, created); err != nil {
+		if kept {
+			unplacePart(root, rel, true)
+		}
+		return Committed{}, fmt.Errorf("%w: %w", ErrNotDurable, err)
 	}
 	if record == nil {
 		return c, nil
@@ -215,6 +223,24 @@ func unplacePart(root *os.Root, rel string, kept bool) {
 	root.Remove(prev)
 }
 
+// syncPlaced syncs, with os.File.Sync, the directory rel was renamed into
+// and the parent of every directory in created, and answers the first sync
+// that failed. A system that syncs no directory (dirSyncs) answers nil.
+func (f *FS) syncPlaced(root *os.Root, rel string, created []string) error {
+	if !dirSyncs {
+		return nil
+	}
+	if err := f.syncParent(root, filepath.Dir(fileRel(rel)), (*os.File).Sync); err != nil {
+		return err
+	}
+	for _, d := range f.createdParents(created) {
+		if err := f.syncParent(root, d, (*os.File).Sync); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // mkdirTracked creates dir and its missing parents inside r, as MkdirAll
 // does, and answers the directories it created, outermost first: each is a
 // new entry in its parent, durable only once that parent is synced.
@@ -270,9 +296,17 @@ func (f *FS) createdParents(created []string) []string {
 const sharesParent = "\x00shares"
 
 // syncParent syncs, with sync, one directory createdParents answered: one
-// inside the share's root, or shares/ itself. A failed sync leaves whole
-// files either way, as syncDir's does, so it is not an error.
-func (f *FS) syncParent(root *os.Root, dir string, sync func(*os.File) error) {
+// inside the share's root, or shares/ itself.
+func (f *FS) syncParent(root *os.Root, dir string, sync func(*os.File) error) error {
+	if f.DirSyncFault != nil {
+		name := dir
+		if dir == sharesParent {
+			name = sharesDirName
+		}
+		if err := f.DirSyncFault(name); err != nil {
+			return err
+		}
+	}
 	var d *os.File
 	var err error
 	if dir == sharesParent {
@@ -280,10 +314,14 @@ func (f *FS) syncParent(root *os.Root, dir string, sync func(*os.File) error) {
 	} else {
 		d, err = root.Open(dir)
 	}
-	if err == nil {
-		sync(d)
-		d.Close()
+	if err != nil {
+		return err
 	}
+	err = sync(d)
+	if cerr := d.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }
 
 // keepAside keeps the bytes final holds at prev while a commit replaces

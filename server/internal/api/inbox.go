@@ -298,8 +298,13 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 	// counts against the address, and whatever stayed staged goes with the row.
 	fail := func(err error) {
 		h.limits.inboxFail.allow(addr, time.Now())
-		h.fs.Discard(v.ID, chosen)
-		_ = h.db.RemovePending(v.ID, chosen)
+		// A commit whose sync failed left the file under its pending row,
+		// for the stalled sweep: withdrawing the row would leave a file no
+		// row names.
+		if !errors.Is(err, sharefs.ErrNotDurable) {
+			h.fs.Discard(v.ID, chosen)
+			_ = h.db.RemovePending(v.ID, chosen)
+		}
 		writeInboxRefusal(w, err)
 	}
 	hold, err := h.fs.AdmitAnonymousWrite(v.ID, r.ContentLength)
