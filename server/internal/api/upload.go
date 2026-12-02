@@ -82,12 +82,11 @@ func (h *handler) commitReporting(in metadb.CommitInput, commit func(sharefs.Rec
 		}
 		return metadb.File{}, false, err
 	case err != nil:
-		// A path the filesystem refuses can never commit, so its part is
-		// not resume state and its pending row is one nothing will fill.
-		if errors.Is(err, sharefs.ErrBadPath) {
-			h.fs.Discard(id, rel)
-			_ = h.db.RemovePending(id, rel)
-		}
+		// The part and the pending row stay as they are: the commit has
+		// given up the path's lock, so another upload may stage there now,
+		// and the row may be a manifest's. A path the filesystem refuses
+		// leaves both to the retry, which a removal of what blocks it lets
+		// commit, or to the stalled sweep.
 		return metadb.File{}, false, err
 	}
 	h.prep.forgetFile(id, rel)

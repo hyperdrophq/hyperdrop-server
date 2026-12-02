@@ -245,3 +245,22 @@ func TestARunTellsAReplacementFromItsPartWhateverTheirIdentity(t *testing.T) {
 		}
 	}
 }
+
+// DiscardWritten removes a part only by its write's token: a description
+// with none (a write that failed) removes nothing, whatever stands there.
+func TestDiscardWrittenNeedsItsWritesToken(t *testing.T) {
+	f := openTest(t)
+	stage(t, f, testID, "a.txt", "another upload's")
+	f.DiscardWritten(testID, "a.txt", Written{})
+	if n, err := f.PartSize(testID, "a.txt"); err != nil || n != 16 {
+		t.Fatalf("the part: %d bytes, %v", n, err)
+	}
+	w, err := f.WriteOwned(testID, "a.txt", strings.NewReader("mine"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.DiscardWritten(testID, "a.txt", w)
+	if n, _ := f.PartSize(testID, "a.txt"); n != 0 {
+		t.Fatalf("the write's own part stayed: %d bytes", n)
+	}
+}

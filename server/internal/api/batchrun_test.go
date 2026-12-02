@@ -12,6 +12,7 @@ import (
 	"hyperdrop/server/internal/metadb"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -428,5 +429,69 @@ func TestARunLeavesARowItDidNotDeclare(t *testing.T) {
 	}
 	if f, err := b.DB.File(created.ID, "x/y.txt"); err != nil || !f.Pending || f.Slug != created.Files[0].Slug {
 		t.Fatalf("the manifest's row: %+v, %v", f, err)
+	}
+}
+
+// A ranged upload to a path the filesystem refuses (a stored file stands
+// where its folder would be) leaves its part and the path's pending row,
+// a manifest's slug included, for the retry or the stalled sweep: the
+// cleanup would run after the path's lock is gone.
+func TestARangedUploadToARefusedPathLeavesItsPartAndRow(t *testing.T) {
+	h, b := newTestAPIBackend(t)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"blocked","files":[{"path":"x/y.txt","size":5}]}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create → %d %s", rec.Code, rec.Body)
+	}
+	var created struct {
+		ID    string
+		Files []struct{ Path, Slug string }
+	}
+	unmarshal(t, rec, &created)
+	uploadEcho(t, h, created.ID, "x", "a file")
+	if rec := doReq(t, h, "PUT", "/api/shares/"+created.ID+"/files/x/y.txt", testToken, "under"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("x/y.txt → %d %s", rec.Code, rec.Body)
+	}
+	if f, err := b.DB.File(created.ID, "x/y.txt"); err != nil || !f.Pending || f.Slug != created.Files[0].Slug {
+		t.Fatalf("the manifest's row: %+v, %v", f, err)
+	}
+	if n, err := b.FS.PartSize(created.ID, "x/y.txt"); err != nil || n != 5 {
+		t.Fatalf("the part: %d bytes, %v", n, err)
+	}
+}
+
+// brokenBody yields some bytes, then an error, as a sender whose
+// connection breaks does.
+type brokenBody struct{ sent bool }
+
+func (b *brokenBody) Read(p []byte) (int, error) {
+	if b.sent {
+		return 0, errors.New("connection reset")
+	}
+	b.sent = true
+	return copy(p, "half"), nil
+}
+
+// An inbox upload whose write fails removes nothing at its path: the write
+// removed its own part, and a part another upload staged there since is
+// that upload's.
+func TestAFailedInboxWriteLeavesAnotherUploadsPart(t *testing.T) {
+	h, b := newTestAPIBackend(t)
+	id := createInbox(t, h, `{"name":"in","receive":true}`)
+	afterInboxWrite = func() {
+		afterInboxWrite = nil
+		if _, err := b.FS.Write(id, "a.txt", strings.NewReader("other")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { afterInboxWrite = nil })
+	req := httptest.NewRequest("PUT", "/receive/"+id+"/files/a.txt", &brokenBody{})
+	req.ContentLength = 20
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code < 400 {
+		t.Fatalf("a broken upload → %d %s", rec.Code, rec.Body)
+	}
+	if n, err := b.FS.PartSize(id, "a.txt"); err != nil || n != 5 {
+		t.Fatalf("the other upload's part: %d bytes, %v", n, err)
 	}
 }

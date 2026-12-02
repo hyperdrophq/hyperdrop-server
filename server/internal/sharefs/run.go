@@ -319,19 +319,21 @@ func runPart(root *os.Root, e RunEntry) (Committed, error) {
 }
 
 // removeOwnPart removes e's staged part and its sidecars when e's write
-// still owns it (any part, for an entry with no description), and leaves
-// a part another upload staged over it.
+// still owns it, and leaves any other: a part another upload staged over
+// it, and whatever stands at the path of an entry with no token (a write
+// that failed has removed its own part already).
 func removeOwnPart(root *os.Root, e RunEntry) {
 	part := partRel(e.Rel)
-	if e.Written.token != "" && !e.Written.owns(root, part) {
+	if !e.Written.owns(root, part) {
 		return
 	}
 	removePart(root, part)
 }
 
 // DiscardWritten removes the part a WriteOwned or WriteUnsynced write
-// staged for rel, as Discard does, unless another upload has staged over
-// it since.
+// staged for rel, as Discard does, while that write still owns it: w must
+// carry its write's token, so the zero Written of a write that failed
+// removes nothing.
 func (f *FS) DiscardWritten(id, rel string, w Written) {
 	if !shareid.ValidRelPath(rel) {
 		return

@@ -320,6 +320,9 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	written, err = h.fs.WriteOwned(v.ID, chosen, up.Reader(hold.Reader(http.MaxBytesReader(w, io.NopCloser(body), r.ContentLength))))
+	if afterInboxWrite != nil {
+		afterInboxWrite()
+	}
 	if err == nil && written.Size != r.ContentLength {
 		err = fmt.Errorf("%w: body shorter than Content-Length", sharefs.ErrBadRequest)
 	}

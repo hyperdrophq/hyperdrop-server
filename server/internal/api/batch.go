@@ -265,8 +265,9 @@ func (h *handler) commitBatchEntry(u metadb.User, v shareView, a shareAccess, hd
 var beforeRunCommit, afterRunCommit func()
 
 // afterEntryWrite, when set, runs between a batch entry's write and its
-// commit on its own (commitBatchEntry).
-var afterEntryWrite func()
+// commit on its own (commitBatchEntry); afterInboxWrite between an inbox
+// upload's write and its commit or cleanup.
+var afterEntryWrite, afterInboxWrite func()
 
 // batchRun is a batch's entries staged and not yet committed: paths new or
 // pending in the share, each part written whole and not yet synced, in the
