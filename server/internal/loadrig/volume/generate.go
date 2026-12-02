@@ -763,7 +763,9 @@ func (w *writer) finish() error {
 		return fmt.Errorf("the checkpoint of the database's log did not finish: %d of %d frames copied", checkpointed, logFrames)
 	}
 	w.close()
-	f, err := os.Open(filepath.Join(w.dir, metadb.FileName))
+	// Opened for writing: Windows flushes a file only through a handle
+	// that may write it.
+	f, err := os.OpenFile(filepath.Join(w.dir, metadb.FileName), os.O_RDWR, 0)
 	if err != nil {
 		return err
 	}
