@@ -64,7 +64,7 @@ const (
 	// clientManifestFiles is core/api's manifestMaxFiles: the most files the
 	// desktop client lists in a create's manifest. A larger selection is
 	// created with no manifest and its files join the share as they commit.
-	clientManifestFiles = 2000
+	clientManifestFiles = 10000
 	// clientBatchFiles is core/api's batchMaxFiles: how many small files the
 	// desktop client sends in one tar request to the batch route.
 	clientBatchFiles = 500
@@ -84,13 +84,13 @@ func windowOp(prefix string, f int) string {
 var uploadScenario = Scenario{
 	Name: "upload",
 	About: "Uploading into a big share, as one account without a quota, with 1 KiB files. The desktop client " +
-		"creates a share for a folder of more than 2,000 files with the upload size reserved and no manifest " +
+		"creates a share for a folder of more than 10,000 files with the upload size reserved and no manifest " +
 		"(core/api/shares.go), so its files join the share as they commit; it is filled through the per-file " +
 		"upload route, one file after another, to the file cap (below scale 1, to the cap times the scale and " +
 		"at least 300), the cost reported per 1,000 files so its growth with the share's size is one table; at " +
 		"the cap, one file more. The client itself sends files under 8 MiB in tar batches of 500, so a second " +
 		"share is filled to the same size through the batch route. A third share is created with a manifest of " +
-		"2,000 files (the most the client lists, scaled like the fill) and its pending files completed one PUT " +
+		"10,000 files (the most the client lists, scaled like the fill) and its pending files completed one PUT " +
 		"each. Then 16 clients create one-file shares for 20 s, each moving to the next account every round: on a " +
 		"volume of few accounts the create limit (100 at once, 600 an hour per account) refuses some, on one of " +
 		"thousands no account reaches it. The shares stay in the volume.",
