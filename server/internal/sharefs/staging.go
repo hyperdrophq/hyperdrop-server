@@ -1,9 +1,11 @@
 package sharefs
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"hash"
@@ -11,10 +13,12 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"hyperdrop/server/internal/mimetype"
 	"hyperdrop/server/internal/shareid"
 )
 
@@ -72,8 +76,13 @@ func (f *FS) stagePart(id string, p partAt) (*os.Root, *os.File, error) {
 // copyToFile copies src into f, then syncs and closes it, mapping ENOSPC to
 // ErrDiskFull. Callers decide the part's fate on error.
 func (f *FS) copyToFile(dst *os.File, src io.Reader) (int64, error) {
+	return f.copyInto(dst, src, true)
+}
+
+// copyInto is copyToFile, syncing dst only when durable is set.
+func (f *FS) copyInto(dst *os.File, src io.Reader, durable bool) (int64, error) {
 	n, err := CopyBuffer(dst, src)
-	if err == nil {
+	if err == nil && durable {
 		err = dst.Sync()
 	}
 	if closeErr := dst.Close(); err == nil {
@@ -113,25 +122,74 @@ func uploadable(rel string) bool {
 // inode, the digest sidecar's write fails harmlessly and the Commit that
 // follows answers ErrNotFound through root.
 func (f *FS) Write(id, rel string, r io.Reader) (int64, error) {
+	st, err := f.write(id, rel, r, true)
+	return st.Size, err
+}
+
+// Written is what WriteUnsynced staged: the part's size, the hash and type of
+// the bytes it copied, and the part file itself, by which CommitRun knows
+// the part is still the one these describe.
+type Written struct {
+	Size   int64
+	SHA256 string
+	Mime   string
+	part   os.FileInfo
+}
+
+// WriteUnsynced is Write without the sync: the part's bytes may still be in
+// memory only when it returns. It stages a part for CommitRun, which syncs
+// every part of a run at once before any of them is renamed into files/,
+// and answers what it staged rather than leaving the digest sidecar.
+func (f *FS) WriteUnsynced(id, rel string, r io.Reader) (Written, error) {
+	return f.write(id, rel, r, false)
+}
+
+// write is Write, syncing the part and leaving its digest sidecar when
+// durable is set, and otherwise answering its hash, type and file instead.
+func (f *FS) write(id, rel string, r io.Reader, durable bool) (Written, error) {
 	if !uploadable(rel) {
-		return 0, ErrBadPath
+		return Written{}, ErrBadPath
 	}
 	unlock := f.lockPath(id, rel)
 	defer unlock()
 	p := plainPart(rel)
 	root, dst, err := f.stagePart(id, p)
 	if err != nil {
-		return 0, err
+		return Written{}, err
 	}
 	defer root.Close()
 	h := sha256.New()
-	n, err := f.copyToFile(dst, io.TeeReader(f.landing(id, r), h))
+	head := headWriter{max: sniffLen}
+	n, err := f.copyInto(dst, io.TeeReader(f.landing(id, r), io.MultiWriter(h, &head)), durable)
 	if err != nil {
 		removePart(root, p.path)
-		return 0, err
+		return Written{}, err
 	}
-	savePartDigest(root, p.path, h, n)
-	return n, nil
+	if durable {
+		savePartDigest(root, p.path, h, n)
+		return Written{Size: n}, nil
+	}
+	st := Written{Size: n, SHA256: hex.EncodeToString(h.Sum(nil)),
+		Mime: mimetype.Detect(bytes.NewReader(head.b), path.Base(rel))}
+	st.part, _ = root.Stat(p.path)
+	return st, nil
+}
+
+// sniffLen is how much of a part's head its type is sniffed from
+// (mimetype.Detect reads no further).
+const sniffLen = 512
+
+// headWriter keeps the first max bytes written to it.
+type headWriter struct {
+	b   []byte
+	max int
+}
+
+func (w *headWriter) Write(p []byte) (int, error) {
+	if room := w.max - len(w.b); room > 0 {
+		w.b = append(w.b, p[:min(room, len(p))]...)
+	}
+	return len(p), nil
 }
 
 // PartSize reports how many bytes of rel's upload are staged, 0 when none:

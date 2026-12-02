@@ -8,6 +8,8 @@ import (
 	"net/http"
 
 	"hyperdrop/server/internal/metadb"
+	"hyperdrop/server/internal/sharefs"
+	"hyperdrop/server/internal/shareid"
 )
 
 // Batched upload: many small files in ONE request, as a tar stream.
@@ -38,9 +40,10 @@ const (
 )
 
 // uploadBatch unpacks a tar stream into the share, committing each entry
-// exactly as a single-file PUT would (same staging and commit path → same
-// hashing, dedup, slug minting, quota re-check, and for a grantee the same
-// path rule). With ?publish=<pid> each entry is staged into that open
+// as a single-file PUT would (same staging and commit checks → same
+// hashing, slug minting, quota re-check, and for a grantee the same path
+// rule), the entries new or pending in the share committed together as a
+// run (commitRun). With ?publish=<pid> each entry is staged into that open
 // publish instead (uploadBatchStaged). Every room and admission names the
 // share's owner.
 func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
@@ -84,90 +87,265 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 		writeBatchResult(w, committed, err)
 	}
 	var total int64
+	add := func(f metadb.File) {
+		total += f.Size
+		committed = append(committed, toFileOut(fileView{File: f}))
+	}
+	// The entries whose paths are new or pending wait in a run and commit
+	// together (commitRun): their parts are staged unsynced, and the run's
+	// syncs all come before its rows. The run is committed before anything
+	// else commits and before the batch answers, so the files committed are
+	// always the stream's first ones, up to the first entry refused.
+	run := &batchRun{}
+	flush := func() error {
+		files, err := h.commitRun(v.ID, a, run)
+		for _, f := range files {
+			add(f)
+		}
+		return err
+	}
+	// stop answers the batch with err, the refusal of the entry after the
+	// run, unless the run itself stops first.
+	stop := func(err error) {
+		if ferr := flush(); ferr != nil {
+			err = ferr
+		}
+		answer(err)
+	}
 	batch := batchReader{tr: tr, meter: meter}
-	spell := func(name string) string { return h.spelled(v.ID, relPath(name), "") }
 	for {
-		hdr, err := batch.next(spell, len(committed), total)
+		hdr, err := batch.next(relPath, len(committed)+len(run.entries), total+run.bytes)
 		if err != nil {
 			// A truncated stream (client died mid-batch) lands here too:
 			// report what landed so the caller knows what not to resend.
-			answer(quotaFor(a, err))
+			stop(quotaFor(a, err))
 			return
 		}
 		if hdr == nil {
 			break
 		}
+		// A path the run already holds (or, on a volume that folds case,
+		// one folding onto it) is the later entry replacing the earlier:
+		// the earlier commits first, and the later is spelled as the share
+		// now holds it.
+		if run.holds(h.fs, hdr.Name) {
+			if err := flush(); err != nil {
+				answer(err)
+				return
+			}
+		}
+		hdr.Name = h.spelled(v.ID, hdr.Name, "")
 		// A batched file takes the source's name rule exactly as a single
 		// PUT does: a name the source already serves is refused, and the
 		// files before it stay committed.
 		if err := h.sourceNameRefusal(v, hdr.Name); err != nil {
-			answer(entryRefusal(hdr.Name, quotaFor(a, err)))
+			stop(entryRefusal(hdr.Name, quotaFor(a, err)))
 			return
 		}
 		if err := textShareRefusal(v, hdr.Name, false); err != nil {
-			answer(entryRefusal(hdr.Name, quotaFor(a, err)))
+			stop(entryRefusal(hdr.Name, quotaFor(a, err)))
 			return
 		}
 		if err := h.pathRefusal(a, v.ID, hdr.Name); err != nil {
-			answer(entryRefusal(hdr.Name, quotaFor(a, err)))
+			stop(entryRefusal(hdr.Name, quotaFor(a, err)))
 			return
 		}
-		// The same admission, staging and commit the single-file PUT makes,
-		// so a batched file is indistinguishable from an individually
-		// uploaded one. The entry is not resumable: one body, one part, one
-		// commit.
-		hold, err := h.admitBytes(u, v.ID, hdr.Name, hdr.Size)
+		held, err := h.db.File(v.ID, hdr.Name)
+		if err != nil && !errors.Is(err, metadb.ErrNotFound) {
+			stop(entryRefusal(hdr.Name, err))
+			return
+		}
+		// An entry replacing a committed file commits on its own, as a
+		// single PUT does, its bytes synced before its rename: in a run, a
+		// crash would leave its new bytes under the old row's size and hash
+		// until the run's rows were written. So does every entry of a text
+		// share, whose one file each entry is checked against.
+		if v.Text || err == nil && !held.Pending {
+			if err := flush(); err != nil {
+				answer(err)
+				return
+			}
+			f, err := h.commitBatchEntry(u, v, a, hdr, tr)
+			if err != nil {
+				answer(err)
+				return
+			}
+			add(f)
+			// v.Files is a snapshot taken before the loop started: a text
+			// share holding no file yet would otherwise pass
+			// textShareRefusal on every entry, this batch's own earlier
+			// commits never being reflected in it. Folding each commit back
+			// in is what makes a second, distinct path in the SAME batch
+			// refuse against the one this batch already gave the share.
+			if v.Text {
+				v.Files = []fileView{{File: f}}
+			}
+			continue
+		}
+		// The same admission the single-file PUT makes, the run's entries
+		// counted as committed; the hold ends once the bytes have landed.
+		hold, err := h.admitAhead(u, v.ID, hdr.Name, hdr.Size, run.bytes, len(run.entries))
 		if err != nil {
-			answer(entryRefusal(hdr.Name, quotaFor(a, err)))
+			stop(entryRefusal(hdr.Name, quotaFor(a, err)))
 			return
 		}
-		// A row this entry declares is this entry's to withdraw if its
-		// bytes never land: a stream that dies must leave no entry nothing
-		// will ever fill. Its one-shot part goes with it.
-		withdraw, err := h.declareOwn(v.ID, hdr.Name, hdr.Size, a.commitRights())
-		if err != nil {
-			hold.Release()
-			answer(entryRefusal(hdr.Name, quotaFor(a, err)))
-			return
-		}
-		// The hold ends once the bytes have landed: the commit only renames.
-		n, err := h.fs.Write(v.ID, hdr.Name, hold.Reader(io.LimitReader(tarBody{tr}, hdr.Size)))
+		written, err := h.fs.WriteUnsynced(v.ID, hdr.Name, hold.Reader(io.LimitReader(tarBody{tr}, hdr.Size)))
 		hold.Release()
-		if err == nil && n != hdr.Size {
+		if err == nil && written.Size != hdr.Size {
 			h.fs.Discard(v.ID, hdr.Name)
-			withdraw()
-			answer(refuse(http.StatusBadRequest, "",
-				hdr.Name+": batch entry shorter than its header"))
+			stop(refuse(http.StatusBadRequest, "", hdr.Name+": batch entry shorter than its header"))
 			return
 		}
 		if err != nil {
-			withdraw()
-			answer(entryRefusal(hdr.Name, quotaFor(a, err)))
+			stop(entryRefusal(hdr.Name, quotaFor(a, err)))
 			return
 		}
-		f, err := h.commitUpload(metadb.CommitInput{ShareID: v.ID, Path: hdr.Name, Rights: a.commitRights()}, hdr.Size)
-		if err != nil {
-			h.fs.Discard(v.ID, hdr.Name)
-			withdraw()
-			answer(entryRefusal(hdr.Name, quotaFor(a, err)))
-			return
-		}
-		total += f.Size
-		committed = append(committed, toFileOut(fileView{File: f}))
-		// v.Files is a snapshot taken before the loop started: a text share
-		// holding no file yet would otherwise pass textShareRefusal on every
-		// entry, this batch's own earlier commits never being reflected in
-		// it. Folding each commit back in is what makes a second, distinct
-		// path in the SAME batch refuse against the one this batch already
-		// gave the share.
-		if v.Text {
-			v.Files = []fileView{{File: f}}
-		}
+		run.add(h.fs, hdr.Name, written)
+	}
+	if err := flush(); err != nil {
+		answer(err)
+		return
 	}
 	// One line per batch (not per file): low volume, and it's the only way an
 	// operator can tell batched uploads from per-file ones in the logs.
 	log.Printf("batch: share %s committed %d files, %d bytes", v.ID, len(committed), total)
 	answer(nil)
+}
+
+// commitBatchEntry commits one batch entry on its own, through the same
+// admission, staging and commit the single-file PUT makes, so it is
+// indistinguishable from an individually uploaded file: its row declared
+// before its first byte, its part synced, renamed and its row written. The
+// entry is not resumable: one body, one part, one commit. The error is the
+// batch's answer for the entry.
+func (h *handler) commitBatchEntry(u metadb.User, v shareView, a shareAccess, hdr *tar.Header, tr *tar.Reader) (metadb.File, error) {
+	hold, err := h.admitBytes(u, v.ID, hdr.Name, hdr.Size)
+	if err != nil {
+		return metadb.File{}, entryRefusal(hdr.Name, quotaFor(a, err))
+	}
+	// A row this entry declares is this entry's to withdraw if its bytes
+	// never land: a stream that dies must leave no entry nothing will ever
+	// fill. Its one-shot part goes with it.
+	withdraw, err := h.declareOwn(v.ID, hdr.Name, hdr.Size, a.commitRights())
+	if err != nil {
+		hold.Release()
+		return metadb.File{}, entryRefusal(hdr.Name, quotaFor(a, err))
+	}
+	n, err := h.fs.Write(v.ID, hdr.Name, hold.Reader(io.LimitReader(tarBody{tr}, hdr.Size)))
+	hold.Release()
+	if err == nil && n != hdr.Size {
+		h.fs.Discard(v.ID, hdr.Name)
+		withdraw()
+		return metadb.File{}, refuse(http.StatusBadRequest, "", hdr.Name+": batch entry shorter than its header")
+	}
+	if err != nil {
+		withdraw()
+		return metadb.File{}, entryRefusal(hdr.Name, quotaFor(a, err))
+	}
+	f, err := h.commitUpload(metadb.CommitInput{ShareID: v.ID, Path: hdr.Name, Rights: a.commitRights()}, hdr.Size)
+	if err != nil {
+		h.fs.Discard(v.ID, hdr.Name)
+		withdraw()
+		return metadb.File{}, entryRefusal(hdr.Name, quotaFor(a, err))
+	}
+	return f, nil
+}
+
+// batchRun is a batch's entries staged and not yet committed: paths new or
+// pending in the share, each part written whole and not yet synced, in the
+// stream's order, every path once (by its lock's key).
+type batchRun struct {
+	entries []sharefs.RunEntry
+	keys    map[string]bool
+	bytes   int64
+}
+
+// runKey is the name rel's path lock goes by in fs: folded on a volume that
+// folds case.
+func runKey(fs *sharefs.FS, rel string) string {
+	if fs.FoldsCase() {
+		return shareid.FoldPath(rel)
+	}
+	return rel
+}
+
+// holds reports whether the run holds rel, or a path one lock with it.
+func (r *batchRun) holds(fs *sharefs.FS, rel string) bool { return r.keys[runKey(fs, rel)] }
+
+// add appends rel's part, staged as w describes, to the run.
+func (r *batchRun) add(fs *sharefs.FS, rel string, w sharefs.Written) {
+	if r.keys == nil {
+		r.keys = map[string]bool{}
+	}
+	r.keys[runKey(fs, rel)] = true
+	r.entries = append(r.entries, sharefs.RunEntry{Rel: rel, Expect: w.Size, Written: w})
+	r.bytes += w.Size
+}
+
+// commitRun commits the run's entries into share id and empties the run:
+// their pending rows declared in one transaction (metadb.DeclareFiles),
+// their bytes synced and placed together (sharefs.CommitRun), then their
+// rows written in one transaction (metadb.CommitUploads). It answers the
+// files committed, the run's first ones, and when that is not every entry
+// the refusal of the first that did not commit, as the batch answers it.
+// Every entry after the committed ones loses its part, and the pending row
+// this run declared for it, as a single entry that fails does.
+func (h *handler) commitRun(id string, a shareAccess, run *batchRun) ([]metadb.File, error) {
+	entries := run.entries
+	*run = batchRun{}
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	rights := a.commitRights()
+	decl := make([]metadb.Declare, len(entries))
+	for i, e := range entries {
+		decl[i] = metadb.Declare{Path: e.Rel, Size: e.Expect}
+	}
+	created, err := h.db.DeclareFiles(id, decl, rights)
+	declared := entries[:len(created)]
+	var files []metadb.File
+	cs, cerr := h.fs.CommitRun(id, declared, func(cs []sharefs.Committed) (int, error) {
+		ins := make([]metadb.CommitInput, len(cs))
+		for i, c := range cs {
+			ins[i] = metadb.CommitInput{ShareID: id, Path: declared[i].Rel, Size: c.Size, SHA256: c.SHA256, Mime: c.Mime, Rights: rights}
+		}
+		var err error
+		files, _, err = h.db.CommitUploads(ins)
+		return len(files), err
+	})
+	n := len(cs)
+	files = files[:n]
+	for i := range files {
+		h.prep.forgetFile(id, entries[i].Rel)
+	}
+	if n < len(declared) {
+		err = cerr
+	}
+	if n == len(entries) {
+		return files, nil
+	}
+	if err == nil {
+		err = errors.New("the batch's files were not committed")
+	}
+	for i := n; i < len(entries); i++ {
+		rel := entries[i].Rel
+		h.fs.Discard(id, rel)
+		// A path the filesystem refuses can never commit, so its pending
+		// row is one nothing will fill, whoever declared it.
+		if i < len(created) && created[i] || i == n && errors.Is(err, sharefs.ErrBadPath) {
+			_ = h.db.RemovePending(id, rel)
+		}
+		// A committed row whose bytes went with a refused commit goes too:
+		// a link must never serve a path whose file is gone.
+		if i < len(declared) {
+			if before, ferr := h.db.File(id, rel); ferr == nil && !before.Pending {
+				if _, serr := h.fs.Stat(id, rel); errors.Is(serr, sharefs.ErrNotFound) {
+					_, _, _ = h.db.RemoveFiles(id, []string{rel})
+				}
+			}
+		}
+	}
+	return files, entryRefusal(entries[n].Rel, quotaFor(a, err))
 }
 
 // uploadBatchStaged stages each regular entry of tr into publish pid as the

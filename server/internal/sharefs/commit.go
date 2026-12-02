@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"hyperdrop/server/internal/mimetype"
@@ -104,6 +105,44 @@ var linkFile = func(r *os.Root, oldname, newname string) error { return r.Link(o
 // commitPart is Commit's work on an open root, with the path locked
 // exclusively by the caller. check, when set, runs before the rename.
 func (f *FS) commitPart(root *os.Root, rel string, expect int64, check func() error, record Record) (Committed, error) {
+	c, err := checkPart(root, rel, expect)
+	if err != nil {
+		return Committed{}, err
+	}
+	if check != nil {
+		if err := check(); err != nil {
+			return Committed{}, err
+		}
+	}
+	created, kept, err := f.placePart(root, rel, record != nil, nil)
+	if err != nil {
+		return Committed{}, err
+	}
+	// The row is durable the moment it is written, so the rename must be
+	// first, or a power cut could leave a committed row naming nothing: the
+	// rename with its directory, and every directory the commit created
+	// with its parent.
+	syncDir(root, filepath.Dir(fileRel(rel)))
+	for _, d := range f.createdParents(created) {
+		f.syncParent(root, d, (*os.File).Sync)
+	}
+	if record == nil {
+		return c, nil
+	}
+	if err := record(c); err != nil {
+		unplacePart(root, rel, kept)
+		return Committed{}, err
+	}
+	root.Remove(partRel(rel) + partPrevExt)
+	return c, nil
+}
+
+// checkPart reads what rel's whole staged part is, for its row: its size,
+// held to expect (negative for no check) with ErrBadRequest; its hash, from
+// the digest sidecar when that covers the whole part and from one read of
+// the part otherwise; and its type, sniffed from the part. ErrNotFound when
+// no part is staged.
+func checkPart(root *os.Root, rel string, expect int64) (Committed, error) {
 	part := partRel(rel)
 	fi, err := root.Stat(part)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -127,19 +166,27 @@ func (f *FS) commitPart(root *os.Root, rel string, expect int64, check func() er
 	}
 	c.Mime = mimetype.Detect(src, path.Base(rel))
 	src.Close()
-	if check != nil {
-		if err := check(); err != nil {
-			return Committed{}, err
+	return c, nil
+}
+
+// placePart renames rel's staged part into files/, its parents created
+// (created, outermost first), and removes the part's sidecars. With keep set
+// the bytes the path held stay beside it (keepAside; kept reports them) for
+// unplacePart to restore, or for the caller to drop once its row is written.
+// A rename that fails puts the path back as it was. A directory dirs holds
+// is taken as standing already, as a run's earlier renames left it.
+func (f *FS) placePart(root *os.Root, rel string, keep bool, dirs map[string]bool) (created []string, kept bool, err error) {
+	part := partRel(rel)
+	final := fileRel(rel)
+	if dir := filepath.Dir(final); !dirs[dir] {
+		if created, err = mkdirTracked(root, dir); err != nil {
+			return created, false, f.mapDiskErr(pathErr(err))
 		}
 	}
-	final := fileRel(rel)
-	if err := root.MkdirAll(filepath.Dir(final), 0o700); err != nil {
-		return Committed{}, f.mapDiskErr(pathErr(err))
-	}
 	prev := part + partPrevExt
-	kept, movedAside, err := keepAside(root, final, prev, record != nil)
+	kept, movedAside, err := keepAside(root, final, prev, keep)
 	if err != nil {
-		return Committed{}, f.mapDiskErr(err)
+		return created, false, f.mapDiskErr(err)
 	}
 	if err := root.Rename(part, final); err != nil {
 		if movedAside {
@@ -147,27 +194,96 @@ func (f *FS) commitPart(root *os.Root, rel string, expect int64, check func() er
 		} else {
 			root.Remove(prev)
 		}
-		return Committed{}, f.mapDiskErr(pathErr(err))
+		return created, false, f.mapDiskErr(pathErr(err))
 	}
-	// The row is durable the moment it is written, so the rename must be
-	// first, or a power cut could leave a committed row naming nothing.
-	syncDir(root, filepath.Dir(final))
 	root.Remove(part + partHashExt)
 	root.Remove(part + partSessionExt)
 	root.Remove(part + partRangesExt)
-	if record == nil {
-		return c, nil
-	}
-	if err := record(c); err != nil {
-		if !kept || root.Rename(prev, final) != nil {
-			root.Remove(final)
-			pruneEmptyParents(root, rel)
-		}
-		root.Remove(prev)
-		return Committed{}, err
+	return created, kept, nil
+}
+
+// unplacePart takes back a placed part whose row was refused: the bytes
+// the path held before go back when they were kept, and otherwise the path
+// is left with no file and its emptied parents pruned.
+func unplacePart(root *os.Root, rel string, kept bool) {
+	final := fileRel(rel)
+	prev := partRel(rel) + partPrevExt
+	if !kept || root.Rename(prev, final) != nil {
+		root.Remove(final)
+		pruneEmptyParents(root, rel)
 	}
 	root.Remove(prev)
-	return c, nil
+}
+
+// mkdirTracked creates dir and its missing parents inside r, as MkdirAll
+// does, and answers the directories it created, outermost first: each is a
+// new entry in its parent, durable only once that parent is synced.
+func mkdirTracked(r *os.Root, dir string) ([]string, error) {
+	if fi, err := r.Stat(dir); err == nil && fi.IsDir() {
+		return nil, nil
+	}
+	var created []string
+	cur := ""
+	for _, seg := range strings.Split(filepath.ToSlash(dir), "/") {
+		cur = filepath.Join(cur, seg)
+		err := r.Mkdir(cur, 0o700)
+		switch {
+		case err == nil:
+			created = append(created, cur)
+		case errors.Is(err, fs.ErrExist):
+			if fi, serr := r.Stat(cur); serr != nil || !fi.IsDir() {
+				return created, &fs.PathError{Op: "mkdir", Path: cur, Err: syscall.ENOTDIR}
+			}
+		default:
+			return created, err
+		}
+	}
+	return created, nil
+}
+
+// createdParents is the directories whose entries the directories in
+// created were made in, each once: a share root's "." for files/ itself,
+// and shares/ (as sharesParent) for the share's own directory, which the
+// first upload made and which is durable from the commit that first
+// creates files/ in it.
+func (f *FS) createdParents(created []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, d := range created {
+		p := filepath.Dir(d)
+		if d == filesDirName {
+			if !seen[sharesParent] {
+				seen[sharesParent] = true
+				out = append(out, sharesParent)
+			}
+		}
+		if !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// sharesParent names, among the directories createdParents answers, the
+// shares/ directory outside every share's root.
+const sharesParent = "\x00shares"
+
+// syncParent syncs, with sync, one directory createdParents answered: one
+// inside the share's root, or shares/ itself. A failed sync leaves whole
+// files either way, as syncDir's does, so it is not an error.
+func (f *FS) syncParent(root *os.Root, dir string, sync func(*os.File) error) {
+	var d *os.File
+	var err error
+	if dir == sharesParent {
+		d, err = os.Open(filepath.Join(f.dataDir, sharesDirName))
+	} else {
+		d, err = root.Open(dir)
+	}
+	if err == nil {
+		sync(d)
+		d.Close()
+	}
 }
 
 // keepAside keeps the bytes final holds at prev while a commit replaces

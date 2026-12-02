@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -334,5 +336,139 @@ func TestAPublishLeavesOnlyWhatThePreviousReleaseReads(t *testing.T) {
 	}
 	if err := f.RemoveShare(testID); err != nil || exists(shareDir(f, testID)) {
 		t.Fatalf("the share with an open publish was not removed: %v", err)
+	}
+}
+
+// stageRun stages each of files whole, unsynced, as a batch's run does, and
+// answers the run's entries in the order given.
+func stageRun(t *testing.T, f *FS, files [][2]string) []RunEntry {
+	t.Helper()
+	var entries []RunEntry
+	for _, fl := range files {
+		w, err := f.WriteUnsynced(testID, fl[0], strings.NewReader(fl[1]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries = append(entries, RunEntry{Rel: fl[0], Expect: int64(len(fl[1])), Written: w})
+	}
+	return entries
+}
+
+// watchRun records the steps of every run while the test runs.
+func watchRun(t *testing.T) func() []string {
+	t.Helper()
+	var mu sync.Mutex
+	var steps []string
+	onRunStep = func(step, name string) {
+		mu.Lock()
+		steps = append(steps, step+" "+filepath.ToSlash(name))
+		mu.Unlock()
+	}
+	t.Cleanup(func() { onRunStep = nil })
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), steps...)
+	}
+}
+
+// Batch commit: every part synced, then every rename, then every directory
+// a rename landed in or one the run created was made in synced, then (where
+// a plain sync leaves the bytes in the drive's cache) one flush of the
+// drive, and only then the rows. A committed row therefore never names
+// bytes that are not on disk.
+func TestARunSyncsEveryPartAndDirectoryBeforeItsRows(t *testing.T) {
+	f := openTest(t)
+	steps := watchRun(t)
+	entries := stageRun(t, f, [][2]string{{"a/one.txt", "1"}, {"a/two.txt", "22"}, {"b/c/three.txt", "333"}})
+	var atRecord []string
+	cs, err := f.CommitRun(testID, entries, func(cs []Committed) (int, error) {
+		atRecord = steps()
+		for _, e := range entries {
+			if !exists(filepath.Join(shareDir(f, testID), fileRel(e.Rel))) {
+				t.Errorf("the rows are written before %s is in files/", e.Rel)
+			}
+			if exists(filepath.Join(shareDir(f, testID), partRel(e.Rel))) {
+				t.Errorf("%s is still staged when the rows are written", e.Rel)
+			}
+		}
+		return len(cs), nil
+	})
+	if err != nil || len(cs) != 3 || cs[2].SHA256 != sha256Hex("333") {
+		t.Fatalf("CommitRun = %+v, %v", cs, err)
+	}
+	if !reflect.DeepEqual(atRecord, steps()) {
+		t.Fatalf("a step ran after the rows: %v, then %v", atRecord, steps())
+	}
+	phase := map[string]int{"sync part": 0, "place": 1, "sync dir": 2, "flush": 3}
+	last, counts := 0, map[string]int{}
+	dirs := map[string]bool{}
+	for _, s := range atRecord {
+		name, arg, _ := strings.Cut(s, " ")
+		if name == "sync" {
+			n, a, _ := strings.Cut(arg, " ")
+			name, arg = "sync "+n, a
+		}
+		p, ok := phase[name]
+		if !ok || p < last {
+			t.Fatalf("step %q out of order in %v", s, atRecord)
+		}
+		last = p
+		counts[name]++
+		if name == "sync dir" {
+			dirs[arg] = true
+		}
+	}
+	if counts["sync part"] != 3 || counts["place"] != 3 {
+		t.Fatalf("steps %v", counts)
+	}
+	// The two directories the files landed in, every directory the run
+	// created made durable in its parent, and the share's own directory,
+	// which the first upload made, in shares/ once files/ is created.
+	for _, d := range []string{"files/a", "files/b/c", "files/b", "files", ".", sharesParent} {
+		if !dirs[d] {
+			t.Errorf("%q was not synced: %v", d, atRecord)
+		}
+	}
+	if want := map[bool]int{true: 1, false: 0}[flushesDrive]; counts["flush"] != want {
+		t.Errorf("%d drive flushes, want %d", counts["flush"], want)
+	}
+}
+
+// Batch commit, a crash after the syncs and renames and before the rows:
+// the files stand in files/ under pending rows, which nothing serves. The
+// client's retry stages and commits them again over the stray files, and the
+// stalled sweep, giving up on a pending row, removes its file.
+func TestACrashBeforeARunsRowsLeavesFilesTheRetryOverwrites(t *testing.T) {
+	f := openTest(t)
+	entries := stageRun(t, f, [][2]string{{"a.txt", "first"}, {"d/b.txt", "second"}})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f.CommitRun(testID, entries, func([]Committed) (int, error) {
+			runtime.Goexit() // the process dies before any row is written
+			return 0, nil
+		})
+	}()
+	<-done
+	g := reopen(t, f)
+	for _, e := range entries {
+		if exists(filepath.Join(shareDir(g, testID), partRel(e.Rel))) {
+			t.Fatalf("%s is still staged after its rename", e.Rel)
+		}
+	}
+	retry := stageRun(t, g, [][2]string{{"a.txt", "first"}, {"d/b.txt", "second"}})
+	cs, err := g.CommitRun(testID, retry, func(cs []Committed) (int, error) { return len(cs), nil })
+	if err != nil || len(cs) != 2 {
+		t.Fatalf("the retry = %+v, %v", cs, err)
+	}
+	if got := storedBytes(t, g, "d/b.txt"); string(got) != "second" {
+		t.Fatalf("d/b.txt = %q", got)
+	}
+	if err := g.RemoveFile(testID, "a.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if exists(filepath.Join(shareDir(g, testID), fileRel("a.txt"))) {
+		t.Fatal("the sweep's RemoveFile left the file")
 	}
 }

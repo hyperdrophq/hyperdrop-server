@@ -98,10 +98,17 @@ func (h *handler) admitStaged(u metadb.User, shareID, pid, rel string, bytes int
 // reservation and holds a rolling window of the rest, charged to the
 // account, until the caller releases it).
 func (h *handler) admitBytes(u metadb.User, shareID, rel string, bytes int64) (*sharefs.WriteHold, error) {
-	if err := h.ownerRoom(u, shareID, rel, bytes); err != nil {
+	return h.admitAhead(u, shareID, rel, bytes, 0, 0)
+}
+
+// admitAhead is admitBytes for an entry staged behind others not committed
+// yet, aheadFiles new paths of aheadBytes in all: the owner's room is
+// checked as though they had committed.
+func (h *handler) admitAhead(u metadb.User, shareID, rel string, bytes, aheadBytes int64, aheadFiles int) (*sharefs.WriteHold, error) {
+	if err := h.ownerRoom(u, shareID, rel, bytes+aheadBytes); err != nil {
 		return nil, err
 	}
-	if err := h.fileRoom(u, shareID, rel); err != nil {
+	if err := h.fileRoomAhead(u, shareID, rel, aheadFiles); err != nil {
 		return nil, err
 	}
 	return h.fs.AdmitWrite(shareID, u.Username, bytes)
@@ -123,6 +130,12 @@ func (h *handler) sidecarRoom(id, owner string, bytes int64) error {
 // path past the account's file limit is refused before its bytes are staged.
 // CommitFile decides it inside the writing transaction; this spares the upload.
 func (h *handler) fileRoom(u metadb.User, shareID, rel string) error {
+	return h.fileRoomAhead(u, shareID, rel, 0)
+}
+
+// fileRoomAhead is fileRoom for a path staged behind ahead new paths not
+// committed yet, counted as though they had.
+func (h *handler) fileRoomAhead(u metadb.User, shareID, rel string, ahead int) error {
 	limit := metadb.FileLimit(u.QuotaBytes)
 	if limit == 0 {
 		return nil
@@ -133,7 +146,7 @@ func (h *handler) fileRoom(u metadb.User, shareID, rel string) error {
 		}
 	}
 	usage, err := h.db.Usage(u.Username)
-	if err != nil || int64(usage.Committed) < limit {
+	if err != nil || int64(usage.Committed+ahead) < limit {
 		return nil
 	}
 	return fmt.Errorf("%w: this account holds %d files, the most its quota allows", metadb.ErrQuota, usage.Committed)

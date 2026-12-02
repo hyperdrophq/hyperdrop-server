@@ -182,42 +182,110 @@ func (db *DB) DeclareFileAs(shareID, path string, size int64, rights *Rights) (f
 		if err != nil {
 			return err
 		}
-		if path, err = db.spell(tx, shareID, path, ""); err != nil {
+		held, err := heldNow(tx, shareID, rights)
+		if err != nil {
+			return err
+		}
+		var inserted bool
+		f, inserted, err = db.declareTx(tx, shareID, path, size, held, rights, &pendingRoom{owner: h.owner})
+		if err != nil || !inserted {
+			return err
+		}
+		return recordChange(tx, h.owner, shareID, false, time.Now())
+	})
+	return
+}
+
+// Declare is one path DeclareFiles declares, with the size its upload
+// promises.
+type Declare struct {
+	Path string
+	Size int64
+}
+
+// DeclareFiles is DeclareFileAs for a run of paths in one transaction, each
+// decided in order as DeclareFileAs decides it alone. created holds, for each
+// path declared, whether this call inserted its pending row; a path refused
+// ends the run there, with err its refusal and the paths before it declared,
+// so len(created) < len(files) exactly when err is set. An error that is no
+// path's (the transaction failing) declares nothing: created is empty.
+func (db *DB) DeclareFiles(shareID string, files []Declare, rights *Rights) (created []bool, err error) {
+	var refusal error
+	err = db.commit(func(tx *sql.Tx) error {
+		created, refusal = nil, nil
+		h, err := readHead(tx, shareID)
+		if err != nil {
 			return err
 		}
 		held, err := heldNow(tx, shareID, rights)
 		if err != nil {
 			return err
 		}
-		f, err = scanFile(tx, shareID, path)
-		if err != nil && !errors.Is(err, ErrNotFound) {
-			return err
-		}
-		if held != nil && !WriteNeeds(err != nil || f.PendingDeclaredBy(holderOf(rights)), ReplacingNothing).Within(*held) {
-			return ErrNotAllowed
-		}
-		if err == nil {
-			return nil
-		}
-		if err := checkPendingLimit(tx, h.owner, 1); err != nil {
-			return err
-		}
-		now := time.Now()
-		if err := insertPending(tx, shareID, path, size, now); err != nil {
-			return err
-		}
-		if held != nil {
-			if err := recordDeclarer(tx, shareID, path, holderOf(rights)); err != nil {
+		room := &pendingRoom{owner: h.owner}
+		wrote := false
+		for _, d := range files {
+			if !shareid.ValidRelPath(d.Path) || d.Size < 0 {
+				refusal = fmt.Errorf("%w: declare %q", ErrBadRequest, d.Path)
+				break
+			}
+			var inserted bool
+			err := savepoint(tx, func() error {
+				var err error
+				_, inserted, err = db.declareTx(tx, shareID, d.Path, d.Size, held, rights, room)
+				return err
+			})
+			if errors.Is(err, errSavepoint) {
 				return err
 			}
+			if err != nil {
+				refusal = err
+				break
+			}
+			created = append(created, inserted)
+			wrote = wrote || inserted
 		}
-		if err := recordChange(tx, h.owner, shareID, false, now); err != nil {
-			return err
+		if !wrote {
+			return nil
 		}
-		f, err = scanFile(tx, shareID, path)
-		return err
+		return recordChange(tx, h.owner, shareID, false, time.Now())
 	})
-	return
+	if err != nil {
+		return nil, err
+	}
+	return created, refusal
+}
+
+// declareTx is one path's declaration inside tx: the path takes the share's
+// spelling, held (the rights heldNow answered for rights) is checked against
+// what the path is, and a path with no row gets a pending one, counted
+// against room. inserted reports the new row; the caller records the change.
+func (db *DB) declareTx(tx *sql.Tx, shareID, path string, size int64, held, rights *Rights, room *pendingRoom) (f File, inserted bool, err error) {
+	if path, err = db.spell(tx, shareID, path, ""); err != nil {
+		return File{}, false, err
+	}
+	f, err = scanFile(tx, shareID, path)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return File{}, false, err
+	}
+	if held != nil && !WriteNeeds(err != nil || f.PendingDeclaredBy(holderOf(rights)), ReplacingNothing).Within(*held) {
+		return File{}, false, ErrNotAllowed
+	}
+	if err == nil {
+		return f, false, nil
+	}
+	if err := room.take(tx); err != nil {
+		return File{}, false, err
+	}
+	if err := insertPending(tx, shareID, path, size, time.Now()); err != nil {
+		return File{}, false, err
+	}
+	if held != nil {
+		if err := recordDeclarer(tx, shareID, path, holderOf(rights)); err != nil {
+			return File{}, false, err
+		}
+	}
+	f, err = scanFile(tx, shareID, path)
+	return f, err == nil, err
 }
 
 // insertPending adds a pending row, with a fresh slug, for a path declared
@@ -295,6 +363,65 @@ func checkPendingLimit(tx *sql.Tx, owner string, adding int) error {
 	}
 	if pending+int64(adding) > limit {
 		return fmt.Errorf("%w: the account may have %d files awaiting upload", ErrQuota, limit)
+	}
+	return nil
+}
+
+// pendingRoom is checkPendingLimit for rows declared one at a time in one
+// transaction: the owner's quota and the rows already awaiting upload are
+// read at the first row and counted on from there, every row this
+// transaction inserts being one more.
+type pendingRoom struct {
+	owner   string
+	read    bool
+	limit   int64
+	pending int64
+}
+
+// take refuses one more pending row past the file limit of the owner's
+// quota, and counts it otherwise.
+func (p *pendingRoom) take(tx *sql.Tx) error {
+	if !p.read {
+		var quota int64
+		if err := tx.QueryRow(`SELECT quota_bytes FROM users WHERE username = ?`, p.owner).Scan(&quota); err != nil {
+			return err
+		}
+		if p.limit = FileLimit(quota); p.limit > 0 {
+			if err := tx.QueryRow(`SELECT coalesce(sum(files - committed), 0) FROM shares WHERE owner = ?`, p.owner).Scan(&p.pending); err != nil {
+				return err
+			}
+		}
+		p.read = true
+	}
+	if p.limit > 0 && p.pending+1 > p.limit {
+		return fmt.Errorf("%w: the account may have %d files awaiting upload", ErrQuota, p.limit)
+	}
+	p.pending++
+	return nil
+}
+
+// errSavepoint marks a savepoint that could not be set, released or rolled
+// back to: the transaction itself is broken, not one row's write.
+var errSavepoint = errors.New("savepoint")
+
+// savepoint runs fn inside a savepoint of tx: an error fn returns rolls
+// back what fn wrote and nothing before it, and is returned as it is. An
+// error managing the savepoint itself wraps errSavepoint.
+func savepoint(tx *sql.Tx, fn func() error) error {
+	if _, err := tx.Exec(`SAVEPOINT entry`); err != nil {
+		return fmt.Errorf("%w: %w", errSavepoint, err)
+	}
+	if err := fn(); err != nil {
+		if _, rerr := tx.Exec(`ROLLBACK TO entry`); rerr != nil {
+			return fmt.Errorf("%w: %w", errSavepoint, rerr)
+		}
+		if _, rerr := tx.Exec(`RELEASE entry`); rerr != nil {
+			return fmt.Errorf("%w: %w", errSavepoint, rerr)
+		}
+		return err
+	}
+	if _, err := tx.Exec(`RELEASE entry`); err != nil {
+		return fmt.Errorf("%w: %w", errSavepoint, err)
 	}
 	return nil
 }
@@ -431,99 +558,160 @@ func (db *DB) CommitUpload(in CommitInput) (f File, created bool, err error) {
 		return File{}, false, fmt.Errorf("%w: commit %q", ErrBadRequest, in.Path)
 	}
 	err = db.commit(func(tx *sql.Tx) error {
-		h, err := readHead(tx, in.ShareID)
+		var owner string
+		f, created, owner, err = db.commitTx(tx, in)
 		if err != nil {
 			return err
 		}
-		if in.Path, err = db.spell(tx, in.ShareID, in.Path, ""); err != nil {
-			return err
-		}
-		old, err := scanFile(tx, in.ShareID, in.Path)
-		newPath := errors.Is(err, ErrNotFound)
-		if err != nil && !newPath {
-			return err
-		}
-		// Whether this commit creates or replaces, and what the file it
-		// replaces is, are decided here, under the transaction that writes
-		// the row, so a grantee's Add can never become a replace by a file
-		// landing first. For someone the share is shared with, a pending
-		// row another account declared is replaced as a committed file is.
-		created = newPath || old.Pending && (in.Rights == nil || old.PendingDeclaredBy(holderOf(in.Rights)))
-		rights, err := heldNow(tx, in.ShareID, in.Rights)
-		if err != nil {
-			return err
-		}
-		if rights != nil {
-			replacing := ReplacingNothing
-			if !in.ReplaceAll {
-				if replacing, err = replacingTx(tx, in.ShareID, in.Path, in.Replaces); err != nil {
-					return err
-				}
-			}
-			// A commit that goes on to remove every other file is an edit,
-			// whatever its own path creates or replaces.
-			if !WriteNeeds(created, replacing).Within(*rights) || in.ReplaceAll && !rights.Edit {
-				return ErrNotAllowed
-			}
-		}
-		var oldSize int64
-		if !newPath && !old.Pending {
-			// An inbox is blind: a stranger's upload never replaces a file,
-			// whoever committed it. The name claim keeps senders apart; this
-			// is what holds against the owner's own upload of the same name.
-			if in.Anonymous {
-				return pathTaken(in.Path)
-			}
-			oldSize = old.Size
-		}
-		if err := checkLimits(tx, h, in, oldSize, newPath || old.Pending); err != nil {
-			return err
-		}
-		// A text share holds one file. The upload paths refuse a second
-		// against a snapshot; this holds against two arriving at once. A
-		// replace is exempt only for the committed file it names, so of two
-		// uploads replacing the same file the second finds the first beside
-		// it, or finds the named file already gone, and is refused.
-		if h.text && !in.ReplaceAll && (newPath || old.Pending) {
-			replaced := ""
-			if in.Replaces != "" {
-				if r, err := scanFile(tx, in.ShareID, in.Replaces); err == nil && !r.Pending {
-					replaced = r.Path
-				} else if err != nil && !errors.Is(err, ErrNotFound) {
-					return err
-				}
-			}
-			var other bool
-			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM files WHERE share_id = ? AND path <> ? AND path <> ? AND pending = 0)`,
-				in.ShareID, in.Path, replaced).Scan(&other); err != nil {
-				return err
-			}
-			if other {
-				return ErrTextShare
-			}
-		}
-		now := time.Now()
-		row := fileRow{ShareID: in.ShareID, Path: in.Path, Size: in.Size, SHA256: in.SHA256, Mime: in.Mime, UploadSession: in.UploadSession, At: now,
-			By: holderOf(in.Rights)}
-		if !newPath {
-			row.Existing = &old
-		}
-		if err := writeFileRow(tx, row); err != nil {
-			return err
-		}
-		if err := touch(tx, in.ShareID, now); err != nil {
-			return err
-		}
-		if err := recordChange(tx, h.owner, in.ShareID, false, now); err != nil {
-			return err
-		}
-		f, err = scanFile(tx, in.ShareID, in.Path)
-		return err
+		return finishCommits(tx, owner, in.ShareID, time.Now())
 	})
 	if err != nil {
 		return File{}, false, err
 	}
 	return f, created, nil
+}
+
+// CommitUploads is CommitUpload for a run of uploads into one share, in one
+// transaction: each is decided in order as CommitUpload decides it alone,
+// the quota and caps counting the ones before it. A commit refused ends the
+// run there, with err its refusal and the commits before it written, so
+// len(files) < len(ins) exactly when err is set; created answers, for each
+// file written, whether its commit created the path. An error that is no
+// commit's (the transaction failing) writes nothing: files is empty.
+func (db *DB) CommitUploads(ins []CommitInput) (files []File, created []bool, err error) {
+	if len(ins) == 0 {
+		return nil, nil, nil
+	}
+	var refusal error
+	err = db.commit(func(tx *sql.Tx) error {
+		files, created, refusal = nil, nil, nil
+		owner := ""
+		for _, in := range ins {
+			if !shareid.ValidRelPath(in.Path) || in.Size < 0 || in.ShareID != ins[0].ShareID {
+				refusal = fmt.Errorf("%w: commit %q", ErrBadRequest, in.Path)
+				break
+			}
+			var f File
+			var c bool
+			err := savepoint(tx, func() error {
+				var err error
+				f, c, owner, err = db.commitTx(tx, in)
+				return err
+			})
+			if errors.Is(err, errSavepoint) {
+				return err
+			}
+			if err != nil {
+				refusal = err
+				break
+			}
+			files, created = append(files, f), append(created, c)
+		}
+		if len(files) == 0 {
+			return nil
+		}
+		return finishCommits(tx, owner, ins[0].ShareID, time.Now())
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return files, created, refusal
+}
+
+// finishCommits ends a transaction that committed files into share id: its
+// modified time and the journal row of owner, the share's owner.
+func finishCommits(tx *sql.Tx, owner, id string, now time.Time) error {
+	if err := touch(tx, id, now); err != nil {
+		return err
+	}
+	return recordChange(tx, owner, id, false, now)
+}
+
+// commitTx is one commit inside tx, everything CommitUpload writes but the
+// share's modified time and journal row (finishCommits), and answers the
+// share's owner for them.
+func (db *DB) commitTx(tx *sql.Tx, in CommitInput) (f File, created bool, owner string, err error) {
+	h, err := readHead(tx, in.ShareID)
+	if err != nil {
+		return File{}, false, "", err
+	}
+	if in.Path, err = db.spell(tx, in.ShareID, in.Path, ""); err != nil {
+		return File{}, false, "", err
+	}
+	old, err := scanFile(tx, in.ShareID, in.Path)
+	newPath := errors.Is(err, ErrNotFound)
+	if err != nil && !newPath {
+		return File{}, false, "", err
+	}
+	// Whether this commit creates or replaces, and what the file it
+	// replaces is, are decided here, under the transaction that writes
+	// the row, so a grantee's Add can never become a replace by a file
+	// landing first. For someone the share is shared with, a pending
+	// row another account declared is replaced as a committed file is.
+	created = newPath || old.Pending && (in.Rights == nil || old.PendingDeclaredBy(holderOf(in.Rights)))
+	rights, err := heldNow(tx, in.ShareID, in.Rights)
+	if err != nil {
+		return File{}, false, "", err
+	}
+	if rights != nil {
+		replacing := ReplacingNothing
+		if !in.ReplaceAll {
+			if replacing, err = replacingTx(tx, in.ShareID, in.Path, in.Replaces); err != nil {
+				return File{}, false, "", err
+			}
+		}
+		// A commit that goes on to remove every other file is an edit,
+		// whatever its own path creates or replaces.
+		if !WriteNeeds(created, replacing).Within(*rights) || in.ReplaceAll && !rights.Edit {
+			return File{}, false, "", ErrNotAllowed
+		}
+	}
+	var oldSize int64
+	if !newPath && !old.Pending {
+		// An inbox is blind: a stranger's upload never replaces a file,
+		// whoever committed it. The name claim keeps senders apart; this
+		// is what holds against the owner's own upload of the same name.
+		if in.Anonymous {
+			return File{}, false, "", pathTaken(in.Path)
+		}
+		oldSize = old.Size
+	}
+	if err := checkLimits(tx, h, in, oldSize, newPath || old.Pending); err != nil {
+		return File{}, false, "", err
+	}
+	// A text share holds one file. The upload paths refuse a second
+	// against a snapshot; this holds against two arriving at once. A
+	// replace is exempt only for the committed file it names, so of two
+	// uploads replacing the same file the second finds the first beside
+	// it, or finds the named file already gone, and is refused.
+	if h.text && !in.ReplaceAll && (newPath || old.Pending) {
+		replaced := ""
+		if in.Replaces != "" {
+			if r, err := scanFile(tx, in.ShareID, in.Replaces); err == nil && !r.Pending {
+				replaced = r.Path
+			} else if err != nil && !errors.Is(err, ErrNotFound) {
+				return File{}, false, "", err
+			}
+		}
+		var other bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM files WHERE share_id = ? AND path <> ? AND path <> ? AND pending = 0)`,
+			in.ShareID, in.Path, replaced).Scan(&other); err != nil {
+			return File{}, false, "", err
+		}
+		if other {
+			return File{}, false, "", ErrTextShare
+		}
+	}
+	row := fileRow{ShareID: in.ShareID, Path: in.Path, Size: in.Size, SHA256: in.SHA256, Mime: in.Mime, UploadSession: in.UploadSession, At: time.Now(),
+		By: holderOf(in.Rights)}
+	if !newPath {
+		row.Existing = &old
+	}
+	if err := writeFileRow(tx, row); err != nil {
+		return File{}, false, "", err
+	}
+	f, err = scanFile(tx, in.ShareID, in.Path)
+	return f, created, h.owner, err
 }
 
 // RemoveFiles deletes rows; the caller removes the bytes afterwards. Every
