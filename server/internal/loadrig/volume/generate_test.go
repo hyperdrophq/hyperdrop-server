@@ -36,7 +36,9 @@ func snapshot(t *testing.T, dir string) []string {
 		if err != nil {
 			return err
 		}
-		fi, err := d.Info()
+		// Lstat reads the entry itself: on Windows d.Info answers the copy
+		// in the parent directory's index, whose times NTFS updates late.
+		fi, err := os.Lstat(p)
 		if err != nil {
 			return err
 		}
