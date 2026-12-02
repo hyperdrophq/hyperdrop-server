@@ -491,6 +491,14 @@ func pruneEmptyParents(r *os.Root, rel string) {
 // sees either no commit of rel or the whole of one. It answers whether the
 // removal ran.
 func (f *FS) RemoveFileIf(id, rel string, cond func() bool) (bool, error) {
+	return f.RemoveFileIfThen(id, rel, cond, nil)
+}
+
+// RemoveFileIfThen is RemoveFileIf running then, when set, once the file
+// and part are gone, still under the same hold of the path's lock: what
+// names the file (its row) goes after the file and before any other write
+// of the path. An error then returns is answered with the removal done.
+func (f *FS) RemoveFileIfThen(id, rel string, cond func() bool, then func() error) (bool, error) {
 	if !shareid.ValidRelPath(rel) {
 		return false, ErrBadPath
 	}
@@ -501,6 +509,11 @@ func (f *FS) RemoveFileIf(id, rel string, cond func() bool) (bool, error) {
 	}
 	root, err := f.root(id)
 	if errors.Is(err, ErrNotFound) {
+		if then != nil {
+			if err := then(); err != nil {
+				return true, err
+			}
+		}
 		return true, nil
 	}
 	if err != nil {
@@ -512,6 +525,11 @@ func (f *FS) RemoveFileIf(id, rel string, cond func() bool) (bool, error) {
 	}
 	removePart(root, partRel(rel))
 	pruneEmptyParents(root, rel)
+	if then != nil {
+		if err := then(); err != nil {
+			return true, err
+		}
+	}
 	return true, nil
 }
 

@@ -540,6 +540,10 @@ func (p *Pass) removeShares(ctx context.Context, ids []string, del func(id strin
 //
 // ctx stops the sweep between rows; the next pass then continues after the
 // last row this one examined.
+// afterStalledRemoval, when set, runs once the stalled sweep's removal of
+// ref has given back the path's lock: the gap a test lands an upload in.
+var afterStalledRemoval func(ref metadb.PendingRef)
+
 func (p *Pass) sweepStalled(ctx context.Context, now time.Time) (parts, rows int, err error) {
 	window := p.FS.AbandonedUploadWindow()
 	from := p.stalledAfter
@@ -572,59 +576,69 @@ func (p *Pass) sweepStalled(ctx context.Context, now time.Time) (parts, rows int
 				continue
 			}
 			// Nothing staged and nothing served: only the row goes, decided
-			// under the path's lock like the removal below, so an upload
-			// that stages its part this instant keeps its row. A commit since
-			// the snapshot has set pending = 0, which RemovePending leaves
-			// alone.
-			bare, err := p.FS.RemoveFileIf(ref.ShareID, ref.Path, func() bool {
-				if f, err := p.DB.File(ref.ShareID, ref.Path); err != nil || !f.Pending {
+			// and removed under one hold of the path's lock, by the slug
+			// read there, so an upload that declares and stages the path
+			// once the lock is free makes a row of its own and keeps it. A
+			// commit since the snapshot has set pending = 0, and the row is
+			// kept.
+			var slug string
+			bare, err := p.FS.RemoveFileIfThen(ref.ShareID, ref.Path, func() bool {
+				f, err := p.DB.File(ref.ShareID, ref.Path)
+				if err != nil || !f.Pending {
 					return false
 				}
 				if _, ok := p.FS.PartAge(ref.ShareID, ref.Path); ok {
 					return false
 				}
-				_, err := p.FS.Stat(ref.ShareID, ref.Path)
-				return err != nil
-			})
+				if _, err := p.FS.Stat(ref.ShareID, ref.Path); err == nil {
+					return false
+				}
+				slug = f.Slug
+				return true
+			}, func() error { return p.DB.RemovePendingSlug(ref.ShareID, slug) })
+			if afterStalledRemoval != nil {
+				afterStalledRemoval(ref)
+			}
 			if err != nil {
 				errs = append(errs, fmt.Errorf("%s/%s: %w", ref.ShareID, ref.Path, err))
 				continue
 			}
-			if !bare {
-				continue
+			if bare {
+				rows++
 			}
-			if err := p.DB.RemovePending(ref.ShareID, ref.Path); err != nil {
-				errs = append(errs, fmt.Errorf("%s/%s: %w", ref.ShareID, ref.Path, err))
-				continue
-			}
-			rows++
 			continue
 		}
-		// The file goes before the row: a removal that fails leaves the row
-		// for the next pass to try again, where dropping the row first would
-		// strand the bytes with nothing naming them.
-		removed, err := p.FS.RemoveFileIf(ref.ShareID, ref.Path, func() bool {
-			if f, err := p.DB.File(ref.ShareID, ref.Path); err != nil || !f.Pending {
+		// The file goes before the row, both under one hold of the path's
+		// lock, the row by the slug read there: a removal that fails leaves
+		// the row for the next pass to try again, where dropping the row
+		// first would strand the bytes with nothing naming them, and an
+		// upload that reuses the path once the lock is free keeps the row
+		// and part it makes.
+		var slug string
+		removed, err := p.FS.RemoveFileIfThen(ref.ShareID, ref.Path, func() bool {
+			f, err := p.DB.File(ref.ShareID, ref.Path)
+			if err != nil || !f.Pending {
 				return false
 			}
-			age, ok := p.FS.PartAge(ref.ShareID, ref.Path)
-			return !ok || age >= window
-		})
+			if age, ok := p.FS.PartAge(ref.ShareID, ref.Path); ok && age < window {
+				return false
+			}
+			slug = f.Slug
+			return true
+		}, func() error { return p.DB.RemovePendingSlug(ref.ShareID, slug) })
+		if afterStalledRemoval != nil {
+			afterStalledRemoval(ref)
+		}
+		if removed && staged {
+			parts++
+		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s/%s: %w", ref.ShareID, ref.Path, err))
 			continue
 		}
-		if !removed {
-			continue
+		if removed {
+			rows++
 		}
-		if staged {
-			parts++
-		}
-		if err := p.DB.RemovePending(ref.ShareID, ref.Path); err != nil {
-			errs = append(errs, fmt.Errorf("%s/%s: %w", ref.ShareID, ref.Path, err))
-			continue
-		}
-		rows++
 	}
 	return parts, rows, errors.Join(errs...)
 }

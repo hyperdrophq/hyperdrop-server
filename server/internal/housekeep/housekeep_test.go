@@ -1008,3 +1008,50 @@ func TestAPassCancelledBeforeItStartsDoesNothing(t *testing.T) {
 		t.Fatal("a cancelled pass wrote a backup")
 	}
 }
+
+// The stalled sweep removes the row it gave up on under the same hold of
+// the path's lock as the file, by the row's slug: an upload that declares
+// and stages the path once the lock is free finds no row of the old upload
+// and keeps the row and part it makes, slug and all. Both of the sweep's
+// removals: a part gone quiet, and a row past its lifetime with nothing
+// staged.
+func TestAnUploadAfterTheStalledSweepKeepsItsRowAndPart(t *testing.T) {
+	for _, lifetime := range []bool{false, true} {
+		x := setup(t)
+		d := x.share(t, metadb.CreateOptions{Files: []metadb.PendingFile{{Path: "p", Size: 4}}})
+		x.upload(t, d.ID, "kept", "bytes")
+		at := x.now.Add(DeclaredLifetime + time.Hour)
+		if !lifetime {
+			if _, err := x.fs.WriteRange(d.ID, "p", strings.NewReader("ab"), sharefs.Range{Start: 0, End: 2}, 4, "s", nil); err != nil {
+				t.Fatal(err)
+			}
+			backdatePart(t, x, d.ID, "p", time.Now().Add(-2*sharefs.DefaultAbandonedUpload))
+			at = x.now.Add(2 * sharefs.DefaultAbandonedUpload)
+		}
+		var slug string
+		afterStalledRemoval = func(ref metadb.PendingRef) {
+			afterStalledRemoval = nil
+			if f, err := x.db.File(d.ID, "p"); err == nil {
+				t.Errorf("lifetime %v: the stalled row %+v is still there once the lock is free", lifetime, f)
+			}
+			f, err := x.db.DeclareFile(d.ID, "p", 4)
+			if err != nil {
+				t.Fatal(err)
+			}
+			slug = f.Slug
+			if _, err := x.fs.WriteRange(d.ID, "p", strings.NewReader("cd"), sharefs.Range{Start: 0, End: 2}, 4, "s2", nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Cleanup(func() { afterStalledRemoval = nil })
+		if res := x.pass(at); res.StalledErr != nil || res.StalledRows != 1 {
+			t.Fatalf("lifetime %v: stalled %+v", lifetime, res)
+		}
+		if f, err := x.db.File(d.ID, "p"); err != nil || !f.Pending || f.Slug != slug {
+			t.Fatalf("lifetime %v: the new upload's row: %+v, %v (slug %s)", lifetime, f, err, slug)
+		}
+		if n, _ := x.fs.PartSize(d.ID, "p"); n != 2 {
+			t.Fatalf("lifetime %v: the new upload's part: %d bytes", lifetime, n)
+		}
+	}
+}
