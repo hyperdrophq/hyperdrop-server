@@ -2,6 +2,7 @@ package sharefs
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding"
 	"encoding/binary"
@@ -126,26 +127,41 @@ func (f *FS) Write(id, rel string, r io.Reader) (int64, error) {
 	return st.Size, err
 }
 
-// Written is what WriteUnsynced staged: the part's size, the hash and type of
-// the bytes it copied, and the part file itself, by which CommitRun knows
-// the part is still the one these describe.
+// Written is what WriteOwned or WriteUnsynced staged: the part's size, the
+// hash and type of the bytes it copied, and the token the write left in
+// the part's session sidecar. The token is minted per write and never
+// reused, and every other write of the path's part (a whole body, a
+// ranged upload starting over) removes the sidecars before it creates its
+// part, so a part carries this token exactly while it is this write's
+// (owns): what a commit of it and a cleanup after it go by.
 type Written struct {
 	Size   int64
 	SHA256 string
 	Mime   string
-	part   os.FileInfo
+	token  string
 }
 
-// WriteUnsynced is Write without the sync: the part's bytes may still be in
-// memory only when it returns. It stages a part for CommitRun, which syncs
-// every part of a run at once before any of them is renamed into files/,
-// and answers what it staged rather than leaving the digest sidecar.
+// WriteOwned is Write answering what it staged, its token included, for
+// CommitWritten and DiscardWritten.
+func (f *FS) WriteOwned(id, rel string, r io.Reader) (Written, error) {
+	return f.write(id, rel, r, true)
+}
+
+// WriteUnsynced is WriteOwned without the sync: the part's bytes may still
+// be in memory only when it returns. It stages a part for CommitRun, which
+// syncs every part of a run at once before any of them is renamed into
+// files/.
 func (f *FS) WriteUnsynced(id, rel string, r io.Reader) (Written, error) {
 	return f.write(id, rel, r, false)
 }
 
-// write is Write, syncing the part and leaving its digest sidecar when
-// durable is set, and otherwise answering its hash, type and file instead.
+// writeTokenPrefix starts every write token: a colon no client's upload
+// session holds, so a ranged upload never reads a write's token as its
+// own session.
+const writeTokenPrefix = "write:"
+
+// write is Write: the part synced, and its digest sidecar left, when
+// durable is set. Its token is written last, once the part is whole.
 func (f *FS) write(id, rel string, r io.Reader, durable bool) (Written, error) {
 	if !uploadable(rel) {
 		return Written{}, ErrBadPath
@@ -167,19 +183,20 @@ func (f *FS) write(id, rel string, r io.Reader, durable bool) (Written, error) {
 	}
 	if durable {
 		savePartDigest(root, p.path, h, n)
-		return Written{Size: n}, nil
 	}
 	st := Written{Size: n, SHA256: hex.EncodeToString(h.Sum(nil)),
-		Mime: mimetype.Detect(bytes.NewReader(head.b), path.Base(rel))}
-	st.part, _ = root.Stat(p.path)
+		Mime: mimetype.Detect(bytes.NewReader(head.b), path.Base(rel)), token: writeTokenPrefix + rand.Text()}
+	if err := root.WriteFile(p.path+partSessionExt, []byte(st.token), 0o600); err != nil {
+		removePart(root, p.path)
+		return Written{}, f.mapDiskErr(err)
+	}
 	return st, nil
 }
 
-// is reports whether fi is the part w describes: the same file, of the
-// size and modification time it had when written. A part another upload
-// stages over it is a new file, written later.
-func (w Written) is(fi os.FileInfo) bool {
-	return w.part != nil && os.SameFile(fi, w.part) && fi.Size() == w.Size && fi.ModTime().Equal(w.part.ModTime())
+// owns reports whether the part at part (inside r) is still the one w
+// wrote: its session sidecar holds w's token.
+func (w Written) owns(r *os.Root, part string) bool {
+	return w.token != "" && readPartSession(r, part) == w.token
 }
 
 // sniffLen is how much of a part's head its type is sniffed from

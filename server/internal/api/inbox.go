@@ -295,14 +295,16 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 	defer up.Release()
 	chosen := up.Name
 	// fail answers an upload whose bytes or row did not land: the failure
-	// counts against the address, and whatever stayed staged goes with the row.
+	// counts against the address, and whatever this upload staged goes with
+	// the row.
+	var written sharefs.Written
 	fail := func(err error) {
 		h.limits.inboxFail.allow(addr, time.Now())
 		// A commit whose sync failed left the file under its pending row,
 		// for the stalled sweep: withdrawing the row would leave a file no
 		// row names.
 		if !errors.Is(err, sharefs.ErrNotDurable) {
-			h.fs.Discard(v.ID, chosen)
+			h.fs.DiscardWritten(v.ID, chosen, written)
 			_ = h.db.RemovePending(v.ID, chosen)
 		}
 		writeInboxRefusal(w, err)
@@ -317,8 +319,8 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 		writeInboxRefusal(w, err)
 		return
 	}
-	n, err := h.fs.Write(v.ID, chosen, up.Reader(hold.Reader(http.MaxBytesReader(w, io.NopCloser(body), r.ContentLength))))
-	if err == nil && n != r.ContentLength {
+	written, err = h.fs.WriteOwned(v.ID, chosen, up.Reader(hold.Reader(http.MaxBytesReader(w, io.NopCloser(body), r.ContentLength))))
+	if err == nil && written.Size != r.ContentLength {
 		err = fmt.Errorf("%w: body shorter than Content-Length", sharefs.ErrBadRequest)
 	}
 	// The upload leaves the owner's incoming list before its last journal
@@ -332,7 +334,7 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 	// The caps above are advisory: two admitted uploads can race past them
 	// together. CommitFile is where the link's byte and file caps, and the
 	// owner's quota, are decided, inside the writing transaction.
-	f, err := h.commitUpload(metadb.CommitInput{ShareID: v.ID, Path: chosen, UploadSession: by, Anonymous: true}, r.ContentLength)
+	f, err := h.commitUpload(metadb.CommitInput{ShareID: v.ID, Path: chosen, UploadSession: by, Anonymous: true}, written)
 	if err != nil {
 		// A one-shot body has no resume state: whatever stayed staged goes
 		// with the row, or it would sit outside every cap and sweep.

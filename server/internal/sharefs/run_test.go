@@ -169,7 +169,7 @@ func TestWriteUnsyncedDescribesWhatItStaged(t *testing.T) {
 	}
 	defer root.Close()
 	c, err := checkPart(root, "d/data.json", -1)
-	if err != nil || c.Size != w.Size || c.SHA256 != w.SHA256 || c.Mime != w.Mime || w.part == nil {
+	if err != nil || c.Size != w.Size || c.SHA256 != w.SHA256 || c.Mime != w.Mime || !w.owns(root, partRel("d/data.json")) {
 		t.Fatalf("WriteUnsynced described %+v, the part reads %+v (%v)", w, c, err)
 	}
 }
@@ -213,5 +213,35 @@ func TestARunCommitsAHeldPathOnItsOwn(t *testing.T) {
 	}
 	if got := storedBytes(t, f, "x.txt"); string(got) != "new" {
 		t.Fatalf("x.txt = %q", got)
+	}
+}
+
+// A part another upload staged over the run's is not the run's, whatever
+// file identity, size and modification time it shares with the one written
+// (an inode reused at once, on a volume whose times are coarse): the run
+// refuses it rather than record its cached hash for those bytes, and its
+// cleanup leaves it.
+func TestARunTellsAReplacementFromItsPartWhateverTheirIdentity(t *testing.T) {
+	for _, cleanup := range []bool{false, true} {
+		f := openTest(t)
+		entries := stageRun(t, f, [][2]string{{"a.txt", "a"}, {"x.txt", "one"}})
+		// The replacement is the same size; whether it also reuses the
+		// part's inode and time, the run goes by its write's token alone.
+		stage(t, f, testID, "x.txt", "two")
+		if cleanup {
+			entries = []RunEntry{{Rel: "missing.txt", Expect: 1}, entries[1]}
+		}
+		cs, err := f.CommitRun(testID, entries, records(func(cs []Committed) (int, error) { return len(cs), nil }))
+		for _, c := range cs {
+			if c.SHA256 == sha256Hex("one") {
+				t.Fatalf("cleanup %v: the run recorded its own hash for the replacement's bytes", cleanup)
+			}
+		}
+		if err == nil {
+			t.Fatalf("cleanup %v: the run committed %+v", cleanup, cs)
+		}
+		if !exists(filepath.Join(shareDir(f, testID), partRel("x.txt"))) {
+			t.Fatalf("cleanup %v: the run removed the replacement's part", cleanup)
+		}
 	}
 }

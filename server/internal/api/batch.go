@@ -192,7 +192,7 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 		written, err := h.fs.WriteUnsynced(v.ID, hdr.Name, hold.Reader(io.LimitReader(tarBody{tr}, hdr.Size)))
 		hold.Release()
 		if err == nil && written.Size != hdr.Size {
-			h.fs.DiscardWritten(v.ID, sharefs.RunEntry{Rel: hdr.Name, Written: written})
+			h.fs.DiscardWritten(v.ID, hdr.Name, written)
 			stop(refuse(http.StatusBadRequest, "", hdr.Name+": batch entry shorter than its header"))
 			return
 		}
@@ -231,10 +231,13 @@ func (h *handler) commitBatchEntry(u metadb.User, v shareView, a shareAccess, hd
 		hold.Release()
 		return metadb.File{}, entryRefusal(hdr.Name, quotaFor(a, err))
 	}
-	n, err := h.fs.Write(v.ID, hdr.Name, hold.Reader(io.LimitReader(tarBody{tr}, hdr.Size)))
+	written, err := h.fs.WriteOwned(v.ID, hdr.Name, hold.Reader(io.LimitReader(tarBody{tr}, hdr.Size)))
 	hold.Release()
-	if err == nil && n != hdr.Size {
-		h.fs.Discard(v.ID, hdr.Name)
+	if afterEntryWrite != nil {
+		afterEntryWrite()
+	}
+	if err == nil && written.Size != hdr.Size {
+		h.fs.DiscardWritten(v.ID, hdr.Name, written)
 		withdraw()
 		return metadb.File{}, refuse(http.StatusBadRequest, "", hdr.Name+": batch entry shorter than its header")
 	}
@@ -242,13 +245,14 @@ func (h *handler) commitBatchEntry(u metadb.User, v shareView, a shareAccess, hd
 		withdraw()
 		return metadb.File{}, entryRefusal(hdr.Name, quotaFor(a, err))
 	}
-	f, err := h.commitUpload(metadb.CommitInput{ShareID: v.ID, Path: hdr.Name, Rights: a.commitRights()}, hdr.Size)
+	f, err := h.commitUpload(metadb.CommitInput{ShareID: v.ID, Path: hdr.Name, Rights: a.commitRights()}, written)
 	if err != nil {
 		// A commit whose sync failed left the file under its pending row,
 		// for the retry or the stalled sweep: withdrawing the row would
-		// leave a file no row names.
+		// leave a file no row names. A part another upload staged over this
+		// entry's is that upload's to commit or discard.
 		if !errors.Is(err, sharefs.ErrNotDurable) {
-			h.fs.Discard(v.ID, hdr.Name)
+			h.fs.DiscardWritten(v.ID, hdr.Name, written)
 			withdraw()
 		}
 		return metadb.File{}, entryRefusal(hdr.Name, quotaFor(a, err))
@@ -259,6 +263,10 @@ func (h *handler) commitBatchEntry(u metadb.User, v shareView, a shareAccess, hd
 // beforeRunCommit and afterRunCommit, when set, run just before and just
 // after a run's sharefs.CommitRun: the gaps a test lands another upload in.
 var beforeRunCommit, afterRunCommit func()
+
+// afterEntryWrite, when set, runs between a batch entry's write and its
+// commit on its own (commitBatchEntry).
+var afterEntryWrite func()
 
 // batchRun is a batch's entries staged and not yet committed: paths new or
 // pending in the share, each part written whole and not yet synced, in the
@@ -315,7 +323,7 @@ func (h *handler) commitRun(id string, a shareAccess, run *batchRun) ([]metadb.F
 	}
 	declared, err := h.db.DeclareFiles(id, decl, rights)
 	for _, e := range entries[len(declared):] {
-		h.fs.DiscardWritten(id, e)
+		h.fs.DiscardWritten(id, e.Rel, e.Written)
 	}
 	ours := map[string]string{} // the slugs of the rows this run inserted, by path
 	for i, d := range declared {
@@ -350,13 +358,12 @@ func (h *handler) commitRun(id string, a shareAccess, run *batchRun) ([]metadb.F
 			files = append(files, written...)
 			return len(written), err
 		},
-		Drop: func(e sharefs.RunEntry, own error) {
+		Drop: func(e sharefs.RunEntry, _ error) {
+			// Only a row this run inserted is withdrawn, by its slug: a row
+			// declared before it (a manifest's) keeps its slug for the
+			// retry, or for the stalled sweep.
 			if slug, ok := ours[e.Rel]; ok {
 				_ = h.db.RemovePendingSlug(id, slug)
-			} else if errors.Is(own, sharefs.ErrBadPath) {
-				// A path the filesystem refuses can never commit, so its
-				// pending row is one nothing will fill, whoever declared it.
-				_ = h.db.RemovePending(id, e.Rel)
 			}
 			// A committed row whose bytes went with a refused commit goes
 			// too: a link must never serve a path whose file is gone.

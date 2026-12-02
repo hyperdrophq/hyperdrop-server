@@ -376,3 +376,57 @@ func TestABatchWhoseDirectorySyncFailsLeavesPendingRowsOverItsFiles(t *testing.T
 }
 
 func sum256(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
+
+// An entry committing on its own commits the part it wrote and no other:
+// another upload that stages the same path, with as many bytes, between
+// the entry's write and its commit is refused as the entry's, and its part
+// is left as it wrote it.
+func TestAnEntryCommittingAloneCommitsOnlyItsOwnPart(t *testing.T) {
+	h, b := newTestAPIBackend(t)
+	id := createShare(t, h, "alone")
+	old := uploadEcho(t, h, id, "x.txt", "the old file")
+	afterEntryWrite = func() {
+		afterEntryWrite = nil
+		if _, err := b.FS.Write(id, "x.txt", strings.NewReader("other upload!!")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { afterEntryWrite = nil })
+	rec := postBatch(t, h, id, testToken, tarOf(t, map[string]string{"x.txt": "the batch's!!!"}, nil), "")
+	var out batchOut
+	unmarshal(t, rec, &out)
+	if rec.Code != http.StatusConflict || out.Committed != 0 {
+		t.Fatalf("batch → %d %s", rec.Code, rec.Body)
+	}
+	if committed, row, file := committedUnder(t, b, id, "x.txt"); !committed || row != old["sha256"] || file != row {
+		t.Fatalf("x.txt: row %s, file %s, want the old file", row, file)
+	}
+	if n, err := b.FS.PartSize(id, "x.txt"); err != nil || n != 14 {
+		t.Fatalf("the other upload's part: %d bytes, %v", n, err)
+	}
+}
+
+// A run's cleanup withdraws only the rows the run declared: a row a
+// manifest declared for a path the run could not place stays, slug and
+// all, for the retry or the stalled sweep.
+func TestARunLeavesARowItDidNotDeclare(t *testing.T) {
+	h, b := newTestAPIBackend(t)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"declared","files":[{"path":"x/y.txt","size":12}]}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create → %d %s", rec.Code, rec.Body)
+	}
+	var created struct {
+		ID    string
+		Files []struct{ Path, Slug string }
+	}
+	unmarshal(t, rec, &created)
+	rec = postBatch(t, h, created.ID, testToken, tarOf(t, map[string]string{"x": "a file", "x/y.txt": "under a file"}, []string{"x", "x/y.txt"}), "")
+	var out batchOut
+	unmarshal(t, rec, &out)
+	if rec.Code != http.StatusBadRequest || out.Committed != 1 {
+		t.Fatalf("batch → %d %s", rec.Code, rec.Body)
+	}
+	if f, err := b.DB.File(created.ID, "x/y.txt"); err != nil || !f.Pending || f.Slug != created.Files[0].Slug {
+		t.Fatalf("the manifest's row: %+v, %v", f, err)
+	}
+}

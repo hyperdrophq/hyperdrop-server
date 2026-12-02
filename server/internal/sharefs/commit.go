@@ -113,6 +113,11 @@ func (f *FS) commitPart(root *os.Root, rel string, expect int64, check func() er
 	if err != nil {
 		return Committed{}, err
 	}
+	return f.commitAs(root, rel, c, check, record)
+}
+
+// commitAs is commitPart for a part already known to be c.
+func (f *FS) commitAs(root *os.Root, rel string, c Committed, check func() error, record Record) (Committed, error) {
 	if check != nil {
 		if err := check(); err != nil {
 			return Committed{}, err

@@ -8,9 +8,11 @@ import (
 	"net/http"
 )
 
-// commitUpload commits a part Write staged whole, of size bytes (see
-// commitWith): a batch entry's or an inbox upload's.
-func (h *handler) commitUpload(in metadb.CommitInput, size int64) (metadb.File, error) {
+// commitUpload commits the part WriteOwned staged whole as w describes
+// (see commitWith), while that write still owns it: a batch entry's or an
+// inbox upload's. A part another upload staged over it since answers
+// sharefs.ErrPartChanged and is left as that upload wrote it.
+func (h *handler) commitUpload(in metadb.CommitInput, w sharefs.Written) (metadb.File, error) {
 	var check func() error
 	if in.Anonymous {
 		// A stranger's upload never replaces a file, whoever committed it.
@@ -33,7 +35,7 @@ func (h *handler) commitUpload(in metadb.CommitInput, size int64) (metadb.File, 
 		}
 	}
 	return h.commitWith(in, func(record sharefs.Record) (sharefs.Committed, error) {
-		return h.fs.CommitChecked(in.ShareID, in.Path, size, check, record)
+		return h.fs.CommitWritten(in.ShareID, in.Path, w, check, record)
 	})
 }
 

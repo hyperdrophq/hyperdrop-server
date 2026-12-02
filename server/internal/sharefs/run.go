@@ -291,17 +291,22 @@ func (f *FS) commitSegment(root *os.Root, seg []RunEntry, hooks RunHooks, drop f
 	return cs, stop
 }
 
-// runPart is checkPart for a run's entry. A part WriteUnsynced described
-// that is still that file is taken as described, with no read of it; a part
-// staged over it since is another upload's and refused with ErrPartChanged.
-// An entry with no description has its part read as checkPart reads it.
+// runPart is checkPart for a run's entry. A part WriteUnsynced or
+// WriteOwned staged that it still owns is taken as described, with no read
+// of it; a part it does not own is another upload's and refused with
+// ErrPartChanged. An entry with no description has its part read as
+// checkPart reads it.
 func runPart(root *os.Root, e RunEntry) (Committed, error) {
 	w := e.Written
-	if w.part == nil {
+	if w.token == "" {
 		return checkPart(root, e.Rel, e.Expect)
 	}
-	fi, err := root.Stat(partRel(e.Rel))
-	if errors.Is(err, fs.ErrNotExist) || err == nil && !w.is(fi) {
+	part := partRel(e.Rel)
+	if !w.owns(root, part) {
+		return Committed{}, ErrPartChanged
+	}
+	fi, err := root.Stat(part)
+	if errors.Is(err, fs.ErrNotExist) || err == nil && fi.Size() != w.Size {
 		return Committed{}, ErrPartChanged
 	}
 	if err != nil {
@@ -313,33 +318,55 @@ func runPart(root *os.Root, e RunEntry) (Committed, error) {
 	return Committed{Size: w.Size, SHA256: w.SHA256, Mime: w.Mime}, nil
 }
 
-// removeOwnPart removes e's staged part and its sidecars when the part is
-// still the one WriteUnsynced described (any part, for an entry with no
-// description), and leaves a part another upload staged over it.
+// removeOwnPart removes e's staged part and its sidecars when e's write
+// still owns it (any part, for an entry with no description), and leaves
+// a part another upload staged over it.
 func removeOwnPart(root *os.Root, e RunEntry) {
 	part := partRel(e.Rel)
-	if e.Written.part != nil {
-		if fi, err := root.Stat(part); err != nil || !e.Written.is(fi) {
-			return
-		}
+	if e.Written.token != "" && !e.Written.owns(root, part) {
+		return
 	}
 	removePart(root, part)
 }
 
-// DiscardWritten removes the part WriteUnsynced staged for e.Rel, as
-// Discard does, unless another upload has staged over it since.
-func (f *FS) DiscardWritten(id string, e RunEntry) {
-	if !shareid.ValidRelPath(e.Rel) {
+// DiscardWritten removes the part a WriteOwned or WriteUnsynced write
+// staged for rel, as Discard does, unless another upload has staged over
+// it since.
+func (f *FS) DiscardWritten(id, rel string, w Written) {
+	if !shareid.ValidRelPath(rel) {
 		return
 	}
-	unlock := f.lockPath(id, e.Rel)
+	unlock := f.lockPath(id, rel)
 	defer unlock()
 	root, err := f.root(id)
 	if err != nil {
 		return
 	}
 	defer root.Close()
-	removeOwnPart(root, e)
+	removeOwnPart(root, RunEntry{Rel: rel, Written: w})
+}
+
+// CommitWritten is CommitChecked for the part w's write staged, which it
+// commits only while that write owns it: a part another upload staged over
+// it since answers ErrPartChanged, untouched, and is not this commit's.
+func (f *FS) CommitWritten(id, rel string, w Written, check func() error, record Record) (Committed, error) {
+	if !shareid.ValidNewRelPath(rel) {
+		return Committed{}, ErrBadPath
+	}
+	unlock := f.lockPath(id, rel)
+	defer unlock()
+	release := f.rlockShare(id)
+	defer release()
+	root, err := f.root(id)
+	if err != nil {
+		return Committed{}, err
+	}
+	defer root.Close()
+	c, err := runPart(root, RunEntry{Rel: rel, Expect: w.Size, Written: w})
+	if err != nil {
+		return Committed{}, err
+	}
+	return f.commitAs(root, rel, c, check, record)
 }
 
 // onRunStep, when set, is told each step of a run as CommitRun takes it, by

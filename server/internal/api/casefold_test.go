@@ -1,6 +1,7 @@
 package api
 
 import (
+	"hyperdrop/server/internal/sharefs"
 	"io"
 	"net/http"
 	"os"
@@ -54,13 +55,16 @@ func TestOnTheRealVolumeTwoFirstUploadsDifferingInCaseLandInOneFolder(t *testing
 	hd := newHandler(testBackendAt(t, dir), "2.0.0", testDomain(t), nil, Deployment{})
 	h := hd.routes()
 	id := createShareBody(t, h, `{"name":"s"}`)
+	written := map[string]sharefs.Written{}
 	for rel, body := range map[string]string{"A/x": "ex", "a/y": "why"} {
-		if _, err := hd.fs.Write(id, hd.spelled(id, rel, ""), strings.NewReader(body)); err != nil {
+		w, err := hd.fs.WriteOwned(id, hd.spelled(id, rel, ""), strings.NewReader(body))
+		if err != nil {
 			t.Fatal(err)
 		}
+		written[rel] = w
 	}
-	for rel, body := range map[string]string{"A/x": "ex", "a/y": "why"} {
-		if _, err := hd.commitUpload(metadb.CommitInput{ShareID: id, Path: rel}, int64(len(body))); err != nil {
+	for rel := range map[string]string{"A/x": "ex", "a/y": "why"} {
+		if _, err := hd.commitUpload(metadb.CommitInput{ShareID: id, Path: rel}, written[rel]); err != nil {
 			t.Fatalf("commit %s: %v", rel, err)
 		}
 	}
