@@ -48,6 +48,7 @@ func removePart(r *os.Root, part string) {
 	r.Remove(part + partHashExt)
 	r.Remove(part + partSessionExt)
 	r.Remove(part + partRangesExt)
+	r.Remove(part + partMarkExt)
 	r.Remove(part + partPrevExt)
 }
 

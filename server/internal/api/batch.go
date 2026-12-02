@@ -226,7 +226,7 @@ func (h *handler) commitBatchEntry(u metadb.User, v shareView, a shareAccess, hd
 	// A row this entry declares is this entry's to withdraw if its bytes
 	// never land: a stream that dies must leave no entry nothing will ever
 	// fill. Its one-shot part goes with it.
-	withdraw, err := h.declareOwn(v.ID, hdr.Name, hdr.Size, a.commitRights())
+	slug, withdraw, err := h.declareOwn(v.ID, hdr.Name, hdr.Size, a.commitRights())
 	if err != nil {
 		hold.Release()
 		return metadb.File{}, entryRefusal(hdr.Name, quotaFor(a, err))
@@ -245,7 +245,7 @@ func (h *handler) commitBatchEntry(u metadb.User, v shareView, a shareAccess, hd
 		withdraw()
 		return metadb.File{}, entryRefusal(hdr.Name, quotaFor(a, err))
 	}
-	f, err := h.commitUpload(metadb.CommitInput{ShareID: v.ID, Path: hdr.Name, Rights: a.commitRights()}, written)
+	f, err := h.commitUpload(metadb.CommitInput{ShareID: v.ID, Path: hdr.Name, Rights: a.commitRights()}, written, slug)
 	if err != nil {
 		// A commit whose sync failed left the file under its pending row,
 		// for the retry or the stalled sweep: withdrawing the row would

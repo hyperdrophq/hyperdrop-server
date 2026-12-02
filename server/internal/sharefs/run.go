@@ -350,8 +350,11 @@ func (f *FS) DiscardWritten(id, rel string, w Written) {
 
 // CommitWritten is CommitChecked for the part w's write staged, which it
 // commits only while that write owns it: a part another upload staged over
-// it since answers ErrPartChanged, untouched, and is not this commit's.
-func (f *FS) CommitWritten(id, rel string, w Written, check func() error, record Record) (Committed, error) {
+// it since answers ErrPartChanged, untouched, and is not this commit's. A
+// path the filesystem refuses (ErrBadPath) takes that part with it while
+// the path's lock is held, and refused (when set) runs under the same lock,
+// for the caller to remove a row of its own.
+func (f *FS) CommitWritten(id, rel string, w Written, check func() error, record Record, refused func()) (Committed, error) {
 	if !shareid.ValidNewRelPath(rel) {
 		return Committed{}, ErrBadPath
 	}
@@ -368,7 +371,14 @@ func (f *FS) CommitWritten(id, rel string, w Written, check func() error, record
 	if err != nil {
 		return Committed{}, err
 	}
-	return f.commitAs(root, rel, c, check, record)
+	c, err = f.commitAs(root, rel, c, check, record)
+	if errors.Is(err, ErrBadPath) {
+		removeOwnPart(root, RunEntry{Rel: rel, Written: w})
+		if refused != nil {
+			refused()
+		}
+	}
+	return c, err
 }
 
 // onRunStep, when set, is told each step of a run as CommitRun takes it, by

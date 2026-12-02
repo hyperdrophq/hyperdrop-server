@@ -174,8 +174,16 @@ func (db *DB) DeclareFile(shareID, path string, size int64) (File, error) {
 // alone, ErrNotAllowed with nothing written), so an upload never stages
 // over a row its writer may not take.
 func (db *DB) DeclareFileAs(shareID, path string, size int64, rights *Rights) (f File, err error) {
+	f, _, err = db.DeclareFileOwned(shareID, path, size, rights)
+	return
+}
+
+// DeclareFileOwned is DeclareFileAs answering also whether this call
+// inserted the row (it held none before), as its transaction decided: a
+// row the caller may withdraw, by its slug, when its upload fails.
+func (db *DB) DeclareFileOwned(shareID, path string, size int64, rights *Rights) (f File, inserted bool, err error) {
 	if !shareid.ValidRelPath(path) || size < 0 {
-		return File{}, fmt.Errorf("%w: declare %q", ErrBadRequest, path)
+		return File{}, false, fmt.Errorf("%w: declare %q", ErrBadRequest, path)
 	}
 	err = db.commit(func(tx *sql.Tx) error {
 		h, err := readHead(tx, shareID)
@@ -186,14 +194,16 @@ func (db *DB) DeclareFileAs(shareID, path string, size int64, rights *Rights) (f
 		if err != nil {
 			return err
 		}
-		var inserted bool
 		f, inserted, err = db.declareTx(tx, shareID, path, size, held, rights, &pendingRoom{owner: h.owner})
 		if err != nil || !inserted {
 			return err
 		}
 		return recordChange(tx, h.owner, shareID, false, time.Now())
 	})
-	return
+	if err != nil {
+		return File{}, false, err
+	}
+	return f, inserted, nil
 }
 
 // Declare is one path DeclareFiles declares, with the size its upload

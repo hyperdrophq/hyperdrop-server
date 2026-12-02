@@ -57,7 +57,7 @@ func cleanParts(r *os.Root, window time.Duration, bootStart time.Time) (removed 
 				continue
 			}
 			r.Remove(name)
-			for _, ext := range []string{partHashExt, partSessionExt, partRangesExt} {
+			for _, ext := range []string{partHashExt, partSessionExt, partRangesExt, partMarkExt} {
 				r.Remove(name + ext)
 			}
 			removed++

@@ -602,7 +602,7 @@ func TestAnAnonymousCommitNeverMovesTheOwnersFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = hd.commitUpload(metadb.CommitInput{ShareID: id, Path: "a.txt", Anonymous: true}, written)
+	_, err = hd.commitUpload(metadb.CommitInput{ShareID: id, Path: "a.txt", Anonymous: true}, written, "")
 	if !errors.Is(err, metadb.ErrPathTaken) {
 		t.Fatalf("anonymous commit = %v, want ErrPathTaken", err)
 	}

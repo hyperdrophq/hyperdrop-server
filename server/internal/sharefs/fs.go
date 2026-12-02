@@ -25,6 +25,7 @@ const (
 	partRangesExt  = ".ranges"
 	partPrevExt    = ".prev"
 	partPathExt    = ".path"
+	partMarkExt    = ".mark"
 	stageDirName   = "stage"
 	stageOwnerName = "owner"
 	journalName    = "commit.json"

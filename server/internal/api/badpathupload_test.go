@@ -8,12 +8,12 @@ import (
 
 // An upload onto a path the files already there make impossible (a file
 // where a folder is needed, a folder where the file would be) is refused
-// without naming where the server keeps its files. Its part and the path's
-// pending row stay, for a retry once what blocks the path is gone or for
-// the stalled sweep: the refusal comes after the commit gave up the path's
-// lock, when another upload may stage there, and the row may be one a
-// manifest declared.
-func TestAnUploadOntoAnImpossiblePathIsRefusedNamingNoServerPath(t *testing.T) {
+// without naming where the server keeps its files, and leaves no pending
+// row and no part behind: a row would hold up everything that waits for the
+// share to be quiet. The row is the upload's own, which it removes by the
+// slug it declared, and the part carries its session, so both go inside the
+// commit, while the path's lock is held.
+func TestAnUploadOntoAnImpossiblePathLeavesNothingBehind(t *testing.T) {
 	h, um, b := newMultiUserAPI(t)
 	alice := seedUser(t, um, "alice")
 	id := createShareAs(t, h, alice, `{"name":"s"}`)
@@ -32,13 +32,17 @@ func TestAnUploadOntoAnImpossiblePathIsRefusedNamingNoServerPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	committed := 0
 	for _, f := range d.Files {
-		if !f.Pending {
-			committed++
+		if f.Pending {
+			t.Errorf("%s is left pending", f.Path)
 		}
 	}
-	if committed != 2 {
-		t.Errorf("%d files committed, want the two that were there", committed)
+	if len(d.Files) != 2 {
+		t.Errorf("%d files, want the two that were there", len(d.Files))
+	}
+	for _, path := range []string{"a.jpg/sub.txt", "dir"} {
+		if n, err := b.FS.PartSize(id, path); err != nil || n != 0 {
+			t.Errorf("%s left %d bytes staged (%v)", path, n, err)
+		}
 	}
 }

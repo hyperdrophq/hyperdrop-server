@@ -62,7 +62,7 @@ func TestRangesInAnyOrderCompleteThePart(t *testing.T) {
 	if !st.Complete || st.Received != 30 {
 		t.Fatalf("after the middle: %+v", st)
 	}
-	c, err := f.CommitRanged(testID, "big.bin", 30, "s1", nil)
+	c, err := f.CommitRanged(testID, "big.bin", 30, "s1", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func TestParallelRangesAllLand(t *testing.T) {
 	if n != 1 {
 		t.Fatalf("%d chunks saw the upload complete, want exactly the last one", n)
 	}
-	c, err := f.CommitRanged(testID, "big.bin", int64(len(data)), "s1", nil)
+	c, err := f.CommitRanged(testID, "big.bin", int64(len(data)), "s1", nil, nil)
 	if err != nil || c.SHA256 != sum(data) {
 		t.Fatalf("commit %+v %v", c, err)
 	}
@@ -124,7 +124,7 @@ func TestAnOverlappingRangeRewritesTheSameBytes(t *testing.T) {
 	if !st.Complete || st.Received != 20 {
 		t.Fatalf("%+v", st)
 	}
-	if c, err := f.CommitRanged(testID, "big.bin", 20, "s1", nil); err != nil || c.SHA256 != sum(data) {
+	if c, err := f.CommitRanged(testID, "big.bin", 20, "s1", nil, nil); err != nil || c.SHA256 != sum(data) {
 		t.Fatalf("commit %+v %v", c, err)
 	}
 }
@@ -170,12 +170,12 @@ func TestOnCreateRunsOnceForAFreshPartBeforeItsBytes(t *testing.T) {
 	f := openTest(t)
 	data := payload(20)
 	calls := 0
-	onCreate := func() error {
+	onCreate := func() (string, error) {
 		calls++
 		if exists(filepath.Join(shareDir(f, testID), partRel("big.bin"))) {
 			t.Error("the part existed before onCreate ran")
 		}
-		return nil
+		return "", nil
 	}
 	for _, rg := range []Range{{0, 10}, {10, 20}} {
 		if _, err := f.WriteRange(testID, "big.bin", bytes.NewReader(data[rg.Start:rg.End]), rg, 20, "s1", onCreate); err != nil {
@@ -208,7 +208,7 @@ func TestARangeIsRecordedOnlyAfterItsBytesSync(t *testing.T) {
 	if st := write(t, f, data, Range{10, 20}, "s1"); !st.Complete {
 		t.Fatalf("after the retry: %+v", st)
 	}
-	if c, err := f.CommitRanged(testID, "big.bin", 20, "s1", nil); err != nil || c.SHA256 != sum(data) {
+	if c, err := f.CommitRanged(testID, "big.bin", 20, "s1", nil, nil); err != nil || c.SHA256 != sum(data) {
 		t.Fatalf("commit %+v %v", c, err)
 	}
 }
@@ -217,10 +217,10 @@ func TestCommitRangedRefusesAPartWithGaps(t *testing.T) {
 	f := openTest(t)
 	data := payload(20)
 	write(t, f, data, Range{0, 10}, "s1")
-	if _, err := f.CommitRanged(testID, "big.bin", 20, "s1", nil); !errors.Is(err, ErrBadRequest) {
+	if _, err := f.CommitRanged(testID, "big.bin", 20, "s1", nil, nil); !errors.Is(err, ErrBadRequest) {
 		t.Fatalf("err = %v, want a bad request", err)
 	}
-	if _, err := f.CommitRanged(testID, "big.bin", 20, "other", nil); !errors.Is(err, ErrNotFound) {
+	if _, err := f.CommitRanged(testID, "big.bin", 20, "other", nil, nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("another session's commit: err = %v, want not found", err)
 	}
 }
@@ -485,5 +485,32 @@ func TestARangedUploadHoldsAtMostMaxRanges(t *testing.T) {
 	st, err := f.WriteRange(testID, "r.bin", strings.NewReader("x"), Range{1, 2}, total, "session", nil)
 	if err != nil || len(st.Missing) != MaxRanges-1 {
 		t.Fatalf("a range joining two = %v, %d missing", err, len(st.Missing))
+	}
+}
+
+// A ranged commit onto a path the filesystem refuses takes its part with it
+// under the path's lock and hands back the mark onCreate left, so the
+// caller removes the row it marked; with no mark, refused hears "".
+func TestARefusedRangedCommitTakesItsPartAndHandsBackItsMark(t *testing.T) {
+	for _, mark := range []string{"slug-1", ""} {
+		f := openTest(t)
+		store(t, f, "x", "a file")
+		data := payload(8)
+		if _, err := f.WriteRange(testID, "x/y", bytes.NewReader(data), Range{0, 8}, 8, "s1", func() (string, error) { return mark, nil }); err != nil {
+			t.Fatal(err)
+		}
+		heard, told := "", false
+		_, err := f.CommitRanged(testID, "x/y", 8, "s1", func(Committed) error { return nil }, func(m string) {
+			if l := f.pathLocks.len(); l == 0 {
+				t.Error("refused ran with the path's lock free")
+			}
+			heard, told = m, true
+		})
+		if !errors.Is(err, ErrBadPath) || !told || heard != mark {
+			t.Fatalf("mark %q: %v, told %v, heard %q", mark, err, told, heard)
+		}
+		if n, _ := f.PartSize(testID, "x/y"); n != 0 {
+			t.Fatalf("mark %q: the part stayed: %d bytes", mark, n)
+		}
 	}
 }

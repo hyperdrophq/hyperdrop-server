@@ -201,11 +201,14 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p uploadP
 			writeError(w, http.StatusBadRequest, "body exceeds Upload-Total")
 			return
 		}
-		if _, err := h.fs.Write(p.id, p.rel, p.body); err != nil {
+		written, err := h.fs.WriteOwned(p.id, p.rel, p.body)
+		if err != nil {
 			p.refuse(w, err)
 			return
 		}
-		finish(func(record sharefs.Record) (sharefs.Committed, error) { return h.fs.Commit(p.id, p.rel, 0, record) })
+		finish(func(record sharefs.Record) (sharefs.Committed, error) {
+			return h.fs.CommitWritten(p.id, p.rel, written, nil, record, nil)
+		})
 		return
 	}
 	// Every chunk re-admits the declared total against the quota, and its
@@ -224,17 +227,27 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p uploadP
 	// before its first byte: the pending row first (rows are the truth).
 	// It refuses when this session's upload is committed or mid-commit, so
 	// a late chunk never stages a part beside a commit.
-	declare := func() error {
+	// It answers the slug of the row when it inserted it, which the part
+	// keeps (its mark): the row this upload may remove if its path turns out
+	// to be one the filesystem refuses, and no row a manifest declared.
+	declare := func() (string, error) {
 		if h.committing.active(p.id, p.rel, p.session) {
-			return errCommittedBySession
+			return "", errCommittedBySession
 		}
 		if f, err := h.db.File(p.id, p.rel); err == nil && committedBy(f, p.session, total) {
-			return errCommittedBySession
+			return "", errCommittedBySession
 		}
-		if _, err := h.db.DeclareFileAs(p.id, p.rel, total, p.acc.commitRights()); err != nil {
-			return err
+		f, inserted, err := h.db.DeclareFileOwned(p.id, p.rel, total, p.acc.commitRights())
+		if err != nil {
+			return "", err
 		}
-		return h.fs.ChargePart(p.id, p.rel, p.u.Username, total)
+		if err := h.fs.ChargePart(p.id, p.rel, p.u.Username, total); err != nil {
+			return "", err
+		}
+		if !inserted {
+			return "", nil
+		}
+		return f.Slug, nil
 	}
 	st, err := h.fs.WriteRange(p.id, p.rel, hold.Reader(p.body), rg, total, p.session, declare)
 	switch {
@@ -257,7 +270,10 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p uploadP
 		p.refuse(w, err)
 	case st.Complete:
 		finish(func(record sharefs.Record) (sharefs.Committed, error) {
-			return h.fs.CommitRanged(p.id, p.rel, total, p.session, record)
+			// A path the filesystem refuses takes the part and the row this
+			// upload inserted (the part's mark) inside the commit, under the
+			// path's lock; a row a manifest declared stays.
+			return h.fs.CommitRanged(p.id, p.rel, total, p.session, record, func(mark string) { h.withdrawOwn(p.id, mark) })
 		})
 	default:
 		writeJSON(w, http.StatusAccepted, map[string]any{"missing": st.Missing})

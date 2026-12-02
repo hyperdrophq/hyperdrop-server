@@ -11,8 +11,11 @@ import (
 // commitUpload commits the part WriteOwned staged whole as w describes
 // (see commitWith), while that write still owns it: a batch entry's or an
 // inbox upload's. A part another upload staged over it since answers
-// sharefs.ErrPartChanged and is left as that upload wrote it.
-func (h *handler) commitUpload(in metadb.CommitInput, w sharefs.Written) (metadb.File, error) {
+// sharefs.ErrPartChanged and is left as that upload wrote it. ownSlug is
+// the slug of the pending row this upload inserted ("" for none): a path
+// the filesystem refuses removes that row and the part inside the commit,
+// under the path's lock, and leaves any row it did not insert.
+func (h *handler) commitUpload(in metadb.CommitInput, w sharefs.Written, ownSlug string) (metadb.File, error) {
 	var check func() error
 	if in.Anonymous {
 		// A stranger's upload never replaces a file, whoever committed it.
@@ -35,9 +38,13 @@ func (h *handler) commitUpload(in metadb.CommitInput, w sharefs.Written) (metadb
 		}
 	}
 	return h.commitWith(in, func(record sharefs.Record) (sharefs.Committed, error) {
-		return h.fs.CommitWritten(in.ShareID, in.Path, w, check, record)
+		return h.fs.CommitWritten(in.ShareID, in.Path, w, check, record, func() { h.withdrawOwn(in.ShareID, ownSlug) })
 	})
 }
+
+// afterCommit, when set, runs once a commit has returned and released the
+// path's lock: the gap a test lands another upload in.
+var afterCommit func()
 
 // commitWith is the second half of every upload whose bytes are staged:
 // commit renames the staged part into files/ (Commit for a part Write
@@ -70,6 +77,9 @@ func (h *handler) commitReporting(in metadb.CommitInput, commit func(sharefs.Rec
 		refused = err != nil
 		return err
 	})
+	if afterCommit != nil {
+		afterCommit()
+	}
 	switch {
 	case refused:
 		// When the previous bytes could not be put back they went with the
@@ -94,23 +104,31 @@ func (h *handler) commitReporting(in metadb.CommitInput, commit func(sharefs.Rec
 }
 
 // declareOwn declares rel's pending row before a batch entry's first byte
-// and answers the func that withdraws it when the entry fails, so a lost
-// connection leaves no entry nothing will ever fill. Only a row this request
-// created is withdrawn: one the creation manifest declared keeps its slug
-// for the retry. rights (nil for the owner) hold the declaration to what
-// the caller may write there (metadb.DeclareFileAs), before any byte is
-// staged over what the path holds.
-func (h *handler) declareOwn(id, rel string, size int64, rights *metadb.Rights) (withdraw func(), err error) {
-	_, heldErr := h.db.File(id, rel)
-	ours := errors.Is(heldErr, metadb.ErrNotFound)
-	if _, err := h.db.DeclareFileAs(id, rel, size, rights); err != nil {
-		return nil, err
+// and answers the slug of the row when this request inserted it ("" when
+// the row was there) and the func that withdraws it when the entry fails,
+// so a lost connection leaves no entry nothing will ever fill. Only a row
+// this request created is withdrawn, by its slug: one the creation manifest
+// declared keeps its slug for the retry. rights (nil for the owner) hold
+// the declaration to what the caller may write there
+// (metadb.DeclareFileAs), before any byte is staged over what the path
+// holds.
+func (h *handler) declareOwn(id, rel string, size int64, rights *metadb.Rights) (slug string, withdraw func(), err error) {
+	f, inserted, err := h.db.DeclareFileOwned(id, rel, size, rights)
+	if err != nil {
+		return "", nil, err
 	}
-	return func() {
-		if ours {
-			_ = h.db.RemovePending(id, rel)
-		}
-	}, nil
+	if inserted {
+		slug = f.Slug
+	}
+	return slug, func() { h.withdrawOwn(id, slug) }, nil
+}
+
+// withdrawOwn removes the pending row an upload inserted, by its slug; ""
+// removes nothing.
+func (h *handler) withdrawOwn(id, slug string) {
+	if slug != "" {
+		_ = h.db.RemovePendingSlug(id, slug)
+	}
 }
 
 // uploadFile answers PUT /api/shares/{id}/files/{path...}: the share's owner,

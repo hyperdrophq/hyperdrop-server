@@ -298,6 +298,7 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 	// counts against the address, and whatever this upload staged goes with
 	// the row.
 	var written sharefs.Written
+	ownSlug := ""
 	fail := func(err error) {
 		h.limits.inboxFail.allow(addr, time.Now())
 		// A commit whose sync failed left the file under its pending row,
@@ -305,7 +306,7 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 		// row names.
 		if !errors.Is(err, sharefs.ErrNotDurable) {
 			h.fs.DiscardWritten(v.ID, chosen, written)
-			_ = h.db.RemovePending(v.ID, chosen)
+			h.withdrawOwn(v.ID, ownSlug)
 		}
 		writeInboxRefusal(w, err)
 	}
@@ -315,9 +316,13 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer hold.Release()
-	if _, err := h.db.DeclareFile(v.ID, chosen, r.ContentLength); err != nil {
+	declared, inserted, err := h.db.DeclareFileOwned(v.ID, chosen, r.ContentLength, nil)
+	if err != nil {
 		writeInboxRefusal(w, err)
 		return
+	}
+	if inserted {
+		ownSlug = declared.Slug
 	}
 	written, err = h.fs.WriteOwned(v.ID, chosen, up.Reader(hold.Reader(http.MaxBytesReader(w, io.NopCloser(body), r.ContentLength))))
 	if afterInboxWrite != nil {
@@ -337,7 +342,7 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 	// The caps above are advisory: two admitted uploads can race past them
 	// together. CommitFile is where the link's byte and file caps, and the
 	// owner's quota, are decided, inside the writing transaction.
-	f, err := h.commitUpload(metadb.CommitInput{ShareID: v.ID, Path: chosen, UploadSession: by, Anonymous: true}, written)
+	f, err := h.commitUpload(metadb.CommitInput{ShareID: v.ID, Path: chosen, UploadSession: by, Anonymous: true}, written, ownSlug)
 	if err != nil {
 		// A one-shot body has no resume state: whatever stayed staged goes
 		// with the row, or it would sit outside every cap and sweep.

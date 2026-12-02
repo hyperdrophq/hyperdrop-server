@@ -212,6 +212,7 @@ func (f *FS) placePart(root *os.Root, rel string, keep bool, dirs map[string]boo
 	root.Remove(part + partHashExt)
 	root.Remove(part + partSessionExt)
 	root.Remove(part + partRangesExt)
+	root.Remove(part + partMarkExt)
 	return created, kept, nil
 }
 

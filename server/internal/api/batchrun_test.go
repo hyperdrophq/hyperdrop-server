@@ -433,10 +433,10 @@ func TestARunLeavesARowItDidNotDeclare(t *testing.T) {
 }
 
 // A ranged upload to a path the filesystem refuses (a stored file stands
-// where its folder would be) leaves its part and the path's pending row,
-// a manifest's slug included, for the retry or the stalled sweep: the
-// cleanup would run after the path's lock is gone.
-func TestARangedUploadToARefusedPathLeavesItsPartAndRow(t *testing.T) {
+// where its folder would be) keeps a row a creation manifest declared, slug
+// and all, for the retry or the stalled sweep: the client declared it. Its
+// own part, which carries its session, goes.
+func TestARangedUploadToARefusedPathKeepsAManifestsRow(t *testing.T) {
 	h, b := newTestAPIBackend(t)
 	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"blocked","files":[{"path":"x/y.txt","size":5}]}`)
 	if rec.Code != http.StatusCreated {
@@ -454,8 +454,42 @@ func TestARangedUploadToARefusedPathLeavesItsPartAndRow(t *testing.T) {
 	if f, err := b.DB.File(created.ID, "x/y.txt"); err != nil || !f.Pending || f.Slug != created.Files[0].Slug {
 		t.Fatalf("the manifest's row: %+v, %v", f, err)
 	}
-	if n, err := b.FS.PartSize(created.ID, "x/y.txt"); err != nil || n != 5 {
-		t.Fatalf("the part: %d bytes, %v", n, err)
+	if n, err := b.FS.PartSize(created.ID, "x/y.txt"); err != nil || n != 0 {
+		t.Fatalf("the upload's part: %d bytes, %v", n, err)
+	}
+}
+
+// A refused path's cleanup happens inside the commit, under the path's
+// lock: by the time the lock is free, the upload's row and part are gone,
+// and an upload that stages and declares the path then keeps both.
+func TestARefusedPathsCleanupIsDoneBeforeTheLockIsFree(t *testing.T) {
+	h, b := newTestAPIBackend(t)
+	id := createShare(t, h, "gap")
+	uploadEcho(t, h, id, "x", "a file")
+	var slug string
+	afterCommit = func() {
+		afterCommit = nil
+		if f, err := b.DB.File(id, "x/y.txt"); err == nil {
+			t.Errorf("the refused upload's row %+v is still there once the lock is free", f)
+		}
+		if _, err := b.FS.Write(id, "x/y.txt", strings.NewReader("other")); err != nil {
+			t.Fatal(err)
+		}
+		f, err := b.DB.DeclareFile(id, "x/y.txt", 5)
+		if err != nil {
+			t.Fatal(err)
+		}
+		slug = f.Slug
+	}
+	t.Cleanup(func() { afterCommit = nil })
+	if rec := doReq(t, h, "PUT", "/api/shares/"+id+"/files/x/y.txt", testToken, "under"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("x/y.txt → %d %s", rec.Code, rec.Body)
+	}
+	if n, err := b.FS.PartSize(id, "x/y.txt"); err != nil || n != 5 {
+		t.Fatalf("the other upload's part: %d bytes, %v", n, err)
+	}
+	if f, err := b.DB.File(id, "x/y.txt"); err != nil || !f.Pending || f.Slug != slug {
+		t.Fatalf("the other upload's row: %+v, %v (slug %s)", f, err, slug)
 	}
 }
 

@@ -64,7 +64,7 @@ func TestOnTheRealVolumeTwoFirstUploadsDifferingInCaseLandInOneFolder(t *testing
 		written[rel] = w
 	}
 	for rel := range map[string]string{"A/x": "ex", "a/y": "why"} {
-		if _, err := hd.commitUpload(metadb.CommitInput{ShareID: id, Path: rel}, written[rel]); err != nil {
+		if _, err := hd.commitUpload(metadb.CommitInput{ShareID: id, Path: rel}, written[rel], ""); err != nil {
 			t.Fatalf("commit %s: %v", rel, err)
 		}
 	}

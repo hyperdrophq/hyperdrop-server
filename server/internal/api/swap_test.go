@@ -128,7 +128,7 @@ func TestAReaderDoesNotWaitBehindAnUnrelatedCommit(t *testing.T) {
 			close(holding)
 			<-release
 			return errors.New("the row refuses the bytes")
-		})
+		}, nil)
 		plainDone <- err
 	}()
 	<-holding

@@ -50,12 +50,15 @@ var beforeRecord func() error
 // for a fresh part, before its first byte and before anything staged is
 // discarded, under the meta lock: the caller declares the file's row there,
 // so a row always precedes the bytes, and an error it returns leaves what
-// was staged in place.
+// was staged in place. The mark it answers, when not empty, is kept beside
+// the part (its .mark sidecar), opaque to this package, and handed back to
+// CommitRanged's refused when the part's path is refused: the caller marks
+// there a row it inserted, which is its own to remove.
 //
 // A range is recorded only after its bytes are synced. A body that ends
 // early records what landed; a body longer than its range records nothing
 // and is refused. Complete in the answer tells the caller to commit.
-func (f *FS) WriteRange(id, rel string, r io.Reader, rg Range, total int64, session string, onCreate func() error) (RangeState, error) {
+func (f *FS) WriteRange(id, rel string, r io.Reader, rg Range, total int64, session string, onCreate func() (string, error)) (RangeState, error) {
 	if !uploadable(rel) {
 		return RangeState{}, ErrBadPath
 	}
@@ -64,7 +67,7 @@ func (f *FS) WriteRange(id, rel string, r io.Reader, rg Range, total int64, sess
 
 // writeRange is WriteRange for a plain or a staged part, its relpath
 // validated by the caller.
-func (f *FS) writeRange(id string, p partAt, r io.Reader, rg Range, total int64, session string, onCreate func() error) (RangeState, error) {
+func (f *FS) writeRange(id string, p partAt, r io.Reader, rg Range, total int64, session string, onCreate func() (string, error)) (RangeState, error) {
 	if total <= 0 || rg.Start < 0 || rg.End > total || rg.Start >= rg.End {
 		return RangeState{}, fmt.Errorf("%w: range %d-%d of %d", ErrBadRequest, rg.Start, rg.End, total)
 	}
@@ -136,7 +139,7 @@ var errStagedDone = errors.New("the staged upload is already finished")
 // otherwise discards what is staged and starts a fresh one: onCreate, then
 // the session and an empty ranges sidecar, then the part. It answers the
 // part open for writing and its identity, which recordRange checks.
-func (f *FS) openRangedPart(l *pathLock, id string, p partAt, total int64, session string, onCreate func() error) (*os.Root, *os.File, os.FileInfo, error) {
+func (f *FS) openRangedPart(l *pathLock, id string, p partAt, total int64, session string, onCreate func() (string, error)) (*os.Root, *os.File, os.FileInfo, error) {
 	l.meta.Lock()
 	defer l.meta.Unlock()
 	release := f.rlockShare(id)
@@ -154,8 +157,10 @@ func (f *FS) openRangedPart(l *pathLock, id string, p partAt, total int64, sessi
 	if statErr != nil || !ranged || st.Total != total || readPartSession(root, p.path) != session {
 		// onCreate decides before anything staged goes, so a refused
 		// declaration leaves another writer's part as it was.
+		mark := ""
 		if onCreate != nil {
-			if err := onCreate(); err != nil {
+			var err error
+			if mark, err = onCreate(); err != nil {
 				return fail(err)
 			}
 		}
@@ -167,6 +172,11 @@ func (f *FS) openRangedPart(l *pathLock, id string, p partAt, total int64, sessi
 		}
 		if err := root.WriteFile(p.path+partSessionExt, []byte(session), 0o600); err != nil {
 			return fail(err)
+		}
+		if mark != "" {
+			if err := root.WriteFile(p.path+partMarkExt, []byte(mark), 0o600); err != nil {
+				return fail(err)
+			}
 		}
 		if err := writeRanges(root, p.path, rangesState{Total: total, Have: []Range{}}); err != nil {
 			return fail(err)
@@ -245,8 +255,12 @@ func (f *FS) partRanges(id string, p partAt, session string) (RangeState, bool) 
 // Write staged, record included, once every byte of total is recorded
 // under session. The hash is one read of the assembled part. ErrNotFound when no ranged part of
 // that session and total is staged (a sibling chunk committed it first, or
-// it was swept); ErrBadRequest while ranges are missing.
-func (f *FS) CommitRanged(id, rel string, total int64, session string, record Record) (Committed, error) {
+// it was swept); ErrBadRequest while ranges are missing. A path the
+// filesystem refuses (ErrBadPath) takes the part with it while the path's
+// lock is held, the part being this session's, and refused (when set) is
+// told the mark WriteRange's onCreate left beside it, under the same lock,
+// for the caller to remove what it marked.
+func (f *FS) CommitRanged(id, rel string, total int64, session string, record Record, refused func(mark string)) (Committed, error) {
 	if !shareid.ValidRelPath(rel) {
 		return Committed{}, ErrBadPath
 	}
@@ -268,6 +282,13 @@ func (f *FS) CommitRanged(id, rel string, total int64, session string, record Re
 		return Committed{}, fmt.Errorf("%w: %d byte ranges still missing", ErrBadRequest, len(m))
 	}
 	c, err := f.commitPart(root, rel, total, nil, record)
+	if errors.Is(err, ErrBadPath) {
+		mark, _ := root.ReadFile(part + partMarkExt)
+		removePart(root, part)
+		if refused != nil {
+			refused(string(mark))
+		}
+	}
 	// The bytes left the part unless the commit stopped before its rename.
 	if _, serr := root.Lstat(part); errors.Is(serr, fs.ErrNotExist) {
 		f.releasePartCharge(id, rel)
