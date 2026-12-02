@@ -383,11 +383,14 @@ func keepAside(root *os.Root, final, prev string, want bool) (kept, movedAside b
 
 // pathErr maps the errors a relpath can provoke against what is already on
 // disk (a file where a directory is needed, a directory where a file is)
-// and against the filesystem's own name limit to ErrBadPath, and passes
-// everything else through.
+// and against the filesystem's own name rules (its length limit, a name it
+// cannot store) to ErrBadPath, and passes everything else through.
 func pathErr(err error) error {
 	if errors.Is(err, syscall.ENAMETOOLONG) {
 		return fmt.Errorf("%w: name too long for the server's filesystem", ErrBadPath)
+	}
+	if errors.Is(err, syscall.EILSEQ) {
+		return fmt.Errorf("%w: a name the server's filesystem cannot store", ErrBadPath)
 	}
 	if errors.Is(err, syscall.EISDIR) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, syscall.EEXIST) {
 		// The system's own error names where the server keeps its files,

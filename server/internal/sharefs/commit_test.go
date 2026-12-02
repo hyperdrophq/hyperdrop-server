@@ -311,6 +311,15 @@ func TestPathErrMapsANameTooLong(t *testing.T) {
 	}
 }
 
+// A name the volume cannot store (APFS refuses a code point Unicode has not
+// assigned, EILSEQ) is a path the filesystem refuses, not a server error.
+func TestPathErrMapsANameTheVolumeCannotStore(t *testing.T) {
+	err := pathErr(&os.LinkError{Op: "renameat", Old: "parts/x.part", New: "files/\U0007aeba", Err: syscall.EILSEQ})
+	if !errors.Is(err, ErrBadPath) || strings.Contains(err.Error(), "parts/") {
+		t.Fatalf("pathErr = %v", err)
+	}
+}
+
 // record runs under the path's lock after the rename. When it refuses, the
 // new bytes go and what the path held comes back; a path that held nothing
 // is removed with its emptied parents. Either way parts/ is left empty.
