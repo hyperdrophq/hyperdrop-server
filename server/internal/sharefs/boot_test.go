@@ -432,7 +432,7 @@ func TestTheBootScanListsSharesOnce(t *testing.T) {
 	if listings != 1 {
 		t.Fatalf("shares/ was listed %d times, want once", listings)
 	}
-	if st.Entries != bootListBatch+11 || st.Shares != 1 || len(w.parts) != 1 || len(w.rowless) != 0 {
+	if st.Entries != bootListBatch+11 || st.Shares != 1 || len(w.shares) != 1 || len(w.rowless) != 0 {
 		t.Fatalf("stats %+v, work %+v", st, w)
 	}
 }
@@ -618,8 +618,8 @@ func TestTheBootScanVisitsManySharesAtOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.Shares != 50 || st.Rowless != len(rowless) || len(w.parts) != len(withRow) {
-		t.Fatalf("stats %+v, %d shares with parts", st, len(w.parts))
+	if st.Shares != 50 || st.Rowless != len(rowless) || len(w.shares) != len(withRow) {
+		t.Fatalf("stats %+v, %d shares visited", st, len(w.shares))
 	}
 	for _, id := range withRow {
 		if n := g.OpenPublishes("owner-" + id); n != 1 {
@@ -634,5 +634,70 @@ func TestTheBootScanVisitsManySharesAtOnce(t *testing.T) {
 		if exists(shareDir(g, id)) {
 			t.Fatalf("rowless %s stayed", id)
 		}
+	}
+}
+
+// The scan before the listener asks each share for its stage/ alone; parts/
+// is the sweep's question, asked of every share the scan visited, so a stale
+// part in a share whose parts/ appeared after the scan is cleaned as well.
+func TestTheSweepLooksForPartsItself(t *testing.T) {
+	f := openTest(t)
+	const other = "abcdefghjm"
+	stage(t, f, other, "a", "x")
+	if err := os.MkdirAll(shareDir(f, testID), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	_, w, err := f.BootScan(func(string) bool { return true }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(w.shares) != 2 {
+		t.Fatalf("the scan left %v for the sweep, want both shares", w.shares)
+	}
+	if exists(filepath.Join(shareDir(f, testID), partsDirName)) {
+		t.Fatal("the share was meant to hold no parts/ at the scan")
+	}
+	stage(t, f, testID, "stale.bin", "x")
+	part := filepath.Join(shareDir(f, testID), partRel("stale.bin"))
+	backdate(t, part, 2*DefaultAbandonedUpload)
+	if _, cleaned := f.BootSweep(context.Background(), w, started); cleaned != 1 || exists(part) {
+		t.Fatalf("sweep cleaned %d shares, stale part exists %v", cleaned, exists(part))
+	}
+}
+
+// shareProbe answers for the entry itself, a directory or not, and never
+// for a share id the listing showed as a link: the scan visits only what
+// the listing showed as a directory.
+func TestTheProbeAnswersForTheEntryItself(t *testing.T) {
+	f := openTest(t)
+	pid := openStage(t, f)
+	stageWhole(t, f, pid, "a.bin", payload(10))
+	shares := filepath.Join(f.DataDir(), sharesDirName)
+	p, err := openShareProbe(shares)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	if !p.has(testID, stageDirName) || p.has(testID, "nothing") || p.has("abcdefghjm", stageDirName) {
+		t.Fatal("the probe answered wrongly for a stage/, a missing entry or a missing share")
+	}
+	const linked = "abcdefghjm"
+	if err := os.Symlink(shareDir(f, testID), filepath.Join(shares, linked)); err != nil {
+		t.Fatal(err)
+	}
+	g, err := Open(f.DataDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, w, err := g.BootScan(func(string) bool { return true }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Shares != 1 || len(w.shares) != 1 || w.shares[0] != testID {
+		t.Fatalf("stats %+v, shares %v: a link named like a share id was visited", st, w.shares)
+	}
+	if n := g.OpenPublishes("alice"); n != 1 {
+		t.Fatalf("alice has %d open publishes after the scan, want 1", n)
 	}
 }

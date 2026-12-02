@@ -17,10 +17,16 @@ import (
 
 // CleanCloseFile is the record a clean close leaves in the data directory,
 // {"generation","keyTables","size","mtimeNs","inode"} of hyperdrop.db as the
-// close left it. A serving open reads and removes it before it opens the
-// database, and trusts it, skipping the integrity check and the boot
-// repairs, only when the file is still exactly what the record describes
-// and this build keys with the tables the record names.
+// close left it, and "volume", what the share store recorded at the same
+// close (sharefs.FS.CloseRecord), opaque here. A serving open reads and
+// removes it before it opens the database, and trusts it, skipping the
+// integrity check and the boot repairs, only when the file is still exactly
+// what the record describes and this build keys with the tables the record
+// names. Every serving open takes it, the previous release's included
+// (prevrelease), and that release writes its own record without "volume"
+// (it does not know the field and ignores it when it reads one), so a
+// "volume" a trusted open answers was written by the last process that
+// served the volume, at its close.
 const CleanCloseFile = "clean-close.json"
 
 // RepairGeneration names the set of repairs a trusted boot skips: the ones
@@ -85,23 +91,25 @@ const distrustKeyTables = "key tables differ"
 
 // cleanClose is CleanCloseFile's content.
 type cleanClose struct {
-	Generation int    `json:"generation"`
-	KeyTables  string `json:"keyTables"`
-	Size       int64  `json:"size"`
-	MtimeNs    int64  `json:"mtimeNs"`
-	Inode      uint64 `json:"inode"`
+	Generation int             `json:"generation"`
+	KeyTables  string          `json:"keyTables"`
+	Size       int64           `json:"size"`
+	MtimeNs    int64           `json:"mtimeNs"`
+	Inode      uint64          `json:"inode"`
+	Volume     json.RawMessage `json:"volume,omitempty"`
 }
 
 // CloseClean closes the database and, when the close returned nil, the
 // file exists and its write-ahead log does not, records the file in
-// CleanCloseFile, answering whether it did. The last connection's close
+// CleanCloseFile, with volume (the share store's record, nil for none) beside
+// it, answering whether it did. The last connection's close
 // checkpoints the log and removes it, so a log still there is a connection
 // still open somewhere (a request that outlived the shutdown grace, a copy
 // under way), and such a close records nothing. The log is looked for
 // before the file is measured: once it is gone no connection is left to
 // change the file. The record is written durably (fsatomic.Write); an error
 // closing or writing is answered.
-func (db *DB) CloseClean() (recorded bool, err error) {
+func (db *DB) CloseClean(volume json.RawMessage) (recorded bool, err error) {
 	if err := db.Close(); err != nil {
 		return false, err
 	}
@@ -114,7 +122,7 @@ func (db *DB) CloseClean() (recorded bool, err error) {
 		return false, nil
 	}
 	inode, _ := fileIdentity(fi)
-	data, err := json.Marshal(cleanClose{Generation: RepairGeneration, KeyTables: keyTables(), Size: fi.Size(), MtimeNs: fi.ModTime().UnixNano(), Inode: inode})
+	data, err := json.Marshal(cleanClose{Generation: RepairGeneration, KeyTables: keyTables(), Size: fi.Size(), MtimeNs: fi.ModTime().UnixNano(), Inode: inode, Volume: volume})
 	if err != nil {
 		return false, err
 	}
@@ -127,25 +135,25 @@ func (db *DB) CloseClean() (recorded bool, err error) {
 // takeCleanClose reads CleanCloseFile and removes it, syncing the directory,
 // before anything opens the database: whatever this process then does to
 // the file, it leaves no record behind until its own clean close writes
-// one. It answers why the record is not trusted, "" when it is. A record
-// that cannot be removed is not trusted either, since it would outlive a
-// crash of this process.
-func takeCleanClose(dataDir string) (distrust string) {
+// one. It answers the record's volume and why the record is not trusted,
+// "" when it is. A record that cannot be removed is not trusted either,
+// since it would outlive a crash of this process.
+func takeCleanClose(dataDir string) (volume json.RawMessage, distrust string) {
 	recPath := filepath.Join(dataDir, CleanCloseFile)
 	data, readErr := os.ReadFile(recPath)
 	if errors.Is(readErr, fs.ErrNotExist) {
-		return "no record"
+		return nil, "no record"
 	}
 	if err := os.Remove(recPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		log.Printf("database: removing %s: %v", CleanCloseFile, err)
-		return "record unreadable"
+		return nil, "record unreadable"
 	}
 	syncDir(dataDir)
 	var rec cleanClose
 	if readErr != nil || json.Unmarshal(data, &rec) != nil {
-		return "record unreadable"
+		return nil, "record unreadable"
 	}
-	return judgeCleanClose(dataDir, rec)
+	return rec.Volume, judgeCleanClose(dataDir, rec)
 }
 
 // judgeCleanClose answers why rec does not describe the database file as it

@@ -111,7 +111,7 @@ func TestTheFirstPassWaitsForTheBootSweepsParts(t *testing.T) {
 		cancel()
 		u.wait(housekeepStopLimit)
 	}()
-	partsSwept := u.startBootSweep(ctx, store, sweep)
+	partsSwept := u.startBootSweep(ctx, vol, sweep)
 	u.startHousekeeping(ctx, partsSwept)
 
 	time.Sleep(300 * time.Millisecond)

@@ -139,6 +139,13 @@ type FS struct {
 	// keeps; OpenPublishes and StagedBytes count an owner's from it.
 	stagesMu sync.Mutex
 	stages   map[string]map[string]*stageState
+	// stageShares, under stagesMu, is every share that may hold a stage/
+	// directory: the boot visit's shares that still hold one, and every share
+	// OpenStage made one in since. stagesSealed is set by CloseRecord, which
+	// writes stageShares down for the next boot; OpenStage refuses once it is
+	// set, so no stage/ is made that the record leaves out (stagerecord.go).
+	stageShares  map[string]bool
+	stagesSealed bool
 	// parts, under stagesMu, is what each plain ranged part is charged
 	// (ChargePart).
 	parts map[partKey]partCharge
@@ -190,7 +197,7 @@ func Open(dataDir string) (*FS, error) {
 	}
 	f := &FS{dataDir: dataDir, secret: secret, DiskSpace: statfsSpace, InodeSpace: statfsInodes, foldsCase: folds,
 		reservations: map[string]reservation{}, holds: map[*WriteHold]struct{}{}, staged: map[string]bool{},
-		stages: map[string]map[string]*stageState{}}
+		stages: map[string]map[string]*stageState{}, stageShares: map[string]bool{}}
 	return f, nil
 }
 

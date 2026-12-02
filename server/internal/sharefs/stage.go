@@ -92,7 +92,10 @@ func stageOpen(root *os.Root, pid string) bool {
 // OpenStage opens publish pid on the share for opener: stage/<pid>/ and its
 // owner file, holding owner (the account its bytes count against), opener
 // when it is not owner, and the time, written durably last, so a directory
-// without one is an interrupted open the boot pass removes. A share whose
+// without one is an interrupted open the boot pass removes. The share is
+// noted among the ones that may hold a stage/ before the directory is made
+// (markStageShare), and a store CloseRecord has sealed refuses with
+// ErrClosing and makes nothing. A share whose
 // idle hold is held, or that owner no longer owns, is refused ErrShareBusy
 // (busyFor), decided under the lock that records the publish open, and a
 // refused publish leaves no directory.
@@ -113,6 +116,9 @@ func (f *FS) OpenStage(id, pid, owner, opener string) error {
 		return err
 	}
 	defer root.Close()
+	if err := f.markStageShare(id); err != nil {
+		return err
+	}
 	if err := root.MkdirAll(stageDirName, 0o700); err != nil {
 		return f.mapDiskErr(err)
 	}

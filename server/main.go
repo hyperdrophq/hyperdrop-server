@@ -515,7 +515,7 @@ func main() {
 	// background work stops and is waited for, and the database closes and
 	// records a clean close, while the log still takes lines. A log.Fatal
 	// exits without running it, so a fatal stop leaves no record.
-	defer closeVolume(vol.DB, up)
+	defer closeVolume(vol, up)
 	addr := openAddressing(ctx, bc, vol, up.status)
 	web := prepareServices(bc)
 	mux := startAPI(ctx, bc, vol, up, addr, web, sweep)

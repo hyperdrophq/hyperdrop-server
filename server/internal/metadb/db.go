@@ -3,6 +3,7 @@ package metadb
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -63,7 +64,8 @@ type DB struct {
 
 // OpenStats is what an open measured: the size of the database file before
 // the check, whether a clean-close record was trusted in place of the check
-// (Trusted) or why not (Distrust, a serving open only), whether the check
+// (Trusted) or why not (Distrust, a serving open only), the share store's
+// part of a trusted record (Volume, nil unless Trusted), whether the check
 // ran (a serving open only), how long it took, the backup restored in the
 // damaged file's place ("" when none), and how long each serving step of
 // ensureSchema took.
@@ -71,6 +73,7 @@ type OpenStats struct {
 	Size      int64
 	Trusted   bool
 	Distrust  string
+	Volume    json.RawMessage
 	Checked   bool
 	Check     time.Duration
 	Recovered string
@@ -135,8 +138,11 @@ func open(dataDir string, serving bool) (*DB, error) {
 		stats.Size = fi.Size()
 	}
 	if serving {
-		stats.Distrust = takeCleanClose(dataDir)
-		stats.Trusted = stats.Distrust == ""
+		var volume json.RawMessage
+		volume, stats.Distrust = takeCleanClose(dataDir)
+		if stats.Trusted = stats.Distrust == ""; stats.Trusted {
+			stats.Volume = volume
+		}
 	}
 	if stats.Trusted {
 		db, err := openHandles(dataDir, serving, totpKey, recoveryKey, loginKey, stats, false)
@@ -144,7 +150,7 @@ func open(dataDir string, serving bool) (*DB, error) {
 			return db, err
 		}
 		log.Printf("database: %v: the file closed cleanly but is damaged; checking it", err)
-		stats.Trusted, stats.Distrust = false, distrustDamaged
+		stats.Trusted, stats.Distrust, stats.Volume = false, distrustDamaged, nil
 	}
 	// The serving process checks the file before it opens it, and a file
 	// that fails is replaced by the newest good backup (backup.go). The

@@ -43,7 +43,7 @@ func writeCleanVolume(t *testing.T) cleanVolume {
 	if _, err := db.w.Exec(`UPDATE files SET fold_key = 'stale' WHERE share_id = ? AND path = ?`, sh.ID, "Docs/Report.pdf"); err != nil {
 		t.Fatal(err)
 	}
-	recorded, err := db.CloseClean()
+	recorded, err := db.CloseClean(nil)
 	if err != nil || !recorded {
 		t.Fatalf("CloseClean = %v, %v, want a record", recorded, err)
 	}
@@ -296,7 +296,7 @@ func TestDamageWhileStoppedIsCaughtByTheDailyCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if recorded, err := db.CloseClean(); err != nil || !recorded {
+	if recorded, err := db.CloseClean(nil); err != nil || !recorded {
 		t.Fatalf("CloseClean = %v, %v", recorded, err)
 	}
 	v := cleanVolume{dir: dir}
@@ -344,7 +344,7 @@ func TestATrustedOpenThatMeetsCorruptionChecksAfterAll(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if recorded, err := db.CloseClean(); err != nil || !recorded {
+	if recorded, err := db.CloseClean(nil); err != nil || !recorded {
 		t.Fatalf("CloseClean = %v, %v", recorded, err)
 	}
 	v := cleanVolume{dir: dir}
@@ -378,7 +378,7 @@ func TestACloseUnderAnOpenConnectionWritesNoRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer other.Close()
-	if recorded, err := db.CloseClean(); err != nil || recorded {
+	if recorded, err := db.CloseClean(nil); err != nil || recorded {
 		t.Fatalf("CloseClean = %v, %v, want no record", recorded, err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, CleanCloseFile)); !errors.Is(err, os.ErrNotExist) {
@@ -478,5 +478,68 @@ func TestTheRepairGenerationNamesEveryBootRepair(t *testing.T) {
 				"update trustedBootSkips, and raise RepairGeneration when the boot gains or changes a repair",
 				s.file, s.call, RepairGeneration)
 		}
+	}
+}
+
+// The share store's part of the record reaches the next open only when the
+// record is trusted, and once: the open takes the record.
+func TestTheVolumeRecordRidesATrustedClose(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustUser(t, db, "alice")
+	volume := json.RawMessage(`{"v":1,"stageShares":["abcdefghjk"]}`)
+	if recorded, err := db.CloseClean(volume); err != nil || !recorded {
+		t.Fatalf("CloseClean = %v, %v, want a record", recorded, err)
+	}
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st := db.OpenStats(); !st.Trusted || string(st.Volume) != string(volume) {
+		t.Fatalf("OpenStats = %+v, want the record trusted with its volume", st)
+	}
+	mustUser(t, db, "bob")
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if st := db.OpenStats(); st.Trusted || st.Volume != nil {
+		t.Fatalf("OpenStats = %+v, want no record and no volume after a close that wrote none", st)
+	}
+}
+
+// A record the file no longer matches hands no volume on, whatever it says.
+func TestAnUntrustedRecordHandsNoVolume(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustUser(t, db, "alice")
+	if recorded, err := db.CloseClean(json.RawMessage(`{"v":1}`)); err != nil || !recorded {
+		t.Fatalf("CloseClean = %v, %v, want a record", recorded, err)
+	}
+	other, err := OpenAsIs(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustUser(t, other, "bob")
+	if err := other.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if st := db.OpenStats(); st.Trusted || st.Volume != nil {
+		t.Fatalf("OpenStats = %+v, want the record distrusted and no volume", st)
 	}
 }

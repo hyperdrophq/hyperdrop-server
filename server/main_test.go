@@ -376,7 +376,7 @@ func TestRunCheckDBLeavesACheckOwedOnDamage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if recorded, err := db.CloseClean(); err != nil || !recorded {
+	if recorded, err := db.CloseClean(nil); err != nil || !recorded {
 		t.Fatalf("CloseClean = %v, %v", recorded, err)
 	}
 	owed := filepath.Join(dir, metadb.CheckOwedFile)

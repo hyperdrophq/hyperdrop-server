@@ -136,8 +136,8 @@ func (f *FS) noteStaged(id string) {
 var bootProgressEvery = 100000
 
 // bootVisitWorkers is how many share directories the boot scan visits at
-// once: each visit is a few metadata reads, which a disk answers faster
-// several at a time than one by one. A variable so a test can change it.
+// once: each visit is a metadata read, which a disk answers faster several
+// at a time than one by one. A variable so a test can change it.
 var bootVisitWorkers = 4
 
 // bootListBatch is how many entries of shares/ one read of the boot scan's
@@ -158,9 +158,9 @@ type BootPassStats struct {
 }
 
 // BootWork is what the boot scan leaves for the sweep after the listener
-// starts (BootSweep): the shares with a row that hold a parts/ directory,
-// and the directories no row claims.
-type BootWork struct{ parts, rowless []string }
+// starts (BootSweep): the share directories a row claims, whose parts/ the
+// sweep looks for, and the directories no row claims.
+type BootWork struct{ shares, rowless []string }
 
 // Orphans runs the whole boot pass, the scan and then the sweep, without
 // progress reports, and answers how many rowless directories it removed.
@@ -174,18 +174,18 @@ func (f *FS) Orphans(hasRow func(id string) bool) (removed int, err error) {
 	return removed, nil
 }
 
-// BootScan is the part of the boot pass that runs before the listener: one
-// listing of shares/, which also removes what an interrupted case probe
-// left there, then a visit of every share directory hasRow claims,
-// bootVisitWorkers at a time. A visit looks for the share's stage/ and
-// parts/ (an Lstat each, through one os.Root on shares/): a stage/ keeps
-// only open publishes (cleanStages), each recorded with its owner for the
-// per-owner count and the commit journals the boot settles next, before
-// any request can open, commit or count a publish; a parts/ is left for
-// the sweep. A directory named like a share id that hasRow denies is left
-// for the sweep too. Names that are not share ids are an operator's
-// business and are left alone. hasRow is called from one goroutine, in
-// listing order.
+// BootScan is the part of the boot pass that runs before the listener when
+// no stage record is trusted (BootVisit is the other): one listing of
+// shares/, which also removes what an interrupted case probe left there,
+// then a visit of every share directory hasRow claims, bootVisitWorkers at a
+// time. A visit looks for the share's stage/ and nothing else (one
+// shareProbe question): a stage/ keeps only open publishes (cleanStages),
+// each recorded with its owner for the per-owner count and the commit
+// journals the boot settles next, before any request can open, commit or
+// count a publish. Every visited share is left for the sweep, which looks
+// for its parts/, and so is a directory named like a share id that hasRow
+// denies. Names that are not share ids are an operator's business and are
+// left alone. hasRow is called from one goroutine, in listing order.
 //
 // A non-nil progress is called with the entries handed to the visits and
 // the entries in all after every bootProgressEvery of them, except the
@@ -195,30 +195,15 @@ func (f *FS) BootScan(hasRow func(id string) bool, progress func(visited, entrie
 	var st BootPassStats
 	var w BootWork
 	sharesDir := filepath.Join(f.dataDir, sharesDirName)
-	entries, err := listShares(sharesDir)
+	entries, err := listShares(sharesDir, true)
 	if err != nil {
 		return st, w, err
 	}
-	root, err := os.OpenRoot(sharesDir)
+	visit, wait, err := f.startVisits(sharesDir)
 	if err != nil {
 		return st, w, err
 	}
-	defer root.Close()
 	st.Entries = len(entries)
-	visits := make(chan string)
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	for range max(bootVisitWorkers, 1) {
-		wg.Go(func() {
-			for id := range visits {
-				if f.visitAtBoot(root, id) {
-					mu.Lock()
-					w.parts = append(w.parts, id)
-					mu.Unlock()
-				}
-			}
-		})
-	}
 	for i, e := range entries {
 		if progress != nil && i > 0 && i%bootProgressEvery == 0 {
 			progress(i, len(entries))
@@ -229,25 +214,110 @@ func (f *FS) BootScan(hasRow func(id string) bool, progress func(visited, entrie
 		}
 		st.Shares++
 		if hasRow(id) {
-			visits <- id
+			w.shares = append(w.shares, id)
+			visit(id)
 			continue
 		}
 		st.Rowless++
 		w.rowless = append(w.rowless, id)
 	}
-	close(visits)
-	wg.Wait()
+	wait()
 	st.Took = time.Since(start)
 	return st, w, nil
 }
 
+// BootVisit is the part of the boot pass that runs before the listener when
+// the stage record of the last clean close is trusted (StageShares): the
+// visit BootScan makes, of only ids, the shares that record names, each one
+// hasRow claims. It lists nothing; the listing that finds the sweep's work
+// runs after the listener (BootList). It answers how many shares it visited
+// and how long it took (BootPassStats.Shares, Took).
+func (f *FS) BootVisit(ids []string, hasRow func(id string) bool) (BootPassStats, error) {
+	start := time.Now()
+	var st BootPassStats
+	visit, wait, err := f.startVisits(filepath.Join(f.dataDir, sharesDirName))
+	if err != nil {
+		return st, err
+	}
+	for _, id := range ids {
+		if !shareid.ValidID(id) || !hasRow(id) {
+			continue
+		}
+		st.Shares++
+		visit(id)
+	}
+	wait()
+	st.Took = time.Since(start)
+	return st, nil
+}
+
+// BootList is the listing of shares/ a boot that ran BootVisit makes after
+// the listener has started, for the sweep (BootSweep): the share directories
+// hasRow claims and the ones it denies, as BootScan leaves them, with no
+// visit. Requests run meanwhile, so it leaves a case probe's scratch entry
+// where it is (a probe may be under way; a crash's leftover is removed by
+// the next boot that runs BootScan), and a share made since hasRow's rows
+// were read is denied by it, which the sweep's age guard covers as it
+// covers a share made since BootScan: its directory is born by its first
+// upload, so it is younger than the window.
+func (f *FS) BootList(hasRow func(id string) bool) (BootPassStats, BootWork, error) {
+	start := time.Now()
+	var st BootPassStats
+	var w BootWork
+	entries, err := listShares(filepath.Join(f.dataDir, sharesDirName), false)
+	if err != nil {
+		return st, w, err
+	}
+	st.Entries = len(entries)
+	for _, e := range entries {
+		id := e.Name()
+		if !e.IsDir() || !shareid.ValidID(id) {
+			continue
+		}
+		st.Shares++
+		if hasRow(id) {
+			w.shares = append(w.shares, id)
+			continue
+		}
+		st.Rowless++
+		w.rowless = append(w.rowless, id)
+	}
+	st.Took = time.Since(start)
+	return st, w, nil
+}
+
+// startVisits starts bootVisitWorkers visits (visitAtBoot) through one
+// shareProbe on sharesDir: visit hands a share to them, wait waits for every
+// visit handed and closes the probe.
+func (f *FS) startVisits(sharesDir string) (visit func(id string), wait func(), err error) {
+	probe, err := openShareProbe(sharesDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	visits := make(chan string, bootVisitWorkers)
+	var wg sync.WaitGroup
+	for range max(bootVisitWorkers, 1) {
+		wg.Go(func() {
+			for id := range visits {
+				f.visitAtBoot(probe, id)
+			}
+		})
+	}
+	visit = func(id string) { visits <- id }
+	wait = func() {
+		close(visits)
+		wg.Wait()
+		probe.Close()
+	}
+	return visit, wait, nil
+}
+
 // listShares reads shares/ in directory order, bootListBatch entries at a
-// time, and removes on the way every scratch file and directory a case
-// probe interrupted by a crash left (probePrefix), which it leaves out of
-// the answer. Nothing probes while it runs: the boot scan runs before the
-// listener. A probe that cannot be removed now is tried again at the next
-// start.
-func listShares(dir string) ([]os.DirEntry, error) {
+// time, leaving out every scratch file and directory a case probe made
+// (probePrefix). With removeProbes it also removes them: a crash left them,
+// since nothing probes before the listener starts. A probe that cannot be
+// removed now is tried again at the next start.
+func listShares(dir string, removeProbes bool) ([]os.DirEntry, error) {
 	d, err := openSharesDir(dir)
 	if err != nil {
 		return nil, err
@@ -258,7 +328,9 @@ func listShares(dir string) ([]os.DirEntry, error) {
 		batch, err := d.ReadDir(bootListBatch)
 		for _, e := range batch {
 			if strings.HasPrefix(e.Name(), probePrefix) {
-				os.RemoveAll(filepath.Join(dir, e.Name()))
+				if removeProbes {
+					os.RemoveAll(filepath.Join(dir, e.Name()))
+				}
 				continue
 			}
 			out = append(out, e)
@@ -272,20 +344,34 @@ func listShares(dir string) ([]os.DirEntry, error) {
 	}
 }
 
-// visitAtBoot is the boot scan's visit of share id through sharesRoot: its
-// stage/ cleaned and its open publishes recorded, and whether it holds a
-// parts/ for the sweep.
-func (f *FS) visitAtBoot(sharesRoot *os.Root, id string) (holdsParts bool) {
-	if _, err := sharesRoot.Lstat(filepath.Join(id, stageDirName)); err == nil {
-		if r, err := f.root(id); err == nil {
-			for pid, stage := range cleanStages(r) {
-				f.noteStage(id, pid, stage)
-			}
-			r.Close()
-		}
+// visitAtBoot is the boot visit of share id through probe: when it holds a
+// stage/, the stage is cleaned and its open publishes recorded, then the
+// stage/ is removed when nothing is left in it, or else its share is noted
+// among the ones that may hold one (stageShares), for the stage record.
+func (f *FS) visitAtBoot(probe *shareProbe, id string) {
+	if !probe.has(id, stageDirName) {
+		return
 	}
-	_, err := sharesRoot.Lstat(filepath.Join(id, partsDirName))
-	return err == nil
+	r, err := f.root(id)
+	if err != nil {
+		f.noteStageShare(id)
+		return
+	}
+	defer r.Close()
+	for pid, stage := range cleanStages(r) {
+		f.noteStage(id, pid, stage)
+	}
+	if r.Remove(stageDirName) != nil {
+		f.noteStageShare(id)
+	}
+}
+
+// noteStageShare notes share id among the ones that may hold a stage/, as
+// the boot visit finds one.
+func (f *FS) noteStageShare(id string) {
+	f.stagesMu.Lock()
+	f.stageShares[id] = true
+	f.stagesMu.Unlock()
 }
 
 // BootSweep is the part of the boot pass that runs after the listener
@@ -297,19 +383,31 @@ func (f *FS) BootSweep(ctx context.Context, w BootWork, started time.Time) (remo
 	return f.BootSweepOrphans(ctx, w), cleaned
 }
 
-// BootSweepParts cleans the parts/ of each share BootScan found holding one
-// (cleanParts), taking a file written before started for an earlier
-// process's. A share's parts/ is cleaned with the share held exclusively,
-// as SweepStaleParts holds it; a share some writer holds is skipped rather
-// than waited for and noted, so SweepStaleParts cleans it on a later pass,
-// and so is a share still holding a part. It checks ctx before each share
-// and stops when it has ended, and answers in how many shares it removed a
-// stale part.
+// BootSweepParts cleans the parts/ of each share BootScan or BootList left
+// for it that holds one (a shareProbe question each, cleanParts on the ones
+// that do), taking a
+// file written before started for an earlier process's. A share's parts/ is
+// cleaned with the share held exclusively, as SweepStaleParts holds it; a
+// share some writer holds is skipped rather than waited for and noted, so
+// SweepStaleParts cleans it on a later pass, and so is a share still holding
+// a part. A parts/ an upload made since the listener opened is cleaned by
+// the same rules as SweepStaleParts cleans it on a running server: what
+// this process wrote goes only once it is stale. It checks ctx before each
+// share and stops when it has ended, and answers in how many shares it
+// removed a stale part.
 func (f *FS) BootSweepParts(ctx context.Context, w BootWork, started time.Time) (cleaned int) {
 	window := f.AbandonedUploadWindow()
-	for _, id := range w.parts {
+	probe, err := openShareProbe(filepath.Join(f.dataDir, sharesDirName))
+	if err != nil {
+		return 0
+	}
+	defer probe.Close()
+	for _, id := range w.shares {
 		if ctx.Err() != nil {
 			return cleaned
+		}
+		if !probe.has(id, partsDirName) {
+			continue
 		}
 		release, ok := f.tryLockShare(id)
 		if !ok {

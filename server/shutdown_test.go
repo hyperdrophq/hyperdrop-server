@@ -11,8 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"hyperdrop/server/internal/api"
 	"hyperdrop/server/internal/housekeep"
 	"hyperdrop/server/internal/metadb"
+	"hyperdrop/server/internal/sharefs"
 )
 
 func TestTheWaitEndsOnceTheBackgroundWorkStopsForItsContext(t *testing.T) {
@@ -73,7 +75,11 @@ func TestCloseVolumeWaitsThenLeavesNoWriteAheadLog(t *testing.T) {
 		stopped = true
 	})
 	cancel()
-	closeVolume(db, u)
+	store, err := sharefs.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeVolume(api.Backend{DB: db, FS: store}, u)
 	if !stopped {
 		t.Fatal("the database closed before the background work returned")
 	}

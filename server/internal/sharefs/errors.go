@@ -14,4 +14,7 @@ var (
 	ErrNoThumb    = errors.New("no thumbnail")
 	ErrTooLarge   = errors.New("thumbnail larger than its file allows")
 	ErrNoPoster   = errors.New("no poster")
+	// ErrClosing refuses a publish opened after CloseRecord: the server is
+	// stopping.
+	ErrClosing = errors.New("the server is stopping")
 )

@@ -3,8 +3,11 @@ package metadb
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -650,7 +653,7 @@ func TestARollbackWriteDefeatsTheRecord(t *testing.T) {
 	if _, err := db.AddFolder(sh.ID, "Plans"); err != nil {
 		t.Fatal(err)
 	}
-	if recorded, err := db.CloseClean(); err != nil || !recorded {
+	if recorded, err := db.CloseClean(nil); err != nil || !recorded {
 		t.Fatalf("CloseClean = %v, %v, want a record", recorded, err)
 	}
 
@@ -678,6 +681,40 @@ func TestARollbackWriteDefeatsTheRecord(t *testing.T) {
 	db.SetFoldCase(bySegment(fullFold))
 	if got, err := db.Spelling(sh.ID, "PLÄNE/a.txt", ""); err != nil || got != "Pläne/a.txt" {
 		t.Fatalf("Spelling = %q, %v, want the renamed folder's spelling", got, err)
+	}
+}
+
+// The share store's part of this tree's clean-close record never outlives
+// a run of the previous release: its serving open takes the record, its
+// reader ignores the field, and the record it writes at its own clean close
+// holds none, so this tree's next open hands no volume on.
+func TestTheRollbackReleaseDropsTheVolumeRecord(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustUser(t, db, "alice")
+	if recorded, err := db.CloseClean(json.RawMessage(`{"v":1,"stageShares":["abcdefghjk"]}`)); err != nil || !recorded {
+		t.Fatalf("CloseClean = %v, %v, want a record", recorded, err)
+	}
+	prev, err := prevrelease.Open(dir)
+	if err != nil {
+		t.Fatalf("server %s serving open of a record holding a volume: %v", prevrelease.Version, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, CleanCloseFile)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("server %s left the record in place while serving: %v", prevrelease.Version, err)
+	}
+	if recorded, err := prev.CloseClean(); err != nil || !recorded {
+		t.Fatalf("server %s CloseClean = %v, %v, want a record", prevrelease.Version, recorded, err)
+	}
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if st := db.OpenStats(); st.Volume != nil {
+		t.Fatalf("OpenStats = %+v, want no volume after the previous release served", st)
 	}
 }
 
@@ -1677,7 +1714,7 @@ func TestAShareThePreviousReleaseDeletedLeavesItsGranteesFeeds(t *testing.T) {
 		if b := grantSince(t, db, cursor, "bob"); b.Reset || len(b.Changes) != 0 {
 			t.Fatalf("bob's feed from his cursor = %+v, want nothing new", b)
 		}
-		closeFor(t, clean, db.CloseClean, db.Close)
+		closeFor(t, clean, func() (bool, error) { return db.CloseClean(nil) }, db.Close)
 
 		prev, err := prevrelease.Open(dir)
 		if err != nil {
@@ -1717,7 +1754,7 @@ func TestAShareThePreviousReleaseDeletedLeavesItsGranteesFeeds(t *testing.T) {
 		if _, _, _, err := db.PutGrants(other.ID, []GrantInput{{Kind: GrantUser, Name: "bob"}}, GrantOpts{By: "alice"}); err != nil {
 			t.Fatal(err)
 		}
-		if recorded, err := db.CloseClean(); err != nil || !recorded {
+		if recorded, err := db.CloseClean(nil); err != nil || !recorded {
 			t.Fatalf("CloseClean = %v, %v, want a record", recorded, err)
 		}
 		db, err = Open(dir)
