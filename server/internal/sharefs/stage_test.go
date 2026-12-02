@@ -181,7 +181,7 @@ func TestTwoPublishesStagingOnePathStayApart(t *testing.T) {
 func TestWriteStagedRecordsTheFile(t *testing.T) {
 	f := openTest(t)
 	pid := openStage(t, f)
-	s, err := f.WriteStaged(testID, pid, "notes/a.txt", strings.NewReader("hello"))
+	s, err := f.WriteStaged(testID, pid, "notes/a.txt", strings.NewReader("hello"), -1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +191,7 @@ func TestWriteStagedRecordsTheFile(t *testing.T) {
 	if exists(filepath.Join(shareDir(f, testID), partsDirName)) {
 		t.Fatal("a staged write used parts/")
 	}
-	empty, err := f.WriteStaged(testID, pid, "empty", strings.NewReader(""))
+	empty, err := f.WriteStaged(testID, pid, "empty", strings.NewReader(""), -1)
 	if err != nil || empty.Size != 0 || empty.SHA256 != sha256Hex("") {
 		t.Fatalf("WriteStaged of nothing = %+v, %v", empty, err)
 	}
@@ -207,11 +207,11 @@ func TestAStagedWriteNeedsAnOpenStage(t *testing.T) {
 	if _, err := f.WriteRangeStaged(testID, pid, "a", strings.NewReader("ab"), Range{0, 2}, 2, "s"); !errors.Is(err, ErrNoStage) {
 		t.Fatalf("WriteRangeStaged into no stage = %v, want ErrNoStage", err)
 	}
-	if _, err := f.WriteStaged(testID, pid, "a", strings.NewReader("ab")); !errors.Is(err, ErrNoStage) {
+	if _, err := f.WriteStaged(testID, pid, "a", strings.NewReader("ab"), -1); !errors.Is(err, ErrNoStage) {
 		t.Fatalf("WriteStaged into no stage = %v, want ErrNoStage", err)
 	}
 	for _, bad := range []string{"", "..", "abc/def", testID} {
-		if _, err := f.WriteStaged(testID, bad, "a", strings.NewReader("ab")); !errors.Is(err, ErrNoStage) {
+		if _, err := f.WriteStaged(testID, bad, "a", strings.NewReader("ab"), -1); !errors.Is(err, ErrNoStage) {
 			t.Fatalf("WriteStaged into %q = %v, want ErrNoStage", bad, err)
 		}
 		if f.StageExists(testID, bad) {
@@ -231,7 +231,7 @@ func TestRemoveStageRemovesEverything(t *testing.T) {
 	pid := openStage(t, f)
 	stageWhole(t, f, pid, "a.bin", payload(20))
 	writeStaged(t, f, pid, "b.bin", payload(20), Range{0, 4}, "s")
-	if _, err := f.WriteStaged(testID, pid, "c.txt", strings.NewReader("c")); err != nil {
+	if _, err := f.WriteStaged(testID, pid, "c.txt", strings.NewReader("c"), -1); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.RemoveStage(testID, pid); err != nil {
@@ -692,5 +692,22 @@ func TestTheStagesOpenerSurvivesARestart(t *testing.T) {
 	}
 	if _, err := g.StageOpener(testID, shareid.NewPublishID()); !errors.Is(err, ErrNoStage) {
 		t.Fatalf("StageOpener of no publish: %v", err)
+	}
+}
+
+// A staged whole body shorter than its writer declared is refused while the
+// path's lock is held, its part removed there: no other write of the path
+// can land between the short write and its removal.
+func TestWriteStagedRefusesAShortBodyUnderItsLock(t *testing.T) {
+	f := openTest(t)
+	pid := openStage(t, f)
+	if _, err := f.WriteStaged(testID, pid, "a.txt", strings.NewReader("abc"), 10); !errors.Is(err, ErrShortBody) {
+		t.Fatalf("WriteStaged = %v, want ErrShortBody", err)
+	}
+	if files, err := f.StagedFiles(testID, pid); err != nil || len(files) != 0 {
+		t.Fatalf("staged: %+v, %v", files, err)
+	}
+	if exists(filepath.Join(shareDir(f, testID), stagedPartRel(pid, "a.txt"))) {
+		t.Fatal("the short part stayed")
 	}
 }

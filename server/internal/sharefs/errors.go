@@ -21,4 +21,7 @@ var (
 	// failed: the bytes stand at their path under a row still pending,
 	// which the retry overwrites and the stalled sweep removes.
 	ErrNotDurable = errors.New("the stored file could not be made durable")
+	// ErrShortBody refuses a whole body that is not the size its writer
+	// declared.
+	ErrShortBody = fmt.Errorf("%w: body shorter than declared", ErrBadRequest)
 )

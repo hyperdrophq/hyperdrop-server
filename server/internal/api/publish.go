@@ -539,7 +539,7 @@ func (h *handler) uploadStaged(w http.ResponseWriter, r *http.Request, p uploadP
 			writeError(w, http.StatusBadRequest, "body exceeds Upload-Total")
 			return
 		}
-		s, err := h.fs.WriteStaged(p.id, pid, p.rel, p.body)
+		s, err := h.fs.WriteStaged(p.id, pid, p.rel, p.body, 0)
 		if err != nil {
 			p.refuse(w, h.stagedRefusal(p.id, pid, err))
 			return

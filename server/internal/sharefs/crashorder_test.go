@@ -279,7 +279,7 @@ func TestAJournaledPublishTakesNoStagedWrite(t *testing.T) {
 	if _, err := f.WriteRangeStaged(testID, pid, "a.txt", strings.NewReader("xx"), Range{0, 2}, 2, "other"); !errors.Is(err, ErrStageCommitting) {
 		t.Fatalf("a chunk = %v", err)
 	}
-	if _, err := f.WriteStaged(testID, pid, "a.txt", strings.NewReader("xx")); !errors.Is(err, ErrStageCommitting) {
+	if _, err := f.WriteStaged(testID, pid, "a.txt", strings.NewReader("xx"), -1); !errors.Is(err, ErrStageCommitting) {
 		t.Fatalf("a whole upload = %v", err)
 	}
 	if _, err := f.WriteRangeStaged(testID, pid, "half.bin", bytes.NewReader(payload(20)[10:]), Range{10, 20}, 20, "s"); !errors.Is(err, ErrStageCommitting) {

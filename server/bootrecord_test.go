@@ -49,7 +49,7 @@ func newBootRecordVolume(t *testing.T) bootRecordVolume {
 	if err := store.OpenStage(v.published, v.pid, "alice", "alice"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.WriteStaged(v.published, v.pid, "a.txt", strings.NewReader("staged")); err != nil {
+	if _, err := store.WriteStaged(v.published, v.pid, "a.txt", strings.NewReader("staged"), -1); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.Write(v.parted, "stale.bin", strings.NewReader("x")); err != nil {

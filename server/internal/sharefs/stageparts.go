@@ -102,9 +102,11 @@ func (f *FS) PartRangesStaged(id, pid, rel, session string) (RangeState, bool) {
 // WriteStaged is Write into publish pid, finished as it lands: the body
 // replaces anything staged for rel there and is recorded as FinishStaged
 // records a ranged part, its size declared once it is in. A failed copy
-// discards the part. ErrNoStage when the publish is not open, ErrStageFull
-// when rel is a new path past the publish's cap.
-func (f *FS) WriteStaged(id, pid, rel string, r io.Reader) (Staged, error) {
+// discards the part, and so does a body that is not the expect bytes its
+// writer declared (ErrShortBody; a negative expect declares nothing), both
+// while the path's lock is held. ErrNoStage when the publish is not open,
+// ErrStageFull when rel is a new path past the publish's cap.
+func (f *FS) WriteStaged(id, pid, rel string, r io.Reader, expect int64) (Staged, error) {
 	if !uploadable(rel) {
 		return Staged{}, ErrBadPath
 	}
@@ -125,6 +127,9 @@ func (f *FS) WriteStaged(id, pid, rel string, r io.Reader) (Staged, error) {
 	defer root.Close()
 	h := sha256.New()
 	n, err := f.copyToFile(dst, io.TeeReader(f.landing(id, r), h))
+	if err == nil && expect >= 0 && n != expect {
+		err = fmt.Errorf("%w: %d bytes of %d", ErrShortBody, n, expect)
+	}
 	if err == nil {
 		var s Staged
 		if s, err = f.recordStaged(root, p, h, n); err == nil {

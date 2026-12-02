@@ -36,7 +36,7 @@ func setupPublish(t *testing.T) *publishFixture {
 	}
 	staged := map[string]sharefs.Staged{}
 	for rel, body := range map[string]string{"a.txt": "new a, longer", "d/c.txt": "new c"} {
-		s, err := x.fs.WriteStaged(d.ID, pid, rel, strings.NewReader(body))
+		s, err := x.fs.WriteStaged(d.ID, pid, rel, strings.NewReader(body), -1)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -221,7 +221,7 @@ func TestADeleteOnlyJournalRollsForwardOnlyAfterItsRows(t *testing.T) {
 // holds matches the row, and only the delete tells the two apart.
 func TestARowThatAlreadyMatchesIsNotTakenForTheCommit(t *testing.T) {
 	x := setupPublish(t)
-	s, err := x.fs.WriteStaged(x.id, x.pid, "a.txt", strings.NewReader("old a"))
+	s, err := x.fs.WriteStaged(x.id, x.pid, "a.txt", strings.NewReader("old a"), -1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +267,7 @@ func TestTheEmptySweepSparesAShareBuiltByAPublish(t *testing.T) {
 	if err := x.fs.OpenStage(d.ID, pid, "alice", "alice"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := x.fs.WriteStaged(d.ID, pid, "index.html", strings.NewReader("<p>")); err != nil {
+	if _, err := x.fs.WriteStaged(d.ID, pid, "index.html", strings.NewReader("<p>"), -1); err != nil {
 		t.Fatal(err)
 	}
 	later := x.now.Add(2 * EmptyGrace)

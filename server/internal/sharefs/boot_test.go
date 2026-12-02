@@ -301,7 +301,7 @@ func TestStagedBytesAreCountedPerOwner(t *testing.T) {
 	a, b := openStage(t, f), openStage(t, f)
 	stageWhole(t, f, a, "whole.bin", payload(20))
 	writeStaged(t, f, a, "part.bin", payload(100), Range{0, 10}, "s")
-	if _, err := f.WriteStaged(testID, b, "w.txt", strings.NewReader("seven b")); err != nil {
+	if _, err := f.WriteStaged(testID, b, "w.txt", strings.NewReader("seven b"), -1); err != nil {
 		t.Fatal(err)
 	}
 	if n := f.StagedBytes("alice"); n != 127 {
@@ -345,19 +345,19 @@ func TestAStageRefusesAPathPastItsCap(t *testing.T) {
 	f.StageMaxFiles = 2
 	pid := openStage(t, f)
 	stageWhole(t, f, pid, "a.bin", payload(4))
-	if _, err := f.WriteStaged(testID, pid, "b.txt", strings.NewReader("b")); err != nil {
+	if _, err := f.WriteStaged(testID, pid, "b.txt", strings.NewReader("b"), -1); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.WriteRangeStaged(testID, pid, "c.bin", strings.NewReader("cc"), Range{0, 2}, 2, "s"); !errors.Is(err, ErrStageFull) {
 		t.Fatalf("a third ranged path = %v, want ErrStageFull", err)
 	}
-	if _, err := f.WriteStaged(testID, pid, "d.txt", strings.NewReader("d")); !errors.Is(err, ErrStageFull) {
+	if _, err := f.WriteStaged(testID, pid, "d.txt", strings.NewReader("d"), -1); !errors.Is(err, ErrStageFull) {
 		t.Fatalf("a third whole path = %v, want ErrStageFull", err)
 	}
 	if exists(filepath.Join(shareDir(f, testID), stagedPartRel(pid, "c.bin"))) {
 		t.Fatal("a refused path left a part")
 	}
-	if _, err := f.WriteStaged(testID, pid, "b.txt", strings.NewReader("b again")); err != nil {
+	if _, err := f.WriteStaged(testID, pid, "b.txt", strings.NewReader("b again"), -1); err != nil {
 		t.Fatalf("a path already staged: %v", err)
 	}
 }

@@ -86,7 +86,7 @@ func (v *foldingVolume) commit(files map[string]string, deletes []string, marked
 	j := sharefs.Journal{Delete: deletes}
 	var commits []metadb.PublishCommit
 	for rel, body := range files {
-		s, err := v.fs.WriteStaged(v.id, v.pid, rel, strings.NewReader(body))
+		s, err := v.fs.WriteStaged(v.id, v.pid, rel, strings.NewReader(body), -1)
 		if err != nil {
 			v.t.Fatal(err)
 		}

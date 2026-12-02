@@ -425,10 +425,11 @@ func (h *handler) uploadBatchStaged(w http.ResponseWriter, tr *tar.Reader, meter
 			writeBatchResult(w, stagedFiles, entryRefusal(name, quotaFor(a, err)))
 			return
 		}
-		s, err := h.fs.WriteStaged(v.ID, pid, name, hold.Reader(io.LimitReader(tarBody{tr}, hdr.Size)))
+		// A body shorter than its header is refused, and its part
+		// removed, inside WriteStaged while the path's lock is held.
+		s, err := h.fs.WriteStaged(v.ID, pid, name, hold.Reader(io.LimitReader(tarBody{tr}, hdr.Size)), hdr.Size)
 		hold.Release()
-		if err == nil && s.Size != hdr.Size {
-			h.fs.DiscardStaged(v.ID, pid, name)
+		if errors.Is(err, sharefs.ErrShortBody) {
 			writeBatchResult(w, stagedFiles, refuse(http.StatusBadRequest, "",
 				name+": batch entry shorter than its header"))
 			return
