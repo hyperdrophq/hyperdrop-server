@@ -396,3 +396,16 @@ func TestNoBlobFileTakesMoreLinksThanTheLimit(t *testing.T) {
 		t.Fatalf("the links went to %d blob files, want %d: %v", len(links), want, links)
 	}
 }
+
+// TestABlobTakesNoMoreLinksThanItsFilesystemAllows: NTFS refuses a 1,024th
+// link to a file, ext4 a 65,001st.
+func TestABlobTakesNoMoreLinksThanItsFilesystemAllows(t *testing.T) {
+	if n := maxLinksPerBlob("windows"); n < 1 || n > 1023 {
+		t.Fatalf("windows: %d links per blob, NTFS allows 1,023", n)
+	}
+	for _, goos := range []string{"linux", "darwin"} {
+		if n := maxLinksPerBlob(goos); n < 1 || n > 65000 {
+			t.Fatalf("%s: %d links per blob, ext4 allows 65,000", goos, n)
+		}
+	}
+}

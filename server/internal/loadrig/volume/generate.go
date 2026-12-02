@@ -780,9 +780,14 @@ const (
 )
 
 // maxLinksPerBlob is how many hard links the pool makes to one blob file
-// before it writes a fresh copy of the blob and links to that: ext4 allows
-// 65,000 links to an inode.
-const maxLinksPerBlob = 50000
+// before it writes a fresh copy of the blob and links to that, on goos: ext4
+// allows 65,000 links to an inode, NTFS 1,023 to a file.
+func maxLinksPerBlob(goos string) int {
+	if goos == "windows" {
+		return 1000
+	}
+	return 50000
+}
 
 // The flavours: the bytes a file of each extension starts with, so what
 // mimetype.Detect sniffs agrees with the name even on a box whose mime
@@ -825,7 +830,7 @@ type blobPool struct {
 
 // newBlobPool writes the pool under <dir>/loadrig-blobs.
 func newBlobPool(dir string, seed int64) (*blobPool, error) {
-	p := &blobPool{mimes: map[string]string{}, maxLinks: maxLinksPerBlob}
+	p := &blobPool{mimes: map[string]string{}, maxLinks: maxLinksPerBlob(runtime.GOOS)}
 	bdir := filepath.Join(dir, blobDirName)
 	if err := os.Mkdir(bdir, 0o700); err != nil {
 		return nil, err
