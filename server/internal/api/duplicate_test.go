@@ -338,9 +338,19 @@ func TestAFailedCopyDeletesTheDuplicate(t *testing.T) {
 	if waitCopyDone(t, b.DB, d.ID) {
 		t.Fatal("the failed copy still exists")
 	}
+	// The rows go first and the directory after them, so the directory is
+	// waited for in turn.
 	if dir, err := b.FS.ShareDir(d.ID); err == nil {
-		if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("the failed copy's directory is left: %v", err)
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			_, err := os.Stat(dir)
+			if errors.Is(err, os.ErrNotExist) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("the failed copy's directory is left: %v", err)
+			}
+			time.Sleep(5 * time.Millisecond)
 		}
 	}
 	if readStored(t, b.FS, src, "a.txt") != "alpha" {
