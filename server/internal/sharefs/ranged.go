@@ -6,6 +6,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"strings"
 	"syscall"
 
 	"hyperdrop/server/internal/shareid"
@@ -51,9 +52,10 @@ var beforeRecord func() error
 // discarded, under the meta lock: the caller declares the file's row there,
 // so a row always precedes the bytes, and an error it returns leaves what
 // was staged in place. The mark it answers, when not empty, is kept beside
-// the part (its .mark sidecar), opaque to this package, and handed back to
-// CommitRanged's refused when the part's path is refused: the caller marks
-// there a row it inserted, which is its own to remove.
+// the part (its .mark sidecar, bound to session), opaque to this package,
+// and handed back to CommitRanged's refused when the part's path is
+// refused: the caller marks there a row it inserted, which is its own to
+// remove.
 //
 // A range is recorded only after its bytes are synced. A body that ends
 // early records what landed; a body longer than its range records nothing
@@ -174,7 +176,7 @@ func (f *FS) openRangedPart(l *pathLock, id string, p partAt, total int64, sessi
 			return fail(err)
 		}
 		if mark != "" {
-			if err := root.WriteFile(p.path+partMarkExt, []byte(mark), 0o600); err != nil {
+			if err := root.WriteFile(p.path+partMarkExt, []byte(session+"\n"+mark), 0o600); err != nil {
 				return fail(err)
 			}
 		}
@@ -251,6 +253,23 @@ func (f *FS) partRanges(id string, p partAt, session string) (RangeState, bool) 
 	return stateOf(st), true
 }
 
+// sessionMark is the mark onCreate left beside part for session: the
+// sidecar holds the session it was written under, a newline and the mark,
+// and a sidecar of another session (one a release that removes no mark
+// left beside a part a new session started) or of any other shape answers
+// "", which withdraws nothing.
+func sessionMark(r *os.Root, part, session string) string {
+	data, err := r.ReadFile(part + partMarkExt)
+	if err != nil {
+		return ""
+	}
+	owner, mark, ok := strings.Cut(string(data), "\n")
+	if !ok || owner != session || mark == "" {
+		return ""
+	}
+	return mark
+}
+
 // CommitRanged commits rel's ranged part the way Commit commits a part
 // Write staged, record included, once every byte of total is recorded
 // under session. The hash is one read of the assembled part. ErrNotFound when no ranged part of
@@ -281,12 +300,12 @@ func (f *FS) CommitRanged(id, rel string, total int64, session string, record Re
 	if m := missingRanges(st.Have, total); len(m) > 0 {
 		return Committed{}, fmt.Errorf("%w: %d byte ranges still missing", ErrBadRequest, len(m))
 	}
-	c, err := f.commitPart(root, rel, total, nil, record)
+	c, err := f.commitPart(id, root, rel, total, nil, record)
 	if errors.Is(err, ErrBadPath) {
-		mark, _ := root.ReadFile(part + partMarkExt)
+		mark := sessionMark(root, part, session)
 		removePart(root, part)
 		if refused != nil {
-			refused(string(mark))
+			refused(mark)
 		}
 	}
 	// The bytes left the part unless the commit stopped before its rename.

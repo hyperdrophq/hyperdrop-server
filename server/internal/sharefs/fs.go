@@ -161,6 +161,11 @@ type FS struct {
 	// error refuses the write. Every writer passes through it, so a new route
 	// cannot leave the quota out.
 	SidecarRoom func(id, owner string, bytes int64) error
+	// LostFile, when set, is told a path whose file a commit could not
+	// put back after the commit's row was refused (the file it held is
+	// gone, not restored), under the path's lock: a committed row naming
+	// that path names nothing now, and the caller removes it there.
+	LostFile func(id, rel string)
 	// inodeLogged is when the inode shortage was last logged, in Unix
 	// nanoseconds (inodesExhausted).
 	inodeLogged atomic.Int64

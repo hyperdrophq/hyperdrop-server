@@ -114,6 +114,34 @@ func (db *DB) RemovePendingSlug(shareID, slug string) error {
 	})
 }
 
+// RemoveCommittedFile removes the committed row at path whose slug and
+// commit time are slug and at, the row its caller found naming a file that
+// is gone: a row committed at path since (the same slug, a later time) is
+// untouched, and the call reports nothing to do.
+func (db *DB) RemoveCommittedFile(shareID, path, slug string, at time.Time) error {
+	if !shareid.ValidID(shareID) {
+		return ErrNotFound
+	}
+	return db.commit(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`DELETE FROM files WHERE share_id = ? AND path = ? AND slug = ? AND committed_at = ? AND pending = 0`,
+			shareID, path, slug, toNS(at))
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return nil
+		}
+		if err := clearDanglingEntry(tx, shareID); err != nil {
+			return err
+		}
+		h, err := readHead(tx, shareID)
+		if err != nil {
+			return err
+		}
+		return finishCommits(tx, h.owner, shareID, time.Now())
+	})
+}
+
 // Check runs SQLite's integrity check and reports anything but "ok", its
 // error always naming integrity_check: the check reports most damage as
 // lines, and damage to a table's root page as an error of its own. When

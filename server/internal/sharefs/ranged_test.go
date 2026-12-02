@@ -514,3 +514,28 @@ func TestARefusedRangedCommitTakesItsPartAndHandsBackItsMark(t *testing.T) {
 		}
 	}
 }
+
+// The mark a refused ranged commit hands back is bound to the part's
+// session: a mark another session left beside the part (one a release that
+// removes no mark kept while a new session started), or one of an older
+// shape with no session in it, withdraws nothing.
+func TestARefusedRangedCommitTrustsOnlyItsOwnSessionsMark(t *testing.T) {
+	for _, stale := range []string{"slug-a", "s1\nslug-a"} {
+		f := openTest(t)
+		store(t, f, "x", "a file")
+		data := payload(8)
+		if _, err := f.WriteRange(testID, "x/y", bytes.NewReader(data), Range{0, 8}, 8, "s2", nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(shareDir(f, testID), partRel("x/y")+partMarkExt), []byte(stale), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		heard := "unset"
+		if _, err := f.CommitRanged(testID, "x/y", 8, "s2", func(Committed) error { return nil }, func(m string) { heard = m }); !errors.Is(err, ErrBadPath) {
+			t.Fatalf("%q: %v", stale, err)
+		}
+		if heard != "" {
+			t.Fatalf("a mark of another session (%q) was handed back as %q", stale, heard)
+		}
+	}
+}

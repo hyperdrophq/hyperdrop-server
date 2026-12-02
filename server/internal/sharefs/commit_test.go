@@ -2,6 +2,7 @@ package sharefs
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -487,4 +488,35 @@ func (f *FS) Rename(id, from, to string) error {
 	release := f.rlockShare(id)
 	defer release()
 	return f.RenameLocked(id, from, to)
+}
+
+// A row refused after the file the path held could not be put back (its
+// kept copy is gone) is told to LostFile under the path's lock, where the
+// row naming that file can be removed before any other commit of the path;
+// a refusal that put the file back tells nothing.
+func TestALostFileIsToldUnderThePathsLock(t *testing.T) {
+	for _, lose := range []bool{false, true} {
+		f := openTest(t)
+		store(t, f, "x", "old")
+		var told []string
+		f.LostFile = func(id, rel string) {
+			if f.pathLocks.len() == 0 {
+				t.Error("LostFile ran with the path's lock free")
+			}
+			told = append(told, rel)
+		}
+		stage(t, f, testID, "x", "new")
+		_, err := f.Commit(testID, "x", -1, func(Committed) error {
+			if lose {
+				os.Remove(filepath.Join(shareDir(f, testID), partRel("x")+partPrevExt))
+			}
+			return errors.New("refused")
+		})
+		if err == nil {
+			t.Fatal("a refused row committed")
+		}
+		if want := map[bool]string{true: "[x]", false: "[]"}[lose]; fmt.Sprint(told) != want {
+			t.Fatalf("lose %v: told %v", lose, told)
+		}
+	}
 }

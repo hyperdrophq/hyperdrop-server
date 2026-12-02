@@ -148,7 +148,7 @@ func (f *FS) CommitRun(id string, entries []RunEntry, hooks RunHooks) ([]Committ
 		for !held[i] && j < valid && !held[j] {
 			j++
 		}
-		cs, err := f.commitSegment(root, entries[i:j], hooks, drop)
+		cs, err := f.commitSegment(id, root, entries[i:j], hooks, drop)
 		out = append(out, cs...)
 		if err != nil {
 			// commitSegment settled its own entries; the ones after it
@@ -170,7 +170,7 @@ func (f *FS) CommitRun(id string, entries []RunEntry, hooks RunHooks) ([]Committ
 // entries that did not commit, except the files a failed sync leaves at
 // their paths. It answers the Committed of the entries recorded and the
 // error of the first that was not.
-func (f *FS) commitSegment(root *os.Root, seg []RunEntry, hooks RunHooks, drop func(RunEntry, error)) ([]Committed, error) {
+func (f *FS) commitSegment(id string, root *os.Root, seg []RunEntry, hooks RunHooks, drop func(RunEntry, error)) ([]Committed, error) {
 	k := len(seg) // the entries before k go on
 	var stop error
 	cut := func(i int, err error) {
@@ -252,7 +252,7 @@ func (f *FS) commitSegment(root *os.Root, seg []RunEntry, hooks RunHooks, drop f
 		// still describes.
 		for i := 0; i < k; i++ {
 			if kept[i] {
-				unplacePart(root, seg[i].Rel, true)
+				f.unplace(id, root, seg[i].Rel, true)
 			}
 		}
 		notTaken(k)
@@ -272,7 +272,7 @@ func (f *FS) commitSegment(root *os.Root, seg []RunEntry, hooks RunHooks, drop f
 				root.Remove(partRel(seg[i].Rel) + partPrevExt)
 			}
 		default:
-			unplacePart(root, seg[i].Rel, kept[i])
+			f.unplace(id, root, seg[i].Rel, kept[i])
 			if i == n {
 				drop(seg[i], refused)
 			} else {
@@ -371,7 +371,7 @@ func (f *FS) CommitWritten(id, rel string, w Written, check func() error, record
 	if err != nil {
 		return Committed{}, err
 	}
-	c, err = f.commitAs(root, rel, c, check, record)
+	c, err = f.commitAs(id, root, rel, c, check, record)
 	if errors.Is(err, ErrBadPath) {
 		removeOwnPart(root, RunEntry{Rel: rel, Written: w})
 		if refused != nil {

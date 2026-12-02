@@ -82,14 +82,8 @@ func (h *handler) commitReporting(in metadb.CommitInput, commit func(sharefs.Rec
 	}
 	switch {
 	case refused:
-		// When the previous bytes could not be put back they went with the
-		// refused ones, and a link must never serve a path whose file is
-		// gone, so a committed row for it goes too.
-		if before, err := h.db.File(id, rel); err == nil && !before.Pending {
-			if _, err := h.fs.Stat(id, rel); errors.Is(err, sharefs.ErrNotFound) {
-				_, _, _ = h.db.RemoveFiles(id, []string{rel})
-			}
-		}
+		// When the bytes the path held could not be put back, the commit has
+		// told lostFile under the path's lock.
 		return metadb.File{}, false, err
 	case err != nil:
 		// The part and the pending row stay as they are: the commit has
@@ -101,6 +95,22 @@ func (h *handler) commitReporting(in metadb.CommitInput, commit func(sharefs.Rec
 	}
 	h.prep.forgetFile(id, rel)
 	return f, created, nil
+}
+
+// lostFile is sharefs.FS.LostFile: rel's file went with a refused commit
+// that could not put it back, and a link must never serve a path whose file
+// is gone, so the committed row naming it goes too. It runs under the
+// path's lock, so no commit of rel lands between its read and its removal,
+// and it removes the row by the slug and commit time it read.
+func (h *handler) lostFile(id, rel string) {
+	f, err := h.db.File(id, h.spelled(id, rel, ""))
+	if err != nil || f.Pending || f.CommittedAt == nil {
+		return
+	}
+	if _, err := h.fs.Stat(id, rel); !errors.Is(err, sharefs.ErrNotFound) {
+		return
+	}
+	_ = h.db.RemoveCommittedFile(id, f.Path, f.Slug, *f.CommittedAt)
 }
 
 // declareOwn declares rel's pending row before a batch entry's first byte

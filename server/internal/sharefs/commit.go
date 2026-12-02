@@ -99,7 +99,7 @@ func (f *FS) CommitChecked(id, rel string, expect int64, check func() error, rec
 	if hasRangesSidecar(root, partRel(rel)) {
 		return Committed{}, ErrNotFound
 	}
-	return f.commitPart(root, rel, expect, check, record)
+	return f.commitPart(id, root, rel, expect, check, record)
 }
 
 // linkFile makes a hard link inside a root; a test stands in a filesystem
@@ -108,16 +108,16 @@ var linkFile = func(r *os.Root, oldname, newname string) error { return r.Link(o
 
 // commitPart is Commit's work on an open root, with the path locked
 // exclusively by the caller. check, when set, runs before the rename.
-func (f *FS) commitPart(root *os.Root, rel string, expect int64, check func() error, record Record) (Committed, error) {
+func (f *FS) commitPart(id string, root *os.Root, rel string, expect int64, check func() error, record Record) (Committed, error) {
 	c, err := checkPart(root, rel, expect)
 	if err != nil {
 		return Committed{}, err
 	}
-	return f.commitAs(root, rel, c, check, record)
+	return f.commitAs(id, root, rel, c, check, record)
 }
 
 // commitAs is commitPart for a part already known to be c.
-func (f *FS) commitAs(root *os.Root, rel string, c Committed, check func() error, record Record) (Committed, error) {
+func (f *FS) commitAs(id string, root *os.Root, rel string, c Committed, check func() error, record Record) (Committed, error) {
 	if check != nil {
 		if err := check(); err != nil {
 			return Committed{}, err
@@ -135,7 +135,7 @@ func (f *FS) commitAs(root *os.Root, rel string, c Committed, check func() error
 	// a file, that file is put back, as its row still describes it.
 	if err := f.syncPlaced(root, rel, created); err != nil {
 		if kept {
-			unplacePart(root, rel, true)
+			f.unplace(id, root, rel, true)
 		}
 		return Committed{}, fmt.Errorf("%w: %w", ErrNotDurable, err)
 	}
@@ -143,7 +143,7 @@ func (f *FS) commitAs(root *os.Root, rel string, c Committed, check func() error
 		return c, nil
 	}
 	if err := record(c); err != nil {
-		unplacePart(root, rel, kept)
+		f.unplace(id, root, rel, kept)
 		return Committed{}, err
 	}
 	root.Remove(partRel(rel) + partPrevExt)
@@ -218,15 +218,26 @@ func (f *FS) placePart(root *os.Root, rel string, keep bool, dirs map[string]boo
 
 // unplacePart takes back a placed part whose row was refused: the bytes
 // the path held before go back when they were kept, and otherwise the path
-// is left with no file and its emptied parents pruned.
-func unplacePart(root *os.Root, rel string, kept bool) {
+// is left with no file and its emptied parents pruned. It answers whether
+// kept bytes could not go back: the path then holds no file at all.
+func unplacePart(root *os.Root, rel string, kept bool) (lost bool) {
 	final := fileRel(rel)
 	prev := partRel(rel) + partPrevExt
 	if !kept || root.Rename(prev, final) != nil {
 		root.Remove(final)
 		pruneEmptyParents(root, rel)
+		lost = kept
 	}
 	root.Remove(prev)
+	return lost
+}
+
+// unplace is unplacePart telling LostFile, under the path's lock the
+// caller holds, of a path whose kept file could not go back.
+func (f *FS) unplace(id string, root *os.Root, rel string, kept bool) {
+	if unplacePart(root, rel, kept) && f.LostFile != nil {
+		f.LostFile(id, rel)
+	}
 }
 
 // syncPlaced syncs, with os.File.Sync, the directory rel was renamed into

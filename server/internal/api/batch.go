@@ -363,15 +363,10 @@ func (h *handler) commitRun(id string, a shareAccess, run *batchRun) ([]metadb.F
 			// Only a row this run inserted is withdrawn, by its slug: a row
 			// declared before it (a manifest's) keeps its slug for the
 			// retry, or for the stalled sweep.
+			// A committed row whose file a refused commit could not put
+			// back is lostFile's, told under the same lock.
 			if slug, ok := ours[e.Rel]; ok {
 				_ = h.db.RemovePendingSlug(id, slug)
-			}
-			// A committed row whose bytes went with a refused commit goes
-			// too: a link must never serve a path whose file is gone.
-			if before, ferr := h.db.File(id, e.Rel); ferr == nil && !before.Pending {
-				if _, serr := h.fs.Stat(id, e.Rel); errors.Is(serr, sharefs.ErrNotFound) {
-					_, _, _ = h.db.RemoveFiles(id, []string{e.Rel})
-				}
 			}
 		},
 	})

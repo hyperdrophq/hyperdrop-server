@@ -100,3 +100,29 @@ func TestCommitUploadsCommitsARunUpToItsFirstRefusal(t *testing.T) {
 		t.Fatalf("a bad path: %v, %v", files, err)
 	}
 }
+
+// A committed row is removed by the identity its remover saw: the slug and
+// the commit time. A commit of the path since (which keeps the slug and
+// moves the time) keeps its row.
+func TestRemoveCommittedFileGoesByTheRowsIdentity(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	d := mustShare(t, db, CreateOptions{Name: "a", Owner: "alice"})
+	seen := commit(t, db, d.ID, "x", 3)
+	again := commit(t, db, d.ID, "x", 4)
+	if again.CommittedAt.Equal(*seen.CommittedAt) {
+		t.Skip("two commits in one clock tick")
+	}
+	if err := db.RemoveCommittedFile(d.ID, "x", seen.Slug, *seen.CommittedAt); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := db.File(d.ID, "x"); err != nil || f.Size != 4 {
+		t.Fatalf("the later commit's row: %+v, %v", f, err)
+	}
+	if err := db.RemoveCommittedFile(d.ID, "x", again.Slug, *again.CommittedAt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.File(d.ID, "x"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("the row it saw stayed: %v", err)
+	}
+}

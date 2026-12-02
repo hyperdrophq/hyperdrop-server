@@ -283,6 +283,7 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 		}
 	}
 	b.FS.SidecarRoom = h.sidecarRoom
+	b.FS.LostFile = h.lostFile
 	return h
 }
 

@@ -529,3 +529,29 @@ func TestAFailedInboxWriteLeavesAnotherUploadsPart(t *testing.T) {
 		t.Fatalf("the other upload's part: %d bytes, %v", n, err)
 	}
 }
+
+// lostFile, which a commit tells under the path's lock of a file it could
+// not put back, removes the committed row that names the missing file, and
+// leaves a row whose file is there.
+func TestALostFileTakesTheRowThatNamesIt(t *testing.T) {
+	h, b := newTestAPIBackend(t)
+	id := createShare(t, h, "lost")
+	uploadEcho(t, h, id, "x", "kept")
+	uploadEcho(t, h, id, "y", "gone")
+	p, err := b.FS.FilePath(id, "y")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"x", "y"} {
+		b.FS.LostFile(id, rel)
+	}
+	if _, err := b.DB.File(id, "x"); err != nil {
+		t.Fatalf("x, whose file is there: %v", err)
+	}
+	if _, err := b.DB.File(id, "y"); !errors.Is(err, metadb.ErrNotFound) {
+		t.Fatalf("y, whose file is gone: %v", err)
+	}
+}
