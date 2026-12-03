@@ -107,7 +107,9 @@ type cleanClose struct {
 // CloseClean closes the database and, when the close returned nil, the
 // file exists and its write-ahead log does not, records the file in
 // CleanCloseFile, with volume (the share store's record, nil for none) beside
-// it, answering whether it did. The last connection's close
+// it, answering whether it did. A serving open records nothing when another
+// server served the volume beside it (stillSole): what that one staged and
+// wrote is not in this close's account. The last connection's close
 // checkpoints the log and removes it, so a log still there is a connection
 // still open somewhere (a request that outlived the shutdown grace, a copy
 // under way), and such a close records nothing. The log is looked for
@@ -115,8 +117,13 @@ type cleanClose struct {
 // change the file. The record is written durably (fsatomic.Write); an error
 // closing or writing is answered.
 func (db *DB) CloseClean(volume json.RawMessage) (recorded bool, err error) {
-	if err := db.Close(); err != nil {
+	defer db.StopWithoutClosing()
+	sole := db.stillSole()
+	if err := db.closeHandles(); err != nil {
 		return false, err
+	}
+	if !sole {
+		return false, nil
 	}
 	path := filepath.Join(db.dataDir, FileName)
 	if _, err := os.Lstat(path + "-wal"); !errors.Is(err, fs.ErrNotExist) {
@@ -135,6 +142,24 @@ func (db *DB) CloseClean(volume json.RawMessage) (recorded bool, err error) {
 		return false, fmt.Errorf("recording the clean close: %w", err)
 	}
 	return true, nil
+}
+
+// stillSole reports whether a serving open's close may leave a record: no
+// other server held the serving lock against it, and the database still
+// holds its run token, which every later serving open replaces. An open
+// that is not a serving one has no token to compare.
+func (db *DB) stillSole() bool {
+	if db.stats.Run == "" {
+		return true
+	}
+	if db.stats.Distrust == distrustBusy {
+		return false
+	}
+	var held string
+	if err := db.r.QueryRow(`SELECT value FROM meta WHERE key = ?`, openRunKey).Scan(&held); err != nil {
+		return false
+	}
+	return held == db.stats.Run
 }
 
 // takeRecord reads CleanCloseFile and removes it, syncing the directory,

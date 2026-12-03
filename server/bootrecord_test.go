@@ -236,7 +236,9 @@ func TestARestartAfterAProcessStopVisitsOnlyTheListedShares(t *testing.T) {
 	}
 	for i := range 2 {
 		// The process ends here: nothing is closed.
-		vol, sweep := v.openBooted(t)
+		vol.DB.StopWithoutClosing()
+		var sweep bootSweep
+		vol, sweep = v.openBooted(t)
 		st := vol.DB.OpenStats()
 		if st.Checked || st.PriorRun == "" || !sweep.listLater {
 			t.Fatalf("restart %d: OpenStats = %+v, list later %v: want the stopped process's list used", i, st, sweep.listLater)
@@ -262,6 +264,7 @@ func TestARestartAfterTheMachineStoppedVisitsEveryShare(t *testing.T) {
 	if err := vol.FS.OpenStage(v.parted, shareid.NewPublishID(), "alice", "alice"); err != nil {
 		t.Fatal(err)
 	}
+	vol.DB.StopWithoutClosing()
 	v.machineWentDown(t)
 	vol, sweep := v.openBooted(t)
 	st := vol.DB.OpenStats()
@@ -289,15 +292,17 @@ func TestABootUsingTheStageListVisitsNothingItLeavesOut(t *testing.T) {
 		}
 	}
 	listed := newBootRecordVolume(t)
-	listed.openBooted(t)
-	plant(listed)
 	vol, _ := listed.openBooted(t)
+	plant(listed)
+	vol.DB.StopWithoutClosing()
+	vol, _ = listed.openBooted(t)
 	if n := vol.FS.OpenPublishes("alice"); n != 1 {
 		t.Fatalf("a boot using the list counted %d open publishes for alice, want the listed one alone", n)
 	}
 	unlisted := newBootRecordVolume(t)
-	unlisted.openBooted(t)
+	vol, _ = unlisted.openBooted(t)
 	plant(unlisted)
+	vol.DB.StopWithoutClosing()
 	if err := os.WriteFile(filepath.Join(unlisted.dir, sharefs.StageListFile), []byte("{\"v\":1,\"run\":\"0123456789abcdef0123456789abcdef\"}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -359,6 +364,7 @@ func TestACommitCutShortEndsTheSameWhicheverBootFollows(t *testing.T) {
 					t.Fatalf("%s: the write-ahead log holds nothing to replay: %v", restart.name, err)
 				}
 				// The process ends here: nothing is closed.
+				vol.DB.StopWithoutClosing()
 				if restart.checked {
 					v.machineWentDown(t)
 				}
@@ -407,5 +413,39 @@ func TestACommitCutShortEndsTheSameWhicheverBootFollows(t *testing.T) {
 				t.Fatalf("the two restarts end apart: %q and %q", ends[0], ends[1])
 			}
 		})
+	}
+}
+
+// A second server started on the data directory of one that serves takes
+// neither its record on trust nor its stage list for its own, and leaves
+// none: once both have stopped, the next start visits every share and
+// finds the publish the first one opened after the second one's visit.
+func TestAfterTwoServersOnOneDirectoryTheNextStartVisitsEveryShare(t *testing.T) {
+	v := newBootRecordVolume(t)
+	first, _ := v.openBooted(t)
+	list := filepath.Join(v.dir, sharefs.StageListFile)
+	kept, err := os.ReadFile(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, sweep := v.openBooted(t)
+	if st := second.DB.OpenStats(); st.Exclusive || !st.Checked || sweep.listLater {
+		t.Fatalf("the second server's OpenStats = %+v, list later %v: want every share visited without the lock", st, sweep.listLater)
+	}
+	if now, err := os.ReadFile(list); err != nil || string(now) != string(kept) {
+		t.Fatalf("the second server replaced the first one's stage list: %q, %v, was %q", now, err, kept)
+	}
+	if err := first.FS.OpenStage(v.parted, shareid.NewPublishID(), "alice", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	// Both processes end here: nothing is closed.
+	first.DB.StopWithoutClosing()
+	second.DB.StopWithoutClosing()
+	third, sweep := v.openBooted(t)
+	if st := third.DB.OpenStats(); !st.Exclusive || !st.Checked || st.PriorRun != "" || sweep.listLater {
+		t.Fatalf("the next start's OpenStats = %+v, list later %v: want the file checked and every share visited", st, sweep.listLater)
+	}
+	if n := third.FS.OpenPublishes("alice"); n != 2 {
+		t.Fatalf("alice has %d open publishes, want the recorded one and the first server's later one", n)
 	}
 }

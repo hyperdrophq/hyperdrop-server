@@ -174,8 +174,12 @@ func bootPass(db *metadb.DB, store *sharefs.FS) bootSweep {
 		log.Printf("boot pass: publishes left for the next boot: %v", err)
 	}
 	log.Printf("boot: publishes: %s (%d finished, %d reopened)", bootDuration(time.Since(publishStart)), finished, reopened)
-	if err := store.BeginStageList(st.Run); err != nil {
-		log.Printf("boot pass: %v; a start after this server stops without closing visits every share directory", err)
+	// Only the holder of the serving lock keeps the list: another server's
+	// list is not this one's to replace.
+	if st.Exclusive {
+		if err := store.BeginStageList(st.Run); err != nil {
+			log.Printf("boot pass: %v; a start after this server stops without closing visits every share directory", err)
+		}
 	}
 	return sweep
 }

@@ -60,6 +60,11 @@ type DB struct {
 	// backupMu serializes Backup: each one removes every part file it finds,
 	// which must never be another backup's copy under way.
 	backupMu sync.Mutex
+
+	// lock holds the serving lock of a serving open that took it
+	// (servinglock.go), until the close lets it go; nil otherwise.
+	lockMu sync.Mutex
+	lock   *os.File
 }
 
 // OpenStats is what an open measured: the size of the database file before
@@ -70,9 +75,9 @@ type DB struct {
 // ran one: a clean close by another build, or a stop of the process alone),
 // the run token of the process that stopped without closing when the open
 // took its record on trust (PriorRun, "" otherwise) and this open's own
-// (Run, a serving open only), whether the check ran (a serving open only),
-// how long reading the file ahead of it took (0 when it was not read) and
-// how long the check took, the backup restored in the damaged file's place
+// (Run, a serving open only), whether the open holds the serving lock
+// (Exclusive; without it the open trusts no open record and leaves none),
+// whether the check ran (a serving open only) and how long it took, the backup restored in the damaged file's place
 // ("" when none), and how long each serving step of ensureSchema took.
 type OpenStats struct {
 	Size      int64
@@ -82,6 +87,7 @@ type OpenStats struct {
 	Skipped   string
 	PriorRun  string
 	Run       string
+	Exclusive bool
 	Checked   bool
 	Check     time.Duration
 	Recovered string
@@ -151,21 +157,34 @@ func open(dataDir string, serving bool) (*DB, error) {
 	if stats.Run, err = newRun(); err != nil {
 		return nil, err
 	}
+	// The lock is taken before the record: a process that holds it knows
+	// no other serving open took or wrote a record since.
+	lock, locked := lockServing(dataDir)
+	stats.Exclusive = locked == lockHeld
+	handed := false
+	defer func() {
+		if !handed {
+			unlock(lock)
+		}
+	}()
 	rec, found, unreadable := takeRecord(dataDir)
 	if err := openSeam("record taken"); err != nil {
 		return nil, err
 	}
-	plan := planOpen(dataDir, rec, found, unreadable, &stats)
+	plan := planOpen(dataDir, rec, found, unreadable, locked, &stats)
 	settle := func(plan openPlan, recovered bool) (*DB, error) {
 		db, err := openHandles(dataDir, totpKey, recoveryKey, loginKey, stats, &plan, recovered)
 		if err != nil {
 			return nil, err
 		}
+		db.lock, handed = lock, true
 		if err := openSeam("schema settled"); err != nil {
 			_ = db.Close() // the seam's error is the one the caller needs
 			return nil, err
 		}
-		writeOpenRecord(dataDir, stats.Run, plan.strikes)
+		if stats.Exclusive {
+			writeOpenRecord(dataDir, stats.Run, plan.strikes)
+		}
 		if err := openSeam("record written"); err != nil {
 			_ = db.Close() // the seam's error is the one the caller needs
 			return nil, err
@@ -407,9 +426,28 @@ func stamp(tx *sql.Tx, v int) error {
 	return err
 }
 
-// Close closes both handles. The last connection to close checkpoints the WAL.
+// Close closes both handles and lets the serving lock go. The last
+// connection to close checkpoints the WAL.
 func (db *DB) Close() error {
+	err := db.closeHandles()
+	db.StopWithoutClosing()
+	return err
+}
+
+// closeHandles closes both handles and keeps the serving lock.
+func (db *DB) closeHandles() error {
 	return errors.Join(db.r.Close(), db.w.Close())
+}
+
+// StopWithoutClosing lets the serving lock go and nothing else, which is
+// what the kernel does for a process that ends without closing: the handles
+// stay open, so the write-ahead log stays, and whatever record the volume
+// holds stays. The tests' stand-in for a killed server.
+func (db *DB) StopWithoutClosing() {
+	db.lockMu.Lock()
+	defer db.lockMu.Unlock()
+	unlock(db.lock)
+	db.lock = nil
 }
 
 // write runs fn in one immediate transaction on the write connection.

@@ -62,8 +62,9 @@ func runHeldBy(t *testing.T, db *DB) string {
 // crashedVolume is a volume a serving open filled and its process then left
 // without closing: an account, 201 shares, one file row whose fold_key is
 // stale (which only rekeyFolds puts right), a write-ahead log and the open
-// record. The handles stay open until the test ends, as a killed process's
-// pages stay in the kernel.
+// record. The serving lock is let go as the kernel lets a dead process's
+// go, and the handles stay open until the test ends, as its pages stay in
+// the kernel.
 func crashedVolume(t *testing.T) (v cleanVolume, run string) {
 	t.Helper()
 	v = writeCleanVolume(t)
@@ -73,6 +74,7 @@ func crashedVolume(t *testing.T) (v cleanVolume, run string) {
 	}
 	t.Cleanup(func() { db.Close() })
 	seedShare(t, db, "crashed", "alice")
+	db.StopWithoutClosing()
 	return v, db.OpenStats().Run
 }
 
@@ -295,6 +297,7 @@ func TestTheThirdStopInARowChecksTheFile(t *testing.T) {
 		}
 		t.Cleanup(func() { db.Close() })
 		seedShare(t, db, fmt.Sprintf("s9%04d", len(checked)), "alice")
+		db.StopWithoutClosing()
 		checked = append(checked, db.OpenStats().Checked)
 	}
 	// The first open trusts the clean close; then two process stops are
@@ -463,5 +466,104 @@ func TestEveryEarlierGenerationNamesWhatItLacks(t *testing.T) {
 	}
 	if _, ok := generationLacks[RepairGeneration]; ok {
 		t.Fatalf("generationLacks lists this build's own generation %d", RepairGeneration)
+	}
+}
+
+// A server that starts while another serves the data directory cannot take
+// the serving lock: it checks and repairs in full, takes the record it
+// finds and leaves none, so whichever of the two stops last, and however,
+// the next start trusts nothing either of them left.
+func TestASecondServerOnTheDirectoryLeavesNothingToTrust(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		stops func(t *testing.T, first, second *DB)
+	}{
+		{"both stop without closing", func(t *testing.T, first, second *DB) {
+			first.StopWithoutClosing()
+			second.StopWithoutClosing()
+		}},
+		{"the second closes, then the first closes cleanly", func(t *testing.T, first, second *DB) {
+			if recorded, err := second.CloseClean(nil); err != nil || recorded {
+				t.Fatalf("the second server's CloseClean = %v, %v, want no record", recorded, err)
+			}
+			if recorded, err := first.CloseClean(nil); err != nil || recorded {
+				t.Fatalf("the first server's CloseClean = %v, %v, want no record: another server wrote the volume", recorded, err)
+			}
+		}},
+		{"the first stops without closing, then the second closes cleanly", func(t *testing.T, first, second *DB) {
+			first.StopWithoutClosing()
+			if err := first.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if recorded, err := second.CloseClean(nil); err != nil || recorded {
+				t.Fatalf("the second server's CloseClean = %v, %v, want no record", recorded, err)
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			v := writeCleanVolume(t)
+			first, err := Open(v.dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { first.Close() })
+			if st := first.OpenStats(); !st.Exclusive {
+				t.Fatalf("the first server's OpenStats = %+v, want the serving lock held", st)
+			}
+			second, err := Open(v.dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { second.Close() })
+			if st := second.OpenStats(); st.Exclusive || !st.Checked || st.Distrust != distrustBusy || st.PriorRun != "" {
+				t.Fatalf("the second server's OpenStats = %+v, want checked for %q", st, distrustBusy)
+			}
+			if _, err := os.Stat(v.record()); !os.IsNotExist(err) {
+				t.Fatalf("a record stands while two servers serve: %v", err)
+			}
+			c.stops(t, first, second)
+			third, err := Open(v.dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer third.Close()
+			if st := third.OpenStats(); !st.Exclusive || !st.Checked || st.Trusted || st.Skipped != "" || st.PriorRun != "" {
+				t.Fatalf("the next start's OpenStats = %+v, want the lock held and the file checked", st)
+			}
+		})
+	}
+}
+
+// Where the serving lock cannot be had at all, an open leaves no open
+// record and trusts none it finds, and a clean close is trusted as ever.
+func TestWithoutAServingLockNoOpenRecordIsLeftOrTrusted(t *testing.T) {
+	v, _ := crashedVolume(t)
+	known := lockServing
+	t.Cleanup(func() { lockServing = known })
+	lockServing = func(string) (*os.File, lockState) { return nil, lockUnsupported }
+	db, err := Open(v.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st := db.OpenStats(); st.Exclusive || !st.Checked || st.Distrust != distrustNoLock {
+		t.Fatalf("OpenStats = %+v, want checked for %q", st, distrustNoLock)
+	}
+	if _, err := os.Stat(v.record()); !os.IsNotExist(err) {
+		t.Fatalf("an open without the lock left a record: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	v = writeCleanVolume(t)
+	for range 2 {
+		if db, err = Open(v.dir); err != nil {
+			t.Fatal(err)
+		}
+		if recorded, err := db.CloseClean(nil); err != nil || !recorded {
+			t.Fatalf("CloseClean = %v, %v, want a record", recorded, err)
+		}
+	}
+	if st := db.OpenStats(); !st.Trusted || st.Checked {
+		t.Fatalf("OpenStats after the clean close = %+v, want it trusted", st)
 	}
 }
