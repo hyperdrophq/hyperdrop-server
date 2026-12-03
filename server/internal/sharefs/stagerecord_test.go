@@ -32,11 +32,11 @@ func TestTheCloseRecordNamesEveryShareAStageWasMadeIn(t *testing.T) {
 	if err := f.OpenStage(other, closed, "bob", "bob"); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.RemoveStage(other, closed); err != nil {
+	if err := f.RetireStageLocked(other, closed); err != nil {
 		t.Fatal(err)
 	}
 	if got := recordedShares(t, f); !slices.Equal(got, []string{testID, other}) {
-		t.Fatalf("record names %v, want both shares", got)
+		t.Fatalf("record names %v, want the share with an open publish and the one with a retired publish not yet purged", got)
 	}
 	if err := f.OpenStage(late, shareid.NewPublishID(), "bob", "bob"); !errors.Is(err, ErrClosing) {
 		t.Fatalf("a publish opened after the record: %v, want ErrClosing", err)

@@ -239,8 +239,11 @@ func (f *FS) forgetStage(id, pid string) {
 // is gone.
 func (f *FS) forgetShareStages(id string) {
 	f.stagesMu.Lock()
-	defer f.stagesMu.Unlock()
 	delete(f.stages, id)
+	delete(f.stageRetired, id)
+	delete(f.stagePinned, id)
+	f.stagesMu.Unlock()
+	f.dropStageShare(id)
 }
 
 // HasOpenPublish reports whether the share has a publish open: its staged

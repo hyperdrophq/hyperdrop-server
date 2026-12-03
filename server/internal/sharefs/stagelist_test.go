@@ -75,7 +75,7 @@ func TestTheListNamesEveryShareAStageWasMadeIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := listed(t, f, runA); !slices.Equal(got, []string{testID, other, kept}) {
-		t.Fatalf("list names %v, want the three shares", got)
+		t.Fatalf("list names %v, want the three shares: a share whose stage went keeps its line until the list is rewritten", got)
 	}
 	data, _ := os.ReadFile(listPath(f))
 	if n := strings.Count(string(data), testID); n != 1 {
@@ -188,5 +188,191 @@ func TestAPublishTheListCannotTakeIsRefused(t *testing.T) {
 	}
 	if got := listed(t, f, runA); !slices.Equal(got, []string{testID}) {
 		t.Fatalf("list names %v, want the first share alone", got)
+	}
+}
+
+// notedNow answers the shares the store holds as ones that may hold a
+// stage/.
+func notedNow(f *FS) []string { return f.notedShares() }
+
+// A share is noted while a publish is open in it, retired and not yet
+// purged, or being opened, and no longer: once its last publish is purged,
+// or the share removed, neither the close's record nor a rewritten list
+// names it.
+func TestAShareWhoseLastPublishIsGoneIsNotedNoMore(t *testing.T) {
+	f := openTest(t)
+	open, retired, purged, removed, twice := shareid.NewID(), shareid.NewID(), shareid.NewID(), shareid.NewID(), shareid.NewID()
+	if err := f.BeginStageList(runA, nil); err != nil {
+		t.Fatal(err)
+	}
+	pids := map[string]string{}
+	for _, id := range []string{open, retired, purged, removed, twice} {
+		pids[id] = shareid.NewPublishID()
+		if err := f.OpenStage(id, pids[id], "alice", "alice"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	second := shareid.NewPublishID()
+	if err := f.OpenStage(twice, second, "alice", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.RetireStageLocked(retired, pids[retired]); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.RemoveStage(purged, pids[purged]); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.RemoveStage(twice, pids[twice]); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.RemoveShare(removed); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{open, retired, twice}
+	slices.Sort(want)
+	if got := notedNow(f); !slices.Equal(got, want) {
+		t.Fatalf("noted %v, want %v: the open, the retired and the one with a second publish", got, want)
+	}
+	if err := f.PurgeStage(retired, pids[retired]); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.RemoveStage(twice, second); err != nil {
+		t.Fatal(err)
+	}
+	if got := notedNow(f); !slices.Equal(got, []string{open}) {
+		t.Fatalf("noted %v, want the share with the open publish alone", got)
+	}
+	// A share dropped and staged in again is listed again.
+	if err := f.OpenStage(purged, shareid.NewPublishID(), "alice", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	want = []string{open, purged}
+	slices.Sort(want)
+	if got := notedNow(f); !slices.Equal(got, want) {
+		t.Fatalf("noted %v, want %v", got, want)
+	}
+	if got := recordedShares(t, f); !slices.Equal(got, want) {
+		t.Fatalf("the close's record names %v, want %v", got, want)
+	}
+}
+
+// The list is rewritten to the noted shares once it holds far more lines
+// than there are, so a server that opens and finishes publishes for months
+// keeps a short list, and a share staged in again after a rewrite is
+// listed again.
+func TestTheListIsRewrittenWhenItHoldsFarMoreLinesThanNotedShares(t *testing.T) {
+	known := stageListSlack
+	t.Cleanup(func() { stageListSlack = known })
+	stageListSlack = 4
+	f := openTest(t)
+	placed := 0
+	if err := f.BeginStageList(runA, func(path string) {
+		placed++
+		if path != listPath(f) {
+			t.Errorf("placed names %s, want the list", path)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	live := openStage(t, f)
+	var last string
+	for range 50 {
+		last = shareid.NewID()
+		pid := shareid.NewPublishID()
+		if err := f.OpenStage(last, pid, "alice", "alice"); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.RemoveStage(last, pid); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(listPath(f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if lines := strings.Count(string(data), "\n") - 1; lines > stageListSlack+2 {
+			t.Fatalf("the list holds %d share lines with one share noted", lines)
+		}
+		if got := listed(t, f, runA); !slices.Contains(got, testID) {
+			t.Fatalf("the list names %v, without the share whose publish is open", got)
+		}
+	}
+	if placed < 10 {
+		t.Fatalf("placed was told of %d files, want the first and one for each rewrite", placed)
+	}
+	if err := f.OpenStage(last, shareid.NewPublishID(), "alice", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{testID, last}
+	slices.Sort(want)
+	if got := notedNow(f); !slices.Equal(got, want) {
+		t.Fatalf("noted %v, want %v", got, want)
+	}
+	if got := listed(t, f, runA); !slices.Contains(got, last) || !slices.Contains(got, testID) {
+		t.Fatalf("the list names %v, want the share staged in again and the open one", got)
+	}
+	if !f.StageExists(testID, live) {
+		t.Fatal("a rewrite touched an open publish")
+	}
+}
+
+// Whatever step of a rewrite a process stops at, the file under the list's
+// name reads whole and names every share that holds a publish; and until
+// placed has been told of the new file, the record it writes still names
+// the one replaced.
+func TestARewriteCutShortLeavesEveryLiveStageListed(t *testing.T) {
+	known := stageListSlack
+	t.Cleanup(func() { stageListSlack, stageListSeam = known, func(string) {} })
+	stageListSlack = 2
+	f := openTest(t)
+	placed := 0
+	if err := f.BeginStageList(runA, func(string) { placed++ }); err != nil {
+		t.Fatal(err)
+	}
+	openStage(t, f)
+	other := shareid.NewID()
+	if err := f.OpenStage(other, shareid.NewPublishID(), "alice", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{testID, other}
+	slices.Sort(want)
+	var points []string
+	stageListSeam = func(point string) {
+		points = append(points, point)
+		data, err := os.ReadFile(listPath(f))
+		if err != nil {
+			t.Errorf("%s: %v", point, err)
+			return
+		}
+		ids, ok := parseStageList(data, runA)
+		if !ok {
+			t.Errorf("%s: the list does not read: %q", point, data)
+			return
+		}
+		for _, id := range want {
+			if !slices.Contains(ids, id) {
+				t.Errorf("%s: the list names %v, without %s", point, ids, id)
+			}
+		}
+		if told := point == "record bound"; (placed == 2) != told {
+			t.Errorf("%s: placed told %d times", point, placed)
+		}
+	}
+	for range 100 {
+		if len(points) > 0 {
+			break
+		}
+		id, pid := shareid.NewID(), shareid.NewPublishID()
+		if err := f.OpenStage(id, pid, "alice", "alice"); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.RemoveStage(id, pid); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if steps := []string{"temporary file written", "renamed", "directory synced", "record bound"}; !slices.Equal(points, steps) {
+		t.Fatalf("the rewrite passed %v, want %v", points, steps)
+	}
+	if got := listed(t, f, runA); !slices.Equal(got, want) {
+		t.Fatalf("the rewritten list names %v, want %v", got, want)
 	}
 }

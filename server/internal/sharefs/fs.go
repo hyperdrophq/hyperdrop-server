@@ -146,18 +146,33 @@ type FS struct {
 	stagesMu sync.Mutex
 	stages   map[string]map[string]*stageState
 	// stageShares, under stagesMu, is every share that may hold a stage/
-	// directory: the boot visit's shares that still hold one, and every share
-	// OpenStage made one in since. stagesSealed is set by CloseRecord, which
-	// writes stageShares down for the next boot; OpenStage refuses once it is
-	// set, so no stage/ is made that the record leaves out (stagerecord.go).
+	// directory with something in it: the boot visit's shares that still
+	// hold one, and every share OpenStage made one in since, until its last
+	// publish is gone (dropStageShare). stagesSealed is set by CloseRecord,
+	// which writes stageShares down for the next boot; OpenStage refuses once
+	// it is set, so no stage/ is made that the record leaves out
+	// (stagerecord.go).
 	stageShares  map[string]bool
 	stagesSealed bool
-	// listMu guards stageList, the stage list's append handle
-	// (stagelist.go), nil until BeginStageList and after CloseRecord.
-	// It is taken alone.
-	listMu    sync.Mutex
-	stageList *os.File
-	// listPlaced is BeginStageList's placed, under listMu.
+	// What keeps a share in stageShares beside its open publishes, under
+	// stagesMu: stageOpening counts the OpenStage calls between noting the
+	// share and returning, stageRetired holds the publishes retired and not
+	// yet purged, and stagePinned the shares whose stage/ the boot visit
+	// could not read, which stay noted for the process's life.
+	stageOpening map[string]int
+	stageRetired map[string]map[string]bool
+	stagePinned  map[string]bool
+	// listMu guards the stage list (stagelist.go): stageList, its append
+	// handle, nil until BeginStageList and after CloseRecord; listRun, the
+	// run its header names; listLines, how many share lines the file
+	// holds; and listPlaced, BeginStageList's placed. A share is noted and
+	// dropped under it, so the file is rewritten from a stageShares no
+	// OpenStage is halfway through adding to. Lock order: listMu, then
+	// stagesMu.
+	listMu     sync.Mutex
+	stageList  *os.File
+	listRun    string
+	listLines  int
 	listPlaced func(path string)
 	// parts, under stagesMu, is what each plain ranged part is charged
 	// (ChargePart).
@@ -215,7 +230,8 @@ func Open(dataDir string) (*FS, error) {
 	}
 	f := &FS{dataDir: dataDir, secret: secret, DiskSpace: statfsSpace, InodeSpace: statfsInodes, foldsCase: folds,
 		reservations: map[string]reservation{}, holds: map[*WriteHold]struct{}{}, staged: map[string]bool{},
-		stages: map[string]map[string]*stageState{}, stageShares: map[string]bool{}}
+		stages: map[string]map[string]*stageState{}, stageShares: map[string]bool{},
+		stageOpening: map[string]int{}, stageRetired: map[string]map[string]bool{}, stagePinned: map[string]bool{}}
 	return f, nil
 }
 

@@ -354,6 +354,9 @@ func (f *FS) visitAtBoot(probe *shareProbe, id string) {
 	}
 	r, err := f.root(id)
 	if err != nil {
+		f.stagesMu.Lock()
+		f.stagePinned[id] = true
+		f.stagesMu.Unlock()
 		f.noteStageShare(id)
 		return
 	}

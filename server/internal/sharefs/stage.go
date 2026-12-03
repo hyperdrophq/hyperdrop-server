@@ -119,6 +119,7 @@ func (f *FS) OpenStage(id, pid, owner, opener string) error {
 	if err := f.markStageShare(id); err != nil {
 		return err
 	}
+	defer f.stageOpened(id)
 	afterStageMark()
 	if err := root.MkdirAll(stageDirName, 0o700); err != nil {
 		return f.mapDiskErr(err)
@@ -255,7 +256,17 @@ func (f *FS) PurgeStage(id, pid string) error {
 		return err
 	}
 	defer root.Close()
-	return root.RemoveAll(retiredStageRel(pid))
+	if err := root.RemoveAll(retiredStageRel(pid)); err != nil {
+		return err
+	}
+	f.stagesMu.Lock()
+	delete(f.stageRetired[id], pid)
+	if len(f.stageRetired[id]) == 0 {
+		delete(f.stageRetired, id)
+	}
+	f.stagesMu.Unlock()
+	f.dropStageShare(id)
+	return nil
 }
 
 // retiredStageRel is where a retired publish waits for its purge.
@@ -294,6 +305,12 @@ func (f *FS) retireStage(id, pid string) error {
 		return err
 	}
 	syncDir(root, stageDirName)
+	f.stagesMu.Lock()
+	if f.stageRetired[id] == nil {
+		f.stageRetired[id] = map[string]bool{}
+	}
+	f.stageRetired[id][pid] = true
+	f.stagesMu.Unlock()
 	f.forgetStage(id, pid)
 	return nil
 }
