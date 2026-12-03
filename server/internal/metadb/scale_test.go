@@ -98,6 +98,7 @@ func TestScaleLatencies(t *testing.T) {
 	median("list newest 500 + files", 50*time.Millisecond, func() { db.List(ListQuery{Owner: "admin"}) })
 	median("list at offset 100000", 50*time.Millisecond, func() { db.List(ListQuery{Owner: "admin", Offset: 100000}) })
 	median("search substring", 500*time.Millisecond, func() { db.List(ListQuery{Owner: "admin", Name: "river"}) })
+	median("search matching nothing", 150*time.Millisecond, func() { db.List(ListQuery{Owner: "admin", Name: "no such name"}) })
 	median("usage", 5*time.Millisecond, func() { db.Usage("admin") })
 	median("expired", 5*time.Millisecond, func() { db.Expired(at) })
 	median("empty shares", 5*time.Millisecond, func() { db.EmptyShares(at) })
