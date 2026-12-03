@@ -49,8 +49,9 @@ import (
 // ("list"); each is checked and repaired in full, and every share directory
 // visited. What the record cannot tell is a file overwritten in place, in
 // the same inode, with bytes of the same run, while the machine stayed up.
-// Only an open that holds the serving lock (servinglock.go) writes an open
-// record or trusts one.
+// Only an open that holds the serving lock (servinglock.go), on a
+// filesystem no other machine can have mounted, writes an open record or
+// trusts one.
 type openRecord struct {
 	Run     string `json:"run"`
 	Boot    string `json:"boot"`
@@ -94,7 +95,7 @@ func (b boundFile) is(dataDir string) bool {
 func (db *DB) NoteStageList(path string) {
 	db.lockMu.Lock()
 	defer db.lockMu.Unlock()
-	if db.lock == nil || db.closing {
+	if !db.stats.Exclusive || db.lock == nil || db.closing {
 		return
 	}
 	db.list = &boundFile{Name: filepath.Base(path), Ino: inodeAt(path)}
@@ -221,6 +222,9 @@ func planOpen(dataDir string, rec cleanClose, found, unreadable bool, locked loc
 	// An open record: the last process to serve stopped without closing.
 	if locked != lockHeld {
 		stats.Distrust = distrustNoLock
+		if locked == lockShared {
+			stats.Distrust = distrustShared
+		}
 		return fullPlan()
 	}
 	if d := cmpOr(generation, tables); d != "" {

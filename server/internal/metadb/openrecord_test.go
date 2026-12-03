@@ -644,3 +644,43 @@ func TestTheOpenRecordNamesTheFilesItIsBoundTo(t *testing.T) {
 		t.Fatalf("an open without the serving lock left a record: %v", err)
 	}
 }
+
+// On a filesystem another machine can mount, the serving lock proves
+// nothing about that machine's servers: an open there leaves no open record
+// and trusts none, checks after every stop without a clean close, and
+// still stands in a second local server's way.
+func TestOnANetworkFilesystemNoOpenRecordIsLeftOrTrusted(t *testing.T) {
+	v, _ := crashedVolume(t)
+	known := networkFS
+	t.Cleanup(func() { networkFS = known })
+	networkFS = func(string) bool { return true }
+	db, err := Open(v.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if st := db.OpenStats(); st.Exclusive || !st.Checked || st.Distrust != distrustShared || st.PriorRun != "" {
+		t.Fatalf("OpenStats = %+v, want checked for %q", st, distrustShared)
+	}
+	if _, err := os.Stat(v.record()); !os.IsNotExist(err) {
+		t.Fatalf("an open on a network filesystem left a record: %v", err)
+	}
+	second, err := Open(v.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { second.Close() })
+	if st := second.OpenStats(); st.Distrust != distrustBusy {
+		t.Fatalf("a second local server's OpenStats = %+v, want %q", st, distrustBusy)
+	}
+}
+
+// The filesystems this build takes for local ones keep the fast restart.
+func TestALocalDataDirectoryIsNotTakenForANetworkOne(t *testing.T) {
+	if onNetworkFS(t.TempDir()) {
+		t.Skip("the temporary directory is on a network filesystem")
+	}
+	if !onNetworkFS(filepath.Join(t.TempDir(), "missing")) {
+		t.Fatal("a directory that cannot be asked was taken for a local one")
+	}
+}
