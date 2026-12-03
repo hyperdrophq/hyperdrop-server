@@ -571,7 +571,7 @@ func TestASecondServerOnTheDirectoryLeavesNothingToTrust(t *testing.T) {
 }
 
 // Where the serving lock cannot be had at all, an open leaves no open
-// record and trusts none it finds, and a clean close is trusted as ever.
+// record and trusts none it finds, and a clean close is still trusted.
 func TestWithoutAServingLockNoOpenRecordIsLeftOrTrusted(t *testing.T) {
 	v, _ := crashedVolume(t)
 	known := lockServing
