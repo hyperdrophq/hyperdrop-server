@@ -92,12 +92,11 @@ func bootDuration(d time.Duration) string { return d.Round(time.Millisecond).Str
 // integrity check on the file as it was (its size, then that the check was
 // skipped and why: a trusted clean close, a clean close by a build of other
 // repairs with what differed, or a stop of the process alone; or its
-// verdict, the backup it was replaced by when it failed, why it ran, and
-// how long reading the file ahead took when it was read), and the rest of
-// the open, which is the schema steps a serving open runs. opened is the
+// verdict, the backup it was replaced by when it failed and why it ran),
+// and the rest of the open, which is the schema steps a serving open runs. opened is the
 // whole open's duration.
 func logDatabaseOpen(st metadb.OpenStats, opened time.Duration) {
-	checking := st.ReadAhead + st.Check
+	checking := st.Check
 	switch {
 	case st.Trusted:
 		log.Printf("boot: database check: %s (%s, skipped: closed cleanly)", bootDuration(checking), bytefmt.Binary(st.Size))
@@ -110,11 +109,7 @@ func logDatabaseOpen(st metadb.OpenStats, opened time.Duration) {
 		if st.Recovered != "" {
 			outcome = "restored from " + st.Recovered
 		}
-		ahead := ""
-		if st.ReadAhead > 0 {
-			ahead = ", read ahead in " + bootDuration(st.ReadAhead)
-		}
-		log.Printf("boot: database check: %s (%s, %s, checked: %s%s)", bootDuration(checking), bytefmt.Binary(st.Size), outcome, st.Distrust, ahead)
+		log.Printf("boot: database check: %s (%s, %s, checked: %s)", bootDuration(checking), bytefmt.Binary(st.Size), outcome, st.Distrust)
 	}
 	log.Printf("boot: schema: %s (additive %s, names %s, fold keys %s, second factors %s)",
 		bootDuration(opened-checking), bootDuration(st.Additive), bootDuration(st.Names),

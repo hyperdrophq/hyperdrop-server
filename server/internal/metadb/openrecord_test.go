@@ -465,31 +465,3 @@ func TestEveryEarlierGenerationNamesWhatItLacks(t *testing.T) {
 		t.Fatalf("generationLacks lists this build's own generation %d", RepairGeneration)
 	}
 }
-
-// The check reads the file ahead only when the memory at hand holds it.
-func TestTheCheckReadsAheadOnlyWhatMemoryHolds(t *testing.T) {
-	knownMem, knownMin := availableMemory, readAheadMin
-	t.Cleanup(func() { availableMemory, readAheadMin = knownMem, knownMin })
-	readAheadMin = 1
-	for _, c := range []struct {
-		name  string
-		mem   int64
-		reads bool
-	}{{"memory holds the file", 1 << 40, true}, {"memory is smaller than the file", 4096, false}, {"memory unknown", 0, false}} {
-		t.Run(c.name, func(t *testing.T) {
-			availableMemory = func() int64 { return c.mem }
-			v := writeCleanVolume(t)
-			if err := os.Remove(v.record()); err != nil {
-				t.Fatal(err)
-			}
-			db, err := Open(v.dir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer db.Close()
-			if st := db.OpenStats(); !st.Checked || (st.ReadAhead > 0) != c.reads {
-				t.Fatalf("OpenStats = %+v, want checked and read ahead: %t", st, c.reads)
-			}
-		})
-	}
-}

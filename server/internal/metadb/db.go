@@ -83,7 +83,6 @@ type OpenStats struct {
 	PriorRun  string
 	Run       string
 	Checked   bool
-	ReadAhead time.Duration
 	Check     time.Duration
 	Recovered string
 	Additive  time.Duration
@@ -190,10 +189,6 @@ func open(dataDir string, serving bool) (*DB, error) {
 	// The file is checked before it is opened, and one that fails is
 	// replaced by the newest good backup (backup.go).
 	recovered := false
-	aheadStart := time.Now()
-	if readAhead(path) {
-		stats.ReadAhead = time.Since(aheadStart)
-	}
 	checkStart := time.Now()
 	err = quickCheck(path)
 	stats.Checked, stats.Check = true, time.Since(checkStart)
