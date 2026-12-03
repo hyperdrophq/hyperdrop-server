@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"hyperdrop/server/internal/api"
+	"hyperdrop/server/internal/housekeep"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/sharefs"
 	"hyperdrop/server/internal/shareid"
@@ -92,6 +94,26 @@ func (v bootRecordVolume) openBooted(t *testing.T) (api.Backend, bootSweep) {
 		t.Fatal(err)
 	}
 	return api.Backend{DB: db, FS: store}, bootPass(db, store)
+}
+
+// machineWentDown makes the open record v's serving process left name
+// another boot of the kernel, as it does once the machine has restarted.
+func (v bootRecordVolume) machineWentDown(t *testing.T) {
+	t.Helper()
+	recPath := filepath.Join(v.dir, metadb.CleanCloseFile)
+	data, err := os.ReadFile(recPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rec map[string]any
+	if err := json.Unmarshal(data, &rec); err != nil {
+		t.Fatal(err)
+	}
+	rec["open"].(map[string]any)["boot"] = "another boot of the kernel"
+	data, _ = json.Marshal(rec)
+	if err := os.WriteFile(recPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // sweepAll runs the boot sweep to its end.
@@ -240,20 +262,7 @@ func TestARestartAfterTheMachineStoppedVisitsEveryShare(t *testing.T) {
 	if err := vol.FS.OpenStage(v.parted, shareid.NewPublishID(), "alice", "alice"); err != nil {
 		t.Fatal(err)
 	}
-	recPath := filepath.Join(v.dir, metadb.CleanCloseFile)
-	data, err := os.ReadFile(recPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var rec map[string]any
-	if err := json.Unmarshal(data, &rec); err != nil {
-		t.Fatal(err)
-	}
-	rec["open"].(map[string]any)["boot"] = "another boot of the kernel"
-	data, _ = json.Marshal(rec)
-	if err := os.WriteFile(recPath, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	v.machineWentDown(t)
 	vol, sweep := v.openBooted(t)
 	st := vol.DB.OpenStats()
 	if !st.Checked || st.PriorRun != "" || sweep.listLater {
@@ -298,5 +307,105 @@ func TestABootUsingTheStageListVisitsNothingItLeavesOut(t *testing.T) {
 	}
 	if n := vol.FS.OpenPublishes("alice"); n != 2 {
 		t.Fatalf("a boot without the list counted %d open publishes for alice, want 2", n)
+	}
+}
+
+// A commit renames the staged part, then writes the row. A process that
+// stops between the two leaves a pending row and a file under files/, and
+// one that stops after the row leaves it in the write-ahead log alone. The
+// restart that skips the check and the one that runs it end in the same
+// state: the stalled sweep gives up the pending row with the file it names,
+// the row in the log is read back with its bytes, and files/ holds nothing
+// a committed row does not name.
+func TestACommitCutShortEndsTheSameWhicheverBootFollows(t *testing.T) {
+	const body = "bytes"
+	for _, c := range []struct {
+		stopped string
+		row     bool // the commit's row was written
+		want    string
+	}{
+		{"renamed, the row not written", false, "rows: kept=committed; files: kept"},
+		{"the row written, the log not checkpointed", true, "rows: cut=committed kept=committed; files: cut kept"},
+	} {
+		t.Run(c.stopped, func(t *testing.T) {
+			var ends []string
+			for _, restart := range []struct {
+				name    string
+				checked bool
+			}{{"the process alone stopped", false}, {"the machine went down", true}} {
+				v := newBootRecordVolume(t)
+				vol, _ := v.openBooted(t)
+				sh, err := vol.DB.CreateShare(metadb.CreateOptions{Owner: "alice", Name: "cut short",
+					Files: []metadb.PendingFile{{Path: "kept", Size: int64(len(body))}, {Path: "cut", Size: int64(len(body))}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, rel := range []string{"kept", "cut"} {
+					if _, err := vol.FS.Write(sh.ID, rel, strings.NewReader(body)); err != nil {
+						t.Fatal(err)
+					}
+					done, err := vol.FS.Commit(sh.ID, rel, int64(len(body)), nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if rel == "cut" && !c.row {
+						break
+					}
+					if _, err := vol.DB.CommitFile(metadb.CommitInput{ShareID: sh.ID, Path: rel, Size: done.Size, SHA256: done.SHA256, Mime: done.Mime}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if fi, err := os.Stat(filepath.Join(v.dir, "hyperdrop.db-wal")); err != nil || fi.Size() == 0 {
+					t.Fatalf("%s: the write-ahead log holds nothing to replay: %v", restart.name, err)
+				}
+				// The process ends here: nothing is closed.
+				if restart.checked {
+					v.machineWentDown(t)
+				}
+				vol, sweep := v.openBooted(t)
+				if st := vol.DB.OpenStats(); st.Checked != restart.checked {
+					t.Fatalf("%s: OpenStats = %+v, want checked: %t", restart.name, st, restart.checked)
+				}
+				sweepAll(t, vol, sweep)
+				late := time.Now().Add(2 * sharefs.DefaultAbandonedUpload)
+				res := (&housekeep.Pass{DB: vol.DB, FS: vol.FS, Now: func() time.Time { return late }}).Run(context.Background())
+				if res.StalledErr != nil {
+					t.Fatalf("%s: the stalled sweep: %v", restart.name, res.StalledErr)
+				}
+				got, err := vol.DB.Share(sh.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var rows, files []string
+				for _, f := range got.Files {
+					state := "committed"
+					if f.Pending {
+						state = "pending"
+					}
+					rows = append(rows, f.Path+"="+state)
+				}
+				ents, err := os.ReadDir(filepath.Join(v.dir, "shares", sh.ID, "files"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, e := range ents {
+					data, err := os.ReadFile(filepath.Join(v.dir, "shares", sh.ID, "files", e.Name()))
+					if err != nil || string(data) != body {
+						t.Fatalf("%s: %s holds %q, %v", restart.name, e.Name(), data, err)
+					}
+					files = append(files, e.Name())
+				}
+				slices.Sort(rows)
+				slices.Sort(files)
+				end := "rows: " + strings.Join(rows, " ") + "; files: " + strings.Join(files, " ")
+				if end != c.want {
+					t.Fatalf("%s: the volume ends as %q, want %q", restart.name, end, c.want)
+				}
+				ends = append(ends, end)
+			}
+			if ends[0] != ends[1] {
+				t.Fatalf("the two restarts end apart: %q and %q", ends[0], ends[1])
+			}
+		})
 	}
 }
