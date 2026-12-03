@@ -558,3 +558,72 @@ func TestSearchReadsOnlyTheSearchIndex(t *testing.T) {
 		}
 	}
 }
+
+// TestAPageHoldingEveryMatchCountsItself pins when a listing's totals are the
+// page's own rows: a first page (no cursor, no offset) that came back short of
+// its limit holds every match, and no other page does.
+func TestAPageHoldingEveryMatchCountsItself(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		q    ListQuery
+		rows int
+		want bool
+	}{
+		{"no match", ListQuery{Limit: 100}, 0, true},
+		{"fewer than a page", ListQuery{Limit: 100}, 99, true},
+		{"a full page", ListQuery{Limit: 100}, 100, false},
+		{"a short page after a cursor", ListQuery{Limit: 100, After: "1:a"}, 3, false},
+		{"a short page at an offset", ListQuery{Limit: 100, Offset: 50}, 3, false},
+	} {
+		if got := pageHoldsEveryMatch(c.q, c.rows); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// TestSearchTotalsAgreeOnEveryPageShape pins that a search's total and
+// totalBytes are the count and the committed bytes of every match, whether the
+// page holds every match, is full, starts at an offset or follows a cursor.
+func TestSearchTotalsAgreeOnEveryPageShape(t *testing.T) {
+	db := openTest(t)
+	seedListing(t, db, 60)
+	var wantTotal int
+	var wantBytes int64
+	if err := db.read(func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT count(*), coalesce(sum(bytes),0) FROM shares
+			WHERE owner = 'alice' AND inbox = 0 AND name LIKE '%river%'`).Scan(&wantTotal, &wantBytes)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if wantTotal < 10 || wantBytes == 0 {
+		t.Fatalf("the seed matches %d shares of %d bytes", wantTotal, wantBytes)
+	}
+	first, err := db.List(ListQuery{Owner: "alice", Name: "River", Limit: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, q := range map[string]ListQuery{
+		"every match on the page": {Limit: wantTotal + 1},
+		"a page exactly full":     {Limit: wantTotal},
+		"a full page":             {Limit: 5},
+		"a page at an offset":     {Limit: 100, Offset: 3},
+		"an offset past the end":  {Limit: 100, Offset: wantTotal + 5},
+		"a page after a cursor":   {Limit: 100, After: first.NextCursor},
+	} {
+		q.Owner, q.Name = "alice", "River"
+		p, err := db.List(q)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if p.Total != wantTotal || p.TotalBytes != wantBytes {
+			t.Errorf("%s: total %d of %d bytes, want %d of %d", name, p.Total, p.TotalBytes, wantTotal, wantBytes)
+		}
+	}
+	none, err := db.List(ListQuery{Owner: "alice", Name: "no such name"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if none.Total != 0 || none.TotalBytes != 0 || len(none.Shares) != 0 || none.NextCursor != "" {
+		t.Errorf("a search matching nothing answered %+v", none)
+	}
+}

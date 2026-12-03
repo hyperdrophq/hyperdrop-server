@@ -67,8 +67,10 @@ func cursorOf(d Share) string { return strconv.FormatInt(toNS(d.CreatedAt), 10) 
 // List answers one page. Ids come out of an index alone (owner+created, or
 // the covering search index when searching), so the rows OFFSET skips are
 // never read; the page's rows are then fetched by id. Totals come from
-// owner_stats when nothing but owner and kind filter, and from a covered
-// count otherwise. A query naming no owner, or a kind other than "" and
+// owner_stats when nothing but owner and kind filter, from the page itself
+// when it holds every match (pageHoldsEveryMatch), and from a covered count
+// otherwise: a search that matches nothing, or less than a page, reads the
+// search index once. A query naming no owner, or a kind other than "" and
 // "receive", is refused with ErrBadRequest.
 func (db *DB) List(q ListQuery) (page ListPage, err error) {
 	if q.Owner == "" {
@@ -120,8 +122,24 @@ func (db *DB) List(q ListQuery) (page ListPage, err error) {
 		}
 		cond := strings.Join(where, " AND ")
 
+		// Page ids.
+		idQ := listIDsSQL(index, cond)
+		idArgs := append(append([]any{}, args...), q.Limit)
+		if q.After == "" && q.Offset > 0 {
+			idQ += ` OFFSET ?`
+			idArgs = append(idArgs, q.Offset)
+		}
+		ids, err := queryStrings(tx, idQ, idArgs...)
+		if err != nil {
+			return err
+		}
+		if page.Shares, err = fetchPage(tx, ids, q.MaxFiles, q.MaxPageFiles); err != nil {
+			return err
+		}
+
 		// Total and bytes.
-		if name == "" && inbox == 0 {
+		switch {
+		case name == "" && inbox == 0:
 			// owner_stats counts every share of the owner including inboxes; subtract them.
 			var shares int
 			var bytes int64
@@ -134,26 +152,15 @@ func (db *DB) List(q ListQuery) (page ListPage, err error) {
 				return err
 			}
 			page.Total, page.TotalBytes = shares-cShares, bytes-cBytes
-		} else {
+		case pageHoldsEveryMatch(q, len(ids)):
+			page.Total = len(page.Shares)
+			for _, d := range page.Shares {
+				page.TotalBytes += d.Bytes
+			}
+		default:
 			if err := tx.QueryRow(listCountSQL(index, countCond), countArgs...).Scan(&page.Total, &page.TotalBytes); err != nil {
 				return err
 			}
-		}
-
-		// Page ids.
-		idQ := listIDsSQL(index, cond)
-		idArgs := append(append([]any{}, args...), q.Limit)
-		if q.After == "" && q.Offset > 0 {
-			idQ += ` OFFSET ?`
-			idArgs = append(idArgs, q.Offset)
-		}
-		ids, err := queryStrings(tx, idQ, idArgs...)
-		if err != nil {
-			return err
-		}
-
-		if page.Shares, err = fetchPage(tx, ids, q.MaxFiles, q.MaxPageFiles); err != nil {
-			return err
 		}
 		if len(ids) == q.Limit {
 			page.NextCursor = cursorOf(page.Shares[len(page.Shares)-1])
@@ -161,6 +168,14 @@ func (db *DB) List(q ListQuery) (page ListPage, err error) {
 		return nil
 	})
 	return
+}
+
+// pageHoldsEveryMatch reports whether a page of rows shares is the filter's
+// whole answer: it starts at the first match (no cursor, no offset) and came
+// back short of its limit, so its rows are the total and their bytes the
+// total bytes. q.Limit is the limit List applied.
+func pageHoldsEveryMatch(q ListQuery, rows int) bool {
+	return q.After == "" && q.Offset <= 0 && rows < q.Limit
 }
 
 // idSet encodes a string set as the JSON array json_each() walks. A page
