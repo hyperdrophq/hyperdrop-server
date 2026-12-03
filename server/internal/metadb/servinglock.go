@@ -1,7 +1,10 @@
 package metadb
 
 import (
+	"errors"
+	"io/fs"
 	"os"
+	"path/filepath"
 )
 
 // ServingLockFile is the file in the data directory a serving open locks
@@ -25,10 +28,32 @@ const (
 	lockShared
 )
 
-// networkFS reports whether the data directory is on a filesystem another
-// machine can have mounted at the same time. A variable so a test can
-// stand in for such a mount.
+// networkFS reports whether path, links followed, is on a filesystem
+// another machine can have mounted at the same time. A variable so a test
+// can stand in for such a mount.
 var networkFS = onNetworkFS
+
+// volumeOnNetworkFS reports whether any part of the volume is on such a
+// filesystem: the data directory (where the record, the lock and the stage
+// list are), the database file and the shares directory, each asked as the
+// server opens it, so a link to another mount is asked about its target. A
+// part that is not there yet is made inside the data directory and is not
+// asked.
+func volumeOnNetworkFS(dataDir string) bool {
+	if networkFS(dataDir) {
+		return true
+	}
+	for _, part := range []string{FileName, "shares"} {
+		path := filepath.Join(dataDir, part)
+		if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if networkFS(path) {
+			return true
+		}
+	}
+	return false
+}
 
 // Why an open that could not hold the serving lock checked the file
 // (OpenStats.Distrust).

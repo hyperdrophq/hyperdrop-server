@@ -684,3 +684,31 @@ func TestALocalDataDirectoryIsNotTakenForANetworkOne(t *testing.T) {
 		t.Fatal("a directory that cannot be asked was taken for a local one")
 	}
 }
+
+// The filesystem asked is the one of what the server opens: a database
+// file or a shares directory that is a link to a network mount makes the
+// volume a network one, whatever the data directory itself is on.
+func TestAVolumeWithAPartOnANetworkFilesystemIsANetworkOne(t *testing.T) {
+	for _, part := range []string{FileName, "shares"} {
+		t.Run(part, func(t *testing.T) {
+			v, _ := crashedVolume(t)
+			if err := os.MkdirAll(filepath.Join(v.dir, "shares"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			known := networkFS
+			t.Cleanup(func() { networkFS = known })
+			networkFS = func(path string) bool { return path == filepath.Join(v.dir, part) }
+			db, err := Open(v.dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if st := db.OpenStats(); st.Exclusive || !st.Checked || st.Distrust != distrustShared {
+				t.Fatalf("OpenStats = %+v, want checked for %q", st, distrustShared)
+			}
+			if _, err := os.Stat(v.record()); !os.IsNotExist(err) {
+				t.Fatalf("an open left a record: %v", err)
+			}
+		})
+	}
+}

@@ -166,7 +166,7 @@ func open(dataDir string, serving bool) (*DB, error) {
 	// The lock is taken before the record: a process that holds it knows
 	// no other serving open took or wrote a record since.
 	lock, locked := lockServing(dataDir)
-	if locked == lockHeld && networkFS(dataDir) {
+	if locked == lockHeld && volumeOnNetworkFS(dataDir) {
 		// The lock still keeps a second server of this machine out.
 		locked = lockShared
 	}
