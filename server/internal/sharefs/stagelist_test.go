@@ -376,3 +376,56 @@ func TestARewriteCutShortLeavesEveryLiveStageListed(t *testing.T) {
 		t.Fatalf("the rewritten list names %v, want %v", got, want)
 	}
 }
+
+// A publish opened while the store is closing, by a request that outlived
+// the shutdown's wait, is refused at every point of CloseRecord: none is
+// made that neither the list on disk nor the close's record names.
+func TestAPublishOpenedDuringTheCloseIsRefused(t *testing.T) {
+	f := openTest(t)
+	if err := f.BeginStageList(runA, nil); err != nil {
+		t.Fatal(err)
+	}
+	late := shareid.NewID()
+	t.Cleanup(func() { closeRecordSeam = func() {} })
+	reached := false
+	closeRecordSeam = func() {
+		reached = true
+		if err := f.OpenStage(late, shareid.NewPublishID(), "alice", "alice"); !errors.Is(err, ErrClosing) {
+			t.Errorf("a publish opened inside CloseRecord: %v, want ErrClosing", err)
+		}
+		if exists(filepath.Join(shareDir(f, late), stageDirName)) {
+			t.Error("a publish refused inside CloseRecord made a stage/")
+		}
+	}
+	rec := f.CloseRecord()
+	if !reached {
+		t.Fatal("CloseRecord never reached the seam")
+	}
+	if ids, ok := StageShares(rec); !ok || slices.Contains(ids, late) {
+		t.Fatalf("the close's record names %v, %v", ids, ok)
+	}
+	if got := listed(t, f, runA); slices.Contains(got, late) {
+		t.Fatalf("the list names %v", got)
+	}
+}
+
+// A store whose list has ended notes no share: the file a boot may trust
+// is still on disk, and a share it does not name must hold no stage/.
+func TestAShareTheEndedListCannotTakeIsNotNoted(t *testing.T) {
+	f := openTest(t)
+	if err := f.BeginStageList(runA, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.endStageList()
+	if err := f.OpenStage(testID, shareid.NewPublishID(), "alice", "alice"); !errors.Is(err, ErrClosing) {
+		t.Fatalf("OpenStage after the list ended: %v, want ErrClosing", err)
+	}
+	if exists(filepath.Join(shareDir(f, testID), stageDirName)) {
+		t.Fatal("a refused publish made a stage/")
+	}
+	// A store that keeps no list at all notes shares in memory alone.
+	g := openTest(t)
+	if err := g.OpenStage(testID, shareid.NewPublishID(), "alice", "alice"); err != nil {
+		t.Fatalf("OpenStage on a store that keeps no list: %v", err)
+	}
+}

@@ -95,15 +95,22 @@ func (f *FS) dropStageShare(id string) {
 	}
 }
 
-// CloseRecord ends the stage list, seals the store against new publishes
-// (OpenStage answers ErrClosing from then on) and answers the stage record: every share that
+// closeRecordSeam runs between CloseRecord's two steps. The tests' seam.
+var closeRecordSeam = func() {}
+
+// CloseRecord seals the store against new publishes (OpenStage answers
+// ErrClosing from then on), then ends the stage list, in that order, so no
+// share is noted after the list took its last line, and answers the stage record: every share that
 // may hold a stage/, for the database's clean-close record. The serving
 // process calls it once, after its listeners and request handlers have
 // stopped and before it closes the database.
 func (f *FS) CloseRecord() json.RawMessage {
-	f.endStageList()
 	f.stagesMu.Lock()
 	f.stagesSealed = true
+	f.stagesMu.Unlock()
+	closeRecordSeam()
+	f.endStageList()
+	f.stagesMu.Lock()
 	ids := make([]string, 0, len(f.stageShares))
 	for id := range f.stageShares {
 		ids = append(ids, id)

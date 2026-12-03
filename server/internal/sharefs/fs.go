@@ -163,7 +163,8 @@ type FS struct {
 	stageRetired map[string]map[string]bool
 	stagePinned  map[string]bool
 	// listMu guards the stage list (stagelist.go): stageList, its append
-	// handle, nil until BeginStageList and after CloseRecord; listRun, the
+	// handle, nil until BeginStageList and after CloseRecord, which sets
+	// listEnded; listRun, the
 	// run its header names; listLines, how many share lines the file
 	// holds; and listPlaced, BeginStageList's placed. A share is noted and
 	// dropped under it, so the file is rewritten from a stageShares no
@@ -171,6 +172,7 @@ type FS struct {
 	// stagesMu.
 	listMu     sync.Mutex
 	stageList  *os.File
+	listEnded  bool
 	listRun    string
 	listLines  int
 	listPlaced func(path string)

@@ -120,7 +120,7 @@ func (f *FS) BeginStageList(run string, placed func(path string)) error {
 		os.Remove(path)
 		return fmt.Errorf("opening the stage list: %w", err)
 	}
-	f.stageList, f.listRun, f.listLines, f.listPlaced = fh, run, len(ids), placed
+	f.stageList, f.listEnded, f.listRun, f.listLines, f.listPlaced = fh, false, run, len(ids), placed
 	if placed != nil {
 		placed(path)
 	}
@@ -186,9 +186,15 @@ func (f *FS) compactStageList() {
 }
 
 // listStage appends share id to the list and syncs it, under listMu the
-// caller holds; nothing when the store keeps none.
+// caller holds. A store that keeps no list (none begun, or one that failed
+// and whose file is removed) has nothing to append to and answers nil; one
+// whose list has ended answers ErrClosing, since the file it left names
+// the shares a start may visit alone.
 func (f *FS) listStage(id string) error {
 	if f.stageList == nil {
+		if f.listEnded {
+			return ErrClosing
+		}
 		return nil
 	}
 	if _, err := f.stageList.WriteString(id + "\n"); err != nil {
@@ -201,13 +207,15 @@ func (f *FS) listStage(id string) error {
 	return nil
 }
 
-// endStageList closes the list's handle; the store appends no more.
+// endStageList closes the list's handle; the store appends no more, and
+// notes no share the list it leaves does not name (listStage).
 func (f *FS) endStageList() {
 	f.listMu.Lock()
 	defer f.listMu.Unlock()
 	if f.stageList != nil {
 		f.stageList.Close()
 		f.stageList = nil
+		f.listEnded = true
 	}
 }
 
