@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -198,5 +199,104 @@ func TestTheRecordCarriesAcrossRestarts(t *testing.T) {
 			t.Fatalf("restart %d: alice has %d open publishes, want 1", i, n)
 		}
 		closeVolume(vol, upkeep{bg: new(sync.WaitGroup)})
+	}
+}
+
+// A boot after the serving process stopped without closing, on a machine
+// that stayed up, visits only the shares that process listed: the ones its
+// own boot left holding a stage/ and every one a publish was opened in
+// since. The list carries over such a boot to the next.
+func TestARestartAfterAProcessStopVisitsOnlyTheListedShares(t *testing.T) {
+	v := newBootRecordVolume(t)
+	vol, _ := v.openBooted(t)
+	if err := vol.FS.OpenStage(v.parted, shareid.NewPublishID(), "alice", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2 {
+		// The process ends here: nothing is closed.
+		vol, sweep := v.openBooted(t)
+		st := vol.DB.OpenStats()
+		if st.Checked || st.PriorRun == "" || !sweep.listLater {
+			t.Fatalf("restart %d: OpenStats = %+v, list later %v: want the stopped process's list used", i, st, sweep.listLater)
+		}
+		if n := vol.FS.OpenPublishes("alice"); n != 2 {
+			t.Fatalf("restart %d: alice has %d open publishes, want the recorded one and the one opened since", i, n)
+		}
+		if i == 0 {
+			sweepAll(t, vol, sweep)
+			if _, err := os.Stat(v.stalePart); !os.IsNotExist(err) {
+				t.Fatalf("the stale part survived the sweep: %v", err)
+			}
+		}
+	}
+}
+
+// When the machine itself went down, or the open cannot tell, the stage
+// list is not used: the boot checks the file and visits every share
+// directory, and still finds every open publish.
+func TestARestartAfterTheMachineStoppedVisitsEveryShare(t *testing.T) {
+	v := newBootRecordVolume(t)
+	vol, _ := v.openBooted(t)
+	if err := vol.FS.OpenStage(v.parted, shareid.NewPublishID(), "alice", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	recPath := filepath.Join(v.dir, metadb.CleanCloseFile)
+	data, err := os.ReadFile(recPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rec map[string]any
+	if err := json.Unmarshal(data, &rec); err != nil {
+		t.Fatal(err)
+	}
+	rec["open"].(map[string]any)["boot"] = "another boot of the kernel"
+	data, _ = json.Marshal(rec)
+	if err := os.WriteFile(recPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	vol, sweep := v.openBooted(t)
+	st := vol.DB.OpenStats()
+	if !st.Checked || st.PriorRun != "" || sweep.listLater {
+		t.Fatalf("OpenStats = %+v, list later %v: want the file checked and every share visited", st, sweep.listLater)
+	}
+	if n := vol.FS.OpenPublishes("alice"); n != 2 {
+		t.Fatalf("alice has %d open publishes, want 2", n)
+	}
+}
+
+// A publish another process opened behind the stopped one's back, in a
+// share its list does not name, is not seen by the boot that uses the list,
+// while a boot the list is not trusted for finds it. That is why the list
+// is read only for the run the database's record names.
+func TestABootUsingTheStageListVisitsNothingItLeavesOut(t *testing.T) {
+	plant := func(v bootRecordVolume) {
+		t.Helper()
+		other, err := sharefs.Open(v.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := other.OpenStage(v.parted, shareid.NewPublishID(), "alice", "alice"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	listed := newBootRecordVolume(t)
+	listed.openBooted(t)
+	plant(listed)
+	vol, _ := listed.openBooted(t)
+	if n := vol.FS.OpenPublishes("alice"); n != 1 {
+		t.Fatalf("a boot using the list counted %d open publishes for alice, want the listed one alone", n)
+	}
+	unlisted := newBootRecordVolume(t)
+	unlisted.openBooted(t)
+	plant(unlisted)
+	if err := os.WriteFile(filepath.Join(unlisted.dir, sharefs.StageListFile), []byte("{\"v\":1,\"run\":\"0123456789abcdef0123456789abcdef\"}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	vol, sweep := unlisted.openBooted(t)
+	if sweep.listLater {
+		t.Fatal("a boot used the list of another run")
+	}
+	if n := vol.FS.OpenPublishes("alice"); n != 2 {
+		t.Fatalf("a boot without the list counted %d open publishes for alice, want 2", n)
 	}
 }

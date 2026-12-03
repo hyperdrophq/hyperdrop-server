@@ -90,28 +90,40 @@ func bootDuration(d time.Duration) string { return d.Round(time.Millisecond).Str
 
 // logDatabaseOpen logs the two lines the database's open accounts for: the
 // integrity check on the file as it was (its size, then that the check was
-// skipped for a clean close's record, or its verdict, the backup it was
-// replaced by when it failed, and why the record was not trusted), and the
-// rest of the open, which is the schema steps a serving open runs. opened
-// is the whole open's duration.
+// skipped and why: a trusted clean close, a clean close by a build of other
+// repairs with what differed, or a stop of the process alone; or its
+// verdict, the backup it was replaced by when it failed, why it ran, and
+// how long reading the file ahead took when it was read), and the rest of
+// the open, which is the schema steps a serving open runs. opened is the
+// whole open's duration.
 func logDatabaseOpen(st metadb.OpenStats, opened time.Duration) {
-	if st.Trusted {
-		log.Printf("boot: database check: %s (%s, skipped: closed cleanly)", bootDuration(st.Check), bytefmt.Binary(st.Size))
-	} else {
+	checking := st.ReadAhead + st.Check
+	switch {
+	case st.Trusted:
+		log.Printf("boot: database check: %s (%s, skipped: closed cleanly)", bootDuration(checking), bytefmt.Binary(st.Size))
+	case st.Skipped != "" && st.Distrust != "":
+		log.Printf("boot: database check: %s (%s, skipped: %s: %s)", bootDuration(checking), bytefmt.Binary(st.Size), st.Skipped, st.Distrust)
+	case st.Skipped != "":
+		log.Printf("boot: database check: %s (%s, skipped: %s)", bootDuration(checking), bytefmt.Binary(st.Size), st.Skipped)
+	default:
 		outcome := "ok"
 		if st.Recovered != "" {
 			outcome = "restored from " + st.Recovered
 		}
-		log.Printf("boot: database check: %s (%s, %s, checked: %s)", bootDuration(st.Check), bytefmt.Binary(st.Size), outcome, st.Distrust)
+		ahead := ""
+		if st.ReadAhead > 0 {
+			ahead = ", read ahead in " + bootDuration(st.ReadAhead)
+		}
+		log.Printf("boot: database check: %s (%s, %s, checked: %s%s)", bootDuration(checking), bytefmt.Binary(st.Size), outcome, st.Distrust, ahead)
 	}
 	log.Printf("boot: schema: %s (additive %s, names %s, fold keys %s, second factors %s)",
-		bootDuration(opened-st.Check), bootDuration(st.Additive), bootDuration(st.Names),
+		bootDuration(opened-checking), bootDuration(st.Additive), bootDuration(st.Names),
 		bootDuration(st.Folds), bootDuration(st.Seal))
 }
 
 // bootSweep is what the boot pass leaves for after the listener starts: the
 // scan's work (sharefs.BootWork), or listLater when the pass visited only
-// the shares a trusted stage record named and the sweep lists shares/ itself
+// the shares the last process named and the sweep lists shares/ itself
 // (sharefs.BootList), and when the pass began, before which every file the
 // sweep finds was written by an earlier process.
 type bootSweep struct {
@@ -124,15 +136,20 @@ type bootSweep struct {
 // every open publish and removing the stages a crash left without an owner,
 // then settles the publishes a crash or a failed rename stopped, and answers
 // the sweep of stale parts and rowless directories that runs once the
-// listener has started. Which directories it visits is the stage record's
-// question (sharefs.StageShares): when the database trusted the last clean
-// close, the record that close wrote names every share that may hold a
-// stage/, and the pass visits those alone (sharefs.BootVisit), reading
+// listener has started. Which directories it visits is the last process's
+// question. When the database trusted the last clean close, the stage
+// record that close wrote (sharefs.StageShares) names every share that may
+// hold a stage/; when the last process stopped without closing and the
+// database took its record on trust (metadb.OpenStats.PriorRun: the process
+// alone stopped), the stage list that process kept (sharefs.ReadStageList)
+// does. Then the pass visits those alone (sharefs.BootVisit), reading
 // their rows and listing nothing; otherwise it lists shares/ once
 // (sharefs.BootScan) and visits every share directory a row claims. Rows are
 // the truth; a directory without one is a delete that crashed between its
-// two halves. It logs how long the share ids, the visits (with a progress
-// line every 100,000 entries of a listing) and the publishes took.
+// two halves. Last it begins this process's own stage list
+// (sharefs.BeginStageList), before any request can open a publish. It logs
+// how long the share ids, the visits (with a progress line every 100,000
+// entries of a listing) and the publishes took.
 func bootPass(db *metadb.DB, store *sharefs.FS) bootSweep {
 	// A duplicate still copying when the last process stopped will never
 	// fill: it goes first, rows then directory (duplicate.go), on every
@@ -143,9 +160,13 @@ func bootPass(db *metadb.DB, store *sharefs.FS) bootSweep {
 		log.Printf("boot pass: unfinished duplicates removed: %d", n)
 	}
 	sweep := bootSweep{started: time.Now()}
-	if staged, ok := sharefs.StageShares(db.OpenStats().Volume); ok {
+	st := db.OpenStats()
+	if staged, ok := sharefs.StageShares(st.Volume); ok {
 		sweep.listLater = true
-		bootVisitRecorded(db, store, staged)
+		bootVisitRecorded(db, store, staged, "the last clean close's record")
+	} else if staged, ok := store.ReadStageList(st.PriorRun); ok {
+		sweep.listLater = true
+		bootVisitRecorded(db, store, staged, "the stopped server's stage list")
 	} else {
 		sweep.work = bootScanAll(db, store)
 	}
@@ -158,21 +179,25 @@ func bootPass(db *metadb.DB, store *sharefs.FS) bootSweep {
 		log.Printf("boot pass: publishes left for the next boot: %v", err)
 	}
 	log.Printf("boot: publishes: %s (%d finished, %d reopened)", bootDuration(time.Since(publishStart)), finished, reopened)
+	if err := store.BeginStageList(st.Run); err != nil {
+		log.Printf("boot pass: %v; a start after this server stops without closing visits every share directory", err)
+	}
 	return sweep
 }
 
-// bootVisitRecorded is the boot pass's visit when the stage record is
-// trusted: the rows of the shares it names, read in one query, and a visit
-// of each one a row claims (sharefs.BootVisit). Every share's id is read by
-// the sweep instead (startBootSweep).
-func bootVisitRecorded(db *metadb.DB, store *sharefs.FS, staged []string) {
-	log.Printf("boot: share ids: 0s (read by the boot sweep: the last clean close named %d shares that may hold a stage)", len(staged))
+// bootVisitRecorded is the boot pass's visit when the last process named
+// the shares that may hold a stage/ (source says how: its clean close's
+// record, or the stage list it kept): their rows, read in one query, and a
+// visit of each one a row claims (sharefs.BootVisit). Every share's id is
+// read by the sweep instead (startBootSweep).
+func bootVisitRecorded(db *metadb.DB, store *sharefs.FS, staged []string, source string) {
+	log.Printf("boot: share ids: 0s (read by the boot sweep: %s named %d shares that may hold a stage)", source, len(staged))
 	start := time.Now()
 	withRow := map[string]bool{}
 	if len(staged) > 0 {
 		rows, err := db.SharesByID(staged, 1)
 		if err != nil {
-			log.Fatalf("reading the shares the clean close named: %v", err)
+			log.Fatalf("reading the shares %s named: %v", source, err)
 		}
 		for _, sh := range rows {
 			withRow[sh.ID] = true
@@ -183,11 +208,12 @@ func bootVisitRecorded(db *metadb.DB, store *sharefs.FS, staged []string) {
 		log.Printf("boot pass: %v", err)
 		return
 	}
-	log.Printf("boot pass: %s (the last clean close's record: %d share directories visited, shares/ listed by the boot sweep)",
-		bootDuration(time.Since(start)), st.Shares)
+	log.Printf("boot pass: %s (%s: %d share directories visited, shares/ listed by the boot sweep)",
+		bootDuration(time.Since(start)), source, st.Shares)
 }
 
-// bootScanAll is the boot pass's visit when no stage record is trusted:
+// bootScanAll is the boot pass's visit when the last process named no
+// shares this boot can trust:
 // every share's id, then one listing of shares/ and a visit of every share
 // directory a row claims (sharefs.BootScan), answering the sweep's work.
 func bootScanAll(db *metadb.DB, store *sharefs.FS) sharefs.BootWork {
@@ -298,9 +324,9 @@ func (u upkeep) wait(limit time.Duration) bool {
 // records the clean close with the stage record in it (metadb.CloseClean). A
 // goroutine still running after the wait, or a request handler still
 // running past the listeners' grace, meets a closed database at its next
-// query; the connection it holds keeps the write-ahead log, so no record is
-// written and the next boot replays the log and checks the file, and visits
-// every share directory.
+// query; the connection it holds keeps the write-ahead log, so no clean
+// close is recorded and the open's own record stays: the next boot replays
+// the log and treats the stop as a process that ended without closing.
 func closeVolume(vol api.Backend, u upkeep) {
 	if !u.wait(housekeepStopLimit) {
 		log.Printf("shutdown: background work still running after %s; closing the database under it", bootDuration(housekeepStopLimit))
@@ -311,7 +337,7 @@ func closeVolume(vol api.Backend, u upkeep) {
 	case recorded:
 		log.Print("database: closed cleanly; the next start skips its check")
 	default:
-		log.Print("database: closed with its write-ahead log still open; the next start checks it")
+		log.Print("database: closed with its write-ahead log still open; the next start replays it")
 	}
 }
 
@@ -351,7 +377,7 @@ func startUpkeep(bc bootConfig, vol api.Backend) upkeep {
 var beforeBootSweep = func() {}
 
 // startBootSweep runs the boot pass's sweep in the background: when the pass
-// visited only the shares a trusted stage record named, first every share's
+// visited only the shares the last process named, first every share's
 // id and the one listing of shares/ (sharefs.BootList), then the stale parts
 // of the shares a row claims (sharefs.BootSweepParts), then the rowless
 // directories (sharefs.BootSweepOrphans), which no request reads (a stale
@@ -391,7 +417,7 @@ func (u upkeep) startBootSweep(ctx context.Context, vol api.Backend, s bootSweep
 }
 
 // bootListShares is the boot sweep's listing after a pass that visited only
-// the shares a trusted stage record named: every share's id, then one
+// the shares the last process named: every share's id, then one
 // listing of shares/ (sharefs.BootList), logged as the boot pass's scan is.
 // false when either fails, which leaves the parts and the rowless
 // directories to the next boot.
@@ -420,8 +446,8 @@ func bootListShares(db *metadb.DB, store *sharefs.FS) (sharefs.BootWork, bool) {
 // includes it, and logs what it dropped and how long it took. A shutdown
 // waits housekeepStopLimit for it as for the rest of the background work
 // (closeVolume). A drop still running then is cut off with the process: the
-// volume stays as it was, no clean-close record is written, so the next boot
-// takes the full check and drops it again.
+// volume stays as it was, no clean close is recorded, and the next boot
+// drops it again.
 func (u upkeep) dropRetired(db *metadb.DB) {
 	u.background(func() {
 		start := time.Now()

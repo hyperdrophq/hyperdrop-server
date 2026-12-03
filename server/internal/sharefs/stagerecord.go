@@ -30,9 +30,23 @@ type stageRecord struct {
 }
 
 // markStageShare notes share id among the ones that may hold a stage/,
-// before OpenStage makes one; ErrClosing once CloseRecord has sealed the
-// store.
+// before OpenStage makes one, in the stage list first when the store
+// keeps one (listStage) and for a share not yet noted; ErrClosing once
+// CloseRecord has sealed the store, and the list's error when it cannot
+// take the share, which then is not noted.
 func (f *FS) markStageShare(id string) error {
+	f.stagesMu.Lock()
+	sealed, noted := f.stagesSealed, f.stageShares[id]
+	f.stagesMu.Unlock()
+	switch {
+	case sealed:
+		return ErrClosing
+	case noted:
+		return nil
+	}
+	if err := f.listStage(id); err != nil {
+		return err
+	}
 	f.stagesMu.Lock()
 	defer f.stagesMu.Unlock()
 	if f.stagesSealed {
@@ -42,12 +56,13 @@ func (f *FS) markStageShare(id string) error {
 	return nil
 }
 
-// CloseRecord seals the store against new publishes (OpenStage answers
-// ErrClosing from then on) and answers the stage record: every share that
+// CloseRecord ends the stage list, seals the store against new publishes
+// (OpenStage answers ErrClosing from then on) and answers the stage record: every share that
 // may hold a stage/, for the database's clean-close record. The serving
 // process calls it once, after its listeners and request handlers have
 // stopped and before it closes the database.
 func (f *FS) CloseRecord() json.RawMessage {
+	f.endStageList()
 	f.stagesMu.Lock()
 	f.stagesSealed = true
 	ids := make([]string, 0, len(f.stageShares))

@@ -206,6 +206,7 @@ func TestTheServingOpenRekeysRowsAReleaseWithoutTheColumnWrote(t *testing.T) {
 		}
 	}
 	raw.Close()
+	asAnotherReleaseLeftIt(t, dir)
 
 	db, err = Open(dir)
 	if err != nil {

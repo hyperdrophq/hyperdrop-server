@@ -1,7 +1,6 @@
 package metadb
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -110,31 +109,12 @@ func TestACleanCloseSkipsTheCheckAndTheRepairs(t *testing.T) {
 	if got := v.foldKeyOf(t, db); got != "stale" {
 		t.Fatalf("fold_key = %q, want the stale key a skipped rekeyFolds leaves", got)
 	}
-	if _, err := os.Stat(v.record()); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the record survived the open: %v", err)
+	if rec := readRecord(t, v.dir); rec.Open == nil || rec.Size != 0 {
+		t.Fatalf("record %+v after the open, want the open's own in the clean close's place", rec)
 	}
 }
 
 func TestEachInvalidatorForcesTheFullOpen(t *testing.T) {
-	rewrite := func(t *testing.T, v cleanVolume, edit func(map[string]any)) {
-		data, err := os.ReadFile(v.record())
-		if err != nil {
-			t.Fatal(err)
-		}
-		// Numbers stay json.Number, so the size and nanosecond time come
-		// back exactly and only the edited field differs.
-		var rec map[string]any
-		dec := json.NewDecoder(bytes.NewReader(data))
-		dec.UseNumber()
-		if err := dec.Decode(&rec); err != nil {
-			t.Fatal(err)
-		}
-		edit(rec)
-		data, _ = json.Marshal(rec)
-		if err := os.WriteFile(v.record(), data, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
 	for _, c := range []struct {
 		name, distrust string
 		change         func(t *testing.T, v cleanVolume)
@@ -163,15 +143,6 @@ func TestEachInvalidatorForcesTheFullOpen(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(v.dir, CheckOwedFile), []byte(`{"at":"2026-09-19T12:00:00Z","reason":"test"}`), 0o600); err != nil {
 				t.Fatal(err)
 			}
-		}},
-		{"generation", fmt.Sprintf("generation 0, this build repairs to %d", RepairGeneration), func(t *testing.T, v cleanVolume) {
-			rewrite(t, v, func(rec map[string]any) { rec["generation"] = 0 })
-		}},
-		{"key tables", "key tables differ", func(t *testing.T, v cleanVolume) {
-			rewrite(t, v, func(rec map[string]any) { rec["keyTables"] = "unicode 15.0.0, golang.org/x/text v0.21.0" })
-		}},
-		{"no key tables", "key tables differ", func(t *testing.T, v cleanVolume) {
-			rewrite(t, v, func(rec map[string]any) { delete(rec, "keyTables") })
 		}},
 		{"missing", "no record", func(t *testing.T, v cleanVolume) {
 			if err := os.Remove(v.record()); err != nil {
@@ -221,8 +192,8 @@ func TestEachInvalidatorForcesTheFullOpen(t *testing.T) {
 			if got := v.foldKeyOf(t, db); got != shareid.FoldPath(v.path) {
 				t.Fatalf("fold_key = %q, want rekeyFolds' %q", got, shareid.FoldPath(v.path))
 			}
-			if _, err := os.Stat(v.record()); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("the record survived the open: %v", err)
+			if rec := readRecord(t, v.dir); rec.Open == nil || rec.Size != 0 {
+				t.Fatalf("record %+v after the open, want the open's own in the clean close's place", rec)
 			}
 			if _, err := os.Stat(filepath.Join(v.dir, CheckOwedFile)); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("the passing check left %s: %v", CheckOwedFile, err)
@@ -232,7 +203,9 @@ func TestEachInvalidatorForcesTheFullOpen(t *testing.T) {
 }
 
 // A build that cannot name its key tables (no build info, or no version for
-// golang.org/x/text) records none and trusts no record, its own included.
+// golang.org/x/text) records none and trusts no record's keys, its own
+// included: a file a clean close left is not checked, and the names and
+// fold keys are keyed again.
 func TestUnknownKeyTablesAreNeverTrusted(t *testing.T) {
 	known := keyTables
 	t.Cleanup(func() { keyTables = known })
@@ -243,17 +216,18 @@ func TestUnknownKeyTablesAreNeverTrusted(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if st := db.OpenStats(); st.Trusted || !st.Checked || st.Distrust != distrustKeyTables {
-		t.Fatalf("OpenStats = %+v, want checked for %q", st, distrustKeyTables)
+	if st := db.OpenStats(); st.Trusted || st.Checked || st.Skipped != skipCleanClose || st.Distrust != distrustKeyTables {
+		t.Fatalf("OpenStats = %+v, want the check alone skipped for %q", st, distrustKeyTables)
 	}
 	if got := v.foldKeyOf(t, db); got != shareid.FoldPath(v.path) {
 		t.Fatalf("fold_key = %q, want rekeyFolds' %q", got, shareid.FoldPath(v.path))
 	}
 }
 
-// A process that ends without closing (a crash, SIGKILL) leaves no record:
-// the open removed it, and only a clean close writes another.
-func TestACrashLeavesNoRecord(t *testing.T) {
+// A process that ends without closing (a crash, SIGKILL) leaves the record
+// of its open, never a clean close's: the open took that one, and only a
+// clean close writes another.
+func TestACrashLeavesOnlyTheOpenRecord(t *testing.T) {
 	v := writeCleanVolume(t)
 	abandoned, err := Open(v.dir)
 	if err != nil {
@@ -264,8 +238,8 @@ func TestACrashLeavesNoRecord(t *testing.T) {
 		t.Fatalf("OpenStats = %+v, want trusted", abandoned.OpenStats())
 	}
 	seedShare(t, abandoned, "crashed", "alice")
-	if _, err := os.Stat(v.record()); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("a record stands while the database is open: %v", err)
+	if rec := readRecord(t, v.dir); rec.Open == nil || rec.Size != 0 || rec.Volume != nil {
+		t.Fatalf("record %+v while the database is open, want the open record alone", rec)
 	}
 
 	db, err := Open(v.dir)
@@ -273,8 +247,8 @@ func TestACrashLeavesNoRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if st := db.OpenStats(); st.Trusted || !st.Checked || st.Distrust != "no record" {
-		t.Fatalf("OpenStats = %+v, want checked for no record", st)
+	if st := db.OpenStats(); st.Trusted || st.Volume != nil {
+		t.Fatalf("OpenStats = %+v, want no clean close trusted", st)
 	}
 }
 
@@ -365,7 +339,7 @@ func TestATrustedOpenThatMeetsCorruptionChecksAfterAll(t *testing.T) {
 }
 
 // A close that leaves the write-ahead log (a connection still open) writes
-// no record.
+// no clean-close record: the open's own stays.
 func TestACloseUnderAnOpenConnectionWritesNoRecord(t *testing.T) {
 	dir := t.TempDir()
 	db, err := Open(dir)
@@ -381,15 +355,17 @@ func TestACloseUnderAnOpenConnectionWritesNoRecord(t *testing.T) {
 	if recorded, err := db.CloseClean(nil); err != nil || recorded {
 		t.Fatalf("CloseClean = %v, %v, want no record", recorded, err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, CleanCloseFile)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("a record was written beside an open connection: %v", err)
+	if rec := readRecord(t, dir); rec.Open == nil || rec.Size != 0 {
+		t.Fatalf("record %+v beside an open connection, want the open record", rec)
 	}
 }
 
-// RepairGeneration's list names every call ensureSchema's serving branch
-// for a database at SchemaVersion makes, besides ensureAdditive (which a
-// trusted open runs too) and the steps' timing (lap, time.Now): a repair
-// added there owes the generation a raise, or a record an earlier build's
+// RepairGeneration's list names every call repair makes, besides asking
+// whether a repair is owed (owed, whose arguments are the same names) and
+// the steps' timing (lap, time.Now, time.Since), and ensureSchema's serving
+// branch for a database at SchemaVersion calls nothing but ensureAdditive
+// (which a trusted open runs too), the run token's read and write and
+// repair: a repair added in either owes the generation a raise, or a record an earlier build's
 // close left would let the open skip it. The steps outside this package that
 // a trusted boot skips (trustedBootSkips) are still called from the file the
 // list names.
@@ -398,9 +374,50 @@ func TestTheRepairGenerationNamesEveryBootRepair(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// callsIn lists the distinct calls under each node, in source order,
+	// besides those of ignore, and the string arguments handed to owed.
+	callsIn := func(nodes []ast.Stmt, ignore ...string) (calls, asked []string) {
+		for _, stmt := range nodes {
+			ast.Inspect(stmt, func(n ast.Node) bool {
+				c, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				var name string
+				switch fun := c.Fun.(type) {
+				case *ast.Ident:
+					name = fun.Name
+				case *ast.SelectorExpr:
+					if x, ok := fun.X.(*ast.Ident); ok {
+						name = x.Name + "." + fun.Sel.Name
+					}
+				}
+				if name == "owed" && len(c.Args) == 1 {
+					if lit, ok := c.Args[0].(*ast.BasicLit); ok {
+						if s := strings.Trim(lit.Value, `"`); !slices.Contains(asked, s) {
+							asked = append(asked, s)
+						}
+					}
+				}
+				if !slices.Contains(ignore, name) && !slices.Contains(calls, name) {
+					calls = append(calls, name)
+				}
+				return true
+			})
+		}
+		return calls, asked
+	}
 	var branch *ast.CaseClause
+	var repair *ast.FuncDecl
 	ast.Inspect(f, func(n ast.Node) bool {
-		if fn, ok := n.(*ast.FuncDecl); ok && fn.Name.Name == "ensureSchema" {
+		fn, ok := n.(*ast.FuncDecl)
+		if !ok {
+			return true
+		}
+		switch fn.Name.Name {
+		case "repair":
+			repair = fn
+		case "ensureSchema":
 			ast.Inspect(fn.Body, func(n ast.Node) bool {
 				cc, ok := n.(*ast.CaseClause)
 				if !ok || len(cc.List) != 1 {
@@ -415,44 +432,25 @@ func TestTheRepairGenerationNamesEveryBootRepair(t *testing.T) {
 				}
 				return true
 			})
-			return false
 		}
-		return true
+		return false
 	})
-	if branch == nil {
-		t.Fatal("ensureSchema has no case v == SchemaVersion")
+	if branch == nil || repair == nil {
+		t.Fatal("db.go has no ensureSchema case v == SchemaVersion, or no repair")
 	}
-	var calls []string
-	for _, stmt := range branch.Body {
-		ast.Inspect(stmt, func(n ast.Node) bool {
-			switch n := n.(type) {
-			case *ast.FuncLit:
-				return false // lap's own clock reads
-			case *ast.CallExpr:
-				var name string
-				switch fun := n.Fun.(type) {
-				case *ast.Ident:
-					name = fun.Name
-				case *ast.SelectorExpr:
-					if x, ok := fun.X.(*ast.Ident); ok {
-						name = x.Name + "." + fun.Sel.Name
-					}
-				}
-				if !slices.Contains([]string{"ensureAdditive", "lap", "time.Now"}, name) && !slices.Contains(calls, name) {
-					calls = append(calls, name)
-				}
-			}
-			return true
-		})
+	if calls, _ := callsIn(branch.Body, "ensureAdditive", "time.Now", "time.Since", "heldRun", "setMeta"); !slices.Equal(calls, []string{"db.repair"}) {
+		t.Fatalf("ensureSchema's serving branch calls %s besides the additive step and the run token: a boot repair belongs in repair, under RepairGeneration",
+			strings.Join(calls, ", "))
 	}
+	calls, asked := callsIn(repair.Body.List, "owed", "lap", "time.Now", "time.Since")
 	var skips []string
 	for _, s := range trustedBootSkips {
 		skips = append(skips, s.call+" ("+s.file+")")
 	}
-	if !slices.Equal(calls, bootRepairs[:]) {
-		t.Fatalf("ensureSchema's serving branch calls %s, RepairGeneration %d lists %s: raise RepairGeneration and list it "+
+	if !slices.Equal(calls, bootRepairs[:]) || !slices.Equal(asked, bootRepairs[:]) {
+		t.Fatalf("repair calls %s and asks whether %s are owed, RepairGeneration %d lists %s: raise RepairGeneration and list it "+
 			"(a trusted boot also skips %s, so a change to what it judges, the sealed-password scheme, raises it too)",
-			strings.Join(calls, ", "), RepairGeneration, strings.Join(bootRepairs[:], ", "), strings.Join(skips, ", "))
+			strings.Join(calls, ", "), strings.Join(asked, ", "), RepairGeneration, strings.Join(bootRepairs[:], ", "), strings.Join(skips, ", "))
 	}
 	// Each step outside this package that a trusted boot skips is still
 	// called where the list says.

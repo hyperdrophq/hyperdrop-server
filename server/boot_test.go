@@ -217,9 +217,11 @@ func TestBootServesAndDrains(t *testing.T) {
 }
 
 // A SIGTERM closes the database cleanly and records it, so the next start
-// skips the check; a SIGKILL leaves no record, so the start after it checks.
-// Each start answers healthy.
-func TestACleanRestartSkipsTheCheckAndAKilledOneDoesNot(t *testing.T) {
+// skips the check; a SIGKILL leaves the open's record, so on a system that
+// names its kernel's boot the start after it skips the check too, and
+// visits only the shares the killed server listed. Each start answers
+// healthy.
+func TestACleanRestartAndAKilledOneSkipTheCheck(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds and starts the server")
 	}
@@ -261,10 +263,18 @@ func TestACleanRestartSkipsTheCheckAndAKilledOneDoesNot(t *testing.T) {
 	}
 	checkLine("skipped: closed cleanly")
 
+	// The kill leaves the open's own record, and the machine stayed up: the
+	// log is replayed and nothing is checked.
 	if _, err := tg.RestartKilled(ctx); err != nil {
 		t.Fatal(err)
 	}
-	checkLine("checked: no record")
+	checkLine("skipped: the server stopped and the machine stayed up")
+	lines, _ = tg.Log()
+	if !slices.ContainsFunc(lines, func(l string) bool {
+		return strings.Contains(l, "boot pass: ") && strings.Contains(l, "the stopped server's stage list: 0 share directories visited")
+	}) {
+		t.Fatalf("the start after a kill did not use the stage list:\n%s", strings.Join(lines, "\n"))
+	}
 }
 
 // bootClient is the plain HTTP client TestBootServesAndDrains signs in and

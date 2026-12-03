@@ -180,6 +180,7 @@ func TestTheServingOpenSealsPlaintextSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	db0.Close()
+	asAnotherReleaseLeftIt(t, dir)
 	raw := rawDB(t, dir)
 	plain := map[string]string{"pending": pending}
 	for name, s := range secrets {

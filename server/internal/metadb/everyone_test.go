@@ -50,6 +50,7 @@ func TestEveryVolumeHoldsOneEnabledEveryone(t *testing.T) {
 	if err := upgraded.Close(); err != nil {
 		t.Fatal(err)
 	}
+	asAnotherReleaseLeftIt(t, dir)
 	reopened, err := Open(dir)
 	if err != nil {
 		t.Fatal(err)

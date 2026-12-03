@@ -16,3 +16,12 @@ func fileIdentity(fi os.FileInfo) (inode uint64, ok bool) {
 	}
 	return uint64(st.Ino), true
 }
+
+// fileDevice answers the device fi is on.
+func fileDevice(fi os.FileInfo) uint64 {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0
+	}
+	return uint64(st.Dev)
+}

@@ -41,6 +41,7 @@ func TestOpenReportsWhatItChecked(t *testing.T) {
 		t.Fatal(err)
 	}
 	db.Close()
+	asAnotherReleaseLeftIt(t, dir)
 	fi, err := os.Stat(filepath.Join(dir, FileName))
 	if err != nil {
 		t.Fatal(err)

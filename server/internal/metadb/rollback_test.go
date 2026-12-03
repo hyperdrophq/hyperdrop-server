@@ -16,6 +16,7 @@ import (
 
 	"hyperdrop/core/domainconn"
 	"hyperdrop/server/internal/metadb/prevrelease"
+	"hyperdrop/server/internal/shareid"
 )
 
 // rollbackVolume is what this tree wrote before the previous release opens
@@ -1845,5 +1846,119 @@ func TestAnAccountThePreviousReleaseRecreatedReadsNoneOfTheOldRows(t *testing.T)
 		if b := grantSince(t, db, c, "bob"); !b.Reset {
 			t.Fatalf("after a prune the first bob's cursor %s reads %+v, want a reset", c, b)
 		}
+	}
+}
+
+// The record this tree leaves while it serves is, to the previous release,
+// a clean-close record of a generation that is not its own: a rollback
+// after this tree's process was killed takes it, checks the file and runs
+// its own repairs, serves and edits beside the run token it never reads,
+// and closes with its own record. This tree's next open finds that record
+// describing the file: it runs no check, owes the grantee feed's restart
+// (the one repair that generation lacks), and takes no process's stop on
+// trust.
+func TestTheRollbackReleaseTakesTheOpenRecord(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustUser(t, db, "alice")
+	sh := mustShare(t, db, CreateOptions{Name: "s", Owner: "alice"})
+	if _, err := db.AddFolder(sh.ID, "Plans"); err != nil {
+		t.Fatal(err)
+	}
+	run := db.OpenStats().Run
+	// The process ends without a clean close: its open record stays.
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if rec := readRecord(t, dir); rec.Open == nil || rec.Open.Run != run {
+		t.Fatalf("record %+v, want this tree's open record", rec)
+	}
+
+	prev, err := prevrelease.Open(dir)
+	if err != nil {
+		t.Fatalf("server %s serving open over an open record: %v", prevrelease.Version, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, CleanCloseFile)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("server %s left the open record in place while serving: %v", prevrelease.Version, err)
+	}
+	if st := prev.OpenStats(); st.Trusted || !st.Checked {
+		t.Fatalf("server %s OpenStats = %+v, want the file checked", prevrelease.Version, st)
+	}
+	if _, err := prev.MoveEntries(sh.ID, "Plans", "Pläne"); err != nil {
+		t.Fatalf("server %s renames a folder: %v", prevrelease.Version, err)
+	}
+	if recorded, err := prev.CloseClean(); err != nil || !recorded {
+		t.Fatalf("server %s CloseClean = %v, %v, want a record", prevrelease.Version, recorded, err)
+	}
+
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatalf("this tree reopens the volume: %v", err)
+	}
+	defer db.Close()
+	st := db.OpenStats()
+	if st.Trusted || st.Checked || st.Skipped != skipCleanClose || st.PriorRun != "" ||
+		st.Distrust != fmt.Sprintf("generation %d, this build repairs to %d", prevrelease.RepairGeneration, RepairGeneration) {
+		t.Fatalf("OpenStats = %+v, want the check alone skipped after server %s closed cleanly", st, prevrelease.Version)
+	}
+	var restarts int
+	if err := db.r.QueryRow(`SELECT count(*) FROM grant_changes WHERE grantee = '' AND kind = ?`, grantChangeReset).Scan(&restarts); err != nil {
+		t.Fatal(err)
+	}
+	if restarts != 1 {
+		t.Fatalf("the grantee feed holds %d restarts, want the one this open owes", restarts)
+	}
+	db.SetFoldCase(bySegment(fullFold))
+	if got, err := db.Spelling(sh.ID, "PLÄNE/a.txt", ""); err != nil || got != "Pläne/a.txt" {
+		t.Fatalf("Spelling = %q, %v, want the renamed folder's spelling", got, err)
+	}
+}
+
+// Once the previous release has served the volume and stopped without a
+// clean close, nothing of this tree's earlier open record is left to
+// trust: the next open checks the file and runs every repair, which keys
+// a row written without a fold key.
+func TestAfterTheRollbackReleaseCrashedNothingIsSkipped(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustUser(t, db, "alice")
+	sh := mustShare(t, db, CreateOptions{Name: "s", Owner: "alice"})
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	prev, err := prevrelease.Open(dir)
+	if err != nil {
+		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+	}
+	raw := rawDB(t, dir)
+	if _, err := raw.Exec(`INSERT INTO files(share_id, path, slug, size, pending, declared_at) VALUES(?, 'Notes.TXT', 'slug-a', 1, 1, 0)`, sh.ID); err != nil {
+		t.Fatal(err)
+	}
+	raw.Close()
+	if err := prev.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatalf("this tree reopens the volume: %v", err)
+	}
+	defer db.Close()
+	if st := db.OpenStats(); st.Trusted || !st.Checked || st.Skipped != "" || st.PriorRun != "" || st.Distrust != "no record" {
+		t.Fatalf("OpenStats = %+v, want checked for no record", st)
+	}
+	var key sql.NullString
+	if err := db.r.QueryRow(`SELECT fold_key FROM files WHERE share_id = ? AND path = 'Notes.TXT'`, sh.ID).Scan(&key); err != nil {
+		t.Fatal(err)
+	}
+	if key.String != shareid.FoldPath("Notes.TXT") {
+		t.Fatalf("fold_key = %q, want rekeyFolds' %q", key.String, shareid.FoldPath("Notes.TXT"))
 	}
 }

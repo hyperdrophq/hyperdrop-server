@@ -152,6 +152,11 @@ type FS struct {
 	// set, so no stage/ is made that the record leaves out (stagerecord.go).
 	stageShares  map[string]bool
 	stagesSealed bool
+	// listMu guards stageList, the stage list's append handle
+	// (stagelist.go), nil until BeginStageList and after CloseRecord.
+	// It is taken alone.
+	listMu    sync.Mutex
+	stageList *os.File
 	// parts, under stagesMu, is what each plain ranged part is charged
 	// (ChargePart).
 	parts map[partKey]partCharge

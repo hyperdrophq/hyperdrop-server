@@ -175,6 +175,7 @@ func TestListSearchFoldsEveryCapital(t *testing.T) {
 		t.Fatal(err)
 	}
 	db.Close()
+	asAnotherReleaseLeftIt(t, dir)
 	if db, err = Open(dir); err != nil {
 		t.Fatal(err)
 	}

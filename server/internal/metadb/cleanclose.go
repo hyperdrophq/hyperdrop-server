@@ -22,11 +22,14 @@ import (
 // removes it before it opens the database, and trusts it, skipping the
 // integrity check and the boot repairs, only when the file is still exactly
 // what the record describes and this build keys with the tables the record
-// names. Every serving open takes it, the previous release's included
-// (prevrelease), and that release writes its own record without "volume"
-// (it does not know the field and ignores it when it reads one), so a
-// "volume" a trusted open answers was written by the last process that
-// served the volume, at its close.
+// names; a record that describes the file but names another generation or
+// other tables spares the check alone, and the open runs the repairs that
+// build lacks (planOpen). Every serving open takes it, the previous
+// release's included (prevrelease), and that release writes its own record
+// without "volume" (it does not know the field and ignores it when it reads
+// one), so a "volume" a trusted open answers was written by the last
+// process that served the volume, at its close. While a server serves, the
+// same file holds its open record (openrecord.go).
 const CleanCloseFile = "clean-close.json"
 
 // RepairGeneration names the set of repairs a trusted boot skips: the ones
@@ -97,6 +100,8 @@ type cleanClose struct {
 	MtimeNs    int64           `json:"mtimeNs"`
 	Inode      uint64          `json:"inode"`
 	Volume     json.RawMessage `json:"volume,omitempty"`
+	// Open marks the open record (openrecord.go), which measures no file.
+	Open *openRecord `json:"open,omitempty"`
 }
 
 // CloseClean closes the database and, when the close returned nil, the
@@ -132,45 +137,37 @@ func (db *DB) CloseClean(volume json.RawMessage) (recorded bool, err error) {
 	return true, nil
 }
 
-// takeCleanClose reads CleanCloseFile and removes it, syncing the directory,
+// takeRecord reads CleanCloseFile and removes it, syncing the directory,
 // before anything opens the database: whatever this process then does to
-// the file, it leaves no record behind until its own clean close writes
-// one. It answers the record's volume and why the record is not trusted,
-// "" when it is. A record that cannot be removed is not trusted either,
-// since it would outlive a crash of this process.
-func takeCleanClose(dataDir string) (volume json.RawMessage, distrust string) {
+// the file, the record it found is gone, and the volume holds none until
+// the open writes its own (writeOpenRecord). It answers the record, whether
+// one was there, and whether it could not be read or removed: a record that
+// cannot be removed would outlive a crash of this process.
+func takeRecord(dataDir string) (rec cleanClose, found, unreadable bool) {
 	recPath := filepath.Join(dataDir, CleanCloseFile)
 	data, readErr := os.ReadFile(recPath)
 	if errors.Is(readErr, fs.ErrNotExist) {
-		return nil, "no record"
+		return cleanClose{}, false, false
 	}
 	if err := os.Remove(recPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		log.Printf("database: removing %s: %v", CleanCloseFile, err)
-		return nil, "record unreadable"
+		return cleanClose{}, true, true
 	}
 	syncDir(dataDir)
-	var rec cleanClose
 	if readErr != nil || json.Unmarshal(data, &rec) != nil {
-		return nil, "record unreadable"
+		return cleanClose{}, true, true
 	}
-	return rec.Volume, judgeCleanClose(dataDir, rec)
+	return rec, true, false
 }
 
-// judgeCleanClose answers why rec does not describe the database file as it
-// is now, "" when it does: the same repair generation, the same known key
-// tables (keyTables; a record without them names none), an inode to compare,
-// the same size, modification time to the nanosecond and inode, no
-// write-ahead log and no check owed. Any file another process wrote since
-// the close (an older release after a rollback, an operator subcommand, a
-// restore) moves its modification time or replaces it, and a crash leaves a
-// log. A file that cannot be measured is taken as changed in size.
-func judgeCleanClose(dataDir string, rec cleanClose) string {
-	if rec.Generation != RepairGeneration {
-		return fmt.Sprintf("generation %d, this build repairs to %d", rec.Generation, RepairGeneration)
-	}
-	if kt := keyTables(); kt == "" || rec.KeyTables != kt {
-		return distrustKeyTables
-	}
+// judgeFile answers why a clean-close record does not describe the database
+// file as it is now, "" when it does: an inode to compare, the same size,
+// modification time to the nanosecond and inode, no write-ahead log and no
+// check owed. Any file another process wrote since the close (an older
+// release after a rollback, an operator subcommand, a restore) moves its
+// modification time or replaces it, and a crash leaves a log. A file that
+// cannot be measured is taken as changed in size.
+func judgeFile(dataDir string, rec cleanClose) string {
 	path := filepath.Join(dataDir, FileName)
 	fi, err := os.Stat(path)
 	if err != nil {
@@ -187,10 +184,10 @@ func judgeCleanClose(dataDir string, rec cleanClose) string {
 	case inode != rec.Inode:
 		return "inode differs"
 	}
-	if _, err := os.Lstat(path + "-wal"); !errors.Is(err, fs.ErrNotExist) {
+	if existsAt(path + "-wal") {
 		return "-wal present"
 	}
-	if _, err := os.Lstat(filepath.Join(dataDir, CheckOwedFile)); !errors.Is(err, fs.ErrNotExist) {
+	if existsAt(filepath.Join(dataDir, CheckOwedFile)) {
 		return "a check is owed"
 	}
 	return ""
