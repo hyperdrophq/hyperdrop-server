@@ -17,8 +17,8 @@ import (
 )
 
 // The open record is what CleanCloseFile holds while a server serves the
-// volume: {"generation","keyTables","open":{"run","boot","strikes","dev"}},
-// with no file measured (size, mtimeNs and inode 0). A serving open writes
+// volume: {"generation","keyTables","open":{"run","boot","strikes","dev",
+// "ino","list"}}, with no file measured (size, mtimeNs and inode 0). A serving open writes
 // it once the schema is settled and its repairs are committed, and a clean
 // close replaces it with the clean-close record. A serving open that finds
 // one knows the last process to serve the volume stopped without closing
@@ -41,14 +41,64 @@ import (
 //     checked before anything serves it. The repairs are still skipped when
 //     the check passes.
 //
-// Either way the database must hold the record's run token (openRunKey): a
-// file put in the volume's place (a restore, a copy from elsewhere) holds
-// another, and is checked and repaired in full.
+// Either way the record must name the files that are there, and the
+// database must hold the record's run token (openRunKey). A file put in the
+// volume's place holds another token (a copy from elsewhere) or sits in
+// another inode than the record's "ino" (a restore that writes files anew,
+// even of this run's own files), and so does a stage list put back
+// ("list"); each is checked and repaired in full, and every share directory
+// visited. What the record cannot tell is a file overwritten in place, in
+// the same inode, with bytes of the same run, while the machine stayed up.
+// Only an open that holds the serving lock (servinglock.go) writes an open
+// record or trusts one.
 type openRecord struct {
 	Run     string `json:"run"`
 	Boot    string `json:"boot"`
 	Strikes int    `json:"strikes"`
 	Dev     uint64 `json:"dev,omitempty"`
+	// Ino is the database file's inode and List the share store's stage
+	// list (NoteStageList), absent until that file is written.
+	Ino  uint64     `json:"ino,omitempty"`
+	List *boundFile `json:"list,omitempty"`
+}
+
+// boundFile names a file of the data directory by its base name and inode.
+type boundFile struct {
+	Name string `json:"name"`
+	Ino  uint64 `json:"ino"`
+}
+
+// inodeAt answers the inode of the file at path, 0 when there is none to
+// name (no file, or a system without inodes).
+func inodeAt(path string) uint64 {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return 0
+	}
+	inode, _ := fileIdentity(fi)
+	return inode
+}
+
+// is reports whether the data directory still holds the very file b names.
+func (b boundFile) is(dataDir string) bool {
+	return b.Ino != 0 && b.Name == filepath.Base(b.Name) && inodeAt(filepath.Join(dataDir, b.Name)) == b.Ino
+}
+
+// NoteStageList binds the open record to the stage list the share store
+// wrote at path, a file of the data directory: the record is written again
+// with the file's name and inode, durably. The share store calls it each
+// time it puts a new file under that name, after the file is in place; a
+// process that stops between the two leaves a record naming another inode,
+// which the next open does not trust. An open that does not hold the
+// serving lock, or is closing, notes nothing.
+func (db *DB) NoteStageList(path string) {
+	db.lockMu.Lock()
+	defer db.lockMu.Unlock()
+	if db.lock == nil || db.closing {
+		return
+	}
+	db.list = &boundFile{Name: filepath.Base(path), Ino: inodeAt(path)}
+	writeOpenRecord(db.dataDir, db.stats.Run, db.strikes, db.list)
 }
 
 // openRunKey is the meta key of the run token: 32 hex characters a serving
@@ -74,6 +124,8 @@ const (
 	distrustRestarted     = "the machine restarted"
 	distrustDevice        = "the data directory is on another device"
 	distrustOtherDatabase = "the record names another database"
+	distrustReplaced      = "the database file was replaced"
+	distrustListReplaced  = "the stage list was replaced"
 )
 
 // errOtherDatabase is what settling the schema answers when the check was
@@ -190,6 +242,15 @@ func planOpen(dataDir string, rec cleanClose, found, unreadable bool, locked loc
 		stats.Distrust = distrustRestarted
 	case rec.Open.Dev != dirDevice(dataDir):
 		stats.Distrust = distrustDevice
+	case !(boundFile{Name: FileName, Ino: rec.Open.Ino}).is(dataDir):
+		// Another file under the database's name: a restore or a copy,
+		// whose pages and whose share directories no process of this boot
+		// vouches for.
+		stats.Distrust = distrustReplaced
+		return fullPlan()
+	case rec.Open.List != nil && !rec.Open.List.is(dataDir):
+		stats.Distrust = distrustListReplaced
+		return fullPlan()
 	case rec.Open.Strikes+1 >= strikeLimit:
 		stats.Distrust = fmt.Sprintf("%d stops in a row without a clean close", strikeLimit)
 	default:
@@ -238,12 +299,14 @@ func heldRun(tx *sql.Tx) (string, error) {
 // writeOpenRecord leaves the open record of a serving open whose schema is
 // settled: this build's generation and key tables, the run token the
 // database now holds, the kernel's boot id, the device under the data
-// directory and the strikes. It is written durably. One that cannot be
+// directory, the database file's inode, the stage list when one is noted
+// (NoteStageList) and the strikes. It is written durably. One that cannot be
 // written is logged and the open goes on: the volume then holds no record,
 // and the next open checks and repairs in full.
-func writeOpenRecord(dataDir, run string, strikes int) {
+func writeOpenRecord(dataDir, run string, strikes int, list *boundFile) {
 	data, err := json.Marshal(cleanClose{Generation: RepairGeneration, KeyTables: keyTables(),
-		Open: &openRecord{Run: run, Boot: kernelBootID(), Strikes: strikes, Dev: dirDevice(dataDir)}})
+		Open: &openRecord{Run: run, Boot: kernelBootID(), Strikes: strikes, Dev: dirDevice(dataDir),
+			Ino: inodeAt(filepath.Join(dataDir, FileName)), List: list}})
 	if err == nil {
 		err = fsatomic.Write(filepath.Join(dataDir, CleanCloseFile), data)
 	}

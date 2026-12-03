@@ -35,7 +35,7 @@ func listed(t *testing.T, f *FS, run string) []string {
 // a process that stops at any point leaves no stage/ the list omits.
 func TestOpenStageListsTheShareBeforeItMakesTheStage(t *testing.T) {
 	f := openTest(t)
-	if err := f.BeginStageList(runA); err != nil {
+	if err := f.BeginStageList(runA, nil); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { afterStageMark = func() {} })
@@ -62,7 +62,7 @@ func TestTheListNamesEveryShareAStageWasMadeIn(t *testing.T) {
 	f := openTest(t)
 	const other, kept = "abcdefghjm", "abcdefghjn"
 	f.noteStageShare(kept)
-	if err := f.BeginStageList(runA); err != nil {
+	if err := f.BeginStageList(runA, nil); err != nil {
 		t.Fatal(err)
 	}
 	openStage(t, f)
@@ -133,7 +133,7 @@ func TestAListThatCannotBeReadIsNotTrusted(t *testing.T) {
 // and only the shares the boot's visit left holding a stage/.
 func TestBeginningAListReplacesTheLastRuns(t *testing.T) {
 	f := openTest(t)
-	if err := f.BeginStageList(runA); err != nil {
+	if err := f.BeginStageList(runA, nil); err != nil {
 		t.Fatal(err)
 	}
 	const emptied = "abcdefghjm"
@@ -156,7 +156,7 @@ func TestBeginningAListReplacesTheLastRuns(t *testing.T) {
 	if _, err := g.BootVisit(ids, func(string) bool { return true }); err != nil {
 		t.Fatal(err)
 	}
-	if err := g.BeginStageList(runB); err != nil {
+	if err := g.BeginStageList(runB, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := listed(t, g, runB); !slices.Equal(got, []string{testID}) {
@@ -175,7 +175,7 @@ func TestAPublishTheListCannotTakeIsRefused(t *testing.T) {
 	if exists(listPath(f)) {
 		t.Fatal("a store that began no list wrote one")
 	}
-	if err := f.BeginStageList(runA); err != nil {
+	if err := f.BeginStageList(runA, nil); err != nil {
 		t.Fatal(err)
 	}
 	f.stageList.Close()

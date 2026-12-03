@@ -65,6 +65,12 @@ type DB struct {
 	// (servinglock.go), until the close lets it go; nil otherwise.
 	lockMu sync.Mutex
 	lock   *os.File
+	// strikes and list are what the open record carries beside the run
+	// (openrecord.go), and closing is set once a clean close has begun,
+	// all under lockMu.
+	strikes int
+	list    *boundFile
+	closing bool
 }
 
 // OpenStats is what an open measured: the size of the database file before
@@ -177,13 +183,13 @@ func open(dataDir string, serving bool) (*DB, error) {
 		if err != nil {
 			return nil, err
 		}
-		db.lock, handed = lock, true
+		db.lock, db.strikes, handed = lock, plan.strikes, true
 		if err := openSeam("schema settled"); err != nil {
 			_ = db.Close() // the seam's error is the one the caller needs
 			return nil, err
 		}
 		if stats.Exclusive {
-			writeOpenRecord(dataDir, stats.Run, plan.strikes)
+			writeOpenRecord(dataDir, stats.Run, plan.strikes, nil)
 		}
 		if err := openSeam("record written"); err != nil {
 			_ = db.Close() // the seam's error is the one the caller needs

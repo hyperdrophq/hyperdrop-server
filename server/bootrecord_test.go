@@ -449,3 +449,44 @@ func TestAfterTwoServersOnOneDirectoryTheNextStartVisitsEveryShare(t *testing.T)
 		t.Fatalf("alice has %d open publishes, want the recorded one and the first server's later one", n)
 	}
 }
+
+// A copy of the data directory's files taken while the server ran holds an
+// open record, a database and a stage list of one run, the list older than
+// a publish opened since. Put back file by file while the machine stays up,
+// it is in other inodes than the record names: the start checks the file
+// and visits every share, and finds the later publish.
+func TestAVolumePutBackFromACopyIsCheckedAndVisitedWhole(t *testing.T) {
+	v := newBootRecordVolume(t)
+	vol, _ := v.openBooted(t)
+	names := []string{metadb.CleanCloseFile, "hyperdrop.db", "hyperdrop.db-wal", sharefs.StageListFile}
+	copied := map[string][]byte{}
+	for _, name := range names {
+		data, err := os.ReadFile(filepath.Join(v.dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		copied[name] = data
+	}
+	if err := vol.FS.OpenStage(v.parted, shareid.NewPublishID(), "alice", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	// The process ends here: nothing is closed.
+	vol.DB.StopWithoutClosing()
+	os.Remove(filepath.Join(v.dir, "hyperdrop.db-shm"))
+	for _, name := range names {
+		path := filepath.Join(v.dir, name)
+		if err := os.WriteFile(path+".restored", copied[name], 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(path+".restored", path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	vol, sweep := v.openBooted(t)
+	if st := vol.DB.OpenStats(); !st.Checked || st.PriorRun != "" || sweep.listLater {
+		t.Fatalf("OpenStats = %+v, list later %v: want the file checked and every share visited", st, sweep.listLater)
+	}
+	if n := vol.FS.OpenPublishes("alice"); n != 2 {
+		t.Fatalf("alice has %d open publishes, want the recorded one and the one opened after the copy", n)
+	}
+}

@@ -157,6 +157,8 @@ type FS struct {
 	// It is taken alone.
 	listMu    sync.Mutex
 	stageList *os.File
+	// listPlaced is BeginStageList's placed, under listMu.
+	listPlaced func(path string)
 	// parts, under stagesMu, is what each plain ranged part is charged
 	// (ChargePart).
 	parts map[partKey]partCharge

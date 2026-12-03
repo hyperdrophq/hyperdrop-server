@@ -47,11 +47,14 @@ var afterStageMark = func() {}
 
 // BeginStageList writes the list whole for run, durably, naming every
 // share noted so far (the ones the boot's visit left holding a stage/), and
-// keeps it open for OpenStage's appends. The serving process calls it once
+// keeps it open for OpenStage's appends. placed, when set, is called with
+// the list's path each time the store has put a new file under that name
+// (the database binds its open record to the file, metadb.NoteStageList).
+// The serving process calls it once
 // its boot visit is done and before its listener starts. On an error the
 // store keeps no list and whatever file is there names another run or
 // cannot be read, so the next boot visits every share directory.
-func (f *FS) BeginStageList(run string) error {
+func (f *FS) BeginStageList(run string, placed func(path string)) error {
 	if run == "" {
 		return errors.New("a stage list needs a run")
 	}
@@ -89,7 +92,10 @@ func (f *FS) BeginStageList(run string) error {
 		os.Remove(path)
 		return fmt.Errorf("opening the stage list: %w", err)
 	}
-	f.stageList = fh
+	f.stageList, f.listPlaced = fh, placed
+	if placed != nil {
+		placed(path)
+	}
 	return nil
 }
 

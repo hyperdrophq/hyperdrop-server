@@ -61,8 +61,8 @@ func runHeldBy(t *testing.T, db *DB) string {
 
 // crashedVolume is a volume a serving open filled and its process then left
 // without closing: an account, 201 shares, one file row whose fold_key is
-// stale (which only rekeyFolds puts right), a write-ahead log and the open
-// record. The serving lock is let go as the kernel lets a dead process's
+// stale (which only rekeyFolds puts right), a write-ahead log, a stage list
+// the open record is bound to and the open record. The serving lock is let go as the kernel lets a dead process's
 // go, and the handles stay open until the test ends, as its pages stay in
 // the kernel.
 func crashedVolume(t *testing.T) (v cleanVolume, run string) {
@@ -74,8 +74,30 @@ func crashedVolume(t *testing.T) (v cleanVolume, run string) {
 	}
 	t.Cleanup(func() { db.Close() })
 	seedShare(t, db, "crashed", "alice")
+	list := filepath.Join(v.dir, "stage-shares")
+	if err := os.WriteFile(list, []byte("the share store's list\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db.NoteStageList(list)
 	db.StopWithoutClosing()
 	return v, db.OpenStats().Run
+}
+
+// replaceWithCopy puts a copy of the file in its place under the same
+// name, as a restore that writes files anew does: the same bytes in
+// another inode.
+func replaceWithCopy(t *testing.T, path string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".copy", data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path+".copy", path); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // asAnotherReleaseLeftIt removes the record, which is how a volume stands
@@ -182,6 +204,20 @@ func TestAnOpenThatCannotTellChecksTheFile(t *testing.T) {
 			}
 			defer other.Close()
 			if _, err := other.w.Exec(`UPDATE meta SET value = 'a restored file' WHERE key = ?`, openRunKey); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"the database file put back from a copy", distrustReplaced, true, func(t *testing.T, v cleanVolume) {
+			replaceWithCopy(t, v.file())
+		}},
+		{"the record names no database file", distrustReplaced, true, func(t *testing.T, v cleanVolume) {
+			editRecord(t, v.dir, func(rec map[string]any) { delete(rec["open"].(map[string]any), "ino") })
+		}},
+		{"the stage list put back from a copy", distrustListReplaced, true, func(t *testing.T, v cleanVolume) {
+			replaceWithCopy(t, filepath.Join(v.dir, "stage-shares"))
+		}},
+		{"the stage list gone", distrustListReplaced, true, func(t *testing.T, v cleanVolume) {
+			if err := os.Remove(filepath.Join(v.dir, "stage-shares")); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -565,5 +601,46 @@ func TestWithoutAServingLockNoOpenRecordIsLeftOrTrusted(t *testing.T) {
 	}
 	if st := db.OpenStats(); !st.Trusted || st.Checked {
 		t.Fatalf("OpenStats after the clean close = %+v, want it trusted", st)
+	}
+}
+
+// The open record names the database file and, once the share store has
+// written its stage list, that file too; an open that does not hold the
+// serving lock notes nothing.
+func TestTheOpenRecordNamesTheFilesItIsBoundTo(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	inodeOf := func(path string) uint64 {
+		fi, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inode, _ := fileIdentity(fi)
+		return inode
+	}
+	if rec := readRecord(t, dir); rec.Open.Ino == 0 || rec.Open.Ino != inodeOf(filepath.Join(dir, FileName)) || rec.Open.List != nil {
+		t.Fatalf("open record %+v: want the database file's inode and no list yet", rec.Open)
+	}
+	list := filepath.Join(dir, "stage-shares")
+	if err := os.WriteFile(list, []byte("a list\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db.NoteStageList(list)
+	rec := readRecord(t, dir)
+	if rec.Open.List == nil || rec.Open.List.Name != "stage-shares" || rec.Open.List.Ino != inodeOf(list) || rec.Open.Run != db.OpenStats().Run {
+		t.Fatalf("open record %+v, list %+v: want the list's name and inode beside this open's run", rec.Open, rec.Open.List)
+	}
+	second, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	second.NoteStageList(list)
+	if _, err := os.Stat(filepath.Join(dir, CleanCloseFile)); !os.IsNotExist(err) {
+		t.Fatalf("an open without the serving lock left a record: %v", err)
 	}
 }

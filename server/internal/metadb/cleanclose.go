@@ -118,6 +118,9 @@ type cleanClose struct {
 // closing or writing is answered.
 func (db *DB) CloseClean(volume json.RawMessage) (recorded bool, err error) {
 	defer db.StopWithoutClosing()
+	db.lockMu.Lock()
+	db.closing = true
+	db.lockMu.Unlock()
 	sole := db.stillSole()
 	if err := db.closeHandles(); err != nil {
 		return false, err
