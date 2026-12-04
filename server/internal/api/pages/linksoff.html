@@ -11,7 +11,7 @@
     {{template "brandTokens"}}
   }
   @media (prefers-color-scheme: dark) {
-    :root { --ink: #F2F2F7; --paper: #161618; --hairline: #3A3A3C; }
+    :root { --ink: #F2F2F7; --paper: #161618; --hairline: #3A3A3C; {{template "brandTokensDark"}} }
   }
   * { box-sizing: border-box; }
   body {
@@ -21,6 +21,7 @@
   }
   h1 { font-size: 1.25rem; margin: 1.2rem 0 .3rem; letter-spacing: -.01em; }
   .note { color: var(--muted); font-size: .9rem; }
+  .note a { color: var(--ink); text-decoration: underline; }
   footer { margin-top: 4rem; padding: .9rem 0; border-top: 1px solid var(--hairline);
            display: flex; align-items: center; justify-content: center; gap: .45rem;
            color: var(--muted); font-size: .8rem; }

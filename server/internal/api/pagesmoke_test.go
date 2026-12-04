@@ -1,6 +1,7 @@
 package api
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -26,7 +27,7 @@ func TestEveryPageEmbedsAndKeepsItsBrand(t *testing.T) {
 	// The pages whose light palette is the shared one ask for it rather than
 	// carrying a copy, and none of them re-defines the wordmark. notfound.html
 	// is deliberately absent: its palette genuinely differs (--paper #f7f7fa).
-	for _, f := range []string{"listing.html", "waiting.html", "inbox.html", "gallery.html", "unavailable.html", "ticketrefused.html"} {
+	for _, f := range []string{"listing.html", "waiting.html", "inbox.html", "gallery.html", "unavailable.html", "ticketrefused.html", "linksoff.html", "busy.html"} {
 		b, err := pageFS.ReadFile("pages/" + f)
 		if err != nil {
 			t.Fatalf("%s: %v", f, err)
@@ -34,8 +35,10 @@ func TestEveryPageEmbedsAndKeepsItsBrand(t *testing.T) {
 		if !strings.Contains(string(b), `{{template "brandTokens"}}`) {
 			t.Errorf("%s does not ask for the shared tokens", f)
 		}
-		if strings.Contains(string(b), `--accent:#0071E3`) ||
-			strings.Contains(string(b), `--accent: #0071E3`) {
+		if !strings.Contains(string(b), `{{template "brandTokensDark"}}`) {
+			t.Errorf("%s does not ask for the shared dark accent", f)
+		}
+		if regexp.MustCompile(`--(on-)?accent(-hover)?\s*:`).Match(b) {
 			t.Errorf("%s re-declares a shared token instead of using the partial", f)
 		}
 		if strings.Contains(string(b), `{{define "mark"}}`) {
@@ -53,7 +56,10 @@ func TestASharedPageRendersItsBrand(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := sb.String()
-	for _, want := range []string{"--accent: #0071E3", "--paper: #FFFFFF"} {
+	for _, want := range []string{
+		"--accent: #1D1D1F", "--on-accent: #FFFFFF", "--paper: #FFFFFF",
+		"--accent: #F2F2F2", "--on-accent: #111111",
+	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("rendered page is missing %q", want)
 		}
@@ -62,5 +68,29 @@ func TestASharedPageRendersItsBrand(t *testing.T) {
 	// that cannot reach the shared define renders neither.
 	if !strings.Contains(out, `fill="#1d1d1f" d="M416.82 187.3`) {
 		t.Error("the wordmark did not render")
+	}
+}
+
+// The visitor pages are black and white: the accent is ink, and nothing a
+// visitor sees is drawn in the blues the pages once carried (the accent, its
+// hover, the folder mark's tint). Walks every page and the shared partials,
+// so a new page cannot bring a blue back.
+func TestNoVisitorPageIsBlue(t *testing.T) {
+	blue := regexp.MustCompile(`(?i)#(0071e3|0077ed|2f86f6|007aff|0a84ff|0066cc)\b`)
+	if m := blue.FindString(brandPartials); m != "" {
+		t.Errorf("the shared partials carry %s", m)
+	}
+	files, err := pageFS.ReadDir("pages")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("pages: %v (%d files)", err, len(files))
+	}
+	for _, f := range files {
+		src, err := pageFS.ReadFile("pages/" + f.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m := blue.FindString(string(src)); m != "" {
+			t.Errorf("%s carries %s", f.Name(), m)
+		}
 	}
 }

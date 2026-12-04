@@ -24,8 +24,8 @@ import (
 //go:embed pages/*.html
 var pageFS embed.FS
 
-// brandPartials are the pieces every page draws from: the light palette and
-// the wordmark SVGs.
+// brandPartials are the pieces every page draws from: the light palette, the
+// dark accent and the wordmark SVGs.
 //
 // Invoked as templates, not spliced as text. html/template escapes ACTIONS,
 // not static text, so a define holding plain CSS renders byte-identically
@@ -33,23 +33,25 @@ var pageFS embed.FS
 // Execute, where a misspelled text marker would ship a literal comment and a
 // page whose every var(--ink) resolves to nothing.
 //
-// Only the LIGHT palette is shared. The dark blocks genuinely differ per page
-// (paper #161618 / #1C1C1E / #131315, ink #F2F2F7 / #F5F5F7); unifying them
-// changes what already-published pages look like, which is a product decision
-// rather than a refactor, so each page states its own and the difference is
-// visible where it is chosen.
+// The light palette and the dark ACCENT are shared. The rest of each dark
+// block genuinely differs per page (paper #161618 / #1C1C1E / #131315, ink
+// #F2F2F7 / #F5F5F7); unifying them changes what published pages look like,
+// which is a product decision rather than a refactor, so each page states its
+// own and the difference is visible where it is chosen.
 //
-// Every page reaches "mark" through this one definition, so every page draws
-// the same icon: website/icon.svg's tile and glyph. The accent is the apps'
-// monochrome brand colour (near-black here, near-white in each page's dark
-// block), and the folder and file marks are the apps' kind tiles: the kind
-// colour on a 15% wash of it.
+// The pages are black and white. The accent is ink: #1D1D1F under white text
+// in light mode, #F2F2F2 under #111111 text in dark mode ("brandTokensDark",
+// which each page's dark block asks for), and --on-accent is the text colour
+// on it. Every page reaches "mark" through this one definition, so every page
+// draws the same icon: website/icon.svg's tile and glyph. The folder and file
+// marks are grey kind tiles: the grey on a 15% wash of it.
 const brandPartials = `
 {{define "brandTokens"}}--ink: #1D1D1F; --paper: #FFFFFF; --muted: #6E6E73; --hairline: #E5E5EA;
-  --accent: #0071E3; --on-accent: #FFFFFF; --accent-hover: #0077ED;{{end}}
+  --accent: #1D1D1F; --on-accent: #FFFFFF; --accent-hover: #3A3A3C;{{end}}
+{{define "brandTokensDark"}}--accent: #F2F2F2; --on-accent: #111111; --accent-hover: #FFFFFF;{{end}}
 {{define "favicon"}}<link rel="icon" href="/favicon.ico" sizes="32x32"><link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="apple-touch-icon" sizes="512x512" href="/apple-touch-icon.png">{{end}}
 {{define "mark"}}<svg class="mark" width="{{.}}" height="{{.}}" viewBox="0 0 640 640" aria-hidden="true"><rect x="8" y="8" width="624" height="624" rx="140" fill="#fff" stroke="#E5E5EA" stroke-width="16"/><path fill="#1d1d1f" d="M416.82 187.3L510.1 187.3L566.7 274.18L416.5 452.7L291.87 452.7L318.01 421.52L401.98 421.52L527.95 271.81L493.2 218.48L431.4 218.48L364.46 298.68L254.51 298.68L280.93 267.5L349.87 267.5Z"/><path fill="#1d1d1f" d="M223.5 187.3L348.13 187.3L322.06 218.48L238.02 218.48L112.05 368.19L146.8 421.52L208.6 421.52L275.54 341.32L385.38 341.32L359.11 372.5L290.13 372.5L223.18 452.7L129.9 452.7L73.3 365.82Z"/></svg>{{end}}
-{{define "foldermark"}}<svg class="mark mark-folder" width="{{.}}" height="{{.}}" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#2F86F6" fill-opacity=".15"/><path d="M14 22 a3 3 0 0 1 3 -3 h9 l4 4 h17 a3 3 0 0 1 3 3 v16 a3 3 0 0 1 -3 3 H17 a3 3 0 0 1 -3 -3 Z" fill="#2F86F6"/></svg>{{end}}
+{{define "foldermark"}}<svg class="mark mark-folder" width="{{.}}" height="{{.}}" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#8E8E93" fill-opacity=".15"/><path d="M14 22 a3 3 0 0 1 3 -3 h9 l4 4 h17 a3 3 0 0 1 3 3 v16 a3 3 0 0 1 -3 3 H17 a3 3 0 0 1 -3 -3 Z" fill="#8E8E93"/></svg>{{end}}
 {{define "filemark"}}<svg class="mark mark-file" width="{{.}}" height="{{.}}" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#8E8E93" fill-opacity=".15"/><path d="M24 16 h11 l8 8 v22 a3 3 0 0 1 -3 3 H24 a3 3 0 0 1 -3 -3 V19 a3 3 0 0 1 3 -3 Z" fill="none" stroke="#8E8E93" stroke-width="3" stroke-linejoin="round"/><path d="M35 16 v8 h8" fill="none" stroke="#8E8E93" stroke-width="3" stroke-linejoin="round"/></svg>{{end}}`
 
 // page builds one public page's template: the shared partials, then the page.

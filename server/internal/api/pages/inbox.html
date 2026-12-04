@@ -9,7 +9,8 @@
 :root { {{template "brandTokens"}}
         --ok:#34A853; --bad:#D93025; }
 @media (prefers-color-scheme: dark) {
-  :root { --ink:#F5F5F7; --paper:#1C1C1E; --muted:#98989D; --hairline:#3A3A3C; }
+  :root { --ink:#F5F5F7; --paper:#1C1C1E; --muted:#98989D; --hairline:#3A3A3C;
+          {{template "brandTokensDark"}} }
 }
 * { box-sizing: border-box; }
 body { margin:0; background:var(--paper); color:var(--ink);
@@ -19,10 +20,24 @@ h1 { font-size:22px; margin:0 0 6px; }
 .note { color:var(--muted); margin:0 0 26px; white-space:pre-line; }
 .closed { border:1px solid var(--hairline); border-radius:12px; padding:28px 22px;
           text-align:center; color:var(--muted); }
-#zone { border:2px dashed var(--hairline); border-radius:14px; padding:44px 20px;
+#zone { border:2px dashed var(--hairline); border-radius:14px; padding:32px 20px;
+        display:flex; flex-direction:column; align-items:center; gap:10px;
         text-align:center; color:var(--muted); cursor:pointer; transition:border-color .15s; }
-#zone.hot { border-color:var(--accent); color:var(--ink); }
-#zone strong { display:block; color:var(--ink); font-size:17px; margin-bottom:4px; }
+#zone strong { font-size:16px; font-weight:600; }
+#choose { font:inherit; font-size:15px; font-weight:600; color:var(--on-accent);
+          background:var(--accent); border:0; border-radius:999px; padding:11px 22px;
+          min-height:44px; cursor:pointer; }
+#choose:hover { background:var(--accent-hover); }
+#choose:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
+/* While files are dragged over the page, the drop area and the window's edge
+   light: the whole page takes the drop. */
+html.dragging #zone { border-color:var(--accent); color:var(--ink); }
+html.dragging::after { content:""; position:fixed; inset:0; pointer-events:none; z-index:10;
+  box-shadow: inset 0 0 0 3px var(--accent), inset 0 0 36px rgba(128,128,128,.45);
+  box-shadow: inset 0 0 0 3px var(--accent),
+              inset 0 0 36px color-mix(in srgb, var(--accent) 45%, transparent); }
+/* A touch screen has nothing to drag: the words go, the button stays. */
+@media (hover: none) { #zone strong { display:none; } }
 #rows { margin-top:18px; }
 .row { display:flex; align-items:center; gap:12px; padding:10px 2px;
        border-bottom:1px solid var(--hairline); font-size:14px; }
@@ -49,8 +64,9 @@ footer a:hover { text-decoration:underline; }
 <div class="closed">This Receive Inbox is full: it holds as many files as it takes.</div>
 {{else}}
 <div id="zone">
+  <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V4"/><path d="M7.5 8.5 12 4l4.5 4.5"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
   <strong>Drop files here</strong>
-  or click to choose
+  <button id="choose" type="button">Choose Files</button>
 </div>
 <input id="pick" type="file" multiple hidden>
 <div id="rows"></div>
@@ -64,6 +80,7 @@ var REQ = "{{.ID}}";
 var MAX_BYTES = {{.MaxBytes}};
 var LIMITS = "{{.Limits}}";
 var zone = document.getElementById("zone");
+var choose = document.getElementById("choose");
 var pick = document.getElementById("pick");
 var rows = document.getElementById("rows");
 var queue = [], busy = false;
@@ -73,12 +90,41 @@ var queue = [], busy = false;
 var RETRIES = 4;
 
 zone.addEventListener("click", function () { pick.click(); });
+choose.addEventListener("click", function (e) { e.stopPropagation(); pick.click(); });
 pick.addEventListener("change", function () { addFiles(pick.files); pick.value = ""; });
-zone.addEventListener("dragover", function (e) { e.preventDefault(); zone.classList.add("hot"); });
-zone.addEventListener("dragleave", function () { zone.classList.remove("hot"); });
-zone.addEventListener("drop", function (e) {
-  e.preventDefault(); zone.classList.remove("hot");
-  addFiles(e.dataTransfer.files);
+
+// The whole page takes a drop of files. dragenter and dragleave fire for
+// every element the pointer crosses, so the page counts them and lights its
+// edge from the first enter until the count is back to zero or the files land.
+var root = document.documentElement;
+var depth = 0;
+function carriesFiles(e) {
+  var types = e.dataTransfer && e.dataTransfer.types;
+  if (!types) return false;
+  for (var i = 0; i < types.length; i++) if (types[i] === "Files") return true;
+  return false;
+}
+function unlight() { depth = 0; root.classList.remove("dragging"); }
+document.addEventListener("dragenter", function (e) {
+  if (!carriesFiles(e)) return;
+  e.preventDefault();
+  depth++;
+  root.classList.add("dragging");
+});
+document.addEventListener("dragover", function (e) {
+  if (!carriesFiles(e)) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = "copy";
+});
+document.addEventListener("dragleave", function (e) {
+  if (!carriesFiles(e)) return;
+  depth--;
+  if (depth <= 0) unlight();
+});
+document.addEventListener("drop", function (e) {
+  e.preventDefault();
+  unlight();
+  if (e.dataTransfer && e.dataTransfer.files.length) addFiles(e.dataTransfer.files);
 });
 
 function addFiles(list) {
