@@ -59,6 +59,11 @@ func TestTheInboxPageTakesADropAnywhere(t *testing.T) {
 			t.Errorf("the inbox page lacks %q", want)
 		}
 	}
+	// Dragged text or a link is left to the browser: only a drag carrying
+	// files is consumed.
+	if !strings.Contains(body, "document.addEventListener(\"drop\", function (e) {\n  if (!carriesFiles(e)) return;") {
+		t.Error("the page's drop handler consumes drags that carry no files")
+	}
 	if strings.Contains(body, `zone.addEventListener("drop"`) {
 		t.Error("the drop area still takes the drop on its own")
 	}

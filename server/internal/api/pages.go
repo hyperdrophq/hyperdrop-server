@@ -41,7 +41,9 @@ var pageFS embed.FS
 //
 // The pages are black and white. The accent is ink: #1D1D1F under white text
 // in light mode, #F2F2F2 under #111111 text in dark mode ("brandTokensDark",
-// which each page's dark block asks for), and --on-accent is the text colour
+// which the dark block of each page built on these tokens asks for; join,
+// notfound and password state the same colours as their own literals), and
+// --on-accent is the text colour
 // on it. Every page reaches "mark" through this one definition, so every page
 // draws the same icon: website/icon.svg's tile and glyph. The folder and file
 // marks are grey kind tiles: the grey on a 15% wash of it.

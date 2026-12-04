@@ -122,6 +122,7 @@ document.addEventListener("dragleave", function (e) {
   if (depth <= 0) unlight();
 });
 document.addEventListener("drop", function (e) {
+  if (!carriesFiles(e)) return;
   e.preventDefault();
   unlight();
   if (e.dataTransfer && e.dataTransfer.files.length) addFiles(e.dataTransfer.files);
