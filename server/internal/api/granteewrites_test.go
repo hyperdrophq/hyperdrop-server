@@ -572,7 +572,7 @@ func TestAGranteeCannotWriteIntoAnotherSessionsPart(t *testing.T) {
 			if st["complete"] != false || st["offset"] != c.offset {
 				t.Fatalf("alice's status after hank's range = %s, want offset %v", rec.Body, c.offset)
 			}
-			if rec := putRange(t, f.h, alice, id, "p.txt", "alice-session", 0, len(data), len(data), data[0:len(data)]); rec.Code != http.StatusCreated {
+			if rec := putRange(t, f.h, alice, id, "p.txt", "alice-session", 0, len(data), len(data), data); rec.Code != http.StatusCreated {
 				t.Fatalf("alice's whole upload = %d %s", rec.Code, rec.Body)
 			}
 			if got, _ := fileSum(t, f.b.DB, id, "p.txt"); got != hexSum(data) {

@@ -214,18 +214,6 @@ func TestAnUnsteppedSignInStateMustBeTheRows(t *testing.T) {
 	}
 }
 
-func mintedToken(t *testing.T, db *DB, name string) string {
-	t.Helper()
-	if _, err := db.MintToken(name, "phone"); err != nil {
-		t.Fatal(err)
-	}
-	u, err := db.User(name)
-	if err != nil || len(u.Tokens) != 1 {
-		t.Fatalf("tokens %+v, %v", u.Tokens, err)
-	}
-	return u.Tokens[0].ID
-}
-
 func TestSignInOffKeepsALastAdmin(t *testing.T) {
 	db := openTest(t)
 	if _, _, err := db.CreateUser("boss", "a-fine-password", RoleAdmin, Settings{}); err != nil {
