@@ -1,5 +1,5 @@
 // Package native is the flow's Actions over the core packages, run in this
-// process: SSH through core/provision, the server's API through core/api,
+// process: SSH through core/provision, the server's API through core/apibase,
 // DNS through core/dnssetup and the server download through serverdl. A
 // sign-in lives in memory for one run and nothing secret reaches a file.
 package native

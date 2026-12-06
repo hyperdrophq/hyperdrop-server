@@ -12,17 +12,20 @@ when the program links any other, on every system it is built for. How to check 
 is built from this source is in [`reproducible-builds.md`](reproducible-builds.md#server-management).
 
 Server Management runs on your computer. The window, the command line
-(`hyperdrop-server-management install`, `check`, `reset-2fa`, `remove`, `servers`, `update`) and
+(`hyperdrop-server-management install`, `check`, `rescue`, `reset-2fa`, `remove`, `auto-update`,
+`servers`, `update`) and
 the MCP server for an AI agent (`hyperdrop-server-management mcp`) all run the same code:
 `servermanagement/native` does the work, over `core/provision` (SSH and the provisioner),
 `core/apibase` (the server's HTTP API), `core/dnssetup` (DNS lookups) and `core/joincode`.
 
 ## In short
 
-- It changes nothing on the box outside the list in [What the provisioner changes](#what-the-provisioner-changes).
+- What it installs and changes on the box is the list in
+  [What the provisioner changes](#what-the-provisioner-changes), and nothing else stays behind.
   No firewall rule, no package manager, no `sysctl`, no `sudoers`, no cron job.
 - It installs HyperDrop's official server release, after checking its SHA-256 and its Ed25519
-  release signature on your computer. The box checks the SHA-256 again.
+  release signature on your computer. The box checks the SHA-256 again when it has `sha256sum`
+  or `shasum`.
 - Your SSH password, key passphrase and the new admin password are held in memory for the run.
   None is written to a file on your computer.
 - It connects to your box, to gethyperdrop.com (downloads and its own update check), to
@@ -94,9 +97,15 @@ It then asks the server's public `GET /api/health` over HTTPS which install it i
 5. **The run.** It starts `hyperdrop-run.sh` detached, so a dropped connection does not stop the
    install, and reads the provisioner's log and exit status from files in that directory until
    it ends. As root the settings are environment assignments in the 0600 run file; as another
-   user they are written to a 0600 file that `sudo -n sh -c` reads, which is then deleted. They
+   user they are written to a 0600 file that the root shell under `sudo -n sh -c` reads. They
    never appear on a command line, where another user of the box could see them in the process
-   list. When the run is over, Server Management removes `/tmp/hyperdrop-install`.
+   list. The run file's first command deletes the run file itself, and the root shell deletes
+   the settings file as soon as it has read it, so while the provisioner runs, and however the
+   run ends, no file in that directory holds the password.
+6. **Afterwards.** After an install that succeeded, Server Management removes
+   `/tmp/hyperdrop-install`. After one that failed, was cancelled, or lost its connection for
+   good, the directory stays, with the provisioner's log, the copy of `provision.sh` and
+   possibly the uploaded server; the next install reuses it.
 
 The settings are the ones documented at the top of `provision.sh`: the admin's username and
 first password, the domain, the public address, whether the server updates itself, and the
@@ -128,8 +137,12 @@ embeds. It needs systemd and installs no package. On the box it:
 - enables and starts the units, then waits for the server's `/api/health` to answer on the
   box's own loopback address. When it does not, it puts the previous binary and unit back.
 
-It does not open or change a firewall, call `apt`, `dnf` or any package manager, change
-`sysctl`, `sudoers` or cron, or touch any file outside the paths above. Run again on a box that
+It does not open or change a firewall, call `apt`, `dnf` or any package manager, or change
+`sysctl`, `sudoers` or cron, and it leaves no file outside the paths above. To learn what the
+box allows, it also creates and at once deletes an empty test file in `/etc/systemd/system`,
+`/usr/local/bin`, `/usr/local/lib/hyperdrop` and the data directory, runs one short-lived
+systemd unit that tests the updater's sandbox, and on a system with SELinux gives the binary
+its label (`restorecon`). Run again on a box that
 has HyperDrop, it updates the binary and the units and keeps the data and the accounts; an
 existing admin's password is left alone unless you choose, in the window, to set a new one.
 
@@ -137,7 +150,7 @@ existing admin's password is left alone unless you choose, in the window, to set
 
 The first admin's password is 22 random characters from `crypto/rand`
 (`core/randpass`, `Admin`). It is made on your computer and kept in memory. It reaches the box
-inside the 0600 run file described above, which the provisioner deletes.
+inside the 0600 run file described above, which deletes itself before the provisioner starts.
 
 When the server is up, Server Management signs in to it once with that password
 (`POST /api/auth/login`, `servermanagement/native/session.go`) to finish the setup, then signs
@@ -166,8 +179,10 @@ API (`PUT /api/ddns`), not by Server Management.
 
 ## Remove
 
-`core/provision/uninstall.go`, after you confirm in the window by typing the host
-(`servermanagement/jobs/run_remove.go`). It uploads `provision.sh` again and runs it with
+`core/provision/uninstall.go`. From the window, or started by an AI agent, it waits for you to
+confirm in the window by typing the host (`servermanagement/jobs/run_remove.go`); on the command
+line, `remove` runs only with `--confirm` and the host typed again
+(`servermanagement/cli/remove.go`). It uploads `provision.sh` again and runs it with
 `HYPERDROP_UNINSTALL=1`. That stops and disables the units and deletes them, deletes
 `/usr/local/bin/hyperdrop-server`, the updater under `/usr/local/lib/hyperdrop` and
 `/etc/hyperdrop`, and removes the swap file only when `/etc/fstab` carries HyperDrop's own line
@@ -180,7 +195,10 @@ remove `/var/lib/hyperdrop` and the user. It does not touch DNS.
 ## Account rescue and the second factor
 
 For when no administrator can sign in. Both act on the box as the `hyperdrop` user, through the
-server's own commands, and both need your confirmation in the window.
+server's own commands. From the window, or started by an AI agent, both wait for your
+confirmation in the window. On the command line the command you type is the confirmation:
+`reset-2fa --account <name>` and `rescue --account <name> --set-password` (the new password is
+typed at a prompt, never passed as an argument) run as given.
 
 - **Reset a second factor** (`core/provision/reset2fa.go`): stops the service, runs
   `hyperdrop-server reset2fa <account>`, starts the service.
@@ -230,17 +248,24 @@ Linux.
   one-time token of that job's window (`servermanagement/jobs/record.go`).
 - `update-check.json` and `mcp-clients.json`: when it last looked for an update, and which AI
   agents you connected.
+- `busy.lock`, `busy/` and the lock files in `jobs/`: which job is running, so two do not act
+  on one box at once (`servermanagement/jobs/busy.go`, `lock.go`).
 
-Outside that directory it writes only what you ask for: **Connect my agent** adds Server
-Management to that agent's own MCP configuration, through the agent's command line or its
-configuration file (`core/agents`). On Windows it also registers the
-`hyperdrop-server-management://` link for your user, in the per-user registry
-(`servermanagement/scheme`), so the HyperDrop app can open it.
+Outside that directory:
+
+- **Connect my agent** adds Server Management to that agent's own MCP configuration, through
+  the agent's command line or its configuration file (`core/agents`), when you ask for it.
+- On Windows it registers the `hyperdrop-server-management://` link for your user, in the
+  per-user registry (`servermanagement/scheme`), so the HyperDrop app can open it.
+- The system web view that draws the window (WebView2, WebKitGTK, WKWebView) keeps its own
+  profile and cache where that system puts them; on Windows that is
+  `%LOCALAPPDATA%\HyperDrop Server Management\WebView2` (`servermanagement/window`).
 
 The window is a page served by Server Management itself on `127.0.0.1`, on a port of its own
 (`servermanagement/serve`). It answers only a browser that presents the one-time token it was
 opened with, refuses requests from any other origin, and on macOS and Linux closes a connection
-from another user of the computer unread (`core/loopbackpeer`).
+from another user of the computer unread (`core/loopbackpeer`); on Windows the token and the
+origin check are the protection.
 
 ## With an AI agent
 

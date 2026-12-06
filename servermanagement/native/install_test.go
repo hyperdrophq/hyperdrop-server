@@ -980,17 +980,17 @@ func TestUninstallRemovesTheRow(t *testing.T) {
 	}
 }
 
-// A list write that fails (a read-only directory) never fails the SSH job;
-// it is reported on the event stream instead.
+// A list write that fails (the list's folder cannot be made: a file is in
+// its way, which stops root too) never fails the SSH job; it is reported on
+// the event stream instead.
 func TestAListWriteFailureDoesNotFailUninstall(t *testing.T) {
 	d := &dialer{s: &session{lines: []string{"HYPERDROP-DONE"}}}
 	a := withDialer(t, d)
-	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o500); err != nil {
+	blocked := filepath.Join(t.TempDir(), "sub")
+	if err := os.WriteFile(blocked, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.Chmod(dir, 0o700) })
-	a.Servers.Path = filepath.Join(dir, "sub", "servers.json")
+	a.Servers.Path = filepath.Join(blocked, "servers.json")
 	var events []flow.Event
 	f := flow.ConnectForm{Host: "203.0.113.9", Port: 22, User: "root", Auth: "agent"}
 	if err := a.Uninstall(context.Background(), f, false, func(e flow.Event) { events = append(events, e) }); err != nil {

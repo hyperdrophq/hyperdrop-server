@@ -122,6 +122,11 @@ program's SHA-256 under the Server Management release keys in `core/serversig`
 (`ManagementKeys`). The three things compared are the program built from the tag, the program
 taken out of the download, and the program that signature names.
 
+Nothing else in a download is compared: not the README, not a package's control data. The
+packages carry no install scripts (`servermanagement/linux/nfpm.yaml`), and the reader refuses a
+package that names the program's path twice or makes it anything but a regular file, so the
+program read is the one the package installs.
+
 **The Mac app can be built from this source but not compared byte for byte with the download: it
 links C code for its window and carries Apple's signature and notarization.** Only its publisher
 can make those bytes. What you can do on a Mac is build the app yourself
@@ -148,9 +153,12 @@ servermanagement/verify-release.sh <version>-<build>
 It builds the seven programs, downloads each release file and its program signature, and prints
 for each target the SHA-256 of the program built here and of the one inside the published file,
 then one line per target: `same bytes`, `DIFFERENT`, or `SIGNATURE INVALID` (the bytes match but
-the published signature does not verify under the release keys). It exits 0 only when every
-target is the same bytes under a valid signature. Name targets after the release to check only
-some (`servermanagement/verify-release.sh <version>-<build> linux-amd64-deb`).
+the published signature does not verify under the release keys). Name targets after the release
+to check only some (`servermanagement/verify-release.sh <version>-<build> linux-amd64-deb`); it
+then ends with `not checked` for each target left out, and always for the Mac app. It exits 0
+only when every target asked for is the same bytes under a valid signature, 1 when one is not
+or the release publishes no program signatures, and 3 when a file could not be fetched, which
+says nothing about the release.
 
 ### Check the copy you already have
 
