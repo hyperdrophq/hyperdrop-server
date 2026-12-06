@@ -20,7 +20,7 @@ func readyLogin(t *testing.T) (*DB, LoginProvider) {
 	if _, err := db.SetProviderEnabled(p.ID, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "anna"}, false, loginNow); err != nil {
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "anna"}, false, false, loginNow); err != nil {
 		t.Fatal(err)
 	}
 	return db, p
@@ -97,7 +97,7 @@ func TestProviderMintRefusesAChangedAccount(t *testing.T) {
 				t.Fatal(err)
 			}
 			mustUser(t, db, "bob")
-			if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "bob"}, false, loginNow); err != nil {
+			if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "bob"}, false, false, loginNow); err != nil {
 				t.Fatal(err)
 			}
 		}, ErrNoSuchIdentity},
@@ -170,7 +170,7 @@ func TestProviderMintNeverTrims(t *testing.T) {
 
 func TestProviderMintAdmitsAnAdmin(t *testing.T) {
 	db, p := readyLogin(t)
-	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U9", Username: "root"}, true, loginNow); err != nil {
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U9", Username: "root"}, true, false, loginNow); err != nil {
 		t.Fatal(err)
 	}
 	u, raw, err := db.MintProviderSignInAs(ProviderSignIn{Username: "root", ProviderID: p.ID, Subject: "U9", Label: "Admin's Mac", Platform: "macos"}, loginNow)
@@ -286,7 +286,7 @@ func TestProviderMintNeedsThePassedFactor(t *testing.T) {
 	}
 	// The factor passed admits an account without one as well.
 	mustUser(t, db, "bob")
-	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U2", Username: "bob"}, false, loginNow); err != nil {
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U2", Username: "bob"}, false, false, loginNow); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := db.MintProviderSignInAs(ProviderSignIn{Username: "bob", ProviderID: p.ID, Subject: "U2", Label: "MacBook",

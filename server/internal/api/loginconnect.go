@@ -22,7 +22,9 @@ import (
 // session cookie on that navigation, so the stored start, not a cookie, says
 // who is connecting. A non-administrator bound to a login that is on holds
 // the password marker; an administrator keeps the password. Binding keeps the account's
-// tokens and sessions. No state, code or token is ever logged.
+// tokens and sessions signed in; when it drops the password at a login whose
+// sign-ins end on a schedule, it gives each of them an end
+// (metadb.BindIdentity). No state, code or token is ever logged.
 
 // linkSubjectMax bounds the subject an admin names for a link.
 const linkSubjectMax = 256
@@ -49,7 +51,9 @@ func (h *handler) identityTaken(p metadb.LoginProvider, subject, username string
 // person at p. Binding the person the account is already bound to changes
 // nothing. The password gives way to the marker unless the account is an
 // administrator or the login is off (metadb.BindIdentity); the connect's
-// route had the person confirm it. Every connect follows the directory calling the person a member, so a
+// route had the person confirm it. When it does and the login's sign-ins
+// end on a schedule (limited), every sign-in the account already holds is
+// given an end in the binding's transaction. Every connect follows the directory calling the person a member, so a
 // new binding carries that answer, given at answered (memberAnswer).
 func (h *handler) bindConnect(username string, p metadb.LoginProvider, id metadb.Identity, answered, now time.Time) error {
 	u, err := h.db.User(username)
@@ -63,7 +67,7 @@ func (h *handler) bindConnect(username string, p metadb.LoginProvider, id metadb
 		return rf
 	}
 	id.ProviderID, id.Username = p.ID, u.Username
-	switch err := h.db.BindIdentity(memberAnswer(id, answered), true, now); {
+	switch err := h.db.BindIdentity(memberAnswer(id, answered), true, h.limited(p), now); {
 	case errors.Is(err, metadb.ErrIdentityTaken):
 		return h.identityTaken(p, id.Subject, u.Username)
 	case errors.Is(err, metadb.ErrInactive), errors.Is(err, metadb.ErrSignInOff):
@@ -352,7 +356,7 @@ func (h *handler) linkUser(w http.ResponseWriter, r *http.Request) {
 		called = m.DisplayName
 	}
 	err = h.db.BindIdentity(memberAnswer(metadb.Identity{ProviderID: p.ID, Subject: req.Subject, Username: target.Username,
-		Email: m.Email, DisplayName: called}, time.Now()), true, time.Now())
+		Email: m.Email, DisplayName: called}, time.Now()), true, h.limited(p), time.Now())
 	switch {
 	case errors.Is(err, metadb.ErrIdentityTaken):
 		err = h.identityTaken(p, req.Subject, target.Username)

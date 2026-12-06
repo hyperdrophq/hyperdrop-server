@@ -40,7 +40,7 @@ func newShareRig(t *testing.T) *shareRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.BindIdentity(metadb.Identity{ProviderID: login.ID, Subject: "U1", Username: "alice", DisplayName: "Anna"}, false, now); err != nil {
+	if err := db.BindIdentity(metadb.Identity{ProviderID: login.ID, Subject: "U1", Username: "alice", DisplayName: "Anna"}, false, false, now); err != nil {
 		t.Fatal(err)
 	}
 	g, err := db.CreateGroup("Design", metadb.DefaultAdminName, now)

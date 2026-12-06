@@ -281,7 +281,8 @@ func TestAParkedConnectOfAPersonBoundElsewhereIsRefused(t *testing.T) {
 	landsOn(t, rec, "/app/sign-in?step=choose")
 	s.post(t, "/api/web/login/choose", cookie, `{"create":false}`)
 	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: anna.ID, Username: metadb.DefaultAdminName},
-		false, time.Now()); err != nil {
+		false, false,
+		time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	session := s.f.signIn(t, false)
@@ -511,7 +512,7 @@ func TestAdminLinkRefusesAMalformedRequest(t *testing.T) {
 
 func TestUnlinkLeavesANonAdminWithoutAWayIn(t *testing.T) {
 	s := newSlackFlow(t, false)
-	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: anna.ID, Username: "alice"}, true, time.Now()); err != nil {
+	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: anna.ID, Username: "alice"}, true, false, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if rec := doReq(t, s.f.h, "DELETE", "/api/users/alice/identities/another", testToken, ""); rec.Code != http.StatusNotFound {
@@ -554,7 +555,7 @@ func TestUnlinkLeavesANonAdminWithoutAWayIn(t *testing.T) {
 
 func TestUnlinkFromTheWebNeedsElevation(t *testing.T) {
 	s := newSlackFlow(t, false)
-	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: anna.ID, Username: "alice"}, true, time.Now()); err != nil {
+	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: anna.ID, Username: "alice"}, true, false, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	session := s.f.signInAs(t, metadb.DefaultAdminName, testAdminPassword)
@@ -682,7 +683,7 @@ func TestAPlainConnectAsksForThePassword(t *testing.T) {
 func TestAPlainConnectOfAnAccountWithoutAPasswordIsRefused(t *testing.T) {
 	s := newSlackFlow(t, false)
 	session := s.f.signIn(t, false)
-	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: anna.ID, Username: "alice"}, true, time.Now()); err != nil {
+	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: anna.ID, Username: "alice"}, true, false, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	rec := s.f.req(t, "POST", connectPath(s.id), session, aliceConnect)
@@ -779,7 +780,7 @@ func TestAParkedConnectFromAnOlderSessionIsExpired(t *testing.T) {
 func TestAPhoneApprovedSignInChecksMembership(t *testing.T) {
 	s := newSlackFlow(t, false)
 	f := s.f
-	if err := f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: anna.ID, Username: "alice"}, true, time.Now()); err != nil {
+	if err := f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: anna.ID, Username: "alice"}, true, false, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	approved := func() webSignInOut {
@@ -830,7 +831,7 @@ func TestAPhoneApprovedSignInChecksMembership(t *testing.T) {
 func TestAPhoneApprovedSignInAsksNoDirectoryAboutAnAdministrator(t *testing.T) {
 	s := newSlackFlow(t, false)
 	f := s.f
-	if err := f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: boss.ID, Username: metadb.DefaultAdminName}, false, time.Now()); err != nil {
+	if err := f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: boss.ID, Username: metadb.DefaultAdminName}, false, false, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	poll := func() *httptest.ResponseRecorder {

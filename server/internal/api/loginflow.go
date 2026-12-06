@@ -831,7 +831,7 @@ func (h *handler) finishSignIn(w http.ResponseWriter, r *http.Request, st metadb
 		default:
 			h.signInMeter.spend(u.Username)
 			clearLoginCookie(w)
-			h.setWebSession(w, u, raw, st.Keep, now)
+			h.setWebSession(w, u, raw, now)
 			toWebClient(w, r, "/")
 			return nil
 		}
@@ -901,7 +901,7 @@ func (h *handler) signInBound(w http.ResponseWriter, r *http.Request, st metadb.
 	}
 	h.signInMeter.spend(name)
 	clearLoginCookie(w)
-	h.setWebSession(w, u, raw, st.Keep, now)
+	h.setWebSession(w, u, raw, now)
 	toWebClient(w, r, "/")
 	return nil
 }
@@ -1027,7 +1027,7 @@ func (h *handler) loginChoose(w http.ResponseWriter, r *http.Request) {
 	}
 	h.signInMeter.spend(u.Username)
 	clearLoginCookie(w)
-	h.writeWebSession(w, u, session, st.Keep, now)
+	h.writeWebSession(w, u, session, now)
 }
 
 // loginCode is POST /api/web/login/code {"totp"}, the second factor of a
@@ -1143,5 +1143,5 @@ func (h *handler) loginCode(w http.ResponseWriter, r *http.Request) {
 	att.succeeded(name)
 	h.signInMeter.spend(name)
 	clearLoginCookie(w)
-	h.writeWebSession(w, u, session, st.Keep, now)
+	h.writeWebSession(w, u, session, now)
 }

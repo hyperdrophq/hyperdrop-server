@@ -8,7 +8,8 @@ import (
 
 // A sign-in a company login with no directory to ask vouched for ends on a
 // schedule, since nothing else would notice the person left. Whether a
-// sign-in is limited is decided when it is minted and written on its row:
+// sign-in is limited is decided when it is minted, or when its account is
+// bound to such a login, and written on its row:
 //
 //   - a device token ends LimitedDeviceFor after its mint (expires_at; a
 //     device token with none never ends);
@@ -18,7 +19,10 @@ import (
 //     too, and its ordinary, shorter limits for a public one;
 //   - a sign-in another one approved (a computer or a browser a phone
 //     approved, a phone added through a device link) ends no later than its
-//     approver (approverEnd), and a web session so approved is limited.
+//     approver (approverEnd), and a web session so approved is limited;
+//   - an account whose password a bind replaces with the marker at a login
+//     whose sign-ins are limited has every sign-in it already holds given
+//     an end counted from the bind (limitSignInsTx).
 //
 // An ended device token is absent to every lookup and deleted by the
 // bearer lookup that finds it and by PruneEndedTokens.
@@ -86,6 +90,32 @@ func setDeviceEnd(tx *sql.Tx, id string, end *time.Time) error {
 	}
 	_, err := tx.Exec(`UPDATE tokens SET expires_at = ? WHERE id = ?`, toNS(*end), id)
 	return err
+}
+
+// limitSignInsTx gives every sign-in of the account name an end counted
+// from now, never later than the end it has: a device token (kind NULL, the
+// only kind besides 'web') ends no later than now + LimitedDeviceFor; a web
+// session (kind 'web') is marked limited and ends no later than now +
+// LimitedWebFor, and a kept one, idle from then on by the limited rule,
+// no later than now + LimitedWebIdle unless used. A public session keeps
+// its own, shorter limits. Runs inside tx.
+func limitSignInsTx(tx *sql.Tx, name string, now time.Time) error {
+	if _, err := tx.Exec(`UPDATE tokens SET expires_at = CASE WHEN expires_at IS NULL OR expires_at > ?2 THEN ?2 ELSE expires_at END
+		WHERE username = ?1 AND kind IS NULL`, name, toNS(now.Add(LimitedDeviceFor))); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`UPDATE tokens SET limited = 1,
+		expires_at = CASE WHEN expires_at IS NULL OR expires_at > ?2 THEN ?2 ELSE expires_at END,
+		idle_until = CASE WHEN coalesce(keep, 0) = 1 AND (idle_until IS NULL OR idle_until > ?3) THEN ?3 ELSE idle_until END
+		WHERE username = ?1 AND kind = ?4`, name, toNS(now.Add(LimitedWebFor)), toNS(now.Add(LimitedWebIdle)), TokenKindWeb)
+	return err
+}
+
+// WebSessionIdle is how long a web session lives without a use: kept or
+// public, limited or not (webLimits).
+func WebSessionIdle(keep, limited bool) time.Duration {
+	idle, _, _ := webLimits(keep, limited)
+	return idle
 }
 
 // tokenRenewAt is the end a token row's list entry names: a device token's

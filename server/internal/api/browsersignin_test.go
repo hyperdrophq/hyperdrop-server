@@ -730,7 +730,7 @@ func TestAPollAtTheDeviceLimitIsTooManyDevices(t *testing.T) {
 
 func TestAnAdminSignsInThroughTheBrowserLane(t *testing.T) {
 	s := boundSlackFlow(t)
-	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: boss.ID, Username: metadb.DefaultAdminName}, false, time.Now()); err != nil {
+	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: boss.ID, Username: metadb.DefaultAdminName}, false, false, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	req := newBrowserSignIn(t, s, loopbackReturn)

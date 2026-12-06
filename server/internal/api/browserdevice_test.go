@@ -490,7 +490,7 @@ func TestACodeRequestNeverSignsInAnAdmin(t *testing.T) {
 	}
 
 	// alice keeps her password, so she can be made an administrator.
-	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: anna.ID, Username: "alice"}, false, time.Now()); err != nil {
+	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: anna.ID, Username: "alice"}, false, false, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	req = newBrowserSignIn(t, s, codeReturn)

@@ -470,7 +470,8 @@ func adminBound(t *testing.T, s slackFlow) (string, []string) {
 	t.Helper()
 	secret, recovery := enableTOTP(t, s.f.h, testToken, testAdminPassword)
 	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: boss.ID, Username: metadb.DefaultAdminName},
-		false, time.Now()); err != nil {
+		false, false,
+		time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	return secret, recovery
@@ -482,7 +483,8 @@ func aliceBound(t *testing.T, s slackFlow) string {
 	t.Helper()
 	secret, _ := enableTOTP(t, s.f.h, s.f.aliceDevice, "alice-pw")
 	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: anna.ID, Username: "alice"},
-		false, time.Now()); err != nil {
+		false, false,
+		time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	return secret
@@ -649,7 +651,7 @@ func TestNoAccessSaysWhichReason(t *testing.T) {
 	rec, _ := s.signIn(t, bob.ID, false)
 	landsOn(t, rec, "/app/sign-in?login=no-access&reason=not-picked")
 
-	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: anna.ID, Username: "alice"}, false, time.Now()); err != nil {
+	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: anna.ID, Username: "alice"}, false, false, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	off := true

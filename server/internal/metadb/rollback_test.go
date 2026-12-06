@@ -1322,7 +1322,7 @@ func TestThePreviousReleaseServesProviderSignIns(t *testing.T) {
 	if _, err := db.SetProviderEnabled(p.ID, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "anna"}, false, loginNow); err != nil {
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "anna"}, false, false, loginNow); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.MintToken("anna", "phone"); err != nil {
@@ -1452,7 +1452,7 @@ func TestThePreviousReleaseListsLimitedSignIns(t *testing.T) {
 	if _, err := db.SetProviderEnabled(p.ID, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "anna"}, false, loginNow); err != nil {
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "anna"}, false, false, loginNow); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now()
@@ -1580,7 +1580,7 @@ func TestThePreviousReleaseServesSyncState(t *testing.T) {
 	if _, err := db.StartSync(p.ID, loginNow.Add(2*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U-alice", Username: "alice"}, false, loginNow); err != nil {
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U-alice", Username: "alice"}, false, false, loginNow); err != nil {
 		t.Fatal(err)
 	}
 	signedIn := time.Now()

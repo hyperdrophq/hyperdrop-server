@@ -79,7 +79,7 @@ func TestTwoAccountsSeeEachOtherThroughAnEnabledGroup(t *testing.T) {
 func TestAnUnseenPersonAndAnUnknownNameAnswerAlike(t *testing.T) {
 	db := teamsServer(t, false)
 	mustGroup(t, db, "Design", "alice", "carol")
-	if err := db.BindIdentity(Identity{ProviderID: newProvider(t, db).ID, Subject: "U1", Username: "carol", DisplayName: "Carol Ann"}, false, loginNow); err != nil {
+	if err := db.BindIdentity(Identity{ProviderID: newProvider(t, db).ID, Subject: "U1", Username: "carol", DisplayName: "Carol Ann"}, false, false, loginNow); err != nil {
 		t.Fatal(err)
 	}
 	alice := mustUserRow(t, db, "alice")
@@ -117,7 +117,7 @@ func TestPeopleSearchListsOnlyWhatTheViewerSees(t *testing.T) {
 	if err := db.AddGroupMember(design.ID, "dave", "root", at); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.BindIdentity(Identity{ProviderID: newProvider(t, db).ID, Subject: "U1", Username: "carol", DisplayName: "Zoë Carter"}, false, loginNow); err != nil {
+	if err := db.BindIdentity(Identity{ProviderID: newProvider(t, db).ID, Subject: "U1", Username: "carol", DisplayName: "Zoë Carter"}, false, false, loginNow); err != nil {
 		t.Fatal(err)
 	}
 	yes := true

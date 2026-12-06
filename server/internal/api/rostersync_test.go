@@ -824,7 +824,7 @@ func TestTheRecheckCountsWhatItEnded(t *testing.T) {
 func TestTheRecheckAsksAboutAnAdministratorOnlyWithALoginSession(t *testing.T) {
 	s := newSlackFlow(t, false)
 	f := s.f
-	if err := f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: boss.ID, Username: metadb.DefaultAdminName}, false, time.Now()); err != nil {
+	if err := f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: boss.ID, Username: metadb.DefaultAdminName}, false, false, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	gone := boss
@@ -856,7 +856,7 @@ func TestTheSyncKeepsAnAdministratorsPasswordSessions(t *testing.T) {
 	s, _ := syncFlow(t)
 	f := s.f
 	bindTo(t, f, s.id, "alice", anna.ID)
-	if err := f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: "U8", Username: metadb.DefaultAdminName}, false, time.Now()); err != nil {
+	if err := f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: "U8", Username: metadb.DefaultAdminName}, false, false, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now()

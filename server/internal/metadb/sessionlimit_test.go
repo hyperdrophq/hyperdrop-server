@@ -2,6 +2,7 @@ package metadb
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 )
@@ -260,5 +261,129 @@ func TestPruneEndedTokens(t *testing.T) {
 	}
 	if n, err := db.PruneWebSessions(at); err != nil || n != 1 {
 		t.Fatalf("PruneWebSessions = %d, %v", n, err)
+	}
+}
+
+// signInRows is every sign-in row of name as stored: id, kind, ends and the
+// limited mark.
+func signInRows(t *testing.T, db *DB, name string) []string {
+	t.Helper()
+	r, err := db.w.Query(`SELECT quote(id)||quote(kind)||quote(expires_at)||quote(idle_until)||quote(limited)||quote(keep)
+		FROM tokens WHERE username = ? ORDER BY id`, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	var out []string
+	for r.Next() {
+		var s string
+		if err := r.Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, s)
+	}
+	if len(out) == 0 {
+		t.Fatalf("%s holds no sign-ins", name)
+	}
+	return out
+}
+
+// A bind that drops a non-administrator's password at a limited login gives
+// every sign-in the account already holds an end counted from the bind,
+// never a later one than it had; a bind that keeps the password, or at a
+// login that is not limited, changes none of them.
+func TestABindStampsTheAccountsSignIns(t *testing.T) {
+	db, p := readyLogin(t)
+	t0 := loginNow
+	t1 := t0.Add(2 * time.Hour)
+	held := func(name string) (device, sooner, keptUsed, keptIdle, public string) {
+		t.Helper()
+		mustUser(t, db, name)
+		var err error
+		if device, err = db.MintTokenCreatedAt(name, "Mac", t0); err != nil {
+			t.Fatal(err)
+		}
+		if sooner, err = db.MintTokenCreatedAt(name, "iPhone", t0); err != nil {
+			t.Fatal(err)
+		}
+		execRaw(t, db, `UPDATE tokens SET expires_at = ? WHERE sha256 = ?`, toNS(t1.Add(24*time.Hour)), TokenHash(sooner))
+		if keptUsed, err = db.MintWebSession(name, "Kept", true, t0); err != nil {
+			t.Fatal(err)
+		}
+		if keptIdle, err = db.MintWebSession(name, "Kept idle", true, t0); err != nil {
+			t.Fatal(err)
+		}
+		if public, err = db.MintWebSession(name, "Public", false, t1.Add(-time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+
+	device, sooner, keptUsed, keptIdle, public := held("carl")
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U2", Username: "carl"}, true, true, t1); err != nil {
+		t.Fatal(err)
+	}
+	carl := func(hash string) Token {
+		t.Helper()
+		u, err := db.User("carl")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tokenNamedIn(t, u, hash)
+	}
+	deviceEnd, soonerEnd, webEnd := t1.Add(LimitedDeviceFor), t1.Add(24*time.Hour), t1.Add(LimitedWebFor)
+	wantRenewAt(t, "the device token", carl(TokenHash(device)), &deviceEnd)
+	wantRenewAt(t, "a token ending sooner", carl(TokenHash(sooner)), &soonerEnd)
+	if tok := carl(WebSessionHash(keptUsed)); !tok.Limited || !tok.ExpiresAt.Equal(webEnd) || !tok.IdleUntil.Equal(t1.Add(LimitedWebIdle)) {
+		t.Fatalf("the kept session after the bind: limited %v, expires %v, idle until %v", tok.Limited, tok.ExpiresAt, tok.IdleUntil)
+	}
+	publicEnd := t1.Add(-time.Minute).Add(WebAbsolute)
+	if tok := carl(WebSessionHash(public)); !tok.Limited || !tok.ExpiresAt.Equal(publicEnd) ||
+		!tok.IdleUntil.Equal(t1.Add(-time.Minute).Add(WebIdle)) {
+		t.Fatalf("the public session after the bind: limited %v, expires %v, idle until %v", tok.Limited, tok.ExpiresAt, tok.IdleUntil)
+	}
+
+	if u, err := db.userByToken(device, ClientInfo{}, deviceEnd.Add(-time.Second)); err != nil || u.Username != "carl" {
+		t.Fatalf("the device token a second before its end = %q, %v", u.Username, err)
+	}
+	if _, err := db.userByToken(device, ClientInfo{}, deviceEnd); !errors.Is(err, ErrBadCredentials) {
+		t.Fatalf("the device token at its end = %v, want ErrBadCredentials", err)
+	}
+	for at := t1.Add(23 * time.Hour); at.Before(webEnd); at = at.Add(23 * time.Hour) {
+		if _, _, err := db.UserByWebSession(keptUsed, ClientInfo{}, at, true); err != nil {
+			t.Fatalf("the kept session used %v after the bind: %v", at.Sub(t1), err)
+		}
+	}
+	if _, _, err := db.UserByWebSession(keptUsed, ClientInfo{}, webEnd, true); !errors.Is(err, ErrBadCredentials) {
+		t.Fatalf("the kept session 7 days after the bind = %v, want ErrBadCredentials", err)
+	}
+	if _, _, err := db.UserByWebSession(keptIdle, ClientInfo{}, t1.Add(LimitedWebIdle-time.Second), false); err != nil {
+		t.Fatalf("the idle kept session a second before 24 hours: %v", err)
+	}
+	if _, _, err := db.UserByWebSession(keptIdle, ClientInfo{}, t1.Add(LimitedWebIdle), false); !errors.Is(err, ErrBadCredentials) {
+		t.Fatalf("the kept session 24 hours idle after the bind = %v, want ErrBadCredentials", err)
+	}
+
+	for _, c := range []struct {
+		name          string
+		drop, limited bool
+		role          string
+	}{
+		{"dave", true, false, RoleUser},
+		{"erin", false, true, RoleUser},
+		{"fred", true, true, RoleAdmin},
+	} {
+		held(c.name)
+		if c.role == RoleAdmin {
+			execRaw(t, db, `UPDATE users SET role = ? WHERE username = ?`, RoleAdmin, c.name)
+		}
+		before := signInRows(t, db, c.name)
+		if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "S-" + c.name, Username: c.name}, c.drop, c.limited, t1); err != nil {
+			t.Fatal(err)
+		}
+		if after := signInRows(t, db, c.name); !slices.Equal(before, after) {
+			t.Fatalf("%s (drop %v, limited %v, %s): the bind changed the sign-ins:\n before %q\n after  %q",
+				c.name, c.drop, c.limited, c.role, before, after)
+		}
 	}
 }
