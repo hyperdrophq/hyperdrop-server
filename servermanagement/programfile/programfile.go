@@ -29,6 +29,9 @@ const packagedPath = "usr/bin/" + Name
 // MaxProgram bounds the program Extract answers; a real one is about 15 MB.
 const MaxProgram = 256 << 20
 
+// maxFiles bounds the entries Files answers; a real download holds under 20.
+const maxFiles = 4096
+
 // Extract answers the program inside archive, read by the kind its name
 // ends in: .zip (the entry Name or Name.exe at the top), .deb or .rpm (the
 // file installed as /usr/bin/hyperdrop-server-management).
@@ -43,6 +46,53 @@ func Extract(name string, archive []byte) ([]byte, error) {
 		return fromRPM(base, archive)
 	}
 	return nil, fmt.Errorf("%s is neither a .zip, a .deb nor an .rpm: no program to read", base)
+}
+
+// Files answers the path of every regular file archive holds, in the
+// archive's order and without a leading "./" or "/": a zip's entries, or the
+// files a .deb or an .rpm installs.
+func Files(name string, archive []byte) ([]string, error) {
+	base := path.Base(strings.ReplaceAll(name, `\`, "/"))
+	var files []string
+	add := func(entry string, _ io.Reader) (bool, error) {
+		if len(files) == maxFiles {
+			return false, fmt.Errorf("%s holds over %d files", base, maxFiles)
+		}
+		files = append(files, cleanPath(entry))
+		return false, nil
+	}
+	var err error
+	switch {
+	case strings.HasSuffix(base, ".zip"):
+		var zr *zip.Reader
+		if zr, err = zip.NewReader(bytes.NewReader(archive), int64(len(archive))); err != nil {
+			return nil, fmt.Errorf("%s is not a zip: %w", base, err)
+		}
+		for _, f := range zr.File {
+			if !f.Mode().IsRegular() {
+				continue
+			}
+			if _, err = add(f.Name, nil); err != nil {
+				break
+			}
+		}
+	case strings.HasSuffix(base, ".deb"):
+		err = debEntries(base, archive, add)
+	case strings.HasSuffix(base, ".rpm"):
+		err = rpmEntries(base, archive, add)
+	default:
+		err = fmt.Errorf("%s is neither a .zip, a .deb nor an .rpm: no files to list", base)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return files, nil
+}
+
+// cleanPath is a package entry's name as dpkg and rpm write it ("./usr/…",
+// "/usr/…" or "usr/…") without the leading "./" or "/".
+func cleanPath(name string) string {
+	return strings.TrimPrefix(strings.TrimPrefix(name, "."), "/")
 }
 
 func readBounded(base string, r io.Reader) ([]byte, error) {
@@ -82,10 +132,37 @@ func fromZip(base string, archive []byte) ([]byte, error) {
 	return readBounded(base, rc)
 }
 
-// isProgramPath reports whether a package entry is the installed program;
-// dpkg and rpm write it as "./usr/bin/…", "/usr/bin/…" or "usr/bin/…".
-func isProgramPath(name string) bool {
-	return strings.TrimPrefix(strings.TrimPrefix(name, "."), "/") == packagedPath
+// visit is called with each regular file of a package, its name as the
+// package writes it and its bytes; it answers true to stop the walk.
+type visit func(name string, body io.Reader) (stop bool, err error)
+
+// programOf walks a package with entries and answers the installed program.
+func programOf(base string, archive []byte, entries func(string, []byte, visit) error) ([]byte, error) {
+	var program []byte
+	found := false
+	err := entries(base, archive, func(name string, body io.Reader) (bool, error) {
+		if cleanPath(name) != packagedPath {
+			return false, nil
+		}
+		b, err := readBounded(base, body)
+		program, found = b, err == nil
+		return true, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, fmt.Errorf("%s holds no %s", base, packagedPath)
+	}
+	return program, nil
+}
+
+func fromDeb(base string, archive []byte) ([]byte, error) {
+	return programOf(base, archive, debEntries)
+}
+
+func fromRPM(base string, archive []byte) ([]byte, error) {
+	return programOf(base, archive, rpmEntries)
 }
 
 // gunzip opens a gzip stream, and names any other compression by what
@@ -103,21 +180,21 @@ func gunzip(base, what string, data []byte) (io.Reader, error) {
 
 const arMagic = "!<arch>\n"
 
-// fromDeb reads a .deb: an ar archive whose data.tar.gz member holds the
+// debEntries walks a .deb: an ar archive whose data.tar.gz member holds the
 // installed files.
-func fromDeb(base string, archive []byte) ([]byte, error) {
+func debEntries(base string, archive []byte, fn visit) error {
 	if !bytes.HasPrefix(archive, []byte(arMagic)) {
-		return nil, fmt.Errorf("%s is not a .deb", base)
+		return fmt.Errorf("%s is not a .deb", base)
 	}
 	rest := archive[len(arMagic):]
 	for len(rest) > 0 {
 		if len(rest) < 60 || rest[58] != '`' || rest[59] != '\n' {
-			return nil, fmt.Errorf("%s: a damaged .deb member header", base)
+			return fmt.Errorf("%s: a damaged .deb member header", base)
 		}
 		member := strings.TrimRight(strings.TrimSpace(string(rest[:16])), "/")
 		size, err := strconv.Atoi(strings.TrimSpace(string(rest[48:58])))
 		if err != nil || size < 0 || size > len(rest)-60 {
-			return nil, fmt.Errorf("%s: the .deb ends inside its member %s", base, member)
+			return fmt.Errorf("%s: the .deb ends inside its member %s", base, member)
 		}
 		body := rest[60 : 60+size]
 		rest = rest[60+size:]
@@ -129,23 +206,26 @@ func fromDeb(base string, archive []byte) ([]byte, error) {
 		}
 		zr, err := gunzip(base, member, body)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		tr := tar.NewReader(zr)
 		for {
 			h, err := tr.Next()
 			if errors.Is(err, io.EOF) {
-				return nil, fmt.Errorf("%s holds no %s", base, packagedPath)
+				return nil
 			}
 			if err != nil {
-				return nil, fmt.Errorf("%s: %s: %w", base, member, err)
+				return fmt.Errorf("%s: %s: %w", base, member, err)
 			}
-			if h.Typeflag == tar.TypeReg && isProgramPath(h.Name) {
-				return readBounded(base, tr)
+			if h.Typeflag != tar.TypeReg {
+				continue
+			}
+			if stop, err := fn(h.Name, tr); stop || err != nil {
+				return err
 			}
 		}
 	}
-	return nil, fmt.Errorf("%s holds no data archive", base)
+	return fmt.Errorf("%s holds no data archive", base)
 }
 
 var rpmLeadMagic = []byte{0xed, 0xab, 0xee, 0xdb}
@@ -166,38 +246,38 @@ func rpmHeaderLen(b []byte) (int, bool) {
 	return int(n), true
 }
 
-// fromRPM reads an .rpm: a 96-byte lead, the signature header (padded to
+// rpmEntries walks an .rpm: a 96-byte lead, the signature header (padded to
 // eight bytes), the main header, then the installed files as a
 // gzip-compressed cpio archive.
-func fromRPM(base string, archive []byte) ([]byte, error) {
+func rpmEntries(base string, archive []byte, fn visit) error {
 	if len(archive) < 96 || !bytes.Equal(archive[:4], rpmLeadMagic) {
-		return nil, fmt.Errorf("%s is not an .rpm", base)
+		return fmt.Errorf("%s is not an .rpm", base)
 	}
 	rest := archive[96:]
 	n, ok := rpmHeaderLen(rest)
 	if !ok {
-		return nil, fmt.Errorf("%s: a damaged .rpm signature header", base)
+		return fmt.Errorf("%s: a damaged .rpm signature header", base)
 	}
 	n = (n + 7) &^ 7
 	if n > len(rest) {
-		return nil, fmt.Errorf("%s: the .rpm ends inside its signature header", base)
+		return fmt.Errorf("%s: the .rpm ends inside its signature header", base)
 	}
 	rest = rest[n:]
 	n, ok = rpmHeaderLen(rest)
 	if !ok {
-		return nil, fmt.Errorf("%s: a damaged .rpm header", base)
+		return fmt.Errorf("%s: a damaged .rpm header", base)
 	}
 	zr, err := gunzip(base, "the .rpm payload", rest[n:])
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return fromCpio(base, zr)
+	return cpioEntries(base, zr, fn)
 }
 
-// fromCpio walks a cpio archive in the "new ASCII" format rpm writes: a
+// cpioEntries walks a cpio archive in the "new ASCII" format rpm writes: a
 // 110-byte header of hex fields, the name, then the data, each padded to
 // four bytes.
-func fromCpio(base string, r io.Reader) ([]byte, error) {
+func cpioEntries(base string, r io.Reader, fn visit) error {
 	var off int64
 	skip := func(n int64) error {
 		m, err := io.CopyN(io.Discard, r, n)
@@ -208,11 +288,11 @@ func fromCpio(base string, r io.Reader) ([]byte, error) {
 	for {
 		var head [110]byte
 		if _, err := io.ReadFull(r, head[:]); err != nil {
-			return nil, fmt.Errorf("%s: the .rpm payload ends before its last entry: %w", base, err)
+			return fmt.Errorf("%s: the .rpm payload ends before its last entry: %w", base, err)
 		}
 		off += int64(len(head))
 		if magic := string(head[:6]); magic != "070701" && magic != "070702" {
-			return nil, fmt.Errorf("%s: the .rpm payload is not a cpio archive this reader opens", base)
+			return fmt.Errorf("%s: the .rpm payload is not a cpio archive this reader opens", base)
 		}
 		field := func(i int) (int64, error) {
 			return strconv.ParseInt(string(head[6+8*i:14+8*i]), 16, 64)
@@ -220,37 +300,38 @@ func fromCpio(base string, r io.Reader) ([]byte, error) {
 		mode, err1 := field(1)
 		size, err2 := field(6)
 		nameLen, err3 := field(11)
-		if err1 != nil || err2 != nil || err3 != nil || nameLen < 1 || nameLen > 4096 {
-			return nil, fmt.Errorf("%s: a damaged entry in the .rpm payload", base)
+		if err1 != nil || err2 != nil || err3 != nil || size < 0 || nameLen < 1 || nameLen > 4096 {
+			return fmt.Errorf("%s: a damaged entry in the .rpm payload", base)
 		}
 		nameBytes := make([]byte, nameLen)
 		if _, err := io.ReadFull(r, nameBytes); err != nil {
-			return nil, fmt.Errorf("%s: the .rpm payload ends inside an entry's name: %w", base, err)
+			return fmt.Errorf("%s: the .rpm payload ends inside an entry's name: %w", base, err)
 		}
 		off += nameLen
 		if err := pad(); err != nil {
-			return nil, fmt.Errorf("%s: the .rpm payload ends inside an entry: %w", base, err)
+			return fmt.Errorf("%s: the .rpm payload ends inside an entry: %w", base, err)
 		}
 		name := string(bytes.TrimRight(nameBytes, "\x00"))
 		if name == "TRAILER!!!" {
-			return nil, fmt.Errorf("%s holds no %s", base, packagedPath)
+			return nil
 		}
 		const regular = 0o100000
-		if mode&0o170000 == regular && isProgramPath(name) {
-			if size > MaxProgram {
-				return nil, fmt.Errorf("%s: the program is over %d MB", base, MaxProgram>>20)
+		body := &io.LimitedReader{R: r, N: size}
+		if mode&0o170000 == regular {
+			stop, err := fn(name, body)
+			if err != nil {
+				return err
 			}
-			program := make([]byte, size)
-			if _, err := io.ReadFull(r, program); err != nil {
-				return nil, fmt.Errorf("%s: the .rpm payload ends inside the program: %w", base, err)
+			if stop {
+				return nil
 			}
-			return program, nil
 		}
-		if err := skip(size); err != nil {
-			return nil, fmt.Errorf("%s: the .rpm payload ends inside %s: %w", base, name, err)
+		off += size - body.N
+		if err := skip(body.N); err != nil {
+			return fmt.Errorf("%s: the .rpm payload ends inside %s: %w", base, name, err)
 		}
 		if err := pad(); err != nil {
-			return nil, fmt.Errorf("%s: the .rpm payload ends inside %s: %w", base, name, err)
+			return fmt.Errorf("%s: the .rpm payload ends inside %s: %w", base, name, err)
 		}
 	}
 }

@@ -73,3 +73,34 @@ func TestExtractNamesACompressionItCannotOpen(t *testing.T) {
 		t.Fatalf("a data.tar.xz member: %v", err)
 	}
 }
+
+// Files lists what a download holds, by the path each file is installed or
+// unpacked at, with no leading "./" or "/".
+func TestFilesListsWhatADownloadHolds(t *testing.T) {
+	for name, c := range map[string]struct {
+		archive []byte
+		want    []string
+	}{
+		"a.zip": {fixture.Zip(map[string][]byte{"hyperdrop-server-management": program}), []string{"hyperdrop-server-management"}},
+		"a.deb": {fixture.Deb("./usr/bin/hyperdrop-server-management", program), []string{"usr/share/doc/readme", "usr/bin/hyperdrop-server-management"}},
+		"a.rpm": {fixture.RPM("/usr/bin/hyperdrop-server-management", program), []string{"usr/share/doc/readme", "usr/bin/hyperdrop-server-management"}},
+	} {
+		got, err := programfile.Files(name, c.archive)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if strings.Join(got, "\n") != strings.Join(c.want, "\n") {
+			t.Errorf("%s holds %q, want %q", name, got, c.want)
+		}
+	}
+	if _, err := programfile.Files("notdeb.deb", []byte("x")); err == nil {
+		t.Error("a file that is no .deb was listed")
+	}
+	if _, err := programfile.Files("truncated.rpm", fixture.RPM("./usr/bin/hyperdrop-server-management", program)[:300]); err == nil {
+		t.Error("a truncated .rpm was listed")
+	}
+	if _, err := programfile.Files("disk.dmg", []byte("image")); err == nil {
+		t.Error("a disk image was listed")
+	}
+}

@@ -1,6 +1,7 @@
 # The .deb and .rpm of HyperDrop Server Management, built by release.sh with
-# nfpm. release.sh copies this file, the launcher and the icon (as
-# hyperdrop-server-management.png) beside the program built with
+# nfpm. release.sh copies this file, the launcher, the icon (as
+# hyperdrop-server-management.png), the licence (as LICENSE.txt) and the
+# third-party notices beside the program built with
 # servermanagement.Package set to the format, writes changelog.yml and the
 # AppStream metainfo there with linux/package-notes.py from the manifest,
 # runs nfpm in that directory and exports SM_VERSION, SM_BUILD, SM_ARCH
@@ -46,6 +47,14 @@ contents:
       mode: 0644
   - src: ./com.gethyperdrop.server-management.metainfo.xml
     dst: /usr/share/metainfo/com.gethyperdrop.server-management.metainfo.xml
+    file_info:
+      mode: 0644
+  - src: ./LICENSE.txt
+    dst: /usr/share/doc/hyperdrop-server-management/LICENSE.txt
+    file_info:
+      mode: 0644
+  - src: ./THIRD-PARTY-NOTICES.txt
+    dst: /usr/share/doc/hyperdrop-server-management/THIRD-PARTY-NOTICES.txt
     file_info:
       mode: 0644
 

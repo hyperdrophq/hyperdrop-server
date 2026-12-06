@@ -41,6 +41,7 @@ METAINFO = """<?xml version="1.0" encoding="UTF-8"?>
   <launchable type="desktop-id">hyperdrop-server-management.desktop</launchable>
   <icon type="stock">hyperdrop-server-management</icon>
   <url type="homepage">https://gethyperdrop.com/downloads/server-management/</url>
+  <url type="vcs-browser">https://github.com/hyperdrophq/hyperdrop-server</url>
   <developer id="com.gethyperdrop">
     <name>HyperDrop</name>
   </developer>

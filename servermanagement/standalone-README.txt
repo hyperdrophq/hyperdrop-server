@@ -11,6 +11,14 @@ that server's own row in the list once it is there.
 What is in this folder:
   hyperdrop-server-management   the wizard; it downloads the newest HyperDrop
                            Server from gethyperdrop.com when it installs
+  LICENSE.txt              the licence of Server Management's own code
+  THIRD-PARTY-NOTICES.txt  the licences of the third-party code built into it
+
+Server Management is open source, under the GNU Affero General Public
+License, version 3 (AGPL-3.0-only).
+Source: https://github.com/hyperdrophq/hyperdrop-server (tag server-management-v@VERSION@-@BUILD@)
+That repository's docs/reproducible-builds.md says how to check that this
+program is built from that source.
 
 What the window needs:
   Windows: the Microsoft Edge WebView2 Runtime, part of Windows 11 and
