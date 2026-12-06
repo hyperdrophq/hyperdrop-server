@@ -16,9 +16,11 @@ What is in this folder:
 
 Server Management is open source, under the GNU Affero General Public
 License, version 3 (AGPL-3.0-only).
-Source: https://github.com/hyperdrophq/hyperdrop-server (tag server-management-v@VERSION@-@BUILD@)
-That repository's docs/reproducible-builds.md says how to check that this
-program is built from that source.
+Source: https://github.com/hyperdrophq/hyperdrop-server
+This release's source is the tag server-management-v@VERSION@-@BUILD@, which
+that repository gets once this release's programs have been rebuilt from it
+to the same bytes. Its docs/reproducible-builds.md says how to check that
+yourself.
 
 What the window needs:
   Windows: the Microsoft Edge WebView2 Runtime, part of Windows 11 and
