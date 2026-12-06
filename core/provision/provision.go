@@ -19,7 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"hyperdrop/core/judge"
+	"hyperdrop/core/accountrule"
 	"hyperdrop/core/retry"
 )
 
@@ -460,8 +460,8 @@ var ErrUnsafeRequest = errors.New("the install request holds a value the server'
 // file, and a line break inside one would end the wrapper's here-document
 // and run what follows it as commands on the target.
 func checkRequest(req Request) error {
-	if req.AdminUser != "" && !judge.ValidUsername(req.AdminUser) {
-		return fmt.Errorf("%w: %s", ErrUnsafeRequest, judge.UsernameRule)
+	if req.AdminUser != "" && !accountrule.ValidUsername(req.AdminUser) {
+		return fmt.Errorf("%w: %s", ErrUnsafeRequest, accountrule.UsernameRule)
 	}
 	for _, v := range []string{req.AdminPassword, req.AdminUser, req.PublicAddress, req.Domain, req.AcmeCA, req.binarySHA256} {
 		if strings.ContainsAny(v, "\n\r\x00") {

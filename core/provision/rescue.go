@@ -25,7 +25,7 @@ import (
 	"slices"
 	"strings"
 
-	"hyperdrop/core/judge"
+	"hyperdrop/core/accountrule"
 	"hyperdrop/core/releasemanifest"
 )
 
@@ -78,9 +78,9 @@ type PasswordRefusedError struct {
 func (e *PasswordRefusedError) Error() string {
 	switch e.Code {
 	case "password-too-short":
-		return fmt.Sprintf("the new password is too short: it needs at least %d characters", judge.MinPasswordBytes)
+		return fmt.Sprintf("the new password is too short: it needs at least %d characters", accountrule.MinPasswordBytes)
 	case "password-too-long":
-		return fmt.Sprintf("the new password is too long: it can be at most %d bytes", judge.MaxPasswordBytes)
+		return fmt.Sprintf("the new password is too long: it can be at most %d bytes", accountrule.MaxPasswordBytes)
 	}
 	return "the new password is one of the most common passwords: choose another"
 }
@@ -192,7 +192,7 @@ func ValidAccountName(name string) bool { return validAccountName(name) }
 // rescue dials anything; the server also refuses the most common passwords,
 // from AccountRescueSince on.
 func CheckRescuePassword(pw string) error {
-	if code, _ := judge.ChosenPasswordRefusal(pw); code != "" {
+	if code, _ := accountrule.ChosenPasswordRefusal(pw); code != "" {
 		return &PasswordRefusedError{Code: code}
 	}
 	return nil

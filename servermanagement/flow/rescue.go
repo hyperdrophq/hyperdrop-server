@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"hyperdrop/core/judge"
+	"hyperdrop/core/accountrule"
 	"hyperdrop/servermanagement/servers"
 )
 
@@ -118,7 +118,7 @@ func CheckRescueChoice(acct RescueAccount, c RescueChoice) map[string]string {
 			errs[FieldRescuePasswordAgain] = "The two passwords differ: type the same one twice."
 		}
 		if c.Password != "" {
-			if _, sentence := judge.ChosenPasswordRefusal(c.Password); sentence != "" {
+			if _, sentence := accountrule.ChosenPasswordRefusal(c.Password); sentence != "" {
 				errs[FieldRescuePassword] = sentence
 			}
 		}
