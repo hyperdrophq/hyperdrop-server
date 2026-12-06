@@ -21,9 +21,11 @@
 # its publisher can make its bytes.
 #
 # It ends with one line per target: "same bytes", "DIFFERENT" or
-# "SIGNATURE INVALID". Exit 0 when every target is the same bytes under a
-# valid signature, 1 when one is not or the release publishes no program
-# signatures, 2 on a usage error.
+# "SIGNATURE INVALID", then "not checked" for each target it was not asked
+# for and for the Mac app. Exit 0 when every target asked for is the same
+# bytes under a valid signature, 1 when one is not or the release publishes
+# no program signatures, 2 on a usage error, 3 when a file could not be
+# fetched (which says nothing about the release).
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 usage="usage: verify-release.sh [--base URL] VERSION-BUILD [TARGET...]"
@@ -43,7 +45,8 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$release" ] || { echo "$usage" >&2; exit 2; }
 base=${base%/}
-[ -n "$targets" ] || targets="windows-amd64 linux-amd64 linux-arm64 linux-amd64-deb linux-arm64-deb linux-amd64-rpm linux-arm64-rpm"
+all="windows-amd64 linux-amd64 linux-arm64 linux-amd64-deb linux-arm64-deb linux-amd64-rpm linux-arm64-rpm"
+[ -n "$targets" ] || targets=$all
 
 version=${release%-*}
 build=${release##*-}
@@ -88,14 +91,56 @@ done
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
+# not_checked: one line for each target this run was not asked for, and one
+# for the Mac app.
+not_checked() {
+  for target in $all; do
+    case " $targets " in
+      *" $target "*) ;;
+      *) echo "$target: not checked (not asked for)" ;;
+    esac
+  done
+  echo "macos: not checked (the Mac app links C code for its window and carries Apple's signature and notarization, so it cannot be compared byte for byte)"
+}
+
+# fetch URL FILE: 0 when FILE holds what URL serves; 4 when the site answers
+# that there is no such file (404, or a file:// path that does not exist);
+# 1 for any other failure, with the reason in $why.
+fetch() {
+  why=""
+  code=$(curl -sSL -o "$2" -w '%{http_code}' "$1" 2>"$work/curl.err") || {
+    status=$?
+    [ "$status" = 37 ] && return 4
+    why=$(tr '\n' ' ' <"$work/curl.err")
+    return 1
+  }
+  case "$code" in
+    200 | 000) return 0 ;;
+    404) return 4 ;;
+  esac
+  why="HTTP $code"
+  return 1
+}
+
+not_checked
+
 # The signatures first: a release that publishes none was made before its
 # programs could be rebuilt, and building would prove nothing about it.
 for target in $targets; do
   name="server-management-$version-$build-$target.program.sig"
-  curl -fsSL "$base/$name" -o "$work/$target.program.sig" 2>/dev/null || {
-    echo "verify-release.sh: no program signature published for $release ($base/$name): this release cannot be checked" >&2
-    exit 1
-  }
+  got=0
+  fetch "$base/$name" "$work/$target.program.sig" || got=$?
+  case "$got" in
+    0) ;;
+    4)
+      echo "verify-release.sh: no program signature published for $release ($base/$name): this release cannot be checked" >&2
+      exit 1
+      ;;
+    *)
+      echo "verify-release.sh: could not fetch $base/$name ($why): nothing was checked" >&2
+      exit 3
+      ;;
+  esac
 done
 
 # shellcheck disable=SC2086 # the targets are words
@@ -108,7 +153,13 @@ for target in $targets; do
   name=$(download "$target")
   program="$work/built/hyperdrop-server-management-$target"
   case "$target" in windows-*) program="$program.exe" ;; esac
-  curl -fsSL "$base/$name" -o "$work/$name" || { echo "verify-release.sh: could not download $base/$name" >&2; exit 1; }
+  got=0
+  fetch "$base/$name" "$work/$name" || got=$?
+  case "$got" in
+    0) ;;
+    4) echo "verify-release.sh: the release publishes a program signature for $target and no $name ($base/$name)" >&2; exit 1 ;;
+    *) echo "verify-release.sh: could not fetch $base/$name ($why): nothing was checked" >&2; exit 3 ;;
+  esac
   valid=yes
   "$work/verify-program" -archive -out "$work/published-$target" "$work/$name" "$work/$target.program.sig" >/dev/null 2>"$work/verify.err" || valid=no
   echo ""
@@ -138,4 +189,5 @@ $target: same bytes"
   fi
 done
 echo "$summary"
+not_checked
 exit "$failed"
