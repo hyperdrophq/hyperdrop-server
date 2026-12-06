@@ -3,7 +3,10 @@ package api
 import (
 	"context"
 	"errors"
+	"hyperdrop/server/internal/login/outbound"
+	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -23,6 +26,9 @@ type loginRegistry struct {
 	// clock is the time a provider's paced directory reads (the daily
 	// sync's sweep) read and wait on; nil is the real time.
 	clock companylogin.Clock
+	// outbound fetches a provider's documents; it checks the address it
+	// dials (outbound.New).
+	outbound *http.Client
 
 	mu    sync.Mutex
 	built map[string]builtLogin
@@ -42,7 +48,8 @@ type builtLogin struct {
 // newLoginRegistry answers a registry over db reaching Slack at e, or at
 // Slack's own addresses when e is the zero value.
 func newLoginRegistry(db *metadb.DB, e slackEndpoints) *loginRegistry {
-	return &loginRegistry{db: db, endpoints: slackEndpointsOr(e), built: map[string]builtLogin{}, proved: map[string]string{}}
+	return &loginRegistry{db: db, endpoints: slackEndpointsOr(e), built: map[string]builtLogin{}, proved: map[string]string{},
+		outbound: outbound.New(outbound.PolicyFromEnv(os.Getenv))}
 }
 
 // provider answers the company login id as a provider and a roster, with

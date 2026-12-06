@@ -144,6 +144,9 @@ type Deployment struct {
 	// Slack is where the company login reaches Slack; the zero value is
 	// slack.Production().
 	Slack slack.Endpoints
+	// LoginOutbound is the client a company login fetches a provider's
+	// documents with; nil is outbound.New over the environment's policy.
+	LoginOutbound *http.Client
 	// LoginUnlockKeys are the keys a company login unlock code may be
 	// signed by (loginunlock.TrustedKeys, plus a development server's own);
 	// with none the server is locked (loginUnlocked).
@@ -223,6 +226,9 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 		visits: newVisitTracker(b.DB),
 		prep:   newPrepTracker(),
 		logins: newLoginRegistry(b.DB, dep.Slack),
+	}
+	if dep.LoginOutbound != nil {
+		h.logins.outbound = dep.LoginOutbound
 	}
 	h.recheckGap = recheckGap
 	if upd != nil {

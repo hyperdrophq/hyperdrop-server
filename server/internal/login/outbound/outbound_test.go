@@ -1,0 +1,269 @@
+package outbound
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"slices"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestPublic(t *testing.T) {
+	for addr, want := range map[string]bool{
+		"8.8.8.8": true, "2606:4700::1111": true,
+		"127.0.0.1": false, "10.1.2.3": false, "172.16.0.1": false, "192.168.1.1": false,
+		"169.254.169.254": false, "100.64.0.1": false, "224.0.0.1": false, "0.0.0.0": false,
+		"::1": false, "fe80::1": false, "fc00::1": false, "::": false, "ff02::1": false,
+		"::ffff:10.0.0.1": false, "::ffff:8.8.8.8": true,
+	} {
+		if got := Public(netip.MustParseAddr(addr)); got != want {
+			t.Errorf("Public(%s) = %v, want %v", addr, got, want)
+		}
+	}
+}
+
+// resolverTo answers every name with addrs.
+func resolverTo(addrs ...string) func(context.Context, string) ([]netip.Addr, error) {
+	var out []netip.Addr
+	for _, a := range addrs {
+		out = append(out, netip.MustParseAddr(a))
+	}
+	return func(context.Context, string) ([]netip.Addr, error) { return out, nil }
+}
+
+// tlsServer starts a TLS test server and answers it with a client that
+// trusts its certificate under the policy p, plus the address of the server
+// and the count of requests it saw.
+func tlsServer(t *testing.T, p Policy, h http.Handler) (*http.Client, string, *atomic.Int32) {
+	t.Helper()
+	var seen atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen.Add(1)
+		h.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	c := newClient(p, &tls.Config{RootCAs: pool, ServerName: "example.com"}, Timeout)
+	return c, srv.Listener.Addr().String(), &seen
+}
+
+func port(t *testing.T, hostport string) string {
+	t.Helper()
+	_, p, err := net.SplitHostPort(hostport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func ok(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") }
+
+func TestHTTPIsRefused(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(ok))
+	defer srv.Close()
+	c := New(Policy{Resolver: resolverTo("8.8.8.8")})
+	_, err := c.Get("http://idp.test:" + port(t, srv.Listener.Addr().String()) + "/")
+	if !errors.Is(err, ErrRefused) {
+		t.Fatalf("err = %v, want ErrRefused", err)
+	}
+}
+
+func TestAPrivateAddressIsRefused(t *testing.T) {
+	c, addr, seen := tlsServer(t, Policy{Resolver: resolverTo("127.0.0.1")}, http.HandlerFunc(ok))
+	_, err := c.Get("https://idp.test:" + port(t, addr) + "/")
+	if !errors.Is(err, ErrRefused) {
+		t.Fatalf("err = %v, want ErrRefused", err)
+	}
+	if seen.Load() != 0 {
+		t.Fatal("the server saw a request")
+	}
+	if _, err := c.Get("https://127.0.0.1:" + port(t, addr) + "/"); !errors.Is(err, ErrRefused) {
+		t.Fatalf("literal: err = %v, want ErrRefused", err)
+	}
+}
+
+func TestAListedHostMayBePrivate(t *testing.T) {
+	c, addr, _ := tlsServer(t, Policy{PrivateHosts: []string{"idp.test"}, Resolver: resolverTo("127.0.0.1")}, http.HandlerFunc(ok))
+	resp, err := c.Get("https://IDP.test:" + port(t, addr) + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	if _, err := c.Get("https://other.test:" + port(t, addr) + "/"); !errors.Is(err, ErrRefused) {
+		t.Fatalf("an unlisted name: err = %v, want ErrRefused", err)
+	}
+}
+
+func TestOnlyAllowedAddressesAreDialled(t *testing.T) {
+	c, addr, seen := tlsServer(t, Policy{Resolver: resolverTo("10.0.0.1", "127.0.0.1")}, http.HandlerFunc(ok))
+	if _, err := c.Get("https://idp.test:" + port(t, addr) + "/"); !errors.Is(err, ErrRefused) {
+		t.Fatalf("unlisted: err = %v, want ErrRefused", err)
+	}
+	if seen.Load() != 0 {
+		t.Fatal("the server saw a request")
+	}
+	c, addr, _ = tlsServer(t, Policy{PrivateHosts: []string{"idp.test"}, Resolver: resolverTo("127.0.0.1", "10.0.0.1")}, http.HandlerFunc(ok))
+	resp, err := c.Get("https://idp.test:" + port(t, addr) + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+}
+
+func TestRedirects(t *testing.T) {
+	var hops atomic.Int32
+	var target string
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/chain":
+			n := hops.Add(1)
+			if n <= 4 {
+				http.Redirect(w, r, "/chain", http.StatusFound)
+				return
+			}
+			io.WriteString(w, "end")
+		case "/plain":
+			http.Redirect(w, r, "http://idp.test/x", http.StatusFound)
+		case "/private":
+			http.Redirect(w, r, target, http.StatusFound)
+		default:
+			io.WriteString(w, "ok")
+		}
+	})
+	p := Policy{PrivateHosts: []string{"idp.test"}, Resolver: func(_ context.Context, host string) ([]netip.Addr, error) {
+		if host == "evil.test" {
+			return []netip.Addr{netip.MustParseAddr("10.0.0.1")}, nil
+		}
+		return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+	}}
+	c, addr, _ := tlsServer(t, p, h)
+	base := "https://idp.test:" + port(t, addr)
+
+	hops.Store(0)
+	// The first request plus three followed redirects end at the fourth answer.
+	resp, err := c.Get(base + "/chain")
+	if err == nil {
+		resp.Body.Close()
+		t.Fatal("a fourth redirect was followed")
+	}
+	if got := hops.Load(); got != 4 {
+		t.Fatalf("answers seen = %d, want 4", got)
+	}
+	if _, err := c.Get(base + "/plain"); !errors.Is(err, ErrRefused) {
+		t.Fatalf("http hop: err = %v, want ErrRefused", err)
+	}
+	target = "https://evil.test:" + port(t, addr) + "/"
+	if _, err := c.Get(base + "/private"); !errors.Is(err, ErrRefused) {
+		t.Fatalf("private hop: err = %v, want ErrRefused", err)
+	}
+}
+
+func TestThreeHopsAreFollowed(t *testing.T) {
+	var hops atomic.Int32
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hops.Add(1) <= 3 {
+			http.Redirect(w, r, "/", http.StatusFound)
+			return
+		}
+		io.WriteString(w, "end")
+	})
+	c, addr, _ := tlsServer(t, Policy{PrivateHosts: []string{"idp.test"}, Resolver: resolverTo("127.0.0.1")}, h)
+	resp, err := c.Get("https://idp.test:" + port(t, addr) + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+}
+
+func TestALongAnswerFails(t *testing.T) {
+	c, addr, _ := tlsServer(t, Policy{PrivateHosts: []string{"idp.test"}, Resolver: resolverTo("127.0.0.1")},
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Write(make([]byte, MaxBody+1))
+		}))
+	resp, err := c.Get("https://idp.test:" + port(t, addr) + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if _, err := io.ReadAll(resp.Body); err == nil {
+		t.Fatal("a body past MaxBody was read whole")
+	}
+}
+
+func TestAnAnswerOfMaxBodyIsRead(t *testing.T) {
+	c, addr, _ := tlsServer(t, Policy{PrivateHosts: []string{"idp.test"}, Resolver: resolverTo("127.0.0.1")},
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Write(make([]byte, MaxBody))
+		}))
+	resp, err := c.Get("https://idp.test:" + port(t, addr) + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil || len(b) != MaxBody {
+		t.Fatalf("read %d bytes, err %v", len(b), err)
+	}
+}
+
+func TestASlowAnswerFails(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer srv.Close()
+	defer close(release)
+	c := newClient(Policy{AllowPrivate: true}, nil, 100*time.Millisecond)
+	if _, err := c.Get(srv.URL); err == nil {
+		t.Fatal("a slow answer was waited for")
+	}
+	if Timeout != 5*time.Second {
+		t.Fatalf("Timeout = %v", Timeout)
+	}
+}
+
+func TestAllowPrivate(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(ok))
+	defer srv.Close()
+	resp, err := New(Policy{AllowPrivate: true}).Get(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+}
+
+func TestPolicyFromEnv(t *testing.T) {
+	p := PolicyFromEnv(func(k string) string {
+		if k == "HYPERDROP_LOGIN_PRIVATE_HOSTS" {
+			return " Keycloak.lan , sso.corp "
+		}
+		return ""
+	})
+	if !slices.Equal(p.PrivateHosts, []string{"keycloak.lan", "sso.corp"}) || p.AllowPrivate {
+		t.Fatalf("policy = %+v", p)
+	}
+	p = PolicyFromEnv(func(k string) string {
+		if k == "HYPERDROP_ALLOW_PRIVATE" {
+			return "1"
+		}
+		return ""
+	})
+	if !p.AllowPrivate || len(p.PrivateHosts) != 0 {
+		t.Fatalf("policy = %+v", p)
+	}
+}
