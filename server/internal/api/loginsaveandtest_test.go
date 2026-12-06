@@ -137,6 +137,18 @@ func meterSpent(f webFixture) int {
 	return 0
 }
 
+// stepUpGuesses is how many wrong guesses the step-up lockout holds against
+// the account name (stepUpAccountKey).
+func stepUpGuesses(f webFixture, name string) int {
+	l := f.hd.limits.login
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if a := l.accounts[stepUpAccountKey(name)]; a != nil {
+		return len(a.failures)
+	}
+	return 0
+}
+
 // testStartRow is the one stored start's purpose, account and pending
 // digest.
 func testStartRow(t *testing.T, f webFixture) (purpose, username, digest string) {
@@ -264,8 +276,12 @@ func TestSaveAndTestTakesTheTestsGates(t *testing.T) {
 			saveAndTestBody(t, k, true, "")), http.StatusForbidden, "step-up-required")
 		unchanged("save and test without the step-up")
 
+		guesses := stepUpGuesses(f, metadb.DefaultAdminName)
 		wantRefusal(t, "save and test with a wrong password", f.req(t, "POST", providerPath(id, "/credentials"), session,
 			saveAndTestBody(t, k, true, "wrong")), http.StatusUnauthorized, "wrong-password")
+		if n := stepUpGuesses(f, metadb.DefaultAdminName) - guesses; n != 1 {
+			t.Fatalf("a wrong password counted %d guesses on the step-up lockout, want 1", n)
+		}
 		unchanged("save and test with a wrong password")
 
 		op.Down(true)
@@ -422,6 +438,37 @@ func TestSaveAndTestKeepsTheSaveWhenTheStartFails(t *testing.T) {
 		f.hd.logins.outbound = op.HTTP()
 		if rec := f.req(t, "POST", providerPath(id, "/test"), session, testPassword); rec.Code != http.StatusOK {
 			t.Fatalf("the test after a failed start = %d %s", rec.Code, rec.Body)
+		}
+	})
+}
+
+// A save-and-test starts the test of the very save it made: once a later
+// save has replaced it, even with the same values, the start is refused
+// 410 login-expired before the provider is asked, and none is stored.
+func TestSaveAndTestBindsToItsOwnSave(t *testing.T) {
+	eachKindIn(t, []string{"oidc"}, func(t *testing.T, k kindFlow) {
+		f := k.routes().f
+		op := k.(*oidcKindFlow).op
+		id := saveAndTestLogin(t, k)
+		pc := metadb.PendingCredentials{ClientID: oidctest.ClientID, ClientSecret: oidctest.ClientSecret,
+			Issuer: op.Issuer(), Label: providerLabel, Tenants: []metadb.LoginTenant{{ID: op.Issuer(), Label: providerLabel}}}
+		mine, err := f.db.SavePendingSlot(id, pc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.db.SavePendingSlot(id, pc); err != nil {
+			t.Fatal(err)
+		}
+		served := op.Served()
+		rec := httptest.NewRecorder()
+		r := httptest.NewRequest("POST", providerPath(id, "/credentials"), nil)
+		if _, ok := f.hd.testSaved(rec, r, &testHold{state: "a-held-state", now: time.Now()}, mustStored(t, f, id), mine); ok {
+			t.Fatal("a test started for a save another save of the same values replaced")
+		}
+		wantRefusal(t, "a test of a replaced save", rec, http.StatusGone, "login-expired")
+		noStart(t, "a test of a replaced save", f)
+		if n := op.Served() - served; n != 0 {
+			t.Fatalf("a test of a replaced save sent the issuer %d requests", n)
 		}
 	})
 }

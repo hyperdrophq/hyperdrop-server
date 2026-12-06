@@ -333,12 +333,13 @@ func oidcPending(kind string) oidcReader {
 // caller a web session, checked by postProviderCredentials), the test's
 // start first takes its place on the caps, before anything is fetched
 // (holdTest: 429 locked-out, or 503), and once the credentials are stored
-// the test of exactly that save starts (testSaved), its start stored as the
-// test route stores one and the sign-in cookie set → 200 with "url" too.
-// The one step-up covers the save and the test. A start that cannot be
-// made after the save is the answer (login-expired, provider-unavailable,
-// or 503 past the stored starts' cap), with the credentials left pending
-// and no start stored.
+// the test of exactly that save, named by its digest, starts (testSaved),
+// its start stored as the test route stores one and the sign-in cookie set
+// → 200 with "url" too. The one step-up covers the save and the test. A
+// start that cannot be made after the save is the answer, with no start
+// stored: provider-unavailable or 503 past the stored starts' cap, the
+// credentials left pending; or login-expired, a later save having replaced
+// them in the slot.
 func oidcCredentials(pending oidcReader) func(h *handler, w http.ResponseWriter, r *http.Request, p metadb.LoginProvider, req credentialsRequest) {
 	return func(h *handler, w http.ResponseWriter, r *http.Request, p metadb.LoginProvider, req credentialsRequest) {
 		var th *testHold
@@ -358,7 +359,8 @@ func oidcCredentials(pending oidcReader) func(h *handler, w http.ResponseWriter,
 		if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
 			return
 		}
-		if err := h.db.SavePendingCredentials(p.ID, pc); err != nil {
+		digest, err := h.db.SavePendingSlot(p.ID, pc)
+		if err != nil {
 			writeRefusal(w, err)
 			return
 		}
@@ -374,7 +376,7 @@ func oidcCredentials(pending oidcReader) func(h *handler, w http.ResponseWriter,
 		}
 		answer := pendingSavedOut{Pending: true, Provider: &out}
 		if th != nil {
-			authURL, ok := h.testSaved(w, r, th, saved, pc)
+			authURL, ok := h.testSaved(w, r, th, saved, digest)
 			if !ok {
 				return
 			}

@@ -633,8 +633,14 @@ func (db *DB) PendingSlot(id string) (PendingCredentials, string, error) {
 	if err := json.Unmarshal(body, &j); err != nil {
 		return PendingCredentials{}, "", volsecret.ErrUnreadable
 	}
+	return j.credentials(), pendingDigest(sealed), nil
+}
+
+// pendingDigest is the digest of the save that sealed a pending slot as
+// sealed: the SHA-256 (hex) of the sealed bytes.
+func pendingDigest(sealed []byte) string {
 	sum := sha256.Sum256(sealed)
-	return j.credentials(), hex.EncodeToString(sum[:]), nil
+	return hex.EncodeToString(sum[:])
 }
 
 // openPendingTx opens the pending slot of the provider id inside tx; a
@@ -663,19 +669,27 @@ func (db *DB) openPendingTx(tx *sql.Tx, id string) (PendingCredentials, error) {
 }
 
 // SavePendingCredentials seals p into the provider's pending slot, replacing
-// any there, stamped now, not marked Pasted. It touches no live credential
-// and no setup link.
+// any there, stamped now, not marked Pasted (SavePendingSlot). It touches no
+// live credential and no setup link.
 func (db *DB) SavePendingCredentials(id string, p PendingCredentials) error {
+	_, err := db.SavePendingSlot(id, p)
+	return err
+}
+
+// SavePendingSlot is SavePendingCredentials answering the digest of the save
+// it made, the one PendingSlot answers while the slot still holds it; any
+// later save, even of the same values, has another.
+func (db *DB) SavePendingSlot(id string, p PendingCredentials) (string, error) {
 	p.Pasted = false
 	body, err := json.Marshal(p.json(time.Now()))
 	if err != nil {
-		return err
+		return "", err
 	}
 	sealed, err := sealLogin(db.loginKey, id, body)
 	if err != nil {
-		return err
+		return "", err
 	}
-	return db.write(func(tx *sql.Tx) error {
+	err = db.write(func(tx *sql.Tx) error {
 		res, err := tx.Exec(`UPDATE login_providers SET pending_credentials_sealed = ? WHERE id = ?`, sealed, id)
 		if err != nil {
 			return err
@@ -687,6 +701,10 @@ func (db *DB) SavePendingCredentials(id string, p PendingCredentials) error {
 		}
 		return nil
 	})
+	if err != nil {
+		return "", err
+	}
+	return pendingDigest(sealed), nil
 }
 
 // Adoption is what a successful test sign-in hands AdoptPendingCredentials.

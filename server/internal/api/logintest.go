@@ -5,7 +5,6 @@ import (
 	"crypto/subtle"
 	"errors"
 	"net/http"
-	"slices"
 	"time"
 
 	companylogin "hyperdrop/server/internal/login"
@@ -146,22 +145,21 @@ func (h *handler) beginTest(w http.ResponseWriter, r *http.Request, th *testHold
 }
 
 // testSaved starts the test of the save the caller has just made to the
-// login p's pending slot, saved being the credentials it stored, under the
-// place th holds. The slot is read back once (pendingSlot), so the start
-// names the digest the store holds, and must still hold saved: a save made
-// since replaced it (410 login-expired). The provider is built from it
+// login p's pending slot, whose digest is saved (metadb.SavePendingSlot),
+// under the place th holds. The slot is read back once (pendingSlot) and
+// must still hold that very save: any save made since, even of the same
+// values, replaced it (410 login-expired). The provider is built from it
 // (buildPending: provider-unavailable when it cannot be reached) and the
 // start stored (beginTest), which answers the provider's page. A refusal is
-// written here and answers false; it leaves the save pending and stores no
-// start.
+// written here and answers false; it stores no start.
 func (h *handler) testSaved(w http.ResponseWriter, r *http.Request, th *testHold, p metadb.LoginProvider,
-	saved metadb.PendingCredentials) (string, bool) {
+	saved string) (string, bool) {
 	pc, digest, err := h.pendingSlot(p)
 	if err != nil {
 		writeRefusal(w, err)
 		return "", false
 	}
-	if !samePending(pc, saved) {
+	if digest != saved {
 		writeRefusal(w, metadb.ErrLoginExpired)
 		return "", false
 	}
@@ -173,14 +171,6 @@ func (h *handler) testSaved(w http.ResponseWriter, r *http.Request, th *testHold
 		return "", false
 	}
 	return h.beginTest(w, r, th, prov, p, pc, digest)
-}
-
-// samePending reports whether a and b are the same pending credentials,
-// whenever and however each was stored.
-func samePending(a, b metadb.PendingCredentials) bool {
-	return a.ClientID == b.ClientID && a.ClientSecret == b.ClientSecret && a.RosterToken == b.RosterToken &&
-		a.Workspace == b.Workspace && a.Issuer == b.Issuer && a.Label == b.Label &&
-		slices.Equal(a.Tenants, b.Tenants) && a.Settings == b.Settings
 }
 
 // testLoginProvider is POST /api/login-providers/{id}/test

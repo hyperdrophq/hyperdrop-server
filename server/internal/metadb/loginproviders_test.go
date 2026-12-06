@@ -578,6 +578,32 @@ func TestSavePendingCredentials(t *testing.T) {
 	}
 }
 
+// A save answers the digest PendingSlot reads while the slot holds it, and
+// a later save of the same values replaces it with another.
+func TestSavePendingSlotAnswersItsDigest(t *testing.T) {
+	db := openTest(t)
+	p := createKind(t, db, "oidc")
+	first, err := db.SavePendingSlot(p.ID, oidcPending())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, digest, err := db.PendingSlot(p.ID); err != nil || first == "" || digest != first {
+		t.Fatalf("the slot's digest = %q, %v; want the save's %q", digest, err, first)
+	}
+	second, err := db.SavePendingSlot(p.ID, oidcPending())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, digest, err := db.PendingSlot(p.ID)
+	if err != nil || digest != second || digest == first {
+		t.Fatalf("after a second save of the same values the slot's digest = %q, %v; want %q, not the first save's %q",
+			digest, err, second, first)
+	}
+	if d, err := db.SavePendingSlot("nope", oidcPending()); !errors.Is(err, ErrNoSuchProvider) || d != "" {
+		t.Errorf("unknown id: %q, %v", d, err)
+	}
+}
+
 // savedOIDC is a login of kind oidc holding oidcPending in its pending slot.
 func savedOIDC(t *testing.T, db *DB) LoginProvider {
 	t.Helper()
