@@ -861,7 +861,7 @@ func TestASilentMarkProbesPastAPersonNotFound(t *testing.T) {
 // that ends cuts the wait short with no answer.
 func TestTheRecheckWaitsBetweenCallsUntilItsContextEnds(t *testing.T) {
 	s := newSlackFlow(t, false)
-	_, roster, _, err := s.f.hd.logins.provider(s.id)
+	_, roster, _, err := s.f.hd.logins.provider(context.Background(), s.id)
 	if err != nil {
 		t.Fatal(err)
 	}

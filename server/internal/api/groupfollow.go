@@ -131,8 +131,8 @@ func (h *handler) groupCallTimeout() time.Duration {
 // userGroupsOf answers the company login id with its user groups: an
 // unknown login is not-found, and one that is off, unverified, or whose
 // directory has no user groups is provider-not-ready.
-func (h *handler) userGroupsOf(id string) (metadb.LoginProvider, companylogin.UserGroups, error) {
-	_, roster, p, err := h.logins.provider(id)
+func (h *handler) userGroupsOf(ctx context.Context, id string) (metadb.LoginProvider, companylogin.UserGroups, error) {
+	_, roster, p, err := h.logins.provider(ctx, id)
 	if errors.Is(err, metadb.ErrProviderNotReady) {
 		return p, nil, providerNotReady(p.Label)
 	}
@@ -204,7 +204,7 @@ func writeNoUserGroups(w http.ResponseWriter, label, unavailable string) {
 // provider-unavailable (with Retry-After when it named a wait); a login
 // that is off, unverified or has no user groups provider-not-ready.
 func (h *handler) listUserGroups(w http.ResponseWriter, r *http.Request) {
-	p, ug, err := h.userGroupsOf(r.PathValue("id"))
+	p, ug, err := h.userGroupsOf(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeRefusal(w, err)
 		return
@@ -278,7 +278,7 @@ type followPlan struct {
 // workspace lists it). It writes the refusal and answers false otherwise.
 // Following the user group g already follows keeps the stored external id.
 func (h *handler) planFollow(ctx context.Context, w http.ResponseWriter, g metadb.Group, v followsRequest) (followPlan, bool) {
-	p, ug, err := h.userGroupsOf(v.Provider)
+	p, ug, err := h.userGroupsOf(ctx, v.Provider)
 	if err != nil {
 		writeRefusal(w, err)
 		return followPlan{}, false
@@ -374,7 +374,7 @@ func (h *handler) syncGroupNow(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, errNotFollowingAny)
 		return
 	}
-	p, ug, err := h.userGroupsOf(g.ProviderID)
+	p, ug, err := h.userGroupsOf(r.Context(), g.ProviderID)
 	if err != nil {
 		writeRefusal(w, err)
 		return
@@ -516,7 +516,7 @@ func (h *handler) syncLoginGroups(ctx context.Context, p metadb.LoginProvider, n
 	if len(groups) == 0 {
 		return
 	}
-	login, ug, err := h.userGroupsOf(p.ID)
+	login, ug, err := h.userGroupsOf(ctx, p.ID)
 	if err != nil {
 		log.Printf("company login %s: the daily sync syncs no group: %v", p.ID, err)
 		return

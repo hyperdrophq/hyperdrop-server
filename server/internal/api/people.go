@@ -97,7 +97,7 @@ func (h *handler) searchPeople(w http.ResponseWriter, r *http.Request) {
 	for i, p := range people {
 		names[i] = p.Username
 	}
-	reach := h.messageable(names)
+	reach := h.messageable(r.Context(), names)
 	out := struct {
 		People []personOut `json:"people"`
 		Groups []groupOut  `json:"groups"`
@@ -269,7 +269,7 @@ func (h *handler) sharePeople(w http.ResponseWriter, r *http.Request) {
 		out["others"] = others
 	}
 	if a.has(rightShare) {
-		if m, ok := h.shareMessenger(); ok {
+		if m, ok := h.shareMessenger(r.Context()); ok {
 			out["messageVia"] = providerName(m.login)
 		}
 	}

@@ -768,8 +768,10 @@ func TestRecheckSignsOutAnAppSignedInThroughTheBrowser(t *testing.T) {
 // the same lane: nothing here branches on the kind.
 func TestAnAppSignsInThroughAKindItDoesNotKnow(t *testing.T) {
 	s := boundSlackFlow(t)
-	providerKindNames["future"] = "Example"
-	t.Cleanup(func() { delete(providerKindNames, "future") })
+	future := loginKinds["slack"]
+	future.name = "Example"
+	loginKinds["future"] = future
+	t.Cleanup(func() { delete(loginKinds, "future") })
 	execRaw(t, s.f.dir, `UPDATE login_providers SET kind = 'future' WHERE id = ?`, s.id)
 	got := healthLoginProviders(t, s.f)
 	if len(got) != 1 || got[0]["kind"] != "future" || got[0]["label"] != providerLabel || got[0]["name"] != "Example" {

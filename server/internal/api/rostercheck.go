@@ -222,7 +222,7 @@ func (h *handler) recheckLogin(ctx context.Context, stored metadb.LoginProvider,
 			log.Printf("company login %s: the recheck stopped: %v", stored.ID, v)
 		}
 	}()
-	_, roster, p, err := h.logins.provider(stored.ID)
+	_, roster, p, err := h.logins.provider(ctx, stored.ID)
 	if errors.Is(err, metadb.ErrProviderNotReady) {
 		if stored.UnknownSince != nil {
 			h.setUnknownSince(stored.ID, nil)

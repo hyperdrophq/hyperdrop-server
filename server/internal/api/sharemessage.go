@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"hyperdrop/server/internal/login/slack"
+	companylogin "hyperdrop/server/internal/login"
 	"hyperdrop/server/internal/metadb"
 )
 
@@ -50,28 +50,29 @@ const (
 // is on.
 type shareMessenger struct {
 	login  metadb.LoginProvider
-	client *slack.Slack
+	client companylogin.Messenger
 	base   string
 }
 
-// shareMessenger answers the first company login of kind slack that is on
-// and ready (loginRegistry.providerFor), with the web client's origin
-// (setupBase), or false when there is none or the web client is not served.
-func (h *handler) shareMessenger() (shareMessenger, bool) {
+// shareMessenger answers the first company login that is on and ready
+// (loginRegistry.assemble with needOn) and sends messages
+// (companylogin.Messenger), with the web client's origin (setupBase), or
+// false when there is none or the web client is not served.
+func (h *handler) shareMessenger(ctx context.Context) (shareMessenger, bool) {
 	list, err := h.db.LoginProviders()
 	if err != nil {
 		log.Printf("people: reading the company logins: %v", err)
 		return shareMessenger{}, false
 	}
 	for _, p := range list {
-		if p.Kind != "slack" || !p.Enabled {
+		if !p.Enabled {
 			continue
 		}
-		prov, _, err := h.logins.providerFor(p)
+		_, roster, err := h.logins.assemble(ctx, p, needOn)
 		if err != nil {
 			continue
 		}
-		s, ok := prov.(*slack.Slack)
+		s, ok := roster.(companylogin.Messenger)
 		if !ok {
 			continue
 		}
@@ -87,11 +88,11 @@ func (h *handler) shareMessenger() (shareMessenger, bool) {
 // messageable answers, for each of the accounts names that the share
 // messenger can reach, its subject at the messenger's login; nil when no
 // login can send a message.
-func (h *handler) messageable(names []string) map[string]string {
+func (h *handler) messageable(ctx context.Context, names []string) map[string]string {
 	if len(names) == 0 {
 		return nil
 	}
-	m, ok := h.shareMessenger()
+	m, ok := h.shareMessenger(ctx)
 	if !ok {
 		return nil
 	}
@@ -172,7 +173,7 @@ func (h *handler) messageAdded(ctx context.Context, v shareView, actor metadb.Us
 	if len(names) == 0 {
 		return
 	}
-	m, ok := h.shareMessenger()
+	m, ok := h.shareMessenger(ctx)
 	var subjects map[string]string
 	var text string
 	if ok {

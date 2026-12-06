@@ -153,10 +153,6 @@ const (
 	reasonAdminNeedsPassword = "admin-needs-password"
 )
 
-// providerKindNames is each provider kind's own name, which clients word
-// their buttons with ("Continue with <name>").
-var providerKindNames = map[string]string{"slack": "Slack"}
-
 var (
 	errLoginMismatch = refuse(http.StatusBadRequest, "login-mismatch",
 		"This sign-in does not match the one this browser started. Start again.")
@@ -295,9 +291,10 @@ func toLoginPage(w http.ResponseWriter, r *http.Request, page string, err error)
 }
 
 // loginOn reports whether p is on, with verified credentials, and of a kind
-// this server names.
+// this server runs (loginKinds).
 func loginOn(p metadb.LoginProvider) bool {
-	return p.Enabled && p.HasCredentials && p.VerifiedAt != nil && providerKindNames[p.Kind] != ""
+	_, ok := kindOf(p.Kind)
+	return ok && needOn.ready(p)
 }
 
 // loginReady reports whether p takes a sign-in from the browser: on
@@ -343,7 +340,7 @@ func (h *handler) readyProviders() ([]loginOption, error) {
 		if _, err := h.redirectURL(p.ID); err != nil {
 			continue
 		}
-		out = append(out, loginOption{ID: p.ID, Kind: p.Kind, Name: providerKindNames[p.Kind], Label: p.Label})
+		out = append(out, loginOption{ID: p.ID, Kind: p.Kind, Name: kindName(p), Label: p.Label})
 	}
 	return out, nil
 }
@@ -377,7 +374,7 @@ func (h *handler) loginStart(w http.ResponseWriter, r *http.Request) {
 		}
 		st = metadb.LoginStart{Purpose: purposeDevice, DeviceRequest: rid}
 	}
-	prov, _, p, err := h.readyLogin(r.PathValue("id"))
+	prov, _, p, err := h.readyLogin(r.Context(), r.PathValue("id"))
 	if errors.Is(err, metadb.ErrNoSuchProvider) {
 		err = providerNotReady("")
 	}
@@ -407,22 +404,22 @@ func (h *handler) loginStart(w http.ResponseWriter, r *http.Request) {
 // unknown id is metadb.ErrNoSuchProvider; a login that is off, holds no
 // verified credentials, owes its provider a redirect address or is of a
 // kind this server does not name is the provider-not-ready refusal naming
-// its label.
-func (h *handler) readyLogin(id string) (companylogin.Provider, companylogin.Roster, metadb.LoginProvider, error) {
-	return h.readyLoginOwing(id, false)
+// its label; a provider that cannot be reached is provider-unavailable.
+func (h *handler) readyLogin(ctx context.Context, id string) (companylogin.Provider, companylogin.Roster, metadb.LoginProvider, error) {
+	return h.readyLoginOwing(ctx, id, false)
 }
 
 // readyLoginOwing is readyLogin, except that with owing it also answers a
 // login that owes its provider a new redirect address: an administrator's
 // own connect, the round trip that proves the provider's app takes the new
 // address.
-func (h *handler) readyLoginOwing(id string, owing bool) (companylogin.Provider, companylogin.Roster, metadb.LoginProvider, error) {
-	prov, roster, p, err := h.logins.provider(id)
+func (h *handler) readyLoginOwing(ctx context.Context, id string, owing bool) (companylogin.Provider, companylogin.Roster, metadb.LoginProvider, error) {
+	prov, roster, p, err := h.logins.provider(ctx, id)
 	if errors.Is(err, metadb.ErrProviderNotReady) || (err == nil && !loginOn(p)) ||
 		(err == nil && !owing && h.newRedirect(p) != "") {
 		return nil, nil, p, providerNotReady(p.Label)
 	}
-	return prov, roster, p, err
+	return prov, roster, p, unavailableIfUnreachable(err)
 }
 
 // adminConnect reports whether the start st is a connect of an
@@ -598,12 +595,12 @@ func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 		guessed(errLoginMismatch)
 		return
 	}
-	prov, roster, p, err := h.logins.provider(st.ProviderID)
+	prov, roster, p, err := h.logins.provider(r.Context(), st.ProviderID)
 	if err != nil {
 		if errors.Is(err, metadb.ErrNoSuchProvider) || errors.Is(err, metadb.ErrProviderNotReady) {
 			err = providerNotReady(p.Label)
 		}
-		land(err)
+		land(unavailableIfUnreachable(err))
 		return
 	}
 	redirect, err := h.redirectURL(st.ProviderID)
@@ -904,7 +901,7 @@ func (h *handler) loginChoose(w http.ResponseWriter, r *http.Request) {
 		h.endLogin(w, "", err)
 		return
 	}
-	_, _, p, err := h.logins.provider(st.ProviderID)
+	_, _, p, err := h.logins.provider(r.Context(), st.ProviderID)
 	if err != nil {
 		if errors.Is(err, metadb.ErrNoSuchProvider) || errors.Is(err, metadb.ErrProviderNotReady) {
 			err = providerNotReady(p.Label)
@@ -999,7 +996,7 @@ func (h *handler) loginCode(w http.ResponseWriter, r *http.Request) {
 		h.endLogin(w, "", err)
 		return
 	}
-	_, _, p, err := h.logins.provider(st.ProviderID)
+	_, _, p, err := h.logins.provider(r.Context(), st.ProviderID)
 	if err != nil {
 		if errors.Is(err, metadb.ErrNoSuchProvider) || errors.Is(err, metadb.ErrProviderNotReady) {
 			err = providerNotReady(p.Label)

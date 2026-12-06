@@ -1,23 +1,25 @@
 package api
 
 import (
+	"context"
+	"errors"
 	"net/url"
 	"strings"
 	"sync"
 	"time"
 
 	companylogin "hyperdrop/server/internal/login"
-	"hyperdrop/server/internal/login/slack"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/webapp"
 )
 
 // loginRegistry builds each company login's provider from its stored
-// secrets and keeps it while the provider's credentials stay the ones it
-// was built from (its client id and when they were verified).
+// secrets through its kind (loginKinds) and keeps a login that is on while
+// the provider's credentials stay the ones it was built from (its client id
+// and when they were verified).
 type loginRegistry struct {
 	db        *metadb.DB
-	endpoints slack.Endpoints
+	endpoints slackEndpoints
 	// clock is the time a provider's paced directory reads (the daily
 	// sync's sweep) read and wait on; nil is the real time.
 	clock companylogin.Clock
@@ -33,53 +35,75 @@ type loginRegistry struct {
 type builtLogin struct {
 	clientID   string
 	verifiedAt time.Time
-	slack      *slack.Slack
+	provider   companylogin.Provider
+	roster     companylogin.Roster
 }
 
 // newLoginRegistry answers a registry over db reaching Slack at e, or at
-// slack.Production() when e is the zero value.
-func newLoginRegistry(db *metadb.DB, e slack.Endpoints) *loginRegistry {
-	if e == (slack.Endpoints{}) {
-		e = slack.Production()
-	}
-	return &loginRegistry{db: db, endpoints: e, built: map[string]builtLogin{}, proved: map[string]string{}}
+// Slack's own addresses when e is the zero value.
+func newLoginRegistry(db *metadb.DB, e slackEndpoints) *loginRegistry {
+	return &loginRegistry{db: db, endpoints: slackEndpointsOr(e), built: map[string]builtLogin{}, proved: map[string]string{}}
 }
 
 // provider answers the company login id as a provider and a roster, with
-// its stored record. A login that is off, holds no verified credentials or
-// is of a kind this server cannot run answers its record and
-// metadb.ErrProviderNotReady; an unknown id, metadb.ErrNoSuchProvider.
-func (r *loginRegistry) provider(id string) (companylogin.Provider, companylogin.Roster, metadb.LoginProvider, error) {
+// its stored record: assemble with needOn.
+func (r *loginRegistry) provider(ctx context.Context, id string) (companylogin.Provider, companylogin.Roster, metadb.LoginProvider, error) {
 	p, err := r.db.LoginProvider(id)
 	if err != nil {
 		return nil, nil, p, err
 	}
-	prov, roster, err := r.providerFor(p)
+	prov, roster, err := r.assemble(ctx, p, needOn)
 	return prov, roster, p, err
 }
 
-// providerFor is provider for the record p its caller has just read.
-func (r *loginRegistry) providerFor(p metadb.LoginProvider) (companylogin.Provider, companylogin.Roster, error) {
-	id := p.ID
-	if !p.Enabled || !p.HasCredentials || p.VerifiedAt == nil || p.Kind != "slack" {
-		return nil, nil, metadb.ErrProviderNotReady
+// assemble builds the login p, whose record its caller has just read,
+// through its kind from its stored credentials, once p is set up as far as
+// need asks. A login not set up that far, or of a kind this server does not
+// run, is metadb.ErrProviderNotReady for needOn and the provider-not-ready
+// refusal naming its label (providerNotReady) otherwise. With needOn the
+// login is kept, and answered again while its client id and verification
+// time stay the same; a build that fails, companylogin.ErrUnreachable
+// among them, is never kept.
+func (r *loginRegistry) assemble(ctx context.Context, p metadb.LoginProvider, need readiness) (companylogin.Provider, companylogin.Roster, error) {
+	k, ok := kindOf(p.Kind)
+	if !ok || !need.ready(p) {
+		if need == needOn {
+			return nil, nil, metadb.ErrProviderNotReady
+		}
+		return nil, nil, providerNotReady(p.Label)
 	}
-	r.mu.Lock()
-	b, ok := r.built[id]
-	r.mu.Unlock()
-	if ok && b.clientID == p.ClientID && b.verifiedAt.Equal(*p.VerifiedAt) {
-		return b.slack, b.slack, nil
+	if need == needOn {
+		r.mu.Lock()
+		b, ok := r.built[p.ID]
+		r.mu.Unlock()
+		if ok && b.clientID == p.ClientID && b.verifiedAt.Equal(*p.VerifiedAt) {
+			return b.provider, b.roster, nil
+		}
 	}
-	secrets, err := r.db.ProviderSecrets(id)
+	secrets, err := r.db.ProviderSecrets(p.ID)
 	if err != nil {
 		return nil, nil, err
 	}
-	s := slack.New(slack.Config{ClientID: p.ClientID, ClientSecret: secrets.ClientSecret, RosterToken: secrets.RosterToken,
-		EnterpriseID: p.EnterpriseID, Tenants: tenantIDs(p), Endpoints: r.endpoints, Clock: r.clock})
-	r.mu.Lock()
-	r.built[id] = builtLogin{clientID: p.ClientID, verifiedAt: *p.VerifiedAt, slack: s}
-	r.mu.Unlock()
-	return s, s, nil
+	prov, roster, err := k.build(r, ctx, kindConfig{ClientID: p.ClientID, ClientSecret: secrets.ClientSecret,
+		RosterToken: secrets.RosterToken, Issuer: p.Issuer, EnterpriseID: p.EnterpriseID, Tenants: tenantIDs(p)})
+	if err != nil {
+		return nil, nil, err
+	}
+	if need == needOn {
+		r.mu.Lock()
+		r.built[p.ID] = builtLogin{clientID: p.ClientID, verifiedAt: *p.VerifiedAt, provider: prov, roster: roster}
+		r.mu.Unlock()
+	}
+	return prov, roster, nil
+}
+
+// unavailableIfUnreachable answers errProviderUnavailable for a build that
+// failed with companylogin.ErrUnreachable, and err otherwise.
+func unavailableIfUnreachable(err error) error {
+	if errors.Is(err, companylogin.ErrUnreachable) {
+		return errProviderUnavailable
+	}
+	return err
 }
 
 // forget drops the provider built for id, so the next sign-in builds it

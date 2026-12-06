@@ -299,7 +299,7 @@ func (h *handler) confirmDevice(w http.ResponseWriter, r *http.Request) {
 		}
 		writeRefusal(w, rf)
 	}
-	_, roster, p, err := h.readyLogin(st.ProviderID)
+	_, roster, p, err := h.readyLogin(r.Context(), st.ProviderID)
 	if errors.Is(err, metadb.ErrNoSuchProvider) {
 		err = providerNotReady("")
 	}

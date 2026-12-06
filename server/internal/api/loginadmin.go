@@ -1,13 +1,10 @@
 package api
 
 import (
-	"context"
 	"errors"
 	"net/http"
-	"slices"
 	"time"
 
-	"hyperdrop/server/internal/login/slack"
 	"hyperdrop/server/internal/metadb"
 )
 
@@ -121,7 +118,7 @@ type pendingWorkspaceOut struct {
 }
 
 func (h *handler) providerOut(p metadb.LoginProvider) (providerOut, error) {
-	out := providerOut{ID: p.ID, Kind: p.Kind, Name: providerKindNames[p.Kind], Label: p.Label, Issuer: p.Issuer,
+	out := providerOut{ID: p.ID, Kind: p.Kind, Name: kindName(p), Label: p.Label, Issuer: p.Issuer,
 		ClientID: p.ClientID, EnterpriseID: p.EnterpriseID, AutoCreate: p.AutoCreate, Enabled: p.Enabled,
 		DefaultQuotaBytes: p.DefaultQuotaBytes, CreatedAt: p.CreatedAt, VerifiedAt: p.VerifiedAt,
 		HasCredentials: p.HasCredentials, HasPending: p.HasPending, NeedsRedirect: h.newRedirect(p),
@@ -165,17 +162,17 @@ func (h *handler) providerOut(p metadb.LoginProvider) (providerOut, error) {
 		}
 		out.PendingWorkspace = &pendingWorkspaceOut{ws.TeamID, name, ws.EnterpriseID, ws.EnterpriseName}
 	}
-	base, redirect, err := h.setupAddresses(p.ID)
+	_, _, err = h.setupAddresses(p.ID)
 	var rf *refusal
 	switch {
 	case errors.As(err, &rf):
 		out.NotReady, _ = rf.extra["reason"].(string)
 	case err != nil:
 		return out, err
-	case p.Kind == "slack":
-		out.RedirectURL = redirect
-		out.Manifest = slackManifest(serverName(base), redirect)
-		out.CreateAppURL = slackCreateAppURL(out.Manifest)
+	default:
+		if k, ok := kindOf(p.Kind); ok && k.publish != nil {
+			k.publish(h, p, &out)
+		}
 	}
 	return out, nil
 }
@@ -251,7 +248,7 @@ func (h *handler) createLoginProvider(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, 64<<10, &req) {
 		return
 	}
-	if providerKindNames[req.Kind] == "" || req.DefaultQuotaBytes == nil || *req.DefaultQuotaBytes < 0 {
+	if _, ok := kindOf(req.Kind); !ok || req.DefaultQuotaBytes == nil || *req.DefaultQuotaBytes < 0 {
 		writeErrorCode(w, http.StatusBadRequest, "invalid", `expected {"kind": "slack", "defaultQuotaBytes": <bytes, 0 for no limit>}`)
 		return
 	}
@@ -483,6 +480,17 @@ type credentialsOut struct {
 	Provider  *providerOut `json:"provider,omitempty"`
 }
 
+// credentialsRequest is the body of POST
+// /api/login-providers/{id}/credentials (postProviderCredentials).
+type credentialsRequest struct {
+	ClientID       string   `json:"clientId"`
+	ClientSecret   string   `json:"clientSecret"`
+	RosterToken    string   `json:"rosterToken"`
+	ConfirmPending bool     `json:"confirmPending"`
+	Tenants        []string `json:"tenants"`
+	stepUpCreds
+}
+
 // postProviderCredentials is POST /api/login-providers/{id}/credentials,
 // with the step-up, in one of three shapes: the three typed values
 // {"clientId", "clientSecret", "rosterToken"}, the pending values a paste
@@ -506,14 +514,7 @@ type credentialsOut struct {
 // checks the workspace again and drops any pending values → 200
 // {"saved": true, ...}.
 func (h *handler) postProviderCredentials(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		ClientID       string   `json:"clientId"`
-		ClientSecret   string   `json:"clientSecret"`
-		RosterToken    string   `json:"rosterToken"`
-		ConfirmPending bool     `json:"confirmPending"`
-		Tenants        []string `json:"tenants"`
-		stepUpCreds
-	}
+	var req credentialsRequest
 	if !decodeJSONBody(w, r, 64<<10, &req) {
 		return
 	}
@@ -534,97 +535,12 @@ func (h *handler) postProviderCredentials(w http.ResponseWriter, r *http.Request
 		writeRefusal(w, err)
 		return
 	}
-	if p.Kind != "slack" {
+	k, ok := kindOf(p.Kind)
+	if !ok || k.credentials == nil {
 		writeRefusal(w, providerNotReady(p.Label))
 		return
 	}
-	_, redirect, err := h.setupAddresses(id)
-	if err != nil {
-		writeRefusal(w, err)
-		return
-	}
-	clientID, secrets := req.ClientID, metadb.ProviderSecrets{ClientSecret: req.ClientSecret, RosterToken: req.RosterToken}
-	var pasted *metadb.PendingWorkspace
-	switch {
-	case req.ConfirmPending:
-		pc, err := h.db.PendingCredentials(id)
-		if err != nil {
-			writeRefusal(w, err)
-			return
-		}
-		if pc.RosterToken == "" {
-			writeErrorCode(w, http.StatusNotFound, "not-found", "No details are waiting for confirmation.")
-			return
-		}
-		clientID, secrets = pc.ClientID, metadb.ProviderSecrets{ClientSecret: pc.ClientSecret, RosterToken: pc.RosterToken}
-		pasted = &pc.Workspace
-	case !typed:
-		if !p.HasCredentials {
-			writeRefusal(w, providerNotReady(p.Label))
-			return
-		}
-		if secrets, err = h.db.ProviderSecrets(id); err != nil {
-			writeRefusal(w, err)
-			return
-		}
-		clientID = p.ClientID
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), setupCallTimeout)
-	defer cancel()
-	ws, choices, err := h.verifyCredentials(ctx, p.Kind, secrets.RosterToken)
-	if err != nil {
-		writeRefusal(w, err)
-		return
-	}
-	if pasted != nil && (pasted.TeamID != ws.TeamID || pasted.EnterpriseID != ws.EnterpriseID) {
-		writeErrorCode(w, http.StatusBadRequest, "invalid",
-			"These details reach another workspace than when they were pasted. Ask for them to be pasted again.")
-		return
-	}
-	out := credentialsOut{Workspace: workspaceOut{ws.TeamID, workspaceName(ws), ws.EnterpriseID, ws.EnterpriseName}, Choices: []tenantOut{}}
-	for _, c := range choices {
-		out.Choices = append(out.Choices, tenantOut{c.TeamID, c.Name})
-	}
-	tenants, err := h.tickedTenants(ctx, ws, choices, req.Tenants, secrets.RosterToken)
-	if err != nil {
-		writeRefusal(w, err)
-		return
-	}
-	if len(tenants) == 0 {
-		writeJSON(w, http.StatusOK, out)
-		return
-	}
-	if n, err := h.db.ProviderIdentityCount(id); err != nil {
-		writeRefusal(w, err)
-		return
-	} else if n > 0 && metadb.TenantsMismatch(p, ws.EnterpriseID, tenants) {
-		writeRefusal(w, metadb.ErrTenantMismatch)
-		return
-	}
-	if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
-		return
-	}
-	defer h.logins.forget(id)
-	label := out.Workspace.Name
-	if label == "" {
-		label = tenants[0].Label
-	}
-	if err := h.db.SetProviderCredentials(id, clientID, label, ws.EnterpriseID, tenants, secrets, redirect, time.Now()); err != nil {
-		writeRefusal(w, err)
-		return
-	}
-	saved, err := h.db.LoginProvider(id)
-	if err != nil {
-		writeRefusal(w, err)
-		return
-	}
-	po, err := h.providerOut(saved)
-	if err != nil {
-		writeRefusal(w, err)
-		return
-	}
-	out.Saved, out.Provider = true, &po
-	writeJSON(w, http.StatusOK, out)
+	k.credentials(h, w, r, p, req)
 }
 
 // tenantsShaped reports whether the ticked workspaces are at most
@@ -639,41 +555,6 @@ func tenantsShaped(ids []string) bool {
 		}
 	}
 	return true
-}
-
-// tickedTenants answers the workspaces a verified install ws admits: a
-// workspace install its one workspace, whatever was ticked (a tick outside
-// it is 400 invalid); an organisation install the ticked ones, each one of
-// the choices and answering the provider's team.info (400 invalid
-// otherwise), none when none was ticked.
-func (h *handler) tickedTenants(ctx context.Context, ws slack.Workspace, choices []slack.LoginTenantChoice, ticked []string,
-	token string) ([]metadb.LoginTenant, error) {
-	offered := map[string]string{}
-	for _, c := range choices {
-		offered[c.TeamID] = c.Name
-	}
-	for _, t := range ticked {
-		if _, ok := offered[t]; !ok {
-			return nil, refuse(http.StatusBadRequest, "invalid", "The workspace "+t+" is not one these details reach.")
-		}
-	}
-	if ws.TeamID != "" {
-		return []metadb.LoginTenant{{ID: ws.TeamID, Label: offered[ws.TeamID]}}, nil
-	}
-	var out []metadb.LoginTenant
-	for _, t := range ticked {
-		if slices.ContainsFunc(out, func(l metadb.LoginTenant) bool { return l.ID == t }) {
-			continue
-		}
-		info, err := slack.TeamInfo(ctx, h.logins.endpoints, token, t)
-		if err != nil {
-			return nil, providerFault(err, "reading a workspace", func(code string) error {
-				return refuse(http.StatusBadRequest, "invalid", "The workspace "+t+" does not answer ("+code+"). Add the app to it first.")
-			})
-		}
-		out = append(out, metadb.LoginTenant{ID: t, Label: info.Name})
-	}
-	return out, nil
 }
 
 // deleteProviderCredentials is DELETE /api/login-providers/{id}/credentials
@@ -727,7 +608,8 @@ func (h *handler) postSetupLink(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	if p.Kind != "slack" {
+	k, ok := kindOf(p.Kind)
+	if !ok || k.paste == nil {
 		writeRefusal(w, providerNotReady(p.Label))
 		return
 	}
@@ -748,5 +630,5 @@ func (h *handler) postSetupLink(w http.ResponseWriter, r *http.Request) {
 	link := base + webPath("/login-setup/"+raw)
 	server := serverName(base)
 	writeJSON(w, http.StatusOK, map[string]string{"url": link,
-		"request": setupRequest(providerKindNames[p.Kind], server, slackCreateAppURL(slackManifest(server, redirect)), link)})
+		"request": setupRequest(kindName(p), server, k.paste.createApp(server, redirect), link)})
 }

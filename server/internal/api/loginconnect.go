@@ -8,7 +8,6 @@ import (
 	"time"
 
 	companylogin "hyperdrop/server/internal/login"
-	"hyperdrop/server/internal/login/slack"
 	"hyperdrop/server/internal/metadb"
 )
 
@@ -151,7 +150,7 @@ func (h *handler) connectIdentity(w http.ResponseWriter, r *http.Request) {
 		writeStepUpRequired(w)
 		return
 	}
-	prov, _, p, err := h.readyLoginOwing(r.PathValue("provider"), u.IsAdmin())
+	prov, _, p, err := h.readyLoginOwing(r.Context(), r.PathValue("provider"), u.IsAdmin())
 	if err != nil {
 		writeRefusal(w, err)
 		return
@@ -230,7 +229,7 @@ func (h *handler) connectParked(w http.ResponseWriter, r *http.Request, u metadb
 		h.endLogin(w, "", metadb.ErrLoginExpired)
 		return
 	}
-	_, _, p, err := h.readyLogin(st.ProviderID)
+	_, _, p, err := h.readyLogin(r.Context(), st.ProviderID)
 	if errors.Is(err, metadb.ErrNoSuchProvider) {
 		err = providerNotReady("")
 	}
@@ -272,7 +271,8 @@ func (h *handler) connectParked(w http.ResponseWriter, r *http.Request, u metadb
 // (404 user-not-found) and can sign in (403 no-access, with the reason
 // suspended or signed-off); the login holds verified credentials, whether
 // it is on or off, so an administrator matches accounts before turning it
-// on (verifiedSlack: provider-not-ready; an unknown one is 404); the person
+// on (assemble with needVerified, and a directory that reads one person:
+// provider-not-ready; an unknown one is 404); the person
 // is not bound to another account (409 identity-taken); the caller's
 // step-up is sent (403 step-up-required); the login's directory calls the
 // person a member now (personNow); and then the step-up is checked
@@ -316,9 +316,14 @@ func (h *handler) linkUser(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	roster, err := h.verifiedSlack(p)
+	_, roster, err := h.logins.assemble(r.Context(), p, needVerified)
 	if err != nil {
 		writeRefusal(w, err)
+		return
+	}
+	people, ok := roster.(companylogin.People)
+	if !ok {
+		writeRefusal(w, providerNotReady(p.Label))
 		return
 	}
 	if id, err := h.db.IdentityBySubject(p.ID, req.Subject); err == nil && id.Username != target.Username {
@@ -334,7 +339,7 @@ func (h *handler) linkUser(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), loginFinishTimeout)
 	defer cancel()
-	m, err := h.personNow(ctx, roster, p, req.Subject, time.Now())
+	m, err := h.personNow(ctx, people, p, req.Subject, time.Now())
 	if err != nil {
 		writeRefusal(w, err)
 		return
@@ -366,9 +371,9 @@ func (h *handler) linkUser(w http.ResponseWriter, r *http.Request) {
 // (whose answer is recorded at now when subject is bound at p),
 // provider-unavailable when the directory does not answer (logged), and
 // not-a-member for anyone else.
-func (h *handler) personNow(ctx context.Context, roster *slack.Slack, p metadb.LoginProvider, subject string,
+func (h *handler) personNow(ctx context.Context, people companylogin.People, p metadb.LoginProvider, subject string,
 	now time.Time) (companylogin.Member, error) {
-	m, status, err := roster.Person(ctx, subject)
+	m, status, err := people.Person(ctx, subject)
 	switch {
 	case status == companylogin.StatusUnknown:
 		log.Printf("company login %s: the directory did not answer at an admin's link: %v", p.ID, err)
@@ -448,7 +453,7 @@ func (h *handler) boundMemberNow(ctx context.Context, name string) error {
 	if u.IsAdmin() {
 		return nil
 	}
-	_, roster, p, err := h.logins.provider(id.ProviderID)
+	_, roster, p, err := h.logins.provider(ctx, id.ProviderID)
 	if errors.Is(err, metadb.ErrProviderNotReady) {
 		return nil
 	}

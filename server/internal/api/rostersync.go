@@ -219,7 +219,7 @@ func (h *handler) syncIfDue(ctx context.Context, p metadb.LoginProvider, now tim
 // unverified, unknown or whose directory cannot be read whole records no
 // run and answers the zero SyncRun.
 func (h *handler) syncProvider(ctx context.Context, providerID string, now time.Time) metadb.SyncRun {
-	_, roster, p, err := h.logins.provider(providerID)
+	_, roster, p, err := h.logins.provider(ctx, providerID)
 	if err != nil {
 		if !errors.Is(err, metadb.ErrProviderNotReady) && !errors.Is(err, metadb.ErrNoSuchProvider) {
 			log.Printf("company login %s: the daily sync could not build the login: %v", providerID, err)

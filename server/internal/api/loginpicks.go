@@ -11,7 +11,6 @@ import (
 	"time"
 
 	companylogin "hyperdrop/server/internal/login"
-	"hyperdrop/server/internal/login/slack"
 	"hyperdrop/server/internal/metadb"
 )
 
@@ -76,7 +75,7 @@ func (h *handler) providerMembers(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	s, err := h.setupSlack(p)
+	_, s, err := h.logins.assemble(r.Context(), p, needCredentials)
 	if err != nil {
 		writeRefusal(w, err)
 		return
@@ -230,7 +229,7 @@ func (h *handler) addPicks(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	s, err := h.setupSlack(p)
+	s, err := h.pickDirectoryOf(r.Context(), p)
 	if err != nil {
 		writeRefusal(w, err)
 		return
@@ -365,6 +364,45 @@ var errPickClaimed = errors.New("the pick's message is claimed by another send")
 var errPickLeft = refuse(http.StatusConflict, "conflict",
 	"This person is no longer in the workspace, so they can't sign in. Remove the pick, or wait for them to come back.")
 
+// pickDirectory is what picking people needs of a login's directory:
+// reading one person, and messaging them.
+type pickDirectory interface {
+	companylogin.People
+	companylogin.Messenger
+}
+
+// pickDirectoryOf answers the directory of the login p, built from its
+// stored credentials whether or not it is on (assemble with
+// needCredentials): provider-not-ready while it holds none, or when its
+// directory cannot read one person and message them.
+func (h *handler) pickDirectoryOf(ctx context.Context, p metadb.LoginProvider) (pickDirectory, error) {
+	_, roster, err := h.logins.assemble(ctx, p, needCredentials)
+	if err != nil {
+		return nil, err
+	}
+	d, ok := roster.(pickDirectory)
+	if !ok {
+		return nil, providerNotReady(p.Label)
+	}
+	return d, nil
+}
+
+// loginMessenger answers what sends messages for the login p, built from
+// its stored credentials whether or not it is on (assemble with
+// needCredentials): provider-not-ready while it holds none, or when it
+// sends no messages.
+func (h *handler) loginMessenger(ctx context.Context, p metadb.LoginProvider) (companylogin.Messenger, error) {
+	_, roster, err := h.logins.assemble(ctx, p, needCredentials)
+	if err != nil {
+		return nil, err
+	}
+	m, ok := roster.(companylogin.Messenger)
+	if !ok {
+		return nil, providerNotReady(p.Label)
+	}
+	return m, nil
+}
+
 // sendPickMessage sends the picked person k the sign-in link once it has
 // claimed the send in the database (metadb.ClaimPickMessage with
 // olderThan): a claim another send holds sends nothing and answers claimed
@@ -375,7 +413,7 @@ var errPickLeft = refuse(http.StatusConflict, "conflict",
 // before it; the failure is logged and answered with claimed true. A pick
 // marked left is sent nothing and answers claimed false with
 // metadb.ErrPickLeft.
-func (h *handler) sendPickMessage(ctx context.Context, s *slack.Slack, p metadb.LoginProvider, k metadb.Pick, server, signIn string,
+func (h *handler) sendPickMessage(ctx context.Context, s companylogin.Messenger, p metadb.LoginProvider, k metadb.Pick, server, signIn string,
 	olderThan *time.Time) (claimed bool, err error) {
 	claim, claimed, err := h.db.ClaimPickMessage(p.ID, k.Subject, olderThan, time.Now())
 	if errors.Is(err, metadb.ErrPickLeft) {
@@ -421,7 +459,7 @@ func (h *handler) messageWaitingPicks(ctx context.Context, p metadb.LoginProvide
 	if len(waiting) == 0 {
 		return 0, failed
 	}
-	s, err := h.setupSlack(p)
+	s, err := h.loginMessenger(ctx, p)
 	base, berr := h.setupBase()
 	if err != nil || berr != nil {
 		log.Printf("company login %s: the waiting picks were not messaged: %v %v", p.ID, err, berr)
@@ -471,7 +509,7 @@ func (h *handler) messagePick(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, errPickLeft)
 		return
 	}
-	s, err := h.setupSlack(p)
+	s, err := h.loginMessenger(r.Context(), p)
 	if err != nil {
 		writeRefusal(w, err)
 		return
@@ -535,5 +573,5 @@ func (h *handler) providerAnnouncement(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"text": announcementText(serverName(base), providerKindNames[p.Kind], signInURL(base))})
+	writeJSON(w, http.StatusOK, map[string]string{"text": announcementText(serverName(base), kindName(p), signInURL(base))})
 }

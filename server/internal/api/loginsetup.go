@@ -6,17 +6,14 @@ import (
 	"log"
 	"net/http"
 	"net/url"
-	"strconv"
-	"strings"
 	"time"
 
-	"hyperdrop/server/internal/login/slack"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/webapp"
 )
 
 // Setting a company login up: the server's own addresses the setup names
-// (setupBase), what the provider's app is created with (slackManifest), the
+// (setupBase), what the provider's app is created with (its kind's), the
 // texts sent to the people a login admits, and the paste page through which
 // someone else hands over the app's credentials (loginSetupInfo,
 // loginSetupSubmit). The sign-in address in a message or the announcement
@@ -39,8 +36,6 @@ const (
 	setupGuessPrefix = "login-setup:"
 	// setupGuessTarget is what a wrong link counts as a guess at.
 	setupGuessTarget = "login-setup"
-	// slackAppNameMax is the longest app name Slack takes.
-	slackAppNameMax = 35
 )
 
 // The reasons a setup is refused for, beside provider-not-ready: no domain,
@@ -115,41 +110,13 @@ func serverName(base string) string {
 // signInURL is the web client's sign-in page on base.
 func signInURL(base string) string { return base + webPath(signInPage) }
 
-// slackManifest is the Slack app manifest (YAML) a company login on server
-// is created with: its name, a bot named HyperDrop whose messages tab takes
-// no replies, the one redirect address, the sign-in's user scopes and the
-// directory's bot scopes (the members, their emails, the app's messages
-// and the user groups), and installable across an organisation. It never
-// turns PKCE on: Slack's PKCE makes the app a public client for good. A
-// name past Slack's limit is HyperDrop alone.
-func slackManifest(server, redirect string) string {
-	name := "HyperDrop (" + server + ")"
-	if len(name) > slackAppNameMax {
-		name = "HyperDrop"
-	}
-	var b strings.Builder
-	b.WriteString("display_information:\n  name: " + strconv.Quote(name) + "\n")
-	b.WriteString("features:\n  app_home:\n    messages_tab_enabled: true\n    messages_tab_read_only_enabled: true\n")
-	b.WriteString("  bot_user:\n    display_name: HyperDrop\n")
-	b.WriteString("oauth_config:\n  redirect_urls:\n    - " + strconv.Quote(redirect) + "\n")
-	b.WriteString("  scopes:\n    user:\n      - openid\n      - email\n      - profile\n")
-	b.WriteString("    bot:\n      - users:read\n      - users:read.email\n      - chat:write\n      - usergroups:read\n")
-	b.WriteString("settings:\n  org_deploy_enabled: true\n")
-	return b.String()
-}
-
-// slackCreateAppURL opens Slack's new-app page with the manifest filled in.
-func slackCreateAppURL(manifest string) string {
-	return "https://api.slack.com/apps?new_app=1&manifest_yaml=" + url.QueryEscape(manifest)
-}
-
 // providerName is how the setup's texts name the login p: its label (the
 // workspace's name), or its kind's own name before it has one.
 func providerName(p metadb.LoginProvider) string {
 	if p.Label != "" {
 		return p.Label
 	}
-	return providerKindNames[p.Kind]
+	return kindName(p)
 }
 
 // pickMessage is the message a picked person is sent: the sign-in link, the
@@ -161,7 +128,7 @@ func pickMessage(name, server string, p metadb.LoginProvider, signIn string) str
 	if name != "" {
 		greeting += " " + name
 	}
-	kind := providerKindNames[p.Kind]
+	kind := kindName(p)
 	account := kind
 	if p.Label != "" && p.Label != kind {
 		account = p.Label + " " + kind
@@ -190,65 +157,16 @@ func setupRequest(kind, server, createApp, paste string) string {
 		"The paste link works once, for 7 days."
 }
 
-// setupSlack builds the login p's Slack from its stored credentials,
-// whether or not the login is on, for the setup's directory reads and
-// messages: provider-not-ready while it holds none.
-func (h *handler) setupSlack(p metadb.LoginProvider) (*slack.Slack, error) {
-	if p.Kind != "slack" || !p.HasCredentials {
-		return nil, providerNotReady(p.Label)
-	}
-	secrets, err := h.db.ProviderSecrets(p.ID)
-	if err != nil {
-		return nil, err
-	}
-	return slack.New(slack.Config{ClientID: p.ClientID, ClientSecret: secrets.ClientSecret, RosterToken: secrets.RosterToken,
-		EnterpriseID: p.EnterpriseID, Tenants: tenantIDs(p), Endpoints: h.logins.endpoints}), nil
-}
-
-// verifiedSlack is setupSlack for a login whose credentials were verified,
-// on or off: provider-not-ready while it holds none or holds them
-// unverified.
-func (h *handler) verifiedSlack(p metadb.LoginProvider) (*slack.Slack, error) {
-	if p.VerifiedAt == nil {
-		return nil, providerNotReady(p.Label)
-	}
-	return h.setupSlack(p)
-}
-
 // providerFault is how a route answers a call to the provider that failed:
-// the provider refusing (a *slack.APIError) is refused, with the provider's
+// the provider refusing (providerRefused) is refused, with the provider's
 // own code in the message; anything else is logged with what and answered
 // provider-unavailable.
 func providerFault(err error, what string, refused func(code string) error) error {
-	var apiErr *slack.APIError
-	if errors.As(err, &apiErr) {
-		return refused(apiErr.Code)
+	if code, ok := providerRefused(err); ok {
+		return refused(code)
 	}
 	log.Printf("company login: %s: %v", what, err)
 	return errProviderUnavailable
-}
-
-// verifyCredentials checks the bot token against Slack (slack.Verify) and
-// answers what it is installed in: a token Slack refuses is 400 invalid, no
-// answer provider-unavailable.
-func (h *handler) verifyCredentials(ctx context.Context, kind, token string) (slack.Workspace, []slack.LoginTenantChoice, error) {
-	ws, choices, err := slack.Verify(ctx, h.logins.endpoints, token)
-	if err != nil {
-		return ws, nil, providerFault(err, "verifying credentials", func(code string) error {
-			return refuse(http.StatusBadRequest, "invalid",
-				providerKindNames[kind]+" refused these details ("+code+"). Check the bot token and try again.")
-		})
-	}
-	return ws, choices, nil
-}
-
-// workspaceName is the name a verified install goes by: its workspace's, or
-// its organisation's for an install across one.
-func workspaceName(ws slack.Workspace) string {
-	if ws.TeamID == "" {
-		return ws.EnterpriseName
-	}
-	return ws.Name
 }
 
 // admitSetupGuess admits a request to the paste page from the caller's
@@ -310,7 +228,7 @@ func (h *handler) loginSetupInfo(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"server": serverName(base), "name": providerKindNames[p.Kind],
+	writeJSON(w, http.StatusOK, map[string]string{"server": serverName(base), "name": kindName(p),
 		"workspaceHint": p.Label})
 }
 
@@ -360,25 +278,25 @@ func (h *handler) loginSetupSubmit(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	if p.Kind != "slack" {
+	k, ok := kindOf(p.Kind)
+	if !ok || k.paste == nil {
 		writeRefusal(w, providerNotReady(p.Label))
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), setupCallTimeout)
 	defer cancel()
-	ws, _, err := h.verifyCredentials(ctx, p.Kind, req.RosterToken)
+	ws, workspace, err := k.paste.verify(h, ctx, req.ClientID, req.ClientSecret, req.RosterToken)
 	if err != nil {
 		writeRefusal(w, err)
 		return
 	}
 	if err := h.db.StorePendingCredentials(raw, metadb.PendingCredentials{ClientID: req.ClientID,
-		ClientSecret: req.ClientSecret, RosterToken: req.RosterToken, Workspace: metadb.PendingWorkspace{
-			TeamID: ws.TeamID, Name: ws.Name, EnterpriseID: ws.EnterpriseID, EnterpriseName: ws.EnterpriseName}}, now); err != nil {
+		ClientSecret: req.ClientSecret, RosterToken: req.RosterToken, Workspace: ws}, now); err != nil {
 		writeRefusal(w, err)
 		return
 	}
 	h.logins.forget(p.ID)
-	writeJSON(w, http.StatusOK, map[string]string{"workspace": workspaceName(ws)})
+	writeJSON(w, http.StatusOK, map[string]string{"workspace": workspace})
 }
 
 // credentialsShaped reports whether the three credentials are each set and

@@ -110,7 +110,7 @@ func (h *handler) groupPassLogin(ctx context.Context, p metadb.LoginProvider, no
 		return
 	}
 	defer h.syncs.release(p.ID)
-	login, ug, err := h.userGroupsOf(p.ID)
+	login, ug, err := h.userGroupsOf(ctx, p.ID)
 	if err != nil {
 		var r *refusal
 		if !errors.As(err, &r) && !errors.Is(err, metadb.ErrProviderNotReady) {

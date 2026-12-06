@@ -87,7 +87,7 @@ type identityOut struct {
 func identitiesOut(ids []metadb.AccountIdentity) []identityOut {
 	var out []identityOut
 	for _, id := range ids {
-		out = append(out, identityOut{Provider: id.ProviderID, Kind: id.Kind, Name: providerKindNames[id.Kind],
+		out = append(out, identityOut{Provider: id.ProviderID, Kind: id.Kind, Name: kindName(metadb.LoginProvider{Kind: id.Kind, Label: id.Label}),
 			Label: id.Label, DisplayName: id.DisplayName, LastCheck: id.LastCheck, LastCheckAt: id.LastCheckAt})
 	}
 	return out
