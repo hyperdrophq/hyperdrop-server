@@ -54,12 +54,12 @@ func Extract(name string, archive []byte) ([]byte, error) {
 func Files(name string, archive []byte) ([]string, error) {
 	base := path.Base(strings.ReplaceAll(name, `\`, "/"))
 	var files []string
-	add := func(entry string, _ io.Reader) (bool, error) {
+	add := func(entry string, _ io.Reader) error {
 		if len(files) == maxFiles {
-			return false, fmt.Errorf("%s holds over %d files", base, maxFiles)
+			return fmt.Errorf("%s holds over %d files", base, maxFiles)
 		}
 		files = append(files, cleanPath(entry))
-		return false, nil
+		return nil
 	}
 	var err error
 	switch {
@@ -72,7 +72,7 @@ func Files(name string, archive []byte) ([]string, error) {
 			if !f.Mode().IsRegular() {
 				continue
 			}
-			if _, err = add(f.Name, nil); err != nil {
+			if err = add(f.Name, nil); err != nil {
 				break
 			}
 		}
@@ -92,7 +92,16 @@ func Files(name string, archive []byte) ([]string, error) {
 // cleanPath is a package entry's name as dpkg and rpm write it ("./usr/…",
 // "/usr/…" or "usr/…") without the leading "./" or "/".
 func cleanPath(name string) string {
-	return strings.TrimPrefix(strings.TrimPrefix(name, "."), "/")
+	if rest, ok := strings.CutPrefix(name, "./"); ok {
+		return rest
+	}
+	return strings.TrimPrefix(name, "/")
+}
+
+// installsAsProgram reports whether a package entry of this name lands on
+// the program's path however the name is spelled ("usr//bin/…", "../usr/…").
+func installsAsProgram(name string) bool {
+	return path.Clean("/"+name) == "/"+packagedPath
 }
 
 func readBounded(base string, r io.Reader) ([]byte, error) {
@@ -133,20 +142,26 @@ func fromZip(base string, archive []byte) ([]byte, error) {
 }
 
 // visit is called with each regular file of a package, its name as the
-// package writes it and its bytes; it answers true to stop the walk.
-type visit func(name string, body io.Reader) (stop bool, err error)
+// package writes it and its bytes.
+type visit func(name string, body io.Reader) error
 
-// programOf walks a package with entries and answers the installed program.
+// programOf walks a whole package with entries and answers the program it
+// installs. A package manager installs the last entry of a path, so a package
+// that names the program's path twice is refused: the program answered is
+// then the only one the package can install there.
 func programOf(base string, archive []byte, entries func(string, []byte, visit) error) ([]byte, error) {
 	var program []byte
 	found := false
-	err := entries(base, archive, func(name string, body io.Reader) (bool, error) {
-		if cleanPath(name) != packagedPath {
-			return false, nil
+	err := entries(base, archive, func(name string, body io.Reader) error {
+		if !installsAsProgram(name) {
+			return nil
+		}
+		if found {
+			return fmt.Errorf("%s holds two programs at %s", base, packagedPath)
 		}
 		b, err := readBounded(base, body)
 		program, found = b, err == nil
-		return true, err
+		return err
 	})
 	if err != nil {
 		return nil, err
@@ -218,9 +233,12 @@ func debEntries(base string, archive []byte, fn visit) error {
 				return fmt.Errorf("%s: %s: %w", base, member, err)
 			}
 			if h.Typeflag != tar.TypeReg {
+				if h.Typeflag != tar.TypeDir && installsAsProgram(h.Name) {
+					return fmt.Errorf("%s holds something other than a file at %s", base, packagedPath)
+				}
 				continue
 			}
-			if stop, err := fn(h.Name, tr); stop || err != nil {
+			if err := fn(h.Name, tr); err != nil {
 				return err
 			}
 		}
@@ -317,14 +335,14 @@ func cpioEntries(base string, r io.Reader, fn visit) error {
 		}
 		const regular = 0o100000
 		body := &io.LimitedReader{R: r, N: size}
-		if mode&0o170000 == regular {
-			stop, err := fn(name, body)
-			if err != nil {
+		const directory = 0o040000
+		switch kind := mode & 0o170000; {
+		case kind == regular:
+			if err := fn(name, body); err != nil {
 				return err
 			}
-			if stop {
-				return nil
-			}
+		case kind != directory && installsAsProgram(name):
+			return fmt.Errorf("%s holds something other than a file at %s", base, packagedPath)
 		}
 		off += size - body.N
 		if err := skip(body.N); err != nil {

@@ -104,3 +104,60 @@ func TestFilesListsWhatADownloadHolds(t *testing.T) {
 		t.Error("a disk image was listed")
 	}
 }
+
+// A package manager installs the last entry of a path, and a reader that
+// answered the first would vouch for bytes that are not the installed
+// program. A package naming the program twice is refused, and an entry is the
+// program only by its exact path.
+func TestExtractVouchesOnlyForTheProgramAPackageInstalls(t *testing.T) {
+	const path = "./usr/bin/hyperdrop-server-management"
+	other := []byte("another program")
+	for name, archive := range map[string][]byte{
+		"twice.deb":       fixture.DebOf(fixture.File{Path: path, Body: other}, fixture.File{Path: path, Body: program}),
+		"twice.rpm":       fixture.RPMOf(fixture.File{Path: path, Body: other}, fixture.File{Path: path, Body: program}),
+		"twospelling.deb": fixture.DebOf(fixture.File{Path: "usr/bin/hyperdrop-server-management", Body: other}, fixture.File{Path: path, Body: program}),
+		"twospelling.rpm": fixture.RPMOf(fixture.File{Path: "/usr/bin/hyperdrop-server-management", Body: other}, fixture.File{Path: path, Body: program}),
+		"dotdot.deb":      fixture.DebOf(fixture.File{Path: path, Body: program}, fixture.File{Path: "../usr/bin/hyperdrop-server-management", Body: other}),
+		"slashes.rpm":     fixture.RPMOf(fixture.File{Path: path, Body: program}, fixture.File{Path: ".//usr/bin/./hyperdrop-server-management", Body: other}),
+	} {
+		got, err := programfile.Extract(name, archive)
+		if err == nil {
+			t.Errorf("%s: answered %d bytes", name, len(got))
+			continue
+		}
+		if !strings.Contains(err.Error(), "two programs") {
+			t.Errorf("%s: %v, want it to name two programs", name, err)
+		}
+	}
+	for name, archive := range map[string][]byte{
+		"decoy.deb":      fixture.DebOf(fixture.File{Path: ".usr/bin/hyperdrop-server-management", Body: other}, fixture.File{Path: path, Body: program}),
+		"decoy.rpm":      fixture.RPMOf(fixture.File{Path: ".usr/bin/hyperdrop-server-management", Body: other}, fixture.File{Path: path, Body: program}),
+		"decoyafter.deb": fixture.DebOf(fixture.File{Path: path, Body: program}, fixture.File{Path: "usr/bin/hyperdrop-server-management.bak", Body: other}),
+		"decoyafter.rpm": fixture.RPMOf(fixture.File{Path: path, Body: program}, fixture.File{Path: "./opt/usr/bin/hyperdrop-server-management", Body: other}),
+	} {
+		got, err := programfile.Extract(name, archive)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if !bytes.Equal(got, program) {
+			t.Errorf("%s: answered %q, not the installed program", name, got[:min(len(got), 20)])
+		}
+	}
+	link := fixture.File{Path: path, Body: []byte("/opt/another"), Link: true}
+	for name, archive := range map[string][]byte{
+		"linked.deb": fixture.DebOf(fixture.File{Path: path, Body: program}, link),
+		"linked.rpm": fixture.RPMOf(fixture.File{Path: path, Body: program}, link),
+	} {
+		got, err := programfile.Extract(name, archive)
+		if err == nil {
+			t.Errorf("%s: answered %d bytes for a path the package makes a link", name, len(got))
+		} else if !strings.Contains(err.Error(), "other than a file") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	files, err := programfile.Files("decoy.deb", fixture.DebOf(fixture.File{Path: ".usr/bin/x", Body: other}, fixture.File{Path: "./usr/bin/y", Body: other}, fixture.File{Path: "/usr/bin/z", Body: other}))
+	if err != nil || strings.Join(files, " ") != ".usr/bin/x usr/bin/y usr/bin/z" {
+		t.Errorf("Files answered %q, %v", files, err)
+	}
+}

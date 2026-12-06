@@ -44,17 +44,19 @@ func arMember(buf *bytes.Buffer, name string, data []byte) {
 	}
 }
 
-// File is one file a package fixture installs: its path as the package
-// writes it and its bytes.
+// File is one entry a package fixture installs: its path as the package
+// writes it and its bytes, or, with Link, a symbolic link to the path Body
+// names.
 type File struct {
 	Path string
 	Body []byte
+	Link bool
 }
 
 // Deb is a .deb whose data archive holds program at path (dpkg writes
 // "./usr/bin/<name>") beside one other file.
 func Deb(path string, program []byte) []byte {
-	return DebOf(File{"./usr/share/doc/readme", []byte("readme")}, File{path, program})
+	return DebOf(File{Path: "./usr/share/doc/readme", Body: []byte("readme")}, File{Path: path, Body: program})
 }
 
 // DebOf is a .deb whose data archive holds files, in order.
@@ -62,6 +64,10 @@ func DebOf(files ...File) []byte {
 	var data bytes.Buffer
 	tw := tar.NewWriter(&data)
 	for _, f := range files {
+		if f.Link {
+			tw.WriteHeader(&tar.Header{Name: f.Path, Mode: 0o777, Linkname: string(f.Body), Typeflag: tar.TypeSymlink})
+			continue
+		}
 		tw.WriteHeader(&tar.Header{Name: f.Path, Mode: 0o755, Size: int64(len(f.Body)), Typeflag: tar.TypeReg})
 		tw.Write(f.Body)
 	}
@@ -84,9 +90,9 @@ func rpmHeader(store []byte) []byte {
 	return buf.Bytes()
 }
 
-func cpioEntry(buf *bytes.Buffer, name string, data []byte) {
+func cpioEntry(buf *bytes.Buffer, name string, data []byte, mode int) {
 	fmt.Fprintf(buf, "070701%08x%08x%08x%08x%08x%08x%08x%08x%08x%08x%08x%08x%08x",
-		1, 0o100755, 0, 0, 1, 0, len(data), 0, 0, 0, 0, len(name)+1, 0)
+		1, mode, 0, 0, 1, 0, len(data), 0, 0, 0, 0, len(name)+1, 0)
 	buf.WriteString(name)
 	buf.WriteByte(0)
 	for buf.Len()%4 != 0 {
@@ -102,7 +108,7 @@ func cpioEntry(buf *bytes.Buffer, name string, data []byte) {
 // "./usr/bin/<name>") beside one other file. Its signature header's store is
 // five bytes, so the padding before the main header is exercised.
 func RPM(path string, program []byte) []byte {
-	return RPMOf(File{"./usr/share/doc/readme", []byte("readme")}, File{path, program})
+	return RPMOf(File{Path: "./usr/share/doc/readme", Body: []byte("readme")}, File{Path: path, Body: program})
 }
 
 // RPMOf is an .rpm whose payload holds files, in order, under the same
@@ -110,9 +116,13 @@ func RPM(path string, program []byte) []byte {
 func RPMOf(files ...File) []byte {
 	var cpio bytes.Buffer
 	for _, f := range files {
-		cpioEntry(&cpio, f.Path, f.Body)
+		mode := 0o100755
+		if f.Link {
+			mode = 0o120777
+		}
+		cpioEntry(&cpio, f.Path, f.Body, mode)
 	}
-	cpioEntry(&cpio, "TRAILER!!!", nil)
+	cpioEntry(&cpio, "TRAILER!!!", nil, 0)
 	var buf bytes.Buffer
 	lead := make([]byte, 96)
 	copy(lead, []byte{0xed, 0xab, 0xee, 0xdb, 3, 0})
