@@ -323,6 +323,22 @@ var ArchProbeCommand = asServiceFunction +
 	"; test -f " + remoteDataDir + "/domain && echo " + DomainMarker + "$(as_svc cat " + remoteDataDir + "/domain 2>/dev/null) || true" +
 	"; test -f " + remoteDataDir + "/hyperdrop.db && echo " + DataMarker + " || true"
 
+// ArchProbeSudoCommand is the probe of a login other than root. The data
+// directory is closed to such a login, so the probe runs under sudo, where it
+// finds the admins, the domain and the database as root's does. Where sudo
+// asks for a password the login runs the probe itself: the architecture is
+// still answered, and the install's sudo check names what is wrong.
+var ArchProbeSudoCommand = "if " + SudoCheckCommand + " 2>/dev/null; then sudo -n sh -c " + shellQuote(ArchProbeCommand) +
+	"; else " + ArchProbeCommand + "; fi"
+
+// ArchProbeFor answers the probe the SSH login user runs.
+func ArchProbeFor(user string) string {
+	if NeedsSudo(user) {
+		return ArchProbeSudoCommand
+	}
+	return ArchProbeCommand
+}
+
 // VersionMarker prefixes what the installed server's `version` subcommand
 // printed; the line is there only when /usr/local/bin/hyperdrop-server is.
 const VersionMarker = "HYPERDROP-VERSION:"
@@ -346,15 +362,16 @@ const AdminMarker = "HYPERDROP-ADMIN:"
 // is already there.
 const DomainMarker = "HYPERDROP-DOMAIN:"
 
-// serverBinaryFor probes the target's architecture, within ctx and
-// preflightTimeout, and loads the matching gzipped build.
-func (p *Provisioner) serverBinaryFor(ctx context.Context, session Session) ([]byte, ExistingInstall, error) {
+// serverBinaryFor probes the target's architecture as the SSH login user,
+// within ctx and preflightTimeout, and loads the matching gzipped build.
+func (p *Provisioner) serverBinaryFor(ctx context.Context, session Session, user string) ([]byte, ExistingInstall, error) {
 	if p.ServerBinary == nil {
 		return nil, ExistingInstall{}, errors.New("no server binary source configured")
 	}
 	var arch strings.Builder
 	var found ExistingInstall
-	exit, err := ExecuteContext(ctx, session, "the architecture probe", ArchProbeCommand, func(line string) {
+	probe := ArchProbeFor(user)
+	exit, err := ExecuteContext(ctx, session, "the architecture probe", probe, func(line string) {
 		switch {
 		case strings.Contains(line, VersionMarker):
 			found.Installed = true
@@ -375,7 +392,7 @@ func (p *Provisioner) serverBinaryFor(ctx context.Context, session Session) ([]b
 		return nil, ExistingInstall{}, err
 	}
 	if exit != 0 {
-		return nil, ExistingInstall{}, fmt.Errorf("could not read the server's CPU architecture (`%s` exited %d)", ArchProbeCommand, exit)
+		return nil, ExistingInstall{}, fmt.Errorf("could not read the server's CPU architecture (`%s` exited %d)", probe, exit)
 	}
 	goarch, err := ArchFor(arch.String())
 	if err != nil {
@@ -496,7 +513,7 @@ func (p *Provisioner) Provision(req Request, onEvent func(Event)) error {
 	// Which build to send is the target's decision: ask before uploading
 	// 5 MB, so a mismatch is a sentence about CPUs instead of an
 	// exec-format error nobody can read.
-	binary, existing, err := p.serverBinaryFor(ctx, session)
+	binary, existing, err := p.serverBinaryFor(ctx, session, user)
 	if err != nil {
 		return err
 	}

@@ -75,9 +75,10 @@ It then asks the server's public `GET /api/health` over HTTPS which install it i
 
 1. **The address.** The host you type must be the box's public IPv4 address
    (`provision.ClassifyAddress`); the server's certificate and DNS records are for that address.
-2. **What is there already.** One command (`ArchProbeCommand`) reads the CPU architecture
-   (`uname -m`) and, when a HyperDrop server is already installed, its version, its admin
-   accounts (`hyperdrop-server admins`) and its domain. A server newer than the one about to be
+2. **What is there already.** One command (`ArchProbeCommand`; for a login other than root it
+   runs under `sudo -n`, `ArchProbeSudoCommand`) reads the CPU architecture (`uname -m`) and,
+   when a HyperDrop server is already installed, its version, its admin accounts
+   (`hyperdrop-server admins`) and its domain. A server newer than the one about to be
    installed is not replaced.
 3. **The server binary.** `servermanagement/serverdl` reads the release list at
    `https://gethyperdrop.com/downloads/server/releases.json`, downloads the newest release for

@@ -24,6 +24,10 @@ type fakeVPS struct {
 	archExit        int
 	servedArch      string
 	archProbeOutput string
+	// sudoProbeOutput, when set, is what the probe answers when it is asked
+	// in its sudo form; the plain form then answers the architecture alone,
+	// as a login that cannot read the data directory would.
+	sudoProbeOutput string
 
 	uploads      map[string][]byte
 	attached     bool     // launcher answers ATTACHED instead of STARTED
@@ -97,7 +101,13 @@ func (s *vpsSession) Execute(cmd string, onLine func(string)) (int, error) {
 		onLine("READY")
 		return 0, nil
 	}
-	if cmd == ArchProbeCommand { // "which build do you need?"
+	if cmd == ArchProbeSudoCommand && v.sudoProbeOutput != "" {
+		for _, line := range strings.Split(strings.TrimSuffix(v.sudoProbeOutput, "\n"), "\n") {
+			onLine(line)
+		}
+		return 0, nil
+	}
+	if cmd == ArchProbeCommand || cmd == ArchProbeSudoCommand { // "which build do you need?"
 		arch := v.arch
 		if arch == "" {
 			arch = "x86_64"
@@ -618,7 +628,7 @@ func TestTheArchProbeReportsAdminsAndDomain(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			v := &fakeVPS{uploads: map[string][]byte{}, archProbeOutput: c.out}
-			bin, found, err := newProv(v).serverBinaryFor(context.Background(), &vpsSession{v: v})
+			bin, found, err := newProv(v).serverBinaryFor(context.Background(), &vpsSession{v: v}, "root")
 			if err != nil {
 				t.Fatal(err)
 			}

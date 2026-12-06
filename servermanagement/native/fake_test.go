@@ -29,16 +29,22 @@ func (s *session) Upload(data []byte, p string) error {
 	return nil
 }
 
+// isProbe reports whether cmd is the install's probe, in root's form or a
+// sudo login's.
+func isProbe(cmd string) bool {
+	return cmd == provision.ArchProbeCommand || cmd == provision.ArchProbeSudoCommand
+}
+
 func (s *session) Execute(cmd string, onLine func(string)) (int, error) {
 	s.cmds = append(s.cmds, cmd)
 	switch {
 	case strings.Contains(cmd, "UNSAFE"):
 		onLine("READY")
-	case cmd == provision.ArchProbeCommand && s.probe != nil:
+	case isProbe(cmd) && s.probe != nil:
 		for _, l := range s.probe {
 			onLine(l)
 		}
-	case cmd == provision.ArchProbeCommand:
+	case isProbe(cmd):
 		arch := s.arch
 		if arch == "" {
 			arch = "x86_64"

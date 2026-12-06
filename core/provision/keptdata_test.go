@@ -18,7 +18,7 @@ func TestTheArchProbeReportsKeptDataWithoutAServer(t *testing.T) {
 		}
 	}
 	v := &fakeVPS{uploads: map[string][]byte{}, archProbeOutput: "x86_64\n" + DataMarker + "\n"}
-	_, found, err := newProv(v).serverBinaryFor(context.Background(), &vpsSession{v: v})
+	_, found, err := newProv(v).serverBinaryFor(context.Background(), &vpsSession{v: v}, "root")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,7 +26,7 @@ func TestTheArchProbeReportsKeptDataWithoutAServer(t *testing.T) {
 		t.Fatalf("found %+v", found)
 	}
 	v = &fakeVPS{uploads: map[string][]byte{}, archProbeOutput: "x86_64\nHYPERDROP-VERSION:4.2.0\n" + AdminMarker + "carol\n" + DataMarker + "\n"}
-	_, found, err = newProv(v).serverBinaryFor(context.Background(), &vpsSession{v: v})
+	_, found, err = newProv(v).serverBinaryFor(context.Background(), &vpsSession{v: v}, "root")
 	if err != nil {
 		t.Fatal(err)
 	}
