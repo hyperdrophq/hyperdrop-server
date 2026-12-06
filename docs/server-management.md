@@ -214,10 +214,10 @@ confirm in the window by typing the host (`servermanagement/jobs/run_remove.go`)
 line, `remove` runs only with `--confirm` and the host typed again
 (`servermanagement/cli/remove.go`). It uploads `provision.sh` again, as
 `/tmp/hyperdrop-uninstall.sh` (it holds no secret, and is deleted when the removal ends; a
-cancelled removal can leave it), and runs it with `HYPERDROP_UNINSTALL=1`. That stops and disables the units and deletes them, deletes
-`/usr/local/bin/hyperdrop-server`, the updater under `/usr/local/lib/hyperdrop` and
-`/etc/hyperdrop`, and removes the swap file only when `/etc/fstab` carries HyperDrop's own line
-for it.
+cancelled removal can leave it), and runs it with `HYPERDROP_UNINSTALL=1`. That stops and
+disables the units and deletes them, deletes `/usr/local/bin/hyperdrop-server`, the updater
+under `/usr/local/lib/hyperdrop` and `/etc/hyperdrop`, and removes the swap file only when
+`/etc/fstab` carries HyperDrop's own line for it.
 
 **Your data stays**: `/var/lib/hyperdrop` and the `hyperdrop` user are kept, so a later install
 finds every share and account. Only when you choose to delete the data (`--purge`) does it also
@@ -228,9 +228,10 @@ remove `/var/lib/hyperdrop` and the user. It does not touch DNS.
 For when no administrator can sign in. Both stop and start the service as root and run the
 server's own commands as the `hyperdrop` user (as root on a box that has neither `setpriv` nor
 `runuser`). From the window, or started by an AI agent, both wait for your confirmation in the
-window; a rescue lists the box's accounts first, so that the window can show them. On the command line the command you type is the confirmation:
-`reset-2fa --account <name>` and `rescue --account <name> --set-password` (the new password is
-typed at a prompt, never passed as an argument) run as given.
+window; a rescue lists the box's accounts first, so that the window can show them. On the
+command line the command you type is the confirmation: `reset-2fa --account <name>` and
+`rescue --account <name> --set-password` (the new password is typed at a prompt, never passed
+as an argument) run as given.
 
 - **Reset a second factor** (`core/provision/reset2fa.go`): stops the service, runs
   `hyperdrop-server reset2fa <account>`, starts the service.
@@ -325,7 +326,7 @@ An install or a check is not in that list. One that signs in with your SSH agent
 without a passphrase runs without asking you: its window opens and shows the progress, and on a
 box it has not met it records the host key. `check_server` gives the agent the last 300 lines of
 the server's log, and `ssh_keys` the paths of the key files in your `~/.ssh` (it reads the start
-of each file there to tell which are private keys, never their contents to the agent).
+of each file there to tell which are private keys, and gives the agent no file's contents).
 
 ## Build it yourself
 
