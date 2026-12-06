@@ -611,8 +611,8 @@ func oidcSetupRequest(kind string, pr oidcProfile) func(p metadb.LoginProvider, 
 // discoverIssuer reads issuer's discovery document for a login of the
 // profile pr and answers the issuer to store: issuer itself when the
 // document reports it, or the reported one when the two differ by a
-// trailing slash alone and the reported address's own document reports it
-// too. An issuer that does not answer is errProviderUnavailable; a document
+// trailing slash alone: both spellings name the same document, which is
+// read once. An issuer that does not answer is errProviderUnavailable; a document
 // reporting another issuer (in the kind's words, pr.reported, where it has
 // its own), or not one at all, naming an endpoint the login client's scheme
 // rule refuses (oidc.ErrEndpointRefused), leaving out an endpoint a sign-in
@@ -624,7 +624,6 @@ func (h *handler) discoverIssuer(ctx context.Context, issuer string, pr oidcProf
 	if (err == nil || errors.Is(err, oidc.ErrSymmetricOnly)) && reported != issuer &&
 		strings.TrimSuffix(reported, "/") == strings.TrimSuffix(issuer, "/") {
 		issuer = reported
-		reported, err = oidc.Discover(ctx, h.logins.outbound, issuer)
 	}
 	switch {
 	case errors.Is(err, companylogin.ErrUnreachable):

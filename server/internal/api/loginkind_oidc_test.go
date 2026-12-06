@@ -699,6 +699,29 @@ func TestAuthentikIssuerSpellings(t *testing.T) {
 	}
 }
 
+// An issuer whose document reports it with a trailing slash the typed
+// address lacks is read once: the document is the same at both spellings,
+// so the save adopts the reported issuer from its one read, and a save of
+// the slashed spelling reads it once too.
+func TestAnIssuerDifferingByItsSlashIsReadOnce(t *testing.T) {
+	s := newOIDCFixture(t, true)
+	s.op.IssuerPath("/application/o/hyperdrop/")
+	id := s.createKind(t, "authentik")
+	b := s.op.Base()
+	for _, typed := range []string{b + "/application/o/hyperdrop", b + "/application/o/hyperdrop/"} {
+		served := s.op.Served()
+		if rec := s.credentials(t, id, typedIssuer(t, "authentik", typed)); rec.Code != http.StatusOK {
+			t.Fatalf("%q = %d %s", typed, rec.Code, rec.Body)
+		}
+		if n := s.op.Served() - served; n != 1 {
+			t.Fatalf("%q: the save sent the issuer %d requests, want 1", typed, n)
+		}
+		if got := s.pendingIssuer(t, id); got != s.op.Issuer() {
+			t.Fatalf("%q: pending issuer = %q, want %q", typed, got, s.op.Issuer())
+		}
+	}
+}
+
 // A provider whose discovery document advertises only symmetric signing
 // algorithms is refused at save, in Authentik's words for an Authentik
 // login, and nothing is stored; a paste of it leaves the link usable.
