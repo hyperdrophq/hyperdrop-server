@@ -1,0 +1,790 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"hyperdrop/server/internal/login/oidctest"
+	"hyperdrop/server/internal/login/slacktest"
+	"hyperdrop/server/internal/metadb"
+)
+
+// The sign-in flow through a company login of every kind: the tests here
+// run once per kind (eachKind), each against a server of its own, so what
+// they assert holds for a login with a directory (Slack) and for one
+// without (the OpenID Connect kinds), whose provider's answer at sign-in is
+// the membership.
+
+// flowKinds are the kinds eachKind runs, by their stored names.
+var flowKinds = []string{"slack", "google", "microsoft", "okta", "oidc"}
+
+// noDirectoryKinds are the kinds whose login has no directory.
+var noDirectoryKinds = []string{"google", "microsoft", "okta", "oidc"}
+
+// The fixed values the OpenID Connect flows sign people in with: the
+// Google login's domain and the Entra login's tenant id.
+const (
+	flowDomain = "example.test"
+	flowTenant = "6f1c2a3b-4d5e-4f60-8a9b-0c1d2e3f4a5b"
+)
+
+// kindFlow drives a browser, and an app's sign-in through the browser,
+// through a company login of one kind on a server of its own. The login
+// does not exist until live; every step after that runs against it.
+type kindFlow interface {
+	// kind is the login's stored kind.
+	kind() string
+	// live makes the login live, verified and on, labelled providerLabel
+	// with a default quota of 1 GiB, auto-creating accounts when
+	// autoCreate; called again, it only sets autoCreate.
+	live(t *testing.T, autoCreate bool)
+	// loginID is the login's id, "" before live.
+	loginID() string
+	// routes is the server and the login as the route helpers drive them
+	// (slackFlow's start, callback, post, deviceStart, deviceInfo, confirm,
+	// yes, connectStart, boundTo, and the helpers taking a slackFlow, such
+	// as adminBound or newBrowserSignIn): those touch only the server and
+	// the login's id. Only a Slack flow's routes reach a Slack fake.
+	routes() slackFlow
+	// person names who the provider signs in from now on: the person
+	// subject, with email ("" for none) and name.
+	person(subject, email, name string)
+	// atProvider takes the browser to the provider's page at authURL as
+	// the person, and answers where the provider sends it back to.
+	atProvider(t *testing.T, authURL string) *url.URL
+	// signIn runs a whole browser sign-in, from the start to the
+	// callback's landing; edit changes every request on the way.
+	signIn(t *testing.T, keep bool, edit ...func(*http.Request)) landing
+	// deviceSignIn runs the browser from the app's request req through
+	// the provider to the callback, and answers the callback's answer and
+	// the sign-in cookie.
+	deviceSignIn(t *testing.T, req browserSignInWire, edit ...func(*http.Request)) (*httptest.ResponseRecorder, string)
+	// atConfirm runs deviceSignIn to the confirm page, failing unless the
+	// callback lands there, and answers the sign-in cookie.
+	atConfirm(t *testing.T, req browserSignInWire) string
+	// connect runs a whole connect from Account from the web session
+	// session with body, and answers the callback's answer.
+	connect(t *testing.T, session, body string) *httptest.ResponseRecorder
+	// deny makes the provider refuse the next sign-in at its page (the
+	// person cancels).
+	deny()
+	// tamper makes the provider's proof of every sign-in from now on fail
+	// to verify, while on.
+	tamper(on bool)
+}
+
+// landing is where a browser sign-in lands.
+type landing struct {
+	// rec is the callback's answer.
+	rec *httptest.ResponseRecorder
+	// cookie is the sign-in cookie the start set.
+	cookie string
+	// session is the web session cookie the callback set, "" for none.
+	session string
+}
+
+// eachKind runs run once per kind of flowKinds, as a subtest named by the
+// kind, each on a new server.
+func eachKind(t *testing.T, run func(t *testing.T, k kindFlow)) {
+	t.Helper()
+	eachKindIn(t, flowKinds, run)
+}
+
+// eachKindIn is eachKind over kinds.
+func eachKindIn(t *testing.T, kinds []string, run func(t *testing.T, k kindFlow)) {
+	t.Helper()
+	for _, kind := range kinds {
+		t.Run(kind, func(t *testing.T) {
+			f := newWebFixture(t, true)
+			if kind == "slack" {
+				run(t, newSlackKindFlow(f))
+				return
+			}
+			run(t, newOIDCKindFlow(t, f, kind))
+		})
+	}
+}
+
+// flowSteps is what both flows share: the route helpers over the login
+// (r), and the steps built from them and the provider's page (at).
+type flowSteps struct {
+	r  slackFlow
+	at func(t *testing.T, authURL string) *url.URL
+}
+
+func (s *flowSteps) loginID() string   { return s.r.id }
+func (s *flowSteps) routes() slackFlow { return s.r }
+
+func (s *flowSteps) signIn(t *testing.T, keep bool, edit ...func(*http.Request)) landing {
+	t.Helper()
+	rec, cookie := s.r.start(t, keep, edit...)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("start = %d %s, want 302 to the provider", rec.Code, rec.Header().Get("Location"))
+	}
+	back := s.r.callback(t, s.at(t, rec.Header().Get("Location")), cookie, edit...)
+	l := landing{rec: back, cookie: cookie}
+	for _, c := range back.Result().Cookies() {
+		if c.Name == webCookie && c.MaxAge >= 0 {
+			l.session = c.Value
+		}
+	}
+	return l
+}
+
+func (s *flowSteps) deviceSignIn(t *testing.T, req browserSignInWire, edit ...func(*http.Request)) (*httptest.ResponseRecorder, string) {
+	t.Helper()
+	rec, cookie := s.r.deviceStart(t, s.r.id, req.ID, edit...)
+	if rec.Code != http.StatusFound || cookie == "" {
+		t.Fatalf("the device start = %d to %q, want 302 to the provider with a sign-in cookie", rec.Code, rec.Header().Get("Location"))
+	}
+	edit = append([]func(*http.Request){onTheAppsDevice}, edit...)
+	return s.r.callback(t, s.at(t, rec.Header().Get("Location")), cookie, edit...), cookie
+}
+
+func (s *flowSteps) atConfirm(t *testing.T, req browserSignInWire) string {
+	t.Helper()
+	rec, cookie := s.deviceSignIn(t, req)
+	landsOn(t, rec, "/app/sign-in?step=device")
+	return cookie
+}
+
+func (s *flowSteps) connect(t *testing.T, session, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	authURL, cookie := s.r.connectStart(t, session, body)
+	return s.r.callback(t, s.at(t, authURL), cookie)
+}
+
+// slackKindFlow is a kindFlow over setUpSlack's login and the Slack fake.
+type slackKindFlow struct {
+	flowSteps
+	f      webFixture
+	next   string
+	denied bool
+}
+
+func newSlackKindFlow(f webFixture) *slackKindFlow {
+	k := &slackKindFlow{f: f}
+	k.r = slackFlow{f: f}
+	k.at = k.atProvider
+	return k
+}
+
+func (k *slackKindFlow) kind() string { return "slack" }
+
+func (k *slackKindFlow) live(t *testing.T, autoCreate bool) {
+	t.Helper()
+	if k.r.id != "" {
+		if err := k.f.db.SetProviderAdmission(k.r.id, autoCreate, 1<<30); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	fake, id := setUpSlack(t, k.f, autoCreate)
+	k.r = slackFlow{f: k.f, fake: fake, id: id}
+}
+
+// person adds the person to the fake's workspace, a full member, replacing
+// whoever it knew by that id.
+func (k *slackKindFlow) person(subject, email, name string) {
+	handle, _, _ := strings.Cut(email, "@")
+	if handle == "" {
+		handle = strings.ToLower(subject)
+	}
+	k.r.fake.AddUser(slacktest.User{ID: subject, TeamID: slacktest.Team, Name: handle, RealName: name, Email: email})
+	k.next = subject
+}
+
+// atProvider is the fake's authorize page as the person; after deny, the
+// person cancels at Slack, which sends the browser back with
+// error=access_denied and the start's state.
+func (k *slackKindFlow) atProvider(t *testing.T, authURL string) *url.URL {
+	t.Helper()
+	if k.denied {
+		k.denied = false
+		u, err := url.Parse(authURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &url.URL{Path: "/login/" + k.r.id + "/callback",
+			RawQuery: url.Values{"error": {"access_denied"}, "state": {u.Query().Get("state")}}.Encode()}
+	}
+	return k.r.authorizeAt(t, authURL, k.next)
+}
+
+func (k *slackKindFlow) deny() { k.denied = true }
+
+func (k *slackKindFlow) tamper(on bool) {
+	if on {
+		k.r.fake.Tamper("sig")
+	} else {
+		k.r.fake.Tamper("")
+	}
+}
+
+// oidcKindFlow is a kindFlow over a login of one of the OpenID Connect kinds
+// and a fake issuer: Google's issuer at the fake's base, admitting
+// flowDomain; Entra's at <base>/<flowTenant>/v2.0, admitting flowTenant;
+// Okta's and "oidc"'s at the fake's base, admitting it.
+type oidcKindFlow struct {
+	flowSteps
+	f    webFixture
+	op   *oidctest.Fake
+	name string
+}
+
+func newOIDCKindFlow(t *testing.T, f webFixture, kind string) *oidcKindFlow {
+	t.Helper()
+	op := oidctest.New(t)
+	if kind == "microsoft" {
+		op.IssuerPath("/" + flowTenant + "/v2.0")
+	}
+	f.hd.logins = newLoginRegistry(f.db, slackEndpoints{})
+	f.hd.logins.outbound = op.HTTP()
+	f.hd.logins.oidcBases = OIDCBases{Google: op.Base(), Microsoft: op.Base()}
+	f.hd.recheckGap = 0
+	k := &oidcKindFlow{f: f, op: op, name: kind}
+	k.r = slackFlow{f: f}
+	k.at = k.atProvider
+	return k
+}
+
+func (k *oidcKindFlow) kind() string { return k.name }
+
+// live adopts the fake issuer's credentials as a test sign-in would, for
+// the login's kind.
+func (k *oidcKindFlow) live(t *testing.T, autoCreate bool) {
+	t.Helper()
+	if k.r.id != "" {
+		if err := k.f.db.SetProviderAdmission(k.r.id, autoCreate, 1<<30); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	now := time.Now()
+	if err := k.f.db.SetWhoSeesWhom(metadb.WhoGroup, now); err != nil {
+		t.Fatal(err)
+	}
+	p, err := k.f.db.CreateLoginProvider(k.name, 1<<30, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tenant := k.op.Issuer()
+	switch k.name {
+	case "google":
+		tenant = flowDomain
+	case "microsoft":
+		tenant = flowTenant
+	}
+	if err := k.f.db.SavePendingCredentials(p.ID, metadb.PendingCredentials{ClientID: oidctest.ClientID,
+		ClientSecret: oidctest.ClientSecret, Issuer: k.op.Issuer(), Label: providerLabel,
+		Tenants: []metadb.LoginTenant{{ID: tenant, Label: providerLabel}}}); err != nil {
+		t.Fatal(err)
+	}
+	pc, err := k.f.db.PendingCredentials(p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	redirect, err := k.f.hd.redirectURL(p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := k.f.db.AdoptPendingCredentials(p.ID, metadb.Adoption{Proven: pc, RedirectURL: redirect}, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.f.db.SetProviderAdmission(p.ID, autoCreate, 1<<30); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := k.f.db.SetProviderEnabled(p.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	k.r = slackFlow{f: k.f, id: p.ID}
+}
+
+// person sets the claims the fake's next ID tokens carry: the subject in
+// the kind's own claim (Entra's oid, with a pairwise sub beside it), and
+// what admits the person (Google's hd, Entra's tid and acct 0).
+func (k *oidcKindFlow) person(subject, email, name string) {
+	claims := map[string]any{"sub": subject, "email": email, "name": name}
+	if email == "" {
+		claims["email"] = nil
+	}
+	switch k.name {
+	case "google":
+		claims["hd"] = flowDomain
+	case "microsoft":
+		claims["oid"], claims["sub"], claims["tid"], claims["acct"] = subject, "pairwise-"+subject, flowTenant, 0
+	}
+	k.op.NextSignIn(claims)
+}
+
+// atProvider is the person at the fake issuer's page, which sends the
+// browser back to the login's callback.
+func (k *oidcKindFlow) atProvider(t *testing.T, authURL string) *url.URL {
+	t.Helper()
+	return &url.URL{Path: "/login/" + k.r.id + "/callback", RawQuery: k.op.Authorize(t, authURL).Encode()}
+}
+
+func (k *oidcKindFlow) deny() { k.op.Deny() }
+
+func (k *oidcKindFlow) tamper(on bool) {
+	if on {
+		k.op.Tamper("signature")
+	} else {
+		k.op.Tamper("")
+	}
+}
+
+// asAnna names anna as the person the provider signs in.
+func asAnna(k kindFlow) { k.person(anna.ID, anna.Email, anna.RealName) }
+
+// asBoss names boss, the admin's own account at the provider.
+func asBoss(k kindFlow) { k.person(boss.ID, "", boss.RealName) }
+
+func TestEachKindABoundPersonSignsIn(t *testing.T) {
+	eachKind(t, func(t *testing.T, k kindFlow) {
+		k.live(t, false)
+		bindTo(t, k.routes().f, k.loginID(), "alice", anna.ID)
+		asAnna(k)
+		l := k.signIn(t, true)
+		landsOn(t, l.rec, "/app/")
+		if l.session == "" || !clearsCookie(l.rec, loginCookie) || !setsNamedCookie(l.rec, knownCookie) {
+			t.Fatalf("the sign-in set %v", l.rec.Header().Values("Set-Cookie"))
+		}
+		if rec := k.routes().f.req(t, "GET", "/api/web/session", l.session, ""); rec.Code != http.StatusOK ||
+			!strings.Contains(rec.Body.String(), `"username":"alice"`) || !strings.Contains(rec.Body.String(), `"keep":true`) {
+			t.Fatalf("the session = %d %s", rec.Code, rec.Body)
+		}
+	})
+}
+
+func TestEachKindAutoCreateAsksFirst(t *testing.T) {
+	eachKind(t, func(t *testing.T, k kindFlow) {
+		k.live(t, true)
+		s := k.routes()
+		asAnna(k)
+		l := k.signIn(t, true)
+		rec, cookie := l.rec, l.cookie
+		landsOn(t, rec, "/app/sign-in?step=choose")
+		if setsNamedCookie(rec, webCookie) || clearsCookie(rec, loginCookie) {
+			t.Fatalf("the choice set %v", rec.Header().Values("Set-Cookie"))
+		}
+		if _, err := s.f.db.User("anna-smith"); err == nil {
+			t.Fatal("an account exists before the person chose to create it")
+		}
+
+		rec = s.post(t, "/api/web/login/choose", cookie, `{"create":true}`)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"username":"anna-smith"`) {
+			t.Fatalf("choose create = %d %s", rec.Code, rec.Body)
+		}
+		session := webCookieOf(t, rec)
+		if !clearsCookie(rec, loginCookie) || !setsNamedCookie(rec, knownCookie) {
+			t.Fatalf("choose create set %v, want the sign-in cookie cleared and a known-browser cookie", rec.Header().Values("Set-Cookie"))
+		}
+		u, err := s.f.db.User("anna-smith")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if u.Role != metadb.RoleUser || u.QuotaBytes != 1<<30 || !u.SlackOnly() {
+			t.Fatalf("the created account = role %q quota %d slack-only %v", u.Role, u.QuotaBytes, u.SlackOnly())
+		}
+		if rec := s.f.req(t, "GET", "/api/web/session", session, ""); rec.Code != http.StatusOK ||
+			!strings.Contains(rec.Body.String(), `"username":"anna-smith"`) || !strings.Contains(rec.Body.String(), `"keep":true`) {
+			t.Fatalf("the new session = %d %s", rec.Code, rec.Body)
+		}
+		if rec := s.post(t, "/api/web/login/choose", cookie, `{"create":true}`); rec.Code != http.StatusGone ||
+			errCode(t, rec.Body.String()) != "login-expired" {
+			t.Fatalf("a second choice = %d %s, want 410 login-expired", rec.Code, rec.Body)
+		}
+	})
+}
+
+func TestEachKindNoPickNoAutoCreateIsNoAccess(t *testing.T) {
+	eachKind(t, func(t *testing.T, k kindFlow) {
+		k.live(t, false)
+		asAnna(k)
+		rec := k.signIn(t, false).rec
+		landsOn(t, rec, "/app/sign-in?login=no-access&reason=not-picked")
+		if setsNamedCookie(rec, webCookie) || !clearsCookie(rec, loginCookie) {
+			t.Fatalf("the refusal set %v", rec.Header().Values("Set-Cookie"))
+		}
+		if _, err := k.routes().f.db.User("anna-smith"); err == nil {
+			t.Fatal("a refused sign-in created an account")
+		}
+	})
+}
+
+func TestEachKindBoundAdminGetsNoSessionFromTheProviderAlone(t *testing.T) {
+	eachKind(t, func(t *testing.T, k kindFlow) {
+		k.live(t, true)
+		adminBound(t, k.routes())
+		asBoss(k)
+		rec := k.signIn(t, false).rec
+		landsOn(t, rec, "/app/sign-in?step=code")
+		if setsNamedCookie(rec, webCookie) || clearsCookie(rec, loginCookie) {
+			t.Fatalf("the provider alone set %v", rec.Header().Values("Set-Cookie"))
+		}
+	})
+}
+
+func TestEachKindTheCodeStepSignsTheAdminIn(t *testing.T) {
+	eachKind(t, func(t *testing.T, k kindFlow) {
+		k.live(t, true)
+		s := k.routes()
+		secret, recovery := adminBound(t, s)
+		asBoss(k)
+
+		l := k.signIn(t, true)
+		rec, cookie := l.rec, l.cookie
+		landsOn(t, rec, "/app/sign-in?step=code")
+		if rec := s.post(t, "/api/web/login/code", cookie, `{"totp":""}`); rec.Code != http.StatusUnauthorized ||
+			errCode(t, rec.Body.String()) != "totp-required" {
+			t.Fatalf("no code = %d %s, want 401 totp-required", rec.Code, rec.Body)
+		}
+		rec = s.post(t, "/api/web/login/code", cookie, `{"totp":"`+nextCode(t, secret)+`"}`)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"username":"admin"`) {
+			t.Fatalf("the right code = %d %s", rec.Code, rec.Body)
+		}
+		session := webCookieOf(t, rec)
+		if !clearsCookie(rec, loginCookie) || !setsNamedCookie(rec, knownCookie) {
+			t.Fatalf("the code step set %v", rec.Header().Values("Set-Cookie"))
+		}
+		if rec := s.f.req(t, "GET", "/api/web/session", session, ""); rec.Code != http.StatusOK {
+			t.Fatalf("the session = %d %s", rec.Code, rec.Body)
+		}
+		if rec := s.post(t, "/api/web/login/code", cookie, `{"totp":"`+recovery[0]+`"}`); rec.Code != http.StatusGone ||
+			errCode(t, rec.Body.String()) != "login-expired" {
+			t.Fatalf("a code after the sign-in = %d %s, want 410 login-expired", rec.Code, rec.Body)
+		}
+
+		l = k.signIn(t, false)
+		landsOn(t, l.rec, "/app/sign-in?step=code")
+		rec = s.post(t, "/api/web/login/code", l.cookie, `{"totp":"`+recovery[0]+`"}`)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("a recovery code = %d %s", rec.Code, rec.Body)
+		}
+		webCookieOf(t, rec)
+	})
+}
+
+func TestEachKindACancelAtTheProviderSaysCancelled(t *testing.T) {
+	eachKind(t, func(t *testing.T, k kindFlow) {
+		k.live(t, true)
+		asAnna(k)
+		k.deny()
+		rec := k.signIn(t, false).rec
+		landsOn(t, rec, "/app/sign-in?login=cancelled")
+		if setsNamedCookie(rec, webCookie) || !clearsCookie(rec, loginCookie) {
+			t.Fatalf("the cancel set %v", rec.Header().Values("Set-Cookie"))
+		}
+	})
+}
+
+// A proof that does not verify is a guess at a sign-in: it counts on the
+// callback lockout of its address, which then answers even a right proof
+// as expired, and leaves another address alone.
+func TestEachKindATamperedProofCountsOnTheLockout(t *testing.T) {
+	eachKind(t, func(t *testing.T, k kindFlow) {
+		k.live(t, true)
+		asAnna(k)
+		addr := from("198.51.100.80:5000")
+		k.tamper(true)
+		for i := 0; i < pwFailLimit; i++ {
+			rec := k.signIn(t, false, addr).rec
+			landsOn(t, rec, "/app/sign-in?login=login-mismatch")
+			if setsNamedCookie(rec, webCookie) {
+				t.Fatal("a tampered proof got a session")
+			}
+		}
+		k.tamper(false)
+		landsOn(t, k.signIn(t, false, addr).rec, "/app/sign-in?login=login-expired")
+		landsOn(t, k.signIn(t, false, from("198.51.100.81:5000")).rec, "/app/sign-in?step=choose")
+	})
+}
+
+func TestEachKindAReplayedCallbackIsExpired(t *testing.T) {
+	eachKind(t, func(t *testing.T, k kindFlow) {
+		k.live(t, false)
+		s := k.routes()
+		bindTo(t, s.f, k.loginID(), "alice", anna.ID)
+		asAnna(k)
+		rec, cookie := s.start(t, false)
+		back := k.atProvider(t, rec.Header().Get("Location"))
+		landsOn(t, s.callback(t, back, cookie), "/app/")
+		rec = s.callback(t, back, cookie)
+		landsOn(t, rec, "/app/sign-in?login=login-expired")
+		if setsNamedCookie(rec, webCookie) {
+			t.Fatal("a replayed callback got a session")
+		}
+	})
+}
+
+func TestEachKindAMissingCookieIsExpired(t *testing.T) {
+	eachKind(t, func(t *testing.T, k kindFlow) {
+		k.live(t, true)
+		s := k.routes()
+		asAnna(k)
+		rec, _ := s.start(t, false)
+		rec = s.callback(t, k.atProvider(t, rec.Header().Get("Location")), "")
+		landsOn(t, rec, "/app/sign-in?login=login-expired")
+		if setsNamedCookie(rec, webCookie) {
+			t.Fatal("a callback without the cookie got a session")
+		}
+	})
+}
+
+func TestEachKindABoundMemberReachesTheConfirm(t *testing.T) {
+	eachKind(t, func(t *testing.T, k kindFlow) {
+		k.live(t, false)
+		s := k.routes()
+		bindTo(t, s.f, k.loginID(), "alice", anna.ID)
+		asAnna(k)
+		codeSignInOn(t, s)
+		for _, c := range []struct {
+			ret, kind, platform, platformName string
+			edit                              []func(*http.Request)
+		}{
+			{loopbackReturn, "loopback", "macos", "macOS", nil},
+			{appReturn, "app", "ios", "iOS", []func(*http.Request){fromAPhone}},
+			{codeReturn, "code", "macos", "macOS", nil},
+		} {
+			req := newBrowserSignIn(t, s, c.ret, c.edit...)
+			rec, cookie := k.deviceSignIn(t, req)
+			landsOn(t, rec, "/app/sign-in?step=device")
+			wantNoSession(t, "the callback of a "+c.kind+" request", rec)
+			if clearsCookie(rec, loginCookie) {
+				t.Fatalf("the callback dropped the sign-in cookie")
+			}
+			rec = s.deviceInfo(t, cookie)
+			if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("%s: device = %d %s (Cache-Control %q)", c.kind, rec.Code, rec.Body, rec.Header().Get("Cache-Control"))
+			}
+			var out deviceInfoWire
+			unmarshal(t, rec, &out)
+			if out.Label != "Work Mac" || out.Platform != c.platform || out.PlatformName != c.platformName || out.Kind != c.kind ||
+				out.Username != "alice" || out.DisplayName != anna.RealName || out.OtherAddress != nil ||
+				!out.ExpiresAt.Equal(req.ExpiresAt) {
+				t.Fatalf("%s: device = %s", c.kind, rec.Body)
+			}
+			var fields map[string]any
+			unmarshal(t, rec, &fields)
+			if _, has := fields["code"]; has {
+				t.Fatalf("%s: the confirm page reads a code: %s", c.kind, rec.Body)
+			}
+			if req.Code != nil && strings.Contains(rec.Body.String(), *req.Code) {
+				t.Fatalf("the confirm page reads the code the terminal shows: %s", rec.Body)
+			}
+			if n := webSessions(t, s.f, "alice"); n != 0 {
+				t.Fatalf("alice holds %d web sessions", n)
+			}
+		}
+	})
+}
+
+func TestEachKindYesSignsTheAppIn(t *testing.T) {
+	eachKind(t, func(t *testing.T, k kindFlow) {
+		k.live(t, false)
+		s := k.routes()
+		bindTo(t, s.f, k.loginID(), "alice", anna.ID)
+		asAnna(k)
+		req := newBrowserSignIn(t, s, loopbackReturn)
+		cookie := k.atConfirm(t, req)
+		rec := s.confirm(t, cookie, `{"approve":true}`)
+		if rec.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("the confirm's Cache-Control = %q", rec.Header().Get("Cache-Control"))
+		}
+		var out confirmWire
+		unmarshal(t, rec, &out)
+		if rec.Code != http.StatusOK || !out.Approved || out.ReturnTo == nil {
+			t.Fatalf("yes = %d %s", rec.Code, rec.Body)
+		}
+		wantNoSession(t, "yes", rec)
+		tok := collect(t, s.f, req, proofIn(t, *out.ReturnTo, req.ID), "alice")
+		if code := meCode(t, s.f, tok); code != http.StatusOK {
+			t.Fatalf("the app's token = %d", code)
+		}
+		if n := webSessions(t, s.f, "alice"); n != 0 {
+			t.Fatalf("alice holds %d web sessions", n)
+		}
+		wantRefusal(t, "a second confirm", s.confirm(t, cookie, `{"approve":true}`), http.StatusGone, "login-expired")
+	})
+}
+
+func TestEachKindConnectBindsAndDropsTheNonAdminPassword(t *testing.T) {
+	eachKind(t, func(t *testing.T, k kindFlow) {
+		k.live(t, false)
+		s := k.routes()
+		asAnna(k)
+		session := s.f.signIn(t, false)
+		rec := k.connect(t, session, aliceConnect)
+		landsOn(t, rec, "/app/account?connected="+s.id)
+		if !clearsCookie(rec, loginCookie) || setsNamedCookie(rec, webCookie) {
+			t.Fatalf("the connect's callback set %v", rec.Header().Values("Set-Cookie"))
+		}
+		s.boundTo(t, "alice", anna.ID)
+		id, _ := s.f.db.IdentityOf("alice")
+		if id.Email != anna.Email || id.DisplayName != anna.RealName {
+			t.Fatalf("the identity = %+v, want the person's email and name", id)
+		}
+		if u, err := s.f.db.User("alice"); err != nil || !u.SlackOnly() {
+			t.Fatalf("alice after the connect: slack-only %v, %v", u.SlackOnly(), err)
+		}
+		if s.passwordSignsIn(t) {
+			t.Fatal("the old password still signs alice in")
+		}
+		if rec := doReq(t, s.f.h, "GET", "/api/me", s.f.aliceDevice, ""); rec.Code != http.StatusOK {
+			t.Fatalf("alice's device token after the connect = %d %s, want 200", rec.Code, rec.Body)
+		}
+		if rec := s.f.req(t, "GET", "/api/me", session, ""); rec.Code != http.StatusOK {
+			t.Fatalf("the connecting session after the connect = %d %s, want 200", rec.Code, rec.Body)
+		}
+		// The login now signs alice in.
+		landsOn(t, k.signIn(t, false).rec, "/app/")
+	})
+}
+
+func TestEachKindConnectRefusesAPersonBoundElsewhere(t *testing.T) {
+	eachKind(t, func(t *testing.T, k kindFlow) {
+		k.live(t, false)
+		s := k.routes()
+		if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: anna.ID, Username: metadb.DefaultAdminName},
+			false, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		asAnna(k)
+		session := s.f.signIn(t, false)
+		rec := k.connect(t, session, aliceConnect)
+		landsOn(t, rec, "/app/account?login=identity-taken")
+		if !clearsCookie(rec, loginCookie) {
+			t.Fatalf("the refusal set %v, want the sign-in cookie cleared", rec.Header().Values("Set-Cookie"))
+		}
+		s.boundTo(t, metadb.DefaultAdminName, anna.ID)
+		s.unbound(t, "alice")
+		if !s.passwordSignsIn(t) {
+			t.Fatal("a refused connect took alice's password")
+		}
+	})
+}
+
+// wantAnsweredMemberAt fails unless the person subject at the login id is
+// recorded a member, answered between from and to.
+func wantAnsweredMemberAt(t *testing.T, f webFixture, id, subject string, from, to time.Time) {
+	t.Helper()
+	got := identityOf(t, f, id, subject)
+	if got.LastCheck != "member" || got.LastCheckAt == nil || got.LastCheckAt.Before(from) || got.LastCheckAt.After(to) {
+		t.Fatalf("%s's last answer = %q at %v, want member between %v and %v", subject, got.LastCheck, got.LastCheckAt, from, to)
+	}
+}
+
+// With no directory, the provider's answer at a sign-in is the membership:
+// it is recorded at the sign-in, for a person bound already and for one
+// bound by the sign-in, and the confirm of an app's sign-in goes on from
+// it however old it is.
+func TestNoDirectoryRecordsTheProvidersAnswer(t *testing.T) {
+	eachKindIn(t, noDirectoryKinds, func(t *testing.T, k kindFlow) {
+		k.live(t, true)
+		s := k.routes()
+		bindTo(t, s.f, k.loginID(), "alice", anna.ID)
+		asAnna(k)
+		before := time.Now()
+		landsOn(t, k.signIn(t, false).rec, "/app/")
+		wantAnsweredMemberAt(t, s.f, k.loginID(), anna.ID, before, time.Now())
+
+		k.person(bob.ID, bob.Email, bob.RealName)
+		before = time.Now()
+		l := k.signIn(t, false)
+		landsOn(t, l.rec, "/app/sign-in?step=choose")
+		if rec := s.post(t, "/api/web/login/choose", l.cookie, `{"create":true}`); rec.Code != http.StatusOK {
+			t.Fatalf("choose create = %d %s", rec.Code, rec.Body)
+		}
+		wantAnsweredMemberAt(t, s.f, k.loginID(), bob.ID, before, time.Now())
+
+		asAnna(k)
+		req := newBrowserSignIn(t, s, loopbackReturn)
+		cookie := k.atConfirm(t, req)
+		if err := s.f.db.RecordCheck(k.loginID(), anna.ID, "member", false, time.Now().Add(-48*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		returnTo := s.yes(t, cookie, `{"approve":true}`)
+		collect(t, s.f, req, proofIn(t, returnTo, req.ID), "alice")
+	})
+}
+
+// A login with no directory is never asked about anyone in the background:
+// the recheck and the daily sync build nothing, sign nobody out, record no
+// answer, no run and no silent directory.
+func TestNoDirectoryIsNeverRechecked(t *testing.T) {
+	eachKindIn(t, noDirectoryKinds, func(t *testing.T, k kindFlow) {
+		k.live(t, false)
+		s := k.routes()
+		bindTo(t, s.f, k.loginID(), "alice", anna.ID)
+		asAnna(k)
+		l := k.signIn(t, false)
+		landsOn(t, l.rec, "/app/")
+		answered := identityOf(t, s.f, k.loginID(), anna.ID)
+		// A new registry holds no built login, so building one would ask
+		// the issuer.
+		op := k.(*oidcKindFlow).op
+		bases := s.f.hd.logins.oidcBases
+		s.f.hd.logins = newLoginRegistry(s.f.db, slackEndpoints{})
+		s.f.hd.logins.outbound, s.f.hd.logins.oidcBases = op.HTTP(), bases
+		served := op.Served()
+
+		later := time.Now().Add(30 * 24 * time.Hour)
+		if checked, revoked := s.f.hd.recheckDue(context.Background(), later); checked != 0 || revoked != 0 {
+			t.Fatalf("the recheck = %d checked, %d signed out", checked, revoked)
+		}
+		s.f.hd.syncDuePass(context.Background(), later)
+
+		if n := op.Served() - served; n != 0 {
+			t.Fatalf("the background passes sent the issuer %d requests", n)
+		}
+		if rec := s.f.req(t, "GET", "/api/web/session", l.session, ""); rec.Code != http.StatusOK {
+			t.Fatalf("alice's session after the passes = %d %s", rec.Code, rec.Body)
+		}
+		if code := meCode(t, s.f, s.f.aliceDevice); code != http.StatusOK {
+			t.Fatalf("alice's device token after the passes = %d", code)
+		}
+		after := identityOf(t, s.f, k.loginID(), anna.ID)
+		if after.LastCheck != answered.LastCheck || !after.LastCheckAt.Equal(*answered.LastCheckAt) {
+			t.Fatalf("alice's last answer = %q at %v, want %q at %v", after.LastCheck, after.LastCheckAt,
+				answered.LastCheck, answered.LastCheckAt)
+		}
+		if runs, err := s.f.db.SyncRuns(k.loginID(), 10); err != nil || len(runs) != 0 {
+			t.Fatalf("sync runs = %+v, %v; want none", runs, err)
+		}
+		if p, err := s.f.db.LoginProvider(k.loginID()); err != nil || p.UnknownSince != nil {
+			t.Fatalf("the login = unknown since %v, %v; want never silent", p.UnknownSince, err)
+		}
+	})
+}
+
+// A login with no directory has no member list: nobody is listed, picked,
+// linked by an administrator or sent a pick's message.
+func TestNoDirectoryHasNoMemberList(t *testing.T) {
+	eachKindIn(t, noDirectoryKinds, func(t *testing.T, k kindFlow) {
+		k.live(t, true)
+		s := setupFixture{f: k.routes().f}
+		id := k.loginID()
+		for _, c := range []struct{ method, path, body string }{
+			{"GET", providerPath(id, "/members"), ""},
+			{"POST", providerPath(id, "/picks"), `{"subjects":["` + anna.ID + `"],"quotaBytes":0}`},
+			{"POST", "/api/users/alice/identities", `{"provider":"` + id + `","subject":"` + anna.ID + `"` + adminStepUp(t) + `}`},
+			{"POST", providerPath(id, "/picks/"+anna.ID+"/message"), ""},
+		} {
+			rec := s.admin(t, c.method, c.path, c.body)
+			wantRefusal(t, c.method+" "+c.path, rec, http.StatusConflict, "provider-not-ready")
+			if strings.Contains(rec.Body.String(), `"reason"`) || !strings.Contains(rec.Body.String(), providerLabel) {
+				t.Fatalf("%s %s = %s, want the login's refusal naming %q", c.method, c.path, rec.Body, providerLabel)
+			}
+		}
+		k.routes().unbound(t, "alice")
+		if picks, err := s.f.db.Picks(id); err != nil || len(picks) != 0 {
+			t.Fatalf("picks = %v, %v; want none", picks, err)
+		}
+	})
+}

@@ -435,9 +435,10 @@ func (h *handler) unlink(w http.ResponseWriter, name, providerID string) {
 // (who keeps a password, so the directory decides nothing about its
 // sign-ins), or for one bound to a login that vouches for nobody now (off
 // or without verified credentials: turning a login off signs its accounts
-// without a password out, and the others sign in with their password);
-// otherwise the login's directory must call the person a member now
-// (memberNow).
+// without a password out, and the others sign in with their password), or
+// for one bound to a login with no directory to ask (askDirectory), which
+// records nothing, since no provider answered; otherwise the login's
+// directory must call the person a member now (memberNow).
 func (h *handler) boundMemberNow(ctx context.Context, name string) error {
 	id, err := h.db.IdentityOf(name)
 	if errors.Is(err, metadb.ErrNoSuchIdentity) {
@@ -459,6 +460,9 @@ func (h *handler) boundMemberNow(ctx context.Context, name string) error {
 	}
 	if err != nil {
 		return err
+	}
+	if !h.askDirectory(roster) {
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, loginFinishTimeout)
 	defer cancel()

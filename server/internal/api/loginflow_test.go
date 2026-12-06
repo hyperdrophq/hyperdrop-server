@@ -298,42 +298,6 @@ func TestSlackSendsNoPKCE(t *testing.T) {
 	}
 }
 
-func TestAutoCreateAsksFirst(t *testing.T) {
-	s := newSlackFlow(t, true)
-	rec, cookie := s.signIn(t, anna.ID, true)
-	landsOn(t, rec, "/app/sign-in?step=choose")
-	if setsNamedCookie(rec, webCookie) || clearsCookie(rec, loginCookie) {
-		t.Fatalf("the choice set %v", rec.Header().Values("Set-Cookie"))
-	}
-	if _, err := s.f.db.User("anna-smith"); err == nil {
-		t.Fatal("an account exists before the person chose to create it")
-	}
-
-	rec = s.post(t, "/api/web/login/choose", cookie, `{"create":true}`)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"username":"anna-smith"`) {
-		t.Fatalf("choose create = %d %s", rec.Code, rec.Body)
-	}
-	session := webCookieOf(t, rec)
-	if !clearsCookie(rec, loginCookie) || !setsNamedCookie(rec, knownCookie) {
-		t.Fatalf("choose create set %v, want the sign-in cookie cleared and a known-browser cookie", rec.Header().Values("Set-Cookie"))
-	}
-	u, err := s.f.db.User("anna-smith")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if u.Role != metadb.RoleUser || u.QuotaBytes != 1<<30 || !u.SlackOnly() {
-		t.Fatalf("the created account = role %q quota %d slack-only %v", u.Role, u.QuotaBytes, u.SlackOnly())
-	}
-	if rec := s.f.req(t, "GET", "/api/web/session", session, ""); rec.Code != http.StatusOK ||
-		!strings.Contains(rec.Body.String(), `"username":"anna-smith"`) || !strings.Contains(rec.Body.String(), `"keep":true`) {
-		t.Fatalf("the new session = %d %s", rec.Code, rec.Body)
-	}
-	if rec := s.post(t, "/api/web/login/choose", cookie, `{"create":true}`); rec.Code != http.StatusGone ||
-		errCode(t, rec.Body.String()) != "login-expired" {
-		t.Fatalf("a second choice = %d %s, want 410 login-expired", rec.Code, rec.Body)
-	}
-}
-
 func TestIAlreadyHaveAnAccountParksTheSignInForTheConnect(t *testing.T) {
 	s := newSlackFlow(t, true)
 	rec, cookie := s.signIn(t, anna.ID, false)
@@ -391,18 +355,6 @@ func TestAPickSignsStraightIn(t *testing.T) {
 	}
 }
 
-func TestNoPickNoAutoCreateIsNoAccess(t *testing.T) {
-	s := newSlackFlow(t, false)
-	rec, _ := s.signIn(t, anna.ID, false)
-	landsOn(t, rec, "/app/sign-in?login=no-access&reason=not-picked")
-	if setsNamedCookie(rec, webCookie) || !clearsCookie(rec, loginCookie) {
-		t.Fatalf("the refusal set %v", rec.Header().Values("Set-Cookie"))
-	}
-	if _, err := s.f.db.User("anna-smith"); err == nil {
-		t.Fatal("a refused sign-in created an account")
-	}
-}
-
 // A pick taken back before the person's first sign-in admits nobody.
 func TestAPickRemovedBeforeTheFirstSignInIsNoAccess(t *testing.T) {
 	s := newSlackFlow(t, false)
@@ -432,34 +384,6 @@ func TestSlackDownRefusesTheSignIn(t *testing.T) {
 	back := s.atSlack(t, rec, anna.ID)
 	s.fake.Down(true)
 	landsOn(t, s.callback(t, back, cookie), "/app/sign-in?login=provider-unavailable")
-}
-
-func TestACancelAtSlackSaysCancelled(t *testing.T) {
-	s := newSlackFlow(t, true)
-	_, cookie := s.start(t, false)
-	back := &url.URL{Path: "/login/" + s.id + "/callback", RawQuery: url.Values{"error": {"access_denied"}, "state": {cookie}}.Encode()}
-	landsOn(t, s.callback(t, back, cookie), "/app/sign-in?login=cancelled")
-}
-
-func TestAReplayedCallbackIsExpired(t *testing.T) {
-	s := newSlackFlow(t, false)
-	if _, err := s.f.db.PutPick(metadb.Pick{ProviderID: s.id, Subject: bob.ID, PickedBy: metadb.DefaultAdminName, PickedAt: time.Now()}); err != nil {
-		t.Fatal(err)
-	}
-	rec, cookie := s.start(t, false)
-	back := s.atSlack(t, rec, bob.ID)
-	landsOn(t, s.callback(t, back, cookie), "/app/")
-	rec = s.callback(t, back, cookie)
-	landsOn(t, rec, "/app/sign-in?login=login-expired")
-	if setsNamedCookie(rec, webCookie) {
-		t.Fatal("a replayed callback got a session")
-	}
-}
-
-func TestAMissingCookieIsExpired(t *testing.T) {
-	s := newSlackFlow(t, true)
-	rec, _ := s.start(t, false)
-	landsOn(t, s.callback(t, s.atSlack(t, rec, anna.ID), ""), "/app/sign-in?login=login-expired")
 }
 
 // A callback carrying another sign-in's state, here one started in the same
@@ -562,51 +486,6 @@ func aliceBound(t *testing.T, s slackFlow) string {
 		t.Fatal(err)
 	}
 	return secret
-}
-
-func TestBoundAdminGetsNoSessionFromSlackAlone(t *testing.T) {
-	s := newSlackFlow(t, true)
-	adminBound(t, s)
-	rec, _ := s.signIn(t, boss.ID, false)
-	landsOn(t, rec, "/app/sign-in?step=code")
-	if setsNamedCookie(rec, webCookie) || clearsCookie(rec, loginCookie) {
-		t.Fatalf("Slack alone set %v", rec.Header().Values("Set-Cookie"))
-	}
-}
-
-func TestTheCodeStepSignsTheAdminIn(t *testing.T) {
-	s := newSlackFlow(t, true)
-	secret, recovery := adminBound(t, s)
-
-	rec, cookie := s.signIn(t, boss.ID, true)
-	landsOn(t, rec, "/app/sign-in?step=code")
-	if rec := s.post(t, "/api/web/login/code", cookie, `{"totp":""}`); rec.Code != http.StatusUnauthorized ||
-		errCode(t, rec.Body.String()) != "totp-required" {
-		t.Fatalf("no code = %d %s, want 401 totp-required", rec.Code, rec.Body)
-	}
-	rec = s.post(t, "/api/web/login/code", cookie, `{"totp":"`+nextCode(t, secret)+`"}`)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"username":"admin"`) {
-		t.Fatalf("the right code = %d %s", rec.Code, rec.Body)
-	}
-	session := webCookieOf(t, rec)
-	if !clearsCookie(rec, loginCookie) || !setsNamedCookie(rec, knownCookie) {
-		t.Fatalf("the code step set %v", rec.Header().Values("Set-Cookie"))
-	}
-	if rec := s.f.req(t, "GET", "/api/web/session", session, ""); rec.Code != http.StatusOK {
-		t.Fatalf("the session = %d %s", rec.Code, rec.Body)
-	}
-	if rec := s.post(t, "/api/web/login/code", cookie, `{"totp":"`+recovery[0]+`"}`); rec.Code != http.StatusGone ||
-		errCode(t, rec.Body.String()) != "login-expired" {
-		t.Fatalf("a code after the sign-in = %d %s, want 410 login-expired", rec.Code, rec.Body)
-	}
-
-	rec, cookie = s.signIn(t, boss.ID, false)
-	landsOn(t, rec, "/app/sign-in?step=code")
-	rec = s.post(t, "/api/web/login/code", cookie, `{"totp":"`+recovery[0]+`"}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("a recovery code = %d %s", rec.Code, rec.Body)
-	}
-	webCookieOf(t, rec)
 }
 
 // Two right codes sent at once for one parked sign-in mint one session.

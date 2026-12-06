@@ -190,14 +190,15 @@ func (h *handler) syncDuePass(ctx context.Context, now time.Time) {
 	}
 }
 
-// syncIfDue runs the login p's sync at now when it is due.
+// syncIfDue runs the login p's sync at now when it is due; a login that is
+// off, unverified or has no active directory (directoryOf) is never due.
 func (h *handler) syncIfDue(ctx context.Context, p metadb.LoginProvider, now time.Time) {
 	defer func() {
 		if v := recover(); v != nil {
 			log.Printf("company login %s: the daily sync stopped: %v", p.ID, v)
 		}
 	}()
-	if !p.Enabled || !p.HasCredentials || p.VerifiedAt == nil {
+	if !p.Enabled || !p.HasCredentials || p.VerifiedAt == nil || h.directoryOf(p).State != dirStateActive {
 		return
 	}
 	last, err := h.db.SyncRuns(p.ID, 1)

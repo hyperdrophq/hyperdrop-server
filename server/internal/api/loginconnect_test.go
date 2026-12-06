@@ -90,36 +90,6 @@ func adminStepUp(t *testing.T) string {
 	return `,"currentPassword":"` + testAdminPassword + `"` + seededAdminTOTP(t)
 }
 
-func TestConnectBindsAndDropsTheNonAdminPassword(t *testing.T) {
-	s := newSlackFlow(t, false)
-	session := s.f.signIn(t, false)
-	rec := s.connect(t, session, aliceConnect, anna.ID)
-	landsOn(t, rec, "/app/account?connected="+s.id)
-	if !clearsCookie(rec, loginCookie) || setsNamedCookie(rec, webCookie) {
-		t.Fatalf("the connect's callback set %v", rec.Header().Values("Set-Cookie"))
-	}
-	s.boundTo(t, "alice", anna.ID)
-	id, _ := s.f.db.IdentityOf("alice")
-	if id.Email != anna.Email || id.DisplayName != anna.RealName {
-		t.Fatalf("the identity = %+v, want the person's email and name", id)
-	}
-	if u, err := s.f.db.User("alice"); err != nil || !u.SlackOnly() {
-		t.Fatalf("alice after the connect: slack-only %v, %v", u.SlackOnly(), err)
-	}
-	if s.passwordSignsIn(t) {
-		t.Fatal("the old password still signs alice in")
-	}
-	if rec := doReq(t, s.f.h, "GET", "/api/me", s.f.aliceDevice, ""); rec.Code != http.StatusOK {
-		t.Fatalf("alice's device token after the connect = %d %s, want 200", rec.Code, rec.Body)
-	}
-	if rec := s.f.req(t, "GET", "/api/me", session, ""); rec.Code != http.StatusOK {
-		t.Fatalf("the connecting session after the connect = %d %s, want 200", rec.Code, rec.Body)
-	}
-	// Slack now signs alice in.
-	rec, _ = s.signIn(t, anna.ID, false)
-	landsOn(t, rec, "/app/")
-}
-
 func TestConnectKeepsTheAdminPassword(t *testing.T) {
 	s := newSlackFlow(t, false)
 	session := s.f.signInAs(t, metadb.DefaultAdminName, testAdminPassword)
@@ -135,25 +105,6 @@ func TestConnectKeepsTheAdminPassword(t *testing.T) {
 	landsOn(t, s2.connect(t, session, adminConnect(t, true), boss.ID), "/app/account?connected="+s2.id)
 	if u, err := s2.f.db.User(metadb.DefaultAdminName); err != nil || u.SlackOnly() {
 		t.Fatalf("the admin after a connect confirming the drop: slack-only %v, %v", u.SlackOnly(), err)
-	}
-}
-
-func TestConnectRefusesASlackAccountBoundElsewhere(t *testing.T) {
-	s := newSlackFlow(t, false)
-	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: anna.ID, Username: metadb.DefaultAdminName},
-		false, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	session := s.f.signIn(t, false)
-	rec := s.connect(t, session, aliceConnect, anna.ID)
-	landsOn(t, rec, "/app/account?login=identity-taken")
-	if !clearsCookie(rec, loginCookie) {
-		t.Fatalf("the refusal set %v, want the sign-in cookie cleared", rec.Header().Values("Set-Cookie"))
-	}
-	s.boundTo(t, metadb.DefaultAdminName, anna.ID)
-	s.unbound(t, "alice")
-	if !s.passwordSignsIn(t) {
-		t.Fatal("a refused connect took alice's password")
 	}
 }
 

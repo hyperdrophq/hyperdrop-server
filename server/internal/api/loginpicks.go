@@ -61,8 +61,9 @@ type memberOut struct {
 // one directory page; with q, the people whose names or email contain it
 // (any case), read page after page until memberPageMax are found,
 // memberSearchPages pages are read or the directory ends, and nextCursor
-// continues from there. A login without credentials is
-// provider-not-ready; no answer from the directory 503 provider-unavailable.
+// continues from there. A login without credentials, or with no directory
+// to list (askDirectory), is provider-not-ready; no answer from the
+// directory 503 provider-unavailable.
 func (h *handler) providerMembers(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	query, cursor := strings.ToLower(strings.TrimSpace(q.Get("q"))), q.Get("cursor")
@@ -78,6 +79,10 @@ func (h *handler) providerMembers(w http.ResponseWriter, r *http.Request) {
 	_, s, err := h.logins.assemble(r.Context(), p, needCredentials)
 	if err != nil {
 		writeRefusal(w, err)
+		return
+	}
+	if !h.askDirectory(s) {
+		writeRefusal(w, providerNotReady(p.Label))
 		return
 	}
 	tenant := q.Get("tenant")
@@ -483,15 +488,22 @@ func (h *handler) messageWaitingPicks(ctx context.Context, p metadb.LoginProvide
 }
 
 // messagePick is POST /api/login-providers/{id}/picks/{subject}/message: the
-// picked person is sent the sign-in link again. Someone not picked is 404
-// not-found; a login that is off provider-not-ready (turning it on sends
-// the link); a pick the daily sync found gone from the directory (LeftAt,
-// read again when the send is claimed) 409 conflict; the send is claimed only when no message went to them within
+// picked person is sent the sign-in link again. A login that sends no
+// messages (loginMessenger) is provider-not-ready, whoever is named; then
+// someone not picked is 404 not-found; a login that is off
+// provider-not-ready (turning it on sends the link); a pick the daily sync
+// found gone from the directory (LeftAt, read again when the send is
+// claimed) 409 conflict; the send is claimed only when no message went to them within
 // pickMessageEvery and no other send holds it (429 rate-limited with
 // Retry-After otherwise); a message that does not go gives the claim back
 // and is 503 provider-unavailable → {"messaged": true}.
 func (h *handler) messagePick(w http.ResponseWriter, r *http.Request) {
 	p, err := h.db.LoginProvider(r.PathValue("id"))
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	s, err := h.loginMessenger(r.Context(), p)
 	if err != nil {
 		writeRefusal(w, err)
 		return
@@ -507,11 +519,6 @@ func (h *handler) messagePick(w http.ResponseWriter, r *http.Request) {
 	}
 	if k.LeftAt != nil {
 		writeRefusal(w, errPickLeft)
-		return
-	}
-	s, err := h.loginMessenger(r.Context(), p)
-	if err != nil {
-		writeRefusal(w, err)
 		return
 	}
 	base, err := h.setupBase()

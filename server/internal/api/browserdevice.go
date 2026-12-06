@@ -188,7 +188,9 @@ func membershipUnknown(p metadb.LoginProvider) error {
 
 // memberAtYes is the membership check of a yes for the person id at the
 // login p: nothing is asked when the last answer about them is a member's,
-// less than deviceRecheckAge old; otherwise the directory is asked now. A
+// less than deviceRecheckAge old, or when the login has no directory to ask
+// (askDirectory), whose provider answered at the callback that parked the
+// start; otherwise the directory is asked now. A
 // member's answer is recorded (recordMember) and answers nil; a directory
 // that does not answer, or answers no status, is membershipUnknown with
 // silent set (logged), and anyone else no-access, not-a-member. memberNow
@@ -196,7 +198,8 @@ func membershipUnknown(p metadb.LoginProvider) error {
 // status as not a member.
 func (h *handler) memberAtYes(ctx context.Context, roster companylogin.Roster, p metadb.LoginProvider, id metadb.Identity,
 	now time.Time) (silent bool, err error) {
-	if id.LastCheckAt != nil && id.LastCheck == string(companylogin.StatusMember) && now.Sub(*id.LastCheckAt) < deviceRecheckAge {
+	if !h.askDirectory(roster) ||
+		(id.LastCheckAt != nil && id.LastCheck == string(companylogin.StatusMember) && now.Sub(*id.LastCheckAt) < deviceRecheckAge) {
 		return false, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, loginFinishTimeout)

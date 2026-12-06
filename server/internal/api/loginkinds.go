@@ -178,6 +178,14 @@ func (h *handler) directoryOf(p metadb.LoginProvider) directoryOut {
 	return directoryOut{Kind: dirNone, State: dirStateNone}
 }
 
+// askDirectory reports whether the flow asks the directory roster, a
+// login's built roster, about a person: a login with no directory to ask
+// has a nil roster, and then the provider's own answer at a sign-in is the
+// membership (memberNow), the confirm of an app's sign-in goes on from that
+// answer (memberAtYes), and no background pass asks about anyone
+// (recheckLogin, syncIfDue).
+func (h *handler) askDirectory(roster companylogin.Roster) bool { return roster != nil }
+
 // limited reports whether the sign-ins of the login p end on a schedule
 // (limitedWebMax, limitedWebIdle, limitedAppsMax): its directory is not
 // active and its kind's credentials do not read one.

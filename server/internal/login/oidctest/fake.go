@@ -1,6 +1,7 @@
 // Package oidctest is a fake OpenID Connect issuer for tests and local runs: discovery, the
 // signing keys, the authorize step and the token endpoint, over an httptest.Server. Its paths sit
-// under one base URL, which is also the issuer its ID tokens name. New starts one on a loopback
+// under one URL, which is also the issuer its ID tokens name: its base URL, or a path under it
+// (IssuerPath). New starts one on a loopback
 // port of its own; Serve starts one on a real listener, for a program that is not a test.
 package oidctest
 
@@ -58,8 +59,10 @@ type Fake struct {
 	deny            bool
 	down            bool
 	discoveryIssuer string
+	path            string
 	codes           map[string]grant
 	requests        []url.Values
+	served          int
 }
 
 // New starts a fake issuer that closes when the test ends.
@@ -152,8 +155,29 @@ func (f *Fake) AdvertiseAlgs(algs ...string) {
 // Close stops the fake.
 func (f *Fake) Close() { f.srv.Close() }
 
-// Issuer is the fake's base URL, which its ID tokens name as their issuer.
-func (f *Fake) Issuer() string { return f.base }
+// Issuer is the URL the fake answers under, which its ID tokens name as their issuer: its base
+// URL followed by the IssuerPath.
+func (f *Fake) Issuer() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.base + f.path
+}
+
+// Base is the fake's base URL, without the IssuerPath.
+func (f *Fake) Base() string { return f.base }
+
+// IssuerPath puts the fake's issuer at path under its base URL, as a provider that runs one
+// issuer per tenant does (Microsoft's <base>/<tenant id>/v2.0): every endpoint answers under the
+// path alone, the discovery document names addresses under it, and the ID tokens name it as their
+// issuer. path starts with a slash and does not end with one; "" puts the issuer back at the base.
+func (f *Fake) IssuerPath(path string) {
+	if path != "" && (!strings.HasPrefix(path, "/") || strings.HasSuffix(path, "/")) {
+		panic("oidctest: an issuer path starts with a slash and does not end with one: " + path)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.path = path
+}
 
 // HTTP answers the client a provider reaches the fake with.
 func (f *Fake) HTTP() *http.Client { return outbound.New(outbound.Policy{AllowPrivate: true}) }
@@ -225,6 +249,13 @@ func (f *Fake) AuthRequests() []url.Values {
 	return out
 }
 
+// Served answers how many requests the fake's server has been sent, to any address.
+func (f *Fake) Served() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.served
+}
+
 // Authorize plays the person at the issuer's page for authURL, the address a provider's Begin
 // answered, and returns the query the browser would bring back to the redirect address: a code and
 // the state, or error=access_denied and the state after Deny.
@@ -234,7 +265,7 @@ func (f *Fake) Authorize(t testing.TB, authURL string) url.Values {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(authURL, f.base+"/authorize?") {
+	if !strings.HasPrefix(authURL, f.Issuer()+"/authorize?") {
 		t.Fatalf("oidctest: not this fake's authorize address: %s", authURL)
 	}
 	out, err := f.approve(u.Query())
@@ -294,8 +325,18 @@ func (f *Fake) handler() http.Handler {
 	mux.HandleFunc("POST /token", f.token)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
-		down := f.down
+		f.served++
+		down, path := f.down, f.path
 		f.mu.Unlock()
+		if path != "" {
+			rest, ok := strings.CutPrefix(r.URL.Path, path)
+			if !ok || !strings.HasPrefix(rest, "/") {
+				http.NotFound(w, r)
+				return
+			}
+			r = r.Clone(r.Context())
+			r.URL.Path, r.URL.RawPath = rest, ""
+		}
 		if down {
 			w.Header().Set("Content-Type", "text/html")
 			w.WriteHeader(http.StatusServiceUnavailable)
@@ -321,19 +362,20 @@ func random() string {
 func (f *Fake) discovery(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	issuer := f.discoveryIssuer
+	at := f.base + f.path
 	algs := f.advertise
 	if len(algs) == 0 {
 		algs = []string{f.alg}
 	}
 	f.mu.Unlock()
 	if issuer == "" {
-		issuer = f.base
+		issuer = at
 	}
 	answer(w, http.StatusOK, map[string]any{
 		"issuer":                                issuer,
-		"authorization_endpoint":                f.base + "/authorize",
-		"token_endpoint":                        f.base + "/token",
-		"jwks_uri":                              f.base + "/keys",
+		"authorization_endpoint":                at + "/authorize",
+		"token_endpoint":                        at + "/token",
+		"jwks_uri":                              at + "/keys",
 		"response_types_supported":              []string{"code"},
 		"subject_types_supported":               []string{"public"},
 		"id_token_signing_alg_values_supported": algs,
@@ -377,6 +419,7 @@ func (f *Fake) token(w http.ResponseWriter, r *http.Request) {
 	delete(f.codes, code)
 	next, tamper := f.next, f.tamper
 	key, forged, kid, alg := f.key, f.forged, f.kid, f.alg
+	issuer := f.base + f.path
 	f.mu.Unlock()
 	if !ok || r.PostForm.Get("redirect_uri") != g.redirectURI {
 		oauthError(w, http.StatusBadRequest, "invalid_grant")
@@ -392,7 +435,7 @@ func (f *Fake) token(w http.ResponseWriter, r *http.Request) {
 
 	now := time.Now()
 	claims := map[string]any{
-		"iss": f.base, "sub": "u-1", "aud": ClientID,
+		"iss": issuer, "sub": "u-1", "aud": ClientID,
 		"exp": now.Add(5 * time.Minute).Unix(), "iat": now.Unix(),
 		"nonce": g.nonce, "email": "u-1@example.com", "name": "User One",
 	}

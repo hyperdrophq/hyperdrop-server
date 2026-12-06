@@ -215,13 +215,19 @@ func found(status companylogin.Status, notFound bool) bool {
 // signs nobody out, records nothing as a check and marks the directory
 // silent. A pass with nobody due and the directory marked silent asks about
 // up to recheckProbes bound people until one is found, so the mark does not
-// outlive the outage.
+// outlive the outage. A login that is on with no active directory
+// (directoryOf) is not built, and one built with no directory to ask
+// (askDirectory) is not asked: nobody is signed out and nothing is
+// recorded, the moment its directory stopped answering included.
 func (h *handler) recheckLogin(ctx context.Context, stored metadb.LoginProvider, now time.Time) (checked, revoked int) {
 	defer func() {
 		if v := recover(); v != nil {
 			log.Printf("company login %s: the recheck stopped: %v", stored.ID, v)
 		}
 	}()
+	if needOn.ready(stored) && h.directoryOf(stored).State != dirStateActive {
+		return 0, 0
+	}
 	_, roster, p, err := h.logins.provider(ctx, stored.ID)
 	if errors.Is(err, metadb.ErrProviderNotReady) {
 		if stored.UnknownSince != nil {
@@ -231,6 +237,9 @@ func (h *handler) recheckLogin(ctx context.Context, stored metadb.LoginProvider,
 	}
 	if err != nil {
 		log.Printf("company login %s: the recheck could not build the login: %v", stored.ID, err)
+		return 0, 0
+	}
+	if !h.askDirectory(roster) {
 		return 0, 0
 	}
 	_, _, age := h.recheckTimes()
