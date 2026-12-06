@@ -1,0 +1,293 @@
+package oidc_test
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log"
+	"net/url"
+	"strings"
+	"testing"
+
+	"hyperdrop/server/internal/login"
+	"hyperdrop/server/internal/login/oidc"
+	"hyperdrop/server/internal/login/oidctest"
+)
+
+func quietLog(t *testing.T) {
+	t.Helper()
+	old := log.Writer()
+	log.SetOutput(io.Discard)
+	t.Cleanup(func() { log.SetOutput(old) })
+}
+
+const redirect = "https://share.example.com/login/callback"
+
+func newProvider(t *testing.T, f *oidctest.Fake, c oidc.Config) *oidc.Provider {
+	t.Helper()
+	if c.Kind == "" {
+		c.Kind = "oidc"
+	}
+	c.Issuer = f.Issuer()
+	c.ClientID = oidctest.ClientID
+	c.ClientSecret = oidctest.ClientSecret
+	c.HTTP = f.HTTP()
+	p, err := oidc.New(context.Background(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func start(tenants []string) login.Start {
+	return login.Start{State: "state-1", Nonce: "nonce-1", PKCEVerifier: strings.Repeat("v", 43), RedirectURL: redirect, Tenants: tenants}
+}
+
+// signIn runs one whole sign-in: Begin, the person at the fake's page, Finish.
+func signIn(t *testing.T, p *oidc.Provider, f *oidctest.Fake, s login.Start) (login.Identity, login.Result) {
+	t.Helper()
+	cb := f.Authorize(t, p.Begin(s))
+	return p.Finish(context.Background(), s, cb)
+}
+
+func TestSignIn(t *testing.T) {
+	f := oidctest.New(t)
+	p := newProvider(t, f, oidc.Config{})
+	f.NextSignIn(map[string]any{"email": "ada@example.com", "name": "Ada"})
+	idn, res := signIn(t, p, f, start(nil))
+	if res != login.ResultOK {
+		t.Fatalf("result %v", res)
+	}
+	want := login.Identity{Subject: "u-1", Tenant: f.Issuer(), Email: "ada@example.com", DisplayName: "Ada"}
+	if idn != want {
+		t.Fatalf("identity %+v, want %+v", idn, want)
+	}
+	reqs := f.AuthRequests()
+	if len(reqs) != 1 {
+		t.Fatalf("%d auth requests", len(reqs))
+	}
+	q := reqs[0]
+	if q.Get("scope") != "openid email profile" || q.Get("code_challenge_method") != "S256" || q.Get("code_challenge") == "" ||
+		q.Get("state") != "state-1" || q.Get("nonce") != "nonce-1" || q.Get("client_id") != oidctest.ClientID ||
+		q.Get("response_type") != "code" || q.Get("redirect_uri") != redirect {
+		t.Fatalf("auth request %v", q)
+	}
+	if q.Has("hd") {
+		t.Fatalf("hd sent for kind oidc: %v", q)
+	}
+}
+
+func TestProofs(t *testing.T) {
+	for _, what := range []string{"signature", "issuer", "audience", "nonce", "expired"} {
+		t.Run(what, func(t *testing.T) {
+			f := oidctest.New(t)
+			p := newProvider(t, f, oidc.Config{})
+			f.Tamper(what)
+			if _, res := signIn(t, p, f, start(nil)); res != login.ResultBadProof {
+				t.Fatalf("result %v", res)
+			}
+		})
+	}
+	t.Run("state", func(t *testing.T) {
+		f := oidctest.New(t)
+		p := newProvider(t, f, oidc.Config{})
+		s := start(nil)
+		cb := f.Authorize(t, p.Begin(s))
+		s.State = "another"
+		if _, res := p.Finish(context.Background(), s, cb); res != login.ResultBadProof {
+			t.Fatalf("result %v", res)
+		}
+	})
+	t.Run("verifier", func(t *testing.T) {
+		f := oidctest.New(t)
+		p := newProvider(t, f, oidc.Config{})
+		s := start(nil)
+		cb := f.Authorize(t, p.Begin(s))
+		s.PKCEVerifier = strings.Repeat("w", 43)
+		if _, res := p.Finish(context.Background(), s, cb); res != login.ResultBadProof {
+			t.Fatalf("result %v", res)
+		}
+	})
+	t.Run("denied", func(t *testing.T) {
+		f := oidctest.New(t)
+		p := newProvider(t, f, oidc.Config{})
+		f.Deny()
+		if _, res := signIn(t, p, f, start(nil)); res != login.ResultDenied {
+			t.Fatalf("result %v", res)
+		}
+	})
+	t.Run("down", func(t *testing.T) {
+		f := oidctest.New(t)
+		p := newProvider(t, f, oidc.Config{})
+		s := start(nil)
+		cb := f.Authorize(t, p.Begin(s))
+		f.Down(true)
+		if _, res := p.Finish(context.Background(), s, cb); res != login.ResultUnknown {
+			t.Fatalf("result %v", res)
+		}
+	})
+	t.Run("long subject", func(t *testing.T) {
+		f := oidctest.New(t)
+		p := newProvider(t, f, oidc.Config{})
+		f.NextSignIn(map[string]any{"sub": strings.Repeat("s", 257)})
+		if _, res := signIn(t, p, f, start(nil)); res != login.ResultBadProof {
+			t.Fatalf("result %v", res)
+		}
+	})
+	t.Run("code used twice", func(t *testing.T) {
+		f := oidctest.New(t)
+		p := newProvider(t, f, oidc.Config{})
+		s := start(nil)
+		cb := f.Authorize(t, p.Begin(s))
+		if _, res := p.Finish(context.Background(), s, cb); res != login.ResultOK {
+			t.Fatalf("first %v", res)
+		}
+		if _, res := p.Finish(context.Background(), s, cb); res != login.ResultBadProof {
+			t.Fatalf("second %v", res)
+		}
+	})
+	t.Run("wrong client secret", func(t *testing.T) {
+		f := oidctest.New(t)
+		c := oidc.Config{Kind: "oidc", Issuer: f.Issuer(), ClientID: oidctest.ClientID, ClientSecret: "wrong", HTTP: f.HTTP()}
+		p, err := oidc.New(context.Background(), c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, res := signIn(t, p, f, start(nil)); res != login.ResultBadProof {
+			t.Fatalf("result %v", res)
+		}
+	})
+}
+
+func TestDiscoveryMustNameTheIssuer(t *testing.T) {
+	f := oidctest.New(t)
+	c := oidc.Config{Kind: "oidc", Issuer: f.Issuer(), ClientID: oidctest.ClientID, ClientSecret: oidctest.ClientSecret, HTTP: f.HTTP()}
+	f.DiscoveryIssuer("https://other")
+	_, err := oidc.New(context.Background(), c)
+	if err == nil || errors.Is(err, login.ErrUnreachable) {
+		t.Fatalf("mismatch: %v", err)
+	}
+	reported, err := oidc.Discover(context.Background(), f.HTTP(), f.Issuer()+"/")
+	if err != nil || reported != "https://other" {
+		t.Fatalf("Discover: %q, %v", reported, err)
+	}
+	f.DiscoveryIssuer("")
+	f.Down(true)
+	if _, err := oidc.New(context.Background(), c); !errors.Is(err, login.ErrUnreachable) {
+		t.Fatalf("down: %v", err)
+	}
+	if _, err := oidc.Discover(context.Background(), f.HTTP(), f.Issuer()); !errors.Is(err, login.ErrUnreachable) {
+		t.Fatalf("Discover down: %v", err)
+	}
+}
+
+func TestKeyRotation(t *testing.T) {
+	f := oidctest.New(t)
+	p := newProvider(t, f, oidc.Config{})
+	if _, res := signIn(t, p, f, start(nil)); res != login.ResultOK {
+		t.Fatalf("before: %v", res)
+	}
+	f.RotateKeys()
+	if _, res := signIn(t, p, f, start(nil)); res != login.ResultOK {
+		t.Fatalf("after: %v", res)
+	}
+}
+
+func TestGoogle(t *testing.T) {
+	cases := []struct {
+		name   string
+		claims map[string]any
+		want   login.Result
+		tenant string
+	}{
+		{"member", map[string]any{"hd": "acme.com"}, login.ResultOK, "acme.com"},
+		{"case", map[string]any{"hd": "ACME.com"}, login.ResultOK, "acme.com"},
+		{"other domain", map[string]any{"hd": "evil.com"}, login.ResultOtherTenant, ""},
+		{"no hd", map[string]any{"email": "x@acme.com"}, login.ResultOtherTenant, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := oidctest.New(t)
+			p := newProvider(t, f, oidc.Config{Kind: "google", Tenants: []string{"acme.com"}})
+			f.NextSignIn(c.claims)
+			idn, res := signIn(t, p, f, start([]string{"acme.com"}))
+			if res != c.want || idn.Tenant != c.tenant {
+				t.Fatalf("got %v %+v", res, idn)
+			}
+		})
+	}
+	hd := func(tenants ...string) string {
+		f := oidctest.New(t)
+		p := newProvider(t, f, oidc.Config{Kind: "google", Tenants: tenants})
+		f.Authorize(t, p.Begin(start(tenants)))
+		return f.AuthRequests()[0].Get("hd")
+	}
+	if got := hd("acme.com"); got != "acme.com" {
+		t.Fatalf("one domain: hd=%q", got)
+	}
+	if got := hd("acme.com", "acme.org"); got != "*" {
+		t.Fatalf("two domains: hd=%q", got)
+	}
+}
+
+func TestMicrosoft(t *testing.T) {
+	const tid = "9f1b2c3d-0000-4000-8000-000000000001"
+	cases := []struct {
+		name   string
+		claims map[string]any
+		want   login.Result
+	}{
+		{"member", map[string]any{"oid": "o-1", "tid": tid, "acct": 0}, login.ResultOK},
+		{"no oid", map[string]any{"tid": tid, "acct": 0}, login.ResultBadProof},
+		{"other tenant", map[string]any{"oid": "o-1", "tid": "other", "acct": 0}, login.ResultOtherTenant},
+		{"guest", map[string]any{"oid": "o-1", "tid": tid, "acct": 1}, login.ResultOtherTenant},
+		{"no acct", map[string]any{"oid": "o-1", "tid": tid}, login.ResultBadProof},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			quietLog(t)
+			f := oidctest.New(t)
+			p := newProvider(t, f, oidc.Config{Kind: "microsoft", Tenants: []string{tid}})
+			f.NextSignIn(c.claims)
+			idn, res := signIn(t, p, f, start([]string{tid}))
+			if res != c.want {
+				t.Fatalf("got %v", res)
+			}
+			if res == login.ResultOK && (idn.Subject != "o-1" || idn.Tenant != tid) {
+				t.Fatalf("identity %+v", idn)
+			}
+		})
+	}
+}
+
+func TestRequiredClaim(t *testing.T) {
+	cases := []struct {
+		name   string
+		claims map[string]any
+		want   login.Result
+	}{
+		{"in list", map[string]any{"groups": []any{"a", "hyperdrop"}}, login.ResultOK},
+		{"as string", map[string]any{"groups": "hyperdrop"}, login.ResultOK},
+		{"not in list", map[string]any{"groups": []any{"a"}}, login.ResultOtherTenant},
+		{"absent", map[string]any{}, login.ResultOtherTenant},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := oidctest.New(t)
+			p := newProvider(t, f, oidc.Config{RequiredClaim: "groups", RequiredValue: "hyperdrop"})
+			f.NextSignIn(c.claims)
+			if _, res := signIn(t, p, f, start(nil)); res != c.want {
+				t.Fatalf("got %v", res)
+			}
+		})
+	}
+}
+
+func TestBeginKeepsTheStart(t *testing.T) {
+	f := oidctest.New(t)
+	p := newProvider(t, f, oidc.Config{})
+	u, err := url.Parse(p.Begin(start(nil)))
+	if err != nil || !strings.HasPrefix(u.String(), f.Issuer()+"/authorize?") {
+		t.Fatalf("%v %v", u, err)
+	}
+}
