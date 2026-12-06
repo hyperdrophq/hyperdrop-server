@@ -387,3 +387,143 @@ func TestABindStampsTheAccountsSignIns(t *testing.T) {
 		}
 	}
 }
+
+// boundAdmin makes name an administrator bound at the login p holding a
+// device token and a kept web session minted at t0, and answers their raw
+// values.
+func boundAdmin(t *testing.T, db *DB, p LoginProvider, name string, t0 time.Time) (device, kept string) {
+	t.Helper()
+	if _, _, err := db.CreateUser(name, "pw-"+name, RoleAdmin, Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "S-" + name, Username: name}, true, true, t0); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	if device, err = db.MintTokenCreatedAt(name, "Mac", t0); err != nil {
+		t.Fatal(err)
+	}
+	if kept, err = db.MintWebSession(name, "Kept", true, t0); err != nil {
+		t.Fatal(err)
+	}
+	return device, kept
+}
+
+// wantSignInsEnd fails unless name's device token ends at from+30 days and
+// its kept session, limited, at from+7 days.
+func wantSignInsEnd(t *testing.T, db *DB, name, device, kept string, from time.Time) {
+	t.Helper()
+	u, err := db.User(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deviceEnd := from.Add(LimitedDeviceFor)
+	wantRenewAt(t, name+"'s device token", tokenNamedIn(t, u, TokenHash(device)), &deviceEnd)
+	if tok := tokenNamedIn(t, u, WebSessionHash(kept)); !tok.Limited || !tok.ExpiresAt.Equal(from.Add(LimitedWebFor)) {
+		t.Fatalf("%s's kept session: limited %v, expires %v, want limited and %v", name, tok.Limited, tok.ExpiresAt, from.Add(LimitedWebFor))
+	}
+}
+
+// limitedAll judges every login limited; limitedNone judges none.
+func limitedAll(LoginProvider) bool  { return true }
+func limitedNone(LoginProvider) bool { return false }
+
+// Demoting a bound administrator while its login is on writes the marker
+// over its password, and when the caller judges that login limited, gives
+// every sign-in the account holds an end counted from the demotion. A login
+// judged not limited, or one that is off (the password is kept), changes no
+// sign-in.
+func TestADemotionStampsTheAccountsSignIns(t *testing.T) {
+	db, p := readyLogin(t)
+	t0 := loginNow
+	t1 := t0.Add(2 * time.Hour)
+	user := RoleUser
+
+	device, kept := boundAdmin(t, db, p, "boss", t0)
+	if _, err := db.UpdateUser("boss", Settings{Role: &user, LimitedLogin: limitedAll, Now: t1}); err != nil {
+		t.Fatal(err)
+	}
+	if u := mustUserRow(t, db, "boss"); !u.SlackOnly() {
+		t.Fatal("the demotion left boss its password")
+	}
+	wantSignInsEnd(t, db, "boss", device, kept, t1)
+
+	for _, limited := range []func(LoginProvider) bool{limitedNone, nil} {
+		name := "chief"
+		if limited == nil {
+			name = "chair"
+		}
+		boundAdmin(t, db, p, name, t0)
+		before := signInRows(t, db, name)
+		if _, err := db.UpdateUser(name, Settings{Role: &user, LimitedLogin: limited, Now: t1}); err != nil {
+			t.Fatal(err)
+		}
+		if u := mustUserRow(t, db, name); !u.SlackOnly() {
+			t.Fatalf("the demotion left %s its password", name)
+		}
+		if after := signInRows(t, db, name); !slices.Equal(before, after) {
+			t.Fatalf("demoting %s at a login not judged limited changed its sign-ins:\n before %q\n after  %q", name, before, after)
+		}
+	}
+
+	if _, err := db.SetProviderEnabled(p.ID, false, false, t1); err != nil {
+		t.Fatal(err)
+	}
+	boundAdmin(t, db, p, "dean", t0)
+	before := signInRows(t, db, "dean")
+	if _, err := db.UpdateUser("dean", Settings{Role: &user, LimitedLogin: limitedAll, Now: t1}); err != nil {
+		t.Fatal(err)
+	}
+	if u := mustUserRow(t, db, "dean"); u.SlackOnly() || u.IsAdmin() {
+		t.Fatalf("dean demoted while the login is off: role %q, marker %v; want a user keeping the password", u.Role, u.SlackOnly())
+	}
+	if after := signInRows(t, db, "dean"); !slices.Equal(before, after) {
+		t.Fatalf("demoting dean while the login is off changed its sign-ins:\n before %q\n after  %q", before, after)
+	}
+}
+
+// Turning a limited login on writes the marker over the password of every
+// bound account that is not an administrator, and gives each one's sign-ins
+// an end counted from that moment; an administrator bound there keeps its
+// password and its sign-ins. A login turned on not limited writes the marker
+// and changes no sign-in.
+func TestTurningALimitedLoginOnStampsBoundAccounts(t *testing.T) {
+	for _, limited := range []bool{true, false} {
+		db := openTest(t)
+		if _, _, err := db.CreateUser("root", "pw-root", RoleAdmin, Settings{}); err != nil {
+			t.Fatal(err)
+		}
+		p := provisioned(t, db)
+		t0 := loginNow
+		t1, t2 := t0.Add(2*time.Hour), t0.Add(5*time.Hour)
+		user := RoleUser
+
+		device, kept := boundAdmin(t, db, p, "boss", t0)
+		if _, err := db.UpdateUser("boss", Settings{Role: &user, LimitedLogin: limitedAll, Now: t1}); err != nil {
+			t.Fatal(err)
+		}
+		if u := mustUserRow(t, db, "boss"); u.SlackOnly() {
+			t.Fatal("boss, demoted while the login is off, lost its password")
+		}
+		boundAdmin(t, db, p, "chief", t0)
+		bossBefore, chiefBefore := signInRows(t, db, "boss"), signInRows(t, db, "chief")
+
+		if _, err := db.SetProviderEnabled(p.ID, true, limited, t2); err != nil {
+			t.Fatal(err)
+		}
+		if u := mustUserRow(t, db, "boss"); !u.SlackOnly() {
+			t.Fatalf("limited %v: turning the login on left boss its password", limited)
+		}
+		if limited {
+			wantSignInsEnd(t, db, "boss", device, kept, t2)
+		} else if after := signInRows(t, db, "boss"); !slices.Equal(bossBefore, after) {
+			t.Fatalf("turning the login on not limited changed boss's sign-ins:\n before %q\n after  %q", bossBefore, after)
+		}
+		if u := mustUserRow(t, db, "chief"); u.SlackOnly() {
+			t.Fatalf("limited %v: turning the login on took the administrator's password", limited)
+		}
+		if after := signInRows(t, db, "chief"); !slices.Equal(chiefBefore, after) {
+			t.Fatalf("limited %v: turning the login on changed the administrator's sign-ins:\n before %q\n after  %q", limited, chiefBefore, after)
+		}
+	}
+}

@@ -457,9 +457,11 @@ func providerDefaultGroupsTx(tx *sql.Tx, id string) ([]string, error) {
 // Turning it on is refused with ErrProviderNotReady while it holds no
 // credentials; it replaces the password of every account bound to the login
 // that is not an administrator's with ProviderPasswordMarker (an account
-// linked while the login was off kept its password until now), their tokens
-// staying.
-func (db *DB) SetProviderEnabled(id string, on bool) (signedOut int, err error) {
+// linked or demoted while the login was off kept its password until now),
+// their tokens staying. When limited says the login's sign-ins end on a
+// schedule (the caller's judgement of the login), each such account's
+// sign-ins are given an end counted from now (writeMarkerTx).
+func (db *DB) SetProviderEnabled(id string, on, limited bool, now time.Time) (signedOut int, err error) {
 	err = db.write(func(tx *sql.Tx) error {
 		cur, err := loadProvider(tx, id)
 		if err != nil {
@@ -474,10 +476,17 @@ func (db *DB) SetProviderEnabled(id string, on bool) (signedOut int, err error) 
 			}
 		}
 		if on {
-			if _, err := tx.Exec(`UPDATE users SET password_hash = ?1 WHERE role <> ?2 AND password_hash <> ?1
-				AND username IN (SELECT username FROM user_identities WHERE provider_id = ?3)`,
-				ProviderPasswordMarker, RoleAdmin, id); err != nil {
+			names, err := queryStrings(tx, `SELECT DISTINCT u.username FROM users u
+				JOIN user_identities i ON i.username = u.username
+				WHERE i.provider_id = ? AND u.role <> ? AND u.password_hash <> ? ORDER BY u.username`,
+				id, RoleAdmin, ProviderPasswordMarker)
+			if err != nil {
 				return err
+			}
+			for _, name := range names {
+				if err := writeMarkerTx(tx, name, limited, now); err != nil {
+					return err
+				}
 			}
 		}
 		_, err = tx.Exec(`UPDATE login_providers SET enabled = ? WHERE id = ?`, on, id)

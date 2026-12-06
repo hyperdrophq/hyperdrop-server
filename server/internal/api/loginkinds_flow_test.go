@@ -299,7 +299,7 @@ func (k *oidcKindFlow) live(t *testing.T, autoCreate bool) {
 	if err := k.f.db.SetProviderAdmission(p.ID, autoCreate, 1<<30); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := k.f.db.SetProviderEnabled(p.ID, true); err != nil {
+	if _, err := k.f.db.SetProviderEnabled(p.ID, true, false, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	k.r = slackFlow{f: k.f, id: p.ID}

@@ -58,7 +58,7 @@ func setUpSlack(t *testing.T, f webFixture, autoCreate bool) (*slacktest.Fake, s
 	if err := f.db.SetProviderAdmission(p.ID, autoCreate, 1<<30); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.db.SetProviderEnabled(p.ID, true); err != nil {
+	if _, err := f.db.SetProviderEnabled(p.ID, true, false, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	return fake, p.ID
@@ -220,13 +220,13 @@ func TestLoginOptionsListsOnlyAReadyProvider(t *testing.T) {
 		t.Fatalf("a ready provider = %v", got)
 	}
 
-	if _, err := s.f.db.SetProviderEnabled(s.id, false); err != nil {
+	if _, err := s.f.db.SetProviderEnabled(s.id, false, false, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	if got := options(); len(got) != 0 {
 		t.Fatalf("a disabled provider is listed: %v", got)
 	}
-	if _, err := s.f.db.SetProviderEnabled(s.id, true); err != nil {
+	if _, err := s.f.db.SetProviderEnabled(s.id, true, false, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -700,7 +700,7 @@ func TestLoginRedirectsStayUnderApp(t *testing.T) {
 	answers = append(answers, s.callback(t, &url.URL{Path: "/login/" + s.id + "/callback",
 		RawQuery: url.Values{"error": {"access_denied"}, "state": {cookie}}.Encode()}, cookie)) // cancelled
 	answers = append(answers, s.callback(t, &url.URL{Path: "/login/" + s.id + "/callback", RawQuery: "code=c&state=s"}, "")) // expired
-	if _, err := s.f.db.SetProviderEnabled(s.id, false); err != nil {
+	if _, err := s.f.db.SetProviderEnabled(s.id, false, false, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	add(s.start(t, false)) // a start the provider cannot take
@@ -741,7 +741,7 @@ func TestLoginAnswersNameTheProviderByItsLabel(t *testing.T) {
 	s := newSlackFlow(t, true)
 	secret, _ := adminBound(t, s)
 	_, cookie := s.signIn(t, boss.ID, false)
-	if _, err := s.f.db.SetProviderEnabled(s.id, false); err != nil {
+	if _, err := s.f.db.SetProviderEnabled(s.id, false, false, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	rec := s.post(t, "/api/web/login/code", cookie, `{"totp":"`+nextCode(t, secret)+`"}`)

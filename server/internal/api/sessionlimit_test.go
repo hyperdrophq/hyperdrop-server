@@ -321,6 +321,99 @@ func TestIAlreadyHaveAnAccountGivesTheSignInsAnEnd(t *testing.T) {
 			t.Fatalf("the parked connect = %d %s", rec.Code, rec.Body)
 		}
 		wantEveryRowEnds(t, s.f, s.f.aliceDevice, limited, before, time.Now(), session)
+		wantCookieFollowsTheRow(t, "the parked connect", s.f, rec, "alice", session)
+	})
+}
+
+// wantCookieFollowsTheRow fails unless rec sets the session cookie of the
+// kept web session session, name's, again, living as long as its row says.
+func wantCookieFollowsTheRow(t *testing.T, what string, f webFixture, rec *httptest.ResponseRecorder, name, session string) {
+	t.Helper()
+	c := cookieNamed(rec, webCookie)
+	if c == nil || c.Value != session {
+		t.Fatalf("%s did not set the calling session's cookie again", what)
+	}
+	u, err := f.db.User(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok := tokenNamed(u, metadb.WebSessionHash(session))
+	if left := time.Until(tok.ExpiresAt); c.MaxAge <= 0 || time.Duration(c.MaxAge)*time.Second > left+time.Second ||
+		time.Duration(c.MaxAge)*time.Second < left-time.Minute {
+		t.Fatalf("%s set the cookie's Max-Age %d, the session ends in %v", what, c.MaxAge, left)
+	}
+}
+
+// listedRowsEnd fails unless every row GET /api/me/tokens answers the device
+// token tok carries renewAt, with limited, or none carries one, without.
+func listedRowsEnd(t *testing.T, what string, f webFixture, tok string, limited bool) {
+	t.Helper()
+	rows := listedRows(t, f, tok)
+	if len(rows) < 2 {
+		t.Fatalf("%s: %d rows listed, want the device token and the kept session", what, len(rows))
+	}
+	for _, r := range rows {
+		if (r.RenewAt != nil) != limited {
+			t.Fatalf("%s: row %s (%q) renewAt %v, want one: %v", what, r.ID, r.Kind, r.RenewAt, limited)
+		}
+	}
+}
+
+// Demoting a bound administrator through PATCH /api/users/{name} at a login
+// with no directory writes the marker over its password and gives every
+// sign-in it holds an end; so does demoting it while the login is off, which
+// keeps the password, and then turning the login on. At Slack, whose
+// directory is active, no sign-in gets one.
+func TestADemotionGivesTheAccountsSignInsAnEnd(t *testing.T) {
+	eachKind(t, func(t *testing.T, k kindFlow) {
+		limited := slices.Contains(noDirectoryKinds, k.kind())
+		k.live(t, false)
+		s := k.routes()
+		held := func(name string) string {
+			t.Helper()
+			if _, _, err := s.f.db.CreateUser(name, name+"-long-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: "S-" + name, Username: name}, true, false, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			device, err := s.f.db.MintToken(name, "Mac")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.f.db.MintWebSession(name, "Kept", true, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			listedRowsEnd(t, name+" before the demotion", s.f, device, false)
+			return device
+		}
+		demote := func(name string) {
+			t.Helper()
+			if rec := doReq(t, s.f.h, "PATCH", "/api/users/"+name, testToken, `{"role":"user"`+adminStepUp(t)+`}`); rec.Code != http.StatusOK {
+				t.Fatalf("demoting %s = %d %s", name, rec.Code, rec.Body)
+			}
+		}
+		turn := func(on bool) {
+			t.Helper()
+			body := fmt.Sprintf(`{"enabled":%v,`+stepUpOnly(t)+`}`, on)
+			if rec := doReq(t, s.f.h, "PATCH", providerPath(s.id, ""), testToken, body); rec.Code != http.StatusOK {
+				t.Fatalf("turning the login on %v = %d %s", on, rec.Code, rec.Body)
+			}
+		}
+
+		chief := held("chief")
+		turn(false)
+		demote("chief")
+		listedRowsEnd(t, "chief demoted while the login is off", s.f, chief, false)
+		turn(true)
+		listedRowsEnd(t, "chief after the login is turned on", s.f, chief, limited)
+
+		boss := held("boss")
+		demote("boss")
+		if u, err := s.f.db.User("boss"); err != nil || !u.SlackOnly() {
+			t.Fatalf("boss demoted while the login is on: marker %v, %v", u.SlackOnly(), err)
+		}
+		listedRowsEnd(t, "boss demoted while the login is on", s.f, boss, limited)
 	})
 }
 

@@ -363,7 +363,7 @@ func methods(t *testing.T, db *DB, name string) []string {
 func TestALeaverAdminLosesOnlyWhatTheLoginSignedIn(t *testing.T) {
 	db := teamsServer(t, true)
 	p := provisioned(t, db)
-	if _, err := db.SetProviderEnabled(p.ID, true); err != nil {
+	if _, err := db.SetProviderEnabled(p.ID, true, false, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	root, err := db.User("root")
@@ -550,7 +550,7 @@ func TestAnAdministratorIsDueOnlyWithACompanyLoginSession(t *testing.T) {
 func TestSignedInSubjectsFollowsTheRevocationRule(t *testing.T) {
 	db := teamsServer(t, true)
 	p := provisioned(t, db)
-	if _, err := db.SetProviderEnabled(p.ID, true); err != nil {
+	if _, err := db.SetProviderEnabled(p.ID, true, false, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	root, err := db.User("root")

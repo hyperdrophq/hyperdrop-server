@@ -83,7 +83,7 @@ func (s loginTestFixture) live(t *testing.T, kind string) string {
 	if err := s.f.db.AdoptPendingCredentials(id, metadb.Adoption{Proven: pc, RedirectURL: redirect}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.f.db.SetProviderEnabled(id, true); err != nil {
+	if _, err := s.f.db.SetProviderEnabled(id, true, false, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.f.db.SavePendingCredentials(id, s.pendingCreds(oidctest.ClientID)); err != nil {

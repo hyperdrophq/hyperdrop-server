@@ -408,6 +408,9 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 		s.Password = &password
 	}
 	s.SignInOff = req.SignInOff
+	// A demotion that drops a bound administrator's password gives its
+	// sign-ins an end at a login whose sign-ins end on a schedule.
+	s.LimitedLogin = h.limited
 	// A sign-in state judged unchanged, in an edit that checked no step-up,
 	// is refused by the write if the row has moved since.
 	s.SignInOffUnstepped = req.SignInOff != nil && !stepUp && !setsPassword

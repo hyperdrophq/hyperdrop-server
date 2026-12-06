@@ -180,6 +180,25 @@ func setSessionCookie(w http.ResponseWriter, raw string, tok metadb.Token, now t
 	http.SetCookie(w, c)
 }
 
+// restateSession sets the calling browser's session cookie again from the
+// session's row, after a write in the request that may have given the
+// session an earlier end (a bind, metadb.BindIdentity), so the cookie lives
+// no longer than the session. A request carrying no session of the account
+// name sets nothing.
+func (h *handler) restateSession(w http.ResponseWriter, r *http.Request, name string, now time.Time) {
+	c, err := r.Cookie(webCookie)
+	if err != nil || c.Value == "" {
+		return
+	}
+	u, err := h.db.User(name)
+	if err != nil {
+		return
+	}
+	if tok := tokenNamed(u, metadb.WebSessionHash(c.Value)); tok.ID != "" {
+		setSessionCookie(w, c.Value, tok, now)
+	}
+}
+
 // setWebSession sets the cookies of the web session u holds whose value is
 // raw, which a browser signed in to at now: the session cookie, living as
 // long as the session's row says (setSessionCookie), and on a kept session a

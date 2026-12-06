@@ -206,7 +206,10 @@ func (h *handler) providerBound(name string) error {
 // must still be ready; then bindConnect binds the person to the caller,
 // with the directory's answer of the callback stamped at the start's
 // StartedAt (no later than that callback).
-// Every answer drops the sign-in cookie; success is 204. A start of an app's
+// Every answer drops the sign-in cookie; success is 204, and sets the
+// caller's session cookie again from its row (restateSession), since the
+// bind may have given the session an earlier end; no answer of an app's
+// sign-in sets a session cookie. A start of an app's
 // sign-in (purpose device) is parked again at "device" for the caller once
 // bound, keeping the sign-in cookie, and answers {"next": "device"}, the
 // confirm page; when the caller's password session passed the account's
@@ -262,6 +265,7 @@ func (h *handler) connectParked(w http.ResponseWriter, r *http.Request, u metadb
 		writeNextDevice(w)
 		return
 	}
+	h.restateSession(w, r, u.Username, now)
 	clearLoginCookie(w)
 	w.WriteHeader(http.StatusNoContent)
 }

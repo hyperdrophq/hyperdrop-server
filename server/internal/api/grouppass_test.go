@@ -203,7 +203,7 @@ func TestTheGroupPassSkipsALoginThatIsOff(t *testing.T) {
 	p, eng := newFollowFix(t)
 	p.follow(t, eng.ID, "T1/S1")
 	p.fake.AddUserGroup(slacktest.Team, "S1", "eng", "Engineering", bob.ID)
-	if _, err := p.f.db.SetProviderEnabled(p.login, false); err != nil {
+	if _, err := p.f.db.SetProviderEnabled(p.login, false, false, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	lists := p.fake.Calls("usergroups.list")

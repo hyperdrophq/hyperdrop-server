@@ -1319,7 +1319,7 @@ func TestThePreviousReleaseServesProviderSignIns(t *testing.T) {
 		ProviderSecrets{ClientSecret: "s", RosterToken: "r"}, "", loginNow); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.SetProviderEnabled(p.ID, true); err != nil {
+	if _, err := db.SetProviderEnabled(p.ID, true, false, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "anna"}, false, false, loginNow); err != nil {
@@ -1449,7 +1449,7 @@ func TestThePreviousReleaseListsLimitedSignIns(t *testing.T) {
 		ProviderSecrets{ClientSecret: "s"}, "", loginNow); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.SetProviderEnabled(p.ID, true); err != nil {
+	if _, err := db.SetProviderEnabled(p.ID, true, false, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "anna"}, false, false, loginNow); err != nil {

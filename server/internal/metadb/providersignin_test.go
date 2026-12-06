@@ -17,7 +17,7 @@ func readyLogin(t *testing.T) (*DB, LoginProvider) {
 	}
 	mustUser(t, db, "anna")
 	p := provisioned(t, db)
-	if _, err := db.SetProviderEnabled(p.ID, true); err != nil {
+	if _, err := db.SetProviderEnabled(p.ID, true, false, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "anna"}, false, false, loginNow); err != nil {
@@ -102,7 +102,7 @@ func TestProviderMintRefusesAChangedAccount(t *testing.T) {
 			}
 		}, ErrNoSuchIdentity},
 		{"login off", func(t *testing.T, db *DB, p LoginProvider) {
-			if _, err := db.SetProviderEnabled(p.ID, false); err != nil {
+			if _, err := db.SetProviderEnabled(p.ID, false, false, time.Time{}); err != nil {
 				t.Fatal(err)
 			}
 		}, ErrProviderNotReady},

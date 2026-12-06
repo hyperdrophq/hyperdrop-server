@@ -45,7 +45,7 @@ func companyVolume(t *testing.T) (string, *metadb.DB) {
 	if err := db.SetWhoSeesWhom(metadb.WhoEveryone, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.SetProviderEnabled(p.ID, true); err != nil {
+	if _, err := db.SetProviderEnabled(p.ID, true, false, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.BindIdentity(metadb.Identity{ProviderID: p.ID, Subject: "U1", Username: "anna", Email: "anna@example.com"}, true, false, now); err != nil {

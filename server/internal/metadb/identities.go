@@ -167,7 +167,7 @@ func (db *DB) AccountIdentities(names ...string) (out map[string][]AccountIdenti
 // administrator keeps its password. The account's tokens and sessions stay
 // signed in; when the bind drops the password and limited says the login's
 // sign-ins end on a schedule (the caller's judgement of the login), each of
-// them is given an end in the same transaction (limitSignInsTx), so every
+// them is given an end in the same transaction (writeMarkerTx), so every
 // sign-in of an account holding the marker ends. A bind that keeps the
 // password changes none of them. An id carrying a membership answer
 // (LastCheckAt set) is bound with it. The person's pick at the provider, if
@@ -219,13 +219,7 @@ func bindIdentityTx(tx *sql.Tx, id Identity, dropPassword, limited bool, now tim
 	if err := tx.QueryRow(`SELECT enabled FROM login_providers WHERE id = ?`, id.ProviderID).Scan(&on); err != nil || !on {
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE users SET password_hash = ? WHERE username = ?`, ProviderPasswordMarker, id.Username); err != nil {
-		return err
-	}
-	if !limited {
-		return nil
-	}
-	return limitSignInsTx(tx, id.Username, now)
+	return writeMarkerTx(tx, id.Username, limited, now)
 }
 
 // deletePick deletes the pick of subject at the provider, if any. Runs

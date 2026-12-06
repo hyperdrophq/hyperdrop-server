@@ -480,7 +480,7 @@ func TestAlsoSendInSlackMessagesThePerson(t *testing.T) {
 		t.Fatalf("without the box = %v", got)
 	}
 	// With the login off there is nothing to message through.
-	if _, err := p.f.db.SetProviderEnabled(p.login, false); err != nil {
+	if _, err := p.f.db.SetProviderEnabled(p.login, false, false, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := p.list(t, "alice")["messageVia"]; ok {

@@ -352,7 +352,7 @@ func TestFollowingNeedsALoginThatIsOnAndAListedUserGroup(t *testing.T) {
 	wantCode(t, "an id that cannot be a user group's", p.do(t, "PATCH", "/api/groups/"+eng.ID, "admin", p.followBody("S1")), http.StatusNotFound, "not-found")
 	wantCode(t, "an unknown login", p.do(t, "PATCH", "/api/groups/"+eng.ID, "admin",
 		`{"follows":{"provider":"0123456789abcdef","userGroup":"T1/S1"}}`), http.StatusNotFound, "not-found")
-	if _, err := p.f.db.SetProviderEnabled(p.login, false); err != nil {
+	if _, err := p.f.db.SetProviderEnabled(p.login, false, false, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	wantCode(t, "a login that is off", p.do(t, "PATCH", "/api/groups/"+eng.ID, "admin", p.followBody("T1/S1")), http.StatusConflict, "provider-not-ready")

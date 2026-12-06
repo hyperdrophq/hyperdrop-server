@@ -141,7 +141,7 @@ func TestTurningOffSignsOutSlackOnlyAccountsNotAdmins(t *testing.T) {
 	}
 	// Turning the login on takes the password of carol, linked while it was
 	// off, and signs nobody out; an administrator keeps the password.
-	if n, err := db.SetProviderEnabled(p.ID, true); err != nil || n != 0 {
+	if n, err := db.SetProviderEnabled(p.ID, true, false, time.Time{}); err != nil || n != 0 {
 		t.Fatalf("on: %d, %v", n, err)
 	}
 	if u, _ := db.User("carol"); !u.SlackOnly() {
@@ -156,7 +156,7 @@ func TestTurningOffSignsOutSlackOnlyAccountsNotAdmins(t *testing.T) {
 	if providerTokenCount(t, db, "carol") != 1 {
 		t.Fatal("turning the login on signed a linked account out")
 	}
-	n, err := db.SetProviderEnabled(p.ID, false)
+	n, err := db.SetProviderEnabled(p.ID, false, false, time.Time{})
 	if err != nil || n != 2 {
 		t.Fatalf("off: %d, %v, want 2", n, err)
 	}
@@ -389,7 +389,7 @@ func TestClearedProviderKeepsItsWorkspace(t *testing.T) {
 func TestClearingTheCredentialsTurnsTheLoginOff(t *testing.T) {
 	db := openTest(t)
 	p := provisioned(t, db)
-	if _, err := db.SetProviderEnabled(p.ID, true); err != nil {
+	if _, err := db.SetProviderEnabled(p.ID, true, false, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.ClearProviderCredentials(p.ID); err != nil {
@@ -414,7 +414,7 @@ func TestClearingTheCredentialsTurnsTheLoginOff(t *testing.T) {
 func TestProviderWithoutCredentialsCannotBeTurnedOn(t *testing.T) {
 	db := openTest(t)
 	p := newProvider(t, db)
-	if _, err := db.SetProviderEnabled(p.ID, true); !errors.Is(err, ErrProviderNotReady) {
+	if _, err := db.SetProviderEnabled(p.ID, true, false, time.Time{}); !errors.Is(err, ErrProviderNotReady) {
 		t.Fatalf("err = %v, want ErrProviderNotReady", err)
 	}
 }
@@ -426,10 +426,10 @@ func TestAProviderTurnsOnWhateverWhoSeesWhomSays(t *testing.T) {
 		if err := db.SetWhoSeesWhom(mode, loginNow); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.SetProviderEnabled(p.ID, true); err != nil {
+		if _, err := db.SetProviderEnabled(p.ID, true, false, time.Time{}); err != nil {
 			t.Fatalf("on under %s: %v", mode, err)
 		}
-		if _, err := db.SetProviderEnabled(p.ID, false); err != nil {
+		if _, err := db.SetProviderEnabled(p.ID, false, false, time.Time{}); err != nil {
 			t.Fatalf("off under %s: %v", mode, err)
 		}
 	}
@@ -723,7 +723,7 @@ func TestHasCredentialsWithoutARosterToken(t *testing.T) {
 	if got, _ := db.LoginProvider(p.ID); !got.HasCredentials {
 		t.Fatal("no credentials after adoption")
 	}
-	if _, err := db.SetProviderEnabled(p.ID, true); err != nil {
+	if _, err := db.SetProviderEnabled(p.ID, true, false, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -112,6 +112,15 @@ type Settings struct {
 	// GroupsBy is who is recorded as having added the memberships Groups
 	// creates; empty records no one.
 	GroupsBy string
+	// LimitedLogin reports whether a company login's sign-ins end on a
+	// schedule, the caller's judgement of the login (nil judges none). A
+	// demotion that writes the password marker (dropDemotedPassword) gives
+	// the account's sign-ins an end when it answers true for a login that is
+	// on and the account is bound to.
+	LimitedLogin func(LoginProvider) bool
+	// Now is when the edit is written: the start of any end it gives the
+	// account's sign-ins. Zero is time.Now().
+	Now time.Time
 }
 
 var nameRe = regexp.MustCompile(`^[a-z0-9._-]{3,32}$`)
@@ -372,7 +381,11 @@ func writeFields(tx *sql.Tx, name string, s Settings) error {
 			}
 		}
 		if *s.Role == RoleUser && s.Password == nil {
-			if err := dropDemotedPassword(tx, name); err != nil {
+			now := s.Now
+			if now.IsZero() {
+				now = time.Now()
+			}
+			if err := dropDemotedPassword(tx, name, s.LimitedLogin, now); err != nil {
 				return err
 			}
 		}
