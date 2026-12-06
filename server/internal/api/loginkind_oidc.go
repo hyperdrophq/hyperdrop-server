@@ -339,7 +339,8 @@ func oidcPending(kind string) oidcReader {
 // start that cannot be made after the save is the answer, with no start
 // stored: provider-unavailable or 503 past the stored starts' cap, the
 // credentials left pending; or login-expired, a later save having replaced
-// them in the slot.
+// them in the slot. Every refusal after the save names it, "saved" being
+// its digest (writeTestRefusal); a refusal before it names none.
 func oidcCredentials(pending oidcReader) func(h *handler, w http.ResponseWriter, r *http.Request, p metadb.LoginProvider, req credentialsRequest) {
 	return func(h *handler, w http.ResponseWriter, r *http.Request, p metadb.LoginProvider, req credentialsRequest) {
 		var th *testHold
@@ -366,12 +367,12 @@ func oidcCredentials(pending oidcReader) func(h *handler, w http.ResponseWriter,
 		}
 		saved, err := h.db.LoginProvider(p.ID)
 		if err != nil {
-			writeRefusal(w, err)
+			writeTestRefusal(w, th, err, digest)
 			return
 		}
 		out, err := h.providerOut(saved)
 		if err != nil {
-			writeRefusal(w, err)
+			writeTestRefusal(w, th, err, digest)
 			return
 		}
 		answer := pendingSavedOut{Pending: true, Provider: &out}

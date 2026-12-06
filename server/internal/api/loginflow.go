@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"strconv"
 	"sync"
 	"time"
 
@@ -558,12 +559,22 @@ func (h *handler) beginLoginFor(r *http.Request, prov companylogin.Provider, p m
 // many sign-ins in flight as it takes, and 429 locked-out with Retry-After
 // naming when the oldest of the caller's runs out otherwise.
 func writeLoginStartHeld(w http.ResponseWriter, held *loginStartHeld, now time.Time) {
+	writeLoginStartHeldWith(w, held, now, nil)
+}
+
+// writeLoginStartHeldWith is writeLoginStartHeld with extra's fields beside
+// the answer's own (writeRefusalWith).
+func writeLoginStartHeldWith(w http.ResponseWriter, held *loginStartHeld, now time.Time, extra map[string]any) {
 	if held.full {
 		w.Header().Set("Retry-After", "10")
-		writeError(w, http.StatusServiceUnavailable, "the server is holding too many sign-ins in flight, try again shortly")
+		writeRefusalWith(w, &refusal{status: http.StatusServiceUnavailable,
+			msg: "the server is holding too many sign-ins in flight, try again shortly"}, extra)
 		return
 	}
-	writeLockedOut(w, held.until, now, "too many sign-ins in flight from your address, try again later")
+	secs := int(held.until.Sub(now).Round(time.Second) / time.Second)
+	w.Header().Set("Retry-After", strconv.Itoa(max(secs, 1)))
+	writeRefusalWith(w, refuse(http.StatusTooManyRequests, "locked-out",
+		"too many sign-ins in flight from your address, try again later"), extra)
 }
 
 // fromTheProvider reports whether a request to the callback can be the

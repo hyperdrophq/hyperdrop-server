@@ -200,6 +200,28 @@ func internalError(err error) *refusal {
 	return &refusal{status: http.StatusInternalServerError, msg: "internal error (ref " + ref + ")"}
 }
 
+// writeRefusalWith is writeRefusal with extra's fields beside the answer's
+// own ("error", "code" and the refusal's extra); with none it is
+// writeRefusal.
+func writeRefusalWith(w http.ResponseWriter, err error, extra map[string]any) {
+	if len(extra) == 0 {
+		writeRefusal(w, err)
+		return
+	}
+	r := refusalOf(err)
+	body := map[string]any{"error": r.msg}
+	if r.code != "" {
+		body["code"] = r.code
+	}
+	for k, v := range r.extra {
+		body[k] = v
+	}
+	for k, v := range extra {
+		body[k] = v
+	}
+	writeJSON(w, r.status, body)
+}
+
 // writeRefusal answers err through refusalOf: the one writer for every
 // refusal a route gives, coded or not.
 func writeRefusal(w http.ResponseWriter, err error) {

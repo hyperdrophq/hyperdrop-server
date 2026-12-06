@@ -132,25 +132,38 @@ func (h *handler) releaseTest(th *testHold) {
 // from prov, built from the pending credentials pc of the save whose digest
 // is digest: a start of purpose test naming the caller's account and that
 // digest, holding the person to pc's tenants (beginLoginFor). It sets the
-// sign-in cookie to the start's state and answers the provider's page; a
-// refusal (the stored starts' cap: 503; provider-not-ready) is written here
-// and answers false. Both the test route and a save that starts its test
-// (testSaved) store their start here.
+// sign-in cookie to the start's state and answers the provider's page, or
+// the refusal (the stored starts' cap: a *loginStartHeld;
+// provider-not-ready), which its caller writes (writeTestRefusal). Both the
+// test route and a save that starts its test (testSaved) store their start
+// here.
 func (h *handler) beginTest(w http.ResponseWriter, r *http.Request, th *testHold, prov companylogin.Provider,
-	p metadb.LoginProvider, pc metadb.PendingCredentials, digest string) (string, bool) {
+	p metadb.LoginProvider, pc metadb.PendingCredentials, digest string) (string, error) {
 	authURL, err := h.beginLoginFor(r, prov, p, pendingTenantIDs(pc),
 		metadb.LoginStart{Purpose: purposeTest, Username: reqUser(r).Username, PendingDigest: digest}, th.state, th.now)
-	if held := (*loginStartHeld)(nil); errors.As(err, &held) {
-		writeLoginStartHeld(w, held, th.now)
-		return "", false
-	}
 	if err != nil {
-		writeRefusal(w, err)
-		return "", false
+		return "", err
 	}
 	th.begun = true
 	setLoginCookie(w, th.state)
-	return authURL, true
+	return authURL, nil
+}
+
+// writeTestRefusal writes err, a refusal met starting a test whose place th
+// holds, or after a save that starts none (th nil): a *loginStartHeld as
+// writeLoginStartHeld answers it, any other as writeRefusal does. saved, when set, is the digest of the save the same
+// request made before it was refused, answered beside the refusal as
+// "saved", so the caller tells its own save from any other waiting.
+func writeTestRefusal(w http.ResponseWriter, th *testHold, err error, saved string) {
+	var extra map[string]any
+	if saved != "" {
+		extra = map[string]any{"saved": saved}
+	}
+	if held := (*loginStartHeld)(nil); errors.As(err, &held) {
+		writeLoginStartHeldWith(w, held, th.now, extra)
+		return
+	}
+	writeRefusalWith(w, err, extra)
 }
 
 // testSaved starts the test of the save the caller has just made to the
@@ -159,25 +172,34 @@ func (h *handler) beginTest(w http.ResponseWriter, r *http.Request, th *testHold
 // must still hold that very save: any save made since, even of the same
 // values, replaced it (410 login-expired). The provider is built from it
 // (buildPending: provider-unavailable when it cannot be reached) and the
-// start stored (beginTest), which answers the provider's page. A refusal is
-// written here and answers false; it stores no start.
+// start stored (beginTest), which answers the provider's page. A refusal
+// stores no start and is written here, naming saved (writeTestRefusal);
+// it answers false.
 func (h *handler) testSaved(w http.ResponseWriter, r *http.Request, th *testHold, p metadb.LoginProvider,
 	saved string) (string, bool) {
-	pc, digest, err := h.pendingSlot(p)
+	authURL, err := h.startSaved(w, r, th, p, saved)
 	if err != nil {
-		writeRefusal(w, err)
+		writeTestRefusal(w, th, err, saved)
 		return "", false
 	}
+	return authURL, true
+}
+
+// startSaved is testSaved's start, answering its refusal unwritten.
+func (h *handler) startSaved(w http.ResponseWriter, r *http.Request, th *testHold, p metadb.LoginProvider,
+	saved string) (string, error) {
+	pc, digest, err := h.pendingSlot(p)
+	if err != nil {
+		return "", err
+	}
 	if digest != saved {
-		writeRefusal(w, metadb.ErrLoginExpired)
-		return "", false
+		return "", metadb.ErrLoginExpired
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), setupCallTimeout)
 	defer cancel()
 	prov, err := h.buildPending(ctx, p, pc)
 	if err != nil {
-		writeRefusal(w, err)
-		return "", false
+		return "", err
 	}
 	return h.beginTest(w, r, th, prov, p, pc, digest)
 }
@@ -261,8 +283,9 @@ func (h *handler) testLoginProvider(w http.ResponseWriter, r *http.Request) {
 	if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
-	authURL, ok := h.beginTest(w, r, th, prov, p, pc, digest)
-	if !ok {
+	authURL, err := h.beginTest(w, r, th, prov, p, pc, digest)
+	if err != nil {
+		writeTestRefusal(w, th, err, "")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"url": authURL})

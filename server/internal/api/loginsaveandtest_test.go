@@ -2,6 +2,7 @@ package api
 
 import (
 	"database/sql"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -469,9 +470,98 @@ func TestSaveAndTestBindsToItsOwnSave(t *testing.T) {
 			t.Fatal("a test started for a save another save of the same values replaced")
 		}
 		wantRefusal(t, "a test of a replaced save", rec, http.StatusGone, "login-expired")
+		if got := savedIn(t, rec); got != mine || got == slotDigest(t, f, id) {
+			t.Fatalf("a test of a replaced save names the save %q, want this request's %q, not the one waiting", got, mine)
+		}
 		noStart(t, "a test of a replaced save", f)
 		if n := op.Served() - served; n != 0 {
 			t.Fatalf("a test of a replaced save sent the issuer %d requests", n)
 		}
+	})
+}
+
+// savedIn is the "saved" a refusal's body names, "" for none; it fails when
+// the body names one that is not a string.
+func savedIn(t *testing.T, rec *httptest.ResponseRecorder) string {
+	t.Helper()
+	var body map[string]any
+	unmarshal(t, rec, &body)
+	v, has := body["saved"]
+	if !has {
+		return ""
+	}
+	d, ok := v.(string)
+	if !ok || d == "" {
+		t.Fatalf("the refusal names the save %v", v)
+	}
+	return d
+}
+
+// A save-and-test refused after its save names that save ("saved", its
+// digest), so the web client tells its own save from one made earlier; a
+// refusal before the save names none.
+func TestARefusalAfterTheSaveNamesTheSave(t *testing.T) {
+	eachKindIn(t, noDirectoryKinds, func(t *testing.T, k kindFlow) {
+		f := k.routes().f
+		op := k.(*oidcKindFlow).op
+		id := saveAndTestLogin(t, k)
+		session := elevatedAdmin(t, f)
+
+		// Before the save: nothing names a save.
+		op.Down(true)
+		rec := saveAndTest(t, k, session, id)
+		wantRefusal(t, "save and test while the issuer is down", rec, http.StatusServiceUnavailable, "provider-unavailable")
+		op.Down(false)
+		if d := savedIn(t, rec); d != "" {
+			t.Fatalf("a refusal before the save names the save %q", d)
+		}
+		rec = f.req(t, "POST", providerPath(id, "/credentials"), session, saveAndTestBody(t, k, true, "wrong"))
+		wantRefusal(t, "save and test with a wrong password", rec, http.StatusUnauthorized, "wrong-password")
+		if d := savedIn(t, rec); d != "" {
+			t.Fatalf("a wrong password names the save %q", d)
+		}
+		now := time.Now()
+		for i := range loginStartsHeldMax {
+			ip := fmt.Sprintf("10.%d.%d.1", i/256, i%256)
+			if _, ok, err := f.hd.loginStarts.hold("full-"+ip, ip, now); !ok || err != nil {
+				t.Fatalf("hold %d: %v %v", i, ok, err)
+			}
+		}
+		rec = saveAndTest(t, k, session, id)
+		if rec.Code != http.StatusServiceUnavailable || savedIn(t, rec) != "" {
+			t.Fatalf("save and test with the book full = %d %s, want 503 naming no save", rec.Code, rec.Body)
+		}
+		f.hd.loginStarts.mu.Lock()
+		clear(f.hd.loginStarts.m)
+		f.hd.loginStarts.mu.Unlock()
+		if mustStored(t, f, id).HasPending {
+			t.Fatal("a refusal before the save saved the details")
+		}
+
+		// After the save: the issuer gone once its discovery answered.
+		client := op.HTTP()
+		client.Transport = downAfterDiscovery{inner: client.Transport, op: op}
+		f.hd.logins.outbound = client
+		rec = saveAndTest(t, k, session, id)
+		wantRefusal(t, "save and test with the issuer gone after its discovery", rec,
+			http.StatusServiceUnavailable, "provider-unavailable")
+		if d := savedIn(t, rec); d == "" || d != slotDigest(t, f, id) {
+			t.Fatalf("a refusal after the save names the save %q, want the one waiting %q", d, slotDigest(t, f, id))
+		}
+		op.Down(false)
+		f.hd.logins.outbound = op.HTTP()
+
+		// After the save: the stored starts at their cap.
+		defer func(n int) { metadb.LoginStartsMax = n }(metadb.LoginStartsMax)
+		metadb.LoginStartsMax = 0
+		rec = saveAndTest(t, k, session, id)
+		if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "" {
+			t.Fatalf("save and test past the stored starts' cap = %d %s, want 503 with Retry-After", rec.Code, rec.Body)
+		}
+		if d := savedIn(t, rec); d == "" || d != slotDigest(t, f, id) {
+			t.Fatalf("a refusal past the stored starts' cap names the save %q, want the one waiting %q", d, slotDigest(t, f, id))
+		}
+		noOIDCSecretIn(t, "a refusal after the save", rec)
+		noStart(t, "a refusal after the save", f)
 	})
 }
