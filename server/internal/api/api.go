@@ -234,7 +234,7 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("DELETE /api/me/identities/{provider}", h.admin(h.unlinkMe))
 	mux.Handle("POST /api/users/{name}/identities", h.admin(h.linkUser))
 	mux.Handle("DELETE /api/users/{name}/identities/{provider}", h.admin(h.unlinkUser))
-	// Setting a company login up (loginadmin.go, loginsetup.go): an admin's
+	// Setting a company login up (loginadmin.go, loginsetup.go, logintest.go): an admin's
 	// routes, and the paste page through which someone else hands over the
 	// provider's app credentials, whose link is the credential. Literal
 	// segments under {id}, so no wildcard meets them.
@@ -245,6 +245,7 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("DELETE /api/login-providers/{id}", h.admin(h.deleteLoginProvider))
 	mux.Handle("POST /api/login-providers/{id}/credentials", h.admin(h.postProviderCredentials))
 	mux.Handle("DELETE /api/login-providers/{id}/credentials", h.admin(h.deleteProviderCredentials))
+	mux.Handle("POST /api/login-providers/{id}/test", h.admin(h.testLoginProvider))
 	mux.Handle("POST /api/login-providers/{id}/setup-link", h.admin(h.postSetupLink))
 	mux.Handle("GET /api/login-providers/{id}/members", h.admin(h.providerMembers))
 	mux.Handle("GET /api/login-providers/{id}/picks", h.admin(h.listPicks))

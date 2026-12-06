@@ -37,6 +37,10 @@ type loginKind struct {
 	// rosterWithCredentials: the credentials that sign people in also read
 	// the directory, so a login with verified credentials has an active one.
 	rosterWithCredentials bool
+	// provesByTest: the credentials saved for a login of this kind wait in
+	// its pending slot until an administrator's test sign-in proves them
+	// (logintest.go).
+	provesByTest bool
 	// build answers the login's provider and roster from c.
 	build func(r *loginRegistry, ctx context.Context, c kindConfig) (companylogin.Provider, companylogin.Roster, error)
 	// shape checks, and may tidy, a credentials request for a login of this

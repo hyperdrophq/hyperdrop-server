@@ -1,0 +1,433 @@
+package api
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"hyperdrop/server/internal/login/oidctest"
+	"hyperdrop/server/internal/metadb"
+)
+
+// The test sign-in: an administrator proves the credentials waiting in a
+// company login's pending slot by signing in through the provider with
+// them, and only then do they become the login's own.
+
+// loginTestFixture is an oidcFixture with the seeded admin signed in on the
+// web, the session elevated.
+type loginTestFixture struct {
+	oidcFixture
+	session string
+}
+
+func newLoginTestFixture(t *testing.T) loginTestFixture {
+	t.Helper()
+	s := newOIDCFixture(t, true)
+	session := s.f.signInAs(t, metadb.DefaultAdminName, testAdminPassword)
+	if rec := s.f.req(t, "POST", "/api/web/session/elevate", session, `{"currentPassword":"`+testAdminPassword+`"`+seededAdminTOTP(t)+`}`); rec.Code != http.StatusOK {
+		t.Fatalf("elevate = %d %s", rec.Code, rec.Body)
+	}
+	return loginTestFixture{oidcFixture: s, session: session}
+}
+
+// testPassword is the elevated admin's step-up on an admin route: the
+// password alone.
+const testPassword = `{"currentPassword":"` + testAdminPassword + `"}`
+
+// pendingCreds are the fake issuer's credentials for a login of kind,
+// admitting tenants (the issuer itself when none).
+func (s loginTestFixture) pendingCreds(clientID string, tenants ...string) metadb.PendingCredentials {
+	pc := metadb.PendingCredentials{ClientID: clientID, ClientSecret: oidctest.ClientSecret, Issuer: s.op.Issuer(),
+		Label: "Acme SSO"}
+	if len(tenants) == 0 {
+		tenants = []string{s.op.Issuer()}
+	}
+	for _, t := range tenants {
+		pc.Tenants = append(pc.Tenants, metadb.LoginTenant{ID: t, Label: t})
+	}
+	return pc
+}
+
+// fresh is a new login of kind whose only credentials wait in its pending
+// slot: the fake issuer's, admitting tenants.
+func (s loginTestFixture) fresh(t *testing.T, kind string, tenants ...string) string {
+	t.Helper()
+	id := s.createKind(t, kind)
+	if err := s.f.db.SavePendingCredentials(id, s.pendingCreds(oidctest.ClientID, tenants...)); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// live is a login of kind that is on with the client id "old-client",
+// adopted straight in the store, and the fake issuer's credentials waiting
+// in its pending slot.
+func (s loginTestFixture) live(t *testing.T, kind string) string {
+	t.Helper()
+	id := s.createKind(t, kind)
+	redirect, err := s.f.hd.redirectURL(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.f.db.SavePendingCredentials(id, s.pendingCreds("old-client")); err != nil {
+		t.Fatal(err)
+	}
+	pc, err := s.f.db.PendingCredentials(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.f.db.AdoptPendingCredentials(id, metadb.Adoption{Proven: pc, RedirectURL: redirect}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.f.db.SetProviderEnabled(id, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.f.db.SavePendingCredentials(id, s.pendingCreds(oidctest.ClientID)); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// postTest is POST /api/login-providers/{id}/test from session with body.
+func (s loginTestFixture) postTest(t *testing.T, session, id, body string, edit ...func(*http.Request)) *httptest.ResponseRecorder {
+	t.Helper()
+	return s.f.req(t, "POST", providerPath(id, "/test"), session, body, edit...)
+}
+
+// beginTest starts the admin's test of the login id and answers the
+// provider's address and the sign-in cookie, failing unless the route
+// answered both.
+func (s loginTestFixture) beginTest(t *testing.T, id string) (string, string) {
+	t.Helper()
+	rec := s.postTest(t, s.session, id, testPassword)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("test = %d %s, want 200 with the provider's address", rec.Code, rec.Body)
+	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("test answered Cache-Control %q, want no-store", cc)
+	}
+	var out struct {
+		URL string `json:"url"`
+	}
+	unmarshal(t, rec, &out)
+	cookie := loginCookieOf(rec)
+	if out.URL == "" || cookie == "" {
+		t.Fatalf("test answered %s and set %v", rec.Body, rec.Header().Values("Set-Cookie"))
+	}
+	return out.URL, cookie
+}
+
+// callbackAt is the browser's return from the provider to the callback of
+// the login id with the query back, carrying the sign-in cookie.
+func (s loginTestFixture) callbackAt(t *testing.T, id string, back url.Values, cookie string, edit ...func(*http.Request)) *httptest.ResponseRecorder {
+	t.Helper()
+	edit = append([]func(*http.Request){navigation("cross-site"), withCookie(loginCookie, cookie)}, edit...)
+	return s.f.req(t, "GET", "/login/"+id+"/callback?"+back.Encode(), "", "", edit...)
+}
+
+// testSignIn runs the admin's whole test of the login id: the route, the
+// person at the fake issuer, and the callback, whose answer it returns.
+func (s loginTestFixture) testSignIn(t *testing.T, id string, edit ...func(*http.Request)) *httptest.ResponseRecorder {
+	t.Helper()
+	authURL, cookie := s.beginTest(t, id)
+	return s.callbackAt(t, id, s.op.Authorize(t, authURL), cookie, edit...)
+}
+
+// tokenCount is how many tokens and sessions the account name holds.
+func (s loginTestFixture) tokenCount(t *testing.T, name string) int {
+	t.Helper()
+	u, err := s.f.db.User(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(u.Tokens)
+}
+
+// mintsNothing fails when the callback's answer sets a session cookie.
+func mintsNothing(t *testing.T, what string, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	if setsNamedCookie(rec, webCookie) {
+		t.Fatalf("%s set a web session: %v", what, rec.Header().Values("Set-Cookie"))
+	}
+}
+
+// stillPending fails unless the login id is as before and the fake's
+// credentials still wait in its pending slot.
+func (s loginTestFixture) stillPending(t *testing.T, what, id string, before metadb.LoginProvider) {
+	t.Helper()
+	p := s.stored(t, id)
+	if !p.HasPending || p.ClientID != before.ClientID || p.HasCredentials != before.HasCredentials ||
+		(p.VerifiedAt == nil) != (before.VerifiedAt == nil) || (p.VerifiedAt != nil && !p.VerifiedAt.Equal(*before.VerifiedAt)) {
+		t.Fatalf("%s: the login changed: %+v, was %+v", what, p, before)
+	}
+	if pc, err := s.f.db.PendingCredentials(id); err != nil || pc.ClientID != oidctest.ClientID {
+		t.Fatalf("%s: pending = %+v, %v", what, pc, err)
+	}
+}
+
+// landsRefused fails unless rec lands on the admin's logins page with code.
+func landsRefused(t *testing.T, rec *httptest.ResponseRecorder, code string) {
+	t.Helper()
+	want := "/app/admin/teams/logins?login=" + code
+	if loc := rec.Header().Get("Location"); rec.Code != http.StatusSeeOther || loc != want && !strings.HasPrefix(loc, want+"&") {
+		t.Fatalf("callback = %d to %q, want 303 to %q (%s)", rec.Code, loc, want, rec.Body)
+	}
+}
+
+func TestATestProvesAndAdopts(t *testing.T) {
+	s := newLoginTestFixture(t)
+	id := s.fresh(t, "oidc")
+	tokens := s.tokenCount(t, metadb.DefaultAdminName)
+	rec := s.testSignIn(t, id)
+	landsOn(t, rec, "/app/admin/teams/logins?tested="+id)
+	mintsNothing(t, "the test", rec)
+	if !clearsCookie(rec, loginCookie) {
+		t.Fatalf("the test's callback left the sign-in cookie: %v", rec.Header().Values("Set-Cookie"))
+	}
+	redirect, err := s.f.hd.redirectURL(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := s.stored(t, id)
+	if p.VerifiedAt == nil || !p.HasCredentials || p.HasPending || p.RedirectURL != redirect ||
+		p.ClientID != oidctest.ClientID || p.Enabled {
+		t.Fatalf("the login after its test = %+v", p)
+	}
+	if id, err := s.f.db.IdentityBySubject(id, "u-1"); err != nil || id.Username != metadb.DefaultAdminName {
+		t.Fatalf("the proven person = %+v, %v; want bound to the admin", id, err)
+	}
+	if n := s.tokenCount(t, metadb.DefaultAdminName); n != tokens {
+		t.Fatalf("the admin holds %d tokens after the test, %d before", n, tokens)
+	}
+	reqs := s.op.AuthRequests()
+	if len(reqs) != 1 || reqs[0].Get("code_challenge") == "" || reqs[0].Get("redirect_uri") != redirect {
+		t.Fatalf("the test's authorize requests = %v", reqs)
+	}
+}
+
+func TestATestIsAdmitted(t *testing.T) {
+	s := newLoginTestFixture(t)
+	id := s.createKind(t, "oidc")
+	wantRefusal(t, "a login with nothing pending", s.postTest(t, s.session, id, testPassword),
+		http.StatusConflict, "provider-not-ready")
+	wantRefusal(t, "an unknown login", s.postTest(t, s.session, "nope", testPassword), http.StatusNotFound, "not-found")
+	if err := s.f.db.SavePendingCredentials(id, s.pendingCreds(oidctest.ClientID)); err != nil {
+		t.Fatal(err)
+	}
+	alice := s.f.signIn(t, false)
+	if rec := s.postTest(t, alice, id, `{"currentPassword":"alice-pw"}`); rec.Code != http.StatusForbidden {
+		t.Fatalf("a non-admin's test = %d %s, want 403", rec.Code, rec.Body)
+	}
+	wantRefusal(t, "a test from a device token", s.admin(t, "POST", providerPath(id, "/test"), `{"currentPassword":"`+testAdminPassword+`"}`),
+		http.StatusBadRequest, "web-session-only")
+	wantRefusal(t, "a test without the step-up", s.postTest(t, s.session, id, `{}`), http.StatusForbidden, "step-up-required")
+	wantRefusal(t, "a test with a wrong password", s.postTest(t, s.session, id, `{"currentPassword":"wrong"}`),
+		http.StatusUnauthorized, "wrong-password")
+	if rec := s.postTest(t, s.session, id, `{"currentPassword":"x","clientId":"y"}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("a test with an unknown field = %d %s, want 400", rec.Code, rec.Body)
+	}
+	s.f.lockLogins(t)
+	wantLocked(t, "a test on a locked server", s.postTest(t, s.session, id, testPassword))
+	s.f.unlockLogins(t, webAppHost)
+	s.op.Down(true)
+	wantRefusal(t, "a test while the issuer is down", s.postTest(t, s.session, id, testPassword),
+		http.StatusServiceUnavailable, "provider-unavailable")
+	s.op.Down(false)
+	if p := s.stored(t, id); p.HasCredentials || !p.HasPending {
+		t.Fatalf("a refused test changed the login: %+v", p)
+	}
+	if n := len(s.op.AuthRequests()); n != 0 {
+		t.Fatalf("%d sign-ins reached the issuer", n)
+	}
+	s.beginTest(t, id)
+
+	// A login whose kind proves its credentials otherwise takes no test,
+	// whatever waits in its pending slot.
+	s.drop(t, id)
+	slack := s.create(t).ID
+	if err := s.f.db.SavePendingCredentials(slack, s.pendingCreds(oidctest.ClientID)); err != nil {
+		t.Fatal(err)
+	}
+	wantRefusal(t, "a Slack login's test", s.postTest(t, s.session, slack, testPassword), http.StatusConflict, "provider-not-ready")
+}
+
+func TestATestRefusals(t *testing.T) {
+	t.Run("cancelled", func(t *testing.T) {
+		s := newLoginTestFixture(t)
+		id := s.fresh(t, "oidc")
+		before := s.stored(t, id)
+		authURL, cookie := s.beginTest(t, id)
+		s.op.Deny()
+		rec := s.callbackAt(t, id, s.op.Authorize(t, authURL), cookie)
+		landsRefused(t, rec, "cancelled")
+		mintsNothing(t, "a cancelled test", rec)
+		s.stillPending(t, "a cancelled test", id, before)
+	})
+	t.Run("a bad proof", func(t *testing.T) {
+		s := newLoginTestFixture(t)
+		id := s.fresh(t, "oidc")
+		before := s.stored(t, id)
+		addr := from("198.51.100.91:4000")
+		key := loginGuessPrefix + addrKey("198.51.100.91")
+		guesses := len(failures(s.f.hd.limits.login, key))
+		s.op.Tamper("signature")
+		rec := s.testSignIn(t, id, addr)
+		landsRefused(t, rec, "login-mismatch")
+		mintsNothing(t, "a test with a forged token", rec)
+		s.stillPending(t, "a test with a forged token", id, before)
+		if n := len(failures(s.f.hd.limits.login, key)); n != guesses+1 {
+			t.Fatalf("a forged token counted %d guesses on the callback lockout, want 1", n-guesses)
+		}
+	})
+	t.Run("not a member", func(t *testing.T) {
+		s := newLoginTestFixture(t)
+		id := s.fresh(t, "google", "acme.com")
+		before := s.stored(t, id)
+		s.op.NextSignIn(map[string]any{"hd": "other.com"})
+		rec := s.testSignIn(t, id)
+		landsRefused(t, rec, "no-access")
+		if !strings.Contains(rec.Header().Get("Location"), "reason=not-a-member") {
+			t.Fatalf("a person from another domain lands on %q, want reason not-a-member", rec.Header().Get("Location"))
+		}
+		if q := s.op.AuthRequests(); len(q) != 1 || q[0].Get("hd") != "acme.com" {
+			t.Fatalf("the test asked Google for the domain %v, want the pending one", q)
+		}
+		s.stillPending(t, "a person from another domain", id, before)
+	})
+	t.Run("identity taken", func(t *testing.T) {
+		s := newLoginTestFixture(t)
+		id := s.live(t, "oidc")
+		if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: id, Subject: "u-1", Username: "alice"}, false, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		before := s.stored(t, id)
+		rec := s.testSignIn(t, id)
+		landsRefused(t, rec, "identity-taken")
+		mintsNothing(t, "a test as another account's person", rec)
+		s.stillPending(t, "a test as another account's person", id, before)
+		if _, err := s.f.db.IdentityOf(metadb.DefaultAdminName); err == nil {
+			t.Fatal("the admin was bound by a refused test")
+		}
+	})
+	t.Run("another person", func(t *testing.T) {
+		s := newLoginTestFixture(t)
+		id := s.live(t, "oidc")
+		if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: id, Subject: "u-9", Username: metadb.DefaultAdminName}, false, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		before := s.stored(t, id)
+		rec := s.testSignIn(t, id)
+		landsRefused(t, rec, "other-person")
+		mintsNothing(t, "a test as another person", rec)
+		s.stillPending(t, "a test as another person", id, before)
+		if _, err := s.f.db.IdentityBySubject(id, "u-1"); err == nil {
+			t.Fatal("the other person was bound by a refused test")
+		}
+	})
+}
+
+func TestATestAdoptsOnlyTheCredentialsItProved(t *testing.T) {
+	s := newLoginTestFixture(t)
+	id := s.fresh(t, "oidc")
+	authURL, cookie := s.beginTest(t, id)
+	rec := s.credentials(t, id, jsonBody(t, map[string]any{"issuer": s.op.Issuer(), "clientId": "other-client",
+		"clientSecret": "other-secret", "label": "Acme SSO"}, true))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("saving other credentials = %d %s", rec.Code, rec.Body)
+	}
+	rec = s.callbackAt(t, id, s.op.Authorize(t, authURL), cookie)
+	if loc := rec.Header().Get("Location"); rec.Code != http.StatusSeeOther || !strings.HasPrefix(loc, "/app/admin/teams/logins?login=") {
+		t.Fatalf("the callback after other credentials were saved = %d %q, want a refusal on the logins page", rec.Code, loc)
+	}
+	mintsNothing(t, "the test", rec)
+	if p := s.stored(t, id); p.HasCredentials || p.VerifiedAt != nil || !p.HasPending {
+		t.Fatalf("the login after the test = %+v, want nothing adopted", p)
+	}
+	if pc, err := s.f.db.PendingCredentials(id); err != nil || pc.ClientID != "other-client" {
+		t.Fatalf("pending = %+v, %v; want the newer credentials", pc, err)
+	}
+	if _, err := s.f.db.IdentityOf(metadb.DefaultAdminName); err == nil {
+		t.Fatal("the admin was bound by a refused test")
+	}
+}
+
+func TestATestOnALiveLoginRotates(t *testing.T) {
+	s := newLoginTestFixture(t)
+	id := s.live(t, "oidc")
+	clientOf := func(what string) string {
+		t.Helper()
+		rec, _ := s.start(t, id)
+		loc, err := url.Parse(rec.Header().Get("Location"))
+		if rec.Code != http.StatusFound || err != nil {
+			t.Fatalf("%s: start = %d %s", what, rec.Code, rec.Header().Get("Location"))
+		}
+		return loc.Query().Get("client_id")
+	}
+	if got := clientOf("before the test"); got != "old-client" {
+		t.Fatalf("a sign-in before the test uses %q, want old-client", got)
+	}
+	people := map[string]string{"bob": "u-2", "carol": "u-3"}
+	for name, subject := range people {
+		seedUser(t, s.f.db, name)
+		if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: id, Subject: subject, Username: name}, false, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := s.f.db.MintWebSessionForIdentity(metadb.IdentitySignIn{ProviderID: id, Subject: subject, Username: name,
+			Label: "signed in"}, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tokens := map[string]int{}
+	for _, name := range []string{"bob", "carol", metadb.DefaultAdminName} {
+		tokens[name] = s.tokenCount(t, name)
+	}
+	landsOn(t, s.testSignIn(t, id), "/app/admin/teams/logins?tested="+id)
+	p := s.stored(t, id)
+	if !p.Enabled || p.ClientID != oidctest.ClientID || p.HasPending {
+		t.Fatalf("the login after its test = %+v, want on with the new client id", p)
+	}
+	for name, n := range tokens {
+		if got := s.tokenCount(t, name); got != n {
+			t.Fatalf("%s holds %d tokens after the rotation, %d before", name, got, n)
+		}
+	}
+	for name, subject := range people {
+		if bound, err := s.f.db.IdentityBySubject(id, subject); err != nil || bound.Username != name {
+			t.Fatalf("%s after the rotation = %+v, %v", subject, bound, err)
+		}
+	}
+	if got := clientOf("after the test"); got != oidctest.ClientID {
+		t.Fatalf("a sign-in after the test uses %q, want %q", got, oidctest.ClientID)
+	}
+}
+
+func TestATestStartIsNoSignIn(t *testing.T) {
+	s := newLoginTestFixture(t)
+	id := s.live(t, "oidc")
+	before := s.stored(t, id)
+
+	// The test's start, brought back to another login's callback.
+	authURL, cookie := s.beginTest(t, id)
+	rec := s.callbackAt(t, "another-login", s.op.Authorize(t, authURL), cookie)
+	landsRefused(t, rec, "login-mismatch")
+	mintsNothing(t, "a test brought to another login", rec)
+	s.stillPending(t, "a test brought to another login", id, before)
+
+	// A sign-in's cookie on the test's callback, and the test's cookie on
+	// the sign-in's.
+	_, signIn := s.start(t, id)
+	authURL, cookie = s.beginTest(t, id)
+	rec = s.callbackAt(t, id, s.op.Authorize(t, authURL), signIn)
+	landsOn(t, rec, "/app/sign-in?login=login-mismatch")
+	mintsNothing(t, "a sign-in's cookie on a test's callback", rec)
+	rec = s.callbackAt(t, id, url.Values{"code": {"c"}, "state": {signIn}}, cookie)
+	landsRefused(t, rec, "login-mismatch")
+	mintsNothing(t, "a test's cookie on a sign-in's callback", rec)
+	s.stillPending(t, "crossed starts", id, before)
+	if _, err := s.f.db.IdentityOf(metadb.DefaultAdminName); err == nil {
+		t.Fatal("the admin was bound by a crossed start")
+	}
+}

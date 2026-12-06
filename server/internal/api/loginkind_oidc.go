@@ -62,10 +62,10 @@ var tenantGUID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{
 func oidcKinds() map[string]loginKind {
 	out := map[string]loginKind{}
 	for kind, k := range map[string]loginKind{
-		"google":    {name: "Google Workspace", directory: dirPull, pkce: true},
-		"microsoft": {name: "Microsoft Entra ID", directory: dirPush, pkce: true},
-		"okta":      {name: "Okta", directory: dirPush, pkce: true},
-		"oidc":      {name: "", directory: dirPush, pkce: true},
+		"google":    {name: "Google Workspace", directory: dirPull, pkce: true, provesByTest: true},
+		"microsoft": {name: "Microsoft Entra ID", directory: dirPush, pkce: true, provesByTest: true},
+		"okta":      {name: "Okta", directory: dirPush, pkce: true, provesByTest: true},
+		"oidc":      {name: "", directory: dirPush, pkce: true, provesByTest: true},
 	} {
 		k.build = oidcBuild(kind)
 		k.shape = oidcShape(kind, k.name)

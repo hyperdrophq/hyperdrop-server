@@ -30,8 +30,9 @@ var LoginStartsMax = 4096
 var ErrLoginStartsFull = errors.New("the server holds too many sign-ins in flight")
 
 // LoginStart is one sign-in in flight. Purpose is "sign-in", "connect" (an
-// existing account binding its identity) or "device" (an app signing in
-// through the browser, whose request DeviceRequest names); NextStep is ""
+// existing account binding its identity), "device" (an app signing in
+// through the browser, whose request DeviceRequest names) or "test" (an
+// administrator proving a login's pending credentials); NextStep is ""
 // until the callback parks it at "choose", "code", "connect" or "device".
 type LoginStart struct {
 	ID, ProviderID, Nonce, Purpose, Username     string

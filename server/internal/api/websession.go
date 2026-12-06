@@ -79,15 +79,23 @@ func (h *handler) webCookieAccepted(r *http.Request) bool {
 }
 
 // webAuth is h.auth for a route only a web session calls: a bearer caller
-// is refused 400 web-session-only.
+// is refused 400 web-session-only (webSessionOnly).
 func (h *handler) webAuth(next http.HandlerFunc) http.Handler {
 	return h.auth(func(w http.ResponseWriter, r *http.Request) {
-		if h.callerToken(r).Kind != metadb.TokenKindWeb {
-			writeErrorCode(w, http.StatusBadRequest, "web-session-only", "this route is for the web client's session")
-			return
+		if h.webSessionOnly(w, r) {
+			next(w, r)
 		}
-		next(w, r)
 	})
+}
+
+// webSessionOnly reports whether the authenticated caller is a web session,
+// and answers a bearer caller 400 web-session-only itself otherwise.
+func (h *handler) webSessionOnly(w http.ResponseWriter, r *http.Request) bool {
+	if h.callerToken(r).Kind != metadb.TokenKindWeb {
+		writeErrorCode(w, http.StatusBadRequest, "web-session-only", "this route is for the web client's session")
+		return false
+	}
+	return true
 }
 
 // webSignIn signs a browser in: the login's own path (signIn), so its

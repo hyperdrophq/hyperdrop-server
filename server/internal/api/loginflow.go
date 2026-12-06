@@ -28,7 +28,9 @@ import (
 // browser (browserdevice.go): it runs the same steps, and wherever a sign-in
 // would mint a web session it parks at "device" for the account instead,
 // for the confirm page to approve the app's request; no web session or
-// known-browser cookie is ever set for it. The raw state lives only in the
+// known-browser cookie is ever set for it. A start of purpose test proves
+// the credentials waiting in a login's pending slot (logintest.go) and signs
+// nobody in. The raw state lives only in the
 // browser's loginCookie; the database keeps its hash
 // (metadb/loginstarts.go). Every address the server sends the browser to
 // inside the web client is built by webPath from fixed paths: nothing a
@@ -43,7 +45,8 @@ const (
 	// purposeSignIn is a start that signs a browser in; purposeConnect one
 	// that binds the account the start names to the person (loginconnect.go);
 	// purposeDevice one that signs in the app whose request the start names
-	// (browserdevice.go).
+	// (browserdevice.go); purposeTest (logintest.go) one that proves a
+	// login's pending credentials for the administrator the start names.
 	purposeSignIn  = "sign-in"
 	purposeConnect = "connect"
 	purposeDevice  = "device"
@@ -254,7 +257,8 @@ func loginCookieValue(r *http.Request) string {
 }
 
 // The web client's pages a company login lands the browser on: a sign-in
-// on the sign-in page, a connect on the account page.
+// on the sign-in page, a connect on the account page, and a test on the
+// administrator's logins page (adminLoginsPage).
 const (
 	signInPage  = "/sign-in"
 	accountPage = "/account"
@@ -262,8 +266,11 @@ const (
 
 // landingPage is the web client's page a start of purpose lands on.
 func landingPage(purpose string) string {
-	if purpose == purposeConnect {
+	switch purpose {
+	case purposeConnect:
 		return accountPage
+	case purposeTest:
+		return adminLoginsPage
 	}
 	return signInPage
 }
@@ -454,6 +461,14 @@ func (e *loginStartHeld) Error() string { return "too many sign-ins in flight" }
 // browser back (redirectURL) is the provider-not-ready refusal.
 func (h *handler) beginLogin(r *http.Request, prov companylogin.Provider, p metadb.LoginProvider, st metadb.LoginStart,
 	now time.Time) (authURL, state string, err error) {
+	return h.beginLoginFor(r, prov, p, tenantIDs(p), st, now)
+}
+
+// beginLoginFor is beginLogin with the provider's page holding the person to
+// tenants, which are p's own for every start but a test's (logintest.go),
+// whose tenants wait in the pending slot with its credentials.
+func (h *handler) beginLoginFor(r *http.Request, prov companylogin.Provider, p metadb.LoginProvider, tenants []string,
+	st metadb.LoginStart, now time.Time) (authURL, state string, err error) {
 	redirect, err := h.redirectURL(p.ID)
 	if err != nil {
 		return "", "", providerNotReady(p.Label)
@@ -481,7 +496,7 @@ func (h *handler) beginLogin(r *http.Request, prov companylogin.Provider, p meta
 		return "", "", err
 	}
 	return prov.Begin(companylogin.Start{State: state, Nonce: nonce, PKCEVerifier: st.PKCEVerifier, RedirectURL: redirect,
-		Tenants: tenantIDs(p)}), state, nil
+		Tenants: tenants}), state, nil
 }
 
 // writeLoginStartHeld answers a start the caps refused, as the phone
@@ -531,8 +546,13 @@ func aNavigation(w http.ResponseWriter, r *http.Request) bool {
 // asked); the request must not be one this server's own pages make
 // (fromTheProvider; login-mismatch); the start the sign-in cookie names is consumed (none,
 // unknown or expired: login-expired) and must carry the query's state, name
-// this route's provider and be a sign-in, a connect or an app's sign-in
-// (login-mismatch); the
+// this route's provider and be a sign-in, a connect, an app's sign-in or a
+// test (login-mismatch). A test (logintest.go) takes its provider and
+// tenants from the login's pending slot, read once here (pendingLogin:
+// provider-not-ready when nothing waits there), whether the login is on or
+// not, owes no redirect address and asks no directory; once the provider
+// finishes, finishTest decides it, and it lands on the administrator's
+// logins page with tested=<id>. For every other start the
 // login must take a sign-in now (provider-not-ready), and while it owes its
 // provider a new redirect address (newRedirect) only an administrator's
 // connect goes on, which, once it binds, records the address as proved
@@ -597,11 +617,31 @@ func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 	page = landingPage(st.Purpose)
 	if subtle.ConstantTimeCompare([]byte(raw), []byte(r.URL.Query().Get("state"))) != 1 ||
 		st.ProviderID != r.PathValue("id") ||
-		(st.Purpose != purposeSignIn && st.Purpose != purposeConnect && st.Purpose != purposeDevice) {
+		(st.Purpose != purposeSignIn && st.Purpose != purposeConnect && st.Purpose != purposeDevice &&
+			st.Purpose != purposeTest) {
 		guessed(errLoginMismatch)
 		return
 	}
-	prov, roster, p, err := h.logins.provider(r.Context(), st.ProviderID)
+	test := st.Purpose == purposeTest
+	var (
+		prov    companylogin.Provider
+		roster  companylogin.Roster
+		p       metadb.LoginProvider
+		proven  metadb.PendingCredentials
+		tenants []string
+	)
+	if test {
+		// The pending slot is read once: what it holds now builds the
+		// provider, holds the person to its tenants and is what a success
+		// adopts.
+		if p, err = h.db.LoginProvider(st.ProviderID); err == nil {
+			prov, proven, err = h.pendingLogin(r.Context(), p)
+		}
+		tenants = pendingTenantIDs(proven)
+	} else {
+		prov, roster, p, err = h.logins.provider(r.Context(), st.ProviderID)
+		tenants = tenantIDs(p)
+	}
 	if err != nil {
 		if errors.Is(err, metadb.ErrNoSuchProvider) || errors.Is(err, metadb.ErrProviderNotReady) {
 			err = providerNotReady(p.Label)
@@ -614,7 +654,7 @@ func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 		land(providerNotReady(p.Label))
 		return
 	}
-	owed := h.newRedirect(p) != ""
+	owed := !test && h.newRedirect(p) != ""
 	if owed && !h.adminConnect(st) {
 		land(providerNotReady(p.Label))
 		return
@@ -622,7 +662,7 @@ func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), loginFinishTimeout)
 	defer cancel()
 	idn, result := prov.Finish(ctx, companylogin.Start{State: raw, Nonce: st.Nonce, PKCEVerifier: st.PKCEVerifier,
-		RedirectURL: redirect, Tenants: tenantIDs(p)}, r.URL.Query())
+		RedirectURL: redirect, Tenants: tenants}, r.URL.Query())
 	switch result {
 	case companylogin.ResultOK:
 	case companylogin.ResultDenied:
@@ -639,6 +679,15 @@ func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	default:
 		land(errProviderUnavailable)
+		return
+	}
+	if test {
+		if err := h.finishTest(st, p, proven, redirect, idn, now); err != nil {
+			land(err)
+			return
+		}
+		clearLoginCookie(w)
+		toWebClient(w, r, adminLoginsPage+"?"+url.Values{"tested": {p.ID}}.Encode())
 		return
 	}
 	if err := h.memberNow(ctx, roster, p, idn, st.Purpose, now); err != nil {
