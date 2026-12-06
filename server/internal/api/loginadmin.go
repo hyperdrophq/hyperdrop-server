@@ -108,6 +108,9 @@ type pendingLoginOut struct {
 	Label    string   `json:"label"`
 	Domains  []string `json:"domains,omitempty"`
 	TenantID string   `json:"tenantId,omitempty"`
+	// Pasted says the details came through a paste link, whose holder
+	// chose the provider's address; absent for the administrator's own.
+	Pasted bool `json:"pasted,omitempty"`
 }
 
 // dailyCheckOut is a finished run of a login's daily sync as the admin

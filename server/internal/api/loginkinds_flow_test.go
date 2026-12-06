@@ -789,3 +789,148 @@ func TestNoDirectoryHasNoMemberList(t *testing.T) {
 		}
 	})
 }
+
+// pastedLogin creates a login of k's kind whose details come through a
+// paste link reaching k's fake issuer, and answers its id.
+func pastedLogin(t *testing.T, k kindFlow) string {
+	t.Helper()
+	f := k.routes().f
+	// The fake issuer is served over http, which a development server takes.
+	f.hd.dep.AllowPrivate = true
+	if err := f.db.SetWhoSeesWhom(metadb.WhoGroup, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	p, err := f.db.CreateLoginProvider(k.kind(), 1<<30, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pasteInto(t, k, p.ID)
+	return p.ID
+}
+
+// pasteInto pastes the details reaching k's fake issuer into the login id
+// through a new paste link.
+func pasteInto(t *testing.T, k kindFlow, id string) {
+	t.Helper()
+	s := setupFixture{f: k.routes().f}
+	raw := s.mintSetupLink(t, id)
+	if rec := pasteBody(t, s.f, raw, jsonBody(t, pasteFields(k.kind(), k.(*oidcKindFlow).op), false)); rec.Code != http.StatusOK {
+		t.Fatalf("the paste = %d %s", rec.Code, rec.Body)
+	}
+}
+
+// pendingOf is the pending object of the login id as the admin screens
+// read it.
+func pendingOf(t *testing.T, f webFixture, id string) map[string]any {
+	t.Helper()
+	rec := doReq(t, f.h, "GET", providerPath(id, ""), testToken, "")
+	var out struct {
+		Pending map[string]any `json:"pending"`
+	}
+	if rec.Code != http.StatusOK {
+		t.Fatalf("the login = %d %s", rec.Code, rec.Body)
+	}
+	unmarshal(t, rec, &out)
+	if out.Pending == nil {
+		t.Fatalf("the login answers no pending details: %s", rec.Body)
+	}
+	return out.Pending
+}
+
+// Details that came through a paste link say so while they wait; the
+// administrator's own save of the details says nothing, whichever came
+// last deciding.
+func TestEachKindPastedDetailsAreMarked(t *testing.T) {
+	eachKindIn(t, noDirectoryKinds, func(t *testing.T, k kindFlow) {
+		f := k.routes().f
+		id := pastedLogin(t, k)
+		if got := pendingOf(t, f, id)["pasted"]; got != true {
+			t.Fatalf("pasted details: pasted = %v, want true", got)
+		}
+		rec := doReq(t, f.h, "POST", providerPath(id, "/credentials"), testToken,
+			jsonBody(t, pasteFields(k.kind(), k.(*oidcKindFlow).op), true))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("the administrator's save = %d %s", rec.Code, rec.Body)
+		}
+		if got, ok := pendingOf(t, f, id)["pasted"]; ok {
+			t.Fatalf("the administrator's own details after a paste: pasted = %v, want it left out", got)
+		}
+		pasteInto(t, k, id)
+		if got := pendingOf(t, f, id)["pasted"]; got != true {
+			t.Fatalf("pasted details after the administrator's save: pasted = %v, want true", got)
+		}
+	})
+}
+
+// The test binds the person its provider proves to the administrator who
+// runs it, so pasted details naming an issuer whoever pasted them controls
+// would let that issuer assert the same person again once the login is on.
+// What holds that off is the administrator's second factor: such a sign-in
+// stops at the code step and mints nothing, and an administrator without
+// one is refused the test.
+func TestEachKindATestedPasteStopsAtTheSecondFactor(t *testing.T) {
+	eachKindIn(t, noDirectoryKinds, func(t *testing.T, k kindFlow) {
+		f := k.routes().f
+		op := k.(*oidcKindFlow).op
+		id := pastedLogin(t, k)
+		if got := pendingOf(t, f, id)["pasted"]; got != true {
+			t.Fatalf("pasted = %v, want true", got)
+		}
+		admin := metadb.DefaultAdminName
+		if u, err := f.db.User(admin); err != nil || !u.TwoFactorEnabled() {
+			t.Fatalf("the administrator has no confirmed second factor: %v", err)
+		}
+		session := f.signInAs(t, admin, testAdminPassword)
+		if rec := f.req(t, "POST", "/api/web/session/elevate", session, `{"currentPassword":"`+testAdminPassword+`"`+seededAdminTOTP(t)+`}`); rec.Code != http.StatusOK {
+			t.Fatalf("elevate = %d %s", rec.Code, rec.Body)
+		}
+		asBoss(k)
+		rec := f.req(t, "POST", providerPath(id, "/test"), session, testPassword)
+		var out struct {
+			URL string `json:"url"`
+		}
+		if rec.Code != http.StatusOK {
+			t.Fatalf("the test = %d %s", rec.Code, rec.Body)
+		}
+		unmarshal(t, rec, &out)
+		s := slackFlow{f: f, id: id}
+		back := &url.URL{Path: "/login/" + id + "/callback", RawQuery: op.Authorize(t, out.URL).Encode()}
+		landsOn(t, s.callback(t, back, loginCookieOf(rec)), "/app/admin/teams/logins?tested="+id)
+		if bound, err := f.db.IdentityBySubject(id, boss.ID); err != nil || bound.Username != admin {
+			t.Fatalf("the proven person = %+v, %v; want bound to %s", bound, err, admin)
+		}
+		if _, err := f.db.SetProviderEnabled(id, true, false, time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+		if p, err := f.db.LoginProvider(id); err != nil || !loginOn(p) {
+			t.Fatalf("the tested login is not on: %+v, %v", p, err)
+		}
+
+		// The issuer asserts the same person to an anonymous browser.
+		u, err := f.db.User(admin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tokens := len(u.Tokens)
+		asBoss(k)
+		start, cookie := s.start(t, false, from("198.51.100.99:5000"))
+		if start.Code != http.StatusFound {
+			t.Fatalf("the anonymous start = %d %s", start.Code, start.Header().Get("Location"))
+		}
+		back = &url.URL{Path: "/login/" + id + "/callback", RawQuery: op.Authorize(t, start.Header().Get("Location")).Encode()}
+		cb := s.callback(t, back, cookie, from("198.51.100.99:5000"))
+		landsOn(t, cb, "/app/sign-in?step=code")
+		if setsNamedCookie(cb, webCookie) {
+			t.Fatalf("the anonymous sign-in set a web session: %v", cb.Header().Values("Set-Cookie"))
+		}
+		if u, err := f.db.User(admin); err != nil || len(u.Tokens) != tokens {
+			t.Fatalf("the administrator holds %d tokens after the anonymous sign-in, %d before (%v)", len(u.Tokens), tokens, err)
+		}
+
+		// An administrator who owes a second factor is refused the test.
+		pasteInto(t, k, id)
+		clearSeededAdminTOTP(t, f.db)
+		wantRefusal(t, "a test by an administrator owing a second factor", f.req(t, "POST", providerPath(id, "/test"), session, testPassword),
+			http.StatusForbidden, "two-factor-setup-required")
+	})
+}

@@ -448,7 +448,7 @@ func oidcDescribe(kind string) func(p metadb.LoginProvider, pc *metadb.PendingCr
 		if pc == nil {
 			return
 		}
-		pend := &pendingLoginOut{Issuer: pc.Issuer, ClientID: pc.ClientID, Label: pc.Label}
+		pend := &pendingLoginOut{Issuer: pc.Issuer, ClientID: pc.ClientID, Label: pc.Label, Pasted: pc.Pasted}
 		switch kind {
 		case "google":
 			for _, t := range pc.Tenants {

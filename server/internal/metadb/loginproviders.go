@@ -94,6 +94,10 @@ type PendingCredentials struct {
 	Tenants                             []LoginTenant
 	Settings                            ProviderSettings
 	At                                  time.Time
+	// Pasted is set on credentials a paste link stored
+	// (StorePendingCredentials) and clear on the administrator's own save
+	// (SavePendingCredentials); either store sets it, whatever it holds.
+	Pasted bool
 }
 
 // PendingWorkspace is what pending credentials were verified to be installed
@@ -116,6 +120,7 @@ type pendingJSON struct {
 	Tenants        []pendingTenant   `json:"tenants,omitempty"`
 	Settings       *ProviderSettings `json:"settings,omitempty"`
 	At             int64             `json:"at"`
+	Pasted         bool              `json:"pasted,omitempty"`
 }
 
 type pendingTenant struct {
@@ -127,7 +132,7 @@ func (p PendingCredentials) json(at time.Time) pendingJSON {
 	w := p.Workspace
 	j := pendingJSON{ClientID: p.ClientID, ClientSecret: p.ClientSecret, RosterToken: p.RosterToken, TeamID: w.TeamID,
 		TeamName: w.Name, EnterpriseID: w.EnterpriseID, EnterpriseName: w.EnterpriseName, Issuer: p.Issuer,
-		Label: p.Label, At: toNS(at)}
+		Label: p.Label, At: toNS(at), Pasted: p.Pasted}
 	for _, t := range p.Tenants {
 		j.Tenants = append(j.Tenants, pendingTenant{t.ID, t.Label})
 	}
@@ -141,7 +146,7 @@ func (p PendingCredentials) json(at time.Time) pendingJSON {
 func (j pendingJSON) credentials() PendingCredentials {
 	p := PendingCredentials{ClientID: j.ClientID, ClientSecret: j.ClientSecret, RosterToken: j.RosterToken,
 		Workspace: PendingWorkspace{j.TeamID, j.TeamName, j.EnterpriseID, j.EnterpriseName},
-		Issuer:    j.Issuer, Label: j.Label, At: fromNS(j.At)}
+		Issuer:    j.Issuer, Label: j.Label, At: fromNS(j.At), Pasted: j.Pasted}
 	for _, t := range j.Tenants {
 		p.Tenants = append(p.Tenants, LoginTenant{t.ID, t.Label})
 	}
@@ -574,8 +579,9 @@ func (db *DB) SetupLinkProvider(raw string, now time.Time) (p LoginProvider, err
 }
 
 // StorePendingCredentials seals the pasted values for the provider the link
-// opens, replacing any pending ones, and spends the link.
+// opens, replacing any pending ones, marked Pasted, and spends the link.
 func (db *DB) StorePendingCredentials(raw string, p PendingCredentials, now time.Time) error {
+	p.Pasted = true
 	body, err := json.Marshal(p.json(now))
 	if err != nil {
 		return err
@@ -657,8 +663,10 @@ func (db *DB) openPendingTx(tx *sql.Tx, id string) (PendingCredentials, error) {
 }
 
 // SavePendingCredentials seals p into the provider's pending slot, replacing
-// any there, stamped now. It touches no live credential and no setup link.
+// any there, stamped now, not marked Pasted. It touches no live credential
+// and no setup link.
 func (db *DB) SavePendingCredentials(id string, p PendingCredentials) error {
+	p.Pasted = false
 	body, err := json.Marshal(p.json(time.Now()))
 	if err != nil {
 		return err
