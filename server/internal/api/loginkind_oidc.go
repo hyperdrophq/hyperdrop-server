@@ -162,21 +162,31 @@ var authentikShared = map[string]bool{"authorize": true, "token": true, "userinf
 // cutAfter answers raw, an address with a scheme and a host, cut at the end
 // of the path segment that follows the first run of segments named in
 // prefix, with no query or fragment, and the segments it keeps, each
-// decoded. Segments are split on the slashes raw spells as slashes and
+// decoded. The path is split on the slashes raw itself spells as slashes
+// (url.URL.RawPath, which holds raw's own spelling whenever it differs from
+// the one url.URL.String writes; EscapedPath would spell it anew, turning an
+// encoded slash into a real one, when raw also holds a character such as
+// '"' or '|' that a path does not carry unencoded), and each segment is
 // compared decoded. ok is false when raw is no such address, its path holds
-// no such run followed by a segment that is not empty, or a segment it
-// would keep is "." or ".." or decodes to one holding a slash: cutting
-// there would name another path than raw does. The answer spells its path
-// in the one way url.URL.String writes it.
+// no such run followed by a segment that is not empty, any segment of its
+// path, kept or not, is "." or "..", or a segment it would keep decodes to
+// one holding a slash or a ';': cutting there would name another path than
+// raw does, to a server that resolves dot segments or reads path
+// parameters. The answer spells its path in the one way url.URL.String
+// writes it.
 func cutAfter(raw string, prefix ...string) (cut string, kept []string, ok bool) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme == "" || u.Host == "" || u.Opaque != "" {
 		return "", nil, false
 	}
-	escaped := strings.Split(u.EscapedPath(), "/")
+	path := u.RawPath
+	if path == "" {
+		path = u.EscapedPath()
+	}
+	escaped := strings.Split(path, "/")
 	segs := make([]string, len(escaped))
 	for i, e := range escaped {
-		if segs[i], err = url.PathUnescape(e); err != nil {
+		if segs[i], err = url.PathUnescape(e); err != nil || segs[i] == "." || segs[i] == ".." {
 			return "", nil, false
 		}
 	}
@@ -187,7 +197,7 @@ func cutAfter(raw string, prefix ...string) (cut string, kept []string, ok bool)
 		}
 		kept = segs[:end]
 		for _, seg := range kept {
-			if seg == "." || seg == ".." || strings.Contains(seg, "/") {
+			if strings.ContainsAny(seg, "/;") {
 				return "", nil, false
 			}
 		}

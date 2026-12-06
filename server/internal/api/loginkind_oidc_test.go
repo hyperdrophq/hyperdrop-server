@@ -699,26 +699,47 @@ func TestKeycloakIssuerSpellings(t *testing.T) {
 }
 
 // The issuer rules refuse an address they cannot cut to one realm or one
-// application without changing what it names: a dot segment, an encoded
-// slash in a segment they keep, an address with no host.
+// application without changing what it names: a dot segment anywhere in
+// its path, an encoded slash or a ";" in a segment they keep (whatever else
+// the path holds), an address with no host. Each refusal is the kind's
+// general sentence.
 func TestIssuerRulesRefuseWhatTheyCannotCut(t *testing.T) {
 	const b = "https://sso.acme.example"
-	for _, raw := range []string{b + "/realms/..", b + "/realms/../realms/master", b + "/realms/%2e%2e/x", b + "/x/../realms/acme",
-		b + "/./realms/acme", b + "/realms/acme%2Fevil", b + "/realms%2Fx/acme", b + "/a%2Fb/realms/acme",
-		"https:////evil.example/realms/acme", "sso.acme.example/realms/acme", b + "/admin/realms/acme"} {
-		if out, err := keycloakIssuer(raw); err == nil {
-			t.Errorf("keycloak: %q = %q, want a refusal", raw, out)
+	var keycloak, authentik []string
+	for _, c := range []string{`"`, "|", "{", "}", `\`, "^", "`", "<", ">"} {
+		keycloak = append(keycloak, b+"/realms/acme%2F"+c+"evil", b+"/realms%2F"+c+"x/acme")
+		authentik = append(authentik, b+"/application/o/hyper%2F"+c+"drop/", b+"/application/o/authorize%2F"+c+"x/")
+	}
+	keycloak = append(keycloak, b+"/realms/..", b+"/realms/../realms/master", b+"/realms/%2e%2e/x", b+"/x/../realms/acme",
+		b+"/./realms/acme", b+"/realms/acme/../master", b+"/realms/acme/account/./", b+"/realms/acme/%2E/x",
+		b+"/realms/acme%2Fevil", b+"/realms%2Fx/acme", b+"/a%2Fb/realms/acme", b+"/realms/a|b%2Fc",
+		b+"/realms/master;x", b+"/realms/acme;v=1/account", b+"/realms/acme%3Bv=1", b+"/auth;x/realms/acme",
+		"https:////evil.example/realms/acme", "sso.acme.example/realms/acme")
+	authentik = append(authentik, b+"/application/o/../", b+"/application/o/%2e%2e/", b+"/application/o/./hyperdrop/",
+		b+"/application/o/hyperdrop/../x/", b+"/application/o/hyper%2Fdrop/", b+"/application%2Fo/hyperdrop/",
+		b+"/application/o/authorize;x/", b+"/application/o/hyperdrop;v=2/", "https:////evil.example/application/o/hyperdrop/")
+	sentence := func(err error) string {
+		var r *refusal
+		if errors.As(err, &r) {
+			return r.msg
+		}
+		return ""
+	}
+	for _, raw := range keycloak {
+		if out, err := keycloakIssuer(raw); sentence(err) != keycloakRealmExample {
+			t.Errorf("keycloak: %q = %q, %v; want %q", raw, out, err, keycloakRealmExample)
 		}
 	}
-	for _, raw := range []string{b + "/application/o/../", b + "/application/o/%2e%2e/", b + "/application/o/./hyperdrop/",
-		b + "/application/o/hyper%2Fdrop/", b + "/application%2Fo/hyperdrop/", "https:////evil.example/application/o/hyperdrop/"} {
-		if out, err := authentikIssuer(raw); err == nil {
-			t.Errorf("authentik: %q = %q, want a refusal", raw, out)
+	for _, raw := range authentik {
+		if out, err := authentikIssuer(raw); sentence(err) != authentikIssuerExample {
+			t.Errorf("authentik: %q = %q, %v; want %q", raw, out, err, authentikIssuerExample)
 		}
 	}
 	for raw, want := range map[string]string{
 		b + "/realms/acme%252Fx/account":                b + "/realms/acme%252Fx",
-		b + "/realms/acme;v=1/account":                  b + "/realms/acme;v=1",
+		b + "/realms/acme%5Cx":                          b + "/realms/acme%5Cx",
+		b + "/realms/%C3%A9quipe-A_b.c/account":         b + "/realms/%C3%A9quipe-A_b.c",
+		b + "/realms/acme/account?x=1;y#z;w":            b + "/realms/acme",
 		"https://[2001:db8::1]:8443/realms/acme/":       "https://[2001:db8::1]:8443/realms/acme",
 		"https://u:p@sso.acme.example:8443/realms/acme": "https://u:p@sso.acme.example:8443/realms/acme",
 	} {
