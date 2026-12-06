@@ -28,7 +28,7 @@ type AddressVerdict struct {
 
 // ClassifyAddress decides whether a setup may proceed, and on what address.
 //
-// sshHost is how this Mac reaches the box to install it; publicAddress is what
+// sshHost is how this computer reaches the box to install it; publicAddress is what
 // the rest of the world uses. They are DIFFERENT things — a NAS is installed
 // over 192.168.1.50 and serves links at share.example.com — and conflating them
 // would reject exactly the case this exists for.

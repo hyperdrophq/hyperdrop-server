@@ -409,7 +409,7 @@ func (j *Job) renderCredentials(s *flow.Screen) {
 	}
 	s.Reveal = append(s.Reveal, flow.RevealItem{Key: "password", Label: "Admin password", Value: c.Password})
 	s.JoinCode, s.JoinLink = c.JoinCode, c.JoinLink
-	next := "Next: Open in HyperDrop signs you in to HyperDrop Desktop on this Mac; on another Mac, open the join link there or sign in with the password."
+	next := "Next: Open in HyperDrop signs you in to HyperDrop Desktop on this computer; on another computer, open the join link there or sign in with the password."
 	saved := "I have saved the password and the join link"
 	if c.JoinCode == "" {
 		next = "Next: in HyperDrop Desktop sign in to " + c.Server

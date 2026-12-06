@@ -809,7 +809,7 @@ func TestTheCredentialsScreenRevealsThemUntilSaved(t *testing.T) {
 		t.Fatalf("panel title %q", sc.Panel.Title)
 	}
 	if f, ok := field(sc, "next"); !ok || f.Kind != flow.KindNote ||
-		f.Value != "Next: Open in HyperDrop signs you in to HyperDrop Desktop on this Mac; on another Mac, open the join link there or sign in with the password. It will ask you to turn on two-factor." {
+		f.Value != "Next: Open in HyperDrop signs you in to HyperDrop Desktop on this computer; on another computer, open the join link there or sign in with the password. It will ask you to turn on two-factor." {
 		t.Fatalf("next %+v", sc.Fields)
 	}
 	if _, ok := field(sc, "download"); ok {

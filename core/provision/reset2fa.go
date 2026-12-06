@@ -67,7 +67,7 @@ type Reset2FAOptions struct {
 	Account string
 	// ExpectServerID, when set, requires the box's derived identity to match
 	// before anything is touched (ErrWrongServer otherwise). Empty skips the
-	// check: a server this Mac never met has no identity on record.
+	// check: a server this computer never met has no identity on record.
 	ExpectServerID string
 	// OnStep (optional) names each phase as it starts: connect, stop, edit,
 	// start, verify.

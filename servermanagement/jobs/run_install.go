@@ -15,7 +15,7 @@ import (
 const signOutWait = 10 * time.Second
 
 // nextJoin is what the agent relays once an install's join code is shown.
-const nextJoin = "Open in HyperDrop in the Server Management window signs you in to HyperDrop Desktop; on another Mac, sign in with the address, login and password it shows. It asks you to turn on two-factor."
+const nextJoin = "Open in HyperDrop in the Server Management window signs you in to HyperDrop Desktop; on another computer, sign in with the address, login and password it shows. It asks you to turn on two-factor."
 
 // installForm is the install Params name, and the free name to claim (empty
 // for a domain): exactly one of a domain and a free name.

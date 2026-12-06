@@ -60,7 +60,7 @@ func installedState(saved bool) jobs.State {
 	return jobs.State{ID: "0123456789abcdef", Kind: jobs.KindInstall, Host: "203.0.113.5", Status: jobs.StatusDone,
 		Result: map[string]any{"server": "https://hd.example.com", "adminUser": "alice", "version": "4.2.0",
 			"serverID": "sid-1", "dnsPending": false, "credentialsSaved": saved},
-		Next: "Open in HyperDrop in the Server Management window signs you in to HyperDrop Desktop; on another Mac, sign in with the address, login and password it shows. It asks you to turn on two-factor.",
+		Next: "Open in HyperDrop in the Server Management window signs you in to HyperDrop Desktop; on another computer, sign in with the address, login and password it shows. It asks you to turn on two-factor.",
 	}
 }
 

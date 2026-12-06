@@ -1,13 +1,13 @@
-# The .deb and .rpm of HyperDrop Server Management, built by release.sh with
-# nfpm. release.sh copies this file, the launcher, the icon (as
+# The .deb and .rpm of HyperDrop Server Management, which HyperDrop's release
+# builds with nfpm. The release copies this file, the launcher, the icon (as
 # hyperdrop-server-management.png), the licence (as LICENSE.txt) and the
 # third-party notices beside the program built with
-# servermanagement.Package set to the format, writes changelog.yml and the
-# AppStream metainfo there with linux/package-notes.py from the manifest,
-# runs nfpm in that directory and exports SM_VERSION, SM_BUILD, SM_ARCH
-# (a Go architecture) and HYPERDROP_RPM_KEY_FILE (the package signing key,
-# exported by export_rpm_signing_key in platforms/lib.sh, which signs every
-# .rpm; release.sh refuses to package without it).
+# servermanagement.Package set to the format (build-program.sh), writes
+# changelog.yml and the AppStream metainfo there with linux/package-notes.py
+# from the release manifest, runs nfpm in that directory and exports
+# SM_VERSION, SM_BUILD, SM_ARCH (a Go architecture) and
+# HYPERDROP_RPM_KEY_FILE (the package signing key, which signs every .rpm;
+# the release refuses to package without it).
 name: hyperdrop-server-management
 arch: ${SM_ARCH}
 platform: linux

@@ -121,8 +121,8 @@ type Request struct {
 	Auth Auth
 	// AdminPassword seeds the server's admin account on first boot
 	// (HYPERDROP_ADMIN_PASSWORD). The client logs in with it right after
-	// provisioning to mint its bearer token; the password itself is never
-	// stored client-side beyond the pending-install keychain entry.
+	// provisioning to finish the setup; Server Management keeps the password
+	// in memory for the run and writes it to no file on the client.
 	AdminPassword string
 	// AdminUser names the first administrator (HYPERDROP_ADMIN_USER); empty
 	// leaves the server's default, "admin". With ResetAdmin it names which
@@ -162,7 +162,7 @@ type Request struct {
 	// PublicAddress is what the outside world uses to reach this server: what
 	// goes in share links and what ACME is asked to certify.
 	//
-	// Deliberately separate from Host, which is only how this Mac reached the
+	// Deliberately separate from Host, which is only how this computer reached the
 	// box to install it. A NAT'd NAS is installed over 192.168.1.50 and serves
 	// at share.example.com; deriving one from the other asks for a certificate
 	// that can never be issued. Empty = no public identity (plain HTTP).

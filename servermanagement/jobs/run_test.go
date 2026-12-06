@@ -361,7 +361,7 @@ func sameCalls(t *testing.T, got []string, want ...string) {
 	}
 }
 
-const wantNextJoin = "Open in HyperDrop in the Server Management window signs you in to HyperDrop Desktop; on another Mac, sign in with the address, login and password it shows. It asks you to turn on two-factor."
+const wantNextJoin = "Open in HyperDrop in the Server Management window signs you in to HyperDrop Desktop; on another computer, sign in with the address, login and password it shows. It asks you to turn on two-factor."
 
 // ---- install ----
 

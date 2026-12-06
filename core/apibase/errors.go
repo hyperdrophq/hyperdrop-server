@@ -35,8 +35,8 @@ type HTTPError struct {
 	Status  int
 	Message string
 	// Code is the server's machine-readable error code when it sent one
-	// (e.g. "quota", "rate-limited"). The CLI forwards it verbatim and the
-	// app turns it into a sentence (ServerErrorText). Go branches only on the
+	// (e.g. "quota", "rate-limited"). A command line forwards it verbatim and
+	// an app turns it into a sentence. Go branches only on the
 	// few codes that map to a sentinel (TOTPErr) or a named predicate.
 	Code       string
 	RetryAfter int64

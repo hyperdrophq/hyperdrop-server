@@ -18,8 +18,8 @@ const SynologyHTTPPort, SynologyHTTPSPort = 5080, 5443
 // SynologyInstallStepsURL is the site's Synology guide, which the window
 // links for the steps it shows only in short; SynologyRefusedURL is the
 // troubleshooting entry for a Package Center that refuses the package (the
-// terminal install lives there). Spelled out whole so website/test_links.py
-// can check each anchor exists.
+// terminal install lives there). Spelled out whole so a link check can find
+// each anchor.
 const (
 	SynologyInstallStepsURL = "https://gethyperdrop.com/docs/synology/#install"
 	SynologyRefusedURL      = "https://gethyperdrop.com/docs/troubleshooting/#package-center-refuses"

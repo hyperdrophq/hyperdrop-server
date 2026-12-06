@@ -96,7 +96,7 @@ func (d SSHDialer) Connect(host string, port int, user string, auth Auth) (Sessi
 func agentSigners() ([]ssh.Signer, error) {
 	sock := os.Getenv("SSH_AUTH_SOCK")
 	if sock == "" {
-		return nil, errors.New("no ssh-agent on this Mac (SSH_AUTH_SOCK is not set): " +
+		return nil, errors.New("no ssh-agent on this computer (SSH_AUTH_SOCK is not set): " +
 			"start one, or pick a password or key file instead")
 	}
 	conn, err := net.Dial("unix", sock)

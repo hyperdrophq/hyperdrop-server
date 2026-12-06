@@ -245,8 +245,8 @@ func (c *Client) URLFor(escapedPath string) string {
 }
 
 // fileOriginLabel is the subdomain the server serves uploaded bytes from.
-// It must match server/internal/api.ShareHost (fileLabel); the sync test in
-// fileorigin_test.go enforces it.
+// It must match the label the server composes that origin with
+// (server/internal/api, fileLabel).
 const fileOriginLabel = "files."
 
 // MaxResponseBytes caps API response bodies (a large registry's ListShares

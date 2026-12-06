@@ -71,7 +71,7 @@ type Flow struct {
 	// OpenLink hands a link to the system, which opens a hyperdrop:// link
 	// in the app; nil offers nothing to open.
 	OpenLink func(string) error
-	// AppInstalled is whether this Mac has an app that opens hyperdrop://
+	// AppInstalled is whether this computer has an app that opens hyperdrop://
 	// links, and so whether the done screen offers to open the join code.
 	AppInstalled bool
 	// Connectors connects AI agents to Server Management; nil leaves the
@@ -100,7 +100,7 @@ type Flow struct {
 	// sign-out failed; Close tries them again.
 	orphans []Installed
 
-	// keys are the SSH keys this Mac holds, read once by Start.
+	// keys are the SSH keys this computer holds, read once by Start.
 	keys []string
 
 	// acting is true while an action from the page runs; a second action
@@ -1210,7 +1210,7 @@ func (f *Flow) render() Screen {
 		s.JoinCode, s.JoinLink = f.joinCode, f.joinLink
 		if f.joinCode != "" {
 			s.Fields = append(s.Fields, Field{ID: "handback", Kind: KindNote, Label: "Sign in to the app",
-				Value: "Open in HyperDrop fills the sign-in on this Mac. On another Mac, open the join link there, or sign in with the details above."})
+				Value: "Open in HyperDrop fills the sign-in on this computer. On another computer, open the join link there, or sign in with the details above."})
 		}
 		s.Fields = append(s.Fields, Field{ID: "twofactor", Kind: KindNote, Label: "",
 			Value: "HyperDrop Desktop asks you to turn on two-factor the first time you sign in."})
