@@ -17,6 +17,8 @@
 //	                 in; after it, the first -user again
 //	POST /fake/deny  the next authorize answers error=access_denied, and signs nobody in
 //
+// Both POST routes take only Content-Type: application/json (415 otherwise).
+//
 // Each authorize approves at once, with no page: it signs in the person /fake/next chose, or the
 // first -user.
 package main
@@ -29,6 +31,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime"
 	"net"
 	"net/http"
 	"os"
@@ -178,11 +181,23 @@ func (c *control) register(f *oidctest.Fake) {
 	f.Handle("GET /fake/app", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		answer(w, map[string]string{"issuer": f.Issuer(), "clientId": oidctest.ClientID, "clientSecret": oidctest.ClientSecret})
 	}))
-	f.Handle("POST /fake/next", http.HandlerFunc(c.chooseNext))
-	f.Handle("POST /fake/deny", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	f.Handle("POST /fake/next", jsonOnly(http.HandlerFunc(c.chooseNext)))
+	f.Handle("POST /fake/deny", jsonOnly(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.Deny()
 		w.WriteHeader(http.StatusNoContent)
-	}))
+	})))
+}
+
+// jsonOnly answers 415 to a request whose Content-Type is not application/json, so a web page,
+// which can POST a form or text across origins without asking, cannot drive the control API.
+func jsonOnly(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
+			http.Error(w, "the control API takes Content-Type: application/json", http.StatusUnsupportedMediaType)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // choose answers the claims of the person an authorize signs in, the one /fake/next chose once,

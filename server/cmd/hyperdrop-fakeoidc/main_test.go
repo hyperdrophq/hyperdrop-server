@@ -135,6 +135,50 @@ func TestTheControlRoutesDriveASignIn(t *testing.T) {
 	}
 }
 
+// The control routes take only a JSON body, so no web page can drive the fake: a body of any
+// other type, or of none, is 415 and changes nothing.
+func TestTheControlRoutesTakeOnlyJSON(t *testing.T) {
+	issuer := start(t, "-user", "u-ada,ada@fake.example,Ada Lovelace", "-user", "u-bob,bob@fake.example,Bob Byte")
+	for _, path := range []string{"/fake/next", "/fake/deny"} {
+		for _, ct := range []string{"", "text/plain", "application/x-www-form-urlencoded", "multipart/form-data; boundary=x"} {
+			req, err := http.NewRequest(http.MethodPost, issuer+path, strings.NewReader(`{"sub":"u-bob"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ct != "" {
+				req.Header.Set("Content-Type", ct)
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusUnsupportedMediaType {
+				t.Errorf("POST %s with Content-Type %q = %d, want 415", path, ct, resp.StatusCode)
+			}
+		}
+	}
+	p, err := oidc.New(context.Background(), oidc.Config{Kind: "oidc", Issuer: issuer, ClientID: oidctest.ClientID,
+		ClientSecret: oidctest.ClientSecret, HTTP: outbound.New(outbound.Policy{AllowPrivate: true})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if idn, res := signIn(t, p); res != login.ResultOK || idn.Subject != "u-ada" {
+		t.Fatalf("the sign-in after the refused control requests = %+v %v, want the first user", idn, res)
+	}
+	if code := post(t, issuer+"/fake/next", `{"sub":"u-bob"}`); code != http.StatusNoContent {
+		t.Fatalf("POST /fake/next as JSON = %d", code)
+	}
+	resp, err := http.Post(issuer+"/fake/deny", "application/json; charset=utf-8", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("POST /fake/deny as JSON with a charset = %d", resp.StatusCode)
+	}
+}
+
 func TestTheFlagsAreChecked(t *testing.T) {
 	for _, args := range [][]string{
 		{},
