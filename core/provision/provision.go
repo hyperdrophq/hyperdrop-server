@@ -759,8 +759,9 @@ func (p *Provisioner) pollExecute(ctx context.Context, session Session, cmd stri
 //
 // The wrapper holds the admin password in cleartext, so its first command
 // removes its own file: the shell keeps reading it through the descriptor it
-// opened, and no outcome of the run (a failure, a cancel, a client that never
-// reconnects to clean up) leaves the password in the staging directory.
+// opened. The root shell of a sudo run removes the env file as soon as it has
+// read it. No outcome of the run (a failure, a cancel, a client that never
+// reconnects to clean up) then leaves the password in the staging directory.
 func runScript(req Request) string {
 	removeSelf := "rm -f " + RemoteRunPath + "\n"
 	writeExit := "echo $s >" + RemoteExitPath + ".tmp && mv -f " + RemoteExitPath + ".tmp " + RemoteExitPath + "\n"
@@ -779,7 +780,7 @@ func runScript(req Request) string {
 			"HYPERDROP_ENV\n" +
 			// -n fails fast if sudo wants a password (the --check preflight
 			// catches that with an actionable message before any install).
-			"sudo -n sh -c '. " + RemoteEnvPath + " && exec sh " + RemoteScriptPath + "' >>" + RemoteLogPath + " 2>&1\n" +
+			"sudo -n sh -c '. " + RemoteEnvPath + " && rm -f " + RemoteEnvPath + " && exec sh " + RemoteScriptPath + "' >>" + RemoteLogPath + " 2>&1\n" +
 			"s=$?\n" +
 			"rm -f " + RemoteEnvPath + "\n" +
 			writeExit

@@ -8,10 +8,10 @@ import (
 	"testing"
 )
 
-// The run file holds the admin password in cleartext. It removes itself
-// before the provisioner starts, so no outcome of the run (a failure, a
-// cancel, a connection that never comes back to clean up) leaves the
-// password in the staging directory.
+// The run file holds the admin password in cleartext, and so does the
+// settings file a sudo run reads. Both are removed before the provisioner
+// starts, so no outcome of the run (a failure, a cancel, a connection that
+// never comes back to clean up) leaves the password in the staging directory.
 func TestTheRunFileRemovesItselfBeforeTheProvisionerStarts(t *testing.T) {
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("no sh")
@@ -29,7 +29,8 @@ func TestTheRunFileRemovesItselfBeforeTheProvisionerStarts(t *testing.T) {
 			}
 			// The provisioner's stand-in records whether the run file is
 			// still there while it runs, and what it was handed.
-			stub := "if [ -e '" + run + "' ]; then echo present; else echo gone; fi >'" + dir + "/seen'\n" +
+			env := filepath.Join(dir, filepath.Base(RemoteEnvPath))
+			stub := "if [ -e '" + run + "' ] || [ -e '" + env + "' ]; then echo present; else echo gone; fi >'" + dir + "/seen'\n" +
 				"echo \"$HYPERDROP_ADMIN_PASSWORD\" >'" + dir + "/handed'\nexit " + exit + "\n"
 			if err := os.WriteFile(filepath.Join(dir, filepath.Base(RemoteScriptPath)), []byte(stub), 0o600); err != nil {
 				t.Fatal(err)
@@ -45,7 +46,7 @@ func TestTheRunFileRemovesItselfBeforeTheProvisionerStarts(t *testing.T) {
 				return strings.TrimSpace(string(b))
 			}
 			if got := read("seen"); got != "gone" {
-				t.Errorf("%s, exit %s: the run file was %s while the provisioner ran", user, exit, got)
+				t.Errorf("%s, exit %s: a file holding the password was %s while the provisioner ran", user, exit, got)
 			}
 			if got := read("handed"); got != "s3cr3t-pw" {
 				t.Errorf("%s, exit %s: the provisioner was handed %q", user, exit, got)
