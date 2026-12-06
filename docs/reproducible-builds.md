@@ -116,7 +116,7 @@ not. There are seven:
 A packaged program differs from the zip's by one linked string, the package format, which stops a
 copy the package manager owns from replacing itself.
 
-Each release publishes, beside the downloads, a signature of each of the seven programs:
+Each tagged release publishes, beside the downloads, a signature of each of the seven programs:
 `server-management-<version>-<build>-<target>.program.sig`, an Ed25519 signature over the
 program's SHA-256 under the Server Management release keys in `core/serversig`
 (`ManagementKeys`). The three things compared are the program built from the tag, the program
@@ -157,8 +157,9 @@ the published signature does not verify under the release keys). Name targets af
 to check only some (`servermanagement/verify-release.sh <version>-<build> linux-amd64-deb`); it
 then ends with `not checked` for each target left out, and always for the Mac app. It exits 0
 only when every target asked for is the same bytes under a valid signature, 1 when one is not
-or the release publishes no program signatures, and 3 when a file could not be fetched, which
-says nothing about the release.
+or the release publishes no program signatures, 2 for a wrong command line, a checkout of
+another release or a missing tool, and 3 when a file could not be fetched. A 2, a 3, or a build
+that fails on your machine says nothing about the release.
 
 ### Check the copy you already have
 
@@ -196,6 +197,9 @@ that added those signatures is exported here and rebuilt with `build-program.sh`
 program signature must verify, under the release keys, over the program just built. Only when all
 seven verify is that tree pushed as the tag `server-management-v<version>-<build>`, with the Go
 version and the seven sums in its commit message; otherwise no tag is pushed and the publish
-fails. Every later publish rebuilds the existing tag the same way. Before every publish the
+fails. (When the release commit's own export cannot pass this repository's checks, the tree
+tagged is that of a later commit that descends from it, and it must build the programs the
+release commit's signatures name.) Every later publish made while
+that release is the newest rebuilds its tag the same way. Before every publish the
 project's CI also checks that this repository's tree builds the same seven programs as the main
 repository's.

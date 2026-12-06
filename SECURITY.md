@@ -41,7 +41,7 @@ before that check runs, so staging a file never equals running it.
 
 Server Management installs an update of itself only when the archive's Ed25519 signature verifies
 against the public keys in `core/serversig` (`ManagementKeys`), and a copy a package manager
-installed never replaces itself. Each Windows and Linux release also publishes a signature of the
+installed never replaces itself. Each Windows and Linux release tagged here also publishes a signature of the
 program inside every download, which is what a rebuild of the tagged source is compared with
 ([`docs/reproducible-builds.md`](docs/reproducible-builds.md#server-management)).
 
