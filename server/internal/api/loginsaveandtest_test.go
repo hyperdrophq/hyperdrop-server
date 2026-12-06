@@ -400,6 +400,9 @@ type downAfterDiscovery struct {
 	op    *oidctest.Fake
 }
 
+// Unwrap names the transport it wraps, whose scheme rule it keeps.
+func (d downAfterDiscovery) Unwrap() http.RoundTripper { return d.inner }
+
 func (d downAfterDiscovery) RoundTrip(r *http.Request) (*http.Response, error) {
 	resp, err := d.inner.RoundTrip(r)
 	if strings.HasSuffix(r.URL.Path, wellKnown) {

@@ -296,3 +296,39 @@ func TestPolicyFromEnv(t *testing.T) {
 		t.Fatalf("policy = %+v", p)
 	}
 }
+
+// An address a client takes names a scheme its policy takes: https, and
+// http too on a development policy; a client New did not make takes https
+// alone, and an address with no host none.
+func TestSchemeAllowed(t *testing.T) {
+	strict, dev := New(Policy{}), New(Policy{AllowPrivate: true})
+	for _, c := range []struct {
+		hc   *http.Client
+		url  string
+		want bool
+	}{
+		{strict, "https://idp.example/authorize", true},
+		{strict, "http://idp.example/authorize", false},
+		{strict, "javascript:alert(1)", false},
+		{strict, "data:text/html,x", false},
+		{strict, "https:///authorize", false},
+		{strict, "//idp.example/authorize", false},
+		{dev, "http://127.0.0.1:8080/authorize", true},
+		{dev, "https://idp.example/authorize", true},
+		{dev, "javascript:alert(1)", false},
+		{&http.Client{Transport: wrapped{dev.Transport}}, "http://127.0.0.1:8080/authorize", true},
+		{&http.Client{Transport: wrapped{strict.Transport}}, "http://idp.example/authorize", false},
+		{http.DefaultClient, "https://idp.example/authorize", true},
+		{http.DefaultClient, "http://idp.example/authorize", false},
+	} {
+		if got := SchemeAllowed(c.hc, c.url); got != c.want {
+			t.Errorf("SchemeAllowed(%q) = %v, want %v", c.url, got, c.want)
+		}
+	}
+}
+
+// wrapped is a transport over another that names it by Unwrap.
+type wrapped struct{ next http.RoundTripper }
+
+func (w wrapped) Unwrap() http.RoundTripper                         { return w.next }
+func (w wrapped) RoundTrip(r *http.Request) (*http.Response, error) { return w.next.RoundTrip(r) }

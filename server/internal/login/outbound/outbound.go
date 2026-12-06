@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -166,14 +167,49 @@ func newClient(p Policy, tlsConfig *tls.Config, timeout time.Duration) *http.Cli
 	}
 }
 
+// SchemeAllowed reports whether hc takes the address raw by its scheme:
+// https, and http too when New made hc from a development policy
+// (AllowPrivate). The guard is found through transports that wrap it and
+// name it by Unwrap; a client whose transport leads to no guard takes https
+// alone, and an address with no host is taken by none. A discovered address
+// the server never fetches itself, such as where it sends a browser, is
+// held to the same rule with it.
+func SchemeAllowed(hc *http.Client, raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	return guardOf(hc.Transport).takes(u.Scheme)
+}
+
+// guardOf answers the guard rt is or wraps, through Unwrap; nil for none.
+func guardOf(rt http.RoundTripper) *guard {
+	for rt != nil {
+		if g, ok := rt.(*guard); ok {
+			return g
+		}
+		w, ok := rt.(interface{ Unwrap() http.RoundTripper })
+		if !ok {
+			return nil
+		}
+		rt = w.Unwrap()
+	}
+	return nil
+}
+
 // guard refuses a URL the policy takes no scheme of and limits each body.
 type guard struct {
 	next      http.RoundTripper
 	allowHTTP bool
 }
 
+// takes reports whether the policy takes scheme; a nil guard takes https alone.
+func (g *guard) takes(scheme string) bool {
+	return scheme == "https" || (g != nil && g.allowHTTP && scheme == "http")
+}
+
 func (g *guard) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.URL.Scheme != "https" && !(g.allowHTTP && req.URL.Scheme == "http") {
+	if !g.takes(req.URL.Scheme) {
 		return nil, fmt.Errorf("%w: %s", ErrRefused, req.URL.Scheme)
 	}
 	resp, err := g.next.RoundTrip(req)

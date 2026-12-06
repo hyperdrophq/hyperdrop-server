@@ -108,6 +108,11 @@ type pendingLoginOut struct {
 	Label    string   `json:"label"`
 	Domains  []string `json:"domains,omitempty"`
 	TenantID string   `json:"tenantId,omitempty"`
+	// RequiredClaim and RequiredValue are the claim and its value an
+	// OpenID Connect login's waiting details let people in by, named as
+	// the live record names them; absent when the details carry none.
+	RequiredClaim string `json:"requiredClaim,omitempty"`
+	RequiredValue string `json:"requiredValue,omitempty"`
 	// Pasted says the details came through a paste link, whose holder
 	// chose the provider's address; absent for the administrator's own.
 	Pasted bool `json:"pasted,omitempty"`

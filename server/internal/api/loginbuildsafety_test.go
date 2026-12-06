@@ -92,6 +92,9 @@ type gatedTransport struct {
 	once    sync.Once
 }
 
+// Unwrap names the transport it wraps, whose scheme rule it keeps.
+func (g *gatedTransport) Unwrap() http.RoundTripper { return g.next }
+
 func (g *gatedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	g.once.Do(func() { close(g.entered) })
 	<-g.open

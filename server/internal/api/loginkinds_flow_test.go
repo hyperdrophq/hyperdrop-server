@@ -862,6 +862,42 @@ func TestEachKindPastedDetailsAreMarked(t *testing.T) {
 	})
 }
 
+// Details waiting for their test report the required claim and its value
+// the OpenID Connect kind lets people in by, as the details in use do, so
+// an administrator sees before testing whether pasted details carry one;
+// details with none, and the other kinds, report neither.
+func TestWaitingDetailsReportTheirRequiredClaim(t *testing.T) {
+	eachKindIn(t, noDirectoryKinds, func(t *testing.T, k kindFlow) {
+		f := k.routes().f
+		id := pastedLogin(t, k)
+		pend := pendingOf(t, f, id)
+		if _, ok := pend["requiredClaim"]; ok {
+			t.Fatalf("details pasted without a claim: pending = %v, want no requiredClaim", pend)
+		}
+		if _, ok := pend["requiredValue"]; ok {
+			t.Fatalf("details pasted without a claim: pending = %v, want no requiredValue", pend)
+		}
+		fields := pasteFields(k.kind(), k.(*oidcKindFlow).op)
+		fields["requiredClaim"], fields["requiredValue"] = "groups", "hyperdrop-users"
+		rec := doReq(t, f.h, "POST", providerPath(id, "/credentials"), testToken, jsonBody(t, fields, true))
+		if k.kind() != "oidc" {
+			if rec.Code == http.StatusOK {
+				if pend := pendingOf(t, f, id); pend["requiredClaim"] != nil || pend["requiredValue"] != nil {
+					t.Fatalf("a %s login's waiting details = %v, want no claim", k.kind(), pend)
+				}
+			}
+			return
+		}
+		if rec.Code != http.StatusOK {
+			t.Fatalf("the administrator's save = %d %s", rec.Code, rec.Body)
+		}
+		pend = pendingOf(t, f, id)
+		if pend["requiredClaim"] != "groups" || pend["requiredValue"] != "hyperdrop-users" {
+			t.Fatalf("waiting details = %v, want requiredClaim groups and requiredValue hyperdrop-users", pend)
+		}
+	})
+}
+
 // The test binds the person its provider proves to the administrator who
 // runs it, so pasted details naming an issuer whoever pasted them controls
 // would let that issuer assert the same person again once the login is on.

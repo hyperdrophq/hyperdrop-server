@@ -461,7 +461,8 @@ func (h *handler) discoverIssuer(ctx context.Context, issuer string) (string, er
 
 // oidcDescribe adds a login of kind's own fields to out: a Google login's
 // domains, an Entra login's tenant, an "oidc" login's required claim, and
-// what waits in the pending slot pc (nil for nothing) without its secret.
+// what waits in the pending slot pc (nil for nothing) without its secret,
+// with the same fields of its own.
 func oidcDescribe(kind string) func(p metadb.LoginProvider, pc *metadb.PendingCredentials, out *providerOut) {
 	return func(p metadb.LoginProvider, pc *metadb.PendingCredentials, out *providerOut) {
 		switch kind {
@@ -487,6 +488,8 @@ func oidcDescribe(kind string) func(p metadb.LoginProvider, pc *metadb.PendingCr
 			if len(pc.Tenants) > 0 {
 				pend.TenantID = pc.Tenants[0].ID
 			}
+		case "oidc":
+			pend.RequiredClaim, pend.RequiredValue = pc.Settings.RequiredClaim, pc.Settings.RequiredValue
 		}
 		out.Pending = pend
 	}

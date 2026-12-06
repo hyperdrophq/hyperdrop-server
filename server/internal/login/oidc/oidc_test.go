@@ -2,6 +2,7 @@ package oidc_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log"
@@ -179,6 +180,59 @@ func TestDiscoveryMustNameTheIssuer(t *testing.T) {
 	}
 	if _, err := oidc.Discover(context.Background(), f.HTTP(), f.Issuer()); !errors.Is(err, login.ErrUnreachable) {
 		t.Fatalf("Discover down: %v", err)
+	}
+}
+
+// documentAt is a client that answers the discovery document of issuer
+// with doc's endpoints, from memory: a client New did not make, so it takes
+// https alone.
+func documentAt(issuer string, doc map[string]string) *http.Client {
+	return &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() != issuer+"/.well-known/openid-configuration" {
+			return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader("")), Request: r}, nil
+		}
+		body, _ := json.Marshal(map[string]any{
+			"issuer": issuer, "authorization_endpoint": doc["auth"], "token_endpoint": doc["token"], "jwks_uri": doc["keys"],
+			"id_token_signing_alg_values_supported": []string{"RS256"},
+		})
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}},
+			Body: io.NopCloser(strings.NewReader(string(body))), Request: r}, nil
+	})}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// Every endpoint a discovery document names is held to the login client's
+// scheme rule (https; http too on a development server, which every other
+// test's fake issuer is): the browser is sent to the authorization endpoint
+// and the server fetches the other two. A document naming another scheme is
+// refused as a bad document is, not as an issuer that cannot be reached.
+func TestDiscoveredEndpointsAreHTTPS(t *testing.T) {
+	const issuer = "https://idp.example"
+	good := map[string]string{"auth": issuer + "/authorize", "token": issuer + "/token", "keys": issuer + "/keys"}
+	c := oidc.Config{Kind: "oidc", Issuer: issuer, ClientID: oidctest.ClientID, ClientSecret: oidctest.ClientSecret, HTTP: documentAt(issuer, good)}
+	if _, err := oidc.New(context.Background(), c); err != nil {
+		t.Fatalf("an https document: %v", err)
+	}
+	for _, bad := range []struct{ field, url string }{
+		{"auth", "javascript:alert(document.cookie)"},
+		{"auth", "http://idp.example/authorize"},
+		{"auth", "data:text/html,<script>alert(1)</script>"},
+		{"token", "http://idp.example/token"},
+		{"keys", "http://idp.example/keys"},
+	} {
+		doc := map[string]string{}
+		for k, v := range good {
+			doc[k] = v
+		}
+		doc[bad.field] = bad.url
+		c.HTTP = documentAt(issuer, doc)
+		_, err := oidc.New(context.Background(), c)
+		if err == nil || errors.Is(err, login.ErrUnreachable) {
+			t.Errorf("%s at %q: %v, want refused as a bad document", bad.field, bad.url, err)
+		}
 	}
 }
 
