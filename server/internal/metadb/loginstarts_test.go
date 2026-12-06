@@ -2,6 +2,7 @@ package metadb
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -278,5 +279,59 @@ func TestParkingStampsTheParkTime(t *testing.T) {
 	}
 	if !got.StoredAt().Equal(parkedAt) || !got.ExpiresAt.Equal(created.ExpiresAt) {
 		t.Fatalf("the parked start: stored at %v expiring %v, want %v and %v", got.StoredAt(), got.ExpiresAt, parkedAt, created.ExpiresAt)
+	}
+}
+
+// A start keeps the digest of the pending save it was built from through
+// its store, a park and its consume.
+func TestAStartKeepsItsPendingDigest(t *testing.T) {
+	db := openTest(t)
+	p := newProvider(t, db)
+	if _, err := db.CreateLoginStart(LoginStart{ProviderID: p.ID, Nonce: "n-1", Purpose: "test",
+		PendingDigest: "digest-1"}, "state-1", loginNow); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.ConsumeLoginStart("state-1", loginNow.Add(time.Minute))
+	if err != nil || got.PendingDigest != "digest-1" || got.Purpose != "test" {
+		t.Fatalf("consumed start = %+v, %v; want its pending digest", got, err)
+	}
+	if err := db.ParkLoginStart(got, "code", loginNow.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	parked, err := db.TakeParkedStart("state-1", "code", loginNow.Add(2*time.Minute))
+	if err != nil || parked.PendingDigest != "digest-1" {
+		t.Fatalf("parked start = %+v, %v; want its pending digest", parked, err)
+	}
+	newStart(t, db, p.ID, "state-2")
+	if got, err := db.ConsumeLoginStart("state-2", loginNow.Add(time.Minute)); err != nil || got.PendingDigest != "" {
+		t.Fatalf("a start with no digest = %+v, %v", got, err)
+	}
+}
+
+// The pending slot's digest names one save: another save, even of the same
+// values, has another, and none carries the secret.
+func TestThePendingDigestNamesOneSave(t *testing.T) {
+	db := openTest(t)
+	p := newProvider(t, db)
+	if _, d, err := db.PendingSlot(p.ID); err != nil || d != "" {
+		t.Fatalf("an empty slot = %q, %v; want no digest", d, err)
+	}
+	pc := PendingCredentials{ClientID: "c", ClientSecret: "the-secret", Issuer: "https://sso.example",
+		Tenants: []LoginTenant{{ID: "https://sso.example"}}}
+	if err := db.SavePendingCredentials(p.ID, pc); err != nil {
+		t.Fatal(err)
+	}
+	got, first, err := db.PendingSlot(p.ID)
+	if err != nil || got.ClientSecret != "the-secret" || len(first) != 64 || strings.Contains(first, "the-secret") {
+		t.Fatalf("the slot = %+v, %q, %v", got, first, err)
+	}
+	if _, again, _ := db.PendingSlot(p.ID); again != first {
+		t.Fatalf("one save read twice = %q then %q", first, again)
+	}
+	if err := db.SavePendingCredentials(p.ID, pc); err != nil {
+		t.Fatal(err)
+	}
+	if _, second, _ := db.PendingSlot(p.ID); second == first || len(second) != 64 {
+		t.Fatalf("a second save of the same values = %q, the first %q", second, first)
 	}
 }

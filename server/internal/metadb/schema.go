@@ -360,7 +360,7 @@ CREATE TABLE login_starts (
   purpose TEXT NOT NULL, username TEXT REFERENCES users ON DELETE CASCADE,
   keep INTEGER NOT NULL, verified_subject TEXT, verified_email TEXT, verified_name TEXT,
   next_step TEXT, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
-  device_request TEXT
+  device_request TEXT, pending_digest TEXT
 ) STRICT, WITHOUT ROWID;
 
 -- Sharing with people: groups, grants, events, change feed and notices. ADDITIVE at stamp 1 (additive.go).

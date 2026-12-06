@@ -589,25 +589,37 @@ func (db *DB) StorePendingCredentials(raw string, p PendingCredentials, now time
 // PendingCredentials opens the credentials waiting for the administrator; a
 // provider with none answers the zero value.
 func (db *DB) PendingCredentials(id string) (PendingCredentials, error) {
+	pc, _, err := db.PendingSlot(id)
+	return pc, err
+}
+
+// PendingSlot opens the credentials waiting in the provider's pending slot
+// and answers, from the same read, the digest of the save that stored them:
+// the SHA-256 (hex) of the sealed slot. Each save seals under a new random
+// nonce, so another save, even of the same values, has another digest, and
+// the digest tells nothing of what is sealed. A provider with nothing
+// pending answers the zero value and "".
+func (db *DB) PendingSlot(id string) (PendingCredentials, string, error) {
 	var sealed []byte
 	err := db.read(func(tx *sql.Tx) error {
 		return tx.QueryRow(`SELECT pending_credentials_sealed FROM login_providers WHERE id = ?`, id).Scan(&sealed)
 	})
 	if errors.Is(err, sql.ErrNoRows) {
-		return PendingCredentials{}, ErrNoSuchProvider
+		return PendingCredentials{}, "", ErrNoSuchProvider
 	}
 	if err != nil || sealed == nil {
-		return PendingCredentials{}, err
+		return PendingCredentials{}, "", err
 	}
 	body, err := openLogin(db.loginKey, id, sealed)
 	if err != nil {
-		return PendingCredentials{}, err
+		return PendingCredentials{}, "", err
 	}
 	var j pendingJSON
 	if err := json.Unmarshal(body, &j); err != nil {
-		return PendingCredentials{}, volsecret.ErrUnreadable
+		return PendingCredentials{}, "", volsecret.ErrUnreadable
 	}
-	return j.credentials(), nil
+	sum := sha256.Sum256(sealed)
+	return j.credentials(), hex.EncodeToString(sum[:]), nil
 }
 
 // openPendingTx opens the pending slot of the provider id inside tx; a

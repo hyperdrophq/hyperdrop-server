@@ -547,10 +547,13 @@ func aNavigation(w http.ResponseWriter, r *http.Request) bool {
 // (fromTheProvider; login-mismatch); the start the sign-in cookie names is consumed (none,
 // unknown or expired: login-expired) and must carry the query's state, name
 // this route's provider and be a sign-in, a connect, an app's sign-in or a
-// test (login-mismatch). A test (logintest.go) takes its provider and
-// tenants from the login's pending slot, read once here (pendingLogin:
-// provider-not-ready when nothing waits there), whether the login is on or
-// not, owes no redirect address and asks no directory; once the provider
+// test (login-mismatch). A test (logintest.go) reads the login's pending
+// slot once here (pendingSlot: provider-not-ready when nothing waits there);
+// a slot holding another save than the one the test started from, even of
+// the same values, is login-expired, before the provider is built or asked
+// and counted as no guess (sameSave). Otherwise the slot gives the test its
+// provider (buildPending) and tenants, whether the login is on or not; a
+// test owes no redirect address and asks no directory; once the provider
 // finishes, finishTest decides it, and it lands on the administrator's
 // logins page with tested=<id>. For every other start the
 // login must take a sign-in now (provider-not-ready), and while it owes its
@@ -631,11 +634,19 @@ func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 		tenants []string
 	)
 	if test {
-		// The pending slot is read once: what it holds now builds the
-		// provider, holds the person to its tenants and is what a success
-		// adopts.
+		// The pending slot is read once: it must still hold the save the
+		// test started from (sameSave, before the provider is built or
+		// asked), and then it builds the provider, holds the person to its
+		// tenants and is what a success adopts.
+		var digest string
 		if p, err = h.db.LoginProvider(st.ProviderID); err == nil {
-			prov, proven, err = h.pendingLogin(r.Context(), p)
+			proven, digest, err = h.pendingSlot(p)
+		}
+		if err == nil && !sameSave(st, digest) {
+			err = metadb.ErrLoginExpired
+		}
+		if err == nil {
+			prov, err = h.buildPending(r.Context(), p, proven)
 		}
 		tenants = pendingTenantIDs(proven)
 	} else {

@@ -111,38 +111,55 @@ func (r *loginRegistry) assemble(ctx context.Context, p metadb.LoginProvider, ne
 var errNothingPending = refuse(http.StatusNotFound, "not-found", "No details are waiting for their test.")
 
 // pending builds the login p, whose record its caller has just read,
-// through its kind from the credentials in its pending slot, whether the
-// login is on or verified or not, and answers them beside the provider. It
-// is never kept. A login with nothing pending is errNothingPending, one of
-// a kind this server does not run the provider-not-ready refusal naming its
-// label, and a build that fails is its error, companylogin.ErrUnreachable
-// among them.
+// through its kind from the credentials in its pending slot (pendingSlot,
+// then buildPending), whether the login is on or verified or not, and
+// answers them beside the provider. It is never kept.
 func (r *loginRegistry) pending(ctx context.Context, p metadb.LoginProvider) (companylogin.Provider, metadb.PendingCredentials, error) {
-	k, ok := kindOf(p.Kind)
-	if !ok {
-		return nil, metadb.PendingCredentials{}, providerNotReady(p.Label)
-	}
-	if !p.HasPending {
-		return nil, metadb.PendingCredentials{}, errNothingPending
-	}
-	pc, err := r.db.PendingCredentials(p.ID)
+	pc, _, err := r.pendingSlot(p)
 	if err != nil {
 		return nil, metadb.PendingCredentials{}, err
 	}
-	if pc.ClientID == "" {
-		return nil, metadb.PendingCredentials{}, errNothingPending
-	}
-	tenants := make([]string, 0, len(pc.Tenants))
-	for _, t := range pc.Tenants {
-		tenants = append(tenants, t.ID)
-	}
-	prov, _, err := k.build(r, ctx, kindConfig{ClientID: pc.ClientID, ClientSecret: pc.ClientSecret,
-		RosterToken: pc.RosterToken, Issuer: pc.Issuer, EnterpriseID: pc.Workspace.EnterpriseID, Tenants: tenants,
-		RequiredClaim: pc.Settings.RequiredClaim, RequiredValue: pc.Settings.RequiredValue})
+	prov, err := r.buildPending(ctx, p, pc)
 	if err != nil {
 		return nil, metadb.PendingCredentials{}, err
 	}
 	return prov, pc, nil
+}
+
+// pendingSlot reads the pending slot of the login p, whose record its
+// caller has just read, once: the credentials and the digest of the save
+// that stored them (metadb.DB.PendingSlot). A login with nothing pending is
+// errNothingPending, and one of a kind this server does not run the
+// provider-not-ready refusal naming its label.
+func (r *loginRegistry) pendingSlot(p metadb.LoginProvider) (metadb.PendingCredentials, string, error) {
+	if _, ok := kindOf(p.Kind); !ok {
+		return metadb.PendingCredentials{}, "", providerNotReady(p.Label)
+	}
+	if !p.HasPending {
+		return metadb.PendingCredentials{}, "", errNothingPending
+	}
+	pc, digest, err := r.db.PendingSlot(p.ID)
+	if err != nil {
+		return metadb.PendingCredentials{}, "", err
+	}
+	if pc.ClientID == "" {
+		return metadb.PendingCredentials{}, "", errNothingPending
+	}
+	return pc, digest, nil
+}
+
+// buildPending builds the login p through its kind from pc, credentials its
+// pending slot held; a build that fails is its error,
+// companylogin.ErrUnreachable among them. Nothing it builds is kept.
+func (r *loginRegistry) buildPending(ctx context.Context, p metadb.LoginProvider, pc metadb.PendingCredentials) (companylogin.Provider, error) {
+	k, ok := kindOf(p.Kind)
+	if !ok {
+		return nil, providerNotReady(p.Label)
+	}
+	prov, _, err := k.build(r, ctx, kindConfig{ClientID: pc.ClientID, ClientSecret: pc.ClientSecret,
+		RosterToken: pc.RosterToken, Issuer: pc.Issuer, EnterpriseID: pc.Workspace.EnterpriseID, Tenants: pendingTenantIDs(pc),
+		RequiredClaim: pc.Settings.RequiredClaim, RequiredValue: pc.Settings.RequiredValue})
+	return prov, err
 }
 
 // unavailableIfUnreachable answers errProviderUnavailable for a build that

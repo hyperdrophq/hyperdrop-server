@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -329,28 +330,113 @@ func TestATestRefusals(t *testing.T) {
 	})
 }
 
+// A test adopts only the save it started from: any save to the pending slot
+// between the test's start and its callback, even of the same values, ends
+// the test as expired before the provider is asked, with nothing adopted,
+// the newer save still pending and no guess counted.
 func TestATestAdoptsOnlyTheCredentialsItProved(t *testing.T) {
+	type resave struct {
+		name    string
+		kind    string
+		first   func(s loginTestFixture) metadb.PendingCredentials
+		claims  map[string]any
+		resaved func(t *testing.T, s loginTestFixture, id string) metadb.PendingCredentials
+	}
+	store := func(edit func(*metadb.PendingCredentials)) func(*testing.T, loginTestFixture, string) metadb.PendingCredentials {
+		return func(t *testing.T, s loginTestFixture, id string) metadb.PendingCredentials {
+			t.Helper()
+			pc, err := s.f.db.PendingCredentials(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			edit(&pc)
+			if err := s.f.db.SavePendingCredentials(id, pc); err != nil {
+				t.Fatal(err)
+			}
+			return pc
+		}
+	}
+	withClaim := func(s loginTestFixture) metadb.PendingCredentials {
+		pc := s.pendingCreds(oidctest.ClientID)
+		pc.Settings = metadb.ProviderSettings{RequiredClaim: "groups", RequiredValue: "staff"}
+		return pc
+	}
+	for _, c := range []resave{
+		{name: "another client id", kind: "oidc",
+			first: func(s loginTestFixture) metadb.PendingCredentials { return s.pendingCreds(oidctest.ClientID) },
+			resaved: func(t *testing.T, s loginTestFixture, id string) metadb.PendingCredentials {
+				t.Helper()
+				rec := s.credentials(t, id, jsonBody(t, map[string]any{"issuer": s.op.Issuer(), "clientId": "other-client",
+					"clientSecret": "other-secret", "label": "Acme SSO"}, true))
+				if rec.Code != http.StatusOK {
+					t.Fatalf("saving other credentials = %d %s", rec.Code, rec.Body)
+				}
+				pc, err := s.f.db.PendingCredentials(id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return pc
+			}},
+		{name: "one more domain", kind: "google",
+			first: func(s loginTestFixture) metadb.PendingCredentials {
+				return s.pendingCreds(oidctest.ClientID, "acme.com")
+			},
+			claims: map[string]any{"hd": "acme.com"},
+			resaved: store(func(pc *metadb.PendingCredentials) {
+				pc.Tenants = append(pc.Tenants, metadb.LoginTenant{ID: "acme.org", Label: "acme.org"})
+			})},
+		{name: "the required claim dropped", kind: "oidc", first: withClaim,
+			claims:  map[string]any{"groups": []string{"staff"}},
+			resaved: store(func(pc *metadb.PendingCredentials) { pc.Settings = metadb.ProviderSettings{} })},
+		{name: "the same values again", kind: "oidc",
+			first:   func(s loginTestFixture) metadb.PendingCredentials { return s.pendingCreds(oidctest.ClientID) },
+			resaved: store(func(*metadb.PendingCredentials) {})},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := newLoginTestFixture(t)
+			id := s.createKind(t, c.kind)
+			if err := s.f.db.SavePendingCredentials(id, c.first(s)); err != nil {
+				t.Fatal(err)
+			}
+			s.op.NextSignIn(c.claims)
+			authURL, cookie := s.beginTest(t, id)
+			second := c.resaved(t, s, id)
+			back := s.op.Authorize(t, authURL)
+			addr := from("198.51.100.92:4000")
+			key := loginGuessPrefix + addrKey("198.51.100.92")
+			guesses := len(failures(s.f.hd.limits.login, key))
+			rec := s.callbackAt(t, id, back, cookie, addr)
+			landsOn(t, rec, "/app/admin/teams/logins?login=login-expired")
+			mintsNothing(t, "a test of an older save", rec)
+			if n := len(failures(s.f.hd.limits.login, key)); n != guesses {
+				t.Fatalf("a test of an older save counted %d guesses on the callback lockout", n-guesses)
+			}
+			if p := s.stored(t, id); p.HasCredentials || p.VerifiedAt != nil || !p.HasPending {
+				t.Fatalf("the login after the test = %+v, want nothing adopted", p)
+			}
+			pc, err := s.f.db.PendingCredentials(id)
+			second.At, pc.At = time.Time{}, time.Time{}
+			if err != nil || !reflect.DeepEqual(pc, second) {
+				t.Fatalf("pending = %+v, %v; want the newer save %+v", pc, err, second)
+			}
+			if _, err := s.f.db.IdentityOf(metadb.DefaultAdminName); err == nil {
+				t.Fatal("the admin was bound by a test of an older save")
+			}
+		})
+	}
+
+	// A test start naming no save is refused the same way.
 	s := newLoginTestFixture(t)
 	id := s.fresh(t, "oidc")
-	authURL, cookie := s.beginTest(t, id)
-	rec := s.credentials(t, id, jsonBody(t, map[string]any{"issuer": s.op.Issuer(), "clientId": "other-client",
-		"clientSecret": "other-secret", "label": "Acme SSO"}, true))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("saving other credentials = %d %s", rec.Code, rec.Body)
+	const raw = "a-test-start-with-no-digest"
+	if _, err := s.f.db.CreateLoginStart(metadb.LoginStart{ProviderID: id, Nonce: "n-1", Purpose: purposeTest,
+		Username: metadb.DefaultAdminName, PKCEVerifier: "v"}, raw, time.Now()); err != nil {
+		t.Fatal(err)
 	}
-	rec = s.callbackAt(t, id, s.op.Authorize(t, authURL), cookie)
-	if loc := rec.Header().Get("Location"); rec.Code != http.StatusSeeOther || !strings.HasPrefix(loc, "/app/admin/teams/logins?login=") {
-		t.Fatalf("the callback after other credentials were saved = %d %q, want a refusal on the logins page", rec.Code, loc)
-	}
-	mintsNothing(t, "the test", rec)
-	if p := s.stored(t, id); p.HasCredentials || p.VerifiedAt != nil || !p.HasPending {
-		t.Fatalf("the login after the test = %+v, want nothing adopted", p)
-	}
-	if pc, err := s.f.db.PendingCredentials(id); err != nil || pc.ClientID != "other-client" {
-		t.Fatalf("pending = %+v, %v; want the newer credentials", pc, err)
-	}
-	if _, err := s.f.db.IdentityOf(metadb.DefaultAdminName); err == nil {
-		t.Fatal("the admin was bound by a refused test")
+	rec := s.callbackAt(t, id, url.Values{"code": {"c"}, "state": {raw}}, raw)
+	landsOn(t, rec, "/app/admin/teams/logins?login=login-expired")
+	if p := s.stored(t, id); p.HasCredentials || !p.HasPending {
+		t.Fatalf("the login after a test with no digest = %+v", p)
 	}
 }
 

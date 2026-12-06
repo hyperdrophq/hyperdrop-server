@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"net/http"
 	"time"
@@ -44,23 +45,33 @@ func testable(p metadb.LoginProvider) error {
 	return nil
 }
 
-// pendingLogin builds the login p from the credentials in its pending slot
-// (loginRegistry.pending), read once, and answers them beside the provider:
-// a login that takes no test (testable), or whose slot is found empty, is
-// provider-not-ready, and a provider that cannot be reached
-// provider-unavailable.
-func (h *handler) pendingLogin(ctx context.Context, p metadb.LoginProvider) (companylogin.Provider, metadb.PendingCredentials, error) {
+// pendingSlot reads the login p's pending slot once (loginRegistry.pendingSlot):
+// the credentials and the digest of the save that stored them. A login that
+// takes no test (testable), or whose slot is found empty, is
+// provider-not-ready.
+func (h *handler) pendingSlot(p metadb.LoginProvider) (metadb.PendingCredentials, string, error) {
 	if err := testable(p); err != nil {
-		return nil, metadb.PendingCredentials{}, err
+		return metadb.PendingCredentials{}, "", err
 	}
-	prov, pc, err := h.logins.pending(ctx, p)
+	pc, digest, err := h.logins.pendingSlot(p)
 	if errors.Is(err, errNothingPending) {
-		return nil, metadb.PendingCredentials{}, providerNotReady(p.Label)
+		return metadb.PendingCredentials{}, "", providerNotReady(p.Label)
 	}
-	if err != nil {
-		return nil, metadb.PendingCredentials{}, unavailableIfUnreachable(err)
-	}
-	return prov, pc, nil
+	return pc, digest, err
+}
+
+// buildPending builds the login p from pc, read from its pending slot
+// (loginRegistry.buildPending); a provider that cannot be reached is
+// provider-unavailable.
+func (h *handler) buildPending(ctx context.Context, p metadb.LoginProvider, pc metadb.PendingCredentials) (companylogin.Provider, error) {
+	prov, err := h.logins.buildPending(ctx, p, pc)
+	return prov, unavailableIfUnreachable(err)
+}
+
+// sameSave reports whether the test start st was built from the save whose
+// digest is digest; a test start naming no save matches none.
+func sameSave(st metadb.LoginStart, digest string) bool {
+	return st.PendingDigest != "" && subtle.ConstantTimeCompare([]byte(st.PendingDigest), []byte(digest)) == 1
 }
 
 // pendingTenantIDs are the ids of the tenants pending credentials admit.
@@ -80,11 +91,12 @@ func pendingTenantIDs(pc metadb.PendingCredentials) []string {
 // (requireLoginUnlock); the login takes a test (testable:
 // provider-not-ready); the step-up is sent (403 step-up-required), so a
 // request without one never makes the server dial the provider; the
-// provider builds from the pending credentials (pendingLogin:
-// provider-unavailable when it cannot be reached); and the step-up holds
-// (requireCurrentPasswordAndCode). Only then is a start of purpose test
-// naming the caller's account stored, capped as a sign-in's and holding the
-// person to the pending tenants (beginLoginFor), the sign-in cookie set to
+// pending slot is read once (pendingSlot) and the provider built from it
+// (buildPending: provider-unavailable when it cannot be reached); and the
+// step-up holds (requireCurrentPasswordAndCode). Only then is a start of
+// purpose test stored, naming the caller's account and the digest of the
+// save it was built from, capped as a sign-in's and holding the person to
+// the pending tenants (beginLoginFor), the sign-in cookie set to
 // its state → 200 {"url": "<the provider's page>"}, which the web client
 // sends the browser to. The login's being off or unverified does not matter
 // here.
@@ -116,9 +128,14 @@ func (h *handler) testLoginProvider(w http.ResponseWriter, r *http.Request) {
 		writeStepUpRequired(w)
 		return
 	}
+	pc, digest, err := h.pendingSlot(p)
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), setupCallTimeout)
 	defer cancel()
-	prov, pc, err := h.pendingLogin(ctx, p)
+	prov, err := h.buildPending(ctx, p, pc)
 	if err != nil {
 		writeRefusal(w, err)
 		return
@@ -128,7 +145,7 @@ func (h *handler) testLoginProvider(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now()
 	authURL, state, err := h.beginLoginFor(r, prov, p, pendingTenantIDs(pc),
-		metadb.LoginStart{Purpose: purposeTest, Username: reqUser(r).Username}, now)
+		metadb.LoginStart{Purpose: purposeTest, Username: reqUser(r).Username, PendingDigest: digest}, now)
 	if held := (*loginStartHeld)(nil); errors.As(err, &held) {
 		writeLoginStartHeld(w, held, now)
 		return
