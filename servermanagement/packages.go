@@ -3,9 +3,9 @@ package servermanagement
 import "fmt"
 
 // Package names the Linux package format this copy was installed from,
-// "deb" or "rpm", and is empty for every other build. release.sh sets it
-// with -ldflags "-X hyperdrop/servermanagement.Package=<format>" for the
-// binary it packages. The package manager owns a packaged copy's file, so
+// "deb" or "rpm", and is empty for every other build. build-program.sh sets
+// it with -ldflags "-X hyperdrop/servermanagement.Package=<format>" for the
+// binary a package holds. The package manager owns a packaged copy's file, so
 // that copy never replaces itself: an update arrives as the next package,
 // through the HyperDrop package repository (RepositoryPage).
 var Package string

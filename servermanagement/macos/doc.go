@@ -1,5 +1,5 @@
-// Package macos holds the app bundle template build.sh and release.sh wrap
-// the binary in on macOS: Info.plist (with @VERSION@ and @BUILD@ filled in
+// Package macos holds the app bundle template bundle.sh wraps the binary in
+// on macOS: Info.plist (with @VERSION@ and @BUILD@ filled in
 // from version.go) and AppIcon.icns. Nothing here compiles into the binary.
 //
 // The bundle, HyperDrop Server Management.app:
