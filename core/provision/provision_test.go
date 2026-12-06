@@ -452,7 +452,7 @@ func TestParsePoll(t *testing.T) {
 }
 
 func TestProvisionPrivateOmitsIP(t *testing.T) {
-	if strings.Contains(Command(Request{Host: "192.168.1.53", AdminPassword: "t"}), "HYPERDROP_IP") {
+	if strings.Contains(Command(Request{Host: "192.168.1.20", AdminPassword: "t"}), "HYPERDROP_IP") {
 		t.Fatal("private host should omit IP")
 	}
 }
