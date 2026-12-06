@@ -39,13 +39,13 @@ var publicCore = map[string]bool{
 // publicCore, and publicCore to what is linked.
 func TestServerManagementLinksOnlyPublicCore(t *testing.T) {
 	linked := map[string]bool{}
-	list := func(dir, goos string, patterns ...string) {
+	list := func(dir, goos, cgo string, patterns ...string) {
 		cmd := exec.Command("go", append([]string{"list", "-deps", "-test"}, patterns...)...)
 		cmd.Dir = dir
-		cmd.Env = append(os.Environ(), "GOOS="+goos, "CGO_ENABLED=0", "GOFLAGS=")
+		cmd.Env = append(os.Environ(), "GOOS="+goos, "CGO_ENABLED="+cgo, "GOFLAGS=")
 		out, err := cmd.Output()
 		if err != nil {
-			t.Fatalf("go list in %s for %s: %v", dir, goos, err)
+			t.Fatalf("go list in %s for %s (cgo %s): %v", dir, goos, cgo, err)
 		}
 		for _, line := range strings.Split(string(out), "\n") {
 			pkg, _, _ := strings.Cut(line, " ")
@@ -61,9 +61,13 @@ func TestServerManagementLinksOnlyPublicCore(t *testing.T) {
 		listed = append(listed, "./"+strings.TrimPrefix(pkg, "hyperdrop/core/"))
 	}
 	for _, goos := range []string{"darwin", "linux", "windows"} {
-		list(".", goos, "./...")
-		list("../core", goos, listed...)
+		list(".", goos, "0", "./...")
+		list("../core", goos, "0", listed...)
 	}
+	// The Mac app is the one build with cgo, which adds the files that
+	// import "C" to what it links.
+	list(".", "darwin", "1", "./...")
+	list("../core", "darwin", "1", listed...)
 	var private, unused []string
 	for pkg := range linked {
 		if !publicCore[pkg] {
