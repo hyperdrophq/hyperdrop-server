@@ -195,9 +195,9 @@ func (db *DB) SetPasswordMintingWebSession(name, password, label string, keep bo
 // answers ErrBadCredentials, like an unknown one. With touch (a request the
 // user made, not a background poll) a use moves the idle limit, and a kept
 // unlimited session's absolute limit with it, once they are webTouchEvery
-// behind; a limited session's absolute limit is a fixed end no use moves. The
-// last-used stamp and the client header are kept as UserByToken keeps them.
-// Every write is best-effort bookkeeping in one transaction.
+// behind (touchWebSessionTx); a fixed absolute limit is an end no use moves
+// or passes. The last-used stamp and the client header are kept as
+// UserByToken keeps them. Every write is best-effort bookkeeping in one transaction.
 func (db *DB) UserByWebSession(raw string, client ClientInfo, now time.Time, touch bool) (User, Token, error) {
 	if !strings.HasPrefix(raw, WebTokenPrefix) {
 		return User{}, Token{}, ErrBadCredentials
@@ -239,19 +239,15 @@ func (db *DB) UserByWebSession(raw string, client ClientInfo, now time.Time, tou
 	if !u.Active(now) {
 		return User{}, Token{}, ErrInactive
 	}
-	idle, _, fixed := webLimits(keep, limited)
-	extend := touch && fromNS(idleUntil.Int64).Before(now.Add(idle-webTouchEvery))
-	newIdle := now.Add(idle)
-	slides := extend && !fixed
+	seen := webSeen{keep: keep, limited: limited, idleUntil: fromNS(idleUntil.Int64)}
+	extend := touch && seen.due(now)
 	use := useAt(now, lastUsed, storedVersion, client)
+	var moved webMove
 	if extend || use.due() {
 		_ = db.write(func(tx *sql.Tx) error {
 			if extend {
-				q := `UPDATE tokens SET idle_until = ? WHERE sha256 = ?`
-				if slides {
-					q = `UPDATE tokens SET idle_until = ?1, expires_at = ?1 WHERE sha256 = ?2`
-				}
-				if _, err := tx.Exec(q, toNS(newIdle), h); err != nil {
+				var err error
+				if moved, err = touchWebSessionTx(tx, h, seen, now); err != nil {
 					return err
 				}
 			}
@@ -259,15 +255,63 @@ func (db *DB) UserByWebSession(raw string, client ClientInfo, now time.Time, tou
 		})
 	}
 	tok := patchToken(&u, h, func(t *Token) {
-		if extend {
-			t.IdleUntil = newIdle
-			if slides {
-				t.ExpiresAt, t.Slid = newIdle, true
-			}
+		if moved.done {
+			t.IdleUntil, t.ExpiresAt, t.Slid = moved.idleUntil, moved.expiresAt, moved.slid
 		}
 		use.apply(t)
 	})
 	return u, tok, nil
+}
+
+// webSeen is what a lookup read of a web session's row: its keep, its
+// limited mark and its idle limit.
+type webSeen struct {
+	keep, limited bool
+	idleUntil     time.Time
+}
+
+// due reports whether a use at now moves the idle limit of a session as
+// seen: it is at least webTouchEvery behind.
+func (s webSeen) due(now time.Time) bool {
+	idle, _, _ := webLimits(s.keep, s.limited)
+	return s.idleUntil.Before(now.Add(idle - webTouchEvery))
+}
+
+// webMove is what touchWebSessionTx wrote: done when it wrote, the row's
+// limits after it, and slid when the absolute limit moved too.
+type webMove struct {
+	done                 bool
+	idleUntil, expiresAt time.Time
+	slid                 bool
+}
+
+// touchWebSessionTx moves the limits of the web session whose hash is h for
+// a use at now, by the rule of the session as seen. The update matches the
+// row only while its keep and limited mark are still what seen says, so a
+// transaction that limited the session since the read (limitSignInsTx)
+// leaves the touch writing nothing, and the next use decides afresh. A kept
+// unlimited session's idle and absolute limits slide together; any other
+// session's idle limit moves and never past its absolute limit, which is a
+// fixed end no use moves. Runs inside tx.
+func touchWebSessionTx(tx *sql.Tx, h string, seen webSeen, now time.Time) (webMove, error) {
+	idle, _, fixed := webLimits(seen.keep, seen.limited)
+	q := `UPDATE tokens SET idle_until = ?1, expires_at = ?1
+		WHERE sha256 = ?2 AND kind = ?3 AND coalesce(keep, 0) = ?4 AND coalesce(limited, 0) = ?5 AND expires_at IS NOT NULL
+		RETURNING idle_until, expires_at`
+	if fixed {
+		q = `UPDATE tokens SET idle_until = CASE WHEN expires_at < ?1 THEN expires_at ELSE ?1 END
+		WHERE sha256 = ?2 AND kind = ?3 AND coalesce(keep, 0) = ?4 AND coalesce(limited, 0) = ?5 AND expires_at IS NOT NULL
+		RETURNING idle_until, expires_at`
+	}
+	var idleUntil, expiresAt int64
+	err := tx.QueryRow(q, toNS(now.Add(idle)), h, TokenKindWeb, seen.keep, seen.limited).Scan(&idleUntil, &expiresAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return webMove{}, nil
+	}
+	if err != nil {
+		return webMove{}, err
+	}
+	return webMove{done: true, idleUntil: fromNS(idleUntil), expiresAt: fromNS(expiresAt), slid: !fixed}, nil
 }
 
 // ElevateWebSession lets the account's web session tokenID make admin

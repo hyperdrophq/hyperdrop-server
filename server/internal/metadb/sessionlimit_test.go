@@ -1,6 +1,7 @@
 package metadb
 
 import (
+	"database/sql"
 	"errors"
 	"slices"
 	"testing"
@@ -108,7 +109,11 @@ func TestALimitedWebSession(t *testing.T) {
 		if err != nil {
 			t.Fatalf("used %v after its sign-in: %v", at.Add(23*time.Hour).Sub(t0), err)
 		}
-		if !tok.ExpiresAt.Equal(fixedEnd) || tok.Slid || !tok.IdleUntil.Equal(at.Add(23*time.Hour).Add(LimitedWebIdle)) {
+		wantIdle := at.Add(23 * time.Hour).Add(LimitedWebIdle)
+		if wantIdle.After(fixedEnd) {
+			wantIdle = fixedEnd
+		}
+		if !tok.ExpiresAt.Equal(fixedEnd) || tok.Slid || !tok.IdleUntil.Equal(wantIdle) {
 			t.Fatalf("after a use: expires %v (slid %v), idle until %v", tok.ExpiresAt, tok.Slid, tok.IdleUntil)
 		}
 	}
@@ -525,5 +530,65 @@ func TestTurningALimitedLoginOnStampsBoundAccounts(t *testing.T) {
 		if after := signInRows(t, db, "chief"); !slices.Equal(chiefBefore, after) {
 			t.Fatalf("limited %v: turning the login on changed the administrator's sign-ins:\n before %q\n after  %q", limited, chiefBefore, after)
 		}
+	}
+}
+
+// A use decides how it moves a session from a read that ends before its
+// write. A bind that limits the session between the two leaves the session
+// limited, ending 7 days after the bind, and idle no later than that end:
+// the touch, still holding the read of an unlimited kept session, writes
+// nothing it would have written to one.
+func TestATouchNeverLengthensAnEndStampedBesideIt(t *testing.T) {
+	db, p := readyLogin(t)
+	t0 := loginNow
+	t1 := t0.Add(2 * time.Hour)
+	mustUser(t, db, "carl")
+	kept, err := db.MintWebSession("carl", "Kept", true, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := WebSessionHash(kept)
+	seen := webSeen{keep: true, limited: false, idleUntil: t0.Add(WebKeepFor)}
+	use := t1.Add(time.Hour)
+	if !seen.due(use) {
+		t.Fatal("the read does not move the session at the use; the test proves nothing")
+	}
+
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U2", Username: "carl"}, true, true, t1); err != nil {
+		t.Fatal(err)
+	}
+	var moved webMove
+	if err := db.write(func(tx *sql.Tx) error {
+		var err error
+		moved, err = touchWebSessionTx(tx, h, seen, use)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	u, err := db.User("carl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok := tokenNamedIn(t, u, h)
+	end := t1.Add(LimitedWebFor)
+	if !tok.Limited || !tok.ExpiresAt.Equal(end) || tok.IdleUntil.After(tok.ExpiresAt) {
+		t.Fatalf("after the stale touch: limited %v, expires %v (want %v), idle until %v", tok.Limited, tok.ExpiresAt, end, tok.IdleUntil)
+	}
+	if moved.done && (moved.slid || moved.expiresAt.After(end)) {
+		t.Fatalf("the touch answers %+v, past the stamped end %v", moved, end)
+	}
+
+	// The next use reads the session limited and moves its idle limit by
+	// the limited rule, never past the fixed end.
+	near := end.Add(-time.Hour)
+	execRaw(t, db, `UPDATE tokens SET idle_until = ? WHERE sha256 = ?`, toNS(near), h)
+	if _, got, err := db.UserByWebSession(kept, ClientInfo{}, near.Add(-30*time.Minute), true); err != nil {
+		t.Fatal(err)
+	} else if !got.IdleUntil.Equal(end) || !got.ExpiresAt.Equal(end) || got.Slid {
+		t.Fatalf("a use near the end: idle until %v, expires %v, slid %v; want both %v", got.IdleUntil, got.ExpiresAt, got.Slid, end)
+	}
+	if tok := tokenNamedIn(t, mustUserRow(t, db, "carl"), h); !tok.IdleUntil.Equal(end) || !tok.ExpiresAt.Equal(end) {
+		t.Fatalf("the row after a use near the end: idle until %v, expires %v; want both %v", tok.IdleUntil, tok.ExpiresAt, end)
 	}
 }
