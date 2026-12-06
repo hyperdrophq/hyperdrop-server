@@ -84,9 +84,11 @@ func New(t testing.TB) *Fake {
 	return f
 }
 
-// Serve starts a fake issuer on addr (host:port; an empty or unspecified host is reached at
-// 127.0.0.1). It serves until Close.
-func Serve(addr string) (*Fake, error) {
+// Serve starts a fake issuer on addr (host:port) and serves until Close. base is the URL the
+// fake is reached at, which its discovery document and ID tokens name: "" for http:// and the
+// address it listens on (127.0.0.1 for an empty or unspecified host); a base names it where that
+// address is not the one its clients reach, as for a fake in a container of its own.
+func Serve(addr, base string) (*Fake, error) {
 	f, err := build()
 	if err != nil {
 		return nil, err
@@ -105,7 +107,10 @@ func Serve(addr string) (*Fake, error) {
 	if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
 		host = "127.0.0.1"
 	}
-	f.base = "http://" + net.JoinHostPort(host, port)
+	f.base = strings.TrimSuffix(base, "/")
+	if f.base == "" {
+		f.base = "http://" + net.JoinHostPort(host, port)
+	}
 	return f, nil
 }
 

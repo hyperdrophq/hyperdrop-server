@@ -4,11 +4,12 @@
 // the login's issuer, reads its discovery document and signs people in through it. It is a
 // development tool: no release builds it.
 //
-//	hyperdrop-fakeoidc [-listen 127.0.0.1:18087] [-allow-remote] -user sub,email,name[,claim=value]...
+//	hyperdrop-fakeoidc [-listen 127.0.0.1:18087] [-allow-remote] [-url http://host:port] -user sub,email,name[,claim=value]...
 //
 // Each -user (at least one) is a person the fake can sign in: its subject, email and name claims,
-// and any further string claims (hd=example.com, groups=staff). The issuer is http:// and the
-// address the fake listens on (127.0.0.1 for an unspecified host). It listens on a loopback
+// and any further string claims (hd=example.com, groups=staff). The issuer is -url, the address
+// the server and the browser both reach the fake at, or else http:// and the address the fake
+// listens on (127.0.0.1 for an unspecified host). It listens on a loopback
 // address only, unless -allow-remote is set: its control API has no authentication. Beside the
 // issuer's own paths it answers that API under /fake/, for the test driving it:
 //
@@ -34,6 +35,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"slices"
@@ -58,6 +60,7 @@ func main() {
 // config is what the flags name.
 type config struct {
 	listen      string
+	url         string
 	allowRemote bool
 	users       []person
 }
@@ -109,6 +112,7 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	var c config
 	var users userList
 	fs.StringVar(&c.listen, "listen", "127.0.0.1:18087", "the address to listen on, a loopback one unless -allow-remote")
+	fs.StringVar(&c.url, "url", "", "the fake's base URL as the server and the browser reach it, the issuer (default: http:// and the listen address)")
 	fs.BoolVar(&c.allowRemote, "allow-remote", false, "listen on an address that is not loopback; the control API has no authentication")
 	fs.Var(&users, "user", "a person the fake signs in, `sub,email,name[,claim=value...]` (repeatable; the first is the default)")
 	if err := fs.Parse(args); err != nil {
@@ -119,6 +123,13 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	}
 	if len(users) == 0 {
 		return config{}, errors.New("name at least one -user")
+	}
+	if c.url != "" {
+		u, err := url.Parse(c.url)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil ||
+			strings.Trim(u.Path, "/") != "" || u.RawQuery != "" || u.Fragment != "" {
+			return config{}, fmt.Errorf("-url %q is not an http:// or https:// address with a host and no path", c.url)
+		}
 	}
 	if !c.allowRemote && !loopback(c.listen) {
 		return config{}, fmt.Errorf("%s is not a loopback address; the control API has no authentication (-allow-remote listens anyway)", c.listen)
@@ -148,7 +159,7 @@ func run(ctx context.Context, args []string, stderr io.Writer, ready func(*oidct
 	if err != nil {
 		return err
 	}
-	f, err := oidctest.Serve(c.listen)
+	f, err := oidctest.Serve(c.listen, c.url)
 	if err != nil {
 		return err
 	}

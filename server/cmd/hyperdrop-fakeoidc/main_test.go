@@ -194,6 +194,10 @@ func TestTheFlagsAreChecked(t *testing.T) {
 		{"-user", "u-1,a@x,A", "-listen", ":18087"},
 		{"-user", "u-1,a@x,A", "-listen", "192.0.2.1:18087"},
 		{"-user", "u-1,a@x,A", "-listen", "fake.example:18087"},
+		{"-user", "u-1,a@x,A", "-url", "fake.example:18087"},
+		{"-user", "u-1,a@x,A", "-url", "ftp://fake.example:18087"},
+		{"-user", "u-1,a@x,A", "-url", "http://fake.example:18087/issuer"},
+		{"-user", "u-1,a@x,A", "-url", "http://fake.example:18087/?x=1"},
 	} {
 		if _, err := parseFlags(args, io.Discard); err == nil {
 			t.Errorf("%q parsed", args)
@@ -204,6 +208,7 @@ func TestTheFlagsAreChecked(t *testing.T) {
 		{"-user", "u-1,a@x,A", "-listen", "localhost:18087"},
 		{"-user", "u-1,a@x,A", "-listen", "[::1]:18087"},
 		{"-user", "u-1,a@x,A", "-listen", "0.0.0.0:18087", "-allow-remote"},
+		{"-user", "u-1,a@x,A", "-listen", "0.0.0.0:18087", "-allow-remote", "-url", "http://hd-web-e2e-oidc:18087"},
 	} {
 		if _, err := parseFlags(args, io.Discard); err != nil {
 			t.Errorf("%q: %v", args, err)
