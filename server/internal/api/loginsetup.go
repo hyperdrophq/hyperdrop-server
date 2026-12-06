@@ -32,7 +32,8 @@ const (
 	setupLinkMax = 128
 	// setupGuessPrefix starts the key a paste page's wrong links count
 	// under: the address key, apart from its password sign-ins, with the
-	// same limit and block. An unknown, spent or expired link counts.
+	// same limit and block. An unknown, spent or expired link counts, and
+	// so does a paste whose body the link's kind refuses.
 	setupGuessPrefix = "login-setup:"
 	// setupGuessTarget is what a wrong link counts as a guess at.
 	setupGuessTarget = "login-setup"
@@ -146,16 +147,32 @@ func announcementText(server, kind, signIn string) string {
 		" and choose Continue with " + kind + ". Already have a HyperDrop account? Choose I already have an account."
 }
 
-// setupRequest is the text an administrator sends whoever creates the
-// provider's app: the link that creates it, and the paste link its
-// credentials come back through.
-func setupRequest(kind, server, createApp, paste string) string {
-	return "I'm setting up sign-in with " + kind + " for our HyperDrop server " + server + ". Could you create the app for it?\n\n" +
-		"1. Open this link, choose our workspace and create the app: " + createApp + "\n" +
-		"2. Install the app to the workspace.\n" +
-		"3. Paste its Client ID, Client Secret and Bot User OAuth Token here: " + paste + "\n\n" +
-		"The paste link works once, for 7 days."
+// setupRequest is the body of POST /api/web/login-setup/{token}: the
+// details the provider's app was created with, the fields of every kind;
+// the kind's shape refuses one it does not take.
+type setupRequest struct {
+	ClientID      string   `json:"clientId"`
+	ClientSecret  string   `json:"clientSecret"`
+	RosterToken   string   `json:"rosterToken"`
+	Issuer        string   `json:"issuer"`
+	TenantID      string   `json:"tenantId"`
+	Domains       []string `json:"domains"`
+	Label         string   `json:"label"`
+	RequiredClaim string   `json:"requiredClaim"`
+	RequiredValue string   `json:"requiredValue"`
 }
+
+// credentials is the paste as a credentials request, carrying no
+// confirmation, workspaces or step-up.
+func (s setupRequest) credentials() credentialsRequest {
+	return credentialsRequest{ClientID: s.ClientID, ClientSecret: s.ClientSecret, RosterToken: s.RosterToken,
+		Issuer: s.Issuer, TenantID: s.TenantID, Domains: s.Domains, Label: s.Label,
+		RequiredClaim: s.RequiredClaim, RequiredValue: s.RequiredValue}
+}
+
+// startURL is where a browser starts a sign-in through the login id on
+// base.
+func startURL(base, id string) string { return base + "/login/" + url.PathEscape(id) + "/start" }
 
 // providerFault is how a route answers a call to the provider that failed:
 // the provider refusing (providerRefused) is refused, with the provider's
@@ -195,12 +212,15 @@ func (h *handler) setupLinkProvider(att *pwAttempt, raw string, now time.Time) (
 }
 
 // loginSetupInfo is GET /api/web/login-setup/{token}, the paste page's
-// read: {"server", "name", "workspaceHint"}, the server's name, the
-// provider kind's name and the workspace the login already names ("" for
-// none). A link that is unknown, spent or expired is 410 login-expired,
-// counted on the address's paste-page lockout (setupGuessPrefix). On a
-// locked server (loginUnlocked) a valid link answers the same refusal,
-// uncounted and unspent.
+// read: {"server", "name", "kind"}, the server's name, how the login is
+// named (kindName) and its kind, and for a kind whose paste page shows the
+// addresses its app is created with (pasteSetup.addresses) "redirectUrl"
+// and "startUrl", for any other "workspaceHint", the workspace the login
+// already names ("" for none). It names nothing of the credentials the
+// login holds or waits on. A link that is unknown, spent or expired is 410
+// login-expired, counted on the address's paste-page lockout
+// (setupGuessPrefix). On a locked server (loginUnlocked) a valid link
+// answers the same refusal, uncounted and unspent.
 func (h *handler) loginSetupInfo(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	// The paste page is the web client's own: a request any other page
@@ -223,26 +243,38 @@ func (h *handler) loginSetupInfo(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, metadb.ErrLoginExpired)
 		return
 	}
-	base, err := h.setupBase()
+	base, redirect, err := h.setupAddresses(p.ID)
 	if err != nil {
 		writeRefusal(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"server": serverName(base), "name": kindName(p),
-		"workspaceHint": p.Label})
+	out := map[string]string{"server": serverName(base), "name": kindName(p), "kind": p.Kind}
+	if k, ok := kindOf(p.Kind); ok && k.paste != nil && k.paste.addresses {
+		out["redirectUrl"], out["startUrl"] = redirect, startURL(base, p.ID)
+	} else {
+		out["workspaceHint"] = p.Label
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
-// loginSetupSubmit is POST /api/web/login-setup/{token}
-// {"clientId", "clientSecret", "rosterToken"}, the paste page's answer. The
-// three values (each at most setupValueMax bytes) are verified with the
-// provider (verifyCredentials: 400 invalid, 503 provider-unavailable) and
-// then stored as the login's pending credentials, with the workspace they
-// reach, which spends the link; an administrator sees that workspace and
-// confirms them before they are used → {"workspace": "<the verified
-// workspace's name>"}. The link's refusals are loginSetupInfo's, a valid
-// link on a locked server is provider-not-ready with the reason "code"
-// (requireLoginUnlock), and a refused or unverified paste leaves the link
-// unspent.
+// loginSetupSubmit is POST /api/web/login-setup/{token} (setupRequest), the
+// paste page's answer, from whoever holds the link and no account. In
+// order: the link's refusals are loginSetupInfo's, checked before anything
+// else; a valid link on a locked server is provider-not-ready with the
+// reason "code" (requireLoginUnlock); a login whose kind takes no paste is
+// provider-not-ready. The body is decoded strictly and shaped by the kind
+// (400 invalid, each value at most setupValueMax bytes, a field the kind
+// does not take refused), a refusal counted as a wrong guess on the
+// address's paste-page lockout; nothing is fetched before. The kind then
+// reads the paste with its provider (pasteSetup.read: 400 invalid when the
+// provider refuses it, 503 provider-unavailable when it does not answer,
+// neither counted), and the credentials are stored, sealed, in the login's
+// pending slot, replacing whatever waited there, which spends the link →
+// 200 with the kind's answer. The login's live credentials, verification,
+// on or off and built provider are untouched: the pasted credentials wait
+// for an administrator, who confirms them or proves them by a test sign-in
+// as the kind takes them. A refused paste leaves the link unspent, and no
+// answer carries a pasted secret.
 func (h *handler) loginSetupSubmit(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	// The paste page is the web client's own: a request any other page
@@ -256,18 +288,6 @@ func (h *handler) loginSetupSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer att.abandon()
-	var req struct {
-		ClientID     string `json:"clientId"`
-		ClientSecret string `json:"clientSecret"`
-		RosterToken  string `json:"rosterToken"`
-	}
-	if !decodeJSONBody(w, r, 16<<10, &req) {
-		return
-	}
-	if !credentialsShaped(req.ClientID, req.ClientSecret, req.RosterToken) {
-		writeErrorCode(w, http.StatusBadRequest, "invalid", `expected {"clientId", "clientSecret", "rosterToken"}`)
-		return
-	}
 	raw := r.PathValue("token")
 	p, err := h.setupLinkProvider(att, raw, now)
 	if err != nil {
@@ -279,28 +299,37 @@ func (h *handler) loginSetupSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	k, ok := kindOf(p.Kind)
-	if !ok || k.paste == nil {
+	if !ok || k.paste == nil || k.shape == nil {
 		writeRefusal(w, providerNotReady(p.Label))
+		return
+	}
+	var body setupRequest
+	if !decodeJSONBody(w, r, 16<<10, &body) {
+		att.failed(setupGuessTarget)
+		return
+	}
+	req := body.credentials()
+	if err := k.shape(h, &req); err != nil {
+		att.failed(setupGuessTarget)
+		writeRefusal(w, err)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), setupCallTimeout)
 	defer cancel()
-	ws, workspace, err := k.paste.verify(h, ctx, req.ClientID, req.ClientSecret, req.RosterToken)
+	pc, answer, err := k.paste.read(h, ctx, p, req)
 	if err != nil {
 		writeRefusal(w, err)
 		return
 	}
-	if err := h.db.StorePendingCredentials(raw, metadb.PendingCredentials{ClientID: req.ClientID,
-		ClientSecret: req.ClientSecret, RosterToken: req.RosterToken, Workspace: ws}, now); err != nil {
+	if err := h.db.StorePendingCredentials(raw, pc, now); err != nil {
 		writeRefusal(w, err)
 		return
 	}
-	h.logins.forget(p.ID)
-	writeJSON(w, http.StatusOK, map[string]string{"workspace": workspace})
+	writeJSON(w, http.StatusOK, answer)
 }
 
-// credentialsShaped reports whether the three credentials are each set and
-// at most setupValueMax bytes.
+// credentialsShaped reports whether each value is set and at most
+// setupValueMax bytes.
 func credentialsShaped(values ...string) bool {
 	for _, v := range values {
 		if v == "" || len(v) > setupValueMax {

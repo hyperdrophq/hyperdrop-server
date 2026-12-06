@@ -3,7 +3,6 @@ package api
 import (
 	"errors"
 	"net/http"
-	"net/url"
 	"time"
 
 	"hyperdrop/server/internal/metadb"
@@ -16,9 +15,10 @@ import (
 // Every route is an admin's; a write from the web needs the session elevated,
 // and the ones that change who can sign in or hand out a way to configure the
 // login take the caller's step-up, checked after every refusal the request
-// would get anyway, so a refusal spends no code. Every write to a login
-// forgets the provider the registry built from it (loginRegistry.forget). No
-// answer carries a secret or a token.
+// would get anyway, so a refusal spends no code. Every write to what a
+// login signs people in with forgets the provider the registry built from it
+// (loginRegistry.forget); a save into its pending slot and a paste link
+// change none of that, and leave it. No answer carries a secret or a token.
 
 // tenantsMax bounds the workspaces one request ticks.
 const tenantsMax = 500
@@ -219,7 +219,7 @@ func (h *handler) providerOut(p metadb.LoginProvider) (providerOut, error) {
 		return out, err
 	default:
 		out.RedirectURL = redirect
-		out.StartURL = base + "/login/" + url.PathEscape(p.ID) + "/start"
+		out.StartURL = startURL(base, p.ID)
 		if known && k.publish != nil {
 			k.publish(h, p, base, redirect, &out)
 		}
@@ -647,12 +647,13 @@ func (h *handler) deleteProviderCredentials(w http.ResponseWriter, r *http.Reque
 }
 
 // postSetupLink is POST /api/login-providers/{id}/setup-link
-// {"currentPassword", "totp"}: with the server unlocked (requireLoginUnlock)
-// and able to host the login (setupAddresses) and after the step-up, a new
-// paste link, valid 7 days and
-// replacing the previous one → {"url":
-// "https://<domain>/app/login-setup/<link>", "request": "<the text to send
-// whoever creates the app>"}. The link is answered here alone.
+// {"currentPassword", "totp"}: with the server unlocked (requireLoginUnlock),
+// the login's kind taking a paste link (loginKind.paste; provider-not-ready
+// otherwise) and the server able to host the login (setupAddresses), and
+// after the step-up, a new paste link, valid 7 days and replacing the
+// previous one → {"url": "https://<domain>/app/login-setup/<link>",
+// "request": "<the text to send whoever creates the app>"}, the text the
+// kind's (pasteSetup.request). The link is answered here alone.
 func (h *handler) postSetupLink(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	var req stepUpCreds
@@ -682,14 +683,12 @@ func (h *handler) postSetupLink(w http.ResponseWriter, r *http.Request) {
 	if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
-	defer h.logins.forget(id)
 	raw, err := h.db.MintSetupLink(id, time.Now())
 	if err != nil {
 		writeRefusal(w, err)
 		return
 	}
 	link := base + webPath("/login-setup/"+raw)
-	server := serverName(base)
 	writeJSON(w, http.StatusOK, map[string]string{"url": link,
-		"request": setupRequest(kindName(p), server, k.paste.createApp(server, redirect), link)})
+		"request": k.paste.request(p, serverName(base), redirect, startURL(base, id), link)})
 }

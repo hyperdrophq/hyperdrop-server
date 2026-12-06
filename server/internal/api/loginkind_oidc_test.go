@@ -256,25 +256,30 @@ func TestOIDCCredentialsLandPending(t *testing.T) {
 	}
 }
 
-func TestCredentialShapes(t *testing.T) {
-	s := newOIDCFixture(t, false)
+// credentialShape is one credentials request a login of kind refuses as 400
+// invalid, naming word: base[kind] with fields set over it.
+type credentialShape struct {
+	kind   string
+	fields map[string]any
+	word   string
+}
+
+// credentialShapes answers the shape refusals of the OpenID Connect kinds:
+// base is a well-shaped request's kind's own fields by kind, beside the
+// client id and secret, and cases each change of one that is refused.
+func credentialShapes() (base map[string]map[string]any, cases []credentialShape) {
 	const guid = "6f1c2a3b-4d5e-4f60-8a9b-0c1d2e3f4a5b"
-	base := map[string]map[string]any{
+	base = map[string]map[string]any{
 		"google":    {"domains": []string{"acme.com"}},
 		"microsoft": {"tenantId": guid},
 		"okta":      {"issuer": "https://acme.okta.com"},
 		"oidc":      {"issuer": "https://sso.acme.com", "label": "Acme SSO"},
 	}
-	type shape struct {
-		kind   string
-		fields map[string]any
-		word   string
-	}
 	domains21 := make([]string, 21)
 	for i := range domains21 {
 		domains21[i] = "d" + strings.Repeat("x", i) + ".acme.com"
 	}
-	cases := []shape{
+	cases = []credentialShape{
 		{"oidc", map[string]any{"label": nil}, "label"},
 		{"oidc", map[string]any{"label": strings.Repeat("a", 61)}, "label"},
 		{"oidc", map[string]any{"label": "Acme\nSSO"}, "label"},
@@ -298,9 +303,15 @@ func TestCredentialShapes(t *testing.T) {
 	}
 	for _, kind := range []string{"google", "microsoft", "okta", "oidc"} {
 		cases = append(cases,
-			shape{kind, map[string]any{"confirmPending": true}, "confirm"},
-			shape{kind, map[string]any{"rosterToken": "xoxb-1"}, "bot token"})
+			credentialShape{kind, map[string]any{"confirmPending": true}, "confirm"},
+			credentialShape{kind, map[string]any{"rosterToken": "xoxb-1"}, "bot token"})
 	}
+	return base, cases
+}
+
+func TestCredentialShapes(t *testing.T) {
+	s := newOIDCFixture(t, false)
+	base, cases := credentialShapes()
 	ids := map[string]string{}
 	current := ""
 	for _, c := range cases {

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"net/url"
@@ -17,7 +18,8 @@ import (
 
 // The OpenID Connect kinds: Google Workspace, Microsoft Entra ID, Okta and
 // any other OpenID Connect provider ("oidc"), one provider package for the
-// four (login/oidc). Typed credentials land in the login's pending slot,
+// four (login/oidc). Credentials an administrator types, or someone else
+// pastes through a paste link, land in the login's pending slot,
 // where they wait for a test sign-in to prove them; the live credentials,
 // verification and on or off stay as they are meanwhile. None of the four
 // reads a directory with its credentials, so a login of these kinds is
@@ -69,8 +71,9 @@ func oidcKinds() map[string]loginKind {
 	} {
 		k.build = oidcBuild(kind)
 		k.shape = oidcShape(kind, k.name)
-		k.credentials = oidcCredentials(kind)
+		k.credentials = oidcCredentials(oidcPending(kind))
 		k.describe = oidcDescribe(kind)
+		k.paste = &pasteSetup{request: oidcSetupRequest(kind), addresses: true, read: oidcPasteRead(oidcPending(kind))}
 		out[kind] = k
 	}
 	return out
@@ -265,23 +268,24 @@ type pendingSavedOut struct {
 	Provider *providerOut `json:"provider"`
 }
 
-// oidcCredentials is postProviderCredentials for a login p of kind, its
-// request shaped (oidcShape) and the server unlocked. In order: the server
-// unable to host the login is provider-not-ready (setupAddresses); the
-// issuer (typed, Google's, or the Entra tenant's) is read from its
-// discovery document (discoverIssuer: 503 provider-unavailable when it does
-// not answer, 400 invalid when it reports another issuer); then the
-// step-up. The client id and secret, the issuer, the label (by default a
-// Google login's first domain and an Okta login's issuer host), the
-// tenants (Google's domains, the Entra tenant, or the issuer itself) and an
-// "oidc" login's required claim replace whatever waits in the pending
-// slot → 200 {"pending": true, "provider": providerOut}. The live
-// credentials, their verification and on or off are untouched.
-func oidcCredentials(kind string) func(h *handler, w http.ResponseWriter, r *http.Request, p metadb.LoginProvider, req credentialsRequest) {
-	return func(h *handler, w http.ResponseWriter, r *http.Request, p metadb.LoginProvider, req credentialsRequest) {
+// oidcReader reads the shaped request req for the login p into the
+// credentials its pending slot is to hold (oidcPending).
+type oidcReader func(h *handler, ctx context.Context, p metadb.LoginProvider, req credentialsRequest) (metadb.PendingCredentials, error)
+
+// oidcPending answers the pending credentials of a login p of kind from
+// the request req, shaped (oidcShape), whether an administrator typed it or
+// a paste link brought it. In order: the server unable to host the login is
+// provider-not-ready (setupAddresses); the issuer (typed, Google's, or the
+// Entra tenant's) is read from its discovery document (discoverIssuer: 503
+// provider-unavailable when it does not answer, 400 invalid when it reports
+// another issuer). The credentials are the client id and secret, the issuer,
+// the label (by default a Google login's first domain and an Okta login's
+// issuer host), the tenants (Google's domains, the Entra tenant, or the
+// issuer itself) and an "oidc" login's required claim. Nothing is stored.
+func oidcPending(kind string) oidcReader {
+	return func(h *handler, ctx context.Context, p metadb.LoginProvider, req credentialsRequest) (metadb.PendingCredentials, error) {
 		if _, _, err := h.setupAddresses(p.ID); err != nil {
-			writeRefusal(w, err)
-			return
+			return metadb.PendingCredentials{}, err
 		}
 		bases := h.logins.oidcBases
 		issuer := req.Issuer
@@ -291,15 +295,9 @@ func oidcCredentials(kind string) func(h *handler, w http.ResponseWriter, r *htt
 		case "microsoft":
 			issuer = bases.Microsoft + "/" + req.TenantID + "/v2.0"
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), setupCallTimeout)
-		defer cancel()
 		issuer, err := h.discoverIssuer(ctx, issuer)
 		if err != nil {
-			writeRefusal(w, err)
-			return
-		}
-		if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
-			return
+			return metadb.PendingCredentials{}, err
 		}
 		pc := metadb.PendingCredentials{ClientID: req.ClientID, ClientSecret: req.ClientSecret, Issuer: issuer, Label: req.Label}
 		switch kind {
@@ -319,7 +317,28 @@ func oidcCredentials(kind string) func(h *handler, w http.ResponseWriter, r *htt
 			pc.Tenants = []metadb.LoginTenant{{ID: issuer, Label: pc.Label}}
 			pc.Settings = metadb.ProviderSettings{RequiredClaim: req.RequiredClaim, RequiredValue: req.RequiredValue}
 		}
-		defer h.logins.forget(p.ID)
+		return pc, nil
+	}
+}
+
+// oidcCredentials is postProviderCredentials for a login p, its request
+// shaped (oidcShape) and the server unlocked: the credentials are read
+// (pending: oidcPending's refusals), then the step-up, and they replace
+// whatever waits in the pending slot → 200 {"pending": true, "provider":
+// providerOut}. The live credentials, their verification, on or off and the
+// provider the registry built from them are untouched.
+func oidcCredentials(pending oidcReader) func(h *handler, w http.ResponseWriter, r *http.Request, p metadb.LoginProvider, req credentialsRequest) {
+	return func(h *handler, w http.ResponseWriter, r *http.Request, p metadb.LoginProvider, req credentialsRequest) {
+		ctx, cancel := context.WithTimeout(r.Context(), setupCallTimeout)
+		defer cancel()
+		pc, err := pending(h, ctx, p, req)
+		if err != nil {
+			writeRefusal(w, err)
+			return
+		}
+		if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
+			return
+		}
 		if err := h.db.SavePendingCredentials(p.ID, pc); err != nil {
 			writeRefusal(w, err)
 			return
@@ -335,6 +354,53 @@ func oidcCredentials(kind string) func(h *handler, w http.ResponseWriter, r *htt
 			return
 		}
 		writeJSON(w, http.StatusOK, pendingSavedOut{Pending: true, Provider: &out})
+	}
+}
+
+// oidcPasteRead is the paste link's read for these kinds: the pasted
+// details are read as typed ones are (pending) → {"pending": true}. They
+// wait in the pending slot until an administrator's test sign-in proves
+// them (logintest.go); nothing else makes them the login's own.
+func oidcPasteRead(pending oidcReader) func(h *handler, ctx context.Context, p metadb.LoginProvider, req credentialsRequest) (metadb.PendingCredentials, map[string]any, error) {
+	return func(h *handler, ctx context.Context, p metadb.LoginProvider, req credentialsRequest) (metadb.PendingCredentials, map[string]any, error) {
+		pc, err := pending(h, ctx, p, req)
+		if err != nil {
+			return metadb.PendingCredentials{}, nil, err
+		}
+		return pc, map[string]any{"pending": true}, nil
+	}
+}
+
+// oidcAppSteps are, by kind, the steps of the text an administrator sends
+// whoever creates the provider's app (oidcSetupRequest), with %[1]s the
+// redirect address, %[2]s the start address and %[3]s the paste link.
+var oidcAppSteps = map[string]string{
+	"google": "1. In the Google Cloud console, create an OAuth client ID of the type Web application, " +
+		"with this authorized redirect URI: %[1]s\n" +
+		"2. Paste its Client ID and Client Secret, with our Google Workspace domains, here: %[3]s\n",
+	"microsoft": "1. In Microsoft Entra ID, register an app for the accounts in our directory only, " +
+		"with this Web redirect URI: %[1]s\n" +
+		"2. Under Token configuration, add the optional claim acct to its ID token; under Certificates & secrets, create a client secret.\n" +
+		"3. Paste the Directory (tenant) ID, the Application (client) ID and the client secret's value here: %[3]s\n",
+	"okta": "1. In Okta, create an app integration of the type OIDC Web Application, with this sign-in redirect URI: %[1]s " +
+		"and this initiate login URI: %[2]s, and assign it to the people who sign in.\n" +
+		"2. Paste our Okta address (like https://acme.okta.com), its Client ID and its Client Secret here: %[3]s\n",
+	"oidc": "1. In our identity provider, create an OpenID Connect web application (a confidential client, authorization code flow), " +
+		"with this redirect URI: %[1]s and, if it asks for one, this initiate login URI: %[2]s\n" +
+		"2. Paste its issuer address, Client ID and Client Secret, with a name for the sign-in button, here: %[3]s\n",
+}
+
+// oidcSetupRequest is the text an administrator sends whoever creates the
+// provider's app of a login of kind: the kind's steps (oidcAppSteps).
+func oidcSetupRequest(kind string) func(p metadb.LoginProvider, server, redirect, start, paste string) string {
+	return func(p metadb.LoginProvider, server, redirect, start, paste string) string {
+		name := kindName(p)
+		if name == "" {
+			name = "OpenID Connect"
+		}
+		return "I'm setting up sign-in with " + name + " for our HyperDrop server " + server + ". Could you create the app for it?\n\n" +
+			fmt.Sprintf(oidcAppSteps[kind], redirect, start, paste) +
+			"\nThe paste link works once, for 7 days."
 	}
 }
 

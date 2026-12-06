@@ -67,13 +67,24 @@ type loginKind struct {
 	paste *pasteSetup
 }
 
-// pasteSetup is what a kind with a paste link knows: the address that
-// creates the provider's app for server with the redirect address redirect,
-// and how the three pasted values are verified, answering the workspace
-// they reach and its name.
+// pasteSetup is what a kind with a paste link knows. The paste is shaped by
+// the kind's shape, as a credentials request carrying the pasted fields
+// alone, before read is asked.
 type pasteSetup struct {
-	createApp func(server, redirect string) string
-	verify    func(h *handler, ctx context.Context, clientID, clientSecret, rosterToken string) (metadb.PendingWorkspace, string, error)
+	// request is the text an administrator sends whoever creates the
+	// provider's app for the login p on server: what to create it with (the
+	// redirect address redirect, the start address start) and the paste
+	// link paste its details come back through.
+	request func(p metadb.LoginProvider, server, redirect, start, paste string) string
+	// addresses: the paste page answers the redirect and start addresses,
+	// which the person holding the link enters in the provider's app;
+	// otherwise it answers the workspace the login already names.
+	addresses bool
+	// read takes the shaped paste req for the login p to the provider and
+	// answers the pending credentials to store and the paste's answer. A
+	// provider that does not answer is provider-unavailable; nothing here
+	// stores anything.
+	read func(h *handler, ctx context.Context, p metadb.LoginProvider, req credentialsRequest) (metadb.PendingCredentials, map[string]any, error)
 }
 
 // kindConfig is what a kind's build reads: a login's stored credentials, or

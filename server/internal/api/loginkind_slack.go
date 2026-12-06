@@ -49,7 +49,7 @@ func slackKind() loginKind {
 		credentials:           slackCredentials,
 		publish:               slackPublish,
 		refused:               slackRefused,
-		paste:                 &pasteSetup{createApp: slackCreateApp, verify: slackPasteVerify},
+		paste:                 &pasteSetup{request: slackSetupRequest, read: slackPasteRead},
 	}
 }
 
@@ -94,21 +94,30 @@ func slackPublish(_ *handler, _ metadb.LoginProvider, base, redirect string, out
 	out.CreateAppURL = slackCreateAppURL(out.Manifest)
 }
 
-// slackCreateApp is the link that creates the Slack app of a login on
-// server with the redirect address redirect.
-func slackCreateApp(server, redirect string) string {
-	return slackCreateAppURL(slackManifest(server, redirect))
+// slackSetupRequest is the text an administrator sends whoever creates the
+// Slack app of the login p on server: the link that creates it from its
+// manifest, and the paste link its credentials come back through.
+func slackSetupRequest(p metadb.LoginProvider, server, redirect, _, paste string) string {
+	return "I'm setting up sign-in with " + kindName(p) + " for our HyperDrop server " + server + ". Could you create the app for it?\n\n" +
+		"1. Open this link, choose our workspace and create the app: " + slackCreateAppURL(slackManifest(server, redirect)) + "\n" +
+		"2. Install the app to the workspace.\n" +
+		"3. Paste its Client ID, Client Secret and Bot User OAuth Token here: " + paste + "\n\n" +
+		"The paste link works once, for 7 days."
 }
 
-// slackPasteVerify verifies pasted credentials by their bot token
-// (verifyCredentials) and answers the workspace it reaches and its name.
-func slackPasteVerify(h *handler, ctx context.Context, _, _, rosterToken string) (metadb.PendingWorkspace, string, error) {
-	ws, _, err := h.verifyCredentials(ctx, "slack", rosterToken)
+// slackPasteRead verifies a pasted client id, secret and bot token by the
+// bot token (verifyCredentials) and answers them with the workspace it
+// reaches, and {"workspace": "<its name>"}. They wait in the pending slot
+// until an administrator confirms them (confirmPending).
+func slackPasteRead(h *handler, ctx context.Context, p metadb.LoginProvider, req credentialsRequest) (metadb.PendingCredentials, map[string]any, error) {
+	ws, _, err := h.verifyCredentials(ctx, p.Kind, req.RosterToken)
 	if err != nil {
-		return metadb.PendingWorkspace{}, "", err
+		return metadb.PendingCredentials{}, nil, err
 	}
-	return metadb.PendingWorkspace{TeamID: ws.TeamID, Name: ws.Name, EnterpriseID: ws.EnterpriseID,
-		EnterpriseName: ws.EnterpriseName}, workspaceName(ws), nil
+	pc := metadb.PendingCredentials{ClientID: req.ClientID, ClientSecret: req.ClientSecret, RosterToken: req.RosterToken,
+		Workspace: metadb.PendingWorkspace{TeamID: ws.TeamID, Name: ws.Name, EnterpriseID: ws.EnterpriseID,
+			EnterpriseName: ws.EnterpriseName}}
+	return pc, map[string]any{"workspace": workspaceName(ws)}, nil
 }
 
 // slackManifest is the Slack app manifest (YAML) a company login on server
