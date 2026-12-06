@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"hyperdrop/server/internal/login/outbound"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -176,7 +177,7 @@ func (r *loginRegistry) shared(ctx context.Context, k loginKind, p metadb.LoginP
 	case <-b.done:
 		return b.provider, b.roster, b.err
 	case <-ctx.Done():
-		return nil, nil, fmt.Errorf("%w: %v", companylogin.ErrUnreachable, ctx.Err())
+		return nil, nil, fmt.Errorf("%w: %w", companylogin.ErrUnreachable, ctx.Err())
 	}
 }
 
@@ -185,7 +186,7 @@ func (r *loginRegistry) shared(ctx context.Context, k loginKind, p metadb.LoginP
 func (r *loginRegistry) run(ctx context.Context, k loginKind, p metadb.LoginProvider, b *loginBuild) {
 	ctx, cancel := context.WithTimeout(ctx, loginBuildTimeout)
 	defer cancel()
-	b.provider, b.roster, b.err = r.build(ctx, k, p)
+	b.provider, b.roster, b.err = r.buildRecovering(ctx, k, p)
 	r.mu.Lock()
 	if r.building[p.ID] == b {
 		delete(r.building, p.ID)
@@ -198,6 +199,20 @@ func (r *loginRegistry) run(ctx context.Context, k loginKind, p metadb.LoginProv
 	}
 	r.mu.Unlock()
 	close(b.done)
+}
+
+// buildRecovering is build with a panic in the kind's code answered as a
+// build that failed with companylogin.ErrUnreachable: a shared build runs
+// on a goroutine of its own, where a panic would end the process. One line
+// names the login and the panic's value.
+func (r *loginRegistry) buildRecovering(ctx context.Context, k loginKind, p metadb.LoginProvider) (prov companylogin.Provider, roster companylogin.Roster, err error) {
+	defer func() {
+		if v := recover(); v != nil {
+			log.Printf("login %s: building its provider panicked: %v", p.ID, v)
+			prov, roster, err = nil, nil, fmt.Errorf("%w: the provider's build failed", companylogin.ErrUnreachable)
+		}
+	}()
+	return r.build(ctx, k, p)
 }
 
 // timeNow is the registry's time now.
