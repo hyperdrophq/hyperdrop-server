@@ -317,6 +317,11 @@ func credentialShapes() (base map[string]map[string]any, cases []credentialShape
 		{"authentik", map[string]any{"issuer": "https://auth.acme.com/application/o/authorize/"}, "same for every"},
 		{"authentik", map[string]any{"issuer": "https://auth.acme.com/"}, "application's issuer"},
 		{"authentik", map[string]any{"requiredClaim": "groups"}, "value"},
+		{"keycloak", map[string]any{"issuer": "https://sso.acme.com/admin/realms/acme/users"}, "admin console"},
+		{"keycloak", map[string]any{"issuer": "https://u:p@sso.acme.com/realms/acme"},
+			"like https://sso.acme.example/realms/acme, with no"},
+		{"authentik", map[string]any{"issuer": "https://u:p@auth.acme.com/application/o/hyperdrop/"},
+			"like https://auth.acme.example/application/o/hyperdrop/, with no"},
 	}
 	for _, kind := range []string{"google", "microsoft", "okta", "oidc", "keycloak", "authentik"} {
 		cases = append(cases,
@@ -639,6 +644,11 @@ func (s oidcFixture) pendingIssuer(t *testing.T, id string) string {
 // admin's step-up.
 func typedIssuer(t *testing.T, kind, issuer string, over ...map[string]any) string {
 	t.Helper()
+	return jsonBody(t, issuerFields(kind, issuer, over...), true)
+}
+
+// issuerFields is typedIssuer's fields, without the step-up.
+func issuerFields(kind, issuer string, over ...map[string]any) map[string]any {
 	base, _ := credentialShapes()
 	fields := map[string]any{"clientId": oidctest.ClientID, "clientSecret": oidctest.ClientSecret}
 	for k, v := range base[kind] {
@@ -650,7 +660,7 @@ func typedIssuer(t *testing.T, kind, issuer string, over ...map[string]any) stri
 			fields[k] = v
 		}
 	}
-	return jsonBody(t, fields, true)
+	return fields
 }
 
 // A Keycloak address pasted as the consoles show it is saved as the realm's
@@ -676,6 +686,60 @@ func TestKeycloakIssuerSpellings(t *testing.T) {
 	}
 	if got := s.pendingIssuer(t, id); got != b+"/auth/realms/acme" {
 		t.Fatalf("pending issuer = %q, want %q", got, b+"/auth/realms/acme")
+	}
+	s.drop(t, id)
+	id = s.createKind(t, "keycloak")
+	for _, admin := range []string{b + "/admin/realms/acme", b + "/admin/realms/acme/users", b + "/auth/admin/realms/acme/"} {
+		refusalSays(t, admin, s.credentials(t, id, typedIssuer(t, "keycloak", admin)),
+			"That is Keycloak's admin console. Enter the realm's address, like https://sso.acme.example/realms/acme.")
+		if s.stored(t, id).HasPending {
+			t.Fatalf("%q: a refused issuer was stored", admin)
+		}
+	}
+}
+
+// The issuer rules refuse an address they cannot cut to one realm or one
+// application without changing what it names: a dot segment, an encoded
+// slash in a segment they keep, an address with no host.
+func TestIssuerRulesRefuseWhatTheyCannotCut(t *testing.T) {
+	const b = "https://sso.acme.example"
+	for _, raw := range []string{b + "/realms/..", b + "/realms/../realms/master", b + "/realms/%2e%2e/x", b + "/x/../realms/acme",
+		b + "/./realms/acme", b + "/realms/acme%2Fevil", b + "/realms%2Fx/acme", b + "/a%2Fb/realms/acme",
+		"https:////evil.example/realms/acme", "sso.acme.example/realms/acme", b + "/admin/realms/acme"} {
+		if out, err := keycloakIssuer(raw); err == nil {
+			t.Errorf("keycloak: %q = %q, want a refusal", raw, out)
+		}
+	}
+	for _, raw := range []string{b + "/application/o/../", b + "/application/o/%2e%2e/", b + "/application/o/./hyperdrop/",
+		b + "/application/o/hyper%2Fdrop/", b + "/application%2Fo/hyperdrop/", "https:////evil.example/application/o/hyperdrop/"} {
+		if out, err := authentikIssuer(raw); err == nil {
+			t.Errorf("authentik: %q = %q, want a refusal", raw, out)
+		}
+	}
+	for raw, want := range map[string]string{
+		b + "/realms/acme%252Fx/account":                b + "/realms/acme%252Fx",
+		b + "/realms/acme;v=1/account":                  b + "/realms/acme;v=1",
+		"https://[2001:db8::1]:8443/realms/acme/":       "https://[2001:db8::1]:8443/realms/acme",
+		"https://u:p@sso.acme.example:8443/realms/acme": "https://u:p@sso.acme.example:8443/realms/acme",
+	} {
+		if out, err := keycloakIssuer(raw); err != nil || out != want {
+			t.Errorf("keycloak: %q = %q, %v; want %q", raw, out, err, want)
+		}
+	}
+}
+
+// An OpenID Connect login takes a claim named with a dot: only Keycloak
+// nests such a claim.
+func TestAnOIDCLoginTakesADottedClaim(t *testing.T) {
+	s := newOIDCFixture(t, true)
+	id := s.createKind(t, "oidc")
+	rec := s.credentials(t, id, typedIssuer(t, "oidc", s.op.Issuer(),
+		map[string]any{"requiredClaim": "realm_access.roles", "requiredValue": "staff"}))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("an oidc save with a dotted claim = %d %s", rec.Code, rec.Body)
+	}
+	if pc, _ := s.f.db.PendingCredentials(id); pc.Settings.RequiredClaim != "realm_access.roles" {
+		t.Fatalf("pending = %+v", pc)
 	}
 }
 
@@ -762,6 +826,28 @@ func TestASymmetricOnlyIssuerIsRefused(t *testing.T) {
 		t.Fatal("a refused paste was stored")
 	}
 	readPaste(t, s.f, raw)
+
+	lt := newLoginTestFixture(t)
+	lt.op.AdvertiseAlgs("HS256")
+	for _, kind := range []string{"okta", "authentik"} {
+		lt.op.IssuerPath(paths[kind])
+		id := lt.createKind(t, kind)
+		want := generic
+		if kind == "authentik" {
+			want = authentik
+		}
+		body := jsonBody(t, issuerFields(kind, lt.op.Issuer(), map[string]any{"test": true, "currentPassword": testAdminPassword}), false)
+		rec := lt.f.req(t, "POST", providerPath(id, "/credentials"), lt.session, body)
+		refusalSays(t, kind+" save and test", rec, want)
+		if savedIn(t, rec) != "" {
+			t.Fatalf("%s: the refusal names a save: %s", kind, rec.Body)
+		}
+		if p := lt.stored(t, id); p.HasPending || p.HasCredentials {
+			t.Fatalf("%s: a refused save and test stored details: %+v", kind, p)
+		}
+		noStart(t, kind+" save and test", lt.f)
+		lt.drop(t, id)
+	}
 }
 
 // An Authentik provider in its global Issuer mode reports the bare host as

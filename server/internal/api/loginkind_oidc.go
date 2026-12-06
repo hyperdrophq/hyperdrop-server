@@ -93,6 +93,9 @@ type oidcProfile struct {
 	// issuerAddress: it answers the address tidied to the kind's issuer or
 	// a 400 invalid refusal; nil: none.
 	issuer func(raw string) (string, error)
+	// example is the issuer address issuerAddress's refusals show; "":
+	// Okta's.
+	example string
 	// dottedClaim refuses a required claim whose name holds a dot with this
 	// sentence; "": such a name is taken.
 	dottedClaim string
@@ -115,9 +118,11 @@ func oidcProfiles() map[string]oidcProfile {
 		"okta":      {row: row("Okta", "Okta", dirPush)},
 		"oidc":      {row: row("", "", dirPush), labelRequired: true, claim: claimOptional},
 		"keycloak": {row: row("", "Keycloak", dirPush), labelRequired: true, claim: claimRequired, issuer: keycloakIssuer,
+			example: keycloakExample,
 			dottedClaim: "Keycloak nests a claim whose name has a dot, like realm_access.roles, and HyperDrop reads only a " +
 				"claim at the top of the ID token. Add a mapper whose token claim name has no dot, like groups."},
 		"authentik": {row: row("", "Authentik", dirPush), labelRequired: true, claim: claimOptional, issuer: authentikIssuer,
+			example:       authentikExample,
 			symmetricOnly: symmetricOnlyAuthentik, reported: authentikReported},
 	}
 }
@@ -139,11 +144,14 @@ func oidcKinds() map[string]loginKind {
 	return out
 }
 
-// keycloakRealmExample and authentikIssuerExample are the addresses the
-// refusals of a Keycloak and an Authentik issuer show.
+// The addresses a Keycloak and an Authentik login's refusals show.
 const (
-	keycloakRealmExample   = "Enter the realm's address, like https://sso.acme.example/realms/acme."
-	authentikIssuerExample = "Enter the application's issuer, like https://auth.acme.example/application/o/hyperdrop/."
+	keycloakExample  = "https://sso.acme.example/realms/acme"
+	authentikExample = "https://auth.acme.example/application/o/hyperdrop/"
+	// keycloakRealmExample and authentikIssuerExample are the sentences
+	// asking for them.
+	keycloakRealmExample   = "Enter the realm's address, like " + keycloakExample + "."
+	authentikIssuerExample = "Enter the application's issuer, like " + authentikExample + "."
 )
 
 // authentikShared are the slugs of Authentik's addresses under
@@ -151,41 +159,63 @@ const (
 var authentikShared = map[string]bool{"authorize": true, "token": true, "userinfo": true, "introspect": true,
 	"revoke": true, "device": true}
 
-// cutAfter answers raw cut at the end of the path segment that follows the
-// first run of the segments named in prefix, with no query or fragment, and
-// that segment; ok is false when raw is no URL or its path holds no such
-// run followed by a segment that is not empty.
-func cutAfter(raw string, prefix ...string) (cut, last string, ok bool) {
+// cutAfter answers raw, an address with a scheme and a host, cut at the end
+// of the path segment that follows the first run of segments named in
+// prefix, with no query or fragment, and the segments it keeps, each
+// decoded. Segments are split on the slashes raw spells as slashes and
+// compared decoded. ok is false when raw is no such address, its path holds
+// no such run followed by a segment that is not empty, or a segment it
+// would keep is "." or ".." or decodes to one holding a slash: cutting
+// there would name another path than raw does. The answer spells its path
+// in the one way url.URL.String writes it.
+func cutAfter(raw string, prefix ...string) (cut string, kept []string, ok bool) {
 	u, err := url.Parse(raw)
-	if err != nil {
-		return "", "", false
+	if err != nil || u.Scheme == "" || u.Host == "" || u.Opaque != "" {
+		return "", nil, false
 	}
-	segs := strings.Split(u.Path, "/")
+	escaped := strings.Split(u.EscapedPath(), "/")
+	segs := make([]string, len(escaped))
+	for i, e := range escaped {
+		if segs[i], err = url.PathUnescape(e); err != nil {
+			return "", nil, false
+		}
+	}
 	for i := 0; i+len(prefix) < len(segs); i++ {
-		if !slices.Equal(segs[i:i+len(prefix)], prefix) || segs[i+len(prefix)] == "" {
+		end := i + len(prefix) + 1
+		if !slices.Equal(segs[i:end-1], prefix) || segs[end-1] == "" {
 			continue
 		}
-		u.Path, u.RawPath = strings.Join(segs[:i+len(prefix)+1], "/"), ""
+		kept = segs[:end]
+		for _, seg := range kept {
+			if seg == "." || seg == ".." || strings.Contains(seg, "/") {
+				return "", nil, false
+			}
+		}
+		u.Path, u.RawPath = strings.Join(kept, "/"), ""
 		u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = "", false, "", ""
-		return u.String(), segs[i+len(prefix)], true
+		return u.String(), kept, true
 	}
-	return "", "", false
+	return "", nil, false
 }
 
 // keycloakIssuer is a Keycloak login's issuer rule: the realm's address,
 // what comes before /realms/ kept (the /auth prefix, a relative path) and
 // everything after the realm dropped (an account console, an endpoint, a
-// discovery address, a query, a fragment). The admin console's address,
-// an address naming no realm and the master realm are 400 invalid.
+// discovery address, a query, a fragment). The admin console's address
+// (a path holding /admin/ and /console, or /admin/realms/, the admin REST
+// API's), an address it cannot cut (cutAfter) and the master realm are 400
+// invalid.
 func keycloakIssuer(raw string) (string, error) {
 	if u, err := url.Parse(raw); err == nil && strings.Contains(u.Path, "/admin/") && strings.Contains(u.Path, "/console") {
 		return "", invalid("That is Keycloak's admin console. " + keycloakRealmExample)
 	}
-	cut, realm, ok := cutAfter(raw, "realms")
+	cut, kept, ok := cutAfter(raw, "realms")
 	switch {
 	case !ok:
 		return "", invalid(keycloakRealmExample)
-	case realm == "master":
+	case len(kept) >= 3 && kept[len(kept)-3] == "admin":
+		return "", invalid("That is Keycloak's admin console. " + keycloakRealmExample)
+	case kept[len(kept)-1] == "master":
 		return "", invalid("The master realm is for administering Keycloak. Enter the realm your company's people sign in to.")
 	}
 	return cut, nil
@@ -194,14 +224,15 @@ func keycloakIssuer(raw string) (string, error) {
 // authentikIssuer is an Authentik login's issuer rule: the application's
 // issuer without its trailing slash, which discovery gives back
 // (discoverIssuer), what comes before /application/o/ kept and everything
-// after the slug dropped. An address naming no slug, or one of the
-// addresses shared by every application (authentikShared), is 400 invalid.
+// after the slug dropped. An address it cannot cut (cutAfter), or one of
+// the addresses shared by every application (authentikShared), is 400
+// invalid.
 func authentikIssuer(raw string) (string, error) {
-	cut, slug, ok := cutAfter(raw, "application", "o")
+	cut, kept, ok := cutAfter(raw, "application", "o")
 	switch {
 	case !ok:
 		return "", invalid(authentikIssuerExample)
-	case authentikShared[slug]:
+	case authentikShared[kept[len(kept)-1]]:
 		return "", invalid("That address is the same for every Authentik application. " + authentikIssuerExample)
 	}
 	return cut, nil
@@ -290,7 +321,7 @@ func oidcShape(kind string, pr oidcProfile) func(h *handler, req *credentialsReq
 				}
 				raw = tidied
 			}
-			issuer, err := h.issuerAddress(raw)
+			issuer, err := h.issuerAddress(raw, pr.example)
 			if err != nil {
 				return err
 			}
@@ -345,8 +376,12 @@ func hasControl(s string) bool {
 // surrounding spaces and of a trailing discovery path or one trailing
 // slash. It must be an https:// address with a host and no user, query or
 // fragment; an http:// one is taken only on a development server
-// (Deployment.AllowPrivate). Any other is 400 invalid.
-func (h *handler) issuerAddress(raw string) (string, error) {
+// (Deployment.AllowPrivate). Any other is 400 invalid, its sentence showing
+// the address example ("" for Okta's, https://acme.okta.com).
+func (h *handler) issuerAddress(raw, example string) (string, error) {
+	if example == "" {
+		example = "https://acme.okta.com"
+	}
 	s := strings.TrimSpace(raw)
 	if t, ok := strings.CutSuffix(s, wellKnown); ok {
 		s = t
@@ -354,12 +389,12 @@ func (h *handler) issuerAddress(raw string) (string, error) {
 		s = strings.TrimSuffix(s, "/")
 	}
 	if s == "" || len(s) > setupValueMax {
-		return "", invalid("Enter the issuer address, like https://acme.okta.com.")
+		return "", invalid("Enter the issuer address, like " + example + ".")
 	}
 	u, err := url.Parse(s)
 	if err != nil || u.Host == "" || u.Opaque != "" || u.User != nil || u.RawQuery != "" || u.ForceQuery ||
 		u.Fragment != "" || strings.ContainsAny(s, "?# ") {
-		return "", invalid("Enter the issuer address as https:// and a host, like https://acme.okta.com, with no ? or #.")
+		return "", invalid("Enter the issuer address as https:// and a host, like " + example + ", with no ? or #.")
 	}
 	if u.Scheme != "https" && (u.Scheme != "http" || !h.dep.AllowPrivate) {
 		return "", invalid("The issuer address must start with https://.")
