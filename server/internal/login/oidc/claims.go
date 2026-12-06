@@ -53,8 +53,15 @@ func admit(kind string, c Config, claims map[string]any) (login.Identity, login.
 		tenant = tid
 	case "okta":
 		tenant = c.Issuer
-	case "oidc":
+	case "oidc", "authentik":
 		if c.RequiredClaim != "" && !hasValue(claims[c.RequiredClaim], c.RequiredValue) {
+			return login.Identity{}, login.ResultOtherTenant
+		}
+		tenant = c.Issuer
+	case "keycloak":
+		// A Keycloak realm lets every one of its people into every client, so the required claim is
+		// the only limit: a login without one admits nobody.
+		if c.RequiredClaim == "" || !hasValue(claims[c.RequiredClaim], c.RequiredValue) {
 			return login.Identity{}, login.ResultOtherTenant
 		}
 		tenant = c.Issuer

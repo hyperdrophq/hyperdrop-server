@@ -1,6 +1,6 @@
 // Package oidc is the company login over OpenID Connect: one implementation of login.Provider for
-// the four kinds of login that speak it ("google", "microsoft", "okta" and "oidc"), which differ
-// only in how an ID token names a person and admits them (admit).
+// the kinds of login that speak it ("google", "microsoft", "okta", "oidc", "keycloak" and
+// "authentik"), which differ only in how an ID token names a person and admits them (admit).
 package oidc
 
 import (
@@ -21,14 +21,15 @@ import (
 
 // Config is one OpenID Connect login.
 type Config struct {
-	// Kind is "google", "microsoft", "okta" or "oidc".
+	// Kind is "google", "microsoft", "okta", "oidc", "keycloak" or "authentik".
 	Kind                           string
 	Issuer, ClientID, ClientSecret string
 	// Tenants is what a sign-in without tenants of its own is held to: google, the domains;
-	// microsoft, the tenant id. Okta and oidc admit by their issuer.
+	// microsoft, the tenant id. Okta, oidc, keycloak and authentik admit by their issuer.
 	Tenants []string
-	// RequiredClaim and RequiredValue, for kind "oidc" only, name one claim value a token must
-	// carry; "" is none.
+	// RequiredClaim and RequiredValue, for kinds "oidc", "keycloak" and "authentik", name one
+	// top-level claim value a token must carry. "" is none for oidc and authentik; a keycloak
+	// login with none admits nobody.
 	RequiredClaim, RequiredValue string
 	// HTTP is the client every request to the provider goes through.
 	HTTP *http.Client

@@ -66,6 +66,47 @@ func TestAnIssuerUnderAPath(t *testing.T) {
 	}
 }
 
+// A fake whose issuer path ends in a slash names the issuer with it and
+// answers under the path without it, as an Authentik application does.
+func TestAnIssuerUnderAPathEndingInASlash(t *testing.T) {
+	f := oidctest.New(t)
+	f.IssuerPath("/application/o/hyperdrop/")
+	want := f.Base() + "/application/o/hyperdrop/"
+	if f.Issuer() != want {
+		t.Fatalf("issuer = %s, want %s", f.Issuer(), want)
+	}
+	client := f.HTTP()
+	resp, err := client.Get(f.Base() + "/.well-known/openid-configuration")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("discovery at the base = %d, want 404", resp.StatusCode)
+	}
+	resp, err = client.Get(f.Base() + "/application/o/hyperdrop/.well-known/openid-configuration")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	err = json.NewDecoder(resp.Body).Decode(&doc)
+	resp.Body.Close()
+	if err != nil || resp.StatusCode != http.StatusOK || doc["issuer"] != want ||
+		doc["token_endpoint"] != f.Base()+"/application/o/hyperdrop/token" {
+		t.Fatalf("discovery under the path = %d %v, %v", resp.StatusCode, doc, err)
+	}
+	for _, bad := range []string{"/", "/application/o/hyperdrop//"} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("IssuerPath(%q) did not panic", bad)
+				}
+			}()
+			f.IssuerPath(bad)
+		}()
+	}
+}
+
 // Served counts every request the fake's server is sent.
 func TestServedCountsEveryRequest(t *testing.T) {
 	f := oidctest.New(t)

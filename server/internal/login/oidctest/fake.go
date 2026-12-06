@@ -1,7 +1,7 @@
 // Package oidctest is a fake OpenID Connect issuer for tests and local runs: discovery, the
 // signing keys, the authorize step and the token endpoint, over an httptest.Server. Its paths sit
-// under one URL, which is also the issuer its ID tokens name: its base URL, or a path under it
-// (IssuerPath). New starts one on a loopback
+// under one URL, its base URL or a path under it (IssuerPath), which is also the issuer its ID
+// tokens name, with the trailing slash an issuer path may end in. New starts one on a loopback
 // port of its own; Serve starts one on a real listener, for a program that is not a test.
 package oidctest
 
@@ -193,13 +193,20 @@ func (f *Fake) Issuer() string {
 // Base is the fake's base URL, without the IssuerPath.
 func (f *Fake) Base() string { return f.base }
 
+// root is the path every endpoint answers under: the IssuerPath without its trailing slash. The
+// caller holds f.mu.
+func (f *Fake) root() string { return strings.TrimSuffix(f.path, "/") }
+
 // IssuerPath puts the fake's issuer at path under its base URL, as a provider that runs one
 // issuer per tenant does (Microsoft's <base>/<tenant id>/v2.0): every endpoint answers under the
 // path alone, the discovery document names addresses under it, and the ID tokens name it as their
-// issuer. path starts with a slash and does not end with one; "" puts the issuer back at the base.
+// issuer. path starts with a slash and may end in one, as an Authentik application's issuer
+// (<base>/application/o/<slug>/) does: Issuer, the discovery document's issuer and the ID tokens
+// then keep that slash, and every endpoint answers under the path without it. "" puts the issuer
+// back at the base; "/" and a path ending in two slashes panic.
 func (f *Fake) IssuerPath(path string) {
-	if path != "" && (!strings.HasPrefix(path, "/") || strings.HasSuffix(path, "/")) {
-		panic("oidctest: an issuer path starts with a slash and does not end with one: " + path)
+	if path != "" && (!strings.HasPrefix(path, "/") || path == "/" || strings.HasSuffix(path, "//")) {
+		panic("oidctest: an issuer path starts with a slash, is more than a slash and ends in at most one: " + path)
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -304,7 +311,10 @@ func (f *Fake) Authorize(t testing.TB, authURL string) url.Values {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(authURL, f.Issuer()+"/authorize?") {
+	f.mu.Lock()
+	at := f.base + f.root()
+	f.mu.Unlock()
+	if !strings.HasPrefix(authURL, at+"/authorize?") {
 		t.Fatalf("oidctest: not this fake's authorize address: %s", authURL)
 	}
 	out, err := f.approve(u.Query())
@@ -369,7 +379,7 @@ func (f *Fake) handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.served++
-		down, path := f.down, f.path
+		down, path := f.down, f.root()
 		f.mu.Unlock()
 		if _, pattern := f.control.Handler(r); pattern != "" {
 			f.control.ServeHTTP(w, r)
@@ -409,7 +419,8 @@ func random() string {
 func (f *Fake) discovery(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	issuer := f.discoveryIssuer
-	at := f.base + f.path
+	at := f.base + f.root()
+	own := f.base + f.path
 	algs := f.advertise
 	if len(algs) == 0 {
 		algs = []string{f.alg}
@@ -426,7 +437,7 @@ func (f *Fake) discovery(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Unlock()
 	if issuer == "" {
-		issuer = at
+		issuer = own
 	}
 	doc["issuer"] = issuer
 	doc["response_types_supported"] = []string{"code"}

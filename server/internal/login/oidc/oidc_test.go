@@ -452,3 +452,52 @@ func TestDiscoveryNamesEveryEndpoint(t *testing.T) {
 		t.Errorf("an issuer-only document: %v, want ErrIncomplete", err)
 	}
 }
+
+// An issuer whose address ends in a slash, as an Authentik application's
+// does, is discovered from the address without its slash and reported with
+// it, and a login built on the reported issuer signs a person in. The issuer
+// without its slash is another issuer: New refuses it as a mismatch, not as
+// an issuer that cannot be reached.
+func TestAnIssuerEndingInASlash(t *testing.T) {
+	f := oidctest.New(t)
+	f.IssuerPath("/application/o/hyperdrop/")
+	reported, err := oidc.Discover(context.Background(), f.HTTP(), strings.TrimSuffix(f.Issuer(), "/"))
+	if err != nil || reported != f.Issuer() {
+		t.Fatalf("Discover = %q, %v, want %q", reported, err, f.Issuer())
+	}
+	p := newProvider(t, f, oidc.Config{Kind: "authentik"})
+	f.NextSignIn(map[string]any{"sub": "ak-1"})
+	idn, res := signIn(t, p, f, start(nil))
+	if res != login.ResultOK || idn.Subject != "ak-1" || idn.Tenant != f.Issuer() {
+		t.Fatalf("sign-in = %+v %v", idn, res)
+	}
+	_, err = oidc.New(context.Background(), oidc.Config{Kind: "authentik", Issuer: strings.TrimSuffix(f.Issuer(), "/"),
+		ClientID: oidctest.ClientID, ClientSecret: oidctest.ClientSecret, HTTP: f.HTTP()})
+	if err == nil || errors.Is(err, login.ErrUnreachable) {
+		t.Fatalf("New with the issuer without its slash: %v, want a mismatch", err)
+	}
+}
+
+// A discovery document that lists only symmetric signing algorithms names a
+// provider signing ID tokens with the client secret, which a sign-in never
+// verifies: Discover refuses it with the issuer it reports. A list naming an
+// asymmetric algorithm, or the fake's own algorithm alone, is taken.
+func TestDiscoverRefusesSymmetricOnly(t *testing.T) {
+	for _, algs := range [][]string{{"HS256"}, {"HS256", "none"}} {
+		f := oidctest.New(t)
+		f.AdvertiseAlgs(algs...)
+		reported, err := oidc.Discover(context.Background(), f.HTTP(), f.Issuer())
+		if !errors.Is(err, oidc.ErrSymmetricOnly) || reported != f.Issuer() {
+			t.Errorf("%v: %q, %v, want ErrSymmetricOnly with %q", algs, reported, err, f.Issuer())
+		}
+	}
+	for _, algs := range [][]string{{"HS256", "RS256"}, {"ES256"}, nil} {
+		f := oidctest.New(t)
+		if algs != nil {
+			f.AdvertiseAlgs(algs...)
+		}
+		if reported, err := oidc.Discover(context.Background(), f.HTTP(), f.Issuer()); err != nil || reported != f.Issuer() {
+			t.Errorf("%v: %q, %v, want taken", algs, reported, err)
+		}
+	}
+}

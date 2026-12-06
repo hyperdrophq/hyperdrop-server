@@ -21,6 +21,8 @@ func FuzzClaims(f *testing.F) {
 		"microsoft": {Kind: "microsoft", Tenants: []string{"t"}},
 		"okta":      {Kind: "okta", Issuer: "https://acme.okta.com"},
 		"oidc":      {Kind: "oidc", Issuer: "https://idp", RequiredClaim: "groups", RequiredValue: "g"},
+		"keycloak":  {Kind: "keycloak", Issuer: "https://sso/realms/acme", RequiredClaim: "groups", RequiredValue: "/g"},
+		"authentik": {Kind: "authentik", Issuer: "https://auth/application/o/hd/"},
 	}
 	f.Fuzz(func(t *testing.T, body []byte) {
 		var claims map[string]any
@@ -32,6 +34,9 @@ func FuzzClaims(f *testing.F) {
 			if res == login.ResultOK && (idn.Subject == "" || len(idn.Subject) > 256) {
 				t.Fatalf("%s: ok with subject %q", kind, idn.Subject)
 			}
+			if res == login.ResultOK && c.RequiredClaim != "" && !hasValue(claims[c.RequiredClaim], c.RequiredValue) {
+				t.Fatalf("%s: ok without %s %q", kind, c.RequiredClaim, c.RequiredValue)
+			}
 		}
 	})
 }
@@ -41,6 +46,8 @@ func FuzzDiscover(f *testing.F) {
 	f.Add([]byte(`[]`))
 	f.Add([]byte(`{"issuer":5}`))
 	f.Add([]byte(``))
+	f.Add([]byte(`{"issuer":"x","id_token_signing_alg_values_supported":["HS256"]}`))
+	f.Add([]byte(`{"issuer":"x","id_token_signing_alg_values_supported":"RS256"}`))
 	f.Fuzz(func(t *testing.T, body []byte) {
 		parseDiscovery(body)
 	})

@@ -3,6 +3,7 @@ package oidc
 import (
 	"io"
 	"log"
+	"strings"
 	"testing"
 
 	"hyperdrop/server/internal/login"
@@ -61,5 +62,63 @@ func TestClaimTypes(t *testing.T) {
 	}
 	if _, res := admit("okta", Config{Issuer: "https://acme.okta.com"}, map[string]any{"sub": "u"}); res != login.ResultOK {
 		t.Errorf("okta: %v", res)
+	}
+}
+
+func TestKeycloakAndAuthentik(t *testing.T) {
+	quiet(t)
+	const realm = "https://sso.acme.test/realms/acme"
+	kc := Config{Kind: "keycloak", Issuer: realm, RequiredClaim: "groups", RequiredValue: "/hyperdrop-users"}
+	idn, res := admit("keycloak", kc, map[string]any{"sub": "kc-1", "groups": []any{"/other", "/hyperdrop-users"}})
+	if res != login.ResultOK || idn.Tenant != realm || idn.Subject != "kc-1" {
+		t.Errorf("keycloak, the full path in groups: %v %+v", res, idn)
+	}
+	if _, res := admit("keycloak", kc, map[string]any{"sub": "kc-1", "groups": []any{"hyperdrop-users"}}); res != login.ResultOtherTenant {
+		t.Errorf("keycloak, the name without its path: %v, want ResultOtherTenant", res)
+	}
+	if _, res := admit("keycloak", kc, map[string]any{"sub": "kc-1"}); res != login.ResultOtherTenant {
+		t.Errorf("keycloak, no groups: %v, want ResultOtherTenant", res)
+	}
+	roles := Config{Kind: "keycloak", Issuer: realm, RequiredClaim: "roles", RequiredValue: "hyperdrop-users"}
+	nested := map[string]any{"sub": "kc-1", "realm_access": map[string]any{"roles": []any{"hyperdrop-users"}}}
+	if _, res := admit("keycloak", roles, nested); res != login.ResultOtherTenant {
+		t.Errorf("keycloak, the role nested in realm_access: %v, want ResultOtherTenant", res)
+	}
+
+	const app = "https://auth.acme.test/application/o/hyperdrop/"
+	ak := Config{Kind: "authentik", Issuer: app}
+	for _, sub := range []string{"a", "hashed-0123456789abcdef", strings.Repeat("x", 256)} {
+		idn, res := admit("authentik", ak, map[string]any{"sub": sub})
+		if res != login.ResultOK || idn.Subject != sub || idn.Tenant != app {
+			t.Errorf("authentik with no claim, sub %q: %v %+v", sub, res, idn)
+		}
+	}
+	akg := Config{Kind: "authentik", Issuer: app, RequiredClaim: "groups", RequiredValue: "hyperdrop-users"}
+	if _, res := admit("authentik", akg, map[string]any{"sub": "a", "groups": []any{"hyperdrop-users"}}); res != login.ResultOK {
+		t.Errorf("authentik, the group present: %v", res)
+	}
+	if _, res := admit("authentik", akg, map[string]any{"sub": "a", "groups": []any{}}); res != login.ResultOtherTenant {
+		t.Errorf("authentik, no groups: %v, want ResultOtherTenant", res)
+	}
+
+	for kind, c := range map[string]Config{"keycloak": kc, "authentik": ak} {
+		claims := map[string]any{"sub": "s", "groups": []any{"/hyperdrop-users"}, "email": "ada@acme.test", "email_verified": false}
+		idn, res := admit(kind, c, claims)
+		if res != login.ResultOK || idn.Email != "ada@acme.test" {
+			t.Errorf("%s, email_verified false: %v %+v, want admitted with its email", kind, res, idn)
+		}
+	}
+}
+
+func TestAKeycloakLoginWithoutAClaimAdmitsNobody(t *testing.T) {
+	c := Config{Kind: "keycloak", Issuer: "https://sso.acme.test/realms/acme"}
+	for _, claims := range []map[string]any{
+		{"sub": "kc-1"},
+		{"sub": "kc-1", "groups": []any{"/hyperdrop-users"}},
+		{"sub": "kc-1", "": "x"},
+	} {
+		if _, res := admit("keycloak", c, claims); res != login.ResultOtherTenant {
+			t.Errorf("%v: %v, want ResultOtherTenant", claims, res)
+		}
 	}
 }
