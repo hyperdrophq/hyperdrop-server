@@ -61,10 +61,12 @@ set -eu
 cd /
 
 # The staging directory the client created 0700 and owns; everything it
-# uploaded lives here. This script deletes only the payload and the run wrapper
-# (which holds HYPERDROP_ADMIN_PASSWORD in cleartext); the CLIENT removes
-# STAGE_DIR itself, once it has read the log and exit files inside it. Removing
-# the directory here would delete the channel this run reports through.
+# uploaded lives here. This script deletes only the payload and the settings
+# file a sudo run reads (hyperdrop-run.env); the run wrapper, which holds
+# HYPERDROP_ADMIN_PASSWORD in cleartext, removes its own file before it starts
+# this script; the CLIENT removes STAGE_DIR itself, once it has read the log
+# and exit files inside it. Removing the directory here would delete the
+# channel this run reports through.
 STAGE_DIR=/tmp/hyperdrop-install
 BIN_GZ="$STAGE_DIR/hyperdrop-server.gz"
 # /usr/local/bin, NOT a lib dir: on SELinux systems a binary under
