@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -42,9 +43,10 @@ func runVerifyRelease(t *testing.T, base string, targets ...string) (int, string
 // that could not be reached, or that answered an error, says nothing about
 // it, and is reported as a failed fetch with a status of its own.
 func TestTheReleaseCheckTellsAFailedFetchFromAReleaseWithoutSignatures(t *testing.T) {
-	status := http.StatusNotFound
+	var status atomic.Int32
+	status.Store(http.StatusNotFound)
 	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "answer", status)
+		http.Error(w, "answer", int(status.Load()))
 	}))
 	defer site.Close()
 
@@ -53,7 +55,7 @@ func TestTheReleaseCheckTellsAFailedFetchFromAReleaseWithoutSignatures(t *testin
 		t.Errorf("a release with no signatures: exit %d, %q", code, stderr)
 	}
 
-	status = http.StatusInternalServerError
+	status.Store(http.StatusInternalServerError)
 	code, _, stderr = runVerifyRelease(t, site.URL, "linux-amd64")
 	if code != 3 || !strings.Contains(stderr, "could not fetch") || !strings.Contains(stderr, "500") ||
 		strings.Contains(stderr, "cannot be checked") {
