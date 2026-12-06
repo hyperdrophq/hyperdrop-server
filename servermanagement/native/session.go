@@ -8,16 +8,16 @@ import (
 	"strings"
 	"time"
 
-	"hyperdrop/core/api"
+	"hyperdrop/core/apibase"
 	"hyperdrop/servermanagement/flow"
 )
 
 // client is an API client for baseURL holding token, through the test seams.
-func (a *Actions) client(baseURL, token string) (*api.Client, error) {
+func (a *Actions) client(baseURL, token string) (*apibase.Client, error) {
 	if a.serverURL != nil {
 		baseURL = a.serverURL(baseURL)
 	}
-	c, err := api.New(baseURL, token)
+	c, err := apibase.New(baseURL, token)
 	if err != nil {
 		return nil, err
 	}
@@ -54,7 +54,7 @@ func (a *Actions) SignIn(ctx context.Context, server, user, password string) (fl
 // compatibleClient is a client for server once its version is one this
 // Server Management works with; anything else is refused before a password
 // is sent.
-func (a *Actions) compatibleClient(ctx context.Context, server string) (*api.Client, error) {
+func (a *Actions) compatibleClient(ctx context.Context, server string) (*apibase.Client, error) {
 	c, err := a.client(server, "")
 	if err != nil {
 		return nil, err
@@ -86,7 +86,7 @@ func (a *Actions) SignOut(ctx context.Context, in flow.Installed) error {
 }
 
 func (a *Actions) NameAvailable(ctx context.Context, name string) (flow.Availability, error) {
-	got, err := api.CheckName(ctx, a.NamesBase, name)
+	got, err := apibase.CheckName(ctx, a.NamesBase, name)
 	if err != nil {
 		return flow.Availability{}, err
 	}
@@ -117,9 +117,9 @@ func (a *Actions) ClaimName(ctx context.Context, name string, in flow.Installed,
 	info, err := c.ChooseDDNS(ctx, name, stepUp)
 	if err != nil {
 		switch {
-		case errors.Is(err, api.ErrTOTPRequired):
+		case errors.Is(err, apibase.ErrTOTPRequired):
 			return flow.Claim{}, &flow.CodedError{Code: "totp-required", Message: "Enter a new code from the authenticator app."}
-		case errors.Is(err, api.ErrTOTPInvalid):
+		case errors.Is(err, apibase.ErrTOTPInvalid):
 			return flow.Claim{}, &flow.CodedError{Code: "totp-invalid", Message: err.Error()}
 		case nameTaken(err):
 			return flow.Claim{Taken: true}, nil
@@ -130,7 +130,7 @@ func (a *Actions) ClaimName(ctx context.Context, name string, in flow.Installed,
 }
 
 // claimOf is a free-name answer as the flow's claim.
-func claimOf(info api.DDNSInfo) flow.Claim {
+func claimOf(info apibase.DDNSInfo) flow.Claim {
 	cl := flow.Claim{Configured: info.Configured, FQDN: info.FQDN}
 	if info.Enrollment != nil {
 		cl.ApprovalURL = info.Enrollment.ApprovalURL
@@ -146,7 +146,7 @@ func claimOf(info api.DDNSInfo) flow.Claim {
 // on the owner's approval (an approval link), or approved with its first
 // publication backing off (no link). The server finishes a pending claim on
 // its own, so either is a wait, not a claim to send.
-func claimInProgress(ctx context.Context, c *api.Client, name string) (flow.Claim, bool) {
+func claimInProgress(ctx context.Context, c *apibase.Client, name string) (flow.Claim, bool) {
 	info, err := c.GetDDNS(ctx)
 	if err != nil || info.Name == "" || info.Name != name {
 		return flow.Claim{}, false
@@ -161,21 +161,21 @@ func claimInProgress(ctx context.Context, c *api.Client, name string) (flow.Clai
 // typed: the server checks the code of an account with a second factor and
 // accepts any for one without, so a typed code is never dropped and asked
 // for again.
-func heldStepUp(ctx context.Context, c *api.Client, in flow.Installed, code string) (stepUp api.StepUp, needsCode bool) {
+func heldStepUp(ctx context.Context, c *apibase.Client, in flow.Installed, code string) (stepUp apibase.StepUp, needsCode bool) {
 	if in.Password == "" {
-		return api.StepUp{}, false
+		return apibase.StepUp{}, false
 	}
 	me, err := c.Me(ctx)
 	if err != nil {
-		return api.StepUp{CurrentPassword: in.Password, TOTP: code}, false
+		return apibase.StepUp{CurrentPassword: in.Password, TOTP: code}, false
 	}
 	if !me.TwoFactorEnabled {
-		return api.StepUp{CurrentPassword: in.Password}, false
+		return apibase.StepUp{CurrentPassword: in.Password}, false
 	}
 	if code == "" {
-		return api.StepUp{}, true
+		return apibase.StepUp{}, true
 	}
-	return api.StepUp{CurrentPassword: in.Password, TOTP: code}, false
+	return apibase.StepUp{CurrentPassword: in.Password, TOTP: code}, false
 }
 
 // nameTaken reports a claim refused because somebody else holds the name:
@@ -183,7 +183,7 @@ func heldStepUp(ctx context.Context, c *api.Client, in flow.Installed, code stri
 // server answers that refusal with, which carries no code of its own (a
 // coded 409, such as name-permanent, is another refusal).
 func nameTaken(err error) bool {
-	var he *api.HTTPError
+	var he *apibase.HTTPError
 	if !errors.As(err, &he) {
 		return false
 	}
@@ -195,10 +195,10 @@ func nameTaken(err error) bool {
 // for the authenticator code when the account already has a second factor
 // (a reinstall that reset an existing admin); the wait restarts after each
 // code.
-func (a *Actions) login(ctx context.Context, baseURL, user, password string, ask func(flow.Question) flow.Answer) (string, api.Me, error) {
+func (a *Actions) login(ctx context.Context, baseURL, user, password string, ask func(flow.Question) flow.Answer) (string, apibase.Me, error) {
 	c, err := a.client(baseURL, "")
 	if err != nil {
-		return "", api.Me{}, err
+		return "", apibase.Me{}, err
 	}
 	code := ""
 	started := time.Now()
@@ -207,24 +207,24 @@ func (a *Actions) login(ctx context.Context, baseURL, user, password string, ask
 		switch {
 		case err == nil:
 			return token, me, nil
-		case errors.Is(err, api.ErrTOTPRequired), errors.Is(err, api.ErrTOTPInvalid):
+		case errors.Is(err, apibase.ErrTOTPRequired), errors.Is(err, apibase.ErrTOTPInvalid):
 			digits, ok := strings.CutPrefix(string(ask(flow.Question{Kind: "totp", Retry: code != "", Account: user})), "code:")
 			if !ok {
-				return "", api.Me{}, &flow.CodedError{Code: "totp-cancelled", Message: "signing in to the new server was cancelled at the authenticator code"}
+				return "", apibase.Me{}, &flow.CodedError{Code: "totp-cancelled", Message: "signing in to the new server was cancelled at the authenticator code"}
 			}
 			code = digits
 			started = time.Now()
 			continue
-		case errors.Is(err, api.ErrBadCredentials):
-			return "", api.Me{}, &flow.CodedError{Code: "admin-password-mismatch",
+		case errors.Is(err, apibase.ErrBadCredentials):
+			return "", apibase.Me{}, &flow.CodedError{Code: "admin-password-mismatch",
 				Message: "the server kept its existing admin account and its password does not match this install; run the install again and choose to set a new admin password"}
 		}
 		if time.Since(started) >= a.CertWait {
-			return "", api.Me{}, errors.New("signing in to the new server failed: " + err.Error())
+			return "", apibase.Me{}, errors.New("signing in to the new server failed: " + err.Error())
 		}
 		select {
 		case <-ctx.Done():
-			return "", api.Me{}, ctx.Err()
+			return "", apibase.Me{}, ctx.Err()
 		case <-time.After(a.LoginPause):
 		}
 	}

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"hyperdrop/core/api"
+	"hyperdrop/core/compatwindow"
 	"hyperdrop/core/provision"
 	"hyperdrop/servermanagement/flow"
 )
@@ -129,8 +129,8 @@ func TestResetAndUninstallNumberTheirSteps(t *testing.T) {
 
 func TestNewSetsTheDownloadFloorToTheContractVersion(t *testing.T) {
 	a := New(t.TempDir(), t.TempDir(), 9)
-	if a.Downloads.Floor != api.ExpectedServerVersion {
-		t.Fatalf("Floor = %q, want %q", a.Downloads.Floor, api.ExpectedServerVersion)
+	if a.Downloads.Floor != compatwindow.Contract {
+		t.Fatalf("Floor = %q, want %q", a.Downloads.Floor, compatwindow.Contract)
 	}
 }
 

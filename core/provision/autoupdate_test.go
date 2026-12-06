@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"hyperdrop/core/api"
+	"hyperdrop/core/compatwindow"
 	"hyperdrop/core/releasemanifest"
 )
 
@@ -99,8 +99,8 @@ func TestAutoUpdateCarriesWhyAServerCannotUpdateItself(t *testing.T) {
 // Server Management refuses every server older than AutoUpdateSince over SSH,
 // so it is never above the server this tree releases.
 func TestAutoUpdateSinceIsNoNewerThanTheReleasedServer(t *testing.T) {
-	if releasemanifest.Less(api.ExpectedServerVersion, AutoUpdateSince) {
-		t.Fatalf("AutoUpdateSince %s is above the server this tree releases, %s", AutoUpdateSince, api.ExpectedServerVersion)
+	if releasemanifest.Less(compatwindow.Contract, AutoUpdateSince) {
+		t.Fatalf("AutoUpdateSince %s is above the server this tree releases, %s", AutoUpdateSince, compatwindow.Contract)
 	}
 }
 

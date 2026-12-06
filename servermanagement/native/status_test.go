@@ -10,7 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"hyperdrop/core/api"
+	"hyperdrop/core/apibase"
+	"hyperdrop/core/compatwindow"
 	"hyperdrop/core/provision"
 	"hyperdrop/servermanagement/flow"
 	"hyperdrop/servermanagement/servers"
@@ -18,11 +19,11 @@ import (
 
 func TestIdentityAnswersOnlineWhenTheIdentityMatches(t *testing.T) {
 	a := New(t.TempDir(), t.TempDir(), 9)
-	a.Health = func(_ context.Context, u string) (api.HealthInfo, error) {
+	a.Health = func(_ context.Context, u string) (apibase.HealthInfo, error) {
 		if u != "https://203.0.113.9" {
 			t.Errorf("probed %q, want the row's IPv4 host", u)
 		}
-		return api.HealthInfo{Version: "4.2.0", ServerID: "sid"}, nil
+		return apibase.HealthInfo{Version: "4.2.0", ServerID: "sid"}, nil
 	}
 	got := a.Identity(context.Background(), servers.Row{Host: "203.0.113.9", ServerID: "sid"})
 	if got.State != "online" || got.Version != "4.2.0" || got.Latest != "" {
@@ -34,9 +35,9 @@ func TestIdentityAnswersUnreachableWhenNothingAnswers(t *testing.T) {
 	a := New(t.TempDir(), t.TempDir(), 9)
 	a.ProbeWait = 20 * time.Millisecond
 	a.Downloads.Base = "http://127.0.0.1:1/"
-	a.Health = func(ctx context.Context, u string) (api.HealthInfo, error) {
+	a.Health = func(ctx context.Context, u string) (apibase.HealthInfo, error) {
 		<-ctx.Done()
-		return api.HealthInfo{}, ctx.Err()
+		return apibase.HealthInfo{}, ctx.Err()
 	}
 	got := a.Identity(context.Background(), servers.Row{Host: "203.0.113.9", ServerID: "sid"})
 	if got.State != "unreachable" || got.Version != "" || got.Latest != "" {
@@ -47,8 +48,8 @@ func TestIdentityAnswersUnreachableWhenNothingAnswers(t *testing.T) {
 func TestIdentityAnswersChangedWhenTheIdentityDiffers(t *testing.T) {
 	a := New(t.TempDir(), t.TempDir(), 9)
 	a.Downloads.Base = "http://127.0.0.1:1/"
-	a.Health = func(context.Context, string) (api.HealthInfo, error) {
-		return api.HealthInfo{Version: "4.2.0", ServerID: "new-sid"}, nil
+	a.Health = func(context.Context, string) (apibase.HealthInfo, error) {
+		return apibase.HealthInfo{Version: "4.2.0", ServerID: "new-sid"}, nil
 	}
 	got := a.Identity(context.Background(), servers.Row{Host: "203.0.113.9", ServerID: "old-sid"})
 	if got.State != "changed" || got.Version != "4.2.0" || got.ServerID != "new-sid" {
@@ -63,8 +64,8 @@ func TestIdentityAnswersChangedWhenTheIdentityDiffers(t *testing.T) {
 func TestIdentityAnswersOnlineWhenTheRowHasNoRecordedIdentityYet(t *testing.T) {
 	a := New(t.TempDir(), t.TempDir(), 9)
 	a.Downloads.Base = "http://127.0.0.1:1/"
-	a.Health = func(context.Context, string) (api.HealthInfo, error) {
-		return api.HealthInfo{Version: "4.2.0", ServerID: "sid"}, nil
+	a.Health = func(context.Context, string) (apibase.HealthInfo, error) {
+		return apibase.HealthInfo{Version: "4.2.0", ServerID: "sid"}, nil
 	}
 	got := a.Identity(context.Background(), servers.Row{Host: "203.0.113.9", ServerID: ""})
 	if got.State != "online" || got.Version != "4.2.0" {
@@ -79,9 +80,9 @@ func TestIdentityProbesTheDomainForANamedHost(t *testing.T) {
 	a := New(t.TempDir(), t.TempDir(), 9)
 	a.Downloads.Base = "http://127.0.0.1:1/"
 	var probed string
-	a.Health = func(_ context.Context, u string) (api.HealthInfo, error) {
+	a.Health = func(_ context.Context, u string) (apibase.HealthInfo, error) {
 		probed = u
-		return api.HealthInfo{Version: "4.2.0"}, nil
+		return apibase.HealthInfo{Version: "4.2.0"}, nil
 	}
 	a.Identity(context.Background(), servers.Row{Host: "box.example.com", Domain: "share.example.com"})
 	if probed != "https://share.example.com" {
@@ -106,10 +107,10 @@ func manifestServer(t *testing.T, body string) *httptest.Server {
 
 func TestLatestReleaseNamesTheNewestRelease(t *testing.T) {
 	a := New(t.TempDir(), t.TempDir(), 9)
-	site := manifestServer(t, `{"releases":[{"version":"`+api.ExpectedServerVersion+`","minServerManagementBuild":9,"linux":{"amd64":{"length":1,"sha256":"x"}}}]}`)
+	site := manifestServer(t, `{"releases":[{"version":"`+compatwindow.Contract+`","minServerManagementBuild":9,"linux":{"amd64":{"length":1,"sha256":"x"}}}]}`)
 	a.Downloads.Base = site.URL + "/"
 	a.Downloads.HTTP = site.Client()
-	if got := a.LatestRelease(context.Background()); got != api.ExpectedServerVersion {
+	if got := a.LatestRelease(context.Background()); got != compatwindow.Contract {
 		t.Fatalf("got %q", got)
 	}
 }
@@ -152,8 +153,8 @@ func TestIdentityNeverLooksUpTheLatestRelease(t *testing.T) {
 	a := New(t.TempDir(), t.TempDir(), 9)
 	rt := &countingTransport{}
 	a.Downloads.HTTP = &http.Client{Transport: rt}
-	a.Health = func(context.Context, string) (api.HealthInfo, error) {
-		return api.HealthInfo{Version: "4.2.0", ServerID: "sid"}, nil
+	a.Health = func(context.Context, string) (apibase.HealthInfo, error) {
+		return apibase.HealthInfo{Version: "4.2.0", ServerID: "sid"}, nil
 	}
 	got := a.Identity(context.Background(), servers.Row{Host: "203.0.113.9", ServerID: "sid"})
 	if got.State != "online" || got.Latest != "" || rt.n != 0 {
@@ -165,11 +166,11 @@ func TestAddExistingAddsARowWithTheProbedIdentity(t *testing.T) {
 	d := &dialer{s: &session{}}
 	a := withDialer(t, d)
 	a.Downloads.Base = "http://127.0.0.1:1/"
-	a.Health = func(_ context.Context, u string) (api.HealthInfo, error) {
+	a.Health = func(_ context.Context, u string) (apibase.HealthInfo, error) {
 		if u != "https://203.0.113.9" {
 			t.Errorf("probed %q", u)
 		}
-		return api.HealthInfo{Version: "4.2.0", ServerID: "sid", Domain: "share.example.com"}, nil
+		return apibase.HealthInfo{Version: "4.2.0", ServerID: "sid", Domain: "share.example.com"}, nil
 	}
 	row, err := a.AddExisting(context.Background(), flow.ConnectForm{Host: "203.0.113.9", Port: 22, User: "root", Auth: "agent"})
 	if err != nil {
@@ -189,9 +190,9 @@ func TestAddExistingAddsARowEvenWhenUnreachable(t *testing.T) {
 	a := withDialer(t, d)
 	a.ProbeWait = 20 * time.Millisecond
 	a.Downloads.Base = "http://127.0.0.1:1/"
-	a.Health = func(ctx context.Context, u string) (api.HealthInfo, error) {
+	a.Health = func(ctx context.Context, u string) (apibase.HealthInfo, error) {
 		<-ctx.Done()
-		return api.HealthInfo{}, ctx.Err()
+		return apibase.HealthInfo{}, ctx.Err()
 	}
 	row, err := a.AddExisting(context.Background(), flow.ConnectForm{Host: "203.0.113.9", Port: 22, User: "root", Auth: "agent"})
 	if err != nil || row.State != "added" || row.ServerID != "" || row.Version != "" {
@@ -214,8 +215,8 @@ func TestAddExistingWritesNoSecret(t *testing.T) {
 	d := &dialer{s: &session{}}
 	a := withDialer(t, d)
 	a.Downloads.Base = "http://127.0.0.1:1/"
-	a.Health = func(context.Context, string) (api.HealthInfo, error) {
-		return api.HealthInfo{}, context.DeadlineExceeded
+	a.Health = func(context.Context, string) (apibase.HealthInfo, error) {
+		return apibase.HealthInfo{}, context.DeadlineExceeded
 	}
 	f := flow.ConnectForm{Host: "203.0.113.9", Port: 22, User: "root", Auth: "password", Password: "s3cr3t-password", KeyPassphrase: "s3cr3t-phrase"}
 	if _, err := a.AddExisting(context.Background(), f); err != nil {
@@ -240,12 +241,12 @@ func TestAddExistingKeepsAListedRowsIdentity(t *testing.T) {
 	a := withDialer(t, d)
 	a.ProbeWait = 20 * time.Millisecond
 	a.Downloads.Base = "http://127.0.0.1:1/"
-	a.Health = func(ctx context.Context, u string) (api.HealthInfo, error) {
+	a.Health = func(ctx context.Context, u string) (apibase.HealthInfo, error) {
 		if u == "https://198.51.100.4" {
-			return api.HealthInfo{Version: "4.2.1", ServerID: "new"}, nil
+			return apibase.HealthInfo{Version: "4.2.1", ServerID: "new"}, nil
 		}
 		<-ctx.Done()
-		return api.HealthInfo{}, ctx.Err()
+		return apibase.HealthInfo{}, ctx.Err()
 	}
 	installedOn := time.Date(2026, time.September, 3, 9, 0, 0, 0, time.UTC)
 	addedOn := time.Date(2026, time.September, 12, 9, 0, 0, 0, time.UTC)

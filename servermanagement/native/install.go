@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"hyperdrop/core/api"
+	"hyperdrop/core/apibase"
 	"hyperdrop/core/dnssetup"
 	"hyperdrop/core/provision"
 	"hyperdrop/core/randpass"
@@ -214,11 +214,11 @@ func addressError(v provision.AddressVerdict, host string) error {
 // probe reads the /api/health of baseURL within ProbeWait; ok is false when
 // it did not answer in time or is not a HyperDrop server. A probe that
 // ignores its context is abandoned rather than waited for.
-func (a *Actions) probe(ctx context.Context, baseURL string) (api.HealthInfo, bool) {
+func (a *Actions) probe(ctx context.Context, baseURL string) (apibase.HealthInfo, bool) {
 	pctx, cancel := context.WithTimeout(ctx, a.ProbeWait)
 	defer cancel()
 	type result struct {
-		h   api.HealthInfo
+		h   apibase.HealthInfo
 		err error
 	}
 	ch := make(chan result, 1)
@@ -230,7 +230,7 @@ func (a *Actions) probe(ctx context.Context, baseURL string) (api.HealthInfo, bo
 	case r := <-ch:
 		return r.h, r.err == nil
 	case <-pctx.Done():
-		return api.HealthInfo{}, false
+		return apibase.HealthInfo{}, false
 	}
 }
 

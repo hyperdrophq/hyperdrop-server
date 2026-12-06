@@ -12,7 +12,8 @@ import (
 	"sync"
 	"time"
 
-	"hyperdrop/core/api"
+	"hyperdrop/core/apibase"
+	"hyperdrop/core/compatwindow"
 	"hyperdrop/core/dnssetup"
 	"hyperdrop/core/joincode"
 	"hyperdrop/core/provision"
@@ -41,7 +42,7 @@ type Actions struct {
 	// so does the wait for the domain's. DNSWait bounds the wait for DNS.
 	LoginPause, CertWait, DNSWait time.Duration
 	// Health reads a server's /api/health.
-	Health func(ctx context.Context, baseURL string) (api.HealthInfo, error)
+	Health func(ctx context.Context, baseURL string) (apibase.HealthInfo, error)
 	// ProbeWait bounds the downgrade guard's probe of the box before an
 	// install; a box that has not answered by then is installed onto.
 	ProbeWait time.Duration
@@ -65,15 +66,15 @@ func New(configDir, home string, build int) *Actions {
 	a := &Actions{
 		ConfigDir: configDir, Home: home, Getenv: os.Getenv,
 		Dial:       func(hk *provision.HostKeys) provision.Dialer { return provision.SSHDialer{HostKeys: hk} },
-		Downloads:  serverdl.Source{HTTP: &http.Client{Timeout: 5 * time.Minute}, Base: serverdl.DefaultBase, Build: build, Keys: serversig.TrustedKeys, Floor: api.ExpectedServerVersion},
-		NamesBase:  api.NamesBaseURL,
+		Downloads:  serverdl.Source{HTTP: &http.Client{Timeout: 5 * time.Minute}, Base: serverdl.DefaultBase, Build: build, Keys: serversig.TrustedKeys, Floor: compatwindow.Contract},
+		NamesBase:  apibase.NamesBaseURL,
 		Waiter:     &dnssetup.Waiter{},
 		Servers:    servers.Store{Path: filepath.Join(configDir, "servers.json")},
 		LoginPause: 5 * time.Second, CertWait: 5 * time.Minute, DNSWait: 15 * time.Minute, ProbeWait: 10 * time.Second,
-		Health: func(ctx context.Context, baseURL string) (api.HealthInfo, error) {
-			c, err := api.New(baseURL, "")
+		Health: func(ctx context.Context, baseURL string) (apibase.HealthInfo, error) {
+			c, err := apibase.New(baseURL, "")
 			if err != nil {
-				return api.HealthInfo{}, err
+				return apibase.HealthInfo{}, err
 			}
 			return c.Health(ctx)
 		},
@@ -111,7 +112,7 @@ func (a *Actions) forgetRow(onEvent func(flow.Event), host string, port int) {
 }
 
 func (a *Actions) PublicIP(ctx context.Context) (string, error) {
-	got, err := api.DetectPublicIP(ctx, a.NamesBase)
+	got, err := apibase.DetectPublicIP(ctx, a.NamesBase)
 	return got.IP, err
 }
 

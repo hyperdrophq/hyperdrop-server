@@ -8,7 +8,7 @@ import (
 	"net/url"
 	"strings"
 
-	"hyperdrop/core/api"
+	"hyperdrop/core/apibase"
 	"hyperdrop/core/provision"
 	"hyperdrop/servermanagement/flow"
 )
@@ -39,10 +39,10 @@ func (a *Actions) AdminSignIn(ctx context.Context, server, expectServerID, user,
 	}
 	token, me, err := c.Login(ctx, user, password, "Server Management", code)
 	switch {
-	case errors.Is(err, api.ErrTOTPRequired):
+	case errors.Is(err, apibase.ErrTOTPRequired):
 		return flow.Installed{}, &flow.CodedError{Code: "totp-required",
 			Message: "This account has two-factor turned on: enter the code from its authenticator app."}
-	case errors.Is(err, api.ErrTOTPInvalid):
+	case errors.Is(err, apibase.ErrTOTPInvalid):
 		return flow.Installed{}, &flow.CodedError{Code: "totp-invalid", Message: err.Error()}
 	case err != nil:
 		return flow.Installed{}, &flow.CodedError{Message: err.Error()}
@@ -84,14 +84,14 @@ func (a *Actions) AutoUpdateAsAdmin(ctx context.Context, in flow.Installed, set 
 	if err != nil {
 		return flow.AutoUpdateState{}, err
 	}
-	var s api.ServerSettings
+	var s apibase.ServerSettings
 	if set != nil {
 		s, err = c.SetAutoUpdate(ctx, *set, stepUpFor(in, code))
 	} else {
 		s, err = c.ServerSettings(ctx)
 	}
 	if err != nil {
-		var he *api.HTTPError
+		var he *apibase.HTTPError
 		if errors.As(err, &he) && he.Code == "self-update-unavailable" {
 			return flow.AutoUpdateState{Unavailable: unavailableText(he.Message)}, nil
 		}
@@ -99,9 +99,9 @@ func (a *Actions) AutoUpdateAsAdmin(ctx context.Context, in flow.Installed, set 
 			return flow.AutoUpdateState{}, &flow.CodedError{Code: he.Code, Message: he.Message}
 		}
 		switch {
-		case errors.Is(err, api.ErrTOTPRequired):
+		case errors.Is(err, apibase.ErrTOTPRequired):
 			return flow.AutoUpdateState{}, &flow.CodedError{Code: "totp-required", Message: "Enter a new code from the authenticator app."}
-		case errors.Is(err, api.ErrTOTPInvalid):
+		case errors.Is(err, apibase.ErrTOTPInvalid):
 			return flow.AutoUpdateState{}, &flow.CodedError{Code: "totp-invalid", Message: err.Error()}
 		}
 		return flow.AutoUpdateState{}, &flow.CodedError{Message: err.Error()}
@@ -120,8 +120,8 @@ func (a *Actions) AutoUpdateAsAdmin(ctx context.Context, in flow.Installed, set 
 // administrator: the password the run holds and code, the fresh authenticator
 // code of an account with a second factor (empty without one). The server
 // verifies what it is sent.
-func stepUpFor(in flow.Installed, code string) api.StepUp {
-	return api.StepUp{CurrentPassword: in.Password, TOTP: code}
+func stepUpFor(in flow.Installed, code string) apibase.StepUp {
+	return apibase.StepUp{CurrentPassword: in.Password, TOTP: code}
 }
 
 // unavailableText is the server's reason as a sentence.

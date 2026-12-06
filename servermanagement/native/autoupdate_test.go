@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"hyperdrop/core/api"
+	"hyperdrop/core/compatwindow"
 	"hyperdrop/core/provision"
 	"hyperdrop/servermanagement/flow"
 	"hyperdrop/servermanagement/servers"
@@ -43,7 +43,7 @@ func (s *settingsServer) healthVersion() string {
 	if s.version != "" {
 		return s.version
 	}
-	return api.ExpectedServerVersion
+	return compatwindow.Contract
 }
 
 func (s *settingsServer) start(t *testing.T, a *Actions) {

@@ -11,17 +11,17 @@ import (
 	"net/netip"
 	"strings"
 
-	"hyperdrop/core/api"
+	"hyperdrop/core/apibase"
 )
 
 // FileRelHost is the RELATIVE record host for the file origin: "files" for
-// the apex, else "files." prefixed onto the links host. api.ShareHost owns
+// the apex, else "files." prefixed onto the links host. apibase.ShareHost owns
 // the label; this owns the relative-name arithmetic ("@" is not a label).
 func FileRelHost(host string) string {
 	if host == "@" || host == "" {
-		return strings.TrimSuffix(api.FileOriginLabel, ".")
+		return strings.TrimSuffix(apibase.FileOriginLabel, ".")
 	}
-	return api.ShareHost(host)
+	return apibase.ShareHost(host)
 }
 
 // FQDNs returns the two absolute names (no trailing dot) a domain needs, in
@@ -32,7 +32,7 @@ func FQDNs(zone, host string) (links, file string) {
 	if host != "@" && host != "" {
 		links = host + "." + base
 	}
-	return links, api.ShareHost(links)
+	return links, apibase.ShareHost(links)
 }
 
 // Record is one of the two A records a domain needs, in both the spelling a

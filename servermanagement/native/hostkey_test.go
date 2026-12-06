@@ -14,7 +14,8 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"hyperdrop/core/api"
+	"hyperdrop/core/apibase"
+	"hyperdrop/core/compatwindow"
 	"hyperdrop/core/provision"
 	"hyperdrop/servermanagement/flow"
 	"hyperdrop/servermanagement/servers"
@@ -146,7 +147,7 @@ func TestEveryDialOfAListedRowPinsTheRowsHostKey(t *testing.T) {
 		})
 	}
 
-	w, k := newWorld(t, api.ExpectedServerVersion)
+	w, k := newWorld(t, compatwindow.Contract)
 	d := &keyDialer{key: other, s: &session{lines: []string{"HYPERDROP-DONE"}}}
 	a := w.actions(t, &dialer{}, k)
 	a.Dial = func(hk *provision.HostKeys) provision.Dialer { d.hk = hk; return d }
@@ -266,8 +267,8 @@ func TestTheHostKeyFileIsTheConfigDirectorys(t *testing.T) {
 // AddExisting records only what the SSH check learned.
 func quietHealth(a *Actions) {
 	a.Downloads.Base = "http://127.0.0.1:1/"
-	a.Health = func(context.Context, string) (api.HealthInfo, error) {
-		return api.HealthInfo{}, context.DeadlineExceeded
+	a.Health = func(context.Context, string) (apibase.HealthInfo, error) {
+		return apibase.HealthInfo{}, context.DeadlineExceeded
 	}
 }
 

@@ -23,7 +23,8 @@ import (
 	"testing"
 	"time"
 
-	"hyperdrop/core/api"
+	"hyperdrop/core/apibase"
+	"hyperdrop/core/compatwindow"
 	"hyperdrop/core/dnssetup"
 	"hyperdrop/core/provision"
 	"hyperdrop/core/serversig"
@@ -118,7 +119,7 @@ func newWorld(t *testing.T, version string) (*world, ed25519.PrivateKey) {
 			v := w.health
 			w.mu.Unlock()
 			if v == "" {
-				v = api.ExpectedServerVersion
+				v = compatwindow.Contract
 			}
 			rw.Write([]byte(`{"status":"ok","version":"` + v + `","serverID":"sid"}`))
 		case r.Method == "GET" && r.URL.Path == "/api/me":
@@ -177,8 +178,8 @@ func (w *world) actions(t *testing.T, d *dialer, k ed25519.PrivateKey) *Actions 
 	a.Waiter = &dnssetup.Waiter{Interval: time.Millisecond, LookupNetIP: func(context.Context, string, string) ([]netip.Addr, error) {
 		return []netip.Addr{netip.MustParseAddr("203.0.113.9")}, nil
 	}}
-	a.Health = func(context.Context, string) (api.HealthInfo, error) {
-		return api.HealthInfo{}, fmt.Errorf("no server yet")
+	a.Health = func(context.Context, string) (apibase.HealthInfo, error) {
+		return apibase.HealthInfo{}, fmt.Errorf("no server yet")
 	}
 	a.serverURL = func(base string) string {
 		w.mu.Lock()
@@ -200,7 +201,7 @@ func noQuestions(t *testing.T) func(flow.Question) flow.Answer {
 }
 
 func TestProvisionInstallsTheDownloadedServerAndSignsIn(t *testing.T) {
-	w, k := newWorld(t, api.ExpectedServerVersion)
+	w, k := newWorld(t, compatwindow.Contract)
 	d := &dialer{s: &session{lines: []string{"HYPERDROP-STEP:1:preflight", "HYPERDROP-DONE"}}}
 	a := w.actions(t, d, k)
 	var events []flow.Event
@@ -233,7 +234,7 @@ func TestProvisionInstallsTheDownloadedServerAndSignsIn(t *testing.T) {
 // session token once it signs in, on the context's secret note, so a job
 // hides both from its public state from then on.
 func TestProvisionNotesTheAdminPasswordAndTheToken(t *testing.T) {
-	w, k := newWorld(t, api.ExpectedServerVersion)
+	w, k := newWorld(t, compatwindow.Contract)
 	d := &dialer{s: &session{lines: []string{"HYPERDROP-DONE"}}}
 	a := w.actions(t, d, k)
 	var notes []string
@@ -257,23 +258,23 @@ func TestProvisionNotesTheAdminPasswordAndTheToken(t *testing.T) {
 }
 
 func TestProvisionReportsTheInstalledServersIdentity(t *testing.T) {
-	w, k := newWorld(t, api.ExpectedServerVersion)
+	w, k := newWorld(t, compatwindow.Contract)
 	d := &dialer{s: &session{lines: []string{"HYPERDROP-DONE"}}}
 	a := w.actions(t, d, k)
-	a.Health = func(_ context.Context, u string) (api.HealthInfo, error) {
+	a.Health = func(_ context.Context, u string) (apibase.HealthInfo, error) {
 		if u == "https://203.0.113.9" {
-			return api.HealthInfo{Version: api.ExpectedServerVersion, ServerID: "abc123"}, nil
+			return apibase.HealthInfo{Version: compatwindow.Contract, ServerID: "abc123"}, nil
 		}
-		return api.HealthInfo{}, fmt.Errorf("no server yet")
+		return apibase.HealthInfo{}, fmt.Errorf("no server yet")
 	}
 	got, err := a.Provision(context.Background(), installForm(), func(flow.Event) {}, noQuestions(t))
-	if err != nil || got.ServerID != "abc123" || got.Version != api.ExpectedServerVersion {
+	if err != nil || got.ServerID != "abc123" || got.Version != compatwindow.Contract {
 		t.Fatalf("installed %+v, %v", got, err)
 	}
 }
 
 func TestProvisionFailsBeforeDialingWhenTheManifestIsUnreachable(t *testing.T) {
-	w, k := newWorld(t, api.ExpectedServerVersion)
+	w, k := newWorld(t, compatwindow.Contract)
 	d := &dialer{s: &session{}}
 	a := w.actions(t, d, k)
 	a.Downloads.Base = "http://127.0.0.1:1/"
@@ -284,7 +285,7 @@ func TestProvisionFailsBeforeDialingWhenTheManifestIsUnreachable(t *testing.T) {
 }
 
 func TestProvisionRefusesWithoutADomainBeforeDialing(t *testing.T) {
-	w, k := newWorld(t, api.ExpectedServerVersion)
+	w, k := newWorld(t, compatwindow.Contract)
 	d := &dialer{s: &session{}}
 	f := installForm()
 	f.Domain = ""
@@ -296,7 +297,7 @@ func TestProvisionRefusesWithoutADomainBeforeDialing(t *testing.T) {
 }
 
 func TestProvisionRefusesAHostNameBeforeDialing(t *testing.T) {
-	w, k := newWorld(t, api.ExpectedServerVersion)
+	w, k := newWorld(t, compatwindow.Contract)
 	d := &dialer{s: &session{}}
 	f := installForm()
 	f.Host = "box.example.com"
@@ -309,11 +310,11 @@ func TestProvisionRefusesAHostNameBeforeDialing(t *testing.T) {
 }
 
 func TestProvisionRefusesToDowngradeARunningServer(t *testing.T) {
-	w, k := newWorld(t, api.ExpectedServerVersion)
+	w, k := newWorld(t, compatwindow.Contract)
 	d := &dialer{s: &session{}}
 	a := w.actions(t, d, k)
-	a.Health = func(context.Context, string) (api.HealthInfo, error) {
-		return api.HealthInfo{Version: newerRelease()}, nil
+	a.Health = func(context.Context, string) (apibase.HealthInfo, error) {
+		return apibase.HealthInfo{Version: newerRelease()}, nil
 	}
 	_, err := a.Provision(context.Background(), installForm(), func(flow.Event) {}, noQuestions(t))
 	var ce *flow.CodedError
@@ -326,7 +327,7 @@ func TestProvisionRefusesToDowngradeARunningServer(t *testing.T) {
 // whose HTTPS does not answer (a stopped service, an expired certificate, a
 // blocked port) is still never moved backwards; nothing is staged on it.
 func TestProvisionRefusesToReplaceANewerServerItFindsOverSSH(t *testing.T) {
-	w, k := newWorld(t, api.ExpectedServerVersion)
+	w, k := newWorld(t, compatwindow.Contract)
 	s := &session{probe: []string{"x86_64", provision.VersionMarker + newerRelease()}, lines: []string{"HYPERDROP-DONE"}}
 	a := w.actions(t, &dialer{s: s}, k)
 	_, err := a.Provision(context.Background(), installForm(), func(flow.Event) {}, noQuestions(t))
@@ -344,7 +345,7 @@ func TestProvisionRefusesToReplaceANewerServerItFindsOverSSH(t *testing.T) {
 func TestProvisionRefusesAnInstalledServerWhoseVersionCannotBeRead(t *testing.T) {
 	for _, printed := range []string{"", "listening on :443", "4.3"} {
 		t.Run(printed, func(t *testing.T) {
-			w, k := newWorld(t, api.ExpectedServerVersion)
+			w, k := newWorld(t, compatwindow.Contract)
 			s := &session{probe: []string{"x86_64", provision.VersionMarker + printed}, lines: []string{"HYPERDROP-DONE"}}
 			a := w.actions(t, &dialer{s: s}, k)
 			_, err := a.Provision(context.Background(), installForm(), func(flow.Event) {}, noQuestions(t))
@@ -367,7 +368,7 @@ func TestProvisionRefusesAnInstalledServerWhoseVersionCannotBeRead(t *testing.T)
 func TestInstallingOntoKeptDataAsksAboutTheAdminOnce(t *testing.T) {
 	for _, adminUser := range []string{"carol", ""} {
 		t.Run("admin "+adminUser, func(t *testing.T) {
-			w, k := newWorld(t, api.ExpectedServerVersion)
+			w, k := newWorld(t, compatwindow.Contract)
 			s := &session{probe: []string{"x86_64", provision.VersionMarker + ""}, lines: []string{"HYPERDROP-DONE"}}
 			a := w.actions(t, &dialer{s: s}, k)
 			f := installForm()
@@ -411,9 +412,9 @@ func TestInstallingOntoKeptDataAsksAboutTheAdminOnce(t *testing.T) {
 // An installed server at the release's version or older is replaced; a fresh
 // box, with no server binary, is installed onto.
 func TestProvisionReplacesAnOlderOrEqualServer(t *testing.T) {
-	for _, installed := range []string{"0.9.0", api.ExpectedServerVersion} {
+	for _, installed := range []string{"0.9.0", compatwindow.Contract} {
 		t.Run(installed, func(t *testing.T) {
-			w, k := newWorld(t, api.ExpectedServerVersion)
+			w, k := newWorld(t, compatwindow.Contract)
 			s := &session{probe: []string{"x86_64", provision.VersionMarker + installed}, lines: []string{"HYPERDROP-DONE"}}
 			a := w.actions(t, &dialer{s: s}, k)
 			if _, err := a.Provision(context.Background(), installForm(), func(flow.Event) {}, noQuestions(t)); err != nil {
@@ -427,7 +428,7 @@ func TestProvisionReplacesAnOlderOrEqualServer(t *testing.T) {
 }
 
 func TestProvisionAsksForACodeWhenTheAdminHasTwoFactor(t *testing.T) {
-	w, k := newWorld(t, api.ExpectedServerVersion)
+	w, k := newWorld(t, compatwindow.Contract)
 	w.loginFn = func(body map[string]string) (int, string) {
 		if body["totp"] == "" {
 			return 401, `{"error":"code required","code":"totp-required"}`
@@ -450,7 +451,7 @@ func TestProvisionAsksForACodeWhenTheAdminHasTwoFactor(t *testing.T) {
 }
 
 func TestAFreeNameInstallSignsInAtTheAddress(t *testing.T) {
-	w, k := newWorld(t, api.ExpectedServerVersion)
+	w, k := newWorld(t, compatwindow.Contract)
 	d := &dialer{s: &session{lines: []string{"HYPERDROP-DONE"}}}
 	f := installForm()
 	f.Domain, f.FreeName = "myname.hyperdrop.link", true
@@ -461,7 +462,7 @@ func TestAFreeNameInstallSignsInAtTheAddress(t *testing.T) {
 }
 
 func TestSignOutRevokesTheSession(t *testing.T) {
-	w, k := newWorld(t, api.ExpectedServerVersion)
+	w, k := newWorld(t, compatwindow.Contract)
 	a := w.actions(t, &dialer{}, k)
 	in, err := a.SignIn(context.Background(), "https://nas.example.com", "admin", "pw")
 	if err != nil || in.Token != "tok" || in.Password != "pw" || in.BaseURL != "https://nas.example.com" || in.APIBase != "https://nas.example.com" {
@@ -478,7 +479,7 @@ func TestSignOutRevokesTheSession(t *testing.T) {
 }
 
 func TestClaimNameReportsATakenNameAndAPendingApproval(t *testing.T) {
-	w, k := newWorld(t, api.ExpectedServerVersion)
+	w, k := newWorld(t, compatwindow.Contract)
 	a := w.actions(t, &dialer{}, k)
 	in := flow.Installed{BaseURL: "https://203.0.113.9", Token: "tok"}
 	w.ddnsFn = func(string) (int, string) { return 409, `{"error":"ddns: that name is taken: held"}` }
@@ -498,7 +499,7 @@ func TestClaimNameReportsATakenNameAndAPendingApproval(t *testing.T) {
 }
 
 func TestAPendingInstallSignsOutAtTheAddressItSignedInAt(t *testing.T) {
-	w, k := newWorld(t, api.ExpectedServerVersion)
+	w, k := newWorld(t, compatwindow.Contract)
 	d := &dialer{s: &session{lines: []string{"HYPERDROP-DONE"}}}
 	a := w.actions(t, d, k)
 	got, err := a.Provision(context.Background(), installForm(), func(flow.Event) {}, noQuestions(t))
@@ -519,7 +520,7 @@ func TestAPendingInstallSignsOutAtTheAddressItSignedInAt(t *testing.T) {
 }
 
 func TestClaimNameTalksToTheSignInAddress(t *testing.T) {
-	w, k := newWorld(t, api.ExpectedServerVersion)
+	w, k := newWorld(t, compatwindow.Contract)
 	a := w.actions(t, &dialer{}, k)
 	w.ddnsFn = func(name string) (int, string) {
 		return 200, `{"configured":true,"fqdn":"` + name + `.hyperdrop.link"}`
@@ -551,7 +552,7 @@ func runPassword(t *testing.T, s *session) string {
 // Keeping the domain the box serves hands back that domain, and the wait for
 // DNS and the certificate is for it, not for the one typed.
 func TestKeepingTheCurrentDomainHandsBackTheDomainTheServerServes(t *testing.T) {
-	w, k := newWorld(t, api.ExpectedServerVersion)
+	w, k := newWorld(t, compatwindow.Contract)
 	d := &dialer{s: &session{probe: []string{"x86_64", provision.AdminMarker + "admin", provision.DomainMarker + "old.example.com"},
 		lines: []string{"HYPERDROP-DONE"}}}
 	a := w.actions(t, d, k)
@@ -563,11 +564,11 @@ func TestKeepingTheCurrentDomainHandsBackTheDomainTheServerServes(t *testing.T) 
 		mu.Unlock()
 		return []netip.Addr{netip.MustParseAddr("203.0.113.9")}, nil
 	}
-	a.Health = func(_ context.Context, u string) (api.HealthInfo, error) {
+	a.Health = func(_ context.Context, u string) (apibase.HealthInfo, error) {
 		mu.Lock()
 		probed = append(probed, u)
 		mu.Unlock()
-		return api.HealthInfo{}, fmt.Errorf("not yet")
+		return apibase.HealthInfo{}, fmt.Errorf("not yet")
 	}
 	f := installForm()
 	f.Domain = "new.example.com"
@@ -604,7 +605,7 @@ func TestKeepingTheCurrentDomainHandsBackTheDomainTheServerServes(t *testing.T) 
 // the flow claims nothing: the box already serves an address, and the free
 // name typed on the domain screen was never installed.
 func TestKeepingTheDomainOnAFreeNameInstallSkipsTheClaim(t *testing.T) {
-	w, k := newWorld(t, api.ExpectedServerVersion)
+	w, k := newWorld(t, compatwindow.Contract)
 	d := &dialer{s: &session{probe: []string{"x86_64", provision.AdminMarker + "admin", provision.DomainMarker + "old.example.com"},
 		lines: []string{"HYPERDROP-DONE"}}}
 	a := w.actions(t, d, k)
@@ -619,7 +620,7 @@ func TestKeepingTheDomainOnAFreeNameInstallSkipsTheClaim(t *testing.T) {
 }
 
 func TestSignInRefusesAnIncompatibleServerBeforeSendingThePassword(t *testing.T) {
-	w, k := newWorld(t, api.ExpectedServerVersion)
+	w, k := newWorld(t, compatwindow.Contract)
 	a := w.actions(t, &dialer{}, k)
 	w.health = "5.0.0"
 	_, err := a.SignIn(context.Background(), "https://nas.example.com", "admin", "pw")
@@ -635,13 +636,13 @@ func TestSignInRefusesAnIncompatibleServerBeforeSendingThePassword(t *testing.T)
 }
 
 func TestTheDowngradeGuardProbesTheBoxByItsAddress(t *testing.T) {
-	w, k := newWorld(t, api.ExpectedServerVersion)
+	w, k := newWorld(t, compatwindow.Contract)
 	d := &dialer{s: &session{}}
 	a := w.actions(t, d, k)
 	var asked []string
-	a.Health = func(_ context.Context, u string) (api.HealthInfo, error) {
+	a.Health = func(_ context.Context, u string) (apibase.HealthInfo, error) {
 		asked = append(asked, u)
-		return api.HealthInfo{Version: newerRelease()}, nil
+		return apibase.HealthInfo{Version: newerRelease()}, nil
 	}
 	_, err := a.Provision(context.Background(), installForm(), func(flow.Event) {}, noQuestions(t))
 	var ce *flow.CodedError
@@ -654,17 +655,17 @@ func TestTheDowngradeGuardProbesTheBoxByItsAddress(t *testing.T) {
 }
 
 func TestADowngradeProbeThatHangsIsAbandoned(t *testing.T) {
-	w, k := newWorld(t, api.ExpectedServerVersion)
+	w, k := newWorld(t, compatwindow.Contract)
 	d := &dialer{s: &session{lines: []string{"HYPERDROP-DONE"}}}
 	a := w.actions(t, d, k)
 	a.ProbeWait = 20 * time.Millisecond
 	hang := make(chan struct{})
 	defer close(hang)
-	a.Health = func(_ context.Context, u string) (api.HealthInfo, error) {
+	a.Health = func(_ context.Context, u string) (apibase.HealthInfo, error) {
 		if u == "https://203.0.113.9" {
 			<-hang // ignores its context, like a stalled connection
 		}
-		return api.HealthInfo{}, fmt.Errorf("no server yet")
+		return apibase.HealthInfo{}, fmt.Errorf("no server yet")
 	}
 	done := make(chan error, 1)
 	go func() {
@@ -684,7 +685,7 @@ func TestADowngradeProbeThatHangsIsAbandoned(t *testing.T) {
 // A retry after a run that failed on the box reuses the password it seeded,
 // since the box may still be running with it; a signed-in install ends that.
 func TestARetriedInstallReusesThePasswordOfTheRunOnTheBox(t *testing.T) {
-	w, k := newWorld(t, api.ExpectedServerVersion)
+	w, k := newWorld(t, compatwindow.Contract)
 	s := &session{lines: []string{"HYPERDROP-FAIL:health"}, exit: 1}
 	d := &dialer{s: s}
 	a := w.actions(t, d, k)
@@ -719,7 +720,7 @@ func TestARetriedInstallReusesThePasswordOfTheRunOnTheBox(t *testing.T) {
 // retried for the certificate's whole wait, then the password comes back
 // with a coded error rather than being lost.
 func TestAnInstallWhoseSignInKeepsFailingHandsBackThePassword(t *testing.T) {
-	w, k := newWorld(t, api.ExpectedServerVersion)
+	w, k := newWorld(t, compatwindow.Contract)
 	w.loginFn = func(map[string]string) (int, string) { return 502, "bad gateway" }
 	s := &session{lines: []string{"HYPERDROP-DONE"}}
 	a := w.actions(t, &dialer{s: s}, k)
@@ -740,7 +741,7 @@ func TestAnInstallWhoseSignInKeepsFailingHandsBackThePassword(t *testing.T) {
 // A free-name install whose sign-in fails leaves the name unclaimed, since
 // the claim needs the sign-in that never happened: the error says so.
 func TestAFreeNameInstallWhoseSignInFailsSaysTheNameIsUnclaimed(t *testing.T) {
-	w, k := newWorld(t, api.ExpectedServerVersion)
+	w, k := newWorld(t, compatwindow.Contract)
 	w.loginFn = func(map[string]string) (int, string) { return 502, "bad gateway" }
 	s := &session{lines: []string{"HYPERDROP-DONE"}}
 	a := w.actions(t, &dialer{s: s}, k)
@@ -756,7 +757,7 @@ func TestAFreeNameInstallWhoseSignInFailsSaysTheNameIsUnclaimed(t *testing.T) {
 }
 
 func TestADevelopmentBinaryMustCarryAValidSignature(t *testing.T) {
-	w, k := newWorld(t, api.ExpectedServerVersion)
+	w, k := newWorld(t, compatwindow.Contract)
 	path := filepath.Join(t.TempDir(), "server.gz")
 	raw := []byte("server dev")
 	var b bytes.Buffer
@@ -791,7 +792,7 @@ func TestADevelopmentBinaryMustCarryAValidSignature(t *testing.T) {
 	}
 	// Signed by a key this Server Management does not trust.
 	_, other, _ := ed25519.GenerateKey(rand.Reader)
-	sig, err := serversig.Sign(other, api.ExpectedServerVersion, "amd64", raw)
+	sig, err := serversig.Sign(other, compatwindow.Contract, "amd64", raw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -814,7 +815,7 @@ func TestADevelopmentBinaryMustCarryAValidSignature(t *testing.T) {
 		}
 	}
 	// Signed with the release key, as the release's version.
-	if sig, err = serversig.Sign(k, api.ExpectedServerVersion, "amd64", raw); err != nil {
+	if sig, err = serversig.Sign(k, compatwindow.Contract, "amd64", raw); err != nil {
 		t.Fatal(err)
 	}
 	os.WriteFile(path+".sig", sig, 0o600)
@@ -833,7 +834,7 @@ func TestADevelopmentBinaryMustCarryAValidSignature(t *testing.T) {
 // A claim is taken only when the server relays the names service's refusal
 // of the name, never because some other refusal's words say "taken".
 func TestAClaimIsTakenOnlyByItsCode(t *testing.T) {
-	w, k := newWorld(t, api.ExpectedServerVersion)
+	w, k := newWorld(t, compatwindow.Contract)
 	a := w.actions(t, &dialer{}, k)
 	in := flow.Installed{BaseURL: "https://203.0.113.9", Token: "tok"}
 	for _, c := range []struct {
@@ -857,7 +858,7 @@ func TestAClaimIsTakenOnlyByItsCode(t *testing.T) {
 // Server Management has no --public-address flag, so a private address is
 // refused with what to do in the wizard.
 func TestAPrivateAddressIsRefusedInTheWizardsWords(t *testing.T) {
-	w, k := newWorld(t, api.ExpectedServerVersion)
+	w, k := newWorld(t, compatwindow.Contract)
 	d := &dialer{s: &session{}}
 	f := installForm()
 	f.Host = "192.168.1.50"
@@ -872,14 +873,14 @@ func TestAPrivateAddressIsRefusedInTheWizardsWords(t *testing.T) {
 // A successful install leaves one installed row naming the server's
 // identity, and the server list on disk carries no secret.
 func TestProvisionRecordsAnInstalledRowWithNoSecret(t *testing.T) {
-	w, k := newWorld(t, api.ExpectedServerVersion)
+	w, k := newWorld(t, compatwindow.Contract)
 	d := &dialer{s: &session{lines: []string{"HYPERDROP-DONE"}}}
 	a := w.actions(t, d, k)
-	a.Health = func(_ context.Context, u string) (api.HealthInfo, error) {
+	a.Health = func(_ context.Context, u string) (apibase.HealthInfo, error) {
 		if u == "https://203.0.113.9" {
-			return api.HealthInfo{Version: api.ExpectedServerVersion, ServerID: "abc123"}, nil
+			return apibase.HealthInfo{Version: compatwindow.Contract, ServerID: "abc123"}, nil
 		}
-		return api.HealthInfo{}, fmt.Errorf("no server yet")
+		return apibase.HealthInfo{}, fmt.Errorf("no server yet")
 	}
 	got, err := a.Provision(context.Background(), installForm(), func(flow.Event) {}, noQuestions(t))
 	if err != nil {
@@ -890,7 +891,7 @@ func TestProvisionRecordsAnInstalledRowWithNoSecret(t *testing.T) {
 		t.Fatalf("rows %+v, %v", rows, err)
 	}
 	row := rows[0]
-	if row.State != "installed" || row.ServerID != "abc123" || row.Version != api.ExpectedServerVersion ||
+	if row.State != "installed" || row.ServerID != "abc123" || row.Version != compatwindow.Contract ||
 		row.Host != "203.0.113.9" || row.Port != 22 || row.User != "root" || row.Auth != "agent" ||
 		row.Domain != "share.example.com" || row.AdminUser != "admin" || row.Since.IsZero() {
 		t.Fatalf("row %+v", row)
@@ -908,7 +909,7 @@ func TestProvisionRecordsAnInstalledRowWithNoSecret(t *testing.T) {
 // row Provision recorded before dialing, in state "unknown" rather than
 // nothing at all.
 func TestAnInstallThatFailsAfterTheProvisionerStartsLeavesAnUnknownRow(t *testing.T) {
-	w, k := newWorld(t, api.ExpectedServerVersion)
+	w, k := newWorld(t, compatwindow.Contract)
 	s := &session{lines: []string{"HYPERDROP-FAIL:health"}, exit: 1}
 	d := &dialer{s: s}
 	a := w.actions(t, d, k)
@@ -929,7 +930,7 @@ func TestAnInstallThatFailsAfterTheProvisionerStartsLeavesAnUnknownRow(t *testin
 // A retry that then succeeds updates the same row rather than adding a
 // second one for the same box.
 func TestARetriedInstallUpdatesTheSameRowToInstalled(t *testing.T) {
-	w, k := newWorld(t, api.ExpectedServerVersion)
+	w, k := newWorld(t, compatwindow.Contract)
 	s := &session{lines: []string{"HYPERDROP-FAIL:health"}, exit: 1}
 	d := &dialer{s: s}
 	a := w.actions(t, d, k)
@@ -947,7 +948,7 @@ func TestARetriedInstallUpdatesTheSameRowToInstalled(t *testing.T) {
 // A host key the form pinned is recorded on the installed row when nothing
 // else was learned during the run.
 func TestProvisionRecordsThePinnedHostKey(t *testing.T) {
-	w, k := newWorld(t, api.ExpectedServerVersion)
+	w, k := newWorld(t, compatwindow.Contract)
 	d := &dialer{s: &session{lines: []string{"HYPERDROP-DONE"}}}
 	a := w.actions(t, d, k)
 	f := installForm()
@@ -1028,7 +1029,7 @@ func listedRow(t *testing.T, a *Actions) servers.Row {
 // row recorded, taking only what the new run provides, and marks the row
 // unknown.
 func TestAnUnfinishedReinstallKeepsTheRecordedIdentity(t *testing.T) {
-	w, k := newWorld(t, api.ExpectedServerVersion)
+	w, k := newWorld(t, compatwindow.Contract)
 	s := &session{lines: []string{"HYPERDROP-FAIL:health"}, exit: 1}
 	a := w.actions(t, &dialer{s: s}, k)
 	old := listedRow(t, a)
@@ -1052,7 +1053,7 @@ func TestAnUnfinishedReinstallKeepsTheRecordedIdentity(t *testing.T) {
 // installed, keeping the identity and the host key the row recorded, which
 // the dial pinned.
 func TestAnInstallWhoseSignInFailsRecordsAnInstalledRow(t *testing.T) {
-	w, k := newWorld(t, api.ExpectedServerVersion)
+	w, k := newWorld(t, compatwindow.Contract)
 	w.loginFn = func(map[string]string) (int, string) { return 502, "bad gateway" }
 	d := &dialer{s: &session{lines: []string{"HYPERDROP-DONE"}}}
 	a := w.actions(t, d, k)
@@ -1082,7 +1083,7 @@ func TestAnInstallWhoseSignInFailsRecordsAnInstalledRow(t *testing.T) {
 // identity probe does not answer keeps the host key and identity the row
 // recorded, and marks the row installed.
 func TestAFinishedReinstallThatLearnsNothingKeepsTheRecordedIdentity(t *testing.T) {
-	w, k := newWorld(t, api.ExpectedServerVersion)
+	w, k := newWorld(t, compatwindow.Contract)
 	a := w.actions(t, &dialer{s: &session{lines: []string{"HYPERDROP-DONE"}}}, k)
 	old := listedRow(t, a)
 	if _, err := a.Provision(context.Background(), installForm(), func(flow.Event) {}, noQuestions(t)); err != nil {
@@ -1103,7 +1104,7 @@ func TestAFinishedReinstallThatLearnsNothingKeepsTheRecordedIdentity(t *testing.
 // Management speaks: a running server a fresh install must not replace.
 func newerRelease() string {
 	var major, minor int
-	fmt.Sscanf(api.ExpectedServerVersion, "%d.%d", &major, &minor)
+	fmt.Sscanf(compatwindow.Contract, "%d.%d", &major, &minor)
 	return fmt.Sprintf("%d.%d.0", major, minor+1)
 }
 
@@ -1111,7 +1112,7 @@ func newerRelease() string {
 // another patch: compatible, so a sign-in proceeds.
 func samePatchRelease() string {
 	var major, minor int
-	fmt.Sscanf(api.ExpectedServerVersion, "%d.%d", &major, &minor)
+	fmt.Sscanf(compatwindow.Contract, "%d.%d", &major, &minor)
 	return fmt.Sprintf("%d.%d.7", major, minor)
 }
 
@@ -1137,7 +1138,7 @@ func claimBodies(t *testing.T, w *world, k ed25519.PrivateKey, version string, t
 }
 
 func TestClaimNameSendsTheMintedPassword(t *testing.T) {
-	w, k := newWorld(t, api.ExpectedServerVersion)
+	w, k := newWorld(t, compatwindow.Contract)
 	if b := claimBodies(t, w, k, "1.5.0", false); b["currentPassword"] != "minted-pw" {
 		t.Fatalf("body = %v", b)
 	}
@@ -1147,7 +1148,7 @@ func TestClaimNameSendsTheMintedPassword(t *testing.T) {
 // account has a second factor, and the run's install signed in to it.
 func secondFactorClaim(t *testing.T) (*world, *Actions, flow.Installed) {
 	t.Helper()
-	w, k := newWorld(t, api.ExpectedServerVersion)
+	w, k := newWorld(t, compatwindow.Contract)
 	w.twoFactor = true
 	w.ddnsFn = func(name string) (int, string) {
 		return 200, `{"configured":true,"name":"` + name + `","fqdn":"` + name + `.hyperdrop.link"}`

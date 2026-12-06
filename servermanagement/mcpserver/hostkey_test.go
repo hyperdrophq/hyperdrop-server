@@ -14,7 +14,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"hyperdrop/core/api"
+	"hyperdrop/core/apibase"
 	"hyperdrop/core/provision"
 	"hyperdrop/servermanagement/flow"
 	"hyperdrop/servermanagement/jobs"
@@ -88,10 +88,10 @@ func newNativeWorld(t *testing.T, b *box) (*world, *native.Actions) {
 	dir := t.TempDir()
 	a := native.New(dir, t.TempDir(), 9)
 	a.Dial = func(hk *provision.HostKeys) provision.Dialer { return boxDialer{b: b, hk: hk} }
-	a.Health = func(context.Context, string) (api.HealthInfo, error) {
+	a.Health = func(context.Context, string) (apibase.HealthInfo, error) {
 		b.mu.Lock()
 		defer b.mu.Unlock()
-		return api.HealthInfo{Version: "4.2.0", ServerID: b.serverID}, nil
+		return apibase.HealthInfo{Version: "4.2.0", ServerID: b.serverID}, nil
 	}
 	w := &world{}
 	w.serve(t, nil, func() bool { return true }, dir, a, a, a.Servers)

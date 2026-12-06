@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"hyperdrop/core/api"
+	"hyperdrop/core/apibase"
 	"hyperdrop/servermanagement/flow"
 )
 
@@ -171,7 +171,7 @@ func claimCode(err error) string {
 	if errors.As(err, &ce) && ce.Code != "" {
 		return ce.Code
 	}
-	var he *api.HTTPError
+	var he *apibase.HTTPError
 	if errors.As(err, &he) && he.Code != "" {
 		return he.Code
 	}

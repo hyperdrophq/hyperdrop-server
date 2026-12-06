@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"hyperdrop/core/api"
+	"hyperdrop/core/apibase"
 	"hyperdrop/servermanagement/flow"
 )
 
@@ -614,7 +614,7 @@ func TestAFailedClaimFailsWithItsCode(t *testing.T) {
 	}{
 		{errors.New("names service unreachable"), "claim-failed"},
 		{&flow.CodedError{Code: "name-permanent", Message: "that name is held for good"}, "name-permanent"},
-		{&api.HTTPError{Status: 409, Code: "name-permanent", Message: "that name is held for good"}, "name-permanent"},
+		{&apibase.HTTPError{Status: 409, Code: "name-permanent", Message: "that name is held for good"}, "name-permanent"},
 	} {
 		h := freeNameHarness(t)
 		fakeClock(t, h)

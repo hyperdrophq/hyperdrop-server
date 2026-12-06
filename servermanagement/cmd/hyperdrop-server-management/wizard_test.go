@@ -9,7 +9,7 @@ import (
 	"sync"
 	"testing"
 
-	"hyperdrop/core/api"
+	"hyperdrop/core/apibase"
 	"hyperdrop/core/provision"
 	servermanagement "hyperdrop/servermanagement"
 	"hyperdrop/servermanagement/flow"
@@ -87,8 +87,8 @@ func TestTheWizardRefusesAChangedServerUntilCheck(t *testing.T) {
 	n := native.New(dir, t.TempDir(), servermanagement.Build)
 	dialer := &refusingDialer{}
 	n.Dial = func(*provision.HostKeys) provision.Dialer { return dialer }
-	n.Health = func(_ context.Context, baseURL string) (api.HealthInfo, error) {
-		return api.HealthInfo{Version: "4.2.0", ServerID: map[string]string{
+	n.Health = func(_ context.Context, baseURL string) (apibase.HealthInfo, error) {
+		return apibase.HealthInfo{Version: "4.2.0", ServerID: map[string]string{
 			"https://203.0.113.9": "new", "https://198.51.100.4": "same"}[baseURL]}, nil
 	}
 	if err := n.Servers.Update(func(rows []servers.Row) ([]servers.Row, error) {
