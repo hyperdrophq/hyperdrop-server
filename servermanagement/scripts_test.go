@@ -84,3 +84,30 @@ func TestTheStandaloneArchivesAreWindowed(t *testing.T) {
 		t.Fatal("release.sh builds a standalone archive with -tags nowebview, which never opens a window")
 	}
 }
+
+// Every program of the Windows and Linux downloads is built by
+// build-program.sh, the script anyone with the source runs to get the same
+// bytes: a second build line in release.sh would be a program nobody can
+// rebuild.
+func TestEveryStandaloneProgramIsTheReproducibleBuild(t *testing.T) {
+	rel, err := os.ReadFile("release.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rel), "build-program.sh") {
+		t.Fatal("release.sh does not build through build-program.sh")
+	}
+	lines := strings.Split(string(rel), "\n")
+	for i, l := range lines {
+		if !strings.Contains(l, "CGO_ENABLED=0") {
+			continue
+		}
+		stmt := l
+		for j := i; strings.HasSuffix(strings.TrimSpace(lines[j]), "\\") && j+1 < len(lines); j++ {
+			stmt += lines[j+1]
+		}
+		if strings.Contains(stmt, "go build") {
+			t.Errorf("release.sh line %d builds a program without cgo itself: %s", i+1, strings.TrimSpace(l))
+		}
+	}
+}
