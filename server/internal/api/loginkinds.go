@@ -29,6 +29,7 @@ const (
 // loginKind is one kind of company login.
 type loginKind struct {
 	name      string // the name shown; "" = the login's label
+	vendor    string // the product the setup texts name ("Keycloak"); "" = kindName, else "OpenID Connect"
 	directory string // the directory this kind can have
 	pkce      bool
 	scim      bool

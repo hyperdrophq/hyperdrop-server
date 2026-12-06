@@ -157,6 +157,8 @@ func TestCreateEachKind(t *testing.T) {
 		{"microsoft", "Microsoft Entra ID", false},
 		{"okta", "Okta", false},
 		{"oidc", "", false},
+		{"keycloak", "", false},
+		{"authentik", "", false},
 	} {
 		rec := s.admin(t, "POST", "/api/login-providers", `{"kind":"`+c.kind+`","defaultQuotaBytes":0}`)
 		if rec.Code != http.StatusCreated {
@@ -276,6 +278,9 @@ func credentialShapes() (base map[string]map[string]any, cases []credentialShape
 		"microsoft": {"tenantId": guid},
 		"okta":      {"issuer": "https://acme.okta.com"},
 		"oidc":      {"issuer": "https://sso.acme.com", "label": "Acme SSO"},
+		"keycloak": {"issuer": "https://sso.acme.com/realms/acme", "label": "Acme SSO", "requiredClaim": "groups",
+			"requiredValue": "/hyperdrop-users"},
+		"authentik": {"issuer": "https://auth.acme.com/application/o/hyperdrop/", "label": "Acme SSO"},
 	}
 	domains21 := make([]string, 21)
 	for i := range domains21 {
@@ -302,8 +307,18 @@ func credentialShapes() (base map[string]map[string]any, cases []credentialShape
 		{"okta", map[string]any{"requiredClaim": "groups", "requiredValue": "staff"}, "claim"},
 		{"google", map[string]any{"issuer": "https://accounts.google.com"}, "issuer"},
 		{"microsoft", map[string]any{"issuer": "https://login.microsoftonline.com/" + guid + "/v2.0"}, "issuer"},
+		{"keycloak", map[string]any{"label": nil}, "label"},
+		{"keycloak", map[string]any{"requiredClaim": nil, "requiredValue": nil}, "everyone in the realm"},
+		{"keycloak", map[string]any{"requiredClaim": "realm_access.roles"}, "nests"},
+		{"keycloak", map[string]any{"issuer": "https://sso.acme.com/realms/master"}, "master realm"},
+		{"keycloak", map[string]any{"issuer": "https://sso.acme.com"}, "realm's address"},
+		{"keycloak", map[string]any{"issuer": "https://sso.acme.com/admin/master/console/#/acme"}, "admin console"},
+		{"authentik", map[string]any{"label": nil}, "label"},
+		{"authentik", map[string]any{"issuer": "https://auth.acme.com/application/o/authorize/"}, "same for every"},
+		{"authentik", map[string]any{"issuer": "https://auth.acme.com/"}, "application's issuer"},
+		{"authentik", map[string]any{"requiredClaim": "groups"}, "value"},
 	}
-	for _, kind := range []string{"google", "microsoft", "okta", "oidc"} {
+	for _, kind := range []string{"google", "microsoft", "okta", "oidc", "keycloak", "authentik"} {
 		cases = append(cases,
 			credentialShape{kind, map[string]any{"confirmPending": true}, "confirm"},
 			credentialShape{kind, map[string]any{"rosterToken": "xoxb-1"}, "bot token"})
@@ -591,5 +606,264 @@ func TestAnIncompleteDiscoveryDocumentIsRefused(t *testing.T) {
 			raw := s.mintSetupLink(t, id)
 			refused("a paste", pasteBody(t, s.f, raw, jsonBody(t, fields, false)))
 		})
+	}
+}
+
+// refusalSays fails t unless rec is 400 invalid saying exactly want.
+func refusalSays(t *testing.T, what string, rec *httptest.ResponseRecorder, want string) {
+	t.Helper()
+	wantRefusal(t, what, rec, http.StatusBadRequest, "invalid")
+	var body struct {
+		Error string `json:"error"`
+	}
+	unmarshal(t, rec, &body)
+	if body.Error != want {
+		t.Fatalf("%s says %q, want %q", what, body.Error, want)
+	}
+}
+
+// pendingIssuer is the issuer the login id's answer names as waiting in its
+// pending slot.
+func (s oidcFixture) pendingIssuer(t *testing.T, id string) string {
+	t.Helper()
+	var out providerOut
+	unmarshal(t, s.admin(t, "GET", providerPath(id, ""), ""), &out)
+	if out.Pending == nil {
+		t.Fatalf("the login answers nothing pending")
+	}
+	return out.Pending.Issuer
+}
+
+// typedIssuer is the credentials of kind with the issuer issuer, the
+// fixture's client, the fields base[kind] names and those of over, with the
+// admin's step-up.
+func typedIssuer(t *testing.T, kind, issuer string, over ...map[string]any) string {
+	t.Helper()
+	base, _ := credentialShapes()
+	fields := map[string]any{"clientId": oidctest.ClientID, "clientSecret": oidctest.ClientSecret}
+	for k, v := range base[kind] {
+		fields[k] = v
+	}
+	fields["issuer"] = issuer
+	for _, o := range over {
+		for k, v := range o {
+			fields[k] = v
+		}
+	}
+	return jsonBody(t, fields, true)
+}
+
+// A Keycloak address pasted as the consoles show it is saved as the realm's
+// issuer: the account console, an endpoint, the discovery address, spaces,
+// and the /auth prefix kept.
+func TestKeycloakIssuerSpellings(t *testing.T) {
+	s := newOIDCFixture(t, true)
+	s.op.IssuerPath("/realms/acme")
+	id := s.createKind(t, "keycloak")
+	b := s.op.Base()
+	for _, typed := range []string{b + "/realms/acme/account/", b + "/realms/acme/protocol/openid-connect/auth?client_id=x",
+		b + "/realms/acme/.well-known/openid-configuration", "  " + b + "/realms/acme  "} {
+		if rec := s.credentials(t, id, typedIssuer(t, "keycloak", typed)); rec.Code != http.StatusOK {
+			t.Fatalf("%q = %d %s", typed, rec.Code, rec.Body)
+		}
+		if got := s.pendingIssuer(t, id); got != b+"/realms/acme" {
+			t.Fatalf("%q: pending issuer = %q, want %q", typed, got, b+"/realms/acme")
+		}
+	}
+	s.op.IssuerPath("/auth/realms/acme")
+	if rec := s.credentials(t, id, typedIssuer(t, "keycloak", b+"/auth/realms/acme/")); rec.Code != http.StatusOK {
+		t.Fatalf("the /auth prefix = %d %s", rec.Code, rec.Body)
+	}
+	if got := s.pendingIssuer(t, id); got != b+"/auth/realms/acme" {
+		t.Fatalf("pending issuer = %q, want %q", got, b+"/auth/realms/acme")
+	}
+}
+
+// An Authentik address pasted as its provider page shows it is saved as the
+// application's issuer, with the trailing slash its discovery document
+// reports.
+func TestAuthentikIssuerSpellings(t *testing.T) {
+	s := newOIDCFixture(t, true)
+	s.op.IssuerPath("/application/o/hyperdrop/")
+	id := s.createKind(t, "authentik")
+	b := s.op.Base()
+	want := b + "/application/o/hyperdrop/"
+	for _, typed := range []string{b + "/application/o/hyperdrop", b + "/application/o/hyperdrop/",
+		b + "/application/o/hyperdrop/.well-known/openid-configuration", b + "/application/o/hyperdrop/jwks/"} {
+		if rec := s.credentials(t, id, typedIssuer(t, "authentik", typed)); rec.Code != http.StatusOK {
+			t.Fatalf("%q = %d %s", typed, rec.Code, rec.Body)
+		}
+		if got := s.pendingIssuer(t, id); got != want {
+			t.Fatalf("%q: pending issuer = %q, want %q", typed, got, want)
+		}
+	}
+}
+
+// A provider whose discovery document advertises only symmetric signing
+// algorithms is refused at save, in Authentik's words for an Authentik
+// login, and nothing is stored; a paste of it leaves the link usable.
+func TestASymmetricOnlyIssuerIsRefused(t *testing.T) {
+	const (
+		authentik = "Authentik signs this application's tokens with its client secret. Choose a Signing Key on the provider, " +
+			"like the authentik Self-signed Certificate, then save again."
+		generic = "This provider signs its tokens only with the client secret. Choose a signing key for the app in your provider, " +
+			"then save again."
+	)
+	s := newOIDCFixture(t, true)
+	s.op.AdvertiseAlgs("HS256")
+	paths := map[string]string{"okta": "", "oidc": "", "keycloak": "/realms/acme", "authentik": "/application/o/hyperdrop/"}
+	for _, kind := range []string{"okta", "oidc", "keycloak", "authentik"} {
+		s.op.IssuerPath(paths[kind])
+		id := s.createKind(t, kind)
+		want := generic
+		if kind == "authentik" {
+			want = authentik
+		}
+		refusalSays(t, kind, s.credentials(t, id, typedIssuer(t, kind, s.op.Issuer())), want)
+		if p := s.stored(t, id); p.HasPending || p.HasCredentials {
+			t.Fatalf("%s: a refused issuer was stored: %+v", kind, p)
+		}
+		s.drop(t, id)
+	}
+	s.op.IssuerPath(paths["authentik"])
+	id := s.createKind(t, "authentik")
+	raw := s.mintSetupLink(t, id)
+	base, _ := credentialShapes()
+	fields := map[string]any{"clientId": oidctest.ClientID, "clientSecret": oidctest.ClientSecret}
+	for k, v := range base["authentik"] {
+		fields[k] = v
+	}
+	fields["issuer"] = s.op.Issuer()
+	refusalSays(t, "the paste", pasteBody(t, s.f, raw, jsonBody(t, fields, false)), authentik)
+	if s.stored(t, id).HasPending {
+		t.Fatal("a refused paste was stored")
+	}
+	readPaste(t, s.f, raw)
+}
+
+// An Authentik provider in its global Issuer mode reports the bare host as
+// its issuer: an Authentik login is told to change the mode, any other
+// kind the reported issuer.
+func TestAnAuthentikGlobalIssuerIsRefused(t *testing.T) {
+	s := newOIDCFixture(t, true)
+	s.op.IssuerPath("/application/o/hyperdrop/")
+	s.op.DiscoveryIssuer(s.op.Base() + "/")
+	id := s.createKind(t, "authentik")
+	refusalSays(t, "an authentik save", s.credentials(t, id, typedIssuer(t, "authentik", s.op.Issuer())),
+		"This Authentik provider gives every application the same issuer. Set its Issuer mode to the one based on the "+
+			"application slug, then save again.")
+	if s.stored(t, id).HasPending {
+		t.Fatal("a refused issuer was stored")
+	}
+	s.drop(t, id)
+	id = s.createKind(t, "oidc")
+	refusalSays(t, "an oidc save", s.credentials(t, id, typedIssuer(t, "oidc", s.op.Issuer())),
+		"This address reports its issuer as "+s.op.Base()+"/. Enter that address.")
+}
+
+// The text an administrator sends whoever creates the provider's app names
+// the product, and Keycloak's and Authentik's name the steps their consoles
+// take.
+func TestTheSetupRequestNamesTheProduct(t *testing.T) {
+	s := newOIDCFixture(t, false)
+	for _, c := range []struct {
+		kind  string
+		holds []string
+	}{
+		{"keycloak", []string{"Group Membership mapper"}},
+		{"authentik", []string{"sign-in with Authentik", "Signing Key chosen", "strict redirect URI", "launch URL"}},
+		{"okta", []string{"sign-in with Okta"}},
+		{"oidc", []string{"sign-in with OpenID Connect"}},
+	} {
+		id := s.createKind(t, c.kind)
+		rec := s.admin(t, "POST", providerPath(id, "/setup-link"), `{"currentPassword":"`+testAdminPassword+`"`+seededAdminTOTP(t)+`}`)
+		var out struct {
+			Request string `json:"request"`
+		}
+		unmarshal(t, rec, &out)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: setup link = %d %s", c.kind, rec.Code, rec.Body)
+		}
+		base := "https://" + webAppHost + "/login/" + id
+		if c.kind == "keycloak" {
+			if !strings.HasPrefix(out.Request, "I'm setting up sign-in with Keycloak for our HyperDrop server ") {
+				t.Fatalf("keycloak: the request = %q", out.Request)
+			}
+			c.holds = append(c.holds, base+"/callback", base+"/start")
+		}
+		for _, h := range c.holds {
+			if !strings.Contains(out.Request, h) {
+				t.Errorf("%s: the request does not hold %q: %q", c.kind, h, out.Request)
+			}
+		}
+		s.drop(t, id)
+	}
+}
+
+// A Keycloak or Authentik login answers its required claim, waiting and
+// live; an Okta login, which takes none, answers none even when its stored
+// details carry one.
+func TestAKindsClaimIsDescribed(t *testing.T) {
+	s := newOIDCFixture(t, true)
+	type described struct {
+		RequiredClaim string `json:"requiredClaim"`
+		RequiredValue string `json:"requiredValue"`
+		Pending       *struct {
+			RequiredClaim string `json:"requiredClaim"`
+			RequiredValue string `json:"requiredValue"`
+		} `json:"pending"`
+	}
+	read := func(id string) described {
+		var out described
+		unmarshal(t, s.admin(t, "GET", providerPath(id, ""), ""), &out)
+		return out
+	}
+	adopt := func(id string) {
+		t.Helper()
+		redirect, err := s.f.hd.redirectURL(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pc, err := s.f.db.PendingCredentials(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.f.db.AdoptPendingCredentials(id, metadb.Adoption{Proven: pc, RedirectURL: redirect}, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct{ kind, path, value string }{
+		{"keycloak", "/realms/acme", "/hyperdrop-users"},
+		{"authentik", "/application/o/hyperdrop/", "hyperdrop-users"},
+	} {
+		s.op.IssuerPath(c.path)
+		id := s.createKind(t, c.kind)
+		body := typedIssuer(t, c.kind, s.op.Issuer(), map[string]any{"requiredClaim": "groups", "requiredValue": c.value})
+		if rec := s.credentials(t, id, body); rec.Code != http.StatusOK {
+			t.Fatalf("%s: credentials = %d %s", c.kind, rec.Code, rec.Body)
+		}
+		if out := read(id); out.Pending == nil || out.Pending.RequiredClaim != "groups" || out.Pending.RequiredValue != c.value {
+			t.Fatalf("%s: pending = %+v", c.kind, out.Pending)
+		}
+		adopt(id)
+		if out := read(id); out.RequiredClaim != "groups" || out.RequiredValue != c.value {
+			t.Fatalf("%s: the login = %+v", c.kind, out)
+		}
+		s.drop(t, id)
+	}
+	s.op.IssuerPath("")
+	id := s.createKind(t, "okta")
+	if err := s.f.db.SavePendingCredentials(id, metadb.PendingCredentials{ClientID: oidctest.ClientID,
+		ClientSecret: oidctest.ClientSecret, Issuer: s.op.Issuer(), Label: "Acme",
+		Tenants:  []metadb.LoginTenant{{ID: s.op.Issuer(), Label: "Acme"}},
+		Settings: metadb.ProviderSettings{RequiredClaim: "groups", RequiredValue: "staff"}}); err != nil {
+		t.Fatal(err)
+	}
+	if out := read(id); out.Pending == nil || out.Pending.RequiredClaim != "" || out.Pending.RequiredValue != "" {
+		t.Fatalf("okta: pending = %+v", out.Pending)
+	}
+	adopt(id)
+	if out := read(id); out.RequiredClaim != "" || out.RequiredValue != "" {
+		t.Fatalf("okta: the login = %+v", out)
 	}
 }

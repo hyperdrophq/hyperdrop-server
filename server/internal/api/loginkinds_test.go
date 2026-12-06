@@ -21,7 +21,7 @@ func TestNoFlowFileNamesAKind(t *testing.T) {
 		if bytes.Contains(src, []byte(`"hyperdrop/server/internal/login/slack"`)) {
 			t.Errorf("%s imports the slack package", f)
 		}
-		if regexp.MustCompile(`Kind [!=]= "(slack|google|microsoft|okta|oidc|saml)"`).Match(src) {
+		if regexp.MustCompile(`Kind [!=]= "(slack|google|microsoft|okta|oidc|keycloak|authentik|saml)"`).Match(src) {
 			t.Errorf("%s compares a login's kind", f)
 		}
 	}

@@ -532,7 +532,7 @@ func oidcPending() PendingCredentials {
 }
 
 func TestCreateLoginProviderKinds(t *testing.T) {
-	for _, kind := range []string{"slack", "google", "microsoft", "okta", "oidc"} {
+	for _, kind := range []string{"slack", "google", "microsoft", "okta", "oidc", "keycloak", "authentik"} {
 		db := openTest(t)
 		if _, err := db.CreateLoginProvider(kind, 1, loginNow); err != nil {
 			t.Errorf("%s: %v", kind, err)

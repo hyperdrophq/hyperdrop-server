@@ -222,7 +222,7 @@ func TestAnUnknownKindIsToldTheKinds(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	want := `expected {"kind": "google" | "microsoft" | "oidc" | "okta" | "slack", "defaultQuotaBytes": <bytes, 0 for no limit>}`
+	want := `expected {"kind": "authentik" | "google" | "keycloak" | "microsoft" | "oidc" | "okta" | "slack", "defaultQuotaBytes": <bytes, 0 for no limit>}`
 	if body.Error != want {
 		t.Fatalf("message = %q, want %q", body.Error, want)
 	}

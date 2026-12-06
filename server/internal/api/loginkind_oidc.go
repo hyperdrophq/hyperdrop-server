@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -15,12 +16,13 @@ import (
 	"hyperdrop/server/internal/metadb"
 )
 
-// The OpenID Connect kinds: Google Workspace, Microsoft Entra ID, Okta and
-// any other OpenID Connect provider ("oidc"), one provider package for the
-// four (login/oidc). Credentials an administrator types, or someone else
-// pastes through a paste link, land in the login's pending slot,
+// The OpenID Connect kinds: Google Workspace, Microsoft Entra ID, Okta,
+// Keycloak, Authentik and any other OpenID Connect provider ("oidc"), one
+// provider package for the six (login/oidc), each kind a profile of rules
+// and words (oidcProfile). Credentials an administrator types, or someone
+// else pastes through a paste link, land in the login's pending slot,
 // where they wait for a test sign-in to prove them; the live credentials,
-// verification and on or off stay as they are meanwhile. None of the four
+// verification and on or off stay as they are meanwhile. None of the six
 // reads a directory with its credentials, so a login of these kinds is
 // limited (limited) until a directory of its own is active.
 
@@ -58,25 +60,162 @@ const (
 // form.
 var tenantGUID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
-// oidcKinds is the four kinds' entries in loginKinds, by their stored
-// names.
+// claimRule is whether a kind's credentials take a required claim with its
+// value: none, optional, or required.
+type claimRule int
+
+const (
+	claimNone claimRule = iota
+	claimOptional
+	claimRequired
+)
+
+// The refusals of a provider that signs ID tokens only with the client
+// secret (oidc.ErrSymmetricOnly), which the server never verifies.
+const (
+	symmetricOnlyGeneric = "This provider signs its tokens only with the client secret. " +
+		"Choose a signing key for the app in your provider, then save again."
+	symmetricOnlyAuthentik = "Authentik signs this application's tokens with its client secret. " +
+		"Choose a Signing Key on the provider, like the authentik Self-signed Certificate, then save again."
+)
+
+// oidcProfile is what one OpenID Connect kind is: its row and its own rules.
+type oidcProfile struct {
+	row loginKind // name, vendor, directory, pkce, provesByTest
+	// fixedIssuer: the server knows the issuer (Google, Entra), so none is
+	// typed.
+	fixedIssuer bool
+	// labelRequired: the login is named by its label, which must be typed.
+	labelRequired bool
+	// claim is whether the credentials take a required claim.
+	claim claimRule
+	// issuer is the kind's rule on the trimmed issuer address, run before
+	// issuerAddress: it answers the address tidied to the kind's issuer or
+	// a 400 invalid refusal; nil: none.
+	issuer func(raw string) (string, error)
+	// dottedClaim refuses a required claim whose name holds a dot with this
+	// sentence; "": such a name is taken.
+	dottedClaim string
+	// symmetricOnly is the refusal of a provider signing only with the
+	// client secret; "": symmetricOnlyGeneric.
+	symmetricOnly string
+	// reported answers the refusal of a reported issuer other than the one
+	// asked; nil or "": the generic one naming it.
+	reported func(reported string) string
+}
+
+// oidcProfiles is every OpenID Connect kind's profile, by its stored name.
+func oidcProfiles() map[string]oidcProfile {
+	row := func(name, vendor, directory string) loginKind {
+		return loginKind{name: name, vendor: vendor, directory: directory, pkce: true, provesByTest: true}
+	}
+	return map[string]oidcProfile{
+		"google":    {row: row("Google Workspace", "", dirPull), fixedIssuer: true},
+		"microsoft": {row: row("Microsoft Entra ID", "", dirPush), fixedIssuer: true},
+		"okta":      {row: row("Okta", "Okta", dirPush)},
+		"oidc":      {row: row("", "", dirPush), labelRequired: true, claim: claimOptional},
+		"keycloak": {row: row("", "Keycloak", dirPush), labelRequired: true, claim: claimRequired, issuer: keycloakIssuer,
+			dottedClaim: "Keycloak nests a claim whose name has a dot, like realm_access.roles, and HyperDrop reads only a " +
+				"claim at the top of the ID token. Add a mapper whose token claim name has no dot, like groups."},
+		"authentik": {row: row("", "Authentik", dirPush), labelRequired: true, claim: claimOptional, issuer: authentikIssuer,
+			symmetricOnly: symmetricOnlyAuthentik, reported: authentikReported},
+	}
+}
+
+// oidcKinds is the OpenID Connect kinds' entries in loginKinds, by their
+// stored names, built from their profiles.
 func oidcKinds() map[string]loginKind {
 	out := map[string]loginKind{}
-	for kind, k := range map[string]loginKind{
-		"google":    {name: "Google Workspace", directory: dirPull, pkce: true, provesByTest: true},
-		"microsoft": {name: "Microsoft Entra ID", directory: dirPush, pkce: true, provesByTest: true},
-		"okta":      {name: "Okta", directory: dirPush, pkce: true, provesByTest: true},
-		"oidc":      {name: "", directory: dirPush, pkce: true, provesByTest: true},
-	} {
+	for kind, pr := range oidcProfiles() {
+		k := pr.row
 		k.build = oidcBuild(kind)
-		k.shape = oidcShape(kind, k.name)
-		k.credentials = oidcCredentials(oidcPending(kind))
-		k.describe = oidcDescribe(kind)
-		k.paste = &pasteSetup{request: oidcSetupRequest(kind), addresses: true, read: oidcPasteRead(oidcPending(kind)),
+		k.shape = oidcShape(kind, pr)
+		k.credentials = oidcCredentials(oidcPending(kind, pr))
+		k.describe = oidcDescribe(kind, pr)
+		k.paste = &pasteSetup{request: oidcSetupRequest(kind, pr), addresses: true, read: oidcPasteRead(oidcPending(kind, pr)),
 			spaced: true}
 		out[kind] = k
 	}
 	return out
+}
+
+// keycloakRealmExample and authentikIssuerExample are the addresses the
+// refusals of a Keycloak and an Authentik issuer show.
+const (
+	keycloakRealmExample   = "Enter the realm's address, like https://sso.acme.example/realms/acme."
+	authentikIssuerExample = "Enter the application's issuer, like https://auth.acme.example/application/o/hyperdrop/."
+)
+
+// authentikShared are the slugs of Authentik's addresses under
+// /application/o/ that are the same for every application.
+var authentikShared = map[string]bool{"authorize": true, "token": true, "userinfo": true, "introspect": true,
+	"revoke": true, "device": true}
+
+// cutAfter answers raw cut at the end of the path segment that follows the
+// first run of the segments named in prefix, with no query or fragment, and
+// that segment; ok is false when raw is no URL or its path holds no such
+// run followed by a segment that is not empty.
+func cutAfter(raw string, prefix ...string) (cut, last string, ok bool) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", "", false
+	}
+	segs := strings.Split(u.Path, "/")
+	for i := 0; i+len(prefix) < len(segs); i++ {
+		if !slices.Equal(segs[i:i+len(prefix)], prefix) || segs[i+len(prefix)] == "" {
+			continue
+		}
+		u.Path, u.RawPath = strings.Join(segs[:i+len(prefix)+1], "/"), ""
+		u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = "", false, "", ""
+		return u.String(), segs[i+len(prefix)], true
+	}
+	return "", "", false
+}
+
+// keycloakIssuer is a Keycloak login's issuer rule: the realm's address,
+// what comes before /realms/ kept (the /auth prefix, a relative path) and
+// everything after the realm dropped (an account console, an endpoint, a
+// discovery address, a query, a fragment). The admin console's address,
+// an address naming no realm and the master realm are 400 invalid.
+func keycloakIssuer(raw string) (string, error) {
+	if u, err := url.Parse(raw); err == nil && strings.Contains(u.Path, "/admin/") && strings.Contains(u.Path, "/console") {
+		return "", invalid("That is Keycloak's admin console. " + keycloakRealmExample)
+	}
+	cut, realm, ok := cutAfter(raw, "realms")
+	switch {
+	case !ok:
+		return "", invalid(keycloakRealmExample)
+	case realm == "master":
+		return "", invalid("The master realm is for administering Keycloak. Enter the realm your company's people sign in to.")
+	}
+	return cut, nil
+}
+
+// authentikIssuer is an Authentik login's issuer rule: the application's
+// issuer without its trailing slash, which discovery gives back
+// (discoverIssuer), what comes before /application/o/ kept and everything
+// after the slug dropped. An address naming no slug, or one of the
+// addresses shared by every application (authentikShared), is 400 invalid.
+func authentikIssuer(raw string) (string, error) {
+	cut, slug, ok := cutAfter(raw, "application", "o")
+	switch {
+	case !ok:
+		return "", invalid(authentikIssuerExample)
+	case authentikShared[slug]:
+		return "", invalid("That address is the same for every Authentik application. " + authentikIssuerExample)
+	}
+	return cut, nil
+}
+
+// authentikReported is an Authentik login's refusal of a reported issuer
+// other than the one asked: an issuer whose path is empty or "/" is the
+// provider's global Issuer mode; "" for any other.
+func authentikReported(reported string) string {
+	if u, err := url.Parse(reported); err == nil && (u.Path == "" || u.Path == "/") {
+		return "This Authentik provider gives every application the same issuer. " +
+			"Set its Issuer mode to the one based on the application slug, then save again."
+	}
+	return ""
 }
 
 // oidcBuild builds a login of kind from c through its issuer's discovery
@@ -95,18 +234,23 @@ func oidcBuild(kind string) func(r *loginRegistry, ctx context.Context, c kindCo
 // invalid is the 400 invalid refusal saying msg.
 func invalid(msg string) error { return refuse(http.StatusBadRequest, "invalid", msg) }
 
-// oidcShape takes a credentials request for a login of kind, named name
-// ("" for a login named by its label): the client id and secret, each set
-// and at most setupValueMax bytes; a label of at most oidcLabelMax bytes on
-// one line, which an "oidc" login must have; the issuer address of an Okta
-// or "oidc" login (issuerAddress), and none for Google or Entra, whose
-// issuer the server knows; a Google login's domains (googleDomains) and an
-// Entra login's tenant id, a GUID kept in lower case; and, on an "oidc"
-// login alone, a required claim with its value, both or neither. A pasted
+// oidcShape takes a credentials request for a login of kind, its profile
+// pr: the client id and secret, each set and at most setupValueMax bytes; a
+// label of at most oidcLabelMax bytes on one line, which a kind named by
+// its label must have; the issuer address of a kind whose issuer is typed,
+// tidied by the kind's own rule (pr.issuer) and then issuerAddress, and
+// none for Google or Entra, whose issuer the server knows; a Google login's
+// domains (googleDomains) and an Entra login's tenant id, a GUID kept in
+// lower case; and a required claim with its value, both or neither, where
+// the kind takes one (pr.claim), both where it requires one, and a claim
+// name with no dot where the kind refuses one (pr.dottedClaim). A pasted
 // confirmation, a bot token, workspaces, and any field another kind takes
 // are refused. Each value is kept trimmed of surrounding spaces.
-func oidcShape(kind, name string) func(h *handler, req *credentialsRequest) error {
-	title := name
+func oidcShape(kind string, pr oidcProfile) func(h *handler, req *credentialsRequest) error {
+	title := pr.row.name
+	if title == "" {
+		title = pr.row.vendor
+	}
 	if title == "" {
 		title = "An OpenID Connect login"
 	}
@@ -130,16 +274,23 @@ func oidcShape(kind, name string) func(h *handler, req *credentialsRequest) erro
 		if len(req.Label) > oidcLabelMax || hasControl(req.Label) {
 			return invalid("Enter a label of at most 60 characters, on one line.")
 		}
-		if kind == "oidc" && req.Label == "" {
+		if pr.labelRequired && req.Label == "" {
 			return invalid("Enter a label: it names this login on the sign-in page.")
 		}
-		switch kind {
-		case "google", "microsoft":
+		if pr.fixedIssuer {
 			if req.Issuer != "" {
 				return invalid(title + " takes no issuer address: the server knows it.")
 			}
-		default:
-			issuer, err := h.issuerAddress(req.Issuer)
+		} else {
+			raw := strings.TrimSpace(req.Issuer)
+			if pr.issuer != nil {
+				tidied, err := pr.issuer(raw)
+				if err != nil {
+					return err
+				}
+				raw = tidied
+			}
+			issuer, err := h.issuerAddress(raw)
 			if err != nil {
 				return err
 			}
@@ -166,8 +317,12 @@ func oidcShape(kind, name string) func(h *handler, req *credentialsRequest) erro
 		}
 		req.RequiredClaim, req.RequiredValue = strings.TrimSpace(req.RequiredClaim), strings.TrimSpace(req.RequiredValue)
 		switch {
-		case kind != "oidc" && (req.RequiredClaim != "" || req.RequiredValue != ""):
+		case pr.claim == claimNone && (req.RequiredClaim != "" || req.RequiredValue != ""):
 			return invalid(title + " takes no required claim.")
+		case pr.claim == claimRequired && req.RequiredClaim == "" && req.RequiredValue == "":
+			return invalid("Enter the claim and its value that let people in. Without them, everyone in the realm could sign in.")
+		case pr.dottedClaim != "" && strings.Contains(req.RequiredClaim, "."):
+			return invalid(pr.dottedClaim)
 		case req.RequiredValue != "" && req.RequiredClaim == "":
 			return invalid("Name the claim the required value must be in.")
 		case req.RequiredClaim != "" && req.RequiredValue == "":
@@ -281,11 +436,13 @@ type oidcReader func(h *handler, ctx context.Context, p metadb.LoginProvider, re
 // provider-not-ready (setupAddresses); the issuer (typed, Google's, or the
 // Entra tenant's) is read from its discovery document (discoverIssuer: 503
 // provider-unavailable when it does not answer, 400 invalid when it reports
-// another issuer, names an endpoint that is not https or leaves one out). The credentials are the client id and secret, the issuer,
+// another issuer, names an endpoint that is not https, leaves one out or signs
+// only with the client secret). The credentials are the client id and secret, the issuer,
 // the label (by default a Google login's first domain and an Okta login's
 // issuer host), the tenants (Google's domains, the Entra tenant, or the
-// issuer itself) and an "oidc" login's required claim. Nothing is stored.
-func oidcPending(kind string) oidcReader {
+// issuer itself) and the required claim of a kind that takes one. Nothing
+// is stored.
+func oidcPending(kind string, pr oidcProfile) oidcReader {
 	return func(h *handler, ctx context.Context, p metadb.LoginProvider, req credentialsRequest) (metadb.PendingCredentials, error) {
 		if _, _, err := h.setupAddresses(p.ID); err != nil {
 			return metadb.PendingCredentials{}, err
@@ -298,7 +455,7 @@ func oidcPending(kind string) oidcReader {
 		case "microsoft":
 			issuer = bases.Microsoft + "/" + req.TenantID + "/v2.0"
 		}
-		issuer, err := h.discoverIssuer(ctx, issuer)
+		issuer, err := h.discoverIssuer(ctx, issuer, pr)
 		if err != nil {
 			return metadb.PendingCredentials{}, err
 		}
@@ -318,6 +475,8 @@ func oidcPending(kind string) oidcReader {
 				pc.Label = u.Host
 			}
 			pc.Tenants = []metadb.LoginTenant{{ID: issuer, Label: pc.Label}}
+		}
+		if pr.claim != claimNone {
 			pc.Settings = metadb.ProviderSettings{RequiredClaim: req.RequiredClaim, RequiredValue: req.RequiredValue}
 		}
 		return pc, nil
@@ -418,13 +577,28 @@ var oidcAppSteps = map[string]string{
 	"oidc": "1. In our identity provider, create an OpenID Connect web application (a confidential client, authorization code flow), " +
 		"with this redirect URI: %[1]s and, if it asks for one, this initiate login URI: %[2]s\n" +
 		"2. Paste its issuer address, Client ID and Client Secret, with a name for the sign-in button, here: %[3]s\n",
+	"keycloak": "1. In our Keycloak realm, create an OpenID Connect client with Client authentication on and Standard flow on, " +
+		"with this valid redirect URI: %[1]s and this home URL: %[2]s\n" +
+		"2. Add a Group Membership mapper to the client with the token claim name groups and Add to ID token on, " +
+		"and put the people who sign in into one group.\n" +
+		"3. Paste the realm's address (like https://sso.acme.example/realms/acme), the Client ID and the Client secret, " +
+		"with a name for the sign-in button, the claim groups and the group's full path (like /hyperdrop-users), here: %[3]s\n",
+	"authentik": "1. In Authentik, create an application with an OAuth2/OIDC provider: Client Type Confidential, a Signing Key chosen, " +
+		"this strict redirect URI: %[1]s and this launch URL: %[2]s. Bind the group of the people who sign in to the application.\n" +
+		"2. Paste the provider's issuer (like https://auth.acme.example/application/o/hyperdrop/), its Client ID and its Client Secret, " +
+		"with a name for the sign-in button, here: %[3]s\n",
 }
 
 // oidcSetupRequest is the text an administrator sends whoever creates the
-// provider's app of a login of kind: the kind's steps (oidcAppSteps).
-func oidcSetupRequest(kind string) func(p metadb.LoginProvider, server, redirect, start, paste string) string {
+// provider's app of a login of kind, its profile pr: the kind's steps
+// (oidcAppSteps), naming the product (pr.row.vendor), else the login
+// (kindName), else "OpenID Connect".
+func oidcSetupRequest(kind string, pr oidcProfile) func(p metadb.LoginProvider, server, redirect, start, paste string) string {
 	return func(p metadb.LoginProvider, server, redirect, start, paste string) string {
-		name := kindName(p)
+		name := pr.row.vendor
+		if name == "" {
+			name = kindName(p)
+		}
 		if name == "" {
 			name = "OpenID Connect"
 		}
@@ -434,17 +608,21 @@ func oidcSetupRequest(kind string) func(p metadb.LoginProvider, server, redirect
 	}
 }
 
-// discoverIssuer reads issuer's discovery document and answers the issuer
-// to store: issuer itself when the document reports it, or the reported
-// one when the two differ by a trailing slash alone and the reported
-// address's own document reports it too. An issuer that does not answer is
-// errProviderUnavailable; a document reporting another issuer, or not one
-// at all, naming an endpoint the login client's scheme rule refuses
-// (oidc.ErrEndpointRefused), or leaving out an endpoint a sign-in needs
-// (oidc.ErrIncomplete), is 400 invalid, before anything is saved.
-func (h *handler) discoverIssuer(ctx context.Context, issuer string) (string, error) {
+// discoverIssuer reads issuer's discovery document for a login of the
+// profile pr and answers the issuer to store: issuer itself when the
+// document reports it, or the reported one when the two differ by a
+// trailing slash alone and the reported address's own document reports it
+// too. An issuer that does not answer is errProviderUnavailable; a document
+// reporting another issuer (in the kind's words, pr.reported, where it has
+// its own), or not one at all, naming an endpoint the login client's scheme
+// rule refuses (oidc.ErrEndpointRefused), leaving out an endpoint a sign-in
+// needs (oidc.ErrIncomplete), or advertising only algorithms signed with
+// the client secret (oidc.ErrSymmetricOnly, pr.symmetricOnly), is 400
+// invalid, before anything is saved.
+func (h *handler) discoverIssuer(ctx context.Context, issuer string, pr oidcProfile) (string, error) {
 	reported, err := oidc.Discover(ctx, h.logins.outbound, issuer)
-	if err == nil && reported != issuer && strings.TrimSuffix(reported, "/") == strings.TrimSuffix(issuer, "/") {
+	if (err == nil || errors.Is(err, oidc.ErrSymmetricOnly)) && reported != issuer &&
+		strings.TrimSuffix(reported, "/") == strings.TrimSuffix(issuer, "/") {
 		issuer = reported
 		reported, err = oidc.Discover(ctx, h.logins.outbound, issuer)
 	}
@@ -455,9 +633,19 @@ func (h *handler) discoverIssuer(ctx context.Context, issuer string) (string, er
 		return "", invalid("This provider names sign-in addresses that don't use https. HyperDrop signs in only over https.")
 	case errors.Is(err, oidc.ErrIncomplete):
 		return "", invalid("This address does not answer as a complete OpenID Connect issuer. Check the address and try again.")
+	case errors.Is(err, oidc.ErrSymmetricOnly):
+		if pr.symmetricOnly != "" {
+			return "", invalid(pr.symmetricOnly)
+		}
+		return "", invalid(symmetricOnlyGeneric)
 	case err != nil:
 		return "", invalid("This address does not answer as an OpenID Connect issuer. Check the address and try again.")
 	case reported != issuer:
+		if pr.reported != nil {
+			if msg := pr.reported(reported); msg != "" {
+				return "", invalid(msg)
+			}
+		}
 		if len(reported) > setupValueMax {
 			reported = reported[:setupValueMax] + "…"
 		}
@@ -466,11 +654,11 @@ func (h *handler) discoverIssuer(ctx context.Context, issuer string) (string, er
 	return issuer, nil
 }
 
-// oidcDescribe adds a login of kind's own fields to out: a Google login's
-// domains, an Entra login's tenant, an "oidc" login's required claim, and
-// what waits in the pending slot pc (nil for nothing) without its secret,
-// with the same fields of its own.
-func oidcDescribe(kind string) func(p metadb.LoginProvider, pc *metadb.PendingCredentials, out *providerOut) {
+// oidcDescribe adds a login of kind's own fields to out, its profile pr: a
+// Google login's domains, an Entra login's tenant, the required claim of a
+// kind that takes one, and what waits in the pending slot pc (nil for
+// nothing) without its secret, with the same fields of its own.
+func oidcDescribe(kind string, pr oidcProfile) func(p metadb.LoginProvider, pc *metadb.PendingCredentials, out *providerOut) {
 	return func(p metadb.LoginProvider, pc *metadb.PendingCredentials, out *providerOut) {
 		switch kind {
 		case "google":
@@ -479,7 +667,8 @@ func oidcDescribe(kind string) func(p metadb.LoginProvider, pc *metadb.PendingCr
 			if len(p.Tenants) > 0 {
 				out.TenantID = p.Tenants[0].ID
 			}
-		case "oidc":
+		}
+		if pr.claim != claimNone {
 			out.RequiredClaim, out.RequiredValue = p.Settings.RequiredClaim, p.Settings.RequiredValue
 		}
 		if pc == nil {
@@ -495,7 +684,8 @@ func oidcDescribe(kind string) func(p metadb.LoginProvider, pc *metadb.PendingCr
 			if len(pc.Tenants) > 0 {
 				pend.TenantID = pc.Tenants[0].ID
 			}
-		case "oidc":
+		}
+		if pr.claim != claimNone {
 			pend.RequiredClaim, pend.RequiredValue = pc.Settings.RequiredClaim, pc.Settings.RequiredValue
 		}
 		out.Pending = pend

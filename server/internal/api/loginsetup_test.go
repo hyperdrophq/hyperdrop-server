@@ -225,8 +225,17 @@ func TestAPasteLinkChecksTheShape(t *testing.T) {
 		readPaste(t, s.f, raws[kind])
 		s.f.hd.dep.AllowPrivate = true
 		fields := good(kind)
-		if kind == "okta" || kind == "oidc" {
+		switch kind {
+		case "okta", "oidc":
 			fields["issuer"] = s.op.Issuer()
+		case "keycloak":
+			op := oidctest.New(t)
+			op.IssuerPath("/realms/acme")
+			fields["issuer"] = op.Issuer()
+		case "authentik":
+			op := oidctest.New(t)
+			op.IssuerPath("/application/o/hyperdrop/")
+			fields["issuer"] = op.Issuer()
 		}
 		if rec := pasteBody(t, s.f, raws[kind], jsonBody(t, fields, false)); rec.Code != http.StatusOK {
 			t.Fatalf("%s: a good paste after the refusals = %d %s", kind, rec.Code, rec.Body)

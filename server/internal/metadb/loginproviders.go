@@ -39,7 +39,7 @@ var (
 // providerKinds maps each provider kind to the issuer a new row of it starts
 // with; "" is an issuer the administrator supplies.
 var providerKinds = map[string]string{"slack": "https://slack.com", "google": "https://accounts.google.com",
-	"microsoft": "", "okta": "", "oidc": ""}
+	"microsoft": "", "okta": "", "oidc": "", "keycloak": "", "authentik": ""}
 
 // setupLinkTTL is how long a setup link works.
 const setupLinkTTL = 7 * 24 * time.Hour
