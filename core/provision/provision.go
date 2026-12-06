@@ -45,7 +45,8 @@ const (
 	RemoteBinaryPath = RemoteDir + "/hyperdrop-server.gz"
 	RemoteScriptPath = RemoteDir + "/hyperdrop-provision.sh"
 	// RemoteRunPath wraps the script with env + log/exit bookkeeping; it holds
-	// the admin password, so it is uploaded 0600 into a 0700 directory.
+	// the admin password, so it is uploaded 0600 into a 0700 directory and
+	// removes itself as its first command.
 	RemoteRunPath = RemoteDir + "/hyperdrop-run.sh"
 	// RemoteEnvPath is written by the run wrapper on sudo targets (umask 077)
 	// and sourced by the root shell — the token never appears on an argv.
@@ -697,11 +698,9 @@ func (p *Provisioner) Provision(req Request, onEvent func(Event)) error {
 		}
 		onEvent(Event{Kind: "done"})
 		// The run is over and its outcome has been read, so the staging
-		// directory can go — including the run wrapper, which carries
-		// HYPERDROP_ADMIN_PASSWORD in cleartext. Deliberately here and not in
-		// the script: the client polls the log and exit files INSIDE that
-		// directory, so a script that removed it was deleting the channel it
-		// reports through, and a completed install was reported as a failure.
+		// directory can go. Here and not in the script: the client polls the
+		// log and exit files INSIDE that directory, so a script that removed
+		// it would delete the channel it reports through.
 		cleanupRemoteDir(session)
 		return nil
 	}
@@ -757,7 +756,13 @@ func (p *Provisioner) pollExecute(ctx context.Context, session Session, cmd stri
 // the env rides in a 0600 file sourced by the root shell instead of an
 // `env` argv, which would expose the token in /proc/*/cmdline for the whole
 // run; the log/exit/pid bookkeeping stays with the SSH user either way.
+//
+// The wrapper holds the admin password in cleartext, so its first command
+// removes its own file: the shell keeps reading it through the descriptor it
+// opened, and no outcome of the run (a failure, a cancel, a client that never
+// reconnects to clean up) leaves the password in the staging directory.
 func runScript(req Request) string {
+	removeSelf := "rm -f " + RemoteRunPath + "\n"
 	writeExit := "echo $s >" + RemoteExitPath + ".tmp && mv -f " + RemoteExitPath + ".tmp " + RemoteExitPath + "\n"
 	if NeedsSudo(req.User) {
 		assigns := envAssigns(req)
@@ -766,6 +771,7 @@ func runScript(req Request) string {
 			names[i], _, _ = strings.Cut(kv, "=")
 		}
 		return "#!/bin/sh\n" +
+			removeSelf +
 			"umask 077\n" +
 			"cat >" + RemoteEnvPath + " <<'HYPERDROP_ENV'\n" +
 			strings.Join(assigns, "\n") + "\n" +
@@ -779,6 +785,7 @@ func runScript(req Request) string {
 			writeExit
 	}
 	return "#!/bin/sh\n" +
+		removeSelf +
 		Command(req) + " >>" + RemoteLogPath + " 2>&1\n" +
 		"s=$?\n" +
 		writeExit
