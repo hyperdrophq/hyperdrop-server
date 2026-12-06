@@ -5,6 +5,8 @@ import "os"
 // programSignatureSuffix names a Windows program's own signature beside it
 // (serversig.SignManagementProgram), which the HyperDrop app checks before it
 // launches the program through its scheme.
+//
+//lint:ignore U1000 only the Windows swap reads it
 const programSignatureSuffix = ".sig"
 
 // placeProgramSignature puts the archive's signature for the program just

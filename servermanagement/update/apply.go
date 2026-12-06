@@ -281,6 +281,7 @@ func notWritable(dir string, err error) *CodedError {
 	return refuse("not-writable", err, "Server Management cannot replace itself in %s (%v): download the new version from %s and install it in its place", dir, err, servermanagement.DownloadPage)
 }
 
+//lint:ignore U1000 only the Mac's swap refuses with it
 func notBundled(exe string) *CodedError {
 	return refuse("not-bundled", nil, "%s is not inside a Server Management app bundle, so it cannot replace itself: download the new version from %s", exe, servermanagement.DownloadPage)
 }
@@ -394,6 +395,8 @@ func writeEntry(f *zip.File, out string, perm os.FileMode, room int64) (int64, e
 
 // unpackedProgram is the program name at the top of an unpacked standalone
 // archive, refused bad-archive when it is missing or not a regular file.
+//
+//lint:ignore U1000 only the Windows and Linux swaps call it
 func unpackedProgram(stage, name string) (string, error) {
 	p := filepath.Join(stage, name)
 	if info, err := os.Lstat(p); err != nil || !info.Mode().IsRegular() {

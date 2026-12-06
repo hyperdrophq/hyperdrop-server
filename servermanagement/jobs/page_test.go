@@ -149,14 +149,6 @@ func outsideReveal(t *testing.T, sc flow.Screen) string {
 // wantNothingToDo is the line under a job's title while it waits for nobody.
 const wantNothingToDo = "Nothing to do right now. You can close this window; it comes back when you're needed."
 
-func noteText(sc flow.Screen) string {
-	var b strings.Builder
-	for _, f := range sc.Fields {
-		b.WriteString(f.Label + " " + f.Value + " " + f.Help + "\n")
-	}
-	return b.String()
-}
-
 func TestServeWritesARecordThatHoldsNoSecret(t *testing.T) {
 	m, _, dir := newManager(t)
 	tg := target

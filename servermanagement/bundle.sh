@@ -1,6 +1,6 @@
 #!/bin/zsh
-# Sourced (zsh) by build.sh and release.sh: the Mac bundle both assemble and
-# sign.
+# Sourced (zsh) by every script that builds the Mac app: the bundle each
+# assembles and signs.
 #
 #   Contents/MacOS/hyperdrop-server-management
 #   Contents/Resources/AppIcon.icns

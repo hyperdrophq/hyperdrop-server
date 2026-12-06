@@ -36,7 +36,8 @@ func sameOrigin(base *url.URL, target string) bool {
 }
 
 var (
-	urlMu      sync.Mutex
+	urlMu sync.Mutex
+	//lint:ignore U1000 only the Mac's URL events read it
 	urlHandler func(string)
 )
 
@@ -52,6 +53,8 @@ func OnURL(handler func(string)) {
 }
 
 // deliverURL hands one delivered URL to the installed handler.
+//
+//lint:ignore U1000 only the Mac's URL events call it
 func deliverURL(u string) {
 	urlMu.Lock()
 	h := urlHandler

@@ -36,6 +36,7 @@ func plistRelease(data []byte) (version string, build int, err error) {
 			break
 		}
 		if err != nil {
+			//lint:ignore ST1005 the message starts with a file's name
 			return "", 0, fmt.Errorf("Info.plist: %w", err)
 		}
 		switch t := tok.(type) {
