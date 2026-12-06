@@ -76,7 +76,7 @@ func (s *Server) Start() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// On Linux only this user's programs are answered (loopbackpeer).
+	// On Linux and macOS only this user's programs are answered (loopbackpeer).
 	ln = loopbackpeer.Listener(ln)
 	s.mu.Lock()
 	s.ln = ln
