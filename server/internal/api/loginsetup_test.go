@@ -357,3 +357,53 @@ func TestAPendingSaveKeepsTheLiveProvider(t *testing.T) {
 	s.op.Down(true)
 	startsWithTheLiveClient("a start after a paste, the issuer down")
 }
+
+// A paste's refusal names only what a paste can send: never a confirmation,
+// workspaces or a step-up, which only the administrator's route takes.
+func TestAPasteRefusalNamesOnlyThePastesFields(t *testing.T) {
+	s := newOIDCFixture(t, false)
+	unsendable := []string{"confirmpending", "tenants", "currentpassword", "totp"}
+	refusal := func(what string, rec *httptest.ResponseRecorder) string {
+		t.Helper()
+		wantRefusal(t, what, rec, http.StatusBadRequest, "invalid")
+		var body struct {
+			Error string `json:"error"`
+		}
+		unmarshal(t, rec, &body)
+		for _, word := range unsendable {
+			if strings.Contains(strings.ToLower(body.Error), word) {
+				t.Fatalf("%s: the refusal %q names %s, which a paste cannot send", what, body.Error, word)
+			}
+		}
+		return body.Error
+	}
+
+	id := s.create(t).ID
+	raw, err := s.f.db.MintSetupLink(id, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	long := strings.Repeat("x", setupValueMax+1)
+	msg := refusal("a Slack paste with an over-long secret", pasteBody(t, s.f, raw, `{"clientId":"`+slacktest.ClientID+
+		`","clientSecret":"`+long+`","rosterToken":"`+slacktest.BotToken+`"}`))
+	if want := `expected {"clientId", "clientSecret", "rosterToken"}`; msg != want {
+		t.Fatalf("a Slack paste's refusal = %q, want %q", msg, want)
+	}
+	s.drop(t, id)
+
+	for kind, fields := range map[string]map[string]any{
+		"google":    {"domains": []string{"acme"}},
+		"microsoft": {"tenantId": "common"},
+		"okta":      {"issuer": "http://acme.okta.com"},
+		"oidc":      {"issuer": "https://sso.acme.com", "rosterToken": "xoxb-1", "label": "Acme SSO"},
+	} {
+		id := s.createKind(t, kind)
+		raw, err := s.f.db.MintSetupLink(id, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		fields["clientId"], fields["clientSecret"] = oidctest.ClientID, oidctest.ClientSecret
+		refusal("a malformed "+kind+" paste", pasteBody(t, s.f, raw, jsonBody(t, fields, false)))
+		s.drop(t, id)
+	}
+}

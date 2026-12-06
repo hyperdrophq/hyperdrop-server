@@ -264,7 +264,8 @@ func (h *handler) loginSetupInfo(w http.ResponseWriter, r *http.Request) {
 // reason "code" (requireLoginUnlock); a login whose kind takes no paste is
 // provider-not-ready. The body is decoded strictly and shaped by the kind
 // (400 invalid, each value at most setupValueMax bytes, a field the kind
-// does not take refused), a refusal counted as a wrong guess on the
+// does not take refused, with the kind's paste message when it has one:
+// pasteSetup.refusal), a refusal counted as a wrong guess on the
 // address's paste-page lockout; nothing is fetched before. The kind then
 // reads the paste with its provider (pasteSetup.read: 400 invalid when the
 // provider refuses it, 503 provider-unavailable when it does not answer,
@@ -311,6 +312,9 @@ func (h *handler) loginSetupSubmit(w http.ResponseWriter, r *http.Request) {
 	req := body.credentials()
 	if err := k.shape(h, &req); err != nil {
 		att.failed(setupGuessTarget)
+		if k.paste.refusal != "" {
+			err = invalid(k.paste.refusal)
+		}
 		writeRefusal(w, err)
 		return
 	}

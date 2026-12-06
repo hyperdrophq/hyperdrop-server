@@ -49,7 +49,8 @@ func slackKind() loginKind {
 		credentials:           slackCredentials,
 		publish:               slackPublish,
 		refused:               slackRefused,
-		paste:                 &pasteSetup{request: slackSetupRequest, read: slackPasteRead},
+		paste: &pasteSetup{request: slackSetupRequest, read: slackPasteRead,
+			refusal: `expected {"clientId", "clientSecret", "rosterToken"}`},
 	}
 }
 

@@ -76,6 +76,10 @@ type pasteSetup struct {
 	// redirect address redirect, the start address start) and the paste
 	// link paste its details come back through.
 	request func(p metadb.LoginProvider, server, redirect, start, paste string) string
+	// refusal is what a paste the kind's shape refuses is answered with,
+	// as 400 invalid, when the shape's own message names what only the
+	// administrator's route takes; "" answers the shape's own.
+	refusal string
 	// addresses: the paste page answers the redirect and start addresses,
 	// which the person holding the link enters in the provider's app;
 	// otherwise it answers the workspace the login already names.
