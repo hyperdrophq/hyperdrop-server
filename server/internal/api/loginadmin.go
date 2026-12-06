@@ -103,6 +103,10 @@ type providerOut struct {
 // pendingLoginOut is the credentials waiting for their test sign-in, as the
 // admin screens read them.
 type pendingLoginOut struct {
+	// ID is the digest of the save that stored what waits
+	// (metadb.PendingSlot), which a test names (POST …/test); it tells
+	// nothing of what is sealed.
+	ID       string   `json:"id,omitempty"`
 	Issuer   string   `json:"issuer"`
 	ClientID string   `json:"clientId"`
 	Label    string   `json:"label"`
@@ -191,12 +195,13 @@ func (h *handler) providerOut(p metadb.LoginProvider) (providerOut, error) {
 	}
 	k, known := kindOf(p.Kind)
 	var pending *metadb.PendingCredentials
+	var digest string
 	if p.HasPending {
-		pc, err := h.db.PendingCredentials(p.ID)
+		pc, d, err := h.db.PendingSlot(p.ID)
 		if err != nil {
 			return out, err
 		}
-		pending = &pc
+		pending, digest = &pc, d
 		if ws := pc.Workspace; ws != (metadb.PendingWorkspace{}) {
 			name := ws.Name
 			if ws.TeamID == "" {
@@ -210,6 +215,9 @@ func (h *handler) providerOut(p metadb.LoginProvider) (providerOut, error) {
 		out.Capabilities = &caps
 		if k.describe != nil {
 			k.describe(p, pending, &out)
+		}
+		if out.Pending != nil {
+			out.Pending.ID = digest
 		}
 	}
 	dir := h.directoryOf(p)

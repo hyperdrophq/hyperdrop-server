@@ -921,7 +921,7 @@ func TestEachKindATestedPasteStopsAtTheSecondFactor(t *testing.T) {
 			t.Fatalf("elevate = %d %s", rec.Code, rec.Body)
 		}
 		asBoss(k)
-		rec := f.req(t, "POST", providerPath(id, "/test"), session, testPassword)
+		rec := f.req(t, "POST", providerPath(id, "/test"), session, naming(t, f, id, testPassword))
 		var out struct {
 			URL string `json:"url"`
 		}
@@ -966,7 +966,7 @@ func TestEachKindATestedPasteStopsAtTheSecondFactor(t *testing.T) {
 		// An administrator who owes a second factor is refused the test.
 		pasteInto(t, k, id)
 		clearSeededAdminTOTP(t, f.db)
-		wantRefusal(t, "a test by an administrator owing a second factor", f.req(t, "POST", providerPath(id, "/test"), session, testPassword),
+		wantRefusal(t, "a test by an administrator owing a second factor", f.req(t, "POST", providerPath(id, "/test"), session, naming(t, f, id, testPassword)),
 			http.StatusForbidden, "two-factor-setup-required")
 	})
 }

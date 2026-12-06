@@ -35,6 +35,15 @@ const (
 var errTestOtherPerson = &refusal{status: http.StatusConflict, code: "other-person",
 	msg: "You signed in as a different person than this account is connected to."}
 
+// errPendingChanged is a test naming a save that is no longer the one
+// waiting in the login's pending slot: another save or a paste replaced it
+// after the administrator's page read the login.
+var errPendingChanged = &refusal{status: http.StatusConflict, code: "pending-changed",
+	msg: "Other details wait now. Check them before you test."}
+
+// errNoPendingNamed is a test that names no waiting save.
+var errNoPendingNamed = invalid("Name the waiting details to test.")
+
 // testable is nil when the login p takes a test now: of a kind whose
 // credentials are proven by test, with credentials in its pending slot. Any
 // other login is the provider-not-ready refusal naming its label.
@@ -174,21 +183,25 @@ func (h *handler) testSaved(w http.ResponseWriter, r *http.Request, th *testHold
 }
 
 // testLoginProvider is POST /api/login-providers/{id}/test
-// {"currentPassword", "totp"}: an administrator (h.admin) proving the
-// credentials waiting in the login's pending slot. In order: the caller is
-// a web session (400 web-session-only for a bearer token); the body decodes
-// strictly; the login exists (404 not-found); the server is unlocked
-// (requireLoginUnlock); the login takes a test (testable:
-// provider-not-ready); the step-up is sent (403 step-up-required), so a
-// request without one never makes the server dial the provider; the
-// pending slot is read once (pendingSlot); the start takes its place on
-// the caps as a sign-in's does, before anything is fetched (holdTest: 429
-// locked-out, or 503); the provider is built from the slot (buildPending:
-// provider-unavailable when it cannot be reached), never kept and never
-// answered from a failed build's memory; and the step-up holds
-// (requireCurrentPasswordAndCode). Only then is the start stored
-// (beginTest) → 200 {"url": "<the provider's page>"}, which the web client
-// sends the browser to. The login's being off or unverified does not matter
+// {"pending", "currentPassword", "totp"}: an administrator (h.admin)
+// proving the credentials waiting in the login's pending slot, "pending"
+// naming the save the administrator's page shows (the login's pending.id).
+// In order: the caller is a web session (400 web-session-only for a bearer
+// token); the body decodes strictly; the login exists (404 not-found); the
+// server is unlocked (requireLoginUnlock); the login takes a test
+// (testable: provider-not-ready); the step-up is sent (403
+// step-up-required), so a request without one never makes the server dial
+// the provider; "pending" is set (400 invalid); the pending slot is read
+// once (pendingSlot) and must hold the save "pending" names (409
+// pending-changed when another save or a paste replaced it), before the
+// step-up counts, a place on the caps is taken or a start is stored; the
+// start takes its place on the caps as a sign-in's does, before anything
+// is fetched (holdTest: 429 locked-out, or 503); the provider is built from
+// the slot (buildPending: provider-unavailable when it cannot be reached),
+// never kept and never answered from a failed build's memory; and the
+// step-up holds (requireCurrentPasswordAndCode). Only then is the start
+// stored for that save (beginTest) → 200 {"url": "<the provider's page>"},
+// which the web client sends the browser to. The login's being off or unverified does not matter
 // here. A save of the credentials route with "test" starts its test through
 // the same beginTest (testSaved).
 func (h *handler) testLoginProvider(w http.ResponseWriter, r *http.Request) {
@@ -197,6 +210,7 @@ func (h *handler) testLoginProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
+		Pending string `json:"pending"`
 		stepUpCreds
 	}
 	if !decodeJSONBody(w, r, 64<<10, &req) {
@@ -219,9 +233,17 @@ func (h *handler) testLoginProvider(w http.ResponseWriter, r *http.Request) {
 		writeStepUpRequired(w)
 		return
 	}
+	if req.Pending == "" {
+		writeRefusal(w, errNoPendingNamed)
+		return
+	}
 	pc, digest, err := h.pendingSlot(p)
 	if err != nil {
 		writeRefusal(w, err)
+		return
+	}
+	if subtle.ConstantTimeCompare([]byte(req.Pending), []byte(digest)) != 1 {
+		writeRefusal(w, errPendingChanged)
 		return
 	}
 	th := h.holdTest(w, r, p)

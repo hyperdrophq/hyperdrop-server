@@ -219,7 +219,7 @@ func TestAStartPastTheCapsFetchesNothing(t *testing.T) {
 		const addr = "198.51.100.73:5000"
 		heldPast(t, s.f, addr)
 		before := s.op.Served()
-		wantRefusal(t, "a test past its address's cap", s.postTest(t, s.session, id, testPassword, from(addr)),
+		wantRefusal(t, "a test past its address's cap", s.postTest(t, s.session, id, naming(t, s.f, id, testPassword), from(addr)),
 			http.StatusTooManyRequests, "locked-out")
 		if n := s.op.Served() - before; n != 0 {
 			t.Fatalf("a test past its address's cap sent the issuer %d requests", n)

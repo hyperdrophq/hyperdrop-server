@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -98,12 +99,34 @@ func (s loginTestFixture) postTest(t *testing.T, session, id, body string, edit 
 	return s.f.req(t, "POST", providerPath(id, "/test"), session, body, edit...)
 }
 
+// naming is body, a JSON object, with "pending" set to the digest of the
+// save waiting in the login id's pending slot: the save the test names.
+func naming(t *testing.T, f webFixture, id, body string) string {
+	t.Helper()
+	return namingSave(t, body, slotDigest(t, f, id))
+}
+
+// namingSave is body, a JSON object, with "pending" set to digest.
+func namingSave(t *testing.T, body, digest string) string {
+	t.Helper()
+	m := map[string]any{}
+	if err := json.Unmarshal([]byte(body), &m); err != nil {
+		t.Fatal(err)
+	}
+	m["pending"] = digest
+	b, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
 // beginTest starts the admin's test of the login id and answers the
 // provider's address and the sign-in cookie, failing unless the route
 // answered both.
 func (s loginTestFixture) beginTest(t *testing.T, id string) (string, string) {
 	t.Helper()
-	rec := s.postTest(t, s.session, id, testPassword)
+	rec := s.postTest(t, s.session, id, naming(t, s.f, id, testPassword))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("test = %d %s, want 200 with the provider's address", rec.Code, rec.Body)
 	}
@@ -225,16 +248,16 @@ func TestATestIsAdmitted(t *testing.T) {
 	wantRefusal(t, "a test from a device token", s.admin(t, "POST", providerPath(id, "/test"), `{"currentPassword":"`+testAdminPassword+`"}`),
 		http.StatusBadRequest, "web-session-only")
 	wantRefusal(t, "a test without the step-up", s.postTest(t, s.session, id, `{}`), http.StatusForbidden, "step-up-required")
-	wantRefusal(t, "a test with a wrong password", s.postTest(t, s.session, id, `{"currentPassword":"wrong"}`),
+	wantRefusal(t, "a test with a wrong password", s.postTest(t, s.session, id, naming(t, s.f, id, `{"currentPassword":"wrong"}`)),
 		http.StatusUnauthorized, "wrong-password")
 	if rec := s.postTest(t, s.session, id, `{"currentPassword":"x","clientId":"y"}`); rec.Code != http.StatusBadRequest {
 		t.Fatalf("a test with an unknown field = %d %s, want 400", rec.Code, rec.Body)
 	}
 	s.f.lockLogins(t)
-	wantLocked(t, "a test on a locked server", s.postTest(t, s.session, id, testPassword))
+	wantLocked(t, "a test on a locked server", s.postTest(t, s.session, id, naming(t, s.f, id, testPassword)))
 	s.f.unlockLogins(t, webAppHost)
 	s.op.Down(true)
-	wantRefusal(t, "a test while the issuer is down", s.postTest(t, s.session, id, testPassword),
+	wantRefusal(t, "a test while the issuer is down", s.postTest(t, s.session, id, naming(t, s.f, id, testPassword)),
 		http.StatusServiceUnavailable, "provider-unavailable")
 	s.op.Down(false)
 	if p := s.stored(t, id); p.HasCredentials || !p.HasPending {
@@ -515,5 +538,95 @@ func TestATestStartIsNoSignIn(t *testing.T) {
 	s.stillPending(t, "crossed starts", id, before)
 	if _, err := s.f.db.IdentityOf(metadb.DefaultAdminName); err == nil {
 		t.Fatal("the admin was bound by a crossed start")
+	}
+}
+
+// A test names the save it tests: the login's record answers the digest of
+// the save waiting (pending.id), and the test route starts only the test of
+// that save. A request naming none is 400; one naming a save another save
+// or a paste has replaced is 409 pending-changed, decided before the
+// step-up counts, before a place on the caps is taken and before a start
+// is stored.
+func TestATestNamesTheWaitingSave(t *testing.T) {
+	s := newLoginTestFixture(t)
+	id := s.fresh(t, "oidc")
+	shown := slotDigest(t, s.f, id)
+	rec := s.admin(t, "GET", providerPath(id, ""), "")
+	var out providerOut
+	unmarshal(t, rec, &out)
+	if out.Pending == nil || out.Pending.ID == "" || out.Pending.ID != shown {
+		t.Fatalf("the login's record names the waiting save %+v, want %q", out.Pending, shown)
+	}
+
+	for _, body := range []string{testPassword, namingSave(t, testPassword, "")} {
+		wantRefusal(t, "a test naming no save", s.postTest(t, s.session, id, body), http.StatusBadRequest, "invalid")
+	}
+	noStart(t, "a test naming no save", s.f)
+
+	replaced := []struct {
+		name string
+		save func()
+	}{
+		{"a typed save", func() {
+			if rec := s.credentials(t, id, jsonBody(t, pasteFields("oidc", s.op), true)); rec.Code != http.StatusOK {
+				t.Fatalf("the typed save = %d %s", rec.Code, rec.Body)
+			}
+		}},
+		{"a paste", func() {
+			raw := s.mintSetupLink(t, id)
+			if rec := pasteBody(t, s.f, raw, jsonBody(t, pasteFields("oidc", s.op), false)); rec.Code != http.StatusOK {
+				t.Fatalf("the paste = %d %s", rec.Code, rec.Body)
+			}
+		}},
+	}
+	const addr = "198.51.100.74:5000"
+	for _, c := range replaced {
+		c.save()
+		if slotDigest(t, s.f, id) == shown {
+			t.Fatalf("%s left the shown save waiting", c.name)
+		}
+		guesses := stepUpGuesses(s.f, metadb.DefaultAdminName)
+		served := s.op.Served()
+		for _, body := range []string{testPassword, `{"currentPassword":"wrong"}`} {
+			rec := s.postTest(t, s.session, id, namingSave(t, body, shown), from(addr))
+			wantRefusal(t, "a test of a replaced save after "+c.name, rec, http.StatusConflict, "pending-changed")
+			var refused struct {
+				Error string `json:"error"`
+			}
+			unmarshal(t, rec, &refused)
+			if refused.Error != "Other details wait now. Check them before you test." {
+				t.Fatalf("the refusal says %q", refused.Error)
+			}
+			if loginCookieOf(rec) != "" {
+				t.Fatalf("a refused test set %v", rec.Header().Values("Set-Cookie"))
+			}
+		}
+		noStart(t, "a test of a replaced save after "+c.name, s.f)
+		if n := stepUpGuesses(s.f, metadb.DefaultAdminName) - guesses; n != 0 {
+			t.Fatalf("a test of a replaced save counted %d step-up guesses", n)
+		}
+		if n := s.op.Served() - served; n != 0 {
+			t.Fatalf("a test of a replaced save sent the issuer %d requests", n)
+		}
+		shown = slotDigest(t, s.f, id)
+	}
+
+	// The cap's places all held: a stale name is still the 409, never the
+	// cap's refusal, so it is decided before a place is taken.
+	heldPast(t, s.f, addr)
+	held := startsHeld(s.f)
+	wantRefusal(t, "a test of a replaced save past the cap", s.postTest(t, s.session, id, namingSave(t, testPassword, "0123"), from(addr)),
+		http.StatusConflict, "pending-changed")
+	if n := startsHeld(s.f); n != held {
+		t.Fatalf("a refused test holds %d places, %d before", n, held)
+	}
+	s.f.hd.loginStarts.mu.Lock()
+	clear(s.f.hd.loginStarts.m)
+	s.f.hd.loginStarts.mu.Unlock()
+
+	// The test of the save shown starts, for exactly that save.
+	s.beginTest(t, id)
+	if purpose, _, digest := testStartRow(t, s.f); purpose != purposeTest || digest != shown {
+		t.Fatalf("the start = %q of %q, want a test of %q", purpose, digest, shown)
 	}
 }

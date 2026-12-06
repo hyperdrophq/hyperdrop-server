@@ -439,7 +439,7 @@ func TestSaveAndTestKeepsTheSaveWhenTheStartFails(t *testing.T) {
 
 		op.Down(false)
 		f.hd.logins.outbound = op.HTTP()
-		if rec := f.req(t, "POST", providerPath(id, "/test"), session, testPassword); rec.Code != http.StatusOK {
+		if rec := f.req(t, "POST", providerPath(id, "/test"), session, naming(t, f, id, testPassword)); rec.Code != http.StatusOK {
 			t.Fatalf("the test after a failed start = %d %s", rec.Code, rec.Body)
 		}
 	})
