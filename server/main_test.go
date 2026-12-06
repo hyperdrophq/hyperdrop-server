@@ -3,12 +3,18 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
 	"database/sql"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,6 +23,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/caddyserver/certmagic"
 
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
@@ -671,6 +679,49 @@ func TestTheHTTPSListenerRefusesTLSBelow12(t *testing.T) {
 	}
 	if want := []string{"h2", "http/1.1", "acme-tls/1"}; !slices.Equal(cfg.NextProtos, want) {
 		t.Fatalf("NextProtos = %v, want %v", cfg.NextProtos, want)
+	}
+}
+
+// The HTTPS listener keeps Go's default key exchange groups, which put the
+// hybrid post-quantum X25519MLKEM768 first: a client that offers it gets it.
+func TestTheHTTPSListenerAgreesHybridPostQuantumKeyExchange(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		DNSNames:     []string{"pq.example.com"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf := &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
+
+	cache := certmagic.NewCache(certmagic.CacheOptions{
+		GetConfigForCert: func(certmagic.Certificate) (*certmagic.Config, error) { return &certmagic.Config{}, nil },
+	})
+	defer cache.Stop()
+	serverConfig := httpsTLSConfig(certmagic.New(cache, certmagic.Config{}).TLSConfig(),
+		func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return leaf, nil })
+
+	clientConn, serverConn := net.Pipe()
+	defer clientConn.Close()
+	defer serverConn.Close()
+	serverDone := make(chan error, 1)
+	go func() { serverDone <- tls.Server(serverConn, serverConfig).Handshake() }()
+	client := tls.Client(clientConn, &tls.Config{ServerName: "pq.example.com", InsecureSkipVerify: true})
+	if err := client.Handshake(); err != nil {
+		t.Fatalf("client handshake: %v", err)
+	}
+	if err := <-serverDone; err != nil {
+		t.Fatalf("server handshake: %v", err)
+	}
+	if got := client.ConnectionState().CurveID; got != tls.X25519MLKEM768 {
+		t.Fatalf("key exchange group = %v, want X25519MLKEM768", got)
 	}
 }
 

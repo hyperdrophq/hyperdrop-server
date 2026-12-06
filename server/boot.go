@@ -753,7 +753,7 @@ func setupCertificates(ctx context.Context, bc bootConfig, addr addressing, stor
 	if bc.ACMETrustedRoots != nil {
 		certmagic.DefaultACME.TrustedRoots = bc.ACMETrustedRoots
 	}
-	keys := certpair.NewKeyRecorder(certmagic.DefaultKeyGenerator)
+	keys := certpair.NewKeyRecorder(certpair.LeafKeyGenerator())
 	// Every field the certificate pair depends on is set on certmagic.Default
 	// rather than on the config below, because background certificate
 	// maintenance does not use that config: it asks the certificate cache for
