@@ -970,3 +970,65 @@ func TestEachKindATestedPasteStopsAtTheSecondFactor(t *testing.T) {
 			http.StatusForbidden, "two-factor-setup-required")
 	})
 }
+
+// A discovery document naming an endpoint the login client's scheme rule
+// refuses (the browser would be sent to a javascript: address, the server
+// would fetch keys over ftp:) is refused as the details are read, as a
+// document reporting another issuer is: 400 invalid, before anything is
+// saved, by the administrator's save, the save that starts the test, and a
+// paste, and no test starts.
+func TestEachKindRefusesADiscoveryDocumentWithARefusedEndpoint(t *testing.T) {
+	for _, bad := range []struct{ field, url string }{
+		{"authorization_endpoint", "javascript:alert(document.cookie)"},
+		{"token_endpoint", "ftp://idp.example/token"},
+		{"jwks_uri", "file:///etc/keys"},
+	} {
+		t.Run(bad.field, func(t *testing.T) { refusesEndpoint(t, bad.field, bad.url) })
+	}
+}
+
+// refusesEndpoint is TestEachKindRefusesADiscoveryDocumentWithARefusedEndpoint
+// for a document naming url as its field.
+func refusesEndpoint(t *testing.T, field, url string) {
+	bad := struct{ field, url string }{field, url}
+	eachKindIn(t, noDirectoryKinds, func(t *testing.T, k kindFlow) {
+		f := k.routes().f
+		op := k.(*oidcKindFlow).op
+		f.hd.dep.AllowPrivate = true
+		if err := f.db.SetWhoSeesWhom(metadb.WhoGroup, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		p, err := f.db.CreateLoginProvider(k.kind(), 1<<30, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		op.EndpointAt(bad.field, bad.url)
+		session := elevatedAdmin(t, f)
+		refused := func(what string, rec *httptest.ResponseRecorder) {
+			t.Helper()
+			var out struct {
+				Code  string `json:"code"`
+				Error string `json:"error"`
+			}
+			unmarshal(t, rec, &out)
+			if rec.Code != http.StatusBadRequest || out.Code != "invalid" {
+				t.Fatalf("%s with %s at %q = %d %s, want 400 invalid", what, bad.field, bad.url, rec.Code, rec.Body)
+			}
+			if strings.Contains(out.Error, bad.url) || strings.Contains(out.Error, bad.field) {
+				t.Fatalf("%s: the refusal %q names the document's internals", what, out.Error)
+			}
+			if got := mustStored(t, f, p.ID); got.HasPending {
+				t.Fatalf("%s: the login = %+v, want nothing saved", what, got)
+			}
+			noStart(t, what, f)
+			if n := len(op.AuthRequests()); n != 0 {
+				t.Fatalf("%s: %d sign-ins reached the provider, want none", what, n)
+			}
+		}
+		refused("the save", f.req(t, "POST", providerPath(p.ID, "/credentials"), session, saveAndTestBody(t, k, false, testAdminPassword)))
+		refused("the save that starts the test", saveAndTest(t, k, session, p.ID))
+		s := setupFixture{f: f}
+		raw := s.mintSetupLink(t, p.ID)
+		refused("the paste", pasteBody(t, f, raw, jsonBody(t, pasteFields(k.kind(), op), false)))
+	})
+}

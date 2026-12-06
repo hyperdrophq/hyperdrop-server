@@ -64,6 +64,7 @@ type Fake struct {
 	deny            bool
 	down            bool
 	discoveryIssuer string
+	endpoints       map[string]string
 	path            string
 	codes           map[string]grant
 	requests        []url.Values
@@ -261,6 +262,18 @@ func (f *Fake) DiscoveryIssuer(s string) {
 	f.discoveryIssuer = s
 }
 
+// EndpointAt makes the discovery document name url as its field
+// ("authorization_endpoint", "token_endpoint" or "jwks_uri"); "" names the
+// fake's own again.
+func (f *Fake) EndpointAt(field, url string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.endpoints == nil {
+		f.endpoints = map[string]string{}
+	}
+	f.endpoints[field] = url
+}
+
 // AuthRequests answers the authorize requests Authorize has seen, in order.
 func (f *Fake) AuthRequests() []url.Values {
 	f.mu.Lock()
@@ -396,19 +409,25 @@ func (f *Fake) discovery(w http.ResponseWriter, r *http.Request) {
 	if len(algs) == 0 {
 		algs = []string{f.alg}
 	}
+	doc := map[string]any{
+		"authorization_endpoint": at + "/authorize",
+		"token_endpoint":         at + "/token",
+		"jwks_uri":               at + "/keys",
+	}
+	for field, url := range f.endpoints {
+		if url != "" {
+			doc[field] = url
+		}
+	}
 	f.mu.Unlock()
 	if issuer == "" {
 		issuer = at
 	}
-	answer(w, http.StatusOK, map[string]any{
-		"issuer":                                issuer,
-		"authorization_endpoint":                at + "/authorize",
-		"token_endpoint":                        at + "/token",
-		"jwks_uri":                              at + "/keys",
-		"response_types_supported":              []string{"code"},
-		"subject_types_supported":               []string{"public"},
-		"id_token_signing_alg_values_supported": algs,
-	})
+	doc["issuer"] = issuer
+	doc["response_types_supported"] = []string{"code"}
+	doc["subject_types_supported"] = []string{"public"}
+	doc["id_token_signing_alg_values_supported"] = algs
+	answer(w, http.StatusOK, doc)
 }
 
 func (f *Fake) keys(w http.ResponseWriter, r *http.Request) {

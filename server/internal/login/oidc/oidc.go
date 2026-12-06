@@ -17,7 +17,6 @@ import (
 	"golang.org/x/oauth2"
 
 	"hyperdrop/server/internal/login"
-	"hyperdrop/server/internal/login/outbound"
 )
 
 // Config is one OpenID Connect login.
@@ -89,12 +88,8 @@ func New(ctx context.Context, c Config) (*Provider, error) {
 	if ep.AuthURL == "" || ep.TokenURL == "" || doc.JWKSURI == "" {
 		return nil, errors.New("oidc: the discovery document lacks an endpoint or the signing keys address")
 	}
-	// The browser is sent to the authorization endpoint and the server fetches the other two, so
-	// each is held to the scheme rule of the client the document was read through.
-	for _, at := range []string{ep.AuthURL, ep.TokenURL, doc.JWKSURI} {
-		if !outbound.SchemeAllowed(c.HTTP, at) {
-			return nil, errors.New("oidc: the discovery document names an endpoint at an address the login client refuses")
-		}
+	if err := endpointsAllowed(c.HTTP, ep.AuthURL, ep.TokenURL, doc.JWKSURI); err != nil {
+		return nil, err
 	}
 	ep.AuthStyle = oauth2.AuthStyleInHeader
 	return &Provider{cfg: c, endpoint: ep, keys: gooidc.NewRemoteKeySet(lib, doc.JWKSURI), algs: signingAlgs(doc.Algs)}, nil

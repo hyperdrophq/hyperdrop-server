@@ -216,6 +216,9 @@ func TestDiscoveredEndpointsAreHTTPS(t *testing.T) {
 	if _, err := oidc.New(context.Background(), c); err != nil {
 		t.Fatalf("an https document: %v", err)
 	}
+	if reported, err := oidc.Discover(context.Background(), c.HTTP, issuer); err != nil || reported != issuer {
+		t.Fatalf("discovering an https document = %q, %v", reported, err)
+	}
 	for _, bad := range []struct{ field, url string }{
 		{"auth", "javascript:alert(document.cookie)"},
 		{"auth", "http://idp.example/authorize"},
@@ -230,8 +233,12 @@ func TestDiscoveredEndpointsAreHTTPS(t *testing.T) {
 		doc[bad.field] = bad.url
 		c.HTTP = documentAt(issuer, doc)
 		_, err := oidc.New(context.Background(), c)
-		if err == nil || errors.Is(err, login.ErrUnreachable) {
+		if !errors.Is(err, oidc.ErrEndpointRefused) || errors.Is(err, login.ErrUnreachable) {
 			t.Errorf("%s at %q: %v, want refused as a bad document", bad.field, bad.url, err)
+		}
+		// The document is first read where details are saved or pasted, which refuses it the same way.
+		if _, err := oidc.Discover(context.Background(), c.HTTP, issuer); !errors.Is(err, oidc.ErrEndpointRefused) || errors.Is(err, login.ErrUnreachable) {
+			t.Errorf("discovering %s at %q: %v, want ErrEndpointRefused", bad.field, bad.url, err)
 		}
 	}
 }

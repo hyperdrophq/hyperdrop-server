@@ -281,7 +281,7 @@ type oidcReader func(h *handler, ctx context.Context, p metadb.LoginProvider, re
 // provider-not-ready (setupAddresses); the issuer (typed, Google's, or the
 // Entra tenant's) is read from its discovery document (discoverIssuer: 503
 // provider-unavailable when it does not answer, 400 invalid when it reports
-// another issuer). The credentials are the client id and secret, the issuer,
+// another issuer or names an endpoint that is not https). The credentials are the client id and secret, the issuer,
 // the label (by default a Google login's first domain and an Okta login's
 // issuer host), the tenants (Google's domains, the Entra tenant, or the
 // issuer itself) and an "oidc" login's required claim. Nothing is stored.
@@ -438,7 +438,8 @@ func oidcSetupRequest(kind string) func(p metadb.LoginProvider, server, redirect
 // one when the two differ by a trailing slash alone and the reported
 // address's own document reports it too. An issuer that does not answer is
 // errProviderUnavailable; a document reporting another issuer, or not one
-// at all, is 400 invalid.
+// at all, or naming an endpoint the login client's scheme rule refuses
+// (oidc.ErrEndpointRefused), is 400 invalid, before anything is saved.
 func (h *handler) discoverIssuer(ctx context.Context, issuer string) (string, error) {
 	reported, err := oidc.Discover(ctx, h.logins.outbound, issuer)
 	if err == nil && reported != issuer && strings.TrimSuffix(reported, "/") == strings.TrimSuffix(issuer, "/") {
@@ -448,6 +449,8 @@ func (h *handler) discoverIssuer(ctx context.Context, issuer string) (string, er
 	switch {
 	case errors.Is(err, companylogin.ErrUnreachable):
 		return "", errProviderUnavailable
+	case errors.Is(err, oidc.ErrEndpointRefused):
+		return "", invalid("This provider names sign-in addresses that don't use https. HyperDrop signs in only over https.")
 	case err != nil:
 		return "", invalid("This address does not answer as an OpenID Connect issuer. Check the address and try again.")
 	case reported != issuer:

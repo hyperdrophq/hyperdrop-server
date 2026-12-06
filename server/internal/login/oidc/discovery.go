@@ -13,10 +13,29 @@ import (
 	"hyperdrop/server/internal/login/outbound"
 )
 
+// ErrEndpointRefused is a discovery document naming an endpoint at an address the login client's
+// scheme rule refuses (outbound.SchemeAllowed): a bad document, never an issuer that cannot be
+// reached.
+var ErrEndpointRefused = errors.New("oidc: the discovery document names an endpoint at an address the login client refuses")
+
+// endpointsAllowed is the scheme rule every endpoint a discovery document names is held to: the
+// browser is sent to the authorization endpoint and the server fetches the token endpoint and the
+// signing keys, each through hc's rule. An address hc refuses is ErrEndpointRefused.
+func endpointsAllowed(hc *http.Client, at ...string) error {
+	for _, a := range at {
+		if !outbound.SchemeAllowed(hc, a) {
+			return ErrEndpointRefused
+		}
+	}
+	return nil
+}
+
 // Discover reads the issuer's discovery document through hc and answers the issuer it reports,
 // which a caller compares with the address it asked. A network failure or an answer other than
 // 200 wraps login.ErrUnreachable; a body that is not a JSON object with a string issuer is another
-// error.
+// error, and a document naming an endpoint hc's scheme rule refuses is ErrEndpointRefused, so the
+// details are refused where the document is first read. An endpoint the document leaves out is
+// refused by New.
 func Discover(ctx context.Context, hc *http.Client, issuer string) (reported string, err error) {
 	if hc == nil {
 		return "", errors.New("oidc: no HTTP client")
@@ -37,19 +56,40 @@ func Discover(ctx context.Context, hc *http.Client, issuer string) (reported str
 	if err != nil {
 		return "", fmt.Errorf("%w: %v", login.ErrUnreachable, err)
 	}
-	return parseDiscovery(body)
+	doc, err := parseDiscovery(body)
+	if err != nil {
+		return "", err
+	}
+	var named []string
+	for _, at := range []string{doc.Auth, doc.Token, doc.Keys} {
+		if at != "" {
+			named = append(named, at)
+		}
+	}
+	if err := endpointsAllowed(hc, named...); err != nil {
+		return "", err
+	}
+	return doc.Issuer, nil
 }
 
-// parseDiscovery answers the issuer a discovery document body reports.
-func parseDiscovery(body []byte) (string, error) {
+// discovered is what a discovery document names: the issuer and the endpoints.
+type discovered struct {
+	Issuer, Auth, Token, Keys string
+}
+
+// parseDiscovery answers what a discovery document body names.
+func parseDiscovery(body []byte) (discovered, error) {
 	var doc struct {
 		Issuer *string `json:"issuer"`
+		Auth   string  `json:"authorization_endpoint"`
+		Token  string  `json:"token_endpoint"`
+		Keys   string  `json:"jwks_uri"`
 	}
 	if err := json.Unmarshal(body, &doc); err != nil {
-		return "", fmt.Errorf("oidc: the discovery document is not a JSON object: %v", err)
+		return discovered{}, fmt.Errorf("oidc: the discovery document is not a JSON object: %v", err)
 	}
 	if doc.Issuer == nil {
-		return "", errors.New("oidc: the discovery document names no issuer")
+		return discovered{}, errors.New("oidc: the discovery document names no issuer")
 	}
-	return *doc.Issuer, nil
+	return discovered{Issuer: *doc.Issuer, Auth: doc.Auth, Token: doc.Token, Keys: doc.Keys}, nil
 }
