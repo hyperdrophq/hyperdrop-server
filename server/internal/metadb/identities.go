@@ -439,6 +439,9 @@ type IdentitySignIn struct {
 	Code  string
 	Label string
 	Keep  bool
+	// Limited holds the session it mints to the limits of a sign-in that
+	// ends on a schedule (sessionlimit.go).
+	Limited bool
 }
 
 // MintWebSessionForIdentity mints a web session for s and answers the
@@ -453,7 +456,8 @@ type IdentitySignIn struct {
 // session is minted (ErrLoginExpired). Any refusal leaves everything as it
 // was, so a wrong code keeps the start for another try and a recovery code
 // sent with a start already spent stays unspent. The session's
-// sign_in_method is SignInMethodProvider.
+// sign_in_method is SignInMethodProvider, and with s.Limited it is limited
+// (sessionlimit.go).
 func (db *DB) MintWebSessionForIdentity(s IdentitySignIn, now time.Time) (u User, raw string, err error) {
 	err = db.write(func(tx *sql.Tx) error {
 		if err := providerReady(tx, s.ProviderID); err != nil {
@@ -467,7 +471,7 @@ func (db *DB) MintWebSessionForIdentity(s IdentitySignIn, now time.Time) (u User
 				return err
 			}
 		}
-		if raw, err = mintWebSessionTx(tx, s.Username, s.Label, s.Keep, now, now); err != nil {
+		if raw, err = mintWebSessionTx(tx, s.Username, s.Label, s.Keep, webEnd{Limited: s.Limited}, now, now); err != nil {
 			return err
 		}
 		if err := stampProviderSession(tx, raw); err != nil {
@@ -555,10 +559,13 @@ type NewBoundAccount struct {
 	Session    *NewWebSession // nil: no web session is minted
 }
 
-// NewWebSession is the web session CreateBoundAccount mints with the account.
+// NewWebSession is the web session CreateBoundAccount mints with the account;
+// Limited holds it to the limits of a sign-in that ends on a schedule
+// (sessionlimit.go).
 type NewWebSession struct {
-	Label string
-	Keep  bool
+	Label   string
+	Keep    bool
+	Limited bool
 }
 
 // CreateBoundAccount creates an account for a person the provider vouched
@@ -575,8 +582,9 @@ type NewWebSession struct {
 //     within 32 characters);
 //   - the account is a user with the quota, holding ProviderPasswordMarker;
 //   - the account joins the provider's default groups (joinDefaultGroups);
-//   - with Session set, a web session marked SignInMethodProvider is minted
-//     and its raw value answered ("" otherwise).
+//   - with Session set, a web session marked SignInMethodProvider, limited
+//     when Session.Limited, is minted and its raw value answered (""
+//     otherwise).
 //
 // Two finishes of one sign-in serialize on the write transaction, so exactly
 // one creates the account.
@@ -630,7 +638,7 @@ func (db *DB) CreateBoundAccount(a NewBoundAccount, now time.Time) (u User, rawS
 			return err
 		}
 		if a.Session != nil {
-			if rawSession, err = mintWebSessionTx(tx, name, a.Session.Label, a.Session.Keep, now, now); err != nil {
+			if rawSession, err = mintWebSessionTx(tx, name, a.Session.Label, a.Session.Keep, webEnd{Limited: a.Session.Limited}, now, now); err != nil {
 				return err
 			}
 			if err := stampProviderSession(tx, rawSession); err != nil {

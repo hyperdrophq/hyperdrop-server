@@ -187,21 +187,14 @@ func (h *handler) directoryOf(p metadb.LoginProvider) directoryOut {
 func (h *handler) askDirectory(roster companylogin.Roster) bool { return roster != nil }
 
 // limited reports whether the sign-ins of the login p end on a schedule
-// (limitedWebMax, limitedWebIdle, limitedAppsMax): its directory is not
-// active and its kind's credentials do not read one.
+// (metadb.LimitedWebFor, metadb.LimitedWebIdle, metadb.LimitedDeviceFor):
+// its directory is not active and its kind's credentials do not read one.
+// Every mint of a sign-in the login vouched for asks it, and the store
+// writes the answer on the sign-in's row.
 func (h *handler) limited(p metadb.LoginProvider) bool {
 	k, ok := kindOf(p.Kind)
 	return h.directoryOf(p).State != dirStateActive && !(ok && k.rosterWithCredentials)
 }
-
-// How long a sign-in through a limited login lasts: a web session at most
-// limitedWebMax in all and limitedWebIdle idle, a device token
-// limitedAppsMax from its minting.
-const (
-	limitedWebMax  = 7 * 24 * time.Hour
-	limitedWebIdle = 24 * time.Hour
-	limitedAppsMax = 30 * 24 * time.Hour
-)
 
 // capabilitiesOut is what a login can do besides signing people in, as the
 // admin screens read it (loginKind).
@@ -227,6 +220,6 @@ type sessionLimitOut struct {
 
 // sessionLimit answers the limits a limited login's sign-ins are held to.
 func sessionLimit() sessionLimitOut {
-	return sessionLimitOut{Web: int64(limitedWebMax / time.Second), WebIdle: int64(limitedWebIdle / time.Second),
-		Apps: int64(limitedAppsMax / time.Second)}
+	return sessionLimitOut{Web: int64(metadb.LimitedWebFor / time.Second), WebIdle: int64(metadb.LimitedWebIdle / time.Second),
+		Apps: int64(metadb.LimitedDeviceFor / time.Second)}
 }

@@ -1428,6 +1428,97 @@ func TestThePreviousReleaseServesProviderSignIns(t *testing.T) {
 	}
 }
 
+// A volume holding sign-ins that end on a schedule (a device token with an
+// end, a kept web session marked limited) is served by the previous
+// release: it authenticates and lists both, and this tree reads their ends
+// back unchanged.
+func TestThePreviousReleaseListsLimitedSignIns(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := db.CreateUser("anna", "pw-anna", RoleUser, Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := db.CreateLoginProvider("oidc", 1<<30, loginNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetProviderCredentials(p.ID, "client-1", "Example", "", []LoginTenant{{ID: "T1", Label: "Example"}},
+		ProviderSecrets{ClientSecret: "s"}, "", loginNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SetProviderEnabled(p.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "anna"}, false, loginNow); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	_, rawDevice, err := db.MintProviderSignInAs(ProviderSignIn{Username: "anna", ProviderID: p.ID, Subject: "U1",
+		Label: "Anna's iPhone", Platform: "ios", Limited: true}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rawWeb, err := db.MintWebSessionForIdentity(IdentitySignIn{ProviderID: p.ID, Subject: "U1", Username: "anna",
+		Label: "Web browser", Keep: true, Limited: true}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ends := func(db *DB) []string {
+		t.Helper()
+		var out []string
+		r, err := db.w.Query(`SELECT quote(id)||quote(kind)||quote(expires_at)||quote(limited)||quote(keep) FROM tokens ORDER BY id`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		for r.Next() {
+			var s string
+			if err := r.Scan(&s); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, s)
+		}
+		return out
+	}
+	before := ends(db)
+	if len(before) != 2 {
+		t.Fatalf("wrote %d token rows, want the device token and the session", len(before))
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	prev, err := prevrelease.Open(dir)
+	if err != nil {
+		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+	}
+	if got, err := prev.UserByToken(rawDevice, prevrelease.ClientInfo{}); err != nil || got.Username != "anna" {
+		t.Fatalf("server %s authenticates the limited device token as %q: %v", prevrelease.Version, got.Username, err)
+	}
+	if got, _, err := prev.UserByWebSession(rawWeb, prevrelease.ClientInfo{}, now.Add(time.Minute), false); err != nil || got.Username != "anna" {
+		t.Fatalf("server %s reads the limited session as %q: %v", prevrelease.Version, got.Username, err)
+	}
+	listed, err := prev.User("anna")
+	if err != nil || len(listed.Tokens) != 2 {
+		t.Fatalf("server %s lists %d sign-ins: %v", prevrelease.Version, len(listed.Tokens), err)
+	}
+	if err := prev.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatalf("this tree reopens the volume server %s served: %v", prevrelease.Version, err)
+	}
+	defer db.Close()
+	if after := ends(db); !slices.Equal(before, after) {
+		t.Fatalf("ends changed across the rollback:\n before %q\n after  %q", before, after)
+	}
+}
+
 // A volume holding the daily sync's state (runs in login_syncs, a pick
 // marked left, a group following a user group with its last sync and error)
 // and a web session the company login signed in (sign_in_method 'provider')

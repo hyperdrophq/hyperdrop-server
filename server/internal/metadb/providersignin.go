@@ -20,13 +20,15 @@ const SignInMethodProvider = "provider"
 // ProviderSignIn is an app's sign-in a company login vouched for in the
 // browser: the account, the login and the person's subject at it, the
 // app's label and client platform, whether the browser flow passed the
-// account's second factor, and who approved it when the approval is to be
-// named on the token ("" for none).
+// account's second factor, who approved it when the approval is to be
+// named on the token ("" for none), and whether the token ends
+// LimitedDeviceFor after its mint (sessionlimit.go).
 type ProviderSignIn struct {
 	Username, ProviderID, Subject string
 	Label, Platform               string
 	FactorPassed                  bool
 	ApprovedBy                    string
+	Limited                       bool
 }
 
 // MintProviderSignInAs mints the device token of the app's sign-in s.
@@ -50,7 +52,8 @@ type ProviderSignIn struct {
 // The token is labelled label, created at now to the second, marked
 // SignInMethodProvider and carries platform when it is a well-formed client
 // platform ("" otherwise), and carries ApprovedBy as its approved_by_label
-// (NULL when ""), which GET /api/me/tokens lists as approvedBy. A refusal
+// (NULL when ""), which GET /api/me/tokens lists as approvedBy. With
+// s.Limited it ends LimitedDeviceFor after now to the second. A refusal
 // writes nothing. The account is answered as the transaction leaves it,
 // holding the new token.
 func (db *DB) MintProviderSignInAs(s ProviderSignIn, now time.Time) (u User, raw string, err error) {
@@ -91,6 +94,12 @@ func (db *DB) MintProviderSignInAs(s ProviderSignIn, now time.Time) (u User, raw
 		if _, err := tx.Exec(`UPDATE tokens SET sign_in_method = ?, client_platform = ?, approved_by_label = ? WHERE id = ?`,
 			SignInMethodProvider, platform, nullIfEmpty(s.ApprovedBy), tokenID); err != nil {
 			return err
+		}
+		if s.Limited {
+			end := secs(now).Add(LimitedDeviceFor)
+			if err := setDeviceEnd(tx, tokenID, &end); err != nil {
+				return err
+			}
 		}
 		u, err = scanUser(tx, name)
 		return err

@@ -165,21 +165,33 @@ func (db *DB) mintIfPasswordIs(name, passwordHash, code string, now time.Time, m
 
 // UserByToken resolves a bearer token, never a web session: a web row holds
 // a different hash of its value (WebSessionHash), and a row of kind 'web' is
-// refused whatever it holds. The token's last-used stamp moves at
-// most once an hour, so a busy client does not write on every request. The
-// token row and the user are read together in one transaction. client is
-// this request's X-HyperDrop-Client header, parsed; a non-empty value that
-// differs from the row is written onto the token.
+// refused whatever it holds. A token whose end (expires_at) has passed is
+// deleted and answers ErrBadCredentials, like an unknown one. The token's
+// last-used stamp moves at most once an hour, so a busy client does not
+// write on every request. The token row and the user are read together in
+// one transaction. client is this request's X-HyperDrop-Client header,
+// parsed; a non-empty value that differs from the row is written onto the
+// token.
 func (db *DB) UserByToken(raw string, client ClientInfo) (User, error) {
+	return db.userByToken(raw, client, time.Now())
+}
+
+// userByToken is UserByToken at now.
+func (db *DB) userByToken(raw string, client ClientInfo, now time.Time) (User, error) {
 	h := TokenHash(raw)
 	var u User
-	var lastUsed sql.NullInt64
+	var lastUsed, expires sql.NullInt64
 	var storedVersion string
+	ended := false
 	err := db.read(func(tx *sql.Tx) error {
 		var name string
-		if err := tx.QueryRow(`SELECT username, last_used_at, client_version FROM tokens WHERE sha256 = ? AND kind IS NOT ?`, h, TokenKindWeb).
-			Scan(&name, &lastUsed, &storedVersion); err != nil {
+		if err := tx.QueryRow(`SELECT username, last_used_at, client_version, expires_at FROM tokens WHERE sha256 = ? AND kind IS NOT ?`,
+			h, TokenKindWeb).Scan(&name, &lastUsed, &storedVersion, &expires); err != nil {
 			return err
+		}
+		if expires.Valid && !now.Before(fromNS(expires.Int64)) {
+			ended = true
+			return nil
 		}
 		var err error
 		u, err = scanUser(tx, name)
@@ -191,7 +203,13 @@ func (db *DB) UserByToken(raw string, client ClientInfo) (User, error) {
 	if err != nil {
 		return User{}, err
 	}
-	now := time.Now()
+	if ended {
+		_ = db.write(func(tx *sql.Tx) error {
+			_, err := tx.Exec(`DELETE FROM tokens WHERE sha256 = ? AND kind IS NULL AND expires_at <= ?`, h, toNS(now))
+			return err
+		})
+		return User{}, ErrBadCredentials
+	}
 	if !u.Active(now) {
 		return User{}, ErrInactive
 	}
@@ -366,10 +384,11 @@ func (db *DB) TokenLive(name, tokenID string, now time.Time) (kind string, live 
 }
 
 // TokenHolder reports whether tokenID is a live token at now, the account
-// it belongs to and its kind: a device token while its row exists, a web
-// session while it is also inside its idle and absolute limits, and either
-// only while the account is active. One lookup by the tokens table's key;
-// it writes nothing.
+// it belongs to and its kind: a device token while its row exists and
+// before its end when it has one (expires_at), a web session while it is
+// also inside its idle and absolute limits, and either only while the
+// account is active. One lookup by the tokens table's key; it writes
+// nothing.
 func (db *DB) TokenHolder(tokenID string, now time.Time) (name, kind string, live bool, err error) {
 	err = db.read(func(tx *sql.Tx) error {
 		var idle, expires, accountExpires sql.NullInt64
@@ -387,6 +406,8 @@ func (db *DB) TokenHolder(tokenID string, now time.Time) (name, kind string, liv
 		live = u.Active(now)
 		if kind == TokenKindWeb {
 			live = live && idle.Valid && expires.Valid && now.Before(fromNS(idle.Int64)) && now.Before(fromNS(expires.Int64))
+		} else if expires.Valid {
+			live = live && now.Before(fromNS(expires.Int64))
 		}
 		return nil
 	})

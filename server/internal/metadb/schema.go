@@ -47,11 +47,12 @@ CREATE TABLE tokens (                            -- device tokens; the raw token
   via_token       TEXT REFERENCES tokens(id) ON DELETE SET NULL, -- the token that approved this device's sign-in; NULL = none; ADDITIVE at stamp 1 (additive.go)
   kind            TEXT,                          -- 'web' = a browser's sign-in session (websessions.go); NULL = a device token; ADDITIVE at stamp 1 (additive.go)
   idle_until      INTEGER,                       -- a web session ends at this instant unless used; NULL on a device token; ADDITIVE at stamp 1 (additive.go)
-  expires_at      INTEGER,                       -- a web session ends at this instant whatever its use; NULL on a device token; ADDITIVE at stamp 1 (additive.go)
+  expires_at      INTEGER,                       -- the sign-in ends at this instant whatever its use: always set on a web session; on a device token NULL = never (sessionlimit.go); ADDITIVE at stamp 1 (additive.go)
   elevated_until  INTEGER,                       -- a web session may make admin changes until this instant; NULL = never; ADDITIVE at stamp 1 (additive.go)
   keep            INTEGER,                       -- 1 = a web session kept on the signer's own computer, sliding; ADDITIVE at stamp 1 (additive.go)
   sign_in_method  TEXT,                          -- 'phone' = a computer a signed-in phone approved (desktopsignin.go); 'approved' = a browser or phone another device approved; 'password' = a web session the password signed in; 'provider' = a device token or web session the company login signed in (providersignin.go, identities.go); NULL = any other sign-in; ADDITIVE at stamp 1 (additive.go)
-  approved_by_label TEXT                         -- the approving device's label at the approval, or for an app a company login signed in by a typed code who approved it (MintProviderSignInAs); kept after that device goes; NULL = none; ADDITIVE at stamp 1 (additive.go)
+  approved_by_label TEXT,                        -- the approving device's label at the approval, or for an app a company login signed in by a typed code who approved it (MintProviderSignInAs); kept after that device goes; NULL = none; ADDITIVE at stamp 1 (additive.go)
+  limited         INTEGER                        -- 1 = a web session whose expires_at is a fixed end no use moves (sessionlimit.go); NULL = none; ADDITIVE at stamp 1 (additive.go)
 ) STRICT, WITHOUT ROWID;
 
 CREATE INDEX tokens_push ON tokens(username) WHERE push_handle IS NOT NULL;  -- ADDITIVE at stamp 1 (additive.go)

@@ -466,8 +466,9 @@ func (h *handler) fillSharing(out *userOut, u metadb.User) {
 
 // listMyTokens shows the calling USER's device tokens - id, label, dates,
 // and which row is the caller itself - never the hashes. This is the only
-// place tokens are visible at all: they never expire, so without a list the
-// question "what can still sign in as me?" has no answer.
+// place tokens are visible at all: most never expire, so without a list the
+// question "what can still sign in as me?" has no answer. A sign-in that
+// ends whatever its use names that end as renewAt (metadb.Token.RenewAt).
 func (h *handler) listMyTokens(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
 	cur := h.callerToken(r).ID
@@ -500,6 +501,11 @@ func (h *handler) listMyTokens(w http.ResponseWriter, r *http.Request) {
 		}
 		if tok.ApprovedByLabel != "" {
 			row["approvedBy"] = tok.ApprovedByLabel
+		}
+		// A sign-in that ends whatever its use names when: the account
+		// signs in again by then.
+		if tok.RenewAt != nil {
+			row["renewAt"] = tok.RenewAt.UTC()
 		}
 		rows = append(rows, row)
 	}

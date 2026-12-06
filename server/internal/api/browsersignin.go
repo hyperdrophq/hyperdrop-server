@@ -584,13 +584,13 @@ func (h *handler) createBrowserSignIn(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	ready, label, err := h.providerReady(req.Provider)
+	ready, login, err := h.providerReady(req.Provider)
 	if err != nil {
 		writeRefusal(w, err)
 		return
 	}
 	if !ready {
-		writeRefusal(w, providerNotReady(label))
+		writeRefusal(w, providerNotReady(login.Label))
 		return
 	}
 	if req.Return.Kind == returnCode && !h.codeSignInOn() {
@@ -618,22 +618,22 @@ func (h *handler) createBrowserSignIn(w http.ResponseWriter, r *http.Request) {
 }
 
 // providerReady reports whether the company login id takes a sign-in now
-// (readyProviders' test of one login), and otherwise answers its label, ""
-// for an unknown id.
-func (h *handler) providerReady(id string) (ready bool, label string, err error) {
-	p, err := h.db.LoginProvider(id)
+// (readyProviders' test of one login), and answers the login as stored, a
+// zero one for an unknown id: its label names it when it is not ready.
+func (h *handler) providerReady(id string) (ready bool, p metadb.LoginProvider, err error) {
+	p, err = h.db.LoginProvider(id)
 	if errors.Is(err, metadb.ErrNoSuchProvider) {
-		return false, "", nil
+		return false, metadb.LoginProvider{}, nil
 	}
 	if err != nil {
-		return false, "", err
+		return false, metadb.LoginProvider{}, err
 	}
 	if h.loginReady(p) {
 		if _, err := h.redirectURL(p.ID); err == nil {
-			return true, "", nil
+			return true, p, nil
 		}
 	}
-	return false, p.Label, nil
+	return false, p, nil
 }
 
 // cancelBrowserSignIn is POST /api/auth/browser-sign-in/cancel, the app
@@ -694,9 +694,10 @@ func (h *handler) pollBrowserSignIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	checked, ready := "", false
+	var login metadb.LoginProvider
 	if provider, approved := h.browserSignIns.checkedLogin(req.ID, req.PollSecret, now); approved {
 		var err error
-		if ready, _, err = h.providerReady(provider); err != nil {
+		if ready, login, err = h.providerReady(provider); err != nil {
 			writeRefusal(w, err)
 			return
 		}
@@ -725,7 +726,7 @@ func (h *handler) pollBrowserSignIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in := metadb.ProviderSignIn{Username: s.user, ProviderID: s.provider, Subject: s.subject, Label: s.label,
-		Platform: s.platform, FactorPassed: s.factorPassed()}
+		Platform: s.platform, FactorPassed: s.factorPassed(), Limited: h.limited(login)}
 	if s.kind == returnCode {
 		in.ApprovedBy = typedCodeApprover
 	}

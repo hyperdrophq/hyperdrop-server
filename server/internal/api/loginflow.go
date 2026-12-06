@@ -807,7 +807,8 @@ func (h *handler) finishSignIn(w http.ResponseWriter, r *http.Request, st metadb
 	if err == nil {
 		var session *metadb.NewWebSession
 		if !device {
-			session = &metadb.NewWebSession{Label: webSignInLabelPrefix + uaSummary(r.UserAgent()), Keep: st.Keep}
+			session = &metadb.NewWebSession{Label: webSignInLabelPrefix + uaSummary(r.UserAgent()), Keep: st.Keep,
+				Limited: h.limited(p)}
 		}
 		u, raw, err := h.db.CreateBoundAccount(metadb.NewBoundAccount{ProviderID: p.ID,
 			Identity:   memberAnswer(metadb.Identity{Subject: idn.Subject, Email: idn.Email, DisplayName: idn.DisplayName}, now),
@@ -891,7 +892,7 @@ func (h *handler) signInBound(w http.ResponseWriter, r *http.Request, st metadb.
 	// A second factor turned on since the account was read parks the
 	// sign-in at the code step after all.
 	u, raw, err := h.db.MintWebSessionForIdentity(metadb.IdentitySignIn{ProviderID: p.ID, Subject: id.Subject,
-		Username: name, Label: webSignInLabelPrefix + uaSummary(r.UserAgent()), Keep: st.Keep}, now)
+		Username: name, Label: webSignInLabelPrefix + uaSummary(r.UserAgent()), Keep: st.Keep, Limited: h.limited(p)}, now)
 	if errors.Is(err, metadb.ErrTOTPRequired) {
 		return park()
 	}
@@ -1000,7 +1001,8 @@ func (h *handler) loginChoose(w http.ResponseWriter, r *http.Request) {
 	device := st.Purpose == purposeDevice
 	var newSession *metadb.NewWebSession
 	if !device {
-		newSession = &metadb.NewWebSession{Label: webSignInLabelPrefix + uaSummary(r.UserAgent()), Keep: st.Keep}
+		newSession = &metadb.NewWebSession{Label: webSignInLabelPrefix + uaSummary(r.UserAgent()), Keep: st.Keep,
+			Limited: h.limited(p)}
 	}
 	u, session, err := h.db.CreateBoundAccount(metadb.NewBoundAccount{ProviderID: p.ID,
 		Identity: memberAnswer(metadb.Identity{Subject: st.VerifiedSubject, Email: st.VerifiedEmail, DisplayName: st.VerifiedName},
@@ -1121,7 +1123,7 @@ func (h *handler) loginCode(w http.ResponseWriter, r *http.Request) {
 	}
 	u, session, err := h.db.MintWebSessionForIdentity(metadb.IdentitySignIn{ProviderID: p.ID, Subject: st.VerifiedSubject,
 		Username: name, StartID: st.ID, Code: req.TOTP, Label: webSignInLabelPrefix + uaSummary(r.UserAgent()),
-		Keep: st.Keep}, now)
+		Keep: st.Keep, Limited: h.limited(p)}, now)
 	switch {
 	case errors.Is(err, metadb.ErrTOTPInvalid):
 		if !lockedOutBy(w, att, name, lockedOut) {

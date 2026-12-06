@@ -1,0 +1,106 @@
+package metadb
+
+import (
+	"database/sql"
+	"errors"
+	"time"
+)
+
+// A sign-in a company login with no directory to ask vouched for ends on a
+// schedule, since nothing else would notice the person left. Whether a
+// sign-in is limited is decided when it is minted and written on its row:
+//
+//   - a device token ends LimitedDeviceFor after its mint (expires_at; a
+//     device token with none never ends);
+//   - a web session is marked limited (tokens.limited = 1) and its
+//     expires_at is a fixed end no use moves: LimitedWebFor after its
+//     sign-in for a kept one, which ends LimitedWebIdle after its last use
+//     too, and its ordinary, shorter limits for a public one;
+//   - a sign-in another one approved (a computer or a browser a phone
+//     approved, a phone added through a device link) ends no later than its
+//     approver (approverEnd), and a web session so approved is limited.
+//
+// An ended device token is absent to every lookup and deleted by the
+// bearer lookup that finds it and by PruneEndedTokens.
+
+const (
+	// LimitedWebIdle is how long a kept limited web session lives without
+	// a use.
+	LimitedWebIdle = 24 * time.Hour
+	// LimitedWebFor is how long a kept limited web session lives at most,
+	// counted from its sign-in.
+	LimitedWebFor = 7 * 24 * time.Hour
+	// LimitedDeviceFor is how long a limited device token lives, counted
+	// from its mint.
+	LimitedDeviceFor = 30 * 24 * time.Hour
+)
+
+// webLimits are a session's idle limit, and its absolute limit counted from
+// its sign-in when fixed, or from its last use when not (a kept unlimited
+// session, which slides).
+func webLimits(keep, limited bool) (idle, absolute time.Duration, fixed bool) {
+	idle, absolute = WebSessionLimits(keep)
+	if !keep {
+		return idle, absolute, true
+	}
+	if limited {
+		return LimitedWebIdle, LimitedWebFor, true
+	}
+	return idle, absolute, false
+}
+
+// earlier is the earlier of the ends a and b, nil standing for none.
+func earlier(a, b *time.Time) *time.Time {
+	if a == nil || (b != nil && b.Before(*a)) {
+		return b
+	}
+	return a
+}
+
+// approverEnd answers the end of the sign-in the token id holds, nil for
+// none: a device token's expires_at, a web session's when it is limited. A
+// sign-in it approves at now ends no later. ended reports that it has
+// already ended at now, so it approves nothing. An id no row holds answers
+// nil, not ended. Runs inside tx.
+func approverEnd(tx *sql.Tx, id string, now time.Time) (end *time.Time, ended bool, err error) {
+	var kind sql.NullString
+	var expires sql.NullInt64
+	var limited bool
+	err = tx.QueryRow(`SELECT kind, expires_at, coalesce(limited, 0) FROM tokens WHERE id = ?`, id).
+		Scan(&kind, &expires, &limited)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil || !expires.Valid || (kind.String == TokenKindWeb && !limited) {
+		return nil, false, err
+	}
+	e := fromNS(expires.Int64)
+	return &e, !now.Before(e), nil
+}
+
+// setDeviceEnd writes end as the device token id's expires_at; nil writes
+// nothing. Runs inside tx.
+func setDeviceEnd(tx *sql.Tx, id string, end *time.Time) error {
+	if end == nil {
+		return nil
+	}
+	_, err := tx.Exec(`UPDATE tokens SET expires_at = ? WHERE id = ?`, toNS(*end), id)
+	return err
+}
+
+// tokenRenewAt is the end a token row's list entry names: a device token's
+// expires_at, a limited web session's; nil otherwise.
+func tokenRenewAt(tok Token) *time.Time {
+	if tok.ExpiresAt.IsZero() || (tok.Kind == TokenKindWeb && !tok.Limited) {
+		return nil
+	}
+	e := tok.ExpiresAt
+	return &e
+}
+
+// PruneEndedTokens deletes the device tokens whose end (expires_at) is at
+// or before now and answers how many. Web sessions are PruneWebSessions's,
+// and a device token with no end is never deleted here.
+func (db *DB) PruneEndedTokens(now time.Time) (int, error) {
+	return db.execCount(`DELETE FROM tokens WHERE kind IS NULL AND expires_at IS NOT NULL AND expires_at <= ?`, toNS(now))
+}

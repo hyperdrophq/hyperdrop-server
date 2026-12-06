@@ -20,8 +20,9 @@ import (
 //
 // A public session ends WebIdle after its last use or WebAbsolute after its
 // sign-in, whichever comes first; a kept one ends WebKeepFor after its last
-// use. An expired row is deleted by the lookup that finds it, and by
-// PruneWebSessions.
+// use, or, when limited, LimitedWebIdle after its last use or LimitedWebFor
+// after its sign-in (sessionlimit.go). An expired row is deleted by the
+// lookup that finds it, and by PruneWebSessions.
 
 // WebTokenPrefix starts every web session's raw value.
 const WebTokenPrefix = "hd_w_"
@@ -55,26 +56,44 @@ func WebSessionHash(raw string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// webEnd is how a web session being minted ends beyond its keep: Limited
+// holds it to the limited limits with a fixed end (sessionlimit.go), and By,
+// when set, is the latest it may end, its approver's end, which also makes
+// it limited.
+type webEnd struct {
+	Limited bool
+	By      *time.Time
+}
+
 // mintWebSessionTx stores a new web session for name, signed in at
-// signedIn and with its limits counted from now, and answers its raw value,
-// the only moment it exists. Runs inside tx; the account's trim
-// (trimTokens) counts it like any device.
-func mintWebSessionTx(tx *sql.Tx, name, label string, keep bool, signedIn, now time.Time) (string, error) {
+// signedIn and with its limits counted from now, ending as end says, and
+// answers its raw value, the only moment it exists. Runs inside tx; the
+// account's trim (trimTokens) counts it like any device.
+func mintWebSessionTx(tx *sql.Tx, name, label string, keep bool, end webEnd, signedIn, now time.Time) (string, error) {
 	if err := refuseSignInOff(tx, name); err != nil {
 		return "", err
 	}
-	idle, absolute := WebSessionLimits(keep)
-	// A kept session's limit slides with its use; a public one counts from its
-	// sign-in, which a replacement session (a password change) carries over.
+	limited := end.Limited || end.By != nil
+	idle, absolute, fixed := webLimits(keep, limited)
+	// A kept unlimited session's limit slides with its use; any other counts
+	// from its sign-in, which a replacement session (a password change)
+	// carries over.
 	expires := now.Add(absolute)
-	if !keep {
+	if fixed {
 		expires = signedIn.Add(absolute)
 	}
+	if end.By != nil && end.By.Before(expires) {
+		expires = *end.By
+	}
+	var mark any
+	if limited {
+		mark = 1
+	}
 	raw, id := WebTokenPrefix+randomHex(32), randomHex(8)
-	if _, err := tx.Exec(`INSERT INTO tokens(id, username, sha256, label, created_at, kind, idle_until, expires_at, keep)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	if _, err := tx.Exec(`INSERT INTO tokens(id, username, sha256, label, created_at, kind, idle_until, expires_at, keep, limited)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, name, WebSessionHash(raw), clampLabel(label), toNS(secs(signedIn)), TokenKindWeb,
-		toNS(now.Add(idle)), toNS(expires), keep); err != nil {
+		toNS(now.Add(idle)), toNS(expires), keep, mark); err != nil {
 		return "", err
 	}
 	return raw, trimTokens(tx, name, []string{id})
@@ -86,7 +105,7 @@ func (db *DB) MintWebSession(name, label string, keep bool, now time.Time) (raw 
 		if _, err := scanUser(tx, name); err != nil {
 			return err
 		}
-		raw, err = mintWebSessionTx(tx, name, label, keep, now, now)
+		raw, err = mintWebSessionTx(tx, name, label, keep, webEnd{}, now, now)
 		return err
 	})
 	return
@@ -97,7 +116,7 @@ func (db *DB) MintWebSession(name, label string, keep bool, now time.Time) (raw 
 // mints it, and the session is marked SignInMethodPassword.
 func (db *DB) MintWebSessionIfPasswordIs(name, label, passwordHash, code string, keep bool, now time.Time) (string, error) {
 	return db.mintIfPasswordIs(name, passwordHash, code, now, func(tx *sql.Tx) (string, error) {
-		raw, err := mintWebSessionTx(tx, name, label, keep, now, now)
+		raw, err := mintWebSessionTx(tx, name, label, keep, webEnd{}, now, now)
 		if err != nil {
 			return "", err
 		}
@@ -109,11 +128,13 @@ func (db *DB) MintWebSessionIfPasswordIs(name, label, passwordHash, code string,
 // MintWebSessionApprovedBy mints the public web session a phone approved
 // for account name, answering the account and the session's raw value. The
 // approving device token approverID must still be one of the account's
-// device tokens and not one a phone signed in (ErrNoSuchToken otherwise:
-// it was signed out, or the password changed, since the approval, or it
-// may approve nothing, as MintDesktopSignIn refuses it) and the account
-// active (ErrInactive), all read in the transaction that mints, which
-// records the approver as the session's via_token.
+// device tokens, not ended at now and not one a phone signed in
+// (ErrNoSuchToken otherwise: it was signed out, or the password changed,
+// since the approval, or it may approve nothing, as MintDesktopSignIn
+// refuses it) and the account active (ErrInactive), all read in the
+// transaction that mints, which records the approver as the session's
+// via_token. A session approved by a device token with an end is limited
+// and ends no later (approverEnd).
 func (db *DB) MintWebSessionApprovedBy(name, approverID, label string, now time.Time) (u User, raw string, err error) {
 	err = db.write(func(tx *sql.Tx) error {
 		var n int
@@ -121,7 +142,11 @@ func (db *DB) MintWebSessionApprovedBy(name, approverID, label string, now time.
 			AND sign_in_method IS NOT ?`, approverID, name, TokenKindWeb, SignInMethodPhone).Scan(&n); err != nil {
 			return err
 		}
-		if n == 0 {
+		end, ended, err := approverEnd(tx, approverID, now)
+		if err != nil {
+			return err
+		}
+		if n == 0 || ended {
 			return ErrNoSuchToken
 		}
 		if u, err = scanUser(tx, name); err != nil {
@@ -130,7 +155,7 @@ func (db *DB) MintWebSessionApprovedBy(name, approverID, label string, now time.
 		if !u.Active(now) {
 			return ErrInactive
 		}
-		if raw, err = mintWebSessionTx(tx, name, label, false, now, now); err != nil {
+		if raw, err = mintWebSessionTx(tx, name, label, false, webEnd{By: end}, now, now); err != nil {
 			return err
 		}
 		if _, err = tx.Exec(`UPDATE tokens SET via_token = ?1, sign_in_method = ?2,
@@ -159,7 +184,7 @@ func (db *DB) SetPasswordMintingWebSession(name, password, label string, keep bo
 		if err := setPassword(tx, name, password, true); err != nil {
 			return err
 		}
-		raw, err = mintWebSessionTx(tx, name, label, keep, signedIn, now)
+		raw, err = mintWebSessionTx(tx, name, label, keep, webEnd{}, signedIn, now)
 		return err
 	})
 	return
@@ -169,7 +194,8 @@ func (db *DB) SetPasswordMintingWebSession(name, password, label string, keep bo
 // and its own row. A session past its idle or absolute limit is deleted and
 // answers ErrBadCredentials, like an unknown one. With touch (a request the
 // user made, not a background poll) a use moves the idle limit, and a kept
-// session's absolute limit with it, once they are webTouchEvery behind. The
+// unlimited session's absolute limit with it, once they are webTouchEvery
+// behind; a limited session's absolute limit is a fixed end no use moves. The
 // last-used stamp and the client header are kept as UserByToken keeps them.
 // Every write is best-effort bookkeeping in one transaction.
 func (db *DB) UserByWebSession(raw string, client ClientInfo, now time.Time, touch bool) (User, Token, error) {
@@ -179,14 +205,14 @@ func (db *DB) UserByWebSession(raw string, client ClientInfo, now time.Time, tou
 	h := WebSessionHash(raw)
 	var u User
 	var idleUntil, expiresAt, lastUsed sql.NullInt64
-	var keep bool
+	var keep, limited bool
 	var storedVersion string
 	expired := false
 	err := db.read(func(tx *sql.Tx) error {
 		var name string
-		if err := tx.QueryRow(`SELECT username, idle_until, expires_at, coalesce(keep, 0), last_used_at, client_version
-			FROM tokens WHERE sha256 = ? AND kind = ?`, h, TokenKindWeb).
-			Scan(&name, &idleUntil, &expiresAt, &keep, &lastUsed, &storedVersion); err != nil {
+		if err := tx.QueryRow(`SELECT username, idle_until, expires_at, coalesce(keep, 0), coalesce(limited, 0), last_used_at,
+			client_version FROM tokens WHERE sha256 = ? AND kind = ?`, h, TokenKindWeb).
+			Scan(&name, &idleUntil, &expiresAt, &keep, &limited, &lastUsed, &storedVersion); err != nil {
 			return err
 		}
 		if !idleUntil.Valid || !expiresAt.Valid || !now.Before(fromNS(idleUntil.Int64)) || !now.Before(fromNS(expiresAt.Int64)) {
@@ -213,15 +239,16 @@ func (db *DB) UserByWebSession(raw string, client ClientInfo, now time.Time, tou
 	if !u.Active(now) {
 		return User{}, Token{}, ErrInactive
 	}
-	idle, _ := WebSessionLimits(keep)
+	idle, _, fixed := webLimits(keep, limited)
 	extend := touch && fromNS(idleUntil.Int64).Before(now.Add(idle-webTouchEvery))
 	newIdle := now.Add(idle)
+	slides := extend && !fixed
 	use := useAt(now, lastUsed, storedVersion, client)
 	if extend || use.due() {
 		_ = db.write(func(tx *sql.Tx) error {
 			if extend {
 				q := `UPDATE tokens SET idle_until = ? WHERE sha256 = ?`
-				if keep {
+				if slides {
 					q = `UPDATE tokens SET idle_until = ?1, expires_at = ?1 WHERE sha256 = ?2`
 				}
 				if _, err := tx.Exec(q, toNS(newIdle), h); err != nil {
@@ -234,7 +261,7 @@ func (db *DB) UserByWebSession(raw string, client ClientInfo, now time.Time, tou
 	tok := patchToken(&u, h, func(t *Token) {
 		if extend {
 			t.IdleUntil = newIdle
-			if keep {
+			if slides {
 				t.ExpiresAt, t.Slid = newIdle, true
 			}
 		}

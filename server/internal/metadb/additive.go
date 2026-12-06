@@ -58,6 +58,7 @@ var additiveColumns = []struct{ table, column, decl string }{
 	{"files", "committed_by", "TEXT"},
 	{"login_providers", "settings", "TEXT"},
 	{"login_starts", "pending_digest", "TEXT"},
+	{"tokens", "limited", "INTEGER"},
 }
 
 // retiredObjects are objects the base schema does not hold and no statement

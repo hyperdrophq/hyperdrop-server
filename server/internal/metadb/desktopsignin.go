@@ -46,9 +46,10 @@ const (
 // device token approverID approved, answering the account and the token's
 // raw value. Everything is read and written in one transaction, in this
 // order:
-//   - approverID is still one of name's device tokens, not a web session
-//     and not itself signed in by phone (ErrNoSuchToken otherwise: it was
-//     signed out, or the password changed, since the approval);
+//   - approverID is still one of name's device tokens, not a web session,
+//     not ended at now and not itself signed in by phone (ErrNoSuchToken
+//     otherwise: it was signed out, or the password changed, since the
+//     approval);
 //   - the account is active (ErrInactive) and not an administrator's
 //     (ErrAdminRefused);
 //   - the approver approved fewer than DesktopSignInsPerDay sign-ins in the
@@ -59,7 +60,8 @@ const (
 //
 // The token is labelled label, carries platform when it is a well-formed
 // client platform, and records the approver as via_token and its label as
-// approved_by_label. The audit row records addrMark, the computer's address
+// approved_by_label, and ends no later than the approver (approverEnd).
+// The audit row records addrMark, the computer's address
 // as the caller marked it, and the account's rows beyond the newest
 // SignInEventsKept are deleted. The account is answered as the transaction
 // leaves it, holding the new token.
@@ -74,6 +76,13 @@ func (db *DB) MintDesktopSignIn(name, approverID, label, platform, addrMark stri
 		}
 		if err != nil {
 			return err
+		}
+		end, ended, err := approverEnd(tx, approverID, now)
+		if err != nil {
+			return err
+		}
+		if ended {
+			return ErrNoSuchToken
 		}
 		if u, err = scanUser(tx, name); err != nil {
 			return err
@@ -103,6 +112,9 @@ func (db *DB) MintDesktopSignIn(name, approverID, label, platform, addrMark stri
 		}
 		if _, err := tx.Exec(`UPDATE tokens SET via_token = ?, sign_in_method = ?, approved_by_label = ?, client_platform = ?
 			WHERE id = ?`, approverID, SignInMethodPhone, approverLabel, platform, id); err != nil {
+			return err
+		}
+		if err := setDeviceEnd(tx, id, end); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`INSERT INTO sign_in_events(username, at, token_id, label, approver_token_id, approver_label, addr_mark)
