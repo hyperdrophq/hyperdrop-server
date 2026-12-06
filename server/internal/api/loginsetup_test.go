@@ -45,8 +45,11 @@ func pasteFields(kind string, op *oidctest.Fake) map[string]any {
 		fields["tenantId"] = flowTenant
 	case "okta":
 		fields["issuer"] = op.Issuer()
-	case "oidc":
+	case "oidc", "authentik":
 		fields["issuer"], fields["label"] = op.Issuer(), providerLabel
+	case "keycloak":
+		fields["issuer"], fields["label"] = op.Issuer(), providerLabel
+		fields["requiredClaim"], fields["requiredValue"] = "groups", flowGroup
 	}
 	return fields
 }

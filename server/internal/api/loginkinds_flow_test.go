@@ -21,17 +21,26 @@ import (
 // the membership.
 
 // flowKinds are the kinds eachKind runs, by their stored names.
-var flowKinds = []string{"slack", "google", "microsoft", "okta", "oidc"}
+var flowKinds = []string{"slack", "google", "microsoft", "okta", "oidc", "keycloak", "authentik"}
 
 // noDirectoryKinds are the kinds whose login has no directory.
-var noDirectoryKinds = []string{"google", "microsoft", "okta", "oidc"}
+var noDirectoryKinds = []string{"google", "microsoft", "okta", "oidc", "keycloak", "authentik"}
 
 // The fixed values the OpenID Connect flows sign people in with: the
-// Google login's domain and the Entra login's tenant id.
+// Google login's domain, the Entra login's tenant id, the path of the
+// Keycloak realm's issuer and of the Authentik application's, and the group
+// the Keycloak login requires.
 const (
 	flowDomain = "example.test"
 	flowTenant = "6f1c2a3b-4d5e-4f60-8a9b-0c1d2e3f4a5b"
+	flowRealm  = "/realms/acme"
+	flowApp    = "/application/o/hyperdrop/"
+	flowGroup  = "/hyperdrop-users"
 )
+
+// claimKinds is how each kind with a required claim takes one: optional, or
+// required. A kind absent from it takes none.
+var claimKinds = map[string]claimRule{"oidc": claimOptional, "authentik": claimOptional, "keycloak": claimRequired}
 
 // kindFlow drives a browser, and an app's sign-in through the browser,
 // through a company login of one kind on a server of its own. The login
@@ -229,7 +238,8 @@ func (k *slackKindFlow) tamper(on bool) {
 // oidcKindFlow is a kindFlow over a login of one of the OpenID Connect kinds
 // and a fake issuer: Google's issuer at the fake's base, admitting
 // flowDomain; Entra's at <base>/<flowTenant>/v2.0, admitting flowTenant;
-// Okta's and "oidc"'s at the fake's base, admitting it.
+// Okta's and "oidc"'s at the fake's base, Keycloak's at <base><flowRealm>
+// and Authentik's at <base><flowApp>, each admitting its issuer.
 type oidcKindFlow struct {
 	flowSteps
 	f    webFixture
@@ -240,8 +250,13 @@ type oidcKindFlow struct {
 func newOIDCKindFlow(t *testing.T, f webFixture, kind string) *oidcKindFlow {
 	t.Helper()
 	op := oidctest.New(t)
-	if kind == "microsoft" {
+	switch kind {
+	case "microsoft":
 		op.IssuerPath("/" + flowTenant + "/v2.0")
+	case "keycloak":
+		op.IssuerPath(flowRealm)
+	case "authentik":
+		op.IssuerPath(flowApp)
 	}
 	f.hd.logins = newLoginRegistry(f.db, slackEndpoints{})
 	f.hd.logins.outbound = op.HTTP()
@@ -256,7 +271,7 @@ func newOIDCKindFlow(t *testing.T, f webFixture, kind string) *oidcKindFlow {
 func (k *oidcKindFlow) kind() string { return k.name }
 
 // live adopts the fake issuer's credentials as a test sign-in would, for
-// the login's kind.
+// the login's kind; a Keycloak login requires flowGroup in groups.
 func (k *oidcKindFlow) live(t *testing.T, autoCreate bool) {
 	t.Helper()
 	if k.r.id != "" {
@@ -280,9 +295,13 @@ func (k *oidcKindFlow) live(t *testing.T, autoCreate bool) {
 	case "microsoft":
 		tenant = flowTenant
 	}
+	var settings metadb.ProviderSettings
+	if k.name == "keycloak" {
+		settings = metadb.ProviderSettings{RequiredClaim: "groups", RequiredValue: flowGroup}
+	}
 	if err := k.f.db.SavePendingCredentials(p.ID, metadb.PendingCredentials{ClientID: oidctest.ClientID,
 		ClientSecret: oidctest.ClientSecret, Issuer: k.op.Issuer(), Label: providerLabel,
-		Tenants: []metadb.LoginTenant{{ID: tenant, Label: providerLabel}}}); err != nil {
+		Tenants: []metadb.LoginTenant{{ID: tenant, Label: providerLabel}}, Settings: settings}); err != nil {
 		t.Fatal(err)
 	}
 	pc, err := k.f.db.PendingCredentials(p.ID)
@@ -307,8 +326,14 @@ func (k *oidcKindFlow) live(t *testing.T, autoCreate bool) {
 
 // person sets the claims the fake's next ID tokens carry: the subject in
 // the kind's own claim (Entra's oid, with a pairwise sub beside it), and
-// what admits the person (Google's hd, Entra's tid and acct 0).
+// what admits the person (Google's hd, Entra's tid and acct 0, Keycloak's
+// and Authentik's groups holding flowGroup).
 func (k *oidcKindFlow) person(subject, email, name string) {
+	k.personWith(subject, email, name, nil)
+}
+
+// personWith is person with extra set over the claims it gives.
+func (k *oidcKindFlow) personWith(subject, email, name string, extra map[string]any) {
 	claims := map[string]any{"sub": subject, "email": email, "name": name}
 	if email == "" {
 		claims["email"] = nil
@@ -318,6 +343,11 @@ func (k *oidcKindFlow) person(subject, email, name string) {
 		claims["hd"] = flowDomain
 	case "microsoft":
 		claims["oid"], claims["sub"], claims["tid"], claims["acct"] = subject, "pairwise-"+subject, flowTenant, 0
+	case "keycloak", "authentik":
+		claims["groups"] = []string{flowGroup}
+	}
+	for claim, v := range extra {
+		claims[claim] = v
 	}
 	k.op.NextSignIn(claims)
 }
@@ -671,6 +701,91 @@ func TestEachKindConnectRefusesAPersonBoundElsewhere(t *testing.T) {
 	})
 }
 
+// usersCount is how many accounts the server holds.
+func usersCount(t *testing.T, f webFixture) int {
+	t.Helper()
+	users, err := f.db.Users()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(users)
+}
+
+// A person is the provider's subject, never their email: a subject whose
+// email and name change at the provider signs in to the account it made,
+// and another subject carrying the old email is someone new, who never
+// reaches that account.
+func TestEachKindASubjectKeepsItsAccount(t *testing.T) {
+	eachKindIn(t, noDirectoryKinds, func(t *testing.T, k kindFlow) {
+		k.live(t, true)
+		s := k.routes()
+		k.person("s-1", "ana@acme.test", "Ana")
+		l := k.signIn(t, false)
+		landsOn(t, l.rec, "/app/sign-in?step=choose")
+		rec := s.post(t, "/api/web/login/choose", l.cookie, `{"create":true}`)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("choose create = %d %s", rec.Code, rec.Body)
+		}
+		var out struct {
+			User struct {
+				Username string `json:"username"`
+			} `json:"user"`
+		}
+		unmarshal(t, rec, &out)
+		made := out.User
+		if made.Username == "" {
+			t.Fatalf("choose create named no account: %s", rec.Body)
+		}
+		s.boundTo(t, made.Username, "s-1")
+		accounts := usersCount(t, s.f)
+
+		k.person("s-1", "ana.new@acme.test", "Ana New")
+		l = k.signIn(t, false)
+		landsOn(t, l.rec, "/app/")
+		if rec := s.f.req(t, "GET", "/api/web/session", l.session, ""); rec.Code != http.StatusOK ||
+			!strings.Contains(rec.Body.String(), `"username":"`+made.Username+`"`) {
+			t.Fatalf("the session after the email changed = %d %s, want %s", rec.Code, rec.Body, made.Username)
+		}
+
+		k.person("s-2", "ana@acme.test", "Ana")
+		l = k.signIn(t, false)
+		landsOn(t, l.rec, "/app/sign-in?step=choose")
+		if l.session != "" {
+			t.Fatalf("a new subject with the old email got a session: %v", l.rec.Header().Values("Set-Cookie"))
+		}
+		s.boundTo(t, made.Username, "s-1")
+		if id, err := s.f.db.IdentityBySubject(k.loginID(), "s-2"); err == nil {
+			t.Fatalf("the new subject is bound: %+v", id)
+		}
+		if n := usersCount(t, s.f); n != accounts {
+			t.Fatalf("the server holds %d accounts, %d before the new subject", n, accounts)
+		}
+	})
+}
+
+// A Keycloak login admits only the people its required group holds: a
+// person the realm signs in outside it is refused for who they are, and no
+// account is made.
+func TestAKeycloakMemberOutsideTheGroupIsRefused(t *testing.T) {
+	eachKindIn(t, []string{"keycloak"}, func(t *testing.T, k kindFlow) {
+		k.live(t, true)
+		f := k.routes().f
+		accounts := usersCount(t, f)
+		k.(*oidcKindFlow).personWith(anna.ID, anna.Email, anna.RealName, map[string]any{"groups": []string{"/other"}})
+		rec := k.signIn(t, false).rec
+		landsOn(t, rec, "/app/sign-in?login=no-access&reason=not-a-member")
+		if setsNamedCookie(rec, webCookie) || !clearsCookie(rec, loginCookie) {
+			t.Fatalf("the refusal set %v", rec.Header().Values("Set-Cookie"))
+		}
+		if n := usersCount(t, f); n != accounts {
+			t.Fatalf("the server holds %d accounts, %d before the refusal", n, accounts)
+		}
+		if id, err := f.db.IdentityBySubject(k.loginID(), anna.ID); err == nil {
+			t.Fatalf("the refused person is bound: %+v", id)
+		}
+	})
+}
+
 // wantAnsweredMemberAt fails unless the person subject at the login id is
 // recorded a member, answered between from and to.
 func wantAnsweredMemberAt(t *testing.T, f webFixture, id, subject string, from, to time.Time) {
@@ -863,14 +978,32 @@ func TestEachKindPastedDetailsAreMarked(t *testing.T) {
 }
 
 // Details waiting for their test report the required claim and its value
-// the OpenID Connect kind lets people in by, as the details in use do, so
-// an administrator sees before testing whether pasted details carry one;
-// details with none, and the other kinds, report neither.
+// the kind lets people in by, as the details in use do, so an administrator
+// sees before testing whether pasted details carry one. A kind whose claim
+// is optional reports none for details with none; a kind whose claim is
+// required reports it from its first paste and refuses a save without it;
+// the kinds absent from claimKinds report neither.
 func TestWaitingDetailsReportTheirRequiredClaim(t *testing.T) {
 	eachKindIn(t, noDirectoryKinds, func(t *testing.T, k kindFlow) {
 		f := k.routes().f
 		id := pastedLogin(t, k)
 		pend := pendingOf(t, f, id)
+		rule, takes := claimKinds[k.kind()]
+		if rule == claimRequired {
+			if pend["requiredClaim"] != "groups" || pend["requiredValue"] != flowGroup {
+				t.Fatalf("pasted details = %v, want requiredClaim groups and requiredValue %s", pend, flowGroup)
+			}
+			fields := pasteFields(k.kind(), k.(*oidcKindFlow).op)
+			fields["requiredClaim"], fields["requiredValue"] = "", ""
+			rec := doReq(t, f.h, "POST", providerPath(id, "/credentials"), testToken, jsonBody(t, fields, true))
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("a save with the claim cleared = %d %s, want 400", rec.Code, rec.Body)
+			}
+			if pend := pendingOf(t, f, id); pend["requiredClaim"] != "groups" || pend["requiredValue"] != flowGroup {
+				t.Fatalf("waiting details after a refused save = %v, want the pasted claim", pend)
+			}
+			return
+		}
 		if _, ok := pend["requiredClaim"]; ok {
 			t.Fatalf("details pasted without a claim: pending = %v, want no requiredClaim", pend)
 		}
@@ -880,7 +1013,7 @@ func TestWaitingDetailsReportTheirRequiredClaim(t *testing.T) {
 		fields := pasteFields(k.kind(), k.(*oidcKindFlow).op)
 		fields["requiredClaim"], fields["requiredValue"] = "groups", "hyperdrop-users"
 		rec := doReq(t, f.h, "POST", providerPath(id, "/credentials"), testToken, jsonBody(t, fields, true))
-		if k.kind() != "oidc" {
+		if !takes {
 			if rec.Code == http.StatusOK {
 				if pend := pendingOf(t, f, id); pend["requiredClaim"] != nil || pend["requiredValue"] != nil {
 					t.Fatalf("a %s login's waiting details = %v, want no claim", k.kind(), pend)
