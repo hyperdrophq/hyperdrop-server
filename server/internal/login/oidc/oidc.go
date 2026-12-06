@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -40,6 +41,7 @@ type Provider struct {
 	cfg      Config
 	endpoint oauth2.Endpoint
 	keys     *gooidc.RemoteKeySet
+	algs     []string
 }
 
 var _ login.Provider = (*Provider)(nil)
@@ -76,7 +78,8 @@ func New(ctx context.Context, c Config) (*Provider, error) {
 		return nil, fmt.Errorf("%w: %v", login.ErrUnreachable, r.err)
 	}
 	var doc struct {
-		JWKSURI string `json:"jwks_uri"`
+		JWKSURI string   `json:"jwks_uri"`
+		Algs    []string `json:"id_token_signing_alg_values_supported"`
 	}
 	if err := r.p.Claims(&doc); err != nil {
 		return nil, fmt.Errorf("oidc: the discovery document is unreadable: %v", err)
@@ -86,7 +89,7 @@ func New(ctx context.Context, c Config) (*Provider, error) {
 		return nil, errors.New("oidc: the discovery document lacks an endpoint or the signing keys address")
 	}
 	ep.AuthStyle = oauth2.AuthStyleInHeader
-	return &Provider{cfg: c, endpoint: ep, keys: gooidc.NewRemoteKeySet(lib, doc.JWKSURI)}, nil
+	return &Provider{cfg: c, endpoint: ep, keys: gooidc.NewRemoteKeySet(lib, doc.JWKSURI), algs: signingAlgs(doc.Algs)}, nil
 }
 
 func (p *Provider) oauth(redirectURL string) *oauth2.Config {
@@ -154,7 +157,7 @@ func (p *Provider) Finish(ctx context.Context, s login.Start, callback url.Value
 	}
 
 	keys := &watchedKeys{remote: p.keys}
-	idt, err := gooidc.NewVerifier(p.cfg.Issuer, keys, &gooidc.Config{ClientID: p.cfg.ClientID, Now: p.cfg.Now}).Verify(xctx, raw)
+	idt, err := gooidc.NewVerifier(p.cfg.Issuer, keys, &gooidc.Config{ClientID: p.cfg.ClientID, Now: p.cfg.Now, SupportedSigningAlgs: p.algs}).Verify(xctx, raw)
 	if err != nil {
 		if keys.unreachable {
 			return login.Identity{}, login.ResultUnknown
@@ -193,4 +196,28 @@ func (k *watchedKeys) VerifySignature(ctx context.Context, jwt string) ([]byte, 
 func fetchFailed(err error) bool {
 	var ue *url.Error
 	return strings.HasPrefix(err.Error(), "fetching keys") || errors.As(err, &ue) || errors.Is(err, context.DeadlineExceeded)
+}
+
+// asymmetric is the signature algorithms an ID token may use: the asymmetric ones go-oidc
+// verifies. "none" and the HMAC algorithms are never among them.
+var asymmetric = map[string]bool{
+	"RS256": true, "RS384": true, "RS512": true,
+	"PS256": true, "PS384": true, "PS512": true,
+	"ES256": true, "ES384": true, "ES512": true,
+	"EdDSA": true,
+}
+
+// signingAlgs keeps the asymmetric algorithms the discovery document advertises; none left is
+// RS256, the algorithm OpenID Connect defaults to.
+func signingAlgs(advertised []string) []string {
+	var out []string
+	for _, a := range advertised {
+		if asymmetric[a] && !slices.Contains(out, a) {
+			out = append(out, a)
+		}
+	}
+	if len(out) == 0 {
+		return []string{"RS256"}
+	}
+	return out
 }

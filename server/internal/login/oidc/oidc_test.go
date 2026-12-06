@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"net/http"
 	"net/url"
 	"strings"
 	"testing"
@@ -290,4 +291,79 @@ func TestBeginKeepsTheStart(t *testing.T) {
 	if err != nil || !strings.HasPrefix(u.String(), f.Issuer()+"/authorize?") {
 		t.Fatalf("%v %v", u, err)
 	}
+}
+
+// browse follows the provider's authorize address over HTTP without following the redirect, and
+// answers the query of the redirect's Location.
+func browse(t *testing.T, authURL string) url.Values {
+	t.Helper()
+	c := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := c.Get(authURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusFound {
+		t.Fatalf("authorize answered %s", resp.Status)
+	}
+	loc, err := url.Parse(resp.Header.Get("Location"))
+	if err != nil || loc.Scheme+"://"+loc.Host+loc.Path != redirect {
+		t.Fatalf("Location %q, %v", resp.Header.Get("Location"), err)
+	}
+	return loc.Query()
+}
+
+func TestAuthorizeRoute(t *testing.T) {
+	f := oidctest.New(t)
+	p := newProvider(t, f, oidc.Config{})
+	s := start(nil)
+	cb := browse(t, p.Begin(s))
+	if cb.Get("state") != s.State || cb.Get("code") == "" {
+		t.Fatalf("callback %v", cb)
+	}
+	if _, res := p.Finish(context.Background(), s, cb); res != login.ResultOK {
+		t.Fatalf("result %v", res)
+	}
+	f.Deny()
+	cb = browse(t, p.Begin(s))
+	if cb.Get("error") != "access_denied" || cb.Get("state") != s.State {
+		t.Fatalf("denied callback %v", cb)
+	}
+	if _, res := p.Finish(context.Background(), s, cb); res != login.ResultDenied {
+		t.Fatalf("denied result %v", res)
+	}
+}
+
+func TestSigningAlgorithms(t *testing.T) {
+	t.Run("ES256", func(t *testing.T) {
+		f := oidctest.New(t)
+		f.SigningAlg("ES256")
+		p := newProvider(t, f, oidc.Config{})
+		if _, res := signIn(t, p, f, start(nil)); res != login.ResultOK {
+			t.Fatalf("result %v", res)
+		}
+		f.RotateKeys()
+		if _, res := signIn(t, p, f, start(nil)); res != login.ResultOK {
+			t.Fatalf("after rotation %v", res)
+		}
+	})
+	for _, what := range []string{"alg:HS256", "alg:none"} {
+		t.Run(what, func(t *testing.T) {
+			f := oidctest.New(t)
+			f.AdvertiseAlgs("RS256", "HS256", "none")
+			p := newProvider(t, f, oidc.Config{})
+			f.Tamper(what)
+			if _, res := signIn(t, p, f, start(nil)); res != login.ResultBadProof {
+				t.Fatalf("result %v", res)
+			}
+		})
+	}
+	t.Run("only symmetric advertised", func(t *testing.T) {
+		f := oidctest.New(t)
+		f.AdvertiseAlgs("HS256", "none")
+		p := newProvider(t, f, oidc.Config{})
+		if _, res := signIn(t, p, f, start(nil)); res != login.ResultOK {
+			t.Fatalf("falls back to RS256: %v", res)
+		}
+	})
 }

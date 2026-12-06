@@ -5,12 +5,17 @@
 package oidctest
 
 import (
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -43,7 +48,9 @@ type Fake struct {
 	base string
 
 	mu              sync.Mutex
-	key, forged     *rsa.PrivateKey
+	alg             string
+	key, forged     crypto.Signer
+	advertise       []string
 	kid             string
 	generation      int
 	next            map[string]any
@@ -94,15 +101,52 @@ func Serve(addr string) (*Fake, error) {
 }
 
 func build() (*Fake, error) {
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	key, err := newKey("RS256")
 	if err != nil {
 		return nil, err
 	}
-	forged, err := rsa.GenerateKey(rand.Reader, 2048)
+	forged, err := newKey("RS256")
 	if err != nil {
 		return nil, err
 	}
-	return &Fake{key: key, forged: forged, kid: "fake-key-0", codes: map[string]grant{}}, nil
+	return &Fake{alg: "RS256", key: key, forged: forged, kid: "fake-key-0", codes: map[string]grant{}}, nil
+}
+
+// newKey makes a signing key for alg: an RSA key for RS256, a P-256 key for ES256.
+func newKey(alg string) (crypto.Signer, error) {
+	switch alg {
+	case "RS256":
+		return rsa.GenerateKey(rand.Reader, 2048)
+	case "ES256":
+		return ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	}
+	return nil, errors.New("oidctest: no signing algorithm " + alg)
+}
+
+// SigningAlg makes the fake sign its ID tokens with alg ("RS256", the default, or "ES256") under
+// a new key, which its discovery document advertises.
+func (f *Fake) SigningAlg(alg string) {
+	key, err := newKey(alg)
+	if err != nil {
+		panic(err)
+	}
+	forged, err := newKey(alg)
+	if err != nil {
+		panic(err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.alg, f.key, f.forged = alg, key, forged
+	f.generation++
+	f.kid = fmt.Sprintf("fake-key-%d", f.generation)
+}
+
+// AdvertiseAlgs sets the id_token_signing_alg_values_supported the discovery document lists,
+// whatever the fake signs with; none restores the signing algorithm alone.
+func (f *Fake) AdvertiseAlgs(algs ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.advertise = algs
 }
 
 // Close stops the fake.
@@ -130,11 +174,12 @@ func (f *Fake) Deny() {
 }
 
 // Tamper makes every ID token the fake issues from now on wrong in one way: "signature" (signed
-// by another key under the real key's id), "issuer", "audience", "nonce" or "expired". "" issues
+// by another key under the real key's id), "issuer", "audience", "nonce" or "expired"; "alg:HS256" and "alg:none" issue a token whose header names that
+// algorithm, signed with a key the issuer's key set does not hold, or not at all. "" issues
 // them right again.
 func (f *Fake) Tamper(what string) {
 	switch what {
-	case "", "signature", "issuer", "audience", "nonce", "expired":
+	case "", "signature", "issuer", "audience", "nonce", "expired", "alg:HS256", "alg:none":
 	default:
 		panic("oidctest: no tamper kind " + what)
 	}
@@ -146,12 +191,12 @@ func (f *Fake) Tamper(what string) {
 // RotateKeys replaces the signing key with a new one under a new key id; the old key is gone from
 // the key set.
 func (f *Fake) RotateKeys() {
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	key, err := newKey(f.alg)
 	if err != nil {
 		panic(err)
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.key = key
 	f.generation++
 	f.kid = fmt.Sprintf("fake-key-%d", f.generation)
@@ -189,9 +234,20 @@ func (f *Fake) Authorize(t testing.TB, authURL string) url.Values {
 	if err != nil {
 		t.Fatal(err)
 	}
-	q := u.Query()
-	if !strings.HasPrefix(authURL, f.base+"/authorize?") || q.Get("client_id") != ClientID || q.Get("response_type") != "code" || q.Get("redirect_uri") == "" {
-		t.Fatalf("oidctest: not this fake's authorize request: %s", authURL)
+	if !strings.HasPrefix(authURL, f.base+"/authorize?") {
+		t.Fatalf("oidctest: not this fake's authorize address: %s", authURL)
+	}
+	out, err := f.approve(u.Query())
+	if err != nil {
+		t.Fatalf("oidctest: %v: %s", err, authURL)
+	}
+	return out
+}
+
+// approve records the authorize request q and answers the query the browser comes back with.
+func (f *Fake) approve(q url.Values) (url.Values, error) {
+	if q.Get("client_id") != ClientID || q.Get("response_type") != "code" || q.Get("redirect_uri") == "" {
+		return nil, errors.New("not an authorize request of this fake's client")
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -200,17 +256,40 @@ func (f *Fake) Authorize(t testing.TB, authURL string) url.Values {
 	if f.deny {
 		f.deny = false
 		out.Set("error", "access_denied")
-		return out
+		return out, nil
 	}
 	code := random()
 	f.codes[code] = grant{nonce: q.Get("nonce"), redirectURI: q.Get("redirect_uri"), challenge: q.Get("code_challenge")}
 	out.Set("code", code)
-	return out
+	return out, nil
+}
+
+// authorize is the issuer's page for a browser: it approves at once and redirects to the
+// request's redirect_uri with what approve answers.
+func (f *Fake) authorize(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	back, err := url.Parse(q.Get("redirect_uri"))
+	if err != nil || !back.IsAbs() {
+		http.Error(w, "bad authorize request", http.StatusBadRequest)
+		return
+	}
+	out, err := f.approve(q)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	values := back.Query()
+	for k, v := range out {
+		values[k] = v
+	}
+	back.RawQuery = values.Encode()
+	http.Redirect(w, r, back.String(), http.StatusFound)
 }
 
 func (f *Fake) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /.well-known/openid-configuration", f.discovery)
+	mux.HandleFunc("GET /authorize", f.authorize)
 	mux.HandleFunc("GET /keys", f.keys)
 	mux.HandleFunc("POST /token", f.token)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -242,6 +321,10 @@ func random() string {
 func (f *Fake) discovery(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	issuer := f.discoveryIssuer
+	algs := f.advertise
+	if len(algs) == 0 {
+		algs = []string{f.alg}
+	}
 	f.mu.Unlock()
 	if issuer == "" {
 		issuer = f.base
@@ -253,15 +336,15 @@ func (f *Fake) discovery(w http.ResponseWriter, r *http.Request) {
 		"jwks_uri":                              f.base + "/keys",
 		"response_types_supported":              []string{"code"},
 		"subject_types_supported":               []string{"public"},
-		"id_token_signing_alg_values_supported": []string{"RS256"},
+		"id_token_signing_alg_values_supported": algs,
 	})
 }
 
 func (f *Fake) keys(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
-	pub, kid := f.key.PublicKey, f.kid
+	pub, kid, alg := f.key.Public(), f.kid, f.alg
 	f.mu.Unlock()
-	answer(w, http.StatusOK, jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &pub, KeyID: kid, Algorithm: string(jose.RS256), Use: "sig"}}})
+	answer(w, http.StatusOK, jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: pub, KeyID: kid, Algorithm: alg, Use: "sig"}}})
 }
 
 func oauthError(w http.ResponseWriter, status int, code string) {
@@ -293,7 +376,7 @@ func (f *Fake) token(w http.ResponseWriter, r *http.Request) {
 	g, ok := f.codes[code]
 	delete(f.codes, code)
 	next, tamper := f.next, f.tamper
-	key, forged, kid := f.key, f.forged, f.kid
+	key, forged, kid, alg := f.key, f.forged, f.kid, f.alg
 	f.mu.Unlock()
 	if !ok || r.PostForm.Get("redirect_uri") != g.redirectURI {
 		oauthError(w, http.StatusBadRequest, "invalid_grant")
@@ -332,7 +415,14 @@ func (f *Fake) token(w http.ResponseWriter, r *http.Request) {
 	case "expired":
 		claims["exp"] = now.Add(-time.Minute).Unix()
 	}
-	signed, err := sign(key, kid, claims)
+	var signed string
+	var err error
+	switch tamper {
+	case "alg:HS256", "alg:none":
+		signed, err = unsound(strings.TrimPrefix(tamper, "alg:"), kid, claims)
+	default:
+		signed, err = sign(alg, key, kid, claims)
+	}
 	if err != nil {
 		oauthError(w, http.StatusInternalServerError, "server_error")
 		return
@@ -340,8 +430,29 @@ func (f *Fake) token(w http.ResponseWriter, r *http.Request) {
 	answer(w, http.StatusOK, map[string]any{"access_token": "at-" + random(), "token_type": "Bearer", "expires_in": 300, "id_token": signed})
 }
 
-func sign(key *rsa.PrivateKey, kid string, claims map[string]any) (string, error) {
-	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: key},
+// unsound builds a compact token whose header names alg, HS256 (an HMAC under a key of the
+// attacker's) or none (no signature at all).
+func unsound(alg, kid string, claims map[string]any) (string, error) {
+	header, err := json.Marshal(map[string]any{"alg": alg, "typ": "JWT", "kid": kid})
+	if err != nil {
+		return "", err
+	}
+	payload, err := json.Marshal(claims)
+	if err != nil {
+		return "", err
+	}
+	enc := base64.RawURLEncoding
+	signing := enc.EncodeToString(header) + "." + enc.EncodeToString(payload)
+	if alg == "none" {
+		return signing + ".", nil
+	}
+	mac := hmac.New(sha256.New, []byte("attacker-key"))
+	mac.Write([]byte(signing))
+	return signing + "." + enc.EncodeToString(mac.Sum(nil)), nil
+}
+
+func sign(alg string, key crypto.Signer, kid string, claims map[string]any) (string, error) {
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.SignatureAlgorithm(alg), Key: key},
 		(&jose.SignerOptions{}).WithType("JWT").WithHeader(jose.HeaderKey("kid"), kid))
 	if err != nil {
 		return "", err
