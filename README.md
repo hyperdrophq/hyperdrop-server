@@ -6,7 +6,9 @@ Synology package, gets its own HTTPS certificate, and serves every share at a li
 random id rather than a file name.
 
 The HyperDrop apps (macOS, Windows, Linux, iPhone, Android) and the `hyperdrop` command line are
-the clients. This repository holds the server they talk to and the Synology package that ships it.
+the clients. This repository holds the server they talk to, the Synology package that ships it,
+and [Server Management](#server-management), the app that installs the server on a Linux box
+over SSH.
 
 ## What it does
 
@@ -35,18 +37,36 @@ holds a viewer's cookies (`server/internal/api/origins.go`). The HTTP API is des
 **You can check that a release is this source.** Every release tagged here rebuilds byte for byte
 into the binaries gethyperdrop.com publishes, and `platforms/linux/verify-release.sh <version>`
 proves it, for the downloads and for the binary installed on your own server:
-[`docs/reproducible-builds.md`](docs/reproducible-builds.md).
+[`docs/reproducible-builds.md`](docs/reproducible-builds.md). The same holds for the Windows and
+Linux programs of Server Management (`servermanagement/verify-release.sh`).
+
+## Server Management
+
+Server Management is the app that installs a HyperDrop server for you: it signs in to your Linux
+box over SSH as root (or a user with passwordless sudo), uploads the server and the provisioner,
+creates the first administrator and hands the HyperDrop app a join code. It also checks a box,
+rescues an account, resets a lost second factor and removes HyperDrop again. It runs on macOS,
+Windows and Linux, in its own window, from a command line, or as an MCP server for an AI agent.
+
+A tool that is given root on your server should be one you can read. Its whole source is in
+`servermanagement/`, with the `core/` packages it is built from, and
+[`docs/server-management.md`](docs/server-management.md) walks through what it does on a box,
+step by step, naming the file that does each step. Its Windows and Linux programs rebuild byte
+for byte from a tagged release (`server-management-v<version>-<build>`); the Mac app can be built
+from this source but not compared byte for byte with the download
+([`docs/reproducible-builds.md`](docs/reproducible-builds.md#server-management)).
 
 ## Layout
 
 | Path | What it is |
 |---|---|
 | `server/` | The server (`package main`) and its internal packages |
-| `core/` | The small, pure decision packages the server shares with every HyperDrop client (no I/O) |
+| `core/` | The small, pure decision packages the server shares with every HyperDrop client (no I/O), and the packages Server Management is built from: the SSH provisioner, the base of the API client, the DNS checks, the join code, the release signatures |
+| `servermanagement/` | Server Management: the wizard (`flow`), its command line (`cli`), its MCP server (`mcpserver`), the jobs all three run (`native`, `jobs`), its own updater (`update`), the release build of its Windows and Linux programs (`build-program.sh`) and the check of a release against this source (`verify-release.sh`) |
 | `platforms/synology/` | The DSM 7 and DSM 6.2 package sources and `build-spk.sh` |
 | `core/provision/provision.sh` | The provisioner every Linux install runs: the service account, the systemd units, the root updater |
 | `platforms/linux/` | The one-line Linux installer's template (`install.sh.in`) and its generator (`build-installer.sh`); the release build (`build-server.sh`) and the check of a release against this source (`verify-release.sh`) |
-| `docs/` | The HTTP API reference, the configuration, the security model and reproducible builds |
+| `docs/` | The HTTP API reference, the configuration, the security model, what Server Management does on a box, and reproducible builds |
 
 ## Build
 
@@ -65,6 +85,19 @@ toolchain and every build setting so the same source always builds the same byte
 ([`docs/reproducible-builds.md`](docs/reproducible-builds.md)). It also passes
 `-X main.official=true`, which lets a server install newer releases on its own (see "Release
 check" below); a build without it never replaces itself.
+
+Server Management, with the Go 1.27.4 or newer that `servermanagement/go.mod` names:
+
+```sh
+cd hyperdrop-server/servermanagement
+go vet ./... && go test ./...
+./build-program.sh out linux-amd64     # or windows-amd64, linux-arm64; no argument builds all seven
+./build-mac.sh                         # on a Mac with Xcode's command line tools: the app, for this Mac
+```
+
+`build-program.sh` is the build HyperDrop's releases run for the Windows and Linux downloads, with
+every setting pinned. `build-mac.sh` writes `.build/HyperDrop Server Management.app` with an ad hoc
+signature and installs nothing.
 
 ## Run it locally
 
@@ -131,7 +164,8 @@ listed in [`docs/configuration.md`](docs/configuration.md#environment-variables)
 
 ## Install on a server
 
-The supported installs are the HyperDrop apps' Server Management, the one-line Linux installer
+The supported installs are [Server Management](https://gethyperdrop.com/downloads/server-management/),
+the one-line Linux installer
 at <https://gethyperdrop.com/downloads/server/>, and the Synology package from the same page.
 They install HyperDrop's official release builds: the one-line installer checks each download
 against the SHA-256 it carries (below), and every later update over the API installs only once the
@@ -164,8 +198,9 @@ Please report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 ## License
 
-The server and the Synology package are licensed under the GNU Affero General Public License,
+The server, the Synology package and Server Management are licensed under the GNU Affero General Public License,
 version 3 only (`AGPL-3.0-only`, [LICENSE](LICENSE)). If you run a modified server for other people, the AGPL asks you to
 offer them its source. The third-party software the server links is listed with its licences in
-[`server/THIRD-PARTY-NOTICES.txt`](server/THIRD-PARTY-NOTICES.txt). The HyperDrop name and logo
+[`server/THIRD-PARTY-NOTICES.txt`](server/THIRD-PARTY-NOTICES.txt), and what Server Management
+links in [`servermanagement/THIRD-PARTY-NOTICES.txt`](servermanagement/THIRD-PARTY-NOTICES.txt). The HyperDrop name and logo
 are not covered by the code licence; see [TRADEMARKS.md](TRADEMARKS.md).

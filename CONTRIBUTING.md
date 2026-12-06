@@ -17,6 +17,9 @@ shellcheck platforms/synology/build-spk.sh platforms/synology/scripts/*
 shellcheck core/provision/provision.sh platforms/linux/install.sh.in platforms/linux/build-installer.sh
 shellcheck platforms/linux/build-server.sh platforms/linux/verify-release.sh
 platforms/synology/build-spk.sh "$(mktemp -d)"
+(cd servermanagement && go mod tidy -diff && go vet ./... && TZ=UTC go test -race ./...)
+(cd servermanagement && go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./... && go run golang.org/x/vuln/cmd/govulncheck@latest ./...)
+shellcheck servermanagement/build-program.sh servermanagement/verify-release.sh
 ```
 
 Go 1.27.4 or newer (the `go` line of `server/go.mod`), shellcheck 0.9.0. Every change carries a
@@ -47,6 +50,12 @@ own.
   asserts what must hold for any input, not only that nothing faults. `go test` replays each
   target's seeds; `go test ./internal/api -run '^$' -fuzz '^FuzzUploadBatch$' -fuzztime 60s`
   searches with one, and every target is run that way before a release.
+- **Server Management links only the `core/` packages this repository carries.**
+  `servermanagement/publiccore_test.go` lists them and fails on any other, on every system it is
+  built for, so everything the tool runs on your box can be read here.
+- **No Server Management MCP tool takes or answers a password, a passphrase or a code.** A job
+  asks for each in its own window, and what a tool answers is scrubbed of the secrets the job
+  holds.
 - **Every id and path** goes through `shareid.ValidID` and `shareid.ValidRelPath` before a query
   or a path is composed from it. Relative paths on the wire are Unicode NFC.
 - **Rows are the truth.** Create writes the row first; a commit renames the staged part, then

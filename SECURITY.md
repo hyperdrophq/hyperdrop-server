@@ -39,6 +39,12 @@ signature against the public keys in `server/internal/updatesig`, and it refuses
 than its own. The root-owned installer copies the staged file out of the service account's reach
 before that check runs, so staging a file never equals running it.
 
+Server Management installs an update of itself only when the archive's Ed25519 signature verifies
+against the public keys in `core/serversig` (`ManagementKeys`), and a copy a package manager
+installed never replaces itself. Each Windows and Linux release also publishes a signature of the
+program inside every download, which is what a rebuild of the tagged source is compared with
+([`docs/reproducible-builds.md`](docs/reproducible-builds.md#server-management)).
+
 The web client a server serves at `/app` is a signed bundle as well, verified against the keys in
 `core/webbundle` before it is installed. What each release key controls, how a key is rotated, and
 what to do if one is stolen: [`docs/security.md` § The release keys](docs/security.md#the-release-keys).

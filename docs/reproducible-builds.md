@@ -25,7 +25,8 @@ signatures it published (below), so a tag that exists is one that rebuilds.
 Not covered: the Synology packages (`.spk`, an archive with timestamps of its own, built without
 the official stamp), the HyperDrop apps and the command line, which are not in this repository,
 and releases older than the first tag, which were built with a version-control stamp naming a
-commit that is not public.
+commit that is not public. Server Management's Windows and Linux programs are covered by a check
+of their own, [below](#server-management).
 
 ## Check a release
 
@@ -91,3 +92,102 @@ the release signatures name (the download page lists the `.gz` files' own) and t
 tag's page on GitHub). The first tags, `v1.1.1` and `v1.2.0`, predate that record and carry none. Every later publish rebuilds the
 existing tag the same way and fails if it no longer reproduces the release. Before every publish, the project's CI also checks that this
 repository's tree builds the same binaries as the main repository's.
+
+## Server Management
+
+Server Management is the app that installs the server on your box over SSH, so its downloads can
+be checked the same way: every release tagged `server-management-v<version>-<build>` rebuilds,
+byte for byte, into the program inside each Windows and Linux download on the
+[Server Management page](https://gethyperdrop.com/downloads/server-management/).
+
+### What is compared
+
+The program, not the file around it. A zip, a `.deb` and an `.rpm` carry timestamps, and an `.rpm`
+a package signature, so their own bytes differ from one build to the next. The program inside does
+not. There are seven:
+
+| Target | The download it is inside |
+|---|---|
+| `windows-amd64` | `server-management-<version>-<build>-windows-amd64.zip` (`hyperdrop-server-management.exe`) |
+| `linux-amd64`, `linux-arm64` | `server-management-<version>-<build>-linux-<arch>.zip` |
+| `linux-amd64-deb`, `linux-arm64-deb` | `hyperdrop-server-management_<version>-<build>_<arch>.deb` (`/usr/bin/hyperdrop-server-management`) |
+| `linux-amd64-rpm`, `linux-arm64-rpm` | `hyperdrop-server-management-<version>-<build>.<arch>.rpm` (the same path) |
+
+A packaged program differs from the zip's by one linked string, the package format, which stops a
+copy the package manager owns from replacing itself.
+
+Each release publishes, beside the downloads, a signature of each of the seven programs:
+`server-management-<version>-<build>-<target>.program.sig`, an Ed25519 signature over the
+program's SHA-256 under the Server Management release keys in `core/serversig`
+(`ManagementKeys`). The three things compared are the program built from the tag, the program
+taken out of the download, and the program that signature names.
+
+**The Mac app can be built from this source but not compared byte for byte with the download: it
+links C code for its window and carries Apple's signature and notarization.** Only its publisher
+can make those bytes. What you can do on a Mac is build the app yourself
+(`servermanagement/build-mac.sh`) and run your own build, or run the Linux or Windows program,
+which is checkable.
+
+Releases before the first `server-management-v` tag publish no program signatures and cannot be
+checked; `verify-release.sh` says so.
+
+### Check a release
+
+You need Go 1.21 or newer (the build fetches the exact toolchain it pins), `curl` and `sha256sum`
+or `shasum`. Nothing else: the script takes the program out of a zip, a `.deb` or an `.rpm` with
+Go code in this repository (`servermanagement/programfile`), so no unpacking tool is needed. Run
+it on Linux or macOS; it checks the Windows program from there too.
+
+```sh
+git clone https://github.com/hyperdrophq/hyperdrop-server.git
+cd hyperdrop-server
+git checkout server-management-v<version>-<build>
+servermanagement/verify-release.sh <version>-<build>
+```
+
+It builds the seven programs, downloads each release file and its program signature, and prints
+for each target the SHA-256 of the program built here and of the one inside the published file,
+then one line per target: `same bytes`, `DIFFERENT`, or `SIGNATURE INVALID` (the bytes match but
+the published signature does not verify under the release keys). It exits 0 only when every
+target is the same bytes under a valid signature. Name targets after the release to check only
+some (`servermanagement/verify-release.sh <version>-<build> linux-amd64-deb`).
+
+### Check the copy you already have
+
+Compare its SHA-256 with the sum the tag's commit message records for your download
+(`git log -1 server-management-v<version>-<build>`, or the tag's page on GitHub):
+
+```sh
+sha256sum /usr/bin/hyperdrop-server-management          # a .deb or .rpm install
+sha256sum ./hyperdrop-server-management                 # the program from a zip
+```
+
+Or check one file you downloaded against its published signature, without building anything:
+
+```sh
+cd servermanagement
+go run ./cmd/verify-program -archive <the download> <its .program.sig>
+```
+
+### What the build pins
+
+`servermanagement/build-program.sh OUTDIR [TARGET...]` is the build HyperDrop's release runs for
+these seven programs. It pins what `build-server.sh` pins: the Go toolchain of
+`servermanagement/go.mod`'s `go` line through `GOTOOLCHAIN`, `CGO_ENABLED=0`, `GOAMD64=v1`,
+`GOARM64=v8.0`, `GOFIPS140=off`, `GOWORK=off`, an empty `GOFLAGS` and `GOEXPERIMENT`, and
+`go build -trimpath -buildvcs=false -ldflags '-s -w'` (plus
+`-X hyperdrop/servermanagement.Package=deb` or `rpm` for a packaged program). The same source
+builds the same programs on Linux or macOS, on amd64 or arm64.
+
+### How a Server Management release is tagged
+
+As a server release is. The release is built in HyperDrop's main repository with
+`build-program.sh`, each program is signed there, and the downloads and the seven program
+signatures are published on gethyperdrop.com. When this repository is next published, the commit
+that added those signatures is exported here and rebuilt with `build-program.sh`, and each
+program signature must verify, under the release keys, over the program just built. Only when all
+seven verify is that tree pushed as the tag `server-management-v<version>-<build>`, with the Go
+version and the seven sums in its commit message; otherwise no tag is pushed and the publish
+fails. Every later publish rebuilds the existing tag the same way. Before every publish the
+project's CI also checks that this repository's tree builds the same seven programs as the main
+repository's.
