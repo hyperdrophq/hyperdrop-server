@@ -48,3 +48,18 @@ func PackageName(key, version string, build int) string {
 	}
 	return ""
 }
+
+// ProgramKeys are the downloads that hold a Server Management program built
+// without cgo, the targets build-program.sh builds: the three standalone
+// archives and the four Linux packages. The Mac app is not among them: it is
+// built with cgo and carries Apple's signature.
+var ProgramKeys = []string{"windows-amd64", "linux-amd64", "linux-arm64", "linux-amd64-deb", "linux-arm64-deb", "linux-amd64-rpm", "linux-arm64-rpm"}
+
+// ProgramSignatureName is the release's file name for the signature of the
+// program inside the download under key (serversig.SignManagementProgram),
+// published beside the downloads. A rebuild of the release's source is
+// compared with it: the downloads' own bytes differ from build to build,
+// the program inside does not.
+func ProgramSignatureName(key, version string, build int) string {
+	return fmt.Sprintf("server-management-%s-%d-%s.program.sig", version, build, key)
+}

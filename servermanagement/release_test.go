@@ -16,11 +16,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"hyperdrop/core/serversig"
 	"hyperdrop/servermanagement"
+	"hyperdrop/servermanagement/programfile"
+	"hyperdrop/servermanagement/programfile/fixture"
 	"hyperdrop/servermanagement/update"
 )
 
@@ -145,8 +148,41 @@ func checkManagementRelease(dir, version string, build int, keys []string) (skip
 				return "", fmt.Errorf("%s: %v", a.Archive, err)
 			}
 		}
+		if slices.Contains(servermanagement.ProgramKeys, key) {
+			if err := checkProgramSignature(dir, key, newest.Version, newest.Build, a.Archive, b, keys); err != nil {
+				return "", err
+			}
+		}
 	}
 	return "", nil
+}
+
+// firstProgramSignatureBuild is the first build whose release publishes a
+// signature of the program inside each Windows and Linux download
+// (servermanagement.ProgramSignatureName), which a rebuild of the release's
+// source is compared with.
+const firstProgramSignatureBuild = 29
+
+// checkProgramSignature requires, from firstProgramSignatureBuild on, the
+// program signature for key in dir to verify under keys over the program
+// inside archive (the download's bytes, named archiveName).
+func checkProgramSignature(dir, key, version string, build int, archiveName string, archive []byte, keys []string) error {
+	if build < firstProgramSignatureBuild {
+		return nil
+	}
+	name := servermanagement.ProgramSignatureName(key, version, build)
+	sig, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil {
+		return fmt.Errorf("%s: %s is not beside the downloads; release.sh signs every program build-program.sh builds: %v", key, name, err)
+	}
+	program, err := programfile.Extract(archiveName, archive)
+	if err != nil {
+		return fmt.Errorf("%s: %v", key, err)
+	}
+	if err := serversig.VerifyManagementProgram(keys, sig, program); err != nil {
+		return fmt.Errorf("%s: %s does not sign the program inside %s: %v", key, name, archiveName, err)
+	}
+	return nil
 }
 
 // firstSignedProgramBuild is the first build whose Windows archive carries
@@ -283,9 +319,38 @@ var releaseNames = map[string]string{
 	"linux-arm64-rpm": "hyperdrop-server-management-9.9.9-99.aarch64.rpm",
 }
 
+// stagedProgram is the program a test release carries under key, nil for a
+// download that holds none (the disk image and the Mac update). Each key's
+// bytes differ, as a package's program differs from the zip's.
+func stagedProgram(key string) []byte {
+	if key == "windows-amd64" {
+		return []byte("program bytes")
+	}
+	if slices.Contains(servermanagement.ProgramKeys, key) {
+		return []byte("program of " + key)
+	}
+	return nil
+}
+
+// programArchive is the download under key holding program, in the kind
+// release.sh packs it: a zip, a .deb or an .rpm.
+func programArchive(t *testing.T, priv ed25519.PrivateKey, key string, program []byte) []byte {
+	t.Helper()
+	switch {
+	case key == "windows-amd64":
+		return windowsArchive(t, priv)
+	case strings.HasSuffix(key, "-deb"):
+		return fixture.Deb("./usr/bin/hyperdrop-server-management", program)
+	case strings.HasSuffix(key, "-rpm"):
+		return fixture.RPM("/usr/bin/hyperdrop-server-management", program)
+	}
+	return fixture.Zip(map[string][]byte{"hyperdrop-server-management": program, "README.txt": []byte("readme\n")})
+}
+
 // writeSignedArchives writes unfilledManifest and, for each release key
 // names lists, the archive and its .sig for build 99 under a fresh key into
-// site. It
+// site, and for each download that holds a program that program's
+// signature under its release name. It
 // answers that key's public half and the KEY NAME pairs record-archives.py
 // takes, in release order.
 func writeSignedArchives(t *testing.T, site string, names map[string]string) (keys, archives []string) {
@@ -303,8 +368,12 @@ func writeSignedArchives(t *testing.T, site string, names map[string]string) (ke
 			continue
 		}
 		body := []byte("archive " + name)
-		if key == "windows-amd64" {
-			body = windowsArchive(t, priv)
+		if program := stagedProgram(key); program != nil {
+			body = programArchive(t, priv, key, program)
+			sig := serversig.SignManagementProgram(priv, program)
+			if err := os.WriteFile(filepath.Join(site, servermanagement.ProgramSignatureName(key, "9.9.9", 99)), sig, 0o644); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if err := os.WriteFile(filepath.Join(site, name), body, 0o644); err != nil {
 			t.Fatal(err)
@@ -466,5 +535,90 @@ func TestTheReleaseGuardChecksTheWindowsProgramSignature(t *testing.T) {
 	_, other, _ := ed25519.GenerateKey(rand.Reader)
 	if err := checkWindowsProgram(windowsArchive(t, other), keys, 99); err == nil {
 		t.Fatal("a program signed by another key passed")
+	}
+}
+
+// stagedRelease is a complete, recorded release 9.9.9 (99) in a fresh
+// directory, and the public half of the key that signed it.
+func stagedRelease(t *testing.T) (site string, keys []string) {
+	t.Helper()
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 is not installed")
+	}
+	site = t.TempDir()
+	keys, archives := writeSignedArchives(t, site, releaseNames)
+	args := append([]string{"record-archives.py", site, "true"}, archives...)
+	if out, err := exec.Command("python3", args...).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if skip, err := checkManagementRelease(site, "9.9.9", 99, keys); err != nil || skip != "" {
+		t.Fatalf("a complete release: %q %v", skip, err)
+	}
+	return site, keys
+}
+
+// From firstProgramSignatureBuild on every download that holds a program
+// carries that program's signature beside it, which is what a rebuild from
+// the source is compared with: a release missing one is refused by its
+// target, and an earlier build's release passes without any.
+func TestTheReleaseGuardRequiresEveryProgramSignature(t *testing.T) {
+	if len(servermanagement.ProgramKeys) != 7 {
+		t.Fatalf("ProgramKeys lists %d targets, not the seven build-program.sh builds", len(servermanagement.ProgramKeys))
+	}
+	for _, target := range servermanagement.ProgramKeys {
+		site, keys := stagedRelease(t)
+		if err := os.Remove(filepath.Join(site, servermanagement.ProgramSignatureName(target, "9.9.9", 99))); err != nil {
+			t.Fatal(err)
+		}
+		_, err := checkManagementRelease(site, "9.9.9", 99, keys)
+		if err == nil || !strings.Contains(err.Error(), servermanagement.ProgramSignatureName(target, "9.9.9", 99)) {
+			t.Errorf("a release without %s's program signature passed the guard: %v", target, err)
+		}
+	}
+	if err := checkProgramSignature(t.TempDir(), "linux-amd64", "9.9.9", firstProgramSignatureBuild-1, "a.zip", nil, nil); err != nil {
+		t.Fatalf("a build before the first with program signatures was held to them: %v", err)
+	}
+}
+
+// A signature is filed under the target whose program it signs: the
+// packaged program's signature under the zip's name is refused, and so are
+// a signature by another key and a download whose program was changed
+// after it was signed.
+func TestTheReleaseGuardRefusesAProgramSignatureUnderAnotherName(t *testing.T) {
+	site, keys := stagedRelease(t)
+	name := func(target string) string {
+		return filepath.Join(site, servermanagement.ProgramSignatureName(target, "9.9.9", 99))
+	}
+	deb, err := os.ReadFile(name("linux-amd64-deb"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(name("linux-amd64"), deb, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checkManagementRelease(site, "9.9.9", 99, keys); err == nil || !strings.Contains(err.Error(), "linux-amd64") {
+		t.Fatalf("the .deb program's signature filed as the zip's passed the guard: %v", err)
+	}
+
+	site, keys = stagedRelease(t)
+	_, other, _ := ed25519.GenerateKey(rand.Reader)
+	if err := os.WriteFile(filepath.Join(site, servermanagement.ProgramSignatureName("linux-arm64-rpm", "9.9.9", 99)),
+		serversig.SignManagementProgram(other, stagedProgram("linux-arm64-rpm")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checkManagementRelease(site, "9.9.9", 99, keys); err == nil || !strings.Contains(err.Error(), "linux-arm64-rpm") {
+		t.Fatalf("a program signature by another key passed the guard: %v", err)
+	}
+
+	archive := fixture.Zip(map[string][]byte{"hyperdrop-server-management": []byte("another program")})
+	sigDir := t.TempDir()
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	pub := []string{base64.StdEncoding.EncodeToString(priv.Public().(ed25519.PublicKey))}
+	if err := os.WriteFile(filepath.Join(sigDir, servermanagement.ProgramSignatureName("linux-amd64", "9.9.9", 99)),
+		serversig.SignManagementProgram(priv, []byte("the program that was signed")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkProgramSignature(sigDir, "linux-amd64", "9.9.9", 99, "a.zip", archive, pub); err == nil {
+		t.Fatal("a download whose program is not the signed one passed")
 	}
 }

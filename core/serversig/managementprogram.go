@@ -10,11 +10,16 @@ import (
 	"strings"
 )
 
-// A Windows Server Management program carries a detached signature beside it,
-// <program>.sig, made with the Server Management release key: no Windows
-// program here is Authenticode-signed, so the app that opens Server
-// Management's scheme checks the registered program against it before
-// launching it. The signed statement is two lines, newlines included:
+// A Server Management program built without cgo (the Windows program and the
+// Linux ones, in a zip, a .deb or an .rpm) has a detached signature made with
+// the Server Management release key. A release publishes each beside its
+// downloads, and a program rebuilt from the release's source is checked
+// against it: the downloads' own bytes differ from build to build, the
+// program inside does not. The Windows zip also carries its program's
+// signature inside, <program>.sig: no Windows program here is
+// Authenticode-signed, so the app that opens Server Management's scheme
+// checks the registered program against it before launching it. The signed
+// statement is two lines, newlines included:
 //
 //	hyperdrop-server-management-program
 //	<64 hex digits of the program's SHA-256>
