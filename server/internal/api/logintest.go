@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"net/http"
+	"slices"
 	"time"
 
 	companylogin "hyperdrop/server/internal/login"
@@ -83,6 +84,105 @@ func pendingTenantIDs(pc metadb.PendingCredentials) []string {
 	return out
 }
 
+// testHold is a test start's place on the caps of the sign-ins in flight
+// (holdLoginStart), taken before anything is fetched for the start: the
+// start's raw state, when the place was taken, and whether a start was
+// stored under it.
+type testHold struct {
+	state string
+	now   time.Time
+	begun bool
+}
+
+// holdTest takes the place of a test start at the login p
+// (holdLoginStart) and answers it; past a cap (429 locked-out, or 503), or
+// on a server that cannot take the browser back (provider-not-ready), it
+// writes the refusal itself and answers nil. Its caller defers releaseTest.
+func (h *handler) holdTest(w http.ResponseWriter, r *http.Request, p metadb.LoginProvider) *testHold {
+	now := time.Now()
+	state, err := h.holdLoginStart(r, p, now)
+	if held := (*loginStartHeld)(nil); errors.As(err, &held) {
+		writeLoginStartHeld(w, held, now)
+		return nil
+	}
+	if err != nil {
+		writeRefusal(w, err)
+		return nil
+	}
+	return &testHold{state: state, now: now}
+}
+
+// releaseTest gives the place th holds back unless a start was stored
+// under it; a nil th holds none.
+func (h *handler) releaseTest(th *testHold) {
+	if th != nil && !th.begun {
+		h.loginStarts.release(th.state)
+	}
+}
+
+// beginTest stores the test start whose place th holds at the login p,
+// from prov, built from the pending credentials pc of the save whose digest
+// is digest: a start of purpose test naming the caller's account and that
+// digest, holding the person to pc's tenants (beginLoginFor). It sets the
+// sign-in cookie to the start's state and answers the provider's page; a
+// refusal (the stored starts' cap: 503; provider-not-ready) is written here
+// and answers false. Both the test route and a save that starts its test
+// (testSaved) store their start here.
+func (h *handler) beginTest(w http.ResponseWriter, r *http.Request, th *testHold, prov companylogin.Provider,
+	p metadb.LoginProvider, pc metadb.PendingCredentials, digest string) (string, bool) {
+	authURL, err := h.beginLoginFor(r, prov, p, pendingTenantIDs(pc),
+		metadb.LoginStart{Purpose: purposeTest, Username: reqUser(r).Username, PendingDigest: digest}, th.state, th.now)
+	if held := (*loginStartHeld)(nil); errors.As(err, &held) {
+		writeLoginStartHeld(w, held, th.now)
+		return "", false
+	}
+	if err != nil {
+		writeRefusal(w, err)
+		return "", false
+	}
+	th.begun = true
+	setLoginCookie(w, th.state)
+	return authURL, true
+}
+
+// testSaved starts the test of the save the caller has just made to the
+// login p's pending slot, saved being the credentials it stored, under the
+// place th holds. The slot is read back once (pendingSlot), so the start
+// names the digest the store holds, and must still hold saved: a save made
+// since replaced it (410 login-expired). The provider is built from it
+// (buildPending: provider-unavailable when it cannot be reached) and the
+// start stored (beginTest), which answers the provider's page. A refusal is
+// written here and answers false; it leaves the save pending and stores no
+// start.
+func (h *handler) testSaved(w http.ResponseWriter, r *http.Request, th *testHold, p metadb.LoginProvider,
+	saved metadb.PendingCredentials) (string, bool) {
+	pc, digest, err := h.pendingSlot(p)
+	if err != nil {
+		writeRefusal(w, err)
+		return "", false
+	}
+	if !samePending(pc, saved) {
+		writeRefusal(w, metadb.ErrLoginExpired)
+		return "", false
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), setupCallTimeout)
+	defer cancel()
+	prov, err := h.buildPending(ctx, p, pc)
+	if err != nil {
+		writeRefusal(w, err)
+		return "", false
+	}
+	return h.beginTest(w, r, th, prov, p, pc, digest)
+}
+
+// samePending reports whether a and b are the same pending credentials,
+// whenever and however each was stored.
+func samePending(a, b metadb.PendingCredentials) bool {
+	return a.ClientID == b.ClientID && a.ClientSecret == b.ClientSecret && a.RosterToken == b.RosterToken &&
+		a.Workspace == b.Workspace && a.Issuer == b.Issuer && a.Label == b.Label &&
+		slices.Equal(a.Tenants, b.Tenants) && a.Settings == b.Settings
+}
+
 // testLoginProvider is POST /api/login-providers/{id}/test
 // {"currentPassword", "totp"}: an administrator (h.admin) proving the
 // credentials waiting in the login's pending slot. In order: the caller is
@@ -92,17 +192,15 @@ func pendingTenantIDs(pc metadb.PendingCredentials) []string {
 // provider-not-ready); the step-up is sent (403 step-up-required), so a
 // request without one never makes the server dial the provider; the
 // pending slot is read once (pendingSlot); the start takes its place on
-// the caps as a sign-in's does, before anything is fetched (holdLoginStart:
-// 429 locked-out, or 503); the provider is built from the slot
-// (buildPending: provider-unavailable when it cannot be reached), never
-// kept and never answered from a failed build's memory; and the step-up
-// holds (requireCurrentPasswordAndCode). Only then is a start of purpose
-// test stored, naming the caller's account and the digest of the save it
-// was built from and holding the person to the pending tenants
-// (beginLoginFor), the sign-in cookie set to
-// its state → 200 {"url": "<the provider's page>"}, which the web client
+// the caps as a sign-in's does, before anything is fetched (holdTest: 429
+// locked-out, or 503); the provider is built from the slot (buildPending:
+// provider-unavailable when it cannot be reached), never kept and never
+// answered from a failed build's memory; and the step-up holds
+// (requireCurrentPasswordAndCode). Only then is the start stored
+// (beginTest) → 200 {"url": "<the provider's page>"}, which the web client
 // sends the browser to. The login's being off or unverified does not matter
-// here.
+// here. A save of the credentials route with "test" starts its test through
+// the same beginTest (testSaved).
 func (h *handler) testLoginProvider(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !h.webSessionOnly(w, r) {
@@ -136,22 +234,11 @@ func (h *handler) testLoginProvider(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	now := time.Now()
-	state, err := h.holdLoginStart(r, p, now)
-	if held := (*loginStartHeld)(nil); errors.As(err, &held) {
-		writeLoginStartHeld(w, held, now)
+	th := h.holdTest(w, r, p)
+	if th == nil {
 		return
 	}
-	if err != nil {
-		writeRefusal(w, err)
-		return
-	}
-	begun := false
-	defer func() {
-		if !begun {
-			h.loginStarts.release(state)
-		}
-	}()
+	defer h.releaseTest(th)
 	ctx, cancel := context.WithTimeout(r.Context(), setupCallTimeout)
 	defer cancel()
 	prov, err := h.buildPending(ctx, p, pc)
@@ -162,18 +249,10 @@ func (h *handler) testLoginProvider(w http.ResponseWriter, r *http.Request) {
 	if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
-	authURL, err := h.beginLoginFor(r, prov, p, pendingTenantIDs(pc),
-		metadb.LoginStart{Purpose: purposeTest, Username: reqUser(r).Username, PendingDigest: digest}, state, now)
-	if held := (*loginStartHeld)(nil); errors.As(err, &held) {
-		writeLoginStartHeld(w, held, now)
+	authURL, ok := h.beginTest(w, r, th, prov, p, pc, digest)
+	if !ok {
 		return
 	}
-	if err != nil {
-		writeRefusal(w, err)
-		return
-	}
-	begun = true
-	setLoginCookie(w, state)
 	writeJSON(w, http.StatusOK, map[string]string{"url": authURL})
 }
 

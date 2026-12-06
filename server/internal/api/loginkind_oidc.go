@@ -262,10 +262,13 @@ func hostName(d string) bool {
 }
 
 // pendingSavedOut answers credentials stored in the pending slot: pending
-// is always true, and provider is the login as it reads now.
+// is always true, provider is the login as it reads now, and url, on a
+// save that started its test, the provider's page the web client sends the
+// browser to.
 type pendingSavedOut struct {
 	Pending  bool         `json:"pending"`
 	Provider *providerOut `json:"provider"`
+	URL      string       `json:"url,omitempty"`
 }
 
 // oidcReader reads the shaped request req for the login p into the
@@ -326,9 +329,25 @@ func oidcPending(kind string) oidcReader {
 // (pending: oidcPending's refusals), then the step-up, and they replace
 // whatever waits in the pending slot → 200 {"pending": true, "provider":
 // providerOut}. The live credentials, their verification, on or off and the
-// provider the registry built from them are untouched.
+// provider the registry built from them are untouched. With "test" (the
+// caller a web session, checked by postProviderCredentials), the test's
+// start first takes its place on the caps, before anything is fetched
+// (holdTest: 429 locked-out, or 503), and once the credentials are stored
+// the test of exactly that save starts (testSaved), its start stored as the
+// test route stores one and the sign-in cookie set → 200 with "url" too.
+// The one step-up covers the save and the test. A start that cannot be
+// made after the save is the answer (login-expired, provider-unavailable,
+// or 503 past the stored starts' cap), with the credentials left pending
+// and no start stored.
 func oidcCredentials(pending oidcReader) func(h *handler, w http.ResponseWriter, r *http.Request, p metadb.LoginProvider, req credentialsRequest) {
 	return func(h *handler, w http.ResponseWriter, r *http.Request, p metadb.LoginProvider, req credentialsRequest) {
+		var th *testHold
+		if req.Test {
+			if th = h.holdTest(w, r, p); th == nil {
+				return
+			}
+			defer h.releaseTest(th)
+		}
 		ctx, cancel := context.WithTimeout(r.Context(), setupCallTimeout)
 		defer cancel()
 		pc, err := pending(h, ctx, p, req)
@@ -353,7 +372,15 @@ func oidcCredentials(pending oidcReader) func(h *handler, w http.ResponseWriter,
 			writeRefusal(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, pendingSavedOut{Pending: true, Provider: &out})
+		answer := pendingSavedOut{Pending: true, Provider: &out}
+		if th != nil {
+			authURL, ok := h.testSaved(w, r, th, saved, pc)
+			if !ok {
+				return
+			}
+			answer.URL = authURL
+		}
+		writeJSON(w, http.StatusOK, answer)
 	}
 }
 

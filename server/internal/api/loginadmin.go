@@ -552,6 +552,9 @@ type credentialsRequest struct {
 	RequiredClaim string   `json:"requiredClaim"`
 	RequiredValue string   `json:"requiredValue"`
 	Domains       []string `json:"domains"`
+	// Test asks a kind whose credentials are proven by test to start the
+	// test sign-in of the credentials it saves, in the same request.
+	Test bool `json:"test"`
 	stepUpCreds
 }
 
@@ -580,6 +583,13 @@ type credentialsRequest struct {
 // redirect address they were verified with are stored in one write, which
 // checks the workspace again and drops any pending values → 200
 // {"saved": true, ...}.
+//
+// "test" is taken only by a kind whose credentials are proven by test
+// (provesByTest; any other: 400 invalid, its shape's refusal first). With
+// it, once the server is unlocked, the caller must be a web session, as
+// the test route's caller must (400 web-session-only), the answer is not
+// stored (Cache-Control: no-store), and the kind's save starts the test
+// sign-in of the credentials it stored (oidcCredentials).
 func (h *handler) postProviderCredentials(w http.ResponseWriter, r *http.Request) {
 	var req credentialsRequest
 	if !decodeJSONBody(w, r, 64<<10, &req) {
@@ -597,9 +607,19 @@ func (h *handler) postProviderCredentials(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
+	if req.Test && !k.provesByTest {
+		writeRefusal(w, invalid("This login takes no test."))
+		return
+	}
 	if err := h.requireLoginUnlock(); err != nil {
 		writeRefusal(w, err)
 		return
+	}
+	if req.Test {
+		w.Header().Set("Cache-Control", "no-store")
+		if !h.webSessionOnly(w, r) {
+			return
+		}
 	}
 	if !ok || k.credentials == nil {
 		writeRefusal(w, providerNotReady(p.Label))

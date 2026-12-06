@@ -57,8 +57,13 @@ func slackKind() loginKind {
 // slackShape takes a Slack credentials request in one of its three shapes:
 // the three typed values, {"confirmPending": true}, or "tenants" alone,
 // with at most tenantsMax workspaces, and none of the fields only the other
-// kinds take.
+// kinds take. A Slack login's credentials are proven by its bot token when
+// they are saved, so it takes no "test".
 func slackShape(_ *handler, req *credentialsRequest) error {
+	if req.Test {
+		return refuse(http.StatusBadRequest, "invalid",
+			"A Slack login's details are proven when they are saved, so there is no test to start.")
+	}
 	typed := req.ClientID != "" || req.ClientSecret != "" || req.RosterToken != ""
 	foreign := req.Issuer != "" || req.TenantID != "" || req.Label != "" || req.RequiredClaim != "" ||
 		req.RequiredValue != "" || req.Domains != nil
