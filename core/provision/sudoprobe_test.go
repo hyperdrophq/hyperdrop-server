@@ -39,10 +39,26 @@ func TestASudoLoginProbesThroughSudo(t *testing.T) {
 	}
 }
 
+// A login whose sudo asks for a password is refused before anything is
+// uploaded, with the sentence that says what to change.
+func TestASudoThatAsksForAPasswordIsRefusedBeforeTheUpload(t *testing.T) {
+	v := &fakeVPS{uploads: map[string][]byte{}, sudoProbeOutput: NoSudoMarker + "\n"}
+	err := newProv(v).Provision(Request{Host: "203.0.113.9", User: "deploy", Auth: Auth{Password: "pw"}, AdminPassword: "pw"}, func(Event) {})
+	var refused *NoSudoError
+	if !errors.As(err, &refused) || refused.User != "deploy" {
+		t.Fatalf("an install by a login whose sudo asks for a password: %v", err)
+	}
+	if !strings.Contains(err.Error(), "can't run sudo without a password") || !strings.Contains(err.Error(), "deploy ALL=(ALL) NOPASSWD:ALL") {
+		t.Fatalf("the refusal says %q", err)
+	}
+	if len(v.uploadOrder) != 0 {
+		t.Fatalf("staged %v for a login that cannot become root", v.uploadOrder)
+	}
+}
+
 // The sudo form is one command line a real shell runs: under a sudo that
 // answers without a password the probe runs inside it, and where sudo asks
-// for one the login runs the probe itself, so the architecture is still
-// answered and the install's own sudo check names what is wrong.
+// for one it prints NoSudoMarker and nothing else.
 func TestTheSudoProbeRunsInARealShell(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("a POSIX shell command")
@@ -63,18 +79,21 @@ func TestTheSudoProbeRunsInARealShell(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the probe: %v\n%s", err, out)
 			}
+			calls, _ := os.ReadFile(log)
+			ran := strings.Contains(string(calls), "SUDO:sh")
+			if name == "sudo refuses" {
+				if ran || strings.TrimSpace(string(out)) != NoSudoMarker {
+					t.Fatalf("under a sudo that refused the probe printed %q (sudo saw %q)", out, calls)
+				}
+				return
+			}
 			want, _ := exec.Command("uname", "-m").Output()
 			first, _, _ := strings.Cut(string(out), "\n")
 			if first != strings.TrimSpace(string(want)) {
 				t.Fatalf("the probe's first line is %q, want %q\n%s", first, strings.TrimSpace(string(want)), out)
 			}
-			calls, _ := os.ReadFile(log)
-			ran := strings.Contains(string(calls), "SUDO:sh")
-			if name == "sudo answers" && !ran {
+			if !ran {
 				t.Fatalf("the probe did not run inside sudo: %s", calls)
-			}
-			if name == "sudo refuses" && ran {
-				t.Fatalf("the probe ran inside a sudo that refused: %s", calls)
 			}
 		})
 	}

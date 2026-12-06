@@ -326,10 +326,22 @@ var ArchProbeCommand = asServiceFunction +
 // ArchProbeSudoCommand is the probe of a login other than root. The data
 // directory is closed to such a login, so the probe runs under sudo, where it
 // finds the admins, the domain and the database as root's does. Where sudo
-// asks for a password the login runs the probe itself: the architecture is
-// still answered, and the install's sudo check names what is wrong.
+// asks for a password it prints NoSudoMarker instead: nothing an install
+// does next can work, so it stops before the upload.
 var ArchProbeSudoCommand = "if " + SudoCheckCommand + " 2>/dev/null; then sudo -n sh -c " + shellQuote(ArchProbeCommand) +
-	"; else " + ArchProbeCommand + "; fi"
+	"; else echo " + NoSudoMarker + "; fi"
+
+// NoSudoMarker is the line a sudo login's probe prints when sudo asks for a
+// password.
+const NoSudoMarker = "HYPERDROP-NOSUDO"
+
+// NoSudoError refuses a login other than root whose sudo asks for a password.
+type NoSudoError struct{ User string }
+
+func (e *NoSudoError) Error() string {
+	return fmt.Sprintf("user %q can't run sudo without a password: HyperDrop needs root privileges to install. "+
+		"Add '%s ALL=(ALL) NOPASSWD:ALL' via visudo, or use the root user", e.User, e.User)
+}
 
 // ArchProbeFor answers the probe the SSH login user runs.
 func ArchProbeFor(user string) string {
@@ -370,9 +382,12 @@ func (p *Provisioner) serverBinaryFor(ctx context.Context, session Session, user
 	}
 	var arch strings.Builder
 	var found ExistingInstall
+	noSudo := false
 	probe := ArchProbeFor(user)
 	exit, err := ExecuteContext(ctx, session, "the architecture probe", probe, func(line string) {
 		switch {
+		case strings.TrimSpace(line) == NoSudoMarker:
+			noSudo = true
 		case strings.Contains(line, VersionMarker):
 			found.Installed = true
 			found.Version = strings.TrimSpace(strings.SplitN(line, VersionMarker, 2)[1])
@@ -390,6 +405,9 @@ func (p *Provisioner) serverBinaryFor(ctx context.Context, session Session, user
 	})
 	if err != nil {
 		return nil, ExistingInstall{}, err
+	}
+	if noSudo {
+		return nil, ExistingInstall{}, &NoSudoError{User: user}
 	}
 	if exit != 0 {
 		return nil, ExistingInstall{}, fmt.Errorf("could not read the server's CPU architecture (`%s` exited %d)", probe, exit)

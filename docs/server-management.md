@@ -45,10 +45,9 @@ path, never its contents.
 As `root` it runs commands directly. As any other user, every command that needs root is wrapped
 as `sudo -n sh -c '<command>'` (`core/provision/provision.go`, `uninstall.go`, `rescue.go`,
 `reset2fa.go`, `autoupdate.go`): `-n` makes `sudo` fail rather than ask, so a user whose `sudo`
-wants a password is refused, and no password is ever typed into `sudo`. `check`, and the window
-before an install, run `sudo -n true` first and stop there with a sentence saying what to
-change. An install started from the command line or by an AI agent has no such first step: for
-such a user it uploads its files and then fails at its first root command.
+wants a password is refused, and no password is ever typed into `sudo`. `check` and an install
+run `sudo -n true` first and stop there, before anything is uploaded, with a sentence saying
+what to change (`provision.NoSudoError`).
 
 ## The host key
 
@@ -83,7 +82,7 @@ It then asks the server's public `GET /api/health` over HTTPS which install it i
    `https://<that address>/api/health` once, to learn whether a HyperDrop server already answers
    there.
 2. **What is there already.** One command (`ArchProbeCommand`; for a login other than root it
-   runs under `sudo -n`, `ArchProbeSudoCommand`) reads the CPU architecture (`uname -m`) and,
+   runs under `sudo -n`, after the `sudo -n true` above, `ArchProbeSudoCommand`) reads the CPU architecture (`uname -m`) and,
    when a HyperDrop server is already installed, its version, its admin accounts
    (`hyperdrop-server admins`) and its domain. A server newer than the one about to be
    installed is not replaced.

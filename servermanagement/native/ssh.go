@@ -2,7 +2,6 @@ package native
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -138,7 +137,7 @@ func (a *Actions) checkSession(ctx context.Context, s provision.Session, f flow.
 			return flow.CheckResult{}, err
 		}
 		if exit != 0 {
-			return flow.CheckResult{}, fmt.Errorf("user %q can't run sudo without a password: HyperDrop needs root privileges to install. Add '%s ALL=(ALL) NOPASSWD:ALL' via visudo, or use the root user", f.User, f.User)
+			return flow.CheckResult{}, &provision.NoSudoError{User: f.User}
 		}
 		sudo = "ok"
 	}
