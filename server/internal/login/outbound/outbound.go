@@ -55,18 +55,45 @@ func PolicyFromEnv(getenv func(string) string) Policy {
 	return p
 }
 
-// cgnat is the shared address space 100.64.0.0/10.
-var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+// refused are ranges no login reaches, beside what the netip predicates
+// name. A transition prefix is refused whole, whatever address it embeds.
+var refused = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),          // "this network"
+	netip.MustParsePrefix("100.64.0.0/10"),      // shared address space
+	netip.MustParsePrefix("192.0.0.0/24"),       // IETF protocol assignments
+	netip.MustParsePrefix("192.0.2.0/24"),       // documentation
+	netip.MustParsePrefix("198.18.0.0/15"),      // benchmarking
+	netip.MustParsePrefix("198.51.100.0/24"),    // documentation
+	netip.MustParsePrefix("203.0.113.0/24"),     // documentation
+	netip.MustParsePrefix("240.0.0.0/4"),        // reserved, the broadcast address with it
+	netip.MustParsePrefix("::/96"),              // IPv4-compatible
+	netip.MustParsePrefix("64:ff9b::/96"),       // NAT64
+	netip.MustParsePrefix("64:ff9b:1::/48"),     // local-use NAT64
+	netip.MustParsePrefix("100::/64"),           // discard
+	netip.MustParsePrefix("2001::/32"),          // Teredo
+	netip.MustParsePrefix("2001:db8::/32"),      // documentation
+	netip.MustParsePrefix("2002::/16"),          // 6to4
+	netip.MustParsePrefix("fec0::/10"),          // deprecated site-local
+	netip.MustParsePrefix("255.255.255.255/32"), // limited broadcast
+}
 
 // Public reports whether a is an address on the public internet: not
-// loopback, private, link-local, shared (100.64.0.0/10), multicast or
-// unspecified. An IPv4-mapped IPv6 address is judged as its IPv4 address.
+// loopback, private, link-local, multicast or unspecified, and in none of
+// the refused ranges (this network, shared, IETF protocol assignments,
+// documentation, benchmarking, reserved and broadcast; IPv4-compatible,
+// NAT64, 6to4, Teredo, discard and site-local). An IPv4-mapped IPv6
+// address is judged as its IPv4 address.
 func Public(a netip.Addr) bool {
 	a = a.Unmap()
 	switch {
 	case !a.IsValid(), a.IsLoopback(), a.IsPrivate(), a.IsLinkLocalUnicast(),
-		a.IsLinkLocalMulticast(), a.IsMulticast(), a.IsUnspecified(), cgnat.Contains(a):
+		a.IsLinkLocalMulticast(), a.IsMulticast(), a.IsUnspecified():
 		return false
+	}
+	for _, p := range refused {
+		if p.Contains(a) {
+			return false
+		}
 	}
 	return true
 }

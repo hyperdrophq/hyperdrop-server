@@ -30,6 +30,35 @@ func TestPublic(t *testing.T) {
 	}
 }
 
+// Every transition, reserved, documentation and benchmarking range is
+// refused whole, whatever address it embeds; a public neighbour just outside
+// one is not.
+func TestReservedRangesAreRefused(t *testing.T) {
+	for _, addr := range []string{
+		"64:ff9b::808:808", "64:ff9b::a00:1", "64:ff9b:1::1", "64:ff9b:1:ffff::1",
+		"2002:808:808::1", "2002:a00:1::1", "2001::1", "2001:0:ffff::1",
+		"::808:808", "::a00:1", "0.1.2.3", "0.255.255.255", "255.255.255.255",
+		"fec0::1", "feff::1", "198.18.0.1", "198.19.255.255",
+		"192.0.2.1", "198.51.100.1", "203.0.113.1", "2001:db8::1", "2001:db8:ffff::1",
+		"192.0.0.1", "192.0.0.255", "240.0.0.1", "254.255.255.255",
+		"100::1", "100::ffff:ffff:ffff:ffff",
+		"::ffff:198.18.0.1", "::ffff:0.1.2.3",
+	} {
+		if Public(netip.MustParseAddr(addr)) {
+			t.Errorf("Public(%s) = true, want refused", addr)
+		}
+	}
+	for _, addr := range []string{
+		"198.17.255.255", "198.20.0.1", "192.0.3.1", "198.51.101.1", "203.0.114.1", "192.0.1.255",
+		"1.0.0.1", "2001:4860:4860::8888", "2003::1", "64:ff9a::1",
+		"64:ff9b:2::1", "2001:1::1", "2001:db9::1", "fbff::1", "100:0:0:1::1", "::1:0:0:1",
+	} {
+		if !Public(netip.MustParseAddr(addr)) {
+			t.Errorf("Public(%s) = false, want public", addr)
+		}
+	}
+}
+
 // resolverTo answers every name with addrs.
 func resolverTo(addrs ...string) func(context.Context, string) ([]netip.Addr, error) {
 	var out []netip.Addr
