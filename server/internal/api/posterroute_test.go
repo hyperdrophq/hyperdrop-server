@@ -210,7 +210,7 @@ func TestAProtectedInboxCardRevealsNothingItReceived(t *testing.T) {
 	h.ServeHTTP(retry, wrong)
 	for name, rec := range map[string]*httptest.ResponseRecorder{"the form": form, "a wrong password": retry} {
 		body := rec.Body.String()
-		if got := metaContent(body, "og:image"); !strings.HasSuffix(got, "/card.png") {
+		if got := metaContent(body, "og:image"); !strings.HasSuffix(got, brandCardPath()) {
 			t.Errorf("%s: og:image = %q, want the brand card", name, got)
 		}
 		if got := metaContent(body, "og:url"); !strings.HasSuffix(got, "/receive/"+id) {

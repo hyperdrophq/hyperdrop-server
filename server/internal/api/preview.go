@@ -163,7 +163,7 @@ func (h *handler) canonicalBase(r *http.Request) string {
 
 func (h *handler) newCard(r *http.Request, title, desc, urlPath string) ogCard {
 	base := h.canonicalBase(r)
-	return ogCard{Title: title, Description: desc, URL: base + urlPath, Image: base + "/card.png"}
+	return ogCard{Title: title, Description: desc, URL: base + urlPath, Image: base + brandCardPath()}
 }
 
 // withImage picks the card picture for a share: a real frame when there is one
