@@ -813,8 +813,8 @@ func runScript(req Request) string {
 			strings.Join(assigns, "\n") + "\n" +
 			"export " + strings.Join(names, " ") + "\n" +
 			"HYPERDROP_ENV\n" +
-			// -n fails fast if sudo wants a password (the --check preflight
-			// catches that with an actionable message before any install).
+			// -n fails fast if sudo wants a password (the probe refuses
+			// such a login with NoSudoError before anything is uploaded).
 			"sudo -n sh -c '. " + RemoteEnvPath + " && rm -f " + RemoteEnvPath + " && exec sh " + RemoteScriptPath + "' >>" + RemoteLogPath + " 2>&1\n" +
 			"s=$?\n" +
 			"rm -f " + RemoteEnvPath + "\n" +
