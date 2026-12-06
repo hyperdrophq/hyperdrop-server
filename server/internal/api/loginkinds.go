@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"time"
 
 	companylogin "hyperdrop/server/internal/login"
 	"hyperdrop/server/internal/metadb"
@@ -28,15 +29,32 @@ type loginKind struct {
 	directory string // the directory this kind can have
 	pkce      bool
 	scim      bool
+	// groups, messages and picks are what a login of this kind can do
+	// besides signing people in: groups follow its user groups, the server
+	// sends its people messages, and an administrator picks who signs in
+	// from its member list.
+	groups, messages, picks bool
+	// rosterWithCredentials: the credentials that sign people in also read
+	// the directory, so a login with verified credentials has an active one.
+	rosterWithCredentials bool
 	// build answers the login's provider and roster from c.
 	build func(r *loginRegistry, ctx context.Context, c kindConfig) (companylogin.Provider, companylogin.Roster, error)
+	// shape checks, and may tidy, a credentials request for a login of this
+	// kind before anything else is asked of it: a request it cannot take is
+	// a 400 invalid refusal naming what is wrong.
+	shape func(h *handler, req *credentialsRequest) error
 	// credentials answers POST /api/login-providers/{id}/credentials for the
 	// login p once the request req is read and shaped, the server unlocked
 	// and p loaded; nil: the kind takes no credentials there.
 	credentials func(h *handler, w http.ResponseWriter, r *http.Request, p metadb.LoginProvider, req credentialsRequest)
+	// describe adds to out the kind's own fields of the login p, and of the
+	// credentials pc waiting in its pending slot (nil for none); nil: the
+	// kind has none.
+	describe func(p metadb.LoginProvider, pc *metadb.PendingCredentials, out *providerOut)
 	// publish adds to out what an administrator creates the provider's app
-	// with, when the server can host the login's setup.
-	publish func(h *handler, p metadb.LoginProvider, out *providerOut)
+	// with, when the server can host the login's setup at base, the
+	// provider sending the browser back to redirect.
+	publish func(h *handler, p metadb.LoginProvider, base, redirect string, out *providerOut)
 	// refused answers the provider's own code when err is the provider
 	// refusing a call, and false for any other error.
 	refused func(err error) (code string, ok bool)
@@ -59,6 +77,9 @@ type pasteSetup struct {
 type kindConfig struct {
 	ClientID, ClientSecret, RosterToken, Issuer, EnterpriseID string
 	Tenants                                                   []string
+	// RequiredClaim and RequiredValue name one claim value a sign-in must
+	// carry; "" is none.
+	RequiredClaim, RequiredValue string
 }
 
 // loginKinds is every kind this server runs, by its stored name.
@@ -68,6 +89,9 @@ var loginKinds map[string]loginKind
 // package-level initializer may not.
 func init() {
 	loginKinds = map[string]loginKind{"slack": slackKind()}
+	for kind, k := range oidcKinds() {
+		loginKinds[kind] = k
+	}
 }
 
 // kindOf answers the kind named kind, with false for one this server does
@@ -123,4 +147,74 @@ func (need readiness) ready(p metadb.LoginProvider) bool {
 		return false
 	}
 	return true
+}
+
+// The directory's states: nothing answers who is still in the company
+// (none), a directory is set up and filling (connecting), or it is the
+// authority on who is a member (active).
+const (
+	dirStateNone   = "none"
+	dirStateActive = "active"
+)
+
+// directoryOut is a login's directory as the admin screens read it: the
+// kind it is (dirNone, dirPull, dirPush) and its state.
+type directoryOut struct {
+	Kind  string `json:"kind"`
+	State string `json:"state"`
+}
+
+// directoryOf answers the directory of the login p: a kind whose
+// credentials read the directory has an active one of its kind once they
+// are verified; every other login has none.
+func (h *handler) directoryOf(p metadb.LoginProvider) directoryOut {
+	if k, ok := kindOf(p.Kind); ok && k.rosterWithCredentials && needVerified.ready(p) {
+		return directoryOut{Kind: k.directory, State: dirStateActive}
+	}
+	return directoryOut{Kind: dirNone, State: dirStateNone}
+}
+
+// limited reports whether the sign-ins of the login p end on a schedule
+// (limitedWebMax, limitedWebIdle, limitedAppsMax): its directory is not
+// active and its kind's credentials do not read one.
+func (h *handler) limited(p metadb.LoginProvider) bool {
+	k, ok := kindOf(p.Kind)
+	return h.directoryOf(p).State != dirStateActive && !(ok && k.rosterWithCredentials)
+}
+
+// How long a sign-in through a limited login lasts: a web session at most
+// limitedWebMax in all and limitedWebIdle idle, a device token
+// limitedAppsMax from its minting.
+const (
+	limitedWebMax  = 7 * 24 * time.Hour
+	limitedWebIdle = 24 * time.Hour
+	limitedAppsMax = 30 * 24 * time.Hour
+)
+
+// capabilitiesOut is what a login can do besides signing people in, as the
+// admin screens read it (loginKind).
+type capabilitiesOut struct {
+	Groups   bool `json:"groups"`
+	Messages bool `json:"messages"`
+	Picks    bool `json:"picks"`
+	SCIM     bool `json:"scim"`
+}
+
+// capabilitiesOf answers what a login of the kind k can do.
+func capabilitiesOf(k loginKind) capabilitiesOut {
+	return capabilitiesOut{Groups: k.groups, Messages: k.messages, Picks: k.picks, SCIM: k.scim}
+}
+
+// sessionLimitOut is how long, in seconds, a sign-in through a limited
+// login lasts.
+type sessionLimitOut struct {
+	Web     int64 `json:"web"`
+	WebIdle int64 `json:"webIdle"`
+	Apps    int64 `json:"apps"`
+}
+
+// sessionLimit answers the limits a limited login's sign-ins are held to.
+func sessionLimit() sessionLimitOut {
+	return sessionLimitOut{Web: int64(limitedWebMax / time.Second), WebIdle: int64(limitedWebIdle / time.Second),
+		Apps: int64(limitedAppsMax / time.Second)}
 }

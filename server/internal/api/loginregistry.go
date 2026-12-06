@@ -23,6 +23,8 @@ import (
 type loginRegistry struct {
 	db        *metadb.DB
 	endpoints slackEndpoints
+	// oidcBases is where Google's and Microsoft's issuers are.
+	oidcBases OIDCBases
 	// clock is the time a provider's paced directory reads (the daily
 	// sync's sweep) read and wait on; nil is the real time.
 	clock companylogin.Clock
@@ -48,8 +50,8 @@ type builtLogin struct {
 // newLoginRegistry answers a registry over db reaching Slack at e, or at
 // Slack's own addresses when e is the zero value.
 func newLoginRegistry(db *metadb.DB, e slackEndpoints) *loginRegistry {
-	return &loginRegistry{db: db, endpoints: slackEndpointsOr(e), built: map[string]builtLogin{}, proved: map[string]string{},
-		outbound: outbound.New(outbound.PolicyFromEnv(os.Getenv))}
+	return &loginRegistry{db: db, endpoints: slackEndpointsOr(e), oidcBases: oidcBasesOr(OIDCBases{}),
+		built: map[string]builtLogin{}, proved: map[string]string{}, outbound: outbound.New(outbound.PolicyFromEnv(os.Getenv))}
 }
 
 // provider answers the company login id as a provider and a roster, with
@@ -92,7 +94,8 @@ func (r *loginRegistry) assemble(ctx context.Context, p metadb.LoginProvider, ne
 		return nil, nil, err
 	}
 	prov, roster, err := k.build(r, ctx, kindConfig{ClientID: p.ClientID, ClientSecret: secrets.ClientSecret,
-		RosterToken: secrets.RosterToken, Issuer: p.Issuer, EnterpriseID: p.EnterpriseID, Tenants: tenantIDs(p)})
+		RosterToken: secrets.RosterToken, Issuer: p.Issuer, EnterpriseID: p.EnterpriseID, Tenants: tenantIDs(p),
+		RequiredClaim: p.Settings.RequiredClaim, RequiredValue: p.Settings.RequiredValue})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -102,6 +105,44 @@ func (r *loginRegistry) assemble(ctx context.Context, p metadb.LoginProvider, ne
 		r.mu.Unlock()
 	}
 	return prov, roster, nil
+}
+
+// errNothingPending is a login whose pending slot holds nothing.
+var errNothingPending = refuse(http.StatusNotFound, "not-found", "No details are waiting for their test.")
+
+// pending builds the login p, whose record its caller has just read,
+// through its kind from the credentials in its pending slot, whether the
+// login is on or verified or not, and answers them beside the provider. It
+// is never kept. A login with nothing pending is errNothingPending, one of
+// a kind this server does not run the provider-not-ready refusal naming its
+// label, and a build that fails is its error, companylogin.ErrUnreachable
+// among them.
+func (r *loginRegistry) pending(ctx context.Context, p metadb.LoginProvider) (companylogin.Provider, metadb.PendingCredentials, error) {
+	k, ok := kindOf(p.Kind)
+	if !ok {
+		return nil, metadb.PendingCredentials{}, providerNotReady(p.Label)
+	}
+	if !p.HasPending {
+		return nil, metadb.PendingCredentials{}, errNothingPending
+	}
+	pc, err := r.db.PendingCredentials(p.ID)
+	if err != nil {
+		return nil, metadb.PendingCredentials{}, err
+	}
+	if pc.ClientID == "" {
+		return nil, metadb.PendingCredentials{}, errNothingPending
+	}
+	tenants := make([]string, 0, len(pc.Tenants))
+	for _, t := range pc.Tenants {
+		tenants = append(tenants, t.ID)
+	}
+	prov, _, err := k.build(r, ctx, kindConfig{ClientID: pc.ClientID, ClientSecret: pc.ClientSecret,
+		RosterToken: pc.RosterToken, Issuer: pc.Issuer, EnterpriseID: pc.Workspace.EnterpriseID, Tenants: tenants,
+		RequiredClaim: pc.Settings.RequiredClaim, RequiredValue: pc.Settings.RequiredValue})
+	if err != nil {
+		return nil, metadb.PendingCredentials{}, err
+	}
+	return prov, pc, nil
 }
 
 // unavailableIfUnreachable answers errProviderUnavailable for a build that

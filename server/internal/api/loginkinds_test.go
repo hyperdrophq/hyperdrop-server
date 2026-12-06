@@ -11,7 +11,7 @@ import (
 
 // No flow file names a kind: only the kind files and the deployment do.
 func TestNoFlowFileNamesAKind(t *testing.T) {
-	allowed := map[string]bool{"loginkinds.go": true, "loginkind_slack.go": true, "server.go": true}
+	allowed := map[string]bool{"loginkinds.go": true, "loginkind_slack.go": true, "loginkind_oidc.go": true, "server.go": true}
 	files, _ := filepath.Glob("*.go")
 	for _, f := range files {
 		if strings.HasSuffix(f, "_test.go") || allowed[f] {

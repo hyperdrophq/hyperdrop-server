@@ -147,6 +147,12 @@ type Deployment struct {
 	// LoginOutbound is the client a company login fetches a provider's
 	// documents with; nil is outbound.New over the environment's policy.
 	LoginOutbound *http.Client
+	// OIDCBases is where a Google or Entra company login reaches its
+	// issuer; an empty field is the provider's own address.
+	OIDCBases OIDCBases
+	// AllowPrivate is a development server's HYPERDROP_ALLOW_PRIVATE=1: a
+	// company login's issuer may then be an http:// address.
+	AllowPrivate bool
 	// LoginUnlockKeys are the keys a company login unlock code may be
 	// signed by (loginunlock.TrustedKeys, plus a development server's own);
 	// with none the server is locked (loginUnlocked).
@@ -230,6 +236,7 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 	if dep.LoginOutbound != nil {
 		h.logins.outbound = dep.LoginOutbound
 	}
+	h.logins.oidcBases = oidcBasesOr(dep.OIDCBases)
 	h.recheckGap = recheckGap
 	if upd != nil {
 		upd.ServerID = b.FS.ServerID

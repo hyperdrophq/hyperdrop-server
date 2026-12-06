@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"net/http"
+	"net/url"
 	"time"
 
 	"hyperdrop/server/internal/metadb"
@@ -77,6 +78,36 @@ type providerOut struct {
 	// first (rostersync.go); both absent before the first run.
 	DailyCheck *dailyCheckOut `json:"dailyCheck,omitempty"`
 	Syncs      []syncRunOut   `json:"syncs,omitempty"`
+	// Capabilities are what the login can do besides signing people in, and
+	// Directory what answers who is still in the company.
+	Capabilities *capabilitiesOut `json:"capabilities,omitempty"`
+	Directory    *directoryOut    `json:"directory,omitempty"`
+	// SessionLimit is how long its sign-ins last while it is limited
+	// (limited); absent otherwise.
+	SessionLimit *sessionLimitOut `json:"sessionLimit,omitempty"`
+	// Domains, TenantID, RequiredClaim and RequiredValue are the kind's own
+	// settings of the live credentials: a Google login's domains, an Entra
+	// login's tenant, an OpenID Connect login's required claim value.
+	Domains       []string `json:"domains,omitempty"`
+	TenantID      string   `json:"tenantId,omitempty"`
+	RequiredClaim string   `json:"requiredClaim,omitempty"`
+	RequiredValue string   `json:"requiredValue,omitempty"`
+	// StartURL is where a browser starts a sign-in through the login, while
+	// the server can host it.
+	StartURL string `json:"startUrl,omitempty"`
+	// Pending is what waits in the pending slot for its test sign-in, no
+	// secret among it; absent for a login whose kind tests nothing.
+	Pending *pendingLoginOut `json:"pending,omitempty"`
+}
+
+// pendingLoginOut is the credentials waiting for their test sign-in, as the
+// admin screens read them.
+type pendingLoginOut struct {
+	Issuer   string   `json:"issuer"`
+	ClientID string   `json:"clientId"`
+	Label    string   `json:"label"`
+	Domains  []string `json:"domains,omitempty"`
+	TenantID string   `json:"tenantId,omitempty"`
 }
 
 // dailyCheckOut is a finished run of a login's daily sync as the admin
@@ -150,19 +181,36 @@ func (h *handler) providerOut(p metadb.LoginProvider) (providerOut, error) {
 			out.DailyCheck = &dailyCheckOut{*r.FinishedAt, r.Complete, r.Members, r.SignedOut, r.PicksLeft, r.Error}
 		}
 	}
+	k, known := kindOf(p.Kind)
+	var pending *metadb.PendingCredentials
 	if p.HasPending {
 		pc, err := h.db.PendingCredentials(p.ID)
 		if err != nil {
 			return out, err
 		}
-		ws := pc.Workspace
-		name := ws.Name
-		if ws.TeamID == "" {
-			name = ws.EnterpriseName
+		pending = &pc
+		if ws := pc.Workspace; ws != (metadb.PendingWorkspace{}) {
+			name := ws.Name
+			if ws.TeamID == "" {
+				name = ws.EnterpriseName
+			}
+			out.PendingWorkspace = &pendingWorkspaceOut{ws.TeamID, name, ws.EnterpriseID, ws.EnterpriseName}
 		}
-		out.PendingWorkspace = &pendingWorkspaceOut{ws.TeamID, name, ws.EnterpriseID, ws.EnterpriseName}
 	}
-	_, _, err = h.setupAddresses(p.ID)
+	if known {
+		caps := capabilitiesOf(k)
+		out.Capabilities = &caps
+		if k.describe != nil {
+			k.describe(p, pending, &out)
+		}
+	}
+	dir := h.directoryOf(p)
+	out.Directory = &dir
+	if h.limited(p) {
+		limit := sessionLimit()
+		out.SessionLimit = &limit
+	}
+	base, redirect, err := h.setupAddresses(p.ID)
 	var rf *refusal
 	switch {
 	case errors.As(err, &rf):
@@ -170,8 +218,10 @@ func (h *handler) providerOut(p metadb.LoginProvider) (providerOut, error) {
 	case err != nil:
 		return out, err
 	default:
-		if k, ok := kindOf(p.Kind); ok && k.publish != nil {
-			k.publish(h, p, &out)
+		out.RedirectURL = redirect
+		out.StartURL = base + "/login/" + url.PathEscape(p.ID) + "/start"
+		if known && k.publish != nil {
+			k.publish(h, p, base, redirect, &out)
 		}
 	}
 	return out, nil
@@ -488,18 +538,31 @@ type credentialsRequest struct {
 	RosterToken    string   `json:"rosterToken"`
 	ConfirmPending bool     `json:"confirmPending"`
 	Tenants        []string `json:"tenants"`
+	// Issuer is an Okta or OpenID Connect login's issuer address, TenantID
+	// an Entra login's directory (tenant) id and Domains a Google login's
+	// domains; Label names the login, and RequiredClaim and RequiredValue an
+	// OpenID Connect login's one required claim value.
+	Issuer        string   `json:"issuer"`
+	TenantID      string   `json:"tenantId"`
+	Label         string   `json:"label"`
+	RequiredClaim string   `json:"requiredClaim"`
+	RequiredValue string   `json:"requiredValue"`
+	Domains       []string `json:"domains"`
 	stepUpCreds
 }
 
 // postProviderCredentials is POST /api/login-providers/{id}/credentials,
-// with the step-up, in one of three shapes: the three typed values
+// with the step-up. An unknown login is 404; a request the login's kind
+// cannot take is 400 invalid (its shape); a locked server is
+// provider-not-ready with the reason "code" (requireLoginUnlock); the kind
+// then answers. The kinds other than Slack take typed credentials into the
+// pending slot (oidcCredentials). A Slack login takes one of three shapes:
+// the three typed values
 // {"clientId", "clientSecret", "rosterToken"}, the pending values a paste
 // link brought {"confirmPending": true}, or the stored values, with
 // "tenants" alone. "tenants" ticks an organisation's workspaces; a
-// workspace install admits its one workspace. In order: a malformed
-// request is 400 invalid; a locked server provider-not-ready with the
-// reason "code" (requireLoginUnlock); an unknown login 404; the server unable to host
-// the login provider-not-ready (setupAddresses); nothing pending 404
+// workspace install admits its one workspace. In order: the server unable
+// to host the login provider-not-ready (setupAddresses); nothing pending 404
 // not-found; nothing stored for "tenants" alone provider-not-ready. The bot
 // token is then verified with the provider (400 invalid when it refuses it,
 // 503 provider-unavailable when it does not answer); pending values must
@@ -518,24 +581,22 @@ func (h *handler) postProviderCredentials(w http.ResponseWriter, r *http.Request
 	if !decodeJSONBody(w, r, 64<<10, &req) {
 		return
 	}
-	typed := req.ClientID != "" || req.ClientSecret != "" || req.RosterToken != ""
-	if (typed && (req.ConfirmPending || !credentialsShaped(req.ClientID, req.ClientSecret, req.RosterToken))) ||
-		(!typed && !req.ConfirmPending && len(req.Tenants) == 0) || !tenantsShaped(req.Tenants) {
-		writeErrorCode(w, http.StatusBadRequest, "invalid",
-			`expected {"clientId", "clientSecret", "rosterToken"}, {"confirmPending": true} or {"tenants": [...]}`)
-		return
-	}
-	if err := h.requireLoginUnlock(); err != nil {
-		writeRefusal(w, err)
-		return
-	}
-	id := r.PathValue("id")
-	p, err := h.db.LoginProvider(id)
+	p, err := h.db.LoginProvider(r.PathValue("id"))
 	if err != nil {
 		writeRefusal(w, err)
 		return
 	}
 	k, ok := kindOf(p.Kind)
+	if ok && k.shape != nil {
+		if err := k.shape(h, &req); err != nil {
+			writeRefusal(w, err)
+			return
+		}
+	}
+	if err := h.requireLoginUnlock(); err != nil {
+		writeRefusal(w, err)
+		return
+	}
 	if !ok || k.credentials == nil {
 		writeRefusal(w, providerNotReady(p.Label))
 		return

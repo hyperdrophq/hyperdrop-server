@@ -38,14 +38,35 @@ func slackEndpointsOr(e slackEndpoints) slackEndpoints {
 // slackKind is the Slack kind's entry in loginKinds.
 func slackKind() loginKind {
 	return loginKind{
-		name:        "Slack",
-		directory:   dirPull,
-		build:       slackBuild,
-		credentials: slackCredentials,
-		publish:     slackPublish,
-		refused:     slackRefused,
-		paste:       &pasteSetup{createApp: slackCreateApp, verify: slackPasteVerify},
+		name:                  "Slack",
+		directory:             dirPull,
+		groups:                true,
+		messages:              true,
+		picks:                 true,
+		rosterWithCredentials: true,
+		build:                 slackBuild,
+		shape:                 slackShape,
+		credentials:           slackCredentials,
+		publish:               slackPublish,
+		refused:               slackRefused,
+		paste:                 &pasteSetup{createApp: slackCreateApp, verify: slackPasteVerify},
 	}
+}
+
+// slackShape takes a Slack credentials request in one of its three shapes:
+// the three typed values, {"confirmPending": true}, or "tenants" alone,
+// with at most tenantsMax workspaces, and none of the fields only the other
+// kinds take.
+func slackShape(_ *handler, req *credentialsRequest) error {
+	typed := req.ClientID != "" || req.ClientSecret != "" || req.RosterToken != ""
+	foreign := req.Issuer != "" || req.TenantID != "" || req.Label != "" || req.RequiredClaim != "" ||
+		req.RequiredValue != "" || req.Domains != nil
+	if foreign || (typed && (req.ConfirmPending || !credentialsShaped(req.ClientID, req.ClientSecret, req.RosterToken))) ||
+		(!typed && !req.ConfirmPending && len(req.Tenants) == 0) || !tenantsShaped(req.Tenants) {
+		return refuse(http.StatusBadRequest, "invalid",
+			`expected {"clientId", "clientSecret", "rosterToken"}, {"confirmPending": true} or {"tenants": [...]}`)
+	}
+	return nil
 }
 
 // slackBuild builds a login's Slack from c; one Slack is both its provider
@@ -66,15 +87,9 @@ func slackRefused(err error) (string, bool) {
 	return "", false
 }
 
-// slackPublish adds the setup's redirect address, the app's manifest and the
-// link that creates the app from it to out, when the server can host the
-// login's setup (setupAddresses).
-func slackPublish(h *handler, p metadb.LoginProvider, out *providerOut) {
-	base, redirect, err := h.setupAddresses(p.ID)
-	if err != nil {
-		return
-	}
-	out.RedirectURL = redirect
+// slackPublish adds the app's manifest and the link that creates the app
+// from it to out.
+func slackPublish(_ *handler, _ metadb.LoginProvider, base, redirect string, out *providerOut) {
 	out.Manifest = slackManifest(serverName(base), redirect)
 	out.CreateAppURL = slackCreateAppURL(out.Manifest)
 }

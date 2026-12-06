@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/oauth2"
+
 	companylogin "hyperdrop/server/internal/login"
 	"hyperdrop/server/internal/metadb"
 )
@@ -456,9 +458,6 @@ func (h *handler) beginLogin(r *http.Request, prov companylogin.Provider, p meta
 	if err != nil {
 		return "", "", providerNotReady(p.Label)
 	}
-	// Slack takes no PKCE: its PKCE turns the app into a public client for
-	// good, so a Slack start carries no verifier and the server stays a
-	// confidential client with its secret.
 	state, nonce := rand.Text(), rand.Text()
 	until, ok, err := h.loginStarts.hold(state, clientIP(r), now)
 	if err != nil {
@@ -468,6 +467,12 @@ func (h *handler) beginLogin(r *http.Request, prov companylogin.Provider, p meta
 		return "", "", &loginStartHeld{until: until}
 	}
 	st.ProviderID, st.Nonce = p.ID, nonce
+	// A start carries a PKCE verifier when its kind's pkce is set; a kind
+	// whose provider's PKCE would make the app a public client leaves it
+	// off and the server stays a confidential client with its secret.
+	if k, ok := kindOf(p.Kind); ok && k.pkce {
+		st.PKCEVerifier = oauth2.GenerateVerifier()
+	}
 	if _, err := h.db.CreateLoginStart(st, state, now); err != nil {
 		h.loginStarts.release(state)
 		if errors.Is(err, metadb.ErrLoginStartsFull) {
@@ -475,7 +480,8 @@ func (h *handler) beginLogin(r *http.Request, prov companylogin.Provider, p meta
 		}
 		return "", "", err
 	}
-	return prov.Begin(companylogin.Start{State: state, Nonce: nonce, RedirectURL: redirect, Tenants: tenantIDs(p)}), state, nil
+	return prov.Begin(companylogin.Start{State: state, Nonce: nonce, PKCEVerifier: st.PKCEVerifier, RedirectURL: redirect,
+		Tenants: tenantIDs(p)}), state, nil
 }
 
 // writeLoginStartHeld answers a start the caps refused, as the phone

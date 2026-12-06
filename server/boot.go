@@ -750,6 +750,7 @@ func startAPI(ctx context.Context, bc bootConfig, vol api.Backend, up upkeep, ad
 		WebFetcher:     web.fetcher,
 
 		Slack:              bc.Slack.Endpoints(),
+		AllowPrivate:       bc.AllowPrivate,
 		LoginUnlockKeys:    bc.LoginUnlockKeys,
 		LoginRedirectBase:  bc.Slack.RedirectBase,
 		RosterRecheckEvery: bc.Slack.RecheckEvery,
