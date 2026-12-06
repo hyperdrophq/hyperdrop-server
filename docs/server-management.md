@@ -82,10 +82,10 @@ It then asks the server's public `GET /api/health` over HTTPS which install it i
    `https://<that address>/api/health` once, to learn whether a HyperDrop server already answers
    there.
 2. **What is there already.** One command (`ArchProbeCommand`; for a login other than root it
-   runs under `sudo -n`, after the `sudo -n true` above, `ArchProbeSudoCommand`) reads the CPU architecture (`uname -m`) and,
-   when a HyperDrop server is already installed, its version, its admin accounts
-   (`hyperdrop-server admins`) and its domain. A server newer than the one about to be
-   installed is not replaced.
+   runs under `sudo -n`, after the `sudo -n true` above, `ArchProbeSudoCommand`) reads the CPU
+   architecture (`uname -m`) and, when a HyperDrop server is already installed, its version, its
+   admin accounts (`hyperdrop-server admins`) and its domain. A server newer than the one about
+   to be installed is not replaced.
 3. **The server binary.** `servermanagement/serverdl` reads the release list at
    `https://gethyperdrop.com/downloads/server/releases.json`, downloads the newest release for
    the box's architecture and checks it on your computer before anything is uploaded
@@ -166,8 +166,9 @@ On a box whose data already has an administrator it installs nothing unless you 
 new admin password: in the window, at the terminal's question, or with `--reset-admin`. It then
 replaces the binary, the units and `server.env`, keeps the shares and the accounts, and sets
 that password on the administrator (a username the box does not have yet becomes a new
-administrator beside the others). When you also give another domain, it deletes the stored
-domain and free name, so the server takes the new one.
+administrator beside the others). When you give another domain than the one the box serves,
+you are asked whether to keep the old one; if you do not, it deletes the stored domain and free
+name, so the server takes the new one.
 
 ### The first admin and the join code
 
@@ -184,12 +185,13 @@ terminal, or when you pass `--reveal`.
 **The join code contains the password.** It is the text `hdjoin1.` followed by the server's
 address, the username and the password, base64-encoded and not encrypted
 (`core/joincode`). It is how the HyperDrop app signs in without retyping; treat it as you would
-the password. Neither is written to a file by Server Management, and neither is ever given to
-an AI agent: the MCP server's answers are scrubbed of every secret a job holds
+the password. Server Management writes neither to a file on your computer, and neither is ever
+given to an AI agent: the MCP server's answers are scrubbed of every secret a job holds
 (`servermanagement/jobs/job.go`, `NoteSecret`). **Open in HyperDrop** hands the join link to
 your system's opener (`core/agents`, `OpenerCommand`): on macOS on the opener's standard input;
-on Linux and Windows as an argument of `xdg-open` or `rundll32`, which another user of your
-computer could read in the process list for the moment it runs.
+on Linux as an argument of `xdg-open`, which another user of your computer could read in the
+process list for the moment it runs; on Windows as an argument of `rundll32`, which an
+administrator of the computer could read the same way.
 
 ### The domain
 
