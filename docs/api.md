@@ -434,7 +434,7 @@ code at each request, so a removed code, a new one and a changed domain show at 
 `GET /api/login-providers` answers `"locked":true` beside `"providers"` on a locked server and
 leaves the field out on an unlocked one. On a locked server these calls answer
 `409 provider-not-ready` with `"reason":"code"` (`"reason":"domain"` when the server serves no
-domain) and the sentence "Sign in with Slack is by invitation: this server has no unlock code.",
+domain) and the sentence "Company sign-in is by invitation: this server has no unlock code.",
 once the body is known to be well formed and before any step-up is asked:
 
 - `POST /api/login-providers`, `POST /api/login-providers/{id}/credentials` (every

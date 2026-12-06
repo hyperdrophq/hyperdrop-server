@@ -62,7 +62,7 @@ func (f webFixture) lockLogins(t testing.TB) {
 	}
 }
 
-const lockedMessage = "Sign in with Slack is by invitation: this server has no unlock code."
+const lockedMessage = "Company sign-in is by invitation: this server has no unlock code."
 
 // wantLocked fails unless rec is the lock's refusal.
 func wantLocked(t *testing.T, what string, rec *httptest.ResponseRecorder) {

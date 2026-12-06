@@ -60,7 +60,7 @@ func setupNotReady(reason string) error {
 	case notReadyWeb:
 		msg = "Turn the web client on first: people sign in with the company login there."
 	case notReadyCode:
-		msg = "Sign in with Slack is by invitation: this server has no unlock code."
+		msg = "Company sign-in is by invitation: this server has no unlock code."
 	}
 	return &refusal{status: http.StatusConflict, code: "provider-not-ready", msg: msg, extra: map[string]any{"reason": reason}}
 }
