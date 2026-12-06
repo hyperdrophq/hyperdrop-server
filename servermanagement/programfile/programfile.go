@@ -32,6 +32,10 @@ const MaxProgram = 256 << 20
 // maxFiles bounds the entries Files answers; a real download holds under 20.
 const maxFiles = 4096
 
+// maxPayload bounds what a package's compressed payload may unpack to: a
+// package is read to its end, and a real one unpacks to about 15 MB.
+var maxPayload int64 = 4 * MaxProgram
+
 // Extract answers the program inside archive, read by the kind its name
 // ends in: .zip (the entry Name or Name.exe at the top), .deb or .rpm (the
 // file installed as /usr/bin/hyperdrop-server-management).
@@ -190,7 +194,22 @@ func gunzip(base, what string, data []byte) (io.Reader, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %s: %w", base, what, err)
 	}
-	return zr, nil
+	return &payload{r: zr, left: maxPayload, base: base, what: what}, nil
+}
+
+// payload reads an unpacked stream and fails once it passes maxPayload.
+type payload struct {
+	r          io.Reader
+	left       int64
+	base, what string
+}
+
+func (p *payload) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	if p.left -= int64(n); p.left < 0 {
+		return 0, fmt.Errorf("%s: %s unpacks to over %d MB", p.base, p.what, maxPayload>>20)
+	}
+	return n, err
 }
 
 const arMagic = "!<arch>\n"
