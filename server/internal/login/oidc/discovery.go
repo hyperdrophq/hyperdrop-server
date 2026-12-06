@@ -18,6 +18,10 @@ import (
 // reached.
 var ErrEndpointRefused = errors.New("oidc: the discovery document names an endpoint at an address the login client refuses")
 
+// ErrIncomplete is a discovery document that leaves out the authorization endpoint, the token
+// endpoint or the signing keys address: a bad document, never an issuer that cannot be reached.
+var ErrIncomplete = errors.New("oidc: the discovery document lacks an endpoint or the signing keys address")
+
 // endpointsAllowed is the scheme rule every endpoint a discovery document names is held to: the
 // browser is sent to the authorization endpoint and the server fetches the token endpoint and the
 // signing keys, each through hc's rule. An address hc refuses is ErrEndpointRefused.
@@ -33,9 +37,9 @@ func endpointsAllowed(hc *http.Client, at ...string) error {
 // Discover reads the issuer's discovery document through hc and answers the issuer it reports,
 // which a caller compares with the address it asked. A network failure or an answer other than
 // 200 wraps login.ErrUnreachable; a body that is not a JSON object with a string issuer is another
-// error, and a document naming an endpoint hc's scheme rule refuses is ErrEndpointRefused, so the
-// details are refused where the document is first read. An endpoint the document leaves out is
-// refused by New.
+// error, a document naming an endpoint hc's scheme rule refuses is ErrEndpointRefused, and one
+// that leaves out the authorization endpoint, the token endpoint or the signing keys address is
+// ErrIncomplete, so the details are refused where the document is first read.
 func Discover(ctx context.Context, hc *http.Client, issuer string) (reported string, err error) {
 	if hc == nil {
 		return "", errors.New("oidc: no HTTP client")
@@ -68,6 +72,9 @@ func Discover(ctx context.Context, hc *http.Client, issuer string) (reported str
 	}
 	if err := endpointsAllowed(hc, named...); err != nil {
 		return "", err
+	}
+	if len(named) < 3 {
+		return "", ErrIncomplete
 	}
 	return doc.Issuer, nil
 }

@@ -19,7 +19,7 @@ import (
 // oidcFixture is a setupFixture whose company logins reach a fake OpenID
 // Connect issuer (op) through its client, with Google's and Microsoft's
 // issuers at bases, a discovery server that reports every address it is
-// asked about as its own issuer.
+// asked about as its own issuer, with the three endpoints under it.
 type oidcFixture struct {
 	setupFixture
 	op    *oidctest.Fake
@@ -39,7 +39,9 @@ func newOIDCFixture(t *testing.T, private bool) oidcFixture {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]string{"issuer": "http://" + r.Host + strings.TrimSuffix(r.URL.Path, doc)})
+		issuer := "http://" + r.Host + strings.TrimSuffix(r.URL.Path, doc)
+		json.NewEncoder(w).Encode(map[string]string{"issuer": issuer, "authorization_endpoint": issuer + "/authorize",
+			"token_endpoint": issuer + "/token", "jwks_uri": issuer + "/keys"})
 	}))
 	t.Cleanup(bases.Close)
 	o := oidcFixture{setupFixture: s, op: op, bases: bases.URL}
@@ -534,5 +536,60 @@ func TestThePendingProviderIsNeverKept(t *testing.T) {
 	s.op.Down(true)
 	if _, _, err := s.f.hd.logins.pending(context.Background(), s.stored(t, id)); !errors.Is(err, companylogin.ErrUnreachable) {
 		t.Fatalf("pending with the issuer down = %v, want unreachable", err)
+	}
+}
+
+// A discovery document that leaves out the authorization endpoint, the
+// token endpoint or the signing keys address is refused where the details
+// are read, 400 invalid, before anything is saved or started: on a save,
+// on a save that starts its test, and on a paste.
+func TestAnIncompleteDiscoveryDocumentIsRefused(t *testing.T) {
+	const want = "This address does not answer as a complete OpenID Connect issuer. Check the address and try again."
+	for _, left := range []string{"authorization_endpoint", "token_endpoint", "jwks_uri"} {
+		t.Run(left, func(t *testing.T) {
+			s := newLoginTestFixture(t)
+			incomplete := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != wellKnown {
+					http.NotFound(w, r)
+					return
+				}
+				issuer := "http://" + r.Host
+				doc := map[string]string{"issuer": issuer, "authorization_endpoint": issuer + "/authorize",
+					"token_endpoint": issuer + "/token", "jwks_uri": issuer + "/keys"}
+				delete(doc, left)
+				w.Header().Set("Content-Type", "application/json")
+				json.NewEncoder(w).Encode(doc)
+			}))
+			t.Cleanup(incomplete.Close)
+			id := s.createKind(t, "oidc")
+			fields := map[string]any{"issuer": incomplete.URL, "clientId": oidctest.ClientID,
+				"clientSecret": oidctest.ClientSecret, "label": "Acme SSO"}
+			refused := func(what string, rec *httptest.ResponseRecorder) {
+				t.Helper()
+				wantRefusal(t, what, rec, http.StatusBadRequest, "invalid")
+				var body struct {
+					Error string `json:"error"`
+				}
+				unmarshal(t, rec, &body)
+				if body.Error != want {
+					t.Fatalf("%s says %q, want %q", what, body.Error, want)
+				}
+				if savedIn(t, rec) != "" {
+					t.Fatalf("%s names a save: %s", what, rec.Body)
+				}
+				if p := s.stored(t, id); p.HasPending || p.HasCredentials {
+					t.Fatalf("%s stored details: %+v", what, p)
+				}
+				noStart(t, what, s.f)
+			}
+			refused("a save", s.credentials(t, id, jsonBody(t, fields, true)))
+			test := map[string]any{"test": true, "currentPassword": testAdminPassword}
+			for k, v := range fields {
+				test[k] = v
+			}
+			refused("a save and test", s.f.req(t, "POST", providerPath(id, "/credentials"), s.session, jsonBody(t, test, false)))
+			raw := s.mintSetupLink(t, id)
+			refused("a paste", pasteBody(t, s.f, raw, jsonBody(t, fields, false)))
+		})
 	}
 }

@@ -86,7 +86,7 @@ func New(ctx context.Context, c Config) (*Provider, error) {
 	}
 	ep := r.p.Endpoint()
 	if ep.AuthURL == "" || ep.TokenURL == "" || doc.JWKSURI == "" {
-		return nil, errors.New("oidc: the discovery document lacks an endpoint or the signing keys address")
+		return nil, ErrIncomplete
 	}
 	if err := endpointsAllowed(c.HTTP, ep.AuthURL, ep.TokenURL, doc.JWKSURI); err != nil {
 		return nil, err

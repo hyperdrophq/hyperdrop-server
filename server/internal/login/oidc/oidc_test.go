@@ -428,3 +428,27 @@ func TestSigningAlgorithms(t *testing.T) {
 		}
 	})
 }
+
+// A discovery document must name the three endpoints a sign-in needs: one
+// that leaves out the authorization endpoint, the token endpoint or the
+// signing keys address is refused where it is first read, as a bad document
+// (ErrIncomplete), never as an issuer that cannot be reached.
+func TestDiscoveryNamesEveryEndpoint(t *testing.T) {
+	const issuer = "https://idp.example"
+	good := map[string]string{"auth": issuer + "/authorize", "token": issuer + "/token", "keys": issuer + "/keys"}
+	for _, left := range []string{"auth", "token", "keys"} {
+		doc := map[string]string{}
+		for k, v := range good {
+			if k != left {
+				doc[k] = v
+			}
+		}
+		_, err := oidc.Discover(context.Background(), documentAt(issuer, doc), issuer)
+		if !errors.Is(err, oidc.ErrIncomplete) || errors.Is(err, oidc.ErrEndpointRefused) || errors.Is(err, login.ErrUnreachable) {
+			t.Errorf("a document without %s: %v, want ErrIncomplete", left, err)
+		}
+	}
+	if _, err := oidc.Discover(context.Background(), documentAt(issuer, map[string]string{}), issuer); !errors.Is(err, oidc.ErrIncomplete) {
+		t.Errorf("an issuer-only document: %v, want ErrIncomplete", err)
+	}
+}
