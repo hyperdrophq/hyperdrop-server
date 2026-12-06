@@ -3,6 +3,9 @@ package metadb
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -509,4 +512,223 @@ func readyProvider(t *testing.T, db *DB, id string) {
 	t.Helper()
 	execRaw(t, db, `UPDATE login_providers SET enabled = 1, client_secret_sealed = coalesce(client_secret_sealed, x'00'),
 		verified_at = coalesce(verified_at, 1), needs_redirect = NULL WHERE id = ?`, id)
+}
+
+func createKind(t *testing.T, db *DB, kind string) LoginProvider {
+	t.Helper()
+	p, err := db.CreateLoginProvider(kind, 1<<30, loginNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func oidcPending() PendingCredentials {
+	return PendingCredentials{
+		ClientID: "oidc-client", ClientSecret: "oidc-secret", Issuer: "https://idp.example.com", Label: "Example IdP",
+		Tenants:  []LoginTenant{{ID: "t1", Label: "One"}, {ID: "t2", Label: "Two"}},
+		Settings: ProviderSettings{RequiredClaim: "groups", RequiredValue: "hyperdrop"},
+	}
+}
+
+func TestCreateLoginProviderKinds(t *testing.T) {
+	for _, kind := range []string{"slack", "google", "microsoft", "okta", "oidc"} {
+		db := openTest(t)
+		if _, err := db.CreateLoginProvider(kind, 1, loginNow); err != nil {
+			t.Errorf("%s: %v", kind, err)
+		}
+	}
+	db := openTest(t)
+	for _, kind := range []string{"saml", "x"} {
+		if _, err := db.CreateLoginProvider(kind, 1, loginNow); err == nil {
+			t.Errorf("%s created", kind)
+		}
+	}
+	if p := createKind(t, openTest(t), "google"); p.Issuer != "https://accounts.google.com" {
+		t.Errorf("google issuer = %q", p.Issuer)
+	}
+}
+
+func TestSavePendingCredentials(t *testing.T) {
+	db := openTest(t)
+	live := provisioned(t, db)
+	beforeP, _ := db.LoginProvider(live.ID)
+	beforeS, _ := db.ProviderSecrets(live.ID)
+	want := oidcPending()
+	if err := db.SavePendingCredentials(live.ID, want); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.PendingCredentials(live.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !pendingEqual(got, want) {
+		t.Fatalf("read back %+v, want %+v", got, want)
+	}
+	p, _ := db.LoginProvider(live.ID)
+	if !p.HasPending {
+		t.Error("HasPending false")
+	}
+	s, _ := db.ProviderSecrets(live.ID)
+	if p.ClientID != beforeP.ClientID || !p.VerifiedAt.Equal(*beforeP.VerifiedAt) || s != beforeS {
+		t.Errorf("a save touched the live credentials: %+v %+v", p, s)
+	}
+	if err := db.SavePendingCredentials("nope", want); !errors.Is(err, ErrNoSuchProvider) {
+		t.Errorf("unknown id: %v", err)
+	}
+}
+
+// savedOIDC is a login of kind oidc holding oidcPending in its pending slot.
+func savedOIDC(t *testing.T, db *DB) LoginProvider {
+	t.Helper()
+	p := createKind(t, db, "oidc")
+	if err := db.SavePendingCredentials(p.ID, oidcPending()); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestAdoptPendingCredentials(t *testing.T) {
+	db := openTest(t)
+	p := savedOIDC(t, db)
+	mustUser(t, db, "zed")
+	proven, _ := db.PendingCredentials(p.ID)
+	now := loginNow.Add(time.Hour)
+	err := db.AdoptPendingCredentials(p.ID, Adoption{Proven: proven, RedirectURL: "https://hd/cb",
+		Bind: &Identity{Subject: "sub-1", Username: "zed", Email: "z@e.test"}}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := db.LoginProvider(p.ID)
+	want := oidcPending()
+	if got.ClientID != want.ClientID || got.Issuer != want.Issuer || got.Label != want.Label ||
+		got.Settings != want.Settings || got.RedirectURL != "https://hd/cb" || len(got.Tenants) != 2 ||
+		got.VerifiedAt == nil || !got.VerifiedAt.Equal(now) || !got.HasCredentials || got.HasPending {
+		t.Errorf("adopted row = %+v", got)
+	}
+	if s, _ := db.ProviderSecrets(p.ID); s.ClientSecret != want.ClientSecret || s.RosterToken != "" {
+		t.Errorf("secrets = %+v", s)
+	}
+	ids, err := db.IdentitiesOf(p.ID)
+	if err != nil || len(ids) != 1 || ids[0].Username != "zed" || ids[0].LastCheck != "member" ||
+		ids[0].LastCheckAt == nil || !ids[0].LastCheckAt.Equal(now) {
+		t.Errorf("identities = %+v, %v", ids, err)
+	}
+}
+
+// rowState is the provider, its secrets and its identities, for comparing
+// before and after a refusal.
+func rowState(t *testing.T, db *DB, id string) string {
+	t.Helper()
+	var parts []string
+	for _, q := range []string{
+		`SELECT quote(id)||quote(kind)||quote(label)||quote(issuer)||quote(client_id)||quote(client_secret_sealed)||quote(roster_token_sealed)||quote(enterprise_id)||quote(verified_at)||quote(pending_credentials_sealed)||quote(redirect_url)||quote(needs_redirect)||quote(setup_link_hash)||quote(settings) FROM login_providers`,
+		`SELECT quote(provider_id)||quote(tenant)||quote(label) FROM login_provider_tenants ORDER BY tenant`,
+		`SELECT quote(provider_id)||quote(subject)||quote(username)||quote(bound_at)||quote(last_check_at)||quote(last_check) FROM user_identities ORDER BY subject`,
+		`SELECT quote(provider_id)||quote(subject) FROM login_picks ORDER BY subject`,
+	} {
+		r, err := db.w.Query(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for r.Next() {
+			var s string
+			if err := r.Scan(&s); err != nil {
+				t.Fatal(err)
+			}
+			parts = append(parts, s)
+		}
+		r.Close()
+	}
+	return fmt.Sprint(parts)
+}
+
+func TestAdoptRefusals(t *testing.T) {
+	now := loginNow.Add(time.Hour)
+	type tc struct {
+		name  string
+		setup func(t *testing.T, db *DB, p LoginProvider) Adoption
+		want  func(error) bool
+	}
+	is := func(target error) func(error) bool { return func(err error) bool { return errors.Is(err, target) } }
+	cases := []tc{
+		{"proven differs", func(t *testing.T, db *DB, p LoginProvider) Adoption {
+			pr := oidcPending()
+			pr.Label = "Other"
+			return Adoption{Proven: pr}
+		}, is(ErrLoginExpired)},
+		{"proven tenants differ", func(t *testing.T, db *DB, p LoginProvider) Adoption {
+			pr := oidcPending()
+			pr.Tenants = pr.Tenants[:1]
+			return Adoption{Proven: pr}
+		}, is(ErrLoginExpired)},
+		{"no pending", func(t *testing.T, db *DB, p LoginProvider) Adoption {
+			execRaw(t, db, `UPDATE login_providers SET pending_credentials_sealed = NULL WHERE id = ?`, p.ID)
+			return Adoption{Proven: oidcPending()}
+		}, is(ErrLoginExpired)},
+		{"subject taken", func(t *testing.T, db *DB, p LoginProvider) Adoption {
+			mustUser(t, db, "zed")
+			mustUser(t, db, "amy")
+			execRaw(t, db, `UPDATE login_providers SET issuer = 'https://idp.example.com' WHERE id = ?`, p.ID)
+			execRaw(t, db, `INSERT INTO login_provider_tenants(provider_id, tenant, label) VALUES(?, 't1', 'One')`, p.ID)
+			execRaw(t, db, `INSERT INTO user_identities(provider_id, subject, username, bound_at) VALUES(?, 'sub-1', 'amy', 1)`, p.ID)
+			return Adoption{Proven: oidcPending(), Bind: &Identity{Subject: "sub-1", Username: "zed"}}
+		}, is(ErrIdentityTaken)},
+		{"issuer mismatch", func(t *testing.T, db *DB, p LoginProvider) Adoption {
+			mustUser(t, db, "amy")
+			execRaw(t, db, `UPDATE login_providers SET issuer = 'https://other.example.com' WHERE id = ?`, p.ID)
+			execRaw(t, db, `INSERT INTO login_provider_tenants(provider_id, tenant, label) VALUES(?, 't1', 'One')`, p.ID)
+			execRaw(t, db, `INSERT INTO user_identities(provider_id, subject, username, bound_at) VALUES(?, 'a', 'amy', 1)`, p.ID)
+			return Adoption{Proven: oidcPending()}
+		}, is(ErrTenantMismatch)},
+		{"tenants share nothing", func(t *testing.T, db *DB, p LoginProvider) Adoption {
+			mustUser(t, db, "amy")
+			execRaw(t, db, `UPDATE login_providers SET issuer = 'https://idp.example.com' WHERE id = ?`, p.ID)
+			execRaw(t, db, `INSERT INTO login_provider_tenants(provider_id, tenant, label) VALUES(?, 'zzz', 'Z')`, p.ID)
+			execRaw(t, db, `INSERT INTO user_identities(provider_id, subject, username, bound_at) VALUES(?, 'a', 'amy', 1)`, p.ID)
+			return Adoption{Proven: oidcPending()}
+		}, is(ErrTenantMismatch)},
+		{"no tenants", func(t *testing.T, db *DB, p LoginProvider) Adoption {
+			pr := oidcPending()
+			pr.Tenants = nil
+			if err := db.SavePendingCredentials(p.ID, pr); err != nil {
+				t.Fatal(err)
+			}
+			return Adoption{Proven: pr}
+		}, func(err error) bool { return err != nil && strings.Contains(err.Error(), "at least one tenant") }},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			db := openTest(t)
+			p := savedOIDC(t, db)
+			a := c.setup(t, db, p)
+			before := rowState(t, db, p.ID)
+			err := db.AdoptPendingCredentials(p.ID, a, now)
+			if err == nil || !c.want(err) {
+				t.Fatalf("err = %v", err)
+			}
+			if after := rowState(t, db, p.ID); after != before {
+				t.Errorf("a refusal changed the row:\nbefore %s\nafter  %s", before, after)
+			}
+		})
+	}
+}
+
+func TestHasCredentialsWithoutARosterToken(t *testing.T) {
+	db := openTest(t)
+	p := savedOIDC(t, db)
+	if err := db.AdoptPendingCredentials(p.ID, Adoption{Proven: oidcPending()}, loginNow); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := db.LoginProvider(p.ID); !got.HasCredentials {
+		t.Fatal("no credentials after adoption")
+	}
+	if _, err := db.SetProviderEnabled(p.ID, true); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func pendingEqual(a, b PendingCredentials) bool {
+	a.At, b.At = time.Time{}, time.Time{}
+	return reflect.DeepEqual(a, b)
 }

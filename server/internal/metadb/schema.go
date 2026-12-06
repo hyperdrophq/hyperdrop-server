@@ -321,7 +321,7 @@ CREATE TABLE login_providers (
   auto_create INTEGER NOT NULL DEFAULT 0, default_quota_bytes INTEGER NOT NULL,
   default_groups TEXT, enabled INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL,
   verified_at INTEGER, pending_credentials_sealed BLOB, redirect_url TEXT, needs_redirect TEXT, match_done INTEGER,
-  setup_link_hash TEXT UNIQUE, setup_link_expires_at INTEGER, unknown_since INTEGER
+  setup_link_hash TEXT UNIQUE, setup_link_expires_at INTEGER, unknown_since INTEGER, settings TEXT
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE login_provider_tenants (
   provider_id TEXT NOT NULL REFERENCES login_providers ON DELETE CASCADE,

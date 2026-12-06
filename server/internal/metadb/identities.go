@@ -169,50 +169,53 @@ func (db *DB) AccountIdentities(names ...string) (out map[string][]AccountIdenti
 // any, is deleted in the same transaction (deletePick): a bound person is
 // nobody's pick.
 func (db *DB) BindIdentity(id Identity, dropPassword bool, now time.Time) error {
-	return db.write(func(tx *sql.Tx) error {
-		u, err := scanUser(tx, id.Username)
-		if err != nil {
-			return err
-		}
-		if !u.Active(now) {
-			return ErrInactive
-		}
-		if u.SignInOffAt != nil {
-			return ErrSignInOff
-		}
-		if err := providerExists(tx, id.ProviderID); err != nil {
-			return err
-		}
-		held, err := identityWhere(tx, `provider_id = ? AND subject = ?`, id.ProviderID, id.Subject)
-		switch {
-		case err == nil && held.Username == id.Username:
-			return deletePick(tx, id.ProviderID, id.Subject)
-		case err == nil:
-			return ErrIdentityTaken
-		case !errors.Is(err, ErrNoSuchIdentity):
-			return err
-		}
-		if _, err := identityWhere(tx, `provider_id = ? AND username = ?`, id.ProviderID, id.Username); err == nil {
-			return ErrIdentityTaken
-		} else if !errors.Is(err, ErrNoSuchIdentity) {
-			return err
-		}
-		if err := insertIdentity(tx, id, now); err != nil {
-			return err
-		}
-		if err := deletePick(tx, id.ProviderID, id.Subject); err != nil {
-			return err
-		}
-		if !dropPassword || u.IsAdmin() {
-			return nil
-		}
-		var on bool
-		if err := tx.QueryRow(`SELECT enabled FROM login_providers WHERE id = ?`, id.ProviderID).Scan(&on); err != nil || !on {
-			return err
-		}
-		_, err = tx.Exec(`UPDATE users SET password_hash = ? WHERE username = ?`, ProviderPasswordMarker, id.Username)
+	return db.write(func(tx *sql.Tx) error { return bindIdentityTx(tx, id, dropPassword, now) })
+}
+
+// bindIdentityTx is BindIdentity inside the caller's transaction.
+func bindIdentityTx(tx *sql.Tx, id Identity, dropPassword bool, now time.Time) error {
+	u, err := scanUser(tx, id.Username)
+	if err != nil {
 		return err
-	})
+	}
+	if !u.Active(now) {
+		return ErrInactive
+	}
+	if u.SignInOffAt != nil {
+		return ErrSignInOff
+	}
+	if err := providerExists(tx, id.ProviderID); err != nil {
+		return err
+	}
+	held, err := identityWhere(tx, `provider_id = ? AND subject = ?`, id.ProviderID, id.Subject)
+	switch {
+	case err == nil && held.Username == id.Username:
+		return deletePick(tx, id.ProviderID, id.Subject)
+	case err == nil:
+		return ErrIdentityTaken
+	case !errors.Is(err, ErrNoSuchIdentity):
+		return err
+	}
+	if _, err := identityWhere(tx, `provider_id = ? AND username = ?`, id.ProviderID, id.Username); err == nil {
+		return ErrIdentityTaken
+	} else if !errors.Is(err, ErrNoSuchIdentity) {
+		return err
+	}
+	if err := insertIdentity(tx, id, now); err != nil {
+		return err
+	}
+	if err := deletePick(tx, id.ProviderID, id.Subject); err != nil {
+		return err
+	}
+	if !dropPassword || u.IsAdmin() {
+		return nil
+	}
+	var on bool
+	if err := tx.QueryRow(`SELECT enabled FROM login_providers WHERE id = ?`, id.ProviderID).Scan(&on); err != nil || !on {
+		return err
+	}
+	_, err = tx.Exec(`UPDATE users SET password_hash = ? WHERE username = ?`, ProviderPasswordMarker, id.Username)
+	return err
 }
 
 // deletePick deletes the pick of subject at the provider, if any. Runs

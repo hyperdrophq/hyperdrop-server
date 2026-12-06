@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"time"
 
 	"hyperdrop/server/internal/volsecret"
@@ -35,8 +36,10 @@ var (
 	ErrTenantMismatch = errors.New("the credentials belong to a different workspace than the accounts bound to this login")
 )
 
-// providerIssuers maps a provider kind to the issuer its tokens carry.
-var providerIssuers = map[string]string{"slack": "https://slack.com"}
+// providerKinds maps each provider kind to the issuer a new row of it starts
+// with; "" is an issuer the administrator supplies.
+var providerKinds = map[string]string{"slack": "https://slack.com", "google": "https://accounts.google.com",
+	"microsoft": "", "okta": "", "oidc": ""}
 
 // setupLinkTTL is how long a setup link works.
 const setupLinkTTL = 7 * 24 * time.Hour
@@ -65,18 +68,31 @@ type LoginProvider struct {
 	// DefaultGroups are the group ids an account the login creates joins
 	// besides Everyone; none when none are stored.
 	DefaultGroups []string
+	// Settings are the kind's own options.
+	Settings ProviderSettings
+}
+
+// ProviderSettings are a login's options, stored as JSON in
+// login_providers.settings; NULL reads as the zero value.
+type ProviderSettings struct {
+	RequiredClaim string `json:"requiredClaim,omitempty"`
+	RequiredValue string `json:"requiredValue,omitempty"`
 }
 
 // ProviderSecrets are a provider's two sealed values.
 type ProviderSecrets struct{ ClientSecret, RosterToken string }
 
-// PendingCredentials are the three values an invited person pasted through a
-// setup link, with the workspace they were verified to reach then, held until
-// an administrator accepts them. StorePendingCredentials sets At to the time
-// it stores them and ignores the value passed in.
+// PendingCredentials are the values waiting for an administrator to prove
+// them: for Slack the three an invited person pasted through a setup link,
+// with the workspace they were verified to reach; for the other kinds the
+// client id and secret with the issuer, label, tenants and settings. At is
+// when they were stored; the store functions ignore the value passed in.
 type PendingCredentials struct {
 	ClientID, ClientSecret, RosterToken string
 	Workspace                           PendingWorkspace
+	Issuer, Label                       string
+	Tenants                             []LoginTenant
+	Settings                            ProviderSettings
 	At                                  time.Time
 }
 
@@ -88,33 +104,75 @@ type PendingWorkspace struct {
 }
 
 type pendingJSON struct {
-	ClientID       string `json:"clientId"`
-	ClientSecret   string `json:"clientSecret"`
-	RosterToken    string `json:"rosterToken"`
-	TeamID         string `json:"teamId,omitempty"`
-	TeamName       string `json:"teamName,omitempty"`
-	EnterpriseID   string `json:"enterpriseId,omitempty"`
-	EnterpriseName string `json:"enterpriseName,omitempty"`
-	At             int64  `json:"at"`
+	ClientID       string            `json:"clientId"`
+	ClientSecret   string            `json:"clientSecret"`
+	RosterToken    string            `json:"rosterToken"`
+	TeamID         string            `json:"teamId,omitempty"`
+	TeamName       string            `json:"teamName,omitempty"`
+	EnterpriseID   string            `json:"enterpriseId,omitempty"`
+	EnterpriseName string            `json:"enterpriseName,omitempty"`
+	Issuer         string            `json:"issuer,omitempty"`
+	Label          string            `json:"label,omitempty"`
+	Tenants        []pendingTenant   `json:"tenants,omitempty"`
+	Settings       *ProviderSettings `json:"settings,omitempty"`
+	At             int64             `json:"at"`
+}
+
+type pendingTenant struct {
+	ID    string `json:"id"`
+	Label string `json:"label,omitempty"`
+}
+
+func (p PendingCredentials) json(at time.Time) pendingJSON {
+	w := p.Workspace
+	j := pendingJSON{ClientID: p.ClientID, ClientSecret: p.ClientSecret, RosterToken: p.RosterToken, TeamID: w.TeamID,
+		TeamName: w.Name, EnterpriseID: w.EnterpriseID, EnterpriseName: w.EnterpriseName, Issuer: p.Issuer,
+		Label: p.Label, At: toNS(at)}
+	for _, t := range p.Tenants {
+		j.Tenants = append(j.Tenants, pendingTenant{t.ID, t.Label})
+	}
+	if p.Settings != (ProviderSettings{}) {
+		s := p.Settings
+		j.Settings = &s
+	}
+	return j
+}
+
+func (j pendingJSON) credentials() PendingCredentials {
+	p := PendingCredentials{ClientID: j.ClientID, ClientSecret: j.ClientSecret, RosterToken: j.RosterToken,
+		Workspace: PendingWorkspace{j.TeamID, j.TeamName, j.EnterpriseID, j.EnterpriseName},
+		Issuer:    j.Issuer, Label: j.Label, At: fromNS(j.At)}
+	for _, t := range j.Tenants {
+		p.Tenants = append(p.Tenants, LoginTenant{t.ID, t.Label})
+	}
+	if j.Settings != nil {
+		p.Settings = *j.Settings
+	}
+	return p
 }
 
 const providerCols = `id, kind, label, issuer, client_id, enterprise_id, auto_create, default_quota_bytes,
 	enabled, created_at, verified_at, client_secret_sealed IS NOT NULL, pending_credentials_sealed IS NOT NULL,
-	needs_redirect, unknown_since, redirect_url, match_done, default_groups`
+	needs_redirect, unknown_since, redirect_url, match_done, default_groups, settings`
 
 func scanProvider(row interface{ Scan(...any) error }) (LoginProvider, error) {
 	var p LoginProvider
-	var clientID, enterprise, redirect, verifiedRedirect, groups sql.NullString
+	var clientID, enterprise, redirect, verifiedRedirect, groups, settings sql.NullString
 	var auto, enabled, hasCreds, hasPending int
 	var created int64
 	var verified, unknown, matchDone sql.NullInt64
 	err := row.Scan(&p.ID, &p.Kind, &p.Label, &p.Issuer, &clientID, &enterprise, &auto, &p.DefaultQuotaBytes,
-		&enabled, &created, &verified, &hasCreds, &hasPending, &redirect, &unknown, &verifiedRedirect, &matchDone, &groups)
+		&enabled, &created, &verified, &hasCreds, &hasPending, &redirect, &unknown, &verifiedRedirect, &matchDone, &groups, &settings)
 	if err != nil {
 		return p, err
 	}
 	if p.DefaultGroups, err = parseGroupIDs(groups.String, groups.Valid); err != nil {
 		return p, err
+	}
+	if settings.Valid {
+		if err := json.Unmarshal([]byte(settings.String), &p.Settings); err != nil {
+			return p, fmt.Errorf("metadb: login settings: %w", err)
+		}
 	}
 	p.ClientID, p.EnterpriseID, p.NeedsRedirect = clientID.String, enterprise.String, redirect.String
 	p.RedirectURL, p.MatchDone = verifiedRedirect.String, matchDone.Int64 != 0
@@ -151,7 +209,7 @@ func loadProvider(tx *sql.Tx, id string) (LoginProvider, error) {
 // CreateLoginProvider stores an unconfigured provider of the kind with an
 // empty label, disabled, and answers ErrProviderExists when one exists.
 func (db *DB) CreateLoginProvider(kind string, quota int64, now time.Time) (LoginProvider, error) {
-	issuer, ok := providerIssuers[kind]
+	issuer, ok := providerKinds[kind]
 	if !ok {
 		return LoginProvider{}, fmt.Errorf("metadb: unknown login provider kind %q", kind)
 	}
@@ -509,9 +567,7 @@ func (db *DB) SetupLinkProvider(raw string, now time.Time) (p LoginProvider, err
 // StorePendingCredentials seals the pasted values for the provider the link
 // opens, replacing any pending ones, and spends the link.
 func (db *DB) StorePendingCredentials(raw string, p PendingCredentials, now time.Time) error {
-	w := p.Workspace
-	body, err := json.Marshal(pendingJSON{p.ClientID, p.ClientSecret, p.RosterToken, w.TeamID, w.Name, w.EnterpriseID,
-		w.EnterpriseName, toNS(now)})
+	body, err := json.Marshal(p.json(now))
 	if err != nil {
 		return err
 	}
@@ -551,8 +607,152 @@ func (db *DB) PendingCredentials(id string) (PendingCredentials, error) {
 	if err := json.Unmarshal(body, &j); err != nil {
 		return PendingCredentials{}, volsecret.ErrUnreadable
 	}
-	return PendingCredentials{j.ClientID, j.ClientSecret, j.RosterToken,
-		PendingWorkspace{j.TeamID, j.TeamName, j.EnterpriseID, j.EnterpriseName}, fromNS(j.At)}, nil
+	return j.credentials(), nil
+}
+
+// openPendingTx opens the pending slot of the provider id inside tx; a
+// provider with none answers ErrLoginExpired.
+func (db *DB) openPendingTx(tx *sql.Tx, id string) (PendingCredentials, error) {
+	var sealed []byte
+	err := tx.QueryRow(`SELECT pending_credentials_sealed FROM login_providers WHERE id = ?`, id).Scan(&sealed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return PendingCredentials{}, ErrNoSuchProvider
+	}
+	if err != nil {
+		return PendingCredentials{}, err
+	}
+	if sealed == nil {
+		return PendingCredentials{}, ErrLoginExpired
+	}
+	body, err := openLogin(db.loginKey, id, sealed)
+	if err != nil {
+		return PendingCredentials{}, err
+	}
+	var j pendingJSON
+	if err := json.Unmarshal(body, &j); err != nil {
+		return PendingCredentials{}, volsecret.ErrUnreadable
+	}
+	return j.credentials(), nil
+}
+
+// SavePendingCredentials seals p into the provider's pending slot, replacing
+// any there, stamped now. It touches no live credential and no setup link.
+func (db *DB) SavePendingCredentials(id string, p PendingCredentials) error {
+	body, err := json.Marshal(p.json(time.Now()))
+	if err != nil {
+		return err
+	}
+	sealed, err := sealLogin(db.loginKey, id, body)
+	if err != nil {
+		return err
+	}
+	return db.write(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE login_providers SET pending_credentials_sealed = ? WHERE id = ?`, sealed, id)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			return ErrNoSuchProvider
+		}
+		return nil
+	})
+}
+
+// Adoption is what a successful test sign-in hands AdoptPendingCredentials.
+type Adoption struct {
+	// Proven is the pending credentials the test sign-in was built from.
+	Proven PendingCredentials
+	// RedirectURL is the redirect address the test sign-in used.
+	RedirectURL string
+	// Bind, when set, is the identity the test sign-in proved; nil when the
+	// caller is bound already.
+	Bind *Identity
+}
+
+// AdoptPendingCredentials makes the provider's pending credentials its live
+// ones, in one transaction: it refuses ErrLoginExpired when there are none or
+// they differ from a.Proven, ErrTenantMismatch when identities exist and the
+// issuer or tenants belong to another login (judged before a.Bind is bound),
+// and the "at least one tenant" error for an empty tenant set. It binds
+// a.Bind (a member answer at now), seals the secret, replaces the tenants,
+// and writes the client id, issuer, label, settings and redirect address,
+// verified_at = now, clearing the pending slot and needs_redirect. Any
+// refusal leaves everything as it was.
+func (db *DB) AdoptPendingCredentials(id string, a Adoption, now time.Time) error {
+	return db.write(func(tx *sql.Tx) error {
+		cur, err := loadProvider(tx, id)
+		if err != nil {
+			return err
+		}
+		pend, err := db.openPendingTx(tx, id)
+		if err != nil {
+			return err
+		}
+		pend.At, a.Proven.At = time.Time{}, time.Time{}
+		if !reflect.DeepEqual(pend, a.Proven) {
+			return ErrLoginExpired
+		}
+		if len(pend.Tenants) == 0 {
+			return errors.New("metadb: a company login needs at least one tenant")
+		}
+		var identities int
+		if err := tx.QueryRow(`SELECT count(*) FROM user_identities WHERE provider_id = ?`, id).Scan(&identities); err != nil {
+			return err
+		}
+		if identities > 0 && ((cur.Issuer != "" && cur.Issuer != pend.Issuer) ||
+			TenantsMismatch(cur, cur.EnterpriseID, pend.Tenants)) {
+			return ErrTenantMismatch
+		}
+		if a.Bind != nil {
+			b := *a.Bind
+			b.ProviderID = id
+			b.LastCheck, b.LastCheckAt = "member", &now
+			if err := bindIdentityTx(tx, b, false, now); err != nil {
+				return err
+			}
+		}
+		secret, err := sealLogin(db.loginKey, id, []byte(pend.ClientSecret))
+		if err != nil {
+			return err
+		}
+		var roster any
+		if pend.RosterToken != "" {
+			if roster, err = sealLogin(db.loginKey, id, []byte(pend.RosterToken)); err != nil {
+				return err
+			}
+		}
+		settings, err := settingsJSON(pend.Settings)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE login_providers SET client_id = ?, label = ?, issuer = ?, settings = ?,
+			client_secret_sealed = ?, roster_token_sealed = ?, verified_at = ?, pending_credentials_sealed = NULL,
+			redirect_url = ?, needs_redirect = NULL WHERE id = ?`, pend.ClientID, pend.Label, pend.Issuer, settings,
+			secret, roster, toNS(now), nullIfEmpty(a.RedirectURL), id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM login_provider_tenants WHERE provider_id = ?`, id); err != nil {
+			return err
+		}
+		for _, t := range pend.Tenants {
+			if _, err := tx.Exec(`INSERT OR REPLACE INTO login_provider_tenants(provider_id, tenant, label) VALUES(?, ?, ?)`,
+				id, t.ID, t.Label); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// settingsJSON is the stored form of s: NULL for the zero value.
+func settingsJSON(s ProviderSettings) (any, error) {
+	if s == (ProviderSettings{}) {
+		return nil, nil
+	}
+	b, err := json.Marshal(s)
+	return string(b), err
 }
 
 // SetNeedsRedirect records the redirect address the administrators were

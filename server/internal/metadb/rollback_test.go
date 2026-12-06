@@ -1089,6 +1089,11 @@ func TestThePreviousReleaseServesAVolumeWithLoginTables(t *testing.T) {
 			redirect_url, needs_redirect, match_done, setup_link_hash, setup_link_expires_at, unknown_since)
 			VALUES ('p1', 'slack', 'Acme', 'https://slack.com', 'cid', x'0102', x'0304', 'E1', 1, 1000, 'g1', 1, 1700000001,
 			1700000002, x'05', 'https://x/cb', 'https://y/cb', 1, 'hash1', 1700000003, 1700000004)`,
+		`INSERT INTO login_providers (id, kind, label, issuer, client_id, client_secret_sealed, default_quota_bytes, enabled,
+			created_at, verified_at, pending_credentials_sealed, settings)
+			VALUES ('p2', 'okta', 'Okta', 'https://acme.okta.test', 'cid2', x'0708', 1000, 0, 1700000011, 1700000012, x'09',
+			'{"requiredClaim":"groups","requiredValue":"hd"}')`,
+		`INSERT INTO login_provider_tenants (provider_id, tenant, label) VALUES ('p2', 'acme.okta.test', 'Acme')`,
 		`INSERT INTO login_provider_tenants (provider_id, tenant, label) VALUES ('p1', 'T1', 'Acme team')`,
 		`INSERT INTO user_identities (provider_id, subject, username, email, display_name, bound_at, last_check_at, last_check)
 			VALUES ('p1', 'U1', 'carol', 'carol@acme.test', 'Carol', 1700000005, 1700000006, 'ok')`,
@@ -1106,7 +1111,7 @@ func TestThePreviousReleaseServesAVolumeWithLoginTables(t *testing.T) {
 		t.Helper()
 		var out []string
 		for _, q := range []string{
-			`SELECT quote(id)||quote(kind)||quote(label)||quote(issuer)||quote(client_id)||quote(client_secret_sealed)||quote(roster_token_sealed)||quote(enterprise_id)||quote(auto_create)||quote(default_quota_bytes)||quote(default_groups)||quote(enabled)||quote(created_at)||quote(verified_at)||quote(pending_credentials_sealed)||quote(redirect_url)||quote(needs_redirect)||quote(match_done)||quote(setup_link_hash)||quote(setup_link_expires_at)||quote(unknown_since) FROM login_providers`,
+			`SELECT quote(id)||quote(kind)||quote(label)||quote(issuer)||quote(client_id)||quote(client_secret_sealed)||quote(roster_token_sealed)||quote(enterprise_id)||quote(auto_create)||quote(default_quota_bytes)||quote(default_groups)||quote(enabled)||quote(created_at)||quote(verified_at)||quote(pending_credentials_sealed)||quote(redirect_url)||quote(needs_redirect)||quote(match_done)||quote(setup_link_hash)||quote(setup_link_expires_at)||quote(unknown_since)||quote(settings) FROM login_providers ORDER BY id`,
 			`SELECT quote(provider_id)||quote(tenant)||quote(label) FROM login_provider_tenants`,
 			`SELECT quote(provider_id)||quote(subject)||quote(username)||quote(email)||quote(display_name)||quote(bound_at)||quote(last_check_at)||quote(last_check) FROM user_identities`,
 			`SELECT quote(provider_id)||quote(subject)||quote(display_name)||quote(email)||quote(quota_bytes)||quote(picked_by)||quote(picked_at)||quote(messaged_at) FROM login_picks`,
