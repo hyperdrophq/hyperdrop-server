@@ -108,8 +108,11 @@ func (h *handler) finishConnect(st metadb.LoginStart, p metadb.LoginProvider, id
 // provider-not-ready, or 404 for an unknown login; an administrator's
 // connect also goes on while the login owes its provider a new redirect
 // address, since that round trip is how the new address is proved,
-// readyLoginOwing). Only then is a start of purpose connect naming the
-// caller's account stored, capped as a sign-in's (beginLogin), the sign-in
+// readyRecord; then the start's place on the caps, taken before the
+// provider is built, so a connect past a cap fetches nothing
+// (holdLoginStart: 429 locked-out, or 503); then the provider, built
+// (readyProvider: provider-unavailable)). Only then is a start of purpose
+// connect naming the caller's account stored (beginLogin), the sign-in
 // cookie set to its state, answered {"url": "<the provider's page>"} for
 // the browser to go to. The callback then binds the person (finishConnect)
 // and lands on the account page.
@@ -154,15 +157,12 @@ func (h *handler) connectIdentity(w http.ResponseWriter, r *http.Request) {
 		writeStepUpRequired(w)
 		return
 	}
-	prov, _, p, err := h.readyLoginOwing(r.Context(), r.PathValue("provider"), u.IsAdmin())
+	p, err := h.readyRecord(r.PathValue("provider"), u.IsAdmin())
 	if err != nil {
 		writeRefusal(w, err)
 		return
 	}
-	if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
-		return
-	}
-	authURL, state, err := h.beginLogin(r, prov, p, metadb.LoginStart{Purpose: purposeConnect, Username: u.Username}, now)
+	state, err := h.holdLoginStart(r, p, now)
 	if held := (*loginStartHeld)(nil); errors.As(err, &held) {
 		writeLoginStartHeld(w, held, now)
 		return
@@ -171,6 +171,30 @@ func (h *handler) connectIdentity(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	begun := false
+	defer func() {
+		if !begun {
+			h.loginStarts.release(state)
+		}
+	}()
+	prov, _, err := h.readyProvider(r.Context(), p)
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
+		return
+	}
+	authURL, err := h.beginLogin(r, prov, p, metadb.LoginStart{Purpose: purposeConnect, Username: u.Username}, state, now)
+	if held := (*loginStartHeld)(nil); errors.As(err, &held) {
+		writeLoginStartHeld(w, held, now)
+		return
+	}
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	begun = true
 	setLoginCookie(w, state)
 	writeJSON(w, http.StatusOK, map[string]string{"url": authURL})
 }

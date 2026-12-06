@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"hyperdrop/server/internal/login/outbound"
 	"net/http"
 	"net/url"
@@ -32,12 +33,59 @@ type loginRegistry struct {
 	// dials (outbound.New).
 	outbound *http.Client
 
+	// now is the time a failed build is remembered by; nil is the real
+	// time.
+	now func() time.Time
+
 	mu    sync.Mutex
 	built map[string]builtLogin
+	// building holds, per login, the build of it running now, which every
+	// caller arriving meanwhile waits for.
+	building map[string]*loginBuild
+	// failed holds, per login, the build that last failed, which answers in
+	// its place until loginBuildRetry after it.
+	failed map[string]failedBuild
 	// proved holds, per login, the redirect address an administrator's own
 	// connect last came back through while the login owed its provider that
 	// address (proveRedirect), in memory only.
 	proved map[string]string
+}
+
+// loginBuildRetry is how long a failed build of a login answers in place
+// of a new one.
+const loginBuildRetry = 10 * time.Second
+
+// loginBuildTimeout bounds a build of a login that is on: its discovery
+// fetch, which the outbound client bounds too.
+const loginBuildTimeout = 2 * outbound.Timeout
+
+// builtKey is what a kept or failed build of a login was built from: its
+// client id and when its credentials were verified.
+type builtKey struct {
+	clientID   string
+	verifiedAt time.Time
+}
+
+func keyOf(p metadb.LoginProvider) builtKey {
+	return builtKey{clientID: p.ClientID, verifiedAt: *p.VerifiedAt}
+}
+
+// loginBuild is a build of a login running now: done closes once provider,
+// roster and err hold its outcome.
+type loginBuild struct {
+	key      builtKey
+	done     chan struct{}
+	provider companylogin.Provider
+	roster   companylogin.Roster
+	err      error
+}
+
+// failedBuild is a build that failed with err, answered in place of
+// another until until.
+type failedBuild struct {
+	key   builtKey
+	until time.Time
+	err   error
 }
 
 type builtLogin struct {
@@ -51,7 +99,8 @@ type builtLogin struct {
 // Slack's own addresses when e is the zero value.
 func newLoginRegistry(db *metadb.DB, e slackEndpoints) *loginRegistry {
 	return &loginRegistry{db: db, endpoints: slackEndpointsOr(e), oidcBases: oidcBasesOr(OIDCBases{}),
-		built: map[string]builtLogin{}, proved: map[string]string{}, outbound: outbound.New(outbound.PolicyFromEnv(os.Getenv))}
+		built: map[string]builtLogin{}, building: map[string]*loginBuild{}, failed: map[string]failedBuild{},
+		proved: map[string]string{}, outbound: outbound.New(outbound.PolicyFromEnv(os.Getenv))}
 }
 
 // provider answers the company login id as a provider and a roster, with
@@ -70,9 +119,11 @@ func (r *loginRegistry) provider(ctx context.Context, id string) (companylogin.P
 // need asks. A login not set up that far, or of a kind this server does not
 // run, is metadb.ErrProviderNotReady for needOn and the provider-not-ready
 // refusal naming its label (providerNotReady) otherwise. With needOn the
-// login is kept, and answered again while its client id and verification
-// time stay the same; a build that fails, companylogin.ErrUnreachable
-// among them, is never kept.
+// build is shared (shared): the provider is kept and answered again while
+// its client id and verification time stay the same, at most one build of
+// a login runs at a time, and a build that fails, companylogin.ErrUnreachable
+// among them, answers in place of another for loginBuildRetry. A build for
+// any other need is the caller's alone and never kept.
 func (r *loginRegistry) assemble(ctx context.Context, p metadb.LoginProvider, need readiness) (companylogin.Provider, companylogin.Roster, error) {
 	k, ok := kindOf(p.Kind)
 	if !ok || !need.ready(p) {
@@ -82,29 +133,79 @@ func (r *loginRegistry) assemble(ctx context.Context, p metadb.LoginProvider, ne
 		return nil, nil, providerNotReady(p.Label)
 	}
 	if need == needOn {
-		r.mu.Lock()
-		b, ok := r.built[p.ID]
-		r.mu.Unlock()
-		if ok && b.clientID == p.ClientID && b.verifiedAt.Equal(*p.VerifiedAt) {
-			return b.provider, b.roster, nil
-		}
+		return r.shared(ctx, k, p)
 	}
+	return r.build(ctx, k, p)
+}
+
+// build builds the login p of kind k from its stored credentials.
+func (r *loginRegistry) build(ctx context.Context, k loginKind, p metadb.LoginProvider) (companylogin.Provider, companylogin.Roster, error) {
 	secrets, err := r.db.ProviderSecrets(p.ID)
 	if err != nil {
 		return nil, nil, err
 	}
-	prov, roster, err := k.build(r, ctx, kindConfig{ClientID: p.ClientID, ClientSecret: secrets.ClientSecret,
+	return k.build(r, ctx, kindConfig{ClientID: p.ClientID, ClientSecret: secrets.ClientSecret,
 		RosterToken: secrets.RosterToken, Issuer: p.Issuer, EnterpriseID: p.EnterpriseID, Tenants: tenantIDs(p),
 		RequiredClaim: p.Settings.RequiredClaim, RequiredValue: p.Settings.RequiredValue})
-	if err != nil {
-		return nil, nil, err
-	}
-	if need == needOn {
-		r.mu.Lock()
-		r.built[p.ID] = builtLogin{clientID: p.ClientID, verifiedAt: *p.VerifiedAt, provider: prov, roster: roster}
+}
+
+// shared answers the login p of kind k, a login that is on, as assemble
+// describes for needOn. A caller waits for the build running now at most as
+// long as ctx lets it, and is then answered as by a provider that cannot be
+// reached; the build itself runs on, bounded by loginBuildTimeout, whoever
+// is still waiting.
+func (r *loginRegistry) shared(ctx context.Context, k loginKind, p metadb.LoginProvider) (companylogin.Provider, companylogin.Roster, error) {
+	key := keyOf(p)
+	r.mu.Lock()
+	if b, ok := r.built[p.ID]; ok && b.clientID == key.clientID && b.verifiedAt.Equal(key.verifiedAt) {
 		r.mu.Unlock()
+		return b.provider, b.roster, nil
 	}
-	return prov, roster, nil
+	if f, ok := r.failed[p.ID]; ok && f.key == key && r.timeNow().Before(f.until) {
+		r.mu.Unlock()
+		return nil, nil, f.err
+	}
+	b, ok := r.building[p.ID]
+	if !ok || b.key != key {
+		b = &loginBuild{key: key, done: make(chan struct{})}
+		r.building[p.ID] = b
+		go r.run(context.WithoutCancel(ctx), k, p, b)
+	}
+	r.mu.Unlock()
+	select {
+	case <-b.done:
+		return b.provider, b.roster, b.err
+	case <-ctx.Done():
+		return nil, nil, fmt.Errorf("%w: %v", companylogin.ErrUnreachable, ctx.Err())
+	}
+}
+
+// run builds the login p of kind k for b, keeps its provider or remembers
+// its failure unless the login was forgotten meanwhile, and closes b.done.
+func (r *loginRegistry) run(ctx context.Context, k loginKind, p metadb.LoginProvider, b *loginBuild) {
+	ctx, cancel := context.WithTimeout(ctx, loginBuildTimeout)
+	defer cancel()
+	b.provider, b.roster, b.err = r.build(ctx, k, p)
+	r.mu.Lock()
+	if r.building[p.ID] == b {
+		delete(r.building, p.ID)
+		if b.err != nil {
+			r.failed[p.ID] = failedBuild{key: b.key, until: r.timeNow().Add(loginBuildRetry), err: b.err}
+		} else {
+			delete(r.failed, p.ID)
+			r.built[p.ID] = builtLogin{clientID: b.key.clientID, verifiedAt: b.key.verifiedAt, provider: b.provider, roster: b.roster}
+		}
+	}
+	r.mu.Unlock()
+	close(b.done)
+}
+
+// timeNow is the registry's time now.
+func (r *loginRegistry) timeNow() time.Time {
+	if r.now != nil {
+		return r.now()
+	}
+	return time.Now()
 }
 
 // errNothingPending is a login whose pending slot holds nothing.
@@ -171,12 +272,15 @@ func unavailableIfUnreachable(err error) error {
 	return err
 }
 
-// forget drops the provider built for id, so the next sign-in builds it
-// from what is stored, for a write to the provider to call.
+// forget drops the provider built for id and a failed build of it, and
+// detaches a build of it running now, so the next sign-in builds it from
+// what is stored, for a write to the provider to call.
 func (r *loginRegistry) forget(id string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	delete(r.built, id)
+	delete(r.failed, id)
+	delete(r.building, id)
 }
 
 // tenantIDs are the ids of the tenants p admits.

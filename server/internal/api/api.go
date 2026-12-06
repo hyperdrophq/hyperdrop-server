@@ -163,6 +163,9 @@ type handler struct {
 	// loginStarts holds which address made each company sign-in in flight
 	// (loginflow.go), in memory only.
 	loginStarts loginStartBook
+	// pasteReads spaces the provider reads of each paste link after one
+	// failed (loginsetup.go), in memory only.
+	pasteReads pasteReadBook
 	// rechecks is the membership recheck's loop (rostercheck.go).
 	rechecks passLoop
 	// recheckBudget bounds one login's recheck pass; zero is

@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"sync"
 	"time"
 
 	"hyperdrop/server/internal/metadb"
@@ -266,10 +267,13 @@ func (h *handler) loginSetupInfo(w http.ResponseWriter, r *http.Request) {
 // (400 invalid, each value at most setupValueMax bytes, a field the kind
 // does not take refused, with the kind's paste message when it has one:
 // pasteSetup.refusal), a refusal counted as a wrong guess on the
-// address's paste-page lockout; nothing is fetched before. The kind then
-// reads the paste with its provider (pasteSetup.read: 400 invalid when the
-// provider refuses it, 503 provider-unavailable when it does not answer,
-// neither counted), and the credentials are stored, sealed, in the login's
+// address's paste-page lockout; nothing is fetched before. For a kind whose
+// read fetches an address the paste names (pasteSetup.spaced), a link whose
+// read runs now, or failed less than pasteReadSpacing ago, is 429 locked-out
+// with Retry-After, fetching nothing and counting no guess (pasteReadBook). The kind then reads the paste with its provider
+// (pasteSetup.read: 400 invalid when the provider refuses it, 503
+// provider-unavailable when it does not answer, neither counted), and the
+// credentials are stored, sealed, in the login's
 // pending slot, replacing whatever waited there, which spends the link →
 // 200 with the kind's answer. The login's live credentials, verification,
 // on or off and built provider are untouched: the pasted credentials wait
@@ -318,9 +322,18 @@ func (h *handler) loginSetupSubmit(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	if k.paste.spaced {
+		if until, ok := h.pasteReads.begin(raw); !ok {
+			writeLockedOut(w, until, h.pasteReads.clock(), "the provider could not be read a moment ago, try again shortly")
+			return
+		}
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), setupCallTimeout)
 	defer cancel()
 	pc, answer, err := k.paste.read(h, ctx, p, req)
+	if k.paste.spaced {
+		h.pasteReads.end(raw, err != nil)
+	}
 	if err != nil {
 		writeRefusal(w, err)
 		return
@@ -330,6 +343,78 @@ func (h *handler) loginSetupSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, answer)
+}
+
+// pasteReadSpacing is how long a paste link whose provider read failed
+// waits before its provider is read again.
+const pasteReadSpacing = 5 * time.Second
+
+// pasteReadsMax bounds the links pasteReadBook remembers. A valid link is
+// one per login, so the book holds no more than the logins pasted into
+// within pasteReadSpacing.
+const pasteReadsMax = 1 << 12
+
+// pasteReadBook spaces the provider reads of each paste link, by a hash of
+// the link, in memory only: a read runs only when none of the link's runs
+// now, and not within pasteReadSpacing of one that failed. A read that
+// succeeds spends the link, so a link reads its provider at most once per
+// pasteReadSpacing until it does. Past pasteReadsMax links, once the
+// expired entries are swept, a read is refused like a spaced one.
+type pasteReadBook struct {
+	mu sync.Mutex
+	m  map[string]time.Time
+	// now is the book's time; nil is the real time.
+	now func() time.Time
+}
+
+// pasteReadKey is what the book keys a paste link raw by.
+func pasteReadKey(raw string) string { return metadb.TokenHash("paste-read\n" + raw) }
+
+// clock is the book's time now.
+func (b *pasteReadBook) clock() time.Time {
+	if b.now != nil {
+		return b.now()
+	}
+	return time.Now()
+}
+
+// begin admits a read of the paste link raw's provider, marking it as
+// running until end, or answers when the link may read next and false.
+func (b *pasteReadBook) begin(raw string) (until time.Time, ok bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now := b.clock()
+	for k, u := range b.m {
+		if !now.Before(u) {
+			delete(b.m, k)
+		}
+	}
+	key := pasteReadKey(raw)
+	if u, held := b.m[key]; held {
+		return u, false
+	}
+	if len(b.m) >= pasteReadsMax {
+		return now.Add(pasteReadSpacing), false
+	}
+	if b.m == nil {
+		b.m = map[string]time.Time{}
+	}
+	// A running read holds the link for as long as a read may take.
+	b.m[key] = now.Add(setupCallTimeout + pasteReadSpacing)
+	return time.Time{}, true
+}
+
+// end records the outcome of the read begin admitted for raw: a failed one
+// holds the link until pasteReadSpacing from now, any other frees it.
+func (b *pasteReadBook) end(raw string, failed bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	key := pasteReadKey(raw)
+	if failed {
+		b.m[key] = b.clock().Add(pasteReadSpacing)
+		return
+	}
+	delete(b.m, key)
 }
 
 // credentialsShaped reports whether each value is set and at most

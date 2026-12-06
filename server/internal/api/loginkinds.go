@@ -92,6 +92,9 @@ type pasteSetup struct {
 	// provider that does not answer is provider-unavailable; nothing here
 	// stores anything.
 	read func(h *handler, ctx context.Context, p metadb.LoginProvider, req credentialsRequest) (metadb.PendingCredentials, map[string]any, error)
+	// spaced: read fetches an address the paste names, so a read that
+	// failed holds the link's next one back (pasteReadBook).
+	spaced bool
 }
 
 // kindConfig is what a kind's build reads: a login's stored credentials, or

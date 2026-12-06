@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -73,7 +72,8 @@ func oidcKinds() map[string]loginKind {
 		k.shape = oidcShape(kind, k.name)
 		k.credentials = oidcCredentials(oidcPending(kind))
 		k.describe = oidcDescribe(kind)
-		k.paste = &pasteSetup{request: oidcSetupRequest(kind), addresses: true, read: oidcPasteRead(oidcPending(kind))}
+		k.paste = &pasteSetup{request: oidcSetupRequest(kind), addresses: true, read: oidcPasteRead(oidcPending(kind)),
+			spaced: true}
 		out[kind] = k
 	}
 	return out
@@ -418,7 +418,6 @@ func (h *handler) discoverIssuer(ctx context.Context, issuer string) (string, er
 	}
 	switch {
 	case errors.Is(err, companylogin.ErrUnreachable):
-		log.Printf("company login: reading the issuer's discovery document: %v", err)
 		return "", errProviderUnavailable
 	case err != nil:
 		return "", invalid("This address does not answer as an OpenID Connect issuer. Check the address and try again.")

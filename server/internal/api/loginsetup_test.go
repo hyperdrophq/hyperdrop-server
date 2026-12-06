@@ -299,6 +299,8 @@ func TestAPastedIssuerIsRead(t *testing.T) {
 		t.Fatal("a refused link reached the issuer")
 	}
 	left := setupGuessesLeft(s.f, addr)
+	clock := &testClock{now: time.Now()}
+	s.f.hd.pasteReads.now = clock.Now
 
 	s.op.Down(true)
 	rec := pasteBody(t, s.f, raw, body, from(addr))
@@ -308,16 +310,82 @@ func TestAPastedIssuerIsRead(t *testing.T) {
 		t.Fatalf("%d guesses left after an unreachable issuer, %d before: it counted", got, left)
 	}
 	s.op.Down(false)
+	clock.advance(pasteReadSpacing)
 	s.op.DiscoveryIssuer("https://other.example")
 	wantRefusal(t, "a paste of an address reporting another issuer", pasteBody(t, s.f, raw, body, from(addr)),
 		http.StatusBadRequest, "invalid")
 	s.op.DiscoveryIssuer("")
+	clock.advance(pasteReadSpacing)
 	if s.stored(t, id).HasPending {
 		t.Fatal("a refused paste was stored")
 	}
 	readPaste(t, s.f, raw)
 	if rec := pasteBody(t, s.f, raw, body, from(addr)); rec.Code != http.StatusOK {
 		t.Fatalf("the paste once the issuer answers = %d %s", rec.Code, rec.Body)
+	}
+	if pc, _ := s.f.db.PendingCredentials(id); pc.Issuer != s.op.Issuer() {
+		t.Fatalf("pending = %+v", pc)
+	}
+}
+
+// A paste link whose issuer could not be read waits pasteReadSpacing before
+// its issuer is read again: a paste inside the wait is 429 locked-out,
+// fetching nothing and counting no guess, while a paste of the wrong shape
+// is refused as ever.
+func TestAFailedPasteWaitsBeforeTheNextRead(t *testing.T) {
+	s := newOIDCFixture(t, true)
+	id := s.createKind(t, "okta")
+	raw := s.mintSetupLink(t, id)
+	body := jsonBody(t, pasteFields("okta", s.op), false)
+	addr := "198.51.100.64:5000"
+	clock := &testClock{now: time.Now()}
+	s.f.hd.pasteReads.now = clock.Now
+
+	for _, c := range []struct {
+		what   string
+		break_ func(bool)
+		status int
+		code   string
+	}{
+		{"an issuer that is down", s.op.Down, http.StatusServiceUnavailable, "provider-unavailable"},
+		{"an address reporting another issuer", func(on bool) {
+			if on {
+				s.op.DiscoveryIssuer("https://other.example")
+			} else {
+				s.op.DiscoveryIssuer("")
+			}
+		}, http.StatusBadRequest, "invalid"},
+	} {
+		c.break_(true)
+		wantRefusal(t, c.what, pasteBody(t, s.f, raw, body, from(addr)), c.status, c.code)
+		left, served := setupGuessesLeft(s.f, addr), s.op.Served()
+		c.break_(false)
+
+		clock.advance(pasteReadSpacing - time.Second)
+		rec := pasteBody(t, s.f, raw, body, from(addr))
+		wantRefusal(t, c.what+": a paste inside the wait", rec, http.StatusTooManyRequests, "locked-out")
+		if ra := rec.Header().Get("Retry-After"); ra != "1" {
+			t.Fatalf("%s: Retry-After %q, want 1", c.what, ra)
+		}
+		if n := s.op.Served() - served; n != 0 {
+			t.Fatalf("%s: a paste inside the wait sent the issuer %d requests", c.what, n)
+		}
+		if got := setupGuessesLeft(s.f, addr); got != left {
+			t.Fatalf("%s: %d guesses left after a paste inside the wait, %d before", c.what, got, left)
+		}
+		wantRefusal(t, c.what+": a paste of the wrong shape inside the wait",
+			pasteBody(t, s.f, raw, `{"clientId":"","clientSecret":"x","issuer":"`+s.op.Issuer()+`"}`, from(addr)),
+			http.StatusBadRequest, "invalid")
+		if got := setupGuessesLeft(s.f, addr); got != left-1 {
+			t.Fatalf("%s: %d guesses left after a refused shape, want %d", c.what, got, left-1)
+		}
+		if s.stored(t, id).HasPending {
+			t.Fatalf("%s: a refused paste was stored", c.what)
+		}
+		clock.advance(time.Second)
+	}
+	if rec := pasteBody(t, s.f, raw, body, from(addr)); rec.Code != http.StatusOK {
+		t.Fatalf("the paste once the wait is over = %d %s", rec.Code, rec.Body)
 	}
 	if pc, _ := s.f.db.PendingCredentials(id); pc.Issuer != s.op.Issuer() {
 		t.Fatalf("pending = %+v", pc)

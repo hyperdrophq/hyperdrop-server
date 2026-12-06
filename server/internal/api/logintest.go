@@ -91,12 +91,15 @@ func pendingTenantIDs(pc metadb.PendingCredentials) []string {
 // (requireLoginUnlock); the login takes a test (testable:
 // provider-not-ready); the step-up is sent (403 step-up-required), so a
 // request without one never makes the server dial the provider; the
-// pending slot is read once (pendingSlot) and the provider built from it
-// (buildPending: provider-unavailable when it cannot be reached); and the
-// step-up holds (requireCurrentPasswordAndCode). Only then is a start of
-// purpose test stored, naming the caller's account and the digest of the
-// save it was built from, capped as a sign-in's and holding the person to
-// the pending tenants (beginLoginFor), the sign-in cookie set to
+// pending slot is read once (pendingSlot); the start takes its place on
+// the caps as a sign-in's does, before anything is fetched (holdLoginStart:
+// 429 locked-out, or 503); the provider is built from the slot
+// (buildPending: provider-unavailable when it cannot be reached), never
+// kept and never answered from a failed build's memory; and the step-up
+// holds (requireCurrentPasswordAndCode). Only then is a start of purpose
+// test stored, naming the caller's account and the digest of the save it
+// was built from and holding the person to the pending tenants
+// (beginLoginFor), the sign-in cookie set to
 // its state → 200 {"url": "<the provider's page>"}, which the web client
 // sends the browser to. The login's being off or unverified does not matter
 // here.
@@ -133,6 +136,22 @@ func (h *handler) testLoginProvider(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	now := time.Now()
+	state, err := h.holdLoginStart(r, p, now)
+	if held := (*loginStartHeld)(nil); errors.As(err, &held) {
+		writeLoginStartHeld(w, held, now)
+		return
+	}
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	begun := false
+	defer func() {
+		if !begun {
+			h.loginStarts.release(state)
+		}
+	}()
 	ctx, cancel := context.WithTimeout(r.Context(), setupCallTimeout)
 	defer cancel()
 	prov, err := h.buildPending(ctx, p, pc)
@@ -143,9 +162,8 @@ func (h *handler) testLoginProvider(w http.ResponseWriter, r *http.Request) {
 	if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
-	now := time.Now()
-	authURL, state, err := h.beginLoginFor(r, prov, p, pendingTenantIDs(pc),
-		metadb.LoginStart{Purpose: purposeTest, Username: reqUser(r).Username, PendingDigest: digest}, now)
+	authURL, err := h.beginLoginFor(r, prov, p, pendingTenantIDs(pc),
+		metadb.LoginStart{Purpose: purposeTest, Username: reqUser(r).Username, PendingDigest: digest}, state, now)
 	if held := (*loginStartHeld)(nil); errors.As(err, &held) {
 		writeLoginStartHeld(w, held, now)
 		return
@@ -154,6 +172,7 @@ func (h *handler) testLoginProvider(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	begun = true
 	setLoginCookie(w, state)
 	writeJSON(w, http.StatusOK, map[string]string{"url": authURL})
 }

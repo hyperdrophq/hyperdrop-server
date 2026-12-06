@@ -361,9 +361,12 @@ func (h *handler) readyProviders() ([]loginOption, error) {
 // device=<request> it is the address an app opened the browser at: the
 // start is of purpose device for that request, which must be an app's
 // request waiting for this login (login-expired otherwise), and keep is
-// ignored. A login that cannot take a sign-in now lands on the sign-in page
-// with provider-not-ready, and a browser past its address's cap with
-// locked-out; past the server's cap the answer is 503 (writeLoginStartHeld).
+// ignored. In order: a login that cannot take a sign-in now (readyRecord)
+// lands on the sign-in page with provider-not-ready; the start takes its
+// place on the caps (holdLoginStart), a browser past its address's cap
+// landing with locked-out and one past the server's answered 503
+// (writeLoginStartHeld), before anything is fetched; then the provider is
+// built (readyProvider), provider-unavailable when it cannot be.
 func (h *handler) loginStart(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !aNavigation(w, r) {
@@ -383,7 +386,7 @@ func (h *handler) loginStart(w http.ResponseWriter, r *http.Request) {
 		}
 		st = metadb.LoginStart{Purpose: purposeDevice, DeviceRequest: rid}
 	}
-	prov, _, p, err := h.readyLogin(r.Context(), r.PathValue("id"))
+	p, err := h.readyRecord(r.PathValue("id"), false)
 	if errors.Is(err, metadb.ErrNoSuchProvider) {
 		err = providerNotReady("")
 	}
@@ -392,7 +395,16 @@ func (h *handler) loginStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now()
-	authURL, state, err := h.beginLogin(r, prov, p, st, now)
+	state, err := h.holdLoginStart(r, p, now)
+	var authURL string
+	if err == nil {
+		var prov companylogin.Provider
+		if prov, _, err = h.readyProvider(r.Context(), p); err != nil {
+			h.loginStarts.release(state)
+		} else {
+			authURL, err = h.beginLogin(r, prov, p, st, state, now)
+		}
+	}
 	var held *loginStartHeld
 	switch {
 	case errors.As(err, &held) && held.full:
@@ -423,12 +435,39 @@ func (h *handler) readyLogin(ctx context.Context, id string) (companylogin.Provi
 // own connect, the round trip that proves the provider's app takes the new
 // address.
 func (h *handler) readyLoginOwing(ctx context.Context, id string, owing bool) (companylogin.Provider, companylogin.Roster, metadb.LoginProvider, error) {
-	prov, roster, p, err := h.logins.provider(ctx, id)
-	if errors.Is(err, metadb.ErrProviderNotReady) || (err == nil && !loginOn(p)) ||
-		(err == nil && !owing && h.newRedirect(p) != "") {
-		return nil, nil, p, providerNotReady(p.Label)
+	p, err := h.readyRecord(id, owing)
+	if err != nil {
+		return nil, nil, p, err
 	}
-	return prov, roster, p, unavailableIfUnreachable(err)
+	prov, roster, err := h.readyProvider(ctx, p)
+	return prov, roster, p, err
+}
+
+// readyRecord answers the record of the company login id when it takes a
+// sign-in now, by readyLoginOwing's rules, without building its provider:
+// an unknown id is metadb.ErrNoSuchProvider, a login that does not take one
+// the provider-not-ready refusal naming its label.
+func (h *handler) readyRecord(id string, owing bool) (metadb.LoginProvider, error) {
+	p, err := h.db.LoginProvider(id)
+	if err != nil {
+		return p, err
+	}
+	if !loginOn(p) || (!owing && h.newRedirect(p) != "") {
+		return p, providerNotReady(p.Label)
+	}
+	return p, nil
+}
+
+// readyProvider builds the login p, which readyRecord has just answered
+// (loginRegistry.assemble with needOn): a provider that cannot be reached,
+// or whose last build failed less than loginBuildRetry ago, is
+// provider-unavailable.
+func (h *handler) readyProvider(ctx context.Context, p metadb.LoginProvider) (companylogin.Provider, companylogin.Roster, error) {
+	prov, roster, err := h.logins.assemble(ctx, p, needOn)
+	if errors.Is(err, metadb.ErrProviderNotReady) {
+		return nil, nil, providerNotReady(p.Label)
+	}
+	return prov, roster, unavailableIfUnreachable(err)
 }
 
 // adminConnect reports whether the start st is a connect of an
@@ -452,36 +491,51 @@ type loginStartHeld struct {
 
 func (e *loginStartHeld) Error() string { return "too many sign-ins in flight" }
 
-// beginLogin stores st, a start at the ready login p (readyLogin), under a
-// new random state with a new nonce, and answers the provider's address the
-// browser is sent to and the raw state, which the caller sets in the
-// sign-in cookie. The starts in flight are capped per address and per
-// network (loginStartBook) and on the server (metadb.LoginStartsMax),
-// either refused as a *loginStartHeld. A server that cannot take the
-// browser back (redirectURL) is the provider-not-ready refusal.
+// holdLoginStart takes the place of a new start at the login p on the caps
+// for the caller's address and on the server (loginStartBook) and answers
+// the start's raw state, which the caller takes before the start's provider
+// is built, so a start past a cap fetches nothing. A server that cannot take
+// the browser back (redirectURL) is the provider-not-ready refusal, before
+// the caps; past a cap it is a *loginStartHeld. A start that goes no further
+// than the hold gives its place back (loginStartBook.release).
+func (h *handler) holdLoginStart(r *http.Request, p metadb.LoginProvider, now time.Time) (string, error) {
+	if _, err := h.redirectURL(p.ID); err != nil {
+		return "", providerNotReady(p.Label)
+	}
+	state := rand.Text()
+	until, ok, err := h.loginStarts.hold(state, clientIP(r), now)
+	if err != nil {
+		return "", &loginStartHeld{full: true}
+	}
+	if !ok {
+		return "", &loginStartHeld{until: until}
+	}
+	return state, nil
+}
+
+// beginLogin stores st, a start at the ready login p (readyLogin), under
+// the raw state its hold took (holdLoginStart) with a new nonce, and
+// answers the provider's address the browser is sent to, and the state,
+// which the caller sets in the sign-in cookie. The stored starts are capped
+// on the server (metadb.LoginStartsMax), a refusal as a *loginStartHeld. A
+// server that cannot take the browser back (redirectURL) is the
+// provider-not-ready refusal. Any refusal gives the hold back.
 func (h *handler) beginLogin(r *http.Request, prov companylogin.Provider, p metadb.LoginProvider, st metadb.LoginStart,
-	now time.Time) (authURL, state string, err error) {
-	return h.beginLoginFor(r, prov, p, tenantIDs(p), st, now)
+	state string, now time.Time) (authURL string, err error) {
+	return h.beginLoginFor(r, prov, p, tenantIDs(p), st, state, now)
 }
 
 // beginLoginFor is beginLogin with the provider's page holding the person to
 // tenants, which are p's own for every start but a test's (logintest.go),
 // whose tenants wait in the pending slot with its credentials.
 func (h *handler) beginLoginFor(r *http.Request, prov companylogin.Provider, p metadb.LoginProvider, tenants []string,
-	st metadb.LoginStart, now time.Time) (authURL, state string, err error) {
+	st metadb.LoginStart, state string, now time.Time) (authURL string, err error) {
 	redirect, err := h.redirectURL(p.ID)
 	if err != nil {
-		return "", "", providerNotReady(p.Label)
+		h.loginStarts.release(state)
+		return "", providerNotReady(p.Label)
 	}
-	state, nonce := rand.Text(), rand.Text()
-	until, ok, err := h.loginStarts.hold(state, clientIP(r), now)
-	if err != nil {
-		return "", "", &loginStartHeld{full: true}
-	}
-	if !ok {
-		return "", "", &loginStartHeld{until: until}
-	}
-	st.ProviderID, st.Nonce = p.ID, nonce
+	st.ProviderID, st.Nonce = p.ID, rand.Text()
 	// A start carries a PKCE verifier when its kind's pkce is set; a kind
 	// whose provider's PKCE would make the app a public client leaves it
 	// off and the server stays a confidential client with its secret.
@@ -491,12 +545,12 @@ func (h *handler) beginLoginFor(r *http.Request, prov companylogin.Provider, p m
 	if _, err := h.db.CreateLoginStart(st, state, now); err != nil {
 		h.loginStarts.release(state)
 		if errors.Is(err, metadb.ErrLoginStartsFull) {
-			return "", "", &loginStartHeld{full: true}
+			return "", &loginStartHeld{full: true}
 		}
-		return "", "", err
+		return "", err
 	}
-	return prov.Begin(companylogin.Start{State: state, Nonce: nonce, PKCEVerifier: st.PKCEVerifier, RedirectURL: redirect,
-		Tenants: tenants}), state, nil
+	return prov.Begin(companylogin.Start{State: state, Nonce: st.Nonce, PKCEVerifier: st.PKCEVerifier, RedirectURL: redirect,
+		Tenants: tenants}), nil
 }
 
 // writeLoginStartHeld answers a start the caps refused, as the phone

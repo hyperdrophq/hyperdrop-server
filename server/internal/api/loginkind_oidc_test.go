@@ -457,23 +457,6 @@ func TestSavingNewCredentialsLeavesTheLiveLoginAlone(t *testing.T) {
 	}
 }
 
-func TestAnUnreachableIssuerIsNotCached(t *testing.T) {
-	s := newOIDCFixture(t, true)
-	id := s.adopted(t, "okta")
-	s.op.Down(true)
-	s.freshRegistry()
-	rec, _ := s.start(t, id)
-	if loc := rec.Header().Get("Location"); rec.Code != http.StatusSeeOther && rec.Code != http.StatusFound ||
-		!strings.Contains(loc, signInPage) || !strings.Contains(loc, "login=provider-unavailable") {
-		t.Fatalf("a start while the issuer is down = %d %s", rec.Code, loc)
-	}
-	s.op.Down(false)
-	rec, _ = s.start(t, id)
-	if loc := rec.Header().Get("Location"); rec.Code != http.StatusFound || !strings.HasPrefix(loc, s.op.Issuer()+"/authorize?") {
-		t.Fatalf("a start once the issuer is back = %d %s", rec.Code, loc)
-	}
-}
-
 func TestAStartCarriesPKCE(t *testing.T) {
 	s := newOIDCFixture(t, true)
 	id := s.adopted(t, "oidc")
