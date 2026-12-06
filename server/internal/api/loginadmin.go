@@ -285,7 +285,7 @@ func (h *handler) getLoginProvider(w http.ResponseWriter, r *http.Request) {
 
 // createLoginProvider is POST /api/login-providers {"kind",
 // "defaultQuotaBytes"}: a kind this server names and a quota of at least 0
-// (400 invalid otherwise). The server must be unlocked (requireLoginUnlock:
+// (400 invalid otherwise, the message listing the kinds, kindNames). The server must be unlocked (requireLoginUnlock:
 // provider-not-ready with the reason "code") and able to host the setup
 // (setupBase: provider-not-ready naming the domain or the web client). The
 // login is stored off, without credentials (409 provider-exists while one
@@ -299,7 +299,8 @@ func (h *handler) createLoginProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, ok := kindOf(req.Kind); !ok || req.DefaultQuotaBytes == nil || *req.DefaultQuotaBytes < 0 {
-		writeErrorCode(w, http.StatusBadRequest, "invalid", `expected {"kind": "slack", "defaultQuotaBytes": <bytes, 0 for no limit>}`)
+		writeErrorCode(w, http.StatusBadRequest, "invalid",
+			`expected {"kind": `+kindNames()+`, "defaultQuotaBytes": <bytes, 0 for no limit>}`)
 		return
 	}
 	if err := h.requireLoginUnlock(); err != nil {

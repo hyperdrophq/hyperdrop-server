@@ -83,3 +83,65 @@ func TestServedCountsEveryRequest(t *testing.T) {
 		t.Fatalf("served = %d, want 3", n)
 	}
 }
+
+// A route Handle adds answers at the base, under an issuer path too and while the fake is down,
+// and leaves the issuer's own routes as they are.
+func TestHandleAddsAControlRoute(t *testing.T) {
+	f := oidctest.New(t)
+	f.Handle("GET /fake/ping", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("pong"))
+	}))
+	f.IssuerPath("/tenant/v2.0")
+	f.Down(true)
+	for _, path := range []string{"/fake/ping", "/.well-known/openid-configuration", "/tenant/v2.0/.well-known/openid-configuration"} {
+		resp, err := f.HTTP().Get(f.Base() + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		want := http.StatusServiceUnavailable
+		switch path {
+		case "/fake/ping":
+			want = http.StatusOK
+		case "/.well-known/openid-configuration":
+			want = http.StatusNotFound
+		}
+		if resp.StatusCode != want {
+			t.Errorf("GET %s = %d, want %d", path, resp.StatusCode, want)
+		}
+	}
+}
+
+// ChooseAtAuthorize binds each code to the claims chosen when it was issued, whatever NextSignIn
+// says by the exchange; a denied authorize asks nothing; nil goes back to NextSignIn's.
+func TestChooseAtAuthorizeBindsTheClaimsToTheCode(t *testing.T) {
+	f := oidctest.New(t)
+	p, err := oidc.New(context.Background(), oidc.Config{Kind: "oidc", Issuer: f.Issuer(), ClientID: oidctest.ClientID,
+		ClientSecret: oidctest.ClientSecret, HTTP: f.HTTP()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked := 0
+	f.ChooseAtAuthorize(func() map[string]any {
+		asked++
+		return map[string]any{"sub": "chosen", "name": "Chosen"}
+	})
+	s := login.Start{State: "state-1", Nonce: "nonce-1", PKCEVerifier: strings.Repeat("v", 43),
+		RedirectURL: "https://share.example.com/login/callback"}
+	back := f.Authorize(t, p.Begin(s))
+	f.NextSignIn(map[string]any{"sub": "later"})
+	if idn, res := p.Finish(context.Background(), s, back); res != login.ResultOK || idn.Subject != "chosen" || idn.DisplayName != "Chosen" {
+		t.Fatalf("the chosen sign-in = %+v %v", idn, res)
+	}
+	f.Deny()
+	if _, res := p.Finish(context.Background(), s, f.Authorize(t, p.Begin(s))); res != login.ResultDenied {
+		t.Fatalf("a denied authorize = %v", res)
+	}
+	if asked != 1 {
+		t.Fatalf("choose was asked %d times, want 1", asked)
+	}
+	f.ChooseAtAuthorize(nil)
+	if idn, res := p.Finish(context.Background(), s, f.Authorize(t, p.Begin(s))); res != login.ResultOK || idn.Subject != "later" {
+		t.Fatalf("back to NextSignIn = %+v %v", idn, res)
+	}
+}

@@ -3,6 +3,9 @@ package api
 import (
 	"context"
 	"net/http"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	companylogin "hyperdrop/server/internal/login"
@@ -118,6 +121,17 @@ func init() {
 func kindOf(kind string) (loginKind, bool) {
 	k, ok := loginKinds[kind]
 	return k, ok
+}
+
+// kindNames answers the stored names of every kind this server runs, in
+// sorted order, each quoted and joined by " | ", as a refusal lists them.
+func kindNames() string {
+	names := make([]string, 0, len(loginKinds))
+	for kind := range loginKinds {
+		names = append(names, strconv.Quote(kind))
+	}
+	slices.Sort(names)
+	return strings.Join(names, " | ")
 }
 
 // kindName is how the login p is named where clients word its button

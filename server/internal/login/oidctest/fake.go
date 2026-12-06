@@ -38,17 +38,22 @@ const (
 	ClientSecret = "hd-secret"
 )
 
-// grant is a code the authorize step issued, waiting for the token exchange.
+// grant is a code the authorize step issued, waiting for the token exchange. claims, when set,
+// are the claims its ID token carries in place of NextSignIn's (ChooseAtAuthorize).
 type grant struct {
 	nonce, redirectURI, challenge string
+	claims                        map[string]any
 }
 
 // Fake is a fake issuer.
 type Fake struct {
 	srv  *httptest.Server
 	base string
+	// control holds the routes Handle adds, served at the base beside the issuer's.
+	control *http.ServeMux
 
 	mu              sync.Mutex
+	choose          func() map[string]any
 	alg             string
 	key, forged     crypto.Signer
 	advertise       []string
@@ -112,7 +117,23 @@ func build() (*Fake, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Fake{alg: "RS256", key: key, forged: forged, kid: "fake-key-0", codes: map[string]grant{}}, nil
+	return &Fake{alg: "RS256", key: key, forged: forged, kid: "fake-key-0", codes: map[string]grant{},
+		control: http.NewServeMux()}, nil
+}
+
+// Handle adds a route to the fake's server, a control route for the test or program driving it:
+// it answers at the base URL whatever the IssuerPath, ahead of the issuer's own routes, and also
+// while the fake is Down.
+func (f *Fake) Handle(pattern string, h http.Handler) { f.control.Handle(pattern, h) }
+
+// ChooseAtAuthorize makes each authorize step that issues a code ask choose for the claims of the
+// ID token that code exchanges for, merged over sub "u-1", an email and a name as NextSignIn's
+// are, in place of NextSignIn's; nil goes back to NextSignIn's. An authorize Deny refused asks
+// nothing. choose runs while the fake holds its lock, so it must not call the fake.
+func (f *Fake) ChooseAtAuthorize(choose func() map[string]any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.choose = choose
 }
 
 // newKey makes a signing key for alg: an RSA key for RS256, a P-256 key for ES256.
@@ -290,7 +311,11 @@ func (f *Fake) approve(q url.Values) (url.Values, error) {
 		return out, nil
 	}
 	code := random()
-	f.codes[code] = grant{nonce: q.Get("nonce"), redirectURI: q.Get("redirect_uri"), challenge: q.Get("code_challenge")}
+	g := grant{nonce: q.Get("nonce"), redirectURI: q.Get("redirect_uri"), challenge: q.Get("code_challenge")}
+	if f.choose != nil {
+		g.claims = f.choose()
+	}
+	f.codes[code] = g
 	out.Set("code", code)
 	return out, nil
 }
@@ -328,6 +353,10 @@ func (f *Fake) handler() http.Handler {
 		f.served++
 		down, path := f.down, f.path
 		f.mu.Unlock()
+		if _, pattern := f.control.Handler(r); pattern != "" {
+			f.control.ServeHTTP(w, r)
+			return
+		}
 		if path != "" {
 			rest, ok := strings.CutPrefix(r.URL.Path, path)
 			if !ok || !strings.HasPrefix(rest, "/") {
@@ -418,6 +447,9 @@ func (f *Fake) token(w http.ResponseWriter, r *http.Request) {
 	g, ok := f.codes[code]
 	delete(f.codes, code)
 	next, tamper := f.next, f.tamper
+	if g.claims != nil {
+		next = g.claims
+	}
 	key, forged, kid, alg := f.key, f.forged, f.kid, f.alg
 	issuer := f.base + f.path
 	f.mu.Unlock()

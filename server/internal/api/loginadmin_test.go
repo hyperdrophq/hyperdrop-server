@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -208,6 +209,28 @@ func TestASecondLoginIsRefused(t *testing.T) {
 	wantRefusal(t, "a second login", rec, http.StatusConflict, "provider-exists")
 	rec = s.admin(t, "POST", "/api/login-providers", `{"kind":"other","defaultQuotaBytes":0}`)
 	wantRefusal(t, "an unknown kind", rec, http.StatusBadRequest, "invalid")
+}
+
+// A create naming no kind this server runs is told every kind the table holds.
+func TestAnUnknownKindIsToldTheKinds(t *testing.T) {
+	s := newSetupFixture(t)
+	rec := s.admin(t, "POST", "/api/login-providers", `{"kind":"other","defaultQuotaBytes":0}`)
+	wantRefusal(t, "an unknown kind", rec, http.StatusBadRequest, "invalid")
+	var body struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	want := `expected {"kind": "google" | "microsoft" | "oidc" | "okta" | "slack", "defaultQuotaBytes": <bytes, 0 for no limit>}`
+	if body.Error != want {
+		t.Fatalf("message = %q, want %q", body.Error, want)
+	}
+	for kind := range loginKinds {
+		if !strings.Contains(body.Error, `"`+kind+`"`) {
+			t.Errorf("the message leaves out %q", kind)
+		}
+	}
 }
 
 func TestCredentialsNeedTheStepUp(t *testing.T) {
