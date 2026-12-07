@@ -208,10 +208,10 @@ func (h *handler) serveFileLink(w http.ResponseWriter, r *http.Request, download
 		inline = false
 	}
 	// Counted as serveFile counts a read of the share: while the bytes move,
-	// and never the owner's own fetch.
+	// and never the owner's own fetch or an unfurler's card video fetch.
 	if !h.bearerOwns(r, v) {
 		defer h.dl.begin(v.ID, v.Owner)()
-		if !v.LiveShare || h.liveShareReg.Online(v.ID) {
+		if (!v.LiveShare || h.liveShareReg.Online(v.ID)) && !isUnfurler(r.UserAgent()) {
 			h.recordVisit(v, h.visitorToken(r))
 		}
 	}

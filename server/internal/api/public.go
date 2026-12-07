@@ -434,8 +434,9 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 	if !ownerFetch() {
 		defer h.dl.begin(v.ID, v.Owner)()
 		// A live share whose sharer is offline answers 503 below, which is a
-		// refusal rather than a read.
-		if !v.LiveShare || h.liveShareReg.Online(v.ID) {
+		// refusal rather than a read. An unfurler's card video fetch moves
+		// bytes but is no visit.
+		if (!v.LiveShare || h.liveShareReg.Online(v.ID)) && !isUnfurler(r.UserAgent()) {
 			h.recordVisit(v, h.visitorToken(r))
 		}
 	}
