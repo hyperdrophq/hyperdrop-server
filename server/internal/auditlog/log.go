@@ -88,6 +88,7 @@ type Log struct {
 	o      Options
 	now    func() time.Time
 	manual bool // the writer runs only when asked (tests)
+	began  sync.Once
 
 	// switchMu serializes Start, TurnOn, TurnOff and Close.
 	switchMu sync.Mutex
@@ -187,14 +188,27 @@ var errClosed = errors.New("the audit log is closed")
 // file says.
 func New(o Options) *Log { return newLog(o, false) }
 
+// NewIdle is New with the writer started by the log's first command (Start,
+// TurnOn, a read of the file, Close), so a log that is never used holds no
+// goroutine and no tickers.
+func NewIdle(o Options) *Log { return build(o, false) }
+
 func newLog(o Options, manual bool) *Log {
+	l := build(o, manual)
+	l.begin()
+	return l
+}
+
+func build(o Options, manual bool) *Log {
 	l := &Log{o: o, now: o.Now, manual: manual, cmds: make(chan command), exited: make(chan struct{})}
 	if l.now == nil {
 		l.now = time.Now
 	}
-	go l.run()
 	return l
 }
+
+// begin starts the writer, once.
+func (l *Log) begin() { l.began.Do(func() { go l.run() }) }
 
 func (l *Log) logf(format string, args ...any) {
 	if l.o.Logf != nil {
@@ -500,8 +514,10 @@ func (l *Log) Close() {
 	_ = l.send(command{fn: l.closeW, reply: make(chan error, 1), stop: true}) // closed already: nothing left to do
 }
 
-// flushNow runs one writer cycle and waits for it (tests).
-func (l *Log) flushNow() {
+// FlushNow runs one writer cycle, access queue included, and waits for it:
+// what is queued is in the file when it returns. Tests use it in place of
+// waiting for the flush tickers.
+func (l *Log) FlushNow() {
 	_ = l.do(func() error { l.cycle(true); return nil }) // closed: nothing to flush
 }
 
@@ -510,6 +526,7 @@ func (l *Log) do(fn func() error) error {
 }
 
 func (l *Log) send(c command) error {
+	l.begin()
 	select {
 	case l.cmds <- c:
 	case <-l.exited:

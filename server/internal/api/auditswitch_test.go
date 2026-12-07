@@ -34,6 +34,7 @@ func auditSettingsDoc(t *testing.T, h http.Handler) map[string]any {
 }
 
 func TestAuditLogIsOffByDefault(t *testing.T) {
+	t.Parallel()
 	f := newAuditFixture(t)
 	createShare(t, f.h, "x")
 	doc := auditSettingsDoc(t, f.h)
@@ -51,6 +52,7 @@ func TestAuditLogIsOffByDefault(t *testing.T) {
 }
 
 func TestTurningTheAuditLogOn(t *testing.T) {
+	t.Parallel()
 	// Without the step-up nothing moves and nothing is created.
 	f := newAuditFixture(t)
 	rec := doReqBare(t, f.h, "PATCH", "/api/server/settings", testToken, `{"auditLog":true}`)
@@ -105,6 +107,7 @@ func TestTurningTheAuditLogOn(t *testing.T) {
 }
 
 func TestTurningItOff(t *testing.T) {
+	t.Parallel()
 	f := newAuditFixture(t)
 	if rec := f.patchAudit(t, `{"auditLog":true}`, "", ""); rec.Code != http.StatusOK {
 		t.Fatalf("on: %d %s", rec.Code, rec.Body)
@@ -141,7 +144,7 @@ func TestTurningItOff(t *testing.T) {
 		f.hd.audit(req, auditlog.ActShareDeleted, auditWhat{})
 	}
 	f.hd.auditBy(auditlog.KindSystem, auditlog.ActAuditGap, auditWhat{})
-	time.Sleep(1500 * time.Millisecond) // past a security flush
+	f.log.FlushNow()
 	if after := f.entries(t); len(after) != len(got) {
 		t.Errorf("%d entries after off, want %d: %+v", len(after), len(got), after[len(got):])
 	}
@@ -151,6 +154,7 @@ func TestTurningItOff(t *testing.T) {
 }
 
 func TestRetention(t *testing.T) {
+	t.Parallel()
 	f := newAuditFixture(t)
 	for _, d := range []int{29, 3651} {
 		rec := doReq(t, f.h, "PATCH", "/api/server/settings", testToken, `{"auditRetentionDays":`+strconv.Itoa(d)+`}`)
@@ -239,6 +243,7 @@ func TestTheSwitchDoesNotHoldARequest(t *testing.T) {
 }
 
 func TestABrokenAuditFileStopsNothing(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name   string
 		break_ func(t *testing.T, path string)
@@ -364,6 +369,7 @@ func waitUntil(t *testing.T, what string, cond func() bool) {
 // The settings document never opens the audit file: an administrator's
 // status read answers while the file's writer is stalled.
 func TestTheSettingsReadNeverWaitsOnTheAuditFile(t *testing.T) {
+	t.Parallel()
 	f := newAuditFixture(t)
 	if rec := f.patchAudit(t, `{"auditLog":true}`, "", ""); rec.Code != http.StatusOK {
 		t.Fatalf("on: %d %s", rec.Code, rec.Body)

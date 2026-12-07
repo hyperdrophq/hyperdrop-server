@@ -320,6 +320,7 @@ func everyRow() []auditRow {
 }
 
 func TestOffLeavesNothing(t *testing.T) {
+	t.Parallel()
 	t.Run("access", func(t *testing.T) {
 		x := newAccessFix(t, false)
 		o := newObserver(false)
@@ -616,6 +617,7 @@ func notServerError(t *testing.T, what string, rec *httptest.ResponseRecorder) {
 }
 
 func TestNoSecretReachesAnEntry(t *testing.T) {
+	t.Parallel()
 	t.Run("access", func(t *testing.T) {
 		x := newAccessFix(t, true)
 		o := newObserver(true)
@@ -658,6 +660,7 @@ func TestNoSecretReachesAnEntry(t *testing.T) {
 // own cookie or ?pw=, so alice's grant cookie for a password share leaves
 // her at the link's password form, as a visitor with no entry.
 func TestAGrantCookieOpensNoFileLink(t *testing.T) {
+	t.Parallel()
 	x := newAccessFix(t, true)
 	for _, path := range []string{"/f/" + x.keys["pw"], "/f/" + x.keys["pw"] + "/download"} {
 		rec := x.get(t, path, "", x.pwGrantFile)
@@ -674,6 +677,7 @@ func TestAGrantCookieOpensNoFileLink(t *testing.T) {
 // Turning the log off while 50 visitors open files: no entry is stamped
 // after the switch's answer, and audit-off is the file's last entry.
 func TestTurningOffUnderLoad(t *testing.T) {
+	t.Parallel()
 	x := newAccessFix(t, false)
 	x.hd.auditLog.Close()
 	l := auditlog.New(auditlog.Options{Dir: x.dir})

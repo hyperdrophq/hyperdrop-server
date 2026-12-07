@@ -40,7 +40,7 @@ func (c *fakeClock) set(t time.Time) {
 }
 
 // harness is a Log on a fake clock and a fake volume, whose writer runs only
-// when the test calls flushNow, and whose every store write can be made to
+// when the test calls FlushNow, and whose every store write can be made to
 // fail (fail) or to do something first (hook).
 type harness struct {
 	l           *Log
@@ -186,7 +186,7 @@ func TestOffStoresNothing(t *testing.T) {
 	if s, a := queued(h.l); s+a != 0 {
 		t.Fatalf("an off log queued %d entries", s+a)
 	}
-	h.l.flushNow()
+	h.l.FlushNow()
 	h.l.Close()
 	empty := func() {
 		t.Helper()
@@ -319,7 +319,7 @@ func TestTurnOffHasAnExactEdge(t *testing.T) {
 	empty("after a late Append")
 	// A new recording writes nothing accepted before it.
 	mustDo(t, h.l.TurnOn(auditOn()))
-	h.l.flushNow()
+	h.l.FlushNow()
 	h.l.Close()
 	es = readAll(t, dir)
 	var ons []int
@@ -413,7 +413,7 @@ func TestAnAppendInFlightAcrossTurnOffIsDropped(t *testing.T) {
 		t.Fatalf("an Append that reached the queue after TurnOff: queued %d, counted %d", kept, counted)
 	}
 	mustDo(t, h.l.TurnOn(auditOn()))
-	h.l.flushNow()
+	h.l.FlushNow()
 	h.l.Close()
 	es := readAll(t, dir)
 	if !slices.Equal(actions(es), []string{ActAuditOn, ActAuditOff, ActAuditOn}) {
@@ -429,7 +429,7 @@ func TestQueuesKeepTheirCapacity(t *testing.T) {
 			h.l.Append(sec(i))
 			h.l.Append(acc(i))
 		}
-		h.l.flushNow()
+		h.l.FlushNow()
 	}
 	h.l.Append(sec(0))
 	h.l.Append(acc(0))
@@ -473,7 +473,7 @@ func TestTurnOffDiscardsWhenTheFlushFails(t *testing.T) {
 	// gap, then the audit-off, and nothing of what they held.
 	h.fail.Store(false)
 	h.clock.add(time.Second)
-	h.l.flushNow()
+	h.l.FlushNow()
 	h.l.Close()
 	es := readAll(t, dir)
 	if !slices.Equal(actions(es), []string{ActAuditOn, ActAuditGap, ActAuditOff}) {
@@ -501,7 +501,7 @@ func TestQueueBounds(t *testing.T) {
 		if kept != SecurityQueue || dropped != 904 {
 			t.Fatalf("kept %d, counted %d", kept, dropped)
 		}
-		h.l.flushNow()
+		h.l.FlushNow()
 		es := readAll(t, dir)[1:]
 		if g := gapOf(t, es[0]); g.Dropped != 904 {
 			t.Fatalf("gap %+v", g)
@@ -582,7 +582,7 @@ func TestGapsAreOnTheRecord(t *testing.T) {
 	dir := t.TempDir()
 	h := newHarness(t, dir, t0)
 	mustDo(t, h.l.Start(true, KindOperator))
-	h.l.flushNow()
+	h.l.FlushNow()
 	after := func() []Entry {
 		es := readAll(t, dir)
 		return es
@@ -597,7 +597,7 @@ func TestGapsAreOnTheRecord(t *testing.T) {
 		h.clock.add(time.Second)
 		h.l.Append(sec(5000 + i))
 	}
-	h.l.flushNow()
+	h.l.FlushNow()
 	es := after()[seen:]
 	g := gapOf(t, es[0])
 	if g.Dropped != 3 || !g.From.Equal(t0.Add(time.Second)) || !g.To.Equal(t0.Add(3*time.Second)) {
@@ -612,9 +612,9 @@ func TestGapsAreOnTheRecord(t *testing.T) {
 	h.fail.Store(true)
 	h.l.Append(sec(1))
 	h.l.Append(acc(2))
-	h.l.flushNow()
+	h.l.FlushNow()
 	h.fail.Store(false)
-	h.l.flushNow()
+	h.l.FlushNow()
 	es = after()[seen:]
 	if !slices.Equal(targets(es), []string{"1", "2"}) {
 		t.Fatalf("after a failed flush: %v %v", actions(es), targets(es))
@@ -626,12 +626,12 @@ func TestGapsAreOnTheRecord(t *testing.T) {
 	h.fail.Store(true)
 	h.l.Append(sec(10))
 	h.l.Append(sec(11))
-	h.l.flushNow()
+	h.l.FlushNow()
 	for i := range SecurityQueue - 1 {
 		h.l.Append(sec(100 + i))
 	}
 	h.fail.Store(false)
-	h.l.flushNow()
+	h.l.FlushNow()
 	es = after()[seen:]
 	if g := gapOf(t, es[0]); g.Dropped != 1 {
 		t.Fatalf("gap %+v", g)
@@ -686,10 +686,10 @@ func TestAClockStepBack(t *testing.T) {
 		t.Fatalf("heartbeat %s, want %d", v, back.UnixNano())
 	}
 	h2.l.Append(sec(1))
-	h2.l.flushNow()
+	h2.l.FlushNow()
 	// The clock steps back again while running: the heartbeat follows it.
 	h2.clock.set(t0.Add(-2 * time.Hour))
-	h2.l.flushNow()
+	h2.l.FlushNow()
 	if v := readState(t, dir, keyHeartbeat); v != strconv.FormatInt(t0.Add(-2*time.Hour).UnixNano(), 10) {
 		t.Fatalf("heartbeat %s after a second step back", v)
 	}
@@ -700,7 +700,7 @@ func TestAClockStepBack(t *testing.T) {
 	h2.l.Append(sec(2))
 	h2.clock.add(-time.Hour)
 	h2.l.Append(sec(3))
-	h2.l.flushNow()
+	h2.l.FlushNow()
 	h2.l.Append(sec(4))
 	h2.l.Close()
 	es := readAll(t, dir)
@@ -727,11 +727,11 @@ func TestDiskPressure(t *testing.T) {
 	dir := t.TempDir()
 	h := newHarness(t, dir, t0)
 	mustDo(t, h.l.Start(true, KindOperator))
-	h.l.flushNow()
+	h.l.FlushNow()
 	seen := len(readAll(t, dir))
 	// 500 MiB free of 100 GiB is under 512 MiB.
 	h.free.Store(500 << 20)
-	h.l.flushNow()
+	h.l.FlushNow()
 	for i := range 10 {
 		h.l.Append(acc(i))
 	}
@@ -751,12 +751,12 @@ func TestDiskPressure(t *testing.T) {
 	}
 	h.clock.add(time.Minute)
 	h.free.Store(50 << 30)
-	h.l.flushNow()
+	h.l.FlushNow()
 	if s := h.l.State(); s != "" {
 		t.Fatalf("state %q after resuming", s)
 	}
 	h.l.Append(sec(1))
-	h.l.flushNow()
+	h.l.FlushNow()
 	es := readAll(t, dir)[seen:]
 	if len(es) != 2 || es[1].Target != "1" {
 		t.Fatalf("after resuming: %v %v", actions(es), targets(es))
@@ -784,7 +784,7 @@ func TestDiskPressure(t *testing.T) {
 			mustDo(t, h.l.Start(true, KindOperator))
 			h.total.Store(c.total)
 			h.free.Store(c.free)
-			h.l.flushNow()
+			h.l.FlushNow()
 			h.l.mu.Lock()
 			p := h.l.paused
 			h.l.mu.Unlock()
@@ -801,9 +801,9 @@ func TestFailingAfterTenMinutes(t *testing.T) {
 	mustDo(t, h.l.Start(true, KindOperator))
 	h.fail.Store(true)
 	h.l.Append(sec(1))
-	h.l.flushNow()
+	h.l.FlushNow()
 	h.clock.add(9 * time.Minute)
-	h.l.flushNow()
+	h.l.FlushNow()
 	if s := h.l.State(); s != "" {
 		t.Fatalf("state %q after 9 minutes", s)
 	}
@@ -812,7 +812,7 @@ func TestFailingAfterTenMinutes(t *testing.T) {
 		t.Fatalf("state %q after 10 minutes", s)
 	}
 	h.fail.Store(false)
-	h.l.flushNow()
+	h.l.FlushNow()
 	if s := h.l.State(); s != "" {
 		t.Fatalf("state %q after a good flush", s)
 	}
@@ -838,7 +838,7 @@ func TestAStalledFileDelaysNothing(t *testing.T) {
 	h.l.Append(sec(0))
 	flushed := make(chan struct{})
 	go func() {
-		h.l.flushNow()
+		h.l.FlushNow()
 		close(flushed)
 	}()
 	released := false
@@ -903,11 +903,11 @@ func TestHourlyPrune(t *testing.T) {
 	h := newHarness(t, dir, t0)
 	h.days.Store(30)
 	mustDo(t, h.l.Start(true, KindOperator))
-	h.l.flushNow()
+	h.l.FlushNow()
 	if !slices.Equal(h.pruned, []int{PruneBatch}) {
 		t.Fatalf("pruned %v", h.pruned)
 	}
-	h.l.flushNow()
+	h.l.FlushNow()
 	if !slices.Equal(h.pruned, []int{PruneBatch, 5}) {
 		t.Fatalf("pruned %v", h.pruned)
 	}
@@ -922,12 +922,12 @@ func TestHourlyPrune(t *testing.T) {
 	// The next pass comes an hour after the last.
 	mustDo(t, h.l.do(func() error { return h.l.store.Append(old[:7]) }))
 	h.clock.add(30 * time.Minute)
-	h.l.flushNow()
+	h.l.FlushNow()
 	if len(h.pruned) != 2 {
 		t.Fatalf("pruned %v within the hour", h.pruned)
 	}
 	h.clock.add(30 * time.Minute)
-	h.l.flushNow()
+	h.l.FlushNow()
 	if !slices.Equal(h.pruned, []int{PruneBatch, 5, 7}) {
 		t.Fatalf("pruned %v an hour later", h.pruned)
 	}
@@ -1017,10 +1017,10 @@ func TestStatsFollowTheWriter(t *testing.T) {
 	want("turned on")
 	h.l.Append(sec(1))
 	h.l.Append(acc(2))
-	h.l.flushNow()
+	h.l.FlushNow()
 	want("written")
 	h.clock.add(time.Hour)
-	h.l.flushNow()
+	h.l.FlushNow()
 	want("pruned")
 	if n, _, _ := h.l.Stats(); n != 4 {
 		t.Fatalf("after the prune Stats counts %d, want 4", n)
@@ -1079,7 +1079,7 @@ func TestAFileWithoutItsCountIsCountedByTheWriter(t *testing.T) {
 	if n, _, _ := h.l.Stats(); n != 0 {
 		t.Fatalf("Stats after Start = %d, want 0 until the writer counts", n)
 	}
-	h.l.flushNow()
+	h.l.FlushNow()
 	if n, _, _ := h.l.Stats(); n != 3 {
 		t.Fatalf("Stats after the first cycle = %d, want 3", n)
 	}
@@ -1087,7 +1087,7 @@ func TestAFileWithoutItsCountIsCountedByTheWriter(t *testing.T) {
 		t.Fatalf("the count row reads %q after the writer counted, want 3", v)
 	}
 	h.l.Append(sec(4))
-	h.l.flushNow()
+	h.l.FlushNow()
 	if n, _, _ := h.l.Stats(); n != 4 || readState(t, dir, keyEntries) != "4" {
 		t.Fatalf("after a write Stats = %d and the row %q, want 4", n, readState(t, dir, keyEntries))
 	}
@@ -1101,7 +1101,7 @@ func TestAFailedCloseIsAGapAtTheNextStart(t *testing.T) {
 			dir := t.TempDir()
 			h := newHarness(t, dir, t0)
 			mustDo(t, h.l.Start(true, KindOperator))
-			h.l.flushNow()
+			h.l.FlushNow()
 			h.clock.add(10 * time.Second)
 			h.l.Append(sec(1))
 			h.l.Append(acc(2))
@@ -1180,7 +1180,7 @@ func TestSettledOnlyOnceTheLogHasWritten(t *testing.T) {
 		t.Fatal("a log that is on and has not written is settled")
 	}
 	h.fail.Store(false)
-	h.l.flushNow()
+	h.l.FlushNow()
 	if !h.l.Settled() {
 		t.Fatal("a log that has written is not settled")
 	}

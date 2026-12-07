@@ -84,9 +84,11 @@ func (f auditFixture) fileExists(t *testing.T) bool {
 	return err == nil
 }
 
-// entries answers every entry in the file, oldest first.
+// entries answers every entry in the file, oldest first, once the writer has
+// flushed what is queued.
 func (f auditFixture) entries(t *testing.T) []auditlog.Entry {
 	t.Helper()
+	f.log.FlushNow()
 	s, err := f.log.Reader()
 	if err != nil {
 		t.Fatal(err)
@@ -105,12 +107,13 @@ func (f auditFixture) entries(t *testing.T) []auditlog.Entry {
 	return got
 }
 
-// waitFor answers the entries once one has action, failing after 10 s: the
-// writer flushes its security queue every second.
+// waitFor answers the entries once one has action, failing after 10 s. Each
+// pass flushes the writer's queues, so the answer never waits for a ticker.
 func (f auditFixture) waitFor(t *testing.T, action string) []auditlog.Entry {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for {
+		f.log.FlushNow()
 		got := f.entries(t)
 		for _, e := range got {
 			if e.Action == action {
@@ -120,7 +123,7 @@ func (f auditFixture) waitFor(t *testing.T, action string) []auditlog.Entry {
 		if time.Now().After(deadline) {
 			t.Fatalf("no %s entry within 10 s; the file holds %+v", action, got)
 		}
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
@@ -150,6 +153,7 @@ func signedIn(req *http.Request, name, kind string) *http.Request {
 }
 
 func TestAuditFillsTheRequestsFields(t *testing.T) {
+	t.Parallel()
 	f := newAuditFixture(t)
 	share := &shareView{Share: metadb.Share{ID: "AbCdEfGhIjKlMnOp", Name: "Quarterly"}}
 	file := &fileView{File: metadb.File{Path: "q1/report.pdf", Slug: "0f8fad5b-d9cb-469f-a165-70867728950e"}}
@@ -232,6 +236,7 @@ func TestAuditFillsTheRequestsFields(t *testing.T) {
 }
 
 func TestAuditIsNothingWhenOff(t *testing.T) {
+	t.Parallel()
 	f := newAuditFixture(t)
 	built := 0
 	f.hd.auditBuilt = func() { built++ }
@@ -312,6 +317,7 @@ func wantReader(t *testing.T, what string, got reader, o gateOutcome, want reade
 }
 
 func TestReaderOf(t *testing.T) {
+	t.Parallel()
 	// A share whose links are off, shared with alice.
 	g := newGrantFix(t, "", true)
 	auditOn(t, g.hd)
@@ -530,6 +536,7 @@ func (x transferFix) serve(addr, visitor, method string, who reader, edit func(*
 }
 
 func TestTheTransferRule(t *testing.T) {
+	t.Parallel()
 	x := newTransferFix(t)
 	visitor := reader{Kind: auditlog.KindVisitor, Via: auditlog.ViaLink}
 	if n := x.send("192.0.2.1:1", "", "", visitor); n != 1 {
@@ -667,6 +674,7 @@ func visitorCookieN(n int) string {
 }
 
 func TestTheTransferRuleBoundsTheVisitorsOfOneAddress(t *testing.T) {
+	t.Parallel()
 	x := newTransferFix(t)
 	visitor := reader{Kind: auditlog.KindVisitor, Via: auditlog.ViaLink}
 
@@ -745,6 +753,7 @@ func TestTheTransferRuleBoundsTheVisitorsOfOneAddress(t *testing.T) {
 // The zip parses Range and If-Range its own way; its answer decides: any
 // answer that sends its bytes, whole or a range, is the transfer.
 func TestAZipAnswerDecidesTheEntry(t *testing.T) {
+	t.Parallel()
 	g := newGrantFix(t, "", false)
 	auditOn(t, g.hd)
 	n := 0

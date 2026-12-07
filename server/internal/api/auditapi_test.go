@@ -107,6 +107,7 @@ func auditSeqs(t *testing.T, rec *httptest.ResponseRecorder) ([]int64, int64) {
 }
 
 func TestAuditList(t *testing.T) {
+	t.Parallel()
 	f := seededAuditFixture(t)
 	want := func(query string, seqs []int64, next int64) {
 		t.Helper()
@@ -170,6 +171,7 @@ func TestAuditList(t *testing.T) {
 // The list, the CSV and the JSON Lines write the same at, to the
 // nanosecond.
 func TestAuditAtIsOneFormat(t *testing.T) {
+	t.Parallel()
 	f := seededAuditFixture(t)
 	const want = "2026-11-01T06:00:00.123456789Z"
 	var list struct {
@@ -260,6 +262,7 @@ func wantExportHeaders(t *testing.T, rec *httptest.ResponseRecorder, format stri
 }
 
 func TestAuditExport(t *testing.T) {
+	t.Parallel()
 	f := seededAuditFixture(t)
 	auditOn(t, f.hd)
 
@@ -320,6 +323,7 @@ func TestAuditExport(t *testing.T) {
 // free text: a value pasted into the actor, address or share filter never
 // reaches the file, and a share id the file names is kept.
 func TestAnExportKeepsNoFilterText(t *testing.T) {
+	t.Parallel()
 	f := seededAuditFixture(t)
 	auditOn(t, f.hd)
 	const pasted = "hdsecretPastedValue"
@@ -355,6 +359,7 @@ func TestAnExportKeepsNoFilterText(t *testing.T) {
 
 // One export runs at a time; a second is told to come back.
 func TestASecondExportWaits(t *testing.T) {
+	t.Parallel()
 	f := seededAuditFixture(t)
 	entered, release := make(chan struct{}), make(chan struct{})
 	f.hd.exportAudit = func(ctx context.Context, s *auditlog.Store, w io.Writer, format string, flt auditlog.Filter) (int64, error) {
@@ -388,6 +393,7 @@ func TestASecondExportWaits(t *testing.T) {
 // response, since a CSV cut at a page's end reads as whole; one that fails
 // before it answers an error.
 func TestAFailingExportIsCut(t *testing.T) {
+	t.Parallel()
 	f := seededAuditFixture(t)
 	broken := errors.New("the file broke")
 	// A first page large enough to leave the server, compressed or not.
@@ -440,6 +446,7 @@ func TestAFailingExportIsCut(t *testing.T) {
 }
 
 func TestReadingWithTheLogOff(t *testing.T) {
+	t.Parallel()
 	f := newAuditFixture(t)
 	if rec := listAudit(t, f.h, ""); rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"entries":[]}` {
 		t.Fatalf("the list with no file = %d %s, want 200 and no entries", rec.Code, rec.Body)
@@ -505,6 +512,7 @@ func ticketOf(t *testing.T, u string) string {
 }
 
 func TestAuditExportTicket(t *testing.T) {
+	t.Parallel()
 	f := newWebFixture(t, true)
 	seedAuditFile(t, f.dir, seededAudit())
 	auditOn(t, f.hd)
@@ -618,6 +626,7 @@ func (f webFixture) hdEntries(t *testing.T) []auditlog.Entry {
 }
 
 func TestAuditReadsNeedElevation(t *testing.T) {
+	t.Parallel()
 	f := newWebFixture(t, true)
 	seedAuditFile(t, f.dir, seededAudit())
 	session := f.signInAs(t, metadb.DefaultAdminName, testAdminPassword)
@@ -670,6 +679,7 @@ func TestAuditReadsNeedElevation(t *testing.T) {
 // A ticket minted before its account came to owe a second factor is
 // refused.
 func TestAnAuditTicketOfAnAccountOwingASecondFactor(t *testing.T) {
+	t.Parallel()
 	f := newWebFixture(t, true)
 	u := mintAuditTicket(t, f, elevatedAdmin(t, f), `{"format":"csv"}`)
 	clearSeededAdminTOTP(t, f.db)
@@ -712,6 +722,7 @@ func FuzzAuditQuery(f *testing.F) {
 // A HEAD of the export is refused before its ticket is looked up: the
 // ticket stays live, nothing streams and no audit-exported is written.
 func TestAuditExportRefusesHead(t *testing.T) {
+	t.Parallel()
 	f := newWebFixture(t, true)
 	seedAuditFile(t, f.dir, seededAudit())
 	auditOn(t, f.hd)

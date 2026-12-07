@@ -922,6 +922,7 @@ func (x *accessFix) wantAccess(t *testing.T, what string, got []auditlog.Entry, 
 }
 
 func TestEveryPathThatServesBytes(t *testing.T) {
+	t.Parallel()
 	x := newAccessFix(t, true)
 	for _, row := range accessRows {
 		x.next()
@@ -935,6 +936,7 @@ func TestEveryPathThatServesBytes(t *testing.T) {
 }
 
 func TestARefusalWritesNoAccessEntry(t *testing.T) {
+	t.Parallel()
 	x := newAccessFix(t, true)
 	const stranger = "Qx7mK2pR9v"
 	unknownKey := shareid.NewFileKey()
@@ -1024,6 +1026,7 @@ func results(es []auditlog.Entry) map[string]int {
 }
 
 func TestRefusalWritesAreBoundedAcrossAddresses(t *testing.T) {
+	t.Parallel()
 	wrong := url.Values{"password": {"MARK-wrong"}}.Encode()
 
 	// The share's lane refuses guesses from many addresses none of which is
@@ -1093,6 +1096,7 @@ func uploadShare(t *testing.T, x *accessFix, name string) string {
 }
 
 func TestNoEntryWithoutBytes(t *testing.T) {
+	t.Parallel()
 	x := newAccessFix(t, true)
 	view := x.path("view", "stored")
 	wantStatus(t, "HEAD", x.do(t, accessReq{method: "HEAD", host: hopFile, target: view}), 200)
@@ -1123,6 +1127,7 @@ func TestNoEntryWithoutBytes(t *testing.T) {
 }
 
 func TestTheZipEntryIsWrittenAtItsFirstByte(t *testing.T) {
+	t.Parallel()
 	x := newAccessFix(t, true)
 	waiting := createInbox(t, x.h, `{"name":"Waiting","files":[{"path":"p.txt","size":5}]}`)
 	x.next()
@@ -1154,6 +1159,7 @@ func TestTheZipEntryIsWrittenAtItsFirstByte(t *testing.T) {
 // many ranges within auditTransferWindow are one entry, and a resume after
 // it is another.
 func TestARangedReadIsATransfer(t *testing.T) {
+	t.Parallel()
 	x := newAccessFix(t, true)
 	for _, c := range []struct {
 		what string
@@ -1204,6 +1210,7 @@ func TestARangedReadIsATransfer(t *testing.T) {
 }
 
 func TestAGalleryWithoutTiles(t *testing.T) {
+	t.Parallel()
 	x := newAccessFix(t, true)
 	id := createInbox(t, x.h, `{"name":"Pictures"}`)
 	var slugs []string
@@ -1233,6 +1240,7 @@ func TestAGalleryWithoutTiles(t *testing.T) {
 }
 
 func TestEveryPublicRouteIsClassifiedForTheAuditLog(t *testing.T) {
+	t.Parallel()
 	driven := map[string]bool{}
 	drivenAs := map[[2]string]bool{}
 	known := map[string]bool{asOwner: true, asBearer: true, asTicket: true, asGrant: true,
@@ -1299,6 +1307,7 @@ func TestEveryPublicRouteIsClassifiedForTheAuditLog(t *testing.T) {
 // IPv6 address by its /64, so one host rotating through its /64 is one
 // reader, and an IPv4 address by itself.
 func TestACookielessReaderIsKeyedByItsSlash64(t *testing.T) {
+	t.Parallel()
 	x := newAccessFix(t, true)
 	get := func(addr string) {
 		t.Helper()

@@ -245,7 +245,7 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 	h.logins.oidcBases = oidcBasesOr(dep.OIDCBases)
 	h.auditLog = dep.Audit
 	if h.auditLog == nil {
-		h.auditLog = auditlog.New(auditlog.Options{Dir: b.FS.DataDir()})
+		h.auditLog = auditlog.NewIdle(auditlog.Options{Dir: b.FS.DataDir()})
 	}
 	h.auditSwitch = make(chan struct{}, 1)
 	h.recheckGap = recheckGap

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -290,9 +291,12 @@ type seededFactor struct {
 }
 
 // seededFactors holds each test's seeded admin factor, which enableTOTP
-// answers for testToken in place of enrolling again. Tests in this package
-// do not run in parallel.
-var seededFactors = map[testing.TB]seededFactor{}
+// answers for testToken in place of enrolling again. Parallel tests share the
+// map, so seededFactorsMu guards every access.
+var (
+	seededFactorsMu sync.Mutex
+	seededFactors   = map[testing.TB]seededFactor{}
+)
 
 // confirmSeededAdminTOTP enrols the seeded admin through the store, the way
 // every admin that uses the server has a second factor, and returns its
@@ -301,8 +305,14 @@ var seededFactors = map[testing.TB]seededFactor{}
 func confirmSeededAdminTOTP(t testing.TB, db *metadb.DB) (secret string) {
 	t.Helper()
 	secret, recovery := confirmTOTPInStore(t, db, metadb.DefaultAdminName)
+	seededFactorsMu.Lock()
 	seededFactors[t] = seededFactor{secret: secret, recovery: recovery}
-	t.Cleanup(func() { delete(seededFactors, t) })
+	seededFactorsMu.Unlock()
+	t.Cleanup(func() {
+		seededFactorsMu.Lock()
+		delete(seededFactors, t)
+		seededFactorsMu.Unlock()
+	})
 	return secret
 }
 
@@ -328,6 +338,8 @@ func confirmTOTPInStore(t testing.TB, db *metadb.DB, name string) (secret string
 // has no second factor.
 func seededAdminCode(t *testing.T) string {
 	t.Helper()
+	seededFactorsMu.Lock()
+	defer seededFactorsMu.Unlock()
 	f, ok := seededFactors[t]
 	if !ok {
 		return ""
@@ -358,5 +370,7 @@ func clearSeededAdminTOTP(t *testing.T, db *metadb.DB) {
 	if err := db.DisableTOTP(metadb.DefaultAdminName); err != nil {
 		t.Fatal(err)
 	}
+	seededFactorsMu.Lock()
 	delete(seededFactors, t)
+	seededFactorsMu.Unlock()
 }

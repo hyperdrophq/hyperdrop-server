@@ -719,6 +719,7 @@ func wantEntries(t *testing.T, group string, got []auditlog.Entry, want []entryW
 }
 
 func TestSecurityEntries(t *testing.T) {
+	t.Parallel()
 	for _, r := range securityRows {
 		t.Run(r.Name, func(t *testing.T) {
 			x := runRow(t, r, true)
@@ -741,6 +742,7 @@ func TestSecurityEntries(t *testing.T) {
 // passwords write one entry each until their block, and one for the block
 // however many tries follow, from however many addresses.
 func TestSecurityRefusalsAreBoundedAcrossAddresses(t *testing.T) {
+	t.Parallel()
 	x := newRowFix(t, true)
 	tries := func(what string, send func() *httptest.ResponseRecorder) (wrong int) {
 		t.Helper()
@@ -775,6 +777,7 @@ func TestSecurityRefusalsAreBoundedAcrossAddresses(t *testing.T) {
 
 // With the log off, no row builds an entry.
 func TestSecurityRowsBuildNothingWhenOff(t *testing.T) {
+	t.Parallel()
 	for _, r := range securityRows {
 		t.Run(r.Name, func(t *testing.T) {
 			x := newRowFix(t, false)

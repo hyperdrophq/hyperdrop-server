@@ -1216,12 +1216,22 @@ func runRows(t *testing.T, rows []auditRow) {
 	}
 }
 
-func TestAdminEntries(t *testing.T)     { runRows(t, adminRows) }
-func TestShareEntries(t *testing.T)     { runRows(t, shareRows) }
-func TestDirectoryEntries(t *testing.T) { runRows(t, directoryRows) }
+func TestAdminEntries(t *testing.T) {
+	t.Parallel()
+	runRows(t, adminRows)
+}
+func TestShareEntries(t *testing.T) {
+	t.Parallel()
+	runRows(t, shareRows)
+}
+func TestDirectoryEntries(t *testing.T) {
+	t.Parallel()
+	runRows(t, directoryRows)
+}
 
 // With the log off, no row builds an entry.
 func TestAdminShareDirectoryRowsBuildNothingWhenOff(t *testing.T) {
+	t.Parallel()
 	for _, rows := range [][]auditRow{adminRows, shareRows, directoryRows} {
 		for _, r := range rows {
 			t.Run(r.Name, func(t *testing.T) {
@@ -1243,6 +1253,7 @@ func TestAdminShareDirectoryRowsBuildNothingWhenOff(t *testing.T) {
 // A group synced keeps GroupSyncedNamesMax of its names, and its counts in
 // full.
 func TestAGroupSyncedKeepsFiftyNames(t *testing.T) {
+	t.Parallel()
 	x := newRowFix(t, true)
 	var added []string
 	for i := range 80 {
@@ -1262,6 +1273,7 @@ func TestAGroupSyncedKeepsFiftyNames(t *testing.T) {
 // A settings change sent with a marked password and code writes one entry
 // per changed field, and neither mark reaches the log's file.
 func TestASettingsChangeNeverRecordsTheStepUp(t *testing.T) {
+	t.Parallel()
 	x := newRowFix(t, true)
 	const password = "MARK-pw-Correct-Horse-9"
 	if _, _, err := x.f.db.CreateUser("marker", password, metadb.RoleAdmin, metadb.Settings{}); err != nil {
@@ -1313,6 +1325,7 @@ func TestASettingsChangeNeverRecordsTheStepUp(t *testing.T) {
 
 // A change its handler refuses with a 4xx writes no entry.
 func TestAFailedChangeWritesNothing(t *testing.T) {
+	t.Parallel()
 	x := newRowFix(t, true)
 	rowShare(t, x, "id", "Report", "")
 	newGroup(t, x, "Design")
@@ -1357,6 +1370,7 @@ func TestAFailedChangeWritesNothing(t *testing.T) {
 // A linked share's sources added and removed are entries of the owner's,
 // each naming the source.
 func TestSourceEntries(t *testing.T) {
+	t.Parallel()
 	vol := seedLinkedVolume(t)
 	roots, err := linked.NewRoots(nil, []string{vol}, nil)
 	if err != nil {
