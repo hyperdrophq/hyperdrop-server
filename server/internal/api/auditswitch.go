@@ -87,10 +87,6 @@ func SetAuditLogSwitch(db *metadb.DB, on bool, now time.Time) error {
 	return db.SetSetting(auditLogKey, strconv.FormatInt(now.UnixNano(), 10))
 }
 
-// AuditRetentionDays answers the audit log's retention in effect now, in
-// days (AuditRetentionAt).
-func AuditRetentionDays(db *metadb.DB) int { return AuditRetentionAt(db, time.Now()) }
-
 // AuditRetentionAt answers the audit log's retention in effect at now, in
 // days, the prune's retention: a lowered one only once its EraseFrom has
 // come, when it is applied (auditRetentionAt).
@@ -180,6 +176,7 @@ func (h *handler) auditSettings(out *serverSettingsOut) {
 		out.AuditRetentionDays = pending.Days
 		out.AuditRetentionEraseFrom = wireTime(pending.EraseFrom)
 		out.AuditRetentionChangedBy = pending.By
+		out.AuditRetentionInEffectDays = inEffect
 	}
 	out.AuditEntries, out.AuditBytes = entries, bytes
 }

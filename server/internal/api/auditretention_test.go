@@ -117,8 +117,9 @@ func TestAnotherLowerValueRestartsTheWait(t *testing.T) {
 	}
 }
 
-// A pending row is bound to the retention in effect it lowered: one written
-// beside it (the previous release sets the retention at once) overtakes it.
+// A pending row is bound to the retention in effect it lowered: once the
+// retention in effect is no longer its From, the row is dropped, and so is one
+// that cannot be read.
 func TestALoweringOvertakenByAnotherWriteIsDropped(t *testing.T) {
 	t.Parallel()
 	db := retentionDB(t)
@@ -209,7 +210,8 @@ func TestSettingsAnswerALoweringWhileItWaits(t *testing.T) {
 	}
 	doc := auditSettingsDoc(t, f.h)
 	at, err := time.Parse(time.RFC3339, doc["auditRetentionEraseFrom"].(string))
-	if err != nil || doc["auditRetentionDays"] != float64(30) || doc["auditRetentionChangedBy"] != metadb.DefaultAdminName {
+	if err != nil || doc["auditRetentionDays"] != float64(30) || doc["auditRetentionChangedBy"] != metadb.DefaultAdminName ||
+		doc["auditRetentionInEffectDays"] != float64(auditlog.RetentionDefault) {
 		t.Fatalf("pending: %v (%v)", doc, err)
 	}
 	if d := time.Until(at); d < auditlog.RetentionDelay-time.Minute || d > auditlog.RetentionDelay {
@@ -221,7 +223,8 @@ func TestSettingsAnswerALoweringWhileItWaits(t *testing.T) {
 	doc = auditSettingsDoc(t, f.h)
 	_, erase := doc["auditRetentionEraseFrom"]
 	_, by := doc["auditRetentionChangedBy"]
-	if doc["auditRetentionDays"] != float64(365) || erase || by {
+	_, inEffect := doc["auditRetentionInEffectDays"]
+	if doc["auditRetentionDays"] != float64(365) || erase || by || inEffect {
 		t.Fatalf("after keeping the retention in effect: %v", doc)
 	}
 }
@@ -287,5 +290,23 @@ func TestPushALoweredRetentionIsRecordedBeforeItIsSent(t *testing.T) {
 	r.hd.push.setState = r.hd.db.SetPushState
 	if sent := r.pass(); len(sent) != 1 {
 		t.Fatalf("once recorded, sent %d", len(sent))
+	}
+}
+
+// Two lowerings within one second are two changes: the second is told too.
+func TestPushTwoLoweringsInOneSecondAreBothTold(t *testing.T) {
+	r := domainChangeRig(t)
+	at := time.Now().Truncate(time.Second)
+	if _, _, err := setAuditRetentionAt(r.hd.db, 60, metadb.DefaultAdminName, at); err != nil {
+		t.Fatal(err)
+	}
+	if tags := tagsOf(r, r.pass()); len(tags) != 1 || !tags["entry-b"] {
+		t.Fatalf("the first lowering went to %v", tags)
+	}
+	if _, _, err := setAuditRetentionAt(r.hd.db, 30, "root2", at.Add(500*time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	if tags := tagsOf(r, r.pass()); len(tags) != 1 || !tags["entry-a"] {
+		t.Fatalf("the second lowering, in the same second, went to %v", tags)
 	}
 }

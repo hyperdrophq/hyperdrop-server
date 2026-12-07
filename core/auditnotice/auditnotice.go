@@ -8,6 +8,8 @@
 package auditnotice
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"strconv"
 	"strings"
 	"time"
@@ -45,8 +47,9 @@ func For(state string) (Notice, bool) {
 }
 
 // RetentionNotice is what the other administrators are told while a lowered
-// retention waits to take effect. Key is stable per change, so a client posts
-// each one once; EraseFrom is when the lower retention takes effect and older
+// retention waits to take effect. Key is stable per change and differs between
+// changes, two made within one second included, so a client posts each one
+// once; EraseFrom is when the lower retention takes effect and older
 // entries are erased.
 type RetentionNotice struct {
 	Key       string    `json:"key"`
@@ -58,17 +61,25 @@ type RetentionNotice struct {
 // RetentionLowered words the notice for a retention of days that by chose and
 // that takes effect at eraseFrom. The day is eraseFrom's in its own location,
 // so the caller puts it in the reader's; it names no year, since eraseFrom is
-// at most a week away. A blank by is "An admin".
+// at most a week away. A blank by is "An admin". The key is
+// audit-retention:<eraseFrom unix seconds>:<days>:<8 hex of SHA-256(by)>.
 func RetentionLowered(by string, days int, eraseFrom time.Time) RetentionNotice {
 	who := strings.TrimSpace(by)
 	if who == "" {
 		who = "An admin"
 	}
 	return RetentionNotice{
-		Key:   "audit-retention:" + strconv.FormatInt(eraseFrom.Unix(), 10),
+		Key:   "audit-retention:" + strconv.FormatInt(eraseFrom.Unix(), 10) + ":" + strconv.Itoa(days) + ":" + byHash(by),
 		Title: "Audit log entries will be erased",
 		Body: who + " set the audit log to keep entries for " + strconv.Itoa(days) + " days. " +
 			"Older entries are erased on " + eraseFrom.Format("2 January") + " unless an admin changes it back.",
 		EraseFrom: eraseFrom,
 	}
+}
+
+// byHash is 8 hex characters of SHA-256(by): enough to tell two
+// administrators' changes in one second apart without naming either in a key.
+func byHash(by string) string {
+	sum := sha256.Sum256([]byte(by))
+	return hex.EncodeToString(sum[:4])
 }

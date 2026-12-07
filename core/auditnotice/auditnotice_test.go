@@ -38,7 +38,7 @@ func TestTheWordsOfALoweredRetention(t *testing.T) {
 			"Older entries are erased on 15 December unless an admin changes it back." {
 		t.Fatalf("words: %+v", n)
 	}
-	if n.Key != "audit-retention:"+strconv.FormatInt(at.Unix(), 10) || !n.EraseFrom.Equal(at) {
+	if !strings.HasPrefix(n.Key, "audit-retention:"+strconv.FormatInt(at.Unix(), 10)+":30:") || !n.EraseFrom.Equal(at) {
 		t.Fatalf("key %q, eraseFrom %v", n.Key, n.EraseFrom)
 	}
 	// The day is the one in the time's own location; the key is not.
@@ -56,5 +56,16 @@ func TestALoweredRetentionWithNoNameNamesAnAdmin(t *testing.T) {
 	if n.Body != "An admin set the audit log to keep entries for 90 days. "+
 		"Older entries are erased on 3 January unless an admin changes it back." {
 		t.Fatalf("body %q", n.Body)
+	}
+}
+
+func TestTwoLoweringsInOneSecondHaveTwoKeys(t *testing.T) {
+	at := time.Date(2026, 12, 15, 9, 30, 0, 0, time.UTC)
+	a, b, c := RetentionLowered("alice", 30, at), RetentionLowered("root2", 30, at), RetentionLowered("alice", 60, at)
+	if a.Key == b.Key || a.Key == c.Key || b.Key == c.Key {
+		t.Fatalf("keys %q %q %q", a.Key, b.Key, c.Key)
+	}
+	if again := RetentionLowered("alice", 30, at.Add(400*time.Millisecond)); again.Key != a.Key {
+		t.Fatalf("one change, two keys: %q %q", again.Key, a.Key)
 	}
 }

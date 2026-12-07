@@ -57,12 +57,15 @@ type serverSettingsOut struct {
 	AuditRetentionDays int   `json:"auditRetentionDays,omitempty"`
 	AuditEntries       int64 `json:"auditEntries,omitempty"`
 	AuditBytes         int64 `json:"auditBytes,omitempty"`
-	// AuditRetentionEraseFrom and AuditRetentionChangedBy are present only
-	// while a lowered retention waits to take effect: when it does, erasing
-	// the entries older than AuditRetentionDays (the retention chosen), and
-	// the username of the administrator who chose it.
-	AuditRetentionEraseFrom *time.Time `json:"auditRetentionEraseFrom,omitempty"`
-	AuditRetentionChangedBy string     `json:"auditRetentionChangedBy,omitempty"`
+	// AuditRetentionEraseFrom, AuditRetentionChangedBy and
+	// AuditRetentionInEffectDays are present only while a lowered retention
+	// waits to take effect: when it does, erasing the entries older than
+	// AuditRetentionDays (the retention chosen), the username of the
+	// administrator who chose it, and the retention that keeps entries until
+	// then.
+	AuditRetentionEraseFrom    *time.Time `json:"auditRetentionEraseFrom,omitempty"`
+	AuditRetentionChangedBy    string     `json:"auditRetentionChangedBy,omitempty"`
+	AuditRetentionInEffectDays int        `json:"auditRetentionInEffectDays,omitempty"`
 	// AuditState is paused or failing once the log, on, has not been
 	// recording for auditlog.FailingAfter; absent otherwise.
 	AuditState string `json:"auditState,omitempty"`
