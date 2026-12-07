@@ -8,12 +8,6 @@ import (
 	"hyperdrop/core/compatwindow"
 )
 
-// ParseMajorMinor extracts MAJOR.MINOR from "MAJOR.MINOR[.PATCH]"
-// (compatverdict.MajorMinor, the one reader every client's window shares).
-func ParseMajorMinor(v string) (major, minor int, ok bool) {
-	return compatverdict.MajorMinor(v)
-}
-
 // VersionMismatchHelp is the page every refusal outside the window links:
 // how to update each side, and how to install and hold an older client.
 const VersionMismatchHelp = "https://gethyperdrop.com/docs/updates/#version-mismatch"
@@ -59,7 +53,7 @@ func (c *Client) CheckCompat(ctx context.Context) (Compat, error) {
 		return Compat{}, err
 	}
 	v := h.Version
-	if _, _, ok := ParseMajorMinor(v); !ok {
+	if _, _, ok := compatverdict.MajorMinor(v); !ok {
 		return Compat{}, notHyperDrop{fmt.Errorf("unexpected server version %q", v)}
 	}
 	compat := Compat{Code: compatverdict.CompatVerdict(v, compatwindow.Contract, compatwindow.OldestServer), ServerID: h.ServerID}

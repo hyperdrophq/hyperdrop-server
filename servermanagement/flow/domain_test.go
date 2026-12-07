@@ -22,7 +22,7 @@ func TestUsableDomain(t *testing.T) {
 	}
 }
 
-// The CLI's username rule (core/accountrule.ValidUsername), mirrored.
+// The server's username rule, which flow takes from core/accountrule.
 func TestValidUsername(t *testing.T) {
 	for _, n := range []string{"admin", "ops", "a.b", "a_b", "a-b", "user.name_1-2", "abc", "0123456789abcdefghijklmnopqrstuv"} {
 		if !ValidUsername(n) {

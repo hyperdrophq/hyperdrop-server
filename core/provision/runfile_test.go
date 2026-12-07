@@ -21,8 +21,15 @@ func TestTheRunFileRemovesItselfBeforeTheProvisionerStarts(t *testing.T) {
 			dir := t.TempDir()
 			script := runScript(Request{Host: "203.0.113.9", AdminPassword: "s3cr3t-pw", User: user})
 			script = strings.ReplaceAll(script, RemoteDir, dir)
-			// The test has no sudo; the root shell is this one.
+			// The test has no sudo; the root shell is this one. A run file
+			// that reached root another way would run the real sudo here.
+			if user != "root" && !strings.Contains(script, "sudo -n sh -c") {
+				t.Fatalf("the %s run file has no sudo -n sh -c to stand in for", user)
+			}
 			script = strings.ReplaceAll(script, "sudo -n sh -c", "sh -c")
+			if strings.Contains(script, "sudo") {
+				t.Fatalf("the %s run file still calls sudo:\n%s", user, script)
+			}
 			run := filepath.Join(dir, filepath.Base(RemoteRunPath))
 			if err := os.WriteFile(run, []byte(script), 0o600); err != nil {
 				t.Fatal(err)

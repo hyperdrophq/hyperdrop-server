@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -84,4 +85,46 @@ func TestTheBuildScriptRefusesAnUnknownTarget(t *testing.T) {
 	if len(left) != 0 {
 		t.Fatalf("a refused run built %d files before it refused", len(left))
 	}
+}
+
+// The Windows and Linux programs open the wizard in a window:
+// build-program.sh builds them without the nowebview tag, which would leave
+// only the browser.
+func TestTheStandaloneProgramsAreWindowed(t *testing.T) {
+	script, err := os.ReadFile("build-program.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(script), "nowebview") {
+		t.Fatal("build-program.sh builds with -tags nowebview, which never opens a window")
+	}
+}
+
+// scriptLists checks that re finds wantLists lists in file, each in one of
+// its groups, and that every one, its words separated by spaces or ", ", is
+// ProgramKeys in order.
+func scriptLists(t *testing.T, file string, re *regexp.Regexp, wantLists int) {
+	t.Helper()
+	b, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := re.FindAllStringSubmatch(string(b), -1)
+	if len(found) != wantLists {
+		t.Fatalf("%s: %d lists of the programs, want %d", file, len(found), wantLists)
+	}
+	want := strings.Join(ProgramKeys, " ")
+	for _, m := range found {
+		if got := strings.ReplaceAll(strings.Join(m[1:], ""), ", ", " "); got != want {
+			t.Errorf("%s names %q, ProgramKeys are %q", file, got, want)
+		}
+	}
+}
+
+// The scripts anyone with the source runs name the seven programs as
+// ProgramKeys does: build-program.sh's default and its refusal, and
+// verify-release.sh's list and its refusal.
+func TestThePublicScriptsNameEveryProgram(t *testing.T) {
+	scriptLists(t, "build-program.sh", regexp.MustCompile(`set -- (windows-amd64[a-z0-9 -]*)\n|unknown target \$target \(([^)]*)\)`), 2)
+	scriptLists(t, "verify-release.sh", regexp.MustCompile(`\nall="([^"]*)"|unknown target \$target \(([^)]*)\)`), 2)
 }

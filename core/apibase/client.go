@@ -26,19 +26,15 @@ type Client struct {
 	BaseURL *url.URL
 	Token   string
 	HTTP    *http.Client
-	// CallTimeout bounds each small JSON control call (create, list, delete,
-	// health, resume-state, …) so a black-holed connection fails in seconds,
-	// not minutes (0 = the 20 s default). Upload PUTs are exempt — they are
-	// unbounded by design and guarded by the stall watchdog instead.
+	// CallTimeout bounds each call Do makes, so a black-holed connection
+	// fails in seconds, not minutes (0 = the 20 s default). A call meant to
+	// last longer passes its own deadline to DoTimeout.
 	CallTimeout time.Duration
 	// DNSPublicLookup overrides the public resolver the DNS-stale fallback
 	// asks when the SYSTEM resolver says the server's hostname does not
 	// exist (see dnsfallback.go). Nil means the built-in public resolvers;
 	// tests inject it. Ignored when HTTP is set.
 	DNSPublicLookup func(ctx context.Context, host string) ([]string, error)
-	// ViaLocalPath is set by the registry when HTTP is the LAN-shortcut client,
-	// so a caller reporting a measurement can name the route it went over.
-	ViaLocalPath bool
 
 	healthOnce sync.Once
 	healthVal  HealthInfo
@@ -230,7 +226,7 @@ func sameOrigin(a, b *url.URL) bool {
 
 // DNSStaleHost reports the hostname the DNS-stale fallback healed during
 // this process's requests to this origin, "" when the system resolver worked (or a custom
-// HTTP client is in use). Status surfaces it so the user learns why the name
+// HTTP client is in use). A caller shows it so the user learns why the name
 // briefly needed a public resolver.
 func (c *Client) DNSStaleHost() string {
 	if c.dnsDialer == nil {
@@ -316,9 +312,9 @@ func (c *Client) Do(ctx context.Context, method, escapedPath string, authorized 
 	return c.DoTimeout(ctx, c.CallTimeoutOrDefault(), method, escapedPath, authorized, jsonBody, out)
 }
 
-// DoTimeout is Do with an explicit deadline, for the one call that is SUPPOSED
-// to block for a long time (WatchShares' long poll). Everything else — the
-// bearer header, the body cap, status decoding — stays in one place.
+// DoTimeout is Do with an explicit deadline, for a call meant to block for a
+// long time (a long poll). Everything else (the bearer header, the body cap,
+// status decoding) stays in one place.
 func (c *Client) DoTimeout(ctx context.Context, timeout time.Duration, method, escapedPath string,
 	authorized bool, jsonBody, out any) error {
 	return c.DoTapped(ctx, timeout, method, escapedPath, authorized, jsonBody, out, nil)
@@ -394,13 +390,10 @@ func CheckStatus(status int, body []byte) error {
 	_ = json.Unmarshal(body, &e)
 	switch {
 	case status == 401 && (e.Code != "" || e.Error != ""):
-		// Keep the server's words and code, and stay ErrUnauthorized via
-		// Unwrap so every existing errors.Is check still matches. Collapsing
-		// an uncoded-but-genuine 401 to the fixed token sentence told a user
-		// whose step-up PASSWORD was refused ("the current password is
-		// wrong", sent uncoded by the update and passwd routes) to re-run
-		// setup. Only a bodyless 401 (a proxy, a captive portal) falls
-		// through to the bare sentinel below.
+		// A 401 that carries the server's words keeps them and its code (a
+		// refused step-up password is one, sent uncoded) and unwraps to
+		// ErrUnauthorized. Only a bodyless 401 (a proxy, a captive portal)
+		// becomes the bare sentinel below.
 		return companyLoginErr(&HTTPError{Status: status, Message: e.Error, Code: e.Code, RetryAfter: e.RetryAfter,
 			Body: body, Genuine: e.Error != "", sentinel: ErrUnauthorized}, e.Reason)
 	case status == 401:

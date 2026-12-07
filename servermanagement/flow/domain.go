@@ -2,19 +2,16 @@ package flow
 
 import (
 	"net"
-	"regexp"
 	"strings"
+
+	"hyperdrop/core/accountrule"
 )
 
 const zone = "hyperdrop.link"
 
-var usernameRe = regexp.MustCompile(`^[a-z0-9._-]{3,32}$`)
-
-// ValidUsername is the server's account-name rule, the same as the CLI's
-// api.ValidUsername in core: 3 to 32 of lowercase a-z, 0-9, dot, dash and
-// underscore. Server Management cannot import core, so the rule is mirrored
-// here and its test lists the same cases.
-func ValidUsername(name string) bool { return usernameRe.MatchString(name) }
+// ValidUsername is the server's account-name rule (core/accountrule): 3 to
+// 32 of lowercase a-z, 0-9, dot, dash and underscore.
+func ValidUsername(name string) bool { return accountrule.ValidUsername(name) }
 
 // UsernameRule words the rule for the field's error.
 const UsernameRule = "3 to 32 characters: a-z, 0-9, dot, dash or underscore."

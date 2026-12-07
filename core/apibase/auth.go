@@ -170,12 +170,16 @@ func TOTPErr(err error) error {
 	return err
 }
 
-// CompanyLoginSentences words the refusals of a company login, and of
+// CompanyLoginSentence is this client's sentence for a company login's
+// refusal code, "" for a code it does not word.
+func CompanyLoginSentence(code string) string { return companyLoginSentences[code] }
+
+// companyLoginSentences words the refusals of a company login, and of
 // sharing with people and the Team settings, for a person. The server's own
 // words name its provider ("This account signs in with Slack."), and a
 // server may have a kind of login this client has never heard of, so every
 // sentence here says "company login" and reads right for any of them.
-var CompanyLoginSentences = map[string]string{
+var companyLoginSentences = map[string]string{
 	"provider-bound": "This account signs in with a company login.",
 	"not-a-member": "That account is not a member of the company this server is for. " +
 		"Sign in with your work account.",
@@ -203,7 +207,7 @@ var CompanyLoginSentences = map[string]string{
 // provider-not-ready one by what the server lacks to host the login. A
 // reason is an open string: one not listed reads as the server's own
 // message, which names it, and as the code's own sentence
-// (CompanyLoginSentences) when the server sent none.
+// (companyLoginSentences) when the server sent none.
 var reasonSentences = map[string]map[string]string{
 	"no-access": {
 		"not-picked":           "The server's owner has not given you access yet.",
@@ -221,7 +225,7 @@ var reasonSentences = map[string]map[string]string{
 }
 
 // CompanyLoginError is a company login's refusal worded by this client:
-// Error is the sentence (CompanyLoginSentences; reasonSentences when the
+// Error is the sentence (companyLoginSentences; reasonSentences when the
 // server names a reason this client words; the server's message when it
 // names one this client does not), Reason is the reason the server named
 // beside the code ("" for none), whatever it is, and the server's HTTPError
@@ -241,7 +245,7 @@ func (e *CompanyLoginError) Unwrap() error { return e.Err }
 // a company login's, and he itself otherwise. reason is the reason the
 // server's answer names beside the code, "" for none.
 func companyLoginErr(he *HTTPError, reason string) error {
-	sentence, ok := CompanyLoginSentences[he.Code]
+	sentence, ok := companyLoginSentences[he.Code]
 	if !ok {
 		return he
 	}
