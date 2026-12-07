@@ -696,7 +696,7 @@ func (h *handler) deleteProviderCredentials(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	defer h.logins.forget(id)
-	n, err := h.db.ClearProviderCredentials(id)
+	n, err := h.db.ClearProviderCredentials(id, time.Now())
 	if err != nil {
 		writeRefusal(w, err)
 		return

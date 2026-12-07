@@ -511,6 +511,25 @@ var adminRows = []auditRow{
 		},
 	},
 	{
+		Name:  "a company login's directory removed",
+		Group: auditlog.GroupAdmin,
+		Setup: func(t *testing.T, x *rowFix) {
+			freshLogin(t, x)
+			p, err := x.f.db.CreateLoginProvider("google", 0, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := x.f.db.SetDirectoryState(p.ID, metadb.DirectoryActive, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			x.vals["login"] = p.ID
+		},
+		Do: func(t *testing.T, x *rowFix) {
+			must(t, "directory", x.admin(t, "POST", providerPath(x.vals["login"], "/directory"), `{"active":false,`+stepUpOnly(t)+`}`), 200)
+		},
+		Want: []entryWant{adminDid(auditlog.ActLoginSetting, "Google Workspace", field("directory", "active", "none"))},
+	},
+	{
 		Name:  "a company login deleted",
 		Group: auditlog.GroupAdmin,
 		Do: func(t *testing.T, x *rowFix) {

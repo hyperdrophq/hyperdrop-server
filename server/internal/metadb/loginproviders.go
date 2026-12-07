@@ -73,6 +73,9 @@ type LoginProvider struct {
 	DefaultGroups []string
 	// Settings are the kind's own options.
 	Settings ProviderSettings
+	// DirectoryState is the login's directory: DirectoryConnecting,
+	// DirectoryActive, or "" for none (directory.go).
+	DirectoryState string
 }
 
 // ProviderSettings are a login's options, stored as JSON in
@@ -161,16 +164,16 @@ func (j pendingJSON) credentials() PendingCredentials {
 
 const providerCols = `id, kind, label, issuer, client_id, enterprise_id, auto_create, default_quota_bytes,
 	enabled, created_at, verified_at, client_secret_sealed IS NOT NULL, pending_credentials_sealed IS NOT NULL,
-	needs_redirect, unknown_since, redirect_url, match_done, default_groups, settings`
+	needs_redirect, unknown_since, redirect_url, match_done, default_groups, settings, directory_state`
 
 func scanProvider(row interface{ Scan(...any) error }) (LoginProvider, error) {
 	var p LoginProvider
-	var clientID, enterprise, redirect, verifiedRedirect, groups, settings sql.NullString
+	var clientID, enterprise, redirect, verifiedRedirect, groups, settings, directory sql.NullString
 	var auto, enabled, hasCreds, hasPending int
 	var created int64
 	var verified, unknown, matchDone sql.NullInt64
 	err := row.Scan(&p.ID, &p.Kind, &p.Label, &p.Issuer, &clientID, &enterprise, &auto, &p.DefaultQuotaBytes,
-		&enabled, &created, &verified, &hasCreds, &hasPending, &redirect, &unknown, &verifiedRedirect, &matchDone, &groups, &settings)
+		&enabled, &created, &verified, &hasCreds, &hasPending, &redirect, &unknown, &verifiedRedirect, &matchDone, &groups, &settings, &directory)
 	if err != nil {
 		return p, err
 	}
@@ -183,7 +186,7 @@ func scanProvider(row interface{ Scan(...any) error }) (LoginProvider, error) {
 		}
 	}
 	p.ClientID, p.EnterpriseID, p.NeedsRedirect = clientID.String, enterprise.String, redirect.String
-	p.RedirectURL, p.MatchDone = verifiedRedirect.String, matchDone.Int64 != 0
+	p.RedirectURL, p.MatchDone, p.DirectoryState = verifiedRedirect.String, matchDone.Int64 != 0, directory.String
 	p.AutoCreate, p.Enabled = auto != 0, enabled != 0
 	p.HasCredentials, p.HasPending = hasCreds != 0, hasPending != 0
 	p.CreatedAt = fromNS(created)
@@ -402,8 +405,10 @@ func signOutProviderOnly(tx *sql.Tx, id string) (int, error) {
 // credentials admit nobody until an administrator turns it on. It keeps the
 // tenants and enterprise id that record which workspace the bound
 // identities belong to, and signs out every provider-only account of the
-// provider (never an administrator), answering how many.
-func (db *DB) ClearProviderCredentials(id string) (signedOut int, err error) {
+// provider (never an administrator), answering how many. The login's
+// directory goes to none at now (setDirectoryStateTx), so the sign-ins it
+// leaves, an administrator's the login made, end on a schedule again.
+func (db *DB) ClearProviderCredentials(id string, now time.Time) (signedOut int, err error) {
 	err = db.write(func(tx *sql.Tx) error {
 		if _, err := loadProvider(tx, id); err != nil {
 			return err
@@ -411,10 +416,12 @@ func (db *DB) ClearProviderCredentials(id string) (signedOut int, err error) {
 		if signedOut, err = signOutProviderOnly(tx, id); err != nil {
 			return err
 		}
-		_, err = tx.Exec(`UPDATE login_providers SET client_id = NULL, client_secret_sealed = NULL,
+		if _, err = tx.Exec(`UPDATE login_providers SET client_id = NULL, client_secret_sealed = NULL,
 			roster_token_sealed = NULL, pending_credentials_sealed = NULL, verified_at = NULL, redirect_url = NULL,
-			needs_redirect = NULL, enabled = 0 WHERE id = ?`, id)
-		return err
+			needs_redirect = NULL, enabled = 0 WHERE id = ?`, id); err != nil {
+			return err
+		}
+		return setDirectoryStateTx(tx, id, "", now)
 	})
 	return signedOut, err
 }

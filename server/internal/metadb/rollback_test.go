@@ -1070,7 +1070,8 @@ func TestDropRetiredDropsTheUnreadHashIndex(t *testing.T) {
 
 // A volume holding company-login rows is served by the previous release: it
 // lists the accounts, refuses a password against a provider-only account's
-// hash, creates a share, and this tree reads every row back unchanged.
+// hash, serves a kept web session an active directory took the limits off,
+// creates a share, and this tree reads every row back unchanged.
 func TestThePreviousReleaseServesAVolumeWithLoginTables(t *testing.T) {
 	dir := t.TempDir()
 	db, err := Open(dir)
@@ -1108,11 +1109,33 @@ func TestThePreviousReleaseServesAVolumeWithLoginTables(t *testing.T) {
 			t.Fatalf("%s: %v", q, err)
 		}
 	}
+	// dora signs in with the okta login alone; her kept session is limited
+	// while the login's directory is connecting and unlimited again when it
+	// is active.
+	now := time.Now()
+	if _, _, err := db.CreateUser("dora", "pw-dora", RoleUser, Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	execRaw(t, db, `UPDATE users SET password_hash = '!provider' WHERE username = 'dora'`)
+	execRaw(t, db, `INSERT INTO user_identities (provider_id, subject, username, bound_at) VALUES ('p2', 'D1', 'dora', 1700000013)`)
+	session, err := db.MintWebSession("dora", "Web browser", true, now.Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range []string{DirectoryActive, DirectoryConnecting, DirectoryActive} {
+		if err := db.SetDirectoryState("p2", state, now.Add(-time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if tok := tokenNamedIn(t, mustUserRow(t, db, "dora"), WebSessionHash(session)); tok.Limited || tok.RenewAt != nil {
+		t.Fatalf("dora's session after the activation: limited %v, renewAt %v", tok.Limited, tok.RenewAt)
+	}
 	rows := func(db *DB) []string {
 		t.Helper()
 		var out []string
 		for _, q := range []string{
-			`SELECT quote(id)||quote(kind)||quote(label)||quote(issuer)||quote(client_id)||quote(client_secret_sealed)||quote(roster_token_sealed)||quote(enterprise_id)||quote(auto_create)||quote(default_quota_bytes)||quote(default_groups)||quote(enabled)||quote(created_at)||quote(verified_at)||quote(pending_credentials_sealed)||quote(redirect_url)||quote(needs_redirect)||quote(match_done)||quote(setup_link_hash)||quote(setup_link_expires_at)||quote(unknown_since)||quote(settings) FROM login_providers ORDER BY id`,
+			`SELECT quote(id)||quote(kind)||quote(label)||quote(issuer)||quote(client_id)||quote(client_secret_sealed)||quote(roster_token_sealed)||quote(enterprise_id)||quote(auto_create)||quote(default_quota_bytes)||quote(default_groups)||quote(enabled)||quote(created_at)||quote(verified_at)||quote(pending_credentials_sealed)||quote(redirect_url)||quote(needs_redirect)||quote(match_done)||quote(setup_link_hash)||quote(setup_link_expires_at)||quote(unknown_since)||quote(settings)||quote(directory_state) FROM login_providers ORDER BY id`,
+			`SELECT quote(username)||quote(kind)||quote(keep)||quote(limited) FROM tokens ORDER BY username, id`,
 			`SELECT quote(provider_id)||quote(tenant)||quote(label) FROM login_provider_tenants`,
 			`SELECT quote(provider_id)||quote(subject)||quote(username)||quote(email)||quote(display_name)||quote(bound_at)||quote(last_check_at)||quote(last_check) FROM user_identities`,
 			`SELECT quote(provider_id)||quote(subject)||quote(display_name)||quote(email)||quote(quota_bytes)||quote(picked_by)||quote(picked_at)||quote(messaged_at) FROM login_picks`,
@@ -1144,11 +1167,14 @@ func TestThePreviousReleaseServesAVolumeWithLoginTables(t *testing.T) {
 		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
 	}
 	users, err := prev.Users()
-	if err != nil || len(users) != 2 {
+	if err != nil || len(users) != 3 {
 		t.Fatalf("server %s lists %d accounts: %v", prevrelease.Version, len(users), err)
 	}
 	if _, err := prev.Authenticate("carol", "any password"); !errors.Is(err, prevrelease.ErrBadCredentials) {
 		t.Fatalf("server %s authenticates the provider-only account: %v", prevrelease.Version, err)
+	}
+	if u, _, err := prev.UserByWebSession(session, prevrelease.ClientInfo{}, now, true); err != nil || u.Username != "dora" {
+		t.Fatalf("server %s serves the session the directory unlimited = %q, %v", prevrelease.Version, u.Username, err)
 	}
 	if _, err := prev.CreateShare(prevrelease.CreateOptions{Name: "Notes", Owner: "alice",
 		Files: []prevrelease.PendingFile{{Path: "notes.txt", Size: 2}}}); err != nil {

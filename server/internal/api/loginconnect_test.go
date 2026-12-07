@@ -420,7 +420,7 @@ func TestAdminLinkWorksWhileTheLoginIsOff(t *testing.T) {
 	}
 	s.unbound(t, "dave")
 
-	if _, err := s.f.db.ClearProviderCredentials(s.id); err != nil {
+	if _, err := s.f.db.ClearProviderCredentials(s.id, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	seedUser(t, s.f.db, "carol")

@@ -190,8 +190,9 @@ func (need readiness) ready(p metadb.LoginProvider) bool {
 // (none), a directory is set up and filling (connecting), or it is the
 // authority on who is a member (active).
 const (
-	dirStateNone   = "none"
-	dirStateActive = "active"
+	dirStateNone       = "none"
+	dirStateConnecting = "connecting"
+	dirStateActive     = "active"
 )
 
 // directoryOut is a login's directory as the admin screens read it: the
@@ -201,14 +202,26 @@ type directoryOut struct {
 	State string `json:"state"`
 }
 
-// directoryOf answers the directory of the login p: a kind whose
-// credentials read the directory has an active one of its kind once they
-// are verified; every other login has none.
+// directoryOf answers the directory of the login p: the kind of directory
+// its kind can have, and its state. A kind whose credentials read the
+// directory has an active one once they are verified; any other login's
+// state is the one stored on it (metadb.LoginProvider.DirectoryState),
+// none when none is.
 func (h *handler) directoryOf(p metadb.LoginProvider) directoryOut {
-	if k, ok := kindOf(p.Kind); ok && k.rosterWithCredentials && needVerified.ready(p) {
+	k, ok := kindOf(p.Kind)
+	if !ok {
+		return directoryOut{Kind: dirNone, State: dirStateNone}
+	}
+	if k.rosterWithCredentials && needVerified.ready(p) {
 		return directoryOut{Kind: k.directory, State: dirStateActive}
 	}
-	return directoryOut{Kind: dirNone, State: dirStateNone}
+	switch p.DirectoryState {
+	case metadb.DirectoryActive:
+		return directoryOut{Kind: k.directory, State: dirStateActive}
+	case metadb.DirectoryConnecting:
+		return directoryOut{Kind: k.directory, State: dirStateConnecting}
+	}
+	return directoryOut{Kind: k.directory, State: dirStateNone}
 }
 
 // askDirectory reports whether the flow asks the directory roster, a

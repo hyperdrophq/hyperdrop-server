@@ -286,6 +286,7 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("DELETE /api/login-providers/{id}", h.admin(h.deleteLoginProvider))
 	mux.Handle("POST /api/login-providers/{id}/credentials", h.admin(h.postProviderCredentials))
 	mux.Handle("DELETE /api/login-providers/{id}/credentials", h.admin(h.deleteProviderCredentials))
+	mux.Handle("POST /api/login-providers/{id}/directory", h.admin(h.postLoginDirectory))
 	mux.Handle("POST /api/login-providers/{id}/test", h.admin(h.testLoginProvider))
 	mux.Handle("POST /api/login-providers/{id}/setup-link", h.admin(h.postSetupLink))
 	mux.Handle("GET /api/login-providers/{id}/members", h.admin(h.providerMembers))

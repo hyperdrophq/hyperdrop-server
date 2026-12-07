@@ -150,16 +150,16 @@ func noOIDCSecretIn(t *testing.T, what string, rec *httptest.ResponseRecorder) {
 func TestCreateEachKind(t *testing.T) {
 	s := newOIDCFixture(t, false)
 	for _, c := range []struct {
-		kind, name string
-		slack      bool
+		kind, name, directory string
+		slack                 bool
 	}{
-		{"slack", "Slack", true},
-		{"google", "Google Workspace", false},
-		{"microsoft", "Microsoft Entra ID", false},
-		{"okta", "Okta", false},
-		{"oidc", "", false},
-		{"keycloak", "", false},
-		{"authentik", "", false},
+		{"slack", "Slack", "pull", true},
+		{"google", "Google Workspace", "pull", false},
+		{"microsoft", "Microsoft Entra ID", "push", false},
+		{"okta", "Okta", "push", false},
+		{"oidc", "", "push", false},
+		{"keycloak", "", "push", false},
+		{"authentik", "", "push", false},
 	} {
 		rec := s.admin(t, "POST", "/api/login-providers", `{"kind":"`+c.kind+`","defaultQuotaBytes":0}`)
 		if rec.Code != http.StatusCreated {
@@ -189,8 +189,8 @@ func TestCreateEachKind(t *testing.T) {
 				t.Fatalf("%s: capabilities = %v, want %v", c.kind, p.Capabilities, want)
 			}
 		}
-		if p.Directory["kind"] != "none" || p.Directory["state"] != "none" {
-			t.Fatalf("%s: directory = %v, want none and none", c.kind, p.Directory)
+		if p.Directory["kind"] != c.directory || p.Directory["state"] != "none" {
+			t.Fatalf("%s: directory = %v, want %s and none", c.kind, p.Directory, c.directory)
 		}
 		base := "https://" + webAppHost + "/login/" + p.ID
 		if p.StartURL != base+"/start" || p.RedirectURL != base+"/callback" {

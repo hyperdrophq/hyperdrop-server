@@ -316,13 +316,15 @@ CREATE INDEX activity_spans_token_end ON activity_spans(token_id, end_at);
 -- Company login: providers, their tenants, bound identities, roster picks, daily sync runs and sign-in starts. ADDITIVE at stamp 1 (additive.go).
 -- login_picks.left_at is when the daily sync first found the picked person gone from the directory; NULL = not gone.
 -- groups.external_label, synced_at and sync_error describe the user group a group follows: its handle, its last good sync and the last sync's error.
+-- login_providers.directory_state is the login's directory: 'connecting' (set up and filling) or 'active' (the authority on who is a member); NULL = none (directory.go).
 CREATE TABLE login_providers (
   id TEXT PRIMARY KEY, kind TEXT NOT NULL, label TEXT NOT NULL, issuer TEXT NOT NULL,
   client_id TEXT, client_secret_sealed BLOB, roster_token_sealed BLOB, enterprise_id TEXT,
   auto_create INTEGER NOT NULL DEFAULT 0, default_quota_bytes INTEGER NOT NULL,
   default_groups TEXT, enabled INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL,
   verified_at INTEGER, pending_credentials_sealed BLOB, redirect_url TEXT, needs_redirect TEXT, match_done INTEGER,
-  setup_link_hash TEXT UNIQUE, setup_link_expires_at INTEGER, unknown_since INTEGER, settings TEXT
+  setup_link_hash TEXT UNIQUE, setup_link_expires_at INTEGER, unknown_since INTEGER, settings TEXT,
+  directory_state TEXT
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE login_provider_tenants (
   provider_id TEXT NOT NULL REFERENCES login_providers ON DELETE CASCADE,

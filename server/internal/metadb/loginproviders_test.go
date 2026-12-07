@@ -168,7 +168,7 @@ func TestTurningOffSignsOutSlackOnlyAccountsNotAdmins(t *testing.T) {
 	if _, err := db.MintToken("alice", "dev"); err != nil {
 		t.Fatal(err)
 	}
-	signedOut, err := db.ClearProviderCredentials(p.ID)
+	signedOut, err := db.ClearProviderCredentials(p.ID, time.Now())
 	if err != nil || signedOut != 2 || providerTokenCount(t, db, "alice") != 0 || providerTokenCount(t, db, "boss") != 1 {
 		t.Fatalf("clear: %d, %v", signedOut, err)
 	}
@@ -355,7 +355,7 @@ func TestWritingTheVerifiedRedirectClearsTheMark(t *testing.T) {
 		t.Fatalf("after SetProviderCredentials: verified %q, mark %q", got.RedirectURL, got.NeedsRedirect)
 	}
 	mark()
-	if _, err := db.ClearProviderCredentials(p.ID); err != nil {
+	if _, err := db.ClearProviderCredentials(p.ID, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := db.LoginProvider(p.ID); got.RedirectURL != "" || got.NeedsRedirect != "" {
@@ -370,7 +370,7 @@ func TestClearedProviderKeepsItsWorkspace(t *testing.T) {
 	db := openTest(t)
 	p := provisioned(t, db)
 	bindIdentity(t, db, p.ID, "alice", true)
-	if _, err := db.ClearProviderCredentials(p.ID); err != nil {
+	if _, err := db.ClearProviderCredentials(p.ID, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	s := ProviderSecrets{ClientSecret: "s", RosterToken: "r"}
@@ -391,7 +391,7 @@ func TestClearingTheCredentialsTurnsTheLoginOff(t *testing.T) {
 	if _, err := db.SetProviderEnabled(p.ID, true, false, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ClearProviderCredentials(p.ID); err != nil {
+	if _, err := db.ClearProviderCredentials(p.ID, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	got, err := db.LoginProvider(p.ID)
@@ -458,7 +458,7 @@ func TestProviderRedirectAndMatchStep(t *testing.T) {
 	if got, _ := db.LoginProvider(p.ID); got.MatchDone {
 		t.Fatal("match step still done")
 	}
-	if _, err := db.ClearProviderCredentials(p.ID); err != nil {
+	if _, err := db.ClearProviderCredentials(p.ID, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := db.LoginProvider(p.ID); got.RedirectURL != "" {

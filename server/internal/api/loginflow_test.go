@@ -246,7 +246,7 @@ func TestLoginOptionsListsOnlyAReadyProvider(t *testing.T) {
 		t.Fatalf("a provider verified with the server's redirect address is not listed: %v", got)
 	}
 
-	if _, err := s.f.db.ClearProviderCredentials(s.id); err != nil {
+	if _, err := s.f.db.ClearProviderCredentials(s.id, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if got := options(); len(got) != 0 {

@@ -3,6 +3,8 @@ package metadb
 import (
 	"database/sql"
 	"errors"
+	"slices"
+	"strconv"
 	"time"
 )
 
@@ -23,6 +25,9 @@ import (
 //   - an account whose password a bind replaces with the marker at a login
 //     whose sign-ins are limited has every sign-in it already holds given
 //     an end counted from the bind (limitSignInsTx).
+//   - a login whose directory becomes active takes the ends off the
+//     sign-ins it made that have not ended, and one whose directory stops
+//     being active gives them ends counted from then (directory.go).
 //
 // An ended sign-in is absent to every lookup, push target, device count
 // and listing (Token.Ended); an ended device token's row is deleted by the
@@ -94,21 +99,33 @@ func setDeviceEnd(tx *sql.Tx, id string, end *time.Time) error {
 }
 
 // limitSignInsTx gives every sign-in of the account name an end counted
+// from now, never later than the end it has (limitTokensTx). Runs inside tx.
+func limitSignInsTx(tx *sql.Tx, name string, now time.Time) error {
+	return limitTokensTx(tx, "", "username = ?1", []any{name}, now)
+}
+
+// limitTokensTx gives every sign-in the condition who selects an end counted
 // from now, never later than the end it has: a device token (kind NULL, the
 // only kind besides 'web') ends no later than now + LimitedDeviceFor; a web
 // session (kind 'web') is marked limited and ends no later than now +
-// LimitedWebFor, and a kept one, idle from then on by the limited rule,
-// no later than now + LimitedWebIdle unless used. A public session keeps
-// its own, shorter limits. Runs inside tx.
-func limitSignInsTx(tx *sql.Tx, name string, now time.Time) error {
-	if _, err := tx.Exec(`UPDATE tokens SET expires_at = CASE WHEN expires_at IS NULL OR expires_at > ?2 THEN ?2 ELSE expires_at END
-		WHERE username = ?1 AND kind IS NULL`, name, toNS(now.Add(LimitedDeviceFor))); err != nil {
+// LimitedWebFor, and a kept one, idle from then on by the limited rule, no
+// later than now + LimitedWebIdle unless used. A public session keeps its
+// own, shorter limits. who is a condition over the tokens row's own columns,
+// with may hold a WITH clause who reads, and args are their parameters,
+// bound first (?1, ?2, ...). Runs inside tx.
+func limitTokensTx(tx *sql.Tx, with, who string, args []any, now time.Time) error {
+	at := func(i int) string { return "?" + strconv.Itoa(len(args)+i) }
+	if _, err := tx.Exec(with+` UPDATE tokens SET expires_at = CASE WHEN expires_at IS NULL OR expires_at > `+at(1)+
+		` THEN `+at(1)+` ELSE expires_at END WHERE kind IS NULL AND (`+who+`)`,
+		append(slices.Clone(args), toNS(now.Add(LimitedDeviceFor)))...); err != nil {
 		return err
 	}
-	_, err := tx.Exec(`UPDATE tokens SET limited = 1,
-		expires_at = CASE WHEN expires_at IS NULL OR expires_at > ?2 THEN ?2 ELSE expires_at END,
-		idle_until = CASE WHEN coalesce(keep, 0) = 1 AND (idle_until IS NULL OR idle_until > ?3) THEN ?3 ELSE idle_until END
-		WHERE username = ?1 AND kind = ?4`, name, toNS(now.Add(LimitedWebFor)), toNS(now.Add(LimitedWebIdle)), TokenKindWeb)
+	_, err := tx.Exec(with+` UPDATE tokens SET limited = 1,
+		expires_at = CASE WHEN expires_at IS NULL OR expires_at > `+at(1)+` THEN `+at(1)+` ELSE expires_at END,
+		idle_until = CASE WHEN coalesce(keep, 0) = 1 AND (idle_until IS NULL OR idle_until > `+at(2)+`) THEN `+at(2)+
+		` ELSE idle_until END
+		WHERE kind = `+at(3)+` AND (`+who+`)`,
+		append(slices.Clone(args), toNS(now.Add(LimitedWebFor)), toNS(now.Add(LimitedWebIdle)), TokenKindWeb)...)
 	return err
 }
 

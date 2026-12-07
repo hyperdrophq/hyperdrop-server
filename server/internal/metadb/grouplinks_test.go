@@ -387,7 +387,7 @@ func TestClearingCredentialsKeepsTheLink(t *testing.T) {
 	if err := db.FollowUserGroup(g.ID, p.ID, "T1/S1", "@design"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ClearProviderCredentials(p.ID); err != nil {
+	if _, err := db.ClearProviderCredentials(p.ID, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if got := mustGroupRow(t, db, g.ID); got.ProviderID != p.ID || got.ExternalID != "T1/S1" || got.ExternalLabel != "@design" {

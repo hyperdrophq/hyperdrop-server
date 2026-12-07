@@ -107,7 +107,7 @@ func TestProviderMintRefusesAChangedAccount(t *testing.T) {
 			}
 		}, ErrProviderNotReady},
 		{"credentials cleared", func(t *testing.T, db *DB, p LoginProvider) {
-			if _, err := db.ClearProviderCredentials(p.ID); err != nil {
+			if _, err := db.ClearProviderCredentials(p.ID, time.Now()); err != nil {
 				t.Fatal(err)
 			}
 		}, ErrProviderNotReady},
