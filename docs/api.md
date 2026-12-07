@@ -1851,8 +1851,8 @@ retention and exports), `directory` (a company login's directory moving its memb
   two minutes at start) are written as `audit-gap` entries with their edges.
 - **Entries are kept** `auditRetentionDays` days (365 by default) and deleted by age every hour,
   also while the log is off. No route deletes entries; to remove the record, turn the log off,
-  stop the server and delete `audit.db`, `audit.db-wal` and `audit.db-shm` from the data
-  directory.
+  stop the server and delete `audit.db`, `audit.db-wal`, `audit.db-shm` and, when present,
+  `audit.db-gap` from the data directory.
 
 ### The web client
 

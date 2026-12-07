@@ -1,6 +1,7 @@
 package auditlog
 
 import (
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
@@ -54,8 +55,13 @@ const (
 	WhyQueueFull    = "queue full"     // a queue was at its bound
 	WhyLowDisk      = "low disk space" // the log was paused for the data volume's free space
 	WhyNotRecording = "not recording"  // the server was stopped, or ran a release without the audit log
-	WhyNotWritten   = "not written"    // the flush that turns the log off failed, and its entries were discarded
+	WhyNotWritten   = "not written"    // the write that turns the log off, or the server's last before it stopped, failed, and its entries were discarded
 )
+
+// GapFileName is the file beside audit.db that holds, as a Gap's JSON, what
+// Close could not write: the entries it discarded and their span. The next
+// Start writes it as an audit-gap, however soon it comes, and removes it.
+const GapFileName = FileName + "-gap"
 
 // The store's state rows the writer keeps.
 const (
@@ -254,9 +260,10 @@ func (l *Log) openGate() {
 // queues closed. When that write fails the queued entries are discarded and
 // the error answered; the log is off either way, and the writer keeps a gap
 // counting them and last, to write when the file next takes a write, before
-// the next audit-on, or at Close. These are kept in memory only: a process
-// that ends before the file takes them loses them, and the next Start(false)
-// finds the file still recording on and writes audit-off by its own actor.
+// the next audit-on, or at Close. A Close that cannot write them keeps the
+// gap in the gap file (GapFileName), and the next Start(false) finds the
+// file still recording on and writes that gap and audit-off by its own
+// actor.
 // The write runs on the writer, so TurnOff waits for a store that is
 // stalled.
 func (l *Log) TurnOff(last Entry) error {
@@ -443,11 +450,10 @@ func (l *Log) Reader() (*Store, error) {
 
 // Close writes both queues, stamps the heartbeat while the log is on, closes
 // the file and stops the writer. Appends after it are dropped. The final
-// write is tried once; when it fails, its entries are lost with a line in the
-// server log and the heartbeat is not stamped. The next Start(true) then
-// writes a gap from the last heartbeat only when it comes more than
-// HeartbeatStale after it; a quicker restart, such as an update's, writes no
-// gap for them. Close waits for a store that is stalled.
+// write is tried once; when it fails, or the file does not open, its entries
+// are lost with a line in the server log, and their count and span are kept
+// in the gap file (GapFileName), which the next Start writes as an audit-gap
+// however soon it comes. Close waits for a store that is stalled.
 func (l *Log) Close() {
 	l.switchMu.Lock()
 	defer l.switchMu.Unlock()
@@ -586,9 +592,16 @@ func (l *Log) ensureOpen(now time.Time) error {
 	} else {
 		batch = []Entry{{At: now, ActorKind: l.owedBy, Action: ActAuditOn}}
 	}
+	lost, hasLost := l.lostGap(now)
+	if hasLost {
+		batch = append(batch, lost)
+	}
 	if err := l.write(batch, map[string]string{keyRecording: "on", keyHeartbeat: beatValue(now)}); err != nil {
 		l.fail(now, err)
 		return err
+	}
+	if hasLost {
+		l.forgetLost()
 	}
 	l.owedBy = ""
 	l.lastBeat = now
@@ -614,8 +627,98 @@ func (l *Log) settleOff(by string) error {
 	if err != nil || rec != "on" {
 		return err
 	}
-	batch := append(l.staleGap(now), Entry{At: now, ActorKind: by, Action: ActAuditOff})
-	return l.write(batch, map[string]string{keyRecording: "off"})
+	batch := l.staleGap(now)
+	lost, hasLost := l.lostGap(now)
+	if hasLost {
+		batch = append(batch, lost)
+	}
+	batch = append(batch, Entry{At: now, ActorKind: by, Action: ActAuditOff})
+	if err := l.write(batch, map[string]string{keyRecording: "off"}); err != nil {
+		return err
+	}
+	if hasLost {
+		l.forgetLost()
+	}
+	return nil
+}
+
+// lostGap answers the audit-gap the gap file beside audit.db holds, if
+// there is one. A file that cannot be read as a gap is a gap from the
+// file's heartbeat (or now) to now, with no count.
+func (l *Log) lostGap(now time.Time) (Entry, bool) {
+	b, err := os.ReadFile(filepath.Join(l.o.Dir, GapFileName))
+	if errors.Is(err, fs.ErrNotExist) {
+		return Entry{}, false
+	}
+	var g Gap
+	if err != nil || json.Unmarshal(b, &g) != nil || g.From.IsZero() || g.To.Before(g.From) {
+		g = Gap{From: now, To: now}
+		if v, err := l.store.State(keyHeartbeat); err == nil {
+			if n, err := strconv.ParseInt(v, 10, 64); err == nil && time.Unix(0, n).Before(now) {
+				g.From = time.Unix(0, n).UTC()
+			}
+		}
+	}
+	g.Why = WhyNotWritten
+	return gapEntry(now, g), true
+}
+
+// forgetLost removes the gap file once its gap is written.
+func (l *Log) forgetLost() {
+	if err := os.Remove(filepath.Join(l.o.Dir, GapFileName)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		l.logf("audit log: removing %s: %v", GapFileName, err)
+	}
+}
+
+// keepLost records g, what Close could not write, in the gap file, folded
+// into the gap the file already holds, owner-only (0600). It is written to
+// a temporary file and renamed, so the file is whole or absent.
+func (l *Log) keepLost(g Gap) {
+	path := filepath.Join(l.o.Dir, GapFileName)
+	if b, err := os.ReadFile(path); err == nil {
+		var old Gap
+		if json.Unmarshal(b, &old) == nil && !old.From.IsZero() {
+			g.Dropped += old.Dropped
+			if old.From.Before(g.From) {
+				g.From = old.From
+			}
+			if old.To.After(g.To) {
+				g.To = old.To
+			}
+		}
+	}
+	g.Why = WhyNotWritten
+	b, err := json.Marshal(g)
+	if err == nil {
+		err = writeFileAtomic(path, b)
+	}
+	if err != nil {
+		l.logf("audit log: %d entries not written at shutdown, and %s not kept: %v", g.Dropped, GapFileName, err)
+	}
+}
+
+// writeFileAtomic writes b to path through a temporary file in its
+// directory, owner-only, renamed over path once written and synced.
+func writeFileAtomic(path string, b []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	_, err = f.Write(b)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
+		_ = os.Remove(tmp) // the write's own error is the one to answer
+	}
+	return err
 }
 
 func (l *Log) turnOn(first Entry) error {
@@ -716,26 +819,34 @@ func (l *Log) writeOwed() {
 	}
 }
 
+// closeW is Close on the writer. A final write that fails, or a file that
+// does not open, leaves what it could not write in the gap file (keepLost),
+// for the next start to write as a gap.
 func (l *Log) closeW() error {
 	now := l.now()
 	if l.rec {
-		if err := l.ensureOpen(now); err != nil {
-			l.mu.Lock()
-			n := len(l.sec) + len(l.acc) + l.secHeld + l.accHeld
-			l.mu.Unlock()
-			l.logf("audit log: %d entries not written at shutdown: %v", n, err)
-		} else {
-			l.endPause(now)
-			l.take(true)
+		err := l.ensureOpen(now)
+		l.endPause(now)
+		l.take(true)
+		if err == nil {
 			batch := l.gapEntries(now)
 			batch = append(batch, l.heldSec...)
 			batch = append(batch, l.heldAcc...)
-			if err := l.write(batch, map[string]string{keyHeartbeat: beatValue(now)}); err != nil {
-				l.logf("audit log: %d entries not written at shutdown: %v", len(batch), err)
+			err = l.write(batch, map[string]string{keyHeartbeat: beatValue(now)})
+		}
+		if err != nil {
+			l.logf("audit log: %d entries not written at shutdown: %v", len(l.heldSec)+len(l.heldAcc), err)
+			if g, ok := l.discarded(now); ok {
+				l.keepLost(g)
 			}
 		}
 	} else {
 		l.writeOwed()
+		for _, e := range l.owed {
+			if g, ok := e.Detail.(Gap); ok {
+				l.keepLost(g)
+			}
+		}
 	}
 	if l.store != nil {
 		if err := l.store.Close(); err != nil {

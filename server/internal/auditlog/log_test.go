@@ -1068,3 +1068,78 @@ func TestAFileWithoutItsCountIsCountedByTheWriter(t *testing.T) {
 		t.Fatalf("after a write Stats = %d and the row %q, want 4", n, readState(t, dir, keyEntries))
 	}
 }
+
+// A Close whose final write fails leaves a gap file beside audit.db, and the
+// next start writes its gap however soon it comes, then removes the file.
+func TestAFailedCloseIsAGapAtTheNextStart(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		t.Run(fmt.Sprintf("next start on %v", on), func(t *testing.T) {
+			dir := t.TempDir()
+			h := newHarness(t, dir, t0)
+			mustDo(t, h.l.Start(true, KindOperator))
+			h.l.flushNow()
+			h.clock.add(10 * time.Second)
+			h.l.Append(sec(1))
+			h.l.Append(acc(2))
+			h.fail.Store(true)
+			h.clock.add(5 * time.Second)
+			h.l.Close()
+			fi, err := os.Stat(filepath.Join(dir, GapFileName))
+			if err != nil {
+				t.Fatalf("no gap file after a failed close: %v", err)
+			}
+			if fi.Mode().Perm() != 0o600 {
+				t.Errorf("the gap file's mode is %v, want 0600", fi.Mode().Perm())
+			}
+
+			h2 := newHarness(t, dir, t0.Add(45*time.Second))
+			mustDo(t, h2.l.Start(on, KindOperator))
+			h2.l.Close()
+			es := readAll(t, dir)
+			want := []string{ActAuditOn, ActAuditGap}
+			if !on {
+				want = append(want, ActAuditOff)
+			}
+			if !slices.Equal(actions(es), want) {
+				t.Fatalf("wrote %v, want %v", actions(es), want)
+			}
+			g := gapOf(t, es[1])
+			if g.Dropped != 2 || !g.From.Equal(t0.Add(10*time.Second)) || !g.To.Equal(t0.Add(15*time.Second)) || g.Why != WhyNotWritten {
+				t.Fatalf("gap %+v", g)
+			}
+			if _, err := os.Stat(filepath.Join(dir, GapFileName)); !os.IsNotExist(err) {
+				t.Fatalf("the gap file outlived the start that wrote it: %v", err)
+			}
+		})
+	}
+}
+
+// A start that cannot write the gap keeps the file for the next one, and a
+// close that fails again adds to it.
+func TestTheGapFileWaitsForAWrite(t *testing.T) {
+	dir := t.TempDir()
+	h := newHarness(t, dir, t0)
+	mustDo(t, h.l.Start(true, KindOperator))
+	h.l.Append(sec(1))
+	h.fail.Store(true)
+	h.l.Close()
+
+	h2 := newHarness(t, dir, t0.Add(time.Minute))
+	h2.fail.Store(true)
+	if err := h2.l.Start(true, KindOperator); err == nil {
+		t.Fatal("Start answered nil with the store failing")
+	}
+	h2.l.Append(sec(2))
+	h2.l.Close()
+
+	h3 := newHarness(t, dir, t0.Add(2*time.Minute))
+	mustDo(t, h3.l.Start(true, KindOperator))
+	h3.l.Close()
+	es := readAll(t, dir)
+	if !slices.Equal(actions(es), []string{ActAuditOn, ActAuditGap}) {
+		t.Fatalf("wrote %v", actions(es))
+	}
+	if g := gapOf(t, es[1]); g.Dropped != 2 || !g.From.Equal(t0) || !g.To.Equal(t0.Add(time.Minute)) {
+		t.Fatalf("gap %+v", g)
+	}
+}
