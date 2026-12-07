@@ -119,23 +119,42 @@ func readBounded(base string, r io.Reader) ([]byte, error) {
 	return b, nil
 }
 
+// fromZip answers the one entry of archive that unpacks to the program. A
+// zip is unpacked by tools that read its central directory or walk its local
+// headers, onto file systems that ignore case or drop a name's trailing dots
+// and spaces, and on Windows a short 8.3 alias (NAME~1.EXE) or a stream name
+// (NAME:STREAM) reaches a file named otherwise. So archive is refused unless
+// its local headers name its central directory's entries in the same order,
+// no entry's name holds an alias or a stream, and exactly one entry, of any
+// kind, unpacks to the program's file under every one of those rules; that
+// entry must be a regular file.
 func fromZip(base string, archive []byte) ([]byte, error) {
 	zr, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
 	if err != nil {
 		return nil, fmt.Errorf("%s is not a zip: %w", base, err)
 	}
+	if err := localHeadersMatch(base, archive, zr.File); err != nil {
+		return nil, err
+	}
 	var found *zip.File
 	for _, f := range zr.File {
-		if f.Name != Name && f.Name != Name+".exe" {
+		if windowsAlias(f.Name) {
+			return nil, fmt.Errorf("%s holds %q, a name Windows may resolve to another file", base, f.Name)
+		}
+		target := zipTarget(f.Name)
+		if !strings.EqualFold(target, Name) && !strings.EqualFold(target, Name+".exe") {
 			continue
 		}
 		if found != nil {
-			return nil, fmt.Errorf("%s holds two programs, %s and %s", base, found.Name, f.Name)
+			return nil, fmt.Errorf("%s holds two programs, %q and %q", base, found.Name, f.Name)
 		}
 		found = f
 	}
 	if found == nil {
 		return nil, fmt.Errorf("%s holds no %s", base, Name)
+	}
+	if !found.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s: %q is not a regular file", base, found.Name)
 	}
 	rc, err := found.Open()
 	if err != nil {
@@ -143,6 +162,93 @@ func fromZip(base string, archive []byte) ([]byte, error) {
 	}
 	defer rc.Close()
 	return readBounded(base, rc)
+}
+
+// zipTarget is the top-level path a zip entry of this name unpacks to,
+// spelled so that two entries reaching one file compare equal under
+// strings.EqualFold (the case folding of macOS and Windows): backslashes
+// separate, each segment but "." and ".." loses the trailing dots and spaces
+// Windows drops, and the path is cleaned.
+func zipTarget(name string) string {
+	segments := strings.Split(strings.ReplaceAll(name, `\`, "/"), "/")
+	for i, s := range segments {
+		if s != "." && s != ".." {
+			segments[i] = strings.TrimRight(s, ". ")
+		}
+	}
+	return strings.TrimPrefix(path.Clean("/"+strings.Join(segments, "/")), "/")
+}
+
+// windowsAlias reports whether a zip entry's name holds a stream separator
+// or a tilde followed by a digit, the shape of an 8.3 short name: Windows
+// resolves either to a file of another name.
+func windowsAlias(name string) bool {
+	if strings.Contains(name, ":") {
+		return true
+	}
+	for i := 0; i+1 < len(name); i++ {
+		if name[i] == '~' && name[i+1] >= '0' && name[i+1] <= '9' {
+			return true
+		}
+	}
+	return false
+}
+
+// localHeadersMatch walks archive's local file headers from its first byte
+// and refuses it unless each names the central directory's entry in files,
+// in the same order, with nothing between one entry's data (and the data
+// descriptor after it, when its header puts its sizes there) and the next
+// header, and the central directory right after the last.
+func localHeadersMatch(base string, archive []byte, files []*zip.File) error {
+	const localHeader, localSig, directorySig = 30, 0x04034b50, 0x02014b50
+	off := int64(0)
+	size := int64(len(archive))
+	for _, f := range files {
+		if off+localHeader > size || binary.LittleEndian.Uint32(archive[off:]) != localSig {
+			return fmt.Errorf("%s: no local header for %q where the entry before it ends", base, f.Name)
+		}
+		descriptor := binary.LittleEndian.Uint16(archive[off+6:])&0x8 != 0
+		nameEnd := off + localHeader + int64(binary.LittleEndian.Uint16(archive[off+26:]))
+		dataStart := nameEnd + int64(binary.LittleEndian.Uint16(archive[off+28:]))
+		if nameEnd > size || string(archive[off+localHeader:nameEnd]) != f.Name {
+			return fmt.Errorf("%s: the local header of %q names another entry", base, f.Name)
+		}
+		if at, err := f.DataOffset(); err != nil || at != dataStart {
+			return fmt.Errorf("%s: the local header of %q does not lead to its data", base, f.Name)
+		}
+		off = dataStart + int64(f.CompressedSize64)
+		if descriptor {
+			var ok bool
+			if off, ok = pastDescriptor(archive, off, f); !ok {
+				return fmt.Errorf("%s: no data descriptor for %q where its data ends", base, f.Name)
+			}
+		}
+	}
+	if off+4 > size || binary.LittleEndian.Uint32(archive[off:]) != directorySig {
+		return fmt.Errorf("%s: bytes the central directory does not name follow the last entry", base)
+	}
+	return nil
+}
+
+// pastDescriptor answers where the data descriptor at off ends: an optional
+// signature, the CRC-32, then both sizes in 4 or, in a zip64 entry, 8 bytes
+// each, which must be f's.
+func pastDescriptor(archive []byte, off int64, f *zip.File) (int64, bool) {
+	const descriptorSig = 0x08074b50
+	size := int64(len(archive))
+	if off+4 <= size && binary.LittleEndian.Uint32(archive[off:]) == descriptorSig {
+		off += 4
+	}
+	off += 4
+	if off+8 <= size && uint64(binary.LittleEndian.Uint32(archive[off:])) == f.CompressedSize64 &&
+		uint64(binary.LittleEndian.Uint32(archive[off+4:])) == f.UncompressedSize64 {
+		return off + 8, true
+	}
+	if off+16 <= size && binary.LittleEndian.Uint64(archive[off:]) == f.CompressedSize64 &&
+		binary.LittleEndian.Uint64(archive[off+8:]) == f.UncompressedSize64 {
+		return off + 16, true
+	}
+	return 0, false
 }
 
 // visit is called with each regular file of a package, its name as the

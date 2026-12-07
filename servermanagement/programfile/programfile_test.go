@@ -161,3 +161,75 @@ func TestExtractVouchesOnlyForTheProgramAPackageInstalls(t *testing.T) {
 		t.Errorf("Files answered %q, %v", files, err)
 	}
 }
+
+// A zip is unpacked by tools that read its central directory or walk its
+// local headers, onto file systems that ignore case or drop a name's
+// trailing dots and spaces, and on Windows resolve a short 8.3 alias to a
+// long name. A zip holding a second entry that any of them unpacks over the
+// program is refused, so the program answered is the one any of them leaves.
+func TestExtractVouchesOnlyForTheProgramAZipUnpacks(t *testing.T) {
+	other := []byte("another program")
+	for _, c := range []struct{ name, second string }{
+		{"dotslash", "./hyperdrop-server-management"},
+		{"upper", "HYPERDROP-SERVER-MANAGEMENT"},
+		{"dot", "hyperdrop-server-management."},
+		{"space", "hyperdrop-server-management "},
+		{"dotdot", "sub/../hyperdrop-server-management"},
+		{"fold", "hyperdrop-\u017ferver-management"},
+		{"dir", "hyperdrop-server-management/"},
+	} {
+		for _, first := range []bool{true, false} {
+			files := []fixture.File{{Path: programfile.Name, Body: program}, {Path: c.second, Body: other}}
+			if !first {
+				files[0], files[1] = files[1], files[0]
+			}
+			got, err := programfile.Extract(c.name+".zip", fixture.ZipOf(files...))
+			if err == nil || !strings.Contains(err.Error(), "two programs") {
+				t.Errorf("%s (genuine first %v): answered %d bytes, %v", c.name, first, len(got), err)
+			}
+		}
+	}
+	exe := programfile.Name + ".exe"
+	for _, second := range []string{"Hyperdrop-Server-Management.EXE", exe + ". ", ".//" + exe} {
+		got, err := programfile.Extract("w.zip", fixture.ZipOf(fixture.File{Path: exe, Body: program}, fixture.File{Path: second, Body: other}))
+		if err == nil || !strings.Contains(err.Error(), "two programs") {
+			t.Errorf("%q: answered %d bytes, %v", second, len(got), err)
+		}
+	}
+	for _, c := range []struct{ second, want string }{
+		{"HYPERD~1.EXE", "another file"},
+		{"hyperd~2", "another file"},
+		{exe + "::$DATA", "another file"},
+		{"README.txt:x", "another file"},
+	} {
+		got, err := programfile.Extract("w.zip", fixture.ZipOf(fixture.File{Path: exe, Body: program}, fixture.File{Path: c.second, Body: other}))
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%q: answered %d bytes, %v", c.second, len(got), err)
+		}
+	}
+	link := fixture.ZipOf(fixture.File{Path: programfile.Name, Body: []byte("/opt/another"), Link: true})
+	if got, err := programfile.Extract("link.zip", link); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Errorf("a link at the program's name: answered %d bytes, %v", len(got), err)
+	}
+	for _, decoy := range []string{programfile.Name + ".bak", "sub/" + programfile.Name, exe + ".sig", "~notes.txt"} {
+		got, err := programfile.Extract("d.zip", fixture.ZipOf(fixture.File{Path: programfile.Name, Body: program}, fixture.File{Path: decoy, Body: other}))
+		if err != nil || !bytes.Equal(got, program) {
+			t.Errorf("decoy %q: %v", decoy, err)
+		}
+	}
+}
+
+// A zip whose local headers name other entries than its central directory
+// is refused: a tool walking the local headers would unpack other bytes as
+// the program than the directory names.
+func TestExtractRefusesAZipWhoseLocalHeadersDisagree(t *testing.T) {
+	const evil = "hyperdrop-server-managemenX"
+	z := fixture.ZipOf(fixture.File{Path: programfile.Name, Body: program}, fixture.File{Path: evil, Body: []byte("another program")})
+	first := bytes.Index(z, []byte(programfile.Name))
+	second := bytes.Index(z[first+1:], []byte(evil)) + first + 1
+	copy(z[first:], evil)
+	copy(z[second:], programfile.Name)
+	if got, err := programfile.Extract("swapped.zip", z); err == nil || !strings.Contains(err.Error(), "local header") {
+		t.Errorf("answered %d bytes, %v", len(got), err)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"compress/gzip"
 	"encoding/binary"
 	"fmt"
+	"io/fs"
 )
 
 // Zip is a standalone archive holding files by name.
@@ -21,6 +22,28 @@ func Zip(files map[string][]byte) []byte {
 			panic(err)
 		}
 		w.Write(b)
+	}
+	if err := zw.Close(); err != nil {
+		panic(err)
+	}
+	return buf.Bytes()
+}
+
+// ZipOf is a standalone archive holding files in the order given; a Link
+// is a symbolic link to its Body.
+func ZipOf(files ...File) []byte {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, f := range files {
+		h := &zip.FileHeader{Name: f.Path, Method: zip.Deflate}
+		if f.Link {
+			h.SetMode(fs.ModeSymlink | 0o777)
+		}
+		w, err := zw.CreateHeader(h)
+		if err != nil {
+			panic(err)
+		}
+		w.Write(f.Body)
 	}
 	if err := zw.Close(); err != nil {
 		panic(err)
