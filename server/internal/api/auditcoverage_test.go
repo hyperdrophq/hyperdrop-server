@@ -90,12 +90,50 @@ type accessWant struct {
 
 // accessRow is one request (or a short run of them) driven against
 // accessFix, and the entries it owes. Route is the pattern of the route it
-// drives, as byteRoutes or apiByteRoutes keys it.
+// drives, as byteRoutes or apiByteRoutes keys it; Reader is who reads, one
+// of the as* tags.
 type accessRow struct {
-	Name  string
-	Route string
-	Do    func(t *testing.T, x *accessFix)
-	Want  func(x *accessFix) []accessWant
+	Name   string
+	Route  string
+	Reader string
+	Do     func(t *testing.T, x *accessFix)
+	Want   func(x *accessFix) []accessWant
+}
+
+// The readers a row drives a route as: the share's owner (by any
+// credential), alice (a person the share is shared with) by her device
+// token, a download ticket, a grant cookie, a named site grant or her web
+// session, a visitor by the link, and a link unfurler.
+const (
+	asOwner     = "owner"
+	asBearer    = "bearer"
+	asTicket    = "ticket"
+	asGrant     = "grant cookie"
+	asSiteGrant = "named site grant"
+	asSession   = "web session"
+	asVisitor   = "visitor"
+	asUnfurler  = "unfurler"
+)
+
+// byteRouteReaders is every reader each bytes route admits or names, each
+// of which a row of accessRows drives: a ticket only where the route spends
+// one (/download), a named site grant only on /site, a web session only on
+// an /api route that takes one, and a grant cookie wherever the gate tries
+// one. A file link is refused while a share's links are off, so no grant
+// cookie reaches it.
+var byteRouteReaders = map[string][]string{
+	routeView:     {asOwner, asBearer, asGrant, asVisitor},
+	routeDownload: {asOwner, asBearer, asTicket, asGrant, asVisitor},
+	routeSite:     {asOwner, asBearer, asGrant, asSiteGrant, asVisitor},
+	routeZip:      {asOwner, asBearer, asGrant, asVisitor},
+	routeFileLink: {asOwner, asBearer, asVisitor},
+	routeFileDown: {asOwner, asBearer, asVisitor},
+	routeFileForm: {asVisitor},
+	routeUnlock:   {asVisitor},
+	routeShare:    {asOwner, asBearer, asGrant, asVisitor},
+	routeReceive:  {asVisitor},
+	routeText:     {asOwner, asBearer, asSession},
+	routeSource:   {asBearer},
 }
 
 // The routes the rows drive.
@@ -125,10 +163,12 @@ const accessUnfurler = "Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robot
 // alice (grantFix's), a stored share shared with alice, a share of one
 // file, a linked share and a site of the same folder, a Live Share, a
 // password share shared with alice, a text share shared with alice, a
-// Receive Inbox and a full one, and a file link to the stored share's a.txt
-// and to the password share's. Alice may share the server folder
-// public-share. It records every entry the log is handed (got), and each
-// request comes from an address of its own.
+// Receive Inbox and a full one, a site whose links are off shared with
+// alice, and a file link to the stored share's a.txt and to the password
+// share's. The linked and site shares are shared with alice too,
+// and she may share the server folder public-share. It records every
+// entry the log is handed (got), and each request comes from an address
+// of its own.
 type accessFix struct {
 	grantFix
 	clock *auditClock
@@ -141,8 +181,8 @@ type accessFix struct {
 	slugs map[string]string // the role's file's slug
 	keys  map[string]string // file key, by role
 	// alice's grant cookies: the links-off share's, on each origin, and
-	// the password share's on the file origin.
-	grantApp, grantFile, pwGrantFile *http.Cookie
+	// the password share's and the links-off site's on the file origin.
+	grantApp, grantFile, pwGrantFile, siteOffFile *http.Cookie
 }
 
 // newAccessFix builds accessFix with its audit log on when on.
@@ -189,10 +229,14 @@ func newAccessFix(t *testing.T, on bool) *accessFix {
 
 	x.ids["linked"] = made(`{"name":"Linked","source":"public-share"}`)
 	x.slugs["linked"] = onlySlug(t, g.h, x.ids["linked"])
+	alice(x.ids["linked"])
 	x.ids["site"] = made(`{"name":"Site","source":"public-share"}`)
 	if rec := doReq(t, g.h, "PATCH", "/api/shares/"+x.ids["site"], testToken, `{"entry":"index.html"}`); rec.Code != 200 {
 		t.Fatalf("site entry = %d %s", rec.Code, rec.Body)
 	}
+	alice(x.ids["site"])
+	x.ids["siteOff"] = g.sitePage(t, "")
+	setLinksOff(t, g.h, x.ids["siteOff"], true)
 
 	x.ids["pw"] = made(`{"name":"Locked","password":"` + accessPassword + `"}`)
 	x.slugs["pw"] = uploadGetSlug(t, g.h, x.ids["pw"], "a.txt", "locked bytes")
@@ -225,6 +269,11 @@ func newAccessFix(t *testing.T, on bool) *accessFix {
 	x.pwGrantFile, _ = g.hop(t, x.ids["pw"], addr)
 	if x.pwGrantFile == nil {
 		t.Fatal("the password share's hop set no grant cookie")
+	}
+	addr, _ = g.open(t, x.ids["siteOff"], g.session)
+	x.siteOffFile, _ = g.hop(t, x.ids["siteOff"], addr)
+	if x.siteOffFile == nil {
+		t.Fatal("the links-off site's hop set no grant cookie")
 	}
 	if on {
 		auditOn(t, g.hd)
@@ -336,6 +385,16 @@ func (x *accessFix) path(route, role string) string {
 	return "/" + route + "/" + x.ids[role] + "/" + x.slugs[role]
 }
 
+// namedSitePage is the address the links-off site's page sends alice's
+// grant cookie to: its page under her named site grant.
+func (x *accessFix) namedSitePage(t *testing.T) string {
+	t.Helper()
+	rec := x.do(t, accessReq{host: hopFile, target: "/site/" + x.ids["siteOff"] + "/index.html",
+		cookies: []*http.Cookie{x.siteOffFile}})
+	wantStatus(t, "the links-off site's page", rec, http.StatusFound)
+	return rec.Header().Get("Location")
+}
+
 // wantStatus fails unless rec answered code.
 func wantStatus(t *testing.T, what string, rec *httptest.ResponseRecorder, code int) {
 	t.Helper()
@@ -360,88 +419,88 @@ func (w accessWant) refused(code string) accessWant { w.Result = code; return w 
 // (the person each share is shared with) by each credential a grant is
 // tried with, and as a visitor.
 var accessRows = []accessRow{
-	{"a visitor views a stored file", routeView,
+	{"a visitor views a stored file", routeView, asVisitor,
 		func(t *testing.T, x *accessFix) { wantStatus(t, "view", x.get(t, x.path("view", "stored"), ""), 200) },
 		func(x *accessFix) []accessWant {
 			return []accessWant{visitorDid(auditlog.ActFileViewed, auditlog.ViaLink, x.ids["stored"], "a.txt")}
 		}},
-	{"the owner views it by bearer", routeView,
+	{"the owner views it by bearer", routeView, asOwner,
 		func(t *testing.T, x *accessFix) {
 			wantStatus(t, "view", x.get(t, x.path("view", "stored"), testToken), 200)
 		},
 		nil},
-	{"alice views it by bearer", routeView,
+	{"alice views it by bearer", routeView, asBearer,
 		func(t *testing.T, x *accessFix) {
 			wantStatus(t, "view", x.get(t, x.path("view", "stored"), x.aliceDevice), 200)
 		},
 		func(x *accessFix) []accessWant {
 			return []accessWant{aliceDid(auditlog.ViaToken, auditlog.ActFileViewed, x.ids["stored"], "a.txt")}
 		}},
-	{"a visitor downloads a stored file", routeDownload,
+	{"a visitor downloads a stored file", routeDownload, asVisitor,
 		func(t *testing.T, x *accessFix) {
 			wantStatus(t, "download", x.get(t, x.path("download", "stored"), ""), 200)
 		},
 		func(x *accessFix) []accessWant {
 			return []accessWant{visitorDid(auditlog.ActFileDownloaded, auditlog.ViaLink, x.ids["stored"], "a.txt")}
 		}},
-	{"the owner downloads it by bearer", routeDownload,
+	{"the owner downloads it by bearer", routeDownload, asOwner,
 		func(t *testing.T, x *accessFix) {
 			wantStatus(t, "download", x.get(t, x.path("download", "stored"), testToken), 200)
 		},
 		nil},
-	{"the owner downloads it by ticket", routeDownload,
+	{"the owner downloads it by ticket", routeDownload, asOwner,
 		func(t *testing.T, x *accessFix) {
 			wantStatus(t, "download", x.get(t, x.ticket(t, testToken, "stored"), ""), 200)
 		},
 		nil},
-	{"alice downloads it by bearer", routeDownload,
+	{"alice downloads it by bearer", routeDownload, asBearer,
 		func(t *testing.T, x *accessFix) {
 			wantStatus(t, "download", x.get(t, x.path("download", "stored"), x.aliceDevice), 200)
 		},
 		func(x *accessFix) []accessWant {
 			return []accessWant{aliceDid(auditlog.ViaToken, auditlog.ActFileDownloaded, x.ids["stored"], "a.txt")}
 		}},
-	{"alice downloads it by ticket", routeDownload,
+	{"alice downloads it by ticket", routeDownload, asTicket,
 		func(t *testing.T, x *accessFix) {
 			wantStatus(t, "download", x.get(t, x.ticket(t, x.aliceDevice, "stored"), ""), 200)
 		},
 		func(x *accessFix) []accessWant {
 			return []accessWant{aliceDid(auditlog.ViaTicket, auditlog.ActFileDownloaded, x.ids["stored"], "a.txt")}
 		}},
-	{"alice views a links-off share by her grant cookie", routeView,
+	{"alice views a links-off share by her grant cookie", routeView, asGrant,
 		func(t *testing.T, x *accessFix) {
 			wantStatus(t, "view", x.get(t, x.path("view", "linksOff"), "", x.grantFile), 200)
 		},
 		func(x *accessFix) []accessWant {
 			return []accessWant{aliceDid(auditlog.ViaGrant, auditlog.ActFileViewed, x.ids["linksOff"], "a.txt")}
 		}},
-	{"alice downloads a links-off share by bearer", routeDownload,
+	{"alice downloads a links-off share by bearer", routeDownload, asBearer,
 		func(t *testing.T, x *accessFix) {
 			wantStatus(t, "download", x.get(t, x.path("download", "linksOff"), x.aliceDevice), 200)
 		},
 		func(x *accessFix) []accessWant {
 			return []accessWant{aliceDid(auditlog.ViaToken, auditlog.ActFileDownloaded, x.ids["linksOff"], "a.txt")}
 		}},
-	{"alice downloads a links-off share by ticket", routeDownload,
+	{"alice downloads a links-off share by ticket", routeDownload, asTicket,
 		func(t *testing.T, x *accessFix) {
 			wantStatus(t, "download", x.get(t, x.ticket(t, x.aliceDevice, "linksOff"), ""), 200)
 		},
 		func(x *accessFix) []accessWant {
 			return []accessWant{aliceDid(auditlog.ViaTicket, auditlog.ActFileDownloaded, x.ids["linksOff"], "a.txt")}
 		}},
-	{"the owner downloads a links-off share by bearer", routeDownload,
+	{"the owner downloads a links-off share by bearer", routeDownload, asOwner,
 		func(t *testing.T, x *accessFix) {
 			wantStatus(t, "download", x.get(t, x.path("download", "linksOff"), testToken), 200)
 		},
 		nil},
-	{"alice views a password share by her grant cookie", routeView,
+	{"alice views a password share by her grant cookie", routeView, asGrant,
 		func(t *testing.T, x *accessFix) {
 			wantStatus(t, "view", x.get(t, x.path("view", "pw"), "", x.pwGrantFile), 200)
 		},
 		func(x *accessFix) []accessWant {
 			return []accessWant{aliceDid(auditlog.ViaGrant, auditlog.ActFileViewed, x.ids["pw"], "a.txt")}
 		}},
-	{"a visitor views a password share with its password in the address", routeView,
+	{"a visitor views a password share with its password in the address", routeView, asVisitor,
 		func(t *testing.T, x *accessFix) {
 			wantStatus(t, "view", x.get(t, x.path("view", "pw")+"?pw="+url.QueryEscape(accessPassword), ""), 200)
 		},
@@ -451,42 +510,42 @@ var accessRows = []accessRow{
 				visitorDid(auditlog.ActFileViewed, auditlog.ViaLink, x.ids["pw"], "a.txt"),
 			}
 		}},
-	{"a visitor views a linked share's file", routeView,
+	{"a visitor views a linked share's file", routeView, asVisitor,
 		func(t *testing.T, x *accessFix) { wantStatus(t, "view", x.get(t, x.path("view", "linked"), ""), 200) },
 		func(x *accessFix) []accessWant {
 			return []accessWant{visitorDid(auditlog.ActFileViewed, auditlog.ViaLink, x.ids["linked"], "index.html")}
 		}},
-	{"a visitor downloads a linked share's file", routeDownload,
+	{"a visitor downloads a linked share's file", routeDownload, asVisitor,
 		func(t *testing.T, x *accessFix) {
 			wantStatus(t, "download", x.get(t, x.path("download", "linked"), ""), 200)
 		},
 		func(x *accessFix) []accessWant {
 			return []accessWant{visitorDid(auditlog.ActFileDownloaded, auditlog.ViaLink, x.ids["linked"], "index.html")}
 		}},
-	{"the owner downloads a linked share's file by bearer", routeDownload,
+	{"the owner downloads a linked share's file by bearer", routeDownload, asOwner,
 		func(t *testing.T, x *accessFix) {
 			wantStatus(t, "download", x.get(t, x.path("download", "linked"), testToken), 200)
 		},
 		nil},
-	{"a visitor opens a site's page", routeSite,
+	{"a visitor opens a site's page", routeSite, asVisitor,
 		func(t *testing.T, x *accessFix) {
 			wantStatus(t, "site", x.get(t, "/site/"+x.ids["site"]+"/index.html", ""), 200)
 		},
 		func(x *accessFix) []accessWant {
 			return []accessWant{visitorDid(auditlog.ActFileViewed, auditlog.ViaLink, x.ids["site"], "index.html")}
 		}},
-	{"a visitor downloads a stored share's zip", routeZip,
+	{"a visitor downloads a stored share's zip", routeZip, asVisitor,
 		func(t *testing.T, x *accessFix) { wantStatus(t, "zip", x.get(t, "/zip/"+x.ids["stored"], ""), 200) },
 		func(x *accessFix) []accessWant {
 			return []accessWant{visitorDid(auditlog.ActZipDownloaded, auditlog.ViaLink, x.ids["stored"], "").
 				with(auditlog.Zipped{Files: 2})}
 		}},
-	{"the owner downloads it by bearer", routeZip,
+	{"the owner downloads it by bearer", routeZip, asOwner,
 		func(t *testing.T, x *accessFix) {
 			wantStatus(t, "zip", x.get(t, "/zip/"+x.ids["stored"], testToken), 200)
 		},
 		nil},
-	{"alice downloads a links-off share's zip by her grant cookie", routeZip,
+	{"alice downloads a links-off share's zip by her grant cookie", routeZip, asGrant,
 		func(t *testing.T, x *accessFix) {
 			wantStatus(t, "zip", x.get(t, "/zip/"+x.ids["linksOff"], "", x.grantFile), 200)
 		},
@@ -494,50 +553,50 @@ var accessRows = []accessRow{
 			return []accessWant{aliceDid(auditlog.ViaGrant, auditlog.ActZipDownloaded, x.ids["linksOff"], "").
 				with(auditlog.Zipped{Files: 2})}
 		}},
-	{"a visitor downloads a linked share's zip", routeZip,
+	{"a visitor downloads a linked share's zip", routeZip, asVisitor,
 		func(t *testing.T, x *accessFix) { wantStatus(t, "zip", x.get(t, "/zip/"+x.ids["linked"], ""), 200) },
 		func(x *accessFix) []accessWant {
 			return []accessWant{visitorDid(auditlog.ActZipDownloaded, auditlog.ViaLink, x.ids["linked"], "").
 				with(auditlog.Zipped{Files: 1})}
 		}},
-	{"a visitor downloads a Live Share's zip", routeZip,
+	{"a visitor downloads a Live Share's zip", routeZip, asVisitor,
 		func(t *testing.T, x *accessFix) { wantStatus(t, "zip", x.get(t, "/zip/"+x.ids["live"], ""), 200) },
 		func(x *accessFix) []accessWant {
 			return []accessWant{visitorDid(auditlog.ActZipDownloaded, auditlog.ViaLink, x.ids["live"], "").
 				with(auditlog.Zipped{Files: 1})}
 		}},
-	{"a visitor views a Live Share's file", routeView,
+	{"a visitor views a Live Share's file", routeView, asVisitor,
 		func(t *testing.T, x *accessFix) {
 			wantStatus(t, "live view", x.get(t, x.path("view", "live"), ""), 200)
 		},
 		func(x *accessFix) []accessWant {
 			return []accessWant{visitorDid(auditlog.ActLiveRelayed, auditlog.ViaLink, x.ids["live"], "f.txt")}
 		}},
-	{"the owner downloads a Live Share's file by bearer", routeDownload,
+	{"the owner downloads a Live Share's file by bearer", routeDownload, asOwner,
 		func(t *testing.T, x *accessFix) {
 			wantStatus(t, "live download", x.get(t, x.path("download", "live"), testToken), 200)
 		},
 		nil},
-	{"a visitor views a file link", routeFileLink,
+	{"a visitor views a file link", routeFileLink, asVisitor,
 		func(t *testing.T, x *accessFix) {
 			wantStatus(t, "file link", x.get(t, "/f/"+x.keys["stored"], ""), 200)
 		},
 		func(x *accessFix) []accessWant {
 			return []accessWant{visitorDid(auditlog.ActFileViewed, auditlog.ViaFileLink, x.ids["stored"], "a.txt")}
 		}},
-	{"a visitor downloads by a file link", routeFileDown,
+	{"a visitor downloads by a file link", routeFileDown, asVisitor,
 		func(t *testing.T, x *accessFix) {
 			wantStatus(t, "file link download", x.get(t, "/f/"+x.keys["stored"]+"/download", ""), 200)
 		},
 		func(x *accessFix) []accessWant {
 			return []accessWant{visitorDid(auditlog.ActFileDownloaded, auditlog.ViaFileLink, x.ids["stored"], "a.txt")}
 		}},
-	{"the owner reads a file link by bearer", routeFileLink,
+	{"the owner reads a file link by bearer", routeFileLink, asOwner,
 		func(t *testing.T, x *accessFix) {
 			wantStatus(t, "file link", x.get(t, "/f/"+x.keys["stored"], testToken), 200)
 		},
 		nil},
-	{"a visitor opens a share of one file and the file it is sent to", routeShare,
+	{"a visitor opens a share of one file and the file it is sent to", routeShare, asVisitor,
 		func(t *testing.T, x *accessFix) {
 			rec := x.do(t, accessReq{host: hopApp, target: "/share/" + x.ids["single"]})
 			wantStatus(t, "share page", rec, http.StatusFound)
@@ -553,21 +612,21 @@ var accessRows = []accessRow{
 				visitorDid(auditlog.ActFileViewed, auditlog.ViaLink, x.ids["single"], "solo.txt"),
 			}
 		}},
-	{"a visitor opens a listing", routeShare,
+	{"a visitor opens a listing", routeShare, asVisitor,
 		func(t *testing.T, x *accessFix) {
 			wantStatus(t, "listing", x.do(t, accessReq{host: hopApp, target: "/share/" + x.ids["stored"]}), 200)
 		},
 		func(x *accessFix) []accessWant {
 			return []accessWant{visitorDid(auditlog.ActShareOpened, auditlog.ViaLink, x.ids["stored"], "")}
 		}},
-	{"a visitor opens a site share", routeShare,
+	{"a visitor opens a site share", routeShare, asVisitor,
 		func(t *testing.T, x *accessFix) {
 			wantStatus(t, "site redirect", x.do(t, accessReq{host: hopApp, target: "/share/" + x.ids["site"]}), http.StatusFound)
 		},
 		func(x *accessFix) []accessWant {
 			return []accessWant{visitorDid(auditlog.ActShareOpened, auditlog.ViaLink, x.ids["site"], "")}
 		}},
-	{"alice opens a links-off share by her grant cookie", routeShare,
+	{"alice opens a links-off share by her grant cookie", routeShare, asGrant,
 		func(t *testing.T, x *accessFix) {
 			wantStatus(t, "share page", x.do(t, accessReq{host: hopApp, target: "/share/" + x.ids["linksOff"],
 				cookies: []*http.Cookie{x.grantApp}}), 200)
@@ -575,7 +634,7 @@ var accessRows = []accessRow{
 		func(x *accessFix) []accessWant {
 			return []accessWant{aliceDid(auditlog.ViaGrant, auditlog.ActShareOpened, x.ids["linksOff"], "")}
 		}},
-	{"an unfurler opens a share, a file and a file link, and fetches a card's video", routeShare,
+	{"an unfurler opens a share, a file and a file link, and fetches a card's video", routeShare, asUnfurler,
 		func(t *testing.T, x *accessFix) {
 			for _, q := range []accessReq{
 				{host: hopApp, target: "/share/" + x.ids["stored"]},
@@ -590,7 +649,7 @@ var accessRows = []accessRow{
 			}
 		},
 		nil},
-	{"a visitor passes the password form", routeUnlock,
+	{"a visitor passes the password form", routeUnlock, asVisitor,
 		func(t *testing.T, x *accessFix) {
 			wantStatus(t, "unlock", x.do(t, accessReq{method: "POST", host: hopApp, target: "/unlock/" + x.ids["pw"],
 				form: true, body: url.Values{"password": {accessPassword}}.Encode()}), http.StatusSeeOther)
@@ -598,7 +657,7 @@ var accessRows = []accessRow{
 		func(x *accessFix) []accessWant {
 			return []accessWant{visitorDid(auditlog.ActPasswordPassed, auditlog.ViaLink, x.ids["pw"], "")}
 		}},
-	{"a visitor's wrong password on the form", routeUnlock,
+	{"a visitor's wrong password on the form", routeUnlock, asVisitor,
 		func(t *testing.T, x *accessFix) {
 			wantStatus(t, "unlock", x.do(t, accessReq{method: "POST", host: hopApp, target: "/unlock/" + x.ids["pw"],
 				form: true, body: url.Values{"password": {"MARK-wrong"}}.Encode()}), http.StatusUnauthorized)
@@ -606,7 +665,7 @@ var accessRows = []accessRow{
 		func(x *accessFix) []accessWant {
 			return []accessWant{visitorDid(auditlog.ActPasswordWrong, auditlog.ViaLink, x.ids["pw"], "").refused("wrong-password")}
 		}},
-	{"a visitor passes a file link's password form", routeFileForm,
+	{"a visitor passes a file link's password form", routeFileForm, asVisitor,
 		func(t *testing.T, x *accessFix) {
 			wantStatus(t, "file link unlock", x.do(t, accessReq{method: "POST", host: hopFile, target: "/f/" + x.keys["pw"] + "/unlock",
 				form: true, body: url.Values{"password": {accessPassword}}.Encode()}), http.StatusSeeOther)
@@ -614,7 +673,7 @@ var accessRows = []accessRow{
 		func(x *accessFix) []accessWant {
 			return []accessWant{visitorDid(auditlog.ActPasswordPassed, auditlog.ViaFileLink, x.ids["pw"], "")}
 		}},
-	{"a visitor's wrong password on a file link's form", routeFileForm,
+	{"a visitor's wrong password on a file link's form", routeFileForm, asVisitor,
 		func(t *testing.T, x *accessFix) {
 			wantStatus(t, "file link unlock", x.do(t, accessReq{method: "POST", host: hopFile, target: "/f/" + x.keys["pw"] + "/unlock",
 				form: true, body: url.Values{"password": {"MARK-wrong"}}.Encode()}), http.StatusUnauthorized)
@@ -622,7 +681,7 @@ var accessRows = []accessRow{
 		func(x *accessFix) []accessWant {
 			return []accessWant{visitorDid(auditlog.ActPasswordWrong, auditlog.ViaFileLink, x.ids["pw"], "").refused("wrong-password")}
 		}},
-	{"a visitor uploads into a Receive Inbox", routeReceive,
+	{"a visitor uploads into a Receive Inbox", routeReceive, asVisitor,
 		func(t *testing.T, x *accessFix) {
 			wantStatus(t, "upload", x.do(t, accessReq{method: "PUT", host: hopApp,
 				target: "/receive/" + x.ids["inbox"] + "/files/hello.txt", body: "hi there"}), http.StatusCreated)
@@ -631,7 +690,7 @@ var accessRows = []accessRow{
 			return []accessWant{visitorDid(auditlog.ActInboxUpload, auditlog.ViaInbox, x.ids["inbox"], "hello.txt").
 				with(auditlog.Uploaded{Name: "hello.txt", Bytes: 8})}
 		}},
-	{"a visitor's upload into a full Receive Inbox", routeReceive,
+	{"a visitor's upload into a full Receive Inbox", routeReceive, asVisitor,
 		func(t *testing.T, x *accessFix) {
 			wantStatus(t, "upload", x.do(t, accessReq{method: "PUT", host: hopApp,
 				target: "/receive/" + x.ids["full"] + "/files/more.txt", body: "more"}), http.StatusRequestEntityTooLarge)
@@ -640,26 +699,26 @@ var accessRows = []accessRow{
 			return []accessWant{visitorDid(auditlog.ActInboxUpload, auditlog.ViaInbox, x.ids["full"], "").
 				refused("receive-full").with(auditlog.Uploaded{Name: "more.txt", Bytes: 4})}
 		}},
-	{"alice reads a text share by bearer", routeText,
+	{"alice reads a text share by bearer", routeText, asBearer,
 		func(t *testing.T, x *accessFix) {
 			wantStatus(t, "text", x.do(t, accessReq{host: hopApp, target: "/api/shares/" + x.ids["text"] + "/text", token: x.aliceDevice}), 200)
 		},
 		func(x *accessFix) []accessWant {
 			return []accessWant{aliceDid(auditlog.ViaToken, auditlog.ActFileViewed, x.ids["text"], "note.txt")}
 		}},
-	{"alice reads a text share in the web app", routeText,
+	{"alice reads a text share in the web app", routeText, asSession,
 		func(t *testing.T, x *accessFix) {
 			wantStatus(t, "text", x.req(t, "GET", "/api/shares/"+x.ids["text"]+"/text", x.session, ""), 200)
 		},
 		func(x *accessFix) []accessWant {
 			return []accessWant{aliceDid(auditlog.ViaWebSession, auditlog.ActFileViewed, x.ids["text"], "note.txt")}
 		}},
-	{"the owner reads a text share", routeText,
+	{"the owner reads a text share", routeText, asOwner,
 		func(t *testing.T, x *accessFix) {
 			wantStatus(t, "text", x.do(t, accessReq{host: hopApp, target: "/api/shares/" + x.ids["text"] + "/text", token: testToken}), 200)
 		},
 		nil},
-	{"alice reads a file in a server folder", routeSource,
+	{"alice reads a file in a server folder", routeSource, asBearer,
 		func(t *testing.T, x *accessFix) {
 			wantStatus(t, "source", x.do(t, accessReq{host: hopApp, target: "/api/sources/file?path=public-share/index.html",
 				token: x.aliceDevice}), 200)
@@ -667,6 +726,97 @@ var accessRows = []accessRow{
 		func(x *accessFix) []accessWant {
 			return []accessWant{aliceDid(auditlog.ViaToken, auditlog.ActFileDownloaded, "", "public-share/index.html")}
 		}},
+	{"the owner opens a site's page by bearer", routeSite, asOwner,
+		func(t *testing.T, x *accessFix) {
+			wantStatus(t, "site", x.get(t, "/site/"+x.ids["site"]+"/index.html", testToken), 200)
+		},
+		nil},
+	{"alice opens a site's page by bearer", routeSite, asBearer,
+		func(t *testing.T, x *accessFix) {
+			wantStatus(t, "site", x.get(t, "/site/"+x.ids["site"]+"/index.html", x.aliceDevice), 200)
+		},
+		func(x *accessFix) []accessWant {
+			return []accessWant{aliceDid(auditlog.ViaToken, auditlog.ActFileViewed, x.ids["site"], "index.html")}
+		}},
+	{"alice opens a links-off site's page by her grant cookie", routeSite, asGrant,
+		func(t *testing.T, x *accessFix) {
+			named := x.namedSitePage(t)
+			wantStatus(t, "the named page", x.do(t, accessReq{host: hopFile, target: named,
+				cookies: []*http.Cookie{x.siteOffFile}, same: true}), 200)
+		},
+		func(x *accessFix) []accessWant {
+			return []accessWant{aliceDid(auditlog.ViaGrant, auditlog.ActFileViewed, x.ids["siteOff"], "index.html")}
+		}},
+	{"a links-off site's stylesheet by its named site grant", routeSite, asSiteGrant,
+		func(t *testing.T, x *accessFix) {
+			style := strings.TrimSuffix(x.namedSitePage(t), "index.html") + "style.css"
+			wantStatus(t, "the stylesheet", x.do(t, accessReq{host: hopFile, target: style, same: true,
+				header: map[string]string{"Sec-Fetch-Dest": "style", "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Site": "cross-site"}}), 200)
+		},
+		func(x *accessFix) []accessWant {
+			return []accessWant{aliceDid(auditlog.ViaGrant, auditlog.ActFileViewed, x.ids["siteOff"], "style.css")}
+		}},
+	{"alice views a linked share's file by bearer", routeView, asBearer,
+		func(t *testing.T, x *accessFix) {
+			wantStatus(t, "view", x.get(t, x.path("view", "linked"), x.aliceDevice), 200)
+		},
+		func(x *accessFix) []accessWant {
+			return []accessWant{aliceDid(auditlog.ViaToken, auditlog.ActFileViewed, x.ids["linked"], "index.html")}
+		}},
+	{"alice downloads a linked share's zip by bearer", routeZip, asBearer,
+		func(t *testing.T, x *accessFix) {
+			wantStatus(t, "zip", x.get(t, "/zip/"+x.ids["linked"], x.aliceDevice), 200)
+		},
+		func(x *accessFix) []accessWant {
+			return []accessWant{aliceDid(auditlog.ViaToken, auditlog.ActZipDownloaded, x.ids["linked"], "").
+				with(auditlog.Zipped{Files: 1})}
+		}},
+	{"alice downloads a links-off share by her grant cookie", routeDownload, asGrant,
+		func(t *testing.T, x *accessFix) {
+			wantStatus(t, "download", x.get(t, x.path("download", "linksOff"), "", x.grantFile), 200)
+		},
+		func(x *accessFix) []accessWant {
+			return []accessWant{aliceDid(auditlog.ViaGrant, auditlog.ActFileDownloaded, x.ids["linksOff"], "a.txt")}
+		}},
+	{"the owner opens a listing by bearer", routeShare, asOwner,
+		func(t *testing.T, x *accessFix) {
+			wantStatus(t, "listing", x.do(t, accessReq{host: hopApp, target: "/share/" + x.ids["stored"], token: testToken}), 200)
+		},
+		nil},
+	{"alice opens a listing by bearer", routeShare, asBearer,
+		func(t *testing.T, x *accessFix) {
+			wantStatus(t, "listing", x.do(t, accessReq{host: hopApp, target: "/share/" + x.ids["stored"], token: x.aliceDevice}), 200)
+		},
+		func(x *accessFix) []accessWant {
+			return []accessWant{aliceDid(auditlog.ViaToken, auditlog.ActShareOpened, x.ids["stored"], "")}
+		}},
+	{"alice downloads a stored share's zip by bearer", routeZip, asBearer,
+		func(t *testing.T, x *accessFix) {
+			wantStatus(t, "zip", x.get(t, "/zip/"+x.ids["stored"], x.aliceDevice), 200)
+		},
+		func(x *accessFix) []accessWant {
+			return []accessWant{aliceDid(auditlog.ViaToken, auditlog.ActZipDownloaded, x.ids["stored"], "").
+				with(auditlog.Zipped{Files: 2})}
+		}},
+	{"alice reads a file link by bearer", routeFileLink, asBearer,
+		func(t *testing.T, x *accessFix) {
+			wantStatus(t, "file link", x.get(t, "/f/"+x.keys["stored"], x.aliceDevice), 200)
+		},
+		func(x *accessFix) []accessWant {
+			return []accessWant{aliceDid(auditlog.ViaToken, auditlog.ActFileViewed, x.ids["stored"], "a.txt")}
+		}},
+	{"alice downloads by a file link by bearer", routeFileDown, asBearer,
+		func(t *testing.T, x *accessFix) {
+			wantStatus(t, "file link download", x.get(t, "/f/"+x.keys["stored"]+"/download", x.aliceDevice), 200)
+		},
+		func(x *accessFix) []accessWant {
+			return []accessWant{aliceDid(auditlog.ViaToken, auditlog.ActFileDownloaded, x.ids["stored"], "a.txt")}
+		}},
+	{"the owner downloads by a file link by bearer", routeFileDown, asOwner,
+		func(t *testing.T, x *accessFix) {
+			wantStatus(t, "file link download", x.get(t, "/f/"+x.keys["stored"]+"/download", testToken), 200)
+		},
+		nil},
 }
 
 // wantAccess fails unless got is exactly want, in order. A visitor's entry
@@ -746,6 +896,8 @@ func TestARefusalWritesNoAccessEntry(t *testing.T) {
 		{"a locked inbox", accessReq{method: "PUT", host: hopApp, target: "/receive/" + locked + "/files/x.txt", body: "x"}, 401},
 		{"a closed inbox", accessReq{method: "PUT", host: hopApp, target: "/receive/" + closed + "/files/x.txt", body: "x"}, 403},
 		{"an inbox's content", accessReq{host: hopFile, target: "/zip/" + x.ids["full"]}, 404},
+		{"a listing's folder it does not hold", accessReq{host: hopApp, target: "/share/" + x.ids["stored"] + "?dir=nowhere"}, 404},
+		{"a listing's folder that is no path", accessReq{host: hopApp, target: "/share/" + x.ids["stored"] + "?dir=../up"}, 404},
 	}
 	for _, c := range refusals {
 		x.next()
@@ -791,6 +943,76 @@ func TestARefusalWritesNoAccessEntry(t *testing.T) {
 	wantStatus(t, "a revoked grant cookie", x.get(t, x.path("view", "linksOff"), "", x.grantFile), http.StatusServiceUnavailable)
 	wantStatus(t, "a revoked grant cookie's zip", x.get(t, "/zip/"+x.ids["linksOff"], "", x.grantFile), http.StatusServiceUnavailable)
 	x.wantAccess(t, "a revoked grant cookie", x.entries(), nil)
+}
+
+// results counts the entries of es by their result.
+func results(es []auditlog.Entry) map[string]int {
+	n := map[string]int{}
+	for _, e := range es {
+		n[e.Result]++
+	}
+	return n
+}
+
+func TestRefusalWritesAreBoundedAcrossAddresses(t *testing.T) {
+	wrong := url.Values{"password": {"MARK-wrong"}}.Encode()
+
+	// The share's lane refuses guesses from many addresses none of which is
+	// blocked: one locked-out entry for the lane's block, not one per address.
+	x := newAccessFix(t, true)
+	guess := func(same bool) int {
+		return x.do(t, accessReq{method: "POST", host: hopApp, target: "/unlock/" + x.ids["pw"],
+			form: true, body: wrong, same: same}).Code
+	}
+	for range laneFree + 1 {
+		guess(false)
+	}
+	refused := 0
+	for range 20 {
+		guess(false)
+		if guess(true) == http.StatusTooManyRequests {
+			refused++
+		}
+	}
+	if refused != 20 {
+		t.Fatalf("the lane refused %d of 20 addresses' second guesses, want every one", refused)
+	}
+	es := x.entries()
+	if n := results(es); n["locked-out"] != 1 || n["wrong-password"] != len(es)-1 {
+		t.Errorf("twenty addresses refused by the lane wrote %v, want one locked-out beside the wrong guesses", n)
+	}
+
+	// Guesses another website makes in its visitors' browsers (a ?pw= in an
+	// image) are written as cross-site, never as the visitor's own guess or
+	// lockout, and the cross-site lane's block writes one entry.
+	y := newAccessFix(t, true)
+	for range 30 {
+		y.do(t, accessReq{host: hopFile, target: y.path("view", "pw") + "?pw=MARK-wrong",
+			header: map[string]string{"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Dest": "image"}})
+	}
+	es = y.entries()
+	if n := results(es); n["cross-site"] != laneFree+2 || len(es) != n["cross-site"] {
+		t.Errorf("thirty cross-site guesses wrote %v, want %d cross-site and nothing else", n, laneFree+2)
+	}
+	for _, e := range es {
+		if e.Action != auditlog.ActPasswordWrong {
+			t.Errorf("a cross-site guess wrote %s", e.Action)
+		}
+	}
+
+	// A full inbox refuses uploads from thirty addresses: one entry a minute.
+	x.next()
+	for range 30 {
+		x.do(t, accessReq{method: "PUT", host: hopApp, target: "/receive/" + x.ids["full"] + "/files/more.txt", body: "more"})
+	}
+	if n := len(x.entries()); n != 1 {
+		t.Errorf("thirty addresses' refused uploads wrote %d entries, want 1", n)
+	}
+	x.clock.add(auditTransferWindow + time.Second)
+	x.do(t, accessReq{method: "PUT", host: hopApp, target: "/receive/" + x.ids["full"] + "/files/more.txt", body: "more"})
+	if n := len(x.entries()); n != 2 {
+		t.Errorf("a refused upload a minute later wrote %d entries in all, want 2", n)
+	}
 }
 
 // uploadShare makes a share named name holding one file and answers its id.
@@ -875,8 +1097,22 @@ func TestAGalleryWithoutTiles(t *testing.T) {
 
 func TestEveryPublicRouteIsClassifiedForTheAuditLog(t *testing.T) {
 	driven := map[string]bool{}
+	drivenAs := map[[2]string]bool{}
+	known := map[string]bool{asOwner: true, asBearer: true, asTicket: true, asGrant: true,
+		asSiteGrant: true, asSession: true, asVisitor: true, asUnfurler: true}
 	for _, row := range accessRows {
 		driven[row.Route] = true
+		drivenAs[[2]string{row.Route, row.Reader}] = true
+		if !known[row.Reader] {
+			t.Errorf("row %q reads as %q, which is no reader tag", row.Name, row.Reader)
+		}
+	}
+	for route, readers := range byteRouteReaders {
+		for _, as := range readers {
+			if !drivenAs[[2]string{route, as}] {
+				t.Errorf("%s admits the %s, but no row of accessRows drives it so", route, as)
+			}
+		}
 	}
 	seen := map[string]bool{}
 	for _, r := range registeredRoutes(t) {
@@ -905,6 +1141,9 @@ func TestEveryPublicRouteIsClassifiedForTheAuditLog(t *testing.T) {
 			case "bytes":
 				if !driven[key] {
 					t.Errorf("%s sends bytes, but no row of accessRows drives it", key)
+				}
+				if len(byteRouteReaders[key]) == 0 {
+					t.Errorf("%s sends bytes, but byteRouteReaders names no reader it admits", key)
 				}
 			case "none":
 			default:

@@ -44,13 +44,20 @@ func fileAction(v shareView, inline bool) string {
 	return auditlog.ActFileDownloaded
 }
 
+// resultCrossSite is the Result of a guess at a share's password another
+// website made in its visitor's browser (guessFirstParty false: a ?pw= in an
+// image, a frame or a fetch): the visitor's address and cookie came with it,
+// but the guess was the other website's, not the visitor's.
+const resultCrossSite = "cross-site"
+
 // auditGuess records one guess at v's share password made through via
-// (auditlog.ViaLink, ViaFileLink or ViaInbox): password-wrong with Result
-// wrong-password for a wrong one, every one, as the lockout bounds them; and
+// (auditlog.ViaLink, ViaFileLink or ViaInbox): password-wrong for a wrong
+// one, every one, as the share's lanes bound them, with Result
+// wrong-password, or resultCrossSite when firstParty is false; and
 // password-passed for a right one, once per visitor, share and
 // auditTransferWindow, since a right password in an address is sent again
 // by every load of the page that holds it.
-func (h *handler) auditGuess(r *http.Request, v shareView, via string, right bool) {
+func (h *handler) auditGuess(r *http.Request, v shareView, via string, right, firstParty bool) {
 	if !h.auditLog.On() {
 		return
 	}
@@ -58,20 +65,34 @@ func (h *handler) auditGuess(r *http.Request, v shareView, via string, right boo
 		h.auditTransfer(r, auditlog.ActPasswordPassed, v, nil, reader{Kind: auditlog.KindVisitor, Via: via}, nil)
 		return
 	}
-	h.audit(r, auditlog.ActPasswordWrong, auditWhat{Via: via, Share: &v, Result: "wrong-password"})
+	result := "wrong-password"
+	if !firstParty {
+		result = resultCrossSite
+	}
+	h.audit(r, auditlog.ActPasswordWrong, auditWhat{Via: via, Share: &v, Result: result})
 }
 
 // auditLockedOut records a guess at v's password the lockout refused before
-// it was checked: password-wrong with Result locked-out, once per address,
-// share and block, until is when the block ends.
-func (h *handler) auditLockedOut(r *http.Request, v shareView, via string, now, until time.Time) {
+// it was checked, wait being how long the refusal holds: password-wrong with
+// Result locked-out, or resultCrossSite when firstParty is false. A refusal
+// of the guessing address's own block is written once per address, share
+// and block; any other (the share's lane, the cross-site lane) once per
+// share, lane and block, however many addresses meet it.
+func (h *handler) auditLockedOut(r *http.Request, v shareView, via string, wait time.Duration, firstParty, addressBlocked bool) {
 	if !h.auditLog.On() {
 		return
 	}
-	if !h.auditOnce.admit(h.onceKey(r, "locked-out", v.ID), now, until.Sub(now), h.auditLog.On) {
+	result, key := "locked-out", h.shareOnceKey("lane", v.ID)
+	switch {
+	case !firstParty:
+		result, key = resultCrossSite, h.shareOnceKey("cross-site-lane", v.ID)
+	case addressBlocked:
+		key = h.onceKey(r, "locked-out", v.ID)
+	}
+	if !h.auditOnce.admit(key, h.auditLog.Now(), wait, h.auditLog.On) {
 		return
 	}
-	h.audit(r, auditlog.ActPasswordWrong, auditWhat{Via: via, Share: &v, Result: "locked-out"})
+	h.audit(r, auditlog.ActPasswordWrong, auditWhat{Via: via, Share: &v, Result: result})
 }
 
 // auditInboxUpload records an anonymous upload of f (named name, bytes long)
@@ -83,13 +104,13 @@ func (h *handler) auditInboxUpload(r *http.Request, v shareView, f fileView, nam
 
 // auditInboxFull records an upload the inbox v refused as full
 // (receive-full): the name asked for and the length it declared, once per
-// address, inbox and auditTransferWindow, since a sender's retries meet the
-// same refusal and no lockout counts them.
+// inbox and auditTransferWindow across every address, since no lockout
+// counts these refusals and a full inbox answers every sender the same.
 func (h *handler) auditInboxFull(r *http.Request, v shareView, name string, bytes int64) {
 	if !h.auditLog.On() {
 		return
 	}
-	if !h.auditOnce.admit(h.onceKey(r, "receive-full", v.ID), h.auditLog.Now(), auditTransferWindow, h.auditLog.On) {
+	if !h.auditOnce.admit(h.shareOnceKey("receive-full", v.ID), h.auditLog.Now(), auditTransferWindow, h.auditLog.On) {
 		return
 	}
 	h.audit(r, auditlog.ActInboxUpload, auditWhat{Via: auditlog.ViaInbox, Share: &v, Result: "receive-full",
@@ -100,8 +121,17 @@ func (h *handler) auditInboxFull(r *http.Request, v shareView, name string, byte
 // the lockouts key it (addrKey): an HMAC under the volume's secret, so the
 // table holds no address in the clear.
 func (h *handler) onceKey(r *http.Request, what, share string) [32]byte {
+	return h.auditOnceKey(what, addrKey(clientIP(r)), share)
+}
+
+// shareOnceKey is auditOnce's key for what at share from any address.
+func (h *handler) shareOnceKey(what, share string) [32]byte {
+	return h.auditOnceKey(what, "", share)
+}
+
+func (h *handler) auditOnceKey(what, addr, share string) [32]byte {
 	mac := hmac.New(sha256.New, h.fs.Secret())
-	for _, part := range []string{"audit-once", what, addrKey(clientIP(r)), share} {
+	for _, part := range []string{"audit-once", what, addr, share} {
 		mac.Write([]byte(part))
 		mac.Write([]byte{0})
 	}

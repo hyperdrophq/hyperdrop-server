@@ -217,7 +217,8 @@ func (h *handler) auditTransfer(r *http.Request, action string, v shareView, f *
 	if !h.auditLog.On() || who.Owner || who.Kind == "" {
 		return
 	}
-	if !h.auditTransfers.admit(h.transferKey(r, action, v, f, who), h.auditLog.Now(), auditTransferWindow, h.auditLog.On) {
+	now := h.auditLog.Now()
+	if !h.auditTransfers.admit(h.transferKey(r, action, v, f, who, now), now, auditTransferWindow, h.auditLog.On) {
 		return
 	}
 	h.appendAudit(h.transferEntry(r, action, v, f, who, d))
@@ -318,10 +319,13 @@ func (h *handler) transferEntry(r *http.Request, action string, v shareView, f *
 	return h.auditEntry(r, action, w)
 }
 
-// transferKey is the key a transfer is remembered by: an HMAC under the
-// volume's secret over the reader, the share, the file and the action, so
-// the table holds no name, address or cookie in the clear.
-func (h *handler) transferKey(r *http.Request, action string, v shareView, f *fileView, who reader) [32]byte {
+// transferKey is the key a transfer at now is remembered by: an HMAC under
+// the volume's secret over the reader, the share, the file and the action,
+// so the table holds no name, address or cookie in the clear. A visitor is
+// its cookie while its address is told apart by at most
+// auditVisitorsPerAddress cookies at the share (auditVisitors), past them
+// its address's /64 (addrKey), and with no cookie its address.
+func (h *handler) transferKey(r *http.Request, action string, v shareView, f *fileView, who reader, now time.Time) [32]byte {
 	mac := hmac.New(sha256.New, h.fs.Secret())
 	part := func(s string) {
 		var n [8]byte
@@ -335,10 +339,15 @@ func (h *handler) transferKey(r *http.Request, action string, v shareView, f *fi
 		part("user")
 		part(who.Name)
 	default:
-		if tok, ok := h.cookieToken(r); ok {
+		tok, ok := h.cookieToken(r)
+		switch {
+		case ok && h.auditVisitors.admit(h.onceKey(r, "visitors", v.ID), tok, now, auditTransferWindow, h.auditLog.On):
 			part("visitor")
 			part(string(tok[:]))
-		} else {
+		case ok:
+			part("visitors-past-the-cap")
+			part(addrKey(clientIP(r)))
+		default:
 			part("address")
 			part(clientIP(r))
 		}
@@ -406,6 +415,104 @@ func (t *transferTable) admit(key [32]byte, now time.Time, window time.Duration,
 	}
 	t.keys[key] = t.order.PushBack(&transferSeen{key: key, at: now, until: now.Add(window)})
 	return true
+}
+
+// auditVisitorsPerAddress is the most visitor cookies one address (an IPv6
+// address by its /64) is told apart by at one share within
+// auditTransferWindow; its further cookies are one reader. A visitor cookie
+// is any value in the minted shape, so without it one address sending a
+// fresh cookie with every request would write an entry per request.
+const auditVisitorsPerAddress = 16
+
+// auditVisitorGroups is the most addresses-at-a-share visitorCap counts;
+// past it the least recently seen is forgotten, and counts afresh.
+const auditVisitorGroups = 16_384
+
+// visitorCap counts the visitor cookies each address has been told apart by
+// at each share (a group, keyed by onceKey). Its zero value is empty and
+// ready.
+type visitorCap struct {
+	mu     sync.Mutex
+	groups map[[32]byte]*list.Element // of *visitorGroup
+	order  list.List                  // least recently seen first
+}
+
+type visitorGroup struct {
+	key    [32]byte
+	tokens []visitorSeen
+	until  time.Time
+}
+
+type visitorSeen struct {
+	token [16]byte
+	until time.Time
+}
+
+// admit reports whether token is told apart at group at now: it is when the
+// group has seen it within window, or has seen fewer than
+// auditVisitorsPerAddress other tokens within theirs. A token admitted is
+// remembered for window from now. It admits nothing, and remembers nothing,
+// unless on answers true, asked under the lock.
+func (c *visitorCap) admit(group, token [32]byte, now time.Time, window time.Duration, on func() bool) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !on() {
+		return false
+	}
+	if c.groups == nil {
+		c.groups = map[[32]byte]*list.Element{}
+	}
+	el, ok := c.groups[group]
+	if ok {
+		c.order.MoveToBack(el)
+	} else {
+		for front := c.order.Front(); front != nil; front = c.order.Front() {
+			g := front.Value.(*visitorGroup)
+			if now.Before(g.until) && len(c.groups) < auditVisitorGroups {
+				break
+			}
+			c.order.Remove(front)
+			delete(c.groups, g.key)
+		}
+		el = c.order.PushBack(&visitorGroup{key: group})
+		c.groups[group] = el
+	}
+	g := el.Value.(*visitorGroup)
+	var short [16]byte
+	copy(short[:], token[:])
+	until := now.Add(window)
+	g.until = until
+	admitted := false
+	live := g.tokens[:0]
+	for _, s := range g.tokens {
+		if s.token == short {
+			s.until, admitted = until, true
+		}
+		if now.Before(s.until) {
+			live = append(live, s)
+		}
+	}
+	g.tokens = live
+	if !admitted && len(g.tokens) < auditVisitorsPerAddress {
+		g.tokens = append(g.tokens, visitorSeen{token: short, until: until})
+		admitted = true
+	}
+	return admitted
+}
+
+// clear forgets every group: the log has turned off.
+func (c *visitorCap) clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.groups = nil
+	c.order.Init()
+}
+
+// len is how many groups the count holds.
+func (c *visitorCap) len() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.groups)
 }
 
 // clear forgets every key: the log has turned off.

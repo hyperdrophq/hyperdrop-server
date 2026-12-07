@@ -185,6 +185,7 @@ func (h *handler) moveAuditLog(on bool, e auditlog.Entry) error {
 	}
 	h.auditTransfers.clear()
 	h.auditOnce.clear()
+	h.auditVisitors.clear()
 	return nil
 }
 
@@ -220,6 +221,7 @@ func (h *handler) rereadAuditLog() {
 			err = h.auditLog.TurnOff(h.auditEntryBy(auditlog.KindOperator, auditlog.ActAuditOff, auditWhat{}))
 			h.auditTransfers.clear()
 			h.auditOnce.clear()
+			h.auditVisitors.clear()
 		}
 	}
 	if err != nil {

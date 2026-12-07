@@ -214,9 +214,12 @@ type handler struct {
 	// auditTransfers is the transfers written in the last
 	// auditTransferWindow (audit.go); empty while the log is off.
 	auditTransfers transferTable
-	// auditOnce is the refusals written once per address and block or
-	// window (auditaccess.go); empty while the log is off.
+	// auditOnce is the refusals written once per address, or per share,
+	// and block or window (auditaccess.go); empty while the log is off.
 	auditOnce transferTable
+	// auditVisitors bounds the visitor cookies one address is told apart by
+	// at one share (visitorCap); empty while the log is off.
+	auditVisitors visitorCap
 	// changesHook, when set, is called by GET /api/shares/changes between
 	// reading the journal and reading the shares it names, a test's seam
 	// into that gap.

@@ -659,6 +659,72 @@ func TestTheTransferRule(t *testing.T) {
 	}
 }
 
+// visitorCookieN is the nth visitor cookie in the minted shape.
+func visitorCookieN(n int) string {
+	s := strconv.Itoa(n)
+	return strings.Repeat("v", 22-len(s)) + s
+}
+
+func TestTheTransferRuleBoundsTheVisitorsOfOneAddress(t *testing.T) {
+	x := newTransferFix(t)
+	visitor := reader{Kind: auditlog.KindVisitor, Via: auditlog.ViaLink}
+
+	// One address with a fresh cookie on every request is told apart by its
+	// first auditVisitorsPerAddress cookies; the rest are one reader.
+	n := 0
+	for i := range 100 {
+		n += x.send("198.51.100.20:1", visitorCookieN(i), "", visitor)
+	}
+	if n != auditVisitorsPerAddress+1 {
+		t.Errorf("one address with 100 cookies built %d entries, want %d", n, auditVisitorsPerAddress+1)
+	}
+	// An IPv6 address is its /64.
+	n = 0
+	for i := range 100 {
+		n += x.send("[2001:db8:1:2::"+strconv.FormatInt(int64(i+1), 16)+"]:1", visitorCookieN(1000+i), "", visitor)
+	}
+	if n != auditVisitorsPerAddress+1 {
+		t.Errorf("one /64 with 100 cookies built %d entries, want %d", n, auditVisitorsPerAddress+1)
+	}
+	// A cookie told apart is still its own reader, and another address has
+	// its own count.
+	if n := x.send("198.51.100.20:2", visitorCookieN(0), "", visitor); n != 0 {
+		t.Errorf("the first cookie again built %d entries, want none", n)
+	}
+	if n := x.send("198.51.100.21:1", visitorCookieN(500), "", visitor); n != 1 {
+		t.Errorf("another address's cookie built %d entries, want 1", n)
+	}
+	// Past the window the address counts afresh.
+	x.clock.add(auditTransferWindow + time.Second)
+	n = 0
+	for i := range 100 {
+		n += x.send("198.51.100.20:1", visitorCookieN(2000+i), "", visitor)
+	}
+	if n != auditVisitorsPerAddress+1 {
+		t.Errorf("after the window, 100 cookies built %d entries, want %d", n, auditVisitorsPerAddress+1)
+	}
+
+	// The count is bounded: past auditVisitorGroups the least recent goes.
+	x.clock.add(time.Hour)
+	r := httptest.NewRequest("GET", "/download/x/y", nil)
+	r.AddCookie(&http.Cookie{Name: visitorCookie, Value: visitorCookieN(1)})
+	for i := range auditVisitorGroups + 10 {
+		r.RemoteAddr = "10." + strconv.Itoa(i>>16) + "." + strconv.Itoa(i>>8&255) + "." + strconv.Itoa(i&255) + ":1"
+		x.hd.auditTransfer(r, auditlog.ActFileDownloaded, x.v, x.f, visitor, nil)
+	}
+	if n := x.hd.auditVisitors.len(); n > auditVisitorGroups {
+		t.Errorf("the visitor count holds %d addresses, more than %d", n, auditVisitorGroups)
+	}
+
+	// Off, it is emptied.
+	if err := x.hd.moveAuditLog(false, x.hd.auditEntryBy(auditlog.KindOperator, auditlog.ActAuditOff, auditWhat{})); err != nil {
+		t.Fatal(err)
+	}
+	if n := x.hd.auditVisitors.len(); n != 0 {
+		t.Errorf("the visitor count holds %d addresses with the log off, want none", n)
+	}
+}
+
 func TestFirstByte(t *testing.T) {
 	for _, c := range []struct {
 		rng  string

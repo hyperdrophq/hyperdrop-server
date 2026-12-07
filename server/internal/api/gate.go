@@ -197,7 +197,7 @@ func (h *handler) guessSharePassword(w http.ResponseWriter, r *http.Request, v s
 		ok = att != nil
 	}
 	if !ok {
-		h.auditLockedOut(r, v, via, now, until)
+		h.auditLockedOut(r, v, via, until.Sub(now), addr != "", !forShare())
 		h.renderLockedOut(w, until, now, forShare())
 		return false, true, -1
 	}
@@ -209,7 +209,7 @@ func (h *handler) guessSharePassword(w http.ResponseWriter, r *http.Request, v s
 		}
 		return false, true, -1
 	}
-	h.auditGuess(r, v, via, matched)
+	h.auditGuess(r, v, via, matched, addr != "")
 	if !matched {
 		if until, blocked := att.failed(v.ID); blocked {
 			h.renderLockedOut(w, until, now, forShare())
