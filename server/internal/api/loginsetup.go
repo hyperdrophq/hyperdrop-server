@@ -183,7 +183,7 @@ func providerFault(err error, what string, refused func(code string) error) erro
 	if code, ok := providerRefused(err); ok {
 		return refused(code)
 	}
-	log.Printf("company login: %s: %v", what, err)
+	log.Printf("company login: %s: %s", what, logCause(err))
 	return errProviderUnavailable
 }
 

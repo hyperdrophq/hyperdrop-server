@@ -808,7 +808,7 @@ func (h *handler) memberNow(ctx context.Context, roster companylogin.Roster, p m
 	status, err := roster.Check(ctx, idn)
 	switch {
 	case status == companylogin.StatusUnknown:
-		log.Printf("company login %s: the directory did not answer at %s: %v", p.ID, what, err)
+		log.Printf("company login %s: the directory did not answer at %s: %s", p.ID, what, logCause(err))
 		return errProviderUnavailable
 	case status != companylogin.StatusMember:
 		return errNotAMember

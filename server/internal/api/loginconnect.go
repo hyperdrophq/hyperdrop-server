@@ -412,7 +412,7 @@ func (h *handler) personNow(ctx context.Context, people companylogin.People, p m
 	m, status, err := people.Person(ctx, subject)
 	switch {
 	case status == companylogin.StatusUnknown:
-		log.Printf("company login %s: the directory did not answer at an admin's link: %v", p.ID, err)
+		log.Printf("company login %s: the directory did not answer at an admin's link: %s", p.ID, logCause(err))
 		return companylogin.Member{}, errProviderUnavailable
 	case status != companylogin.StatusMember:
 		return companylogin.Member{}, errNotAMember

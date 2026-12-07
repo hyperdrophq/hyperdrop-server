@@ -9,9 +9,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	companylogin "hyperdrop/server/internal/login"
 	"hyperdrop/server/internal/metadb"
@@ -194,7 +196,7 @@ func (r *loginRegistry) run(ctx context.Context, k loginKind, p metadb.LoginProv
 	defer cancel()
 	b.provider, b.roster, b.err = r.buildRecovering(ctx, k, p)
 	if b.err != nil {
-		log.Printf("login %s: building its provider failed: %v", p.ID, b.err)
+		log.Printf("login %s: building its provider failed: %s", p.ID, logCause(b.err))
 		if !errors.Is(b.err, companylogin.ErrUnreachable) {
 			b.err = fmt.Errorf("%w: %w", companylogin.ErrUnreachable, b.err)
 		}
@@ -383,4 +385,30 @@ func (h *handler) newRedirect(p metadb.LoginProvider) string {
 		return ""
 	}
 	return cur
+}
+
+// logCauseMax is the most bytes of an error's text logCause keeps.
+const logCauseMax = 512
+
+// logCause renders err for a log line when its text may have been chosen by
+// a company's identity provider: at most logCauseMax bytes of it (cut on a
+// rune boundary, the cut marked with "(cut)"), quoted so that newlines and
+// control characters cannot start another line.
+func logCause(err error) string {
+	if err == nil {
+		return "<nil>"
+	}
+	s, cut := err.Error(), false
+	if len(s) > logCauseMax {
+		n := logCauseMax
+		for n > 0 && !utf8.RuneStart(s[n]) {
+			n--
+		}
+		s, cut = s[:n], true
+	}
+	q := strconv.Quote(s)
+	if cut {
+		q += " (cut)"
+	}
+	return q
 }

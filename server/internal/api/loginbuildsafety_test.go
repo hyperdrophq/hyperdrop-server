@@ -167,3 +167,37 @@ func TestACallerThatGivesUpLeavesTheBuildRunning(t *testing.T) {
 }
 
 var _ = io.Discard
+
+// A build that fails with text its provider chose (a 1 MiB error page with
+// newlines, quoted in the error) is logged as one short line.
+func TestABuildFailureIsLoggedOnOneShortLine(t *testing.T) {
+	s := newOIDCFixture(t, true)
+	id := s.adopted(t, "okta")
+	s.freshRegistry()
+	s.withClock()
+	reg := s.f.hd.logins
+	p, err := s.f.db.LoginProvider(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, _ := kindOf(p.Kind)
+	body := strings.Repeat("<html>\nFORGED log line\r\n", 1<<20/24)
+	k.build = func(*loginRegistry, context.Context, kindConfig) (companylogin.Provider, companylogin.Roster, error) {
+		return nil, nil, errors.New("discovery: status 502: " + body)
+	}
+	lines := captureLog(t)
+
+	if _, _, err := reg.shared(context.Background(), k, p); !errors.Is(err, companylogin.ErrUnreachable) {
+		t.Fatalf("the build = %v, want companylogin.ErrUnreachable", err)
+	}
+	got := lines.String()
+	if strings.Count(got, "\n") != 1 || !strings.HasSuffix(got, "\n") {
+		t.Fatalf("the log holds %d bytes over %d lines, want one line", len(got), strings.Count(got, "\n"))
+	}
+	if len(got) > 700 {
+		t.Fatalf("the log line is %d bytes, want at most 700", len(got))
+	}
+	if !strings.Contains(got, id) || !strings.Contains(got, "discovery: status 502") {
+		t.Fatalf("the log holds %q, want the login and the start of the cause", got)
+	}
+}

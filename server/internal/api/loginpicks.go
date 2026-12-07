@@ -285,7 +285,7 @@ func (h *handler) addPicks(w http.ResponseWriter, r *http.Request) {
 		}
 		m, status, err := s.Person(ctx, subject)
 		if status == companylogin.StatusUnknown {
-			log.Printf("company login %s: the directory did not answer at a pick: %v", p.ID, err)
+			log.Printf("company login %s: the directory did not answer at a pick: %s", p.ID, logCause(err))
 			writeRefusal(w, errProviderUnavailable)
 			return
 		}
@@ -445,7 +445,7 @@ func (h *handler) sendPickMessage(ctx context.Context, s companylogin.Messenger,
 		return false, errPickClaimed
 	}
 	if err := s.Message(ctx, k.Subject, pickMessage(k.DisplayName, server, p, signIn)); err != nil {
-		log.Printf("company login %s: the sign-in message to a picked person was not sent: %v", p.ID, err)
+		log.Printf("company login %s: the sign-in message to a picked person was not sent: %s", p.ID, logCause(err))
 		if rerr := h.db.ReleasePickMessage(p.ID, k.Subject, claim); rerr != nil {
 			log.Printf("company login %s: giving back a message claim: %v", p.ID, rerr)
 		}
@@ -480,7 +480,7 @@ func (h *handler) messageWaitingPicks(ctx context.Context, p metadb.LoginProvide
 	s, err := h.loginMessenger(ctx, p)
 	base, berr := h.setupBase()
 	if err != nil || berr != nil {
-		log.Printf("company login %s: the waiting picks were not messaged: %v %v", p.ID, err, berr)
+		log.Printf("company login %s: the waiting picks were not messaged: %s %v", p.ID, logCause(err), berr)
 		for _, k := range waiting {
 			failed = append(failed, k.Subject)
 		}
