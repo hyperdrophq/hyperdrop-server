@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"hyperdrop/server/internal/shareid"
 )
 
 func openTemp(t *testing.T) (*Store, string) {
@@ -207,22 +209,34 @@ func TestGroupSyncedKeepsFiftyNames(t *testing.T) {
 	}
 }
 
+// Share ids in the shape shareid mints. idMimic's share is named after
+// idQ3, and idNamed is in id shape but names no share's id.
+const (
+	idQ3      = "Rk3mK2pR9vABCDEF"
+	idPrivate = "Hq7tW4xZ2nBCDEFG"
+	idDone    = "Mv5sN8yP3jCDEFGH"
+	idHundred = "Tz9uX6wQ4kDEFGHJ"
+	idMimic   = "Wb2cY7vR5mEFGHJK"
+	idNamed   = "Pd4eZ8tS6nFGHJKL"
+)
+
 func TestFilters(t *testing.T) {
 	s, _ := openTemp(t)
 	base := time.Unix(1_800_000_000, 0).UTC()
 	at := func(m int) time.Time { return base.Add(time.Duration(m) * time.Minute) }
 	es := appendAll(t, s, []Entry{
-		/*0*/ {At: at(0), ActorKind: KindUser, Actor: "alice", Address: "192.0.2.1", Action: ActShareCreated, ShareID: "s1", ShareName: "Q3 Report.pdf share", Detail: ShareMade{Kind: "files", Links: true}},
-		/*1*/ {At: at(1), ActorKind: KindUser, Actor: "alice", Address: "192.0.2.1", Action: ActShareCreated, ShareID: "s2", ShareName: "Private", Detail: ShareMade{Kind: "files"}},
-		/*2*/ {At: at(2), ActorKind: KindUser, Actor: "bob", Address: "192.0.2.2", Action: ActLinksOn, ShareID: "s2", ShareName: "Private"},
-		/*3*/ {At: at(3), ActorKind: KindUser, Actor: "bob", Address: "192.0.2.2", Action: ActFileLinkMinted, ShareID: "s2", ShareName: "Private"},
-		/*4*/ {At: at(4), ActorKind: KindVisitor, Address: "198.51.100.7", Action: ActFileViewed, ShareID: "s1", ShareName: "Q3 Report.pdf share"},
-		/*5*/ {At: at(5), ActorKind: KindUser, Actor: "carol", Address: "192.0.2.3", Via: ViaGrant, Action: ActFileDownloaded, ShareID: "s1", ShareName: "Q3 Report.pdf share"},
+		/*0*/ {At: at(0), ActorKind: KindUser, Actor: "alice", Address: "192.0.2.1", Action: ActShareCreated, ShareID: idQ3, ShareName: "Q3 Report.pdf share", Detail: ShareMade{Kind: "files", Links: true}},
+		/*1*/ {At: at(1), ActorKind: KindUser, Actor: "alice", Address: "192.0.2.1", Action: ActShareCreated, ShareID: idPrivate, ShareName: "Private", Detail: ShareMade{Kind: "files"}},
+		/*2*/ {At: at(2), ActorKind: KindUser, Actor: "bob", Address: "192.0.2.2", Action: ActLinksOn, ShareID: idPrivate, ShareName: "Private"},
+		/*3*/ {At: at(3), ActorKind: KindUser, Actor: "bob", Address: "192.0.2.2", Action: ActFileLinkMinted, ShareID: idPrivate, ShareName: "Private"},
+		/*4*/ {At: at(4), ActorKind: KindVisitor, Address: "198.51.100.7", Action: ActFileViewed, ShareID: idQ3, ShareName: "Q3 Report.pdf share"},
+		/*5*/ {At: at(5), ActorKind: KindUser, Actor: "carol", Address: "192.0.2.3", Via: ViaGrant, Action: ActFileDownloaded, ShareID: idQ3, ShareName: "Q3 Report.pdf share"},
 		/*6*/ {At: at(6), ActorKind: KindUser, Actor: "alice", Address: "192.0.2.1", Action: ActSignIn},
-		/*7*/ {At: at(7), ActorKind: KindUser, Actor: "alice", Address: "192.0.2.1", Action: ActLinksOff, ShareID: "s3", ShareName: "100%_done"},
-		/*8*/ {At: at(8), ActorKind: KindVisitor, Address: "198.51.100.7", Action: ActPasswordWrong, Result: "wrong-password", ShareID: "s3", ShareName: "100%_done"},
-		/*9*/ {At: at(9), ActorKind: KindUser, Actor: "dave", Action: ActUserEdited, Target: "s1"},
-		/*10*/ {At: at(10), ActorKind: KindVisitor, Address: "198.51.100.8", Action: ActShareOpened, ShareID: "s4", ShareName: "100 done"},
+		/*7*/ {At: at(7), ActorKind: KindUser, Actor: "alice", Address: "192.0.2.1", Action: ActLinksOff, ShareID: idDone, ShareName: "100%_done"},
+		/*8*/ {At: at(8), ActorKind: KindVisitor, Address: "198.51.100.7", Action: ActPasswordWrong, Result: "wrong-password", ShareID: idDone, ShareName: "100%_done"},
+		/*9*/ {At: at(9), ActorKind: KindUser, Actor: "dave", Action: ActUserEdited, Target: idQ3},
+		/*10*/ {At: at(10), ActorKind: KindVisitor, Address: "198.51.100.8", Action: ActShareOpened, ShareID: idHundred, ShareName: "100 done"},
+		/*11*/ {At: at(11), ActorKind: KindUser, Actor: "erin", Action: ActShareRenamed, ShareID: idMimic, ShareName: idQ3 + " " + idNamed},
 	})
 	idx := func(got []Entry) []int {
 		var out []int
@@ -241,26 +255,28 @@ func TestFilters(t *testing.T) {
 		f    Filter
 		want []int
 	}{
-		{"none", Filter{}, []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10}},
+		{"none", Filter{}, []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}},
 		{"actor", Filter{Actor: "alice"}, []int{0, 1, 6, 7}},
 		{"actor is exact", Filter{Actor: "ali"}, nil},
 		{"address", Filter{Address: "198.51.100.7"}, []int{4, 8}},
 		{"action", Filter{Action: ActShareCreated}, []int{0, 1}},
 		{"group access", Filter{Group: "access"}, []int{4, 5, 8, 10}},
 		{"group security", Filter{Group: "security"}, []int{6}},
-		{"group share", Filter{Group: "share"}, []int{0, 1, 2, 3, 7}},
+		{"group share", Filter{Group: "share"}, []int{0, 1, 2, 3, 7, 11}},
 		{"group admin", Filter{Group: "admin"}, []int{9}},
 		{"group unknown", Filter{Group: "nope"}, nil},
-		{"from", Filter{From: at(8)}, []int{8, 9, 10}},
+		{"from", Filter{From: at(8)}, []int{8, 9, 10, 11}},
 		{"to", Filter{To: at(2)}, []int{0, 1}},
 		{"from and to", Filter{From: at(3), To: at(5)}, []int{3, 4}},
-		{"after", Filter{After: es[7].Seq}, []int{8, 9, 10}},
+		{"after", Filter{After: es[7].Seq}, []int{8, 9, 10, 11}},
 		{"after and before", Filter{After: es[2].Seq, Before: es[5].Seq}, []int{3, 4}},
 		{"actor and action", Filter{Actor: "alice", Action: ActShareCreated}, []int{0, 1}},
 		{"actor and group", Filter{Actor: "alice", Group: "share"}, []int{0, 1, 7}},
 		{"address and from", Filter{Address: "192.0.2.1", From: at(5)}, []int{6, 7}},
-		{"share by id", Filter{Share: "s2"}, []int{1, 2, 3}},
-		{"share id is exact", Filter{Share: "4"}, nil},
+		{"share by id", Filter{Share: idPrivate}, []int{1, 2, 3}},
+		{"share id is exact", Filter{Share: idPrivate[:shareid.IDLen-1]}, nil},
+		{"an id that names no share matches names", Filter{Share: idNamed}, []int{11}},
+		{"a name equal to another share's id is not that share", Filter{Share: idQ3}, []int{0, 4, 5}},
 		{"share by name part", Filter{Share: "report"}, []int{0, 4, 5}},
 		{"percent is literal", Filter{Share: "100%"}, []int{7, 8}},
 		{"underscore is literal", Filter{Share: "%_d"}, []int{7, 8}},
@@ -305,7 +321,7 @@ func FuzzShareFilter(f *testing.F) {
 		if !utf8.ValidString(name) || !utf8.ValidString(part) {
 			t.Skip()
 		}
-		batch := []Entry{{ActorKind: KindUser, Action: ActShareOpened, ShareID: "id", ShareName: name}}
+		batch := []Entry{{ActorKind: KindUser, Action: ActShareOpened, ShareID: idQ3, ShareName: name}}
 		if err := s.Append(batch); err != nil {
 			t.Fatal(err)
 		}
@@ -318,13 +334,13 @@ func FuzzShareFilter(f *testing.F) {
 		if found && got[0].ShareName != name {
 			t.Fatalf("name %q read back %q", name, got[0].ShareName)
 		}
-		// A part of the name always finds it. A part that is not in the
-		// name finds it only by matching the id, or by case.
-		want := strings.Contains(name, part) || part == "id"
+		// The share's id finds it by id. Any other part of the name always
+		// finds it, and a part that is not in the name only by case.
+		want := part == idQ3 || strings.Contains(name, part)
 		if want && !found {
 			t.Fatalf("%q is in %q but was not found", part, name)
 		}
-		if found && !want && !strings.Contains(strings.ToLower(name), strings.ToLower(part)) && !strings.EqualFold(name, part) {
+		if part != idQ3 && found && !want && !strings.Contains(strings.ToLower(name), strings.ToLower(part)) && !strings.EqualFold(name, part) {
 			t.Fatalf("%q is not in %q but was found", part, name)
 		}
 	})

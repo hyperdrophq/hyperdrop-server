@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"hyperdrop/server/internal/shareid"
+
 	_ "modernc.org/sqlite"
 )
 
@@ -78,8 +80,9 @@ type Filter struct {
 	Limit   int    `json:"limit,omitempty"`
 	Actor   string `json:"actor,omitempty"`   // the account name, exactly
 	Address string `json:"address,omitempty"` // the address, exactly
-	// Share matches a share's id exactly, or any part of its name, case
-	// ignored for ASCII; % and _ in it are literal.
+	// Share matches a share's id exactly, when it is in an id's shape and
+	// names a share id in the file, and otherwise any part of a share's
+	// name, case ignored for ASCII; % and _ in it are literal.
 	Share  string    `json:"share,omitempty"`
 	Action string    `json:"action,omitempty"`
 	Group  string    `json:"group,omitempty"` // an action group; one this package does not declare matches nothing
@@ -352,8 +355,16 @@ func (f Filter) where() (clause string, args []any, none bool) {
 	}
 	if f.Share != "" {
 		// instr compares bytes, so % and _ are literal and a NUL in the
-		// filter does not end it; lower folds ASCII alone.
-		add(`(share_id = ? OR instr(lower(share_name), lower(?)) > 0)`, f.Share, f.Share)
+		// filter does not end it; lower folds ASCII alone. A value in a share
+		// id's shape that names a share id in the file matches that share
+		// alone, so a share named after another's id is never taken for it.
+		const byName = `instr(lower(share_name), lower(?)) > 0`
+		if shareid.ValidID(f.Share) {
+			add(`(share_id = ? OR (NOT EXISTS (SELECT 1 FROM events WHERE share_id = ?) AND `+byName+`))`,
+				f.Share, f.Share, f.Share)
+		} else {
+			add(byName, f.Share)
+		}
 	}
 	if f.Action != "" {
 		add(`action = ?`, f.Action)
