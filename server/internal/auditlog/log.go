@@ -64,6 +64,8 @@ const (
 // GapFileName is the file beside audit.db that holds, as a Gap's JSON, what
 // Close could not write: the entries it discarded and their span. The next
 // Start writes it as an audit-gap, however soon it comes, and removes it.
+// A file with no audit.db beside it is removed when the log is on, and
+// nothing is removed while the log is off.
 const GapFileName = FileName + "-gap"
 
 // The store's state rows the writer keeps.
@@ -625,7 +627,9 @@ func gapEntry(now time.Time, g Gap) Entry {
 }
 
 // ensureOpen opens the file when the log is on and has none, and writes the
-// start's settle when it is owed.
+// start's settle when it is owed. A gap file with no audit.db beside it is
+// removed first; the writer of an off log never reaches it, so it removes
+// nothing.
 func (l *Log) ensureOpen(now time.Time) error {
 	if l.store == nil {
 		if _, err := os.Stat(filepath.Join(l.o.Dir, FileName)); errors.Is(err, fs.ErrNotExist) {
@@ -706,7 +710,8 @@ func (l *Log) settleOff(by string) error {
 
 // lostGap answers the audit-gap the gap file beside audit.db holds, if
 // there is one. A file that cannot be read as a gap is a gap from the
-// file's heartbeat (or now) to now, with no count. The file's digest goes
+// file's heartbeat (or now) to now, with no count and no digest, so it is
+// written every time it is found. The digest of a file read as a gap goes
 // into state, so a file whose removal failed after its gap was written is
 // removed again and never written twice.
 func (l *Log) lostGap(now time.Time, state map[string]string) (Entry, bool) {
@@ -714,17 +719,17 @@ func (l *Log) lostGap(now time.Time, state map[string]string) (Entry, bool) {
 	if errors.Is(err, fs.ErrNotExist) {
 		return Entry{}, false
 	}
-	sum := sha256.Sum256(b)
-	digest := hex.EncodeToString(sum[:])
-	if err == nil {
+	var g Gap
+	parsed := err == nil && json.Unmarshal(b, &g) == nil && !g.From.IsZero() && !g.To.Before(g.From)
+	if parsed {
+		sum := sha256.Sum256(b)
+		digest := hex.EncodeToString(sum[:])
 		if done, serr := l.store.State(keyLostGap); serr == nil && done == digest {
 			l.forgetLost()
 			return Entry{}, false
 		}
-	}
-	state[keyLostGap] = digest
-	var g Gap
-	if err != nil || json.Unmarshal(b, &g) != nil || g.From.IsZero() || g.To.Before(g.From) {
+		state[keyLostGap] = digest
+	} else {
 		g = Gap{From: now, To: now}
 		if v, err := l.store.State(keyHeartbeat); err == nil {
 			if n, err := strconv.ParseInt(v, 10, 64); err == nil && time.Unix(0, n).Before(now) {

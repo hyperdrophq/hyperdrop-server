@@ -1278,3 +1278,30 @@ func TestAnOffLogWritesNoCountRow(t *testing.T) {
 		t.Fatal("the file changed while the log was off")
 	}
 }
+
+// A gap file that cannot be read as a gap is written at every start that
+// finds it, never skipped as already written.
+func TestAnUnreadableGapFileIsWrittenEveryTime(t *testing.T) {
+	dir := t.TempDir()
+	h := newHarness(t, dir, t0)
+	mustDo(t, h.l.Start(true, KindOperator))
+	h.l.Close()
+	marker := filepath.Join(dir, GapFileName)
+	for i := 1; i <= 2; i++ {
+		if err := os.WriteFile(marker, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		h := newHarness(t, dir, t0.Add(time.Duration(i)*20*time.Second))
+		mustDo(t, h.l.Start(true, KindOperator))
+		h.l.Close()
+	}
+	gaps := 0
+	for _, a := range actions(readAll(t, dir)) {
+		if a == ActAuditGap {
+			gaps++
+		}
+	}
+	if gaps != 2 {
+		t.Fatalf("%d gaps written for two unreadable gap files, want 2", gaps)
+	}
+}
