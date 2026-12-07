@@ -557,8 +557,9 @@ only where this server's own certificate does. Neither field is part of the conn
 
 **`<data>/audit.db`**, present only once an administrator turned the audit log on, holds in the
 clear what the log records: account names, the IP addresses and browser strings of visitors and
-signed-in people, the first 16 hex characters of each visitor's cookie token, share and file names
-as they were, and every change the entries describe. It holds no password, code, token, cookie
+signed-in people, the first 16 hex characters of a keyed hash (HMAC under the server's own secret)
+of each visitor's cookie, or without one of the address and browser string, from which the cookie
+cannot be recovered, share and file names as they were, and every change the entries describe. It holds no password, code, token, cookie
 value, file-link key or query string. It is not part of the daily backup.
 
 **`<data>/certmagic`** holds the TLS private keys.

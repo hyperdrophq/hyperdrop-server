@@ -1781,8 +1781,9 @@ in the state asked for and writes the missing `audit-on` or `audit-off` itself, 
 outside that range `400 invalid`), and is refused `409 audit-log-off` while the log is off and has
 no file. A file that cannot be created or written when the log turns on answers
 `503 audit-log-unavailable` with the switch back off. A move that has not finished within 10
-seconds answers the same code: the change goes on, so a client reads the settings document again
-to learn where the switch stands. The other fields of a request that turns
+seconds answers the same code: the change goes on unless it had not yet begun (another move of
+the switch held it that long, and then it never starts), so a client reads the settings document
+again to learn where the switch stands. The other fields of a request that turns
 the log off are applied before it, so they have moved even when the answer is this 503. The
 settings document never opens the file: `auditEntries` is the count the server keeps as it writes
 and prunes, and `auditBytes` the file's size on disk. A file that breaks while the log is on
@@ -1815,8 +1816,10 @@ JSON Lines. `detail` is an object whose shape follows the action, or `null`.
 
 While it is on, the audit log records sign-ins and their refusals, administrators' changes,
 what happens to shares, and every open and download of a share or a file, by whom. `actorKind`
-is `user` (an account, by name), `visitor` (someone with a public link, by address, the
-`User-Agent` cut to 200 bytes and the first 16 hex characters of the visit count's cookie token),
+is `user` (an account, by name), `visitor` (a request with no signed-in account: a public link, an inbox upload, a refused
+sign-in; by address, the `User-Agent` cut to 200 bytes and the first 16 hex characters of a keyed
+hash, HMAC under the server's own secret, of the visitor cookie or, without one, of the address
+and browser string, which groups one browser's entries and cannot be turned back into the cookie),
 `operator` (a command on the box), `system` (the server itself) or `directory` (a company login's
 directory). `via` says how the actor was known: `token`, `web-session`, `ticket`, `grant`, `link`,
 `file-link`, `inbox`, `setup-link` or `cli`. The `kind` filter names five groups of actions:
@@ -1835,8 +1838,8 @@ retention and exports), `directory` (a company login's directory moving its memb
   writes it, a range from a later byte writes nothing, and a repeat by the same reader of the same
   file and action within 60 seconds is a retry. Thumbnails, posters, gallery tiles, link-preview
   images, link unfurlers and health checks write nothing.
-- **Only four actions record a refusal**, each bounded by the lockouts so a stranger cannot flood
-  the log: `sign-in-refused`, `step-up-refused`, `password-wrong` and an `inbox-upload` refused as
+- **Only four actions record a refusal**, each bounded (by the lockouts, or for a full inbox once a
+  minute) so a stranger cannot flood the log: `sign-in-refused`, `step-up-refused`, `password-wrong` and an `inbox-upload` refused as
   `receive-full`. A 404 or a missing permission is not recorded.
 - **No secret reaches an entry**: no password, code, token, cookie value, file-link key, ticket,
   query string or request body.
@@ -2316,7 +2319,7 @@ same store condition answers with the same status and code on every route that m
 | `arch-mismatch` | 400 | `POST /api/server/update`: the build is for another architecture. |
 | `audit-export-running` | 429 | `GET /api/audit/export` while another export of the audit log runs; `Retry-After: 10`. |
 | `audit-log-off` | 409 | `PATCH /api/server/settings`: `auditRetentionDays` while the audit log is off and has no file, so there is nothing for it to keep. |
-| `audit-log-unavailable` | 503 | `PATCH /api/server/settings`: the audit log's file could not be created or written when `auditLog` turned it on (the switch stays off), or the move did not finish within 10 seconds (the change goes on). Read the settings again to learn where the switch stands. Also a read of the audit log (`GET /api/audit`, `GET /api/audit/export`) when its file cannot be read. |
+| `audit-log-unavailable` | 503 | `PATCH /api/server/settings`: the audit log's file could not be created or written when `auditLog` turned it on (the switch stays off), or the move did not finish within 10 seconds (the change goes on unless it had not yet begun). Read the settings again to learn where the switch stands. Also a read of the audit log (`GET /api/audit`, `GET /api/audit/export`) when its file cannot be read. |
 | `backup-failed` | 500 | `POST /api/server/update`: the database backup taken before an update failed; nothing was staged. |
 | `bad-body` | 400 | An upload body that arrived whole and does not decode: a corrupt `zstd` stream, one that ends inside a frame, or a batch's tar stream that ends inside an entry. |
 | `bad-credentials` | 401 | Sign-in: wrong username or password (one answer for both). |
