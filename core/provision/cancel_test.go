@@ -190,7 +190,7 @@ func TestACancelledResetStartsTheServiceAgain(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var steps []string
-	_, err := Reset2FA(resetDialer{s}, Reset2FAOptions{Ctx: ctx, Host: "h", Port: 22, User: "root", Auth: Auth{Password: "p"}, Account: "dana",
+	_, err := Reset2FA(resetDialer{s}, Reset2FAOptions{Ctx: ctx, Host: "h", Port: 22, User: "root", Auth: Auth{Password: "p"}, Account: "alice",
 		OnStep: func(l string) {
 			steps = append(steps, l)
 			if l == "stop" {
@@ -230,7 +230,7 @@ func TestACancelledResetAbandonsAVerifyThatHangs(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		_, err := Reset2FA(resetDialer{s}, Reset2FAOptions{Ctx: ctx, Host: "h", Port: 22, User: "root", Auth: Auth{Password: "p"}, Account: "dana"})
+		_, err := Reset2FA(resetDialer{s}, Reset2FAOptions{Ctx: ctx, Host: "h", Port: 22, User: "root", Auth: Auth{Password: "p"}, Account: "alice"})
 		done <- err
 	}()
 	select {
@@ -346,7 +346,7 @@ func TestACancelledResetAbandonsItsFirstCheck(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		_, err := Reset2FA(resetDialer{s}, Reset2FAOptions{Ctx: ctx, Host: "h", Port: 22, User: "root", Auth: Auth{Password: "p"}, Account: "dana"})
+		_, err := Reset2FA(resetDialer{s}, Reset2FAOptions{Ctx: ctx, Host: "h", Port: 22, User: "root", Auth: Auth{Password: "p"}, Account: "alice"})
 		done <- err
 	}()
 	select {

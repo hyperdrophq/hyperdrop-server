@@ -120,7 +120,7 @@ func TestJoinCodeDecodesBack(t *testing.T) {
 func TestResetAndUninstallNumberTheirSteps(t *testing.T) {
 	var steps []flow.Event
 	a := withDialer(t, &dialer{err: errors.New("unreachable")})
-	a.ResetSecondFactor(context.Background(), flow.ConnectForm{Host: "h", Port: 22, User: "root", Auth: "agent"}, "dana",
+	a.ResetSecondFactor(context.Background(), flow.ConnectForm{Host: "h", Port: 22, User: "root", Auth: "agent"}, "alice",
 		func(e flow.Event) { steps = append(steps, e) })
 	if len(steps) == 0 || steps[0].Kind != "step" || steps[0].Label != "connect" || steps[0].N != 1 || steps[0].Of != 5 {
 		t.Fatalf("steps = %+v", steps)
@@ -144,7 +144,7 @@ func TestACancelledRunDialsNothing(t *testing.T) {
 	if err := a.Uninstall(ctx, c, false, func(flow.Event) {}); !errors.Is(err, context.Canceled) {
 		t.Errorf("Uninstall = %v", err)
 	}
-	if _, err := a.ResetSecondFactor(ctx, c, "dana", func(flow.Event) {}); !errors.Is(err, context.Canceled) {
+	if _, err := a.ResetSecondFactor(ctx, c, "alice", func(flow.Event) {}); !errors.Is(err, context.Canceled) {
 		t.Errorf("ResetSecondFactor = %v", err)
 	}
 	if len(d.dials) != 0 {

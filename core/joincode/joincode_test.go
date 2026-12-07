@@ -213,7 +213,7 @@ func TestAnInviteCodeNeedsAServerAndAToken(t *testing.T) {
 }
 
 func TestADeviceLinkCodeRoundTrips(t *testing.T) {
-	in := Credentials{Server: "https://files.example.com", User: "dana", ServerID: "srv-1", DeviceLink: "c2VjcmV0"}
+	in := Credentials{Server: "https://files.example.com", User: "alice", ServerID: "srv-1", DeviceLink: "c2VjcmV0"}
 	code, err := Encode(in)
 	if err != nil || !strings.HasPrefix(code, DeviceLinkPrefix) {
 		t.Fatalf("Encode = %q, %v", code, err)
@@ -224,7 +224,7 @@ func TestADeviceLinkCodeRoundTrips(t *testing.T) {
 			t.Fatalf("Decode(%q) = %+v, %v; want %+v", form, got, err, in)
 		}
 		p, err := DecodePrefill(form)
-		if err != nil || p.DeviceLink != in.DeviceLink || p.ServerID != "srv-1" || p.User != "dana" {
+		if err != nil || p.DeviceLink != in.DeviceLink || p.ServerID != "srv-1" || p.User != "alice" {
 			t.Fatalf("DecodePrefill(%q) = %+v, %v", form, p, err)
 		}
 	}

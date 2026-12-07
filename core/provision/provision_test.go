@@ -618,8 +618,8 @@ func TestTheArchProbeReportsAdminsAndDomain(t *testing.T) {
 		wantVersion   string
 	}{
 		{"a box with two admins and a domain",
-			"x86_64\nHYPERDROP-VERSION:4.3.1\nHYPERDROP-ADMIN:dana\nHYPERDROP-ADMIN:ops\nHYPERDROP-DOMAIN:shares.example\n",
-			[]string{"dana", "ops"}, "shares.example", "gz:amd64", true, "4.3.1"},
+			"x86_64\nHYPERDROP-VERSION:4.3.1\nHYPERDROP-ADMIN:alice\nHYPERDROP-ADMIN:ops\nHYPERDROP-DOMAIN:shares.example\n",
+			[]string{"alice", "ops"}, "shares.example", "gz:amd64", true, "4.3.1"},
 		{"a fresh box that answers the architecture alone",
 			"aarch64\n", nil, "", "gz:arm64", false, ""},
 		{"an installed server whose version cannot be read",
@@ -1029,7 +1029,7 @@ func shellFunction(t *testing.T, name string) string {
 	if start < 0 || end < 0 {
 		t.Fatalf("provision.sh has no %s function", name)
 	}
-	return Script[start+1:start+1+end+3]
+	return Script[start+1 : start+1+end+3]
 }
 
 // as_svc drops to the service account only as root and only when that
