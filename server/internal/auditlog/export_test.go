@@ -487,6 +487,35 @@ func (s slowWriter) Write(p []byte) (int, error) {
 	return s.w.Write(p)
 }
 
+// checkpointWriter is slowWriter that, at every tenth write, truncates the
+// WAL with a checkpoint on s and keeps whether it was blocked: a read
+// transaction left open across the export's writes would hold the WAL, and
+// the checkpoint would answer busy.
+type checkpointWriter struct {
+	slowWriter
+	s      *Store
+	writes int
+	ran    int
+	busy   []int
+	err    error
+}
+
+func (c *checkpointWriter) Write(p []byte) (int, error) {
+	c.writes++
+	if c.writes%10 == 0 && c.err == nil {
+		var busy, frames, done int
+		c.err = c.s.w.QueryRow(`PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &frames, &done)
+		c.ran++
+		if busy != 0 {
+			c.busy = append(c.busy, c.writes)
+		}
+	}
+	return c.slowWriter.Write(p)
+}
+
+// An export holds no read transaction between its pages, so the writer's
+// appends, prunes and checkpoints go on while it runs: every checkpoint
+// taken during it truncates the WAL, and the appends keep landing.
 func TestExportDuringWrites(t *testing.T) {
 	for _, format := range []string{"jsonl", "csv"} {
 		t.Run(format, func(t *testing.T) {
@@ -507,7 +536,6 @@ func TestExportDuringWrites(t *testing.T) {
 			var done atomic.Bool
 			var wg sync.WaitGroup
 			var mu sync.Mutex
-			var slowest time.Duration
 			appends := 0
 			errs := make(chan error, 2)
 			wg.Add(2)
@@ -515,14 +543,11 @@ func TestExportDuringWrites(t *testing.T) {
 				defer wg.Done()
 				for i := 0; !done.Load(); i++ {
 					batch := []Entry{{ActorKind: KindUser, Actor: "during", Action: ActSignIn}, {ActorKind: KindUser, Actor: "during", Action: ActSignOut}}
-					start := time.Now()
 					if err := s.Append(batch); err != nil {
 						errs <- err
 						return
 					}
-					d := time.Since(start)
 					mu.Lock()
-					slowest = max(slowest, d)
 					appends++
 					mu.Unlock()
 					time.Sleep(2 * time.Millisecond)
@@ -544,9 +569,11 @@ func TestExportDuringWrites(t *testing.T) {
 			}()
 
 			var b bytes.Buffer
-			start := time.Now()
-			last, err := s.Export(context.Background(), slowWriter{&b, 2 * time.Millisecond}, format, Filter{})
-			took := time.Since(start)
+			cw := &checkpointWriter{slowWriter: slowWriter{&b, 2 * time.Millisecond}, s: s}
+			last, err := s.Export(context.Background(), cw, format, Filter{})
+			mu.Lock()
+			during := appends
+			mu.Unlock()
 			done.Store(true)
 			wg.Wait()
 			close(errs)
@@ -589,14 +616,18 @@ func TestExportDuringWrites(t *testing.T) {
 					t.Fatalf("seq %d exported actor %q, appended %q", got[i], actors[i], a)
 				}
 			}
-			mu.Lock()
-			defer mu.Unlock()
-			t.Logf("export %v, %d entries; %d appends during it, the slowest %v", took, len(got), appends, slowest)
-			if appends < 10 {
-				t.Fatalf("only %d appends ran during the export", appends)
+			t.Logf("%d entries exported; %d appends and %d checkpoints during it", len(got), during, cw.ran)
+			if cw.err != nil {
+				t.Fatal(cw.err)
 			}
-			if slowest > 100*time.Millisecond {
-				t.Fatalf("an append took %v during the export", slowest)
+			if cw.ran == 0 {
+				t.Fatal("no checkpoint ran during the export")
+			}
+			if len(cw.busy) > 0 {
+				t.Fatalf("checkpoints at writes %v found the WAL held: the export keeps a read open across its writes", cw.busy)
+			}
+			if during < 10 {
+				t.Fatalf("only %d appends landed during the export", during)
 			}
 		})
 	}
