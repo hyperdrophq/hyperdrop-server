@@ -1,15 +1,18 @@
 package auditlog
 
 import (
+	"encoding/json"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -345,5 +348,42 @@ func TestNoSingleDelete(t *testing.T) {
 	planted["store.go"] += "\nfunc (s *Store) DeleteEntry(seq int64) error { return nil }\n"
 	if bad := forbiddenExports(t, planted); !slices.Equal(bad, []string{"DeleteEntry"}) {
 		t.Errorf("a planted DeleteEntry was not found: %v", bad)
+	}
+}
+
+// An export's detail names the filters it ran with and keeps no free text:
+// the actor, the address, a share name and an undeclared action are named
+// only; the time bounds, a declared action, the kind and a share id the file
+// names are kept.
+func TestExportedNamesItsFiltersAndKeepsNoFreeText(t *testing.T) {
+	from := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	to := from.Add(24 * time.Hour)
+	const pasted = "https://files.example.com/f/9kQ2secretFileKey/download"
+	known := func(id string) bool { return id == "Rk3mK2pR9vABCDEF" }
+	for _, c := range []struct {
+		what string
+		f    Filter
+		want Exported
+	}{
+		{"no filter", Filter{}, Exported{Format: "csv"}},
+		{"every free text", Filter{Actor: pasted, Address: pasted, Share: pasted, Action: pasted, Outside: true, After: 9},
+			Exported{Format: "csv", Filters: []string{"after", "actor", "address", "share", "action", "outside"}, After: 9}},
+		{"the kept values", Filter{Share: "Rk3mK2pR9vABCDEF", Action: ActFileDownloaded, Group: GroupAccess, From: from, To: to},
+			Exported{Format: "csv", Filters: []string{"share", "action", "kind", "from", "to"},
+				Share: "Rk3mK2pR9vABCDEF", Action: ActFileDownloaded, Kind: GroupAccess, From: from, To: to}},
+		{"an id-shaped share the file does not name", Filter{Share: "ZZZZZZZZZZZZZZZZ"},
+			Exported{Format: "csv", Filters: []string{"share"}}},
+	} {
+		got := ExportOf(c.f, "csv", known)
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %+v, want %+v", c.what, got, c.want)
+		}
+		raw, err := json.Marshal(got)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), "secret") {
+			t.Errorf("%s: the detail holds the pasted value: %s", c.what, raw)
+		}
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -299,7 +300,7 @@ func TestAuditExport(t *testing.T) {
 	}
 	e := exported[1]
 	d, ok := e.Detail.(auditlog.Exported)
-	if !ok || d.Format != "jsonl" || d.Filter != (auditlog.Filter{After: 3, Group: auditlog.GroupShare}) ||
+	if !ok || !reflect.DeepEqual(d, auditlog.Exported{Format: "jsonl", Filters: []string{"after", "kind"}, After: 3, Kind: auditlog.GroupShare}) ||
 		e.Actor != metadb.DefaultAdminName || e.Via != auditlog.ViaToken || e.Result != "ok" {
 		t.Fatalf("the audit-exported entry = %+v %+v", e, e.Detail)
 	}
@@ -312,6 +313,43 @@ func TestAuditExport(t *testing.T) {
 		if rec.Code != http.StatusBadRequest || errCode(t, rec.Body.String()) != "bad-request" {
 			t.Errorf("export ?%s = %d %s, want 400 bad-request", q, rec.Code, rec.Body)
 		}
+	}
+}
+
+// An export's entry names the filters it ran with and keeps none of their
+// free text: a value pasted into the actor, address or share filter never
+// reaches the file, and a share id the file names is kept.
+func TestAnExportKeepsNoFilterText(t *testing.T) {
+	f := seededAuditFixture(t)
+	auditOn(t, f.hd)
+	const pasted = "hdsecretPastedValue"
+	exportAudit(t, f.h, "format=csv&actor="+pasted+"&address="+pasted+"&share="+pasted+"&action="+pasted+"&outside=1")
+	exportAudit(t, f.h, "format=csv&share="+auditSeedShare+"&action="+auditlog.ActFileDownloaded+"&from=2026-11-01T00:00:00Z")
+	var exported []auditlog.Exported
+	deadline := time.Now().Add(10 * time.Second)
+	for len(exported) < 2 && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+		exported = exported[:0]
+		for _, e := range f.entries(t) {
+			if d, ok := e.Detail.(auditlog.Exported); ok {
+				exported = append(exported, d)
+			}
+		}
+	}
+	from := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	want := []auditlog.Exported{
+		{Format: "csv", Filters: []string{"actor", "address", "share", "action", "outside"}},
+		{Format: "csv", Filters: []string{"share", "action", "from"}, Share: auditSeedShare, Action: auditlog.ActFileDownloaded, From: from},
+	}
+	if !reflect.DeepEqual(exported, want) {
+		t.Fatalf("the audit-exported details = %+v, want %+v", exported, want)
+	}
+	all, err := json.Marshal(f.entries(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(all), pasted) {
+		t.Fatalf("an entry holds the pasted filter value: %s", all)
 	}
 }
 

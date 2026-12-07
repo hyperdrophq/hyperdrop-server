@@ -156,7 +156,7 @@ func TestEveryDetailReadsBack(t *testing.T) {
 		GroupSynced{Added: 1, Removed: 2, Names: []string{"x", "y"}},
 		SignedOut{N: 4},
 		Messaged{N: 5},
-		Exported{Filter: Filter{Limit: 10, Actor: "a", Group: "access", From: at, Outside: true}, Format: "csv"},
+		Exported{Format: "csv", Filters: []string{"actor", "kind", "from", "outside"}, Kind: "access", From: at},
 		Gap{Dropped: 1, From: at, To: at.Add(time.Hour), Why: "w"},
 		Retention{Days: 90},
 	}

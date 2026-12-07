@@ -360,7 +360,10 @@ func entryBytes(e *Entry) int {
 			n += 16 + len(name)
 		}
 	case Exported:
-		n += 256
+		n += 128 + len(d.Format) + len(d.Share) + len(d.Action) + len(d.Kind)
+		for _, name := range d.Filters {
+			n += 16 + len(name)
+		}
 	default:
 		n += 64
 	}

@@ -142,7 +142,7 @@ func fixtures(n int) []Entry {
 		FieldChanged{Field: "quota", Old: "1 GB", New: "2 GB"},
 		GroupSynced{Added: 2, Removed: 1, Names: []string{"a", "b"}},
 		Gap{Dropped: 3, From: base, To: base.Add(time.Minute), Why: "queue full"},
-		Exported{Filter: Filter{Actor: "alice", After: 7}, Format: "csv"},
+		Exported{Format: "csv", Filters: []string{"after", "actor"}, After: 7},
 	}
 	acts := []string{ActSignIn, ActFileDownloaded, ActShareRenamed, ActUserEdited}
 	es := make([]Entry, n)

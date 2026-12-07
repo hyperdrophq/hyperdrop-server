@@ -439,8 +439,15 @@ func (h *handler) auditExport(w http.ResponseWriter, r *http.Request) {
 	if s != nil {
 		defer s.Close()
 	}
+	named := func(id string) bool {
+		if s == nil {
+			return false
+		}
+		ok, err := s.NamesShare(id)
+		return err == nil && ok
+	}
 	h.audit(r, auditlog.ActAuditExported, auditWhat{Via: via,
-		Detail: auditlog.Exported{Filter: req.Filter, Format: req.Format}})
+		Detail: auditlog.ExportOf(req.Filter, req.Format, named)})
 
 	ctype := "text/csv; charset=utf-8"
 	if req.Format == auditlog.FormatJSONL {

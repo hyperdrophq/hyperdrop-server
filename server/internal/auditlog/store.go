@@ -469,6 +469,14 @@ func (s *Store) Stats() (entries, bytes int64, err error) {
 	return entries, bytes, nil
 }
 
+// NamesShare reports whether an entry of the file names share id: one
+// read of the share index.
+func (s *Store) NamesShare(id string) (bool, error) {
+	var named bool
+	err := s.r.QueryRow(`SELECT EXISTS (SELECT 1 FROM events WHERE share_id = ?)`, id).Scan(&named)
+	return named, err
+}
+
 // addCount moves the count row by n inside tx; a file without the row is
 // left without it.
 func addCount(tx *sql.Tx, n int64) error {

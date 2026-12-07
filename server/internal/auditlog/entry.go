@@ -11,6 +11,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"hyperdrop/server/internal/shareid"
 )
 
 // FileName is the audit log's file in the data directory.
@@ -386,10 +388,49 @@ type Messaged struct {
 	N int `json:"n"`
 }
 
-// Exported is an export of the log: the filter it ran and its format.
+// Exported is an export of the log: its format, the names of the filters
+// it ran with, and of their values only those that hold no free text.
 type Exported struct {
-	Filter Filter `json:"filter"`
 	Format string `json:"format"`
+	// Filters names each filter the export ran with, in Filter's order:
+	// after, actor, address, share, action, kind, from, to, outside.
+	Filters []string  `json:"filters,omitempty"`
+	After   int64     `json:"after,omitempty"`
+	Share   string    `json:"share,omitempty"`  // a share id the file names
+	Action  string    `json:"action,omitempty"` // a declared action
+	Kind    string    `json:"kind,omitempty"`   // a declared action group
+	From    time.Time `json:"from,omitzero"`
+	To      time.Time `json:"to,omitzero"`
+}
+
+// ExportOf is the detail of an export of f in format. The actor, the
+// address, a share name and an undeclared action are named and never kept;
+// the share filter's value is kept only when it is in a share id's shape and
+// sharedID reports the file names it.
+func ExportOf(f Filter, format string, sharedID func(id string) bool) Exported {
+	d := Exported{Format: format, After: f.After, From: f.From, To: f.To}
+	for _, c := range []struct {
+		name string
+		used bool
+	}{
+		{"after", f.After > 0}, {"actor", f.Actor != ""}, {"address", f.Address != ""},
+		{"share", f.Share != ""}, {"action", f.Action != ""}, {"kind", f.Group != ""},
+		{"from", !f.From.IsZero()}, {"to", !f.To.IsZero()}, {"outside", f.Outside},
+	} {
+		if c.used {
+			d.Filters = append(d.Filters, c.name)
+		}
+	}
+	if shareid.ValidID(f.Share) && sharedID != nil && sharedID(f.Share) {
+		d.Share = f.Share
+	}
+	if Group(f.Action) != "" {
+		d.Action = f.Action
+	}
+	if _, ok := groupActions[f.Group]; ok {
+		d.Kind = f.Group
+	}
+	return d
 }
 
 // Gap is a time the log was not recording: how many entries were dropped,
