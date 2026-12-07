@@ -89,60 +89,72 @@ func SetAuditLogSwitch(db *metadb.DB, on bool, now time.Time) error {
 
 // AuditRetentionAt answers the audit log's retention in effect at now, in
 // days, the prune's retention: a lowered one only once its EraseFrom has
-// come, when it is applied (auditRetentionAt).
-func AuditRetentionAt(db *metadb.DB, now time.Time) int {
-	d, _ := auditRetentionAt(db, now)
-	return d
+// come, when it is applied (auditRetentionAt). It answers the error of a
+// settings read that failed, and no retention.
+func AuditRetentionAt(db *metadb.DB, now time.Time) (int, error) {
+	d, _, err := auditRetentionAt(db, now)
+	return d, err
 }
 
 // auditRetentionAt answers the retention in effect at now and the lowered one
 // still waiting, nil when none waits. A pending retention whose EraseFrom has
 // come is applied: written as the retention in effect and its row deleted in
 // one transaction; until that write succeeds the retention in effect stays
-// the one it lowers. A pending row that cannot be read, or whose From is no
-// longer the retention in effect, is deleted.
-func auditRetentionAt(db *metadb.DB, now time.Time) (int, *auditRetentionPending) {
+// the one it lowers. A pending row that cannot be decoded, or whose From is
+// no longer the retention in effect, is deleted. A settings read that fails
+// answers its error and neither retention.
+func auditRetentionAt(db *metadb.DB, now time.Time) (int, *auditRetentionPending, error) {
 	auditRetentionMu.Lock()
 	defer auditRetentionMu.Unlock()
 	return auditRetentionLocked(db, now)
 }
 
-func auditRetentionLocked(db *metadb.DB, now time.Time) (int, *auditRetentionPending) {
-	inEffect := storedAuditRetention(db)
+func auditRetentionLocked(db *metadb.DB, now time.Time) (int, *auditRetentionPending, error) {
+	inEffect, err := storedAuditRetention(db)
+	if err != nil {
+		return 0, nil, err
+	}
 	raw, ok, err := db.Setting(auditRetentionPendingKey)
-	if err != nil || !ok {
-		return inEffect, nil
+	if err != nil {
+		return 0, nil, err
+	}
+	if !ok {
+		return inEffect, nil, nil
 	}
 	var p auditRetentionPending
 	if json.Unmarshal([]byte(raw), &p) != nil || !validAuditRetention(p.Days) || p.Days >= inEffect || p.From != inEffect || p.EraseFrom.IsZero() {
 		if err := db.DeleteSetting(auditRetentionPendingKey); err != nil {
 			log.Printf("audit log: dropping a pending retention: %v", err)
 		}
-		return inEffect, nil
+		return inEffect, nil, nil
 	}
 	if now.Before(p.EraseFrom) {
-		return inEffect, &p
+		return inEffect, &p, nil
 	}
 	if err := db.ReplaceSettings(map[string]string{auditRetentionKey: strconv.Itoa(p.Days)}, auditRetentionPendingKey); err != nil {
 		log.Printf("audit log: applying the pending retention: %v", err)
-		return inEffect, &p
+		return inEffect, &p, nil
 	}
-	return p.Days, nil
+	return p.Days, nil, nil
 }
 
 // storedAuditRetention answers the retention stored in effect:
-// auditlog.RetentionDefault when none is stored or it cannot be read, and a
-// stored value outside RetentionMin to RetentionMax brought inside it.
-func storedAuditRetention(db *metadb.DB) int {
+// auditlog.RetentionDefault when none is stored or the stored value is not a
+// number, a stored value outside RetentionMin to RetentionMax brought inside
+// it, and the error of a read that failed.
+func storedAuditRetention(db *metadb.DB) (int, error) {
 	v, ok, err := db.Setting(auditRetentionKey)
-	if err != nil || !ok {
-		return auditlog.RetentionDefault
+	if err != nil {
+		return 0, err
+	}
+	if !ok {
+		return auditlog.RetentionDefault, nil
 	}
 	d, err := strconv.Atoi(v)
 	if err != nil {
-		return auditlog.RetentionDefault
+		return auditlog.RetentionDefault, nil
 	}
-	return min(max(d, auditlog.RetentionMin), auditlog.RetentionMax)
+	return min(max(d, auditlog.RetentionMin), auditlog.RetentionMax), nil
 }
 
 // validAuditRetention reports whether days is a retention an administrator
@@ -158,19 +170,24 @@ func validAuditRetention(days int) bool {
 // writer keeps (auditlog.Log.Stats; absent until the writer has opened the
 // file, within its first second for a file that exists while the log is
 // off), and the size is read from the directory, so an administrator's
-// status read never waits on the audit file.
-func (h *handler) auditSettings(out *serverSettingsOut) {
+// status read never waits on the audit file. A retention that cannot be
+// read answers its error, which the document's caller answers in place of
+// the document.
+func (h *handler) auditSettings(out *serverSettingsOut) error {
 	on := h.auditLog.On()
 	entries, bytes, exists := h.auditLog.Stats()
 	if !on && !exists {
-		return
+		return nil
 	}
 	out.AuditLog = on
 	out.AuditState = h.auditLog.State()
 	if h.push != nil {
 		out.AuditState = h.push.auditStateNow()
 	}
-	inEffect, pending := auditRetentionAt(h.db, time.Now())
+	inEffect, pending, err := auditRetentionAt(h.db, time.Now())
+	if err != nil {
+		return err
+	}
 	out.AuditRetentionDays = inEffect
 	if pending != nil {
 		out.AuditRetentionDays = pending.Days
@@ -179,6 +196,7 @@ func (h *handler) auditSettings(out *serverSettingsOut) {
 		out.AuditRetentionInEffectDays = inEffect
 	}
 	out.AuditEntries, out.AuditBytes = entries, bytes
+	return nil
 }
 
 // auditRetentionRefused answers why a retention cannot be stored now, ""
@@ -220,7 +238,10 @@ func (h *handler) setAuditRetention(r *http.Request, days int) error {
 func setAuditRetentionAt(db *metadb.DB, days int, by string, now time.Time) (*auditRetentionPending, bool, error) {
 	auditRetentionMu.Lock()
 	defer auditRetentionMu.Unlock()
-	inEffect, pending := auditRetentionLocked(db, now)
+	inEffect, pending, err := auditRetentionLocked(db, now)
+	if err != nil {
+		return nil, false, err
+	}
 	if pending != nil && pending.Days == days {
 		return pending, false, nil
 	}
@@ -244,10 +265,10 @@ func setAuditRetentionAt(db *metadb.DB, days int, by string, now time.Time) (*au
 }
 
 // pendingAuditRetention answers the lowered retention waiting to take effect
-// now, nil when none waits (auditRetentionAt).
-func (h *handler) pendingAuditRetention() *auditRetentionPending {
-	_, p := auditRetentionAt(h.db, time.Now())
-	return p
+// now, nil when none waits, or the error reading it (auditRetentionAt).
+func (h *handler) pendingAuditRetention() (*auditRetentionPending, error) {
+	_, p, err := auditRetentionAt(h.db, time.Now())
+	return p, err
 }
 
 // setAuditLog turns the audit log on or off for the request r, whose account

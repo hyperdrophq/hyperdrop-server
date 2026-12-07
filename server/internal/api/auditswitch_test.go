@@ -189,7 +189,7 @@ func TestRetention(t *testing.T) {
 		t.Errorf("answer auditRetentionDays %d, eraseFrom %v, changedBy %q; want 90 pending by the admin",
 			out.AuditRetentionDays, out.AuditRetentionEraseFrom, out.AuditRetentionChangedBy)
 	}
-	if got := AuditRetentionAt(f.db, time.Now()); got != auditlog.RetentionDefault {
+	if got := retentionInEffect(t, f.db, time.Now()); got != auditlog.RetentionDefault {
 		t.Errorf("retention in effect %d, want %d", got, auditlog.RetentionDefault)
 	}
 	got := f.waitFor(t, auditlog.ActAuditRetention)
@@ -212,7 +212,7 @@ func TestRetention(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("retention while off with entries: %d %s", rec.Code, rec.Body)
 	}
-	if got := AuditRetentionAt(f.db, time.Now()); got != auditlog.RetentionDefault {
+	if got := retentionInEffect(t, f.db, time.Now()); got != auditlog.RetentionDefault {
 		t.Errorf("retention in effect %d, want %d", got, auditlog.RetentionDefault)
 	}
 	doc := auditSettingsDoc(t, f.h)

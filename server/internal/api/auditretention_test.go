@@ -1,7 +1,10 @@
 package api
 
 import (
+	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -38,6 +41,26 @@ func storedRetentionRow(t *testing.T, db *metadb.DB, key string) (string, bool) 
 	return v, ok
 }
 
+// retentionAt is auditRetentionAt, failing t on a read error.
+func retentionAt(t *testing.T, db *metadb.DB, now time.Time) (int, *auditRetentionPending) {
+	t.Helper()
+	d, p, err := auditRetentionAt(db, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d, p
+}
+
+// retentionInEffect is AuditRetentionAt, failing t on a read error.
+func retentionInEffect(t *testing.T, db *metadb.DB, now time.Time) int {
+	t.Helper()
+	d, err := AuditRetentionAt(db, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
 var retentionT0 = time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
 
 func TestALoweredRetentionWaitsSevenDaysBeforeItTakesEffect(t *testing.T) {
@@ -51,10 +74,10 @@ func TestALoweredRetentionWaitsSevenDaysBeforeItTakesEffect(t *testing.T) {
 		t.Fatalf("a lowering wrote the retention in effect: %q", v)
 	}
 	before := p.EraseFrom.Add(-time.Second)
-	if d, pending := auditRetentionAt(db, before); d != auditlog.RetentionDefault || pending == nil || pending.Days != 30 {
+	if d, pending := retentionAt(t, db, before); d != auditlog.RetentionDefault || pending == nil || pending.Days != 30 {
 		t.Fatalf("a second before: %d, %+v", d, pending)
 	}
-	if d := AuditRetentionAt(db, p.EraseFrom); d != 30 {
+	if d := retentionInEffect(t, db, p.EraseFrom); d != 30 {
 		t.Fatalf("at the erase-from time: %d, want 30", d)
 	}
 	if v, ok := storedRetentionRow(t, db, auditRetentionKey); !ok || v != "30" {
@@ -63,7 +86,7 @@ func TestALoweredRetentionWaitsSevenDaysBeforeItTakesEffect(t *testing.T) {
 	if _, ok := storedRetentionRow(t, db, auditRetentionPendingKey); ok {
 		t.Fatal("the pending row outlived its application")
 	}
-	if d, pending := auditRetentionAt(db, before); d != 30 || pending != nil {
+	if d, pending := retentionAt(t, db, before); d != 30 || pending != nil {
 		t.Fatalf("applied is applied: %d, %+v", d, pending)
 	}
 }
@@ -74,21 +97,21 @@ func TestRaisingOrKeepingTheRetentionTakesEffectAtOnceAndClearsALowering(t *test
 	if p, changed := mustSetRetention(t, db, 400, "boss", retentionT0); p != nil || !changed {
 		t.Fatalf("raising: %+v, %v", p, changed)
 	}
-	if d := AuditRetentionAt(db, retentionT0); d != 400 {
+	if d := retentionInEffect(t, db, retentionT0); d != 400 {
 		t.Fatalf("raised to %d, want 400", d)
 	}
 	mustSetRetention(t, db, 60, "boss", retentionT0)
 	if p, changed := mustSetRetention(t, db, 500, "root2", retentionT0.Add(time.Hour)); p != nil || !changed {
 		t.Fatalf("raising over a lowering: %+v, %v", p, changed)
 	}
-	if d, pending := auditRetentionAt(db, retentionT0.Add(30*24*time.Hour)); d != 500 || pending != nil {
+	if d, pending := retentionAt(t, db, retentionT0.Add(30*24*time.Hour)); d != 500 || pending != nil {
 		t.Fatalf("after the raise: %d, %+v", d, pending)
 	}
 	mustSetRetention(t, db, 60, "boss", retentionT0)
 	if p, changed := mustSetRetention(t, db, 500, "root2", retentionT0.Add(time.Hour)); p != nil || !changed {
 		t.Fatalf("the value in effect over a lowering: %+v, %v", p, changed)
 	}
-	if d, pending := auditRetentionAt(db, retentionT0.Add(30*24*time.Hour)); d != 500 || pending != nil {
+	if d, pending := retentionAt(t, db, retentionT0.Add(30*24*time.Hour)); d != 500 || pending != nil {
 		t.Fatalf("after keeping it: %d, %+v", d, pending)
 	}
 	if _, changed := mustSetRetention(t, db, 500, "boss", retentionT0); changed {
@@ -109,10 +132,10 @@ func TestAnotherLowerValueRestartsTheWait(t *testing.T) {
 	if !changed || second.Days != 30 || second.By != "root2" || !second.EraseFrom.Equal(later.Add(auditlog.RetentionDelay)) {
 		t.Fatalf("replaced: %+v, %v", second, changed)
 	}
-	if d := AuditRetentionAt(db, first.EraseFrom); d != auditlog.RetentionDefault {
+	if d := retentionInEffect(t, db, first.EraseFrom); d != auditlog.RetentionDefault {
 		t.Fatalf("at the first erase-from time: %d, want the default kept", d)
 	}
-	if d := AuditRetentionAt(db, second.EraseFrom); d != 30 {
+	if d := retentionInEffect(t, db, second.EraseFrom); d != 30 {
 		t.Fatalf("at the second: %d, want 30", d)
 	}
 }
@@ -127,7 +150,7 @@ func TestALoweringOvertakenByAnotherWriteIsDropped(t *testing.T) {
 	if err := db.SetSetting(auditRetentionKey, "200"); err != nil {
 		t.Fatal(err)
 	}
-	if d, pending := auditRetentionAt(db, retentionT0.Add(30*24*time.Hour)); d != 200 || pending != nil {
+	if d, pending := retentionAt(t, db, retentionT0.Add(30*24*time.Hour)); d != 200 || pending != nil {
 		t.Fatalf("overtaken: %d, %+v", d, pending)
 	}
 	if _, ok := storedRetentionRow(t, db, auditRetentionPendingKey); ok {
@@ -136,7 +159,7 @@ func TestALoweringOvertakenByAnotherWriteIsDropped(t *testing.T) {
 	if err := db.SetSetting(auditRetentionPendingKey, "{not json"); err != nil {
 		t.Fatal(err)
 	}
-	if d, pending := auditRetentionAt(db, retentionT0); d != 200 || pending != nil {
+	if d, pending := retentionAt(t, db, retentionT0); d != 200 || pending != nil {
 		t.Fatalf("unreadable: %d, %+v", d, pending)
 	}
 }
@@ -165,7 +188,7 @@ func TestThePruneKeepsEntriesUntilALoweredRetentionTakesEffect(t *testing.T) {
 	}
 	mustSetRetention(t, db, 60, "boss", retentionT0)
 	l := auditlog.New(auditlog.Options{Dir: dir, Now: clock.now,
-		Retention: func(now time.Time) int { return AuditRetentionAt(db, now) }})
+		Retention: func(now time.Time) (int, error) { return AuditRetentionAt(db, now) }})
 	t.Cleanup(l.Close)
 	if err := l.Start(true, auditlog.KindOperator); err != nil {
 		t.Fatal(err)
@@ -249,7 +272,10 @@ func TestPushALoweredRetentionIsToldToTheOtherAdminsOnce(t *testing.T) {
 	if tags := tagsOf(r, sent); !tags["entry-b"] || tags["entry-a"] || tags["entry-1"] {
 		t.Fatalf("sent to %v, want only the other admin", tags)
 	}
-	p := r.hd.pendingAuditRetention()
+	p, err := r.hd.pendingAuditRetention()
+	if err != nil {
+		t.Fatal(err)
+	}
 	want := auditnotice.RetentionLowered(metadb.DefaultAdminName, 30, p.EraseFrom.In(time.Local))
 	if m := r.open(sent[0]); m.Kind != "auditRetention" || m.Title != want.Title || m.Body != want.Body {
 		t.Fatalf("message %+v", m)
@@ -308,5 +334,55 @@ func TestPushTwoLoweringsInOneSecondAreBothTold(t *testing.T) {
 	}
 	if tags := tagsOf(r, r.pass()); len(tags) != 1 || !tags["entry-a"] {
 		t.Fatalf("the second lowering, in the same second, went to %v", tags)
+	}
+}
+
+// A settings read that fails is an error, never the default retention: the
+// default would erase entries a longer retention keeps and hide a lowering
+// that waits.
+func TestAnUnreadableRetentionIsAnError(t *testing.T) {
+	t.Parallel()
+	db := retentionDB(t)
+	mustSetRetention(t, db, auditlog.RetentionMax, "boss", retentionT0)
+	mustSetRetention(t, db, 30, "boss", retentionT0)
+	db.Close()
+	if d, p, err := auditRetentionAt(db, retentionT0); err == nil {
+		t.Fatalf("auditRetentionAt answered %d, %+v and no error", d, p)
+	}
+	if d, err := AuditRetentionAt(db, retentionT0); err == nil {
+		t.Fatalf("AuditRetentionAt answered %d and no error", d)
+	}
+	if _, _, err := setAuditRetentionAt(db, 60, "boss", retentionT0); err == nil {
+		t.Fatal("a change was made over a retention that could not be read")
+	}
+}
+
+// The settings document is not answered with a retention it could not read.
+func TestTheSettingsAnswerAnUnreadableRetentionAsAnError(t *testing.T) {
+	t.Parallel()
+	f := newAuditFixture(t)
+	if rec := f.patchAudit(t, `{"auditLog":true}`, "", ""); rec.Code != http.StatusOK {
+		t.Fatalf("on: %d %s", rec.Code, rec.Body)
+	}
+	f.db.Close()
+	rec := httptest.NewRecorder()
+	f.hd.writeSettings(rec)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("settings over an unreadable retention = %d %s, want 500", rec.Code, rec.Body)
+	}
+}
+
+// A retention the pass cannot read leaves the pass incomplete and sends
+// nothing.
+func TestPushAuditRetentionThatCannotBeReadIsNotComplete(t *testing.T) {
+	r := domainChangeRig(t)
+	r.hd.push.auditRetention = func() (*auditRetentionPending, error) {
+		return nil, errors.New("the settings cannot be read")
+	}
+	if r.hd.push.auditRetentionPass(context.Background()) {
+		t.Fatal("a pass that could not read the retention answered complete")
+	}
+	if sent := r.relay.take(); len(sent) != 0 {
+		t.Fatalf("sent %d", len(sent))
 	}
 }

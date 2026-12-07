@@ -1785,7 +1785,9 @@ no file. A value below the retention in effect waits 7 days: it is answered as
 retention, or choosing the one in effect, takes effect at once and drops a pending lowering;
 another lower value replaces it and restarts the 7 days. The `audit-retention` entry is written at
 the change, with `eraseFrom` in its detail for a lowering, and every other administrator is told
-(`auditRetention`, [§ Push notifications](#push-notifications)). A file that cannot be created or written when the log turns on answers
+(`auditRetention`, [§ Push notifications](#push-notifications)). A retention that cannot be read is never
+taken as 365: the hourly pass deletes nothing until the next hour, and the settings document
+answers `500` rather than a retention it did not read. A file that cannot be created or written when the log turns on answers
 `503 audit-log-unavailable` with the switch back off. A move that has not finished within 10
 seconds answers the same code: the change goes on unless it had not yet begun (another move of
 the switch held it that long, and then it never starts), so a client reads the settings document
@@ -1795,7 +1797,9 @@ settings document never opens the file: `auditEntries` is the count the server k
 and prunes, and `auditBytes` the file's size on disk. A file that breaks while the log is on
 stops nothing: requests are served as before, and once the log has not been able to record for
 10 minutes the settings document answers `"auditState":"failing"` (`"paused"` while the volume
-is short of space); a restart inside such a stretch does not end it, the state staying until the log has written again. The operator's `hyperdrop-server audit-log on|off|status` stores the same
+is short of space). On a server that pushes (a push relay configured), a restart inside such a
+stretch does not end it, the state staying until the log has written again; on one that does
+not, the state is empty after a restart until the log has again not recorded for 10 minutes. The operator's `hyperdrop-server audit-log on|off|status` stores the same
 switch on the box; the running server follows it within a minute, recording the change as the
 operator's.
 

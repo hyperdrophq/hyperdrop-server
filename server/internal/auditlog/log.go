@@ -85,11 +85,13 @@ const (
 
 // Options configures a Log.
 type Options struct {
-	Dir       string                                // the data directory, which holds audit.db
-	Now       func() time.Time                      // nil: time.Now
-	Free      func() (free, total int64, err error) // the data volume's space; nil never pauses
-	Retention func(now time.Time) int               // days in effect at now, read at each prune; nil or 0: RetentionDefault
-	Logf      func(format string, args ...any)      // the server log; nil: none
+	Dir  string                                // the data directory, which holds audit.db
+	Now  func() time.Time                      // nil: time.Now
+	Free func() (free, total int64, err error) // the data volume's space; nil never pauses
+	// Retention answers the days in effect at now, read at each prune; nil
+	// or 0: RetentionDefault. An error starts no prune pass.
+	Retention func(now time.Time) (int, error)
+	Logf      func(format string, args ...any) // the server log; nil: none
 }
 
 // Log is the audit log's writer. Append puts an entry on one of two bounded
@@ -207,9 +209,9 @@ var errClosed = errors.New("the audit log is closed")
 // file says.
 func New(o Options) *Log { return newLog(o, false) }
 
-// NewIdle is New with the writer started by the log's first command (Start,
-// TurnOn, a read of the file, Close), so a log that is never used holds no
-// goroutine and no tickers.
+// NewIdle is New with the writer started by the first command sent to it
+// (Start, TurnOn, TurnOff, FlushNow, Close), so a log that is never used
+// holds no goroutine and no tickers.
 func NewIdle(o Options) *Log { return build(o, false) }
 
 func newLog(o Options, manual bool) *Log {
@@ -1158,20 +1160,26 @@ func (l *Log) clearTrouble() {
 	l.stMu.Unlock()
 }
 
-func (l *Log) retentionDays(now time.Time) int {
+// retentionDays answers the retention in effect at now, or the error of a
+// retention that cannot be read.
+func (l *Log) retentionDays(now time.Time) (int, error) {
 	d := 0
 	if l.o.Retention != nil {
-		d = l.o.Retention(now)
+		var err error
+		if d, err = l.o.Retention(now); err != nil {
+			return 0, err
+		}
 	}
 	if d == 0 {
-		return RetentionDefault
+		return RetentionDefault, nil
 	}
-	return min(max(d, RetentionMin), RetentionMax)
+	return min(max(d, RetentionMin), RetentionMax), nil
 }
 
 // prune deletes one PruneBatch of the entries past their retention per
 // cycle, starting a pass every PruneEvery, and checkpoints the WAL when a
 // pass ends. With the log off it prunes a file that exists and creates none.
+// A retention that cannot be read starts no pass until the next PruneEvery.
 func (l *Log) prune(now time.Time) {
 	if !l.pruning {
 		if !l.lastPrune.IsZero() && now.Sub(l.lastPrune) < PruneEvery && !now.Before(l.lastPrune) {
@@ -1192,7 +1200,12 @@ func (l *Log) prune(now time.Time) {
 			l.adopt(s)
 		}
 		l.lastPrune = now
-		l.pruneCut = now.Add(-time.Duration(l.retentionDays(now)) * 24 * time.Hour)
+		days, err := l.retentionDays(now)
+		if err != nil {
+			l.logf("audit log: prune: reading the retention: %v", err)
+			return
+		}
+		l.pruneCut = now.Add(-time.Duration(days) * 24 * time.Hour)
 		l.pruning = true
 	}
 	n, err := l.store.Prune(l.pruneCut, PruneBatch)

@@ -91,9 +91,9 @@ type pusher struct {
 	// auditSettled answers auditlog.Log.Settled; nil = settled.
 	auditSettled func() bool
 	// auditRetention answers the lowered audit-log retention waiting to
-	// take effect, nil when none waits (pushaudit.go); a nil func watches
-	// nothing.
-	auditRetention func() *auditRetentionPending
+	// take effect, nil when none waits, or the error reading it
+	// (pushaudit.go); a nil func watches nothing.
+	auditRetention func() (*auditRetentionPending, error)
 	revoked        func(owner string) ([]metadb.RevokedSource, error)
 	now            func() time.Time
 	// setState, unseenOf, adminNames and tokenLive are the database calls
@@ -363,7 +363,9 @@ func (p *pusher) quiet(username string) bool {
 }
 
 // loadState reads what was announced; false when nothing was remembered,
-// or when this process does not trust the owner's memory yet (resume).
+// or when this process does not trust the owner's memory yet (resume). It
+// belongs to the pusher's own goroutine, which alone writes amnesia and
+// recorded; a request's goroutine reads push_state through p.db.PushState.
 func (p *pusher) loadState(owner, kind string, v any) bool {
 	if p.amnesia && !p.recorded[owner] {
 		return false

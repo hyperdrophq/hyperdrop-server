@@ -23,8 +23,22 @@ type auditMemory struct {
 // stretch the administrators were told. The log keeps its start times in
 // memory, so after a restart during an outage it says nothing for
 // auditlog.FailingAfter; the stretch is the same one until the log has
-// recorded again.
+// recorded again. It reads the stored memory as it is (p.db.PushState), so
+// a request's goroutine calls it without touching the pass's absence state.
 func (p *pusher) auditStateNow() string {
+	return p.auditStateWith(func() (mem auditMemory, ok bool) {
+		raw, stored, err := p.db.PushState(pushStateServer, pushStateAudit)
+		if err != nil || !stored {
+			return mem, false
+		}
+		return mem, json.Unmarshal([]byte(raw), &mem) == nil
+	})
+}
+
+// auditStateWith is auditStateNow with the told stretch read by memory,
+// which it calls only while the log has not written since this process
+// started.
+func (p *pusher) auditStateWith(memory func() (auditMemory, bool)) string {
 	if p.auditState == nil {
 		return ""
 	}
@@ -34,8 +48,7 @@ func (p *pusher) auditStateNow() string {
 	if p.auditSettled == nil || p.auditSettled() {
 		return ""
 	}
-	var mem auditMemory
-	if p.loadState(pushStateServer, pushStateAudit, &mem) && mem.Told {
+	if mem, ok := memory(); ok && mem.Told {
 		return mem.State
 	}
 	return ""
@@ -43,9 +56,10 @@ func (p *pusher) auditStateNow() string {
 
 // auditNoticePass tells every admin's devices, once per stretch, that the
 // audit log has stopped recording (pushKindAuditFailing); the words are
-// core/auditnotice's. auditStateNow answers "" until the log has been paused
-// or failing for auditlog.FailingAfter, and while the log is off, so the
-// notice follows that delay and a log that is off is never reported. The
+// core/auditnotice's. It reads the state as auditStateNow does, with the
+// told stretch read through loadState. That state is "" until the log has
+// been paused or failing for auditlog.FailingAfter, and while the log is
+// off, so the notice follows that delay and a log that is off is never reported. The
 // stretch is recorded BEFORE anything is sent, after the admins are read,
 // and forgotten once the state clears, so a stretch that returns is told
 // again; a restart inside a stretch does not clear it. A stretch that moves
@@ -57,9 +71,9 @@ func (p *pusher) auditNoticePass(ctx context.Context) (complete bool) {
 	if p.auditState == nil {
 		return true
 	}
-	state := p.auditStateNow()
 	var mem auditMemory
 	p.loadState(pushStateServer, pushStateAudit, &mem)
+	state := p.auditStateWith(func() (auditMemory, bool) { return mem, true })
 	if state == "" {
 		if !mem.Told {
 			return true
@@ -101,9 +115,11 @@ type auditRetentionMemory struct {
 // auditRetentionPass tells every admin but the one who chose it, once per
 // change, that a lowered audit-log retention waits to take effect
 // (pushKindAuditRetention); the words are core/auditnotice's, the day in this
-// server's time zone. The change's key, its EraseFrom, is recorded BEFORE
-// anything is sent, after the admins are read; a lowering that replaces it
-// has another key and is told again. The memory is read whatever the pusher's
+// server's time zone. The change's key,
+// audit-retention:<EraseFrom unix>:<days>:<8 hex of sha256(by)>
+// (auditnotice.RetentionLowered), is recorded BEFORE anything is sent, after
+// the admins are read; a lowering that replaces it has another key and is
+// told again. The memory is read whatever the pusher's
 // absence, since the key names one change exactly and a pending change is
 // news for all of its wait. Like auditNoticePass it never asks p.quiet: the
 // computers post it from status's auditRetentionNotice. It answers whether
@@ -112,7 +128,11 @@ func (p *pusher) auditRetentionPass(ctx context.Context) (complete bool) {
 	if p.auditRetention == nil {
 		return true
 	}
-	pending := p.auditRetention()
+	pending, err := p.auditRetention()
+	if err != nil {
+		p.logEvery("audit-retention", "push: audit retention: %v", err)
+		return false
+	}
 	if pending == nil {
 		return true
 	}

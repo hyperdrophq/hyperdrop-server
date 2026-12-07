@@ -49,6 +49,7 @@ type harness struct {
 	clock       *fakeClock
 	free, total atomic.Int64
 	days        atomic.Int64
+	unreadable  atomic.Bool // the retention read fails
 	fail        atomic.Bool
 	hook        atomic.Pointer[func() error]
 	pruned      []int // each prune batch's count, written on the writer goroutine
@@ -60,11 +61,16 @@ func newHarness(t *testing.T, dir string, at time.Time) *harness {
 	h.total.Store(100 << 30)
 	h.free.Store(50 << 30)
 	h.l = newLog(Options{
-		Dir:       dir,
-		Now:       h.clock.now,
-		Free:      func() (int64, int64, error) { return h.free.Load(), h.total.Load(), nil },
-		Retention: func(time.Time) int { return int(h.days.Load()) },
-		Logf:      t.Logf,
+		Dir:  dir,
+		Now:  h.clock.now,
+		Free: func() (int64, int64, error) { return h.free.Load(), h.total.Load(), nil },
+		Retention: func(time.Time) (int, error) {
+			if h.unreadable.Load() {
+				return 0, errors.New("the settings cannot be read")
+			}
+			return int(h.days.Load()), nil
+		},
+		Logf: t.Logf,
 	}, true)
 	h.l.writeHook = func() error {
 		if f := h.hook.Load(); f != nil {
@@ -930,6 +936,40 @@ func TestHourlyPrune(t *testing.T) {
 	h.clock.add(30 * time.Minute)
 	h.l.FlushNow()
 	if !slices.Equal(h.pruned, []int{PruneBatch, 5, 7}) {
+		t.Fatalf("pruned %v an hour later", h.pruned)
+	}
+}
+
+// A retention that cannot be read erases nothing, not even what the default
+// would, and the pass comes again an hour later.
+func TestAnUnreadableRetentionPrunesNothing(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := []Entry{{At: t0.Add(-400 * 24 * time.Hour), ActorKind: KindSystem, Action: ActSignIn, Target: "old"}}
+	mustDo(t, s.Append(old))
+	mustDo(t, s.Close())
+
+	h := newHarness(t, dir, t0)
+	h.days.Store(RetentionMax)
+	h.unreadable.Store(true)
+	mustDo(t, h.l.Start(true, KindOperator))
+	h.l.FlushNow()
+	if len(h.pruned) != 0 {
+		t.Fatalf("pruned %v by a retention that could not be read", h.pruned)
+	}
+	h.unreadable.Store(false)
+	h.days.Store(30)
+	h.clock.add(30 * time.Minute)
+	h.l.FlushNow()
+	if len(h.pruned) != 0 {
+		t.Fatalf("pruned %v within the hour", h.pruned)
+	}
+	h.clock.add(30 * time.Minute)
+	h.l.FlushNow()
+	if !slices.Equal(h.pruned, []int{1}) {
 		t.Fatalf("pruned %v an hour later", h.pruned)
 	}
 }

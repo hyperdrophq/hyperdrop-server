@@ -49,5 +49,5 @@ func (h *handler) postSharingPause(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.auditSharingPause(r, was, *in.Paused)
-	writeJSON(w, http.StatusOK, h.settings())
+	h.writeSettings(w)
 }

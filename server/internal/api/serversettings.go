@@ -96,8 +96,9 @@ func settingsOut(f selfupdate.Facts) serverSettingsOut {
 	return out
 }
 
-// settings is the GET document.
-func (h *handler) settings() serverSettingsOut {
+// settings is the GET document, or the error of a read the document cannot
+// be answered without (the audit log's retention).
+func (h *handler) settings() (serverSettingsOut, error) {
 	out := settingsOut(h.updates.Facts())
 	out.WebApp = h.webAppSettings()
 	out.DesktopSignIn = h.desktopSignInOn()
@@ -116,12 +117,25 @@ func (h *handler) settings() serverSettingsOut {
 			out.DomainChanges = append(out.DomainChanges, domainconn.NoticeOf(c))
 		}
 	}
-	h.auditSettings(&out)
-	return out
+	if err := h.auditSettings(&out); err != nil {
+		return serverSettingsOut{}, err
+	}
+	return out, nil
+}
+
+// writeSettings answers the settings document, or the refusal for the read
+// it could not make.
+func (h *handler) writeSettings(w http.ResponseWriter) {
+	out, err := h.settings()
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (h *handler) serverSettings(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, h.settings())
+	h.writeSettings(w)
 }
 
 // patchServerSettings turns automatic updates, the web client, signing
@@ -264,5 +278,5 @@ func (h *handler) patchServerSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, h.settings())
+	h.writeSettings(w)
 }

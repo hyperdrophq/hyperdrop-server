@@ -157,5 +157,5 @@ func (h *handler) answerWhoSeesWhom(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.auditSetting(r, "whoSeesWhom", string(metadb.WhoNobody), string(metadb.WhoEveryone))
-	writeJSON(w, http.StatusOK, h.settings())
+	h.writeSettings(w)
 }
