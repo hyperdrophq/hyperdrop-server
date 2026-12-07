@@ -47,6 +47,7 @@ const (
 	pushStateDomainChange = "domainChange" // the address-change keys pushed (pushdomainchange.go)
 	pushStateSignIn       = "signIn"       // an owner's announced phone sign-ins (pushsignin.go)
 	pushStateLogin        = "login"        // the company-login notice keys pushed (pushlogin.go)
+	pushStateAudit        = "audit"        // whether the audit log's stretch was told (pushaudit.go)
 )
 
 // pushLogEvery is how often one recurring failure is logged: a pass runs
@@ -82,9 +83,12 @@ type pusher struct {
 	domainChanges func() []domainconn.ChangeNotice
 	// logins reads the company logins the admins are told about
 	// (pushlogin.go); nil = none.
-	logins  func() ([]loginFacts, error)
-	revoked func(owner string) ([]metadb.RevokedSource, error)
-	now     func() time.Time
+	logins func() ([]loginFacts, error)
+	// auditState answers the audit log's auditlog.Log.State (pushaudit.go);
+	// nil = nothing to watch.
+	auditState func() string
+	revoked    func(owner string) ([]metadb.RevokedSource, error)
+	now        func() time.Time
 	// setState, unseenOf, adminNames and tokenLive are the database calls
 	// whose failure changes what is sent; tests replace them to fail.
 	setState   func(owner, kind, value string) error
@@ -289,7 +293,8 @@ func (p *pusher) pass(ctx context.Context) {
 	u := p.updatePass(ctx)
 	c := p.domainChangePass(ctx)
 	l := p.loginNoticePass(ctx)
-	p.settled(pushStateServer, d && u && c && l, &complete)
+	a := p.auditNoticePass(ctx)
+	p.settled(pushStateServer, d && u && c && l && a, &complete)
 	if complete {
 		p.amnesia, p.recorded = false, nil
 	}

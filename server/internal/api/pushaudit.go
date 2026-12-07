@@ -1,0 +1,63 @@
+package api
+
+import (
+	"context"
+
+	"hyperdrop/core/auditnotice"
+	"hyperdrop/core/pushseal"
+)
+
+// auditMemory is the push_state row of the audit-log notice: whether the
+// administrators were told about the stretch the log is in.
+type auditMemory struct {
+	Told bool `json:"told"`
+}
+
+// auditNoticePass tells every admin's devices, once per stretch, that the
+// audit log has stopped recording (pushKindAuditFailing); the words are
+// core/auditnotice's. p.auditState answers "" until the log has been paused
+// or failing for auditlog.FailingAfter, and while the log is off, so the
+// notice follows that delay and a log that is off is never reported. The
+// stretch is recorded BEFORE anything is sent, after the admins are read,
+// and forgotten once the state clears, so a stretch that returns is told
+// again. A stretch that moves from paused to failing is the same stretch.
+// Like domainChangePass it never asks p.quiet: no computer shows this. It
+// answers whether everything was recorded.
+func (p *pusher) auditNoticePass(ctx context.Context) (complete bool) {
+	if p.auditState == nil {
+		return true
+	}
+	state := p.auditState()
+	var mem auditMemory
+	p.loadState(pushStateServer, pushStateAudit, &mem)
+	if state == "" {
+		if !mem.Told {
+			return true
+		}
+		return p.saveState(pushStateServer, pushStateAudit, auditMemory{})
+	}
+	n, ok := auditnotice.For(state)
+	if !ok || mem.Told {
+		return true
+	}
+	admins, err := p.adminNames()
+	if err != nil {
+		p.logEvery("admins", "push: admins: %v", err)
+		return false
+	}
+	if !p.saveState(pushStateServer, pushStateAudit, auditMemory{Told: true}) {
+		return false
+	}
+	for _, a := range admins {
+		if ctx.Err() != nil {
+			return true
+		}
+		p.deliver(ctx, a, pushKindAuditFailing, auditNoticeCollapse,
+			pushseal.Message{Title: n.Title, Body: n.Body, Thread: "audit-log"})
+	}
+	return true
+}
+
+// auditNoticeCollapse is the push's collapse id: one audit notice replaces
+// the last on a device.
+const auditNoticeCollapse = "audit-log"

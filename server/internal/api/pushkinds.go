@@ -21,6 +21,10 @@ const (
 	// (pushlogin.go): never muted and never left to a computer.
 	pushKindLoginFailing = "loginChecksFailing"
 	pushKindLoginAddress = "loginNeedsAddress"
+	// pushKindAuditFailing is the audit log having stopped recording, told
+	// to every admin (pushaudit.go): never left to a computer, and the
+	// server keeps no list of who mutes it.
+	pushKindAuditFailing = "auditFailing"
 	// pushKindDeviceSignedIn is a computer a phone signed in
 	// (pushsignin.go): sent to every other registered device of the
 	// account whatever any computer's activity, and never muted.
