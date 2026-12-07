@@ -151,6 +151,10 @@ func (p *page) Save(req SettingsRequest, svc Service, clk Clock) LastChange {
 		return failed(writeConfText)
 	}
 	if auditTo != nil {
+		// Marked before the run: a command that stored the switch and then
+		// failed is undone too, and turning it back is harmless when it
+		// stored nothing.
+		auditTurned = true
 		if err := p.setAuditLog(auditDir, *auditTo); err != nil {
 			if restore() != nil {
 				svc.Start()
@@ -159,7 +163,6 @@ func (p *page) Save(req SettingsRequest, svc Service, clk Clock) LastChange {
 			svc.Start()
 			return failed(auditText)
 		}
-		auditTurned = true
 	}
 
 	reason, ok := p.startAndWait(svc, clk)

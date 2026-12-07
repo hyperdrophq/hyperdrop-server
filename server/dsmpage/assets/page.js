@@ -135,6 +135,15 @@ function messageNode(m, proxyInput) {
 
 const FINISH_MOVE = 'Finish the move first: start HyperDrop on the Storage tab.';
 const AUDIT_LOG_TEXT = "The audit log records who opens each share, including visitors' IP addresses.";
+
+// withAuditLog adds the audit log's box to a settings body only when the
+// person changed it from shown, the switch the page drew it with: a page
+// drawn before someone turned the switch elsewhere never turns it back, and
+// a Save that leaves the box alone makes the server read no switch at all.
+function withAuditLog(body, shown, box) {
+  if (box && box.checked !== shown) body.auditLog = box.checked;
+  return body;
+}
 const HELP = 'https://gethyperdrop.com/docs/synology/#';
 const POLL_MS = 3000;
 let pollTimer = 0;
@@ -226,7 +235,8 @@ function renderSettings(state) {
   for (const m of state.messages) panel.append(messageNode(m, proxy.input));
 
   // The audit log's switch, drawn only when the page could read it. Save and
-  // restart is the confirmation: nothing asks first.
+  // restart is the confirmation: nothing asks first. The body carries it
+  // only when the box was changed (withAuditLog).
   let audit = null;
   if (typeof state.auditLog === 'boolean') {
     audit = el('input');
@@ -289,7 +299,7 @@ function renderSettings(state) {
       httpsPort: port(https.input),
       proxy: proxy.input.value.trim(),
     };
-    if (audit) body.auditLog = audit.checked;
+    withAuditLog(body, state.auditLog, audit);
     try {
       await api('POST', '/api/settings', body);
     } catch (e) {

@@ -67,8 +67,9 @@ const (
 
 // SettingsRequest is the body of POST /api/settings: the address (Kind
 // "free" with the name before .hyperdrop.link, or "domain"), both ports, the
-// proxy list ("" for no proxy) and the audit log's switch (absent: left as
-// it is, which the page sends when it could not read the switch).
+// proxy list ("" for no proxy) and the audit log's switch, present only when
+// the person changed the page's box: absent, Save reads no switch and runs
+// no audit-log command.
 type SettingsRequest struct {
 	Kind      string `json:"kind"`
 	Address   string `json:"address"`
