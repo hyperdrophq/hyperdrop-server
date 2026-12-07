@@ -893,15 +893,18 @@ func TestAnAuthentikGlobalIssuerIsRefused(t *testing.T) {
 
 // The text an administrator sends whoever creates the provider's app names
 // the product, and Keycloak's and Authentik's name the steps their consoles
-// take.
+// take and each field under the label its console shows.
 func TestTheSetupRequestNamesTheProduct(t *testing.T) {
 	s := newOIDCFixture(t, false)
 	for _, c := range []struct {
 		kind  string
 		holds []string
 	}{
-		{"keycloak", []string{"Group Membership mapper"}},
-		{"authentik", []string{"sign-in with Authentik", "Signing Key chosen", "strict redirect URI", "launch URL"}},
+		{"keycloak", []string{"Group Membership mapper", "the Client ID and the Client Secret"}},
+		{"authentik", []string{
+			"sign-in with Authentik", "an OAuth2/OpenID Provider", "Authorization Flow default-provider-authorization-implicit-consent",
+			"Signing Key chosen", "its Client ID and its Client Secret",
+		}},
 		{"okta", []string{"sign-in with Okta"}},
 		{"oidc", []string{"sign-in with OpenID Connect"}},
 	} {
@@ -915,11 +918,15 @@ func TestTheSetupRequestNamesTheProduct(t *testing.T) {
 			t.Fatalf("%s: setup link = %d %s", c.kind, rec.Code, rec.Body)
 		}
 		base := "https://" + webAppHost + "/login/" + id
-		if c.kind == "keycloak" {
+		switch c.kind {
+		case "keycloak":
 			if !strings.HasPrefix(out.Request, "I'm setting up sign-in with Keycloak for our HyperDrop server ") {
 				t.Fatalf("keycloak: the request = %q", out.Request)
 			}
-			c.holds = append(c.holds, base+"/callback", base+"/start")
+			c.holds = append(c.holds, "this address in Valid redirect URIs: "+base+"/callback", "this one in Home URL: "+base+"/start")
+		case "authentik":
+			c.holds = append(c.holds,
+				"this address in Redirect URIs/Origins (RegEx), matching Strict: "+base+"/callback", "this one in Launch URL: "+base+"/start")
 		}
 		for _, h := range c.holds {
 			if !strings.Contains(out.Request, h) {

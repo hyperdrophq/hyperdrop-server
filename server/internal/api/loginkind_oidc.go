@@ -608,6 +608,8 @@ func oidcPasteRead(pending oidcReader) func(h *handler, ctx context.Context, p m
 // oidcAppSteps are, by kind, the steps of the text an administrator sends
 // whoever creates the provider's app (oidcSetupRequest), with %[1]s the
 // redirect address, %[2]s the start address and %[3]s the paste link.
+// Keycloak's and Authentik's name each field under the label its console
+// shows.
 var oidcAppSteps = map[string]string{
 	"google": "1. In the Google Cloud console, create an OAuth client ID of the type Web application, " +
 		"with this authorized redirect URI: %[1]s\n" +
@@ -623,13 +625,15 @@ var oidcAppSteps = map[string]string{
 		"with this redirect URI: %[1]s and, if it asks for one, this initiate login URI: %[2]s\n" +
 		"2. Paste its issuer address, Client ID and Client Secret, with a name for the sign-in button, here: %[3]s\n",
 	"keycloak": "1. In our Keycloak realm, create an OpenID Connect client with Client authentication on and Standard flow on, " +
-		"with this valid redirect URI: %[1]s and this home URL: %[2]s\n" +
+		"with this address in Valid redirect URIs: %[1]s and this one in Home URL: %[2]s\n" +
 		"2. Add a Group Membership mapper to the client with the token claim name groups and Add to ID token on, " +
 		"and put the people who sign in into one group.\n" +
-		"3. Paste the realm's address (like https://sso.acme.example/realms/acme), the Client ID and the Client secret, " +
+		"3. Paste the realm's address (like https://sso.acme.example/realms/acme), the Client ID and the Client Secret, " +
 		"with a name for the sign-in button, the claim groups and the group's full path (like /hyperdrop-users), here: %[3]s\n",
-	"authentik": "1. In Authentik, create an application with an OAuth2/OIDC provider: Client Type Confidential, a Signing Key chosen, " +
-		"this strict redirect URI: %[1]s and this launch URL: %[2]s. Bind the group of the people who sign in to the application.\n" +
+	"authentik": "1. In Authentik, create an application with an OAuth2/OpenID Provider: " +
+		"the Authorization Flow default-provider-authorization-implicit-consent, Client Type Confidential, a Signing Key chosen, " +
+		"this address in Redirect URIs/Origins (RegEx), matching Strict: %[1]s and this one in Launch URL: %[2]s. " +
+		"Bind the group of the people who sign in to the application.\n" +
 		"2. Paste the provider's issuer (like https://auth.acme.example/application/o/hyperdrop/), its Client ID and its Client Secret, " +
 		"with a name for the sign-in button, here: %[3]s\n",
 }
