@@ -228,6 +228,16 @@ func newAccessFix(t *testing.T, on bool) *accessFix {
 	uploadGetSlug(t, g.h, x.ids["stored"], "b.txt", "bravo bytes")
 	alice(x.ids["stored"])
 
+	// A playable card's video, on a share whose links are on and on one
+	// whose links are off, each shared with alice.
+	x.ids["clip"] = made(`{"name":"Clip"}`)
+	x.slugs["clip"] = uploadGetSlug(t, g.h, x.ids["clip"], "clip.mp4", mp4Fixture(5, 640, 480, 2048))
+	alice(x.ids["clip"])
+	x.ids["clipOff"] = made(`{"name":"Clip off"}`)
+	x.slugs["clipOff"] = uploadGetSlug(t, g.h, x.ids["clipOff"], "clip.mp4", mp4Fixture(5, 640, 480, 2048))
+	alice(x.ids["clipOff"])
+	setLinksOff(t, g.h, x.ids["clipOff"], true)
+
 	x.ids["single"] = made(`{"name":"Single"}`)
 	x.slugs["single"] = uploadGetSlug(t, g.h, x.ids["single"], "solo.txt", "solo bytes")
 
@@ -263,6 +273,7 @@ func newAccessFix(t *testing.T, on bool) *accessFix {
 
 	x.keys["stored"] = mintFileKey(t, g.h, testToken, x.ids["stored"], x.slugs["stored"])
 	x.keys["pw"] = mintFileKey(t, g.h, testToken, x.ids["pw"], x.slugs["pw"])
+	x.keys["clip"] = mintFileKey(t, g.h, testToken, x.ids["clip"], x.slugs["clip"])
 
 	if rec := doReq(t, g.h, "PATCH", "/api/users/alice", testToken, `{"sourceRoots":["public-share"]}`); rec.Code != 200 {
 		t.Fatalf("alice's server folders = %d %s", rec.Code, rec.Body)
@@ -397,6 +408,18 @@ func (x *accessFix) namedSitePage(t *testing.T) string {
 		cookies: []*http.Cookie{x.siteOffFile}})
 	wantStatus(t, "the links-off site's page", rec, http.StatusFound)
 	return rec.Header().Get("Location")
+}
+
+// cardVideo fetches target, a playable card's video, as an unfurler does
+// (its agent and ?ogmedia=1), carrying token when set, and fails unless the
+// answer is the video's bytes.
+func (x *accessFix) cardVideo(t *testing.T, target, token string) {
+	t.Helper()
+	rec := x.do(t, accessReq{host: hopFile, target: target + "?" + ogMediaParam + "=1", token: token, agent: accessUnfurler})
+	wantStatus(t, "a card's video "+target, rec, 200)
+	if ct := rec.Header().Get("Content-Type"); ct != "video/mp4" {
+		t.Fatalf("a card's video %s was answered %q", target, ct)
+	}
 }
 
 // wantStatus fails unless rec answered code.
@@ -638,21 +661,54 @@ var accessRows = []accessRow{
 		func(x *accessFix) []accessWant {
 			return []accessWant{aliceDid(auditlog.ViaGrant, auditlog.ActShareOpened, x.ids["linksOff"], "")}
 		}},
-	{"an unfurler opens a share, a file and a file link, and fetches a card's video", routeShare, asUnfurler,
+	{"an unfurler gets cards, and ?ogmedia=1 on a file that is no card's video is a card too", routeShare, asUnfurler,
 		func(t *testing.T, x *accessFix) {
 			for _, q := range []accessReq{
 				{host: hopApp, target: "/share/" + x.ids["stored"]},
 				{host: hopFile, target: x.path("view", "stored")},
 				{host: hopFile, target: "/f/" + x.keys["stored"]},
 				{host: hopFile, target: x.path("view", "stored") + "?" + ogMediaParam + "=1"},
+				{host: hopFile, target: x.path("download", "stored") + "?" + ogMediaParam + "=1"},
+				{host: hopFile, target: x.path("download", "stored") + "?" + ogMediaParam + "=1", token: x.aliceDevice},
+				{host: hopFile, target: x.path("download", "linksOff") + "?" + ogMediaParam + "=1", token: x.aliceDevice},
 				{host: hopFile, target: "/f/" + x.keys["stored"] + "?" + ogMediaParam + "=1"},
+				{host: hopFile, target: "/f/" + x.keys["stored"] + "/download?" + ogMediaParam + "=1"},
 				{host: hopFile, target: "/zip/" + x.ids["stored"]},
 			} {
 				q.agent = accessUnfurler
-				wantStatus(t, "an unfurler's "+q.target, x.do(t, q), 200)
+				rec := x.do(t, q)
+				wantStatus(t, "an unfurler's "+q.target, rec, 200)
+				if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") || strings.Contains(rec.Body.String(), "alpha bytes") {
+					t.Errorf("an unfurler's %s was answered %q, not the card", q.target, ct)
+				}
 			}
 		},
 		nil},
+	{"an unfurler fetches a card's video on /view", routeView, asUnfurler,
+		func(t *testing.T, x *accessFix) { x.cardVideo(t, x.path("view", "clip"), "") },
+		func(x *accessFix) []accessWant {
+			return []accessWant{visitorDid(auditlog.ActFileViewed, auditlog.ViaLink, x.ids["clip"], "clip.mp4")}
+		}},
+	{"an unfurler fetches a card's video on /download", routeDownload, asUnfurler,
+		func(t *testing.T, x *accessFix) { x.cardVideo(t, x.path("download", "clip"), "") },
+		func(x *accessFix) []accessWant {
+			return []accessWant{visitorDid(auditlog.ActFileDownloaded, auditlog.ViaLink, x.ids["clip"], "clip.mp4")}
+		}},
+	{"an unfurler fetches a card's video on /site", routeSite, asUnfurler,
+		func(t *testing.T, x *accessFix) { x.cardVideo(t, "/site/"+x.ids["clip"]+"/clip.mp4", "") },
+		func(x *accessFix) []accessWant {
+			return []accessWant{visitorDid(auditlog.ActFileViewed, auditlog.ViaLink, x.ids["clip"], "clip.mp4")}
+		}},
+	{"an unfurler fetches a card's video by its file link", routeFileLink, asUnfurler,
+		func(t *testing.T, x *accessFix) { x.cardVideo(t, "/f/"+x.keys["clip"], "") },
+		func(x *accessFix) []accessWant {
+			return []accessWant{visitorDid(auditlog.ActFileViewed, auditlog.ViaFileLink, x.ids["clip"], "clip.mp4")}
+		}},
+	{"alice's bearer with an unfurler's agent is alice, on a links-off share", routeDownload, asUnfurler,
+		func(t *testing.T, x *accessFix) { x.cardVideo(t, x.path("download", "clipOff"), x.aliceDevice) },
+		func(x *accessFix) []accessWant {
+			return []accessWant{aliceDid(auditlog.ViaToken, auditlog.ActFileDownloaded, x.ids["clipOff"], "clip.mp4")}
+		}},
 	{"a visitor passes the password form", routeUnlock, asVisitor,
 		func(t *testing.T, x *accessFix) {
 			wantStatus(t, "unlock", x.do(t, accessReq{method: "POST", host: hopApp, target: "/unlock/" + x.ids["pw"],

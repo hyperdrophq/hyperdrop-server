@@ -1837,7 +1837,8 @@ retention and exports), `directory` (a company login's directory moving its memb
 - **One transfer is one entry**: every answer that sends the file's bytes (a `200`, or a `206` of
   any range) writes it, and a repeat by the same reader of the same file and action within 60
   seconds is a retry or a player's next range. Thumbnails, posters, gallery tiles, link-preview
-  images, link unfurlers and health checks write nothing.
+  images, the cards a link unfurler gets and health checks write nothing; an unfurler's fetch of
+  a card's video is an entry like any other read.
 - **Only four actions record a refusal**, each bounded (by the lockouts, or for a full inbox once a
   minute) so a stranger cannot flood the log: `sign-in-refused`, `step-up-refused`, `password-wrong` and an `inbox-upload` refused as
   `receive-full`. A 404 or a missing permission is not recorded.
@@ -2290,7 +2291,8 @@ neither, in development mode).
 
 **Playable video cards.** A single MP4 that has committed, is at most 20 MiB, belongs to an
 unprotected stored share and is not a linked entry also gets `og:video` (its `/view` URL with
-`?ogmedia=1`, so the unfurler's fetch with the same `User-Agent` gets the file instead of the card),
+`?ogmedia=1`, so the unfurler's fetch with the same `User-Agent` gets the file instead of the card;
+the parameter serves no other file),
 its type and its dimensions, and plays inside the chat message. The unfurler downloads the clip
 and keeps a copy on its own infrastructure, which outlives deleting the share: this is the one
 place a preview carries content rather than metadata.

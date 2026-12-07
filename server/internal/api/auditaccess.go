@@ -21,11 +21,13 @@ type access struct {
 	who    reader
 }
 
-// publicReader is readerOf for a public route. A link unfurler reads
-// nothing the log records, its fetch of a card's video included, and with
-// the log off it is the zero reader at once.
+// publicReader is readerOf for a public route. A link unfurler that the
+// route answers with bytes (a card's own video, ogVideoServes) is recorded
+// like any other reader, by its credential if it carries one, since its
+// User-Agent is the client's to choose; its cards are answered before this
+// is asked. With the log off it is the zero reader at once.
 func (h *handler) publicReader(r *http.Request, v shareView) reader {
-	if !h.auditLog.On() || isUnfurler(r.UserAgent()) {
+	if !h.auditLog.On() {
 		return reader{}
 	}
 	return h.readerOf(r, v)

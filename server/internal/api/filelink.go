@@ -189,9 +189,10 @@ func (h *handler) serveFileLink(w http.ResponseWriter, r *http.Request, download
 		return
 	}
 	// A link unfurler gets a card instead of the bytes, under serveFile's
-	// rule: a playable card's own video fetch (ogMediaParam) is the one
-	// exception, and never on a live share.
-	if isUnfurler(r.UserAgent()) && (v.LiveShare || r.URL.Query().Get(ogMediaParam) != "1") {
+	// rule: a playable card's own video fetch (ogMediaParam) of the file the
+	// card names (ogVideoServes) is the one exception, and never on a live
+	// share.
+	if isUnfurler(r.UserAgent()) && (r.URL.Query().Get(ogMediaParam) != "1" || !ogVideoServes(v, f)) {
 		h.renderCard(w, h.fileLinkCard(r, key, v, f))
 		return
 	}

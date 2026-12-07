@@ -393,7 +393,10 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 	// card points og:video at this same URL, and the chat app fetches it with
 	// the same bot User-Agent, so without the escape hatch we would answer our
 	// own preview with HTML and the video would never play. The parameter
-	// grants nothing a human with the link doesn't already have.
+	// grants nothing a human with the link doesn't already have, and serves
+	// only the file a card names as its video (ogVideoServes): on any other
+	// file it is answered as without it. The bytes it serves are recorded
+	// like any other read.
 	//
 	// A live share never honors it, whatever the query string says: fileCard
 	// (preview.go) never emits og:video for a live share, so no legitimate
@@ -401,7 +404,7 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 	// would be the one way a bot UA could still pull real bytes off the
 	// sharer's own uplink and cause a job, the exact thing this whole branch
 	// exists to prevent.
-	if isUnfurler(r.UserAgent()) && (v.LiveShare || r.URL.Query().Get(ogMediaParam) != "1") {
+	if isUnfurler(r.UserAgent()) && (r.URL.Query().Get(ogMediaParam) != "1" || !ogVideoServes(v, f)) {
 		h.renderCard(w, h.fileCard(r, files.whole(), f))
 		return
 	}
