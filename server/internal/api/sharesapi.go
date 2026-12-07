@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"hyperdrop/core/links"
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/shareid"
@@ -143,6 +144,7 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	h.auditShareCreated(r, v)
 	writeJSON(w, http.StatusCreated, h.resolvedRow(v))
 }
 
@@ -526,7 +528,8 @@ func (h *handler) listLinked(u metadb.User, link links.ShareLink, q metadb.ListQ
 }
 
 func (h *handler) deleteShare(w http.ResponseWriter, r *http.Request) {
-	if _, _, ok := h.shareForReq(w, r, rightOwner, h.viewCapped); !ok {
+	v, _, ok := h.shareForReq(w, r, rightOwner, h.viewCapped)
+	if !ok {
 		return
 	}
 	if err := h.copySourceRefusal(r.PathValue("id")); err != nil {
@@ -537,5 +540,6 @@ func (h *handler) deleteShare(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	h.auditShare(r, auditlog.ActShareDeleted, v, nil)
 	w.WriteHeader(http.StatusNoContent)
 }

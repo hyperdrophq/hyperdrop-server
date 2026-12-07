@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"hyperdrop/server/internal/auditlog"
 	companylogin "hyperdrop/server/internal/login"
 	"hyperdrop/server/internal/metadb"
 )
@@ -317,6 +318,7 @@ func (h *handler) addPicks(w http.ResponseWriter, r *http.Request) {
 		}
 		if created {
 			inserted[res.Subject] = true
+			h.auditPick(r, auditlog.ActLoginPickAdded, k)
 			continue
 		}
 		cur, err := h.db.PickOf(p.ID, res.Subject)
@@ -559,6 +561,7 @@ func (h *handler) messagePick(w http.ResponseWriter, r *http.Request) {
 			"The message was not sent. Copy the sign-in link to them instead.")
 		return
 	}
+	h.auditPick(r, auditlog.ActLoginPickMessaged, k)
 	writeJSON(w, http.StatusOK, map[string]bool{"messaged": true})
 }
 
@@ -571,9 +574,13 @@ func (h *handler) removePick(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	k, had := h.auditPickOf(id, r.PathValue("subject"))
 	if err := h.db.DeletePick(id, r.PathValue("subject")); err != nil {
 		writeRefusal(w, err)
 		return
+	}
+	if had {
+		h.auditPick(r, auditlog.ActLoginPickRemoved, k)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

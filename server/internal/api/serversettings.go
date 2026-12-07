@@ -199,6 +199,9 @@ func (h *handler) patchServerSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	named := settingFields{in.AutoUpdate != nil, in.WebApp != nil, in.DesktopSignIn != nil, in.RequireTwoFactor != nil,
+		in.DefaultGroups != nil, in.CodeSignIn != nil, in.WhoSeesWhom != nil}
+	before := h.auditSettingValues(named)
 	if in.AutoUpdate != nil {
 		if err := h.updates.SetAuto(*in.AutoUpdate); err != nil {
 			writeRefusal(w, err)
@@ -244,6 +247,7 @@ func (h *handler) patchServerSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	h.auditSettingsChanged(r, before, h.auditSettingValues(named))
 	if auditOff {
 		if err := h.setAuditLog(r, false); err != nil {
 			writeAuditRefusal(w, err)

@@ -362,6 +362,7 @@ func (h *handler) applySweep(ctx context.Context, run *metadb.SyncRun, p metadb.
 		run.Error = syncErrTooManyLeavers
 		return
 	}
+	h.auditSweep(bound, held, checks)
 	if err := h.db.MarkPicks(p.ID, v.left, v.back, now); err != nil {
 		fail("mark the picks", err)
 		return

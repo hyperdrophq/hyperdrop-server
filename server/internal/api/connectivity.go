@@ -31,6 +31,7 @@ func (h *handler) putConnectivity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.ddns.Start(context.Background())
+	h.auditSetting(r, "connectivity", "", "")
 	h.getConnectivity(w, r)
 }
 

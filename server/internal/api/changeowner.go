@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/shareid"
@@ -146,6 +147,9 @@ func (h *handler) changeOwner(w http.ResponseWriter, r *http.Request) {
 	h.fs.NoteOwner(v.ID, to.Username)
 	h.fs.RecountSidecars(v.ID, to.Username)
 	release()
+	if h.auditOn() {
+		h.auditShare(r, auditlog.ActOwnerChanged, v, auditlog.FieldChanged{Field: "owner", Old: v.Owner, New: to.Username})
+	}
 	if err := h.revokeUngrantedSources(v.ID, to.Username); err != nil {
 		log.Printf("share %s: revoking the sources %s may not use: %v", v.ID, to.Username, err)
 	}

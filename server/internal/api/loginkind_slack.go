@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"hyperdrop/server/internal/auditlog"
 	companylogin "hyperdrop/server/internal/login"
 	"hyperdrop/server/internal/login/slack"
 	"hyperdrop/server/internal/metadb"
@@ -261,6 +262,7 @@ func slackCredentials(h *handler, w http.ResponseWriter, r *http.Request, p meta
 		writeRefusal(w, err)
 		return
 	}
+	h.auditLogin(r, auditlog.ActLoginCredentials, saved, nil)
 	po, err := h.providerOut(saved)
 	if err != nil {
 		writeRefusal(w, err)

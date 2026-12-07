@@ -761,7 +761,7 @@ func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if test {
-		if err := h.finishTest(st, p, proven, redirect, idn, now); err != nil {
+		if err := h.finishTest(r, st, p, proven, redirect, idn, now); err != nil {
 			land(err)
 			return
 		}
@@ -777,7 +777,7 @@ func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if st.Purpose == purposeConnect {
-		if err := h.finishConnect(st, p, idn, now); err != nil {
+		if err := h.finishConnect(r, st, p, idn, now); err != nil {
 			land(err)
 			return
 		}
@@ -884,6 +884,9 @@ func (h *handler) finishSignIn(w http.ResponseWriter, r *http.Request, st metadb
 		u, raw, err := h.db.CreateBoundAccount(metadb.NewBoundAccount{ProviderID: p.ID,
 			Identity:   memberAnswer(metadb.Identity{Subject: idn.Subject, Email: idn.Email, DisplayName: idn.DisplayName}, now),
 			QuotaBytes: pick.QuotaBytes, PickKey: idn.Subject, Session: session}, now)
+		if err == nil {
+			h.auditProvisioned(u.Username)
+		}
 		switch {
 		case errors.Is(err, metadb.ErrIdentityTaken):
 			// Another finish of this person bound them first: sign in to
@@ -1096,6 +1099,7 @@ func (h *handler) loginChoose(w http.ResponseWriter, r *http.Request) {
 		h.endLogin(w, "", err)
 		return
 	}
+	h.auditProvisioned(u.Username)
 	if device {
 		st.Username = u.Username
 		if err := h.db.ParkLoginStart(st, "device", now); err != nil {

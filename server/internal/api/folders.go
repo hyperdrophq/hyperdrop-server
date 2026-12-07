@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/shareid"
 )
@@ -47,6 +48,7 @@ func (h *handler) createFolder(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	h.auditFile(r, auditlog.ActFileAdded, v, metadb.File{Path: rel})
 	h.noteGranteeEvent(a, v.ID, metadb.ShareEventUpload, rel)
 	writeJSON(w, http.StatusOK, h.rowFor(h.viewFrom(out), a))
 }
@@ -75,6 +77,7 @@ func (h *handler) deleteFolder(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	h.auditFile(r, auditlog.ActFileRemoved, v, metadb.File{Path: rel})
 	h.noteGranteeEvent(a, v.ID, metadb.ShareEventDelete, rel)
 	writeJSON(w, http.StatusOK, h.rowFor(h.viewFrom(out), a))
 }

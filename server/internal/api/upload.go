@@ -230,7 +230,7 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := uploadPut{id: id, rel: rel, session: session, replaces: replaces,
-		replaceAll: replaceAll, u: a.OwnerUser, acc: a, body: body}
+		replaceAll: replaceAll, u: a.OwnerUser, acc: a, body: body, share: v}
 	if staged {
 		h.uploadStaged(w, r, p, pid)
 		return

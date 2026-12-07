@@ -305,9 +305,10 @@ func (h *handler) testLoginProvider(w http.ResponseWriter, r *http.Request) {
 // write refuses, changing nothing, when the slot no longer holds proven
 // (login-expired) or the credentials belong to another workspace than the
 // accounts bound to p (tenant-mismatch). On success the registry forgets
-// the login, so its next sign-in builds from the new credentials. Nothing
-// here mints a session or a token.
-func (h *handler) finishTest(st metadb.LoginStart, p metadb.LoginProvider, proven metadb.PendingCredentials, redirect string,
+// the login, so its next sign-in builds from the new credentials, and the
+// test, the adoption and any binding are recorded as the administrator's,
+// by the callback request r. Nothing here mints a session or a token.
+func (h *handler) finishTest(r *http.Request, st metadb.LoginStart, p metadb.LoginProvider, proven metadb.PendingCredentials, redirect string,
 	idn companylogin.Identity, now time.Time) error {
 	if err := h.requireLoginUnlock(); err != nil {
 		return err
@@ -361,5 +362,6 @@ func (h *handler) finishTest(st metadb.LoginStart, p metadb.LoginProvider, prove
 	}
 	h.logins.forget(p.ID)
 	h.logins.dropProof(p.ID)
+	h.auditAdopted(r, u.Username, p.ID, bind != nil)
 	return nil
 }

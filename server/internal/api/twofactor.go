@@ -487,5 +487,6 @@ func (h *handler) adminResetTOTP(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	h.auditAccount(r, auditlog.ActTwoFactorReset, name)
 	writeJSON(w, http.StatusOK, map[string]any{"username": name, "enabled": false})
 }

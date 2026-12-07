@@ -1056,6 +1056,7 @@ func TestNoEntryWithoutBytes(t *testing.T) {
 func TestTheZipEntryIsWrittenAtItsFirstByte(t *testing.T) {
 	x := newAccessFix(t, true)
 	waiting := createInbox(t, x.h, `{"name":"Waiting","files":[{"path":"p.txt","size":5}]}`)
+	x.next()
 	wantStatus(t, "the waiting page", x.do(t, accessReq{host: hopFile, target: "/zip/" + waiting,
 		header: map[string]string{"Accept": "text/html"}}), 200)
 	x.wantAccess(t, "the waiting page", x.entries(), nil)

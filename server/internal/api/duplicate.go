@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/sealpw"
 	"hyperdrop/server/internal/sharefs"
@@ -159,7 +160,11 @@ func (h *handler) duplicateShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.copies.submit(slot, copyTask{src: v.ID, dst: d.ID, owner: owner.Username}, h.runCopy)
-	writeJSON(w, http.StatusCreated, h.resolvedRow(h.viewFrom(d)))
+	copied := h.viewFrom(d)
+	if h.auditOn() {
+		h.auditShare(r, auditlog.ActShareDuplicated, copied, auditlog.FieldChanged{Field: "from", New: v.Name})
+	}
+	writeJSON(w, http.StatusCreated, h.resolvedRow(copied))
 }
 
 // duplicateRefusal is what refuses a duplicate of v before anything is

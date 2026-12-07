@@ -3,8 +3,10 @@ package api
 import (
 	"errors"
 	"net/http"
+	"strconv"
 	"time"
 
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/metadb"
 )
 
@@ -332,6 +334,7 @@ func (h *handler) createLoginProvider(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	h.auditLogin(r, auditlog.ActLoginCreated, p, nil)
 	h.logins.forget(p.ID)
 	h.writeProvider(w, http.StatusCreated, p.ID, providerAnswer{})
 }
@@ -444,6 +447,7 @@ func (h *handler) patchLoginProvider(w http.ResponseWriter, r *http.Request) {
 			writeRefusal(w, err)
 			return
 		}
+		h.auditLoginGroups(r, p, defaults)
 	}
 	if req.RedirectDone != nil && owed != "" {
 		if err := h.db.SetProviderRedirect(id, owed); err != nil {
@@ -451,11 +455,15 @@ func (h *handler) patchLoginProvider(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.logins.dropProof(id)
+		h.auditLoginSetting(r, p, "redirect", p.RedirectURL, owed)
 	}
 	if req.MatchDone != nil {
 		if err := h.db.SetProviderMatchDone(id, *req.MatchDone); err != nil {
 			writeRefusal(w, err)
 			return
+		}
+		if h.auditOn() {
+			h.auditLoginSetting(r, p, "matchDone", strconv.FormatBool(p.MatchDone), strconv.FormatBool(*req.MatchDone))
 		}
 	}
 	if req.AutoCreate != nil || req.DefaultQuotaBytes != nil {
@@ -469,6 +477,10 @@ func (h *handler) patchLoginProvider(w http.ResponseWriter, r *http.Request) {
 		if err := h.db.SetProviderAdmission(id, auto, quota); err != nil {
 			writeRefusal(w, err)
 			return
+		}
+		if h.auditOn() {
+			h.auditLoginSetting(r, p, "autoCreate", strconv.FormatBool(p.AutoCreate), strconv.FormatBool(auto))
+			h.auditLoginSetting(r, p, "defaultQuotaBytes", strconv.FormatInt(p.DefaultQuotaBytes, 10), strconv.FormatInt(quota, 10))
 		}
 	}
 	var extra providerAnswer
@@ -484,8 +496,14 @@ func (h *handler) patchLoginProvider(w http.ResponseWriter, r *http.Request) {
 		if *req.Enabled {
 			sent, failed := h.messageWaitingPicks(r.Context(), p)
 			extra.Messaged, extra.NotMessaged = &sent, failed
+			if !p.Enabled && h.auditOn() {
+				h.auditLogin(r, auditlog.ActLoginEnabled, p, auditlog.Messaged{N: sent})
+			}
 		} else {
 			extra.SignedOut = &signedOut
+			if p.Enabled && h.auditOn() {
+				h.auditLogin(r, auditlog.ActLoginDisabled, p, auditlog.SignedOut{N: signedOut})
+			}
 		}
 	}
 	h.writeProvider(w, http.StatusOK, id, extra)
@@ -507,7 +525,8 @@ func (h *handler) deleteLoginProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	if _, err := h.db.LoginProvider(id); err != nil {
+	p, err := h.db.LoginProvider(id)
+	if err != nil {
 		writeRefusal(w, err)
 		return
 	}
@@ -526,6 +545,7 @@ func (h *handler) deleteLoginProvider(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	h.auditLogin(r, auditlog.ActLoginDeleted, p, nil)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -667,7 +687,8 @@ func (h *handler) deleteProviderCredentials(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	id := r.PathValue("id")
-	if _, err := h.db.LoginProvider(id); err != nil {
+	p, err := h.db.LoginProvider(id)
+	if err != nil {
 		writeRefusal(w, err)
 		return
 	}
@@ -679,6 +700,9 @@ func (h *handler) deleteProviderCredentials(w http.ResponseWriter, r *http.Reque
 	if err != nil {
 		writeRefusal(w, err)
 		return
+	}
+	if h.auditOn() {
+		h.auditLogin(r, auditlog.ActLoginCredentialsDiscarded, p, auditlog.SignedOut{N: n})
 	}
 	writeSignedOut(w, n)
 }
@@ -725,6 +749,7 @@ func (h *handler) postSetupLink(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	h.auditLogin(r, auditlog.ActLoginSetupLink, p, nil)
 	link := base + webPath("/login-setup/"+raw)
 	writeJSON(w, http.StatusOK, map[string]string{"url": link,
 		"request": k.paste.request(p, serverName(base), redirect, startURL(base, id), link)})

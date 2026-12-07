@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"time"
 
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/metadb"
 )
 
@@ -83,7 +84,7 @@ func (h *handler) deleteShares(w http.ResponseWriter, r *http.Request) {
 	deleted := make([]string, 0, len(ids))
 	failed := make([]batchFail, 0)
 	for _, id := range ids {
-		if err := h.deleteOwned(id, u); err != nil {
+		if err := h.deleteOwned(r, id, u); err != nil {
 			failed = append(failed, failErr(id, err))
 			continue
 		}
@@ -94,15 +95,21 @@ func (h *handler) deleteShares(w http.ResponseWriter, r *http.Request) {
 
 // deleteOwned gates on the view without a source walk: a delete has no use for
 // what the share holds. A share u does not view is its not-found failure, one
-// u views without owning its not-allowed.
-func (h *handler) deleteOwned(id string, u metadb.User) error {
-	if _, _, err := h.shareFor(id, u, rightOwner, h.viewMeta); err != nil {
+// u views without owning its not-allowed. A delete is recorded as the
+// caller's (r).
+func (h *handler) deleteOwned(r *http.Request, id string, u metadb.User) error {
+	v, _, err := h.shareFor(id, u, rightOwner, h.viewMeta)
+	if err != nil {
 		return err
 	}
 	if err := h.copySourceRefusal(id); err != nil {
 		return err
 	}
-	return h.removeShare(id)
+	if err := h.removeShare(id); err != nil {
+		return err
+	}
+	h.auditShare(r, auditlog.ActShareDeleted, v, nil)
+	return nil
 }
 
 type editSharesReq struct {
@@ -150,7 +157,7 @@ func (h *handler) editShares(w http.ResponseWriter, r *http.Request) {
 	failed := make([]batchFail, 0)
 	pinAt := time.Now().UTC()
 	for _, id := range ids {
-		row, fail := h.editOwned(id, u, req, hash, pinAt)
+		row, fail := h.editOwned(r, id, u, req, hash, pinAt)
 		if fail != nil {
 			failed = append(failed, *fail)
 			continue
@@ -162,7 +169,8 @@ func (h *handler) editShares(w http.ResponseWriter, r *http.Request) {
 
 // editOwned applies one batch row's change through the shared edit, so a
 // bulk pane and a single PATCH refuse the same things in the same words.
-func (h *handler) editOwned(id string, u metadb.User, req editSharesReq, hash string, pinAt time.Time) (any, *batchFail) {
+// What it changed is recorded as the caller's (r).
+func (h *handler) editOwned(r *http.Request, id string, u metadb.User, req editSharesReq, hash string, pinAt time.Time) (any, *batchFail) {
 	v, a, err := h.shareFor(id, u, rightOwner, h.viewCapped)
 	if err != nil {
 		fail := failErr(id, err)
@@ -170,7 +178,7 @@ func (h *handler) editOwned(id string, u metadb.User, req editSharesReq, hash st
 	}
 	edit := shareUpdate{Password: req.Password, ExpiresInSeconds: req.ExpiresInSeconds, Pinned: req.Pinned,
 		LinksOff: req.LinksOff, pinAt: pinAt}
-	edited, err := h.applyEdit(v, a.OwnerUser, edit, hash)
+	edited, err := h.applyEdit(r, v, a.OwnerUser, edit, hash)
 	if err != nil {
 		fail := failErr(id, err)
 		return nil, &fail

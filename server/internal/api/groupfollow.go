@@ -383,6 +383,7 @@ func (h *handler) syncGroupNow(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	listing, lerr := ug.UserGroups(ctx, tenantIDs(p))
 	res := h.syncFollowed(ctx, p, ug, listing, lerr, g, time.Now())
+	h.auditGroupSynced(r, g, res)
 	switch {
 	case res.err != nil:
 		writeRefusal(w, res.err)
@@ -547,7 +548,8 @@ func (h *handler) syncLoginGroups(ctx context.Context, p metadb.LoginProvider, n
 // claims the group, reads it again and syncs it only while it still
 // follows the user group it followed when it was read. ok is false, and
 // nothing is synced, for a group another sync holds or that follows
-// something else by then.
+// something else by then. What a sync changed is recorded as the
+// directory's (auditGroupSynced).
 func (h *handler) syncListedGroup(ctx context.Context, login metadb.LoginProvider, ug companylogin.UserGroups,
 	listing []companylogin.UserGroup, listErr error, snap metadb.Group, now time.Time) (res groupSync, ok bool) {
 	if h.groupSyncHook != nil {
@@ -561,5 +563,7 @@ func (h *handler) syncListedGroup(ctx context.Context, login metadb.LoginProvide
 	if err != nil || g.ProviderID != login.ID || g.ExternalID != snap.ExternalID {
 		return groupSync{}, false
 	}
-	return h.syncFollowed(ctx, login, ug, listing, listErr, g, now), true
+	res = h.syncFollowed(ctx, login, ug, listing, listErr, g, now)
+	h.auditGroupSynced(nil, g, res)
+	return res, true
 }

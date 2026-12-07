@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/metadb"
 )
 
@@ -126,6 +127,7 @@ func (h *handler) createGroup(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	h.auditAccount(r, auditlog.ActGroupCreated, g.Name)
 	writeJSON(w, http.StatusCreated, toAdminGroupOut(g))
 }
 
@@ -231,6 +233,10 @@ func (h *handler) patchGroup(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	before := g
+	if req.Name != nil {
+		h.auditGroupRenamed(r, before.Name, *req.Name)
+	}
 	var synced *groupSyncOut
 	switch {
 	case req.Follows.v != nil:
@@ -243,11 +249,14 @@ func (h *handler) patchGroup(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		synced = &res.out
+		h.auditGroupFollows(r, before, plan.found.Label())
+		h.auditGroupSynced(r, before, res)
 	case req.Follows.set:
 		if err := h.db.UnfollowUserGroup(id); err != nil {
 			writeRefusal(w, err)
 			return
 		}
+		h.auditGroupFollows(r, before, "")
 	}
 	g, err = h.db.Group(id)
 	if err != nil {
@@ -274,10 +283,12 @@ func (h *handler) deleteGroup(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, errNoGroup)
 		return
 	}
+	name := h.auditGroupName(id)
 	if err := h.db.DeleteGroup(id, reqUser(r).Username, time.Now()); err != nil {
 		writeRefusal(w, err)
 		return
 	}
+	h.auditAccount(r, auditlog.ActGroupDeleted, name)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -285,30 +296,30 @@ func (h *handler) deleteGroup(w http.ResponseWriter, r *http.Request) {
 // in the path, refused when it follows a company login's user group, and the
 // account named, which must exist (an administrator sees every account, so
 // naming one is fine). It answers false after writing the refusal.
-func (h *handler) groupMember(w http.ResponseWriter, r *http.Request) (id, name string, ok bool) {
-	id, name = r.PathValue("id"), r.PathValue("name")
+func (h *handler) groupMember(w http.ResponseWriter, r *http.Request) (g metadb.Group, name string, ok bool) {
+	id, name := r.PathValue("id"), r.PathValue("name")
 	if !validGroupID(id) {
 		writeRefusal(w, errNoGroup)
-		return "", "", false
+		return metadb.Group{}, "", false
 	}
 	g, err := h.db.Group(id)
 	if err != nil {
 		writeRefusal(w, err)
-		return "", "", false
+		return metadb.Group{}, "", false
 	}
 	if g.ProviderID != "" {
 		writeRefusal(w, h.followedRefusal(g))
-		return "", "", false
+		return metadb.Group{}, "", false
 	}
 	if !metadb.ValidUsername(name) {
 		writeRefusal(w, metadb.ErrUserNotFound)
-		return "", "", false
+		return metadb.Group{}, "", false
 	}
 	if _, err := h.db.User(name); err != nil {
 		writeRefusal(w, err)
-		return "", "", false
+		return metadb.Group{}, "", false
 	}
-	return id, name, true
+	return g, name, true
 }
 
 // putGroupMember is PUT /api/groups/{id}/members/{name} → 204. Adding a
@@ -316,13 +327,17 @@ func (h *handler) groupMember(w http.ResponseWriter, r *http.Request) (id, name 
 // shares the group was granted, and the administrator is recorded as the one
 // who added them.
 func (h *handler) putGroupMember(w http.ResponseWriter, r *http.Request) {
-	id, name, ok := h.groupMember(w, r)
+	g, name, ok := h.groupMember(w, r)
 	if !ok {
 		return
 	}
-	if err := h.db.AddGroupMember(id, name, reqUser(r).Username, time.Now()); err != nil {
+	was := h.auditInGroup(name, g.ID)
+	if err := h.db.AddGroupMember(g.ID, name, reqUser(r).Username, time.Now()); err != nil {
 		writeRefusal(w, err)
 		return
+	}
+	if !was {
+		h.auditMember(r, auditlog.ActGroupMemberAdded, name, g.Name)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -331,13 +346,17 @@ func (h *handler) putGroupMember(w http.ResponseWriter, r *http.Request) {
 // Removing a non-member changes nothing; a member who leaves a group that
 // holds grants loses that access at once.
 func (h *handler) deleteGroupMember(w http.ResponseWriter, r *http.Request) {
-	id, name, ok := h.groupMember(w, r)
+	g, name, ok := h.groupMember(w, r)
 	if !ok {
 		return
 	}
-	if err := h.db.RemoveGroupMember(id, name, time.Now()); err != nil {
+	was := h.auditInGroup(name, g.ID)
+	if err := h.db.RemoveGroupMember(g.ID, name, time.Now()); err != nil {
 		writeRefusal(w, err)
 		return
+	}
+	if was {
+		h.auditMember(r, auditlog.ActGroupMemberRemoved, name, g.Name)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

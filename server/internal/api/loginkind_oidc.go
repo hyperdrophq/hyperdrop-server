@@ -13,6 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"hyperdrop/server/internal/auditlog"
 	companylogin "hyperdrop/server/internal/login"
 	"hyperdrop/server/internal/login/oidc"
 	"hyperdrop/server/internal/metadb"
@@ -636,6 +637,7 @@ func oidcCredentials(pending oidcReader) func(h *handler, w http.ResponseWriter,
 			writeRefusal(w, err)
 			return
 		}
+		h.auditLogin(r, auditlog.ActLoginCredentials, p, nil)
 		saved, err := h.db.LoginProvider(p.ID)
 		if err != nil {
 			writeTestRefusal(w, th, err, digest)

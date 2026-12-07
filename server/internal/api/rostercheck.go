@@ -166,11 +166,15 @@ func (h *handler) recheckDue(ctx context.Context, now time.Time) (checked, revok
 	return checked, revoked
 }
 
-// recheckAnswer is the directory's answer about one person.
+// recheckAnswer is the directory's answer about one person: the account
+// they are bound to (username) and whether their last recorded answer left
+// them a member (wasMember, lastKnownMember) come with it.
 type recheckAnswer struct {
-	subject  string
-	status   companylogin.Status
-	notFound bool
+	subject   string
+	status    companylogin.Status
+	notFound  bool
+	username  string
+	wasMember bool
 }
 
 // rosterAsker asks one login's directory about people within a pass, gap
@@ -289,7 +293,8 @@ func (h *handler) recheckLogin(ctx context.Context, stored metadb.LoginProvider,
 			continue
 		}
 		silent = 0
-		answers = append(answers, recheckAnswer{id.Subject, status, notFound})
+		answers = append(answers, recheckAnswer{subject: id.Subject, status: status, notFound: notFound,
+			username: id.Username, wasMember: lastKnownMember(id)})
 		proved = proved || found(status, notFound)
 	}
 	if len(answers) > 0 && !proved {
@@ -388,6 +393,7 @@ func (h *handler) recordAnswers(p metadb.LoginProvider, answers []recheckAnswer,
 		if ended {
 			revoked++
 		}
+		h.auditMembership(a.username, leaver, ended || a.wasMember, a.wasMember, "recheck")
 	}
 	return checked, revoked
 }

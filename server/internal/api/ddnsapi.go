@@ -111,6 +111,7 @@ func (h *handler) putDDNS(w http.ResponseWriter, r *http.Request) {
 		writeError(w, claimErrorStatus(err), err.Error())
 		return
 	}
+	h.auditSetting(r, "ddns", "", "")
 	writeJSON(w, http.StatusOK, h.ddnsOut())
 }
 
@@ -168,6 +169,7 @@ func (h *handler) deleteDDNS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.ddns.Start(context.Background())
+		h.auditSetting(r, "ddns", "", "")
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"configured": false})
 }

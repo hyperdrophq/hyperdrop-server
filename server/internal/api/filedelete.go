@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/shareid"
 )
@@ -41,6 +42,11 @@ func (h *handler) deleteFile(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeRefusal(w, err)
 		return
+	}
+	if h.auditOn() {
+		gone, _ := v.FileByPath(rel)
+		gone.Path = rel
+		h.auditFile(r, auditlog.ActFileRemoved, v, gone.File)
 	}
 	h.noteGranteeEvent(a, v.ID, metadb.ShareEventDelete, rel)
 	writeJSON(w, http.StatusOK, h.rowFor(h.viewFrom(out), a))

@@ -21,9 +21,11 @@ import (
 // through its route and names the entries it owes.
 
 // entryWant is one expected entry, by the fields an entry of its group is
-// judged on.
+// judged on: Share and File are the share's name and the file's path the
+// entry copied.
 type entryWant struct {
 	Kind, Actor, Action, Result, Target string
+	Share, File                         string
 	Detail                              auditlog.Detail
 }
 
@@ -52,6 +54,8 @@ type rowFix struct {
 	got   []auditlog.Entry
 	addrs int
 	vals  map[string]string
+	// oidc is the fixture useOIDC moved the row onto, nil until then.
+	oidc *loginTestFixture
 }
 
 // newRowFix builds rowFix with its audit log on when on.
@@ -664,7 +668,8 @@ func runRow(t *testing.T, r auditRow, on bool) *rowFix {
 }
 
 // wantEntries fails unless got, kept to group, is want, in order: each
-// entry's actor kind, actor, action, result, target and detail; a
+// entry's actor kind, actor, action, result, target, share name, file path
+// and detail, a time in a changed field's value read as rowTime; a
 // visitor's entry carries an address and names no actor.
 func wantEntries(t *testing.T, group string, got []auditlog.Entry, want []entryWant) {
 	t.Helper()
@@ -677,7 +682,7 @@ func wantEntries(t *testing.T, group string, got []auditlog.Entry, want []entryW
 			t.Errorf("visitor entry %+v: want an address and no actor", e)
 		}
 		kept = append(kept, entryWant{Kind: e.ActorKind, Actor: e.Actor, Action: e.Action, Result: e.Result,
-			Target: e.Target, Detail: e.Detail})
+			Target: e.Target, Share: e.ShareName, File: e.FilePath, Detail: anyTime(e.Detail)})
 	}
 	if !reflect.DeepEqual(kept, want) {
 		t.Errorf("entries:\n got %+v\nwant %+v", kept, want)

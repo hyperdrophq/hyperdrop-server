@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"hyperdrop/server/internal/auditlog"
 	companylogin "hyperdrop/server/internal/login"
 	"hyperdrop/server/internal/metadb"
 )
@@ -54,8 +55,9 @@ func (h *handler) identityTaken(p metadb.LoginProvider, subject, username string
 // route had the person confirm it. When it does and the login's sign-ins
 // end on a schedule (limited), every sign-in the account already holds is
 // given an end in the binding's transaction. Every connect follows the directory calling the person a member, so a
-// new binding carries that answer, given at answered (memberAnswer).
-func (h *handler) bindConnect(username string, p metadb.LoginProvider, id metadb.Identity, answered, now time.Time) error {
+// new binding carries that answer, given at answered (memberAnswer). A
+// binding it makes is recorded as the account's own, by the request r.
+func (h *handler) bindConnect(r *http.Request, username string, p metadb.LoginProvider, id metadb.Identity, answered, now time.Time) error {
 	u, err := h.db.User(username)
 	if errors.Is(err, metadb.ErrUserNotFound) {
 		return noAccess("")
@@ -67,6 +69,7 @@ func (h *handler) bindConnect(username string, p metadb.LoginProvider, id metadb
 		return rf
 	}
 	id.ProviderID, id.Username = p.ID, u.Username
+	had := h.auditBound(u.Username, p.ID, id.Subject)
 	switch err := h.db.BindIdentity(memberAnswer(id, answered), true, h.limited(p), now); {
 	case errors.Is(err, metadb.ErrIdentityTaken):
 		return h.identityTaken(p, id.Subject, u.Username)
@@ -74,16 +77,24 @@ func (h *handler) bindConnect(username string, p metadb.LoginProvider, id metadb
 		return mintRefusal(err)
 	case errors.Is(err, metadb.ErrUserNotFound):
 		return noAccess("")
-	default:
+	case err != nil:
 		return err
 	}
+	if !had {
+		via := ""
+		if reqUser(r).Username == "" {
+			via = auditlog.ViaWebSession
+		}
+		h.auditLinked(r, u.Username, via, u.Username, loginName(p))
+	}
+	return nil
 }
 
 // finishConnect binds the member idn the provider p vouched for to the
 // account the consumed connect start st names (bindConnect), at the
-// callback that asked the directory now.
-func (h *handler) finishConnect(st metadb.LoginStart, p metadb.LoginProvider, idn companylogin.Identity, now time.Time) error {
-	return h.bindConnect(st.Username, p, metadb.Identity{Subject: idn.Subject, Email: idn.Email, DisplayName: idn.DisplayName}, now, now)
+// callback r that asked the directory now.
+func (h *handler) finishConnect(r *http.Request, st metadb.LoginStart, p metadb.LoginProvider, idn companylogin.Identity, now time.Time) error {
+	return h.bindConnect(r, st.Username, p, metadb.Identity{Subject: idn.Subject, Email: idn.Email, DisplayName: idn.DisplayName}, now, now)
 }
 
 // connectIdentity is POST /api/me/identities/{provider}/connect
@@ -273,7 +284,7 @@ func (h *handler) connectParked(w http.ResponseWriter, r *http.Request, u metadb
 		h.endLogin(w, "", rf)
 		return
 	}
-	if err := h.bindConnect(u.Username, p, metadb.Identity{Subject: st.VerifiedSubject, Email: st.VerifiedEmail,
+	if err := h.bindConnect(r, u.Username, p, metadb.Identity{Subject: st.VerifiedSubject, Email: st.VerifiedEmail,
 		DisplayName: st.VerifiedName}, st.StartedAt(), now); err != nil {
 		h.auditLoginRefused(r, u.Username, err)
 		h.endLogin(w, "", err)
@@ -389,6 +400,7 @@ func (h *handler) linkUser(w http.ResponseWriter, r *http.Request) {
 	if called == "" {
 		called = m.DisplayName
 	}
+	had := h.auditBound(target.Username, p.ID, req.Subject)
 	err = h.db.BindIdentity(memberAnswer(metadb.Identity{ProviderID: p.ID, Subject: req.Subject, Username: target.Username,
 		Email: m.Email, DisplayName: called}, time.Now()), true, h.limited(p), time.Now())
 	switch {
@@ -400,6 +412,9 @@ func (h *handler) linkUser(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeRefusal(w, err)
 		return
+	}
+	if !had {
+		h.auditLinked(r, "", "", target.Username, loginName(p))
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -428,7 +443,7 @@ func (h *handler) personNow(ctx context.Context, people companylogin.People, p m
 // administrator reaches it, since an administrator keeps a password; a
 // non-administrator's account is unlinked by an administrator.
 func (h *handler) unlinkMe(w http.ResponseWriter, r *http.Request) {
-	h.unlink(w, reqUser(r).Username, r.PathValue("provider"))
+	h.unlink(w, r, reqUser(r).Username, r.PathValue("provider"))
 }
 
 // unlinkUser is DELETE /api/users/{name}/identities/{provider}: an admin
@@ -440,7 +455,7 @@ func (h *handler) unlinkUser(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	h.unlink(w, name, r.PathValue("provider"))
+	h.unlink(w, r, name, r.PathValue("provider"))
 }
 
 // unlink removes the identity of the account name, which must be bound at
@@ -449,8 +464,9 @@ func (h *handler) unlinkUser(w http.ResponseWriter, r *http.Request) {
 // holding the marker, and of an account with a password only the sign-ins
 // the login made. An administrator keeps the password, and a
 // non-administrator holding the marker has no way to sign in until an
-// administrator sets a password or sends an invite. → 204.
-func (h *handler) unlink(w http.ResponseWriter, name, providerID string) {
+// administrator sets a password or sends an invite. → 204, recorded as the
+// caller's (r).
+func (h *handler) unlink(w http.ResponseWriter, r *http.Request, name, providerID string) {
 	id, err := h.db.IdentityOf(name)
 	if errors.Is(err, metadb.ErrNoSuchIdentity) || (err == nil && id.ProviderID != providerID) {
 		writeErrorCode(w, http.StatusNotFound, "not-found", "this account is not connected to that company login")
@@ -460,9 +476,14 @@ func (h *handler) unlink(w http.ResponseWriter, name, providerID string) {
 		writeRefusal(w, err)
 		return
 	}
+	login := h.auditLoginNamed(providerID)
 	if err := h.db.UnbindIdentity(name); err != nil {
 		writeRefusal(w, err)
 		return
+	}
+	if h.auditOn() {
+		h.audit(r, auditlog.ActIdentityUnlinked, auditWhat{Target: name,
+			Detail: auditlog.FieldChanged{Field: "identity", Old: login}})
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

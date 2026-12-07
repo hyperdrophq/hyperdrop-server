@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/webapp"
 )
@@ -341,6 +342,9 @@ func (h *handler) loginSetupSubmit(w http.ResponseWriter, r *http.Request) {
 	if err := h.db.StorePendingCredentials(raw, pc, now); err != nil {
 		writeRefusal(w, err)
 		return
+	}
+	if h.auditOn() {
+		h.audit(r, auditlog.ActLoginCredentials, auditWhat{Via: auditlog.ViaSetupLink, Target: loginName(p)})
 	}
 	writeJSON(w, http.StatusOK, answer)
 }
