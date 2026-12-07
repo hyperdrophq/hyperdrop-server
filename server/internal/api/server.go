@@ -5,6 +5,7 @@ import (
 	"hyperdrop/core/domainconn"
 	"hyperdrop/core/inboxannounce"
 	"hyperdrop/core/updatenotice"
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
 	"hyperdrop/server/internal/liveshare"
@@ -170,6 +171,11 @@ type Deployment struct {
 	// runs, its first pass included (groupPassTimes in grouppass.go), for a
 	// test server whose directory changes within seconds.
 	RosterRecheckEvery time.Duration
+	// Audit is the audit log's writer over the data directory, settled by
+	// boot (auditlog.Log.Start) and closed with the volume; nil is a log
+	// over the file store's data directory that stays off until an
+	// administrator turns it on.
+	Audit *auditlog.Log
 }
 
 // NewServer is New plus the install-side settings dep carries. It starts the
@@ -237,6 +243,11 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 		h.logins.outbound = dep.LoginOutbound
 	}
 	h.logins.oidcBases = oidcBasesOr(dep.OIDCBases)
+	h.auditLog = dep.Audit
+	if h.auditLog == nil {
+		h.auditLog = auditlog.New(auditlog.Options{Dir: b.FS.DataDir()})
+	}
+	h.auditSwitch = make(chan struct{}, 1)
 	h.recheckGap = recheckGap
 	if upd != nil {
 		upd.ServerID = b.FS.ServerID

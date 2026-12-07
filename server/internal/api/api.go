@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
 	"hyperdrop/server/internal/linked"
@@ -193,6 +194,19 @@ type handler struct {
 	// or the group pass claims a group it listed, and "write", between reading who is bound
 	// and writing the members.
 	groupSyncHook func(step string)
+	// auditLog is the audit log's writer (audit.go, auditswitch.go); never
+	// nil, and off unless its switch is on.
+	auditLog *auditlog.Log
+	// auditSwitch holds the one move of the audit log's switch in flight,
+	// an administrator's or the reread of the stored switch
+	// (auditswitch.go).
+	auditSwitch chan struct{}
+	// auditRereadFailed is true while the reread of the stored switch
+	// fails, so the log says so once.
+	auditRereadFailed atomic.Bool
+	// auditBuilt, when set, runs each time an audit entry is built: the
+	// tests' seam.
+	auditBuilt func()
 	// changesHook, when set, is called by GET /api/shares/changes between
 	// reading the journal and reading the shares it names, a test's seam
 	// into that gap.

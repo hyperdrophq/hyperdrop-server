@@ -16,6 +16,7 @@ import (
 
 	"hyperdrop/core/loginunlock"
 	"hyperdrop/server/dsmpage"
+	"hyperdrop/server/internal/api"
 	"hyperdrop/server/internal/logfile"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/selfupdate"
@@ -436,6 +437,49 @@ func runAutoUpdate(dataDir string, args []string) int {
 	return 0
 }
 
+// auditLogUsage is the usage line of the audit-log subcommand.
+const auditLogUsage = "audit-log: usage: hyperdrop-server audit-log on | off | status"
+
+// runAuditLog powers `audit-log on|off|status`: it stores the audit log's
+// switch on the volume, or reads it, and prints "on" or "off". It never
+// opens or creates the audit log's file and signals nothing: a running
+// server follows the stored switch at its next reread (once a minute, or on
+// SIGUSR1) and writes the audit-on or audit-off entry as the operator's, and
+// a stopped one at its next start. A volume that does not exist yet has no
+// switch (exit 1, nothing created).
+func runAuditLog(dataDir string, args []string) int {
+	if len(args) != 1 || (args[0] != "on" && args[0] != "off" && args[0] != "status") {
+		fmt.Fprintln(os.Stderr, auditLogUsage)
+		return 2
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, metadb.FileName)); err != nil {
+		fmt.Fprintf(os.Stderr, "audit-log: no HyperDrop database in %s: %v\n", dataDir, err)
+		return 1
+	}
+	db, exit := openVolume("audit-log", dataDir)
+	if db == nil {
+		return exit
+	}
+	defer db.Close()
+	if args[0] != "status" {
+		if err := api.SetAuditLogSwitch(db, args[0] == "on", time.Now()); err != nil {
+			fmt.Fprintf(os.Stderr, "audit-log: %v\n", err)
+			return 1
+		}
+	}
+	on, err := api.AuditLogOn(db)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "audit-log: %v\n", err)
+		return 1
+	}
+	if on {
+		fmt.Println("on")
+	} else {
+		fmt.Println("off")
+	}
+	return 0
+}
+
 // companyLoginUsage is the usage line of the company-login subcommand.
 const companyLoginUsage = "company-login: usage: hyperdrop-server company-login sign-out-all | unlock <code> | lock | status"
 
@@ -701,6 +745,13 @@ func operatorCommand(dataDir string, args []string) (exit int, serve bool) {
 		// server SIGUSR1 so a switch turned on checks at once. Whoever
 		// runs it already holds the box, which is more than any admin.
 		return runAutoUpdate(dataDir, rest), false
+	case "audit-log":
+		// audit-log on|off|status: stores the audit log's switch on the
+		// data volume, or prints it, for the Synology DSM page and an
+		// operator. It never touches the audit log's file; the running
+		// server follows the switch within a minute, or at once on
+		// SIGUSR1, and records the change as the operator's.
+		return runAuditLog(dataDir, rest), false
 	case "checkdb":
 		// An integrity check of the data volume's database, printed.
 		return runCheck("checkdb", dataDir, true), false
