@@ -28,7 +28,7 @@ var auditT0 = time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 // auditSeedAt is the sixth seeded entry's time, which carries nanoseconds.
 var auditSeedAt = auditT0.Add(6*time.Hour + 123456789)
 
-const auditSeedShare = "AbCdEfGhIjKlMnOp"
+const auditSeedShare = "AbCdEfGhJkMnPqRs"
 
 // seededAudit is six entries, oldest first: seq 1 to 6 in a new file.
 func seededAudit() []auditlog.Entry {
