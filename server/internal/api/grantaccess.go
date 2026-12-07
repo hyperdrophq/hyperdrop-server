@@ -247,14 +247,19 @@ func (h *handler) namedSiteGrantSigned(value string, v shareView) (sessionID str
 // namedSiteGrantValid reports whether a /site path segment is a named site
 // grant that holds now: one that verifies for v (namedSiteGrantSigned) and
 // whose session would still open v with its grant cookie (grantHolderViews:
-// the session live, the web client's switch on, its account viewing v). A
-// segment that does not verify costs no query.
-func (h *handler) namedSiteGrantValid(value string, v shareView) bool {
+// the session live, the web client's switch on, its account viewing v), and
+// answers that account. A segment that does not verify costs no query.
+func (h *handler) namedSiteGrantValid(value string, v shareView) (holder string, ok bool) {
 	session, ok := h.namedSiteGrantSigned(value, v)
 	if !ok {
-		return false
+		return "", false
 	}
-	_, ok = h.grantHolderViews(session, v)
+	return h.grantHolderViews(session, v)
+}
+
+// namedSiteGrantHolds is namedSiteGrantValid's verdict alone.
+func (h *handler) namedSiteGrantHolds(value string, v shareView) bool {
+	_, ok := h.namedSiteGrantValid(value, v)
 	return ok
 }
 

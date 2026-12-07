@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -260,9 +261,21 @@ func auditOn(t *testing.T, h *handler) {
 // readerAt is who a public request for a.txt of the fixture's share id,
 // on host with the bearer token (when set), the query and cookies, reads
 // as, after the gate the route asks (visibleShareVia) and with the client
-// credential resolved as serveFile resolves it on /download; and the gate's
-// outcome.
+// credential resolved as serveFile resolves it on /download of a share
+// whose links are off or that has a password; and the gate's outcome.
 func (g grantFix) readerAt(t *testing.T, id, host, token, query string, cookies ...*http.Cookie) (reader, gateOutcome) {
+	t.Helper()
+	r, v, o := g.gated(t, id, host, token, query, cookies...)
+	if o == gateMissing {
+		return reader{}, o
+	}
+	v.client.get()
+	return g.hd.readerOf(r, v), o
+}
+
+// gated is the request readerAt sends, the view the gate answers it with,
+// carrying the client credential unresolved, and the gate's outcome.
+func (g grantFix) gated(t *testing.T, id, host, token, query string, cookies ...*http.Cookie) (*http.Request, shareView, gateOutcome) {
 	t.Helper()
 	r := httptest.NewRequest("GET", "/download/"+id+"/"+g.slug+query, nil)
 	r.Host = host
@@ -275,11 +288,8 @@ func (g grantFix) readerAt(t *testing.T, id, host, token, query string, cookies 
 		r.AddCookie(c)
 	}
 	v, o := g.hd.visibleShareVia(r, g.hd.viewMeta)
-	if o == gateMissing {
-		return reader{}, o
-	}
 	v.client = g.hd.clientFetchOnce(r, v, true)
-	return g.hd.readerOf(r, v), o
+	return r, v, o
 }
 
 // ticketQuery is a download ticket for a.txt of id, issued to token, as the
@@ -345,8 +355,22 @@ func TestReaderOf(t *testing.T) {
 	if out := g.req(t, "DELETE", "/api/web/session", g.session, ""); out.Code != http.StatusOK {
 		t.Fatalf("sign out = %d %s", out.Code, out.Body)
 	}
-	if _, o := g.readerAt(t, g.id, hopFile, "", "", file); o != gateLinksOff {
+	r, o = g.readerAt(t, g.id, hopFile, "", "", file)
+	if o != gateLinksOff {
 		t.Errorf("a revoked grant cookie: the gate answered %v, want links-off", o)
+	}
+	// Nothing else names a reader of a share whose links are off: the
+	// reader is none, never a visitor by a link, and writes nothing.
+	if r != (reader{}) {
+		t.Errorf("a revoked grant cookie on a links-off share reads as %+v, want none", r)
+	}
+	n := 0
+	g.hd.auditBuilt = func() { n++ }
+	lv, _ := g.hd.visibleShareID(g.id, g.hd.viewMeta)
+	g.hd.auditTransfer(httptest.NewRequest("GET", "/download/x/y", nil), auditlog.ActFileDownloaded, lv, nil, r, nil)
+	g.hd.auditBuilt = nil
+	if n != 0 {
+		t.Errorf("the reader of a revoked grant cookie built %d entries, want none", n)
 	}
 
 	// A share with a password and its links on: alice's grant cookie, then
@@ -374,8 +398,8 @@ func TestReaderOf(t *testing.T) {
 	r, o = p.readerAt(t, p.id, hopFile, "", "")
 	wantReader(t, "nothing", r, o, visitor)
 
-	// A grant cookie is not tried on a Live Share or an inbox, and a file
-	// link's gate reads no request.
+	// A grant cookie is not tried on a Live Share or an inbox: the gate
+	// leaves it unproven, and the reader is a visitor by the link.
 	q := newGrantFix(t, "s3cret-share", false)
 	auditOn(t, q.hd)
 	_, qfile := q.opened(t)
@@ -383,18 +407,60 @@ func TestReaderOf(t *testing.T) {
 	req.Host = hopFile
 	req.AddCookie(qfile)
 	v, _ = q.hd.visibleShareID(q.id, q.hd.viewMeta)
-	if _, ok := q.hd.grantAccessValid(req, v); !ok {
-		t.Fatal("the grant cookie does not hold on the share itself")
+	if gv, _ := q.hd.withGrant(req, v, gateVisible); q.hd.readerOf(req, gv) != (reader{Kind: auditlog.KindUser, Name: "alice", Via: auditlog.ViaGrant}) {
+		t.Fatal("the grant cookie does not name alice on the share itself")
 	}
 	for _, kind := range []string{"live", "inbox"} {
 		w := v
 		w.LiveShare, w.Inbox = kind == "live", kind == "inbox"
-		if _, ok := q.hd.grantAccessValid(req, w); ok {
-			t.Errorf("a grant cookie holds on a %s share", kind)
+		gv, _ := q.hd.withGrant(req, w, gateVisible)
+		if got := q.hd.readerOf(req, gv); got != visitor {
+			t.Errorf("a grant cookie on a %s share reads as %+v, want a visitor by the link", kind, got)
 		}
 	}
-	if got := q.hd.readerOf(req, v); got != visitor {
-		t.Errorf("a file link's reader with a grant cookie is %+v, want a visitor by the link", got)
+
+	// A ticket serveFile did not spend (a share with its links on and no
+	// password reads without one) is not spent for the log: the reader is
+	// a visitor by the link, and the ticket is still live after.
+	o2 := newGrantFix(t, "", false)
+	auditOn(t, o2.hd)
+	path := ticketURL(t, o2.h, o2.aliceDevice, o2.id, o2.slug)
+	tr, tv, to := o2.gated(t, o2.id, hopFile, "", path[strings.Index(path, "?"):])
+	if got := o2.hd.readerOf(tr, tv); to != gateVisible || got != visitor {
+		t.Errorf("an unspent ticket reads as %+v (gate %v), want a visitor by the link", got, to)
+	}
+	ticket, _ := url.Parse(path)
+	if _, live := o2.hd.tickets.peek(ticket.Query().Get("t"), o2.id, o2.slug, time.Now()); !live {
+		t.Error("asking the reader spent the ticket")
+	}
+
+	// A named site grant on a share whose links are off names the account
+	// whose grant cookie it was minted from.
+	s := newGrantFix(t, "", false)
+	auditOn(t, s.hd)
+	sid := s.sitePage(t, "")
+	setLinksOff(t, s.h, sid, true)
+	addr, _ := s.open(t, sid, s.session)
+	sfile, _ := s.hop(t, sid, addr)
+	plain := browse(t, s.h, "GET", hopFile, "/site/"+sid+"/index.html", "", sfile)
+	named := plain.Header().Get("Location")
+	rest, ok := strings.CutPrefix(named, "/site/"+sid+"/")
+	if plain.Code != http.StatusFound || !ok {
+		t.Fatalf("the page with the grant cookie = %d %q, want 302 to a named grant's address", plain.Code, named)
+	}
+	ar := httptest.NewRequest("GET", "/site/"+sid+"/"+strings.TrimSuffix(rest, "index.html")+"style.css", nil)
+	ar.Host = hopFile
+	ar.Header.Set("Sec-Fetch-Dest", "style")
+	ar.SetPathValue("id", sid)
+	ar.SetPathValue("path", strings.TrimSuffix(rest, "index.html")+"style.css")
+	av, ao := s.hd.visibleShareVia(ar, s.hd.viewMeta)
+	_, holder, proven := s.hd.siteNamedAsset(httptest.NewRecorder(), ar, av)
+	if ao != gateLinksOff || !proven {
+		t.Fatalf("the named grant's stylesheet: gate %v, proven %v; want links-off and proven", ao, proven)
+	}
+	av.namedAsset, av.namedBy = true, holder
+	if got, want := s.hd.readerOf(ar, av), (reader{Kind: auditlog.KindUser, Name: "alice", Via: auditlog.ViaGrant}); got != want {
+		t.Errorf("a named site grant reads as %+v, want %+v", got, want)
 	}
 
 	// With the log off, nothing is asked.
@@ -432,20 +498,34 @@ func newTransferFix(t *testing.T) transferFix {
 	}
 }
 
+// fileETag is the validator transferFix's file is served with.
+const fileETag = `"v1"`
+
 // send is one transfer of the fixture's file to a visitor at addr with the
-// visitor cookie (when set) and the Range header (when set), counting the
-// entries it built.
+// visitor cookie (when set) and the Range header (when set), answered by
+// http.ServeContent through transferWriter, counting the entries it built.
 func (x transferFix) send(addr, visitor, rng string, who reader) int {
-	r := httptest.NewRequest("GET", "/download/x/y", nil)
+	return x.serve(addr, visitor, "GET", who, func(r *http.Request) {
+		if rng != "" {
+			r.Header.Set("Range", rng)
+		}
+	})
+}
+
+// serve is send with the request's method and headers of edit's.
+func (x transferFix) serve(addr, visitor, method string, who reader, edit func(*http.Request)) int {
+	r := httptest.NewRequest(method, "/download/x/y", nil)
 	r.RemoteAddr = addr
 	if visitor != "" {
 		r.AddCookie(&http.Cookie{Name: visitorCookie, Value: visitor})
 	}
-	if rng != "" {
-		r.Header.Set("Range", rng)
-	}
+	edit(r)
 	before := *x.built
-	x.hd.auditTransfer(r, auditlog.ActFileDownloaded, x.v, x.f, who, nil)
+	rec := httptest.NewRecorder()
+	w := x.hd.transferWriter(rec, r, auditlog.ActFileDownloaded, x.v, x.f, who, nil)
+	w.Header().Set("ETag", fileETag)
+	body := strings.NewReader(strings.Repeat("x", int(x.f.Size)))
+	http.ServeContent(w, r, "report.pdf", time.Unix(1_700_000_000, 0), body)
 	return *x.built - before
 }
 
@@ -460,6 +540,38 @@ func TestTheTransferRule(t *testing.T) {
 	}
 	if n := x.send("192.0.2.3:1", "", "bytes=1000-", visitor); n != 0 {
 		t.Errorf("bytes=1000- built %d entries, want none", n)
+	}
+
+	// The answer decides: whatever it sends from byte 0 is a transfer.
+	for i, c := range []struct {
+		what   string
+		method string
+		edit   func(*http.Request)
+		want   int
+	}{
+		{"an empty range set", "GET", func(r *http.Request) { r.Header.Set("Range", "bytes=") }, 1},
+		{"a range set of empty ranges", "GET", func(r *http.Request) { r.Header.Set("Range", "bytes=,") }, 1},
+		{"blank ranges", "GET", func(r *http.Request) { r.Header.Set("Range", "bytes= , ") }, 1},
+		{"a tail with a stale If-Range", "GET", func(r *http.Request) {
+			r.Header.Set("Range", "bytes=1-")
+			r.Header.Set("If-Range", `"stale"`)
+		}, 1},
+		{"a tail with a matching If-Range", "GET", func(r *http.Request) {
+			r.Header.Set("Range", "bytes=1-")
+			r.Header.Set("If-Range", fileETag)
+		}, 0},
+		{"two ranges, one from byte 0", "GET", func(r *http.Request) { r.Header.Set("Range", "bytes=0-0,5-9") }, 1},
+		{"two ranges past byte 0", "GET", func(r *http.Request) { r.Header.Set("Range", "bytes=5-9,20-29") }, 0},
+		{"a suffix reaching byte 0", "GET", func(r *http.Request) { r.Header.Set("Range", "bytes=-20000") }, 1},
+		{"a suffix short of byte 0", "GET", func(r *http.Request) { r.Header.Set("Range", "bytes=-500") }, 0},
+		{"a malformed range (416)", "GET", func(r *http.Request) { r.Header.Set("Range", "bytes=x-") }, 0},
+		{"a range past the end (416)", "GET", func(r *http.Request) { r.Header.Set("Range", "bytes=99999-") }, 0},
+		{"a HEAD", "HEAD", func(*http.Request) {}, 0},
+		{"a conditional GET answered 304", "GET", func(r *http.Request) { r.Header.Set("If-None-Match", fileETag) }, 0},
+	} {
+		if n := x.serve("192.0.3."+strconv.Itoa(i)+":1", "", c.method, visitor, c.edit); n != c.want {
+			t.Errorf("%s built %d entries, want %d", c.what, n, c.want)
+		}
 	}
 
 	// The same reader, share, file and action within the window.
@@ -563,6 +675,10 @@ func TestFirstByte(t *testing.T) {
 		{"bytes=x-", false},
 		{"bytes=9-3", false},
 		{"bytes=0-x", false},
+		// http.ServeContent ignores a set with no range in it.
+		{"bytes=", true},
+		{"bytes=,", true},
+		{"bytes= , ", true},
 	} {
 		r := httptest.NewRequest("GET", "/download/x/y", nil)
 		if c.rng != "" {
@@ -571,6 +687,13 @@ func TestFirstByte(t *testing.T) {
 		if got := firstByte(r); got != c.want {
 			t.Errorf("firstByte(Range %q) = %v, want %v", c.rng, got, c.want)
 		}
+	}
+	// Any If-Range may send the whole body.
+	r := httptest.NewRequest("GET", "/download/x/y", nil)
+	r.Header.Set("Range", "bytes=5-")
+	r.Header.Set("If-Range", `"v1"`)
+	if !firstByte(r) {
+		t.Error("firstByte with an If-Range = false, want true")
 	}
 
 	// With the length known, as http.ServeContent answers it.
@@ -593,6 +716,55 @@ func TestFirstByte(t *testing.T) {
 		r.Header.Set("Range", c.rng)
 		if got := firstByteOf(r, c.size); got != c.want {
 			t.Errorf("firstByteOf(Range %.40q, %d) = %v, want %v", c.rng, c.size, got, c.want)
+		}
+	}
+}
+
+// The zip parses Range and If-Range its own way; its answer decides.
+func TestAZipAnswerDecidesTheFirstByte(t *testing.T) {
+	g := newGrantFix(t, "", false)
+	auditOn(t, g.hd)
+	n := 0
+	g.hd.auditBuilt = func() { n++ }
+	v, _ := g.hd.visibleShareID(g.id, g.hd.viewMeta)
+	visitor := reader{Kind: auditlog.KindVisitor, Via: auditlog.ViaLink}
+	zip := func(i int, method string, edit func(*http.Request)) (*httptest.ResponseRecorder, int) {
+		r := httptest.NewRequest(method, "/zip/"+g.id, nil)
+		r.Host = hopFile
+		r.RemoteAddr = "192.0.2." + strconv.Itoa(i) + ":1"
+		edit(r)
+		rec := httptest.NewRecorder()
+		before := n
+		g.h.ServeHTTP(g.hd.transferWriter(rec, r, auditlog.ActZipDownloaded, v, nil, visitor, nil), r)
+		return rec, n - before
+	}
+	whole, c := zip(1, "GET", func(*http.Request) {})
+	if whole.Code != http.StatusOK || c != 1 {
+		t.Fatalf("the whole zip = %d and built %d entries, want 200 and 1", whole.Code, c)
+	}
+	etag := whole.Header().Get("ETag")
+	for i, k := range []struct {
+		what   string
+		method string
+		edit   func(*http.Request)
+		status int
+		want   int
+	}{
+		{"a tail", "GET", func(r *http.Request) { r.Header.Set("Range", "bytes=1-") }, http.StatusPartialContent, 0},
+		{"a tail with its ETag", "GET", func(r *http.Request) {
+			r.Header.Set("Range", "bytes=1-")
+			r.Header.Set("If-Range", etag)
+		}, http.StatusPartialContent, 0},
+		{"a tail with a stale If-Range", "GET", func(r *http.Request) {
+			r.Header.Set("Range", "bytes=1-")
+			r.Header.Set("If-Range", `"stale"`)
+		}, http.StatusOK, 1},
+		{"a head from byte 0", "GET", func(r *http.Request) { r.Header.Set("Range", "bytes=0-10") }, http.StatusPartialContent, 1},
+		{"a HEAD", "HEAD", func(*http.Request) {}, http.StatusOK, 0},
+	} {
+		rec, c := zip(10+i, k.method, k.edit)
+		if rec.Code != k.status || c != k.want {
+			t.Errorf("%s = %d and built %d entries, want %d and %d", k.what, rec.Code, c, k.status, k.want)
 		}
 	}
 }

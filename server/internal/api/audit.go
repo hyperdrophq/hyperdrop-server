@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"io"
 	"net/http"
 	"net/textproto"
 	"strconv"
@@ -146,17 +147,21 @@ type reader struct {
 
 // readerOf is who the request r reads v as, by the credential that admits
 // it, in this order: the account an /api route signed in (its device token
-// or web session), the client credential serveFile resolved for the route
+// or web session), the client credential serveFile has already resolved
 // (v.client: a bearer token or a download ticket), a bearer token whose
 // account views v, the grant cookie the gate verified (v.grant, named for
-// its session's account when the gate proved it), and otherwise a visitor
-// by the link. Any of them naming v's owner is the owner. With the log off
-// it answers the zero reader at once and reads nothing.
+// its session's account), the named site grant serveFile proved (v.namedBy),
+// and otherwise a visitor by the link. Any of them naming v's owner is the
+// owner. A share whose links are off opens to no link, so a request that
+// reaches the end on one is the zero reader, which writes nothing. With the
+// log off it answers the zero reader at once and reads nothing.
 //
-// It never spends a ticket of its own or reads a grant cookie's session
-// again: a ticket is single use, so its account comes from the spend
-// serveFile made, and a grant cookie's account from the gate that admitted
-// the request.
+// It never resolves a client credential serveFile has not, and never reads
+// a grant cookie's session again: a ticket is single use, so asking it here
+// would spend one the route never needed and change when a ticket is used
+// up. A ticket serveFile did not spend (a share whose links are on and that
+// has no password reads without it) is not named, and its reader is the
+// visitor by the link, which is what admitted it.
 func (h *handler) readerOf(r *http.Request, v shareView) reader {
 	if !h.auditLog.On() {
 		return reader{}
@@ -164,16 +169,20 @@ func (h *handler) readerOf(r *http.Request, v shareView) reader {
 	if u := reqUser(r); u.Username != "" {
 		return namedReader(v, u.Username, h.signedInVia(r))
 	}
-	if v.client != nil {
-		if c := v.client(); c.reads {
-			return namedReader(v, c.user, c.via)
-		}
+	if c, ok := v.client.resolved(); ok && c.reads {
+		return namedReader(v, c.user, c.via)
 	}
 	if name, reads, _ := h.bearerReads(r, v); reads {
 		return namedReader(v, name, auditlog.ViaToken)
 	}
 	if v.grant.ok() && v.grant.name != "" {
 		return namedReader(v, v.grant.name, auditlog.ViaGrant)
+	}
+	if v.namedAsset && v.namedBy != "" {
+		return namedReader(v, v.namedBy, auditlog.ViaGrant)
+	}
+	if v.LinksOff() {
+		return reader{}
 	}
 	return reader{Kind: auditlog.KindVisitor, Via: auditlog.ViaLink}
 }
@@ -187,10 +196,11 @@ func namedReader(v shareView, name, via string) reader {
 }
 
 // auditTransfer records the transfer of f of v (nil f: the share's page or
-// a zip of it) to who by action, once per transfer: only an answer that
-// starts at the first byte (firstByteOf, against f's length when there is
-// an f), and only the first by the same reader of the same share, file and
-// action within auditTransferWindow (auditTransfers). The reader is the
+// a zip of it) to who by action, for an answer that starts at the first
+// byte of what it serves: transferWriter calls it once the answer says so,
+// and a route whose answer is always whole may call it itself. It writes
+// only the first transfer by the same reader of the same share, file and
+// action within auditTransferWindow (auditTransfers); the reader is the
 // account by name, or a visitor by its visitor cookie, or by its address
 // when it has none. The owner, and the zero reader, write nothing. With the
 // log off it returns at once and touches nothing. It never waits on the
@@ -199,17 +209,92 @@ func (h *handler) auditTransfer(r *http.Request, action string, v shareView, f *
 	if !h.auditLog.On() || who.Owner || who.Kind == "" {
 		return
 	}
-	size := int64(-1)
-	if f != nil {
-		size = f.Size
-	}
-	if !firstByteOf(r, size) {
-		return
-	}
 	if !h.auditTransfers.admit(h.transferKey(r, action, v, f, who), h.auditLog.Now(), h.auditLog.On) {
 		return
 	}
 	h.auditLog.Append(h.transferEntry(r, action, v, f, who, d))
+}
+
+// transferWriter is w for an answer that serves f of v (nil f: the share's
+// page or a zip of it) to who by action: it calls auditTransfer when the
+// answer's status is decided, if the answer starts at the first byte of
+// what it serves (answerFromFirstByte). It answers w itself, and so records
+// nothing, when the log is off, for the owner or the zero reader, and for a
+// HEAD, which sends no body.
+func (h *handler) transferWriter(w http.ResponseWriter, r *http.Request, action string, v shareView, f *fileView, who reader, d auditlog.Detail) http.ResponseWriter {
+	if !h.auditLog.On() || who.Owner || who.Kind == "" || r.Method == http.MethodHead {
+		return w
+	}
+	return &transferAnswer{ResponseWriter: w, record: func(status int) {
+		size := int64(-1)
+		if f != nil {
+			size = f.Size
+		}
+		if answerFromFirstByte(status, w.Header(), r, size) {
+			h.auditTransfer(r, action, v, f, who, d)
+		}
+	}}
+}
+
+// transferAnswer is transferWriter's wrapper: record runs once, with the
+// answer's final status, at its WriteHeader or at its first body byte. A
+// ResponseWriter is written from one goroutine, and so is this.
+type transferAnswer struct {
+	http.ResponseWriter
+	record  func(status int)
+	decided bool
+}
+
+func (t *transferAnswer) decide(status int) {
+	if t.decided || status < 200 {
+		return
+	}
+	t.decided = true
+	t.record(status)
+}
+
+func (t *transferAnswer) WriteHeader(status int) {
+	t.decide(status)
+	t.ResponseWriter.WriteHeader(status)
+}
+
+func (t *transferAnswer) Write(b []byte) (int, error) {
+	t.decide(http.StatusOK)
+	return t.ResponseWriter.Write(b)
+}
+
+// ReadFrom hands the body to the real writer's own ReadFrom, which is what
+// lets http.ServeContent send a file with sendfile.
+func (t *transferAnswer) ReadFrom(src io.Reader) (int64, error) {
+	t.decide(http.StatusOK)
+	return readFrom(t.ResponseWriter, src)
+}
+
+func (t *transferAnswer) Flush() {
+	if f, ok := t.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (t *transferAnswer) Unwrap() http.ResponseWriter { return t.ResponseWriter }
+
+// answerFromFirstByte reports whether an answer with status and header to r,
+// serving a body size bytes long (negative: unknown), starts at the body's
+// first byte: a 200; a 206 whose Content-Range starts at byte 0; or a
+// multipart 206 (no Content-Range of its own), which sends the ranges r
+// asked for, one of which starts at byte 0 (rangeFromZero). Any other
+// status sent no byte of the body.
+func answerFromFirstByte(status int, header http.Header, r *http.Request, size int64) bool {
+	switch status {
+	case http.StatusOK:
+		return true
+	case http.StatusPartialContent:
+		if cr := header.Get("Content-Range"); cr != "" {
+			return strings.HasPrefix(cr, "bytes 0-")
+		}
+		return rangeFromZero(r.Header.Get("Range"), size)
+	}
+	return false
 }
 
 // transferEntry is the entry auditTransfer writes: the request's fields as
@@ -333,21 +418,33 @@ func (t *transferTable) len() int {
 // header; it ignores a header with more and answers the whole body.
 const maxContentRanges = 200
 
-// firstByte reports whether the answer to r starts at the body's first byte
-// when its length is unknown (firstByteOf with no length): no Range, or a
-// Range one of whose ranges starts at byte 0.
+// firstByte predicts from the request alone, the body's length unknown,
+// whether http.ServeContent's answer to r starts at the body's first byte
+// (firstByteOf). What is recorded is decided from the answer
+// (transferWriter); this is the request's side of the same rule.
 func firstByte(r *http.Request) bool { return firstByteOf(r, -1) }
 
-// firstByteOf reports whether http.ServeContent's answer to r, for a body
-// size bytes long (negative: unknown), starts at the body's first byte: there
-// is no Range header, or ServeContent ignores it (more than
-// maxContentRanges ranges, an empty body, or ranges adding up to more than
-// the body), or one of its ranges starts at byte 0, a suffix range counting
-// when it reaches back to the start of the body. A malformed header, or
-// one that overlaps nothing, is answered 416 with no byte of the body, and
-// so is not a first byte; with the length unknown neither is a suffix range.
+// firstByteOf predicts whether http.ServeContent's answer to r, for a body
+// size bytes long (negative: unknown), starts at the body's first byte: the
+// request carries an If-Range (a validator that does not match sends the
+// whole body), or its Range does (rangeFromZero).
 func firstByteOf(r *http.Request, size int64) bool {
-	h := r.Header.Get("Range")
+	if r.Header.Get("If-Range") != "" {
+		return true
+	}
+	return rangeFromZero(r.Header.Get("Range"), size)
+}
+
+// rangeFromZero reports whether http.ServeContent, honouring the Range
+// header h for a body size bytes long (negative: unknown), sends the body's
+// first byte: there is no header, or ServeContent ignores it (no range in
+// the set, more than maxContentRanges ranges, an empty body, or ranges
+// adding up to more than the body), or one of its ranges starts at byte 0,
+// a suffix range counting when it reaches back to the start of the body. A
+// malformed header, or one that overlaps nothing, is answered 416 with no
+// byte of the body; with the length unknown, a suffix range is not a first
+// byte.
+func rangeFromZero(h string, size int64) bool {
 	if h == "" {
 		return true
 	}
@@ -359,13 +456,14 @@ func firstByteOf(r *http.Request, size int64) bool {
 		return true
 	}
 	known := size >= 0
-	zero, overlaps, sum := false, false, int64(0)
-	noOverlap := false
+	zero, overlaps, noOverlap, sum := false, false, false, int64(0)
+	parsed := 0
 	for ra := range strings.SplitSeq(spec, ",") {
 		ra = textproto.TrimString(ra)
 		if ra == "" {
 			continue
 		}
+		parsed++
 		first, last, ok := strings.Cut(ra, "-")
 		if !ok {
 			return false
@@ -406,6 +504,9 @@ func firstByteOf(r *http.Request, size int64) bool {
 		}
 		overlaps, sum = true, sum+end-start+1
 		zero = zero || start == 0
+	}
+	if parsed == 0 {
+		return true
 	}
 	if !known {
 		return zero

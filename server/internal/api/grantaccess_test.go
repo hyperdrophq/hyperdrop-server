@@ -917,7 +917,7 @@ func TestANamedSiteGrantVerifiesOnlyAsItself(t *testing.T) {
 	if _, ok := g.hd.namedSiteGrantSigned(named, bumped); ok {
 		t.Error("a named site grant verifies past the share's grant generation")
 	}
-	if g.hd.namedSiteGrantValid(named, v) {
+	if g.hd.namedSiteGrantHolds(named, v) {
 		t.Error("a named site grant of a session that does not exist holds")
 	}
 }
