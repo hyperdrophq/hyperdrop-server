@@ -1162,10 +1162,14 @@ func TestARangedReadIsATransfer(t *testing.T) {
 	}{
 		{"alice's bearer from byte 1", accessReq{host: hopFile, target: x.path("download", "stored"), token: x.aliceDevice,
 			header: map[string]string{"Range": "bytes=1-"}},
-			func() accessWant { return aliceDid(auditlog.ViaToken, auditlog.ActFileDownloaded, x.ids["stored"], "a.txt") }},
+			func() accessWant {
+				return aliceDid(auditlog.ViaToken, auditlog.ActFileDownloaded, x.ids["stored"], "a.txt")
+			}},
 		{"a visitor's suffix range", accessReq{host: hopFile, target: x.path("view", "stored"),
 			header: map[string]string{"Range": "bytes=-3"}},
-			func() accessWant { return visitorDid(auditlog.ActFileViewed, auditlog.ViaLink, x.ids["stored"], "a.txt") }},
+			func() accessWant {
+				return visitorDid(auditlog.ActFileViewed, auditlog.ViaLink, x.ids["stored"], "a.txt")
+			}},
 		{"a visitor's zip from byte 1", accessReq{host: hopFile, target: "/zip/" + x.ids["stored"],
 			header: map[string]string{"Range": "bytes=1-"}},
 			func() accessWant {
@@ -1173,7 +1177,9 @@ func TestARangedReadIsATransfer(t *testing.T) {
 			}},
 		{"a visitor's file link from byte 2", accessReq{host: hopFile, target: "/f/" + x.keys["stored"] + "/download",
 			header: map[string]string{"Range": "bytes=2-4"}},
-			func() accessWant { return visitorDid(auditlog.ActFileDownloaded, auditlog.ViaFileLink, x.ids["stored"], "a.txt") }},
+			func() accessWant {
+				return visitorDid(auditlog.ActFileDownloaded, auditlog.ViaFileLink, x.ids["stored"], "a.txt")
+			}},
 	} {
 		x.next()
 		wantStatus(t, c.what, x.do(t, c.q), http.StatusPartialContent)
