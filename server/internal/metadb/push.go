@@ -118,22 +118,24 @@ func (db *DB) PushOf(tokenHash string) (r PushRegistration, ok bool, err error) 
 	return r, err == nil, err
 }
 
-// pushable selects the token rows the server pushes to: registered, of an
-// account that is neither suspended nor expired at now. PushTargets,
+// pushable selects the token rows the server pushes to: registered, not
+// ended (expires_at), of an account that is neither suspended nor expired
+// at now; it takes now twice. PushTargets,
 // PushUsers and PrunePushState share it, so an account the pusher stops
 // evaluating is also one whose memory is pruned. A suspended account keeps
 // its registrations (re-enabling it pushes again) but is told nothing.
-const pushable = `push_handle IS NOT NULL AND username IN (SELECT username FROM users
-	WHERE disabled = 0 AND (account_expires_at IS NULL OR account_expires_at > ?))`
+const pushable = `push_handle IS NOT NULL AND (expires_at IS NULL OR expires_at > ?)
+	AND username IN (SELECT username FROM users WHERE disabled = 0 AND (account_expires_at IS NULL OR account_expires_at > ?))`
 
 // PushTargets answers every registered device of the account, oldest token
 // first, and none while the account is suspended or expired. Tokens minted
 // in the same second (created_at is whole seconds) fall in token-id order,
 // which is random: callers send to every target and rely on no order.
 func (db *DB) PushTargets(username string) (out []PushRegistration, err error) {
+	now := time.Now()
 	err = db.read(func(tx *sql.Tx) error {
 		rows, err := tx.Query(`SELECT `+pushCols+` FROM tokens WHERE username = ? AND `+pushable+`
-			ORDER BY created_at, id`, username, toNS(time.Now()))
+			ORDER BY created_at, id`, username, toNS(now), toNS(now))
 		if err != nil {
 			return err
 		}
@@ -149,9 +151,10 @@ func (db *DB) PushTargets(username string) (out []PushRegistration, err error) {
 // PushUsers answers the accounts with at least one registered device that
 // are neither suspended nor expired, sorted.
 func (db *DB) PushUsers() (out []string, err error) {
+	now := time.Now()
 	err = db.read(func(tx *sql.Tx) error {
 		out, err = queryStrings(tx, `SELECT DISTINCT username FROM tokens WHERE `+pushable+` ORDER BY username`,
-			toNS(time.Now()))
+			toNS(now), toNS(now))
 		return err
 	})
 	return out, err
@@ -379,9 +382,10 @@ func (db *DB) SetPushState(owner, kind, value string) error {
 // exists then, rather than from a memory that would announce everything
 // since. The server's own rows (the empty owner) stay.
 func (db *DB) PrunePushState() error {
+	now := time.Now()
 	return db.write(func(tx *sql.Tx) error {
 		_, err := tx.Exec(`DELETE FROM push_state WHERE owner <> ''
-			AND owner NOT IN (SELECT username FROM tokens WHERE `+pushable+`)`, toNS(time.Now()))
+			AND owner NOT IN (SELECT username FROM tokens WHERE `+pushable+`)`, toNS(now), toNS(now))
 		return err
 	})
 }

@@ -332,3 +332,49 @@ type wrapped struct{ next http.RoundTripper }
 
 func (w wrapped) Unwrap() http.RoundTripper                         { return w.next }
 func (w wrapped) RoundTrip(r *http.Request) (*http.Response, error) { return w.next.RoundTrip(r) }
+
+// A dial attempt takes an equal share of the time left among the addresses
+// left, never less than minAttempt unless the deadline is sooner.
+func TestAttemptDeadline(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		left     time.Duration
+		addrs    int
+		wantTook time.Duration
+	}{
+		{5 * time.Second, 1, 5 * time.Second},
+		{5 * time.Second, 2, 2500 * time.Millisecond},
+		{5 * time.Second, 10, minAttempt},
+		{500 * time.Millisecond, 3, 500 * time.Millisecond},
+		{0, 2, 0},
+	} {
+		if got := attemptDeadline(now, now.Add(c.left), c.addrs).Sub(now); got != c.wantTook {
+			t.Errorf("%v left among %d addresses: an attempt takes %v, want %v", c.left, c.addrs, got, c.wantTook)
+		}
+	}
+}
+
+// An address that never answers takes its share of the time, and the next
+// address is dialled within the request's limit.
+func TestASilentAddressLeavesTimeForTheNext(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(ok))
+	t.Cleanup(srv.Close)
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	real := dialAddress
+	t.Cleanup(func() { dialAddress = real })
+	dialAddress = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if host, _, _ := net.SplitHostPort(address); host == "10.0.0.9" {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return real(ctx, network, address)
+	}
+	p := Policy{PrivateHosts: []string{"idp.test"}, Resolver: resolverTo("10.0.0.9", "127.0.0.1")}
+	c := newClient(p, &tls.Config{RootCAs: pool, ServerName: "example.com"}, 2*time.Second)
+	resp, err := c.Get("https://idp.test:" + port(t, srv.Listener.Addr().String()) + "/")
+	if err != nil {
+		t.Fatalf("the second address was not reached: %v", err)
+	}
+	resp.Body.Close()
+}

@@ -226,22 +226,6 @@ func (r *loginRegistry) timeNow() time.Time {
 // errNothingPending is a login whose pending slot holds nothing.
 var errNothingPending = refuse(http.StatusNotFound, "not-found", "No details are waiting for their test.")
 
-// pending builds the login p, whose record its caller has just read,
-// through its kind from the credentials in its pending slot (pendingSlot,
-// then buildPending), whether the login is on or verified or not, and
-// answers them beside the provider. It is never kept.
-func (r *loginRegistry) pending(ctx context.Context, p metadb.LoginProvider) (companylogin.Provider, metadb.PendingCredentials, error) {
-	pc, _, err := r.pendingSlot(p)
-	if err != nil {
-		return nil, metadb.PendingCredentials{}, err
-	}
-	prov, err := r.buildPending(ctx, p, pc)
-	if err != nil {
-		return nil, metadb.PendingCredentials{}, err
-	}
-	return prov, pc, nil
-}
-
 // pendingSlot reads the pending slot of the login p, whose record its
 // caller has just read, once: the credentials and the digest of the save
 // that stored them (metadb.DB.PendingSlot). A login with nothing pending is

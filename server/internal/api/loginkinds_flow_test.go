@@ -886,18 +886,28 @@ func TestNoDirectoryHasNoMemberList(t *testing.T) {
 		k.live(t, true)
 		s := setupFixture{f: k.routes().f}
 		id := k.loginID()
-		for _, c := range []struct{ method, path, body string }{
-			{"GET", providerPath(id, "/members"), ""},
-			{"POST", providerPath(id, "/picks"), `{"subjects":["` + anna.ID + `"],"quotaBytes":0}`},
-			{"POST", "/api/users/alice/identities", `{"provider":"` + id + `","subject":"` + anna.ID + `"` + adminStepUp(t) + `}`},
-			{"POST", providerPath(id, "/picks/"+anna.ID+"/message"), ""},
-		} {
-			rec := s.admin(t, c.method, c.path, c.body)
-			wantRefusal(t, c.method+" "+c.path, rec, http.StatusConflict, "provider-not-ready")
-			if strings.Contains(rec.Body.String(), `"reason"`) || !strings.Contains(rec.Body.String(), providerLabel) {
-				t.Fatalf("%s %s = %s, want the login's refusal naming %q", c.method, c.path, rec.Body, providerLabel)
+		refused := func(when string) {
+			t.Helper()
+			for _, c := range []struct{ method, path, body string }{
+				{"GET", providerPath(id, "/members"), ""},
+				{"POST", providerPath(id, "/picks"), `{"subjects":["` + anna.ID + `"],"quotaBytes":0}`},
+				{"POST", "/api/users/alice/identities", `{"provider":"` + id + `","subject":"` + anna.ID + `"` + adminStepUp(t) + `}`},
+				{"POST", providerPath(id, "/picks/"+anna.ID+"/message"), ""},
+			} {
+				rec := s.admin(t, c.method, c.path, c.body)
+				wantRefusal(t, when+": "+c.method+" "+c.path, rec, http.StatusConflict, "provider-not-ready")
+				if strings.Contains(rec.Body.String(), `"reason"`) || !strings.Contains(rec.Body.String(), providerLabel) {
+					t.Fatalf("%s: %s %s = %s, want the login's refusal naming %q", when, c.method, c.path, rec.Body, providerLabel)
+				}
 			}
 		}
+		refused("the issuer up")
+		// With the issuer down and the login not built, the answer is still
+		// that it has no directory: nothing is fetched to find that out.
+		k.(*oidcKindFlow).op.Down(true)
+		s.f.hd.logins.forget(id)
+		refused("the issuer down")
+		k.(*oidcKindFlow).op.Down(false)
 		k.routes().unbound(t, "alice")
 		if picks, err := s.f.db.Picks(id); err != nil || len(picks) != 0 {
 			t.Fatalf("picks = %v, %v; want none", picks, err)

@@ -24,7 +24,8 @@ import (
 //     whose sign-ins are limited has every sign-in it already holds given
 //     an end counted from the bind (limitSignInsTx).
 //
-// An ended device token is absent to every lookup and deleted by the
+// An ended sign-in is absent to every lookup, push target, device count
+// and listing (Token.Ended); an ended device token's row is deleted by the
 // bearer lookup that finds it and by PruneEndedTokens.
 
 const (
@@ -126,6 +127,25 @@ func tokenRenewAt(tok Token) *time.Time {
 	}
 	e := tok.ExpiresAt
 	return &e
+}
+
+// Ended reports that the sign-in has ended at now, its row not yet pruned:
+// past its end (ExpiresAt) whatever its kind, and a web session past its
+// idle limit too. A zero limit is none.
+func (t Token) Ended(now time.Time) bool {
+	past := func(at time.Time) bool { return !at.IsZero() && !now.Before(at) }
+	return past(t.ExpiresAt) || (t.Kind == TokenKindWeb && past(t.IdleUntil))
+}
+
+// liveTokens counts the sign-ins among toks that have not ended at now.
+func liveTokens(toks []Token, now time.Time) int {
+	n := 0
+	for _, t := range toks {
+		if !t.Ended(now) {
+			n++
+		}
+	}
+	return n
 }
 
 // PruneEndedTokens deletes the device tokens whose end (expires_at) is at

@@ -348,6 +348,10 @@ func (h *handler) linkUser(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	if !kindReadsDirectory(p) {
+		writeRefusal(w, providerNotReady(p.Label))
+		return
+	}
 	_, roster, err := h.logins.assemble(r.Context(), p, needVerified)
 	if err != nil {
 		writeRefusal(w, err)

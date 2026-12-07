@@ -186,3 +186,32 @@ func TestChooseAtAuthorizeBindsTheClaimsToTheCode(t *testing.T) {
 		t.Fatalf("back to NextSignIn = %+v %v", idn, res)
 	}
 }
+
+// The fake's authorize step takes only a PKCE challenge made with S256, as
+// every OpenID Connect kind sends one: a request with no challenge, or with
+// another method, is refused.
+func TestTheAuthorizeStepRequiresAnS256Challenge(t *testing.T) {
+	f := oidctest.New(t)
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	base := f.Issuer() + "/authorize?client_id=" + oidctest.ClientID + "&response_type=code&state=s&nonce=n" +
+		"&redirect_uri=https%3A%2F%2Fshare.example.com%2Flogin%2Fcallback"
+	for _, c := range []struct {
+		query string
+		want  int
+	}{
+		{"", http.StatusBadRequest},
+		{"&code_challenge=abc", http.StatusBadRequest},
+		{"&code_challenge=abc&code_challenge_method=plain", http.StatusBadRequest},
+		{"&code_challenge_method=S256", http.StatusBadRequest},
+		{"&code_challenge=abc&code_challenge_method=S256", http.StatusFound},
+	} {
+		resp, err := client.Get(base + c.query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != c.want {
+			t.Errorf("authorize with %q = %d, want %d", c.query, resp.StatusCode, c.want)
+		}
+	}
+}

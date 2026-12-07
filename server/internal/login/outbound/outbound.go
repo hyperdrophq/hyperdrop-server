@@ -116,7 +116,6 @@ func newClient(p Policy, tlsConfig *tls.Config, timeout time.Duration) *http.Cli
 			return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 		}
 	}
-	var d net.Dialer
 	dial := func(ctx context.Context, network, address string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(address)
 		if err != nil {
@@ -137,9 +136,15 @@ func newClient(p Policy, tlsConfig *tls.Config, timeout time.Duration) *http.Cli
 		if len(allowed) == 0 {
 			return nil, fmt.Errorf("%w: %s", ErrRefused, host)
 		}
+		deadline, ok := ctx.Deadline()
+		if !ok {
+			deadline = time.Now().Add(timeout)
+		}
 		var last error
-		for _, a := range allowed {
-			c, err := d.DialContext(ctx, network, net.JoinHostPort(a.String(), port))
+		for i, a := range allowed {
+			actx, cancel := context.WithDeadline(ctx, attemptDeadline(time.Now(), deadline, len(allowed)-i))
+			c, err := dialAddress(actx, network, net.JoinHostPort(a.String(), port))
+			cancel()
 			if err == nil {
 				return c, nil
 			}
@@ -165,6 +170,26 @@ func newClient(p Policy, tlsConfig *tls.Config, timeout time.Duration) *http.Cli
 			return nil
 		},
 	}
+}
+
+// minAttempt is the least time one dial attempt is given while the request's
+// deadline allows it.
+const minAttempt = time.Second
+
+// dialAddress dials one checked address.
+var dialAddress = (&net.Dialer{}).DialContext
+
+// attemptDeadline is when a dial attempt started at now ends, left addresses
+// still to try before deadline: an equal share of the time left, at least
+// minAttempt, never past deadline. So an address that never answers leaves
+// time for the next.
+func attemptDeadline(now, deadline time.Time, left int) time.Time {
+	share := deadline.Sub(now) / time.Duration(max(left, 1))
+	end := now.Add(max(share, minAttempt))
+	if end.After(deadline) {
+		return deadline
+	}
+	return end
 }
 
 // SchemeAllowed reports whether hc takes the address raw by its scheme:

@@ -45,7 +45,8 @@ type ProviderSignIn struct {
 //     admitted;
 //   - an account with a confirmed second factor is admitted only when the
 //     browser flow passed it (FactorPassed; ErrTOTPRequired otherwise);
-//   - the account holds fewer than MaxTokensPerAccount tokens
+//   - the account holds fewer than MaxTokensPerAccount sign-ins that have
+//     not ended
 //     (ErrTooManyDevices): this mint never trims, so it cannot push another
 //     device out.
 //
@@ -81,7 +82,7 @@ func (db *DB) MintProviderSignInAs(s ProviderSignIn, now time.Time) (u User, raw
 		if u.TwoFactorEnabled() && !s.FactorPassed {
 			return ErrTOTPRequired
 		}
-		if len(u.Tokens) >= MaxTokensPerAccount {
+		if liveTokens(u.Tokens, now) >= MaxTokensPerAccount {
 			return ErrTooManyDevices
 		}
 		var tokenID string

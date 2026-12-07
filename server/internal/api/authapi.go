@@ -468,12 +468,17 @@ func (h *handler) fillSharing(out *userOut, u metadb.User) {
 // and which row is the caller itself - never the hashes. This is the only
 // place tokens are visible at all: most never expire, so without a list the
 // question "what can still sign in as me?" has no answer. A sign-in that
-// ends whatever its use names that end as renewAt (metadb.Token.RenewAt).
+// ends whatever its use names that end as renewAt (metadb.Token.RenewAt);
+// one that has ended is not listed.
 func (h *handler) listMyTokens(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
 	cur := h.callerToken(r).ID
+	now := time.Now()
 	rows := make([]map[string]any, 0, len(u.Tokens))
 	for _, tok := range u.Tokens {
+		if tok.Ended(now) {
+			continue
+		}
 		row := map[string]any{"id": tok.ID, "label": tok.Label, "createdAt": tok.CreatedAt}
 		if !tok.LastUsedAt.IsZero() {
 			row["lastUsedAt"] = tok.LastUsedAt
@@ -617,10 +622,16 @@ func (h *handler) changeOwnPassword(w http.ResponseWriter, r *http.Request) {
 	}
 	caller := h.callerToken(r)
 	// A browser never holds a device token: a web session's replacement is
-	// a new web session of the same kind, label and sign-in time, set as the
-	// cookie, and the answer carries no token.
+	// a new web session of the same kind, label, sign-in time and limit, set
+	// as the cookie, and the answer carries no token.
 	if caller.Kind == metadb.TokenKindWeb {
-		raw, err := h.db.SetPasswordMintingWebSession(u.Username, req.Password, caller.Label, caller.Keep, caller.CreatedAt, time.Now())
+		var limitedUntil *time.Time
+		if caller.Limited {
+			end := caller.ExpiresAt
+			limitedUntil = &end
+		}
+		raw, err := h.db.SetPasswordMintingWebSession(u.Username, req.Password, caller.Label, caller.Keep, caller.CreatedAt,
+			time.Now(), limitedUntil)
 		if err != nil {
 			writeRefusal(w, err)
 			return

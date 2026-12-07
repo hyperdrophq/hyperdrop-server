@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -64,6 +65,8 @@ type Fake struct {
 	deny            bool
 	down            bool
 	discoveryIssuer string
+	authMethods     []string
+	secretIn        string
 	endpoints       map[string]string
 	path            string
 	codes           map[string]grant
@@ -286,6 +289,23 @@ func (f *Fake) EndpointAt(field, url string) {
 	f.endpoints[field] = url
 }
 
+// TokenAuthMethods sets the token_endpoint_auth_methods_supported the discovery document lists;
+// none lists nothing, and the token endpoint then takes the secret either way. A list without
+// client_secret_basic makes the token endpoint refuse a secret in the Authorization header.
+func (f *Fake) TokenAuthMethods(methods ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.authMethods = methods
+}
+
+// SecretSentIn answers where the last exchange at the token endpoint carried the client secret:
+// "header", "form", or "" before any.
+func (f *Fake) SecretSentIn() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.secretIn
+}
+
 // AuthRequests answers the authorize requests Authorize has seen, in order.
 func (f *Fake) AuthRequests() []url.Values {
 	f.mu.Lock()
@@ -324,10 +344,15 @@ func (f *Fake) Authorize(t testing.TB, authURL string) url.Values {
 	return out
 }
 
-// approve records the authorize request q and answers the query the browser comes back with.
+// approve records the authorize request q and answers the query the browser comes back with. A
+// request without a PKCE challenge made with S256 is refused, as every OpenID Connect kind sends
+// one.
 func (f *Fake) approve(q url.Values) (url.Values, error) {
 	if q.Get("client_id") != ClientID || q.Get("response_type") != "code" || q.Get("redirect_uri") == "" {
 		return nil, errors.New("not an authorize request of this fake's client")
+	}
+	if q.Get("code_challenge") == "" || q.Get("code_challenge_method") != "S256" {
+		return nil, errors.New("no PKCE challenge made with S256")
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -425,6 +450,7 @@ func (f *Fake) discovery(w http.ResponseWriter, r *http.Request) {
 	if len(algs) == 0 {
 		algs = []string{f.alg}
 	}
+	methods := f.authMethods
 	doc := map[string]any{
 		"authorization_endpoint": at + "/authorize",
 		"token_endpoint":         at + "/token",
@@ -443,6 +469,9 @@ func (f *Fake) discovery(w http.ResponseWriter, r *http.Request) {
 	doc["response_types_supported"] = []string{"code"}
 	doc["subject_types_supported"] = []string{"public"}
 	doc["id_token_signing_alg_values_supported"] = algs
+	if len(methods) > 0 {
+		doc["token_endpoint_auth_methods_supported"] = methods
+	}
 	answer(w, http.StatusOK, doc)
 }
 
@@ -458,16 +487,28 @@ func oauthError(w http.ResponseWriter, status int, code string) {
 }
 
 // token exchanges a code once, for the client's id and secret and the redirect address and PKCE
-// verifier the code was issued for, and answers an ID token signed with the current key.
+// verifier the code was issued for (every code was issued for a challenge), and answers an ID
+// token signed with the current key.
 func (f *Fake) token(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		oauthError(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
 	id, secret := r.PostForm.Get("client_id"), r.PostForm.Get("client_secret")
-	if u, p, ok := r.BasicAuth(); ok {
+	in := "form"
+	u, p, basic := r.BasicAuth()
+	if basic {
 		id, _ = url.QueryUnescape(u)
 		secret, _ = url.QueryUnescape(p)
+		in = "header"
+	}
+	f.mu.Lock()
+	f.secretIn = in
+	headerRefused := len(f.authMethods) > 0 && !slices.Contains(f.authMethods, "client_secret_basic")
+	f.mu.Unlock()
+	if basic && headerRefused {
+		oauthError(w, http.StatusUnauthorized, "invalid_client")
+		return
 	}
 	if id != ClientID || subtle.ConstantTimeCompare([]byte(secret), []byte(ClientSecret)) != 1 {
 		oauthError(w, http.StatusUnauthorized, "invalid_client")
@@ -492,12 +533,10 @@ func (f *Fake) token(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, http.StatusBadRequest, "invalid_grant")
 		return
 	}
-	if g.challenge != "" {
-		sum := sha256.Sum256([]byte(r.PostForm.Get("code_verifier")))
-		if base64.RawURLEncoding.EncodeToString(sum[:]) != g.challenge {
-			oauthError(w, http.StatusBadRequest, "invalid_grant")
-			return
-		}
+	sum := sha256.Sum256([]byte(r.PostForm.Get("code_verifier")))
+	if base64.RawURLEncoding.EncodeToString(sum[:]) != g.challenge {
+		oauthError(w, http.StatusBadRequest, "invalid_grant")
+		return
 	}
 
 	now := time.Now()

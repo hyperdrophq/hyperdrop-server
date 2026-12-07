@@ -34,6 +34,9 @@ var (
 	// ErrTenantMismatch is new credentials for a different team or
 	// organization while identities of the stored one exist.
 	ErrTenantMismatch = errors.New("the credentials belong to a different workspace than the accounts bound to this login")
+	// ErrNoTenants is credentials stored or adopted with no tenant: a
+	// company login needs at least one.
+	ErrNoTenants = errors.New("metadb: a company login needs at least one tenant")
 )
 
 // providerKinds maps each provider kind to the issuer a new row of it starts
@@ -303,13 +306,13 @@ func (db *DB) ProviderSecrets(id string) (ProviderSecrets, error) {
 // redirect address redirectURL: it seals the secrets, replaces the tenants,
 // records the redirect address, clears the address told to the
 // administrators (SetNeedsRedirect), stamps verified_at and drops any pending
-// credentials. An empty tenant set is refused. With identities bound it
+// credentials. An empty tenant set is refused (ErrNoTenants). With identities bound it
 // refuses ErrTenantMismatch when the enterprise id differs or the new tenants
 // share no id with the stored ones (or none are stored), TenantsMismatch.
 func (db *DB) SetProviderCredentials(id, clientID, label, enterpriseID string, tenants []LoginTenant, s ProviderSecrets,
 	redirectURL string, now time.Time) error {
 	if len(tenants) == 0 {
-		return errors.New("metadb: a company login needs at least one tenant")
+		return ErrNoTenants
 	}
 	secret, err := sealLogin(db.loginKey, id, []byte(s.ClientSecret))
 	if err != nil {
@@ -722,7 +725,7 @@ type Adoption struct {
 // ones, in one transaction: it refuses ErrLoginExpired when there are none or
 // they differ from a.Proven, ErrTenantMismatch when identities exist and the
 // issuer or tenants belong to another login (judged before a.Bind is bound),
-// and the "at least one tenant" error for an empty tenant set. It binds
+// and ErrNoTenants for an empty tenant set. It binds
 // a.Bind (a member answer at now), seals the secret, replaces the tenants,
 // and writes the client id, issuer, label, settings and redirect address,
 // verified_at = now, clearing the pending slot and needs_redirect. Any
@@ -742,7 +745,7 @@ func (db *DB) AdoptPendingCredentials(id string, a Adoption, now time.Time) erro
 			return ErrLoginExpired
 		}
 		if len(pend.Tenants) == 0 {
-			return errors.New("metadb: a company login needs at least one tenant")
+			return ErrNoTenants
 		}
 		var identities int
 		if err := tx.QueryRow(`SELECT count(*) FROM user_identities WHERE provider_id = ?`, id).Scan(&identities); err != nil {

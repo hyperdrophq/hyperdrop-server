@@ -219,6 +219,15 @@ func (h *handler) directoryOf(p metadb.LoginProvider) directoryOut {
 // (recheckLogin, syncIfDue).
 func (h *handler) askDirectory(roster companylogin.Roster) bool { return roster != nil }
 
+// kindReadsDirectory reports whether the credentials of the login p's kind
+// read a directory (rosterWithCredentials): a login of any other kind has
+// no directory to list, read or message through, which is known without
+// building it.
+func kindReadsDirectory(p metadb.LoginProvider) bool {
+	k, ok := kindOf(p.Kind)
+	return ok && k.rosterWithCredentials
+}
+
 // limited reports whether the sign-ins of the login p end on a schedule
 // (metadb.LimitedWebFor, metadb.LimitedWebIdle, metadb.LimitedDeviceFor):
 // its directory is not active and its kind's credentials do not read one.

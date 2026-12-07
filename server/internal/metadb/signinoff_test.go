@@ -98,7 +98,7 @@ func TestSignInOffRefusesEveryMint(t *testing.T) {
 			return e
 		}(),
 		"SetPasswordMintingWebSession": func() error {
-			_, e := db.SetPasswordMintingWebSession("alice", "a-fine-password", "x", false, at, at)
+			_, e := db.SetPasswordMintingWebSession("alice", "a-fine-password", "x", false, at, at, nil)
 			return e
 		}(),
 		"Authenticate": func() error { _, e := db.Authenticate("alice", "pw"); return e }(),

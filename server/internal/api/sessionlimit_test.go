@@ -431,3 +431,18 @@ func TestAnAdminConnectLeavesItsSignInsOpen(t *testing.T) {
 		}
 	})
 }
+
+// GET /api/me/tokens lists no sign-in that has ended, its row not yet
+// pruned.
+func TestTheListingSkipsAnEndedSignIn(t *testing.T) {
+	f := newWebFixture(t, false)
+	raw, err := f.db.MintToken("alice", "Old phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	execRaw(t, f.dir, `UPDATE tokens SET expires_at = ? WHERE sha256 = ?`, time.Now().Add(-time.Minute).UnixNano(), metadb.TokenHash(raw))
+	rows := listedRows(t, f, f.aliceDevice)
+	if len(rows) != 1 {
+		t.Fatalf("the listing holds %d rows, want the caller alone: %+v", len(rows), rows)
+	}
+}

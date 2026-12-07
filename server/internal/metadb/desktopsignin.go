@@ -54,7 +54,8 @@ const (
 //     (ErrAdminRefused);
 //   - the approver approved fewer than DesktopSignInsPerDay sign-ins in the
 //     last DesktopSignInWindow (ErrSignInLimit);
-//   - the account holds fewer than MaxTokensPerAccount tokens
+//   - the account holds fewer than MaxTokensPerAccount sign-ins that have
+//     not ended
 //     (ErrTooManyDevices): this mint never trims, so it cannot push another
 //     device out.
 //
@@ -100,7 +101,7 @@ func (db *DB) MintDesktopSignIn(name, approverID, label, platform, addrMark stri
 		if n >= DesktopSignInsPerDay {
 			return ErrSignInLimit
 		}
-		if len(u.Tokens) >= MaxTokensPerAccount {
+		if liveTokens(u.Tokens, now) >= MaxTokensPerAccount {
 			return ErrTooManyDevices
 		}
 		var id string

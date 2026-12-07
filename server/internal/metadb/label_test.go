@@ -35,7 +35,7 @@ func TestAPublicSessionKeepsItsLimitAcrossAPasswordChange(t *testing.T) {
 	}
 	now := time.Now()
 	signedIn := now.Add(-11 * time.Hour)
-	if _, err := db.SetPasswordMintingWebSession("bob", "bob-password-2", "web", false, signedIn, now); err != nil {
+	if _, err := db.SetPasswordMintingWebSession("bob", "bob-password-2", "web", false, signedIn, now, nil); err != nil {
 		t.Fatal(err)
 	}
 	var expires int64

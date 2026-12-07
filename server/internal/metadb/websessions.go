@@ -178,13 +178,16 @@ func (db *DB) MintWebSessionApprovedBy(name, approverID, label string, now time.
 // transaction, so the change never leaves the browser signed out. The new
 // session keeps signedIn, the calling session's sign-in time, as a device's
 // replacement token keeps its own (SetPasswordMintingToken), since the device
-// list's age rule reads it.
-func (db *DB) SetPasswordMintingWebSession(name, password, label string, keep bool, signedIn, now time.Time) (raw string, err error) {
+// list's age rule reads it. limitedUntil is the calling session's end when
+// it is limited, nil otherwise: the new session is then limited too and ends
+// no later.
+func (db *DB) SetPasswordMintingWebSession(name, password, label string, keep bool, signedIn, now time.Time,
+	limitedUntil *time.Time) (raw string, err error) {
 	err = db.write(func(tx *sql.Tx) error {
 		if err := setPassword(tx, name, password, true); err != nil {
 			return err
 		}
-		raw, err = mintWebSessionTx(tx, name, label, keep, webEnd{}, signedIn, now)
+		raw, err = mintWebSessionTx(tx, name, label, keep, webEnd{By: limitedUntil}, signedIn, now)
 		return err
 	})
 	return

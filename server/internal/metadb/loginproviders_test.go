@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -721,7 +720,7 @@ func TestAdoptRefusals(t *testing.T) {
 				t.Fatal(err)
 			}
 			return Adoption{Proven: pr}
-		}, func(err error) bool { return err != nil && strings.Contains(err.Error(), "at least one tenant") }},
+		}, is(ErrNoTenants)},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -757,4 +756,12 @@ func TestHasCredentialsWithoutARosterToken(t *testing.T) {
 func pendingEqual(a, b PendingCredentials) bool {
 	a.At, b.At = time.Time{}, time.Time{}
 	return reflect.DeepEqual(a, b)
+}
+
+func TestSetProviderCredentialsRefusesNoTenants(t *testing.T) {
+	db := openTest(t)
+	p := savedOIDC(t, db)
+	if err := db.SetProviderCredentials(p.ID, "c2", "L", "", nil, ProviderSecrets{ClientSecret: "s"}, "", loginNow); !errors.Is(err, ErrNoTenants) {
+		t.Fatalf("no tenants = %v, want ErrNoTenants", err)
+	}
 }

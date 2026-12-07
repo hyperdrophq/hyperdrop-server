@@ -501,3 +501,99 @@ func TestDiscoverRefusesSymmetricOnly(t *testing.T) {
 		}
 	}
 }
+
+// The callback's state is compared before anything else it carries: an
+// error with another start's state is a bad proof, not a cancel at the
+// issuer.
+func TestAnErrorCallbackIsHeldToTheState(t *testing.T) {
+	f := oidctest.New(t)
+	p := newProvider(t, f, oidc.Config{})
+	s := start(nil)
+	for _, e := range []string{"access_denied", "server_error"} {
+		cb := url.Values{"error": {e}, "state": {"another"}}
+		if _, res := p.Finish(context.Background(), s, cb); res != login.ResultBadProof {
+			t.Errorf("error %s with another state: %v, want a bad proof", e, res)
+		}
+		if _, res := p.Finish(context.Background(), s, url.Values{"error": {e}}); res != login.ResultBadProof {
+			t.Errorf("error %s with no state: %v, want a bad proof", e, res)
+		}
+	}
+	if _, res := p.Finish(context.Background(), s, url.Values{"error": {"server_error"}, "state": {s.State}}); res != login.ResultUnknown {
+		t.Errorf("server_error with the start's state: %v, want unknown", res)
+	}
+}
+
+// answering is a client every request through which answers status with
+// body as contentType.
+func answering(status int, contentType, body string) *http.Client {
+	return &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {contentType}},
+			Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	})}
+}
+
+// New tells a bad discovery document from an issuer it cannot reach by the
+// library's errors: a mismatched issuer or a body that is not a discovery
+// document is a bad address, an answer other than 200 is unreachable. A
+// library upgrade that rewords its errors fails here.
+func TestNewClassifiesTheLibrarysErrors(t *testing.T) {
+	const issuer = "https://idp.example"
+	c := oidc.Config{Kind: "oidc", Issuer: issuer, ClientID: oidctest.ClientID, ClientSecret: oidctest.ClientSecret}
+	for _, bad := range []struct {
+		what string
+		hc   *http.Client
+	}{
+		{"an HTML page", answering(http.StatusOK, "text/html", "<html><body>sign in</body></html>")},
+		{"JSON that is no object", answering(http.StatusOK, "application/json", `["a"]`)},
+		{"another issuer", answering(http.StatusOK, "application/json", `{"issuer":"https://other.example"}`)},
+	} {
+		c.HTTP = bad.hc
+		if _, err := oidc.New(context.Background(), c); err == nil || errors.Is(err, login.ErrUnreachable) {
+			t.Errorf("%s: %v, want a bad address", bad.what, err)
+		}
+	}
+	for _, status := range []int{http.StatusNotFound, http.StatusServiceUnavailable} {
+		c.HTTP = answering(status, "text/html", "<html></html>")
+		if _, err := oidc.New(context.Background(), c); !errors.Is(err, login.ErrUnreachable) {
+			t.Errorf("an answer %d: %v, want unreachable", status, err)
+		}
+	}
+}
+
+// A sign-in whose signing keys cannot be fetched is unknown, as the
+// library's key set words that failure; a token no key verifies is a bad
+// proof.
+func TestKeysThatCannotBeFetchedAreUnknown(t *testing.T) {
+	f := oidctest.New(t)
+	f.EndpointAt("jwks_uri", f.Issuer()+"/no-keys-here")
+	p := newProvider(t, f, oidc.Config{})
+	if _, res := signIn(t, p, f, start(nil)); res != login.ResultUnknown {
+		t.Fatalf("keys answering 404: %v, want unknown", res)
+	}
+}
+
+// A provider whose discovery document lists client_secret_post alone as its
+// token endpoint's way of taking the secret is sent the secret in the form;
+// any other gets it in the Authorization header.
+func TestTheTokenEndpointsAuthMethod(t *testing.T) {
+	for _, c := range []struct {
+		methods []string
+		want    string
+	}{
+		{nil, "header"},
+		{[]string{"client_secret_basic"}, "header"},
+		{[]string{"client_secret_basic", "client_secret_post"}, "header"},
+		{[]string{"client_secret_post"}, "form"},
+		{[]string{"private_key_jwt", "client_secret_post"}, "form"},
+	} {
+		f := oidctest.New(t)
+		f.TokenAuthMethods(c.methods...)
+		p := newProvider(t, f, oidc.Config{})
+		if _, res := signIn(t, p, f, start(nil)); res != login.ResultOK {
+			t.Errorf("%v: %v", c.methods, res)
+		}
+		if got := f.SecretSentIn(); got != c.want {
+			t.Errorf("%v: the secret was sent in the %s, want the %s", c.methods, got, c.want)
+		}
+	}
+}

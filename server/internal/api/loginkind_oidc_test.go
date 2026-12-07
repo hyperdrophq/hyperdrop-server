@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	companylogin "hyperdrop/server/internal/login"
 	"hyperdrop/server/internal/login/oidctest"
@@ -433,7 +434,8 @@ func TestIssuerSpellings(t *testing.T) {
 	}
 	s.op.Down(false)
 	host, _ := url.Parse(iss)
-	for _, typed := range []string{"  " + iss + "  ", iss + "/", iss + "/.well-known/openid-configuration"} {
+	for _, typed := range []string{"  " + iss + "  ", iss + "/", iss + "/.well-known/openid-configuration",
+		iss + "/.well-known/openid-configuration/"} {
 		if rec := s.credentials(t, id, body(typed)); rec.Code != http.StatusOK {
 			t.Fatalf("%q = %d %s", typed, rec.Code, rec.Body)
 		}
@@ -714,10 +716,11 @@ func TestIssuerRulesRefuseWhatTheyCannotCut(t *testing.T) {
 		b+"/./realms/acme", b+"/realms/acme/../master", b+"/realms/acme/account/./", b+"/realms/acme/%2E/x",
 		b+"/realms/acme%2Fevil", b+"/realms%2Fx/acme", b+"/a%2Fb/realms/acme", b+"/realms/a|b%2Fc",
 		b+"/realms/master;x", b+"/realms/acme;v=1/account", b+"/realms/acme%3Bv=1", b+"/auth;x/realms/acme",
-		"https:////evil.example/realms/acme", "sso.acme.example/realms/acme")
+		"https:////evil.example/realms/acme", "sso.acme.example/realms/acme", "https://:443/realms/acme")
 	authentik = append(authentik, b+"/application/o/../", b+"/application/o/%2e%2e/", b+"/application/o/./hyperdrop/",
 		b+"/application/o/hyperdrop/../x/", b+"/application/o/hyper%2Fdrop/", b+"/application%2Fo/hyperdrop/",
-		b+"/application/o/authorize;x/", b+"/application/o/hyperdrop;v=2/", "https:////evil.example/application/o/hyperdrop/")
+		b+"/application/o/authorize;x/", b+"/application/o/hyperdrop;v=2/", "https:////evil.example/application/o/hyperdrop/",
+		"https://:443/application/o/hyperdrop/")
 	sentence := func(err error) string {
 		var r *refusal
 		if errors.As(err, &r) {
@@ -736,16 +739,23 @@ func TestIssuerRulesRefuseWhatTheyCannotCut(t *testing.T) {
 		}
 	}
 	for raw, want := range map[string]string{
-		b + "/realms/acme%252Fx/account":                b + "/realms/acme%252Fx",
-		b + "/realms/acme%5Cx":                          b + "/realms/acme%5Cx",
-		b + "/realms/%C3%A9quipe-A_b.c/account":         b + "/realms/%C3%A9quipe-A_b.c",
-		b + "/realms/acme/account?x=1;y#z;w":            b + "/realms/acme",
-		"https://[2001:db8::1]:8443/realms/acme/":       "https://[2001:db8::1]:8443/realms/acme",
-		"https://u:p@sso.acme.example:8443/realms/acme": "https://u:p@sso.acme.example:8443/realms/acme",
+		b + "/realms/acme%252Fx/account":                         b + "/realms/acme%252Fx",
+		b + "/realms/acme%5Cx":                                   b + "/realms/acme%5Cx",
+		b + "/realms/%C3%A9quipe-A_b.c/account":                  b + "/realms/%C3%A9quipe-A_b.c",
+		b + "/realms/acme/account?x=1;y#z;w":                     b + "/realms/acme",
+		"https://[2001:db8::1]:8443/realms/acme/":                "https://[2001:db8::1]:8443/realms/acme",
+		"https://u:p@sso.acme.example:8443/realms/acme":          "https://u:p@sso.acme.example:8443/realms/acme",
+		b + "/realms/a(b)!*'c/account":                           b + "/realms/a(b)!*'c",
+		b + "/realms/a%28b%29":                                   b + "/realms/a%28b%29",
+		b + "/auth(x)/realms/a(b)":                               b + "/auth(x)/realms/a(b)",
+		b + "/a\"b/realms/a(b)/.well-known/openid-configuration": b + "/a%22b/realms/a(b)",
 	} {
 		if out, err := keycloakIssuer(raw); err != nil || out != want {
 			t.Errorf("keycloak: %q = %q, %v; want %q", raw, out, err, want)
 		}
+	}
+	if out, err := authentikIssuer(b + "/application/o/hyper(drop)!/"); err != nil || out != b+"/application/o/hyper(drop)!" {
+		t.Errorf("authentik: a slug with ( ) ! = %q, %v", out, err)
 	}
 }
 
@@ -1003,4 +1013,70 @@ func TestAKindsClaimIsDescribed(t *testing.T) {
 	if out := read(id); out.RequiredClaim != "" || out.RequiredValue != "" {
 		t.Fatalf("okta: the login = %+v", out)
 	}
+}
+
+// A label and a required claim are counted in characters, as their
+// refusals say, and each must sit on one line: a line or paragraph
+// separator is refused as a line break is.
+func TestALabelAndAClaimAreCountedInCharacters(t *testing.T) {
+	s := newOIDCFixture(t, true)
+	id := s.createKind(t, "oidc")
+	save := func(over map[string]any) *httptest.ResponseRecorder {
+		return s.credentials(t, id, typedIssuer(t, "oidc", s.op.Issuer(), over))
+	}
+	for what, over := range map[string]map[string]any{
+		"a label of 60 two-byte characters":  {"label": strings.Repeat("é", oidcLabelMax)},
+		"a claim of 128 two-byte characters": {"requiredClaim": strings.Repeat("é", oidcClaimMax), "requiredValue": "staff"},
+	} {
+		if rec := save(over); rec.Code != http.StatusOK {
+			t.Errorf("%s = %d %s", what, rec.Code, rec.Body)
+		}
+	}
+	for what, over := range map[string]map[string]any{
+		"a label of 61 characters":              {"label": strings.Repeat("a", oidcLabelMax+1)},
+		"a label holding a line separator":      {"label": "Acme\u2028SSO"},
+		"a label holding a paragraph separator": {"label": "Acme\u2029SSO"},
+		"a claim of 129 characters":             {"requiredClaim": strings.Repeat("a", oidcClaimMax+1), "requiredValue": "staff"},
+		"a claim holding a line separator":      {"requiredClaim": "gro\u2028ups", "requiredValue": "staff"},
+		"a value holding a paragraph separator": {"requiredClaim": "groups", "requiredValue": "st\u2029aff"},
+	} {
+		wantRefusal(t, what, save(over), http.StatusBadRequest, "invalid")
+	}
+}
+
+// The issuer a refusal quotes is what the document reported, without a
+// control, format or separator character or a broken one, and cut on a
+// character boundary past setupValueMax bytes.
+func TestTheQuotedIssuer(t *testing.T) {
+	long := "https://idp.example/" + strings.Repeat("é", setupValueMax)
+	got := quotedIssuer(long)
+	if !utf8.ValidString(got) || !strings.HasSuffix(got, "…") || len(got) > setupValueMax+len("…") {
+		t.Fatalf("a long issuer quotes as %q (%d bytes)", got, len(got))
+	}
+	for in, want := range map[string]string{
+		"https://idp.example/a\x07b\nc":        "https://idp.example/abc",
+		"https://idp.example/\u202eevil\u2028": "https://idp.example/evil",
+		"https://idp.example/\xffx":            "https://idp.example/x",
+		"https://idp.example/realms/acme":      "https://idp.example/realms/acme",
+	} {
+		if got := quotedIssuer(in); got != want {
+			t.Errorf("quotedIssuer(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// pending builds the login p, whose record its caller has just read,
+// through its kind from the credentials in its pending slot (pendingSlot,
+// then buildPending), whether the login is on or verified or not, and
+// answers them beside the provider. It is never kept.
+func (r *loginRegistry) pending(ctx context.Context, p metadb.LoginProvider) (companylogin.Provider, metadb.PendingCredentials, error) {
+	pc, _, err := r.pendingSlot(p)
+	if err != nil {
+		return nil, metadb.PendingCredentials{}, err
+	}
+	prov, err := r.buildPending(ctx, p, pc)
+	if err != nil {
+		return nil, metadb.PendingCredentials{}, err
+	}
+	return prov, pc, nil
 }

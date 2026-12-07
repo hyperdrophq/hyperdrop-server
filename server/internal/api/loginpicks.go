@@ -62,7 +62,8 @@ type memberOut struct {
 // (any case), read page after page until memberPageMax are found,
 // memberSearchPages pages are read or the directory ends, and nextCursor
 // continues from there. A login without credentials, or with no directory
-// to list (askDirectory), is provider-not-ready; no answer from the
+// to list (kindReadsDirectory, checked before the login is built, then
+// askDirectory), is provider-not-ready; no answer from the
 // directory 503 provider-unavailable.
 func (h *handler) providerMembers(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
@@ -74,6 +75,10 @@ func (h *handler) providerMembers(w http.ResponseWriter, r *http.Request) {
 	p, err := h.db.LoginProvider(r.PathValue("id"))
 	if err != nil {
 		writeRefusal(w, err)
+		return
+	}
+	if !kindReadsDirectory(p) {
+		writeRefusal(w, providerNotReady(p.Label))
 		return
 	}
 	_, s, err := h.logins.assemble(r.Context(), p, needCredentials)
@@ -379,8 +384,12 @@ type pickDirectory interface {
 // pickDirectoryOf answers the directory of the login p, built from its
 // stored credentials whether or not it is on (assemble with
 // needCredentials): provider-not-ready while it holds none, or when its
-// directory cannot read one person and message them.
+// directory cannot read one person and message them, a kind whose
+// credentials read no directory before anything is built.
 func (h *handler) pickDirectoryOf(ctx context.Context, p metadb.LoginProvider) (pickDirectory, error) {
+	if !kindReadsDirectory(p) {
+		return nil, providerNotReady(p.Label)
+	}
 	_, roster, err := h.logins.assemble(ctx, p, needCredentials)
 	if err != nil {
 		return nil, err
@@ -395,8 +404,12 @@ func (h *handler) pickDirectoryOf(ctx context.Context, p metadb.LoginProvider) (
 // loginMessenger answers what sends messages for the login p, built from
 // its stored credentials whether or not it is on (assemble with
 // needCredentials): provider-not-ready while it holds none, or when it
-// sends no messages.
+// sends no messages, a kind whose credentials read no directory before
+// anything is built.
 func (h *handler) loginMessenger(ctx context.Context, p metadb.LoginProvider) (companylogin.Messenger, error) {
+	if !kindReadsDirectory(p) {
+		return nil, providerNotReady(p.Label)
+	}
 	_, roster, err := h.logins.assemble(ctx, p, needCredentials)
 	if err != nil {
 		return nil, err

@@ -79,8 +79,9 @@ func New(ctx context.Context, c Config) (*Provider, error) {
 		return nil, fmt.Errorf("%w: %v", login.ErrUnreachable, r.err)
 	}
 	var doc struct {
-		JWKSURI string   `json:"jwks_uri"`
-		Algs    []string `json:"id_token_signing_alg_values_supported"`
+		JWKSURI     string   `json:"jwks_uri"`
+		Algs        []string `json:"id_token_signing_alg_values_supported"`
+		AuthMethods []string `json:"token_endpoint_auth_methods_supported"`
 	}
 	if err := r.p.Claims(&doc); err != nil {
 		return nil, fmt.Errorf("oidc: the discovery document is unreadable: %v", err)
@@ -92,8 +93,18 @@ func New(ctx context.Context, c Config) (*Provider, error) {
 	if err := endpointsAllowed(c.HTTP, ep.AuthURL, ep.TokenURL, doc.JWKSURI); err != nil {
 		return nil, err
 	}
-	ep.AuthStyle = oauth2.AuthStyleInHeader
+	ep.AuthStyle = authStyle(doc.AuthMethods)
 	return &Provider{cfg: c, endpoint: ep, keys: gooidc.NewRemoteKeySet(lib, doc.JWKSURI), algs: signingAlgs(doc.Algs)}, nil
+}
+
+// authStyle is how the token endpoint is sent the client secret: in the form when the discovery
+// document lists client_secret_post and not client_secret_basic, else in the Authorization header,
+// the method OpenID Connect defaults to.
+func authStyle(methods []string) oauth2.AuthStyle {
+	if slices.Contains(methods, "client_secret_post") && !slices.Contains(methods, "client_secret_basic") {
+		return oauth2.AuthStyleInParams
+	}
+	return oauth2.AuthStyleInHeader
 }
 
 func (p *Provider) oauth(redirectURL string) *oauth2.Config {
@@ -132,17 +143,20 @@ func (p *Provider) Begin(s login.Start) string {
 // Finish exchanges the code the issuer sent back for an ID token and answers the person it proves.
 // The callback's state must be s's, the code must exchange with s's PKCE verifier, and the token
 // must verify against the issuer's keys, issuer and client id and carry s's nonce, else
-// ResultBadProof (as does the token endpoint answering 400 or 401). A cancel at the issuer is
-// ResultDenied; any other failure to reach or read the issuer is ResultUnknown. What the verified
-// claims admit is admit's.
+// ResultBadProof (as does the token endpoint answering 400 or 401). The state is compared before
+// anything else the callback carries. A cancel at the issuer is ResultDenied; any other failure
+// to reach or read the issuer is ResultUnknown. What the verified claims admit is admit's.
 func (p *Provider) Finish(ctx context.Context, s login.Start, callback url.Values) (login.Identity, login.Result) {
+	if s.State == "" || s.Nonce == "" || s.PKCEVerifier == "" || !same(callback.Get("state"), s.State) {
+		return login.Identity{}, login.ResultBadProof
+	}
 	if e := callback.Get("error"); e != "" {
 		if e == "access_denied" {
 			return login.Identity{}, login.ResultDenied
 		}
 		return login.Identity{}, login.ResultUnknown
 	}
-	if s.State == "" || s.Nonce == "" || s.PKCEVerifier == "" || !same(callback.Get("state"), s.State) || callback.Get("code") == "" {
+	if callback.Get("code") == "" {
 		return login.Identity{}, login.ResultBadProof
 	}
 

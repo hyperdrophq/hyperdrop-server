@@ -85,7 +85,7 @@ func TestABoundAccountRefusesEveryPasswordPath(t *testing.T) {
 		"SpendInvite":     func() error { _, _, e := db.SpendInvite(raw, "l", time.Now()); return e }(),
 		"UpdateUser role": func() error { _, e := db.UpdateUser("alice", Settings{Role: &admin}); return e }(),
 		"SetPasswordMintingWebSession": func() error {
-			_, e := db.SetPasswordMintingWebSession("alice", "a-fine-password", "web", false, time.Now(), time.Now())
+			_, e := db.SetPasswordMintingWebSession("alice", "a-fine-password", "web", false, time.Now(), time.Now(), nil)
 			return e
 		}(),
 	} {

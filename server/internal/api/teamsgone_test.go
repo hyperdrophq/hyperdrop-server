@@ -35,6 +35,7 @@ func TestNoRouteAnswersTeamsOff(t *testing.T) {
 		"DELETE /api/login-providers/{id}",
 		"POST /api/login-providers/{id}/credentials",
 		"DELETE /api/login-providers/{id}/credentials",
+		"POST /api/login-providers/{id}/test",
 		"POST /api/login-providers/{id}/setup-link",
 		"GET /api/login-providers/{id}/members",
 		"GET /api/login-providers/{id}/picks",

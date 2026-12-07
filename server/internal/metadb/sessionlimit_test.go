@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -590,5 +591,91 @@ func TestATouchNeverLengthensAnEndStampedBesideIt(t *testing.T) {
 	}
 	if tok := tokenNamedIn(t, mustUserRow(t, db, "carl"), h); !tok.IdleUntil.Equal(end) || !tok.ExpiresAt.Equal(end) {
 		t.Fatalf("the row after a use near the end: idle until %v, expires %v; want both %v", tok.IdleUntil, tok.ExpiresAt, end)
+	}
+}
+
+// An ended device token is pushed nothing, even before the prune deletes
+// its row: PushTargets and PushUsers skip it, and PrunePushState forgets
+// the account it was the last registered device of.
+func TestAnEndedDeviceTokenIsPushedNothing(t *testing.T) {
+	db, p := readyLogin(t)
+	raw, _ := limitedDevice(t, db, p, "Anna's iPhone", true, time.Now().Add(-LimitedDeviceFor-time.Minute))
+	must(t, db.SetPush(TokenHash(raw), reg(strings.Repeat("a", 32))))
+	must(t, db.SetPushState("anna", "inboxes", "1"))
+
+	if targets, err := db.PushTargets("anna"); err != nil || len(targets) != 0 {
+		t.Fatalf("PushTargets = %+v, %v; want none for an ended token", targets, err)
+	}
+	if users, err := db.PushUsers(); err != nil || len(users) != 0 {
+		t.Fatalf("PushUsers = %v, %v; want none", users, err)
+	}
+	must(t, db.PrunePushState())
+	if n := countRows(t, db, `SELECT count(*) FROM push_state WHERE owner = 'anna'`); n != 0 {
+		t.Fatalf("anna's push state kept after her only device ended: %d rows", n)
+	}
+
+	live, _ := limitedDevice(t, db, p, "Anna's iPad", true, time.Now())
+	must(t, db.SetPush(TokenHash(live), reg(strings.Repeat("b", 32))))
+	if targets, err := db.PushTargets("anna"); err != nil || len(targets) != 1 || targets[0].Handle != strings.Repeat("b", 32) {
+		t.Fatalf("PushTargets = %+v, %v; want the live token alone", targets, err)
+	}
+}
+
+// An ended sign-in still on its row counts toward no device cap.
+func TestAnEndedSignInCountsTowardNoCap(t *testing.T) {
+	old := MaxTokensPerAccount
+	MaxTokensPerAccount = 2
+	t.Cleanup(func() { MaxTokensPerAccount = old })
+	db, p := readyLogin(t)
+	t0 := loginNow
+	limitedDevice(t, db, p, "ended", true, t0)
+	_, approver := limitedDevice(t, db, p, "phone", false, t0)
+	at := t0.Add(LimitedDeviceFor)
+	if _, _, err := db.MintProviderSignInAs(ProviderSignIn{Username: "anna", ProviderID: p.ID, Subject: "U1", Label: "MacBook",
+		Platform: "macos"}, at); err != nil {
+		t.Fatalf("a provider sign-in beside an ended token: %v", err)
+	}
+	execRaw(t, db, `DELETE FROM tokens WHERE label = 'MacBook'`)
+	if _, _, err := db.MintDesktopSignIn("anna", approver, "Mac", "macos", "m", at); err != nil {
+		t.Fatalf("a desktop sign-in beside an ended token: %v", err)
+	}
+}
+
+func TestTokenEnded(t *testing.T) {
+	t0 := loginNow
+	for _, c := range []struct {
+		what string
+		tok  Token
+		want bool
+	}{
+		{"a device token with no end", Token{}, false},
+		{"a device token before its end", Token{ExpiresAt: t0.Add(time.Second)}, false},
+		{"a device token at its end", Token{ExpiresAt: t0}, true},
+		{"a web session inside both limits", Token{Kind: TokenKindWeb, IdleUntil: t0.Add(time.Second), ExpiresAt: t0.Add(time.Hour)}, false},
+		{"a web session past its idle limit", Token{Kind: TokenKindWeb, IdleUntil: t0, ExpiresAt: t0.Add(time.Hour)}, true},
+		{"a web session past its end", Token{Kind: TokenKindWeb, IdleUntil: t0.Add(time.Hour), ExpiresAt: t0}, true},
+	} {
+		if got := c.tok.Ended(t0); got != c.want {
+			t.Errorf("%s: Ended = %v, want %v", c.what, got, c.want)
+		}
+	}
+}
+
+// A password change from a limited web session hands the browser a limited
+// session ending no later than the calling one.
+func TestAPasswordChangeKeepsTheSessionsLimit(t *testing.T) {
+	db, p := readyLogin(t)
+	t0 := loginNow
+	limitedSession(t, db, p, true, true, t0)
+	at := t0.Add(2 * time.Hour)
+	end := t0.Add(LimitedWebFor - time.Hour)
+	raw, err := db.SetPasswordMintingWebSession("anna", "a-fine-password-2", "Web browser", true, t0, at, &end)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok := annaToken(t, db, WebSessionHash(raw))
+	if !tok.Limited || !tok.ExpiresAt.Equal(end) || tok.IdleUntil.After(end) {
+		t.Fatalf("the replacement: limited %v, expires %v, idle until %v; want limited, ending %v", tok.Limited, tok.ExpiresAt,
+			tok.IdleUntil, end)
 	}
 }

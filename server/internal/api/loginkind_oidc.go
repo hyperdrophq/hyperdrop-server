@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	companylogin "hyperdrop/server/internal/login"
 	"hyperdrop/server/internal/login/oidc"
@@ -46,11 +47,11 @@ func oidcBasesOr(b OIDCBases) OIDCBases {
 
 // The limits on what an administrator types for these kinds.
 const (
-	// oidcLabelMax bounds a login's label, in bytes.
+	// oidcLabelMax bounds a login's label, in characters.
 	oidcLabelMax = 60
 	// oidcDomainsMax bounds a Google login's domains.
 	oidcDomainsMax = 20
-	// oidcClaimMax bounds the name of a required claim, in bytes.
+	// oidcClaimMax bounds the name of a required claim, in characters.
 	oidcClaimMax = 128
 	// wellKnown is the path of an issuer's discovery document under it.
 	wellKnown = "/.well-known/openid-configuration"
@@ -172,11 +173,14 @@ var authentikShared = map[string]bool{"authorize": true, "token": true, "userinf
 // path, kept or not, is "." or "..", or a segment it would keep decodes to
 // one holding a slash or a ';': cutting there would name another path than
 // raw does, to a server that resolves dot segments or reads path
-// parameters. The answer spells its path in the one way url.URL.String
-// writes it.
+// parameters, or its host is empty (https://:443/...). The answer spells
+// each segment it keeps as raw does when that spelling is a valid escaped
+// one, so a realm holding ( ) ! * or ' keeps the spelling its provider's
+// issuer has, and any other segment in the one way url.URL.String writes
+// it.
 func cutAfter(raw string, prefix ...string) (cut string, kept []string, ok bool) {
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme == "" || u.Host == "" || u.Opaque != "" {
+	if err != nil || u.Scheme == "" || u.Hostname() == "" || u.Opaque != "" {
 		return "", nil, false
 	}
 	path := u.RawPath
@@ -201,11 +205,25 @@ func cutAfter(raw string, prefix ...string) (cut string, kept []string, ok bool)
 				return "", nil, false
 			}
 		}
-		u.Path, u.RawPath = strings.Join(kept, "/"), ""
+		spelled := make([]string, end)
+		for i, seg := range kept {
+			spelled[i] = segmentSpelling(escaped[i], seg)
+		}
+		u.Path, u.RawPath = strings.Join(kept, "/"), strings.Join(spelled, "/")
 		u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = "", false, "", ""
 		return u.String(), kept, true
 	}
 	return "", nil, false
+}
+
+// segmentSpelling is how a cut address spells one path segment raw spelled
+// typed and that decodes to decoded: typed when url.URL writes a path
+// holding it as typed, else the one way it writes decoded.
+func segmentSpelling(typed, decoded string) string {
+	if u, err := url.Parse("/" + typed); err == nil && u.Path == "/"+decoded && u.EscapedPath() == "/"+typed {
+		return typed
+	}
+	return strings.TrimPrefix((&url.URL{Path: "/" + decoded}).EscapedPath(), "/")
 }
 
 // keycloakIssuer is a Keycloak login's issuer rule: the realm's address,
@@ -277,7 +295,7 @@ func invalid(msg string) error { return refuse(http.StatusBadRequest, "invalid",
 
 // oidcShape takes a credentials request for a login of kind, its profile
 // pr: the client id and secret, each set and at most setupValueMax bytes; a
-// label of at most oidcLabelMax bytes on one line, which a kind named by
+// label of at most oidcLabelMax characters on one line, which a kind named by
 // its label must have; the issuer address of a kind whose issuer is typed,
 // tidied by the kind's own rule (pr.issuer) and then issuerAddress, and
 // none for Google or Entra, whose issuer the server knows; a Google login's
@@ -312,7 +330,7 @@ func oidcShape(kind string, pr oidcProfile) func(h *handler, req *credentialsReq
 			return invalid("Enter the client secret the provider gave the app.")
 		}
 		req.Label = strings.TrimSpace(req.Label)
-		if len(req.Label) > oidcLabelMax || hasControl(req.Label) {
+		if utf8.RuneCountInString(req.Label) > oidcLabelMax || hasControl(req.Label) {
 			return invalid("Enter a label of at most 60 characters, on one line.")
 		}
 		if pr.labelRequired && req.Label == "" {
@@ -368,7 +386,7 @@ func oidcShape(kind string, pr oidcProfile) func(h *handler, req *credentialsReq
 			return invalid("Name the claim the required value must be in.")
 		case req.RequiredClaim != "" && req.RequiredValue == "":
 			return invalid("Enter the value the required claim must carry.")
-		case len(req.RequiredClaim) > oidcClaimMax || hasControl(req.RequiredClaim) ||
+		case utf8.RuneCountInString(req.RequiredClaim) > oidcClaimMax || hasControl(req.RequiredClaim) ||
 			len(req.RequiredValue) > setupValueMax || hasControl(req.RequiredValue):
 			return invalid("Enter a required claim of at most 128 characters and its value on one line.")
 		}
@@ -376,16 +394,16 @@ func oidcShape(kind string, pr oidcProfile) func(h *handler, req *credentialsReq
 	}
 }
 
-// hasControl reports whether s holds a control character, a line break
-// among them.
+// hasControl reports whether s holds a control character or a line or
+// paragraph separator (U+2028, U+2029): anything that breaks a line.
 func hasControl(s string) bool {
-	return strings.IndexFunc(s, unicode.IsControl) >= 0
+	return strings.IndexFunc(s, func(r rune) bool { return unicode.IsControl(r) || r == '\u2028' || r == '\u2029' }) >= 0
 }
 
 // issuerAddress answers the issuer address raw names: trimmed of
-// surrounding spaces and of a trailing discovery path or one trailing
-// slash. It must be an https:// address with a host and no user, query or
-// fragment; an http:// one is taken only on a development server
+// surrounding spaces and of a trailing discovery path (with or without a
+// slash after it) or one trailing slash. It must be an https:// address
+// with a host and no user, query or fragment; an http:// one is taken only on a development server
 // (Deployment.AllowPrivate). Any other is 400 invalid, its sentence showing
 // the address example ("" for Okta's, https://acme.okta.com).
 func (h *handler) issuerAddress(raw, example string) (string, error) {
@@ -393,7 +411,7 @@ func (h *handler) issuerAddress(raw, example string) (string, error) {
 		example = "https://acme.okta.com"
 	}
 	s := strings.TrimSpace(raw)
-	if t, ok := strings.CutSuffix(s, wellKnown); ok {
+	if t, ok := strings.CutSuffix(strings.TrimSuffix(s, "/"), wellKnown); ok {
 		s = t
 	} else {
 		s = strings.TrimSuffix(s, "/")
@@ -402,7 +420,7 @@ func (h *handler) issuerAddress(raw, example string) (string, error) {
 		return "", invalid("Enter the issuer address, like " + example + ".")
 	}
 	u, err := url.Parse(s)
-	if err != nil || u.Host == "" || u.Opaque != "" || u.User != nil || u.RawQuery != "" || u.ForceQuery ||
+	if err != nil || u.Hostname() == "" || u.Opaque != "" || u.User != nil || u.RawQuery != "" || u.ForceQuery ||
 		u.Fragment != "" || strings.ContainsAny(s, "?# ") {
 		return "", invalid("Enter the issuer address as https:// and a host, like " + example + ", with no ? or #.")
 	}
@@ -694,12 +712,30 @@ func (h *handler) discoverIssuer(ctx context.Context, issuer string, pr oidcProf
 				return "", invalid(msg)
 			}
 		}
-		if len(reported) > setupValueMax {
-			reported = reported[:setupValueMax] + "…"
-		}
-		return "", invalid("This address reports its issuer as " + reported + ". Enter that address.")
+		return "", invalid("This address reports its issuer as " + quotedIssuer(reported) + ". Enter that address.")
 	}
 	return issuer, nil
+}
+
+// quotedIssuer is reported as a refusal quotes it: without control, format
+// or line and paragraph separator characters or invalid UTF-8, and cut at a
+// character boundary to at most setupValueMax bytes, an ellipsis marking a
+// cut.
+func quotedIssuer(reported string) string {
+	clean := strings.Map(func(r rune) rune {
+		if r == utf8.RuneError || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == '\u2028' || r == '\u2029' {
+			return -1
+		}
+		return r
+	}, reported)
+	if len(clean) <= setupValueMax {
+		return clean
+	}
+	cut := setupValueMax
+	for cut > 0 && !utf8.RuneStart(clean[cut]) {
+		cut--
+	}
+	return clean[:cut] + "…"
 }
 
 // oidcDescribe adds a login of kind's own fields to out, its profile pr: a
