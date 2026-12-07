@@ -538,11 +538,12 @@ func TestTheTransferRule(t *testing.T) {
 	if n := x.send("192.0.2.2:1", "", "bytes=0-", visitor); n != 1 {
 		t.Errorf("bytes=0- built %d entries, want 1", n)
 	}
-	if n := x.send("192.0.2.3:1", "", "bytes=1000-", visitor); n != 0 {
-		t.Errorf("bytes=1000- built %d entries, want none", n)
+	if n := x.send("192.0.2.3:1", "", "bytes=1000-", visitor); n != 1 {
+		t.Errorf("bytes=1000- built %d entries, want 1", n)
 	}
 
-	// The answer decides: whatever it sends from byte 0 is a transfer.
+	// The answer decides: whatever bytes of the file it sends, from any
+	// byte, are a transfer; an answer that sends none is not.
 	for i, c := range []struct {
 		what   string
 		method string
@@ -559,11 +560,11 @@ func TestTheTransferRule(t *testing.T) {
 		{"a tail with a matching If-Range", "GET", func(r *http.Request) {
 			r.Header.Set("Range", "bytes=1-")
 			r.Header.Set("If-Range", fileETag)
-		}, 0},
+		}, 1},
 		{"two ranges, one from byte 0", "GET", func(r *http.Request) { r.Header.Set("Range", "bytes=0-0,5-9") }, 1},
-		{"two ranges past byte 0", "GET", func(r *http.Request) { r.Header.Set("Range", "bytes=5-9,20-29") }, 0},
+		{"two ranges past byte 0", "GET", func(r *http.Request) { r.Header.Set("Range", "bytes=5-9,20-29") }, 1},
 		{"a suffix reaching byte 0", "GET", func(r *http.Request) { r.Header.Set("Range", "bytes=-20000") }, 1},
-		{"a suffix short of byte 0", "GET", func(r *http.Request) { r.Header.Set("Range", "bytes=-500") }, 0},
+		{"a suffix short of byte 0", "GET", func(r *http.Request) { r.Header.Set("Range", "bytes=-500") }, 1},
 		{"a malformed range (416)", "GET", func(r *http.Request) { r.Header.Set("Range", "bytes=x-") }, 0},
 		{"a range past the end (416)", "GET", func(r *http.Request) { r.Header.Set("Range", "bytes=99999-") }, 0},
 		{"a HEAD", "HEAD", func(*http.Request) {}, 0},
