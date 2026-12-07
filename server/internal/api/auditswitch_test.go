@@ -229,6 +229,9 @@ func TestTheSwitchDoesNotHoldARequest(t *testing.T) {
 	if rec.Code != http.StatusServiceUnavailable || errCode(t, rec.Body.String()) != "audit-log-unavailable" {
 		t.Fatalf("PATCH while the switch is held: %d %s, want 503 audit-log-unavailable", rec.Code, rec.Body)
 	}
+	if msg := errMessage(t, rec.Body.String()); msg != errAuditSwitchWaiting.Error() || !strings.Contains(msg, "nothing was changed") {
+		t.Fatalf("a change that never started says %q, want that nothing was changed", msg)
+	}
 	if took := time.Since(start); took > 5*time.Second {
 		t.Fatalf("the request waited %s", took)
 	}
@@ -389,6 +392,9 @@ func TestTurningOffStoresTheSwitchFirst(t *testing.T) {
 	rec := f.patchAudit(t, `{"auditLog":false}`, "", "")
 	if rec.Code != http.StatusServiceUnavailable || errCode(t, rec.Body.String()) != "audit-log-unavailable" {
 		t.Fatalf("off with the file stalled: %d %s, want 503 audit-log-unavailable", rec.Code, rec.Body)
+	}
+	if msg := errMessage(t, rec.Body.String()); msg != errAuditBusy.Error() || !strings.Contains(msg, "goes on") {
+		t.Fatalf("a change under way says %q, want that it goes on", msg)
 	}
 	if on, err := AuditLogOn(f.db); err != nil || on {
 		t.Fatalf("the stored switch while audit-off waits: %v, %v; want off", on, err)

@@ -28,9 +28,12 @@ const auditRetentionKey = "audit_retention_days"
 var auditSwitchWait = 10 * time.Second
 
 var (
-	// errAuditBusy is a switch that did not move within auditSwitchWait;
-	// the move goes on and completes when the file answers.
-	errAuditBusy = errors.New("the audit log's file did not answer in time; the change is made once it does")
+	// errAuditBusy is a move of the switch that started and did not finish
+	// within auditSwitchWait; it goes on and completes when the file answers.
+	errAuditBusy = errors.New("the audit log's file did not answer in time; the change goes on and is made once it does")
+	// errAuditSwitchWaiting is a move that never started: another move of
+	// the switch held it for all of auditSwitchWait.
+	errAuditSwitchWaiting = errors.New("another change of the audit log is still being made; nothing was changed, try again in a moment")
 	// errAuditUnavailable is a switch the file refused to move.
 	errAuditUnavailable = errors.New("the audit log's file cannot be written")
 )
@@ -128,7 +131,9 @@ func (h *handler) setAuditRetention(r *http.Request, days int) error {
 // the audit-on or audit-off entry names. The move runs on its own goroutine
 // under h.auditSwitch, which also serializes it with the reread of the
 // stored switch; the request waits for it at most auditSwitchWait or until
-// its context ends, then answers errAuditBusy while the move goes on.
+// its context ends, then answers errAuditBusy while the move goes on, or
+// errAuditSwitchWaiting when another move held the switch all that time and
+// this one never started.
 func (h *handler) setAuditLog(r *http.Request, on bool) error {
 	action := auditlog.ActAuditOff
 	if on {
@@ -140,7 +145,7 @@ func (h *handler) setAuditLog(r *http.Request, on bool) error {
 	select {
 	case h.auditSwitch <- struct{}{}:
 	case <-ctx.Done():
-		return errAuditBusy
+		return errAuditSwitchWaiting
 	}
 	done := make(chan error, 1)
 	go func() {
@@ -191,7 +196,7 @@ func (h *handler) moveAuditLog(on bool, e auditlog.Entry) error {
 
 // writeAuditRefusal answers a switch that did not move.
 func writeAuditRefusal(w http.ResponseWriter, err error) {
-	if errors.Is(err, errAuditBusy) || errors.Is(err, errAuditUnavailable) {
+	if errors.Is(err, errAuditBusy) || errors.Is(err, errAuditSwitchWaiting) || errors.Is(err, errAuditUnavailable) {
 		writeErrorCode(w, http.StatusServiceUnavailable, "audit-log-unavailable", err.Error())
 		return
 	}
