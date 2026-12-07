@@ -1,3 +1,5 @@
+//go:build unix
+
 package dsmpage
 
 // The Storage tab. HyperDrop's data lives in a DSM shared folder, and DSM

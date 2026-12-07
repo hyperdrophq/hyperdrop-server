@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -317,29 +316,6 @@ func TestALinkThroughAHiddenNameIsNeitherListedNorOpened(t *testing.T) {
 		t.Fatalf("plain.txt: %v", err)
 	}
 	f.Close()
-}
-
-// A FIFO, a socket or a device can never be served, so the walk never lists
-// it: a listed entry that 404s on every read is a broken link handed out.
-func TestWalkListsRegularFilesOnly(t *testing.T) {
-	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "a.txt"), []byte("a"), 0o644)
-	if err := syscall.Mkfifo(filepath.Join(dir, "pipe"), 0o644); err != nil {
-		t.Skip("no FIFO here:", err)
-	}
-	os.Symlink("pipe", filepath.Join(dir, "pipe-link"))
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer root.Close()
-	got, _, err := Walk(root, MaxWalk)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got) != 1 || got[0].Rel != "a.txt" {
-		t.Fatalf("listed %+v, want a.txt alone", got)
-	}
 }
 
 // The cap bounds what the walk READS, not only what it lists: a tree of

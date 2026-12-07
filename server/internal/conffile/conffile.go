@@ -18,7 +18,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 )
 
 // Limit bounds how much of the conf is read: a few short lines.
@@ -74,7 +73,7 @@ func Read(path string) (string, error) {
 	if !plain(fi) {
 		return "", errNotPlain
 	}
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, err := openNoFollow(path)
 	if err != nil {
 		return "", err
 	}
@@ -90,11 +89,6 @@ func Read(path string) (string, error) {
 		return "", errors.New("the conf is too large")
 	}
 	return string(b), nil
-}
-
-func plain(fi os.FileInfo) bool {
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	return fi.Mode().IsRegular() && (!ok || st.Nlink == 1)
 }
 
 // Write replaces path with text, mode 0600: the text goes to a new file
