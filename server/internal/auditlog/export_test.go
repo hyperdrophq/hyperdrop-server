@@ -498,6 +498,12 @@ type checkpointWriter struct {
 	ran    int
 	busy   []int
 	err    error
+	// appends answers how many appends have landed; at each checkpoint the
+	// writer waits for one more than at the one before, so the export
+	// cannot end before the appends have gone on beside it.
+	appends func() int
+	seen    int
+	stalled []int
 }
 
 func (c *checkpointWriter) Write(p []byte) (int, error) {
@@ -509,13 +515,24 @@ func (c *checkpointWriter) Write(p []byte) (int, error) {
 		if busy != 0 {
 			c.busy = append(c.busy, c.writes)
 		}
+		if c.appends != nil {
+			deadline := time.Now().Add(15 * time.Second)
+			for c.appends() <= c.seen && time.Now().Before(deadline) {
+				time.Sleep(time.Millisecond)
+			}
+			if n := c.appends(); n > c.seen {
+				c.seen = n
+			} else {
+				c.stalled = append(c.stalled, c.writes)
+			}
+		}
 	}
 	return c.slowWriter.Write(p)
 }
 
 // An export holds no read transaction between its pages, so the writer's
 // appends, prunes and checkpoints go on while it runs: every checkpoint
-// taken during it truncates the WAL, and the appends keep landing.
+// taken during it truncates the WAL, and an append lands between each two.
 func TestExportDuringWrites(t *testing.T) {
 	for _, format := range []string{"jsonl", "csv"} {
 		t.Run(format, func(t *testing.T) {
@@ -569,7 +586,11 @@ func TestExportDuringWrites(t *testing.T) {
 			}()
 
 			var b bytes.Buffer
-			cw := &checkpointWriter{slowWriter: slowWriter{&b, 2 * time.Millisecond}, s: s}
+			cw := &checkpointWriter{slowWriter: slowWriter{&b, 2 * time.Millisecond}, s: s, appends: func() int {
+				mu.Lock()
+				defer mu.Unlock()
+				return appends
+			}}
 			last, err := s.Export(context.Background(), cw, format, Filter{})
 			mu.Lock()
 			during := appends
@@ -626,8 +647,8 @@ func TestExportDuringWrites(t *testing.T) {
 			if len(cw.busy) > 0 {
 				t.Fatalf("checkpoints at writes %v found the WAL held: the export keeps a read open across its writes", cw.busy)
 			}
-			if during < 10 {
-				t.Fatalf("only %d appends landed during the export", during)
+			if len(cw.stalled) > 0 {
+				t.Fatalf("no append landed between the checkpoints at writes %v: the export holds the writer back", cw.stalled)
 			}
 		})
 	}
