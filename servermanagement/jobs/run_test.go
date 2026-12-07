@@ -432,6 +432,17 @@ func TestInstallWaitsForThePasswordThenInstallsAndRevealsTheCredentials(t *testi
 	}
 }
 
+// An install job's parameters carry the new server's choices into the form
+// Provision runs.
+func TestAnInstallJobCarriesTheChoicesIntoTheForm(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		form, _, err := installForm(Params{Domain: "share.example.com", AuditLog: on, AutoUpdate: !on})
+		if err != nil || form.AuditLog != on || form.AutoUpdate != !on {
+			t.Fatalf("AuditLog %v: form %+v, %v", on, form, err)
+		}
+	}
+}
+
 func TestInstallNextIsTheJoinCodeSentence(t *testing.T) {
 	w := newRunWorld(t)
 	w.fake.installed = installed()

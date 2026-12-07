@@ -920,6 +920,46 @@ func TestTheAutomaticUpdateChoiceReachesTheServer(t *testing.T) {
 	}
 }
 
+// A new server's audit log choice travels as HYPERDROP_AUDIT_LOG=1 only when
+// chosen, into server.env as 1 or nothing; a value the server could not read
+// fails the install instead of a boot.
+func TestTheAuditLogChoiceReachesTheServer(t *testing.T) {
+	has := func(req Request) bool {
+		for _, a := range envAssigns(req) {
+			if strings.HasPrefix(a, "HYPERDROP_AUDIT_LOG=") {
+				return a == "HYPERDROP_AUDIT_LOG=1"
+			}
+		}
+		return false
+	}
+	if has(Request{}) || !has(Request{AuditLog: true}) {
+		t.Error("HYPERDROP_AUDIT_LOG=1 is not sent exactly when AuditLog is chosen")
+	}
+	if !strings.Contains(Script, "\nHYPERDROP_AUDIT_LOG=${HYPERDROP_AUDIT_LOG:-}\n") {
+		t.Error("server.env does not carry HYPERDROP_AUDIT_LOG")
+	}
+	start := strings.Index(Script, `case "${HYPERDROP_AUDIT_LOG:-}" in`)
+	if start < 0 {
+		t.Fatal("provision.sh does not check HYPERDROP_AUDIT_LOG")
+	}
+	end := strings.Index(Script[start:], "\nesac\n")
+	if end < 0 {
+		t.Fatal("provision.sh's HYPERDROP_AUDIT_LOG check has no end")
+	}
+	if envAt := strings.Index(Script, `cat > "$ENV_FILE" <<EOF`); envAt < start {
+		t.Error("HYPERDROP_AUDIT_LOG is checked after server.env is written")
+	}
+	check := Script[start : start+end+len("\nesac\n")]
+	for raw, want := range map[string]string{"": "", "0": "", "off": "", "false": "", "1": "1", "on": "1", "true": "1", "yes": "FAIL", "2": "FAIL"} {
+		cmd := exec.Command("sh", "-c", "fail() { echo FAIL; exit 1; }\n"+check+`echo "$HYPERDROP_AUDIT_LOG"`)
+		cmd.Env = append(os.Environ(), "HYPERDROP_AUDIT_LOG="+raw)
+		out, _ := cmd.Output()
+		if got := strings.TrimSpace(string(out)); got != want {
+			t.Errorf("HYPERDROP_AUDIT_LOG=%q: %q, want %q", raw, got, want)
+		}
+	}
+}
+
 func TestEnvUsesThePublicAddressNotTheSSHHost(t *testing.T) {
 	run := Command(Request{Host: "192.168.1.50", AdminPassword: "t",
 		PublicAddress: "share.example.com"})
@@ -1019,7 +1059,7 @@ func shellFunction(t *testing.T, name string) string {
 	if start < 0 || end < 0 {
 		t.Fatalf("provision.sh has no %s function", name)
 	}
-	return Script[start+1:start+1+end+3]
+	return Script[start+1 : start+1+end+3]
 }
 
 // as_svc drops to the service account only as root and only when that
@@ -1608,7 +1648,7 @@ restore_unit
 // A line break in a setting would add or override a line of server.env, so the
 // provisioner refuses before it changes anything.
 func TestProvisionRefusesALineBreakInASetting(t *testing.T) {
-	for _, name := range []string{"HYPERDROP_ADMIN_USER", "HYPERDROP_AUTO_UPDATE", "HYPERDROP_IP",
+	for _, name := range []string{"HYPERDROP_ADMIN_USER", "HYPERDROP_AUTO_UPDATE", "HYPERDROP_AUDIT_LOG", "HYPERDROP_IP",
 		"HYPERDROP_DOMAIN", "HYPERDROP_DDNS_NAME", "HYPERDROP_BEHIND_NAT", "HYPERDROP_ALLOW_PRIVATE",
 		"HYPERDROP_ACME_EMAIL", "HYPERDROP_ACME_CA"} {
 		for _, br := range []string{"\n", "\r"} {

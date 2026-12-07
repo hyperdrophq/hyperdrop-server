@@ -41,8 +41,9 @@ type CheckResult struct {
 
 // InstallForm is a provisioning run: the connection plus the domain. Domain
 // is the full name (a free name arrives as <name>.hyperdrop.link).
-// AutoUpdate is the new server's automatic-update choice, which a server
-// that already has an administrator ignores, keeping the switch it has.
+// AutoUpdate and AuditLog are the new server's automatic-update and audit
+// log choices, which a server that already has an administrator ignores,
+// keeping the switches it has.
 type InstallForm struct {
 	ConnectForm
 	Domain     string
@@ -50,6 +51,7 @@ type InstallForm struct {
 	AdminUser  string
 	ResetAdmin bool
 	AutoUpdate bool
+	AuditLog   bool
 }
 
 // Event is one progress line of a run: step, phase, output, done,

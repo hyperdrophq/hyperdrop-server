@@ -52,7 +52,8 @@ type Deps struct {
 	// status file, SharesDir the folder holding the shared-folder links the
 	// data folder is reached through, ProcRoot the process table and
 	// ServerBinary the program a running server executes (and the one the
-	// worker and the admin rescue's subcommands run).
+	// worker, the admin rescue's subcommands and the audit log's switch
+	// run).
 	ConfPath, StatusPath, SharesDir, ProcRoot, ServerBinary string
 	// VarDir is the package's var directory, which holds the worker's lock,
 	// its job, last-change.json, address-request and the admin rescue's

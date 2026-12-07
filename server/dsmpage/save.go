@@ -62,17 +62,20 @@ const (
 	timeoutText           = "HyperDrop did not start in 60 seconds."
 	interruptedText       = "The change was interrupted. Check the settings and save again."
 	workerText            = "HyperDrop could not start applying the change."
+	auditText             = "HyperDrop could not change the audit log, so nothing was changed."
 )
 
 // SettingsRequest is the body of POST /api/settings: the address (Kind
-// "free" with the name before .hyperdrop.link, or "domain"), both ports and
-// the proxy list ("" for no proxy).
+// "free" with the name before .hyperdrop.link, or "domain"), both ports, the
+// proxy list ("" for no proxy) and the audit log's switch (absent: left as
+// it is, which the page sends when it could not read the switch).
 type SettingsRequest struct {
 	Kind      string `json:"kind"`
 	Address   string `json:"address"`
 	HTTPPort  int    `json:"httpPort"`
 	HTTPSPort int    `json:"httpsPort"`
 	Proxy     string `json:"proxy"`
+	AuditLog  *bool  `json:"auditLog,omitempty"`
 }
 
 // LastChange is last-change.json: the state of the last Save or admin

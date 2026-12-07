@@ -253,7 +253,8 @@ func (p *page) admins(dir string) ([]Admin, error) {
 }
 
 // runServer runs the server binary with args against the data folder dir
-// and answers its output. Its environment is PATH, HYPERDROP_DATA and env,
+// and answers its output: how the page reaches the volume, for the admin
+// rescue and the audit log's switch alike. Its environment is PATH, HYPERDROP_DATA and env,
 // its standard input /dev/null, and it has subcommandLimit to finish. A
 // failure's error is the first line of what it wrote to standard error,
 // with every occurrence of secret hidden before the line is cut out.

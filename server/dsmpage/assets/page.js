@@ -134,6 +134,7 @@ function messageNode(m, proxyInput) {
 }
 
 const FINISH_MOVE = 'Finish the move first: start HyperDrop on the Storage tab.';
+const AUDIT_LOG_TEXT = "The audit log records who opens each share, including visitors' IP addresses.";
 const HELP = 'https://gethyperdrop.com/docs/synology/#';
 const POLL_MS = 3000;
 let pollTimer = 0;
@@ -224,6 +225,21 @@ function renderSettings(state) {
   if (state.lastChange) panel.append(changeNode(state.lastChange));
   for (const m of state.messages) panel.append(messageNode(m, proxy.input));
 
+  // The audit log's switch, drawn only when the page could read it. Save and
+  // restart is the confirmation: nothing asks first.
+  let audit = null;
+  if (typeof state.auditLog === 'boolean') {
+    audit = el('input');
+    audit.type = 'checkbox';
+    audit.id = 'f-audit-log';
+    audit.checked = state.auditLog;
+    const auditLabel = el('label', '', 'Audit log');
+    auditLabel.htmlFor = audit.id;
+    const auditRow = row(el('span', 'k'), audit, auditLabel);
+    auditRow.classList.add('check');
+    panel.append(auditRow, el('div', 'hint', AUDIT_LOG_TEXT));
+  }
+
   // A waiting address change fills the fields, so saving other settings
   // sends it again and keeps it waiting.
   panel.append(el('h4', '', 'Address'));
@@ -266,14 +282,16 @@ function renderSettings(state) {
   save.addEventListener('click', async () => {
     refused.hidden = true;
     save.disabled = true;
+    const body = {
+      kind: address.kind(),
+      address: address.input.value.trim(),
+      httpPort: port(http.input),
+      httpsPort: port(https.input),
+      proxy: proxy.input.value.trim(),
+    };
+    if (audit) body.auditLog = audit.checked;
     try {
-      await api('POST', '/api/settings', {
-        kind: address.kind(),
-        address: address.input.value.trim(),
-        httpPort: port(http.input),
-        httpsPort: port(https.input),
-        proxy: proxy.input.value.trim(),
-      });
+      await api('POST', '/api/settings', body);
     } catch (e) {
       refused.textContent = e.message;
       refused.hidden = false;

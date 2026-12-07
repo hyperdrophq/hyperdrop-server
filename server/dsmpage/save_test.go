@@ -36,12 +36,13 @@ type startOutcome struct {
 
 // fakeService stands in for start-stop-status and the server it starts.
 type fakeService struct {
-	t      *testing.T
-	clk    *fakeClock
-	r      *stateRig
-	starts []startOutcome
-	onStop func()
-	stops  []error // what each Stop answers, nil once used up
+	t       *testing.T
+	clk     *fakeClock
+	r       *stateRig
+	starts  []startOutcome
+	onStop  func()
+	onStart func()
+	stops   []error // what each Stop answers, nil once used up
 
 	calls   []string
 	confs   []string // the conf each Start found
@@ -67,6 +68,9 @@ func (f *fakeService) Stop() error {
 
 func (f *fakeService) Start() error {
 	f.calls = append(f.calls, "start")
+	if f.onStart != nil {
+		f.onStart()
+	}
 	b, _ := os.ReadFile(f.r.deps.ConfPath)
 	f.confs = append(f.confs, string(b))
 	o := startOutcome{runs: true, healthy: true}

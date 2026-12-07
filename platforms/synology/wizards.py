@@ -35,9 +35,13 @@ PLACEHOLDERS = {
     "wizard_http_port": "%HD_HTTP%",
     "wizard_https_port": "%HD_HTTPS%",
     "wizard_trusted_proxies": "%HD_PROXY%",
+    "wizard_audit_log": "%HD_AUDIT%",
 }
 # Placeholders that stand for a JSON boolean, so they lose their quotes.
-BARE = ("%HD_FREE%", "%HD_DOMAIN%", "%HD_PWBLANK%")
+BARE = ("%HD_FREE%", "%HD_DOMAIN%", "%HD_PWBLANK%", "%HD_AUDIT%")
+# The keys only a first install asks: the first administrator and the audit
+# log, which the server reads only when it creates that administrator.
+INSTALL_ONLY = ("wizard_admin_user", "wizard_admin_password", "wizard_audit_log")
 
 UNINSTALL_DSM7 = (
     "Shares, users and certificates are kept by default, so reinstalling brings "
@@ -114,7 +118,7 @@ def template(dsm, upgrade):
             keys = [s["key"] for s in item["subitems"]]
             if dsm == "6" and "wizard_shared_folder" in keys:
                 continue
-            if upgrade and ("wizard_admin_user" in keys or "wizard_admin_password" in keys):
+            if upgrade and any(k in keys for k in INSTALL_ONLY):
                 continue
             keep.append(item)
         if upgrade:
@@ -276,11 +280,19 @@ fi
 __FOLDERANSWER__[ -z "${wizard_http_port:-}" ] || http=$wizard_http_port
 [ -z "${wizard_https_port:-}" ] || https=$wizard_https_port
 [ -z "${wizard_trusted_proxies+set}" ] || proxy=$wizard_trusted_proxies
+# The audit log's box: only a first install shows it, ticked when the
+# caller answered it on (scripts/common's validate_answers takes the same
+# spellings).
+audit=false
+case "${wizard_audit_log:-}" in
+true | 1 | on) audit=true ;;
+esac
 
 sed \
     -e "s|%HD_FREE%|$free|g" \
     -e "s|%HD_DOMAIN%|$domain|g" \
     -e "s|%HD_PWBLANK%|$pwblank|g" \
+    -e "s|%HD_AUDIT%|$audit|g" \
     -e "s|%HD_ADMIN%|$(fill "$admin")|g" \
     -e "s|%HD_ADDRESS%|$(fill "$address")|g" \
     -e "s|%HD_FOLDER%|$(fill "$folder")|g" \

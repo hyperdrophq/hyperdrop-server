@@ -27,6 +27,10 @@
 #                             each release on its own; empty (or 0, off, false)
 #                             leaves that off. The server records it only when
 #                             it creates the volume's first administrator.
+#   HYPERDROP_AUDIT_LOG    optional: 1 (or on, true) makes a NEW server keep an
+#                             audit log; empty (or 0, off, false) leaves it off.
+#                             The server records it only when it creates the
+#                             volume's first administrator.
 #   HYPERDROP_RESET_DOMAIN  with HYPERDROP_RESET_ADMIN=1, forget the domain and free
 #                             name the volume stored so HYPERDROP_DOMAIN applies again
 #   HYPERDROP_BIN_SHA256  optional: sha256 of the uploaded .gz; verified
@@ -992,7 +996,7 @@ EOF
 nl='
 '
 cr=$(printf '\r')
-for setting in "${HYPERDROP_ADMIN_USER:-}" "${HYPERDROP_AUTO_UPDATE:-}" "${HYPERDROP_IP:-}" \
+for setting in "${HYPERDROP_ADMIN_USER:-}" "${HYPERDROP_AUTO_UPDATE:-}" "${HYPERDROP_AUDIT_LOG:-}" "${HYPERDROP_IP:-}" \
     "${HYPERDROP_DOMAIN:-}" "${HYPERDROP_DDNS_NAME:-}" "${HYPERDROP_BEHIND_NAT:-}" \
     "${HYPERDROP_ALLOW_PRIVATE:-}" "${HYPERDROP_ACME_EMAIL:-}" "${HYPERDROP_ACME_CA:-}"; do
     case "$setting" in
@@ -1089,6 +1093,11 @@ case "${HYPERDROP_AUTO_UPDATE:-}" in
 "" | 0 | off | false) HYPERDROP_AUTO_UPDATE= ;;
 1 | on | true) HYPERDROP_AUTO_UPDATE=1 ;;
 *) fail "HYPERDROP_AUTO_UPDATE is \"$HYPERDROP_AUTO_UPDATE\": use 1 to turn automatic updates on, or leave it empty" ;;
+esac
+case "${HYPERDROP_AUDIT_LOG:-}" in
+"" | 0 | off | false) HYPERDROP_AUDIT_LOG= ;;
+1 | on | true) HYPERDROP_AUDIT_LOG=1 ;;
+*) fail "HYPERDROP_AUDIT_LOG is \"$HYPERDROP_AUDIT_LOG\": use 1 to turn the audit log on, or leave it empty" ;;
 esac
 
 # systemd is the one host dependency. Say so plainly rather than half
@@ -1251,6 +1260,7 @@ HYPERDROP_DATA=$DATA_DIR
 HYPERDROP_ADMIN_PASSWORD_FILE=$SEED
 HYPERDROP_ADMIN_USER=${HYPERDROP_ADMIN_USER:-}
 HYPERDROP_AUTO_UPDATE=${HYPERDROP_AUTO_UPDATE:-}
+HYPERDROP_AUDIT_LOG=${HYPERDROP_AUDIT_LOG:-}
 HYPERDROP_IP=${HYPERDROP_IP:-}
 HYPERDROP_DOMAIN=${HYPERDROP_DOMAIN:-}
 HYPERDROP_DDNS_NAME=${HYPERDROP_DDNS_NAME:-}

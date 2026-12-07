@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"hyperdrop/core/agents"
+	"hyperdrop/core/judge"
 	"hyperdrop/servermanagement/servers"
 )
 
@@ -141,6 +142,8 @@ type run struct {
 	// autoUpdate is the "Install server updates automatically" toggle,
 	// "on" or "" (the default).
 	autoUpdate string
+	// auditLog is the audit log toggle, "on" or "" (the default).
+	auditLog string
 
 	// install
 	form       InstallForm
@@ -819,6 +822,9 @@ func (f *Flow) readDomain(v map[string]string) {
 	if a, ok := v["autoUpdate"]; ok {
 		f.autoUpdate = a
 	}
+	if a, ok := v["auditLog"]; ok {
+		f.auditLog = a
+	}
 }
 
 // domainOnly validates the custom domain field alone.
@@ -847,6 +853,7 @@ func (f *Flow) installForm() (InstallForm, bool) {
 	}
 	form.AdminUser = user
 	form.AutoUpdate = f.autoUpdate == "on"
+	form.AuditLog = f.auditLog == "on"
 	if f.domainKind == "free" {
 		name := NormalizeName(f.nameTyped)
 		if !LooksLikeAName(name) {
@@ -922,6 +929,15 @@ func (f *Flow) confirmUpdates() string {
 		return "On: the server installs each new signed HyperDrop release on its own."
 	}
 	return "Off: an administrator installs each update from HyperDrop."
+}
+
+// confirmAuditLog is the confirm step's line on the new server's audit log
+// choice.
+func (f *Flow) confirmAuditLog() string {
+	if form, _ := f.installFormQuiet(); form.AuditLog {
+		return "On"
+	}
+	return "Off"
 }
 
 // installFormQuiet is installForm without touching the field errors, for
@@ -1140,13 +1156,15 @@ func (f *Flow) render() Screen {
 			{ID: "adminUser", Kind: KindText, Label: "Administrator username", Value: f.adminTyped, Error: f.errs["adminUser"],
 				Help: "The first account on the server. You sign in with it in the app."},
 			{ID: "autoUpdate", Kind: KindToggle, Label: AutoUpdateLabel, Value: f.autoUpdate, Help: AutoUpdateHelp},
+			{ID: "auditLog", Kind: KindToggle, Label: judge.AuditTitle, Value: f.auditLog, Help: judge.AuditConfirm},
 		}...)
 		s.Actions = []Action{{ID: "back", Label: "Back"}, {ID: "check-name", Label: "Check availability", Enter: true},
 			{ID: "install", Label: "Continue", Primary: true}}
 	case "confirm":
 		s.Title = "Ready to install"
 		s.Fields = []Field{{ID: "summary", Kind: KindNote, Label: "", Value: f.confirmText()},
-			{ID: "updates", Kind: KindNote, Label: "Automatic server updates", Value: f.confirmUpdates()}}
+			{ID: "updates", Kind: KindNote, Label: "Automatic server updates", Value: f.confirmUpdates()},
+			{ID: "auditLog", Kind: KindNote, Label: judge.AuditTitle, Value: f.confirmAuditLog()}}
 		s.Actions = []Action{{ID: "back", Label: "Back"}, {ID: "install-now", Label: "Install now", Primary: true}}
 	case "install":
 		s.Title = "Install"

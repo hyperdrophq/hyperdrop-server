@@ -472,6 +472,15 @@ func TestNoToolTakesOrNamesASecret(t *testing.T) {
 		if tool.Name == "install_server" && slices.Contains(properties(tool.InputSchema), "reset_admin") {
 			t.Error("install_server takes reset_admin: only the person chooses a new admin password")
 		}
+		// The audit log is turned on only by the person: at install in
+		// Server Management's form or command line, never by an agent.
+		if tool.Name == "install_server" {
+			for _, p := range properties(tool.InputSchema) {
+				if strings.Contains(strings.ToLower(p), "audit") {
+					t.Errorf("install_server takes %q", p)
+				}
+			}
+		}
 		// An account rescue's new password is typed in the window, and the
 		// window alone confirms the rescue: its tool takes only the login
 		// and what it proposes.
