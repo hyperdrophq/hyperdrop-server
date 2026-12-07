@@ -1841,7 +1841,8 @@ retention and exports), `directory` (a company login's directory moving its memb
   a card's video is an entry like any other read.
 - **Only four actions record a refusal**, each bounded (by the lockouts, or for a full inbox once a
   minute) so a stranger cannot flood the log: `sign-in-refused`, `step-up-refused`, `password-wrong` and an `inbox-upload` refused as
-  `receive-full`. A 404 or a missing permission is not recorded.
+  `receive-full`. A right password for an account that is suspended, expired or has its sign-in off is
+  `sign-in-refused` `no-access` with the reason `suspended` or `signed-off`, as a company sign-in records it. A 404 or a missing permission is not recorded.
 - **No secret reaches an entry**: no password, code, token, cookie value, file-link key, ticket,
   query string or request body.
 - **Nothing waits on the file**: entries queue in memory (4,096 or 4 MiB of security, administration and

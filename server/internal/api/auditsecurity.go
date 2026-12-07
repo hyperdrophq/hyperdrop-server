@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"time"
 
@@ -215,6 +216,17 @@ func (h *handler) auditLoginRefused(r *http.Request, account string, err error) 
 	}
 	reason, _ := rf.extra["reason"].(string)
 	h.auditSignInRefused(r, account, rf.code, reason)
+}
+
+// auditAccountRefused records a password sign-in refused by the state of
+// account, whose password matched: suspended or expired (ErrInactive), or
+// its sign-in off (ErrSignInOff), as the same no-access refusal a company
+// sign-in records. Any other error is not recorded here.
+func (h *handler) auditAccountRefused(r *http.Request, account string, err error) {
+	if !errors.Is(err, metadb.ErrInactive) && !errors.Is(err, metadb.ErrSignInOff) {
+		return
+	}
+	h.auditLoginRefused(r, account, mintRefusal(err))
 }
 
 // signingIn reports whether the start st is a sign-in: a browser's or an

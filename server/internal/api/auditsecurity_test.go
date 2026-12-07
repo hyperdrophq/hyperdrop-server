@@ -297,6 +297,32 @@ var securityRows = []auditRow{
 		Want: []entryWant{signInRefused("alice", "totp-invalid", "")},
 	},
 	{
+		Name: "a password sign-in to a suspended account",
+		Setup: func(t *testing.T, x *rowFix) {
+			off := true
+			if _, err := x.f.db.UpdateUser("alice", metadb.Settings{Disabled: &off}); err != nil {
+				t.Fatal(err)
+			}
+		},
+		Do: func(t *testing.T, x *rowFix) {
+			must(t, "login", x.app(t, "POST", "/api/auth/login", "", aliceLogin("alice-pw", "", "Mac"), ""), 403)
+		},
+		Want: []entryWant{signInRefused("alice", "no-access", "suspended")},
+	},
+	{
+		// Turning sign-in off replaces the password, so only a password set
+		// while the column is ignored (a server rolled back to a release
+		// that does not read it) meets the mint's refusal.
+		Name: "a password sign-in to an account whose sign-in is off",
+		Setup: func(t *testing.T, x *rowFix) {
+			execRaw(t, x.f.dir, `UPDATE users SET sign_in_off_at = ? WHERE username = 'alice'`, time.Now().UnixNano())
+		},
+		Do: func(t *testing.T, x *rowFix) {
+			must(t, "login", x.app(t, "POST", "/api/auth/login", "", aliceLogin("alice-pw", "", "Mac"), ""), 409)
+		},
+		Want: []entryWant{signInRefused("alice", "no-access", "signed-off")},
+	},
+	{
 		Name: "a locked-out address: one entry for the block, none for the next five tries",
 		Setup: func(t *testing.T, x *rowFix) {
 			x.vals["addr"] = x.addr()

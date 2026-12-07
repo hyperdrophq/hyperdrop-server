@@ -168,7 +168,9 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 // that credential, or writes the refusal itself and reports false. Every
 // refusal of a guess is recorded as sign-in-refused (a missing code, which
 // guesses nothing, is not), and a lockout's once per block
-// (auditSignInLockedOut); the caller records the sign-in.
+// (auditSignInLockedOut); a right password the account's state refuses is
+// recorded as the company login records it (auditAccountRefused); the
+// caller records the sign-in.
 func (h *handler) signIn(w http.ResponseWriter, r *http.Request, att *pwAttempt, username, password, lane string,
 	lockedOut func(http.ResponseWriter, time.Time, time.Time), mint func(u metadb.User) (string, error)) (metadb.User, string, bool) {
 	if username == "" || password == "" {
@@ -197,6 +199,7 @@ func (h *handler) signIn(w http.ResponseWriter, r *http.Request, att *pwAttempt,
 		return metadb.User{}, "", false
 	case err != nil:
 		writeAuthenticateError(w, r, err)
+		h.auditAccountRefused(r, h.accountNamed(username), err)
 		return metadb.User{}, "", false
 	}
 	h.signInMeter.spend(u.Username)
@@ -224,6 +227,7 @@ func (h *handler) signIn(w http.ResponseWriter, r *http.Request, att *pwAttempt,
 		if errors.Is(err, metadb.ErrTOTPInvalid) {
 			h.auditSignInRefused(r, u.Username, "totp-invalid", "")
 		}
+		h.auditAccountRefused(r, u.Username, err)
 		return metadb.User{}, "", false
 	}
 	// Cleared only once the WHOLE sign-in succeeded. Clearing it on the
