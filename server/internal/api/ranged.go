@@ -144,7 +144,7 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p uploadP
 		// Whether the first commit created the path is not known here, so a
 		// grantee's replace that still runs is held to a path that held a
 		// committed file (Edit).
-		entry, err := h.applyReplaces(p.id, p.rel, replaces, p.replaceAll, f, p.acc.commitRights(), false)
+		entry, err := h.applyReplaces(r, p.share, p.id, p.rel, replaces, p.replaceAll, f, p.acc.commitRights(), false)
 		if err != nil {
 			p.refuse(w, err)
 			return
@@ -174,7 +174,7 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p uploadP
 			return
 		}
 		h.noteGranteeEvent(p.acc, p.id, metadb.ShareEventUpload, entry.Path)
-		entry, err = h.applyReplaces(p.id, p.rel, p.replaces, p.replaceAll, entry, p.acc.commitRights(), created)
+		entry, err = h.applyReplaces(r, p.share, p.id, p.rel, p.replaces, p.replaceAll, entry, p.acc.commitRights(), created)
 		if err != nil {
 			p.refuse(w, err)
 			return

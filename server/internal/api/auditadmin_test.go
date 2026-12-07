@@ -646,6 +646,13 @@ func putFile(t *testing.T, x *rowFix, id, rel, content, session string) {
 	}
 }
 
+// putReplacing uploads content to rel in the share id as alice with the
+// replace query query (replaces=<path> or replaceAll=1).
+func putReplacing(t *testing.T, x *rowFix, id, rel, query, content string) {
+	t.Helper()
+	putFile(t, x, id, rel+"?"+query, content, "replace-"+rel)
+}
+
 // reportShare is alice's share Report holding a.txt, its id in vals["id"].
 func reportShare(t *testing.T, x *rowFix) {
 	t.Helper()
@@ -845,6 +852,49 @@ var shareRows = []auditRow{
 		Setup: reportShare,
 		Do:    func(t *testing.T, x *rowFix) { putFile(t, x, x.vals["id"], "a.txt", "alpha two", "session-b") },
 		Want:  []entryWant{aliceChanged(auditlog.ActFileReplaced, "Report", "a.txt", nil)},
+	},
+	{
+		Name:  "a replace-all upload: every other file removed",
+		Group: auditlog.GroupShare,
+		Setup: func(t *testing.T, x *rowFix) {
+			reportShare(t, x)
+			putFile(t, x, x.vals["id"], "b.txt", "bravo", "session-b")
+		},
+		Do: func(t *testing.T, x *rowFix) { putReplacing(t, x, x.vals["id"], "c.txt", "replaceAll=1", "charlie") },
+		Want: []entryWant{
+			aliceChanged(auditlog.ActFileRemoved, "Report", "a.txt", nil),
+			aliceChanged(auditlog.ActFileRemoved, "Report", "b.txt", nil),
+			aliceChanged(auditlog.ActFileReplaced, "Report", "c.txt", nil),
+		},
+	},
+	{
+		Name:  "a replace-all upload over a share named for its one file: the share renamed",
+		Group: auditlog.GroupShare,
+		Setup: func(t *testing.T, x *rowFix) {
+			rowShare(t, x, "id", "a.txt", "")
+			putFile(t, x, x.vals["id"], "a.txt", "alpha", "session-a")
+		},
+		Do: func(t *testing.T, x *rowFix) { putReplacing(t, x, x.vals["id"], "b.txt", "replaceAll=1", "bravo") },
+		Want: []entryWant{
+			aliceChanged(auditlog.ActFileRemoved, "a.txt", "a.txt", nil),
+			aliceChanged(auditlog.ActShareRenamed, "a.txt", "", field("name", "a.txt", "b.txt")),
+			aliceChanged(auditlog.ActFileReplaced, "a.txt", "b.txt", nil),
+		},
+	},
+	{
+		Name:  "a replaces upload at another path: the old path removed",
+		Group: auditlog.GroupShare,
+		Setup: func(t *testing.T, x *rowFix) {
+			reportShare(t, x)
+			putFile(t, x, x.vals["id"], "b.txt", "bravo", "session-b")
+		},
+		Do: func(t *testing.T, x *rowFix) {
+			putReplacing(t, x, x.vals["id"], "a2.txt", "replaces=a.txt", "alpha two")
+		},
+		Want: []entryWant{
+			aliceChanged(auditlog.ActFileRemoved, "Report", "a.txt", nil),
+			aliceChanged(auditlog.ActFileReplaced, "Report", "a2.txt", nil),
+		},
 	},
 	{
 		Name:  "a text share's text replaced",
