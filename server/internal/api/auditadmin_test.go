@@ -1394,3 +1394,41 @@ func TestSourceEntries(t *testing.T) {
 			Detail: field("source", "photo/2024", "")},
 	})
 }
+
+// Hiding and showing an entry of a linked share's source are entries of the
+// owner's, each naming the path, and a hide or show that changes nothing
+// writes none.
+func TestLinkedFilterEntries(t *testing.T) {
+	t.Parallel()
+	vol := seedLinkedVolume(t)
+	roots, err := linked.NewRoots(nil, []string{vol}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := testBackendWithRoots(t, roots)
+	hd := newHandler(b, "2.0.0", testDomain(t), nil, Deployment{})
+	h := hd.routes()
+	var got []auditlog.Entry
+	hd.auditAppended = func(e auditlog.Entry) { got = append(got, e) }
+	auditOn(t, hd)
+	id := linkedShare(t, b, "photo/2024")
+	patch := func(body string) {
+		t.Helper()
+		got = nil
+		if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, body); rec.Code != 200 {
+			t.Fatalf("%s = %d %s", body, rec.Code, rec.Body)
+		}
+	}
+	patch(`{"linked":{"photo/2024":{"hide":["a.jpg"]}}}`)
+	wantEntries(t, auditlog.GroupShare, got, []entryWant{
+		{Kind: auditlog.KindUser, Actor: metadb.DefaultAdminName, Action: auditlog.ActLinkedHidden, Result: "ok", Share: "trip",
+			Detail: field("path", "", "photo/2024/a.jpg")},
+	})
+	patch(`{"linked":{"photo/2024":{"hide":["a.jpg"]}}}`)
+	wantEntries(t, auditlog.GroupShare, got, nil)
+	patch(`{"linked":{"photo/2024":{"show":["a.jpg","b.jpg"]}}}`)
+	wantEntries(t, auditlog.GroupShare, got, []entryWant{
+		{Kind: auditlog.KindUser, Actor: metadb.DefaultAdminName, Action: auditlog.ActLinkedShown, Result: "ok", Share: "trip",
+			Detail: field("path", "photo/2024/a.jpg", "")},
+	})
+}

@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -591,6 +592,50 @@ func (h *handler) auditSources(r *http.Request, v shareView, before, after []str
 	for _, p := range before {
 		if !slices.Contains(after, p) {
 			h.auditShare(r, auditlog.ActSourceRemoved, v, auditlog.FieldChanged{Field: "source", Old: p})
+		}
+	}
+}
+
+// auditHidden is the paths each source of the share id hides before the
+// edits filters apply, read only when the log is on and the edits hide or
+// show something (nil otherwise).
+func (h *handler) auditHidden(id string, filters []metadb.FilterEdit) map[string][]string {
+	if !h.auditLog.On() {
+		return nil
+	}
+	named := slices.ContainsFunc(filters, func(e metadb.FilterEdit) bool { return len(e.Hide)+len(e.Show) > 0 })
+	if !named {
+		return nil
+	}
+	held, err := h.db.Filters(id)
+	if err != nil {
+		return nil
+	}
+	out := make(map[string][]string, len(held))
+	for source, f := range held {
+		out[source] = f.Hidden
+	}
+	return out
+}
+
+// auditLinkedFilters records each path the edits filters hid that the share
+// v did not hide before (hidden, by source) as linked-hidden, and each they
+// showed that it did hide as linked-shown. The path is the source's with the
+// entry's relative path.
+func (h *handler) auditLinkedFilters(r *http.Request, v shareView, filters []metadb.FilterEdit, hidden map[string][]string) {
+	if !h.auditLog.On() || hidden == nil {
+		return
+	}
+	for _, e := range filters {
+		for _, rel := range e.Hide {
+			if !slices.Contains(hidden[e.Source], rel) {
+				h.auditShare(r, auditlog.ActLinkedHidden, v, auditlog.FieldChanged{Field: "path", New: path.Join(e.Source, rel)})
+			}
+		}
+		for _, rel := range e.Show {
+			if slices.Contains(hidden[e.Source], rel) {
+				h.auditShare(r, auditlog.ActLinkedShown, v, auditlog.FieldChanged{Field: "path", Old: path.Join(e.Source, rel)})
+			}
 		}
 	}
 }

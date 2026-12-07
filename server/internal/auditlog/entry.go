@@ -163,6 +163,10 @@ const (
 	ActShareDuplicated = "share-duplicated"
 	ActSourceAdded     = "source-added"
 	ActSourceRemoved   = "source-removed"
+	// ActLinkedHidden and ActLinkedShown are an entry of a linked share's
+	// source hidden from the share, or shown again; Detail names the path.
+	ActLinkedHidden = "linked-hidden"
+	ActLinkedShown  = "linked-shown"
 )
 
 // Access: bytes of a share that left the server, and a share's password
@@ -211,7 +215,7 @@ var groupActions = map[string][]string{
 		ActPasswordCleared, ActExpirySet, ActOpensChanged, ActFileAdded, ActFileReplaced, ActFileRemoved,
 		ActFileMoved, ActOwnerChanged, ActGrantAdded, ActGrantChanged, ActGrantRemoved,
 		ActFileLinkMinted, ActFileLinkRevoked, ActInboxCreated, ActInboxClosed, ActInboxReopened,
-		ActShareDuplicated, ActSourceAdded, ActSourceRemoved,
+		ActShareDuplicated, ActSourceAdded, ActSourceRemoved, ActLinkedHidden, ActLinkedShown,
 	},
 	GroupAccess: {
 		ActShareOpened, ActFileViewed, ActFileDownloaded, ActZipDownloaded, ActPasswordPassed,

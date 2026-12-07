@@ -108,6 +108,8 @@ var everyAction = map[string]string{
 	"ActShareDuplicated": ActShareDuplicated,
 	"ActSourceAdded":     ActSourceAdded,
 	"ActSourceRemoved":   ActSourceRemoved,
+	"ActLinkedHidden":    ActLinkedHidden,
+	"ActLinkedShown":     ActLinkedShown,
 
 	"ActShareOpened":    ActShareOpened,
 	"ActFileViewed":     ActFileViewed,

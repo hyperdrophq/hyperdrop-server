@@ -419,9 +419,18 @@ func runAutoUpdate(dataDir string, args []string) int {
 	}
 	defer db.Close()
 	if set {
+		was, err := selfupdate.AutoIn(db)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "auto-update: %v\n", err)
+			return 1
+		}
 		if err := selfupdate.Switch(db, on); err != nil {
 			fmt.Fprintf(os.Stderr, "auto-update: %v\n", err)
 			return 1
+		}
+		if was != on {
+			operatorAudit(dataDir, db, auditlog.ActSettingChanged, "",
+				auditlog.SettingChanged{Field: "autoUpdate", Old: strconv.FormatBool(was), New: strconv.FormatBool(on)})
 		}
 	}
 	on, err := selfupdate.AutoIn(db)

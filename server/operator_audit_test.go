@@ -50,6 +50,10 @@ func operatorRuns(t *testing.T) []operatorRun {
 			exit, _, _ := companyLogin(t, dir, "unlock", unlockCode(t, priv, "demo.example.com"))
 			return exit
 		}, op(auditlog.ActLoginUnlocked, "", nil)},
+		{"auto-update off", func(t *testing.T, dir string) int {
+			defer officialBuild(t)()
+			return runAutoUpdate(dir, []string{"off"})
+		}, op(auditlog.ActSettingChanged, "", auditlog.SettingChanged{Field: "autoUpdate", Old: "true", New: "false"})},
 		{"company-login lock", func(t *testing.T, dir string) int {
 			exit, _, _ := companyLogin(t, dir, "lock")
 			return exit
@@ -143,5 +147,29 @@ func TestAnOperatorCommandIsRecorded(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+// officialBuild makes the build an official one until the function it
+// returns runs.
+func officialBuild(t *testing.T) func() {
+	t.Helper()
+	was := official
+	official = "true"
+	return func() { official = was }
+}
+
+// Turning automatic updates to the state they are in changes nothing, so it
+// is no entry.
+func TestAutoUpdateToTheSameStateIsNotRecorded(t *testing.T) {
+	defer officialBuild(t)()
+	dir := operatorVolume(t, true, true)
+	exit := -1
+	captureOutput(t, func() { exit = runAutoUpdate(dir, []string{"on"}) })
+	if exit != 0 {
+		t.Fatalf("exit %d", exit)
+	}
+	if got := auditEntriesIn(t, dir); len(got) != 0 {
+		t.Fatalf("entries = %+v", got)
 	}
 }

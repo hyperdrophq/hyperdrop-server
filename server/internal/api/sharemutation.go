@@ -166,6 +166,7 @@ func (h *handler) applyEdit(r *http.Request, v shareView, u metadb.User, req sha
 			return shareView{}, err
 		}
 	}
+	hiddenBefore := h.auditHidden(v.ID, plan.filters)
 	// Sources first, so a source added in the same request is one the
 	// filters below can name.
 	if req.Sources != nil {
@@ -193,6 +194,7 @@ func (h *handler) applyEdit(r *http.Request, v shareView, u metadb.User, req sha
 	after, err := h.view(v.ID)
 	if err == nil {
 		h.auditShareEdit(r, v, after, actions, req.Listing != nil || req.Media != nil || req.Entry != nil)
+		h.auditLinkedFilters(r, after, plan.filters, hiddenBefore)
 	}
 	return after, err
 }

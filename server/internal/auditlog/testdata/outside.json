@@ -2111,6 +2111,56 @@
       "outside": false
     },
     {
+      "action": "linked-hidden",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "linked-hidden",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "linked-hidden",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "linked-hidden",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "linked-hidden",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "linked-shown",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "linked-shown",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "linked-shown",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "linked-shown",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "linked-shown",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
       "action": "share-opened",
       "actorKind": "user",
       "outside": false
