@@ -122,3 +122,29 @@ func TestAKeycloakLoginWithoutAClaimAdmitsNobody(t *testing.T) {
 		}
 	}
 }
+
+// A required claim stored with no value admits nobody, whatever the token
+// carries under that claim: the empty string, a list holding it, or nothing.
+func TestARequiredClaimWithNoValueAdmitsNobody(t *testing.T) {
+	for _, kind := range []string{"oidc", "authentik", "keycloak"} {
+		c := Config{Kind: kind, Issuer: "https://sso.acme.test/realms/acme", RequiredClaim: "groups"}
+		for _, claims := range []map[string]any{
+			{"sub": "s", "groups": ""},
+			{"sub": "s", "groups": []any{""}},
+			{"sub": "s", "groups": []any{"hyperdrop-users", ""}},
+			{"sub": "s"},
+		} {
+			if _, res := admit(kind, c, claims); res != login.ResultOtherTenant {
+				t.Errorf("%s, groups required with no value, token %v: %v, want ResultOtherTenant", kind, claims, res)
+			}
+		}
+	}
+	// Keycloak with neither a claim nor a value admits nobody either, a token
+	// carrying the empty claim name with an empty value included.
+	c := Config{Kind: "keycloak", Issuer: "https://sso.acme.test/realms/acme"}
+	for _, claims := range []map[string]any{{"sub": "s", "": ""}, {"sub": "s", "": []any{""}}} {
+		if _, res := admit("keycloak", c, claims); res != login.ResultOtherTenant {
+			t.Errorf("keycloak, no claim and no value, token %v: %v, want ResultOtherTenant", claims, res)
+		}
+	}
+}

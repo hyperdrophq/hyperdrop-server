@@ -96,8 +96,11 @@ func isZero(v any) bool {
 }
 
 // hasValue reports whether claim is the string want or a list holding it; other list members are
-// ignored.
+// ignored. An empty want matches nothing, so a required claim stored without a value admits nobody.
 func hasValue(claim any, want string) bool {
+	if want == "" {
+		return false
+	}
 	switch v := claim.(type) {
 	case string:
 		return same(v, want)
