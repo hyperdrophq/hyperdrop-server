@@ -1,3 +1,5 @@
+//go:build unix
+
 package dsmpage
 
 // Admin rescue, for when no app can sign in as an administrator. GET

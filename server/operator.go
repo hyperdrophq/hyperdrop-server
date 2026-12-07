@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"time"
 
-	"hyperdrop/server/dsmpage"
 	"hyperdrop/server/internal/logfile"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/selfupdate"
@@ -488,12 +487,12 @@ func operatorCommand(dataDir string, args []string) (exit int, serve bool) {
 		// The CGI behind the package's page in DSM's main menu
 		// (ui/index.cgi execs it once per request). It never opens the
 		// data volume, so it answers while the server is stopped.
-		return dsmpage.Serve(), false
+		return runDSMPage(), false
 	case "dsmpage-apply":
 		// dsmpage-apply <job>: the DSM page's Save, which the CGI starts
 		// in a session of its own because stopping, starting and
 		// watching the server outlasts the request.
-		return dsmpage.RunApply(rest), false
+		return runDSMPageApply(rest), false
 	case "version", "--version", "-version":
 		// The over-the-air update installer runs this against a STAGED
 		// binary before it replaces a working one, so "does this file

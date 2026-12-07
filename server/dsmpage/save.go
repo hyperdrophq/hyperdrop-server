@@ -1,3 +1,5 @@
+//go:build unix
+
 package dsmpage
 
 // Save and restart. POST /api/settings validates the request and hands it to

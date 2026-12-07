@@ -1,3 +1,5 @@
+//go:build unix
+
 // Package dsmpage is HyperDrop's page in DSM's main menu: a CGI program
 // (`hyperdrop-server dsmpage`, run by the package's ui/index.cgi) that DSM's
 // own web server runs once per request on DSM's origin, as the package user
