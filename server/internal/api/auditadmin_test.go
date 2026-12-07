@@ -51,8 +51,8 @@ func anyTime(d auditlog.Detail) auditlog.Detail {
 
 // useOIDC moves the row onto a loginTestFixture (an OpenID Connect issuer,
 // the seeded admin signed in on the web and elevated), its audit log as the
-// row's: on when the row's is, every entry recorded in the row's got, and
-// the row's build counter carried over.
+// row's: on when the row's is, every entry recorded in the row's got, the
+// row's build counter carried over, and its handler wrapped by x.wrap.
 func (x *rowFix) useOIDC(t *testing.T) {
 	t.Helper()
 	s := newLoginTestFixture(t)
@@ -63,6 +63,9 @@ func (x *rowFix) useOIDC(t *testing.T) {
 	s.f.hd.auditBuilt = x.f.hd.auditBuilt
 	if x.f.hd.auditLog.On() {
 		auditOn(t, s.f.hd)
+	}
+	if x.wrap != nil {
+		s.f.h = x.wrap(s.f.h)
 	}
 	x.slackFlow.f = s.f
 	x.oidc = &s

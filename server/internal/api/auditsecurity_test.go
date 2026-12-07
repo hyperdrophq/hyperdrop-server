@@ -56,6 +56,9 @@ type rowFix struct {
 	vals  map[string]string
 	// oidc is the fixture useOIDC moved the row onto, nil until then.
 	oidc *loginTestFixture
+	// wrap, when set, wraps the handler of the fixture useOIDC moves the
+	// row onto, as the test wrapped the row's own.
+	wrap func(http.Handler) http.Handler
 }
 
 // newRowFix builds rowFix with its audit log on when on.
