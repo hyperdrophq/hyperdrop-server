@@ -664,3 +664,43 @@ func FuzzAuditQuery(f *testing.F) {
 		}
 	})
 }
+
+// A HEAD of the export is refused before its ticket is looked up: the
+// ticket stays live, nothing streams and no audit-exported is written.
+func TestAuditExportRefusesHead(t *testing.T) {
+	f := newWebFixture(t, true)
+	seedAuditFile(t, f.dir, seededAudit())
+	auditOn(t, f.hd)
+	session := elevatedAdmin(t, f)
+	u := mintAuditTicket(t, f, session, `{"format":"csv"}`)
+	for _, q := range []struct {
+		what, target, token string
+	}{
+		{"a ticket's HEAD", u, ""},
+		{"a bearer's HEAD", "/api/audit/export?format=csv", testToken},
+		{"a HEAD with a ticket that names nothing", "/api/audit/export?t=nothing", ""},
+	} {
+		rec := doReq(t, f.h, "HEAD", q.target, q.token, "")
+		if rec.Code != http.StatusMethodNotAllowed || rec.Header().Get("Allow") != "GET" || rec.Body.Len() != 0 {
+			t.Fatalf("%s = %d Allow %q body %d bytes, want 405 Allow GET and no body", q.what, rec.Code, rec.Header().Get("Allow"), rec.Body.Len())
+		}
+	}
+	rec := f.req(t, "GET", u, "", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("the ticket after a HEAD = %d %s, want it still live", rec.Code, rec.Body)
+	}
+	var exported int
+	deadline := time.Now().Add(10 * time.Second)
+	for exported == 0 && time.Now().Before(deadline) {
+		exported = 0
+		for _, e := range f.hdEntries(t) {
+			if e.Action == auditlog.ActAuditExported {
+				exported++
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if exported != 1 {
+		t.Fatalf("%d audit-exported entries, want only the GET's", exported)
+	}
+}

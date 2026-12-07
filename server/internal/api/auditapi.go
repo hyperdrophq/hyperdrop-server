@@ -322,11 +322,19 @@ type presentedTicket struct {
 // web session the web client's switch on), and its account still an
 // administrator owing no second factor. The request then goes on as that
 // account, to export the ticket's filter and format; a ticket that fails a
-// check is dropped. A request without t passes h.adminRead.
+// check is dropped. A request without t passes h.adminRead. A HEAD is
+// refused (405, Allow: GET) before anything else is read, so it neither
+// spends nor looks up a ticket and exports nothing.
 func (h *handler) adminOrTicket(next http.HandlerFunc) http.Handler {
 	byBearer := h.adminRead(next)
 	byTicket := compressText(next)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			w.Header().Set("Allow", http.MethodGet)
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
 		q := r.URL.Query()
 		if !q.Has("t") {
 			byBearer.ServeHTTP(w, r)
