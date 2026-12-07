@@ -446,3 +446,62 @@ func TestTheListingSkipsAnEndedSignIn(t *testing.T) {
 		t.Fatalf("the listing holds %d rows, want the caller alone: %+v", len(rows), rows)
 	}
 }
+
+// A password change from a limited sign-in mints a replacement that ends
+// when the caller would have: a device token keeps its end, a kept limited
+// browser session keeps its limit and its end. An unlimited device's
+// replacement still ends never.
+func TestAPasswordChangeKeepsTheCallersEnd(t *testing.T) {
+	f := newWebFixture(t, true)
+	end := time.Now().Add(10 * 24 * time.Hour).Truncate(time.Second)
+	execRaw(t, f.dir, `UPDATE tokens SET expires_at = ? WHERE sha256 = ?`, end.UnixNano(), metadb.TokenHash(f.aliceDevice))
+	rec := doReq(t, f.h, "PATCH", "/api/me/password", f.aliceDevice, `{"password":"alice-new-password-2","currentPassword":"alice-pw"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("password change from a limited device: %d %s", rec.Code, rec.Body)
+	}
+	var out struct {
+		Token string `json:"token"`
+	}
+	unmarshal(t, rec, &out)
+	if out.Token == "" {
+		t.Fatalf("the answer carries no token: %s", rec.Body)
+	}
+	wantSameRenewAt(t, "the limited device's replacement", tokenRenewAt(t, f, out.Token), &end)
+
+	rec = doReq(t, f.h, "PATCH", "/api/me/password", out.Token, `{"password":"alice-new-password-3","currentPassword":"alice-new-password-2"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("a second change: %d %s", rec.Code, rec.Body)
+	}
+	unmarshal(t, rec, &out)
+	wantSameRenewAt(t, "the replacement's own replacement", tokenRenewAt(t, f, out.Token), &end)
+
+	open, err := f.db.MintToken("alice", "Open Mac")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = doReq(t, f.h, "PATCH", "/api/me/password", open, `{"password":"alice-new-password-4","currentPassword":"alice-new-password-3"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("password change from an unlimited device: %d %s", rec.Code, rec.Body)
+	}
+	unmarshal(t, rec, &out)
+	wantSameRenewAt(t, "the unlimited device's replacement", tokenRenewAt(t, f, out.Token), nil)
+
+	rec = f.req(t, "POST", "/api/web/session", "", `{"username":"alice","password":"alice-new-password-4","keep":true}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("web sign-in: %d %s", rec.Code, rec.Body)
+	}
+	session := webCookieOf(t, rec)
+	webEnd := time.Now().Add(5 * 24 * time.Hour).Truncate(time.Second)
+	execRaw(t, f.dir, `UPDATE tokens SET limited = 1, expires_at = ?, idle_until = ? WHERE sha256 = ?`, webEnd.UnixNano(),
+		time.Now().Add(metadb.LimitedWebIdle).UnixNano(), metadb.WebSessionHash(session))
+	rec = f.req(t, "PATCH", "/api/me/password", session, `{"password":"alice-new-password-5","currentPassword":"alice-new-password-4"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("password change from a limited browser: %d %s", rec.Code, rec.Body)
+	}
+	fresh := webCookieOf(t, rec)
+	wantSameRenewAt(t, "the limited browser's replacement", sessionRenewAt(t, f, fresh), &webEnd)
+	tok, ok := sessionRow(t, f, fresh)
+	if !ok || !tok.Limited || !tok.Keep {
+		t.Fatalf("the replacement session %+v (found %v), want kept and limited", tok, ok)
+	}
+}

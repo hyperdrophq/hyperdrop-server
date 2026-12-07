@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -51,13 +52,31 @@ func writtenAsTyped(typed string) bool {
 	return err == nil && u.EscapedPath() == "/"+typed
 }
 
+// anEscape is one percent-escape, its hex digits in either case.
+var anEscape = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
+
+// normalFormOf is typed, a valid escaped spelling, with each escape of an
+// unreserved character (RFC 3986 § 2.3) written as that character and each
+// other escape's hex digits in upper case: RFC 3986's normal form of it.
+func normalFormOf(typed string) string {
+	return anEscape.ReplaceAllStringFunc(typed, func(e string) string {
+		d, _ := url.PathUnescape(e)
+		if c := d[0]; c < 0x80 && (c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("-._~", c) >= 0) {
+			return d
+		}
+		return strings.ToUpper(e)
+	})
+}
+
 // The issuer a Keycloak or Authentik login takes is what a paste link's
 // holder chose. Whatever the rules accept is the address they were given,
 // cut: the same scheme, host (never empty) and user info, no query,
 // fragment, the same answer when the rule is run on its own output, each
-// kept segment spelled as the input spells it when that is a valid escaped
-// spelling, and never the master realm or a slug every
-// application shares. The cut is exact: the answer's path segments, each
+// kept segment spelled as the input spells it, normalized, when that is a
+// valid escaped spelling, and never the master realm or a slug every
+// application shares. Each segment it keeps is in RFC 3986's normal form:
+// an escaped unreserved character written as itself, every other escape in
+// upper case. The cut is exact: the answer's path segments, each
 // decoded, are the input's first segments as the input string spells them
 // (split on its own slashes, each decoded), up to and including the one
 // after the first run of the rule's prefix (realms; application, o); no
@@ -85,6 +104,8 @@ func FuzzIssuerRules(f *testing.F) {
 		b + "/realms/acme%5Cx", b + "/realms/%C3%A9quipe-A_b.c/account",
 		"https://:443/realms/acme", "https://:443/application/o/hyperdrop/", b + "/realms/a(b)!*'c/account",
 		b + "/realms/a%28b%29", b + "/a\"b/realms/a(b)", b + "/application/o/hyper(drop)!/",
+		b + "/realms/ac%6De", b + "/realms/caf%c3%a9/account", b + "/realms/a%2eb%7e", b + "/au%74h/realms/a%3cb",
+		b + "/realms/acme%2fx", b + "/application/o/hyper%64rop%c3%a9/",
 	} {
 		f.Add(seed)
 	}
@@ -157,8 +178,11 @@ func FuzzIssuerRules(f *testing.F) {
 					rule.name, raw, out, got, want, rule.prefix)
 			}
 			for i, typed := range rawPathSpelled(raw)[:end] {
-				if writtenAsTyped(typed) && segs[i] != typed {
+				if writtenAsTyped(typed) && segs[i] != normalFormOf(typed) {
 					t.Fatalf("%s: %q answered %q, spelling the segment %q as %q", rule.name, raw, out, typed, segs[i])
+				}
+				if segs[i] != normalFormOf(segs[i]) {
+					t.Fatalf("%s: %q answered %q, whose segment %q is not in its normal form", rule.name, raw, out, segs[i])
 				}
 			}
 		}

@@ -129,12 +129,15 @@ func tokenRenewAt(tok Token) *time.Time {
 	return &e
 }
 
-// Ended reports that the sign-in has ended at now, its row not yet pruned:
-// past its end (ExpiresAt) whatever its kind, and a web session past its
-// idle limit too. A zero limit is none.
+// Ended reports that the sign-in has ended at now, its row not yet pruned,
+// by the rule the lookups apply: a device token past its end (ExpiresAt; a
+// zero end is none), a web session past its idle limit or its end, or
+// missing either, as UserByWebSession and TokenHolder refuse one.
 func (t Token) Ended(now time.Time) bool {
-	past := func(at time.Time) bool { return !at.IsZero() && !now.Before(at) }
-	return past(t.ExpiresAt) || (t.Kind == TokenKindWeb && past(t.IdleUntil))
+	if t.Kind == TokenKindWeb {
+		return t.IdleUntil.IsZero() || t.ExpiresAt.IsZero() || !now.Before(t.IdleUntil) || !now.Before(t.ExpiresAt)
+	}
+	return !t.ExpiresAt.IsZero() && !now.Before(t.ExpiresAt)
 }
 
 // liveTokens counts the sign-ins among toks that have not ended at now.

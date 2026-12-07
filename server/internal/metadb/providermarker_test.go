@@ -78,7 +78,7 @@ func TestABoundAccountRefusesEveryPasswordPath(t *testing.T) {
 		"SetPassword":              db.SetPassword("alice", "a-fine-password"),
 		"SetPasswordKeepingTokens": db.SetPasswordKeepingTokens("alice", "a-fine-password"),
 		"SetPasswordMintingToken": func() error {
-			_, e := db.SetPasswordMintingToken("alice", "a-fine-password", "l", time.Now())
+			_, e := db.SetPasswordMintingToken("alice", "a-fine-password", "l", time.Now(), nil)
 			return e
 		}(),
 		"MintInvite":      func() error { _, e := db.MintInvite("alice"); return e }(),

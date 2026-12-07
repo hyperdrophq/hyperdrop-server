@@ -460,9 +460,9 @@ func (h *handler) readyRecord(id string, owing bool) (metadb.LoginProvider, erro
 }
 
 // readyProvider builds the login p, which readyRecord has just answered
-// (loginRegistry.assemble with needOn): a provider that cannot be reached,
-// or whose last build failed less than loginBuildRetry ago, is
-// provider-unavailable.
+// (loginRegistry.assemble with needOn): a provider whose build fails, for
+// whatever cause, or whose last build failed less than loginBuildRetry ago,
+// is provider-unavailable.
 func (h *handler) readyProvider(ctx context.Context, p metadb.LoginProvider) (companylogin.Provider, companylogin.Roster, error) {
 	prov, roster, err := h.logins.assemble(ctx, p, needOn)
 	if errors.Is(err, metadb.ErrProviderNotReady) {

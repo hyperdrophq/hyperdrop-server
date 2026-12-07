@@ -183,13 +183,21 @@ func (db *DB) SetPassword(name, password string) error {
 // device token with label, signed in at signedIn, is minted, in one
 // transaction, so a failed mint leaves the old password and every token as
 // they were rather than the device signed out under a changed password.
-func (db *DB) SetPasswordMintingToken(name, password, label string, signedIn time.Time) (raw string, err error) {
+// end is the calling token's end, nil when it has none: the replacement
+// ends then too, so a password change never lengthens a sign-in.
+func (db *DB) SetPasswordMintingToken(name, password, label string, signedIn time.Time, end *time.Time) (raw string, err error) {
 	err = db.write(func(tx *sql.Tx) error {
 		if err := setPassword(tx, name, password, true); err != nil {
 			return err
 		}
-		raw, err = insertTokenCreatedAt(tx, name, label, signedIn)
-		return err
+		var id string
+		if raw, id, err = insertTokenRow(tx, name, label, signedIn); err != nil {
+			return err
+		}
+		if err := setDeviceEnd(tx, id, end); err != nil {
+			return err
+		}
+		return trimTokens(tx, name, time.Now(), []string{id})
 	})
 	return
 }

@@ -122,8 +122,9 @@ func (r *loginRegistry) provider(ctx context.Context, id string) (companylogin.P
 // refusal naming its label (providerNotReady) otherwise. With needOn the
 // build is shared (shared): the provider is kept and answered again while
 // its client id and verification time stay the same, at most one build of
-// a login runs at a time, and a build that fails, companylogin.ErrUnreachable
-// among them, answers in place of another for loginBuildRetry. A build for
+// a login runs at a time, and a build that fails is logged once and is
+// companylogin.ErrUnreachable, answered in place of another for
+// loginBuildRetry (run). A build for
 // any other need is the caller's alone and never kept.
 func (r *loginRegistry) assemble(ctx context.Context, p metadb.LoginProvider, need readiness) (companylogin.Provider, companylogin.Roster, error) {
 	k, ok := kindOf(p.Kind)
@@ -183,10 +184,21 @@ func (r *loginRegistry) shared(ctx context.Context, k loginKind, p metadb.LoginP
 
 // run builds the login p of kind k for b, keeps its provider or remembers
 // its failure unless the login was forgotten meanwhile, and closes b.done.
+// A failure of any cause (an issuer that cannot be reached, a discovery
+// document that reports another issuer or is incomplete or malformed, a
+// panic) is logged here, once per build, and answered as
+// companylogin.ErrUnreachable wrapping it, so every caller reading it, now
+// or from the memory, reads a provider that is unavailable and logs nothing.
 func (r *loginRegistry) run(ctx context.Context, k loginKind, p metadb.LoginProvider, b *loginBuild) {
 	ctx, cancel := context.WithTimeout(ctx, loginBuildTimeout)
 	defer cancel()
 	b.provider, b.roster, b.err = r.buildRecovering(ctx, k, p)
+	if b.err != nil {
+		log.Printf("login %s: building its provider failed: %v", p.ID, b.err)
+		if !errors.Is(b.err, companylogin.ErrUnreachable) {
+			b.err = fmt.Errorf("%w: %w", companylogin.ErrUnreachable, b.err)
+		}
+	}
 	r.mu.Lock()
 	if r.building[p.ID] == b {
 		delete(r.building, p.ID)
@@ -202,14 +214,13 @@ func (r *loginRegistry) run(ctx context.Context, k loginKind, p metadb.LoginProv
 }
 
 // buildRecovering is build with a panic in the kind's code answered as a
-// build that failed with companylogin.ErrUnreachable: a shared build runs
-// on a goroutine of its own, where a panic would end the process. One line
-// names the login and the panic's value.
+// build that failed with companylogin.ErrUnreachable, naming the panic's
+// value, which run logs: a shared build runs on a goroutine of its own,
+// where a panic would end the process.
 func (r *loginRegistry) buildRecovering(ctx context.Context, k loginKind, p metadb.LoginProvider) (prov companylogin.Provider, roster companylogin.Roster, err error) {
 	defer func() {
 		if v := recover(); v != nil {
-			log.Printf("login %s: building its provider panicked: %v", p.ID, v)
-			prov, roster, err = nil, nil, fmt.Errorf("%w: the provider's build failed", companylogin.ErrUnreachable)
+			prov, roster, err = nil, nil, fmt.Errorf("%w: building its provider panicked: %v", companylogin.ErrUnreachable, v)
 		}
 	}()
 	return r.build(ctx, k, p)

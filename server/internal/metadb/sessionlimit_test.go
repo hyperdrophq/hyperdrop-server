@@ -227,6 +227,17 @@ func TestTheEndIsInherited(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantRenewAt(t, "a phone added through an unlimited device's link", tokenNamedIn(t, u, TokenHash(raw)), nil)
+
+	raw, err = db.SetPasswordMintingToken("anna", "a new password 1", "Anna's iPhone", t0, &end)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRenewAt(t, "a limited device's replacement after a password change", annaToken(t, db, TokenHash(raw)), &end)
+	raw, err = db.SetPasswordMintingToken("anna", "a new password 2", "Anna's Mac", t0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRenewAt(t, "an unlimited device's replacement after a password change", annaToken(t, db, TokenHash(raw)), nil)
 }
 
 func TestRenewAtInTheList(t *testing.T) {
@@ -654,6 +665,8 @@ func TestTokenEnded(t *testing.T) {
 		{"a web session inside both limits", Token{Kind: TokenKindWeb, IdleUntil: t0.Add(time.Second), ExpiresAt: t0.Add(time.Hour)}, false},
 		{"a web session past its idle limit", Token{Kind: TokenKindWeb, IdleUntil: t0, ExpiresAt: t0.Add(time.Hour)}, true},
 		{"a web session past its end", Token{Kind: TokenKindWeb, IdleUntil: t0.Add(time.Hour), ExpiresAt: t0}, true},
+		{"a web session with no idle limit", Token{Kind: TokenKindWeb, ExpiresAt: t0.Add(time.Hour)}, true},
+		{"a web session with no end", Token{Kind: TokenKindWeb, IdleUntil: t0.Add(time.Hour)}, true},
 	} {
 		if got := c.tok.Ended(t0); got != c.want {
 			t.Errorf("%s: Ended = %v, want %v", c.what, got, c.want)

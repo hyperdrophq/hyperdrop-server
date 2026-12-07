@@ -68,10 +68,13 @@ var refused = []netip.Prefix{
 	netip.MustParsePrefix("203.0.113.0/24"),     // documentation
 	netip.MustParsePrefix("240.0.0.0/4"),        // reserved, the broadcast address with it
 	netip.MustParsePrefix("::/96"),              // IPv4-compatible
+	netip.MustParsePrefix("::ffff:0:0:0/96"),    // IPv4-translated (SIIT)
 	netip.MustParsePrefix("64:ff9b::/96"),       // NAT64
 	netip.MustParsePrefix("64:ff9b:1::/48"),     // local-use NAT64
 	netip.MustParsePrefix("100::/64"),           // discard
 	netip.MustParsePrefix("2001::/32"),          // Teredo
+	netip.MustParsePrefix("2001:10::/28"),       // ORCHID
+	netip.MustParsePrefix("2001:20::/28"),       // ORCHIDv2
 	netip.MustParsePrefix("2001:db8::/32"),      // documentation
 	netip.MustParsePrefix("2002::/16"),          // 6to4
 	netip.MustParsePrefix("fec0::/10"),          // deprecated site-local
@@ -82,7 +85,7 @@ var refused = []netip.Prefix{
 // loopback, private, link-local, multicast or unspecified, and in none of
 // the refused ranges (this network, shared, IETF protocol assignments,
 // documentation, benchmarking, reserved and broadcast; IPv4-compatible,
-// NAT64, 6to4, Teredo, discard and site-local). An IPv4-mapped IPv6
+// IPv4-translated, NAT64, 6to4, Teredo, ORCHID, discard and site-local). An IPv4-mapped IPv6
 // address is judged as its IPv4 address.
 func Public(a netip.Addr) bool {
 	a = a.Unmap()

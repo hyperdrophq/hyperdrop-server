@@ -43,6 +43,8 @@ func TestReservedRangesAreRefused(t *testing.T) {
 		"192.0.0.1", "192.0.0.255", "240.0.0.1", "254.255.255.255",
 		"100::1", "100::ffff:ffff:ffff:ffff",
 		"::ffff:198.18.0.1", "::ffff:0.1.2.3",
+		"::ffff:0:a9fe:a9fe", "::ffff:0:808:808", "::ffff:0:0:0", "::ffff:0:ffff:ffff",
+		"2001:10::1", "2001:1f:ffff::1", "2001:20::1", "2001:2f:ffff:ffff::1",
 	} {
 		if Public(netip.MustParseAddr(addr)) {
 			t.Errorf("Public(%s) = true, want refused", addr)
@@ -52,6 +54,7 @@ func TestReservedRangesAreRefused(t *testing.T) {
 		"198.17.255.255", "198.20.0.1", "192.0.3.1", "198.51.101.1", "203.0.114.1", "192.0.1.255",
 		"1.0.0.1", "2001:4860:4860::8888", "2003::1", "64:ff9a::1",
 		"64:ff9b:2::1", "2001:1::1", "2001:db9::1", "fbff::1", "100:0:0:1::1", "::1:0:0:1",
+		"::ffff:1:808:808", "::fffe:ffff:808:808", "2001:f:ffff::1", "2001:30::1",
 	} {
 		if !Public(netip.MustParseAddr(addr)) {
 			t.Errorf("Public(%s) = false, want public", addr)

@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -174,10 +175,10 @@ var authentikShared = map[string]bool{"authorize": true, "token": true, "userinf
 // one holding a slash or a ';': cutting there would name another path than
 // raw does, to a server that resolves dot segments or reads path
 // parameters, or its host is empty (https://:443/...). The answer spells
-// each segment it keeps as raw does when that spelling is a valid escaped
-// one, so a realm holding ( ) ! * or ' keeps the spelling its provider's
-// issuer has, and any other segment in the one way url.URL.String writes
-// it.
+// each segment it keeps as raw does, in RFC 3986's normal form
+// (normalEscapes), when that spelling is a valid escaped one, so a realm
+// holding ( ) ! * or ' keeps the spelling its provider's issuer has, and
+// any other segment in the one way url.URL.String writes it.
 func cutAfter(raw string, prefix ...string) (cut string, kept []string, ok bool) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme == "" || u.Hostname() == "" || u.Opaque != "" {
@@ -217,13 +218,47 @@ func cutAfter(raw string, prefix ...string) (cut string, kept []string, ok bool)
 }
 
 // segmentSpelling is how a cut address spells one path segment raw spelled
-// typed and that decodes to decoded: typed when url.URL writes a path
-// holding it as typed, else the one way it writes decoded.
+// typed and that decodes to decoded: typed in its normal form
+// (normalEscapes) when url.URL writes a path holding it as typed, else the
+// one way it writes decoded.
 func segmentSpelling(typed, decoded string) string {
 	if u, err := url.Parse("/" + typed); err == nil && u.Path == "/"+decoded && u.EscapedPath() == "/"+typed {
-		return typed
+		return normalEscapes(typed)
 	}
 	return strings.TrimPrefix((&url.URL{Path: "/" + decoded}).EscapedPath(), "/")
+}
+
+// normalEscapes is s, a valid escaped path segment, in RFC 3986's normal
+// form (§ 6.2.2): each escape of an unreserved character (a letter, a
+// digit, - . _ ~) written as that character and every other escape's hex
+// digits in upper case, every other character as s has it. It decodes to
+// what s decodes to, and it is how a provider spells its own issuer.
+func normalEscapes(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] != '%' || i+2 >= len(s) {
+			b.WriteByte(s[i])
+			continue
+		}
+		v, err := strconv.ParseUint(s[i+1:i+3], 16, 8)
+		if err != nil {
+			b.WriteByte(s[i])
+			continue
+		}
+		if c := byte(v); unreserved(c) {
+			b.WriteByte(c)
+		} else {
+			b.WriteString("%" + strings.ToUpper(s[i+1:i+3]))
+		}
+		i += 2
+	}
+	return b.String()
+}
+
+// unreserved reports whether c is an unreserved character of RFC 3986
+// (§ 2.3), which an address means the same whether it is escaped or not.
+func unreserved(c byte) bool {
+	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '-' || c == '.' || c == '_' || c == '~'
 }
 
 // keycloakIssuer is a Keycloak login's issuer rule: the realm's address,
@@ -301,8 +336,9 @@ func invalid(msg string) error { return refuse(http.StatusBadRequest, "invalid",
 // none for Google or Entra, whose issuer the server knows; a Google login's
 // domains (googleDomains) and an Entra login's tenant id, a GUID kept in
 // lower case; and a required claim with its value, both or neither, where
-// the kind takes one (pr.claim), both where it requires one, and a claim
-// name with no dot where the kind refuses one (pr.dottedClaim). A pasted
+// the kind takes one (pr.claim), both where it requires one, a claim
+// name with no dot where the kind refuses one (pr.dottedClaim), and none of
+// the claims that describe the sign-in (signInClaims). A pasted
 // confirmation, a bot token, workspaces, and any field another kind takes
 // are refused. Each value is kept trimmed of surrounding spaces.
 func oidcShape(kind string, pr oidcProfile) func(h *handler, req *credentialsRequest) error {
@@ -382,6 +418,9 @@ func oidcShape(kind string, pr oidcProfile) func(h *handler, req *credentialsReq
 			return invalid("Enter the claim and its value that let people in. Without them, everyone in the realm could sign in.")
 		case pr.dottedClaim != "" && strings.Contains(req.RequiredClaim, "."):
 			return invalid(pr.dottedClaim)
+		case signInClaims[req.RequiredClaim]:
+			return invalid("The claim " + req.RequiredClaim + " describes the sign-in, not the person, so it cannot decide " +
+				"who signs in. Name a claim your provider sets for the people this login lets in, like groups.")
 		case req.RequiredValue != "" && req.RequiredClaim == "":
 			return invalid("Name the claim the required value must be in.")
 		case req.RequiredClaim != "" && req.RequiredValue == "":
@@ -392,6 +431,16 @@ func oidcShape(kind string, pr oidcProfile) func(h *handler, req *credentialsReq
 		}
 		return nil
 	}
+}
+
+// signInClaims are the ID token claims that describe the sign-in rather
+// than the person: who issued it and for whom, its times, its hashes and
+// session, and how the person authenticated. A required claim is never one
+// of them, since a value every token of the issuer or the app carries
+// admits everyone, and one each token makes up admits nobody.
+var signInClaims = map[string]bool{
+	"iss": true, "aud": true, "azp": true, "sub": true, "typ": true, "nonce": true, "iat": true, "exp": true,
+	"nbf": true, "auth_time": true, "at_hash": true, "c_hash": true, "acr": true, "amr": true, "sid": true, "jti": true,
 }
 
 // hasControl reports whether s holds a control character or a line or

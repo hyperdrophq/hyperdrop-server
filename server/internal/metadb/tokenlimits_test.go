@@ -83,7 +83,7 @@ func TestTheTrimKeepsATokenWithPhoneOrWebDependents(t *testing.T) {
 		name, set string
 	}{
 		{"phone", `sign_in_method = 'phone'`},
-		{"web", `kind = 'web'`},
+		{"web", `kind = 'web', idle_until = 9000000000000000000, expires_at = 9000000000000000000`},
 	} {
 		t.Run(dep.name, func(t *testing.T) {
 			db := openTest(t)
@@ -175,5 +175,45 @@ func TestAnAccountsTokensAreReadThroughAnIndex(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A mint past the cap removes the account's ended sign-ins, a device token
+// past its end and a web session past its idle limit, before any live one:
+// no live device is signed out while an ended row remains.
+func TestTheTrimRemovesEndedSignInsFirst(t *testing.T) {
+	db := openTest(t)
+	old := MaxTokensPerAccount
+	MaxTokensPerAccount = 4
+	t.Cleanup(func() { MaxTokensPerAccount = old })
+	if _, _, err := db.CreateUser("guest", "guest-password", RoleUser, Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	var live []string
+	for i := range 2 {
+		raw, err := db.MintTokenCreatedAt("guest", "live", at.Add(time.Duration(i)*time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		live = append(live, tokenOf(t, db, "guest", TokenHash(raw)).ID)
+	}
+	endedDevice, err := db.MintTokenCreatedAt("guest", "ended", at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	endedWeb, err := db.MintWebSession("guest", "idle", false, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := at.Add(time.Hour)
+	execRaw(t, db, `UPDATE tokens SET expires_at = ?, last_used_at = ? WHERE sha256 = ?`, toNS(at.Add(30*time.Minute)),
+		toNS(now.Add(-time.Second)), TokenHash(endedDevice))
+	execRaw(t, db, `UPDATE tokens SET last_used_at = ? WHERE sha256 = ?`, toNS(now.Add(-time.Second)), WebSessionHash(endedWeb))
+	if _, err := db.MintWebSession("guest", "new", true, now); err != nil {
+		t.Fatal(err)
+	}
+	left := tokenIDs(t, db, "guest")
+	if len(left) != 3 || !slices.Contains(left, live[0]) || !slices.Contains(left, live[1]) {
+		t.Fatalf("left %v: want both live devices and the new session, the ended rows gone", left)
 	}
 }

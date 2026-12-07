@@ -52,16 +52,17 @@ func clampLabel(label string) string {
 // that two mints cannot collide. keep names tokens the account's trim must
 // not sign out (trimTokens).
 func insertToken(tx *sql.Tx, name, label string, now time.Time, keep ...string) (string, error) {
-	return insertTokenCreatedAt(tx, name, label, secs(now), keep...)
+	return insertTokenCreatedAt(tx, name, label, secs(now), now, keep...)
 }
 
-// insertTokenCreatedAt is insertToken recording createdAt verbatim.
-func insertTokenCreatedAt(tx *sql.Tx, name, label string, createdAt time.Time, keep ...string) (string, error) {
+// insertTokenCreatedAt is insertToken recording createdAt verbatim, the
+// account's trim judging at now.
+func insertTokenCreatedAt(tx *sql.Tx, name, label string, createdAt, now time.Time, keep ...string) (string, error) {
 	raw, id, err := insertTokenRow(tx, name, label, createdAt)
 	if err != nil {
 		return "", err
 	}
-	return raw, trimTokens(tx, name, append(keep, id))
+	return raw, trimTokens(tx, name, now, append(keep, id))
 }
 
 // insertTokenRow stores a new device token created at createdAt and answers
@@ -79,15 +80,38 @@ func insertTokenRow(tx *sql.Tx, name, label string, createdAt time.Time) (raw, i
 	return raw, id, nil
 }
 
-// trimTokens signs out the account's least recently used tokens past
-// MaxTokensPerAccount, never one keep names and never one that signed in a
-// computer by phone or a web session still listed (via_token): deleting it
-// would detach those from the cascade that revokes them with it
-// (RevokeTokenCascade), so the next least recently used token goes instead.
-func trimTokens(tx *sql.Tx, name string, keep []string) error {
+// trimTokens brings the account back to MaxTokensPerAccount sign-ins.
+// Past it, it first deletes every sign-in of the account that has ended at
+// now (Token.Ended's rule, the rows PruneEndedTokens and PruneWebSessions
+// delete), so no live device goes while an ended row remains. It then signs
+// out the least recently used tokens still past the cap, never one keep
+// names and never one that signed in a computer by phone or a web session
+// still listed (via_token): deleting it would detach those from the cascade
+// that revokes them with it (RevokeTokenCascade), so the next least
+// recently used token goes instead.
+func trimTokens(tx *sql.Tx, name string, now time.Time, keep []string) error {
 	var n int
 	if err := tx.QueryRow(`SELECT count(*) FROM tokens WHERE username = ?`, name).Scan(&n); err != nil {
 		return err
+	}
+	if n <= MaxTokensPerAccount {
+		return nil
+	}
+	ended, err := queryStrings(tx, `SELECT id FROM tokens WHERE username = ?1 AND (
+		(kind IS NULL AND expires_at IS NOT NULL AND expires_at <= ?2)
+		OR (kind = ?3 AND (idle_until IS NULL OR idle_until <= ?2 OR expires_at IS NULL OR expires_at <= ?2)))`,
+		name, toNS(now), TokenKindWeb)
+	if err != nil {
+		return err
+	}
+	for _, id := range ended {
+		if slices.Contains(keep, id) {
+			continue
+		}
+		if _, err := tx.Exec(`DELETE FROM tokens WHERE id = ?`, id); err != nil {
+			return err
+		}
+		n--
 	}
 	if n <= MaxTokensPerAccount {
 		return nil
@@ -125,7 +149,7 @@ func (db *DB) MintTokenCreatedAt(name, label string, createdAt time.Time) (raw s
 		if _, err := scanUser(tx, name); err != nil {
 			return err
 		}
-		raw, err = insertTokenCreatedAt(tx, name, label, createdAt)
+		raw, err = insertTokenCreatedAt(tx, name, label, createdAt, time.Now())
 		return err
 	})
 	return

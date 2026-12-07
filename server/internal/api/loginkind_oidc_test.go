@@ -324,6 +324,13 @@ func credentialShapes() (base map[string]map[string]any, cases []credentialShape
 		{"authentik", map[string]any{"issuer": "https://u:p@auth.acme.com/application/o/hyperdrop/"},
 			"like https://auth.acme.example/application/o/hyperdrop/, with no"},
 	}
+	for _, kind := range []string{"oidc", "keycloak", "authentik"} {
+		for _, claim := range []string{"iss", "aud", "azp", "sub", "typ", "nonce", "iat", "exp", "auth_time", "at_hash",
+			"c_hash", "acr", "amr", "sid", "jti", "nbf"} {
+			cases = append(cases, credentialShape{kind, map[string]any{"requiredClaim": claim, "requiredValue": "x"},
+				"the claim " + claim + " describes the sign-in"})
+		}
+	}
 	for _, kind := range []string{"google", "microsoft", "okta", "oidc", "keycloak", "authentik"} {
 		cases = append(cases,
 			credentialShape{kind, map[string]any{"confirmPending": true}, "confirm"},
@@ -716,7 +723,8 @@ func TestIssuerRulesRefuseWhatTheyCannotCut(t *testing.T) {
 		b+"/./realms/acme", b+"/realms/acme/../master", b+"/realms/acme/account/./", b+"/realms/acme/%2E/x",
 		b+"/realms/acme%2Fevil", b+"/realms%2Fx/acme", b+"/a%2Fb/realms/acme", b+"/realms/a|b%2Fc",
 		b+"/realms/master;x", b+"/realms/acme;v=1/account", b+"/realms/acme%3Bv=1", b+"/auth;x/realms/acme",
-		"https:////evil.example/realms/acme", "sso.acme.example/realms/acme", "https://:443/realms/acme")
+		"https:////evil.example/realms/acme", "sso.acme.example/realms/acme", "https://:443/realms/acme",
+		b+"/realms/acme%2fevil", b+"/realms/acme%3bv=1", b+"/realms/%2E%2e", b+"/realms/%6Daster%2f%2E%2E")
 	authentik = append(authentik, b+"/application/o/../", b+"/application/o/%2e%2e/", b+"/application/o/./hyperdrop/",
 		b+"/application/o/hyperdrop/../x/", b+"/application/o/hyper%2Fdrop/", b+"/application%2Fo/hyperdrop/",
 		b+"/application/o/authorize;x/", b+"/application/o/hyperdrop;v=2/", "https:////evil.example/application/o/hyperdrop/",
@@ -749,6 +757,12 @@ func TestIssuerRulesRefuseWhatTheyCannotCut(t *testing.T) {
 		b + "/realms/a%28b%29":                                   b + "/realms/a%28b%29",
 		b + "/auth(x)/realms/a(b)":                               b + "/auth(x)/realms/a(b)",
 		b + "/a\"b/realms/a(b)/.well-known/openid-configuration": b + "/a%22b/realms/a(b)",
+		b + "/realms/ac%6De":                                     b + "/realms/acme",
+		b + "/realms/caf%c3%a9/account":                          b + "/realms/caf%C3%A9",
+		b + "/realms/a%28b%29%2a":                                b + "/realms/a%28b%29%2A",
+		b + "/realms/a%2eb%7e%2D%5f":                             b + "/realms/a.b~-_",
+		b + "/au%74h/realms/acme":                                b + "/auth/realms/acme",
+		b + "/realms/a%3cb%25":                                   b + "/realms/a%3Cb%25",
 	} {
 		if out, err := keycloakIssuer(raw); err != nil || out != want {
 			t.Errorf("keycloak: %q = %q, %v; want %q", raw, out, err, want)
@@ -756,6 +770,9 @@ func TestIssuerRulesRefuseWhatTheyCannotCut(t *testing.T) {
 	}
 	if out, err := authentikIssuer(b + "/application/o/hyper(drop)!/"); err != nil || out != b+"/application/o/hyper(drop)!" {
 		t.Errorf("authentik: a slug with ( ) ! = %q, %v", out, err)
+	}
+	if out, err := authentikIssuer(b + "/application/o/hyper%64rop%c3%a9/"); err != nil || out != b+"/application/o/hyperdrop%C3%A9" {
+		t.Errorf("authentik: a slug with needless and lower-case escapes = %q, %v", out, err)
 	}
 }
 

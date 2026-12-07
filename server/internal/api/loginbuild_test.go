@@ -2,8 +2,10 @@ package api
 
 import (
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -225,4 +227,71 @@ func TestAStartPastTheCapsFetchesNothing(t *testing.T) {
 			t.Fatalf("a test past its address's cap sent the issuer %d requests", n)
 		}
 	})
+}
+
+// lockedLog is a log destination safe for concurrent writes.
+type lockedLog struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *lockedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// A live login whose issuer answers but cannot be built from (another
+// issuer reported, a discovery document that does not parse) lands every start on
+// provider-unavailable, and its cause is logged once when the failure is
+// recorded, not once per start that reads the remembered failure.
+func TestABuildThatFailsIsLoggedOnceAndUnavailable(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		breakIt func(s oidcFixture)
+		cause   string
+	}{
+		{"another issuer", func(s oidcFixture) { s.op.DiscoveryIssuer("https://other.example") }, "other.example"},
+		{"a malformed document", func(s oidcFixture) {
+			s.op.Handle("GET /.well-known/openid-configuration", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"issuer":`))
+			}))
+		}, "building its provider failed"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := newOIDCFixture(t, true)
+			id := s.adopted(t, "okta")
+			c.breakIt(s)
+			s.freshRegistry()
+			s.withClock()
+			var logged lockedLog
+			log.SetOutput(&logged)
+			t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+			const n = 20
+			for i := range n {
+				wantUnavailable(t, fmt.Sprintf("start %d", i), s.startFrom(t, id, fmt.Sprintf("203.0.113.%d:5000", i+1)))
+			}
+			out := logged.String()
+			if strings.Contains(out, "internal error") {
+				t.Fatalf("a failed build logged an internal error:\n%s", out)
+			}
+			lines := 0
+			for _, l := range strings.Split(out, "\n") {
+				if strings.Contains(l, id) && strings.Contains(l, c.cause) {
+					lines++
+				}
+			}
+			if lines != 1 {
+				t.Fatalf("%d starts in one retry window logged the cause %d times, want once:\n%s", n, lines, out)
+			}
+		})
+	}
 }

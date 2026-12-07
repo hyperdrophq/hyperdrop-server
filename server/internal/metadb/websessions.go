@@ -96,7 +96,7 @@ func mintWebSessionTx(tx *sql.Tx, name, label string, keep bool, end webEnd, sig
 		toNS(now.Add(idle)), toNS(expires), keep, mark); err != nil {
 		return "", err
 	}
-	return raw, trimTokens(tx, name, []string{id})
+	return raw, trimTokens(tx, name, now, []string{id})
 }
 
 // MintWebSession mints a web session for an existing account.
