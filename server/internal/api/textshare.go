@@ -117,8 +117,10 @@ func (h *handler) shareText(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The answer is always the whole note, so the read is recorded here; the
-	// owner's records nothing.
-	h.auditTransfer(r, auditlog.ActFileViewed, v, &f, h.readerOf(r, v), nil)
+	// owner's records nothing, and a HEAD sends no note.
+	if r.Method != http.MethodHead {
+		h.auditTransfer(r, auditlog.ActFileViewed, v, &f, h.readerOf(r, v), nil)
+	}
 	writeJSON(w, http.StatusOK, struct {
 		Name string `json:"name"`
 		Text string `json:"text"`

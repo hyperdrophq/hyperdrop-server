@@ -1053,6 +1053,17 @@ func TestNoEntryWithoutBytes(t *testing.T) {
 	x.wantAccess(t, "the GET after the 304", x.entries(), []accessWant{
 		visitorDid(auditlog.ActFileViewed, auditlog.ViaLink, x.ids["stored"], "a.txt"),
 	})
+
+	// A HEAD of a text share sends no note and holds no place in the
+	// transfer table: the GET right after it is the entry.
+	x.next()
+	text := "/api/shares/" + x.ids["text"] + "/text"
+	wantStatus(t, "a text share's HEAD", x.do(t, accessReq{method: "HEAD", host: hopApp, target: text, token: x.aliceDevice}), 200)
+	x.wantAccess(t, "a text share's HEAD", x.entries(), nil)
+	wantStatus(t, "its GET", x.do(t, accessReq{host: hopApp, target: text, token: x.aliceDevice, same: true}), 200)
+	x.wantAccess(t, "the GET after the HEAD", x.entries(), []accessWant{
+		aliceDid(auditlog.ViaToken, auditlog.ActFileViewed, x.ids["text"], "note.txt"),
+	})
 }
 
 func TestTheZipEntryIsWrittenAtItsFirstByte(t *testing.T) {
