@@ -28,10 +28,10 @@ const (
 
 	SecurityFlush = time.Second     // how often the security queue is written
 	AccessFlush   = 5 * time.Second // how often the access queue is written
-	// AccessWake is the access queue's fill, in entries (and half of
-	// AccessQueueBytes in bytes), at which the writer is woken to write it
-	// before the next AccessFlush.
-	AccessWake = AccessQueue / 2
+	// The access queue's fill, in entries or in bytes, at which the writer
+	// is woken to write it before the next AccessFlush.
+	AccessWake      = AccessQueue / 2
+	AccessWakeBytes = AccessQueueBytes / 2
 
 	Heartbeat      = time.Minute     // how often a recording log stamps its heartbeat
 	HeartbeatStale = 2 * time.Minute // a heartbeat older than this at start is a gap
@@ -95,9 +95,9 @@ type Options struct {
 // Log is the audit log's writer. Append puts an entry on one of two bounded
 // queues in memory and returns; one goroutine owns the file, and writes the
 // queues every SecurityFlush and AccessFlush, and the access queue as soon as
-// it is half full. Entries lost to a full queue,
-// a pause or a failed TurnOff are written as audit-gap entries, and a
-// heartbeat row records when the log was last recording.
+// it is half full. Entries lost to a full queue, a pause or a failed TurnOff
+// are written as audit-gap entries, and a heartbeat row records when the log
+// was last recording.
 type Log struct {
 	o      Options
 	now    func() time.Time
@@ -358,7 +358,7 @@ func (l *Log) Append(e Entry) {
 	case access:
 		l.acc = append(l.acc, e)
 		l.accBytes += size
-		wake = len(l.acc) >= AccessWake || l.accBytes >= AccessQueueBytes/2
+		wake = len(l.acc) >= AccessWake || l.accBytes >= AccessWakeBytes
 	case len(l.sec)+l.secHeld >= SecurityQueue || l.secBytes+l.secHeldB+size > SecurityQueueBytes:
 		l.full.add(e.At)
 	default:
@@ -546,7 +546,7 @@ func (l *Log) Close() {
 // what is queued is in the file when it returns. Tests use it in place of
 // waiting for the flush tickers.
 func (l *Log) FlushNow() {
-	_ = l.do(func() error { l.cycle(true); return nil }) // closed: nothing to flush
+	_ = l.do(func() error { l.cycle(true, true); return nil }) // closed: nothing to flush
 }
 
 func (l *Log) do(fn func() error) error {
@@ -586,18 +586,19 @@ func (l *Log) run() {
 				return
 			}
 		case <-secC:
-			l.cycle(false)
+			l.cycle(false, true)
 		case <-accC:
-			l.cycle(true)
+			l.cycle(true, true)
 		case <-wakeC:
-			l.cycle(true)
+			l.cycle(true, false)
 		}
 	}
 }
 
 // cycle is one writer pass: the file, the disk, the queues (access too when
-// acc), the heartbeat and the prune.
-func (l *Log) cycle(acc bool) {
+// acc), the heartbeat and, when pruning, the prune. A wake from a filling
+// access queue does not prune.
+func (l *Log) cycle(acc, pruning bool) {
 	now := l.now()
 	if l.rec {
 		if l.ensureOpen(now) == nil {
@@ -608,7 +609,9 @@ func (l *Log) cycle(acc bool) {
 	} else {
 		l.writeOwed()
 	}
-	l.prune(now)
+	if pruning {
+		l.prune(now)
+	}
 	l.countOwed()
 }
 

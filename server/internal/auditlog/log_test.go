@@ -1333,8 +1333,11 @@ func TestAccessQueueIsWrittenWhenHalfFull(t *testing.T) {
 				l.mu.Lock()
 				queued := len(l.acc) + l.accHeld
 				l.mu.Unlock()
-				if queued < AccessWake || time.Now().After(deadline) {
+				if queued < AccessWake {
 					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("the writer left %d entries queued for 10 s", queued)
 				}
 				time.Sleep(time.Millisecond)
 			}
@@ -1345,14 +1348,6 @@ func TestAccessQueueIsWrittenWhenHalfFull(t *testing.T) {
 	l.mu.Unlock()
 	if dropped != 0 {
 		t.Fatalf("%d entries dropped", dropped)
-	}
-	// Everything but the part below the wake mark is in the file with no
-	// flush asked for.
-	l.mu.Lock()
-	held := len(l.acc) + l.accHeld
-	l.mu.Unlock()
-	if held >= AccessWake+1024 {
-		t.Fatalf("%d entries still queued", held)
 	}
 	l.FlushNow()
 	n := 0
@@ -1372,7 +1367,6 @@ func TestAccessQueueIsWrittenWhenHalfFull(t *testing.T) {
 func TestAccessQueueStaysBoundedAboveTheStoresRate(t *testing.T) {
 	l, dir := wakeHarness(t)
 	release := make(chan struct{})
-	l.writeHook = nil
 	// The store stalls: the writer is woken, takes the half, and cannot
 	// finish writing it while the producer goes on.
 	var once sync.Once
