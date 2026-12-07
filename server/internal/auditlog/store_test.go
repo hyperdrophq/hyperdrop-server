@@ -301,7 +301,7 @@ func FuzzShareFilter(f *testing.F) {
 	defer s.Close()
 	f.Fuzz(func(t *testing.T, name, part string) {
 		// Names and filters arrive as JSON text, so both are valid UTF-8,
-		// and LIKE compares whole characters.
+		// and instr compares whole characters.
 		if !utf8.ValidString(name) || !utf8.ValidString(part) {
 			t.Skip()
 		}
@@ -460,5 +460,51 @@ func TestADetailThisBuildDoesNotKnowReadsBackAsItsJSON(t *testing.T) {
 		if e.Detail != nil {
 			t.Errorf("seq %d read back detail %#v", e.Seq, e.Detail)
 		}
+	}
+}
+
+func TestTimesOutsideTheNanosecondRange(t *testing.T) {
+	s, _ := openTemp(t)
+	base := time.Unix(1_800_000_000, 0).UTC()
+	appendAll(t, s, []Entry{
+		{At: base, ActorKind: KindSystem, Action: ActSignIn},
+		{At: base.Add(time.Hour), ActorKind: KindSystem, Action: ActSignIn},
+	})
+	early := time.Date(1500, 1, 1, 0, 0, 0, 0, time.UTC)
+	late := time.Date(2300, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		name string
+		f    Filter
+		want int
+	}{
+		{"from 1500", Filter{From: early}, 2},
+		{"to 2300", Filter{To: late}, 2},
+		{"from 1500 to 2300", Filter{From: early, To: late}, 2},
+		{"from 2300", Filter{From: late}, 0},
+		{"to 1500", Filter{To: early}, 0},
+	} {
+		got, _, err := s.Query(c.f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != c.want {
+			t.Errorf("%s: %d entries, want %d", c.name, len(got), c.want)
+		}
+	}
+	if d, err := s.Prune(early, 10); err != nil || d != 0 {
+		t.Fatalf("a prune before 1500 deleted %d, %v", d, err)
+	}
+	if d, err := s.Prune(late, 10); err != nil || d != 2 {
+		t.Fatalf("a prune before 2300 deleted %d, %v", d, err)
+	}
+	// An entry stamped past 2262 is kept at the last time the column holds,
+	// after every entry stamped earlier.
+	appendAll(t, s, []Entry{{At: late, ActorKind: KindSystem, Action: ActSignIn}, {At: base, ActorKind: KindSystem, Action: ActSignIn}})
+	got, _, err := s.Query(Filter{From: base.Add(time.Minute)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].At.Year() != 2262 {
+		t.Fatalf("an entry from 2300 read back as %v", got)
 	}
 }

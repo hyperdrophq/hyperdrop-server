@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -204,11 +205,35 @@ func (s *Store) Close() error {
 	return err
 }
 
+// nanos answers t as the at column stores it: nanoseconds since 1970,
+// clamped to the int64 range, so a time before 1678 or after 2262 compares as
+// the column's first or last moment.
+func nanos(t time.Time) int64 {
+	switch {
+	case t.Before(minNanos):
+		return math.MinInt64
+	case t.After(maxNanos):
+		return math.MaxInt64
+	}
+	return t.UnixNano()
+}
+
+var (
+	minNanos = time.Unix(0, math.MinInt64)
+	maxNanos = time.Unix(0, math.MaxInt64)
+)
+
 // Append writes batch in one transaction and sets each entry's Seq. An entry
 // with a zero At is stamped now, its Agent goes through CleanAgent and an
 // empty Result is stored as "ok".
 func (s *Store) Append(batch []Entry) error {
-	if len(batch) == 0 {
+	return s.appendState(batch, nil)
+}
+
+// appendState is Append that also stores each of state's rows in the same
+// transaction.
+func (s *Store) appendState(batch []Entry, state map[string]string) error {
+	if len(batch) == 0 && len(state) == 0 {
 		return nil
 	}
 	tx, err := s.w.Begin()
@@ -247,12 +272,17 @@ func (s *Store) Append(batch []Entry) error {
 		if outside(e) {
 			out = 1
 		}
-		res, err := stmt.Exec(at.UnixNano(), e.ActorKind, e.Actor, e.Address, CleanAgent(e.Agent), e.Visitor, e.Via,
+		res, err := stmt.Exec(nanos(at), e.ActorKind, e.Actor, e.Address, CleanAgent(e.Agent), e.Visitor, e.Via,
 			e.Action, result, e.ShareID, e.ShareName, e.FilePath, e.FileSlug, e.Target, kind, detail, out)
 		if err != nil {
 			return err
 		}
 		if seqs[i], err = res.LastInsertId(); err != nil {
+			return err
+		}
+	}
+	for k, v := range state {
+		if _, err := tx.Exec(setState, k, v); err != nil {
 			return err
 		}
 	}
@@ -314,10 +344,10 @@ func (s *Store) Query(f Filter) (entries []Entry, nextBefore int64, err error) {
 		where = append(where, `action IN (`+strings.Join(marks, ",")+`)`)
 	}
 	if !f.From.IsZero() {
-		add(`at >= ?`, f.From.UnixNano())
+		add(`at >= ?`, nanos(f.From))
 	}
 	if !f.To.IsZero() {
-		add(`at < ?`, f.To.UnixNano())
+		add(`at < ?`, nanos(f.To))
 	}
 	if f.Outside {
 		add(`outside = 1`)
@@ -402,7 +432,7 @@ func (s *Store) Prune(olderThan time.Time, batch int) (deleted int, err error) {
 		return 0, fmt.Errorf("prune batch %d", batch)
 	}
 	res, err := s.w.Exec(`DELETE FROM events WHERE seq IN (SELECT seq FROM events WHERE at < ? ORDER BY at LIMIT ?)`,
-		olderThan.UnixNano(), batch)
+		nanos(olderThan), batch)
 	if err != nil {
 		return 0, err
 	}
@@ -420,8 +450,17 @@ func (s *Store) State(key string) (string, error) {
 	return v, err
 }
 
+const setState = `INSERT INTO state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+
 // SetState stores value as the store's own row for key.
 func (s *Store) SetState(key, value string) error {
-	_, err := s.w.Exec(`INSERT INTO state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, value)
+	_, err := s.w.Exec(setState, key, value)
 	return err
+}
+
+// checkpoint copies the WAL into the file and truncates the WAL. A reader
+// still on an older snapshot leaves it untruncated, which is not an error.
+func (s *Store) checkpoint() error {
+	var busy, frames, done int
+	return s.w.QueryRow(`PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &frames, &done)
 }

@@ -274,7 +274,8 @@ type Entry struct {
 }
 
 // CleanAgent answers s, a User-Agent an outsider chose, as an entry keeps it:
-// control and formatting characters removed, each byte of invalid UTF-8 as
+// control and formatting characters and the line and paragraph separators
+// (U+2028, U+2029) removed, each byte of invalid UTF-8 as
 // U+FFFD, cut to at most AgentMax bytes on a rune boundary.
 func CleanAgent(s string) string {
 	var b strings.Builder
@@ -283,7 +284,7 @@ func CleanAgent(s string) string {
 		// that rune.
 		r, size := utf8.DecodeRuneInString(s[i:])
 		i += size
-		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
 			continue
 		}
 		if b.Len()+utf8.RuneLen(r) > AgentMax {

@@ -1,0 +1,869 @@
+package auditlog
+
+import (
+	"errors"
+	"io/fs"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+	"unsafe"
+)
+
+// The writer's bounds and rhythm.
+const (
+	SecurityQueue    = 4096    // entries of every group but access, waiting to be written
+	AccessQueue      = 8192    // access entries waiting to be written
+	AccessQueueBytes = 4 << 20 // their bytes, as entryBytes counts them
+
+	SecurityFlush = time.Second     // how often the security queue is written
+	AccessFlush   = 5 * time.Second // how often the access queue is written
+
+	Heartbeat      = time.Minute     // how often a recording log stamps its heartbeat
+	HeartbeatStale = 2 * time.Minute // a heartbeat older than this at start is a gap
+
+	MinFree        = 512 << 20 // the log pauses under this much free space,
+	MinFreePercent = 5         // or under this share of the volume, whichever is larger
+
+	FailingAfter = 10 * time.Minute // State names a pause or a failure once it has lasted this long
+	PruneEvery   = time.Hour        // how often entries past their retention are deleted
+	PruneBatch   = 10000            // the most entries one delete removes
+
+	RetentionDefault = 365  // days an entry is kept
+	RetentionMin     = 30   // the shortest retention
+	RetentionMax     = 3650 // the longest retention
+)
+
+// What State answers once the log has not been recording for FailingAfter.
+const (
+	StatePaused  = "paused"  // the data volume is short of space
+	StateFailing = "failing" // the file cannot be opened or written
+)
+
+// A Gap's Why.
+const (
+	WhyQueueFull    = "queue full"     // a queue was at its bound
+	WhyLowDisk      = "low disk space" // the log was paused for the data volume's free space
+	WhyNotRecording = "not recording"  // the server was stopped, or ran a release without the audit log
+	WhyNotWritten   = "not written"    // the flush that turns the log off failed, and its entries were discarded
+)
+
+// The store's state rows the writer keeps.
+const (
+	keyRecording = "recording" // "on" or "off": the switch as this file last recorded it
+	keyHeartbeat = "heartbeat" // unix nanoseconds of the last moment the log was known to be recording
+)
+
+// Options configures a Log.
+type Options struct {
+	Dir       string                                // the data directory, which holds audit.db
+	Now       func() time.Time                      // nil: time.Now
+	Free      func() (free, total int64, err error) // the data volume's space; nil never pauses
+	Retention func() int                            // days, read at each prune; nil or 0: RetentionDefault
+	Logf      func(format string, args ...any)      // the server log; nil: none
+}
+
+// Log is the audit log's writer. Append puts an entry on one of two bounded
+// queues in memory and returns; one goroutine owns the file, and writes the
+// queues every SecurityFlush and AccessFlush. Entries lost to a full queue,
+// a pause or a failed TurnOff are written as audit-gap entries, and a
+// heartbeat row records when the log was last recording.
+type Log struct {
+	o      Options
+	now    func() time.Time
+	manual bool // the writer runs only when asked (tests)
+
+	// switchMu serializes Start, TurnOn, TurnOff and Close.
+	switchMu sync.Mutex
+
+	// mu guards the gate and the queues, and is held only to read or
+	// append to them, never across I/O.
+	mu         sync.Mutex
+	on         bool // the switch
+	closed     bool
+	paused     bool // disk pressure: Append counts the entry and drops it
+	sec, acc   []Entry
+	accBytes   int
+	secHeld    int // entries the writer took from sec and has not written yet
+	accHeld    int // the same for acc
+	accHeldB   int // their bytes
+	full       drops
+	pauseDrops int
+
+	accepting atomic.Bool  // on && !closed, for Append's path when off
+	waited    atomic.Int64 // Appends that found mu held
+
+	// stMu guards the times State reads.
+	stMu         sync.Mutex
+	pausedSince  time.Time
+	failingSince time.Time
+
+	cmds   chan command
+	exited chan struct{}
+
+	// Owned by the writer goroutine.
+	store     *Store
+	rec       bool   // the log is on, as the writer sees it
+	owedBy    string // the start's settle is still to be written, by this actor kind
+	heldSec   []Entry
+	heldAcc   []Entry
+	gaps      []Gap
+	owed      []Entry // a failed TurnOff's gap and audit-off, still to be written
+	lastBeat  time.Time
+	pausedW   bool
+	pauseFrom time.Time
+	lastPrune time.Time
+	pruning   bool
+	pruneCut  time.Time
+	writeHook func() error // tests: runs before every store write
+	onPrune   func(int)    // tests: each prune batch's count
+}
+
+type command struct {
+	fn    func() error
+	reply chan error
+	stop  bool
+}
+
+// drops counts entries dropped from a full queue, and when.
+type drops struct {
+	n        int
+	from, to time.Time
+}
+
+func (d *drops) add(t time.Time) {
+	if d.n == 0 || t.Before(d.from) {
+		d.from = t
+	}
+	if d.n == 0 || t.After(d.to) {
+		d.to = t
+	}
+	d.n++
+}
+
+var errClosed = errors.New("the audit log is closed")
+
+// New makes a Log, off, and starts its writer. Start settles it with what the
+// file says.
+func New(o Options) *Log { return newLog(o, false) }
+
+func newLog(o Options, manual bool) *Log {
+	l := &Log{o: o, now: o.Now, manual: manual, cmds: make(chan command), exited: make(chan struct{})}
+	if l.now == nil {
+		l.now = time.Now
+	}
+	go l.run()
+	return l
+}
+
+func (l *Log) logf(format string, args ...any) {
+	if l.o.Logf != nil {
+		l.o.Logf(format, args...)
+	}
+}
+
+// Start settles the switch at boot, once, with what the last run left in the
+// file. by (KindSystem or KindOperator) is the actor of an audit-on or
+// audit-off the settle writes.
+//
+// On: the file is opened, created when absent. A file that last recorded
+// off, or a new one, gets audit-on; one that last recorded on gets an
+// audit-gap when its heartbeat is older than HeartbeatStale. An error opening
+// or writing the file is answered, and the log is on all the same: entries
+// queue within their bounds, the writer retries the file at each flush, and
+// State answers failing once that has lasted FailingAfter.
+//
+// Off: no file is created. An existing file that last recorded on gets the
+// gap its heartbeat owes and audit-off.
+func (l *Log) Start(on bool, by string) error {
+	l.switchMu.Lock()
+	defer l.switchMu.Unlock()
+	if !on {
+		return l.do(func() error { return l.settleOff(by) })
+	}
+	err := l.do(func() error {
+		l.rec, l.owedBy = true, by
+		return l.ensureOpen(l.now())
+	})
+	if errors.Is(err, errClosed) {
+		return err
+	}
+	l.mu.Lock()
+	l.on = true
+	l.accepting.Store(!l.closed)
+	l.mu.Unlock()
+	return err
+}
+
+// TurnOn writes first, the audit-on entry, as the first entry of this
+// recording, and only then accepts Appends. A log already on answers nil and
+// writes nothing.
+func (l *Log) TurnOn(first Entry) error {
+	l.switchMu.Lock()
+	defer l.switchMu.Unlock()
+	if l.On() {
+		return nil
+	}
+	if err := l.do(func() error { return l.turnOn(first) }); err != nil {
+		return err
+	}
+	l.mu.Lock()
+	l.on = true
+	l.accepting.Store(!l.closed)
+	l.mu.Unlock()
+	return nil
+}
+
+// TurnOff closes the queues to new entries, has the writer write what they
+// hold, then last, the audit-off entry, and the switch as off, in one
+// transaction. An entry is written if and only if it was accepted before the
+// queues closed. When that write fails the queued entries are discarded and
+// the error answered; the log is off either way, and the writer keeps a gap
+// counting them and last, to write when the file next takes a write.
+func (l *Log) TurnOff(last Entry) error {
+	l.switchMu.Lock()
+	defer l.switchMu.Unlock()
+	l.mu.Lock()
+	if !l.on {
+		l.mu.Unlock()
+		return nil
+	}
+	l.on = false
+	l.accepting.Store(false)
+	l.mu.Unlock()
+	return l.do(func() error { return l.turnOff(last) })
+}
+
+// Append queues e and returns; it never waits on the file. Nothing is
+// queued while the log is off. A zero At is stamped now. An entry that finds
+// its queue full, or the log paused, is dropped and counted for the next
+// audit-gap.
+func (l *Log) Append(e Entry) {
+	if !l.accepting.Load() {
+		return
+	}
+	if e.At.IsZero() {
+		e.At = l.now()
+	}
+	e.Agent = CleanAgent(e.Agent)
+	if _, v, ok := detailKind(e.Detail); ok {
+		e.Detail = v
+	} else {
+		e.Detail = nil
+	}
+	access := Access(e.Action)
+	size := 0
+	if access {
+		size = entryBytes(&e)
+	}
+	if !l.mu.TryLock() {
+		l.waited.Add(1)
+		l.mu.Lock()
+	}
+	switch {
+	case !l.on || l.closed:
+	case l.paused:
+		l.pauseDrops++
+	case access && (len(l.acc)+l.accHeld >= AccessQueue || l.accBytes+l.accHeldB+size > AccessQueueBytes):
+		l.full.add(e.At)
+	case access:
+		l.acc = append(l.acc, e)
+		l.accBytes += size
+	case len(l.sec)+l.secHeld >= SecurityQueue:
+		l.full.add(e.At)
+	default:
+		l.sec = append(l.sec, e)
+	}
+	l.mu.Unlock()
+}
+
+// entryBytes is what e costs the access queue: the struct and its text.
+func entryBytes(e *Entry) int {
+	n := int(unsafe.Sizeof(*e)) + len(e.ActorKind) + len(e.Actor) + len(e.Address) + len(e.Agent) +
+		len(e.Visitor) + len(e.Via) + len(e.Action) + len(e.Result) + len(e.ShareID) + len(e.ShareName) +
+		len(e.FilePath) + len(e.FileSlug) + len(e.Target)
+	switch d := e.Detail.(type) {
+	case nil:
+	case Uploaded:
+		n += 64 + len(d.Name)
+	case Refused:
+		n += 64 + len(d.Code) + len(d.Reason)
+	default:
+		n += 64
+	}
+	return n
+}
+
+// On reports whether the log is on.
+func (l *Log) On() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.on
+}
+
+// State answers "" while the log records, or is off; StatePaused or
+// StateFailing once the log has been paused, or unable to write its file,
+// for FailingAfter.
+func (l *Log) State() string {
+	if !l.On() {
+		return ""
+	}
+	now := l.now()
+	l.stMu.Lock()
+	defer l.stMu.Unlock()
+	switch {
+	case !l.failingSince.IsZero() && now.Sub(l.failingSince) >= FailingAfter:
+		return StateFailing
+	case !l.pausedSince.IsZero() && now.Sub(l.pausedSince) >= FailingAfter:
+		return StatePaused
+	}
+	return ""
+}
+
+// Reader opens the file for reading, on or off, through OpenExisting; it
+// answers (nil, nil) when there is none, and creates nothing. The caller
+// closes it.
+func (l *Log) Reader() (*Store, error) {
+	s, err := OpenExisting(l.o.Dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	return s, err
+}
+
+// Close writes both queues, stamps the heartbeat while the log is on, closes
+// the file and stops the writer. Appends after it are dropped.
+func (l *Log) Close() {
+	l.switchMu.Lock()
+	defer l.switchMu.Unlock()
+	l.mu.Lock()
+	l.closed = true
+	l.accepting.Store(false)
+	l.mu.Unlock()
+	_ = l.send(command{fn: l.closeW, reply: make(chan error, 1), stop: true}) // closed already: nothing left to do
+}
+
+// flushNow runs one writer cycle and waits for it (tests).
+func (l *Log) flushNow() {
+	_ = l.do(func() error { l.cycle(true); return nil }) // closed: nothing to flush
+}
+
+func (l *Log) do(fn func() error) error {
+	return l.send(command{fn: fn, reply: make(chan error, 1)})
+}
+
+func (l *Log) send(c command) error {
+	select {
+	case l.cmds <- c:
+	case <-l.exited:
+		return errClosed
+	}
+	return <-c.reply
+}
+
+// run is the writer goroutine: the only code that touches the store.
+func (l *Log) run() {
+	defer close(l.exited)
+	var secC, accC <-chan time.Time
+	if !l.manual {
+		st := time.NewTicker(SecurityFlush)
+		defer st.Stop()
+		at := time.NewTicker(AccessFlush)
+		defer at.Stop()
+		secC, accC = st.C, at.C
+	}
+	for {
+		select {
+		case c := <-l.cmds:
+			c.reply <- c.fn()
+			if c.stop {
+				return
+			}
+		case <-secC:
+			l.cycle(false)
+		case <-accC:
+			l.cycle(true)
+		}
+	}
+}
+
+// cycle is one writer pass: the file, the disk, the queues (access too when
+// acc), the heartbeat and the prune.
+func (l *Log) cycle(acc bool) {
+	now := l.now()
+	if l.rec {
+		if l.ensureOpen(now) == nil {
+			l.checkDisk(now)
+			l.flush(now, acc)
+			l.beat(now)
+		}
+	} else {
+		l.writeOwed()
+	}
+	l.prune(now)
+}
+
+// write runs the test hook, then appends batch and stores state in one
+// transaction.
+func (l *Log) write(batch []Entry, state map[string]string) error {
+	if l.store == nil {
+		return errors.New("the audit log has no file")
+	}
+	if l.writeHook != nil {
+		if err := l.writeHook(); err != nil {
+			return err
+		}
+	}
+	return l.store.appendState(batch, state)
+}
+
+func beatValue(t time.Time) string { return strconv.FormatInt(nanos(t), 10) }
+
+// staleGap answers the audit-gap the file's heartbeat owes at now, if it is
+// older than HeartbeatStale.
+func (l *Log) staleGap(now time.Time) []Entry {
+	v, err := l.store.State(keyHeartbeat)
+	if err != nil || v == "" {
+		return nil
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil {
+		return nil
+	}
+	hb := time.Unix(0, n).UTC()
+	if now.Sub(hb) <= HeartbeatStale {
+		return nil
+	}
+	return []Entry{gapEntry(now, Gap{From: hb, To: now, Why: WhyNotRecording})}
+}
+
+func gapEntry(now time.Time, g Gap) Entry {
+	return Entry{At: now, ActorKind: KindSystem, Action: ActAuditGap, Detail: g}
+}
+
+// ensureOpen opens the file when the log is on and has none, and writes the
+// start's settle when it is owed.
+func (l *Log) ensureOpen(now time.Time) error {
+	if l.store == nil {
+		s, err := Open(l.o.Dir)
+		if err != nil {
+			l.fail(now, err)
+			return err
+		}
+		l.store = s
+	}
+	if l.owedBy == "" {
+		return nil
+	}
+	rec, err := l.store.State(keyRecording)
+	if err != nil {
+		l.fail(now, err)
+		return err
+	}
+	var batch []Entry
+	if rec == "on" {
+		batch = l.staleGap(now)
+	} else {
+		batch = []Entry{{At: now, ActorKind: l.owedBy, Action: ActAuditOn}}
+	}
+	if err := l.write(batch, map[string]string{keyRecording: "on", keyHeartbeat: beatValue(now)}); err != nil {
+		l.fail(now, err)
+		return err
+	}
+	l.owedBy = ""
+	l.lastBeat = now
+	l.wroteOK(now)
+	return nil
+}
+
+// settleOff writes, into a file that last recorded on, the gap its heartbeat
+// owes and audit-off by by. It creates no file.
+func (l *Log) settleOff(by string) error {
+	now := l.now()
+	if l.store == nil {
+		s, err := OpenExisting(l.o.Dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		l.store = s
+	}
+	rec, err := l.store.State(keyRecording)
+	if err != nil || rec != "on" {
+		return err
+	}
+	batch := append(l.staleGap(now), Entry{At: now, ActorKind: by, Action: ActAuditOff})
+	return l.write(batch, map[string]string{keyRecording: "off"})
+}
+
+func (l *Log) turnOn(first Entry) error {
+	now := l.now()
+	if first.At.IsZero() {
+		first.At = now
+	}
+	if l.store == nil {
+		s, err := Open(l.o.Dir)
+		if err != nil {
+			return err
+		}
+		l.store = s
+	}
+	batch := append(append([]Entry(nil), l.owed...), first)
+	if err := l.write(batch, map[string]string{keyRecording: "on", keyHeartbeat: beatValue(now)}); err != nil {
+		return err
+	}
+	l.owed = nil
+	l.rec, l.owedBy = true, ""
+	l.lastBeat = now
+	l.clearTrouble()
+	return nil
+}
+
+func (l *Log) turnOff(last Entry) error {
+	now := l.now()
+	if last.At.IsZero() {
+		last.At = now
+	}
+	err := l.ensureOpen(now)
+	l.rec, l.owedBy = false, ""
+	l.endPause(now)
+	l.take(true)
+	batch := l.gapEntries(now)
+	batch = append(batch, l.heldSec...)
+	batch = append(batch, l.heldAcc...)
+	if err == nil {
+		err = l.write(append(batch, last), map[string]string{keyRecording: "off"})
+	}
+	if err != nil {
+		l.owed = []Entry{last}
+		if g, ok := l.discarded(now); ok {
+			l.owed = []Entry{gapEntry(now, g), last}
+		}
+		l.logf("audit log: turning off, entries not written: %v", err)
+	}
+	l.heldSec, l.heldAcc, l.gaps = nil, nil, nil
+	l.mu.Lock()
+	l.secHeld, l.accHeld, l.accHeldB = 0, 0, 0
+	l.mu.Unlock()
+	l.clearTrouble()
+	return err
+}
+
+// discarded answers the gap that records what the writer holds, entries and
+// owed gaps together, as lost: the count, and from the earliest to now.
+func (l *Log) discarded(now time.Time) (Gap, bool) {
+	g := Gap{From: now, To: now, Why: WhyNotWritten}
+	for _, p := range l.gaps {
+		g.Dropped += p.Dropped
+		if p.From.Before(g.From) {
+			g.From = p.From
+		}
+		if p.To.After(g.To) {
+			g.To = p.To
+		}
+	}
+	for _, es := range [][]Entry{l.heldSec, l.heldAcc} {
+		g.Dropped += len(es)
+		for _, e := range es {
+			if e.At.Before(g.From) {
+				g.From = e.At
+			}
+			if e.At.After(g.To) {
+				g.To = e.At
+			}
+		}
+	}
+	return g, g.Dropped > 0 || len(l.gaps) > 0
+}
+
+// writeOwed writes a failed TurnOff's gap and audit-off into the existing
+// file, once it takes a write.
+func (l *Log) writeOwed() {
+	if len(l.owed) == 0 {
+		return
+	}
+	if l.store == nil {
+		s, err := OpenExisting(l.o.Dir)
+		if err != nil {
+			return
+		}
+		l.store = s
+	}
+	if l.write(l.owed, map[string]string{keyRecording: "off"}) == nil {
+		l.owed = nil
+	}
+}
+
+func (l *Log) closeW() error {
+	now := l.now()
+	if l.rec {
+		if err := l.ensureOpen(now); err != nil {
+			l.mu.Lock()
+			n := len(l.sec) + len(l.acc) + l.secHeld + l.accHeld
+			l.mu.Unlock()
+			l.logf("audit log: %d entries not written at shutdown: %v", n, err)
+		} else {
+			l.endPause(now)
+			l.take(true)
+			batch := l.gapEntries(now)
+			batch = append(batch, l.heldSec...)
+			batch = append(batch, l.heldAcc...)
+			if err := l.write(batch, map[string]string{keyHeartbeat: beatValue(now)}); err != nil {
+				l.logf("audit log: %d entries not written at shutdown: %v", len(batch), err)
+			}
+		}
+	} else {
+		l.writeOwed()
+	}
+	if l.store != nil {
+		if err := l.store.Close(); err != nil {
+			l.logf("audit log: closing: %v", err)
+		}
+		l.store = nil
+	}
+	return nil
+}
+
+// take moves the queues (the access queue only when acc) to the writer's
+// held batches, and the drop count to a gap. The held entries still count
+// against Append's bounds until they are written.
+func (l *Log) take(acc bool) {
+	l.mu.Lock()
+	sec := l.sec
+	l.sec = nil
+	l.secHeld += len(sec)
+	var a []Entry
+	if acc {
+		a = l.acc
+		l.acc = nil
+		l.accHeld += len(a)
+		l.accHeldB += l.accBytes
+		l.accBytes = 0
+	}
+	full := l.full
+	l.full = drops{}
+	l.mu.Unlock()
+	l.heldSec = append(l.heldSec, sec...)
+	l.heldAcc = append(l.heldAcc, a...)
+	if full.n > 0 {
+		l.addGap(Gap{Dropped: full.n, From: full.from, To: full.to, Why: WhyQueueFull})
+	}
+}
+
+// addGap adds g to the gaps owed, folding drops from a full queue into the
+// one already owed.
+func (l *Log) addGap(g Gap) {
+	if g.Why == WhyQueueFull {
+		for i := range l.gaps {
+			p := &l.gaps[i]
+			if p.Why != WhyQueueFull {
+				continue
+			}
+			p.Dropped += g.Dropped
+			if g.From.Before(p.From) {
+				p.From = g.From
+			}
+			if g.To.After(p.To) {
+				p.To = g.To
+			}
+			return
+		}
+	}
+	l.gaps = append(l.gaps, g)
+}
+
+func (l *Log) gapEntries(now time.Time) []Entry {
+	out := make([]Entry, 0, len(l.gaps))
+	for _, g := range l.gaps {
+		out = append(out, gapEntry(now, g))
+	}
+	return out
+}
+
+// flush writes the owed gaps and the held security entries, and the held
+// access entries when acc, in one transaction. A failed write keeps them for
+// the next flush.
+func (l *Log) flush(now time.Time, acc bool) {
+	l.take(acc)
+	batch := l.gapEntries(now)
+	batch = append(batch, l.heldSec...)
+	if acc {
+		batch = append(batch, l.heldAcc...)
+	}
+	if len(batch) == 0 {
+		return
+	}
+	if err := l.write(batch, nil); err != nil {
+		l.fail(now, err)
+		return
+	}
+	l.gaps, l.heldSec = nil, nil
+	l.mu.Lock()
+	l.secHeld = 0
+	if acc {
+		l.heldAcc = nil
+		l.accHeld, l.accHeldB = 0, 0
+	}
+	l.mu.Unlock()
+	l.wroteOK(now)
+}
+
+// beat stamps the heartbeat once a Heartbeat has passed, or at once when the
+// clock has stepped back past the last stamp. A paused log stamps none.
+func (l *Log) beat(now time.Time) {
+	if l.pausedW || (now.Sub(l.lastBeat) < Heartbeat && !now.Before(l.lastBeat)) {
+		return
+	}
+	if err := l.write(nil, map[string]string{keyHeartbeat: beatValue(now)}); err != nil {
+		l.fail(now, err)
+		return
+	}
+	l.lastBeat = now
+	l.wroteOK(now)
+}
+
+// pauseLine is the free space under which the log pauses.
+func pauseLine(total int64) int64 {
+	return max(MinFree, total/100*MinFreePercent)
+}
+
+func (l *Log) checkDisk(now time.Time) {
+	if l.o.Free == nil {
+		return
+	}
+	free, total, err := l.o.Free()
+	if err != nil {
+		return
+	}
+	under := free < pauseLine(total)
+	switch {
+	case under && !l.pausedW:
+		l.pausedW, l.pauseFrom = true, now
+		l.mu.Lock()
+		l.paused = true
+		l.mu.Unlock()
+		l.stMu.Lock()
+		l.pausedSince = now
+		l.stMu.Unlock()
+		l.logf("audit log: paused, %d MiB free of %d MiB", free>>20, total>>20)
+	case !under && l.pausedW:
+		l.endPause(now)
+		l.logf("audit log: recording again, %d MiB free", free>>20)
+	}
+}
+
+// endPause ends a pause, owing a gap from its start to now with the entries
+// it dropped.
+func (l *Log) endPause(now time.Time) {
+	if !l.pausedW {
+		return
+	}
+	l.mu.Lock()
+	l.paused = false
+	n := l.pauseDrops
+	l.pauseDrops = 0
+	l.mu.Unlock()
+	to := now
+	if to.Before(l.pauseFrom) {
+		to = l.pauseFrom
+	}
+	l.addGap(Gap{Dropped: n, From: l.pauseFrom, To: to, Why: WhyLowDisk})
+	l.pausedW = false
+	l.stMu.Lock()
+	l.pausedSince = time.Time{}
+	l.stMu.Unlock()
+}
+
+// fail notes a write that failed: the failure's start, for State.
+func (l *Log) fail(now time.Time, err error) {
+	l.stMu.Lock()
+	first := l.failingSince.IsZero()
+	if first {
+		l.failingSince = now
+	}
+	l.stMu.Unlock()
+	if first {
+		l.logf("audit log: cannot write %s: %v", FileName, err)
+	}
+}
+
+// wroteOK ends a failure once a write succeeded and nothing is left held.
+func (l *Log) wroteOK(now time.Time) {
+	if len(l.heldSec) > 0 || len(l.heldAcc) > 0 || len(l.gaps) > 0 {
+		return
+	}
+	l.stMu.Lock()
+	was := !l.failingSince.IsZero()
+	l.failingSince = time.Time{}
+	l.stMu.Unlock()
+	if was {
+		l.logf("audit log: writing %s again", FileName)
+	}
+}
+
+func (l *Log) clearTrouble() {
+	l.pausedW = false
+	l.mu.Lock()
+	l.paused = false
+	l.pauseDrops = 0
+	l.mu.Unlock()
+	l.stMu.Lock()
+	l.failingSince, l.pausedSince = time.Time{}, time.Time{}
+	l.stMu.Unlock()
+}
+
+func (l *Log) retentionDays() int {
+	d := 0
+	if l.o.Retention != nil {
+		d = l.o.Retention()
+	}
+	if d == 0 {
+		return RetentionDefault
+	}
+	return min(max(d, RetentionMin), RetentionMax)
+}
+
+// prune deletes one PruneBatch of the entries past their retention per
+// cycle, starting a pass every PruneEvery, and checkpoints the WAL when a
+// pass ends. With the log off it prunes a file that exists and creates none.
+func (l *Log) prune(now time.Time) {
+	if !l.pruning {
+		if !l.lastPrune.IsZero() && now.Sub(l.lastPrune) < PruneEvery && !now.Before(l.lastPrune) {
+			return
+		}
+		if l.store == nil {
+			if l.rec {
+				return // waiting for the file to open
+			}
+			s, err := OpenExisting(l.o.Dir)
+			if err != nil {
+				l.lastPrune = now
+				if !errors.Is(err, fs.ErrNotExist) {
+					l.logf("audit log: prune: %v", err)
+				}
+				return
+			}
+			l.store = s
+		}
+		l.lastPrune = now
+		l.pruneCut = now.Add(-time.Duration(l.retentionDays()) * 24 * time.Hour)
+		l.pruning = true
+	}
+	n, err := l.store.Prune(l.pruneCut, PruneBatch)
+	if err != nil {
+		l.logf("audit log: prune: %v", err)
+		l.pruning = false
+		return
+	}
+	if l.onPrune != nil {
+		l.onPrune(n)
+	}
+	if n < PruneBatch {
+		l.pruning = false
+		if err := l.store.checkpoint(); err != nil {
+			l.logf("audit log: checkpoint: %v", err)
+		}
+	}
+}

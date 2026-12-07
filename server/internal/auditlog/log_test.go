@@ -1,0 +1,827 @@
+package auditlog
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+var t0 = time.Date(2027, 3, 1, 12, 0, 0, 0, time.UTC)
+
+type fakeClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *fakeClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *fakeClock) add(d time.Duration) {
+	c.mu.Lock()
+	c.t = c.t.Add(d)
+	c.mu.Unlock()
+}
+
+func (c *fakeClock) set(t time.Time) {
+	c.mu.Lock()
+	c.t = t
+	c.mu.Unlock()
+}
+
+// harness is a Log on a fake clock and a fake volume, whose writer runs only
+// when the test calls flushNow, and whose every store write can be made to
+// fail (fail) or to do something first (hook).
+type harness struct {
+	l           *Log
+	dir         string
+	clock       *fakeClock
+	free, total atomic.Int64
+	days        atomic.Int64
+	fail        atomic.Bool
+	hook        atomic.Pointer[func() error]
+	pruned      []int // each prune batch's count, written on the writer goroutine
+}
+
+func newHarness(t *testing.T, dir string, at time.Time) *harness {
+	t.Helper()
+	h := &harness{dir: dir, clock: &fakeClock{t: at}}
+	h.total.Store(100 << 30)
+	h.free.Store(50 << 30)
+	h.l = newLog(Options{
+		Dir:       dir,
+		Now:       h.clock.now,
+		Free:      func() (int64, int64, error) { return h.free.Load(), h.total.Load(), nil },
+		Retention: func() int { return int(h.days.Load()) },
+		Logf:      t.Logf,
+	}, true)
+	h.l.writeHook = func() error {
+		if f := h.hook.Load(); f != nil {
+			if err := (*f)(); err != nil {
+				return err
+			}
+		}
+		if h.fail.Load() {
+			return errors.New("the disk refuses the write")
+		}
+		return nil
+	}
+	h.l.onPrune = func(n int) { h.pruned = append(h.pruned, n) }
+	t.Cleanup(h.l.Close)
+	return h
+}
+
+func sec(i int) Entry {
+	return Entry{ActorKind: KindUser, Actor: "alice", Address: "192.0.2.1", Action: ActSignIn, Target: strconv.Itoa(i)}
+}
+
+func acc(i int) Entry {
+	return Entry{ActorKind: KindVisitor, Address: "198.51.100.7", Via: ViaLink, Action: ActFileViewed, ShareID: "s1", Target: strconv.Itoa(i)}
+}
+
+func auditOn() Entry  { return Entry{ActorKind: KindUser, Actor: "admin", Action: ActAuditOn} }
+func auditOff() Entry { return Entry{ActorKind: KindUser, Actor: "admin", Action: ActAuditOff} }
+
+// readAll answers every entry in dir's audit.db, oldest first.
+func readAll(t *testing.T, dir string) []Entry {
+	t.Helper()
+	s, err := OpenExisting(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var all []Entry
+	before := int64(0)
+	for {
+		page, next, err := s.Query(Filter{Before: before})
+		if err != nil {
+			t.Fatal(err)
+		}
+		all = append(all, page...)
+		if next == 0 {
+			break
+		}
+		before = next
+	}
+	slices.Reverse(all)
+	return all
+}
+
+func readState(t *testing.T, dir, key string) string {
+	t.Helper()
+	s, err := OpenExisting(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	v, err := s.State(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+func actions(es []Entry) []string {
+	out := make([]string, len(es))
+	for i, e := range es {
+		out[i] = e.Action
+	}
+	return out
+}
+
+func targets(es []Entry) []string {
+	out := make([]string, len(es))
+	for i, e := range es {
+		out[i] = e.Target
+	}
+	return out
+}
+
+func gapOf(t *testing.T, e Entry) Gap {
+	t.Helper()
+	if e.Action != ActAuditGap || e.ActorKind != KindSystem {
+		t.Fatalf("not a gap: %+v", e)
+	}
+	g, ok := e.Detail.(Gap)
+	if !ok {
+		t.Fatalf("a gap without its detail: %#v", e.Detail)
+	}
+	return g
+}
+
+func mustDo(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func queued(l *Log) (sec, acc int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.sec), len(l.acc)
+}
+
+func TestOffStoresNothing(t *testing.T) {
+	dir := t.TempDir()
+	h := newHarness(t, dir, t0)
+	mustDo(t, h.l.Start(false, KindOperator))
+	for i := range 1000 {
+		if i%2 == 0 {
+			h.l.Append(sec(i))
+		} else {
+			h.l.Append(acc(i))
+		}
+	}
+	if s, a := queued(h.l); s+a != 0 {
+		t.Fatalf("an off log queued %d entries", s+a)
+	}
+	h.l.flushNow()
+	h.l.Close()
+	empty := func() {
+		t.Helper()
+		names, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(names) != 0 {
+			t.Fatalf("an off log left %v", names)
+		}
+	}
+	empty()
+	r, err := h.l.Reader()
+	if r != nil || err != nil {
+		t.Fatalf("Reader with no file answered %v, %v", r, err)
+	}
+	empty()
+	if h.l.On() || h.l.State() != "" {
+		t.Fatalf("an off log says on %v, state %q", h.l.On(), h.l.State())
+	}
+}
+
+func TestTurnOnWritesAuditOnFirst(t *testing.T) {
+	t.Run("a new file", func(t *testing.T) {
+		dir := t.TempDir()
+		h := newHarness(t, dir, t0)
+		mustDo(t, h.l.Start(false, KindOperator))
+		h.l.Append(sec(0))
+		mustDo(t, h.l.TurnOn(auditOn()))
+		if !h.l.On() {
+			t.Fatal("TurnOn left the log off")
+		}
+		h.l.Append(sec(1))
+		h.l.Append(acc(2))
+		h.l.Close()
+		es := readAll(t, dir)
+		if !slices.Equal(actions(es), []string{ActAuditOn, ActSignIn, ActFileViewed}) || !slices.Equal(targets(es)[1:], []string{"1", "2"}) {
+			t.Fatalf("wrote %v %v", actions(es), targets(es))
+		}
+		if es[0].Seq != 1 || es[0].Actor != "admin" || !es[0].At.Equal(t0) {
+			t.Fatalf("audit-on is %+v", es[0])
+		}
+	})
+	t.Run("a file with old entries", func(t *testing.T) {
+		dir := t.TempDir()
+		s, err := Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mustDo(t, s.Append([]Entry{sec(100), sec(101), sec(102)}))
+		mustDo(t, s.Close())
+		h := newHarness(t, dir, t0)
+		mustDo(t, h.l.Start(false, KindOperator))
+		h.l.Append(sec(0))
+		mustDo(t, h.l.TurnOn(auditOn()))
+		h.l.Append(sec(1))
+		h.l.Close()
+		es := readAll(t, dir)
+		if !slices.Equal(targets(es), []string{"100", "101", "102", "", "1"}) || es[3].Action != ActAuditOn || es[3].Seq != es[2].Seq+1 {
+			t.Fatalf("wrote %v %v", actions(es), targets(es))
+		}
+	})
+}
+
+func TestTurnOffHasAnExactEdge(t *testing.T) {
+	dir := t.TempDir()
+	h := newHarness(t, dir, t0)
+	mustDo(t, h.l.Start(true, KindOperator))
+	var want []string
+	for i := range 10 {
+		h.l.Append(sec(i))
+		h.l.Append(acc(100 + i))
+		want = append(want, strconv.Itoa(i), strconv.Itoa(100+i))
+	}
+	mustDo(t, h.l.TurnOff(auditOff()))
+	if h.l.On() {
+		t.Fatal("TurnOff left the log on")
+	}
+	es := readAll(t, dir)
+	if es[len(es)-1].Action != ActAuditOff {
+		t.Fatalf("the last entry is %s", es[len(es)-1].Action)
+	}
+	got := targets(es[1 : len(es)-1])
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("before audit-off: %v, want %v", got, want)
+	}
+
+	// Appends racing TurnOff: none lands after audit-off.
+	mustDo(t, h.l.TurnOn(auditOn()))
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for g := range 4 {
+		wg.Go(func() {
+			<-start
+			for i := range 250 {
+				e := acc(g*1000 + i)
+				if i%3 == 0 {
+					e = sec(g*1000 + i)
+				}
+				e.Actor = "racer"
+				h.l.Append(e)
+			}
+		})
+	}
+	close(start)
+	mustDo(t, h.l.TurnOff(auditOff()))
+	wg.Wait()
+	late := sec(-1)
+	h.l.Append(late)
+	h.l.flushNow()
+	h.l.Close()
+	es = readAll(t, dir)
+	last := es[len(es)-1]
+	if last.Action != ActAuditOff {
+		t.Fatalf("an entry after audit-off: %+v", last)
+	}
+	on := slices.IndexFunc(es, func(e Entry) bool { return e.Action == ActAuditOn && e.Seq > es[0].Seq })
+	for _, e := range es[on+1 : len(es)-1] {
+		if e.Actor != "racer" && e.ActorKind != KindVisitor {
+			t.Fatalf("between audit-on and audit-off: %+v", e)
+		}
+	}
+	for _, e := range es {
+		if e.Target == "-1" {
+			t.Fatal("an Append after TurnOff returned was written")
+		}
+	}
+}
+
+func TestTurnOffDiscardsWhenTheFlushFails(t *testing.T) {
+	dir := t.TempDir()
+	h := newHarness(t, dir, t0)
+	mustDo(t, h.l.Start(true, KindOperator))
+	for i := range 5 {
+		h.l.Append(sec(i))
+		h.l.Append(acc(i))
+	}
+	h.fail.Store(true)
+	if err := h.l.TurnOff(auditOff()); err == nil {
+		t.Fatal("TurnOff answered nil with the store failing")
+	}
+	if h.l.On() {
+		t.Fatal("a failed TurnOff left the log on")
+	}
+	if s, a := queued(h.l); s+a != 0 {
+		t.Fatalf("queues hold %d and %d", s, a)
+	}
+	mustDo(t, h.l.do(func() error {
+		if len(h.l.heldSec)+len(h.l.heldAcc) != 0 {
+			t.Errorf("the writer holds %d and %d", len(h.l.heldSec), len(h.l.heldAcc))
+		}
+		return nil
+	}))
+	h.l.Append(sec(99))
+	if s, a := queued(h.l); s+a != 0 {
+		t.Fatal("an Append after the failed TurnOff was queued")
+	}
+	// The store comes back: the discarded entries are on the record as a
+	// gap, then the audit-off, and nothing of what they held.
+	h.fail.Store(false)
+	h.clock.add(time.Second)
+	h.l.flushNow()
+	h.l.Close()
+	es := readAll(t, dir)
+	if !slices.Equal(actions(es), []string{ActAuditOn, ActAuditGap, ActAuditOff}) {
+		t.Fatalf("wrote %v", actions(es))
+	}
+	if g := gapOf(t, es[1]); g.Dropped != 10 || g.From.After(g.To) {
+		t.Fatalf("gap %+v", g)
+	}
+	if v := readState(t, dir, keyRecording); v != "off" {
+		t.Fatalf("recording %q", v)
+	}
+}
+
+func TestQueueBounds(t *testing.T) {
+	t.Run("security", func(t *testing.T) {
+		dir := t.TempDir()
+		h := newHarness(t, dir, t0)
+		mustDo(t, h.l.Start(true, KindOperator))
+		for i := range 5000 {
+			h.l.Append(sec(i))
+		}
+		h.l.mu.Lock()
+		kept, dropped := len(h.l.sec), h.l.full.n
+		h.l.mu.Unlock()
+		if kept != SecurityQueue || dropped != 904 {
+			t.Fatalf("kept %d, counted %d", kept, dropped)
+		}
+		h.l.flushNow()
+		es := readAll(t, dir)[1:]
+		if g := gapOf(t, es[0]); g.Dropped != 904 {
+			t.Fatalf("gap %+v", g)
+		}
+		if len(es) != 1+SecurityQueue || es[1].Target != "0" || es[SecurityQueue].Target != strconv.Itoa(SecurityQueue-1) {
+			t.Fatalf("%d entries after the gap", len(es)-1)
+		}
+	})
+	t.Run("access by entries", func(t *testing.T) {
+		h := newHarness(t, t.TempDir(), t0)
+		mustDo(t, h.l.Start(true, KindOperator))
+		for i := range 9000 {
+			h.l.Append(acc(i))
+		}
+		h.l.Append(sec(0))
+		h.l.mu.Lock()
+		defer h.l.mu.Unlock()
+		if len(h.l.acc) != AccessQueue || h.l.full.n != 9000-AccessQueue {
+			t.Fatalf("kept %d, counted %d", len(h.l.acc), h.l.full.n)
+		}
+		if len(h.l.sec) != 1 {
+			t.Fatal("a full access queue dropped a security entry")
+		}
+	})
+	t.Run("access by bytes", func(t *testing.T) {
+		h := newHarness(t, t.TempDir(), t0)
+		mustDo(t, h.l.Start(true, KindOperator))
+		big := strings.Repeat("p", 1024)
+		for i := range AccessQueue {
+			e := acc(i)
+			e.FilePath = big
+			h.l.Append(e)
+		}
+		h.l.Append(sec(0))
+		h.l.mu.Lock()
+		defer h.l.mu.Unlock()
+		e := acc(0)
+		e.FilePath = big
+		size := entryBytes(&e)
+		kept := len(h.l.acc)
+		if kept >= AccessQueue || h.l.accBytes > AccessQueueBytes || h.l.accBytes+size <= AccessQueueBytes {
+			t.Fatalf("kept %d entries of %d bytes", kept, h.l.accBytes)
+		}
+		if h.l.full.n != AccessQueue-kept {
+			t.Fatalf("counted %d of %d", h.l.full.n, AccessQueue-kept)
+		}
+		if len(h.l.sec) != 1 {
+			t.Fatal("a full access queue dropped a security entry")
+		}
+	})
+}
+
+func TestGapsAreOnTheRecord(t *testing.T) {
+	dir := t.TempDir()
+	h := newHarness(t, dir, t0)
+	mustDo(t, h.l.Start(true, KindOperator))
+	h.l.flushNow()
+	after := func() []Entry {
+		es := readAll(t, dir)
+		return es
+	}
+	seen := len(after())
+
+	// Drops: the next flush writes the gap first, with the drops' edges.
+	for i := range SecurityQueue {
+		h.l.Append(sec(i))
+	}
+	for i := range 3 {
+		h.clock.add(time.Second)
+		h.l.Append(sec(5000 + i))
+	}
+	h.l.flushNow()
+	es := after()[seen:]
+	g := gapOf(t, es[0])
+	if g.Dropped != 3 || !g.From.Equal(t0.Add(time.Second)) || !g.To.Equal(t0.Add(3*time.Second)) {
+		t.Fatalf("gap %+v", g)
+	}
+	if len(es) != 1+SecurityQueue {
+		t.Fatalf("%d entries after the gap", len(es)-1)
+	}
+	seen += len(es)
+
+	// A failed flush keeps its batch; nothing was lost, so no gap.
+	h.fail.Store(true)
+	h.l.Append(sec(1))
+	h.l.Append(acc(2))
+	h.l.flushNow()
+	h.fail.Store(false)
+	h.l.flushNow()
+	es = after()[seen:]
+	if !slices.Equal(targets(es), []string{"1", "2"}) {
+		t.Fatalf("after a failed flush: %v %v", actions(es), targets(es))
+	}
+	seen += len(es)
+
+	// A failed flush, then the queue fills: what it held counts against the
+	// bound, and the loss is a gap before the kept batch.
+	h.fail.Store(true)
+	h.l.Append(sec(10))
+	h.l.Append(sec(11))
+	h.l.flushNow()
+	for i := range SecurityQueue - 1 {
+		h.l.Append(sec(100 + i))
+	}
+	h.fail.Store(false)
+	h.l.flushNow()
+	es = after()[seen:]
+	if g := gapOf(t, es[0]); g.Dropped != 1 {
+		t.Fatalf("gap %+v", g)
+	}
+	if len(es) != 1+SecurityQueue || es[1].Target != "10" || es[2].Target != "11" || es[3].Target != "100" {
+		t.Fatalf("%d entries, starting %v", len(es), targets(es[:4]))
+	}
+}
+
+func TestHeartbeatGapAtStart(t *testing.T) {
+	for _, c := range []struct {
+		down time.Duration
+		gap  bool
+	}{{10 * time.Minute, true}, {90 * time.Second, false}} {
+		t.Run(c.down.String(), func(t *testing.T) {
+			dir := t.TempDir()
+			h := newHarness(t, dir, t0)
+			mustDo(t, h.l.Start(true, KindSystem))
+			h.l.Close()
+			h2 := newHarness(t, dir, t0.Add(c.down))
+			mustDo(t, h2.l.Start(true, KindOperator))
+			h2.l.Close()
+			es := readAll(t, dir)
+			if !c.gap {
+				if !slices.Equal(actions(es), []string{ActAuditOn}) {
+					t.Fatalf("wrote %v", actions(es))
+				}
+				return
+			}
+			if !slices.Equal(actions(es), []string{ActAuditOn, ActAuditGap}) {
+				t.Fatalf("wrote %v", actions(es))
+			}
+			g := gapOf(t, es[1])
+			if !g.From.Equal(t0) || !g.To.Equal(t0.Add(c.down)) || g.Why != WhyNotRecording || g.Dropped != 0 {
+				t.Fatalf("gap %+v", g)
+			}
+		})
+	}
+}
+
+func TestAClockStepBack(t *testing.T) {
+	dir := t.TempDir()
+	h := newHarness(t, dir, t0)
+	mustDo(t, h.l.Start(true, KindOperator))
+	h.l.Append(sec(0))
+	h.l.Close()
+
+	back := t0.Add(-time.Hour)
+	h2 := newHarness(t, dir, back)
+	mustDo(t, h2.l.Start(true, KindOperator))
+	if v := readState(t, dir, keyHeartbeat); v != strconv.FormatInt(back.UnixNano(), 10) {
+		t.Fatalf("heartbeat %s, want %d", v, back.UnixNano())
+	}
+	h2.l.Append(sec(1))
+	h2.l.flushNow()
+	// The clock steps back again while running: the heartbeat follows it.
+	h2.clock.set(t0.Add(-2 * time.Hour))
+	h2.l.flushNow()
+	if v := readState(t, dir, keyHeartbeat); v != strconv.FormatInt(t0.Add(-2*time.Hour).UnixNano(), 10) {
+		t.Fatalf("heartbeat %s after a second step back", v)
+	}
+	// Drops across a step back: the gap's edges are in order.
+	for i := range SecurityQueue {
+		h2.l.Append(sec(100 + i))
+	}
+	h2.l.Append(sec(2))
+	h2.clock.add(-time.Hour)
+	h2.l.Append(sec(3))
+	h2.l.flushNow()
+	h2.l.Append(sec(4))
+	h2.l.Close()
+	es := readAll(t, dir)
+	for i := 1; i < len(es); i++ {
+		if es[i].Seq <= es[i-1].Seq {
+			t.Fatalf("seq %d after %d", es[i].Seq, es[i-1].Seq)
+		}
+	}
+	var gaps []Gap
+	for _, e := range es {
+		if e.Action == ActAuditGap {
+			gaps = append(gaps, gapOf(t, e))
+		}
+	}
+	if len(gaps) != 1 || gaps[0].Dropped != 2 || gaps[0].To.Before(gaps[0].From) {
+		t.Fatalf("gaps %+v", gaps)
+	}
+	if es[len(es)-1].Target != "4" {
+		t.Fatalf("the last entry is %+v", es[len(es)-1])
+	}
+}
+
+func TestDiskPressure(t *testing.T) {
+	dir := t.TempDir()
+	h := newHarness(t, dir, t0)
+	mustDo(t, h.l.Start(true, KindOperator))
+	h.l.flushNow()
+	seen := len(readAll(t, dir))
+	// 1 GiB free of 100 GiB is above 512 MiB but under 5%.
+	h.free.Store(1 << 30)
+	h.l.flushNow()
+	for i := range 10 {
+		h.l.Append(acc(i))
+	}
+	h.l.mu.Lock()
+	kept, counted := len(h.l.acc), h.l.pauseDrops
+	h.l.mu.Unlock()
+	if kept != 0 || counted != 10 {
+		t.Fatalf("paused: kept %d, counted %d", kept, counted)
+	}
+	h.clock.add(9 * time.Minute)
+	if s := h.l.State(); s != "" {
+		t.Fatalf("state %q after 9 minutes", s)
+	}
+	h.clock.add(time.Minute)
+	if s := h.l.State(); s != StatePaused {
+		t.Fatalf("state %q after 10 minutes", s)
+	}
+	h.clock.add(time.Minute)
+	h.free.Store(50 << 30)
+	h.l.flushNow()
+	if s := h.l.State(); s != "" {
+		t.Fatalf("state %q after resuming", s)
+	}
+	h.l.Append(sec(1))
+	h.l.flushNow()
+	es := readAll(t, dir)[seen:]
+	if len(es) != 2 || es[1].Target != "1" {
+		t.Fatalf("after resuming: %v %v", actions(es), targets(es))
+	}
+	g := gapOf(t, es[0])
+	if g.Dropped != 10 || !g.From.Equal(t0) || !g.To.Equal(t0.Add(11*time.Minute)) || g.Why != WhyLowDisk {
+		t.Fatalf("gap %+v", g)
+	}
+
+	t.Run("the line is 512 MiB on a small volume", func(t *testing.T) {
+		h := newHarness(t, t.TempDir(), t0)
+		mustDo(t, h.l.Start(true, KindOperator))
+		h.total.Store(4 << 30) // 5% is 205 MiB
+		for _, c := range []struct {
+			free   int64
+			paused bool
+		}{{600 << 20, false}, {500 << 20, true}, {513 << 20, false}} {
+			h.free.Store(c.free)
+			h.l.flushNow()
+			h.l.mu.Lock()
+			p := h.l.paused
+			h.l.mu.Unlock()
+			if p != c.paused {
+				t.Errorf("%d MiB free of 4 GiB: paused %v", c.free>>20, p)
+			}
+		}
+	})
+}
+
+func TestFailingAfterTenMinutes(t *testing.T) {
+	dir := t.TempDir()
+	h := newHarness(t, dir, t0)
+	mustDo(t, h.l.Start(true, KindOperator))
+	h.fail.Store(true)
+	h.l.Append(sec(1))
+	h.l.flushNow()
+	h.clock.add(9 * time.Minute)
+	h.l.flushNow()
+	if s := h.l.State(); s != "" {
+		t.Fatalf("state %q after 9 minutes", s)
+	}
+	h.clock.add(time.Minute)
+	if s := h.l.State(); s != StateFailing {
+		t.Fatalf("state %q after 10 minutes", s)
+	}
+	h.fail.Store(false)
+	h.l.flushNow()
+	if s := h.l.State(); s != "" {
+		t.Fatalf("state %q after a good flush", s)
+	}
+	es := readAll(t, dir)
+	if !slices.Equal(actions(es), []string{ActAuditOn, ActSignIn}) {
+		t.Fatalf("wrote %v", actions(es))
+	}
+}
+
+func TestAStalledFileDelaysNothing(t *testing.T) {
+	dir := t.TempDir()
+	h := newHarness(t, dir, t0)
+	mustDo(t, h.l.Start(true, KindOperator))
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	stall := func() error {
+		once.Do(func() { close(entered) })
+		<-release
+		return nil
+	}
+	h.hook.Store(&stall)
+	h.l.Append(sec(0))
+	flushed := make(chan struct{})
+	go func() {
+		h.l.flushNow()
+		close(flushed)
+	}()
+	released := false
+	free := func() {
+		if !released {
+			released = true
+			close(release)
+		}
+	}
+	defer free()
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the writer never reached the store")
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := range 10000 {
+			if i%2 == 0 {
+				h.l.Append(sec(i + 1))
+			} else {
+				h.l.Append(acc(i + 1))
+			}
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Append waited on a stalled file")
+	}
+	if n := h.l.waited.Load(); n != 0 {
+		t.Fatalf("%d Appends waited on the writer", n)
+	}
+	free()
+	<-flushed
+	h.hook.Store(nil)
+	h.l.Close()
+	es := readAll(t, dir)
+	if es[1].Target != "0" {
+		t.Fatalf("the stalled batch was not written: %+v", es[1])
+	}
+}
+
+func TestHourlyPrune(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := make([]Entry, PruneBatch+5)
+	for i := range old {
+		old[i] = Entry{At: t0.Add(-40 * 24 * time.Hour), ActorKind: KindSystem, Action: ActSignIn}
+	}
+	recent := []Entry{
+		{At: t0.Add(-10 * 24 * time.Hour), ActorKind: KindSystem, Action: ActSignIn, Target: "recent"},
+	}
+	mustDo(t, s.Append(old))
+	mustDo(t, s.Append(recent))
+	mustDo(t, s.Close())
+
+	h := newHarness(t, dir, t0)
+	h.days.Store(30)
+	mustDo(t, h.l.Start(true, KindOperator))
+	h.l.flushNow()
+	if !slices.Equal(h.pruned, []int{PruneBatch}) {
+		t.Fatalf("pruned %v", h.pruned)
+	}
+	h.l.flushNow()
+	if !slices.Equal(h.pruned, []int{PruneBatch, 5}) {
+		t.Fatalf("pruned %v", h.pruned)
+	}
+	if fi, err := os.Stat(filepath.Join(dir, FileName+"-wal")); err == nil && fi.Size() != 0 {
+		t.Fatalf("the WAL holds %d bytes after the prune", fi.Size())
+	}
+	es := readAll(t, dir)
+	if !slices.Equal(targets(es), []string{"recent", ""}) || es[1].Action != ActAuditOn {
+		t.Fatalf("kept %v %v", actions(es), targets(es))
+	}
+
+	// The next pass comes an hour after the last.
+	mustDo(t, h.l.do(func() error { return h.l.store.Append(old[:7]) }))
+	h.clock.add(30 * time.Minute)
+	h.l.flushNow()
+	if len(h.pruned) != 2 {
+		t.Fatalf("pruned %v within the hour", h.pruned)
+	}
+	h.clock.add(30 * time.Minute)
+	h.l.flushNow()
+	if !slices.Equal(h.pruned, []int{PruneBatch, 5, 7}) {
+		t.Fatalf("pruned %v an hour later", h.pruned)
+	}
+}
+
+func TestStartSettlesTheSwitch(t *testing.T) {
+	prepare := func(t *testing.T, recording string) string {
+		dir := t.TempDir()
+		s, err := Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mustDo(t, s.SetState(keyRecording, recording))
+		mustDo(t, s.SetState(keyHeartbeat, strconv.FormatInt(t0.UnixNano(), 10)))
+		mustDo(t, s.Close())
+		return dir
+	}
+	t.Run("on, started off", func(t *testing.T) {
+		dir := prepare(t, "on")
+		h := newHarness(t, dir, t0.Add(30*time.Second))
+		mustDo(t, h.l.Start(false, KindOperator))
+		h.l.Close()
+		es := readAll(t, dir)
+		if !slices.Equal(actions(es), []string{ActAuditOff}) || es[0].ActorKind != KindOperator {
+			t.Fatalf("wrote %+v", es)
+		}
+		if v := readState(t, dir, keyRecording); v != "off" {
+			t.Fatalf("recording %q", v)
+		}
+	})
+	t.Run("no file, started on", func(t *testing.T) {
+		dir := t.TempDir()
+		h := newHarness(t, dir, t0)
+		mustDo(t, h.l.Start(true, KindSystem))
+		h.l.Close()
+		es := readAll(t, dir)
+		if !slices.Equal(actions(es), []string{ActAuditOn}) || es[0].ActorKind != KindSystem {
+			t.Fatalf("wrote %+v", es)
+		}
+		if v := readState(t, dir, keyRecording); v != "on" {
+			t.Fatalf("recording %q", v)
+		}
+	})
+	t.Run("off, started on", func(t *testing.T) {
+		dir := prepare(t, "off")
+		h := newHarness(t, dir, t0.Add(time.Hour))
+		mustDo(t, h.l.Start(true, KindOperator))
+		h.l.Close()
+		es := readAll(t, dir)
+		if !slices.Equal(actions(es), []string{ActAuditOn}) || es[0].ActorKind != KindOperator {
+			t.Fatalf("wrote %+v", es)
+		}
+	})
+}

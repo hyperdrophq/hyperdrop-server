@@ -239,8 +239,14 @@ func TestCleanAgent(t *testing.T) {
 	}
 }
 
+func TestCleanAgentDropsLineAndParagraphSeparators(t *testing.T) {
+	if got := CleanAgent("a\u2028b\u2029c"); got != "abc" {
+		t.Errorf("U+2028 or U+2029 kept: %q", got)
+	}
+}
+
 func FuzzCleanAgent(f *testing.F) {
-	for _, s := range []string{"", "Mozilla/5.0", "a\x00b\r\nc\x1b[31m", "\xff\xfe", strings.Repeat("€", 100), "a‮b"} {
+	for _, s := range []string{"", "Mozilla/5.0", "a\x00b\r\nc\x1b[31m", "\xff\xfe", strings.Repeat("€", 100), "a‮b", "a\u2028b\u2029"} {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, s string) {
@@ -252,7 +258,7 @@ func FuzzCleanAgent(f *testing.F) {
 			t.Fatalf("invalid UTF-8 %q", got)
 		}
 		for _, r := range got {
-			if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
 				t.Fatalf("control character %U kept in %q", r, got)
 			}
 		}
