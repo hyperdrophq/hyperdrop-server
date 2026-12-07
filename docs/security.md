@@ -555,6 +555,12 @@ last refused a reported address or moved the records back from one. Custom DDNS 
 address the names service reports only where no other certificate answers, and after a refusal
 only where this server's own certificate does. Neither field is part of the connectivity status.
 
+**`<data>/audit.db`**, present only once an administrator turned the audit log on, holds in the
+clear what the log records: account names, the IP addresses and browser strings of visitors and
+signed-in people, the first 16 hex characters of each visitor's cookie token, share and file names
+as they were, and every change the entries describe. It holds no password, code, token, cookie
+value, file-link key or query string. It is not part of the daily backup.
+
 **`<data>/certmagic`** holds the TLS private keys.
 
 Treat the whole data directory, and every copy of it, as secret. The database alone is the least

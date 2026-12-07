@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"hyperdrop/core/domainconn"
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/metadb/prevrelease"
 	"hyperdrop/server/internal/shareid"
 )
@@ -2056,5 +2057,97 @@ func TestAfterTheRollbackReleaseCrashedNothingIsSkipped(t *testing.T) {
 	}
 	if key.String != shareid.FoldPath("Notes.TXT") {
 		t.Fatalf("fold_key = %q, want rekeyFolds' %q", key.String, shareid.FoldPath("Notes.TXT"))
+	}
+}
+
+// The audit log is its own file, audit.db, beside hyperdrop.db, and one
+// settings row (api's auditLogKey, "audit_log"). The previous release opens,
+// serves and edits a volume holding both, never touching the file; back on
+// this tree, the log's heartbeat is older than auditlog.HeartbeatStale, so
+// starting it writes the audit-gap from that heartbeat to the start.
+func TestThePreviousReleaseServesAVolumeWithAnAuditLog(t *testing.T) {
+	dir := t.TempDir()
+	t0 := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := db.CreateUser("owner", "pw-owner", RoleAdmin, Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetSetting("audit_log", fmt.Sprint(t0.UnixNano())); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	clock := t0
+	now := func() time.Time { return clock }
+	l := auditlog.New(auditlog.Options{Dir: dir, Now: now})
+	if err := l.Start(true, auditlog.KindOperator); err != nil {
+		t.Fatal(err)
+	}
+	l.Close()
+	auditPath := filepath.Join(dir, auditlog.FileName)
+	before, err := os.ReadFile(auditPath)
+	if err != nil {
+		t.Fatalf("this tree wrote no %s: %v", auditlog.FileName, err)
+	}
+
+	prev, err := prevrelease.Open(dir)
+	if err != nil {
+		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+	}
+	if _, err := prev.CreateUser("alice", "pw-alice", prevrelease.RoleUser, prevrelease.Settings{}); err != nil {
+		t.Fatalf("server %s creates an account: %v", prevrelease.Version, err)
+	}
+	if _, err := prev.CreateShare(prevrelease.CreateOptions{Name: "Notes", Owner: "alice"}); err != nil {
+		t.Fatalf("server %s creates a share: %v", prevrelease.Version, err)
+	}
+	if err := prev.SetSetting("webapp.fetchedFor", "1.4.0"); err != nil {
+		t.Fatalf("server %s edits a setting: %v", prevrelease.Version, err)
+	}
+	if v, ok, err := prev.Setting("audit_log"); err != nil || !ok || v != fmt.Sprint(t0.UnixNano()) {
+		t.Fatalf("server %s reads the switch as %q, %v: %v", prevrelease.Version, v, ok, err)
+	}
+	if err := prev.Close(); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(auditPath)
+	if err != nil || !slices.Equal(before, after) {
+		t.Fatalf("server %s changed %s (%d bytes, was %d): %v", prevrelease.Version, auditlog.FileName, len(after), len(before), err)
+	}
+
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatalf("this tree reopens the volume server %s served: %v", prevrelease.Version, err)
+	}
+	v, ok, err := db.Setting("audit_log")
+	db.Close()
+	if err != nil || !ok || v != fmt.Sprint(t0.UnixNano()) {
+		t.Fatalf("the switch reads back as %q, %v: %v", v, ok, err)
+	}
+	back := t0.Add(3 * time.Hour)
+	clock = back
+	l = auditlog.New(auditlog.Options{Dir: dir, Now: now})
+	if err := l.Start(true, auditlog.KindOperator); err != nil {
+		t.Fatal(err)
+	}
+	l.Close()
+	s, err := auditlog.OpenExisting(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	es, _, err := s.Query(auditlog.Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(es) != 2 || es[0].Action != auditlog.ActAuditGap || es[1].Action != auditlog.ActAuditOn {
+		t.Fatalf("the log holds %+v, want audit-on then audit-gap", es)
+	}
+	g, ok := es[0].Detail.(auditlog.Gap)
+	if !ok || !g.From.Equal(t0) || !g.To.Equal(back) || g.Why != auditlog.WhyNotRecording || es[0].ActorKind != auditlog.KindSystem {
+		t.Fatalf("the gap is %+v by %s, want %s to %s, %q", es[0].Detail, es[0].ActorKind, t0, back, auditlog.WhyNotRecording)
 	}
 }

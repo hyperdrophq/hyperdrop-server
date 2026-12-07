@@ -1779,10 +1779,10 @@ after the answer is recorded, and the entries already written are kept until the
 ends. The switch moves before the file in both directions, so a server stopped in between starts
 in the state asked for and writes the missing `audit-on` or `audit-off` itself, as the operator's. `{"auditRetentionDays":n}` sets how long an entry is kept, 30 to 3,650 days (365 until set;
 outside that range `400 invalid`), and is refused `409 audit-log-off` while the log is off and has
-no file. A file that cannot be created or written when the log turns on, or that does not answer
-within 10 seconds, answers `503 audit-log-unavailable`: in the first case the switch is back off,
-in the second it has moved and the log follows once the file answers, or at the next start, so a
-client reads the settings document again to learn which. The other fields of a request that turns
+no file. A file that cannot be created or written when the log turns on answers
+`503 audit-log-unavailable` with the switch back off. A move that has not finished within 10
+seconds answers the same code: the change goes on, so a client reads the settings document again
+to learn where the switch stands. The other fields of a request that turns
 the log off are applied before it, so they have moved even when the answer is this 503. The
 settings document never opens the file: `auditEntries` is the count the server keeps as it writes
 and prunes, and `auditBytes` the file's size on disk. A file that breaks while the log is on
@@ -1810,6 +1810,45 @@ JSON Lines. `detail` is an object whose shape follows the action, or `null`.
 | `GET /api/audit?before=&limit=&actor=&address=&share=&action=&kind=&from=&to=&outside=1` | → `{"entries":[…],"nextBefore":seq}`, newest first, `Cache-Control: no-store`. `limit` is 1 to 500 (100 when absent); `before` answers the entries below that seq, and `nextBefore` is the `before` that reads the next page, absent on the last. The filters combine with AND: `actor` an account name and `address` an IP address, each exactly; `share` a share's id exactly or any part of its name, case ignored for ASCII; `action` an action word; `kind` one of `security`, `admin`, `directory`, `share` or `access`; `from` (at or after) and `to` (before), RFC 3339 times; `outside=1` what was sent outside: a share's links going on (`share-created` with its links on, `links-on`, `file-link-minted`) and every access entry a visitor made. A parameter given twice, one the route does not take, or a value out of range → `400 bad-request`. |
 | `POST /api/audit/export-ticket` `{"format":"csv"\|"jsonl","after","actor","address","share","action","kind","from","to","outside":bool}` | The web client's way to an export, which the browser downloads without the session. → `{"url":"/api/audit/export?t=<ticket>"}`, `Cache-Control: no-store`. The ticket is 32 random bytes, kept in memory only (a restart forgets it), spent by one export, valid for 2 minutes, and bound to the account, the session or device token that asked for it, the filter and the format. `format` is required; `after` is a seq, 0 or more; the rest are the list's filters. A value out of range → `400 invalid`; an unknown field → `400`. An account holds at most 8 live export tickets and the server 256 → `429 too-many-tickets`, `Retry-After: 5`. |
 | `GET /api/audit/export?format=csv\|jsonl&after=&…` | The entries, oldest first, as a streamed download: `Content-Disposition: attachment; filename="audit-log-<date>.<csv or jsonl>"`, `Cache-Control: no-store`, `text/csv; charset=utf-8` or `application/jsonl; charset=utf-8`. Without `t` it takes an administrator's device token, `format` (required), `after` (answers the entries above that seq) and the list's filters, refused as the list refuses them; the web session is never accepted here (`401 web-session-refused`). With `t=<ticket>` the ticket alone decides the account, the filter and the format, and no other parameter is taken (`400 bad-request`); it is refused `404 not-found` once spent, after its 2 minutes, after a restart, once the session or token that asked for it has ended, or once its account is no longer an administrator or owes a second factor. CSV is a header row of the entry's keys, then one row per entry with `detail` as compact JSON; a cell beginning with `=`, `+`, `-`, `@`, a tab or a carriage return is prefixed with `'`, so a spreadsheet reads it as text. JSON Lines is one entry per line, then the trailer `{"last":seq}`: the last seq written, or `after` when none was, from which a script continues with `after`. With the log on, each export is recorded as `audit-exported` with its filter and format. One export runs at a time on a server: another while it runs → `429 audit-export-running` with `Retry-After: 10`, and a ticket presented then stays unspent. An export that fails after its first byte ends the connection without completing the response, so a cut file never arrives as a whole one; one that fails before it → `503 audit-log-unavailable`. A reader that takes nothing for 60 seconds is cut off. |
+
+### What the audit log records
+
+While it is on, the audit log records sign-ins and their refusals, administrators' changes,
+what happens to shares, and every open and download of a share or a file, by whom. `actorKind`
+is `user` (an account, by name), `visitor` (someone with a public link, by address, the
+`User-Agent` cut to 200 bytes and the first 16 hex characters of the visit count's cookie token),
+`operator` (a command on the box), `system` (the server itself) or `directory` (a company login's
+directory). `via` says how the actor was known: `token`, `web-session`, `ticket`, `grant`, `link`,
+`file-link`, `inbox`, `setup-link` or `cli`. The `kind` filter names five groups of actions:
+`security` (sign-ins, sign-outs, password and second-factor changes, elevation, and `audit-gap`),
+`admin` (accounts, groups, company logins, server settings, the audit log's own switch,
+retention and exports), `directory` (a company login's directory moving its members), `share`
+(shares created, edited, deleted, shared and given) and `access` (`share-opened`,
+`file-viewed`, `file-downloaded`, `zip-downloaded`, `password-passed`, `password-wrong`,
+`inbox-upload`, `live-relayed`).
+
+- **An owner reading their own share writes nothing**: the server cannot tell a person's
+  download from their app's sync. A person the share is shared with is named by account; anyone
+  who reaches it by a public link, a share password or a file link is a visitor, even someone
+  signed in to the web client in another tab, since the files address takes no session.
+- **One transfer is one entry**: an answer from the first byte (a `200`, or a `206` from byte 0)
+  writes it, a range from a later byte writes nothing, and a repeat by the same reader of the same
+  file and action within 60 seconds is a retry. Thumbnails, posters, gallery tiles, link-preview
+  images, link unfurlers and health checks write nothing.
+- **Only four actions record a refusal**, each bounded by the lockouts so a stranger cannot flood
+  the log: `sign-in-refused`, `step-up-refused`, `password-wrong` and an `inbox-upload` refused as
+  `receive-full`. A 404 or a missing permission is not recorded.
+- **No secret reaches an entry**: no password, code, token, cookie value, file-link key, ticket,
+  query string or request body.
+- **Nothing waits on the file**: entries queue in memory (4,096 security, administration and
+  share entries, written every second; 8,192 or 4 MiB of access entries, written every 5 seconds)
+  and a full queue drops an entry. What was dropped, a pause for low disk space (under 512 MiB or
+  5% free, whichever is larger) and a time the server was not running (its heartbeat older than
+  two minutes at start) are written as `audit-gap` entries with their edges.
+- **Entries are kept** `auditRetentionDays` days (365 by default) and deleted by age every hour,
+  also while the log is off. No route deletes entries; to remove the record, turn the log off,
+  stop the server and delete `audit.db`, `audit.db-wal` and `audit.db-shm` from the data
+  directory.
 
 ### The web client
 
@@ -2277,7 +2316,7 @@ same store condition answers with the same status and code on every route that m
 | `arch-mismatch` | 400 | `POST /api/server/update`: the build is for another architecture. |
 | `audit-export-running` | 429 | `GET /api/audit/export` while another export of the audit log runs; `Retry-After: 10`. |
 | `audit-log-off` | 409 | `PATCH /api/server/settings`: `auditRetentionDays` while the audit log is off and has no file, so there is nothing for it to keep. |
-| `audit-log-unavailable` | 503 | `PATCH /api/server/settings`: the audit log's file could not be created or written when `auditLog` turned it on (the switch stays off), or did not answer within 10 seconds (the switch has moved, and the log follows once the file answers or at the next start). Read the settings again to tell which. Also a read of the audit log (`GET /api/audit`, `GET /api/audit/export`) when its file cannot be read. |
+| `audit-log-unavailable` | 503 | `PATCH /api/server/settings`: the audit log's file could not be created or written when `auditLog` turned it on (the switch stays off), or the move did not finish within 10 seconds (the change goes on). Read the settings again to learn where the switch stands. Also a read of the audit log (`GET /api/audit`, `GET /api/audit/export`) when its file cannot be read. |
 | `backup-failed` | 500 | `POST /api/server/update`: the database backup taken before an update failed; nothing was staged. |
 | `bad-body` | 400 | An upload body that arrived whole and does not decode: a corrupt `zstd` stream, one that ends inside a frame, or a batch's tar stream that ends inside an entry. |
 | `bad-credentials` | 401 | Sign-in: wrong username or password (one answer for both). |
