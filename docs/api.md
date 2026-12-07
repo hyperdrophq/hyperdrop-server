@@ -1843,7 +1843,7 @@ retention and exports), `directory` (a company login's directory moving its memb
   `receive-full`. A 404 or a missing permission is not recorded.
 - **No secret reaches an entry**: no password, code, token, cookie value, file-link key, ticket,
   query string or request body.
-- **Nothing waits on the file**: entries queue in memory (4,096 security, administration and
+- **Nothing waits on the file**: entries queue in memory (4,096 or 4 MiB of security, administration and
   share entries, written every second; 8,192 or 4 MiB of access entries, written every 5 seconds)
   and a full queue drops an entry. What was dropped, a pause for low disk space (under 512 MiB
   free, whatever the volume's size; uploads stop at 1 GiB free, before it) and a time the server

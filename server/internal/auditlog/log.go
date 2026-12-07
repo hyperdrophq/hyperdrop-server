@@ -15,13 +15,14 @@ import (
 
 // The writer's bounds and rhythm.
 const (
-	SecurityQueue    = 4096    // entries of every group but access, waiting to be written
-	AccessQueue      = 8192    // access entries waiting to be written
-	AccessQueueBytes = 4 << 20 // their bytes, as entryBytes counts them
+	SecurityQueue      = 4096    // entries of every group but access, waiting to be written
+	SecurityQueueBytes = 4 << 20 // their bytes, as entryBytes counts them
+	AccessQueue        = 8192    // access entries waiting to be written
+	AccessQueueBytes   = 4 << 20 // their bytes, as entryBytes counts them
 	// The queues keep their capacity (two buffers each, an Entry being 256
 	// bytes) after a burst, also while the log is off: at most 6 MiB, and up
-	// to 3 MiB more while a failed flush is held. The access entries' text
-	// beside it is what AccessQueueBytes bounds.
+	// to 3 MiB more while a failed flush is held. The entries' text beside it
+	// is what SecurityQueueBytes and AccessQueueBytes bound.
 
 	SecurityFlush = time.Second     // how often the security queue is written
 	AccessFlush   = 5 * time.Second // how often the access queue is written
@@ -98,8 +99,10 @@ type Log struct {
 	closed     bool
 	paused     bool // disk pressure: Append counts the entry and drops it
 	sec, acc   []Entry
+	secBytes   int
 	accBytes   int
 	secHeld    int // entries the writer took from sec and has not written yet
+	secHeldB   int // their bytes
 	accHeld    int // the same for acc
 	accHeldB   int // their bytes
 	full       drops
@@ -299,10 +302,7 @@ func (l *Log) Append(e Entry) {
 		e.Detail = nil
 	}
 	access := Access(e.Action)
-	size := 0
-	if access {
-		size = entryBytes(&e)
-	}
+	size := entryBytes(&e)
 	if l.beforeLock != nil {
 		l.beforeLock()
 	}
@@ -321,15 +321,17 @@ func (l *Log) Append(e Entry) {
 	case access:
 		l.acc = append(l.acc, e)
 		l.accBytes += size
-	case len(l.sec)+l.secHeld >= SecurityQueue:
+	case len(l.sec)+l.secHeld >= SecurityQueue || l.secBytes+l.secHeldB+size > SecurityQueueBytes:
 		l.full.add(e.At)
 	default:
 		l.sec = append(l.sec, e)
+		l.secBytes += size
 	}
 	l.mu.Unlock()
 }
 
-// entryBytes is what e costs the access queue: the struct and its text.
+// entryBytes is what e costs its queue: the struct and its text, a detail's
+// included.
 func entryBytes(e *Entry) int {
 	n := int(unsafe.Sizeof(*e)) + len(e.ActorKind) + len(e.Actor) + len(e.Address) + len(e.Agent) +
 		len(e.Visitor) + len(e.Via) + len(e.Action) + len(e.Result) + len(e.ShareID) + len(e.ShareName) +
@@ -340,6 +342,25 @@ func entryBytes(e *Entry) int {
 		n += 64 + len(d.Name)
 	case Refused:
 		n += 64 + len(d.Code) + len(d.Reason)
+	case SignedIn:
+		n += 64 + len(d.Method) + len(d.Device)
+	case SettingChanged:
+		n += 64 + len(d.Field) + len(d.Old) + len(d.New)
+	case FieldChanged:
+		n += 64 + len(d.Field) + len(d.Old) + len(d.New)
+	case GrantChanged:
+		n += 64 + len(d.Kind) + len(d.Level)
+	case ShareMade:
+		n += 64 + len(d.Kind)
+	case MemberChange:
+		n += 64 + len(d.By)
+	case GroupSynced:
+		n += 64
+		for _, name := range d.Names {
+			n += 16 + len(name)
+		}
+	case Exported:
+		n += 256
 	default:
 		n += 64
 	}
@@ -768,7 +789,7 @@ func (l *Log) turnOff(last Entry) error {
 	}
 	l.heldSec, l.heldAcc, l.gaps = nil, nil, nil
 	l.mu.Lock()
-	l.secHeld, l.accHeld, l.accHeldB = 0, 0, 0
+	l.secHeld, l.secHeldB, l.accHeld, l.accHeldB = 0, 0, 0, 0
 	l.mu.Unlock()
 	l.clearTrouble()
 	return err
@@ -865,6 +886,8 @@ func (l *Log) take(acc bool) {
 	sec := l.sec
 	l.sec, l.spareSec = l.spareSec, nil
 	l.secHeld += len(sec)
+	l.secHeldB += l.secBytes
+	l.secBytes = 0
 	var a []Entry
 	if acc {
 		a = l.acc
@@ -938,7 +961,7 @@ func (l *Log) flush(now time.Time, acc bool) {
 	}
 	l.gaps, l.heldSec = nil, nil
 	l.mu.Lock()
-	l.secHeld = 0
+	l.secHeld, l.secHeldB = 0, 0
 	if acc {
 		l.heldAcc = nil
 		l.accHeld, l.accHeldB = 0, 0

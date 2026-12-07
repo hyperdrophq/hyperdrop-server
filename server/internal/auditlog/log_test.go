@@ -526,6 +526,30 @@ func TestQueueBounds(t *testing.T) {
 			t.Fatal("a full access queue dropped a security entry")
 		}
 	})
+	t.Run("security by bytes", func(t *testing.T) {
+		h := newHarness(t, t.TempDir(), t0)
+		mustDo(t, h.l.Start(true, KindOperator))
+		long := strings.Repeat("p", 4096)
+		for i := range SecurityQueue {
+			e := sec(i)
+			e.Action, e.FilePath = ActFileAdded, long
+			e.Detail = FieldChanged{Field: "path", Old: long, New: long}
+			h.l.Append(e)
+		}
+		h.l.Append(acc(0))
+		h.l.mu.Lock()
+		defer h.l.mu.Unlock()
+		kept := len(h.l.sec)
+		if kept >= SecurityQueue || h.l.secBytes > SecurityQueueBytes {
+			t.Fatalf("kept %d entries of %d bytes", kept, h.l.secBytes)
+		}
+		if h.l.full.n != SecurityQueue-kept {
+			t.Fatalf("counted %d of %d", h.l.full.n, SecurityQueue-kept)
+		}
+		if len(h.l.acc) != 1 {
+			t.Fatal("a full security queue dropped an access entry")
+		}
+	})
 	t.Run("access by bytes", func(t *testing.T) {
 		h := newHarness(t, t.TempDir(), t0)
 		mustDo(t, h.l.Start(true, KindOperator))
