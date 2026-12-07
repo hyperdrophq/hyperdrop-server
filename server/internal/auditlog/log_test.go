@@ -774,7 +774,7 @@ func TestDiskPressure(t *testing.T) {
 			{600 << 20, 4 << 30, false},
 			{500 << 20, 4 << 30, true},
 			{513 << 20, 4 << 30, false},
-			// Uploads stop at 1 GiB free, so the log still records there.
+			// The log still records at 1 GiB free, where default-reserve uploads stop.
 			{1 << 30, 100 << 30, false},
 			{900 << 30, 20 << 40, false},
 			{600 << 20, 20 << 40, false},
@@ -1061,8 +1061,8 @@ func TestStartReadsTheCountAndCountsNothing(t *testing.T) {
 	}
 }
 
-// A file with no count row (made before the row was kept) is counted by the
-// writer in its first cycle, never at Start; until then Stats answers 0.
+// A file with no count row is counted by the writer in its first cycle,
+// never at Start; until then Stats answers 0.
 func TestAFileWithoutItsCountIsCountedByTheWriter(t *testing.T) {
 	dir := t.TempDir()
 	s, err := Open(dir)

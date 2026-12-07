@@ -31,9 +31,9 @@ const (
 	HeartbeatStale = 2 * time.Minute // a heartbeat older than this at start is a gap
 
 	// MinFree is the free space under which the log pauses, on a volume of
-	// any size. It is below the space the share store keeps free from
-	// uploads (at least 1 GiB, sharefs), so uploads stop before the log
-	// pauses.
+	// any size. On a disk of 4 GiB or more with the default reserve, uploads
+	// stop at 1 GiB free (sharefs), before the log pauses; on a smaller disk,
+	// or with HYPERDROP_DISK_RESERVE set lower, the log can pause first.
 	MinFree = 512 << 20
 
 	FailingAfter = 10 * time.Minute // State names a pause or a failure once it has lasted this long

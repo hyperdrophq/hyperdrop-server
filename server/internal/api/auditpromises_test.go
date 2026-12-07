@@ -396,7 +396,7 @@ func wantNothingKept(t *testing.T, dir string, addrs []string) {
 }
 
 // auditFiles are the audit log's file and its SQLite sidecars.
-var auditFiles = []string{auditlog.FileName, auditlog.FileName + "-wal", auditlog.FileName + "-shm"}
+var auditFiles = []string{auditlog.FileName, auditlog.FileName + "-wal", auditlog.FileName + "-shm", auditlog.GapFileName}
 
 // withoutProxySources is b, a status file, without its addressKeepingField;
 // any other file is b itself.
