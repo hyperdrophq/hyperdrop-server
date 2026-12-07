@@ -17,6 +17,7 @@ import (
 	"hyperdrop/core/loginunlock"
 	"hyperdrop/server/dsmpage"
 	"hyperdrop/server/internal/api"
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/logfile"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/selfupdate"
@@ -159,6 +160,7 @@ func runResetAdmin(dataDir, name, seed string) int {
 		fmt.Fprintln(os.Stderr, "resetadmin:", err)
 		return 1
 	}
+	operatorAudit(dataDir, db, auditlog.ActPasswordReset, got, nil)
 	fmt.Printf("admin password reset for %s\n", got)
 	return 0
 }
@@ -379,6 +381,7 @@ func runSetPassword(dataDir string, args []string, seed string) int {
 		fmt.Fprintf(os.Stderr, "setpassword: %v\n", err)
 		return 1
 	}
+	operatorAudit(dataDir, db, auditlog.ActPasswordReset, account, nil)
 	fmt.Println("SETPASSWORD-DONE")
 	return 0
 }
@@ -529,6 +532,7 @@ func runSignOutAll(dataDir string) int {
 			fmt.Fprintf(os.Stderr, "company-login: %v\n", err)
 			return 1
 		}
+		operatorAudit(dataDir, db, auditlog.ActCompanySignOutAll, "", auditlog.SignedOut{N: n})
 	}
 	fmt.Printf("ended %d sign-ins of accounts with a company login\n", n)
 	return 0
@@ -578,6 +582,7 @@ func runLoginUnlock(dataDir, code string) int {
 		fmt.Fprintf(os.Stderr, "company-login: %v\n", err)
 		return 1
 	}
+	operatorAudit(dataDir, db, auditlog.ActLoginUnlocked, "", nil)
 	fmt.Println("holds a code for", st.Domain)
 	return 0
 }
@@ -596,6 +601,7 @@ func runLoginLock(dataDir string) int {
 			fmt.Fprintf(os.Stderr, "company-login: %v\n", err)
 			return 1
 		}
+		operatorAudit(dataDir, db, auditlog.ActLoginLocked, "", nil)
 	}
 	fmt.Println("locked")
 	return 0
@@ -664,6 +670,7 @@ func runReset2FA(dataDir, account string) int {
 		fmt.Fprintf(os.Stderr, "reset2fa: %v\n", err)
 		return 1
 	}
+	operatorAudit(dataDir, db, auditlog.ActTwoFactorReset, account, nil)
 	fmt.Println("RESET2FA-DONE")
 	return 0
 }
