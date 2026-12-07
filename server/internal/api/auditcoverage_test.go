@@ -1232,3 +1232,38 @@ func TestEveryPublicRouteIsClassifiedForTheAuditLog(t *testing.T) {
 		}
 	}
 }
+
+// A cookieless reader is keyed by its address as the lockouts key it: an
+// IPv6 address by its /64, so one host rotating through its /64 is one
+// reader, and an IPv4 address by itself.
+func TestACookielessReaderIsKeyedByItsSlash64(t *testing.T) {
+	x := newAccessFix(t, true)
+	get := func(addr string) {
+		t.Helper()
+		r := httptest.NewRequest("GET", x.path("view", "stored"), nil)
+		r.Host = hopFile
+		r.RemoteAddr = addr
+		rec := httptest.NewRecorder()
+		x.h.ServeHTTP(rec, r)
+		wantStatus(t, "view from "+addr, rec, 200)
+	}
+	x.next()
+	for i := 1; i <= 50; i++ {
+		get(fmt.Sprintf("[2001:db8:1:2::%x]:4000", i))
+	}
+	if n := len(x.entries()); n != 1 {
+		t.Errorf("50 addresses of one /64 wrote %d entries, want 1", n)
+	}
+	get("[2001:db8:1:3::1]:4000")
+	if n := len(x.entries()); n != 2 {
+		t.Errorf("another /64 wrote %d entries in all, want 2", n)
+	}
+	x.next()
+	for range 50 {
+		get("198.51.100.77:4000")
+	}
+	get("198.51.100.78:4000")
+	if n := len(x.entries()); n != 2 {
+		t.Errorf("two IPv4 addresses wrote %d entries, want 2", n)
+	}
+}

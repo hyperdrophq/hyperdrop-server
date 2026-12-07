@@ -203,13 +203,13 @@ func namedReader(v shareView, name, via string) reader {
 // auditTransfer records the transfer of f of v (nil f: the share's page or
 // a zip of it) to who by action, for an answer that sends its bytes:
 // transferWriter calls it once the answer says so, and a route whose answer
-// is always whole may call it itself. It writes
-// only the first transfer by the same reader of the same share, file and
-// action within auditTransferWindow (auditTransfers); the reader is the
-// account by name, or a visitor by its visitor cookie, or by its address
-// when it has none. The owner, and the zero reader, write nothing. With the
-// log off it returns at once and touches nothing. It never waits on the
-// file.
+// is always whole may call it itself. It writes only the first transfer by
+// the same reader of the same share, file and action within
+// auditTransferWindow (auditTransfers); the reader is the account by name,
+// or a visitor by its visitor cookie, or by its address (an IPv6 address by
+// its /64) when it has none. The owner, and the zero reader, write nothing.
+// With the log off it returns at once and touches nothing. It never waits
+// on the file.
 func (h *handler) auditTransfer(r *http.Request, action string, v shareView, f *fileView, who reader, d auditlog.Detail) {
 	if !h.auditLog.On() || who.Owner || who.Kind == "" {
 		return
@@ -299,8 +299,10 @@ func (h *handler) transferEntry(r *http.Request, action string, v shareView, f *
 // the volume's secret over the reader, the share, the file and the action,
 // so the table holds no name, address or cookie in the clear. A visitor is
 // its cookie while its address is told apart by at most
-// auditVisitorsPerAddress cookies at the share (auditVisitors), past them
-// its address's /64 (addrKey), and with no cookie its address.
+// auditVisitorsPerAddress cookies at the share (auditVisitors), and past
+// them, or with no cookie, its address as the lockouts key it (addrKey: an
+// IPv6 address by its /64), so one host rotating through its /64 is one
+// reader.
 func (h *handler) transferKey(r *http.Request, action string, v shareView, f *fileView, who reader, now time.Time) [32]byte {
 	mac := hmac.New(sha256.New, h.fs.Secret())
 	part := func(s string) {
@@ -325,7 +327,7 @@ func (h *handler) transferKey(r *http.Request, action string, v shareView, f *fi
 			part(addrKey(clientIP(r)))
 		default:
 			part("address")
-			part(clientIP(r))
+			part(addrKey(clientIP(r)))
 		}
 	}
 	part(v.ID)
