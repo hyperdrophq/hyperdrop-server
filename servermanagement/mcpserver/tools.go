@@ -116,7 +116,7 @@ func (t *tools) register(s *mcp.Server) {
 	}, t.confirmIdentity)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "install_server",
-		Description: "Start installing the newest HyperDrop server on a box over SSH, with exactly one of domain (one the user owns) or free_name (<name>.hyperdrop.link). Answers a job_id at once: poll get_job. The Server Management window opens whenever the job needs the user (the SSH password, an approval, the admin password and join code at the end). On a box that already has an admin, the user chooses in that window whether to set a new admin password.",
+		Description: "Start installing the newest HyperDrop server on a box over SSH, with exactly one of domain (one the user owns) or free_name (<name>.hyperdrop.link). Answers a job_id at once: poll get_job. The Server Management window opens at once for the user to confirm the install, which touches nothing on the box until they do and which no answer confirms, then asks for what else the job needs (the SSH password, an approval, the admin password and join code at the end). On a box that already has an admin, the user chooses in that window whether to set a new admin password.",
 		Annotations: destructive(),
 	}, t.installServer)
 	mcp.AddTool(s, &mcp.Tool{
@@ -146,7 +146,7 @@ func (t *tools) register(s *mcp.Server) {
 	}, t.getJob)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "answer_job",
-		Description: "Answer a job: approved once the user approved a free name, or cancel to stop the job. A password, a code, a removal's, a two-factor reset's or an account rescue's confirmation, a new admin password for a box that already has an admin, and saving the credentials are the user's, in the Server Management window.",
+		Description: "Answer a job: approved once the user approved a free name, or cancel to stop the job. A password, a code, an install's, a removal's, a two-factor reset's or an account rescue's confirmation, a new admin password for a box that already has an admin, and saving the credentials are the user's, in the Server Management window.",
 		Annotations: nonDestructive(),
 	}, t.answerJob)
 	mcp.AddTool(s, &mcp.Tool{

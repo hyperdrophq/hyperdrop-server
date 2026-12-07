@@ -241,6 +241,10 @@ func (j *Job) login() string {
 }
 
 func (j *Job) renderConfirm(s *flow.Screen, w *pending) {
+	if w.install != "" {
+		j.renderConfirmInstall(s, w)
+		return
+	}
 	if w.account != "" {
 		j.renderConfirmReset(s, w)
 		return
@@ -257,6 +261,32 @@ func (j *Job) renderConfirm(s *flow.Screen, w *pending) {
 		flow.Field{ID: "purge", Kind: flow.KindNote, Value: purge},
 		flow.Field{ID: "confirmHost", Kind: flow.KindText, Label: "Type the host name to confirm"})
 	s.Actions = []flow.Action{{ID: ActConfirm, Label: "Remove HyperDrop", Primary: true}}
+}
+
+// renderConfirmInstall asks the person to confirm an install an agent
+// started: the login it signs in with, what it puts on the box and the
+// address that box then serves.
+func (j *Job) renderConfirmInstall(s *flow.Screen, w *pending) {
+	s.Title = "Install HyperDrop on " + w.host + "?"
+	s.Sub = j.agentSubject() + " asks to install HyperDrop on " + w.host + "."
+	user := j.target.User
+	if user == "" {
+		user = "root"
+	}
+	login := "Signs in as " + user + " with a password you type next."
+	switch j.target.Auth {
+	case "agent":
+		login = "Signs in as " + user + " with your SSH agent."
+	case "key":
+		login = "Signs in as " + user + " with the key " + j.target.KeyPath + "."
+	}
+	s.Fields = append(s.Fields,
+		flow.Field{ID: "login", Kind: flow.KindNote, Value: login},
+		flow.Field{ID: "installs", Kind: flow.KindNote,
+			Value: "This installs on " + w.host + ": the HyperDrop server and its service, which serves " + w.install +
+				" on ports 80 and 443, a service user and its data folder, and a swap file when the box has none."},
+		flow.Field{ID: "until", Kind: flow.KindNote, Value: "Nothing is installed until you confirm."})
+	s.Actions = []flow.Action{{ID: ActConfirm, Label: "Install HyperDrop", Primary: true}}
 }
 
 // renderConfirmReset asks the person to confirm turning the second factor

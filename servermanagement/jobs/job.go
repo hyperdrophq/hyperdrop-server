@@ -184,6 +184,11 @@ type Params struct {
 	// Purge makes a removal also delete the data directory and the service
 	// user.
 	Purge bool
+	// PersonStarted marks an install the person typed at Server
+	// Management's command line. Every other install, an agent's, waits for
+	// the person to confirm it on the page before it does anything. The MCP
+	// server never sets it.
+	PersonStarted bool
 }
 
 // Credentials is what a finished install reveals on the page once: the
@@ -238,6 +243,9 @@ type pending struct {
 	// account is the account a two-factor reset's confirmation names;
 	// empty for a removal's, which is confirmed by typing host.
 	account string
+	// install is the address an agent's install would serve, on that
+	// install's confirmation; empty on every other.
+	install string
 	// recorded and presented are a host key wait's recorded key and the
 	// key the box presented; the page shows them and State never does.
 	recorded, presented string
@@ -491,6 +499,9 @@ func waitNext(w *pending) string {
 		}
 		return "Ask the person to enter the SSH password in the Server Management window; never ask for it in chat."
 	case WaitConfirm:
+		if w.install != "" {
+			return "Ask the person to confirm the install on " + w.host + " in the Server Management window."
+		}
 		if w.account != "" {
 			return "Ask the person to confirm turning two-factor off for " + w.account + " in the Server Management window."
 		}
@@ -575,7 +586,7 @@ func (j *Job) act(in flow.Input) {
 		j.noteSecret(pw)
 		j.noteSecret(pp)
 		j.deliver(reply{password: pw, passphrase: pp})
-	case w.kind == WaitConfirm && in.Action == ActConfirm && w.account != "":
+	case w.kind == WaitConfirm && in.Action == ActConfirm && (w.account != "" || w.install != ""):
 		j.deliver(reply{yes: true})
 	case w.kind == WaitConfirm && in.Action == ActConfirm:
 		// The typed host must equal the job's byte for byte once
@@ -687,6 +698,9 @@ func refusal(w *pending) string {
 	case WaitPassword:
 		return "the job waits for a password only the person enters, in the Server Management window"
 	case WaitConfirm:
+		if w.install != "" {
+			return "an install an agent starts is confirmed only by the person, in the Server Management window"
+		}
 		if w.account != "" {
 			return "a two-factor reset is confirmed only by the person, in the Server Management window"
 		}
@@ -788,6 +802,14 @@ func (j *Job) WaitConfirm(host string) error {
 		return &flow.CodedError{Code: "bad-target", Message: "a removal is confirmed by typing its host, and it has none"}
 	}
 	_, err := j.await(&pending{kind: WaitConfirm, host: host}, nil, j.ctx)
+	return err
+}
+
+// WaitConfirmInstall waits for the person to confirm, on the page, an
+// install an agent started on the job's host, which would serve the address
+// serves. Only the page's confirm action answers it.
+func (j *Job) WaitConfirmInstall(serves string) error {
+	_, err := j.await(&pending{kind: WaitConfirm, host: j.Target().Host, install: serves}, nil, j.ctx)
 	return err
 }
 

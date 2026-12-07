@@ -103,7 +103,7 @@ func TestInstallWithoutATerminalRunsAJobInTheWindow(t *testing.T) {
 	r := w.reqs[0]
 	if r.Kind != jobs.KindInstall || r.Target.Host != "203.0.113.5" || r.Target.Auth != "agent" ||
 		r.Params.Domain != "hd.example.com" || r.Params.FreeName != "" || r.Params.AdminUser != "alice" ||
-		!r.Params.ResetAdmin || r.Agent != "hyperdrop-server-management install" {
+		!r.Params.ResetAdmin || !r.Params.PersonStarted || r.Agent != "hyperdrop-server-management install" {
 		t.Fatalf("request = %+v", r)
 	}
 }

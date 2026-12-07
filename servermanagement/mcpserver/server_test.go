@@ -400,6 +400,17 @@ func (w *world) until(t *testing.T, id, what string, cond func(jobState) bool) j
 	}
 }
 
+// confirmInstall confirms an agent's install on its page, as the person
+// does, taking the launch of the window it waited in.
+func (w *world) confirmInstall(t *testing.T, id string) {
+	t.Helper()
+	w.until(t, id, "the install's confirm", waitingOn(jobs.WaitConfirm))
+	if got := w.launched(t); got != id {
+		t.Fatalf("launched %s, want %s", got, id)
+	}
+	w.get(t, id).Act(flow.Input{Action: jobs.ActConfirm})
+}
+
 func waitingOn(wt jobs.Waiting) func(jobState) bool {
 	return func(s jobState) bool { return s.Status == jobs.StatusWaiting && s.Waiting == wt }
 }
@@ -557,6 +568,7 @@ func TestRemoteOutputAndErrorsNeverCarryASecret(t *testing.T) {
 		w.runner.echo = true
 		var start started
 		w.ok(t, "install_server", map[string]any{"host": "203.0.113.9", "auth": "password", "domain": "hd.example.com"}, &start)
+		w.confirmInstall(t, start.JobID)
 		give(t, w, start.JobID)
 		s := w.until(t, start.JobID, "the credentials", waitingOn(jobs.WaitCredentials))
 		if log := strings.Join(s.Log, "\n"); !strings.Contains(log, "remote: ssh [hidden] admin [hidden]") || !strings.Contains(log, "remote: token [hidden]") {
@@ -570,6 +582,7 @@ func TestRemoteOutputAndErrorsNeverCarryASecret(t *testing.T) {
 		w.runner.fail = true
 		var start started
 		w.ok(t, "install_server", map[string]any{"host": "203.0.113.9", "auth": "password", "domain": "hd.example.com"}, &start)
+		w.confirmInstall(t, start.JobID)
 		give(t, w, start.JobID)
 		s := w.until(t, start.JobID, "the failure", func(s jobState) bool { return s.Status == jobs.StatusFailed })
 		if s.Error == nil || s.Error.Code != "failed" || s.Error.Message != "ssh: disconnect from the peer: [hidden] [hidden]" {
@@ -601,8 +614,8 @@ func TestNoToolResultCarriesASecret(t *testing.T) {
 	w := newWorld(t, nil)
 	var start started
 	w.ok(t, "install_server", map[string]any{"host": "203.0.113.9", "auth": "password", "domain": "hd.example.com"}, &start)
+	w.confirmInstall(t, start.JobID)
 	w.until(t, start.JobID, "the password wait", waitingOn(jobs.WaitPassword))
-	w.launched(t)
 	j := w.get(t, start.JobID)
 	if f := j.Target(); f.Host != "203.0.113.9" || f.Port != 22 || f.User != "root" || f.Auth != "password" {
 		t.Fatalf("target %+v", f)
@@ -639,12 +652,13 @@ func TestNoToolResultCarriesASecretWhenAnInstallFailsOrIsCancelled(t *testing.T)
 	w := newWorld(t, nil)
 	var start started
 	w.ok(t, "install_server", map[string]any{"host": "203.0.113.9", "auth": "password", "domain": "hd.example.com"}, &start)
+	w.confirmInstall(t, start.JobID)
 	w.until(t, start.JobID, "the password wait", waitingOn(jobs.WaitPassword))
-	w.launched(t)
 	if len(w.recordTokens(t)) == 0 {
 		t.Fatal("the waiting job has no record token to look for")
 	}
 	w.ok(t, "show_job", map[string]any{"job_id": start.JobID}, nil)
+	w.launched(t)
 	w.get(t, start.JobID).Act(flow.Input{Action: jobs.ActPassword, Values: map[string]string{"password": wrongPW}})
 	s := w.until(t, start.JobID, "the failure", func(s jobState) bool { return s.Status == jobs.StatusFailed })
 	if s.Error == nil {
@@ -653,8 +667,8 @@ func TestNoToolResultCarriesASecretWhenAnInstallFailsOrIsCancelled(t *testing.T)
 	w.ok(t, "list_servers", nil, nil)
 
 	w.ok(t, "install_server", map[string]any{"host": "203.0.113.10", "auth": "password", "domain": "hd.example.com"}, &start)
+	w.confirmInstall(t, start.JobID)
 	w.until(t, start.JobID, "the password wait", waitingOn(jobs.WaitPassword))
-	w.launched(t)
 	w.ok(t, "show_job", map[string]any{"job_id": start.JobID}, nil)
 	w.ok(t, "answer_job", map[string]any{"job_id": start.JobID, "answer": "cancel"}, nil)
 	w.until(t, start.JobID, "the cancel", func(s jobState) bool { return s.Status == jobs.StatusCancelled })
@@ -664,12 +678,42 @@ func TestNoToolResultCarriesASecretWhenAnInstallFailsOrIsCancelled(t *testing.T)
 	}
 }
 
+// An install the agent starts waits in its window for the person's
+// confirmation before it does anything, and no answer_job confirms it.
+func TestTheAgentCannotConfirmItsOwnInstall(t *testing.T) {
+	w := newWorld(t, nil)
+	var start started
+	w.ok(t, "install_server", map[string]any{"host": "box.example.com", "auth": "agent", "domain": "hd.example.com"}, &start)
+	s := w.until(t, start.JobID, "the install's confirm", waitingOn(jobs.WaitConfirm))
+	if s.Next != "Ask the person to confirm the install on box.example.com in the Server Management window." {
+		t.Fatalf("next %q", s.Next)
+	}
+	if id := w.launched(t); id != start.JobID {
+		t.Fatalf("launched %s", id)
+	}
+	for _, a := range []string{"approved", "confirm", "yes", "install", "box.example.com"} {
+		e := w.refused(t, "answer_job", map[string]any{"job_id": start.JobID, "answer": a}, "answer-refused")
+		if e.Message != "an install an agent starts is confirmed only by the person, in the Server Management window" {
+			t.Fatalf("%s: refusal %q", a, e.Message)
+		}
+	}
+	if n := w.runner.calls.Load(); n != 0 {
+		t.Fatalf("the runner was called %d times before the confirmation", n)
+	}
+	w.ok(t, "answer_job", map[string]any{"job_id": start.JobID, "answer": "cancel"}, nil)
+	w.until(t, start.JobID, "the cancel", func(s jobState) bool { return s.Status == jobs.StatusCancelled })
+	if n := w.runner.calls.Load(); n != 0 {
+		t.Fatalf("the runner was called %d times after a cancelled confirmation", n)
+	}
+}
+
 // A start answers the job's id at once, while the job is still running.
 func TestInstallAnswersAJobIDAtOnce(t *testing.T) {
 	w := newWorld(t, nil)
 	w.runner.provisioning = make(chan struct{})
 	var start started
 	w.ok(t, "install_server", map[string]any{"host": "box.example.com", "auth": "agent", "free_name": "my-server"}, &start)
+	w.confirmInstall(t, start.JobID)
 	if !jobIDShape.MatchString(start.JobID) || start.Window != "none" {
 		t.Fatalf("start %+v", start)
 	}
@@ -686,9 +730,8 @@ func TestInstallAnswersAJobIDAtOnce(t *testing.T) {
 	}
 	close(w.runner.provisioning)
 	w.until(t, start.JobID, "the credentials", waitingOn(jobs.WaitCredentials))
-	if id := w.launched(t); id != start.JobID {
-		t.Fatalf("launched %s", id)
-	}
+	// The window launched for the confirmation is the job's one window.
+	w.noLaunch(t)
 	w.get(t, start.JobID).Cancel()
 }
 
@@ -702,6 +745,7 @@ func TestInstallCarriesTheAutomaticUpdateChoice(t *testing.T) {
 		}
 		var start started
 		w.ok(t, "install_server", args, &start)
+		w.confirmInstall(t, start.JobID)
 		w.until(t, start.JobID, "the credentials", waitingOn(jobs.WaitCredentials))
 		if got := w.runner.autoUpdate.Load(); got != on {
 			t.Errorf("auto_update %v reached the install as %v", on, got)
@@ -740,13 +784,13 @@ func TestGetJobReportsTheWaitAndTheWindow(t *testing.T) {
 	w := newWorld(t, nil)
 	var start started
 	w.ok(t, "install_server", map[string]any{"host": "203.0.113.9", "auth": "password", "domain": "hd.example.com"}, &start)
+	w.confirmInstall(t, start.JobID)
 	s := w.until(t, start.JobID, "the password wait", waitingOn(jobs.WaitPassword))
 	if s.Window != "none" || !strings.Contains(s.Next, "Server Management window") || s.Agent != "claude-code 2.1" {
 		t.Fatalf("state %+v", s)
 	}
-	if id := w.launched(t); id != start.JobID {
-		t.Fatalf("launched %s", id)
-	}
+	// The window launched for the confirmation is the job's one window.
+	w.noLaunch(t)
 	r, err := jobs.ReadRecord(w.dir, start.JobID)
 	if err != nil {
 		t.Fatal(err)
@@ -928,6 +972,7 @@ func TestAnswerJobCannotChooseANewAdminPassword(t *testing.T) {
 	w := newWorld(t, nil)
 	var start started
 	w.ok(t, "install_server", map[string]any{"host": "box.example.com", "auth": "agent", "domain": askDomain}, &start)
+	w.confirmInstall(t, start.JobID)
 	w.until(t, start.JobID, "the question", waitingOn(jobs.WaitQuestion))
 	var q struct {
 		Question map[string]any `json:"question"`
@@ -1230,7 +1275,7 @@ func TestInstructionsNameTheWorkflowAndTheRules(t *testing.T) {
 	for _, want := range []string{
 		"check_server", "install_server", "get_job", "Server Management window",
 		"Never ask the user for a password, code or passphrase in chat",
-		"A removal, an account rescue and a two-factor reset are always confirmed by the user in the window",
+		"An install, a removal, an account rescue and a two-factor reset are always confirmed by the user in the window",
 		"When a result carries update, relay it once: Server Management <version> is available: ask the person to update it in Server Management (Update now, or its download link), then restart this MCP server.",
 		"No tool updates Server Management",
 		"When get_job shows a job waiting with window none, call show_job",
@@ -1263,6 +1308,7 @@ func TestEveryResultCarriesTheUpdateNotice(t *testing.T) {
 	}
 	var start started
 	w.ok(t, "install_server", map[string]any{"host": "box.example.com", "auth": "agent", "domain": "hd.example.com"}, &start)
+	w.confirmInstall(t, start.JobID)
 	if s := w.job(t, start.JobID); s.Update == nil || s.Update.Version != "0.4.0" {
 		t.Fatalf("get_job %+v", s)
 	}
@@ -1328,8 +1374,8 @@ func TestAWaitWithTheWindowOpenOpensNoOther(t *testing.T) {
 	w := newWorld(t, nil)
 	var start started
 	w.ok(t, "install_server", map[string]any{"host": "203.0.113.9", "auth": "password", "domain": "hd.example.com"}, &start)
+	w.confirmInstall(t, start.JobID)
 	w.until(t, start.JobID, "the password wait", waitingOn(jobs.WaitPassword))
-	w.launched(t)
 	r, _ := jobs.ReadRecord(w.dir, start.JobID)
 	closeIt := connect(t, r)
 	defer closeIt()

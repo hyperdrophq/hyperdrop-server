@@ -55,8 +55,8 @@ type handover struct {
 	joinLink string // secret
 }
 
-// install installs the newest server over SSH: the SSH secret from the
-// page, Provision (its questions answered on the page; the agent can only
+// install installs the newest server over SSH: the person's confirmation on
+// the page when an agent started it, the SSH secret from the page, Provision (its questions answered on the page; the agent can only
 // cancel one), the
 // free name's claim unless the box kept its domain, the join code, the
 // sign-out, then the credentials revealed on the page. An install that
@@ -68,6 +68,11 @@ func (d Deps) install(ctx context.Context, j *Job) error {
 	form, name, err := installForm(j.Params())
 	if err != nil {
 		return err
+	}
+	if !j.Params().PersonStarted {
+		if err := j.WaitConfirmInstall(form.Domain); err != nil {
+			return err
+		}
 	}
 	f, err := d.connection(j)
 	if err != nil {

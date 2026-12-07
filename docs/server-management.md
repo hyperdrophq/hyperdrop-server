@@ -318,15 +318,19 @@ check are the protection.
 `hyperdrop-server-management mcp` lets an agent start the jobs above
 (`servermanagement/mcpserver/tools.go`). No tool has a parameter or an answer for a password, a
 passphrase, a one-time code or the admin password: a job that needs one opens a Server
-Management window and asks you there. Removing a server, rescuing an account, resetting a second
-factor, setting a new admin password on a box that has an administrator and trusting a changed
-host key are confirmed by you in that window; an agent can start them and cannot answer them.
+Management window and asks you there. Installing a server, removing one, rescuing an account,
+resetting a second factor, setting a new admin password on a box that has an administrator and
+trusting a changed host key are confirmed by you in that window; an agent can start them and
+cannot answer them. An install an agent starts waits on a screen that names the box, the login
+and the address it would serve, and touches nothing on the box until you choose Install
+HyperDrop (`servermanagement/jobs/run_install.go`, `WaitConfirmInstall`); an install you type at
+the command line asks nothing more.
 
-An install or a check is not in that list. One that signs in with your SSH agent or a key file
-without a passphrase runs without asking you: its window opens and shows the progress, and on a
-box it has not met it records the host key. `check_server` gives the agent the last 300 lines of
-the server's log, and `ssh_keys` the paths of the key files in your `~/.ssh` (it reads the start
-of each file there to tell which are private keys, and gives the agent no file's contents).
+A check is not in that list: it changes nothing on the box. One that signs in with your SSH
+agent or a key file without a passphrase runs without asking you, and on a box it has not met it
+records the host key. `check_server` gives the agent the last 300 lines of the server's log, and
+`ssh_keys` the paths of the key files in your `~/.ssh` (it reads the start of each file there to
+tell which are private keys, and gives the agent no file's contents).
 
 ## Build it yourself
 

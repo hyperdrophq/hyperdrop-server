@@ -267,8 +267,27 @@ func newRunWorld(t *testing.T, rows ...servers.Row) *runWorld {
 	return w
 }
 
-// start starts a job and watches its State for a secret until it ends.
+// start starts a job and watches its State for a secret until it ends. An
+// install an agent started is confirmed on the page at once, as its first
+// wait.
 func (w *runWorld) start(t *testing.T, kind Kind, tg flow.ConnectForm, p Params) *Job {
+	t.Helper()
+	j := w.begin(t, kind, tg, p)
+	if kind == KindInstall && !p.PersonStarted {
+		confirmInstall(t, j)
+	}
+	return j
+}
+
+// confirmInstall presses the confirmation an agent's install waits for.
+func confirmInstall(t *testing.T, j *Job) {
+	t.Helper()
+	waitFor(t, j, "the install's confirm", waiting(WaitConfirm))
+	j.Act(flow.Input{Action: ActConfirm})
+}
+
+// begin is start without the install's confirmation.
+func (w *runWorld) begin(t *testing.T, kind Kind, tg flow.ConnectForm, p Params) *Job {
 	t.Helper()
 	j, err := w.m.Start(kind, tg, p, "claude-code 2.1")
 	if err != nil {
@@ -432,6 +451,113 @@ func TestInstallWaitsForThePasswordThenInstallsAndRevealsTheCredentials(t *testi
 	}
 }
 
+// An install an agent starts waits for the person's one click on the page
+// before it asks for a password, dials or downloads anything; the agent
+// cannot answer that wait.
+func TestAnAgentsInstallWaitsForTheConfirmationBeforeAnythingElse(t *testing.T) {
+	for _, c := range []struct {
+		auth, keyPath, login string
+	}{
+		{"agent", "", "Signs in as root with your SSH agent."},
+		{"key", "/home/me/.ssh/id_ed25519", "Signs in as root with the key /home/me/.ssh/id_ed25519."},
+		{"password", "", "Signs in as root with a password you type next."},
+	} {
+		t.Run(c.auth, func(t *testing.T) {
+			w := newRunWorld(t)
+			w.fake.installed = installed()
+			tg := box
+			tg.Auth, tg.KeyPath = c.auth, c.keyPath
+			j := w.begin(t, KindInstall, tg, Params{Domain: "share.example.com"})
+			s := waitFor(t, j, "the install's confirm", waiting(WaitConfirm))
+			if s.Next != "Ask the person to confirm the install on "+box.Host+" in the Server Management window." {
+				t.Fatalf("next %q", s.Next)
+			}
+			sc := j.Screen()
+			if sc.Screen != "job-confirm" || sc.Title != "Install HyperDrop on "+box.Host+"?" ||
+				sc.Sub != "claude-code 2.1 asks to install HyperDrop on "+box.Host+"." {
+				t.Fatalf("screen %q %q %q", sc.Screen, sc.Title, sc.Sub)
+			}
+			var notes []string
+			for _, f := range sc.Fields {
+				if f.Kind != flow.KindNote {
+					t.Fatalf("a confirmation field that is not a note: %+v", f)
+				}
+				notes = append(notes, f.Value)
+			}
+			want := []string{
+				c.login,
+				"This installs on " + box.Host + ": the HyperDrop server and its service, which serves share.example.com on ports 80 and 443, a service user and its data folder, and a swap file when the box has none.",
+				"Nothing is installed until you confirm.",
+			}
+			if strings.Join(notes, "\n") != strings.Join(want, "\n") {
+				t.Fatalf("notes\n%s\nwant\n%s", strings.Join(notes, "\n"), strings.Join(want, "\n"))
+			}
+			if len(sc.Actions) != 1 || sc.Actions[0].ID != ActConfirm || sc.Actions[0].Label != "Install HyperDrop" || !sc.Actions[0].Primary {
+				t.Fatalf("actions %+v", sc.Actions)
+			}
+			for _, a := range []string{"approved", "confirm", "install", box.Host} {
+				refused(t, j.Answer(a), "answer-refused")
+			}
+			sameCalls(t, w.fake.callList())
+
+			j.Act(flow.Input{Action: ActConfirm})
+			if c.auth == "password" {
+				givePassword(t, j)
+			}
+			save(t, j)
+			if s := ended(t, j); s.Status != StatusDone {
+				t.Fatalf("final %+v", s)
+			}
+			sameCalls(t, w.fake.callList(), "Provision", "JoinCode", "SignOut")
+		})
+	}
+}
+
+// A free name is named on the confirmation as the address it becomes.
+func TestAnAgentsFreeNameInstallNamesTheAddressOnTheConfirmation(t *testing.T) {
+	w := newRunWorld(t)
+	tg := box
+	tg.Auth = "agent"
+	j := w.begin(t, KindInstall, tg, Params{FreeName: " MyBox "})
+	waitFor(t, j, "the install's confirm", waiting(WaitConfirm))
+	var notes []string
+	for _, f := range j.Screen().Fields {
+		notes = append(notes, f.Value)
+	}
+	if got := strings.Join(notes, "\n"); !strings.Contains(got, "which serves mybox.hyperdrop.link on ports 80 and 443") {
+		t.Fatalf("notes %s", got)
+	}
+}
+
+// Cancelling an agent's install on its confirmation installs nothing.
+func TestACancelledInstallConfirmationInstallsNothing(t *testing.T) {
+	w := newRunWorld(t)
+	tg := box
+	tg.Auth = "agent"
+	j := w.begin(t, KindInstall, tg, Params{Domain: "share.example.com"})
+	waitFor(t, j, "the install's confirm", waiting(WaitConfirm))
+	j.Act(flow.Input{Action: ActCancel})
+	if s := ended(t, j); s.Status != StatusCancelled {
+		t.Fatalf("final %+v", s)
+	}
+	sameCalls(t, w.fake.callList())
+}
+
+// An install the person started at the command line asks no confirmation:
+// typing the command was it.
+func TestAPersonsInstallAsksNoConfirmation(t *testing.T) {
+	w := newRunWorld(t)
+	w.fake.installed = installed()
+	tg := box
+	tg.Auth = "agent"
+	j := w.begin(t, KindInstall, tg, Params{Domain: "share.example.com", PersonStarted: true})
+	save(t, j)
+	if s := ended(t, j); s.Status != StatusDone {
+		t.Fatalf("final %+v", s)
+	}
+	sameCalls(t, w.fake.callList(), "Provision", "JoinCode", "SignOut")
+}
+
 func TestInstallNextIsTheJoinCodeSentence(t *testing.T) {
 	w := newRunWorld(t)
 	w.fake.installed = installed()
@@ -537,6 +663,7 @@ func TestAKeyWithoutAPassphraseOrTheAgentWaitsForNothing(t *testing.T) {
 	}
 }
 
+// Bad params are refused before the person is asked to confirm anything.
 func TestInstallRefusesBadParams(t *testing.T) {
 	for name, p := range map[string]Params{
 		"neither":  {},
@@ -545,7 +672,7 @@ func TestInstallRefusesBadParams(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newRunWorld(t)
-			j := w.start(t, KindInstall, flow.ConnectForm{Host: box.Host, Auth: "agent"}, p)
+			j := w.begin(t, KindInstall, flow.ConnectForm{Host: box.Host, Auth: "agent"}, p)
 			s := ended(t, j)
 			if s.Status != StatusFailed || s.Error == nil || s.Error.Code != "bad-params" {
 				t.Fatalf("final %+v", s)
@@ -1258,6 +1385,7 @@ func TestTheAgentCannotDropAnInstallsCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	watchSecrets(t, j)
+	confirmInstall(t, j)
 	waitFor(t, j, "the credentials wait", waiting(WaitCredentials))
 	refused(t, j.Answer("cancel"), "answer-refused")
 	time.Sleep(20 * time.Millisecond)

@@ -421,10 +421,10 @@ func (h *handBack) deliver(ctx context.Context, jobs Jobs, env Env, jsonMode boo
 }
 
 // installRequest is the install job for target: a domain, or the free
-// name's <name>.
+// name's <name>. The person typed it, so the job asks no confirmation.
 func installRequest(target flow.ConnectForm, domain, name, adminUser string, resetAdmin, autoUpdate bool) JobRequest {
 	return JobRequest{Kind: jobs.KindInstall, Target: target, Agent: agentFor("install"),
-		Params: jobs.Params{Domain: domain, FreeName: name, AdminUser: adminUser, ResetAdmin: resetAdmin, AutoUpdate: autoUpdate}}
+		Params: jobs.Params{Domain: domain, FreeName: name, AdminUser: adminUser, ResetAdmin: resetAdmin, AutoUpdate: autoUpdate, PersonStarted: true}}
 }
 
 // installJobAnswer is install's --json answer when the install ran as a
