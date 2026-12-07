@@ -704,8 +704,8 @@ func TestDiskPressure(t *testing.T) {
 	mustDo(t, h.l.Start(true, KindOperator))
 	h.l.flushNow()
 	seen := len(readAll(t, dir))
-	// 1 GiB free of 100 GiB is above 512 MiB but under 5%.
-	h.free.Store(1 << 30)
+	// 500 MiB free of 100 GiB is under 512 MiB.
+	h.free.Store(500 << 20)
 	h.l.flushNow()
 	for i := range 10 {
 		h.l.Append(acc(i))
@@ -741,21 +741,30 @@ func TestDiskPressure(t *testing.T) {
 		t.Fatalf("gap %+v", g)
 	}
 
-	t.Run("the line is 512 MiB on a small volume", func(t *testing.T) {
-		h := newHarness(t, t.TempDir(), t0)
-		mustDo(t, h.l.Start(true, KindOperator))
-		h.total.Store(4 << 30) // 5% is 205 MiB
+	t.Run("the line is 512 MiB on every volume", func(t *testing.T) {
 		for _, c := range []struct {
-			free   int64
-			paused bool
-		}{{600 << 20, false}, {500 << 20, true}, {513 << 20, false}} {
+			free, total int64
+			paused      bool
+		}{
+			{600 << 20, 4 << 30, false},
+			{500 << 20, 4 << 30, true},
+			{513 << 20, 4 << 30, false},
+			// Uploads stop at 1 GiB free, so the log still records there.
+			{1 << 30, 100 << 30, false},
+			{900 << 30, 20 << 40, false},
+			{600 << 20, 20 << 40, false},
+			{500 << 20, 20 << 40, true},
+		} {
+			h := newHarness(t, t.TempDir(), t0)
+			mustDo(t, h.l.Start(true, KindOperator))
+			h.total.Store(c.total)
 			h.free.Store(c.free)
 			h.l.flushNow()
 			h.l.mu.Lock()
 			p := h.l.paused
 			h.l.mu.Unlock()
 			if p != c.paused {
-				t.Errorf("%d MiB free of 4 GiB: paused %v", c.free>>20, p)
+				t.Errorf("%d MiB free of %d GiB: paused %v", c.free>>20, c.total>>30, p)
 			}
 		}
 	})

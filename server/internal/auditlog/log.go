@@ -28,8 +28,11 @@ const (
 	Heartbeat      = time.Minute     // how often a recording log stamps its heartbeat
 	HeartbeatStale = 2 * time.Minute // a heartbeat older than this at start is a gap
 
-	MinFree        = 512 << 20 // the log pauses under this much free space,
-	MinFreePercent = 5         // or under this share of the volume, whichever is larger
+	// MinFree is the free space under which the log pauses, on a volume of
+	// any size. It is below the space the share store keeps free from
+	// uploads (at least 1 GiB, sharefs), so uploads stop before the log
+	// pauses.
+	MinFree = 512 << 20
 
 	FailingAfter = 10 * time.Minute // State names a pause or a failure once it has lasted this long
 	PruneEvery   = time.Hour        // how often entries past their retention are deleted
@@ -826,11 +829,6 @@ func (l *Log) beat(now time.Time) {
 	l.wroteOK(now)
 }
 
-// pauseLine is the free space under which the log pauses.
-func pauseLine(total int64) int64 {
-	return max(MinFree, total/100*MinFreePercent)
-}
-
 func (l *Log) checkDisk(now time.Time) {
 	if l.o.Free == nil {
 		return
@@ -839,7 +837,7 @@ func (l *Log) checkDisk(now time.Time) {
 	if err != nil {
 		return
 	}
-	under := free < pauseLine(total)
+	under := free < MinFree
 	switch {
 	case under && !l.pausedW:
 		l.pausedW, l.pauseFrom = true, now

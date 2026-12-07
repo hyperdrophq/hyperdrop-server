@@ -1845,8 +1845,9 @@ retention and exports), `directory` (a company login's directory moving its memb
   query string or request body.
 - **Nothing waits on the file**: entries queue in memory (4,096 security, administration and
   share entries, written every second; 8,192 or 4 MiB of access entries, written every 5 seconds)
-  and a full queue drops an entry. What was dropped, a pause for low disk space (under 512 MiB or
-  5% free, whichever is larger) and a time the server was not running (its heartbeat older than
+  and a full queue drops an entry. What was dropped, a pause for low disk space (under 512 MiB
+  free, whatever the volume's size; uploads stop at 1 GiB free, before it) and a time the server
+  was not running (its heartbeat older than
   two minutes at start) are written as `audit-gap` entries with their edges.
 - **Entries are kept** `auditRetentionDays` days (365 by default) and deleted by age every hour,
   also while the log is off. No route deletes entries; to remove the record, turn the log off,
