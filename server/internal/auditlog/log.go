@@ -45,6 +45,10 @@ const (
 	RetentionDefault = 365  // days an entry is kept
 	RetentionMin     = 30   // the shortest retention
 	RetentionMax     = 3650 // the longest retention
+
+	// RetentionDelay is how long a lowered retention waits before it takes
+	// effect: until then entries are kept by the retention it lowers.
+	RetentionDelay = 7 * 24 * time.Hour
 )
 
 // What State answers once the log has not been recording for FailingAfter.
@@ -80,7 +84,7 @@ type Options struct {
 	Dir       string                                // the data directory, which holds audit.db
 	Now       func() time.Time                      // nil: time.Now
 	Free      func() (free, total int64, err error) // the data volume's space; nil never pauses
-	Retention func() int                            // days, read at each prune; nil or 0: RetentionDefault
+	Retention func(now time.Time) int               // days in effect at now, read at each prune; nil or 0: RetentionDefault
 	Logf      func(format string, args ...any)      // the server log; nil: none
 }
 
@@ -1127,10 +1131,10 @@ func (l *Log) clearTrouble() {
 	l.stMu.Unlock()
 }
 
-func (l *Log) retentionDays() int {
+func (l *Log) retentionDays(now time.Time) int {
 	d := 0
 	if l.o.Retention != nil {
-		d = l.o.Retention()
+		d = l.o.Retention(now)
 	}
 	if d == 0 {
 		return RetentionDefault
@@ -1161,7 +1165,7 @@ func (l *Log) prune(now time.Time) {
 			l.adopt(s)
 		}
 		l.lastPrune = now
-		l.pruneCut = now.Add(-time.Duration(l.retentionDays()) * 24 * time.Hour)
+		l.pruneCut = now.Add(-time.Duration(l.retentionDays(now)) * 24 * time.Hour)
 		l.pruning = true
 	}
 	n, err := l.store.Prune(l.pruneCut, PruneBatch)

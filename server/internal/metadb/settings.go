@@ -42,6 +42,24 @@ func setMeta(tx *sql.Tx, key, value string) error {
 	return err
 }
 
+// ReplaceSettings stores every setting in set and forgets every key in del,
+// in one transaction.
+func (db *DB) ReplaceSettings(set map[string]string, del ...string) error {
+	return db.write(func(tx *sql.Tx) error {
+		for k, v := range set {
+			if err := setMeta(tx, settingPrefix+k, v); err != nil {
+				return err
+			}
+		}
+		for _, k := range del {
+			if _, err := tx.Exec(`DELETE FROM meta WHERE key = ?`, settingPrefix+k); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // DeleteSetting forgets a server setting; forgetting an absent one is not an error.
 func (db *DB) DeleteSetting(key string) error {
 	return db.write(func(tx *sql.Tx) error {

@@ -2060,10 +2060,13 @@ func TestAfterTheRollbackReleaseCrashedNothingIsSkipped(t *testing.T) {
 	}
 }
 
-// The audit log is its own file, audit.db, beside hyperdrop.db, and two
-// settings rows (api's auditLogKey, "audit_log", and auditRetentionKey,
-// "audit_retention_days"). The previous release opens, serves and edits a
-// volume holding them, reads both rows back and never touches the file; back on
+// The audit log is its own file, audit.db, beside hyperdrop.db, and three
+// settings rows (api's auditLogKey, "audit_log", auditRetentionKey,
+// "audit_retention_days", the retention in effect, and
+// auditRetentionPendingKey, "audit_retention_pending", a lowered retention
+// waiting to take effect). The previous release opens, serves and edits a
+// volume holding them, reads the switch and the retention in effect back,
+// leaves the pending row as it is, and never touches the file; back on
 // this tree, the log's heartbeat is older than auditlog.HeartbeatStale, so
 // starting it writes the audit-gap from that heartbeat to the start.
 func TestThePreviousReleaseServesAVolumeWithAnAuditLog(t *testing.T) {
@@ -2080,6 +2083,10 @@ func TestThePreviousReleaseServesAVolumeWithAnAuditLog(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := db.SetSetting("audit_retention_days", "120"); err != nil {
+		t.Fatal(err)
+	}
+	pending := `{"days":30,"from":120,"eraseFrom":"2026-12-14T09:00:00Z","by":"owner"}`
+	if err := db.SetSetting("audit_retention_pending", pending); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {
@@ -2117,6 +2124,9 @@ func TestThePreviousReleaseServesAVolumeWithAnAuditLog(t *testing.T) {
 	if v, ok, err := prev.Setting("audit_retention_days"); err != nil || !ok || v != "120" {
 		t.Fatalf("server %s reads the retention as %q, %v: %v", prevrelease.Version, v, ok, err)
 	}
+	if v, ok, err := prev.Setting("audit_retention_pending"); err != nil || !ok || v != pending {
+		t.Fatalf("server %s reads the pending retention as %q, %v: %v", prevrelease.Version, v, ok, err)
+	}
 	if err := prev.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -2130,9 +2140,13 @@ func TestThePreviousReleaseServesAVolumeWithAnAuditLog(t *testing.T) {
 		t.Fatalf("this tree reopens the volume server %s served: %v", prevrelease.Version, err)
 	}
 	v, ok, err := db.Setting("audit_log")
+	pv, pok, perr := db.Setting("audit_retention_pending")
 	db.Close()
 	if err != nil || !ok || v != fmt.Sprint(t0.UnixNano()) {
 		t.Fatalf("the switch reads back as %q, %v: %v", v, ok, err)
+	}
+	if perr != nil || !pok || pv != pending {
+		t.Fatalf("the pending retention reads back as %q, %v: %v", pv, pok, perr)
 	}
 	back := t0.Add(3 * time.Hour)
 	clock = back

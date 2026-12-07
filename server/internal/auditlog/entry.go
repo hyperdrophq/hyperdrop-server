@@ -446,9 +446,11 @@ type Gap struct {
 	Why     string    `json:"why"`
 }
 
-// Retention is the log's retention, in days.
+// Retention is the log's retention, in days, and, for a lowered one that
+// waits to take effect, when it does (absent when it takes effect at once).
 type Retention struct {
-	Days int `json:"days"`
+	Days      int        `json:"days"`
+	EraseFrom *time.Time `json:"eraseFrom,omitempty"`
 }
 
 func (SignedIn) auditDetail()       {}

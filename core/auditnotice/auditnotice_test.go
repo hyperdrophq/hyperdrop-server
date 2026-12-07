@@ -1,6 +1,11 @@
 package auditnotice
 
-import "testing"
+import (
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
 
 func TestTheWordsOfEachState(t *testing.T) {
 	paused, ok := For(Paused)
@@ -22,5 +27,34 @@ func TestNoOtherStateHasWords(t *testing.T) {
 		if n, ok := For(s); ok || n != (Notice{}) {
 			t.Errorf("%q has words: %+v", s, n)
 		}
+	}
+}
+
+func TestTheWordsOfALoweredRetention(t *testing.T) {
+	at := time.Date(2026, 12, 15, 9, 30, 0, 0, time.UTC)
+	n := RetentionLowered("alice", 30, at)
+	if n.Title != "Audit log entries will be erased" ||
+		n.Body != "alice set the audit log to keep entries for 30 days. "+
+			"Older entries are erased on 15 December unless an admin changes it back." {
+		t.Fatalf("words: %+v", n)
+	}
+	if n.Key != "audit-retention:"+strconv.FormatInt(at.Unix(), 10) || !n.EraseFrom.Equal(at) {
+		t.Fatalf("key %q, eraseFrom %v", n.Key, n.EraseFrom)
+	}
+	// The day is the one in the time's own location; the key is not.
+	east := RetentionLowered("alice", 30, at.Add(15*time.Hour).In(time.FixedZone("UTC+10", 10*3600)))
+	if !strings.Contains(east.Body, "erased on 16 December") {
+		t.Fatalf("day in the reader's zone: %q", east.Body)
+	}
+	if late := RetentionLowered("alice", 30, at.In(time.FixedZone("UTC+10", 10*3600))); late.Key != n.Key {
+		t.Fatalf("key moved with the zone: %q, want %q", late.Key, n.Key)
+	}
+}
+
+func TestALoweredRetentionWithNoNameNamesAnAdmin(t *testing.T) {
+	n := RetentionLowered("  ", 90, time.Date(2027, 1, 3, 0, 0, 0, 0, time.UTC))
+	if n.Body != "An admin set the audit log to keep entries for 90 days. "+
+		"Older entries are erased on 3 January unless an admin changes it back." {
+		t.Fatalf("body %q", n.Body)
 	}
 }

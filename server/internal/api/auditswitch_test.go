@@ -20,7 +20,8 @@ import (
 )
 
 // auditFields are the settings document's audit log fields.
-var auditFields = []string{"auditLog", "auditRetentionDays", "auditEntries", "auditBytes", "auditState"}
+var auditFields = []string{"auditLog", "auditRetentionDays", "auditEntries", "auditBytes", "auditState",
+	"auditRetentionEraseFrom", "auditRetentionChangedBy"}
 
 func auditSettingsDoc(t *testing.T, h http.Handler) map[string]any {
 	t.Helper()
@@ -183,11 +184,13 @@ func TestRetention(t *testing.T) {
 	}
 	var out serverSettingsOut
 	unmarshal(t, rec, &out)
-	if out.AuditRetentionDays != 90 {
-		t.Errorf("answer auditRetentionDays %d, want 90", out.AuditRetentionDays)
+	// 90 lowers the default: it waits, and the default stays in effect.
+	if out.AuditRetentionDays != 90 || out.AuditRetentionEraseFrom == nil || out.AuditRetentionChangedBy != metadb.DefaultAdminName {
+		t.Errorf("answer auditRetentionDays %d, eraseFrom %v, changedBy %q; want 90 pending by the admin",
+			out.AuditRetentionDays, out.AuditRetentionEraseFrom, out.AuditRetentionChangedBy)
 	}
-	if got := AuditRetentionDays(f.db); got != 90 {
-		t.Errorf("stored retention %d, want 90", got)
+	if got := AuditRetentionDays(f.db); got != auditlog.RetentionDefault {
+		t.Errorf("retention in effect %d, want %d", got, auditlog.RetentionDefault)
 	}
 	got := f.waitFor(t, auditlog.ActAuditRetention)
 	for _, e := range got {
@@ -195,8 +198,9 @@ func TestRetention(t *testing.T) {
 			continue
 		}
 		b, _ := json.Marshal(e.Detail)
-		if string(b) != `{"days":90}` || e.Actor != metadb.DefaultAdminName {
-			t.Errorf("audit-retention entry %+v detail %s, want days 90 by the admin", e, b)
+		want, _ := json.Marshal(map[string]any{"days": 90, "eraseFrom": out.AuditRetentionEraseFrom})
+		if string(b) != string(want) || e.Actor != metadb.DefaultAdminName {
+			t.Errorf("audit-retention entry %+v detail %s, want %s by the admin", e, b, want)
 		}
 	}
 
@@ -208,11 +212,11 @@ func TestRetention(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("retention while off with entries: %d %s", rec.Code, rec.Body)
 	}
-	if got := AuditRetentionDays(f.db); got != 120 {
-		t.Errorf("stored retention %d, want 120", got)
+	if got := AuditRetentionDays(f.db); got != auditlog.RetentionDefault {
+		t.Errorf("retention in effect %d, want %d", got, auditlog.RetentionDefault)
 	}
 	doc := auditSettingsDoc(t, f.h)
-	if doc["auditRetentionDays"] != float64(120) || doc["auditEntries"] == nil || doc["auditBytes"] == nil {
+	if doc["auditRetentionDays"] != float64(120) || doc["auditRetentionEraseFrom"] == nil || doc["auditEntries"] == nil || doc["auditBytes"] == nil {
 		t.Errorf("settings while off with a file: %v", doc)
 	}
 	if _, ok := doc["auditLog"]; ok {

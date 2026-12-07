@@ -109,7 +109,7 @@ func startAuditLog(dataDir string, db *metadb.DB, store *sharefs.FS, seeded bool
 			sp, err := store.Space()
 			return sp.Free, sp.Total, err
 		},
-		Retention: func() int { return api.AuditRetentionDays(db) },
+		Retention: func(now time.Time) int { return api.AuditRetentionAt(db, now) },
 		Logf:      log.Printf,
 	})
 	on, err := api.AuditLogOn(db)

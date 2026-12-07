@@ -63,7 +63,7 @@ func newHarness(t *testing.T, dir string, at time.Time) *harness {
 		Dir:       dir,
 		Now:       h.clock.now,
 		Free:      func() (int64, int64, error) { return h.free.Load(), h.total.Load(), nil },
-		Retention: func() int { return int(h.days.Load()) },
+		Retention: func(time.Time) int { return int(h.days.Load()) },
 		Logf:      t.Logf,
 	}, true)
 	h.l.writeHook = func() error {

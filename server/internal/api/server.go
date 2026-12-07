@@ -296,6 +296,7 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 		h.push.logins = h.loginFacts
 		h.push.auditState = h.auditLog.State
 		h.push.auditSettled = h.auditLog.Settled
+		h.push.auditRetention = h.pendingAuditRetention
 		h.push.domainChanges = func() []domainconn.ChangeNotice {
 			list, err := h.db.DomainChanges(time.Now())
 			if err != nil {

@@ -39,15 +39,16 @@ const (
 // account can have and PrunePushState never removes.
 const (
 	pushStateServer       = ""
-	pushStateAlive        = "alive"        // the heartbeat: unix seconds of the last sweep
-	pushStateInbox        = "inbox"        // an owner's inboxannounce.State
-	pushStateRevoke       = "revoke"       // an owner's revokeannounce.State
-	pushStateDomain       = "domain"       // the server's domainconn.Memory
-	pushStateUpdate       = "serverUpdate" // the server-update reminder keys pushed
-	pushStateDomainChange = "domainChange" // the address-change keys pushed (pushdomainchange.go)
-	pushStateSignIn       = "signIn"       // an owner's announced phone sign-ins (pushsignin.go)
-	pushStateLogin        = "login"        // the company-login notice keys pushed (pushlogin.go)
-	pushStateAudit        = "audit"        // whether the audit log's stretch was told (pushaudit.go)
+	pushStateAlive        = "alive"          // the heartbeat: unix seconds of the last sweep
+	pushStateInbox        = "inbox"          // an owner's inboxannounce.State
+	pushStateRevoke       = "revoke"         // an owner's revokeannounce.State
+	pushStateDomain       = "domain"         // the server's domainconn.Memory
+	pushStateUpdate       = "serverUpdate"   // the server-update reminder keys pushed
+	pushStateDomainChange = "domainChange"   // the address-change keys pushed (pushdomainchange.go)
+	pushStateSignIn       = "signIn"         // an owner's announced phone sign-ins (pushsignin.go)
+	pushStateLogin        = "login"          // the company-login notice keys pushed (pushlogin.go)
+	pushStateAudit        = "audit"          // whether the audit log's stretch was told (pushaudit.go)
+	pushStateAuditRetain  = "auditRetention" // the key of the lowered retention told (pushaudit.go)
 )
 
 // pushLogEvery is how often one recurring failure is logged: a pass runs
@@ -89,8 +90,12 @@ type pusher struct {
 	auditState func() string
 	// auditSettled answers auditlog.Log.Settled; nil = settled.
 	auditSettled func() bool
-	revoked      func(owner string) ([]metadb.RevokedSource, error)
-	now          func() time.Time
+	// auditRetention answers the lowered audit-log retention waiting to
+	// take effect, nil when none waits (pushaudit.go); a nil func watches
+	// nothing.
+	auditRetention func() *auditRetentionPending
+	revoked        func(owner string) ([]metadb.RevokedSource, error)
+	now            func() time.Time
 	// setState, unseenOf, adminNames and tokenLive are the database calls
 	// whose failure changes what is sent; tests replace them to fail.
 	setState   func(owner, kind, value string) error
@@ -296,7 +301,8 @@ func (p *pusher) pass(ctx context.Context) {
 	c := p.domainChangePass(ctx)
 	l := p.loginNoticePass(ctx)
 	a := p.auditNoticePass(ctx)
-	p.settled(pushStateServer, d && u && c && l && a, &complete)
+	k := p.auditRetentionPass(ctx)
+	p.settled(pushStateServer, d && u && c && l && a && k, &complete)
 	if complete {
 		p.amnesia, p.recorded = false, nil
 	}

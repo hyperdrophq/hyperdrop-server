@@ -1,9 +1,17 @@
-// Package auditnotice words what a server tells its administrators when its
-// audit log has stopped recording: paused because the data volume is low on
-// free space, or failing because the log's file cannot be written. It is
-// pure: no I/O, no clock, no platform. The server's push takes its words
-// from here.
+// Package auditnotice words what a server tells its administrators about its
+// audit log: that it has stopped recording, paused because the data volume is
+// low on free space or failing because the log's file cannot be written; and
+// that an administrator lowered how long it keeps entries, so older ones are
+// erased once the change takes effect. It is pure: no I/O, no clock, no
+// platform. The server's push and the core's status take their words from
+// here.
 package auditnotice
+
+import (
+	"strconv"
+	"strings"
+	"time"
+)
 
 // The two states a log that has stopped recording is in, spelled as the
 // server reports them.
@@ -34,4 +42,33 @@ func For(state string) (Notice, bool) {
 				"Open the server's Settings page to see its state."}, true
 	}
 	return Notice{}, false
+}
+
+// RetentionNotice is what the other administrators are told while a lowered
+// retention waits to take effect. Key is stable per change, so a client posts
+// each one once; EraseFrom is when the lower retention takes effect and older
+// entries are erased.
+type RetentionNotice struct {
+	Key       string    `json:"key"`
+	Title     string    `json:"title"`
+	Body      string    `json:"body"`
+	EraseFrom time.Time `json:"eraseFrom"`
+}
+
+// RetentionLowered words the notice for a retention of days that by chose and
+// that takes effect at eraseFrom. The day is eraseFrom's in its own location,
+// so the caller puts it in the reader's; it names no year, since eraseFrom is
+// at most a week away. A blank by is "An admin".
+func RetentionLowered(by string, days int, eraseFrom time.Time) RetentionNotice {
+	who := strings.TrimSpace(by)
+	if who == "" {
+		who = "An admin"
+	}
+	return RetentionNotice{
+		Key:   "audit-retention:" + strconv.FormatInt(eraseFrom.Unix(), 10),
+		Title: "Audit log entries will be erased",
+		Body: who + " set the audit log to keep entries for " + strconv.Itoa(days) + " days. " +
+			"Older entries are erased on " + eraseFrom.Format("2 January") + " unless an admin changes it back.",
+		EraseFrom: eraseFrom,
+	}
 }

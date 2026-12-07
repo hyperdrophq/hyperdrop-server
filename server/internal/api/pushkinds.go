@@ -25,6 +25,10 @@ const (
 	// to every admin (pushaudit.go): never muted (a device mutes only
 	// metadb.PushKinds) and never left to a computer.
 	pushKindAuditFailing = "auditFailing"
+	// pushKindAuditRetention is an administrator lowering the audit log's
+	// retention, told to every other admin while it waits to take effect
+	// (pushaudit.go): never muted and never left to a computer.
+	pushKindAuditRetention = "auditRetention"
 	// pushKindDeviceSignedIn is a computer a phone signed in
 	// (pushsignin.go): sent to every other registered device of the
 	// account whatever any computer's activity, and never muted.

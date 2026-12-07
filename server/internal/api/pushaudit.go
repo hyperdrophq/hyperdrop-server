@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"time"
 
 	"hyperdrop/core/auditnotice"
 	"hyperdrop/core/pushseal"
@@ -89,3 +91,62 @@ func (p *pusher) auditNoticePass(ctx context.Context) (complete bool) {
 // auditNoticeCollapse is the push's collapse id: one audit notice replaces
 // the last on a device.
 const auditNoticeCollapse = "audit-log"
+
+// auditRetentionMemory is the push_state row of the lowered-retention notice:
+// the key (auditnotice.RetentionNotice.Key) of the last change told.
+type auditRetentionMemory struct {
+	Told string `json:"told"`
+}
+
+// auditRetentionPass tells every admin but the one who chose it, once per
+// change, that a lowered audit-log retention waits to take effect
+// (pushKindAuditRetention); the words are core/auditnotice's, the day in this
+// server's time zone. The change's key, its EraseFrom, is recorded BEFORE
+// anything is sent, after the admins are read; a lowering that replaces it
+// has another key and is told again. The memory is read whatever the pusher's
+// absence, since the key names one change exactly and a pending change is
+// news for all of its wait. Like auditNoticePass it never asks p.quiet: the
+// computers post it from status's auditRetentionNotice. It answers whether
+// everything was recorded.
+func (p *pusher) auditRetentionPass(ctx context.Context) (complete bool) {
+	if p.auditRetention == nil {
+		return true
+	}
+	pending := p.auditRetention()
+	if pending == nil {
+		return true
+	}
+	n := auditnotice.RetentionLowered(pending.By, pending.Days, pending.EraseFrom.In(time.Local))
+	raw, stored, err := p.db.PushState(pushStateServer, pushStateAuditRetain)
+	if err != nil {
+		p.logEvery("audit-retention-state", "push: audit retention memory: %v", err)
+		return false
+	}
+	var mem auditRetentionMemory
+	if stored && json.Unmarshal([]byte(raw), &mem) == nil && mem.Told == n.Key {
+		return true
+	}
+	admins, err := p.adminNames()
+	if err != nil {
+		p.logEvery("admins", "push: admins: %v", err)
+		return false
+	}
+	if !p.saveState(pushStateServer, pushStateAuditRetain, auditRetentionMemory{Told: n.Key}) {
+		return false
+	}
+	for _, a := range admins {
+		if ctx.Err() != nil {
+			return true
+		}
+		if a == pending.By {
+			continue
+		}
+		p.deliver(ctx, a, pushKindAuditRetention, auditRetentionCollapse,
+			pushseal.Message{Title: n.Title, Body: n.Body, Thread: "audit-log"})
+	}
+	return true
+}
+
+// auditRetentionCollapse is the retention notice's collapse id: a newer
+// lowering replaces the last on a device.
+const auditRetentionCollapse = "audit-retention"
