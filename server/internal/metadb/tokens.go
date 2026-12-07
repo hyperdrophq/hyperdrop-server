@@ -29,6 +29,9 @@ var MaxTokensPerAccount = 200
 // boundary.
 const MaxLabelBytes = 128
 
+// ClampLabel is label as a token row stores it (clampLabel).
+func ClampLabel(label string) string { return clampLabel(label) }
+
 // clampLabel cuts label to MaxLabelBytes without splitting a character.
 func clampLabel(label string) string {
 	label = strings.Map(func(r rune) rune {

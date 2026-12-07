@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/metadb"
 )
 
@@ -150,6 +151,8 @@ func (h *handler) webSignIn(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	h.auditCodeUsed(r, u.Username, u.TwoFactorEnabled(), req.TOTP)
+	h.auditSignIn(r, u.Username, metadb.SignInMethodPassword, label)
 	h.writeWebSession(w, u, raw, now)
 }
 
@@ -269,9 +272,13 @@ func (h *handler) webSignOut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if c, err := r.Cookie(webCookie); err == nil {
-		if err := h.db.EndWebSession(c.Value); err != nil {
+		name, label, err := h.db.EndWebSessionOf(c.Value)
+		if err != nil {
 			writeRefusal(w, err)
 			return
+		}
+		if name != "" {
+			h.auditSignedOut(r, name, label)
 		}
 	}
 	clearWebCookie(w)
@@ -308,6 +315,7 @@ func (h *handler) webElevate(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	h.auditAccount(r, auditlog.ActElevation, "")
 	writeJSON(w, http.StatusOK, map[string]any{"elevatedUntil": until})
 }
 

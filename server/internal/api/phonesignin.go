@@ -568,6 +568,7 @@ func (h *handler) pollWebSignIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tok := tokenNamed(u, metadb.WebSessionHash(raw))
+	h.auditSignIn(r, u.Username, metadb.SignInMethodApproved, tok.Label)
 	h.announceDeviceSignedIn(u, tok.ID, signinannounce.SignIn{Label: signinannounce.LabelOf(tok.Label),
 		Platform: tok.ClientPlatform, ApprovedBy: tok.ApprovedByLabel, At: tok.CreatedAt})
 	setSessionCookie(w, raw, tok, minted)

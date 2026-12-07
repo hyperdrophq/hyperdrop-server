@@ -58,6 +58,12 @@ const (
 	ActTwoFactorReset   = "two-factor-reset"
 	ActRecoveryCodeUsed = "recovery-code-used"
 	ActElevation        = "elevation"
+	// ActTwoFactorReplaced is an account's own authenticator replaced by a
+	// new one, the factor staying on throughout.
+	ActTwoFactorReplaced = "two-factor-replaced"
+	// ActRecoveryCodesRenewed is an account's own recovery codes issued
+	// afresh, every earlier one void.
+	ActRecoveryCodesRenewed = "recovery-codes-renewed"
 	// ActAuditGap is the writer's record of a time it was not recording:
 	// entries dropped, flushes failed, or the server not running.
 	ActAuditGap = "audit-gap"
@@ -184,7 +190,7 @@ var groupActions = map[string][]string{
 	GroupSecurity: {
 		ActSignIn, ActSignInRefused, ActStepUpRefused, ActSignOut, ActDeviceRevoked,
 		ActPasswordChanged, ActPasswordReset, ActTwoFactorOn, ActTwoFactorOff, ActTwoFactorReset,
-		ActRecoveryCodeUsed, ActElevation, ActAuditGap,
+		ActRecoveryCodeUsed, ActElevation, ActTwoFactorReplaced, ActRecoveryCodesRenewed, ActAuditGap,
 	},
 	GroupAdmin: {
 		ActUserCreated, ActUserEdited, ActUserDeleted, ActRoleChanged, ActSignInOff, ActSignInOn,

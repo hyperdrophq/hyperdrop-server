@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/metadb"
 )
 
@@ -151,6 +152,8 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	h.auditCodeUsed(r, u.Username, u.TwoFactorEnabled(), req.TOTP)
+	h.auditSignIn(r, u.Username, metadb.SignInMethodPassword, req.Label)
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "user": h.toUserOut(u)})
 }
 
@@ -162,7 +165,10 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 // lane that spaces its guesses is answered as the account's wait
 // (writeAccountLockedOut) before any password is compared; a guess that
 // locks the caller out is answered by lockedOut. It answers the account and
-// that credential, or writes the refusal itself and reports false.
+// that credential, or writes the refusal itself and reports false. Every
+// refusal of a guess is recorded as sign-in-refused (a missing code, which
+// guesses nothing, is not), and a lockout's once per block
+// (auditSignInLockedOut); the caller records the sign-in.
 func (h *handler) signIn(w http.ResponseWriter, r *http.Request, att *pwAttempt, username, password, lane string,
 	lockedOut func(http.ResponseWriter, time.Time, time.Time), mint func(u metadb.User) (string, error)) (metadb.User, string, bool) {
 	if username == "" || password == "" {
@@ -171,18 +177,22 @@ func (h *handler) signIn(w http.ResponseWriter, r *http.Request, att *pwAttempt,
 	}
 	if until, ok := att.extend(lane); !ok {
 		writeAccountLockedOut(w, until, att.now)
+		h.auditSignInLockedOut(r, username, "lane", until, att.now)
 		return metadb.User{}, "", false
 	}
 	if until, over := h.signInMeter.over(username); over {
 		// The meter counts correct passwords, so its wait names no failure.
 		writeLockedOut(w, until, att.now, "too many sign-ins for this account, try again later")
+		h.auditSignInLockedOut(r, username, "meter", until, att.now)
 		return metadb.User{}, "", false
 	}
+	lockedOut = h.signInLockout(r, username, "account", lockedOut)
 	u, err := h.authenticate(r.Context(), clientIP(r), username, password)
 	switch {
 	case errors.Is(err, metadb.ErrBadCredentials):
 		if !lockedOutBy(w, att, loginTarget(username), lockedOut) {
 			writeRefusal(w, err)
+			h.auditPasswordRefused(r, username, "bad-credentials")
 		}
 		return metadb.User{}, "", false
 	case err != nil:
@@ -211,6 +221,9 @@ func (h *handler) signIn(w http.ResponseWriter, r *http.Request, att *pwAttempt,
 			return metadb.User{}, "", false
 		}
 		writeRefusal(w, err)
+		if errors.Is(err, metadb.ErrTOTPInvalid) {
+			h.auditSignInRefused(r, u.Username, "totp-invalid", "")
+		}
 		return metadb.User{}, "", false
 	}
 	// Cleared only once the WHOLE sign-in succeeded. Clearing it on the
@@ -267,6 +280,7 @@ func (h *handler) admitLogin(w http.ResponseWriter, r *http.Request, now time.Ti
 	att, until, ok := h.limits.login.admit(now, addrKeys(clientIP(r))...)
 	if !ok {
 		writeLoginLockedOut(w, until, now)
+		h.auditSignInLockedOut(r, "", "account", until, now)
 	}
 	return att, ok
 }
@@ -414,10 +428,12 @@ func writeAuthenticateError(w http.ResponseWriter, r *http.Request, err error) {
 // already signed out.
 func (h *handler) logout(w http.ResponseWriter, r *http.Request) {
 	if id := h.callerToken(r).ID; id != "" {
-		if _, err := h.db.RevokeTokenCascade(reqUser(r).Username, id, nil); err != nil && !errors.Is(err, metadb.ErrNotFound) {
+		revoked, err := h.db.RevokeTokenCascade(reqUser(r).Username, id, nil)
+		if err != nil && !errors.Is(err, metadb.ErrNotFound) {
 			writeRefusal(w, err)
 			return
 		}
+		h.auditRevoked(r, reqUser(r), id, revoked)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -548,6 +564,7 @@ func (h *handler) revokeMyToken(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	h.auditRevoked(r, u, caller.ID, revoked)
 	// A web session among the revoked rows is signed out, so when it is the
 	// caller its cookie goes with it, as at DELETE /api/web/session.
 	if caller.Kind == metadb.TokenKindWeb && slices.Contains(revoked, caller.ID) {
@@ -617,6 +634,7 @@ func (h *handler) changeOwnPassword(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.forgetSignInGuesses(u.Username)
+		h.auditAccount(r, auditlog.ActPasswordChanged, "")
 		writeJSON(w, http.StatusOK, map[string]any{"signedOutOthers": false})
 		return
 	}
@@ -637,6 +655,7 @@ func (h *handler) changeOwnPassword(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.forgetSignInGuesses(u.Username)
+		h.auditAccount(r, auditlog.ActPasswordChanged, "")
 		setWebCookie(w, raw, caller.Keep)
 		writeJSON(w, http.StatusOK, map[string]any{"signedOutOthers": true})
 		return
@@ -665,5 +684,6 @@ func (h *handler) changeOwnPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.forgetSignInGuesses(u.Username)
+	h.auditAccount(r, auditlog.ActPasswordChanged, "")
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "signedOutOthers": true})
 }

@@ -337,11 +337,25 @@ func (db *DB) ElevateWebSession(name, tokenID string, until time.Time) error {
 // EndWebSession deletes the web session whose value is raw, whatever its
 // limits or its account's state say; a value that names none ends nothing.
 func (db *DB) EndWebSession(raw string) error {
-	if !strings.HasPrefix(raw, WebTokenPrefix) {
-		return nil
-	}
-	_, err := db.deleteWebSessions(`sha256 = ? AND kind = ?`, WebSessionHash(raw), TokenKindWeb)
+	_, _, err := db.EndWebSessionOf(raw)
 	return err
+}
+
+// EndWebSessionOf is EndWebSession answering the account the session
+// belonged to and its label, both "" when raw named none.
+func (db *DB) EndWebSessionOf(raw string) (name, label string, err error) {
+	if !strings.HasPrefix(raw, WebTokenPrefix) {
+		return "", "", nil
+	}
+	err = db.write(func(tx *sql.Tx) error {
+		err := tx.QueryRow(`DELETE FROM tokens WHERE sha256 = ? AND kind = ? RETURNING username, coalesce(label, '')`,
+			WebSessionHash(raw), TokenKindWeb).Scan(&name, &label)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
+	return name, label, err
 }
 
 // RevokeWebSessions deletes every account's web sessions and answers how

@@ -302,6 +302,7 @@ func (h *handler) pollDesktopSignIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tok := tokenNamed(u, metadb.TokenHash(raw))
+	h.auditSignIn(r, u.Username, metadb.SignInMethodPhone, tok.Label)
 	h.announceDeviceSignedIn(u, tok.ID, signinannounce.SignIn{Label: p.label, Platform: tok.ClientPlatform,
 		ApprovedBy: tok.ApprovedByLabel, At: tok.CreatedAt})
 	writeJSON(w, http.StatusOK, map[string]any{"token": raw, "user": h.toUserOut(u)})

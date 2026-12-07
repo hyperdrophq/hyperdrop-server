@@ -269,11 +269,13 @@ func (h *handler) connectParked(w http.ResponseWriter, r *http.Request, u metadb
 		return
 	}
 	if rf := h.adminOnTypedCode(st, u); rf != nil {
+		h.auditLoginRefused(r, u.Username, rf)
 		h.endLogin(w, "", rf)
 		return
 	}
 	if err := h.bindConnect(u.Username, p, metadb.Identity{Subject: st.VerifiedSubject, Email: st.VerifiedEmail,
 		DisplayName: st.VerifiedName}, st.StartedAt(), now); err != nil {
+		h.auditLoginRefused(r, u.Username, err)
 		h.endLogin(w, "", err)
 		return
 	}

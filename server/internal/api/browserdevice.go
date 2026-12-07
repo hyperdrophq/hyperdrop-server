@@ -65,7 +65,7 @@ func writeNextDevice(w http.ResponseWriter) {
 // step's answers for a wrong code and a refusal, and the app's request
 // records that the account passed its second factor. → 200 {"next":
 // "device"}, the sign-in cookie kept.
-func (h *handler) passDeviceCode(w http.ResponseWriter, att *pwAttempt, st metadb.LoginStart, p metadb.LoginProvider,
+func (h *handler) passDeviceCode(w http.ResponseWriter, r *http.Request, att *pwAttempt, st metadb.LoginStart, p metadb.LoginProvider,
 	name, code string, lockedOut func(http.ResponseWriter, time.Time, time.Time), now time.Time) {
 	_, err := h.db.PassDeviceCode(metadb.IdentitySignIn{ProviderID: p.ID, Subject: st.VerifiedSubject, Username: name,
 		StartID: st.ID, Code: code}, now)
@@ -73,12 +73,14 @@ func (h *handler) passDeviceCode(w http.ResponseWriter, att *pwAttempt, st metad
 	case errors.Is(err, metadb.ErrTOTPInvalid):
 		if !lockedOutBy(w, att, name, lockedOut) {
 			writeRefusal(w, err)
+			h.auditSignInRefused(r, name, "totp-invalid", "")
 		}
 		return
 	case errors.Is(err, metadb.ErrLoginExpired):
 		h.endLogin(w, "", err)
 		return
 	case errors.Is(err, metadb.ErrNoAccess), errors.Is(err, metadb.ErrInactive), errors.Is(err, metadb.ErrSignInOff):
+		h.auditLoginRefused(r, name, mintRefusal(err))
 		h.endLogin(w, st.ID, mintRefusal(err))
 		return
 	case err != nil:
@@ -86,6 +88,7 @@ func (h *handler) passDeviceCode(w http.ResponseWriter, att *pwAttempt, st metad
 		return
 	}
 	att.succeeded(name)
+	h.auditCodeUsed(r, name, true, code)
 	h.browserSignIns.passSecondFactor(st.DeviceRequest, p.ID, name, h.browserSignIns.now())
 	writeNextDevice(w)
 }
@@ -317,6 +320,7 @@ func (h *handler) confirmDevice(w http.ResponseWriter, r *http.Request) {
 		err = signInRefusal(u, now)
 	}
 	if err != nil {
+		h.auditLoginRefused(r, u.Username, err)
 		h.endLogin(w, "", err)
 		return
 	}
@@ -325,10 +329,12 @@ func (h *handler) confirmDevice(w http.ResponseWriter, r *http.Request) {
 		err = noAccess("")
 	}
 	if err != nil {
+		h.auditLoginRefused(r, u.Username, err)
 		h.endLogin(w, "", err)
 		return
 	}
 	if rf := h.adminOnTypedCode(st, u); rf != nil {
+		h.auditLoginRefused(r, u.Username, rf)
 		h.endLogin(w, "", rf)
 		return
 	}
@@ -344,6 +350,7 @@ func (h *handler) confirmDevice(w http.ResponseWriter, r *http.Request) {
 		retry(err)
 		return
 	} else if err != nil {
+		h.auditLoginRefused(r, u.Username, err)
 		h.endLogin(w, "", err)
 		return
 	}

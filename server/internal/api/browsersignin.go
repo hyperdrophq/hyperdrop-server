@@ -744,8 +744,14 @@ func (h *handler) pollBrowserSignIn(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		// metadb.ErrTOTPRequired passes through as the web lane answers it.
 		writeRefusal(w, mintRefusal(err))
+		h.auditLoginRefused(r, s.user, mintRefusal(err))
 		return
 	}
+	method := metadb.SignInMethodProvider
+	if s.kind == returnCode {
+		method = signInByCode
+	}
+	h.auditSignIn(r, u.Username, method, s.label)
 	if s.kind == returnCode {
 		tok := tokenNamed(u, metadb.TokenHash(raw))
 		h.announceDeviceSignedIn(u, tok.ID, signinannounce.SignIn{Label: s.label, Platform: tok.ClientPlatform,

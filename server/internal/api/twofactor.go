@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/totp"
 )
@@ -98,24 +99,31 @@ func (h *handler) webElevated(r *http.Request) bool {
 // anything is checked. It counts under admitStepUp's keys: the address,
 // the calling token and the account. Only a step-up that proved everything
 // the account has clears the guesses aimed at it, so a caller holding the
-// right password cannot reset the count between guesses of the code.
+// right password cannot reset the count between guesses of the code. A
+// refused guess is recorded as step-up-refused, a lockout's once per
+// account and block (auditStepUpLockedOut), and an accepted recovery code
+// as recovery-code-used.
 func (h *handler) stepUp(w http.ResponseWriter, r *http.Request, password, code string, withCode bool) bool {
 	u := reqUser(r)
 	now := time.Now()
 	att, until, ok := h.admitStepUp(r, now)
 	if !ok {
 		writeStepUpLockedOut(w, until, now)
+		h.auditStepUpLockedOut(r, until, now)
 		return false
 	}
 	defer att.abandon()
 	if until, over := h.signInMeter.over(u.Username); over {
 		writeLockedOut(w, until, now, "too many password checks for this account, try again later")
+		h.auditStepUpLockedOut(r, until, now)
 		return false
 	}
+	lockedOut := h.stepUpLockout(r)
 	switch _, err := h.authenticate(r.Context(), clientIP(r), u.Username, password); {
 	case errors.Is(err, metadb.ErrBadCredentials):
-		if !lockedOutBy(w, att, u.Username, writeStepUpLockedOut) {
+		if !lockedOutBy(w, att, u.Username, lockedOut) {
 			writeErrorCode(w, http.StatusUnauthorized, "wrong-password", "the current password is wrong")
+			h.auditStepUpRefused(r, "wrong-password")
 		}
 		return false
 	case err != nil:
@@ -126,12 +134,16 @@ func (h *handler) stepUp(w http.ResponseWriter, r *http.Request, password, code 
 	switch {
 	case withCode:
 		if err := h.db.VerifySecondFactor(u.Username, code, now); err != nil {
-			if errors.Is(err, metadb.ErrTOTPInvalid) && lockedOutBy(w, att, u.Username, writeStepUpLockedOut) {
+			if errors.Is(err, metadb.ErrTOTPInvalid) && lockedOutBy(w, att, u.Username, lockedOut) {
 				return false
 			}
 			writeRefusal(w, err)
+			if errors.Is(err, metadb.ErrTOTPInvalid) {
+				h.auditStepUpRefused(r, "totp-invalid")
+			}
 			return false
 		}
+		h.auditCodeUsed(r, u.Username, u.TwoFactorEnabled(), code)
 	case u.TwoFactorEnabled():
 		// The password alone is not everything this account has.
 		return true
@@ -151,29 +163,39 @@ func (h *handler) stepUpCode(w http.ResponseWriter, r *http.Request, code string
 	if h.webElevated(r) {
 		return true
 	}
-	return h.countedCode(w, r, func(now time.Time) error {
-		return h.db.VerifySecondFactor(reqUser(r).Username, code, now)
-	})
+	u := reqUser(r)
+	if !h.countedCode(w, r, func(now time.Time) error {
+		return h.db.VerifySecondFactor(u.Username, code, now)
+	}) {
+		return false
+	}
+	h.auditCodeUsed(r, u.Username, u.TwoFactorEnabled(), code)
+	return true
 }
 
 // countedCode runs fn, which checks a second-factor code, as one guess on the
 // step-up's keys: a locked-out caller is refused before fn runs, and an
 // ErrTOTPInvalid from fn counts on the lockout. It writes every refusal
 // itself and reports whether fn accepted the code. It clears nothing on
-// success, so guesses spread around right codes still add up.
+// success, so guesses spread around right codes still add up. A wrong code
+// is recorded as step-up-refused, a lockout's once per account and block.
 func (h *handler) countedCode(w http.ResponseWriter, r *http.Request, fn func(now time.Time) error) bool {
 	now := time.Now()
 	att, until, ok := h.admitStepUp(r, now)
 	if !ok {
 		writeStepUpLockedOut(w, until, now)
+		h.auditStepUpLockedOut(r, until, now)
 		return false
 	}
 	defer att.abandon()
 	if err := fn(now); err != nil {
-		if errors.Is(err, metadb.ErrTOTPInvalid) && lockedOutBy(w, att, reqUser(r).Username, writeStepUpLockedOut) {
+		if errors.Is(err, metadb.ErrTOTPInvalid) && lockedOutBy(w, att, reqUser(r).Username, h.stepUpLockout(r)) {
 			return false
 		}
 		writeRefusal(w, err)
+		if errors.Is(err, metadb.ErrTOTPInvalid) {
+			h.auditStepUpRefused(r, "totp-invalid")
+		}
 		return false
 	}
 	return true
@@ -292,6 +314,7 @@ func (h *handler) totpConfirm(w http.ResponseWriter, r *http.Request) {
 	}) {
 		return
 	}
+	h.auditAccount(r, auditlog.ActTwoFactorOn, "")
 	writeJSON(w, http.StatusOK, map[string]any{"enabled": true, "recoveryCodes": codes})
 }
 
@@ -347,6 +370,7 @@ func (h *handler) totpReplaceConfirm(w http.ResponseWriter, r *http.Request) {
 	}) {
 		return
 	}
+	h.auditAccount(r, auditlog.ActTwoFactorReplaced, "")
 	writeJSON(w, http.StatusOK, map[string]any{"recoveryCodes": codes})
 }
 
@@ -388,6 +412,7 @@ func (h *handler) totpDisable(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	h.auditAccount(r, auditlog.ActTwoFactorOff, "")
 	writeJSON(w, http.StatusOK, map[string]any{"enabled": false})
 }
 
@@ -410,6 +435,7 @@ func (h *handler) totpRecovery(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	h.auditAccount(r, auditlog.ActRecoveryCodesRenewed, "")
 	writeJSON(w, http.StatusOK, map[string]any{"recoveryCodes": codes})
 }
 

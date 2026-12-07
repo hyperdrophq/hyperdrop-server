@@ -430,6 +430,7 @@ func (h *handler) pollDeviceLink(w http.ResponseWriter, r *http.Request) {
 	att.succeeded(deviceLinkTarget)
 	h.linkAddrs.forgetClaim(req.ClaimID)
 	tok := tokenNamed(u, metadb.TokenHash(token))
+	h.auditSignIn(r, u.Username, metadb.SignInMethodApproved, tok.Label)
 	h.announceDeviceSignedIn(u, tok.ID, signinannounce.SignIn{Label: tok.Label, Platform: tok.ClientPlatform,
 		ApprovedBy: tok.ApprovedByLabel, At: tok.CreatedAt})
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "user": h.toUserOut(u)})

@@ -751,6 +751,9 @@ func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 	case companylogin.ResultOtherTenant:
 		// Proved by the provider, in a workspace this login does not admit:
 		// refused for who they are, which is no guess.
+		if signingIn(st) {
+			h.auditLoginRefusedFor(r, p.ID, idn.Subject, noAccess(reasonNotAMember))
+		}
 		land(noAccess(reasonNotAMember))
 		return
 	default:
@@ -767,6 +770,9 @@ func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.memberNow(ctx, roster, p, idn, st.Purpose, now); err != nil {
+		if signingIn(st) {
+			h.auditLoginRefusedFor(r, p.ID, idn.Subject, err)
+		}
 		land(err)
 		return
 	}
@@ -895,6 +901,7 @@ func (h *handler) finishSignIn(w http.ResponseWriter, r *http.Request, st metadb
 			return h.parkDevice(w, r, st, u.Username, now)
 		default:
 			h.signInMeter.spend(u.Username)
+			h.auditSignIn(r, u.Username, metadb.SignInMethodProvider, session.Label)
 			clearLoginCookie(w)
 			h.setWebSession(w, u, raw, now)
 			toWebClient(w, r, "/")
@@ -902,6 +909,7 @@ func (h *handler) finishSignIn(w http.ResponseWriter, r *http.Request, st metadb
 		}
 	}
 	if !p.AutoCreate {
+		h.auditLoginRefused(r, "", noAccess(reasonNotPicked))
 		return noAccess(reasonNotPicked)
 	}
 	st.VerifiedSubject, st.VerifiedEmail, st.VerifiedName = idn.Subject, idn.Email, idn.DisplayName
@@ -924,15 +932,18 @@ func (h *handler) signInBound(w http.ResponseWriter, r *http.Request, st metadb.
 	id metadb.Identity, now time.Time) error {
 	u, err := h.db.User(id.Username)
 	if errors.Is(err, metadb.ErrUserNotFound) {
+		h.auditLoginRefused(r, "", noAccess(""))
 		return noAccess("")
 	}
 	if err != nil {
 		return err
 	}
 	if rf := signInRefusal(u, now); rf != nil {
+		h.auditLoginRefused(r, u.Username, rf)
 		return rf
 	}
 	if rf := h.adminOnTypedCode(st, u); rf != nil {
+		h.auditLoginRefused(r, u.Username, rf)
 		return rf
 	}
 	name := u.Username
@@ -956,15 +967,18 @@ func (h *handler) signInBound(w http.ResponseWriter, r *http.Request, st metadb.
 	}
 	// A second factor turned on since the account was read parks the
 	// sign-in at the code step after all.
+	label := webSignInLabelPrefix + uaSummary(r.UserAgent())
 	u, raw, err := h.db.MintWebSessionForIdentity(metadb.IdentitySignIn{ProviderID: p.ID, Subject: id.Subject,
-		Username: name, Label: webSignInLabelPrefix + uaSummary(r.UserAgent()), Keep: st.Keep, Limited: h.limited(p)}, now)
+		Username: name, Label: label, Keep: st.Keep, Limited: h.limited(p)}, now)
 	if errors.Is(err, metadb.ErrTOTPRequired) {
 		return park()
 	}
 	if err != nil {
+		h.auditLoginRefused(r, name, mintRefusal(err))
 		return mintRefusal(err)
 	}
 	h.signInMeter.spend(name)
+	h.auditSignIn(r, name, metadb.SignInMethodProvider, label)
 	clearLoginCookie(w)
 	h.setWebSession(w, u, raw, now)
 	toWebClient(w, r, "/")
@@ -1060,6 +1074,7 @@ func (h *handler) loginChoose(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !p.AutoCreate {
+		h.auditLoginRefused(r, "", noAccess(reasonNotPicked))
 		h.endLogin(w, "", noAccess(reasonNotPicked))
 		return
 	}
@@ -1091,6 +1106,7 @@ func (h *handler) loginChoose(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.signInMeter.spend(u.Username)
+	h.auditSignIn(r, u.Username, metadb.SignInMethodProvider, newSession.Label)
 	clearLoginCookie(w)
 	h.writeWebSession(w, u, session, now)
 }
@@ -1145,6 +1161,7 @@ func (h *handler) loginCode(w http.ResponseWriter, r *http.Request) {
 	}
 	u, err := h.db.User(st.Username)
 	if errors.Is(err, metadb.ErrUserNotFound) {
+		h.auditLoginRefused(r, "", noAccess(""))
 		h.endLogin(w, st.ID, noAccess(""))
 		return
 	}
@@ -1153,11 +1170,13 @@ func (h *handler) loginCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if rf := signInRefusal(u, now); rf != nil {
+		h.auditLoginRefused(r, u.Username, rf)
 		h.endLogin(w, st.ID, rf)
 		return
 	}
 	if id, err := h.db.IdentityBySubject(p.ID, st.VerifiedSubject); errors.Is(err, metadb.ErrNoSuchIdentity) ||
 		(err == nil && id.Username != u.Username) {
+		h.auditLoginRefused(r, u.Username, noAccess(""))
 		h.endLogin(w, st.ID, noAccess(""))
 		return
 	} else if err != nil {
@@ -1169,36 +1188,40 @@ func (h *handler) loginCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := u.Username
-	lockedOut := h.codeLockout(r, totpLoginKey(name))
+	lockedOut := h.signInLockout(r, name, "account", h.codeLockout(r, totpLoginKey(name)))
 	if until, ok := att.extend(totpLoginKey(name)); !ok {
 		lockedOut(w, until, now)
 		return
 	}
 	if until, over := h.signInMeter.over(name); over {
 		writeLockedOut(w, until, now, errTooManySignIns.Error())
+		h.auditSignInLockedOut(r, name, "meter", until, now)
 		return
 	}
 	if st.Purpose == purposeDevice {
 		if rf := h.adminOnTypedCode(st, u); rf != nil {
+			h.auditLoginRefused(r, name, rf)
 			h.endLogin(w, st.ID, rf)
 			return
 		}
-		h.passDeviceCode(w, att, st, p, name, req.TOTP, lockedOut, now)
+		h.passDeviceCode(w, r, att, st, p, name, req.TOTP, lockedOut, now)
 		return
 	}
+	label := webSignInLabelPrefix + uaSummary(r.UserAgent())
 	u, session, err := h.db.MintWebSessionForIdentity(metadb.IdentitySignIn{ProviderID: p.ID, Subject: st.VerifiedSubject,
-		Username: name, StartID: st.ID, Code: req.TOTP, Label: webSignInLabelPrefix + uaSummary(r.UserAgent()),
-		Keep: st.Keep, Limited: h.limited(p)}, now)
+		Username: name, StartID: st.ID, Code: req.TOTP, Label: label, Keep: st.Keep, Limited: h.limited(p)}, now)
 	switch {
 	case errors.Is(err, metadb.ErrTOTPInvalid):
 		if !lockedOutBy(w, att, name, lockedOut) {
 			writeRefusal(w, err)
+			h.auditSignInRefused(r, name, "totp-invalid", "")
 		}
 		return
 	case errors.Is(err, metadb.ErrLoginExpired):
 		h.endLogin(w, "", err)
 		return
 	case errors.Is(err, metadb.ErrNoAccess), errors.Is(err, metadb.ErrInactive), errors.Is(err, metadb.ErrSignInOff):
+		h.auditLoginRefused(r, name, mintRefusal(err))
 		h.endLogin(w, st.ID, mintRefusal(err))
 		return
 	case err != nil:
@@ -1207,6 +1230,8 @@ func (h *handler) loginCode(w http.ResponseWriter, r *http.Request) {
 	}
 	att.succeeded(name)
 	h.signInMeter.spend(name)
+	h.auditCodeUsed(r, name, true, req.TOTP)
+	h.auditSignIn(r, name, metadb.SignInMethodProvider, label)
 	clearLoginCookie(w)
 	h.writeWebSession(w, u, session, now)
 }
