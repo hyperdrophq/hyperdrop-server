@@ -21,7 +21,8 @@ type auditMemory struct {
 // stretch is recorded BEFORE anything is sent, after the admins are read,
 // and forgotten once the state clears, so a stretch that returns is told
 // again. A stretch that moves from paused to failing is the same stretch.
-// Like domainChangePass it never asks p.quiet: no computer shows this. It
+// Like domainChangePass it never asks p.quiet: the computers post it from
+// status's auditNotice, so no computer's activity holds the push back. It
 // answers whether everything was recorded.
 func (p *pusher) auditNoticePass(ctx context.Context) (complete bool) {
 	if p.auditState == nil {

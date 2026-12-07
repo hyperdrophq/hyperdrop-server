@@ -22,8 +22,8 @@ const (
 	pushKindLoginFailing = "loginChecksFailing"
 	pushKindLoginAddress = "loginNeedsAddress"
 	// pushKindAuditFailing is the audit log having stopped recording, told
-	// to every admin (pushaudit.go): never left to a computer, and the
-	// server keeps no list of who mutes it.
+	// to every admin (pushaudit.go): never muted (a device mutes only
+	// metadb.PushKinds) and never left to a computer.
 	pushKindAuditFailing = "auditFailing"
 	// pushKindDeviceSignedIn is a computer a phone signed in
 	// (pushsignin.go): sent to every other registered device of the
