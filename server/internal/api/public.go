@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/mimetype"
@@ -266,6 +267,7 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 	}
 	noEmbed := rt.noEmbed && v.ownerNoEmbed && !(rt.siteExempt && v.Entry != "")
 	fetch := h.clientFetchOnce(r, v, rt.allowBearer)
+	v.client = fetch
 	ownerFetch := func() bool { return fetch().owner }
 	readerFetch := func() bool { return rt.allowBearer && fetch().reads }
 	// An inbox is invisible on every public read. The ONE exception
@@ -320,8 +322,9 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 		return
 	}
 	// A linked share's lookup holds a freshly composed view, which the
-	// gate's verdict on a grant cookie is not part of.
-	files.v.grant, files.v.namedAsset = v.grant, v.namedAsset
+	// gate's verdict on a grant cookie and the client credential are not
+	// part of.
+	files.v.grant, files.v.namedAsset, files.v.client = v.grant, v.namedAsset, v.client
 	v = files.v
 	if v.SourceMissing {
 		// A signed-in client gets an ERROR, never the page: a bearer fetch
@@ -533,15 +536,18 @@ func (h *handler) bearerOwns(r *http.Request, v shareView) bool {
 
 // bearerReads reports whether the request's bearer token may read the share
 // as a signed-in client, and whether as its owner: the owner, or an account
-// that views it by the rule every share route applies (views). An admin's
-// token reads another account's share only through a grant, like anyone's.
-func (h *handler) bearerReads(r *http.Request, v shareView) (reads, owner bool) {
+// that views it by the rule every share route applies (views); user is the
+// token's account when it reads. An admin's token reads another account's
+// share only through a grant, like anyone's.
+func (h *handler) bearerReads(r *http.Request, v shareView) (user string, reads, owner bool) {
 	u, ok := h.bearerUser(r)
 	if !ok {
-		return false, false
+		return "", false, false
 	}
-	owner, reads = h.views(v, u.Username)
-	return reads, owner
+	if owner, reads = h.views(v, u.Username); !reads {
+		return "", false, false
+	}
+	return u.Username, reads, owner
 }
 
 // clientFetch is who a request's client credential reads a share as.
@@ -551,6 +557,9 @@ type clientFetch struct {
 	reads bool
 	// owner: the owner's own read, which no count records.
 	owner bool
+	// user and via name the account that reads and its credential
+	// (auditlog.ViaToken or ViaTicket), when reads.
+	user, via string
 }
 
 // clientFetchOnce resolves the request's client credential lazily and at
@@ -571,8 +580,13 @@ func (h *handler) clientFetchOnce(r *http.Request, v shareView, allowBearer bool
 			f.owner = h.bearerOwns(r, v)
 			return f
 		}
-		if f.reads, f.owner = h.bearerReads(r, v); !f.reads {
-			f.reads, f.owner = h.ticketReads(r, v)
+		f.via = auditlog.ViaToken
+		if f.user, f.reads, f.owner = h.bearerReads(r, v); !f.reads {
+			f.via = auditlog.ViaTicket
+			f.user, f.reads, f.owner = h.ticketReads(r, v)
+		}
+		if !f.reads {
+			f.via = ""
 		}
 		return f
 	}

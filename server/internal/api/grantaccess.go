@@ -56,11 +56,13 @@ const (
 )
 
 // grantProof is what a verified grant cookie or grant hop token says: the
-// web session it is bound to and the cookie's expiry. The zero value proves
-// nothing.
+// web session it is bound to and the cookie's expiry, and, on a proof
+// grantAccessValid answered, the account that session belongs to (name). The
+// zero value proves nothing.
 type grantProof struct {
 	session string
 	exp     time.Time
+	name    string
 }
 
 func (p grantProof) ok() bool { return p.session != "" }
@@ -132,13 +134,14 @@ func unexpiredUnix(s string) (time.Time, bool) {
 }
 
 // grantAccessValid reports whether the request carries a grant cookie for v
-// that holds now, and answers its proof: a value verifying for v at its
-// current generations (grantAccessValue) whose session is a live web
-// session, while the web client's switch is on, of an account that views v
-// (grantHolderViews). It is asked only of a share that needs it (a password
-// or its links off), from a request shape an access cookie is honoured for
-// (cookieHonoured), and never of an inbox or a live share. A request with no
-// such cookie, or one whose signature does not verify, costs no query; one
+// that holds now, and answers its proof, named for the session's account: a
+// value verifying for v at its current generations (grantAccessValue) whose
+// session is a live web session, while the web client's switch is on, of an
+// account that views v (grantHolderViews). It is asked only of a share that
+// needs it (a password or its links off), from a request shape an access
+// cookie is honoured for (cookieHonoured), and never of an inbox or a live
+// share. A request with no such cookie, or one whose signature does not
+// verify, costs no query; one
 // whose cookie verifies costs the session's lookup, the web switch, the
 // account's read and its second-factor rule, and the access rule's two reads
 // (granteeAccess), which the owner's cookie skips; a grantee's adds the
@@ -148,8 +151,10 @@ func (h *handler) grantAccessValid(r *http.Request, v shareView) (grantProof, bo
 		return grantProof{}, false
 	}
 	for _, c := range r.CookiesNamed(h.cookieName(v.ID)) {
-		if p, ok := h.grantAccessValue(c.Value, v); ok && h.grantHolderViews(p.session, v) {
-			return p, true
+		if p, ok := h.grantAccessValue(c.Value, v); ok {
+			if p.name, ok = h.grantHolderViews(p.session, v); ok {
+				return p, true
+			}
 		}
 	}
 	return grantProof{}, false
@@ -158,22 +163,22 @@ func (h *handler) grantAccessValid(r *http.Request, v shareView) (grantProof, bo
 // grantHolderViews reports whether the web session sessionID is live now
 // (metadb.TokenHolder), while the web client's switch is on, of an account
 // that owes no second factor (twoFactorRestricted) and views v
-// (grantViews).
-func (h *handler) grantHolderViews(sessionID string, v shareView) bool {
+// (grantViews), and answers that account's name.
+func (h *handler) grantHolderViews(sessionID string, v shareView) (string, bool) {
 	name, kind, live, err := h.db.TokenHolder(sessionID, time.Now())
 	if err != nil {
 		log.Printf("share %s: reading a grant cookie's session: %v", v.ID, err)
-		return false
+		return "", false
 	}
 	if !live || kind != metadb.TokenKindWeb || !h.webOn() {
-		return false
+		return "", false
 	}
 	u, err := h.db.User(name)
 	if err != nil {
 		if !errors.Is(err, metadb.ErrUserNotFound) {
 			log.Printf("share %s: reading a grant cookie's account: %v", v.ID, err)
 		}
-		return false
+		return "", false
 	}
 	var sess metadb.Token
 	for _, tok := range u.Tokens {
@@ -181,10 +186,10 @@ func (h *handler) grantHolderViews(sessionID string, v shareView) bool {
 			sess = tok
 		}
 	}
-	if sess.ID == "" || h.twoFactorRestricted(u, sess) {
-		return false
+	if sess.ID == "" || h.twoFactorRestricted(u, sess) || !h.grantViews(v, name) {
+		return "", false
 	}
-	return h.grantViews(v, name)
+	return name, true
 }
 
 // grantViews is views for the signed-in doors of the public routes (the
@@ -246,7 +251,11 @@ func (h *handler) namedSiteGrantSigned(value string, v shareView) (sessionID str
 // segment that does not verify costs no query.
 func (h *handler) namedSiteGrantValid(value string, v shareView) bool {
 	session, ok := h.namedSiteGrantSigned(value, v)
-	return ok && h.grantHolderViews(session, v)
+	if !ok {
+		return false
+	}
+	_, ok = h.grantHolderViews(session, v)
+	return ok
 }
 
 // namedSiteGrantFor mints a named site grant for the request whose grant

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -244,5 +245,354 @@ func TestAuditIsNothingWhenOff(t *testing.T) {
 	}
 	if f.fileExists(t) {
 		t.Errorf("%s exists with the log off", auditlog.FileName)
+	}
+}
+
+// auditOn turns h's audit log on, as the operator's command does.
+func auditOn(t *testing.T, h *handler) {
+	t.Helper()
+	if err := h.auditLog.TurnOn(h.auditEntryBy(auditlog.KindOperator, auditlog.ActAuditOn, auditWhat{})); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(h.auditLog.Close)
+}
+
+// readerAt is who a public request for a.txt of the fixture's share id,
+// on host with the bearer token (when set), the query and cookies, reads
+// as, after the gate the route asks (visibleShareVia) and with the client
+// credential resolved as serveFile resolves it on /download; and the gate's
+// outcome.
+func (g grantFix) readerAt(t *testing.T, id, host, token, query string, cookies ...*http.Cookie) (reader, gateOutcome) {
+	t.Helper()
+	r := httptest.NewRequest("GET", "/download/"+id+"/"+g.slug+query, nil)
+	r.Host = host
+	r.SetPathValue("id", id)
+	r.SetPathValue("path", g.slug)
+	if token != "" {
+		r.Header.Set("Authorization", "Bearer "+token)
+	}
+	for _, c := range cookies {
+		r.AddCookie(c)
+	}
+	v, o := g.hd.visibleShareVia(r, g.hd.viewMeta)
+	if o == gateMissing {
+		return reader{}, o
+	}
+	v.client = g.hd.clientFetchOnce(r, v, true)
+	return g.hd.readerOf(r, v), o
+}
+
+// ticketQuery is a download ticket for a.txt of id, issued to token, as the
+// query of the address it answers.
+func (g grantFix) ticketQuery(t *testing.T, token, id string) string {
+	t.Helper()
+	path := ticketURL(t, g.h, token, id, g.slug)
+	return path[strings.Index(path, "?"):]
+}
+
+func wantReader(t *testing.T, what string, got reader, o gateOutcome, want reader) {
+	t.Helper()
+	if o != gateVisible {
+		t.Errorf("%s: the gate answered %v, want visible", what, o)
+		return
+	}
+	if got != want {
+		t.Errorf("%s reads as %+v, want %+v", what, got, want)
+	}
+}
+
+func TestReaderOf(t *testing.T) {
+	// A share whose links are off, shared with alice.
+	g := newGrantFix(t, "", true)
+	auditOn(t, g.hd)
+	owner := reader{Owner: true}
+
+	// The gate answers links-off to a bearer or a ticket; serveFile reads
+	// past it on /download.
+	r, _ := g.readerAt(t, g.id, hopFile, testToken, "")
+	if r != owner {
+		t.Errorf("the owner's bearer reads as %+v, want the owner", r)
+	}
+	r, _ = g.readerAt(t, g.id, hopFile, "", g.ticketQuery(t, testToken, g.id))
+	if r != owner {
+		t.Errorf("the owner's ticket reads as %+v, want the owner", r)
+	}
+	r, _ = g.readerAt(t, g.id, hopFile, g.aliceDevice, "")
+	if want := (reader{Kind: auditlog.KindUser, Name: "alice", Via: auditlog.ViaToken}); r != want {
+		t.Errorf("alice's bearer reads as %+v, want %+v", r, want)
+	}
+	r, _ = g.readerAt(t, g.id, hopFile, "", g.ticketQuery(t, g.aliceDevice, g.id))
+	if want := (reader{Kind: auditlog.KindUser, Name: "alice", Via: auditlog.ViaTicket}); r != want {
+		t.Errorf("alice's ticket reads as %+v, want %+v", r, want)
+	}
+	_, file := g.opened(t)
+	r, o := g.readerAt(t, g.id, hopFile, "", "", file)
+	wantReader(t, "alice's grant cookie", r, o, reader{Kind: auditlog.KindUser, Name: "alice", Via: auditlog.ViaGrant})
+
+	// An account signed in to an /api route is that account, by how it
+	// came.
+	api := httptest.NewRequest("GET", "/api/shares/"+g.id+"/text", nil)
+	v, _ := g.hd.visibleShareID(g.id, g.hd.viewMeta)
+	if got, want := g.hd.readerOf(signedIn(api, "alice", metadb.TokenKindWeb), v), (reader{Kind: auditlog.KindUser, Name: "alice", Via: auditlog.ViaWebSession}); got != want {
+		t.Errorf("alice's web session reads as %+v, want %+v", got, want)
+	}
+	if got := g.hd.readerOf(signedIn(api, metadb.DefaultAdminName, ""), v); got != owner {
+		t.Errorf("the owner signed in reads as %+v, want the owner", got)
+	}
+
+	// The sign-in behind the cookie ends: the gate refuses, so nothing is
+	// served and nothing is written.
+	if out := g.req(t, "DELETE", "/api/web/session", g.session, ""); out.Code != http.StatusOK {
+		t.Fatalf("sign out = %d %s", out.Code, out.Body)
+	}
+	if _, o := g.readerAt(t, g.id, hopFile, "", "", file); o != gateLinksOff {
+		t.Errorf("a revoked grant cookie: the gate answered %v, want links-off", o)
+	}
+
+	// A share with a password and its links on: alice's grant cookie, then
+	// the same cookie once her sign-in has ended, beside a share-password
+	// cookie.
+	p := newGrantFix(t, "s3cret-share", false)
+	auditOn(t, p.hd)
+	_, pfile := p.opened(t)
+	r, o = p.readerAt(t, p.id, hopFile, "", "", pfile)
+	wantReader(t, "alice's grant cookie on a password share", r, o, reader{Kind: auditlog.KindUser, Name: "alice", Via: auditlog.ViaGrant})
+	unlock := browse(t, p.h, "POST", hopApp, "/unlock/"+p.id, "password=s3cret-share&next=/share/"+p.id)
+	hop, _ := hopTarget(t, unlock, p.id)
+	password := accessCookieOf(browse(t, p.h, "GET", hopFile, hop, ""), p.id)
+	if password == nil {
+		t.Fatal("the password hop set no cookie")
+	}
+	if out := p.req(t, "DELETE", "/api/web/session", p.session, ""); out.Code != http.StatusOK {
+		t.Fatalf("sign out = %d %s", out.Code, out.Body)
+	}
+	visitor := reader{Kind: auditlog.KindVisitor, Via: auditlog.ViaLink}
+	r, o = p.readerAt(t, p.id, hopFile, "", "", pfile, password)
+	wantReader(t, "a revoked grant cookie beside a password cookie", r, o, visitor)
+	r, o = p.readerAt(t, p.id, hopFile, "", "", password)
+	wantReader(t, "a password cookie", r, o, visitor)
+	r, o = p.readerAt(t, p.id, hopFile, "", "")
+	wantReader(t, "nothing", r, o, visitor)
+
+	// A grant cookie is not tried on a Live Share or an inbox, and a file
+	// link's gate reads no request.
+	q := newGrantFix(t, "s3cret-share", false)
+	auditOn(t, q.hd)
+	_, qfile := q.opened(t)
+	req := httptest.NewRequest("GET", "/download/"+q.id+"/"+q.slug, nil)
+	req.Host = hopFile
+	req.AddCookie(qfile)
+	v, _ = q.hd.visibleShareID(q.id, q.hd.viewMeta)
+	if _, ok := q.hd.grantAccessValid(req, v); !ok {
+		t.Fatal("the grant cookie does not hold on the share itself")
+	}
+	for _, kind := range []string{"live", "inbox"} {
+		w := v
+		w.LiveShare, w.Inbox = kind == "live", kind == "inbox"
+		if _, ok := q.hd.grantAccessValid(req, w); ok {
+			t.Errorf("a grant cookie holds on a %s share", kind)
+		}
+	}
+	if got := q.hd.readerOf(req, v); got != visitor {
+		t.Errorf("a file link's reader with a grant cookie is %+v, want a visitor by the link", got)
+	}
+
+	// With the log off, nothing is asked.
+	off := newGrantFix(t, "", false)
+	built := httptest.NewRequest("GET", "/download/x/y", nil)
+	built.Header.Set("Authorization", "Bearer "+testToken)
+	ov, _ := off.hd.visibleShareID(off.id, off.hd.viewMeta)
+	if got := off.hd.readerOf(built, ov); got != (reader{}) {
+		t.Errorf("with the log off the reader is %+v, want none", got)
+	}
+}
+
+// transferFix is an audit fixture with the log on, a share and a file the
+// transfers name, and built counting the entries built.
+type transferFix struct {
+	auditFixture
+	v     shareView
+	f     *fileView
+	built *int
+}
+
+func newTransferFix(t *testing.T) transferFix {
+	t.Helper()
+	f := newAuditFixture(t)
+	if err := f.log.TurnOn(f.hd.auditEntryBy(auditlog.KindOperator, auditlog.ActAuditOn, auditWhat{})); err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	f.hd.auditBuilt = func() { n++ }
+	return transferFix{
+		auditFixture: f,
+		v:            shareView{Share: metadb.Share{ID: "AbCdEfGhIjKlMnOp", Name: "Quarterly", Owner: "admin"}},
+		f:            &fileView{File: metadb.File{Path: "q1/report.pdf", Slug: "0f8fad5b-d9cb-469f-a165-70867728950e", Size: 10_000}},
+		built:        &n,
+	}
+}
+
+// send is one transfer of the fixture's file to a visitor at addr with the
+// visitor cookie (when set) and the Range header (when set), counting the
+// entries it built.
+func (x transferFix) send(addr, visitor, rng string, who reader) int {
+	r := httptest.NewRequest("GET", "/download/x/y", nil)
+	r.RemoteAddr = addr
+	if visitor != "" {
+		r.AddCookie(&http.Cookie{Name: visitorCookie, Value: visitor})
+	}
+	if rng != "" {
+		r.Header.Set("Range", rng)
+	}
+	before := *x.built
+	x.hd.auditTransfer(r, auditlog.ActFileDownloaded, x.v, x.f, who, nil)
+	return *x.built - before
+}
+
+func TestTheTransferRule(t *testing.T) {
+	x := newTransferFix(t)
+	visitor := reader{Kind: auditlog.KindVisitor, Via: auditlog.ViaLink}
+	if n := x.send("192.0.2.1:1", "", "", visitor); n != 1 {
+		t.Errorf("a whole transfer built %d entries, want 1", n)
+	}
+	if n := x.send("192.0.2.2:1", "", "bytes=0-", visitor); n != 1 {
+		t.Errorf("bytes=0- built %d entries, want 1", n)
+	}
+	if n := x.send("192.0.2.3:1", "", "bytes=1000-", visitor); n != 0 {
+		t.Errorf("bytes=1000- built %d entries, want none", n)
+	}
+
+	// The same reader, share, file and action within the window.
+	x.clock.add(59 * time.Second)
+	if n := x.send("192.0.2.1:2", "", "", visitor); n != 0 {
+		t.Errorf("a repeat at 59 s built %d entries, want none", n)
+	}
+	x.clock.add(2 * time.Second)
+	if n := x.send("192.0.2.1:3", "", "", visitor); n != 1 {
+		t.Errorf("a repeat at 61 s built %d entries, want 1", n)
+	}
+
+	// Two visitors behind one address, each with its own cookie.
+	a, b := strings.Repeat("A", 22), strings.Repeat("B", 22)
+	if n := x.send("198.51.100.9:1", a, "", visitor) + x.send("198.51.100.9:2", b, "", visitor); n != 2 {
+		t.Errorf("two visitors behind one address built %d entries, want 2", n)
+	}
+	if n := x.send("198.51.100.10:1", a, "", visitor); n != 0 {
+		t.Errorf("a visitor moving address built %d entries, want none", n)
+	}
+
+	// An account is one reader wherever it reads from.
+	alice := reader{Kind: auditlog.KindUser, Name: "alice", Via: auditlog.ViaToken}
+	if n := x.send("192.0.2.50:1", "", "", alice) + x.send("192.0.2.51:1", "", "", alice); n != 1 {
+		t.Errorf("one account from two addresses built %d entries, want 1", n)
+	}
+
+	// The owner writes none.
+	if n := x.send("192.0.2.60:1", "", "", reader{Owner: true}); n != 0 {
+		t.Errorf("the owner's read built %d entries, want none", n)
+	}
+
+	// The table is bounded: past its keys the oldest goes, and writes again.
+	x.clock.add(time.Hour)
+	if n := x.send("10.0.0.0:1", "", "", visitor); n != 1 {
+		t.Fatalf("the first key built %d entries, want 1", n)
+	}
+	r := httptest.NewRequest("GET", "/download/x/y", nil)
+	for i := 1; i < auditTransferKeys; i++ {
+		r.RemoteAddr = "10." + strconv.Itoa(i>>16) + "." + strconv.Itoa(i>>8&255) + "." + strconv.Itoa(i&255) + ":1"
+		x.hd.auditTransfer(r, auditlog.ActFileDownloaded, x.v, x.f, visitor, nil)
+	}
+	if n := x.hd.auditTransfers.len(); n != auditTransferKeys {
+		t.Fatalf("the table holds %d keys, want %d", n, auditTransferKeys)
+	}
+	if n := x.send("10.0.0.0:2", "", "", visitor); n != 0 {
+		t.Errorf("the first key in a full table built %d entries, want none", n)
+	}
+	if n := x.send("11.0.0.0:1", "", "", visitor); n != 1 {
+		t.Errorf("a new key in a full table built %d entries, want 1", n)
+	}
+	if n := x.hd.auditTransfers.len(); n > auditTransferKeys {
+		t.Errorf("the table holds %d keys, more than %d", n, auditTransferKeys)
+	}
+	if n := x.send("10.0.0.0:3", "", "", visitor); n != 1 {
+		t.Errorf("the oldest key after it left the table built %d entries, want 1", n)
+	}
+
+	// The entry names the reader, and a visitor by its cookie.
+	x.clock.add(time.Hour)
+	req := httptest.NewRequest("GET", "/download/x/y", nil)
+	req.RemoteAddr = "203.0.113.5:9"
+	req.AddCookie(&http.Cookie{Name: visitorCookie, Value: a})
+	e := x.hd.transferEntry(req, auditlog.ActFileDownloaded, x.v, x.f, visitor, nil)
+	if e.ActorKind != auditlog.KindVisitor || e.Actor != "" || e.Via != auditlog.ViaLink || e.Address != "203.0.113.5" || len(e.Visitor) != auditVisitorLen {
+		t.Errorf("a visitor's entry %+v", e)
+	}
+	if e.ShareID != x.v.ID || e.FileSlug != x.f.Slug || e.Action != auditlog.ActFileDownloaded {
+		t.Errorf("a visitor's entry %+v, want the share, file and action", e)
+	}
+	e = x.hd.transferEntry(req, auditlog.ActFileViewed, x.v, x.f, reader{Kind: auditlog.KindUser, Name: "alice", Via: auditlog.ViaGrant}, nil)
+	if e.ActorKind != auditlog.KindUser || e.Actor != "alice" || e.Via != auditlog.ViaGrant || e.Visitor != "" {
+		t.Errorf("alice's entry %+v", e)
+	}
+
+	// Off, the table is emptied and nothing touches it.
+	if err := x.hd.moveAuditLog(false, x.hd.auditEntryBy(auditlog.KindOperator, auditlog.ActAuditOff, auditWhat{})); err != nil {
+		t.Fatal(err)
+	}
+	if n := x.hd.auditTransfers.len(); n != 0 {
+		t.Errorf("the table holds %d keys with the log off, want none", n)
+	}
+	if n := x.send("192.0.2.99:1", "", "", visitor); n != 0 || x.hd.auditTransfers.len() != 0 {
+		t.Errorf("with the log off a transfer built %d entries and left %d keys", n, x.hd.auditTransfers.len())
+	}
+}
+
+func TestFirstByte(t *testing.T) {
+	for _, c := range []struct {
+		rng  string
+		want bool
+	}{
+		{"", true},
+		{"bytes=0-", true},
+		{"bytes=0-99", true},
+		{"bytes=5-", false},
+		{"bytes=-500", false},
+		{"bytes=0-0,5-9", true},
+		{"bytes=5-9,0-0", true},
+		{"garbage", false},
+		{"bytes=x-", false},
+		{"bytes=9-3", false},
+		{"bytes=0-x", false},
+	} {
+		r := httptest.NewRequest("GET", "/download/x/y", nil)
+		if c.rng != "" {
+			r.Header.Set("Range", c.rng)
+		}
+		if got := firstByte(r); got != c.want {
+			t.Errorf("firstByte(Range %q) = %v, want %v", c.rng, got, c.want)
+		}
+	}
+
+	// With the length known, as http.ServeContent answers it.
+	for _, c := range []struct {
+		rng  string
+		size int64
+		want bool
+	}{
+		{"bytes=-500", 300, true},   // the whole file
+		{"bytes=-500", 500, true},   // the whole file
+		{"bytes=-500", 1000, false}, // its last 500 bytes
+		{"bytes=5-", 0, true},       // an empty file ignores the header
+		{"bytes=5000-", 1000, false},
+		{"bytes=0-99,200-299", 1000, true},
+		{"bytes=400-999,400-999", 1000, true},                   // more than the file: ignored
+		{"bytes=1-1" + strings.Repeat(",1-1", 200), 1000, true}, // too many ranges: ignored
+		{"garbage", 1000, false},
+	} {
+		r := httptest.NewRequest("GET", "/download/x/y", nil)
+		r.Header.Set("Range", c.rng)
+		if got := firstByteOf(r, c.size); got != c.want {
+			t.Errorf("firstByteOf(Range %.40q, %d) = %v, want %v", c.rng, c.size, got, c.want)
+		}
 	}
 }

@@ -127,17 +127,17 @@ func hasTicket(r *http.Request) bool { return r.URL.Query().Get("t") != "" }
 
 // ticketReads reports whether the request presents a live download ticket
 // for the file it names, issued to an account that may read the share now,
-// and whether that account is its owner: the owner, or one that views the
+// and whether that account is its owner (user, when it reads): the owner, or one that views the
 // share by the rule every share route applies (views), whose issuing token
 // is still live (metadb.TokenLive) and, for a web session, while the web
 // client's switch is on: a sign-out, a revoke, a password change, the
 // switch, or losing access to the share leaves every ticket that session or
 // device asked for unspendable. The request path carries the slug on
 // /download.
-func (h *handler) ticketReads(r *http.Request, v shareView) (reads, owner bool) {
+func (h *handler) ticketReads(r *http.Request, v shareView) (user string, reads, owner bool) {
 	t := r.URL.Query().Get("t")
 	if t == "" {
-		return false, false
+		return "", false, false
 	}
 	take := h.tickets.spend
 	if r.Method == http.MethodHead {
@@ -146,18 +146,20 @@ func (h *handler) ticketReads(r *http.Request, v shareView) (reads, owner bool) 
 	now := time.Now()
 	k, ok := take(t, v.ID, r.PathValue("path"), now)
 	if !ok {
-		return false, false
+		return "", false, false
 	}
 	kind, live, err := h.db.TokenLive(k.user, k.tokenID, now)
 	if err != nil {
 		log.Printf("download ticket: reading token %s: %v", k.tokenID, err)
-		return false, false
+		return "", false, false
 	}
 	if !live || (kind == metadb.TokenKindWeb && !h.webOn()) {
-		return false, false
+		return "", false, false
 	}
-	owner, reads = h.views(v, k.user)
-	return reads, owner
+	if owner, reads = h.views(v, k.user); !reads {
+		return "", false, false
+	}
+	return k.user, reads, owner
 }
 
 // downloadTicket answers POST /api/shares/{id}/download-ticket: a URL on

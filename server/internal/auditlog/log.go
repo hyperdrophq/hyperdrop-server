@@ -335,6 +335,9 @@ func entryBytes(e *Entry) int {
 	return n
 }
 
+// Now is the log's clock: the time Append stamps on an entry.
+func (l *Log) Now() time.Time { return l.now() }
+
 // On reports whether the log is on.
 func (l *Log) On() bool {
 	l.mu.Lock()

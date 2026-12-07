@@ -207,6 +207,9 @@ type handler struct {
 	// auditBuilt, when set, runs each time an audit entry is built: the
 	// tests' seam.
 	auditBuilt func()
+	// auditTransfers is the transfers written in the last
+	// auditTransferWindow (audit.go); empty while the log is off.
+	auditTransfers transferTable
 	// changesHook, when set, is called by GET /api/shares/changes between
 	// reading the journal and reading the shares it names, a test's seam
 	// into that gap.
