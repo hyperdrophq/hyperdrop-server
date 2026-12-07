@@ -1,0 +1,193 @@
+// Package scim reads what a SCIM 2.0 client (an identity provider pushing
+// its directory) sends, and writes what that client expects back (RFC 7643,
+// RFC 7644). It holds no storage and no handler, and imports nothing of the
+// server's: storage and the endpoint build on it.
+//
+// It reads bytes an outsider chose, so every string and list it accepts is
+// bounded, and every refusal is an *Error in the protocol's own shape.
+//
+// It is the server's one tolerant decoder. Attribute names match in any case
+// (RFC 7643 § 2.1), and unknown attributes, schemas and extension objects are
+// skipped, because providers send more than this server keeps and spell
+// structural names in the case they choose. Every read goes through
+// decode.go's two helpers, which TestTheOneTolerantDecoder pins.
+package scim
+
+import (
+	"fmt"
+	"unicode"
+	"unicode/utf8"
+)
+
+// The bounds on what a request may carry.
+const (
+	MaxBody      = 1 << 20 // bytes of a request body; the caller reads no more
+	MaxCount     = 200     // resources in one page of a list
+	DefaultCount = 100     // resources in a page when count is absent
+	MaxFilter    = 1024    // bytes of a filter
+	MaxString    = 256     // bytes of a string attribute other than the email
+	MaxEmail     = 320     // bytes of an email address
+	MaxOps       = 1000    // operations in one PATCH
+	MaxMembers   = 100_000 // entries in one members list
+)
+
+// The schema and message URNs (RFC 7643 § 8.7, RFC 7644 § 3.1, § 4).
+const (
+	SchemaUser                  = "urn:ietf:params:scim:schemas:core:2.0:User"
+	SchemaGroup                 = "urn:ietf:params:scim:schemas:core:2.0:Group"
+	SchemaPatchOp               = "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+	SchemaList                  = "urn:ietf:params:scim:api:messages:2.0:ListResponse"
+	SchemaError                 = "urn:ietf:params:scim:api:messages:2.0:Error"
+	SchemaServiceProviderConfig = "urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig"
+	SchemaResourceType          = "urn:ietf:params:scim:schemas:core:2.0:ResourceType"
+	SchemaSchema                = "urn:ietf:params:scim:schemas:core:2.0:Schema"
+)
+
+// User is what this server keeps of a SCIM user. ID is the id this server
+// assigned; a body's own id is never read into it.
+type User struct {
+	ID, ExternalID, UserName, DisplayName, GivenName, FamilyName, Formatted, Email string
+	Active                                                                         *bool // nil: not sent
+}
+
+// Group is what this server keeps of a SCIM group. Members are the SCIM ids
+// of its users, each a ValidID, each once, in the order sent.
+type Group struct {
+	ID, ExternalID, DisplayName string
+	Members                     []string
+}
+
+// Resource names the kind of resource a request is about.
+type Resource int
+
+const (
+	Users Resource = iota + 1
+	Groups
+)
+
+// ValidID reports whether id is a lowercase UUIDv4 (RFC 9562 § 5.4), the only
+// shape of id this server assigns. An id in a path or a member value names a
+// row only after it passes.
+func ValidID(id string) bool {
+	if len(id) != 36 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		switch i {
+		case 8, 13, 18, 23:
+			if c != '-' {
+				return false
+			}
+		case 14:
+			if c != '4' {
+				return false
+			}
+		case 19:
+			if c != '8' && c != '9' && c != 'a' && c != 'b' {
+				return false
+			}
+		default:
+			if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// Error is a refusal in RFC 7644 § 3.12's shape. Type is the scimType
+// ("invalidFilter", "uniqueness", "mutability", "invalidSyntax",
+// "invalidValue", "invalidPath", "noTarget"), "" for none. Detail never
+// repeats a value the client sent.
+type Error struct {
+	Status       int
+	Type, Detail string
+}
+
+func (e *Error) Error() string {
+	if e.Type == "" {
+		return fmt.Sprintf("scim %d: %s", e.Status, e.Detail)
+	}
+	return fmt.Sprintf("scim %d %s: %s", e.Status, e.Type, e.Detail)
+}
+
+func refuse(scimType, format string, args ...any) *Error {
+	return &Error{Status: 400, Type: scimType, Detail: fmt.Sprintf(format, args...)}
+}
+
+func invalidValue(format string, args ...any) *Error { return refuse("invalidValue", format, args...) }
+func invalidSyntax(format string, args ...any) *Error {
+	return refuse("invalidSyntax", format, args...)
+}
+func invalidFilter(format string, args ...any) *Error {
+	return refuse("invalidFilter", format, args...)
+}
+
+// checkString refuses s, the value of field, when it is longer than max
+// bytes or holds a control character.
+func checkString(field, s string, max int) *Error {
+	if len(s) > max {
+		return invalidValue("%s is longer than %d bytes", field, max)
+	}
+	for i := 0; i < len(s); {
+		r, n := utf8.DecodeRuneInString(s[i:])
+		if unicode.IsControl(r) {
+			return invalidValue("%s holds a control character", field)
+		}
+		i += n
+	}
+	return nil
+}
+
+// checkUser refuses a user missing its userName or holding a string out of
+// bounds.
+func checkUser(u *User) *Error {
+	if isBlank(u.UserName) {
+		return invalidValue("userName is required")
+	}
+	for _, f := range []struct {
+		name, value string
+		max         int
+	}{
+		{"userName", u.UserName, MaxString},
+		{"externalId", u.ExternalID, MaxString},
+		{"displayName", u.DisplayName, MaxString},
+		{"name.givenName", u.GivenName, MaxString},
+		{"name.familyName", u.FamilyName, MaxString},
+		{"name.formatted", u.Formatted, MaxString},
+		{"emails", u.Email, MaxEmail},
+	} {
+		if e := checkString(f.name, f.value, f.max); e != nil {
+			return e
+		}
+	}
+	return nil
+}
+
+// checkGroup refuses a group missing its displayName, holding a string out
+// of bounds, or listing more than MaxMembers members.
+func checkGroup(g *Group) *Error {
+	if isBlank(g.DisplayName) {
+		return invalidValue("displayName is required")
+	}
+	if e := checkString("displayName", g.DisplayName, MaxString); e != nil {
+		return e
+	}
+	if e := checkString("externalId", g.ExternalID, MaxString); e != nil {
+		return e
+	}
+	if len(g.Members) > MaxMembers {
+		return invalidValue("members lists more than %d members", MaxMembers)
+	}
+	return nil
+}
+
+func isBlank(s string) bool {
+	for _, r := range s {
+		if !unicode.IsSpace(r) {
+			return false
+		}
+	}
+	return true
+}
