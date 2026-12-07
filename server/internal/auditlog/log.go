@@ -1,6 +1,8 @@
 package auditlog
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -68,6 +70,7 @@ const GapFileName = FileName + "-gap"
 const (
 	keyRecording = "recording" // "on" or "off": the switch as this file last recorded it
 	keyHeartbeat = "heartbeat" // unix nanoseconds of the last moment the log was known to be recording
+	keyLostGap   = "lostgap"   // SHA-256 of the gap file's bytes last written as an audit-gap
 )
 
 // Options configures a Log.
@@ -472,9 +475,10 @@ func (l *Log) recount() {
 }
 
 // countOwed counts a file that has no count row and stores the row. It runs
-// on the writer, after the cycle's writes, so a boot never waits on it.
+// on the writer, after the cycle's writes, so a boot never waits on it. A
+// log that is off writes nothing, so the count waits for the log to be on.
 func (l *Log) countOwed() {
-	if !l.needCount || l.store == nil {
+	if !l.needCount || l.store == nil || !l.rec {
 		return
 	}
 	n, err := l.store.CountAll()
@@ -624,6 +628,9 @@ func gapEntry(now time.Time, g Gap) Entry {
 // start's settle when it is owed.
 func (l *Log) ensureOpen(now time.Time) error {
 	if l.store == nil {
+		if _, err := os.Stat(filepath.Join(l.o.Dir, FileName)); errors.Is(err, fs.ErrNotExist) {
+			l.forgetLost()
+		}
 		s, err := Open(l.o.Dir)
 		if err != nil {
 			l.fail(now, err)
@@ -645,11 +652,12 @@ func (l *Log) ensureOpen(now time.Time) error {
 	} else {
 		batch = []Entry{{At: now, ActorKind: l.owedBy, Action: ActAuditOn}}
 	}
-	lost, hasLost := l.lostGap(now)
+	state := map[string]string{keyRecording: "on", keyHeartbeat: beatValue(now)}
+	lost, hasLost := l.lostGap(now, state)
 	if hasLost {
 		batch = append(batch, lost)
 	}
-	if err := l.write(batch, map[string]string{keyRecording: "on", keyHeartbeat: beatValue(now)}); err != nil {
+	if err := l.write(batch, state); err != nil {
 		l.fail(now, err)
 		return err
 	}
@@ -681,12 +689,13 @@ func (l *Log) settleOff(by string) error {
 		return err
 	}
 	batch := l.staleGap(now)
-	lost, hasLost := l.lostGap(now)
+	state := map[string]string{keyRecording: "off"}
+	lost, hasLost := l.lostGap(now, state)
 	if hasLost {
 		batch = append(batch, lost)
 	}
 	batch = append(batch, Entry{At: now, ActorKind: by, Action: ActAuditOff})
-	if err := l.write(batch, map[string]string{keyRecording: "off"}); err != nil {
+	if err := l.write(batch, state); err != nil {
 		return err
 	}
 	if hasLost {
@@ -697,12 +706,23 @@ func (l *Log) settleOff(by string) error {
 
 // lostGap answers the audit-gap the gap file beside audit.db holds, if
 // there is one. A file that cannot be read as a gap is a gap from the
-// file's heartbeat (or now) to now, with no count.
-func (l *Log) lostGap(now time.Time) (Entry, bool) {
+// file's heartbeat (or now) to now, with no count. The file's digest goes
+// into state, so a file whose removal failed after its gap was written is
+// removed again and never written twice.
+func (l *Log) lostGap(now time.Time, state map[string]string) (Entry, bool) {
 	b, err := os.ReadFile(filepath.Join(l.o.Dir, GapFileName))
 	if errors.Is(err, fs.ErrNotExist) {
 		return Entry{}, false
 	}
+	sum := sha256.Sum256(b)
+	digest := hex.EncodeToString(sum[:])
+	if err == nil {
+		if done, serr := l.store.State(keyLostGap); serr == nil && done == digest {
+			l.forgetLost()
+			return Entry{}, false
+		}
+	}
+	state[keyLostGap] = digest
 	var g Gap
 	if err != nil || json.Unmarshal(b, &g) != nil || g.From.IsZero() || g.To.Before(g.From) {
 		g = Gap{From: now, To: now}

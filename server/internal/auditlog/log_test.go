@@ -1,6 +1,7 @@
 package auditlog
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -1183,5 +1184,97 @@ func TestSettledOnlyOnceTheLogHasWritten(t *testing.T) {
 	h.l.FlushNow()
 	if !h.l.Settled() {
 		t.Fatal("a log that has written is not settled")
+	}
+}
+
+// A gap file whose gap was written but whose removal failed is removed at
+// the next start, never written as a second gap.
+func TestAGapFileAlreadyWrittenIsNotWrittenAgain(t *testing.T) {
+	dir := t.TempDir()
+	h := newHarness(t, dir, t0)
+	mustDo(t, h.l.Start(true, KindOperator))
+	h.l.FlushNow()
+	h.clock.add(10 * time.Second)
+	h.l.Append(sec(1))
+	h.fail.Store(true)
+	h.clock.add(5 * time.Second)
+	h.l.Close()
+	marker := filepath.Join(dir, GapFileName)
+	b, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	h2 := newHarness(t, dir, t0.Add(45*time.Second))
+	mustDo(t, h2.l.Start(true, KindOperator))
+	h2.l.Close()
+	if err := os.WriteFile(marker, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	h3 := newHarness(t, dir, t0.Add(60*time.Second))
+	mustDo(t, h3.l.Start(true, KindOperator))
+	h3.l.Close()
+	gaps := 0
+	for _, a := range actions(readAll(t, dir)) {
+		if a == ActAuditGap {
+			gaps++
+		}
+	}
+	if gaps != 1 {
+		t.Fatalf("the gap was written %d times, want 1", gaps)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("the written gap file was not removed: %v", err)
+	}
+}
+
+// A gap file beside no audit.db is removed and writes no gap.
+func TestAGapFileWithoutAFileIsRemoved(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, GapFileName)
+	if err := os.WriteFile(marker, []byte(`{"from":"2026-01-01T00:00:00Z","to":"2026-01-01T00:00:05Z","dropped":2}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t, dir, t0)
+	mustDo(t, h.l.Start(true, KindOperator))
+	h.l.Close()
+	if got := actions(readAll(t, dir)); !slices.Equal(got, []string{ActAuditOn}) {
+		t.Fatalf("wrote %v, want only audit-on", got)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("the gap file was not removed: %v", err)
+	}
+}
+
+// A log that is off counts nothing into a file that has no count row: the
+// file stays byte for byte as it was.
+func TestAnOffLogWritesNoCountRow(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustDo(t, s.Append([]Entry{sec(1), sec(2)}))
+	mustDo(t, s.SetState(keyRecording, "off"))
+	if _, err := s.w.Exec(`DELETE FROM state WHERE key = ?`, keyEntries); err != nil {
+		t.Fatal(err)
+	}
+	mustDo(t, s.Close())
+	path := filepath.Join(dir, FileName)
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t, dir, t0)
+	mustDo(t, h.l.Start(false, KindOperator))
+	h.l.FlushNow()
+	h.l.Close()
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatal("the file changed while the log was off")
 	}
 }

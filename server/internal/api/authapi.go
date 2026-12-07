@@ -199,7 +199,9 @@ func (h *handler) signIn(w http.ResponseWriter, r *http.Request, att *pwAttempt,
 		return metadb.User{}, "", false
 	case err != nil:
 		writeAuthenticateError(w, r, err)
-		h.auditAccountRefused(r, h.accountNamed(username), err)
+		if h.auditOn() {
+			h.auditAccountRefused(r, h.accountNamed(username), err)
+		}
 		return metadb.User{}, "", false
 	}
 	h.signInMeter.spend(u.Username)
