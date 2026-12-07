@@ -948,3 +948,49 @@ func TestStartSettlesTheSwitch(t *testing.T) {
 		}
 	})
 }
+
+// Stats answers from what the writer has counted and from the file's size,
+// never by reading the file: the count follows every write and prune.
+func TestStatsFollowTheWriter(t *testing.T) {
+	empty := newHarness(t, t.TempDir(), t0)
+	if n, b, ok := empty.l.Stats(); ok || n != 0 || b != 0 {
+		t.Fatalf("no file: Stats = %d, %d, %v", n, b, ok)
+	}
+
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustDo(t, s.Append([]Entry{
+		{At: t0.Add(-40 * 24 * time.Hour), ActorKind: KindSystem, Action: ActSignIn},
+		{At: t0.Add(-40 * 24 * time.Hour), ActorKind: KindSystem, Action: ActSignIn},
+		{At: t0.Add(-time.Hour), ActorKind: KindSystem, Action: ActSignIn},
+	}))
+	mustDo(t, s.Close())
+	h := newHarness(t, dir, t0)
+	h.days.Store(30)
+	want := func(step string) {
+		t.Helper()
+		n, b, ok := h.l.Stats()
+		if got := int64(len(readAll(t, dir))); !ok || n != got || b <= 0 {
+			t.Fatalf("%s: Stats = %d, %d, %v; the file holds %d", step, n, b, ok, got)
+		}
+	}
+	mustDo(t, h.l.Start(false, KindOperator))
+	want("opened off")
+	mustDo(t, h.l.TurnOn(auditOn()))
+	want("turned on")
+	h.l.Append(sec(1))
+	h.l.Append(acc(2))
+	h.l.flushNow()
+	want("written")
+	h.clock.add(time.Hour)
+	h.l.flushNow()
+	want("pruned")
+	if n, _, _ := h.l.Stats(); n != 4 {
+		t.Fatalf("after the prune Stats counts %d, want 4", n)
+	}
+	mustDo(t, h.l.TurnOff(auditOff()))
+	want("turned off")
+}

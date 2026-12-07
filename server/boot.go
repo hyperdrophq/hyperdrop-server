@@ -837,9 +837,13 @@ func startAPI(ctx context.Context, bc bootConfig, vol api.Backend, up upkeep, ad
 		web.fetcher.Start(ctx)
 	}
 	up.pass.Alive = mux.PreparingReportedSince
+	// The audit log's reread runs on its own goroutine, so an audit file
+	// that stalls never holds the signal loop from a later SIGUSR1; one
+	// move at a time is its own rule (api.Server.RereadAuditLog skips while
+	// one is in flight).
 	watchSelfUpdateSwitch(ctx, func() {
 		mux.RereadSelfUpdate()
-		mux.RereadAuditLog()
+		go mux.RereadAuditLog()
 	})
 	go followAuditSwitch(ctx, mux)
 	partsSwept := up.startBootSweep(ctx, vol, sweep)

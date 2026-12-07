@@ -446,6 +446,12 @@ func (s *Store) Stats() (entries, bytes int64, err error) {
 	return entries, bytes, nil
 }
 
+// count answers how many entries the log holds.
+func (s *Store) count() (n int64, err error) {
+	err = s.r.QueryRow(`SELECT count(*) FROM events`).Scan(&n)
+	return n, err
+}
+
 // Prune deletes at most batch of the entries older than olderThan and
 // answers how many it deleted; a caller repeats it until it answers fewer
 // than batch.

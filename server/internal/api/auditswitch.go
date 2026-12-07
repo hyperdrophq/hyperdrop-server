@@ -78,28 +78,17 @@ func validAuditRetention(days int) bool {
 	return days >= auditlog.RetentionMin && days <= auditlog.RetentionMax
 }
 
-// auditFileState answers whether the audit log has a file, and its entry
-// count and size when the file reads. It creates nothing.
-func (h *handler) auditFileState() (exists bool, entries, bytes int64) {
-	s, err := h.auditLog.Reader()
-	if s == nil {
-		return err != nil, 0, 0
-	}
-	defer s.Close()
-	entries, bytes, err = s.Stats()
-	if err != nil {
-		return true, 0, 0
-	}
-	return true, entries, bytes
-}
-
 // auditSettings fills the settings document's audit log fields: the switch
 // and the state while the log is on, and the retention, entry count and size
 // while it is on or has a file. A server that never turned it on answers
-// none of them.
+// none of them. It never opens the file: the count is the one the log's
+// writer keeps (auditlog.Log.Stats; absent until the writer has opened the
+// file, within its first second for a file that exists while the log is
+// off), and the size is read from the directory, so an administrator's
+// status read never waits on the audit file.
 func (h *handler) auditSettings(out *serverSettingsOut) {
 	on := h.auditLog.On()
-	exists, entries, bytes := h.auditFileState()
+	entries, bytes, exists := h.auditLog.Stats()
 	if !on && !exists {
 		return
 	}
@@ -116,7 +105,7 @@ func (h *handler) auditRetentionRefused(turningOn bool) string {
 	if turningOn || h.auditLog.On() {
 		return ""
 	}
-	if exists, _, _ := h.auditFileState(); exists {
+	if _, _, exists := h.auditLog.Stats(); exists {
 		return ""
 	}
 	return "the audit log is off and holds no entries"
@@ -167,11 +156,14 @@ func (h *handler) setAuditLog(r *http.Request, on bool) error {
 }
 
 // moveAuditLog turns the log and the stored switch to on, e being the
-// audit-on or audit-off entry; the caller holds h.auditSwitch. On: the switch
-// is stored, then the log writes e as its first entry; a file that refuses
-// it takes the switch back off. Off: the log writes what it holds and e as
-// its last entry, then the switch is deleted; a failed final write leaves the
-// log off all the same (auditlog.Log.TurnOff).
+// audit-on or audit-off entry; the caller holds h.auditSwitch. The stored
+// switch moves first in both directions, so a server stopped before the log
+// writes e starts in the state asked for (auditlog.Log.Start then writes the
+// entry, as the operator's). On: the switch is stored, then the log writes e
+// as its first entry; a file that refuses it takes the switch back off. Off:
+// the switch is deleted, then the log writes what it holds and e as its last
+// entry; a failed final write leaves the log off all the same
+// (auditlog.Log.TurnOff).
 func (h *handler) moveAuditLog(on bool, e auditlog.Entry) error {
 	if on {
 		if err := SetAuditLogSwitch(h.db, true, time.Now()); err != nil {
@@ -185,10 +177,13 @@ func (h *handler) moveAuditLog(on bool, e auditlog.Entry) error {
 		}
 		return nil
 	}
+	if err := SetAuditLogSwitch(h.db, false, time.Now()); err != nil {
+		return err
+	}
 	if err := h.auditLog.TurnOff(e); err != nil {
 		log.Printf("audit log: turned off; its last entries were not written: %v", err)
 	}
-	return SetAuditLogSwitch(h.db, false, time.Now())
+	return nil
 }
 
 // writeAuditRefusal answers a switch that did not move.

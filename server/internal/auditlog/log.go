@@ -3,6 +3,8 @@ package auditlog
 import (
 	"errors"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -102,6 +104,13 @@ type Log struct {
 	waited atomic.Int64 // Appends that found mu held
 	// beforeLock (tests) runs in Append between the gate check and mu.
 	beforeLock func()
+
+	// entries is the file's entry count as the writer knows it, and
+	// counted whether it knows one: set when the writer opens the file and
+	// again at the end of each prune pass, moved by every write and prune
+	// batch. Stats reads them.
+	entries atomic.Int64
+	counted atomic.Bool
 
 	// stMu guards the times State reads.
 	stMu         sync.Mutex
@@ -352,6 +361,49 @@ func (l *Log) State() string {
 	return ""
 }
 
+// Stats answers the file's entry count, its bytes on disk (the file and its
+// -wal) and whether it exists, without opening it: the count is the one the
+// writer keeps, and the bytes and existence are read from the directory.
+// The count is 0 until the writer has opened the file, which it does at
+// Start, at the first turn on, and within its first cycle for a file that
+// exists while the log is off; an entry another process wrote into the file
+// is counted from the end of the next prune pass.
+func (l *Log) Stats() (entries, bytes int64, exists bool) {
+	path := filepath.Join(l.o.Dir, FileName)
+	fi, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, 0, false
+	}
+	if err == nil {
+		bytes = fi.Size()
+		if wal, err := os.Stat(path + "-wal"); err == nil {
+			bytes += wal.Size()
+		}
+	}
+	if l.counted.Load() {
+		entries = l.entries.Load()
+	}
+	return entries, bytes, true
+}
+
+// adopt makes s the writer's store and counts its entries.
+func (l *Log) adopt(s *Store) {
+	l.store = s
+	l.recount()
+}
+
+// recount reads the store's entry count; a count that cannot be read is
+// unknown until the next one.
+func (l *Log) recount() {
+	n, err := l.store.count()
+	if err != nil {
+		l.counted.Store(false)
+		return
+	}
+	l.entries.Store(n)
+	l.counted.Store(true)
+}
+
 // Reader opens the file for reading, on or off, through OpenExisting; it
 // answers (nil, nil) when there is none, and creates nothing. The caller
 // closes it.
@@ -451,7 +503,11 @@ func (l *Log) write(batch []Entry, state map[string]string) error {
 			return err
 		}
 	}
-	return l.store.appendState(batch, state)
+	if err := l.store.appendState(batch, state); err != nil {
+		return err
+	}
+	l.entries.Add(int64(len(batch)))
+	return nil
 }
 
 func beatValue(t time.Time) string { return strconv.FormatInt(nanos(t), 10) }
@@ -487,7 +543,7 @@ func (l *Log) ensureOpen(now time.Time) error {
 			l.fail(now, err)
 			return err
 		}
-		l.store = s
+		l.adopt(s)
 	}
 	if l.owedBy == "" {
 		return nil
@@ -525,7 +581,7 @@ func (l *Log) settleOff(by string) error {
 		if err != nil {
 			return err
 		}
-		l.store = s
+		l.adopt(s)
 	}
 	rec, err := l.store.State(keyRecording)
 	if err != nil || rec != "on" {
@@ -545,7 +601,7 @@ func (l *Log) turnOn(first Entry) error {
 		if err != nil {
 			return err
 		}
-		l.store = s
+		l.adopt(s)
 	}
 	batch := append(append([]Entry(nil), l.owed...), first)
 	if err := l.write(batch, map[string]string{keyRecording: "on", keyHeartbeat: beatValue(now)}); err != nil {
@@ -626,7 +682,7 @@ func (l *Log) writeOwed() {
 		if err != nil {
 			return
 		}
-		l.store = s
+		l.adopt(s)
 	}
 	if l.write(l.owed, map[string]string{keyRecording: "off"}) == nil {
 		l.owed = nil
@@ -888,7 +944,7 @@ func (l *Log) prune(now time.Time) {
 				}
 				return
 			}
-			l.store = s
+			l.adopt(s)
 		}
 		l.lastPrune = now
 		l.pruneCut = now.Add(-time.Duration(l.retentionDays()) * 24 * time.Hour)
@@ -900,11 +956,13 @@ func (l *Log) prune(now time.Time) {
 		l.pruning = false
 		return
 	}
+	l.entries.Add(-int64(n))
 	if l.onPrune != nil {
 		l.onPrune(n)
 	}
 	if n < PruneBatch {
 		l.pruning = false
+		l.recount()
 		if err := l.store.checkpoint(); err != nil {
 			l.logf("audit log: checkpoint: %v", err)
 		}

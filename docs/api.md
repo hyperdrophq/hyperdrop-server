@@ -1773,13 +1773,19 @@ The audit log (contract 1.9) records who did what on the server into its own fil
 database, `audit.db`. It is off unless an administrator turns it on, and while it is off nothing
 is stored and no file is created. `PATCH /api/server/settings` `{"auditLog":true}` turns it on,
 with the step-up every field there takes: the switch is stored, then the file is created and its
-first entry is `audit-on`, naming the administrator, their address and their app. Off writes what
-the log holds, then `audit-off` as its last entry, then removes the switch; nothing that happens
+first entry is `audit-on`, naming the administrator, their address and their app. Off removes the
+switch, then writes what the log holds and `audit-off` as its last entry; nothing that happens
 after the answer is recorded, and the entries already written are kept until their retention
-ends. `{"auditRetentionDays":n}` sets how long an entry is kept, 30 to 3,650 days (365 until set;
+ends. The switch moves before the file in both directions, so a server stopped in between starts
+in the state asked for and writes the missing `audit-on` or `audit-off` itself, as the operator's. `{"auditRetentionDays":n}` sets how long an entry is kept, 30 to 3,650 days (365 until set;
 outside that range `400 invalid`), and is refused `409 audit-log-off` while the log is off and has
 no file. A file that cannot be created or written when the log turns on, or that does not answer
-within 10 seconds, answers `503 audit-log-unavailable`. A file that breaks while the log is on
+within 10 seconds, answers `503 audit-log-unavailable`: in the first case the switch is back off,
+in the second it has moved and the log follows once the file answers, or at the next start, so a
+client reads the settings document again to learn which. The other fields of a request that turns
+the log off are applied before it, so they have moved even when the answer is this 503. The
+settings document never opens the file: `auditEntries` is the count the server keeps as it writes
+and prunes, and `auditBytes` the file's size on disk. A file that breaks while the log is on
 stops nothing: requests are served as before, and once the log has not been able to record for
 10 minutes the settings document answers `"auditState":"failing"` (`"paused"` while the volume
 is short of space). The operator's `hyperdrop-server audit-log on|off|status` stores the same
@@ -2251,7 +2257,7 @@ same store condition answers with the same status and code on every route that m
 | `account-disabled` | 403 | The account is suspended or past its expiry. The one `403` a client should treat as permanent for that account. |
 | `arch-mismatch` | 400 | `POST /api/server/update`: the build is for another architecture. |
 | `audit-log-off` | 409 | `PATCH /api/server/settings`: `auditRetentionDays` while the audit log is off and has no file, so there is nothing for it to keep. |
-| `audit-log-unavailable` | 503 | `PATCH /api/server/settings`: the audit log's file could not be created or written when `auditLog` turned it on (the switch stays off), or did not answer within 10 seconds (the change is made once it does). |
+| `audit-log-unavailable` | 503 | `PATCH /api/server/settings`: the audit log's file could not be created or written when `auditLog` turned it on (the switch stays off), or did not answer within 10 seconds (the switch has moved, and the log follows once the file answers or at the next start). Read the settings again to tell which. |
 | `backup-failed` | 500 | `POST /api/server/update`: the database backup taken before an update failed; nothing was staged. |
 | `bad-body` | 400 | An upload body that arrived whole and does not decode: a corrupt `zstd` stream, one that ends inside a frame, or a batch's tar stream that ends inside an entry. |
 | `bad-credentials` | 401 | Sign-in: wrong username or password (one answer for both). |

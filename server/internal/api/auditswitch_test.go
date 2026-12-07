@@ -1,7 +1,9 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -294,5 +297,171 @@ func TestABrokenAuditFileStopsNothing(t *testing.T) {
 				t.Error("health stopped answering")
 			}
 		})
+	}
+}
+
+// lockAuditFile holds dir's audit.db write lock, as a stalled writer would,
+// until release; every write the log tries waits on it.
+func lockAuditFile(t *testing.T, dir string) (release func()) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, auditlog.FileName)+"?_pragma=busy_timeout(0)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	var once sync.Once
+	release = func() {
+		once.Do(func() {
+			_, _ = conn.ExecContext(ctx, "ROLLBACK") // the lock is gone with the connection either way
+			conn.Close()
+			db.Close()
+		})
+	}
+	t.Cleanup(release)
+	return release
+}
+
+// withSwitchWait sets auditSwitchWait to d for t.
+func withSwitchWait(t *testing.T, d time.Duration) {
+	was := auditSwitchWait
+	auditSwitchWait = d
+	t.Cleanup(func() { auditSwitchWait = was })
+}
+
+// countActions answers how many of entries have action.
+func countActions(entries []auditlog.Entry, action string) int {
+	n := 0
+	for _, e := range entries {
+		if e.Action == action {
+			n++
+		}
+	}
+	return n
+}
+
+// waitUntil fails t unless cond holds within 15 s.
+func waitUntil(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: not within 15 s", what)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// The settings document never opens the audit file: an administrator's
+// status read answers while the file's writer is stalled.
+func TestTheSettingsReadNeverWaitsOnTheAuditFile(t *testing.T) {
+	f := newAuditFixture(t)
+	if rec := f.patchAudit(t, `{"auditLog":true}`, "", ""); rec.Code != http.StatusOK {
+		t.Fatalf("on: %d %s", rec.Code, rec.Body)
+	}
+	release := lockAuditFile(t, f.dir)
+	start := time.Now()
+	doc := auditSettingsDoc(t, f.h)
+	if took := time.Since(start); took > 2*time.Second {
+		t.Fatalf("GET /api/server/settings took %s with the audit file stalled", took)
+	}
+	if doc["auditLog"] != true || doc["auditEntries"] != float64(1) || doc["auditBytes"] == nil {
+		t.Errorf("settings with the file stalled: %v, want the log on with 1 entry and its size", doc)
+	}
+	release()
+}
+
+// Turning off deletes the stored switch before the log writes audit-off, so
+// a server stopped between the two comes back off.
+func TestTurningOffStoresTheSwitchFirst(t *testing.T) {
+	f := newAuditFixture(t)
+	if rec := f.patchAudit(t, `{"auditLog":true}`, "", ""); rec.Code != http.StatusOK {
+		t.Fatalf("on: %d %s", rec.Code, rec.Body)
+	}
+	withSwitchWait(t, 200*time.Millisecond)
+	release := lockAuditFile(t, f.dir)
+	rec := f.patchAudit(t, `{"auditLog":false}`, "", "")
+	if rec.Code != http.StatusServiceUnavailable || errCode(t, rec.Body.String()) != "audit-log-unavailable" {
+		t.Fatalf("off with the file stalled: %d %s, want 503 audit-log-unavailable", rec.Code, rec.Body)
+	}
+	if on, err := AuditLogOn(f.db); err != nil || on {
+		t.Fatalf("the stored switch while audit-off waits: %v, %v; want off", on, err)
+	}
+	release()
+	waitUntil(t, "audit-off is written", func() bool { return countActions(f.entries(t), auditlog.ActAuditOff) == 1 })
+	if f.log.On() {
+		t.Fatal("the log is on after audit-off")
+	}
+	got := f.entries(t)
+	if got[len(got)-1].Action != auditlog.ActAuditOff {
+		t.Fatalf("last entry %+v, want audit-off", got[len(got)-1])
+	}
+
+	// A server that stops between the two comes back off, and its file
+	// ends with audit-off.
+	g := newAuditFixture(t)
+	if rec := g.patchAudit(t, `{"auditLog":true}`, "", ""); rec.Code != http.StatusOK {
+		t.Fatalf("on: %d %s", rec.Code, rec.Body)
+	}
+	if err := SetAuditLogSwitch(g.db, false, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	g.log.Close() // the process ends before TurnOff
+	l := auditlog.New(auditlog.Options{Dir: g.dir})
+	t.Cleanup(l.Close)
+	on, err := AuditLogOn(g.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = l.Start(on, auditlog.KindOperator)
+	if l.On() {
+		t.Fatal("the restarted log is on")
+	}
+	got = g.entries(t)
+	if last := got[len(got)-1]; last.Action != auditlog.ActAuditOff {
+		t.Fatalf("after the restart the file ends with %+v, want audit-off", last)
+	}
+}
+
+// A turn on that outlives its request's 503 completes, and a retry answers
+// 200 without a second audit-on.
+func TestAMoveOutlivesItsAnswer(t *testing.T) {
+	f := newAuditFixtureWith(t, func(dir string, _ *metadb.DB) {
+		s, err := auditlog.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	withSwitchWait(t, 200*time.Millisecond)
+	release := lockAuditFile(t, f.dir)
+	rec := f.patchAudit(t, `{"auditLog":true}`, "", "")
+	if rec.Code != http.StatusServiceUnavailable || errCode(t, rec.Body.String()) != "audit-log-unavailable" {
+		t.Fatalf("on with the file stalled: %d %s, want 503 audit-log-unavailable", rec.Code, rec.Body)
+	}
+	if on, err := AuditLogOn(f.db); err != nil || !on {
+		t.Fatalf("the stored switch while audit-on waits: %v, %v; want on", on, err)
+	}
+	if f.log.On() {
+		t.Fatal("the log records before audit-on is written")
+	}
+	release()
+	waitUntil(t, "the settings show the log on", func() bool { return auditSettingsDoc(t, f.h)["auditLog"] == true })
+	if n := countActions(f.entries(t), auditlog.ActAuditOn); n != 1 {
+		t.Fatalf("%d audit-on entries, want 1", n)
+	}
+	if rec := f.patchAudit(t, `{"auditLog":true}`, "", ""); rec.Code != http.StatusOK {
+		t.Fatalf("retry: %d %s, want 200", rec.Code, rec.Body)
+	}
+	if n := countActions(f.entries(t), auditlog.ActAuditOn); n != 1 {
+		t.Fatalf("%d audit-on entries after the retry, want 1", n)
 	}
 }
