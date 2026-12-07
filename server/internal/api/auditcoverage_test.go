@@ -1088,7 +1088,57 @@ func TestTheZipEntryIsWrittenAtItsFirstByte(t *testing.T) {
 	x.next()
 	rec := x.do(t, accessReq{host: hopFile, target: "/zip/" + x.ids["stored"], header: map[string]string{"Range": "bytes=10-"}})
 	wantStatus(t, "a resumed zip", rec, http.StatusPartialContent)
-	x.wantAccess(t, "a resumed zip", x.entries(), nil)
+	x.wantAccess(t, "a resumed zip", x.entries(), []accessWant{
+		visitorDid(auditlog.ActZipDownloaded, auditlog.ViaLink, x.ids["stored"], "").with(auditlog.Zipped{Files: 2}),
+	})
+}
+
+// A range from any byte sends the file's bytes, so it is a transfer: a
+// reader who skips byte 0 is recorded like one who does not. A player's
+// many ranges within auditTransferWindow are one entry, and a resume after
+// it is another.
+func TestARangedReadIsATransfer(t *testing.T) {
+	x := newAccessFix(t, true)
+	for _, c := range []struct {
+		what string
+		q    accessReq
+		want func() accessWant
+	}{
+		{"alice's bearer from byte 1", accessReq{host: hopFile, target: x.path("download", "stored"), token: x.aliceDevice,
+			header: map[string]string{"Range": "bytes=1-"}},
+			func() accessWant { return aliceDid(auditlog.ViaToken, auditlog.ActFileDownloaded, x.ids["stored"], "a.txt") }},
+		{"a visitor's suffix range", accessReq{host: hopFile, target: x.path("view", "stored"),
+			header: map[string]string{"Range": "bytes=-3"}},
+			func() accessWant { return visitorDid(auditlog.ActFileViewed, auditlog.ViaLink, x.ids["stored"], "a.txt") }},
+		{"a visitor's zip from byte 1", accessReq{host: hopFile, target: "/zip/" + x.ids["stored"],
+			header: map[string]string{"Range": "bytes=1-"}},
+			func() accessWant {
+				return visitorDid(auditlog.ActZipDownloaded, auditlog.ViaLink, x.ids["stored"], "").with(auditlog.Zipped{Files: 2})
+			}},
+		{"a visitor's file link from byte 2", accessReq{host: hopFile, target: "/f/" + x.keys["stored"] + "/download",
+			header: map[string]string{"Range": "bytes=2-4"}},
+			func() accessWant { return visitorDid(auditlog.ActFileDownloaded, auditlog.ViaFileLink, x.ids["stored"], "a.txt") }},
+	} {
+		x.next()
+		wantStatus(t, c.what, x.do(t, c.q), http.StatusPartialContent)
+		x.wantAccess(t, c.what, x.entries(), []accessWant{c.want()})
+	}
+
+	x.next()
+	view := x.path("view", "stored")
+	for i, rng := range []string{"bytes=0-3", "bytes=4-7", "bytes=8-", "bytes=2-5"} {
+		wantStatus(t, "a seek", x.do(t, accessReq{host: hopFile, target: view, header: map[string]string{"Range": rng}, same: i > 0}),
+			http.StatusPartialContent)
+	}
+	x.wantAccess(t, "a player's four ranges", x.entries(), []accessWant{
+		visitorDid(auditlog.ActFileViewed, auditlog.ViaLink, x.ids["stored"], "a.txt"),
+	})
+	x.clock.add(auditTransferWindow + time.Second)
+	wantStatus(t, "a resume", x.do(t, accessReq{host: hopFile, target: view, header: map[string]string{"Range": "bytes=6-"}, same: true}),
+		http.StatusPartialContent)
+	if n := len(x.entries()); n != 2 {
+		t.Errorf("a resume after the window wrote %d entries in all, want 2", n)
+	}
 }
 
 func TestAGalleryWithoutTiles(t *testing.T) {

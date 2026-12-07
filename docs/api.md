@@ -1834,9 +1834,9 @@ retention and exports), `directory` (a company login's directory moving its memb
   download from their app's sync. A person the share is shared with is named by account; anyone
   who reaches it by a public link, a share password or a file link is a visitor, even someone
   signed in to the web client in another tab, since the files address takes no session.
-- **One transfer is one entry**: an answer from the first byte (a `200`, or a `206` from byte 0)
-  writes it, a range from a later byte writes nothing, and a repeat by the same reader of the same
-  file and action within 60 seconds is a retry. Thumbnails, posters, gallery tiles, link-preview
+- **One transfer is one entry**: every answer that sends the file's bytes (a `200`, or a `206` of
+  any range) writes it, and a repeat by the same reader of the same file and action within 60
+  seconds is a retry or a player's next range. Thumbnails, posters, gallery tiles, link-preview
   images, link unfurlers and health checks write nothing.
 - **Only four actions record a refusal**, each bounded (by the lockouts, or for a full inbox once a
   minute) so a stranger cannot flood the log: `sign-in-refused`, `step-up-refused`, `password-wrong` and an `inbox-upload` refused as

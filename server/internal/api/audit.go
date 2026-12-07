@@ -8,9 +8,6 @@ import (
 	"encoding/hex"
 	"io"
 	"net/http"
-	"net/textproto"
-	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -204,9 +201,9 @@ func namedReader(v shareView, name, via string) reader {
 }
 
 // auditTransfer records the transfer of f of v (nil f: the share's page or
-// a zip of it) to who by action, for an answer that starts at the first
-// byte of what it serves: transferWriter calls it once the answer says so,
-// and a route whose answer is always whole may call it itself. It writes
+// a zip of it) to who by action, for an answer that sends its bytes:
+// transferWriter calls it once the answer says so, and a route whose answer
+// is always whole may call it itself. It writes
 // only the first transfer by the same reader of the same share, file and
 // action within auditTransferWindow (auditTransfers); the reader is the
 // account by name, or a visitor by its visitor cookie, or by its address
@@ -226,20 +223,18 @@ func (h *handler) auditTransfer(r *http.Request, action string, v shareView, f *
 
 // transferWriter is w for an answer that serves f of v (nil f: the share's
 // page or a zip of it) to who by action: it calls auditTransfer when the
-// answer's status is decided, if the answer starts at the first byte of
-// what it serves (answerFromFirstByte). It answers w itself, and so records
-// nothing, when the log is off, for the owner or the zero reader, and for a
-// HEAD, which sends no body.
+// answer's status is decided, if the answer sends the body's bytes (a 200,
+// or a 206 of any range: a reader who skips the first byte takes the file
+// all the same, and the transfer table folds a player's many ranges into
+// one entry). It answers w itself, and so records nothing, when the log is
+// off, for the owner or the zero reader, and for a HEAD, which sends no
+// body.
 func (h *handler) transferWriter(w http.ResponseWriter, r *http.Request, action string, v shareView, f *fileView, who reader, d auditlog.Detail) http.ResponseWriter {
 	if !h.auditLog.On() || who.Owner || who.Kind == "" || r.Method == http.MethodHead {
 		return w
 	}
 	return &transferAnswer{ResponseWriter: w, record: func(status int) {
-		size := int64(-1)
-		if f != nil {
-			size = f.Size
-		}
-		if answerFromFirstByte(status, w.Header(), r, size) {
+		if status == http.StatusOK || status == http.StatusPartialContent {
 			h.auditTransfer(r, action, v, f, who, d)
 		}
 	}}
@@ -286,25 +281,6 @@ func (t *transferAnswer) Flush() {
 }
 
 func (t *transferAnswer) Unwrap() http.ResponseWriter { return t.ResponseWriter }
-
-// answerFromFirstByte reports whether an answer with status and header to r,
-// serving a body size bytes long (negative: unknown), starts at the body's
-// first byte: a 200; a 206 whose Content-Range starts at byte 0; or a
-// multipart 206 (no Content-Range of its own), which sends the ranges r
-// asked for, one of which starts at byte 0 (rangeFromZero). Any other
-// status sent no byte of the body.
-func answerFromFirstByte(status int, header http.Header, r *http.Request, size int64) bool {
-	switch status {
-	case http.StatusOK:
-		return true
-	case http.StatusPartialContent:
-		if cr := header.Get("Content-Range"); cr != "" {
-			return strings.HasPrefix(cr, "bytes 0-")
-		}
-		return rangeFromZero(r.Header.Get("Range"), size)
-	}
-	return false
-}
 
 // transferEntry is the entry auditTransfer writes: the request's fields as
 // auditEntry fills them, with who as the actor.
@@ -535,107 +511,4 @@ func (t *transferTable) len() int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return len(t.keys)
-}
-
-// maxContentRanges is the most ranges http.ServeContent takes in one Range
-// header; it ignores a header with more and answers the whole body.
-const maxContentRanges = 200
-
-// firstByte predicts from the request alone, the body's length unknown,
-// whether http.ServeContent's answer to r starts at the body's first byte
-// (firstByteOf). What is recorded is decided from the answer
-// (transferWriter); this is the request's side of the same rule.
-func firstByte(r *http.Request) bool { return firstByteOf(r, -1) }
-
-// firstByteOf predicts whether http.ServeContent's answer to r, for a body
-// size bytes long (negative: unknown), starts at the body's first byte: the
-// request carries an If-Range (a validator that does not match sends the
-// whole body), or its Range does (rangeFromZero).
-func firstByteOf(r *http.Request, size int64) bool {
-	if r.Header.Get("If-Range") != "" {
-		return true
-	}
-	return rangeFromZero(r.Header.Get("Range"), size)
-}
-
-// rangeFromZero reports whether http.ServeContent, honouring the Range
-// header h for a body size bytes long (negative: unknown), sends the body's
-// first byte: there is no header, or ServeContent ignores it (no range in
-// the set, more than maxContentRanges ranges, an empty body, or ranges
-// adding up to more than the body), or one of its ranges starts at byte 0,
-// a suffix range counting when it reaches back to the start of the body. A
-// malformed header, or one that overlaps nothing, is answered 416 with no
-// byte of the body; with the length unknown, a suffix range is not a first
-// byte.
-func rangeFromZero(h string, size int64) bool {
-	if h == "" {
-		return true
-	}
-	spec, ok := strings.CutPrefix(h, "bytes=")
-	if !ok {
-		return false
-	}
-	if strings.Count(spec, ",")+1 > maxContentRanges {
-		return true
-	}
-	known := size >= 0
-	zero, overlaps, noOverlap, sum := false, false, false, int64(0)
-	parsed := 0
-	for ra := range strings.SplitSeq(spec, ",") {
-		ra = textproto.TrimString(ra)
-		if ra == "" {
-			continue
-		}
-		parsed++
-		first, last, ok := strings.Cut(ra, "-")
-		if !ok {
-			return false
-		}
-		first, last = textproto.TrimString(first), textproto.TrimString(last)
-		if first == "" {
-			if last == "" || last[0] == '-' {
-				return false
-			}
-			n, err := strconv.ParseInt(last, 10, 64)
-			if err != nil || n < 0 {
-				return false
-			}
-			if known {
-				n = min(n, size)
-				overlaps, sum = true, sum+n
-				zero = zero || n == size
-			}
-			continue
-		}
-		start, err := strconv.ParseInt(first, 10, 64)
-		if err != nil || start < 0 {
-			return false
-		}
-		if known && start >= size {
-			noOverlap = true
-			continue
-		}
-		end := size - 1
-		if last != "" {
-			e, err := strconv.ParseInt(last, 10, 64)
-			if err != nil || start > e {
-				return false
-			}
-			if !known || e < end {
-				end = e
-			}
-		}
-		overlaps, sum = true, sum+end-start+1
-		zero = zero || start == 0
-	}
-	if parsed == 0 {
-		return true
-	}
-	if !known {
-		return zero
-	}
-	if noOverlap && !overlaps {
-		return size == 0
-	}
-	return zero || sum > size
 }

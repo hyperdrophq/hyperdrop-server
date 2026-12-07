@@ -344,9 +344,9 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 
 // zipWriter is w for the archive of the files of v under dir ("" for all
 // of files): it records zip-downloaded, with how many files the archive
-// holds, when the archive's first byte is sent (transferWriter), and nothing
-// for a page that stands in for it, a refusal or a resume. With the log off
-// it is w.
+// holds, when the archive's bytes begin to leave, from its start or a range
+// (transferWriter), and nothing for a page that stands in for it or a
+// refusal. With the log off it is w.
 func (h *handler) zipWriter(w http.ResponseWriter, r *http.Request, v shareView, files []fileView, dir string) http.ResponseWriter {
 	if !h.auditLog.On() {
 		return w

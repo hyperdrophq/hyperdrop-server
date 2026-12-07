@@ -741,69 +741,9 @@ func TestTheTransferRuleBoundsTheVisitorsOfOneAddress(t *testing.T) {
 	}
 }
 
-func TestFirstByte(t *testing.T) {
-	for _, c := range []struct {
-		rng  string
-		want bool
-	}{
-		{"", true},
-		{"bytes=0-", true},
-		{"bytes=0-99", true},
-		{"bytes=5-", false},
-		{"bytes=-500", false},
-		{"bytes=0-0,5-9", true},
-		{"bytes=5-9,0-0", true},
-		{"garbage", false},
-		{"bytes=x-", false},
-		{"bytes=9-3", false},
-		{"bytes=0-x", false},
-		// http.ServeContent ignores a set with no range in it.
-		{"bytes=", true},
-		{"bytes=,", true},
-		{"bytes= , ", true},
-	} {
-		r := httptest.NewRequest("GET", "/download/x/y", nil)
-		if c.rng != "" {
-			r.Header.Set("Range", c.rng)
-		}
-		if got := firstByte(r); got != c.want {
-			t.Errorf("firstByte(Range %q) = %v, want %v", c.rng, got, c.want)
-		}
-	}
-	// Any If-Range may send the whole body.
-	r := httptest.NewRequest("GET", "/download/x/y", nil)
-	r.Header.Set("Range", "bytes=5-")
-	r.Header.Set("If-Range", `"v1"`)
-	if !firstByte(r) {
-		t.Error("firstByte with an If-Range = false, want true")
-	}
-
-	// With the length known, as http.ServeContent answers it.
-	for _, c := range []struct {
-		rng  string
-		size int64
-		want bool
-	}{
-		{"bytes=-500", 300, true},   // the whole file
-		{"bytes=-500", 500, true},   // the whole file
-		{"bytes=-500", 1000, false}, // its last 500 bytes
-		{"bytes=5-", 0, true},       // an empty file ignores the header
-		{"bytes=5000-", 1000, false},
-		{"bytes=0-99,200-299", 1000, true},
-		{"bytes=400-999,400-999", 1000, true},                   // more than the file: ignored
-		{"bytes=1-1" + strings.Repeat(",1-1", 200), 1000, true}, // too many ranges: ignored
-		{"garbage", 1000, false},
-	} {
-		r := httptest.NewRequest("GET", "/download/x/y", nil)
-		r.Header.Set("Range", c.rng)
-		if got := firstByteOf(r, c.size); got != c.want {
-			t.Errorf("firstByteOf(Range %.40q, %d) = %v, want %v", c.rng, c.size, got, c.want)
-		}
-	}
-}
-
-// The zip parses Range and If-Range its own way; its answer decides.
-func TestAZipAnswerDecidesTheFirstByte(t *testing.T) {
+// The zip parses Range and If-Range its own way; its answer decides: any
+// answer that sends its bytes, whole or a range, is the transfer.
+func TestAZipAnswerDecidesTheEntry(t *testing.T) {
 	g := newGrantFix(t, "", false)
 	auditOn(t, g.hd)
 	n := 0
@@ -832,11 +772,13 @@ func TestAZipAnswerDecidesTheFirstByte(t *testing.T) {
 		status int
 		want   int
 	}{
-		{"a tail", "GET", func(r *http.Request) { r.Header.Set("Range", "bytes=1-") }, http.StatusPartialContent, 0},
+		{"a tail", "GET", func(r *http.Request) { r.Header.Set("Range", "bytes=1-") }, http.StatusPartialContent, 1},
 		{"a tail with its ETag", "GET", func(r *http.Request) {
 			r.Header.Set("Range", "bytes=1-")
 			r.Header.Set("If-Range", etag)
-		}, http.StatusPartialContent, 0},
+		}, http.StatusPartialContent, 1},
+		{"a range past the end", "GET", func(r *http.Request) { r.Header.Set("Range", "bytes=99999999-") },
+			http.StatusRequestedRangeNotSatisfiable, 0},
 		{"a tail with a stale If-Range", "GET", func(r *http.Request) {
 			r.Header.Set("Range", "bytes=1-")
 			r.Header.Set("If-Range", `"stale"`)
