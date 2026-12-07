@@ -89,9 +89,15 @@ type Log struct {
 	accHeldB   int // their bytes
 	full       drops
 	pauseDrops int
+	gen        int64 // the current recording's number; each TurnOn and Start(true) starts a new one
 
-	accepting atomic.Bool  // on && !closed, for Append's path when off
-	waited    atomic.Int64 // Appends that found mu held
+	// gate is gen while the log is on and not closed, else 0. Append reads
+	// it once and is queued only into the recording it read, so an Append
+	// that reaches mu after an off and an on is not queued into the new one.
+	gate   atomic.Int64
+	waited atomic.Int64 // Appends that found mu held
+	// beforeLock (tests) runs in Append between the gate check and mu.
+	beforeLock func()
 
 	// stMu guards the times State reads.
 	stMu         sync.Mutex
@@ -115,8 +121,13 @@ type Log struct {
 	lastPrune time.Time
 	pruning   bool
 	pruneCut  time.Time
-	writeHook func() error // tests: runs before every store write
-	onPrune   func(int)    // tests: each prune batch's count
+	// spareSec and spareAcc are emptied queue buffers, swapped in for the
+	// queues at the next take, so a queue keeps its capacity across flushes
+	// and Append does not grow a new one while holding mu. The writer swaps
+	// them under mu.
+	spareSec, spareAcc []Entry
+	writeHook          func() error // tests: runs before every store write
+	onPrune            func(int)    // tests: each prune batch's count
 }
 
 type command struct {
@@ -188,16 +199,14 @@ func (l *Log) Start(on bool, by string) error {
 	if errors.Is(err, errClosed) {
 		return err
 	}
-	l.mu.Lock()
-	l.on = true
-	l.accepting.Store(!l.closed)
-	l.mu.Unlock()
+	l.openGate()
 	return err
 }
 
 // TurnOn writes first, the audit-on entry, as the first entry of this
 // recording, and only then accepts Appends. A log already on answers nil and
-// writes nothing.
+// writes nothing. The write runs on the writer, so TurnOn waits for a store
+// that is stalled.
 func (l *Log) TurnOn(first Entry) error {
 	l.switchMu.Lock()
 	defer l.switchMu.Unlock()
@@ -207,11 +216,19 @@ func (l *Log) TurnOn(first Entry) error {
 	if err := l.do(func() error { return l.turnOn(first) }); err != nil {
 		return err
 	}
+	l.openGate()
+	return nil
+}
+
+// openGate starts a new recording: Appends are accepted into it from now.
+func (l *Log) openGate() {
 	l.mu.Lock()
 	l.on = true
-	l.accepting.Store(!l.closed)
+	l.gen++
+	if !l.closed {
+		l.gate.Store(l.gen)
+	}
 	l.mu.Unlock()
-	return nil
 }
 
 // TurnOff closes the queues to new entries, has the writer write what they
@@ -219,7 +236,12 @@ func (l *Log) TurnOn(first Entry) error {
 // transaction. An entry is written if and only if it was accepted before the
 // queues closed. When that write fails the queued entries are discarded and
 // the error answered; the log is off either way, and the writer keeps a gap
-// counting them and last, to write when the file next takes a write.
+// counting them and last, to write when the file next takes a write, before
+// the next audit-on, or at Close. These are kept in memory only: a process
+// that ends before the file takes them loses them, and the next Start(false)
+// finds the file still recording on and writes audit-off by its own actor.
+// The write runs on the writer, so TurnOff waits for a store that is
+// stalled.
 func (l *Log) TurnOff(last Entry) error {
 	l.switchMu.Lock()
 	defer l.switchMu.Unlock()
@@ -229,7 +251,7 @@ func (l *Log) TurnOff(last Entry) error {
 		return nil
 	}
 	l.on = false
-	l.accepting.Store(false)
+	l.gate.Store(0)
 	l.mu.Unlock()
 	return l.do(func() error { return l.turnOff(last) })
 }
@@ -239,7 +261,8 @@ func (l *Log) TurnOff(last Entry) error {
 // its queue full, or the log paused, is dropped and counted for the next
 // audit-gap.
 func (l *Log) Append(e Entry) {
-	if !l.accepting.Load() {
+	gen := l.gate.Load()
+	if gen == 0 {
 		return
 	}
 	if e.At.IsZero() {
@@ -256,12 +279,17 @@ func (l *Log) Append(e Entry) {
 	if access {
 		size = entryBytes(&e)
 	}
+	if l.beforeLock != nil {
+		l.beforeLock()
+	}
 	if !l.mu.TryLock() {
 		l.waited.Add(1)
 		l.mu.Lock()
 	}
 	switch {
-	case !l.on || l.closed:
+	case !l.on || l.closed || gen != l.gen:
+		// The log was off when this entry happened, or it belongs to a
+		// recording that has ended: it is neither queued nor counted.
 	case l.paused:
 		l.pauseDrops++
 	case access && (len(l.acc)+l.accHeld >= AccessQueue || l.accBytes+l.accHeldB+size > AccessQueueBytes):
@@ -332,13 +360,16 @@ func (l *Log) Reader() (*Store, error) {
 }
 
 // Close writes both queues, stamps the heartbeat while the log is on, closes
-// the file and stops the writer. Appends after it are dropped.
+// the file and stops the writer. Appends after it are dropped. The final
+// write is tried once; when it fails, its entries are lost with a line in the
+// server log, and the next start's heartbeat gap covers the time. Close waits
+// for a store that is stalled.
 func (l *Log) Close() {
 	l.switchMu.Lock()
 	defer l.switchMu.Unlock()
 	l.mu.Lock()
 	l.closed = true
-	l.accepting.Store(false)
+	l.gate.Store(0)
 	l.mu.Unlock()
 	_ = l.send(command{fn: l.closeW, reply: make(chan error, 1), stop: true}) // closed already: nothing left to do
 }
@@ -632,12 +663,12 @@ func (l *Log) closeW() error {
 func (l *Log) take(acc bool) {
 	l.mu.Lock()
 	sec := l.sec
-	l.sec = nil
+	l.sec, l.spareSec = l.spareSec, nil
 	l.secHeld += len(sec)
 	var a []Entry
 	if acc {
 		a = l.acc
-		l.acc = nil
+		l.acc, l.spareAcc = l.spareAcc, nil
 		l.accHeld += len(a)
 		l.accHeldB += l.accBytes
 		l.accBytes = 0
@@ -646,7 +677,13 @@ func (l *Log) take(acc bool) {
 	l.full = drops{}
 	l.mu.Unlock()
 	l.heldSec = append(l.heldSec, sec...)
-	l.heldAcc = append(l.heldAcc, a...)
+	clear(sec)
+	l.spareSec = sec[:0]
+	if acc {
+		l.heldAcc = append(l.heldAcc, a...)
+		clear(a)
+		l.spareAcc = a[:0]
+	}
 	if full.n > 0 {
 		l.addGap(Gap{Dropped: full.n, From: full.from, To: full.to, Why: WhyQueueFull})
 	}

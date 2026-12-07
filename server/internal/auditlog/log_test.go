@@ -275,8 +275,16 @@ func TestTurnOffHasAnExactEdge(t *testing.T) {
 		t.Fatalf("before audit-off: %v, want %v", got, want)
 	}
 
-	// Appends racing TurnOff: none lands after audit-off.
+	// Appends racing TurnOff, and one made while the writer is inside the
+	// final write: none is kept after the edge, in the file or in memory.
 	mustDo(t, h.l.TurnOn(auditOn()))
+	inside := sec(-2)
+	inside.Actor = "inside"
+	var once sync.Once
+	appendInside := func() error {
+		once.Do(func() { h.l.Append(inside) })
+		return nil
+	}
 	start := make(chan struct{})
 	var wg sync.WaitGroup
 	for g := range 4 {
@@ -293,27 +301,105 @@ func TestTurnOffHasAnExactEdge(t *testing.T) {
 		})
 	}
 	close(start)
+	h.hook.Store(&appendInside)
 	mustDo(t, h.l.TurnOff(auditOff()))
+	h.hook.Store(nil)
 	wg.Wait()
+	empty := func(when string) {
+		t.Helper()
+		if s, a := queued(h.l); s+a != 0 {
+			t.Fatalf("%s: the queues hold %d and %d", when, s, a)
+		}
+	}
+	empty("after TurnOff")
 	late := sec(-1)
+	late.Actor = "late"
 	h.l.Append(late)
+	empty("after a late Append")
+	// A new recording writes nothing accepted before it.
+	mustDo(t, h.l.TurnOn(auditOn()))
 	h.l.flushNow()
 	h.l.Close()
 	es = readAll(t, dir)
-	last := es[len(es)-1]
-	if last.Action != ActAuditOff {
-		t.Fatalf("an entry after audit-off: %+v", last)
+	var ons []int
+	for i, e := range es {
+		if e.Action == ActAuditOn {
+			ons = append(ons, i)
+		}
 	}
-	on := slices.IndexFunc(es, func(e Entry) bool { return e.Action == ActAuditOn && e.Seq > es[0].Seq })
-	for _, e := range es[on+1 : len(es)-1] {
-		if e.Actor != "racer" && e.ActorKind != KindVisitor {
+	if len(ons) != 3 {
+		t.Fatalf("audit-on at %v", ons)
+	}
+	off := ons[2] - 1
+	if es[off].Action != ActAuditOff {
+		t.Fatalf("before the third audit-on: %+v", es[off])
+	}
+	for _, e := range es[ons[1]+1 : off] {
+		if e.Actor != "racer" {
 			t.Fatalf("between audit-on and audit-off: %+v", e)
 		}
 	}
+	for _, e := range es[ons[2]+1:] {
+		t.Fatalf("after the second audit-off and the next audit-on: %+v", e)
+	}
 	for _, e := range es {
-		if e.Target == "-1" {
-			t.Fatal("an Append after TurnOff returned was written")
+		if e.Actor == "inside" || e.Actor == "late" {
+			t.Fatalf("an entry made after the gate closed was written: %+v", e)
 		}
+	}
+}
+
+func TestAnAppendFromBeforeAnOffAndOnIsDropped(t *testing.T) {
+	dir := t.TempDir()
+	h := newHarness(t, dir, t0)
+	mustDo(t, h.l.Start(true, KindOperator))
+	reached := make(chan struct{})
+	release := make(chan struct{})
+	h.l.beforeLock = func() {
+		close(reached)
+		<-release
+	}
+	stale := sec(-3)
+	stale.Actor = "stale"
+	appended := make(chan struct{})
+	go func() {
+		h.l.Append(stale)
+		close(appended)
+	}()
+	<-reached
+	mustDo(t, h.l.TurnOff(auditOff()))
+	mustDo(t, h.l.TurnOn(auditOn()))
+	close(release)
+	<-appended
+	h.l.mu.Lock()
+	kept, counted := len(h.l.sec), h.l.full.n+h.l.pauseDrops
+	h.l.mu.Unlock()
+	if kept != 0 || counted != 0 {
+		t.Fatalf("an Append from the last recording: queued %d, counted %d", kept, counted)
+	}
+	h.l.Close()
+	if !slices.Equal(actions(readAll(t, dir)), []string{ActAuditOn, ActAuditOff, ActAuditOn}) {
+		t.Fatalf("wrote %v", actions(readAll(t, dir)))
+	}
+}
+
+func TestQueuesKeepTheirCapacity(t *testing.T) {
+	h := newHarness(t, t.TempDir(), t0)
+	mustDo(t, h.l.Start(true, KindOperator))
+	for range 3 {
+		for i := range 1000 {
+			h.l.Append(sec(i))
+			h.l.Append(acc(i))
+		}
+		h.l.flushNow()
+	}
+	h.l.Append(sec(0))
+	h.l.Append(acc(0))
+	h.l.mu.Lock()
+	cs, ca := cap(h.l.sec), cap(h.l.acc)
+	h.l.mu.Unlock()
+	if cs < 1000 || ca < 1000 {
+		t.Fatalf("after three bursts of 1,000 the queues hold capacity %d and %d", cs, ca)
 	}
 }
 
