@@ -178,6 +178,10 @@ cd servermanagement
 go run ./cmd/verify-program -archive <the download> <its .program.sig>
 ```
 
+A valid signature says HyperDrop released that program, not which release it is: take the
+`.program.sig` from the download page, beside the download it names, and compare the sum it
+prints with the one the tag's commit message records.
+
 ### What the build pins
 
 `servermanagement/build-program.sh OUTDIR [TARGET...]` is the build HyperDrop's release runs for
