@@ -508,3 +508,26 @@ func TestTimesOutsideTheNanosecondRange(t *testing.T) {
 		t.Fatalf("an entry from 2300 read back as %v", got)
 	}
 }
+
+// The count row moves with every append and prune, in the same transaction.
+func TestTheCountRowFollowsAppendAndPrune(t *testing.T) {
+	s, _ := openTemp(t)
+	if n, known, err := s.Count(); err != nil || !known || n != 0 {
+		t.Fatalf("a new file's count = %d, %v, %v", n, known, err)
+	}
+	base := time.Unix(1_800_000_000, 0).UTC()
+	var batch []Entry
+	for i := range 10 {
+		batch = append(batch, Entry{At: base.Add(time.Duration(i) * time.Hour), ActorKind: KindSystem, Action: ActSignIn})
+	}
+	appendAll(t, s, batch)
+	if n, _, _ := s.Count(); n != 10 {
+		t.Fatalf("after ten appends: %d", n)
+	}
+	if d, err := s.Prune(base.Add(6*time.Hour), 4); err != nil || d != 4 {
+		t.Fatalf("prune %d %v", d, err)
+	}
+	if n, _, _ := s.Count(); n != 6 {
+		t.Fatalf("after pruning four: %d", n)
+	}
+}

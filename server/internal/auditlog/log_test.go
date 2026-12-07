@@ -2,6 +2,7 @@ package auditlog
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1002,4 +1003,68 @@ func TestStatsFollowTheWriter(t *testing.T) {
 	}
 	mustDo(t, h.l.TurnOff(auditOff()))
 	want("turned off")
+}
+
+// The count Stats answers is a row of the file kept with every write and
+// prune, so the boot reads one row and never counts the file: a file whose
+// row says 12345 answers 12345 from the moment Start returns, on or off.
+func TestStartReadsTheCountAndCountsNothing(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		t.Run(fmt.Sprintf("on %v", on), func(t *testing.T) {
+			dir := t.TempDir()
+			s, err := Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mustDo(t, s.Append([]Entry{sec(1), sec(2), sec(3)}))
+			if n, known, err := s.Count(); err != nil || !known || n != 3 {
+				t.Fatalf("the store's own count = %d, %v, %v; want 3", n, known, err)
+			}
+			mustDo(t, s.SetState(keyRecording, "on"))
+			mustDo(t, s.SetState(keyEntries, "12345"))
+			mustDo(t, s.Close())
+			h := newHarness(t, dir, t0)
+			mustDo(t, h.l.Start(on, KindOperator))
+			n, _, ok := h.l.Stats()
+			want := int64(12345)
+			if !on {
+				want++ // the audit-off the settle wrote
+			}
+			if !ok || n != want {
+				t.Fatalf("Stats after Start = %d, want %d: Start counted the file", n, want)
+			}
+		})
+	}
+}
+
+// A file with no count row (made before the row was kept) is counted by the
+// writer in its first cycle, never at Start; until then Stats answers 0.
+func TestAFileWithoutItsCountIsCountedByTheWriter(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustDo(t, s.Append([]Entry{sec(1), sec(2)}))
+	if _, err := s.w.Exec(`DELETE FROM state WHERE key = ?`, keyEntries); err != nil {
+		t.Fatal(err)
+	}
+	mustDo(t, s.Close())
+	h := newHarness(t, dir, t0)
+	mustDo(t, h.l.Start(true, KindOperator))
+	if n, _, _ := h.l.Stats(); n != 0 {
+		t.Fatalf("Stats after Start = %d, want 0 until the writer counts", n)
+	}
+	h.l.flushNow()
+	if n, _, _ := h.l.Stats(); n != 3 {
+		t.Fatalf("Stats after the first cycle = %d, want 3", n)
+	}
+	if v := readState(t, dir, keyEntries); v != "3" {
+		t.Fatalf("the count row reads %q after the writer counted, want 3", v)
+	}
+	h.l.Append(sec(4))
+	h.l.flushNow()
+	if n, _, _ := h.l.Stats(); n != 4 || readState(t, dir, keyEntries) != "4" {
+		t.Fatalf("after a write Stats = %d and the row %q, want 4", n, readState(t, dir, keyEntries))
+	}
 }

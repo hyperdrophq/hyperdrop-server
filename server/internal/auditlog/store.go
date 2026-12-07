@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,6 +23,11 @@ const SchemaVersion = 1
 
 // QueryMax is the most entries one Query answers.
 const QueryMax = 500
+
+// keyEntries is the state row holding how many entries the file holds. A
+// new file gets it at 0, and every append and prune moves it in its own
+// transaction, so reading the count never reads the events.
+const keyEntries = "entries"
 
 const schema = `
 CREATE TABLE IF NOT EXISTS events (
@@ -193,6 +199,9 @@ func (s *Store) ensureSchema() error {
 	if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, SchemaVersion)); err != nil {
 		return err
 	}
+	if _, err := tx.Exec(setState, keyEntries, "0"); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -281,6 +290,9 @@ func (s *Store) appendState(batch []Entry, state map[string]string) error {
 		if seqs[i], err = res.LastInsertId(); err != nil {
 			return err
 		}
+	}
+	if err := addCount(tx, int64(len(batch))); err != nil {
+		return err
 	}
 	for k, v := range state {
 		if _, err := tx.Exec(setState, k, v); err != nil {
@@ -446,26 +458,74 @@ func (s *Store) Stats() (entries, bytes int64, err error) {
 	return entries, bytes, nil
 }
 
-// count answers how many entries the log holds.
-func (s *Store) count() (n int64, err error) {
-	err = s.r.QueryRow(`SELECT count(*) FROM events`).Scan(&n)
-	return n, err
+// addCount moves the count row by n inside tx; a file without the row is
+// left without it.
+func addCount(tx *sql.Tx, n int64) error {
+	if n == 0 {
+		return nil
+	}
+	_, err := tx.Exec(`UPDATE state SET value = CAST(value AS INTEGER) + ? WHERE key = ?`, n, keyEntries)
+	return err
+}
+
+// Count answers how many entries the log holds, from its count row: one
+// row read, whatever the file's size. known is false for a file without
+// the row, which CountAll counts.
+func (s *Store) Count() (n int64, known bool, err error) {
+	v, err := s.State(keyEntries)
+	if err != nil || v == "" {
+		return 0, false, err
+	}
+	n, err = strconv.ParseInt(v, 10, 64)
+	if err != nil {
+		return 0, false, nil
+	}
+	return n, true, nil
+}
+
+// CountAll counts every entry of the file and stores the answer as its
+// count row, in one write transaction, so no append lands between the two.
+// It reads the whole file: the writer runs it, never the boot.
+func (s *Store) CountAll() (n int64, err error) {
+	tx, err := s.w.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	if err := tx.QueryRow(`SELECT count(*) FROM events`).Scan(&n); err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(setState, keyEntries, strconv.FormatInt(n, 10)); err != nil {
+		return 0, err
+	}
+	return n, tx.Commit()
 }
 
 // Prune deletes at most batch of the entries older than olderThan and
 // answers how many it deleted; a caller repeats it until it answers fewer
-// than batch.
+// than batch. The count row moves in the same transaction.
 func (s *Store) Prune(olderThan time.Time, batch int) (deleted int, err error) {
 	if batch < 1 {
 		return 0, fmt.Errorf("prune batch %d", batch)
 	}
-	res, err := s.w.Exec(`DELETE FROM events WHERE seq IN (SELECT seq FROM events WHERE at < ? ORDER BY at LIMIT ?)`,
+	tx, err := s.w.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`DELETE FROM events WHERE seq IN (SELECT seq FROM events WHERE at < ? ORDER BY at LIMIT ?)`,
 		nanos(olderThan), batch)
 	if err != nil {
 		return 0, err
 	}
 	n, err := res.RowsAffected()
-	return int(n), err
+	if err != nil {
+		return 0, err
+	}
+	if err := addCount(tx, -n); err != nil {
+		return 0, err
+	}
+	return int(n), tx.Commit()
 }
 
 // State answers the store's own row for key, "" when there is none.

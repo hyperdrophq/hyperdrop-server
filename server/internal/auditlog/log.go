@@ -109,9 +109,9 @@ type Log struct {
 	beforeLock func()
 
 	// entries is the file's entry count as the writer knows it, and
-	// counted whether it knows one: set when the writer opens the file and
-	// again at the end of each prune pass, moved by every write and prune
-	// batch. Stats reads them.
+	// counted whether it knows one: read from the file's count row when the
+	// writer opens the file and again at the end of each prune pass, moved by
+	// every write and prune batch. Stats reads them.
 	entries atomic.Int64
 	counted atomic.Bool
 
@@ -137,6 +137,7 @@ type Log struct {
 	lastPrune time.Time
 	pruning   bool
 	pruneCut  time.Time
+	needCount bool // the file has no count row: the next cycle counts it
 	// spareSec and spareAcc are emptied queue buffers, swapped in for the
 	// queues at the next take, so a queue keeps its capacity across flushes
 	// and Append does not grow a new one while holding mu. The writer swaps
@@ -372,8 +373,9 @@ func (l *Log) State() string {
 // writer keeps, and the bytes and existence are read from the directory.
 // The count is 0 until the writer has opened the file, which it does at
 // Start, at the first turn on, and within its first cycle for a file that
-// exists while the log is off; an entry another process wrote into the file
-// is counted from the end of the next prune pass.
+// exists while the log is off; for a file without its count row it is 0
+// until the writer's next cycle has counted it. An entry another process
+// wrote into the file is counted from the end of the next prune pass.
 func (l *Log) Stats() (entries, bytes int64, exists bool) {
 	path := filepath.Join(l.o.Dir, FileName)
 	fi, err := os.Stat(path)
@@ -392,20 +394,38 @@ func (l *Log) Stats() (entries, bytes int64, exists bool) {
 	return entries, bytes, true
 }
 
-// adopt makes s the writer's store and counts its entries.
+// adopt makes s the writer's store and reads its count row.
 func (l *Log) adopt(s *Store) {
 	l.store = s
 	l.recount()
 }
 
-// recount reads the store's entry count; a count that cannot be read is
-// unknown until the next one.
+// recount reads the store's count row, one row whatever the file's size; a
+// file without it is counted at the writer's next cycle (countOwed), and a
+// count that cannot be read is unknown until the next read.
 func (l *Log) recount() {
-	n, err := l.store.count()
-	if err != nil {
+	n, known, err := l.store.Count()
+	if err != nil || !known {
 		l.counted.Store(false)
+		l.needCount = err == nil
 		return
 	}
+	l.entries.Store(n)
+	l.counted.Store(true)
+}
+
+// countOwed counts a file that has no count row and stores the row. It runs
+// on the writer, after the cycle's writes, so a boot never waits on it.
+func (l *Log) countOwed() {
+	if !l.needCount || l.store == nil {
+		return
+	}
+	n, err := l.store.CountAll()
+	if err != nil {
+		l.logf("audit log: counting %s: %v", FileName, err)
+		return
+	}
+	l.needCount = false
 	l.entries.Store(n)
 	l.counted.Store(true)
 }
@@ -496,6 +516,7 @@ func (l *Log) cycle(acc bool) {
 		l.writeOwed()
 	}
 	l.prune(now)
+	l.countOwed()
 }
 
 // write runs the test hook, then appends batch and stores state in one
