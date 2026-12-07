@@ -383,6 +383,43 @@ func TestAnAppendFromBeforeAnOffAndOnIsDropped(t *testing.T) {
 	}
 }
 
+func TestAnAppendInFlightAcrossTurnOffIsDropped(t *testing.T) {
+	dir := t.TempDir()
+	h := newHarness(t, dir, t0)
+	mustDo(t, h.l.Start(true, KindOperator))
+	reached := make(chan struct{})
+	release := make(chan struct{})
+	h.l.beforeLock = func() {
+		close(reached)
+		<-release
+	}
+	held := sec(-4)
+	held.Actor = "in-flight"
+	appended := make(chan struct{})
+	go func() {
+		h.l.Append(held)
+		close(appended)
+	}()
+	<-reached
+	mustDo(t, h.l.TurnOff(auditOff()))
+	close(release)
+	<-appended
+	h.l.beforeLock = nil
+	h.l.mu.Lock()
+	kept, counted := len(h.l.sec)+len(h.l.acc), h.l.full.n+h.l.pauseDrops
+	h.l.mu.Unlock()
+	if kept != 0 || counted != 0 {
+		t.Fatalf("an Append that reached the queue after TurnOff: queued %d, counted %d", kept, counted)
+	}
+	mustDo(t, h.l.TurnOn(auditOn()))
+	h.l.flushNow()
+	h.l.Close()
+	es := readAll(t, dir)
+	if !slices.Equal(actions(es), []string{ActAuditOn, ActAuditOff, ActAuditOn}) {
+		t.Fatalf("wrote %v %v", actions(es), targets(es))
+	}
+}
+
 func TestQueuesKeepTheirCapacity(t *testing.T) {
 	h := newHarness(t, t.TempDir(), t0)
 	mustDo(t, h.l.Start(true, KindOperator))

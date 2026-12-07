@@ -15,6 +15,10 @@ const (
 	SecurityQueue    = 4096    // entries of every group but access, waiting to be written
 	AccessQueue      = 8192    // access entries waiting to be written
 	AccessQueueBytes = 4 << 20 // their bytes, as entryBytes counts them
+	// The queues keep their capacity (two buffers each, an Entry being 256
+	// bytes) after a burst, also while the log is off: at most 6 MiB, and up
+	// to 3 MiB more while a failed flush is held. The access entries' text
+	// beside it is what AccessQueueBytes bounds.
 
 	SecurityFlush = time.Second     // how often the security queue is written
 	AccessFlush   = 5 * time.Second // how often the access queue is written
@@ -362,8 +366,10 @@ func (l *Log) Reader() (*Store, error) {
 // Close writes both queues, stamps the heartbeat while the log is on, closes
 // the file and stops the writer. Appends after it are dropped. The final
 // write is tried once; when it fails, its entries are lost with a line in the
-// server log, and the next start's heartbeat gap covers the time. Close waits
-// for a store that is stalled.
+// server log and the heartbeat is not stamped. The next Start(true) then
+// writes a gap from the last heartbeat only when it comes more than
+// HeartbeatStale after it; a quicker restart, such as an update's, writes no
+// gap for them. Close waits for a store that is stalled.
 func (l *Log) Close() {
 	l.switchMu.Lock()
 	defer l.switchMu.Unlock()
