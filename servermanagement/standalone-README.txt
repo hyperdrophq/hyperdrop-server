@@ -15,7 +15,7 @@ What is in this folder:
   THIRD-PARTY-NOTICES.txt  the licences of the third-party code built into it
 
 Server Management is open source, under the GNU Affero General Public
-License, version 3 (AGPL-3.0-only).
+License, version 3 only (AGPL-3.0-only).
 Source: https://github.com/hyperdrophq/hyperdrop-server
 This release's source is the tag server-management-v@VERSION@-@BUILD@, which
 that repository gets once this release's programs have been rebuilt from it

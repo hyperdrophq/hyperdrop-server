@@ -91,7 +91,7 @@ Server Management, with the Go 1.27.4 or newer that `servermanagement/go.mod` na
 ```sh
 cd hyperdrop-server/servermanagement
 go vet ./... && go test ./...
-./build-program.sh out linux-amd64     # or windows-amd64, linux-arm64; no argument builds all seven
+./build-program.sh out linux-amd64     # or windows-amd64, linux-arm64; no target builds all seven
 ./build-mac.sh                         # on a Mac with Xcode's command line tools: the app, for this Mac
 ```
 
