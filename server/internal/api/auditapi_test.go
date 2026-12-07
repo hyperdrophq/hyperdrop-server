@@ -364,7 +364,13 @@ func TestASecondExportWaits(t *testing.T) {
 	}
 	done := make(chan *httptest.ResponseRecorder)
 	go func() { done <- doReq(t, f.h, "GET", "/api/audit/export?format=csv", testToken, "") }()
-	<-entered
+	select {
+	case <-entered:
+	case rec := <-done:
+		t.Fatalf("the first export ended before it began exporting: %d %s", rec.Code, rec.Body)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first export did not begin within 10 s")
+	}
 	rec := doReq(t, f.h, "GET", "/api/audit/export?format=jsonl", testToken, "")
 	if rec.Code != http.StatusTooManyRequests || errCode(t, rec.Body.String()) != "audit-export-running" || rec.Header().Get("Retry-After") == "" {
 		t.Errorf("a second export while one runs = %d %s Retry-After %q, want 429 audit-export-running with Retry-After",
