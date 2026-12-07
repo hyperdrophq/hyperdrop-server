@@ -1789,7 +1789,7 @@ settings document never opens the file: `auditEntries` is the count the server k
 and prunes, and `auditBytes` the file's size on disk. A file that breaks while the log is on
 stops nothing: requests are served as before, and once the log has not been able to record for
 10 minutes the settings document answers `"auditState":"failing"` (`"paused"` while the volume
-is short of space). The operator's `hyperdrop-server audit-log on|off|status` stores the same
+is short of space); a restart inside such a stretch does not end it, the state staying until the log has written again. The operator's `hyperdrop-server audit-log on|off|status` stores the same
 switch on the box; the running server follows it within a minute, recording the change as the
 operator's.
 

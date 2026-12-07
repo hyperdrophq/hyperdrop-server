@@ -1167,3 +1167,21 @@ func TestTheGapFileWaitsForAWrite(t *testing.T) {
 		t.Fatalf("gap %+v", g)
 	}
 }
+
+func TestSettledOnlyOnceTheLogHasWritten(t *testing.T) {
+	dir := t.TempDir()
+	h := newHarness(t, dir, t0)
+	if !h.l.Settled() {
+		t.Fatal("a log that is off is settled")
+	}
+	h.fail.Store(true)
+	_ = h.l.Start(true, KindOperator)
+	if h.l.Settled() {
+		t.Fatal("a log that is on and has not written is settled")
+	}
+	h.fail.Store(false)
+	h.l.flushNow()
+	if !h.l.Settled() {
+		t.Fatal("a log that has written is not settled")
+	}
+}

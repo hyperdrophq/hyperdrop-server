@@ -129,6 +129,9 @@ type Log struct {
 	pausedSince  time.Time
 	failingSince time.Time
 
+	// recorded is set once a write has succeeded in this process.
+	recorded atomic.Bool
+
 	cmds   chan command
 	exited chan struct{}
 
@@ -397,6 +400,15 @@ func (l *Log) State() string {
 		return StatePaused
 	}
 	return ""
+}
+
+// Settled answers whether the log's silence can be believed: true while the
+// log is off, and once a write has succeeded since this process started. A
+// log that is on and has written nothing yet may be in the same trouble it
+// was in before a restart, which State, with its times held in memory, cannot
+// know.
+func (l *Log) Settled() bool {
+	return !l.On() || l.recorded.Load()
 }
 
 // Stats answers the file's entry count, its bytes on disk (the file and its
@@ -1052,6 +1064,7 @@ func (l *Log) wroteOK(now time.Time) {
 	if len(l.heldSec) > 0 || len(l.heldAcc) > 0 || len(l.gaps) > 0 {
 		return
 	}
+	l.recorded.Store(true)
 	l.stMu.Lock()
 	was := !l.failingSince.IsZero()
 	l.failingSince = time.Time{}

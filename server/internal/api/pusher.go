@@ -87,8 +87,10 @@ type pusher struct {
 	// auditState answers the audit log's auditlog.Log.State (pushaudit.go);
 	// nil = nothing to watch.
 	auditState func() string
-	revoked    func(owner string) ([]metadb.RevokedSource, error)
-	now        func() time.Time
+	// auditSettled answers auditlog.Log.Settled; nil = settled.
+	auditSettled func() bool
+	revoked      func(owner string) ([]metadb.RevokedSource, error)
+	now          func() time.Time
 	// setState, unseenOf, adminNames and tokenLive are the database calls
 	// whose failure changes what is sent; tests replace them to fail.
 	setState   func(owner, kind, value string) error

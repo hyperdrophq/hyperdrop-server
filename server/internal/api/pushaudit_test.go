@@ -89,3 +89,39 @@ func TestPushAuditSaysNothingWhileTheLogIsOff(t *testing.T) {
 		t.Fatalf("a log that is off pushed %d", len(sent))
 	}
 }
+
+func TestPushAuditIsNotToldAgainWhenARestartHidesTheStretch(t *testing.T) {
+	r, state := auditRig(t)
+	settled := false
+	r.hd.push.auditSettled = func() bool { return settled }
+	*state = auditnotice.Failing
+	if sent := r.pass(); len(sent) != 2 {
+		t.Fatalf("first stretch sent %d", len(sent))
+	}
+	// The server restarts: the log's own state is empty until it has been
+	// failing for FailingAfter again, and it has not recorded yet.
+	*state = ""
+	if got := r.hd.push.auditStateNow(); got != auditnotice.Failing {
+		t.Fatalf("state after the restart %q, want the told stretch", got)
+	}
+	if sent := r.pass(); len(sent) != 0 {
+		t.Fatalf("the restart pushed %d", len(sent))
+	}
+	*state = auditnotice.Failing
+	if sent := r.pass(); len(sent) != 0 {
+		t.Fatalf("the same stretch, failing again, pushed %d", len(sent))
+	}
+	// The log records, then fails again: a new stretch.
+	*state = ""
+	settled = true
+	if got := r.hd.push.auditStateNow(); got != "" {
+		t.Fatalf("state once settled %q", got)
+	}
+	if sent := r.pass(); len(sent) != 0 {
+		t.Fatalf("recovery pushed %d", len(sent))
+	}
+	*state = auditnotice.Failing
+	if sent := r.pass(); len(sent) != 2 {
+		t.Fatalf("a new stretch sent %d", len(sent))
+	}
+}

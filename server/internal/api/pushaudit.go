@@ -8,27 +8,54 @@ import (
 )
 
 // auditMemory is the push_state row of the audit-log notice: whether the
-// administrators were told about the stretch the log is in.
+// administrators were told about the stretch the log is in, and the state
+// they were told.
 type auditMemory struct {
-	Told bool `json:"told"`
+	Told  bool   `json:"told"`
+	State string `json:"state,omitempty"`
+}
+
+// auditStateNow answers the state the audit log is in for everything that
+// reports it: the log's own State, or, while that is empty only because the
+// log has not yet written since this process started, the state of the
+// stretch the administrators were told. The log keeps its start times in
+// memory, so after a restart during an outage it says nothing for
+// auditlog.FailingAfter; the stretch is the same one until the log has
+// recorded again.
+func (p *pusher) auditStateNow() string {
+	if p.auditState == nil {
+		return ""
+	}
+	if state := p.auditState(); state != "" {
+		return state
+	}
+	if p.auditSettled == nil || p.auditSettled() {
+		return ""
+	}
+	var mem auditMemory
+	if p.loadState(pushStateServer, pushStateAudit, &mem) && mem.Told {
+		return mem.State
+	}
+	return ""
 }
 
 // auditNoticePass tells every admin's devices, once per stretch, that the
 // audit log has stopped recording (pushKindAuditFailing); the words are
-// core/auditnotice's. p.auditState answers "" until the log has been paused
+// core/auditnotice's. auditStateNow answers "" until the log has been paused
 // or failing for auditlog.FailingAfter, and while the log is off, so the
 // notice follows that delay and a log that is off is never reported. The
 // stretch is recorded BEFORE anything is sent, after the admins are read,
 // and forgotten once the state clears, so a stretch that returns is told
-// again. A stretch that moves from paused to failing is the same stretch.
-// Like domainChangePass it never asks p.quiet: the computers post it from
-// status's auditNotice, so no computer's activity holds the push back. It
-// answers whether everything was recorded.
+// again; a restart inside a stretch does not clear it. A stretch that moves
+// from paused to failing is the same stretch. Like domainChangePass it never
+// asks p.quiet: the computers post it from status's auditNotice, so no
+// computer's activity holds the push back. It answers whether everything was
+// recorded.
 func (p *pusher) auditNoticePass(ctx context.Context) (complete bool) {
 	if p.auditState == nil {
 		return true
 	}
-	state := p.auditState()
+	state := p.auditStateNow()
 	var mem auditMemory
 	p.loadState(pushStateServer, pushStateAudit, &mem)
 	if state == "" {
@@ -46,7 +73,7 @@ func (p *pusher) auditNoticePass(ctx context.Context) (complete bool) {
 		p.logEvery("admins", "push: admins: %v", err)
 		return false
 	}
-	if !p.saveState(pushStateServer, pushStateAudit, auditMemory{Told: true}) {
+	if !p.saveState(pushStateServer, pushStateAudit, auditMemory{Told: true, State: state}) {
 		return false
 	}
 	for _, a := range admins {

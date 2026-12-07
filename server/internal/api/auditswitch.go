@@ -97,6 +97,9 @@ func (h *handler) auditSettings(out *serverSettingsOut) {
 	}
 	out.AuditLog = on
 	out.AuditState = h.auditLog.State()
+	if h.push != nil {
+		out.AuditState = h.push.auditStateNow()
+	}
 	out.AuditRetentionDays = AuditRetentionDays(h.db)
 	out.AuditEntries, out.AuditBytes = entries, bytes
 }
