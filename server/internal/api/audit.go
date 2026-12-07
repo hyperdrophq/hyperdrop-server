@@ -424,8 +424,10 @@ func (t *transferTable) admit(key [32]byte, now time.Time, window time.Duration,
 // fresh cookie with every request would write an entry per request.
 const auditVisitorsPerAddress = 16
 
-// auditVisitorGroups is the most addresses-at-a-share visitorCap counts;
-// past it the least recently seen is forgotten, and counts afresh.
+// auditVisitorGroups is the most addresses-at-a-share visitorCap counts. A
+// group is forgotten once its window passes; while every group is live, a
+// new address tells no cookie apart, so cycling through more addresses than
+// it holds cannot make it forget one that has spent its cookies.
 const auditVisitorGroups = 16_384
 
 // visitorCap counts the visitor cookies each address has been told apart by
@@ -434,7 +436,7 @@ const auditVisitorGroups = 16_384
 type visitorCap struct {
 	mu     sync.Mutex
 	groups map[[32]byte]*list.Element // of *visitorGroup
-	order  list.List                  // least recently seen first
+	order  list.List                  // least recently seen, so first to expire, first
 }
 
 type visitorGroup struct {
@@ -451,8 +453,10 @@ type visitorSeen struct {
 // admit reports whether token is told apart at group at now: it is when the
 // group has seen it within window, or has seen fewer than
 // auditVisitorsPerAddress other tokens within theirs. A token admitted is
-// remembered for window from now. It admits nothing, and remembers nothing,
-// unless on answers true, asked under the lock.
+// remembered for window from now. A group not yet counted is refused, and
+// not remembered, while auditVisitorGroups live groups fill the count. It
+// admits nothing, and remembers nothing, unless on answers true, asked
+// under the lock.
 func (c *visitorCap) admit(group, token [32]byte, now time.Time, window time.Duration, on func() bool) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -468,11 +472,14 @@ func (c *visitorCap) admit(group, token [32]byte, now time.Time, window time.Dur
 	} else {
 		for front := c.order.Front(); front != nil; front = c.order.Front() {
 			g := front.Value.(*visitorGroup)
-			if now.Before(g.until) && len(c.groups) < auditVisitorGroups {
+			if now.Before(g.until) {
 				break
 			}
 			c.order.Remove(front)
 			delete(c.groups, g.key)
+		}
+		if len(c.groups) >= auditVisitorGroups {
+			return false
 		}
 		el = c.order.PushBack(&visitorGroup{key: group})
 		c.groups[group] = el

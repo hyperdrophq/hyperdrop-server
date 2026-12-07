@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -117,10 +118,11 @@ const (
 
 // byteRouteReaders is every reader each bytes route admits or names, each
 // of which a row of accessRows drives: a ticket only where the route spends
-// one (/download), a named site grant only on /site, a web session only on
-// an /api route that takes one, and a grant cookie wherever the gate tries
-// one. A file link is refused while a share's links are off, so no grant
-// cookie reaches it.
+// one (/download), a named site grant only on /site, and a grant cookie
+// wherever the gate tries one. A file link is refused while a share's links
+// are off, so no grant cookie reaches it. Every /api bytes route names the
+// web session: its row reads through it where cookieRoutes classes the
+// route cookieJSON, and shows the refusal, with no entry, where it does not.
 var byteRouteReaders = map[string][]string{
 	routeView:     {asOwner, asBearer, asGrant, asVisitor},
 	routeDownload: {asOwner, asBearer, asTicket, asGrant, asVisitor},
@@ -133,7 +135,7 @@ var byteRouteReaders = map[string][]string{
 	routeShare:    {asOwner, asBearer, asGrant, asVisitor},
 	routeReceive:  {asVisitor},
 	routeText:     {asOwner, asBearer, asSession},
-	routeSource:   {asBearer},
+	routeSource:   {asBearer, asSession},
 }
 
 // The routes the rows drive.
@@ -812,6 +814,15 @@ var accessRows = []accessRow{
 		func(x *accessFix) []accessWant {
 			return []accessWant{aliceDid(auditlog.ViaToken, auditlog.ActFileDownloaded, x.ids["stored"], "a.txt")}
 		}},
+	{"alice's web session on a file in a server folder is refused", routeSource, asSession,
+		func(t *testing.T, x *accessFix) {
+			rec := x.req(t, "GET", "/api/sources/file?path=public-share/index.html", x.session, "")
+			wantStatus(t, "source", rec, http.StatusUnauthorized)
+			if !strings.Contains(rec.Body.String(), "web-session-refused") {
+				t.Fatalf("the source route answered a web session %s, want web-session-refused", rec.Body)
+			}
+		},
+		nil},
 	{"the owner downloads by a file link by bearer", routeFileDown, asOwner,
 		func(t *testing.T, x *accessFix) {
 			wantStatus(t, "file link download", x.get(t, "/f/"+x.keys["stored"]+"/download", testToken), 200)
@@ -1105,6 +1116,11 @@ func TestEveryPublicRouteIsClassifiedForTheAuditLog(t *testing.T) {
 		drivenAs[[2]string{row.Route, row.Reader}] = true
 		if !known[row.Reader] {
 			t.Errorf("row %q reads as %q, which is no reader tag", row.Name, row.Reader)
+		}
+	}
+	for key, class := range apiByteRoutes {
+		if class == "bytes" && !slices.Contains(byteRouteReaders[key], asSession) {
+			t.Errorf("%s answers file content, but byteRouteReaders does not name the web session for it", key)
 		}
 	}
 	for route, readers := range byteRouteReaders {

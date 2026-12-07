@@ -704,16 +704,32 @@ func TestTheTransferRuleBoundsTheVisitorsOfOneAddress(t *testing.T) {
 		t.Errorf("after the window, 100 cookies built %d entries, want %d", n, auditVisitorsPerAddress+1)
 	}
 
-	// The count is bounded: past auditVisitorGroups the least recent goes.
+	// The count is bounded at auditVisitorGroups addresses. Full of live
+	// ones, a new address's cookies are one reader at once, so cycling
+	// through more addresses than it holds tells no cookie apart.
 	x.clock.add(time.Hour)
-	r := httptest.NewRequest("GET", "/download/x/y", nil)
-	r.AddCookie(&http.Cookie{Name: visitorCookie, Value: visitorCookieN(1)})
-	for i := range auditVisitorGroups + 10 {
-		r.RemoteAddr = "10." + strconv.Itoa(i>>16) + "." + strconv.Itoa(i>>8&255) + "." + strconv.Itoa(i&255) + ":1"
+	addr := func(i int) string {
+		return "10." + strconv.Itoa(i>>16) + "." + strconv.Itoa(i>>8&255) + "." + strconv.Itoa(i&255) + ":1"
+	}
+	for i := range auditVisitorGroups {
+		r := httptest.NewRequest("GET", "/download/x/y", nil)
+		r.RemoteAddr = addr(i)
+		r.AddCookie(&http.Cookie{Name: visitorCookie, Value: visitorCookieN(10_000 + i)})
 		x.hd.auditTransfer(r, auditlog.ActFileDownloaded, x.v, x.f, visitor, nil)
+	}
+	if n := x.hd.auditVisitors.len(); n != auditVisitorGroups {
+		t.Fatalf("the visitor count holds %d addresses, want %d", n, auditVisitorGroups)
+	}
+	if n := x.send("11.0.0.1:1", visitorCookieN(90_000), "", visitor) + x.send("11.0.0.1:1", visitorCookieN(90_001), "", visitor); n != 1 {
+		t.Errorf("two fresh cookies from a new address in a full count built %d entries, want 1", n)
 	}
 	if n := x.hd.auditVisitors.len(); n > auditVisitorGroups {
 		t.Errorf("the visitor count holds %d addresses, more than %d", n, auditVisitorGroups)
+	}
+	// Once its addresses' windows pass, the count takes new ones again.
+	x.clock.add(auditTransferWindow + time.Second)
+	if n := x.send("11.0.0.2:1", visitorCookieN(90_002), "", visitor) + x.send("11.0.0.2:1", visitorCookieN(90_003), "", visitor); n != 2 {
+		t.Errorf("two fresh cookies after the window built %d entries, want 2", n)
 	}
 
 	// Off, it is emptied.
