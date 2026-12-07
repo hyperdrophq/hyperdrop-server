@@ -5,6 +5,8 @@ import (
 	"io"
 	"net/http"
 	"unicode/utf8"
+
+	"hyperdrop/server/internal/auditlog"
 )
 
 // A text share is one text file: the note the app or the CLI published. It
@@ -114,6 +116,9 @@ func (h *handler) shareText(w http.ResponseWriter, r *http.Request) {
 		writeErrorCode(w, http.StatusConflict, "text-not-utf8", "the text is not UTF-8")
 		return
 	}
+	// The answer is always the whole note, so the read is recorded here; the
+	// owner's records nothing.
+	h.auditTransfer(r, auditlog.ActFileViewed, v, &f, h.readerOf(r, v), nil)
 	writeJSON(w, http.StatusOK, struct {
 		Name string `json:"name"`
 		Text string `json:"text"`

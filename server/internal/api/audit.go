@@ -47,7 +47,15 @@ func (h *handler) audit(r *http.Request, action string, w auditWhat) {
 	if !h.auditLog.On() {
 		return
 	}
-	h.auditLog.Append(h.auditEntry(r, action, w))
+	h.appendAudit(h.auditEntry(r, action, w))
+}
+
+// appendAudit hands e to the log.
+func (h *handler) appendAudit(e auditlog.Entry) {
+	if h.auditAppended != nil {
+		h.auditAppended(e)
+	}
+	h.auditLog.Append(e)
 }
 
 // auditBy records action made by no request: the server itself
@@ -57,7 +65,7 @@ func (h *handler) auditBy(kind, action string, w auditWhat) {
 	if !h.auditLog.On() {
 		return
 	}
-	h.auditLog.Append(h.auditEntryBy(kind, action, w))
+	h.appendAudit(h.auditEntryBy(kind, action, w))
 }
 
 // auditEntry is the entry r's action makes: the actor (w.Actor, or the
@@ -209,10 +217,10 @@ func (h *handler) auditTransfer(r *http.Request, action string, v shareView, f *
 	if !h.auditLog.On() || who.Owner || who.Kind == "" {
 		return
 	}
-	if !h.auditTransfers.admit(h.transferKey(r, action, v, f, who), h.auditLog.Now(), h.auditLog.On) {
+	if !h.auditTransfers.admit(h.transferKey(r, action, v, f, who), h.auditLog.Now(), auditTransferWindow, h.auditLog.On) {
 		return
 	}
-	h.auditLog.Append(h.transferEntry(r, action, v, f, who, d))
+	h.appendAudit(h.transferEntry(r, action, v, f, who, d))
 }
 
 // transferWriter is w for an answer that serves f of v (nil f: the share's
@@ -349,8 +357,8 @@ func (h *handler) transferKey(r *http.Request, action string, v shareView, f *fi
 	return out
 }
 
-// transferTable remembers the transfers written within auditTransferWindow,
-// at most auditTransferKeys of them, oldest write first. Its zero value is
+// transferTable remembers the keys written within each one's window, at
+// most auditTransferKeys of them, oldest write first. Its zero value is
 // empty and ready.
 type transferTable struct {
 	mu    sync.Mutex
@@ -359,17 +367,18 @@ type transferTable struct {
 }
 
 type transferSeen struct {
-	key [32]byte
-	at  time.Time
+	key       [32]byte
+	at, until time.Time
 }
 
-// admit reports whether a transfer under key at now is written, and
-// remembers it when it is: not when the same key was written less than
-// auditTransferWindow before now. A full table forgets its oldest key. It
-// admits nothing, and remembers nothing, unless on answers true, asked under
-// the table's lock, so a transfer racing the log's turning off leaves no key
+// admit reports whether an entry under key at now is written, and remembers
+// it for window when it is: not when the same key was written at or before
+// now and its window has not passed. A full table forgets its oldest key,
+// and a write forgets the oldest keys whose window has passed. It admits
+// nothing, and remembers nothing, unless on answers true, asked under the
+// table's lock, so a write racing the log's turning off leaves no key
 // behind clear.
-func (t *transferTable) admit(key [32]byte, now time.Time, on func() bool) bool {
+func (t *transferTable) admit(key [32]byte, now time.Time, window time.Duration, on func() bool) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if !on() {
@@ -380,22 +389,22 @@ func (t *transferTable) admit(key [32]byte, now time.Time, on func() bool) bool 
 	}
 	if el, ok := t.keys[key]; ok {
 		s := el.Value.(*transferSeen)
-		if since := now.Sub(s.at); since >= 0 && since < auditTransferWindow {
+		if !now.Before(s.at) && now.Before(s.until) {
 			return false
 		}
-		s.at = now
+		s.at, s.until = now, now.Add(window)
 		t.order.MoveToBack(el)
 		return true
 	}
 	for el := t.order.Front(); el != nil; el = t.order.Front() {
 		s := el.Value.(*transferSeen)
-		if now.Sub(s.at) < auditTransferWindow && len(t.keys) < auditTransferKeys {
+		if now.Before(s.until) && len(t.keys) < auditTransferKeys {
 			break
 		}
 		t.order.Remove(el)
 		delete(t.keys, s.key)
 	}
-	t.keys[key] = t.order.PushBack(&transferSeen{key: key, at: now})
+	t.keys[key] = t.order.PushBack(&transferSeen{key: key, at: now, until: now.Add(window)})
 	return true
 }
 

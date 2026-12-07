@@ -184,6 +184,7 @@ func (h *handler) moveAuditLog(on bool, e auditlog.Entry) error {
 		log.Printf("audit log: turned off; its last entries were not written: %v", err)
 	}
 	h.auditTransfers.clear()
+	h.auditOnce.clear()
 	return nil
 }
 
@@ -218,6 +219,7 @@ func (h *handler) rereadAuditLog() {
 		case !on && h.auditLog.On():
 			err = h.auditLog.TurnOff(h.auditEntryBy(auditlog.KindOperator, auditlog.ActAuditOff, auditWhat{}))
 			h.auditTransfers.clear()
+			h.auditOnce.clear()
 		}
 	}
 	if err != nil {

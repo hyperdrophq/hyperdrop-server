@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/mimetype"
 	"hyperdrop/server/internal/shareid"
@@ -117,7 +118,7 @@ func (h *handler) enforceFileAccess(w http.ResponseWriter, r *http.Request, v sh
 	}
 	next := fileLinkNext(r.URL.Path, key)
 	if pw := r.URL.Query().Get("pw"); pw != "" {
-		unlocked, done, _ := h.guessSharePassword(w, r, v, pw)
+		unlocked, done, _ := h.guessSharePassword(w, r, v, pw, auditlog.ViaFileLink)
 		if done {
 			return shareView{}, false
 		}
@@ -213,14 +214,20 @@ func (h *handler) serveFileLink(w http.ResponseWriter, r *http.Request, download
 			h.recordVisit(v, h.visitorToken(r))
 		}
 	}
+	// A visitor is known by the file link, and its entry names the share
+	// and the file, never the key.
+	who := h.publicReader(r, v)
+	if who.Kind == auditlog.KindVisitor {
+		who.Via = auditlog.ViaFileLink
+	}
 	w, clearDeadline := withStallDeadlines(w)
 	defer clearDeadline()
 	if v.LiveShare {
-		h.serveLiveShareFile(w, r, v, f, inline)
+		h.serveLiveShareFile(w, r, v, f, inline, who)
 		return
 	}
 	// No page icon: its address would need a second key.
-	h.serveStoredFile(w, r, v, f, inline, nil, nil)
+	h.serveStoredFile(w, r, v, f, inline, nil, nil, access{action: fileAction(v, !download), who: who})
 }
 
 // applyFileLinkNoEmbed is applyNoEmbed for a file link: the same
@@ -276,7 +283,7 @@ func (h *handler) fileLinkUnlock(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, next, http.StatusSeeOther)
 		return
 	}
-	unlocked, done, left := h.guessSharePassword(w, r, v, r.PostFormValue("password"))
+	unlocked, done, left := h.guessSharePassword(w, r, v, r.PostFormValue("password"), auditlog.ViaFileLink)
 	if done {
 		return
 	}

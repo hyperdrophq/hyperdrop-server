@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/bytefmt"
 	"hyperdrop/server/internal/shareid"
 )
@@ -121,8 +122,13 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 	// the site redirect, the single-file redirect and the listing. The page
 	// mints the cookie and counts under it, so the payload request a redirect
 	// leads to is the same visitor. After the unfurler card and the waiting
-	// page, which are not reads of the share.
+	// page, which are not reads of the share. Every answer it counts is the
+	// share opened, recorded once per reader and minute; a HEAD sends no page
+	// and records none.
 	h.recordVisit(v, h.mintVisitor(w, r))
+	if r.Method != http.MethodHead {
+		h.auditTransfer(r, auditlog.ActShareOpened, v, nil, h.publicReader(r, v), nil)
+	}
 	// A media share IS a gallery: the link opens the pictures rather than the
 	// file list they are built from. ?files=1 is the listing's own address and
 	// the way back, the same escape hatch a site entry uses.

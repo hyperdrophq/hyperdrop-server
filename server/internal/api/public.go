@@ -436,10 +436,14 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 			h.recordVisit(v, h.visitorToken(r))
 		}
 	}
+	// Who reads, for the transfer the answer records: asked here, once the
+	// client credential has been resolved for the count above, so the log
+	// never spends a download ticket the route did not.
+	who := h.publicReader(r, v)
 	w, clearDeadline := withStallDeadlines(w)
 	defer clearDeadline()
 	if v.LiveShare {
-		h.serveLiveShareFile(w, r, v, f, inline)
+		h.serveLiveShareFile(w, r, v, f, inline, who)
 		return
 	}
 	var icons func() pageIcons
@@ -462,7 +466,7 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 			return ok
 		}
 	}
-	h.serveStoredFile(w, r, v, f, inline, icons, admit)
+	h.serveStoredFile(w, r, v, f, inline, icons, admit, access{action: fileAction(v, rt.inline), who: who})
 }
 
 // embedDests are the Sec-Fetch-Dest values of subresource loads: the ways a

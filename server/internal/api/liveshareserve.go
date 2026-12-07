@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/liveshare"
 	"hyperdrop/server/internal/mimetype"
 )
@@ -187,12 +188,15 @@ func writeLiveShareJobError(w http.ResponseWriter, r *http.Request, err error) {
 // job instead of from disk. Two differences follow from that: there is
 // never a negotiated content encoding (there is no stored representation to
 // compress, and http.ServeContent's Range handling needs a ReadSeeker a
-// pipe cannot be, so Range is parsed and applied here instead).
-func (h *handler) serveLiveShareFile(w http.ResponseWriter, r *http.Request, v shareView, f fileView, inline bool) {
+// pipe cannot be, so Range is parsed and applied here instead). The relay
+// records its transfer to who (live-relayed, transferWriter) once the
+// sharer's bytes start and the answer says it starts at the first byte.
+func (h *handler) serveLiveShareFile(w http.ResponseWriter, r *http.Request, v shareView, f fileView, inline bool, who reader) {
 	if !h.liveShareReg.Online(v.ID) {
 		liveShareOffline(w)
 		return
 	}
+	w = h.transferWriter(w, r, auditlog.ActLiveRelayed, v, &f, who, nil)
 	if inline && !mimetype.Viewable(f.Mime) {
 		inline = false
 	}

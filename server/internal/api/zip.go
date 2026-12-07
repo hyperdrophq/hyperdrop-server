@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/shareid"
@@ -267,7 +268,7 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 		if !owned && h.liveShareReg.Online(v.ID) {
 			h.recordVisit(v, h.visitorToken(r))
 		}
-		h.serveLiveShareZip(w, r, v, dir)
+		h.serveLiveShareZip(h.zipWriter(w, r, v, v.Files, dir), r, v, dir)
 		return
 	}
 	// Can't zip what hasn't arrived: the waiting page reloads into the real zip
@@ -331,6 +332,7 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Path < entries[j].Path })
 
+	w = h.zipWriter(w, r, v, entries, "")
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", dispositionHeader(false, name+".zip"))
 	if v.Linked() {
@@ -338,6 +340,27 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.serveStoredZip(w, r, v, dir, entries, listBytes)
+}
+
+// zipWriter is w for the archive of the files of v under dir ("" for all
+// of files): it records zip-downloaded, with how many files the archive
+// holds, when the archive's first byte is sent (transferWriter), and nothing
+// for a page that stands in for it, a refusal or a resume. With the log off
+// it is w.
+func (h *handler) zipWriter(w http.ResponseWriter, r *http.Request, v shareView, files []fileView, dir string) http.ResponseWriter {
+	if !h.auditLog.On() {
+		return w
+	}
+	n := len(files)
+	if dir != "" {
+		n = 0
+		for _, f := range files {
+			if strings.HasPrefix(f.Path, dir+"/") {
+				n++
+			}
+		}
+	}
+	return h.transferWriter(w, r, auditlog.ActZipDownloaded, v, nil, h.publicReader(r, v), auditlog.Zipped{Files: n})
 }
 
 // zipStream is the writer a stream's bytes go through, and the call that ends it.
