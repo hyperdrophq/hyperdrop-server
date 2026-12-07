@@ -1,6 +1,7 @@
 package auditlog
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -305,10 +306,24 @@ func (s *Store) Query(f Filter) (entries []Entry, nextBefore int64, err error) {
 	if limit < 1 || limit > QueryMax {
 		limit = QueryMax
 	}
-	var where []string
-	var args []any
+	entries, err = s.read(context.Background(), f, "DESC", limit+1)
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(entries) > limit {
+		entries = entries[:limit]
+		nextBefore = entries[limit-1].Seq
+	}
+	return entries, nextBefore, nil
+}
+
+// where answers f's conditions as a WHERE clause (empty for none) and its
+// arguments; none is true when f matches no entry, as a group this package
+// does not declare does. Limit is not a condition.
+func (f Filter) where() (clause string, args []any, none bool) {
+	var conds []string
 	add := func(cond string, a ...any) {
-		where = append(where, cond)
+		conds = append(conds, cond)
 		args = append(args, a...)
 	}
 	if f.Before > 0 {
@@ -334,14 +349,14 @@ func (s *Store) Query(f Filter) (entries []Entry, nextBefore int64, err error) {
 	if f.Group != "" {
 		acts := groupActions[f.Group]
 		if len(acts) == 0 {
-			return nil, 0, nil
+			return "", nil, true
 		}
 		marks := make([]string, len(acts))
 		for i, a := range acts {
 			marks[i] = "?"
 			args = append(args, a)
 		}
-		where = append(where, `action IN (`+strings.Join(marks, ",")+`)`)
+		conds = append(conds, `action IN (`+strings.Join(marks, ",")+`)`)
 	}
 	if !f.From.IsZero() {
 		add(`at >= ?`, nanos(f.From))
@@ -352,38 +367,45 @@ func (s *Store) Query(f Filter) (entries []Entry, nextBefore int64, err error) {
 	if f.Outside {
 		add(`outside = 1`)
 	}
-	q := `SELECT seq, at, actor_kind, actor, address, agent, visitor, via, action, result,
-		share_id, share_name, file_path, file_slug, target, detail_kind, detail FROM events`
-	if len(where) > 0 {
-		q += ` WHERE ` + strings.Join(where, ` AND `)
+	if len(conds) > 0 {
+		clause = ` WHERE ` + strings.Join(conds, ` AND `)
 	}
-	q += ` ORDER BY seq DESC LIMIT ?`
-	args = append(args, limit+1)
-	rows, err := s.r.Query(q, args...)
+	return clause, args, false
+}
+
+// read answers at most limit of the entries f selects, ordered by seq in
+// order ("ASC" or "DESC"). It reads every row before it returns, so no read
+// transaction outlives the call.
+func (s *Store) read(ctx context.Context, f Filter, order string, limit int) ([]Entry, error) {
+	clause, args, none := f.where()
+	if none {
+		return nil, nil
+	}
+	q := `SELECT seq, at, actor_kind, actor, address, agent, visitor, via, action, result,
+		share_id, share_name, file_path, file_slug, target, detail_kind, detail FROM events` +
+		clause + ` ORDER BY seq ` + order + ` LIMIT ?`
+	rows, err := s.r.QueryContext(ctx, q, append(args, limit)...)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	defer rows.Close()
+	var entries []Entry
 	for rows.Next() {
 		var e Entry
 		var at int64
 		var kind, detail string
 		if err := rows.Scan(&e.Seq, &at, &e.ActorKind, &e.Actor, &e.Address, &e.Agent, &e.Visitor, &e.Via,
 			&e.Action, &e.Result, &e.ShareID, &e.ShareName, &e.FilePath, &e.FileSlug, &e.Target, &kind, &detail); err != nil {
-			return nil, 0, err
+			return nil, err
 		}
 		e.At = time.Unix(0, at).UTC()
 		e.Detail = readDetail(kind, detail)
 		entries = append(entries, e)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, 0, err
+		return nil, err
 	}
-	if len(entries) > limit {
-		entries = entries[:limit]
-		nextBefore = entries[limit-1].Seq
-	}
-	return entries, nextBefore, nil
+	return entries, nil
 }
 
 // readDetail answers the stored detail as its struct, or as an Unknown

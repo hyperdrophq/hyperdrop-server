@@ -253,24 +253,25 @@ func detailLinks(d Detail) bool {
 }
 
 // Entry is one thing that happened. Names are copies as they were then, since
-// the share, file or account may be gone when the entry is read.
+// the share, file or account may be gone when the entry is read. Its JSON
+// carries every field, in this order, under these keys; a nil Detail is null.
 type Entry struct {
-	Seq       int64     // the entry's number, increasing; assigned by Append
-	At        time.Time // when; Append stamps the current time on a zero At
-	ActorKind string    // one of the Kind constants
-	Actor     string    // the account name for KindUser; empty otherwise
-	Address   string    // the request's IP address; empty for KindSystem
-	Agent     string    // the User-Agent or X-HyperDrop-Client, through CleanAgent
-	Visitor   string    // a public request's visitor hash prefix
-	Via       string    // one of the Via constants, or ""
-	Action    string    // one of the Act constants
-	Result    string    // "ok", or a refusal's code; "" is stored as "ok"
-	ShareID   string
-	ShareName string
-	FilePath  string
-	FileSlug  string
-	Target    string // the other account, group, device or login the action was about
-	Detail    Detail // nil: none
+	Seq       int64     `json:"seq"`       // the entry's number, increasing; assigned by Append
+	At        time.Time `json:"at"`        // when; Append stamps the current time on a zero At
+	ActorKind string    `json:"actorKind"` // one of the Kind constants
+	Actor     string    `json:"actor"`     // the account name for KindUser; empty otherwise
+	Address   string    `json:"address"`   // the request's IP address; empty for KindSystem
+	Agent     string    `json:"agent"`     // the User-Agent or X-HyperDrop-Client, through CleanAgent
+	Visitor   string    `json:"visitor"`   // a public request's visitor hash prefix
+	Via       string    `json:"via"`       // one of the Via constants, or ""
+	Action    string    `json:"action"`    // one of the Act constants
+	Result    string    `json:"result"`    // "ok", or a refusal's code; "" is stored as "ok"
+	ShareID   string    `json:"shareId"`
+	ShareName string    `json:"shareName"`
+	FilePath  string    `json:"filePath"`
+	FileSlug  string    `json:"fileSlug"`
+	Target    string    `json:"target"` // the other account, group, device or login the action was about
+	Detail    Detail    `json:"detail"` // nil: none
 }
 
 // CleanAgent answers s, a User-Agent an outsider chose, as an entry keeps it:
