@@ -28,6 +28,10 @@ const (
 
 	SecurityFlush = time.Second     // how often the security queue is written
 	AccessFlush   = 5 * time.Second // how often the access queue is written
+	// AccessWake is the access queue's fill, in entries (and half of
+	// AccessQueueBytes in bytes), at which the writer is woken to write it
+	// before the next AccessFlush.
+	AccessWake = AccessQueue / 2
 
 	Heartbeat      = time.Minute     // how often a recording log stamps its heartbeat
 	HeartbeatStale = 2 * time.Minute // a heartbeat older than this at start is a gap
@@ -90,14 +94,20 @@ type Options struct {
 
 // Log is the audit log's writer. Append puts an entry on one of two bounded
 // queues in memory and returns; one goroutine owns the file, and writes the
-// queues every SecurityFlush and AccessFlush. Entries lost to a full queue,
+// queues every SecurityFlush and AccessFlush, and the access queue as soon as
+// it is half full. Entries lost to a full queue,
 // a pause or a failed TurnOff are written as audit-gap entries, and a
 // heartbeat row records when the log was last recording.
 type Log struct {
 	o      Options
 	now    func() time.Time
 	manual bool // the writer runs only when asked (tests)
-	began  sync.Once
+	// wakeManual (tests) lets a manual writer answer the wake, with no tickers.
+	wakeManual bool
+	// wake asks the writer to write the access queue now. It holds at most
+	// one pending request, and Append sends on it without waiting.
+	wake  chan struct{}
+	began sync.Once
 
 	// switchMu serializes Start, TurnOn, TurnOff and Close.
 	switchMu sync.Mutex
@@ -209,7 +219,7 @@ func newLog(o Options, manual bool) *Log {
 }
 
 func build(o Options, manual bool) *Log {
-	l := &Log{o: o, now: o.Now, manual: manual, cmds: make(chan command), exited: make(chan struct{})}
+	l := &Log{o: o, now: o.Now, manual: manual, cmds: make(chan command), wake: make(chan struct{}, 1), exited: make(chan struct{})}
 	if l.now == nil {
 		l.now = time.Now
 	}
@@ -328,6 +338,7 @@ func (l *Log) Append(e Entry) {
 		e.Detail = nil
 	}
 	access := Access(e.Action)
+	wake := false
 	size := entryBytes(&e)
 	if l.beforeLock != nil {
 		l.beforeLock()
@@ -347,6 +358,7 @@ func (l *Log) Append(e Entry) {
 	case access:
 		l.acc = append(l.acc, e)
 		l.accBytes += size
+		wake = len(l.acc) >= AccessWake || l.accBytes >= AccessQueueBytes/2
 	case len(l.sec)+l.secHeld >= SecurityQueue || l.secBytes+l.secHeldB+size > SecurityQueueBytes:
 		l.full.add(e.At)
 	default:
@@ -354,6 +366,12 @@ func (l *Log) Append(e Entry) {
 		l.secBytes += size
 	}
 	l.mu.Unlock()
+	if wake {
+		select {
+		case l.wake <- struct{}{}:
+		default: // a wake is already pending
+		}
+	}
 }
 
 // entryBytes is what e costs its queue: the struct and its text, a detail's
@@ -549,6 +567,10 @@ func (l *Log) send(c command) error {
 func (l *Log) run() {
 	defer close(l.exited)
 	var secC, accC <-chan time.Time
+	var wakeC <-chan struct{}
+	if !l.manual || l.wakeManual {
+		wakeC = l.wake
+	}
 	if !l.manual {
 		st := time.NewTicker(SecurityFlush)
 		defer st.Stop()
@@ -566,6 +588,8 @@ func (l *Log) run() {
 		case <-secC:
 			l.cycle(false)
 		case <-accC:
+			l.cycle(true)
+		case <-wakeC:
 			l.cycle(true)
 		}
 	}

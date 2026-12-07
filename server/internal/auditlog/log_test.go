@@ -1305,3 +1305,119 @@ func TestAnUnreadableGapFileIsWrittenEveryTime(t *testing.T) {
 		t.Fatalf("%d gaps written for two unreadable gap files, want 2", gaps)
 	}
 }
+
+// wakeHarness is a Log whose writer has no tickers and answers only the
+// access queue's wake, so what reaches the file within the test got there
+// because the queue filled.
+func wakeHarness(t *testing.T) (*Log, string) {
+	t.Helper()
+	dir := t.TempDir()
+	l := build(Options{Dir: dir, Logf: t.Logf}, true)
+	l.wakeManual = true
+	l.begin()
+	t.Cleanup(l.Close)
+	mustDo(t, l.Start(true, KindOperator))
+	return l, dir
+}
+
+func TestAccessQueueIsWrittenWhenHalfFull(t *testing.T) {
+	l, dir := wakeHarness(t)
+	const total = 3 * AccessQueue
+	for i := range total {
+		l.Append(acc(i))
+		if i%1024 == 1023 {
+			// Pace the producer below the store's rate: wait for the
+			// writer to take what the wake asked it to write.
+			deadline := time.Now().Add(10 * time.Second)
+			for {
+				l.mu.Lock()
+				queued := len(l.acc) + l.accHeld
+				l.mu.Unlock()
+				if queued < AccessWake || time.Now().After(deadline) {
+					break
+				}
+				time.Sleep(time.Millisecond)
+			}
+		}
+	}
+	l.mu.Lock()
+	dropped := l.full.n
+	l.mu.Unlock()
+	if dropped != 0 {
+		t.Fatalf("%d entries dropped", dropped)
+	}
+	// Everything but the part below the wake mark is in the file with no
+	// flush asked for.
+	l.mu.Lock()
+	held := len(l.acc) + l.accHeld
+	l.mu.Unlock()
+	if held >= AccessWake+1024 {
+		t.Fatalf("%d entries still queued", held)
+	}
+	l.FlushNow()
+	n := 0
+	for _, e := range readAll(t, dir) {
+		if e.Action == ActAuditGap {
+			t.Fatalf("an audit-gap was written: %+v", e)
+		}
+		if e.Action == ActFileViewed {
+			n++
+		}
+	}
+	if n != total {
+		t.Fatalf("%d of %d entries written", n, total)
+	}
+}
+
+func TestAccessQueueStaysBoundedAboveTheStoresRate(t *testing.T) {
+	l, dir := wakeHarness(t)
+	release := make(chan struct{})
+	l.writeHook = nil
+	// The store stalls: the writer is woken, takes the half, and cannot
+	// finish writing it while the producer goes on.
+	var once sync.Once
+	stalled := make(chan struct{})
+	if err := l.do(func() error {
+		l.writeHook = func() error {
+			once.Do(func() { close(stalled) })
+			<-release
+			return nil
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const total = 3 * AccessQueue
+	for i := range total {
+		l.Append(acc(i))
+		if i == AccessWake {
+			<-stalled
+		}
+	}
+	l.mu.Lock()
+	queued, dropped := len(l.acc)+l.accHeld, l.full.n
+	l.mu.Unlock()
+	if queued > AccessQueue {
+		t.Fatalf("%d entries queued, bound %d", queued, AccessQueue)
+	}
+	if dropped != total-queued {
+		t.Fatalf("%d dropped, %d queued of %d", dropped, queued, total)
+	}
+	close(release)
+	l.FlushNow()
+	gaps, n := 0, 0
+	for _, e := range readAll(t, dir) {
+		switch e.Action {
+		case ActAuditGap:
+			gaps++
+			if g := gapOf(t, e); g.Why != WhyQueueFull || g.Dropped != dropped {
+				t.Fatalf("gap %+v", g)
+			}
+		case ActFileViewed:
+			n++
+		}
+	}
+	if gaps != 1 || n != queued {
+		t.Fatalf("%d gaps, %d entries written, %d queued", gaps, n, queued)
+	}
+}
