@@ -303,6 +303,7 @@ func TestAuthenticatedRoutesSeeEveryGate(t *testing.T) {
 		"GET /api/web/session",          // h.webAuth
 		"GET /api/ddns/available",       // h.admin around h.ddnsOnly
 		"POST /api/web/session/elevate", // h.webAuth
+		"GET /api/audit/export",         // h.adminOrTicket
 	} {
 		if !seen[key] {
 			t.Errorf("authenticatedRoutes misses %q", key)

@@ -199,7 +199,7 @@ is judged by its bearer token alone.
 
 A web session takes only the routes that answer JSON a browser may hold. A route that answers file
 bytes or other non-JSON content on the app origin (`GET /api/sources/file`, the owner's poster and
-tile reads, `GET /api/admin/log`), and a route that mints or answers a bearer token or exists for
+tile reads, `GET /api/admin/log`, `GET /api/audit/export`), and a route that mints or answers a bearer token or exists for
 installed apps alone (the device links, a phone's claim, approval and denial of a browser's
 sign-in, push registration, console activity, `DELETE
 /api/auth/token`, `POST /api/server/update`, `PUT /api/server/web`, the Live Share routes, `GET /api/local-addresses`),
@@ -1792,6 +1792,25 @@ is short of space). The operator's `hyperdrop-server audit-log on|off|status` st
 switch on the box; the running server follows it within a minute, recording the change as the
 operator's.
 
+### Reading and exporting the audit log
+
+Administrators only, and a web session reads only while elevated (`POST /api/web/session/elevate`),
+even on these `GET`s, since the answers hold visitors' addresses and every account's activity: an
+unelevated session is refused `403 web-elevation-required`. A device token reads with the bearer
+alone. Both read the file whether or not the log is on: with no file they answer no entries, and
+with the log off they still answer the entries it kept.
+
+An entry is `{"seq","at","actorKind","actor","address","agent","visitor","via","action","result","shareId","shareName","filePath","fileSlug","target","detail"}`.
+`seq` increases with each entry. `at` is a string, RFC 3339 in UTC with its nanoseconds (trailing
+zeros dropped, `2026-11-01T06:00:00.123456789Z`), written the same in the list, the CSV and the
+JSON Lines. `detail` is an object whose shape follows the action, or `null`.
+
+| Call | Behaviour |
+|---|---|
+| `GET /api/audit?before=&limit=&actor=&address=&share=&action=&kind=&from=&to=&outside=1` | → `{"entries":[…],"nextBefore":seq}`, newest first, `Cache-Control: no-store`. `limit` is 1 to 500 (100 when absent); `before` answers the entries below that seq, and `nextBefore` is the `before` that reads the next page, absent on the last. The filters combine with AND: `actor` an account name and `address` an IP address, each exactly; `share` a share's id exactly or any part of its name, case ignored for ASCII; `action` an action word; `kind` one of `security`, `admin`, `directory`, `share` or `access`; `from` (at or after) and `to` (before), RFC 3339 times; `outside=1` what was sent outside: a share's links going on (`share-created` with its links on, `links-on`, `file-link-minted`) and every access entry a visitor made. A parameter given twice, one the route does not take, or a value out of range → `400 bad-request`. |
+| `POST /api/audit/export-ticket` `{"format":"csv"\|"jsonl","after","actor","address","share","action","kind","from","to","outside":bool}` | The web client's way to an export, which the browser downloads without the session. → `{"url":"/api/audit/export?t=<ticket>"}`, `Cache-Control: no-store`. The ticket is 32 random bytes, kept in memory only (a restart forgets it), spent by one export, valid for 2 minutes, and bound to the account, the session or device token that asked for it, the filter and the format. `format` is required; `after` is a seq, 0 or more; the rest are the list's filters. A value out of range → `400 invalid`; an unknown field → `400`. An account holds at most 8 live export tickets and the server 256 → `429 too-many-tickets`, `Retry-After: 5`. |
+| `GET /api/audit/export?format=csv\|jsonl&after=&…` | The entries, oldest first, as a streamed download: `Content-Disposition: attachment; filename="audit-log-<date>.<csv or jsonl>"`, `Cache-Control: no-store`, `text/csv; charset=utf-8` or `application/jsonl; charset=utf-8`. Without `t` it takes an administrator's device token, `format` (required), `after` (answers the entries above that seq) and the list's filters, refused as the list refuses them; the web session is never accepted here (`401 web-session-refused`). With `t=<ticket>` the ticket alone decides the account, the filter and the format, and no other parameter is taken (`400 bad-request`); it is refused `404 not-found` once spent, after its 2 minutes, after a restart, once the session or token that asked for it has ended, or once its account is no longer an administrator or owes a second factor. CSV is a header row of the entry's keys, then one row per entry with `detail` as compact JSON; a cell beginning with `=`, `+`, `-`, `@`, a tab or a carriage return is prefixed with `'`, so a spreadsheet reads it as text. JSON Lines is one entry per line, then the trailer `{"last":seq}`: the last seq written, or `after` when none was, from which a script continues with `after`. With the log on, each export is recorded as `audit-exported` with its filter and format. One export runs at a time on a server: another while it runs → `429 audit-export-running` with `Retry-After: 10`, and a ticket presented then stays unspent. An export that fails after its first byte ends the connection without completing the response, so a cut file never arrives as a whole one; one that fails before it → `503 audit-log-unavailable`. A reader that takes nothing for 60 seconds is cut off. |
+
 ### The web client
 
 The server serves the web client, a separate product, at `/app` on the app origin: a signed
@@ -2256,13 +2275,14 @@ same store condition answers with the same status and code on every route that m
 |---|---|---|
 | `account-disabled` | 403 | The account is suspended or past its expiry. The one `403` a client should treat as permanent for that account. |
 | `arch-mismatch` | 400 | `POST /api/server/update`: the build is for another architecture. |
+| `audit-export-running` | 429 | `GET /api/audit/export` while another export of the audit log runs; `Retry-After: 10`. |
 | `audit-log-off` | 409 | `PATCH /api/server/settings`: `auditRetentionDays` while the audit log is off and has no file, so there is nothing for it to keep. |
-| `audit-log-unavailable` | 503 | `PATCH /api/server/settings`: the audit log's file could not be created or written when `auditLog` turned it on (the switch stays off), or did not answer within 10 seconds (the switch has moved, and the log follows once the file answers or at the next start). Read the settings again to tell which. |
+| `audit-log-unavailable` | 503 | `PATCH /api/server/settings`: the audit log's file could not be created or written when `auditLog` turned it on (the switch stays off), or did not answer within 10 seconds (the switch has moved, and the log follows once the file answers or at the next start). Read the settings again to tell which. Also a read of the audit log (`GET /api/audit`, `GET /api/audit/export`) when its file cannot be read. |
 | `backup-failed` | 500 | `POST /api/server/update`: the database backup taken before an update failed; nothing was staged. |
 | `bad-body` | 400 | An upload body that arrived whole and does not decode: a corrupt `zstd` stream, one that ends inside a frame, or a batch's tar stream that ends inside an entry. |
 | `bad-credentials` | 401 | Sign-in: wrong username or password (one answer for both). |
 | `bad-name` | 400 | A username outside 3-32 of `a-z 0-9 . _ -`. |
-| `bad-request` | 400 | `GET /api/admin/log` or `GET /api/downloads` parameters out of range, or an app's [company sign-in](#signing-an-app-in-with-a-company-login) naming a `return` that is missing or does not hold. |
+| `bad-request` | 400 | `GET /api/admin/log`, `GET /api/downloads`, `GET /api/audit` or `GET /api/audit/export` parameters out of range, given twice or not taken by the route, or an app's [company sign-in](#signing-an-app-in-with-a-company-login) naming a `return` that is missing or does not hold. |
 | `bad-role` | 400 | A role other than `admin` or `user`. |
 | `bad-signature` | 400 | `POST /api/server/update`: the signature is not base64 or does not verify for this binary, architecture and version. |
 | `bad-source` | 400 | A linked-share path that is malformed or hidden, two sources with one name, `source` and `sources` together, or a folder where a file is wanted. |
@@ -2291,7 +2311,7 @@ same store condition answers with the same status and code on every route that m
 | `group-exists` | 409 | `POST /api/groups` or `PATCH /api/groups/{id}` with a name another group holds, ignoring case (`Everyone` is always held). |
 | `identity-taken` | 409 | The company login's person is already bound to another account, or the account to another person at that login: "That <login> account is already connected to another HyperDrop account." Arrives on the account page as `?login=identity-taken`. |
 | `into-itself` | 400 | A move into the moved folder itself. |
-| `invalid` | 400 | `PUT /api/me/push` or `PATCH /api/server/settings`: a field is malformed (the message names it). A company login's details the provider refuses, or pasted details that reach another workspace than when pasted. A non-administrator's connect without `dropPassword:true`; a link without a `provider` or `subject`. `GET /api/me/presence`: no `at`, more than 32, or one that is not a time. The confirm page of an [app's company sign-in](#signing-an-app-in-with-a-company-login): no `approve`, or a typed-code request's yes without its code or with another (the message says which). The people routes: a grantee's `kind` other than `user` or `group`, an add of no entries or more than 50, a body field the route does not name, a picker search over 64 characters, a history `limit` outside 1-100 or a `before` that is not a page's `next` ([§ Sharing with people](#sharing-with-people)). |
+| `invalid` | 400 | `PUT /api/me/push`, `PATCH /api/server/settings` or `POST /api/audit/export-ticket`: a field is malformed (the message names it). A company login's details the provider refuses, or pasted details that reach another workspace than when pasted. A non-administrator's connect without `dropPassword:true`; a link without a `provider` or `subject`. `GET /api/me/presence`: no `at`, more than 32, or one that is not a time. The confirm page of an [app's company sign-in](#signing-an-app-in-with-a-company-login): no `approve`, or a typed-code request's yes without its code or with another (the message says which). The people routes: a grantee's `kind` other than `user` or `group`, an add of no entries or more than 50, a body field the route does not name, a picker search over 64 characters, a history `limit` outside 1-100 or a `before` that is not a page's `next` ([§ Sharing with people](#sharing-with-people)). |
 | `invite-invalid` | 404 | An invite that is unknown, spent or expired. |
 | `invite-needs-code` | 403 | An invite for an account with a second factor: sign in with the password and a code. |
 | `last-admin` | 409 | The change would leave the server without an active, or a never-expiring, administrator. |
@@ -2315,7 +2335,7 @@ same store condition answers with the same status and code on every route that m
 | `not-a-source` | 400 | A `linked` edit names a source the share does not have. |
 | `not-allowed` | 403 | A share the caller views through a grant without the right the route names, a route only its owner may call included ([§ Who may call a share route](#who-may-call-a-share-route)). `409` for a grant asked on a Receive Inbox; for `POST /api/shares/{id}/owner` on a share that shows a server folder the new owner may not use or, for a caller who is no administrator, one taken away from them; and for a change of the members of a group that follows a company login's user group (`PUT` or `DELETE /api/groups/{id}/members/{name}`, or `groups` on `POST /api/users` and `PATCH /api/users/{name}`), or such a group named as a default group; the hand edit's message names the login: "This group follows a user group in <label>; change its members there.". Each 409 names its reason in its message. |
 | `not-empty` | 409 | Deleting a folder that still holds files. |
-| `not-found` | 404 | The share (or the file, folder, token, tile or poster the route names) does not exist for this account. To a client mid-upload, the share was deleted or expired meanwhile. An unknown company login, or an unlink of an account not bound at the login. A grant a change or removal names that does not exist or whose person or group the caller does not see, one answer for both ([§ Sharing with people](#sharing-with-people)). |
+| `not-found` | 404 | The share (or the file, folder, token, tile or poster the route names) does not exist for this account. An audit export ticket that is spent, expired or no longer honoured. To a client mid-upload, the share was deleted or expired meanwhile. An unknown company login, or an unlink of an account not bound at the login. A grant a change or removal names that does not exist or whose person or group the caller does not see, one answer for both ([§ Sharing with people](#sharing-with-people)). |
 | `not-gallery-playable` | 400 | `media:true` on a share holding a file browsers cannot play. |
 | `not-text-share` | 409 | `GET /api/shares/{id}/text` on a share that is not a text share. |
 | `other-person` | 409 | A company login's test sign-in (`POST /api/login-providers/{id}/test`) signed in as another person than the one the administrator's account is bound to at that login; the pending credentials stay pending. Arrives on the logins page as `?login=other-person`. |
@@ -2364,7 +2384,7 @@ same store condition answers with the same status and code on every route that m
 | `too-many-devices` | 409 | A computer's sign-in by phone, or an app's company sign-in, for an account signed in on as many devices as it may be; no device is signed out to make room. |
 | `too-many-folders` | 400 | A share already holds 1,000 folder records. |
 | `too-many-live-shares` | 429 | The account already runs 3 live shares. |
-| `too-many-tickets` | 429 | `POST /api/shares/{id}/download-ticket`: the account holds 64 live download tickets, or the server 4,096; `Retry-After: 5`. |
+| `too-many-tickets` | 429 | `POST /api/shares/{id}/download-ticket`: the account holds 64 live download tickets, or the server 4,096; `POST /api/audit/export-ticket`: the account holds 8 live export tickets, or the server 256; `Retry-After: 5`. |
 | `too-many-watchers` | 429 | Too many parked watch requests for the account or the server; `Retry-After: 5`. |
 | `totp-already-on` | 409 | Starting an enrolment while a second factor is confirmed. |
 | `totp-invalid` | 401 | A wrong, replayed or unknown code. |
@@ -2385,7 +2405,7 @@ same store condition answers with the same status and code on every route that m
 | `user-not-found` | 404 | No such account. |
 | `web-bundle-invalid` | 400 | `PUT /api/server/web`: the signature does not verify for the version, build and contract named, a parameter is malformed, or the archive is not a web bundle. |
 | `web-bundle-outside-window` | 409 | `PUT /api/server/web`: the bundle speaks a contract this server does not serve. |
-| `web-elevation-required` | 403 | An admin write from a web session that is not elevated: `POST /api/web/session/elevate`, then send it again. |
+| `web-elevation-required` | 403 | An admin write, or a read of the audit log, from a web session that is not elevated: `POST /api/web/session/elevate`, then send it again. |
 | `web-off` | 403 | The web client is turned off on this server. |
 | `web-session-only` | 400 | A web session route called with a bearer token. |
 | `web-session-refused` | 403, 401 | A web sign-in or phone sign-in request from another host or origin, or without the web client header (`403`); a web session on a route that does not take one (`401`). |
@@ -2560,6 +2580,9 @@ administrator.
 | `DELETE /api/users/{name}` | admin | [Accounts (admin)](#accounts-admin) |
 | `GET /api/usage` | admin | [Usage and logs](#usage-and-logs) |
 | `GET /api/admin/log` | admin | [Usage and logs](#usage-and-logs) |
+| `GET /api/audit` | admin | [Reading and exporting the audit log](#reading-and-exporting-the-audit-log) |
+| `POST /api/audit/export-ticket` | admin | [Reading and exporting the audit log](#reading-and-exporting-the-audit-log) |
+| `GET /api/audit/export` | admin or ticket | [Reading and exporting the audit log](#reading-and-exporting-the-audit-log) |
 | `POST /api/speedtest` | token | [Upload speed probe](#upload-speed-probe) |
 | `GET /api/domain` | admin | [The server's domain](#the-servers-domain) |
 | `PUT /api/domain` | admin | [The server's domain](#the-servers-domain) |

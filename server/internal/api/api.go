@@ -5,6 +5,8 @@
 package api
 
 import (
+	"context"
+	"io"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -220,6 +222,15 @@ type handler struct {
 	// auditVisitors bounds the visitor cookies one address is told apart by
 	// at one share (visitorCap); empty while the log is off.
 	auditVisitors visitorCap
+	// auditTickets holds the audit export tickets the web client trades
+	// its session for (auditapi.go), in memory only.
+	auditTickets auditTicketBook
+	// auditExporting is true while an export of the audit log runs: one at
+	// a time per server (auditapi.go).
+	auditExporting atomic.Bool
+	// exportAudit, when set, writes an export in place of Store.Export: the
+	// tests' seam.
+	exportAudit func(ctx context.Context, s *auditlog.Store, w io.Writer, format string, f auditlog.Filter) (int64, error)
 	// changesHook, when set, is called by GET /api/shares/changes between
 	// reading the journal and reading the shares it names, a test's seam
 	// into that gap.
@@ -460,6 +471,12 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("DELETE /api/users/{name}", h.admin(h.deleteUser))
 	mux.Handle("GET /api/usage", h.admin(h.usage))
 	mux.Handle("GET /api/admin/log", h.admin(h.adminLog))
+	// The audit log (auditapi.go): the list and the export, for an
+	// administrator, whose web session must be elevated; the export takes a
+	// device token or a ticket, never the web session.
+	mux.Handle("GET /api/audit", h.adminRead(h.auditList))
+	mux.Handle("POST /api/audit/export-ticket", h.admin(h.auditExportTicket))
+	mux.Handle("GET /api/audit/export", h.adminOrTicket(h.auditExport))
 	// The upload speed probe counts and discards its body; it is not
 	// admin-only, since guests upload too.
 	mux.Handle("POST /api/speedtest", h.auth(h.speedTest))

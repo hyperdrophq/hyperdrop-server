@@ -112,6 +112,19 @@ func (s *Store) Export(ctx context.Context, w io.Writer, format string, f Filter
 	return last, enc.end(last)
 }
 
+// ExportNone writes an export of no entries as format, exactly as Export
+// writes one that selects nothing: the CSV header alone, or the JSON Lines
+// trailer {"last":<after>}. It needs no file, so a server whose log has never
+// been on answers an export with it. An unknown format is an error before a
+// byte is written.
+func ExportNone(w io.Writer, format string, after int64) error {
+	enc, err := newEncoder(w, format)
+	if err != nil {
+		return err
+	}
+	return enc.end(after)
+}
+
 // ctxErr answers ctx's error when it is done, since a read stopped by ctx
 // may answer the driver's own interruption error instead.
 func ctxErr(ctx context.Context, err error) error {

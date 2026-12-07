@@ -80,6 +80,8 @@ var apiByteRoutes = map[string]string{
 	"GET /api/shares/{id}/poster":        "none",
 	"GET /api/shares/{id}/thumbs/{slug}": "none",
 	"GET /api/admin/log":                 "none",
+	// The audit log's own export, which records itself as audit-exported.
+	"GET /api/audit/export": "none",
 }
 
 // accessWant is one expected entry, by the fields an Access entry is judged

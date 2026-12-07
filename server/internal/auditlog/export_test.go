@@ -307,6 +307,24 @@ func TestExportOfAnEmptyLog(t *testing.T) {
 	}
 }
 
+// ExportNone writes what Export writes when it selects nothing.
+func TestExportNone(t *testing.T) {
+	s, _ := openTemp(t)
+	for _, format := range []string{FormatCSV, FormatJSONL} {
+		for _, after := range []int64{0, 7} {
+			want, _ := exportOf(t, s, format, Filter{After: after})
+			var b bytes.Buffer
+			if err := ExportNone(&b, format, after); err != nil || b.String() != want {
+				t.Errorf("ExportNone(%s, %d) = %q %v, want %q", format, after, b.String(), err, want)
+			}
+		}
+	}
+	var b bytes.Buffer
+	if err := ExportNone(&b, "xml", 0); err == nil || b.Len() != 0 {
+		t.Fatalf("ExportNone of an unknown format: %v, %d bytes written", err, b.Len())
+	}
+}
+
 func TestCSVFormulaGuard(t *testing.T) {
 	s, _ := openTemp(t)
 	var batch []Entry

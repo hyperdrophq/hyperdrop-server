@@ -126,7 +126,7 @@ func registeredRoutes(t *testing.T) []registeredRoute {
 
 // authGates are the gates built on h.auth, the routes the second-factor rule
 // covers.
-var authGates = []string{"auth", "read", "admin", "adminRead", "webAuth"}
+var authGates = []string{"auth", "read", "admin", "adminRead", "adminOrTicket", "webAuth"}
 
 // authenticatedRoutes is every route in api.go behind h.auth or a gate built
 // on it.

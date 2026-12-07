@@ -215,6 +215,10 @@ var cookieRoutes = map[string]cookieClass{
 	"GET /api/admin/log":       cookieBytes,
 	"POST /api/speedtest":      cookieJSON,
 
+	"GET /api/audit":                cookieJSON,
+	"POST /api/audit/export-ticket": cookieJSON,
+	"GET /api/audit/export":         cookieBytes,
+
 	"GET /api/domain":              cookieJSON,
 	"PUT /api/domain":              cookieJSON,
 	"GET /api/ddns":                cookieJSON,

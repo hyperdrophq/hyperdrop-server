@@ -143,6 +143,10 @@ func (c *compressingWriter) Flush() {
 	}
 }
 
+// Unwrap lets an http.ResponseController reach the connection beneath, so
+// a write deadline set through it covers the compressor's writes.
+func (c *compressingWriter) Unwrap() http.ResponseWriter { return c.ResponseWriter }
+
 func (c *compressingWriter) finish() {
 	if c.close != nil {
 		c.close()
