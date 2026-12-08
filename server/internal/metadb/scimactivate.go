@@ -454,6 +454,28 @@ func freeGroupName(tx *sql.Tx, base, except string) (string, error) {
 // display name its identity carries, and its subject at the login.
 type scimSignOut struct{ username, display, subject string }
 
+// The reads of scim_users by subject below name scim_users_subject
+// (scimUserFromBy says why).
+
+// scimAdminPushedSQL answers whether the account ?2 is bound at the login ?1
+// to the subject of an active row in the OK state.
+const scimAdminPushedSQL = `SELECT EXISTS (SELECT 1 FROM user_identities i JOIN scim_users s INDEXED BY scim_users_subject
+	ON s.provider_id = i.provider_id AND s.subject = i.subject
+	WHERE i.provider_id = ? AND i.username = ? AND s.active = 1 AND s.state IS NULL)`
+
+// scimSignOutSQL lists the accounts bound at the login ?1 whose subject has
+// no active row in the OK state and that hold, at ?2, a sign-in a
+// non-member answer would end (endedByAnswer over ?3, ?4, ?5): username,
+// display name and subject.
+var scimSignOutSQL = `SELECT i.username, coalesce(i.display_name, ''), i.subject FROM user_identities i
+	WHERE i.provider_id = ?1
+		AND NOT EXISTS (SELECT 1 FROM scim_users s INDEXED BY scim_users_subject
+			WHERE s.provider_id = ?1 AND s.subject = i.subject AND s.active = 1 AND s.state IS NULL)
+		AND EXISTS (SELECT 1 FROM tokens WHERE tokens.username = i.username
+			AND (expires_at IS NULL OR expires_at > ?2) AND (kind IS NULL OR idle_until > ?2)
+			AND ` + endedByAnswer("i.username", "?3", "?4", "?5") + `)
+	ORDER BY i.username`
+
 // scimPreviewTx is SCIMPreview at now, answering also the accounts it counts
 // in SignOut, by username. Runs inside tx.
 func scimPreviewTx(tx *sql.Tx, providerID, admin string, now time.Time) (pv SCIMPreview, out []scimSignOut, err error) {
@@ -467,19 +489,10 @@ func scimPreviewTx(tx *sql.Tx, providerID, admin string, now time.Time) (pv SCIM
 		WHERE s.provider_id = ?`, providerID).Scan(&pv.Pushed, &pv.Usable, &pv.Matched, &pv.ToMake, &pv.Conflicts); err != nil {
 		return SCIMPreview{}, nil, err
 	}
-	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM user_identities i JOIN scim_users s
-		ON s.provider_id = i.provider_id AND s.subject = i.subject
-		WHERE i.provider_id = ? AND i.username = ? AND s.active = 1 AND s.state IS NULL)`, providerID, admin).Scan(&pv.AdminPushed); err != nil {
+	if err := tx.QueryRow(scimAdminPushedSQL, providerID, admin).Scan(&pv.AdminPushed); err != nil {
 		return SCIMPreview{}, nil, err
 	}
-	rows, err := tx.Query(`SELECT i.username, coalesce(i.display_name, ''), i.subject FROM user_identities i
-		WHERE i.provider_id = ?1
-			AND NOT EXISTS (SELECT 1 FROM scim_users s WHERE s.provider_id = ?1 AND s.subject = i.subject
-				AND s.active = 1 AND s.state IS NULL)
-			AND EXISTS (SELECT 1 FROM tokens WHERE tokens.username = i.username
-				AND (expires_at IS NULL OR expires_at > ?2) AND (kind IS NULL OR idle_until > ?2)
-				AND `+endedByAnswer("i.username", "?3", "?4", "?5")+`)
-		ORDER BY i.username`, providerID, toNS(now), RoleAdmin, ProviderPasswordMarker, SignInMethodProvider)
+	rows, err := tx.Query(scimSignOutSQL, providerID, toNS(now), RoleAdmin, ProviderPasswordMarker, SignInMethodProvider)
 	if err != nil {
 		return SCIMPreview{}, nil, err
 	}

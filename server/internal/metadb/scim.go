@@ -327,6 +327,15 @@ const scimUserCols = `s.id, coalesce(s.external_id, ''), s.user_name, coalesce(s
 const scimUserFrom = ` FROM scim_users s
 	LEFT JOIN user_identities i ON i.provider_id = s.provider_id AND i.subject = s.subject`
 
+// scimUserFromBy is scimUserFrom reading scim_users through the named index.
+// A read by subject or externalId names its column's index: SQLite's
+// planner, holding no statistics, otherwise walks every row of the login by
+// the primary key whenever the read needs a column the index does not hold.
+func scimUserFromBy(index string) string {
+	return ` FROM scim_users s INDEXED BY ` + index + `
+	LEFT JOIN user_identities i ON i.provider_id = s.provider_id AND i.subject = s.subject`
+}
+
 // scanSCIMUser reads one row of scimUserCols, then any columns after them
 // into extra.
 func scanSCIMUser(row interface{ Scan(...any) error }, extra ...any) (SCIMUser, error) {
@@ -665,6 +674,9 @@ func (db *DB) SCIMUser(providerID, id string) (u SCIMUser, err error) {
 	return u, err
 }
 
+// scimBySubjectSQL reads the user of the login ?1 whose subject is ?2.
+var scimBySubjectSQL = `SELECT ` + scimUserCols + scimUserFromBy("scim_users_subject") + ` WHERE s.provider_id = ? AND s.subject = ?`
+
 // SCIMBySubject answers the user of the login whose subject is subject, or
 // ErrNoSuchSCIM.
 func (db *DB) SCIMBySubject(providerID, subject string) (u SCIMUser, err error) {
@@ -672,11 +684,21 @@ func (db *DB) SCIMBySubject(providerID, subject string) (u SCIMUser, err error) 
 		return SCIMUser{}, ErrNoSuchSCIM
 	}
 	err = db.read(func(tx *sql.Tx) error {
-		u, err = scimUserWhere(tx, providerID, `s.subject = ?`, subject)
+		u, err = scanSCIMUser(tx.QueryRow(scimBySubjectSQL, providerID, subject))
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNoSuchSCIM
+		}
 		return err
 	})
 	return u, err
 }
+
+// scimAssignedSQL answers, for the login ?1, whether its active directory
+// (?3) refuses the subject ?2: no row of it is active and in the OK state.
+const scimAssignedSQL = `SELECT directory_state IS ?3 AND scim_token_hash IS NOT NULL AND NOT EXISTS (
+		SELECT 1 FROM scim_users INDEXED BY scim_users_subject WHERE provider_id = ?1 AND subject = ?2
+			AND active = 1 AND state IS NULL)
+	FROM login_providers WHERE id = ?1`
 
 // pushedAssignedTx answers ErrNotAssigned when the directory of the login
 // providerID is active and the login holds a SCIM token, so the rows its
@@ -687,9 +709,7 @@ func (db *DB) SCIMBySubject(providerID, subject string) (u SCIMUser, err error) 
 // before the mint is the answer it reads.
 func pushedAssignedTx(tx *sql.Tx, providerID, subject string) error {
 	var refused bool
-	err := tx.QueryRow(`SELECT directory_state IS ?3 AND scim_token_hash IS NOT NULL AND NOT EXISTS (
-			SELECT 1 FROM scim_users WHERE provider_id = ?1 AND subject = ?2 AND active = 1 AND state IS NULL)
-		FROM login_providers WHERE id = ?1`, providerID, subject, DirectoryActive).Scan(&refused)
+	err := tx.QueryRow(scimAssignedSQL, providerID, subject, DirectoryActive).Scan(&refused)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return nil
@@ -754,6 +774,17 @@ func scimPage(start, count int) (limit, offset int) {
 	return max(count, 0), max(start, 1) - 1
 }
 
+// scimUsersPageSQL is SCIMUsers' page of the login ?1's users the filter on
+// attr selects, where being its condition (scimWhere), then LIMIT and OFFSET;
+// a filter on externalId reads through its index.
+func scimUsersPageSQL(attr, where string) string {
+	from := scimUserFrom
+	if attr == "externalId" {
+		from = scimUserFromBy("scim_users_external")
+	}
+	return `SELECT ` + scimUserCols + from + ` WHERE s.provider_id = ? AND ` + where + ` ORDER BY s.id LIMIT ? OFFSET ?`
+}
+
 // SCIMUsers answers the page of the login's users f selects, starting at the
 // 1-based start and at most count long, in the order of their ids, with how
 // many f selects in all.
@@ -771,8 +802,7 @@ func (db *DB) SCIMUsers(providerID string, f SCIMFilter, start, count int) (out 
 		if limit == 0 {
 			return nil
 		}
-		rows, err := tx.Query(`SELECT `+scimUserCols+scimUserFrom+` WHERE s.provider_id = ? AND `+where+
-			` ORDER BY s.id LIMIT ? OFFSET ?`, append(args, limit, offset)...)
+		rows, err := tx.Query(scimUsersPageSQL(f.Attr, where), append(args, limit, offset)...)
 		if err != nil {
 			return err
 		}
