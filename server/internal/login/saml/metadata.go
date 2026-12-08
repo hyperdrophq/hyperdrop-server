@@ -68,9 +68,9 @@ type (
 		Entities []entityDescriptor `xml:"urn:oasis:names:tc:SAML:2.0:metadata EntityDescriptor"`
 	}
 	entityDescriptor struct {
-		EntityID string          `xml:"entityID,attr"`
-		IdPs     []idpDescriptor `xml:"urn:oasis:names:tc:SAML:2.0:metadata IDPSSODescriptor"`
-		SPs      []struct{}      `xml:"urn:oasis:names:tc:SAML:2.0:metadata SPSSODescriptor"`
+		Attrs []xml.Attr      `xml:",any,attr"`
+		IdPs  []idpDescriptor `xml:"urn:oasis:names:tc:SAML:2.0:metadata IDPSSODescriptor"`
+		SPs   []struct{}      `xml:"urn:oasis:names:tc:SAML:2.0:metadata SPSSODescriptor"`
 	}
 	idpDescriptor struct {
 		Protocols  string          `xml:"protocolSupportEnumeration,attr"`
@@ -87,10 +87,29 @@ type (
 		} `xml:"http://www.w3.org/2000/09/xmldsig# KeyInfo"`
 	}
 	endpoint struct {
-		Binding  string `xml:"Binding,attr"`
-		Location string `xml:"Location,attr"`
+		Attrs []xml.Attr `xml:",any,attr"`
 	}
 )
+
+// unqualified answers the value of the attribute called local in no
+// namespace, "" when there is none. An attribute of the same local name in a
+// namespace is never read: scan refuses an element that carries both.
+func unqualified(attrs []xml.Attr, local string) string {
+	for _, a := range attrs {
+		if a.Name.Space == "" && a.Name.Local == local {
+			return a.Value
+		}
+	}
+	return ""
+}
+
+func (e entityDescriptor) entityID() string { return unqualified(e.Attrs, "entityID") }
+func (s endpoint) binding() string          { return unqualified(s.Attrs, "Binding") }
+func (s endpoint) location() string         { return unqualified(s.Attrs, "Location") }
+
+// readAttributes are the attributes whose value the parser reads; an element
+// may carry each at most once, in any namespace.
+var readAttributes = []string{"entityID", "Binding", "Location"}
 
 // fault answers an ErrMetadata naming what is wrong.
 func fault(format string, a ...any) error {
@@ -108,10 +127,12 @@ func short(s string) string {
 
 // ParseMetadata reads an identity provider's metadata. Spaces and a UTF-8
 // byte-order mark around the document are ignored; a document over
-// MetadataMaxBody bytes or holding a DOCTYPE or ENTITY declaration is refused
-// before it is decoded. The root is an EntityDescriptor, or an
-// EntitiesDescriptor holding exactly one EntityDescriptor with an
-// IDPSSODescriptor. Of that descriptor's IDPSSODescriptors the first listing
+// MetadataMaxBody bytes, holding a DOCTYPE or ENTITY declaration, a second
+// root element or text after its root, or an element carrying the entityID,
+// Binding or Location attribute twice (in any namespaces) is refused before it
+// is decoded; those three are read only from an attribute in no namespace.
+// The root is an EntityDescriptor, or an EntitiesDescriptor holding exactly
+// one EntityDescriptor with an IDPSSODescriptor. Of that descriptor's IDPSSODescriptors the first listing
 // SAML 2.0 is read: its first HTTP-Redirect SingleSignOnService is the
 // sign-in address, and its KeyDescriptors used for signing (use="signing" or
 // no use) name 1 to MaxCertificates distinct certificates, each with an RSA
@@ -154,11 +175,13 @@ func ParseMetadata(raw []byte) (IdP, error) {
 }
 
 // scan reads every token of doc, refusing a declaration (<!DOCTYPE, <!ENTITY
-// and the like) and a document that is not well-formed, and answers the root
-// element's name.
+// and the like), a document that is not well-formed, a second root element or
+// text after the root, and an element carrying one of readAttributes twice
+// (by local name, in any namespaces), and answers the root element's name.
 func scan(doc []byte) (xml.Name, error) {
 	d := xml.NewDecoder(bytes.NewReader(doc))
 	var root xml.Name
+	depth := 0
 	for {
 		tok, err := d.Token()
 		if err == io.EOF {
@@ -171,8 +194,29 @@ func scan(doc []byte) (xml.Name, error) {
 		case xml.Directive:
 			return xml.Name{}, fault("the document holds a DOCTYPE or ENTITY declaration, which is not taken")
 		case xml.StartElement:
-			if root.Local == "" {
+			if depth == 0 {
+				if root.Local != "" {
+					return xml.Name{}, fault("the document holds more than one root element")
+				}
 				root = t.Name
+			}
+			depth++
+			for _, name := range readAttributes {
+				n := 0
+				for _, a := range t.Attr {
+					if a.Name.Local == name {
+						n++
+					}
+				}
+				if n > 1 {
+					return xml.Name{}, fault("an element carries the %s attribute twice", name)
+				}
+			}
+		case xml.EndElement:
+			depth--
+		case xml.CharData:
+			if depth == 0 && root.Local != "" && len(bytes.TrimSpace(t)) > 0 {
+				return xml.Name{}, fault("the document holds text after its root element")
 			}
 		}
 	}
@@ -214,7 +258,7 @@ func provider(e entityDescriptor) (IdP, error) {
 		}
 		return IdP{}, fault("the EntityDescriptor has no IDPSSODescriptor")
 	}
-	if err := entityIDValid(e.EntityID); err != nil {
+	if err := entityIDValid(e.entityID()); err != nil {
 		return IdP{}, err
 	}
 	var d *idpDescriptor
@@ -238,7 +282,7 @@ func provider(e entityDescriptor) (IdP, error) {
 	if err != nil {
 		return IdP{}, err
 	}
-	return IdP{EntityID: e.EntityID, SSOURL: sso, Certificates: certs}, nil
+	return IdP{EntityID: e.entityID(), SSOURL: sso, Certificates: certs}, nil
 }
 
 // entityIDValid refuses an entity id that is empty, longer than EntityIDMax
@@ -270,15 +314,16 @@ func listsSAML2(protocols string) bool {
 // scheme is the caller's rule (outbound.SchemeAllowed).
 func redirectAddress(sso []endpoint) (string, error) {
 	for _, s := range sso {
-		if strings.TrimSpace(s.Binding) != bindingRedirect {
+		if strings.TrimSpace(s.binding()) != bindingRedirect {
 			continue
 		}
-		u, err := url.Parse(s.Location)
+		loc := s.location()
+		u, err := url.Parse(loc)
 		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" ||
-			strings.IndexFunc(s.Location, unicode.IsControl) >= 0 {
-			return "", fault("the HTTP-Redirect sign-in address %q is not an http or https address", short(s.Location))
+			strings.IndexFunc(loc, unicode.IsControl) >= 0 {
+			return "", fault("the HTTP-Redirect sign-in address %q is not an http or https address", short(loc))
 		}
-		return s.Location, nil
+		return loc, nil
 	}
 	return "", fault("the IDPSSODescriptor has no SingleSignOnService with the HTTP-Redirect binding")
 }
@@ -360,15 +405,15 @@ func keyTaken(pub any) error {
 // client, with MetadataMaxBody as its body limit. A network failure, a body
 // that breaks off and a 5xx answer wrap login.ErrUnreachable (with the
 // client's own error, such as outbound.ErrRefused, beside it); any other
-// answer than 200 and a body over the limit are ErrMetadata; a body read
-// whole is ParseMetadata's.
+// answer than 200, a body over the limit and an address that does not parse
+// are ErrMetadata; a body read whole is ParseMetadata's.
 func FetchMetadata(ctx context.Context, hc *http.Client, addr string) (IdP, error) {
 	if hc == nil {
 		return IdP{}, errors.New("saml: no HTTP client")
 	}
 	req, err := http.NewRequestWithContext(outbound.WithMaxBody(ctx, MetadataMaxBody), http.MethodGet, addr, nil)
 	if err != nil {
-		return IdP{}, fmt.Errorf("saml: the metadata address is not an address: %v", err)
+		return IdP{}, fault("the metadata address is not an address (%v)", err)
 	}
 	req.Header.Set("Accept", "application/samlmetadata+xml, application/xml, text/xml, */*;q=0.1")
 	resp, err := hc.Do(req)

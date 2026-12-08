@@ -194,6 +194,18 @@ func TestMetadataFaults(t *testing.T) {
 		{"a sign-in address that is not an address", strings.ReplaceAll(okta, "https://acme.okta.com/app/acme_hyperdrop_1/exk1a2b3c4d5e6f7g8h9/sso/saml", "/sso/saml"), "sign-in address"},
 		{"a sign-in address of another scheme", strings.ReplaceAll(okta, "https://acme.okta.com/app/acme_hyperdrop_1/exk1a2b3c4d5e6f7g8h9/sso/saml", "javascript:alert(1)"), "sign-in address"},
 		{"a DOCTYPE after the root", okta + `<!DOCTYPE x>`, "DOCTYPE"},
+		{"two documents pasted together", okta + okta[strings.Index(okta, "<md:EntityDescriptor"):], "more than one root element"},
+		{"text after the root", okta + "trailing words", "text after its root element"},
+		{"an entity id given twice", strings.Replace(okta, `entityID="http://www.okta.com/exk1a2b3c4d5e6f7g8h9"`,
+			`xmlns:x="urn:example:x" entityID="http://www.okta.com/exk1a2b3c4d5e6f7g8h9" x:entityID="https://evil.example/metadata"`, 1), "entityID attribute twice"},
+		{"an entity id in another namespace only", strings.Replace(okta, `entityID="http://www.okta.com/exk1a2b3c4d5e6f7g8h9"`,
+			`xmlns:x="urn:example:x" x:entityID="http://www.okta.com/exk1a2b3c4d5e6f7g8h9"`, 1), "no entity id"},
+		{"a binding given twice", strings.Replace(okta, `Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST"`,
+			`xmlns:x="urn:example:x" Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST" x:Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect"`, 1), "Binding attribute twice"},
+		{"a sign-in address given twice", strings.Replace(okta, `Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location=`,
+			`xmlns:x="urn:example:x" x:Location="https://evil.example/sso" Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location=`, 1), "Location attribute twice"},
+		{"a sign-in address in another namespace only", strings.Replace(okta, `Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location=`,
+			`xmlns:x="urn:example:x" Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" x:Location=`, 1), "sign-in address"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			_, err := ParseMetadata([]byte(c.doc))
@@ -354,5 +366,8 @@ func TestFetchMetadataRefused(t *testing.T) {
 	}
 	if _, err := FetchMetadata(context.Background(), nil, "https://idp.example.com/metadata"); err == nil {
 		t.Fatal("no client was taken")
+	}
+	if _, err := FetchMetadata(context.Background(), outbound.New(outbound.Policy{}), "https://idp.example.com/\x7fmetadata"); !errors.Is(err, ErrMetadata) {
+		t.Fatalf("an address that does not parse: err = %v, want ErrMetadata", err)
 	}
 }
