@@ -643,7 +643,10 @@ func (db *DB) SetupLinkProvider(raw string, now time.Time) (p LoginProvider, err
 }
 
 // StorePendingCredentials seals the pasted values for the provider the link
-// opens, replacing any pending ones, marked Pasted, and spends the link.
+// opens, replacing any pending ones, marked Pasted, and spends the link. It
+// refuses ErrSCIMMatchFixed (matchKeptTx), spending nothing, for values
+// carrying another SCIM match than the live details while the login holds a
+// SCIM token.
 func (db *DB) StorePendingCredentials(raw string, p PendingCredentials, now time.Time) error {
 	p.Pasted = true
 	body, err := json.Marshal(p.json(now))
@@ -653,6 +656,9 @@ func (db *DB) StorePendingCredentials(raw string, p PendingCredentials, now time
 	return db.write(func(tx *sql.Tx) error {
 		id, err := linkProviderID(tx, raw, now)
 		if err != nil {
+			return err
+		}
+		if err := matchKeptTx(tx, id, p.Settings); err != nil {
 			return err
 		}
 		sealed, err := sealLogin(db.loginKey, id, body)
@@ -734,7 +740,9 @@ func (db *DB) openPendingTx(tx *sql.Tx, id string) (PendingCredentials, error) {
 
 // SavePendingCredentials seals p into the provider's pending slot, replacing
 // any there, stamped now, not marked Pasted (SavePendingSlot). It touches no
-// live credential and no setup link.
+// live credential and no setup link, and refuses ErrSCIMMatchFixed
+// (matchKeptTx) for p carrying another SCIM match than the live details
+// while the login holds a SCIM token.
 func (db *DB) SavePendingCredentials(id string, p PendingCredentials) error {
 	_, err := db.SavePendingSlot(id, p)
 	return err
@@ -754,6 +762,9 @@ func (db *DB) SavePendingSlot(id string, p PendingCredentials) (string, error) {
 		return "", err
 	}
 	err = db.write(func(tx *sql.Tx) error {
+		if err := matchKeptTx(tx, id, p.Settings); err != nil {
+			return err
+		}
 		res, err := tx.Exec(`UPDATE login_providers SET pending_credentials_sealed = ? WHERE id = ?`, sealed, id)
 		if err != nil {
 			return err
@@ -786,7 +797,9 @@ type Adoption struct {
 // ones, in one transaction: it refuses ErrLoginExpired when there are none or
 // they differ from a.Proven, ErrTenantMismatch when identities exist and the
 // issuer or tenants belong to another login (judged before a.Bind is bound),
-// and ErrNoTenants for an empty tenant set. It binds
+// ErrNoTenants for an empty tenant set, and ErrSCIMMatchFixed (matchKeptTx)
+// for details carrying another SCIM match than the live ones while the login
+// holds a SCIM token. It binds
 // a.Bind (a member answer at now), seals the secret, replaces the tenants,
 // and writes the client id, issuer, label, settings and redirect address,
 // verified_at = now, clearing the pending slot and needs_redirect. Any
@@ -807,6 +820,9 @@ func (db *DB) AdoptPendingCredentials(id string, a Adoption, now time.Time) erro
 		}
 		if len(pend.Tenants) == 0 {
 			return ErrNoTenants
+		}
+		if err := matchKeptTx(tx, id, pend.Settings); err != nil {
+			return err
 		}
 		var identities int
 		if err := tx.QueryRow(`SELECT count(*) FROM user_identities WHERE provider_id = ?`, id).Scan(&identities); err != nil {

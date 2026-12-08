@@ -238,7 +238,7 @@ func (h *handler) providerOut(p metadb.LoginProvider) (providerOut, error) {
 	}
 	dir := h.directoryOf(p)
 	if known && k.scim {
-		out.SCIMMatch = scimMatchOf(p)
+		out.SCIMMatch = metadb.SCIMMatchOf(p.Settings)
 		if err := h.scimDirectory(p, &dir); err != nil {
 			return out, err
 		}

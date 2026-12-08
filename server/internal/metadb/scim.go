@@ -17,6 +17,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"hyperdrop/server/internal/scim"
+	"hyperdrop/server/internal/volsecret"
 )
 
 // SCIM provisioning's storage. A company login's directory pushes its people
@@ -98,6 +99,13 @@ var (
 	// ErrSCIMNobodyPushed is the match step of a SCIM directory that has
 	// pushed nobody yet.
 	ErrSCIMNobodyPushed = errors.New("the directory has sent nobody yet")
+	// ErrSCIMMatchFixed is a write of details carrying another SCIM match
+	// than the login's live details while it holds a SCIM token: a pending
+	// write or an adoption.
+	ErrSCIMMatchFixed = errors.New("the SCIM match cannot change while a SCIM token is set")
+	// ErrSCIMMatchWaiting is a SCIM token for a login whose pending slot
+	// holds details carrying another SCIM match than its live details.
+	ErrSCIMMatchWaiting = errors.New("the details waiting change the SCIM match")
 )
 
 // SCIMUserInput is what a push says of a person. A create reads every value
@@ -266,11 +274,35 @@ func loadSCIMLogin(tx *sql.Tx, providerID string) (scimLogin, error) {
 			return scimLogin{}, fmt.Errorf("metadb: login settings: %w", err)
 		}
 	}
-	l := scimLogin{match: SCIMMatchExternalID, state: state.String}
+	return scimLogin{match: SCIMMatchOf(s), state: state.String}, nil
+}
+
+// SCIMMatchOf is the SCIM match the settings s tie pushed people by:
+// SCIMMatchUserName when they name it, else SCIMMatchExternalID.
+func SCIMMatchOf(s ProviderSettings) string {
 	if s.SCIMMatch == SCIMMatchUserName {
-		l.match = SCIMMatchUserName
+		return SCIMMatchUserName
 	}
-	return l, nil
+	return SCIMMatchExternalID
+}
+
+// matchKeptTx refuses, inside tx, ErrSCIMMatchFixed when the login id holds
+// a SCIM token and the settings s carry another SCIM match than its live
+// details, so the match never changes under a token; ErrNoSuchProvider for
+// an unknown login.
+func matchKeptTx(tx *sql.Tx, id string, s ProviderSettings) error {
+	l, err := loadSCIMLogin(tx, id)
+	if err != nil {
+		return err
+	}
+	var hash sql.NullString
+	if err := tx.QueryRow(`SELECT scim_token_hash FROM login_providers WHERE id = ?`, id).Scan(&hash); err != nil {
+		return err
+	}
+	if hash.Valid && SCIMMatchOf(s) != l.match {
+		return ErrSCIMMatchFixed
+	}
+	return nil
 }
 
 // SCIMHeld names the token a SCIM write is made under (HeldToken), which the
@@ -331,12 +363,25 @@ func (l scimLogin) matchValue(u SCIMUser) string {
 // SetSCIMToken stores hash as the login's SCIM token, replacing any, stamped
 // now. A login whose directory is none goes to DirectoryConnecting
 // (setDirectoryStateTx); a connecting or active one keeps its state. An
-// unknown login is ErrNoSuchProvider.
+// unknown login is ErrNoSuchProvider, and one whose pending slot holds
+// details carrying another SCIM match than its live details (externalId
+// for a login with none) ErrSCIMMatchWaiting, judged in the same
+// transaction, since adopting them would change the match under the token.
+// A slot that does not open under the volume's key is no refusal: it can
+// never be adopted.
 func (db *DB) SetSCIMToken(providerID, hash string, now time.Time) error {
 	return db.write(func(tx *sql.Tx) error {
 		login, err := loadSCIMLogin(tx, providerID)
 		if err != nil {
 			return err
+		}
+		pend, err := db.openPendingTx(tx, providerID)
+		switch {
+		case errors.Is(err, ErrLoginExpired), errors.Is(err, volsecret.ErrUnreadable):
+		case err != nil:
+			return err
+		case SCIMMatchOf(pend.Settings) != login.match:
+			return ErrSCIMMatchWaiting
 		}
 		if _, err := tx.Exec(`UPDATE login_providers SET scim_token_hash = ?, scim_token_at = ? WHERE id = ?`,
 			hash, toNS(now), providerID); err != nil {

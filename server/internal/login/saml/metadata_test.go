@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -169,6 +170,18 @@ func TestCertificateKeys(t *testing.T) {
 	if _, err := ParseMetadata(withCerts(base64.StdEncoding.EncodeToString(certificate(t, pub, priv)))); !errors.Is(err, ErrMetadata) || !strings.Contains(err.Error(), "Ed25519") {
 		t.Fatalf("Ed25519: err = %v", err)
 	}
+	// An X25519 key, which the certificate parser leaves unread: an Ed25519
+	// certificate, signed by an ECDSA key, with its key's algorithm renamed
+	// (1.3.101.112 to 1.3.101.110).
+	signer, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x25519 := bytes.Replace(certificate(t, pub, signer), []byte{0x06, 0x03, 0x2b, 0x65, 0x70}, []byte{0x06, 0x03, 0x2b, 0x65, 0x6e}, 1)
+	if _, err := ParseMetadata(withCerts(base64.StdEncoding.EncodeToString(x25519))); !errors.Is(err, ErrMetadata) ||
+		!strings.Contains(err.Error(), "a key of another kind; RSA and ECDSA keys are taken") {
+		t.Fatalf("X25519: err = %v", err)
+	}
 	if _, err := ParseMetadata(withCerts("not base64!")); !errors.Is(err, ErrMetadata) || !strings.Contains(err.Error(), "base64") {
 		t.Fatalf("not base64: err = %v", err)
 	}
@@ -240,6 +253,45 @@ func TestARefusedSignInAddressQuotesNothing(t *testing.T) {
 			!strings.Contains(msg, "sign-in address") || !strings.Contains(msg, "must be a full http or https address") ||
 			strings.Contains(msg, "is not an http or https address") {
 			t.Fatalf("%s: the error %q quotes the address, does not name the sign-in address, or is not true of it", bad, msg)
+		}
+	}
+}
+
+// A fault whose sentence quotes the document (an XML syntax error, the root
+// element's name, the certificate parser's error) wraps ErrQuotesDocument,
+// and Unquoted answers it as an ErrMetadata naming the same fault without
+// the quote; every other error Unquoted answers as it is.
+func TestUnquotedLeavesTheDocumentOut(t *testing.T) {
+	const marker = "QUOTED-MARKER-41c9"
+	okta := string(sample(t, "okta.xml"))
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpl := &x509.Certificate{SerialNumber: big.NewInt(9), NotBefore: time.Now(), NotAfter: time.Now().Add(time.Hour),
+		URIs: []*url.URL{{Scheme: "https", Host: "x.." + marker}}}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &k.PublicKey, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ name, doc, plain string }{
+		{"an element", strings.Replace(okta, "<md:IDPSSODescriptor ", "<"+marker+"><md:IDPSSODescriptor ", 1), "the document is not well-formed XML"},
+		{"an entity", strings.Replace(okta, "<ds:X509Certificate>", "<ds:X509Certificate>&"+marker+";", 1), "the document is not well-formed XML"},
+		{"a root", "<" + marker + "/>", "the root element is not an EntityDescriptor"},
+		{"a certificate", string(withCerts(base64.StdEncoding.EncodeToString(der))), "a signing certificate is not an X.509 certificate"},
+	} {
+		_, err := ParseMetadata([]byte(c.doc))
+		if !errors.Is(err, ErrQuotesDocument) || !errors.Is(err, ErrMetadata) || !strings.Contains(err.Error(), marker) {
+			t.Fatalf("%s: err = %v, want ErrQuotesDocument and ErrMetadata quoting the marker", c.name, err)
+		}
+		u := Unquoted(err)
+		if !errors.Is(u, ErrMetadata) || errors.Is(u, ErrQuotesDocument) || u.Error() != ErrMetadata.Error()+": "+c.plain {
+			t.Fatalf("%s: Unquoted = %v, want ErrMetadata: %s", c.name, u, c.plain)
+		}
+	}
+	for _, err := range []error{nil, ErrSignInAddress, fault("the document is empty"), ErrNotAnIdP} {
+		if u := Unquoted(err); u != err {
+			t.Fatalf("Unquoted(%v) = %v, want it as it is", err, u)
 		}
 	}
 }

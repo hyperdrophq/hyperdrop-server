@@ -296,9 +296,13 @@ func (x *scimFix) create(t *testing.T, userName, externalID string) string {
 }
 
 // matchBy sets the attribute the fixture's login matches people by, as
-// adopting details carrying it does.
+// adopting details carrying it does. The match changes only while no SCIM
+// token is set, so the token is revoked first and a new one minted after.
 func (x *scimFix) matchBy(t *testing.T, match string) {
 	t.Helper()
+	if err := x.db.RevokeSCIMToken(x.id, time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	if err := x.db.SavePendingCredentials(x.id, metadb.PendingCredentials{ClientID: "client", ClientSecret: "secret",
 		Issuer: "https://login.example.com/tenant/v2.0", Label: providerLabel, Settings: metadb.ProviderSettings{SCIMMatch: match},
 		Tenants: []metadb.LoginTenant{{ID: "tenant", Label: providerLabel}}}); err != nil {
@@ -311,6 +315,7 @@ func (x *scimFix) matchBy(t *testing.T, match string) {
 	if err := x.db.AdoptPendingCredentials(x.id, metadb.Adoption{Proven: pc}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
+	x.token = x.mint(t)
 }
 
 // A bad externalId (a control character, the wrong type, past its bound)

@@ -291,23 +291,24 @@ func (h *handler) testLoginProvider(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"url": authURL})
 }
 
-// finishTest decides the consumed test start st at the login p, whose
-// provider, built from the pending credentials proven, has just proved the
-// person idn in their tenants through the redirect address redirect. The
-// server must still be unlocked (requireLoginUnlock), and the account the
-// start names must still be an administrator who can sign in (no-access,
-// with its reason, otherwise). The account's identity at p decides the
-// binding: with none, the person is bound to the account (identity-taken
-// when they are another account's); bound to the same person, nothing is
-// bound; bound to someone else, errTestOtherPerson. Then, in one write
-// (metadb.AdoptPendingCredentials), proven becomes the login's credentials,
-// stamped verified at now with redirect as their redirect address; that
-// write refuses, changing nothing, when the slot no longer holds proven
-// (login-expired) or the credentials belong to another workspace than the
-// accounts bound to p (tenant-mismatch). On success the registry forgets
-// the login, so its next sign-in builds from the new credentials, and the
-// test, the adoption and any binding are recorded as the administrator's,
-// by the callback request r. Nothing here mints a session or a token.
+// finishTest decides the consumed test start st at the login p, whose provider,
+// built from the pending credentials proven, has just proved the person idn in
+// their tenants through the redirect address redirect. The server must still be
+// unlocked (requireLoginUnlock), and the account the start names must still be
+// an administrator who can sign in (no-access, with its reason, otherwise). The
+// account's identity at p decides the binding: with none, the person is bound
+// to the account (identity-taken when they are another account's); bound to the
+// same person, nothing is bound; bound to someone else, errTestOtherPerson.
+// Then, in one write (metadb.AdoptPendingCredentials), proven becomes the
+// login's credentials, stamped verified at now with redirect as their redirect
+// address; that write refuses, changing nothing, when the slot no longer holds
+// proven (login-expired), the credentials belong to another workspace than the
+// accounts bound to p (tenant-mismatch), or they carry another SCIM match than
+// the live details while p holds a SCIM token (conflict). On success the
+// registry forgets the login, so its next sign-in builds from the new
+// credentials, and the test, the adoption and any binding are recorded as the
+// administrator's, by the callback request r. Nothing here mints a session or a
+// token.
 func (h *handler) finishTest(r *http.Request, st metadb.LoginStart, p metadb.LoginProvider, proven metadb.PendingCredentials, redirect string,
 	idn companylogin.Identity, now time.Time) error {
 	if err := h.requireLoginUnlock(); err != nil {

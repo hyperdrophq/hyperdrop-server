@@ -470,12 +470,12 @@ func TestAnAdoptionKeepsTheMatch(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := db.SetSCIMToken(p.ID, "h", scimNow); err != nil {
-		t.Fatal(err)
-	}
 	adopt(SCIMMatchUserName)
 	if got, _ := db.LoginProvider(p.ID); got.Settings.SCIMMatch != SCIMMatchUserName {
 		t.Fatalf("adopted match = %q", got.Settings.SCIMMatch)
+	}
+	if err := db.SetSCIMToken(p.ID, "h", scimNow); err != nil {
+		t.Fatal(err)
 	}
 	u := mustSCIMUser(t, db, p.ID, SCIMUserInput{UserName: "ida@acme.example", ExternalID: "oid-ida"}, scimNow)
 	if u.Subject != "ida@acme.example" {
@@ -485,7 +485,17 @@ func TestAnAdoptionKeepsTheMatch(t *testing.T) {
 	if got, _ := db.LoginProvider(p.ID); got.Settings.SCIMMatch != SCIMMatchUserName {
 		t.Fatalf("a second adoption reset the match to %q", got.Settings.SCIMMatch)
 	}
+	// The match changes only with no token set.
+	if err := db.SavePendingCredentials(p.ID, oidcPending()); !errors.Is(err, ErrSCIMMatchFixed) {
+		t.Fatalf("details matching by the externalId under the token = %v, want ErrSCIMMatchFixed", err)
+	}
+	if err := db.RevokeSCIMToken(p.ID, scimNow); err != nil {
+		t.Fatal(err)
+	}
 	adopt("")
+	if err := db.SetSCIMToken(p.ID, "h", scimNow); err != nil {
+		t.Fatal(err)
+	}
 	if got, _ := db.LoginProvider(p.ID); got.Settings.SCIMMatch != "" {
 		t.Fatalf("a microsoft slot's match = %q", got.Settings.SCIMMatch)
 	}

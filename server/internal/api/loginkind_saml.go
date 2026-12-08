@@ -221,17 +221,19 @@ func (h *handler) metadataAddress(raw string) error {
 // request has none the login's stored one (storedMatch). In order: the
 // server unable to host the login is provider-not-ready (setupAddresses); a
 // SCIM match other than the login's own while it holds a SCIM token is 409
-// conflict, since the match ties the pushed people to their sign-ins; the
-// metadata is parsed, or fetched through the login client (503 provider-unavailable when it does not
-// answer); metadata asking for signed requests, a service provider's
-// metadata, a sign-in address that is not a full http or https address or
-// that the login client's scheme rule refuses (one sentence, samlRefusedAddress,
-// quoting nothing of the document) and any other document HyperDrop cannot
-// sign in with (the parser's sentence naming what is wrong) are 400 invalid. The details are the entity id as the
-// issuer and the one tenant, the label, the required attribute, the SCIM
-// match and the provider's sign-in address and certificates, with the
-// metadata address and when it was read when it was fetched. Nothing is
-// stored.
+// conflict, since the match ties the pushed people to their sign-ins (the
+// early answer: the pending write refuses the same in its transaction,
+// metadb.ErrSCIMMatchFixed); the metadata is parsed, or fetched through the
+// login client (503 provider-unavailable when it does not answer); metadata
+// asking for signed requests, a service provider's metadata, a sign-in
+// address that is not a full http or https address or that the login
+// client's scheme rule refuses (one sentence, samlRefusedAddress, quoting
+// nothing of the document) and any other document HyperDrop cannot sign in
+// with (the parser's sentence naming what is wrong) are 400 invalid. The
+// details are the entity id as the issuer and the one tenant, the label, the
+// required attribute, the SCIM match and the provider's sign-in address and
+// certificates, with the metadata address and when it was read when it was
+// fetched. Nothing is stored.
 func samlPending(h *handler, ctx context.Context, p metadb.LoginProvider, req credentialsRequest) (metadb.PendingCredentials, error) {
 	if _, _, err := h.setupAddresses(p.ID); err != nil {
 		return metadb.PendingCredentials{}, err
@@ -337,13 +339,9 @@ func samlOutOf(ps metadb.ProviderSettings) *samlOut {
 	if s == nil {
 		return nil
 	}
-	match := metadb.SCIMMatchExternalID
-	if ps.SCIMMatch == metadb.SCIMMatchUserName {
-		match = metadb.SCIMMatchUserName
-	}
 	out := &samlOut{MetadataURL: s.MetadataURL, SSOURL: s.SSOURL, EmailAttribute: s.EmailAttribute,
 		NameAttribute: s.NameAttribute, FetchedAt: unixTime(s.FetchedAt), FailingSince: unixTime(s.FailingSince),
-		Failure: s.Failure, Certificates: []certificateOut{}, SCIMMatch: match}
+		Failure: s.Failure, Certificates: []certificateOut{}, SCIMMatch: metadb.SCIMMatchOf(ps)}
 	for _, b64 := range s.Certificates {
 		der, err := base64.StdEncoding.DecodeString(b64)
 		if err != nil {
@@ -528,8 +526,12 @@ func samlRefresh(h *handler, ctx context.Context, p metadb.LoginProvider, now ti
 // failed with err, at most samlFailureMax bytes: a fixed sentence for an
 // address that does not answer, signed requests, a service provider's
 // metadata and a refused sign-in address, and the parser's own sentence
-// (metadataRefusal) for any other document.
+// (metadataRefusal) for any other document, without what it would quote of
+// the document (saml.Unquoted): the sentence is stored, answered on the
+// login's record and logged, and nobody pasted the document it was read
+// from.
 func samlRefreshFailure(err error) string {
+	err = saml.Unquoted(err)
 	switch {
 	case errors.Is(err, companylogin.ErrUnreachable):
 		return "The metadata address did not answer."

@@ -50,6 +50,11 @@ var (
 	// character. It is an ErrMetadata, and its sentence quotes nothing of the
 	// document.
 	ErrSignInAddress = fmt.Errorf("%w: the HTTP-Redirect sign-in address cannot be used: it must be a full http or https address", ErrMetadata)
+	// ErrQuotesDocument is wrapped, beside ErrMetadata, by a refusal whose
+	// sentence quotes text of the document: an XML syntax error, the root
+	// element's name, the certificate parser's error. Unquoted answers it
+	// without the quote.
+	ErrQuotesDocument = errors.New("saml: the refusal quotes the document")
 )
 
 const (
@@ -114,6 +119,12 @@ func (e entityDescriptor) entityID() string { return unqualified(e.Attrs, "entit
 func (s endpoint) binding() string          { return unqualified(s.Attrs, "Binding") }
 func (s endpoint) location() string         { return unqualified(s.Attrs, "Location") }
 
+// The fixed parts of the sentences that quote the document.
+const (
+	notWellFormed   = "the document is not well-formed XML"
+	notACertificate = "a signing certificate is not an X.509 certificate"
+)
+
 // readAttributes are the attributes whose value the parser reads; an element
 // may carry each at most once, in any namespace.
 var readAttributes = []string{"entityID", "Binding", "Location"}
@@ -121,6 +132,33 @@ var readAttributes = []string{"entityID", "Binding", "Location"}
 // fault answers an ErrMetadata naming what is wrong.
 func fault(format string, a ...any) error {
 	return fmt.Errorf("%w: "+format, append([]any{ErrMetadata}, a...)...)
+}
+
+// quotingFault is a refusal whose sentence quotes the document; plain is the
+// same sentence without the quote.
+type quotingFault struct {
+	err   error
+	plain string
+}
+
+func (f *quotingFault) Error() string   { return f.err.Error() }
+func (f *quotingFault) Unwrap() []error { return []error{f.err, ErrQuotesDocument} }
+
+// quoting answers an ErrMetadata naming the fault, with what the document
+// says in it (format and a), that Unquoted answers as plain.
+func quoting(plain, format string, a ...any) error {
+	return &quotingFault{err: fault(format, a...), plain: plain}
+}
+
+// Unquoted answers err without text quoted from the document: for a refusal
+// wrapping ErrQuotesDocument an ErrMetadata naming the same fault in a fixed
+// sentence, and any other err as it is.
+func Unquoted(err error) error {
+	var q *quotingFault
+	if errors.As(err, &q) {
+		return fault("%s", q.plain)
+	}
+	return err
 }
 
 // short answers s cut to 64 bytes, for quoting a value from the document in
@@ -163,12 +201,12 @@ func ParseMetadata(raw []byte) (IdP, error) {
 	switch {
 	case root.Space == nsMetadata && root.Local == "EntityDescriptor":
 		if err := xml.Unmarshal(doc, &entity); err != nil {
-			return IdP{}, fault("the document is not well-formed XML (%v)", err)
+			return IdP{}, quoting(notWellFormed, notWellFormed+" (%v)", err)
 		}
 	case root.Space == nsMetadata && root.Local == "EntitiesDescriptor":
 		var all entitiesDescriptor
 		if err := xml.Unmarshal(doc, &all); err != nil {
-			return IdP{}, fault("the document is not well-formed XML (%v)", err)
+			return IdP{}, quoting(notWellFormed, notWellFormed+" (%v)", err)
 		}
 		if entity, err = onlyProvider(all.Entities); err != nil {
 			return IdP{}, err
@@ -176,7 +214,7 @@ func ParseMetadata(raw []byte) (IdP, error) {
 	case root.Local == "EntityDescriptor" || root.Local == "EntitiesDescriptor":
 		return IdP{}, fault("the root element is %s outside the SAML 2.0 metadata namespace", root.Local)
 	default:
-		return IdP{}, fault("the root element is %s, not an EntityDescriptor", short(root.Local))
+		return IdP{}, quoting("the root element is not an EntityDescriptor", "the root element is %s, not an EntityDescriptor", short(root.Local))
 	}
 	return provider(entity)
 }
@@ -195,7 +233,7 @@ func scan(doc []byte) (xml.Name, error) {
 			break
 		}
 		if err != nil {
-			return xml.Name{}, fault("the document is not well-formed XML (%v)", err)
+			return xml.Name{}, quoting(notWellFormed, notWellFormed+" (%v)", err)
 		}
 		switch t := tok.(type) {
 		case xml.Directive:
@@ -369,7 +407,7 @@ func signingCertificates(keys []keyDescriptor) ([][]byte, error) {
 	for _, der := range ders {
 		cert, err := x509.ParseCertificate(der)
 		if err != nil {
-			return nil, fault("a signing certificate is not an X.509 certificate (%v)", err)
+			return nil, quoting(notACertificate, notACertificate+" (%v)", err)
 		}
 		if err := keyTaken(cert.PublicKey); err != nil {
 			return nil, err
@@ -405,7 +443,7 @@ func keyTaken(pub any) error {
 	case ed25519.PublicKey:
 		return fault("a signing certificate has an Ed25519 key; RSA and ECDSA keys are taken")
 	default:
-		return fault("a signing certificate has a %T key; RSA and ECDSA keys are taken", pub)
+		return fault("a signing certificate has a key of another kind; RSA and ECDSA keys are taken")
 	}
 }
 

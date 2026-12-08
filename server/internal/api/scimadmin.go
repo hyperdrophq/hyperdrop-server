@@ -45,16 +45,6 @@ func newSCIMAdminToken() string {
 	return scimTokenPrefix + base64.RawURLEncoding.EncodeToString(b)
 }
 
-// scimMatchOf is the pushed attribute the login p ties its SCIM people to
-// sign-ins by: metadb.SCIMMatchUserName when its settings name it, else
-// metadb.SCIMMatchExternalID.
-func scimMatchOf(p metadb.LoginProvider) string {
-	if p.Settings.SCIMMatch == metadb.SCIMMatchUserName {
-		return metadb.SCIMMatchUserName
-	}
-	return metadb.SCIMMatchExternalID
-}
-
 // scimURL is the SCIM endpoint's address an administrator enters at the
 // provider: on the company login's origin (loginBase), "" while the server
 // serves no domain. The mint's answer and the login's record both answer
@@ -114,7 +104,8 @@ func noSCIMToken() error {
 // {"currentPassword", "totp"}, answered with Cache-Control: no-store. An
 // unknown login is 404, one whose kind takes no SCIM directory 400 invalid;
 // then the unlock code (requireLoginUnlock), waiting details that would
-// change the SCIM match 409 conflict (matchWaiting), and the step-up. A new token
+// change the SCIM match 409 conflict (matchWaiting, judged again by the
+// token's own write: metadb.ErrSCIMMatchWaiting), and the step-up. A new token
 // replaces any the login holds, so the one before it stops working at once;
 // the server keeps its SHA-256 alone, a login with no directory goes to
 // connecting and any other keeps its state, and every address the SCIM
@@ -165,7 +156,8 @@ func (h *handler) postSCIMToken(w http.ResponseWriter, r *http.Request) {
 // p while the details waiting in its pending slot carry another SCIM match
 // than its live ones: adopting them would change how the pushed people are
 // tied to sign-ins under the token, which a save is refused for
-// (samlMatchFixed).
+// (samlMatchFixed). It is the early answer; metadb.SetSCIMToken refuses the
+// same inside its transaction.
 func (h *handler) matchWaiting(p metadb.LoginProvider) error {
 	if !p.HasPending {
 		return nil
@@ -177,7 +169,7 @@ func (h *handler) matchWaiting(p metadb.LoginProvider) error {
 	case err != nil:
 		return err
 	}
-	if pc.Settings.SCIMMatch != p.Settings.SCIMMatch {
+	if metadb.SCIMMatchOf(pc.Settings) != metadb.SCIMMatchOf(p.Settings) {
 		return refuse(http.StatusConflict, "conflict", samlMatchWaiting)
 	}
 	return nil
@@ -398,13 +390,13 @@ type scimPersonOut struct {
 }
 
 // scimPerson is u as the list answers it, its sent id read by the login
-// p's match (scimMatchOf).
+// p's match (metadb.SCIMMatchOf).
 func scimPerson(p metadb.LoginProvider, u metadb.SCIMUser) scimPersonOut {
 	out := scimPersonOut{ID: u.ID, UserName: u.UserName, DisplayName: u.DisplayName, Email: u.Email,
 		Active: u.Active, State: metadb.SCIMListState(u), Account: u.Username}
 	if out.State == metadb.SCIMListConflict {
 		out.TiedID, out.SentID, out.ConflictReason = u.Subject, u.ExternalID, u.ConflictReason
-		if scimMatchOf(p) == metadb.SCIMMatchUserName {
+		if metadb.SCIMMatchOf(p.Settings) == metadb.SCIMMatchUserName {
 			out.SentID = u.UserName
 		}
 	}

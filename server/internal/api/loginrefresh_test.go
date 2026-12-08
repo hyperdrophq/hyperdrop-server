@@ -3,11 +3,17 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"math/big"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -279,8 +285,17 @@ func TestAFailingRefreshKeepsTheLastGood(t *testing.T) {
 	if rec.FailingSince != nil || rec.Failure != "" || rec.FetchedAt == nil || !rec.FetchedAt.After(base) {
 		t.Fatalf("after a good read = %+v, want the failure gone", rec)
 	}
-	if got := metadataEntries(a.entries(t)); len(got) != 0 {
-		t.Fatalf("failing and unchanged reads wrote %d metadata entries", len(got))
+	// A change after them writes the one metadata entry: once it is in the
+	// file, any entry the reads before it wrote would be too.
+	s.idp.RotateKeys(true)
+	if n := s.refreshAt(second.Add(26*time.Hour + 2*time.Second)); n != 1 {
+		t.Fatalf("a rollover after the failures changed %d logins, want 1", n)
+	}
+	waitUntil(t, "the rollover's entry", func() bool { return len(metadataEntries(a.entries(t))) > 0 })
+	got := metadataEntries(a.entries(t))
+	want := strings.Join(fingerprints(t, s.storedCertificates(t, id)), ",")
+	if len(got) != 1 || !strings.HasPrefix(got[0].Detail.(auditlog.FieldChanged).New, want+" ") {
+		t.Fatalf("failing and unchanged reads wrote metadata entries: %+v", got)
 	}
 }
 
@@ -380,7 +395,9 @@ func TestRefreshIsDaily(t *testing.T) {
 }
 
 // A failure holds only a bounded sentence the server composed: never the
-// document's bytes, however the address answers.
+// document's bytes, however the address answers, whether the marker sits in
+// text, an attribute, a comment, a declaration, a certificate, the sign-in
+// address, an element's or an entity's name, or the root element's.
 func TestARefreshFailureQuotesNoDocument(t *testing.T) {
 	t.Parallel()
 	const marker = "HOSTILE-MARKER-7f3a"
@@ -404,6 +421,10 @@ func TestARefreshFailureQuotesNoDocument(t *testing.T) {
 		{"a declaration", `<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "` + marker + `">]>` + good[strings.Index(good, "<md:"):]},
 		{"a long other entity id", strings.Replace(good, `entityID="`+s.idp.EntityID()+`"`,
 			`entityID="https://`+strings.Repeat("x", 480)+marker+`"`, 1)},
+		{"an element named by the marker", strings.Replace(good, "<md:IDPSSODescriptor ", "<"+marker+"><md:IDPSSODescriptor ", 1)},
+		{"an entity named by the marker", strings.Replace(good, certTag, certTag+"&"+marker+";", 1)},
+		{"a root named by the marker", "<" + marker + "/>"},
+		{"a certificate the parser quotes", withCertificate(good, certQuoting(t, marker))},
 	} {
 		s.idp.ServeMetadata([]byte(c.doc))
 		at = at.Add(metadataRefreshAge + time.Second)
@@ -422,6 +443,35 @@ func TestARefreshFailureQuotesNoDocument(t *testing.T) {
 	}
 }
 
+// certQuoting is a certificate, base64 DER, whose URI names marker in a
+// host the certificate parser refuses, quoting it.
+func certQuoting(t *testing.T, marker string) string {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: time.Now(), NotAfter: time.Now().Add(time.Hour),
+		URIs: []*url.URL{{Scheme: "https", Host: "x.." + marker}}}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := x509.ParseCertificate(der); err == nil || !strings.Contains(err.Error(), marker) {
+		t.Fatalf("the certificate parses, or its refusal does not quote it: %v", err)
+	}
+	return base64.StdEncoding.EncodeToString(der)
+}
+
+// withCertificate is the metadata doc with its first certificate replaced by
+// cert, base64 DER.
+func withCertificate(doc, cert string) string {
+	const open, end = "<ds:X509Certificate>", "</ds:X509Certificate>"
+	i := strings.Index(doc, open) + len(open)
+	j := i + strings.Index(doc[i:], end)
+	return doc[:i] + cert + doc[j:]
+}
+
 // Under Deployment.RosterRecheckEvery the loop runs at that interval and a
 // read is due that long after the last one, so an end to end sees a
 // rollover followed within seconds.
@@ -433,12 +483,6 @@ func TestTheRefreshLoopRunsAtTheRecheckInterval(t *testing.T) {
 	s.idp.RotateKeys(true)
 	s.f.hd.startSetupRefreshes()
 	defer s.f.hd.stopSetupRefreshes()
-	deadline := time.Now().Add(10 * time.Second)
-	for len(s.storedCertificates(t, id)) != 2 {
-		if time.Now().After(deadline) {
-			t.Fatal("the loop did not follow the rollover within 10 s")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	waitUntil(t, "the loop following the rollover", func() bool { return len(s.storedCertificates(t, id)) == 2 })
 	s.memberSignsIn(t, "after the loop followed the rollover", id)
 }
