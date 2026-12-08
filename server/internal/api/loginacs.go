@@ -33,7 +33,44 @@ const (
 	// relayStateMax bounds the posted state, in bytes: a start's state is
 	// rand.Text, 26 characters.
 	relayStateMax = 80
+	// The shares of postedAnswersMax the answers kept for the starts one
+	// address made may take: an address key (an IPv6 address by its /64),
+	// an IPv6 /48 across its /64s, and an IPv6 /32 across its /48s.
+	postedAnswersPerAddress     = 1 << 20
+	postedAnswersPerNetwork     = 2 << 20
+	postedAnswersPerWideNetwork = 4 << 20
 )
+
+// answerShares are the most bytes of kept answers the starts of one address
+// key, one IPv6 /48 and one IPv6 /32 may take.
+type answerShares struct{ perAddress, perNetwork, perWideNetwork int64 }
+
+// postedAnswerShares are the shares a serving handler's book holds to.
+var postedAnswerShares = answerShares{postedAnswersPerAddress, postedAnswersPerNetwork, postedAnswersPerWideNetwork}
+
+// unheldStart is where a live start the server holds no address for was
+// made from (loginStartBook.addrOf): one made before a restart. Every such
+// start's answer is charged to this one key, with an address key's share.
+var unheldStart = signInAddr{addrKey: "unheld"}
+
+// answerCharge is one key an answer is charged to, and that key's share.
+type answerCharge struct {
+	key   string
+	share int64
+}
+
+// of answers the keys an answer is charged to for a start made at a, each
+// with its share: its address key, and for an IPv6 address its /48 and /32.
+func (s answerShares) of(a signInAddr) []answerCharge {
+	out := []answerCharge{{"addr|" + a.addrKey, s.perAddress}}
+	if a.netKey != "" {
+		out = append(out, answerCharge{"net|" + a.netKey, s.perNetwork})
+	}
+	if a.wideKey != "" {
+		out = append(out, answerCharge{"wide|" + a.wideKey, s.perWideNetwork})
+	}
+	return out
+}
 
 var (
 	errAnswerKept  = errors.New("an answer is kept for this start already")
@@ -43,32 +80,39 @@ var (
 )
 
 // answerBook holds the answers posted to the ACS, in memory only, each under
-// a hash of its start's raw state (loginStartKey) until the start expires,
-// and at most max bytes of them at once. One start keeps one answer: the
-// first posted wins.
+// a hash of its start's raw state (loginStartKey) until the start expires:
+// at most max bytes of them at once, and of those at most each key's share
+// (answerShares) for the starts one address made, whoever posts the
+// answers. One start keeps one answer: the first posted wins.
 type answerBook struct {
-	mu    sync.Mutex
-	m     map[string]keptAnswer
-	total int64
-	max   int64
+	mu      sync.Mutex
+	m       map[string]keptAnswer
+	total   int64
+	max     int64
+	shares  answerShares
+	charged map[string]int64 // bytes kept by charge key (answerShares.of)
 }
 
-// keptAnswer is one posted answer and when its start expires.
+// keptAnswer is one posted answer, when its start expires and where the
+// start was made from.
 type keptAnswer struct {
 	answer []byte
 	until  time.Time
+	by     signInAddr
 }
 
-// newAnswerBook answers an empty book holding at most max bytes of answers.
-func newAnswerBook(max int64) *answerBook {
-	return &answerBook{m: map[string]keptAnswer{}, max: max}
+// newAnswerBook answers an empty book holding at most max bytes of answers,
+// and of those at most shares for one address's starts.
+func newAnswerBook(max int64, shares answerShares) *answerBook {
+	return &answerBook{m: map[string]keptAnswer{}, max: max, shares: shares, charged: map[string]int64{}}
 }
 
-// keep keeps answer for the start of state raw until until, after dropping
-// every answer whose start has expired at now. A start that keeps one
-// already is errAnswerKept, and an answer the book has no room for
-// errAnswersFull; neither changes what is kept.
-func (b *answerBook) keep(raw string, answer []byte, until, now time.Time) error {
+// keep keeps answer for the start of state raw, made from by, until until,
+// after dropping every answer whose start has expired at now. A start that
+// keeps one already is errAnswerKept; an answer past the book's max, or
+// past the share of any key of by, is errAnswersFull. Neither changes what
+// is kept.
+func (b *answerBook) keep(raw string, answer []byte, by signInAddr, until, now time.Time) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for k, a := range b.m {
@@ -80,11 +124,21 @@ func (b *answerBook) keep(raw string, answer []byte, until, now time.Time) error
 	if _, ok := b.m[k]; ok {
 		return errAnswerKept
 	}
-	if b.total+int64(len(answer)) > b.max {
+	n := int64(len(answer))
+	if b.total+n > b.max {
 		return errAnswersFull
 	}
-	b.m[k] = keptAnswer{answer: answer, until: until}
-	b.total += int64(len(answer))
+	charges := b.shares.of(by)
+	for _, c := range charges {
+		if b.charged[c.key]+n > c.share {
+			return errAnswersFull
+		}
+	}
+	b.m[k] = keptAnswer{answer: answer, until: until, by: by}
+	b.total += n
+	for _, c := range charges {
+		b.charged[c.key] += n
+	}
 	return nil
 }
 
@@ -112,21 +166,31 @@ func (b *answerBook) drop(raw string) {
 	b.remove(loginStartKey(raw))
 }
 
-// remove removes the answer under k, if any, and its bytes from the total.
+// remove removes the answer under k, if any, and its bytes from the total
+// and from each key it was charged to, forgetting a key charged nothing.
 // Runs under b.mu.
 func (b *answerBook) remove(k string) {
-	if a, ok := b.m[k]; ok {
-		b.total -= int64(len(a.answer))
-		delete(b.m, k)
+	a, ok := b.m[k]
+	if !ok {
+		return
 	}
+	n := int64(len(a.answer))
+	b.total -= n
+	for _, c := range b.shares.of(a.by) {
+		if b.charged[c.key] -= n; b.charged[c.key] <= 0 {
+			delete(b.charged, c.key)
+		}
+	}
+	delete(b.m, k)
 }
 
 // parsePostedForm reads a provider's form body (application/x-www-form-
 // urlencoded) and answers the values of its answerField and stateField. Each
 // must be there exactly once, the answer not empty and the state at most
-// relayStateMax bytes; any other field is ignored, its value never decoded.
-// A field name or a value of the two that does not decode is refused.
-// Every refusal is errPostedForm.
+// relayStateMax bytes, and a value of the two that does not decode is
+// refused. Any other field is ignored, its value never decoded; a field
+// whose name does not decode is another field. Every refusal is
+// errPostedForm.
 func parsePostedForm(body []byte, answerField, stateField string) (answer, state string, err error) {
 	var answers, states int
 	rest := string(body)
@@ -138,10 +202,7 @@ func parsePostedForm(body []byte, answerField, stateField string) (answer, state
 		}
 		rawKey, rawValue, _ := strings.Cut(pair, "=")
 		key, err := url.QueryUnescape(rawKey)
-		if err != nil {
-			return "", "", errPostedForm
-		}
-		if key != answerField && key != stateField {
+		if err != nil || (key != answerField && key != stateField) {
 			continue
 		}
 		value, err := url.QueryUnescape(rawValue)
@@ -176,8 +237,9 @@ func parsePostedForm(body []byte, answerField, stateField string) (answer, state
 // answer together. Every refusal after the first two lands on the sign-in
 // page with login-expired, sets no cookie and counts no guess: the state is
 // 256 random bits, and a provider's own sign-in from its portal (which names
-// no start) must not lock an address out. A book with no room for the answer
-// is 503 with Retry-After. The ACS reads no cookie and writes no audit entry.
+// no start) must not lock an address out. An answer past the book's room,
+// or past the share of the address that made its start, is 503 with
+// Retry-After. The ACS reads no cookie and writes no audit entry.
 func (h *handler) loginACS(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !aNavigation(w, r) {
@@ -223,7 +285,11 @@ func (h *handler) loginACS(w http.ResponseWriter, r *http.Request) {
 		land()
 		return
 	}
-	switch err := h.postedAnswers.keep(state, []byte(answer), st.ExpiresAt, now); {
+	by, held := h.loginStarts.addrOf(state, now)
+	if !held {
+		by = unheldStart
+	}
+	switch err := h.postedAnswers.keep(state, []byte(answer), by, st.ExpiresAt, now); {
 	case errors.Is(err, errAnswersFull):
 		w.Header().Set("Retry-After", "10")
 		writeRefusal(w, &refusal{status: http.StatusServiceUnavailable,

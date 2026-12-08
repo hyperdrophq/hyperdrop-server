@@ -20,6 +20,7 @@ func FuzzPostedForm(f *testing.F) {
 		"SAML%52esponse=PHg%2B&RelayState=" + strings.Repeat("s", relayStateMax+1),
 		"&&SAMLResponse=PHg%2B&&RelayState=&",
 		"SAMLResponse=a=b&RelayState=c;d",
+		"x%ZZ=1&SAMLResponse=PHg%2B&RelayState=abc",
 		"",
 	} {
 		f.Add([]byte(seed))

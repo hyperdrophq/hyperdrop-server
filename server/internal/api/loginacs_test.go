@@ -3,10 +3,13 @@ package api
 import (
 	"bytes"
 	"context"
+	"database/sql"
+	"errors"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -95,15 +98,16 @@ func toCallback(t *testing.T, f webFixture, rec *httptest.ResponseRecorder, cook
 }
 
 // samlStart opens the start of the login id on f as the sign-in page does,
-// failing unless it sends the browser to the provider, and answers the
+// with edit applied to the request, failing unless it sends the browser to the provider, and answers the
 // provider's address and the sign-in cookie.
-func samlStart(t *testing.T, f webFixture, id string, keep bool) (string, string) {
+func samlStart(t *testing.T, f webFixture, id string, keep bool, edit ...func(*http.Request)) (string, string) {
 	t.Helper()
 	k := "0"
 	if keep {
 		k = "1"
 	}
-	rec := f.req(t, "GET", "/login/"+id+"/start?keep="+k+"&purpose=sign-in", "", "", navigation("same-origin"))
+	edit = append([]func(*http.Request){navigation("same-origin")}, edit...)
+	rec := f.req(t, "GET", "/login/"+id+"/start?keep="+k+"&purpose=sign-in", "", "", edit...)
 	cookie := loginCookieOf(rec)
 	if rec.Code != http.StatusFound || cookie == "" {
 		t.Fatalf("start = %d to %q, want 302 to the provider with a sign-in cookie", rec.Code, rec.Header().Get("Location"))
@@ -371,7 +375,7 @@ func TestTheFormIsBounded(t *testing.T) {
 	}
 	acsLands(t, "a state of 81 bytes", postToACS(t, s.f, id, "SAMLResponse=PHg%2B&RelayState="+longer))
 	bookEmpty(t, "a state of 81 bytes", s.f)
-	acsSends(t, postToACS(t, s.f, id, "SAMLResponse=PHg%2B&RelayState="+long+"&other=x%ZZ"), id, long)
+	acsSends(t, postToACS(t, s.f, id, "o%ZZ=1&SAMLResponse=PHg%2B&RelayState="+long+"&other=x%ZZ"), id, long)
 	s.f.hd.postedAnswers.drop(long)
 
 	// A form of exactly postedFormMax bytes is taken.
@@ -392,7 +396,7 @@ func TestTheFormIsBounded(t *testing.T) {
 func TestKeptAnswersAreCapped(t *testing.T) {
 	t.Parallel()
 	s := newSAMLFixture(t)
-	s.f.hd.postedAnswers = newAnswerBook(300 << 10)
+	s.f.hd.postedAnswers = newAnswerBook(300<<10, postedAnswerShares)
 	id := s.liveSAML(t)
 	_, first := samlStart(t, s.f, id, false)
 	_, second := samlStart(t, s.f, id, false)
@@ -451,7 +455,7 @@ func TestAKeptAnswerGoesWithItsStart(t *testing.T) {
 	}
 	authURL, cookie = samlStart(t, s.f, id, false)
 	acsSends(t, postToACS(t, s.f, id, s.idp.Answer(t, authURL).Encode()), id, cookie)
-	if err := s.f.hd.postedAnswers.keep("sweeper", []byte("x"), later.Add(time.Minute), later); err != nil {
+	if err := s.f.hd.postedAnswers.keep("sweeper", []byte("x"), signInAddrOf("192.0.2.9"), later.Add(time.Minute), later); err != nil {
 		t.Fatal(err)
 	}
 	if n, total := bookHolds(s.f.hd.postedAnswers); n != 1 || total != 1 {
@@ -769,4 +773,150 @@ func TestAStartWithNoAddressIsNotReady(t *testing.T) {
 	if held != 0 {
 		t.Fatalf("%d holds left, want none", held)
 	}
+}
+
+// Each kept answer is charged to the address that made its start, never to
+// the one that posts it: one address's starts keep at most its share, while
+// another address's answer is still kept and signs in.
+func TestAnAddressKeepsNoMoreThanItsShare(t *testing.T) {
+	t.Parallel()
+	s := newSAMLFixture(t)
+	id := s.liveSAML(t)
+	a, b := "198.51.100.61:4000", "198.51.100.62:4000"
+	big := strings.Repeat("A", 250<<10)
+	var states []string
+	for range 5 {
+		_, state := samlStart(t, s.f, id, false, from(a))
+		states = append(states, state)
+	}
+	for _, state := range states[:4] {
+		acsSends(t, postToACS(t, s.f, id, url.Values{"SAMLResponse": {big}, "RelayState": {state}}.Encode(), from(b)), id, state)
+	}
+	rec := postToACS(t, s.f, id, url.Values{"SAMLResponse": {big}, "RelayState": {states[4]}}.Encode(), from(b))
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "10" {
+		t.Fatalf("a post past the address's share = %d (Retry-After %q) %s, want 503 with Retry-After 10",
+			rec.Code, rec.Header().Get("Retry-After"), rec.Body)
+	}
+	if n, total := bookHolds(s.f.hd.postedAnswers); n != 4 || total != 4*int64(len(big)) {
+		t.Fatalf("the book keeps %d answers of %d bytes, want the address's four", n, total)
+	}
+
+	// b's own sign-in, its form posted from a's address, is kept and signs in.
+	authURL, cookie := samlStart(t, s.f, id, false, from(b))
+	posted := s.idp.Answer(t, authURL)
+	acs := postToACS(t, s.f, id, posted.Encode(), from(a))
+	acsSends(t, acs, id, cookie)
+	landsSignedIn(t, "another address's sign-in", toCallback(t, s.f, acs, cookie))
+
+	// A share freed is a share to spend again.
+	s.f.hd.postedAnswers.drop(states[0])
+	acsSends(t, postToACS(t, s.f, id, url.Values{"SAMLResponse": {big}, "RelayState": {states[4]}}.Encode(), from(b)), id, states[4])
+}
+
+// A start whose row names another login than the route's keeps nothing.
+func TestTheACSKeepsNothingForAnotherLoginsStart(t *testing.T) {
+	t.Parallel()
+	s := newSAMLFixture(t)
+	id := s.liveSAML(t)
+	_, state := samlStart(t, s.f, id, false)
+	raw, err := sql.Open("sqlite", "file:"+filepath.Join(s.f.dir, metadb.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if res, err := raw.Exec(`UPDATE login_starts SET provider_id = 'another-login'`); err != nil {
+		t.Fatal(err)
+	} else if n, _ := res.RowsAffected(); n != 1 {
+		t.Fatalf("%d start rows moved, want 1", n)
+	}
+	if st, err := s.f.db.LiveLoginStart(state, time.Now()); err != nil || st.ProviderID != "another-login" {
+		t.Fatalf("the moved start = %+v, %v", st, err)
+	}
+	acsLands(t, "another login's start", postToACS(t, s.f, id, url.Values{"SAMLResponse": {"PHg+"}, "RelayState": {state}}.Encode()))
+	bookEmpty(t, "another login's start", s.f)
+}
+
+// The book charges an answer to every key of its start's address: an IPv4
+// address its share, an IPv6 /64 its own, its /48 and its /32 theirs; and
+// what is charged goes back exactly when the bytes do, on take, drop and
+// sweep.
+func TestTheBookChargesTheStartsAddress(t *testing.T) {
+	t.Parallel()
+	b := newAnswerBook(1<<20, answerShares{perAddress: 100, perNetwork: 200, perWideNetwork: 400})
+	now := time.Now()
+	until := now.Add(time.Minute)
+	keep := func(raw, ip string, n int) error {
+		t.Helper()
+		return b.keep(raw, make([]byte, n), signInAddrOf(ip), until, now)
+	}
+	ok := func(what string, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	full := func(what string, err error) {
+		t.Helper()
+		if !errors.Is(err, errAnswersFull) {
+			t.Fatalf("%s: %v, want errAnswersFull", what, err)
+		}
+	}
+	ok("an IPv4 address's first", keep("v4-1", "198.51.100.1", 60))
+	ok("an IPv4 address's share in full", keep("v4-2", "198.51.100.1", 40))
+	full("an IPv4 address past its share", keep("v4-3", "198.51.100.1", 1))
+	ok("another IPv4 address", keep("v4-4", "198.51.100.2", 100))
+
+	ok("a /64", keep("a1", "2001:db8:1:1::1", 100))
+	full("the same /64 past its share", keep("a1-more", "2001:db8:1:1::2", 1))
+	ok("a second /64 of the /48", keep("a2", "2001:db8:1:2::1", 100))
+	full("a third /64 past the /48's share", keep("a3", "2001:db8:1:3::1", 1))
+	ok("a second /48 of the /32", keep("b1", "2001:db8:2:1::1", 100))
+	ok("the second /48 in full", keep("b2", "2001:db8:2:2::1", 100))
+	full("a third /48 past the /32's share", keep("c1", "2001:db8:3:1::1", 1))
+	ok("another /32", keep("d1", "2001:db9::1", 100))
+	if n, total := bookHolds(b); n != 8 || total != 700 {
+		t.Fatalf("the book keeps %d answers of %d bytes, want 8 of 700", n, total)
+	}
+
+	if _, got := b.take("a1", now); !got {
+		t.Fatal("take a1")
+	}
+	ok("the /64 once its answer is taken", keep("a1-again", "2001:db8:1:1::3", 100))
+	b.drop("v4-1")
+	ok("the IPv4 address once its answer is dropped", keep("v4-5", "198.51.100.1", 60))
+
+	// The sweep at a later keep takes every expired answer and its charges.
+	later := until.Add(time.Second)
+	ok("the sweeper", b.keep("sweeper", []byte("x"), signInAddrOf("2001:db8:1:1::9"), later.Add(time.Minute), later))
+	b.drop("sweeper")
+	b.mu.Lock()
+	charged, n, total := len(b.charged), len(b.m), b.total
+	b.mu.Unlock()
+	if charged != 0 || n != 0 || total != 0 {
+		t.Fatalf("after the sweep: %d keys charged, %d answers, %d bytes; want none", charged, n, total)
+	}
+}
+
+// A start the server holds no address for (it made the start before a
+// restart) is charged to one shared key, and its sign-in goes through.
+func TestAStartFromBeforeARestartIsChargedApart(t *testing.T) {
+	t.Parallel()
+	s := newSAMLFixture(t)
+	id := s.liveSAML(t)
+	authURL, cookie := samlStart(t, s.f, id, false)
+	s.f.hd.loginStarts.mu.Lock()
+	s.f.hd.loginStarts.m = nil
+	s.f.hd.loginStarts.mu.Unlock()
+	posted := s.idp.Answer(t, authURL)
+	acs := postToACS(t, s.f, id, posted.Encode())
+	acsSends(t, acs, id, cookie)
+	b := s.f.hd.postedAnswers
+	b.mu.Lock()
+	got := b.charged["addr|"+unheldStart.addrKey]
+	b.mu.Unlock()
+	if got != int64(len(posted.Get("SAMLResponse"))) {
+		t.Fatalf("the unheld start's answer charged %d bytes to the shared key, want %d", got, len(posted.Get("SAMLResponse")))
+	}
+	landsSignedIn(t, "a start from before a restart", toCallback(t, s.f, acs, cookie))
+	bookEmpty(t, "after the sign-in", s.f)
 }

@@ -137,6 +137,18 @@ func (b *loginStartBook) hold(raw, ip string, now time.Time) (until time.Time, o
 	return req.until, true, nil
 }
 
+// addrOf answers where the start of state raw was made from, ok false when
+// the book holds no live hold of it at now.
+func (b *loginStartBook) addrOf(raw string, now time.Time) (a signInAddr, ok bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s, ok := b.m[loginStartKey(raw)]
+	if !ok || !now.Before(s.until) {
+		return signInAddr{}, false
+	}
+	return s.signInAddr, true
+}
+
 // release frees the hold of the start of state raw; one the book does not
 // hold changes nothing.
 func (b *loginStartBook) release(raw string) {
