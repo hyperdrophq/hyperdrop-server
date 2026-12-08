@@ -251,29 +251,32 @@ func insertIdentity(tx *sql.Tx, id Identity, now time.Time) error {
 // reaches through a grant has its grant generation bumped. A non-administrator holding the marker then
 // has no way to sign in until an administrator invites it.
 func (db *DB) UnbindIdentity(username string) error {
-	return db.write(func(tx *sql.Tx) error {
-		res, err := tx.Exec(`DELETE FROM user_identities WHERE username = ?`, username)
-		if err != nil {
-			return err
-		}
-		if n, err := res.RowsAffected(); err != nil {
-			return err
-		} else if n == 0 {
-			return ErrNoSuchIdentity
-		}
-		const ends = `username = ?1 AND (sign_in_method IS ?2
-			OR EXISTS (SELECT 1 FROM users u WHERE u.username = ?1 AND u.password_hash = ?3))`
-		var held bool
-		if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM tokens WHERE `+ends+`)`, username, SignInMethodProvider,
-			ProviderPasswordMarker).Scan(&held); err != nil || !held {
-			return err
-		}
-		if err := bumpGrantGensOf(tx, username); err != nil {
-			return err
-		}
-		_, err = tx.Exec(`DELETE FROM tokens WHERE `+ends, username, SignInMethodProvider, ProviderPasswordMarker)
+	return db.write(func(tx *sql.Tx) error { return unbindIdentityTx(tx, username) })
+}
+
+// unbindIdentityTx is UnbindIdentity inside the caller's transaction.
+func unbindIdentityTx(tx *sql.Tx, username string) error {
+	res, err := tx.Exec(`DELETE FROM user_identities WHERE username = ?`, username)
+	if err != nil {
 		return err
-	})
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return ErrNoSuchIdentity
+	}
+	const ends = `username = ?1 AND (sign_in_method IS ?2
+		OR EXISTS (SELECT 1 FROM users u WHERE u.username = ?1 AND u.password_hash = ?3))`
+	var held bool
+	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM tokens WHERE `+ends+`)`, username, SignInMethodProvider,
+		ProviderPasswordMarker).Scan(&held); err != nil || !held {
+		return err
+	}
+	if err := bumpGrantGensOf(tx, username); err != nil {
+		return err
+	}
+	_, err = tx.Exec(`DELETE FROM tokens WHERE `+ends, username, SignInMethodProvider, ProviderPasswordMarker)
+	return err
 }
 
 // RecordCheck stores the provider's answer about the subject's membership,
@@ -299,11 +302,11 @@ func (db *DB) RecordCheckEnded(providerID, subject, status string, revoke bool, 
 // recordCheckTx is RecordCheck inside the caller's transaction, the one
 // place a membership answer is stored and a leaver signed out: RecordCheck
 // and RecordChecks both run it. The answer is always stored. With revoke it
-// ends what the login gave the account: every token and web session of an
-// ordinary account, and of an administrator only those the company login
-// signed in (sign_in_method 'provider'), since an administrator keeps a
-// password to get in without the login; a device or browser another device
-// approved stays, as only a token's own method decides. When there is any
+// ends what the login gave the account (endedByAnswer): every token and web
+// session of an ordinary account, and of an administrator only the sign-ins
+// the company login made, the devices and browsers those approved included,
+// since an administrator keeps a password to get in without the login. When
+// there is any
 // such row it deletes them, adds 1 to the grant_gen of every share the
 // account reaches, and answers true; with none there is nothing to end, so
 // nothing more is written and it answers false (a grant cookie dies with
@@ -327,10 +330,10 @@ func recordCheckTx(tx *sql.Tx, providerID, subject, status string, revoke bool, 
 	if !revoke {
 		return false, nil
 	}
-	ends := `username = ?1 AND ` + endedByAnswer("?1", "?2", "?3")
+	ends := `username = ?1 AND ` + endedByAnswer("?1", "?2", "?3", "?4")
+	args := []any{id.Username, RoleAdmin, ProviderPasswordMarker, SignInMethodProvider}
 	var held bool
-	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM tokens WHERE `+ends+`)`, id.Username, RoleAdmin,
-		SignInMethodProvider).Scan(&held); err != nil {
+	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM tokens WHERE `+ends+`)`, args...).Scan(&held); err != nil {
 		return false, err
 	}
 	if !held {
@@ -339,7 +342,7 @@ func recordCheckTx(tx *sql.Tx, providerID, subject, status string, revoke bool, 
 	if err := bumpGrantGensOf(tx, id.Username); err != nil {
 		return false, err
 	}
-	if _, err := tx.Exec(`DELETE FROM tokens WHERE `+ends, id.Username, RoleAdmin, SignInMethodProvider); err != nil {
+	if _, err := tx.Exec(`DELETE FROM tokens WHERE `+ends, args...); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -347,14 +350,23 @@ func recordCheckTx(tx *sql.Tx, providerID, subject, status string, revoke bool, 
 
 // endedByAnswer is the condition a tokens row (its columns unqualified)
 // meets when a non-member answer about its account ends it: every row of an
-// ordinary account, and of an administrator only one the company login
-// signed in. user is the SQL expression naming the account, admin and
-// provider the parameters bound to RoleAdmin and SignInMethodProvider.
-// recordCheckTx deletes by it, and SignedInSubjects and DueForCheck read
-// by it, so the three never disagree.
-func endedByAnswer(user, admin, provider string) string {
+// ordinary account, and of an administrator only the sign-ins the company
+// login made, as madeByLogin counts them for the account: every row when it
+// holds the password marker; otherwise the rows the login signed in and
+// every row one of those approved (via_token), followed transitively. An
+// administrator's password sign-ins, and what they approved, stay. user is
+// the SQL expression naming the account (a column or a numbered parameter,
+// since it appears more than once); admin, marker and provider are the
+// parameters bound to RoleAdmin, ProviderPasswordMarker and
+// SignInMethodProvider, appearing in the text once each and in that order.
+// recordCheckTx deletes by it, and SignedInSubjects, DueForCheck and
+// SCIMPreview read by it, so they never disagree.
+func endedByAnswer(user, admin, marker, provider string) string {
 	return `(NOT EXISTS (SELECT 1 FROM users u WHERE u.username = ` + user + ` AND u.role = ` + admin +
-		`) OR sign_in_method IS ` + provider + `)`
+		` AND u.password_hash <> ` + marker + `) OR id IN (WITH RECURSIVE ended(id) AS (
+			SELECT p.id FROM tokens p WHERE p.username = ` + user + ` AND p.sign_in_method IS ` + provider + `
+			UNION SELECT c.id FROM tokens c JOIN ended e ON c.via_token = e.id WHERE c.username = ` + user + `)
+		SELECT id FROM ended))`
 }
 
 // stampProviderSession marks the web session raw as one the company login
@@ -368,7 +380,7 @@ func stampProviderSession(tx *sql.Tx, raw string) error {
 // or last checked before olderThan, never checked first and then oldest
 // check first, of accounts holding, at the time of the call, a token row a
 // non-member answer would end (endedByAnswer: any row of an ordinary
-// account, an administrator's only with sign_in_method 'provider') that
+// account, an administrator's only one the company login made) that
 // still lets someone in: a device token, or a web session before its idle
 // and absolute limits. An account holding no such row, an administrator
 // signed in by password alone included, is not checked.
@@ -379,9 +391,9 @@ func (db *DB) DueForCheck(providerID string, olderThan time.Time, limit int) (ou
 			WHERE provider_id = ? AND (last_check_at IS NULL OR last_check_at < ?)
 			AND EXISTS (SELECT 1 FROM tokens t WHERE t.username = i.username
 				AND (coalesce(t.kind, '') <> ? OR (t.idle_until > ? AND t.expires_at > ?))
-				AND `+endedByAnswer("i.username", "?", "?")+`)
+				AND `+endedByAnswer("i.username", "?", "?", "?")+`)
 			ORDER BY last_check_at, subject LIMIT ?`, providerID, toNS(olderThan), TokenKindWeb, now, now,
-			RoleAdmin, SignInMethodProvider, limit)
+			RoleAdmin, ProviderPasswordMarker, SignInMethodProvider, limit)
 		if err != nil {
 			return err
 		}
@@ -600,62 +612,73 @@ func (db *DB) CreateBoundAccount(a NewBoundAccount, now time.Time) (u User, rawS
 		if err := providerReady(tx, a.ProviderID); err != nil {
 			return err
 		}
-		if _, err := identityWhere(tx, `provider_id = ? AND subject = ?`, a.ProviderID, a.Identity.Subject); err == nil {
-			return ErrIdentityTaken
-		} else if !errors.Is(err, ErrNoSuchIdentity) {
-			return err
-		}
-		if a.PickKey != "" {
-			res, err := tx.Exec(`DELETE FROM login_picks WHERE provider_id = ? AND subject = ?`, a.ProviderID, a.PickKey)
-			if err != nil {
-				return err
-			}
-			if n, err := res.RowsAffected(); err != nil {
-				return err
-			} else if n == 0 {
-				return ErrNoAccess
-			}
-		}
-		if a.PickKey != a.Identity.Subject {
-			if err := deletePick(tx, a.ProviderID, a.Identity.Subject); err != nil {
-				return err
-			}
-		}
-		name, err := freeUsername(tx, UsernameFrom(a.Identity.DisplayName, a.Identity.Email))
-		if err != nil {
-			return err
-		}
-		quota := a.QuotaBytes
-		if _, err := insertUser(tx, name, ProviderPasswordMarker, RoleUser, Settings{QuotaBytes: &quota}); err != nil {
-			return err
-		}
-		id := a.Identity
-		id.ProviderID, id.Username = a.ProviderID, name
-		if err := insertIdentity(tx, id, now); err != nil {
-			return err
-		}
-		groups, err := providerDefaultGroupsTx(tx, a.ProviderID)
-		if err != nil {
-			return err
-		}
-		if err := joinDefaultGroups(tx, name, groups, now); err != nil {
-			return err
-		}
-		if a.Session != nil {
-			if rawSession, err = mintWebSessionTx(tx, name, a.Session.Label, a.Session.Keep, webEnd{Limited: a.Session.Limited}, now, now); err != nil {
-				return err
-			}
-			if err := stampProviderSession(tx, rawSession); err != nil {
-				return err
-			}
-		}
-		u, err = scanUser(tx, name)
+		u, rawSession, err = createBoundAccountTx(tx, a, UsernameFrom(a.Identity.DisplayName, a.Identity.Email), now)
 		return err
 	})
 	if err != nil {
 		return User{}, "", err
 	}
 	return u, rawSession, nil
+}
+
+// createBoundAccountTx is CreateBoundAccount inside the caller's
+// transaction, with neither of its checks of the provider: the identity must
+// not exist yet (ErrIdentityTaken), the pick it names must (ErrNoAccess), and
+// the account is named freeUsername(base). The provider must be stored. A
+// login that is off or not ready still gets the account, so the caller
+// decides whether the login's state matters.
+func createBoundAccountTx(tx *sql.Tx, a NewBoundAccount, base string, now time.Time) (u User, rawSession string, err error) {
+	if _, err := identityWhere(tx, `provider_id = ? AND subject = ?`, a.ProviderID, a.Identity.Subject); err == nil {
+		return User{}, "", ErrIdentityTaken
+	} else if !errors.Is(err, ErrNoSuchIdentity) {
+		return User{}, "", err
+	}
+	if a.PickKey != "" {
+		res, err := tx.Exec(`DELETE FROM login_picks WHERE provider_id = ? AND subject = ?`, a.ProviderID, a.PickKey)
+		if err != nil {
+			return User{}, "", err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return User{}, "", err
+		} else if n == 0 {
+			return User{}, "", ErrNoAccess
+		}
+	}
+	if a.PickKey != a.Identity.Subject {
+		if err := deletePick(tx, a.ProviderID, a.Identity.Subject); err != nil {
+			return User{}, "", err
+		}
+	}
+	name, err := freeUsername(tx, base)
+	if err != nil {
+		return User{}, "", err
+	}
+	quota := a.QuotaBytes
+	if _, err := insertUser(tx, name, ProviderPasswordMarker, RoleUser, Settings{QuotaBytes: &quota}); err != nil {
+		return User{}, "", err
+	}
+	id := a.Identity
+	id.ProviderID, id.Username = a.ProviderID, name
+	if err := insertIdentity(tx, id, now); err != nil {
+		return User{}, "", err
+	}
+	groups, err := providerDefaultGroupsTx(tx, a.ProviderID)
+	if err != nil {
+		return User{}, "", err
+	}
+	if err := joinDefaultGroups(tx, name, groups, now); err != nil {
+		return User{}, "", err
+	}
+	if a.Session != nil {
+		if rawSession, err = mintWebSessionTx(tx, name, a.Session.Label, a.Session.Keep, webEnd{Limited: a.Session.Limited}, now, now); err != nil {
+			return User{}, "", err
+		}
+		if err := stampProviderSession(tx, rawSession); err != nil {
+			return User{}, "", err
+		}
+	}
+	u, err = scanUser(tx, name)
+	return u, rawSession, err
 }
 
 // freeUsername answers base, or the first of base-2, base-3… no account

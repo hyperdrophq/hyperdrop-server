@@ -33,7 +33,8 @@ import (
 // Every write reads the login's directory state in its own transaction.
 // While the directory is not active a write changes the three SCIM tables
 // alone and its SCIMEffect is zero: no account is made or signed out and no
-// group changes.
+// group changes. While it is active the same transaction also changes
+// accounts and groups as scimactivate.go says.
 
 // A SCIM user row's state.
 const (
@@ -156,7 +157,8 @@ type SCIMGroupChange struct {
 // account a resolve unbound, Ended whether it ended that account's sign-ins,
 // Conflict whether it put the row in conflict, Returned whether it made the
 // person active again, Groups the HyperDrop groups it changed. While the
-// directory is not active it is zero.
+// directory is not active a push's effect is zero, and a resolve's holds
+// Unbound alone.
 type SCIMEffect struct {
 	Made, Account, Unbound    string
 	Ended, Conflict, Returned bool
@@ -441,7 +443,9 @@ func settleSCIMUser(l scimLogin, prev *SCIMUser, in SCIMUserInput, now time.Time
 }
 
 // SCIMCreateUser stores a new user of the login pushed at now and answers it.
-// A userName (in any case) or externalId another user of the login holds is
+// While the directory is active an active row with a usable subject admits
+// its person in the same write (scimUserEffectTx: the account bound to the
+// subject, or one made for it). A userName (in any case) or externalId another user of the login holds is
 // ErrSCIMUniqueness, a login already holding its most users ErrSCIMFull, an
 // unknown login ErrNoSuchProvider; a refusal writes nothing.
 func (db *DB) SCIMCreateUser(providerID string, in SCIMUserInput, now time.Time) (u SCIMUser, eff SCIMEffect, err error) {
@@ -468,13 +472,27 @@ func (db *DB) SCIMCreateUser(providerID string, in SCIMUserInput, now time.Time)
 		if err := writeSCIMUser(tx, providerID, next, true); err != nil {
 			return err
 		}
+		if login.state == DirectoryActive {
+			if eff, err = scimUserEffectTx(tx, providerID, nil, next, now); err != nil {
+				return err
+			}
+		}
 		u, err = scimUserWhere(tx, providerID, `s.id = ?`, next.ID)
 		return err
 	})
 	if err != nil {
 		return SCIMUser{}, SCIMEffect{}, err
 	}
+	db.notifyEffect(eff)
 	return u, eff, nil
+}
+
+// notifyEffect wakes the change watchers when a SCIM write changed accounts
+// or groups.
+func (db *DB) notifyEffect(eff SCIMEffect) {
+	if eff.Made != "" || eff.Unbound != "" || eff.Ended || len(eff.Groups) > 0 {
+		db.notify()
+	}
 }
 
 // writeSCIMUser inserts u as a row of the login, or with update rewrites the
@@ -500,7 +518,9 @@ func writeSCIMUser(tx *sql.Tx, providerID string, u SCIMUser, insert bool) error
 // the row's current values (Active set, nothing marked sent) and edits them;
 // the attributes it marks in Sent are written, and every other keeps its
 // stored value. The match attribute of a row with a subject is never
-// emptied: an empty value sent for it is ignored. change runs inside the
+// emptied: an empty value sent for it is ignored. While the directory is
+// active the change acts on accounts and groups in the same write
+// (scimUserEffectTx). change runs inside the
 // write and must not use db; its error is answered with nothing written. A
 // malformed or unknown id is ErrNoSuchSCIM; the refusals of SCIMCreateUser
 // apply.
@@ -531,8 +551,14 @@ func (db *DB) SCIMUpdateUser(providerID, id string, change func(*SCIMUserInput) 
 		if err := scimUserTaken(tx, providerID, id, in); err != nil {
 			return err
 		}
-		if err := writeSCIMUser(tx, providerID, settleSCIMUser(login, &prev, in, now), false); err != nil {
+		next := settleSCIMUser(login, &prev, in, now)
+		if err := writeSCIMUser(tx, providerID, next, false); err != nil {
 			return err
+		}
+		if login.state == DirectoryActive {
+			if eff, err = scimUserEffectTx(tx, providerID, &prev, next, now); err != nil {
+				return err
+			}
 		}
 		u, err = scimUserWhere(tx, providerID, `s.id = ?`, id)
 		return err
@@ -540,34 +566,59 @@ func (db *DB) SCIMUpdateUser(providerID, id string, change func(*SCIMUserInput) 
 	if err != nil {
 		return SCIMUser{}, SCIMEffect{}, err
 	}
+	db.notifyEffect(eff)
 	return u, eff, nil
 }
 
 // SCIMDeleteUser forgets the user id of the login and its memberships of the
-// login's groups. A malformed or unknown id is ErrNoSuchSCIM.
+// login's groups; the identity bound to its subject stays. While the
+// directory is active the subject of a row not in conflict is recorded
+// deactivated and signed out in the same write (Ended), Account names the
+// account bound to it, and the pushed groups the row let its person into
+// are kept (keepSCIMGroupTx). A malformed or unknown id is ErrNoSuchSCIM.
 func (db *DB) SCIMDeleteUser(providerID, id string, now time.Time) (eff SCIMEffect, err error) {
 	if !scim.ValidID(id) {
 		return SCIMEffect{}, ErrNoSuchSCIM
 	}
 	err = db.write(func(tx *sql.Tx) error {
-		if _, err := loadSCIMLogin(tx, providerID); err != nil {
-			return err
-		}
-		res, err := tx.Exec(`DELETE FROM scim_users WHERE provider_id = ? AND id = ?`, providerID, id)
+		login, err := loadSCIMLogin(tx, providerID)
 		if err != nil {
 			return err
 		}
-		if n, err := res.RowsAffected(); err != nil {
+		prev, err := scimUserWhere(tx, providerID, `s.id = ?`, id)
+		if err != nil {
 			return err
-		} else if n == 0 {
-			return ErrNoSuchSCIM
 		}
-		_, err = tx.Exec(`DELETE FROM scim_group_members WHERE provider_id = ? AND scim_user_id = ?`, providerID, id)
+		groups, err := scimGroupsOfTx(tx, providerID, id)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM scim_users WHERE provider_id = ? AND id = ?`, providerID, id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM scim_group_members WHERE provider_id = ? AND scim_user_id = ?`, providerID, id); err != nil {
+			return err
+		}
+		if login.state != DirectoryActive {
+			return nil
+		}
+		if prev.Subject != "" && prev.State != SCIMStateConflict {
+			if eff.Ended, err = scimSignOutTx(tx, providerID, prev.Subject, scimCheckDeactivated, now); err != nil {
+				return err
+			}
+		}
+		if eff.Account, err = boundAccountTx(tx, providerID, prev.Subject); err != nil {
+			return err
+		}
+		if prev.admitted() {
+			eff.Groups, err = keepSCIMGroupsTx(tx, providerID, groups, now)
+		}
 		return err
 	})
 	if err != nil {
 		return SCIMEffect{}, err
 	}
+	db.notifyEffect(eff)
 	return eff, nil
 }
 
@@ -812,8 +863,10 @@ func setSCIMMembers(tx *sql.Tx, providerID, id string, members []string) error {
 }
 
 // SCIMCreateGroup stores a new group of the login pushed at now, with the
-// members that name users of the login, and answers it with its members. A
-// displayName (in any case) another group of the login holds is
+// members that name users of the login, and answers it with its members.
+// While the directory is active the group gets its HyperDrop group and
+// members in the same write (keepSCIMGroupTx). A displayName (in any case)
+// another group of the login holds is
 // ErrSCIMUniqueness; a login already holding its most groups, or more than
 // scim.MaxMembers members, ErrSCIMFull; an unknown login ErrNoSuchProvider.
 // A refusal writes nothing.
@@ -822,7 +875,8 @@ func (db *DB) SCIMCreateGroup(providerID string, in SCIMGroupInput, now time.Tim
 		return SCIMGroup{}, SCIMEffect{}, err
 	}
 	err = db.write(func(tx *sql.Tx) error {
-		if _, err := loadSCIMLogin(tx, providerID); err != nil {
+		login, err := loadSCIMLogin(tx, providerID)
+		if err != nil {
 			return err
 		}
 		if err := scimGroupTaken(tx, providerID, "", in.DisplayName); err != nil {
@@ -844,28 +898,37 @@ func (db *DB) SCIMCreateGroup(providerID string, in SCIMGroupInput, now time.Tim
 		if err := setSCIMMembers(tx, providerID, id, in.Members); err != nil {
 			return err
 		}
+		if login.state == DirectoryActive {
+			if eff.Groups, err = keepSCIMGroupsTx(tx, providerID, []string{id}, now); err != nil {
+				return err
+			}
+		}
 		g, err = scimGroupTx(tx, providerID, id, true)
 		return err
 	})
 	if err != nil {
 		return SCIMGroup{}, SCIMEffect{}, err
 	}
+	db.notifyEffect(eff)
 	return g, eff, nil
 }
 
 // SCIMUpdateGroup rewrites the group id of the login at now and answers it
 // with its members. change receives the group's current values, members
 // included and nothing marked sent, and edits them; the attributes it marks
-// in Sent are written, and every other keeps its stored value. change runs
-// inside the write and must not use db; its error is answered with nothing
-// written. A malformed or unknown id is ErrNoSuchSCIM; the refusals of
-// SCIMCreateGroup apply.
+// in Sent are written, and every other keeps its stored value. While the
+// directory is active its HyperDrop group is renamed and its members
+// written in the same write (keepSCIMGroupTx). change runs inside the write
+// and must not use db; its error is answered with nothing written. A
+// malformed or unknown id is ErrNoSuchSCIM; the refusals of SCIMCreateGroup
+// apply.
 func (db *DB) SCIMUpdateGroup(providerID, id string, change func(*SCIMGroupInput) error, now time.Time) (g SCIMGroup, eff SCIMEffect, err error) {
 	if !scim.ValidID(id) {
 		return SCIMGroup{}, SCIMEffect{}, ErrNoSuchSCIM
 	}
 	err = db.write(func(tx *sql.Tx) error {
-		if _, err := loadSCIMLogin(tx, providerID); err != nil {
+		login, err := loadSCIMLogin(tx, providerID)
+		if err != nil {
 			return err
 		}
 		prev, err := scimGroupTx(tx, providerID, id, true)
@@ -893,39 +956,54 @@ func (db *DB) SCIMUpdateGroup(providerID, id string, change func(*SCIMGroupInput
 		if err := setSCIMMembers(tx, providerID, id, in.Members); err != nil {
 			return err
 		}
+		if login.state == DirectoryActive {
+			if eff.Groups, err = keepSCIMGroupsTx(tx, providerID, []string{id}, now); err != nil {
+				return err
+			}
+		}
 		g, err = scimGroupTx(tx, providerID, id, true)
 		return err
 	})
 	if err != nil {
 		return SCIMGroup{}, SCIMEffect{}, err
 	}
+	db.notifyEffect(eff)
 	return g, eff, nil
 }
 
-// SCIMDeleteGroup forgets the group id of the login and its members. A
-// malformed or unknown id is ErrNoSuchSCIM.
+// SCIMDeleteGroup forgets the group id of the login and its members. While
+// the directory is active the HyperDrop group that follows it is deleted in
+// the same write, its grants with it (dropSCIMGroupTx). A malformed or
+// unknown id is ErrNoSuchSCIM.
 func (db *DB) SCIMDeleteGroup(providerID, id string, now time.Time) (eff SCIMEffect, err error) {
 	if !scim.ValidID(id) {
 		return SCIMEffect{}, ErrNoSuchSCIM
 	}
 	err = db.write(func(tx *sql.Tx) error {
-		if _, err := loadSCIMLogin(tx, providerID); err != nil {
-			return err
-		}
-		res, err := tx.Exec(`DELETE FROM scim_groups WHERE provider_id = ? AND id = ?`, providerID, id)
+		login, err := loadSCIMLogin(tx, providerID)
 		if err != nil {
 			return err
 		}
-		if n, err := res.RowsAffected(); err != nil {
+		prev, err := scimGroupTx(tx, providerID, id, false)
+		if err != nil {
 			return err
-		} else if n == 0 {
-			return ErrNoSuchSCIM
 		}
-		return nil
+		if _, err := tx.Exec(`DELETE FROM scim_groups WHERE provider_id = ? AND id = ?`, providerID, id); err != nil {
+			return err
+		}
+		if login.state != DirectoryActive {
+			return nil
+		}
+		c, changed, err := dropSCIMGroupTx(tx, providerID, prev, now)
+		if changed {
+			eff.Groups = []SCIMGroupChange{c}
+		}
+		return err
 	})
 	if err != nil {
 		return SCIMEffect{}, err
 	}
+	db.notifyEffect(eff)
 	return eff, nil
 }
 

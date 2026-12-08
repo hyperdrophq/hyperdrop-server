@@ -127,23 +127,31 @@ func nameHeld(tx *sql.Tx, fold, except string) error {
 // characters, ErrBadName), refused with ErrGroupExists when another group's
 // name is the same ignoring case.
 func (db *DB) CreateGroup(name, by string, now time.Time) (g Group, err error) {
+	if _, _, err := groupName(name); err != nil {
+		return Group{}, err
+	}
+	err = db.write(func(tx *sql.Tx) error {
+		g, err = createGroupTx(tx, name, by, now)
+		return err
+	})
+	return g, err
+}
+
+// createGroupTx is CreateGroup inside the caller's transaction.
+func createGroupTx(tx *sql.Tx, name, by string, now time.Time) (Group, error) {
 	name, fold, err := groupName(name)
 	if err != nil {
 		return Group{}, err
 	}
-	err = db.write(func(tx *sql.Tx) error {
-		if err := nameHeld(tx, fold, ""); err != nil {
-			return err
-		}
-		id := randomHex(8)
-		if _, err := tx.Exec(`INSERT INTO groups(id, name, name_fold, enabled, created_by, created_at) VALUES(?, ?, ?, 1, ?, ?)`,
-			id, name, fold, by, toNS(now)); err != nil {
-			return err
-		}
-		g, err = loadGroup(tx, id)
-		return err
-	})
-	return g, err
+	if err := nameHeld(tx, fold, ""); err != nil {
+		return Group{}, err
+	}
+	id := randomHex(8)
+	if _, err := tx.Exec(`INSERT INTO groups(id, name, name_fold, enabled, created_by, created_at) VALUES(?, ?, ?, 1, ?, ?)`,
+		id, name, fold, by, toNS(now)); err != nil {
+		return Group{}, err
+	}
+	return loadGroup(tx, id)
 }
 
 // Group answers one group, or ErrNotFound.
@@ -172,73 +180,98 @@ func (db *DB) GroupsOf(username string) (out []Group, err error) {
 }
 
 // RenameGroup renames a group under CreateGroup's name rules. The Everyone
-// group is refused with ErrBuiltinGroup, an unknown id with ErrNotFound.
+// group is refused with ErrBuiltinGroup, a group a SCIM directory manages
+// (IsSCIMGroup) with ErrGroupManaged, an unknown id with ErrNotFound.
 func (db *DB) RenameGroup(id, name string) error {
 	return db.write(func(tx *sql.Tx) error {
-		g, err := loadGroup(tx, id)
-		if err != nil {
+		if err := refuseManaged(tx, id); err != nil {
 			return err
 		}
-		if g.Builtin != "" {
-			return ErrBuiltinGroup
-		}
-		name, fold, err := groupName(name)
-		if err != nil {
-			return err
-		}
-		if err := nameHeld(tx, fold, id); err != nil {
-			return err
-		}
-		_, err = tx.Exec(`UPDATE groups SET name = ?, name_fold = ? WHERE id = ?`, name, fold, id)
-		return err
+		return renameGroupTx(tx, id, name)
 	})
+}
+
+// renameGroupTx is RenameGroup inside the caller's transaction, renaming a
+// managed group too.
+func renameGroupTx(tx *sql.Tx, id, name string) error {
+	g, err := loadGroup(tx, id)
+	if err != nil {
+		return err
+	}
+	if g.Builtin != "" {
+		return ErrBuiltinGroup
+	}
+	name, fold, err := groupName(name)
+	if err != nil {
+		return err
+	}
+	if err := nameHeld(tx, fold, id); err != nil {
+		return err
+	}
+	_, err = tx.Exec(`UPDATE groups SET name = ?, name_fold = ? WHERE id = ?`, name, fold, id)
+	return err
+}
+
+// refuseManaged answers ErrGroupManaged when the group id is one a SCIM
+// directory manages (IsSCIMGroup), and ErrNotFound when it is no group.
+// Runs inside tx.
+func refuseManaged(tx *sql.Tx, id string) error {
+	g, err := loadGroup(tx, id)
+	if err != nil {
+		return err
+	}
+	if IsSCIMGroup(g) {
+		return ErrGroupManaged
+	}
+	return nil
 }
 
 // DeleteGroup deletes a group with its memberships and grants, and takes it
 // out of every list of default groups. Every member leaves first, as
 // RemoveGroupMember leaves (leaveGroup), and every share it was granted
 // records the group's removal by by in its history. The Everyone group
-// is refused with ErrBuiltinGroup, an unknown id with ErrNotFound.
+// is refused with ErrBuiltinGroup, a group a SCIM directory manages
+// (IsSCIMGroup) with ErrGroupManaged, an unknown id with ErrNotFound.
 func (db *DB) DeleteGroup(id, by string, now time.Time) error {
 	return db.commit(func(tx *sql.Tx) error {
-		g, err := loadGroup(tx, id)
-		if err != nil {
+		if err := refuseManaged(tx, id); err != nil {
 			return err
 		}
-		if g.Builtin != "" {
-			return ErrBuiltinGroup
-		}
-		members, err := memberNamesTx(tx, id)
-		if err != nil {
-			return err
-		}
-		if err := removeMembers(tx, g, members, now); err != nil {
-			return err
-		}
-		if err := dropDefaultGroup(tx, id); err != nil {
-			return err
-		}
-		var shares []string
-		rows, err := tx.Query(`SELECT share_id FROM share_group_grants WHERE group_id = ? ORDER BY share_id`, id)
-		if err != nil {
-			return err
-		}
-		if err := eachRow(rows, func() error {
-			var s string
-			err := rows.Scan(&s)
-			shares = append(shares, s)
-			return err
-		}); err != nil {
-			return err
-		}
-		for _, s := range shares {
-			if err := recordEvent(tx, s, by, ShareEventRemove, g.Name, now); err != nil {
-				return err
-			}
-		}
-		_, err = tx.Exec(`DELETE FROM groups WHERE id = ?`, id)
-		return err
+		return deleteGroupTx(tx, id, by, now)
 	})
+}
+
+// deleteGroupTx is DeleteGroup inside the caller's transaction, deleting a
+// managed group too.
+func deleteGroupTx(tx *sql.Tx, id, by string, now time.Time) error {
+	g, err := loadGroup(tx, id)
+	if err != nil {
+		return err
+	}
+	if g.Builtin != "" {
+		return ErrBuiltinGroup
+	}
+	members, err := memberNamesTx(tx, id)
+	if err != nil {
+		return err
+	}
+	if err := removeMembers(tx, g, members, now); err != nil {
+		return err
+	}
+	if err := dropDefaultGroup(tx, id); err != nil {
+		return err
+	}
+	shares, err := queryStrings(tx, `SELECT share_id FROM share_group_grants WHERE group_id = ? ORDER BY share_id`, id)
+	if err != nil {
+		return err
+	}
+	for _, s := range shares {
+		if err := recordEvent(tx, s, by, ShareEventRemove, g.Name, now); err != nil {
+			return err
+		}
+	}
+	_, err = tx.Exec(`DELETE FROM groups WHERE id = ?`, id)
+	return err
 }
 
 // dropDefaultGroup removes the group id from the server's default groups

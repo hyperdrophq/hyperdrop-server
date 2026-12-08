@@ -3,6 +3,7 @@ package metadb
 import (
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -29,42 +30,57 @@ var (
 // already follows changes only the label; following another one replaces the
 // link and clears the last sync and its error, and the members stay as they
 // are until the next sync. It refuses ErrNotFound for an unknown group,
-// ErrNotFollowable for the Everyone group, ErrNoSuchProvider for an unknown
-// login and ErrBadRequest for an empty externalID.
+// ErrNotFollowable for the Everyone group, ErrGroupManaged for a group a SCIM
+// directory manages (IsSCIMGroup), ErrNoSuchProvider for an unknown login and
+// ErrBadRequest for an empty externalID or one naming a pushed group
+// (SCIMGroupPrefix), which only the directory's own writes link.
 func (db *DB) FollowUserGroup(groupID, providerID, externalID, label string) error {
-	if externalID == "" {
+	if externalID == "" || strings.HasPrefix(externalID, SCIMGroupPrefix) {
 		return ErrBadRequest
 	}
 	return db.write(func(tx *sql.Tx) error {
-		g, err := loadGroup(tx, groupID)
-		if err != nil {
+		if err := refuseManaged(tx, groupID); err != nil {
 			return err
 		}
-		if g.Builtin != "" {
-			return ErrNotFollowable
-		}
-		if err := providerExists(tx, providerID); err != nil {
-			return err
-		}
-		if g.ProviderID == providerID && g.ExternalID == externalID {
-			_, err = tx.Exec(`UPDATE groups SET external_label = ? WHERE id = ?`, nullIfEmpty(label), groupID)
-		} else {
-			_, err = tx.Exec(`UPDATE groups SET provider_id = ?, external_id = ?, external_label = ?, synced_at = NULL,
-				sync_error = NULL WHERE id = ?`, providerID, externalID, nullIfEmpty(label), groupID)
-		}
-		if err != nil {
-			return err
-		}
-		return dropDefaultGroup(tx, groupID)
+		return followUserGroupTx(tx, groupID, providerID, externalID, label)
 	})
+}
+
+// followUserGroupTx is FollowUserGroup inside the caller's transaction,
+// taking any externalID but an empty one and linking a managed group too.
+func followUserGroupTx(tx *sql.Tx, groupID, providerID, externalID, label string) error {
+	if externalID == "" {
+		return ErrBadRequest
+	}
+	g, err := loadGroup(tx, groupID)
+	if err != nil {
+		return err
+	}
+	if g.Builtin != "" {
+		return ErrNotFollowable
+	}
+	if err := providerExists(tx, providerID); err != nil {
+		return err
+	}
+	if g.ProviderID == providerID && g.ExternalID == externalID {
+		_, err = tx.Exec(`UPDATE groups SET external_label = ? WHERE id = ?`, nullIfEmpty(label), groupID)
+	} else {
+		_, err = tx.Exec(`UPDATE groups SET provider_id = ?, external_id = ?, external_label = ?, synced_at = NULL,
+			sync_error = NULL WHERE id = ?`, providerID, externalID, nullIfEmpty(label), groupID)
+	}
+	if err != nil {
+		return err
+	}
+	return dropDefaultGroup(tx, groupID)
 }
 
 // UnfollowUserGroup removes the group's link with its last sync and error,
 // keeping its members; a group that follows nothing is left as it is. An
-// unknown group is ErrNotFound.
+// unknown group is ErrNotFound, a group a SCIM directory manages
+// (IsSCIMGroup) ErrGroupManaged.
 func (db *DB) UnfollowUserGroup(groupID string) error {
 	return db.write(func(tx *sql.Tx) error {
-		if err := groupExists(tx, groupID); err != nil {
+		if err := refuseManaged(tx, groupID); err != nil {
 			return err
 		}
 		_, err := tx.Exec(`UPDATE groups SET `+unlinked+` WHERE id = ?`, groupID)

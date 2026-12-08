@@ -1,0 +1,932 @@
+package metadb
+
+import (
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"hyperdrop/server/internal/scim"
+)
+
+// actFixture is a verified microsoft login, on, its directory connecting
+// and its match step done, with boss, an administrator bound at s-admin who
+// holds a password device token and a device token the login signed in. Its
+// clock is the wall clock, since SCIMPreview reads which sign-ins are live
+// at the time of the call.
+type actFixture struct {
+	db                         *DB
+	p                          LoginProvider
+	now                        time.Time
+	bossPassword, bossProvider string
+}
+
+func newActFixture(t *testing.T) actFixture {
+	t.Helper()
+	db := openTest(t)
+	f := actFixture{db: db, p: createKind(t, db, "microsoft"), now: time.Now().UTC().Truncate(time.Second)}
+	readyProvider(t, db, f.p.ID)
+	if err := db.SetSCIMToken(f.p.ID, "hash-1", f.now); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetProviderMatchDone(f.p.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := db.CreateUser("boss", "pw-boss", RoleAdmin, Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	f.bind(t, "boss", "s-admin", "Boss")
+	var err error
+	if f.bossPassword, err = db.MintTokenCreatedAt("boss", "Boss's Mac", f.now); err != nil {
+		t.Fatal(err)
+	}
+	if _, f.bossProvider, err = db.MintProviderSignInAs(ProviderSignIn{Username: "boss", ProviderID: f.p.ID, Subject: "s-admin",
+		Label: "Boss's iPhone", Platform: "ios", Limited: true}, f.now); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func (f actFixture) bind(t *testing.T, name, subject, display string) {
+	t.Helper()
+	if err := f.db.BindIdentity(Identity{ProviderID: f.p.ID, Subject: subject, Username: name, DisplayName: display}, true, true, f.now); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// member makes name an account bound at subject, signed in through the
+// login on a phone and in a kept browser, both limited, and answers the
+// phone's raw token.
+func (f actFixture) member(t *testing.T, name, subject, display string) string {
+	t.Helper()
+	mustUser(t, f.db, name)
+	f.bind(t, name, subject, display)
+	_, phone, err := f.db.MintProviderSignInAs(ProviderSignIn{Username: name, ProviderID: f.p.ID, Subject: subject,
+		Label: "Phone", Platform: "ios", Limited: true}, f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.db.MintWebSessionForIdentity(IdentitySignIn{ProviderID: f.p.ID, Subject: subject, Username: name,
+		Label: "Web browser", Keep: true, Limited: true}, f.now); err != nil {
+		t.Fatal(err)
+	}
+	return phone
+}
+
+// linkedPhone adds name a phone through the device link of its sign-in raw.
+func (f actFixture) linkedPhone(t *testing.T, name, raw string) string {
+	t.Helper()
+	approver := tokenNamedIn(t, mustUserRow(t, f.db, name), TokenHash(raw)).ID
+	_, secret, err := f.db.MintDeviceLink(name, approver, "mark", false, f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim, err := f.db.ClaimDeviceLink(secret, "Pixel 9", "android", "mark", f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.ApproveDeviceLink(name, approver, claim.LinkID, claim.Number, f.now); err != nil {
+		t.Fatal(err)
+	}
+	_, linked, _, err := f.db.SpendDeviceLink(claim.ClaimID, claim.PollSecret, f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return linked
+}
+
+// push stores a person the directory pushes, active.
+func (f actFixture) push(t *testing.T, userName, externalID, display string) SCIMUser {
+	t.Helper()
+	u, _, err := f.db.SCIMCreateUser(f.p.ID, SCIMUserInput{UserName: userName, ExternalID: externalID, DisplayName: display,
+		Email: userName}, f.now)
+	if err != nil {
+		t.Fatalf("SCIMCreateUser(%s) = %v", userName, err)
+	}
+	return u
+}
+
+func (f actFixture) pushGroup(t *testing.T, name string, members ...string) (SCIMGroup, SCIMEffect) {
+	t.Helper()
+	g, eff, err := f.db.SCIMCreateGroup(f.p.ID, SCIMGroupInput{DisplayName: name, Members: members}, f.now)
+	if err != nil {
+		t.Fatalf("SCIMCreateGroup(%s) = %v", name, err)
+	}
+	return g, eff
+}
+
+func (f actFixture) activate(t *testing.T, signOut int) SCIMActivation {
+	t.Helper()
+	a, err := f.db.ActivateSCIM(f.p.ID, "boss", signOut, f.now)
+	if err != nil {
+		t.Fatalf("ActivateSCIM = %v", err)
+	}
+	return a
+}
+
+// setActive sends the person id's active attribute alone.
+func (f actFixture) setActive(t *testing.T, id string, active bool, at time.Time) SCIMEffect {
+	t.Helper()
+	_, eff, err := f.db.SCIMUpdateUser(f.p.ID, id, func(in *SCIMUserInput) error {
+		in.Active = &active
+		in.Sent = scim.AttrActive
+		return nil
+	}, at)
+	if err != nil {
+		t.Fatalf("SCIMUpdateUser(active %v) = %v", active, err)
+	}
+	return eff
+}
+
+// setExternalID sends the person id's externalId alone.
+func (f actFixture) setExternalID(t *testing.T, id, value string) (SCIMUser, SCIMEffect) {
+	t.Helper()
+	u, eff, err := f.db.SCIMUpdateUser(f.p.ID, id, func(in *SCIMUserInput) error {
+		in.ExternalID = value
+		in.Sent = scim.AttrExternalID
+		return nil
+	}, f.now)
+	if err != nil {
+		t.Fatalf("SCIMUpdateUser(externalId %q) = %v", value, err)
+	}
+	return u, eff
+}
+
+func (f actFixture) tokens(t *testing.T, name string) int {
+	t.Helper()
+	return len(mustUserRow(t, f.db, name).Tokens)
+}
+
+func (f actFixture) holds(t *testing.T, name, hash string) bool {
+	t.Helper()
+	for _, tok := range mustUserRow(t, f.db, name).Tokens {
+		if tok.SHA256 == hash {
+			return true
+		}
+	}
+	return false
+}
+
+func (f actFixture) members(t *testing.T, groupID string) []string {
+	t.Helper()
+	_, people, err := f.db.GroupMembersPage(groupID, "", 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := []string{}
+	for _, p := range people {
+		out = append(out, p.Username)
+	}
+	return out
+}
+
+func (f actFixture) identity(t *testing.T, subject string) Identity {
+	t.Helper()
+	id, err := f.db.IdentityBySubject(f.p.ID, subject)
+	if err != nil {
+		t.Fatalf("IdentityBySubject(%s) = %v", subject, err)
+	}
+	return id
+}
+
+// snapshot is every row of the tables activation writes.
+func (f actFixture) snapshot(t *testing.T) map[string][]string {
+	t.Helper()
+	out := map[string][]string{}
+	for _, table := range []string{"tokens", "users", "groups", "group_members", "user_identities", "login_providers"} {
+		out[table] = tableRows(t, f.db, table)
+	}
+	return out
+}
+
+func sameSnapshot(t *testing.T, what string, before, after map[string][]string) {
+	t.Helper()
+	for table, rows := range before {
+		if !slices.Equal(rows, after[table]) {
+			t.Errorf("%s changed %s:\n before %v\n after  %v", what, table, rows, after[table])
+		}
+	}
+}
+
+func TestActivateInOrder(t *testing.T) {
+	t.Parallel()
+	f := newActFixture(t)
+	staff, err := f.db.CreateGroup("Staff", "boss", f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.SetProviderDefaultGroups(f.p.ID, []string{staff.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.SetProviderAdmission(f.p.ID, true, 5<<30); err != nil {
+		t.Fatal(err)
+	}
+	annPhone := f.member(t, "ann", "s-ann", "Ann")
+	f.member(t, "gone", "s-gone", "Gone")
+	f.push(t, "boss@acme.example", "s-admin", "Boss")
+	ann := f.push(t, "ann@acme.example", "s-ann", "Ann")
+	newcomer := f.push(t, "new@acme.example", "s-new", "New Person")
+	g, _ := f.pushGroup(t, "Sales", ann.ID, newcomer.ID)
+
+	pv, err := f.db.SCIMPreview(f.p.ID, "boss")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := SCIMPreview{Pushed: 3, Usable: 3, Matched: 2, ToMake: 1, SignOut: 1, SignOutNames: []string{"Gone"}, AdminPushed: true}
+	if !reflect.DeepEqual(pv, want) {
+		t.Fatalf("SCIMPreview = %+v, want %+v", pv, want)
+	}
+
+	a := f.activate(t, 1)
+	if a.SignedOut != 1 || a.Made != 1 || a.Groups != 1 {
+		t.Fatalf("ActivateSCIM = %+v, want 1 signed out, 1 made, 1 group", a)
+	}
+	if !slices.Equal(a.SignedOutNames, []string{"gone"}) || !slices.Equal(a.MadeNames, []string{"new-person"}) {
+		t.Fatalf("names: signed out %q, made %q", a.SignedOutNames, a.MadeNames)
+	}
+	if n := f.tokens(t, "gone"); n != 0 {
+		t.Fatalf("gone holds %d sign-ins after the activation", n)
+	}
+	if id := f.identity(t, "s-gone"); id.LastCheck != "not_in_tenant" {
+		t.Fatalf("gone's last check = %q", id.LastCheck)
+	}
+	made := mustUserRow(t, f.db, "new-person")
+	if made.Role != RoleUser || made.PasswordHash != ProviderPasswordMarker || made.QuotaBytes != 5<<30 || len(made.Tokens) != 0 {
+		t.Fatalf("the made account: role %q, password %q, quota %d, %d sign-ins", made.Role, made.PasswordHash, made.QuotaBytes, len(made.Tokens))
+	}
+	if id := f.identity(t, "s-new"); id.Username != "new-person" || id.LastCheck != "member" || id.DisplayName != "New Person" ||
+		id.Email != "new@acme.example" {
+		t.Fatalf("the made account's identity = %+v", id)
+	}
+	if got := f.members(t, staff.ID); !slices.Contains(got, "new-person") {
+		t.Fatalf("the made account is not in the login's default group: %q", got)
+	}
+	if len(a.GroupChanges) != 1 || !a.GroupChanges[0].Created || a.GroupChanges[0].Name != "Sales" ||
+		!slices.Equal(a.GroupChanges[0].Added, []string{"ann", "new-person"}) {
+		t.Fatalf("group changes = %+v", a.GroupChanges)
+	}
+	hg := mustGroupRow(t, f.db, a.GroupChanges[0].GroupID)
+	if hg.ProviderID != f.p.ID || hg.ExternalID != SCIMGroupPrefix+g.ID || hg.ExternalLabel != "Sales" || !IsSCIMGroup(hg) {
+		t.Fatalf("the HyperDrop group = %+v", hg)
+	}
+	if got := f.members(t, hg.ID); !slices.Equal(got, []string{"ann", "new-person"}) {
+		t.Fatalf("the HyperDrop group's members = %q", got)
+	}
+	if sg, _ := f.db.SCIMGroup(f.p.ID, g.ID, false); sg.GroupID != hg.ID {
+		t.Fatalf("the pushed group names %q, want %q", sg.GroupID, hg.ID)
+	}
+	wantRenewAt(t, "ann's phone", tokenNamedIn(t, mustUserRow(t, f.db, "ann"), TokenHash(annPhone)), nil)
+	p, err := f.db.LoginProvider(f.p.ID)
+	if err != nil || p.AutoCreate || p.DirectoryState != DirectoryActive {
+		t.Fatalf("the login: autoCreate %v, state %q, %v", p.AutoCreate, p.DirectoryState, err)
+	}
+	if !f.holds(t, "boss", TokenHash(f.bossPassword)) || !f.holds(t, "boss", TokenHash(f.bossProvider)) {
+		t.Fatal("the pushed administrator lost a sign-in")
+	}
+	// Activating an active directory writes nothing.
+	before := f.snapshot(t)
+	if a, err := f.db.ActivateSCIM(f.p.ID, "boss", 0, f.now.Add(time.Hour)); err != nil || a.SignedOut != 0 || a.Made != 0 || a.Groups != 0 {
+		t.Fatalf("a second activation = %+v, %v", a, err)
+	}
+	sameSnapshot(t, "a second activation", before, f.snapshot(t))
+}
+
+func TestActivationRefusals(t *testing.T) {
+	t.Parallel()
+	// ready is a fixture that activation would take: boss pushed, gone
+	// bound and signed in with no row.
+	ready := func(t *testing.T) (actFixture, SCIMUser) {
+		f := newActFixture(t)
+		f.member(t, "gone", "s-gone", "Gone")
+		return f, f.push(t, "boss@acme.example", "s-admin", "Boss")
+	}
+	refused := func(t *testing.T, f actFixture, signOut int, check func(error) bool) {
+		t.Helper()
+		before := f.snapshot(t)
+		_, err := f.db.ActivateSCIM(f.p.ID, "boss", signOut, f.now)
+		if !check(err) {
+			t.Fatalf("ActivateSCIM = %v", err)
+		}
+		sameSnapshot(t, "a refused activation", before, f.snapshot(t))
+	}
+	notReady := func(reason string) func(error) bool {
+		return func(err error) bool {
+			var nr *SCIMNotReady
+			return errors.As(err, &nr) && nr.Reason == reason
+		}
+	}
+
+	f, _ := ready(t)
+	execRaw(t, f.db, `UPDATE login_providers SET verified_at = NULL WHERE id = ?`, f.p.ID)
+	refused(t, f, 1, notReady("test-first"))
+
+	f = newActFixture(t)
+	refused(t, f, 0, notReady("mapping"))
+
+	f, admin := ready(t)
+	f.setActive(t, admin.ID, false, f.now)
+	refused(t, f, 1, notReady("mapping"))
+
+	f, admin = ready(t)
+	if u, _ := f.setExternalID(t, admin.ID, "s-admin-2"); u.State != SCIMStateConflict {
+		t.Fatalf("the administrator's row = %q", u.State)
+	}
+	refused(t, f, 1, notReady("mapping"))
+
+	f, _ = ready(t)
+	if err := f.db.SetProviderMatchDone(f.p.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	refused(t, f, 1, notReady("match-first"))
+
+	f, _ = ready(t)
+	refused(t, f, 0, func(err error) bool {
+		var changed *SCIMSignOutChanged
+		return errors.As(err, &changed) && changed.Now == 1
+	})
+
+	f, _ = ready(t)
+	if err := f.db.RevokeSCIMToken(f.p.ID, f.now); err != nil {
+		t.Fatal(err)
+	}
+	refused(t, f, 1, func(err error) bool { return errors.Is(err, ErrNoSCIMToken) })
+}
+
+func TestAPasswordSignInSurvivesActivation(t *testing.T) {
+	t.Parallel()
+	f := newActFixture(t)
+	f.push(t, "boss@acme.example", "s-admin", "Boss")
+	// root: an administrator bound nowhere.
+	if _, _, err := f.db.CreateUser("root", "pw-root", RoleAdmin, Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.MintTokenCreatedAt("root", "Root's Mac", f.now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.MintWebSession("root", "Kept", true, f.now); err != nil {
+		t.Fatal(err)
+	}
+	// chief: an administrator bound at the login with no row, holding a
+	// password sign-in, one the login made and a phone that one added.
+	if _, _, err := f.db.CreateUser("chief", "pw-chief", RoleAdmin, Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	f.bind(t, "chief", "s-chief", "Chief")
+	chiefPassword, err := f.db.MintTokenCreatedAt("chief", "Chief's Mac", f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, chiefProvider, err := f.db.MintProviderSignInAs(ProviderSignIn{Username: "chief", ProviderID: f.p.ID, Subject: "s-chief",
+		Label: "Chief's iPhone", Platform: "ios"}, f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chiefLinked := f.linkedPhone(t, "chief", chiefProvider)
+
+	pv, err := f.db.SCIMPreview(f.p.ID, "boss")
+	if err != nil || pv.SignOut != 1 || !slices.Equal(pv.SignOutNames, []string{"Chief"}) {
+		t.Fatalf("SCIMPreview = %+v, %v", pv, err)
+	}
+	a := f.activate(t, 1)
+	if !slices.Equal(a.SignedOutNames, []string{"chief"}) {
+		t.Fatalf("signed out %q", a.SignedOutNames)
+	}
+	if !f.holds(t, "chief", TokenHash(chiefPassword)) || f.holds(t, "chief", TokenHash(chiefProvider)) ||
+		f.holds(t, "chief", TokenHash(chiefLinked)) || f.tokens(t, "chief") != 1 {
+		t.Fatalf("chief's sign-ins after the activation: %q", methods(t, f.db, "chief"))
+	}
+	if _, err := f.db.Authenticate("chief", "pw-chief"); err != nil {
+		t.Fatalf("chief's password: %v", err)
+	}
+	if !f.holds(t, "boss", TokenHash(f.bossPassword)) || !f.holds(t, "boss", TokenHash(f.bossProvider)) {
+		t.Fatal("the pushed administrator lost a sign-in")
+	}
+	if n := f.tokens(t, "root"); n != 2 {
+		t.Fatalf("root holds %d sign-ins, want its 2", n)
+	}
+}
+
+func TestADeactivationSignsOutInTheSameWrite(t *testing.T) {
+	t.Parallel()
+	f := newActFixture(t)
+	f.member(t, "ann", "s-ann", "Ann")
+	f.linkedPhone(t, "ann", f.annPhoneRaw(t))
+	f.push(t, "boss@acme.example", "s-admin", "Boss")
+	ann := f.push(t, "ann@acme.example", "s-ann", "Ann")
+	share := mustShare(t, f.db, CreateOptions{Name: "plans", Owner: "ann"})
+	f.pushGroup(t, "Sales", ann.ID)
+	a := f.activate(t, 0)
+	gid := a.GroupChanges[0].GroupID
+
+	eff := f.setActive(t, ann.ID, false, f.now.Add(time.Minute))
+	if !eff.Ended || eff.Account != "ann" || eff.Returned || eff.Made != "" {
+		t.Fatalf("the deactivation's effect = %+v", eff)
+	}
+	if n := f.tokens(t, "ann"); n != 0 {
+		t.Fatalf("ann holds %d sign-ins after the deactivation", n)
+	}
+	if _, err := f.db.Share(share.ID); err != nil {
+		t.Fatalf("ann's share after the deactivation: %v", err)
+	}
+	if got := f.members(t, gid); len(got) != 0 {
+		t.Fatalf("the pushed group after the deactivation = %q", got)
+	}
+	if len(eff.Groups) != 1 || eff.Groups[0].GroupID != gid || !slices.Equal(eff.Groups[0].Removed, []string{"ann"}) {
+		t.Fatalf("the deactivation's group changes = %+v", eff.Groups)
+	}
+	if id := f.identity(t, "s-ann"); id.Username != "ann" || id.LastCheck != "deactivated" {
+		t.Fatalf("ann's identity = %+v", id)
+	}
+
+	eff = f.setActive(t, ann.ID, true, f.now.Add(2*time.Minute))
+	if !eff.Returned || eff.Account != "ann" || eff.Ended || eff.Made != "" {
+		t.Fatalf("the return's effect = %+v", eff)
+	}
+	if n := f.tokens(t, "ann"); n != 0 {
+		t.Fatalf("ann holds %d sign-ins after the return", n)
+	}
+	if got := f.members(t, gid); !slices.Equal(got, []string{"ann"}) {
+		t.Fatalf("the pushed group after the return = %q", got)
+	}
+	if len(eff.Groups) != 1 || !slices.Equal(eff.Groups[0].Added, []string{"ann"}) {
+		t.Fatalf("the return's group changes = %+v", eff.Groups)
+	}
+	if id := f.identity(t, "s-ann"); id.LastCheck != "member" {
+		t.Fatalf("ann's last check after the return = %q", id.LastCheck)
+	}
+}
+
+// annPhoneRaw mints ann a further phone through the login and answers it.
+func (f actFixture) annPhoneRaw(t *testing.T) string {
+	t.Helper()
+	_, raw, err := f.db.MintProviderSignInAs(ProviderSignIn{Username: "ann", ProviderID: f.p.ID, Subject: "s-ann",
+		Label: "Second phone", Platform: "ios"}, f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func TestADeactivatedAdministratorKeepsThePassword(t *testing.T) {
+	t.Parallel()
+	f := newActFixture(t)
+	bossLinked := f.linkedPhone(t, "boss", f.bossProvider)
+	admin := f.push(t, "boss@acme.example", "s-admin", "Boss")
+	f.activate(t, 0)
+
+	eff := f.setActive(t, admin.ID, false, f.now.Add(time.Minute))
+	if !eff.Ended || eff.Account != "boss" {
+		t.Fatalf("the administrator's deactivation = %+v", eff)
+	}
+	if !f.holds(t, "boss", TokenHash(f.bossPassword)) || f.holds(t, "boss", TokenHash(f.bossProvider)) ||
+		f.holds(t, "boss", TokenHash(bossLinked)) || f.tokens(t, "boss") != 1 {
+		t.Fatalf("boss's sign-ins after the deactivation: %q", methods(t, f.db, "boss"))
+	}
+	u, err := f.db.Authenticate("boss", "pw-boss")
+	if err != nil || u.Role != RoleAdmin {
+		t.Fatalf("boss's password after the deactivation: %+v, %v", u.Role, err)
+	}
+}
+
+// A leaver answer ends the sign-ins the login made, as Task 1's limits
+// count them: of an administrator, a phone added through a device link
+// from a sign-in the login made, and never a password sign-in.
+func TestALeaverAnswerEndsWhatTheLoginLimits(t *testing.T) {
+	t.Parallel()
+	s := newDirectorySignIns(t)
+	if got, err := s.db.SignedInSubjects(s.p.ID); err != nil || !got["B1"] || !got["M1"] {
+		t.Fatalf("SignedInSubjects = %v, %v", got, err)
+	}
+	ended, err := s.db.RecordCheckEnded(s.p.ID, "B1", "deactivated", true, s.t0.Add(time.Hour))
+	if err != nil || !ended {
+		t.Fatalf("the administrator's leaver answer = %v, %v", ended, err)
+	}
+	boss := mustUserRow(t, s.db, "boss")
+	if len(boss.Tokens) != 1 || boss.Tokens[0].SHA256 != TokenHash(s.bossPassword) {
+		t.Fatalf("boss's sign-ins after the answer: %q", methods(t, s.db, "boss"))
+	}
+}
+
+func TestAPasswordAccountIsNeverMatched(t *testing.T) {
+	t.Parallel()
+	f := newActFixture(t)
+	f.push(t, "boss@acme.example", "s-admin", "Boss")
+	mustUser(t, f.db, "ann")
+	annToken, err := f.db.MintTokenCreatedAt("ann", "Ann's Mac", f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.activate(t, 0)
+	_, eff, err := f.db.SCIMCreateUser(f.p.ID, SCIMUserInput{UserName: "ann@acme.example", ExternalID: "s-ann",
+		DisplayName: "Ann", Email: "ann@acme.example"}, f.now)
+	if err != nil || eff.Made != "ann-2" || eff.Account != "ann-2" {
+		t.Fatalf("the create = %+v, %v", eff, err)
+	}
+	if ids, err := f.db.AccountIdentities("ann"); err != nil || len(ids["ann"]) != 0 {
+		t.Fatalf("ann's identities = %v, %v", ids, err)
+	}
+	if _, err := f.db.Authenticate("ann", "pw"); err != nil {
+		t.Fatalf("ann's password: %v", err)
+	}
+	if !f.holds(t, "ann", TokenHash(annToken)) || f.tokens(t, "ann") != 1 {
+		t.Fatal("ann's sign-in changed")
+	}
+}
+
+func TestADeleteForgetsTheRowNotTheBinding(t *testing.T) {
+	t.Parallel()
+	f := newActFixture(t)
+	f.member(t, "ann", "s-ann", "Ann")
+	f.push(t, "boss@acme.example", "s-admin", "Boss")
+	ann := f.push(t, "ann@acme.example", "s-ann", "Ann")
+	f.activate(t, 0)
+	users := countRows(t, f.db, `SELECT count(*) FROM users`)
+
+	eff, err := f.db.SCIMDeleteUser(f.p.ID, ann.ID, f.now)
+	if err != nil || !eff.Ended || eff.Account != "ann" {
+		t.Fatalf("the delete = %+v, %v", eff, err)
+	}
+	if _, err := f.db.SCIMUser(f.p.ID, ann.ID); !errors.Is(err, ErrNoSuchSCIM) {
+		t.Fatalf("the row after the delete: %v", err)
+	}
+	if f.identity(t, "s-ann").Username != "ann" || f.tokens(t, "ann") != 0 {
+		t.Fatal("the delete unbound ann or left her signed in")
+	}
+	_, eff, err = f.db.SCIMCreateUser(f.p.ID, SCIMUserInput{UserName: "ann@acme.example", ExternalID: "s-ann", DisplayName: "Ann"}, f.now)
+	if err != nil || eff.Made != "" || eff.Account != "ann" {
+		t.Fatalf("the create again = %+v, %v", eff, err)
+	}
+	if n := countRows(t, f.db, `SELECT count(*) FROM users`); n != users {
+		t.Fatalf("%d accounts, want %d", n, users)
+	}
+}
+
+func TestTwoCreatesOfOnePersonMakeOneAccount(t *testing.T) {
+	t.Parallel()
+	f := newActFixture(t)
+	f.push(t, "boss@acme.example", "s-admin", "Boss")
+	f.activate(t, 0)
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	effs := make([]SCIMEffect, 2)
+	for i := range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, effs[i], errs[i] = f.db.SCIMCreateUser(f.p.ID, SCIMUserInput{UserName: "kim@acme.example", ExternalID: "s-kim",
+				DisplayName: "Kim"}, f.now)
+		}()
+	}
+	wg.Wait()
+	ok, dup := 0, 0
+	for i, err := range errs {
+		switch {
+		case err == nil && effs[i].Made == "kim":
+			ok++
+		case errors.Is(err, ErrSCIMUniqueness):
+			dup++
+		default:
+			t.Fatalf("create %d = %+v, %v", i, effs[i], err)
+		}
+	}
+	if ok != 1 || dup != 1 {
+		t.Fatalf("%d made, %d refused", ok, dup)
+	}
+	if n := countRows(t, f.db, `SELECT count(*) FROM user_identities WHERE subject = 's-kim'`); n != 1 {
+		t.Fatalf("%d identities for kim", n)
+	}
+	if n := countRows(t, f.db, `SELECT count(*) FROM users WHERE username LIKE 'kim%'`); n != 1 {
+		t.Fatalf("%d accounts for kim", n)
+	}
+}
+
+func TestANewConflictSignsOutOnlyWhileActive(t *testing.T) {
+	t.Parallel()
+	// Connecting: a conflict, nothing ended; a resolve to another person
+	// unbinds and makes nothing.
+	f := newActFixture(t)
+	f.member(t, "ann", "s-ann", "Ann")
+	ann := f.push(t, "ann@acme.example", "s-ann", "Ann")
+	u, eff := f.setExternalID(t, ann.ID, "s-ann-2")
+	if u.State != SCIMStateConflict || !scimEffectZero(eff) || f.tokens(t, "ann") != 2 {
+		t.Fatalf("a conflict while connecting: %q, %+v, %d sign-ins", u.State, eff, f.tokens(t, "ann"))
+	}
+	eff, err := f.db.ResolveSCIMConflict(f.p.ID, ann.ID, false, f.now)
+	if err != nil || eff.Unbound != "ann" || eff.Made != "" {
+		t.Fatalf("a resolve while connecting = %+v, %v", eff, err)
+	}
+	if u, _ := f.db.SCIMUser(f.p.ID, ann.ID); u.State != SCIMStateOK || u.Subject != "s-ann-2" || u.ConflictReason != "" {
+		t.Fatalf("the resolved row = %+v", u)
+	}
+	if _, err := f.db.ResolveSCIMConflict(f.p.ID, ann.ID, true, f.now); !errors.Is(err, ErrNoSuchSCIM) {
+		t.Fatalf("a resolve of a row not in conflict = %v", err)
+	}
+
+	// Active: the old subject's sign-ins end; the same person keeps the
+	// account under the new value.
+	f = newActFixture(t)
+	f.member(t, "ann", "s-ann", "Ann")
+	f.member(t, "bea", "s-bea", "Bea")
+	f.push(t, "boss@acme.example", "s-admin", "Boss")
+	ann = f.push(t, "ann@acme.example", "s-ann", "Ann")
+	bea := f.push(t, "bea@acme.example", "s-bea", "Bea")
+	f.pushGroup(t, "Sales", ann.ID, bea.ID)
+	a := f.activate(t, 0)
+	gid := a.GroupChanges[0].GroupID
+	u, eff = f.setExternalID(t, ann.ID, "s-ann-2")
+	if u.State != SCIMStateConflict || !eff.Conflict || !eff.Ended || eff.Account != "ann" || f.tokens(t, "ann") != 0 {
+		t.Fatalf("a conflict while active: %q, %+v, %d sign-ins", u.State, eff, f.tokens(t, "ann"))
+	}
+	if f.identity(t, "s-ann").LastCheck != "not_in_tenant" {
+		t.Fatal("the old subject's answer is not recorded")
+	}
+	if got := f.members(t, gid); !slices.Equal(got, []string{"bea"}) {
+		t.Fatalf("the pushed group during the conflict = %q", got)
+	}
+	eff, err = f.db.ResolveSCIMConflict(f.p.ID, ann.ID, true, f.now)
+	if err != nil || eff.Account != "ann" || eff.Made != "" || eff.Unbound != "" {
+		t.Fatalf("resolve as the same person = %+v, %v", eff, err)
+	}
+	if id := f.identity(t, "s-ann-2"); id.Username != "ann" {
+		t.Fatalf("the identity under the new value = %+v", id)
+	}
+	if _, err := f.db.IdentityBySubject(f.p.ID, "s-ann"); !errors.Is(err, ErrNoSuchIdentity) {
+		t.Fatalf("the old subject is still bound: %v", err)
+	}
+	if u, err := f.db.SCIMBySubject(f.p.ID, "s-ann-2"); err != nil || u.State != SCIMStateOK || u.ConflictReason != "" || u.Username != "ann" {
+		t.Fatalf("SCIMBySubject(new) = %+v, %v", u, err)
+	}
+	if got := f.members(t, gid); !slices.Equal(got, []string{"ann", "bea"}) {
+		t.Fatalf("the pushed group after the resolve = %q", got)
+	}
+
+	// Another person: the old account is unbound and a new one made.
+	if u, eff = f.setExternalID(t, bea.ID, "s-bea-2"); u.State != SCIMStateConflict || !eff.Ended {
+		t.Fatalf("bea's conflict: %q, %+v", u.State, eff)
+	}
+	eff, err = f.db.ResolveSCIMConflict(f.p.ID, bea.ID, false, f.now)
+	if err != nil || eff.Unbound != "bea" || eff.Made != "bea-2" || eff.Account != "bea-2" {
+		t.Fatalf("resolve as another person = %+v, %v", eff, err)
+	}
+	if id := f.identity(t, "s-bea-2"); id.Username != "bea-2" {
+		t.Fatalf("the new value's identity = %+v", id)
+	}
+	if ids, _ := f.db.AccountIdentities("bea"); len(ids["bea"]) != 0 {
+		t.Fatalf("bea is still bound: %v", ids)
+	}
+	if got := f.members(t, gid); !slices.Equal(got, []string{"ann", "bea-2"}) {
+		t.Fatalf("the pushed group after the second resolve = %q", got)
+	}
+}
+
+func TestPushedGroups(t *testing.T) {
+	t.Parallel()
+	f := newActFixture(t)
+	f.member(t, "ann", "s-ann", "Ann")
+	f.push(t, "boss@acme.example", "s-admin", "Boss")
+	ann := f.push(t, "ann@acme.example", "s-ann", "Ann")
+	if _, err := f.db.CreateGroup("Sales", "boss", f.now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.CreateGroup("Marketing", "boss", f.now); err != nil {
+		t.Fatal(err)
+	}
+	f.activate(t, 0)
+
+	// Member values naming a group, nobody, or another login's row are
+	// ignored.
+	other, _ := f.pushGroup(t, "Other")
+	execRaw(t, f.db, `INSERT INTO login_providers(id, kind, label, issuer, default_quota_bytes, created_at)
+		VALUES('other', 'okta', '', '', 0, 1)`)
+	foreign, _, err := f.db.SCIMCreateUser("other", SCIMUserInput{UserName: "boss@acme.example", ExternalID: "s-admin"}, f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, eff := f.pushGroup(t, "Sales", ann.ID, other.ID, newSCIMID(), foreign.ID)
+	if !slices.Equal(g.Members, []string{ann.ID}) {
+		t.Fatalf("the pushed group's stored members = %q", g.Members)
+	}
+	if len(eff.Groups) != 1 || !eff.Groups[0].Created || eff.Groups[0].Name != "Sales 2" ||
+		!slices.Equal(eff.Groups[0].Added, []string{"ann"}) {
+		t.Fatalf("the group create's effect = %+v", eff.Groups)
+	}
+	gid := eff.Groups[0].GroupID
+	if got := f.members(t, gid); !slices.Equal(got, []string{"ann"}) {
+		t.Fatalf("the pushed group's members = %q", got)
+	}
+
+	rename := func(name string) SCIMEffect {
+		t.Helper()
+		_, eff, err := f.db.SCIMUpdateGroup(f.p.ID, g.ID, func(in *SCIMGroupInput) error {
+			in.DisplayName, in.Sent = name, scim.AttrDisplayName
+			return nil
+		}, f.now)
+		if err != nil {
+			t.Fatalf("rename to %s: %v", name, err)
+		}
+		return eff
+	}
+	eff = rename("Marketing")
+	if len(eff.Groups) != 1 || eff.Groups[0].Name != "Marketing 2" || eff.Groups[0].OldName != "Sales 2" {
+		t.Fatalf("the rename's effect = %+v", eff.Groups)
+	}
+	if hg := mustGroupRow(t, f.db, gid); hg.Name != "Marketing 2" || hg.ExternalLabel != "Marketing" {
+		t.Fatalf("the renamed group = %+v", hg)
+	}
+	eff = rename("Design")
+	if len(eff.Groups) != 1 || eff.Groups[0].Name != "Design" || eff.Groups[0].OldName != "Marketing 2" {
+		t.Fatalf("the second rename's effect = %+v", eff.Groups)
+	}
+
+	hg := mustGroupRow(t, f.db, gid)
+	if err := f.db.RenameGroup(gid, "Mine"); !errors.Is(err, ErrGroupManaged) {
+		t.Fatalf("RenameGroup = %v", err)
+	}
+	if err := f.db.DeleteGroup(gid, "boss", f.now); !errors.Is(err, ErrGroupManaged) {
+		t.Fatalf("DeleteGroup = %v", err)
+	}
+	if err := f.db.FollowUserGroup(gid, f.p.ID, "T1/G1", "g"); !errors.Is(err, ErrGroupManaged) {
+		t.Fatalf("FollowUserGroup = %v", err)
+	}
+	if err := f.db.UnfollowUserGroup(gid); !errors.Is(err, ErrGroupManaged) {
+		t.Fatalf("UnfollowUserGroup = %v", err)
+	}
+	if err := f.db.AddGroupMember(gid, "boss", "boss", f.now); !errors.Is(err, ErrGroupFollows) {
+		t.Fatalf("AddGroupMember = %v", err)
+	}
+	if err := f.db.RemoveGroupMember(gid, "ann", f.now); !errors.Is(err, ErrGroupFollows) {
+		t.Fatalf("RemoveGroupMember = %v", err)
+	}
+	if got := mustGroupRow(t, f.db, gid); !reflect.DeepEqual(got, hg) {
+		t.Fatalf("a refused hand edit changed the group:\n %+v\n %+v", got, hg)
+	}
+	hand, err := f.db.CreateGroup("Hand", "boss", f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.FollowUserGroup(hand.ID, f.p.ID, SCIMGroupPrefix+g.ID, "x"); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("a hand follow of a pushed group = %v", err)
+	}
+
+	// The Everyone group never follows a pushed group.
+	_, eff = f.pushGroup(t, "Everyone", ann.ID)
+	if len(eff.Groups) != 1 || eff.Groups[0].GroupID == EveryoneID || eff.Groups[0].Name != "Everyone 2" {
+		t.Fatalf("a pushed Everyone = %+v", eff.Groups)
+	}
+	if e := mustGroupRow(t, f.db, EveryoneID); e.ProviderID != "" || e.ExternalID != "" {
+		t.Fatalf("the Everyone group follows %q %q", e.ProviderID, e.ExternalID)
+	}
+
+	// A delete deletes the group and its grants.
+	share := mustShare(t, f.db, CreateOptions{Name: "plans", Owner: "boss"})
+	grantToGroup(t, f.db, share.ID, gid)
+	eff, err = f.db.SCIMDeleteGroup(f.p.ID, g.ID, f.now)
+	if err != nil || len(eff.Groups) != 1 || !eff.Groups[0].Deleted || eff.Groups[0].GroupID != gid || eff.Groups[0].Name != "Design" {
+		t.Fatalf("the group delete = %+v, %v", eff, err)
+	}
+	if _, err := f.db.Group(gid); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("the HyperDrop group after the delete: %v", err)
+	}
+	if n := countRows(t, f.db, `SELECT count(*) FROM share_group_grants WHERE group_id = ?`, gid); n != 0 {
+		t.Fatalf("%d grants of the deleted group remain", n)
+	}
+}
+
+func TestTheEffectNamesTheAccounts(t *testing.T) {
+	t.Parallel()
+	f := newActFixture(t)
+	f.push(t, "boss@acme.example", "s-admin", "Boss")
+	const many = 101
+	var made []string
+	var pushed []string
+	for i := range many {
+		name := fmt.Sprintf("left%03d", i)
+		mustUser(t, f.db, name)
+		f.bind(t, name, "s-"+name, "")
+		if _, err := f.db.MintTokenCreatedAt(name, "Mac", f.now); err != nil {
+			t.Fatal(err)
+		}
+		u := f.push(t, fmt.Sprintf("p%03d@acme.example", i), fmt.Sprintf("s-p%03d", i), fmt.Sprintf("P%03d", i))
+		made, pushed = append(made, fmt.Sprintf("p%03d", i)), append(pushed, u.ID)
+	}
+	f.pushGroup(t, "One", pushed[0])
+	f.pushGroup(t, "Two", pushed[1], pushed[2])
+
+	pv, err := f.db.SCIMPreview(f.p.ID, "boss")
+	if err != nil || pv.SignOut != many || len(pv.SignOutNames) != 100 || !slices.IsSorted(pv.SignOutNames) ||
+		pv.SignOutNames[0] != "left000" || pv.ToMake != many {
+		t.Fatalf("SCIMPreview = %d to sign out (%d named), %d to make, %v", pv.SignOut, len(pv.SignOutNames), pv.ToMake, err)
+	}
+	a := f.activate(t, many)
+	if a.SignedOut != many || len(a.SignedOutNames) != many || a.Made != many || !slices.Equal(a.MadeNames, made) {
+		t.Fatalf("ActivateSCIM: %d signed out (%d named), %d made %q", a.SignedOut, len(a.SignedOutNames), a.Made, a.MadeNames)
+	}
+	if a.Groups != 2 || len(a.GroupChanges) != 2 {
+		t.Fatalf("group changes = %+v", a.GroupChanges)
+	}
+	for _, c := range a.GroupChanges {
+		if !c.Created || (c.Name == "One") != (len(c.Added) == 1) {
+			t.Fatalf("a group change = %+v", c)
+		}
+	}
+
+	_, eff, err := f.db.SCIMCreateUser(f.p.ID, SCIMUserInput{UserName: "zed@acme.example", ExternalID: "s-zed", DisplayName: "Zed"}, f.now)
+	if err != nil || eff.Made != "zed" || eff.Account != "zed" {
+		t.Fatalf("a create that provisions = %+v, %v", eff, err)
+	}
+	zed, _ := f.db.SCIMBySubject(f.p.ID, "s-zed")
+	if _, _, err := f.db.MintProviderSignInAs(ProviderSignIn{Username: "zed", ProviderID: f.p.ID, Subject: "s-zed", Label: "Phone"}, f.now); err != nil {
+		t.Fatal(err)
+	}
+	if eff := f.setActive(t, zed.ID, false, f.now); eff.Account != "zed" || !eff.Ended {
+		t.Fatalf("a deactivation = %+v", eff)
+	}
+}
+
+func TestNoMassLeaverGuard(t *testing.T) {
+	t.Parallel()
+	f := newActFixture(t)
+	f.push(t, "boss@acme.example", "s-admin", "Boss")
+	var rows []SCIMUser
+	for i := range 20 {
+		name := fmt.Sprintf("m%02d", i)
+		f.member(t, name, "s-"+name, "")
+		rows = append(rows, f.push(t, name+"@acme.example", "s-"+name, ""))
+	}
+	f.activate(t, 0)
+	users := countRows(t, f.db, `SELECT count(*) FROM users`)
+	for i, u := range rows {
+		if eff := f.setActive(t, u.ID, false, f.now.Add(time.Minute)); !eff.Ended {
+			t.Fatalf("leaver %d: %+v", i, eff)
+		}
+	}
+	if n := countRows(t, f.db, `SELECT count(*) FROM tokens WHERE username LIKE 'm%'`); n != 0 {
+		t.Fatalf("%d sign-ins of the leavers remain", n)
+	}
+	if n := countRows(t, f.db, `SELECT count(*) FROM users`); n != users {
+		t.Fatalf("%d accounts, want %d", n, users)
+	}
+	for i, u := range rows {
+		if eff := f.setActive(t, u.ID, true, f.now.Add(2*time.Minute)); !eff.Returned {
+			t.Fatalf("return %d: %+v", i, eff)
+		}
+	}
+}
+
+func TestDeactivatingStampsTheLimits(t *testing.T) {
+	t.Parallel()
+	f := newActFixture(t)
+	annPhone := f.member(t, "ann", "s-ann", "Ann")
+	f.push(t, "boss@acme.example", "s-admin", "Boss")
+	ann := f.push(t, "ann@acme.example", "s-ann", "Ann")
+	f.pushGroup(t, "Sales", ann.ID)
+	a := f.activate(t, 0)
+	gid := a.GroupChanges[0].GroupID
+
+	later := f.now.Add(time.Hour)
+	if err := f.db.DeactivateSCIM(f.p.ID, later); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := f.db.LoginProvider(f.p.ID); p.DirectoryState != DirectoryConnecting {
+		t.Fatalf("the state after the deactivation = %q", p.DirectoryState)
+	}
+	end := later.Add(LimitedDeviceFor)
+	wantRenewAt(t, "ann's phone", tokenNamedIn(t, mustUserRow(t, f.db, "ann"), TokenHash(annPhone)), &end)
+	if _, total, _ := f.db.SCIMUsers(f.p.ID, SCIMFilter{}, 1, 0); total != 2 {
+		t.Fatalf("%d rows after the deactivation", total)
+	}
+	if hg := mustGroupRow(t, f.db, gid); !IsSCIMGroup(hg) || !slices.Equal(f.members(t, gid), []string{"ann"}) {
+		t.Fatalf("the pushed group after the deactivation = %+v", hg)
+	}
+	before := f.snapshot(t)
+	if eff := f.setActive(t, ann.ID, false, later); !scimEffectZero(eff) {
+		t.Fatalf("a deactivation update while connecting = %+v", eff)
+	}
+	sameSnapshot(t, "a deactivation update while connecting", before, f.snapshot(t))
+	if err := f.db.DeactivateSCIM(f.p.ID, later); err != nil {
+		t.Fatalf("deactivating a connecting directory = %v", err)
+	}
+	if p, _ := f.db.LoginProvider(f.p.ID); p.DirectoryState != DirectoryConnecting {
+		t.Fatalf("the state after a second deactivation = %q", p.DirectoryState)
+	}
+}
+
+func TestTheLoginMayBeOff(t *testing.T) {
+	t.Parallel()
+	f := newActFixture(t)
+	f.push(t, "boss@acme.example", "s-admin", "Boss")
+	f.activate(t, 0)
+	if _, err := f.db.SetProviderEnabled(f.p.ID, false, true, f.now); err != nil {
+		t.Fatal(err)
+	}
+	_, eff, err := f.db.SCIMCreateUser(f.p.ID, SCIMUserInput{UserName: "kim@acme.example", ExternalID: "s-kim", DisplayName: "Kim"}, f.now)
+	if err != nil || eff.Made != "kim" {
+		t.Fatalf("a create with the login off = %+v, %v", eff, err)
+	}
+	if u := mustUserRow(t, f.db, "kim"); u.PasswordHash != ProviderPasswordMarker {
+		t.Fatalf("kim's password = %q", u.PasswordHash)
+	}
+}
