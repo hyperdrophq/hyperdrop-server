@@ -103,20 +103,27 @@ type Result struct {
 }
 
 // StepFailure is a request answered with a status the vendor does not
-// expect: Index is the step's index in the scene, Body the answer's body.
+// expect: Index is the step's index in the scene, Person and Group the
+// names of the turn of an Each step ("" outside one), Body the answer's body.
 type StepFailure struct {
 	Index, Got, Want int
+	Person, Group    string
 	Body             string
 }
 
 // Client sends a scene's requests to the SCIM endpoint at Base (for example
-// https://example.com/scim/v2) with Token as its bearer token. A nil HTTP is
-// http.DefaultClient.
+// https://example.com/scim/v2) with Token as its bearer token. BareToken
+// sends the token as the whole Authorization value, with no scheme, as
+// Okta's "Header" authentication mode sends what the administrator pasted.
+// A nil HTTP is http.DefaultClient.
 type Client struct {
 	Base, Token string
+	BareToken   bool
 	HTTP        *http.Client
 
-	onStep func(Step) // called before each request turn of a step; tests only
+	// onStep is called before each turn of a step with the step's index and
+	// the turn's person and group; tests only.
+	onStep func(index int, st Step, person, group string)
 }
 
 // Names lists the scenes in testdata/, sorted.
@@ -468,7 +475,7 @@ func turns(each string, people map[string]Person, groups map[string]string) [][2
 
 // Play sends the scene's steps in order and records every answer whose
 // status the vendor does not expect. Every request carries
-// "Authorization: Bearer <Token>", a request with a body
+// "Authorization: Bearer <Token>" (or the bare Token), a request with a body
 // "Content-Type: application/scim+json", and a request of a scene named
 // okta-… Okta's User-Agent. It stops with an error when a request
 // cannot be built (a placeholder names a person, group or id it does not
@@ -498,7 +505,7 @@ func (c *Client) playTurn(ctx context.Context, s Scene, i int, st Step, b bindin
 		return err
 	}
 	if c.onStep != nil {
-		c.onStep(st)
+		c.onStep(i, st, b.person, b.group)
 	}
 	for page := 0; ; page++ {
 		status, answer, err := c.send(ctx, s, st.Method, p, body)
@@ -506,7 +513,8 @@ func (c *Client) playTurn(ctx context.Context, s Scene, i int, st Step, b bindin
 			return err
 		}
 		if status != st.Want && !slices.Contains(st.Also, status) {
-			res.Failed = append(res.Failed, StepFailure{Index: i, Got: status, Want: st.Want, Body: string(answer)})
+			res.Failed = append(res.Failed, StepFailure{Index: i, Got: status, Want: st.Want,
+				Person: b.person, Group: b.group, Body: string(answer)})
 			return nil
 		}
 		if st.Capture != "" {
@@ -597,7 +605,11 @@ func (c *Client) send(ctx context.Context, s Scene, method, p string, body []byt
 	if err != nil {
 		return 0, nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.Token)
+	if c.BareToken {
+		req.Header.Set("Authorization", c.Token)
+	} else {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/scim+json")
 	}
