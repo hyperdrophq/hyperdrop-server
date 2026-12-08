@@ -59,8 +59,8 @@ func VerifyManagementProgram(keys []string, sig, program []byte) error {
 	if text == "" {
 		return fmt.Errorf("%w: the program is not signed", ErrProgramSignature)
 	}
-	raw, err := base64.StdEncoding.DecodeString(text)
-	if err != nil || len(raw) != ed25519.SignatureSize {
+	raw, err := base64.StdEncoding.Strict().DecodeString(text)
+	if err != nil || strings.ContainsAny(text, "\r\n") || len(raw) != ed25519.SignatureSize {
 		return fmt.Errorf("%w: the signature file is malformed", ErrProgramSignature)
 	}
 	statement := []byte(ManagementProgramStatement(program))
