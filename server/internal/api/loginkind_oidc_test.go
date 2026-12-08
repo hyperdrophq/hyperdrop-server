@@ -151,15 +151,15 @@ func TestCreateEachKind(t *testing.T) {
 	s := newOIDCFixture(t, false)
 	for _, c := range []struct {
 		kind, name, directory string
-		slack                 bool
+		slack, scim           bool
 	}{
-		{"slack", "Slack", "pull", true},
-		{"google", "Google Workspace", "pull", false},
-		{"microsoft", "Microsoft Entra ID", "push", false},
-		{"okta", "Okta", "push", false},
-		{"oidc", "", "push", false},
-		{"keycloak", "", "push", false},
-		{"authentik", "", "push", false},
+		{"slack", "Slack", "pull", true, false},
+		{"google", "Google Workspace", "pull", false, false},
+		{"microsoft", "Microsoft Entra ID", "push", false, true},
+		{"okta", "Okta", "push", false, true},
+		{"oidc", "", "push", false, true},
+		{"keycloak", "", "push", false, false},
+		{"authentik", "", "push", false, true},
 	} {
 		rec := s.admin(t, "POST", "/api/login-providers", `{"kind":"`+c.kind+`","defaultQuotaBytes":0}`)
 		if rec.Code != http.StatusCreated {
@@ -180,7 +180,7 @@ func TestCreateEachKind(t *testing.T) {
 		if p.Kind != c.kind || p.Name == nil || *p.Name != c.name {
 			t.Fatalf("%s: kind and name = %s %s", c.kind, raw["kind"], raw["name"])
 		}
-		want := map[string]bool{"groups": c.slack, "messages": c.slack, "picks": c.slack, "scim": false}
+		want := map[string]bool{"groups": c.slack, "messages": c.slack, "picks": c.slack, "scim": c.scim}
 		if len(p.Capabilities) != len(want) {
 			t.Fatalf("%s: capabilities = %v, want %v", c.kind, p.Capabilities, want)
 		}

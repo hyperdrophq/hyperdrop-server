@@ -62,10 +62,12 @@ type memberOut struct {
 // one directory page; with q, the people whose names or email contain it
 // (any case), read page after page until memberPageMax are found,
 // memberSearchPages pages are read or the directory ends, and nextCursor
-// continues from there. A login without credentials, or with no directory
-// to list (kindReadsDirectory, checked before the login is built, then
-// askDirectory), is provider-not-ready; no answer from the
-// directory 503 provider-unavailable.
+// continues from there. The directory is the one directoryReader answers:
+// the one the login's credentials read, or the people its company's
+// directory pushed (active rows with a usable id), both while that
+// directory fills and once it is active. A login without credentials, or with no
+// directory to list, is provider-not-ready; no answer from the directory
+// 503 provider-unavailable.
 func (h *handler) providerMembers(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	query, cursor := strings.ToLower(strings.TrimSpace(q.Get("q"))), q.Get("cursor")
@@ -78,11 +80,7 @@ func (h *handler) providerMembers(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	if !kindReadsDirectory(p) {
-		writeRefusal(w, providerNotReady(p.Label))
-		return
-	}
-	_, s, err := h.logins.assemble(r.Context(), p, needCredentials)
+	s, err := h.logins.directoryReader(r.Context(), p, needCredentials)
 	if err != nil {
 		writeRefusal(w, err)
 		return

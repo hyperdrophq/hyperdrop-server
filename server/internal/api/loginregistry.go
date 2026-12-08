@@ -22,8 +22,7 @@ import (
 
 // loginRegistry builds each company login's provider from its stored
 // secrets through its kind (loginKinds) and keeps a login that is on while
-// the provider's credentials stay the ones it was built from (its client id
-// and when they were verified).
+// what it was built from stays the same (builtKey).
 type loginRegistry struct {
 	db        *metadb.DB
 	endpoints slackEndpoints
@@ -39,6 +38,9 @@ type loginRegistry struct {
 	// now is the time a failed build is remembered by; nil is the real
 	// time.
 	now func() time.Time
+	// scimRead, when set, is called before each read of a login's pushed
+	// rows through a roster the registry built (scimRoster).
+	scimRead func()
 
 	mu    sync.Mutex
 	built map[string]builtLogin
@@ -63,14 +65,29 @@ const loginBuildRetry = 10 * time.Second
 const loginBuildTimeout = 2 * outbound.Timeout
 
 // builtKey is what a kept or failed build of a login was built from: its
-// client id and when its credentials were verified.
+// client id, when its credentials were verified, its directory's state and
+// when its SCIM token was set (zero for none), so a new token, an
+// activation or a deactivation builds it anew.
 type builtKey struct {
-	clientID   string
-	verifiedAt time.Time
+	clientID       string
+	verifiedAt     time.Time
+	directoryState string
+	scimTokenAt    time.Time
 }
 
 func keyOf(p metadb.LoginProvider) builtKey {
-	return builtKey{clientID: p.ClientID, verifiedAt: *p.VerifiedAt}
+	k := builtKey{clientID: p.ClientID, verifiedAt: *p.VerifiedAt, directoryState: p.DirectoryState}
+	if p.SCIMTokenAt != nil {
+		k.scimTokenAt = *p.SCIMTokenAt
+	}
+	return k
+}
+
+// same reports whether k and o name one build: the same values, the times
+// compared as instants.
+func (k builtKey) same(o builtKey) bool {
+	return k.clientID == o.clientID && k.verifiedAt.Equal(o.verifiedAt) && k.directoryState == o.directoryState &&
+		k.scimTokenAt.Equal(o.scimTokenAt)
 }
 
 // loginBuild is a build of a login running now: done closes once provider,
@@ -92,10 +109,9 @@ type failedBuild struct {
 }
 
 type builtLogin struct {
-	clientID   string
-	verifiedAt time.Time
-	provider   companylogin.Provider
-	roster     companylogin.Roster
+	key      builtKey
+	provider companylogin.Provider
+	roster   companylogin.Roster
 }
 
 // newLoginRegistry answers a registry over db reaching Slack at e, or at
@@ -123,7 +139,7 @@ func (r *loginRegistry) provider(ctx context.Context, id string) (companylogin.P
 // run, is metadb.ErrProviderNotReady for needOn and the provider-not-ready
 // refusal naming its label (providerNotReady) otherwise. With needOn the
 // build is shared (shared): the provider is kept and answered again while
-// its client id and verification time stay the same, at most one build of
+// what it was built from stays the same (builtKey), at most one build of
 // a login runs at a time, and a build that fails is logged once and is
 // companylogin.ErrUnreachable, answered in place of another for
 // loginBuildRetry (run). A build for
@@ -150,7 +166,46 @@ func (r *loginRegistry) build(ctx context.Context, k loginKind, p metadb.LoginPr
 	}
 	return k.build(r, ctx, kindConfig{ClientID: p.ClientID, ClientSecret: secrets.ClientSecret,
 		RosterToken: secrets.RosterToken, Issuer: p.Issuer, EnterpriseID: p.EnterpriseID, Tenants: tenantIDs(p),
-		RequiredClaim: p.Settings.RequiredClaim, RequiredValue: p.Settings.RequiredValue})
+		RequiredClaim: p.Settings.RequiredClaim, RequiredValue: p.Settings.RequiredValue, ProviderID: p.ID,
+		PushDirectory: pushesDirectory(k, p)})
+}
+
+// pushesDirectory reports whether the rows the company's directory pushed
+// are the login p's roster: its kind takes SCIM, it holds a SCIM token and
+// its directory is active.
+func pushesDirectory(k loginKind, p metadb.LoginProvider) bool {
+	return k.scim && p.SCIMTokenAt != nil && p.DirectoryState == metadb.DirectoryActive
+}
+
+// directoryReader answers the roster an administrator's match step reads
+// the login p's people from, once p is set up as far as need asks (the
+// provider-not-ready refusal naming its label otherwise): for a kind whose
+// credentials read a directory, the roster its build answers (assemble);
+// for a kind taking SCIM that holds a SCIM token, the rows the company's
+// directory pushed (scimRoster), which is what its build answers once
+// that directory is active and what the match step reads while it fills;
+// nil when there is none to read.
+func (r *loginRegistry) directoryReader(ctx context.Context, p metadb.LoginProvider, need readiness) (companylogin.Roster, error) {
+	k, ok := kindOf(p.Kind)
+	if !ok || !need.ready(p) {
+		return nil, providerNotReady(p.Label)
+	}
+	if k.rosterWithCredentials {
+		_, roster, err := r.assemble(ctx, p, need)
+		return roster, err
+	}
+	if k.scim && p.SCIMTokenAt != nil {
+		return r.scimRoster(p.ID, firstTenantOf(tenantIDs(p))), nil
+	}
+	return nil, nil
+}
+
+// firstTenantOf is the first of tenants, "" for none.
+func firstTenantOf(tenants []string) string {
+	if len(tenants) == 0 {
+		return ""
+	}
+	return tenants[0]
 }
 
 // shared answers the login p of kind k, a login that is on, as assemble
@@ -161,16 +216,16 @@ func (r *loginRegistry) build(ctx context.Context, k loginKind, p metadb.LoginPr
 func (r *loginRegistry) shared(ctx context.Context, k loginKind, p metadb.LoginProvider) (companylogin.Provider, companylogin.Roster, error) {
 	key := keyOf(p)
 	r.mu.Lock()
-	if b, ok := r.built[p.ID]; ok && b.clientID == key.clientID && b.verifiedAt.Equal(key.verifiedAt) {
+	if b, ok := r.built[p.ID]; ok && b.key.same(key) {
 		r.mu.Unlock()
 		return b.provider, b.roster, nil
 	}
-	if f, ok := r.failed[p.ID]; ok && f.key == key && r.timeNow().Before(f.until) {
+	if f, ok := r.failed[p.ID]; ok && f.key.same(key) && r.timeNow().Before(f.until) {
 		r.mu.Unlock()
 		return nil, nil, f.err
 	}
 	b, ok := r.building[p.ID]
-	if !ok || b.key != key {
+	if !ok || !b.key.same(key) {
 		b = &loginBuild{key: key, done: make(chan struct{})}
 		r.building[p.ID] = b
 		go r.run(context.WithoutCancel(ctx), k, p, b)
@@ -208,7 +263,7 @@ func (r *loginRegistry) run(ctx context.Context, k loginKind, p metadb.LoginProv
 			r.failed[p.ID] = failedBuild{key: b.key, until: r.timeNow().Add(loginBuildRetry), err: b.err}
 		} else {
 			delete(r.failed, p.ID)
-			r.built[p.ID] = builtLogin{clientID: b.key.clientID, verifiedAt: b.key.verifiedAt, provider: b.provider, roster: b.roster}
+			r.built[p.ID] = builtLogin{key: b.key, provider: b.provider, roster: b.roster}
 		}
 	}
 	r.mu.Unlock()
@@ -263,7 +318,8 @@ func (r *loginRegistry) pendingSlot(p metadb.LoginProvider) (metadb.PendingCrede
 
 // buildPending builds the login p through its kind from pc, credentials its
 // pending slot held; a build that fails is its error,
-// companylogin.ErrUnreachable among them. Nothing it builds is kept.
+// companylogin.ErrUnreachable among them. Nothing it builds is kept, and it
+// never reads the pushed rows: a test sign-in asks the provider alone.
 func (r *loginRegistry) buildPending(ctx context.Context, p metadb.LoginProvider, pc metadb.PendingCredentials) (companylogin.Provider, error) {
 	k, ok := kindOf(p.Kind)
 	if !ok {
@@ -271,7 +327,7 @@ func (r *loginRegistry) buildPending(ctx context.Context, p metadb.LoginProvider
 	}
 	prov, _, err := k.build(r, ctx, kindConfig{ClientID: pc.ClientID, ClientSecret: pc.ClientSecret,
 		RosterToken: pc.RosterToken, Issuer: pc.Issuer, EnterpriseID: pc.Workspace.EnterpriseID, Tenants: pendingTenantIDs(pc),
-		RequiredClaim: pc.Settings.RequiredClaim, RequiredValue: pc.Settings.RequiredValue})
+		RequiredClaim: pc.Settings.RequiredClaim, RequiredValue: pc.Settings.RequiredValue, ProviderID: p.ID})
 	return prov, err
 }
 

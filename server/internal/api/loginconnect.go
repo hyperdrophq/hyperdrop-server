@@ -316,8 +316,8 @@ func (h *handler) connectParked(w http.ResponseWriter, r *http.Request, u metadb
 // (404 user-not-found) and can sign in (403 no-access, with the reason
 // suspended or signed-off); the login holds verified credentials, whether
 // it is on or off, so an administrator matches accounts before turning it
-// on (assemble with needVerified, and a directory that reads one person:
-// provider-not-ready; an unknown one is 404); the person
+// on (directoryReader with needVerified, and a directory that reads one
+// person: provider-not-ready; an unknown one is 404); the person
 // is not bound to another account (409 identity-taken); the caller's
 // step-up is sent (403 step-up-required); the login's directory calls the
 // person a member now (personNow); and then the step-up is checked
@@ -361,11 +361,7 @@ func (h *handler) linkUser(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	if !kindReadsDirectory(p) {
-		writeRefusal(w, providerNotReady(p.Label))
-		return
-	}
-	_, roster, err := h.logins.assemble(r.Context(), p, needVerified)
+	roster, err := h.logins.directoryReader(r.Context(), p, needVerified)
 	if err != nil {
 		writeRefusal(w, err)
 		return
@@ -422,8 +418,9 @@ func (h *handler) linkUser(w http.ResponseWriter, r *http.Request) {
 // personNow asks the directory of the login p who subject is now, for an
 // admin's link, as memberNow asks about a sign-in: the person for a member
 // (whose answer is recorded at now when subject is bound at p),
-// provider-unavailable when the directory does not answer (logged), and
-// not-a-member for anyone else.
+// provider-unavailable when the directory does not answer (logged),
+// provider-not-ready for a person the company's directory has not pushed
+// (notSentYet), and not-a-member for anyone else.
 func (h *handler) personNow(ctx context.Context, people companylogin.People, p metadb.LoginProvider, subject string,
 	now time.Time) (companylogin.Member, error) {
 	m, status, err := people.Person(ctx, subject)
@@ -431,11 +428,23 @@ func (h *handler) personNow(ctx context.Context, people companylogin.People, p m
 	case status == companylogin.StatusUnknown:
 		log.Printf("company login %s: the directory did not answer at an admin's link: %s", p.ID, logCause(err))
 		return companylogin.Member{}, errProviderUnavailable
+	case errors.Is(err, companylogin.ErrNotAssigned):
+		return companylogin.Member{}, notSentYet(p.Label)
 	case status != companylogin.StatusMember:
 		return companylogin.Member{}, errNotAMember
 	}
 	h.recordMember(p.ID, subject, now)
 	return m, nil
+}
+
+// notSentYet refuses a link to a person the company's directory has not
+// pushed to the login labelled label (companylogin.ErrNotAssigned): 409
+// provider-not-ready, since the link can go on once it does.
+func notSentYet(label string) error {
+	if label == "" {
+		label = "The company's directory"
+	}
+	return refuse(http.StatusConflict, "provider-not-ready", label+" has not sent this person to the server.")
 }
 
 // unlinkMe is DELETE /api/me/identities/{provider}: an administrator

@@ -343,7 +343,9 @@ func (h *handler) createLoginProvider(w http.ResponseWriter, r *http.Request) {
 // "defaultQuotaBytes", "matchDone", "enabled", "redirectDone",
 // "defaultGroups", "currentPassword", "totp"}, any of the first six. In
 // order: a quota below 0, "redirectDone" sent false or nothing to change is
-// 400 invalid; an unknown login 404; turning on a login that is off, or
+// 400 invalid; an unknown login 404; "autoCreate": true while the login's
+// directory is pushed and active is 409 conflict, since the directory's
+// assignments are then the only way in; turning on a login that is off, or
 // auto-create on while it is off, on a locked server is provider-not-ready
 // with the reason "code" (requireLoginUnlock); "defaultGroups" (the ids of the groups
 // an account the login creates joins) naming a group that does not exist is
@@ -391,6 +393,11 @@ func (h *handler) patchLoginProvider(w http.ResponseWriter, r *http.Request) {
 	p, err := h.db.LoginProvider(id)
 	if err != nil {
 		writeRefusal(w, err)
+		return
+	}
+	if req.AutoCreate != nil && *req.AutoCreate && h.directoryOf(p) == (directoryOut{Kind: dirPush, State: dirStateActive}) {
+		writeErrorCode(w, http.StatusConflict, "conflict",
+			"People come from "+p.Label+"'s assignments while its directory is active.")
 		return
 	}
 	if (req.Enabled != nil && *req.Enabled && !p.Enabled) || (req.AutoCreate != nil && *req.AutoCreate && !p.AutoCreate) {

@@ -27,7 +27,8 @@ import (
 // where they wait for a test sign-in to prove them; the live credentials,
 // verification and on or off stay as they are meanwhile. None of the six
 // reads a directory with its credentials, so a login of these kinds is
-// limited (limited) until a directory of its own is active.
+// limited (limited) until a directory of its own is active: for the kinds
+// taking SCIM, the one the company's directory pushes (scimroster.go).
 
 // OIDCBases is where the kinds with a fixed issuer reach it: Google's
 // issuer, and the base Microsoft's tenant issuers sit under
@@ -84,7 +85,7 @@ const (
 
 // oidcProfile is what one OpenID Connect kind is: its row and its own rules.
 type oidcProfile struct {
-	row loginKind // name, vendor, directory, pkce, provesByTest
+	row loginKind // name, vendor, directory, pkce, provesByTest, scim
 	// fixedIssuer: the server knows the issuer (Google, Entra), so none is
 	// typed.
 	fixedIssuer bool
@@ -112,19 +113,19 @@ type oidcProfile struct {
 
 // oidcProfiles is every OpenID Connect kind's profile, by its stored name.
 func oidcProfiles() map[string]oidcProfile {
-	row := func(name, vendor, directory string) loginKind {
-		return loginKind{name: name, vendor: vendor, directory: directory, pkce: true, provesByTest: true}
+	row := func(name, vendor, directory string, scim bool) loginKind {
+		return loginKind{name: name, vendor: vendor, directory: directory, pkce: true, provesByTest: true, scim: scim}
 	}
 	return map[string]oidcProfile{
-		"google":    {row: row("Google Workspace", "", dirPull), fixedIssuer: true},
-		"microsoft": {row: row("Microsoft Entra ID", "", dirPush), fixedIssuer: true},
-		"okta":      {row: row("Okta", "Okta", dirPush)},
-		"oidc":      {row: row("", "", dirPush), labelRequired: true, claim: claimOptional},
-		"keycloak": {row: row("", "Keycloak", dirPush), labelRequired: true, claim: claimRequired, issuer: keycloakIssuer,
+		"google":    {row: row("Google Workspace", "", dirPull, false), fixedIssuer: true},
+		"microsoft": {row: row("Microsoft Entra ID", "", dirPush, true), fixedIssuer: true},
+		"okta":      {row: row("Okta", "Okta", dirPush, true)},
+		"oidc":      {row: row("", "", dirPush, true), labelRequired: true, claim: claimOptional},
+		"keycloak": {row: row("", "Keycloak", dirPush, false), labelRequired: true, claim: claimRequired, issuer: keycloakIssuer,
 			example: keycloakExample,
 			dottedClaim: "Keycloak nests a claim whose name has a dot, like realm_access.roles, and HyperDrop reads only a " +
 				"claim at the top of the ID token. Add a mapper whose token claim name has no dot, like groups."},
-		"authentik": {row: row("", "Authentik", dirPush), labelRequired: true, claim: claimOptional, issuer: authentikIssuer,
+		"authentik": {row: row("", "Authentik", dirPush, true), labelRequired: true, claim: claimOptional, issuer: authentikIssuer,
 			example:       authentikExample,
 			symmetricOnly: symmetricOnlyAuthentik, reported: authentikReported},
 	}
@@ -314,13 +315,17 @@ func authentikReported(reported string) string {
 }
 
 // oidcBuild builds a login of kind from c through its issuer's discovery
-// document; such a login has no roster.
+// document; its roster is the rows the company's directory pushed while
+// that directory is active (c.PushDirectory), and none otherwise.
 func oidcBuild(kind string) func(r *loginRegistry, ctx context.Context, c kindConfig) (companylogin.Provider, companylogin.Roster, error) {
 	return func(r *loginRegistry, ctx context.Context, c kindConfig) (companylogin.Provider, companylogin.Roster, error) {
 		p, err := oidc.New(ctx, oidc.Config{Kind: kind, Issuer: c.Issuer, ClientID: c.ClientID, ClientSecret: c.ClientSecret,
 			Tenants: c.Tenants, RequiredClaim: c.RequiredClaim, RequiredValue: c.RequiredValue, HTTP: r.outbound})
 		if err != nil {
 			return nil, nil, err
+		}
+		if c.PushDirectory {
+			return p, r.scimRoster(c.ProviderID, firstTenantOf(c.Tenants)), nil
 		}
 		return p, nil, nil
 	}

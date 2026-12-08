@@ -795,8 +795,10 @@ func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 
 // memberNow asks the directory of the login p about idn now, for what (a
 // start's purpose, or another word for the log): nil for a member,
-// provider-unavailable when the directory does not answer (logged), and
-// not-a-member for anyone else. A login with no directory to ask
+// provider-unavailable when the directory does not answer (logged),
+// no-access with the reason not-picked for a person the directory never
+// assigned to the login (companylogin.ErrNotAssigned), and not-a-member for
+// anyone else. A login with no directory to ask
 // (askDirectory) takes the provider having proved idn as the answer: idn is
 // a member. A member's answer is recorded at now when
 // idn is bound at p (recordMember), so a daily sync reading the directory
@@ -816,6 +818,8 @@ func (h *handler) memberNow(ctx context.Context, roster companylogin.Roster, p m
 	case status == companylogin.StatusUnknown:
 		log.Printf("company login %s: the directory did not answer at %s: %s", p.ID, what, logCause(err))
 		return errProviderUnavailable
+	case errors.Is(err, companylogin.ErrNotAssigned):
+		return noAccess(reasonNotPicked)
 	case status != companylogin.StatusMember:
 		return errNotAMember
 	}

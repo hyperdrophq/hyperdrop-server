@@ -106,6 +106,12 @@ type kindConfig struct {
 	// RequiredClaim and RequiredValue name one claim value a sign-in must
 	// carry; "" is none.
 	RequiredClaim, RequiredValue string
+	// ProviderID is the login's id.
+	ProviderID string
+	// PushDirectory: the login holds a SCIM token and its directory is
+	// active, so the rows the company's directory pushed are its roster
+	// (scimRoster). A build from pending credentials leaves it false.
+	PushDirectory bool
 }
 
 // loginKinds is every kind this server runs, by its stored name.

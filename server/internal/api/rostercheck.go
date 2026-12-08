@@ -221,7 +221,8 @@ func found(status companylogin.Status, notFound bool) bool {
 // up to recheckProbes bound people until one is found, so the mark does not
 // outlive the outage. A login that is on with no active directory
 // (directoryOf) is not built, and one built with no directory to ask
-// (askDirectory) is not asked: nobody is signed out and nothing is
+// (askDirectory) or whose directory pushes its changes to the server
+// (companylogin.Pushed) is not asked: nobody is signed out and nothing is
 // recorded, the moment its directory stopped answering included.
 func (h *handler) recheckLogin(ctx context.Context, stored metadb.LoginProvider, now time.Time) (checked, revoked int) {
 	defer func() {
@@ -243,7 +244,7 @@ func (h *handler) recheckLogin(ctx context.Context, stored metadb.LoginProvider,
 		log.Printf("company login %s: the recheck could not build the login: %v", stored.ID, err)
 		return 0, 0
 	}
-	if !h.askDirectory(roster) {
+	if _, pushed := roster.(companylogin.Pushed); pushed || !h.askDirectory(roster) {
 		return 0, 0
 	}
 	_, _, age := h.recheckTimes()

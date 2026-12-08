@@ -127,6 +127,8 @@ func refusalOf(err error) *refusal {
 		status, code, msg = http.StatusConflict, "builtin-group", "The Everyone group holds every account: it can't be renamed, deleted or left."
 	case errors.Is(err, metadb.ErrGroupFollows):
 		status, code, msg = http.StatusConflict, "not-allowed", errFollowedGroup.Error()
+	case errors.Is(err, metadb.ErrGroupManaged):
+		status, code, msg = http.StatusConflict, "not-allowed", errManagedGroup.Error()
 	case errors.Is(err, metadb.ErrNotFollowable):
 		status, code, msg = http.StatusConflict, "builtin-group", "The Everyone group can't follow a user group."
 	case errors.Is(err, metadb.ErrNotFollowing):

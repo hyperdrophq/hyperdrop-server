@@ -28,6 +28,11 @@ var (
 	// cannot be read (followedRefusal names it otherwise).
 	errFollowedGroup = refuse(http.StatusConflict, "not-allowed",
 		"This group follows a company login's user group. Change it there.")
+	// errManagedGroup refuses a hand change to a group a company login's
+	// directory pushes, where the login's label cannot be read
+	// (managedRefusal names it otherwise).
+	errManagedGroup = refuse(http.StatusConflict, "not-allowed",
+		"This group is managed by a company login's directory. Change it there.")
 	// errTooManyGroups refuses a list of group ids longer than any account
 	// could hold.
 	errTooManyGroups = refuse(http.StatusBadRequest, "invalid", "that names too many groups")
@@ -168,8 +173,9 @@ func (h *handler) getGroup(w http.ResponseWriter, r *http.Request) {
 // then carries "sync" (groupSyncOut). On a locked server a user group the
 // group does not follow already is refused provider-not-ready with the
 // reason "code" (requireLoginUnlock). "follows": null stops following and
-// keeps the members. Every refusal, the directory's included (planFollow),
-// comes before anything is written.
+// keeps the members. A group the company's directory pushes takes neither
+// (409 not-allowed, managedRefusal). Every refusal, the directory's
+// included (planFollow), comes before anything is written.
 func (h *handler) patchGroup(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name    *string      `json:"name"`
@@ -195,6 +201,10 @@ func (h *handler) patchGroup(w http.ResponseWriter, r *http.Request) {
 	g, err := h.db.Group(id)
 	if err != nil {
 		writeRefusal(w, err)
+		return
+	}
+	if metadb.IsSCIMGroup(g) {
+		writeRefusal(w, h.managedRefusal(g))
 		return
 	}
 	if req.Name != nil && g.Builtin != "" {
@@ -229,7 +239,7 @@ func (h *handler) patchGroup(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Name != nil {
 		if err := h.db.RenameGroup(id, *req.Name); err != nil {
-			writeRefusal(w, err)
+			writeRefusal(w, h.groupRefusal(g, err))
 			return
 		}
 	}
@@ -245,7 +255,7 @@ func (h *handler) patchGroup(w http.ResponseWriter, r *http.Request) {
 			err = res.err
 		}
 		if err != nil {
-			writeRefusal(w, err)
+			writeRefusal(w, h.groupRefusal(g, err))
 			return
 		}
 		synced = &res.out
@@ -253,7 +263,7 @@ func (h *handler) patchGroup(w http.ResponseWriter, r *http.Request) {
 		h.auditGroupSynced(r, before, res)
 	case req.Follows.set:
 		if err := h.db.UnfollowUserGroup(id); err != nil {
-			writeRefusal(w, err)
+			writeRefusal(w, h.groupRefusal(g, err))
 			return
 		}
 		h.auditGroupFollows(r, before, "")
@@ -276,16 +286,26 @@ type patchedGroupOut struct {
 // deleteGroup is DELETE /api/groups/{id} → 204: the group, its memberships
 // and its grants go, and every share it was granted loses it, recorded in
 // that share's history as removed by the caller. Everyone is
-// 409 builtin-group.
+// 409 builtin-group, and a group the company's directory pushes 409
+// not-allowed (managedRefusal).
 func (h *handler) deleteGroup(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !validGroupID(id) {
 		writeRefusal(w, errNoGroup)
 		return
 	}
+	g, err := h.db.Group(id)
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	if metadb.IsSCIMGroup(g) {
+		writeRefusal(w, h.managedRefusal(g))
+		return
+	}
 	name := h.auditGroupName(id)
 	if err := h.db.DeleteGroup(id, reqUser(r).Username, time.Now()); err != nil {
-		writeRefusal(w, err)
+		writeRefusal(w, h.groupRefusal(g, err))
 		return
 	}
 	h.auditAccount(r, auditlog.ActGroupDeleted, name)
@@ -333,7 +353,7 @@ func (h *handler) putGroupMember(w http.ResponseWriter, r *http.Request) {
 	}
 	was := h.auditInGroup(name, g.ID)
 	if err := h.db.AddGroupMember(g.ID, name, reqUser(r).Username, time.Now()); err != nil {
-		writeRefusal(w, err)
+		writeRefusal(w, h.groupRefusal(g, err))
 		return
 	}
 	if !was {
@@ -352,7 +372,7 @@ func (h *handler) deleteGroupMember(w http.ResponseWriter, r *http.Request) {
 	}
 	was := h.auditInGroup(name, g.ID)
 	if err := h.db.RemoveGroupMember(g.ID, name, time.Now()); err != nil {
-		writeRefusal(w, err)
+		writeRefusal(w, h.groupRefusal(g, err))
 		return
 	}
 	if was {
@@ -394,6 +414,21 @@ func (h *handler) groupsNamed(ids []string) ([]string, map[string]metadb.Group, 
 		out = append(out, id)
 	}
 	return out, byID, nil
+}
+
+// groupRefusal is err, a write to the group g refused, as the route
+// answers it: a refusal because the company's directory manages the group
+// (metadb.ErrGroupManaged) names the login (managedRefusal), and one
+// because the group follows a user group (metadb.ErrGroupFollows) names it
+// as followedRefusal does.
+func (h *handler) groupRefusal(g metadb.Group, err error) error {
+	switch {
+	case errors.Is(err, metadb.ErrGroupManaged):
+		return h.managedRefusal(g)
+	case errors.Is(err, metadb.ErrGroupFollows) && g.ProviderID != "":
+		return h.followedRefusal(g)
+	}
+	return err
 }
 
 // accountGroups validates the "groups" an account create or edit names

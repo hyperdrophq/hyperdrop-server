@@ -81,6 +81,15 @@ const (
 // nobody, so a caller that weighs many answers together can tell that apart from people who left.
 var ErrNotFound = errors.New("login: the directory does not find the person")
 
+// ErrNotAssigned comes with StatusNotInTenant when a directory the company
+// writes to the server holds no row for the person: nobody assigned them to
+// the login, which is how such a directory admits people.
+var ErrNotAssigned = errors.New("login: the directory does not assign this person to the login")
+
+// Pushed marks a Roster the company's directory writes to the server: nothing asks it in the
+// background, since every change already arrived as a request.
+type Pushed interface{ Pushed() }
+
 // Member is one person a directory lists as a member of a tenant.
 type Member struct {
 	Subject, DisplayName, RealName, Email, Tenant string
