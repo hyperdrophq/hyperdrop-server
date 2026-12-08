@@ -23,11 +23,29 @@ import (
 const (
 	// Timeout bounds a whole request, its redirects and the reading of its body.
 	Timeout = 5 * time.Second
-	// MaxBody is the most bytes a response body yields before reading fails.
+	// MaxBody is the most bytes a response body yields before reading fails,
+	// unless the request's context names another limit (WithMaxBody).
 	MaxBody = 1 << 20
 	// MaxRedirects is the most redirects a request follows.
 	MaxRedirects = 3
 )
+
+// maxBodyKey is the context key WithMaxBody stores a limit under.
+type maxBodyKey struct{}
+
+// WithMaxBody answers a context under which a request reads up to n bytes of
+// its body in place of MaxBody. An n of zero or less leaves MaxBody.
+func WithMaxBody(ctx context.Context, n int64) context.Context {
+	return context.WithValue(ctx, maxBodyKey{}, n)
+}
+
+// maxBodyOf answers the body limit a request under ctx is held to.
+func maxBodyOf(ctx context.Context) int64 {
+	if n, ok := ctx.Value(maxBodyKey{}).(int64); ok && n > 0 {
+		return n
+	}
+	return MaxBody
+}
 
 // ErrRefused is the error of a request the address rule refuses.
 var ErrRefused = errors.New("outbound: the address is not allowed")
@@ -225,7 +243,8 @@ func guardOf(rt http.RoundTripper) *guard {
 	return nil
 }
 
-// guard refuses a URL the policy takes no scheme of and limits each body.
+// guard refuses a URL the policy takes no scheme of and limits each body to
+// the limit its request's context names (maxBodyOf).
 type guard struct {
 	next      http.RoundTripper
 	allowHTTP bool
@@ -244,7 +263,7 @@ func (g *guard) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	resp.Body = &limited{body: resp.Body, left: MaxBody}
+	resp.Body = &limited{body: resp.Body, left: maxBodyOf(req.Context())}
 	return resp, nil
 }
 
@@ -260,7 +279,7 @@ func (l *limited) Read(b []byte) (int, error) {
 	if l.left < 0 {
 		return 0, errTooLong
 	}
-	// One byte past the limit is read to tell an answer of exactly MaxBody
+	// One byte past the limit is read to tell an answer of exactly the limit
 	// from a longer one.
 	if int64(len(b)) > l.left+1 {
 		b = b[:l.left+1]

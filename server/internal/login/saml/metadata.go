@@ -1,0 +1,458 @@
+// Package saml is HyperDrop's side of a SAML 2.0 company login: the identity
+// provider's metadata it reads and the service provider metadata it serves.
+package saml
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"hyperdrop/server/internal/login"
+	"hyperdrop/server/internal/login/outbound"
+)
+
+const (
+	// MetadataMaxBody is the most bytes of metadata read or parsed.
+	MetadataMaxBody = 2 << 20
+	// MaxCertificates is the most signing certificates a provider may list.
+	MaxCertificates = 4
+	// EntityIDMax is the longest entity id taken, in bytes.
+	EntityIDMax = 512
+)
+
+var (
+	// ErrMetadata is a document that is not an identity provider's metadata
+	// HyperDrop can sign in with; the error wrapping it names the fault.
+	ErrMetadata = errors.New("saml: not an identity provider's metadata")
+	// ErrNotAnIdP is a service provider's metadata, such as HyperDrop's own.
+	ErrNotAnIdP = errors.New("saml: this is a service provider's metadata")
+	// ErrSignedRequests is a provider that takes only signed requests, which
+	// HyperDrop does not send.
+	ErrSignedRequests = errors.New("saml: the provider asks for signed requests")
+)
+
+const (
+	nsMetadata      = "urn:oasis:names:tc:SAML:2.0:metadata"
+	protocolSAML2   = "urn:oasis:names:tc:SAML:2.0:protocol"
+	bindingRedirect = "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect"
+	bindingPOST     = "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST"
+)
+
+// IdP is what HyperDrop signs in with: the provider's entity id, where the
+// browser is sent with a request and the certificates its answers are signed
+// with.
+type IdP struct {
+	EntityID     string
+	SSOURL       string   // the HTTP-Redirect SingleSignOnService
+	Certificates [][]byte // DER, the signing certificates
+}
+
+// The parts of a metadata document ParseMetadata reads. Every other element,
+// such as a document's Signature or a WS-Federation RoleDescriptor, is skipped.
+type (
+	entitiesDescriptor struct {
+		Entities []entityDescriptor `xml:"urn:oasis:names:tc:SAML:2.0:metadata EntityDescriptor"`
+	}
+	entityDescriptor struct {
+		EntityID string          `xml:"entityID,attr"`
+		IdPs     []idpDescriptor `xml:"urn:oasis:names:tc:SAML:2.0:metadata IDPSSODescriptor"`
+		SPs      []struct{}      `xml:"urn:oasis:names:tc:SAML:2.0:metadata SPSSODescriptor"`
+	}
+	idpDescriptor struct {
+		Protocols  string          `xml:"protocolSupportEnumeration,attr"`
+		WantSigned string          `xml:"WantAuthnRequestsSigned,attr"`
+		Keys       []keyDescriptor `xml:"urn:oasis:names:tc:SAML:2.0:metadata KeyDescriptor"`
+		SSO        []endpoint      `xml:"urn:oasis:names:tc:SAML:2.0:metadata SingleSignOnService"`
+	}
+	keyDescriptor struct {
+		Use     string `xml:"use,attr"`
+		KeyInfo []struct {
+			X509Data []struct {
+				Certificates []string `xml:"http://www.w3.org/2000/09/xmldsig# X509Certificate"`
+			} `xml:"http://www.w3.org/2000/09/xmldsig# X509Data"`
+		} `xml:"http://www.w3.org/2000/09/xmldsig# KeyInfo"`
+	}
+	endpoint struct {
+		Binding  string `xml:"Binding,attr"`
+		Location string `xml:"Location,attr"`
+	}
+)
+
+// fault answers an ErrMetadata naming what is wrong.
+func fault(format string, a ...any) error {
+	return fmt.Errorf("%w: "+format, append([]any{ErrMetadata}, a...)...)
+}
+
+// short answers s cut to 64 bytes, for quoting a value from the document in
+// an error.
+func short(s string) string {
+	if len(s) <= 64 {
+		return s
+	}
+	return strings.ToValidUTF8(s[:64], "") + "…"
+}
+
+// ParseMetadata reads an identity provider's metadata. Spaces and a UTF-8
+// byte-order mark around the document are ignored; a document over
+// MetadataMaxBody bytes or holding a DOCTYPE or ENTITY declaration is refused
+// before it is decoded. The root is an EntityDescriptor, or an
+// EntitiesDescriptor holding exactly one EntityDescriptor with an
+// IDPSSODescriptor. Of that descriptor's IDPSSODescriptors the first listing
+// SAML 2.0 is read: its first HTTP-Redirect SingleSignOnService is the
+// sign-in address, and its KeyDescriptors used for signing (use="signing" or
+// no use) name 1 to MaxCertificates distinct certificates, each with an RSA
+// key of 2048 bits or more or an ECDSA key on P-256, P-384 or P-521.
+// Certificate dates are not judged. Every error wraps ErrMetadata,
+// ErrNotAnIdP or ErrSignedRequests with a sentence naming the fault.
+func ParseMetadata(raw []byte) (IdP, error) {
+	if len(raw) > MetadataMaxBody {
+		return IdP{}, fault("the document is larger than %d MiB", MetadataMaxBody>>20)
+	}
+	doc := bytes.TrimSpace(raw)
+	doc = bytes.TrimSpace(bytes.TrimPrefix(doc, []byte("\ufeff")))
+	if len(doc) == 0 {
+		return IdP{}, fault("the document is empty")
+	}
+	root, err := scan(doc)
+	if err != nil {
+		return IdP{}, err
+	}
+	var entity entityDescriptor
+	switch {
+	case root.Space == nsMetadata && root.Local == "EntityDescriptor":
+		if err := xml.Unmarshal(doc, &entity); err != nil {
+			return IdP{}, fault("the document is not well-formed XML (%v)", err)
+		}
+	case root.Space == nsMetadata && root.Local == "EntitiesDescriptor":
+		var all entitiesDescriptor
+		if err := xml.Unmarshal(doc, &all); err != nil {
+			return IdP{}, fault("the document is not well-formed XML (%v)", err)
+		}
+		if entity, err = onlyProvider(all.Entities); err != nil {
+			return IdP{}, err
+		}
+	case root.Local == "EntityDescriptor" || root.Local == "EntitiesDescriptor":
+		return IdP{}, fault("the root element is %s outside the SAML 2.0 metadata namespace", root.Local)
+	default:
+		return IdP{}, fault("the root element is %s, not an EntityDescriptor", short(root.Local))
+	}
+	return provider(entity)
+}
+
+// scan reads every token of doc, refusing a declaration (<!DOCTYPE, <!ENTITY
+// and the like) and a document that is not well-formed, and answers the root
+// element's name.
+func scan(doc []byte) (xml.Name, error) {
+	d := xml.NewDecoder(bytes.NewReader(doc))
+	var root xml.Name
+	for {
+		tok, err := d.Token()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return xml.Name{}, fault("the document is not well-formed XML (%v)", err)
+		}
+		switch t := tok.(type) {
+		case xml.Directive:
+			return xml.Name{}, fault("the document holds a DOCTYPE or ENTITY declaration, which is not taken")
+		case xml.StartElement:
+			if root.Local == "" {
+				root = t.Name
+			}
+		}
+	}
+	if root.Local == "" {
+		return xml.Name{}, fault("the document is not XML: it holds no element")
+	}
+	return root, nil
+}
+
+// onlyProvider answers the one EntityDescriptor of an EntitiesDescriptor that
+// describes an identity provider.
+func onlyProvider(entities []entityDescriptor) (entityDescriptor, error) {
+	var idps []entityDescriptor
+	sp := false
+	for _, e := range entities {
+		if len(e.IdPs) > 0 {
+			idps = append(idps, e)
+		} else if len(e.SPs) > 0 {
+			sp = true
+		}
+	}
+	switch {
+	case len(idps) == 1:
+		return idps[0], nil
+	case len(idps) > 1:
+		return entityDescriptor{}, fault("the EntitiesDescriptor lists %d identity providers; use the metadata of one", len(idps))
+	case sp:
+		return entityDescriptor{}, fmt.Errorf("%w: the EntitiesDescriptor lists only service providers", ErrNotAnIdP)
+	default:
+		return entityDescriptor{}, fault("the EntitiesDescriptor lists no identity provider")
+	}
+}
+
+// provider answers what an EntityDescriptor names for signing in.
+func provider(e entityDescriptor) (IdP, error) {
+	if len(e.IdPs) == 0 {
+		if len(e.SPs) > 0 {
+			return IdP{}, fmt.Errorf("%w: it has an SPSSODescriptor and no IDPSSODescriptor", ErrNotAnIdP)
+		}
+		return IdP{}, fault("the EntityDescriptor has no IDPSSODescriptor")
+	}
+	if err := entityIDValid(e.EntityID); err != nil {
+		return IdP{}, err
+	}
+	var d *idpDescriptor
+	for i := range e.IdPs {
+		if listsSAML2(e.IdPs[i].Protocols) {
+			d = &e.IdPs[i]
+			break
+		}
+	}
+	if d == nil {
+		return IdP{}, fault("the IDPSSODescriptor does not list the SAML 2.0 protocol")
+	}
+	if w := strings.TrimSpace(d.WantSigned); w == "true" || w == "1" {
+		return IdP{}, fmt.Errorf("%w: the IDPSSODescriptor sets WantAuthnRequestsSigned, and HyperDrop sends its requests unsigned", ErrSignedRequests)
+	}
+	sso, err := redirectAddress(d.SSO)
+	if err != nil {
+		return IdP{}, err
+	}
+	certs, err := signingCertificates(d.Keys)
+	if err != nil {
+		return IdP{}, err
+	}
+	return IdP{EntityID: e.EntityID, SSOURL: sso, Certificates: certs}, nil
+}
+
+// entityIDValid refuses an entity id that is empty, longer than EntityIDMax
+// bytes, not UTF-8 or holding a control character.
+func entityIDValid(id string) error {
+	switch {
+	case id == "":
+		return fault("the EntityDescriptor names no entity id")
+	case len(id) > EntityIDMax:
+		return fault("the entity id is longer than %d bytes", EntityIDMax)
+	case !utf8.ValidString(id) || strings.IndexFunc(id, unicode.IsControl) >= 0:
+		return fault("the entity id holds a control character")
+	}
+	return nil
+}
+
+// listsSAML2 reports whether a protocolSupportEnumeration lists SAML 2.0.
+func listsSAML2(protocols string) bool {
+	for _, p := range strings.Fields(protocols) {
+		if p == protocolSAML2 {
+			return true
+		}
+	}
+	return false
+}
+
+// redirectAddress answers the first HTTP-Redirect sign-in address, which is
+// an absolute http or https address. Whether the login client takes its
+// scheme is the caller's rule (outbound.SchemeAllowed).
+func redirectAddress(sso []endpoint) (string, error) {
+	for _, s := range sso {
+		if strings.TrimSpace(s.Binding) != bindingRedirect {
+			continue
+		}
+		u, err := url.Parse(s.Location)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" ||
+			strings.IndexFunc(s.Location, unicode.IsControl) >= 0 {
+			return "", fault("the HTTP-Redirect sign-in address %q is not an http or https address", short(s.Location))
+		}
+		return s.Location, nil
+	}
+	return "", fault("the IDPSSODescriptor has no SingleSignOnService with the HTTP-Redirect binding")
+}
+
+// signingCertificates answers the distinct certificates of the KeyDescriptors
+// used for signing, in document order, each judged by keyTaken.
+func signingCertificates(keys []keyDescriptor) ([][]byte, error) {
+	var ders [][]byte
+	seen := map[string]bool{}
+	for _, k := range keys {
+		if use := strings.TrimSpace(k.Use); use != "" && use != "signing" {
+			continue
+		}
+		for _, info := range k.KeyInfo {
+			for _, data := range info.X509Data {
+				for _, c := range data.Certificates {
+					der, err := base64.StdEncoding.DecodeString(strings.Map(dropSpace, c))
+					if err != nil {
+						return nil, fault("a signing certificate is not base64")
+					}
+					if !seen[string(der)] {
+						seen[string(der)] = true
+						ders = append(ders, der)
+					}
+				}
+			}
+		}
+	}
+	switch {
+	case len(ders) == 0:
+		return nil, fault("the IDPSSODescriptor lists no signing certificate")
+	case len(ders) > MaxCertificates:
+		return nil, fault("the IDPSSODescriptor lists %d signing certificates; at most %d are taken", len(ders), MaxCertificates)
+	}
+	for _, der := range ders {
+		cert, err := x509.ParseCertificate(der)
+		if err != nil {
+			return nil, fault("a signing certificate is not an X.509 certificate (%v)", err)
+		}
+		if err := keyTaken(cert.PublicKey); err != nil {
+			return nil, err
+		}
+	}
+	return ders, nil
+}
+
+// dropSpace drops the spaces and line breaks a base64 value is wrapped with.
+func dropSpace(r rune) rune {
+	switch r {
+	case ' ', '\t', '\n', '\r':
+		return -1
+	}
+	return r
+}
+
+// keyTaken refuses a signing key other than RSA of 2048 bits or more or
+// ECDSA on P-256, P-384 or P-521.
+func keyTaken(pub any) error {
+	switch k := pub.(type) {
+	case *rsa.PublicKey:
+		if bits := k.N.BitLen(); bits < 2048 {
+			return fault("a signing certificate has a %d-bit RSA key; 2048 bits or more are taken", bits)
+		}
+		return nil
+	case *ecdsa.PublicKey:
+		switch k.Curve {
+		case elliptic.P256(), elliptic.P384(), elliptic.P521():
+			return nil
+		}
+		return fault("a signing certificate has an ECDSA key on %s; P-256, P-384 and P-521 are taken", k.Curve.Params().Name)
+	case ed25519.PublicKey:
+		return fault("a signing certificate has an Ed25519 key; RSA and ECDSA keys are taken")
+	default:
+		return fault("a signing certificate has a %T key; RSA and ECDSA keys are taken", pub)
+	}
+}
+
+// FetchMetadata reads and parses the metadata at addr through hc, the login
+// client, with MetadataMaxBody as its body limit. A network failure, a body
+// that breaks off and a 5xx answer wrap login.ErrUnreachable (with the
+// client's own error, such as outbound.ErrRefused, beside it); any other
+// answer than 200 and a body over the limit are ErrMetadata; a body read
+// whole is ParseMetadata's.
+func FetchMetadata(ctx context.Context, hc *http.Client, addr string) (IdP, error) {
+	if hc == nil {
+		return IdP{}, errors.New("saml: no HTTP client")
+	}
+	req, err := http.NewRequestWithContext(outbound.WithMaxBody(ctx, MetadataMaxBody), http.MethodGet, addr, nil)
+	if err != nil {
+		return IdP{}, fmt.Errorf("saml: the metadata address is not an address: %v", err)
+	}
+	req.Header.Set("Accept", "application/samlmetadata+xml, application/xml, text/xml, */*;q=0.1")
+	resp, err := hc.Do(req)
+	if err != nil {
+		return IdP{}, fmt.Errorf("%w: %w", login.ErrUnreachable, err)
+	}
+	defer resp.Body.Close()
+	status := fmt.Sprintf("%d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
+	switch {
+	case resp.StatusCode >= 500:
+		return IdP{}, fmt.Errorf("%w: the metadata address answered %s", login.ErrUnreachable, status)
+	case resp.StatusCode != http.StatusOK:
+		return IdP{}, fault("the metadata address answered %s", status)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, MetadataMaxBody+1))
+	// The login client fails the read one byte past the limit, after
+	// MetadataMaxBody bytes; another client's body is cut there by the
+	// LimitReader.
+	if len(body) > MetadataMaxBody || (err != nil && len(body) >= MetadataMaxBody) {
+		return IdP{}, fault("the document is larger than %d MiB", MetadataMaxBody>>20)
+	}
+	if err != nil {
+		return IdP{}, fmt.Errorf("%w: %w", login.ErrUnreachable, err)
+	}
+	return ParseMetadata(body)
+}
+
+// SPAddresses answers HyperDrop's entity id and assertion consumer service
+// for a login whose callback is <base>/login/<id>/callback:
+// <base>/login/<id>/metadata and <base>/login/<id>/acs. Any other address,
+// one with a query or fragment among them, is an error.
+func SPAddresses(callback string) (entityID, acs string, err error) {
+	bad := fmt.Errorf("saml: %q is not a login's callback address", short(callback))
+	u, perr := url.Parse(callback)
+	if perr != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil ||
+		u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || !strings.HasSuffix(callback, "/callback") {
+		return "", "", bad
+	}
+	segs := strings.Split(u.EscapedPath(), "/")
+	n := len(segs)
+	if n < 4 || segs[n-1] != "callback" || segs[n-3] != "login" || segs[n-2] == "" || segs[n-2] == "." || segs[n-2] == ".." {
+		return "", "", bad
+	}
+	base := strings.TrimSuffix(callback, "callback")
+	return base + "metadata", base + "acs", nil
+}
+
+// spEntity is HyperDrop's service provider metadata.
+type spEntity struct {
+	XMLName  xml.Name     `xml:"urn:oasis:names:tc:SAML:2.0:metadata EntityDescriptor"`
+	EntityID string       `xml:"entityID,attr"`
+	SP       spDescriptor `xml:"SPSSODescriptor"`
+}
+
+type spDescriptor struct {
+	AuthnRequestsSigned  string `xml:"AuthnRequestsSigned,attr"`
+	WantAssertionsSigned string `xml:"WantAssertionsSigned,attr"`
+	Protocols            string `xml:"protocolSupportEnumeration,attr"`
+	ACS                  struct {
+		Binding   string `xml:"Binding,attr"`
+		Location  string `xml:"Location,attr"`
+		Index     string `xml:"index,attr"`
+		IsDefault string `xml:"isDefault,attr"`
+	} `xml:"AssertionConsumerService"`
+}
+
+// SPMetadata answers HyperDrop's metadata for a login: an EntityDescriptor
+// of entityID with an SPSSODescriptor that sends unsigned requests, wants
+// signed assertions and takes them at acs by HTTP-POST. It names no key and
+// no NameID format.
+func SPMetadata(entityID, acs string) []byte {
+	var m spEntity
+	m.EntityID = entityID
+	m.SP.AuthnRequestsSigned = "false"
+	m.SP.WantAssertionsSigned = "true"
+	m.SP.Protocols = protocolSAML2
+	m.SP.ACS.Binding = bindingPOST
+	m.SP.ACS.Location = acs
+	m.SP.ACS.Index = "0"
+	m.SP.ACS.IsDefault = "true"
+	out, err := xml.MarshalIndent(m, "", "  ")
+	if err != nil {
+		// Strings and fixed structs always marshal.
+		panic(err)
+	}
+	return append([]byte(xml.Header), append(out, '\n')...)
+}

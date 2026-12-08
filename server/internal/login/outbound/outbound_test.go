@@ -381,3 +381,40 @@ func TestASilentAddressLeavesTimeForTheNext(t *testing.T) {
 	}
 	resp.Body.Close()
 }
+
+// Under WithMaxBody a request reads up to its limit in place of MaxBody;
+// without it the limit stays MaxBody.
+func TestWithMaxBody(t *testing.T) {
+	var size atomic.Int64
+	c, addr, _ := tlsServer(t, Policy{PrivateHosts: []string{"idp.test"}, Resolver: resolverTo("127.0.0.1")},
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Write(make([]byte, size.Load()))
+		}))
+	read := func(ctx context.Context) (int, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://idp.test:"+port(t, addr)+"/", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, err := io.ReadAll(resp.Body)
+		return len(b), err
+	}
+	wide := WithMaxBody(context.Background(), 2<<20)
+
+	size.Store(2 << 20)
+	if n, err := read(wide); err != nil || n != 2<<20 {
+		t.Fatalf("2 MiB under WithMaxBody: read %d bytes, err %v", n, err)
+	}
+	size.Store(2<<20 + 1)
+	if _, err := read(wide); err == nil {
+		t.Fatal("2 MiB + 1 under WithMaxBody was read whole")
+	}
+	size.Store(MaxBody + 1)
+	if _, err := read(context.Background()); err == nil {
+		t.Fatal("1 MiB + 1 without WithMaxBody was read whole")
+	}
+}
