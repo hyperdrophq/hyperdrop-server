@@ -453,6 +453,15 @@ func TestAuthentikCycle(t *testing.T) {
 		t.Fatalf("the HyperDrop group after dana's delete = %+v (found %v), want 1 member", g, found)
 	}
 
+	// Back in scope she is a new POST, as in the first sync: she signs in
+	// again under the account she had (scimaudit_test.go pins the
+	// member-returned entry this writes).
+	x.play(t, "authentik-initial", people(authentikDana), nil)
+	back := x.signIn(t, authentikDana)
+	if s := x.session(t, back.session); s != http.StatusOK || x.accountOf(t, authentikDana.ExternalID) != "alice" {
+		t.Fatalf("dana's browser after she was created again = %d, bound to %q", s, x.accountOf(t, authentikDana.ExternalID))
+	}
+
 	// Once the token is revoked, every request of a scene is refused 401 and changes nothing.
 	if rec := x.admin(t, "DELETE", providerPath(x.id, "/scim-token"), withStepUpIn(t, "{}")); rec.Code != http.StatusOK {
 		t.Fatalf("the revoke = %d %s", rec.Code, rec.Body)

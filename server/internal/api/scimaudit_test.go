@@ -111,6 +111,31 @@ func TestSCIMWritesItsEntries(t *testing.T) {
 	}
 }
 
+// A person deleted and pushed again, as Authentik does when someone leaves
+// its scope and comes back, returns under the account they had: the log
+// records member-left at the DELETE and member-returned at the new create.
+func TestACreateAfterADeleteIsAReturn(t *testing.T) {
+	t.Parallel()
+	f := newAuditFixture(t)
+	auditOn(t, f.hd)
+	x := scimFixOn(t, f.h, f.hd, f.db, "example.com")
+	x.active(t)
+	dana := wantSCIM(t, "a create", x.req(t, "POST", "/scim/v2/Users", userBody("dana@example.com", "s-dana", "Dana Scully", true)), 201)
+	f.waitFor(t, auditlog.ActAccountProvisioned)
+	wantSCIM(t, "the DELETE", x.req(t, "DELETE", "/scim/v2/Users/"+dana["id"].(string), ""), 204)
+	f.waitFor(t, auditlog.ActMemberLeft)
+	wantSCIM(t, "the create again", x.req(t, "POST", "/scim/v2/Users", userBody("dana@example.com", "s-dana", "Dana Scully", true)), 201)
+	var actions []string
+	for _, e := range scimEntries(f.waitFor(t, auditlog.ActMemberReturned)) {
+		actions = append(actions, e.Action+" "+e.Target)
+	}
+	want := []string{auditlog.ActAccountProvisioned + " dana-scully", auditlog.ActMemberLeft + " dana-scully",
+		auditlog.ActMemberReturned + " dana-scully"}
+	if !slices.Equal(actions, want) {
+		t.Fatalf("entries %q, want %q", actions, want)
+	}
+}
+
 // With the log off, the endpoint builds no entry.
 func TestSCIMBuildsNoEntryWithTheLogOff(t *testing.T) {
 	t.Parallel()

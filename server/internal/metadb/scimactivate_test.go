@@ -1251,3 +1251,41 @@ func TestLeftAndReturnedFollowMembership(t *testing.T) {
 		t.Fatalf("ann after the return = %+v, %v", u, err)
 	}
 }
+
+// A person the directory signed out comes back whichever way the directory
+// lets them in again: a DELETE followed by a new create of the same person,
+// and a conflict cleared by the first value sent again, are each a return
+// under the account bound to the subject.
+func TestAReturnAfterADeleteOrAClearedConflict(t *testing.T) {
+	t.Parallel()
+	f := newActFixture(t)
+	f.push(t, "boss@acme.example", "s-admin", "Boss")
+	f.member(t, "ann", "s-ann", "Ann")
+	f.member(t, "cal", "s-cal", "Cal")
+	ann := f.push(t, "ann@acme.example", "s-ann", "Ann")
+	cal := f.push(t, "cal@acme.example", "s-cal", "Cal")
+	f.activate(t, 0)
+
+	if eff, err := f.db.SCIMDeleteUser(f.p.ID, ann.ID, f.now); err != nil || !eff.Left {
+		t.Fatalf("the DELETE = %+v, %v", eff, err)
+	}
+	_, eff, err := f.db.SCIMCreateUser(f.p.ID, SCIMUserInput{UserName: "ann@acme.example", ExternalID: "s-ann",
+		DisplayName: "Ann"}, f.now.Add(time.Minute))
+	if err != nil || !eff.Returned || eff.Made != "" || eff.Account != "ann" {
+		t.Fatalf("the create after the DELETE = %+v, %v", eff, err)
+	}
+
+	if u, eff := f.setExternalID(t, cal.ID, "s-cal-2"); u.State != SCIMStateConflict || !eff.Left {
+		t.Fatalf("the conflict: %q, %+v", u.State, eff)
+	}
+	if u, eff := f.setExternalID(t, cal.ID, "s-cal"); u.State != SCIMStateOK || !eff.Returned || eff.Made != "" || eff.Account != "cal" {
+		t.Fatalf("the conflict cleared: %q, %+v", u.State, eff)
+	}
+
+	// A create of a person no account is bound to, or one the directory never
+	// signed out, is no return.
+	_, eff, err = f.db.SCIMCreateUser(f.p.ID, SCIMUserInput{UserName: "kim@acme.example", ExternalID: "s-kim"}, f.now)
+	if err != nil || eff.Returned || eff.Made == "" {
+		t.Fatalf("a new person = %+v, %v", eff, err)
+	}
+}
