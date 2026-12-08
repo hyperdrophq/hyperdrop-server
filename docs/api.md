@@ -693,9 +693,9 @@ an administrator read `directory.counts` and the people list before anything cha
 Bounds: per login 250,000 people and 20,000 groups, and 100,000 members in a group (`403`, its
 `detail` naming the bound); a `userName` is unique per login in any case, an `externalId` per
 login, and a group's `displayName` per login in any case (`409 uniqueness`, also for a provider's
-retry of a create it timed out on). "In any case" is Unicode full case folding of the NFC spelling,
-so `Σ`, `σ` and `ς` are one letter and `ß` is `ss`; a filter on `userName` or `displayName`
-compares the same way. A list's `startIndex` counts from 1 and one past the end answers
+retry of a create it timed out on). "In any case" is Unicode simple case folding of the NFC
+spelling, so `Σ`, `σ` and `ς` are one letter while `ß` and `ss` stay apart; a filter on `userName`
+or `displayName` compares the same way. A list's `startIndex` counts from 1 and one past the end answers
 an empty page; `count` is 100 when absent and at most 200. A filter is one `eq` comparison, at most
 1,024 bytes; any other is `400 invalidFilter`. The server keeps of a person their `userName`,
 `externalId`, `displayName`, `name.givenName`, `name.familyName`, `name.formatted`, their primary

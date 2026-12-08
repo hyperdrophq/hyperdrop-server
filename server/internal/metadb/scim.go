@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
-	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
 
 	"hyperdrop/server/internal/scim"
@@ -190,12 +190,40 @@ type SCIMEffect struct {
 type SCIMFilter struct{ Attr, Value string }
 
 // scimFold is the folded form a userName or displayName is compared in: the
-// NFC spelling, fully case-folded (golang.org/x/text/cases.Fold,
-// CaseFolding.txt's C and F mappings) and put in NFC again, so Σ, σ and ς
-// are one letter, the Kelvin sign is a k and ß is ss. Uniqueness, the
-// filters and the order of the people list all read it.
+// NFC spelling, each letter replaced by its key under Unicode's simple case
+// folding (foldRune), put in NFC again. Σ, σ and ς are one letter and the
+// Kelvin sign is a k, while a letter whose full folding is several (ß to ss,
+// ﬁ to fi, İ to i with a dot) keeps its own key, as identity providers
+// compare names. Uniqueness, the filters and the order of the people list
+// all read it.
 func scimFold(s string) string {
-	return norm.NFC.String(cases.Fold().String(norm.NFC.String(s)))
+	return norm.NFC.String(strings.Map(foldRune, norm.NFC.String(s)))
+}
+
+// foldRune is r's key under simple case folding: of the letters
+// unicode.SimpleFold says r is equivalent to (its orbit, r included), the
+// lowest that is lower case, else the lowest. ASCII is lowered directly.
+func foldRune(r rune) rune {
+	if r < utf8.RuneSelf {
+		if 'A' <= r && r <= 'Z' {
+			r += 'a' - 'A'
+		}
+		return r
+	}
+	lowest, lower := r, rune(-1)
+	for c := unicode.SimpleFold(r); ; c = unicode.SimpleFold(c) {
+		lowest = min(lowest, c)
+		if unicode.IsLower(c) && (lower < 0 || c < lower) {
+			lower = c
+		}
+		if c == r {
+			break
+		}
+	}
+	if lower >= 0 {
+		return lower
+	}
+	return lowest
 }
 
 // usableSubject reports whether a match value can be a subject: non-empty,

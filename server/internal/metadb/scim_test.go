@@ -860,9 +860,26 @@ func TestTheSigmasFoldToOneName(t *testing.T) {
 	if _, _, err := db.SCIMCreateGroup(p.ID, SCIMGroupInput{DisplayName: "ςίσυφος"}, scimNow, AnySCIMToken); !errors.Is(err, ErrSCIMUniqueness) {
 		t.Fatalf("a group ςίσυφος beside Σίσυφος = %v, want ErrSCIMUniqueness", err)
 	}
-	for _, c := range [][2]string{{"Kelvin", "kelvin"}, {"Kelvin", "kelvin"}, {"STRASSE", "straße"}, {"é", "É"}} {
+	for _, c := range [][2]string{{"Kelvin", "kelvin"}, {"\u212Aelvin", "kelvin"}, {"STRA\u1E9EE", "straße"}, {"e\u0301", "É"}, {"ϑ", "Θ"}} {
 		if scimFold(c[0]) != scimFold(c[1]) {
 			t.Fatalf("%q and %q fold to %q and %q", c[0], c[1], scimFold(c[0]), scimFold(c[1]))
+		}
+	}
+}
+
+// The fold is Unicode's simple case folding, as identity providers compare
+// names: a letter that folds to several (ß to ss, the ligature ﬁ to fi, İ to
+// i with a dot) keeps its own key, so straße and strasse are two people.
+func TestTheFoldNeverMergesOneLetterWithSeveral(t *testing.T) {
+	t.Parallel()
+	db := openTest(t)
+	p := scimFixture(t, db)
+	execRaw(t, db, `UPDATE login_providers SET settings = '{"scimMatch":"userName"}' WHERE id = ?`, p.ID)
+	mustSCIMUser(t, db, p.ID, SCIMUserInput{UserName: "straße"}, scimNow)
+	mustSCIMUser(t, db, p.ID, SCIMUserInput{UserName: "strasse"}, scimNow)
+	for _, c := range [][2]string{{"ß", "ss"}, {"\uFB01", "fi"}, {"\u0130", "i\u0307"}, {"\u0149", "\u02BCn"}} {
+		if scimFold(c[0]) == scimFold(c[1]) {
+			t.Fatalf("%q and %q fold to one key %q", c[0], c[1], scimFold(c[0]))
 		}
 	}
 }
