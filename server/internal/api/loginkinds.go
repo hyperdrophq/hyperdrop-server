@@ -210,9 +210,13 @@ type directoryOut struct {
 
 // directoryOf answers the directory of the login p: the kind of directory
 // its kind can have, and its state. A kind whose credentials read the
-// directory has an active one once they are verified; any other login's
-// state is the one stored on it (metadb.LoginProvider.DirectoryState),
-// none when none is.
+// directory has an active one once they are verified. A push kind's is
+// active exactly when the rows its directory pushed are its roster
+// (pushesDirectory), so it is never active without a SCIM token or on a
+// kind that takes no SCIM: a stored active state short of that reads as
+// connecting, and the login's sign-ins end on a schedule (limited). Any
+// other login's state is the one stored on it
+// (metadb.LoginProvider.DirectoryState), none when none is.
 func (h *handler) directoryOf(p metadb.LoginProvider) directoryOut {
 	k, ok := kindOf(p.Kind)
 	if !ok {
@@ -221,13 +225,15 @@ func (h *handler) directoryOf(p metadb.LoginProvider) directoryOut {
 	if k.rosterWithCredentials && needVerified.ready(p) {
 		return directoryOut{Kind: k.directory, State: dirStateActive}
 	}
-	switch p.DirectoryState {
-	case metadb.DirectoryActive:
-		return directoryOut{Kind: k.directory, State: dirStateActive}
-	case metadb.DirectoryConnecting:
+	switch {
+	case p.DirectoryState == "":
+		return directoryOut{Kind: k.directory, State: dirStateNone}
+	case k.directory == dirPush && !pushesDirectory(k, p):
 		return directoryOut{Kind: k.directory, State: dirStateConnecting}
+	case p.DirectoryState == metadb.DirectoryActive:
+		return directoryOut{Kind: k.directory, State: dirStateActive}
 	}
-	return directoryOut{Kind: k.directory, State: dirStateNone}
+	return directoryOut{Kind: k.directory, State: dirStateConnecting}
 }
 
 // askDirectory reports whether the flow asks the directory roster, a

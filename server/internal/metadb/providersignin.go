@@ -40,6 +40,8 @@ type ProviderSignIn struct {
 //     check;
 //   - the subject is still bound to name at the provider
 //     (ErrNoSuchIdentity otherwise);
+//   - the login's pushed directory, when it is active, assigns the person
+//     (pushedAssignedTx: ErrNotAssigned);
 //   - the account can sign in at now (ErrInactive when it is suspended or
 //     expired, ErrSignInOff when its sign-in is off). An administrator is
 //     admitted;
@@ -69,6 +71,9 @@ func (db *DB) MintProviderSignInAs(s ProviderSignIn, now time.Time) (u User, raw
 		}
 		if id.Username != name {
 			return ErrNoSuchIdentity
+		}
+		if err := pushedAssignedTx(tx, providerID, subject); err != nil {
+			return err
 		}
 		if u, err = scanUser(tx, name); err != nil {
 			return err

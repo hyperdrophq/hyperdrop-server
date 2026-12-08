@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -222,6 +223,83 @@ func sameTime(a, b *time.Time) bool {
 	return a == nil && b == nil || a != nil && b != nil && a.Equal(*b)
 }
 
+// deactivate turns the pushed row u's active off.
+func (p *pushedFlow) deactivate(t *testing.T, u metadb.SCIMUser) {
+	t.Helper()
+	got, _, err := p.f.db.SCIMUpdateUser(p.id, u.ID, func(in *metadb.SCIMUserInput) error {
+		off := false
+		in.Active, in.Sent = &off, scim.AttrActive
+		return nil
+	}, time.Now())
+	if err != nil || got.Active {
+		t.Fatalf("deactivating %s = %+v, %v", u.UserName, got, err)
+	}
+}
+
+// wantNotPicked fails unless rec is the sign-in's 403 no-access refusal
+// with the reason not-picked, setting no web session.
+func wantNotPicked(t *testing.T, what string, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	var body struct {
+		Code   string `json:"code"`
+		Reason string `json:"reason"`
+	}
+	if rec.Code != http.StatusForbidden || json.Unmarshal(rec.Body.Bytes(), &body) != nil ||
+		body.Code != "no-access" || body.Reason != "not-picked" {
+		t.Fatalf("%s = %d %s, want 403 no-access, not-picked", what, rec.Code, rec.Body)
+	}
+	if setsNamedCookie(rec, webCookie) {
+		t.Fatalf("%s set a web session", what)
+	}
+}
+
+// A sign-in parked at a step after the callback is asked again when it
+// mints: a person the pushed directory deactivates while they type their
+// code is refused no-access, not-picked.
+func TestTheCodeStepAsksThePushedDirectoryAgain(t *testing.T) {
+	t.Parallel()
+	eachKindIn(t, scimKinds, func(t *testing.T, k kindFlow) {
+		p := newPushedFlow(t, k, false)
+		s := k.routes()
+		secret := aliceBound(t, s)
+		row := p.push(t, "anna", anna.ID, true)
+		p.state(t, metadb.DirectoryActive)
+
+		asAnna(k)
+		l := k.signIn(t, false)
+		landsOn(t, l.rec, "/app/sign-in?step=code")
+		p.deactivate(t, row)
+		wantNotPicked(t, "the code after a deactivation",
+			s.post(t, "/api/web/login/code", l.cookie, `{"totp":"`+nextCode(t, secret)+`"}`))
+	})
+}
+
+// A sign-in parked while the pushed directory filled is refused once it is
+// active when the person has no row: at the code step, and at the choose
+// step, which makes no account.
+func TestASignInParkedBeforeActivationNeedsARowAfterIt(t *testing.T) {
+	t.Parallel()
+	eachKindIn(t, scimKinds, func(t *testing.T, k kindFlow) {
+		p := newPushedFlow(t, k, true)
+		s := k.routes()
+		secret := aliceBound(t, s)
+
+		asAnna(k)
+		code := k.signIn(t, false)
+		landsOn(t, code.rec, "/app/sign-in?step=code")
+		k.person("U0ERIN", "erin@example.test", "Erin")
+		choose := k.signIn(t, false)
+		landsOn(t, choose.rec, "/app/sign-in?step=choose")
+
+		p.state(t, metadb.DirectoryActive)
+		wantNotPicked(t, "the code step", s.post(t, "/api/web/login/code", code.cookie, `{"totp":"`+nextCode(t, secret)+`"}`))
+		wantNotPicked(t, "the choose step", s.post(t, "/api/web/login/choose", choose.cookie, `{"create":true}`))
+		if _, err := p.f.db.User("erin"); err == nil {
+			t.Fatal("the choose step made an account for a person with no row")
+		}
+	})
+}
+
 func TestTheMatchStepListsPushedPeople(t *testing.T) {
 	t.Parallel()
 	f := newWebFixture(t, true)
@@ -375,6 +453,106 @@ func TestManagedGroupsRefuseHandEdits(t *testing.T) {
 	}
 	if r := refusalOf(f.hd.groupRefusal(g, metadb.ErrGroupManaged)); r.msg != managed {
 		t.Fatalf("a managed refusal from the store says %q, want %q", r.msg, managed)
+	}
+}
+
+// A push kind's directory is active exactly when its pushed rows are the
+// roster (pushesDirectory): a stored active state on a kind without SCIM,
+// or with no SCIM token, reads as connecting, and its sign-ins end on a
+// schedule.
+func TestAPushDirectoryIsActiveOnlyWithItsRows(t *testing.T) {
+	t.Parallel()
+	h := newWebFixture(t, true).hd
+	at := time.Now()
+	for _, c := range []struct {
+		name  string
+		p     metadb.LoginProvider
+		state string
+	}{
+		{"okta with its token", metadb.LoginProvider{Kind: "okta", DirectoryState: metadb.DirectoryActive, SCIMTokenAt: &at}, dirStateActive},
+		{"okta without a token", metadb.LoginProvider{Kind: "okta", DirectoryState: metadb.DirectoryActive}, dirStateConnecting},
+		{"keycloak, which takes no SCIM", metadb.LoginProvider{Kind: "keycloak", DirectoryState: metadb.DirectoryActive, SCIMTokenAt: &at}, dirStateConnecting},
+		{"okta connecting", metadb.LoginProvider{Kind: "okta", DirectoryState: metadb.DirectoryConnecting, SCIMTokenAt: &at}, dirStateConnecting},
+		{"okta with none", metadb.LoginProvider{Kind: "okta", SCIMTokenAt: &at}, dirStateNone},
+	} {
+		k, _ := kindOf(c.p.Kind)
+		active := c.state == dirStateActive
+		if got := h.directoryOf(c.p).State; got != c.state {
+			t.Errorf("%s: the directory is %s, want %s", c.name, got, c.state)
+		}
+		if h.limited(c.p) == active || pushesDirectory(k, c.p) != active {
+			t.Errorf("%s: limited %v, pushed %v; want both to say active is %v", c.name, h.limited(c.p), pushesDirectory(k, c.p), active)
+		}
+	}
+}
+
+// refusalAs is err's refusal as its code and reason ("" for none).
+func refusalAs(err error) (code, reason string) {
+	if err == nil {
+		return "", ""
+	}
+	r := refusalOf(err)
+	reason, _ = r.extra["reason"].(string)
+	return r.code, reason
+}
+
+// A pushed roster whose store cannot answer never reads as a member or as
+// someone who left: the sign-in, the yes of an app's sign-in and an
+// administrator's link each answer provider-unavailable.
+func TestAPushedRosterThatCannotReadIsUnavailable(t *testing.T) {
+	t.Parallel()
+	f := newWebFixture(t, true)
+	p := newPushedFlow(t, newOIDCKindFlow(t, f, "oidc"), false)
+	p.push(t, "anna", anna.ID, true)
+	closed, err := metadb.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := closed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s := newSCIMRoster(closed, p.id, "")
+	if status, err := s.Check(context.Background(), companylogin.Identity{Subject: anna.ID}); status != companylogin.StatusUnknown ||
+		err == nil || errors.Is(err, companylogin.ErrNotAssigned) {
+		t.Fatalf("Check over a closed store = %s, %v; want unknown with the store's error", status, err)
+	}
+	prov, err := f.db.LoginProvider(p.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if code, _ := refusalAs(f.hd.memberNow(context.Background(), s, prov, companylogin.Identity{Subject: anna.ID}, "a test", now)); code != "provider-unavailable" {
+		t.Errorf("the sign-in answers %q, want provider-unavailable", code)
+	}
+	silent, err := f.hd.memberAtYes(context.Background(), s, prov, metadb.Identity{Subject: anna.ID}, now)
+	if code, _ := refusalAs(err); code != "provider-unavailable" || !silent {
+		t.Errorf("the yes answers %q (silent %v), want provider-unavailable, silent", code, silent)
+	}
+	if _, err := f.hd.personNow(context.Background(), s, prov, anna.ID, now); err == nil {
+		t.Error("the link read a person from a closed store")
+	} else if code, _ := refusalAs(err); code != "provider-unavailable" {
+		t.Errorf("the link answers %q, want provider-unavailable", code)
+	}
+}
+
+// A person the pushed directory never sent is refused for the same reason
+// at the callback and at the yes of an app's sign-in: not-picked.
+func TestNoRowIsNotPickedAtEveryStep(t *testing.T) {
+	t.Parallel()
+	f := newWebFixture(t, true)
+	p := newPushedFlow(t, newOIDCKindFlow(t, f, "oidc"), false)
+	s := newSCIMRoster(f.db, p.id, "")
+	prov, err := f.db.LoginProvider(p.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	callbackCode, callbackReason := refusalAs(f.hd.memberNow(context.Background(), s, prov, companylogin.Identity{Subject: "U0NOBODY"}, "a test", now))
+	_, err = f.hd.memberAtYes(context.Background(), s, prov, metadb.Identity{Subject: "U0NOBODY"}, now)
+	yesCode, yesReason := refusalAs(err)
+	if callbackCode != "no-access" || callbackReason != reasonNotPicked || yesCode != callbackCode || yesReason != callbackReason {
+		t.Fatalf("the callback answers %s/%s and the yes %s/%s; want no-access/not-picked at both",
+			callbackCode, callbackReason, yesCode, yesReason)
 	}
 }
 

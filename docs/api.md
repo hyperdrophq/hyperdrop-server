@@ -619,6 +619,26 @@ one of another login is `404` from a lookup that reads this login's rows alone.
 | `DELETE /scim/v2/Groups/{id}` | → `204`. |
 | `GET /scim/v2/{path...}`, `POST /scim/v2/{path...}`, `PUT /scim/v2/{path...}`, `PATCH /scim/v2/{path...}`, `DELETE /scim/v2/{path...}` | `/Bulk` and `/Me` → `501`; any other path → `404`. |
 
+What the pushed rows decide on the rest of the API:
+
+- **While the login's directory is active, assignment is the only way in.** A sign-in through the
+  login (the browser's, an app's through the browser, the code and choose steps that follow the
+  callback, and a browser or computer the person's own phone approves) admits only a person whose
+  pushed row is active and in good standing, read in the transaction that mints the session or
+  token. Anyone else is `403 no-access` with `"reason":"not-picked"`. A phone's approval of an
+  administrator's browser is the one exception, since an administrator keeps a password.
+- **`autoCreate` stays off while the directory is active**: a `PATCH /api/login-providers/{id}`
+  turning it on is `409 conflict` ("People come from <login>'s assignments while its directory is
+  active.").
+- **A group the directory pushed is managed by it.** Its `follows` carries `"managed":true`, which
+  is omitted on every other group (its absence means a group is not managed). Renaming or deleting
+  it, adding or removing a member, `PATCH` `follows` (to another user group or `null`) and
+  `POST /api/groups/{id}/sync` are `409 not-allowed` ("Managed by <login>; change it there.").
+- **A link waits for the directory.** While the login holds a SCIM token, `POST
+  /api/users/{name}/identities` naming a person the directory has not pushed is
+  `409 provider-not-ready` ("<login> has not sent this person to the server."); the link goes
+  through once it has.
+
 ### Two-factor authentication
 
 An account may add a TOTP second factor (RFC 6238: SHA-1, 6 digits, 30-second steps, a 20-byte

@@ -157,19 +157,6 @@ func (h *handler) auditGroupFollows(r *http.Request, g metadb.Group, label strin
 		Detail: auditlog.FieldChanged{Field: "follows", Old: old, New: label}})
 }
 
-// auditGroupName is the name of the group id, read only when the log is
-// on; "" otherwise, or when it cannot be read.
-func (h *handler) auditGroupName(id string) string {
-	if !h.auditLog.On() {
-		return ""
-	}
-	g, err := h.db.Group(id)
-	if err != nil {
-		return ""
-	}
-	return g.Name
-}
-
 // auditInGroup reports whether the account name is in the group id, read
 // only when the log is on (false otherwise).
 func (h *handler) auditInGroup(name, id string) bool {

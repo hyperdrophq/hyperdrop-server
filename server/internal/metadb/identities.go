@@ -501,7 +501,9 @@ type IdentitySignIn struct {
 // checks, in order: the provider is on and ready (providerReady:
 // ErrProviderNotReady, so a login turned off while a sign-in was under way
 // signs nobody in after it signed its accounts out); the subject is still
-// bound to s.Username at the provider (ErrNoAccess); the account can sign in (ErrInactive when it is
+// bound to s.Username at the provider (ErrNoAccess); the login's pushed
+// directory, when it is active, assigns the person (ErrNotAssigned); the
+// account can sign in (ErrInactive when it is
 // suspended or expired, ErrSignInOff when its sign-in is off); its second
 // factor, when it has one, accepts s.Code (ErrTOTPRequired, ErrTOTPInvalid);
 // and, with s.StartID set, that start still exists, deleted here before the
@@ -539,15 +541,20 @@ func (db *DB) MintWebSessionForIdentity(s IdentitySignIn, now time.Time) (u User
 }
 
 // identitySignInTx checks s inside tx and answers the account: the subject
-// is still bound to s.Username at the provider (ErrNoAccess), the account
-// can sign in (ErrInactive, ErrSignInOff), and its second factor, when it
-// has one, accepts s.Code (ErrTOTPRequired, ErrTOTPInvalid), in that order.
+// is still bound to s.Username at the provider (ErrNoAccess), the login's
+// pushed directory, when it is active, assigns the person
+// (pushedAssignedTx: ErrNotAssigned), the account can sign in (ErrInactive,
+// ErrSignInOff), and its second factor, when it has one, accepts s.Code
+// (ErrTOTPRequired, ErrTOTPInvalid), in that order.
 func (db *DB) identitySignInTx(tx *sql.Tx, s IdentitySignIn, now time.Time) (User, error) {
 	id, err := identityWhere(tx, `provider_id = ? AND subject = ?`, s.ProviderID, s.Subject)
 	if errors.Is(err, ErrNoSuchIdentity) || (err == nil && id.Username != s.Username) {
 		return User{}, ErrNoAccess
 	}
 	if err != nil {
+		return User{}, err
+	}
+	if err := pushedAssignedTx(tx, s.ProviderID, s.Subject); err != nil {
 		return User{}, err
 	}
 	u, err := scanUser(tx, s.Username)
@@ -568,7 +575,8 @@ func (db *DB) identitySignInTx(tx *sql.Tx, s IdentitySignIn, now time.Time) (Use
 
 // PassDeviceCode is the second factor of an app's sign-in parked at "code":
 // it checks s as MintWebSessionForIdentity checks a sign-in, in the same
-// order and with the same answers (the binding, ErrNoAccess; the account,
+// order and with the same answers (the binding, ErrNoAccess; the pushed
+// directory, ErrNotAssigned; the account,
 // ErrInactive and ErrSignInOff; its second factor, ErrTOTPRequired and
 // ErrTOTPInvalid), and instead of minting a session moves the start
 // s.StartID on to "device" for s.Username, stamped parked at now and keeping
@@ -625,6 +633,8 @@ type NewWebSession struct {
 //
 //   - the provider is on and ready (providerReady: ErrNoSuchProvider for
 //     one that is not stored, ErrProviderNotReady otherwise);
+//   - the login's pushed directory, when it is active, assigns the person
+//     (pushedAssignedTx: ErrNotAssigned);
 //   - the identity must not exist yet (ErrIdentityTaken, which the caller
 //     answers by signing in to the account it is bound to);
 //   - with PickKey set, that pick must still exist (ErrNoAccess); either
@@ -646,6 +656,9 @@ func (db *DB) CreateBoundAccount(a NewBoundAccount, now time.Time) (u User, rawS
 			return err
 		}
 		if err := providerReady(tx, a.ProviderID); err != nil {
+			return err
+		}
+		if err := pushedAssignedTx(tx, a.ProviderID, a.Identity.Subject); err != nil {
 			return err
 		}
 		u, rawSession, err = createBoundAccountTx(tx, a, UsernameFrom(a.Identity.DisplayName, a.Identity.Email), now)

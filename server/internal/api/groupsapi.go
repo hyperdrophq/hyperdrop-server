@@ -303,12 +303,11 @@ func (h *handler) deleteGroup(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, h.managedRefusal(g))
 		return
 	}
-	name := h.auditGroupName(id)
 	if err := h.db.DeleteGroup(id, reqUser(r).Username, time.Now()); err != nil {
 		writeRefusal(w, h.groupRefusal(g, err))
 		return
 	}
-	h.auditAccount(r, auditlog.ActGroupDeleted, name)
+	h.auditAccount(r, auditlog.ActGroupDeleted, g.Name)
 	w.WriteHeader(http.StatusNoContent)
 }
 

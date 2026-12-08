@@ -99,11 +99,11 @@ func (s *scimRoster) member(u metadb.SCIMUser) companylogin.Member {
 	if shown == "" {
 		shown = u.UserName
 	}
-	real := u.Formatted
-	if real == "" {
-		real = strings.TrimSpace(u.GivenName + " " + u.FamilyName)
+	full := u.Formatted
+	if full == "" {
+		full = strings.TrimSpace(u.GivenName + " " + u.FamilyName)
 	}
-	return companylogin.Member{Subject: u.Subject, DisplayName: shown, RealName: real, Email: u.Email, Tenant: s.tenant}
+	return companylogin.Member{Subject: u.Subject, DisplayName: shown, RealName: full, Email: u.Email, Tenant: s.tenant}
 }
 
 func (s *scimRoster) reading() {

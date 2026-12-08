@@ -131,8 +131,10 @@ func (db *DB) MintWebSessionIfPasswordIs(name, label, passwordHash, code string,
 // device tokens, not ended at now and not one a phone signed in
 // (ErrNoSuchToken otherwise: it was signed out, or the password changed,
 // since the approval, or it may approve nothing, as MintDesktopSignIn
-// refuses it) and the account active (ErrInactive), all read in the
-// transaction that mints, which records the approver as the session's
+// refuses it), the account active (ErrInactive) and, when the pushed
+// directory of the login it is bound to is active, assigned there
+// (accountAssignedTx: ErrNotAssigned), all read in the transaction that
+// mints, which records the approver as the session's
 // via_token. A session approved by a device token with an end is limited
 // and ends no later (approverEnd).
 func (db *DB) MintWebSessionApprovedBy(name, approverID, label string, now time.Time) (u User, raw string, err error) {
@@ -154,6 +156,9 @@ func (db *DB) MintWebSessionApprovedBy(name, approverID, label string, now time.
 		}
 		if !u.Active(now) {
 			return ErrInactive
+		}
+		if err := accountAssignedTx(tx, u); err != nil {
+			return err
 		}
 		if raw, err = mintWebSessionTx(tx, name, label, false, webEnd{By: end}, now, now); err != nil {
 			return err

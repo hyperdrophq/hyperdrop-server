@@ -215,9 +215,13 @@ func signInRefusal(u metadb.User, now time.Time) error {
 }
 
 // mintRefusal is the refusal of a mint that found the account no longer
-// reachable through the identity.
+// reachable through the identity: a person the login's active pushed
+// directory does not assign (metadb.ErrNotAssigned) is refused as one no
+// admin picked.
 func mintRefusal(err error) error {
 	switch {
+	case errors.Is(err, metadb.ErrNotAssigned):
+		return noAccess(reasonNotPicked)
 	case errors.Is(err, metadb.ErrNoAccess):
 		return noAccess("")
 	case errors.Is(err, metadb.ErrInactive):
@@ -899,6 +903,9 @@ func (h *handler) finishSignIn(w http.ResponseWriter, r *http.Request, st metadb
 				return err
 			}
 			return h.signInBound(w, r, st, p, bound, now)
+		case errors.Is(err, metadb.ErrNotAssigned):
+			h.auditLoginRefused(r, "", mintRefusal(err))
+			return mintRefusal(err)
 		case errors.Is(err, metadb.ErrNoAccess):
 			// The pick was taken back meanwhile; the person is judged
 			// without it.
@@ -1095,9 +1102,13 @@ func (h *handler) loginChoose(w http.ResponseWriter, r *http.Request) {
 		Identity: memberAnswer(metadb.Identity{Subject: st.VerifiedSubject, Email: st.VerifiedEmail, DisplayName: st.VerifiedName},
 			st.StartedAt()),
 		QuotaBytes: p.DefaultQuotaBytes, Session: newSession}, now)
-	if errors.Is(err, metadb.ErrIdentityTaken) {
+	switch {
+	case errors.Is(err, metadb.ErrIdentityTaken):
 		// The person's account exists already; the next sign-in reaches it.
 		err = metadb.ErrLoginExpired
+	case errors.Is(err, metadb.ErrNotAssigned):
+		err = mintRefusal(err)
+		h.auditLoginRefused(r, "", err)
 	}
 	if err != nil {
 		h.endLogin(w, "", err)

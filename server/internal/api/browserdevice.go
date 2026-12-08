@@ -196,7 +196,9 @@ func membershipUnknown(p metadb.LoginProvider) error {
 // start; otherwise the directory is asked now. A
 // member's answer is recorded (recordMember) and answers nil; a directory
 // that does not answer, or answers no status, is membershipUnknown with
-// silent set (logged), and anyone else no-access, not-a-member. memberNow
+// silent set (logged), a person the pushed directory never sent
+// (companylogin.ErrNotAssigned) no-access, not-picked, and anyone else
+// no-access, not-a-member. memberNow
 // asks the same directory at the other steps of a sign-in and reads no
 // status as not a member.
 func (h *handler) memberAtYes(ctx context.Context, roster companylogin.Roster, p metadb.LoginProvider, id metadb.Identity,
@@ -215,6 +217,9 @@ func (h *handler) memberAtYes(ctx context.Context, roster companylogin.Roster, p
 	case companylogin.StatusUnknown, "":
 		log.Printf("company login %s: the directory did not answer at an app's sign-in: %v", p.ID, err)
 		return true, membershipUnknown(p)
+	}
+	if errors.Is(err, companylogin.ErrNotAssigned) {
+		return false, noAccess(reasonNotPicked)
 	}
 	return false, noAccess(reasonNotAMember)
 }

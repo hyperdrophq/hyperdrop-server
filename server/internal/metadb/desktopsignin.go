@@ -52,6 +52,8 @@ const (
 //     approval);
 //   - the account is active (ErrInactive) and not an administrator's
 //     (ErrAdminRefused);
+//   - the pushed directory of the login the account is bound to, when it is
+//     active, assigns the person (accountAssignedTx: ErrNotAssigned);
 //   - the approver approved fewer than DesktopSignInsPerDay sign-ins in the
 //     last DesktopSignInWindow (ErrSignInLimit);
 //   - the account holds fewer than MaxTokensPerAccount sign-ins that have
@@ -93,6 +95,9 @@ func (db *DB) MintDesktopSignIn(name, approverID, label, platform, addrMark stri
 		}
 		if u.IsAdmin() {
 			return ErrAdminRefused
+		}
+		if err := accountAssignedTx(tx, u); err != nil {
+			return err
 		}
 		n, err := signInsApprovedSince(tx, approverID, now.Add(-DesktopSignInWindow))
 		if err != nil {

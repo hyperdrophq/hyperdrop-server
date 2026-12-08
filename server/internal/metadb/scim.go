@@ -678,6 +678,55 @@ func (db *DB) SCIMBySubject(providerID, subject string) (u SCIMUser, err error) 
 	return u, err
 }
 
+// pushedAssignedTx answers ErrNotAssigned when the directory of the login
+// providerID is active and the login holds a SCIM token, so the rows its
+// directory pushed say who is a member, and subject has no row there that
+// is active and in the OK state; nil otherwise, and for a login that is not
+// stored. Every mint of a sign-in the login vouches for asks it inside the
+// transaction that mints, so a deactivation or an activation committed
+// before the mint is the answer it reads.
+func pushedAssignedTx(tx *sql.Tx, providerID, subject string) error {
+	var refused bool
+	err := tx.QueryRow(`SELECT directory_state IS ?3 AND scim_token_hash IS NOT NULL AND NOT EXISTS (
+			SELECT 1 FROM scim_users WHERE provider_id = ?1 AND subject = ?2 AND active = 1 AND state IS NULL)
+		FROM login_providers WHERE id = ?1`, providerID, subject, DirectoryActive).Scan(&refused)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil
+	case err != nil:
+		return err
+	case refused:
+		return ErrNotAssigned
+	}
+	return nil
+}
+
+// accountAssignedTx is pushedAssignedTx for a sign-in of the account u that
+// one of its own devices approved: nil for an administrator, who signs in
+// with a password whatever the directory says, for an account bound to no
+// login, and for one bound to a login that is not ready (providerReady),
+// which vouches for nobody; otherwise the answer of the login it is bound
+// to (the identity IdentityOf answers) about its subject there. Runs inside
+// tx.
+func accountAssignedTx(tx *sql.Tx, u User) error {
+	if u.IsAdmin() {
+		return nil
+	}
+	id, err := identityWhere(tx, `username = ? ORDER BY bound_at, provider_id LIMIT 1`, u.Username)
+	if errors.Is(err, ErrNoSuchIdentity) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := providerReady(tx, id.ProviderID); errors.Is(err, ErrProviderNotReady) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	return pushedAssignedTx(tx, id.ProviderID, id.Subject)
+}
+
 // scimWhere is the condition and its arguments f selects rows of table alias
 // s by, for a resource whose folded name column is foldCol and whose name
 // attribute is nameAttr; none answers "1". An id filter naming a malformed

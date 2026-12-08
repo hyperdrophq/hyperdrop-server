@@ -41,6 +41,9 @@ func refusalOf(err error) *refusal {
 	if errors.As(err, &r) {
 		return r
 	}
+	if errors.Is(err, metadb.ErrNotAssigned) {
+		return refusalOf(noAccess(reasonNotPicked))
+	}
 	var status int
 	var extra map[string]any
 	code, msg := "", err.Error()
