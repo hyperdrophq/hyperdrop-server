@@ -37,8 +37,10 @@ func (s setupFixture) setDirectory(t *testing.T, id, state string) {
 	}
 }
 
-// A login whose kind's directory is pushed to the server takes nothing on
-// the directory route, whatever the body and whatever its stored state.
+// A login whose kind's directory is pushed to the server and that holds no
+// SCIM token takes nothing on the directory route, whatever the body and
+// whatever its stored state: its directory is never active, and Keycloak's
+// kind takes no SCIM directory at all.
 func TestTheDirectoryRouteRefusesEveryPushKind(t *testing.T) {
 	t.Parallel()
 	s := newOIDCFixture(t, false)

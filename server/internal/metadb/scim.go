@@ -836,6 +836,10 @@ func (db *DB) SCIMPeople(providerID, state, after string, limit int) (out []SCIM
 	return out, next, nil
 }
 
+// SCIMPeopleCursor is the cursor SCIMPeople lists the users after the user
+// u at: its folded userName.
+func SCIMPeopleCursor(u SCIMUser) string { return scimFold(u.UserName) }
+
 const scimGroupCols = `s.id, coalesce(s.external_id, ''), s.display_name, coalesce(s.group_id, ''), s.created_at, s.modified_at`
 
 func scanSCIMGroup(row interface{ Scan(...any) error }) (SCIMGroup, error) {

@@ -77,6 +77,8 @@ var everyAction = map[string]string{
 	"ActLoginUnlocked":             ActLoginUnlocked,
 	"ActLoginLocked":               ActLoginLocked,
 	"ActCompanySignOutAll":         ActCompanySignOutAll,
+	"ActSCIMTokenMinted":           ActSCIMTokenMinted,
+	"ActSCIMTokenRevoked":          ActSCIMTokenRevoked,
 
 	"ActMemberLeft":         ActMemberLeft,
 	"ActMemberReturned":     ActMemberReturned,
@@ -178,9 +180,6 @@ func TestEveryActionHasAGroup(t *testing.T) {
 		if Group(v) == "" {
 			t.Errorf("%s (%q) has no group", name, v)
 		}
-		if strings.HasPrefix(v, "scim-") {
-			t.Errorf("%s (%q) is a SCIM action", name, v)
-		}
 		if Access(v) {
 			access = append(access, v)
 		}
@@ -196,13 +195,13 @@ func TestEveryActionHasAGroup(t *testing.T) {
 	for _, v := range []string{
 		ActLoginCredentialsAdopted, ActLoginCredentialsDiscarded, ActLoginTested, ActLoginSetupLink,
 		ActLoginPickAdded, ActLoginPickRemoved, ActLoginPickMessaged, ActLoginUnlocked, ActLoginLocked,
-		ActCompanySignOutAll, ActLoginCredentials,
+		ActCompanySignOutAll, ActLoginCredentials, ActSCIMTokenMinted, ActSCIMTokenRevoked,
 	} {
 		if Group(v) != "admin" {
 			t.Errorf("Group(%q) = %q, want admin", v, Group(v))
 		}
 	}
-	for _, v := range []string{"", "nope", "scim-token-minted", "Sign-In"} {
+	for _, v := range []string{"", "nope", "scim-nope", "Sign-In"} {
 		if Group(v) != "" || Access(v) {
 			t.Errorf("Group(%q) = %q, want none", v, Group(v))
 		}

@@ -10,6 +10,9 @@ import (
 type directoryRequest struct {
 	Key    string `json:"key"`
 	Active *bool  `json:"active"`
+	// SignOut is how many accounts the administrator saw activating a
+	// pushed directory sign out (directory.counts.signOut).
+	SignOut *int `json:"signOut"`
 	stepUpCreds
 }
 
@@ -26,15 +29,16 @@ func directoryMapping(msg string) error {
 }
 
 // postLoginDirectory is POST /api/login-providers/{id}/directory, an
-// administrator's, answered with Cache-Control: no-store. In order: an
-// unknown login is 404; a login whose kind's directory is pushed to the
-// server, or one whose credentials read the directory, is 400 invalid
-// whatever the body; a key is 400 invalid, since no kind takes one; any body
-// but {"active": false} is 400 invalid; a login whose directory is none is
-// 400 invalid. Then the step-up, and the directory goes to none
-// (metadb.SetDirectoryState), the sign-ins the login made ending on a
-// schedule again from now → 200 {"provider": <login>}. No unlock code: it
-// narrows nobody's access.
+// administrator's, answered with Cache-Control: no-store. An unknown login
+// is 404. A login whose kind's directory is pushed over SCIM takes the push
+// branch (pushDirectory). Otherwise, in order: a login whose kind's
+// directory is pushed to the server, or one whose credentials read the
+// directory, is 400 invalid whatever the body; a key is 400 invalid, since
+// no kind takes one; any body but {"active": false} is 400 invalid; a login
+// whose directory is none is 400 invalid. Then the step-up, and the
+// directory goes to none (metadb.SetDirectoryState), the sign-ins the login
+// made ending on a schedule again from now → 200 {"provider": <login>}. No
+// unlock code: it narrows nobody's access.
 func (h *handler) postLoginDirectory(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	var req directoryRequest
@@ -48,6 +52,10 @@ func (h *handler) postLoginDirectory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	k, ok := kindOf(p.Kind)
+	if ok && k.directory == dirPush && k.scim {
+		h.pushDirectory(w, r, p, req)
+		return
+	}
 	switch {
 	case !ok || k.directory != dirPull:
 		writeRefusal(w, invalid(loginName(p)+" has no directory to change here."))

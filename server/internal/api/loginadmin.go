@@ -84,6 +84,10 @@ type providerOut struct {
 	// Directory what answers who is still in the company.
 	Capabilities *capabilitiesOut `json:"capabilities,omitempty"`
 	Directory    *directoryOut    `json:"directory,omitempty"`
+	// SCIMMatch is the pushed attribute a SCIM directory's people are tied
+	// to sign-ins by (metadb.SCIMMatchExternalID or SCIMMatchUserName), on
+	// a login whose kind takes a SCIM directory alone.
+	SCIMMatch string `json:"scimMatch,omitempty"`
 	// SessionLimit is how long its sign-ins last while it is limited
 	// (limited); absent otherwise.
 	SessionLimit *sessionLimitOut `json:"sessionLimit,omitempty"`
@@ -223,6 +227,12 @@ func (h *handler) providerOut(p metadb.LoginProvider) (providerOut, error) {
 		}
 	}
 	dir := h.directoryOf(p)
+	if known && k.scim {
+		out.SCIMMatch = scimMatchOf(p)
+		if err := h.scimDirectory(p, &dir); err != nil {
+			return out, err
+		}
+	}
 	out.Directory = &dir
 	if h.limited(p) {
 		limit := sessionLimit()
@@ -395,7 +405,7 @@ func (h *handler) patchLoginProvider(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	if req.AutoCreate != nil && *req.AutoCreate && h.directoryOf(p) == (directoryOut{Kind: dirPush, State: dirStateActive}) {
+	if dir := h.directoryOf(p); req.AutoCreate != nil && *req.AutoCreate && dir.Kind == dirPush && dir.State == dirStateActive {
 		writeErrorCode(w, http.StatusConflict, "conflict",
 			"People come from "+p.Label+"'s assignments while its directory is active.")
 		return
@@ -687,7 +697,8 @@ func tenantsShaped(ids []string) bool {
 // pending ones and verified redirect address are dropped and the login is
 // turned off, keeping the workspaces its accounts belong to, and every
 // account that signs in with it alone (never an administrator) is signed
-// out → {"signedOut": n}.
+// out → {"signedOut": n}. Its SCIM token is revoked with them and its
+// directory goes to none (metadb.ClearProviderCredentials).
 func (h *handler) deleteProviderCredentials(w http.ResponseWriter, r *http.Request) {
 	var req stepUpCreds
 	if !decodeOptionalJSONBody(w, r, 64<<10, &req) {
@@ -710,6 +721,9 @@ func (h *handler) deleteProviderCredentials(w http.ResponseWriter, r *http.Reque
 	}
 	if h.auditOn() {
 		h.auditLogin(r, auditlog.ActLoginCredentialsDiscarded, p, auditlog.SignedOut{N: n})
+		if p.SCIMTokenAt != nil {
+			h.auditLogin(r, auditlog.ActSCIMTokenRevoked, p, nil)
+		}
 	}
 	writeSignedOut(w, n)
 }

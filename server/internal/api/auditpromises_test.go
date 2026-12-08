@@ -225,10 +225,14 @@ func (o *observer) fromBody(ctype string, body []byte, response bool) {
 func (o *observer) walk(v any, secret, response bool) {
 	switch v := v.(type) {
 	case map[string]any:
+		// A "state" beside a "kind" is a company login's directory state
+		// (directoryOut), not a sign-in's state.
 		_, refusal := v["error"]
+		_, kind := v["kind"]
 		for k, m := range v {
 			name := strings.ToLower(k)
-			o.walk(m, secret || secretNames[name] && !(response && refusal && name == "code"), response)
+			named := secretNames[name] && !(response && refusal && name == "code") && !(kind && name == "state")
+			o.walk(m, secret || named, response)
 		}
 	case []any:
 		for _, m := range v {
@@ -639,6 +643,24 @@ func TestNoSecretReachesAnEntry(t *testing.T) {
 		o.watchRow(x)
 		forgedRowSecrets(t, x)
 		wantNoSecret(t, x.f.dir, x.f.hd.auditLog.Close, o)
+	})
+	t.Run("a SCIM token, its hash and its prefix", func(t *testing.T) {
+		x := newRowFix(t, true)
+		o := newObserver(true)
+		o.watchRow(x)
+		id := readySCIMLogin(t, x.f)
+		rec := x.admin(t, "POST", providerPath(id, "/scim-token"), withStepUpIn(t, "{}"))
+		must(t, "mint", rec, 200)
+		var out scimMinted
+		unmarshal(t, rec, &out)
+		o.keep(out.Token, scimTokenHash(out.Token))
+		if len(x.entries()) == 0 {
+			t.Fatal("the mint wrote no entry: nothing was judged")
+		}
+		wantNoSecret(t, x.f.dir, x.f.hd.auditLog.Close, o)
+		if b := auditBytes(t, x.f.dir); bytes.Contains(b, []byte(scimTokenPrefix)) {
+			t.Errorf("the audit file holds the token's prefix %q", scimTokenPrefix)
+		}
 	})
 	for _, r := range everyRow() {
 		t.Run(r.Name, func(t *testing.T) {

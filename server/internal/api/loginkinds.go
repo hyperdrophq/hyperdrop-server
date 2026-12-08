@@ -202,10 +202,34 @@ const (
 )
 
 // directoryOut is a login's directory as the admin screens read it: the
-// kind it is (dirNone, dirPull, dirPush) and its state.
+// kind it is (dirNone, dirPull, dirPush) and its state. A login holding a
+// SCIM token also answers the endpoint's address (URL, absent while the
+// server serves no domain), when the token was minted (TokenAt), the last
+// request it was presented with (LastRequestAt, absent before the first),
+// what activating would do now (Counts) and the names of at most 100 of
+// the people it would sign out (SignOutNames, absent when it signs out
+// nobody); every one of those is absent on any other login (scimDirectory).
 type directoryOut struct {
-	Kind  string `json:"kind"`
-	State string `json:"state"`
+	Kind          string           `json:"kind"`
+	State         string           `json:"state"`
+	URL           string           `json:"url,omitempty"`
+	TokenAt       *time.Time       `json:"tokenAt,omitempty"`
+	LastRequestAt *time.Time       `json:"lastRequestAt,omitempty"`
+	Counts        *directoryCounts `json:"counts,omitempty"`
+	SignOutNames  []string         `json:"signOutNames,omitempty"`
+}
+
+// directoryCounts is what activating a login's SCIM directory would do now
+// (metadb.SCIMPreview): the people pushed, those with a usable id, those
+// of them already bound to an account, the accounts it would make, the
+// people in conflict, and the accounts it would sign out.
+type directoryCounts struct {
+	Pushed    int `json:"pushed"`
+	Usable    int `json:"usable"`
+	Matched   int `json:"matched"`
+	ToMake    int `json:"toMake"`
+	Conflicts int `json:"conflicts"`
+	SignOut   int `json:"signOut"`
 }
 
 // directoryOf answers the directory of the login p: the kind of directory

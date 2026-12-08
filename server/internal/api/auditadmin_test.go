@@ -530,6 +530,82 @@ var adminRows = []auditRow{
 		Want: []entryWant{adminDid(auditlog.ActLoginSetting, "Google Workspace", field("directory", "active", "none"))},
 	},
 	{
+		Name:  "a SCIM token minted",
+		Group: auditlog.GroupAdmin,
+		Setup: func(t *testing.T, x *rowFix) { x.vals["scim"] = readySCIMLogin(t, x.f) },
+		Do: func(t *testing.T, x *rowFix) {
+			rec := x.admin(t, "POST", providerPath(x.vals["scim"], "/scim-token"), withStepUpIn(t, "{}"))
+			must(t, "mint", rec, 200)
+			var out scimMinted
+			unmarshal(t, rec, &out)
+			x.vals["secret"] = out.Token
+		},
+		Want: []entryWant{adminDid(auditlog.ActSCIMTokenMinted, providerLabel, nil)},
+	},
+	{
+		Name:  "a SCIM token revoked",
+		Group: auditlog.GroupAdmin,
+		Setup: scimReady,
+		Do: func(t *testing.T, x *rowFix) {
+			must(t, "revoke", x.admin(t, "DELETE", providerPath(x.vals["scim"], "/scim-token"), withStepUpIn(t, "{}")), 200)
+		},
+		Want: []entryWant{
+			adminDid(auditlog.ActSCIMTokenRevoked, providerLabel, nil),
+			adminDid(auditlog.ActLoginSetting, providerLabel, field("directory", "connecting", "none")),
+		},
+	},
+	{
+		Name:  "a SCIM directory activated",
+		Group: auditlog.GroupAdmin,
+		Setup: scimReady,
+		Do: func(t *testing.T, x *rowFix) {
+			must(t, "activate", x.admin(t, "POST", directoryPath(x.vals["scim"]), withStepUpIn(t, `{"active":true,"signOut":0}`)), 200)
+		},
+		Want: []entryWant{
+			adminDid(auditlog.ActLoginSetting, providerLabel, field("directory", "connecting", "active")),
+			adminDid(auditlog.ActLoginSetting, providerLabel, field("autoCreate", "true", "false")),
+		},
+	},
+	{
+		Name:  "a SCIM directory deactivated",
+		Group: auditlog.GroupAdmin,
+		Setup: scimActivated,
+		Do: func(t *testing.T, x *rowFix) {
+			must(t, "deactivate", x.admin(t, "POST", directoryPath(x.vals["scim"]), withStepUpIn(t, `{"active":false}`)), 200)
+		},
+		Want: []entryWant{adminDid(auditlog.ActLoginSetting, providerLabel, field("directory", "active", "connecting"))},
+	},
+	{
+		Name:  "a SCIM conflict resolved as the same person",
+		Group: auditlog.GroupAdmin,
+		Setup: func(t *testing.T, x *rowFix) { scimConflicted(t, x, "Eve") },
+		Do: func(t *testing.T, x *rowFix) {
+			must(t, "resolve", x.admin(t, "POST", scimResolvePath(x), withStepUpIn(t, `{"samePerson":true}`)), 200)
+		},
+		Want: []entryWant{adminDid(auditlog.ActIdentityLinked, "eve", field("identity", "", providerLabel))},
+	},
+	{
+		Name:  "a SCIM conflict resolved as another person",
+		Group: auditlog.GroupAdmin,
+		Setup: func(t *testing.T, x *rowFix) { scimConflicted(t, x, "Eve") },
+		Do: func(t *testing.T, x *rowFix) {
+			must(t, "resolve", x.admin(t, "POST", scimResolvePath(x), withStepUpIn(t, `{"samePerson":false}`)), 200)
+		},
+		Want: []entryWant{adminDid(auditlog.ActIdentityUnlinked, "eve", field("identity", providerLabel, ""))},
+	},
+	{
+		Name:  "a company login's credentials cleared with a SCIM token",
+		Group: auditlog.GroupAdmin,
+		Setup: scimReady,
+		Do: func(t *testing.T, x *rowFix) {
+			must(t, "clear", x.admin(t, "DELETE", providerPath(x.vals["scim"], "/credentials"), withStepUpIn(t, "{}")), 200)
+		},
+		Want: []entryWant{
+			adminDid(auditlog.ActLoginCredentialsDiscarded, providerLabel, auditlog.SignedOut{N: 0}),
+			adminDid(auditlog.ActSCIMTokenRevoked, providerLabel, nil),
+		},
+	},
+	{
 		Name:  "a company login deleted",
 		Group: auditlog.GroupAdmin,
 		Do: func(t *testing.T, x *rowFix) {
@@ -1215,6 +1291,33 @@ var directoryRows = []auditRow{
 		Want: []entryWant{{Kind: auditlog.KindSystem, Action: auditlog.ActAccountProvisioned, Result: "ok", Target: "bob-jones"}},
 	},
 	{
+		Name:  "a SCIM activation signs a leaver out and makes an account",
+		Group: auditlog.GroupDirectory,
+		Setup: func(t *testing.T, x *rowFix) {
+			scimReady(t, x)
+			s := scimAdminOf(x)
+			s.member(t, "gone", "s-gone", "Gone")
+			s.push(t, "new@acme.example", "s-new", "New Person")
+		},
+		Do: func(t *testing.T, x *rowFix) {
+			must(t, "activate", x.admin(t, "POST", directoryPath(x.vals["scim"]), withStepUpIn(t, `{"active":true,"signOut":1}`)), 200)
+		},
+		Want: []entryWant{
+			{Kind: auditlog.KindDirectory, Actor: providerLabel, Action: auditlog.ActMemberLeft, Result: "ok", Target: "gone",
+				Detail: auditlog.MemberChange{By: "scim"}},
+			{Kind: auditlog.KindDirectory, Actor: providerLabel, Action: auditlog.ActAccountProvisioned, Result: "ok", Target: "new-person"},
+		},
+	},
+	{
+		Name:  "a SCIM conflict resolved as another person makes their account",
+		Group: auditlog.GroupDirectory,
+		Setup: func(t *testing.T, x *rowFix) { scimConflicted(t, x, "Eve") },
+		Do: func(t *testing.T, x *rowFix) {
+			must(t, "resolve", x.admin(t, "POST", scimResolvePath(x), withStepUpIn(t, `{"samePerson":false}`)), 200)
+		},
+		Want: []entryWant{adminDid(auditlog.ActAccountProvisioned, "eve-2", nil)},
+	},
+	{
 		Name:  "a SCIM push creates the account",
 		Group: auditlog.GroupDirectory,
 		Setup: scimLogin,
@@ -1296,6 +1399,50 @@ var directoryRows = []auditRow{
 		},
 		Want: []entryWant{scimDid(auditlog.ActGroupDeleted, "Design", nil)},
 	},
+}
+
+// scimReady replaces the row's login with readySCIMLogin's holding a SCIM
+// token, its directory connecting and the seeded administrator pushed; the
+// login's id is in vals["scim"] and the token in vals["secret"].
+func scimReady(t *testing.T, x *rowFix) {
+	t.Helper()
+	id := readySCIMLogin(t, x.f)
+	tok := newSCIMToken(t)
+	if err := x.f.db.SetSCIMToken(id, scimTokenHash(tok), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	x.vals["scim"], x.vals["secret"] = id, tok
+	scimAdminOf(x).push(t, "boss@acme.example", scimAdminSubject, "Boss")
+}
+
+// scimActivated is scimReady with the directory activated.
+func scimActivated(t *testing.T, x *rowFix) {
+	t.Helper()
+	scimReady(t, x)
+	if _, err := x.f.db.ActivateSCIM(x.vals["scim"], metadb.DefaultAdminName, 0, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// scimConflicted is scimActivated with the account of display, in lower
+// case, bound at its own subject and pushed, its pushed externalId then
+// moved, which puts the row (its id in vals["user"]) in conflict.
+func scimConflicted(t *testing.T, x *rowFix, display string) {
+	t.Helper()
+	scimActivated(t, x)
+	s, name := scimAdminOf(x), strings.ToLower(display)
+	s.bound(t, name, "s-"+name, display)
+	u := s.push(t, name+"@acme.example", "s-"+name, display)
+	s.conflict(t, u, "s-"+name+"-2")
+	x.vals["user"] = u.ID
+}
+
+// scimAdminOf is the administrator's SCIM fixture over scimReady's login.
+func scimAdminOf(x *rowFix) *scimAdminFix { return &scimAdminFix{f: x.f, id: x.vals["scim"]} }
+
+// scimResolvePath is the resolve route of scimConflicted's row.
+func scimResolvePath(x *rowFix) string {
+	return providerPath(x.vals["scim"], "/scim-people/"+x.vals["user"]+"/resolve")
 }
 
 // scimDid is an entry the SCIM endpoint of scimLogin's login writes.

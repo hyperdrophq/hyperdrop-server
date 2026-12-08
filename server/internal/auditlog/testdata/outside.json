@@ -1386,6 +1386,56 @@
       "outside": false
     },
     {
+      "action": "scim-token-minted",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "scim-token-minted",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "scim-token-minted",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "scim-token-minted",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "scim-token-minted",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "scim-token-revoked",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "scim-token-revoked",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "scim-token-revoked",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "scim-token-revoked",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "scim-token-revoked",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
       "action": "member-left",
       "actorKind": "user",
       "outside": false

@@ -124,6 +124,12 @@ const (
 	// forgetting the unlock code.
 	ActLoginUnlocked = "login-unlocked"
 	ActLoginLocked   = "login-locked"
+	// ActSCIMTokenMinted and ActSCIMTokenRevoked are a company login's SCIM
+	// token minted (replacing any) and revoked, by an administrator or by
+	// the login's credentials being cleared. Neither the token, its hash
+	// nor its prefix is ever recorded.
+	ActSCIMTokenMinted  = "scim-token-minted"
+	ActSCIMTokenRevoked = "scim-token-revoked"
 	// ActCompanySignOutAll is the operator signing out every company
 	// account.
 	ActCompanySignOutAll = "company-sign-out-all"
@@ -208,7 +214,7 @@ var groupActions = map[string][]string{
 		ActAuditOn, ActAuditOff, ActAuditRetention, ActAuditExported,
 		ActLoginCredentialsAdopted, ActLoginCredentialsDiscarded, ActLoginTested, ActLoginSetupLink,
 		ActLoginPickAdded, ActLoginPickRemoved, ActLoginPickMessaged, ActLoginUnlocked, ActLoginLocked,
-		ActCompanySignOutAll,
+		ActCompanySignOutAll, ActSCIMTokenMinted, ActSCIMTokenRevoked,
 	},
 	GroupDirectory: {ActMemberLeft, ActMemberReturned, ActAccountProvisioned, ActGroupSynced},
 	GroupShare: {
