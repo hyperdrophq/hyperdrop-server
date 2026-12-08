@@ -281,7 +281,7 @@ func (f *Fake) SHA1(on bool) {
 }
 
 // tampers are the ways Tamper makes the next answer wrong.
-var tampers = []string{"", "signature", "otherkey", "issuer", "audience", "recipient", "destination",
+var tampers = []string{"", "signature", "otherkey", "issuer", "audience", "no-audience", "recipient", "destination",
 	"inresponseto", "no-inresponseto", "notbefore", "expired", "encrypted", "two-assertions",
 	"comment-in-nameid", "doctype", "pi", "transient", "empty-nameid", "status-denied"}
 
@@ -295,6 +295,7 @@ var tampers = []string{"", "signature", "otherkey", "issuer", "audience", "recip
 //   - issuer, audience, recipient, destination: the Issuer (of the Response
 //     and the Assertion), the Audience, the SubjectConfirmationData's
 //     Recipient or the Response's Destination names another party, signed.
+//   - no-audience: the Conditions carry no AudienceRestriction, signed.
 //   - inresponseto: both InResponseTo name another request; no-inresponseto:
 //     neither is present.
 //   - notbefore, expired: the stamps move as the constants' comment says.
@@ -759,7 +760,9 @@ func (a answer) assertion(issuer, audience, recipient, irt, nameID, format strin
 	conds := as.CreateElement("saml:Conditions")
 	conds.CreateAttr("NotBefore", stamp(times[1]))
 	conds.CreateAttr("NotOnOrAfter", stamp(times[2]))
-	conds.CreateElement("saml:AudienceRestriction").CreateElement("saml:Audience").SetText(audience)
+	if a.tamper != "no-audience" {
+		conds.CreateElement("saml:AudienceRestriction").CreateElement("saml:Audience").SetText(audience)
+	}
 	authn := as.CreateElement("saml:AuthnStatement")
 	authn.CreateAttr("AuthnInstant", stamp(times[0]))
 	authn.CreateAttr("SessionIndex", id)

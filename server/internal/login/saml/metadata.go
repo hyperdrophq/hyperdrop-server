@@ -1,5 +1,7 @@
 // Package saml is HyperDrop's side of a SAML 2.0 company login: the identity
-// provider's metadata it reads and the service provider metadata it serves.
+// provider's metadata it reads, the service provider metadata it serves, the
+// AuthnRequest it sends by HTTP-Redirect and the judging of the answer the
+// provider posts back (Provider, a login.Provider).
 package saml
 
 import (

@@ -719,7 +719,7 @@ func TestTamperedSignatures(t *testing.T) {
 		t.Fatal(err)
 	}
 	metadata := trusting(t, idp.Certificates...)
-	kept := []string{"", "issuer", "audience", "recipient", "destination", "inresponseto", "no-inresponseto",
+	kept := []string{"", "issuer", "audience", "no-audience", "recipient", "destination", "inresponseto", "no-inresponseto",
 		"notbefore", "expired", "two-assertions", "comment-in-nameid", "pi", "transient", "empty-nameid", "encrypted"}
 	for _, sign := range []string{"assertion", "response", "both"} {
 		f.Sign(sign)
@@ -790,6 +790,29 @@ func TestTamperedSignatures(t *testing.T) {
 
 		if doc := answer("status-denied"); len(named(doc, nsDSig, "Signature")) != 0 {
 			t.Errorf("Sign(%q) status-denied carries a signature", sign)
+		}
+	}
+}
+
+// The tamper no-audience leaves the Conditions, signed, without an
+// AudienceRestriction; every other answer carries one naming the service
+// provider.
+func TestNoAudience(t *testing.T) {
+	f := samltest.New(t)
+	sso := ssoOf(t, f)
+	for _, tamper := range []string{"", "no-audience"} {
+		f.Tamper(tamper)
+		doc := decode(t, f.Answer(t, authnRequest(t, sso, "_n", "rs", "", "")))
+		conds := named(doc, nsAssertion, "Conditions")
+		restrictions := named(doc, nsAssertion, "AudienceRestriction")
+		if len(conds) != 1 {
+			t.Fatalf("%q: %d Conditions", tamper, len(conds))
+		}
+		switch {
+		case tamper == "no-audience" && len(restrictions) != 0:
+			t.Fatalf("no-audience: %d AudienceRestrictions", len(restrictions))
+		case tamper == "" && (len(restrictions) != 1 || restrictions[0].FindElement("./Audience").Text() != spEntity):
+			t.Fatalf("a good answer: %d AudienceRestrictions", len(restrictions))
 		}
 	}
 }
