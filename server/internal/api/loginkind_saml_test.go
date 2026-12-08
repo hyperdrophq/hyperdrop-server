@@ -422,6 +422,10 @@ func TestSAMLSaveWritesItsEntry(t *testing.T) {
 	}
 }
 
+// refusedAddress is the one refusal of every sign-in address the parser or
+// the login client refuses: true of each, quoting none of them.
+const refusedAddress = "This provider's metadata gives a sign-in address HyperDrop cannot use. It must be a full https address."
+
 func TestSAMLMetadataRefusals(t *testing.T) {
 	s := newSAMLFixture(t)
 	id := s.createKind(t, "saml")
@@ -437,9 +441,7 @@ func TestSAMLMetadataRefusals(t *testing.T) {
 			"This provider asks for signed sign-in requests. Turn that off in its app: HyperDrop's requests are not signed.", false},
 		{"no metadata", "<foo/>", "HyperDrop cannot sign in with this metadata: the root element is foo, not an EntityDescriptor.", false},
 		{"an http sign-in address", strings.Replace(md, `Location="`+sso, `Location="http://`+strings.TrimPrefix(sso, "https://"), 1),
-			samlRefusedAddress, true},
-		{"a sign-in address of another scheme", strings.Replace(md, `Location="`+sso+`"`, `Location="javascript:alert(1)"`, 1),
-			samlRefusedAddress, false},
+			refusedAddress, true},
 	} {
 		if c.production {
 			s.f.hd.logins.outbound = outbound.New(outbound.Policy{})
@@ -459,6 +461,35 @@ func TestSAMLMetadataRefusals(t *testing.T) {
 		http.StatusServiceUnavailable, "provider-unavailable")
 	if s.stored(t, id).HasPending {
 		t.Fatal("details of a provider that is down were stored")
+	}
+}
+
+// Every sign-in address the parser refuses, whatever is wrong with it, is
+// refused with refusedAddress, which names none of them.
+func TestARefusedSignInAddressIsOneSentence(t *testing.T) {
+	s := newSAMLFixture(t)
+	id := s.createKind(t, "saml")
+	md := string(s.idp.Metadata())
+	sso := strings.TrimSuffix(s.idp.EntityID(), "/metadata") + "/sso"
+	for _, c := range []struct{ name, location string }{
+		{"another scheme", "javascript:alert(1)"},
+		{"a relative address", "/sso"},
+		{"an https address with no host", "https://"},
+		{"an https address with a control character", "https://idp.acme.example/s&#9;so"},
+	} {
+		doc := strings.Replace(md, `Location="`+sso+`"`, `Location="`+c.location+`"`, 1)
+		rec := s.credentials(t, id, plainJSON(t, map[string]any{"label": "Acme SSO", "metadataXml": doc}, true))
+		wantRefusal(t, c.name, rec, http.StatusBadRequest, "invalid")
+		var body struct {
+			Error string `json:"error"`
+		}
+		unmarshal(t, rec, &body)
+		if body.Error != refusedAddress {
+			t.Fatalf("%s: the refusal %q, want %q", c.name, body.Error, refusedAddress)
+		}
+		if s.stored(t, id).HasPending {
+			t.Fatalf("%s: a refused document was stored", c.name)
+		}
 	}
 }
 

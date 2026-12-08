@@ -689,12 +689,15 @@ func (k *samlKindFlow) pendingIsNew(pc metadb.PendingCredentials) bool {
 }
 
 // breakStart fills the stored starts: a SAML start fetches nothing, so the
-// one way it fails once its save holds is the server's own cap.
+// one way it fails once its save holds is the server's own cap. The cap
+// comes back at mend, or at the test's end when it fails before mend.
 func (k *samlKindFlow) breakStart(t *testing.T) (string, func()) {
 	t.Helper()
 	prev := metadb.LoginStartsMax
 	metadb.LoginStartsMax = 0
-	return "", func() { metadb.LoginStartsMax = prev }
+	mend := func() { metadb.LoginStartsMax = prev }
+	t.Cleanup(mend)
+	return "", mend
 }
 
 // publishes makes fields carry idp's metadata with its one address, the

@@ -237,8 +237,9 @@ func TestARefusedSignInAddressQuotesNothing(t *testing.T) {
 		}
 		shown := strings.ReplaceAll(bad, "&#9;", "\t")
 		if msg := err.Error(); strings.Contains(msg, bad) || strings.Contains(msg, shown) || strings.Contains(msg, "idp.example") ||
-			!strings.Contains(msg, "sign-in address") {
-			t.Fatalf("%s: the error %q quotes the address or does not name the sign-in address", bad, msg)
+			!strings.Contains(msg, "sign-in address") || !strings.Contains(msg, "must be a full http or https address") ||
+			strings.Contains(msg, "is not an http or https address") {
+			t.Fatalf("%s: the error %q quotes the address, does not name the sign-in address, or is not true of it", bad, msg)
 		}
 	}
 }

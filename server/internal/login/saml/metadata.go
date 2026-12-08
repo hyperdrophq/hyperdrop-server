@@ -46,9 +46,10 @@ var (
 	// HyperDrop does not send.
 	ErrSignedRequests = errors.New("saml: the provider asks for signed requests")
 	// ErrSignInAddress is metadata whose HTTP-Redirect sign-in address is not
-	// an absolute http or https address. It is an ErrMetadata, and its
-	// sentence quotes nothing of the document.
-	ErrSignInAddress = fmt.Errorf("%w: the HTTP-Redirect sign-in address is not an http or https address", ErrMetadata)
+	// an absolute http or https address with a host and no control
+	// character. It is an ErrMetadata, and its sentence quotes nothing of the
+	// document.
+	ErrSignInAddress = fmt.Errorf("%w: the HTTP-Redirect sign-in address cannot be used: it must be a full http or https address", ErrMetadata)
 )
 
 const (

@@ -52,9 +52,9 @@ const (
 	samlSignedRequests = "This provider asks for signed sign-in requests. Turn that off in its app: HyperDrop's requests are not signed."
 	samlOwnMetadata    = "This is HyperDrop's own metadata. Paste the metadata of your identity provider's app."
 	samlMatchFixed     = "Revoke the SCIM token before changing how people are matched."
-	// samlRefusedAddress quotes nothing of the metadata: a sign-in address
-	// that is not https, or not an address at all.
-	samlRefusedAddress = "This provider's sign-in address does not use https. HyperDrop signs in only over https."
+	// samlRefusedAddress refuses a sign-in address that is not a full https
+	// address the login client takes, quoting nothing of the metadata.
+	samlRefusedAddress = "This provider's metadata gives a sign-in address HyperDrop cannot use. It must be a full https address."
 )
 
 // samlAppSteps is the text an administrator sends whoever creates the
@@ -224,8 +224,8 @@ func (h *handler) metadataAddress(raw string) error {
 // conflict, since the match ties the pushed people to their sign-ins; the
 // metadata is parsed, or fetched through the login client (503 provider-unavailable when it does not
 // answer); metadata asking for signed requests, a service provider's
-// metadata, a sign-in address that is not an http or https address or that
-// the login client's scheme rule refuses (one sentence, samlRefusedAddress,
+// metadata, a sign-in address that is not a full http or https address or
+// that the login client's scheme rule refuses (one sentence, samlRefusedAddress,
 // quoting nothing of the document) and any other document HyperDrop cannot
 // sign in with (the parser's sentence naming what is wrong) are 400 invalid. The details are the entity id as the
 // issuer and the one tenant, the label, the required attribute, the SCIM
