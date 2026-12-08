@@ -59,9 +59,9 @@ func TestDecodeUser(t *testing.T) {
 			t.Fatal(err)
 		}
 		sameUser(t, u, User{
-			ExternalID: "0a21f0f2-8d2a-4f8e-bf98-7363c4aed4ef", UserName: "Test_User_ab6490ee-1e48-479e-a20b-2d77186b5dd1",
+			ExternalID: "0a21f0f2-8d2a-4f8e-bf98-7363c4aed4ef", UserName: "Test_User_00aa00aa-bb11-cc22-dd33-44ee44ee44ee",
 			GivenName: "givenName", FamilyName: "familyName", Formatted: "givenName familyName",
-			Email: "Test_User_fd0ea19b-0777-472c-9f96-4f70d2226f2e@testuser.com", Active: boolPtr(true),
+			Email: "Test_User_11bb11bb-cc22-dd33-ee44-55ff55ff55ff@testuser.com", Active: boolPtr(true),
 		})
 	})
 
