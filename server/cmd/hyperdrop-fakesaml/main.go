@@ -23,7 +23,8 @@
 //	                        the new certificate, then the old one when keepOld is true
 //	GET  /fake/unsolicited?acs=<ACS address>
 //	                        a page that posts, as soon as it loads, an answer nobody asked for to
-//	                        that ACS (a login's /login/<id>/acs): no InResponseTo and no RelayState
+//	                        that ACS (an http or https address ending /acs, as a login's
+//	                        /login/<id>/acs does): no InResponseTo and no RelayState
 //
 // The POST routes take only Content-Type: application/json (415 otherwise).
 //
@@ -225,7 +226,9 @@ func (c *control) register(f *samltest.Fake) {
 }
 
 // jsonOnly answers 415 to a request whose Content-Type is not application/json, so a web page,
-// which can POST a form or text across origins without asking, cannot drive the control API.
+// which can POST a form or text across origins without asking, cannot drive the POST routes. A
+// page can still open /sso or /fake/unsolicited, whose answer spends a pending /fake/next choice
+// or /fake/deny.
 func jsonOnly(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {

@@ -456,10 +456,11 @@ func (f *Fake) Unsolicited(t testing.TB, relayState string) url.Values {
 	return out
 }
 
-// UnsolicitedTo answers an IdP-initiated sign-in posted to acs, the ACS of a
-// HyperDrop login (an http or https address ending /login/<id>/acs, with no
-// query), for that login's entity id: no InResponseTo and no RelayState. It
-// needs no request read first.
+// UnsolicitedTo answers an IdP-initiated sign-in posted to acs, an http or
+// https address with a host whose path ends /acs and with no query or
+// fragment, as a HyperDrop login's ACS is, for the entity id the address
+// names with /acs replaced by /metadata: no InResponseTo and no RelayState.
+// It needs no request read first.
 func (f *Fake) UnsolicitedTo(acs string) (url.Values, error) {
 	u, err := url.Parse(acs)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.RawQuery != "" ||
