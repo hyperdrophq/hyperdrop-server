@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode"
 
+	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
 
 	"hyperdrop/server/internal/scim"
@@ -188,9 +189,14 @@ type SCIMEffect struct {
 // filter.
 type SCIMFilter struct{ Attr, Value string }
 
-// scimFold is the folded form a userName or displayName is compared in:
-// Unicode NFC, lowercased.
-func scimFold(s string) string { return strings.ToLower(norm.NFC.String(s)) }
+// scimFold is the folded form a userName or displayName is compared in: the
+// NFC spelling, fully case-folded (golang.org/x/text/cases.Fold,
+// CaseFolding.txt's C and F mappings) and put in NFC again, so Σ, σ and ς
+// are one letter, the Kelvin sign is a k and ß is ss. Uniqueness, the
+// filters and the order of the people list all read it.
+func scimFold(s string) string {
+	return norm.NFC.String(cases.Fold().String(norm.NFC.String(s)))
+}
 
 // usableSubject reports whether a match value can be a subject: non-empty,
 // at most scimSubjectMax bytes, holding no control character.

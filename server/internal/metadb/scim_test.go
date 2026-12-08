@@ -834,3 +834,35 @@ func TestABadExternalIDRefusesOnlyWhereItIsTheMatch(t *testing.T) {
 		}
 	}
 }
+
+// Every spelling of one name in any case folds to one key: Σ, σ and ς are one
+// letter, so under the userName match two pushes of Σίσυφος, σίσυφος or
+// ςίσυφος cannot be two people, a filter finds the one row by any of them,
+// and the same holds for a group's displayName.
+func TestTheSigmasFoldToOneName(t *testing.T) {
+	t.Parallel()
+	db := openTest(t)
+	p := scimFixture(t, db)
+	execRaw(t, db, `UPDATE login_providers SET settings = '{"scimMatch":"userName"}' WHERE id = ?`, p.ID)
+	u := mustSCIMUser(t, db, p.ID, SCIMUserInput{UserName: "σίσυφος"}, scimNow)
+	for _, name := range []string{"Σίσυφος", "ςίσυφος", "ΣΊΣΥΦΟΣ", "σίσυφοσ"} {
+		if _, _, err := db.SCIMCreateUser(p.ID, SCIMUserInput{UserName: name}, scimNow, AnySCIMToken); !errors.Is(err, ErrSCIMUniqueness) {
+			t.Fatalf("a create of %s beside σίσυφος = %v, want ErrSCIMUniqueness", name, err)
+		}
+		found, total, err := db.SCIMUsers(p.ID, SCIMFilter{Attr: "userName", Value: name}, 1, 10)
+		if err != nil || total != 1 || found[0].ID != u.ID {
+			t.Fatalf("userName eq %s = %+v (%d), %v", name, found, total, err)
+		}
+	}
+	if _, _, err := db.SCIMCreateGroup(p.ID, SCIMGroupInput{DisplayName: "Σίσυφος"}, scimNow, AnySCIMToken); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := db.SCIMCreateGroup(p.ID, SCIMGroupInput{DisplayName: "ςίσυφος"}, scimNow, AnySCIMToken); !errors.Is(err, ErrSCIMUniqueness) {
+		t.Fatalf("a group ςίσυφος beside Σίσυφος = %v, want ErrSCIMUniqueness", err)
+	}
+	for _, c := range [][2]string{{"Kelvin", "kelvin"}, {"Kelvin", "kelvin"}, {"STRASSE", "straße"}, {"é", "É"}} {
+		if scimFold(c[0]) != scimFold(c[1]) {
+			t.Fatalf("%q and %q fold to %q and %q", c[0], c[1], scimFold(c[0]), scimFold(c[1]))
+		}
+	}
+}
