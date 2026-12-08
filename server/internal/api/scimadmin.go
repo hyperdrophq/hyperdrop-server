@@ -156,17 +156,12 @@ func (h *handler) postSCIMToken(w http.ResponseWriter, r *http.Request) {
 // p while the details waiting in its pending slot carry another SCIM match
 // than its live ones: adopting them would change how the pushed people are
 // tied to sign-ins under the token, which a save is refused for
-// (samlMatchFixed). It is the early answer; metadb.SetSCIMToken refuses the
-// same inside its transaction.
+// (samlMatchFixed). A slot that holds nothing or does not open holds no
+// details (waitingDetails). It is the early answer; metadb.SetSCIMToken
+// refuses the same inside its transaction.
 func (h *handler) matchWaiting(p metadb.LoginProvider) error {
-	if !p.HasPending {
-		return nil
-	}
-	pc, err := h.db.PendingCredentials(p.ID)
-	switch {
-	case errors.Is(err, metadb.ErrLoginExpired):
-		return nil
-	case err != nil:
+	pc, waits, err := h.waitingDetails(p)
+	if err != nil || !waits {
 		return err
 	}
 	if metadb.SCIMMatchOf(pc.Settings) != metadb.SCIMMatchOf(p.Settings) {

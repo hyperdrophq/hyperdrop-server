@@ -21,6 +21,7 @@ import (
 	"hyperdrop/server/internal/login/outbound"
 	"hyperdrop/server/internal/login/saml"
 	"hyperdrop/server/internal/metadb"
+	"hyperdrop/server/internal/volsecret"
 )
 
 // The saml kind: any SAML 2.0 identity provider, read from its metadata,
@@ -52,6 +53,13 @@ const (
 	samlSignedRequests = "This provider asks for signed sign-in requests. Turn that off in its app: HyperDrop's requests are not signed."
 	samlOwnMetadata    = "This is HyperDrop's own metadata. Paste the metadata of your identity provider's app."
 	samlMatchFixed     = "Revoke the SCIM token before changing how people are matched."
+	// samlPasteNoMatch refuses a paste naming a SCIM match: how pushed
+	// people are tied to sign-ins is the administrator's to set.
+	samlPasteNoMatch = "A paste takes no scimMatch: only an administrator sets how people are matched."
+	// samlNoDocument refuses, on the paste route, a metadata address that
+	// answered with something other than a document, naming nothing of the
+	// answer.
+	samlNoDocument = "The metadata address did not answer with a document."
 	// samlRefusedAddress refuses a sign-in address that is not a full https
 	// address the login client takes, quoting nothing of the metadata.
 	samlRefusedAddress = "This provider's metadata gives a sign-in address HyperDrop cannot use. It must be a full https address."
@@ -81,7 +89,7 @@ func samlKind() loginKind {
 		spMetadata:  samlSPMetadata,
 		refresh:     samlRefresh,
 		paste: &pasteSetup{request: samlSetupRequest, addresses: true, values: samlValues,
-			read: oidcPasteRead(samlPending), spaced: true},
+			read: oidcPasteRead(samlPasted), spaced: true},
 	}
 }
 
@@ -216,8 +224,24 @@ func (h *handler) metadataAddress(raw string) error {
 }
 
 // samlPending answers the pending details of a SAML login p from the
-// request req, shaped (samlShape), whether an administrator typed it or a
-// paste link brought it. Its SCIM match is the request's, or when the
+// request req an administrator saved (samlDetails), with the parser's own
+// sentence for metadata it refuses.
+func samlPending(h *handler, ctx context.Context, p metadb.LoginProvider, req credentialsRequest) (metadb.PendingCredentials, error) {
+	return samlDetails(h, ctx, p, req, false)
+}
+
+// samlPasted answers the pending details of a SAML login p from the request
+// req a paste link brought (samlDetails), whose sender is not signed in and
+// is told less: a metadata address that answered anything but a document
+// is samlNoDocument, and the parser's sentence leaves out what it would quote
+// of the document (saml.Unquoted).
+func samlPasted(h *handler, ctx context.Context, p metadb.LoginProvider, req credentialsRequest) (metadb.PendingCredentials, error) {
+	return samlDetails(h, ctx, p, req, true)
+}
+
+// samlDetails answers the pending details of a SAML login p from the
+// request req, shaped (samlShape), pasted when a paste link brought it.
+// Its SCIM match is the request's, or when the
 // request has none the login's stored one (storedMatch). In order: the
 // server unable to host the login is provider-not-ready (setupAddresses); a
 // SCIM match other than the login's own while it holds a SCIM token is 409
@@ -229,12 +253,13 @@ func (h *handler) metadataAddress(raw string) error {
 // address that is not a full http or https address or that the login
 // client's scheme rule refuses (one sentence, samlRefusedAddress, quoting
 // nothing of the document) and any other document HyperDrop cannot sign in
-// with (the parser's sentence naming what is wrong) are 400 invalid. The
+// with (the parser's sentence naming what is wrong; on a paste
+// samlNoDocument or the sentence without its quote) are 400 invalid. The
 // details are the entity id as the issuer and the one tenant, the label, the
 // required attribute, the SCIM match and the provider's sign-in address and
 // certificates, with the metadata address and when it was read when it was
 // fetched. Nothing is stored.
-func samlPending(h *handler, ctx context.Context, p metadb.LoginProvider, req credentialsRequest) (metadb.PendingCredentials, error) {
+func samlDetails(h *handler, ctx context.Context, p metadb.LoginProvider, req credentialsRequest, pasted bool) (metadb.PendingCredentials, error) {
 	if _, _, err := h.setupAddresses(p.ID); err != nil {
 		return metadb.PendingCredentials{}, err
 	}
@@ -267,6 +292,10 @@ func samlPending(h *handler, ctx context.Context, p metadb.LoginProvider, req cr
 		return metadb.PendingCredentials{}, invalid(samlOwnMetadata)
 	case errors.Is(err, saml.ErrSignInAddress):
 		return metadb.PendingCredentials{}, invalid(samlRefusedAddress)
+	case err != nil && pasted && errors.Is(err, saml.ErrNoDocument):
+		return metadb.PendingCredentials{}, invalid(samlNoDocument)
+	case err != nil && pasted:
+		return metadb.PendingCredentials{}, invalid(metadataRefusal(saml.Unquoted(err)))
 	case err != nil:
 		return metadb.PendingCredentials{}, invalid(metadataRefusal(err))
 	case !outbound.SchemeAllowed(h.logins.outbound, idp.SSOURL):
@@ -281,20 +310,35 @@ func samlPending(h *handler, ctx context.Context, p metadb.LoginProvider, req cr
 }
 
 // storedMatch is the SCIM match a save or a paste of the login p keeps when
-// it names none: the waiting details' when some wait, else the live ones'
-// ("" for externalId).
+// it names none: the waiting details' when some wait (waitingDetails), else
+// the live ones' ("" for externalId).
 func (h *handler) storedMatch(p metadb.LoginProvider) (string, error) {
-	if !p.HasPending {
-		return p.Settings.SCIMMatch, nil
-	}
-	pc, err := h.db.PendingCredentials(p.ID)
+	pc, waits, err := h.waitingDetails(p)
 	switch {
-	case errors.Is(err, metadb.ErrLoginExpired):
-		return p.Settings.SCIMMatch, nil
 	case err != nil:
 		return "", err
+	case waits:
+		return pc.Settings.SCIMMatch, nil
 	}
-	return pc.Settings.SCIMMatch, nil
+	return p.Settings.SCIMMatch, nil
+}
+
+// waitingDetails answers the details waiting in the pending slot of the
+// login p and whether any wait: none when p holds none, when the slot holds
+// nothing by the time it is read, or when it does not open
+// (volsecret.ErrUnreadable), as metadb.SetSCIMToken judges the same slot.
+func (h *handler) waitingDetails(p metadb.LoginProvider) (metadb.PendingCredentials, bool, error) {
+	if !p.HasPending {
+		return metadb.PendingCredentials{}, false, nil
+	}
+	pc, digest, err := h.db.PendingSlot(p.ID)
+	switch {
+	case errors.Is(err, volsecret.ErrUnreadable):
+		return metadb.PendingCredentials{}, false, nil
+	case err != nil:
+		return metadb.PendingCredentials{}, false, err
+	}
+	return pc, digest != "", nil
 }
 
 // metadataRefusal is the sentence refusing metadata the parser refused with
@@ -434,9 +478,9 @@ func samlSetupRequest(p metadb.LoginProvider, server, redirect, start, paste str
 		"\nThe paste link works once, for 7 days.", nil
 }
 
-// samlEntityIDQuoted bounds the entity id a refresh failure quotes, in
-// bytes.
-const samlEntityIDQuoted = 128
+// samlOtherProvider is the failure a refresh records when the metadata
+// address names another entity id than the login's, quoting none.
+const samlOtherProvider = "The metadata address now describes another identity provider. The last good details are kept."
 
 // samlFailureMax bounds a refresh failure's sentence, in bytes.
 const samlFailureMax = 240
@@ -452,12 +496,14 @@ const samlFailureMax = 240
 // built provider is forgotten (loginRegistry.forget) and one login-setting
 // entry is written by the server (field metadata, the certificates'
 // fingerprints and the sign-in address before and after), and it answers
-// true. Any failure (no answer, a document HyperDrop cannot sign in with,
+// true; the server's log says the same (metadataChangeLine). The same
+// certificates in another order are no change: the stored list is kept as
+// it is. Any failure (no answer, a document HyperDrop cannot sign in with,
 // another entity id, a refused sign-in address) keeps the stored
 // certificates and sign-in address and records when it failed, the first
 // failure since the last good read and a sentence the server composed
-// (samlRefreshFailure, or the other entity id cut to samlEntityIDQuoted
-// bytes), never the document itself. A login adopted anew since it was read (metadb.ErrLoginExpired), or
+// (samlRefreshFailure, or samlOtherProvider), quoting nothing of the
+// document. A login adopted anew since it was read (metadb.ErrLoginExpired), or
 // deleted, is left as it is, and a read the server's stop cut short
 // records nothing.
 func samlRefresh(h *handler, ctx context.Context, p metadb.LoginProvider, now time.Time) (bool, error) {
@@ -483,8 +529,7 @@ func samlRefresh(h *handler, ctx context.Context, p metadb.LoginProvider, now ti
 	case err != nil:
 		failure = samlRefreshFailure(err)
 	case idp.EntityID != p.Issuer:
-		failure = "The metadata address now names another identity provider, " +
-			quotedCut(idp.EntityID, samlEntityIDQuoted) + ". The last good details are kept."
+		failure = samlOtherProvider
 	case !outbound.SchemeAllowed(h.logins.outbound, idp.SSOURL):
 		failure = samlRefusedAddress
 	}
@@ -498,7 +543,10 @@ func samlRefresh(h *handler, ctx context.Context, p metadb.LoginProvider, now ti
 			read.FailingSince = now.Unix()
 		}
 	} else {
-		read.SSOURL, read.Certificates = idp.SSOURL, certificatesOf(idp)
+		read.SSOURL = idp.SSOURL
+		if certs := certificatesOf(idp); !sameCertificates(certs, s.Certificates) {
+			read.Certificates = certs
+		}
 		read.FetchedAt, read.FailedAt, read.FailingSince, read.Failure = now.Unix(), 0, 0, ""
 	}
 	switch err := h.db.RefreshSAMLMetadata(p.ID, *p.VerifiedAt, p.Issuer, read); {
@@ -516,6 +564,7 @@ func samlRefresh(h *handler, ctx context.Context, p metadb.LoginProvider, now ti
 	if read.SSOURL == s.SSOURL && slices.Equal(read.Certificates, s.Certificates) {
 		return false, nil
 	}
+	log.Print(metadataChangeLine(p.ID, s, &read))
 	h.logins.forget(p.ID)
 	h.auditBy(auditlog.KindSystem, auditlog.ActLoginSetting, auditWhat{Target: loginName(p),
 		Detail: auditlog.FieldChanged{Field: "metadata", Old: metadataSummary(s), New: metadataSummary(&read)}})
@@ -543,6 +592,26 @@ func samlRefreshFailure(err error) string {
 		return samlRefusedAddress
 	}
 	return quotedCut(metadataRefusal(err), samlFailureMax)
+}
+
+// sameCertificates reports whether a and b list the same certificates,
+// in any order.
+func sameCertificates(a, b []string) bool {
+	return slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
+}
+
+// metadataChangeLine is the server's log line for a refresh of the login id
+// that took the metadata after in place of before: the login, the
+// fingerprints of the certificates it now holds (metadataSummary's) and,
+// when it moved, that the sign-in address changed. It quotes nothing of the
+// document.
+func metadataChangeLine(id string, before, after *metadb.SAMLSettings) string {
+	fps, _, _ := strings.Cut(metadataSummary(after), " ")
+	line := "company login " + id + ": its metadata address now lists the certificates " + fps
+	if after.SSOURL != before.SSOURL {
+		line += ", and its sign-in address changed"
+	}
+	return line
 }
 
 // certificatesOf answers the signing certificates of idp, base64 DER.

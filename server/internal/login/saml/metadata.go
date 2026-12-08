@@ -34,6 +34,11 @@ const (
 	MaxCertificates = 4
 	// EntityIDMax is the longest entity id taken, in bytes.
 	EntityIDMax = 512
+	// SignInAddressMax is the longest sign-in address taken, in bytes.
+	SignInAddressMax = 2048
+	// CertificateMax is the largest signing certificate taken, in bytes of
+	// DER.
+	CertificateMax = 16 << 10
 )
 
 var (
@@ -47,14 +52,18 @@ var (
 	ErrSignedRequests = errors.New("saml: the provider asks for signed requests")
 	// ErrSignInAddress is metadata whose HTTP-Redirect sign-in address is not
 	// an absolute http or https address with a host and no control
-	// character. It is an ErrMetadata, and its sentence quotes nothing of the
-	// document.
+	// character, of at most SignInAddressMax bytes (signInAddress). It is an
+	// ErrMetadata, and its sentence quotes nothing of the document.
 	ErrSignInAddress = fmt.Errorf("%w: the HTTP-Redirect sign-in address cannot be used: it must be a full http or https address", ErrMetadata)
 	// ErrQuotesDocument is wrapped, beside ErrMetadata, by a refusal whose
 	// sentence quotes text of the document: an XML syntax error, the root
 	// element's name, the certificate parser's error. Unquoted answers it
 	// without the quote.
 	ErrQuotesDocument = errors.New("saml: the refusal quotes the document")
+	// ErrNoDocument is wrapped, beside ErrMetadata, by the refusal of a
+	// metadata address that answered with something other than a document
+	// (an answer other than 200 below 500); the refusal names the answer.
+	ErrNoDocument = errors.New("saml: the metadata address did not answer with a document")
 )
 
 const (
@@ -143,6 +152,13 @@ type quotingFault struct {
 
 func (f *quotingFault) Error() string   { return f.err.Error() }
 func (f *quotingFault) Unwrap() []error { return []error{f.err, ErrQuotesDocument} }
+
+// answerFault is the refusal of a metadata address's answer that is not a
+// document, an ErrMetadata and an ErrNoDocument.
+type answerFault struct{ err error }
+
+func (f *answerFault) Error() string   { return f.err.Error() }
+func (f *answerFault) Unwrap() []error { return []error{f.err, ErrNoDocument} }
 
 // quoting answers an ErrMetadata naming the fault, with what the document
 // says in it (format and a), that Unquoted answers as plain.
@@ -354,28 +370,41 @@ func listsSAML2(protocols string) bool {
 	return false
 }
 
-// redirectAddress answers the first HTTP-Redirect sign-in address, which is
-// an absolute http or https address with a host and no control character,
-// else ErrSignInAddress. Whether the login client takes its scheme is the
-// caller's rule (outbound.SchemeAllowed).
+// redirectAddress answers the first HTTP-Redirect sign-in address, which
+// signInAddress must take, else ErrSignInAddress. Whether the login client
+// takes its scheme is the caller's rule (outbound.SchemeAllowed).
 func redirectAddress(sso []endpoint) (string, error) {
 	for _, s := range sso {
 		if strings.TrimSpace(s.binding()) != bindingRedirect {
 			continue
 		}
 		loc := s.location()
-		u, err := url.Parse(loc)
-		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" ||
-			strings.IndexFunc(loc, unicode.IsControl) >= 0 {
-			return "", ErrSignInAddress
+		if _, err := signInAddress(loc); err != nil {
+			return "", err
 		}
 		return loc, nil
 	}
 	return "", fault("the IDPSSODescriptor has no SingleSignOnService with the HTTP-Redirect binding")
 }
 
+// signInAddress parses a provider's sign-in address loc, the one rule for
+// metadata and for New: an absolute http or https address with a host, no
+// control character and at most SignInAddressMax bytes, else
+// ErrSignInAddress.
+func signInAddress(loc string) (*url.URL, error) {
+	if len(loc) > SignInAddressMax || strings.IndexFunc(loc, unicode.IsControl) >= 0 {
+		return nil, ErrSignInAddress
+	}
+	u, err := url.Parse(loc)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return nil, ErrSignInAddress
+	}
+	return u, nil
+}
+
 // signingCertificates answers the distinct certificates of the KeyDescriptors
-// used for signing, in document order, each judged by keyTaken.
+// used for signing, in document order, each at most CertificateMax bytes of
+// DER and judged by keyTaken.
 func signingCertificates(keys []keyDescriptor) ([][]byte, error) {
 	var ders [][]byte
 	seen := map[string]bool{}
@@ -389,6 +418,9 @@ func signingCertificates(keys []keyDescriptor) ([][]byte, error) {
 					der, err := base64.StdEncoding.DecodeString(strings.Map(dropSpace, c))
 					if err != nil {
 						return nil, fault("a signing certificate is not base64")
+					}
+					if len(der) > CertificateMax {
+						return nil, fault("a signing certificate is larger than %d KiB", CertificateMax>>10)
 					}
 					if !seen[string(der)] {
 						seen[string(der)] = true
@@ -451,8 +483,9 @@ func keyTaken(pub any) error {
 // client, with MetadataMaxBody as its body limit. A network failure, a body
 // that breaks off and a 5xx answer wrap login.ErrUnreachable (with the
 // client's own error, such as outbound.ErrRefused, beside it); any other
-// answer than 200, a body over the limit and an address that does not parse
-// are ErrMetadata; a body read whole is ParseMetadata's.
+// answer than 200 is ErrMetadata and ErrNoDocument, naming the answer; a body
+// over the limit and an address that does not parse are ErrMetadata; a body
+// read whole is ParseMetadata's.
 func FetchMetadata(ctx context.Context, hc *http.Client, addr string) (IdP, error) {
 	if hc == nil {
 		return IdP{}, errors.New("saml: no HTTP client")
@@ -472,7 +505,7 @@ func FetchMetadata(ctx context.Context, hc *http.Client, addr string) (IdP, erro
 	case resp.StatusCode >= 500:
 		return IdP{}, fmt.Errorf("%w: the metadata address answered %s", login.ErrUnreachable, status)
 	case resp.StatusCode != http.StatusOK:
-		return IdP{}, fault("the metadata address answered %s", status)
+		return IdP{}, &answerFault{fault("the metadata address answered %s", status)}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, MetadataMaxBody+1))
 	// The login client fails the read one byte past the limit, after

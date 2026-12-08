@@ -318,8 +318,77 @@ func TestARefreshRefusesAnotherEntity(t *testing.T) {
 		t.Fatalf("the issuer became %q", p.Issuer)
 	}
 	rec := s.samlOn(t, id)
-	if rec.FailingSince == nil || !strings.Contains(rec.Failure, other) {
-		t.Fatalf("the failure %+v does not name %s", rec, other)
+	if rec.FailingSince == nil || rec.Failure != samlOtherProvider || strings.Contains(rec.Failure, "other.example") {
+		t.Fatalf("the failure %+v, want %q quoting nothing", rec, samlOtherProvider)
+	}
+}
+
+// The same certificates listed in another order are no change: the pass
+// writes no other certificates, keeps the built provider and writes no
+// entry.
+func TestAReorderedListIsNoChange(t *testing.T) {
+	t.Parallel()
+	s := newSAMLFixture(t)
+	a := s.auditOnFor(t)
+	id := s.refreshableSAML(t, nil)
+	base := s.fetchedAt(t, id)
+	s.idp.RotateKeys(true)
+	if n := s.refreshAt(base.Add(24*time.Hour + time.Second)); n != 1 {
+		t.Fatalf("the rollover changed %d logins, want 1", n)
+	}
+	a.waitForCount(t, auditlog.ActLoginSetting, 1)
+	both := s.storedCertificates(t, id)
+
+	doc := string(s.idp.Metadata())
+	first := strings.Index(doc, "    <md:KeyDescriptor")
+	second := strings.Index(doc[first+1:], "    <md:KeyDescriptor") + first + 1
+	end := strings.Index(doc[second:], "</md:KeyDescriptor>\n") + second + len("</md:KeyDescriptor>\n")
+	swapped := doc[:first] + doc[second:end] + doc[first:second] + doc[end:]
+	if swapped == doc || len(swapped) != len(doc) {
+		t.Fatal("the certificates were not swapped")
+	}
+	s.idp.ServeMetadata([]byte(swapped))
+	if n := s.refreshAt(base.Add(48*time.Hour + 2*time.Second)); n != 0 {
+		t.Fatalf("a reordered list changed %d logins", n)
+	}
+	if got := s.storedCertificates(t, id); !slices.Equal(got, both) {
+		t.Fatal("a reordered list was written")
+	}
+
+	// The next change's entry follows the rollover's: the reordered read
+	// wrote none.
+	s.idp.ServeMetadata(nil)
+	s.idp.RotateKeys(false)
+	if n := s.refreshAt(base.Add(72*time.Hour + 3*time.Second)); n != 1 {
+		t.Fatalf("the last pass changed %d logins, want 1", n)
+	}
+	a.waitForCount(t, auditlog.ActLoginSetting, 2)
+	got := metadataEntries(a.entries(t))
+	if len(got) != 2 || got[1].Detail.(auditlog.FieldChanged).Old != got[0].Detail.(auditlog.FieldChanged).New {
+		t.Fatalf("the entries = %+v, want the rollover's and the last change's", got)
+	}
+}
+
+// The log line of a refresh that took new details names the login, the new
+// certificates by their SHA-256 fingerprints and whether the sign-in address
+// changed, and nothing of the document.
+func TestTheRefreshLineNamesWhatChanged(t *testing.T) {
+	t.Parallel()
+	certs := []string{base64.StdEncoding.EncodeToString([]byte("certificate one")),
+		base64.StdEncoding.EncodeToString([]byte("certificate two"))}
+	before := &metadb.SAMLSettings{SSOURL: "https://idp.example/sso", Certificates: certs[:1]}
+	after := &metadb.SAMLSettings{SSOURL: "https://idp.example/sso", Certificates: certs}
+	line := metadataChangeLine("login-1", before, after)
+	fps := fingerprints(t, certs)
+	if !strings.Contains(line, "login-1") || !strings.Contains(line, fps[0]) || !strings.Contains(line, fps[1]) ||
+		strings.Contains(line, "sign-in address") || strings.Contains(line, "idp.example") ||
+		strings.Contains(line, certs[0]) || strings.Contains(line, certs[1]) {
+		t.Fatalf("the line %q", line)
+	}
+	moved := &metadb.SAMLSettings{SSOURL: "https://idp.example/elsewhere", Certificates: certs}
+	line = metadataChangeLine("login-1", before, moved)
+	if !strings.Contains(line, "sign-in address changed") || strings.Contains(line, "idp.example") || !strings.Contains(line, fps[1]) {
+		t.Fatalf("the line %q", line)
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/oauth2"
 
@@ -692,8 +693,9 @@ func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A callback with no cookie, or with one that names no start, is no
-	// guess at a sign-in: the state is 256 random bits, nothing here asks
-	// the provider, and any page can send a browser to this address.
+	// guess at a sign-in: the state is rand.Text, about 130 random bits,
+	// nothing here asks the provider, and any page can send a browser to
+	// this address.
 	raw := loginCookieValue(r)
 	if raw == "" {
 		land(metadb.ErrLoginExpired)
@@ -778,6 +780,7 @@ func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	idn, result := prov.Finish(ctx, companylogin.Start{State: raw, Nonce: st.Nonce, PKCEVerifier: st.PKCEVerifier,
 		RedirectURL: redirect, Tenants: tenants}, vals)
+	idn = displayed(idn)
 	switch result {
 	case companylogin.ResultOK:
 	case companylogin.ResultDenied:
@@ -830,6 +833,28 @@ func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 	if err := h.finishSignIn(w, r, st, p, idn, now); err != nil {
 		land(err)
 	}
+}
+
+// displayValueMax bounds the email and the display name a provider names a
+// person by, in bytes.
+const displayValueMax = 256
+
+// displayed answers idn with its email and its display name each emptied
+// when it is longer than displayValueMax bytes, not UTF-8 or holds a
+// control character (hasControl): they are only shown to people and stored
+// for that, so a value no one can read is no value, and a missing name falls
+// back as each kind's sign-in already makes it. The subject and the tenant
+// are the kind's to judge. Every kind's proved person passes through here
+// before a sign-in, a connect or a test reads it.
+func displayed(idn companylogin.Identity) companylogin.Identity {
+	readable := func(v string) string {
+		if len(v) > displayValueMax || !utf8.ValidString(v) || hasControl(v) {
+			return ""
+		}
+		return v
+	}
+	idn.Email, idn.DisplayName = readable(idn.Email), readable(idn.DisplayName)
+	return idn
 }
 
 // memberNow asks the directory of the login p about idn now, for what (a

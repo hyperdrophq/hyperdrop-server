@@ -4,10 +4,15 @@ import (
 	"bytes"
 	"compress/flate"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/xml"
 	"io"
+	"math/big"
 	"net/url"
 	"regexp"
 	"strings"
@@ -598,5 +603,64 @@ func TestNewRefuses(t *testing.T) {
 	}
 	if _, err := New(Config{IdP: idp, EmailAttribute: strings.Repeat("a", AttributeNameMax)}); err != nil {
 		t.Fatalf("an attribute name of AttributeNameMax bytes: %v", err)
+	}
+}
+
+// A listed certificate past its NotAfter beside a valid one, in either
+// order, leaves the valid one to verify: a provider whose metadata still
+// lists the certificate it rolled over from signs people in.
+func TestAnExpiredCertificateBesideAValidOneSignsIn(t *testing.T) {
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpl := &x509.Certificate{SerialNumber: big.NewInt(3), Subject: pkix.Name{CommonName: "idp.example.com"},
+		NotBefore: time.Date(2019, 1, 1, 0, 0, 0, 0, time.UTC), NotAfter: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)}
+	expired, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &k.PublicKey, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, shape := range []string{"certificate", "none"} {
+		for _, first := range []bool{true, false} {
+			name := "KeyInfo " + shape + ", the expired one listed last"
+			if first {
+				name = "KeyInfo " + shape + ", the expired one listed first"
+			}
+			t.Run(name, func(t *testing.T) {
+				f := samltest.New(t)
+				f.KeyInfo(shape)
+				p := newProvider(t, f, func(c *Config) {
+					if first {
+						c.IdP.Certificates = append([][]byte{expired}, c.IdP.Certificates...)
+					} else {
+						c.IdP.Certificates = append(c.IdP.Certificates, expired)
+					}
+				})
+				if len(p.certs) != 2 {
+					t.Fatalf("%d certificates listed, want 2", len(p.certs))
+				}
+				if idn, res := signIn(t, p, f, newStart()); res != login.ResultOK || idn.Subject != "u-1" {
+					t.Fatalf("result %v %+v, want the person signed in", res, idn)
+				}
+			})
+		}
+	}
+}
+
+// The sign-in address New takes is the one ParseMetadata takes: at most
+// SignInAddressMax bytes.
+func TestNewBoundsTheSignInAddress(t *testing.T) {
+	f := samltest.New(t)
+	at := func(n int) string {
+		return "https://idp.example.com/sso?" + strings.Repeat("a", n-len("https://idp.example.com/sso?"))
+	}
+	newProvider(t, f, func(c *Config) { c.IdP.SSOURL = at(2048) })
+	idp, err := ParseMetadata(f.Metadata())
+	if err != nil {
+		t.Fatal(err)
+	}
+	idp.SSOURL = at(2049)
+	if _, err := New(Config{IdP: idp}); err == nil {
+		t.Fatal("a sign-in address of 2049 bytes was taken")
 	}
 }

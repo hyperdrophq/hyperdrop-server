@@ -17,7 +17,8 @@ func externalIDPending() PendingCredentials {
 }
 
 // setTokenUnchecked stores a SCIM token for the login id without
-// SetSCIMToken's check, for a state only an older release could leave.
+// SetSCIMToken's check: a token beside waiting details whose SCIM match
+// differs from the live one, which SetSCIMToken itself refuses.
 func setTokenUnchecked(t *testing.T, db *DB, id string) {
 	t.Helper()
 	if _, err := db.w.Exec(`UPDATE login_providers SET scim_token_hash = 'hash-x', scim_token_at = 1 WHERE id = ?`, id); err != nil {

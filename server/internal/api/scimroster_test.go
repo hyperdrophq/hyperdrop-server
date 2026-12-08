@@ -23,7 +23,7 @@ import (
 // place of the provider's API, and the background loops leave them alone.
 
 // scimKinds are the kinds whose login takes a SCIM directory.
-var scimKinds = []string{"microsoft", "okta", "oidc", "authentik"}
+var scimKinds = []string{"microsoft", "okta", "oidc", "authentik", "saml"}
 
 // pushedFlow is a live login of one of scimKinds holding a SCIM token, its
 // directory connecting, with the registry counting the reads of its pushed
@@ -612,4 +612,49 @@ func TestTheSCIMRosterAnswersFromTheRows(t *testing.T) {
 	if _, ok := any(s).(companylogin.Directory); ok {
 		t.Fatal("the pushed roster reads a whole directory: the daily sync would ask it")
 	}
+}
+
+// A SAML login whose details tie pushed people by their userName asks the
+// pushed directory by it: the person pushed with the NameID as userName
+// signs in, and a bound person whose row has the NameID only as its
+// externalId is one the directory never assigned.
+func TestASAMLLoginMatchedByUserNameAsksByIt(t *testing.T) {
+	t.Parallel()
+	eachKindIn(t, []string{"saml"}, func(t *testing.T, k kindFlow) {
+		sk := k.(*samlKindFlow)
+		k.live(t, false)
+		f := k.routes().f
+		id := k.loginID()
+		sk.save(t, id, withFields(sk.fields(), map[string]any{"scimMatch": "userName"}))
+		pc, err := f.db.PendingCredentials(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.db.AdoptPendingCredentials(id, metadb.Adoption{Proven: pc, RedirectURL: mustRedirect(t, f, id)}, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		reads := &atomic.Int64{}
+		f.hd.logins.scimRead = func() { reads.Add(1) }
+		if err := f.db.SetSCIMToken(id, scimTokenHash(newSCIMToken(t)), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		p := &pushedFlow{k: k, f: f, id: id, reads: reads}
+		p.push(t, "U0ANNA", "ext-anna", true)
+		p.push(t, "dan", "U0DAN", true)
+		p.state(t, metadb.DirectoryActive)
+		bindTo(t, f, id, "alice", "U0ANNA")
+		if _, _, err := f.db.CreateUser("dan", "dan-password-1", metadb.RoleUser, metadb.Settings{}); err != nil {
+			t.Fatal(err)
+		}
+		bindTo(t, f, id, "dan", "U0DAN")
+
+		k.person("U0ANNA", "anna@example.test", "Anna")
+		landsOn(t, k.signIn(t, false).rec, "/app/")
+		if reads.Load() == 0 {
+			t.Fatal("the sign-in read no pushed row")
+		}
+		// No row is tied to U0DAN by its userName: never assigned.
+		k.person("U0DAN", "dan@example.test", "Dan")
+		landsOn(t, k.signIn(t, false).rec, "/app/sign-in?login=no-access&reason=not-picked")
+	})
 }

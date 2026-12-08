@@ -33,6 +33,9 @@ const (
 	// relayStateMax bounds the posted state, in bytes: a start's state is
 	// rand.Text, 26 characters.
 	relayStateMax = 80
+	// answerKept is how long an answer is kept after its post: the
+	// hand-over to the callback is one redirect.
+	answerKept = 60 * time.Second
 	// The shares of postedAnswersMax the answers kept for the starts one
 	// address made may take: an address key (an IPv6 address by its /64),
 	// an IPv6 /48 across its /64s, and an IPv6 /32 across its /48s.
@@ -80,10 +83,13 @@ var (
 )
 
 // answerBook holds the answers posted to the ACS, in memory only, each under
-// a hash of its start's raw state (loginStartKey) until the start expires:
-// at most max bytes of them at once, and of those at most each key's share
-// (answerShares) for the starts one address made, whoever posts the
-// answers. One start keeps one answer: the first posted wins.
+// a hash of its start's raw state (loginStartKey) for answerKept after its
+// post, or until its start expires when that comes first: at most max bytes
+// of them at once, and of those at most each key's share (answerShares) for
+// the starts one address made, whoever posts the answers. One start takes
+// one post ever: the first posted wins, and when its answer leaves unused (its
+// time past) a mark of it, holding no bytes and charged nothing, stays until
+// the start expires, so no later post for that start is kept.
 type answerBook struct {
 	mu      sync.Mutex
 	m       map[string]keptAnswer
@@ -93,12 +99,13 @@ type answerBook struct {
 	charged map[string]int64 // bytes kept by charge key (answerShares.of)
 }
 
-// keptAnswer is one posted answer, when its start expires and where the
-// start was made from.
+// keptAnswer is one posted answer (nil for a mark), when it leaves, when
+// its start expires and where the start was made from.
 type keptAnswer struct {
-	answer []byte
-	until  time.Time
-	by     signInAddr
+	answer  []byte
+	until   time.Time
+	expires time.Time
+	by      signInAddr
 }
 
 // newAnswerBook answers an empty book holding at most max bytes of answers,
@@ -107,19 +114,16 @@ func newAnswerBook(max int64, shares answerShares) *answerBook {
 	return &answerBook{m: map[string]keptAnswer{}, max: max, shares: shares, charged: map[string]int64{}}
 }
 
-// keep keeps answer for the start of state raw, made from by, until until,
-// after dropping every answer whose start has expired at now. A start that
-// keeps one already is errAnswerKept; an answer past the book's max, or
-// past the share of any key of by, is errAnswersFull. Neither changes what
-// is kept.
-func (b *answerBook) keep(raw string, answer []byte, by signInAddr, until, now time.Time) error {
+// keep keeps answer for the start of state raw, made from by and expiring
+// at expires, until answerKept after now or expires, whichever comes
+// first, after sweeping the book at now (sweep). A start that holds an
+// answer or a mark already is errAnswerKept; an answer past the book's max,
+// or past the share of any key of by, is errAnswersFull. Neither changes
+// what is kept.
+func (b *answerBook) keep(raw string, answer []byte, by signInAddr, expires, now time.Time) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	for k, a := range b.m {
-		if !now.Before(a.until) {
-			b.remove(k)
-		}
-	}
+	b.sweep(now)
 	k := loginStartKey(raw)
 	if _, ok := b.m[k]; ok {
 		return errAnswerKept
@@ -134,7 +138,11 @@ func (b *answerBook) keep(raw string, answer []byte, by signInAddr, until, now t
 			return errAnswersFull
 		}
 	}
-	b.m[k] = keptAnswer{answer: answer, until: until, by: by}
+	until := now.Add(answerKept)
+	if expires.Before(until) {
+		until = expires
+	}
+	b.m[k] = keptAnswer{answer: answer, until: until, expires: expires, by: by}
 	b.total += n
 	for _, c := range charges {
 		b.charged[c.key] += n
@@ -142,8 +150,23 @@ func (b *answerBook) keep(raw string, answer []byte, by signInAddr, until, now t
 	return nil
 }
 
+// sweep forgets every entry whose start has expired at now and turns every
+// answer whose time is past at now into a mark. Runs under b.mu.
+func (b *answerBook) sweep(now time.Time) {
+	for k, a := range b.m {
+		switch {
+		case !now.Before(a.expires):
+			b.remove(k)
+		case a.answer != nil && !now.Before(a.until):
+			b.refund(a)
+			a.answer = nil
+			b.m[k] = a
+		}
+	}
+}
+
 // take removes the answer kept for the start of state raw and answers it,
-// ok false when none is kept or its start has expired at now.
+// ok false when none is kept, only a mark is, or its time is past at now.
 func (b *answerBook) take(raw string, now time.Time) ([]byte, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -153,35 +176,44 @@ func (b *answerBook) take(raw string, now time.Time) ([]byte, bool) {
 		return nil, false
 	}
 	b.remove(k)
-	if !now.Before(a.until) {
+	if a.answer == nil || !now.Before(a.until) {
 		return nil, false
 	}
 	return a.answer, true
 }
 
-// drop removes the answer kept for the start of state raw, if any.
+// drop removes the answer or mark kept for the start of state raw, if any.
 func (b *answerBook) drop(raw string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.remove(loginStartKey(raw))
 }
 
-// remove removes the answer under k, if any, and its bytes from the total
-// and from each key it was charged to, forgetting a key charged nothing.
+// remove removes the entry under k, if any, giving its bytes back (refund).
 // Runs under b.mu.
 func (b *answerBook) remove(k string) {
 	a, ok := b.m[k]
 	if !ok {
 		return
 	}
+	b.refund(a)
+	delete(b.m, k)
+}
+
+// refund takes the bytes of a's answer off the total and off each key they
+// were charged to, forgetting a key charged nothing. A mark has none. Runs
+// under b.mu.
+func (b *answerBook) refund(a keptAnswer) {
 	n := int64(len(a.answer))
+	if n == 0 {
+		return
+	}
 	b.total -= n
 	for _, c := range b.shares.of(a.by) {
 		if b.charged[c.key] -= n; b.charged[c.key] <= 0 {
 			delete(b.charged, c.key)
 		}
 	}
-	delete(b.m, k)
 }
 
 // parsePostedForm reads a provider's form body (application/x-www-form-
@@ -227,19 +259,23 @@ func parsePostedForm(body []byte, answerField, stateField string) (answer, state
 // answers by HTTP-POST (postBinding) posts its answer and the start's state.
 // In order: the request must be a page being opened (aNavigation) and not
 // one this server's own pages make (fromTheProvider; 400); the caller's
-// address must not be held back on the callback lockout; the body must be a
-// form of at most postedFormMax bytes (application/x-www-form-urlencoded)
-// holding the kind's two fields (parsePostedForm); its state must name a
-// live start (metadb.LiveLoginStart: not parked, not expired) of this
-// route's login; and no answer may be kept for that start yet. Then the
-// answer is kept until the start expires and the browser is sent with a 303
-// to the login's callback with the state, which takes the start and the
-// answer together. Every refusal after the first two lands on the sign-in
-// page with login-expired, sets no cookie and counts no guess: the state is
-// 256 random bits, and a provider's own sign-in from its portal (which names
-// no start) must not lock an address out. An answer past the book's room,
-// or past the share of the address that made its start, is 503 with
-// Retry-After. The ACS reads no cookie and writes no audit entry.
+// address must not be held back on the callback lockout; the route's id must
+// name a login whose kind answers by HTTP-POST, before any of the body is
+// read; the body must be a form of at most postedFormMax bytes
+// (application/x-www-form-urlencoded) holding the kind's two fields
+// (parsePostedForm); its state must name a live start
+// (metadb.LiveLoginStart: not parked, not expired) of this route's login;
+// and the start must have taken no post yet. Then the answer is kept for
+// the hand-over (answerBook: answerKept, or until the start expires) and
+// the browser is sent with a 303 to the login's callback with the state,
+// which takes the start and the answer together. Every refusal after the
+// first two lands on the sign-in page with login-expired, sets no cookie
+// and counts no guess: the state is rand.Text, about 130 random bits, and a
+// provider's own sign-in from its portal (which names no start) must not
+// lock an address out. An answer past the book's room, or past the share
+// of the address that made its start, lands on the sign-in page with
+// error, which the page words as a try again. The ACS reads no cookie and
+// writes no audit entry.
 func (h *handler) loginACS(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !aNavigation(w, r) {
@@ -255,23 +291,22 @@ func (h *handler) loginACS(w http.ResponseWriter, r *http.Request) {
 		land()
 		return
 	}
-	if media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || media != "application/x-www-form-urlencoded" {
-		land()
-		return
-	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, postedFormMax))
-	if err != nil {
-		land()
-		return
-	}
-	id := r.PathValue("id")
-	p, err := h.db.LoginProvider(id)
+	p, err := h.db.LoginProvider(r.PathValue("id"))
 	if err != nil {
 		land()
 		return
 	}
 	k, ok := kindOf(p.Kind)
 	if !ok || k.postBinding == nil {
+		land()
+		return
+	}
+	if media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || media != "application/x-www-form-urlencoded" {
+		land()
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, postedFormMax))
+	if err != nil {
 		land()
 		return
 	}
@@ -291,9 +326,7 @@ func (h *handler) loginACS(w http.ResponseWriter, r *http.Request) {
 	}
 	switch err := h.postedAnswers.keep(state, []byte(answer), by, st.ExpiresAt, now); {
 	case errors.Is(err, errAnswersFull):
-		w.Header().Set("Retry-After", "10")
-		writeRefusal(w, &refusal{status: http.StatusServiceUnavailable,
-			msg: "the server is holding too many sign-ins in flight, try again shortly"})
+		http.Redirect(w, r, webPath(signInPage)+"?login=error", http.StatusSeeOther)
 		return
 	case err != nil:
 		land()

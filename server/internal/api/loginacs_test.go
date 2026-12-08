@@ -5,12 +5,15 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -82,6 +85,21 @@ func acsLands(t *testing.T, what string, rec *httptest.ResponseRecorder) {
 	}
 }
 
+// acsBusy fails unless rec is the ACS's answer to a post the book has no
+// room for: a 303 to the sign-in page with the outcome "error", which the
+// page words as a try again, setting no cookie.
+func acsBusy(t *testing.T, what string, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/app/sign-in?login=error" ||
+		rec.Header().Get("Retry-After") != "" {
+		t.Fatalf("%s: the ACS = %d to %q (Retry-After %q), want 303 to the sign-in page with error (%s)",
+			what, rec.Code, rec.Header().Get("Location"), rec.Header().Get("Retry-After"), rec.Body)
+	}
+	if v := rec.Header().Values("Set-Cookie"); len(v) != 0 {
+		t.Fatalf("%s: the ACS set cookies %v", what, v)
+	}
+}
+
 // toCallback follows the ACS's 303 rec to the callback on f, a navigation
 // from the provider's site carrying the sign-in cookie when cookie is set.
 func toCallback(t *testing.T, f webFixture, rec *httptest.ResponseRecorder, cookie string, edit ...func(*http.Request)) *httptest.ResponseRecorder {
@@ -132,11 +150,31 @@ func samlSignIn(t *testing.T, f webFixture, fake *samltest.Fake, id string, keep
 	return samlSignInRec(t, f, fake, id, keep).Result()
 }
 
-// bookHolds is how many answers b keeps and their bytes.
+// bookHolds is how many answers b keeps and their bytes; a mark is no
+// answer.
 func bookHolds(b *answerBook) (int, int64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return len(b.m), b.total
+	n := 0
+	for _, a := range b.m {
+		if a.answer != nil {
+			n++
+		}
+	}
+	return n, b.total
+}
+
+// bookMarks is how many marks b holds.
+func bookMarks(b *answerBook) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := 0
+	for _, a := range b.m {
+		if a.answer == nil {
+			n++
+		}
+	}
+	return n
 }
 
 // bookEmpty fails unless f's answer book keeps nothing.
@@ -402,11 +440,7 @@ func TestKeptAnswersAreCapped(t *testing.T) {
 	_, second := samlStart(t, s.f, id, false)
 	big := strings.Repeat("A", 200<<10)
 	acsSends(t, postToACS(t, s.f, id, url.Values{"SAMLResponse": {big}, "RelayState": {first}}.Encode()), id, first)
-	rec := postToACS(t, s.f, id, url.Values{"SAMLResponse": {big}, "RelayState": {second}}.Encode())
-	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "10" {
-		t.Fatalf("a post past the cap = %d (Retry-After %q) %s, want 503 with Retry-After 10",
-			rec.Code, rec.Header().Get("Retry-After"), rec.Body)
-	}
+	acsBusy(t, "a post past the cap", postToACS(t, s.f, id, url.Values{"SAMLResponse": {big}, "RelayState": {second}}.Encode()))
 	if n, total := bookHolds(s.f.hd.postedAnswers); n != 1 || total != 200<<10 {
 		t.Fatalf("the book keeps %d answers of %d bytes, want the first alone", n, total)
 	}
@@ -792,11 +826,8 @@ func TestAnAddressKeepsNoMoreThanItsShare(t *testing.T) {
 	for _, state := range states[:4] {
 		acsSends(t, postToACS(t, s.f, id, url.Values{"SAMLResponse": {big}, "RelayState": {state}}.Encode(), from(b)), id, state)
 	}
-	rec := postToACS(t, s.f, id, url.Values{"SAMLResponse": {big}, "RelayState": {states[4]}}.Encode(), from(b))
-	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "10" {
-		t.Fatalf("a post past the address's share = %d (Retry-After %q) %s, want 503 with Retry-After 10",
-			rec.Code, rec.Header().Get("Retry-After"), rec.Body)
-	}
+	acsBusy(t, "a post past the address's share",
+		postToACS(t, s.f, id, url.Values{"SAMLResponse": {big}, "RelayState": {states[4]}}.Encode(), from(b)))
 	if n, total := bookHolds(s.f.hd.postedAnswers); n != 4 || total != 4*int64(len(big)) {
 		t.Fatalf("the book keeps %d answers of %d bytes, want the address's four", n, total)
 	}
@@ -919,4 +950,154 @@ func TestAStartFromBeforeARestartIsChargedApart(t *testing.T) {
 	}
 	landsSignedIn(t, "a start from before a restart", toCallback(t, s.f, acs, cookie))
 	bookEmpty(t, "after the sign-in", s.f)
+}
+
+// An answer is kept for the hand-over to the callback, answerKept, and then
+// leaves its bytes to its address's share; a mark of it stays until its start
+// expires, so a second post for that start keeps nothing. The accounting
+// is exact once the marks go.
+func TestAnAnswerIsKeptForTheHandOver(t *testing.T) {
+	t.Parallel()
+	b := newAnswerBook(1<<20, answerShares{perAddress: 100, perNetwork: 200, perWideNetwork: 400})
+	now := time.Now()
+	expires := now.Add(metadb.LoginStartTTL)
+	by := signInAddrOf("198.51.100.7")
+	if err := b.keep("a", make([]byte, 100), by, expires, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.keep("b", make([]byte, 1), by, expires, now); !errors.Is(err, errAnswersFull) {
+		t.Fatalf("a second answer past the share = %v, want errAnswersFull", err)
+	}
+	if _, ok := b.take("a", now.Add(answerKept)); ok {
+		t.Fatal("an answer was taken answerKept after its post")
+	}
+	if err := b.keep("a", make([]byte, 100), by, expires, now); err != nil {
+		t.Fatal(err)
+	}
+
+	// The sweep at a later keep: a's bytes go back to the address's share,
+	// a's mark stays.
+	later := now.Add(answerKept + time.Second)
+	if err := b.keep("b", make([]byte, 100), by, expires, later); err != nil {
+		t.Fatalf("the address's answer after the hand-over: %v", err)
+	}
+	if n, total := bookHolds(b); n != 1 || total != 100 || bookMarks(b) != 1 {
+		t.Fatalf("after the sweep: %d answers of %d bytes and %d marks, want b's alone and a's mark", n, total, bookMarks(b))
+	}
+	if err := b.keep("a", []byte("again"), signInAddrOf("198.51.100.8"), expires, later); !errors.Is(err, errAnswerKept) {
+		t.Fatalf("a second post after the sweep = %v, want errAnswerKept", err)
+	}
+	b.mu.Lock()
+	other := b.charged["addr|"+signInAddrOf("198.51.100.8").addrKey]
+	b.mu.Unlock()
+	if n, total := bookHolds(b); n != 1 || total != 100 || other != 0 {
+		t.Fatalf("a second post kept something: %d answers of %d bytes, %d charged", n, total, other)
+	}
+	if _, ok := b.take("a", later); ok {
+		t.Fatal("a mark was taken as an answer")
+	}
+
+	// A start that expires within answerKept keeps its answer until then.
+	short := now.Add(10 * time.Second)
+	if err := b.keep("c", make([]byte, 50), signInAddrOf("198.51.100.9"), short, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := b.take("c", short); ok {
+		t.Fatal("an answer was taken at its start's expiry")
+	}
+
+	// Past the starts' expiry every mark goes, and nothing stays charged.
+	gone := expires.Add(time.Second)
+	if err := b.keep("sweeper", []byte("x"), signInAddrOf("192.0.2.9"), gone.Add(time.Minute), gone); err != nil {
+		t.Fatal(err)
+	}
+	b.drop("sweeper")
+	b.mu.Lock()
+	charged, n, total := len(b.charged), len(b.m), b.total
+	b.mu.Unlock()
+	if charged != 0 || n != 0 || total != 0 {
+		t.Fatalf("after the starts expired: %d keys charged, %d entries, %d bytes; want none", charged, n, total)
+	}
+}
+
+// Sixteen addresses filling the book with four answers of 256 KiB each stop
+// another address's answer only for the hand-over: a seventeenth address's
+// answer posted more than answerKept later is kept.
+func TestAFullBookEmptiesAfterTheHandOver(t *testing.T) {
+	t.Parallel()
+	b := newAnswerBook(postedAnswersMax, postedAnswerShares)
+	now := time.Now()
+	expires := now.Add(metadb.LoginStartTTL)
+	answer := make([]byte, postedFormMax-61)
+	for i := range 16 {
+		for j := range 4 {
+			if err := b.keep(fmt.Sprintf("s-%d-%d", i, j), answer, signInAddrOf(fmt.Sprintf("203.0.113.%d", i+1)), expires, now); err != nil {
+				t.Fatalf("address %d, answer %d: %v", i, j, err)
+			}
+		}
+	}
+	seventeenth := signInAddrOf("203.0.113.99")
+	if err := b.keep("t-1", make([]byte, 6000), seventeenth, expires, now.Add(answerKept-time.Second)); !errors.Is(err, errAnswersFull) {
+		t.Fatalf("an answer while the book is full = %v, want errAnswersFull", err)
+	}
+	if err := b.keep("t-2", make([]byte, 6000), seventeenth, expires, now.Add(answerKept+time.Second)); err != nil {
+		t.Fatalf("an answer after the hand-over: %v", err)
+	}
+	if n, total := bookHolds(b); n != 1 || total != 6000 || bookMarks(b) != 64 {
+		t.Fatalf("the book keeps %d answers of %d bytes and %d marks, want the seventeenth's and 64 marks", n, total, bookMarks(b))
+	}
+}
+
+// A person whose browser reaches the callback after answerKept lands on
+// login-expired, and the start's second post keeps nothing.
+func TestACallbackAfterTheHandOverIsExpired(t *testing.T) {
+	t.Parallel()
+	s := newSAMLFixture(t)
+	id := s.liveSAML(t)
+	authURL, cookie := samlStart(t, s.f, id, false)
+	posted := s.idp.Answer(t, authURL)
+	acs := postToACS(t, s.f, id, posted.Encode())
+	acsSends(t, acs, id, cookie)
+	b := s.f.hd.postedAnswers
+	b.mu.Lock()
+	a := b.m[loginStartKey(cookie)]
+	a.until = time.Now().Add(-time.Second)
+	b.m[loginStartKey(cookie)] = a
+	b.mu.Unlock()
+	rec := toCallback(t, s.f, acs, cookie)
+	landsOn(t, rec, "/app/sign-in?login=login-expired")
+	mintsNothing(t, "a callback after the hand-over", rec)
+	bookEmpty(t, "after the callback", s.f)
+	if bookMarks(b) != 0 {
+		t.Fatalf("the callback left %d marks", bookMarks(b))
+	}
+}
+
+// countingBody counts the reads of a request body.
+type countingBody struct {
+	r     io.Reader
+	reads *atomic.Int64
+}
+
+func (c countingBody) Read(p []byte) (int, error) {
+	c.reads.Add(1)
+	return c.r.Read(p)
+}
+
+// A post to the ACS of an id that names no login, or a login whose kind
+// takes no posted answer, is answered without its body being read.
+func TestTheACSReadsNoBodyForNoLogin(t *testing.T) {
+	t.Parallel()
+	s := newSAMLFixture(t)
+	oid := s.adopted(t, "oidc")
+	for what, id := range map[string]string{"an unknown login": "0123456789abcdef", "an oidc login": oid} {
+		reads := &atomic.Int64{}
+		body := url.Values{"SAMLResponse": {"PHg+"}, "RelayState": {"x"}}.Encode()
+		acsLands(t, what, postToACS(t, s.f, id, "", func(r *http.Request) {
+			r.Body = io.NopCloser(countingBody{strings.NewReader(body), reads})
+		}))
+		if n := reads.Load(); n != 0 {
+			t.Fatalf("%s: the body was read %d times", what, n)
+		}
+	}
 }

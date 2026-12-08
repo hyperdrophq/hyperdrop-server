@@ -171,13 +171,12 @@ type setupRequest struct {
 }
 
 // credentials is the paste as a credentials request, carrying no
-// confirmation, workspaces or step-up.
+// confirmation, workspaces, SCIM match or step-up.
 func (s setupRequest) credentials() credentialsRequest {
 	return credentialsRequest{ClientID: s.ClientID, ClientSecret: s.ClientSecret, RosterToken: s.RosterToken,
 		Issuer: s.Issuer, TenantID: s.TenantID, Domains: s.Domains, Label: s.Label,
 		RequiredClaim: s.RequiredClaim, RequiredValue: s.RequiredValue, MetadataURL: s.MetadataURL,
-		MetadataXML: s.MetadataXML, EmailAttribute: s.EmailAttribute, NameAttribute: s.NameAttribute,
-		SCIMMatch: s.SCIMMatch}
+		MetadataXML: s.MetadataXML, EmailAttribute: s.EmailAttribute, NameAttribute: s.NameAttribute}
 }
 
 // startURL is where a browser starts a sign-in through the login id on
@@ -283,7 +282,10 @@ func (h *handler) loginSetupInfo(w http.ResponseWriter, r *http.Request) {
 // (400 invalid, each value at most setupValueMax bytes, a field the kind
 // does not take refused, with the kind's paste message when it has one:
 // pasteSetup.refusal), a refusal counted as a wrong guess on the
-// address's paste-page lockout; nothing is fetched before. For a kind whose
+// address's paste-page lockout; nothing is fetched before. A paste naming a
+// SCIM match (scimMatch, even empty) is refused the same way
+// (samlPasteNoMatch): how pushed people are tied to sign-ins is the
+// administrator's to set. For a kind whose
 // read fetches an address the paste names (pasteSetup.spaced), a link whose
 // read runs now, or failed less than pasteReadSpacing ago, is 429 locked-out
 // with Retry-After, fetching nothing and counting no guess (pasteReadBook).
@@ -327,6 +329,11 @@ func (h *handler) loginSetupSubmit(w http.ResponseWriter, r *http.Request) {
 	var body setupRequest
 	if !decodeJSONBody(w, r, k.bodyOr(16<<10), &body) {
 		att.failed(setupGuessTarget)
+		return
+	}
+	if body.SCIMMatch != nil {
+		att.failed(setupGuessTarget)
+		writeRefusal(w, invalid(samlPasteNoMatch))
 		return
 	}
 	req := body.credentials()

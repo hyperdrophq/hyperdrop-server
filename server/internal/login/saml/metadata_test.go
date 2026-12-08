@@ -379,7 +379,7 @@ func metadataServer(t *testing.T, status int, body []byte) string {
 // The metadata address is read through the login client with the metadata
 // limit: a document of MetadataMaxBody bytes is read and one byte more is
 // not; a server that is down or stalls is unreachable and an answer other
-// than the document is not metadata. The development policy takes http, the
+// than the document is not metadata (ErrNoDocument). The development policy takes http, the
 // address a test server answers on.
 func TestFetchMetadata(t *testing.T) {
 	t.Parallel()
@@ -397,7 +397,8 @@ func TestFetchMetadata(t *testing.T) {
 	if !errors.Is(err, ErrMetadata) || !strings.Contains(err.Error(), "larger than 2 MiB") {
 		t.Fatalf("one byte more: err = %v", err)
 	}
-	if _, err := FetchMetadata(context.Background(), hc, metadataServer(t, 404, []byte("not found"))); !errors.Is(err, ErrMetadata) || !strings.Contains(err.Error(), "404") {
+	if _, err := FetchMetadata(context.Background(), hc, metadataServer(t, 404, []byte("not found"))); !errors.Is(err, ErrMetadata) ||
+		!errors.Is(err, ErrNoDocument) || !strings.Contains(err.Error(), "404") {
 		t.Fatalf("404: err = %v", err)
 	}
 	if _, err := FetchMetadata(context.Background(), hc, metadataServer(t, 503, nil)); !errors.Is(err, login.ErrUnreachable) {
@@ -443,5 +444,64 @@ func TestFetchMetadataRefused(t *testing.T) {
 	}
 	if _, err := FetchMetadata(context.Background(), outbound.New(outbound.Policy{}), "https://idp.example.com/\x7fmetadata"); !errors.Is(err, ErrMetadata) {
 		t.Fatalf("an address that does not parse: err = %v, want ErrMetadata", err)
+	}
+}
+
+// A sign-in address of 2048 bytes is taken and one of 2049 is refused with
+// ErrSignInAddress, quoting nothing.
+func TestTheSignInAddressIsBounded(t *testing.T) {
+	okta := string(sample(t, "okta.xml"))
+	const sso = "https://acme.okta.com/app/acme_hyperdrop_1/exk1a2b3c4d5e6f7g8h9/sso/saml"
+	at := func(n int) string { return sso + "?" + strings.Repeat("a", n-len(sso)-1) }
+	idp, err := ParseMetadata([]byte(strings.ReplaceAll(okta, sso, at(2048))))
+	if err != nil || idp.SSOURL != at(2048) {
+		t.Fatalf("a sign-in address of 2048 bytes: %q, %v", idp.SSOURL, err)
+	}
+	_, err = ParseMetadata([]byte(strings.ReplaceAll(okta, sso, at(2049))))
+	if !errors.Is(err, ErrSignInAddress) || strings.Contains(err.Error(), "aaaa") {
+		t.Fatalf("a sign-in address of 2049 bytes: err = %v, want ErrSignInAddress quoting nothing", err)
+	}
+}
+
+// sizedCertificate answers a certificate of exactly n bytes of DER for a
+// P-256 key, its size made up by an extension of filler. An Ed25519 key
+// signs it, whose signature has one length.
+func sizedCertificate(t *testing.T, n int) []byte {
+	t.Helper()
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, signer, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pad := n / 2
+	for range 4 {
+		tpl := &x509.Certificate{SerialNumber: big.NewInt(5), Subject: pkix.Name{CommonName: "idp.example.com"},
+			NotBefore: time.Now(), NotAfter: time.Now().Add(time.Hour),
+			ExtraExtensions: []pkix.Extension{{Id: []int{1, 3, 6, 1, 4, 1, 99999, 1}, Value: bytes.Repeat([]byte{0x41}, pad)}}}
+		der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &k.PublicKey, signer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(der) == n {
+			return der
+		}
+		pad += n - len(der)
+	}
+	t.Fatalf("no certificate of %d bytes", n)
+	return nil
+}
+
+// A signing certificate of 16 KiB of DER is taken and one byte more is
+// refused with a sentence naming the bound.
+func TestACertificateIsBounded(t *testing.T) {
+	if _, err := ParseMetadata(withCerts(base64.StdEncoding.EncodeToString(sizedCertificate(t, 16<<10)))); err != nil {
+		t.Fatalf("a certificate of 16 KiB: %v", err)
+	}
+	_, err := ParseMetadata(withCerts(base64.StdEncoding.EncodeToString(sizedCertificate(t, 16<<10+1))))
+	if !errors.Is(err, ErrMetadata) || !strings.Contains(err.Error(), "a signing certificate is larger than 16 KiB") {
+		t.Fatalf("a certificate of 16 KiB and a byte: err = %v", err)
 	}
 }

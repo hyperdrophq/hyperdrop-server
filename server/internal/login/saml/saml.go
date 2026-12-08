@@ -25,7 +25,8 @@ const (
 	// Skew is how far the provider's clock may be off: each time condition
 	// of an answer is judged this much more loosely.
 	Skew = 60 * time.Second
-	// SubjectMax is the longest NameID taken, in bytes.
+	// SubjectMax is the longest NameID taken, and the longest email and
+	// display name read from an attribute, in bytes.
 	SubjectMax = 256
 	// ResponseMax is the most bytes an answer decodes to.
 	ResponseMax = 192 << 10
@@ -73,7 +74,7 @@ type Provider struct {
 var _ login.Provider = (*Provider)(nil)
 
 // New answers a provider for c. It refuses an entity id ParseMetadata would
-// refuse, an SSO address that is not an absolute http or https address, no
+// refuse, an SSO address ParseMetadata would refuse (signInAddress), no
 // certificate or more than MaxCertificates, one that is not an X.509
 // certificate with a key ParseMetadata takes, a required attribute without
 // its value or a value without its attribute, and an attribute name longer
@@ -82,10 +83,10 @@ func New(c Config) (*Provider, error) {
 	if err := entityIDValid(c.IdP.EntityID); err != nil {
 		return nil, err
 	}
-	sso, err := url.Parse(c.IdP.SSOURL)
-	if err != nil || (sso.Scheme != "https" && sso.Scheme != "http") || sso.Host == "" ||
-		strings.IndexFunc(c.IdP.SSOURL, unicode.IsControl) >= 0 {
-		return nil, fmt.Errorf("saml: the sign-in address %q is not an http or https address", short(c.IdP.SSOURL))
+	sso, err := signInAddress(c.IdP.SSOURL)
+	if err != nil {
+		return nil, fmt.Errorf("saml: the sign-in address %q is not an http or https address of at most %d bytes",
+			short(c.IdP.SSOURL), SignInAddressMax)
 	}
 	if n := len(c.IdP.Certificates); n == 0 || n > MaxCertificates {
 		return nil, fmt.Errorf("saml: %d signing certificates; 1 to %d are taken", n, MaxCertificates)
