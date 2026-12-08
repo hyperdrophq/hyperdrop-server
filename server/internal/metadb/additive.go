@@ -60,6 +60,9 @@ var additiveColumns = []struct{ table, column, decl string }{
 	{"login_starts", "pending_digest", "TEXT"},
 	{"tokens", "limited", "INTEGER"},
 	{"login_providers", "directory_state", "TEXT"},
+	{"login_providers", "scim_token_hash", "TEXT"},
+	{"login_providers", "scim_token_at", "INTEGER"},
+	{"login_providers", "scim_last_request_at", "INTEGER"},
 }
 
 // retiredObjects are objects the base schema does not hold and no statement
@@ -136,7 +139,7 @@ var additiveObjects = []string{
   default_groups TEXT, enabled INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL,
   verified_at INTEGER, pending_credentials_sealed BLOB, redirect_url TEXT, needs_redirect TEXT, match_done INTEGER,
   setup_link_hash TEXT UNIQUE, setup_link_expires_at INTEGER, unknown_since INTEGER, settings TEXT,
-  directory_state TEXT
+  directory_state TEXT, scim_token_hash TEXT, scim_token_at INTEGER, scim_last_request_at INTEGER
 ) STRICT, WITHOUT ROWID`,
 	`CREATE TABLE IF NOT EXISTS login_provider_tenants (
   provider_id TEXT NOT NULL REFERENCES login_providers ON DELETE CASCADE,
@@ -226,6 +229,29 @@ var additiveObjects = []string{
   PRIMARY KEY (share_id, username, kind)
 ) STRICT, WITHOUT ROWID`,
 	`CREATE INDEX IF NOT EXISTS share_notices_at ON share_notices(at, share_id, username, kind)`,
+	`CREATE TABLE IF NOT EXISTS scim_users (
+  provider_id TEXT NOT NULL REFERENCES login_providers ON DELETE CASCADE,
+  id TEXT NOT NULL, external_id TEXT, user_name TEXT NOT NULL, user_name_fold TEXT NOT NULL,
+  display_name TEXT, given_name TEXT, family_name TEXT, formatted TEXT, email TEXT,
+  active INTEGER NOT NULL, subject TEXT, state TEXT, inactive_since INTEGER,
+  created_at INTEGER NOT NULL, modified_at INTEGER NOT NULL,
+  PRIMARY KEY (provider_id, id), UNIQUE (provider_id, user_name_fold)
+) STRICT, WITHOUT ROWID`,
+	`CREATE INDEX IF NOT EXISTS scim_users_external ON scim_users(provider_id, external_id)`,
+	`CREATE INDEX IF NOT EXISTS scim_users_subject ON scim_users(provider_id, subject)`,
+	`CREATE TABLE IF NOT EXISTS scim_groups (
+  provider_id TEXT NOT NULL REFERENCES login_providers ON DELETE CASCADE,
+  id TEXT NOT NULL, external_id TEXT, display_name TEXT NOT NULL, display_fold TEXT NOT NULL,
+  group_id TEXT REFERENCES groups ON DELETE SET NULL,
+  created_at INTEGER NOT NULL, modified_at INTEGER NOT NULL,
+  PRIMARY KEY (provider_id, id), UNIQUE (provider_id, display_fold)
+) STRICT, WITHOUT ROWID`,
+	`CREATE TABLE IF NOT EXISTS scim_group_members (
+  provider_id TEXT NOT NULL, scim_group_id TEXT NOT NULL, scim_user_id TEXT NOT NULL,
+  PRIMARY KEY (provider_id, scim_group_id, scim_user_id),
+  FOREIGN KEY (provider_id, scim_group_id) REFERENCES scim_groups ON DELETE CASCADE
+) STRICT, WITHOUT ROWID`,
+	`CREATE INDEX IF NOT EXISTS scim_group_members_user ON scim_group_members(provider_id, scim_user_id)`,
 }
 
 // ensureAdditive adds every additive column and object the volume lacks,

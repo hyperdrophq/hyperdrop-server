@@ -54,3 +54,9 @@ func (db *DB) UpdateGrant(shareID, kind, name string, r Rights, by string, now t
 func (db *DB) DropPendingCredentials(id string) error {
 	return db.updateProvider(id, `UPDATE login_providers SET pending_credentials_sealed = NULL WHERE id = ?`, id)
 }
+
+// lowerSCIMBounds sets the most SCIM users and groups one login of db keeps,
+// for a test that reaches the bound without pushing 250,000 rows.
+func (db *DB) lowerSCIMBounds(users, groups int) {
+	db.scimMaxUsers, db.scimMaxGroups = users, groups
+}

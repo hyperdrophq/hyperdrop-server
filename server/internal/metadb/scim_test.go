@@ -1,0 +1,628 @@
+package metadb
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"hyperdrop/server/internal/scim"
+)
+
+// scimNow is the clock the SCIM storage tests pass in.
+var scimNow = time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC)
+
+// scimFixture is a microsoft login, verified and on, its directory connecting
+// (a SCIM token set).
+func scimFixture(t *testing.T, db *DB) LoginProvider {
+	t.Helper()
+	p := createKind(t, db, "microsoft")
+	readyProvider(t, db, p.ID)
+	if err := db.SetSCIMToken(p.ID, "hash-1", scimNow); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func scimTrue() *bool  { v := true; return &v }
+func scimFalse() *bool { v := false; return &v }
+
+func mustSCIMUser(t *testing.T, db *DB, providerID string, in SCIMUserInput, now time.Time) SCIMUser {
+	t.Helper()
+	u, eff, err := db.SCIMCreateUser(providerID, in, now)
+	if err != nil {
+		t.Fatalf("SCIMCreateUser(%+v) = %v", in, err)
+	}
+	if !scimEffectZero(eff) {
+		t.Fatalf("a create while connecting had an effect: %+v", eff)
+	}
+	return u
+}
+
+func updateSCIMUser(t *testing.T, db *DB, providerID, id string, now time.Time, change func(*SCIMUserInput)) SCIMUser {
+	t.Helper()
+	u, eff, err := db.SCIMUpdateUser(providerID, id, func(in *SCIMUserInput) error { change(in); return nil }, now)
+	if err != nil {
+		t.Fatalf("SCIMUpdateUser = %v", err)
+	}
+	if !scimEffectZero(eff) {
+		t.Fatalf("an update while connecting had an effect: %+v", eff)
+	}
+	return u
+}
+
+func scimEffectZero(e SCIMEffect) bool {
+	return e.Made == "" && e.Account == "" && e.Unbound == "" && !e.Ended && !e.Conflict && !e.Returned && len(e.Groups) == 0
+}
+
+func TestTheTokenMovesTheState(t *testing.T) {
+	t.Parallel()
+	db := openTest(t)
+	p := createKind(t, db, "microsoft")
+	if _, _, err := db.SCIMTokenHolder(); !errors.Is(err, ErrNoSCIMToken) {
+		t.Fatalf("holder before any token: %v", err)
+	}
+	if err := db.SetSCIMToken(p.ID, "hash-1", scimNow); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.LoginProvider(p.ID)
+	if err != nil || got.DirectoryState != DirectoryConnecting || got.SCIMTokenAt == nil || !got.SCIMTokenAt.Equal(scimNow) {
+		t.Fatalf("after the token: state %q, token at %v, %v", got.DirectoryState, got.SCIMTokenAt, err)
+	}
+	if id, hash, err := db.SCIMTokenHolder(); err != nil || id != p.ID || hash != "hash-1" {
+		t.Fatalf("holder = %q %q %v", id, hash, err)
+	}
+	if strings.Contains(fmt.Sprintf("%+v", got), "hash-1") {
+		t.Fatalf("the login read carries the token's hash: %+v", got)
+	}
+	if err := db.SetDirectoryState(p.ID, DirectoryActive, scimNow); err != nil {
+		t.Fatal(err)
+	}
+	later := scimNow.Add(time.Hour)
+	if err := db.SetSCIMToken(p.ID, "hash-2", later); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := db.LoginProvider(p.ID); got.DirectoryState != DirectoryActive || !got.SCIMTokenAt.Equal(later) {
+		t.Fatalf("a second token while active: state %q, token at %v", got.DirectoryState, got.SCIMTokenAt)
+	}
+	if _, hash, _ := db.SCIMTokenHolder(); hash != "hash-2" {
+		t.Fatalf("the second token did not replace the first: %q", hash)
+	}
+	if err := db.RevokeSCIMToken(p.ID, later); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := db.LoginProvider(p.ID); got.DirectoryState != "" || got.SCIMTokenAt != nil {
+		t.Fatalf("after the revoke: state %q, token at %v", got.DirectoryState, got.SCIMTokenAt)
+	}
+	if _, _, err := db.SCIMTokenHolder(); !errors.Is(err, ErrNoSCIMToken) {
+		t.Fatalf("holder after the revoke: %v", err)
+	}
+	if err := db.RevokeSCIMToken(p.ID, later); !errors.Is(err, ErrNoSCIMToken) {
+		t.Fatalf("a revoke with no token: %v", err)
+	}
+	if err := db.SetSCIMToken("nope", "h", later); !errors.Is(err, ErrNoSuchProvider) {
+		t.Fatalf("a token for no login: %v", err)
+	}
+}
+
+// The last request is stamped at most once a minute.
+func TestTouchSCIMStampsOnceAMinute(t *testing.T) {
+	t.Parallel()
+	db := openTest(t)
+	p := scimFixture(t, db)
+	if err := db.TouchSCIM(p.ID, scimNow); err != nil {
+		t.Fatal(err)
+	}
+	for _, at := range []time.Time{scimNow.Add(30 * time.Second), scimNow.Add(time.Minute + time.Second)} {
+		if err := db.TouchSCIM(p.ID, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, _ := db.LoginProvider(p.ID)
+	if want := scimNow.Add(time.Minute + time.Second); got.SCIMLastRequestAt == nil || !got.SCIMLastRequestAt.Equal(want) {
+		t.Fatalf("last request = %v, want %v", got.SCIMLastRequestAt, want)
+	}
+	writes := db.writeCount()
+	if err := db.TouchSCIM(p.ID, scimNow.Add(70*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if db.writeCount() != writes {
+		t.Fatal("a touch inside the minute took the write lock")
+	}
+	if err := db.TouchSCIM("nope", scimNow); !errors.Is(err, ErrNoSuchProvider) {
+		t.Fatalf("a touch of no login: %v", err)
+	}
+}
+
+func TestCreateStoresARow(t *testing.T) {
+	t.Parallel()
+	db := openTest(t)
+	p := scimFixture(t, db)
+	u := mustSCIMUser(t, db, p.ID, SCIMUserInput{UserName: "alice@acme.example", ExternalID: "oid-alice",
+		DisplayName: "Alice", GivenName: "Alice", FamilyName: "Liddell", Email: "alice@acme.example"}, scimNow)
+	if !scim.ValidID(u.ID) || !u.Active || u.Subject != "oid-alice" || u.State != SCIMStateOK || !u.CreatedAt.Equal(scimNow) ||
+		!u.ModifiedAt.Equal(scimNow) || u.InactiveSince != nil || u.Username != "" || u.FamilyName != "Liddell" {
+		t.Fatalf("created row = %+v", u)
+	}
+	if got, err := db.SCIMUser(p.ID, u.ID); err != nil || got != u {
+		t.Fatalf("read back %+v, %v; want %+v", got, err, u)
+	}
+	found, total, err := db.SCIMUsers(p.ID, SCIMFilter{Attr: "userName", Value: "ALICE@acme.example"}, 1, 100)
+	if err != nil || total != 1 || len(found) != 1 || found[0].ID != u.ID {
+		t.Fatalf("userName filter = %+v, %d, %v", found, total, err)
+	}
+	if found, total, err := db.SCIMUsers(p.ID, SCIMFilter{Attr: "externalId", Value: "x"}, 1, 100); err != nil || total != 0 || len(found) != 0 {
+		t.Fatalf("externalId filter = %+v, %d, %v", found, total, err)
+	}
+	if found, total, _ := db.SCIMUsers(p.ID, SCIMFilter{Attr: "externalId", Value: "oid-alice"}, 1, 100); total != 1 || found[0].ID != u.ID {
+		t.Fatalf("externalId filter = %+v, %d", found, total)
+	}
+	if found, total, _ := db.SCIMUsers(p.ID, SCIMFilter{Attr: "id", Value: u.ID}, 1, 100); total != 1 || found[0].ID != u.ID {
+		t.Fatalf("id filter = %+v, %d", found, total)
+	}
+	if found, total, _ := db.SCIMUsers(p.ID, SCIMFilter{Attr: "id", Value: "../x"}, 1, 100); total != 0 || len(found) != 0 {
+		t.Fatalf("id filter on a malformed id = %+v, %d", found, total)
+	}
+	if _, err := db.SCIMUser(p.ID, "not-an-id"); !errors.Is(err, ErrNoSuchSCIM) {
+		t.Fatalf("a malformed id: %v", err)
+	}
+	if got, err := db.SCIMBySubject(p.ID, "oid-alice"); err != nil || got.ID != u.ID {
+		t.Fatalf("by subject = %+v, %v", got, err)
+	}
+	if _, err := db.SCIMBySubject(p.ID, "nobody"); !errors.Is(err, ErrNoSuchSCIM) {
+		t.Fatalf("by an unknown subject: %v", err)
+	}
+	for i := 1; i < 250; i++ {
+		mustSCIMUser(t, db, p.ID, SCIMUserInput{UserName: fmt.Sprintf("u%03d@acme.example", i), ExternalID: fmt.Sprintf("oid-%03d", i)}, scimNow)
+	}
+	seen := map[string]bool{}
+	for i, want := range []int{100, 100, 50} {
+		page, total, err := db.SCIMUsers(p.ID, SCIMFilter{}, 1+100*i, 100)
+		if err != nil || total != 250 || len(page) != want {
+			t.Fatalf("page %d = %d rows of %d, %v; want %d of 250", i+1, len(page), total, err, want)
+		}
+		for _, r := range page {
+			if seen[r.ID] {
+				t.Fatalf("page %d repeats %s", i+1, r.ID)
+			}
+			seen[r.ID] = true
+		}
+	}
+	if page, total, _ := db.SCIMUsers(p.ID, SCIMFilter{}, 1, 0); len(page) != 0 || total != 250 {
+		t.Fatalf("count 0 = %d rows of %d", len(page), total)
+	}
+}
+
+func TestNoUsableID(t *testing.T) {
+	t.Parallel()
+	db := openTest(t)
+	p := scimFixture(t, db)
+	u := mustSCIMUser(t, db, p.ID, SCIMUserInput{UserName: "bob@acme.example"}, scimNow)
+	if u.State != SCIMStateNoID || u.Subject != "" {
+		t.Fatalf("no externalId: state %q, subject %q", u.State, u.Subject)
+	}
+	for _, bad := range []string{strings.Repeat("x", 257), "a\nb"} {
+		if v := mustSCIMUser(t, db, p.ID, SCIMUserInput{UserName: "x" + fmt.Sprint(len(bad)) + "@acme.example", ExternalID: bad}, scimNow); v.State != SCIMStateNoID || v.Subject != "" {
+			t.Fatalf("externalId %q: state %q, subject %q", bad, v.State, v.Subject)
+		}
+	}
+	u = updateSCIMUser(t, db, p.ID, u.ID, scimNow.Add(time.Minute), func(in *SCIMUserInput) { in.ExternalID = "oid-bob" })
+	if u.State != SCIMStateOK || u.Subject != "oid-bob" || !u.ModifiedAt.Equal(scimNow.Add(time.Minute)) || !u.CreatedAt.Equal(scimNow) {
+		t.Fatalf("after an externalId arrived: %+v", u)
+	}
+}
+
+func TestATieNeverMoves(t *testing.T) {
+	t.Parallel()
+	db := openTest(t)
+	p := scimFixture(t, db)
+	u := mustSCIMUser(t, db, p.ID, SCIMUserInput{UserName: "cat@acme.example", ExternalID: "oid-1"}, scimNow)
+	u = updateSCIMUser(t, db, p.ID, u.ID, scimNow, func(in *SCIMUserInput) { in.ExternalID = "oid-2" })
+	if u.State != SCIMStateConflict || u.Subject != "oid-1" || u.ExternalID != "oid-2" {
+		t.Fatalf("another externalId: state %q, subject %q, externalId %q", u.State, u.Subject, u.ExternalID)
+	}
+	u = updateSCIMUser(t, db, p.ID, u.ID, scimNow, func(in *SCIMUserInput) { in.DisplayName = "Cat" })
+	if u.State != SCIMStateConflict {
+		t.Fatalf("an unrelated change cleared the conflict: %+v", u)
+	}
+	u = updateSCIMUser(t, db, p.ID, u.ID, scimNow, func(in *SCIMUserInput) { in.ExternalID = "oid-1" })
+	if u.State != SCIMStateOK || u.Subject != "oid-1" || u.ExternalID != "oid-1" {
+		t.Fatalf("back to the first value: %+v", u)
+	}
+	refused := errors.New("refused")
+	if _, _, err := db.SCIMUpdateUser(p.ID, u.ID, func(in *SCIMUserInput) error { in.ExternalID = "oid-3"; return refused },
+		scimNow.Add(time.Hour)); !errors.Is(err, refused) {
+		t.Fatalf("a change's error = %v", err)
+	}
+	if got, _ := db.SCIMUser(p.ID, u.ID); got != u {
+		t.Fatalf("a refused change wrote: %+v", got)
+	}
+}
+
+// An attribute a request leaves out keeps its stored value. Okta's PUT
+// carries no externalId and no displayName: a change that copies such a body
+// whole leaves both empty, and neither reads as a change of the match
+// attribute.
+func TestAnAbsentAttributeKeepsItsValue(t *testing.T) {
+	t.Parallel()
+	db := openTest(t)
+	p := scimFixture(t, db)
+	u := mustSCIMUser(t, db, p.ID, SCIMUserInput{UserName: "dan@acme.example", ExternalID: "oid-dan", DisplayName: "Dan"}, scimNow)
+	okta := SCIMUserInput{UserName: "dan@acme.example", GivenName: "Dan", FamilyName: "Doe", Email: "dan@acme.example", Active: scimTrue()}
+	got := updateSCIMUser(t, db, p.ID, u.ID, scimNow, func(in *SCIMUserInput) { *in = okta })
+	if got.ExternalID != "oid-dan" || got.DisplayName != "Dan" || got.Subject != "oid-dan" || got.State != SCIMStateOK ||
+		got.GivenName != "Dan" || got.FamilyName != "Doe" || got.Email != "dan@acme.example" || !got.Active {
+		t.Fatalf("after a PUT without externalId and displayName: %+v", got)
+	}
+	got = updateSCIMUser(t, db, p.ID, u.ID, scimNow, func(in *SCIMUserInput) { in.Active = nil })
+	if !got.Active {
+		t.Fatal("an update leaving active out deactivated the row")
+	}
+	if found, total, _ := db.SCIMUsers(p.ID, SCIMFilter{Attr: "externalId", Value: "oid-dan"}, 1, 10); total != 1 || found[0].ID != u.ID {
+		t.Fatalf("the provider's next query by externalId finds %d", total)
+	}
+}
+
+func TestUserNameModeReactivation(t *testing.T) {
+	t.Parallel()
+	db := openTest(t)
+	p := scimFixture(t, db)
+	execRaw(t, db, `UPDATE login_providers SET settings = '{"scimMatch":"userName"}' WHERE id = ?`, p.ID)
+	t0 := scimNow
+	for _, c := range []struct {
+		name  string
+		after time.Duration
+		want  string
+	}{{"eve", 31 * 24 * time.Hour, SCIMStateConflict}, {"fay", 29 * 24 * time.Hour, SCIMStateOK}} {
+		u := mustSCIMUser(t, db, p.ID, SCIMUserInput{UserName: c.name + "@acme.example", ExternalID: "oid-" + c.name}, t0)
+		if u.Subject != c.name+"@acme.example" || u.State != SCIMStateOK {
+			t.Fatalf("%s: a userName login's row: %+v", c.name, u)
+		}
+		u = updateSCIMUser(t, db, p.ID, u.ID, t0, func(in *SCIMUserInput) { in.Active = scimFalse() })
+		if u.Active || u.InactiveSince == nil || !u.InactiveSince.Equal(t0) {
+			t.Fatalf("%s: deactivated row: %+v", c.name, u)
+		}
+		u = updateSCIMUser(t, db, p.ID, u.ID, t0.Add(c.after), func(in *SCIMUserInput) { in.Active = scimTrue() })
+		if u.State != c.want || !u.Active || u.InactiveSince != nil || u.Subject != c.name+"@acme.example" {
+			t.Fatalf("%s: active again after %v: %+v; want state %q", c.name, c.after, u, c.want)
+		}
+		u = updateSCIMUser(t, db, p.ID, u.ID, t0.Add(c.after), func(in *SCIMUserInput) { in.DisplayName = "x" })
+		if u.State != c.want {
+			t.Fatalf("%s: a push carrying the subject's value cleared the state to %q", c.name, u.State)
+		}
+	}
+}
+
+func TestUniqueness(t *testing.T) {
+	t.Parallel()
+	db := openTest(t)
+	p := scimFixture(t, db)
+	first := mustSCIMUser(t, db, p.ID, SCIMUserInput{UserName: "gus@acme.example", ExternalID: "oid-gus"}, scimNow)
+	for _, in := range []SCIMUserInput{
+		{UserName: "GUS@Acme.Example", ExternalID: "oid-other"},
+		{UserName: "someone@acme.example", ExternalID: "oid-gus"},
+	} {
+		if _, _, err := db.SCIMCreateUser(p.ID, in, scimNow); !errors.Is(err, ErrSCIMUniqueness) {
+			t.Fatalf("create %+v = %v; want ErrSCIMUniqueness", in, err)
+		}
+	}
+	if _, total, _ := db.SCIMUsers(p.ID, SCIMFilter{}, 1, 10); total != 1 {
+		t.Fatalf("a refused create wrote: %d rows", total)
+	}
+	second := mustSCIMUser(t, db, p.ID, SCIMUserInput{UserName: "hal@acme.example", ExternalID: "oid-hal"}, scimNow)
+	for _, change := range []func(*SCIMUserInput){
+		func(in *SCIMUserInput) { in.UserName = "Gus@acme.example" },
+		func(in *SCIMUserInput) { in.ExternalID = "oid-gus" },
+	} {
+		_, _, err := db.SCIMUpdateUser(p.ID, second.ID, func(in *SCIMUserInput) error { change(in); return nil }, scimNow)
+		if !errors.Is(err, ErrSCIMUniqueness) {
+			t.Fatalf("update = %v; want ErrSCIMUniqueness", err)
+		}
+	}
+	if got, _ := db.SCIMUser(p.ID, second.ID); got != second {
+		t.Fatalf("a refused update wrote: %+v", got)
+	}
+	// The row's own values are no collision.
+	updateSCIMUser(t, db, p.ID, first.ID, scimNow, func(in *SCIMUserInput) { in.UserName = "GUS@acme.example" })
+	// Another login keeps rows of its own.
+	execRaw(t, db, `INSERT INTO login_providers(id, kind, label, issuer, default_quota_bytes, created_at)
+		VALUES('other', 'okta', '', '', 0, 1)`)
+	if _, _, err := db.SCIMCreateUser("other", SCIMUserInput{UserName: "gus@acme.example", ExternalID: "oid-gus"}, scimNow); err != nil {
+		t.Fatalf("the same person at another login: %v", err)
+	}
+	if _, err := db.SCIMUser("other", first.ID); !errors.Is(err, ErrNoSuchSCIM) {
+		t.Fatalf("another login reads this login's row: %v", err)
+	}
+	if _, _, err := db.SCIMCreateUser("nope", SCIMUserInput{UserName: "x"}, scimNow); !errors.Is(err, ErrNoSuchProvider) {
+		t.Fatalf("a create at no login: %v", err)
+	}
+}
+
+func TestBounds(t *testing.T) {
+	t.Parallel()
+	db := openTest(t)
+	p := scimFixture(t, db)
+	db.lowerSCIMBounds(3, 2)
+	for i := range 3 {
+		mustSCIMUser(t, db, p.ID, SCIMUserInput{UserName: fmt.Sprintf("u%d", i)}, scimNow)
+	}
+	if _, _, err := db.SCIMCreateUser(p.ID, SCIMUserInput{UserName: "u3"}, scimNow); !errors.Is(err, ErrSCIMFull) {
+		t.Fatalf("the fourth create = %v; want ErrSCIMFull", err)
+	}
+	big := make([]string, scim.MaxMembers+1)
+	if _, _, err := db.SCIMCreateGroup(p.ID, SCIMGroupInput{DisplayName: "huge", Members: big}, scimNow); !errors.Is(err, ErrSCIMFull) {
+		t.Fatalf("a group over scim.MaxMembers = %v; want ErrSCIMFull", err)
+	}
+	for i := range 2 {
+		if _, _, err := db.SCIMCreateGroup(p.ID, SCIMGroupInput{DisplayName: fmt.Sprintf("g%d", i)}, scimNow); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := db.SCIMCreateGroup(p.ID, SCIMGroupInput{DisplayName: "g2"}, scimNow); !errors.Is(err, ErrSCIMFull) {
+		t.Fatalf("the third group = %v; want ErrSCIMFull", err)
+	}
+	if other := openTest(t); other.scimMaxUsers != SCIMMaxUsers || other.scimMaxGroups != SCIMMaxGroups {
+		t.Fatalf("a new database's bounds = %d, %d", other.scimMaxUsers, other.scimMaxGroups)
+	}
+}
+
+func TestAnAdoptionKeepsTheMatch(t *testing.T) {
+	t.Parallel()
+	db := openTest(t)
+	p := createKind(t, db, "microsoft")
+	adopt := func(match string) {
+		t.Helper()
+		pc := oidcPending()
+		pc.Settings = ProviderSettings{SCIMMatch: match}
+		if err := db.SavePendingCredentials(p.ID, pc); err != nil {
+			t.Fatal(err)
+		}
+		proven, err := db.PendingCredentials(p.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.AdoptPendingCredentials(p.ID, Adoption{Proven: proven}, scimNow); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.SetSCIMToken(p.ID, "h", scimNow); err != nil {
+		t.Fatal(err)
+	}
+	adopt(SCIMMatchUserName)
+	if got, _ := db.LoginProvider(p.ID); got.Settings.SCIMMatch != SCIMMatchUserName {
+		t.Fatalf("adopted match = %q", got.Settings.SCIMMatch)
+	}
+	u := mustSCIMUser(t, db, p.ID, SCIMUserInput{UserName: "ida@acme.example", ExternalID: "oid-ida"}, scimNow)
+	if u.Subject != "ida@acme.example" {
+		t.Fatalf("subject under the userName match = %q", u.Subject)
+	}
+	adopt(SCIMMatchUserName)
+	if got, _ := db.LoginProvider(p.ID); got.Settings.SCIMMatch != SCIMMatchUserName {
+		t.Fatalf("a second adoption reset the match to %q", got.Settings.SCIMMatch)
+	}
+	adopt("")
+	if got, _ := db.LoginProvider(p.ID); got.Settings.SCIMMatch != "" {
+		t.Fatalf("a microsoft slot's match = %q", got.Settings.SCIMMatch)
+	}
+	if v := mustSCIMUser(t, db, p.ID, SCIMUserInput{UserName: "jo@acme.example", ExternalID: "oid-jo"}, scimNow); v.Subject != "oid-jo" {
+		t.Fatalf("subject under the externalId match = %q", v.Subject)
+	}
+}
+
+func TestGroupsRows(t *testing.T) {
+	t.Parallel()
+	db := openTest(t)
+	p := scimFixture(t, db)
+	u1 := mustSCIMUser(t, db, p.ID, SCIMUserInput{UserName: "u1", ExternalID: "o1"}, scimNow)
+	u2 := mustSCIMUser(t, db, p.ID, SCIMUserInput{UserName: "u2", ExternalID: "o2"}, scimNow)
+	u3 := mustSCIMUser(t, db, p.ID, SCIMUserInput{UserName: "u3", ExternalID: "o3"}, scimNow)
+	nobody := "6f1c2d3e-4b5a-4c6d-8e7f-0123456789ab"
+	sorted := func(ids ...string) []string { s := slices.Clone(ids); slices.Sort(s); return s }
+	g, eff, err := db.SCIMCreateGroup(p.ID, SCIMGroupInput{DisplayName: "Sales", ExternalID: "gx", Members: []string{u1.ID, u2.ID, "nonsense", nobody, u1.ID}}, scimNow)
+	if err != nil || !scimEffectZero(eff) {
+		t.Fatalf("create = %+v, %+v, %v", g, eff, err)
+	}
+	if !scim.ValidID(g.ID) || g.GroupID != "" || !g.CreatedAt.Equal(scimNow) || !slices.Equal(g.Members, sorted(u1.ID, u2.ID)) {
+		t.Fatalf("created group = %+v", g)
+	}
+	if got, err := db.SCIMGroup(p.ID, g.ID, true); err != nil || !slices.Equal(got.Members, sorted(u1.ID, u2.ID)) || got.DisplayName != "Sales" {
+		t.Fatalf("read back %+v, %v", got, err)
+	}
+	if got, _ := db.SCIMGroup(p.ID, g.ID, false); got.Members != nil {
+		t.Fatalf("a read without members lists %v", got.Members)
+	}
+	g, eff, err = db.SCIMUpdateGroup(p.ID, g.ID, func(in *SCIMGroupInput) error {
+		if !slices.Equal(in.Members, sorted(u1.ID, u2.ID)) {
+			return fmt.Errorf("change saw members %v", in.Members)
+		}
+		in.Members = []string{u1.ID, u3.ID}
+		return nil
+	}, scimNow.Add(time.Minute))
+	if err != nil || !scimEffectZero(eff) || !slices.Equal(g.Members, sorted(u1.ID, u3.ID)) || !g.ModifiedAt.Equal(scimNow.Add(time.Minute)) {
+		t.Fatalf("update = %+v, %+v, %v", g, eff, err)
+	}
+	if eff, err := db.SCIMDeleteUser(p.ID, u1.ID, scimNow); err != nil || !scimEffectZero(eff) {
+		t.Fatalf("delete = %+v, %v", eff, err)
+	}
+	if _, err := db.SCIMUser(p.ID, u1.ID); !errors.Is(err, ErrNoSuchSCIM) {
+		t.Fatalf("the deleted row reads: %v", err)
+	}
+	if _, err := db.SCIMDeleteUser(p.ID, u1.ID, scimNow); !errors.Is(err, ErrNoSuchSCIM) {
+		t.Fatalf("a second delete: %v", err)
+	}
+	if got, _ := db.SCIMGroup(p.ID, g.ID, true); !slices.Equal(got.Members, []string{u3.ID}) {
+		t.Fatalf("after the delete the group lists %v", got.Members)
+	}
+	if _, _, err := db.SCIMCreateGroup(p.ID, SCIMGroupInput{DisplayName: "SALES"}, scimNow); !errors.Is(err, ErrSCIMUniqueness) {
+		t.Fatalf("a duplicate displayName = %v", err)
+	}
+	other, _, err := db.SCIMCreateGroup(p.ID, SCIMGroupInput{DisplayName: "Support"}, scimNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := db.SCIMUpdateGroup(p.ID, other.ID, func(in *SCIMGroupInput) error { in.DisplayName = "sales"; return nil }, scimNow); !errors.Is(err, ErrSCIMUniqueness) {
+		t.Fatalf("a rename onto a taken displayName = %v", err)
+	}
+	found, total, err := db.SCIMGroups(p.ID, SCIMFilter{Attr: "displayName", Value: "sAlEs"}, 1, 10, false)
+	if err != nil || total != 1 || found[0].ID != g.ID || found[0].Members != nil {
+		t.Fatalf("displayName filter = %+v, %d, %v", found, total, err)
+	}
+	if found, total, _ := db.SCIMGroups(p.ID, SCIMFilter{Attr: "externalId", Value: "gx"}, 1, 10, true); total != 1 || len(found[0].Members) != 1 {
+		t.Fatalf("externalId filter = %+v, %d", found, total)
+	}
+	if _, total, _ := db.SCIMGroups(p.ID, SCIMFilter{}, 1, 10, false); total != 2 {
+		t.Fatalf("groups = %d", total)
+	}
+	if eff, err := db.SCIMDeleteGroup(p.ID, g.ID, scimNow); err != nil || !scimEffectZero(eff) {
+		t.Fatalf("group delete = %+v, %v", eff, err)
+	}
+	var left int
+	if err := db.r.QueryRow(`SELECT count(*) FROM scim_group_members WHERE provider_id = ?`, p.ID).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("members left after the group's delete: %d, %v", left, err)
+	}
+	if _, err := db.SCIMGroup(p.ID, g.ID, false); !errors.Is(err, ErrNoSuchSCIM) {
+		t.Fatalf("the deleted group reads: %v", err)
+	}
+}
+
+func TestSCIMPeople(t *testing.T) {
+	t.Parallel()
+	db := openTest(t)
+	p := scimFixture(t, db)
+	mustSCIMUser(t, db, p.ID, SCIMUserInput{UserName: "amy", ExternalID: "o-amy"}, scimNow)
+	mustSCIMUser(t, db, p.ID, SCIMUserInput{UserName: "ben"}, scimNow)
+	mustSCIMUser(t, db, p.ID, SCIMUserInput{UserName: "cy", ExternalID: "o-cy", Active: scimFalse()}, scimNow)
+	d := mustSCIMUser(t, db, p.ID, SCIMUserInput{UserName: "dee", ExternalID: "o-dee"}, scimNow)
+	updateSCIMUser(t, db, p.ID, d.ID, scimNow, func(in *SCIMUserInput) { in.ExternalID = "o-dee-2" })
+	names := func(us []SCIMUser) (out []string) {
+		for _, u := range us {
+			out = append(out, u.UserName)
+		}
+		return out
+	}
+	for state, want := range map[string][]string{"": {"amy", "ben", "cy", "dee"}, "member": {"amy"},
+		"no-id": {"ben"}, "inactive": {"cy"}, "conflict": {"dee"}} {
+		got, next, err := db.SCIMPeople(p.ID, state, "", 10)
+		if err != nil || !slices.Equal(names(got), want) || next != "" {
+			t.Errorf("people %q = %v, %q, %v; want %v", state, names(got), next, err, want)
+		}
+	}
+	first, next, err := db.SCIMPeople(p.ID, "", "", 3)
+	if err != nil || !slices.Equal(names(first), []string{"amy", "ben", "cy"}) || next == "" {
+		t.Fatalf("first page = %v, %q, %v", names(first), next, err)
+	}
+	if rest, next, err := db.SCIMPeople(p.ID, "", next, 3); err != nil || !slices.Equal(names(rest), []string{"dee"}) || next != "" {
+		t.Fatalf("second page = %v, %q, %v", names(rest), next, err)
+	}
+	if _, _, err := db.SCIMPeople(p.ID, "gone", "", 3); err == nil {
+		t.Fatal("an unknown state is read")
+	}
+}
+
+// tableRows is every row of table, each rendered whole, in key order.
+func tableRows(t *testing.T, db *DB, table string) []string {
+	t.Helper()
+	rows, err := db.r.Query(`SELECT * FROM ` + table + ` ORDER BY 1, 2`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	cols, _ := rows.Columns()
+	var out []string
+	for rows.Next() {
+		vals := make([]any, len(cols))
+		ptrs := make([]any, len(cols))
+		for i := range vals {
+			ptrs[i] = &vals[i]
+		}
+		if err := rows.Scan(ptrs...); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, fmt.Sprintf("%q", fmt.Sprint(vals...)))
+	}
+	return out
+}
+
+func TestConnectingWritesOnlyRows(t *testing.T) {
+	t.Parallel()
+	db := openTest(t)
+	p := scimFixture(t, db)
+	if _, err := db.SetProviderEnabled(p.ID, true, true, scimNow); err != nil {
+		t.Fatal(err)
+	}
+	mustUser(t, db, "kim")
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "oid-kim", Username: "kim"}, true, true, scimNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := db.MintProviderSignInAs(ProviderSignIn{Username: "kim", ProviderID: p.ID, Subject: "oid-kim",
+		Label: "Kim's iPhone", Platform: "ios", Limited: true}, scimNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := db.MintWebSessionForIdentity(IdentitySignIn{ProviderID: p.ID, Subject: "oid-kim", Username: "kim",
+		Label: "Web browser", Keep: true, Limited: true}, scimNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.CreateGroup("Sales", "root", scimNow); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := func() map[string][]string {
+		out := map[string][]string{}
+		for _, table := range []string{"tokens", "users", "groups", "group_members", "user_identities"} {
+			out[table] = tableRows(t, db, table)
+		}
+		return out
+	}
+	before := snapshot()
+	if len(before["tokens"]) != 2 {
+		t.Fatalf("kim holds %d sign-ins", len(before["tokens"]))
+	}
+	check := func(what string, eff SCIMEffect, err error) {
+		t.Helper()
+		if err != nil || !scimEffectZero(eff) {
+			t.Fatalf("%s while connecting = %+v, %v", what, eff, err)
+		}
+	}
+	kim, eff, err := db.SCIMCreateUser(p.ID, SCIMUserInput{UserName: "kim@acme.example", ExternalID: "oid-kim", DisplayName: "Kim"}, scimNow)
+	check("create", eff, err)
+	if kim.Username != "kim" {
+		t.Fatalf("the row's bound account = %q", kim.Username)
+	}
+	newcomer, eff, err := db.SCIMCreateUser(p.ID, SCIMUserInput{UserName: "lee@acme.example", ExternalID: "oid-lee"}, scimNow)
+	check("create of an unbound person", eff, err)
+	g, eff, err := db.SCIMCreateGroup(p.ID, SCIMGroupInput{DisplayName: "Sales", Members: []string{kim.ID, newcomer.ID}}, scimNow)
+	check("group create", eff, err)
+	_, eff, err = db.SCIMUpdateUser(p.ID, kim.ID, func(in *SCIMUserInput) error { in.Active = scimFalse(); return nil }, scimNow)
+	check("deactivation", eff, err)
+	_, eff, err = db.SCIMUpdateUser(p.ID, kim.ID, func(in *SCIMUserInput) error { in.ExternalID = "oid-kim-2"; return nil }, scimNow)
+	check("a new match value", eff, err)
+	_, eff, err = db.SCIMUpdateGroup(p.ID, g.ID, func(in *SCIMGroupInput) error { in.DisplayName = "Sales EMEA"; in.Members = nil; return nil }, scimNow)
+	check("group update", eff, err)
+	eff, err = db.SCIMDeleteGroup(p.ID, g.ID, scimNow)
+	check("group delete", eff, err)
+	eff, err = db.SCIMDeleteUser(p.ID, kim.ID, scimNow)
+	check("delete", eff, err)
+	after := snapshot()
+	for table, rows := range before {
+		if !slices.Equal(rows, after[table]) {
+			t.Errorf("%s changed while connecting:\n before %v\n after  %v", table, rows, after[table])
+		}
+	}
+}
+
+func TestClearingTheCredentialsRevokesTheToken(t *testing.T) {
+	t.Parallel()
+	db := openTest(t)
+	p := scimFixture(t, db)
+	if _, err := db.ClearProviderCredentials(p.ID, scimNow); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.LoginProvider(p.ID)
+	if err != nil || got.DirectoryState != "" || got.SCIMTokenAt != nil {
+		t.Fatalf("after clearing: state %q, token at %v, %v", got.DirectoryState, got.SCIMTokenAt, err)
+	}
+	if _, _, err := db.SCIMTokenHolder(); !errors.Is(err, ErrNoSCIMToken) {
+		t.Fatalf("holder after clearing: %v", err)
+	}
+}

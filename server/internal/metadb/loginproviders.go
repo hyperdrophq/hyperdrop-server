@@ -76,6 +76,11 @@ type LoginProvider struct {
 	// DirectoryState is the login's directory: DirectoryConnecting,
 	// DirectoryActive, or "" for none (directory.go).
 	DirectoryState string
+	// SCIMTokenAt is when the login's SCIM token was set, nil when it holds
+	// none; SCIMLastRequestAt is the last request that token made, to the
+	// minute, nil when none came (scim.go). The token's hash is never read
+	// here.
+	SCIMTokenAt, SCIMLastRequestAt *time.Time
 }
 
 // ProviderSettings are a login's options, stored as JSON in
@@ -83,6 +88,11 @@ type LoginProvider struct {
 type ProviderSettings struct {
 	RequiredClaim string `json:"requiredClaim,omitempty"`
 	RequiredValue string `json:"requiredValue,omitempty"`
+	// SCIMMatch is the pushed attribute a SCIM row's subject is read from:
+	// SCIMMatchUserName, or "" for SCIMMatchExternalID. It is written only
+	// through the pending slot and adopted with it, so each adoption carries
+	// the match its details hold.
+	SCIMMatch string `json:"scimMatch,omitempty"`
 }
 
 // ProviderSecrets are a provider's two sealed values.
@@ -164,16 +174,18 @@ func (j pendingJSON) credentials() PendingCredentials {
 
 const providerCols = `id, kind, label, issuer, client_id, enterprise_id, auto_create, default_quota_bytes,
 	enabled, created_at, verified_at, client_secret_sealed IS NOT NULL, pending_credentials_sealed IS NOT NULL,
-	needs_redirect, unknown_since, redirect_url, match_done, default_groups, settings, directory_state`
+	needs_redirect, unknown_since, redirect_url, match_done, default_groups, settings, directory_state,
+	scim_token_at, scim_last_request_at`
 
 func scanProvider(row interface{ Scan(...any) error }) (LoginProvider, error) {
 	var p LoginProvider
 	var clientID, enterprise, redirect, verifiedRedirect, groups, settings, directory sql.NullString
 	var auto, enabled, hasCreds, hasPending int
 	var created int64
-	var verified, unknown, matchDone sql.NullInt64
+	var verified, unknown, matchDone, scimToken, scimRequest sql.NullInt64
 	err := row.Scan(&p.ID, &p.Kind, &p.Label, &p.Issuer, &clientID, &enterprise, &auto, &p.DefaultQuotaBytes,
-		&enabled, &created, &verified, &hasCreds, &hasPending, &redirect, &unknown, &verifiedRedirect, &matchDone, &groups, &settings, &directory)
+		&enabled, &created, &verified, &hasCreds, &hasPending, &redirect, &unknown, &verifiedRedirect, &matchDone, &groups, &settings, &directory,
+		&scimToken, &scimRequest)
 	if err != nil {
 		return p, err
 	}
@@ -191,6 +203,7 @@ func scanProvider(row interface{ Scan(...any) error }) (LoginProvider, error) {
 	p.HasCredentials, p.HasPending = hasCreds != 0, hasPending != 0
 	p.CreatedAt = fromNS(created)
 	p.VerifiedAt, p.UnknownSince = fromNSPtr(verified), fromNSPtr(unknown)
+	p.SCIMTokenAt, p.SCIMLastRequestAt = fromNSPtr(scimToken), fromNSPtr(scimRequest)
 	return p, nil
 }
 
@@ -405,9 +418,10 @@ func signOutProviderOnly(tx *sql.Tx, id string) (int, error) {
 // credentials admit nobody until an administrator turns it on. It keeps the
 // tenants and enterprise id that record which workspace the bound
 // identities belong to, and signs out every provider-only account of the
-// provider (never an administrator), answering how many. The login's
-// directory goes to none at now (setDirectoryStateTx), so the sign-ins it
-// leaves, an administrator's the login made, end on a schedule again.
+// provider (never an administrator), answering how many. It also removes
+// the login's SCIM token, and the login's directory goes to none at now
+// (setDirectoryStateTx), so the sign-ins it leaves, an administrator's the
+// login made, end on a schedule again.
 func (db *DB) ClearProviderCredentials(id string, now time.Time) (signedOut int, err error) {
 	err = db.write(func(tx *sql.Tx) error {
 		if _, err := loadProvider(tx, id); err != nil {
@@ -418,7 +432,7 @@ func (db *DB) ClearProviderCredentials(id string, now time.Time) (signedOut int,
 		}
 		if _, err = tx.Exec(`UPDATE login_providers SET client_id = NULL, client_secret_sealed = NULL,
 			roster_token_sealed = NULL, pending_credentials_sealed = NULL, verified_at = NULL, redirect_url = NULL,
-			needs_redirect = NULL, enabled = 0 WHERE id = ?`, id); err != nil {
+			needs_redirect = NULL, enabled = 0, scim_token_hash = NULL, scim_token_at = NULL WHERE id = ?`, id); err != nil {
 			return err
 		}
 		return setDirectoryStateTx(tx, id, "", now)

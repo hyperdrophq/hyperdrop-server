@@ -317,6 +317,7 @@ CREATE INDEX activity_spans_token_end ON activity_spans(token_id, end_at);
 -- login_picks.left_at is when the daily sync first found the picked person gone from the directory; NULL = not gone.
 -- groups.external_label, synced_at and sync_error describe the user group a group follows: its handle, its last good sync and the last sync's error.
 -- login_providers.directory_state is the login's directory: 'connecting' (set up and filling) or 'active' (the authority on who is a member); NULL = none (directory.go).
+-- login_providers.scim_token_hash is the SHA-256 of the login's SCIM token, scim_token_at when it was set, scim_last_request_at the last request it made, stamped at most once a minute (scim.go).
 CREATE TABLE login_providers (
   id TEXT PRIMARY KEY, kind TEXT NOT NULL, label TEXT NOT NULL, issuer TEXT NOT NULL,
   client_id TEXT, client_secret_sealed BLOB, roster_token_sealed BLOB, enterprise_id TEXT,
@@ -324,7 +325,7 @@ CREATE TABLE login_providers (
   default_groups TEXT, enabled INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL,
   verified_at INTEGER, pending_credentials_sealed BLOB, redirect_url TEXT, needs_redirect TEXT, match_done INTEGER,
   setup_link_hash TEXT UNIQUE, setup_link_expires_at INTEGER, unknown_since INTEGER, settings TEXT,
-  directory_state TEXT
+  directory_state TEXT, scim_token_hash TEXT, scim_token_at INTEGER, scim_last_request_at INTEGER
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE login_provider_tenants (
   provider_id TEXT NOT NULL REFERENCES login_providers ON DELETE CASCADE,
@@ -419,4 +420,31 @@ CREATE TABLE share_notices (
   PRIMARY KEY (share_id, username, kind)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX share_notices_at ON share_notices(at, share_id, username, kind);
+
+-- SCIM provisioning: the people and groups a login's directory pushes (scim.go). ADDITIVE at stamp 1 (additive.go).
+-- scim_users.subject is the pushed match value a sign-in proves, set once; state is NULL (OK), 'no-id' or 'conflict'; inactive_since is when active last turned false.
+-- scim_groups.group_id is the HyperDrop group that follows the pushed group; NULL while there is none.
+CREATE TABLE scim_users (
+  provider_id TEXT NOT NULL REFERENCES login_providers ON DELETE CASCADE,
+  id TEXT NOT NULL, external_id TEXT, user_name TEXT NOT NULL, user_name_fold TEXT NOT NULL,
+  display_name TEXT, given_name TEXT, family_name TEXT, formatted TEXT, email TEXT,
+  active INTEGER NOT NULL, subject TEXT, state TEXT, inactive_since INTEGER,
+  created_at INTEGER NOT NULL, modified_at INTEGER NOT NULL,
+  PRIMARY KEY (provider_id, id), UNIQUE (provider_id, user_name_fold)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX scim_users_external ON scim_users(provider_id, external_id);
+CREATE INDEX scim_users_subject ON scim_users(provider_id, subject);
+CREATE TABLE scim_groups (
+  provider_id TEXT NOT NULL REFERENCES login_providers ON DELETE CASCADE,
+  id TEXT NOT NULL, external_id TEXT, display_name TEXT NOT NULL, display_fold TEXT NOT NULL,
+  group_id TEXT REFERENCES groups ON DELETE SET NULL,
+  created_at INTEGER NOT NULL, modified_at INTEGER NOT NULL,
+  PRIMARY KEY (provider_id, id), UNIQUE (provider_id, display_fold)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE scim_group_members (
+  provider_id TEXT NOT NULL, scim_group_id TEXT NOT NULL, scim_user_id TEXT NOT NULL,
+  PRIMARY KEY (provider_id, scim_group_id, scim_user_id),
+  FOREIGN KEY (provider_id, scim_group_id) REFERENCES scim_groups ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
+CREATE INDEX scim_group_members_user ON scim_group_members(provider_id, scim_user_id);
 `

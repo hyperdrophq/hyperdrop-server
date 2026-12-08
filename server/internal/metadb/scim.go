@@ -1,0 +1,945 @@
+package metadb
+
+import (
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+	"unicode"
+
+	"golang.org/x/text/unicode/norm"
+
+	"hyperdrop/server/internal/scim"
+)
+
+// SCIM provisioning's storage. A company login's directory pushes its people
+// and groups with a token whose SHA-256 the login keeps
+// (login_providers.scim_token_hash); each person is a scim_users row, each
+// group a scim_groups row with its members in scim_group_members, every row
+// owned by the login and named by an id this server mints (a UUIDv4).
+//
+// A row's subject is the value of the login's match attribute
+// (ProviderSettings.SCIMMatch: the externalId, or the userName) that a
+// sign-in proves, the one tie between a pushed person and an account. It is
+// set once, from the first usable value, and never overwritten: a later
+// different usable value marks the row SCIMStateConflict until a push
+// carries the subject's value again or an administrator resolves it.
+//
+// Every write reads the login's directory state in its own transaction.
+// While the directory is not active a write changes the three SCIM tables
+// alone and its SCIMEffect is zero: no account is made or signed out and no
+// group changes.
+
+// A SCIM user row's state.
+const (
+	// SCIMStateOK is a row whose subject is set and matches what was pushed.
+	SCIMStateOK = ""
+	// SCIMStateNoID is a row that has never carried a usable match value,
+	// so it has no subject.
+	SCIMStateNoID = "no-id"
+	// SCIMStateConflict is a row whose match value moved off its subject,
+	// or, under the userName match, a person active again after more than
+	// SCIMReactivateAfter inactive.
+	SCIMStateConflict = "conflict"
+)
+
+const (
+	// SCIMMaxUsers is the most SCIM users one login keeps.
+	SCIMMaxUsers = 250_000
+	// SCIMMaxGroups is the most SCIM groups one login keeps.
+	SCIMMaxGroups = 20_000
+	// SCIMMatchExternalID is the match read from a row's externalId, the
+	// one a login whose settings name none uses.
+	SCIMMatchExternalID = "externalId"
+	// SCIMMatchUserName is the match read from a row's userName.
+	SCIMMatchUserName = "userName"
+	// SCIMReactivateAfter is how long a person under the userName match may
+	// be inactive before being active again marks their row a conflict: by
+	// then the provider may have given the name to someone else.
+	SCIMReactivateAfter = 30 * 24 * time.Hour
+)
+
+// scimSubjectMax is the longest usable match value, in bytes.
+const scimSubjectMax = 256
+
+var (
+	// ErrSCIMUniqueness is a SCIM user whose userName (in any case) or
+	// externalId another user of the login holds, or a group whose
+	// displayName (in any case) another group of the login holds.
+	ErrSCIMUniqueness = errors.New("another resource of this directory already holds that name or id")
+	// ErrSCIMFull is a SCIM user or group past what one login keeps
+	// (SCIMMaxUsers, SCIMMaxGroups), or a group of more than scim.MaxMembers
+	// members.
+	ErrSCIMFull = errors.New("this directory holds as many resources as a login keeps")
+	// ErrNoSuchSCIM names no SCIM row of the login.
+	ErrNoSuchSCIM = errors.New("no such SCIM resource")
+	// ErrNoSCIMToken is a SCIM token read or revoked where none is set.
+	ErrNoSCIMToken = errors.New("no SCIM token is set")
+)
+
+// SCIMUserInput is what a push says of a person. Active nil is not sent: a
+// create reads it as true, an update keeps the stored value.
+type SCIMUserInput struct {
+	UserName, ExternalID, DisplayName, GivenName, FamilyName, Formatted, Email string
+	Active                                                                     *bool
+}
+
+// SCIMUser is a stored SCIM user. Subject is its match value once set ("" =
+// none), State SCIMStateOK, SCIMStateNoID or SCIMStateConflict, Username the
+// account bound at the login to Subject ("" none), read by join and never
+// stored on the row, and InactiveSince when Active last turned false (nil
+// while active).
+type SCIMUser struct {
+	ID, UserName, ExternalID, DisplayName, GivenName, FamilyName, Formatted, Email string
+	Subject, State, Username                                                       string
+	Active                                                                         bool
+	InactiveSince                                                                  *time.Time
+	CreatedAt, ModifiedAt                                                          time.Time
+}
+
+// input is u's values as an update's change receives them.
+func (u SCIMUser) input() SCIMUserInput {
+	active := u.Active
+	return SCIMUserInput{UserName: u.UserName, ExternalID: u.ExternalID, DisplayName: u.DisplayName,
+		GivenName: u.GivenName, FamilyName: u.FamilyName, Formatted: u.Formatted, Email: u.Email, Active: &active}
+}
+
+// SCIMGroupInput is what a push says of a group. Members are SCIM user ids.
+type SCIMGroupInput struct {
+	DisplayName, ExternalID string
+	Members                 []string
+}
+
+// SCIMGroup is a stored SCIM group: GroupID is the HyperDrop group that
+// follows it ("" none). Members are listed only when asked for, sorted.
+type SCIMGroup struct {
+	SCIMGroupInput
+	ID, GroupID           string
+	CreatedAt, ModifiedAt time.Time
+}
+
+// SCIMGroupChange is one HyperDrop group a SCIM write made, renamed, deleted
+// or changed the members of; the audit entries of the write are made from it
+// after the transaction commits.
+type SCIMGroupChange struct {
+	GroupID, Name, OldName string
+	Created, Deleted       bool
+	Added, Removed         []string
+}
+
+// SCIMEffect is what a write did beyond the SCIM rows: Made the account it
+// provisioned, Account the account bound to the row's subject, Unbound the
+// account a resolve unbound, Ended whether it ended that account's sign-ins,
+// Conflict whether it put the row in conflict, Returned whether it made the
+// person active again, Groups the HyperDrop groups it changed. While the
+// directory is not active it is zero.
+type SCIMEffect struct {
+	Made, Account, Unbound    string
+	Ended, Conflict, Returned bool
+	Groups                    []SCIMGroupChange
+}
+
+// SCIMFilter is a list's one filter: Attr ("userName", "externalId" or "id"
+// for users, "displayName", "externalId" or "id" for groups) equal to Value.
+// userName and displayName compare in any case. The zero SCIMFilter is no
+// filter.
+type SCIMFilter struct{ Attr, Value string }
+
+// scimFold is the folded form a userName or displayName is compared in:
+// Unicode NFC, lowercased.
+func scimFold(s string) string { return strings.ToLower(norm.NFC.String(s)) }
+
+// usableSubject reports whether a match value can be a subject: non-empty,
+// at most scimSubjectMax bytes, holding no control character.
+func usableSubject(v string) bool {
+	return v != "" && len(v) <= scimSubjectMax && !strings.ContainsFunc(v, unicode.IsControl)
+}
+
+// newSCIMID is a new random UUIDv4, lowercase, the shape scim.ValidID
+// accepts.
+func newSCIMID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic("metadb: crypto/rand failed: " + err.Error())
+	}
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	h := hex.EncodeToString(b[:])
+	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
+}
+
+// scimLogin is what a SCIM write reads of its login: the match attribute
+// (SCIMMatchExternalID or SCIMMatchUserName) and the directory state.
+type scimLogin struct{ match, state string }
+
+// loadSCIMLogin reads the login providerID's match and directory state, or
+// answers ErrNoSuchProvider. Runs inside tx.
+func loadSCIMLogin(tx *sql.Tx, providerID string) (scimLogin, error) {
+	var settings, state sql.NullString
+	err := tx.QueryRow(`SELECT settings, directory_state FROM login_providers WHERE id = ?`, providerID).Scan(&settings, &state)
+	if errors.Is(err, sql.ErrNoRows) {
+		return scimLogin{}, ErrNoSuchProvider
+	}
+	if err != nil {
+		return scimLogin{}, err
+	}
+	var s ProviderSettings
+	if settings.Valid {
+		if err := json.Unmarshal([]byte(settings.String), &s); err != nil {
+			return scimLogin{}, fmt.Errorf("metadb: login settings: %w", err)
+		}
+	}
+	l := scimLogin{match: SCIMMatchExternalID, state: state.String}
+	if s.SCIMMatch == SCIMMatchUserName {
+		l.match = SCIMMatchUserName
+	}
+	return l, nil
+}
+
+// matchValue is the value of the match attribute among u's.
+func (l scimLogin) matchValue(u SCIMUser) string {
+	if l.match == SCIMMatchUserName {
+		return u.UserName
+	}
+	return u.ExternalID
+}
+
+// SetSCIMToken stores hash as the login's SCIM token, replacing any, stamped
+// now. A login whose directory is none goes to DirectoryConnecting
+// (setDirectoryStateTx); a connecting or active one keeps its state. An
+// unknown login is ErrNoSuchProvider.
+func (db *DB) SetSCIMToken(providerID, hash string, now time.Time) error {
+	return db.write(func(tx *sql.Tx) error {
+		login, err := loadSCIMLogin(tx, providerID)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE login_providers SET scim_token_hash = ?, scim_token_at = ? WHERE id = ?`,
+			hash, toNS(now), providerID); err != nil {
+			return err
+		}
+		if login.state != "" {
+			return nil
+		}
+		return setDirectoryStateTx(tx, providerID, DirectoryConnecting, now)
+	})
+}
+
+// RevokeSCIMToken removes the login's SCIM token and takes its directory to
+// none at now (setDirectoryStateTx). The pushed rows stay. A login holding
+// no token is ErrNoSCIMToken, an unknown one ErrNoSuchProvider.
+func (db *DB) RevokeSCIMToken(providerID string, now time.Time) error {
+	return db.write(func(tx *sql.Tx) error {
+		var hash sql.NullString
+		err := tx.QueryRow(`SELECT scim_token_hash FROM login_providers WHERE id = ?`, providerID).Scan(&hash)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNoSuchProvider
+		}
+		if err != nil {
+			return err
+		}
+		if !hash.Valid {
+			return ErrNoSCIMToken
+		}
+		if _, err := tx.Exec(`UPDATE login_providers SET scim_token_hash = NULL, scim_token_at = NULL WHERE id = ?`,
+			providerID); err != nil {
+			return err
+		}
+		return setDirectoryStateTx(tx, providerID, "", now)
+	})
+}
+
+// SCIMTokenHolder answers the login holding a SCIM token and the token's
+// hash, or ErrNoSCIMToken when no login holds one.
+func (db *DB) SCIMTokenHolder() (providerID, hash string, err error) {
+	err = db.read(func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT id, scim_token_hash FROM login_providers WHERE scim_token_hash IS NOT NULL
+			ORDER BY created_at, id LIMIT 1`).Scan(&providerID, &hash)
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", ErrNoSCIMToken
+	}
+	return providerID, hash, err
+}
+
+// TouchSCIM records now as the login's last SCIM request when the one
+// recorded is a minute old or more, or none is; a request inside the minute
+// takes no write. An unknown login is ErrNoSuchProvider.
+func (db *DB) TouchSCIM(providerID string, now time.Time) error {
+	var last sql.NullInt64
+	err := db.read(func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT scim_last_request_at FROM login_providers WHERE id = ?`, providerID).Scan(&last)
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNoSuchProvider
+	}
+	if err != nil {
+		return err
+	}
+	if last.Valid && now.Sub(fromNS(last.Int64)) < time.Minute {
+		return nil
+	}
+	return db.write(func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE login_providers SET scim_last_request_at = ?1
+			WHERE id = ?2 AND (scim_last_request_at IS NULL OR scim_last_request_at <= ?3)`,
+			toNS(now), providerID, toNS(now.Add(-time.Minute)))
+		return err
+	})
+}
+
+const scimUserCols = `s.id, coalesce(s.external_id, ''), s.user_name, coalesce(s.display_name, ''),
+	coalesce(s.given_name, ''), coalesce(s.family_name, ''), coalesce(s.formatted, ''), coalesce(s.email, ''),
+	s.active, coalesce(s.subject, ''), coalesce(s.state, ''), s.inactive_since, s.created_at, s.modified_at,
+	coalesce(i.username, '')`
+
+// scimUserFrom is the FROM clause scimUserCols read: each row with the
+// identity bound at its login to its subject.
+const scimUserFrom = ` FROM scim_users s
+	LEFT JOIN user_identities i ON i.provider_id = s.provider_id AND i.subject = s.subject`
+
+// scanSCIMUser reads one row of scimUserCols, then any columns after them
+// into extra.
+func scanSCIMUser(row interface{ Scan(...any) error }, extra ...any) (SCIMUser, error) {
+	var u SCIMUser
+	var active int
+	var inactive sql.NullInt64
+	var created, modified int64
+	dest := append([]any{&u.ID, &u.ExternalID, &u.UserName, &u.DisplayName, &u.GivenName, &u.FamilyName, &u.Formatted,
+		&u.Email, &active, &u.Subject, &u.State, &inactive, &created, &modified, &u.Username}, extra...)
+	if err := row.Scan(dest...); err != nil {
+		return SCIMUser{}, err
+	}
+	u.Active, u.InactiveSince = active != 0, fromNSPtr(inactive)
+	u.CreatedAt, u.ModifiedAt = fromNS(created), fromNS(modified)
+	return u, nil
+}
+
+// scimUserWhere reads the one user of the login the condition selects, or
+// answers ErrNoSuchSCIM. where names the row as s.
+func scimUserWhere(tx *sql.Tx, providerID, where string, args ...any) (SCIMUser, error) {
+	u, err := scanSCIMUser(tx.QueryRow(`SELECT `+scimUserCols+scimUserFrom+` WHERE s.provider_id = ? AND `+where,
+		append([]any{providerID}, args...)...))
+	if errors.Is(err, sql.ErrNoRows) {
+		return SCIMUser{}, ErrNoSuchSCIM
+	}
+	return u, err
+}
+
+// checkSCIMUserInput refuses a user without a userName.
+func checkSCIMUserInput(in SCIMUserInput) error {
+	if strings.TrimSpace(in.UserName) == "" {
+		return errors.New("metadb: a SCIM user needs a userName")
+	}
+	return nil
+}
+
+// scimUserTaken refuses ErrSCIMUniqueness when a user of the login other
+// than except holds in's userName (folded) or its externalId. Runs inside tx.
+func scimUserTaken(tx *sql.Tx, providerID, except string, in SCIMUserInput) error {
+	var taken bool
+	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM scim_users WHERE provider_id = ? AND user_name_fold = ? AND id <> ?)`,
+		providerID, scimFold(in.UserName), except).Scan(&taken); err != nil {
+		return err
+	}
+	if !taken && in.ExternalID != "" {
+		if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM scim_users WHERE provider_id = ? AND external_id = ? AND id <> ?)`,
+			providerID, in.ExternalID, except).Scan(&taken); err != nil {
+			return err
+		}
+	}
+	if taken {
+		return ErrSCIMUniqueness
+	}
+	return nil
+}
+
+// settleSCIMUser is the row in makes of prev (nil on a create) at now under
+// the login's match: the subject rule, the reactivation rule of the
+// userName match, and when the row last turned inactive.
+func settleSCIMUser(l scimLogin, prev *SCIMUser, in SCIMUserInput, now time.Time) SCIMUser {
+	var next SCIMUser
+	wasActive := true
+	if prev != nil {
+		next, wasActive = *prev, prev.Active
+	} else {
+		next.CreatedAt = now
+	}
+	next.UserName, next.ExternalID, next.DisplayName = in.UserName, in.ExternalID, in.DisplayName
+	next.GivenName, next.FamilyName, next.Formatted, next.Email = in.GivenName, in.FamilyName, in.Formatted, in.Email
+	next.Active = wasActive
+	if in.Active != nil {
+		next.Active = *in.Active
+	}
+	next.ModifiedAt = now
+	value := l.matchValue(next)
+	switch {
+	case next.Subject == "":
+		next.State = SCIMStateNoID
+		if usableSubject(value) {
+			next.Subject, next.State = value, SCIMStateOK
+		}
+	case value == next.Subject:
+		// A conflict the tie rule set ends when the subject's value comes
+		// back; one the reactivation rule set held the subject's value all
+		// along, and stays.
+		if next.State == SCIMStateConflict && l.matchValue(*prev) != prev.Subject {
+			next.State = SCIMStateOK
+		}
+	case usableSubject(value):
+		next.State = SCIMStateConflict
+	}
+	switch {
+	case !next.Active && wasActive:
+		next.InactiveSince = &now
+	case next.Active && !wasActive:
+		if l.match == SCIMMatchUserName && next.Subject != "" && prev.InactiveSince != nil &&
+			now.Sub(*prev.InactiveSince) > SCIMReactivateAfter {
+			next.State = SCIMStateConflict
+		}
+		next.InactiveSince = nil
+	}
+	return next
+}
+
+// SCIMCreateUser stores a new user of the login pushed at now and answers it.
+// A userName (in any case) or externalId another user of the login holds is
+// ErrSCIMUniqueness, a login already holding its most users ErrSCIMFull, an
+// unknown login ErrNoSuchProvider; a refusal writes nothing.
+func (db *DB) SCIMCreateUser(providerID string, in SCIMUserInput, now time.Time) (u SCIMUser, eff SCIMEffect, err error) {
+	if err := checkSCIMUserInput(in); err != nil {
+		return SCIMUser{}, SCIMEffect{}, err
+	}
+	err = db.write(func(tx *sql.Tx) error {
+		login, err := loadSCIMLogin(tx, providerID)
+		if err != nil {
+			return err
+		}
+		if err := scimUserTaken(tx, providerID, "", in); err != nil {
+			return err
+		}
+		var n int
+		if err := tx.QueryRow(`SELECT count(*) FROM scim_users WHERE provider_id = ?`, providerID).Scan(&n); err != nil {
+			return err
+		}
+		if n >= db.scimMaxUsers {
+			return ErrSCIMFull
+		}
+		next := settleSCIMUser(login, nil, in, now)
+		next.ID = newSCIMID()
+		if err := writeSCIMUser(tx, providerID, next, true); err != nil {
+			return err
+		}
+		u, err = scimUserWhere(tx, providerID, `s.id = ?`, next.ID)
+		return err
+	})
+	if err != nil {
+		return SCIMUser{}, SCIMEffect{}, err
+	}
+	return u, eff, nil
+}
+
+// writeSCIMUser inserts u as a row of the login, or with update rewrites the
+// row it names. Runs inside tx.
+func writeSCIMUser(tx *sql.Tx, providerID string, u SCIMUser, insert bool) error {
+	args := []any{nullIfEmpty(u.ExternalID), u.UserName, scimFold(u.UserName), nullIfEmpty(u.DisplayName),
+		nullIfEmpty(u.GivenName), nullIfEmpty(u.FamilyName), nullIfEmpty(u.Formatted), nullIfEmpty(u.Email), u.Active,
+		nullIfEmpty(u.Subject), nullIfEmpty(u.State), toNSPtr(u.InactiveSince), toNS(u.ModifiedAt), providerID, u.ID}
+	if insert {
+		_, err := tx.Exec(`INSERT INTO scim_users(external_id, user_name, user_name_fold, display_name, given_name,
+			family_name, formatted, email, active, subject, state, inactive_since, modified_at, provider_id, id, created_at)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, append(args, toNS(u.CreatedAt))...)
+		return err
+	}
+	_, err := tx.Exec(`UPDATE scim_users SET external_id = ?, user_name = ?, user_name_fold = ?, display_name = ?,
+		given_name = ?, family_name = ?, formatted = ?, email = ?, active = ?, subject = ?, state = ?, inactive_since = ?,
+		modified_at = ? WHERE provider_id = ? AND id = ?`, args...)
+	return err
+}
+
+// SCIMUpdateUser rewrites the user id of the login at now from what change
+// leaves of its current values (Active set). An externalId or displayName
+// change leaves empty keeps its stored value, and Active nil keeps the
+// stored state, so an attribute a request leaves out never changes. change
+// runs inside the write and must not use db; its error is answered with
+// nothing written. A malformed or unknown id is ErrNoSuchSCIM; the
+// refusals of SCIMCreateUser apply.
+func (db *DB) SCIMUpdateUser(providerID, id string, change func(*SCIMUserInput) error, now time.Time) (u SCIMUser, eff SCIMEffect, err error) {
+	if !scim.ValidID(id) {
+		return SCIMUser{}, SCIMEffect{}, ErrNoSuchSCIM
+	}
+	err = db.write(func(tx *sql.Tx) error {
+		login, err := loadSCIMLogin(tx, providerID)
+		if err != nil {
+			return err
+		}
+		prev, err := scimUserWhere(tx, providerID, `s.id = ?`, id)
+		if err != nil {
+			return err
+		}
+		in := prev.input()
+		if err := change(&in); err != nil {
+			return err
+		}
+		if in.ExternalID == "" {
+			in.ExternalID = prev.ExternalID
+		}
+		if in.DisplayName == "" {
+			in.DisplayName = prev.DisplayName
+		}
+		if err := checkSCIMUserInput(in); err != nil {
+			return err
+		}
+		if err := scimUserTaken(tx, providerID, id, in); err != nil {
+			return err
+		}
+		if err := writeSCIMUser(tx, providerID, settleSCIMUser(login, &prev, in, now), false); err != nil {
+			return err
+		}
+		u, err = scimUserWhere(tx, providerID, `s.id = ?`, id)
+		return err
+	})
+	if err != nil {
+		return SCIMUser{}, SCIMEffect{}, err
+	}
+	return u, eff, nil
+}
+
+// SCIMDeleteUser forgets the user id of the login and its memberships of the
+// login's groups. A malformed or unknown id is ErrNoSuchSCIM.
+func (db *DB) SCIMDeleteUser(providerID, id string, now time.Time) (eff SCIMEffect, err error) {
+	if !scim.ValidID(id) {
+		return SCIMEffect{}, ErrNoSuchSCIM
+	}
+	err = db.write(func(tx *sql.Tx) error {
+		if _, err := loadSCIMLogin(tx, providerID); err != nil {
+			return err
+		}
+		res, err := tx.Exec(`DELETE FROM scim_users WHERE provider_id = ? AND id = ?`, providerID, id)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			return ErrNoSuchSCIM
+		}
+		_, err = tx.Exec(`DELETE FROM scim_group_members WHERE provider_id = ? AND scim_user_id = ?`, providerID, id)
+		return err
+	})
+	if err != nil {
+		return SCIMEffect{}, err
+	}
+	return eff, nil
+}
+
+// SCIMUser answers the user id of the login, or ErrNoSuchSCIM for a
+// malformed or unknown id.
+func (db *DB) SCIMUser(providerID, id string) (u SCIMUser, err error) {
+	if !scim.ValidID(id) {
+		return SCIMUser{}, ErrNoSuchSCIM
+	}
+	err = db.read(func(tx *sql.Tx) error {
+		u, err = scimUserWhere(tx, providerID, `s.id = ?`, id)
+		return err
+	})
+	return u, err
+}
+
+// SCIMBySubject answers the user of the login whose subject is subject, or
+// ErrNoSuchSCIM.
+func (db *DB) SCIMBySubject(providerID, subject string) (u SCIMUser, err error) {
+	if subject == "" {
+		return SCIMUser{}, ErrNoSuchSCIM
+	}
+	err = db.read(func(tx *sql.Tx) error {
+		u, err = scimUserWhere(tx, providerID, `s.subject = ?`, subject)
+		return err
+	})
+	return u, err
+}
+
+// scimWhere is the condition and its arguments f selects rows of table alias
+// s by, for a resource whose folded name column is foldCol and whose name
+// attribute is nameAttr; none answers "1". An id filter naming a malformed
+// id selects nothing, and runs no query on it. An attribute the resource is
+// not filtered by is an error.
+func scimWhere(f SCIMFilter, nameAttr, foldCol string) (string, []any, error) {
+	switch f.Attr {
+	case "":
+		return "1", nil, nil
+	case nameAttr:
+		return `s.` + foldCol + ` = ?`, []any{scimFold(f.Value)}, nil
+	case "externalId":
+		return `s.external_id = ?`, []any{f.Value}, nil
+	case "id":
+		if !scim.ValidID(f.Value) {
+			return "0", nil, nil
+		}
+		return `s.id = ?`, []any{f.Value}, nil
+	}
+	return "", nil, fmt.Errorf("metadb: no SCIM filter on %q", f.Attr)
+}
+
+// scimPage is the LIMIT and OFFSET of the 1-based page start of count rows.
+func scimPage(start, count int) (limit, offset int) {
+	return max(count, 0), max(start, 1) - 1
+}
+
+// SCIMUsers answers the page of the login's users f selects, starting at the
+// 1-based start and at most count long, in the order of their ids, with how
+// many f selects in all.
+func (db *DB) SCIMUsers(providerID string, f SCIMFilter, start, count int) (out []SCIMUser, total int, err error) {
+	where, args, err := scimWhere(f, "userName", "user_name_fold")
+	if err != nil {
+		return nil, 0, err
+	}
+	limit, offset := scimPage(start, count)
+	err = db.read(func(tx *sql.Tx) error {
+		args := append([]any{providerID}, args...)
+		if err := tx.QueryRow(`SELECT count(*) FROM scim_users s WHERE s.provider_id = ? AND `+where, args...).Scan(&total); err != nil {
+			return err
+		}
+		if limit == 0 {
+			return nil
+		}
+		rows, err := tx.Query(`SELECT `+scimUserCols+scimUserFrom+` WHERE s.provider_id = ? AND `+where+
+			` ORDER BY s.id LIMIT ? OFFSET ?`, append(args, limit, offset)...)
+		if err != nil {
+			return err
+		}
+		return eachRow(rows, func() error {
+			u, err := scanSCIMUser(rows)
+			out = append(out, u)
+			return err
+		})
+	})
+	return out, total, err
+}
+
+// scimPeopleWhere maps each state SCIMPeople lists to its condition.
+var scimPeopleWhere = map[string]string{
+	"":         "1",
+	"member":   "s.active = 1 AND s.state IS NULL",
+	"no-id":    "s.state = 'no-id'",
+	"inactive": "s.active = 0",
+	"conflict": "s.state = 'conflict'",
+}
+
+// SCIMPeople answers at most limit of the login's users in state (""
+// every one; "member" the active ones in SCIMStateOK; "no-id" the ones in
+// SCIMStateNoID; "inactive" the inactive ones; "conflict" the ones in
+// SCIMStateConflict), ordered by folded userName after the cursor after
+// ("" the first page), and the cursor of the next page, "" when there is
+// none. A limit of 0 or less lists every one.
+func (db *DB) SCIMPeople(providerID, state, after string, limit int) (out []SCIMUser, next string, err error) {
+	where, ok := scimPeopleWhere[state]
+	if !ok {
+		return nil, "", fmt.Errorf("metadb: no SCIM people in state %q", state)
+	}
+	n := -1
+	if limit > 0 {
+		n = limit + 1
+	}
+	var folds []string
+	err = db.read(func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT `+scimUserCols+`, s.user_name_fold`+scimUserFrom+`
+			WHERE s.provider_id = ? AND s.user_name_fold > ? AND `+where+` ORDER BY s.user_name_fold LIMIT ?`,
+			providerID, after, n)
+		if err != nil {
+			return err
+		}
+		return eachRow(rows, func() error {
+			var fold string
+			u, err := scanSCIMUser(rows, &fold)
+			if err != nil {
+				return err
+			}
+			out, folds = append(out, u), append(folds, fold)
+			return nil
+		})
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	if limit > 0 && len(out) > limit {
+		out, next = out[:limit], folds[limit-1]
+	}
+	return out, next, nil
+}
+
+const scimGroupCols = `s.id, coalesce(s.external_id, ''), s.display_name, coalesce(s.group_id, ''), s.created_at, s.modified_at`
+
+func scanSCIMGroup(row interface{ Scan(...any) error }) (SCIMGroup, error) {
+	var g SCIMGroup
+	var created, modified int64
+	if err := row.Scan(&g.ID, &g.ExternalID, &g.DisplayName, &g.GroupID, &created, &modified); err != nil {
+		return SCIMGroup{}, err
+	}
+	g.CreatedAt, g.ModifiedAt = fromNS(created), fromNS(modified)
+	return g, nil
+}
+
+// scimGroupTx reads the group id of the login, with its members when
+// members is set, or answers ErrNoSuchSCIM. Runs inside tx.
+func scimGroupTx(tx *sql.Tx, providerID, id string, members bool) (SCIMGroup, error) {
+	g, err := scanSCIMGroup(tx.QueryRow(`SELECT `+scimGroupCols+` FROM scim_groups s WHERE s.provider_id = ? AND s.id = ?`,
+		providerID, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return SCIMGroup{}, ErrNoSuchSCIM
+	}
+	if err != nil || !members {
+		return g, err
+	}
+	g.Members, err = scimMembersTx(tx, providerID, id)
+	return g, err
+}
+
+// scimMembersTx is the SCIM user ids of the group id of the login, sorted.
+// Runs inside tx.
+func scimMembersTx(tx *sql.Tx, providerID, id string) ([]string, error) {
+	members, err := queryStrings(tx, `SELECT scim_user_id FROM scim_group_members
+		WHERE provider_id = ? AND scim_group_id = ? ORDER BY scim_user_id`, providerID, id)
+	if members == nil && err == nil {
+		members = []string{}
+	}
+	return members, err
+}
+
+// checkSCIMGroupInput refuses a group without a displayName, and one of
+// more than scim.MaxMembers members with ErrSCIMFull.
+func checkSCIMGroupInput(in SCIMGroupInput) error {
+	if strings.TrimSpace(in.DisplayName) == "" {
+		return errors.New("metadb: a SCIM group needs a displayName")
+	}
+	if len(in.Members) > scim.MaxMembers {
+		return ErrSCIMFull
+	}
+	return nil
+}
+
+// scimGroupTaken refuses ErrSCIMUniqueness when a group of the login other
+// than except holds displayName, folded. Runs inside tx.
+func scimGroupTaken(tx *sql.Tx, providerID, except, displayName string) error {
+	var taken bool
+	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM scim_groups WHERE provider_id = ? AND display_fold = ? AND id <> ?)`,
+		providerID, scimFold(displayName), except).Scan(&taken); err != nil {
+		return err
+	}
+	if taken {
+		return ErrSCIMUniqueness
+	}
+	return nil
+}
+
+// setSCIMMembers makes the members of the group id of the login exactly the
+// users of members that are rows of the login; an entry that is no ValidID,
+// names no user of the login or repeats one is dropped. Runs inside tx.
+func setSCIMMembers(tx *sql.Tx, providerID, id string, members []string) error {
+	current, err := scimMembersTx(tx, providerID, id)
+	if err != nil {
+		return err
+	}
+	want := make(map[string]bool, len(members))
+	for _, m := range members {
+		if scim.ValidID(m) {
+			want[m] = true
+		}
+	}
+	for _, m := range current {
+		if want[m] {
+			delete(want, m)
+			continue
+		}
+		if _, err := tx.Exec(`DELETE FROM scim_group_members WHERE provider_id = ? AND scim_group_id = ? AND scim_user_id = ?`,
+			providerID, id, m); err != nil {
+			return err
+		}
+	}
+	if len(want) == 0 {
+		return nil
+	}
+	add, err := tx.Prepare(`INSERT INTO scim_group_members(provider_id, scim_group_id, scim_user_id)
+		SELECT ?1, ?2, id FROM scim_users WHERE provider_id = ?1 AND id = ?3`)
+	if err != nil {
+		return err
+	}
+	defer add.Close()
+	for m := range want {
+		if _, err := add.Exec(providerID, id, m); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SCIMCreateGroup stores a new group of the login pushed at now, with the
+// members that name users of the login, and answers it with its members. A
+// displayName (in any case) another group of the login holds is
+// ErrSCIMUniqueness; a login already holding its most groups, or more than
+// scim.MaxMembers members, ErrSCIMFull; an unknown login ErrNoSuchProvider.
+// A refusal writes nothing.
+func (db *DB) SCIMCreateGroup(providerID string, in SCIMGroupInput, now time.Time) (g SCIMGroup, eff SCIMEffect, err error) {
+	if err := checkSCIMGroupInput(in); err != nil {
+		return SCIMGroup{}, SCIMEffect{}, err
+	}
+	err = db.write(func(tx *sql.Tx) error {
+		if _, err := loadSCIMLogin(tx, providerID); err != nil {
+			return err
+		}
+		if err := scimGroupTaken(tx, providerID, "", in.DisplayName); err != nil {
+			return err
+		}
+		var n int
+		if err := tx.QueryRow(`SELECT count(*) FROM scim_groups WHERE provider_id = ?`, providerID).Scan(&n); err != nil {
+			return err
+		}
+		if n >= db.scimMaxGroups {
+			return ErrSCIMFull
+		}
+		id := newSCIMID()
+		if _, err := tx.Exec(`INSERT INTO scim_groups(provider_id, id, external_id, display_name, display_fold,
+			created_at, modified_at) VALUES(?, ?, ?, ?, ?, ?, ?)`, providerID, id, nullIfEmpty(in.ExternalID),
+			in.DisplayName, scimFold(in.DisplayName), toNS(now), toNS(now)); err != nil {
+			return err
+		}
+		if err := setSCIMMembers(tx, providerID, id, in.Members); err != nil {
+			return err
+		}
+		g, err = scimGroupTx(tx, providerID, id, true)
+		return err
+	})
+	if err != nil {
+		return SCIMGroup{}, SCIMEffect{}, err
+	}
+	return g, eff, nil
+}
+
+// SCIMUpdateGroup rewrites the group id of the login at now from what change
+// leaves of its current values, members included, and answers it with its
+// members. change runs inside the write and must not use db; its error is
+// answered with nothing written. A malformed or unknown id is ErrNoSuchSCIM;
+// the refusals of SCIMCreateGroup apply.
+func (db *DB) SCIMUpdateGroup(providerID, id string, change func(*SCIMGroupInput) error, now time.Time) (g SCIMGroup, eff SCIMEffect, err error) {
+	if !scim.ValidID(id) {
+		return SCIMGroup{}, SCIMEffect{}, ErrNoSuchSCIM
+	}
+	err = db.write(func(tx *sql.Tx) error {
+		if _, err := loadSCIMLogin(tx, providerID); err != nil {
+			return err
+		}
+		prev, err := scimGroupTx(tx, providerID, id, true)
+		if err != nil {
+			return err
+		}
+		in := prev.SCIMGroupInput
+		if err := change(&in); err != nil {
+			return err
+		}
+		if err := checkSCIMGroupInput(in); err != nil {
+			return err
+		}
+		if err := scimGroupTaken(tx, providerID, id, in.DisplayName); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE scim_groups SET external_id = ?, display_name = ?, display_fold = ?, modified_at = ?
+			WHERE provider_id = ? AND id = ?`, nullIfEmpty(in.ExternalID), in.DisplayName, scimFold(in.DisplayName),
+			toNS(now), providerID, id); err != nil {
+			return err
+		}
+		if err := setSCIMMembers(tx, providerID, id, in.Members); err != nil {
+			return err
+		}
+		g, err = scimGroupTx(tx, providerID, id, true)
+		return err
+	})
+	if err != nil {
+		return SCIMGroup{}, SCIMEffect{}, err
+	}
+	return g, eff, nil
+}
+
+// SCIMDeleteGroup forgets the group id of the login and its members. A
+// malformed or unknown id is ErrNoSuchSCIM.
+func (db *DB) SCIMDeleteGroup(providerID, id string, now time.Time) (eff SCIMEffect, err error) {
+	if !scim.ValidID(id) {
+		return SCIMEffect{}, ErrNoSuchSCIM
+	}
+	err = db.write(func(tx *sql.Tx) error {
+		if _, err := loadSCIMLogin(tx, providerID); err != nil {
+			return err
+		}
+		res, err := tx.Exec(`DELETE FROM scim_groups WHERE provider_id = ? AND id = ?`, providerID, id)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			return ErrNoSuchSCIM
+		}
+		return nil
+	})
+	if err != nil {
+		return SCIMEffect{}, err
+	}
+	return eff, nil
+}
+
+// SCIMGroup answers the group id of the login, with its members when members
+// is set, or ErrNoSuchSCIM for a malformed or unknown id.
+func (db *DB) SCIMGroup(providerID, id string, members bool) (g SCIMGroup, err error) {
+	if !scim.ValidID(id) {
+		return SCIMGroup{}, ErrNoSuchSCIM
+	}
+	err = db.read(func(tx *sql.Tx) error {
+		g, err = scimGroupTx(tx, providerID, id, members)
+		return err
+	})
+	return g, err
+}
+
+// SCIMGroups answers the page of the login's groups f selects, starting at
+// the 1-based start and at most count long, in the order of their ids, each
+// with its members when members is set, and how many f selects in all.
+func (db *DB) SCIMGroups(providerID string, f SCIMFilter, start, count int, members bool) (out []SCIMGroup, total int, err error) {
+	where, args, err := scimWhere(f, "displayName", "display_fold")
+	if err != nil {
+		return nil, 0, err
+	}
+	limit, offset := scimPage(start, count)
+	err = db.read(func(tx *sql.Tx) error {
+		args := append([]any{providerID}, args...)
+		if err := tx.QueryRow(`SELECT count(*) FROM scim_groups s WHERE s.provider_id = ? AND `+where, args...).Scan(&total); err != nil {
+			return err
+		}
+		if limit == 0 {
+			return nil
+		}
+		rows, err := tx.Query(`SELECT `+scimGroupCols+` FROM scim_groups s WHERE s.provider_id = ? AND `+where+
+			` ORDER BY s.id LIMIT ? OFFSET ?`, append(args, limit, offset)...)
+		if err != nil {
+			return err
+		}
+		if err := eachRow(rows, func() error {
+			g, err := scanSCIMGroup(rows)
+			out = append(out, g)
+			return err
+		}); err != nil {
+			return err
+		}
+		if !members {
+			return nil
+		}
+		for i := range out {
+			if out[i].Members, err = scimMembersTx(tx, providerID, out[i].ID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return out, total, err
+}

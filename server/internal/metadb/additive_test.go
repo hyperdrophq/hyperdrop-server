@@ -125,7 +125,9 @@ var addedObjects = [][2]string{{"index", "tokens_push"}, {"index", "tokens_user"
 	{"index", "shares_owner_search"},
 	{"table", "login_providers"}, {"table", "login_provider_tenants"}, {"table", "user_identities"},
 	{"index", "user_identities_user"}, {"index", "user_identities_name"}, {"index", "user_identities_due"}, {"table", "login_picks"}, {"table", "login_syncs"}, {"table", "login_starts"},
-	{"table", "groups"}, {"table", "group_members"}, {"index", "group_members_user"}, {"table", "share_user_grants"}, {"index", "share_user_grants_user"}, {"table", "share_group_grants"}, {"index", "share_group_grants_group"}, {"table", "share_events"}, {"index", "share_events_at"}, {"table", "grant_changes"}, {"index", "grant_changes_grantee"}, {"index", "grant_changes_share"}, {"table", "share_notices"}, {"index", "share_notices_at"}}
+	{"table", "groups"}, {"table", "group_members"}, {"index", "group_members_user"}, {"table", "share_user_grants"}, {"index", "share_user_grants_user"}, {"table", "share_group_grants"}, {"index", "share_group_grants_group"}, {"table", "share_events"}, {"index", "share_events_at"}, {"table", "grant_changes"}, {"index", "grant_changes_grantee"}, {"index", "grant_changes_share"}, {"table", "share_notices"}, {"index", "share_notices_at"},
+	{"table", "scim_users"}, {"index", "scim_users_external"}, {"index", "scim_users_subject"}, {"table", "scim_groups"},
+	{"table", "scim_group_members"}, {"index", "scim_group_members_user"}}
 
 func hasObject(t *testing.T, dir, typ, name string) bool {
 	t.Helper()

@@ -1071,7 +1071,8 @@ func TestDropRetiredDropsTheUnreadHashIndex(t *testing.T) {
 // A volume holding company-login rows is served by the previous release: it
 // lists the accounts, refuses a password against a provider-only account's
 // hash, serves a kept web session an active directory took the limits off,
-// creates a share, and this tree reads every row back unchanged.
+// creates a share, and this tree reads every row back unchanged, the login's
+// SCIM token, its userName match and its pushed users and group included.
 func TestThePreviousReleaseServesAVolumeWithLoginTables(t *testing.T) {
 	dir := t.TempDir()
 	db, err := Open(dir)
@@ -1094,7 +1095,7 @@ func TestThePreviousReleaseServesAVolumeWithLoginTables(t *testing.T) {
 		`INSERT INTO login_providers (id, kind, label, issuer, client_id, client_secret_sealed, default_quota_bytes, enabled,
 			created_at, verified_at, pending_credentials_sealed, settings)
 			VALUES ('p2', 'okta', 'Okta', 'https://acme.okta.test', 'cid2', x'0708', 1000, 0, 1700000011, 1700000012, x'09',
-			'{"requiredClaim":"groups","requiredValue":"hd"}')`,
+			'{"requiredClaim":"groups","requiredValue":"hd","scimMatch":"userName"}')`,
 		`INSERT INTO login_provider_tenants (provider_id, tenant, label) VALUES ('p2', 'acme.okta.test', 'Acme')`,
 		`INSERT INTO login_provider_tenants (provider_id, tenant, label) VALUES ('p1', 'T1', 'Acme team')`,
 		`INSERT INTO user_identities (provider_id, subject, username, email, display_name, bound_at, last_check_at, last_check)
@@ -1122,6 +1123,27 @@ func TestThePreviousReleaseServesAVolumeWithLoginTables(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The okta login's directory pushes three people and a group of two
+	// while it is connecting.
+	if err := db.SetSCIMToken("p2", "scim-hash", now.Add(-2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.TouchSCIM("p2", now.Add(-2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	var pushed []string
+	for _, in := range []SCIMUserInput{{UserName: "D1", ExternalID: "x-dora", DisplayName: "Dora"},
+		{UserName: "erin@acme.test", Email: "erin@acme.test"}, {UserName: "finn@acme.test", Active: new(bool)}} {
+		u, _, err := db.SCIMCreateUser("p2", in, now.Add(-2*time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pushed = append(pushed, u.ID)
+	}
+	if _, _, err := db.SCIMCreateGroup("p2", SCIMGroupInput{DisplayName: "Sales", ExternalID: "g-sales", Members: pushed[:2]},
+		now.Add(-2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
 	for _, state := range []string{DirectoryActive, DirectoryConnecting, DirectoryActive} {
 		if err := db.SetDirectoryState("p2", state, now.Add(-time.Minute)); err != nil {
 			t.Fatal(err)
@@ -1134,7 +1156,10 @@ func TestThePreviousReleaseServesAVolumeWithLoginTables(t *testing.T) {
 		t.Helper()
 		var out []string
 		for _, q := range []string{
-			`SELECT quote(id)||quote(kind)||quote(label)||quote(issuer)||quote(client_id)||quote(client_secret_sealed)||quote(roster_token_sealed)||quote(enterprise_id)||quote(auto_create)||quote(default_quota_bytes)||quote(default_groups)||quote(enabled)||quote(created_at)||quote(verified_at)||quote(pending_credentials_sealed)||quote(redirect_url)||quote(needs_redirect)||quote(match_done)||quote(setup_link_hash)||quote(setup_link_expires_at)||quote(unknown_since)||quote(settings)||quote(directory_state) FROM login_providers ORDER BY id`,
+			`SELECT quote(id)||quote(kind)||quote(label)||quote(issuer)||quote(client_id)||quote(client_secret_sealed)||quote(roster_token_sealed)||quote(enterprise_id)||quote(auto_create)||quote(default_quota_bytes)||quote(default_groups)||quote(enabled)||quote(created_at)||quote(verified_at)||quote(pending_credentials_sealed)||quote(redirect_url)||quote(needs_redirect)||quote(match_done)||quote(setup_link_hash)||quote(setup_link_expires_at)||quote(unknown_since)||quote(settings)||quote(directory_state)||quote(scim_token_hash)||quote(scim_token_at)||quote(scim_last_request_at) FROM login_providers ORDER BY id`,
+			`SELECT quote(provider_id)||quote(id)||quote(external_id)||quote(user_name)||quote(user_name_fold)||quote(display_name)||quote(given_name)||quote(family_name)||quote(formatted)||quote(email)||quote(active)||quote(subject)||quote(state)||quote(inactive_since)||quote(created_at)||quote(modified_at) FROM scim_users ORDER BY provider_id, id`,
+			`SELECT quote(provider_id)||quote(id)||quote(external_id)||quote(display_name)||quote(display_fold)||quote(group_id)||quote(created_at)||quote(modified_at) FROM scim_groups ORDER BY provider_id, id`,
+			`SELECT quote(provider_id)||quote(scim_group_id)||quote(scim_user_id) FROM scim_group_members ORDER BY provider_id, scim_group_id, scim_user_id`,
 			`SELECT quote(username)||quote(kind)||quote(keep)||quote(limited) FROM tokens ORDER BY username, id`,
 			`SELECT quote(provider_id)||quote(tenant)||quote(label) FROM login_provider_tenants`,
 			`SELECT quote(provider_id)||quote(subject)||quote(username)||quote(email)||quote(display_name)||quote(bound_at)||quote(last_check_at)||quote(last_check) FROM user_identities`,
@@ -1191,6 +1216,12 @@ func TestThePreviousReleaseServesAVolumeWithLoginTables(t *testing.T) {
 	defer db.Close()
 	if after := rows(db); !slices.Equal(before, after) {
 		t.Fatalf("rows changed across the rollback:\n before %q\n after  %q", before, after)
+	}
+	if p, err := db.LoginProvider("p2"); err != nil || p.Settings.SCIMMatch != SCIMMatchUserName || p.SCIMTokenAt == nil {
+		t.Fatalf("the okta login after the rollback: %+v, %v", p, err)
+	}
+	if people, _, err := db.SCIMPeople("p2", "", "", 10); err != nil || len(people) != 3 {
+		t.Fatalf("the pushed people after the rollback: %d, %v", len(people), err)
 	}
 	var dangling int
 	if err := db.w.QueryRow(`SELECT count(*) FROM pragma_foreign_key_check`).Scan(&dangling); err != nil || dangling != 0 {
