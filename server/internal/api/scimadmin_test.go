@@ -152,6 +152,15 @@ func (x *scimAdminFix) bound(t *testing.T, name, subject, display string) {
 	}
 }
 
+// matched passes the directory's match step, as Match Accounts does once the
+// directory has pushed someone.
+func (x *scimAdminFix) matched(t *testing.T) {
+	t.Helper()
+	if err := x.f.db.SetSCIMMatchDone(x.id); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // member is bound, and name signed in through the login on a phone whose
 // raw token it answers.
 func (x *scimAdminFix) member(t *testing.T, name, subject, display string) string {
@@ -438,18 +447,16 @@ func TestActivating(t *testing.T) {
 	wantRefusal(t, "a key", x.admin(t, "POST", path, directoryBody(t, `{"key":"k","active":true,"signOut":1}`, true)),
 		http.StatusBadRequest, "invalid")
 	wantRefusal(t, "no step-up", x.admin(t, "POST", path, `{"active":true,"signOut":1}`), http.StatusForbidden, "step-up-required")
-	rec := x.admin(t, "POST", path, directoryBody(t, `{"active":true,"signOut":0}`, true))
-	wantRefusal(t, "a stale count", rec, http.StatusConflict, "conflict")
-	if !strings.Contains(rec.Body.String(), `"signOut":1`) {
-		t.Fatalf("the stale count's refusal = %s, want the count now", rec.Body)
-	}
 	x.f.lockLogins(t)
 	wantLocked(t, "a locked server", x.admin(t, "POST", path, directoryBody(t, `{"active":true,"signOut":1}`, true)))
 	x.f.unlockLogins(t, webAppHost)
 	wantReason(t, "the match step not done", x.admin(t, "POST", path, directoryBody(t, `{"active":true,"signOut":1}`, true)),
 		"provider-not-ready", "match-first")
-	if err := x.f.db.SetSCIMMatchDone(x.id); err != nil {
-		t.Fatal(err)
+	x.matched(t)
+	rec := x.admin(t, "POST", path, directoryBody(t, `{"active":true,"signOut":0}`, true))
+	wantRefusal(t, "a stale count", rec, http.StatusConflict, "conflict")
+	if !strings.Contains(rec.Body.String(), `"signOut":1`) {
+		t.Fatalf("the stale count's refusal = %s, want the count now", rec.Body)
 	}
 	if err := x.f.db.UnbindIdentity(metadb.DefaultAdminName); err != nil {
 		t.Fatal(err)
@@ -542,6 +549,7 @@ func TestDeactivatingAndRevoking(t *testing.T) {
 	phone := x.member(t, "ann", "s-ann", "Ann")
 	wantRefusal(t, "deactivating a connecting directory", x.admin(t, "POST", path, directoryBody(t, `{"active":false}`, true)),
 		http.StatusBadRequest, "invalid")
+	x.matched(t)
 	if rec := x.admin(t, "POST", path, directoryBody(t, `{"active":true,"signOut":0}`, true)); rec.Code != http.StatusOK {
 		t.Fatalf("the activation = %d %s", rec.Code, rec.Body)
 	}
@@ -773,6 +781,7 @@ func TestSCIMAdminEntries(t *testing.T) {
 		time.Now(), metadb.AnySCIMToken); err != nil {
 		t.Fatal(err)
 	}
+	x.matched(t)
 	must(t, "activate", x.admin(t, "POST", directoryPath(x.id), withStepUpIn(t, `{"active":true,"signOut":1}`)), 200)
 	x.bound(t, "eve", "s-eve", "Eve")
 	eve := x.push(t, "eve@acme.example", "s-eve", "Eve")
@@ -1037,6 +1046,7 @@ func TestSCIMEntriesOutliveAFailedReread(t *testing.T) {
 	x.bound(t, "eve", "s-eve", "Eve")
 	eve := x.push(t, "eve@acme.example", "s-eve", "Eve")
 	x.conflict(t, eve, "s-eve-2")
+	x.matched(t)
 	r.next()
 	x.f.hd.scimStore = failingRereads{x.f.db}
 	if rec := x.admin(t, "POST", directoryPath(x.id), withStepUpIn(t, `{"active":true,"signOut":0}`)); rec.Code != http.StatusInternalServerError {
