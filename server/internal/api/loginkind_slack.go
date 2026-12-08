@@ -67,7 +67,7 @@ func slackShape(_ *handler, req *credentialsRequest) error {
 	}
 	typed := req.ClientID != "" || req.ClientSecret != "" || req.RosterToken != ""
 	foreign := req.Issuer != "" || req.TenantID != "" || req.Label != "" || req.RequiredClaim != "" ||
-		req.RequiredValue != "" || req.Domains != nil
+		req.RequiredValue != "" || req.Domains != nil || samlFieldsIn(*req)
 	if foreign || (typed && (req.ConfirmPending || !credentialsShaped(req.ClientID, req.ClientSecret, req.RosterToken))) ||
 		(!typed && !req.ConfirmPending && len(req.Tenants) == 0) || !tenantsShaped(req.Tenants) {
 		return refuse(http.StatusBadRequest, "invalid",

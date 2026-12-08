@@ -167,7 +167,7 @@ func (r *loginRegistry) build(ctx context.Context, k loginKind, p metadb.LoginPr
 	return k.build(r, ctx, kindConfig{ClientID: p.ClientID, ClientSecret: secrets.ClientSecret,
 		RosterToken: secrets.RosterToken, Issuer: p.Issuer, EnterpriseID: p.EnterpriseID, Tenants: tenantIDs(p),
 		RequiredClaim: p.Settings.RequiredClaim, RequiredValue: p.Settings.RequiredValue, ProviderID: p.ID,
-		PushDirectory: pushesDirectory(k, p)})
+		PushDirectory: pushesDirectory(k, p), Settings: p.Settings})
 }
 
 // pushesDirectory reports whether the rows the company's directory pushed
@@ -296,7 +296,8 @@ var errNothingPending = refuse(http.StatusNotFound, "not-found", "No details are
 
 // pendingSlot reads the pending slot of the login p, whose record its
 // caller has just read, once: the credentials and the digest of the save
-// that stored them (metadb.DB.PendingSlot). A login with nothing pending is
+// that stored them (metadb.DB.PendingSlot). A login with nothing pending,
+// or whose slot holds neither a client id nor an issuer, is
 // errNothingPending, and one of a kind this server does not run the
 // provider-not-ready refusal naming its label.
 func (r *loginRegistry) pendingSlot(p metadb.LoginProvider) (metadb.PendingCredentials, string, error) {
@@ -310,7 +311,7 @@ func (r *loginRegistry) pendingSlot(p metadb.LoginProvider) (metadb.PendingCrede
 	if err != nil {
 		return metadb.PendingCredentials{}, "", err
 	}
-	if pc.ClientID == "" {
+	if pc.ClientID == "" && pc.Issuer == "" {
 		return metadb.PendingCredentials{}, "", errNothingPending
 	}
 	return pc, digest, nil
@@ -327,7 +328,8 @@ func (r *loginRegistry) buildPending(ctx context.Context, p metadb.LoginProvider
 	}
 	prov, _, err := k.build(r, ctx, kindConfig{ClientID: pc.ClientID, ClientSecret: pc.ClientSecret,
 		RosterToken: pc.RosterToken, Issuer: pc.Issuer, EnterpriseID: pc.Workspace.EnterpriseID, Tenants: pendingTenantIDs(pc),
-		RequiredClaim: pc.Settings.RequiredClaim, RequiredValue: pc.Settings.RequiredValue, ProviderID: p.ID})
+		RequiredClaim: pc.Settings.RequiredClaim, RequiredValue: pc.Settings.RequiredValue, ProviderID: p.ID,
+		Settings: pc.Settings})
 	return prov, err
 }
 

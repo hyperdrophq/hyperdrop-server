@@ -563,6 +563,7 @@ func TestCapabilities(t *testing.T) {
 		"okta":      {SCIM: true},
 		"oidc":      {SCIM: true},
 		"authentik": {SCIM: true},
+		"saml":      {SCIM: true},
 		"keycloak":  {},
 		"google":    {},
 		"slack":     {Groups: true, Messages: true, Picks: true},

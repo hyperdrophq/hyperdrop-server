@@ -162,6 +162,12 @@ type setupRequest struct {
 	Label         string   `json:"label"`
 	RequiredClaim string   `json:"requiredClaim"`
 	RequiredValue string   `json:"requiredValue"`
+	// The SAML details (credentialsRequest).
+	MetadataURL    string `json:"metadataUrl"`
+	MetadataXML    string `json:"metadataXml"`
+	EmailAttribute string `json:"emailAttribute"`
+	NameAttribute  string `json:"nameAttribute"`
+	SCIMMatch      string `json:"scimMatch"`
 }
 
 // credentials is the paste as a credentials request, carrying no
@@ -169,7 +175,9 @@ type setupRequest struct {
 func (s setupRequest) credentials() credentialsRequest {
 	return credentialsRequest{ClientID: s.ClientID, ClientSecret: s.ClientSecret, RosterToken: s.RosterToken,
 		Issuer: s.Issuer, TenantID: s.TenantID, Domains: s.Domains, Label: s.Label,
-		RequiredClaim: s.RequiredClaim, RequiredValue: s.RequiredValue}
+		RequiredClaim: s.RequiredClaim, RequiredValue: s.RequiredValue, MetadataURL: s.MetadataURL,
+		MetadataXML: s.MetadataXML, EmailAttribute: s.EmailAttribute, NameAttribute: s.NameAttribute,
+		SCIMMatch: s.SCIMMatch}
 }
 
 // startURL is where a browser starts a sign-in through the login id on
@@ -217,9 +225,9 @@ func (h *handler) setupLinkProvider(att *pwAttempt, raw string, now time.Time) (
 // read: {"server", "name", "kind"}, the server's name, how the login is
 // named (kindName) and its kind, and for a kind whose paste page shows the
 // addresses its app is created with (pasteSetup.addresses) "redirectUrl"
-// and "startUrl", for any other "workspaceHint", the workspace the login
-// already names ("" for none). It names nothing of the credentials the
-// login holds or waits on. A link that is unknown, spent or expired is 410
+// and "startUrl" with the kind's own (pasteSetup.values), for any other
+// "workspaceHint", the workspace the login already names ("" for none). It
+// names nothing of the credentials the login holds or waits on. A link that is unknown, spent or expired is 410
 // login-expired, counted on the address's paste-page lockout
 // (setupGuessPrefix). On a locked server (loginUnlocked) a valid link
 // answers the same refusal, uncounted and unspent.
@@ -252,7 +260,13 @@ func (h *handler) loginSetupInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	out := map[string]string{"server": serverName(base), "name": kindName(p), "kind": p.Kind}
 	if k, ok := kindOf(p.Kind); ok && k.paste != nil && k.paste.addresses {
-		out["redirectUrl"], out["startUrl"] = redirect, startURL(base, p.ID)
+		start := startURL(base, p.ID)
+		out["redirectUrl"], out["startUrl"] = redirect, start
+		if k.paste.values != nil {
+			for key, v := range k.paste.values(base, redirect, start) {
+				out[key] = v
+			}
+		}
 	} else {
 		out["workspaceHint"] = p.Label
 	}
@@ -264,7 +278,8 @@ func (h *handler) loginSetupInfo(w http.ResponseWriter, r *http.Request) {
 // order: the link's refusals are loginSetupInfo's, checked before anything
 // else; a valid link on a locked server is provider-not-ready with the
 // reason "code" (requireLoginUnlock); a login whose kind takes no paste is
-// provider-not-ready. The body is decoded strictly and shaped by the kind
+// provider-not-ready. The body is decoded strictly, within the kind's bound
+// (loginKind.bodyOr, 16 KiB for a kind without one), and shaped by the kind
 // (400 invalid, each value at most setupValueMax bytes, a field the kind
 // does not take refused, with the kind's paste message when it has one:
 // pasteSetup.refusal), a refusal counted as a wrong guess on the
@@ -310,7 +325,7 @@ func (h *handler) loginSetupSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body setupRequest
-	if !decodeJSONBody(w, r, 16<<10, &body) {
+	if !decodeJSONBody(w, r, k.bodyOr(16<<10), &body) {
 		att.failed(setupGuessTarget)
 		return
 	}

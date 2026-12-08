@@ -101,6 +101,14 @@ type providerOut struct {
 	// StartURL is where a browser starts a sign-in through the login, while
 	// the server can host it.
 	StartURL string `json:"startUrl,omitempty"`
+	// EntityID and ACSURL are the service provider's entity id and
+	// assertion consumer service a SAML login's app is created with, and
+	// SPMetadataURL where its metadata is served, while the server can host
+	// the login; SAML is its identity provider as its live details read.
+	EntityID      string   `json:"entityId,omitempty"`
+	ACSURL        string   `json:"acsUrl,omitempty"`
+	SPMetadataURL string   `json:"spMetadataUrl,omitempty"`
+	SAML          *samlOut `json:"saml,omitempty"`
 	// Pending is what waits in the pending slot for its test sign-in, no
 	// secret among it; absent for a login whose kind tests nothing.
 	Pending *pendingLoginOut `json:"pending,omitempty"`
@@ -126,6 +134,8 @@ type pendingLoginOut struct {
 	// Pasted says the details came through a paste link, whose holder
 	// chose the provider's address; absent for the administrator's own.
 	Pasted bool `json:"pasted,omitempty"`
+	// SAML is a SAML login's waiting identity provider.
+	SAML *samlOut `json:"saml,omitempty"`
 }
 
 // dailyCheckOut is a finished run of a login's daily sync as the admin
@@ -633,19 +643,37 @@ type credentialsRequest struct {
 	RequiredClaim string   `json:"requiredClaim"`
 	RequiredValue string   `json:"requiredValue"`
 	Domains       []string `json:"domains"`
+	// MetadataURL and MetadataXML are a SAML login's identity provider's
+	// metadata, by its address or as the document; EmailAttribute and
+	// NameAttribute the attributes its email and name are read from; and
+	// SCIMMatch the pushed attribute its SCIM directory's people are tied
+	// to sign-ins by.
+	MetadataURL    string `json:"metadataUrl"`
+	MetadataXML    string `json:"metadataXml"`
+	EmailAttribute string `json:"emailAttribute"`
+	NameAttribute  string `json:"nameAttribute"`
+	SCIMMatch      string `json:"scimMatch"`
 	// Test asks a kind whose credentials are proven by test to start the
 	// test sign-in of the credentials it saves, in the same request.
 	Test bool `json:"test"`
 	stepUpCreds
 }
 
+// samlFieldsIn reports whether req carries any field only the SAML kind
+// takes.
+func samlFieldsIn(req credentialsRequest) bool {
+	return req.MetadataURL != "" || req.MetadataXML != "" || req.EmailAttribute != "" || req.NameAttribute != "" ||
+		req.SCIMMatch != ""
+}
+
 // postProviderCredentials is POST /api/login-providers/{id}/credentials,
-// with the step-up. An unknown login is 404; a request the login's kind
-// cannot take is 400 invalid (its shape); a locked server is
+// with the step-up. An unknown login is 404, before the body is read; the
+// body is then read within the kind's bound (loginKind.bodyOr); a request
+// the login's kind cannot take is 400 invalid (its shape); a locked server is
 // provider-not-ready with the reason "code" (requireLoginUnlock); the kind
 // then answers. The kinds other than Slack take typed credentials into the
-// pending slot (oidcCredentials). A Slack login takes one of three shapes:
-// the three typed values
+// pending slot (oidcCredentials, with samlPending for a SAML login). A Slack
+// login takes one of three shapes: the three typed values
 // {"clientId", "clientSecret", "rosterToken"}, the pending values a paste
 // link brought {"confirmPending": true}, or the stored values, with
 // "tenants" alone. "tenants" ticks an organisation's workspaces; a
@@ -672,16 +700,16 @@ type credentialsRequest struct {
 // stored (Cache-Control: no-store), and the kind's save starts the test
 // sign-in of the credentials it stored (oidcCredentials).
 func (h *handler) postProviderCredentials(w http.ResponseWriter, r *http.Request) {
-	var req credentialsRequest
-	if !decodeJSONBody(w, r, 64<<10, &req) {
-		return
-	}
 	p, err := h.db.LoginProvider(r.PathValue("id"))
 	if err != nil {
 		writeRefusal(w, err)
 		return
 	}
 	k, ok := kindOf(p.Kind)
+	var req credentialsRequest
+	if !decodeJSONBody(w, r, k.bodyOr(64<<10), &req) {
+		return
+	}
 	if ok && k.shape != nil {
 		if err := k.shape(h, &req); err != nil {
 			writeRefusal(w, err)

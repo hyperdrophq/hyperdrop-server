@@ -160,6 +160,7 @@ func TestCreateEachKind(t *testing.T) {
 		{"oidc", "", "push", false, true},
 		{"keycloak", "", "push", false, false},
 		{"authentik", "", "push", false, true},
+		{"saml", "", "push", false, true},
 	} {
 		rec := s.admin(t, "POST", "/api/login-providers", `{"kind":"`+c.kind+`","defaultQuotaBytes":0}`)
 		if rec.Code != http.StatusCreated {
@@ -198,8 +199,6 @@ func TestCreateEachKind(t *testing.T) {
 		}
 		s.drop(t, p.ID)
 	}
-	wantRefusal(t, "a SAML login", s.admin(t, "POST", "/api/login-providers", `{"kind":"saml","defaultQuotaBytes":0}`),
-		http.StatusBadRequest, "invalid")
 	s.f.lockLogins(t)
 	wantLocked(t, "an Okta login on a locked server", s.admin(t, "POST", "/api/login-providers", `{"kind":"okta","defaultQuotaBytes":0}`))
 	if list, _ := s.f.db.LoginProviders(); len(list) != 0 {

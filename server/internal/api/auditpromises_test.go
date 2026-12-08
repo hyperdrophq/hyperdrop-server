@@ -673,6 +673,23 @@ func TestNoSecretReachesAnEntry(t *testing.T) {
 			t.Errorf("the audit file holds the token's prefix %q", scimTokenPrefix)
 		}
 	})
+	t.Run("a SAML save and sign-in", func(t *testing.T) {
+		s := newSAMLFixture(t)
+		a := s.auditOnFor(t)
+		o := newObserver(true)
+		s.f.h = o.wrap(s.f.h)
+		o.keep(string(s.idp.Metadata()))
+		o.keep(s.idpCertificates(t)...)
+		id := s.createKind(t, "saml")
+		body := withFields(s.byAddress(nil), map[string]any{"test": true, "currentPassword": testAdminPassword})
+		authURL, cookie := startedTest(t, s.f.req(t, "POST", providerPath(id, "/credentials"), s.session, jsonBody(t, body, false)))
+		posted := s.idp.Answer(t, authURL)
+		o.keep(posted.Get("SAMLResponse"))
+		back := url.Values{"state": {posted.Get("RelayState")}, "SAMLResponse": {posted.Get("SAMLResponse")}}
+		landsOn(t, s.callbackAt(t, id, back, cookie), "/app/admin/teams/logins?tested="+id)
+		a.waitFor(t, auditlog.ActLoginCredentialsAdopted)
+		wantNoSecret(t, s.f.dir, s.f.hd.auditLog.Close, o)
+	})
 	for _, r := range everyRow() {
 		t.Run(r.Name, func(t *testing.T) {
 			o := newObserver(true)

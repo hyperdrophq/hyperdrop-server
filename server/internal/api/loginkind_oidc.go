@@ -345,8 +345,9 @@ func invalid(msg string) error { return refuse(http.StatusBadRequest, "invalid",
 // the kind takes one (pr.claim), both where it requires one, a claim
 // name with no dot where the kind refuses one (pr.dottedClaim), and none of
 // the claims that describe the sign-in (signInClaims). A pasted
-// confirmation, a bot token, workspaces, and any field another kind takes
-// are refused. Each value is kept trimmed of surrounding spaces.
+// confirmation, a bot token, workspaces, the SAML kind's fields
+// (samlFieldsIn) and any field another kind takes are refused. Each value
+// is kept trimmed of surrounding spaces.
 func oidcShape(kind string, pr oidcProfile) func(h *handler, req *credentialsRequest) error {
 	title := pr.row.name
 	if title == "" {
@@ -363,6 +364,8 @@ func oidcShape(kind string, pr oidcProfile) func(h *handler, req *credentialsReq
 			return invalid(title + " takes no bot token.")
 		case req.Tenants != nil:
 			return invalid(title + " takes no workspaces: it admits its company's people.")
+		case samlFieldsIn(*req):
+			return invalid(title + " takes no SAML metadata, attribute names or SCIM match.")
 		}
 		req.ClientID, req.ClientSecret = strings.TrimSpace(req.ClientID), strings.TrimSpace(req.ClientSecret)
 		if !credentialsShaped(req.ClientID) {

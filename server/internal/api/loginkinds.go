@@ -69,6 +69,33 @@ type loginKind struct {
 	// paste is the paste link through which someone else hands over the
 	// app's credentials; nil: the kind takes no paste link.
 	paste *pasteSetup
+	// postBinding names the form fields the provider posts its answer and
+	// the start's state in; nil: the provider answers on the callback's
+	// address.
+	postBinding *postBinding
+	// bodyMax bounds the body of the credentials route and the paste
+	// submit for a login of this kind; 0 leaves each route's own bound.
+	bodyMax int64
+	// spMetadata answers the metadata the server publishes for the login p
+	// to its provider; nil: the kind publishes none (404).
+	spMetadata func(h *handler, p metadb.LoginProvider) ([]byte, error)
+	// refresh reads again what the login p's details were read from and
+	// stores what changed, answering whether anything did; nil: the kind
+	// has nothing to refresh.
+	refresh func(h *handler, ctx context.Context, p metadb.LoginProvider, now time.Time) (changed bool, err error)
+}
+
+// postBinding is the form a provider posts its answer in: the field holding
+// the answer and the one holding the start's state.
+type postBinding struct{ answer, state string }
+
+// bodyOr is the bound on a credentials or paste body for a login of the
+// kind k: its own (bodyMax), else def.
+func (k loginKind) bodyOr(def int64) int64 {
+	if k.bodyMax > 0 {
+		return k.bodyMax
+	}
+	return def
 }
 
 // pasteSetup is what a kind with a paste link knows. The paste is shaped by
@@ -96,6 +123,10 @@ type pasteSetup struct {
 	// spaced: read fetches an address the paste names, so a read that
 	// failed holds the link's next one back (pasteReadBook).
 	spaced bool
+	// values answers the addresses the paste page shows, when addresses is
+	// set, for a login on base whose redirect and start addresses are
+	// redirect and start: added to redirectUrl and startUrl; nil adds none.
+	values func(base, redirect, start string) map[string]string
 }
 
 // kindConfig is what a kind's build reads: a login's stored credentials, or
@@ -112,6 +143,8 @@ type kindConfig struct {
 	// active, so the rows the company's directory pushed are its roster
 	// (scimRoster). A build from pending credentials leaves it false.
 	PushDirectory bool
+	// Settings are the kind's own options the credentials were saved with.
+	Settings metadb.ProviderSettings
 }
 
 // loginKinds is every kind this server runs, by its stored name.
@@ -124,6 +157,7 @@ func init() {
 	for kind, k := range oidcKinds() {
 		loginKinds[kind] = k
 	}
+	loginKinds["saml"] = samlKind()
 }
 
 // kindOf answers the kind named kind, with false for one this server does
