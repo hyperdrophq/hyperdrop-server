@@ -13,7 +13,6 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 
-	"hyperdrop/core/uniquename"
 	"hyperdrop/server/internal/scim"
 )
 
@@ -25,7 +24,7 @@ import (
 //     gets the account bound to that subject at the login, or one made for
 //     them (provisionAccountTx); one active again is recorded a member;
 //   - a person turned inactive, or deleted, is recorded deactivated and
-//     signed out (recordCheckTx); a row newly in conflict signs its subject
+//     signed out (pushCheckTx); a row newly in conflict signs its subject
 //     out as not in the tenant;
 //   - each pushed group has a HyperDrop group that follows it
 //     (SCIMGroupPrefix + its id) and holds the accounts bound to its active
@@ -48,6 +47,11 @@ const (
 
 // scimSignOutNamesMax is the most names SCIMPreview lists.
 const scimSignOutNamesMax = 100
+
+// ErrSCIMUnusableMatch is a conflict resolved while the row's current match
+// value cannot be a subject (empty, longer than scimSubjectMax bytes, or
+// holding a control character).
+var ErrSCIMUnusableMatch = errors.New("this person's matching value cannot identify them")
 
 // ErrGroupManaged is a hand rename, delete, follow or unfollow of a group a
 // SCIM directory manages (IsSCIMGroup).
@@ -164,11 +168,29 @@ func boundAccountTx(tx *sql.Tx, providerID, subject string) (string, error) {
 	return id.Username, err
 }
 
+// pushCheckTx records a SCIM directory's answer status for subject at the
+// login, signing the account out with revoke (recordCheckTx), or answers
+// ErrNoSuchIdentity. A push is ordered by its commit, not by its clock: an
+// answer recorded at a later instant (a sign-in that recorded a member while
+// the push waited for the write) never makes it skip, so it is stored at the
+// later of now and that instant and always signs out what it ends. Runs
+// inside tx.
+func pushCheckTx(tx *sql.Tx, providerID, subject, status string, revoke bool, now time.Time) (ended bool, err error) {
+	id, err := identityWhere(tx, `provider_id = ? AND subject = ?`, providerID, subject)
+	if err != nil {
+		return false, err
+	}
+	if id.LastCheckAt != nil && id.LastCheckAt.After(now) {
+		now = *id.LastCheckAt
+	}
+	return recordCheckTx(tx, providerID, subject, status, revoke, now)
+}
+
 // scimSignOutTx records status for subject at the login and signs its account
-// out (recordCheckTx with revoke), answering whether that ended anything; a
+// out (pushCheckTx with revoke), answering whether that ended anything; a
 // subject no account is bound to ends nothing. Runs inside tx.
 func scimSignOutTx(tx *sql.Tx, providerID, subject, status string, now time.Time) (bool, error) {
-	ended, err := recordCheckTx(tx, providerID, subject, status, true, now)
+	ended, err := pushCheckTx(tx, providerID, subject, status, true, now)
 	if errors.Is(err, ErrNoSuchIdentity) {
 		return false, nil
 	}
@@ -176,10 +198,10 @@ func scimSignOutTx(tx *sql.Tx, providerID, subject, status string, now time.Time
 }
 
 // scimAdmitTx lets the pushed person u in: the account bound to u's subject
-// is recorded a member, or, with none bound, one is made
+// is recorded a member (pushCheckTx), or, with none bound, one is made
 // (provisionAccountTx), whose username it answers. Runs inside tx.
 func scimAdmitTx(tx *sql.Tx, providerID string, u SCIMUser, now time.Time) (made string, err error) {
-	_, err = recordCheckTx(tx, providerID, u.Subject, scimCheckMember, false, now)
+	_, err = pushCheckTx(tx, providerID, u.Subject, scimCheckMember, false, now)
 	if errors.Is(err, ErrNoSuchIdentity) {
 		return provisionAccountTx(tx, providerID, u, now)
 	}
@@ -375,15 +397,17 @@ func cutRunes(s string, n int) string {
 	return strings.TrimSpace(string([]rune(s)[:n]))
 }
 
-// freeGroupName answers base, or the first of base numbered 2, 3…
-// (core/uniquename's Numbered), that no group other than except holds,
-// ignoring case, nor the Everyone group's name (nameHeld); base is cut so a
-// numbered name stays within groupNameMax characters. Runs inside tx.
+// freeGroupName answers base, or the first of "base 2", "base 3"… that no
+// group other than except holds, ignoring case, nor the Everyone group's
+// name (nameHeld); base is cut so a numbered name stays within groupNameMax
+// characters. A group name has no extension, so the number always ends it.
+// Runs inside tx.
 func freeGroupName(tx *sql.Tx, base, except string) (string, error) {
 	for n := 1; ; n++ {
 		c := base
 		if n > 1 {
-			c = uniquename.Numbered(cutRunes(base, groupNameMax-1-len(strconv.Itoa(n))), n)
+			suffix := " " + strconv.Itoa(n)
+			c = cutRunes(base, groupNameMax-len(suffix)) + suffix
 		}
 		name, fold, err := groupName(c)
 		if err != nil {
@@ -479,9 +503,11 @@ func (db *DB) SCIMPreview(providerID, admin string) (pv SCIMPreview, err error) 
 // signOut accounts (SCIMSignOutChanged). A directory already active writes
 // nothing. Otherwise, in one write and in this order: every account the
 // preview counts in SignOut is recorded not in the tenant and signed out
-// (recordCheckTx); every active row in SCIMStateOK whose subject is not
+// (pushCheckTx); every active row in SCIMStateOK whose subject is not
 // bound gets an account (provisionAccountTx); every pushed group gets its
-// HyperDrop group and members (keepSCIMGroupTx); the state becomes
+// HyperDrop group and members (keepSCIMGroupTx), after every HyperDrop group
+// still following a pushed group the directory deleted while it was not
+// active is deleted (dropOrphanSCIMGroupsTx); the state becomes
 // DirectoryActive (setDirectoryStateTx, which takes the ends off the
 // remaining sign-ins the login made); and the login stops making accounts
 // for unknown members (auto_create off). An unknown login is
@@ -513,7 +539,7 @@ func (db *DB) ActivateSCIM(providerID, admin string, signOut int, now time.Time)
 			return nil
 		}
 		for _, o := range out {
-			ended, err := recordCheckTx(tx, providerID, o.subject, scimCheckNotInTenant, true, now)
+			ended, err := pushCheckTx(tx, providerID, o.subject, scimCheckNotInTenant, true, now)
 			if err != nil {
 				return err
 			}
@@ -532,13 +558,18 @@ func (db *DB) ActivateSCIM(providerID, admin string, signOut int, now time.Time)
 			}
 			a.MadeNames = append(a.MadeNames, name)
 		}
+		if a.GroupChanges, err = dropOrphanSCIMGroupsTx(tx, providerID, now); err != nil {
+			return err
+		}
 		groups, err := queryStrings(tx, `SELECT id FROM scim_groups WHERE provider_id = ? ORDER BY display_fold`, providerID)
 		if err != nil {
 			return err
 		}
-		if a.GroupChanges, err = keepSCIMGroupsTx(tx, providerID, groups, now); err != nil {
+		kept, err := keepSCIMGroupsTx(tx, providerID, groups, now)
+		if err != nil {
 			return err
 		}
+		a.GroupChanges = append(a.GroupChanges, kept...)
 		if err := setDirectoryStateTx(tx, providerID, DirectoryActive, now); err != nil {
 			return err
 		}
@@ -551,6 +582,28 @@ func (db *DB) ActivateSCIM(providerID, admin string, signOut int, now time.Time)
 	a.SignedOut, a.Made, a.Groups = len(a.SignedOutNames), len(a.MadeNames), len(a.GroupChanges)
 	db.notify()
 	return a, nil
+}
+
+// dropOrphanSCIMGroupsTx deletes every HyperDrop group that follows a pushed
+// group of the login (SCIMGroupPrefix) no row of scim_groups names: one the
+// directory deleted while it was not active, when its writes change no
+// group. It answers a change for each, by name. Runs inside tx.
+func dropOrphanSCIMGroupsTx(tx *sql.Tx, providerID string, now time.Time) ([]SCIMGroupChange, error) {
+	groups, err := queryGroups(tx, `SELECT `+groupCols+` FROM groups g WHERE g.provider_id = ?1
+		AND substr(g.external_id, 1, ?2) = ?3
+		AND NOT EXISTS (SELECT 1 FROM scim_groups s WHERE s.provider_id = ?1 AND ?3 || s.id = g.external_id)`+groupOrder,
+		providerID, len(SCIMGroupPrefix), SCIMGroupPrefix)
+	if err != nil {
+		return nil, err
+	}
+	var out []SCIMGroupChange
+	for _, g := range groups {
+		if err := deleteGroupTx(tx, g.ID, scimBy(providerID), now); err != nil {
+			return nil, err
+		}
+		out = append(out, SCIMGroupChange{GroupID: g.ID, Name: g.Name, Deleted: true})
+	}
+	return out, nil
 }
 
 // scimRowsTx answers the user rows of the login the condition selects (the
@@ -587,12 +640,14 @@ func (db *DB) DeactivateSCIM(providerID string, now time.Time) error {
 // as an administrator decided. With samePerson the identity bound to the
 // row's subject moves to the row's current match value (ErrIdentityTaken
 // when another identity of the login holds it); without, the account bound
-// to the subject is unbound (unbindIdentityTx: Unbound names it). Either
-// way the row's subject becomes its current match value, its state
-// SCIMStateOK and its conflict reason none; while the directory is active
-// the row then admits its person as any write does (scimUserEffectTx: the
-// account bound to the value, or one made for it). A malformed or unknown
-// id, or a row not in conflict, is ErrNoSuchSCIM.
+// to the subject is unbound at this login alone (unbindSubjectTx: Unbound
+// names it). Either way the row's subject becomes its current match value,
+// its state SCIMStateOK and its conflict reason none; while the directory is
+// active the row then admits its person as any write does
+// (scimUserEffectTx: the account bound to the value, or one made for it). A
+// malformed or unknown id, or a row not in conflict, is ErrNoSuchSCIM; a
+// current match value that cannot be a subject is ErrSCIMUnusableMatch;
+// one another row of the login holds as its subject is ErrSCIMUniqueness.
 func (db *DB) ResolveSCIMConflict(providerID, id string, samePerson bool, now time.Time) (eff SCIMEffect, err error) {
 	if !scim.ValidID(id) {
 		return SCIMEffect{}, ErrNoSuchSCIM
@@ -611,7 +666,10 @@ func (db *DB) ResolveSCIMConflict(providerID, id string, samePerson bool, now ti
 		}
 		value := login.matchValue(prev)
 		if !usableSubject(value) {
-			return fmt.Errorf("metadb: SCIM user %s holds no usable %s", id, login.match)
+			return ErrSCIMUnusableMatch
+		}
+		if err := scimSubjectTaken(tx, providerID, id, value); err != nil {
+			return err
 		}
 		old, err := boundAccountTx(tx, providerID, prev.Subject)
 		if err != nil {
@@ -630,7 +688,7 @@ func (db *DB) ResolveSCIMConflict(providerID, id string, samePerson bool, now ti
 				return err
 			}
 		case !samePerson:
-			if err := unbindIdentityTx(tx, old); err != nil {
+			if _, err := unbindSubjectTx(tx, providerID, prev.Subject); err != nil {
 				return err
 			}
 		}

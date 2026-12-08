@@ -265,6 +265,15 @@ func unbindIdentityTx(tx *sql.Tx, username string) error {
 	} else if n == 0 {
 		return ErrNoSuchIdentity
 	}
+	return endUnboundSignInsTx(tx, username)
+}
+
+// endUnboundSignInsTx signs out what company logins signed in for an account
+// no longer bound to them: every token and web session when it holds the
+// marker, else only the sign-ins a company login made (sign_in_method
+// 'provider'); when any ends, every share the account reaches through a
+// grant has its grant generation bumped. Runs inside tx.
+func endUnboundSignInsTx(tx *sql.Tx, username string) error {
 	const ends = `username = ?1 AND (sign_in_method IS ?2
 		OR EXISTS (SELECT 1 FROM users u WHERE u.username = ?1 AND u.password_hash = ?3))`
 	var held bool
@@ -275,8 +284,34 @@ func unbindIdentityTx(tx *sql.Tx, username string) error {
 	if err := bumpGrantGensOf(tx, username); err != nil {
 		return err
 	}
-	_, err = tx.Exec(`DELETE FROM tokens WHERE `+ends, username, SignInMethodProvider, ProviderPasswordMarker)
+	_, err := tx.Exec(`DELETE FROM tokens WHERE `+ends, username, SignInMethodProvider, ProviderPasswordMarker)
 	return err
+}
+
+// unbindSubjectTx removes the identity of subject at the login providerID
+// and answers the account it bound, or ErrNoSuchIdentity. The account's
+// identities at other logins stay. When it is bound at no other login it is
+// signed out as UnbindIdentity signs out (every token of an account holding
+// the marker, else the sign-ins a company login made, with a bump of the
+// grant generations it reaches); while another login still vouches for it,
+// its sign-ins stay, since a sign-in does not record which login made it.
+// Runs inside tx.
+func unbindSubjectTx(tx *sql.Tx, providerID, subject string) (string, error) {
+	id, err := identityWhere(tx, `provider_id = ? AND subject = ?`, providerID, subject)
+	if err != nil {
+		return "", err
+	}
+	if _, err := tx.Exec(`DELETE FROM user_identities WHERE provider_id = ? AND subject = ?`, providerID, subject); err != nil {
+		return "", err
+	}
+	var elsewhere bool
+	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM user_identities WHERE username = ?)`, id.Username).Scan(&elsewhere); err != nil {
+		return "", err
+	}
+	if elsewhere {
+		return id.Username, nil
+	}
+	return id.Username, endUnboundSignInsTx(tx, id.Username)
 }
 
 // RecordCheck stores the provider's answer about the subject's membership,
@@ -300,14 +335,15 @@ func (db *DB) RecordCheckEnded(providerID, subject, status string, revoke bool, 
 }
 
 // recordCheckTx is RecordCheck inside the caller's transaction, the one
-// place a membership answer is stored and a leaver signed out: RecordCheck
-// and RecordChecks both run it. The answer is always stored. With revoke it
+// place a membership answer is stored and a leaver signed out: RecordCheck,
+// RecordChecks and a SCIM directory's writes (pushCheckTx) all run it. An
+// answer read before the one recorded (now before the identity's
+// last_check_at) changes nothing; any other is stored. With revoke it
 // ends what the login gave the account (endedByAnswer): every token and web
 // session of an ordinary account, and of an administrator only the sign-ins
 // the company login made, the devices and browsers those approved included,
 // since an administrator keeps a password to get in without the login. When
-// there is any
-// such row it deletes them, adds 1 to the grant_gen of every share the
+// there is any such row it deletes them, adds 1 to the grant_gen of every share the
 // account reaches, and answers true; with none there is nothing to end, so
 // nothing more is written and it answers false (a grant cookie dies with
 // its session, so no cookie is left to end either). Passwords, roles,

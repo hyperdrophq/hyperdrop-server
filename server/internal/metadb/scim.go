@@ -81,7 +81,8 @@ const scimSubjectMax = 256
 
 var (
 	// ErrSCIMUniqueness is a SCIM user whose userName (in any case) or
-	// externalId another user of the login holds, or a group whose
+	// externalId another user of the login holds, or whose match value
+	// another user of the login holds as its subject, or a group whose
 	// displayName (in any case) another group of the login holds.
 	ErrSCIMUniqueness = errors.New("another resource of this directory already holds that name or id")
 	// ErrSCIMFull is a SCIM user or group past what one login keeps
@@ -359,9 +360,29 @@ func checkSCIMUserInput(in SCIMUserInput) error {
 	return nil
 }
 
+// scimSubjectTaken refuses ErrSCIMUniqueness when a user of the login other
+// than except holds value as its subject, in any state: a tie, once made,
+// is held by one row alone. Runs inside tx.
+func scimSubjectTaken(tx *sql.Tx, providerID, except, value string) error {
+	if value == "" {
+		return nil
+	}
+	var taken bool
+	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM scim_users WHERE provider_id = ? AND subject = ? AND id <> ?)`,
+		providerID, value, except).Scan(&taken); err != nil {
+		return err
+	}
+	if taken {
+		return ErrSCIMUniqueness
+	}
+	return nil
+}
+
 // scimUserTaken refuses ErrSCIMUniqueness when a user of the login other
-// than except holds in's userName (folded) or its externalId. Runs inside tx.
-func scimUserTaken(tx *sql.Tx, providerID, except string, in SCIMUserInput) error {
+// than except holds in's userName (folded) or its externalId, or holds as
+// its subject in's value of the login's match (scimSubjectTaken). Runs
+// inside tx.
+func scimUserTaken(tx *sql.Tx, l scimLogin, providerID, except string, in SCIMUserInput) error {
 	var taken bool
 	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM scim_users WHERE provider_id = ? AND user_name_fold = ? AND id <> ?)`,
 		providerID, scimFold(in.UserName), except).Scan(&taken); err != nil {
@@ -376,7 +397,11 @@ func scimUserTaken(tx *sql.Tx, providerID, except string, in SCIMUserInput) erro
 	if taken {
 		return ErrSCIMUniqueness
 	}
-	return nil
+	value := in.ExternalID
+	if l.match == SCIMMatchUserName {
+		value = in.UserName
+	}
+	return scimSubjectTaken(tx, providerID, except, value)
 }
 
 // sentOnto is prev's values with the attributes in marks sent taken from
@@ -457,7 +482,7 @@ func (db *DB) SCIMCreateUser(providerID string, in SCIMUserInput, now time.Time)
 		if err != nil {
 			return err
 		}
-		if err := scimUserTaken(tx, providerID, "", in); err != nil {
+		if err := scimUserTaken(tx, login, providerID, "", in); err != nil {
 			return err
 		}
 		var n int
@@ -548,7 +573,7 @@ func (db *DB) SCIMUpdateUser(providerID, id string, change func(*SCIMUserInput) 
 		if err := checkSCIMUserInput(in); err != nil {
 			return err
 		}
-		if err := scimUserTaken(tx, providerID, id, in); err != nil {
+		if err := scimUserTaken(tx, login, providerID, id, in); err != nil {
 			return err
 		}
 		next := settleSCIMUser(login, &prev, in, now)
@@ -973,8 +998,9 @@ func (db *DB) SCIMUpdateGroup(providerID, id string, change func(*SCIMGroupInput
 
 // SCIMDeleteGroup forgets the group id of the login and its members. While
 // the directory is active the HyperDrop group that follows it is deleted in
-// the same write, its grants with it (dropSCIMGroupTx). A malformed or
-// unknown id is ErrNoSuchSCIM.
+// the same write, its grants with it (dropSCIMGroupTx); otherwise the next
+// activation deletes it (dropOrphanSCIMGroupsTx). A malformed or unknown id
+// is ErrNoSuchSCIM.
 func (db *DB) SCIMDeleteGroup(providerID, id string, now time.Time) (eff SCIMEffect, err error) {
 	if !scim.ValidID(id) {
 		return SCIMEffect{}, ErrNoSuchSCIM
