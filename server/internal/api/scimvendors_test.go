@@ -746,3 +746,68 @@ func TestTheAccountStaysWhenThePersonLeaves(t *testing.T) {
 	}
 	t.Fatal("alice is not in the Users list")
 }
+
+// Revoking the SCIM token signs nobody out: each person the directory
+// vouched for keeps every sign-in, as the browser and Authentik specs walk
+// it (activated, set inactive and active again, signed in again, out of the
+// pushed group), and each sign-in the login made is given an end counted
+// from the revoke, the day the person's Account names to sign in again by:
+// a kept web session's LimitedWebFor, a device's LimitedDeviceFor.
+func TestRevokingKeepsTheSignInsTheDirectoryVouchedFor(t *testing.T) {
+	t.Parallel()
+	x := newVendorFix(t, "authentik")
+	groups := map[string]string{"g": authentikGroup}
+	x.play(t, "authentik-initial", people(authentikAda, authentikDana), groups)
+	x.matchAndActivate(t, 0)
+	x.play(t, "authentik-deactivate", people(authentikDana), nil)
+	x.wantSignedOut(t, "the deactivation")
+	x.play(t, "authentik-reactivate", people(authentikDana), nil)
+	again := x.signIn(t, authentikDana)
+	x.play(t, "authentik-member-remove", people(authentikDana), groups)
+	if s := x.session(t, again.session); s != http.StatusOK {
+		t.Fatalf("dana's browser after she left the group = %d", s)
+	}
+	u, err := x.f.db.User("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tok := range u.Tokens {
+		if tok.RenewAt != nil {
+			t.Fatalf("dana's %s sign-in ends %v while the directory is active", tok.Kind, tok.RenewAt)
+		}
+	}
+
+	before := time.Now()
+	if rec := x.admin(t, "DELETE", providerPath(x.id, "/scim-token"), withStepUpIn(t, "{}")); rec.Code != http.StatusOK {
+		t.Fatalf("the revoke = %d %s", rec.Code, rec.Body)
+	}
+	after := time.Now()
+	if s := x.session(t, again.session); s != http.StatusOK {
+		t.Fatalf("dana's browser after the revoke = %d, want 200", s)
+	}
+	for _, path := range []string{"/api/me", "/api/me/tokens"} {
+		if rec := x.f.req(t, "GET", path, again.session, ""); rec.Code != http.StatusOK {
+			t.Fatalf("dana's browser reading %s after the revoke = %d %s", path, rec.Code, rec.Body)
+		}
+	}
+	if d := meCode(t, x.f, testToken); d != http.StatusOK {
+		t.Fatalf("the administrator after the revoke = %d", d)
+	}
+	if u, err = x.f.db.User("alice"); err != nil {
+		t.Fatal(err)
+	}
+	web := false
+	for _, tok := range u.Tokens {
+		if tok.SHA256 != metadb.WebSessionHash(again.session) {
+			continue
+		}
+		web = true
+		if tok.RenewAt == nil || tok.RenewAt.Before(before.Add(metadb.LimitedWebFor).Truncate(time.Second)) ||
+			tok.RenewAt.After(after.Add(metadb.LimitedWebFor)) {
+			t.Fatalf("dana's browser after the revoke ends %v, want %v after the revoke", tok.RenewAt, metadb.LimitedWebFor)
+		}
+	}
+	if !web {
+		t.Fatal("dana's browser session is gone after the revoke")
+	}
+}
