@@ -104,6 +104,8 @@ var routeExposure = map[string]inboxExposure{
 	// A company login's pages: the {id} is the login's, never a share's.
 	"GET /login/{id}/start":    notShareScoped,
 	"GET /login/{id}/callback": notShareScoped,
+	"POST /login/{id}/acs":     notShareScoped,
+	"GET /login/{id}/metadata": notShareScoped,
 	// The SCIM endpoint: its {id} names a pushed person or group, never a share.
 	"GET /scim/v2/ServiceProviderConfig": notShareScoped,
 	"GET /scim/v2/ResourceTypes":         notShareScoped,

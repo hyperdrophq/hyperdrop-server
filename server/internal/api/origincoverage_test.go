@@ -82,6 +82,8 @@ var routeOrigins = map[string]originClass{
 	"/receive/{id}/files/{name}":     onApp,
 	"/login/{id}/start":              onApp,
 	"/login/{id}/callback":           onApp,
+	"/login/{id}/acs":                onApp,
+	"/login/{id}/metadata":           onApp,
 	"/scim/v2/ServiceProviderConfig": onApp,
 	"/scim/v2/ResourceTypes":         onApp,
 	"/scim/v2/ResourceTypes/{name}":  onApp,

@@ -1,0 +1,772 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	companylogin "hyperdrop/server/internal/login"
+	"hyperdrop/server/internal/login/saml"
+	"hyperdrop/server/internal/login/samltest"
+	"hyperdrop/server/internal/metadb"
+)
+
+// The identity provider's answer by HTTP-POST: the ACS keeps it under the
+// live start its state names, and the callback takes the start and the
+// answer together, once.
+
+// acsAddr is the address the browser posts to the ACS and follows to the
+// callback from in these tests, so the callback lockout's count can be read.
+const acsAddr = "198.51.100.40:4000"
+
+// acsGuessKey is acsAddr's key on the callback lockout.
+var acsGuessKey = loginGuessPrefix + addrKey("198.51.100.40")
+
+// formPost makes a request a form post from the provider's page.
+func formPost(r *http.Request) {
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("Origin", "https://idp.example.net")
+	r.Header.Set("Sec-Fetch-Dest", "document")
+}
+
+// postToACS is the provider's page posting the body as a form to the ACS of
+// the login id on f, a navigation from another site from acsAddr.
+func postToACS(t *testing.T, f webFixture, id, body string, edit ...func(*http.Request)) *httptest.ResponseRecorder {
+	t.Helper()
+	edit = append([]func(*http.Request){navigation("cross-site"), formPost, from(acsAddr)}, edit...)
+	r := httptest.NewRequest("POST", "/login/"+id+"/acs", strings.NewReader(body))
+	r.Host = f.host()
+	for _, e := range edit {
+		e(r)
+	}
+	rec := httptest.NewRecorder()
+	f.h.ServeHTTP(rec, r)
+	return rec
+}
+
+// acsSends fails unless rec is the ACS's 303 to the callback of the login
+// id with state, setting no cookie.
+func acsSends(t *testing.T, rec *httptest.ResponseRecorder, id, state string) {
+	t.Helper()
+	want := "/login/" + id + "/callback?" + url.Values{"state": {state}}.Encode()
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != want {
+		t.Fatalf("the ACS = %d to %q, want 303 to %q (%s)", rec.Code, rec.Header().Get("Location"), want, rec.Body)
+	}
+	if v := rec.Header().Values("Set-Cookie"); len(v) != 0 {
+		t.Fatalf("the ACS set cookies %v", v)
+	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("the ACS answered Cache-Control %q, want no-store", cc)
+	}
+}
+
+// acsLands fails unless rec is the ACS's refusal: a 303 to the sign-in page
+// with login-expired, setting no cookie.
+func acsLands(t *testing.T, what string, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/app/sign-in?login=login-expired" {
+		t.Fatalf("%s: the ACS = %d to %q, want 303 to the sign-in page with login-expired (%s)",
+			what, rec.Code, rec.Header().Get("Location"), rec.Body)
+	}
+	if v := rec.Header().Values("Set-Cookie"); len(v) != 0 {
+		t.Fatalf("%s: the ACS set cookies %v", what, v)
+	}
+}
+
+// toCallback follows the ACS's 303 rec to the callback on f, a navigation
+// from the provider's site carrying the sign-in cookie when cookie is set.
+func toCallback(t *testing.T, f webFixture, rec *httptest.ResponseRecorder, cookie string, edit ...func(*http.Request)) *httptest.ResponseRecorder {
+	t.Helper()
+	loc := rec.Header().Get("Location")
+	if rec.Code != http.StatusSeeOther || !strings.HasPrefix(loc, "/login/") {
+		t.Fatalf("the ACS = %d to %q, want 303 to a callback (%s)", rec.Code, loc, rec.Body)
+	}
+	edit = append([]func(*http.Request){navigation("cross-site"), from(acsAddr)}, edit...)
+	if cookie != "" {
+		edit = append(edit, withCookie(loginCookie, cookie))
+	}
+	return f.req(t, "GET", loc, "", "", edit...)
+}
+
+// samlStart opens the start of the login id on f as the sign-in page does,
+// failing unless it sends the browser to the provider, and answers the
+// provider's address and the sign-in cookie.
+func samlStart(t *testing.T, f webFixture, id string, keep bool) (string, string) {
+	t.Helper()
+	k := "0"
+	if keep {
+		k = "1"
+	}
+	rec := f.req(t, "GET", "/login/"+id+"/start?keep="+k+"&purpose=sign-in", "", "", navigation("same-origin"))
+	cookie := loginCookieOf(rec)
+	if rec.Code != http.StatusFound || cookie == "" {
+		t.Fatalf("start = %d to %q, want 302 to the provider with a sign-in cookie", rec.Code, rec.Header().Get("Location"))
+	}
+	return rec.Header().Get("Location"), cookie
+}
+
+// samlSignInRec runs a whole browser sign-in through the SAML login id on
+// f: the start, the person at the fake's page, the form posted to the ACS
+// and the callback the ACS sends the browser to with the sign-in cookie,
+// whose answer it returns.
+func samlSignInRec(t *testing.T, f webFixture, fake *samltest.Fake, id string, keep bool) *httptest.ResponseRecorder {
+	t.Helper()
+	authURL, cookie := samlStart(t, f, id, keep)
+	posted := fake.Answer(t, authURL)
+	return toCallback(t, f, postToACS(t, f, id, posted.Encode()), cookie)
+}
+
+// samlSignIn is samlSignInRec's answer as the browser reads it.
+func samlSignIn(t *testing.T, f webFixture, fake *samltest.Fake, id string, keep bool) *http.Response {
+	t.Helper()
+	return samlSignInRec(t, f, fake, id, keep).Result()
+}
+
+// bookHolds is how many answers b keeps and their bytes.
+func bookHolds(b *answerBook) (int, int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.m), b.total
+}
+
+// bookEmpty fails unless f's answer book keeps nothing.
+func bookEmpty(t *testing.T, what string, f webFixture) {
+	t.Helper()
+	if n, total := bookHolds(f.hd.postedAnswers); n != 0 || total != 0 {
+		t.Fatalf("%s: the book keeps %d answers of %d bytes, want none", what, n, total)
+	}
+}
+
+// liveSAML is a SAML login reaching the fake, its details adopted with the
+// server's redirect address, on, auto-creating no account, with u-1 bound
+// to alice.
+func (s samlFixture) liveSAML(t *testing.T) string {
+	t.Helper()
+	id := s.createKind(t, "saml")
+	s.adoptSAML(t, id)
+	if _, err := s.f.db.SetProviderEnabled(id, true, nil, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: id, Subject: "u-1", Username: "alice"}, false, nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// adoptSAML saves the fake's metadata as the login id's details and adopts
+// them straight in the store, with the server's redirect address.
+func (s samlFixture) adoptSAML(t *testing.T, id string) {
+	t.Helper()
+	if rec := s.credentials(t, id, jsonBody(t, s.byDocument(nil), true)); rec.Code != http.StatusOK {
+		t.Fatalf("details = %d %s", rec.Code, rec.Body)
+	}
+	redirect, err := s.f.hd.redirectURL(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pc, err := s.f.db.PendingCredentials(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.f.db.AdoptPendingCredentials(id, metadb.Adoption{Proven: pc, RedirectURL: redirect}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// landsSignedIn fails unless rec is the callback signing the browser in to the
+// web client.
+func landsSignedIn(t *testing.T, what string, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/app/" || !setsNamedCookie(rec, webCookie) {
+		t.Fatalf("%s: callback = %d to %q setting %v, want signed in", what, rec.Code, rec.Header().Get("Location"),
+			rec.Header().Values("Set-Cookie"))
+	}
+}
+
+// guesses is how many guesses acsAddr has spent on the callback lockout.
+func guesses(f webFixture) int { return len(failures(f.hd.limits.login, acsGuessKey)) }
+
+func TestASAMLSignIn(t *testing.T) {
+	t.Parallel()
+	s := newSAMLFixture(t)
+	id := s.liveSAML(t)
+	authURL, cookie := samlStart(t, s.f, id, false)
+	posted := s.idp.Answer(t, authURL)
+	state := posted.Get("RelayState")
+	if state != cookie {
+		t.Fatalf("the provider's RelayState %q is not the start's state %q", state, cookie)
+	}
+	acs := postToACS(t, s.f, id, posted.Encode())
+	acsSends(t, acs, id, state)
+	if n, total := bookHolds(s.f.hd.postedAnswers); n != 1 || total != int64(len(posted.Get("SAMLResponse"))) {
+		t.Fatalf("the book keeps %d answers of %d bytes, want the one posted", n, total)
+	}
+	landsSignedIn(t, "a bound person", toCallback(t, s.f, acs, cookie))
+	bookEmpty(t, "after the sign-in", s.f)
+
+	resp := samlSignIn(t, s.f, s.idp, id, true)
+	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/app/" {
+		t.Fatalf("a kept sign-in = %d to %q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	bookEmpty(t, "after the second sign-in", s.f)
+}
+
+func TestTheACSKeepsNothingWithoutALiveStart(t *testing.T) {
+	t.Parallel()
+	s := newSAMLFixture(t)
+	id := s.liveSAML(t)
+	answer := "PHNhbWxwOlJlc3BvbnNlLz4="
+	form := func(state string) string {
+		return url.Values{"SAMLResponse": {answer}, "RelayState": {state}}.Encode()
+	}
+	now := time.Now()
+	expired := "expired-start-state"
+	if _, err := s.f.db.CreateLoginStart(metadb.LoginStart{ProviderID: id, Nonce: "n-1", Purpose: purposeSignIn}, expired,
+		now.Add(-metadb.LoginStartTTL-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	parked := "parked-start-state"
+	if _, err := s.f.db.CreateLoginStart(metadb.LoginStart{ProviderID: id, Nonce: "n-2", Purpose: purposeSignIn}, parked, now); err != nil {
+		t.Fatal(err)
+	}
+	st, err := s.f.db.ConsumeLoginStart(parked, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.VerifiedSubject = "u-1"
+	if err := s.f.db.ParkLoginStart(st, "choose", now); err != nil {
+		t.Fatal(err)
+	}
+	_, live := samlStart(t, s.f, id, false)
+	before := guesses(s.f)
+	for _, c := range []struct {
+		what, login, body string
+	}{
+		{"an unknown state", id, form("no-such-start")},
+		{"an expired start", id, form(expired)},
+		{"a parked start", id, form(parked)},
+		{"a live start at another login's ACS", "other-login", form(live)},
+		{"a live start at an unknown login's ACS", "", form(live)},
+	} {
+		login := c.login
+		if login == "" {
+			login = "0123456789abcdef"
+		}
+		acsLands(t, c.what, postToACS(t, s.f, login, c.body))
+		bookEmpty(t, c.what, s.f)
+	}
+	if n := guesses(s.f); n != before {
+		t.Fatalf("the ACS's refusals counted %d guesses on the callback lockout", n-before)
+	}
+	if _, err := s.f.db.LiveLoginStart(live, time.Now()); err != nil {
+		t.Fatalf("a refused post spent the live start: %v", err)
+	}
+
+	// An OpenID Connect login's start: its kind takes no posted answer.
+	o := newLoginTestFixture(t)
+	oid := o.live(t, "oidc")
+	_, ostate := samlStart(t, o.f, oid, false)
+	acsLands(t, "an oidc login's start", postToACS(t, o.f, oid, form(ostate)))
+	bookEmpty(t, "an oidc login's start", o.f)
+	if n := guesses(o.f); n != 0 {
+		t.Fatalf("the oidc refusal counted %d guesses", n)
+	}
+}
+
+// mustRedirect is the redirect address of the login id on f.
+func mustRedirect(t *testing.T, f webFixture, id string) string {
+	t.Helper()
+	redirect, err := f.hd.redirectURL(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return redirect
+}
+
+func TestASecondPostReplacesNothing(t *testing.T) {
+	t.Parallel()
+	s := newSAMLFixture(t)
+	id := s.liveSAML(t)
+	authURL, cookie := samlStart(t, s.f, id, false)
+	posted := s.idp.Answer(t, authURL)
+	first := postToACS(t, s.f, id, posted.Encode())
+	acsSends(t, first, id, cookie)
+	other := url.Values{"SAMLResponse": {"b3RoZXIgYnl0ZXM="}, "RelayState": {cookie}}
+	acsLands(t, "a second post", postToACS(t, s.f, id, other.Encode()))
+	acsLands(t, "the same post again", postToACS(t, s.f, id, posted.Encode()))
+	if n, total := bookHolds(s.f.hd.postedAnswers); n != 1 || total != int64(len(posted.Get("SAMLResponse"))) {
+		t.Fatalf("the book keeps %d answers of %d bytes, want the first alone", n, total)
+	}
+	landsSignedIn(t, "the callback after a second post", toCallback(t, s.f, first, cookie))
+	bookEmpty(t, "after the sign-in", s.f)
+}
+
+func TestATileSignInLandsOnTheSignInPage(t *testing.T) {
+	t.Parallel()
+	s := newSAMLFixture(t)
+	id := s.liveSAML(t)
+	landsSignedIn(t, "a sign-in", samlSignInRec(t, s.f, s.idp, id, false))
+	before := guesses(s.f)
+	tile := s.idp.Unsolicited(t, "")
+	acsLands(t, "the provider's tile", postToACS(t, s.f, id, tile.Encode()))
+	bookEmpty(t, "the provider's tile", s.f)
+	tile = s.idp.Unsolicited(t, "https://share.example.com/app/")
+	acsLands(t, "the provider's tile with an address", postToACS(t, s.f, id, tile.Encode()))
+	bookEmpty(t, "the provider's tile with an address", s.f)
+	if n := guesses(s.f); n != before {
+		t.Fatalf("a tile counted %d guesses", n-before)
+	}
+}
+
+func TestTheFormIsBounded(t *testing.T) {
+	t.Parallel()
+	s := newSAMLFixture(t)
+	id := s.liveSAML(t)
+	_, state := samlStart(t, s.f, id, false)
+	sized := func(n int, state string) string {
+		head := "RelayState=" + url.QueryEscape(state) + "&SAMLResponse="
+		return head + strings.Repeat("A", n-len(head))
+	}
+	acsLands(t, "a form of one byte over", postToACS(t, s.f, id, sized(postedFormMax+1, state)))
+	bookEmpty(t, "a form of one byte over", s.f)
+
+	var mp bytes.Buffer
+	w := multipart.NewWriter(&mp)
+	_ = w.WriteField("SAMLResponse", "PHg+")
+	_ = w.WriteField("RelayState", state)
+	_ = w.Close()
+	acsLands(t, "a multipart form", postToACS(t, s.f, id, mp.String(), func(r *http.Request) {
+		r.Header.Set("Content-Type", w.FormDataContentType())
+	}))
+	acsLands(t, "no content type", postToACS(t, s.f, id, "SAMLResponse=PHg%2B&RelayState="+state, func(r *http.Request) {
+		r.Header.Del("Content-Type")
+	}))
+	for what, body := range map[string]string{
+		"the answer twice":  "SAMLResponse=PHg%2B&SAMLResponse=PHk%2B&RelayState=" + state,
+		"the state twice":   "SAMLResponse=PHg%2B&RelayState=" + state + "&RelayState=" + state,
+		"no answer":         "RelayState=" + state,
+		"an empty answer":   "SAMLResponse=&RelayState=" + state,
+		"no state":          "SAMLResponse=PHg%2B",
+		"a broken escape":   "SAMLResponse=PHg%ZZ&RelayState=" + state,
+		"a semicolon state": "SAMLResponse=PHg%2B&RelayState=" + state + ";x",
+	} {
+		acsLands(t, what, postToACS(t, s.f, id, body))
+	}
+	bookEmpty(t, "the malformed forms", s.f)
+
+	// A state of relayStateMax bytes naming a live start is taken; one byte
+	// longer is not, though it names a live start too.
+	now := time.Now()
+	long, longer := strings.Repeat("s", relayStateMax), strings.Repeat("t", relayStateMax+1)
+	for i, raw := range []string{long, longer} {
+		if _, err := s.f.db.CreateLoginStart(metadb.LoginStart{ProviderID: id, Nonce: "n-" + raw[:1], Purpose: purposeSignIn}, raw, now); err != nil {
+			t.Fatalf("start %d: %v", i, err)
+		}
+	}
+	acsLands(t, "a state of 81 bytes", postToACS(t, s.f, id, "SAMLResponse=PHg%2B&RelayState="+longer))
+	bookEmpty(t, "a state of 81 bytes", s.f)
+	acsSends(t, postToACS(t, s.f, id, "SAMLResponse=PHg%2B&RelayState="+long+"&other=x%ZZ"), id, long)
+	s.f.hd.postedAnswers.drop(long)
+
+	// A form of exactly postedFormMax bytes is taken.
+	acsSends(t, postToACS(t, s.f, id, sized(postedFormMax, state)), id, state)
+	s.f.hd.postedAnswers.drop(state)
+
+	rec := postToACS(t, s.f, id, "SAMLResponse=PHg%2B&RelayState="+state, navigation("same-origin"))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("a same-origin post = %d %s, want 400", rec.Code, rec.Body)
+	}
+	rec = postToACS(t, s.f, id, "SAMLResponse=PHg%2B&RelayState="+state, func(r *http.Request) { r.Header.Set("Sec-Fetch-Dest", "iframe") })
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("a post into a frame = %d %s, want 400", rec.Code, rec.Body)
+	}
+	bookEmpty(t, "the refused posts", s.f)
+}
+
+func TestKeptAnswersAreCapped(t *testing.T) {
+	t.Parallel()
+	s := newSAMLFixture(t)
+	s.f.hd.postedAnswers = newAnswerBook(300 << 10)
+	id := s.liveSAML(t)
+	_, first := samlStart(t, s.f, id, false)
+	_, second := samlStart(t, s.f, id, false)
+	big := strings.Repeat("A", 200<<10)
+	acsSends(t, postToACS(t, s.f, id, url.Values{"SAMLResponse": {big}, "RelayState": {first}}.Encode()), id, first)
+	rec := postToACS(t, s.f, id, url.Values{"SAMLResponse": {big}, "RelayState": {second}}.Encode())
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "10" {
+		t.Fatalf("a post past the cap = %d (Retry-After %q) %s, want 503 with Retry-After 10",
+			rec.Code, rec.Header().Get("Retry-After"), rec.Body)
+	}
+	if n, total := bookHolds(s.f.hd.postedAnswers); n != 1 || total != 200<<10 {
+		t.Fatalf("the book keeps %d answers of %d bytes, want the first alone", n, total)
+	}
+}
+
+func TestAKeptAnswerGoesWithItsStart(t *testing.T) {
+	t.Parallel()
+	s := newSAMLFixture(t)
+	id := s.liveSAML(t)
+	landsSignedIn(t, "a sign-in", samlSignInRec(t, s.f, s.idp, id, false))
+	bookEmpty(t, "after a sign-in", s.f)
+
+	before := guesses(s.f)
+	s.idp.Tamper("signature")
+	landsOn(t, samlSignInRec(t, s.f, s.idp, id, false), "/app/sign-in?login=login-mismatch")
+	bookEmpty(t, "after a bad proof", s.f)
+	if n := guesses(s.f); n != before+1 {
+		t.Fatalf("a bad proof counted %d guesses, want 1", n-before)
+	}
+
+	// The provider's refusal of this start lands cancelled, counts nothing
+	// and leaves neither the start nor its answer.
+	before = guesses(s.f)
+	authURL, cookie := samlStart(t, s.f, id, false)
+	s.idp.Tamper("status-denied")
+	rec := toCallback(t, s.f, postToACS(t, s.f, id, s.idp.Answer(t, authURL).Encode()), cookie)
+	landsOn(t, rec, "/app/sign-in?login=cancelled")
+	if !clearsCookie(rec, loginCookie) {
+		t.Fatalf("a refusal kept the sign-in cookie: %v", rec.Header().Values("Set-Cookie"))
+	}
+	bookEmpty(t, "after the provider's refusal", s.f)
+	if n := guesses(s.f); n != before {
+		t.Fatalf("the provider's refusal counted %d guesses", n-before)
+	}
+	if _, err := s.f.db.LiveLoginStart(cookie, time.Now()); err == nil {
+		t.Fatal("the refused start is still live")
+	}
+
+	// A callback that never comes: the answer goes when its start expires,
+	// at the next keep.
+	authURL, cookie = samlStart(t, s.f, id, false)
+	acsSends(t, postToACS(t, s.f, id, s.idp.Answer(t, authURL).Encode()), id, cookie)
+	later := time.Now().Add(metadb.LoginStartTTL + time.Minute)
+	if _, ok := s.f.hd.postedAnswers.take(cookie, later); ok {
+		t.Fatal("an answer was taken past its start's expiry")
+	}
+	authURL, cookie = samlStart(t, s.f, id, false)
+	acsSends(t, postToACS(t, s.f, id, s.idp.Answer(t, authURL).Encode()), id, cookie)
+	if err := s.f.hd.postedAnswers.keep("sweeper", []byte("x"), later.Add(time.Minute), later); err != nil {
+		t.Fatal(err)
+	}
+	if n, total := bookHolds(s.f.hd.postedAnswers); n != 1 || total != 1 {
+		t.Fatalf("after the sweep the book keeps %d answers of %d bytes, want the sweeper's alone", n, total)
+	}
+	s.f.hd.postedAnswers.drop("sweeper")
+	bookEmpty(t, "after the expiry", s.f)
+}
+
+func TestACallbackQueryCannotCarryAnAnswer(t *testing.T) {
+	t.Parallel()
+	s := newSAMLFixture(t)
+	id := s.liveSAML(t)
+	before := guesses(s.f)
+
+	authURL, cookie := samlStart(t, s.f, id, false)
+	s.idp.Answer(t, authURL)
+	rec := s.callbackAt(t, id, url.Values{"state": {cookie}, "SAMLResponse": {"PHg+"}}, cookie, from(acsAddr))
+	landsOn(t, rec, "/app/sign-in?login=login-expired")
+
+	authURL, cookie = samlStart(t, s.f, id, false)
+	posted := s.idp.Answer(t, authURL)
+	rec = s.callbackAt(t, id, url.Values{"state": {cookie}, "SAMLResponse": {posted.Get("SAMLResponse")}}, cookie, from(acsAddr))
+	landsOn(t, rec, "/app/sign-in?login=login-expired")
+	mintsNothing(t, "an answer in the query", rec)
+	if n := guesses(s.f); n != before {
+		t.Fatalf("an answer in the query counted %d guesses", n-before)
+	}
+
+	// With an answer kept, a query carrying another one changes nothing:
+	// the kept answer is the one judged.
+	authURL, cookie = samlStart(t, s.f, id, false)
+	posted = s.idp.Answer(t, authURL)
+	acs := postToACS(t, s.f, id, posted.Encode())
+	acs.Header().Set("Location", acs.Header().Get("Location")+"&SAMLResponse=PHg%2B")
+	landsSignedIn(t, "a kept answer with another in the query", toCallback(t, s.f, acs, cookie))
+	bookEmpty(t, "after the sign-in", s.f)
+}
+
+func TestTheCallbackStillNeedsTheCookie(t *testing.T) {
+	t.Parallel()
+	s := newSAMLFixture(t)
+	id := s.liveSAML(t)
+	before := guesses(s.f)
+	authURL, cookie := samlStart(t, s.f, id, false)
+	acs := postToACS(t, s.f, id, s.idp.Answer(t, authURL).Encode())
+	acsSends(t, acs, id, cookie)
+	rec := toCallback(t, s.f, acs, "")
+	landsOn(t, rec, "/app/sign-in?login=login-expired")
+	mintsNothing(t, "a callback without the cookie", rec)
+	if n := guesses(s.f); n != before {
+		t.Fatalf("a callback without the cookie counted %d guesses", n-before)
+	}
+
+	_, another := samlStart(t, s.f, id, false)
+	rec = toCallback(t, s.f, acs, another)
+	landsOn(t, rec, "/app/sign-in?login=login-mismatch")
+	mintsNothing(t, "a callback with another start's cookie", rec)
+	if n := guesses(s.f); n != before+1 {
+		t.Fatalf("a callback with another start's cookie counted %d guesses, want 1", n-before)
+	}
+}
+
+// pendingSAML saves the fake's metadata, with extra, as the details waiting
+// in the pending slot of the SAML login id.
+func (s samlFixture) pendingSAML(t *testing.T, id string, extra map[string]any) {
+	t.Helper()
+	if rec := s.credentials(t, id, jsonBody(t, s.byDocument(extra), true)); rec.Code != http.StatusOK {
+		t.Fatalf("details = %d %s", rec.Code, rec.Body)
+	}
+}
+
+// samlTest runs the administrator's test of the login id through the fake,
+// the ACS and the callback, and answers the callback's answer.
+func (s samlFixture) samlTest(t *testing.T, id string) *httptest.ResponseRecorder {
+	t.Helper()
+	authURL, cookie := s.beginTest(t, id)
+	return toCallback(t, s.f, postToACS(t, s.f, id, s.idp.Answer(t, authURL).Encode()), cookie)
+}
+
+// samlStillPending fails unless the login id is as before and details
+// still wait in its pending slot.
+func (s samlFixture) samlStillPending(t *testing.T, what, id string, before metadb.LoginProvider) {
+	t.Helper()
+	p := s.stored(t, id)
+	if !p.HasPending || p.HasCredentials != before.HasCredentials || p.Issuer != before.Issuer ||
+		(p.VerifiedAt == nil) != (before.VerifiedAt == nil) || (p.VerifiedAt != nil && !p.VerifiedAt.Equal(*before.VerifiedAt)) {
+		t.Fatalf("%s: the login changed: %+v, was %+v", what, p, before)
+	}
+	bookEmpty(t, what, s.f)
+}
+
+func TestASAMLTestSignIn(t *testing.T) {
+	t.Parallel()
+	t.Run("adopts", func(t *testing.T) {
+		t.Parallel()
+		s := newSAMLFixture(t)
+		id := s.createKind(t, "saml")
+		s.pendingSAML(t, id, nil)
+		rec := s.samlTest(t, id)
+		landsOn(t, rec, "/app/admin/teams/logins?tested="+id)
+		mintsNothing(t, "the test", rec)
+		p := s.stored(t, id)
+		if !p.HasCredentials || p.HasPending || p.VerifiedAt == nil || p.Issuer != s.idp.EntityID() ||
+			p.RedirectURL != mustRedirect(t, s.f, id) {
+			t.Fatalf("after the test = %+v", p)
+		}
+		bookEmpty(t, "after the test", s.f)
+	})
+	t.Run("cancelled", func(t *testing.T) {
+		t.Parallel()
+		s := newSAMLFixture(t)
+		id := s.createKind(t, "saml")
+		s.pendingSAML(t, id, nil)
+		before := s.stored(t, id)
+		s.idp.Tamper("status-denied")
+		rec := s.samlTest(t, id)
+		landsRefused(t, rec, "cancelled")
+		s.samlStillPending(t, "a cancelled test", id, before)
+	})
+	t.Run("a bad proof", func(t *testing.T) {
+		t.Parallel()
+		s := newSAMLFixture(t)
+		id := s.createKind(t, "saml")
+		s.pendingSAML(t, id, nil)
+		before := s.stored(t, id)
+		n := guesses(s.f)
+		s.idp.Tamper("signature")
+		landsRefused(t, s.samlTest(t, id), "login-mismatch")
+		s.samlStillPending(t, "a test with a forged answer", id, before)
+		if got := guesses(s.f); got != n+1 {
+			t.Fatalf("a forged answer counted %d guesses, want 1", got-n)
+		}
+	})
+	t.Run("not a member", func(t *testing.T) {
+		t.Parallel()
+		s := newSAMLFixture(t)
+		id := s.createKind(t, "saml")
+		s.pendingSAML(t, id, map[string]any{"requiredClaim": "groups", "requiredValue": "staff"})
+		before := s.stored(t, id)
+		s.idp.NextSignIn(samltest.Person{Attributes: map[string][]string{"groups": {"contractors"}}})
+		rec := s.samlTest(t, id)
+		landsRefused(t, rec, "no-access")
+		if !strings.Contains(rec.Header().Get("Location"), "reason=not-a-member") {
+			t.Fatalf("a person without the required value lands on %q, want reason not-a-member", rec.Header().Get("Location"))
+		}
+		s.samlStillPending(t, "a person without the required value", id, before)
+	})
+	t.Run("identity taken", func(t *testing.T) {
+		t.Parallel()
+		s := newSAMLFixture(t)
+		id := s.liveSAML(t)
+		s.pendingSAML(t, id, nil)
+		before := s.stored(t, id)
+		landsRefused(t, s.samlTest(t, id), "identity-taken")
+		s.samlStillPending(t, "a test as another account's person", id, before)
+		if _, err := s.f.db.IdentityOf(metadb.DefaultAdminName); err == nil {
+			t.Fatal("the admin was bound by a refused test")
+		}
+	})
+	t.Run("another person", func(t *testing.T) {
+		t.Parallel()
+		s := newSAMLFixture(t)
+		id := s.createKind(t, "saml")
+		s.adoptSAML(t, id)
+		if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: id, Subject: "u-9", Username: metadb.DefaultAdminName}, false, nil, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		s.pendingSAML(t, id, nil)
+		before := s.stored(t, id)
+		landsRefused(t, s.samlTest(t, id), "other-person")
+		s.samlStillPending(t, "a test as another person", id, before)
+		if _, err := s.f.db.IdentityBySubject(id, "u-1"); err == nil {
+			t.Fatal("the other person was bound by a refused test")
+		}
+	})
+}
+
+func TestAnAddressChangeOwesNewAddresses(t *testing.T) {
+	t.Parallel()
+	s := newSAMLFixture(t)
+	id := s.liveSAML(t)
+	old := mustRedirect(t, s.f, id)
+	if err := s.f.hd.dom.Adopt(movedHost); err != nil {
+		t.Fatal(err)
+	}
+	moved := s.f
+	moved.appHost = movedHost
+	base := "https://" + movedHost + "/login/" + id
+	rec := moved.req(t, "GET", "/login/"+id+"/start?keep=0&purpose=sign-in", "", "", navigation("same-origin"))
+	landsOn(t, rec, "/app/sign-in?login=provider-not-ready")
+	view := func() providerOut {
+		t.Helper()
+		rec := s.admin(t, "GET", providerPath(id, ""), "")
+		var p providerOut
+		unmarshal(t, rec, &p)
+		return p
+	}
+	if p := view(); p.NeedsRedirect != base+"/callback" || p.VerifiedRedirectURL != old ||
+		p.EntityID != base+"/metadata" || p.ACSURL != base+"/acs" {
+		t.Fatalf("the login after the move: needsRedirect %q, verified %q, entity id %q, ACS %q",
+			p.NeedsRedirect, p.VerifiedRedirectURL, p.EntityID, p.ACSURL)
+	}
+	meta := moved.req(t, "GET", "/login/"+id+"/metadata", "", "")
+	if meta.Code != http.StatusOK || !strings.Contains(meta.Body.String(), `entityID="`+base+`/metadata"`) {
+		t.Fatalf("the metadata after the move = %d %s", meta.Code, meta.Body)
+	}
+
+	// The administrator's own connect runs through the provider with the
+	// new entity id as its audience, and records the new address.
+	session := moved.signInAs(t, metadb.DefaultAdminName, testAdminPassword)
+	start := moved.req(t, "POST", connectPath(id), session, adminConnect(t, false))
+	var out struct {
+		URL string `json:"url"`
+	}
+	if start.Code != http.StatusOK {
+		t.Fatalf("connect = %d %s", start.Code, start.Body)
+	}
+	unmarshal(t, start, &out)
+	cookie := loginCookieOf(start)
+	s.idp.NextSignIn(samltest.Person{NameID: "u-9"})
+	posted := s.idp.Answer(t, out.URL)
+	if reqs := s.idp.Requests(); reqs[len(reqs)-1].Issuer != base+"/metadata" {
+		t.Fatalf("the connect asked as %q, want the new entity id", reqs[len(reqs)-1].Issuer)
+	}
+	landsOn(t, toCallback(t, moved, postToACS(t, moved, id, posted.Encode()), cookie), "/app/account?connected="+id)
+	if got := s.f.hd.logins.provedRedirect(id); got != base+"/callback" {
+		t.Fatalf("the proved address = %q, want %q", got, base+"/callback")
+	}
+	if rec := s.admin(t, "PATCH", providerPath(id, ""), `{"redirectDone":true,`+stepUpOnly(t)+`}`); rec.Code != http.StatusOK {
+		t.Fatalf("done = %d %s", rec.Code, rec.Body)
+	}
+	if p := view(); p.NeedsRedirect != "" || p.VerifiedRedirectURL != base+"/callback" {
+		t.Fatalf("after done: needsRedirect %q, verified %q", p.NeedsRedirect, p.VerifiedRedirectURL)
+	}
+}
+
+func TestSPMetadataRoute(t *testing.T) {
+	t.Parallel()
+	s := newSAMLFixture(t)
+	id := s.createKind(t, "saml")
+	base := "https://" + webAppHost + "/login/" + id
+	rec := s.f.req(t, "GET", "/login/"+id+"/metadata", "", "")
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "application/samlmetadata+xml" ||
+		rec.Header().Get("Cache-Control") != "no-cache" {
+		t.Fatalf("metadata = %d %v %s", rec.Code, rec.Header(), rec.Body)
+	}
+	if want := string(saml.SPMetadata(base+"/metadata", base+"/acs")); rec.Body.String() != want {
+		t.Fatalf("metadata = %s, want %s", rec.Body, want)
+	}
+	for _, want := range []string{`entityID="` + base + `/metadata"`, `Location="` + base + `/acs"`} {
+		if !strings.Contains(rec.Body.String(), want) {
+			t.Fatalf("the metadata does not name %s: %s", want, rec.Body)
+		}
+	}
+	if rec := s.f.req(t, "GET", "/login/0123456789abcdef/metadata", "", ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("an unknown login's metadata = %d, want 404", rec.Code)
+	}
+	files := s.f.req(t, "GET", "/login/"+id+"/metadata", "", "", func(r *http.Request) { r.Host = "files." + webAppHost })
+	if files.Code != http.StatusPermanentRedirect || files.Header().Get("Location") != base+"/metadata" {
+		t.Fatalf("the metadata on the files origin = %d to %q, want 308 to the app origin", files.Code, files.Header().Get("Location"))
+	}
+	if acs := postToACS(t, s.f, id, "SAMLResponse=PHg%2B&RelayState=x", func(r *http.Request) { r.Host = "files." + webAppHost }); acs.Code != http.StatusNotFound {
+		t.Fatalf("a post to the ACS on the files origin = %d, want 404", acs.Code)
+	}
+
+	s.drop(t, id)
+	oid := s.createKind(t, "oidc")
+	if rec := s.f.req(t, "GET", "/login/"+oid+"/metadata", "", ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("an oidc login's metadata = %d, want 404", rec.Code)
+	}
+
+	// A server serving no domain has no address to name.
+	bare := newWebFixture(t, false)
+	p, err := bare.db.CreateLoginProvider("saml", 0, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := bare.req(t, "GET", "/login/"+p.ID+"/metadata", "", ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("metadata on a server without a domain = %d, want 404", rec.Code)
+	}
+}
+
+// noAddress is a provider that composes no request.
+type noAddress struct{}
+
+func (noAddress) Begin(companylogin.Start) string { return "" }
+func (noAddress) Finish(context.Context, companylogin.Start, url.Values) (companylogin.Identity, companylogin.Result) {
+	return companylogin.Identity{}, companylogin.ResultBadProof
+}
+
+// A provider that answers no address for a start leaves no start behind and
+// is the provider-not-ready refusal.
+func TestAStartWithNoAddressIsNotReady(t *testing.T) {
+	t.Parallel()
+	s := newSAMLFixture(t)
+	id := s.liveSAML(t)
+	p := s.stored(t, id)
+	r := httptest.NewRequest("GET", "/login/"+id+"/start", nil)
+	now := time.Now()
+	state, err := s.f.hd.holdLoginStart(r, p, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authURL, err := s.f.hd.beginLogin(r, noAddress{}, p, metadb.LoginStart{Purpose: purposeSignIn}, state, now)
+	if authURL != "" || err == nil || refusalOf(err).code != "provider-not-ready" {
+		t.Fatalf("begin = %q, %v; want no address and provider-not-ready", authURL, err)
+	}
+	if n := loginStartRows(t, s.f.dir); n != 0 {
+		t.Fatalf("%d starts stored, want none", n)
+	}
+	s.f.hd.loginStarts.mu.Lock()
+	held := len(s.f.hd.loginStarts.m)
+	s.f.hd.loginStarts.mu.Unlock()
+	if held != 0 {
+		t.Fatalf("%d holds left, want none", held)
+	}
+}

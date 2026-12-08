@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -112,13 +111,12 @@ func (s samlFixture) idpCertificates(t *testing.T) []string {
 }
 
 // samlBack is the browser's way back from the fake to the callback of the
-// login id, after the person signed in at the fake's page for authURL,
-// carrying the sign-in cookie.
+// login id, after the person signed in at the fake's page for authURL: the
+// form the page posts to the ACS, and the callback the ACS sends the
+// browser to, carrying the sign-in cookie.
 func (s samlFixture) samlBack(t *testing.T, id, authURL, cookie string) *httptest.ResponseRecorder {
 	t.Helper()
-	posted := s.idp.Answer(t, authURL)
-	back := url.Values{"state": {posted.Get("RelayState")}, "SAMLResponse": {posted.Get("SAMLResponse")}}
-	return s.callbackAt(t, id, back, cookie)
+	return toCallback(t, s.f, postToACS(t, s.f, id, s.idp.Answer(t, authURL).Encode()), cookie)
 }
 
 func TestSAMLDetailsLandPending(t *testing.T) {

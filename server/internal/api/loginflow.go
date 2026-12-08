@@ -523,8 +523,9 @@ func (h *handler) holdLoginStart(r *http.Request, p metadb.LoginProvider, now ti
 // answers the provider's address the browser is sent to, and the state,
 // which the caller sets in the sign-in cookie. The stored starts are capped
 // on the server (metadb.LoginStartsMax), a refusal as a *loginStartHeld. A
-// server that cannot take the browser back (redirectURL) is the
-// provider-not-ready refusal. Any refusal gives the hold back.
+// server that cannot take the browser back (redirectURL), and a provider
+// that answers no address for the start, are the provider-not-ready
+// refusal, the stored start deleted. Any refusal gives the hold back.
 func (h *handler) beginLogin(r *http.Request, prov companylogin.Provider, p metadb.LoginProvider, st metadb.LoginStart,
 	state string, now time.Time) (authURL string, err error) {
 	return h.beginLoginFor(r, prov, p, tenantIDs(p), st, state, now)
@@ -547,15 +548,26 @@ func (h *handler) beginLoginFor(r *http.Request, prov companylogin.Provider, p m
 	if k, ok := kindOf(p.Kind); ok && k.pkce {
 		st.PKCEVerifier = oauth2.GenerateVerifier()
 	}
-	if _, err := h.db.CreateLoginStart(st, state, now); err != nil {
+	stored, err := h.db.CreateLoginStart(st, state, now)
+	if err != nil {
 		h.loginStarts.release(state)
 		if errors.Is(err, metadb.ErrLoginStartsFull) {
 			return "", &loginStartHeld{full: true}
 		}
 		return "", err
 	}
-	return prov.Begin(companylogin.Start{State: state, Nonce: st.Nonce, PKCEVerifier: st.PKCEVerifier, RedirectURL: redirect,
-		Tenants: tenants}), nil
+	authURL = prov.Begin(companylogin.Start{State: state, Nonce: st.Nonce, PKCEVerifier: st.PKCEVerifier, RedirectURL: redirect,
+		Tenants: tenants})
+	if authURL == "" {
+		// A provider that cannot compose its request answers no address:
+		// the start goes, and the login takes no sign-in now.
+		h.loginStarts.release(state)
+		if derr := h.db.DeleteLoginStart(stored.ID); derr != nil && !errors.Is(derr, metadb.ErrLoginExpired) {
+			log.Printf("company login %s: dropping a start with no address: %v", p.ID, derr)
+		}
+		return "", providerNotReady(p.Label)
+	}
+	return authURL, nil
 }
 
 // writeLoginStartHeld answers a start the caps refused, as the phone
@@ -625,11 +637,16 @@ func aNavigation(w http.ResponseWriter, r *http.Request) bool {
 // test owes no redirect address and asks no directory; once the provider
 // finishes, finishTest decides it, and it lands on the administrator's
 // logins page with tested=<id>. For every other start the
-// login must take a sign-in now (provider-not-ready), and while it owes its
-// provider a new redirect address (newRedirect) only an administrator's
-// connect goes on, which, once it binds, records the address as proved
-// (proveRedirect) for PATCH {"redirectDone"}; the provider finishes the
-// sign-in (a cancel lands as "cancelled", a bad proof
+// login must take a sign-in now (provider-not-ready). The provider is
+// handed the query without the answer field of any kind that answers by
+// HTTP-POST; for such a login the answer the ACS kept for the start is
+// taken and handed instead (callbackValues), none kept being
+// login-expired, and whatever the callback answers, no answer stays kept
+// for the cookie's start. While the login owes its provider a new redirect
+// address (newRedirect) only an administrator's connect goes on, which,
+// once it binds, records the address as proved (proveRedirect) for PATCH
+// {"redirectDone"}; the provider finishes the sign-in (a cancel lands as
+// "cancelled", a bad proof
 // is login-mismatch, no answer provider-unavailable) and its directory must
 // call the person a member (memberNow). finishSignIn then decides for a
 // sign-in and an app's sign-in, and finishConnect for a connect. Every
@@ -670,6 +687,7 @@ func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 		land(metadb.ErrLoginExpired)
 		return
 	}
+	defer h.postedAnswers.drop(raw)
 	h.loginStarts.release(raw)
 	st, err := h.db.ConsumeLoginStart(raw, now)
 	if errors.Is(err, metadb.ErrLoginExpired) {
@@ -729,6 +747,11 @@ func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 		land(unavailableIfUnreachable(err))
 		return
 	}
+	vals, ok := h.callbackValues(r, p, raw, now)
+	if !ok {
+		land(metadb.ErrLoginExpired)
+		return
+	}
 	redirect, err := h.redirectURL(st.ProviderID)
 	if err != nil {
 		land(providerNotReady(p.Label))
@@ -742,7 +765,7 @@ func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), loginFinishTimeout)
 	defer cancel()
 	idn, result := prov.Finish(ctx, companylogin.Start{State: raw, Nonce: st.Nonce, PKCEVerifier: st.PKCEVerifier,
-		RedirectURL: redirect, Tenants: tenants}, r.URL.Query())
+		RedirectURL: redirect, Tenants: tenants}, vals)
 	switch result {
 	case companylogin.ResultOK:
 	case companylogin.ResultDenied:

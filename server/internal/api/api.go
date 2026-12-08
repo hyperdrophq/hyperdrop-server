@@ -166,6 +166,9 @@ type handler struct {
 	// loginStarts holds which address made each company sign-in in flight
 	// (loginflow.go), in memory only.
 	loginStarts loginStartBook
+	// postedAnswers holds the answers posted to a company login's ACS until
+	// the callback takes them (loginacs.go), in memory only.
+	postedAnswers *answerBook
 	// pasteReads spaces the provider reads of each paste link after one
 	// failed (loginsetup.go), in memory only.
 	pasteReads pasteReadBook
@@ -545,10 +548,15 @@ func (h *handler) routes() http.Handler {
 	// handler.
 	mux.HandleFunc("GET /receive/{id}", compressText(h.brandedNotFound(h.inboxPage)))
 	mux.HandleFunc("PUT /receive/{id}/files/{name}", h.inboxUpload)
-	// A company login's two pages (loginflow.go): the start sends the
-	// browser to the provider, which sends it back to the callback.
+	// A company login's pages (loginflow.go): the start sends the browser
+	// to the provider, which sends it back to the callback. A provider that
+	// answers by HTTP-POST posts its answer to the ACS, which keeps it for
+	// the callback, and reads the login's service provider metadata from
+	// its entity id (loginacs.go).
 	mux.HandleFunc("GET /login/{id}/start", h.loginStart)
 	mux.HandleFunc("GET /login/{id}/callback", h.loginCallback)
+	mux.HandleFunc("POST /login/{id}/acs", h.loginACS)
+	mux.HandleFunc("GET /login/{id}/metadata", h.loginSPMetadata)
 	// The SCIM endpoint a company login's directory pushes its people and
 	// groups to (scim.go), each route behind the directory's token
 	// (scimauth.go). The catch-all answers /Bulk and /Me 501 and any other

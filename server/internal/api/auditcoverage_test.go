@@ -60,6 +60,8 @@ var byteRoutes = map[string]string{
 	"GET /receive/{id}":        "none",
 	"GET /login/{id}/start":    "none",
 	"GET /login/{id}/callback": "none",
+	"POST /login/{id}/acs":     "none",
+	"GET /login/{id}/metadata": "none",
 	// The SCIM endpoint: a directory's pushes, recorded by auditSCIMEffect.
 	"GET /scim/v2/ServiceProviderConfig": "none",
 	"GET /scim/v2/ResourceTypes":         "none",
