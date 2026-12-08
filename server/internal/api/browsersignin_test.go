@@ -237,11 +237,11 @@ func TestBrowserSignInNeedsAReadyProvider(t *testing.T) {
 	}
 	wantNotReady("an unknown login", "nosuchlogin")
 	wantNotReady("no login named", "")
-	if _, err := s.f.db.SetProviderEnabled(s.id, false, false, time.Time{}); err != nil {
+	if _, err := s.f.db.SetProviderEnabled(s.id, false, nil, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	wantNotReady("a disabled login", s.id)
-	if _, err := s.f.db.SetProviderEnabled(s.id, true, false, time.Time{}); err != nil {
+	if _, err := s.f.db.SetProviderEnabled(s.id, true, nil, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	newBrowserSignIn(t, s, loopbackReturn)
@@ -647,7 +647,7 @@ func TestDisablingTheProviderVoidsAnApprovedRequest(t *testing.T) {
 	s := boundSlackFlow(t)
 	req := newBrowserSignIn(t, s, loopbackReturn)
 	proof := proofIn(t, approveAs(t, s, req, "alice", anna.ID), req.ID)
-	if _, err := s.f.db.SetProviderEnabled(s.id, false, false, time.Time{}); err != nil {
+	if _, err := s.f.db.SetProviderEnabled(s.id, false, nil, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	rec, out := pollBrowser(t, s.f, req, proof)

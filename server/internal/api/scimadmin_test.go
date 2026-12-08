@@ -58,7 +58,7 @@ func readySCIMLogin(t *testing.T, f webFixture) string {
 	if err := f.db.AdoptPendingCredentials(p.ID, metadb.Adoption{Proven: pc, RedirectURL: "https://" + f.host() + "/login/" + p.ID + "/callback"}, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.db.SetProviderEnabled(p.ID, true, false, time.Time{}); err != nil {
+	if _, err := f.db.SetProviderEnabled(p.ID, true, nil, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.db.SetProviderAdmission(p.ID, true, 1<<30); err != nil {

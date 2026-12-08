@@ -939,7 +939,7 @@ func TestTheLoginMayBeOff(t *testing.T) {
 	f := newActFixture(t)
 	f.push(t, "boss@acme.example", "s-admin", "Boss")
 	f.activate(t, 0)
-	if _, err := f.db.SetProviderEnabled(f.p.ID, false, true, f.now); err != nil {
+	if _, err := f.db.SetProviderEnabled(f.p.ID, false, limitedIf(true), f.now); err != nil {
 		t.Fatal(err)
 	}
 	_, eff, err := f.db.SCIMCreateUser(f.p.ID, SCIMUserInput{UserName: "kim@acme.example", ExternalID: "s-kim", DisplayName: "Kim"}, f.now, AnySCIMToken)

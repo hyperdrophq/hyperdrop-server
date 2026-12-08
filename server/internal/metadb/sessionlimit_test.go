@@ -483,7 +483,7 @@ func TestADemotionStampsTheAccountsSignIns(t *testing.T) {
 		}
 	}
 
-	if _, err := db.SetProviderEnabled(p.ID, false, false, t1); err != nil {
+	if _, err := db.SetProviderEnabled(p.ID, false, nil, t1); err != nil {
 		t.Fatal(err)
 	}
 	boundAdmin(t, db, p, "dean", t0)
@@ -525,7 +525,7 @@ func TestTurningALimitedLoginOnStampsBoundAccounts(t *testing.T) {
 		boundAdmin(t, db, p, "chief", t0)
 		bossBefore, chiefBefore := signInRows(t, db, "boss"), signInRows(t, db, "chief")
 
-		if _, err := db.SetProviderEnabled(p.ID, true, limited, t2); err != nil {
+		if _, err := db.SetProviderEnabled(p.ID, true, limitedIf(limited), t2); err != nil {
 			t.Fatal(err)
 		}
 		if u := mustUserRow(t, db, "boss"); !u.SlackOnly() {
@@ -791,5 +791,59 @@ func TestTheBindAsksTheLoginItsOwnTransactionReads(t *testing.T) {
 	}
 	if !slices.Equal(seen, []string{""}) {
 		t.Fatalf("the bind read the login's directory as %q", seen)
+	}
+}
+
+// Turning a login on asks whether its sign-ins end on a schedule of the
+// login as its own transaction reads it: a directory revoked after the
+// caller read the login, and before the login is turned on, still has the
+// sign-ins of every account the enable writes the marker for given an end.
+func TestTurningALoginOnAsksTheLoginItsOwnTransactionReads(t *testing.T) {
+	db := openTest(t)
+	p := provisioned(t, db)
+	if err := db.SetDirectoryState(p.ID, DirectoryActive, loginNow); err != nil {
+		t.Fatal(err)
+	}
+	read, err := db.LoginProvider(p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if read.Enabled || read.DirectoryState != DirectoryActive {
+		t.Fatalf("the login as the caller read it: enabled %v, directory %q", read.Enabled, read.DirectoryState)
+	}
+	mustUser(t, db, "carl")
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U2", Username: "carl"}, true, nil, loginNow); err != nil {
+		t.Fatal(err)
+	}
+	if u := mustUserRow(t, db, "carl"); u.SlackOnly() {
+		t.Fatal("carl, bound while the login is off, lost the password")
+	}
+	device, err := db.MintTokenCreatedAt("carl", "Mac", loginNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, err := db.MintWebSession("carl", "Kept", true, loginNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetDirectoryState(p.ID, "", loginNow); err != nil {
+		t.Fatal(err)
+	}
+	var seen []string
+	by := func(l LoginProvider) bool {
+		seen = append(seen, l.DirectoryState)
+		return l.DirectoryState != DirectoryActive
+	}
+
+	on := loginNow.Add(time.Hour)
+	if _, err := db.SetProviderEnabled(p.ID, true, by, on); err != nil {
+		t.Fatal(err)
+	}
+	if u := mustUserRow(t, db, "carl"); !u.SlackOnly() {
+		t.Fatal("turning the login on left carl the password")
+	}
+	wantSignInsEnd(t, db, "carl", device, kept, on)
+	if !slices.Equal(seen, []string{""}) {
+		t.Fatalf("turning the login on read its directory as %q", seen)
 	}
 }

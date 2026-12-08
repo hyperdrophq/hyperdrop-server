@@ -660,7 +660,7 @@ func TestTheProviderShowsTheDailyCheck(t *testing.T) {
 
 func TestAProviderTurnedOffIsNotSynced(t *testing.T) {
 	s, _ := syncFlow(t)
-	if _, err := s.f.db.SetProviderEnabled(s.id, false, false, time.Time{}); err != nil {
+	if _, err := s.f.db.SetProviderEnabled(s.id, false, nil, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	s.f.hd.syncDuePass(context.Background(), time.Now())
@@ -670,7 +670,7 @@ func TestAProviderTurnedOffIsNotSynced(t *testing.T) {
 	if rs := runs(t, s.f, s.id); len(rs) != 0 {
 		t.Fatalf("runs of a login turned off: %+v", rs)
 	}
-	if _, err := s.f.db.SetProviderEnabled(s.id, true, false, time.Time{}); err != nil {
+	if _, err := s.f.db.SetProviderEnabled(s.id, true, nil, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	s.f.hd.syncDuePass(context.Background(), time.Now())

@@ -318,7 +318,7 @@ func (k *oidcKindFlow) live(t *testing.T, autoCreate bool) {
 	if err := k.f.db.SetProviderAdmission(p.ID, autoCreate, 1<<30); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := k.f.db.SetProviderEnabled(p.ID, true, false, time.Time{}); err != nil {
+	if _, err := k.f.db.SetProviderEnabled(p.ID, true, nil, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	k.r = slackFlow{f: k.f, id: p.ID}
@@ -1078,7 +1078,7 @@ func TestEachKindATestedPasteStopsAtTheSecondFactor(t *testing.T) {
 		if bound, err := f.db.IdentityBySubject(id, boss.ID); err != nil || bound.Username != admin {
 			t.Fatalf("the proven person = %+v, %v; want bound to %s", bound, err, admin)
 		}
-		if _, err := f.db.SetProviderEnabled(id, true, false, time.Time{}); err != nil {
+		if _, err := f.db.SetProviderEnabled(id, true, nil, time.Time{}); err != nil {
 			t.Fatal(err)
 		}
 		if p, err := f.db.LoginProvider(id); err != nil || !loginOn(p) {

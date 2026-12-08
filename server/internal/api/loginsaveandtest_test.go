@@ -53,7 +53,7 @@ func saveAndTestLogin(t *testing.T, k kindFlow) string {
 	if err := f.db.AdoptPendingCredentials(p.ID, metadb.Adoption{Proven: pc, RedirectURL: redirect}, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.db.SetProviderEnabled(p.ID, true, false, time.Time{}); err != nil {
+	if _, err := f.db.SetProviderEnabled(p.ID, true, nil, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	return p.ID

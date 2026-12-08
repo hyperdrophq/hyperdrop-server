@@ -644,7 +644,7 @@ func TestConnectingWritesOnlyRows(t *testing.T) {
 	t.Parallel()
 	db := openTest(t)
 	p := scimFixture(t, db)
-	if _, err := db.SetProviderEnabled(p.ID, true, true, scimNow); err != nil {
+	if _, err := db.SetProviderEnabled(p.ID, true, limitedIf(true), scimNow); err != nil {
 		t.Fatal(err)
 	}
 	mustUser(t, db, "kim")

@@ -37,7 +37,7 @@ func newDirectorySignIns(t *testing.T) directorySignIns {
 		ProviderSecrets{ClientSecret: "the-client-secret"}, "", t0); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.SetProviderEnabled(p.ID, true, true, t0); err != nil {
+	if _, err := db.SetProviderEnabled(p.ID, true, limitedIf(true), t0); err != nil {
 		t.Fatal(err)
 	}
 	mustUser(t, db, "mia")

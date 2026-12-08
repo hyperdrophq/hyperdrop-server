@@ -492,7 +492,7 @@ var adminRows = []auditRow{
 		Name:  "a company login turned on, its pick messaged",
 		Group: auditlog.GroupAdmin,
 		Setup: func(t *testing.T, x *rowFix) {
-			if _, err := x.f.db.SetProviderEnabled(x.id, false, false, time.Now()); err != nil {
+			if _, err := x.f.db.SetProviderEnabled(x.id, false, nil, time.Now()); err != nil {
 				t.Fatal(err)
 			}
 			pickBob(t, x)

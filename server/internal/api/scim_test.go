@@ -595,7 +595,7 @@ func TestDiscovery(t *testing.T) {
 func TestTheLoginOffStillAnswers(t *testing.T) {
 	t.Parallel()
 	x := newSCIMFix(t)
-	if _, err := x.db.SetProviderEnabled(x.id, false, false, time.Now()); err != nil {
+	if _, err := x.db.SetProviderEnabled(x.id, false, nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if p, err := x.db.LoginProvider(x.id); err != nil || p.Enabled {

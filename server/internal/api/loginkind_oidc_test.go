@@ -99,7 +99,7 @@ func (s oidcFixture) adopted(t *testing.T, kind string) string {
 	if err := s.f.db.AdoptPendingCredentials(id, metadb.Adoption{Proven: pc, RedirectURL: redirect}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.f.db.SetProviderEnabled(id, true, false, time.Time{}); err != nil {
+	if _, err := s.f.db.SetProviderEnabled(id, true, nil, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	return id

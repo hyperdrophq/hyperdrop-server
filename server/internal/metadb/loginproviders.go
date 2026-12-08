@@ -521,10 +521,11 @@ func providerDefaultGroupsTx(tx *sql.Tx, id string) ([]string, error) {
 // credentials; it replaces the password of every account bound to the login
 // that is not an administrator's with ProviderPasswordMarker (an account
 // linked or demoted while the login was off kept its password until now),
-// their tokens staying. When limited says the login's sign-ins end on a
-// schedule (the caller's judgement of the login), each such account's
-// sign-ins are given an end counted from now (writeMarkerTx).
-func (db *DB) SetProviderEnabled(id string, on, limited bool, now time.Time) (signedOut int, err error) {
+// their tokens staying. When limited answers that the login's sign-ins end
+// on a schedule, asked of the login as this transaction reads it
+// (LimitedBy), each such account's sign-ins are given an end counted from
+// now (writeMarkerTx).
+func (db *DB) SetProviderEnabled(id string, on bool, limited LimitedBy, now time.Time) (signedOut int, err error) {
 	err = db.write(func(tx *sql.Tx) error {
 		cur, err := loadProvider(tx, id)
 		if err != nil {
@@ -546,8 +547,9 @@ func (db *DB) SetProviderEnabled(id string, on, limited bool, now time.Time) (si
 			if err != nil {
 				return err
 			}
+			ends := limited != nil && limited(cur)
 			for _, name := range names {
-				if err := writeMarkerTx(tx, name, limited, now); err != nil {
+				if err := writeMarkerTx(tx, name, ends, now); err != nil {
 					return err
 				}
 			}

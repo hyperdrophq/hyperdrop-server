@@ -533,7 +533,7 @@ func (h *handler) patchLoginProvider(w http.ResponseWriter, r *http.Request) {
 	}
 	var extra providerAnswer
 	if req.Enabled != nil {
-		signedOut, err := h.db.SetProviderEnabled(id, *req.Enabled, h.limited(p), time.Now())
+		signedOut, err := h.db.SetProviderEnabled(id, *req.Enabled, h.limited, time.Now())
 		if errors.Is(err, metadb.ErrProviderNotReady) {
 			err = providerNotReady(p.Label)
 		}

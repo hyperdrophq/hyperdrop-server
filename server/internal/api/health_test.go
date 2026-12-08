@@ -515,7 +515,7 @@ func TestHealthListsReadyLoginProviders(t *testing.T) {
 	if got := healthLoginProviders(t, s.f); len(got) != 1 {
 		t.Fatalf("a paused server lists %v", got)
 	}
-	if _, err := s.f.db.SetProviderEnabled(s.id, false, false, time.Time{}); err != nil {
+	if _, err := s.f.db.SetProviderEnabled(s.id, false, nil, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	if got := healthLoginProviders(t, s.f); got != nil {

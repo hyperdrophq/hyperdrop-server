@@ -153,7 +153,7 @@ func TestConnectNeedsAWebSessionAndAReadyLogin(t *testing.T) {
 	if rec := s.f.req(t, "POST", connectPath("nope"), session, aliceConnect); rec.Code != http.StatusNotFound {
 		t.Fatalf("connect at no such login = %d %s, want 404", rec.Code, rec.Body)
 	}
-	if _, err := s.f.db.SetProviderEnabled(s.id, false, false, time.Time{}); err != nil {
+	if _, err := s.f.db.SetProviderEnabled(s.id, false, nil, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	rec := s.f.req(t, "POST", connectPath(s.id), session, aliceConnect)
@@ -359,7 +359,7 @@ func TestAdminLinkStoresTheNameAndEmail(t *testing.T) {
 // turned on.
 func TestAdminLinkWorksWhileTheLoginIsOff(t *testing.T) {
 	s := newSlackFlow(t, false)
-	if _, err := s.f.db.SetProviderEnabled(s.id, false, false, time.Time{}); err != nil {
+	if _, err := s.f.db.SetProviderEnabled(s.id, false, nil, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	link := `{"provider":"` + s.id + `","subject":"` + anna.ID + `"`
@@ -376,7 +376,7 @@ func TestAdminLinkWorksWhileTheLoginIsOff(t *testing.T) {
 	if rec := doReq(t, s.f.h, "GET", "/api/me", s.f.aliceDevice, ""); rec.Code != http.StatusOK {
 		t.Fatalf("alice's device token after a link while the login is off = %d %s, want 200", rec.Code, rec.Body)
 	}
-	if _, err := s.f.db.SetProviderEnabled(s.id, true, false, time.Time{}); err != nil {
+	if _, err := s.f.db.SetProviderEnabled(s.id, true, nil, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	if u, err := s.f.db.User("alice"); err != nil || !u.SlackOnly() {
@@ -388,7 +388,7 @@ func TestAdminLinkWorksWhileTheLoginIsOff(t *testing.T) {
 	if rec := doReq(t, s.f.h, "GET", "/api/me", s.f.aliceDevice, ""); rec.Code != http.StatusOK {
 		t.Fatalf("alice's device token once the login is on = %d %s, want 200", rec.Code, rec.Body)
 	}
-	if _, err := s.f.db.SetProviderEnabled(s.id, false, false, time.Time{}); err != nil {
+	if _, err := s.f.db.SetProviderEnabled(s.id, false, nil, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 
