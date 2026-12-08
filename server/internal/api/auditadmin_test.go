@@ -1307,10 +1307,11 @@ var directoryRows = []auditRow{
 		Name:  "a SCIM activation signs a leaver out and makes an account",
 		Group: auditlog.GroupDirectory,
 		Setup: func(t *testing.T, x *rowFix) {
-			scimReady(t, x)
+			scimPushed(t, x)
 			s := scimAdminOf(x)
 			s.member(t, "gone", "s-gone", "Gone")
 			s.push(t, "new@acme.example", "s-new", "New Person")
+			s.matched(t)
 		},
 		Do: func(t *testing.T, x *rowFix) {
 			must(t, "activate", x.admin(t, "POST", directoryPath(x.vals["scim"]), withStepUpIn(t, `{"active":true,"signOut":1}`)), 200)

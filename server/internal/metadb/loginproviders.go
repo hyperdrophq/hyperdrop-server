@@ -915,16 +915,20 @@ func (db *DB) ProviderSubjects(id string) (map[string]string, error) {
 	return out, err
 }
 
+// unmatchedTeamAccountsFrom selects the accounts of the Everyone group that
+// are not administrators and that no company login identity binds, from the
+// FROM clause on; its arguments are EveryoneID and RoleAdmin.
+const unmatchedTeamAccountsFrom = `FROM group_members m JOIN users u ON u.username = m.username
+	WHERE m.group_id = ? AND u.role <> ?
+	AND NOT EXISTS (SELECT 1 FROM user_identities i WHERE i.username = u.username)`
+
 // UnmatchedTeamAccounts counts the accounts of the Everyone group that are
 // not administrators and that no company login identity binds: the accounts
 // an administrator matches to their people before a login creates accounts
-// on its own.
+// on its own, and the ones the match step lists.
 func (db *DB) UnmatchedTeamAccounts() (n int, err error) {
 	err = db.read(func(tx *sql.Tx) error {
-		return tx.QueryRow(`SELECT count(*) FROM group_members m JOIN users u ON u.username = m.username
-			WHERE m.group_id = ? AND u.role <> ?
-			AND NOT EXISTS (SELECT 1 FROM user_identities i WHERE i.username = u.username)`,
-			EveryoneID, RoleAdmin).Scan(&n)
+		return tx.QueryRow(`SELECT count(*) `+unmatchedTeamAccountsFrom, EveryoneID, RoleAdmin).Scan(&n)
 	})
 	return n, err
 }

@@ -1362,3 +1362,100 @@ func TestTheDirectoryOwesItsOwnMatch(t *testing.T) {
 		t.Fatalf("the activation after the match = %v", err)
 	}
 }
+
+// A person pushed after the directory's match step was passed, whom
+// activating would make an account for (active, a usable id, no account
+// bound to it, not in conflict), takes the step back while the server holds
+// an account the step lists (UnmatchedTeamAccounts): that person may be one
+// of those accounts' owners, so activating waits for the step again. A
+// person with an account bound, one pushed inactive, a change to someone
+// already counted, and a push with no account to list leave it passed.
+func TestALatePushOwesTheMatchAgain(t *testing.T) {
+	t.Parallel()
+	db := openTest(t)
+	p := createKind(t, db, "microsoft")
+	readyProvider(t, db, p.ID)
+	if _, _, err := db.CreateUser("boss", "pw-boss", RoleAdmin, Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "s-admin", Username: "boss"}, true, true, loginNow); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetSCIMToken(p.ID, "hash-1", loginNow); err != nil {
+		t.Fatal(err)
+	}
+	push := func(name, subject string, active bool) SCIMUser {
+		t.Helper()
+		u, _, err := db.SCIMCreateUser(p.ID, SCIMUserInput{UserName: name + "@acme.example", ExternalID: subject, Active: &active},
+			loginNow, AnySCIMToken)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u
+	}
+	update := func(u SCIMUser, change func(*SCIMUserInput)) {
+		t.Helper()
+		if _, _, err := db.SCIMUpdateUser(p.ID, u.ID, func(in *SCIMUserInput) error { change(in); return nil }, loginNow, AnySCIMToken); err != nil {
+			t.Fatal(err)
+		}
+	}
+	passed := func(want bool, what string) {
+		t.Helper()
+		got, err := db.LoginProvider(p.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.SCIMMatchDone != want {
+			t.Fatalf("%s: the match step passed = %v, want %v", what, got.SCIMMatchDone, want)
+		}
+	}
+	match := func() {
+		t.Helper()
+		if err := db.SetSCIMMatchDone(p.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	push("boss", "s-admin", true)
+	match()
+
+	push("dana", "s-dana", true)
+	passed(true, "a new person with no account here to match")
+
+	if _, _, err := db.CreateUser("carol", "pw-carol", RoleUser, Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := db.UnmatchedTeamAccounts(); err != nil || n != 1 {
+		t.Fatalf("the accounts the step lists = %d, %v; want carol", n, err)
+	}
+	erin := push("erin", "s-erin", true)
+	passed(false, "a new person while carol is unmatched")
+	var nr *SCIMNotReady
+	if _, err := db.ActivateSCIM(p.ID, "boss", 0, loginNow); !errors.As(err, &nr) || nr.Reason != "match-first" {
+		t.Fatalf("the activation after a late push = %v", err)
+	}
+
+	match()
+	update(erin, func(in *SCIMUserInput) { in.DisplayName, in.Sent = "Erin E", scim.AttrDisplayName })
+	passed(true, "a change to a person already counted")
+	if _, _, err := db.CreateUser("finn", "pw-finn", RoleUser, Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "s-finn", Username: "finn"}, true, true, loginNow); err != nil {
+		t.Fatal(err)
+	}
+	push("finn", "s-finn", true)
+	passed(true, "a person whose account is bound")
+	gus := push("gus", "s-gus", false)
+	passed(true, "a person pushed inactive")
+	update(gus, func(in *SCIMUserInput) { on := true; in.Active, in.Sent = &on, scim.AttrActive })
+	passed(false, "a person turned active while carol is unmatched")
+
+	match()
+	pv, err := db.SCIMPreview(p.ID, "boss")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ActivateSCIM(p.ID, "boss", pv.SignOut, loginNow); err != nil {
+		t.Fatalf("the activation after the step passed again = %v", err)
+	}
+}

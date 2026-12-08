@@ -532,7 +532,9 @@ func settleSCIMUser(l scimLogin, prev *SCIMUser, in SCIMUserInput, now time.Time
 // SCIMCreateUser stores a new user of the login pushed at now and answers it.
 // While the directory is active an active row with a usable subject admits
 // its person in the same write (scimUserEffectTx: the account bound to the
-// subject, or one made for it). A userName (in any case) or externalId another user of the login holds is
+// subject, or one made for it); while it is not, a person activating would
+// make an account for can take back the match step (scimOwesMatchTx). A
+// userName (in any case) or externalId another user of the login holds is
 // ErrSCIMUniqueness, a login already holding its most users ErrSCIMFull, an
 // unknown login ErrNoSuchProvider, and a login no longer holding the token
 // held names (the one the request carried) ErrNoSCIMToken
@@ -559,6 +561,9 @@ func (db *DB) SCIMCreateUser(providerID string, in SCIMUserInput, now time.Time,
 		next := settleSCIMUser(login, nil, in, now)
 		next.ID = newSCIMID()
 		if err := writeSCIMUser(tx, providerID, next, true); err != nil {
+			return err
+		}
+		if err := scimOwesMatchTx(tx, providerID, login, nil, next); err != nil {
 			return err
 		}
 		if login.state == DirectoryActive {
@@ -609,7 +614,8 @@ func writeSCIMUser(tx *sql.Tx, providerID string, u SCIMUser, insert bool) error
 // stored value. The match attribute of a row with a subject is never
 // emptied: an empty value sent for it is ignored. While the directory is
 // active the change acts on accounts and groups in the same write
-// (scimUserEffectTx). change runs inside the
+// (scimUserEffectTx); while it is not, it can take back the match step
+// (scimOwesMatchTx). change runs inside the
 // write and must not use db; its error is answered with nothing written. A
 // malformed or unknown id is ErrNoSuchSCIM; the refusals of SCIMCreateUser
 // apply.
@@ -642,6 +648,9 @@ func (db *DB) SCIMUpdateUser(providerID, id string, change func(*SCIMUserInput) 
 		}
 		next := settleSCIMUser(login, &prev, in, now)
 		if err := writeSCIMUser(tx, providerID, next, false); err != nil {
+			return err
+		}
+		if err := scimOwesMatchTx(tx, providerID, login, &prev, next); err != nil {
 			return err
 		}
 		if login.state == DirectoryActive {

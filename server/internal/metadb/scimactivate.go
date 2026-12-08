@@ -531,7 +531,9 @@ func scimPreviewTx(tx *sql.Tx, providerID, admin string, now time.Time) (pv SCIM
 // (SCIMMatchDone): with the people it pushed there to match the server's
 // accounts to, so a login with no directory is ErrNoSCIMToken and one whose
 // directory has pushed nobody ErrSCIMNobodyPushed, each writing nothing. An
-// unknown login is ErrNoSuchProvider.
+// unknown login is ErrNoSuchProvider. A person pushed later whom activating
+// would make an account for takes the step back while an account the step
+// lists remains (scimOwesMatchTx).
 func (db *DB) SetSCIMMatchDone(providerID string) error {
 	return db.write(func(tx *sql.Tx) error {
 		login, err := loadSCIMLogin(tx, providerID)
@@ -551,6 +553,27 @@ func (db *DB) SetSCIMMatchDone(providerID string) error {
 		_, err = tx.Exec(`UPDATE login_providers SET scim_match_done = 1 WHERE id = ?`, providerID)
 		return err
 	})
+}
+
+// scimOwesMatchTx takes back the directory's match step (scim_match_done)
+// when a SCIM write, while the directory is not active, takes a person from
+// prev (nil for a create) to next, one activating would make an account for
+// (admitted, with no account bound to its subject) that prev was not, and
+// the server holds an account the match step lists
+// (unmatchedTeamAccountsFrom): that person may own one of those accounts, so
+// activating waits for an administrator to pass the step again. Runs inside
+// tx.
+func scimOwesMatchTx(tx *sql.Tx, providerID string, l scimLogin, prev *SCIMUser, next SCIMUser) error {
+	if l.state == DirectoryActive || !next.admitted() || (prev != nil && prev.admitted() && prev.Subject == next.Subject) {
+		return nil
+	}
+	if bound, err := boundAccountTx(tx, providerID, next.Subject); err != nil || bound != "" {
+		return err
+	}
+	_, err := tx.Exec(`UPDATE login_providers SET scim_match_done = NULL
+		WHERE id = ? AND scim_match_done IS NOT NULL AND EXISTS (SELECT 1 `+unmatchedTeamAccountsFrom+`)`,
+		providerID, EveryoneID, RoleAdmin)
+	return err
 }
 
 // SCIMPreview answers what activating the login's directory would do now,

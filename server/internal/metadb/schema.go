@@ -318,7 +318,7 @@ CREATE INDEX activity_spans_token_end ON activity_spans(token_id, end_at);
 -- groups.external_label, synced_at and sync_error describe the user group a group follows: its handle, its last good sync and the last sync's error.
 -- login_providers.directory_state is the login's directory: 'connecting' (set up and filling) or 'active' (the authority on who is a member); NULL = none (directory.go).
 -- login_providers.scim_token_hash is the SHA-256 of the login's SCIM token, scim_token_at when it was set, scim_last_request_at the last request it made, stamped at most once a minute (scim.go).
--- login_providers.scim_match_done is set when an administrator passed the match step with the directory's pushed people listed; NULL = owed, and every move of the directory to or from none clears it (scimactivate.go).
+-- login_providers.scim_match_done is set when an administrator passed the match step with the directory's pushed people listed; NULL = owed; every move of the directory to or from none clears it, and so does a person pushed while it is not active whom activating would make an account for while an account the step lists remains (scimactivate.go).
 CREATE TABLE login_providers (
   id TEXT PRIMARY KEY, kind TEXT NOT NULL, label TEXT NOT NULL, issuer TEXT NOT NULL,
   client_id TEXT, client_secret_sealed BLOB, roster_token_sealed BLOB, enterprise_id TEXT,
