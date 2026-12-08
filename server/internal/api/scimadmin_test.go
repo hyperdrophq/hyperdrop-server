@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -131,7 +132,7 @@ func (x *scimAdminFix) endpoint(token string) *scimFix {
 func (x *scimAdminFix) push(t *testing.T, userName, subject, display string) metadb.SCIMUser {
 	t.Helper()
 	u, _, err := x.f.db.SCIMCreateUser(x.id, metadb.SCIMUserInput{UserName: userName, ExternalID: subject, DisplayName: display,
-		Email: userName}, time.Now())
+		Email: userName}, time.Now(), metadb.AnySCIMToken)
 	if err != nil {
 		t.Fatalf("SCIMCreateUser(%s) = %v", userName, err)
 	}
@@ -158,7 +159,7 @@ func (x *scimAdminFix) member(t *testing.T, name, subject, display string) strin
 	x.bound(t, name, subject, display)
 	now := time.Now()
 	_, raw, err := x.f.db.MintProviderSignInAs(metadb.ProviderSignIn{Username: name, ProviderID: x.id, Subject: subject,
-		Label: "Phone", Platform: "ios", Limited: x.f.hd.limited(x.stored(t))}, now)
+		Label: "Phone", Platform: "ios", Limited: x.f.hd.limited}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +173,7 @@ func (x *scimAdminFix) conflict(t *testing.T, u metadb.SCIMUser, value string) {
 	got, _, err := x.f.db.SCIMUpdateUser(x.id, u.ID, func(in *metadb.SCIMUserInput) error {
 		in.ExternalID, in.Sent = value, scim.AttrExternalID
 		return nil
-	}, time.Now())
+	}, time.Now(), metadb.AnySCIMToken)
 	if err != nil || got.State != metadb.SCIMStateConflict {
 		t.Fatalf("moving %s's externalId = %+v, %v; want a conflict", u.UserName, got, err)
 	}
@@ -199,6 +200,7 @@ type scimLoginRecord struct {
 		LastRequestAt *time.Time      `json:"lastRequestAt"`
 		Counts        *map[string]int `json:"counts"`
 		SignOutNames  []string        `json:"signOutNames"`
+		MatchDone     bool            `json:"matchDone"`
 	} `json:"directory"`
 }
 
@@ -372,10 +374,46 @@ func activationFix(t *testing.T) (*scimAdminFix, scimMinted) {
 	ann := x.push(t, "ann@acme.example", "s-ann", "Ann")
 	newcomer := x.push(t, "new@acme.example", "s-new", "New Person")
 	if _, _, err := x.f.db.SCIMCreateGroup(x.id, metadb.SCIMGroupInput{DisplayName: "Sales", Members: []string{ann.ID, newcomer.ID}},
-		time.Now()); err != nil {
+		time.Now(), metadb.AnySCIMToken); err != nil {
 		t.Fatal(err)
 	}
 	return x, minted
+}
+
+// The match step an activation waits for is the directory's own: the
+// login's matchDone, recorded at setup before any directory existed, does
+// not pass it. PATCH {"directoryMatchDone":true} records it once the
+// directory has pushed someone, and the login's record answers it as
+// directory.matchDone.
+func TestTheDirectoryMatchStep(t *testing.T) {
+	t.Parallel()
+	x := newSCIMAdminFix(t)
+	patch := func(body string) *httptest.ResponseRecorder {
+		return x.admin(t, "PATCH", providerPath(x.id, ""), body)
+	}
+	wantRefusal(t, "no directory", patch(`{"directoryMatchDone":true}`), http.StatusBadRequest, "invalid")
+	x.mint(t)
+	wantRefusal(t, "nobody pushed", patch(`{"directoryMatchDone":true}`), http.StatusConflict, "conflict")
+	wantRefusal(t, "false", patch(`{"directoryMatchDone":false}`), http.StatusBadRequest, "invalid")
+	x.push(t, "boss@acme.example", scimAdminSubject, "Boss")
+	got, _ := x.record(t)
+	if got.Directory.MatchDone || got.Directory.Counts == nil {
+		t.Fatalf("the directory before its match = %+v", got.Directory)
+	}
+	activate := func() *httptest.ResponseRecorder {
+		body := directoryBody(t, `{"active":true,"signOut":`+strconv.Itoa((*got.Directory.Counts)["signOut"])+`}`, true)
+		return x.admin(t, "POST", directoryPath(x.id), body)
+	}
+	wantReason(t, "the login's matchDone alone", activate(), "provider-not-ready", "match-first")
+	if rec := patch(`{"directoryMatchDone":true}`); rec.Code != http.StatusOK {
+		t.Fatalf("the directory's match = %d %s", rec.Code, rec.Body)
+	}
+	if got, _ := x.record(t); !got.Directory.MatchDone {
+		t.Fatalf("the directory after its match = %+v", got.Directory)
+	}
+	if rec := activate(); rec.Code != http.StatusOK {
+		t.Fatalf("the activation after the match = %d %s", rec.Code, rec.Body)
+	}
 }
 
 func TestActivating(t *testing.T) {
@@ -408,12 +446,9 @@ func TestActivating(t *testing.T) {
 	x.f.lockLogins(t)
 	wantLocked(t, "a locked server", x.admin(t, "POST", path, directoryBody(t, `{"active":true,"signOut":1}`, true)))
 	x.f.unlockLogins(t, webAppHost)
-	if err := x.f.db.SetProviderMatchDone(x.id, false); err != nil {
-		t.Fatal(err)
-	}
 	wantReason(t, "the match step not done", x.admin(t, "POST", path, directoryBody(t, `{"active":true,"signOut":1}`, true)),
 		"provider-not-ready", "match-first")
-	if err := x.f.db.SetProviderMatchDone(x.id, true); err != nil {
+	if err := x.f.db.SetSCIMMatchDone(x.id); err != nil {
 		t.Fatal(err)
 	}
 	if err := x.f.db.UnbindIdentity(metadb.DefaultAdminName); err != nil {
@@ -599,7 +634,7 @@ func TestThePeopleList(t *testing.T) {
 		off := false
 		in.Active, in.Sent = &off, scim.AttrActive
 		return nil
-	}, time.Now()); err != nil {
+	}, time.Now(), metadb.AnySCIMToken); err != nil {
 		t.Fatal(err)
 	}
 	x.member(t, "eve", "s-eve", "Eve")
@@ -735,7 +770,7 @@ func TestSCIMAdminEntries(t *testing.T) {
 	ann := x.push(t, "ann@acme.example", "s-ann", "Ann")
 	newcomer := x.push(t, "new@acme.example", "s-new", "New Person")
 	if _, _, err := x.f.db.SCIMCreateGroup(x.id, metadb.SCIMGroupInput{DisplayName: "Sales", Members: []string{ann.ID, newcomer.ID}},
-		time.Now()); err != nil {
+		time.Now(), metadb.AnySCIMToken); err != nil {
 		t.Fatal(err)
 	}
 	must(t, "activate", x.admin(t, "POST", directoryPath(x.id), withStepUpIn(t, `{"active":true,"signOut":1}`)), 200)
@@ -857,7 +892,7 @@ func TestEachPersonIsInOneState(t *testing.T) {
 			no := false
 			in.Active, in.Sent = &no, scim.AttrActive
 			return nil
-		}, time.Now()); err != nil {
+		}, time.Now(), metadb.AnySCIMToken); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -911,7 +946,7 @@ func TestResolveRefusals(t *testing.T) {
 	if _, _, err := x.f.db.SCIMUpdateUser(x.id, ann.ID, func(in *metadb.SCIMUserInput) error {
 		in.ExternalID, in.Sent = "bad\x01value", scim.AttrExternalID
 		return nil
-	}, time.Now()); err != nil {
+	}, time.Now(), metadb.AnySCIMToken); err != nil {
 		t.Fatal(err)
 	}
 	unusable := x.admin(t, "POST", resolve(ann.ID), withStepUpIn(t, `{"samePerson":true}`))

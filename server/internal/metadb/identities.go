@@ -491,9 +491,10 @@ type IdentitySignIn struct {
 	Code  string
 	Label string
 	Keep  bool
-	// Limited holds the session it mints to the limits of a sign-in that
-	// ends on a schedule (sessionlimit.go).
-	Limited bool
+	// Limited says whether the session it mints is held to the limits of a
+	// sign-in that ends on a schedule (sessionlimit.go), asked in the mint's
+	// transaction.
+	Limited LimitedBy
 }
 
 // MintWebSessionForIdentity mints a web session for s and answers the
@@ -510,8 +511,8 @@ type IdentitySignIn struct {
 // session is minted (ErrLoginExpired). Any refusal leaves everything as it
 // was, so a wrong code keeps the start for another try and a recovery code
 // sent with a start already spent stays unspent. The session's
-// sign_in_method is SignInMethodProvider, and with s.Limited it is limited
-// (sessionlimit.go).
+// sign_in_method is SignInMethodProvider, and it is limited when s.Limited
+// answers so of the login as this transaction reads it (sessionlimit.go).
 func (db *DB) MintWebSessionForIdentity(s IdentitySignIn, now time.Time) (u User, raw string, err error) {
 	err = db.write(func(tx *sql.Tx) error {
 		if err := providerReady(tx, s.ProviderID); err != nil {
@@ -525,7 +526,11 @@ func (db *DB) MintWebSessionForIdentity(s IdentitySignIn, now time.Time) (u User
 				return err
 			}
 		}
-		if raw, err = mintWebSessionTx(tx, s.Username, s.Label, s.Keep, webEnd{Limited: s.Limited}, now, now); err != nil {
+		limited, err := limitedTx(tx, s.ProviderID, s.Limited)
+		if err != nil {
+			return err
+		}
+		if raw, err = mintWebSessionTx(tx, s.Username, s.Label, s.Keep, webEnd{Limited: limited}, now, now); err != nil {
 			return err
 		}
 		if err := stampProviderSession(tx, raw); err != nil {
@@ -620,12 +625,12 @@ type NewBoundAccount struct {
 }
 
 // NewWebSession is the web session CreateBoundAccount mints with the account;
-// Limited holds it to the limits of a sign-in that ends on a schedule
-// (sessionlimit.go).
+// Limited says whether it is held to the limits of a sign-in that ends on a
+// schedule (sessionlimit.go), asked in the mint's transaction.
 type NewWebSession struct {
 	Label   string
 	Keep    bool
-	Limited bool
+	Limited LimitedBy
 }
 
 // CreateBoundAccount creates an account for a person the provider vouched
@@ -645,7 +650,8 @@ type NewWebSession struct {
 //   - the account is a user with the quota, holding ProviderPasswordMarker;
 //   - the account joins the provider's default groups (joinDefaultGroups);
 //   - with Session set, a web session marked SignInMethodProvider, limited
-//     when Session.Limited, is minted and its raw value answered (""
+//     when Session.Limited answers so of the login as this transaction
+//     reads it, is minted and its raw value answered (""
 //     otherwise).
 //
 // Two finishes of one sign-in serialize on the write transaction, so exactly
@@ -719,7 +725,11 @@ func createBoundAccountTx(tx *sql.Tx, a NewBoundAccount, base string, now time.T
 		return User{}, "", err
 	}
 	if a.Session != nil {
-		if rawSession, err = mintWebSessionTx(tx, name, a.Session.Label, a.Session.Keep, webEnd{Limited: a.Session.Limited}, now, now); err != nil {
+		limited, err := limitedTx(tx, a.ProviderID, a.Session.Limited)
+		if err != nil {
+			return User{}, "", err
+		}
+		if rawSession, err = mintWebSessionTx(tx, name, a.Session.Label, a.Session.Keep, webEnd{Limited: limited}, now, now); err != nil {
 			return User{}, "", err
 		}
 		if err := stampProviderSession(tx, rawSession); err != nil {

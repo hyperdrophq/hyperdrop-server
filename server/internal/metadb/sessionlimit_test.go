@@ -14,7 +14,7 @@ import (
 func limitedDevice(t *testing.T, db *DB, p LoginProvider, label string, limited bool, now time.Time) (raw, id string) {
 	t.Helper()
 	u, raw, err := db.MintProviderSignInAs(ProviderSignIn{Username: "anna", ProviderID: p.ID, Subject: "U1", Label: label,
-		Platform: "ios", Limited: limited}, now)
+		Platform: "ios", Limited: limitedIf(limited)}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,7 +25,7 @@ func limitedDevice(t *testing.T, db *DB, p LoginProvider, label string, limited 
 func limitedSession(t *testing.T, db *DB, p LoginProvider, keep, limited bool, now time.Time) string {
 	t.Helper()
 	_, raw, err := db.MintWebSessionForIdentity(IdentitySignIn{ProviderID: p.ID, Subject: "U1", Username: "anna",
-		Label: "Web browser", Keep: keep, Limited: limited}, now)
+		Label: "Web browser", Keep: keep, Limited: limitedIf(limited)}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -690,5 +690,55 @@ func TestAPasswordChangeKeepsTheSessionsLimit(t *testing.T) {
 	if !tok.Limited || !tok.ExpiresAt.Equal(end) || tok.IdleUntil.After(end) {
 		t.Fatalf("the replacement: limited %v, expires %v, idle until %v; want limited, ending %v", tok.Limited, tok.ExpiresAt,
 			tok.IdleUntil, end)
+	}
+}
+
+// limitedIf is a LimitedBy that answers b of every login.
+func limitedIf(b bool) LimitedBy { return func(LoginProvider) bool { return b } }
+
+// Each mint asks whether its sign-in ends on a schedule of the login as its
+// own transaction reads it: a directory that left active while the sign-in
+// was under way (a revoke, a deactivation) limits what the mint makes, so no
+// sign-in it vouched for outlives the directory unlimited.
+func TestTheMintAsksTheLoginItsOwnTransactionReads(t *testing.T) {
+	db, p := readyLogin(t)
+	if err := db.SetDirectoryState(p.ID, DirectoryActive, loginNow); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetDirectoryState(p.ID, "", loginNow); err != nil {
+		t.Fatal(err)
+	}
+	var seen []string
+	by := func(l LoginProvider) bool {
+		seen = append(seen, l.DirectoryState)
+		return l.DirectoryState != DirectoryActive
+	}
+
+	_, device, err := db.MintProviderSignInAs(ProviderSignIn{Username: "anna", ProviderID: p.ID, Subject: "U1", Label: "Phone",
+		Platform: "ios", Limited: by}, loginNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tok := annaToken(t, db, TokenHash(device)); tok.RenewAt == nil {
+		t.Fatal("the device token minted after the directory left active has no end")
+	}
+	_, web, err := db.MintWebSessionForIdentity(IdentitySignIn{ProviderID: p.ID, Subject: "U1", Username: "anna",
+		Label: "Web browser", Limited: by}, loginNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tok := annaToken(t, db, WebSessionHash(web)); !tok.Limited {
+		t.Fatal("the web session minted after the directory left active is not limited")
+	}
+	u, made, err := db.CreateBoundAccount(NewBoundAccount{ProviderID: p.ID, Identity: Identity{Subject: "U2", DisplayName: "Bo"},
+		Session: &NewWebSession{Label: "Web browser", Limited: by}}, loginNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tok := tokenNamedIn(t, u, WebSessionHash(made)); !tok.Limited {
+		t.Fatal("the session of a new account minted after the directory left active is not limited")
+	}
+	if !slices.Equal(seen, []string{"", "", ""}) {
+		t.Fatalf("the mints read the login's directory as %q", seen)
 	}
 }

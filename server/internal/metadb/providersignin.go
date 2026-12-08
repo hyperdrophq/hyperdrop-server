@@ -22,13 +22,14 @@ const SignInMethodProvider = "provider"
 // app's label and client platform, whether the browser flow passed the
 // account's second factor, who approved it when the approval is to be
 // named on the token ("" for none), and whether the token ends
-// LimitedDeviceFor after its mint (sessionlimit.go).
+// LimitedDeviceFor after its mint (sessionlimit.go), asked in the mint's
+// transaction.
 type ProviderSignIn struct {
 	Username, ProviderID, Subject string
 	Label, Platform               string
 	FactorPassed                  bool
 	ApprovedBy                    string
-	Limited                       bool
+	Limited                       LimitedBy
 }
 
 // MintProviderSignInAs mints the device token of the app's sign-in s.
@@ -55,8 +56,9 @@ type ProviderSignIn struct {
 // The token is labelled label, created at now to the second, marked
 // SignInMethodProvider and carries platform when it is a well-formed client
 // platform ("" otherwise), and carries ApprovedBy as its approved_by_label
-// (NULL when ""), which GET /api/me/tokens lists as approvedBy. With
-// s.Limited it ends LimitedDeviceFor after now to the second. A refusal
+// (NULL when ""), which GET /api/me/tokens lists as approvedBy. When
+// s.Limited answers so of the login as this transaction reads it, it ends
+// LimitedDeviceFor after now to the second. A refusal
 // writes nothing. The account is answered as the transaction leaves it,
 // holding the new token.
 func (db *DB) MintProviderSignInAs(s ProviderSignIn, now time.Time) (u User, raw string, err error) {
@@ -101,7 +103,11 @@ func (db *DB) MintProviderSignInAs(s ProviderSignIn, now time.Time) (u User, raw
 			SignInMethodProvider, platform, nullIfEmpty(s.ApprovedBy), tokenID); err != nil {
 			return err
 		}
-		if s.Limited {
+		limited, err := limitedTx(tx, providerID, s.Limited)
+		if err != nil {
+			return err
+		}
+		if limited {
 			end := secs(now).Add(LimitedDeviceFor)
 			if err := setDeviceEnd(tx, tokenID, &end); err != nil {
 				return err

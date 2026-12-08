@@ -62,14 +62,14 @@ type scimStore interface {
 	LoginProvider(id string) (metadb.LoginProvider, error)
 	// The writes take held, the hash of the token the request carried
 	// (scimHeld), and commit only while the login still holds it.
-	SCIMCreateUser(providerID string, in metadb.SCIMUserInput, now time.Time, held ...string) (metadb.SCIMUser, metadb.SCIMEffect, error)
-	SCIMUpdateUser(providerID, id string, change func(*metadb.SCIMUserInput) error, now time.Time, held ...string) (metadb.SCIMUser, metadb.SCIMEffect, error)
-	SCIMDeleteUser(providerID, id string, now time.Time, held ...string) (metadb.SCIMEffect, error)
+	SCIMCreateUser(providerID string, in metadb.SCIMUserInput, now time.Time, held metadb.SCIMHeld) (metadb.SCIMUser, metadb.SCIMEffect, error)
+	SCIMUpdateUser(providerID, id string, change func(*metadb.SCIMUserInput) error, now time.Time, held metadb.SCIMHeld) (metadb.SCIMUser, metadb.SCIMEffect, error)
+	SCIMDeleteUser(providerID, id string, now time.Time, held metadb.SCIMHeld) (metadb.SCIMEffect, error)
 	SCIMUser(providerID, id string) (metadb.SCIMUser, error)
 	SCIMUsers(providerID string, f metadb.SCIMFilter, start, count int) ([]metadb.SCIMUser, int, error)
-	SCIMCreateGroup(providerID string, in metadb.SCIMGroupInput, now time.Time, held ...string) (metadb.SCIMGroup, metadb.SCIMEffect, error)
-	SCIMUpdateGroup(providerID, id string, change func(*metadb.SCIMGroupInput) error, now time.Time, held ...string) (metadb.SCIMGroup, metadb.SCIMEffect, error)
-	SCIMDeleteGroup(providerID, id string, now time.Time, held ...string) (metadb.SCIMEffect, error)
+	SCIMCreateGroup(providerID string, in metadb.SCIMGroupInput, now time.Time, held metadb.SCIMHeld) (metadb.SCIMGroup, metadb.SCIMEffect, error)
+	SCIMUpdateGroup(providerID, id string, change func(*metadb.SCIMGroupInput) error, now time.Time, held metadb.SCIMHeld) (metadb.SCIMGroup, metadb.SCIMEffect, error)
+	SCIMDeleteGroup(providerID, id string, now time.Time, held metadb.SCIMHeld) (metadb.SCIMEffect, error)
 	SCIMGroup(providerID, id string, members bool) (metadb.SCIMGroup, error)
 	SCIMGroups(providerID string, f metadb.SCIMFilter, start, count int, members bool) ([]metadb.SCIMGroup, int, error)
 }
@@ -252,11 +252,11 @@ func scimMatch(db scimStore, r *http.Request) (providerID, hash string, match bo
 // request under.
 type scimHeldKey struct{}
 
-// scimHeld is the hash of the token scimAuth admitted r under, "" for a
-// request it did not admit.
-func scimHeld(r *http.Request) string {
+// scimHeld names the token scimAuth admitted r under; for a request it did
+// not admit it names none, which every SCIM write refuses.
+func scimHeld(r *http.Request) metadb.SCIMHeld {
 	hash, _ := r.Context().Value(scimHeldKey{}).(string)
-	return hash
+	return metadb.HeldToken(hash)
 }
 
 // scimBase is the address of the SCIM endpoint as a client reaches it:

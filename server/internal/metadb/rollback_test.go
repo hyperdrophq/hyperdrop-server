@@ -1134,14 +1134,14 @@ func TestThePreviousReleaseServesAVolumeWithLoginTables(t *testing.T) {
 	var pushed []string
 	for _, in := range []SCIMUserInput{{UserName: "D1", ExternalID: "x-dora", DisplayName: "Dora"},
 		{UserName: "erin@acme.test", Email: "erin@acme.test"}, {UserName: "finn@acme.test", Active: new(bool)}} {
-		u, _, err := db.SCIMCreateUser("p2", in, now.Add(-2*time.Minute))
+		u, _, err := db.SCIMCreateUser("p2", in, now.Add(-2*time.Minute), AnySCIMToken)
 		if err != nil {
 			t.Fatal(err)
 		}
 		pushed = append(pushed, u.ID)
 	}
 	if _, _, err := db.SCIMCreateGroup("p2", SCIMGroupInput{DisplayName: "Sales", ExternalID: "g-sales", Members: pushed[:2]},
-		now.Add(-2*time.Minute)); err != nil {
+		now.Add(-2*time.Minute), AnySCIMToken); err != nil {
 		t.Fatal(err)
 	}
 	for _, state := range []string{DirectoryActive, DirectoryConnecting, DirectoryActive} {
@@ -1515,12 +1515,12 @@ func TestThePreviousReleaseListsLimitedSignIns(t *testing.T) {
 	}
 	now := time.Now()
 	_, rawDevice, err := db.MintProviderSignInAs(ProviderSignIn{Username: "anna", ProviderID: p.ID, Subject: "U1",
-		Label: "Anna's iPhone", Platform: "ios", Limited: true}, now)
+		Label: "Anna's iPhone", Platform: "ios", Limited: limitedIf(true)}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, rawWeb, err := db.MintWebSessionForIdentity(IdentitySignIn{ProviderID: p.ID, Subject: "U1", Username: "anna",
-		Label: "Web browser", Keep: true, Limited: true}, now)
+		Label: "Web browser", Keep: true, Limited: limitedIf(true)}, now)
 	if err != nil {
 		t.Fatal(err)
 	}

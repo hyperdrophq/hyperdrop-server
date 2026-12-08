@@ -694,10 +694,9 @@ func (h *handler) pollBrowserSignIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	checked, ready := "", false
-	var login metadb.LoginProvider
 	if provider, approved := h.browserSignIns.checkedLogin(req.ID, req.PollSecret, now); approved {
 		var err error
-		if ready, login, err = h.providerReady(provider); err != nil {
+		if ready, _, err = h.providerReady(provider); err != nil {
 			writeRefusal(w, err)
 			return
 		}
@@ -726,7 +725,7 @@ func (h *handler) pollBrowserSignIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in := metadb.ProviderSignIn{Username: s.user, ProviderID: s.provider, Subject: s.subject, Label: s.label,
-		Platform: s.platform, FactorPassed: s.factorPassed(), Limited: h.limited(login)}
+		Platform: s.platform, FactorPassed: s.factorPassed(), Limited: h.limited}
 	if s.kind == returnCode {
 		in.ApprovedBy = typedCodeApprover
 	}

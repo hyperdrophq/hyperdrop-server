@@ -244,14 +244,14 @@ func (c *countingSCIMStore) SCIMUser(providerID, id string) (metadb.SCIMUser, er
 	return c.scimStore.SCIMUser(providerID, id)
 }
 
-func (c *countingSCIMStore) SCIMUpdateUser(providerID, id string, change func(*metadb.SCIMUserInput) error, now time.Time, held ...string) (metadb.SCIMUser, metadb.SCIMEffect, error) {
+func (c *countingSCIMStore) SCIMUpdateUser(providerID, id string, change func(*metadb.SCIMUserInput) error, now time.Time, held metadb.SCIMHeld) (metadb.SCIMUser, metadb.SCIMEffect, error) {
 	c.saw(id)
-	return c.scimStore.SCIMUpdateUser(providerID, id, change, now, held...)
+	return c.scimStore.SCIMUpdateUser(providerID, id, change, now, held)
 }
 
-func (c *countingSCIMStore) SCIMDeleteUser(providerID, id string, now time.Time, held ...string) (metadb.SCIMEffect, error) {
+func (c *countingSCIMStore) SCIMDeleteUser(providerID, id string, now time.Time, held metadb.SCIMHeld) (metadb.SCIMEffect, error) {
 	c.saw(id)
-	return c.scimStore.SCIMDeleteUser(providerID, id, now, held...)
+	return c.scimStore.SCIMDeleteUser(providerID, id, now, held)
 }
 
 func (c *countingSCIMStore) SCIMGroup(providerID, id string, members bool) (metadb.SCIMGroup, error) {
@@ -259,14 +259,14 @@ func (c *countingSCIMStore) SCIMGroup(providerID, id string, members bool) (meta
 	return c.scimStore.SCIMGroup(providerID, id, members)
 }
 
-func (c *countingSCIMStore) SCIMUpdateGroup(providerID, id string, change func(*metadb.SCIMGroupInput) error, now time.Time, held ...string) (metadb.SCIMGroup, metadb.SCIMEffect, error) {
+func (c *countingSCIMStore) SCIMUpdateGroup(providerID, id string, change func(*metadb.SCIMGroupInput) error, now time.Time, held metadb.SCIMHeld) (metadb.SCIMGroup, metadb.SCIMEffect, error) {
 	c.saw(id)
-	return c.scimStore.SCIMUpdateGroup(providerID, id, change, now, held...)
+	return c.scimStore.SCIMUpdateGroup(providerID, id, change, now, held)
 }
 
-func (c *countingSCIMStore) SCIMDeleteGroup(providerID, id string, now time.Time, held ...string) (metadb.SCIMEffect, error) {
+func (c *countingSCIMStore) SCIMDeleteGroup(providerID, id string, now time.Time, held metadb.SCIMHeld) (metadb.SCIMEffect, error) {
 	c.saw(id)
-	return c.scimStore.SCIMDeleteGroup(providerID, id, now, held...)
+	return c.scimStore.SCIMDeleteGroup(providerID, id, now, held)
 }
 
 func (c *countingSCIMStore) SCIMTokenHolder() (string, string, error) {
@@ -441,11 +441,11 @@ func TestForeignAndMalformedIDsAre404(t *testing.T) {
 		t.Fatal(err)
 	}
 	other := metadb.LoginProvider{ID: "other"}
-	theirs, _, err := x.db.SCIMCreateUser(other.ID, metadb.SCIMUserInput{UserName: "eve@example.com", ExternalID: "s-eve"}, time.Now())
+	theirs, _, err := x.db.SCIMCreateUser(other.ID, metadb.SCIMUserInput{UserName: "eve@example.com", ExternalID: "s-eve"}, time.Now(), metadb.AnySCIMToken)
 	if err != nil {
 		t.Fatal(err)
 	}
-	theirGroup, _, err := x.db.SCIMCreateGroup(other.ID, metadb.SCIMGroupInput{DisplayName: "Theirs", Members: []string{theirs.ID}}, time.Now())
+	theirGroup, _, err := x.db.SCIMCreateGroup(other.ID, metadb.SCIMGroupInput{DisplayName: "Theirs", Members: []string{theirs.ID}}, time.Now(), metadb.AnySCIMToken)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -693,7 +693,7 @@ func (x *scimFix) setAllActive(t *testing.T, active bool) {
 		if _, _, err := x.db.SCIMUpdateUser(x.id, u.ID, func(in *metadb.SCIMUserInput) error {
 			in.Active, in.Sent = &active, scim.AttrActive
 			return nil
-		}, time.Now()); err != nil {
+		}, time.Now(), metadb.AnySCIMToken); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -716,7 +716,7 @@ func TestEveryVendorScenePlaysAgainstTheEndpoint(t *testing.T) {
 				x.setAllActive(t, false)
 			case "okta-aiw-import":
 				for i := range 150 {
-					if _, _, err := x.db.SCIMCreateUser(x.id, metadb.SCIMUserInput{UserName: "user" + strconv.Itoa(i) + "@example.com"}, time.Now()); err != nil {
+					if _, _, err := x.db.SCIMCreateUser(x.id, metadb.SCIMUserInput{UserName: "user" + strconv.Itoa(i) + "@example.com"}, time.Now(), metadb.AnySCIMToken); err != nil {
 						t.Fatal(err)
 					}
 				}

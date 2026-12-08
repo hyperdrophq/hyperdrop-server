@@ -31,7 +31,7 @@ func scimFalse() *bool { v := false; return &v }
 
 func mustSCIMUser(t *testing.T, db *DB, providerID string, in SCIMUserInput, now time.Time) SCIMUser {
 	t.Helper()
-	u, eff, err := db.SCIMCreateUser(providerID, in, now)
+	u, eff, err := db.SCIMCreateUser(providerID, in, now, AnySCIMToken)
 	if err != nil {
 		t.Fatalf("SCIMCreateUser(%+v) = %v", in, err)
 	}
@@ -43,7 +43,7 @@ func mustSCIMUser(t *testing.T, db *DB, providerID string, in SCIMUserInput, now
 
 func updateSCIMUser(t *testing.T, db *DB, providerID, id string, now time.Time, change func(*SCIMUserInput)) SCIMUser {
 	t.Helper()
-	u, eff, err := db.SCIMUpdateUser(providerID, id, func(in *SCIMUserInput) error { change(in); return nil }, now)
+	u, eff, err := db.SCIMUpdateUser(providerID, id, func(in *SCIMUserInput) error { change(in); return nil }, now, AnySCIMToken)
 	if err != nil {
 		t.Fatalf("SCIMUpdateUser = %v", err)
 	}
@@ -241,7 +241,7 @@ func TestATieNeverMoves(t *testing.T) {
 	}
 	refused := errors.New("refused")
 	if _, _, err := db.SCIMUpdateUser(p.ID, u.ID, func(in *SCIMUserInput) error { in.ExternalID = "oid-3"; in.Sent |= scim.AttrExternalID; return refused },
-		scimNow.Add(time.Hour)); !errors.Is(err, refused) {
+		scimNow.Add(time.Hour), AnySCIMToken); !errors.Is(err, refused) {
 		t.Fatalf("a change's error = %v", err)
 	}
 	if got, _ := db.SCIMUser(p.ID, u.ID); got != u {
@@ -298,19 +298,19 @@ func TestAGroupKeepsWhatAnUpdateLeavesOut(t *testing.T) {
 	db := openTest(t)
 	p := scimFixture(t, db)
 	u1 := mustSCIMUser(t, db, p.ID, SCIMUserInput{UserName: "u1", ExternalID: "o1"}, scimNow)
-	g, _, err := db.SCIMCreateGroup(p.ID, SCIMGroupInput{DisplayName: "Sales", ExternalID: "g-sales", Members: []string{u1.ID}}, scimNow)
+	g, _, err := db.SCIMCreateGroup(p.ID, SCIMGroupInput{DisplayName: "Sales", ExternalID: "g-sales", Members: []string{u1.ID}}, scimNow, AnySCIMToken)
 	if err != nil {
 		t.Fatal(err)
 	}
 	put := SCIMGroupInput{DisplayName: "Sales EMEA", Sent: scim.AttrDisplayName}
-	g, _, err = db.SCIMUpdateGroup(p.ID, g.ID, func(in *SCIMGroupInput) error { *in = put; return nil }, scimNow)
+	g, _, err = db.SCIMUpdateGroup(p.ID, g.ID, func(in *SCIMGroupInput) error { *in = put; return nil }, scimNow, AnySCIMToken)
 	if err != nil || g.DisplayName != "Sales EMEA" || g.ExternalID != "g-sales" || !slices.Equal(g.Members, []string{u1.ID}) {
 		t.Fatalf("after a PUT without externalId and members: %+v, %v", g, err)
 	}
 	g, _, err = db.SCIMUpdateGroup(p.ID, g.ID, func(in *SCIMGroupInput) error {
 		in.ExternalID, in.Members, in.Sent = "", nil, scim.AttrExternalID|scim.AttrMembers
 		return nil
-	}, scimNow)
+	}, scimNow, AnySCIMToken)
 	if err != nil || g.ExternalID != "" || len(g.Members) != 0 || g.DisplayName != "Sales EMEA" {
 		t.Fatalf("after sending externalId and members empty: %+v, %v", g, err)
 	}
@@ -387,7 +387,7 @@ func TestUniqueness(t *testing.T) {
 		{UserName: "GUS@Acme.Example", ExternalID: "oid-other"},
 		{UserName: "someone@acme.example", ExternalID: "oid-gus"},
 	} {
-		if _, _, err := db.SCIMCreateUser(p.ID, in, scimNow); !errors.Is(err, ErrSCIMUniqueness) {
+		if _, _, err := db.SCIMCreateUser(p.ID, in, scimNow, AnySCIMToken); !errors.Is(err, ErrSCIMUniqueness) {
 			t.Fatalf("create %+v = %v; want ErrSCIMUniqueness", in, err)
 		}
 	}
@@ -399,7 +399,7 @@ func TestUniqueness(t *testing.T) {
 		func(in *SCIMUserInput) { in.UserName = "Gus@acme.example"; in.Sent |= scim.AttrUserName },
 		func(in *SCIMUserInput) { in.ExternalID = "oid-gus"; in.Sent |= scim.AttrExternalID },
 	} {
-		_, _, err := db.SCIMUpdateUser(p.ID, second.ID, func(in *SCIMUserInput) error { change(in); return nil }, scimNow)
+		_, _, err := db.SCIMUpdateUser(p.ID, second.ID, func(in *SCIMUserInput) error { change(in); return nil }, scimNow, AnySCIMToken)
 		if !errors.Is(err, ErrSCIMUniqueness) {
 			t.Fatalf("update = %v; want ErrSCIMUniqueness", err)
 		}
@@ -412,13 +412,13 @@ func TestUniqueness(t *testing.T) {
 	// Another login keeps rows of its own.
 	execRaw(t, db, `INSERT INTO login_providers(id, kind, label, issuer, default_quota_bytes, created_at)
 		VALUES('other', 'okta', '', '', 0, 1)`)
-	if _, _, err := db.SCIMCreateUser("other", SCIMUserInput{UserName: "gus@acme.example", ExternalID: "oid-gus"}, scimNow); err != nil {
+	if _, _, err := db.SCIMCreateUser("other", SCIMUserInput{UserName: "gus@acme.example", ExternalID: "oid-gus"}, scimNow, AnySCIMToken); err != nil {
 		t.Fatalf("the same person at another login: %v", err)
 	}
 	if _, err := db.SCIMUser("other", first.ID); !errors.Is(err, ErrNoSuchSCIM) {
 		t.Fatalf("another login reads this login's row: %v", err)
 	}
-	if _, _, err := db.SCIMCreateUser("nope", SCIMUserInput{UserName: "x"}, scimNow); !errors.Is(err, ErrNoSuchProvider) {
+	if _, _, err := db.SCIMCreateUser("nope", SCIMUserInput{UserName: "x"}, scimNow, AnySCIMToken); !errors.Is(err, ErrNoSuchProvider) {
 		t.Fatalf("a create at no login: %v", err)
 	}
 }
@@ -431,19 +431,19 @@ func TestBounds(t *testing.T) {
 	for i := range 3 {
 		mustSCIMUser(t, db, p.ID, SCIMUserInput{UserName: fmt.Sprintf("u%d", i)}, scimNow)
 	}
-	if _, _, err := db.SCIMCreateUser(p.ID, SCIMUserInput{UserName: "u3"}, scimNow); !errors.Is(err, ErrSCIMFull) {
+	if _, _, err := db.SCIMCreateUser(p.ID, SCIMUserInput{UserName: "u3"}, scimNow, AnySCIMToken); !errors.Is(err, ErrSCIMFull) {
 		t.Fatalf("the fourth create = %v; want ErrSCIMFull", err)
 	}
 	big := make([]string, scim.MaxMembers+1)
-	if _, _, err := db.SCIMCreateGroup(p.ID, SCIMGroupInput{DisplayName: "huge", Members: big}, scimNow); !errors.Is(err, ErrSCIMFull) {
+	if _, _, err := db.SCIMCreateGroup(p.ID, SCIMGroupInput{DisplayName: "huge", Members: big}, scimNow, AnySCIMToken); !errors.Is(err, ErrSCIMFull) {
 		t.Fatalf("a group over scim.MaxMembers = %v; want ErrSCIMFull", err)
 	}
 	for i := range 2 {
-		if _, _, err := db.SCIMCreateGroup(p.ID, SCIMGroupInput{DisplayName: fmt.Sprintf("g%d", i)}, scimNow); err != nil {
+		if _, _, err := db.SCIMCreateGroup(p.ID, SCIMGroupInput{DisplayName: fmt.Sprintf("g%d", i)}, scimNow, AnySCIMToken); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, _, err := db.SCIMCreateGroup(p.ID, SCIMGroupInput{DisplayName: "g2"}, scimNow); !errors.Is(err, ErrSCIMFull) {
+	if _, _, err := db.SCIMCreateGroup(p.ID, SCIMGroupInput{DisplayName: "g2"}, scimNow, AnySCIMToken); !errors.Is(err, ErrSCIMFull) {
 		t.Fatalf("the third group = %v; want ErrSCIMFull", err)
 	}
 	if other := openTest(t); other.scimMaxUsers != SCIMMaxUsers || other.scimMaxGroups != SCIMMaxGroups {
@@ -503,7 +503,7 @@ func TestGroupsRows(t *testing.T) {
 	u3 := mustSCIMUser(t, db, p.ID, SCIMUserInput{UserName: "u3", ExternalID: "o3"}, scimNow)
 	nobody := "6f1c2d3e-4b5a-4c6d-8e7f-0123456789ab"
 	sorted := func(ids ...string) []string { s := slices.Clone(ids); slices.Sort(s); return s }
-	g, eff, err := db.SCIMCreateGroup(p.ID, SCIMGroupInput{DisplayName: "Sales", ExternalID: "gx", Members: []string{u1.ID, u2.ID, "nonsense", nobody, u1.ID}}, scimNow)
+	g, eff, err := db.SCIMCreateGroup(p.ID, SCIMGroupInput{DisplayName: "Sales", ExternalID: "gx", Members: []string{u1.ID, u2.ID, "nonsense", nobody, u1.ID}}, scimNow, AnySCIMToken)
 	if err != nil || !scimEffectZero(eff) {
 		t.Fatalf("create = %+v, %+v, %v", g, eff, err)
 	}
@@ -523,30 +523,30 @@ func TestGroupsRows(t *testing.T) {
 		in.Members = []string{u1.ID, u3.ID}
 		in.Sent |= scim.AttrMembers
 		return nil
-	}, scimNow.Add(time.Minute))
+	}, scimNow.Add(time.Minute), AnySCIMToken)
 	if err != nil || !scimEffectZero(eff) || !slices.Equal(g.Members, sorted(u1.ID, u3.ID)) || !g.ModifiedAt.Equal(scimNow.Add(time.Minute)) {
 		t.Fatalf("update = %+v, %+v, %v", g, eff, err)
 	}
-	if eff, err := db.SCIMDeleteUser(p.ID, u1.ID, scimNow); err != nil || !scimEffectZero(eff) {
+	if eff, err := db.SCIMDeleteUser(p.ID, u1.ID, scimNow, AnySCIMToken); err != nil || !scimEffectZero(eff) {
 		t.Fatalf("delete = %+v, %v", eff, err)
 	}
 	if _, err := db.SCIMUser(p.ID, u1.ID); !errors.Is(err, ErrNoSuchSCIM) {
 		t.Fatalf("the deleted row reads: %v", err)
 	}
-	if _, err := db.SCIMDeleteUser(p.ID, u1.ID, scimNow); !errors.Is(err, ErrNoSuchSCIM) {
+	if _, err := db.SCIMDeleteUser(p.ID, u1.ID, scimNow, AnySCIMToken); !errors.Is(err, ErrNoSuchSCIM) {
 		t.Fatalf("a second delete: %v", err)
 	}
 	if got, _ := db.SCIMGroup(p.ID, g.ID, true); !slices.Equal(got.Members, []string{u3.ID}) {
 		t.Fatalf("after the delete the group lists %v", got.Members)
 	}
-	if _, _, err := db.SCIMCreateGroup(p.ID, SCIMGroupInput{DisplayName: "SALES"}, scimNow); !errors.Is(err, ErrSCIMUniqueness) {
+	if _, _, err := db.SCIMCreateGroup(p.ID, SCIMGroupInput{DisplayName: "SALES"}, scimNow, AnySCIMToken); !errors.Is(err, ErrSCIMUniqueness) {
 		t.Fatalf("a duplicate displayName = %v", err)
 	}
-	other, _, err := db.SCIMCreateGroup(p.ID, SCIMGroupInput{DisplayName: "Support"}, scimNow)
+	other, _, err := db.SCIMCreateGroup(p.ID, SCIMGroupInput{DisplayName: "Support"}, scimNow, AnySCIMToken)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := db.SCIMUpdateGroup(p.ID, other.ID, func(in *SCIMGroupInput) error { in.DisplayName = "sales"; in.Sent |= scim.AttrDisplayName; return nil }, scimNow); !errors.Is(err, ErrSCIMUniqueness) {
+	if _, _, err := db.SCIMUpdateGroup(p.ID, other.ID, func(in *SCIMGroupInput) error { in.DisplayName = "sales"; in.Sent |= scim.AttrDisplayName; return nil }, scimNow, AnySCIMToken); !errors.Is(err, ErrSCIMUniqueness) {
 		t.Fatalf("a rename onto a taken displayName = %v", err)
 	}
 	found, total, err := db.SCIMGroups(p.ID, SCIMFilter{Attr: "displayName", Value: "sAlEs"}, 1, 10, false)
@@ -559,7 +559,7 @@ func TestGroupsRows(t *testing.T) {
 	if _, total, _ := db.SCIMGroups(p.ID, SCIMFilter{}, 1, 10, false); total != 2 {
 		t.Fatalf("groups = %d", total)
 	}
-	if eff, err := db.SCIMDeleteGroup(p.ID, g.ID, scimNow); err != nil || !scimEffectZero(eff) {
+	if eff, err := db.SCIMDeleteGroup(p.ID, g.ID, scimNow, AnySCIMToken); err != nil || !scimEffectZero(eff) {
 		t.Fatalf("group delete = %+v, %v", eff, err)
 	}
 	var left int
@@ -652,11 +652,11 @@ func TestConnectingWritesOnlyRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, _, err := db.MintProviderSignInAs(ProviderSignIn{Username: "kim", ProviderID: p.ID, Subject: "oid-kim",
-		Label: "Kim's iPhone", Platform: "ios", Limited: true}, scimNow); err != nil {
+		Label: "Kim's iPhone", Platform: "ios", Limited: limitedIf(true)}, scimNow); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := db.MintWebSessionForIdentity(IdentitySignIn{ProviderID: p.ID, Subject: "oid-kim", Username: "kim",
-		Label: "Web browser", Keep: true, Limited: true}, scimNow); err != nil {
+		Label: "Web browser", Keep: true, Limited: limitedIf(true)}, scimNow); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.CreateGroup("Sales", "root", scimNow); err != nil {
@@ -679,18 +679,18 @@ func TestConnectingWritesOnlyRows(t *testing.T) {
 			t.Fatalf("%s while connecting = %+v, %v", what, eff, err)
 		}
 	}
-	kim, eff, err := db.SCIMCreateUser(p.ID, SCIMUserInput{UserName: "kim@acme.example", ExternalID: "oid-kim", DisplayName: "Kim"}, scimNow)
+	kim, eff, err := db.SCIMCreateUser(p.ID, SCIMUserInput{UserName: "kim@acme.example", ExternalID: "oid-kim", DisplayName: "Kim"}, scimNow, AnySCIMToken)
 	check("create", eff, err)
 	if kim.Username != "kim" {
 		t.Fatalf("the row's bound account = %q", kim.Username)
 	}
-	newcomer, eff, err := db.SCIMCreateUser(p.ID, SCIMUserInput{UserName: "lee@acme.example", ExternalID: "oid-lee"}, scimNow)
+	newcomer, eff, err := db.SCIMCreateUser(p.ID, SCIMUserInput{UserName: "lee@acme.example", ExternalID: "oid-lee"}, scimNow, AnySCIMToken)
 	check("create of an unbound person", eff, err)
-	g, eff, err := db.SCIMCreateGroup(p.ID, SCIMGroupInput{DisplayName: "Sales", Members: []string{kim.ID, newcomer.ID}}, scimNow)
+	g, eff, err := db.SCIMCreateGroup(p.ID, SCIMGroupInput{DisplayName: "Sales", Members: []string{kim.ID, newcomer.ID}}, scimNow, AnySCIMToken)
 	check("group create", eff, err)
-	_, eff, err = db.SCIMUpdateUser(p.ID, kim.ID, func(in *SCIMUserInput) error { in.Active = scimFalse(); in.Sent |= scim.AttrActive; return nil }, scimNow)
+	_, eff, err = db.SCIMUpdateUser(p.ID, kim.ID, func(in *SCIMUserInput) error { in.Active = scimFalse(); in.Sent |= scim.AttrActive; return nil }, scimNow, AnySCIMToken)
 	check("deactivation", eff, err)
-	_, eff, err = db.SCIMUpdateUser(p.ID, kim.ID, func(in *SCIMUserInput) error { in.ExternalID = "oid-kim-2"; in.Sent |= scim.AttrExternalID; return nil }, scimNow)
+	_, eff, err = db.SCIMUpdateUser(p.ID, kim.ID, func(in *SCIMUserInput) error { in.ExternalID = "oid-kim-2"; in.Sent |= scim.AttrExternalID; return nil }, scimNow, AnySCIMToken)
 	check("a new match value", eff, err)
 	_, eff, err = db.SCIMUpdateGroup(p.ID, g.ID, func(in *SCIMGroupInput) error {
 		in.DisplayName = "Sales EMEA"
@@ -698,11 +698,11 @@ func TestConnectingWritesOnlyRows(t *testing.T) {
 		in.Members = nil
 		in.Sent |= scim.AttrMembers
 		return nil
-	}, scimNow)
+	}, scimNow, AnySCIMToken)
 	check("group update", eff, err)
-	eff, err = db.SCIMDeleteGroup(p.ID, g.ID, scimNow)
+	eff, err = db.SCIMDeleteGroup(p.ID, g.ID, scimNow, AnySCIMToken)
 	check("group delete", eff, err)
-	eff, err = db.SCIMDeleteUser(p.ID, kim.ID, scimNow)
+	eff, err = db.SCIMDeleteUser(p.ID, kim.ID, scimNow, AnySCIMToken)
 	check("delete", eff, err)
 	after := snapshot()
 	for table, rows := range before {
@@ -738,16 +738,16 @@ func TestAWriteCommitsOnlyUnderTheHeldToken(t *testing.T) {
 	u := mustSCIMUser(t, db, p.ID, SCIMUserInput{UserName: "ann@example.com", ExternalID: "ext-ann", Active: scimTrue()}, scimNow)
 	off := func(in *SCIMUserInput) error { in.Active = scimFalse(); in.Sent |= scim.AttrActive; return nil }
 
-	if _, _, err := db.SCIMUpdateUser(p.ID, u.ID, off, scimNow, "hash-old"); !errors.Is(err, ErrNoSCIMToken) {
+	if _, _, err := db.SCIMUpdateUser(p.ID, u.ID, off, scimNow, HeldToken("hash-old")); !errors.Is(err, ErrNoSCIMToken) {
 		t.Fatalf("update under another hash = %v, want ErrNoSCIMToken", err)
 	}
-	if _, _, err := db.SCIMCreateUser(p.ID, SCIMUserInput{UserName: "bob@example.com", ExternalID: "ext-bob"}, scimNow, ""); !errors.Is(err, ErrNoSCIMToken) {
+	if _, _, err := db.SCIMCreateUser(p.ID, SCIMUserInput{UserName: "bob@example.com", ExternalID: "ext-bob"}, scimNow, SCIMHeld{}); !errors.Is(err, ErrNoSCIMToken) {
 		t.Fatalf("create under no hash = %v, want ErrNoSCIMToken", err)
 	}
 	if err := db.RevokeSCIMToken(p.ID, scimNow); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.SCIMDeleteUser(p.ID, u.ID, scimNow, "hash-1"); !errors.Is(err, ErrNoSCIMToken) {
+	if _, err := db.SCIMDeleteUser(p.ID, u.ID, scimNow, HeldToken("hash-1")); !errors.Is(err, ErrNoSCIMToken) {
 		t.Fatalf("delete after a revoke = %v, want ErrNoSCIMToken", err)
 	}
 	got, err := db.SCIMUser(p.ID, u.ID)
@@ -761,7 +761,32 @@ func TestAWriteCommitsOnlyUnderTheHeldToken(t *testing.T) {
 	if err := db.SetSCIMToken(p.ID, "hash-2", scimNow); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := db.SCIMUpdateUser(p.ID, u.ID, off, scimNow, "hash-2"); err != nil {
+	if _, _, err := db.SCIMUpdateUser(p.ID, u.ID, off, scimNow, HeldToken("hash-2")); err != nil {
 		t.Fatalf("update under the held hash = %v", err)
+	}
+}
+
+// Every SCIM write names the token it is made under: a write naming no token
+// (the zero SCIMHeld) is refused like one naming a token the login no longer
+// holds, so a caller that forgets the token's hash commits nothing.
+func TestAWriteNamingNoTokenIsRefused(t *testing.T) {
+	t.Parallel()
+	db := openTest(t)
+	p := createKind(t, db, "microsoft")
+	if err := db.SetSCIMToken(p.ID, "hash-1", loginNow); err != nil {
+		t.Fatal(err)
+	}
+	in := SCIMUserInput{UserName: "ann@acme.example", ExternalID: "s-ann"}
+	for name, held := range map[string]SCIMHeld{"no token": {}, "another token": HeldToken("hash-2"), "an empty hash": HeldToken("")} {
+		if _, _, err := db.SCIMCreateUser(p.ID, in, loginNow, held); !errors.Is(err, ErrNoSCIMToken) {
+			t.Fatalf("a create naming %s = %v", name, err)
+		}
+	}
+	u, _, err := db.SCIMCreateUser(p.ID, in, loginNow, HeldToken("hash-1"))
+	if err != nil {
+		t.Fatalf("a create under the token held = %v", err)
+	}
+	if _, err := db.SCIMDeleteUser(p.ID, u.ID, loginNow, SCIMHeld{}); !errors.Is(err, ErrNoSCIMToken) {
+		t.Fatalf("a delete naming no token = %v", err)
 	}
 }

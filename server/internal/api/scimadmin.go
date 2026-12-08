@@ -69,7 +69,8 @@ func (h *handler) scimURL() string {
 // scimDirectory adds to dir what a login holding a SCIM token answers of
 // it: the endpoint's address (scimURL, absent while the server serves no
 // domain), when the token was minted, the last request presented with it,
-// and what activating would do now (metadb.SCIMPreview). A login holding
+// what activating would do now (metadb.SCIMPreview), and whether its match
+// step is passed (metadb.SetSCIMMatchDone). A login holding
 // no token is left as it is.
 func (h *handler) scimDirectory(p metadb.LoginProvider, dir *directoryOut) error {
 	if p.SCIMTokenAt == nil {
@@ -83,7 +84,7 @@ func (h *handler) scimDirectory(p metadb.LoginProvider, dir *directoryOut) error
 	}
 	dir.Counts = &directoryCounts{Pushed: pv.Pushed, Usable: pv.Usable, Matched: pv.Matched, ToMake: pv.ToMake,
 		Conflicts: pv.Conflicts, SignOut: pv.SignOut}
-	dir.SignOutNames = pv.SignOutNames
+	dir.SignOutNames, dir.MatchDone = pv.SignOutNames, p.SCIMMatchDone
 	return nil
 }
 

@@ -559,7 +559,7 @@ func TestThePassPrunesEndedTokens(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, _, err := x.db.MintProviderSignInAs(metadb.ProviderSignIn{Username: "alice", ProviderID: p.ID, Subject: "U1",
-		Label: "Alice's iPhone", Limited: true}, x.now); err != nil {
+		Label: "Alice's iPhone", Limited: func(metadb.LoginProvider) bool { return true }}, x.now); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := x.db.MintToken("alice", "Alice's Mac"); err != nil {

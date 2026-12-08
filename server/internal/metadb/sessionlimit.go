@@ -33,6 +33,25 @@ import (
 // and listing (Token.Ended); an ended device token's row is deleted by the
 // bearer lookup that finds it and by PruneEndedTokens.
 
+// LimitedBy answers whether a sign-in the login vouched for ends on a
+// schedule. A mint asks it of the login as the mint's own transaction reads
+// it (limitedTx), so a directory activated, deactivated or revoked while the
+// sign-in was under way decides what the mint makes.
+type LimitedBy func(LoginProvider) bool
+
+// limitedTx asks by of the login providerID as tx reads it; a nil by
+// answers false. Runs inside tx.
+func limitedTx(tx *sql.Tx, providerID string, by LimitedBy) (bool, error) {
+	if by == nil {
+		return false, nil
+	}
+	p, err := loadProvider(tx, providerID)
+	if err != nil {
+		return false, err
+	}
+	return by(p), nil
+}
+
 const (
 	// LimitedWebIdle is how long a kept limited web session lives without
 	// a use.

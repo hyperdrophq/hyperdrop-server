@@ -81,6 +81,10 @@ type LoginProvider struct {
 	// minute, nil when none came (scim.go). The token's hash is never read
 	// here.
 	SCIMTokenAt, SCIMLastRequestAt *time.Time
+	// SCIMMatchDone is set once an administrator has passed the match step
+	// with the login's SCIM directory's pushed people listed
+	// (SetSCIMMatchDone); activating the directory waits for it.
+	SCIMMatchDone bool
 }
 
 // ProviderSettings are a login's options, stored as JSON in
@@ -175,17 +179,17 @@ func (j pendingJSON) credentials() PendingCredentials {
 const providerCols = `id, kind, label, issuer, client_id, enterprise_id, auto_create, default_quota_bytes,
 	enabled, created_at, verified_at, client_secret_sealed IS NOT NULL, pending_credentials_sealed IS NOT NULL,
 	needs_redirect, unknown_since, redirect_url, match_done, default_groups, settings, directory_state,
-	scim_token_at, scim_last_request_at`
+	scim_token_at, scim_last_request_at, scim_match_done`
 
 func scanProvider(row interface{ Scan(...any) error }) (LoginProvider, error) {
 	var p LoginProvider
 	var clientID, enterprise, redirect, verifiedRedirect, groups, settings, directory sql.NullString
 	var auto, enabled, hasCreds, hasPending int
 	var created int64
-	var verified, unknown, matchDone, scimToken, scimRequest sql.NullInt64
+	var verified, unknown, matchDone, scimToken, scimRequest, scimMatch sql.NullInt64
 	err := row.Scan(&p.ID, &p.Kind, &p.Label, &p.Issuer, &clientID, &enterprise, &auto, &p.DefaultQuotaBytes,
 		&enabled, &created, &verified, &hasCreds, &hasPending, &redirect, &unknown, &verifiedRedirect, &matchDone, &groups, &settings, &directory,
-		&scimToken, &scimRequest)
+		&scimToken, &scimRequest, &scimMatch)
 	if err != nil {
 		return p, err
 	}
@@ -204,6 +208,7 @@ func scanProvider(row interface{ Scan(...any) error }) (LoginProvider, error) {
 	p.CreatedAt = fromNS(created)
 	p.VerifiedAt, p.UnknownSince = fromNSPtr(verified), fromNSPtr(unknown)
 	p.SCIMTokenAt, p.SCIMLastRequestAt = fromNSPtr(scimToken), fromNSPtr(scimRequest)
+	p.SCIMMatchDone = scimMatch.Int64 != 0
 	return p, nil
 }
 

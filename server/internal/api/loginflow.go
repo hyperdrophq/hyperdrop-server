@@ -887,7 +887,7 @@ func (h *handler) finishSignIn(w http.ResponseWriter, r *http.Request, st metadb
 		var session *metadb.NewWebSession
 		if !device {
 			session = &metadb.NewWebSession{Label: webSignInLabelPrefix + uaSummary(r.UserAgent()), Keep: st.Keep,
-				Limited: h.limited(p)}
+				Limited: h.limited}
 		}
 		u, raw, err := h.db.CreateBoundAccount(metadb.NewBoundAccount{ProviderID: p.ID,
 			Identity:   memberAnswer(metadb.Identity{Subject: idn.Subject, Email: idn.Email, DisplayName: idn.DisplayName}, now),
@@ -983,7 +983,7 @@ func (h *handler) signInBound(w http.ResponseWriter, r *http.Request, st metadb.
 	// sign-in at the code step after all.
 	label := webSignInLabelPrefix + uaSummary(r.UserAgent())
 	u, raw, err := h.db.MintWebSessionForIdentity(metadb.IdentitySignIn{ProviderID: p.ID, Subject: id.Subject,
-		Username: name, Label: label, Keep: st.Keep, Limited: h.limited(p)}, now)
+		Username: name, Label: label, Keep: st.Keep, Limited: h.limited}, now)
 	if errors.Is(err, metadb.ErrTOTPRequired) {
 		return park()
 	}
@@ -1096,7 +1096,7 @@ func (h *handler) loginChoose(w http.ResponseWriter, r *http.Request) {
 	var newSession *metadb.NewWebSession
 	if !device {
 		newSession = &metadb.NewWebSession{Label: webSignInLabelPrefix + uaSummary(r.UserAgent()), Keep: st.Keep,
-			Limited: h.limited(p)}
+			Limited: h.limited}
 	}
 	u, session, err := h.db.CreateBoundAccount(metadb.NewBoundAccount{ProviderID: p.ID,
 		Identity: memberAnswer(metadb.Identity{Subject: st.VerifiedSubject, Email: st.VerifiedEmail, DisplayName: st.VerifiedName},
@@ -1228,7 +1228,7 @@ func (h *handler) loginCode(w http.ResponseWriter, r *http.Request) {
 	}
 	label := webSignInLabelPrefix + uaSummary(r.UserAgent())
 	u, session, err := h.db.MintWebSessionForIdentity(metadb.IdentitySignIn{ProviderID: p.ID, Subject: st.VerifiedSubject,
-		Username: name, StartID: st.ID, Code: req.TOTP, Label: label, Keep: st.Keep, Limited: h.limited(p)}, now)
+		Username: name, StartID: st.ID, Code: req.TOTP, Label: label, Keep: st.Keep, Limited: h.limited}, now)
 	switch {
 	case errors.Is(err, metadb.ErrTOTPInvalid):
 		if !lockedOutBy(w, att, name, lockedOut) {

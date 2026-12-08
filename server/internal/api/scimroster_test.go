@@ -54,7 +54,7 @@ func newPushedFlow(t *testing.T, k kindFlow, autoCreate bool) *pushedFlow {
 func (p *pushedFlow) push(t *testing.T, userName, subject string, active bool) metadb.SCIMUser {
 	t.Helper()
 	u, _, err := p.f.db.SCIMCreateUser(p.id, metadb.SCIMUserInput{UserName: userName, ExternalID: subject,
-		DisplayName: userName, Email: userName + "@example.test", Active: &active}, time.Now())
+		DisplayName: userName, Email: userName + "@example.test", Active: &active}, time.Now(), metadb.AnySCIMToken)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +68,7 @@ func (p *pushedFlow) conflict(t *testing.T, u metadb.SCIMUser) {
 	got, _, err := p.f.db.SCIMUpdateUser(p.id, u.ID, func(in *metadb.SCIMUserInput) error {
 		in.ExternalID, in.Sent = u.ExternalID+"-moved", scim.AttrExternalID
 		return nil
-	}, time.Now())
+	}, time.Now(), metadb.AnySCIMToken)
 	if err != nil || got.State != metadb.SCIMStateConflict {
 		t.Fatalf("moving %s's externalId = %+v, %v; want a conflict", u.UserName, got, err)
 	}
@@ -153,7 +153,7 @@ func TestTheLoopsSkipAPushedDirectory(t *testing.T) {
 	bindTo(t, f, p.id, "alice", anna.ID)
 	row := p.push(t, "anna", anna.ID, true)
 	p.state(t, metadb.DirectoryActive)
-	pushed, _, err := f.db.SCIMCreateGroup(p.id, metadb.SCIMGroupInput{DisplayName: "Design", Members: []string{row.ID}}, time.Now())
+	pushed, _, err := f.db.SCIMCreateGroup(p.id, metadb.SCIMGroupInput{DisplayName: "Design", Members: []string{row.ID}}, time.Now(), metadb.AnySCIMToken)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +230,7 @@ func (p *pushedFlow) deactivate(t *testing.T, u metadb.SCIMUser) {
 		off := false
 		in.Active, in.Sent = &off, scim.AttrActive
 		return nil
-	}, time.Now())
+	}, time.Now(), metadb.AnySCIMToken)
 	if err != nil || got.Active {
 		t.Fatalf("deactivating %s = %+v, %v", u.UserName, got, err)
 	}
@@ -400,7 +400,7 @@ func TestManagedGroupsRefuseHandEdits(t *testing.T) {
 	bindTo(t, f, p.id, "alice", anna.ID)
 	row := p.push(t, "anna", anna.ID, true)
 	p.state(t, metadb.DirectoryActive)
-	pushed, _, err := f.db.SCIMCreateGroup(p.id, metadb.SCIMGroupInput{DisplayName: "Design", Members: []string{row.ID}}, time.Now())
+	pushed, _, err := f.db.SCIMCreateGroup(p.id, metadb.SCIMGroupInput{DisplayName: "Design", Members: []string{row.ID}}, time.Now(), metadb.AnySCIMToken)
 	if err != nil {
 		t.Fatal(err)
 	}

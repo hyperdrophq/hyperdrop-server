@@ -170,7 +170,7 @@ type activationOut struct {
 // signOut.
 func (x *vendorFix) matchAndActivate(t *testing.T, signOut int) activationOut {
 	t.Helper()
-	if rec := x.admin(t, "PATCH", providerPath(x.id, ""), `{"matchDone":true}`); rec.Code != http.StatusOK {
+	if rec := x.admin(t, "PATCH", providerPath(x.id, ""), `{"directoryMatchDone":true}`); rec.Code != http.StatusOK {
 		t.Fatalf("the match step = %d %s", rec.Code, rec.Body)
 	}
 	got, _ := x.record(t)
@@ -524,7 +524,7 @@ func TestOktaAIWCycle(t *testing.T) {
 	for i := range 150 {
 		off := false
 		if _, _, err := x.f.db.SCIMCreateUser(x.id, metadb.SCIMUserInput{UserName: "user" + strconv.Itoa(i) + "@acme.example",
-			Active: &off}, time.Now()); err != nil {
+			Active: &off}, time.Now(), metadb.AnySCIMToken); err != nil {
 			t.Fatal(err)
 		}
 	}

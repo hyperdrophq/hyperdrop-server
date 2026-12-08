@@ -36,7 +36,9 @@ func (db *DB) SetDirectoryState(id, state string, now time.Time) error {
 // the ends of the sign-ins the login made with it: from any other state into
 // DirectoryActive they lose their ends (unlimitLoginSignInsTx); from
 // DirectoryActive into any other they are given ends counted from now
-// (limitLoginSignInsTx). The state it already has writes nothing. A state
+// (limitLoginSignInsTx). A move to or from none clears the directory's
+// match step (SCIMMatchDone), so a new directory owes its own. The state it
+// already has writes nothing. A state
 // other than "", DirectoryConnecting and DirectoryActive is an error, an
 // unknown login ErrNoSuchProvider. Runs inside tx.
 func setDirectoryStateTx(tx *sql.Tx, id, state string, now time.Time) error {
@@ -58,6 +60,11 @@ func setDirectoryStateTx(tx *sql.Tx, id, state string, now time.Time) error {
 	}
 	if _, err := tx.Exec(`UPDATE login_providers SET directory_state = ? WHERE id = ?`, nullIfEmpty(state), id); err != nil {
 		return err
+	}
+	if cur.String == "" || state == "" {
+		if _, err := tx.Exec(`UPDATE login_providers SET scim_match_done = NULL WHERE id = ?`, id); err != nil {
+			return err
+		}
 	}
 	switch {
 	case state == DirectoryActive:

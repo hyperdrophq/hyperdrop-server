@@ -208,7 +208,9 @@ const (
 // request it was presented with (LastRequestAt, absent before the first),
 // what activating would do now (Counts) and the names of at most 100 of
 // the people it would sign out (SignOutNames, absent when it signs out
-// nobody); every one of those is absent on any other login (scimDirectory).
+// nobody), and whether an administrator has passed its match step
+// (MatchDone, metadb.SetSCIMMatchDone); every one of those is absent on any
+// other login (scimDirectory).
 type directoryOut struct {
 	Kind          string           `json:"kind"`
 	State         string           `json:"state"`
@@ -217,6 +219,7 @@ type directoryOut struct {
 	LastRequestAt *time.Time       `json:"lastRequestAt,omitempty"`
 	Counts        *directoryCounts `json:"counts,omitempty"`
 	SignOutNames  []string         `json:"signOutNames,omitempty"`
+	MatchDone     bool             `json:"matchDone,omitempty"`
 }
 
 // directoryCounts is what activating a login's SCIM directory would do now
@@ -280,8 +283,9 @@ func kindReadsDirectory(p metadb.LoginProvider) bool {
 // limited reports whether the sign-ins of the login p end on a schedule
 // (metadb.LimitedWebFor, metadb.LimitedWebIdle, metadb.LimitedDeviceFor):
 // its directory is not active and its kind's credentials do not read one.
-// Every mint of a sign-in the login vouched for asks it, and the store
-// writes the answer on the sign-in's row.
+// Every mint of a sign-in the login vouched for asks it of the login as the
+// mint's own transaction reads it (metadb.LimitedBy), and the store writes
+// the answer on the sign-in's row.
 func (h *handler) limited(p metadb.LoginProvider) bool {
 	k, ok := kindOf(p.Kind)
 	return h.directoryOf(p).State != dirStateActive && !(ok && k.rosterWithCredentials)

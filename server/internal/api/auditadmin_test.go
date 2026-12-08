@@ -558,6 +558,15 @@ var adminRows = []auditRow{
 		},
 	},
 	{
+		Name:  "a SCIM directory's match step passed",
+		Group: auditlog.GroupAdmin,
+		Setup: scimPushed,
+		Do: func(t *testing.T, x *rowFix) {
+			must(t, "match", x.admin(t, "PATCH", providerPath(x.vals["scim"], ""), `{"directoryMatchDone":true}`), 200)
+		},
+		Want: []entryWant{adminDid(auditlog.ActLoginSetting, providerLabel, field("directoryMatchDone", "false", "true"))},
+	},
+	{
 		Name:  "a SCIM directory activated",
 		Group: auditlog.GroupAdmin,
 		Setup: scimReady,
@@ -1406,9 +1415,19 @@ var directoryRows = []auditRow{
 }
 
 // scimReady replaces the row's login with readySCIMLogin's holding a SCIM
-// token, its directory connecting and the seeded administrator pushed; the
-// login's id is in vals["scim"] and the token in vals["secret"].
+// token, its directory connecting, the seeded administrator pushed and the
+// directory's match step passed; the login's id is in vals["scim"] and the
+// token in vals["secret"].
 func scimReady(t *testing.T, x *rowFix) {
+	t.Helper()
+	scimPushed(t, x)
+	if err := x.f.db.SetSCIMMatchDone(x.vals["scim"]); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// scimPushed is scimReady with the directory's match step owed.
+func scimPushed(t *testing.T, x *rowFix) {
 	t.Helper()
 	id := readySCIMLogin(t, x.f)
 	tok := newSCIMToken(t)

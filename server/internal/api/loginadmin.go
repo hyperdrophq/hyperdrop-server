@@ -349,11 +349,25 @@ func (h *handler) createLoginProvider(w http.ResponseWriter, r *http.Request) {
 	h.writeProvider(w, http.StatusCreated, p.ID, providerAnswer{})
 }
 
+// directoryMatchRefusal is how passing the match step of the login p's SCIM
+// directory, refused by metadb.SetSCIMMatchDone with err, is answered: 400
+// invalid for a login with no directory, 409 conflict for a directory that
+// has sent nobody yet.
+func directoryMatchRefusal(p metadb.LoginProvider, err error) error {
+	switch {
+	case errors.Is(err, metadb.ErrNoSCIMToken):
+		return invalid(loginName(p) + " holds no SCIM directory.")
+	case errors.Is(err, metadb.ErrSCIMNobodyPushed):
+		return refuse(http.StatusConflict, "conflict", loginName(p)+" has sent nobody yet.")
+	}
+	return err
+}
+
 // patchLoginProvider is PATCH /api/login-providers/{id} {"autoCreate",
 // "defaultQuotaBytes", "matchDone", "enabled", "redirectDone",
-// "defaultGroups", "currentPassword", "totp"}, any of the first six. In
-// order: a quota below 0, "redirectDone" sent false or nothing to change is
-// 400 invalid; an unknown login 404; "autoCreate": true while the login's
+// "defaultGroups", "directoryMatchDone", "currentPassword", "totp"}, any of
+// the first seven. In order: a quota below 0, "redirectDone" or
+// "directoryMatchDone" sent false or nothing to change is 400 invalid; an unknown login 404; "autoCreate": true while the login's
 // directory is pushed and active is 409 conflict, since the directory's
 // assignments are then the only way in; turning on a login that is off, or
 // auto-create on while it is off, on a locked server is provider-not-ready
@@ -374,7 +388,11 @@ func (h *handler) createLoginProvider(w http.ResponseWriter, r *http.Request) {
 // (messageWaitingPicks; a failed message never undoes it). "redirectDone"
 // records the proved address as the one the provider's app takes, which
 // shows the login again, and clears the address told to the admins; with
-// nothing owed it changes nothing. The answer is providerOut, with
+// nothing owed it changes nothing. "directoryMatchDone" passes the match step
+// of the login's SCIM directory, the one activating it waits for, before
+// any other change is written: a login with no directory is 400 invalid and
+// a directory that has sent nobody 409 conflict (directoryMatchRefusal). The
+// login's own "matchDone" never passes it. The answer is providerOut, with
 // "signedOut" (how many) when "enabled" was sent false, and "messaged" (how
 // many) and "notMessaged" (the subjects the link did not reach) when it was
 // sent true.
@@ -383,8 +401,11 @@ func (h *handler) patchLoginProvider(w http.ResponseWriter, r *http.Request) {
 		AutoCreate        *bool  `json:"autoCreate"`
 		DefaultQuotaBytes *int64 `json:"defaultQuotaBytes"`
 		MatchDone         *bool  `json:"matchDone"`
-		Enabled           *bool  `json:"enabled"`
-		RedirectDone      *bool  `json:"redirectDone"`
+		// DirectoryMatchDone passes the match step of the login's SCIM
+		// directory (metadb.SetSCIMMatchDone).
+		DirectoryMatchDone *bool `json:"directoryMatchDone"`
+		Enabled            *bool `json:"enabled"`
+		RedirectDone       *bool `json:"redirectDone"`
 		// DefaultGroups are the group ids an account this login creates joins.
 		DefaultGroups *[]string `json:"defaultGroups"`
 		stepUpCreds
@@ -393,10 +414,11 @@ func (h *handler) patchLoginProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if (req.AutoCreate == nil && req.DefaultQuotaBytes == nil && req.MatchDone == nil && req.Enabled == nil &&
-		req.RedirectDone == nil && req.DefaultGroups == nil) || (req.DefaultQuotaBytes != nil && *req.DefaultQuotaBytes < 0) ||
-		(req.RedirectDone != nil && !*req.RedirectDone) {
+		req.RedirectDone == nil && req.DefaultGroups == nil && req.DirectoryMatchDone == nil) ||
+		(req.DefaultQuotaBytes != nil && *req.DefaultQuotaBytes < 0) || (req.RedirectDone != nil && !*req.RedirectDone) ||
+		(req.DirectoryMatchDone != nil && !*req.DirectoryMatchDone) {
 		writeErrorCode(w, http.StatusBadRequest, "invalid",
-			`expected any of {"autoCreate": bool, "defaultQuotaBytes": <bytes>, "matchDone": bool, "enabled": bool, "redirectDone": true, "defaultGroups": ["<group id>", ...]}`)
+			`expected any of {"autoCreate": bool, "defaultQuotaBytes": <bytes>, "matchDone": bool, "enabled": bool, "redirectDone": true, "defaultGroups": ["<group id>", ...], "directoryMatchDone": true}`)
 		return
 	}
 	id := r.PathValue("id")
@@ -459,6 +481,15 @@ func (h *handler) patchLoginProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer h.logins.forget(id)
+	if req.DirectoryMatchDone != nil {
+		if err := h.db.SetSCIMMatchDone(id); err != nil {
+			writeRefusal(w, directoryMatchRefusal(p, err))
+			return
+		}
+		if h.auditOn() {
+			h.auditLoginSetting(r, p, "directoryMatchDone", strconv.FormatBool(p.SCIMMatchDone), "true")
+		}
+	}
 	if req.DefaultGroups != nil {
 		if err := h.db.SetProviderDefaultGroups(id, defaults); err != nil {
 			writeRefusal(w, err)

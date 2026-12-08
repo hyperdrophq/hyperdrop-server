@@ -526,6 +526,33 @@ func scimPreviewTx(tx *sql.Tx, providerID, admin string, now time.Time) (pv SCIM
 	return pv, out, nil
 }
 
+// SetSCIMMatchDone records that an administrator has passed the match step
+// of the login's SCIM directory, the step activating it waits for
+// (SCIMMatchDone): with the people it pushed there to match the server's
+// accounts to, so a login with no directory is ErrNoSCIMToken and one whose
+// directory has pushed nobody ErrSCIMNobodyPushed, each writing nothing. An
+// unknown login is ErrNoSuchProvider.
+func (db *DB) SetSCIMMatchDone(providerID string) error {
+	return db.write(func(tx *sql.Tx) error {
+		login, err := loadSCIMLogin(tx, providerID)
+		if err != nil {
+			return err
+		}
+		if login.state == "" {
+			return ErrNoSCIMToken
+		}
+		var pushed bool
+		if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM scim_users WHERE provider_id = ?)`, providerID).Scan(&pushed); err != nil {
+			return err
+		}
+		if !pushed {
+			return ErrSCIMNobodyPushed
+		}
+		_, err = tx.Exec(`UPDATE login_providers SET scim_match_done = 1 WHERE id = ?`, providerID)
+		return err
+	})
+}
+
 // SCIMPreview answers what activating the login's directory would do now,
 // for the administrator admin (SCIMPreview's fields). An unknown login is
 // ErrNoSuchProvider.
@@ -542,8 +569,8 @@ func (db *DB) SCIMPreview(providerID, admin string) (pv SCIMPreview, err error) 
 // accounts. It refuses, writing nothing and in this order: a login with no
 // directory (ErrNoSCIMToken); one holding no verified credentials
 // (SCIMNotReady "test-first"); admin not an active pushed person in
-// SCIMStateOK (SCIMNotReady "mapping"); the matching step not done
-// (SCIMNotReady "match-first"); a preview at now signing out other than
+// SCIMStateOK (SCIMNotReady "mapping"); the directory's match step not done
+// (SCIMMatchDone; SCIMNotReady "match-first"); a preview at now signing out other than
 // signOut accounts (SCIMSignOutChanged). A directory already active writes
 // nothing. Otherwise, in one write and in this order: every account the
 // preview counts in SignOut is recorded not in the tenant and signed out
@@ -575,7 +602,7 @@ func (db *DB) ActivateSCIM(providerID, admin string, signOut int, now time.Time)
 		switch {
 		case !pv.AdminPushed:
 			return &SCIMNotReady{Reason: "mapping"}
-		case !p.MatchDone:
+		case !p.SCIMMatchDone:
 			return &SCIMNotReady{Reason: "match-first"}
 		case pv.SignOut != signOut:
 			return &SCIMSignOutChanged{Now: pv.SignOut}

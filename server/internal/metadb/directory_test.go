@@ -55,12 +55,12 @@ func newDirectorySignIns(t *testing.T) directorySignIns {
 	}
 	s := directorySignIns{db: db, p: p, t0: t0}
 	_, s.miaPhone, err = db.MintProviderSignInAs(ProviderSignIn{Username: "mia", ProviderID: p.ID, Subject: "M1",
-		Label: "Mia's iPhone", Platform: "ios", Limited: true}, t0)
+		Label: "Mia's iPhone", Platform: "ios", Limited: limitedIf(true)}, t0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, s.miaKept, err = db.MintWebSessionForIdentity(IdentitySignIn{ProviderID: p.ID, Subject: "M1", Username: "mia",
-		Label: "Web browser", Keep: true, Limited: true}, t0); err != nil {
+		Label: "Web browser", Keep: true, Limited: limitedIf(true)}, t0); err != nil {
 		t.Fatal(err)
 	}
 	if s.bossPassword, err = db.MintTokenCreatedAt("boss", "Boss's laptop", t0); err != nil {
@@ -68,7 +68,7 @@ func newDirectorySignIns(t *testing.T) directorySignIns {
 	}
 	execRaw(t, db, `UPDATE tokens SET expires_at = ? WHERE sha256 = ?`, toNS(t0.Add(10*24*time.Hour)), TokenHash(s.bossPassword))
 	u, raw, err := db.MintProviderSignInAs(ProviderSignIn{Username: "boss", ProviderID: p.ID, Subject: "B1",
-		Label: "Boss's iPhone", Platform: "ios", Limited: true}, t0)
+		Label: "Boss's iPhone", Platform: "ios", Limited: limitedIf(true)}, t0)
 	if err != nil {
 		t.Fatal(err)
 	}
