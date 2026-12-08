@@ -279,6 +279,27 @@ func TestAllowPrivate(t *testing.T) {
 	resp.Body.Close()
 }
 
+// A policy's RootCAs are the certificates a server's chain must lead to: a
+// test server's own certificate is refused without them and taken with them,
+// the rest of the policy still applying.
+func TestRootCAs(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(ok))
+	defer srv.Close()
+	if _, err := New(Policy{AllowPrivate: true}).Get(srv.URL); err == nil {
+		t.Fatal("a certificate no root vouches for was taken")
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	resp, err := New(Policy{AllowPrivate: true, RootCAs: pool}).Get(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if _, err := New(Policy{RootCAs: pool}).Get(srv.URL); !errors.Is(err, ErrRefused) {
+		t.Fatalf("a loopback address under a strict policy: err = %v, want ErrRefused", err)
+	}
+}
+
 func TestPolicyFromEnv(t *testing.T) {
 	p := PolicyFromEnv(func(k string) string {
 		if k == "HYPERDROP_LOGIN_PRIVATE_HOSTS" {

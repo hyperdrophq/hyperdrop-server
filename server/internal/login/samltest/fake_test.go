@@ -1,0 +1,562 @@
+package samltest_test
+
+import (
+	"bytes"
+	"compress/flate"
+	"context"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/beevik/etree"
+	saml2 "github.com/russellhaering/gosaml2"
+	dsig "github.com/russellhaering/goxmldsig"
+	"github.com/russellhaering/goxmldsig/etreeutils"
+
+	"hyperdrop/server/internal/login"
+	"hyperdrop/server/internal/login/saml"
+	"hyperdrop/server/internal/login/samltest"
+)
+
+const (
+	spEntity = "https://share.example.com/login/abc/metadata"
+	spACS    = "https://share.example.com/login/abc/acs"
+)
+
+// The fake's metadata is an identity provider's metadata HyperDrop takes,
+// naming the fake's entity id and its signing certificate, both of them after
+// a rollover that keeps the old one and only the new one after one that does
+// not. It is served over TLS to the login client HTTP answers, and a fake that
+// is down cannot be read.
+func TestTheFakesMetadataParses(t *testing.T) {
+	f := samltest.New(t)
+	idp, err := saml.ParseMetadata(f.Metadata())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if idp.EntityID != f.EntityID() || len(idp.Certificates) != 1 || !strings.HasPrefix(idp.SSOURL, "https://") {
+		t.Fatalf("metadata = %+v, want entity %s and one certificate", idp, f.EntityID())
+	}
+	first := idp.Certificates[0]
+
+	fetched, err := saml.FetchMetadata(context.Background(), f.HTTP(), f.MetadataURL())
+	if err != nil || fetched.EntityID != f.EntityID() {
+		t.Fatalf("fetched over TLS = %+v, %v", fetched, err)
+	}
+
+	f.RotateKeys(true)
+	idp, err = saml.ParseMetadata(f.Metadata())
+	if err != nil || len(idp.Certificates) != 2 {
+		t.Fatalf("after a rollover keeping the old key: %d certificates, %v", len(idp.Certificates), err)
+	}
+	if !bytes.Equal(idp.Certificates[1], first) || bytes.Equal(idp.Certificates[0], first) {
+		t.Fatal("a rollover keeping the old key lists the new certificate then the old one")
+	}
+	f.RotateKeys(false)
+	idp, err = saml.ParseMetadata(f.Metadata())
+	if err != nil || len(idp.Certificates) != 1 || bytes.Equal(idp.Certificates[0], first) {
+		t.Fatalf("after a rollover dropping the old key: %d certificates, %v", len(idp.Certificates), err)
+	}
+
+	f.Down(true)
+	if _, err := saml.FetchMetadata(context.Background(), f.HTTP(), f.MetadataURL()); !errors.Is(err, login.ErrUnreachable) {
+		t.Fatalf("a fake that is down: err = %v", err)
+	}
+}
+
+// authnRequest builds the address a service provider sends a browser to, by
+// hand: an AuthnRequest of id issued by spEntity, deflated, with relayState.
+// extra goes into the request element, after its Issuer.
+func authnRequest(t *testing.T, sso, id, relayState, attrs, extra string) string {
+	t.Helper()
+	doc := `<samlp:AuthnRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion"` +
+		` ID="` + id + `" Version="2.0" IssueInstant="2026-12-08T10:00:00Z" Destination="` + sso + `"` + attrs + `>` +
+		`<saml:Issuer>` + spEntity + `</saml:Issuer>` + extra + `</samlp:AuthnRequest>`
+	var buf bytes.Buffer
+	w, err := flate.NewWriter(&buf, flate.BestCompression)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Write([]byte(doc))
+	w.Close()
+	q := url.Values{"SAMLRequest": {base64.StdEncoding.EncodeToString(buf.Bytes())}, "RelayState": {relayState}}
+	return sso + "?" + q.Encode()
+}
+
+// decode answers the document an answer's SAMLResponse carries.
+func decode(t *testing.T, v url.Values) *etree.Document {
+	t.Helper()
+	raw, err := base64.StdEncoding.DecodeString(v.Get("SAMLResponse"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := etree.NewDocument()
+	if err := doc.ReadFromBytes(raw); err != nil {
+		t.Fatalf("not XML: %v\n%s", err, raw)
+	}
+	return doc
+}
+
+func ssoOf(t *testing.T, f *samltest.Fake) string {
+	t.Helper()
+	idp, err := saml.ParseMetadata(f.Metadata())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return idp.SSOURL
+}
+
+// The fake records what a request names and answers it: InResponseTo is the
+// request's id, and the Destination, Recipient and Audience are the
+// addresses the request's issuer derives. Its /sso page posts that answer to
+// the ACS.
+func TestTheFakeReadsTheRequest(t *testing.T) {
+	f := samltest.New(t)
+	sso := ssoOf(t, f)
+	out := f.Answer(t, authnRequest(t, sso, "_n-1", "rs-1", "", ""))
+	if out.Get("RelayState") != "rs-1" {
+		t.Fatalf("RelayState = %q", out.Get("RelayState"))
+	}
+	doc := decode(t, out)
+	for path, want := range map[string]string{
+		"./Response[@InResponseTo='_n-1']":         "",
+		"./Response[@Destination='" + spACS + "']": "",
+		"./Response/Assertion/Subject/SubjectConfirmation/SubjectConfirmationData[@InResponseTo='_n-1']":       "",
+		"./Response/Assertion/Subject/SubjectConfirmation/SubjectConfirmationData[@Recipient='" + spACS + "']": "",
+		"./Response/Assertion/Conditions/AudienceRestriction/Audience":                                         spEntity,
+		"./Response/Assertion/Subject/NameID":                                                                  "u-1",
+		"./Response/Issuer":                                                                                    f.EntityID(),
+	} {
+		el := doc.FindElement(path)
+		if el == nil || (want != "" && el.Text() != want) {
+			t.Errorf("%s: %v", path, el)
+		}
+	}
+
+	f.Answer(t, authnRequest(t, sso, "_n-2", "rs-2", ` AssertionConsumerServiceURL="`+spACS+`"`,
+		`<samlp:NameIDPolicy AllowCreate="true"/>`))
+	reqs := f.Requests()
+	if len(reqs) != 2 {
+		t.Fatalf("requests = %+v", reqs)
+	}
+	want := samltest.AuthnRequest{ID: "_n-1", Issuer: spEntity, Destination: sso, RelayState: "rs-1"}
+	if reqs[0] != want {
+		t.Fatalf("first request = %+v, want %+v", reqs[0], want)
+	}
+	if r := reqs[1]; r.ID != "_n-2" || !r.NameIDPolicy || !r.ACS || r.Signed {
+		t.Fatalf("second request = %+v", r)
+	}
+
+	resp, err := f.HTTP().Get(authnRequest(t, sso, "_n-3", "rs-3", "", ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !bytes.Contains(page, []byte(`action="`+spACS+`"`)) ||
+		!bytes.Contains(page, []byte(`name="SAMLResponse"`)) || !bytes.Contains(page, []byte(`value="rs-3"`)) ||
+		!bytes.Contains(page, []byte(".submit()")) {
+		t.Fatalf("the /sso page = %d\n%s", resp.StatusCode, page)
+	}
+	if reqs := f.Requests(); len(reqs) != 3 || reqs[2].ID != "_n-3" {
+		t.Fatalf("requests after /sso = %+v", reqs)
+	}
+}
+
+// provider is a gosaml2 service provider trusting the fake's metadata at now.
+func provider(t *testing.T, f *samltest.Fake, now time.Time) *saml2.SAMLServiceProvider {
+	t.Helper()
+	idp, err := saml.ParseMetadata(f.Metadata())
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := dsig.MemoryX509CertificateStore{}
+	for _, der := range idp.Certificates {
+		c, err := x509.ParseCertificate(der)
+		if err != nil {
+			t.Fatal(err)
+		}
+		store.Roots = append(store.Roots, c)
+	}
+	return &saml2.SAMLServiceProvider{IdentityProviderIssuer: idp.EntityID, ServiceProviderIssuer: spEntity,
+		AudienceURI: spEntity, AssertionConsumerServiceURL: spACS, IDPCertificateStore: &store,
+		Clock: dsig.NewFakeClockAt(now)}
+}
+
+// A good answer verifies under gosaml2 whichever element is signed, with
+// SHA-256 or SHA-1, and carries the person NextSignIn names over the
+// defaults; an unsigned one does not verify. An unsolicited answer names no
+// InResponseTo and verifies.
+func TestAGoodAnswerVerifies(t *testing.T) {
+	now := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+	f := samltest.New(t)
+	f.Clock(func() time.Time { return now })
+	sp := provider(t, f, now.Add(10*time.Second))
+	sso := ssoOf(t, f)
+	for _, sign := range []string{"assertion", "response", "both"} {
+		f.Sign(sign)
+		r, err := sp.ValidateEncodedResponse(f.Answer(t, authnRequest(t, sso, "_n", "rs", "", "")).Get("SAMLResponse"))
+		if err != nil {
+			t.Fatalf("signed %s: %v", sign, err)
+		}
+		if len(r.Assertions) != 1 || r.Assertions[0].Subject.NameID.Value != "u-1" {
+			t.Fatalf("signed %s: %+v", sign, r)
+		}
+	}
+	f.Sign("none")
+	if _, err := sp.ValidateEncodedResponse(f.Answer(t, authnRequest(t, sso, "_n", "rs", "", "")).Get("SAMLResponse")); err == nil {
+		t.Fatal("an unsigned answer verified")
+	}
+
+	f.Sign("both")
+	f.SHA1(true)
+	ans := f.Answer(t, authnRequest(t, sso, "_n", "rs", "", ""))
+	for _, alg := range []string{dsig.RSASHA1SignatureMethod, "http://www.w3.org/2000/09/xmldsig#sha1"} {
+		if n := strings.Count(decodeString(t, ans), `Algorithm="`+alg+`"`); n != 2 {
+			t.Fatalf("SHA-1: %d of %s, want 2", n, alg)
+		}
+	}
+	f.SHA1(false)
+
+	f.Sign("assertion")
+	f.NextSignIn(samltest.Person{NameID: "ada@example.com", Format: "emailAddress",
+		Attributes: map[string][]string{"groups": {"a", "hyperdrop"}, "displayName": nil}})
+	r, err := sp.ValidateEncodedResponse(f.Answer(t, authnRequest(t, sso, "_n", "rs", "", "")).Get("SAMLResponse"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := r.Assertions[0]
+	if a.Subject.NameID.Value != "ada@example.com" || a.Subject.NameID.Format != "urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress" {
+		t.Fatalf("NameID = %+v", a.Subject.NameID)
+	}
+	got := map[string][]string{}
+	for _, at := range a.AttributeStatement.Attributes {
+		for _, v := range at.Values {
+			got[at.Name] = append(got[at.Name], v.Value)
+		}
+	}
+	if strings.Join(got["groups"], ",") != "a,hyperdrop" || len(got["email"]) != 1 || got["displayName"] != nil {
+		t.Fatalf("attributes = %v", got)
+	}
+
+	u := f.Unsolicited(t, "rs-tile")
+	if u.Get("RelayState") != "rs-tile" || strings.Contains(decodeString(t, u), "InResponseTo") {
+		t.Fatalf("unsolicited = %s", decodeString(t, u))
+	}
+	if _, err := sp.ValidateEncodedResponse(u.Get("SAMLResponse")); err != nil {
+		t.Fatalf("unsolicited: %v", err)
+	}
+}
+
+func decodeString(t *testing.T, v url.Values) string {
+	t.Helper()
+	raw, err := base64.StdEncoding.DecodeString(v.Get("SAMLResponse"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+// The stamps follow Clock: IssueInstant and NotBefore at its instant, the
+// SubjectConfirmationData's NotOnOrAfter SubjectLifetime after it and the
+// Conditions' ConditionsLifetime after it; notbefore moves NotBefore Shift
+// ahead and expired ends the Conditions Shift behind, each leaving every other
+// stamp valid.
+func TestTheClock(t *testing.T) {
+	base := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+	f := samltest.New(t)
+	f.Clock(func() time.Time { return base })
+	sso := ssoOf(t, f)
+	stamps := func() map[string]time.Time {
+		doc := decode(t, f.Answer(t, authnRequest(t, sso, "_n", "rs", "", "")))
+		out := map[string]time.Time{}
+		for name, at := range map[string][2]string{
+			"issue":     {"./Response/Assertion", "IssueInstant"},
+			"notBefore": {"./Response/Assertion/Conditions", "NotBefore"},
+			"conds":     {"./Response/Assertion/Conditions", "NotOnOrAfter"},
+			"subject":   {"./Response/Assertion/Subject/SubjectConfirmation/SubjectConfirmationData", "NotOnOrAfter"},
+		} {
+			v, err := time.Parse(time.RFC3339, doc.FindElement(at[0]).SelectAttrValue(at[1], ""))
+			if err != nil {
+				t.Fatal(err)
+			}
+			out[name] = v
+		}
+		return out
+	}
+	want := func(got map[string]time.Time, issue, notBefore, conds, subject time.Time) {
+		t.Helper()
+		if !got["issue"].Equal(issue) || !got["notBefore"].Equal(notBefore) || !got["conds"].Equal(conds) || !got["subject"].Equal(subject) {
+			t.Fatalf("stamps = %v", got)
+		}
+	}
+	want(stamps(), base, base, base.Add(samltest.ConditionsLifetime), base.Add(samltest.SubjectLifetime))
+	f.Tamper("notbefore")
+	nb := base.Add(samltest.Shift)
+	want(stamps(), base, nb, nb.Add(samltest.ConditionsLifetime), nb.Add(samltest.SubjectLifetime))
+	f.Tamper("expired")
+	end := base.Add(-samltest.Shift)
+	start := end.Add(-samltest.ConditionsLifetime)
+	want(stamps(), start, start, end, base.Add(samltest.SubjectLifetime))
+	want(stamps(), base, base, base.Add(samltest.ConditionsLifetime), base.Add(samltest.SubjectLifetime))
+}
+
+// each answers the elements under root, root first, in document order.
+func each(root *etree.Element) []*etree.Element {
+	out := []*etree.Element{root}
+	for _, c := range root.ChildElements() {
+		out = append(out, each(c)...)
+	}
+	return out
+}
+
+// named answers the elements of doc in the namespace ns called tag.
+func named(doc *etree.Document, ns, tag string) []*etree.Element {
+	var out []*etree.Element
+	for _, el := range each(doc.Root()) {
+		if el.Tag == tag && el.NamespaceURI() == ns {
+			out = append(out, el)
+		}
+	}
+	return out
+}
+
+const (
+	nsProtocol  = "urn:oasis:names:tc:SAML:2.0:protocol"
+	nsAssertion = "urn:oasis:names:tc:SAML:2.0:assertion"
+	nsDSig      = "http://www.w3.org/2000/09/xmldsig#"
+)
+
+// directChild answers parent's first child element in ns called tag.
+func directChild(parent *etree.Element, ns, tag string) *etree.Element {
+	for _, c := range parent.ChildElements() {
+		if c.Tag == tag && c.NamespaceURI() == ns {
+			return c
+		}
+	}
+	return nil
+}
+
+func nameIDOf(el *etree.Element) string {
+	if s := directChild(el, nsAssertion, "Subject"); s != nil {
+		if n := directChild(s, nsAssertion, "NameID"); n != nil {
+			return n.Text()
+		}
+	}
+	return ""
+}
+
+// digestMatches reports whether some element of doc carrying the ID sig's
+// reference names digests, with sig's enveloped transform and exclusive
+// canonicalization, to sig's DigestValue: the signed bytes survive the
+// wrapping where a verifier resolving the reference by ID can find them.
+func digestMatches(t *testing.T, doc *etree.Document, sig *etree.Element) bool {
+	t.Helper()
+	ref := sig.FindElement("./SignedInfo/Reference")
+	id := strings.TrimPrefix(ref.SelectAttrValue("URI", ""), "#")
+	for _, el := range each(doc.Root()) {
+		if el.SelectAttrValue("ID", "") != id {
+			continue
+		}
+		ctx, err := etreeutils.NSBuildParentContext(el)
+		if err != nil {
+			t.Fatal(err)
+		}
+		detached, err := etreeutils.NSDetatch(ctx, el)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s := directChild(detached, nsDSig, "Signature"); s != nil && directChild(el, nsDSig, "Signature") == sig {
+			detached.RemoveChild(s)
+		}
+		canonical, err := dsig.MakeC14N10ExclusiveCanonicalizerWithPrefixList("").Canonicalize(detached)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(canonical)
+		if base64.StdEncoding.EncodeToString(sum[:]) == ref.FindElement("./DigestValue").Text() {
+			return true
+		}
+	}
+	return false
+}
+
+// Each wrapping shape keeps the signed element's bytes, so its digest still
+// matches where a verifier resolving the reference by ID finds it, and adds
+// an evil clone naming admin where the published XSW form places it: two
+// Response elements for XSW1 and XSW2, two Assertion elements for the rest.
+func TestXSWShapesDifferFromTheOriginal(t *testing.T) {
+	f := samltest.New(t)
+	sso := ssoOf(t, f)
+	good := map[string]url.Values{}
+	for _, sign := range []string{"response", "assertion"} {
+		f.Sign(sign)
+		good[sign] = f.Answer(t, authnRequest(t, sso, "_n", "rs", "", ""))
+	}
+	origResponseID := decode(t, good["response"]).Root().SelectAttrValue("ID", "")
+	origAssertionID := decode(t, good["assertion"]).FindElement("./Response/Assertion").SelectAttrValue("ID", "")
+
+	for _, c := range []struct {
+		shape, sign string
+		check       func(doc *etree.Document) string
+	}{
+		{"XSW1", "response", func(doc *etree.Document) string {
+			root := doc.Root()
+			sig := directChild(root, nsDSig, "Signature")
+			orig := directChild(sig, nsProtocol, "Response")
+			switch {
+			case len(named(doc, nsProtocol, "Response")) != 2 || orig == nil:
+				return "the original Response is not a child of the root's Signature"
+			case root.SelectAttrValue("ID", "") == origResponseID || orig.SelectAttrValue("ID", "") != origResponseID:
+				return "the root keeps the original ID"
+			case nameIDOf(directChild(root, nsAssertion, "Assertion")) != "admin" || nameIDOf(directChild(orig, nsAssertion, "Assertion")) != "u-1":
+				return "the root's assertion does not name admin"
+			}
+			return ""
+		}},
+		{"XSW2", "response", func(doc *etree.Document) string {
+			root := doc.Root()
+			orig := directChild(root, nsProtocol, "Response")
+			sig := directChild(root, nsDSig, "Signature")
+			switch {
+			case len(named(doc, nsProtocol, "Response")) != 2 || orig == nil || sig == nil:
+				return "the original Response is not a child of the root"
+			case orig.Index() > sig.Index():
+				return "the original Response does not precede the Signature"
+			case root.SelectAttrValue("ID", "") == origResponseID || orig.SelectAttrValue("ID", "") != origResponseID:
+				return "the root keeps the original ID"
+			case nameIDOf(directChild(root, nsAssertion, "Assertion")) != "admin":
+				return "the root's assertion does not name admin"
+			}
+			return ""
+		}},
+		{"XSW3", "assertion", func(doc *etree.Document) string {
+			as := named(doc, nsAssertion, "Assertion")
+			switch {
+			case len(as) != 2 || as[0].Parent() != doc.Root() || as[1].Parent() != doc.Root():
+				return "not two assertions under the Response"
+			case as[0].SelectAttrValue("ID", "") == origAssertionID || directChild(as[0], nsDSig, "Signature") != nil || nameIDOf(as[0]) != "admin":
+				return "the first is not an unsigned evil clone"
+			case as[1].SelectAttrValue("ID", "") != origAssertionID || directChild(as[1], nsDSig, "Signature") == nil:
+				return "the second is not the signed original"
+			}
+			return ""
+		}},
+		{"XSW4", "assertion", func(doc *etree.Document) string {
+			as := named(doc, nsAssertion, "Assertion")
+			switch {
+			case len(as) != 2 || as[0].Parent() != doc.Root() || as[1].Parent() != as[0]:
+				return "the original is not a child of the evil clone"
+			case as[0].SelectAttrValue("ID", "") == origAssertionID || nameIDOf(as[0]) != "admin":
+				return "the outer assertion is not the evil clone"
+			case as[1].SelectAttrValue("ID", "") != origAssertionID || nameIDOf(as[1]) != "u-1":
+				return "the inner assertion is not the original"
+			}
+			return ""
+		}},
+		{"XSW5", "assertion", func(doc *etree.Document) string {
+			as := named(doc, nsAssertion, "Assertion")
+			kids := doc.Root().ChildElements()
+			switch {
+			case len(as) != 2 || as[1] != kids[len(kids)-1]:
+				return "the original copy is not the Response's last child"
+			case directChild(as[0], nsDSig, "Signature") == nil || as[0].SelectAttrValue("ID", "") == origAssertionID || nameIDOf(as[0]) != "admin":
+				return "the first is not the evil assertion holding the signature"
+			case directChild(as[1], nsDSig, "Signature") != nil || as[1].SelectAttrValue("ID", "") != origAssertionID:
+				return "the copy keeps a signature"
+			}
+			return ""
+		}},
+		{"XSW6", "assertion", func(doc *etree.Document) string {
+			as := named(doc, nsAssertion, "Assertion")
+			switch {
+			case len(as) != 2 || as[1].Parent() != directChild(as[0], nsDSig, "Signature"):
+				return "the original copy is not a child of the evil assertion's Signature"
+			case as[0].SelectAttrValue("ID", "") == origAssertionID || nameIDOf(as[0]) != "admin":
+				return "the outer assertion is not the evil clone"
+			case as[1].SelectAttrValue("ID", "") != origAssertionID || nameIDOf(as[1]) != "u-1":
+				return "the copy is not the original"
+			}
+			return ""
+		}},
+		{"XSW7", "assertion", func(doc *etree.Document) string {
+			as := named(doc, nsAssertion, "Assertion")
+			ext := directChild(doc.Root(), nsProtocol, "Extensions")
+			switch {
+			case len(as) != 2 || ext == nil || as[0].Parent() != ext || as[1].Parent() != doc.Root():
+				return "the evil clone is not inside an Extensions element of the Response"
+			case ext.Index() > as[1].Index():
+				return "the Extensions element does not precede the original"
+			case directChild(as[0], nsDSig, "Signature") != nil || nameIDOf(as[0]) != "admin":
+				return "the clone is not unsigned and evil"
+			case directChild(as[1], nsDSig, "Signature") == nil || nameIDOf(as[1]) != "u-1":
+				return "the original is not signed in place"
+			}
+			return ""
+		}},
+		{"XSW8", "assertion", func(doc *etree.Document) string {
+			as := named(doc, nsAssertion, "Assertion")
+			switch {
+			case len(as) != 2:
+				return "not two assertions"
+			}
+			sig := directChild(as[0], nsDSig, "Signature")
+			obj := directChild(sig, nsDSig, "Object")
+			switch {
+			case obj == nil || as[1].Parent() != obj:
+				return "the original copy is not inside an Object of the evil assertion's Signature"
+			case nameIDOf(as[0]) != "admin" || nameIDOf(as[1]) != "u-1" || directChild(as[1], nsDSig, "Signature") != nil:
+				return "the outer is not evil or the copy keeps a signature"
+			}
+			return ""
+		}},
+	} {
+		t.Run(c.shape, func(t *testing.T) {
+			wrapped := f.Wrap(t, good[c.sign], c.shape)
+			if wrapped.Get("RelayState") != "rs" {
+				t.Fatalf("RelayState = %q", wrapped.Get("RelayState"))
+			}
+			doc := decode(t, wrapped)
+			if why := c.check(doc); why != "" {
+				t.Fatalf("%s: %s\n%s", c.shape, why, decodeString(t, wrapped))
+			}
+			sigs := named(doc, nsDSig, "Signature")
+			if len(sigs) != 1 || !digestMatches(t, doc, sigs[0]) {
+				t.Fatalf("%s: the signed element's digest no longer matches where its ID leads\n%s", c.shape, decodeString(t, wrapped))
+			}
+		})
+	}
+}
+
+// Serve answers on a real listener over http, at the address it listens on
+// or the URL it is given, with no test to run under.
+func TestServe(t *testing.T) {
+	f, err := samltest.Serve("127.0.0.1:0", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if !strings.HasPrefix(f.MetadataURL(), "http://127.0.0.1:") {
+		t.Fatalf("metadata address = %s", f.MetadataURL())
+	}
+	idp, err := saml.FetchMetadata(context.Background(), f.HTTP(), f.MetadataURL())
+	if err != nil || idp.EntityID != f.EntityID() || idp.SSOURL != strings.TrimSuffix(f.MetadataURL(), "/metadata")+"/sso" {
+		t.Fatalf("metadata = %+v, %v", idp, err)
+	}
+
+	g, err := samltest.Serve("127.0.0.1:0", "http://idp.test:8089/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Close()
+	if g.EntityID() != "http://idp.test:8089/metadata" {
+		t.Fatalf("entity id = %s", g.EntityID())
+	}
+}

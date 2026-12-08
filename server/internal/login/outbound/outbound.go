@@ -9,6 +9,7 @@ package outbound
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -59,6 +60,9 @@ type Policy struct {
 	AllowPrivate bool
 	// Resolver answers a host's addresses; nil is the system's resolver.
 	Resolver func(ctx context.Context, host string) ([]netip.Addr, error)
+	// RootCAs are the certificates a server's chain must lead to; nil is the
+	// system's. A test sets them to reach a TLS server of its own.
+	RootCAs *x509.CertPool
 }
 
 // PolicyFromEnv reads HYPERDROP_LOGIN_PRIVATE_HOSTS (comma-separated host
@@ -122,7 +126,11 @@ func Public(a netip.Addr) bool {
 
 // New answers a client that applies p to every request and redirect.
 func New(p Policy) *http.Client {
-	return newClient(p, nil, Timeout)
+	var tlsConfig *tls.Config
+	if p.RootCAs != nil {
+		tlsConfig = &tls.Config{RootCAs: p.RootCAs}
+	}
+	return newClient(p, tlsConfig, Timeout)
 }
 
 // newClient is New with the TLS configuration and timeout a test sets.
