@@ -451,13 +451,17 @@ once the body is known to be well formed and before any step-up is asked:
   link does, and neither spends the link);
 - `POST /api/users/{name}/identities`, and `POST /api/me/identities/{provider}/connect` (plain or
   parked) unless the account is already bound at that login;
+- `POST /api/login-providers/{id}/scim-token`, minting a SCIM token, and
+  `POST /api/login-providers/{id}/directory` with `"active":true`, activating a pushed directory;
 - `PATCH /api/groups/{id}` with a `follows` naming a user group the group does not follow already.
 
 **A login that exists keeps working on a locked server.** Nothing else is gated: its sign-ins and
 the apps' sign-ins through it, the share messages, sending a picked person the link again, the
 membership recheck, the daily sync, `POST /api/groups/{id}/sync`, every `GET`, every `DELETE`,
 `"follows":null`, and a `PATCH` that turns the login or `autoCreate` off or sets the quota,
-`matchDone`, `defaultGroups` or `redirectDone`.
+`matchDone`, `defaultGroups` or `redirectDone`. Nor is the rest of SCIM: the endpoint (an `active` directory keeps adding, ending and regrouping people), revoking the token, deactivating the directory
+(`"active":false`), the people list and resolving a conflict
+(`POST /api/login-providers/{id}/scim-people/{scimId}/resolve`).
 
 | Call | Behaviour |
 |---|---|
@@ -719,8 +723,8 @@ on, records it. A mint writes `scim-token-minted` and a revoke `scim-token-revok
 credentials of a login holding a token too), never the token. Activating writes, as the directory's
 (actor kind `directory`, `via` `scim`, the administrator's address), one `member-left` per account it
 signed out, one `account-provisioned` per account it made and the entries of the groups it changed,
-then, as the administrator's, `login-setting` for `directory` and for `autoCreate`; deactivating and
-revoking write `login-setting` `directory`. A resolve writes `identity-linked` or `identity-unlinked`,
+then, as the administrator's, `login-setting` for `directory` and for `autoCreate`; deactivating,
+revoking and dropping the credentials write `login-setting` `directory` when its state changes. A resolve writes `identity-linked` or `identity-unlinked`,
 and `account-provisioned` for an account it made. While the directory is `active` the endpoint's own
 requests write, as the directory's with the provider's address, `account-provisioned`, `member-left`,
 `member-returned` and the group entries (`group-created`, `group-renamed`, `group-deleted`,

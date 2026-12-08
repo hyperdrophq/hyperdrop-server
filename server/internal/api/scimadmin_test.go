@@ -760,6 +760,7 @@ func TestSCIMAdminEntries(t *testing.T) {
 		{user, admin, auditlog.ActSCIMTokenMinted, dir, nil},
 		{user, admin, auditlog.ActLoginCredentialsDiscarded, dir, auditlog.SignedOut{N: 5}},
 		{user, admin, auditlog.ActSCIMTokenRevoked, dir, nil},
+		{user, admin, auditlog.ActLoginSetting, dir, field("directory", "connecting", "none")},
 	}
 	var got []scimEntry
 	for _, e := range r.entries() {
@@ -801,4 +802,218 @@ func equalEntries(got, want []scimEntry) bool {
 		}
 	}
 	return true
+}
+
+// A mint through the route lets go of the lockout the old token's address
+// earned: the address is no longer held, a wrong token from it counts as
+// the first guess of a fresh run, and the new token is served.
+func TestTheMintRouteForgetsTheLockout(t *testing.T) {
+	t.Parallel()
+	x := newSCIMAdminFix(t)
+	old := x.mint(t).Token
+	wrong := x.endpoint(newSCIMToken(t))
+	for range pwFailLimit {
+		wantSCIMError(t, "a wrong token", wrong.req(t, "GET", "/scim/v2/Users", ""), 401, "")
+	}
+	if !x.f.hd.limits.login.blocked(scimKey(scimAddr), time.Now()) {
+		t.Fatal("the wrong tokens did not lock the address out")
+	}
+	fresh := x.mint(t).Token
+	if x.f.hd.limits.login.blocked(scimKey(scimAddr), time.Now()) {
+		t.Fatal("the mint route kept the lockout")
+	}
+	wantSCIM(t, "the new token", x.endpoint(fresh).req(t, "GET", "/scim/v2/Users", ""), 200)
+	wantSCIMError(t, "the old token", x.endpoint(old).req(t, "GET", "/scim/v2/Users", ""), 401, "")
+	for range pwFailLimit - 2 {
+		wantSCIMError(t, "a wrong token after the mint", wrong.req(t, "GET", "/scim/v2/Users", ""), 401, "")
+	}
+	if x.f.hd.limits.login.blocked(scimKey(scimAddr), time.Now()) {
+		t.Fatal("the guesses before the mint still count")
+	}
+}
+
+// Each pushed person is in exactly one state, and the list's state filter
+// answers exactly the people labelled with it: an inactive person in
+// conflict is a conflict, an inactive person with no usable id inactive.
+func TestEachPersonIsInOneState(t *testing.T) {
+	t.Parallel()
+	x := newSCIMAdminFix(t)
+	x.mint(t)
+	off := func(u metadb.SCIMUser) {
+		t.Helper()
+		if _, _, err := x.f.db.SCIMUpdateUser(x.id, u.ID, func(in *metadb.SCIMUserInput) error {
+			no := false
+			in.Active, in.Sent = &no, scim.AttrActive
+			return nil
+		}, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	x.push(t, "amy@acme.example", "s-amy", "Amy")
+	x.push(t, "cat@acme.example", "", "Cat")
+	dan := x.push(t, "dan@acme.example", "s-dan", "Dan")
+	off(dan)
+	eve := x.push(t, "eve@acme.example", "s-eve", "Eve")
+	x.conflict(t, eve, "s-eve-2")
+	fay := x.push(t, "fay@acme.example", "s-fay", "Fay")
+	x.conflict(t, fay, "s-fay-2")
+	off(fay)
+	gil := x.push(t, "gil@acme.example", "", "Gil")
+	off(gil)
+
+	want := map[string][]string{
+		"member":   {"amy@acme.example"},
+		"no-id":    {"cat@acme.example"},
+		"inactive": {"dan@acme.example", "gil@acme.example"},
+		"conflict": {"eve@acme.example", "fay@acme.example"},
+	}
+	labelled := map[string][]string{}
+	for _, u := range x.people(t, "").People {
+		labelled[u.State] = append(labelled[u.State], u.UserName)
+	}
+	for state, names := range want {
+		page := x.people(t, "?state="+state)
+		if !slices.Equal(userNames(page), names) || !slices.Equal(labelled[state], names) {
+			t.Fatalf("state %s lists %v and labels %v, want %v", state, userNames(page), labelled[state], names)
+		}
+		for _, u := range page.People {
+			if u.State != state {
+				t.Fatalf("state %s lists %+v", state, u)
+			}
+		}
+	}
+}
+
+// Resolve's refusals, each telling the administrator what to do: a value
+// that cannot identify anyone, an account already tied to the value, and a
+// value another pushed person is tied to; none reads as activation's
+// stale count.
+func TestResolveRefusals(t *testing.T) {
+	t.Parallel()
+	x := newSCIMAdminFix(t)
+	x.mint(t)
+	resolve := func(id string) string { return providerPath(x.id, "/scim-people/"+id+"/resolve") }
+	x.member(t, "ann", "s-ann", "Ann")
+	ann := x.push(t, "ann@acme.example", "s-ann", "Ann")
+	x.conflict(t, ann, "s-ann-2")
+	if _, _, err := x.f.db.SCIMUpdateUser(x.id, ann.ID, func(in *metadb.SCIMUserInput) error {
+		in.ExternalID, in.Sent = "bad\x01value", scim.AttrExternalID
+		return nil
+	}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	unusable := x.admin(t, "POST", resolve(ann.ID), withStepUpIn(t, `{"samePerson":true}`))
+	wantRefusal(t, "an unusable value", unusable, http.StatusConflict, "conflict")
+
+	x.member(t, "bea", "s-bea", "Bea")
+	bea := x.push(t, "bea@acme.example", "s-bea", "Bea")
+	x.conflict(t, bea, "s-bea-2")
+	x.bound(t, "zed", "s-bea-2", "Zed")
+	taken := x.admin(t, "POST", resolve(bea.ID), withStepUpIn(t, `{"samePerson":true}`))
+	wantRefusal(t, "a value another account is tied to", taken, http.StatusConflict, "identity-taken")
+	if id := identityOf(t, x.f, x.id, "s-bea"); id.Username != "bea" {
+		t.Fatalf("bea's identity after the refusal = %+v", id)
+	}
+
+	collision := httptest.NewRecorder()
+	writeRefusal(collision, resolveRefusal(x.stored(t), metadb.ErrSCIMUniqueness))
+	wantRefusal(t, "a value another pushed person is tied to", collision, http.StatusConflict, "conflict")
+	stale := httptest.NewRecorder()
+	writeRefusal(stale, activationRefusal(x.stored(t), &metadb.SCIMSignOutChanged{Now: 2}))
+
+	messages := map[string]bool{}
+	for what, rec := range map[string]*httptest.ResponseRecorder{"unusable": unusable, "taken": taken, "collision": collision,
+		"stale": stale} {
+		var body struct {
+			Error string `json:"error"`
+		}
+		unmarshal(t, rec, &body)
+		if body.Error == "" || messages[body.Error] {
+			t.Fatalf("%s: message %q is empty or shared", what, body.Error)
+		}
+		messages[body.Error] = true
+	}
+	if !strings.Contains(unusable.Body.String(), "cannot identify them") ||
+		!strings.Contains(collision.Body.String(), "Another person "+providerLabel+" sends") {
+		t.Fatalf("the refusals = %s, %s", unusable.Body, collision.Body)
+	}
+	for _, rec := range []*httptest.ResponseRecorder{unusable, taken, collision} {
+		if strings.Contains(rec.Body.String(), `"signOut"`) {
+			t.Fatalf("a resolve refusal carries a sign-out count: %s", rec.Body)
+		}
+	}
+}
+
+// Without a domain the SCIM address is absent from the login's record, and
+// a mint, which would answer the same address, is refused naming the
+// domain.
+func TestTheSCIMAddressWithoutADomain(t *testing.T) {
+	t.Parallel()
+	f := newWebFixture(t, false)
+	id := readySCIMLogin(t, f)
+	if err := f.db.SetSCIMToken(id, scimTokenHash(newSCIMToken(t)), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if f.hd.scimURL() != "" {
+		t.Fatalf("scimURL without a domain = %q", f.hd.scimURL())
+	}
+	rec := doReq(t, f.h, "GET", providerPath(id, ""), testToken, "")
+	var got scimLoginRecord
+	unmarshal(t, rec, &got)
+	if got.Directory.TokenAt == nil || got.Directory.URL != "" || strings.Contains(rec.Body.String(), `"url"`) {
+		t.Fatalf("the record without a domain = %s", rec.Body)
+	}
+	rec = doReq(t, f.h, "POST", providerPath(id, "/scim-token"), testToken, withStepUpIn(t, "{}"))
+	wantReason(t, "a mint without a domain", rec, "provider-not-ready", "domain")
+}
+
+// failingRereads is the database with every read the SCIM routes make once
+// a write has committed failing.
+type failingRereads struct{ scimStore }
+
+func (failingRereads) LoginProvider(string) (metadb.LoginProvider, error) {
+	return metadb.LoginProvider{}, fmt.Errorf("the read failed")
+}
+
+func (failingRereads) SCIMUser(string, string) (metadb.SCIMUser, error) {
+	return metadb.SCIMUser{}, fmt.Errorf("the read failed")
+}
+
+// An activation and a resolve that committed write their entries even when
+// the read for the answer fails.
+func TestSCIMEntriesOutliveAFailedReread(t *testing.T) {
+	t.Parallel()
+	r := newRowFix(t, true)
+	x := &scimAdminFix{f: r.f, id: readySCIMLogin(t, r.f)}
+	x.mint(t)
+	x.push(t, "boss@acme.example", scimAdminSubject, "Boss")
+	x.bound(t, "eve", "s-eve", "Eve")
+	eve := x.push(t, "eve@acme.example", "s-eve", "Eve")
+	x.conflict(t, eve, "s-eve-2")
+	r.next()
+	x.f.hd.scimStore = failingRereads{x.f.db}
+	if rec := x.admin(t, "POST", directoryPath(x.id), withStepUpIn(t, `{"active":true,"signOut":0}`)); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("the activation = %d %s", rec.Code, rec.Body)
+	}
+	if rec := x.admin(t, "POST", providerPath(x.id, "/scim-people/"+eve.ID+"/resolve"), withStepUpIn(t, `{"samePerson":true}`)); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("the resolve = %d %s", rec.Code, rec.Body)
+	}
+	if p := x.stored(t); p.DirectoryState != metadb.DirectoryActive {
+		t.Fatalf("the activation did not commit: %q", p.DirectoryState)
+	}
+	admin, dir, user := metadb.DefaultAdminName, providerLabel, auditlog.KindUser
+	want := []scimEntry{
+		{user, admin, auditlog.ActLoginSetting, dir, field("directory", "connecting", "active")},
+		{user, admin, auditlog.ActLoginSetting, dir, field("autoCreate", "true", "false")},
+		{user, admin, auditlog.ActIdentityLinked, "eve", field("identity", "", dir)},
+	}
+	var got []scimEntry
+	for _, e := range r.entries() {
+		if auditlog.Group(e.Action) != auditlog.GroupSecurity {
+			got = append(got, scimEntry{e.ActorKind, e.Actor, e.Action, e.Target, anyTime(e.Detail)})
+		}
+	}
+	if !equalEntries(got, want) {
+		t.Fatalf("entries:\n got %+v\nwant %+v", got, want)
+	}
 }

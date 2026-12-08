@@ -68,8 +68,9 @@ type scimStore interface {
 	SCIMGroups(providerID string, f metadb.SCIMFilter, start, count int, members bool) ([]metadb.SCIMGroup, int, error)
 }
 
-// scimDB is the store the endpoint uses: h.scimStore when a test set one,
-// else the database.
+// scimDB is the store the endpoint uses, and the administrator's SCIM routes
+// read their answers from once a write has committed: h.scimStore when a
+// test set one, else the database.
 func (h *handler) scimDB() scimStore {
 	if h.scimStore != nil {
 		return h.scimStore

@@ -580,24 +580,35 @@ func TestSCIMPeople(t *testing.T) {
 	mustSCIMUser(t, db, p.ID, SCIMUserInput{UserName: "cy", ExternalID: "o-cy", Active: scimFalse()}, scimNow)
 	d := mustSCIMUser(t, db, p.ID, SCIMUserInput{UserName: "dee", ExternalID: "o-dee"}, scimNow)
 	updateSCIMUser(t, db, p.ID, d.ID, scimNow, func(in *SCIMUserInput) { in.ExternalID = "o-dee-2"; in.Sent |= scim.AttrExternalID })
+	// Two people two conditions hold of: an inactive one in conflict, and
+	// an inactive one with no usable id.
+	e := mustSCIMUser(t, db, p.ID, SCIMUserInput{UserName: "eve", ExternalID: "o-eve"}, scimNow)
+	updateSCIMUser(t, db, p.ID, e.ID, scimNow, func(in *SCIMUserInput) { in.ExternalID = "o-eve-2"; in.Sent |= scim.AttrExternalID })
+	updateSCIMUser(t, db, p.ID, e.ID, scimNow, func(in *SCIMUserInput) { in.Active = scimFalse(); in.Sent |= scim.AttrActive })
+	mustSCIMUser(t, db, p.ID, SCIMUserInput{UserName: "fay", Active: scimFalse()}, scimNow)
 	names := func(us []SCIMUser) (out []string) {
 		for _, u := range us {
 			out = append(out, u.UserName)
 		}
 		return out
 	}
-	for state, want := range map[string][]string{"": {"amy", "ben", "cy", "dee"}, "member": {"amy"},
-		"no-id": {"ben"}, "inactive": {"cy"}, "conflict": {"dee"}} {
+	for state, want := range map[string][]string{"": {"amy", "ben", "cy", "dee", "eve", "fay"}, "member": {"amy"},
+		"no-id": {"ben"}, "inactive": {"cy", "fay"}, "conflict": {"dee", "eve"}} {
 		got, next, err := db.SCIMPeople(p.ID, state, "", 10)
 		if err != nil || !slices.Equal(names(got), want) || next != "" {
 			t.Errorf("people %q = %v, %q, %v; want %v", state, names(got), next, err, want)
+		}
+		for _, u := range got {
+			if state != "" && SCIMListState(u) != state {
+				t.Errorf("%s is listed under %q and is in %q", u.UserName, state, SCIMListState(u))
+			}
 		}
 	}
 	first, next, err := db.SCIMPeople(p.ID, "", "", 3)
 	if err != nil || !slices.Equal(names(first), []string{"amy", "ben", "cy"}) || next == "" {
 		t.Fatalf("first page = %v, %q, %v", names(first), next, err)
 	}
-	if rest, next, err := db.SCIMPeople(p.ID, "", next, 3); err != nil || !slices.Equal(names(rest), []string{"dee"}) || next != "" {
+	if rest, next, err := db.SCIMPeople(p.ID, "", next, 3); err != nil || !slices.Equal(names(rest), []string{"dee", "eve", "fay"}) || next != "" {
 		t.Fatalf("second page = %v, %q, %v", names(rest), next, err)
 	}
 	if _, _, err := db.SCIMPeople(p.ID, "gone", "", 3); err == nil {

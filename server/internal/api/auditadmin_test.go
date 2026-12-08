@@ -471,7 +471,10 @@ var adminRows = []auditRow{
 		Do: func(t *testing.T, x *rowFix) {
 			must(t, "discard", x.admin(t, "DELETE", providerPath(x.id, "/credentials"), `{"currentPassword":"`+testAdminPassword+`"`+seededAdminTOTP(t)+`}`), 200)
 		},
-		Want: []entryWant{adminDid(auditlog.ActLoginCredentialsDiscarded, providerLabel, auditlog.SignedOut{N: 0})},
+		Want: []entryWant{
+			adminDid(auditlog.ActLoginCredentialsDiscarded, providerLabel, auditlog.SignedOut{N: 0}),
+			adminDid(auditlog.ActLoginSetting, providerLabel, field("directory", "active", "none")),
+		},
 	},
 	{
 		Name:  "a company login turned off with two accounts signed in",
@@ -603,6 +606,7 @@ var adminRows = []auditRow{
 		Want: []entryWant{
 			adminDid(auditlog.ActLoginCredentialsDiscarded, providerLabel, auditlog.SignedOut{N: 0}),
 			adminDid(auditlog.ActSCIMTokenRevoked, providerLabel, nil),
+			adminDid(auditlog.ActLoginSetting, providerLabel, field("directory", "connecting", "none")),
 		},
 	},
 	{

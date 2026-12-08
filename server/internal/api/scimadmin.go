@@ -31,8 +31,9 @@ const (
 )
 
 // scimPeopleStates are the states GET …/scim-people filters by, beside
-// none (every person).
-var scimPeopleStates = map[string]bool{"member": true, "no-id": true, "inactive": true, "conflict": true}
+// none (every person): the ones metadb.SCIMListState puts a person in.
+var scimPeopleStates = map[string]bool{metadb.SCIMListMember: true, metadb.SCIMListNoID: true,
+	metadb.SCIMListInactive: true, metadb.SCIMListConflict: true}
 
 // newSCIMAdminToken is a new SCIM token: scimTokenPrefix and scimTokenBytes
 // from crypto/rand in unpadded base64url.
@@ -54,18 +55,27 @@ func scimMatchOf(p metadb.LoginProvider) string {
 	return metadb.SCIMMatchExternalID
 }
 
+// scimURL is the SCIM endpoint's address an administrator enters at the
+// provider: on the company login's origin (loginBase), "" while the server
+// serves no domain. The mint's answer and the login's record both answer
+// it; a mint is refused while it is "" (requireLoginUnlock).
+func (h *handler) scimURL() string {
+	if base := h.loginBase(); base != "" {
+		return base + "/scim/v2"
+	}
+	return ""
+}
+
 // scimDirectory adds to dir what a login holding a SCIM token answers of
-// it: the endpoint's address on the company login's origin (none while the
-// server serves no domain), when the token was minted, the last request
-// presented with it, and what activating would do now
-// (metadb.SCIMPreview). A login holding no token is left as it is.
+// it: the endpoint's address (scimURL, absent while the server serves no
+// domain), when the token was minted, the last request presented with it,
+// and what activating would do now (metadb.SCIMPreview). A login holding
+// no token is left as it is.
 func (h *handler) scimDirectory(p metadb.LoginProvider, dir *directoryOut) error {
 	if p.SCIMTokenAt == nil {
 		return nil
 	}
-	if base := h.loginBase(); base != "" {
-		dir.URL = base + "/scim/v2"
-	}
+	dir.URL = h.scimURL()
 	dir.TokenAt, dir.LastRequestAt = p.SCIMTokenAt, p.SCIMLastRequestAt
 	pv, err := h.db.SCIMPreview(p.ID, "")
 	if err != nil {
@@ -107,9 +117,8 @@ func noSCIMToken() error {
 // the server keeps its SHA-256 alone, a login with no directory goes to
 // connecting and any other keeps its state, and every address the SCIM
 // lockout holds is let go (scimGuessPrefix), so a provider pasted the new
-// token is served at once → 200 {"url": "<login origin>/scim/v2",
-// "token": "hdscim_…", "provider": <login>}. The token is answered here
-// alone, never again.
+// token is served at once → 200 {"url": <scimURL>, "token": "hdscim_…",
+// "provider": <login>}. The token is answered here alone, never again.
 func (h *handler) postSCIMToken(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	var req stepUpCreds
@@ -143,7 +152,7 @@ func (h *handler) postSCIMToken(w http.ResponseWriter, r *http.Request) {
 		URL      string      `json:"url"`
 		Token    string      `json:"token"`
 		Provider providerOut `json:"provider"`
-	}{scimBase(r, h), token, out})
+	}{h.scimURL(), token, out})
 }
 
 // deleteSCIMToken is DELETE /api/login-providers/{id}/scim-token
@@ -235,12 +244,14 @@ func (h *handler) activateSCIM(w http.ResponseWriter, r *http.Request, p metadb.
 		return
 	}
 	h.logins.forget(p.ID)
-	after, err := h.db.LoginProvider(p.ID)
+	if old != dirStateActive {
+		h.auditActivation(r, p, old, a)
+	}
+	after, err := h.scimDB().LoginProvider(p.ID)
 	if err != nil {
 		writeRefusal(w, err)
 		return
 	}
-	h.auditActivation(r, p, after, old, a)
 	out, err := h.providerOut(after)
 	if err != nil {
 		writeRefusal(w, err)
@@ -280,13 +291,14 @@ func activationRefusal(p metadb.LoginProvider, err error) error {
 }
 
 // auditActivation records what activating the directory of the login p
-// did (a), p as it was read before and after as the activation left it,
-// its directory's state old before: each account it signed out
-// (member-left) and made (account-provisioned) and each HyperDrop group it
-// changed, as the directory's own effect from this request's address
-// (auditDirectory); then, as the administrator's, the directory's state and
-// the login's auto-create when they changed.
-func (h *handler) auditActivation(r *http.Request, p, after metadb.LoginProvider, old string, a metadb.SCIMActivation) {
+// did (a), p as it was read before the activation and old its directory's
+// state then, from what the activation answered and committed: each account
+// it signed out (member-left) and made (account-provisioned) and each
+// HyperDrop group it changed, as the directory's own effect from this
+// request's address (auditDirectory); then, as the administrator's, the
+// directory's state, now active, and the login's auto-create, now off, when
+// they changed.
+func (h *handler) auditActivation(r *http.Request, p metadb.LoginProvider, old string, a metadb.SCIMActivation) {
 	if !h.auditLog.On() {
 		return
 	}
@@ -297,8 +309,8 @@ func (h *handler) auditActivation(r *http.Request, p, after metadb.LoginProvider
 		h.auditDirectory(r, p, auditlog.ActAccountProvisioned, auditWhat{Target: name})
 	}
 	h.auditSCIMEffect(r, p, metadb.SCIMEffect{Groups: a.GroupChanges})
-	h.auditLoginSetting(r, p, "directory", old, h.directoryOf(after).State)
-	h.auditLoginSetting(r, p, "autoCreate", strconv.FormatBool(p.AutoCreate), strconv.FormatBool(after.AutoCreate))
+	h.auditLoginSetting(r, p, "directory", old, dirStateActive)
+	h.auditLoginSetting(r, p, "autoCreate", strconv.FormatBool(p.AutoCreate), "false")
 }
 
 // deactivateSCIM takes the active pushed directory of the login p back to
@@ -322,16 +334,15 @@ func (h *handler) deactivateSCIM(w http.ResponseWriter, r *http.Request, p metad
 		return
 	}
 	h.logins.forget(p.ID)
-	if after, err := h.db.LoginProvider(p.ID); err == nil {
-		h.auditLoginSetting(r, p, "directory", old, h.directoryOf(after).State)
-	}
+	h.auditLoginSetting(r, p, "directory", old, dirStateConnecting)
 	h.writeLoginDirectory(w, p.ID)
 }
 
 // scimPersonOut is a pushed person as GET …/scim-people lists them: their
 // SCIM id, userName, displayName and email as pushed, whether the directory
-// calls them active, their state (scimPersonState) and the account bound to
-// them at the login ("" for none).
+// calls them active, the one state the list filters them by
+// (metadb.SCIMListState) and the account bound to them at the login (""
+// for none).
 type scimPersonOut struct {
 	ID          string `json:"id"`
 	UserName    string `json:"userName"`
@@ -342,30 +353,16 @@ type scimPersonOut struct {
 	Account     string `json:"account"`
 }
 
-// scimPersonState is the one state a pushed person is listed in: conflict
-// (an administrator resolves it), else inactive, else no-id (nothing
-// usable to tie them to a sign-in by), else member.
-func scimPersonState(u metadb.SCIMUser) string {
-	switch {
-	case u.State == metadb.SCIMStateConflict:
-		return "conflict"
-	case !u.Active:
-		return "inactive"
-	case u.State == metadb.SCIMStateNoID:
-		return "no-id"
-	}
-	return "member"
-}
-
 func scimPerson(u metadb.SCIMUser) scimPersonOut {
 	return scimPersonOut{ID: u.ID, UserName: u.UserName, DisplayName: u.DisplayName, Email: u.Email,
-		Active: u.Active, State: scimPersonState(u), Account: u.Username}
+		Active: u.Active, State: metadb.SCIMListState(u), Account: u.Username}
 }
 
 // listSCIMPeople is GET /api/login-providers/{id}/scim-people
 // ?state=&after=&limit=: the people the login's SCIM directory pushed, by
-// userName in any case. state filters them (member: active and tied to a
-// usable id; no-id; inactive; conflict; absent: every one); limit is how
+// userName in any case. state narrows them to the people in one state
+// (metadb.SCIMListState: conflict, inactive, no-id or member, each person
+// in exactly one; absent: every one); limit is how
 // many a page holds, 100 when absent and at most 200 (a larger one is held
 // to 200); after is the "next" of the page before → {"people": [{"id",
 // "userName", "displayName", "email", "active", "state", "account"}],
@@ -470,18 +467,23 @@ func (h *handler) resolveSCIMPerson(w http.ResponseWriter, r *http.Request) {
 	if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
+	prev, err := h.db.SCIMUser(p.ID, scimID)
+	if err != nil {
+		writeRefusal(w, resolveRefusal(p, err))
+		return
+	}
 	eff, err := h.db.ResolveSCIMConflict(p.ID, scimID, *req.SamePerson, time.Now())
 	if err != nil {
 		writeRefusal(w, resolveRefusal(p, err))
 		return
 	}
 	h.logins.forget(p.ID)
-	u, err := h.db.SCIMUser(p.ID, scimID)
+	h.auditResolve(r, p, *req.SamePerson, prev.Username, eff)
+	u, err := h.scimDB().SCIMUser(p.ID, scimID)
 	if err != nil {
 		writeRefusal(w, err)
 		return
 	}
-	h.auditResolve(r, p, *req.SamePerson, u, eff)
 	writeJSON(w, http.StatusOK, map[string]any{"person": scimPerson(u)})
 }
 
@@ -501,21 +503,22 @@ func resolveRefusal(p metadb.LoginProvider, err error) error {
 	return err
 }
 
-// auditResolve records the resolve of the pushed person u at the login p
-// (samePerson as decided), as the administrator's: with samePerson the
-// account tied to them linked to the value pushed (identity-linked);
+// auditResolve records the resolve of a pushed person at the login p
+// (samePerson as decided), account being the account tied to them before
+// it, from what the resolve answered, as the administrator's: with
+// samePerson that account linked to the value pushed (identity-linked);
 // without, the account untied (identity-unlinked); and the account made
 // for the person when one was (account-provisioned). The HyperDrop groups
 // the resolve changed are recorded as the directory's effect
 // (auditSCIMEffect).
-func (h *handler) auditResolve(r *http.Request, p metadb.LoginProvider, samePerson bool, u metadb.SCIMUser, eff metadb.SCIMEffect) {
+func (h *handler) auditResolve(r *http.Request, p metadb.LoginProvider, samePerson bool, account string, eff metadb.SCIMEffect) {
 	if !h.auditLog.On() {
 		return
 	}
 	login := loginName(p)
 	switch {
-	case samePerson && u.Username != "" && eff.Made == "":
-		h.auditLinked(r, "", "", u.Username, login)
+	case samePerson && account != "" && eff.Made == "":
+		h.auditLinked(r, "", "", account, login)
 	case !samePerson && eff.Unbound != "":
 		h.audit(r, auditlog.ActIdentityUnlinked, auditWhat{Target: eff.Unbound,
 			Detail: auditlog.FieldChanged{Field: "identity", Old: login}})

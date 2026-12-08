@@ -785,21 +785,44 @@ func (db *DB) SCIMUsers(providerID string, f SCIMFilter, start, count int) (out 
 	return out, total, err
 }
 
-// scimPeopleWhere maps each state SCIMPeople lists to its condition.
-var scimPeopleWhere = map[string]string{
-	"":         "1",
-	"member":   "s.active = 1 AND s.state IS NULL",
-	"no-id":    "s.state = 'no-id'",
-	"inactive": "s.active = 0",
-	"conflict": "s.state = 'conflict'",
+// The states SCIMPeople lists a user in. A user is in exactly one: the
+// first that holds of conflict (SCIMStateConflict), inactive, no-id
+// (SCIMStateNoID) and member (active, in SCIMStateOK).
+const (
+	SCIMListConflict = "conflict"
+	SCIMListInactive = "inactive"
+	SCIMListNoID     = "no-id"
+	SCIMListMember   = "member"
+)
+
+// SCIMListState is the one state SCIMPeople lists the user u in.
+func SCIMListState(u SCIMUser) string {
+	switch {
+	case u.State == SCIMStateConflict:
+		return SCIMListConflict
+	case !u.Active:
+		return SCIMListInactive
+	case u.State == SCIMStateNoID:
+		return SCIMListNoID
+	}
+	return SCIMListMember
 }
 
-// SCIMPeople answers at most limit of the login's users in state (""
-// every one; "member" the active ones in SCIMStateOK; "no-id" the ones in
-// SCIMStateNoID; "inactive" the inactive ones; "conflict" the ones in
-// SCIMStateConflict), ordered by folded userName after the cursor after
-// ("" the first page), and the cursor of the next page, "" when there is
-// none. A limit of 0 or less lists every one.
+// scimPeopleWhere maps each state SCIMPeople lists to its condition, the
+// rows SCIMListState puts in that state and no other ("" every row).
+var scimPeopleWhere = map[string]string{
+	"":               "1",
+	SCIMListConflict: "s.state = 'conflict'",
+	SCIMListInactive: "s.active = 0 AND s.state IS NOT 'conflict'",
+	SCIMListNoID:     "s.active = 1 AND s.state = 'no-id'",
+	SCIMListMember:   "s.active = 1 AND s.state IS NULL",
+}
+
+// SCIMPeople answers at most limit of the login's users in state, one of
+// the states SCIMListState answers ("" every one), ordered by folded
+// userName after the cursor after ("" the first page), and the cursor of
+// the next page, "" when there is none. A limit of 0 or less lists every
+// one.
 func (db *DB) SCIMPeople(providerID, state, after string, limit int) (out []SCIMUser, next string, err error) {
 	where, ok := scimPeopleWhere[state]
 	if !ok {

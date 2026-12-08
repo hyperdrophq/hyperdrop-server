@@ -225,13 +225,14 @@ func (o *observer) fromBody(ctype string, body []byte, response bool) {
 func (o *observer) walk(v any, secret, response bool) {
 	switch v := v.(type) {
 	case map[string]any:
-		// A "state" beside a "kind" is a company login's directory state
-		// (directoryOut), not a sign-in's state.
 		_, refusal := v["error"]
-		_, kind := v["kind"]
 		for k, m := range v {
 			name := strings.ToLower(k)
-			named := secretNames[name] && !(response && refusal && name == "code") && !(kind && name == "state")
+			named := secretNames[name] && !(response && refusal && name == "code")
+			if d, ok := m.(map[string]any); ok && name == "directory" && !secret {
+				o.walkDirectory(d, response)
+				continue
+			}
 			o.walk(m, secret || named, response)
 		}
 	case []any:
@@ -245,6 +246,16 @@ func (o *observer) walk(v any, secret, response bool) {
 		if strings.Contains(v, "/") {
 			o.fromURL(v)
 		}
+	}
+}
+
+// walkDirectory walks a company login's directory (directoryOut) as walk
+// does, its "state" being the directory's state (none, connecting,
+// active), not a sign-in's.
+func (o *observer) walkDirectory(d map[string]any, response bool) {
+	for k, m := range d {
+		name := strings.ToLower(k)
+		o.walk(m, secretNames[name] && name != "state", response)
 	}
 }
 
