@@ -165,7 +165,7 @@ func TestPatchShapes(t *testing.T) {
 			`{"op":"replace","path":"userName","value":5}`,
 			`{"op":"replace","path":"displayName","value":"` + strings.Repeat("x", MaxString+1) + `"}`,
 			`{"op":"replace","path":"displayName","value":"a\u202eb"}`,
-			`{"op":"replace","path":"userName","value":"a\u200db"}`,
+			`{"op":"replace","path":"userName","value":"a\u2066b"}`,
 			`{"op":"replace","path":"externalId","value":"a\tb"}`,
 			`{"op":"replace","path":"active","value":"yes"}`,
 			`{"op":"replace","path":"active","value":null}`,

@@ -284,3 +284,29 @@ func TestTheOneTolerantDecoder(t *testing.T) {
 		}
 	}
 }
+
+func TestNamesKeepTheJoinersAndRefuseTheOverrides(t *testing.T) {
+	t.Parallel()
+	persian := "\u0645\u06cc\u200c\u0631\u0648\u062f"          // "mi-ravad", with ZERO WIDTH NON-JOINER
+	family := "Ann \U0001F468\u200d\U0001F469\u200d\U0001F467" // a family emoji, joined by ZERO WIDTH JOINER
+	for _, name := range []string{persian, family} {
+		body, _ := json.Marshal(map[string]any{"userName": name, "displayName": name, "name": map[string]any{"givenName": name}})
+		u, err := DecodeUser(body)
+		if err != nil || u.UserName != name || u.DisplayName != name || u.GivenName != name {
+			t.Errorf("%q: %+v %v", name, u, err)
+		}
+		u, err = patchUser(t, User{UserName: "a"}, patchOf(`{"op":"replace","value":`+string(body)+`}`))
+		if err != nil || u.UserName != name || u.DisplayName != name || u.GivenName != name {
+			t.Errorf("patched %q: %+v %v", name, u, err)
+		}
+	}
+	for _, r := range []rune{'\u202a', '\u202b', '\u202c', '\u202d', '\u202e', '\u2066', '\u2067', '\u2068', '\u2069', '\u200b', '\u200e', '\ufeff'} {
+		bad := "evil" + string(r) + "txt.exe"
+		for _, attr := range []string{"userName", "displayName"} {
+			fields := map[string]any{"userName": "a", attr: bad}
+			body, _ := json.Marshal(fields)
+			_, err := DecodeUser(body)
+			wantError(t, err, 400, "invalidValue")
+		}
+	}
+}

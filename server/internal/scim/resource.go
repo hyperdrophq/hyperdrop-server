@@ -127,14 +127,16 @@ func invalidFilter(format string, args ...any) *Error {
 // checkString refuses s, the value of field, when it is longer than max
 // bytes or holds a control character (category Cc) or a format character
 // (category Cf, such as U+202E RIGHT-TO-LEFT OVERRIDE, which would let a name
-// shown to an administrator read as another).
+// shown to an administrator read as another). The two joiners, U+200C ZERO
+// WIDTH NON-JOINER and U+200D ZERO WIDTH JOINER, are allowed: Persian and
+// Indic names need the first, emoji sequences the second.
 func checkString(field, s string, max int) *Error {
 	if len(s) > max {
 		return invalidValue("%s is longer than %d bytes", field, max)
 	}
 	for i := 0; i < len(s); {
 		r, n := utf8.DecodeRuneInString(s[i:])
-		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) && r != '\u200c' && r != '\u200d' {
 			return invalidValue("%s holds a control or format character", field)
 		}
 		i += n
