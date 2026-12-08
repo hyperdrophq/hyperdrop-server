@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -63,6 +64,17 @@ const (
 	SCIMReactivateAfter = 30 * 24 * time.Hour
 )
 
+// Why a SCIM user row is in conflict.
+const (
+	// SCIMConflictMatch is a row whose match value moved off its subject. A
+	// push carrying the subject's value again ends it.
+	SCIMConflictMatch = "match"
+	// SCIMConflictReturned is a row under the userName match active again
+	// after more than SCIMReactivateAfter inactive. Only an administrator
+	// ends it.
+	SCIMConflictReturned = "returned"
+)
+
 // scimSubjectMax is the longest usable match value, in bytes.
 const scimSubjectMax = 256
 
@@ -81,27 +93,32 @@ var (
 	ErrNoSCIMToken = errors.New("no SCIM token is set")
 )
 
-// SCIMUserInput is what a push says of a person. Active nil is not sent: a
-// create reads it as true, an update keeps the stored value.
+// SCIMUserInput is what a push says of a person. A create reads every value
+// and Active nil as true. An update writes only the attributes in Sent, the
+// ones the request carried (scim.User's Sent); every other keeps its stored
+// value.
 type SCIMUserInput struct {
 	UserName, ExternalID, DisplayName, GivenName, FamilyName, Formatted, Email string
 	Active                                                                     *bool
+	Sent                                                                       scim.Attrs
 }
 
 // SCIMUser is a stored SCIM user. Subject is its match value once set ("" =
-// none), State SCIMStateOK, SCIMStateNoID or SCIMStateConflict, Username the
-// account bound at the login to Subject ("" none), read by join and never
-// stored on the row, and InactiveSince when Active last turned false (nil
-// while active).
+// none), State SCIMStateOK, SCIMStateNoID or SCIMStateConflict,
+// ConflictReason why a conflict was raised (SCIMConflictMatch or
+// SCIMConflictReturned, "" in any other state), Username the account bound
+// at the login to Subject ("" none), read by join and never stored on the
+// row, and InactiveSince when Active last turned false (nil while active).
 type SCIMUser struct {
 	ID, UserName, ExternalID, DisplayName, GivenName, FamilyName, Formatted, Email string
-	Subject, State, Username                                                       string
+	Subject, State, ConflictReason, Username                                       string
 	Active                                                                         bool
 	InactiveSince                                                                  *time.Time
 	CreatedAt, ModifiedAt                                                          time.Time
 }
 
-// input is u's values as an update's change receives them.
+// input is u's values as an update's change receives them, none marked
+// sent.
 func (u SCIMUser) input() SCIMUserInput {
 	active := u.Active
 	return SCIMUserInput{UserName: u.UserName, ExternalID: u.ExternalID, DisplayName: u.DisplayName,
@@ -109,9 +126,12 @@ func (u SCIMUser) input() SCIMUserInput {
 }
 
 // SCIMGroupInput is what a push says of a group. Members are SCIM user ids.
+// A create reads every value; an update writes only the attributes in Sent,
+// every other keeping its stored value.
 type SCIMGroupInput struct {
 	DisplayName, ExternalID string
 	Members                 []string
+	Sent                    scim.Attrs
 }
 
 // SCIMGroup is a stored SCIM group: GroupID is the HyperDrop group that
@@ -293,8 +313,8 @@ func (db *DB) TouchSCIM(providerID string, now time.Time) error {
 
 const scimUserCols = `s.id, coalesce(s.external_id, ''), s.user_name, coalesce(s.display_name, ''),
 	coalesce(s.given_name, ''), coalesce(s.family_name, ''), coalesce(s.formatted, ''), coalesce(s.email, ''),
-	s.active, coalesce(s.subject, ''), coalesce(s.state, ''), s.inactive_since, s.created_at, s.modified_at,
-	coalesce(i.username, '')`
+	s.active, coalesce(s.subject, ''), coalesce(s.state, ''), coalesce(s.conflict_reason, ''), s.inactive_since,
+	s.created_at, s.modified_at, coalesce(i.username, '')`
 
 // scimUserFrom is the FROM clause scimUserCols read: each row with the
 // identity bound at its login to its subject.
@@ -309,7 +329,7 @@ func scanSCIMUser(row interface{ Scan(...any) error }, extra ...any) (SCIMUser, 
 	var inactive sql.NullInt64
 	var created, modified int64
 	dest := append([]any{&u.ID, &u.ExternalID, &u.UserName, &u.DisplayName, &u.GivenName, &u.FamilyName, &u.Formatted,
-		&u.Email, &active, &u.Subject, &u.State, &inactive, &created, &modified, &u.Username}, extra...)
+		&u.Email, &active, &u.Subject, &u.State, &u.ConflictReason, &inactive, &created, &modified, &u.Username}, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return SCIMUser{}, err
 	}
@@ -357,6 +377,19 @@ func scimUserTaken(tx *sql.Tx, providerID, except string, in SCIMUserInput) erro
 	return nil
 }
 
+// sentOnto is prev's values with the attributes in marks sent taken from
+// in (scim.User.Merge).
+func sentOnto(prev SCIMUser, in SCIMUserInput) SCIMUserInput {
+	toSCIM := func(in SCIMUserInput) scim.User {
+		return scim.User{UserName: in.UserName, ExternalID: in.ExternalID, DisplayName: in.DisplayName, GivenName: in.GivenName,
+			FamilyName: in.FamilyName, Formatted: in.Formatted, Email: in.Email, Active: in.Active, Sent: in.Sent}
+	}
+	cur := toSCIM(prev.input())
+	cur.Merge(toSCIM(in))
+	return SCIMUserInput{UserName: cur.UserName, ExternalID: cur.ExternalID, DisplayName: cur.DisplayName,
+		GivenName: cur.GivenName, FamilyName: cur.FamilyName, Formatted: cur.Formatted, Email: cur.Email, Active: cur.Active}
+}
+
 // settleSCIMUser is the row in makes of prev (nil on a create) at now under
 // the login's match: the subject rule, the reactivation rule of the
 // userName match, and when the row last turned inactive.
@@ -383,14 +416,16 @@ func settleSCIMUser(l scimLogin, prev *SCIMUser, in SCIMUserInput, now time.Time
 			next.Subject, next.State = value, SCIMStateOK
 		}
 	case value == next.Subject:
-		// A conflict the tie rule set ends when the subject's value comes
-		// back; one the reactivation rule set held the subject's value all
-		// along, and stays.
-		if next.State == SCIMStateConflict && l.matchValue(*prev) != prev.Subject {
-			next.State = SCIMStateOK
+		// The subject's value coming back ends a conflict the tie rule
+		// raised, and no other.
+		if next.State == SCIMStateConflict && next.ConflictReason == SCIMConflictMatch {
+			next.State, next.ConflictReason = SCIMStateOK, ""
 		}
 	case usableSubject(value):
 		next.State = SCIMStateConflict
+		if next.ConflictReason != SCIMConflictReturned {
+			next.ConflictReason = SCIMConflictMatch
+		}
 	}
 	switch {
 	case !next.Active && wasActive:
@@ -398,7 +433,7 @@ func settleSCIMUser(l scimLogin, prev *SCIMUser, in SCIMUserInput, now time.Time
 	case next.Active && !wasActive:
 		if l.match == SCIMMatchUserName && next.Subject != "" && prev.InactiveSince != nil &&
 			now.Sub(*prev.InactiveSince) > SCIMReactivateAfter {
-			next.State = SCIMStateConflict
+			next.State, next.ConflictReason = SCIMStateConflict, SCIMConflictReturned
 		}
 		next.InactiveSince = nil
 	}
@@ -447,26 +482,28 @@ func (db *DB) SCIMCreateUser(providerID string, in SCIMUserInput, now time.Time)
 func writeSCIMUser(tx *sql.Tx, providerID string, u SCIMUser, insert bool) error {
 	args := []any{nullIfEmpty(u.ExternalID), u.UserName, scimFold(u.UserName), nullIfEmpty(u.DisplayName),
 		nullIfEmpty(u.GivenName), nullIfEmpty(u.FamilyName), nullIfEmpty(u.Formatted), nullIfEmpty(u.Email), u.Active,
-		nullIfEmpty(u.Subject), nullIfEmpty(u.State), toNSPtr(u.InactiveSince), toNS(u.ModifiedAt), providerID, u.ID}
+		nullIfEmpty(u.Subject), nullIfEmpty(u.State), nullIfEmpty(u.ConflictReason), toNSPtr(u.InactiveSince),
+		toNS(u.ModifiedAt), providerID, u.ID}
 	if insert {
 		_, err := tx.Exec(`INSERT INTO scim_users(external_id, user_name, user_name_fold, display_name, given_name,
-			family_name, formatted, email, active, subject, state, inactive_since, modified_at, provider_id, id, created_at)
-			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, append(args, toNS(u.CreatedAt))...)
+			family_name, formatted, email, active, subject, state, conflict_reason, inactive_since, modified_at, provider_id,
+			id, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, append(args, toNS(u.CreatedAt))...)
 		return err
 	}
 	_, err := tx.Exec(`UPDATE scim_users SET external_id = ?, user_name = ?, user_name_fold = ?, display_name = ?,
-		given_name = ?, family_name = ?, formatted = ?, email = ?, active = ?, subject = ?, state = ?, inactive_since = ?,
-		modified_at = ? WHERE provider_id = ? AND id = ?`, args...)
+		given_name = ?, family_name = ?, formatted = ?, email = ?, active = ?, subject = ?, state = ?, conflict_reason = ?,
+		inactive_since = ?, modified_at = ? WHERE provider_id = ? AND id = ?`, args...)
 	return err
 }
 
-// SCIMUpdateUser rewrites the user id of the login at now from what change
-// leaves of its current values (Active set). An externalId or displayName
-// change leaves empty keeps its stored value, and Active nil keeps the
-// stored state, so an attribute a request leaves out never changes. change
-// runs inside the write and must not use db; its error is answered with
-// nothing written. A malformed or unknown id is ErrNoSuchSCIM; the
-// refusals of SCIMCreateUser apply.
+// SCIMUpdateUser rewrites the user id of the login at now. change receives
+// the row's current values (Active set, nothing marked sent) and edits them;
+// the attributes it marks in Sent are written, and every other keeps its
+// stored value. The match attribute of a row with a subject is never
+// emptied: an empty value sent for it is ignored. change runs inside the
+// write and must not use db; its error is answered with nothing written. A
+// malformed or unknown id is ErrNoSuchSCIM; the refusals of SCIMCreateUser
+// apply.
 func (db *DB) SCIMUpdateUser(providerID, id string, change func(*SCIMUserInput) error, now time.Time) (u SCIMUser, eff SCIMEffect, err error) {
 	if !scim.ValidID(id) {
 		return SCIMUser{}, SCIMEffect{}, ErrNoSuchSCIM
@@ -484,11 +521,9 @@ func (db *DB) SCIMUpdateUser(providerID, id string, change func(*SCIMUserInput) 
 		if err := change(&in); err != nil {
 			return err
 		}
-		if in.ExternalID == "" {
+		in = sentOnto(prev, in)
+		if prev.Subject != "" && login.match == SCIMMatchExternalID && in.ExternalID == "" {
 			in.ExternalID = prev.ExternalID
-		}
-		if in.DisplayName == "" {
-			in.DisplayName = prev.DisplayName
 		}
 		if err := checkSCIMUserInput(in); err != nil {
 			return err
@@ -818,11 +853,13 @@ func (db *DB) SCIMCreateGroup(providerID string, in SCIMGroupInput, now time.Tim
 	return g, eff, nil
 }
 
-// SCIMUpdateGroup rewrites the group id of the login at now from what change
-// leaves of its current values, members included, and answers it with its
-// members. change runs inside the write and must not use db; its error is
-// answered with nothing written. A malformed or unknown id is ErrNoSuchSCIM;
-// the refusals of SCIMCreateGroup apply.
+// SCIMUpdateGroup rewrites the group id of the login at now and answers it
+// with its members. change receives the group's current values, members
+// included and nothing marked sent, and edits them; the attributes it marks
+// in Sent are written, and every other keeps its stored value. change runs
+// inside the write and must not use db; its error is answered with nothing
+// written. A malformed or unknown id is ErrNoSuchSCIM; the refusals of
+// SCIMCreateGroup apply.
 func (db *DB) SCIMUpdateGroup(providerID, id string, change func(*SCIMGroupInput) error, now time.Time) (g SCIMGroup, eff SCIMEffect, err error) {
 	if !scim.ValidID(id) {
 		return SCIMGroup{}, SCIMEffect{}, ErrNoSuchSCIM
@@ -835,10 +872,13 @@ func (db *DB) SCIMUpdateGroup(providerID, id string, change func(*SCIMGroupInput
 		if err != nil {
 			return err
 		}
+		cur := scim.Group{DisplayName: prev.DisplayName, ExternalID: prev.ExternalID, Members: slices.Clone(prev.Members)}
 		in := prev.SCIMGroupInput
 		if err := change(&in); err != nil {
 			return err
 		}
+		cur.Merge(scim.Group{DisplayName: in.DisplayName, ExternalID: in.ExternalID, Members: in.Members, Sent: in.Sent})
+		in = SCIMGroupInput{DisplayName: cur.DisplayName, ExternalID: cur.ExternalID, Members: cur.Members}
 		if err := checkSCIMGroupInput(in); err != nil {
 			return err
 		}

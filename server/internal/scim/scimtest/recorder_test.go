@@ -290,13 +290,14 @@ func (rc *recorder) user(w http.ResponseWriter, method, id string, body []byte) 
 		scim.Write(w, http.StatusOK, scim.UserJSON(*u, scim.Meta{}))
 		return
 	case http.MethodPut:
-		next, err := scim.DecodeUser(body)
+		sent, err := scim.DecodeUser(body)
 		if err != nil {
 			rc.refused(w, "user body", err, body)
 			return
 		}
-		next.ID = id
-		*u = next
+		// A PUT changes the attributes it carries; one it leaves out keeps
+		// its value, as storage keeps it.
+		u.Merge(sent)
 	case http.MethodPatch:
 		ops, err := scim.DecodePatch(body)
 		if err != nil {
@@ -338,14 +339,13 @@ func (rc *recorder) group(w http.ResponseWriter, r *http.Request, id string, bod
 		scim.Write(w, http.StatusOK, scim.GroupJSON(*g, scim.Meta{}, !scim.Excludes(r.URL.Query(), "members")))
 		return
 	case http.MethodPut:
-		next, err := scim.DecodeGroup(body)
+		sent, err := scim.DecodeGroup(body)
 		if err != nil {
 			rc.refused(w, "group body", err, body)
 			return
 		}
-		rc.membersKnown(&next, body)
-		next.ID = id
-		*g = next
+		rc.membersKnown(&sent, body)
+		g.Merge(sent)
 	case http.MethodPatch:
 		ops, err := scim.DecodePatch(body)
 		if err != nil {

@@ -75,35 +75,67 @@ type emailBody struct {
 }
 
 type userBody struct {
-	ExternalID  string          `json:"externalId"`
-	UserName    string          `json:"userName"`
-	DisplayName string          `json:"displayName"`
+	ExternalID  json.RawMessage `json:"externalId"`
+	UserName    json.RawMessage `json:"userName"`
+	DisplayName json.RawMessage `json:"displayName"`
 	Name        json.RawMessage `json:"name"`
 	Emails      json.RawMessage `json:"emails"`
 	Active      json.RawMessage `json:"active"`
 }
 
+// readSent reads raw, a top-level string attribute of a body, into dst and
+// marks it in sent: absent leaves both alone, null is "", and anything but a
+// string is invalidValue.
+func readSent(dst *string, sent *Attrs, a Attrs, field string, raw json.RawMessage) *Error {
+	if len(raw) == 0 {
+		return nil
+	}
+	*sent |= a
+	if isNull(raw) {
+		*dst = ""
+		return nil
+	}
+	if decodeTolerant(raw, dst) != nil {
+		return invalidValue("%s has the wrong type", field)
+	}
+	return nil
+}
+
 // DecodeUser reads a user from a POST or PUT body, already bounded by the
 // caller to MaxBody. A bad userName, externalId, displayName or active is
-// refused with an *Error; a bad name part or email is dropped, read as "".
+// refused with an *Error; a bad name part or email is dropped, read as "" and
+// not marked sent. Sent holds every attribute the body carried.
 func DecodeUser(body []byte) (User, error) {
 	var b userBody
 	if e := decodeObject(body, &b); e != nil {
 		return User{}, e
 	}
-	u := User{
-		ExternalID:  b.ExternalID,
-		UserName:    b.UserName,
-		DisplayName: b.DisplayName,
+	var u User
+	for _, f := range []struct {
+		dst   *string
+		a     Attrs
+		field string
+		raw   json.RawMessage
+	}{
+		{&u.UserName, AttrUserName, "userName", b.UserName},
+		{&u.ExternalID, AttrExternalID, "externalId", b.ExternalID},
+		{&u.DisplayName, AttrDisplayName, "displayName", b.DisplayName},
+	} {
+		if e := readSent(f.dst, &u.Sent, f.a, f.field, f.raw); e != nil {
+			return User{}, e
+		}
 	}
 	setName(&u, "replace", "", b.Name)
-	u.Email, _ = pickEmail(b.Emails)
+	if len(b.Emails) > 0 {
+		setEmails(&u, "replace", b.Emails)
+	}
 	if len(b.Active) > 0 && !isNull(b.Active) {
 		active, err := ParseActive(b.Active)
 		if err != nil {
 			return User{}, err
 		}
 		u.Active = &active
+		u.Sent |= AttrActive
 	}
 	if e := checkUser(&u); e != nil {
 		return User{}, e
@@ -199,23 +231,34 @@ func parseActive(raw json.RawMessage) (bool, *Error) {
 }
 
 type groupBody struct {
-	ExternalID  string          `json:"externalId"`
-	DisplayName string          `json:"displayName"`
+	ExternalID  json.RawMessage `json:"externalId"`
+	DisplayName json.RawMessage `json:"displayName"`
 	Members     json.RawMessage `json:"members"`
 }
 
 // DecodeGroup reads a group from a POST or PUT body, already bounded by the
-// caller to MaxBody. The refusal is an *Error.
+// caller to MaxBody. The refusal is an *Error. Sent holds every attribute
+// the body carried, members null or empty included.
 func DecodeGroup(body []byte) (Group, error) {
 	var b groupBody
 	if e := decodeObject(body, &b); e != nil {
+		return Group{}, e
+	}
+	var g Group
+	if e := readSent(&g.DisplayName, &g.Sent, AttrDisplayName, "displayName", b.DisplayName); e != nil {
+		return Group{}, e
+	}
+	if e := readSent(&g.ExternalID, &g.Sent, AttrExternalID, "externalId", b.ExternalID); e != nil {
 		return Group{}, e
 	}
 	members, e := readMembers(b.Members)
 	if e != nil {
 		return Group{}, e
 	}
-	g := Group{ExternalID: b.ExternalID, DisplayName: b.DisplayName, Members: members}
+	g.Members = members
+	if len(bytes.TrimSpace(b.Members)) > 0 {
+		g.Sent |= AttrMembers
+	}
 	if e := checkGroup(&g); e != nil {
 		return Group{}, e
 	}

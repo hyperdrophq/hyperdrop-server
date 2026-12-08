@@ -50,7 +50,9 @@ func DecodePatch(body []byte) ([]Op, error) {
 // whole patch, and so does removing active or userName; on a refusal u is
 // unchanged. A bad value of a name part or the email is dropped, leaving the
 // attribute as it was, and the rest of the patch still applies, so a disable
-// is never lost to a malformed name sent beside it.
+// is never lost to a malformed name sent beside it. u.Sent gains every
+// attribute the patch set or cleared (a remove marks its attribute sent
+// empty); a dropped value marks nothing.
 func ApplyUserPatch(u *User, ops []Op) error {
 	next := *u
 	for _, op := range ops {
@@ -74,6 +76,7 @@ func ApplyUserPatch(u *User, ops []Op) error {
 // value is an object applies each of its keys. Any other path is skipped.
 // A bad displayName or externalId, removing displayName, or more than
 // MaxMembers members refuses the whole patch; on a refusal g is unchanged.
+// g.Sent gains every attribute the patch set or cleared.
 func ApplyGroupPatch(g *Group, ops []Op) error {
 	next := groupPatch{g: *g, members: newMemberSet(g.Members)}
 	for _, op := range ops {
@@ -85,6 +88,7 @@ func ApplyGroupPatch(g *Group, ops []Op) error {
 	}
 	if next.membersChanged {
 		next.g.Members = next.members.list()
+		next.g.Sent |= AttrMembers
 	}
 	if e := checkGroup(&next.g); e != nil {
 		return e
@@ -121,7 +125,9 @@ func setUserAttr(u *User, op, path string, value json.RawMessage) *Error {
 	}
 	if p.filtered {
 		if equalFold(p.attr, "emails") && equalFold(p.fAttr, "type") && equalFold(p.fValue, "work") && equalFold(p.sub, "value") {
-			setOptional(&u.Email, MaxEmail, op, value)
+			if setOptional(&u.Email, MaxEmail, op, value) {
+				u.Sent |= AttrEmail
+			}
 		}
 		return nil
 	}
@@ -135,15 +141,16 @@ func setUserAttr(u *User, op, path string, value json.RawMessage) *Error {
 			return e
 		}
 		u.Active = &active
+		u.Sent |= AttrActive
 	case equalFold(p.attr, "userName") && p.sub == "":
 		if op == "remove" {
 			return refuse("mutability", "userName cannot be removed")
 		}
-		return setChecked(&u.UserName, "userName", op, value)
+		return setChecked(&u.UserName, &u.Sent, AttrUserName, "userName", op, value)
 	case equalFold(p.attr, "displayName") && p.sub == "":
-		return setChecked(&u.DisplayName, "displayName", op, value)
+		return setChecked(&u.DisplayName, &u.Sent, AttrDisplayName, "displayName", op, value)
 	case equalFold(p.attr, "externalId") && p.sub == "":
-		return setChecked(&u.ExternalID, "externalId", op, value)
+		return setChecked(&u.ExternalID, &u.Sent, AttrExternalID, "externalId", op, value)
 	case equalFold(p.attr, "name"):
 		setName(u, op, p.sub, value)
 	case equalFold(p.attr, "emails") && p.sub == "":
@@ -162,6 +169,7 @@ func setName(u *User, op, sub string, value json.RawMessage) {
 	}
 	if op == "remove" {
 		u.GivenName, u.FamilyName, u.Formatted = "", "", ""
+		u.Sent |= AttrGivenName | AttrFamilyName | AttrFormatted
 		return
 	}
 	entries, ok := objectEntries(value)
@@ -174,31 +182,39 @@ func setName(u *User, op, sub string, value json.RawMessage) {
 }
 
 func setNamePart(u *User, op, part string, value json.RawMessage) {
-	switch {
-	case equalFold(part, "givenName"):
-		setOptional(&u.GivenName, MaxString, op, value)
-	case equalFold(part, "familyName"):
-		setOptional(&u.FamilyName, MaxString, op, value)
-	case equalFold(part, "formatted"):
-		setOptional(&u.Formatted, MaxString, op, value)
+	for _, f := range []struct {
+		name string
+		dst  *string
+		a    Attrs
+	}{{"givenName", &u.GivenName, AttrGivenName}, {"familyName", &u.FamilyName, AttrFamilyName}, {"formatted", &u.Formatted, AttrFormatted}} {
+		if equalFold(part, f.name) {
+			if setOptional(f.dst, MaxString, op, value) {
+				u.Sent |= f.a
+			}
+			return
+		}
 	}
 }
 
 // setEmails applies an operation on emails as a whole. The address kept is
 // chosen from the value as a create chooses it; a replace by a list with no
 // address clears the email, unless an entry was dropped as unusable, which
-// leaves it as it was, as does an add with no usable address.
+// leaves it as it was, as does an add with no usable address. The email is
+// marked sent when the operation set or cleared it.
 func setEmails(u *User, op string, value json.RawMessage) {
 	if op == "remove" || isNull(value) {
 		u.Email = ""
+		u.Sent |= AttrEmail
 		return
 	}
 	email, dropped := pickEmail(value)
 	switch {
 	case email != "":
 		u.Email = email
+		u.Sent |= AttrEmail
 	case op == "replace" && !dropped:
 		u.Email = ""
+		u.Sent |= AttrEmail
 	}
 }
 
@@ -230,9 +246,9 @@ func (gp *groupPatch) set(op, path string, value json.RawMessage) *Error {
 		if op == "remove" {
 			return refuse("mutability", "displayName cannot be removed")
 		}
-		return setChecked(&gp.g.DisplayName, "displayName", op, value)
+		return setChecked(&gp.g.DisplayName, &gp.g.Sent, AttrDisplayName, "displayName", op, value)
 	case equalFold(p.attr, "externalId"):
-		return setChecked(&gp.g.ExternalID, "externalId", op, value)
+		return setChecked(&gp.g.ExternalID, &gp.g.Sent, AttrExternalID, "externalId", op, value)
 	case equalFold(p.attr, "members"):
 		gp.membersChanged = true
 		return gp.setMembers(op, value)
@@ -310,12 +326,14 @@ func (m *memberSet) list() []string {
 }
 
 // setChecked applies an operation on a string attribute a request is
-// refused for: remove, or a null value, clears it; add and replace set it to
-// the value, which must be a string that passes checkString within MaxString
-// bytes, or the operation is invalidValue.
-func setChecked(dst *string, field, op string, value json.RawMessage) *Error {
+// refused for, and marks a in sent when it applies: remove, or a null value,
+// clears it; add and replace set it to the value, which must be a string that
+// passes checkString within MaxString bytes, or the operation is
+// invalidValue.
+func setChecked(dst *string, sent *Attrs, a Attrs, field, op string, value json.RawMessage) *Error {
 	if op == "remove" || isNull(value) {
 		*dst = ""
+		*sent |= a
 		return nil
 	}
 	var s string
@@ -326,23 +344,25 @@ func setChecked(dst *string, field, op string, value json.RawMessage) *Error {
 		return e
 	}
 	*dst = s
+	*sent |= a
 	return nil
 }
 
 // setOptional applies an operation on a string attribute whose bad value is
-// dropped: remove, or a null value, clears it; add and replace set it to the
-// value when it is a string that passes checkString within max bytes, and
-// otherwise leave it as it was.
-func setOptional(dst *string, max int, op string, value json.RawMessage) {
+// dropped, and reports whether it applied: remove, or a null value, clears
+// it; add and replace set it to the value when it is a string that passes
+// checkString within max bytes, and otherwise leave it as it was.
+func setOptional(dst *string, max int, op string, value json.RawMessage) bool {
 	if op == "remove" || isNull(value) {
 		*dst = ""
-		return
+		return true
 	}
 	var s string
 	if decodeTolerant(value, &s) != nil || checkString("", s, max) != nil {
-		return
+		return false
 	}
 	*dst = s
+	return true
 }
 
 func isNull(value json.RawMessage) bool {

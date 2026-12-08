@@ -422,14 +422,14 @@ CREATE TABLE share_notices (
 CREATE INDEX share_notices_at ON share_notices(at, share_id, username, kind);
 
 -- SCIM provisioning: the people and groups a login's directory pushes (scim.go). ADDITIVE at stamp 1 (additive.go).
--- scim_users.subject is the pushed match value a sign-in proves, set once; state is NULL (OK), 'no-id' or 'conflict'; inactive_since is when active last turned false.
+-- scim_users.subject is the pushed match value a sign-in proves, set once; state is NULL (OK), 'no-id' or 'conflict'; conflict_reason is why a conflict was raised, 'match' (the match value moved off the subject) or 'returned' (active again after 30 days inactive under the userName match); inactive_since is when active last turned false.
 -- scim_groups.group_id is the HyperDrop group that follows the pushed group; NULL while there is none.
 CREATE TABLE scim_users (
   provider_id TEXT NOT NULL REFERENCES login_providers ON DELETE CASCADE,
   id TEXT NOT NULL, external_id TEXT, user_name TEXT NOT NULL, user_name_fold TEXT NOT NULL,
   display_name TEXT, given_name TEXT, family_name TEXT, formatted TEXT, email TEXT,
   active INTEGER NOT NULL, subject TEXT, state TEXT, inactive_since INTEGER,
-  created_at INTEGER NOT NULL, modified_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL, modified_at INTEGER NOT NULL, conflict_reason TEXT,
   PRIMARY KEY (provider_id, id), UNIQUE (provider_id, user_name_fold)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX scim_users_external ON scim_users(provider_id, external_id);
@@ -441,6 +441,7 @@ CREATE TABLE scim_groups (
   created_at INTEGER NOT NULL, modified_at INTEGER NOT NULL,
   PRIMARY KEY (provider_id, id), UNIQUE (provider_id, display_fold)
 ) STRICT, WITHOUT ROWID;
+CREATE INDEX scim_groups_group ON scim_groups(group_id);
 CREATE TABLE scim_group_members (
   provider_id TEXT NOT NULL, scim_group_id TEXT NOT NULL, scim_user_id TEXT NOT NULL,
   PRIMARY KEY (provider_id, scim_group_id, scim_user_id),

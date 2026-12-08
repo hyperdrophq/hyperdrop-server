@@ -32,6 +32,47 @@ func checkMembers(t *testing.T, members []string) {
 	}
 }
 
+// userAttrs is each string attribute of u with the Attrs bit naming it.
+func userAttrs(u *User) []struct {
+	a Attrs
+	v string
+} {
+	return []struct {
+		a Attrs
+		v string
+	}{{AttrUserName, u.UserName}, {AttrExternalID, u.ExternalID}, {AttrDisplayName, u.DisplayName},
+		{AttrGivenName, u.GivenName}, {AttrFamilyName, u.FamilyName}, {AttrFormatted, u.Formatted}, {AttrEmail, u.Email}}
+}
+
+// fuzzCheckSentBody fails t unless a decoded user holds a value only for an
+// attribute it marks sent, and marks active exactly when it holds one.
+func fuzzCheckSentBody(t *testing.T, u User) {
+	t.Helper()
+	for _, f := range userAttrs(&u) {
+		if f.v != "" && !u.Sent.Has(f.a) {
+			t.Fatalf("a decoded user holds %q for an attribute not marked sent (%b)", f.v, u.Sent)
+		}
+	}
+	if (u.Active != nil) != u.Sent.Has(AttrActive) {
+		t.Fatalf("a decoded user's active %v against sent %b", u.Active, u.Sent)
+	}
+}
+
+// fuzzCheckSentPatch fails t unless every attribute a patch changed from
+// before to after is marked sent in after.
+func fuzzCheckSentPatch(t *testing.T, before, after User) {
+	t.Helper()
+	was, now := userAttrs(&before), userAttrs(&after)
+	for i := range was {
+		if was[i].v != now[i].v && !after.Sent.Has(now[i].a) {
+			t.Fatalf("a patch changed %q to %q without marking it sent (%b)", was[i].v, now[i].v, after.Sent)
+		}
+	}
+	if *before.Active != *after.Active && !after.Sent.Has(AttrActive) {
+		t.Fatal("a patch changed active without marking it sent")
+	}
+}
+
 // fuzzCheckUser fails t unless u is a user this package may accept.
 func fuzzCheckUser(t *testing.T, u User) {
 	t.Helper()
@@ -74,6 +115,7 @@ func FuzzDecodeUser(f *testing.F) {
 			return
 		}
 		fuzzCheckUser(t, u)
+		fuzzCheckSentBody(t, u)
 	})
 }
 
@@ -95,6 +137,9 @@ func FuzzDecodeGroup(f *testing.F) {
 			t.Fatalf("an accepted group: %+v", g)
 		}
 		checkMembers(t, g.Members)
+		if (g.ExternalID != "" && !g.Sent.Has(AttrExternalID)) || (len(g.Members) > 0 && !g.Sent.Has(AttrMembers)) {
+			t.Fatalf("a decoded group holds a value not marked sent: %+v", g)
+		}
 	})
 }
 
@@ -161,6 +206,7 @@ func FuzzPatch(f *testing.F) {
 			}
 		} else {
 			fuzzCheckUser(t, u)
+			fuzzCheckSentPatch(t, before, u)
 		}
 
 		g := Group{DisplayName: "Sales", ExternalID: "g1", Members: []string{"4b1c1a2e-1111-4222-8333-444455556666", "6d3e3c40-3333-4444-a555-666677778888"}}
@@ -172,6 +218,10 @@ func FuzzPatch(f *testing.F) {
 			}
 		} else if g.DisplayName == "" || checkString("displayName", g.DisplayName, MaxString) != nil {
 			t.Fatalf("an accepted group patch left %+v", g)
+		} else if (g.DisplayName != gBefore.DisplayName && !g.Sent.Has(AttrDisplayName)) ||
+			(g.ExternalID != gBefore.ExternalID && !g.Sent.Has(AttrExternalID)) ||
+			(!slices.Equal(g.Members, gBefore.Members) && !g.Sent.Has(AttrMembers)) {
+			t.Fatalf("an accepted group patch changed an attribute it did not mark sent: %+v", g)
 		}
 		checkMembers(t, g.Members)
 	})

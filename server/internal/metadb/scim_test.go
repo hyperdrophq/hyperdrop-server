@@ -208,7 +208,7 @@ func TestNoUsableID(t *testing.T) {
 			t.Fatalf("externalId %q: state %q, subject %q", bad, v.State, v.Subject)
 		}
 	}
-	u = updateSCIMUser(t, db, p.ID, u.ID, scimNow.Add(time.Minute), func(in *SCIMUserInput) { in.ExternalID = "oid-bob" })
+	u = updateSCIMUser(t, db, p.ID, u.ID, scimNow.Add(time.Minute), func(in *SCIMUserInput) { in.ExternalID = "oid-bob"; in.Sent |= scim.AttrExternalID })
 	if u.State != SCIMStateOK || u.Subject != "oid-bob" || !u.ModifiedAt.Equal(scimNow.Add(time.Minute)) || !u.CreatedAt.Equal(scimNow) {
 		t.Fatalf("after an externalId arrived: %+v", u)
 	}
@@ -219,20 +219,28 @@ func TestATieNeverMoves(t *testing.T) {
 	db := openTest(t)
 	p := scimFixture(t, db)
 	u := mustSCIMUser(t, db, p.ID, SCIMUserInput{UserName: "cat@acme.example", ExternalID: "oid-1"}, scimNow)
-	u = updateSCIMUser(t, db, p.ID, u.ID, scimNow, func(in *SCIMUserInput) { in.ExternalID = "oid-2" })
+	u = updateSCIMUser(t, db, p.ID, u.ID, scimNow, func(in *SCIMUserInput) { in.ExternalID = "oid-2"; in.Sent |= scim.AttrExternalID })
 	if u.State != SCIMStateConflict || u.Subject != "oid-1" || u.ExternalID != "oid-2" {
 		t.Fatalf("another externalId: state %q, subject %q, externalId %q", u.State, u.Subject, u.ExternalID)
 	}
-	u = updateSCIMUser(t, db, p.ID, u.ID, scimNow, func(in *SCIMUserInput) { in.DisplayName = "Cat" })
+	u = updateSCIMUser(t, db, p.ID, u.ID, scimNow, func(in *SCIMUserInput) { in.DisplayName = "Cat"; in.Sent |= scim.AttrDisplayName })
 	if u.State != SCIMStateConflict {
 		t.Fatalf("an unrelated change cleared the conflict: %+v", u)
 	}
-	u = updateSCIMUser(t, db, p.ID, u.ID, scimNow, func(in *SCIMUserInput) { in.ExternalID = "oid-1" })
-	if u.State != SCIMStateOK || u.Subject != "oid-1" || u.ExternalID != "oid-1" {
+	u = updateSCIMUser(t, db, p.ID, u.ID, scimNow, func(in *SCIMUserInput) { in.ExternalID = "oid-1"; in.Sent |= scim.AttrExternalID })
+	if u.State != SCIMStateOK || u.Subject != "oid-1" || u.ExternalID != "oid-1" || u.ConflictReason != "" {
 		t.Fatalf("back to the first value: %+v", u)
 	}
+	u = updateSCIMUser(t, db, p.ID, u.ID, scimNow, func(in *SCIMUserInput) { in.ExternalID = "oid-2"; in.Sent |= scim.AttrExternalID })
+	if u.State != SCIMStateConflict || u.ConflictReason != SCIMConflictMatch {
+		t.Fatalf("moved away again: %+v", u)
+	}
+	u = updateSCIMUser(t, db, p.ID, u.ID, scimNow, func(in *SCIMUserInput) { in.ExternalID = "oid-1"; in.Sent |= scim.AttrExternalID })
+	if u.State != SCIMStateOK {
+		t.Fatalf("moved away and back: %+v", u)
+	}
 	refused := errors.New("refused")
-	if _, _, err := db.SCIMUpdateUser(p.ID, u.ID, func(in *SCIMUserInput) error { in.ExternalID = "oid-3"; return refused },
+	if _, _, err := db.SCIMUpdateUser(p.ID, u.ID, func(in *SCIMUserInput) error { in.ExternalID = "oid-3"; in.Sent |= scim.AttrExternalID; return refused },
 		scimNow.Add(time.Hour)); !errors.Is(err, refused) {
 		t.Fatalf("a change's error = %v", err)
 	}
@@ -250,18 +258,61 @@ func TestAnAbsentAttributeKeepsItsValue(t *testing.T) {
 	db := openTest(t)
 	p := scimFixture(t, db)
 	u := mustSCIMUser(t, db, p.ID, SCIMUserInput{UserName: "dan@acme.example", ExternalID: "oid-dan", DisplayName: "Dan"}, scimNow)
-	okta := SCIMUserInput{UserName: "dan@acme.example", GivenName: "Dan", FamilyName: "Doe", Email: "dan@acme.example", Active: scimTrue()}
+	okta := SCIMUserInput{UserName: "dan@acme.example", GivenName: "Dan", FamilyName: "Doe", Email: "dan@acme.example", Active: scimTrue(),
+		Sent: scim.AttrUserName | scim.AttrGivenName | scim.AttrFamilyName | scim.AttrEmail | scim.AttrActive}
 	got := updateSCIMUser(t, db, p.ID, u.ID, scimNow, func(in *SCIMUserInput) { *in = okta })
 	if got.ExternalID != "oid-dan" || got.DisplayName != "Dan" || got.Subject != "oid-dan" || got.State != SCIMStateOK ||
 		got.GivenName != "Dan" || got.FamilyName != "Doe" || got.Email != "dan@acme.example" || !got.Active {
 		t.Fatalf("after a PUT without externalId and displayName: %+v", got)
 	}
-	got = updateSCIMUser(t, db, p.ID, u.ID, scimNow, func(in *SCIMUserInput) { in.Active = nil })
-	if !got.Active {
-		t.Fatal("an update leaving active out deactivated the row")
+	got = updateSCIMUser(t, db, p.ID, u.ID, scimNow, func(in *SCIMUserInput) { in.Active, in.DisplayName = scimFalse(), "" })
+	if !got.Active || got.DisplayName != "Dan" {
+		t.Fatalf("an update marking nothing sent changed the row: %+v", got)
 	}
 	if found, total, _ := db.SCIMUsers(p.ID, SCIMFilter{Attr: "externalId", Value: "oid-dan"}, 1, 10); total != 1 || found[0].ID != u.ID {
 		t.Fatalf("the provider's next query by externalId finds %d", total)
+	}
+	// An explicit remove of displayName clears it.
+	got = updateSCIMUser(t, db, p.ID, u.ID, scimNow, func(in *SCIMUserInput) { in.DisplayName = ""; in.Sent |= scim.AttrDisplayName })
+	if got.DisplayName != "" || got.ExternalID != "oid-dan" {
+		t.Fatalf("after removing displayName: %+v", got)
+	}
+	// An empty externalId sent for a tied row is ignored: the row keeps its
+	// value, its tie and its state.
+	got = updateSCIMUser(t, db, p.ID, u.ID, scimNow, func(in *SCIMUserInput) { in.ExternalID = ""; in.Sent |= scim.AttrExternalID })
+	if got.ExternalID != "oid-dan" || got.Subject != "oid-dan" || got.State != SCIMStateOK {
+		t.Fatalf("after an empty externalId on a tied row: %+v", got)
+	}
+	// On a row with no subject an empty externalId is stored as sent.
+	bare := mustSCIMUser(t, db, p.ID, SCIMUserInput{UserName: "eli@acme.example", ExternalID: "a\nb"}, scimNow)
+	bare = updateSCIMUser(t, db, p.ID, bare.ID, scimNow, func(in *SCIMUserInput) { in.ExternalID = ""; in.Sent |= scim.AttrExternalID })
+	if bare.ExternalID != "" || bare.State != SCIMStateNoID {
+		t.Fatalf("an untied row after an empty externalId: %+v", bare)
+	}
+}
+
+// A group update changes only what it sends: a PUT without externalId or
+// members keeps both.
+func TestAGroupKeepsWhatAnUpdateLeavesOut(t *testing.T) {
+	t.Parallel()
+	db := openTest(t)
+	p := scimFixture(t, db)
+	u1 := mustSCIMUser(t, db, p.ID, SCIMUserInput{UserName: "u1", ExternalID: "o1"}, scimNow)
+	g, _, err := db.SCIMCreateGroup(p.ID, SCIMGroupInput{DisplayName: "Sales", ExternalID: "g-sales", Members: []string{u1.ID}}, scimNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put := SCIMGroupInput{DisplayName: "Sales EMEA", Sent: scim.AttrDisplayName}
+	g, _, err = db.SCIMUpdateGroup(p.ID, g.ID, func(in *SCIMGroupInput) error { *in = put; return nil }, scimNow)
+	if err != nil || g.DisplayName != "Sales EMEA" || g.ExternalID != "g-sales" || !slices.Equal(g.Members, []string{u1.ID}) {
+		t.Fatalf("after a PUT without externalId and members: %+v, %v", g, err)
+	}
+	g, _, err = db.SCIMUpdateGroup(p.ID, g.ID, func(in *SCIMGroupInput) error {
+		in.ExternalID, in.Members, in.Sent = "", nil, scim.AttrExternalID|scim.AttrMembers
+		return nil
+	}, scimNow)
+	if err != nil || g.ExternalID != "" || len(g.Members) != 0 || g.DisplayName != "Sales EMEA" {
+		t.Fatalf("after sending externalId and members empty: %+v, %v", g, err)
 	}
 }
 
@@ -280,18 +331,50 @@ func TestUserNameModeReactivation(t *testing.T) {
 		if u.Subject != c.name+"@acme.example" || u.State != SCIMStateOK {
 			t.Fatalf("%s: a userName login's row: %+v", c.name, u)
 		}
-		u = updateSCIMUser(t, db, p.ID, u.ID, t0, func(in *SCIMUserInput) { in.Active = scimFalse() })
+		u = updateSCIMUser(t, db, p.ID, u.ID, t0, func(in *SCIMUserInput) { in.Active = scimFalse(); in.Sent |= scim.AttrActive })
 		if u.Active || u.InactiveSince == nil || !u.InactiveSince.Equal(t0) {
 			t.Fatalf("%s: deactivated row: %+v", c.name, u)
 		}
-		u = updateSCIMUser(t, db, p.ID, u.ID, t0.Add(c.after), func(in *SCIMUserInput) { in.Active = scimTrue() })
+		u = updateSCIMUser(t, db, p.ID, u.ID, t0.Add(c.after), func(in *SCIMUserInput) { in.Active = scimTrue(); in.Sent |= scim.AttrActive })
 		if u.State != c.want || !u.Active || u.InactiveSince != nil || u.Subject != c.name+"@acme.example" {
 			t.Fatalf("%s: active again after %v: %+v; want state %q", c.name, c.after, u, c.want)
 		}
-		u = updateSCIMUser(t, db, p.ID, u.ID, t0.Add(c.after), func(in *SCIMUserInput) { in.DisplayName = "x" })
+		u = updateSCIMUser(t, db, p.ID, u.ID, t0.Add(c.after), func(in *SCIMUserInput) { in.DisplayName = "x"; in.Sent |= scim.AttrDisplayName })
 		if u.State != c.want {
 			t.Fatalf("%s: a push carrying the subject's value cleared the state to %q", c.name, u.State)
 		}
+	}
+	// A reactivation conflict is the administrator's to resolve: renaming
+	// the person away and back leaves it.
+	ann := mustSCIMUser(t, db, p.ID, SCIMUserInput{UserName: "ann@acme.example"}, t0)
+	rename := func(at time.Time, name string) SCIMUser {
+		return updateSCIMUser(t, db, p.ID, ann.ID, at, func(in *SCIMUserInput) { in.UserName = name; in.Sent |= scim.AttrUserName })
+	}
+	updateSCIMUser(t, db, p.ID, ann.ID, t0, func(in *SCIMUserInput) { in.Active = scimFalse(); in.Sent |= scim.AttrActive })
+	back := t0.Add(31 * 24 * time.Hour)
+	ann = updateSCIMUser(t, db, p.ID, ann.ID, back, func(in *SCIMUserInput) { in.Active = scimTrue(); in.Sent |= scim.AttrActive })
+	if ann.State != SCIMStateConflict || ann.ConflictReason != SCIMConflictReturned {
+		t.Fatalf("ann active again after 31 days: %+v", ann)
+	}
+	if ann = rename(back, "ann2@acme.example"); ann.State != SCIMStateConflict || ann.ConflictReason != SCIMConflictReturned {
+		t.Fatalf("ann renamed away: %+v", ann)
+	}
+	if ann = rename(back, "ann@acme.example"); ann.State != SCIMStateConflict || ann.ConflictReason != SCIMConflictReturned {
+		t.Fatalf("ann renamed away and back cleared the reactivation conflict: %+v", ann)
+	}
+	// A tie conflict a reactivation then meets becomes the reactivation's,
+	// and the subject's value coming back leaves it too.
+	bo := mustSCIMUser(t, db, p.ID, SCIMUserInput{UserName: "bo@acme.example"}, t0)
+	updateSCIMUser(t, db, p.ID, bo.ID, t0, func(in *SCIMUserInput) {
+		in.UserName, in.Active, in.Sent = "bo2@acme.example", scimFalse(), scim.AttrUserName|scim.AttrActive
+	})
+	bo = updateSCIMUser(t, db, p.ID, bo.ID, back, func(in *SCIMUserInput) { in.Active = scimTrue(); in.Sent |= scim.AttrActive })
+	if bo.State != SCIMStateConflict || bo.ConflictReason != SCIMConflictReturned {
+		t.Fatalf("bo, a tie, then active again: %+v", bo)
+	}
+	bo = updateSCIMUser(t, db, p.ID, bo.ID, back, func(in *SCIMUserInput) { in.UserName = "bo@acme.example"; in.Sent |= scim.AttrUserName })
+	if bo.State != SCIMStateConflict {
+		t.Fatalf("bo's subject value came back and cleared the reactivation conflict: %+v", bo)
 	}
 }
 
@@ -313,8 +396,8 @@ func TestUniqueness(t *testing.T) {
 	}
 	second := mustSCIMUser(t, db, p.ID, SCIMUserInput{UserName: "hal@acme.example", ExternalID: "oid-hal"}, scimNow)
 	for _, change := range []func(*SCIMUserInput){
-		func(in *SCIMUserInput) { in.UserName = "Gus@acme.example" },
-		func(in *SCIMUserInput) { in.ExternalID = "oid-gus" },
+		func(in *SCIMUserInput) { in.UserName = "Gus@acme.example"; in.Sent |= scim.AttrUserName },
+		func(in *SCIMUserInput) { in.ExternalID = "oid-gus"; in.Sent |= scim.AttrExternalID },
 	} {
 		_, _, err := db.SCIMUpdateUser(p.ID, second.ID, func(in *SCIMUserInput) error { change(in); return nil }, scimNow)
 		if !errors.Is(err, ErrSCIMUniqueness) {
@@ -325,7 +408,7 @@ func TestUniqueness(t *testing.T) {
 		t.Fatalf("a refused update wrote: %+v", got)
 	}
 	// The row's own values are no collision.
-	updateSCIMUser(t, db, p.ID, first.ID, scimNow, func(in *SCIMUserInput) { in.UserName = "GUS@acme.example" })
+	updateSCIMUser(t, db, p.ID, first.ID, scimNow, func(in *SCIMUserInput) { in.UserName = "GUS@acme.example"; in.Sent |= scim.AttrUserName })
 	// Another login keeps rows of its own.
 	execRaw(t, db, `INSERT INTO login_providers(id, kind, label, issuer, default_quota_bytes, created_at)
 		VALUES('other', 'okta', '', '', 0, 1)`)
@@ -438,6 +521,7 @@ func TestGroupsRows(t *testing.T) {
 			return fmt.Errorf("change saw members %v", in.Members)
 		}
 		in.Members = []string{u1.ID, u3.ID}
+		in.Sent |= scim.AttrMembers
 		return nil
 	}, scimNow.Add(time.Minute))
 	if err != nil || !scimEffectZero(eff) || !slices.Equal(g.Members, sorted(u1.ID, u3.ID)) || !g.ModifiedAt.Equal(scimNow.Add(time.Minute)) {
@@ -462,7 +546,7 @@ func TestGroupsRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := db.SCIMUpdateGroup(p.ID, other.ID, func(in *SCIMGroupInput) error { in.DisplayName = "sales"; return nil }, scimNow); !errors.Is(err, ErrSCIMUniqueness) {
+	if _, _, err := db.SCIMUpdateGroup(p.ID, other.ID, func(in *SCIMGroupInput) error { in.DisplayName = "sales"; in.Sent |= scim.AttrDisplayName; return nil }, scimNow); !errors.Is(err, ErrSCIMUniqueness) {
 		t.Fatalf("a rename onto a taken displayName = %v", err)
 	}
 	found, total, err := db.SCIMGroups(p.ID, SCIMFilter{Attr: "displayName", Value: "sAlEs"}, 1, 10, false)
@@ -495,7 +579,7 @@ func TestSCIMPeople(t *testing.T) {
 	mustSCIMUser(t, db, p.ID, SCIMUserInput{UserName: "ben"}, scimNow)
 	mustSCIMUser(t, db, p.ID, SCIMUserInput{UserName: "cy", ExternalID: "o-cy", Active: scimFalse()}, scimNow)
 	d := mustSCIMUser(t, db, p.ID, SCIMUserInput{UserName: "dee", ExternalID: "o-dee"}, scimNow)
-	updateSCIMUser(t, db, p.ID, d.ID, scimNow, func(in *SCIMUserInput) { in.ExternalID = "o-dee-2" })
+	updateSCIMUser(t, db, p.ID, d.ID, scimNow, func(in *SCIMUserInput) { in.ExternalID = "o-dee-2"; in.Sent |= scim.AttrExternalID })
 	names := func(us []SCIMUser) (out []string) {
 		for _, u := range us {
 			out = append(out, u.UserName)
@@ -593,11 +677,17 @@ func TestConnectingWritesOnlyRows(t *testing.T) {
 	check("create of an unbound person", eff, err)
 	g, eff, err := db.SCIMCreateGroup(p.ID, SCIMGroupInput{DisplayName: "Sales", Members: []string{kim.ID, newcomer.ID}}, scimNow)
 	check("group create", eff, err)
-	_, eff, err = db.SCIMUpdateUser(p.ID, kim.ID, func(in *SCIMUserInput) error { in.Active = scimFalse(); return nil }, scimNow)
+	_, eff, err = db.SCIMUpdateUser(p.ID, kim.ID, func(in *SCIMUserInput) error { in.Active = scimFalse(); in.Sent |= scim.AttrActive; return nil }, scimNow)
 	check("deactivation", eff, err)
-	_, eff, err = db.SCIMUpdateUser(p.ID, kim.ID, func(in *SCIMUserInput) error { in.ExternalID = "oid-kim-2"; return nil }, scimNow)
+	_, eff, err = db.SCIMUpdateUser(p.ID, kim.ID, func(in *SCIMUserInput) error { in.ExternalID = "oid-kim-2"; in.Sent |= scim.AttrExternalID; return nil }, scimNow)
 	check("a new match value", eff, err)
-	_, eff, err = db.SCIMUpdateGroup(p.ID, g.ID, func(in *SCIMGroupInput) error { in.DisplayName = "Sales EMEA"; in.Members = nil; return nil }, scimNow)
+	_, eff, err = db.SCIMUpdateGroup(p.ID, g.ID, func(in *SCIMGroupInput) error {
+		in.DisplayName = "Sales EMEA"
+		in.Sent |= scim.AttrDisplayName
+		in.Members = nil
+		in.Sent |= scim.AttrMembers
+		return nil
+	}, scimNow)
 	check("group update", eff, err)
 	eff, err = db.SCIMDeleteGroup(p.ID, g.ID, scimNow)
 	check("group delete", eff, err)

@@ -15,6 +15,7 @@ package scim
 
 import (
 	"fmt"
+	"slices"
 	"unicode"
 	"unicode/utf8"
 )
@@ -44,17 +45,83 @@ const (
 )
 
 // User is what this server keeps of a SCIM user. ID is the id this server
-// assigned; a body's own id is never read into it.
+// assigned; a body's own id is never read into it. Sent is the attributes
+// the request carried: a body's as sent, a patch's as it touched them.
 type User struct {
 	ID, ExternalID, UserName, DisplayName, GivenName, FamilyName, Formatted, Email string
 	Active                                                                         *bool // nil: not sent
+	Sent                                                                           Attrs
 }
 
 // Group is what this server keeps of a SCIM group. Members are the SCIM ids
-// of its users, each a ValidID, each once, in the order sent.
+// of its users, each a ValidID, each once, in the order sent. Sent is the
+// attributes the request carried.
 type Group struct {
 	ID, ExternalID, DisplayName string
 	Members                     []string
+	Sent                        Attrs
+}
+
+// Attrs is a set of the attributes of a user or group a request carried. An
+// attribute sent empty (null, an empty string, a remove) is in the set with
+// its value ""; one the request left out is not, and keeps the value it had
+// (Merge).
+type Attrs uint16
+
+// The attributes Attrs holds.
+const (
+	AttrUserName Attrs = 1 << iota
+	AttrExternalID
+	AttrDisplayName
+	AttrGivenName
+	AttrFamilyName
+	AttrFormatted
+	AttrEmail
+	AttrActive
+	AttrMembers
+)
+
+// Has reports whether s holds every attribute of a.
+func (s Attrs) Has(a Attrs) bool { return s&a == a }
+
+// Merge sets on u each attribute next carried (next.Sent) to next's value
+// and leaves every other as it is; u.Sent gains next.Sent. ID is never
+// copied.
+func (u *User) Merge(next User) {
+	for _, f := range []struct {
+		a        Attrs
+		dst, src *string
+	}{
+		{AttrUserName, &u.UserName, &next.UserName}, {AttrExternalID, &u.ExternalID, &next.ExternalID},
+		{AttrDisplayName, &u.DisplayName, &next.DisplayName}, {AttrGivenName, &u.GivenName, &next.GivenName},
+		{AttrFamilyName, &u.FamilyName, &next.FamilyName}, {AttrFormatted, &u.Formatted, &next.Formatted},
+		{AttrEmail, &u.Email, &next.Email},
+	} {
+		if next.Sent.Has(f.a) {
+			*f.dst = *f.src
+		}
+	}
+	if next.Sent.Has(AttrActive) && next.Active != nil {
+		active := *next.Active
+		u.Active = &active
+	}
+	u.Sent |= next.Sent
+}
+
+// Merge sets on g each attribute next carried (next.Sent) to next's value
+// and leaves every other as it is; g.Sent gains next.Sent. ID is never
+// copied.
+func (g *Group) Merge(next Group) {
+	if next.Sent.Has(AttrDisplayName) {
+		g.DisplayName = next.DisplayName
+	}
+	if next.Sent.Has(AttrExternalID) {
+		g.ExternalID = next.ExternalID
+	}
+	if next.Sent.Has(AttrMembers) {
+		g.Members = slices.Clone(next.Members)
+	}
+	g.Sent |= next.Sent
 }
 
 // Resource names the kind of resource a request is about.
