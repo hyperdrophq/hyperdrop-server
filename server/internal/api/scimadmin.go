@@ -354,17 +354,20 @@ func (h *handler) deactivateSCIM(w http.ResponseWriter, r *http.Request, p metad
 // for none). A person in conflict also carries the two values the
 // administrator decides between: TiedID, the subject their account is bound
 // by now, and SentID, the match value the directory sends now, which Same
-// person binds that account to. Both are absent in every other state.
+// person binds that account to, and ConflictReason, why the row is in
+// conflict as stored (metadb.SCIMConflictMatch, metadb.SCIMConflictReturned).
+// The three are absent in every other state.
 type scimPersonOut struct {
-	ID          string `json:"id"`
-	UserName    string `json:"userName"`
-	DisplayName string `json:"displayName"`
-	Email       string `json:"email"`
-	Active      bool   `json:"active"`
-	State       string `json:"state"`
-	Account     string `json:"account"`
-	TiedID      string `json:"tiedId,omitempty"`
-	SentID      string `json:"sentId,omitempty"`
+	ID             string `json:"id"`
+	UserName       string `json:"userName"`
+	DisplayName    string `json:"displayName"`
+	Email          string `json:"email"`
+	Active         bool   `json:"active"`
+	State          string `json:"state"`
+	Account        string `json:"account"`
+	TiedID         string `json:"tiedId,omitempty"`
+	SentID         string `json:"sentId,omitempty"`
+	ConflictReason string `json:"conflictReason,omitempty"`
 }
 
 // scimPerson is u as the list answers it, its sent id read by the login
@@ -373,7 +376,7 @@ func scimPerson(p metadb.LoginProvider, u metadb.SCIMUser) scimPersonOut {
 	out := scimPersonOut{ID: u.ID, UserName: u.UserName, DisplayName: u.DisplayName, Email: u.Email,
 		Active: u.Active, State: metadb.SCIMListState(u), Account: u.Username}
 	if out.State == metadb.SCIMListConflict {
-		out.TiedID, out.SentID = u.Subject, u.ExternalID
+		out.TiedID, out.SentID, out.ConflictReason = u.Subject, u.ExternalID, u.ConflictReason
 		if scimMatchOf(p) == metadb.SCIMMatchUserName {
 			out.SentID = u.UserName
 		}
@@ -388,8 +391,9 @@ func scimPerson(p metadb.LoginProvider, u metadb.SCIMUser) scimPersonOut {
 // in exactly one; absent: every one); limit is how
 // many a page holds, 100 when absent and at most 200 (a larger one is held
 // to 200); after is the "next" of the page before → {"people": [{"id",
-// "userName", "displayName", "email", "active", "state", "account"}],
-// "next"?}, next present when more people follow. An unknown login is 404,
+// "userName", "displayName", "email", "active", "state", "account",
+// "tiedId"?, "sentId"?, "conflictReason"?}], "next"?}, next present when
+// more people follow. An unknown login is 404,
 // one whose kind takes no SCIM directory 400 invalid, any other state, a
 // limit that is no whole number above 0, an after that is no SCIM id, and
 // one naming a person no longer pushed, 400 invalid.

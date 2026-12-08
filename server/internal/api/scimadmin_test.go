@@ -604,6 +604,82 @@ func TestDeactivatingAndRevoking(t *testing.T) {
 	}
 }
 
+// A person in conflict carries why, as stored: under the externalId match an
+// id that moved is "match"; under the userName match a name that moved is
+// "match" too, and a person made active again after more than 30 days
+// inactive is "returned", the name sent being the one tied. Nobody else
+// carries a reason.
+func TestThePeopleListSaysWhyAPersonIsInConflict(t *testing.T) {
+	t.Parallel()
+	x := newSCIMAdminFix(t)
+	x.mint(t)
+	x.push(t, "amy@acme.example", "s-amy", "Amy")
+	x.bound(t, "eve", "s-eve", "Eve")
+	x.conflict(t, x.push(t, "eve@acme.example", "s-eve", "Eve"), "s-eve-2")
+	reasons := func() map[string]string {
+		t.Helper()
+		out := map[string]string{}
+		for _, u := range x.people(t, "").People {
+			out[u.UserName] = u.ConflictReason
+			if (u.State == "conflict") != (u.ConflictReason != "") {
+				t.Fatalf("%s in state %s answers the reason %q", u.UserName, u.State, u.ConflictReason)
+			}
+		}
+		return out
+	}
+	if got := reasons(); got["eve@acme.example"] != metadb.SCIMConflictMatch || got["amy@acme.example"] != "" {
+		t.Fatalf("under the externalId match: %v", got)
+	}
+
+	y := newSCIMAdminFix(t)
+	if err := y.f.db.SavePendingCredentials(y.id, metadb.PendingCredentials{ClientID: "client", ClientSecret: "secret",
+		Issuer: "https://login.example.com/tenant/v2.0", Label: providerLabel,
+		Settings: metadb.ProviderSettings{SCIMMatch: metadb.SCIMMatchUserName},
+		Tenants:  []metadb.LoginTenant{{ID: "tenant", Label: providerLabel}}}); err != nil {
+		t.Fatal(err)
+	}
+	pc, err := y.f.db.PendingCredentials(y.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := y.f.db.AdoptPendingCredentials(y.id, metadb.Adoption{Proven: pc}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	y.mint(t)
+	t0 := time.Now()
+	kim := y.push(t, "kim@acme.example", "", "Kim")
+	lee := y.push(t, "lee@acme.example", "", "Lee")
+	update := func(id string, at time.Time, change func(*metadb.SCIMUserInput)) {
+		t.Helper()
+		if _, _, err := y.f.db.SCIMUpdateUser(y.id, id, func(in *metadb.SCIMUserInput) error { change(in); return nil },
+			at, metadb.AnySCIMToken); err != nil {
+			t.Fatal(err)
+		}
+	}
+	on, off := true, false
+	update(kim.ID, t0, func(in *metadb.SCIMUserInput) { in.Active, in.Sent = &off, scim.AttrActive })
+	update(kim.ID, t0.Add(metadb.SCIMReactivateAfter+time.Hour), func(in *metadb.SCIMUserInput) { in.Active, in.Sent = &on, scim.AttrActive })
+	update(lee.ID, t0, func(in *metadb.SCIMUserInput) { in.UserName, in.Sent = "lee2@acme.example", scim.AttrUserName })
+	page := y.people(t, "?state=conflict")
+	if len(page.People) != 2 {
+		t.Fatalf("the conflicts under the userName match = %+v", page.People)
+	}
+	for _, u := range page.People {
+		switch u.UserName {
+		case "kim@acme.example":
+			if u.ConflictReason != metadb.SCIMConflictReturned || u.TiedID != "kim@acme.example" || u.SentID != "kim@acme.example" {
+				t.Fatalf("kim, active again after more than 30 days = %+v", u)
+			}
+		case "lee2@acme.example":
+			if u.ConflictReason != metadb.SCIMConflictMatch || u.TiedID != "lee@acme.example" || u.SentID != "lee2@acme.example" {
+				t.Fatalf("lee, renamed = %+v", u)
+			}
+		default:
+			t.Fatalf("an unexpected conflict %+v", u)
+		}
+	}
+}
+
 // peoplePage is one page of GET …/scim-people.
 type peoplePage struct {
 	People []scimPersonOut `json:"people"`
