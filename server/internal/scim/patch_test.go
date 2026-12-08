@@ -131,9 +131,13 @@ func TestPatchShapes(t *testing.T) {
 	})
 
 	t.Run("removing a required attribute", func(t *testing.T) {
-		for _, path := range []string{"userName", "active", "displayName", "USERNAME"} {
+		for _, path := range []string{"userName", "active", "USERNAME"} {
 			_, err := patchUser(t, baseUser(), patchOf(`{"op":"remove","path":"`+path+`"}`))
 			wantError(t, err, 400, "mutability")
+		}
+		u, err := patchUser(t, baseUser(), patchOf(`{"op":"remove","path":"displayName"}`))
+		if err != nil || u.DisplayName != "" {
+			t.Fatalf("removing a user's displayName clears it: %+v %v", u, err)
 		}
 	})
 
@@ -160,7 +164,9 @@ func TestPatchShapes(t *testing.T) {
 			`{"op":"replace","path":"userName","value":null}`,
 			`{"op":"replace","path":"userName","value":5}`,
 			`{"op":"replace","path":"displayName","value":"` + strings.Repeat("x", MaxString+1) + `"}`,
-			`{"op":"replace","path":"name.givenName","value":"a\nb"}`,
+			`{"op":"replace","path":"displayName","value":"a\u202eb"}`,
+			`{"op":"replace","path":"userName","value":"a\u200db"}`,
+			`{"op":"replace","path":"externalId","value":"a\tb"}`,
 			`{"op":"replace","path":"active","value":"yes"}`,
 			`{"op":"replace","path":"active","value":null}`,
 			`{"op":"replace","value":"not an object"}`,
@@ -272,4 +278,91 @@ func TestGroupPatch(t *testing.T) {
 	wantError(t, err, 400, "mutability")
 	_, err = patchGroup(t, two, patchOf(`{"op":"replace","path":"displayName","value":""}`))
 	wantError(t, err, 400, "invalidValue")
+}
+
+func TestABadOptionalValueIsDropped(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("x", MaxString+1)
+
+	// A disable beside a name too long to keep: the disable applies.
+	u, err := patchUser(t, baseUser(), patchOf(`
+		{"op":"replace","path":"active","value":false},
+		{"op":"replace","path":"name.formatted","value":"`+long+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := baseUser()
+	want.Active = boolPtr(false)
+	sameUser(t, u, want)
+
+	u, err = patchUser(t, User{UserName: "a", Formatted: "Kept", Active: boolPtr(true)}, patchOf(
+		`{"op":"replace","value":{"active":false,"name.formatted":"`+long+`"}}`))
+	if err != nil || u.Active == nil || *u.Active || u.Formatted != "Kept" {
+		t.Fatalf("path-less: %+v %v", u, err)
+	}
+
+	for _, op := range []string{
+		`{"op":"replace","path":"name.givenName","value":"a\nb"}`,
+		`{"op":"replace","path":"name.familyName","value":"L\u202e"}`,
+		`{"op":"replace","path":"name.givenName","value":5}`,
+		`{"op":"replace","path":"name","value":"x"}`,
+		`{"op":"replace","path":"name","value":{"givenName":{"a":1},"familyName":[]}}`,
+		`{"op":"replace","path":"emails[type eq \"work\"].value","value":"` + strings.Repeat("x", MaxEmail+1) + `"}`,
+		`{"op":"replace","path":"emails[type eq \"work\"].value","value":"a\u0000@x"}`,
+		`{"op":"replace","path":"emails","value":[{"value":"bad\u202e@x","type":"work"}]}`,
+		`{"op":"replace","path":"emails","value":"x"}`,
+		`{"op":"add","path":"emails","value":[]}`,
+	} {
+		u, err := patchUser(t, baseUser(), patchOf(op+`,{"op":"replace","path":"active","value":"False"}`))
+		if err != nil {
+			t.Fatalf("%s: %v", op, err)
+		}
+		want := baseUser()
+		want.Active = boolPtr(false)
+		sameUser(t, u, want)
+	}
+
+	u, err = patchUser(t, baseUser(), patchOf(`{"op":"replace","path":"emails","value":[]}`))
+	if err != nil || u.Email != "" {
+		t.Fatalf("a replace by an empty list clears the email: %+v %v", u, err)
+	}
+}
+
+// nested is a JSON value depth objects deep, each holding the next under the
+// empty key.
+func nested(depth int) string {
+	return strings.Repeat(`{"":`, depth) + `1` + strings.Repeat(`}`, depth)
+}
+
+// A nested value under name is skipped unread: applying it costs as many
+// allocations at depth 9,000 as at depth 10. Not parallel, so no other test
+// allocates while AllocsPerRun counts.
+func TestANestedNameIsCheap(t *testing.T) {
+	cost := func(depth int) float64 {
+		bodies := []string{
+			patchOf(`{"op":"replace","path":"name","value":` + nested(depth) + `}`),
+			patchOf(`{"op":"replace","value":{"name":` + nested(depth) + `}}`),
+			patchOf(`{"op":"add","path":"name","value":{"givenName":` + nested(depth) + `}}`),
+		}
+		var ops [][]Op
+		for _, b := range bodies {
+			o, err := DecodePatch([]byte(b))
+			if err != nil {
+				t.Fatalf("depth %d: %v", depth, err)
+			}
+			ops = append(ops, o)
+		}
+		return testing.AllocsPerRun(5, func() {
+			for _, o := range ops {
+				u := baseUser()
+				if err := ApplyUserPatch(&u, o); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+	shallow, deep := cost(10), cost(9000)
+	if deep > shallow+50 || deep > 500 {
+		t.Fatalf("applying a name nested 9,000 deep takes %.0f allocations, %.0f at depth 10", deep, shallow)
+	}
 }

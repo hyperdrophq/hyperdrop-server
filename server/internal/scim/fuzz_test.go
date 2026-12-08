@@ -137,6 +137,9 @@ func FuzzPatch(f *testing.F) {
 		patchOf(`{"op":"replace","path":"members","value":{"value":"5c2d2b3f-2222-4333-9444-555566667777"}}`),
 		patchOf(`{"op":"remove","path":"userName"}`),
 		patchOf(`{"op":"replace","value":{"displayName":"G","members":[]}}`),
+		patchOf(`{"op":"replace","path":"name","value":` + nested(200) + `}`),
+		patchOf(`{"op":"replace","value":{"name":` + nested(200) + `,"active":false}}`),
+		patchOf(`{"op":"replace","path":"active","value":false},{"op":"replace","path":"name.formatted","value":"\u202e"}`),
 	} {
 		f.Add([]byte(s))
 	}
@@ -160,9 +163,13 @@ func FuzzPatch(f *testing.F) {
 			fuzzCheckUser(t, u)
 		}
 
-		g := Group{DisplayName: "Sales", Members: []string{"4b1c1a2e-1111-4222-8333-444455556666", "6d3e3c40-3333-4444-a555-666677778888"}}
+		g := Group{DisplayName: "Sales", ExternalID: "g1", Members: []string{"4b1c1a2e-1111-4222-8333-444455556666", "6d3e3c40-3333-4444-a555-666677778888"}}
+		gBefore := Group{DisplayName: g.DisplayName, ExternalID: g.ExternalID, Members: slices.Clone(g.Members)}
 		if err := ApplyGroupPatch(&g, ops); err != nil {
 			fuzzRefusal(t, err)
+			if g.ID != gBefore.ID || g.DisplayName != gBefore.DisplayName || g.ExternalID != gBefore.ExternalID || !slices.Equal(g.Members, gBefore.Members) {
+				t.Fatalf("a refused patch changed the group: %+v", g)
+			}
 		} else if g.DisplayName == "" || checkString("displayName", g.DisplayName, MaxString) != nil {
 			t.Fatalf("an accepted group patch left %+v", g)
 		}

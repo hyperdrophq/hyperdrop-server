@@ -97,6 +97,14 @@ func TestParsePage(t *testing.T) {
 		{`startIndex=-5`, Page{1, DefaultCount}},
 		{`startindex=4&COUNT=2`, Page{4, 2}},
 		{`count=&startIndex=`, Page{1, DefaultCount}},
+		{`count=99999999999999999999999`, Page{1, MaxCount}},
+		{`count=-99999999999999999999999`, Page{1, 0}},
+		{`startIndex=250001`, Page{MaxStartIndex, DefaultCount}},
+		{`startIndex=250002`, Page{MaxStartIndex, DefaultCount}},
+		{`startIndex=9223372036854775807`, Page{MaxStartIndex, DefaultCount}},
+		{`startIndex=99999999999999999999999`, Page{MaxStartIndex, DefaultCount}},
+		{`startIndex=-99999999999999999999999`, Page{1, DefaultCount}},
+		{`startIndex=250000&count=5`, Page{250000, 5}},
 	}
 	for _, c := range cases {
 		q, _ := url.ParseQuery(c.q)
@@ -105,7 +113,7 @@ func TestParsePage(t *testing.T) {
 			t.Errorf("ParsePage(%q) = %+v, %v; want %+v", c.q, got, err, c.want)
 		}
 	}
-	for _, bad := range []string{`count=x`, `startIndex=1.5`, `count=99999999999999999999999`, `startIndex=x`, `count=1e3`} {
+	for _, bad := range []string{`count=x`, `startIndex=1.5`, `startIndex=x`, `count=+`, `count=- 1`, `count=1e3`} {
 		q, _ := url.ParseQuery(bad)
 		_, err := ParsePage(q)
 		wantError(t, err, 400, "invalidValue")

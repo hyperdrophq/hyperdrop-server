@@ -3,7 +3,6 @@ package scim
 import (
 	"bytes"
 	"encoding/json"
-	"slices"
 	"strings"
 )
 
@@ -45,8 +44,13 @@ func DecodePatch(body []byte) ([]Op, error) {
 // userName, externalId, displayName, name and its givenName, familyName and
 // formatted, emails, and emails[type eq "work"].value; a path-less add or
 // replace whose value is an object applies each of its keys, dotted keys
-// included. Any other path is skipped. Removing active, userName or
-// displayName is mutability. On a refusal u is unchanged.
+// included. Any other path is skipped.
+//
+// A bad value of active, userName, externalId or displayName refuses the
+// whole patch, and so does removing active or userName; on a refusal u is
+// unchanged. A bad value of a name part or the email is dropped, leaving the
+// attribute as it was, and the rest of the patch still applies, so a disable
+// is never lost to a malformed name sent beside it.
 func ApplyUserPatch(u *User, ops []Op) error {
 	next := *u
 	for _, op := range ops {
@@ -68,21 +72,24 @@ func ApplyUserPatch(u *User, ops []Op) error {
 // difference; remove without one: nobody; replace: the list) and
 // members[value eq "<id>"] with remove; a path-less add or replace whose
 // value is an object applies each of its keys. Any other path is skipped.
-// Removing displayName is mutability. On a refusal g is unchanged.
+// A bad displayName or externalId, removing displayName, or more than
+// MaxMembers members refuses the whole patch; on a refusal g is unchanged.
 func ApplyGroupPatch(g *Group, ops []Op) error {
-	next := *g
-	next.Members = slices.Clone(g.Members)
+	next := groupPatch{g: *g, members: newMemberSet(g.Members)}
 	for _, op := range ops {
 		if e := applyOp(op, SchemaGroup, func(op, path string, value json.RawMessage) *Error {
-			return setGroupAttr(&next, op, path, value)
+			return next.set(op, path, value)
 		}); e != nil {
 			return e
 		}
 	}
-	if e := checkGroup(&next); e != nil {
+	if next.membersChanged {
+		next.g.Members = next.members.list()
+	}
+	if e := checkGroup(&next.g); e != nil {
 		return e
 	}
-	*g = next
+	*g = next.g
 	return nil
 }
 
@@ -114,7 +121,7 @@ func setUserAttr(u *User, op, path string, value json.RawMessage) *Error {
 	}
 	if p.filtered {
 		if equalFold(p.attr, "emails") && equalFold(p.fAttr, "type") && equalFold(p.fValue, "work") && equalFold(p.sub, "value") {
-			return setString(&u.Email, "emails", MaxEmail, op, value)
+			setOptional(&u.Email, MaxEmail, op, value)
 		}
 		return nil
 	}
@@ -132,94 +139,86 @@ func setUserAttr(u *User, op, path string, value json.RawMessage) *Error {
 		if op == "remove" {
 			return refuse("mutability", "userName cannot be removed")
 		}
-		return setString(&u.UserName, "userName", MaxString, op, value)
+		return setChecked(&u.UserName, "userName", op, value)
 	case equalFold(p.attr, "displayName") && p.sub == "":
-		if op == "remove" {
-			return refuse("mutability", "displayName cannot be removed")
-		}
-		return setString(&u.DisplayName, "displayName", MaxString, op, value)
+		return setChecked(&u.DisplayName, "displayName", op, value)
 	case equalFold(p.attr, "externalId") && p.sub == "":
-		return setString(&u.ExternalID, "externalId", MaxString, op, value)
+		return setChecked(&u.ExternalID, "externalId", op, value)
 	case equalFold(p.attr, "name"):
-		return setName(u, op, p.sub, value)
+		setName(u, op, p.sub, value)
 	case equalFold(p.attr, "emails") && p.sub == "":
-		return setEmails(u, op, value)
+		setEmails(u, op, value)
 	}
 	return nil
 }
 
-// setName applies an operation on name (sub "") or one of its
-// sub-attributes.
-func setName(u *User, op, sub string, value json.RawMessage) *Error {
+// setName applies an operation on name (sub "") or one of its parts. Only
+// givenName, familyName and formatted are read, one level deep: any other key
+// of a name object is skipped unread, however deeply it nests.
+func setName(u *User, op, sub string, value json.RawMessage) {
+	if sub != "" {
+		setNamePart(u, op, sub, value)
+		return
+	}
+	if op == "remove" {
+		u.GivenName, u.FamilyName, u.Formatted = "", "", ""
+		return
+	}
+	entries, ok := objectEntries(value)
+	if !ok {
+		return
+	}
+	for _, en := range entries {
+		setNamePart(u, op, en.key, en.value)
+	}
+}
+
+func setNamePart(u *User, op, part string, value json.RawMessage) {
 	switch {
-	case sub == "":
-		if op == "remove" {
-			u.GivenName, u.FamilyName, u.Formatted = "", "", ""
-			return nil
-		}
-		if isNull(value) {
-			return nil
-		}
-		entries, ok := objectEntries(value)
-		if !ok {
-			return invalidValue("name is not an object")
-		}
-		for _, en := range entries {
-			if strings.ContainsAny(en.key, ".[") {
-				continue
-			}
-			if e := setName(u, op, en.key, en.value); e != nil {
-				return e
-			}
-		}
-	case equalFold(sub, "givenName"):
-		return setString(&u.GivenName, "name.givenName", MaxString, op, value)
-	case equalFold(sub, "familyName"):
-		return setString(&u.FamilyName, "name.familyName", MaxString, op, value)
-	case equalFold(sub, "formatted"):
-		return setString(&u.Formatted, "name.formatted", MaxString, op, value)
+	case equalFold(part, "givenName"):
+		setOptional(&u.GivenName, MaxString, op, value)
+	case equalFold(part, "familyName"):
+		setOptional(&u.FamilyName, MaxString, op, value)
+	case equalFold(part, "formatted"):
+		setOptional(&u.Formatted, MaxString, op, value)
 	}
-	return nil
 }
 
-// setEmails applies an operation on emails as a whole: the address kept is
-// chosen from the list as a create chooses it, and an add of a list with no
-// address keeps the one held.
-func setEmails(u *User, op string, value json.RawMessage) *Error {
+// setEmails applies an operation on emails as a whole. The address kept is
+// chosen from the value as a create chooses it; a replace by a list with no
+// address clears the email, unless an entry was dropped as unusable, which
+// leaves it as it was, as does an add with no usable address.
+func setEmails(u *User, op string, value json.RawMessage) {
 	if op == "remove" || isNull(value) {
 		u.Email = ""
-		return nil
+		return
 	}
-	var list []emailBody
-	s := bytes.TrimSpace(value)
-	if len(s) > 0 && s[0] == '{' {
-		var one emailBody
-		if decodeTolerant(s, &one) != nil {
-			return invalidValue("emails is not a list of addresses")
-		}
-		list = []emailBody{one}
-	} else if decodeTolerant(s, &list) != nil {
-		return invalidValue("emails is not a list of addresses")
+	email, dropped := pickEmail(value)
+	switch {
+	case email != "":
+		u.Email = email
+	case op == "replace" && !dropped:
+		u.Email = ""
 	}
-	email := pickEmail(list)
-	if email == "" && op == "add" {
-		return nil
-	}
-	if e := checkString("emails", email, MaxEmail); e != nil {
-		return e
-	}
-	u.Email = email
-	return nil
 }
 
-func setGroupAttr(g *Group, op, path string, value json.RawMessage) *Error {
+// groupPatch is a group while a patch applies to it, its members held as a
+// memberSet so each operation costs its own size, never the group's.
+type groupPatch struct {
+	g              Group
+	members        *memberSet
+	membersChanged bool
+}
+
+func (gp *groupPatch) set(op, path string, value json.RawMessage) *Error {
 	p, ok := parsePath(path, SchemaGroup)
 	if !ok {
 		return nil
 	}
 	if p.filtered {
 		if op == "remove" && equalFold(p.attr, "members") && equalFold(p.fAttr, "value") && p.sub == "" {
-			g.Members = slices.DeleteFunc(g.Members, func(m string) bool { return m == p.fValue })
+			gp.members.remove(p.fValue)
+			gp.membersChanged = true
 		}
 		return nil
 	}
@@ -231,19 +230,20 @@ func setGroupAttr(g *Group, op, path string, value json.RawMessage) *Error {
 		if op == "remove" {
 			return refuse("mutability", "displayName cannot be removed")
 		}
-		return setString(&g.DisplayName, "displayName", MaxString, op, value)
+		return setChecked(&gp.g.DisplayName, "displayName", op, value)
 	case equalFold(p.attr, "externalId"):
-		return setString(&g.ExternalID, "externalId", MaxString, op, value)
+		return setChecked(&gp.g.ExternalID, "externalId", op, value)
 	case equalFold(p.attr, "members"):
-		return setMembers(g, op, value)
+		gp.membersChanged = true
+		return gp.setMembers(op, value)
 	}
 	return nil
 }
 
 // setMembers applies an operation on members as a whole.
-func setMembers(g *Group, op string, value json.RawMessage) *Error {
+func (gp *groupPatch) setMembers(op string, value json.RawMessage) *Error {
 	if op == "remove" && (len(bytes.TrimSpace(value)) == 0 || isNull(value)) {
-		g.Members = nil
+		gp.members = newMemberSet(nil)
 		return nil
 	}
 	ids, e := readMembers(value)
@@ -252,35 +252,68 @@ func setMembers(g *Group, op string, value json.RawMessage) *Error {
 	}
 	switch op {
 	case "add":
-		held := make(map[string]bool, len(g.Members))
-		for _, m := range g.Members {
-			held[m] = true
-		}
 		for _, id := range ids {
-			if !held[id] {
-				held[id] = true
-				g.Members = append(g.Members, id)
-			}
+			gp.members.add(id)
 		}
 	case "remove":
-		gone := make(map[string]bool, len(ids))
 		for _, id := range ids {
-			gone[id] = true
+			gp.members.remove(id)
 		}
-		g.Members = slices.DeleteFunc(g.Members, func(m string) bool { return gone[m] })
 	case "replace":
-		g.Members = ids
+		gp.members = newMemberSet(ids)
 	}
-	if len(g.Members) > MaxMembers {
+	if gp.members.len() > MaxMembers {
 		return invalidValue("members lists more than %d members", MaxMembers)
 	}
 	return nil
 }
 
-// setString applies an operation on one string attribute: remove, or a null
-// value, clears it; add and replace set it to the value, which must be a
-// string within max bytes and free of control characters.
-func setString(dst *string, field string, max int, op string, value json.RawMessage) *Error {
+// memberSet is a member list under edit: the ids in the order they joined,
+// a removed one left as "" in order, and where each present id sits.
+type memberSet struct {
+	order []string
+	at    map[string]int
+}
+
+func newMemberSet(ids []string) *memberSet {
+	m := &memberSet{order: make([]string, 0, len(ids)), at: make(map[string]int, len(ids))}
+	for _, id := range ids {
+		m.add(id)
+	}
+	return m
+}
+
+func (m *memberSet) add(id string) {
+	if _, ok := m.at[id]; !ok {
+		m.at[id] = len(m.order)
+		m.order = append(m.order, id)
+	}
+}
+
+func (m *memberSet) remove(id string) {
+	if i, ok := m.at[id]; ok {
+		m.order[i] = ""
+		delete(m.at, id)
+	}
+}
+
+func (m *memberSet) len() int { return len(m.at) }
+
+func (m *memberSet) list() []string {
+	out := make([]string, 0, len(m.at))
+	for _, id := range m.order {
+		if id != "" {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// setChecked applies an operation on a string attribute a request is
+// refused for: remove, or a null value, clears it; add and replace set it to
+// the value, which must be a string that passes checkString within MaxString
+// bytes, or the operation is invalidValue.
+func setChecked(dst *string, field, op string, value json.RawMessage) *Error {
 	if op == "remove" || isNull(value) {
 		*dst = ""
 		return nil
@@ -289,11 +322,27 @@ func setString(dst *string, field string, max int, op string, value json.RawMess
 	if decodeTolerant(value, &s) != nil {
 		return invalidValue("%s is not a string", field)
 	}
-	if e := checkString(field, s, max); e != nil {
+	if e := checkString(field, s, MaxString); e != nil {
 		return e
 	}
 	*dst = s
 	return nil
+}
+
+// setOptional applies an operation on a string attribute whose bad value is
+// dropped: remove, or a null value, clears it; add and replace set it to the
+// value when it is a string that passes checkString within max bytes, and
+// otherwise leave it as it was.
+func setOptional(dst *string, max int, op string, value json.RawMessage) {
+	if op == "remove" || isNull(value) {
+		*dst = ""
+		return
+	}
+	var s string
+	if decodeTolerant(value, &s) != nil || checkString("", s, max) != nil {
+		return
+	}
+	*dst = s
 }
 
 func isNull(value json.RawMessage) bool {

@@ -69,14 +69,8 @@ func decodeObject(body []byte, dst any) *Error {
 	return nil
 }
 
-type nameBody struct {
-	GivenName  string `json:"givenName"`
-	FamilyName string `json:"familyName"`
-	Formatted  string `json:"formatted"`
-}
-
 type emailBody struct {
-	Value   string          `json:"value"`
+	Value   json.RawMessage `json:"value"`
 	Primary json.RawMessage `json:"primary"`
 }
 
@@ -84,13 +78,14 @@ type userBody struct {
 	ExternalID  string          `json:"externalId"`
 	UserName    string          `json:"userName"`
 	DisplayName string          `json:"displayName"`
-	Name        nameBody        `json:"name"`
-	Emails      []emailBody     `json:"emails"`
+	Name        json.RawMessage `json:"name"`
+	Emails      json.RawMessage `json:"emails"`
 	Active      json.RawMessage `json:"active"`
 }
 
 // DecodeUser reads a user from a POST or PUT body, already bounded by the
-// caller to MaxBody. The refusal is an *Error.
+// caller to MaxBody. A bad userName, externalId, displayName or active is
+// refused with an *Error; a bad name part or email is dropped, read as "".
 func DecodeUser(body []byte) (User, error) {
 	var b userBody
 	if e := decodeObject(body, &b); e != nil {
@@ -100,12 +95,10 @@ func DecodeUser(body []byte) (User, error) {
 		ExternalID:  b.ExternalID,
 		UserName:    b.UserName,
 		DisplayName: b.DisplayName,
-		GivenName:   b.Name.GivenName,
-		FamilyName:  b.Name.FamilyName,
-		Formatted:   b.Name.Formatted,
-		Email:       pickEmail(b.Emails),
 	}
-	if len(b.Active) > 0 && string(bytes.TrimSpace(b.Active)) != "null" {
+	setName(&u, "replace", "", b.Name)
+	u.Email, _ = pickEmail(b.Emails)
+	if len(b.Active) > 0 && !isNull(b.Active) {
 		active, err := ParseActive(b.Active)
 		if err != nil {
 			return User{}, err
@@ -118,28 +111,58 @@ func DecodeUser(body []byte) (User, error) {
 	return u, nil
 }
 
-// pickEmail is the address kept of emails: the last one marked primary, else
-// the first. An entry with no value is never kept.
-func pickEmail(emails []emailBody) string {
+// pickEmail is the address kept of an emails value, a list of entries or one
+// entry: of the usable addresses, the last one marked primary, else the
+// first. An address is usable when it is a non-empty string within MaxEmail
+// bytes that passes checkString. dropped reports an entry or a list that was
+// not readable or held an address that was not usable, as against a list
+// that is empty or holds only empty values.
+func pickEmail(raw json.RawMessage) (email string, dropped bool) {
+	s := bytes.TrimSpace(raw)
+	if len(s) == 0 || isNull(s) {
+		return "", false
+	}
+	var list []json.RawMessage
+	if s[0] == '{' {
+		list = []json.RawMessage{s}
+	} else if decodeTolerant(s, &list) != nil {
+		return "", true
+	}
 	first, primary := -1, -1
-	for i, e := range emails {
-		if e.Value == "" {
+	values := make([]string, len(list))
+	for i, item := range list {
+		var e emailBody
+		if decodeTolerant(item, &e) != nil {
+			dropped = true
 			continue
 		}
+		var v string
+		if len(e.Value) > 0 && !isNull(e.Value) && decodeTolerant(e.Value, &v) != nil {
+			dropped = true
+			continue
+		}
+		if v == "" {
+			continue
+		}
+		if checkString("emails", v, MaxEmail) != nil {
+			dropped = true
+			continue
+		}
+		values[i] = v
 		if first < 0 {
 			first = i
 		}
-		if b, err := ParseActive(e.Primary); err == nil && b {
+		if b, e := parseActive(e.Primary); e == nil && b {
 			primary = i
 		}
 	}
 	switch {
 	case primary >= 0:
-		return emails[primary].Value
+		return values[primary], dropped
 	case first >= 0:
-		return emails[first].Value
+		return values[first], dropped
 	}
-	return ""
+	return "", dropped
 }
 
 // ParseActive reads a boolean attribute in either shape a provider sends: the

@@ -108,19 +108,19 @@ func TestDecodeUser(t *testing.T) {
 		}
 	})
 
-	t.Run("a string over its bound or holding a control character", func(t *testing.T) {
+	t.Run("a checked string over its bound or holding a control or format character", func(t *testing.T) {
 		long := strings.Repeat("x", MaxString+1)
-		longEmail := strings.Repeat("x", MaxEmail+1)
 		for _, body := range []string{
 			`{"userName":"a","displayName":"` + long + `"}`,
 			`{"userName":"` + long + `"}`,
 			`{"userName":"a","externalId":"` + long + `"}`,
-			`{"userName":"a","name":{"familyName":"` + long + `"}}`,
-			`{"userName":"a","emails":[{"value":"` + longEmail + `"}]}`,
 			`{"userName":"a\n"}`,
 			`{"userName":"a","displayName":"a\u0000b"}`,
-			`{"userName":"a","name":{"givenName":"\t"}}`,
 			`{"userName":"a","displayName":"a\u0085"}`,
+			`{"userName":"a\u202eb"}`,
+			`{"userName":"a","displayName":"evil\u202etxt.exe"}`,
+			`{"userName":"a","displayName":"a\u200bb"}`,
+			`{"userName":"a","externalId":"e\ufeff"}`,
 		} {
 			_, err := DecodeUser([]byte(body))
 			wantError(t, err, 400, "invalidValue")
@@ -128,6 +128,37 @@ func TestDecodeUser(t *testing.T) {
 		u, err := DecodeUser([]byte(`{"userName":"` + strings.Repeat("x", MaxString) + `","emails":[{"value":"` + strings.Repeat("x", MaxEmail) + `"}]}`))
 		if err != nil || len(u.UserName) != MaxString || len(u.Email) != MaxEmail {
 			t.Fatalf("strings at their bounds: %v", err)
+		}
+	})
+
+	t.Run("a bad name part or email is dropped, not refused", func(t *testing.T) {
+		long := strings.Repeat("x", MaxString+1)
+		longEmail := strings.Repeat("x", MaxEmail+1)
+		for _, body := range []string{
+			`{"userName":"a","active":false,"name":{"familyName":"` + long + `","givenName":"G"}}`,
+			`{"userName":"a","active":false,"name":{"familyName":"\t","givenName":"G"}}`,
+			`{"userName":"a","active":false,"name":{"familyName":"L\u202e","givenName":"G"}}`,
+			`{"userName":"a","active":false,"name":{"familyName":5,"givenName":"G"}}`,
+			`{"userName":"a","active":false,"name":{"givenName":"G","formatted":{"x":1}},"emails":[{"value":"` + longEmail + `"}]}`,
+			`{"userName":"a","active":false,"name":{"givenName":"G"},"emails":[{"value":"e\u0007@x","primary":true}]}`,
+			`{"userName":"a","active":false,"name":{"givenName":"G"},"emails":[{"value":5}]}`,
+			`{"userName":"a","active":false,"name":{"givenName":"G"},"emails":"x"}`,
+			`{"userName":"a","active":false,"name":{"givenName":"G"},"emails":[7]}`,
+		} {
+			u, err := DecodeUser([]byte(body))
+			if err != nil {
+				t.Fatalf("%.80s: %v", body, err)
+			}
+			sameUser(t, u, User{UserName: "a", GivenName: "G", Active: boolPtr(false)})
+		}
+		u, err := DecodeUser([]byte(`{"userName":"a","name":"x"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sameUser(t, u, User{UserName: "a"})
+		u, err = DecodeUser([]byte(`{"userName":"a","emails":[{"value":"bad\u202e@x","primary":true},{"value":"b@x"}]}`))
+		if err != nil || u.Email != "b@x" {
+			t.Fatalf("an unusable primary falls back to a usable address: %+v %v", u, err)
 		}
 	})
 
@@ -157,7 +188,7 @@ func TestDecodeUser(t *testing.T) {
 	})
 
 	t.Run("a known attribute of the wrong type", func(t *testing.T) {
-		for _, body := range []string{`{"userName":5}`, `{"userName":"a","name":"x"}`, `{"userName":"a","emails":"x"}`, `{"userName":"a","active":"yes"}`} {
+		for _, body := range []string{`{"userName":5}`, `{"userName":"a","displayName":5}`, `{"userName":"a","externalId":[]}`, `{"userName":"a","active":"yes"}`} {
 			_, err := DecodeUser([]byte(body))
 			wantError(t, err, 400, "invalidValue")
 		}

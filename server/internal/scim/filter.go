@@ -168,33 +168,56 @@ func parsePath(p, schema string) (path patchPath, ok bool) {
 	return path, path.attr != "" && !strings.ContainsAny(path.attr, ".:") && !strings.ContainsAny(path.sub, ".[]:")
 }
 
-// Page is the slice of a list a request asks for: StartIndex is 1-based and
-// at least 1, Count between 0 and MaxCount.
+// Page is the slice of a list a request asks for: StartIndex is 1-based,
+// between 1 and MaxStartIndex, Count between 0 and MaxCount.
 type Page struct {
 	StartIndex, Count int
 }
 
+// MaxStartIndex is the highest startIndex a page carries: one past the most
+// people a login keeps (250,000), so a larger one, which can only be past the
+// end and answer an empty page, is read as it, and arithmetic on it cannot
+// overflow.
+const MaxStartIndex = 250_001
+
 // ParsePage reads startIndex and count (RFC 7644 § 3.4.2.4), their names in
-// any case. count absent is DefaultCount, negative is 0, above MaxCount is
-// MaxCount; startIndex absent or below 1 is 1. A value that is not an integer
-// is 400 invalidValue.
+// any case. count absent is DefaultCount, negative is 0, above MaxCount
+// (however large) is MaxCount; startIndex absent or below 1 is 1, above
+// MaxStartIndex is MaxStartIndex. A value that is not an integer is 400
+// invalidValue.
 func ParsePage(q url.Values) (Page, error) {
 	p := Page{StartIndex: 1, Count: DefaultCount}
 	if s := queryValue(q, "startIndex"); s != "" {
-		n, err := strconv.Atoi(s)
-		if err != nil {
+		n, ok := parseClamped(s, 1, MaxStartIndex)
+		if !ok {
 			return Page{}, invalidValue("startIndex is not an integer")
 		}
-		p.StartIndex = max(n, 1)
+		p.StartIndex = n
 	}
 	if s := queryValue(q, "count"); s != "" {
-		n, err := strconv.Atoi(s)
-		if err != nil {
+		n, ok := parseClamped(s, 0, MaxCount)
+		if !ok {
 			return Page{}, invalidValue("count is not an integer")
 		}
-		p.Count = min(max(n, 0), MaxCount)
+		p.Count = n
 	}
 	return p, nil
+}
+
+// parseClamped reads s, a decimal integer of any size, as a value between lo
+// and hi. ok is false when s is not an integer.
+func parseClamped(s string, lo, hi int) (n int, ok bool) {
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		if ne, isNum := err.(*strconv.NumError); !isNum || ne.Err != strconv.ErrRange {
+			return 0, false
+		}
+		if strings.HasPrefix(s, "-") {
+			return lo, true
+		}
+		return hi, true
+	}
+	return min(max(n, lo), hi), true
 }
 
 // queryValue is q's first value of name, matched exactly, else in any case.

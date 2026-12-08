@@ -125,23 +125,27 @@ func invalidFilter(format string, args ...any) *Error {
 }
 
 // checkString refuses s, the value of field, when it is longer than max
-// bytes or holds a control character.
+// bytes or holds a control character (category Cc) or a format character
+// (category Cf, such as U+202E RIGHT-TO-LEFT OVERRIDE, which would let a name
+// shown to an administrator read as another).
 func checkString(field, s string, max int) *Error {
 	if len(s) > max {
 		return invalidValue("%s is longer than %d bytes", field, max)
 	}
 	for i := 0; i < len(s); {
 		r, n := utf8.DecodeRuneInString(s[i:])
-		if unicode.IsControl(r) {
-			return invalidValue("%s holds a control character", field)
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return invalidValue("%s holds a control or format character", field)
 		}
 		i += n
 	}
 	return nil
 }
 
-// checkUser refuses a user missing its userName or holding a string out of
-// bounds.
+// checkUser refuses a user missing its userName, or whose userName,
+// externalId or displayName is out of bounds. With active, these are the only
+// attributes a request is refused for: tolerant means ignored, not refused,
+// so a bad value of any other kept attribute is dropped where it is read.
 func checkUser(u *User) *Error {
 	if isBlank(u.UserName) {
 		return invalidValue("userName is required")
@@ -153,10 +157,6 @@ func checkUser(u *User) *Error {
 		{"userName", u.UserName, MaxString},
 		{"externalId", u.ExternalID, MaxString},
 		{"displayName", u.DisplayName, MaxString},
-		{"name.givenName", u.GivenName, MaxString},
-		{"name.familyName", u.FamilyName, MaxString},
-		{"name.formatted", u.Formatted, MaxString},
-		{"emails", u.Email, MaxEmail},
 	} {
 		if e := checkString(f.name, f.value, f.max); e != nil {
 			return e
