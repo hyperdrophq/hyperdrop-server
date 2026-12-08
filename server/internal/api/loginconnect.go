@@ -53,8 +53,9 @@ func (h *handler) identityTaken(p metadb.LoginProvider, subject, username string
 // nothing. The password gives way to the marker unless the account is an
 // administrator or the login is off (metadb.BindIdentity); the connect's
 // route had the person confirm it. When it does and the login's sign-ins
-// end on a schedule (limited), every sign-in the account already holds is
-// given an end in the binding's transaction. Every connect follows the directory calling the person a member, so a
+// end on a schedule (limited, asked of the login as the binding's
+// transaction reads it), every sign-in the account already holds is given
+// an end in the binding's transaction. Every connect follows the directory calling the person a member, so a
 // new binding carries that answer, given at answered (memberAnswer). A
 // binding it makes is recorded as the account's own, by the request r.
 func (h *handler) bindConnect(r *http.Request, username string, p metadb.LoginProvider, id metadb.Identity, answered, now time.Time) error {
@@ -70,7 +71,7 @@ func (h *handler) bindConnect(r *http.Request, username string, p metadb.LoginPr
 	}
 	id.ProviderID, id.Username = p.ID, u.Username
 	had := h.auditBound(u.Username, p.ID, id.Subject)
-	switch err := h.db.BindIdentity(memberAnswer(id, answered), true, h.limited(p), now); {
+	switch err := h.db.BindIdentity(memberAnswer(id, answered), true, h.limited, now); {
 	case errors.Is(err, metadb.ErrIdentityTaken):
 		return h.identityTaken(p, id.Subject, u.Username)
 	case errors.Is(err, metadb.ErrInactive), errors.Is(err, metadb.ErrSignInOff):
@@ -398,7 +399,7 @@ func (h *handler) linkUser(w http.ResponseWriter, r *http.Request) {
 	}
 	had := h.auditBound(target.Username, p.ID, req.Subject)
 	err = h.db.BindIdentity(memberAnswer(metadb.Identity{ProviderID: p.ID, Subject: req.Subject, Username: target.Username,
-		Email: m.Email, DisplayName: called}, time.Now()), true, h.limited(p), time.Now())
+		Email: m.Email, DisplayName: called}, time.Now()), true, h.limited, time.Now())
 	switch {
 	case errors.Is(err, metadb.ErrIdentityTaken):
 		err = h.identityTaken(p, req.Subject, target.Username)

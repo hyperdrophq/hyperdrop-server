@@ -68,7 +68,7 @@ func readySCIMLogin(t *testing.T, f webFixture) string {
 		t.Fatal(err)
 	}
 	if err := f.db.BindIdentity(metadb.Identity{ProviderID: p.ID, Subject: scimAdminSubject, Username: metadb.DefaultAdminName,
-		DisplayName: "Boss"}, false, false, now); err != nil {
+		DisplayName: "Boss"}, false, nil, now); err != nil {
 		t.Fatal(err)
 	}
 	return p.ID
@@ -147,7 +147,7 @@ func (x *scimAdminFix) bound(t *testing.T, name, subject, display string) {
 		t.Fatal(err)
 	}
 	if err := x.f.db.BindIdentity(metadb.Identity{ProviderID: x.id, Subject: subject, Username: name, DisplayName: display},
-		true, true, time.Now()); err != nil {
+		true, x.f.hd.limited, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -467,7 +467,7 @@ func TestActivating(t *testing.T) {
 		t.Fatalf("the mapping refusal = %s", rec.Body)
 	}
 	if err := x.f.db.BindIdentity(metadb.Identity{ProviderID: x.id, Subject: scimAdminSubject, Username: metadb.DefaultAdminName},
-		false, false, time.Now()); err != nil {
+		false, nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	unchanged("the refusals")

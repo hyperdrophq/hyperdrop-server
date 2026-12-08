@@ -103,7 +103,7 @@ func newVendorFix(t *testing.T, kind string) *vendorFix {
 		x.boss, x.ann = authentikAda, authentikDana
 	}
 	if err := f.db.BindIdentity(metadb.Identity{ProviderID: x.id, Subject: x.boss.ExternalID, Username: metadb.DefaultAdminName,
-		DisplayName: x.boss.DisplayName}, false, false, time.Now()); err != nil {
+		DisplayName: x.boss.DisplayName}, false, nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	minted := x.mint(t)

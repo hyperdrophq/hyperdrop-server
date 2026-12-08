@@ -53,7 +53,7 @@ func newActFixture(t *testing.T) actFixture {
 
 func (f actFixture) bind(t *testing.T, name, subject, display string) {
 	t.Helper()
-	if err := f.db.BindIdentity(Identity{ProviderID: f.p.ID, Subject: subject, Username: name, DisplayName: display}, true, true, f.now); err != nil {
+	if err := f.db.BindIdentity(Identity{ProviderID: f.p.ID, Subject: subject, Username: name, DisplayName: display}, true, limitedIf(true), f.now); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1051,7 +1051,7 @@ func TestAResolveUnbindsOneLogin(t *testing.T) {
 	readyProvider(t, f.db, "other")
 	other := LoginProvider{ID: "other"}
 	annPhone := f.member(t, "ann", "s-ann", "Ann")
-	if err := f.db.BindIdentity(Identity{ProviderID: other.ID, Subject: "o-ann", Username: "ann"}, false, true, f.now); err != nil {
+	if err := f.db.BindIdentity(Identity{ProviderID: other.ID, Subject: "o-ann", Username: "ann"}, false, limitedIf(true), f.now); err != nil {
 		t.Fatal(err)
 	}
 	_, oktaPhone, err := f.db.MintProviderSignInAs(ProviderSignIn{Username: "ann", ProviderID: other.ID, Subject: "o-ann",
@@ -1318,7 +1318,7 @@ func TestTheDirectoryOwesItsOwnMatch(t *testing.T) {
 	if _, _, err := db.CreateUser("boss", "pw-boss", RoleAdmin, Settings{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "s-admin", Username: "boss"}, true, true, loginNow); err != nil {
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "s-admin", Username: "boss"}, true, limitedIf(true), loginNow); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.SetSCIMToken(p.ID, "hash-1", loginNow); err != nil {
@@ -1378,7 +1378,7 @@ func TestALatePushOwesTheMatchAgain(t *testing.T) {
 	if _, _, err := db.CreateUser("boss", "pw-boss", RoleAdmin, Settings{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "s-admin", Username: "boss"}, true, true, loginNow); err != nil {
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "s-admin", Username: "boss"}, true, limitedIf(true), loginNow); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.SetSCIMToken(p.ID, "hash-1", loginNow); err != nil {
@@ -1440,7 +1440,7 @@ func TestALatePushOwesTheMatchAgain(t *testing.T) {
 	if _, _, err := db.CreateUser("finn", "pw-finn", RoleUser, Settings{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "s-finn", Username: "finn"}, true, true, loginNow); err != nil {
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "s-finn", Username: "finn"}, true, limitedIf(true), loginNow); err != nil {
 		t.Fatal(err)
 	}
 	push("finn", "s-finn", true)

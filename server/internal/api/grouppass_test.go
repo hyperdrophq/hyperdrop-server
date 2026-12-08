@@ -18,7 +18,7 @@ import (
 // and loses the access it gave at once.
 func TestTheGroupPassRemovesAMemberAndTheirAccess(t *testing.T) {
 	p, eng := newFollowFix(t)
-	if err := p.f.db.BindIdentity(metadb.Identity{ProviderID: p.login, Subject: boss.ID, Username: "alice"}, false, false, time.Now()); err != nil {
+	if err := p.f.db.BindIdentity(metadb.Identity{ProviderID: p.login, Subject: boss.ID, Username: "alice"}, false, nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	p.fake.AddUserGroup(slacktest.Team, "S1", "eng", "Engineering", anna.ID, bob.ID, boss.ID)

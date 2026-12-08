@@ -283,9 +283,10 @@ func kindReadsDirectory(p metadb.LoginProvider) bool {
 // limited reports whether the sign-ins of the login p end on a schedule
 // (metadb.LimitedWebFor, metadb.LimitedWebIdle, metadb.LimitedDeviceFor):
 // its directory is not active and its kind's credentials do not read one.
-// Every mint of a sign-in the login vouched for asks it of the login as the
-// mint's own transaction reads it (metadb.LimitedBy), and the store writes
-// the answer on the sign-in's row.
+// Every mint of a sign-in the login vouched for, and every bind that drops
+// an account's password, asks it of the login as its own transaction reads
+// it (metadb.LimitedBy), and the store writes the answer on the sign-ins'
+// rows.
 func (h *handler) limited(p metadb.LoginProvider) bool {
 	k, ok := kindOf(p.Kind)
 	return h.directoryOf(p).State != dirStateActive && !(ok && k.rosterWithCredentials)

@@ -337,7 +337,7 @@ func TestABindStampsTheAccountsSignIns(t *testing.T) {
 	}
 
 	device, sooner, keptUsed, keptIdle, public := held("carl")
-	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U2", Username: "carl"}, true, true, t1); err != nil {
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U2", Username: "carl"}, true, limitedIf(true), t1); err != nil {
 		t.Fatal(err)
 	}
 	carl := func(hash string) Token {
@@ -395,7 +395,7 @@ func TestABindStampsTheAccountsSignIns(t *testing.T) {
 			execRaw(t, db, `UPDATE users SET role = ? WHERE username = ?`, RoleAdmin, c.name)
 		}
 		before := signInRows(t, db, c.name)
-		if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "S-" + c.name, Username: c.name}, c.drop, c.limited, t1); err != nil {
+		if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "S-" + c.name, Username: c.name}, c.drop, limitedIf(c.limited), t1); err != nil {
 			t.Fatal(err)
 		}
 		if after := signInRows(t, db, c.name); !slices.Equal(before, after) {
@@ -413,7 +413,7 @@ func boundAdmin(t *testing.T, db *DB, p LoginProvider, name string, t0 time.Time
 	if _, _, err := db.CreateUser(name, "pw-"+name, RoleAdmin, Settings{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "S-" + name, Username: name}, true, true, t0); err != nil {
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "S-" + name, Username: name}, true, limitedIf(true), t0); err != nil {
 		t.Fatal(err)
 	}
 	var err error
@@ -566,7 +566,7 @@ func TestATouchNeverLengthensAnEndStampedBesideIt(t *testing.T) {
 		t.Fatal("the read does not move the session at the use; the test proves nothing")
 	}
 
-	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U2", Username: "carl"}, true, true, t1); err != nil {
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U2", Username: "carl"}, true, limitedIf(true), t1); err != nil {
 		t.Fatal(err)
 	}
 	var moved webMove
@@ -740,5 +740,56 @@ func TestTheMintAsksTheLoginItsOwnTransactionReads(t *testing.T) {
 	}
 	if !slices.Equal(seen, []string{"", "", ""}) {
 		t.Fatalf("the mints read the login's directory as %q", seen)
+	}
+}
+
+// A bind that drops the password asks whether the login's sign-ins end on a
+// schedule of the login as its own transaction reads it: a directory revoked
+// after the caller read the login, and before the bind, still has the bind
+// give every sign-in the account holds an end.
+func TestTheBindAsksTheLoginItsOwnTransactionReads(t *testing.T) {
+	db, p := readyLogin(t)
+	if err := db.SetDirectoryState(p.ID, DirectoryActive, loginNow); err != nil {
+		t.Fatal(err)
+	}
+	read, err := db.LoginProvider(p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if read.DirectoryState != DirectoryActive {
+		t.Fatalf("the login as the caller read it: directory %q", read.DirectoryState)
+	}
+	mustUser(t, db, "carl")
+	device, err := db.MintTokenCreatedAt("carl", "Mac", loginNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	web, err := db.MintWebSession("carl", "Kept", true, loginNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetDirectoryState(p.ID, "", loginNow); err != nil {
+		t.Fatal(err)
+	}
+	var seen []string
+	by := func(l LoginProvider) bool {
+		seen = append(seen, l.DirectoryState)
+		return l.DirectoryState != DirectoryActive
+	}
+
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U2", Username: "carl"}, true, by, loginNow); err != nil {
+		t.Fatal(err)
+	}
+	u, err := db.User("carl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	end := loginNow.Add(LimitedDeviceFor)
+	wantRenewAt(t, "the device token bound after the revoke", tokenNamedIn(t, u, TokenHash(device)), &end)
+	if tok := tokenNamedIn(t, u, WebSessionHash(web)); !tok.Limited {
+		t.Fatal("the web session bound after the revoke is not limited")
+	}
+	if !slices.Equal(seen, []string{""}) {
+		t.Fatalf("the bind read the login's directory as %q", seen)
 	}
 }

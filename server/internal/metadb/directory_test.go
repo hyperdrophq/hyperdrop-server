@@ -41,7 +41,7 @@ func newDirectorySignIns(t *testing.T) directorySignIns {
 		t.Fatal(err)
 	}
 	mustUser(t, db, "mia")
-	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "M1", Username: "mia"}, true, true, t0); err != nil {
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "M1", Username: "mia"}, true, limitedIf(true), t0); err != nil {
 		t.Fatal(err)
 	}
 	if !mustUserRow(t, db, "mia").SlackOnly() {
@@ -50,7 +50,7 @@ func newDirectorySignIns(t *testing.T) directorySignIns {
 	if _, _, err := db.CreateUser("boss", "pw-boss", RoleAdmin, Settings{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "B1", Username: "boss"}, true, true, t0); err != nil {
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "B1", Username: "boss"}, true, limitedIf(true), t0); err != nil {
 		t.Fatal(err)
 	}
 	s := directorySignIns{db: db, p: p, t0: t0}

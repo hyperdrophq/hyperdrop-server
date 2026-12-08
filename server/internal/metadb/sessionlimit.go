@@ -34,9 +34,10 @@ import (
 // bearer lookup that finds it and by PruneEndedTokens.
 
 // LimitedBy answers whether a sign-in the login vouched for ends on a
-// schedule. A mint asks it of the login as the mint's own transaction reads
-// it (limitedTx), so a directory activated, deactivated or revoked while the
-// sign-in was under way decides what the mint makes.
+// schedule. A mint, and a bind that drops the password (BindIdentity), ask
+// it of the login as their own transaction reads it (limitedTx), so a
+// directory activated, deactivated or revoked while the sign-in or the bind
+// was under way decides what they make.
 type LimitedBy func(LoginProvider) bool
 
 // limitedTx asks by of the login providerID as tx reads it; a nil by

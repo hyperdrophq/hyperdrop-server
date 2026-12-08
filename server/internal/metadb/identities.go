@@ -165,20 +165,20 @@ func (db *DB) AccountIdentities(names ...string) (out map[string][]AccountIdenti
 // in the binding's transaction: bound while it is off, the account keeps the
 // password until turning the provider on drops it (SetProviderEnabled). An
 // administrator keeps its password. The account's tokens and sessions stay
-// signed in; when the bind drops the password and limited says the login's
-// sign-ins end on a schedule (the caller's judgement of the login), each of
-// them is given an end in the same transaction (writeMarkerTx), so every
-// sign-in of an account holding the marker ends. A bind that keeps the
-// password changes none of them. An id carrying a membership answer
+// signed in; when the bind drops the password and limited answers that the
+// login's sign-ins end on a schedule, asked of the login as the binding's
+// transaction reads it (LimitedBy), each of them is given an end in the same
+// transaction (writeMarkerTx), so every sign-in of an account holding the
+// marker ends. A bind that keeps the password changes none of them. An id carrying a membership answer
 // (LastCheckAt set) is bound with it. The person's pick at the provider, if
 // any, is deleted in the same transaction (deletePick): a bound person is
 // nobody's pick.
-func (db *DB) BindIdentity(id Identity, dropPassword, limited bool, now time.Time) error {
+func (db *DB) BindIdentity(id Identity, dropPassword bool, limited LimitedBy, now time.Time) error {
 	return db.write(func(tx *sql.Tx) error { return bindIdentityTx(tx, id, dropPassword, limited, now) })
 }
 
 // bindIdentityTx is BindIdentity inside the caller's transaction.
-func bindIdentityTx(tx *sql.Tx, id Identity, dropPassword, limited bool, now time.Time) error {
+func bindIdentityTx(tx *sql.Tx, id Identity, dropPassword bool, limited LimitedBy, now time.Time) error {
 	u, err := scanUser(tx, id.Username)
 	if err != nil {
 		return err
@@ -219,7 +219,11 @@ func bindIdentityTx(tx *sql.Tx, id Identity, dropPassword, limited bool, now tim
 	if err := tx.QueryRow(`SELECT enabled FROM login_providers WHERE id = ?`, id.ProviderID).Scan(&on); err != nil || !on {
 		return err
 	}
-	return writeMarkerTx(tx, id.Username, limited, now)
+	ends, err := limitedTx(tx, id.ProviderID, limited)
+	if err != nil {
+		return err
+	}
+	return writeMarkerTx(tx, id.Username, ends, now)
 }
 
 // deletePick deletes the pick of subject at the provider, if any. Runs

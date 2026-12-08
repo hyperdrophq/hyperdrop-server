@@ -648,7 +648,7 @@ func TestConnectingWritesOnlyRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustUser(t, db, "kim")
-	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "oid-kim", Username: "kim"}, true, true, scimNow); err != nil {
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "oid-kim", Username: "kim"}, true, limitedIf(true), scimNow); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := db.MintProviderSignInAs(ProviderSignIn{Username: "kim", ProviderID: p.ID, Subject: "oid-kim",

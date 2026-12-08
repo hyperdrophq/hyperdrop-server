@@ -324,7 +324,7 @@ func TestATestRefusals(t *testing.T) {
 	t.Run("identity taken", func(t *testing.T) {
 		s := newLoginTestFixture(t)
 		id := s.live(t, "oidc")
-		if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: id, Subject: "u-1", Username: "alice"}, false, false, time.Now()); err != nil {
+		if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: id, Subject: "u-1", Username: "alice"}, false, nil, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		before := s.stored(t, id)
@@ -339,7 +339,7 @@ func TestATestRefusals(t *testing.T) {
 	t.Run("another person", func(t *testing.T) {
 		s := newLoginTestFixture(t)
 		id := s.live(t, "oidc")
-		if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: id, Subject: "u-9", Username: metadb.DefaultAdminName}, false, false, time.Now()); err != nil {
+		if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: id, Subject: "u-9", Username: metadb.DefaultAdminName}, false, nil, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		before := s.stored(t, id)
@@ -481,7 +481,7 @@ func TestATestOnALiveLoginRotates(t *testing.T) {
 	people := map[string]string{"bob": "u-2", "carol": "u-3"}
 	for name, subject := range people {
 		seedUser(t, s.f.db, name)
-		if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: id, Subject: subject, Username: name}, false, false, time.Now()); err != nil {
+		if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: id, Subject: subject, Username: name}, false, nil, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		if _, _, err := s.f.db.MintWebSessionForIdentity(metadb.IdentitySignIn{ProviderID: id, Subject: subject, Username: name,

@@ -219,7 +219,7 @@ func TestAGroupWithHandMembersFollowsAndTheyAreReplaced(t *testing.T) {
 func TestSyncNowAddsAndRemoves(t *testing.T) {
 	p, eng := newFollowFix(t)
 	p.follow(t, eng.ID, "T1/S1")
-	if err := p.f.db.BindIdentity(metadb.Identity{ProviderID: p.login, Subject: boss.ID, Username: "dave"}, false, false, time.Now()); err != nil {
+	if err := p.f.db.BindIdentity(metadb.Identity{ProviderID: p.login, Subject: boss.ID, Username: "dave"}, false, nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	p.fake.AddUserGroup(slacktest.Team, "S1", "eng", "Engineering", bob.ID, boss.ID)
@@ -492,7 +492,7 @@ func TestAStoredFollowResolvesUnderAnotherWorkspace(t *testing.T) {
 // group: the sync maps again once.
 func TestAVanishedAccountDoesNotFailTheGroup(t *testing.T) {
 	p, eng := newFollowFix(t)
-	if err := p.f.db.BindIdentity(metadb.Identity{ProviderID: p.login, Subject: boss.ID, Username: "dave"}, false, false, time.Now()); err != nil {
+	if err := p.f.db.BindIdentity(metadb.Identity{ProviderID: p.login, Subject: boss.ID, Username: "dave"}, false, nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	p.fake.AddUserGroup(slacktest.Team, "S1", "eng", "Engineering", bob.ID, boss.ID)
@@ -546,7 +546,7 @@ func TestRemovingAMemberEndsTheirGroupAccess(t *testing.T) {
 	p, eng := newFollowFix(t)
 	// alice, the share's owner, is boss at the login and in the user group,
 	// so she sees the group she shares with.
-	if err := p.f.db.BindIdentity(metadb.Identity{ProviderID: p.login, Subject: boss.ID, Username: "alice"}, false, false, time.Now()); err != nil {
+	if err := p.f.db.BindIdentity(metadb.Identity{ProviderID: p.login, Subject: boss.ID, Username: "alice"}, false, nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	p.fake.AddUserGroup(slacktest.Team, "S1", "eng", "Engineering", anna.ID, bob.ID, boss.ID)

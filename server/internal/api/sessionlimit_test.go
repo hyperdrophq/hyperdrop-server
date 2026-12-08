@@ -374,7 +374,7 @@ func TestADemotionGivesTheAccountsSignInsAnEnd(t *testing.T) {
 			if _, _, err := s.f.db.CreateUser(name, name+"-long-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
 				t.Fatal(err)
 			}
-			if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: "S-" + name, Username: name}, true, false, time.Now()); err != nil {
+			if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: "S-" + name, Username: name}, true, nil, time.Now()); err != nil {
 				t.Fatal(err)
 			}
 			device, err := s.f.db.MintToken(name, "Mac")

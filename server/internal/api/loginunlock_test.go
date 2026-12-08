@@ -244,7 +244,7 @@ func TestALockedServerKeepsAnExistingLoginWorking(t *testing.T) {
 		http.StatusTooManyRequests, "rate-limited")
 	// An account already bound connects again: nobody new is admitted.
 	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: id, Subject: boss.ID, Username: metadb.DefaultAdminName},
-		false, false,
+		false, nil,
 		time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -292,7 +292,7 @@ func TestALockedServerKeepsSharingMessagesAndFollowedGroups(t *testing.T) {
 	p, eng := newFollowFix(t)
 	p.follow(t, eng.ID, "T1/S1")
 	if err := p.f.db.BindIdentity(metadb.Identity{ProviderID: p.login, Subject: boss.ID, Username: "alice", DisplayName: "Anna"},
-		false, false,
+		false, nil,
 		time.Now()); err != nil {
 		t.Fatal(err)
 	}

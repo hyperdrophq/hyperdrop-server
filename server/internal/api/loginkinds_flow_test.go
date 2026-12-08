@@ -682,7 +682,7 @@ func TestEachKindConnectRefusesAPersonBoundElsewhere(t *testing.T) {
 		k.live(t, false)
 		s := k.routes()
 		if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: anna.ID, Username: metadb.DefaultAdminName},
-			false, false,
+			false, nil,
 			time.Now()); err != nil {
 			t.Fatal(err)
 		}

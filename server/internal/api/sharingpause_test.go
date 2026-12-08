@@ -103,7 +103,7 @@ func TestPauseRouteStopsEveryDoor(t *testing.T) {
 func TestNoSlackMessageWhilePaused(t *testing.T) {
 	p := newPeopleFix(t)
 	if err := p.f.db.BindIdentity(metadb.Identity{ProviderID: p.login, Subject: boss.ID, Username: "alice", DisplayName: "Anna"},
-		false, false,
+		false, nil,
 		time.Now()); err != nil {
 		t.Fatal(err)
 	}

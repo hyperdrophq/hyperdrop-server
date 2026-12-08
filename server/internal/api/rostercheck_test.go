@@ -23,7 +23,7 @@ import (
 // sign-in binds a non-administrator: the password gives way to the marker.
 func bindTo(t *testing.T, f webFixture, id, name, subject string) {
 	t.Helper()
-	if err := f.db.BindIdentity(metadb.Identity{ProviderID: id, Subject: subject, Username: name}, true, false, time.Now()); err != nil {
+	if err := f.db.BindIdentity(metadb.Identity{ProviderID: id, Subject: subject, Username: name}, true, nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 }

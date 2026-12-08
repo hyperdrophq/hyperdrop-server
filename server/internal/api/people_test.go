@@ -40,7 +40,7 @@ func newPeopleFix(t *testing.T) *peopleFix {
 	p.ops = p.group(t, "Ops", "carol", "dave")
 	for name, u := range map[string]slacktest.User{"bob": bob, "carol": anna} {
 		if err := f.db.BindIdentity(metadb.Identity{ProviderID: login, Subject: u.ID, Username: name, DisplayName: u.RealName},
-			false, false,
+			false, nil,
 			now); err != nil {
 			t.Fatal(err)
 		}
@@ -419,7 +419,7 @@ func TestRemovingSomeoneElsesGrantIsNotAllowed(t *testing.T) {
 func TestAlsoSendInSlackMessagesThePerson(t *testing.T) {
 	p := newPeopleFix(t)
 	if err := p.f.db.BindIdentity(metadb.Identity{ProviderID: p.login, Subject: boss.ID, Username: "alice", DisplayName: "Anna"},
-		false, false,
+		false, nil,
 		time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -437,7 +437,7 @@ func TestAlsoSendInSlackMessagesThePerson(t *testing.T) {
 	// erin views the share through Design already: it is not shared with
 	// her anew, and she is answered as any person not messaged.
 	if err := p.f.db.BindIdentity(metadb.Identity{ProviderID: p.login, Subject: guest.ID, Username: "erin", DisplayName: guest.RealName},
-		false, false,
+		false, nil,
 		time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -500,7 +500,7 @@ func TestTheMessageEscapesItsNames(t *testing.T) {
 	}
 	p := newPeopleFix(t)
 	if err := p.f.db.BindIdentity(metadb.Identity{ProviderID: p.login, Subject: boss.ID, Username: "alice", DisplayName: "A<b>&c"},
-		false, false,
+		false, nil,
 		time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -518,7 +518,7 @@ func TestTheMessageEscapesItsNames(t *testing.T) {
 func TestMessagesAreCappedPerAddAndPerHour(t *testing.T) {
 	p := newPeopleFix(t)
 	if err := p.f.db.BindIdentity(metadb.Identity{ProviderID: p.login, Subject: guest.ID, Username: "erin", DisplayName: guest.RealName},
-		false, false,
+		false, nil,
 		time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -885,7 +885,7 @@ func TestAddingPeopleWhereAShareTakesNone(t *testing.T) {
 func TestOnlyASentMessageCountsTowardTheHour(t *testing.T) {
 	p := newPeopleFix(t)
 	if err := p.f.db.BindIdentity(metadb.Identity{ProviderID: p.login, Subject: guest.ID, Username: "erin", DisplayName: guest.RealName},
-		false, false,
+		false, nil,
 		time.Now()); err != nil {
 		t.Fatal(err)
 	}

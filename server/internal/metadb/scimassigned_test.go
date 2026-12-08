@@ -16,7 +16,7 @@ func assignedFixture(t *testing.T) (*DB, LoginProvider, map[string]string) {
 	approvers := map[string]string{}
 	for _, name := range []string{"alice", "bob"} {
 		mustUser(t, db, name)
-		if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "oid-" + name, Username: name}, false, false, scimNow); err != nil {
+		if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "oid-" + name, Username: name}, false, nil, scimNow); err != nil {
 			t.Fatal(err)
 		}
 		raw, err := db.MintTokenCreatedAt(name, name+"'s Mac", scimNow)
@@ -103,7 +103,7 @@ func TestAPhoneApprovalOfAnAdministratorIsNotRefusedForARow(t *testing.T) {
 	if _, _, err := db.CreateUser("boss", "pw-boss", RoleAdmin, Settings{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "oid-boss", Username: "boss"}, false, false, scimNow); err != nil {
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "oid-boss", Username: "boss"}, false, nil, scimNow); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := db.MintTokenCreatedAt("boss", "Boss's Mac", scimNow)
