@@ -4,10 +4,14 @@ import (
 	"bytes"
 	"compress/flate"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -558,5 +562,234 @@ func TestServe(t *testing.T) {
 	defer g.Close()
 	if g.EntityID() != "http://idp.test:8089/metadata" {
 		t.Fatalf("entity id = %s", g.EntityID())
+	}
+}
+
+// fatalRecorder stands in for a test so that a Fatal of the fake can be
+// observed: it records the message and unwinds with itself as the panic.
+type fatalRecorder struct {
+	testing.TB
+	msg string
+}
+
+func (r *fatalRecorder) Helper() {}
+
+func (r *fatalRecorder) Fatal(args ...any) {
+	r.msg = fmt.Sprint(args...)
+	panic(r)
+}
+
+func (r *fatalRecorder) Fatalf(format string, args ...any) {
+	r.msg = fmt.Sprintf(format, args...)
+	panic(r)
+}
+
+// wrapRefusal answers the message Wrap fails the test with, "" when it wraps.
+func wrapRefusal(t *testing.T, f *samltest.Fake, good url.Values, shape string) (msg string) {
+	r := &fatalRecorder{TB: t}
+	defer func() {
+		if p := recover(); p != nil {
+			if p != any(r) {
+				panic(p)
+			}
+			msg = r.msg
+		}
+	}()
+	f.Wrap(r, good, shape)
+	return ""
+}
+
+// Each shape wraps an answer signed in the one way it needs: XSW1 and XSW2 a
+// Response signed alone, XSW3 to XSW8 an Assertion signed alone. Under both
+// signatures any shape only breaks a digest, so Wrap refuses it, as it
+// refuses any other mode, naming the one the shape needs.
+func TestWrapTakesOnlyTheSigningItsShapeNeeds(t *testing.T) {
+	f := samltest.New(t)
+	sso := ssoOf(t, f)
+	answers := map[string]url.Values{}
+	for _, sign := range []string{"assertion", "response", "both", "none"} {
+		f.Sign(sign)
+		answers[sign] = f.Answer(t, authnRequest(t, sso, "_n", "rs", "", ""))
+	}
+	for _, shape := range []string{"XSW1", "XSW2", "XSW3", "XSW4", "XSW5", "XSW6", "XSW7", "XSW8"} {
+		needs := "assertion"
+		if shape == "XSW1" || shape == "XSW2" {
+			needs = "response"
+		}
+		for sign, good := range answers {
+			msg := wrapRefusal(t, f, good, shape)
+			switch {
+			case sign == needs && msg != "":
+				t.Errorf("%s under Sign(%q) refused: %s", shape, sign, msg)
+			case sign != needs && msg == "":
+				t.Errorf("%s under Sign(%q) was wrapped", shape, sign)
+			case sign != needs && !strings.Contains(msg, `Sign("`+needs+`")`):
+				t.Errorf("%s under Sign(%q): %q does not name Sign(%q)", shape, sign, msg, needs)
+			}
+		}
+	}
+}
+
+// signedElements answers the elements of an answer that carry a signature of
+// their own: the Response, and each Assertion directly under it, each
+// detached from the document with the namespaces in scope.
+func signedElements(t *testing.T, doc *etree.Document) []*etree.Element {
+	t.Helper()
+	var out []*etree.Element
+	for _, el := range append([]*etree.Element{doc.Root()}, doc.Root().ChildElements()...) {
+		if (el == doc.Root() || (el.Tag == "Assertion" && el.NamespaceURI() == nsAssertion)) && directChild(el, nsDSig, "Signature") != nil {
+			ctx, err := etreeutils.NSBuildParentContext(el)
+			if err != nil {
+				t.Fatal(err)
+			}
+			detached, err := etreeutils.NSDetatch(ctx, el)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, detached)
+		}
+	}
+	return out
+}
+
+// trusting answers a validation context trusting the DER certificates certs.
+func trusting(t *testing.T, certs ...[]byte) *dsig.ValidationContext {
+	t.Helper()
+	store := dsig.MemoryX509CertificateStore{}
+	for _, der := range certs {
+		c, err := x509.ParseCertificate(der)
+		if err != nil {
+			t.Fatal(err)
+		}
+		store.Roots = append(store.Roots, c)
+	}
+	return dsig.NewDefaultValidationContext(&store)
+}
+
+// opened answers the assertion inside an encrypted answer's
+// EncryptedAssertion, decrypted with the fake's key.
+func opened(t *testing.T, f *samltest.Fake, doc *etree.Document) *etree.Document {
+	t.Helper()
+	ek := doc.FindElement("./Response/EncryptedAssertion/EncryptedData/KeyInfo/EncryptedKey/CipherData/CipherValue")
+	cv := doc.FindElement("./Response/EncryptedAssertion/EncryptedData/CipherData/CipherValue")
+	if ek == nil || cv == nil || f.EncryptionKey() == nil {
+		t.Fatal("no EncryptedAssertion to open")
+	}
+	wrapped, err := base64.StdEncoding.DecodeString(ek.Text())
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := rsa.DecryptOAEP(sha256.New(), nil, f.EncryptionKey(), wrapped, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := base64.StdEncoding.DecodeString(cv.Text())
+	if err != nil || len(sealed) < gcm.NonceSize() {
+		t.Fatalf("cipher value: %v", err)
+	}
+	plain, err := gcm.Open(nil, sealed[:gcm.NonceSize()], sealed[gcm.NonceSize():], nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inner := etree.NewDocument()
+	if err := inner.ReadFromBytes(plain); err != nil {
+		t.Fatal(err)
+	}
+	return inner
+}
+
+// Every tamper that changes a value before signing keeps each signature the
+// answer carries valid under the metadata's certificate, in every signing
+// mode, the encrypted assertion's once opened; signature breaks every digest;
+// otherkey verifies only under the certificate its own KeyInfo carries; the
+// denied status carries no signature.
+func TestTamperedSignatures(t *testing.T) {
+	f := samltest.New(t)
+	sso := ssoOf(t, f)
+	idp, err := saml.ParseMetadata(f.Metadata())
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata := trusting(t, idp.Certificates...)
+	kept := []string{"", "issuer", "audience", "recipient", "destination", "inresponseto", "no-inresponseto",
+		"notbefore", "expired", "two-assertions", "comment-in-nameid", "pi", "transient", "empty-nameid", "encrypted"}
+	for _, sign := range []string{"assertion", "response", "both"} {
+		f.Sign(sign)
+		answer := func(tamper string) *etree.Document {
+			f.Tamper(tamper)
+			return decode(t, f.Answer(t, authnRequest(t, sso, "_n", "rs", "", "")))
+		}
+		for _, tamper := range kept {
+			doc := answer(tamper)
+			signed := signedElements(t, doc)
+			want := 0
+			if sign != "assertion" {
+				want++
+			}
+			if sign != "response" {
+				switch tamper {
+				case "two-assertions":
+					want += 2
+				case "encrypted":
+				default:
+					want++
+				}
+			}
+			if len(signed) != want {
+				t.Errorf("Sign(%q) %q: %d signed elements, want %d", sign, tamper, len(signed), want)
+			}
+			for _, el := range signed {
+				if _, err := metadata.Validate(el); err != nil {
+					t.Errorf("Sign(%q) %q: the %s signature: %v", sign, tamper, el.Tag, err)
+				}
+			}
+			if tamper == "encrypted" && sign != "response" {
+				if _, err := metadata.Validate(opened(t, f, doc).Root()); err != nil {
+					t.Errorf("Sign(%q) encrypted: the opened assertion's signature: %v", sign, err)
+				}
+			}
+		}
+
+		doc := answer("signature")
+		signed := signedElements(t, doc)
+		if len(signed) == 0 {
+			t.Fatalf("Sign(%q) signature: nothing signed", sign)
+		}
+		for _, el := range signed {
+			if _, err := metadata.Validate(el); err == nil {
+				t.Errorf("Sign(%q) signature: the %s signature verified", sign, el.Tag)
+			}
+		}
+		for _, sig := range named(doc, nsDSig, "Signature") {
+			if digestMatches(t, doc, sig) {
+				t.Errorf("Sign(%q) signature: a digest still matches", sign)
+			}
+		}
+
+		doc = answer("otherkey")
+		for _, el := range signedElements(t, doc) {
+			if _, err := metadata.Validate(el); err == nil {
+				t.Errorf("Sign(%q) otherkey: the %s signature verified under the metadata's certificate", sign, el.Tag)
+			}
+			own, err := base64.StdEncoding.DecodeString(directChild(el, nsDSig, "Signature").FindElement("./KeyInfo/X509Data/X509Certificate").Text())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := trusting(t, own).Validate(el); err != nil {
+				t.Errorf("Sign(%q) otherkey: the %s signature under its own certificate: %v", sign, el.Tag, err)
+			}
+		}
+
+		if doc := answer("status-denied"); len(named(doc, nsDSig, "Signature")) != 0 {
+			t.Errorf("Sign(%q) status-denied carries a signature", sign)
+		}
 	}
 }

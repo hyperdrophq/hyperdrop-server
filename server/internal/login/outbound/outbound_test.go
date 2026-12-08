@@ -285,8 +285,9 @@ func TestAllowPrivate(t *testing.T) {
 func TestRootCAs(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(ok))
 	defer srv.Close()
-	if _, err := New(Policy{AllowPrivate: true}).Get(srv.URL); err == nil {
-		t.Fatal("a certificate no root vouches for was taken")
+	var unverified *tls.CertificateVerificationError
+	if _, err := New(Policy{AllowPrivate: true}).Get(srv.URL); !errors.As(err, &unverified) {
+		t.Fatalf("a certificate no root vouches for: err = %v, want a certificate verification error", err)
 	}
 	pool := x509.NewCertPool()
 	pool.AddCert(srv.Certificate())

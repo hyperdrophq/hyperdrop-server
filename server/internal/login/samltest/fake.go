@@ -49,6 +49,14 @@ import (
 // IssueInstant staying at the base); the tamper expired ends the Conditions
 // Shift before the base (its NotBefore and the IssueInstant ConditionsLifetime
 // earlier still, the SubjectConfirmationData's NotOnOrAfter unchanged).
+//
+// With P the instant the service provider judges by, each stamp is put d
+// away from it with every other stamp valid: NotBefore d ahead is Clock(P + d)
+// with no tamper (NotBefore at the IssueInstant, as Entra issues it); the
+// Conditions' NotOnOrAfter d past is Tamper("expired") with
+// Clock(P + Shift - d); the SubjectConfirmationData's NotOnOrAfter d past is
+// Clock(P - SubjectLifetime - d) with no tamper. The tamper notbefore is for a
+// NotBefore ahead of an answer issued at the base.
 const (
 	SubjectLifetime    = 5 * time.Minute
 	ConditionsLifetime = 70 * time.Minute
@@ -280,8 +288,8 @@ var tampers = []string{"", "signature", "otherkey", "issuer", "audience", "recip
 // Tamper makes the next answer wrong in one way; "" makes it right again.
 // Each answer is otherwise signed as Sign and SHA1 set.
 //
-//   - signature: the NameID's last byte is changed after signing ("u-1"
-//     becomes "u-2").
+//   - signature: one bit of the NameID's last byte is flipped after signing
+//     ("u-1" becomes "u-0").
 //   - otherkey: signed by a key the metadata does not list, its certificate
 //     in the KeyInfo.
 //   - issuer, audience, recipient, destination: the Issuer (of the Response
@@ -706,7 +714,7 @@ func (a answer) build() ([]byte, error) {
 		switch a.tamper {
 		case "signature":
 			if t := n.Text(); t != "" {
-				n.SetText(t[:len(t)-1] + string(rune(t[len(t)-1]+1)))
+				n.SetText(t[:len(t)-1] + string([]byte{t[len(t)-1] ^ 1}))
 			}
 		case "comment-in-nameid":
 			n.SetText(a.nameID)
@@ -877,9 +885,11 @@ func billionLaughs(doc []byte) []byte {
 // published XML signature wrapping shapes: the signed element keeps its bytes
 // (moved, or left in place) so a verifier that resolves the signature's
 // reference by ID alone still finds a digest that matches, and an evil clone
-// naming EvilNameID sits where the shape places it. XSW1 and XSW2 need a
-// signed Response (Sign "response" or "both"), XSW3 to XSW8 a signed
-// Assertion (Sign "assertion", the default, or "both").
+// naming EvilNameID sits where the shape places it. XSW1 and XSW2 take a
+// Response signed alone (Sign("response")), XSW3 to XSW8 an Assertion signed
+// alone (Sign("assertion"), the default): under both signatures each shape
+// would only break the digest of the signature it does not move, so Wrap
+// fails the test for any other answer, naming the mode the shape needs.
 //
 //   - XSW1: the root is the evil Response (a new ID); a copy of the original
 //     Response, unsigned, is the last child of the root's Signature.
@@ -933,8 +943,8 @@ func (f *Fake) Wrap(t testing.TB, good url.Values, shape string) url.Values {
 	switch shape {
 	case "XSW1", "XSW2":
 		sig := child(root, nsDSig, "Signature")
-		if sig == nil {
-			t.Fatalf("samltest: %s wraps a signed Response; Sign(\"response\") or \"both\" first", shape)
+		if sig == nil || child(assertion, nsDSig, "Signature") != nil {
+			t.Fatalf("samltest: %s wraps a Response signed alone; answer with Sign(\"response\") first", shape)
 		}
 		orig := unsigned(root)
 		if shape == "XSW1" {
@@ -946,8 +956,8 @@ func (f *Fake) Wrap(t testing.TB, good url.Values, shape string) url.Values {
 		evil(assertion)
 	case "XSW3", "XSW4", "XSW5", "XSW6", "XSW7", "XSW8":
 		sig := child(assertion, nsDSig, "Signature")
-		if sig == nil {
-			t.Fatalf("samltest: %s wraps a signed Assertion; Sign(\"assertion\") or \"both\" first", shape)
+		if sig == nil || child(root, nsDSig, "Signature") != nil {
+			t.Fatalf("samltest: %s wraps an Assertion signed alone; answer with Sign(\"assertion\") first", shape)
 		}
 		switch shape {
 		case "XSW3":
