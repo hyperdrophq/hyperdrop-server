@@ -238,7 +238,7 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 		visits:   newVisitTracker(b.DB),
 		prep:     newPrepTracker(),
 		logins:   newLoginRegistry(b.DB, dep.Slack),
-		scimRate: newTokenLimiter(scimRateDefault, scimRateDefault*3600),
+		scimRate: newSCIMLimiter(),
 	}
 	if dep.LoginOutbound != nil {
 		h.logins.outbound = dep.LoginOutbound

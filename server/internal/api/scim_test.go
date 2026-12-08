@@ -652,11 +652,14 @@ var scimGroupNames = map[string]string{"g": "Design & Research"}
 func scenePrerequisite(name string) string {
 	switch name {
 	case "entra-test-connection", "entra-initial", "entra-duplicate-create",
-		"okta-aiw-settings-save", "okta-aiw-initial", "okta-aiw-import":
+		"okta-aiw-settings-save", "okta-aiw-initial", "okta-aiw-import", "authentik-initial":
 		return ""
 	}
 	if strings.HasPrefix(name, "entra-") {
 		return "entra-initial"
+	}
+	if strings.HasPrefix(name, "authentik-") {
+		return "authentik-initial"
 	}
 	return "okta-aiw-initial"
 }
@@ -736,7 +739,7 @@ func TestEveryVendorScenePlaysAgainstTheEndpoint(t *testing.T) {
 						t.Errorf("%s left %s inactive", name, u.UserName)
 					}
 				}
-			case name == "entra-hard-delete":
+			case name == "entra-hard-delete" || name == "authentik-delete":
 				if len(users) != 0 {
 					t.Errorf("%s kept %d users", name, len(users))
 				}

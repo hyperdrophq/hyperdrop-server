@@ -90,6 +90,13 @@ func (h *handler) scimNow() time.Time {
 	return time.Now()
 }
 
+// newSCIMLimiter is h.scimRate: each login's token served
+// scimRatePerSecond requests a second, with a burst of as many.
+func newSCIMLimiter() *createLimiter {
+	r := scimRatePerSecond()
+	return newTokenLimiter(r, r*3600)
+}
+
 // scimTokenHash is how the server keeps a SCIM token: its SHA-256, in hex.
 func scimTokenHash(token string) string {
 	sum := sha256.Sum256([]byte(token))

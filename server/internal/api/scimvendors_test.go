@@ -41,6 +41,20 @@ var (
 		DisplayName: "Carl Diaz", Email: "carl@acme.example"}
 )
 
+// The people the Authentik scenes push, named a and b as authentik-initial's
+// member PATCH names them. Each externalId is the user's uid, the hashed
+// user id Authentik's OAuth2/OpenID provider signs in with as sub in its
+// default Subject mode; userName is the Authentik username.
+var (
+	authentikAda = scimtest.Person{Name: "a", UserName: "ada", ExternalID: "b5d6ad4f25fd77e802231ca7c7dd3f4d99be49e62e9102974d0b8f264a5f2be4",
+		DisplayName: "Ada Admin", Email: "ada.admin@idp.example"}
+	authentikDana = scimtest.Person{Name: "b", UserName: "dana", ExternalID: "9365cfc17a53590e115b3c5f96131b5bd53f61bfc22d7adf51af2937f499650e",
+		DisplayName: "Dana Ortiz", Email: "dana.ortiz@idp.example"}
+)
+
+// authentikGroup is the group the Authentik rehearsal's provider pushed.
+const authentikGroup = "hyperdrop-users"
+
 // goneSubject is a person signed in through the login whom the directory
 // never pushes.
 const goneSubject = "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
@@ -82,8 +96,11 @@ func newVendorFix(t *testing.T, kind string) *vendorFix {
 	k := newOIDCKindFlow(t, f, kind)
 	k.live(t, false)
 	x := &vendorFix{scimAdminFix: &scimAdminFix{f: f, id: k.loginID()}, k: k, boss: entraBoss, ann: entraAnn}
-	if kind == "okta" {
+	switch kind {
+	case "okta":
 		x.boss, x.ann = oktaBoss, oktaAnn
+	case "authentik":
+		x.boss, x.ann = authentikAda, authentikDana
 	}
 	if err := f.db.BindIdentity(metadb.Identity{ProviderID: x.id, Subject: x.boss.ExternalID, Username: metadb.DefaultAdminName,
 		DisplayName: x.boss.DisplayName}, false, false, time.Now()); err != nil {
@@ -361,6 +378,100 @@ func TestEntraCycle(t *testing.T) {
 	}
 	if x.accountOf(t, entraDana.ExternalID) == "" {
 		t.Fatal("dana has no account")
+	}
+}
+
+func TestAuthentikCycle(t *testing.T) {
+	t.Parallel()
+	x := newVendorFix(t, "authentik")
+	x.bound(t, "gone", goneSubject, "Gone")
+	gone := x.signIn(t, scimtest.Person{ExternalID: goneSubject, Email: "gone@idp.example", DisplayName: "Gone"})
+	everyone := people(authentikAda, authentikDana)
+	groups := map[string]string{"g": authentikGroup}
+
+	res := x.play(t, "authentik-initial", everyone, groups)
+	x.wantSignedIn(t, "while connecting")
+	for _, p := range []scimtest.Person{authentikAda, authentikDana} {
+		if r := x.row(t, p.ExternalID); r.UserName != p.UserName || r.DisplayName != p.DisplayName || r.Email != p.Email ||
+			!r.Active || r.State != metadb.SCIMStateOK {
+			t.Fatalf("%s after the first push = %+v", p.UserName, r)
+		}
+	}
+	if _, found := x.hyperDropGroup(t, res.GroupIDs["g"]); found {
+		t.Fatal("a HyperDrop group follows the pushed group while the directory fills")
+	}
+
+	out := x.matchAndActivate(t, 1)
+	if out.Made != 0 || out.Groups != 1 {
+		t.Fatalf("the activation made %d accounts and %d groups, want 0 and 1", out.Made, out.Groups)
+	}
+	if s := x.session(t, gone.session); s != http.StatusUnauthorized {
+		t.Fatalf("gone's browser after the activation = %d, want 401", s)
+	}
+	x.wantSignedIn(t, "after the activation")
+	if g, found := x.hyperDropGroup(t, res.GroupIDs["g"]); !found || g.Members != 2 || g.Name != authentikGroup || !metadb.IsSCIMGroup(g) {
+		t.Fatalf("the HyperDrop group after the activation = %+v (found %v), want %q managed with 2 members", g, found, authentikGroup)
+	}
+
+	x.play(t, "authentik-deactivate", people(authentikDana), nil)
+	x.wantSignedOut(t, "the deactivation")
+	if d := meCode(t, x.f, testToken); d != http.StatusOK {
+		t.Fatalf("the administrator after dana's deactivation = %d", d)
+	}
+	x.k.person(authentikDana.ExternalID, authentikDana.Email, authentikDana.DisplayName)
+	landsOn(t, x.k.signIn(t, false).rec, "/app/sign-in?login=not-a-member")
+
+	x.play(t, "authentik-reactivate", people(authentikDana), nil)
+	again := x.signIn(t, authentikDana)
+	if s := x.session(t, again.session); s != http.StatusOK {
+		t.Fatalf("dana's new browser session = %d", s)
+	}
+
+	x.play(t, "authentik-member-remove", people(authentikDana), groups)
+	if g, found := x.hyperDropGroup(t, res.GroupIDs["g"]); !found || g.Members != 1 {
+		t.Fatalf("the HyperDrop group after dana left = %+v (found %v), want 1 member", g, found)
+	}
+	if s := x.session(t, again.session); s != http.StatusOK {
+		t.Fatalf("dana's browser after she left the group = %d", s)
+	}
+
+	x.play(t, "authentik-member-add", people(authentikDana), groups)
+	if g, found := x.hyperDropGroup(t, res.GroupIDs["g"]); !found || g.Members != 2 {
+		t.Fatalf("the HyperDrop group after dana came back = %+v (found %v), want 2 members", g, found)
+	}
+
+	// A full sync deletes a person taken out of the provider's scope: she is
+	// signed out and keeps her account and her identity.
+	x.play(t, "authentik-delete", people(authentikDana), nil)
+	if s := x.session(t, again.session); s != http.StatusUnauthorized {
+		t.Fatalf("dana's browser after the delete = %d, want 401", s)
+	}
+	if _, err := x.f.db.User("alice"); err != nil || x.accountOf(t, authentikDana.ExternalID) != "alice" {
+		t.Fatalf("dana's account after the delete: %v, bound to %q", err, x.accountOf(t, authentikDana.ExternalID))
+	}
+	if g, found := x.hyperDropGroup(t, res.GroupIDs["g"]); !found || g.Members != 1 {
+		t.Fatalf("the HyperDrop group after dana's delete = %+v (found %v), want 1 member", g, found)
+	}
+
+	// Once the token is revoked, every request of a scene is refused 401 and changes nothing.
+	if rec := x.admin(t, "DELETE", providerPath(x.id, "/scim-token"), withStepUpIn(t, "{}")); rec.Code != http.StatusOK {
+		t.Fatalf("the revoke = %d %s", rec.Code, rec.Body)
+	}
+	s, err := scimtest.Load("authentik-deactivate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused, err := x.client(false, nil).Play(context.Background(), s, people(authentikAda), nil)
+	if err == nil || len(refused.Failed) == 0 {
+		t.Fatalf("the deactivation after the revoke: %v, %+v; want it refused", err, refused.Failed)
+	}
+	for _, f := range refused.Failed {
+		if f.Got != http.StatusUnauthorized {
+			t.Fatalf("the deactivation after the revoke answered %+v, want 401", f)
+		}
+	}
+	if r := x.row(t, authentikAda.ExternalID); !r.Active {
+		t.Fatalf("ada after the refused deactivation = %+v", r)
 	}
 }
 

@@ -151,6 +151,11 @@ func (rc *recorder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	if len(parts) == 1 && parts[0] == "ServiceProviderConfig" && r.Method == http.MethodGet {
+		rc.lists = append(rc.lists, listRead{uri: r.URL.RequestURI()})
+		scim.Write(w, http.StatusOK, scim.ServiceProviderConfig("http://"+r.Host))
+		return
+	}
 	res := scim.Users
 	switch parts[0] {
 	case "Users":
@@ -560,6 +565,40 @@ var effects = map[string]effect{
 		step:  map[int]func(*testing.T, *recorder, change){0: created},
 		after: func(t *testing.T, rc *recorder) { pushed(false)(t, rc); checkCount(t, len(rc.users), len(testPeople)) },
 	},
+	"authentik-initial": {
+		step: map[int]func(*testing.T, *recorder, change){3: created, 4: created, 5: membersAreEveryone},
+		after: func(t *testing.T, rc *recorder) {
+			listed("/ServiceProviderConfig", "/Users?count=100&startIndex=1", "/Groups?count=100&startIndex=1")(t, rc)
+			pushed(true)(t, rc)
+		},
+	},
+	"authentik-deactivate": {step: map[int]func(*testing.T, *recorder, change){1: activeBecomes(false)}},
+	"authentik-reactivate": {before: setAllActive(false), step: map[int]func(*testing.T, *recorder, change){1: activeBecomes(true)}},
+	"authentik-delete": {
+		step: map[int]func(*testing.T, *recorder, change){1: deletedUser},
+		after: func(t *testing.T, rc *recorder) {
+			if len(rc.users) != 0 {
+				t.Errorf("%d users kept", len(rc.users))
+			}
+		},
+	},
+	"authentik-member-remove": {
+		step: map[int]func(*testing.T, *recorder, change){2: memberMoves(false)},
+		after: func(t *testing.T, rc *recorder) {
+			if g := rc.groupNamed(testGroups["g"]); g == nil || len(g.Members) != 0 {
+				t.Errorf("group %+v", g)
+			}
+		},
+	},
+	"authentik-member-add": {
+		before: func(rc *recorder) { rc.groupNamed(testGroups["g"]).Members = nil },
+		step:   map[int]func(*testing.T, *recorder, change){2: memberMoves(true)},
+		after: func(t *testing.T, rc *recorder) {
+			if g := rc.groupNamed(testGroups["g"]); g == nil || len(g.Members) != len(testPeople) {
+				t.Errorf("group %+v", g)
+			}
+		},
+	},
 	"okta-aiw-settings-save": {after: listed("/Users?startIndex=1&count=2", "/Groups?startIndex=1&count=100")},
 	"okta-aiw-initial": {
 		step:  map[int]func(*testing.T, *recorder, change){1: created},
@@ -644,11 +683,14 @@ func checkCount(t *testing.T, got, want int) {
 func prerequisite(name string) string {
 	switch name {
 	case "entra-test-connection", "entra-initial", "entra-duplicate-create",
-		"okta-aiw-settings-save", "okta-aiw-initial", "okta-aiw-import":
+		"okta-aiw-settings-save", "okta-aiw-initial", "okta-aiw-import", "authentik-initial":
 		return ""
 	}
 	if strings.HasPrefix(name, "entra-") {
 		return "entra-initial"
+	}
+	if strings.HasPrefix(name, "authentik-") {
+		return "authentik-initial"
 	}
 	return "okta-aiw-initial"
 }
