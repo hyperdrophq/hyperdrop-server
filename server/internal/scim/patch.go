@@ -47,7 +47,8 @@ func DecodePatch(body []byte) ([]Op, error) {
 // included. Any other path is skipped.
 //
 // A bad value of active, userName, externalId or displayName refuses the
-// whole patch, and so does removing active or userName; on a refusal u is
+// whole patch, except a displayName that shows nothing, which is dropped
+// (dropBlankName), and so does removing active or userName; on a refusal u is
 // unchanged. A bad value of a name part or the email is dropped, leaving the
 // attribute as it was, and the rest of the patch still applies, so a disable
 // is never lost to a malformed name sent beside it. u.Sent gains every
@@ -62,6 +63,7 @@ func ApplyUserPatch(u *User, ops []Op) error {
 			return e
 		}
 	}
+	dropBlankName(*u, &next)
 	if e := checkUser(&next); e != nil {
 		return e
 	}
@@ -334,7 +336,9 @@ func (m *memberSet) list() []string {
 // refused for, and marks a in sent when it applies: remove, or a null value,
 // clears it; add and replace set it to the value, which must be a string that
 // passes checkString within MaxString bytes, or the operation is
-// invalidValue.
+// invalidValue. A value that shows nothing (invisible) is left to the check
+// of the whole resource: refused there (checkUser, checkGroup), or, as a
+// person's displayName, dropped (dropBlankName).
 func setChecked(dst *string, sent *Attrs, a Attrs, field, op string, value json.RawMessage) *Error {
 	if op == "remove" || isNull(value) {
 		*dst = ""
@@ -345,8 +349,10 @@ func setChecked(dst *string, sent *Attrs, a Attrs, field, op string, value json.
 	if decodeTolerant(value, &s) != nil {
 		return invalidValue("%s is not a string", field)
 	}
-	if e := checkString(field, s, MaxString); e != nil {
-		return e
+	if !invisible(s) {
+		if e := checkString(field, s, MaxString); e != nil {
+			return e
+		}
 	}
 	*dst = s
 	*sent |= a

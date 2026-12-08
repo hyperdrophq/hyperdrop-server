@@ -312,20 +312,36 @@ func TestNamesKeepTheJoinersAndRefuseTheOverrides(t *testing.T) {
 }
 
 // A name with no visible character, of nothing but blanks, joiners and the
-// Hangul and Braille fillers that render empty, is refused; one with any
-// visible character among them is kept.
+// Hangul and Braille fillers that render empty, is refused as a userName or
+// a group's displayName; as a person's displayName it is dropped as if not
+// sent, so the rest of the request (a leaver's active:false) still applies.
+// A name with any visible character among them is kept.
 func TestANameNeedsAVisibleCharacter(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"ㅤ", "ᅟᅠ", "ﾠ", "⠀⠀", " ㅤ ", "‍⠀", " ⠀"} {
-		for _, attr := range []string{"userName", "displayName"} {
-			body, _ := json.Marshal(map[string]any{"userName": "ann", attr: name})
-			_, err := DecodeUser(body)
-			wantError(t, err, 400, "invalidValue")
-			_, err = patchUser(t, User{UserName: "ann"}, patchOf(`{"op":"replace","path":"`+attr+`","value":`+string(mustJSON(t, name))+`}`))
-			wantError(t, err, 400, "invalidValue")
+	for _, name := range []string{"ㅤ", "ᅟᅠ", "ﾠ", "⠀⠀", " ㅤ ", "‍⠀", " ⠀", " ", "\t"} {
+		body, _ := json.Marshal(map[string]any{"userName": name})
+		_, err := DecodeUser(body)
+		wantError(t, err, 400, "invalidValue")
+		_, err = patchUser(t, User{UserName: "ann"}, patchOf(`{"op":"replace","path":"userName","value":`+string(mustJSON(t, name))+`}`))
+		wantError(t, err, 400, "invalidValue")
+
+		body, _ = json.Marshal(map[string]any{"userName": "ann", "displayName": name, "active": false})
+		u, err := DecodeUser(body)
+		if err != nil || u.DisplayName != "" || u.Sent.Has(AttrDisplayName) || u.Active == nil || *u.Active {
+			t.Fatalf("a blank displayName %q sent with active:false: %+v %v", name, u, err)
 		}
-		body, _ := json.Marshal(map[string]any{"displayName": name})
-		_, err := DecodeGroup(body)
+		before := User{UserName: "ann", DisplayName: "Ann", Active: boolPtr(true)}
+		u, err = patchUser(t, before, patchOf(`{"op":"replace","path":"displayName","value":`+string(mustJSON(t, name))+`},`+
+			`{"op":"replace","path":"active","value":false}`))
+		if err != nil || u.DisplayName != "Ann" || u.Sent.Has(AttrDisplayName) || *u.Active {
+			t.Fatalf("a patch of a blank displayName %q and active:false: %+v %v", name, u, err)
+		}
+		u, err = patchUser(t, before, patchOf(`{"op":"replace","value":{"displayName":`+string(mustJSON(t, name))+`,"active":false}}`))
+		if err != nil || u.DisplayName != "Ann" || u.Sent.Has(AttrDisplayName) || *u.Active {
+			t.Fatalf("a path-less patch of a blank displayName %q and active:false: %+v %v", name, u, err)
+		}
+		body, _ = json.Marshal(map[string]any{"displayName": name})
+		_, err = DecodeGroup(body)
 		wantError(t, err, 400, "invalidValue")
 		_, err = patchGroup(t, Group{DisplayName: "Sales"}, patchOf(`{"op":"replace","path":"displayName","value":`+string(mustJSON(t, name))+`}`))
 		wantError(t, err, 400, "invalidValue")

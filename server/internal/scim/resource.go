@@ -215,20 +215,19 @@ func checkString(field, s string, max int) *Error {
 	return nil
 }
 
-// checkUser refuses a user missing its userName, whose userName or
-// non-empty displayName has no visible character (invisible), or whose
-// userName, externalId or displayName is out of bounds. With active, these are the only
-// attributes a request is refused for: tolerant means ignored, not refused,
-// so a bad value of any other kept attribute is dropped where it is read.
+// checkUser refuses a user missing its userName, whose userName has no
+// visible character (invisible), or whose userName, externalId or
+// displayName is out of bounds. With active, these are the only attributes
+// a request is refused for: tolerant means ignored, not refused, so a bad
+// value of any other kept attribute is dropped where it is read, and a
+// displayName that shows nothing is dropped before this check
+// (dropBlankName).
 func checkUser(u *User) *Error {
 	if isBlank(u.UserName) {
 		return invalidValue("userName is required")
 	}
 	if invisible(u.UserName) {
 		return invalidValue("userName has no visible character")
-	}
-	if u.DisplayName != "" && invisible(u.DisplayName) {
-		return invalidValue("displayName has no visible character")
 	}
 	for _, f := range []struct {
 		name, value string
@@ -243,6 +242,18 @@ func checkUser(u *User) *Error {
 		}
 	}
 	return nil
+}
+
+// dropBlankName drops next's displayName when it shows nothing (invisible):
+// next keeps was's displayName and whether it was sent, as if the request
+// never named it. A provider that composes a blank name for a person keeps
+// every other attribute it sends, so a leaver's active:false still lands.
+func dropBlankName(was User, next *User) {
+	if next.DisplayName == "" || !invisible(next.DisplayName) {
+		return
+	}
+	next.DisplayName = was.DisplayName
+	next.Sent = next.Sent&^AttrDisplayName | was.Sent&AttrDisplayName
 }
 
 // checkGroup refuses a group missing its displayName, whose displayName has

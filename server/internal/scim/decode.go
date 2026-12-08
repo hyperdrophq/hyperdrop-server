@@ -138,6 +138,7 @@ func DecodeUser(body []byte) (User, error) {
 		u.Active = &active
 		u.Sent |= AttrActive
 	}
+	dropBlankName(User{}, &u)
 	if e := checkUser(&u); e != nil {
 		return User{}, e
 	}
