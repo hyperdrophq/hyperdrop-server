@@ -1,12 +1,15 @@
 package api
 
 import (
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/scim"
 )
 
@@ -57,9 +60,16 @@ func TestTheTokenIsTheOnlyWayIn(t *testing.T) {
 	}
 }
 
-// Ten wrong tokens from one address, sent as bearer tokens and bare, lock
-// it out: the eleventh request, with the right token, is 401 without the
-// token being compared. Another address is served.
+// scimKey is the lockout key a SCIM request from addr counts its guesses under.
+func scimKey(addr string) string {
+	host, _, _ := net.SplitHostPort(addr)
+	return scimGuessPrefix + addrKey(host)
+}
+
+// Ten wrong tokens from one address, sent as bearer tokens, bare and
+// missing, lock it out: a wrong or missing token from it is still 401, and
+// the right token, compared all the same, is served, as a bearer token and
+// bare. Being served does not clear the count. Another address is served.
 func TestGuessesLockTheAddressOut(t *testing.T) {
 	t.Parallel()
 	x := newSCIMFix(t)
@@ -73,17 +83,73 @@ func TestGuessesLockTheAddressOut(t *testing.T) {
 		}
 		wantSCIMError(t, "a wrong token", x.req(t, "GET", "/scim/v2/Users", "", authorization(wrong)), 401, "")
 	}
-	compared := x.store.named("holder")
-	wantSCIMError(t, "the right token, locked out", x.req(t, "GET", "/scim/v2/Users", ""), 401, "")
-	if got := x.store.named("holder"); got != compared {
-		t.Fatalf("a locked-out request read the token %d times", got-compared)
+	if !x.hd.limits.login.blocked(scimKey(scimAddr), x.clock.now()) {
+		t.Fatal("ten wrong tokens did not lock the address out")
+	}
+	wantSCIM(t, "the right token, locked out", x.req(t, "GET", "/scim/v2/Users", ""), 200)
+	wantSCIM(t, "the right token bare, locked out", x.req(t, "GET", "/scim/v2/Users", "", authorization(x.token)), 200)
+	wantSCIMError(t, "a wrong token, locked out", x.req(t, "GET", "/scim/v2/Users", "", authorization("Bearer "+newSCIMToken(t))), 401, "")
+	wantSCIMError(t, "a wrong bare token, locked out", x.req(t, "GET", "/scim/v2/Users", "", authorization(newSCIMToken(t))), 401, "")
+	wantSCIMError(t, "no token, locked out", x.req(t, "GET", "/scim/v2/Users", "", authorization("")), 401, "")
+	if !x.hd.limits.login.blocked(scimKey(scimAddr), x.clock.now()) {
+		t.Fatal("being served cleared the lockout")
 	}
 	wantSCIM(t, "another address", x.req(t, "GET", "/scim/v2/Users", "", fromAddress("192.0.2.99:4000")), 200)
 }
 
+// Nine wrong tokens leave an address one guess, and twenty requests with
+// the right token from it at once are each served or rate limited, never
+// 401: the right token holds no guess while it is served.
+func TestConcurrentRightTokensAreNeverRefused(t *testing.T) {
+	t.Parallel()
+	x := newSCIMFix(t)
+	for range pwFailLimit - 1 {
+		wantSCIMError(t, "a wrong token", x.req(t, "GET", "/scim/v2/Users", "", authorization("Bearer "+newSCIMToken(t))), 401, "")
+	}
+	held := &holdingSCIMStore{scimStore: x.hd.scimStore, entered: make(chan struct{}), release: make(chan struct{})}
+	x.hd.scimStore = held
+	const n = 20
+	codes := make(chan *httptest.ResponseRecorder, n)
+	for range n {
+		go func() { codes <- x.req(t, "GET", "/scim/v2/Users", "") }()
+	}
+	var answered []*httptest.ResponseRecorder
+	for inside := 0; inside+len(answered) < n; {
+		select {
+		case <-held.entered:
+			inside++
+		case rec := <-codes:
+			answered = append(answered, rec)
+		}
+	}
+	close(held.release)
+	for len(answered) < n {
+		answered = append(answered, <-codes)
+	}
+	for i, rec := range answered {
+		if rec.Code != http.StatusOK && rec.Code != http.StatusTooManyRequests {
+			t.Errorf("request %d: %d %s", i, rec.Code, rec.Body)
+		}
+	}
+}
+
+// holdingSCIMStore holds every list inside the store until release closes,
+// saying so on entered first.
+type holdingSCIMStore struct {
+	scimStore
+	entered, release chan struct{}
+}
+
+func (s *holdingSCIMStore) SCIMUsers(providerID string, f metadb.SCIMFilter, start, count int) ([]metadb.SCIMUser, int, error) {
+	s.entered <- struct{}{}
+	<-s.release
+	return s.scimStore.SCIMUsers(providerID, f, start, count)
+}
+
 // An administrator who rotates the token while the provider still sends the
-// old one: the old one locks its address out, and once the new one is
-// minted it is admitted at once from that address, the old one refused.
+// old one: the old one locks its address out, the current one is served
+// from it all the same, and the mint forgets the lockout; the old one is
+// refused after it.
 func TestAMintForgetsTheLockout(t *testing.T) {
 	t.Parallel()
 	x := newSCIMFix(t)
@@ -92,10 +158,30 @@ func TestAMintForgetsTheLockout(t *testing.T) {
 	for range pwFailLimit {
 		wantSCIMError(t, "the old token", x.req(t, "GET", "/scim/v2/Users", "", authorization("Bearer "+old)), 401, "")
 	}
-	wantSCIMError(t, "the current token, locked out", x.req(t, "GET", "/scim/v2/Users", ""), 401, "")
+	if !x.hd.limits.login.blocked(scimKey(scimAddr), x.clock.now()) {
+		t.Fatal("the old token did not lock the address out")
+	}
+	wantSCIM(t, "the current token, locked out", x.req(t, "GET", "/scim/v2/Users", ""), 200)
 	x.token = x.mint(t)
+	if x.hd.limits.login.blocked(scimKey(scimAddr), x.clock.now()) {
+		t.Fatal("the mint kept the lockout")
+	}
 	wantSCIM(t, "the new token", x.req(t, "GET", "/scim/v2/Users", ""), 200)
 	wantSCIMError(t, "the old token after the mint", x.req(t, "GET", "/scim/v2/Users", "", authorization("Bearer "+old)), 401, "")
+}
+
+// Retry-After is the wait rounded up to whole seconds: a token refilled
+// every 1.4 seconds says 2.
+func TestRetryAfterRoundsUp(t *testing.T) {
+	t.Parallel()
+	x := newSCIMFix(t)
+	x.hd.scimRate = newTokenLimiter(1, 3600/1.4)
+	wantSCIM(t, "the first", x.req(t, "GET", "/scim/v2/Users", ""), 200)
+	rec := x.req(t, "GET", "/scim/v2/Users", "")
+	wantSCIMError(t, "the second", rec, 429, "")
+	if got := rec.Header().Get("Retry-After"); got != "2" {
+		t.Fatalf("Retry-After %q, want 2", got)
+	}
 }
 
 // A token is served 20 requests at one instant, the 21st is 429 with

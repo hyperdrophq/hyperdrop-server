@@ -197,6 +197,25 @@ func scimSignOutTx(tx *sql.Tx, providerID, subject, status string, now time.Time
 	return ended, err
 }
 
+// scimReturnsTx reports whether letting the person of subject in brings an
+// account back: one is bound to subject at the login and the login's last
+// recorded answer about it says it is no member. A subject no account is
+// bound to, or one never answered about, brings nobody back. Runs inside
+// tx.
+func scimReturnsTx(tx *sql.Tx, providerID, subject string) (bool, error) {
+	if subject == "" {
+		return false, nil
+	}
+	id, err := identityWhere(tx, `provider_id = ? AND subject = ?`, providerID, subject)
+	if errors.Is(err, ErrNoSuchIdentity) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return id.LastCheck != "" && id.LastCheck != scimCheckMember, nil
+}
+
 // scimAdmitTx lets the pushed person u in: the account bound to u's subject
 // is recorded a member (pushCheckTx), or, with none bound, one is made
 // (provisionAccountTx), whose username it answers. Runs inside tx.
@@ -212,22 +231,29 @@ func scimAdmitTx(tx *sql.Tx, providerID string, u SCIMUser, now time.Time) (made
 // (nil for a create) to next does to accounts while the directory is
 // active, in this order: a row newly in conflict signs its subject out as
 // not in the tenant (Conflict); a row turned inactive signs its subject out
-// as deactivated; a row that now lets its person in and did not admits them
-// (scimAdmitTx: Made, and Returned when it was inactive). Account is the
-// account bound to next's subject afterwards. When whether the row lets its
-// person in changed, every pushed group it is a member of is kept
-// (keepSCIMGroupTx). Runs inside tx.
+// as deactivated; either one Left when the row let its person in and an
+// account is bound to its subject; a row that now lets its person in and did
+// not admits them (scimAdmitTx: Made, and Returned when the row was inactive
+// and its subject's bound account was last recorded as no member,
+// scimReturnsTx). Account is the account bound to next's subject
+// afterwards. When whether the row lets its person in changed, every pushed
+// group it is a member of is kept (keepSCIMGroupTx). Runs inside tx.
 func scimUserEffectTx(tx *sql.Tx, providerID string, prev *SCIMUser, next SCIMUser, now time.Time) (eff SCIMEffect, err error) {
 	was := prev != nil && prev.admitted()
 	switch {
 	case next.State == SCIMStateConflict && (prev == nil || prev.State != SCIMStateConflict):
-		eff.Conflict = true
+		eff.Conflict, eff.Left = true, was
 		eff.Ended, err = scimSignOutTx(tx, providerID, next.Subject, scimCheckNotInTenant, now)
 	case next.State != SCIMStateConflict && next.Subject != "" && prev != nil && prev.Active && !next.Active:
+		eff.Left = was
 		eff.Ended, err = scimSignOutTx(tx, providerID, next.Subject, scimCheckDeactivated, now)
 	case next.admitted() && !was:
-		eff.Returned = prev != nil && !prev.Active
-		eff.Made, err = scimAdmitTx(tx, providerID, next, now)
+		if prev != nil && !prev.Active {
+			eff.Returned, err = scimReturnsTx(tx, providerID, next.Subject)
+		}
+		if err == nil {
+			eff.Made, err = scimAdmitTx(tx, providerID, next, now)
+		}
 	}
 	if err != nil {
 		return SCIMEffect{}, err
@@ -235,6 +261,7 @@ func scimUserEffectTx(tx *sql.Tx, providerID string, prev *SCIMUser, next SCIMUs
 	if eff.Account, err = boundAccountTx(tx, providerID, next.Subject); err != nil {
 		return SCIMEffect{}, err
 	}
+	eff.Left = eff.Left && eff.Account != ""
 	if was == next.admitted() {
 		return eff, nil
 	}

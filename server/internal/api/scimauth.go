@@ -25,9 +25,14 @@ import (
 const (
 	// scimGuessPrefix starts the key a wrong or missing SCIM token counts
 	// under on the login lockout, per address (addrKey): the callback
-	// lockout's limits, 10 an hour, then 12 hours. A mint forgets every
-	// such key (pwLimiter.forgetPrefix), so a rotated token is admitted at
-	// once from an address the old one locked out.
+	// lockout's limits, 10 an hour, then 12 hours. The right token is
+	// compared and admitted from a locked address all the same: a provider
+	// sends from addresses its other tenants share, so a lock that refused
+	// it would let any of them shut this server's directory out, while a
+	// guess at a 256-bit token never succeeds. A served request leaves the
+	// count as it is, so others sharing the address cannot slip guesses in
+	// between the provider's requests. A mint forgets every such key
+	// (pwLimiter.forgetPrefix).
 	scimGuessPrefix = "scim:"
 	// scimRateDefault is the requests a second one login's token is served
 	// (h.scimRate), and the burst it may spend at once.
@@ -106,45 +111,36 @@ func scimUnauthorized(w http.ResponseWriter) {
 }
 
 // scimAuth admits a request to the SCIM endpoint and hands it to next with
-// the login whose token it carries, in this order: the address's key on the
-// login lockout (scimGuessPrefix; blocked → 401 with no comparison); the
-// token (scimPresented), whose SHA-256 is compared in constant time with
-// the one a login holds (SCIMTokenHolder), a missing or wrong one being 401
-// and a wrong guess on the key; the login's bucket on h.scimRate (429 with
-// Retry-After); the body, read up to scim.MaxBody (413); and the login's
-// last request stamped (TouchSCIM). Every answer carries Cache-Control:
-// no-store and every refusal is in SCIM's shape.
+// the login whose token it carries, in this order: the token
+// (scimPresented), whose SHA-256 is compared in constant time with the one a
+// login holds (SCIMTokenHolder), a missing or wrong one being 401 and a
+// guess counted on the address's key (scimGuessPrefix) unless the key is
+// already locked; the login's bucket on h.scimRate (429 with Retry-After,
+// in whole seconds rounded up); the body, read up to scim.MaxBody (413);
+// and the login's last request stamped (TouchSCIM). The right token never
+// takes a guess, so no number of requests carrying it at once refuses one.
+// Every answer carries Cache-Control: no-store and every refusal is in
+// SCIM's shape.
 func (h *handler) scimAuth(next func(w http.ResponseWriter, r *http.Request, providerID string)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		now := h.scimNow()
-		att, _, ok := h.limits.login.admit(now, scimGuessPrefix+addrKey(clientIP(r)))
-		if !ok {
-			scimUnauthorized(w)
-			return
-		}
-		defer att.abandon()
-		token, ok := scimPresented(r)
-		if !ok {
-			att.failed(scimGuessTarget)
-			scimUnauthorized(w)
-			return
-		}
 		db := h.scimDB()
-		providerID, hash, err := db.SCIMTokenHolder()
-		if err != nil && !errors.Is(err, metadb.ErrNoSCIMToken) {
+		providerID, match, err := scimMatch(db, r)
+		if err != nil {
 			log.Printf("scim: reading the token: %v", err)
 			scim.WriteError(w, &scim.Error{Status: http.StatusInternalServerError})
 			return
 		}
-		presented := scimTokenHash(token)
-		if err != nil || subtle.ConstantTimeCompare([]byte(presented), []byte(hash)) != 1 {
-			att.failed(scimGuessTarget)
+		if !match {
+			if att, _, ok := h.limits.login.admit(now, scimGuessPrefix+addrKey(clientIP(r))); ok {
+				att.failed(scimGuessTarget)
+			}
 			scimUnauthorized(w)
 			return
 		}
 		if retry, ok := h.scimRate.allow(providerID, now); !ok {
-			seconds := int(retry.Round(time.Second) / time.Second)
+			seconds := int((retry + time.Second - 1) / time.Second)
 			w.Header().Set("Retry-After", strconv.Itoa(max(seconds, 1)))
 			scim.WriteError(w, &scim.Error{Status: http.StatusTooManyRequests,
 				Detail: "too many requests: wait as Retry-After says and send it again"})
@@ -171,6 +167,27 @@ func (h *handler) scimAuth(next func(w http.ResponseWriter, r *http.Request, pro
 		}
 		next(w, r, providerID)
 	}
+}
+
+// scimMatch reports whether r carries the SCIM token a login holds, and
+// which login: a request with no token reads nothing; err is a failure to
+// read the token held, a login holding none being no match.
+func scimMatch(db scimStore, r *http.Request) (providerID string, match bool, err error) {
+	token, ok := scimPresented(r)
+	if !ok {
+		return "", false, nil
+	}
+	providerID, hash, err := db.SCIMTokenHolder()
+	if errors.Is(err, metadb.ErrNoSCIMToken) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if subtle.ConstantTimeCompare([]byte(scimTokenHash(token)), []byte(hash)) != 1 {
+		return "", false, nil
+	}
+	return providerID, true, nil
 }
 
 // scimBase is the address of the SCIM endpoint as a client reaches it:

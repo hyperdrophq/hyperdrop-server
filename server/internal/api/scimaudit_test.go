@@ -2,10 +2,16 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
+	"log"
+	"os"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"hyperdrop/server/internal/auditlog"
+	"hyperdrop/server/internal/metadb"
 )
 
 // scimEntries is the entries the SCIM endpoint wrote (via scim).
@@ -21,7 +27,8 @@ func scimEntries(got []auditlog.Entry) []auditlog.Entry {
 
 // With the directory active, each push that changes an account or a group
 // writes its entry as the directory: actor kind directory, the login's
-// name, via scim, the provider's address. While the directory is
+// name, via scim, the provider's address. The leaver holds no sign-in: a
+// member leaves whether or not a sign-in ended. While the directory is
 // connecting none is written, and no entry carries the token.
 func TestSCIMWritesItsEntries(t *testing.T) {
 	t.Parallel()
@@ -52,9 +59,6 @@ func TestSCIMWritesItsEntries(t *testing.T) {
 	}
 	if account != "dana-scully" {
 		t.Fatalf("the account made: %q in %+v", account, got)
-	}
-	if _, err := f.db.MintToken(account, "phone"); err != nil {
-		t.Fatal(err)
 	}
 	wantSCIM(t, "a deactivation", x.req(t, "PATCH", "/scim/v2/Users/"+dana, patchBody("replace", "", map[string]any{"active": "False"})), 200)
 	f.waitFor(t, auditlog.ActMemberLeft)
@@ -133,4 +137,68 @@ func mustJSON(t *testing.T, v any) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+// A person pushed inactive and let in later is provisioned and never
+// returns: member-returned is for a member let back in.
+func TestSCIMFirstActivationIsNoReturn(t *testing.T) {
+	t.Parallel()
+	f := newAuditFixture(t)
+	auditOn(t, f.hd)
+	x := scimFixOn(t, f.h, f.hd, f.db, "example.com")
+	x.active(t)
+	created := wantSCIM(t, "a create inactive", x.req(t, "POST", "/scim/v2/Users", userBody("eve@example.com", "s-eve", "Eve Moneypenny", false)), 201)
+	eve := created["id"].(string)
+	wantSCIM(t, "the activation", x.req(t, "PATCH", "/scim/v2/Users/"+eve, patchBody("replace", "active", true)), 200)
+	wantSCIM(t, "a group", x.req(t, "POST", "/scim/v2/Groups", groupBody("Marker")), 201)
+	var actions []string
+	for _, e := range scimEntries(f.waitFor(t, auditlog.ActGroupCreated)) {
+		actions = append(actions, e.Action+" "+e.Target)
+	}
+	want := []string{auditlog.ActAccountProvisioned + " eve-moneypenny", auditlog.ActGroupCreated + " Marker"}
+	if !slices.Equal(actions, want) {
+		t.Fatalf("entries %q, want %q", actions, want)
+	}
+}
+
+// lockedWriter is a log destination safe to read while the log writes.
+type lockedWriter struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (w *lockedWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.b.Write(p)
+}
+
+func (w *lockedWriter) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.b.String()
+}
+
+// failingLoginStore fails every read of a company login.
+type failingLoginStore struct{ scimStore }
+
+func (failingLoginStore) LoginProvider(string) (metadb.LoginProvider, error) {
+	return metadb.LoginProvider{}, errors.New("the login could not be read")
+}
+
+// A push whose login cannot be read for its entries is served and the
+// failure is logged. Not parallel: it reads the process's log.
+func TestSCIMLogsALoginItCannotReadForItsEntries(t *testing.T) {
+	var logged lockedWriter
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	f := newAuditFixture(t)
+	auditOn(t, f.hd)
+	x := scimFixOn(t, f.h, f.hd, f.db, "example.com")
+	x.active(t)
+	f.hd.scimStore = failingLoginStore{f.hd.scimStore}
+	wantSCIM(t, "a create", x.req(t, "POST", "/scim/v2/Users", userBody("dana@example.com", "s-dana", "", true)), 201)
+	if got := logged.String(); !strings.Contains(got, x.id) || !strings.Contains(got, "the login could not be read") {
+		t.Fatalf("the log holds %q", got)
+	}
 }

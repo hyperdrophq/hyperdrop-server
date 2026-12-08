@@ -1317,16 +1317,12 @@ func scimLogin(t *testing.T, x *rowFix) {
 	x.vals["secret"] = s.token
 }
 
-// scimMember is scimLogin with the account dana pushed and signed in on a
-// device, so a deactivation has a sign-in to end; its SCIM id is in
-// vals["user"].
+// scimMember is scimLogin with the account dana pushed, holding no sign-in;
+// its SCIM id is in vals["user"].
 func scimMember(t *testing.T, x *rowFix) {
 	t.Helper()
 	scimLogin(t, x)
 	x.vals["user"] = scimOf(x).create(t, "dana@example.com", "s-dana")
-	if _, err := x.f.db.MintToken("dana", "phone"); err != nil {
-		t.Fatal(err)
-	}
 }
 
 // scimDesign pushes the group Design holding vals["user"], its SCIM id in

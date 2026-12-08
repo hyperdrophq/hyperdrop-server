@@ -589,14 +589,16 @@ SCIM 2.0 (RFC 7643, RFC 7644) at `https://<domain>/scim/v2`, on the app origin o
 `files.<domain>` a `GET` is `308` to the app origin and any other method `404`). Every route
 takes the login's SCIM token, as `Authorization: Bearer <token>` (the scheme in any case) or the
 bare `hdscim_` value; no HyperDrop token, web session or `X-HyperDrop-Client` header is read. The
-server keeps the token's SHA-256 alone and compares it in constant time. In order: an address the
-sign-in lockout holds (10 wrong tokens an hour, keyed `scim:` per address key) is `401` without a
-comparison; a missing or wrong token is `401` with `WWW-Authenticate: Bearer realm="scim"` and
-counts a guess; past 20 requests at once (refilled at 20 a second) the login is `429` with
-`Retry-After`; a body past 1 MiB is `413`. Every answer is `application/scim+json` with
+server keeps the token's SHA-256 alone and compares it in constant time. In order: a
+missing or wrong token is `401` with `WWW-Authenticate: Bearer realm="scim"` and counts a guess
+on its address key (`scim:`): 10 in an hour lock the address out for 12 hours, after which a
+missing or wrong token from it is `401` uncounted, and the right token is still compared and
+served, since a provider sends from addresses its other tenants share; past 20 requests at once
+(refilled at 20 a second) the login is `429` with `Retry-After` in whole seconds, rounded up; a
+body past 1 MiB is `413`. Every answer is `application/scim+json` with
 `Cache-Control: no-store`, and every error is SCIM's error shape (`status`, `scimType`,
-`detail`). An `{id}` that is not one the server minted, or that belongs to another login, is
-`404` before any lookup.
+`detail`). An `{id}` not in the shape the server mints is `404` before any lookup;
+one of another login is `404` from a lookup that reads this login's rows alone.
 
 | Call | Behaviour |
 |---|---|
@@ -1867,7 +1869,7 @@ sign-in; by address, the `User-Agent` cut to 200 bytes and the first 16 hex char
 hash, HMAC under the server's own secret, of the visitor cookie or, without one, of the address
 and browser string, which groups one browser's entries and cannot be turned back into the cookie),
 `operator` (a command on the box), `system` (the server itself) or `directory` (a company login's
-directory). `via` says how the actor was known: `token`, `web-session`, `ticket`, `grant`, `link`,
+directory, by the login's name and, for an entry its SCIM endpoint writes, the provider's address). `via` says how the actor was known: `token`, `web-session`, `ticket`, `grant`, `link`,
 `file-link`, `inbox`, `setup-link`, `scim` or `cli`. The `kind` filter names five groups of actions:
 `security` (sign-ins, sign-outs, password and second-factor changes, elevation, and `audit-gap`),
 `admin` (accounts, groups, company logins, server settings, the audit log's own switch,

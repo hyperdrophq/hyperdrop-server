@@ -1184,3 +1184,70 @@ func TestAResolveOfAnUnusableValue(t *testing.T) {
 	}
 	sameSnapshot(t, "a refused resolve", before, f.snapshot(t))
 }
+
+// Left and Returned follow the person's membership, not the sign-ins a write
+// ended: a member holding no sign-in leaves on a deactivation, a DELETE and
+// a new conflict, and returns on a reactivation; a write to a row that did
+// not let its person in leaves nobody; a person pushed inactive and let in
+// later is provisioned, or admitted under the account bound to its subject,
+// and never returns.
+func TestLeftAndReturnedFollowMembership(t *testing.T) {
+	t.Parallel()
+	f := newActFixture(t)
+	f.push(t, "boss@acme.example", "s-admin", "Boss")
+	for _, n := range []string{"ann", "bea", "cal", "dee"} {
+		mustUser(t, f.db, n)
+		f.bind(t, n, "s-"+n, "")
+	}
+	ann := f.push(t, "ann@acme.example", "s-ann", "")
+	bea := f.push(t, "bea@acme.example", "s-bea", "")
+	cal := f.push(t, "cal@acme.example", "s-cal", "")
+	f.activate(t, 0)
+	at := f.now.Add(time.Minute)
+	for _, n := range []string{"ann", "bea", "cal"} {
+		if got := f.tokens(t, n); got != 0 {
+			t.Fatalf("%s holds %d sign-ins", n, got)
+		}
+	}
+
+	if eff := f.setActive(t, ann.ID, false, at); !eff.Left || eff.Ended || eff.Returned || eff.Account != "ann" {
+		t.Fatalf("a deactivation with no sign-in = %+v", eff)
+	}
+	if eff := f.setActive(t, ann.ID, false, at); eff.Left || eff.Returned {
+		t.Fatalf("a deactivation of an inactive row = %+v", eff)
+	}
+	if eff := f.setActive(t, ann.ID, true, at.Add(time.Minute)); !eff.Returned || eff.Left || eff.Made != "" || eff.Account != "ann" {
+		t.Fatalf("the reactivation = %+v", eff)
+	}
+	if eff, err := f.db.SCIMDeleteUser(f.p.ID, bea.ID, at); err != nil || !eff.Left || eff.Ended || eff.Account != "bea" {
+		t.Fatalf("a DELETE with no sign-in = %+v, %v", eff, err)
+	}
+	if u, eff := f.setExternalID(t, cal.ID, "s-cal-2"); u.State != SCIMStateConflict || !eff.Left || eff.Ended || eff.Account != "cal" {
+		t.Fatalf("a new conflict with no sign-in: %q, %+v", u.State, eff)
+	}
+
+	off := false
+	pushOff := func(userName, externalID string) SCIMUser {
+		t.Helper()
+		u, eff, err := f.db.SCIMCreateUser(f.p.ID, SCIMUserInput{UserName: userName, ExternalID: externalID,
+			Active: &off}, at)
+		if err != nil || eff.Left || eff.Returned || eff.Made != "" {
+			t.Fatalf("a create inactive = %+v, %v", eff, err)
+		}
+		return u
+	}
+	eve := pushOff("eve@acme.example", "s-eve")
+	if eff := f.setActive(t, eve.ID, true, at.Add(time.Minute)); eff.Made == "" || eff.Returned || eff.Left {
+		t.Fatalf("a person pushed inactive, let in = %+v", eff)
+	}
+	dee := pushOff("dee@acme.example", "s-dee")
+	if eff := f.setActive(t, dee.ID, true, at.Add(time.Minute)); eff.Made != "" || eff.Returned || eff.Left || eff.Account != "dee" {
+		t.Fatalf("a bound person pushed inactive, let in = %+v", eff)
+	}
+	if eff, err := f.db.SCIMDeleteUser(f.p.ID, eve.ID, at.Add(2*time.Minute)); err != nil || !eff.Left {
+		t.Fatalf("the DELETE of a provisioned member = %+v, %v", eff, err)
+	}
+	if u, err := f.db.SCIMUser(f.p.ID, ann.ID); err != nil || !u.Active {
+		t.Fatalf("ann after the return = %+v, %v", u, err)
+	}
+}

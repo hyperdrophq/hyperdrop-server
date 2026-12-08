@@ -156,14 +156,17 @@ type SCIMGroupChange struct {
 // SCIMEffect is what a write did beyond the SCIM rows: Made the account it
 // provisioned, Account the account bound to the row's subject, Unbound the
 // account a resolve unbound, Ended whether it ended that account's sign-ins,
-// Conflict whether it put the row in conflict, Returned whether it made the
-// person active again, Groups the HyperDrop groups it changed. While the
-// directory is not active a push's effect is zero, and a resolve's holds
-// Unbound alone.
+// Conflict whether it put the row in conflict, Left whether it stopped
+// letting Account's person in (a deactivation, a DELETE or a new conflict
+// of a row that let them in), whether or not a sign-in ended, Returned
+// whether it let Account's person in again (an inactive row turned active
+// whose bound account the login last recorded as no member), Groups the
+// HyperDrop groups it changed. While the directory is not active a push's
+// effect is zero, and a resolve's holds Unbound alone.
 type SCIMEffect struct {
-	Made, Account, Unbound    string
-	Ended, Conflict, Returned bool
-	Groups                    []SCIMGroupChange
+	Made, Account, Unbound          string
+	Ended, Conflict, Left, Returned bool
+	Groups                          []SCIMGroupChange
 }
 
 // SCIMFilter is a list's one filter: Attr ("userName", "externalId" or "id"
@@ -515,7 +518,7 @@ func (db *DB) SCIMCreateUser(providerID string, in SCIMUserInput, now time.Time)
 // notifyEffect wakes the change watchers when a SCIM write changed accounts
 // or groups.
 func (db *DB) notifyEffect(eff SCIMEffect) {
-	if eff.Made != "" || eff.Unbound != "" || eff.Ended || len(eff.Groups) > 0 {
+	if eff.Made != "" || eff.Unbound != "" || eff.Ended || eff.Left || eff.Returned || len(eff.Groups) > 0 {
 		db.notify()
 	}
 }
@@ -599,8 +602,9 @@ func (db *DB) SCIMUpdateUser(providerID, id string, change func(*SCIMUserInput) 
 // login's groups; the identity bound to its subject stays. While the
 // directory is active the subject of a row not in conflict is recorded
 // deactivated and signed out in the same write (Ended), Account names the
-// account bound to it, and the pushed groups the row let its person into
-// are kept (keepSCIMGroupTx). A malformed or unknown id is ErrNoSuchSCIM.
+// account bound to it, Left says whether the row let its person in, and the
+// pushed groups the row let its person into are kept (keepSCIMGroupTx). A
+// malformed or unknown id is ErrNoSuchSCIM.
 func (db *DB) SCIMDeleteUser(providerID, id string, now time.Time) (eff SCIMEffect, err error) {
 	if !scim.ValidID(id) {
 		return SCIMEffect{}, ErrNoSuchSCIM
@@ -635,6 +639,7 @@ func (db *DB) SCIMDeleteUser(providerID, id string, now time.Time) (eff SCIMEffe
 		if eff.Account, err = boundAccountTx(tx, providerID, prev.Subject); err != nil {
 			return err
 		}
+		eff.Left = prev.admitted() && eff.Account != ""
 		if prev.admitted() {
 			eff.Groups, err = keepSCIMGroupsTx(tx, providerID, groups, now)
 		}

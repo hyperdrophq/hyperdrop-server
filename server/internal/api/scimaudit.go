@@ -1,6 +1,7 @@
 package api
 
 import (
+	"log"
 	"net/http"
 
 	"hyperdrop/server/internal/auditlog"
@@ -30,7 +31,7 @@ func (h *handler) auditDirectory(r *http.Request, p metadb.LoginProvider, action
 
 // auditSCIMEffect records what the SCIM request r's write did beyond the
 // SCIM rows (e), as the directory of the login p: the account it made
-// (account-provisioned), the account whose sign-ins it ended
+// (account-provisioned), the account whose person it stopped letting in
 // (member-left) or let back in (member-returned), and each HyperDrop group
 // it made, renamed, deleted or changed the members of (group-created,
 // group-renamed, group-deleted, group-synced). A zero effect writes
@@ -42,7 +43,7 @@ func (h *handler) auditSCIMEffect(r *http.Request, p metadb.LoginProvider, e met
 	if e.Made != "" {
 		h.auditDirectory(r, p, auditlog.ActAccountProvisioned, auditWhat{Target: e.Made})
 	}
-	if e.Ended {
+	if e.Left {
 		h.auditDirectory(r, p, auditlog.ActMemberLeft, auditWhat{Target: e.Account,
 			Detail: auditlog.MemberChange{By: "scim"}})
 	}
@@ -69,7 +70,7 @@ func (h *handler) auditSCIMEffect(r *http.Request, p metadb.LoginProvider, e met
 
 // scimEffectZero reports whether e changed nothing beyond the SCIM rows.
 func scimEffectZero(e metadb.SCIMEffect) bool {
-	return e.Made == "" && e.Unbound == "" && !e.Ended && !e.Returned && len(e.Groups) == 0
+	return e.Made == "" && e.Unbound == "" && !e.Left && !e.Returned && len(e.Groups) == 0
 }
 
 // scimAudit records the effect e of the SCIM request r's write for the login
@@ -81,6 +82,7 @@ func (h *handler) scimAudit(r *http.Request, providerID string, e metadb.SCIMEff
 	}
 	p, err := h.scimDB().LoginProvider(providerID)
 	if err != nil {
+		log.Printf("audit log: reading company login %s for its SCIM entries: %v", providerID, err)
 		return
 	}
 	h.auditSCIMEffect(r, p, e)
