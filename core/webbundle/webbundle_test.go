@@ -84,6 +84,9 @@ func TestVerifyRefuses(t *testing.T) {
 			t.Errorf("%s: err %v, want ErrUntrusted", name, err)
 		}
 	}
+	if err := Verify([]string{pub}, append(append(append([]byte{}, sig[:10]...), '\r'), sig[10:]...), "1.0.0", 3, "1.2.0", archive); !errors.Is(err, ErrMalformed) {
+		t.Errorf("CR inside the base64: %v, want ErrMalformed", err)
+	}
 	if err := Verify([]string{pub}, []byte("not base64!"), "1.0.0", 3, "1.2.0", archive); !errors.Is(err, ErrMalformed) {
 		t.Errorf("garbage signature: %v, want ErrMalformed", err)
 	}

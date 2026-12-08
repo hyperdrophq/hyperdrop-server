@@ -62,10 +62,11 @@ func VerifyReader(keys []string, sig []byte, raw io.Reader, arch string) (Verifi
 	if !ok {
 		return Verified{}, bad
 	}
-	// Strict: one signature has one spelling, so a file whose last base64
-	// character carries stray bits is not the file the release key signed.
+	// One signature has one spelling: a file whose last base64 character
+	// carries stray bits, or whose base64 holds a CR or LF (which the decoder
+	// skips), is not the file the release key signed.
 	signature, err := base64.StdEncoding.Strict().DecodeString(b64)
-	if err != nil || len(signature) != ed25519.SignatureSize {
+	if err != nil || strings.ContainsAny(b64, "\r\n") || len(signature) != ed25519.SignatureSize {
 		return Verified{}, bad
 	}
 	signed := []byte(strings.Join(lines[:4], "\n") + "\n")
