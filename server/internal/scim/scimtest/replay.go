@@ -111,15 +111,32 @@ type StepFailure struct {
 	Body             string
 }
 
+// Answer is one request a replay sent and the status it got back: Index is
+// the step's index in the scene, Person and Group the names of the turn of
+// an Each step ("" outside one), Method and Path the request as sent (Path
+// relative to the base, its placeholders filled), OK whether Status is one
+// the step expects, and Body the answer's body.
+type Answer struct {
+	Index         int
+	Step          Step
+	Person, Group string
+	Method, Path  string
+	Status        int
+	OK            bool
+	Body          []byte
+}
+
 // Client sends a scene's requests to the SCIM endpoint at Base (for example
 // https://example.com/scim/v2) with Token as its bearer token. BareToken
 // sends the token as the whole Authorization value, with no scheme, as
 // Okta's "Header" authentication mode sends what the administrator pasted.
-// A nil HTTP is http.DefaultClient.
+// A nil HTTP is http.DefaultClient. Answered, when set, is called with each
+// request's answer as it arrives, before the next request is sent.
 type Client struct {
 	Base, Token string
 	BareToken   bool
 	HTTP        *http.Client
+	Answered    func(Answer)
 
 	// onStep is called before each turn of a step with the step's index and
 	// the turn's person and group; tests only.
@@ -512,7 +529,12 @@ func (c *Client) playTurn(ctx context.Context, s Scene, i int, st Step, b bindin
 		if err != nil {
 			return err
 		}
-		if status != st.Want && !slices.Contains(st.Also, status) {
+		ok := status == st.Want || slices.Contains(st.Also, status)
+		if c.Answered != nil {
+			c.Answered(Answer{Index: i, Step: st, Person: b.person, Group: b.group, Method: st.Method, Path: p,
+				Status: status, OK: ok, Body: answer})
+		}
+		if !ok {
 			res.Failed = append(res.Failed, StepFailure{Index: i, Got: status, Want: st.Want,
 				Person: b.person, Group: b.group, Body: string(answer)})
 			return nil

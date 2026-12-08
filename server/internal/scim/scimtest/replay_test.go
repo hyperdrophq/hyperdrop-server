@@ -180,3 +180,42 @@ func mustPath(t *testing.T, p string) string {
 	}
 	return got
 }
+
+// Answered hears every request in the order it was sent, each with its
+// step, turn, filled path, status and whether the step expects it, the
+// failed one included.
+func TestAnsweredHearsEveryRequest(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			w.WriteHeader(500)
+			return
+		}
+		w.WriteHeader(200)
+		_, _ = io.WriteString(w, `{"id":"`+newUUID()+`"}`)
+	}))
+	defer srv.Close()
+	s := Scene{Name: "x", Source: "test", Steps: []Step{
+		{Method: "GET", Path: `/Users?filter=userName eq "{{person:each.userName}}"`, Want: 200, Capture: "id:each", Each: "person"},
+		{Method: "DELETE", Path: "/Users/{{id:a}}", Want: 204},
+	}}
+	var got []Answer
+	c := &Client{Base: srv.URL, Token: "hdscim_t", HTTP: srv.Client(), Answered: func(a Answer) { got = append(got, a) }}
+	res, err := c.Play(context.Background(), s, testPeople, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || len(res.Failed) != 1 {
+		t.Fatalf("answers %+v, failed %+v", got, res.Failed)
+	}
+	if a := got[0]; a.Index != 0 || a.Person != "a" || a.Method != "GET" || a.Status != 200 || !a.OK ||
+		a.Path != "/Users?filter=userName%20eq%20%22ada%40example.com%22" {
+		t.Fatalf("the first answer = %+v", a)
+	}
+	if a := got[1]; a.Index != 0 || a.Person != "b" || !a.OK {
+		t.Fatalf("the second answer = %+v", a)
+	}
+	if a := got[2]; a.Index != 1 || a.Person != "" || a.Path != "/Users/"+res.IDs["a"] || a.Status != 500 || a.OK || a.Step.Want != 204 {
+		t.Fatalf("the third answer = %+v", a)
+	}
+}
