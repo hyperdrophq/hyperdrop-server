@@ -5,7 +5,7 @@
 // and tamper with its answers, and to wrap a good answer in each of the
 // published signature-wrapping shapes. New starts one over TLS on a loopback
 // port of its own; Serve starts one on a real listener, for a program that is
-// not a test.
+// not a test, which adds its own control routes with Handle.
 package samltest
 
 import (
@@ -113,12 +113,15 @@ type Fake struct {
 	srv   *httptest.Server
 	base  string
 	roots *x509.CertPool
+	// control holds the routes Handle adds, served beside the fake's own.
+	control *http.ServeMux
 
 	mu       sync.Mutex
 	keys     []*signer // keys[0] signs; the metadata lists them all
 	forged   *signer
 	encKey   *rsa.PrivateKey
 	next     Person
+	choose   func() Person
 	sign     string
 	sha1     bool
 	keyInfo  string
@@ -182,7 +185,8 @@ func build() (*Fake, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Fake{keys: []*signer{s}, sign: "assertion", keyInfo: "certificate", now: time.Now}, nil
+	return &Fake{keys: []*signer{s}, sign: "assertion", keyInfo: "certificate", now: time.Now,
+		control: http.NewServeMux()}, nil
 }
 
 // newSigner makes an RSA-2048 key and a self-signed certificate for it, valid
@@ -212,6 +216,11 @@ func newSigner() (*signer, error) {
 
 // Close stops the fake.
 func (f *Fake) Close() { f.srv.Close() }
+
+// Handle adds a route to the fake's server, a control route for the test or
+// program driving it: it answers ahead of the fake's own routes, also while
+// the fake is Down, and a request it answers is not a read of /metadata.
+func (f *Fake) Handle(pattern string, h http.Handler) { f.control.Handle(pattern, h) }
 
 // EntityID is the fake's entity id, which its metadata and answers name.
 func (f *Fake) EntityID() string { return f.base + "/metadata" }
@@ -260,6 +269,17 @@ func (f *Fake) NextSignIn(p Person) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.next = p
+}
+
+// ChooseAtAnswer makes each answer that signs someone in ask choose for the
+// person, merged over the defaults as NextSignIn's is, in place of
+// NextSignIn's; nil goes back to NextSignIn's. A status-denied answer asks
+// nothing. choose runs while the fake holds its lock, so it must not call the
+// fake.
+func (f *Fake) ChooseAtAnswer(choose func() Person) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.choose = choose
 }
 
 // Sign sets what the answers sign from now on: "assertion" (the default),
@@ -436,6 +456,24 @@ func (f *Fake) Unsolicited(t testing.TB, relayState string) url.Values {
 	return out
 }
 
+// UnsolicitedTo answers an IdP-initiated sign-in posted to acs, the ACS of a
+// HyperDrop login (an http or https address ending /login/<id>/acs, with no
+// query), for that login's entity id: no InResponseTo and no RelayState. It
+// needs no request read first.
+func (f *Fake) UnsolicitedTo(acs string) (url.Values, error) {
+	u, err := url.Parse(acs)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.RawQuery != "" ||
+		u.Fragment != "" || !strings.HasSuffix(acs, "/acs") {
+		return nil, fmt.Errorf("%q is not the http or https address of a HyperDrop login's ACS", acs)
+	}
+	out, err := f.respond(strings.TrimSuffix(acs, "/acs")+"/metadata", "", "")
+	if err != nil {
+		return nil, err
+	}
+	delete(out, "RelayState")
+	return out, nil
+}
+
 // serveRequest reads a sign-in request's query, records it and answers it,
 // with the ACS the answer is posted to.
 func (f *Fake) serveRequest(q url.Values) (url.Values, string, error) {
@@ -516,12 +554,24 @@ var page = template.Must(template.New("sso").Parse(`<!DOCTYPE html>
 <body>
 <form method="post" action="{{.ACS}}">
 <input type="hidden" name="SAMLResponse" value="{{.Response}}">
+{{- if .HasRelayState}}
 <input type="hidden" name="RelayState" value="{{.RelayState}}">
+{{- end}}
 <noscript><button type="submit">Continue</button></noscript>
 </form>
 <script>document.forms[0].submit()</script>
 </body></html>
 `))
+
+// WritePage writes the fake's sign-in page, which posts form's SAMLResponse,
+// and its RelayState when form carries one, to acs as soon as it loads.
+func WritePage(w http.ResponseWriter, acs string, form url.Values) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_, hasRelayState := form["RelayState"]
+	page.Execute(w, map[string]any{"ACS": acs, "Response": form.Get("SAMLResponse"),
+		"HasRelayState": hasRelayState, "RelayState": form.Get("RelayState")})
+}
 
 func (f *Fake) handler() http.Handler {
 	mux := http.NewServeMux()
@@ -541,11 +591,13 @@ func (f *Fake) handler() http.Handler {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-store")
-		page.Execute(w, map[string]string{"ACS": acs, "Response": out.Get("SAMLResponse"), "RelayState": out.Get("RelayState")})
+		WritePage(w, acs, out)
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, pattern := f.control.Handler(r); pattern != "" {
+			f.control.ServeHTTP(w, r)
+			return
+		}
 		f.mu.Lock()
 		down := f.down
 		if r.URL.Path == "/metadata" {
@@ -612,15 +664,19 @@ func (f *Fake) respond(sp, inResponseTo, relayState string) (url.Values, error) 
 	a := answer{sp: sp, acs: acs, inResponseTo: inResponseTo, issuer: f.EntityID(),
 		key: f.keys[0], sign: f.sign, sha1: f.sha1, keyInfo: f.keyInfo, tamper: f.tamper, now: f.now()}
 	f.tamper = ""
-	a.nameID, a.format = "u-1", formatPersistent
-	if f.next.NameID != "" {
-		a.nameID = f.next.NameID
+	next := f.next
+	if f.choose != nil && a.tamper != "status-denied" {
+		next = f.choose()
 	}
-	if f.next.Format != "" {
-		a.format = formatURN(f.next.Format)
+	a.nameID, a.format = "u-1", formatPersistent
+	if next.NameID != "" {
+		a.nameID = next.NameID
+	}
+	if next.Format != "" {
+		a.format = formatURN(next.Format)
 	}
 	a.attrs = map[string][]string{"email": {"u-1@example.com"}, "displayName": {"User One"}}
-	for k, v := range f.next.Attributes {
+	for k, v := range next.Attributes {
 		if v == nil {
 			delete(a.attrs, k)
 		} else {
