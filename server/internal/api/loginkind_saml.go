@@ -46,6 +46,9 @@ const (
 	samlSignedRequests = "This provider asks for signed sign-in requests. Turn that off in its app: HyperDrop's requests are not signed."
 	samlOwnMetadata    = "This is HyperDrop's own metadata. Paste the metadata of your identity provider's app."
 	samlMatchFixed     = "Revoke the SCIM token before changing how people are matched."
+	// samlRefusedAddress quotes nothing of the metadata: a sign-in address
+	// that is not https, or not an address at all.
+	samlRefusedAddress = "This provider's sign-in address does not use https. HyperDrop signs in only over https."
 )
 
 // samlAppSteps is the text an administrator sends whoever creates the
@@ -207,9 +210,10 @@ func (h *handler) metadataAddress(raw string) error {
 // the pushed people to their sign-ins; the metadata is parsed, or fetched
 // through the login client (503 provider-unavailable when it does not
 // answer); metadata asking for signed requests, a service provider's
-// metadata, any other document HyperDrop cannot sign in with (the parser's
-// sentence naming what is wrong) and a sign-in address the login client's
-// scheme rule refuses are 400 invalid. The details are the entity id as the
+// metadata, a sign-in address that is not an http or https address or that
+// the login client's scheme rule refuses (one sentence, samlRefusedAddress,
+// quoting nothing of the document) and any other document HyperDrop cannot
+// sign in with (the parser's sentence naming what is wrong) are 400 invalid. The details are the entity id as the
 // issuer and the one tenant, the label, the required attribute, the SCIM
 // match and the provider's sign-in address and certificates, with the
 // metadata address and when it was read when it was fetched. Nothing is
@@ -239,10 +243,12 @@ func samlPending(h *handler, ctx context.Context, p metadb.LoginProvider, req cr
 		return metadb.PendingCredentials{}, invalid(samlSignedRequests)
 	case errors.Is(err, saml.ErrNotAnIdP):
 		return metadb.PendingCredentials{}, invalid(samlOwnMetadata)
+	case errors.Is(err, saml.ErrSignInAddress):
+		return metadb.PendingCredentials{}, invalid(samlRefusedAddress)
 	case err != nil:
 		return metadb.PendingCredentials{}, invalid(metadataRefusal(err))
 	case !outbound.SchemeAllowed(h.logins.outbound, idp.SSOURL):
-		return metadb.PendingCredentials{}, invalid("This provider's sign-in address does not use https. HyperDrop signs in only over https.")
+		return metadb.PendingCredentials{}, invalid(samlRefusedAddress)
 	}
 	certs := make([]string, 0, len(idp.Certificates))
 	for _, der := range idp.Certificates {

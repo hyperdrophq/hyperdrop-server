@@ -223,6 +223,26 @@ func TestMetadataFaults(t *testing.T) {
 	}
 }
 
+// A sign-in address that is not an absolute http or https address is
+// refused with ErrSignInAddress, still an ErrMetadata, whose sentence names
+// the fault and quotes nothing of the document.
+func TestARefusedSignInAddressQuotesNothing(t *testing.T) {
+	okta := string(sample(t, "okta.xml"))
+	const sso = "https://acme.okta.com/app/acme_hyperdrop_1/exk1a2b3c4d5e6f7g8h9/sso/saml"
+	for _, bad := range []string{"javascript:alert(document.cookie)", "ftp://idp.example/token", "file:///etc/keys",
+		"/sso/saml", "https://", "https://idp.example/s&#9;so"} {
+		_, err := ParseMetadata([]byte(strings.ReplaceAll(okta, sso, bad)))
+		if !errors.Is(err, ErrSignInAddress) || !errors.Is(err, ErrMetadata) {
+			t.Fatalf("%s: err = %v, want ErrSignInAddress and ErrMetadata", bad, err)
+		}
+		shown := strings.ReplaceAll(bad, "&#9;", "\t")
+		if msg := err.Error(); strings.Contains(msg, bad) || strings.Contains(msg, shown) || strings.Contains(msg, "idp.example") ||
+			!strings.Contains(msg, "sign-in address") {
+			t.Fatalf("%s: the error %q quotes the address or does not name the sign-in address", bad, msg)
+		}
+	}
+}
+
 func TestSPAddresses(t *testing.T) {
 	entityID, acs, err := SPAddresses("https://h.example/login/abc/callback")
 	if err != nil {

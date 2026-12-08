@@ -130,10 +130,10 @@ func TestAPasteLinkForEachKind(t *testing.T) {
 			if p := s.stored(t, id); !p.HasCredentials || p.HasPending || p.ClientID != slacktest.ClientID {
 				t.Fatalf("after confirming = %+v", p)
 			}
-		case *oidcKindFlow:
-			f := k.f
+		case detailsFlow:
+			f := k.routes().f
 			f.hd.dep.AllowPrivate = true
-			s := oidcFixture{setupFixture: setupFixture{f: f}, op: k.op}
+			s := oidcFixture{setupFixture: setupFixture{f: f}}
 			if err := f.db.SetWhoSeesWhom(metadb.WhoGroup, time.Now()); err != nil {
 				t.Fatal(err)
 			}
@@ -145,7 +145,7 @@ func TestAPasteLinkForEachKind(t *testing.T) {
 				info.RedirectURL == nil || *info.RedirectURL != base+"/callback" || info.StartURL == nil || *info.StartURL != base+"/start" {
 				t.Fatalf("the paste page's read = %+v", info)
 			}
-			rec := pasteBody(t, f, raw, jsonBody(t, pasteFields(k.kind(), k.op), false))
+			rec := pasteBody(t, f, raw, jsonBody(t, k.fields(), false))
 			if rec.Code != http.StatusOK {
 				t.Fatalf("the paste = %d %s", rec.Code, rec.Body)
 			}
@@ -158,8 +158,7 @@ func TestAPasteLinkForEachKind(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if pc.ClientID != oidctest.ClientID || pc.ClientSecret != oidctest.ClientSecret || pc.Issuer != k.op.Issuer() ||
-				len(pc.Tenants) == 0 {
+			if !k.pendingIsNew(pc) || len(pc.Tenants) == 0 {
 				t.Fatalf("pending = %+v", pc)
 			}
 			wantRefusal(t, "the spent link", f.req(t, "GET", "/api/web/login-setup/"+raw, "", ""), http.StatusGone, "login-expired")
@@ -170,8 +169,9 @@ func TestAPasteLinkForEachKind(t *testing.T) {
 			}
 			asAnna(k)
 			lt := loginTestFixture{oidcFixture: s, session: elevatedAdmin(t, f)}
-			landsOn(t, lt.testSignIn(t, id), "/app/admin/teams/logins?tested="+id)
-			if p := s.stored(t, id); !p.HasCredentials || p.HasPending || p.ClientID != oidctest.ClientID || p.VerifiedAt == nil {
+			authURL, cookie := lt.beginTest(t, id)
+			landsOn(t, slackFlow{f: f, id: id}.callback(t, k.back(t, id, authURL), cookie), "/app/admin/teams/logins?tested="+id)
+			if p := s.stored(t, id); !p.HasCredentials || p.HasPending || !k.isNew(p) || p.VerifiedAt == nil {
 				t.Fatalf("after the test sign-in = %+v", p)
 			}
 		default:

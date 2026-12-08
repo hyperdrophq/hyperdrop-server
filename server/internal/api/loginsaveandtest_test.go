@@ -20,14 +20,13 @@ import (
 // and starts the test sign-in of exactly that save, behind the test route's
 // gates and one step-up.
 
-// saveAndTestLogin creates a login of k's kind whose live credentials are
-// the client id "old-client" at k's fake issuer, adopted straight in the
-// store and turned on, and answers its id. The fake issuer is served over
-// http, which a development server takes.
+// saveAndTestLogin creates a login of k's kind whose live details are k's
+// old ones (detailsFlow.oldPending), adopted straight in the store and
+// turned on, and answers its id. A fake issuer is served over http, which a
+// development server takes.
 func saveAndTestLogin(t *testing.T, k kindFlow) string {
 	t.Helper()
 	f := k.routes().f
-	op := k.(*oidcKindFlow).op
 	f.hd.dep.AllowPrivate = true
 	now := time.Now()
 	if err := f.db.SetWhoSeesWhom(metadb.WhoGroup, now); err != nil {
@@ -37,11 +36,7 @@ func saveAndTestLogin(t *testing.T, k kindFlow) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.db.SavePendingCredentials(p.ID, metadb.PendingCredentials{ClientID: "old-client",
-		ClientSecret: "old-secret", Issuer: op.Issuer(), Label: providerLabel,
-		Tenants: []metadb.LoginTenant{{ID: flowTenantOf(k), Label: providerLabel}}}); err != nil {
-		t.Fatal(err)
-	}
+	k.(detailsFlow).oldPending(t, p.ID)
 	pc, err := f.db.PendingCredentials(p.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -59,23 +54,12 @@ func saveAndTestLogin(t *testing.T, k kindFlow) string {
 	return p.ID
 }
 
-// flowTenantOf is the tenant a login of k's kind admits at k's fake issuer.
-func flowTenantOf(k kindFlow) string {
-	switch k.kind() {
-	case "google":
-		return flowDomain
-	case "microsoft":
-		return flowTenant
-	}
-	return k.(*oidcKindFlow).op.Issuer()
-}
-
-// saveAndTestBody is the details reaching k's fake issuer, with "test" set
+// saveAndTestBody is the details reaching k's fake provider, with "test" set
 // to test and the step-up an elevated web session gives (the password), or
 // none when password is "".
 func saveAndTestBody(t *testing.T, k kindFlow, test bool, password string) string {
 	t.Helper()
-	fields := pasteFields(k.kind(), k.(*oidcKindFlow).op)
+	fields := k.(detailsFlow).fields()
 	if test {
 		fields["test"] = true
 	}
@@ -92,7 +76,7 @@ type saveAndTestOut struct {
 	URL      string       `json:"url"`
 }
 
-// saveAndTest posts the details reaching k's fake issuer with "test": true
+// saveAndTest posts the details reaching k's fake provider with "test": true
 // from the web session session to the login id's credentials route.
 func saveAndTest(t *testing.T, k kindFlow, session, id string) *httptest.ResponseRecorder {
 	t.Helper()
@@ -186,17 +170,17 @@ func startedTest(t *testing.T, rec *httptest.ResponseRecorder) (string, string) 
 	return out.URL, cookie
 }
 
-// backFrom is the browser's way back from k's fake issuer, as the person k
-// names, to the login id's callback.
+// backFrom is the browser's way back from k's fake provider, as the person
+// k names, to the login id's callback.
 func backFrom(t *testing.T, k kindFlow, id, authURL string) *url.URL {
 	t.Helper()
-	return &url.URL{Path: "/login/" + id + "/callback", RawQuery: k.(*oidcKindFlow).op.Authorize(t, authURL).Encode()}
+	return k.(detailsFlow).back(t, id, authURL)
 }
 
 func TestSavingCanStartTheTest(t *testing.T) {
 	eachKindIn(t, noDirectoryKinds, func(t *testing.T, k kindFlow) {
 		f := k.routes().f
-		op := k.(*oidcKindFlow).op
+		d := k.(detailsFlow)
 		id := saveAndTestLogin(t, k)
 		session := elevatedAdmin(t, f)
 		spent := meterSpent(f)
@@ -204,27 +188,15 @@ func TestSavingCanStartTheTest(t *testing.T) {
 		if n := meterSpent(f) - spent; n != 1 {
 			t.Fatalf("save and test checked the password %d times, want once", n)
 		}
-		u, err := url.Parse(authURL)
-		if err != nil {
-			t.Fatal(err)
-		}
-		base, err := url.Parse(op.Base())
-		if err != nil {
-			t.Fatal(err)
-		}
-		q := u.Query()
-		if u.Host != base.Host || q.Get("client_id") != oidctest.ClientID || q.Get("code_challenge") == "" || q.Get("state") == "" {
-			t.Fatalf("the provider's address = %s, want the fake issuer's with the new client id, a challenge and a state", authURL)
-		}
-		if got := mustStored(t, f, id); got.ClientID != "old-client" || !got.HasPending {
+		d.wantStartsAt(t, authURL)
+		if got := mustStored(t, f, id); !d.isOld(got) || !got.HasPending {
 			t.Fatalf("the login before the test's callback = %+v, want the old credentials live and the new pending", got)
 		}
 
 		asBoss(k)
 		landsOn(t, slackFlow{f: f, id: id}.callback(t, backFrom(t, k, id, authURL), cookie), "/app/admin/teams/logins?tested="+id)
 		p := mustStored(t, f, id)
-		if p.ClientID != oidctest.ClientID || p.Issuer != op.Issuer() || p.HasPending || p.VerifiedAt == nil || !p.Enabled ||
-			len(p.Tenants) != 1 || p.Tenants[0].ID != flowTenantOf(k) {
+		if !d.isNew(p) || p.HasPending || p.VerifiedAt == nil || !p.Enabled || len(p.Tenants) != 1 {
 			t.Fatalf("the login after the test = %+v, want the saved details adopted", p)
 		}
 		if bound, err := f.db.IdentityBySubject(id, boss.ID); err != nil || bound.Username != metadb.DefaultAdminName {
@@ -246,22 +218,22 @@ func mustStored(t *testing.T, f webFixture, id string) metadb.LoginProvider {
 func TestSaveAndTestTakesTheTestsGates(t *testing.T) {
 	eachKindIn(t, noDirectoryKinds, func(t *testing.T, k kindFlow) {
 		f := k.routes().f
-		op := k.(*oidcKindFlow).op
+		d := k.(detailsFlow)
 		id := saveAndTestLogin(t, k)
 		// Something waits in the pending slot already, so a refused save
 		// shows as the slot left as it was.
 		if rec := doReq(t, f.h, "POST", providerPath(id, "/credentials"), testToken,
-			jsonBody(t, pasteFields(k.kind(), op), true)); rec.Code != http.StatusOK {
+			jsonBody(t, d.fields(), true)); rec.Code != http.StatusOK {
 			t.Fatalf("the first save = %d %s", rec.Code, rec.Body)
 		}
 		digest := slotDigest(t, f, id)
 		before := mustStored(t, f, id)
 		unchanged := func(what string) {
 			t.Helper()
-			if d := slotDigest(t, f, id); d != digest {
+			if got := slotDigest(t, f, id); got != digest {
 				t.Fatalf("%s saved the details", what)
 			}
-			if p := mustStored(t, f, id); p.ClientID != before.ClientID || p.Enabled != before.Enabled ||
+			if p := mustStored(t, f, id); p.ClientID != before.ClientID || p.Issuer != before.Issuer || p.Enabled != before.Enabled ||
 				!p.VerifiedAt.Equal(*before.VerifiedAt) {
 				t.Fatalf("%s changed the login: %+v, was %+v", what, p, before)
 			}
@@ -285,11 +257,11 @@ func TestSaveAndTestTakesTheTestsGates(t *testing.T) {
 		}
 		unchanged("save and test with a wrong password")
 
-		op.Down(true)
-		wantRefusal(t, "save and test while the issuer is down", saveAndTest(t, k, session, id),
+		d.down(true)
+		wantRefusal(t, "save and test while the provider is down", saveAndTest(t, k, session, id),
 			http.StatusServiceUnavailable, "provider-unavailable")
-		op.Down(false)
-		unchanged("save and test while the issuer is down")
+		d.down(false)
+		unchanged("save and test while the provider is down")
 
 		f.lockLogins(t)
 		wantLocked(t, "save and test on a locked server", saveAndTest(t, k, session, id))
@@ -306,7 +278,7 @@ func TestSaveAndTestTakesTheTestsGates(t *testing.T) {
 func TestSaveAndTestIsTheSameStart(t *testing.T) {
 	eachKindIn(t, noDirectoryKinds, func(t *testing.T, k kindFlow) {
 		f := k.routes().f
-		op := k.(*oidcKindFlow).op
+		d := k.(detailsFlow)
 		id := saveAndTestLogin(t, k)
 		session := elevatedAdmin(t, f)
 		resaves := []struct {
@@ -315,7 +287,7 @@ func TestSaveAndTestIsTheSameStart(t *testing.T) {
 		}{
 			{"a typed save", func() {
 				if rec := doReq(t, f.h, "POST", providerPath(id, "/credentials"), testToken,
-					jsonBody(t, pasteFields(k.kind(), op), true)); rec.Code != http.StatusOK {
+					jsonBody(t, d.fields(), true)); rec.Code != http.StatusOK {
 					t.Fatalf("the typed save = %d %s", rec.Code, rec.Body)
 				}
 			}},
@@ -332,7 +304,7 @@ func TestSaveAndTestIsTheSameStart(t *testing.T) {
 			asBoss(k)
 			landsOn(t, slackFlow{f: f, id: id}.callback(t, backFrom(t, k, id, authURL), cookie),
 				"/app/admin/teams/logins?login=login-expired")
-			if p := mustStored(t, f, id); p.ClientID != "old-client" || !p.HasPending {
+			if p := mustStored(t, f, id); !d.isOld(p) || !p.HasPending {
 				t.Fatalf("after %s the login = %+v, want nothing adopted", c.name, p)
 			}
 		}
@@ -358,7 +330,7 @@ func TestAPasteTakesNoTest(t *testing.T) {
 		f := k.routes().f
 		id := saveAndTestLogin(t, k)
 		raw := setupFixture{f: f}.mintSetupLink(t, id)
-		fields := pasteFields(k.kind(), k.(*oidcKindFlow).op)
+		fields := k.(detailsFlow).fields()
 		fields["test"] = true
 		if rec := pasteBody(t, f, raw, jsonBody(t, fields, false)); rec.Code != http.StatusBadRequest {
 			t.Fatalf("a paste with a test = %d %s, want 400", rec.Code, rec.Body)
@@ -388,7 +360,7 @@ func TestSaveWithoutTestIsUnchanged(t *testing.T) {
 			t.Fatalf("the save set %v", rec.Header().Values("Set-Cookie"))
 		}
 		noStart(t, "a save without a test", f)
-		if p := mustStored(t, f, id); !p.HasPending || p.ClientID != "old-client" {
+		if p := mustStored(t, f, id); !p.HasPending || !k.(detailsFlow).isOld(p) {
 			t.Fatalf("the login after the save = %+v", p)
 		}
 	})
@@ -417,29 +389,29 @@ func (d downAfterDiscovery) RoundTrip(r *http.Request) (*http.Response, error) {
 func TestSaveAndTestKeepsTheSaveWhenTheStartFails(t *testing.T) {
 	eachKindIn(t, noDirectoryKinds, func(t *testing.T, k kindFlow) {
 		f := k.routes().f
-		op := k.(*oidcKindFlow).op
+		d := k.(detailsFlow)
 		id := saveAndTestLogin(t, k)
 		session := elevatedAdmin(t, f)
-		client := op.HTTP()
-		client.Transport = downAfterDiscovery{inner: client.Transport, op: op}
-		f.hd.logins.outbound = client
+		// The start fails once the save holds: an OpenID Connect issuer is
+		// gone after its discovery document answered; a SAML start, which
+		// fetches nothing, meets the stored starts at their cap
+		// (metadb.LoginStartsMax 0).
+		code, mend := d.breakStart(t)
 		rec := saveAndTest(t, k, session, id)
-		wantRefusal(t, "save and test with the issuer gone after its discovery", rec,
-			http.StatusServiceUnavailable, "provider-unavailable")
+		wantRefusal(t, "save and test whose start fails after the save", rec, http.StatusServiceUnavailable, code)
 		if loginCookieOf(rec) != "" {
 			t.Fatalf("a failed start set %v", rec.Header().Values("Set-Cookie"))
 		}
 		noStart(t, "a save whose start failed", f)
 		pc, err := f.db.PendingCredentials(id)
-		if err != nil || pc.ClientID != oidctest.ClientID || pc.Issuer != op.Issuer() {
+		if err != nil || !d.pendingIsNew(pc) {
 			t.Fatalf("pending after a failed start = %+v, %v; want the saved details", pc, err)
 		}
-		if p := mustStored(t, f, id); p.ClientID != "old-client" {
+		if p := mustStored(t, f, id); !d.isOld(p) {
 			t.Fatalf("the login after a failed start = %+v", p)
 		}
 
-		op.Down(false)
-		f.hd.logins.outbound = op.HTTP()
+		mend()
 		if rec := f.req(t, "POST", providerPath(id, "/test"), session, naming(t, f, id, testPassword)); rec.Code != http.StatusOK {
 			t.Fatalf("the test after a failed start = %d %s", rec.Code, rec.Body)
 		}
@@ -503,22 +475,22 @@ func savedIn(t *testing.T, rec *httptest.ResponseRecorder) string {
 func TestARefusalAfterTheSaveNamesTheSave(t *testing.T) {
 	eachKindIn(t, noDirectoryKinds, func(t *testing.T, k kindFlow) {
 		f := k.routes().f
-		op := k.(*oidcKindFlow).op
+		d := k.(detailsFlow)
 		id := saveAndTestLogin(t, k)
 		session := elevatedAdmin(t, f)
 
 		// Before the save: nothing names a save.
-		op.Down(true)
+		d.down(true)
 		rec := saveAndTest(t, k, session, id)
-		wantRefusal(t, "save and test while the issuer is down", rec, http.StatusServiceUnavailable, "provider-unavailable")
-		op.Down(false)
-		if d := savedIn(t, rec); d != "" {
-			t.Fatalf("a refusal before the save names the save %q", d)
+		wantRefusal(t, "save and test while the provider is down", rec, http.StatusServiceUnavailable, "provider-unavailable")
+		d.down(false)
+		if saved := savedIn(t, rec); saved != "" {
+			t.Fatalf("a refusal before the save names the save %q", saved)
 		}
 		rec = f.req(t, "POST", providerPath(id, "/credentials"), session, saveAndTestBody(t, k, true, "wrong"))
 		wantRefusal(t, "save and test with a wrong password", rec, http.StatusUnauthorized, "wrong-password")
-		if d := savedIn(t, rec); d != "" {
-			t.Fatalf("a wrong password names the save %q", d)
+		if saved := savedIn(t, rec); saved != "" {
+			t.Fatalf("a wrong password names the save %q", saved)
 		}
 		now := time.Now()
 		for i := range loginStartsHeldMax {
@@ -538,18 +510,17 @@ func TestARefusalAfterTheSaveNamesTheSave(t *testing.T) {
 			t.Fatal("a refusal before the save saved the details")
 		}
 
-		// After the save: the issuer gone once its discovery answered.
-		client := op.HTTP()
-		client.Transport = downAfterDiscovery{inner: client.Transport, op: op}
-		f.hd.logins.outbound = client
+		// After the save: the start fails once the save holds, the OpenID
+		// Connect issuer gone after its discovery document answered, a SAML
+		// start meeting the stored starts at their cap (metadb.LoginStartsMax
+		// 0), since it fetches nothing.
+		code, mend := d.breakStart(t)
 		rec = saveAndTest(t, k, session, id)
-		wantRefusal(t, "save and test with the issuer gone after its discovery", rec,
-			http.StatusServiceUnavailable, "provider-unavailable")
-		if d := savedIn(t, rec); d == "" || d != slotDigest(t, f, id) {
-			t.Fatalf("a refusal after the save names the save %q, want the one waiting %q", d, slotDigest(t, f, id))
+		wantRefusal(t, "save and test whose start fails after the save", rec, http.StatusServiceUnavailable, code)
+		if saved := savedIn(t, rec); saved == "" || saved != slotDigest(t, f, id) {
+			t.Fatalf("a refusal after the save names the save %q, want the one waiting %q", saved, slotDigest(t, f, id))
 		}
-		op.Down(false)
-		f.hd.logins.outbound = op.HTTP()
+		mend()
 
 		// After the save: the stored starts at their cap.
 		defer func(n int) { metadb.LoginStartsMax = n }(metadb.LoginStartsMax)
@@ -558,8 +529,8 @@ func TestARefusalAfterTheSaveNamesTheSave(t *testing.T) {
 		if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "" {
 			t.Fatalf("save and test past the stored starts' cap = %d %s, want 503 with Retry-After", rec.Code, rec.Body)
 		}
-		if d := savedIn(t, rec); d == "" || d != slotDigest(t, f, id) {
-			t.Fatalf("a refusal past the stored starts' cap names the save %q, want the one waiting %q", d, slotDigest(t, f, id))
+		if saved := savedIn(t, rec); saved == "" || saved != slotDigest(t, f, id) {
+			t.Fatalf("a refusal past the stored starts' cap names the save %q, want the one waiting %q", saved, slotDigest(t, f, id))
 		}
 		noOIDCSecretIn(t, "a refusal after the save", rec)
 		noStart(t, "a refusal after the save", f)

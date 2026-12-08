@@ -45,6 +45,10 @@ var (
 	// ErrSignedRequests is a provider that takes only signed requests, which
 	// HyperDrop does not send.
 	ErrSignedRequests = errors.New("saml: the provider asks for signed requests")
+	// ErrSignInAddress is metadata whose HTTP-Redirect sign-in address is not
+	// an absolute http or https address. It is an ErrMetadata, and its
+	// sentence quotes nothing of the document.
+	ErrSignInAddress = fmt.Errorf("%w: the HTTP-Redirect sign-in address is not an http or https address", ErrMetadata)
 )
 
 const (
@@ -312,8 +316,9 @@ func listsSAML2(protocols string) bool {
 }
 
 // redirectAddress answers the first HTTP-Redirect sign-in address, which is
-// an absolute http or https address. Whether the login client takes its
-// scheme is the caller's rule (outbound.SchemeAllowed).
+// an absolute http or https address with a host and no control character,
+// else ErrSignInAddress. Whether the login client takes its scheme is the
+// caller's rule (outbound.SchemeAllowed).
 func redirectAddress(sso []endpoint) (string, error) {
 	for _, s := range sso {
 		if strings.TrimSpace(s.binding()) != bindingRedirect {
@@ -323,7 +328,7 @@ func redirectAddress(sso []endpoint) (string, error) {
 		u, err := url.Parse(loc)
 		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" ||
 			strings.IndexFunc(loc, unicode.IsControl) >= 0 {
-			return "", fault("the HTTP-Redirect sign-in address %q is not an http or https address", short(loc))
+			return "", ErrSignInAddress
 		}
 		return loc, nil
 	}

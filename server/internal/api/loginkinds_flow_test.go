@@ -2,14 +2,17 @@ package api
 
 import (
 	"context"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"hyperdrop/server/internal/login/oidctest"
+	"hyperdrop/server/internal/login/samltest"
 	"hyperdrop/server/internal/login/slacktest"
 	"hyperdrop/server/internal/metadb"
 )
@@ -17,14 +20,14 @@ import (
 // The sign-in flow through a company login of every kind: the tests here
 // run once per kind (eachKind), each against a server of its own, so what
 // they assert holds for a login with a directory (Slack) and for one
-// without (the OpenID Connect kinds), whose provider's answer at sign-in is
-// the membership.
+// without (the OpenID Connect kinds, and SAML until its SCIM directory is
+// active), whose provider's answer at sign-in is the membership.
 
 // flowKinds are the kinds eachKind runs, by their stored names.
-var flowKinds = []string{"slack", "google", "microsoft", "okta", "oidc", "keycloak", "authentik"}
+var flowKinds = []string{"slack", "google", "microsoft", "okta", "oidc", "keycloak", "authentik", "saml"}
 
 // noDirectoryKinds are the kinds whose login has no directory.
-var noDirectoryKinds = []string{"google", "microsoft", "okta", "oidc", "keycloak", "authentik"}
+var noDirectoryKinds = []string{"google", "microsoft", "okta", "oidc", "keycloak", "authentik", "saml"}
 
 // The fixed values the OpenID Connect flows sign people in with: the
 // Google login's domain, the Entra login's tenant id, the path of the
@@ -40,7 +43,8 @@ const (
 
 // claimKinds is how each kind with a required claim takes one: optional, or
 // required. A kind absent from it takes none.
-var claimKinds = map[string]claimRule{"oidc": claimOptional, "authentik": claimOptional, "keycloak": claimRequired}
+var claimKinds = map[string]claimRule{"oidc": claimOptional, "authentik": claimOptional, "keycloak": claimRequired,
+	"saml": claimOptional}
 
 // kindFlow drives a browser, and an app's sign-in through the browser,
 // through a company login of one kind on a server of its own. The login
@@ -97,6 +101,49 @@ type landing struct {
 	session string
 }
 
+// detailsFlow is a kindFlow whose login's details an administrator types or
+// someone pastes through a paste link: they wait in the login's pending
+// slot until a test sign-in proves them. Every kind of noDirectoryKinds is
+// one.
+type detailsFlow interface {
+	kindFlow
+	// fields are well-shaped details reaching the provider, as a save or a
+	// paste sends them.
+	fields() map[string]any
+	// back takes the browser from the provider's page at authURL, as the
+	// person, to the callback of the login id, and answers that address.
+	back(t *testing.T, id, authURL string) *url.URL
+	// client is a login client reaching the provider; served counts what
+	// every such client has sent it.
+	client() *http.Client
+	// served is how many requests the provider has been sent.
+	served() int
+	// signInsAsked is how many sign-in requests reached the provider's
+	// page.
+	signInsAsked() int
+	// down makes the provider answer nothing while down.
+	down(down bool)
+	// wantStartsAt fails unless authURL is the provider's page for a
+	// sign-in with fields.
+	wantStartsAt(t *testing.T, authURL string)
+	// oldPending puts details other than fields, of a provider of their
+	// own, in the pending slot of the login id.
+	oldPending(t *testing.T, id string)
+	// isOld reports whether p is using oldPending's details.
+	isOld(p metadb.LoginProvider) bool
+	// isNew reports whether p is using fields' details.
+	isNew(p metadb.LoginProvider) bool
+	// pendingIsNew reports whether pc are fields' details.
+	pendingIsNew(pc metadb.PendingCredentials) bool
+	// breakStart makes every test start from now on fail once its save
+	// holds, until mend, and answers the refusal's code ("" for none) with
+	// its status 503.
+	breakStart(t *testing.T) (code string, mend func())
+	// publishes makes the provider's published details name rawURL as the
+	// address field (a discovery document's endpoint), from now on.
+	publishes(field, rawURL string)
+}
+
 // eachKind runs run once per kind of flowKinds, as a subtest named by the
 // kind, each on a new server.
 func eachKind(t *testing.T, run func(t *testing.T, k kindFlow)) {
@@ -110,11 +157,14 @@ func eachKindIn(t *testing.T, kinds []string, run func(t *testing.T, k kindFlow)
 	for _, kind := range kinds {
 		t.Run(kind, func(t *testing.T) {
 			f := newWebFixture(t, true)
-			if kind == "slack" {
+			switch kind {
+			case "slack":
 				run(t, newSlackKindFlow(f))
-				return
+			case "saml":
+				run(t, newSAMLKindFlow(t, f))
+			default:
+				run(t, newOIDCKindFlow(t, f, kind))
 			}
-			run(t, newOIDCKindFlow(t, f, kind))
 		})
 	}
 }
@@ -288,20 +338,13 @@ func (k *oidcKindFlow) live(t *testing.T, autoCreate bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tenant := k.op.Issuer()
-	switch k.name {
-	case "google":
-		tenant = flowDomain
-	case "microsoft":
-		tenant = flowTenant
-	}
 	var settings metadb.ProviderSettings
 	if k.name == "keycloak" {
 		settings = metadb.ProviderSettings{RequiredClaim: "groups", RequiredValue: flowGroup}
 	}
 	if err := k.f.db.SavePendingCredentials(p.ID, metadb.PendingCredentials{ClientID: oidctest.ClientID,
 		ClientSecret: oidctest.ClientSecret, Issuer: k.op.Issuer(), Label: providerLabel,
-		Tenants: []metadb.LoginTenant{{ID: tenant, Label: providerLabel}}, Settings: settings}); err != nil {
+		Tenants: []metadb.LoginTenant{{ID: k.tenant(), Label: providerLabel}}, Settings: settings}); err != nil {
 		t.Fatal(err)
 	}
 	pc, err := k.f.db.PendingCredentials(p.ID)
@@ -352,11 +395,28 @@ func (k *oidcKindFlow) personWith(subject, email, name string, extra map[string]
 	k.op.NextSignIn(claims)
 }
 
+// tenant is the tenant a login of the flow's kind admits at the fake
+// issuer: Google's domain, Entra's tenant id, else the issuer.
+func (k *oidcKindFlow) tenant() string {
+	switch k.name {
+	case "google":
+		return flowDomain
+	case "microsoft":
+		return flowTenant
+	}
+	return k.op.Issuer()
+}
+
 // atProvider is the person at the fake issuer's page, which sends the
 // browser back to the login's callback.
 func (k *oidcKindFlow) atProvider(t *testing.T, authURL string) *url.URL {
 	t.Helper()
-	return &url.URL{Path: "/login/" + k.r.id + "/callback", RawQuery: k.op.Authorize(t, authURL).Encode()}
+	return k.back(t, k.r.id, authURL)
+}
+
+func (k *oidcKindFlow) back(t *testing.T, id, authURL string) *url.URL {
+	t.Helper()
+	return &url.URL{Path: "/login/" + id + "/callback", RawQuery: k.op.Authorize(t, authURL).Encode()}
 }
 
 func (k *oidcKindFlow) deny() { k.op.Deny() }
@@ -367,6 +427,281 @@ func (k *oidcKindFlow) tamper(on bool) {
 	} else {
 		k.op.Tamper("")
 	}
+}
+
+func (k *oidcKindFlow) fields() map[string]any { return pasteFields(k.name, k.op) }
+func (k *oidcKindFlow) client() *http.Client   { return k.op.HTTP() }
+func (k *oidcKindFlow) served() int            { return k.op.Served() }
+func (k *oidcKindFlow) signInsAsked() int      { return len(k.op.AuthRequests()) }
+func (k *oidcKindFlow) down(down bool)         { k.op.Down(down) }
+
+// wantStartsAt fails unless authURL is the fake issuer's page with the
+// fields' client id, a challenge and a state.
+func (k *oidcKindFlow) wantStartsAt(t *testing.T, authURL string) {
+	t.Helper()
+	u, err := url.Parse(authURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := url.Parse(k.op.Base())
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := u.Query()
+	if u.Host != base.Host || q.Get("client_id") != oidctest.ClientID || q.Get("code_challenge") == "" || q.Get("state") == "" {
+		t.Fatalf("the provider's address = %s, want the fake issuer's with the new client id, a challenge and a state", authURL)
+	}
+}
+
+// oldPending puts the client id "old-client" at the fake issuer in the
+// pending slot.
+func (k *oidcKindFlow) oldPending(t *testing.T, id string) {
+	t.Helper()
+	if err := k.f.db.SavePendingCredentials(id, metadb.PendingCredentials{ClientID: "old-client",
+		ClientSecret: "old-secret", Issuer: k.op.Issuer(), Label: providerLabel,
+		Tenants: []metadb.LoginTenant{{ID: k.tenant(), Label: providerLabel}}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (k *oidcKindFlow) isOld(p metadb.LoginProvider) bool { return p.ClientID == "old-client" }
+
+func (k *oidcKindFlow) isNew(p metadb.LoginProvider) bool {
+	return p.ClientID == oidctest.ClientID && p.Issuer == k.op.Issuer() && len(p.Tenants) == 1 && p.Tenants[0].ID == k.tenant()
+}
+
+func (k *oidcKindFlow) pendingIsNew(pc metadb.PendingCredentials) bool {
+	return pc.ClientID == oidctest.ClientID && pc.ClientSecret == oidctest.ClientSecret && pc.Issuer == k.op.Issuer()
+}
+
+// breakStart takes the fake issuer down once it has answered the discovery
+// document a save reads, so the start that follows cannot build the login.
+func (k *oidcKindFlow) breakStart(t *testing.T) (string, func()) {
+	t.Helper()
+	client := k.op.HTTP()
+	client.Transport = downAfterDiscovery{inner: client.Transport, op: k.op}
+	k.f.hd.logins.outbound = client
+	return "provider-unavailable", func() {
+		k.op.Down(false)
+		k.f.hd.logins.outbound = k.op.HTTP()
+	}
+}
+
+func (k *oidcKindFlow) publishes(field, rawURL string) { k.op.EndpointAt(field, rawURL) }
+
+// samlKindFlow is a kindFlow over a SAML login and the fake identity
+// provider idp, whose details are its metadata address. The browser's way
+// back from idp's page is the form it posts to the login's ACS, whose
+// answer sends the browser to the callback.
+type samlKindFlow struct {
+	flowSteps
+	f   webFixture
+	idp *samltest.Fake
+	// old is the identity provider of oldPending's details.
+	old *samltest.Fake
+	// hc is the login client reaching idp, counting into sent.
+	hc   *http.Client
+	sent *atomic.Int64
+	// doc, when set, is the metadata document fields carry in place of
+	// idp's address.
+	doc string
+	// denied and tampered are what the next answer, and every answer,
+	// carry: the provider's refusal, and a proof that does not verify.
+	denied, tampered bool
+}
+
+func newSAMLKindFlow(t *testing.T, f webFixture) *samlKindFlow {
+	t.Helper()
+	idp := samltest.New(t)
+	k := &samlKindFlow{f: f, idp: idp, sent: new(atomic.Int64)}
+	k.hc = idp.HTTP()
+	k.hc.Transport = countingTransport{inner: k.hc.Transport, n: k.sent}
+	f.hd.logins = newLoginRegistry(f.db, slackEndpoints{})
+	f.hd.logins.outbound = k.hc
+	f.hd.recheckGap = 0
+	k.r = slackFlow{f: f}
+	k.at = k.atProvider
+	return k
+}
+
+// countingTransport counts the requests it sends through inner into n.
+type countingTransport struct {
+	inner http.RoundTripper
+	n     *atomic.Int64
+}
+
+// Unwrap names the transport it wraps, whose scheme rule it keeps.
+func (c countingTransport) Unwrap() http.RoundTripper { return c.inner }
+
+func (c countingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	c.n.Add(1)
+	return c.inner.RoundTrip(r)
+}
+
+func (k *samlKindFlow) kind() string { return "saml" }
+
+// live saves the fields through the credentials route, as an administrator
+// does, and adopts them as a test sign-in would.
+func (k *samlKindFlow) live(t *testing.T, autoCreate bool) {
+	t.Helper()
+	if k.r.id != "" {
+		if err := k.f.db.SetProviderAdmission(k.r.id, autoCreate, 1<<30); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	now := time.Now()
+	if err := k.f.db.SetWhoSeesWhom(metadb.WhoGroup, now); err != nil {
+		t.Fatal(err)
+	}
+	p, err := k.f.db.CreateLoginProvider("saml", 1<<30, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k.save(t, p.ID, k.fields())
+	pc, err := k.f.db.PendingCredentials(p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	redirect, err := k.f.hd.redirectURL(p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := k.f.db.AdoptPendingCredentials(p.ID, metadb.Adoption{Proven: pc, RedirectURL: redirect}, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.f.db.SetProviderAdmission(p.ID, autoCreate, 1<<30); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := k.f.db.SetProviderEnabled(p.ID, true, nil, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	k.r = slackFlow{f: k.f, id: p.ID}
+}
+
+// save posts fields as the administrator's details of the login id.
+func (k *samlKindFlow) save(t *testing.T, id string, fields map[string]any) {
+	t.Helper()
+	if rec := doReq(t, k.f.h, "POST", providerPath(id, "/credentials"), testToken, jsonBody(t, fields, true)); rec.Code != http.StatusOK {
+		t.Fatalf("the SAML details = %d %s", rec.Code, rec.Body)
+	}
+}
+
+// person sets who the fake's next answers sign in: the subject as the
+// persistent NameID, with the email and displayName attributes (no email
+// attribute for "").
+func (k *samlKindFlow) person(subject, email, name string) {
+	attrs := map[string][]string{"email": {email}, "displayName": {name}}
+	if email == "" {
+		attrs["email"] = nil
+	}
+	k.idp.NextSignIn(samltest.Person{NameID: subject, Attributes: attrs})
+}
+
+func (k *samlKindFlow) atProvider(t *testing.T, authURL string) *url.URL {
+	t.Helper()
+	return k.back(t, k.r.id, authURL)
+}
+
+// back is the person at the fake's page for authURL, the form the page
+// posts to the ACS of the login id, and the callback address the ACS's 303
+// names. After deny the answer is the provider's refusal; while tampered,
+// its NameID no longer matches its signature.
+func (k *samlKindFlow) back(t *testing.T, id, authURL string) *url.URL {
+	t.Helper()
+	switch {
+	case k.denied:
+		k.denied = false
+		k.idp.Tamper("status-denied")
+	case k.tampered:
+		k.idp.Tamper("signature")
+	}
+	rec := postToACS(t, k.f, id, k.idp.Answer(t, authURL).Encode())
+	loc := rec.Header().Get("Location")
+	if rec.Code != http.StatusSeeOther || !strings.HasPrefix(loc, "/login/"+id+"/callback?") {
+		t.Fatalf("the ACS = %d to %q, want 303 to the callback (%s)", rec.Code, loc, rec.Body)
+	}
+	u, err := url.Parse(loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
+func (k *samlKindFlow) deny()          { k.denied = true }
+func (k *samlKindFlow) tamper(on bool) { k.tampered = on }
+
+// fields are the label providerLabel and idp's metadata address, or the
+// metadata document publishes wrote.
+func (k *samlKindFlow) fields() map[string]any {
+	if k.doc != "" {
+		return map[string]any{"label": providerLabel, "metadataXml": k.doc}
+	}
+	return map[string]any{"label": providerLabel, "metadataUrl": k.idp.MetadataURL()}
+}
+
+func (k *samlKindFlow) client() *http.Client { return k.hc }
+func (k *samlKindFlow) served() int          { return int(k.sent.Load()) }
+func (k *samlKindFlow) signInsAsked() int    { return len(k.idp.Requests()) }
+func (k *samlKindFlow) down(down bool)       { k.idp.Down(down) }
+
+// sso is idp's sign-in address.
+func (k *samlKindFlow) sso() string {
+	return strings.TrimSuffix(k.idp.MetadataURL(), "/metadata") + "/sso"
+}
+
+// wantStartsAt fails unless authURL is idp's sign-in address with a
+// request and a state.
+func (k *samlKindFlow) wantStartsAt(t *testing.T, authURL string) {
+	t.Helper()
+	u, err := url.Parse(authURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := u.Query()
+	if !strings.HasPrefix(authURL, k.sso()+"?") || q.Get("SAMLRequest") == "" || q.Get("RelayState") == "" {
+		t.Fatalf("the provider's address = %s, want the fake's sign-in address with a request and a state", authURL)
+	}
+}
+
+// oldPending saves the metadata document of another fake identity provider
+// as the details of the login id.
+func (k *samlKindFlow) oldPending(t *testing.T, id string) {
+	t.Helper()
+	if k.old == nil {
+		k.old = samltest.New(t)
+	}
+	k.save(t, id, map[string]any{"label": "Old SSO", "metadataXml": string(k.old.Metadata())})
+}
+
+func (k *samlKindFlow) isOld(p metadb.LoginProvider) bool {
+	return k.old != nil && p.Issuer == k.old.EntityID()
+}
+
+func (k *samlKindFlow) isNew(p metadb.LoginProvider) bool {
+	return p.Issuer == k.idp.EntityID() && p.ClientID == "" && p.Label == providerLabel && len(p.Tenants) == 1 &&
+		p.Tenants[0].ID == k.idp.EntityID() && p.Settings.SAML != nil && p.Settings.SAML.SSOURL == k.sso()
+}
+
+func (k *samlKindFlow) pendingIsNew(pc metadb.PendingCredentials) bool {
+	return pc.Issuer == k.idp.EntityID() && pc.ClientID == "" && pc.ClientSecret == "" && pc.Label == providerLabel &&
+		pc.Settings.SAML != nil && pc.Settings.SAML.MetadataURL == k.idp.MetadataURL() && pc.Settings.SAML.SSOURL == k.sso()
+}
+
+// breakStart fills the stored starts: a SAML start fetches nothing, so the
+// one way it fails once its save holds is the server's own cap.
+func (k *samlKindFlow) breakStart(t *testing.T) (string, func()) {
+	t.Helper()
+	prev := metadb.LoginStartsMax
+	metadb.LoginStartsMax = 0
+	return "", func() { metadb.LoginStartsMax = prev }
+}
+
+// publishes makes fields carry idp's metadata with its one address, the
+// sign-in address, as rawURL, whichever field a discovery document would
+// name it in.
+func (k *samlKindFlow) publishes(_, rawURL string) {
+	k.doc = strings.Replace(string(k.idp.Metadata()), `Location="`+k.sso()+`"`, `Location="`+html.EscapeString(rawURL)+`"`, 1)
 }
 
 // asAnna names anna as the person the provider signs in.
@@ -842,13 +1177,13 @@ func TestNoDirectoryIsNeverRechecked(t *testing.T) {
 		l := k.signIn(t, false)
 		landsOn(t, l.rec, "/app/")
 		answered := identityOf(t, s.f, k.loginID(), anna.ID)
-		// A new registry holds no built login, so building one would ask
-		// the issuer.
-		op := k.(*oidcKindFlow).op
+		// A new registry holds no built login, so whatever building one
+		// fetches would reach the provider.
+		d := k.(detailsFlow)
 		bases := s.f.hd.logins.oidcBases
 		s.f.hd.logins = newLoginRegistry(s.f.db, slackEndpoints{})
-		s.f.hd.logins.outbound, s.f.hd.logins.oidcBases = op.HTTP(), bases
-		served := op.Served()
+		s.f.hd.logins.outbound, s.f.hd.logins.oidcBases = d.client(), bases
+		served := d.served()
 
 		later := time.Now().Add(30 * 24 * time.Hour)
 		if checked, revoked := s.f.hd.recheckDue(context.Background(), later); checked != 0 || revoked != 0 {
@@ -856,8 +1191,8 @@ func TestNoDirectoryIsNeverRechecked(t *testing.T) {
 		}
 		s.f.hd.syncDuePass(context.Background(), later)
 
-		if n := op.Served() - served; n != 0 {
-			t.Fatalf("the background passes sent the issuer %d requests", n)
+		if n := d.served() - served; n != 0 {
+			t.Fatalf("the background passes sent the provider %d requests", n)
 		}
 		if rec := s.f.req(t, "GET", "/api/web/session", l.session, ""); rec.Code != http.StatusOK {
 			t.Fatalf("alice's session after the passes = %d %s", rec.Code, rec.Body)
@@ -901,13 +1236,14 @@ func TestNoDirectoryHasNoMemberList(t *testing.T) {
 				}
 			}
 		}
-		refused("the issuer up")
-		// With the issuer down and the login not built, the answer is still
-		// that it has no directory: nothing is fetched to find that out.
-		k.(*oidcKindFlow).op.Down(true)
+		refused("the provider up")
+		// With the provider down and the login not built, the answer is
+		// still that it has no directory: nothing is fetched to find that
+		// out.
+		k.(detailsFlow).down(true)
 		s.f.hd.logins.forget(id)
-		refused("the issuer down")
-		k.(*oidcKindFlow).op.Down(false)
+		refused("the provider down")
+		k.(detailsFlow).down(false)
 		k.routes().unbound(t, "alice")
 		if picks, err := s.f.db.Picks(id); err != nil || len(picks) != 0 {
 			t.Fatalf("picks = %v, %v; want none", picks, err)
@@ -916,11 +1252,11 @@ func TestNoDirectoryHasNoMemberList(t *testing.T) {
 }
 
 // pastedLogin creates a login of k's kind whose details come through a
-// paste link reaching k's fake issuer, and answers its id.
+// paste link reaching k's fake provider, and answers its id.
 func pastedLogin(t *testing.T, k kindFlow) string {
 	t.Helper()
 	f := k.routes().f
-	// The fake issuer is served over http, which a development server takes.
+	// A fake issuer is served over http, which a development server takes.
 	f.hd.dep.AllowPrivate = true
 	if err := f.db.SetWhoSeesWhom(metadb.WhoGroup, time.Now()); err != nil {
 		t.Fatal(err)
@@ -933,13 +1269,13 @@ func pastedLogin(t *testing.T, k kindFlow) string {
 	return p.ID
 }
 
-// pasteInto pastes the details reaching k's fake issuer into the login id
+// pasteInto pastes the details reaching k's fake provider into the login id
 // through a new paste link.
 func pasteInto(t *testing.T, k kindFlow, id string) {
 	t.Helper()
 	s := setupFixture{f: k.routes().f}
 	raw := s.mintSetupLink(t, id)
-	if rec := pasteBody(t, s.f, raw, jsonBody(t, pasteFields(k.kind(), k.(*oidcKindFlow).op), false)); rec.Code != http.StatusOK {
+	if rec := pasteBody(t, s.f, raw, jsonBody(t, k.(detailsFlow).fields(), false)); rec.Code != http.StatusOK {
 		t.Fatalf("the paste = %d %s", rec.Code, rec.Body)
 	}
 }
@@ -973,7 +1309,7 @@ func TestEachKindPastedDetailsAreMarked(t *testing.T) {
 			t.Fatalf("pasted details: pasted = %v, want true", got)
 		}
 		rec := doReq(t, f.h, "POST", providerPath(id, "/credentials"), testToken,
-			jsonBody(t, pasteFields(k.kind(), k.(*oidcKindFlow).op), true))
+			jsonBody(t, k.(detailsFlow).fields(), true))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("the administrator's save = %d %s", rec.Code, rec.Body)
 		}
@@ -1003,7 +1339,7 @@ func TestWaitingDetailsReportTheirRequiredClaim(t *testing.T) {
 			if pend["requiredClaim"] != "groups" || pend["requiredValue"] != flowGroup {
 				t.Fatalf("pasted details = %v, want requiredClaim groups and requiredValue %s", pend, flowGroup)
 			}
-			fields := pasteFields(k.kind(), k.(*oidcKindFlow).op)
+			fields := k.(detailsFlow).fields()
 			fields["requiredClaim"], fields["requiredValue"] = "", ""
 			rec := doReq(t, f.h, "POST", providerPath(id, "/credentials"), testToken, jsonBody(t, fields, true))
 			if rec.Code != http.StatusBadRequest {
@@ -1020,7 +1356,7 @@ func TestWaitingDetailsReportTheirRequiredClaim(t *testing.T) {
 		if _, ok := pend["requiredValue"]; ok {
 			t.Fatalf("details pasted without a claim: pending = %v, want no requiredValue", pend)
 		}
-		fields := pasteFields(k.kind(), k.(*oidcKindFlow).op)
+		fields := k.(detailsFlow).fields()
 		fields["requiredClaim"], fields["requiredValue"] = "groups", "hyperdrop-users"
 		rec := doReq(t, f.h, "POST", providerPath(id, "/credentials"), testToken, jsonBody(t, fields, true))
 		if !takes {
@@ -1050,7 +1386,7 @@ func TestWaitingDetailsReportTheirRequiredClaim(t *testing.T) {
 func TestEachKindATestedPasteStopsAtTheSecondFactor(t *testing.T) {
 	eachKindIn(t, noDirectoryKinds, func(t *testing.T, k kindFlow) {
 		f := k.routes().f
-		op := k.(*oidcKindFlow).op
+		d := k.(detailsFlow)
 		id := pastedLogin(t, k)
 		if got := pendingOf(t, f, id)["pasted"]; got != true {
 			t.Fatalf("pasted = %v, want true", got)
@@ -1073,8 +1409,7 @@ func TestEachKindATestedPasteStopsAtTheSecondFactor(t *testing.T) {
 		}
 		unmarshal(t, rec, &out)
 		s := slackFlow{f: f, id: id}
-		back := &url.URL{Path: "/login/" + id + "/callback", RawQuery: op.Authorize(t, out.URL).Encode()}
-		landsOn(t, s.callback(t, back, loginCookieOf(rec)), "/app/admin/teams/logins?tested="+id)
+		landsOn(t, s.callback(t, d.back(t, id, out.URL), loginCookieOf(rec)), "/app/admin/teams/logins?tested="+id)
 		if bound, err := f.db.IdentityBySubject(id, boss.ID); err != nil || bound.Username != admin {
 			t.Fatalf("the proven person = %+v, %v; want bound to %s", bound, err, admin)
 		}
@@ -1096,8 +1431,7 @@ func TestEachKindATestedPasteStopsAtTheSecondFactor(t *testing.T) {
 		if start.Code != http.StatusFound {
 			t.Fatalf("the anonymous start = %d %s", start.Code, start.Header().Get("Location"))
 		}
-		back = &url.URL{Path: "/login/" + id + "/callback", RawQuery: op.Authorize(t, start.Header().Get("Location")).Encode()}
-		cb := s.callback(t, back, cookie, from("198.51.100.99:5000"))
+		cb := s.callback(t, d.back(t, id, start.Header().Get("Location")), cookie, from("198.51.100.99:5000"))
 		landsOn(t, cb, "/app/sign-in?step=code")
 		if setsNamedCookie(cb, webCookie) {
 			t.Fatalf("the anonymous sign-in set a web session: %v", cb.Header().Values("Set-Cookie"))
@@ -1136,7 +1470,7 @@ func refusesEndpoint(t *testing.T, field, url string) {
 	bad := struct{ field, url string }{field, url}
 	eachKindIn(t, noDirectoryKinds, func(t *testing.T, k kindFlow) {
 		f := k.routes().f
-		op := k.(*oidcKindFlow).op
+		d := k.(detailsFlow)
 		f.hd.dep.AllowPrivate = true
 		if err := f.db.SetWhoSeesWhom(metadb.WhoGroup, time.Now()); err != nil {
 			t.Fatal(err)
@@ -1145,7 +1479,7 @@ func refusesEndpoint(t *testing.T, field, url string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		op.EndpointAt(bad.field, bad.url)
+		d.publishes(bad.field, bad.url)
 		session := elevatedAdmin(t, f)
 		refused := func(what string, rec *httptest.ResponseRecorder) {
 			t.Helper()
@@ -1164,7 +1498,7 @@ func refusesEndpoint(t *testing.T, field, url string) {
 				t.Fatalf("%s: the login = %+v, want nothing saved", what, got)
 			}
 			noStart(t, what, f)
-			if n := len(op.AuthRequests()); n != 0 {
+			if n := d.signInsAsked(); n != 0 {
 				t.Fatalf("%s: %d sign-ins reached the provider, want none", what, n)
 			}
 		}
@@ -1172,6 +1506,6 @@ func refusesEndpoint(t *testing.T, field, url string) {
 		refused("the save that starts the test", saveAndTest(t, k, session, p.ID))
 		s := setupFixture{f: f}
 		raw := s.mintSetupLink(t, p.ID)
-		refused("the paste", pasteBody(t, f, raw, jsonBody(t, pasteFields(k.kind(), op), false)))
+		refused("the paste", pasteBody(t, f, raw, jsonBody(t, d.fields(), false)))
 	})
 }

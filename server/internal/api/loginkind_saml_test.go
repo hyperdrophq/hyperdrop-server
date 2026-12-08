@@ -437,7 +437,9 @@ func TestSAMLMetadataRefusals(t *testing.T) {
 			"This provider asks for signed sign-in requests. Turn that off in its app: HyperDrop's requests are not signed.", false},
 		{"no metadata", "<foo/>", "HyperDrop cannot sign in with this metadata: the root element is foo, not an EntityDescriptor.", false},
 		{"an http sign-in address", strings.Replace(md, `Location="`+sso, `Location="http://`+strings.TrimPrefix(sso, "https://"), 1),
-			"does not use https", true},
+			samlRefusedAddress, true},
+		{"a sign-in address of another scheme", strings.Replace(md, `Location="`+sso+`"`, `Location="javascript:alert(1)"`, 1),
+			samlRefusedAddress, false},
 	} {
 		if c.production {
 			s.f.hd.logins.outbound = outbound.New(outbound.Policy{})
