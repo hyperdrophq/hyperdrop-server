@@ -531,17 +531,18 @@ func oidcPending() PendingCredentials {
 }
 
 func TestCreateLoginProviderKinds(t *testing.T) {
-	for _, kind := range []string{"slack", "google", "microsoft", "okta", "oidc", "keycloak", "authentik"} {
+	for _, kind := range []string{"slack", "google", "microsoft", "okta", "oidc", "keycloak", "authentik", "saml"} {
 		db := openTest(t)
 		if _, err := db.CreateLoginProvider(kind, 1, loginNow); err != nil {
 			t.Errorf("%s: %v", kind, err)
 		}
 	}
 	db := openTest(t)
-	for _, kind := range []string{"saml", "x"} {
-		if _, err := db.CreateLoginProvider(kind, 1, loginNow); err == nil {
-			t.Errorf("%s created", kind)
-		}
+	if _, err := db.CreateLoginProvider("x", 1, loginNow); err == nil {
+		t.Error("x created")
+	}
+	if p := createKind(t, openTest(t), "saml"); p.Issuer != "" {
+		t.Errorf("saml issuer = %q, want the entity id the details supply", p.Issuer)
 	}
 	if p := createKind(t, openTest(t), "google"); p.Issuer != "https://accounts.google.com" {
 		t.Errorf("google issuer = %q", p.Issuer)
@@ -763,5 +764,142 @@ func TestSetProviderCredentialsRefusesNoTenants(t *testing.T) {
 	p := savedOIDC(t, db)
 	if err := db.SetProviderCredentials(p.ID, "c2", "L", "", nil, ProviderSecrets{ClientSecret: "s"}, "", loginNow); !errors.Is(err, ErrNoTenants) {
 		t.Fatalf("no tenants = %v, want ErrNoTenants", err)
+	}
+}
+
+const samlEntity = "https://idp.example.test/saml"
+
+// samlPending is the details of a SAML login as its pending slot holds them:
+// the entity id as issuer and only tenant, no client secret, the SCIM match
+// and the provider's metadata.
+func samlPending() PendingCredentials {
+	return PendingCredentials{
+		Issuer: samlEntity, Label: "Example SAML",
+		Tenants: []LoginTenant{{ID: samlEntity, Label: "Example SAML"}},
+		Settings: ProviderSettings{RequiredClaim: "groups", RequiredValue: "hyperdrop", SCIMMatch: SCIMMatchUserName,
+			SAML: &SAMLSettings{MetadataURL: "https://idp.example.test/metadata", SSOURL: "https://idp.example.test/sso",
+				Certificates: []string{"Y2VydC1vbmU=", "Y2VydC10d28="}, EmailAttribute: "mail", NameAttribute: "displayName",
+				FetchedAt: 1795000000}},
+	}
+}
+
+// adoptedSAML is a login of kind saml that adopted samlPending at loginNow.
+func adoptedSAML(t *testing.T, db *DB) LoginProvider {
+	t.Helper()
+	p := createKind(t, db, "saml")
+	if err := db.SavePendingCredentials(p.ID, samlPending()); err != nil {
+		t.Fatal(err)
+	}
+	proven, err := db.PendingCredentials(p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AdoptPendingCredentials(p.ID, Adoption{Proven: proven}, loginNow); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.LoginProvider(p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func TestASAMLLoginAdopts(t *testing.T) {
+	db := openTest(t)
+	got := adoptedSAML(t, db)
+	want := samlPending()
+	if !got.HasCredentials || got.HasPending || got.VerifiedAt == nil || !got.VerifiedAt.Equal(loginNow) ||
+		got.Issuer != samlEntity || got.ClientID != "" || len(got.Tenants) != 1 || got.Tenants[0].ID != samlEntity {
+		t.Fatalf("adopted row = %+v", got)
+	}
+	if !reflect.DeepEqual(got.Settings, want.Settings) {
+		t.Fatalf("settings = %+v (saml %+v), want %+v (saml %+v)", got.Settings, got.Settings.SAML, want.Settings, want.Settings.SAML)
+	}
+	if got.Settings.SCIMMatch != SCIMMatchUserName {
+		t.Fatalf("scim match = %q", got.Settings.SCIMMatch)
+	}
+	if s, err := db.ProviderSecrets(got.ID); err != nil || s.ClientSecret != "" || s.RosterToken != "" {
+		t.Fatalf("secrets = %+v, %v", s, err)
+	}
+}
+
+func TestRefreshSAMLMetadata(t *testing.T) {
+	db := openTest(t)
+	p := adoptedSAML(t, db)
+	waiting := samlPending()
+	waiting.Label = "Waiting"
+	if err := db.SavePendingCredentials(p.ID, waiting); err != nil {
+		t.Fatal(err)
+	}
+	_, slot, err := db.PendingSlot(p.ID)
+	if err != nil || slot == "" {
+		t.Fatalf("the waiting slot: %q, %v", slot, err)
+	}
+
+	read := SAMLSettings{MetadataURL: "https://elsewhere.test/metadata", SSOURL: "https://idp.example.test/sso2",
+		Certificates: []string{"Y2VydC10d28=", "Y2VydC10aHJlZQ=="}, EmailAttribute: "email", NameAttribute: "name",
+		FetchedAt: 1795086400, FailedAt: 1795080000, FailingSince: 1795070000, Failure: "the address answered 503"}
+
+	before := rowState(t, db, p.ID)
+	if err := db.RefreshSAMLMetadata(p.ID, loginNow.Add(time.Second), samlEntity, read); !errors.Is(err, ErrLoginExpired) {
+		t.Fatalf("another verified_at: err = %v, want ErrLoginExpired", err)
+	}
+	if err := db.RefreshSAMLMetadata(p.ID, loginNow, "https://other.example.test/saml", read); !errors.Is(err, ErrLoginExpired) {
+		t.Fatalf("another entity id: err = %v, want ErrLoginExpired", err)
+	}
+	if after := rowState(t, db, p.ID); after != before {
+		t.Fatalf("a refused refresh wrote:\nbefore %s\nafter  %s", before, after)
+	}
+	if err := db.RefreshSAMLMetadata("nope", loginNow, samlEntity, read); !errors.Is(err, ErrNoSuchProvider) {
+		t.Fatalf("unknown id: err = %v, want ErrNoSuchProvider", err)
+	}
+
+	if err := db.RefreshSAMLMetadata(p.ID, *p.VerifiedAt, samlEntity, read); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.LoginProvider(p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := samlPending().Settings
+	want := *stored.SAML
+	want.SSOURL, want.Certificates, want.FetchedAt = read.SSOURL, read.Certificates, read.FetchedAt
+	want.FailedAt, want.FailingSince, want.Failure = read.FailedAt, read.FailingSince, read.Failure
+	stored.SAML = &want
+	if !reflect.DeepEqual(got.Settings, stored) {
+		t.Fatalf("settings after the refresh = %+v (saml %+v), want %+v (saml %+v)", got.Settings, got.Settings.SAML, stored, stored.SAML)
+	}
+	if !got.VerifiedAt.Equal(loginNow) || got.Issuer != samlEntity || !got.HasCredentials {
+		t.Fatalf("the refresh touched the row: %+v", got)
+	}
+	pend, again, err := db.PendingSlot(p.ID)
+	if err != nil || again != slot || !pendingEqual(pend, waiting) {
+		t.Fatalf("the waiting slot after the refresh = %+v, %q, %v; want the same save %q", pend, again, err, slot)
+	}
+}
+
+// A login that holds no SAML details has no metadata to refresh.
+func TestRefreshSAMLMetadataNeedsSAMLDetails(t *testing.T) {
+	db := openTest(t)
+	p := savedOIDC(t, db)
+	if err := db.AdoptPendingCredentials(p.ID, Adoption{Proven: oidcPending()}, loginNow); err != nil {
+		t.Fatal(err)
+	}
+	before := rowState(t, db, p.ID)
+	err := db.RefreshSAMLMetadata(p.ID, loginNow, oidcPending().Issuer, SAMLSettings{SSOURL: "https://x.test/sso"})
+	if !errors.Is(err, ErrLoginExpired) {
+		t.Fatalf("refresh of an oidc login: err = %v, want ErrLoginExpired", err)
+	}
+	if after := rowState(t, db, p.ID); after != before {
+		t.Fatalf("a refused refresh wrote:\nbefore %s\nafter  %s", before, after)
+	}
+
+	db = openTest(t)
+	s := adoptedSAML(t, db)
+	if _, err := db.ClearProviderCredentials(s.ID, loginNow); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.RefreshSAMLMetadata(s.ID, loginNow, samlEntity, SAMLSettings{SSOURL: "https://x.test/sso"}); !errors.Is(err, ErrLoginExpired) {
+		t.Fatalf("refresh of a cleared login: err = %v, want ErrLoginExpired", err)
 	}
 }

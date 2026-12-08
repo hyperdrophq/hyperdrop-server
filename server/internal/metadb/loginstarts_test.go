@@ -335,3 +335,48 @@ func TestThePendingDigestNamesOneSave(t *testing.T) {
 		t.Fatalf("a second save of the same values = %q, the first %q", second, first)
 	}
 }
+
+// A live start is read without being spent: the callback still consumes it.
+// A parked, an expired and an unknown state are no live start.
+func TestLiveLoginStart(t *testing.T) {
+	db := openTest(t)
+	p := newProvider(t, db)
+	mustUser(t, db, "anna")
+	s, err := db.CreateLoginStart(LoginStart{ProviderID: p.ID, Nonce: "n-1", Purpose: "connect", Username: "anna"}, "state-1", loginNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.LiveLoginStart("state-1", loginNow.Add(time.Minute))
+	if err != nil || got.ID != s.ID || got.ProviderID != p.ID || got.Purpose != "connect" || got.Username != "anna" {
+		t.Fatalf("live start = %+v, %v", got, err)
+	}
+	if _, err := db.ConsumeLoginStart("state-1", loginNow.Add(time.Minute)); err != nil {
+		t.Fatalf("consume after the read: %v", err)
+	}
+	if _, err := db.LiveLoginStart("state-1", loginNow.Add(time.Minute)); !errors.Is(err, ErrLoginExpired) {
+		t.Fatalf("a consumed start: err = %v, want ErrLoginExpired", err)
+	}
+
+	newStart(t, db, p.ID, "state-2")
+	parked, err := db.ConsumeLoginStart("state-2", loginNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ParkLoginStart(parked, "choose", loginNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.LiveLoginStart("state-2", loginNow.Add(time.Minute)); !errors.Is(err, ErrLoginExpired) {
+		t.Fatalf("a parked start: err = %v, want ErrLoginExpired", err)
+	}
+
+	newStart(t, db, p.ID, "state-3")
+	if _, err := db.LiveLoginStart("state-3", loginNow.Add(LoginStartTTL)); !errors.Is(err, ErrLoginExpired) {
+		t.Fatalf("an expired start: err = %v, want ErrLoginExpired", err)
+	}
+	if _, err := db.LiveLoginStart("no-such-state", loginNow); !errors.Is(err, ErrLoginExpired) {
+		t.Fatalf("an unknown state: err = %v, want ErrLoginExpired", err)
+	}
+	if n := loginStartRows(t, db); n != 2 {
+		t.Fatalf("rows after the reads = %d, want the parked and the expired start", n)
+	}
+}

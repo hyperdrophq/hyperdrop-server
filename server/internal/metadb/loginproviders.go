@@ -42,7 +42,7 @@ var (
 // providerKinds maps each provider kind to the issuer a new row of it starts
 // with; "" is an issuer the administrator supplies.
 var providerKinds = map[string]string{"slack": "https://slack.com", "google": "https://accounts.google.com",
-	"microsoft": "", "okta": "", "oidc": "", "keycloak": "", "authentik": ""}
+	"microsoft": "", "okta": "", "oidc": "", "keycloak": "", "authentik": "", "saml": ""}
 
 // setupLinkTTL is how long a setup link works.
 const setupLinkTTL = 7 * 24 * time.Hour
@@ -97,6 +97,35 @@ type ProviderSettings struct {
 	// through the pending slot and adopted with it, so each adoption carries
 	// the match its details hold.
 	SCIMMatch string `json:"scimMatch,omitempty"`
+	// SAML is a saml login's identity provider: where its metadata is read
+	// and what it said. nil for every other kind, and for a saml login
+	// holding no details yet.
+	SAML *SAMLSettings `json:"saml,omitempty"`
+}
+
+// SAMLSettings are a saml login's identity provider as its metadata
+// describes it, and the state of the daily read of that metadata. The
+// tenant and issuer are the provider's entity id; it has no client secret.
+type SAMLSettings struct {
+	// MetadataURL is where the metadata is read; "" for metadata pasted,
+	// which is never refreshed.
+	MetadataURL string `json:"metadataUrl,omitempty"`
+	// SSOURL is the provider's HTTP-Redirect single sign-on address.
+	SSOURL string `json:"ssoUrl"`
+	// Certificates are the provider's signing certificates, base64 DER; an
+	// answer any of them signs verifies.
+	Certificates []string `json:"certificates"`
+	// EmailAttribute and NameAttribute name the attributes the email and
+	// the display name are read from; "" when none is set.
+	EmailAttribute string `json:"emailAttribute,omitempty"`
+	NameAttribute  string `json:"nameAttribute,omitempty"`
+	// FetchedAt is the last good read, unix seconds; FailedAt the last
+	// failed one; FailingSince the first failure since the last good read;
+	// Failure what the last failure was, for the login's page.
+	FetchedAt    int64  `json:"fetchedAt,omitempty"`
+	FailedAt     int64  `json:"failedAt,omitempty"`
+	FailingSince int64  `json:"failingSince,omitempty"`
+	Failure      string `json:"failure,omitempty"`
 }
 
 // ProviderSecrets are a provider's two sealed values.
@@ -819,6 +848,49 @@ func (db *DB) AdoptPendingCredentials(id string, a Adoption, now time.Time) erro
 			}
 		}
 		return nil
+	})
+}
+
+// RefreshSAMLMetadata writes a read of a saml login's metadata, in one
+// transaction: it refuses ErrLoginExpired unless the login's verified_at is
+// still verifiedAt and its issuer still entityID (the details the read was
+// made for), and unless it holds SAML details. It replaces only the
+// metadata fields (SSOURL, Certificates, FetchedAt, FailedAt, FailingSince
+// and Failure) from s; every other setting, the MetadataURL and the
+// attribute names stay as stored, and the pending slot is not touched.
+func (db *DB) RefreshSAMLMetadata(id string, verifiedAt time.Time, entityID string, s SAMLSettings) error {
+	return db.write(func(tx *sql.Tx) error {
+		var issuer string
+		var verified sql.NullInt64
+		var raw sql.NullString
+		err := tx.QueryRow(`SELECT issuer, verified_at, settings FROM login_providers WHERE id = ?`, id).
+			Scan(&issuer, &verified, &raw)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNoSuchProvider
+		}
+		if err != nil {
+			return err
+		}
+		if !verified.Valid || verified.Int64 != toNS(verifiedAt) || issuer != entityID || !raw.Valid {
+			return ErrLoginExpired
+		}
+		var cur ProviderSettings
+		if err := json.Unmarshal([]byte(raw.String), &cur); err != nil {
+			return fmt.Errorf("metadb: login settings: %w", err)
+		}
+		if cur.SAML == nil {
+			return ErrLoginExpired
+		}
+		saml := *cur.SAML
+		saml.SSOURL, saml.Certificates, saml.FetchedAt = s.SSOURL, s.Certificates, s.FetchedAt
+		saml.FailedAt, saml.FailingSince, saml.Failure = s.FailedAt, s.FailingSince, s.Failure
+		cur.SAML = &saml
+		settings, err := settingsJSON(cur)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(`UPDATE login_providers SET settings = ? WHERE id = ?`, settings, id)
+		return err
 	})
 }
 

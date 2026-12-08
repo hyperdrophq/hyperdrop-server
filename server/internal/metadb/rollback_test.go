@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -1072,7 +1073,9 @@ func TestDropRetiredDropsTheUnreadHashIndex(t *testing.T) {
 // lists the accounts, refuses a password against a provider-only account's
 // hash, serves a kept web session an active directory took the limits off,
 // creates a share, and this tree reads every row back unchanged, the login's
-// SCIM token, its userName match and its pushed users and group included.
+// SCIM token, its userName match and its pushed users and group included,
+// and reads the saml login with its metadata, its SCIM match and the details
+// waiting in its pending slot.
 func TestThePreviousReleaseServesAVolumeWithLoginTables(t *testing.T) {
 	dir := t.TempDir()
 	db, err := Open(dir)
@@ -1152,6 +1155,31 @@ func TestThePreviousReleaseServesAVolumeWithLoginTables(t *testing.T) {
 	if tok := tokenNamedIn(t, mustUserRow(t, db, "dora"), WebSessionHash(session)); tok.Limited || tok.RenewAt != nil {
 		t.Fatalf("dora's session after the activation: limited %v, renewAt %v", tok.Limited, tok.RenewAt)
 	}
+	// A saml login adopted its details (the provider's metadata and the SCIM
+	// match in settings), its metadata was refreshed, and new details wait in
+	// its pending slot.
+	execRaw(t, db, `INSERT INTO login_providers (id, kind, label, issuer, default_quota_bytes, created_at)
+		VALUES ('p3', 'saml', '', '', 1000, 1700000021)`)
+	if err := db.SavePendingCredentials("p3", samlPending()); err != nil {
+		t.Fatal(err)
+	}
+	proven, err := db.PendingCredentials("p3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AdoptPendingCredentials("p3", Adoption{Proven: proven}, loginNow); err != nil {
+		t.Fatal(err)
+	}
+	refreshed := *samlPending().Settings.SAML
+	refreshed.Certificates, refreshed.FetchedAt = []string{"Y2VydC10d28="}, 1795086400
+	if err := db.RefreshSAMLMetadata("p3", loginNow, samlEntity, refreshed); err != nil {
+		t.Fatal(err)
+	}
+	waiting := samlPending()
+	waiting.Label = "Waiting"
+	if err := db.SavePendingCredentials("p3", waiting); err != nil {
+		t.Fatal(err)
+	}
 	rows := func(db *DB) []string {
 		t.Helper()
 		var out []string
@@ -1219,6 +1247,13 @@ func TestThePreviousReleaseServesAVolumeWithLoginTables(t *testing.T) {
 	}
 	if p, err := db.LoginProvider("p2"); err != nil || p.Settings.SCIMMatch != SCIMMatchUserName || p.SCIMTokenAt == nil {
 		t.Fatalf("the okta login after the rollback: %+v, %v", p, err)
+	}
+	if p, err := db.LoginProvider("p3"); err != nil || p.Kind != "saml" || !p.HasCredentials || !p.HasPending ||
+		p.Settings.SCIMMatch != SCIMMatchUserName || !reflect.DeepEqual(p.Settings.SAML, &refreshed) {
+		t.Fatalf("the saml login after the rollback: %+v, %v", p, err)
+	}
+	if pend, err := db.PendingCredentials("p3"); err != nil || !pendingEqual(pend, waiting) {
+		t.Fatalf("the saml login's waiting details after the rollback: %+v, %v", pend, err)
 	}
 	if people, _, err := db.SCIMPeople("p2", "", "", 10); err != nil || len(people) != 3 {
 		t.Fatalf("the pushed people after the rollback: %d, %v", len(people), err)

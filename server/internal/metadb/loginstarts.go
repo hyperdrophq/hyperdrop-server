@@ -177,6 +177,17 @@ func (db *DB) ConsumeLoginStart(rawState string, now time.Time) (s LoginStart, e
 	return s, err
 }
 
+// LiveLoginStart answers the unparked, unexpired start the raw state names
+// and leaves it stored for the callback to consume; an unknown state, a
+// parked start and an expired one are ErrLoginExpired. It only reads.
+func (db *DB) LiveLoginStart(rawState string, now time.Time) (s LoginStart, err error) {
+	err = db.read(func(tx *sql.Tx) error {
+		s, err = db.loadLoginStart(tx, rawState, "", now)
+		return err
+	})
+	return s, err
+}
+
 // LoginStartParked reports whether the raw state names a start parked at a
 // step and not yet expired: a sign-in waiting in that browser for its next
 // page.
