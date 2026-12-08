@@ -327,3 +327,60 @@ func TestAnOverlongTokenIsAWrongGuess(t *testing.T) {
 		t.Fatalf("a token at the bound read the token held %d times, want 1", got-read)
 	}
 }
+
+// waitingOf is the reservations of key in l still counted as waiting, and
+// whether l keeps a bucket for key.
+func waitingOf(l *createLimiter, key string) (waiting int, kept bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	b := l.byUser[key]
+	if b == nil {
+		return 0, false
+	}
+	return b.waiting, true
+}
+
+// A reservation whose wait rounds down to 0 ns is still one that waits: its
+// release is handed back with it, releasing it leaves nobody counted as
+// waiting, and the bucket is pruned once it has refilled.
+func TestAZeroWaitIsReleased(t *testing.T) {
+	t.Parallel()
+	// One token at once, refilled every tenth of a nanosecond: the token
+	// taken ahead of the refill is due in less than a nanosecond.
+	l := newTokenLimiter(1, 1e10*3600)
+	now := time.Now()
+	if wait, release, _, ok := l.reserve("p", now, scimWaitMax, scimWaitersMax); !ok || wait != 0 || release != nil {
+		t.Fatalf("the burst: wait %v, release %v, ok %v", wait, release != nil, ok)
+	}
+	wait, release, _, ok := l.reserve("p", now, scimWaitMax, scimWaitersMax)
+	if !ok || wait != 0 || release == nil {
+		t.Fatalf("past the burst: wait %v, release %v, ok %v; want a 0 ns wait to release", wait, release != nil, ok)
+	}
+	if n, _ := waitingOf(l, "p"); n != 1 {
+		t.Fatalf("%d waiting before the release", n)
+	}
+	release(true)
+	if n, _ := waitingOf(l, "p"); n != 0 {
+		t.Fatalf("%d waiting after the release", n)
+	}
+	if _, _, _, ok := l.reserve("q", now.Add(2*time.Hour), scimWaitMax, scimWaitersMax); !ok {
+		t.Fatal("another key refused")
+	}
+	if _, kept := waitingOf(l, "p"); kept {
+		t.Fatal("the refilled bucket was not pruned")
+	}
+}
+
+// The endpoint releases every reservation that waits, a 0 ns one included:
+// after the requests are answered nobody is counted as waiting.
+func TestTheEndpointReleasesAZeroWait(t *testing.T) {
+	t.Parallel()
+	x := newSCIMFix(t)
+	x.hd.scimRate = newTokenLimiter(1, 1e10*3600)
+	for i := range 3 {
+		wantSCIM(t, "request "+strconv.Itoa(i+1), x.req(t, "GET", "/scim/v2/Users", ""), 200)
+	}
+	if n, kept := waitingOf(x.hd.scimRate, x.id); !kept || n != 0 {
+		t.Fatalf("%d counted as waiting (bucket kept %v), want 0", n, kept)
+	}
+}

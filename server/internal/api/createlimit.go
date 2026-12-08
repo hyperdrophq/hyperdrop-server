@@ -33,7 +33,8 @@ const (
 type createBucket struct {
 	tokens float64
 	last   time.Time
-	// waiting is the reservations whose wait has not ended (reserve).
+	// waiting is the reservations whose release has not been called
+	// (reserve).
 	waiting int
 }
 
@@ -113,13 +114,15 @@ func (l *createLimiter) allow(user string, now time.Time) (retryAfter time.Durat
 }
 
 // reserve spends one token for key, taking it ahead of the refill when the
-// bucket is empty: wait is how long until the token taken is due (0 when
-// one was there), never more than maxWait, with at most maxWaiting
-// reservations of the key waiting at once. A reservation that waits holds
-// its place until settle. ok=false spends nothing and retryAfter is how long
-// until a token is back (at least a second). A key past the limiter's
-// tracked keys is admitted with no wait, as allow admits it.
-func (l *createLimiter) reserve(key string, now time.Time, maxWait time.Duration, maxWaiting int) (wait, retryAfter time.Duration, ok bool) {
+// bucket is empty, with at most maxWaiting reservations of the key waiting
+// at once. A token taken ahead is a reservation that waits: wait is how long
+// until it is due (at most maxWait, and 0 when it is due within a
+// nanosecond), and release, non-nil exactly then, ends the wait and must be
+// called once; release(false) gives the token back. A token that was there
+// answers no wait and a nil release. ok=false spends nothing and retryAfter
+// is how long until a token is back (at least a second). A key past the
+// limiter's tracked keys is admitted with no wait, as allow admits it.
+func (l *createLimiter) reserve(key string, now time.Time, maxWait time.Duration, maxWaiting int) (wait time.Duration, release func(served bool), retryAfter time.Duration, ok bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.pruneLocked(now)
@@ -130,7 +133,7 @@ func (l *createLimiter) reserve(key string, now time.Time, maxWait time.Duration
 			l.lastPrune = time.Time{}
 			l.pruneLocked(now)
 			if len(l.byUser) >= l.maxKeys {
-				return 0, 0, true
+				return 0, nil, 0, true
 			}
 		}
 		b = &createBucket{tokens: l.burst, last: now}
@@ -143,26 +146,23 @@ func (l *createLimiter) reserve(key string, now time.Time, maxWait time.Duration
 	}
 	if b.tokens >= 1 {
 		b.tokens--
-		return 0, 0, true
+		return 0, nil, 0, true
 	}
 	due := time.Duration((1 - b.tokens) / perSecond * float64(time.Second))
 	if due > maxWait || b.waiting >= maxWaiting {
-		return 0, max(due, time.Second), false
+		return 0, nil, max(due, time.Second), false
 	}
 	b.tokens--
 	b.waiting++
-	return due, 0, true
+	var once sync.Once
+	return due, func(served bool) { once.Do(func() { l.settle(b, served) }) }, 0, true
 }
 
-// settle ends a reservation of key that waited: served=false gives its
-// token back.
-func (l *createLimiter) settle(key string, served bool) {
+// settle ends a reservation of b that waited: served=false gives its token
+// back.
+func (l *createLimiter) settle(b *createBucket, served bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	b := l.byUser[key]
-	if b == nil {
-		return
-	}
 	b.waiting = max(b.waiting-1, 0)
 	if !served {
 		b.tokens = min(b.tokens+1, l.burst)

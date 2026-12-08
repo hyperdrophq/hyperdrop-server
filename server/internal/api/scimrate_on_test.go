@@ -28,11 +28,11 @@ func TestADevelopmentRateDrivesA429(t *testing.T) {
 		l := newSCIMLimiter()
 		now := time.Now()
 		for i := range c.served {
-			if _, _, ok := l.reserve("p", now, scimWaitMax, scimWaitersMax); !ok {
+			if _, _, _, ok := l.reserve("p", now, scimWaitMax, scimWaitersMax); !ok {
 				t.Fatalf("rate %s: request %d refused", c.rate, i+1)
 			}
 		}
-		if _, retry, ok := l.reserve("p", now, scimWaitMax, scimWaitersMax); ok || retry < time.Second {
+		if _, _, retry, ok := l.reserve("p", now, scimWaitMax, scimWaitersMax); ok || retry < time.Second {
 			t.Fatalf("rate %s: request %d served (%v, retry %v)", c.rate, c.served+1, ok, retry)
 		}
 	}

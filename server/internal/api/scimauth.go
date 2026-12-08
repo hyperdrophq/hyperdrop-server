@@ -186,7 +186,7 @@ func (h *handler) scimAuth(next func(w http.ResponseWriter, r *http.Request, pro
 			scimUnauthorized(w)
 			return
 		}
-		wait, retry, ok := h.scimRate.reserve(providerID, now, scimWaitMax, scimWaitersMax)
+		wait, release, retry, ok := h.scimRate.reserve(providerID, now, scimWaitMax, scimWaitersMax)
 		if !ok {
 			seconds := int((retry + time.Second - 1) / time.Second)
 			w.Header().Set("Retry-After", strconv.Itoa(max(seconds, 1)))
@@ -194,9 +194,9 @@ func (h *handler) scimAuth(next func(w http.ResponseWriter, r *http.Request, pro
 				Detail: "too many requests: wait as Retry-After says and send it again"})
 			return
 		}
-		if wait > 0 {
+		if release != nil {
 			err := h.waitSCIM(r.Context(), wait)
-			h.scimRate.settle(providerID, err == nil)
+			release(err == nil)
 			if err != nil {
 				return
 			}

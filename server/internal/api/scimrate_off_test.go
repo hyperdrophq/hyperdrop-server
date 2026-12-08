@@ -18,12 +18,12 @@ func TestAReleaseBuildServesTheDefaultSCIMRate(t *testing.T) {
 	l := newSCIMLimiter()
 	now := time.Now()
 	for i := range 2 * scimRateDefault {
-		wait, _, ok := l.reserve("p", now, scimWaitMax, scimWaitersMax)
+		wait, _, _, ok := l.reserve("p", now, scimWaitMax, scimWaitersMax)
 		if !ok || (i < scimRateDefault) != (wait == 0) {
 			t.Fatalf("request %d: wait %v, ok %v", i+1, wait, ok)
 		}
 	}
-	if _, _, ok := l.reserve("p", now, scimWaitMax, scimWaitersMax); ok {
+	if _, _, _, ok := l.reserve("p", now, scimWaitMax, scimWaitersMax); ok {
 		t.Fatalf("request %d served", 2*scimRateDefault+1)
 	}
 }
