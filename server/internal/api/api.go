@@ -196,6 +196,13 @@ type handler struct {
 	// or the group pass claims a group it listed, and "write", between reading who is bound
 	// and writing the members.
 	groupSyncHook func(step string)
+	// scimRate holds each company login's SCIM token to scimRateDefault
+	// requests a second, keyed by the login's id (scimauth.go).
+	scimRate *createLimiter
+	// scimClock and scimStore, when set, are the SCIM endpoint's clock and
+	// storage in place of the wall clock and the database: the tests' seams.
+	scimClock func() time.Time
+	scimStore scimStore
 	// auditLog is the audit log's writer (audit.go, auditswitch.go); never
 	// nil, and off unless its switch is on.
 	auditLog *auditlog.Log
@@ -536,6 +543,32 @@ func (h *handler) routes() http.Handler {
 	// browser to the provider, which sends it back to the callback.
 	mux.HandleFunc("GET /login/{id}/start", h.loginStart)
 	mux.HandleFunc("GET /login/{id}/callback", h.loginCallback)
+	// The SCIM endpoint a company login's directory pushes its people and
+	// groups to (scim.go), each route behind the directory's token
+	// (scimauth.go). The catch-all answers /Bulk and /Me 501 and any other
+	// path 404, in SCIM's shape.
+	mux.HandleFunc("GET /scim/v2/ServiceProviderConfig", h.scimAuth(h.scimServiceProviderConfig))
+	mux.HandleFunc("GET /scim/v2/ResourceTypes", h.scimAuth(h.scimResourceTypes))
+	mux.HandleFunc("GET /scim/v2/ResourceTypes/{name}", h.scimAuth(h.scimResourceType))
+	mux.HandleFunc("GET /scim/v2/Schemas", h.scimAuth(h.scimSchemas))
+	mux.HandleFunc("GET /scim/v2/Schemas/{name}", h.scimAuth(h.scimSchema))
+	mux.HandleFunc("GET /scim/v2/Users", h.scimAuth(h.scimUsers))
+	mux.HandleFunc("POST /scim/v2/Users", h.scimAuth(h.scimUserCreate))
+	mux.HandleFunc("GET /scim/v2/Users/{id}", h.scimAuth(h.scimUser))
+	mux.HandleFunc("PUT /scim/v2/Users/{id}", h.scimAuth(h.scimUserPut))
+	mux.HandleFunc("PATCH /scim/v2/Users/{id}", h.scimAuth(h.scimUserPatch))
+	mux.HandleFunc("DELETE /scim/v2/Users/{id}", h.scimAuth(h.scimUserDelete))
+	mux.HandleFunc("GET /scim/v2/Groups", h.scimAuth(h.scimGroups))
+	mux.HandleFunc("POST /scim/v2/Groups", h.scimAuth(h.scimGroupCreate))
+	mux.HandleFunc("GET /scim/v2/Groups/{id}", h.scimAuth(h.scimGroup))
+	mux.HandleFunc("PUT /scim/v2/Groups/{id}", h.scimAuth(h.scimGroupPut))
+	mux.HandleFunc("PATCH /scim/v2/Groups/{id}", h.scimAuth(h.scimGroupPatch))
+	mux.HandleFunc("DELETE /scim/v2/Groups/{id}", h.scimAuth(h.scimGroupDelete))
+	mux.HandleFunc("GET /scim/v2/{path...}", h.scimAuth(h.scimOther))
+	mux.HandleFunc("POST /scim/v2/{path...}", h.scimAuth(h.scimOther))
+	mux.HandleFunc("PUT /scim/v2/{path...}", h.scimAuth(h.scimOther))
+	mux.HandleFunc("PATCH /scim/v2/{path...}", h.scimAuth(h.scimOther))
+	mux.HandleFunc("DELETE /scim/v2/{path...}", h.scimAuth(h.scimOther))
 	// The front page: how to join this server (join.go). The root pattern
 	// with {$} matches "/" alone, so the fallback below keeps every other
 	// unknown path.

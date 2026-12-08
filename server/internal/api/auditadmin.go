@@ -27,17 +27,7 @@ func (h *handler) auditGroupSynced(r *http.Request, g metadb.Group, res groupSyn
 	if !h.auditLog.On() || res.err != nil || len(res.out.Added)+len(res.out.Removed) == 0 {
 		return
 	}
-	names := make([]string, 0, min(len(res.out.Added)+len(res.out.Removed), auditlog.GroupSyncedNamesMax))
-	for _, list := range [][]string{res.out.Added, res.out.Removed} {
-		for _, n := range list {
-			if len(names) == auditlog.GroupSyncedNamesMax {
-				break
-			}
-			names = append(names, n)
-		}
-	}
-	w := auditWhat{Target: g.Name, Detail: auditlog.GroupSynced{Added: len(res.out.Added),
-		Removed: len(res.out.Removed), Names: names}}
+	w := auditWhat{Target: g.Name, Detail: groupSyncedDetail(res.out.Added, res.out.Removed)}
 	if r == nil {
 		h.auditBy(auditlog.KindDirectory, auditlog.ActGroupSynced, w)
 		return
@@ -436,10 +426,11 @@ func (h *handler) auditProvisioned(name string) {
 }
 
 // auditMembership records the directory's answer about the account name,
-// found by by (the recheck or the daily sync): member-left for a person it
-// does not call a member (leaver) who was one or held a sign-in it ended
-// (left), member-returned for a member whose last recorded answer was not
-// (wasMember false). Any other answer changes nothing and writes nothing.
+// found by by (the recheck or the daily sync; SCIM's pushes are recorded by
+// auditSCIMEffect): member-left for a person it does not call a member
+// (leaver) who was one or held a sign-in it ended (left), member-returned
+// for a member whose last recorded answer was not (wasMember false). Any
+// other answer changes nothing and writes nothing.
 func (h *handler) auditMembership(name string, leaver, left, wasMember bool, by string) {
 	if !h.auditLog.On() {
 		return

@@ -235,9 +235,10 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 			NewSlug: shareid.NewSlug, NewFileKey: shareid.NewFileKey, MaxVisitors: metadb.MaxVisitorsPerShare,
 			MaxFiles: liveShareManifestMaxFiles, MaxJobs: liveShareMaxJobs(ReadMemory().Limit),
 		}),
-		visits: newVisitTracker(b.DB),
-		prep:   newPrepTracker(),
-		logins: newLoginRegistry(b.DB, dep.Slack),
+		visits:   newVisitTracker(b.DB),
+		prep:     newPrepTracker(),
+		logins:   newLoginRegistry(b.DB, dep.Slack),
+		scimRate: newTokenLimiter(scimRateDefault, scimRateDefault*3600),
 	}
 	if dep.LoginOutbound != nil {
 		h.logins.outbound = dep.LoginOutbound

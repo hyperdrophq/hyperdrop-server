@@ -43,6 +43,7 @@ const (
 	ViaFileLink   = "file-link"   // a file link
 	ViaInbox      = "inbox"       // a Receive Inbox's upload page
 	ViaSetupLink  = "setup-link"  // the company login's paste link
+	ViaSCIM       = "scim"        // the company login's SCIM endpoint
 	ViaCLI        = "cli"         // an operator command on the box
 )
 
@@ -368,7 +369,7 @@ type Uploaded struct {
 }
 
 // MemberChange is a directory member leaving or returning: By names what
-// found it (the recheck or the daily sync).
+// found it (the recheck, the daily sync or SCIM).
 type MemberChange struct {
 	By string `json:"by"`
 }

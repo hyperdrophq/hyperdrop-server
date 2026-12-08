@@ -1127,8 +1127,9 @@ var shareRows = []auditRow{
 	},
 }
 
-// directoryRows is every action of the spec's Directory list but SCIM's,
-// each driven by the pass that makes it against the fake Slack.
+// directoryRows is every action of the spec's Directory list, each driven by
+// the pass that makes it: against the fake Slack, or a push to the SCIM
+// endpoint of a Microsoft login whose directory is active.
 var directoryRows = []auditRow{
 	{
 		Name:  "the recheck finds a member gone",
@@ -1213,6 +1214,133 @@ var directoryRows = []auditRow{
 		},
 		Want: []entryWant{{Kind: auditlog.KindSystem, Action: auditlog.ActAccountProvisioned, Result: "ok", Target: "bob-jones"}},
 	},
+	{
+		Name:  "a SCIM push creates the account",
+		Group: auditlog.GroupDirectory,
+		Setup: scimLogin,
+		Do: func(t *testing.T, x *rowFix) {
+			wantSCIM(t, "create", scimOf(x).req(t, "POST", "/scim/v2/Users", userBody("dana@example.com", "s-dana", "Dana Scully", true)), 201)
+		},
+		Want: []entryWant{scimDid(auditlog.ActAccountProvisioned, "dana-scully", nil)},
+	},
+	{
+		Name:  "a SCIM push deactivates a member",
+		Group: auditlog.GroupDirectory,
+		Setup: scimMember,
+		Do: func(t *testing.T, x *rowFix) {
+			wantSCIM(t, "deactivate", scimOf(x).req(t, "PATCH", "/scim/v2/Users/"+x.vals["user"], patchBody("replace", "active", false)), 200)
+		},
+		Want: []entryWant{scimDid(auditlog.ActMemberLeft, "dana", auditlog.MemberChange{By: "scim"})},
+	},
+	{
+		Name:  "a SCIM push deletes a member",
+		Group: auditlog.GroupDirectory,
+		Setup: scimMember,
+		Do: func(t *testing.T, x *rowFix) {
+			scimOf(x).req(t, "DELETE", "/scim/v2/Users/"+x.vals["user"], "")
+			if rec := scimOf(x).req(t, "GET", "/scim/v2/Users/"+x.vals["user"], ""); rec.Code != 404 {
+				t.Fatalf("after the delete: %d %s", rec.Code, rec.Body)
+			}
+		},
+		Want: []entryWant{scimDid(auditlog.ActMemberLeft, "dana", auditlog.MemberChange{By: "scim"})},
+	},
+	{
+		Name:  "a SCIM push reactivates a member",
+		Group: auditlog.GroupDirectory,
+		Setup: func(t *testing.T, x *rowFix) {
+			scimMember(t, x)
+			wantSCIM(t, "deactivate", scimOf(x).req(t, "PATCH", "/scim/v2/Users/"+x.vals["user"], patchBody("replace", "active", false)), 200)
+		},
+		Do: func(t *testing.T, x *rowFix) {
+			wantSCIM(t, "reactivate", scimOf(x).req(t, "PATCH", "/scim/v2/Users/"+x.vals["user"], patchBody("replace", "active", true)), 200)
+		},
+		Want: []entryWant{scimDid(auditlog.ActMemberReturned, "dana", auditlog.MemberChange{By: "scim"})},
+	},
+	{
+		Name:  "a SCIM push creates a group with a member: the group",
+		Group: auditlog.GroupAdmin,
+		Setup: scimMember,
+		Do:    scimDesign,
+		Want:  []entryWant{scimDid(auditlog.ActGroupCreated, "Design", nil)},
+	},
+	{
+		Name:  "a SCIM push creates a group with a member: its members",
+		Group: auditlog.GroupDirectory,
+		Setup: scimMember,
+		Do:    scimDesign,
+		Want:  []entryWant{scimDid(auditlog.ActGroupSynced, "Design", auditlog.GroupSynced{Added: 1, Names: []string{"dana"}})},
+	},
+	{
+		Name:  "a SCIM push renames a group",
+		Group: auditlog.GroupAdmin,
+		Setup: func(t *testing.T, x *rowFix) {
+			scimMember(t, x)
+			scimDesign(t, x)
+		},
+		Do: func(t *testing.T, x *rowFix) {
+			wantSCIM(t, "rename", scimOf(x).req(t, "PATCH", "/scim/v2/Groups/"+x.vals["group"], patchBody("replace", "displayName", "Design Team")), 200)
+		},
+		Want: []entryWant{scimDid(auditlog.ActGroupRenamed, "Design", field("name", "Design", "Design Team"))},
+	},
+	{
+		Name:  "a SCIM push deletes a group",
+		Group: auditlog.GroupAdmin,
+		Setup: func(t *testing.T, x *rowFix) {
+			scimMember(t, x)
+			scimDesign(t, x)
+		},
+		Do: func(t *testing.T, x *rowFix) {
+			if rec := scimOf(x).req(t, "DELETE", "/scim/v2/Groups/"+x.vals["group"], ""); rec.Code != 204 {
+				t.Fatalf("delete: %d %s", rec.Code, rec.Body)
+			}
+		},
+		Want: []entryWant{scimDid(auditlog.ActGroupDeleted, "Design", nil)},
+	},
+}
+
+// scimDid is an entry the SCIM endpoint of scimLogin's login writes.
+func scimDid(action, target string, d auditlog.Detail) entryWant {
+	return entryWant{Kind: auditlog.KindDirectory, Actor: "Microsoft Entra ID", Action: action, Result: "ok", Target: target, Detail: d}
+}
+
+// scimLogin replaces the row's Slack login with a Microsoft login whose
+// directory is active, keeping its id in vals["scim"] and its SCIM token
+// in vals["secret"], which no file may hold.
+func scimLogin(t *testing.T, x *rowFix) {
+	t.Helper()
+	if err := x.f.db.DeleteLoginProvider(x.id); err != nil {
+		t.Fatal(err)
+	}
+	s := scimFixOn(t, x.f.h, x.f.hd, x.f.db, x.f.host())
+	s.active(t)
+	x.vals["scim"] = s.id
+	x.vals["secret"] = s.token
+}
+
+// scimMember is scimLogin with the account dana pushed and signed in on a
+// device, so a deactivation has a sign-in to end; its SCIM id is in
+// vals["user"].
+func scimMember(t *testing.T, x *rowFix) {
+	t.Helper()
+	scimLogin(t, x)
+	x.vals["user"] = scimOf(x).create(t, "dana@example.com", "s-dana")
+	if _, err := x.f.db.MintToken("dana", "phone"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// scimDesign pushes the group Design holding vals["user"], its SCIM id in
+// vals["group"].
+func scimDesign(t *testing.T, x *rowFix) {
+	t.Helper()
+	body := wantSCIM(t, "a group", scimOf(x).req(t, "POST", "/scim/v2/Groups", groupBody("Design", x.vals["user"])), 201)
+	x.vals["group"], _ = body["id"].(string)
+}
+
+// scimOf is the SCIM fixture of scimLogin's login, through the row's
+// handler as it is now.
+func scimOf(x *rowFix) *scimFix {
+	return &scimFix{h: x.f.h, hd: x.f.hd, db: x.f.db, host: x.f.host(), id: x.vals["scim"], token: x.vals["secret"]}
 }
 
 // runRows runs each row of rows with the log on, judging its entries, and

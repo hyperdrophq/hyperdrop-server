@@ -582,6 +582,41 @@ sign-in as it counts a browser's: the callback and the code step refuse an accou
 | `GET /api/web/login/device` | No auth; the confirm page's conditions above. Reads the sign-in `__Host-hd_login` names parked at `device`, and changes nothing: none, unknown or expired → `410 login-expired`; its app request no longer waiting (lapsed, cancelled, answered, forgotten by a restart, or of kind `code` while the switch is off) → `410 browser-sign-in-expired`. → `200 {"label","platform","platformName","kind","username","displayName","otherAddress","expiresAt"}`: the app's label and system (`platformName` its word, `macOS`), the return kind, the account and the name the provider gave, `otherAddress` the address the app asked from (present only when it is not this browser's address key), and `expiresAt` the earlier of the sign-in's and the request's. |
 | `POST /api/web/login/device-confirm` `{"approve":bool,"code"?}` | No auth; the same conditions. In order: a body that does not decode strictly or has no `approve` → `400`; the sign-in `__Host-hd_login` names parked at `device` is spent, one use (none, unknown, expired or used → `410 login-expired`); its request must still wait for this login (`410 browser-sign-in-expired`; a kind `code` request while the switch is off is ended). `approve:false` ends the request → `200 {"approved":false}`. For yes: the login must still take a sign-in (`409 provider-not-ready`); the account must still sign in and the person still be bound to it (`403 no-access`, `"reason":"suspended"` or `"signed-off"`, or none); kind `code` never signs in an administrator (`403 no-access`, `"reason":"admin-needs-password"`); an account past its sign-in meter → `429 locked-out`; kind `code` without `code` → `400 invalid`; then, when the person's last membership answer is not a member's from the last 60 seconds, the login's directory is asked now: no answer → `503 provider-unavailable` ("Couldn't reach <label> to check your membership. Try again."), anyone but a member → `403 no-access` (`"reason":"not-a-member"`); a wrong code → `400 invalid`, the third ending the request (`410 browser-sign-in-expired`). → `200 {"approved":true}`, plus `"returnTo"` for a loopback or app return (the page navigates there, sending no referrer). The refusals a person can retry (no code, a wrong code, no answer from the directory) keep the sign-in and its cookie for another try; every other answer drops the cookie, and a refusal of the person leaves the app's request waiting until it lapses or the app cancels it. |
 
+### SCIM provisioning
+
+Contract 1.9. A company login's directory can push its people and groups to the server over
+SCIM 2.0 (RFC 7643, RFC 7644) at `https://<domain>/scim/v2`, on the app origin only (on
+`files.<domain>` a `GET` is `308` to the app origin and any other method `404`). Every route
+takes the login's SCIM token, as `Authorization: Bearer <token>` (the scheme in any case) or the
+bare `hdscim_` value; no HyperDrop token, web session or `X-HyperDrop-Client` header is read. The
+server keeps the token's SHA-256 alone and compares it in constant time. In order: an address the
+sign-in lockout holds (10 wrong tokens an hour, keyed `scim:` per address key) is `401` without a
+comparison; a missing or wrong token is `401` with `WWW-Authenticate: Bearer realm="scim"` and
+counts a guess; past 20 requests at once (refilled at 20 a second) the login is `429` with
+`Retry-After`; a body past 1 MiB is `413`. Every answer is `application/scim+json` with
+`Cache-Control: no-store`, and every error is SCIM's error shape (`status`, `scimType`,
+`detail`). An `{id}` that is not one the server minted, or that belongs to another login, is
+`404` before any lookup.
+
+| Call | Behaviour |
+|---|---|
+| `GET /scim/v2/ServiceProviderConfig` | What the endpoint supports: `PATCH` and filters, no bulk, no sort, no change of password, no ETags. |
+| `GET /scim/v2/ResourceTypes`, `GET /scim/v2/ResourceTypes/{name}` | The `User` and `Group` resource types. |
+| `GET /scim/v2/Schemas`, `GET /scim/v2/Schemas/{name}` | The attributes the server reads of a `User` and a `Group`. |
+| `GET /scim/v2/Users` | A `ListResponse`; `filter` (one `eq` on `userName`, `externalId` or `id`), `startIndex`, `count`. |
+| `POST /scim/v2/Users` | Creates a person → `201` with `Location`; an existing `userName` or `externalId` → `409 uniqueness`; past the login's most users → `403` naming the bound. |
+| `GET /scim/v2/Users/{id}` | The person, a deactivated one included. |
+| `PUT /scim/v2/Users/{id}` | Replaces the attributes the body sends → `200` with the person. |
+| `PATCH /scim/v2/Users/{id}` | `add`, `replace` and `remove` operations → `200` with the person. |
+| `DELETE /scim/v2/Users/{id}` | → `204`. |
+| `GET /scim/v2/Groups` | A `ListResponse`; `filter` (one `eq` on `displayName`, `externalId` or `id`), `startIndex`, `count`; `excludedAttributes=members` drops the members. |
+| `POST /scim/v2/Groups` | Creates a group → `201` with `Location`; an existing `displayName` → `409 uniqueness`; past the login's most groups or a group's most members → `403` naming the bound. |
+| `GET /scim/v2/Groups/{id}` | The group, `excludedAttributes=members` dropping the members. |
+| `PUT /scim/v2/Groups/{id}` | Replaces the name and the members the body sends → `200` with the group. |
+| `PATCH /scim/v2/Groups/{id}` | Renames it, adds and removes members → `200` with the group. |
+| `DELETE /scim/v2/Groups/{id}` | → `204`. |
+| `GET /scim/v2/{path...}`, `POST /scim/v2/{path...}`, `PUT /scim/v2/{path...}`, `PATCH /scim/v2/{path...}`, `DELETE /scim/v2/{path...}` | `/Bulk` and `/Me` → `501`; any other path → `404`. |
+
 ### Two-factor authentication
 
 An account may add a TOTP second factor (RFC 6238: SHA-1, 6 digits, 30-second steps, a 20-byte
@@ -1833,7 +1868,7 @@ hash, HMAC under the server's own secret, of the visitor cookie or, without one,
 and browser string, which groups one browser's entries and cannot be turned back into the cookie),
 `operator` (a command on the box), `system` (the server itself) or `directory` (a company login's
 directory). `via` says how the actor was known: `token`, `web-session`, `ticket`, `grant`, `link`,
-`file-link`, `inbox`, `setup-link` or `cli`. The `kind` filter names five groups of actions:
+`file-link`, `inbox`, `setup-link`, `scim` or `cli`. The `kind` filter names five groups of actions:
 `security` (sign-ins, sign-outs, password and second-factor changes, elevation, and `audit-gap`),
 `admin` (accounts, groups, company logins, server settings, the audit log's own switch,
 retention and exports), `directory` (a company login's directory moving its members), `share`
@@ -2111,6 +2146,7 @@ page, every payload response, the tiles and the poster carry `X-Robots-Tag: noin
 | `POST /f/{fileKey}/unlock` | A file link's password form's target, on `files.<domain>`. Form fields `password`, `keep` (`1` for **This is my computer**, body only) and `next` (exactly `/f/{fileKey}` or `/f/{fileKey}/download`, else `/f/{fileKey}`). A correct password sets the link's own cookie `hdf_<fileKey>` (host-only, `Path=/f/<fileKey>`, `HttpOnly`, `SameSite=Lax`, 24 hours, or 400 days with `keep=1`, `<expiry>.<hex HMAC-SHA256>` over `file-link|<fileKey>|<expiry>|<password generation>`, or `file-link-keep|…` when kept; it renews as the access cookie does, below) and `303`s to `next`; a wrong one renders the form again with `401`; the share-password lockout counts it. The share's `hd_<id>` never opens a file link and is never set by one, and `hdf_<fileKey>` opens nothing else. A share with no password `303`s to `next` while it holds the file. |
 | `GET /receive/{id}`, `PUT /receive/{id}/files/{name}` | A Receive Inbox's upload page and its anonymous upload: [§ Receive Inboxes](#receive-inboxes). |
 | `GET /login/{id}/start`, `GET /login/{id}/callback` | A company login's sign-in, on `<domain>` only: [§ Signing a browser in with a company login](#signing-a-browser-in-with-a-company-login). |
+| `/scim/v2/...` | A company login's SCIM endpoint, on `<domain>` only and behind its SCIM token: [§ SCIM provisioning](#scim-provisioning). |
 | `GET /card.png`, `GET /card-video.png` | The static preview images (1200×630): the brand card and a play tile. |
 | `GET /card/{id}/poster.jpg` | The share's poster frame for link previews. Never for a password-protected share, a share whose poster's entry was deleted or hidden, or one with a revoked source (`404`). |
 | `GET /favicon.ico`, `GET /icon.svg`, `GET /apple-touch-icon.png` | The tab icon and the 512 px app icon every page links (`<link rel="apple-touch-icon" sizes="512x512">`, which iOS takes for a home-screen icon and for the lock screen's artwork while a page plays sound): static, `Cache-Control: public, max-age=604800`, with an ETag. |
@@ -2503,6 +2539,28 @@ administrator.
 | `GET /api/web/login-options` | none | [Signing a browser in with a company login](#signing-a-browser-in-with-a-company-login) |
 | `GET /login/{id}/start` | none | [Signing a browser in with a company login](#signing-a-browser-in-with-a-company-login) |
 | `GET /login/{id}/callback` | none | [Signing a browser in with a company login](#signing-a-browser-in-with-a-company-login) |
+| `GET /scim/v2/ServiceProviderConfig` | SCIM token | [SCIM provisioning](#scim-provisioning) |
+| `GET /scim/v2/ResourceTypes` | SCIM token | [SCIM provisioning](#scim-provisioning) |
+| `GET /scim/v2/ResourceTypes/{name}` | SCIM token | [SCIM provisioning](#scim-provisioning) |
+| `GET /scim/v2/Schemas` | SCIM token | [SCIM provisioning](#scim-provisioning) |
+| `GET /scim/v2/Schemas/{name}` | SCIM token | [SCIM provisioning](#scim-provisioning) |
+| `GET /scim/v2/Users` | SCIM token | [SCIM provisioning](#scim-provisioning) |
+| `POST /scim/v2/Users` | SCIM token | [SCIM provisioning](#scim-provisioning) |
+| `GET /scim/v2/Users/{id}` | SCIM token | [SCIM provisioning](#scim-provisioning) |
+| `PUT /scim/v2/Users/{id}` | SCIM token | [SCIM provisioning](#scim-provisioning) |
+| `PATCH /scim/v2/Users/{id}` | SCIM token | [SCIM provisioning](#scim-provisioning) |
+| `DELETE /scim/v2/Users/{id}` | SCIM token | [SCIM provisioning](#scim-provisioning) |
+| `GET /scim/v2/Groups` | SCIM token | [SCIM provisioning](#scim-provisioning) |
+| `POST /scim/v2/Groups` | SCIM token | [SCIM provisioning](#scim-provisioning) |
+| `GET /scim/v2/Groups/{id}` | SCIM token | [SCIM provisioning](#scim-provisioning) |
+| `PUT /scim/v2/Groups/{id}` | SCIM token | [SCIM provisioning](#scim-provisioning) |
+| `PATCH /scim/v2/Groups/{id}` | SCIM token | [SCIM provisioning](#scim-provisioning) |
+| `DELETE /scim/v2/Groups/{id}` | SCIM token | [SCIM provisioning](#scim-provisioning) |
+| `GET /scim/v2/{path...}` | SCIM token | [SCIM provisioning](#scim-provisioning) |
+| `POST /scim/v2/{path...}` | SCIM token | [SCIM provisioning](#scim-provisioning) |
+| `PUT /scim/v2/{path...}` | SCIM token | [SCIM provisioning](#scim-provisioning) |
+| `PATCH /scim/v2/{path...}` | SCIM token | [SCIM provisioning](#scim-provisioning) |
+| `DELETE /scim/v2/{path...}` | SCIM token | [SCIM provisioning](#scim-provisioning) |
 | `POST /api/web/login/choose` | none | [Signing a browser in with a company login](#signing-a-browser-in-with-a-company-login) |
 | `POST /api/web/login/code` | none | [Signing a browser in with a company login](#signing-a-browser-in-with-a-company-login) |
 | `GET /api/web/login/device` | none | [Signing an app in with a company login](#signing-an-app-in-with-a-company-login) |

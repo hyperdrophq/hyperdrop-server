@@ -645,6 +645,25 @@ func (l *pwLimiter) forgetKey(key string) {
 	a.failures, a.blockedUntil = nil, time.Time{}
 }
 
+// forgetPrefix frees every key that is not a lane and starts with prefix,
+// as forgetKey frees one.
+func (l *pwLimiter) forgetPrefix(prefix string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, m := range []map[string]*pwAttempts{l.byKey, l.accounts} {
+		for key, a := range m {
+			if !strings.HasPrefix(key, prefix) {
+				continue
+			}
+			if a.inFlight == 0 {
+				delete(m, key)
+				continue
+			}
+			a.failures, a.blockedUntil = nil, time.Time{}
+		}
+	}
+}
+
 // blocked reports whether key is blocked at now. A lane is never blocked.
 func (l *pwLimiter) blocked(key string, now time.Time) bool {
 	if isLaneKey(key) {
