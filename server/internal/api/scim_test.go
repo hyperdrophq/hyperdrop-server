@@ -244,14 +244,14 @@ func (c *countingSCIMStore) SCIMUser(providerID, id string) (metadb.SCIMUser, er
 	return c.scimStore.SCIMUser(providerID, id)
 }
 
-func (c *countingSCIMStore) SCIMUpdateUser(providerID, id string, change func(*metadb.SCIMUserInput) error, now time.Time) (metadb.SCIMUser, metadb.SCIMEffect, error) {
+func (c *countingSCIMStore) SCIMUpdateUser(providerID, id string, change func(*metadb.SCIMUserInput) error, now time.Time, held ...string) (metadb.SCIMUser, metadb.SCIMEffect, error) {
 	c.saw(id)
-	return c.scimStore.SCIMUpdateUser(providerID, id, change, now)
+	return c.scimStore.SCIMUpdateUser(providerID, id, change, now, held...)
 }
 
-func (c *countingSCIMStore) SCIMDeleteUser(providerID, id string, now time.Time) (metadb.SCIMEffect, error) {
+func (c *countingSCIMStore) SCIMDeleteUser(providerID, id string, now time.Time, held ...string) (metadb.SCIMEffect, error) {
 	c.saw(id)
-	return c.scimStore.SCIMDeleteUser(providerID, id, now)
+	return c.scimStore.SCIMDeleteUser(providerID, id, now, held...)
 }
 
 func (c *countingSCIMStore) SCIMGroup(providerID, id string, members bool) (metadb.SCIMGroup, error) {
@@ -259,14 +259,14 @@ func (c *countingSCIMStore) SCIMGroup(providerID, id string, members bool) (meta
 	return c.scimStore.SCIMGroup(providerID, id, members)
 }
 
-func (c *countingSCIMStore) SCIMUpdateGroup(providerID, id string, change func(*metadb.SCIMGroupInput) error, now time.Time) (metadb.SCIMGroup, metadb.SCIMEffect, error) {
+func (c *countingSCIMStore) SCIMUpdateGroup(providerID, id string, change func(*metadb.SCIMGroupInput) error, now time.Time, held ...string) (metadb.SCIMGroup, metadb.SCIMEffect, error) {
 	c.saw(id)
-	return c.scimStore.SCIMUpdateGroup(providerID, id, change, now)
+	return c.scimStore.SCIMUpdateGroup(providerID, id, change, now, held...)
 }
 
-func (c *countingSCIMStore) SCIMDeleteGroup(providerID, id string, now time.Time) (metadb.SCIMEffect, error) {
+func (c *countingSCIMStore) SCIMDeleteGroup(providerID, id string, now time.Time, held ...string) (metadb.SCIMEffect, error) {
 	c.saw(id)
-	return c.scimStore.SCIMDeleteGroup(providerID, id, now)
+	return c.scimStore.SCIMDeleteGroup(providerID, id, now, held...)
 }
 
 func (c *countingSCIMStore) SCIMTokenHolder() (string, string, error) {

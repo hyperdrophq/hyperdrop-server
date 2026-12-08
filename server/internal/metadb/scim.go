@@ -2,6 +2,7 @@ package metadb
 
 import (
 	"crypto/rand"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -222,6 +223,27 @@ func loadSCIMLogin(tx *sql.Tx, providerID string) (scimLogin, error) {
 	l := scimLogin{match: SCIMMatchExternalID, state: state.String}
 	if s.SCIMMatch == SCIMMatchUserName {
 		l.match = SCIMMatchUserName
+	}
+	return l, nil
+}
+
+// loadSCIMLoginHeld is loadSCIMLogin for a write made under a token: when
+// held names a token hash, the login must still hold exactly that hash, or
+// the write is ErrNoSCIMToken. A request is admitted by its token before its
+// body is read, so this check, in the write's own transaction, is what keeps
+// a request admitted under a token the administrator has since rotated or
+// revoked from changing anything. Runs inside tx.
+func loadSCIMLoginHeld(tx *sql.Tx, providerID string, held []string) (scimLogin, error) {
+	l, err := loadSCIMLogin(tx, providerID)
+	if err != nil || len(held) == 0 {
+		return l, err
+	}
+	var hash sql.NullString
+	if err := tx.QueryRow(`SELECT scim_token_hash FROM login_providers WHERE id = ?`, providerID).Scan(&hash); err != nil {
+		return scimLogin{}, err
+	}
+	if !hash.Valid || subtle.ConstantTimeCompare([]byte(hash.String), []byte(held[0])) != 1 {
+		return scimLogin{}, ErrNoSCIMToken
 	}
 	return l, nil
 }
@@ -484,13 +506,15 @@ func settleSCIMUser(l scimLogin, prev *SCIMUser, in SCIMUserInput, now time.Time
 // its person in the same write (scimUserEffectTx: the account bound to the
 // subject, or one made for it). A userName (in any case) or externalId another user of the login holds is
 // ErrSCIMUniqueness, a login already holding its most users ErrSCIMFull, an
-// unknown login ErrNoSuchProvider; a refusal writes nothing.
-func (db *DB) SCIMCreateUser(providerID string, in SCIMUserInput, now time.Time) (u SCIMUser, eff SCIMEffect, err error) {
+// unknown login ErrNoSuchProvider, and, when held names the hash of the token
+// the request carried, a login no longer holding that hash ErrNoSCIMToken
+// (loadSCIMLoginHeld); a refusal writes nothing.
+func (db *DB) SCIMCreateUser(providerID string, in SCIMUserInput, now time.Time, held ...string) (u SCIMUser, eff SCIMEffect, err error) {
 	if err := checkSCIMUserInput(in); err != nil {
 		return SCIMUser{}, SCIMEffect{}, err
 	}
 	err = db.write(func(tx *sql.Tx) error {
-		login, err := loadSCIMLogin(tx, providerID)
+		login, err := loadSCIMLoginHeld(tx, providerID, held)
 		if err != nil {
 			return err
 		}
@@ -561,12 +585,12 @@ func writeSCIMUser(tx *sql.Tx, providerID string, u SCIMUser, insert bool) error
 // write and must not use db; its error is answered with nothing written. A
 // malformed or unknown id is ErrNoSuchSCIM; the refusals of SCIMCreateUser
 // apply.
-func (db *DB) SCIMUpdateUser(providerID, id string, change func(*SCIMUserInput) error, now time.Time) (u SCIMUser, eff SCIMEffect, err error) {
+func (db *DB) SCIMUpdateUser(providerID, id string, change func(*SCIMUserInput) error, now time.Time, held ...string) (u SCIMUser, eff SCIMEffect, err error) {
 	if !scim.ValidID(id) {
 		return SCIMUser{}, SCIMEffect{}, ErrNoSuchSCIM
 	}
 	err = db.write(func(tx *sql.Tx) error {
-		login, err := loadSCIMLogin(tx, providerID)
+		login, err := loadSCIMLoginHeld(tx, providerID, held)
 		if err != nil {
 			return err
 		}
@@ -613,13 +637,13 @@ func (db *DB) SCIMUpdateUser(providerID, id string, change func(*SCIMUserInput) 
 // deactivated and signed out in the same write (Ended), Account names the
 // account bound to it, Left says whether the row let its person in, and the
 // pushed groups the row let its person into are kept (keepSCIMGroupTx). A
-// malformed or unknown id is ErrNoSuchSCIM.
-func (db *DB) SCIMDeleteUser(providerID, id string, now time.Time) (eff SCIMEffect, err error) {
+// malformed or unknown id is ErrNoSuchSCIM; held is SCIMCreateUser's.
+func (db *DB) SCIMDeleteUser(providerID, id string, now time.Time, held ...string) (eff SCIMEffect, err error) {
 	if !scim.ValidID(id) {
 		return SCIMEffect{}, ErrNoSuchSCIM
 	}
 	err = db.write(func(tx *sql.Tx) error {
-		login, err := loadSCIMLogin(tx, providerID)
+		login, err := loadSCIMLoginHeld(tx, providerID, held)
 		if err != nil {
 			return err
 		}
@@ -1004,14 +1028,14 @@ func setSCIMMembers(tx *sql.Tx, providerID, id string, members []string) error {
 // members in the same write (keepSCIMGroupTx). A displayName (in any case)
 // another group of the login holds is
 // ErrSCIMUniqueness; a login already holding its most groups, or more than
-// scim.MaxMembers members, ErrSCIMFull; an unknown login ErrNoSuchProvider.
-// A refusal writes nothing.
-func (db *DB) SCIMCreateGroup(providerID string, in SCIMGroupInput, now time.Time) (g SCIMGroup, eff SCIMEffect, err error) {
+// scim.MaxMembers members, ErrSCIMFull; an unknown login ErrNoSuchProvider;
+// held is SCIMCreateUser's. A refusal writes nothing.
+func (db *DB) SCIMCreateGroup(providerID string, in SCIMGroupInput, now time.Time, held ...string) (g SCIMGroup, eff SCIMEffect, err error) {
 	if err := checkSCIMGroupInput(in); err != nil {
 		return SCIMGroup{}, SCIMEffect{}, err
 	}
 	err = db.write(func(tx *sql.Tx) error {
-		login, err := loadSCIMLogin(tx, providerID)
+		login, err := loadSCIMLoginHeld(tx, providerID, held)
 		if err != nil {
 			return err
 		}
@@ -1058,12 +1082,12 @@ func (db *DB) SCIMCreateGroup(providerID string, in SCIMGroupInput, now time.Tim
 // and must not use db; its error is answered with nothing written. A
 // malformed or unknown id is ErrNoSuchSCIM; the refusals of SCIMCreateGroup
 // apply.
-func (db *DB) SCIMUpdateGroup(providerID, id string, change func(*SCIMGroupInput) error, now time.Time) (g SCIMGroup, eff SCIMEffect, err error) {
+func (db *DB) SCIMUpdateGroup(providerID, id string, change func(*SCIMGroupInput) error, now time.Time, held ...string) (g SCIMGroup, eff SCIMEffect, err error) {
 	if !scim.ValidID(id) {
 		return SCIMGroup{}, SCIMEffect{}, ErrNoSuchSCIM
 	}
 	err = db.write(func(tx *sql.Tx) error {
-		login, err := loadSCIMLogin(tx, providerID)
+		login, err := loadSCIMLoginHeld(tx, providerID, held)
 		if err != nil {
 			return err
 		}
@@ -1111,13 +1135,13 @@ func (db *DB) SCIMUpdateGroup(providerID, id string, change func(*SCIMGroupInput
 // the directory is active the HyperDrop group that follows it is deleted in
 // the same write, its grants with it (dropSCIMGroupTx); otherwise the next
 // activation deletes it (dropOrphanSCIMGroupsTx). A malformed or unknown id
-// is ErrNoSuchSCIM.
-func (db *DB) SCIMDeleteGroup(providerID, id string, now time.Time) (eff SCIMEffect, err error) {
+// is ErrNoSuchSCIM; held is SCIMCreateUser's.
+func (db *DB) SCIMDeleteGroup(providerID, id string, now time.Time, held ...string) (eff SCIMEffect, err error) {
 	if !scim.ValidID(id) {
 		return SCIMEffect{}, ErrNoSuchSCIM
 	}
 	err = db.write(func(tx *sql.Tx) error {
-		login, err := loadSCIMLogin(tx, providerID)
+		login, err := loadSCIMLoginHeld(tx, providerID, held)
 		if err != nil {
 			return err
 		}

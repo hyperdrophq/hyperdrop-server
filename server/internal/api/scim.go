@@ -178,7 +178,7 @@ func (h *handler) scimUserCreate(w http.ResponseWriter, r *http.Request, provide
 		scimFail(w, err, scim.Users)
 		return
 	}
-	u, eff, err := h.scimDB().SCIMCreateUser(providerID, scimUserInputOf(in), h.scimNow())
+	u, eff, err := h.scimDB().SCIMCreateUser(providerID, scimUserInputOf(in), h.scimNow(), scimHeld(r))
 	if err != nil {
 		scimFail(w, err, scim.Users)
 		return
@@ -199,7 +199,7 @@ func (h *handler) scimUserWrite(w http.ResponseWriter, r *http.Request, provider
 		}
 		*in = scimUserInputOf(cur)
 		return nil
-	}, h.scimNow())
+	}, h.scimNow(), scimHeld(r))
 	if err != nil {
 		scimFail(w, err, scim.Users)
 		return
@@ -249,7 +249,7 @@ func (h *handler) scimUserDelete(w http.ResponseWriter, r *http.Request, provide
 	if !ok {
 		return
 	}
-	eff, err := h.scimDB().SCIMDeleteUser(providerID, id, h.scimNow())
+	eff, err := h.scimDB().SCIMDeleteUser(providerID, id, h.scimNow(), scimHeld(r))
 	if err != nil {
 		scimFail(w, err, scim.Users)
 		return
@@ -313,7 +313,7 @@ func (h *handler) scimGroupCreate(w http.ResponseWriter, r *http.Request, provid
 		return
 	}
 	g, eff, err := h.scimDB().SCIMCreateGroup(providerID, metadb.SCIMGroupInput{DisplayName: in.DisplayName,
-		ExternalID: in.ExternalID, Members: in.Members, Sent: in.Sent}, h.scimNow())
+		ExternalID: in.ExternalID, Members: in.Members, Sent: in.Sent}, h.scimNow(), scimHeld(r))
 	if err != nil {
 		scimFail(w, err, scim.Groups)
 		return
@@ -335,7 +335,7 @@ func (h *handler) scimGroupWrite(w http.ResponseWriter, r *http.Request, provide
 		*in = metadb.SCIMGroupInput{DisplayName: cur.DisplayName, ExternalID: cur.ExternalID, Members: cur.Members,
 			Sent: cur.Sent}
 		return nil
-	}, h.scimNow())
+	}, h.scimNow(), scimHeld(r))
 	if err != nil {
 		scimFail(w, err, scim.Groups)
 		return
@@ -385,7 +385,7 @@ func (h *handler) scimGroupDelete(w http.ResponseWriter, r *http.Request, provid
 	if !ok {
 		return
 	}
-	eff, err := h.scimDB().SCIMDeleteGroup(providerID, id, h.scimNow())
+	eff, err := h.scimDB().SCIMDeleteGroup(providerID, id, h.scimNow(), scimHeld(r))
 	if err != nil {
 		scimFail(w, err, scim.Groups)
 		return

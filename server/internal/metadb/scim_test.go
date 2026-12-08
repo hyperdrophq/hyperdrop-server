@@ -727,3 +727,41 @@ func TestClearingTheCredentialsRevokesTheToken(t *testing.T) {
 		t.Fatalf("holder after clearing: %v", err)
 	}
 }
+
+// A write given the hash of the token its request carried commits only while
+// the login still holds exactly that hash: after a rotation or a revoke it
+// is ErrNoSCIMToken and writes nothing.
+func TestAWriteCommitsOnlyUnderTheHeldToken(t *testing.T) {
+	t.Parallel()
+	db := openTest(t)
+	p := scimFixture(t, db)
+	u := mustSCIMUser(t, db, p.ID, SCIMUserInput{UserName: "ann@example.com", ExternalID: "ext-ann", Active: scimTrue()}, scimNow)
+	off := func(in *SCIMUserInput) error { in.Active = scimFalse(); in.Sent |= scim.AttrActive; return nil }
+
+	if _, _, err := db.SCIMUpdateUser(p.ID, u.ID, off, scimNow, "hash-old"); !errors.Is(err, ErrNoSCIMToken) {
+		t.Fatalf("update under another hash = %v, want ErrNoSCIMToken", err)
+	}
+	if _, _, err := db.SCIMCreateUser(p.ID, SCIMUserInput{UserName: "bob@example.com", ExternalID: "ext-bob"}, scimNow, ""); !errors.Is(err, ErrNoSCIMToken) {
+		t.Fatalf("create under no hash = %v, want ErrNoSCIMToken", err)
+	}
+	if err := db.RevokeSCIMToken(p.ID, scimNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SCIMDeleteUser(p.ID, u.ID, scimNow, "hash-1"); !errors.Is(err, ErrNoSCIMToken) {
+		t.Fatalf("delete after a revoke = %v, want ErrNoSCIMToken", err)
+	}
+	got, err := db.SCIMUser(p.ID, u.ID)
+	if err != nil || !got.Active {
+		t.Fatalf("ann after the refused writes: %+v, %v", got, err)
+	}
+	if _, total, _ := db.SCIMUsers(p.ID, SCIMFilter{}, 1, 0); total != 1 {
+		t.Fatalf("%d users, want 1", total)
+	}
+
+	if err := db.SetSCIMToken(p.ID, "hash-2", scimNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := db.SCIMUpdateUser(p.ID, u.ID, off, scimNow, "hash-2"); err != nil {
+		t.Fatalf("update under the held hash = %v", err)
+	}
+}

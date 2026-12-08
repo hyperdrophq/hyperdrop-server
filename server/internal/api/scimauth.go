@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -56,14 +57,16 @@ type scimStore interface {
 	SCIMTokenHolder() (providerID, hash string, err error)
 	TouchSCIM(providerID string, now time.Time) error
 	LoginProvider(id string) (metadb.LoginProvider, error)
-	SCIMCreateUser(providerID string, in metadb.SCIMUserInput, now time.Time) (metadb.SCIMUser, metadb.SCIMEffect, error)
-	SCIMUpdateUser(providerID, id string, change func(*metadb.SCIMUserInput) error, now time.Time) (metadb.SCIMUser, metadb.SCIMEffect, error)
-	SCIMDeleteUser(providerID, id string, now time.Time) (metadb.SCIMEffect, error)
+	// The writes take held, the hash of the token the request carried
+	// (scimHeld), and commit only while the login still holds it.
+	SCIMCreateUser(providerID string, in metadb.SCIMUserInput, now time.Time, held ...string) (metadb.SCIMUser, metadb.SCIMEffect, error)
+	SCIMUpdateUser(providerID, id string, change func(*metadb.SCIMUserInput) error, now time.Time, held ...string) (metadb.SCIMUser, metadb.SCIMEffect, error)
+	SCIMDeleteUser(providerID, id string, now time.Time, held ...string) (metadb.SCIMEffect, error)
 	SCIMUser(providerID, id string) (metadb.SCIMUser, error)
 	SCIMUsers(providerID string, f metadb.SCIMFilter, start, count int) ([]metadb.SCIMUser, int, error)
-	SCIMCreateGroup(providerID string, in metadb.SCIMGroupInput, now time.Time) (metadb.SCIMGroup, metadb.SCIMEffect, error)
-	SCIMUpdateGroup(providerID, id string, change func(*metadb.SCIMGroupInput) error, now time.Time) (metadb.SCIMGroup, metadb.SCIMEffect, error)
-	SCIMDeleteGroup(providerID, id string, now time.Time) (metadb.SCIMEffect, error)
+	SCIMCreateGroup(providerID string, in metadb.SCIMGroupInput, now time.Time, held ...string) (metadb.SCIMGroup, metadb.SCIMEffect, error)
+	SCIMUpdateGroup(providerID, id string, change func(*metadb.SCIMGroupInput) error, now time.Time, held ...string) (metadb.SCIMGroup, metadb.SCIMEffect, error)
+	SCIMDeleteGroup(providerID, id string, now time.Time, held ...string) (metadb.SCIMEffect, error)
 	SCIMGroup(providerID, id string, members bool) (metadb.SCIMGroup, error)
 	SCIMGroups(providerID string, f metadb.SCIMFilter, start, count int, members bool) ([]metadb.SCIMGroup, int, error)
 }
@@ -122,7 +125,10 @@ func scimUnauthorized(w http.ResponseWriter) {
 // (scimTokenMax) one being 401 and a guess counted on the address's key
 // (scimGuessPrefix) unless the key is already locked; the login's bucket on h.scimRate (429 with Retry-After,
 // in whole seconds rounded up); the body, read up to scim.MaxBody (413);
-// and the login's last request stamped (TouchSCIM). The right token never
+// and the login's last request stamped (TouchSCIM). The request's context
+// carries the hash of the token it was admitted under (scimHeld), which
+// every write passes on so that it commits only while the login still
+// holds that token. The right token never
 // takes a guess, so no number of requests carrying it at once refuses one.
 // Every answer carries Cache-Control: no-store and every refusal is in
 // SCIM's shape.
@@ -131,7 +137,7 @@ func (h *handler) scimAuth(next func(w http.ResponseWriter, r *http.Request, pro
 		w.Header().Set("Cache-Control", "no-store")
 		now := h.scimNow()
 		db := h.scimDB()
-		providerID, match, err := scimMatch(db, r)
+		providerID, hash, match, err := scimMatch(db, r)
 		if err != nil {
 			log.Printf("scim: reading the token: %v", err)
 			scim.WriteError(w, &scim.Error{Status: http.StatusInternalServerError})
@@ -164,6 +170,7 @@ func (h *handler) scimAuth(next func(w http.ResponseWriter, r *http.Request, pro
 			return
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
+		r = r.WithContext(context.WithValue(r.Context(), scimHeldKey{}, hash))
 		if err := db.TouchSCIM(providerID, now); errors.Is(err, metadb.ErrNoSuchProvider) {
 			scimUnauthorized(w)
 			return
@@ -174,26 +181,37 @@ func (h *handler) scimAuth(next func(w http.ResponseWriter, r *http.Request, pro
 	}
 }
 
-// scimMatch reports whether r carries the SCIM token a login holds, and
-// which login: a request with no token, or one longer than scimTokenMax,
-// reads nothing; err is a failure to read the token held, a login holding
-// none being no match.
-func scimMatch(db scimStore, r *http.Request) (providerID string, match bool, err error) {
+// scimMatch reports whether r carries the SCIM token a login holds, which
+// login, and the token's hash: a request with no token, or one longer than
+// scimTokenMax, reads nothing; err is a failure to read the token held, a
+// login holding none being no match.
+func scimMatch(db scimStore, r *http.Request) (providerID, hash string, match bool, err error) {
 	token, ok := scimPresented(r)
 	if !ok || len(token) > scimTokenMax {
-		return "", false, nil
+		return "", "", false, nil
 	}
-	providerID, hash, err := db.SCIMTokenHolder()
+	providerID, held, err := db.SCIMTokenHolder()
 	if errors.Is(err, metadb.ErrNoSCIMToken) {
-		return "", false, nil
+		return "", "", false, nil
 	}
 	if err != nil {
-		return "", false, err
+		return "", "", false, err
 	}
-	if subtle.ConstantTimeCompare([]byte(scimTokenHash(token)), []byte(hash)) != 1 {
-		return "", false, nil
+	if subtle.ConstantTimeCompare([]byte(scimTokenHash(token)), []byte(held)) != 1 {
+		return "", "", false, nil
 	}
-	return providerID, true, nil
+	return providerID, held, true, nil
+}
+
+// scimHeldKey is the context key of the token hash scimAuth admitted a
+// request under.
+type scimHeldKey struct{}
+
+// scimHeld is the hash of the token scimAuth admitted r under, "" for a
+// request it did not admit.
+func scimHeld(r *http.Request) string {
+	hash, _ := r.Context().Value(scimHeldKey{}).(string)
+	return hash
 }
 
 // scimBase is the address of the SCIM endpoint as a client reaches it:
