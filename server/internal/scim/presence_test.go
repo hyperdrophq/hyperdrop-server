@@ -28,8 +28,10 @@ func TestABodyMarksWhatItCarried(t *testing.T) {
 		t.Fatalf("null, empty and a dropped name part: sent = %b, want %b", u.Sent, want)
 	}
 
-	_, err = DecodeUser([]byte(`{"userName":"a","externalId":5}`))
-	wantError(t, err, 400, "invalidValue")
+	u, err = DecodeUser([]byte(`{"userName":"a","externalId":5}`))
+	if err != nil || u.Sent != AttrUserName || u.BadExternalID == nil {
+		t.Fatalf("an externalId of the wrong type: %+v, %v; want it held back", u, err)
+	}
 
 	g, err := DecodeGroup([]byte(`{"displayName":"Sales"}`))
 	if err != nil || g.Sent != AttrDisplayName {

@@ -119,11 +119,11 @@ func scimUserOf(u metadb.SCIMUser) scim.User {
 }
 
 // scimUserInputOf is what the decoded user u says, with what it carried
-// marked sent.
+// marked sent and the refusal of a bad externalId it held back.
 func scimUserInputOf(u scim.User) metadb.SCIMUserInput {
 	return metadb.SCIMUserInput{UserName: u.UserName, ExternalID: u.ExternalID, DisplayName: u.DisplayName,
 		GivenName: u.GivenName, FamilyName: u.FamilyName, Formatted: u.Formatted, Email: u.Email,
-		EmailType: u.EmailType, Active: u.Active, Sent: u.Sent}
+		EmailType: u.EmailType, Active: u.Active, Sent: u.Sent, BadExternalID: u.BadExternalID}
 }
 
 // scimUserFromInput is an update's current values as a scim.User, nothing

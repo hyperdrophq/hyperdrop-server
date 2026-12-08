@@ -46,14 +46,16 @@ func DecodePatch(body []byte) ([]Op, error) {
 // replace whose value is an object applies each of its keys, dotted keys
 // included. Any other path is skipped.
 //
-// A bad value of active, userName, externalId or displayName refuses the
-// whole patch, except a displayName that shows nothing, which is dropped
-// (dropBlankName), and so does removing active or userName; on a refusal u is
-// unchanged. A bad value of a name part or the email is dropped, leaving the
-// attribute as it was, and the rest of the patch still applies, so a disable
-// is never lost to a malformed name sent beside it. u.Sent gains every
-// attribute the patch set or cleared (a remove marks its attribute sent
-// empty); a dropped value marks nothing.
+// A bad value of active, userName or displayName refuses the whole patch,
+// except a displayName that shows nothing, which is dropped (dropBlankName),
+// and so does removing active or userName; on a refusal u is unchanged. A
+// bad externalId sent by any operation is held back: u keeps the externalId
+// it had and carries the refusal as BadExternalID (holdBadExternalID). A bad
+// value of a name part or the email is dropped, leaving the attribute as it
+// was, and the rest of the patch still applies, so a disable is never lost
+// to a malformed name sent beside it. u.Sent gains every attribute the
+// patch set or cleared (a remove marks its attribute sent empty); a dropped
+// or held value marks nothing.
 func ApplyUserPatch(u *User, ops []Op) error {
 	next := *u
 	for _, op := range ops {
@@ -64,6 +66,7 @@ func ApplyUserPatch(u *User, ops []Op) error {
 		}
 	}
 	dropBlankName(*u, &next)
+	holdBadExternalID(*u, &next)
 	if e := checkUser(&next); e != nil {
 		return e
 	}
@@ -156,7 +159,9 @@ func setUserAttr(u *User, op, path string, value json.RawMessage) *Error {
 	case equalFold(p.attr, "displayName") && p.sub == "":
 		return setChecked(&u.DisplayName, &u.Sent, AttrDisplayName, "displayName", op, value)
 	case equalFold(p.attr, "externalId") && p.sub == "":
-		return setChecked(&u.ExternalID, &u.Sent, AttrExternalID, "externalId", op, value)
+		if e := setChecked(&u.ExternalID, &u.Sent, AttrExternalID, "externalId", op, value); e != nil {
+			u.BadExternalID = e
+		}
 	case equalFold(p.attr, "name"):
 		setName(u, op, p.sub, value)
 	case equalFold(p.attr, "emails") && p.sub == "":

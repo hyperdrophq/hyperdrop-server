@@ -113,17 +113,28 @@ func TestDecodeUser(t *testing.T) {
 		for _, body := range []string{
 			`{"userName":"a","displayName":"` + long + `"}`,
 			`{"userName":"` + long + `"}`,
-			`{"userName":"a","externalId":"` + long + `"}`,
 			`{"userName":"a\n"}`,
 			`{"userName":"a","displayName":"a\u0000b"}`,
 			`{"userName":"a","displayName":"a\u0085"}`,
 			`{"userName":"a\u202eb"}`,
 			`{"userName":"a","displayName":"evil\u202etxt.exe"}`,
 			`{"userName":"a","displayName":"a\u200bb"}`,
-			`{"userName":"a","externalId":"e\ufeff"}`,
 		} {
 			_, err := DecodeUser([]byte(body))
 			wantError(t, err, 400, "invalidValue")
+		}
+		for _, body := range []string{
+			`{"userName":"a","externalId":"` + long + `"}`,
+			`{"userName":"a","externalId":"e\ufeff"}`,
+			`{"userName":"a","externalId":"a\tb"}`,
+			`{"userName":"a","externalId":[]}`,
+			`{"userName":"a","externalId":5}`,
+		} {
+			u, err := DecodeUser([]byte(body))
+			if err != nil || u.ExternalID != "" || u.Sent.Has(AttrExternalID) || u.UserName != "a" || u.BadExternalID == nil {
+				t.Fatalf("%s: %+v, %v; want the externalId held back", body, u, err)
+			}
+			wantError(t, u.BadExternalID, 400, "invalidValue")
 		}
 		u, err := DecodeUser([]byte(`{"userName":"` + strings.Repeat("x", MaxString) + `","emails":[{"value":"` + strings.Repeat("x", MaxEmail) + `"}]}`))
 		if err != nil || len(u.UserName) != MaxString || len(u.Email) != MaxEmail {
@@ -188,7 +199,7 @@ func TestDecodeUser(t *testing.T) {
 	})
 
 	t.Run("a known attribute of the wrong type", func(t *testing.T) {
-		for _, body := range []string{`{"userName":5}`, `{"userName":"a","displayName":5}`, `{"userName":"a","externalId":[]}`, `{"userName":"a","active":"yes"}`} {
+		for _, body := range []string{`{"userName":5}`, `{"userName":"a","displayName":5}`, `{"userName":"a","active":"yes"}`} {
 			_, err := DecodeUser([]byte(body))
 			wantError(t, err, 400, "invalidValue")
 		}

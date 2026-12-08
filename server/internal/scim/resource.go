@@ -49,12 +49,18 @@ const (
 // assigned; a body's own id is never read into it. EmailType is the type
 // Email was sent with ("" when it came with none), set and sent with it
 // (AttrEmail). Sent is the attributes the request carried: a body's as
-// sent, a patch's as it touched them.
+// sent, a patch's as it touched them. BadExternalID is the refusal an
+// externalId the request sent earns when it is not a string, is longer than
+// MaxString or holds a control or format character (holdBadExternalID);
+// ExternalID and Sent then hold the value as it was, as if the request never
+// named it. Whether it refuses the request is the caller's to decide: the
+// externalId must be good only where it is what a person is matched by.
 type User struct {
 	ID, ExternalID, UserName, DisplayName, GivenName, FamilyName, Formatted, Email string
 	EmailType                                                                      string
 	Active                                                                         *bool // nil: not sent
 	Sent                                                                           Attrs
+	BadExternalID                                                                  *Error
 }
 
 // Group is what this server keeps of a SCIM group. Members are the SCIM ids
@@ -89,8 +95,8 @@ const (
 func (s Attrs) Has(a Attrs) bool { return s&a == a }
 
 // Merge sets on u each attribute next carried (next.Sent) to next's value
-// and leaves every other as it is; u.Sent gains next.Sent. ID is never
-// copied.
+// and leaves every other as it is; u.Sent gains next.Sent, and u takes
+// next's BadExternalID when it has one. ID is never copied.
 func (u *User) Merge(next User) {
 	for _, f := range []struct {
 		a        Attrs
@@ -110,6 +116,9 @@ func (u *User) Merge(next User) {
 		u.Active = &active
 	}
 	u.Sent |= next.Sent
+	if next.BadExternalID != nil {
+		u.BadExternalID = next.BadExternalID
+	}
 }
 
 // Merge sets on g each attribute next carried (next.Sent) to next's value
@@ -216,12 +225,12 @@ func checkString(field, s string, max int) *Error {
 }
 
 // checkUser refuses a user missing its userName, whose userName has no
-// visible character (invisible), or whose userName, externalId or
-// displayName is out of bounds. With active, these are the only attributes
-// a request is refused for: tolerant means ignored, not refused, so a bad
-// value of any other kept attribute is dropped where it is read, and a
-// displayName that shows nothing is dropped before this check
-// (dropBlankName).
+// visible character (invisible), or whose userName or displayName is out of
+// bounds. With active, these are the only attributes a request is refused
+// for here: tolerant means ignored, not refused, so a bad value of any other
+// kept attribute is dropped where it is read, a displayName that shows
+// nothing is dropped before this check (dropBlankName), and a bad externalId
+// is held back for the caller (holdBadExternalID).
 func checkUser(u *User) *Error {
 	if isBlank(u.UserName) {
 		return invalidValue("userName is required")
@@ -234,7 +243,6 @@ func checkUser(u *User) *Error {
 		max         int
 	}{
 		{"userName", u.UserName, MaxString},
-		{"externalId", u.ExternalID, MaxString},
 		{"displayName", u.DisplayName, MaxString},
 	} {
 		if e := checkString(f.name, f.value, f.max); e != nil {
@@ -254,6 +262,22 @@ func dropBlankName(was User, next *User) {
 	}
 	next.DisplayName = was.DisplayName
 	next.Sent = next.Sent&^AttrDisplayName | was.Sent&AttrDisplayName
+}
+
+// holdBadExternalID holds back next's externalId when a request sent a bad
+// one: when next already carries BadExternalID, or its externalId fails
+// checkString within MaxString (that refusal then becomes BadExternalID),
+// next keeps was's externalId and whether it was sent, as if the request
+// never named it.
+func holdBadExternalID(was User, next *User) {
+	if next.BadExternalID == nil {
+		next.BadExternalID = checkString("externalId", next.ExternalID, MaxString)
+	}
+	if next.BadExternalID == nil {
+		return
+	}
+	next.ExternalID = was.ExternalID
+	next.Sent = next.Sent&^AttrExternalID | was.Sent&AttrExternalID
 }
 
 // checkGroup refuses a group missing its displayName, whose displayName has

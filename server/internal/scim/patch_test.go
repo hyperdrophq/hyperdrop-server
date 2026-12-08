@@ -166,7 +166,6 @@ func TestPatchShapes(t *testing.T) {
 			`{"op":"replace","path":"displayName","value":"` + strings.Repeat("x", MaxString+1) + `"}`,
 			`{"op":"replace","path":"displayName","value":"a\u202eb"}`,
 			`{"op":"replace","path":"userName","value":"a\u2066b"}`,
-			`{"op":"replace","path":"externalId","value":"a\tb"}`,
 			`{"op":"replace","path":"active","value":"yes"}`,
 			`{"op":"replace","path":"active","value":null}`,
 			`{"op":"replace","value":"not an object"}`,
@@ -188,6 +187,21 @@ func TestPatchShapes(t *testing.T) {
 			t.Fatal("accepted")
 		}
 		sameUser(t, u, baseUser())
+	})
+
+	t.Run("a bad externalId is held back and the rest applies", func(t *testing.T) {
+		for _, op := range []string{
+			`{"op":"replace","path":"externalId","value":"a\tb"}`,
+			`{"op":"replace","path":"externalId","value":5}`,
+			`{"op":"replace","path":"externalId","value":"` + strings.Repeat("x", MaxString+1) + `"}`,
+			`{"op":"replace","value":{"externalId":"e\ufeff"}}`,
+		} {
+			u, err := patchUser(t, baseUser(), patchOf(op+`,{"op":"replace","path":"active","value":false}`))
+			if err != nil || u.ExternalID != "e-ann" || u.Sent.Has(AttrExternalID) || u.Active == nil || *u.Active || u.BadExternalID == nil {
+				t.Fatalf("%s: %+v, %v; want the externalId held back and the disable applied", op, u, err)
+			}
+			wantError(t, u.BadExternalID, 400, "invalidValue")
+		}
 	})
 }
 

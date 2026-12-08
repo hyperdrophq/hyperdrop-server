@@ -702,7 +702,8 @@ schema and `PATCH` path, reads no `password`, and checks only `active`, the pers
 `userName` and `displayName` (`400 invalidValue`; a `userName`, or a group's `displayName`, made
 only of white space, control or format characters and the fillers that render empty, U+115F,
 U+1160, U+3164, U+FFA0 and U+2800, is refused too, while a person's `displayName` like that is
-dropped as if not sent, so the rest of the request applies). An absent `active` never changes it; a
+dropped as if not sent, so the rest of the request applies; an `externalId` that fails the check
+on a login whose id attribute is `userName` is dropped as if not sent too, its stored value kept). An absent `active` never changes it; a
 create without one is active. A `DELETE` of a person forgets the row and its group memberships; the
 account and its tie to the person's id stay, so the person pushed again is let in under that
 account.

@@ -790,3 +790,47 @@ func TestAWriteNamingNoTokenIsRefused(t *testing.T) {
 		t.Fatalf("a delete naming no token = %v", err)
 	}
 }
+
+// A bad externalId held back from a push (BadExternalID) refuses the write,
+// writing nothing, only where the externalId is what the login matches people
+// by; a login matching by the userName writes the rest of the push and keeps
+// the stored externalId.
+func TestABadExternalIDRefusesOnlyWhereItIsTheMatch(t *testing.T) {
+	t.Parallel()
+	bad := &scim.Error{Status: 400, Type: "invalidValue", Detail: "externalId holds a control or format character"}
+	for _, match := range []string{SCIMMatchExternalID, SCIMMatchUserName} {
+		db := openTest(t)
+		p := scimFixture(t, db)
+		execRaw(t, db, `UPDATE login_providers SET settings = json_object('scimMatch', ?) WHERE id = ?`, match, p.ID)
+		refuses := match == SCIMMatchExternalID
+
+		_, _, err := db.SCIMCreateUser(p.ID, SCIMUserInput{UserName: "kim@acme.example", BadExternalID: bad}, scimNow, AnySCIMToken)
+		var se *scim.Error
+		if refuses != errors.As(err, &se) || (!refuses && err != nil) {
+			t.Fatalf("%s: a create with a bad externalId = %v", match, err)
+		}
+		if _, total, _ := db.SCIMUsers(p.ID, SCIMFilter{}, 1, 10); total != map[bool]int{true: 0, false: 1}[refuses] {
+			t.Fatalf("%s: after the create the login holds %d people", match, total)
+		}
+
+		ann := mustSCIMUser(t, db, p.ID, SCIMUserInput{UserName: "ann@acme.example", ExternalID: "oid-ann"}, scimNow)
+		got, _, err := db.SCIMUpdateUser(p.ID, ann.ID, func(in *SCIMUserInput) error {
+			in.DisplayName, in.Active, in.Sent = "Ann", scimFalse(), scim.AttrDisplayName|scim.AttrActive
+			in.BadExternalID = bad
+			return nil
+		}, scimNow, AnySCIMToken)
+		if refuses != errors.As(err, &se) || (!refuses && err != nil) {
+			t.Fatalf("%s: an update with a bad externalId = %v", match, err)
+		}
+		stored, err := db.SCIMUser(p.ID, ann.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if refuses && (stored.DisplayName != "" || !stored.Active) {
+			t.Fatalf("%s: the refused update wrote %+v", match, stored)
+		}
+		if !refuses && (got.DisplayName != "Ann" || got.Active || got.ExternalID != "oid-ann") {
+			t.Fatalf("%s: the update = %+v; want the rest written and the externalId kept", match, got)
+		}
+	}
+}

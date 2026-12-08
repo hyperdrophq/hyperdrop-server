@@ -103,11 +103,16 @@ var (
 // and Active nil as true. An update writes only the attributes in Sent, the
 // ones the request carried (scim.User's Sent); every other keeps its stored
 // value. EmailType is the type Email was pushed with, written with it.
+// BadExternalID is the refusal of a bad externalId the push sent and the
+// decoding held back (scim.User's BadExternalID): a login matching by the
+// externalId refuses the write with it, and one matching by the userName
+// writes the rest, its externalId as stored (scimLogin.badExternalID).
 type SCIMUserInput struct {
 	UserName, ExternalID, DisplayName, GivenName, FamilyName, Formatted, Email string
 	EmailType                                                                  string
 	Active                                                                     *bool
 	Sent                                                                       scim.Attrs
+	BadExternalID                                                              *scim.Error
 }
 
 // SCIMUser is a stored SCIM user. Subject is its match value once set ("" =
@@ -270,6 +275,15 @@ func loadSCIMLoginHeld(tx *sql.Tx, providerID string, held SCIMHeld) (scimLogin,
 		return scimLogin{}, ErrNoSCIMToken
 	}
 	return l, nil
+}
+
+// badExternalID is the refusal of the write of in: the bad externalId it
+// sent when the login matches by the externalId, nil otherwise.
+func (l scimLogin) badExternalID(in SCIMUserInput) error {
+	if in.BadExternalID == nil || l.match != SCIMMatchExternalID {
+		return nil
+	}
+	return in.BadExternalID
 }
 
 // matchValue is the value of the match attribute among u's.
@@ -534,8 +548,10 @@ func settleSCIMUser(l scimLogin, prev *SCIMUser, in SCIMUserInput, now time.Time
 // its person in the same write (scimUserEffectTx: the account bound to the
 // subject, or one made for it); while it is not, a person activating would
 // make an account for can take back the match step (scimOwesMatchTx). A
-// userName (in any case) or externalId another user of the login holds is
-// ErrSCIMUniqueness, a login already holding its most users ErrSCIMFull, an
+// bad externalId held back from the push (in.BadExternalID) is refused with
+// its *scim.Error when the login matches by the externalId and left out
+// otherwise (scimLogin.badExternalID). A userName (in any case) or
+// externalId another user of the login holds is ErrSCIMUniqueness, a login already holding its most users ErrSCIMFull, an
 // unknown login ErrNoSuchProvider, and a login no longer holding the token
 // held names (the one the request carried) ErrNoSCIMToken
 // (loadSCIMLoginHeld); a refusal writes nothing.
@@ -546,6 +562,9 @@ func (db *DB) SCIMCreateUser(providerID string, in SCIMUserInput, now time.Time,
 	err = db.write(func(tx *sql.Tx) error {
 		login, err := loadSCIMLoginHeld(tx, providerID, held)
 		if err != nil {
+			return err
+		}
+		if err := login.badExternalID(in); err != nil {
 			return err
 		}
 		if err := scimUserTaken(tx, login, providerID, "", in); err != nil {
@@ -634,6 +653,9 @@ func (db *DB) SCIMUpdateUser(providerID, id string, change func(*SCIMUserInput) 
 		}
 		in := prev.input()
 		if err := change(&in); err != nil {
+			return err
+		}
+		if err := login.badExternalID(in); err != nil {
 			return err
 		}
 		in = sentOnto(prev, in)

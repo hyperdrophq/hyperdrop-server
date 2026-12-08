@@ -295,6 +295,61 @@ func (x *scimFix) create(t *testing.T, userName, externalID string) string {
 	return id
 }
 
+// matchBy sets the attribute the fixture's login matches people by, as
+// adopting details carrying it does.
+func (x *scimFix) matchBy(t *testing.T, match string) {
+	t.Helper()
+	if err := x.db.SavePendingCredentials(x.id, metadb.PendingCredentials{ClientID: "client", ClientSecret: "secret",
+		Issuer: "https://login.example.com/tenant/v2.0", Label: providerLabel, Settings: metadb.ProviderSettings{SCIMMatch: match},
+		Tenants: []metadb.LoginTenant{{ID: "tenant", Label: providerLabel}}}); err != nil {
+		t.Fatal(err)
+	}
+	pc, err := x.db.PendingCredentials(x.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := x.db.AdoptPendingCredentials(x.id, metadb.Adoption{Proven: pc}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A bad externalId (a control character, the wrong type, past its bound)
+// refuses a create, PUT or PATCH where the externalId is what the login
+// matches people by; where it matches them by the userName the externalId
+// is dropped as if not sent, the stored one kept, and the rest of the
+// request applies.
+func TestABadExternalIDIsRefusedOnlyWhereItIsTheMatch(t *testing.T) {
+	t.Parallel()
+	badCreate := `{"schemas":["` + scim.SchemaUser + `"],"userName":"kim@example.com","externalId":"k\u0009m"}`
+	badPut := `{"schemas":["` + scim.SchemaUser + `"],"userName":"Ann@Example.com","externalId":5,"displayName":"Ann Put"}`
+	badPatch := patchBody("replace", "", map[string]any{"externalId": strings.Repeat("x", scim.MaxString+1), "displayName": "Ann Patch"})
+	for _, match := range []string{metadb.SCIMMatchExternalID, metadb.SCIMMatchUserName} {
+		x := newSCIMFix(t)
+		x.matchBy(t, match)
+		id := x.create(t, "Ann@Example.com", "s-ann")
+		if match == metadb.SCIMMatchExternalID {
+			wantSCIMError(t, match+" create", x.req(t, "POST", "/scim/v2/Users", badCreate), 400, "invalidValue")
+			wantSCIMError(t, match+" put", x.req(t, "PUT", "/scim/v2/Users/"+id, badPut), 400, "invalidValue")
+			wantSCIMError(t, match+" patch", x.req(t, "PATCH", "/scim/v2/Users/"+id, badPatch), 400, "invalidValue")
+			if got := wantSCIM(t, "get", x.req(t, "GET", "/scim/v2/Users/"+id, ""), 200); got["displayName"] != nil {
+				t.Fatalf("%s: a refused write changed %v", match, got)
+			}
+			continue
+		}
+		if got := wantSCIM(t, match+" create", x.req(t, "POST", "/scim/v2/Users", badCreate), 201); got["externalId"] != nil {
+			t.Fatalf("%s: the create kept the bad externalId: %v", match, got)
+		}
+		if got := wantSCIM(t, match+" put", x.req(t, "PUT", "/scim/v2/Users/"+id, badPut), 200); got["displayName"] != "Ann Put" ||
+			got["externalId"] != "s-ann" {
+			t.Fatalf("%s: the put = %v", match, got)
+		}
+		if got := wantSCIM(t, match+" patch", x.req(t, "PATCH", "/scim/v2/Users/"+id, badPatch), 200); got["displayName"] != "Ann Patch" ||
+			got["externalId"] != "s-ann" {
+			t.Fatalf("%s: the patch = %v", match, got)
+		}
+	}
+}
+
 func TestUsersRoutes(t *testing.T) {
 	t.Parallel()
 	x := newSCIMFix(t)

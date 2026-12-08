@@ -103,9 +103,11 @@ func readSent(dst *string, sent *Attrs, a Attrs, field string, raw json.RawMessa
 }
 
 // DecodeUser reads a user from a POST or PUT body, already bounded by the
-// caller to MaxBody. A bad userName, externalId, displayName or active is
-// refused with an *Error; a bad name part or email is dropped, read as "" and
-// not marked sent. Sent holds every attribute the body carried.
+// caller to MaxBody. A bad userName, displayName or active is refused with
+// an *Error; a bad externalId is held back as BadExternalID, read as "" and
+// not marked sent (holdBadExternalID); a bad name part or email is dropped,
+// read as "" and not marked sent. Sent holds every other attribute the body
+// carried.
 func DecodeUser(body []byte) (User, error) {
 	var b userBody
 	if e := decodeObject(body, &b); e != nil {
@@ -119,13 +121,13 @@ func DecodeUser(body []byte) (User, error) {
 		raw   json.RawMessage
 	}{
 		{&u.UserName, AttrUserName, "userName", b.UserName},
-		{&u.ExternalID, AttrExternalID, "externalId", b.ExternalID},
 		{&u.DisplayName, AttrDisplayName, "displayName", b.DisplayName},
 	} {
 		if e := readSent(f.dst, &u.Sent, f.a, f.field, f.raw); e != nil {
 			return User{}, e
 		}
 	}
+	u.BadExternalID = readSent(&u.ExternalID, &u.Sent, AttrExternalID, "externalId", b.ExternalID)
 	setName(&u, "replace", "", b.Name)
 	if len(b.Emails) > 0 {
 		setEmails(&u, "replace", b.Emails)
@@ -139,6 +141,7 @@ func DecodeUser(body []byte) (User, error) {
 		u.Sent |= AttrActive
 	}
 	dropBlankName(User{}, &u)
+	holdBadExternalID(User{}, &u)
 	if e := checkUser(&u); e != nil {
 		return User{}, e
 	}
