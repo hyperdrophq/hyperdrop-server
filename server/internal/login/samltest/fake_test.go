@@ -816,3 +816,57 @@ func TestNoAudience(t *testing.T) {
 		}
 	}
 }
+
+// KeyInfo("none") signs without a KeyInfo and KeyInfo("keyname") with a
+// KeyInfo naming the key by a KeyName alone; in either, every signature the
+// answer carries, in every signing mode, still verifies under the metadata's
+// certificate (the KeyInfo is outside what is signed), and KeyInfo
+// ("certificate") puts the signing certificate back.
+func TestKeyInfoShapes(t *testing.T) {
+	f := samltest.New(t)
+	sso := ssoOf(t, f)
+	idp, err := saml.ParseMetadata(f.Metadata())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, shape := range []string{"none", "keyname", "certificate"} {
+		f.KeyInfo(shape)
+		for _, sign := range []string{"assertion", "response", "both"} {
+			f.Sign(sign)
+			doc := decode(t, f.Answer(t, authnRequest(t, sso, "_n", "rs", "", "")))
+			signed := signedElements(t, doc)
+			want := 1
+			if sign == "both" {
+				want = 2
+			}
+			if len(signed) != want {
+				t.Fatalf("KeyInfo(%q) Sign(%q): %d signed elements, want %d", shape, sign, len(signed), want)
+			}
+			for _, el := range signed {
+				sig := directChild(el, nsDSig, "Signature")
+				info := directChild(sig, nsDSig, "KeyInfo")
+				switch shape {
+				case "none":
+					if info != nil {
+						t.Fatalf("KeyInfo(none) Sign(%q): the %s signature carries a KeyInfo", sign, el.Tag)
+					}
+				case "keyname":
+					if info == nil || directChild(info, nsDSig, "KeyName") == nil || directChild(info, nsDSig, "X509Data") != nil {
+						t.Fatalf("KeyInfo(keyname) Sign(%q): the %s signature's KeyInfo is not a KeyName alone", sign, el.Tag)
+					}
+				case "certificate":
+					if info == nil || directChild(info, nsDSig, "X509Data") == nil {
+						t.Fatalf("KeyInfo(certificate) Sign(%q): the %s signature carries no certificate", sign, el.Tag)
+					}
+				}
+				bare := el.Copy()
+				if info != nil {
+					directChild(bare, nsDSig, "Signature").RemoveChild(directChild(directChild(bare, nsDSig, "Signature"), nsDSig, "KeyInfo"))
+				}
+				if _, err := trusting(t, idp.Certificates...).Validate(bare); err != nil {
+					t.Errorf("KeyInfo(%q) Sign(%q): the %s signature under the metadata's certificate: %v", shape, sign, el.Tag, err)
+				}
+			}
+		}
+	}
+}

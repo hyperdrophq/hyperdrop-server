@@ -60,6 +60,49 @@ func TestTampered(t *testing.T) {
 	}
 }
 
+// With two certificates listed, an answer is verified again under each one
+// alone when the pair refuses it; every pass is the whole verification, so an
+// answer refused for anything but which certificate signed it is refused by
+// every pass, whether its signatures carry their certificate or not.
+func TestTheRetryRefusesWhatTheStoreRefuses(t *testing.T) {
+	f := samltest.New(t)
+	f.RotateKeys(true)
+	p := newProvider(t, f, nil)
+	if len(p.certs) != 2 {
+		t.Fatalf("%d certificates listed", len(p.certs))
+	}
+	for _, shape := range []string{"certificate", "none"} {
+		f.KeyInfo(shape)
+		for _, mode := range []string{"assertion", "response", "both"} {
+			for _, tamper := range []string{"signature", "otherkey", "issuer", "audience", "no-audience", "recipient",
+				"destination", "inresponseto", "no-inresponseto", "notbefore", "expired", "two-assertions", "transient", "empty-nameid"} {
+				f.Sign(mode)
+				f.Tamper(tamper)
+				s := newStart()
+				form := answer(t, p, f, s)
+				idn, res := finish(p, s, form)
+				refused(t, shape+"/"+mode+"/"+tamper, idn, res)
+				idn, res = p.check(s, decoded(t, form))
+				refused(t, shape+"/"+mode+"/"+tamper+" past the pre-scan", idn, res)
+			}
+		}
+		f.Sign("none")
+		idn, res := signIn(t, p, f, newStart())
+		refused(t, shape+"/unsigned", idn, res)
+		for _, shape2 := range []string{"XSW1", "XSW2", "XSW3", "XSW4", "XSW5", "XSW6", "XSW7", "XSW8"} {
+			mode := "assertion"
+			if shape2 == "XSW1" || shape2 == "XSW2" {
+				mode = "response"
+			}
+			f.Sign(mode)
+			s := newStart()
+			evil := f.Wrap(t, answer(t, p, f, s), shape2)
+			idn, res := p.check(s, decoded(t, evil))
+			refused(t, shape+"/"+shape2+" past the pre-scan", idn, res)
+		}
+	}
+}
+
 // The response's Destination is required even where the library would let
 // its absence pass.
 func TestADestinationIsRequired(t *testing.T) {

@@ -153,12 +153,14 @@ func (p *Provider) Finish(_ context.Context, s login.Start, callback url.Values)
 	if len(answers) != 1 {
 		return login.Identity{}, login.ResultBadProof
 	}
+	// ResponseMax is a multiple of 3, so an encoding no longer than its
+	// EncodedLen decodes to at most ResponseMax bytes.
 	enc := spaceless(answers[0])
 	if enc == "" || len(enc) > base64.StdEncoding.EncodedLen(ResponseMax) {
 		return login.Identity{}, login.ResultBadProof
 	}
 	doc, err := base64.StdEncoding.DecodeString(enc)
-	if err != nil || len(doc) > ResponseMax {
+	if err != nil {
 		return login.Identity{}, login.ResultBadProof
 	}
 	if err := prescan(doc); err != nil {
@@ -168,11 +170,20 @@ func (p *Provider) Finish(_ context.Context, s login.Start, callback url.Values)
 }
 
 // check judges an answer prescan took. gosaml2 verifies it against the
-// provider's certificates valid now (any one of them) and checks its issuer,
-// version, success status, the ACS as Destination when present and as the
-// bearer confirmation's Recipient, and the confirmation's NotOnOrAfter; it
-// answers only elements a verified signature covers, apart from the
-// Response's own attributes and Status when only the assertion is signed.
+// provider's certificates valid now and checks its issuer, version, success
+// status, the ACS as Destination when present and as the bearer
+// confirmation's Recipient, and the confirmation's NotOnOrAfter; it answers
+// only elements a verified signature covers, apart from the Response's own
+// attributes, Issuer and Status when only the assertion is signed.
+//
+// A signature verifies under a listed certificate when its KeyInfo carries
+// that certificate, or when it has no KeyInfo at all. The library tries a
+// signature without KeyInfo only against a store of one certificate, so when
+// the certificates together refuse an answer and more than one is valid, the
+// whole verification runs again with each alone and the first pass that
+// takes the answer is the one every later check reads. A KeyInfo naming its
+// key some other way (a KeyName or KeyValue, no X509Certificate) is refused.
+//
 // On that answer check requires exactly one assertion, the Response's
 // Destination present and the ACS, its InResponseTo, when present, and the
 // confirmation's, always, s's request id, the time conditions (each with
@@ -180,10 +191,12 @@ func (p *Provider) Finish(_ context.Context, s login.Start, callback url.Values)
 // empty, transient, longer than SubjectMax bytes, or holding a control
 // character or invalid UTF-8, read exactly as signed.
 //
-// The library judges by a clock Skew behind now, so its own checks without
-// skew (the confirmation's NotOnOrAfter, and a certificate's validity)
-// refuse nothing these checks with Skew admit; a certificate past its
-// NotAfter at now is not handed to it.
+// The library judges by a clock Skew behind now, so its own check of the
+// confirmation's NotOnOrAfter, which allows no skew, refuses nothing the
+// check with Skew here admits. Its check of a certificate's dates
+// refuses a certificate in the first Skew after its NotBefore; a certificate
+// past its NotAfter at now is not handed to it, so one is taken until its
+// NotAfter exactly.
 func (p *Provider) check(s login.Start, doc []byte) (login.Identity, login.Result) {
 	entityID, acs, err := SPAddresses(s.RedirectURL)
 	if err != nil || s.Nonce == "" {
@@ -200,17 +213,30 @@ func (p *Provider) check(s login.Start, doc []byte) (login.Identity, login.Resul
 	if len(valid) == 0 {
 		return login.Identity{}, login.ResultBadProof
 	}
-	sp := &saml2.SAMLServiceProvider{
-		IdentityProviderIssuer:      p.cfg.IdP.EntityID,
-		ServiceProviderIssuer:       entityID,
-		AudienceURI:                 entityID,
-		AssertionConsumerServiceURL: acs,
-		IDPCertificateStore:         &dsig.MemoryX509CertificateStore{Roots: valid},
-		Clock:                       dsig.NewFakeClockAt(now.Add(-Skew)),
-		MaximumDecompressedBodySize: maxInflated,
-		MaximumXMLTokens:            maxXMLTokens,
+	trusting := func(roots []*x509.Certificate) *saml2.SAMLServiceProvider {
+		return &saml2.SAMLServiceProvider{
+			IdentityProviderIssuer:      p.cfg.IdP.EntityID,
+			ServiceProviderIssuer:       entityID,
+			AudienceURI:                 entityID,
+			AssertionConsumerServiceURL: acs,
+			IDPCertificateStore:         &dsig.MemoryX509CertificateStore{Roots: roots},
+			Clock:                       dsig.NewFakeClockAt(now.Add(-Skew)),
+			MaximumDecompressedBodySize: maxInflated,
+			MaximumXMLTokens:            maxXMLTokens,
+		}
 	}
-	resp, err := sp.ValidateEncodedResponse(base64.StdEncoding.EncodeToString(doc))
+	encoded := base64.StdEncoding.EncodeToString(doc)
+	sp := trusting(valid)
+	resp, err := sp.ValidateEncodedResponse(encoded)
+	if err != nil && len(valid) > 1 {
+		for _, c := range valid {
+			one := trusting([]*x509.Certificate{c})
+			if r, e := one.ValidateEncodedResponse(encoded); e == nil {
+				sp, resp, err = one, r, nil
+				break
+			}
+		}
+	}
 	if err != nil {
 		if deniedFor(doc, rid) {
 			return login.Identity{}, login.ResultDenied
@@ -264,9 +290,10 @@ func inTime(a *types.Assertion, now time.Time) bool {
 
 // admit answers the person a verified assertion proves: the login's required
 // attribute value, when it names one, must be among the attribute's values,
-// else ResultOtherTenant. Email and name are the first non-empty value of the
-// named attribute or the defaults, spaces around it dropped; the name falls
-// back to the NameID.
+// else ResultOtherTenant. Email and name are the first value of the named
+// attribute or the defaults, spaces around it dropped, that is not empty, not
+// longer than SubjectMax bytes and holds no control character or invalid
+// UTF-8; the name falls back to the NameID.
 func (p *Provider) admit(a *types.Assertion, subject string) (login.Identity, login.Result) {
 	if p.cfg.RequiredAttribute != "" {
 		found := false
@@ -303,12 +330,14 @@ func values(a *types.Assertion, name string) []string {
 	return out
 }
 
-// first answers the first value, spaces around it dropped, that is not empty
-// among the attributes names, in order.
+// first answers the first value among the attributes names, in order, with
+// spaces around it dropped, that is not empty, not longer than SubjectMax
+// bytes and holds no control character or invalid UTF-8.
 func first(a *types.Assertion, names []string) string {
 	for _, name := range names {
 		for _, v := range values(a, name) {
-			if v = strings.TrimSpace(v); v != "" {
+			v = strings.TrimSpace(v)
+			if v != "" && len(v) <= SubjectMax && utf8.ValidString(v) && strings.IndexFunc(v, unicode.IsControl) < 0 {
 				return v
 			}
 		}

@@ -95,7 +95,7 @@ type (
 
 // unqualified answers the value of the attribute called local in no
 // namespace, "" when there is none. An attribute of the same local name in a
-// namespace is never read: scan refuses an element that carries both.
+// namespace is never read.
 func unqualified(attrs []xml.Attr, local string) string {
 	for _, a := range attrs {
 		if a.Name.Space == "" && a.Name.Local == local {
@@ -130,7 +130,7 @@ func short(s string) string {
 // ParseMetadata reads an identity provider's metadata. Spaces and a UTF-8
 // byte-order mark around the document are ignored; a document over
 // MetadataMaxBody bytes, holding a DOCTYPE or ENTITY declaration, a second
-// root element or text after its root, or an element carrying the entityID,
+// root element or text outside its root, or an element carrying the entityID,
 // Binding or Location attribute twice (in any namespaces) is refused before it
 // is decoded; those three are read only from an attribute in no namespace.
 // The root is an EntityDescriptor, or an EntitiesDescriptor holding exactly
@@ -178,7 +178,7 @@ func ParseMetadata(raw []byte) (IdP, error) {
 
 // scan reads every token of doc, refusing a declaration (<!DOCTYPE, <!ENTITY
 // and the like), a document that is not well-formed, a second root element or
-// text after the root, and an element carrying one of readAttributes twice
+// text outside the root, and an element carrying one of readAttributes twice
 // (by local name, in any namespaces), and answers the root element's name.
 func scan(doc []byte) (xml.Name, error) {
 	d := xml.NewDecoder(bytes.NewReader(doc))
@@ -217,8 +217,8 @@ func scan(doc []byte) (xml.Name, error) {
 		case xml.EndElement:
 			depth--
 		case xml.CharData:
-			if depth == 0 && root.Local != "" && len(bytes.TrimSpace(t)) > 0 {
-				return xml.Name{}, fault("the document holds text after its root element")
+			if depth == 0 && len(bytes.TrimSpace(t)) > 0 {
+				return xml.Name{}, fault("the document holds text outside its root element, so it is not one XML document")
 			}
 		}
 	}

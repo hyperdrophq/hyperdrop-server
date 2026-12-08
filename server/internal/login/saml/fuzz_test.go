@@ -73,7 +73,7 @@ func FuzzFinish(f *testing.F) {
 		if res == login.ResultOK {
 			t.Fatalf("signed in %+v", idn)
 		}
-		if res != login.ResultOtherTenant && idn != (login.Identity{}) {
+		if idn != (login.Identity{}) {
 			t.Fatalf("%v naming %+v", res, idn)
 		}
 		if took := time.Since(start); took > 2*time.Second {

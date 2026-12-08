@@ -121,6 +121,7 @@ type Fake struct {
 	next     Person
 	sign     string
 	sha1     bool
+	keyInfo  string
 	tamper   string
 	down     bool
 	now      func() time.Time
@@ -179,7 +180,7 @@ func build() (*Fake, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Fake{keys: []*signer{s}, sign: "assertion", now: time.Now}, nil
+	return &Fake{keys: []*signer{s}, sign: "assertion", keyInfo: "certificate", now: time.Now}, nil
 }
 
 // newSigner makes an RSA-2048 key and a self-signed certificate for it, valid
@@ -278,6 +279,21 @@ func (f *Fake) SHA1(on bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.sha1 = on
+}
+
+// KeyInfo sets what each signature's KeyInfo carries from now on:
+// "certificate" (the default) the signing certificate, "none" no KeyInfo at
+// all, "keyname" a KeyName alone, with no certificate. The KeyInfo is outside
+// what is signed, so every shape verifies under the signing certificate.
+func (f *Fake) KeyInfo(shape string) {
+	switch shape {
+	case "certificate", "none", "keyname":
+	default:
+		panic("samltest: no KeyInfo shape " + shape)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.keyInfo = shape
 }
 
 // tampers are the ways Tamper makes the next answer wrong.
@@ -549,6 +565,7 @@ type answer struct {
 	key                   *signer
 	sign                  string
 	sha1                  bool
+	keyInfo               string
 	tamper                string
 	now                   time.Time
 	nameID, format        string
@@ -565,7 +582,7 @@ func (f *Fake) respond(sp, inResponseTo, relayState string) (url.Values, error) 
 	}
 	f.mu.Lock()
 	a := answer{sp: sp, acs: acs, inResponseTo: inResponseTo, issuer: f.EntityID(),
-		key: f.keys[0], sign: f.sign, sha1: f.sha1, tamper: f.tamper, now: f.now()}
+		key: f.keys[0], sign: f.sign, sha1: f.sha1, keyInfo: f.keyInfo, tamper: f.tamper, now: f.now()}
 	f.tamper = ""
 	a.nameID, a.format = "u-1", formatPersistent
 	if f.next.NameID != "" {
@@ -681,7 +698,7 @@ func (a answer) build() ([]byte, error) {
 		n.CreateText(".evil")
 	}
 	if a.sign == "assertion" || a.sign == "both" {
-		if err := a.key.signEl(assertion, a.sha1); err != nil {
+		if err := a.key.signEl(assertion, a.sha1, a.keyInfo); err != nil {
 			return nil, err
 		}
 	}
@@ -689,7 +706,7 @@ func (a answer) build() ([]byte, error) {
 	if a.tamper == "two-assertions" {
 		second := a.assertion(issuer, audience, recipient, irt, EvilNameID, format, times)
 		if a.sign == "assertion" || a.sign == "both" {
-			if err := a.key.signEl(second, a.sha1); err != nil {
+			if err := a.key.signEl(second, a.sha1, a.keyInfo); err != nil {
 				return nil, err
 			}
 		}
@@ -706,7 +723,7 @@ func (a answer) build() ([]byte, error) {
 		resp.AddChild(el)
 	}
 	if a.sign == "response" || a.sign == "both" {
-		if err := a.key.signEl(resp, a.sha1); err != nil {
+		if err := a.key.signEl(resp, a.sha1, a.keyInfo); err != nil {
 			return nil, err
 		}
 	}
@@ -789,8 +806,8 @@ func (a answer) assertion(issuer, audience, recipient, irt, nameID, format strin
 
 // signEl signs el with an enveloped signature over exclusive
 // canonicalization, rsa-sha256 (rsa-sha1 for sha1), placed after el's Issuer
-// as the schema places it.
-func (s *signer) signEl(el *etree.Element, sha1 bool) error {
+// as the schema places it, its KeyInfo shaped as KeyInfo describes.
+func (s *signer) signEl(el *etree.Element, sha1 bool, keyInfo string) error {
 	ctx, err := dsig.NewSigningContext(s.key, [][]byte{s.cert})
 	if err != nil {
 		return err
@@ -804,6 +821,16 @@ func (s *signer) signEl(el *etree.Element, sha1 bool) error {
 	sig, err := ctx.ConstructSignature(el, true)
 	if err != nil {
 		return err
+	}
+	if info := child(sig, nsDSig, "KeyInfo"); info != nil && keyInfo != "certificate" {
+		if keyInfo == "none" {
+			sig.RemoveChild(info)
+		} else {
+			for _, c := range info.ChildElements() {
+				info.RemoveChild(c)
+			}
+			info.CreateElement(sig.Space + ":KeyName").SetText("HyperDrop fake identity provider")
+		}
 	}
 	at := len(el.Child)
 	if issuer := child(el, nsAssertion, "Issuer"); issuer != nil {

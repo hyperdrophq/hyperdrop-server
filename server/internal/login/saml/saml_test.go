@@ -9,6 +9,7 @@ import (
 	"encoding/xml"
 	"io"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -121,8 +122,9 @@ func TestSignIn(t *testing.T) {
 	}
 }
 
-// The request is the fixed document: no attribute or element beyond the
-// four the brief names, every value escaped, the instant the provider's.
+// The request is the fixed document: ID, Version, IssueInstant and
+// Destination and an Issuer, nothing more, every value escaped, the instant
+// the provider's.
 func TestTheRequest(t *testing.T) {
 	f := samltest.New(t)
 	at := time.Date(2026, 12, 8, 9, 30, 15, 500, time.UTC)
@@ -240,27 +242,57 @@ func TestSigningShapes(t *testing.T) {
 }
 
 // Every certificate the metadata lists verifies an answer, so a provider
-// rolling its key over signs in with the old key and the new; a provider that
-// holds only the old certificate refuses the new key.
+// rolling its key over signs in with the old key and the new, whether its
+// signatures carry their certificate or no KeyInfo at all; a provider that
+// holds only the old certificate refuses the new key, and a key the metadata
+// does not list is refused with two listed.
 func TestAnyListedCertificateVerifies(t *testing.T) {
-	f := samltest.New(t)
-	before := newProvider(t, f, nil)
-	sOld := newStart()
-	signedByOld := answer(t, before, f, sOld)
+	for _, shape := range []string{"certificate", "none"} {
+		t.Run("KeyInfo "+shape, func(t *testing.T) {
+			f := samltest.New(t)
+			f.KeyInfo(shape)
+			before := newProvider(t, f, nil)
+			sOld := newStart()
+			signedByOld := answer(t, before, f, sOld)
+			if _, res := signIn(t, before, f, newStart()); res != login.ResultOK {
+				t.Fatalf("one certificate listed: %v", res)
+			}
 
-	f.RotateKeys(true)
-	after := newProvider(t, f, nil)
-	if len(after.certs) != 2 {
-		t.Fatalf("%d certificates after the rollover", len(after.certs))
+			f.RotateKeys(true)
+			after := newProvider(t, f, nil)
+			if len(after.certs) != 2 {
+				t.Fatalf("%d certificates after the rollover", len(after.certs))
+			}
+			if _, res := signIn(t, after, f, newStart()); res != login.ResultOK {
+				t.Fatalf("the new key: %v", res)
+			}
+			if _, res := finish(after, sOld, signedByOld); res != login.ResultOK {
+				t.Fatalf("the old key: %v", res)
+			}
+			if _, res := signIn(t, before, f, newStart()); res != login.ResultBadProof {
+				t.Fatalf("the new key against the old certificate alone: %v", res)
+			}
+			f.Tamper("otherkey")
+			idn, res := signIn(t, after, f, newStart())
+			if res != login.ResultBadProof || idn != (login.Identity{}) {
+				t.Fatalf("a key the metadata does not list: %v %+v", res, idn)
+			}
+		})
 	}
-	if _, res := signIn(t, after, f, newStart()); res != login.ResultOK {
-		t.Fatalf("the new key: %v", res)
-	}
-	if _, res := finish(after, sOld, signedByOld); res != login.ResultOK {
-		t.Fatalf("the old key: %v", res)
-	}
-	if _, res := signIn(t, before, f, newStart()); res != login.ResultBadProof {
-		t.Fatalf("the new key against the old certificate alone: %v", res)
+}
+
+// A signature whose KeyInfo names its key by a KeyName alone, with no
+// certificate, is refused even with one certificate listed: the verifier
+// finds a listed certificate only by the one a KeyInfo carries.
+func TestAKeyNameAloneIsRefused(t *testing.T) {
+	f := samltest.New(t)
+	p := newProvider(t, f, nil)
+	f.KeyInfo("keyname")
+	for _, mode := range []string{"assertion", "response", "both"} {
+		f.Sign(mode)
+		if idn, res := signIn(t, p, f, newStart()); res != login.ResultBadProof || idn != (login.Identity{}) {
+			t.Fatalf("%s: %v %+v", mode, res, idn)
+		}
 	}
 }
 
@@ -383,6 +415,18 @@ func TestStatus(t *testing.T) {
 			t.Fatalf("%s: %v", mode, res)
 		}
 	}
+
+	// A refusal whose status names no code, or an empty one, proves nothing.
+	doc := decoded(t, denied)
+	code := regexp.MustCompile(`<samlp:StatusCode Value="[^"]*">.*</samlp:StatusCode>`)
+	if !code.Match(doc) {
+		t.Fatalf("no StatusCode in %s", doc)
+	}
+	for name, repl := range map[string]string{"no StatusCode": "", "an empty StatusCode": `<samlp:StatusCode Value=""/>`} {
+		if _, res := finish(p, s, encoded(code.ReplaceAll(doc, []byte(repl)))); res != login.ResultBadProof {
+			t.Fatalf("%s: %v", name, res)
+		}
+	}
 }
 
 // The form's answer is one base64 value of at most ResponseMax bytes; the
@@ -499,6 +543,11 @@ func TestAttributes(t *testing.T) {
 			func(c *Config) { c.EmailAttribute, c.NameAttribute = "work", "full" }, "", "u-1"},
 		{"no name attribute", map[string][]string{"displayName": nil}, nil, "u-1@example.com", "u-1"},
 		{"an empty value is skipped", map[string][]string{"email": {"", "  "}, "mail": {"m@example.com"}}, nil, "m@example.com", "User One"},
+		{"a value longer than SubjectMax is skipped", map[string][]string{"email": {strings.Repeat("e", SubjectMax+1)}, "mail": {"m@example.com"},
+			"displayName": {strings.Repeat("n", SubjectMax+1)}}, nil, "m@example.com", "u-1"},
+		{"a value of SubjectMax bytes is taken", map[string][]string{"displayName": {strings.Repeat("n", SubjectMax)}}, nil, "u-1@example.com", strings.Repeat("n", SubjectMax)},
+		{"a value with a control character is skipped", map[string][]string{"email": {"e@example.com\nx"},
+			"displayName": {"Pat\tDoe"}, "name": {"Pat Doe"}}, nil, "", "Pat Doe"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := samltest.New(t)
