@@ -2,6 +2,7 @@ package scim
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -182,4 +183,39 @@ func TestAnswers(t *testing.T) {
 			t.Errorf("user attributes = %v", names)
 		}
 	})
+}
+
+// WriteList's answer reads as ListJSON's of the same resources, and an item
+// that fails stops it there, unterminated.
+func TestWriteListReadsAsListJSON(t *testing.T) {
+	items := []map[string]any{{"id": "a", "members": []any{map[string]any{"value": "x"}}}, {"id": "b"}}
+	for _, n := range []int{0, 1, 2} {
+		rec := httptest.NewRecorder()
+		if err := WriteList(rec, 7, 3, n, func(i int) (map[string]any, error) { return items[i], nil }); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Code != 200 || !strings.HasPrefix(rec.Header().Get("Content-Type"), "application/scim+json") {
+			t.Fatalf("n=%d: %d %q", n, rec.Code, rec.Header().Get("Content-Type"))
+		}
+		var got map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatalf("n=%d: %q: %v", n, rec.Body, err)
+		}
+		want := roundTrip(t, ListJSON(items[:n], 7, 3))
+		gb, _ := json.Marshal(got)
+		wb, _ := json.Marshal(want)
+		if string(gb) != string(wb) {
+			t.Errorf("n=%d:\n got %s\nwant %s", n, gb, wb)
+		}
+	}
+	rec := httptest.NewRecorder()
+	err := WriteList(rec, 2, 1, 2, func(i int) (map[string]any, error) {
+		if i == 1 {
+			return nil, errors.New("gone")
+		}
+		return items[i], nil
+	})
+	if err == nil || json.Valid(rec.Body.Bytes()) {
+		t.Fatalf("a failed item = %v, body %q", err, rec.Body)
+	}
 }

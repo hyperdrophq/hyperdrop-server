@@ -101,6 +101,44 @@ func ListJSON(resources []map[string]any, total, start int) map[string]any {
 	}
 }
 
+// WriteList answers 200 with ListJSON's ListResponse of n resources, item(i)
+// making the i-th as it is written, so no more than one resource is held at
+// once. An error from item stops the answer where it is and is returned:
+// the status and the resources before it are already sent, so the caller
+// cuts the connection rather than leave a truncated body looking whole.
+func WriteList(w http.ResponseWriter, total, start, n int, item func(i int) (map[string]any, error)) error {
+	head, err := json.Marshal(map[string]any{
+		"schemas": []string{SchemaList}, "totalResults": total, "itemsPerPage": n, "startIndex": start,
+	})
+	if err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/scim+json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	// head is a JSON object; the Resources member goes in before its brace.
+	if _, err := w.Write(append(head[:len(head)-1], `,"Resources":[`...)); err != nil {
+		return err
+	}
+	for i := range n {
+		res, err := item(i)
+		if err != nil {
+			return err
+		}
+		b, err := json.Marshal(res)
+		if err != nil {
+			return err
+		}
+		if i > 0 {
+			b = append([]byte{','}, b...)
+		}
+		if _, err := w.Write(b); err != nil {
+			return err
+		}
+	}
+	_, err = w.Write([]byte("]}\n"))
+	return err
+}
+
 func supported(b bool) map[string]any { return map[string]any{"supported": b} }
 
 // ServiceProviderConfig is the endpoint's configuration (RFC 7643 § 5), base

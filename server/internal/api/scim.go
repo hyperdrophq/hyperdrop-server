@@ -272,22 +272,45 @@ func (h *handler) scimGroupJSON(r *http.Request, g metadb.SCIMGroup) map[string]
 func scimNoMembers(r *http.Request) bool { return scim.Excludes(r.URL.Query(), "members") }
 
 // scimGroups answers GET /scim/v2/Groups: a ListResponse of the page the
-// filter selects.
+// filter selects. The page is read without members; unless the request
+// excludes them, each group's members are read and written one group at a
+// time (scim.WriteList), so an answer holds at most one group's members
+// (scim.MaxMembers), as GET /Groups/{id} does, never a page's. A group
+// deleted between the two reads is answered with no members. A members read
+// failing after the first byte cuts the connection.
 func (h *handler) scimGroups(w http.ResponseWriter, r *http.Request, providerID string) {
 	f, page, ok := scimListArgs(w, r, scim.Groups)
 	if !ok {
 		return
 	}
-	groups, total, err := h.scimDB().SCIMGroups(providerID, f, page.StartIndex, page.Count, !scimNoMembers(r))
+	db := h.scimDB()
+	groups, total, err := db.SCIMGroups(providerID, f, page.StartIndex, page.Count, false)
 	if err != nil {
 		scimFail(w, err, scim.Groups)
 		return
 	}
-	out := make([]map[string]any, 0, len(groups))
-	for _, g := range groups {
-		out = append(out, h.scimGroupJSON(r, g))
+	members := !scimNoMembers(r)
+	err = scim.WriteList(w, total, page.StartIndex, len(groups), func(i int) (map[string]any, error) {
+		g := groups[i]
+		groups[i] = metadb.SCIMGroup{}
+		if members {
+			full, err := db.SCIMGroup(providerID, g.ID, true)
+			switch {
+			case errors.Is(err, metadb.ErrNoSuchSCIM):
+				g.Members = []string{}
+			case err != nil:
+				return nil, err
+			default:
+				g = full
+			}
+		}
+		return h.scimGroupJSON(r, g), nil
+	})
+	if err == nil || r.Context().Err() != nil {
+		return
 	}
-	scim.Write(w, http.StatusOK, scim.ListJSON(out, total, page.StartIndex))
+	log.Printf("scim: a group list failed after its first byte, so its connection is cut: %v", err)
+	panic(http.ErrAbortHandler)
 }
 
 // scimGroup answers GET /scim/v2/Groups/{id}.
